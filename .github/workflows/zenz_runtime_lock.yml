@@ -14,7 +14,7 @@ concurrency:
 jobs:
   verify-pinned-runtime:
     name: Verify Windows/macOS pins, staged EXEs, model and patches
-    runs-on: ubuntu-24.04
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       - name: Checkout repository without write credentials
