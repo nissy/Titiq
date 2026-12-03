@@ -1,8 +1,8 @@
-# How to build Mozc for Linux desktop
+# How to build Mozcot for Linux desktop
 
 <!-- disableFinding(LINK_RELATIVE_G3DOC) -->
 
-[![Linux](https://github.com/google/mozc/actions/workflows/linux.yaml/badge.svg)](https://github.com/google/mozc/actions/workflows/linux.yaml)
+[![Linux](https://github.com/nissy/mozcot/actions/workflows/linux.yaml/badge.svg)](https://github.com/nissy/mozcot/actions/workflows/linux.yaml)
 
 ## Summary
 
@@ -10,13 +10,16 @@ If you are not sure what the following commands do, please check the
 descriptions below and make sure the operations before running them.
 
 ```sh
-git clone https://github.com/google/mozc.git
-cd mozc/src
+git clone https://github.com/nissy/mozcot.git
+cd mozcot/src
+pwsh -File ../tools/dictionary/prepare_daily_dictionary.ps1
 
 bazelisk build package --config release_build
 ```
 
 `bazel-bin/unix/mozc.zip` contains built files.
+
+After upgrading from an earlier project name, select the `mozcot-jp` IBus engine. To keep an existing profile, close the IME and copy the previous profile into `${XDG_CONFIG_HOME:-$HOME/.config}/mozcot` before first use.
 
 ## System Requirements
 
@@ -25,7 +28,7 @@ GitHub Actions are the best example on how Mozc executables for Linux desktop
 can be built and tested against existing test cases.
 
 *   [`.github/workflows/linux.yaml`](../.github/workflows/linux.yaml)
-*   [CI for Linux](https://github.com/google/mozc/actions/workflows/linux.yaml)
+*   [CI for Linux](https://github.com/nissy/mozcot/actions/workflows/linux.yaml)
 
 The following sections describe relevant software components that are necessary
 to build Mozc for Linux desktop.
@@ -102,8 +105,9 @@ macro defined in
 You can download Mozc source code as follows.
 
 ```sh
-git clone https://github.com/google/mozc.git
-cd mozc/src
+git clone https://github.com/nissy/mozcot.git
+cd mozcot/src
+pwsh -File ../tools/dictionary/prepare_daily_dictionary.ps1
 ```
 
 Hereafter you can do all the operations without changing directory.
@@ -146,13 +150,13 @@ Here is a table of contents in `mozc.zip` and their actual build target names.
 
 build target                     | installation location
 -------------------------------- | ---------------------
-`//server:mozc_server`           | `/usr/lib/mozc/mozc_server`
-`//gui/tool:mozc_tool`           | `/usr/lib/mozc/mozc_tool`
-`//renderer:mozc_renderer`       | `/usr/lib/mozc/mozc_renderer`
-`//unix/ibus/ibus_mozc`          | `/usr/lib/ibus-mozc/ibus-engine-mozc`
-`//unix/ibus:gen_mozc_xml`       | `/usr/share/ibus/component/mozc.xml`
-`//unix:icons`                   | `/usr/share/ibus-mozc/...`
-`//unix:icons`                   | `/usr/share/icons/mozc/...`
+`//server:mozc_server`           | `/usr/lib/mozcot/mozc_server`
+`//gui/tool:mozc_tool`           | `/usr/lib/mozcot/mozc_tool`
+`//renderer:mozc_renderer`       | `/usr/lib/mozcot/mozc_renderer`
+`//unix/ibus:ibus_mozc`          | `/usr/lib/ibus-mozcot/ibus-engine-mozcot`
+`//unix/ibus:gen_mozc_xml`       | `/usr/share/ibus/component/mozcot.xml`
+`//unix:icons`                   | `/usr/share/ibus-mozcot/...`
+`//unix:icons`                   | `/usr/share/icons/mozcot/...`
 `//unix/emacs:mozc.el`           | `/usr/share/emacs/site-lisp/emacs-mozc/mozc.el`
 `//unix/emacs:mozc_emacs_helper` | `/usr/bin/mozc_emacs_helper`
 

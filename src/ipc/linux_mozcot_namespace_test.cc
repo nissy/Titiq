@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // Use of this source code is governed by the BSD-style license.
 
 #include <algorithm>
@@ -27,19 +27,19 @@ std::string SemaphoreNameForIdentity(const std::string& identity) {
   return name;
 }
 
-TEST(LinuxMozkeyNamespaceTest, NamedEventDoesNotShareMozcSemaphore) {
-  EXPECT_STREQ(kEventPathPrefix, "mozkey.event.");
+TEST(LinuxMozcotNamespaceTest, NamedEventDoesNotShareMozcSemaphore) {
+  EXPECT_STREQ(kEventPathPrefix, "mozcot.event.");
   const std::string uid = SystemUtil::GetUserSidAsString();
   const std::string suffix = absl::StrCat(uid, ".", "linux_namespace_test");
-  const std::string mozkey_identity = absl::StrCat("mozkey.event.", suffix);
+  const std::string mozcot_identity = absl::StrCat("mozcot.event.", suffix);
   const std::string mozc_identity = absl::StrCat("mozc.event.", suffix);
 
   const std::string actual = NamedEventUtil::GetEventPath("linux_namespace_test");
-  EXPECT_EQ(actual, SemaphoreNameForIdentity(mozkey_identity));
+  EXPECT_EQ(actual, SemaphoreNameForIdentity(mozcot_identity));
   EXPECT_NE(actual, SemaphoreNameForIdentity(mozc_identity));
 }
 
-TEST(LinuxMozkeyNamespaceTest, AbstractSocketDoesNotUseMozcPrefix) {
+TEST(LinuxMozcotNamespaceTest, AbstractSocketDoesNotUseMozcPrefix) {
   IPCPathManager* manager =
       IPCPathManager::GetIPCPathManager("linux_namespace_test");
   ASSERT_TRUE(manager->CreateNewPathName());
@@ -47,16 +47,16 @@ TEST(LinuxMozkeyNamespaceTest, AbstractSocketDoesNotUseMozcPrefix) {
   ASSERT_TRUE(manager->GetPathName(&socket_name));
 
   // The initial slash is NUL in Linux's abstract Unix socket namespace.
-  constexpr char kMozkeyPrefix[] = "\0tmp/.mozkey.";
+  constexpr char kMozcotPrefix[] = "\0tmp/.mozcot.";
   constexpr char kMozcPrefix[] = "\0tmp/.mozc.";
-  const std::string expected_prefix(kMozkeyPrefix, sizeof(kMozkeyPrefix) - 1);
+  const std::string expected_prefix(kMozcotPrefix, sizeof(kMozcotPrefix) - 1);
   const std::string legacy_prefix(kMozcPrefix, sizeof(kMozcPrefix) - 1);
   ASSERT_GE(socket_name.size(), expected_prefix.size());
   EXPECT_EQ(socket_name.substr(0, expected_prefix.size()), expected_prefix);
   EXPECT_NE(socket_name.substr(0, legacy_prefix.size()), legacy_prefix);
 }
 
-#endif  // Linux Mozkey
+#endif  // Linux Mozcot
 
 }  // namespace
 }  // namespace mozc

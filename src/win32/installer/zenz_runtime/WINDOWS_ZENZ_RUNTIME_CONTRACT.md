@@ -19,18 +19,25 @@
 
 - source-tree file: `x64/llama-server.exe`
 - PE: x64 / 0x8664
-- SHA256: `35B953C97F870CBD7426DC865783BE36090F841C273AE779BD098E9F080F3735`
+- SHA256: `3F445FEAAB2A8F7F6B8203ABF28E5B50FACAD23788D7BAC64FAD391514463EAF`
 
 ### ARM64
 
 - source-tree file: `arm64/llama-server.exe`
 - PE: ARM64 / 0xAA64
-- SHA256: `6BDE0FAF466261C8233298ECB2BDF01A78AAEBE9729C03BA4EA95F045F772737`
+- SHA256: `F9552048AF395D8BF761341563507C02FB7339E4D868159DCEE73A8574F8FD8E`
 
 ## Build provenance and compatibility
 
+The two candidate hashes below identify the original compiler outputs. For the
+Mozcot packages, the six ASCII bytes of the project directory name in the
+embedded build paths were updated in place in the PE `.rdata` section (243
+paths on x64, 242 on ARM64). The runtime asset hashes above identify the
+resulting files. The executable code, imports, and section offsets are identical
+to the corresponding compiler outputs.
+
 - Windows x64 **rebuilt** isolated MSVC candidate SHA256: `35B953C97F870CBD7426DC865783BE36090F841C273AE779BD098E9F080F3735`. This is not a claim of binary identity with earlier unavailable experimental builds.
-- Windows x64 applies the tracked tokenizer compatibility patch and dual-liveness patch.
+- The original Windows x64 build used the tokenizer compatibility patch and the dual-liveness patch with SHA256 `3267E978F61456C32DFB83B15BF0F3A75393C5F98C946EE7A2846F7121B36DDA`. The dual-liveness code is compiled only on macOS.
 - Portable ARM64 candidate SHA256: `6BDE0FAF466261C8233298ECB2BDF01A78AAEBE9729C03BA4EA95F045F772737`.
 - Windows ARM64 applies the tracked tokenizer patch, but not the dual-liveness patch. Build on native ARM64 with ClangCL, `GGML_NATIVE=OFF`, and `GGML_CPU_ARM_ARCH=armv8-a`; audit normal and delay-load PE imports for OS/UCRT/VC runtime dependencies.
 - The upstream source must contain the verified chat-PEG parser security fix. Changes to patch scope, architecture or portability require review.
@@ -56,8 +63,8 @@
 
 ## MSI architecture contract
 
-- x64 MSI: x64 Mozkey + x64 scorer + x64 llama-server + x64 CRT
-- ARM64 MSI: ARM64 Mozkey + ARM64 scorer + ARM64 llama-server + ARM64 CRT
+- x64 MSI: x64 Mozcot + x64 scorer + x64 llama-server + x64 CRT
+- ARM64 MSI: ARM64 Mozcot + ARM64 scorer + ARM64 llama-server + ARM64 CRT
 - the Zenz model is architecture-independent and has one fixed SHA256.
 - universal MSI is not treated as a dual-native whole-product package in this phase.
 

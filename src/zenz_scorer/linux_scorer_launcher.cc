@@ -1,5 +1,5 @@
-// Experimental Linux scorer launcher for Mozkey Z3 Stage4a.
-// This file is NOT yet wired into Mozkey or any Debian package.
+// Experimental Linux scorer launcher for Mozcot Z3 Stage4a.
+// This file is NOT yet wired into Mozcot or any Debian package.
 // Run via posix_spawn(executable, argv={executable, decimal_parent_pid, nullptr}).
 // Only executes ./mozc_zenz_scorer located beside /proc/self/exe.
 // The launch helper becomes the scorer via execve, retaining PR_SET_PDEATHSIG.

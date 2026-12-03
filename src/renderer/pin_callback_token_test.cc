@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 #include "renderer/pin_callback_token.h"
 
 #include <cstdint>

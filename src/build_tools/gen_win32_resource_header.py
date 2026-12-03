@@ -110,15 +110,15 @@ def main():
   # Windows Installer compares only three numeric version components; PE
   # resources use four.  The user-facing ProductVersion remains SemVer while
   # FileVersion is raised above all Mozc 3.33.x releases already published.
-  release_version = version.GetMozkeyReleaseVersion()
-  file_version = version.GetMozkeyMsiVersion()
+  release_version = version.GetMozcotReleaseVersion()
+  file_version = version.GetMozcotMsiVersion()
   product_number = ','.join(release_version.split('.') + ['0'])
   file_number = ','.join(file_version.split('.') + ['0'])
   version_definition = (
-      '#define MOZKEY_RES_PRODUCT_VERSION_NUMBER %s\n' % product_number
-      + '#define MOZKEY_RES_PRODUCT_VERSION_STRING "%s"\n' % release_version
-      + '#define MOZKEY_RES_FILE_VERSION_NUMBER %s\n' % file_number
-      + '#define MOZKEY_RES_FILE_VERSION_STRING "%s.0"\n' % file_version
+      '#define MOZCOT_RES_PRODUCT_VERSION_NUMBER %s\n' % product_number
+      + '#define MOZCOT_RES_PRODUCT_VERSION_STRING "%s"\n' % release_version
+      + '#define MOZCOT_RES_FILE_VERSION_NUMBER %s\n' % file_number
+      + '#define MOZCOT_RES_FILE_VERSION_STRING "%s.0"\n' % file_version
       + version.GetVersionInFormat(bootstrapper_template))
 
   out_encoding = 'utf-8' if options.utf8 else 'utf-16le'

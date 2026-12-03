@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""27 isolated, non-root macOS Mozkey PKG preinstall regression cases.
+"""27 isolated, non-root macOS Mozcot PKG preinstall regression cases.
 
 Run from the repository root:
-    python3 src/mac/preflight_mozkey_release_test.py
+    python3 src/mac/preflight_mozcot_release_test.py
 
-Only temporary fixture copies of preflight_mozkey_release.sh are executed.
+Only temporary fixture copies of preflight_mozcot_release.sh are executed.
 The installed application, pkgutil database and input source settings are not
 accessed or changed. No external Python packages are required.
 """
@@ -19,7 +19,7 @@ import sys
 import tempfile
 
 MAC_DIR = Path(__file__).resolve().parent
-SOURCE_PATH = MAC_DIR / "preflight_mozkey_release.sh"
+SOURCE_PATH = MAC_DIR / "preflight_mozcot_release.sh"
 VERSION_PATH = MAC_DIR.parent / "version.bzl"
 PKG_ID = "org.mozc.pkg.JapaneseInput"
 APP_ID = "org.mozc.inputmethod.Japanese"
@@ -29,7 +29,7 @@ def release_version() -> tuple[int, int, int]:
     text = VERSION_PATH.read_text(encoding="utf-8")
     parts = []
     for key in ("MAJOR", "MINOR", "PATCH"):
-        name = f"MOZKEY_RELEASE_VERSION_{key}"
+        name = f"MOZCOT_RELEASE_VERSION_{key}"
         match = re.search(rf"(?m)^{name}\s*=\s*(\d+)\s*$", text)
         if match is None:
             raise AssertionError(f"Missing {name} in version.bzl")
@@ -114,7 +114,7 @@ def test_cases(target: str, old: str, new: str) -> list[tuple[str, str, dict, bo
         ("orphan_unreadable_receipt_listed", "unreadable", {}, False, "package receipt exists but cannot be read"),
         ("orphan_receipt_enumeration_error", "error", {}, False, "cannot enumerate package receipts"),
         ("existing_app_same_version", "present", {"app": True, "uninstaller": True}, True, "same-path version"),
-        ("existing_app_without_receipt", "none", {"app": True}, False, "Mozkey app exists without"),
+        ("existing_app_without_receipt", "none", {"app": True}, False, "Mozcot app exists without"),
         ("existing_app_newer_than_package", "present", {"app": True, "app_version": new, "app_short": f"{int(new.split('.')[0]) - 100}.{new.split('.')[1]}.{new.split('.')[2]}"}, False, "downgrade refused"),
         ("existing_app_old_against_new_receipt", "present", {"app": True, "app_version": old, "app_short": f"{int(old.split('.')[0]) - 100}.{old.split('.')[1]}.{old.split('.')[2]}"}, True, "same-path version"),
         ("existing_app_bundle_id_invalid", "present", {"app": True, "app_bundle_id": "org.example.unexpected"}, False, "unexpected bundle identifier"),
@@ -124,7 +124,7 @@ def test_cases(target: str, old: str, new: str) -> list[tuple[str, str, dict, bo
 
 
 def transform(source: str, fixture: Path, pkgutil: Path, plistbuddy: Path, target: str) -> str:
-    script = source.replace("@@@MOZKEY_INSTALL_VERSION@@@", target)
+    script = source.replace("@@@MOZCOT_INSTALL_VERSION@@@", target)
     paths = [
         "/Library/Input Methods/Mozc.app",
         "/Applications/Mozc/UninstallMozc.app",
@@ -145,11 +145,11 @@ def transform(source: str, fixture: Path, pkgutil: Path, plistbuddy: Path, targe
         if real not in script:
             raise AssertionError(f"Missing expected tool invocation: {real}")
         script = script.replace(real, mock)
-    for forbidden in ("_mozkey_app='/Library/Input Methods/Mozc.app'",
+    for forbidden in ("_mozcot_app='/Library/Input Methods/Mozc.app'",
                       "'/Applications/Mozc'", "/usr/sbin/pkgutil", "/usr/libexec/PlistBuddy"):
         if forbidden in script:
             raise AssertionError(f"Unsafe original fixture token remains: {forbidden}")
-    if "@@@MOZKEY_INSTALL_VERSION@@@" in script:
+    if "@@@MOZCOT_INSTALL_VERSION@@@" in script:
         raise AssertionError("Embedded version token was not replaced")
     return script
 
@@ -212,10 +212,10 @@ def main() -> int:
     args = parser.parse_args()
     source = SOURCE_PATH.read_text(encoding="utf-8")
     target, old, new, short = version_neighbors()
-    if "@@@MOZKEY_INSTALL_VERSION@@@" not in source:
+    if "@@@MOZCOT_INSTALL_VERSION@@@" not in source:
         raise AssertionError("Expected preinstall version template token not found")
     results = []
-    with tempfile.TemporaryDirectory(prefix="mozkey_preinstall_tests_") as dirname:
+    with tempfile.TemporaryDirectory(prefix="mozcot_preinstall_tests_") as dirname:
         root = Path(dirname)
         tools = root / "mock_tools"
         tools.mkdir()
@@ -227,7 +227,7 @@ def main() -> int:
             print(f"{'PASS' if result['passed'] else 'FAIL'}: {name}")
     passed = sum(x["passed"] for x in results)
     summary = {"version": target, "cases": len(results), "passed": passed, "failed": len(results) - passed}
-    print(f"MOZKEY_PREFLIGHT_FIXTURES={passed}/{len(results)}")
+    print(f"MOZCOT_PREFLIGHT_FIXTURES={passed}/{len(results)}")
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps({"summary": summary, "results": results}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

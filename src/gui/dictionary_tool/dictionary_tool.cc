@@ -392,7 +392,7 @@ DictionaryTool::DictionaryTool(QWidget* parent)
     if (!client_->CheckVersionOrRestartServer() ||
         !client_->GetConfig(&config)) {
       QMessageBox::warning(this, windowTitle(),
-                           QStringLiteral("Mozkey の設定を取得できませんでした。"));
+                           QStringLiteral("Mozcot の設定を取得できませんでした。"));
       return;
     }
     bool enabled = config.enable_external_dictionary();
@@ -451,7 +451,7 @@ DictionaryTool::DictionaryTool(QWidget* parent)
     if (result == commands::Output::CONFIG_UPDATE_CONFLICT) {
       QMessageBox::warning(
           this, windowTitle(),
-          QStringLiteral("編集中に Mozkey の設定が更新されました。"
+          QStringLiteral("編集中に Mozcot の設定が更新されました。"
                          "\n上書きを防ぐため、もう一度開いて設定してください。"));
     } else if (result == commands::Output::CONFIG_UPDATE_UNKNOWN) {
       QMessageBox::warning(

@@ -300,7 +300,7 @@ bool ValidateOptions(const LlamaServerProcessOptions& options,
       *error = "network_endpoint_override_rejected";
       return false;
     }
-    // API key is controlled by Mozkey; never accept a second key in argv.
+    // API key is controlled by Mozcot; never accept a second key in argv.
     if (argument == "--api-key" || argument.starts_with("--api-key=") ||
         argument == "--api-key-file" ||
         argument.starts_with("--api-key-file=")) {

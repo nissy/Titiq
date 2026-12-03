@@ -1,4 +1,4 @@
-// Copyright 2026, Mozkey authors.
+// Copyright 2026, Mozcot authors.
 // All rights reserved.
 
 #ifndef MOZC_RENDERER_WIN32_VERTICAL_INFOLIST_LAYOUT_H_

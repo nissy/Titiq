@@ -429,7 +429,7 @@ TEST(LlamaServerProcessTest, RejectsMissingRuntimeFiles) {
 TEST(LlamaServerProcessTest, LinuxSpawnDoesNotInheritUnrelatedFds) {
   TemporaryModel model;
   ASSERT_FALSE(model.path().empty());
-  char filename[] = "/tmp/mozkey_zenz_fd_sentinel_XXXXXX";
+  char filename[] = "/tmp/mozcot_zenz_fd_sentinel_XXXXXX";
   const int original = ::mkstemp(filename);
   ASSERT_GE(original, 0);
   ASSERT_EQ(::unlink(filename), 0);

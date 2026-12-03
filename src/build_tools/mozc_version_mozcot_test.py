@@ -1,4 +1,4 @@
-"""Independent regression tests for Mozkey release-to-MSI version mapping."""
+"""Independent regression tests for Mozcot release-to-MSI version mapping."""
 
 import os
 import tempfile
@@ -7,7 +7,7 @@ import unittest
 from build_tools import mozc_version
 
 
-class MozkeyReleaseVersionTest(unittest.TestCase):
+class MozcotReleaseVersionTest(unittest.TestCase):
 
   def _read_version(self, major, minor, patch):
     values = {
@@ -15,9 +15,9 @@ class MozkeyReleaseVersionTest(unittest.TestCase):
         'MINOR': '33',
         'BUILD': '6153',
         'REVISION': '100',
-        'MOZKEY_RELEASE_VERSION_MAJOR': str(major),
-        'MOZKEY_RELEASE_VERSION_MINOR': str(minor),
-        'MOZKEY_RELEASE_VERSION_PATCH': str(patch),
+        'MOZCOT_RELEASE_VERSION_MAJOR': str(major),
+        'MOZCOT_RELEASE_VERSION_MINOR': str(minor),
+        'MOZCOT_RELEASE_VERSION_PATCH': str(patch),
         'TARGET_PLATFORM': 'Windows',
         'BUILD_OSS': '6153',
         'QT_VERSION': '6.9.1',
@@ -43,8 +43,8 @@ class MozkeyReleaseVersionTest(unittest.TestCase):
       with self.subTest(version=(major, minor, patch)):
         version = self._read_version(major, minor, patch)
         self.assertEqual(
-            version.GetMozkeyReleaseVersion(), '%d.%d.%d' % (major, minor, patch))
-        self.assertEqual(version.GetMozkeyMsiVersion(), expected)
+            version.GetMozcotReleaseVersion(), '%d.%d.%d' % (major, minor, patch))
+        self.assertEqual(version.GetMozcotMsiVersion(), expected)
         self.assertEqual(version.GetVersionString(), '3.33.6153.100')
 
   def test_out_of_range_and_invalid(self):
@@ -59,7 +59,7 @@ class MozkeyReleaseVersionTest(unittest.TestCase):
       with self.subTest(version=(major, minor, patch)):
         version = self._read_version(major, minor, patch)
         with self.assertRaises(ValueError):
-          version.GetMozkeyMsiVersion()
+          version.GetMozcotMsiVersion()
 
 
 if __name__ == '__main__':

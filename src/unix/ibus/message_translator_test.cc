@@ -89,8 +89,8 @@ TEST(LocaleBasedMessageTranslatorTest, AboutMenuBranding) {
             "Google 日本語入力について");
   EXPECT_EQ(english.MaybeTranslate("About Mozc"), "About Mozc");
 #else  // GOOGLE_JAPANESE_INPUT_BUILD
-  EXPECT_EQ(japanese.MaybeTranslate("About Mozkey"), "Mozkey について");
-  EXPECT_EQ(english.MaybeTranslate("About Mozkey"), "About Mozkey");
+  EXPECT_EQ(japanese.MaybeTranslate("About Mozcot"), "Mozcot について");
+  EXPECT_EQ(english.MaybeTranslate("About Mozcot"), "About Mozcot");
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
 }
 

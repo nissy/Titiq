@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "unix/ibus/preedit_handler.h"

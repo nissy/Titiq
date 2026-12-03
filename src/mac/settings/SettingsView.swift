@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 import SwiftUI
 
@@ -83,7 +83,7 @@ struct SettingsView: View {
                         case .privacy: privacy
                         case .other:
                             Card("スタートアップ") { Toggle("ログイン時に変換エンジンプログラムを起動する", isOn: store.toggle("startup")) }
-                            #if MOZKEY_DEBUG_SETTINGS
+                            #if MOZCOT_DEBUG_SETTINGS
                             Card("ログ") { ChoiceRow("ログレベル（デバッグ）", ["0","1","2"], store.integer("verbose_level")) }
                             #endif
                         }
@@ -107,7 +107,7 @@ struct SettingsView: View {
             Button("キャンセル", role: .cancel) {}
             Button("実行") { if action == "reset" { store.reset() } else { store.action(action) } }
         }
-        .alert("Mozkey 環境設定", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
+        .alert("Mozcot 環境設定", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
             Button("再読み込み") { store.reload() }
             Button("閉じる", role: .cancel) {}
         } message: { Text(store.error ?? "") }

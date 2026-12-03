@@ -17,7 +17,7 @@ import time
 
 PINNED_COMMIT = "620d2225cc436ab0b001e3200e590e3b286ef9ab"
 PINNED_BLOB = "7f17c56a8c2989ba4071a50aa7828cfdcb50a08b"
-MAC_PATCH_SHA256 = "3267e978f61456c32dfb83b15bf0f3a75393c5f98c946ee7a2846f7121b36dda"
+MAC_PATCH_SHA256 = "7e1d7447395ce2efae76a8837142e3fa6d47265f4f474f83f6c1c23c7b73cfdf"
 PINNED_MAIN = (
     "int llama_server(int argc, char ** argv);\n\n"
     "int main(int argc, char ** argv) {\n"
@@ -62,7 +62,7 @@ def sha256(path: Path) -> str:
 
 
 def create_key_fd() -> int:
-    fd = os.memfd_create("mozkey-dual-liveness-mock-key",
+    fd = os.memfd_create("mozcot-dual-liveness-mock-key",
                          flags=os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
     try:
         os.write(fd, b"a" * 64 + b"\n")
@@ -118,7 +118,7 @@ def spawn_with_lifetimes(executable: Path, close_channel: str,
             (os.POSIX_SPAWN_CLOSE, read2),
             (os.POSIX_SPAWN_CLOSE, key_fd),
         ]
-        args = [str(executable), "--mozkey-zenz-dual-liveness-v1",
+        args = [str(executable), "--mozcot-zenz-dual-liveness-v1",
                 "--probe=wait", "--api-key-file", "/proc/self/fd/25"]
         # Do not forward any of the caller's environment variables to the mock.
         pid = os.posix_spawn(str(executable), args,
@@ -164,9 +164,9 @@ def main() -> None:
     require(sys.platform.startswith("linux"), "Linux host required")
     source_root = Path(__file__).resolve().parents[2]
     mac_patch = (source_root / "mac/installer/zenz_runtime/patches/"
-                 "llama-server-mozkey-dual-liveness.patch")
+                 "llama-server-mozcot-dual-liveness.patch")
     linux_patch = (Path(__file__).resolve().parent / "patches/"
-                   "llama-server-mozkey-linux-dual-liveness.patch")
+                   "llama-server-mozcot-linux-dual-liveness.patch")
     require(sha256(mac_patch) == MAC_PATCH_SHA256, "macOS patch identity mismatch")
     require(linux_patch.is_file(), "Linux overlay patch missing")
     fixture = PINNED_MAIN.encode("utf-8")
@@ -174,7 +174,7 @@ def main() -> None:
     require(hashlib.sha1(blob).hexdigest() == PINNED_BLOB,
             "pinned upstream tools/server/main.cpp identity mismatch")
 
-    with tempfile.TemporaryDirectory(prefix="mozkey_zenz_dual_liveness_") as temp:
+    with tempfile.TemporaryDirectory(prefix="mozcot_zenz_dual_liveness_") as temp:
         root = Path(temp)
         original = root / "tools/server/main.cpp"
         original.parent.mkdir(parents=True)
@@ -199,7 +199,7 @@ def main() -> None:
         require(no_switch.returncode == 17,
                 f"unmodified launch must bypass extension: {no_switch.returncode}")
         print("NO_SWITCH_BEHAVIOR=PASS", flush=True)
-        invalid = subprocess.run([str(worker), "--mozkey-zenz-dual-liveness-v1",
+        invalid = subprocess.run([str(worker), "--mozcot-zenz-dual-liveness-v1",
                                   "--probe=wait", "--api-key-file", "/proc/self/fd/25"],
                                  timeout=2, check=False)
         require(invalid.returncode == 73,

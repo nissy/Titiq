@@ -1,7 +1,7 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // Use of this source code is governed by the BSD-style license.
 //
-// P2-b4: A test-only client using Mozkey's actual production IPCClient.
+// P2-b4: A test-only client using Mozcot's actual production IPCClient.
 // The server is supplied by a separate test harness in a disposable HOME.
 // No server auto-launch, IBus registration or configuration mutation occurs.
 
@@ -23,7 +23,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   // This is the canonical path that the production Client's launcher uses.
-  if (mozc::SystemUtil::GetServerPath() != "/usr/lib/mozkey/mozc_server") {
+  if (mozc::SystemUtil::GetServerPath() != "/usr/lib/mozcot/mozc_server") {
     std::cerr << "Unexpected canonical server path\n";
     return 3;
   }

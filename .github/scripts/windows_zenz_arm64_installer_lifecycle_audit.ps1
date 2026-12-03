@@ -11,7 +11,7 @@ $ProgressPreference = "SilentlyContinue"
 
 $ExpectedBaselineCommit = "c986db2c611c7255ba92b1d44fc6ac3fb6b098bf"
 $ExpectedBaselineLlamaSha = "A826D6BC47645A9E9907FEEA49109C0FF25D49CFD268D3349AC5F9BD6DBAAEC0"
-$ExpectedCurrentLlamaSha = "6BDE0FAF466261C8233298ECB2BDF01A78AAEBE9729C03BA4EA95F045F772737"
+$ExpectedCurrentLlamaSha = "F9552048AF395D8BF761341563507C02FB7339E4D868159DCEE73A8574F8FD8E"
 $ExpectedModelSha = "29C223D4C23327B80FD13EBB5AB2555057A46317997D5DA391584FFBEF0DB673"
 $ExpectedUpgradeCode = "{DD94B570-B5E2-4100-9D42-61930C611D8A}"
 
@@ -536,7 +536,7 @@ $metadataRows | Export-Csv (Join-Path $EvidenceDir "msi-metadata.csv") `
 
 if ((Get-MsiProductState $baselineProduct) -eq 5 -or
     (Get-MsiProductState $currentProduct) -eq 5) {
-  throw "Mozkey product unexpectedly installed before lifecycle audit."
+  throw "Mozcot product unexpectedly installed before lifecycle audit."
 }
 Assert-FirewallRuleCount -Expected 0
 

@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
 #ifndef MOZC_UNIX_IBUS_DELAYED_COMMAND_SCHEDULER_H_

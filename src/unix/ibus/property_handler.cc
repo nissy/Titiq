@@ -140,7 +140,7 @@ constexpr MozcEngineToolProperty kMozcEngineToolProperties[] = {
 #ifdef GOOGLE_JAPANESE_INPUT_BUILD
         "About Mozc",
 #else  // GOOGLE_JAPANESE_INPUT_BUILD
-        "About Mozkey",
+        "About Mozcot",
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
         nullptr,
     },

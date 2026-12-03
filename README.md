@@ -1,15 +1,15 @@
 <p align="center">
-  <img src="src/data/images/icon.svg" width="112" height="112" alt="Mozkey icon">
+  <img src="src/data/images/icon.svg" width="112" height="112" alt="Mozcot icon">
 </p>
 
-<h1 align="center">Mozkey（もずきー）</h1>
+<h1 align="center">Mozcot（もずこっと）</h1>
 
 <p align="center">
   <strong>Mozc をベースに、通常変換・遅延付きライブ変換・ローカル Zenz 補正を組み合わせ、<br>縦書き対応・外観カスタマイズ・柔軟な入力操作と学習制御を備えた日本語入力ソフトウェアです。</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/koyasi777/mozkey/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/koyasi777/mozkey?include_prereleases&label=release"></a>
+  <a href="https://github.com/nissy/mozcot/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/nissy/mozcot?include_prereleases&label=release"></a>
   <img alt="Based on Mozc" src="https://img.shields.io/badge/based%20on-Mozc-88A2DD">
   <img alt="Local first" src="https://img.shields.io/badge/local--first-Zenz-53D4C7">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-178B8B">
@@ -17,9 +17,9 @@
 
 <br>
 
-Mozkey（もずきー）は [google/mozc](https://github.com/google/mozc) をベースにした非公式フォークです。
+Mozcot（もずこっと）は [google/mozc](https://github.com/google/mozc) をベースにした非公式フォークです。
 
-Mozkey は、Mozc の通常変換を基盤に、遅延付きライブ変換、ローカル Zenz による文脈補正、縦書き対応、柔軟な外観・入力操作のカスタマイズを組み合わせた日本語入力ソフトウェアです。Mozc の変換資産を活かしながら、候補の表示方法から学習の仕組みまで、使い手に合わせて調整できます。
+Mozcot は、Mozc の通常変換を基盤に、遅延付きライブ変換、ローカル Zenz による文脈補正、縦書き対応、柔軟な外観・入力操作のカスタマイズを組み合わせた日本語入力ソフトウェアです。Mozc の変換資産を活かしながら、候補の表示方法から学習の仕組みまで、使い手に合わせて調整できます。
 
 本プロジェクトは Google 日本語入力ではありません。
 Google または google/mozc の公式配布物ではありません。
@@ -28,7 +28,7 @@ Google によるサポートや品質保証の対象ではありません。
 upstream Mozc との追従性および既存インストールとの互換性を保つため、
 一部の内部実行ファイル名、パス、実装上の識別子には `mozc` / `Mozc` 名が残ります。
 
-### Mozkey の特徴
+### Mozcot の特徴
 
 - **遅延付きライブ変換とルビ表示：** スペースキーを押す前から未確定文字列を変換。開始までの待機時間や文字数、読みを示すルビ風の表示を調整できます。
 - **Mozc と Zenz の二層構成：** Mozc の通常変換を維持しながら、ローカルの Zenz で文脈に応じた補正を追加。補正が適さない場合は Mozc の結果へ戻せます。
@@ -53,27 +53,27 @@ upstream Mozc との追従性および既存インストールとの互換性を
 ダウンロード / インストール
 --------------------------
 
-Mozkey のインストーラーは [GitHub Releases](https://github.com/koyasi777/mozkey/releases) の各リリースの **Assets** に掲載されています。リリースごとに配布対象が異なるため、利用する OS と CPU に合うファイルを選んでください。
+Mozcot のインストーラーは [GitHub Releases](https://github.com/nissy/mozcot/releases) の各リリースの **Assets** に掲載されています。リリースごとに配布対象が異なるため、利用する OS と CPU に合うファイルを選んでください。
 
-今後のリリース用ファイル名は `Mozkey_v{バージョン}_{OS}_{アーキテクチャ}` を基本とし、Windows x64 は `Mozkey_vX.Y.Z_windows_x64.msi`、Windows ARM64 は `Mozkey_vX.Y.Z_windows_arm64.msi`、macOS Universal は `Mozkey_vX.Y.Z_macos_universal.pkg` です。過去のリリースは異なる命名の場合があるため、各リリースの Assets に表示される実際の名前を確認してください。
+今後のリリース用ファイル名は `Mozcot_v{バージョン}_{OS}_{アーキテクチャ}` を基本とし、Windows x64 は `Mozcot_vX.Y.Z_windows_x64.msi`、Windows ARM64 は `Mozcot_vX.Y.Z_windows_arm64.msi`、macOS Universal は `Mozcot_vX.Y.Z_macos_universal.pkg` です。過去のリリースは異なる命名の場合があるため、各リリースの Assets に表示される実際の名前を確認してください。
 
 | 環境 | 選ぶファイル | インストール方法 |
 | --- | --- | --- |
 | Windows x64（Intel / AMD） | x64 向け `.msi` | [Windows のインストール](#windows-のインストール) |
 | Windows ARM64 | ARM64 向け `.msi`（配布されている場合） | [Windows のインストール](#windows-のインストール) |
 | macOS（Apple Silicon / Intel） | Universal `.pkg`（配布されている場合） | [macOS のインストールと初期設定](#macos-のインストールと初期設定) |
-| Linux | インストーラーの配布なし | upstream Mozc は Linux 対応ですが、Mozkey 固有機能は未検証です。 |
+| Linux | インストーラーの配布なし | upstream Mozc は Linux 対応ですが、Mozcot 固有機能は未検証です。 |
 
-**配布元の確認：** Mozkey は Google 日本語入力や google/mozc の公式製品ではありません。第三者が再配布したファイルではなく、上記の GitHub Releases から入手してください。リリースに SHA-256 チェックサムが掲載されている場合は、ダウンロードしたファイルとの一致を確認してください。
+**配布元の確認：** Mozcot は Google 日本語入力や google/mozc の公式製品ではありません。第三者が再配布したファイルではなく、上記の GitHub Releases から入手してください。リリースに SHA-256 チェックサムが掲載されている場合は、ダウンロードしたファイルとの一致を確認してください。
 
 ### Windows のインストール
 
 1. Releases の **Assets** から、お使いの CPU に合う `.msi` をダウンロードします。
 2. ダウンロードした MSI を**ダブルクリック**し、インストーラーの案内に従います。
 3. 「Windows によって PC が保護されました」と表示された場合は、下記の [SmartScreen の警告について](#windows-で-smartscreen-の警告が表示された場合) を確認してください。
-4. インストール後、タスクバーの入力切り替えや **Win + Space** から Mozkey を選択し、日本語入力を確認します。表示されない場合は、Windows への再サインインまたは再起動後にもう一度確認してください。
+4. インストール後、タスクバーの入力切り替えや **Win + Space** から Mozcot を選択し、日本語入力を確認します。表示されない場合は、Windows への再サインインまたは再起動後にもう一度確認してください。
 
-既存の Mozkey から更新するときは、重要な設定やユーザー辞書をあらかじめバックアップしてください。通常の更新では、まず既存の Mozkey を削除する必要はありません。
+既存の Mozcot から更新するときは、重要な設定やユーザー辞書をあらかじめバックアップしてください。通常の更新では、まず既存の Mozcot を削除する必要はありません。
 
 #### Windows で SmartScreen の警告が表示された場合
 
@@ -91,13 +91,13 @@ Windows 向けの未署名 MSI は、Microsoft Defender SmartScreen によって
 
 #### インストール
 
-1. [GitHub Releases](https://github.com/koyasi777/mozkey/releases) の対象リリースにある **Assets** から、macOS 用 Universal `.pkg` をダウンロードします。PKG が掲載されていないリリースでは、macOS 用インストーラーは配布されていません。
+1. [GitHub Releases](https://github.com/nissy/mozcot/releases) の対象リリースにある **Assets** から、macOS 用 Universal `.pkg` をダウンロードします。PKG が掲載されていないリリースでは、macOS 用インストーラーは配布されていません。
 2. Finder でダウンロードした PKG を**ダブルクリック**します。Gatekeeper の警告で開けない場合は、下記の [macOS でセキュリティ警告が表示された場合](#macos-でセキュリティ警告が表示された場合) に従い、対象の PKG だけを個別に許可してください。インストーラーが開いたら、画面の案内に従ってインストールします。
 3. **インストール完了時にログアウトを求められたら、作業内容を保存してから案内に従い、再ログインしてください。** ログアウトの案内が表示されない場合も、入力ソースを有効にする前に手動で一度ログアウト・再ログインしてください。インストール直後に「キーボード」の設定画面が自動で開いても、再ログインを先に行ってください。
-4. 再ログイン後、**システム設定 → キーボード → テキスト入力 → 編集** を開きます。**「ひらがな（Mozkey）」**（環境によっては「Hiragana (Mozkey)」）がすでに登録されていれば、そのまま次へ進みます。未登録の場合は **「+」→「日本語」** から Mozkey のひらがな入力ソースを追加します。
-5. メニューバーの入力メニューから **ひらがな（Mozkey）** を選択し、実際に日本語を入力できることを確認します。表示されない場合は、再ログインが完了していることを確認し、入力ソースの追加画面をもう一度開いてください。
+4. 再ログイン後、**システム設定 → キーボード → テキスト入力 → 編集** を開きます。**「ひらがな（Mozcot）」**（環境によっては「Hiragana (Mozcot)」）がすでに登録されていれば、そのまま次へ進みます。未登録の場合は **「+」→「日本語」** から Mozcot のひらがな入力ソースを追加します。
+5. メニューバーの入力メニューから **ひらがな（Mozcot）** を選択し、実際に日本語を入力できることを確認します。表示されない場合は、再ログインが完了していることを確認し、入力ソースの追加画面をもう一度開いてください。
 
-既存の Mozkey を更新する場合は、重要な設定やユーザー辞書を事前にバックアップしてください。v0.7.7 から v1.0.0 への上書きアップグレードは、Apple Silicon 搭載 Mac（macOS 15.8.2）で動作確認済みです。入力ソースの設定については [Apple の公式ガイド](https://support.apple.com/ja-jp/guide/mac-help/mchl84525d76/27/mac/27) も参照してください。
+既存の Mozcot を更新する場合は、重要な設定やユーザー辞書を事前にバックアップしてください。v0.7.7 から v1.0.0 への上書きアップグレードは、Apple Silicon 搭載 Mac（macOS 15.8.2）で動作確認済みです。入力ソースの設定については [Apple の公式ガイド](https://support.apple.com/ja-jp/guide/mac-help/mchl84525d76/27/mac/27) も参照してください。
 
 #### macOS でセキュリティ警告が表示された場合
 
@@ -105,8 +105,8 @@ Apple Developer ID 署名・公証のない PKG は、macOS の Gatekeeper に�
 
 1. Finder から PKG を開こうとして警告が表示されたら、**「ゴミ箱に入れる」ではなく「完了」** をクリックして閉じます。
 2. **Apple メニュー → システム設定 → プライバシーとセキュリティ** を開き、右側を下へスクロールして **「セキュリティ」** 欄を探します。
-3. **「アプリケーションの実行許可」** の下に、**「お使いの Mac を保護するために “Mozkey_…pkg” がブロックされました。」** というメッセージが表示されます。**このメッセージの右側にある「このまま開く」** をクリックします。
-4. **「“Mozkey_v1.0.0_macos_universal.pkg” を開きますか？」** という確認ダイアログが表示されたら、ファイル名を再確認し、**確認ダイアログ内の「このまま開く」** をクリックします。認証を求められた場合は画面の指示に従います。
+3. **「アプリケーションの実行許可」** の下に、**「お使いの Mac を保護するために “Mozcot_…pkg” がブロックされました。」** というメッセージが表示されます。**このメッセージの右側にある「このまま開く」** をクリックします。
+4. **「“Mozcot_v1.0.0_macos_universal.pkg” を開きますか？」** という確認ダイアログが表示されたら、ファイル名を再確認し、**確認ダイアログ内の「このまま開く」** をクリックします。認証を求められた場合は画面の指示に従います。
 5. PKG インストーラーが起動したら、画面の案内に従ってインストールします。完了後は上記のインストール手順に戻り、**インストーラの案内に従ってログアウト・再ログインしてから**日本語入力を有効化してください。
 
 「このまま開く」が見つからない場合は、Finder で同じ PKG をもう一度開こうとしてから「プライバシーとセキュリティ」を確認してください。macOS のバージョンによって文言や配置が多少異なることがあります。
@@ -115,7 +115,7 @@ Apple Developer ID 署名・公証のない PKG は、macOS の Gatekeeper に�
 
 ### コード署名・配布上の注意
 
-現時点で公開中の Windows MSI は**未署名**です。Mozkey は SignPath Foundation の OSS 向けコード署名への申請を準備していますが、承認や署名済みリリースの公開を意味するものではありません。macOS の PKG についても、公開対象の署名・公証状況を確認してください。詳細は [Code signing policy](CODE_SIGNING_POLICY.md) を参照してください。
+現時点で公開中の Windows MSI は**未署名**です。Mozcot は SignPath Foundation の OSS 向けコード署名への申請を準備していますが、承認や署名済みリリースの公開を意味するものではありません。macOS の PKG についても、公開対象の署名・公証状況を確認してください。詳細は [Code signing policy](CODE_SIGNING_POLICY.md) を参照してください。
 
 Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイティブ動作するパッケージではありません。通常は CPU 別の MSI を選んでください。Zenz 同梱版にはローカル推論 runtime と GGUF モデルが含まれるため容量が大きくなります。生成辞書を含む配布物の出典とライセンスは [Third-party notices](THIRD_PARTY_NOTICES.md) を参照してください。
 
@@ -171,8 +171,8 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 - Windows 版で IMEOn / IMEOff に割り当てたキーを押した場合、すでに同じ状態でも IME モードインジケータを表示
 - Windows 版で Shift などによる一時的な半角英数字入力中に `IMEOn` を押すと、未確定文字列を確定せずにひらがな入力へ復帰
 - 英字入力から明示的にひらがなへ切り替えた際は、切り替え前の英字救済サジェストを無効化し、未確定文字列を維持
-- Windows 版の設定画面から、Mozkey を Windows の既定 IME として明示的に設定し、変更前の既定 IME 設定へ戻せるボタンを追加
-- Windows 版の設定画面から、タスクバーや IME 一覧に表示される Mozkey の IME アイコンを、既定 / モノクロ（ライト・ダーク対応）/ モノクロ（黒）/ モノクロ（白）から選択可能
+- Windows 版の設定画面から、Mozcot を Windows の既定 IME として明示的に設定し、変更前の既定 IME 設定へ戻せるボタンを追加
+- Windows 版の設定画面から、タスクバーや IME 一覧に表示される Mozcot の IME アイコンを、既定 / モノクロ（ライト・ダーク対応）/ モノクロ（黒）/ モノクロ（白）から選択可能
 - Windows 版では、IME が無効状態（`×` 表示）でもタスクバーの入力モードアイコンを右クリックして、設定・辞書ツール・単語登録・バージョン情報・ヘルプにアクセス可能。入力モードの変更は無効状態の間は引き続き制限
 - Windows Search などの immersive TSF ホストでは、候補ウィンドウ・サジェストウィンドウ・ライブ変換中のルビをホストプロセス内の renderer 経路で表示し、前面表示とマウス操作を安定化。未選択のサジェストは mouse-down だけで通常変換へ移行せず、mouse-up で実際に押したサジェストを確定
 - Windows / macOS 版の候補ウィンドウ・サジェストウィンドウ・ライブ変換中のルビ表示について、ライト / ダーク / 自動（システムテーマに合わせる）/ カスタム配色、サイズ、角丸、透明度、影を設定画面から個別に調整可能。新規設定では3項目とも「自動」が既定
@@ -190,7 +190,7 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 - Windows 版で未確定文字の文字色・背景色・下線色を設定画面からカスタマイズ可能。「入力中の文字」「変換中の文節」「Zenz 補正中の文字」を個別に設定でき、「Zenz 補正中の文字」の下線は新規・未設定プロファイルで既定 ON、既定色は `#C4DC6C`
 - Windows 版のローマ字入力で、変換規則の途中にある末尾の未確定ローマ字だけを薄く表示する opt-in 機能を追加。既定は OFF で、薄さは 0～100%（既定 85%）の範囲で調整可能。100% は背景色と同じになり不可視
 - Windows 版の IME 切り替えインジケータは、設定画面から「システムテーマに合わせる / ダーク / ライト / カスタム」を選択可能。カスタムでは入力モード別の配色とサイズ・角丸・枠線・影を調整でき、画面端付近では表示位置を自動調整
-- Windows TSF の `IS_PRIVATE` が指定された入力では、保存済みの Mozc 学習履歴と Zenz feedback を引き続き利用しながら、新しい永続学習を書き込まない。Mozkey のシークレットモードとは別に扱い、private input 中はタスクバーの入力モード表示と IME 切り替えインジケータに盾を表示。タスクバーの通常入力モード・private・無効表示は Windows のライト / ダークテーマへ追従
+- Windows TSF の `IS_PRIVATE` が指定された入力では、保存済みの Mozc 学習履歴と Zenz feedback を引き続き利用しながら、新しい永続学習を書き込まない。Mozcot のシークレットモードとは別に扱い、private input 中はタスクバーの入力モード表示と IME 切り替えインジケータに盾を表示。タスクバーの通常入力モード・private・無効表示は Windows のライト / ダークテーマへ追従
 - system dictionary 強化用の追加辞書生成パイプラインを追加
 - 日常語彙・実務語彙・外来語・英語綴り候補を小さな manual override 辞書として段階的に補強し、通常語彙は自然な第一候補、英語綴りは補助候補として扱う評価運用を追加
 - merge-ut-dictionaries 由来の地名・SudachiDict 系語彙を system dictionary に取り込めるようにした
@@ -241,7 +241,7 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 - Mozc 変換履歴への追加学習（C）が ON で通常の履歴学習・プライバシー条件を満たす場合、明示的に確定した Zenz 補正を commit 点で Mozc の user history に即時学習する。A の記録設定とは独立。学習後は in-process の可逆履歴ハンドルを保持し、確定直後に `Revert` / `Undo` が実行された場合は学習削除設定に従って保持または取り消す。`CancelLastLearning` は設定にかかわらず取り消しを要求する
 - accepted Zenz 補正は、直前の通常 Mozc ライブ変換文節へ安全に対応付けられる場合、既知の文節境界を優先してユーザー履歴を参照しない固定境界再評価を行い、必要な範囲だけ Mozc native の再文節化で検証してから外部 multi-segment commit として Mozc history に学習。複数の境界解釈が残る範囲や安全に解決できない範囲では、その推定境界を使った局所・境界学習を行わず、句読点などの区切りもまたいで学習しない。通常変換候補を再利用できる場合は candidate 構造を引き継ぎ、Zenz が実際に変更した語彙単位だけを強い選択履歴として扱う。安全な局所学習を1件も確定できなかった場合は、別経路の full-sequence Mozc-history fallback を試みる
 - 通常 Mozc ライブ変換で現在の結果として現れているユーザー辞書由来候補や ASCII / mixed-script 表記を、Zenz live correction の採用時に保護
-- ASCII / mixed-script 表記は、読みを安全に特定できる場合に Zenz prompt 内で一時 placeholder 化し、応答後に元の表記へ復元。`もずきー -> Mozkey` のような表記が `モズキー` へ上書きされるのを避けつつ、前後の文は補正できるようにした
+- ASCII / mixed-script 表記は、読みを安全に特定できる場合に Zenz prompt 内で一時 placeholder 化し、応答後に元の表記へ復元。`もずこっと -> Mozcot` のような表記が `モズコット` へ上書きされるのを避けつつ、前後の文は補正できるようにした
 - 通常 Mozc が選んだ表記を orthographic baseline として保持し、`東京 -> Tokyo`、`コンピュータ -> computer` のように Zenz だけが新しい英字表記を持ち込む場合は、文節へ安全に逆投影できる範囲で該当部分だけ通常 Mozc 表記へ戻す。`GitHub`、`iPhone`、`AI`、`C++`、`GPT-5` など、通常 Mozc がすでに選んでいる Latin / technical token は維持する
 - ASCII の数字リテラル（符号付き整数・小数を含む）について、通常 Mozc の preedit から抽出する場合は、出力に数字があるだけでは保護せず、変換セグメントの読み側にも対応する数値トークンが確認できる場合に保護する。ユーザー辞書由来など、別の根拠に基づく保護は維持する。保護対象の数字は Zenz prompt 内で placeholder 化せず、`100円` や `スマートフォン1台` のような明示入力数字と非日本語の隣接境界を維持する。一方、`いつかきっと` → `5日キット` のように読みから生成された数字は Zenz の補正を妨げない。同じ数字が混在する場合は、安全に対応位置を確認できる範囲だけ読み由来の数字の変更を許可する
 - Zenz が `（ ）` / `( )`、`？` / `?`、`！` / `!`、`：` / `:` などの記号幅・記号スタイルを正規化して返した場合でも、元の未確定文字列または通常 Mozc ライブ変換結果でユーザーが使っていた表記へ復元
@@ -278,7 +278,7 @@ Zenz feedback learning は、完全な読み、完全な候補、粗い文脈ク
 
 シークレットモードでは、Zenz のローカル推論自体は継続しますが、Zenz feedback personalization は無効になります。保存済み feedback は候補 ranking、session-level fast path、feedback decision に参照せず、新しい `accepted` / `rejected` / `accepted_rollback` feedback も保存しません。既存の feedback TSV は削除せず、シークレットモードを終了すると再び利用できます。
 
-Windows TSF の `IS_PRIVATE` は、Mozkey のシークレットモードとは別の privacy signal として扱います。Chrome Incognito、Edge InPrivate、Firefox Private Browser など、入力欄の TSF input scope に `IS_PRIVATE` が含まれる場合、保存済みの Mozc 学習履歴（変換・サジェスト）と Zenz feedback は読み取り可能なまま維持し、Zenz のローカル推論も継続します。一方、その private input を起点とする新しい Mozc history、サジェスト履歴、Zenz feedback、および Zenz から Mozc history への永続学習は書き込みません。既存の学習データ自体は削除しません。`IS_PRIVATE` と password input scope は別に扱い、password field の既存の保護は維持します。
+Windows TSF の `IS_PRIVATE` は、Mozcot のシークレットモードとは別の privacy signal として扱います。Chrome Incognito、Edge InPrivate、Firefox Private Browser など、入力欄の TSF input scope に `IS_PRIVATE` が含まれる場合、保存済みの Mozc 学習履歴（変換・サジェスト）と Zenz feedback は読み取り可能なまま維持し、Zenz のローカル推論も継続します。一方、その private input を起点とする新しい Mozc history、サジェスト履歴、Zenz feedback、および Zenz から Mozc history への永続学習は書き込みません。既存の学習データ自体は削除しません。`IS_PRIVATE` と password input scope は別に扱い、password field の既存の保護は維持します。
 
 さらに、リリース時には Mozc core runtime binaries にテレメトリ、アップデータ、クラッシュアップロード、使用統計関連の危険な marker が含まれないことを確認します。
 
@@ -342,7 +342,7 @@ macOS の Zenz 同梱構成では、Mozc から scorer へユーザーごとの 
 
 ローマ字入力設定から、プリセットを選択できます。
 
-内蔵のプリセットを選択した場合、規則を変更せずに使用している間は Mozkey 更新時の同梱プリセット変更に追従します。**ユーザーが規則を編集した場合は、その内容を優先し、更新で上書きしません。** 個人用プリセットは名前を付けて保存でき、新規保存・上書き・名前変更・ファイルへの書き出し・削除が可能です。プリセット管理画面とローマ字テーブル編集画面でキャンセルした変更は保存されません。
+内蔵のプリセットを選択した場合、規則を変更せずに使用している間は Mozcot 更新時の同梱プリセット変更に追従します。**ユーザーが規則を編集した場合は、その内容を優先し、更新で上書きしません。** 個人用プリセットは名前を付けて保存でき、新規保存・上書き・名前変更・ファイルへの書き出し・削除が可能です。プリセット管理画面とローマ字テーブル編集画面でキャンセルした変更は保存されません。
 
 編集画面では、入力キー・出力を大文字小文字を区別せずに検索できます。「前へ」「次へ」および検索欄での Enter で一致行を移動し、現在の一致行を枠線で強調します。検索は規則を並べ替えたりフィルターで隠したりせず、**入力順序と挿入位置を維持**します。検索欄で Enter を押しても編集画面は閉じません。
 
@@ -358,7 +358,7 @@ macOS の Zenz 同梱構成では、Mozc から scorer へユーザーごとの 
 
 ### 英字救済サジェストと日本語・英字の混在入力
 
-Mozkey は、英字の固有名詞や技術用語を入力できるよう、ローマ字の生打鍵列を救済候補として提示できます。未解決のローマ字入力中は通常、サジェストウィンドウのちらつきを避けるため直前の候補を保持しますが、表示中に古い英字救済候補が含まれる場合は、候補の値と実際の選択・確定先が食い違わないよう再生成します。例えば `AIde` に続けて `v` を入力しても、古い `AIde` を残さないようにします。
+Mozcot は、英字の固有名詞や技術用語を入力できるよう、ローマ字の生打鍵列を救済候補として提示できます。未解決のローマ字入力中は通常、サジェストウィンドウのちらつきを避けるため直前の候補を保持しますが、表示中に古い英字救済候補が含まれる場合は、候補の値と実際の選択・確定先が食い違わないよう再生成します。例えば `AIde` に続けて `v` を入力しても、古い `AIde` を残さないようにします。
 
 日本語の読みの後に英字が続く場合は、例えば `mouGoogle` から作られる未確定表示 `もうGoogle` を、予測器が生成していなくても候補として補い、元の打鍵列 `mouGoogle` より優先することがあります。ただし、日本語部分が2文字以上で、対応するローマ字部分が3バイト以上あり、辞書にその読みが存在し、英字末尾と生打鍵列が一致する場合に限る保守的な判定です。`iPhone`、`iPad`、`aGoogle` のような短い読みや、`azooKey` のように辞書で確認できない読みでは、英字救済を優先します。すべての入力意図を判定するものではありません。
 
@@ -366,7 +366,7 @@ Mozkey は、英字の固有名詞や技術用語を入力できるよう、ロ�
 
 ### 外部辞書（TSV ファイルの動的読み込み）
 
-外部の TSV ファイルを登録すると、その内容を Mozkey の変換候補として利用できます。
+外部の TSV ファイルを登録すると、その内容を Mozcot の変換候補として利用できます。
 **一度インポートして終わりではなく、ファイルの変更が自動的に反映されます。**
 商品マスター、製品型番、顧客番号、連絡先、定型文など、IME の外で管理しているデータを
 日本語入力から呼び出せます。Git で管理した辞書や、外部プログラムが生成する TSV にも利用できます。
@@ -374,7 +374,7 @@ Mozkey は、英字の固有名詞や技術用語を入力できるよう、ロ�
 #### 使い方
 
 1. UTF-8 の TSV ファイルを用意し、1 行に「読み」と「候補」をタブで区切って記述します。
-2. Mozkey の設定画面の「辞書」タブから **「外部辞書の設定…」** を開きます。ユーザー辞書ツールの「外部辞書の設定」からも開けます。
+2. Mozcot の設定画面の「辞書」タブから **「外部辞書の設定…」** を開きます。ユーザー辞書ツールの「外部辞書の設定」からも開けます。
 3. 「追加…」または一覧へのドラッグ＆ドロップでファイルを登録します。複数ファイルをまとめて追加でき、登録済みのファイルはスキップされます。フォルダーや Web URL は登録されません。辞書を選択して「編集…」を押すか、一覧をダブルクリックすると、任意の辞書名と一致方式を設定できます。
 4. 「外部辞書を使用する」を有効にして「決定」を押します。設定画面から開いた場合は、設定画面側でも保存してください。
 5. 読みを入力して通常の変換操作を行い、外部辞書の候補を選択します。
@@ -456,9 +456,9 @@ Mozkey は、英字の固有名詞や技術用語を入力できるよう、ロ�
 ```
 
 `ぎっと` や `めーる` を通常変換して、必要な文字列を候補から選択します。
-Mozkey は文字列を入力するだけで、コマンドを実行することはありません。
+Mozcot は文字列を入力するだけで、コマンドを実行することはありません。
 商品マスターなどから一覧用・個別用の読みを含む TSV を外部プログラムで生成・更新することもできます。
-Mozkey 自体が外部の業務システムに直接接続するわけではなく、ローカルの TSV を読み込みます。
+Mozcot 自体が外部の業務システムに直接接続するわけではなく、ローカルの TSV を読み込みます。
 同一読みの外部辞書候補は統合後で最大64件です。1ファイル内で同じ読みの異なる候補が64件を超えると読み込みに失敗するため、大きな一覧は分類して別の読みを割り当ててください。
 
 #### 活用例：リアルタイム情報との連携
@@ -478,16 +478,16 @@ Mozkey 自体が外部の業務システムに直接接続するわけではな�
 1. 外部プログラムでデータを取得し、UTF-8 の2列 TSV に整形します。候補に含まれるタブ・改行は取り除き、必要に応じて情報源や取得日時を付記します。
 2. 生成したファイルを外部辞書として登録します。これらの用途では、通常は完全一致で十分です。
 3. 外部プログラムで同じパスの TSV を定期的に更新します。同じディレクトリに一時ファイルを生成し、書き込み完了後に置き換える方法を推奨します。
-4. 更新が反映された後に、読みを入力して新たに通常変換を行います。辞書の再登録や Mozkey の再起動は不要です。
+4. 更新が反映された後に、読みを入力して新たに通常変換を行います。辞書の再登録や Mozcot の再起動は不要です。
 
-Mozkey 自体が API に接続したり、入力した読みを外部サービスへ送信したりする機能ではありません。
-外部プログラムによる取得間隔と Mozkey によるファイルの変更検出（通常約3秒以内）は別です。表示中の候補が自動で書き換わるわけではなく、情報の即時性や正確性は保証しません。
+Mozcot 自体が API に接続したり、入力した読みを外部サービスへ送信したりする機能ではありません。
+外部プログラムによる取得間隔と Mozcot によるファイルの変更検出（通常約3秒以内）は別です。表示中の候補が自動で書き換わるわけではなく、情報の即時性や正確性は保証しません。
 取得や読み込みに失敗すると古い情報が残る場合があるため、外部プログラム側で有効期限や取得失敗時の扱いを管理してください。信頼できるデータ源とプログラムを使用し、個人情報などの取り扱いにも注意してください。
 
 #### 動作と制限
 
 - 初期状態では無効です。最大32ファイルを登録できます。完全一致候補はファイル一覧の上から順に追加し、前方一致候補は完全一致候補の後に登録された読みの UTF-8 バイト順で追加します。同じ読みと候補の組み合わせは重複排除され、同じ候補文字列を繰り返し追加しません。
-- ファイルはバックグラウンドで監視され、通常は約3秒以内に変更が検出されます。再構築した辞書は完成後に公開し、変換側は再構築中も公開済みの辞書を利用できます。変換時の辞書検索でファイルを読み込むことはなく、Mozkey は登録元の TSV を書き換えません。
+- ファイルはバックグラウンドで監視され、通常は約3秒以内に変更が検出されます。再構築した辞書は完成後に公開し、変換側は再構築中も公開済みの辞書を利用できます。変換時の辞書検索でファイルを読み込むことはなく、Mozcot は登録元の TSV を書き換えません。
 - 読み込みに失敗した場合（ファイルが一時的に消失した場合を含む）は、そのファイルの最後に正常に読み込んだ内容を保持します。登録解除または機能の無効化によって外部辞書の寄与を停止できます。
 - 通常の変換対象全体の読み（最大16文節）を照合します。入力途中の文節だけを対象とする検索や、中間一致・曖昧一致、語彙の形態素解析への追加、予測・サジェスト用の辞書ではありません。
 - 前方一致は3文字（Unicode コードポイント）以上で、前方一致を許可したファイルの登録語が対象です。1回の検索につき最大10候補、最大256件の候補参照を調べるため、10件未満になる場合もあります。完全一致候補の上限はこれとは別に64件です。
@@ -518,7 +518,7 @@ Mozkey 自体が API に接続したり、入力した読みを外部サービ�
 
 ### 辞書コスト検索（Windows / macOS・読み取り専用）
 
-Windows / macOS 版では、**Mozkey の設定画面 →「辞書」タブ → 最下部の「辞書の解析」→「辞書コスト検索（読み取り専用）…」** から辞書エントリを調べられます。実行中の Mozkey サーバー（macOS では Converter）に問い合わせる機能で、検索のためにサーバーを起動・再起動することはありません。サーバーが停止している場合は、通常の日本語入力で起動してから検索してください。
+Windows / macOS 版では、**Mozcot の設定画面 →「辞書」タブ → 最下部の「辞書の解析」→「辞書コスト検索（読み取り専用）…」** から辞書エントリを調べられます。実行中の Mozcot サーバー（macOS では Converter）に問い合わせる機能で、検索のためにサーバーを起動・再起動することはありません。サーバーが停止している場合は、通常の日本語入力で起動してから検索してください。
 
 - 読みを完全一致で検索し、システム辞書とユーザー辞書のエントリを一覧表示します。例えば「はし」で検索できます。
 - 辞書の区分、読み、表記、単語コスト、左文脈ID、右文脈ID、属性ビットを確認できます。列見出しで並べ替えでき、コストやIDなどの数値列は数値順に並びます。
@@ -603,7 +603,7 @@ Windows 版では、Zenz request は `mozc_server` から Windows named pipe 経
 
 Windows の Zenz named-pipe 通信は、接続・request/response I/O を有限の deadline で扱い、停止時には待機中の I/O を明示的に解除します。scorer または peer が応答しない場合でも Zenz worker / scorer が無期限に待機せず、stall から復帰した後は次の request を処理できるようにしています。macOS の Unix-domain socket 経路でも、停止時に待機中の poll を明示的に解除します。
 
-Windows の scorer は `FILE_FLAG_FIRST_PIPE_INSTANCE` で同名のパイプが先に作成されていた場合の起動を拒否し、`PIPE_REJECT_REMOTE_CLIENTS` でリモート接続を拒否します。パイプのアクセス制御は SYSTEM と現在のユーザーに限定します。クライアント側では、接続したパイプハンドルから Windows が返すサーバープロセス ID を取得し、同じ Windows セッション・ユーザー SID と、Mozkey の実行ディレクトリにある `mozc_zenz_scorer.exe` の実行イメージパスを照合してから要求ヘッダーと入力プロンプトを送信します。照合に失敗した場合は送信を中止し、Zenz 補正を採用しません。scorer が停止している場合は、後続の補正要求で再起動を試みます。
+Windows の scorer は `FILE_FLAG_FIRST_PIPE_INSTANCE` で同名のパイプが先に作成されていた場合の起動を拒否し、`PIPE_REJECT_REMOTE_CLIENTS` でリモート接続を拒否します。パイプのアクセス制御は SYSTEM と現在のユーザーに限定します。クライアント側では、接続したパイプハンドルから Windows が返すサーバープロセス ID を取得し、同じ Windows セッション・ユーザー SID と、Mozcot の実行ディレクトリにある `mozc_zenz_scorer.exe` の実行イメージパスを照合してから要求ヘッダーと入力プロンプトを送信します。照合に失敗した場合は送信を中止し、Zenz 補正を採用しません。scorer が停止している場合は、後続の補正要求で再起動を試みます。
 
 この保護は OS が報告するプロセス情報と、一般ユーザーが実行ファイルを置き換えられないインストール先を前提とします。同一ユーザー権限での任意コード実行や管理者権限の侵害に対する完全な認証ではありません。Windows x64 では通常変換・scorer 自動復旧・別プロセスによる偽サーバー拒否を検証していますが、この変更の Windows ARM64 実機検証は未実施です。
 
@@ -637,7 +637,7 @@ Zenz 出力は表示前に検証されます。空出力、短すぎる入力、
 
 通常変換の絵文字候補を第1候補へ学習で昇格させない [`EmojiRewriter` の順位制御](#絵文字候補の第1候補抑制) は、これとは別の機能です。
 
-通常 Mozc ライブ変換で現在の結果として現れているユーザー辞書由来候補や ASCII / mixed-script 表記は、Zenz 採用時に保護されます。ASCII / mixed-script 表記は、読みを安全に特定できる場合に Zenz prompt 内で一時 placeholder 化し、Zenz 応答後に元の表記へ復元します。これにより、`もずきー -> Mozkey` のような表記が `モズキー` のように上書きされることを避けつつ、対象語の前後にある文の補正は採用できるようにしています。
+通常 Mozc ライブ変換で現在の結果として現れているユーザー辞書由来候補や ASCII / mixed-script 表記は、Zenz 採用時に保護されます。ASCII / mixed-script 表記は、読みを安全に特定できる場合に Zenz prompt 内で一時 placeholder 化し、Zenz 応答後に元の表記へ復元します。これにより、`もずこっと -> Mozcot` のような表記が `モズコット` のように上書きされることを避けつつ、対象語の前後にある文の補正は採用できるようにしています。
 
 通常 Mozc が選んだ表記は、Zenz 採用時の orthographic baseline としても扱います。Zenz だけが `東京 -> Tokyo` や `コンピュータ -> computer` のような Latin 表記を新たに導入したり、通常 Mozc が選んだ Latin / technical token を削除・変形したりした場合、文節境界へ安全に逆投影できるときは問題のある文節だけを通常 Mozc の表記へ戻し、ほかの Zenz 補正は維持します。安全に逆投影できない場合や、保存していた baseline 文節が欠落・不整合な場合は、表記上安全でない遷移を含む Zenz 結果を採用しません。一方、通常 Mozc がすでに `GitHub`、`iPhone`、`AI`、`C++`、`GPT-5`、`UTF-8`、`HTTP/2`、`Windows11` などを選んでいる場合、それらは正当な baseline として維持します。
 
@@ -649,7 +649,7 @@ ASCII の数字リテラルは、Latin / technical identity とは別に扱い�
 
 また、Zenz が括弧、疑問符、感嘆符、一部の全角 ASCII 記号 などを正規化して返した場合でも、採用前にユーザー可視の記号スタイルを復元します。これは全角化ではなく、現在の未確定文字列または通常 Mozc ライブ変換結果に現れていた表記の保存です。たとえば `（テスト）` は `（ ）` のまま、`(test)` は `( )` のまま維持します。URL、path、ASCII token 風の文脈では、ASCII 記号を不用意に全角化しないよう保守的に扱います。
 
-さらに、Zenz が左文脈の文体などを引き継いで、現在の未確定文字列や通常 Mozc ライブ変換結果にない文末・表現記号を末尾へ追加する場合があります。Mozkey は `！` / `!`、`？` / `?`、`。`、`…`、`〜` などについて、現在の未確定文字列と通常 Mozc ライブ変換結果の末尾に既にある数を上限として、超過した末尾記号だけを採用前に取り除きます。これにより、漢字・語彙などの Zenz 補正は残しつつ、文脈だけから追加された余分な末尾記号を抑制します。文中の記号はこの repair の対象にしません。
+さらに、Zenz が左文脈の文体などを引き継いで、現在の未確定文字列や通常 Mozc ライブ変換結果にない文末・表現記号を末尾へ追加する場合があります。Mozcot は `！` / `!`、`？` / `?`、`。`、`…`、`〜` などについて、現在の未確定文字列と通常 Mozc ライブ変換結果の末尾に既にある数を上限として、超過した末尾記号だけを採用前に取り除きます。これにより、漢字・語彙などの Zenz 補正は残しつつ、文脈だけから追加された余分な末尾記号を抑制します。文中の記号はこの repair の対象にしません。
 
 日本語のみのユーザー辞書語は、自然な読みを Zenz prompt に残します。通常 Mozc が選択した候補の辞書ノード経路から読み・表記・位置が整合する辞書語を保護し、経路情報がなくても明示登録語が表示文節の読み・表記と安全に対応する場合は保護対象にできます。辞書検索で自動生成された活用形が見つかるだけでは、保護の根拠にしません。例えば、形容詞「よい」の登録だけを理由に、別の文法構造である「風邪ひかないように」の「ように」に対する文脈補正が妨げられることを抑制します。
 
@@ -663,11 +663,11 @@ Windows TSF の password input scope と macOS の Secure Event Input では、a
 
 #### システム辞書由来の固有名詞と検証済み姓名の保護
 
-Zenz が、Mozc の通常変換で正しく選択された人名・地名・組織名などを別の表記へ変更してしまう場合があります。Mozkey は、実際に選択された候補の辞書ノードから品詞・読み・表記・位置情報を調べ、十分な根拠があり、保護方針の対象となる固有名詞スパンを保護します。ユーザー辞書の登録語は、従来からの別の保護経路でも扱います。
+Zenz が、Mozc の通常変換で正しく選択された人名・地名・組織名などを別の表記へ変更してしまう場合があります。Mozcot は、実際に選択された候補の辞書ノードから品詞・読み・表記・位置情報を調べ、十分な根拠があり、保護方針の対象となる固有名詞スパンを保護します。ユーザー辞書の登録語は、従来からの別の保護経路でも扱います。
 
 地名については、複数ノードの「秋田 + 市」のような構成に加え、単一の辞書ノードが「秋田市」を表す場合にも対応しています。単一ノードでは地域固有名詞の左品詞と、`区`・`市`・`府`・`村`・`町`・`県`・`郡`・`駅`の種別を持つ地域接尾辞の右品詞を照合し、読み・表記の末尾がその種別と整合する場合だけ固有名詞候補として認識します。単に表記が「市」などで終わるだけでは保護根拠にしません。
 
-ただし、辞書上の地名であることは、入力文中でも地名が正解であることを意味しません。例えば `きょうと` は「京都」と「今日と」、`あきたし` は「秋田市」と「飽きたし」の両方に解釈できます。このような曖昧性を考慮し、Mozkey は **地名のみと判定されたシステム辞書由来の固有名詞スパンの強制保護を既定で無効化** しています。単一ノード・複数ノードの地名の検出、地名辞書、通常の Mozc 変換は維持し、Zenz が文脈に応じた表記を選べる余地を残します。人名・組織名などを含む混合スパンや地名と判定できないスパンには従来の保護方針が適用されます。ユーザー辞書保護、検証済み姓名の代理語処理、Zenz の出力検証も維持され、正しい変換を保証するものではありません。
+ただし、辞書上の地名であることは、入力文中でも地名が正解であることを意味しません。例えば `きょうと` は「京都」と「今日と」、`あきたし` は「秋田市」と「飽きたし」の両方に解釈できます。このような曖昧性を考慮し、Mozcot は **地名のみと判定されたシステム辞書由来の固有名詞スパンの強制保護を既定で無効化** しています。単一ノード・複数ノードの地名の検出、地名辞書、通常の Mozc 変換は維持し、Zenz が文脈に応じた表記を選べる余地を残します。人名・組織名などを含む混合スパンや地名と判定できないスパンには従来の保護方針が適用されます。ユーザー辞書保護、検証済み姓名の代理語処理、Zenz の出力検証も維持され、正しい変換を保証するものではありません。
 
 地名保護の実装は残しており、ソースビルド時に `src/session/zenz_adoption_policy.h` の `kProtectSystemGeographicNames` を `true` に変更して再ビルドすると従来の保護方針に戻せます。再有効化時には、辞書監査で一般語・活用形との競合を確認した60組の地名について、既存の **読み全体と表記の完全一致** による例外も引き続き適用されます。この例外リストはすべての衝突を網羅するものではありません。定数の既定値は `false` であり、設定画面から変更する項目ではありません。
 
@@ -689,7 +689,7 @@ Zenz が、Mozc の通常変換で正しく選択された人名・地名・組�
 | **A：Zenz 補正の採用・却下を記録する** | ローカル TSV の accepted / rejected 観測 | 新たなフィードバックを記録しない。すでに保存済みの記録は削除しない |
 | **B：記録したフィードバックを変換に自動利用する** | 保存済み記録に基づく候補順位調整、ライブ変換での高速再利用、統計的自動ブロック | 自動適用を行わない。明示的な手動ブロック（hard reject）は引き続き有効 |
 
-A・B・C は相互に独立しています。例えば **A=OFF / B=ON** なら既存データの利用だけを続けられ、**A=OFF / C=ON** ならフィードバック TSV を増やさずに Mozc 変換履歴への追加学習を行えます。新規 Mozkey 設定では3つとも ON が既定です。旧統合設定を保存済みの場合は、新項目がまだ明示されていないときだけその値を引き継ぎ、設定済みの新項目は上書きしません。
+A・B・C は相互に独立しています。例えば **A=OFF / B=ON** なら既存データの利用だけを続けられ、**A=OFF / C=ON** ならフィードバック TSV を増やさずに Mozc 変換履歴への追加学習を行えます。新規 Mozcot 設定では3つとも ON が既定です。旧統合設定を保存済みの場合は、新項目がまだ明示されていないときだけその値を引き継ぎ、設定済みの新項目は上書きしません。
 
 A が ON の場合でも、Zenz 補正を表示しただけでは記録しません。Enter や句読点・記号の単打確定、または明示的な手動 Zenz 補正後の次の通常文字入力で表示結果を確定した場合に、full-sequence accepted feedback を TSV へ追加します。自動ライブ補正中に入力を続けただけでは採用の確定とみなしません。C による Mozc 履歴の学習は別の保存先・条件で動作します。
 
@@ -795,7 +795,7 @@ Zenz ライブ補正では、Zenzai v3/v3.2 の特殊トークン形式に沿っ
 
 句読点・記号の単打確定でも、直前の通常変換確定による学習は短い取り消し可能期間に保持されます。確定直後に現在のキー設定から `Revert` / `Undo` が実行された場合、辞書タブの「変換確定直後の取り消しによる学習削除」が ON ならその学習を取り消し、OFF なら保持します。`CancelLastLearning` はこの設定に関係なく学習だけを取り消します。`IMEOff` / `MakeSureIMEOff` など、取り消しではない確定後の操作は学習を保持します。
 
-Mozkey による Undo 履歴がない場合、Ctrl+Z などがアプリケーションへ渡されることがあります。この場合、アプリケーション独自の Undo が実際に成功したかを Mozkey が一律に判定できるわけではなく、**アプリ側で文字が消えたことと、IME 側の学習が削除されたことは必ずしも一致しません**。
+Mozcot による Undo 履歴がない場合、Ctrl+Z などがアプリケーションへ渡されることがあります。この場合、アプリケーション独自の Undo が実際に成功したかを Mozcot が一律に判定できるわけではなく、**アプリ側で文字が消えたことと、IME 側の学習が削除されたことは必ずしも一致しません**。
 
 ### 打ち間違いの訂正学習
 
@@ -829,13 +829,13 @@ Mozkey による Undo 履歴がない場合、Ctrl+Z などがアプリケーシ
 
 学習だけを取り消したい場合は、キー設定エディタの **「入力文字なし（Precomposition）」** に `CancelLastLearning` を任意のキーへ割り当ててください。これは**標準のキー割り当てではありません**。`Composition` / `Conversion` 状態向けのコマンドではなく、確定後の短い取り消し可能期間に残る学習を対象とします。たとえばカスタム設定で `Precomposition + Ctrl Shift Backspace -> CancelLastLearning` と割り当てられます。
 
-この仕組みは確定直後に保持している可逆状態を対象とするもので、過去の任意の学習記録や、取り消し可能期間が過ぎた学習を遡って削除する機能ではありません。また、アプリケーション独自の Ctrl+Z が成功したかを必ず検知できるわけではありません。アプリ側へキーが渡された場合、その Undo 結果と Mozkey の学習削除は独立していることがあります。
+この仕組みは確定直後に保持している可逆状態を対象とするもので、過去の任意の学習記録や、取り消し可能期間が過ぎた学習を遡って削除する機能ではありません。また、アプリケーション独自の Ctrl+Z が成功したかを必ず検知できるわけではありません。アプリ側へキーが渡された場合、その Undo 結果と Mozcot の学習削除は独立していることがあります。
 
 なお、既存の履歴補正処理には、確定文字列の末尾だけを修正したとき、残った部分の履歴を維持し、削除された末尾に対応する履歴を調整する経路もあります。たとえば `いしとは` → `医師とは` の確定後に末尾の `とは` だけを削除した場合です。ただし、すべてのアプリケーションや文字削除方法で部分削除を自動識別・補償できるわけではありません。
 
 ### サジェスト確定時の全文読み・文節単位の学習
 
-入力途中の短い読みから、より長い文章のサジェストを**明示的に選んで確定した場合**、Mozkey は候補が保持する全文の読みを確認し、通常変換で得られる候補と文節構造を使って、ユーザーセグメント履歴に表記選好を反映できるようにしています。
+入力途中の短い読みから、より長い文章のサジェストを**明示的に選んで確定した場合**、Mozcot は候補が保持する全文の読みを確認し、通常変換で得られる候補と文節構造を使って、ユーザーセグメント履歴に表記選好を反映できるようにしています。
 
 たとえば `わたし` の入力中に、全文の読みが `わたしのなまえ` である `私の名前` がサジェストとして表示され、それを選んで確定した場合、読みと表記の対応を検証できた文節について、その後の通常変換へ選択履歴を反映します。入力した短い接頭部分だけを、全文の読みと取り違えて学習することは避けます。
 
@@ -947,11 +947,11 @@ ZenzConversion + Ctrl Delete -> BlockVisibleZenzCorrection
 
 通常変換中の候補を右クリックし、**「先頭に固定」**を選ぶと、その読みの第1候補として優先できます。固定した候補はその場で先頭へ移動し、候補の補助表示に **「固」** が付きます。固定済みの候補では右クリックメニューが **「固定を解除」** に切り替わります。解除直後はマークを更新し、通常の候補順位には次回の変換から戻ります。
 
-固定は**読みと候補の表記の組**で保存します。同じ読みで別の候補を固定した場合は、その読みの固定先を置き換えます。保存先は Mozkey のユーザープロファイル内の `pinned_candidates.tsv` で、変換履歴やユーザー辞書とは別に管理します。固定・解除は通常の学習履歴を直接書き換えません。
+固定は**読みと候補の表記の組**で保存します。同じ読みで別の候補を固定した場合は、その読みの固定先を置き換えます。保存先は Mozcot のユーザープロファイル内の `pinned_candidates.tsv` で、変換履歴やユーザー辞書とは別に管理します。固定・解除は通常の学習履歴を直接書き換えません。
 
 **対象と制約：** 1 文節の通常変換で、現在の候補一覧に表示されている有効な通常候補が対象です。複数文節、予測・サジェスト、文字種変換などのメタ候補、コマンド候補、ライブ変換中や Zenz 補正結果の表示中は、新たな固定の対象外です。固定先の候補がその読みの候補一覧に存在しない場合、固定情報だけから候補を生成しません。シークレットモードやパスワード入力中の固定操作も受け付けません。
 
-候補のID・読み・表記・現在の変換状態を保存前に検証して、古くなった候補IDや対象外候補による誤登録を防ぎます。保存ファイルが不正な場合は既存データを不用意に上書きせず、協調する Mozkey プロセス間の更新にはOSのファイルロックを使用します。ただし、古いMozkey版や外部エディターなど、同じロックを使わない書き込みとの競合は防げません。
+候補のID・読み・表記・現在の変換状態を保存前に検証して、古くなった候補IDや対象外候補による誤登録を防ぎます。保存ファイルが不正な場合は既存データを不用意に上書きせず、協調する Mozcot プロセス間の更新にはOSのファイルロックを使用します。ただし、古いMozcot版や外部エディターなど、同じロックを使わない書き込みとの競合は防げません。
 
 この機能は Mozc の通常変換候補の順位を調整するもので、Zenz が独立生成した表記を強制的に置き換えるものではありません。また、ピン留め自体は任意の候補を辞書に新規登録する機能ではありません。
 
@@ -1032,17 +1032,17 @@ Shift などによって半角英数字の**一時入力モード**に切り替�
 
 ### Windows 既定 IME 設定
 
-Windows 版では、設定画面の「その他の設定」→「既定の IME」から、Mozkey を Windows の既定 IME として明示的に設定できます。
+Windows 版では、設定画面の「その他の設定」→「既定の IME」から、Mozcot を Windows の既定 IME として明示的に設定できます。
 
 この操作はログオン時に自動実行されるものではなく、ユーザーが設定ボタンを押した場合だけ実行されます。
 
 設定時には、変更前の Windows 既定 IME の上書き設定と、日本語入力方式リストの順序を保存します。「以前の Windows 既定 IME 設定に戻す...」ボタンを押すと、保存していた設定へ戻します。
 
-すでに Mozkey が既定 IME として設定されている場合や、未復元のバックアップが残っている場合は、変更前の復元点を上書きしないようにしています。
+すでに Mozcot が既定 IME として設定されている場合や、未復元のバックアップが残っている場合は、変更前の復元点を上書きしないようにしています。
 
 ### Windows IME アイコン設定
 
-Windows 版では、設定画面から Mozkey の IME アイコンを切り替えられます。
+Windows 版では、設定画面から Mozcot の IME アイコンを切り替えられます。
 
 選択肢は以下です。
 
@@ -1053,7 +1053,7 @@ Windows 版では、設定画面から Mozkey の IME アイコンを切り替�
 
 「モノクロ（ライト・ダーク対応）」は、既存の黒モノクロアイコンの形状を維持しつつ、透明背景側に細い白の逆色エッジを加えた静的アイコンです。ライト / ダークのどちらでも視認しやすくするためのもので、Windows のシステムテーマに応じてアイコン自体を切り替える機能ではありません。
 
-この設定は、Windows の TSF language profile に登録されている Mozkey の `IconFile` / `IconIndex` を更新し、タスクバーや IME 一覧に表示される IME アイコンへ反映します。
+この設定は、Windows の TSF language profile に登録されている Mozcot の `IconFile` / `IconIndex` を更新し、タスクバーや IME 一覧に表示される IME アイコンへ反映します。
 
 適用時には、管理者権限の確認が表示される場合があります。また、Windows 側のアイコン cache や入力方式一覧の更新タイミングにより、タスクバーや IME 一覧のアイコンがすぐに更新されない場合があります。その場合は Windows を再起動してください。
 
@@ -1065,7 +1065,7 @@ Windows 版では、Windows Search の検索 UI のような immersive TSF 環�
 
 一方、まだ候補がフォーカスされていない passive なサジェストでは、mouse-down だけでは候補のハイライトや通常変換状態への移行を行いません。押されたサジェストの candidate ID をその mouse gesture 中だけ保持し、mouse-up 時に `SUBMIT_CANDIDATE` として確定します。
 
-ライブ変換中の passive Suggestion は、画面に表示する候補を通常の live-conversion context とは別の cloned `ImeContext` で生成します。そのため、表示された Suggestion と通常変換候補で同じ数値の candidate ID が別の候補を指す場合があります。Mozkey は表示した Suggestion を生成した cloned context も保持し、mouse-up 時の candidate ID をその同じ converter state で解決することで、画面上で押した Suggestion とは別の通常変換候補が確定されることを防ぎます。
+ライブ変換中の passive Suggestion は、画面に表示する候補を通常の live-conversion context とは別の cloned `ImeContext` で生成します。そのため、表示された Suggestion と通常変換候補で同じ数値の candidate ID が別の候補を指す場合があります。Mozcot は表示した Suggestion を生成した cloned context も保持し、mouse-up 時の candidate ID をその同じ converter state で解決することで、画面上で押した Suggestion とは別の通常変換候補が確定されることを防ぎます。
 
 サジェストを押したまま候補外へ移動して mouse-up した場合は確定せず、通常候補のクリック操作は従来の挙動を維持します。
 
@@ -1124,11 +1124,11 @@ Windows 版の IME 切り替えインジケータは、設定画面から「シ�
 
 ### Windows TSF プライベート入力（`IS_PRIVATE`）
 
-Windows 版では、TSF input scope に `IS_PRIVATE` が含まれる入力を、Mozkey のシークレットモードとは別の private-input 状態として扱います。Chrome Incognito、Edge InPrivate、Firefox Private Browser など、この scope を通知する環境では、既存の Mozc 学習履歴や Zenz feedback を候補生成・ranking に利用でき、Zenz のローカル推論も継続しますが、その private input を起点とする新しい永続学習は保存しません。
+Windows 版では、TSF input scope に `IS_PRIVATE` が含まれる入力を、Mozcot のシークレットモードとは別の private-input 状態として扱います。Chrome Incognito、Edge InPrivate、Firefox Private Browser など、この scope を通知する環境では、既存の Mozc 学習履歴や Zenz feedback を候補生成・ranking に利用でき、Zenz のローカル推論も継続しますが、その private input を起点とする新しい永続学習は保存しません。
 
 具体的には、通常の `DEFAULT_HISTORY` はその request だけ `READ_ONLY` 相当として扱い、既存履歴の読み取りを維持したまま Mozc history / サジェスト履歴への新規書き込みを止めます。Zenz feedback も保存済みデータの読み取りは維持しますが、新しい feedback の保存と、accepted Zenz 結果から Mozc history への追加学習は行いません。もともと `READ_ONLY` / `NO_HISTORY` に設定されている場合は、その設定を上書きしません。
 
-private input 中は、Windows のタスクバーに表示される入力モードアイコンと IME 切り替えインジケータに小さな盾を重ねて表示します。この盾は TSF `IS_PRIVATE` の状態を示すもので、Mozkey のシークレットモードだけでは表示しません。タスクバー側の通常入力モード文字、private の盾、IME 無効時の `×` は Windows のシステムテーマに合わせて黒 / 白を切り替え、テーマ変更にも追従します。IME 無効状態では `×` 表示を優先します。
+private input 中は、Windows のタスクバーに表示される入力モードアイコンと IME 切り替えインジケータに小さな盾を重ねて表示します。この盾は TSF `IS_PRIVATE` の状態を示すもので、Mozcot のシークレットモードだけでは表示しません。タスクバー側の通常入力モード文字、private の盾、IME 無効時の `×` は Windows のシステムテーマに合わせて黒 / 白を切り替え、テーマ変更にも追従します。IME 無効状態では `×` 表示を優先します。
 
 ### 縦書き対応（Windows / macOS）
 
@@ -1196,7 +1196,7 @@ system dictionary の強化
 
 この fork では、外部辞書を元に Mozc の system dictionary を強化するための生成スクリプトを追加しています。
 
-また、外部辞書とは別に、Mozkey 独自の小さな manual override 辞書で、日常語彙・実務語彙・外来語・英語綴り候補を段階的に補強します。通常の日本語語彙は自然な第一候補として、英語綴り候補は第一候補ではなく補助候補として出ることを重視します。評価方針と検証手順は [Koyasi Dictionary Data](src/data/dictionary_koyasi/README.md) から参照できます。
+また、外部辞書とは別に、Mozcot 独自の小さな manual override 辞書で、日常語彙・実務語彙・外来語・英語綴り候補を段階的に補強します。通常の日本語語彙は自然な第一候補として、英語綴り候補は第一候補ではなく補助候補として出ることを重視します。評価方針と検証手順は [Koyasi Dictionary Data](src/data/dictionary_koyasi/README.md) から参照できます。
 
 daily local 辞書は主に以下を元に生成できます。
 
@@ -1211,7 +1211,7 @@ daily local 辞書は主に以下を元に生成できます。
   - 人名・芸名・活動名などを含む人名辞書
   - 生成済み daily 辞書、nico/pixiv delta、Mozc 標準辞書に既に存在する key/value は除外
   - 短すぎる読み、長いカタカナ塊、グループ名風表記、ASCII 表記、記号を含む表記などは除外または弱める
-- Mozkey syntax / expressive kana guard 辞書
+- Mozcot syntax / expressive kana guard 辞書
   - 文節区切り崩れの影響が大きいケースだけを小さな生成辞書として補強
   - 例: `と打ちたいのに`、`に分ける`、`した方が`、`したにもかかわらず`、`にまで`、`までに`、`までも`、`肌身離さず`、`になってしまいます`、`になっちゃいます` のような経路を保護
   - 例: `うっそ`、`くっそ`、`やっば`、`ちっす`、`ほえ～`、`ほぇ～` のような完成済み expressive kana を自然なかな候補として補強
@@ -1238,15 +1238,15 @@ daily local 辞書は主に以下を元に生成できます。
 
 - [Windows ビルド手順](docs/build_mozc_in_windows.md)
 - [macOS Universal Zenz runtime / PKG ビルド手順](src/mac/installer/zenz_runtime/README.md)
-- [macOS インストーラーの検証手順](src/mac/MOZKEY_MACOS_INSTALL_TESTING.md)
+- [macOS インストーラーの検証手順](src/mac/MOZCOT_MACOS_INSTALL_TESTING.md)
 - [macOS オフライン監査仕様](docs/security/macos_offline_audit.md)
 - [Linux ビルド手順](docs/build_mozc_for_linux.md)
 
 # English
 
-Mozkey is an unofficial fork of [google/mozc](https://github.com/google/mozc). It preserves the standard Mozc conversion engine while adding delayed live conversion, context-aware correction with local Zenz inference, vertical-writing support, extensive appearance customization, and flexible input and learning controls.
+Mozcot is an unofficial fork of [google/mozc](https://github.com/google/mozc). It preserves the standard Mozc conversion engine while adding delayed live conversion, context-aware correction with local Zenz inference, vertical-writing support, extensive appearance customization, and flexible input and learning controls.
 
-Mozkey is not an official Google Japanese Input or google/mozc distribution.
+Mozcot is not an official Google Japanese Input or google/mozc distribution.
 
 ### Key features
 
@@ -1271,27 +1271,27 @@ For implementation details and settings, see the feature list and detailed expla
 Download / platform availability
 --------------------------------
 
-Get installers from the **Assets** section of the appropriate [GitHub Release](https://github.com/koyasi777/mozkey/releases). Available platforms and packages vary by release; select the package for your OS and CPU architecture.
+Get installers from the **Assets** section of the appropriate [GitHub Release](https://github.com/nissy/mozcot/releases). Available platforms and packages vary by release; select the package for your OS and CPU architecture.
 
-For future releases, public asset names use `Mozkey_v{version}_{os}_{architecture}`: `Mozkey_vX.Y.Z_windows_x64.msi`, `Mozkey_vX.Y.Z_windows_arm64.msi`, and `Mozkey_vX.Y.Z_macos_universal.pkg`. Earlier releases may use different filenames; always check the actual Assets for the selected release.
+For future releases, public asset names use `Mozcot_v{version}_{os}_{architecture}`: `Mozcot_vX.Y.Z_windows_x64.msi`, `Mozcot_vX.Y.Z_windows_arm64.msi`, and `Mozcot_vX.Y.Z_macos_universal.pkg`. Earlier releases may use different filenames; always check the actual Assets for the selected release.
 
 | Platform | Package | Instructions |
 | --- | --- | --- |
 | Windows x64 (Intel / AMD) | x64 `.msi` | [Install on Windows](#windows-installation) |
 | Windows ARM64 | ARM64 `.msi`, when provided | [Install on Windows](#windows-installation) |
 | macOS (Apple Silicon / Intel) | Universal `.pkg`, when provided | [macOS installation and initial setup](#macos-installation-and-initial-setup) |
-| Linux | No installer provided | Upstream Mozc supports Linux; Mozkey-specific features remain unverified. |
+| Linux | No installer provided | Upstream Mozc supports Linux; Mozcot-specific features remain unverified. |
 
-**Verify the source:** Mozkey is not an official Google Japanese Input or google/mozc distribution. Download from the repository's GitHub Releases, not an unverified third-party mirror. If the release publishes SHA-256 checksums, verify your downloaded file.
+**Verify the source:** Mozcot is not an official Google Japanese Input or google/mozc distribution. Download from the repository's GitHub Releases, not an unverified third-party mirror. If the release publishes SHA-256 checksums, verify your downloaded file.
 
 ### Windows installation
 
 1. Download the `.msi` for your CPU architecture from the release **Assets**.
 2. **Double-click** the MSI and follow the installer prompts.
 3. If Windows displays **“Windows protected your PC,”** see [the SmartScreen warning instructions](#if-windows-smartscreen-blocks-the-installer) below.
-4. Select Mozkey through the taskbar input selector or **Win + Space**, then test Japanese input. If it does not appear, sign out and back in or restart Windows, then check again.
+4. Select Mozcot through the taskbar input selector or **Win + Space**, then test Japanese input. If it does not appear, sign out and back in or restart Windows, then check again.
 
-Back up important settings and user-dictionary data before upgrading. Normally, you do not need to uninstall your existing Mozkey installation first.
+Back up important settings and user-dictionary data before upgrading. Normally, you do not need to uninstall your existing Mozcot installation first.
 
 #### If Windows SmartScreen blocks the installer
 
@@ -1310,11 +1310,11 @@ macOS installation and initial setup
 
 ### Install the PKG
 
-1. Download the macOS Universal `.pkg` from the **Assets** of the relevant [GitHub Release](https://github.com/koyasi777/mozkey/releases). If the release has no PKG, no macOS installer is provided for that release.
+1. Download the macOS Universal `.pkg` from the **Assets** of the relevant [GitHub Release](https://github.com/nissy/mozcot/releases). If the release has no PKG, no macOS installer is provided for that release.
 2. **Double-click** the downloaded PKG in Finder. If Gatekeeper blocks it, follow [If macOS blocks the installer](#if-macos-blocks-the-installer) below to approve that specific package only. Then complete the Installer prompts.
-3. **After installation, log out of macOS and log back in before selecting Mozkey.** The installer may open Keyboard settings automatically, but **ひらがな（Mozkey）** (or **Hiragana (Mozkey)**) may not appear in the input-source choices until you log back in.
-4. After logging in again, open **System Settings → Keyboard → Text Input → Edit**. If **ひらがな（Mozkey）** (or **Hiragana (Mozkey)**) is already configured, continue. Otherwise, use **+ → Japanese** to add the Mozkey Hiragana input source (its displayed name may be localized).
-5. Select **ひらがな（Mozkey）** (or **Hiragana (Mozkey)**) from the menu-bar input menu and confirm that Japanese input works. If it is absent, confirm that you have logged back in and try the input-source settings again.
+3. **After installation, log out of macOS and log back in before selecting Mozcot.** The installer may open Keyboard settings automatically, but **ひらがな（Mozcot）** (or **Hiragana (Mozcot)**) may not appear in the input-source choices until you log back in.
+4. After logging in again, open **System Settings → Keyboard → Text Input → Edit**. If **ひらがな（Mozcot）** (or **Hiragana (Mozcot)**) is already configured, continue. Otherwise, use **+ → Japanese** to add the Mozcot Hiragana input source (its displayed name may be localized).
+5. Select **ひらがな（Mozcot）** (or **Hiragana (Mozcot)**) from the menu-bar input menu and confirm that Japanese input works. If it is absent, confirm that you have logged back in and try the input-source settings again.
 
 Back up important settings and user-dictionary data before upgrading. An in-place upgrade from v0.7.7 to v1.0.0 was verified on an Apple Silicon Mac running macOS 15.8.2. See [Apple's input-source settings guide](https://support.apple.com/ja-jp/guide/mac-help/mchl84525d76/27/mac/27) for more details.
 
@@ -1324,8 +1324,8 @@ An unsigned, unnotarized PKG may be blocked by macOS Gatekeeper. **Only approve 
 
 1. When opening the PKG in Finder triggers the warning, click **Done** rather than **Move to Trash**.
 2. Open **Apple menu → System Settings → Privacy & Security**. Scroll down to the **Security** section.
-3. Under **Allow applications**, locate a message similar to **“‘Mozkey_…pkg’ was blocked to protect your Mac.”** Click the **Open Anyway** button to the right of this message.
-4. A second dialog asks whether to open **“Mozkey_v1.0.0_macos_universal.pkg”**. Verify the file name and click **Open Anyway** in the confirmation dialog. Authenticate if prompted.
+3. Under **Allow applications**, locate a message similar to **“‘Mozcot_…pkg’ was blocked to protect your Mac.”** Click the **Open Anyway** button to the right of this message.
+4. A second dialog asks whether to open **“Mozcot_v1.0.0_macos_universal.pkg”**. Verify the file name and click **Open Anyway** in the confirmation dialog. Authenticate if prompted.
 5. When Installer opens, follow its instructions. Once installation completes, return to the steps above and **log out and back in before enabling Japanese input**.
 
 If **Open Anyway** is absent, try opening the same PKG in Finder once more, then return to Privacy & Security. The wording and layout can differ by macOS version.
@@ -1334,7 +1334,7 @@ If **Open Anyway** is absent, try opening the same PKG in Finder once more, then
 
 ### Code signing and distribution notes
 
-Currently published Windows MSI installers are **unsigned**. Mozkey is preparing an application for SignPath Foundation's open-source signing program; neither approval nor signed releases are implied. Verify the signing and notarization status of any macOS package before installation. See the [Code signing policy](CODE_SIGNING_POLICY.md).
+Currently published Windows MSI installers are **unsigned**. Mozcot is preparing an application for SignPath Foundation's open-source signing program; neither approval nor signed releases are implied. Verify the signing and notarization status of any macOS package before installation. See the [Code signing policy](CODE_SIGNING_POLICY.md).
 
 The Windows `universal` MSI is **not** a fully dual-native x64/ARM64 package; prefer architecture-specific installers. Zenz-enabled packages include a local inference runtime and GGUF model, which increases package size. For provenance and licenses of bundled generated dictionaries, see [Third-party notices](THIRD_PARTY_NOTICES.md).
 
@@ -1385,7 +1385,7 @@ Existing feedback is left intact and becomes available again after leaving
 Incognito mode.
 
 On Windows, TSF `IS_PRIVATE` is treated as a privacy signal distinct from
-Mozkey Secret / Incognito mode. In environments such as Chrome Incognito,
+Mozcot Secret / Incognito mode. In environments such as Chrome Incognito,
 Edge InPrivate, and Firefox Private Browser that include `IS_PRIVATE` in the
 input scope, stored Mozc learning history (conversion and suggestion) and
 Zenz feedback remain readable, and local Zenz inference remains available.
@@ -1485,7 +1485,7 @@ Main features added in this fork
 - On Windows, pressing `IMEOn` during temporary half-width ASCII input restores hiragana input without committing the existing preedit
 - Explicitly returning from ASCII input to hiragana invalidates previous raw-ASCII rescue suggestions while keeping the composition uncommitted
 - Adds explicit Windows default IME controls to the config dialog, with restore support for the previous default IME setting
-- Allows choosing the Windows Mozkey IME profile icon from Default, Monochrome (Light/Dark), Monochrome (Black), and Monochrome (White) in the config dialog
+- Allows choosing the Windows Mozcot IME profile icon from Default, Monochrome (Light/Dark), Monochrome (Black), and Monochrome (White) in the config dialog
 - On Windows, allows accessing settings, the dictionary tool, word registration, version information, and help through the taskbar input-mode context menu even when the IME is disabled (`×`); input-mode changes remain unavailable while the IME is disabled
 - Supports candidate, suggestion, and live-conversion ruby rendering in immersive TSF hosts such as Windows Search through an in-process renderer path, keeping the UI above the host presentation layer and preserving correct mouse selection; an unfocused passive suggestion does not enter normal conversion on mouse-down, and mouse-up commits the suggestion that was actually clicked
 - Allows configuring light/dark/auto (follow system theme)/custom color themes, size, corner radius, opacity, and shadow separately for the candidate window, suggestion window, and live-conversion ruby display on Windows and macOS; new configurations default all three theme selectors to Auto
@@ -1503,7 +1503,7 @@ Main features added in this fork
 - Allows customizing Windows preedit text color, background color, and underline color from the config dialog for input text, converting segments, and "Text being corrected by Zenz" separately; the underline for Zenz-corrected text defaults to enabled with `#C4DC6C` for new or otherwise unset profiles
 - Adds an opt-in Windows feature for Roman input that dims only the unresolved trailing romaji still forming an incomplete conversion-rule prefix; it defaults to OFF and the dimness can be adjusted from 0% to 100% (default 85%); 100% matches the background and becomes invisible
 - Allows choosing System theme, Dark, Light, or Custom for the Windows IME mode indicator, including per-mode colors and geometry/shadow customization, with automatic screen-edge repositioning
-- On Windows TSF input marked with `IS_PRIVATE`, keeps existing Mozc learning history and Zenz feedback available for reading while suppressing new persistent learning. This is separate from Mozkey Secret / Incognito mode; private input is marked with a shield in the taskbar input-mode icon and IME mode indicator, while normal/private/disabled taskbar mode glyphs follow the Windows light/dark system theme
+- On Windows TSF input marked with `IS_PRIVATE`, keeps existing Mozc learning history and Zenz feedback available for reading while suppressing new persistent learning. This is separate from Mozcot Secret / Incognito mode; private input is marked with a shield in the taskbar input-mode icon and IME mode indicator, while normal/private/disabled taskbar mode glyphs follow the Windows light/dark system theme
 - Adds an enhanced system dictionary generation pipeline
 - Adds a small tracked manual override dictionary for daily vocabulary, practical vocabulary, loanwords, and secondary English spelling candidates, with regression checks that keep Japanese candidates first
 - Allows incorporating place names and SudachiDict-derived vocabulary from merge-ut-dictionaries into the system dictionary
@@ -1526,13 +1526,13 @@ Main features added in this fork
 - Hardens the Windows Zenz named pipe against pre-existing same-name pipe instances and remote clients; before sending input, the client verifies the scorer process session, user SID, and executable image path, and sends no prompt to an untrusted peer
 - Allows configuring the Zenz correction debounce delay from the config dialog. The default is 700 ms for new or otherwise unset profiles; explicitly saved delay values are preserved
 - Allows configuring the minimum number of characters to start Zenz correction
-- Adds an opt-in `Do not show the normal live-conversion result until Zenz correction returns` mode. While waiting, Mozkey preserves the previously stable Zenz-corrected presentation when possible and appends unresolved raw-romaji suffixes to that visible presentation; if Zenz is not adopted, it falls back to the current Mozc live-conversion result
-- Adds a configurable deferred-presentation wait limit. The default is 250 ms after the Zenz correction request is submitted; when the deadline expires, that generation is discarded and Mozkey reveals the already-computed normal Mozc live-conversion result
+- Adds an opt-in `Do not show the normal live-conversion result until Zenz correction returns` mode. While waiting, Mozcot preserves the previously stable Zenz-corrected presentation when possible and appends unresolved raw-romaji suffixes to that visible presentation; if Zenz is not adopted, it falls back to the current Mozc live-conversion result
+- Adds a configurable deferred-presentation wait limit. The default is 250 ms after the Zenz correction request is submitted; when the deadline expires, that generation is discarded and Mozcot reveals the already-computed normal Mozc live-conversion result
 - Commits the presentation that is actually visible to the user, rather than a hidden Mozc baseline, when Enter or Shift-based ASCII input ends a deferred presentation; Undo after Enter restores the same visible presentation
 - Detects and rejects likely context echo where Zenz repeats a long suffix of already committed left context at the beginning of the current output, then falls back to the normal Mozc live-conversion result
 - Applies lightweight omission guards to fresh Zenz responses and stored-feedback candidates, rejecting obvious leading/trailing truncation relative to the normal Mozc result. Ambiguous overlaps with committed left context fall back to Mozc rather than blindly stripping a matching prefix
 - Adds **Strict Reading Preservation (Experimental)** as an opt-in setting, **OFF by default**. When enabled, the final Zenz candidate undergoes reverse-reading verification against the complete typed reading; mismatch or unavailable reading falls back to Mozc. Valid candidates and saved-feedback corrections can be rejected, and additional processing may increase latency
-- Adds **Suppress emoji conversion by Zenz**, **ON by default**. Mozkey compares emoji sequences in Zenz output against the normal Mozc baseline, rejecting corrections that add, remove, or replace emoji; this also constrains saved-feedback corrections without removing ordinary Mozc emoji candidates or manual selection
+- Adds **Suppress emoji conversion by Zenz**, **ON by default**. Mozcot compares emoji sequences in Zenz output against the normal Mozc baseline, rejecting corrections that add, remove, or replace emoji; this also constrains saved-feedback corrections without removing ordinary Mozc emoji candidates or manual selection
 - Splits the settings UI into **Zenz live correction** and **Zenz correction acceptance criteria**. Strict reading preservation and emoji suppression remain editable with automatic live correction disabled and also apply to manual Zenz invocations
 - Separates Zenz personalization into three independent settings: **A** records Zenz accept/reject observations to a local TSV; **B** automatically reuses existing feedback for candidate ranking, fast-path correction, and statistical auto-blocking; **C** learns explicitly committed Zenz corrections into regular Mozc conversion history. Recording can be disabled without disabling reuse or Mozc-history learning, and pre-existing legacy preferences are inherited only for new settings that have not yet been explicitly saved
 - Limits automatic reuse of stored Zenz feedback to full readings of at least 7 Unicode code points by default, to avoid over-applying learned preferences to short readings with many homophones and context-dependent interpretations. The threshold (1–20) and the gate can be configured; shorter readings are still recorded, and explicit manual hard blocks still apply
@@ -1552,10 +1552,10 @@ Main features added in this fork
 - Reuses accepted Zenz feedback via the session-level live-correction fast path for multi-segment live conversion to preserve learned full-phrase corrections
 - Does not reuse feedback obtained from `sensitive_like` context for ordinary-context candidate ranking
 - When Mozc-history learning (C) is ON and privacy/history conditions allow it, learns explicitly committed Zenz corrections into Mozc user history independently of feedback recording (A), retaining an in-process revert handle for an immediate keymap-resolved Revert, supported Undo, or explicit `CancelLastLearning`; automatic cancellation follows the Dictionary-tab preference
-- For accepted Zenz corrections that can be mapped safely onto the previous normal Mozc live-conversion segments, prefers known boundaries, verifies them with a history-free fixed-boundary conversion, and uses Mozc-native resegmentation only for ranges that still need resolution before learning an external multi-segment commit. If multiple boundary interpretations remain, Mozkey does not learn local or boundary history from that inferred split; punctuation-like separators are not crossed either. Candidate structure is reused when possible, and only lexical units with verified Zenz-change evidence are marked as strong user-selected history. If no safe projected/local Mozc-history evidence can be committed at all, the separate full-sequence Mozc-history fallback may still be attempted.
+- For accepted Zenz corrections that can be mapped safely onto the previous normal Mozc live-conversion segments, prefers known boundaries, verifies them with a history-free fixed-boundary conversion, and uses Mozc-native resegmentation only for ranges that still need resolution before learning an external multi-segment commit. If multiple boundary interpretations remain, Mozcot does not learn local or boundary history from that inferred split; punctuation-like separators are not crossed either. Candidate structure is reused when possible, and only lexical units with verified Zenz-change evidence are marked as strong user-selected history. If no safe projected/local Mozc-history evidence can be committed at all, the separate full-sequence Mozc-history fallback may still be attempted.
 - Protects user-dictionary candidates and ASCII / mixed-script surfaces that appear in the current normal Mozc live-conversion result before adopting Zenz live-correction output
-- For ASCII / mixed-script surfaces, temporarily replaces the reading with a placeholder in the Zenz prompt when it can be identified safely, then restores the selected surface after the response, so entries such as `もずきー -> Mozkey` are not silently overwritten as `モズキー` while surrounding text can still be corrected
-- Treats the surface selected by normal Mozc as an orthographic baseline. When Zenz alone introduces or mutates a Latin / technical spelling such as `東京 -> Tokyo` or `コンピュータ -> computer`, Mozkey restores the affected safely projectable segment to the Mozc surface; Latin / technical tokens already selected by Mozc, such as `GitHub`, `iPhone`, `AI`, `C++`, `GPT-5`, `UTF-8`, `HTTP/2`, and `Windows11`, remain valid
+- For ASCII / mixed-script surfaces, temporarily replaces the reading with a placeholder in the Zenz prompt when it can be identified safely, then restores the selected surface after the response, so entries such as `もずこっと -> Mozcot` are not silently overwritten as `モズコット` while surrounding text can still be corrected
+- Treats the surface selected by normal Mozc as an orthographic baseline. When Zenz alone introduces or mutates a Latin / technical spelling such as `東京 -> Tokyo` or `コンピュータ -> computer`, Mozcot restores the affected safely projectable segment to the Mozc surface; Latin / technical tokens already selected by Mozc, such as `GitHub`, `iPhone`, `AI`, `C++`, `GPT-5`, `UTF-8`, `HTTP/2`, and `Windows11`, remain valid
 - Protects ASCII numeric literals, including signed integers and decimals, only when the corresponding reading contains that numeric token if the number is extracted from the normal Mozc preedit. Digits generated by kana-to-kanji conversion are not automatically protected. Independently evidenced user-dictionary protections remain in place. Protected numbers remain visible in the Zenz prompt (without placeholders); their spelling and non-Japanese boundaries are preserved, while adjacent Japanese text such as `1代` → `1台` may be corrected. Kana-derived numerals, such as `5` in `いつかきっと` → `5日キット`, do not block Zenz correction. Identical numerals from mixed origins are handled conservatively unless their positions can be verified.
 - Preserves user-visible punctuation style when adopting Zenz live-correction output, so brackets and symbols such as `（ ）` / `( )`, `？` / `?`, and `！` / `!` stay in the style chosen by the current composition or Mozc live-conversion result
 - Suppresses only excess trailing sentence-final or expressive punctuation introduced by contextual Zenz output beyond what is already present at the end of the current composition or normal Mozc live-conversion result, while preserving the rest of the correction
@@ -1612,7 +1612,7 @@ while valid longer rules such as `ctnnr` and `ctnnc` still work.
 
 You can select a preset from the romaji input settings.
 
-When you use a bundled preset without changing its rules, Mozkey follows updates to that preset in subsequent releases. **If you edit the rules, your changes take precedence and are not overwritten by updates.** You can save personal presets under custom names, and create, overwrite, rename, export, or delete them. Changes canceled in the preset manager or romaji-table editor are not saved.
+When you use a bundled preset without changing its rules, Mozcot follows updates to that preset in subsequent releases. **If you edit the rules, your changes take precedence and are not overwritten by updates.** You can save personal presets under custom names, and create, overwrite, rename, export, or delete them. Changes canceled in the preset manager or romaji-table editor are not saved.
 
 In the editor, you can search input keys and outputs case-insensitively. Use Previous, Next, or Enter while the search field has focus to navigate matching rows; the current match is outlined. Searching does not sort or hide rules, so **rule order and insertion positions are preserved**. Pressing Enter in the search field does not close the editor.
 
@@ -1630,15 +1630,15 @@ This is a per-rule romaji-table output limit. It does not change the converter's
 
 ### Raw-ASCII rescue and mixed Japanese/Latin suggestions
 
-Mozkey can offer the original Roman keystrokes as a rescue suggestion for Latin names and technical terms. While unresolved Roman input normally holds the current suggestion list to avoid flicker, a stale raw-ASCII rescue candidate is refreshed instead of leaving an obsolete displayed value or selectable candidate. For example, typing `v` after `AIde` no longer leaves the old `AIde` rescue candidate in place.
+Mozcot can offer the original Roman keystrokes as a rescue suggestion for Latin names and technical terms. While unresolved Roman input normally holds the current suggestion list to avoid flicker, a stale raw-ASCII rescue candidate is refreshed instead of leaving an obsolete displayed value or selectable candidate. For example, typing `v` after `AIde` no longer leaves the old `AIde` rescue candidate in place.
 
-For a mixed input such as `mouGoogle`, Mozkey can supply the uncommitted preedit `もうGoogle` even if prediction returned no matching candidate, and place it before the raw `mouGoogle` suggestion. This is a conservative heuristic: the Japanese prefix must contain at least two characters, its Roman input prefix at least three bytes, the reading must exist in the dictionary, and the literal Latin suffix must match the raw keystrokes. Short or unknown readings preserve ASCII-first behavior for names such as `iPhone`, `iPad`, `aGoogle`, and `azooKey`. This is not a general language-intent classifier.
+For a mixed input such as `mouGoogle`, Mozcot can supply the uncommitted preedit `もうGoogle` even if prediction returned no matching candidate, and place it before the raw `mouGoogle` suggestion. This is a conservative heuristic: the Japanese prefix must contain at least two characters, its Roman input prefix at least three bytes, the reading must exist in the dictionary, and the literal Latin suffix must match the raw keystrokes. Short or unknown readings preserve ASCII-first behavior for names such as `iPhone`, `iPad`, `aGoogle`, and `azooKey`. This is not a general language-intent classifier.
 
 An explicit switch from ASCII input back to hiragana invalidates the previous rescue suggestion and stale suggestion state without committing the composition. The changes were tested on Windows, primarily with Zenz OFF and live conversion OFF. The modified behavior has not yet been verified on macOS hardware or across all live-conversion paths. The existing behavior that commits the visible live-conversion result when Shift-based ASCII input begins remains unchanged.
 
 ### External dictionaries (automatic TSV reload)
 
-Register external TSV files to make their contents available as Mozkey conversion candidates.
+Register external TSV files to make their contents available as Mozcot conversion candidates.
 **Unlike a one-time import, changes to the files are reflected automatically.**
 Look up data maintained outside the IME, such as product catalogs, product codes, customer IDs,
 contacts, and reusable text. Dictionaries can be version-controlled with Git or generated by external programs.
@@ -1728,9 +1728,9 @@ The same approach works for development commands and reusable business text.
 ```
 
 Perform normal conversion of `ぎっと` (Git) or `めーる` (email) and select the desired text.
-Mozkey inserts text only; it does not execute commands.
+Mozcot inserts text only; it does not execute commands.
 External programs can generate and update TSV files with both list and individual readings from a product catalog or other data source.
-Mozkey reads local TSV files; it does not connect directly to external business systems.
+Mozcot reads local TSV files; it does not connect directly to external business systems.
 The merged dictionary supports up to 64 external candidates per reading. A file with more than 64 distinct candidates for one reading fails to load, so split larger lists into categories with separate readings.
 
 #### Use cases: live and frequently updated information
@@ -1750,16 +1750,16 @@ These are fictional examples. A Python or PowerShell program could fetch data fr
 1. Fetch the data with the external program and format it as a two-column UTF-8 TSV file. Remove embedded tabs and line breaks, and include the source and retrieval time where appropriate.
 2. Register the generated file as an external dictionary. Exact matching is usually sufficient for these use cases.
 3. Periodically update the TSV at the same path. Prefer writing a temporary file in the same directory and replacing the registered file after the write is complete.
-4. Once the update is loaded, enter the reading and perform a new normal conversion. There is no need to re-register the dictionary or restart Mozkey.
+4. Once the update is loaded, enter the reading and perform a new normal conversion. There is no need to re-register the dictionary or restart Mozcot.
 
-Mozkey itself does not connect to these APIs or send the entered reading to external services as part of this feature.
-The external program's fetch interval is separate from Mozkey's file change detection (normally within about three seconds). Already displayed candidates are not automatically rewritten, and information freshness and accuracy are not guaranteed.
+Mozcot itself does not connect to these APIs or send the entered reading to external services as part of this feature.
+The external program's fetch interval is separate from Mozcot's file change detection (normally within about three seconds). Already displayed candidates are not automatically rewritten, and information freshness and accuracy are not guaranteed.
 Old information may remain after a fetch or read failure, so the external program should manage data expiry and fetch failures. Use trusted data sources and programs, and take care when handling personal information.
 
 #### Behavior and limits
 
 - Disabled by default. Register up to 32 files. Exact candidates are added in file-list order, followed by prefix candidates in UTF-8 byte order of registered readings. Duplicate reading/candidate pairs are removed, and identical candidate strings are not inserted repeatedly.
-- Files are monitored in the background, normally detecting changes within about three seconds. Rebuilt dictionaries are published only when complete; conversion can continue using the published dictionary during rebuilding. Dictionary lookup performs no file I/O, and Mozkey does not modify the registered TSV files.
+- Files are monitored in the background, normally detecting changes within about three seconds. Rebuilt dictionaries are published only when complete; conversion can continue using the published dictionary during rebuilding. Dictionary lookup performs no file I/O, and Mozcot does not modify the registered TSV files.
 - On a read failure, including temporary file disappearance, the last successfully loaded contents of that file are retained. Unregister the file or disable the feature to remove its contribution.
 - Matches against the entire normal conversion reading (up to 16 segments), not individual segments within the composition. This is not a substring-match, fuzzy-match, morphological, prediction, or suggestion dictionary.
 - Prefix matching requires at least three Unicode code points and applies only to registered readings in opted-in files. Each lookup returns up to ten prefix candidates and examines at most 256 candidate references, so fewer than ten may be returned. The separate exact-match limit is 64 candidates.
@@ -1782,7 +1782,7 @@ Use **「英字表記辞書を有効にする」** (Enable English spelling dict
 | **Automatic ASCII** (`auto`) | For an explicitly registered matching sequence, presents the matching portion as ASCII and promotes the preferred spelling in conversion candidates. Use cautiously where romaji may also be Japanese input. |
 | **Candidate only** (`candidate`) | Keeps the Japanese preedit unchanged while exposing the preferred spelling in passive suggestions and explicit Space conversion. Automatic live conversion and Zenz correction do not automatically adopt that English spelling. |
 
-When `chatgpt` is configured as candidate-only, its trigger can leave a trailing unresolved Roman consonant. On an **exact full-keystroke match**, Mozkey refreshes passive suggestions so `ChatGPT` becomes selectable without first pressing Space. Ordinary incomplete Roman input retains the existing suggestion-hold behavior.
+When `chatgpt` is configured as candidate-only, its trigger can leave a trailing unresolved Roman consonant. On an **exact full-keystroke match**, Mozcot refreshes passive suggestions so `ChatGPT` becomes selectable without first pressing Space. Ordinary incomplete Roman input retains the existing suggestion-hold behavior.
 
 The management dialog supports filtering, sorting, multirow deletion, UTF-8 TSV (`input`, `preferred`, `mode`, `enabled`), and JSON import/export (`schema_version: 1` with a `rules` array). Automatic catalog updates reconcile **untouched system-managed entries** while preserving edited, deleted, and custom entries; updates can be disabled. To persist changes, click **Apply** in the parent configuration dialog.
 
@@ -1790,7 +1790,7 @@ Triggers are lowercase ASCII `a`–`z` only (2–64 characters); preferred spell
 
 ### Dictionary cost inspector (Windows / macOS, read-only)
 
-On Windows / macOS, open **Mozkey settings → Dictionary tab → Dictionary analysis (the last section) → Dictionary cost search (read-only)…**. The inspector queries an already-running Mozkey server (Converter on macOS); it does not launch or restart the server for a lookup. If the server is stopped, start it by using normal Japanese input before searching.
+On Windows / macOS, open **Mozcot settings → Dictionary tab → Dictionary analysis (the last section) → Dictionary cost search (read-only)…**. The inspector queries an already-running Mozcot server (Converter on macOS); it does not launch or restart the server for a lookup. If the server is stopped, start it by using normal Japanese input before searching.
 
 - Search for an **exact reading** (for example, `はし`) and inspect entries from the system and user dictionaries.
 - View the dictionary category, reading, written form, word cost, left context ID, right context ID, and attribute bits. Click a column header to sort; numeric columns are sorted numerically.
@@ -1809,11 +1809,11 @@ To reduce distracting intermediate conversions, this fork applies live conversio
 
 Live conversion is also suppressed for very short kana compositions followed only by decorative trailing symbols, such as `え~`, `えー`, or `ん？`. This avoids noisy intermediate conversions such as `え~` becoming `絵～` while the user is still typing.
 
-To avoid candidate-window flicker from Roman keystrokes that do not yet add a meaningful reading, Mozkey temporarily holds passive-suggestion refresh separately from live conversion. For example, after `今日は`, typing `s` and then `sh` keeps the same suggestion set; when `shi` resolves to `し`, suggestions refresh for the current reading `今日はし`. At the start of a fresh composition, an unresolved Roman prefix of up to two characters can still refresh.
+To avoid candidate-window flicker from Roman keystrokes that do not yet add a meaningful reading, Mozcot temporarily holds passive-suggestion refresh separately from live conversion. For example, after `今日は`, typing `s` and then `sh` keeps the same suggestion set; when `shi` resolves to `し`, suggestions refresh for the current reading `今日はし`. At the start of a fresh composition, an unresolved Roman prefix of up to two characters can still refresh.
 
 If the held list contains a stale raw-ASCII rescue candidate, the hold is released and suggestions are refreshed for the current input to keep the visible candidate and commit target consistent.
 
-Custom romaji rules with the `DisplayAmbiguousResult` option can display a meaningful Japanese reading even though their Roman suffix is still pending and may be extended by a longer rule. If that displayed ambiguous result changes the prediction query, Mozkey refreshes suggestions instead of holding the previous set. For example, with `a → あ`, `ms → ます`, and `msn → ません`, where `ms` and `msn` are also prefixes of longer rules, typing `am` keeps the prior suggestions, while `ams` refreshes for `あます` and `amsn` refreshes for `あません`. The same exception applies to `msn` at the start of a composition even though its pending Roman suffix is longer than two characters. Ordinary unresolved prefixes without a displayed ambiguous reading continue to use the previous HOLD behavior.
+Custom romaji rules with the `DisplayAmbiguousResult` option can display a meaningful Japanese reading even though their Roman suffix is still pending and may be extended by a longer rule. If that displayed ambiguous result changes the prediction query, Mozcot refreshes suggestions instead of holding the previous set. For example, with `a → あ`, `ms → ます`, and `msn → ません`, where `ms` and `msn` are also prefixes of longer rules, typing `am` keeps the prior suggestions, while `ams` refreshes for `あます` and `amsn` refreshes for `あません`. The same exception applies to `msn` at the start of a composition even though its pending Roman suffix is longer than two characters. Ordinary unresolved prefixes without a displayed ambiguous reading continue to use the previous HOLD behavior.
 
 While the list is held, Down / Tab focuses the exact displayed candidates without running prediction again. Space keeps the ordinary conversion path. Shift-triggered temporary ASCII input, modified key events, and explicit text input from software/mobile keyboards are excluded from this hold. Live conversion and Zenz processing continue normally while the Roman suffix is pending.
 
@@ -1839,7 +1839,7 @@ You can also type `こまんど` (komando), open the conversion candidate list, 
 
 ### Hyphenless postal-code conversion
 
-When **Postal code conversion** is enabled, a seven-digit input such as `1000001` can produce the corresponding address candidate (for example, `東京都千代田区千代田`) without typing the hyphen in `100-0001`. Full-width digit input is normalized for conversion. Mozkey reuses the existing hyphenated postal-code dictionary entries at lookup time instead of duplicating the address data.
+When **Postal code conversion** is enabled, a seven-digit input such as `1000001` can produce the corresponding address candidate (for example, `東京都千代田区千代田`) without typing the hyphen in `100-0001`. Full-width digit input is normalized for conversion. Mozcot reuses the existing hyphenated postal-code dictionary entries at lookup time instead of duplicating the address data.
 
 With **live conversion ON**, the numeric literal remains the first candidate for the postal-code segment, while the address remains available as a subsequent candidate. For a standalone `1000001` that has already undergone live conversion, a key assigned to `ConvertNext` (Space in the standard keymap) advances through the **existing candidate list without rebuilding it**. If the address is next, it is selected on that keypress; its exact position may vary with other candidates and user history. Postal codes embedded in Japanese sentences can retain their numeric form while surrounding text continues to convert; use the normal segment-navigation keys when needed. With **live conversion OFF**, the original dictionary/history ranking is preserved rather than forcing the numeric candidate first.
 
@@ -1856,16 +1856,16 @@ Zenz runtime to refine the visible preedit.
 When the config option `Do not show the normal live-conversion result until
 Zenz correction returns` is enabled, inputs that are eligible for Zenz do not
 show a newly computed Mozc live-conversion result while the Zenz request is
-pending. If a stable Zenz-corrected prefix is already visible, Mozkey preserves
+pending. If a stable Zenz-corrected prefix is already visible, Mozcot preserves
 that presentation when possible and appends unresolved raw-romaji suffixes to
 it. Mozc resegmentation alone does not cause a previously stable Zenz
 presentation to be split or rolled back. If Zenz fails, times out, is rejected
 by validation, or produces the same value as Mozc and is therefore not adopted,
-Mozkey falls back to the current normal Mozc live-conversion result.
+Mozcot falls back to the current normal Mozc live-conversion result.
 
 Deferred presentation has a separate configurable wait limit measured from the
 moment the Zenz correction request is actually submitted. The default is 250
-ms. If the result is still unavailable at that deadline, Mozkey abandons that
+ms. If the result is still unavailable at that deadline, Mozcot abandons that
 generation and reveals the normal Mozc live-conversion result that was already
 computed as the Zenz baseline. A late result from that generation is not
 adopted. The debounce interval before the Zenz request is submitted is not
@@ -1891,7 +1891,7 @@ creation if an instance already exists under the same name, and
 to SYSTEM and the current user. Before sending the request header or input
 prompt, the client obtains the server PID from the connected pipe handle and
 checks the Windows session, user SID, and executable image path against the
-expected `mozc_zenz_scorer.exe` beside the Mozkey executable. If these checks
+expected `mozc_zenz_scorer.exe` beside the Mozcot executable. If these checks
 fail, it sends no prompt and does not adopt a Zenz correction. A stopped scorer
 can be relaunched on a subsequent correction request.
 
@@ -1926,11 +1926,11 @@ scheduling resumes with subsequent real text input.
 
 Zenz output is validated before display. Outputs that are empty, too short,
 identical to the Mozc result, too long, malformed, or likely to contain unsafe
-text are rejected. Mozkey also rejects likely context echo in which the output
+text are rejected. Mozcot also rejects likely context echo in which the output
 starts by repeating an unusually long suffix of already committed left context
 relative to the current reading/Mozc result. Short overlaps are not rejected
 unconditionally, and legitimate repetition supported by the current reading is
-still allowed. If validation fails, Mozkey falls back to the current normal
+still allowed. If validation fails, Mozcot falls back to the current normal
 Mozc live-conversion result.
 
 #### Zenz correction acceptance criteria (live and manual)
@@ -1944,7 +1944,7 @@ when it is an obvious leading or trailing truncation of the normal Mozc
 conversion result. This applies to both fresh Zenz responses and candidates
 reused from saved feedback. When a surface prefix overlaps with already
 committed left context and it is unclear whether it belongs to the new input,
-Mozkey does not blindly strip that prefix; it falls back to the complete normal
+Mozcot does not blindly strip that prefix; it falls back to the complete normal
 Mozc result instead.
 
 These checks reduce **obvious surface omissions**; they do **not** guarantee
@@ -1954,7 +1954,7 @@ perform extra reverse conversion for this protection.
 The optional **Strict Reading Preservation (Experimental)** setting reverse-
 converts the final adopted Zenz candidate and checks whether its reading
 matches the complete typed reading or a normalized form of that reading.
-When the reading differs or cannot be obtained, Mozkey falls back to its normal
+When the reading differs or cannot be obtained, Mozcot falls back to its normal
 conversion result. This setting is **OFF by default**; explicitly saved ON
 preferences are preserved.
 
@@ -1966,23 +1966,23 @@ Leave strict mode OFF to retain the usual Zenz correction and feedback behavior.
 
 **Suppress emoji conversion by Zenz**
 
-The **Suppress emoji conversion by Zenz** checkbox is **ON by default**. When enabled, Mozkey compares the ordered emoji sequences extracted from Zenz output with the normal Mozc conversion baseline. If Zenz has added, removed, or replaced emoji, that correction is rejected and the ordinary Mozc result is kept. The safeguard covers both newly inferred Zenz responses and corrections reused from saved feedback.
+The **Suppress emoji conversion by Zenz** checkbox is **ON by default**. When enabled, Mozcot compares the ordered emoji sequences extracted from Zenz output with the normal Mozc conversion baseline. If Zenz has added, removed, or replaced emoji, that correction is rejected and the ordinary Mozc result is kept. The safeguard covers both newly inferred Zenz responses and corrections reused from saved feedback.
 
 This is not a ban on emoji in ordinary Mozc conversion. Emoji candidates generated by the built-in `EmojiRewriter` remain available for explicit selection, and emoji already present in the Mozc baseline are not automatically removed. The comparison checks emoji sequences rather than guaranteeing that every emoji stays at precisely the same text position. Turning the setting OFF disables this additional Zenz-specific check but does not bypass other adoption safeguards. The separate `EmojiRewriter` first-candidate ranking constraint remains in effect.
 
 User-dictionary candidates and ASCII / mixed-script surfaces that appear in the
 current normal Mozc live-conversion result are protected before Zenz output is
 adopted. For ASCII / mixed-script surfaces, when the protected reading can be
-identified safely, such as in `もずきー -> Mozkey`, the reading is temporarily
+identified safely, such as in `もずこっと -> Mozcot`, the reading is temporarily
 replaced with a placeholder in the Zenz prompt and restored to the selected
 surface after the response. This prevents Zenz from silently overwriting the
-protected word as `モズキー` while still allowing correction of the surrounding
+protected word as `モズコット` while still allowing correction of the surrounding
 sentence.
 
 The surface selected by normal Mozc is also treated as an orthographic baseline
 for Zenz adoption. If Zenz alone introduces a Latin spelling such as
 `東京 -> Tokyo` or `コンピュータ -> computer`, or removes or mutates a Latin /
-technical token already selected by Mozc, Mozkey restores only the affected
+technical token already selected by Mozc, Mozcot restores only the affected
 segment when the result can be projected safely back onto the Mozc segment
 boundaries, preserving unrelated Zenz corrections. If safe projection is not
 possible, or if the saved baseline segments are missing or inconsistent, a Zenz
@@ -2005,13 +2005,13 @@ This allows corrections such as `1代` → `1台` while rejecting unsafe changes
 `100円` → `100¥`, `100%` → `100$`, `2026/09/23` → `2026-09-23`, and `HTTP/2` → `HTTP 2`.
 
 When identical numbers occur both as explicitly typed tokens and as Mozc-generated text,
-Mozkey permits a count-changing correction only if the typed occurrences can be anchored
+Mozcot permits a count-changing correction only if the typed occurrences can be anchored
 in independent leading or trailing conversion segments, and the complete anchor segments
 and adjacent boundaries remain intact. If their provenance or positions cannot be verified,
 including mixed origins within a single segment, the conservative numeric guard remains.
 
 Zenz output may also normalize visible punctuation style. Before adoption,
-Mozkey restores the symbol style from the current composition or normal Mozc
+Mozcot restores the symbol style from the current composition or normal Mozc
 live-conversion result. This is preservation rather than fullwidth
 normalization: `（test）` stays fullwidth when that was the source style, while
 `(test)` stays ASCII. ASCII-token-like contexts such as code-like words, paths,
@@ -2019,14 +2019,14 @@ and URLs are handled conservatively to avoid unwanted widening.
 
 Zenz can also carry sentence-final or expressive punctuation forward from
 surrounding context even when the current composition did not request it.
-Before adoption, Mozkey limits trailing symbols such as `！` / `!`, `？` / `?`,
+Before adoption, Mozcot limits trailing symbols such as `！` / `!`, `？` / `?`,
 `。`, `…`, and `〜` to the count already present at the end of the current
 composition or normal Mozc live-conversion result. Only the excess trailing
 symbols are removed, so semantic and orthographic corrections are preserved;
 punctuation inside the candidate is not modified by this repair.
 
 Japanese-only user-dictionary surfaces keep their natural reading in the Zenz
-prompt. Mozkey protects dictionary spans whose reading, surface, and position
+prompt. Mozcot protects dictionary spans whose reading, surface, and position
 agree with the dictionary-node path selected by normal Mozc. An explicit
 registration may also be protected when it can be safely aligned with the
 reading and surface of a visible segment, even without node-path evidence.
@@ -2035,7 +2035,7 @@ sufficient on its own. For example, registering the adjective `よい` does not
 by itself justify blocking contextual correction of the grammatically distinct
 `ように` in `風邪ひかないように`.
 
-For positioned protected spans, Mozkey checks that the original occurrence,
+For positioned protected spans, Mozcot checks that the original occurrence,
 surface, and boundaries are preserved in the final result after existing
 orthographic repairs. Merely retaining an identical spelling elsewhere is not
 sufficient. If safe alignment cannot be established, the correction is rejected
@@ -2057,19 +2057,19 @@ is skipped.
 
 #### Protecting system-dictionary proper nouns and verified full personal names
 
-Zenz may rewrite a personal name, place name, or organization name that normal Mozc conversion selected correctly. Mozkey uses the dictionary nodes underlying the actually selected candidate to inspect part-of-speech information, reading, surface, and position, and protects only spans with sufficient evidence that are eligible under the protection policy. User-dictionary entries continue to use their existing protection path as well.
+Zenz may rewrite a personal name, place name, or organization name that normal Mozc conversion selected correctly. Mozcot uses the dictionary nodes underlying the actually selected candidate to inspect part-of-speech information, reading, surface, and position, and protects only spans with sufficient evidence that are eligible under the protection policy. User-dictionary entries continue to use their existing protection path as well.
 
-For place names, Mozkey handles both multi-node constructions such as `秋田 + 市` and single dictionary nodes such as `秋田市`. For a single node, the left POS must indicate a geographic proper noun and the right POS must identify a typed regional suffix (`区`, `市`, `府`, `村`, `町`, `県`, `郡`, or `駅`), with matching reading and surface endings. A matching surface suffix alone is not sufficient evidence.
+For place names, Mozcot handles both multi-node constructions such as `秋田 + 市` and single dictionary nodes such as `秋田市`. For a single node, the left POS must indicate a geographic proper noun and the right POS must identify a typed regional suffix (`区`, `市`, `府`, `村`, `町`, `県`, `郡`, or `駅`), with matching reading and surface endings. A matching surface suffix alone is not sufficient evidence.
 
 A place-name candidate is not proof that the writer intended a place. For example, `きょうと` could mean either `京都` (Kyoto) or `今日と` (today and ...), and `あきたし` could mean either `秋田市` (Akita City) or `飽きたし` ("I'm tired of it, and ..."). To account for this ambiguity, **hard protection of system-dictionary proper-noun spans identified as wholly geographic is disabled by default**. Detection of both single-node and multi-node geographic names, geographic dictionary entries, and ordinary Mozc conversion remain unchanged, leaving Zenz room to select a surface in context. Mixed spans containing personal or organization names, as well as spans not identified as geographic, retain the existing protection policy. User-dictionary protection, verified full-name proxy handling, and Zenz output validation remain in effect; correct conversion is not guaranteed.
 
 The geographic protection implementation is retained. To restore the previous protection policy in a source build, set `kProtectSystemGeographicNames` in `src/session/zenz_adoption_policy.h` to `true` and rebuild. When re-enabled, the existing 60 reviewed place-name **full-reading/surface pair** exceptions from the dictionary ambiguity audit still apply. This curated set does not cover every possible collision. The constant defaults to `false` and is not a setting in the preferences dialog.
 
-For personal names, Mozkey checks surname/given-name POS information and structure. Even if the selected path is classified as a general noun, an alternative lattice path may establish a verified full name when its reading and surface agree with the selected result.
+For personal names, Mozcot checks surname/given-name POS information and structure. Even if the selected path is classified as a general noun, an alternative lattice path may establish a verified full name when its reading and surface agree with the selected result.
 
-Uncommon full names can still be rewritten by Zenz even when passed unchanged. For **verified full personal names only**, Mozkey can temporarily substitute a natural proxy reading and surface. For example, when the conditions are met, `見上愛` (`みかみあい`) is passed to Zenz as `木村` (`きむら`), and the original `見上愛` is restored after the response. Occurrence counts and unsafe additions such as honorifics are checked; when restoration is not safe, the normal Mozc result is retained.
+Uncommon full names can still be rewritten by Zenz even when passed unchanged. For **verified full personal names only**, Mozcot can temporarily substitute a natural proxy reading and surface. For example, when the conditions are met, `見上愛` (`みかみあい`) is passed to Zenz as `木村` (`きむら`), and the original `見上愛` is restored after the response. Occurrence counts and unsafe additions such as honorifics are checked; when restoration is not safe, the normal Mozc result is retained.
 
-This proxy mechanism does not apply to place or organization names or to standalone surnames/given names. Not every proper noun in a dictionary is protected: the selected conversion must provide adequate evidence. Mozkey retains surrounding contextual corrections when it can do so safely.
+This proxy mechanism does not apply to place or organization names or to standalone surnames/given names. Not every proper noun in a dictionary is protected: the selected conversion must provide adequate evidence. Mozcot retains surrounding contextual corrections when it can do so safely.
 
 Proper-noun evidence is collected during normal Mozc candidate generation, so additional exploration may also occur when automatic Zenz correction is OFF. For now, this preserves candidate consistency when Zenz is invoked manually after conversion.
 
@@ -2083,7 +2083,7 @@ The configuration dialog separates **Zenz learning (Mozc conversion history)** f
 | **A: Record acceptance/rejection of Zenz corrections** | Writes observations to the local feedback TSV | Stops new recording without deleting stored feedback |
 | **B: Automatically reuse recorded feedback** | Adjusts candidate ranking, replays live corrections, and applies statistical auto-blocking | Stops automatic reuse; explicit manual hard rejects remain in effect |
 
-These three preferences are independent. **A=OFF/B=ON** continues to use existing feedback without adding new observations, while **A=OFF/C=ON** can still learn into Mozc history. For new Mozkey configurations all three default to ON. Previously saved legacy preferences are inherited only for fields not explicitly saved under the new settings.
+These three preferences are independent. **A=OFF/B=ON** continues to use existing feedback without adding new observations, while **A=OFF/C=ON** can still learn into Mozc history. For new Mozcot configurations all three default to ON. Previously saved legacy preferences are inherited only for fields not explicitly saved under the new settings.
 
 With A enabled, a displayed Zenz result is not recorded simply because it was shown. Accepted full-sequence feedback is appended when the user commits the result (for example with Enter, direct-commit punctuation, or the next ordinary text key after an explicit manual correction). Continued input in automatic live correction is not, by itself, acceptance. C writes to Mozc history separately.
 
@@ -2120,11 +2120,11 @@ feedback available again.
 
 After an explicit commit, the session keeps a short reversible window for the
 accepted observation. If the current keymap executes Revert or a supported Undo
-within this window, Mozkey appends `accepted_rollback` **only when the Dictionary-tab learning-deletion preference is ON and the preceding acceptance was successfully persisted**. When the preference is OFF, the accepted learning is retained. An explicit `CancelLastLearning` bypasses this preference and cancels the most recent reversible learning only. If the accepted append failed, no compensation row is written that could subtract from earlier valid observations. `accepted_rollback` is not rejected feedback, so it does not increase ordinary-reject or auto-block negative evidence. IMEOff / MakeSureIMEOff are treated as confirmation rather than cancellation and close the window while keeping the acceptance. Moving from a visible Zenz correction to normal
+within this window, Mozcot appends `accepted_rollback` **only when the Dictionary-tab learning-deletion preference is ON and the preceding acceptance was successfully persisted**. When the preference is OFF, the accepted learning is retained. An explicit `CancelLastLearning` bypasses this preference and cancels the most recent reversible learning only. If the accepted append failed, no compensation row is written that could subtract from earlier valid observations. `accepted_rollback` is not rejected feedback, so it does not increase ordinary-reject or auto-block negative evidence. IMEOff / MakeSureIMEOff are treated as confirmation rather than cancellation and close the window while keeping the acceptance. Moving from a visible Zenz correction to normal
 conversion operations, such as Space or candidate movement, is separate and
 starts a pending final comparison instead of immediately persisting rejected
-feedback. If the final committed value differs from the Zenz correction, Mozkey
-records an ordinary rejection; if it matches the Zenz correction, Mozkey records
+feedback. If the final committed value differs from the Zenz correction, Mozcot
+records an ordinary rejection; if it matches the Zenz correction, Mozcot records
 an accepted observation instead. If no final commit is observed, the pending
 comparison is neutralized. Ordinary rejected feedback from these operations
 remains a negative ranking signal rather than a hard command to permanently
@@ -2138,7 +2138,7 @@ are both true. The defaults are 1 rejection and 50%. The comparison is inclusive
 so `accepted=1 / rejected=1` is blocked at exactly 50%. Explicit hard rejects are
 handled separately as absolute blocks and are not part of this ratio decision.
 
-While an entry is ordinarily auto-blocked, Mozkey still lets Zenz produce the
+While an entry is ordinarily auto-blocked, Mozcot still lets Zenz produce the
 candidate internally but keeps it hidden as a shadow observation. If the final
 commit for the same reading matches the hidden Zenz value, one accepted feedback
 observation is added. This hidden match is used only for Zenz feedback recovery
@@ -2152,7 +2152,7 @@ and therefore do not self-recover.
 
 The feedback TSV is scoped to full Zenz sequences: a complete reading key, a complete correction value, and a coarse non-reversible context class. It does not store segment-local or lexical-unit feedback. With C enabled and privacy/history conditions satisfied, accepted Zenz corrections can also be learned into Mozc user history independently of A, with generalized learning applied at the explicit commit point.
 This is a separate Mozc-history path rather than an additional Zenz
-feedback-store record. Mozkey keeps an in-process revert handle for the short
+feedback-store record. Mozcot keeps an in-process revert handle for the short
 reversible window. A keymap-resolved Revert or supported Undo retains or
 reverts the just-applied generalized learning according to the Dictionary-tab
 learning-deletion preference. `CancelLastLearning` explicitly reverts reversible
@@ -2161,23 +2161,23 @@ post-commit transition such as ResetContext / IMEOff keeps it.
 The exact TSV `accepted` / `accepted_rollback` compensation and generalized
 Mozc-history revert are separate mechanisms. This rollback window is an
 in-process convenience rather than a durable transaction or ACID rollback across
-a crash or process termination. For local learning, Mozkey first prefers the
+a crash or process termination. For local learning, Mozcot first prefers the
 known segment boundaries from the preceding normal Mozc live conversion and
 checks whether a history-free fixed-boundary conversion can reproduce the
 accepted surface exactly. Only ranges
 that cannot be explained by those boundaries are passed to Mozc-native
 resegmentation and forward verification. An inferred boundary/reading path is
 used for local learning only when it is uniquely verified. If multiple boundary
-interpretations remain, or an aggregate cannot be resolved safely, Mozkey keeps
+interpretations remain, or an aggregate cannot be resolved safely, Mozcot keeps
 that range as a non-learnable barrier rather than inventing a local split; safe
 lexical islands on either side can still be learned independently. Punctuation
 and other non-learnable separators also split lexical islands, so learned
 boundaries do not cross them. Strong selection history is attached only to
 lexical units whose final key/value mapping still carries verified evidence of an
 actual Zenz change. When at least one safe structured/local commit succeeds,
-Mozkey does not additionally teach the same accepted result as a whole-sequence
+Mozcot does not additionally teach the same accepted result as a whole-sequence
 Mozc-history entry. When no safe projected/local evidence can be committed at
-all, Mozkey may still try the exact accepted result through the separate
+all, Mozcot may still try the exact accepted result through the separate
 full-sequence Mozc-history fallback without inventing ambiguous local boundaries.
 The Zenz feedback store keeps its accepted full-sequence record independently of
 this local-boundary decision. Privacy and password gates still exclude the input
@@ -2187,13 +2187,13 @@ Space is treated specifically as a candidate-change operation, not as a plain
 cancel back into the live-conversion composition. If deferred presentation is
 still waiting for Zenz, the first Space reveals the current normal Mozc
 conversion result without advancing to the next candidate. When Space is pressed
-while a Zenz correction is already visible, Mozkey restores the underlying Mozc
+while a Zenz correction is already visible, Mozcot restores the underlying Mozc
 conversion as an ordinary conversion result without opening the candidate window
 yet and keeps the Zenz feedback as a pending final comparison. If the user then
 types more text, the restored Mozc conversion is committed first and the new text
 starts a fresh composition.
 
-If the next action is a direct-commit punctuation/symbol, Mozkey first captures
+If the next action is a direct-commit punctuation/symbol, Mozcot first captures
 the restored Mozc result as the suffix-free final comparison value and keeps the
 short rollback window open through that punctuation/symbol commit. An immediate keymap-resolved Revert or supported Undo processes the pending
 Zenz comparison according to the learning-deletion preference; an explicit
@@ -2335,7 +2335,7 @@ cancels the most recent reversible learning regardless of the preference.
 IMEOff / MakeSureIMEOff are treated as post-commit mode changes rather than
 cancellation, so the pending learning is confirmed.
 
-When a key such as Ctrl+Z is passed through to the application, Mozkey cannot
+When a key such as Ctrl+Z is passed through to the application, Mozcot cannot
 universally determine whether the application's own Undo actually succeeded.
 Application-side text changes and IME-side learning cancellation therefore do
 not necessarily coincide.
@@ -2366,17 +2366,17 @@ Use **Preferences → Dictionary → Learning → “Learning deletion after imm
 
 To cancel only the learning, assign `CancelLastLearning` to a custom key in the **Precomposition** (no active composition) state—for example, `Precomposition + Ctrl Shift Backspace -> CancelLastLearning`. This command has **no default key binding** and is not available as a Composition/Conversion-state binding.
 
-The reversible window is short and does not delete arbitrary older learning entries. When a Ctrl+Z-like key passes through to the application, Mozkey cannot reliably observe whether application-specific Undo succeeded. Application-side Undo and IME-side learning cancellation may therefore differ.
+The reversible window is short and does not delete arbitrary older learning entries. When a Ctrl+Z-like key passes through to the application, Mozcot cannot reliably observe whether application-specific Undo succeeded. Application-side Undo and IME-side learning cancellation may therefore differ.
 
 Separately, existing partial-correction history logic can adjust a committed phrase's history when only its tail is deleted. For instance, after committing `いしとは` as `医師とは`, deleting only `とは` may preserve the `医師` history while adjusting the tail-specific history. This behavior cannot be guaranteed for every application or editing method.
 
 ### Learning complete readings and segment preferences from accepted suggestions
 
-When a user **explicitly selects and commits** a suggestion whose reading extends beyond the typed prefix, Mozkey can use the suggestion's complete reading and the segments verified against ordinary conversion to learn spelling preferences in Mozc's user-segment history.
+When a user **explicitly selects and commits** a suggestion whose reading extends beyond the typed prefix, Mozcot can use the suggestion's complete reading and the segments verified against ordinary conversion to learn spelling preferences in Mozc's user-segment history.
 
 For example, selecting `私の名前` (complete reading `わたしのなまえ`) from a suggestion shown after typing only `わたし` can teach the verified individual segments to ordinary conversion. The system does not mistake the shorter typed prefix for the reading of the entire accepted phrase.
 
-If the suggestion provides segment boundaries, Mozkey checks them; otherwise, it may establish correspondence through normal conversion or strictly verified reverse-reading resolution. Strong selection-history markers use the candidate ordering **after normal-conversion postprocessing**, not the raw dictionary order. If the candidate surface, reading, segment boundaries, or displayed ranking cannot be established reliably, the extra segment-level learning is skipped rather than guessed.
+If the suggestion provides segment boundaries, Mozcot checks them; otherwise, it may establish correspondence through normal conversion or strictly verified reverse-reading resolution. Strong selection-history markers use the candidate ordering **after normal-conversion postprocessing**, not the raw dictionary order. If the candidate surface, reading, segment boundaries, or displayed ranking cannot be established reliably, the extra segment-level learning is skipped rather than guessed.
 
 The normal committed text and existing suggestion-history learning are preserved, and other commit handlers are not run a second time. Pending cleanup from a preceding Undo is resolved **before** examining displayed candidate ranks or writing a new preference, so an earlier deferred Undo cannot remove a newly recommitted preference.
 
@@ -2411,7 +2411,7 @@ The keymap editor provides `ForceZenzLiveCorrection` (normal manual correction),
 
 Automatic Zenz live correction is a provisional preview while the user is still composing a phrase. Further typing extends the same uncommitted composition; it is not an acceptance signal. By contrast, either manual Zenz command represents an explicit request to convert the current text. Once its result is visible, the next ordinary text key is treated as acceptance of that visible result and starts a new composition, mirroring ordinary conversion followed by continued typing. The manual command itself does **not** commit the text. This applies with live conversion enabled or disabled.
 
-If the asynchronous Zenz response has not appeared by the next keystroke, Mozkey commits only the conversion actually visible at that time, not an unseen response. If the Zenz result is rejected, the visible Mozc result is used. Space still discards the Zenz presentation and restores the previous Mozc conversion/editing behavior; Enter and explicit cancellation retain their existing semantics.
+If the asynchronous Zenz response has not appeared by the next keystroke, Mozcot commits only the conversion actually visible at that time, not an unseen response. If the Zenz result is rejected, the visible Mozc result is used. Space still discards the Zenz presentation and restores the previous Mozc conversion/editing behavior; Enter and explicit cancellation retain their existing semantics.
 
 Practical custom bindings (examples, **not the defaults**):
 
@@ -2429,7 +2429,7 @@ The first binding is **Windows TSF-specific**: with selected committed text, Spa
 
 - `Delay` cannot be the first step. In the editor, double-click a `Delay` step to change its milliseconds; double-clicking a regular step keeps the existing remove behavior.
 - Both `ForceZenzLiveCorrection` and `ForceZenzLiveCorrectionWithoutFeedback` must be the **last** step; `ForceZenzLiveCorrectionWithoutFeedback|Delay(700)|Commit` is invalid. This prevents subsequent commands from replacing an asynchronous Zenz callback.
-- If Space or Shift+Space already has a command in the same input state, **replace** that binding rather than adding a duplicate row. In particular, Shift+Space may replace an existing alternate-space action, and OS/application shortcuts can intercept keys before Mozkey receives them.
+- If Space or Shift+Space already has a command in the same input state, **replace** that binding rather than adding a duplicate row. In particular, Shift+Space may replace an existing alternate-space action, and OS/application shortcuts can intercept keys before Mozcot receives them.
 - A different key action, mouse candidate selection, or input-context change while waiting invalidates the pending continuation so that an old delayed command does not act on the new input.
 - Space can still switch a visible Zenz correction back to ordinary Mozc conversion. A separately bound manual Zenz action can request another correction from conversion state. The `ZenzConversion` keymap state now allows Zenz-specific bindings.
 
@@ -2443,7 +2443,7 @@ The keymap editor includes **Live converting** (`LiveConversion`) and **Zenz cor
 
 Even when the internal state is `Conversion`, an unfocused passive suggestion shown on screen can be the intended key-action target. In the built-in MS-IME-style keymap, `Shift+Enter` commits the **first visible suggestion**; in the built-in ATOK-style keymap, `Down` focuses the visible suggestion candidates. Ordinary `Enter` still commits the live-conversion result, while Space and Backspace retain their normal conversion/editing behavior.
 
-An explicitly assigned `ZenzConversion` or `LiveConversion` rule for the same key takes precedence. Only a single explicit `Suggestion` command of `CommitFirstSuggestion` (commit first suggestion) or `PredictAndConvert` (select candidates) can override the regular `Conversion` fallback; multi-command macros are not implicitly carried across states. Mozkey validates candidates against the displayed snapshot rather than committing a hidden or stale converter candidate. If the backend commit fails, the current reading, suggestion candidates, and Undo state remain available for retry.
+An explicitly assigned `ZenzConversion` or `LiveConversion` rule for the same key takes precedence. Only a single explicit `Suggestion` command of `CommitFirstSuggestion` (commit first suggestion) or `PredictAndConvert` (select candidates) can override the regular `Conversion` fallback; multi-command macros are not implicitly carried across states. Mozcot validates candidates against the displayed snapshot rather than committing a hidden or stale converter candidate. If the backend commit fails, the current reading, suggestion candidates, and Undo state remain available for retry.
 
 With the built-in keymaps, Backspace behaves as follows:
 
@@ -2476,17 +2476,17 @@ The block applies to a **full reading, coarse context class, and correction valu
 
 **Privacy and write failures:** No new persistent hard rejection is written in Secret/Incognito mode, TSF `IS_PRIVATE` input, password fields, or other protected contexts. If the feedback store cannot be written, the visible correction still reverts to ordinary Mozc conversion, but no durable block is created; the current UI does not report whether saving succeeded.
 
-**CUSTOM keymaps:** Mozkey adds the dedicated Zenz `Ctrl Delete` rule automatically only if there is exactly one `Conversion + Ctrl Delete -> DeleteSelectedCandidate` row and no existing `Delete`-containing assignment in `ZenzConversion` or `LiveConversion`. Otherwise, existing custom bindings are preserved; assign `BlockVisibleZenzCorrection` explicitly in the keymap editor if desired. Like `RevertZenzToMozc`, it must be configured as a **standalone command**, not inside a multi-command sequence.
+**CUSTOM keymaps:** Mozcot adds the dedicated Zenz `Ctrl Delete` rule automatically only if there is exactly one `Conversion + Ctrl Delete -> DeleteSelectedCandidate` row and no existing `Delete`-containing assignment in `ZenzConversion` or `LiveConversion`. Otherwise, existing custom bindings are preserved; assign `BlockVisibleZenzCorrection` explicitly in the keymap editor if desired. Like `RevertZenzToMozc`, it must be configured as a **standalone command**, not inside a multi-command sequence.
 
 ### Pin a conversion candidate to the top (Windows / macOS)
 
 Right-click a candidate during ordinary conversion and select **`先頭に固定` (Pin to top)** to prioritize it as the first candidate for that reading. The candidate moves to the first position immediately and displays a **`固`** marker in the candidate's auxiliary area. For a pinned candidate, the menu changes to **`固定を解除` (Unpin)**. Unpinning updates the marker immediately; the ordinary ranking is restored on the next conversion.
 
-The pin is stored as a **reading and candidate surface** pair. Pinning a different candidate for the same reading replaces that reading's previous pin. The data is persisted separately from conversion history and user dictionaries in `pinned_candidates.tsv` under Mozkey's user profile. Pinning or unpinning does not directly rewrite normal conversion-learning history.
+The pin is stored as a **reading and candidate surface** pair. Pinning a different candidate for the same reading replaces that reading's previous pin. The data is persisted separately from conversion history and user dictionaries in `pinned_candidates.tsv` under Mozcot's user profile. Pinning or unpinning does not directly rewrite normal conversion-learning history.
 
 **Eligibility and limits:** Only valid ordinary candidates currently displayed in a **single-segment ordinary conversion** can be pinned. Multi-segment conversions, prediction and suggestion lists, meta candidates (including character-type conversions), command candidates, and visible live-conversion or Zenz-correction results are not eligible for new pins. A saved pin does not create a candidate when its surface is absent from the available candidates for that reading. Pinning is also blocked in Secret/Incognito mode and password input.
 
-Before saving, Mozkey validates the candidate ID, reading, surface, and current conversion state to avoid persisting a stale selection or an ineligible candidate. If the storage file is malformed or cannot be read safely, Mozkey refuses to overwrite the existing data. Cooperating Mozkey processes synchronize updates using OS file locks; writes by older versions or external tools that do not honor those locks are outside this protection.
+Before saving, Mozcot validates the candidate ID, reading, surface, and current conversion state to avoid persisting a stale selection or an ineligible candidate. If the storage file is malformed or cannot be read safely, Mozcot refuses to overwrite the existing data. Cooperating Mozcot processes synchronize updates using OS file locks; writes by older versions or external tools that do not honor those locks are outside this protection.
 
 This feature adjusts the ordering of ordinary Mozc conversion candidates. It does not forcibly replace independently generated Zenz output, and it does not register new dictionary entries.
 
@@ -2494,15 +2494,15 @@ This feature adjusts the ordering of ordinary Mozc conversion candidates. It doe
 
 Outside visible Zenz correction, `DeleteSelectedCandidate` removes a selected conversion or prediction candidate from learned history when possible, or hides it from the candidate list. The standard keymaps bind this action to `Ctrl+Delete` in Prediction and Conversion states. **When Zenz correction is visible, `Ctrl+Delete` instead performs the manual block described above.**
 
-The action first attempts to delete the selected candidate from user history. When that succeeds, the operation stops there and no suppression entry is created. Only when history deletion does not apply and the candidate is otherwise suppressible does Mozkey store the exact reading/value pair as a `SUPPRESSION_WORD` in the `非表示候補` user dictionary.
+The action first attempts to delete the selected candidate from user history. When that succeeds, the operation stops there and no suppression entry is created. Only when history deletion does not apply and the candidate is otherwise suppressible does Mozcot store the exact reading/value pair as a `SUPPRESSION_WORD` in the `非表示候補` user dictionary.
 
 As a result, when the same candidate is available from both learned history and the system dictionary, the first action can remove only the learned-history contribution while the system-dictionary candidate remains. Invoking the action again can then add the suppression entry and hide the remaining candidate.
 
-User-dictionary candidates can also be hidden, but hiding never deletes the original user-dictionary entry itself. Removing the corresponding suppression entry from `非表示候補` in the user dictionary tool makes the original candidate visible again. Mozkey does not add suppression when doing so would remove the only regular candidate, or for command/meta/invalid candidates that are not valid hide targets.
+User-dictionary candidates can also be hidden, but hiding never deletes the original user-dictionary entry itself. Removing the corresponding suppression entry from `非表示候補` in the user dictionary tool makes the original candidate visible again. Mozcot does not add suppression when doing so would remove the only regular candidate, or for command/meta/invalid candidates that are not valid hide targets.
 
 The candidate footer keeps the candidate index visible while omitting the legacy logo area, and derives its action text from the active key binding for the current candidate category. With the standard `Ctrl Delete` binding it shows `Ctrl+Delで履歴削除` for a history-deletable candidate or `Ctrl+Delで候補非表示` for a suppressible candidate. Custom bindings are reflected using compact key names: for example, `Alt Delete` becomes `Alt+Delで候補非表示`, while a Prediction binding of `Ctrl Backspace` becomes `Ctrl+Bkspで履歴削除`. If `DeleteSelectedCandidate` has no applicable binding for the current candidate category, the action label is omitted.
 
-CUSTOM keymaps preserve existing user assignments. Mozkey does not inject `Ctrl Delete` when Conversion already has `DeleteSelectedCandidate` on another key or when `Conversion + Ctrl Delete` is occupied by another command. Otherwise, when a non-empty CUSTOM table is active, Mozkey adds `Conversion + Ctrl Delete -> DeleteSelectedCandidate` as a real persisted custom-keymap row.
+CUSTOM keymaps preserve existing user assignments. Mozcot does not inject `Ctrl Delete` when Conversion already has `DeleteSelectedCandidate` on another key or when `Conversion + Ctrl Delete` is occupied by another command. Otherwise, when a non-empty CUSTOM table is active, Mozcot adds `Conversion + Ctrl Delete -> DeleteSelectedCandidate` as a real persisted custom-keymap row.
 
 The config dialog also explains below the personalization-history clear button that hidden candidates are stored as suppression words in the `非表示候補` user dictionary and can be restored by deleting the corresponding entry.
 
@@ -2569,17 +2569,17 @@ This applies only while the current mode is half-width ASCII and the stored come
 
 ### Windows default IME setting
 
-On Windows, the config dialog can explicitly set Mozkey as the Windows default IME.
+On Windows, the config dialog can explicitly set Mozcot as the Windows default IME.
 
 This operation is not performed automatically at login. It is executed only when the user presses the setting button.
 
-Before changing the setting, Mozkey saves the previous Windows default input method override and the Japanese input method order. The restore button restores those saved values.
+Before changing the setting, Mozcot saves the previous Windows default input method override and the Japanese input method order. The restore button restores those saved values.
 
-If Mozkey is already the default IME, or if an active restore point already exists, Mozkey does not overwrite the previous restore point.
+If Mozcot is already the default IME, or if an active restore point already exists, Mozcot does not overwrite the previous restore point.
 
 ### Windows IME icon setting
 
-On Windows, the config dialog can switch the Mozkey IME icon.
+On Windows, the config dialog can switch the Mozcot IME icon.
 
 The available styles are:
 
@@ -2590,13 +2590,13 @@ The available styles are:
 
 `Monochrome (Light/Dark)` preserves the shape of the existing black monochrome icon and adds a thin white inverse-color edge only on the transparent side of the glyph. It is a static icon designed to remain visible on both light and dark surfaces; it does not switch icon resources when the Windows system theme changes.
 
-This setting updates the `IconFile` / `IconIndex` values registered in the Windows TSF language profile for Mozkey, and applies to the IME icon shown in the taskbar and IME list.
+This setting updates the `IconFile` / `IconIndex` values registered in the Windows TSF language profile for Mozcot, and applies to the IME icon shown in the taskbar and IME list.
 
 Administrator approval may be required when applying this setting. Depending on the Windows icon cache or input-method list refresh timing, the taskbar or IME-list icon may not update immediately. If it does not update, restart Windows.
 
 ### Windows Search / immersive TSF support
 
-On Windows, Mozkey uses an in-process Win32 renderer path for immersive TSF
+On Windows, Mozcot uses an in-process Win32 renderer path for immersive TSF
 hosts such as the Windows Search UI so that candidate, suggestion, and
 live-conversion ruby windows are not hidden behind the host presentation layer.
 The renderer runs on a dedicated UI thread inside the TSF host process, and the
@@ -2607,14 +2607,14 @@ Ordinary conversion candidates keep the existing mouse behavior: mouse-down
 highlights the candidate and mouse-up selects it.
 
 For an unfocused passive suggestion list, mouse-down does not highlight a
-candidate or move the session into ordinary conversion. Mozkey keeps the
+candidate or move the session into ordinary conversion. Mozcot keeps the
 candidate ID pressed during that mouse gesture and submits it with
 `SUBMIT_CANDIDATE` on mouse-up.
 
 A passive Suggestion shown during live conversion is generated from a cloned
 `ImeContext`, separately from the converter state used by the active live
 conversion. The same numeric candidate ID can therefore refer to different
-values in the visible Suggestion list and the normal conversion list. Mozkey
+values in the visible Suggestion list and the normal conversion list. Mozcot
 keeps the cloned context that produced the visible Suggestion and resolves the
 mouse-up candidate ID against that same converter state, preventing an unrelated
 normal-conversion candidate from being committed instead of the suggestion that
@@ -2763,7 +2763,7 @@ the indicator itself is enabled.
 ### Windows TSF private input (`IS_PRIVATE`)
 
 On Windows, an input context whose TSF input scope includes `IS_PRIVATE` is
-handled as a private-input state distinct from Mozkey Secret / Incognito mode.
+handled as a private-input state distinct from Mozcot Secret / Incognito mode.
 In environments such as Chrome Incognito, Edge InPrivate, and Firefox Private
 Browser that report this scope, existing Mozc learning history and Zenz
 feedback can still contribute to conversion and ranking, and local Zenz
@@ -2773,13 +2773,13 @@ private input is not stored.
 For the normal `DEFAULT_HISTORY` setting, the affected request is treated like
 `READ_ONLY`: existing history remains readable while new Mozc history and
 suggestion-history writes are suppressed. Stored Zenz feedback remains
-readable, but Mozkey does not persist new feedback or teach an accepted Zenz
+readable, but Mozcot does not persist new feedback or teach an accepted Zenz
 result back into Mozc history from that private input. Existing `READ_ONLY` and
 `NO_HISTORY` settings are preserved rather than being replaced.
 
-While private input is active, Mozkey overlays a small shield on the Windows
+While private input is active, Mozcot overlays a small shield on the Windows
 taskbar input-mode icon and on the IME mode indicator. The shield represents
-TSF `IS_PRIVATE`; enabling Mozkey Secret / Incognito mode alone does not show
+TSF `IS_PRIVATE`; enabling Mozcot Secret / Incognito mode alone does not show
 the same badge. The normal taskbar mode glyph, the private shield, and the
 disabled `X` switch between black and white with the Windows system light/dark
 theme and refresh when that theme changes. The disabled `X` keeps precedence
@@ -2787,9 +2787,9 @@ when the IME is disabled.
 
 ### Vertical writing support (Windows / macOS)
 
-On Windows and macOS, Mozkey lays out the candidate window, prediction/suggestion display, infolist, and live-conversion ruby for vertical writing while preserving the existing horizontal-writing behavior.
+On Windows and macOS, Mozcot lays out the candidate window, prediction/suggestion display, infolist, and live-conversion ruby for vertical writing while preserving the existing horizontal-writing behavior.
 
-For candidate navigation in vertical writing, both Windows and macOS pass the vertical-writing state into the session layer. When the active keymap uses the supported existing command bindings, Mozkey reinterprets arrow keys to match the visual writing direction.
+For candidate navigation in vertical writing, both Windows and macOS pass the vertical-writing state into the session layer. When the active keymap uses the supported existing command bindings, Mozcot reinterprets arrow keys to match the visual writing direction.
 
 - In Suggestion state, Left enters the candidate list.
 - In Conversion / Prediction state, Left / Right move through candidates while Up / Down move between segments.
@@ -2800,9 +2800,9 @@ Horizontal writing, ordinary cursor movement during Composition, `Ctrl+Shift` co
 
 #### Windows
 
-On Windows, Mozkey detects vertical composition geometry and uses DirectWrite vertical text rendering for primary candidate and infolist text.
+On Windows, Mozcot detects vertical composition geometry and uses DirectWrite vertical text rendering for primary candidate and infolist text.
 
-The candidate window prefers placement on the left side of a vertical composition. When an application reports a narrow input-line geometry, Mozkey adds placement clearance so that the candidate display does not sit too close to the input text. This adjustment is based on the reported composition geometry rather than application-specific name checks.
+The candidate window prefers placement on the left side of a vertical composition. When an application reports a narrow input-line geometry, Mozcot adds placement clearance so that the candidate display does not sit too close to the input text. This adjustment is based on the reported composition geometry rather than application-specific name checks.
 
 In vertical mode, candidate columns keep natural per-candidate geometry based on their own text and description content. A long candidate does not force unrelated candidate columns to expand to the same size. The selection background extends through the candidate body even when the visible text is short, making the currently selected vertical column easier to identify.
 
@@ -2812,7 +2812,7 @@ The live-conversion ruby display also follows vertical composition geometry. Whe
 
 #### macOS
 
-On macOS, Mozkey propagates the writing direction obtained by the IMK input side into the renderer and uses Core Text vertical text rendering for primary candidate, infolist, and ruby text.
+On macOS, Mozcot propagates the writing direction obtained by the IMK input side into the renderer and uses Core Text vertical text rendering for primary candidate, infolist, and ruby text.
 
 For candidate and suggestion rows, the technical Core Text frame required to render the full string is kept separate from the visible candidate-column width. The visible width uses a nominal CJK column width as its floor and expands only when the actual glyph ink requires more space. This avoids unnecessarily wide columns for Japanese, ASCII, and half-width katakana while preserving enough room for genuinely wide glyphs.
 
@@ -2832,7 +2832,7 @@ The feature is opt-in. For a new or otherwise unset profile, the default is OFF.
 
 Pending-romaji presentation metadata is also preserved through live-conversion and Zenz-correction display paths when the original segment key/value relationship can be kept safely. Presentation-only splitting never synthesizes segment keys from displayed values; if a segment cannot be split safely, its original key/value is kept unsplit.
 
-The presentation is applied through a dedicated Windows TSF display attribute. In Gecko-based hosts such as Firefox, Mozkey uses a subdued text color matched to the editor background only when that background can be sampled safely. Selection-painted regions, clipped geometry, and non-uniform surfaces are not cached as editor backgrounds; Mozkey falls back to a compatibility presentation instead. When the feature is OFF, no screen sampling is performed for this feature.
+The presentation is applied through a dedicated Windows TSF display attribute. In Gecko-based hosts such as Firefox, Mozcot uses a subdued text color matched to the editor background only when that background can be sampled safely. Selection-painted regions, clipped geometry, and non-uniform surfaces are not cached as editor backgrounds; Mozcot falls back to a compatibility presentation instead. When the feature is OFF, no screen sampling is performed for this feature.
 
 The config dialog also allows the following display colors to be configured separately for input text, the converting segment, and "Text being corrected by Zenz":
 
@@ -2840,7 +2840,7 @@ The config dialog also allows the following display colors to be configured sepa
 - Background color
 - Underline color
 
-For new or otherwise unset profiles, the default underline color is `#30DCC8` for input text and `#C1A5AB` for the converting segment. The "Text being corrected by Zenz" category uses a dedicated underline color that defaults to enabled with `#C4DC6C`. Its dedicated text and background colors default to disabled; for each disabled Zenz color channel, Mozkey falls back to the corresponding custom converting-segment color when enabled, otherwise to the existing Windows TSF presentation. Explicitly stored color choices and enable/disable states are preserved.
+For new or otherwise unset profiles, the default underline color is `#30DCC8` for input text and `#C1A5AB` for the converting segment. The "Text being corrected by Zenz" category uses a dedicated underline color that defaults to enabled with `#C4DC6C`. Its dedicated text and background colors default to disabled; for each disabled Zenz color channel, Mozcot falls back to the corresponding custom converting-segment color when enabled, otherwise to the existing Windows TSF presentation. Explicitly stored color choices and enable/disable states are preserved.
 
 These options are intended to improve the visibility of uncommitted text, especially for users who need stronger visual contrast while composing or converting Japanese text.
 
@@ -2852,7 +2852,7 @@ Enhanced system dictionary
 This fork includes scripts to build an enhanced Mozc system dictionary from
 external dictionary sources.
 
-Separately from the external generated dictionaries, Mozkey also maintains a
+Separately from the external generated dictionaries, Mozcot also maintains a
 small tracked manual override dictionary for daily vocabulary, practical
 vocabulary, loanwords, and English spelling candidates. Normal Japanese entries
 are expected to remain natural first candidates, while English spelling entries
@@ -2871,7 +2871,7 @@ The daily local dictionary can be generated from:
   - personal names, stage names, and activity names
   - entries already covered by the generated daily dictionary, nico/pixiv delta dictionary, or base Mozc dictionaries are skipped
   - risky short readings, long katakana-like names, group-like names, ASCII values, and punctuation-heavy values are filtered or demoted
-- Mozkey syntax / expressive kana guard dictionary
+- Mozcot syntax / expressive kana guard dictionary
   - small generated guard entries for high-impact segmentation failures
   - for example, protecting paths such as `と打ちたいのに`, `に分ける`, `した方が`, `したにもかかわらず`, `にまで`, `までに`, `までも`, `肌身離さず`, `になってしまいます`, and `になっちゃいます`
   - also adds natural kana candidates for completed expressive forms such as `うっそ`, `くっそ`, `やっば`, `ちっす`, `ほえ～`, `ほぇ～`, and `ほっほーん`
@@ -2898,10 +2898,10 @@ For source builds, Zenz runtime packaging, and installer validation, consult:
 
 - [Windows build instructions](docs/build_mozc_in_windows.md)
 - [macOS Universal Zenz runtime / PKG build guide](src/mac/installer/zenz_runtime/README.md)
-- [macOS installer regression test guide](src/mac/MOZKEY_MACOS_INSTALL_TESTING.md)
+- [macOS installer regression test guide](src/mac/MOZCOT_MACOS_INSTALL_TESTING.md)
 - [macOS offline audit contract](docs/security/macos_offline_audit.md)
 - [Linux build instructions](docs/build_mozc_for_linux.md)
 
 ### Upstream and licensing
 
-Mozkey is based on [Mozc](https://github.com/google/mozc). For the original upstream README and upstream release policy, see [google/mozc](https://github.com/google/mozc). License and attribution information is preserved in [LICENSE](LICENSE), [AUTHORS](AUTHORS), [CONTRIBUTORS](CONTRIBUTORS), and [Third-party notices](THIRD_PARTY_NOTICES.md).
+Mozcot is based on [Mozc](https://github.com/google/mozc). For the original upstream README and upstream release policy, see [google/mozc](https://github.com/google/mozc). License and attribution information is preserved in [LICENSE](LICENSE), [AUTHORS](AUTHORS), [CONTRIBUTORS](CONTRIBUTORS), and [Third-party notices](THIRD_PARTY_NOTICES.md).

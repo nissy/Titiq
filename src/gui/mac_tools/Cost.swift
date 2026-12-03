@@ -22,7 +22,7 @@ private struct CostView: View {
     @State private var sort: [KeyPathComparator<CostRow>] = []
     @State private var selection: Set<Int> = []
     @State private var busy = false
-    @State private var message = "起動中のMozkeyサーバーの辞書を検索します。"
+    @State private var message = "起動中のMozcotサーバーの辞書を検索します。"
     private func search() {
         guard !busy, !reading.isEmpty else { return }
         busy = true; rows = []; selection = []; message = "検索中…"
@@ -59,6 +59,6 @@ private struct CostView: View {
 }
 @main enum CostInspector {
     @MainActor static func main() {
-        runTool("Mozkey 辞書コスト検索（読み取り専用）", size: CGSize(width: 960,height: 510)) { CostView() }
+        runTool("Mozcot 辞書コスト検索（読み取り専用）", size: CGSize(width: 960,height: 510)) { CostView() }
     }
 }

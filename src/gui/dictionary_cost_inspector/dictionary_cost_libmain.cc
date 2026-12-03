@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 // Tool mode entry point for the read-only dictionary cost viewer.
 // Does not construct client::Client, start servers, or persist dictionary data.

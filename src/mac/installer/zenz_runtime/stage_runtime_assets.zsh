@@ -5,15 +5,15 @@ setopt pipe_fail
 
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:${PATH:-}"
 
-EXPECTED_FORMAT="mozkey-macos-zenz-runtime-v1"
+EXPECTED_FORMAT="mozcot-macos-zenz-runtime-v1"
 
 EXPECTED_LLAMA_REPOSITORY="https://github.com/ggml-org/llama.cpp.git"
 EXPECTED_LLAMA_TAG="v0.7.0"
 EXPECTED_LLAMA_COMMIT="620d2225cc436ab0b001e3200e590e3b286ef9ab"
 EXPECTED_PATCH_SHA256="6db5c11b2da8415d6b37200ec6aa4f3fdcdde8efb1e7a71375fe331a7b0e829a"
 EXPECTED_PATCHED_SOURCE_SHA256="3a65249edbcaf4a21742e44f89a2be810a75e53c892bb5905e1a5dc71227184d"
-EXPECTED_DUAL_LIVENESS_PATCH_SHA256="3267e978f61456c32dfb83b15bf0f3a75393c5f98c946ee7a2846f7121b36dda"
-EXPECTED_PATCHED_LLAMA_MAIN_SHA256="2197ffc83775b865b97b35528a99f1daa692cf25eb4e952509e46e2cfebbf976"
+EXPECTED_DUAL_LIVENESS_PATCH_SHA256="7e1d7447395ce2efae76a8837142e3fa6d47265f4f474f83f6c1c23c7b73cfdf"
+EXPECTED_PATCHED_LLAMA_MAIN_SHA256="122244d876ff261153aba6e52c3cd984e5c933c2fdfdfe887c0ae0f225980b19"
 
 EXPECTED_MODEL_REPOSITORY="Miwa-Keita/zenz-v3.2-small-gguf"
 EXPECTED_MODEL_REVISION="c67e03e07d215c869f591b274c1631170d3e11fe"
@@ -105,7 +105,7 @@ check_tokenizer_marker() {
 check_dual_liveness_marker() {
   /usr/bin/strings "$1" |
     /usr/bin/grep -F -- \
-      '--mozkey-zenz-dual-liveness-v1' \
+      '--mozcot-zenz-dual-liveness-v1' \
       >/dev/null
 }
 
@@ -113,13 +113,13 @@ script_path="${0:A}"
 script_dir="${script_path:h}"
 builder="$script_dir/build_universal_runtime.zsh"
 
-source_root="${1:-${MOZKEY_ZENZ_RUNTIME_SOURCE:-}}"
+source_root="${1:-${MOZCOT_ZENZ_RUNTIME_SOURCE:-}}"
 
 if [[ -z "$source_root" ]]; then
   print -u2 -- "Usage:"
   print -u2 -- "  $0 /path/to/formal-runtime-output"
   print -u2 -- ""
-  print -u2 -- "Alternatively set MOZKEY_ZENZ_RUNTIME_SOURCE."
+  print -u2 -- "Alternatively set MOZCOT_ZENZ_RUNTIME_SOURCE."
   exit 2
 fi
 
@@ -155,7 +155,7 @@ patched_source_sha="$(
   contract_value "$source_contract" patched_llama_vocab_sha256
 )"
 dual_liveness_patch_sha="$(
-  contract_value "$source_contract" mozkey_dual_liveness_patch_sha256
+  contract_value "$source_contract" mozcot_dual_liveness_patch_sha256
 )"
 patched_llama_main_sha="$(
   contract_value "$source_contract" patched_llama_server_main_sha256
@@ -258,7 +258,7 @@ print -- "$archs" |
 
 tmp_dir="$(
   /usr/bin/mktemp -d \
-    "${TMPDIR:-/tmp}/mozkey-stage-runtime.XXXXXX"
+    "${TMPDIR:-/tmp}/mozcot-stage-runtime.XXXXXX"
 )"
 
 cleanup() {

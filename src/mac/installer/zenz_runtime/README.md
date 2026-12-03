@@ -42,7 +42,7 @@ Commit:
 620d2225cc436ab0b001e3200e590e3b286ef9ab
 ```
 
-Mozkey applies the tracked compatibility patch:
+Mozcot applies the tracked compatibility patch:
 
 ```text
 patches/llama-vocab-gpt2-small-japanese-char.patch
@@ -82,7 +82,7 @@ SHA-256:
 
 `build_universal_runtime.zsh` is the source-of-truth runtime builder. It:
 
-1. clones the exact llama.cpp tag and verifies the exact commit;
+1. clones the exact llama.cpp tag and verifies its commit, or validates a local source archive against its pinned SHA-256;
 2. configures both arm64 and x86_64 build directories while the source is
    still clean so generated build-info records the pinned commit;
 3. applies the tracked Zenz tokenizer patch;
@@ -97,6 +97,10 @@ SHA-256:
 10. writes `BUILD-CONTRACT.txt` containing the exact generated binary hashes,
     builder identity, source identity, patch identity, model identity, and
     build-environment provenance.
+
+To use a local source archive, set `MOZCOT_ZENZ_SOURCE_ARCHIVE` to the
+GitHub tar.gz archive for the full commit listed above. The builder validates
+the archive before extraction and applies the same patches and build checks.
 
 The recovered build policy remains:
 
@@ -140,21 +144,21 @@ Create a fresh runtime output directory:
 
 ```bash
 src/mac/installer/zenz_runtime/build_universal_runtime.zsh \
-  "$HOME/Downloads/mozkey-macos-zenz-runtime"
+  "$HOME/Downloads/mozcot-macos-zenz-runtime"
 ```
 
 If the exact pinned model already exists locally, avoid downloading it again:
 
 ```bash
-MOZKEY_ZENZ_MODEL_SOURCE="$HOME/path/to/zenz-v3.2-small-Q5_K_M.gguf" \
+MOZCOT_ZENZ_MODEL_SOURCE="$HOME/path/to/zenz-v3.2-small-Q5_K_M.gguf" \
   src/mac/installer/zenz_runtime/build_universal_runtime.zsh \
-  "$HOME/Downloads/mozkey-macos-zenz-runtime"
+  "$HOME/Downloads/mozcot-macos-zenz-runtime"
 ```
 
 The output is:
 
 ```text
-mozkey-macos-zenz-runtime/
+mozcot-macos-zenz-runtime/
 ├── llama-server
 ├── BUILD-CONTRACT.txt
 ├── logs/
@@ -163,7 +167,7 @@ mozkey-macos-zenz-runtime/
 ```
 
 The release output `llama-server` is intentionally left unsigned. Signing is
-performed later by the Mozkey package pipeline after `lipo`, first on the raw
+performed later by the Mozcot package pipeline after `lipo`, first on the raw
 Zenz helpers and then on their parent app.
 
 ## BUILD-CONTRACT semantics
@@ -200,7 +204,7 @@ From the repository root:
 
 ```bash
 src/mac/installer/zenz_runtime/stage_runtime_assets.zsh \
-  "$HOME/Downloads/mozkey-macos-zenz-runtime"
+  "$HOME/Downloads/mozcot-macos-zenz-runtime"
 ```
 
 The staging script verifies:
@@ -238,7 +242,7 @@ After staging:
 cd src
 
 bazelisk \
-  --output_user_root="$HOME/.cache/bazel_mozkey_macos_zenz_package" \
+  --output_user_root="$HOME/.cache/bazel_mozcot_macos_zenz_package" \
   build \
   --config=oss_macos \
   --config=release_build \
@@ -252,7 +256,7 @@ bazelisk \
 package. Without it, the generic clean-checkout package build intentionally
 does not refer to the Git-excluded runtime/model/build-contract assets.
 
-**This example is intentionally a guarded, non-installable PKG build.** For an audited package explicitly intended for installation, add `--define=MOZKEY_INSTALLABLE=1` alongside `--config=oss_macos`; the runtime flag alone does not permit installation. Verify the extracted preinstall and receipt version before use. See [macOS installer regression tests](../../MOZKEY_MACOS_INSTALL_TESTING.md) for safety conditions, orphan-receipt recovery, and known input-source visibility limitations.
+**This example is intentionally a guarded, non-installable PKG build.** For an audited package explicitly intended for installation, add `--define=MOZCOT_INSTALLABLE=1` alongside `--config=oss_macos`; the runtime flag alone does not permit installation. Verify the extracted preinstall and receipt version before use. See [macOS installer regression tests](../../MOZCOT_MACOS_INSTALL_TESTING.md) for safety conditions, orphan-receipt recovery, and known input-source visibility limitations.
 
 A successful Bazel build alone is not a release gate. The final `.pkg` must
 still be expanded and validated for the actual packaged Universal executables,
@@ -306,10 +310,10 @@ for coverage, evidence, and remaining release requirements.
 Example:
 
 ```bash
-MOZKEY_ZENZ_EXPECTED_CONTRACT="$PWD/mac/installer/zenz_runtime/BUILD-CONTRACT.txt" \
+MOZCOT_ZENZ_EXPECTED_CONTRACT="$PWD/mac/installer/zenz_runtime/BUILD-CONTRACT.txt" \
   mac/installer/zenz_runtime/verify_release_package.zsh \
   bazel-bin/mac/Mozc.pkg \
-  "$HOME/Downloads/mozkey-zenz-package-audit"
+  "$HOME/Downloads/mozcot-zenz-package-audit"
 ```
 
 The same verifier is intended to run against the exact same package artifact

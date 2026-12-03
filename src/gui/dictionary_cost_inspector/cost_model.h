@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #ifndef MOZC_GUI_DICTIONARY_COST_INSPECTOR_COST_MODEL_H_
 #define MOZC_GUI_DICTIONARY_COST_INSPECTOR_COST_MODEL_H_

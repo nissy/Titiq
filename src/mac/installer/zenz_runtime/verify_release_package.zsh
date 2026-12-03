@@ -6,14 +6,14 @@ setopt null_glob
 
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:${PATH:-}"
 
-EXPECTED_FORMAT="mozkey-macos-zenz-runtime-v1"
+EXPECTED_FORMAT="mozcot-macos-zenz-runtime-v1"
 EXPECTED_LLAMA_REPOSITORY="https://github.com/ggml-org/llama.cpp.git"
 EXPECTED_LLAMA_TAG="v0.7.0"
 EXPECTED_LLAMA_COMMIT="620d2225cc436ab0b001e3200e590e3b286ef9ab"
 EXPECTED_PATCH_SHA="6db5c11b2da8415d6b37200ec6aa4f3fdcdde8efb1e7a71375fe331a7b0e829a"
 EXPECTED_PATCHED_SOURCE_SHA="3a65249edbcaf4a21742e44f89a2be810a75e53c892bb5905e1a5dc71227184d"
-EXPECTED_DUAL_LIVENESS_PATCH_SHA="3267e978f61456c32dfb83b15bf0f3a75393c5f98c946ee7a2846f7121b36dda"
-EXPECTED_PATCHED_LLAMA_MAIN_SHA="2197ffc83775b865b97b35528a99f1daa692cf25eb4e952509e46e2cfebbf976"
+EXPECTED_DUAL_LIVENESS_PATCH_SHA="7e1d7447395ce2efae76a8837142e3fa6d47265f4f474f83f6c1c23c7b73cfdf"
+EXPECTED_PATCHED_LLAMA_MAIN_SHA="122244d876ff261153aba6e52c3cd984e5c933c2fdfdfe887c0ae0f225980b19"
 EXPECTED_MODEL_REPOSITORY="Miwa-Keita/zenz-v3.2-small-gguf"
 EXPECTED_MODEL_REVISION="c67e03e07d215c869f591b274c1631170d3e11fe"
 EXPECTED_MODEL_SHA="29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673"
@@ -238,7 +238,7 @@ titles = [
     for node in root.findall("./title")
 ]
 
-if titles != ["Mozkey"]:
+if titles != ["Mozcot"]:
     raise SystemExit(f"unexpected installer title: {titles}")
 
 host_architectures = [
@@ -266,7 +266,7 @@ if len(architectures) != 2 or set(architectures) != {"arm64", "x86_64"}:
     )
 
 print("Minimum macOS     = 12.0")
-print("Installer title   = Mozkey")
+print("Installer title   = Mozcot")
 print("hostArchitectures = arm64,x86_64")
 PY
 
@@ -317,7 +317,7 @@ patched_source_sha="$(
   contract_value "$contract" patched_llama_vocab_sha256
 )"
 dual_liveness_patch_sha="$(
-  contract_value "$contract" mozkey_dual_liveness_patch_sha256
+  contract_value "$contract" mozcot_dual_liveness_patch_sha256
 )"
 patched_llama_main_sha="$(
   contract_value "$contract" patched_llama_server_main_sha256
@@ -361,10 +361,10 @@ signing="$(contract_value "$contract" signing)"
 [[ "$patched_llama_main_sha" == "$EXPECTED_PATCHED_LLAMA_MAIN_SHA" ]] ||
   die "Unexpected patched llama-server main.cpp identity"
 
-[[ -f "$script_dir/patches/llama-server-mozkey-dual-liveness.patch" ]] ||
+[[ -f "$script_dir/patches/llama-server-mozcot-dual-liveness.patch" ]] ||
   die "Dual-liveness patch missing from verifier source tree"
 
-[[ "$(sha256_file "$script_dir/patches/llama-server-mozkey-dual-liveness.patch")" == "$dual_liveness_patch_sha" ]] ||
+[[ "$(sha256_file "$script_dir/patches/llama-server-mozcot-dual-liveness.patch")" == "$dual_liveness_patch_sha" ]] ||
   die "Current dual-liveness patch differs from embedded BUILD-CONTRACT"
 
 [[ "$model_repository" == "$EXPECTED_MODEL_REPOSITORY" ]] ||
@@ -385,8 +385,8 @@ signing="$(contract_value "$contract" signing)"
 [[ "$signing" == "downstream_after_lipo" ]] ||
   die "Unexpected signing contract"
 
-if [[ -n "${MOZKEY_ZENZ_EXPECTED_CONTRACT:-}" ]]; then
-  expected_contract="${MOZKEY_ZENZ_EXPECTED_CONTRACT:A}"
+if [[ -n "${MOZCOT_ZENZ_EXPECTED_CONTRACT:-}" ]]; then
+  expected_contract="${MOZCOT_ZENZ_EXPECTED_CONTRACT:A}"
 
   [[ -f "$expected_contract" ]] ||
     die "Expected contract file missing: $expected_contract"
@@ -514,7 +514,7 @@ for thin in \
   "$tmp_slices/llama.arm64" \
   "$tmp_slices/llama.x86_64"; do
   /usr/bin/strings "$thin" | /usr/bin/grep -F -- \
-    '--mozkey-zenz-dual-liveness-v1' >/dev/null ||
+    '--mozcot-zenz-dual-liveness-v1' >/dev/null ||
     die "Dual-liveness worker marker missing: $thin"
 done
 
@@ -556,7 +556,7 @@ echo "===== BUILD NATIVE PACKAGE PROBE ====="
 cd "$src_root"
 
 bazelisk \
-  --output_user_root="${MOZKEY_ZENZ_VERIFY_BAZEL_ROOT:-$HOME/.cache/bazel_mozkey_macos_zenz_pkg_verify}" \
+  --output_user_root="${MOZCOT_ZENZ_VERIFY_BAZEL_ROOT:-$HOME/.cache/bazel_mozcot_macos_zenz_pkg_verify}" \
   build \
   --config=oss_macos \
   --config=release_build \
@@ -641,7 +641,7 @@ echo
 echo "===== WRITE VERIFIER AUDIT ====="
 
 {
-  echo "===== MOZKEY macOS ZENZ FINAL PACKAGE VERIFICATION ====="
+  echo "===== MOZCOT macOS ZENZ FINAL PACKAGE VERIFICATION ====="
   echo "Timestamp = $(date '+%Y-%m-%d %H:%M:%S %z')"
   echo "Package = $pkg"
   echo "Package SHA256 = $pkg_sha"

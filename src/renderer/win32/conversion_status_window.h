@@ -19,7 +19,7 @@ using ConversionStatusWindowTraits = ATL::CWinTraits<
 class ConversionStatusWindow : public ATL::CWindowImpl<
     ConversionStatusWindow, ATL::CWindow, ConversionStatusWindowTraits> {
  public:
-  DECLARE_WND_CLASS_EX(L"MozkeyConversionStatusWindow", CS_SAVEBITS, COLOR_WINDOW);
+  DECLARE_WND_CLASS_EX(L"MozcotConversionStatusWindow", CS_SAVEBITS, COLOR_WINDOW);
   BEGIN_MSG_MAP(ConversionStatusWindow)
     MESSAGE_HANDLER(WM_PAINT, OnPaint)
     MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBkgnd)

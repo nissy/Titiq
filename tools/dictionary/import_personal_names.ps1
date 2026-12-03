@@ -47,10 +47,10 @@ if ((Get-Item -LiteralPath $Bz2).Length -ne $ExpectedBytes -or
   throw "Pinned personal names archive differs from lock; refusing to unpack"
 }
 
-$env:MOZKEY_PERSONAL_NAMES_BZ2 = (Resolve-Path $Bz2).Path
-$env:MOZKEY_PERSONAL_NAMES_TXT = $Txt
+$env:MOZCOT_PERSONAL_NAMES_BZ2 = (Resolve-Path $Bz2).Path
+$env:MOZCOT_PERSONAL_NAMES_TXT = $Txt
 
-$PythonCode = "import bz2, os, pathlib; src = pathlib.Path(os.environ['MOZKEY_PERSONAL_NAMES_BZ2']); dst = pathlib.Path(os.environ['MOZKEY_PERSONAL_NAMES_TXT']); dst.write_bytes(bz2.decompress(src.read_bytes())); print(f'wrote: {dst}'); print(f'bytes: {dst.stat().st_size}')"
+$PythonCode = "import bz2, os, pathlib; src = pathlib.Path(os.environ['MOZCOT_PERSONAL_NAMES_BZ2']); dst = pathlib.Path(os.environ['MOZCOT_PERSONAL_NAMES_TXT']); dst.write_bytes(bz2.decompress(src.read_bytes())); print(f'wrote: {dst}'); print(f'bytes: {dst.stat().st_size}')"
 
 python -c $PythonCode
 

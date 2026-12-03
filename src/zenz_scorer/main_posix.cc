@@ -105,7 +105,7 @@ mozc::zenz_scorer::PosixScorerRuntimeOptions LoadRuntimeOptions(
 #else
   options.llama_server.threads = kDefaultThreads;
 #endif
-  // Mozkey uses one local scorer client. Retaining historical prompt states in
+  // Mozcot uses one local scorer client. Retaining historical prompt states in
   // llama-server's global RAM cache causes memory growth during continuous IME
   // use. Request-level cache_prompt remains enabled for current-prefix reuse.
   options.llama_server.disable_global_prompt_cache = true;

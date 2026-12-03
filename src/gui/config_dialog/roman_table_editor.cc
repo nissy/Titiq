@@ -908,7 +908,7 @@ void RomanTableEditorDialog::ShowPresetLicenses(QWidget *parent) {
     auto *layout = new QVBoxLayout(&dialog);
     auto *summary = new QLabel(
         QCoreApplication::translate("mozc::gui::RomanTableEditorDialog", "These presets include their original notices. Changes to a "
-           "selected preset follow Mozkey updates unless you edit the table."),
+           "selected preset follow Mozcot updates unless you edit the table."),
         &dialog);
     summary->setWordWrap(true);
     layout->addWidget(summary);
@@ -1142,10 +1142,10 @@ void RomanTableEditorDialog::RefreshPresetState() {
   QString detail;
   if (default_table_requested_) {
     title = tr("Standard");
-    detail = tr("Uses the Mozkey standard rules.");
+    detail = tr("Uses the Mozcot standard rules.");
   } else if (preset_id_.empty()) {
     title = tr("Custom");
-    detail = tr("Personal edits are kept; Mozkey updates do not replace them.");
+    detail = tr("Personal edits are kept; Mozcot updates do not replace them.");
   } else if (preset_id_.rfind("user:", 0) == 0) {
     title = tr("Personal preset");
     const std::string local_id = preset_id_.substr(5);
@@ -1158,7 +1158,7 @@ void RomanTableEditorDialog::RefreshPresetState() {
     detail = IsUserPresetDirty()
         ? tr("Changes not saved to this preset. Save it here, or OK will use "
              "the edited rules as Custom without changing the saved preset.")
-        : tr("Saved by you; unchanged by Mozkey updates.");
+        : tr("Saved by you; unchanged by Mozcot updates.");
   } else {
     if (preset_id_ == "simplified_azik") {
       title = QStringLiteral("Simplified-AZIK");

@@ -1,4 +1,4 @@
-// Copyright 2026, Mozkey authors.
+// Copyright 2026, Mozcot authors.
 // All rights reserved.
 
 #include "renderer/win32/vertical_infolist_layout.h"

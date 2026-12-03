@@ -244,7 +244,7 @@ void WindowManager::UpdateLayout(const commands::RendererCommand& command) {
   const commands::Output& output = command.output();
 
   // Live conversion normally uses only the ruby overlay and should keep the
-  // ordinary candidate windows hidden.  However, Mozkey may attach a passive
+  // ordinary candidate windows hidden.  However, Mozcot may attach a passive
   // SUGGESTION candidate_window to live-conversion output so users can see
   // suggestions while preserving Space/Down as normal conversion operations.
   // In that case, do not return here; let the normal candidate-window path draw

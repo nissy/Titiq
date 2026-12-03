@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // Linux Qt presentation rules shared by the renderer and its unit tests.
 #ifndef MOZC_RENDERER_QT_QT_CANDIDATE_FOOTER_H_
 #define MOZC_RENDERER_QT_QT_CANDIDATE_FOOTER_H_

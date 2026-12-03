@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed, read-only Mozkey Windows release source identity checks.
+"""Fail-closed, read-only Mozcot Windows release source identity checks.
 
 No remote API calls, source writes, or dependency installation.
 This is not a cryptographic provenance proof, and not a release approval.
@@ -16,14 +16,14 @@ import sys
 from artifact_name import ReleaseTarget, artifact_name
 
 EXPECTED_ORIGIN = re.compile(
-    r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
-    r"koyasi777/mozkey(?:\.git)?/?$", re.I
+    r"^(?:https://github\.com/|git@github\.com:/?|ssh://git@github\.com/)"
+    r"nissy/mozcot(?:\.git)?/?$", re.I
 )
 EXPECTED_UPGRADE_CODE = "DD94B570-B5E2-4100-9D42-61930C611D8A"
 VERSION_KEYS = (
-    "MOZKEY_RELEASE_VERSION_MAJOR",
-    "MOZKEY_RELEASE_VERSION_MINOR",
-    "MOZKEY_RELEASE_VERSION_PATCH",
+    "MOZCOT_RELEASE_VERSION_MAJOR",
+    "MOZCOT_RELEASE_VERSION_MINOR",
+    "MOZCOT_RELEASE_VERSION_PATCH",
 )
 
 
@@ -42,7 +42,7 @@ def load_release_parts(version_file: pathlib.Path) -> tuple[int, int, int]:
         parts.append(int(vals[0]))
     major, minor, patch = parts
     require(0 <= major <= 155 and 0 <= minor <= 255 and 0 <= patch <= 65535,
-            "Release version exceeds Mozkey MSI version limits")
+            "Release version exceeds Mozcot MSI version limits")
     return tuple(parts)  # type: ignore[return-value]
 
 
@@ -70,13 +70,13 @@ def check_contract(repo: pathlib.Path, requested_version: str) -> dict:
             "Installer no longer declares Zenz model input")
 
     wxs = (repo / "src/win32/installer/installer_oss_64bit.wxs").read_text(encoding="utf-8-sig")
-    require('<Package Name="Mozkey"' in wxs and 'Manufacturer="koyasi777"' in wxs,
+    require('<Package Name="Mozcot"' in wxs and 'Manufacturer="koyasi777"' in wxs,
             "WiX product identity changed")
     install_script = (repo / "src/win32/installer/build_installer.py").read_text(encoding="utf-8-sig")
     require(EXPECTED_UPGRADE_CODE in install_script,
             "WiX UpgradeCode source identity changed")
-    require("version.GetMozkeyMsiVersion()" in install_script,
-            "WiX installer no longer uses Mozkey MSI version mapping")
+    require("version.GetMozcotMsiVersion()" in install_script,
+            "WiX installer no longer uses Mozcot MSI version mapping")
     lock = json.loads((repo / "src/zenz_runtime/llama_runtime.lock.json").read_text(encoding="utf-8-sig"))
     require(bool(re.fullmatch(r"[0-9a-fA-F]{64}", lock["model"]["sha256"])),
             "Missing pinned model hash")
@@ -101,7 +101,7 @@ def check_contract(repo: pathlib.Path, requested_version: str) -> dict:
             "macos_universal": artifact_name(requested_version, ReleaseTarget("macos", "universal", "pkg")),
         },
         "expected_msi_product_version": msi_version,
-        "product_name": "Mozkey",
+        "product_name": "Mozcot",
         "manufacturer": "koyasi777",
         "upgrade_code": EXPECTED_UPGRADE_CODE,
         "model_sha256": lock["model"]["sha256"].upper(),
@@ -143,13 +143,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.output is not None:
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(json.dumps(info, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print("MOZKEY_RELEASE_SOURCE_CONTRACT=PASS")
+        print("MOZCOT_RELEASE_SOURCE_CONTRACT=PASS")
         print(f"SourceSHA={info['source_sha']}")
         print(f"ReleaseVersion={info['release_version']}")
         print(f"MsiProductVersion={info['expected_msi_product_version']}")
         return 0
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
-        print(f"MOZKEY_RELEASE_SOURCE_CONTRACT=FAIL: {exc}", file=sys.stderr)
+        print(f"MOZCOT_RELEASE_SOURCE_CONTRACT=FAIL: {exc}", file=sys.stderr)
         return 1
 
 

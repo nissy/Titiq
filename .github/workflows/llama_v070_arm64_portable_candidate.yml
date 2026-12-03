@@ -21,13 +21,13 @@ concurrency:
 jobs:
   portable_candidate:
     name: Native ARM64 / ClangCL baseline / PE dependency audit / Zenz smoke
-    runs-on: windows-11-vs2026-arm
+    runs-on: windows-11-arm
     timeout-minutes: 90
     defaults:
       run:
         shell: pwsh
     steps:
-      - name: Checkout Mozkey source without write credentials
+      - name: Checkout Mozcot source without write credentials
         uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -37,7 +37,7 @@ jobs:
         run: |
           & .\.github\scripts\llama_v070_arm64_portable_candidate.ps1 `
             -RepositoryRoot $env:GITHUB_WORKSPACE `
-            -OutputRoot (Join-Path $env:RUNNER_TEMP 'mozkey-llama-v070-arm64-portable')
+            -OutputRoot (Join-Path $env:RUNNER_TEMP 'mozcot-llama-v070-arm64-portable')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload portable candidate and evidence
@@ -46,8 +46,8 @@ jobs:
         with:
           name: llama-v070-arm64-portable-${{ github.run_id }}
           path: |
-            ${{ runner.temp }}/mozkey-llama-v070-arm64-portable/evidence/**
-            ${{ runner.temp }}/mozkey-llama-v070-arm64-portable/candidate/llama-server.exe
+            ${{ runner.temp }}/mozcot-llama-v070-arm64-portable/evidence/**
+            ${{ runner.temp }}/mozcot-llama-v070-arm64-portable/candidate/llama-server.exe
           if-no-files-found: warn
           retention-days: 7
           compression-level: 0

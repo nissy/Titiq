@@ -64,7 +64,7 @@ bool ParseOptions(int argc, char** argv, Options* options) {
       return true;
     };
 
-    if (argument == "--mozkey-zenz-dual-liveness-v1") {
+    if (argument == "--mozcot-zenz-dual-liveness-v1") {
       if (i != 1) return false;
     } else if (argument == "-m") {
       if (!take_value(&options->model_path)) return false;
@@ -297,7 +297,7 @@ void MockWatchLifetimeFds() {
 
 int main(int argc, char** argv) {
   if (argc < 2 || std::strcmp(argv[1],
-      "--mozkey-zenz-dual-liveness-v1") != 0) {
+      "--mozcot-zenz-dual-liveness-v1") != 0) {
     return 73;
   }
   for (int fd : {23, 24}) {

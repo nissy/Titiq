@@ -664,28 +664,28 @@ jobs:
         uses: actions/download-artifact@v6
         with:
           name: Mozc64_arm64.msi
-          path: ${{ runner.temp }}\mozkey-native-arm64-parity
+          path: ${{ runner.temp }}\mozcot-native-arm64-parity
 
       - name: Download x64-host cross-built ARM64 MSI
         uses: actions/download-artifact@v6
         with:
           name: Mozc64_arm64_x64_cross_parity.msi
-          path: ${{ runner.temp }}\mozkey-cross-arm64-parity
+          path: ${{ runner.temp }}\mozcot-cross-arm64-parity
 
       - name: Compare native and x64-host cross ARM64 package contracts
         shell: pwsh
         run: |
           & ".\.github\scripts\windows_arm64_cross_native_parity_audit.ps1" `
-            -NativeArtifactDir "${{ runner.temp }}\mozkey-native-arm64-parity" `
-            -CrossArtifactDir "${{ runner.temp }}\mozkey-cross-arm64-parity" `
-            -EvidenceDir "${{ runner.temp }}\mozkey-arm64-cross-native-parity-evidence"
+            -NativeArtifactDir "${{ runner.temp }}\mozcot-native-arm64-parity" `
+            -CrossArtifactDir "${{ runner.temp }}\mozcot-cross-arm64-parity" `
+            -EvidenceDir "${{ runner.temp }}\mozcot-arm64-cross-native-parity-evidence"
 
       - name: Upload cross/native parity evidence
         if: always()
         uses: actions/upload-artifact@v6
         with:
           name: Mozc64_arm64_cross_native_parity_audit
-          path: ${{ runner.temp }}\mozkey-arm64-cross-native-parity-evidence
+          path: ${{ runner.temp }}\mozcot-arm64-cross-native-parity-evidence
           if-no-files-found: warn
           retention-days: 7
 
@@ -708,28 +708,28 @@ jobs:
         uses: actions/download-artifact@v6
         with:
           name: Mozc64_arm64.msi
-          path: ${{ runner.temp }}\mozkey-current-arm64-msi
+          path: ${{ runner.temp }}\mozcot-current-arm64-msi
 
       - name: Download W2-predecessor ARM64 MSI
         uses: actions/download-artifact@v6
         with:
           name: Mozc64_arm64_pre_native_lifecycle_baseline.msi
-          path: ${{ runner.temp }}\mozkey-baseline-arm64-msi
+          path: ${{ runner.temp }}\mozcot-baseline-arm64-msi
 
       - name: Run native ARM64 installer lifecycle audit
         shell: pwsh
         run: |
           & ".\.github\scripts\windows_zenz_arm64_installer_lifecycle_audit.ps1" `
-            -BaselineArtifactDir "${{ runner.temp }}\mozkey-baseline-arm64-msi" `
-            -CurrentArtifactDir "${{ runner.temp }}\mozkey-current-arm64-msi" `
-            -EvidenceDir "${{ runner.temp }}\mozkey-w6-arm64-lifecycle-evidence"
+            -BaselineArtifactDir "${{ runner.temp }}\mozcot-baseline-arm64-msi" `
+            -CurrentArtifactDir "${{ runner.temp }}\mozcot-current-arm64-msi" `
+            -EvidenceDir "${{ runner.temp }}\mozcot-w6-arm64-lifecycle-evidence"
 
       - name: Upload installer lifecycle evidence
         if: always()
         uses: actions/upload-artifact@v6
         with:
           name: Mozc64_arm64_installer_lifecycle_audit
-          path: ${{ runner.temp }}\mozkey-w6-arm64-lifecycle-evidence
+          path: ${{ runner.temp }}\mozcot-w6-arm64-lifecycle-evidence
           if-no-files-found: warn
 
   test_arm64_installed_msi:
@@ -749,23 +749,23 @@ jobs:
         uses: actions/download-artifact@v6
         with:
           name: Mozc64_arm64.msi
-          path: ${{ runner.temp }}\mozkey-arm64-msi
+          path: ${{ runner.temp }}\mozcot-arm64-msi
 
       - name: Install and audit exact ARM64 MSI
         shell: pwsh
         env:
-          EXPECTED_LLAMA_SHA256: 6BDE0FAF466261C8233298ECB2BDF01A78AAEBE9729C03BA4EA95F045F772737
+          EXPECTED_LLAMA_SHA256: F9552048AF395D8BF761341563507C02FB7339E4D868159DCEE73A8574F8FD8E
           EXPECTED_MODEL_SHA256: 29C223D4C23327B80FD13EBB5AB2555057A46317997D5DA391584FFBEF0DB673
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = "Stop"
           $ProgressPreference = "SilentlyContinue"
 
-          $evidence = Join-Path $env:RUNNER_TEMP "mozkey-w4-arm64-msi-evidence"
+          $evidence = Join-Path $env:RUNNER_TEMP "mozcot-w4-arm64-msi-evidence"
           New-Item -ItemType Directory -Force -Path $evidence | Out-Null
 
           $msiCandidates = @(
-            Get-ChildItem (Join-Path $env:RUNNER_TEMP "mozkey-arm64-msi") -Recurse -File -Filter *.msi
+            Get-ChildItem (Join-Path $env:RUNNER_TEMP "mozcot-arm64-msi") -Recurse -File -Filter *.msi
           )
           if ($msiCandidates.Count -ne 1) {
             throw "Expected exactly one ARM64 MSI artifact; found $($msiCandidates.Count)"
@@ -1294,7 +1294,7 @@ jobs:
             Write-Host "===== DIRECT INSTALLED LLAMA SEMANTIC GATE ====="
 
             $port = Get-FreeTcpPort
-            $apiKey = "mozkey-w4-" + [guid]::NewGuid().ToString("N")
+            $apiKey = "mozcot-w4-" + [guid]::NewGuid().ToString("N")
             $directStdout = Join-Path $evidence "direct-llama.stdout.log"
             $directStderr = Join-Path $evidence "direct-llama.stderr.log"
 
@@ -1748,7 +1748,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: Mozc64_arm64_native_installed_msi_audit
-          path: ${{ runner.temp }}\mozkey-w4-arm64-msi-evidence
+          path: ${{ runner.temp }}\mozcot-w4-arm64-msi-evidence
           if-no-files-found: warn
   test_arm64_tip_client_architecture:
     name: ARM64 TIP client-architecture smoke
@@ -1904,7 +1904,7 @@ jobs:
             -ExpectedFileName "tip_client_smoke_x64.exe" `
             -ExecutionRoot $executionRoot
 
-          $stage = Join-Path $env:RUNNER_TEMP "mozkey-tip-client-smoke"
+          $stage = Join-Path $env:RUNNER_TEMP "mozcot-tip-client-smoke"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
           $armHelper = Join-Path $stage "tip_client_smoke_arm64.exe"
@@ -1934,7 +1934,7 @@ jobs:
         uses: actions/download-artifact@v6
         with:
           name: Mozc64_arm64.msi
-          path: ${{ runner.temp }}\mozkey-tip-smoke-msi
+          path: ${{ runner.temp }}\mozcot-tip-smoke-msi
 
       - name: Install MSI and audit TIP client architecture routing
         shell: pwsh
@@ -1943,11 +1943,11 @@ jobs:
           $ErrorActionPreference = "Stop"
           $ProgressPreference = "SilentlyContinue"
 
-          $evidence = Join-Path $env:RUNNER_TEMP "mozkey-tip-client-architecture-evidence"
+          $evidence = Join-Path $env:RUNNER_TEMP "mozcot-tip-client-architecture-evidence"
           New-Item -ItemType Directory -Force -Path $evidence | Out-Null
 
           $msiCandidates = @(
-            Get-ChildItem (Join-Path $env:RUNNER_TEMP "mozkey-tip-smoke-msi") `
+            Get-ChildItem (Join-Path $env:RUNNER_TEMP "mozcot-tip-smoke-msi") `
               -Recurse -File -Filter *.msi
           )
           if ($msiCandidates.Count -ne 1) {
@@ -2030,7 +2030,7 @@ jobs:
             throw "32-bit TIP ThreadingModel is not Apartment."
           }
 
-          $stage = Join-Path $env:RUNNER_TEMP "mozkey-tip-client-smoke"
+          $stage = Join-Path $env:RUNNER_TEMP "mozcot-tip-client-smoke"
           $armHelper = Join-Path $stage "tip_client_smoke_arm64.exe"
           $x64Helper = Join-Path $stage "tip_client_smoke_x64.exe"
 
@@ -2068,12 +2068,12 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = "Continue"
 
-          $evidence = Join-Path $env:RUNNER_TEMP "mozkey-tip-client-architecture-evidence"
+          $evidence = Join-Path $env:RUNNER_TEMP "mozcot-tip-client-architecture-evidence"
           New-Item -ItemType Directory -Force -Path $evidence | Out-Null
           $uninstallLog = Join-Path $evidence "uninstall.log"
 
           $msiCandidates = @(
-            Get-ChildItem (Join-Path $env:RUNNER_TEMP "mozkey-tip-smoke-msi") `
+            Get-ChildItem (Join-Path $env:RUNNER_TEMP "mozcot-tip-smoke-msi") `
               -Recurse -File -Filter *.msi -ErrorAction SilentlyContinue
           )
 
@@ -2107,7 +2107,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: Mozc64_arm64_tip_client_architecture_smoke
-          path: ${{ runner.temp }}\mozkey-tip-client-architecture-evidence
+          path: ${{ runner.temp }}\mozcot-tip-client-architecture-evidence
           if-no-files-found: warn
           retention-days: 7
 

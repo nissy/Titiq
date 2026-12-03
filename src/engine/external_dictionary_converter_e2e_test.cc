@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // End-to-end converter regression tests without installing or launching an IME.
 #include <memory>
 #include <string>

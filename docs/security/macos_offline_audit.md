@@ -1,4 +1,4 @@
-# macOS offline contract (Mozkey)
+# macOS offline contract (Mozcot)
 
 This policy separates **offline behavior**, **regression detection**, and
 **OS-enforced network prohibition**. Passing this gate must never be described

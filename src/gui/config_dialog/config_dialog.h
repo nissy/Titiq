@@ -99,7 +99,7 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   virtual void ResetRendererAppearanceControls();
   virtual void UpdateRendererAppearanceControls();
   virtual void LaunchAdministrationDialog();
-  virtual void SetMozkeyAsDefaultIme();
+  virtual void SetMozcotAsDefaultIme();
   virtual void RestorePreviousDefaultImeSetting();
   virtual void EnableApplyButton();
 

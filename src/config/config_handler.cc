@@ -72,7 +72,7 @@ namespace {
 
 constexpr absl::string_view kFileNamePrefix = "user://config";
 
-constexpr uint32_t kMozkeyDefaultDirectCommitKey =
+constexpr uint32_t kMozcotDefaultDirectCommitKey =
     Config::DIRECT_COMMIT_KUTEN |
     Config::DIRECT_COMMIT_TOUTEN |
     Config::DIRECT_COMMIT_QUESTION_MARK |
@@ -283,7 +283,7 @@ bool MaybeMigrateLiveBackspaceCustomKeymap(Config* config) {
 }
 
 // Run all migrations even when an earlier one changes the table.
-bool MaybeMigrateMozkeyCustomKeymap(Config* config) {
+bool MaybeMigrateMozcotCustomKeymap(Config* config) {
   bool changed = MaybeMigrateCandidateHideCustomKeymap(config);
   if (MaybeMigrateZenzRevertCustomKeymap(config)) {
     changed = true;
@@ -297,7 +297,7 @@ bool MaybeMigrateMozkeyCustomKeymap(Config* config) {
   return changed;
 }
 
-// Applies Mozkey-specific product defaults only to fields that have not been
+// Applies Mozcot-specific product defaults only to fields that have not been
 // explicitly stored.  Keep this shared by normalization and the user-facing
 // product-default accessor so that a fresh profile, an older profile missing
 // newer fields, and "Reset to defaults" all resolve to the same values without
@@ -345,7 +345,7 @@ void SyncEnglishPresetCatalog(Config* config) {
   }
 }
 
-void ApplyMozkeyProductDefaults(Config* config) {
+void ApplyMozcotProductDefaults(Config* config) {
   if (!config->has_use_live_conversion()) {
     config->set_use_live_conversion(true);
   }
@@ -359,7 +359,7 @@ void ApplyMozkeyProductDefaults(Config* config) {
     config->set_use_direct_commit(false);
   }
   if (!config->has_direct_commit_key()) {
-    config->set_direct_commit_key(kMozkeyDefaultDirectCommitKey);
+    config->set_direct_commit_key(kMozcotDefaultDirectCommitKey);
   }
   if (!config->has_use_zenz_live_correction()) {
     config->set_use_zenz_live_correction(true);
@@ -375,7 +375,7 @@ void ApplyMozkeyProductDefaults(Config* config) {
   }
   // Inherit the original combined preference independently for each field.
   // Respect explicitly saved new values, even when they disagree with 1011.
-  // A missing legacy preference has just received the Mozkey ON default.
+  // A missing legacy preference has just received the Mozcot ON default.
   const bool legacy_zenz_feedback_learning =
       config->use_zenz_feedback_learning();
   if (!config->has_use_zenz_feedback_recording()) {
@@ -414,7 +414,7 @@ void ApplyMozkeyProductDefaults(Config* config) {
     config->set_pending_roman_dimness_percent(85);
   }
 
-  // Default Windows TSF preedit underlines for Mozkey. Presence checks are
+  // Default Windows TSF preedit underlines for Mozcot. Presence checks are
   // deliberate: older/fresh profiles get the product defaults, while any
   // explicitly stored user choice (including OFF or a custom color) is kept.
   if (!config->has_use_custom_preedit_underline_color()) {
@@ -533,7 +533,7 @@ void NormalizeConfig(Config* config) {
     config->set_use_emoji_conversion(true);
   }
 
-  ApplyMozkeyProductDefaults(config);
+  ApplyMozcotProductDefaults(config);
 
   // Punctuation-triggered conversion is an alternative to automatic live
   // conversion. Prefer the explicit punctuation mode in legacy conflicts,
@@ -625,7 +625,7 @@ ConfigHandler::UpdateResult ConfigHandlerImpl::CompareAndSetConfig(
 
 bool ConfigHandlerImpl::SetConfigLocked(Config config,
                                         bool require_persistence) {
-  MaybeMigrateMozkeyCustomKeymap(&config);
+  MaybeMigrateMozcotCustomKeymap(&config);
 
   const uint64_t config_hash = CityFingerprint(config.SerializeAsString());
 
@@ -716,7 +716,7 @@ void ConfigHandlerImpl::ReloadLocked() {
 
   // Persist only the CUSTOM-keymap migration before normalization so
   // unrelated product defaults remain represented by field absence.
-  if (MaybeMigrateMozkeyCustomKeymap(input_config.get())) {
+  if (MaybeMigrateMozcotCustomKeymap(input_config.get())) {
     SetMetaData(input_config.get());
     if (!ConfigFileStream::AtomicUpdate(filename,
                                         input_config->SerializeAsString())) {
@@ -799,7 +799,7 @@ void ConfigHandler::GetDefaultConfig(Config* config) {
 
 Config ConfigHandler::GetProductDefaultConfig() {
   Config config = DefaultConfig();
-  ApplyMozkeyProductDefaults(&config);
+  ApplyMozcotProductDefaults(&config);
   return config;
 }
 

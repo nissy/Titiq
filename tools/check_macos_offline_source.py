@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Conservative macOS runtime network-source gate for Mozkey.
+"""Conservative macOS runtime network-source gate for Mozcot.
 
 This is a regression gate, not a proof that third-party / linked code cannot
 connect to the Internet. Build-time utilities are intentionally not scanned.
@@ -23,7 +23,7 @@ ROOTS = (
 )
 EXTENSIONS = {".c", ".cc", ".cpp", ".h", ".m", ".mm"}
 # These two files use AF_INET only for a random IPv4 loopback listener and its
-# authenticated local HTTP client. No other macOS Mozkey runtime source may
+# authenticated local HTTP client. No other macOS Mozcot runtime source may
 # introduce IP socket creation without changing/reviewing this policy.
 INET_ALLOWED = {
     "src/zenz_scorer/llama_server_process.cc",

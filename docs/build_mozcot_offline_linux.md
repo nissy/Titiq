@@ -25,7 +25,7 @@ Bazel executable):
 
 ```sh
 BAZEL=/absolute/path/to/bazel
-OUT="$HOME/mozkey-vendor-$(date +%Y%m%d-%H%M%S)"
+OUT="$HOME/mozcot-vendor-$(date +%Y%m%d-%H%M%S)"
 python3 src/build_tools/create_bazel_vendor.py \
   --bazel_bin "$BAZEL" --output_dir "$OUT"
 ```
@@ -46,7 +46,7 @@ Verify the archive before extracting to a fresh directory. For example:
 ```sh
 cd "$OUT"
 sha256sum -c bazel_vendor.tar.gz.sha256
-EXTRACT=$(mktemp -d "$HOME/mozkey-vendor-extracted.XXXXXX")
+EXTRACT=$(mktemp -d "$HOME/mozcot-vendor-extracted.XXXXXX")
 tar -xzf bazel_vendor.tar.gz -C "$EXTRACT"
 ```
 
@@ -78,7 +78,7 @@ repository rules or build tools from running network-capable subprocesses.
 cd src
 cp "$VENDOR/MODULE.bazel.lock" MODULE.bazel.lock
 export ANDROID_NDK_HOME=
-OFFLINE_ROOT=$(mktemp -d "$HOME/mozkey-offline-bazel.XXXXXX")
+OFFLINE_ROOT=$(mktemp -d "$HOME/mozcot-offline-bazel.XXXXXX")
 "$BAZEL" --batch --nosystem_rc --nohome_rc --output_user_root="$OFFLINE_ROOT" \
   build --config=oss_linux --config=release_build --vendor_dir="$VENDOR" \
   --lockfile_mode=error --repository_disable_download \

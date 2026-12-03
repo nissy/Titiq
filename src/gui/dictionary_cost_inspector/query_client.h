@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #ifndef MOZC_GUI_DICTIONARY_COST_INSPECTOR_QUERY_CLIENT_H_
 #define MOZC_GUI_DICTIONARY_COST_INSPECTOR_QUERY_CLIENT_H_
@@ -47,7 +47,7 @@ struct QueryOutcome {
 };
 
 // Synchronous IPC; call from a worker thread, NEVER the GUI event loop.
-// This API does not start, restart, stop, or persist anything in Mozkey.
+// This API does not start, restart, stop, or persist anything in Mozcot.
 // A 5-second timeout is recommended. On Windows, IPCClient construction may
 // also wait for a busy named pipe. On macOS, the socket exchange uses one
 // deadline (excluding target discovery and request/response serialization).
@@ -57,7 +57,7 @@ QueryOutcome QueryDictionaryCosts(const QueryTarget& target,
                                   absl::Duration timeout);
 
 // The product-facing entry point intentionally has no arbitrary IPC target.
-QueryOutcome QueryRunningMozkey(absl::string_view reading,
+QueryOutcome QueryRunningMozcot(absl::string_view reading,
                                uint32_t max_entries_per_source,
                                absl::Duration timeout = absl::Seconds(5));
 

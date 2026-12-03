@@ -1,11 +1,11 @@
-# How to build Mozkey on Windows
+# How to build Mozcot on Windows
 
 <!-- disableFinding(LINK_RELATIVE_G3DOC) -->
 
-[![Windows](https://github.com/koyasi777/mozkey/actions/workflows/windows.yaml/badge.svg)](https://github.com/koyasi777/mozkey/actions/workflows/windows.yaml)
+[![Windows](https://github.com/nissy/mozcot/actions/workflows/windows.yaml/badge.svg)](https://github.com/nissy/mozcot/actions/workflows/windows.yaml)
 
-This guide covers source builds of Mozkey, a fork of Mozc. For published
-installers, see [Mozkey Releases](https://github.com/koyasi777/mozkey/releases).
+This guide covers source builds of Mozcot, a fork of Mozc. For published
+installers, see [Mozcot Releases](https://github.com/nissy/mozcot/releases).
 The source build produces an MSI named `Mozc64.msi`; release asset names may
 be different. See the [README](../README.md) for supported platforms and
 installation instructions.
@@ -22,8 +22,8 @@ to review and accept the license interactively.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-git clone https://github.com/koyasi777/mozkey.git
-cd mozkey\src
+git clone https://github.com/nissy/mozcot.git
+cd mozcot\src
 $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
 $env:ANDROID_NDK_HOME = ''
@@ -52,7 +52,7 @@ the repository root. Building does not install it.
 
 Use 64-bit Windows 10 or later on an x64 or ARM64 host, with sufficient disk
 space for dependency downloads, generated dictionaries, Qt, and Bazel output.
-See [CI for Windows](https://github.com/koyasi777/mozkey/actions/workflows/windows.yaml)
+See [CI for Windows](https://github.com/nissy/mozcot/actions/workflows/windows.yaml)
 for the Windows environments currently used by continuous builds.
 
 ### Software requirements
@@ -109,8 +109,8 @@ $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
 $env:ANDROID_NDK_HOME = ''
 
-git clone https://github.com/koyasi777/mozkey.git
-cd mozkey\src
+git clone https://github.com/nissy/mozcot.git
+cd mozcot\src
 ```
 
 All subsequent command blocks start and finish in `src/`, including blocks
@@ -207,7 +207,7 @@ default; use `--windows_sdk_version` to select an installed SDK for both.
 `BAZEL_WINSDK_FULL_VERSION` alone does not select the Qt SDK. See Selecting a
 Windows SDK version below if configuration fails.
 
-### Build Mozkey
+### Build Mozcot
 
 After completing Setup and building Qt, run from `src/`:
 
@@ -250,11 +250,11 @@ confusing artifacts. If the destination already exists, choose a new filename.
 
 ### Install and uninstall (optional)
 
-Source builds do not require installing Mozkey. Test installation on a
+Source builds do not require installing Mozcot. Test installation on a
 suitable development or test machine. Review the existing IME state and
 back up important settings and user dictionaries first.
 
-For a clean development installation, uninstall an existing Mozkey test build
+For a clean development installation, uninstall an existing Mozcot test build
 if necessary and restart Windows before installing the staged MSI. For testing
 an upgrade, keep the predecessor installed and use the normal MSI upgrade
 path instead. Do not use forced `REINSTALL=ALL` as a substitute for either test.
@@ -269,7 +269,7 @@ Invoke-Item -LiteralPath $installer.FullName
 ```
 
 To uninstall, open Windows Settings > Apps > Installed apps (Apps & features
-on older Windows versions) and select the installed Mozkey/Mozc product.
+on older Windows versions) and select the installed Mozcot/Mozc product.
 Verify the product identity before uninstalling; do not remove an unrelated IME.
 
 ### Cross compilation
@@ -439,13 +439,13 @@ The current package jobs publish architecture-specific artifacts named
 the contained MSI files may differ from the artifact names. Other artifacts
 may be diagnostic or validation-only and are not release installers.
 
-For builds from this repository, see [CI for Windows](https://github.com/koyasi777/mozkey/actions/workflows/windows.yaml).
+For builds from this repository, see [CI for Windows](https://github.com/nissy/mozcot/actions/workflows/windows.yaml).
 Check the source commit, job, architecture, and SHA-256 of any artifact before
 using it. CI artifacts are not equivalent to published releases. For ordinary
-installation, use [Mozkey Releases](https://github.com/koyasi777/mozkey/releases).
-Mozkey is not an official Google product.
+installation, use [Mozcot Releases](https://github.com/nissy/mozcot/releases).
+Mozcot is not an official Google product.
 
 ## Historical GYP build (upstream only)
 
 GYP is deprecated and no longer supported. The [historical upstream Mozc guide](https://github.com/google/mozc/blob/3.33.6089/docs/build_mozc_in_windows.md)
-is provided for reference only, not as a Mozkey build procedure.
+is provided for reference only, not as a Mozcot build procedure.

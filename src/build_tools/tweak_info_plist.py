@@ -92,10 +92,10 @@ def main():
     domain_prefix = 'com.google'
     product_name = 'Google Japanese Input'
   else:
-    long_version = version.GetMozkeyInstallerVersion()
-    short_version = version.GetMozkeyReleaseVersionString()
+    long_version = version.GetMozcotInstallerVersion()
+    short_version = version.GetMozcotReleaseVersionString()
     domain_prefix = 'org.mozc'
-    product_name = 'Mozkey'
+    product_name = 'Mozcot'
 
   finder_version = (long_version if options.branding == 'GoogleJapaneseInput'
                     else short_version)

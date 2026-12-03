@@ -14,8 +14,8 @@
       "sha256": "6DB5C11B2DA8415D6B37200EC6AA4F3FDCDDE8EFB1E7A71375FE331A7B0E829A"
     },
     "dual_liveness": {
-      "file": "src/mac/installer/zenz_runtime/patches/llama-server-mozkey-dual-liveness.patch",
-      "sha256": "3267E978F61456C32DFB83B15BF0F3A75393C5F98C946EE7A2846F7121B36DDA"
+      "file": "src/mac/installer/zenz_runtime/patches/llama-server-mozcot-dual-liveness.patch",
+      "sha256": "7E1D7447395CE2EFAE76A8837142E3FA6D47265F4F474F83F6C1C23C7B73CFDF"
     }
   },
   "windows": {
@@ -28,14 +28,16 @@
     "x64": {
       "path": "src/win32/installer/zenz_runtime/x64/llama-server.exe",
       "pe_machine": "0x8664",
-      "sha256": "35B953C97F870CBD7426DC865783BE36090F841C273AE779BD098E9F080F3735",
+      "build_sha256": "35B953C97F870CBD7426DC865783BE36090F841C273AE779BD098E9F080F3735",
+      "sha256": "3F445FEAAB2A8F7F6B8203ABF28E5B50FACAD23788D7BAC64FAD391514463EAF",
       "source_patches": ["tokenizer", "dual_liveness"],
       "patched_main_sha256": "2D4D4E782D33296A138F0B7D25528912529F6B7768200753D12B159613BC2DD3"
     },
     "arm64": {
       "path": "src/win32/installer/zenz_runtime/arm64/llama-server.exe",
       "pe_machine": "0xAA64",
-      "sha256": "6BDE0FAF466261C8233298ECB2BDF01A78AAEBE9729C03BA4EA95F045F772737",
+      "build_sha256": "6BDE0FAF466261C8233298ECB2BDF01A78AAEBE9729C03BA4EA95F045F772737",
+      "sha256": "F9552048AF395D8BF761341563507C02FB7339E4D868159DCEE73A8574F8FD8E",
       "source_patches": ["tokenizer"],
       "ggml_native": false,
       "ggml_cpu_arm_arch": "armv8-a"
@@ -47,8 +49,9 @@
       "tag": "v0.7.0",
       "commit": "620d2225cc436ab0b001e3200e590e3b286ef9ab"
     },
+    "source_archive_sha256": "1d4a987d9bd048f6e93107e838026438df70fbde237fc0c69c63d600512b4bd9",
     "patched_vocab_sha256": "3a65249edbcaf4a21742e44f89a2be810a75e53c892bb5905e1a5dc71227184d",
-    "patched_main_sha256": "2197ffc83775b865b97b35528a99f1daa692cf25eb4e952509e46e2cfebbf976",
+    "patched_main_sha256": "122244d876ff261153aba6e52c3cd984e5c933c2fdfdfe887c0ae0f225980b19",
     "minimum_os": "12.0",
     "architectures": "x86_64,arm64"
   }

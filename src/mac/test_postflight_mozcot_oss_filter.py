@@ -1,4 +1,4 @@
-"""Regression tests for generated Mozkey OSS macOS postflight filtering."""
+"""Regression tests for generated Mozcot OSS macOS postflight filtering."""
 import pathlib
 import subprocess
 import sys
@@ -7,7 +7,7 @@ import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import postflight_mozkey_oss_filter as filter_script
+import postflight_mozcot_oss_filter as filter_script
 
 
 def expected_base():
@@ -71,10 +71,10 @@ class PostflightSafetyTest(unittest.TestCase):
             filter_script.transform(expected_base().replace(b'\n', b'\r\n'), expected_tail())
 
     def test_checked_in_oss_tail_registers_after_signature_check(self):
-        tail = (HERE / 'postflight_mozkey_oss_cleanup.sh').read_bytes()
+        tail = (HERE / 'postflight_mozcot_oss_cleanup.sh').read_bytes()
         combined = filter_script.transform(expected_base(), tail)
         signature_check = (
-            b'if ! /usr/bin/codesign --verify --deep --strict "$_mozkey_app"; then'
+            b'if ! /usr/bin/codesign --verify --deep --strict "$_mozcot_app"; then'
         )
         register_command = b'--register_input_source'
         self.assertIn(signature_check, combined)
@@ -82,7 +82,7 @@ class PostflightSafetyTest(unittest.TestCase):
         self.assertLess(combined.rfind(signature_check),
                         combined.index(register_command))
         self.assertIn(b'${COMMAND_LINE_INSTALL:-}', combined)
-        self.assertIn(b'/usr/bin/sudo -u "$_mozkey_console_user"', combined)
+        self.assertIn(b'/usr/bin/sudo -u "$_mozcot_console_user"', combined)
         self.assertNotIn(filter_script.UNSAFE_LINE, combined)
         self.assertTrue(combined.endswith(b'\nexit 0\n'))
 

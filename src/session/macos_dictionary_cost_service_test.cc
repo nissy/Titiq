@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #include "session/macos_dictionary_cost_service.h"
 
@@ -32,7 +32,7 @@ void Check(bool ok, const char* label) {
 
 struct Fixture {
   Fixture() {
-    char pattern[] = "/private/tmp/mozkey-cost-service.XXXXXX";
+    char pattern[] = "/private/tmp/mozcot-cost-service.XXXXXX";
     const char* dir = mkdtemp(pattern);
     Check(dir != nullptr, "PrivateServiceDirectory");
     directory = dir;

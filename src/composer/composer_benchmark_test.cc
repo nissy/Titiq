@@ -1,6 +1,6 @@
 
 
-// Mozkey benchmark: fixed desktop Roman input, without dictionary conversion.
+// Mozcot benchmark: fixed desktop Roman input, without dictionary conversion.
 
 #include <memory>
 #include <string>

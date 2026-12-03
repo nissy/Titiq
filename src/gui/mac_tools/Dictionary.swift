@@ -123,7 +123,7 @@ private struct DictionaryView: View {
                 Menu("選択した単語") { entryMenu }.fixedSize().disabled(selection.isEmpty)
                 Spacer()
                 Button("外部辞書の設定…") {
-                    siblingTool("ConfigDialog",urls: [URL(string:"mozkey-settings://external-dictionary")!]) {
+                    siblingTool("ConfigDialog",urls: [URL(string:"mozcot-settings://external-dictionary")!]) {
                         if let error = $0 { model.message = error.localizedDescription }
                     }
                 }
@@ -215,5 +215,5 @@ private struct ImportWords: View {
     }
 }
 @main enum DictionaryTool {
-    @MainActor static func main() { runTool("Mozkey 辞書ツール",size: CGSize(width: 860,height: 520)) { DictionaryView() } }
+    @MainActor static func main() { runTool("Mozcot 辞書ツール",size: CGSize(width: 860,height: 520)) { DictionaryView() } }
 }

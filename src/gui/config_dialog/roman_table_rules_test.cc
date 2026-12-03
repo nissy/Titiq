@@ -1,4 +1,4 @@
-// Copyright 2026, Mozkey contributors.
+// Copyright 2026, Mozcot contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #include "gui/config_dialog/roman_table_rules.h"
 

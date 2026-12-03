@@ -56,7 +56,7 @@ inline constexpr wchar_t kDefaultKeyboardLayout[] = L"00000411";
 // The value is the originating PID, so child processes do not opt out merely
 // by inheriting their parent's environment.
 inline constexpr wchar_t kSuppressLiveConversionProcessEnv[] =
-    L"MOZKEY_SUPPRESS_LIVE_CONVERSION_PID";
+    L"MOZCOT_SUPPRESS_LIVE_CONVERSION_PID";
 
 #ifdef GOOGLE_JAPANESE_INPUT_BUILD
 inline constexpr char kCompanyNameInEnglish[] = "Google";
@@ -148,10 +148,10 @@ inline constexpr char kMozcServerName[] = "mozc_server";
 inline constexpr char kMozcRenderer[] = "mozc_renderer";
 // Keep Android/ChromeOS and the other platforms' event names unchanged.
 #if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
-inline constexpr char kEventPathPrefix[] = "mozkey.event.";
+inline constexpr char kEventPathPrefix[] = "mozcot.event.";
 #else
 inline constexpr char kEventPathPrefix[] = "mozc.event.";
-#endif  // Linux Mozkey
+#endif  // Linux Mozcot
 inline constexpr char kMozcTool[] = "mozc_tool";
 #endif  // _WIN32, __APPLE__, or else
 

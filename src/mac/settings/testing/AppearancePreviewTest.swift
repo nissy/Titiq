@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 import AppKit
 import SwiftUI
@@ -119,7 +119,7 @@ final class AppearancePreviewTest: XCTestCase {
         store.set("conversion_status_indicator_style.reading_color", 0xff0000)
         store.set("conversion_status_indicator_style.zenz_color", 0x00ff00)
         update("status")
-        let indicator = try XCTUnwrap(visible("MozkeyStatusView"))
+        let indicator = try XCTUnwrap(visible("MozcotStatusView"))
         XCTAssertGreaterThan(try renderedColorCount(indicator, red: true), 2)
         let indicatorX = indicator.frame.minX
         store.set("conversion_status_indicator_style.offset_x", 28)
@@ -128,7 +128,7 @@ final class AppearancePreviewTest: XCTestCase {
         XCTAssertGreaterThan(try renderedColorCount(indicator, red: false), 2)
         store.set("show_conversion_status_indicator", false)
         update("status")
-        XCTAssertNil(visible("MozkeyStatusView"))
+        XCTAssertNil(visible("MozcotStatusView"))
         XCTAssertEqual(try Data(contentsOf: file), saved)
     }
 }

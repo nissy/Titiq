@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mozkey Zenz runtime pin synchronization and fail-closed integrity checks.
+"""Mozcot Zenz runtime pin synchronization and fail-closed integrity checks.
 
 No network access, Git writes, installer changes, or execution of binaries.
 Only `sync --write` edits approved text consumers; binaries and historical
@@ -47,6 +47,8 @@ def read_lock(root: pathlib.Path) -> dict:
             require(bool(SHA.fullmatch(data[platform][field])), f"{platform}.{field} invalid")
     require(bool(SHA.fullmatch(data["macos"]["patched_main_sha256"])),
             "macos patched main hash invalid")
+    require(bool(SHA.fullmatch(data["macos"]["source_archive_sha256"])),
+            "invalid macOS source archive hash")
     for name, p in data["patches"].items():
         require(bool(SHA.fullmatch(p["sha256"])), f"invalid patch hash: {name}")
         require(p["file"].startswith("src/mac/installer/zenz_runtime/patches/"),
@@ -61,7 +63,8 @@ def read_lock(root: pathlib.Path) -> dict:
         require(asset["path"] == f"src/win32/installer/zenz_runtime/{arch}/llama-server.exe",
                 f"unexpected Windows {arch} path")
         require(asset["pe_machine"].lower() == machine.lower(), "invalid PE machine contract")
-        require(bool(SHA.fullmatch(asset["sha256"])), f"invalid {arch} hash")
+        for field in ("sha256", "build_sha256"):
+            require(bool(SHA.fullmatch(asset[field])), f"invalid {arch} {field}")
         require(isinstance(asset["source_patches"], list) and
                 all(p in data["patches"] for p in asset["source_patches"]),
                 "unknown applied patch")
@@ -155,11 +158,11 @@ def rules(data: dict) -> list[Rule]:
         Rule(wc, "Windows contract model", r'(?P<prefix>^## Model identity\r?\n\r?\n- file: `[^`\r\n]+`\r?\n- SHA256: `)(?P<value>[0-9a-fA-F]{64})(?P<suffix>`)', model["sha256"]),
         Rule(wc, "Windows contract x64 EXE", r'(?P<prefix>^### x64\r?\n\r?\n- source-tree file: `[^`\r\n]+`\r?\n- PE: [^\r\n]+\r?\n- SHA256: `)(?P<value>[0-9a-fA-F]{64})(?P<suffix>`)', w["x64"]["sha256"]),
         Rule(wc, "Windows contract arm64 EXE", r'(?P<prefix>^### ARM64\r?\n\r?\n- source-tree file: `[^`\r\n]+`\r?\n- PE: [^\r\n]+\r?\n- SHA256: `)(?P<value>[0-9a-fA-F]{64})(?P<suffix>`)', w["arm64"]["sha256"]),
-        Rule(wc, "Windows contract x64 provenance", r'(?P<prefix>^- Windows x64 \*\*rebuilt\*\* isolated MSVC candidate SHA256: `)(?P<value>[0-9a-fA-F]{64})(?P<suffix>`)', w["x64"]["sha256"]),
-        Rule(wc, "Windows contract arm64 provenance", r'(?P<prefix>^- Portable ARM64 candidate SHA256: `)(?P<value>[0-9a-fA-F]{64})(?P<suffix>`)', w["arm64"]["sha256"]),
+        Rule(wc, "Windows contract x64 provenance", r'(?P<prefix>^- Windows x64 \*\*rebuilt\*\* isolated MSVC candidate SHA256: `)(?P<value>[0-9a-fA-F]{64})(?P<suffix>`)', w["x64"]["build_sha256"]),
+        Rule(wc, "Windows contract arm64 provenance", r'(?P<prefix>^- Portable ARM64 candidate SHA256: `)(?P<value>[0-9a-fA-F]{64})(?P<suffix>`)', w["arm64"]["build_sha256"]),
         markdown(wn, "Windows third-party source tag", "- Source tag: ", tag),
         markdown(wn, "Windows third-party source commit", "- Source commit: ", commit),
-        markdown(wn, "Windows third-party patch", "- Mozkey tokenizer compatibility patch SHA256: ", patch),
+        markdown(wn, "Windows third-party patch", "- Mozcot tokenizer compatibility patch SHA256: ", patch),
         markdown(wn, "Windows third-party vocab", "- Patched src/llama-vocab.cpp SHA256: ", vocab),
         Rule(wn, "Windows notices x64 EXE", r'(?P<prefix>Windows x64 is [^\r\n(]+\(SHA256 )(?P<value>[0-9a-fA-F]{64})(?P<suffix>\))', w["x64"]["sha256"]),
         Rule(wn, "Windows notices ARM64 EXE", r'(?P<prefix>Windows ARM64 is [^\r\n(]+\(SHA256 )(?P<value>[0-9a-fA-F]{64})(?P<suffix>\))', w["arm64"]["sha256"]),
@@ -173,6 +176,7 @@ def rules(data: dict) -> list[Rule]:
     verify = mac + "verify_release_package.zsh"
     for var, v in [
         ("LLAMA_TAG", mt), ("LLAMA_COMMIT", mc),
+        ("LLAMA_ARCHIVE_SHA256", m["source_archive_sha256"]),
         ("PATCH_SHA256", mp.lower()), ("PATCHED_SOURCE_SHA256", mv),
         ("DUAL_LIVENESS_PATCH_SHA256", md.lower()), ("DUAL_LIVENESS_MAIN_SHA256", mm),
         ("MODEL_REPOSITORY", model["repository"]), ("MODEL_REVISION", model["revision"]),
@@ -187,6 +191,7 @@ def rules(data: dict) -> list[Rule]:
     for var, v in [
         ("EXPECTED_LLAMA_TAG", mt), ("EXPECTED_LLAMA_COMMIT", mc),
         ("EXPECTED_PATCH_SHA256", mp.lower()), ("EXPECTED_PATCHED_SOURCE_SHA256", mv),
+        ("EXPECTED_DUAL_LIVENESS_PATCH_SHA256", md.lower()), ("EXPECTED_PATCHED_LLAMA_MAIN_SHA256", mm),
         ("EXPECTED_MODEL_REPOSITORY", model["repository"]),
         ("EXPECTED_MODEL_REVISION", model["revision"]),
         ("EXPECTED_MODEL_REMOTE_FILE", model["remote_file"]),
@@ -277,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
     require(not ns.write or ns.action == "sync", "--write valid only with sync")
     root = ns.repo.resolve()
     data = read_lock(root)
-    print("===== MOZKEY ZENZ RUNTIME LOCK =====")
+    print("===== MOZCOT ZENZ RUNTIME LOCK =====")
     print(f"Action={ns.action} Write={ns.write} Schema={data['schema_version']}")
     print("WindowsPin=" + data["windows"]["upstream"]["tag"] + "@" + data["windows"]["upstream"]["commit"])
     print("macOSPin=" + data["macos"]["upstream"]["tag"] + "@" + data["macos"]["upstream"]["commit"])
@@ -317,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
                 for path, original in reversed(applied):
                     path.write_bytes(original)
                 raise
-    print("MOZKEY_ZENZ_RUNTIME_LOCK=PASS")
+    print("MOZCOT_ZENZ_RUNTIME_LOCK=PASS")
     print("HistoricBaselinePins=NOT_TOUCHED")
     print("InstallerAndRuntimeState=NOT_MODIFIED")
     return 0
@@ -327,5 +332,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (LockError, OSError, ValueError, KeyError, UnicodeError) as error:
-        print(f"MOZKEY_ZENZ_RUNTIME_LOCK=FAIL: {error}", file=sys.stderr)
+        print(f"MOZCOT_ZENZ_RUNTIME_LOCK=FAIL: {error}", file=sys.stderr)
         sys.exit(1)

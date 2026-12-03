@@ -25,7 +25,7 @@ $script:TracePath = Join-Path $script:DiagnosticsDirectory 'verify-stages.log'
 
 function Write-VerifyCheckpoint([string]$Stage) {
   $elapsed = [Math]::Round($script:VerifyStarted.Elapsed.TotalSeconds, 1)
-  $message = "MOZKEY_SIGNPATH_VERIFY_STAGE=$Stage elapsed_seconds=$elapsed"
+  $message = "MOZCOT_SIGNPATH_VERIFY_STAGE=$Stage elapsed_seconds=$elapsed"
   Write-Host $message
   [IO.File]::AppendAllText($script:TracePath, $message + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
 }
@@ -193,14 +193,14 @@ foreach ($key in @('ProductName','Manufacturer','ProductVersion','ProductCode','
   Assert-Ok ($unsignedProperties.ContainsKey($key) -and $signedProperties.ContainsKey($key)) "Missing MSI property: $key"
   Assert-Ok ($unsignedProperties[$key] -ceq $signedProperties[$key]) "MSI metadata changed after signing: $key"
 }
-Assert-Ok ($signedProperties['ProductName'] -ceq 'Mozkey') 'Wrong MSI product name.'
+Assert-Ok ($signedProperties['ProductName'] -ceq 'Mozcot') 'Wrong MSI product name.'
 Assert-Ok ($signedProperties['Manufacturer'] -ceq 'koyasi777') 'Wrong MSI manufacturer.'
 Assert-Ok ($signedProperties['ProductVersion'] -ceq [string]$manifest.msi_product_version) 'Wrong MSI product version.'
 Assert-Ok ($signedProperties['ProductCode'] -ceq [string]$manifest.msi_product_code) 'Wrong MSI ProductCode.'
 Assert-Ok ($signedProperties['UpgradeCode'] -ceq [string]$manifest.msi_upgrade_code) 'Wrong MSI UpgradeCode.'
 
 Write-VerifyCheckpoint 'MSI_PROPERTIES_PASS'
-$scratch = Join-Path $env:RUNNER_TEMP ('mozkey-signpath-payload-' + [guid]::NewGuid().ToString('N'))
+$scratch = Join-Path $env:RUNNER_TEMP ('mozcot-signpath-payload-' + [guid]::NewGuid().ToString('N'))
 try {
   $unsignedFiles = Get-ExtractedFileHashMap $UnsignedMsi (Join-Path $scratch 'unsigned') 'unsigned'
   $signedFiles = Get-ExtractedFileHashMap $signed.FullName (Join-Path $scratch 'signed') 'signed'
@@ -218,7 +218,7 @@ try {
 
 Write-VerifyCheckpoint 'REPORT_BEGIN'
 $report = [ordered]@{
-  verdict = 'MOZKEY_SIGNPATH_TEST_MSI_VALIDATED'
+  verdict = 'MOZCOT_SIGNPATH_TEST_MSI_VALIDATED'
   production_approved = $false
   signing_policy = 'test-signing'
   artifact_configuration = 'windows-msi'
@@ -241,5 +241,5 @@ $report = [ordered]@{
 New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($ReportPath)) -Force | Out-Null
 $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ReportPath -Encoding UTF8
 Write-VerifyCheckpoint 'VERIFY_SUCCESS'
-Write-Host "MOZKEY_SIGNPATH_TEST_MSI_VALIDATION=PASS file=$ExpectedFilename signedSHA256=$($report.signed_sha256)"
+Write-Host "MOZCOT_SIGNPATH_TEST_MSI_VALIDATION=PASS file=$ExpectedFilename signedSHA256=$($report.signed_sha256)"
 Write-Host "Report=$ReportPath"

@@ -10,7 +10,7 @@ namespace zenz {
 
 // Returns the per-user directory reserved for the local Zenz scorer socket.
 // On Linux, the endpoint is under a validated XDG_RUNTIME_DIR in a dedicated
-// mozkey-zenz directory.  An absent or invalid runtime root disables this
+// mozcot-zenz directory.  An absent or invalid runtime root disables this
 // optional endpoint (no implicit /tmp fallback).  macOS retains its legacy
 // per-UID /tmp path.  The scorer creates and validates the private child
 // directory before binding; this function does not create any directories.

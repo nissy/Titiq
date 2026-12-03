@@ -11,7 +11,7 @@ genrule(
     srcs = ["//mac/installer/zenz_runtime:llama-server"],
     outs = ["llama-server"],
     cmd = " ".join([
-        "if ! /usr/bin/grep -a -q -F -- '--mozkey-zenz-dual-liveness-v1' $<;",
+        "if ! /usr/bin/grep -a -q -F -- '--mozcot-zenz-dual-liveness-v1' $<;",
         "then echo 'ERROR: staged llama-server lacks the dual-liveness patch;'",
         "'rebuild it with build_universal_runtime.zsh and re-stage it' >&2;",
         "exit 1; fi;",

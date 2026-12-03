@@ -47,7 +47,7 @@ class Packager:
     self.ibus_icons_dir = args.ibus_mozc_install_dir
     self.location_rules = {
         'ibus_mozc': args.ibus_mozc_path,
-        'mozkey.xml': os.path.join(args.ibus_component_dir, 'mozkey.xml'),
+        'mozcot.xml': os.path.join(args.ibus_component_dir, 'mozcot.xml'),
         'mozc_server': os.path.join(args.mozc_dir, 'mozc_server'),
         'mozc_tool': os.path.join(args.mozc_dir, 'mozc_tool'),
         'mozc_renderer': os.path.join(args.mozc_dir, 'mozc_renderer'),
@@ -109,20 +109,20 @@ def ParseArguments() -> argparse.Namespace:
   parser = argparse.ArgumentParser()
   parser.add_argument('--inputs', nargs='+')
   # For mozc_server, mozc_tool, mozc_renderer
-  parser.add_argument('--mozc_dir', default='/usr/lib/mozkey')
+  parser.add_argument('--mozc_dir', default='/usr/lib/mozcot')
   # For icons
-  parser.add_argument('--mozc_icons_dir', default='/usr/share/icons/mozkey')
-  # For mozkey.xml
+  parser.add_argument('--mozc_icons_dir', default='/usr/share/icons/mozcot')
+  # For mozcot.xml
   parser.add_argument(
       '--ibus_component_dir', default='/usr/share/ibus/component'
   )
   # For ibus-engine-mozc. It's not dir but a file path.
   parser.add_argument(
-      '--ibus_mozc_path', default='/usr/lib/ibus-mozkey/ibus-engine-mozkey'
+      '--ibus_mozc_path', default='/usr/lib/ibus-mozcot/ibus-engine-mozcot'
   )
   # For ibus icons.
   parser.add_argument(
-      '--ibus_mozc_install_dir', default='/usr/share/ibus-mozkey'
+      '--ibus_mozc_install_dir', default='/usr/share/ibus-mozcot'
   )
   parser.add_argument('--output')
   return parser.parse_args()

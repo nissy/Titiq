@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   preflight:
-    if: github.repository == 'koyasi777/mozkey' && github.ref == 'refs/heads/main'
+    if: github.repository == 'nissy/mozcot' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: signpath-test
     timeout-minutes: 5
@@ -39,7 +39,7 @@ jobs:
           [[ "$SIGNPATH_ORGANIZATION_ID" =~ ^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$ ]] || { echo 'Missing/invalid SignPath Organization ID' >&2; exit 1; }
           [[ "$SIGNPATH_TEST_CERTIFICATE_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || { echo 'Missing/invalid pinned TEST certificate SHA-256' >&2; exit 1; }
           [[ -n "$SIGNPATH_API_TOKEN" ]] || { echo 'Missing test-only CI user API token' >&2; exit 1; }
-          echo 'MOZKEY_SIGNPATH_TEST_PREFLIGHT=PASS'
+          echo 'MOZCOT_SIGNPATH_TEST_PREFLIGHT=PASS'
 
   build-unsigned:
     needs: preflight
@@ -54,7 +54,7 @@ jobs:
 
   sign-test:
     needs: build-unsigned
-    if: github.repository == 'koyasi777/mozkey' && github.ref == 'refs/heads/main'
+    if: github.repository == 'nissy/mozcot' && github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
@@ -75,7 +75,7 @@ jobs:
           submodules: false
           ref: ${{ github.sha }}
 
-      - name: Resolve canonical name from Mozkey's single naming implementation
+      - name: Resolve canonical name from Mozcot's single naming implementation
         id: resolve_name
         shell: pwsh
         run: |
@@ -89,13 +89,13 @@ jobs:
       - name: Download exact same-run unsigned candidate
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: mozkey-unsigned-${{ matrix.arch }}-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          name: mozcot-unsigned-${{ matrix.arch }}-candidate-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/signpath-input
 
       - name: Download exact same-run release candidate evidence
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: mozkey-unsigned-${{ matrix.arch }}-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          name: mozcot-unsigned-${{ matrix.arch }}-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/signpath-evidence
 
       - name: Verify original unsigned MSI, provenance, and exact Artifact ID
@@ -115,7 +115,7 @@ jobs:
           if ([string]$manifest.release_version -cne $env:EXPECTED_VERSION -or [string]$manifest.target_architecture -cne $env:TARGET_ARCH) { throw 'Wrong version or architecture.' }
           if ([string]$manifest.operating_system -cne 'windows' -or [string]$manifest.package_format -cne 'msi') { throw 'Unexpected release target.' }
           if ([string]$manifest.release_filename -cne $env:EXPECTED_FILENAME -or [string]$manifest.unsigned_msi_name -cne $env:EXPECTED_FILENAME) { throw 'Canonical MSI name mismatch.' }
-          if ([string]$manifest.msi_product_name -cne 'Mozkey' -or [string]$manifest.msi_manufacturer -cne 'koyasi777') { throw 'Unexpected MSI identity.' }
+          if ([string]$manifest.msi_product_name -cne 'Mozcot' -or [string]$manifest.msi_manufacturer -cne 'koyasi777') { throw 'Unexpected MSI identity.' }
           $msiFiles = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'signpath-input') -File -ErrorAction Stop)
           if ($msiFiles.Count -ne 1 -or $msiFiles[0].Name -cne $env:EXPECTED_FILENAME) { throw 'Exactly one canonical MSI is required.' }
           $unsignedFile = $msiFiles[0].FullName
@@ -125,7 +125,7 @@ jobs:
           if ((Get-AuthenticodeSignature -LiteralPath $unsignedFile).Status -ne 'NotSigned') { throw 'Candidate is unexpectedly signed.' }
 
           # Read the ID of the ORIGINAL upload, not a re-packaged or re-uploaded MSI.
-          $artifactName = "mozkey-unsigned-$env:TARGET_ARCH-candidate-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $artifactName = "mozcot-unsigned-$env:TARGET_ARCH-candidate-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           $requestUri = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/artifacts?per_page=100"
           $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
           $page = Invoke-RestMethod -Uri $requestUri -Headers $headers -Method Get
@@ -135,7 +135,7 @@ jobs:
           $artifactId = [string]$matches[0].id
           if ($artifactId -notmatch '^[1-9][0-9]*$') { throw 'Invalid artifact ID.' }
           "artifact_id=$artifactId" >> $env:GITHUB_OUTPUT
-          Write-Host "MOZKEY_SIGNPATH_UNSIGNED_INPUT=PASS arch=$env:TARGET_ARCH artifactId=$artifactId sha256=$actualHash"
+          Write-Host "MOZCOT_SIGNPATH_UNSIGNED_INPUT=PASS arch=$env:TARGET_ARCH artifactId=$artifactId sha256=$actualHash"
 
       - name: Submit to SignPath TEST policy (never production)
         id: signpath
@@ -144,7 +144,7 @@ jobs:
           connector-url: https://githubactions.connectors.signpath.io
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: mozkey
+          project-slug: mozcot
           signing-policy-slug: test-signing
           artifact-configuration-slug: windows-msi
           github-artifact-id: ${{ steps.original.outputs.artifact_id }}

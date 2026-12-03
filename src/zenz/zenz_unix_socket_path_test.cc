@@ -47,7 +47,7 @@ class ScopedXdgRuntimeDir final {
 class ScopedTestRuntimeRoot final {
  public:
   ScopedTestRuntimeRoot() {
-    char pattern[] = "/tmp/mozkey-z1a-runtime-XXXXXX";
+    char pattern[] = "/tmp/mozcot-z1a-runtime-XXXXXX";
     const char* const created = ::mkdtemp(pattern);
     if (created != nullptr) {
       path_ = created;
@@ -89,7 +89,7 @@ TEST(ZenzUnixSocketPathTest, ReturnsPlatformEndpoint) {
   EXPECT_FALSE(directory.empty());
   EXPECT_FALSE(socket_path.empty());
 #if defined(__linux__)
-  EXPECT_EQ(directory, root.path() + "/mozkey-zenz");
+  EXPECT_EQ(directory, root.path() + "/mozcot-zenz");
 #else
   EXPECT_EQ(directory.find("/tmp/mozc_zenz_"), 0);
 #endif
@@ -161,9 +161,9 @@ TEST(ZenzUnixSocketPathTest, LinuxNormalizesTrailingSlash) {
   ASSERT_FALSE(root.path().empty());
   const std::string with_slash = root.path() + "/";
   ScopedXdgRuntimeDir environment(with_slash.c_str());
-  EXPECT_EQ(GetZenzUnixSocketDirectory(), root.path() + "/mozkey-zenz");
+  EXPECT_EQ(GetZenzUnixSocketDirectory(), root.path() + "/mozcot-zenz");
   EXPECT_EQ(GetZenzUnixSocketPath(),
-            root.path() + "/mozkey-zenz/scorer.sock");
+            root.path() + "/mozcot-zenz/scorer.sock");
 }
 #endif  // __linux__
 

@@ -74,9 +74,9 @@ VERSION_PROPERTIES = [
     'MINOR',
     'BUILD',
     'REVISION',
-    'MOZKEY_RELEASE_VERSION_MAJOR',
-    'MOZKEY_RELEASE_VERSION_MINOR',
-    'MOZKEY_RELEASE_VERSION_PATCH',
+    'MOZCOT_RELEASE_VERSION_MAJOR',
+    'MOZCOT_RELEASE_VERSION_MINOR',
+    'MOZCOT_RELEASE_VERSION_PATCH',
     'TARGET_PLATFORM',
     'BUILD_OSS',
     'QT_VERSION',
@@ -262,9 +262,9 @@ def GenerateVersionFile(version_template_path, version_path, target_platform,
       'MINOR=@MINOR@',
       'BUILD=@BUILD@',
       'REVISION=@REVISION@',
-      'MOZKEY_RELEASE_VERSION_MAJOR=@MOZKEY_RELEASE_VERSION_MAJOR@',
-      'MOZKEY_RELEASE_VERSION_MINOR=@MOZKEY_RELEASE_VERSION_MINOR@',
-      'MOZKEY_RELEASE_VERSION_PATCH=@MOZKEY_RELEASE_VERSION_PATCH@',
+      'MOZCOT_RELEASE_VERSION_MAJOR=@MOZCOT_RELEASE_VERSION_MAJOR@',
+      'MOZCOT_RELEASE_VERSION_MINOR=@MOZCOT_RELEASE_VERSION_MINOR@',
+      'MOZCOT_RELEASE_VERSION_PATCH=@MOZCOT_RELEASE_VERSION_PATCH@',
       'TARGET_PLATFORM=@TARGET_PLATFORM@',
       'BUILD_OSS=@BUILD_OSS@',
       'QT_VERSION=@QT_VERSION@',
@@ -331,20 +331,20 @@ class MozcVersion(object):
     """
     return self._properties.get('TARGET_PLATFORM', None)
 
-  def GetMozkeyReleaseVersionString(self):
-    """Returns the public Mozkey release version, e.g. 0.7.7."""
+  def GetMozcotReleaseVersionString(self):
+    """Returns the public Mozcot release version, e.g. 0.7.7."""
     return self.GetVersionInFormat(
-        '@MOZKEY_RELEASE_VERSION_MAJOR@.@MOZKEY_RELEASE_VERSION_MINOR@.'
-        '@MOZKEY_RELEASE_VERSION_PATCH@'
+        '@MOZCOT_RELEASE_VERSION_MAJOR@.@MOZCOT_RELEASE_VERSION_MINOR@.'
+        '@MOZCOT_RELEASE_VERSION_PATCH@'
     )
 
-  def GetMozkeyInstallerVersion(self):
+  def GetMozcotInstallerVersion(self):
     """Returns the monotonically increasing 3-part installer version."""
     major, minor, patch = map(
-        int, self.GetMozkeyReleaseVersionString().split('.')
+        int, self.GetMozcotReleaseVersionString().split('.')
     )
     if major < 0 or not (0 <= minor <= 99 and 0 <= patch <= 99):
-      raise ValueError('Unsupported Mozkey release version components')
+      raise ValueError('Unsupported Mozcot release version components')
     # Corresponds to the 100+major mapping in src/version.bzl.
     return f'{100 + major}.{minor}.{patch}'
 
@@ -356,35 +356,35 @@ class MozcVersion(object):
     """
     return self.GetVersionInFormat('@MAJOR@.@MINOR@.@BUILD@.@REVISION@')
 
-  def GetMozkeyReleaseVersionParts(self):
+  def GetMozcotReleaseVersionParts(self):
     """Returns validated product version components (major, minor, patch).
 
     The Windows technical version reserves major versions 100 through 255
     to maintain upgrade ordering over publicly shipped 3.33.x MSI packages.
     """
     version_text = self.GetVersionInFormat(
-        '@MOZKEY_RELEASE_VERSION_MAJOR@.'
-        '@MOZKEY_RELEASE_VERSION_MINOR@.'
-        '@MOZKEY_RELEASE_VERSION_PATCH@')
+        '@MOZCOT_RELEASE_VERSION_MAJOR@.'
+        '@MOZCOT_RELEASE_VERSION_MINOR@.'
+        '@MOZCOT_RELEASE_VERSION_PATCH@')
     fields = version_text.split('.')
     if len(fields) != 3 or any(not re.fullmatch(r'[0-9]+', f) for f in fields):
-      raise ValueError('Invalid Mozkey release version: %r' % version_text)
+      raise ValueError('Invalid Mozcot release version: %r' % version_text)
     parts = tuple(int(f) for f in fields)
     if any(str(n) != f for n, f in zip(parts, fields)):
-      raise ValueError('Noncanonical Mozkey release version: %r' % version_text)
+      raise ValueError('Noncanonical Mozcot release version: %r' % version_text)
     major, minor, patch = parts
     if major > 155 or minor > 255 or patch > 65535:
-      raise ValueError('Mozkey release version exceeds Windows MSI limits: %r'
+      raise ValueError('Mozcot release version exceeds Windows MSI limits: %r'
                        % version_text)
     return parts
 
-  def GetMozkeyReleaseVersion(self):
-    """Returns the user-facing Mozkey release version (major.minor.patch)."""
-    return '.'.join(str(v) for v in self.GetMozkeyReleaseVersionParts())
+  def GetMozcotReleaseVersion(self):
+    """Returns the user-facing Mozcot release version (major.minor.patch)."""
+    return '.'.join(str(v) for v in self.GetMozcotReleaseVersionParts())
 
-  def GetMozkeyMsiVersion(self):
+  def GetMozcotMsiVersion(self):
     """Returns a monotonically increasing MSI version across the 3.x era."""
-    major, minor, patch = self.GetMozkeyReleaseVersionParts()
+    major, minor, patch = self.GetMozcotReleaseVersionParts()
     return '%d.%d.%d' % (100 + major, minor, patch)
 
   def GetShortVersionString(self, use_build_oss=False):

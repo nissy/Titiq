@@ -2212,7 +2212,7 @@ TEST_F(SessionTest, ZenzBypassAfterReverseConversionPreservesExternalLearningRev
   peer.DiscardPendingZenzFeedback("ownership_probe_rollback");
   EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
   EXPECT_EQ(converter->revert_call_count, 1)
-      << "MOZKEY_CLONE_REVERT_HANDLE_LOST";
+      << "MOZCOT_CLONE_REVERT_HANDLE_LOST";
   if (!converter->reverted_ids.empty()) {
     EXPECT_EQ(converter->reverted_ids.front(), revert_id);
   }
@@ -2273,7 +2273,7 @@ TEST_F(SessionTest, ZenzBypassFailedReconversionKeepsExternalLearningRevert) {
 
   peer.DiscardPendingZenzFeedback("ownership_probe_failed_reconversion");
   EXPECT_EQ(converter->revert_call_count, 1)
-      << "MOZKEY_FAILED_RECONVERSION_LOST_REVERT_HANDLE";
+      << "MOZCOT_FAILED_RECONVERSION_LOST_REVERT_HANDLE";
   if (!converter->reverted_ids.empty()) {
     EXPECT_EQ(converter->reverted_ids.front(), revert_id);
   }
@@ -19301,7 +19301,7 @@ TEST_F(SessionTest, ZenzRevertPreservesLiveStateWhenEnabled) {
   config::Config config = session.context().GetConfig();
   config.set_use_live_conversion(true);
   // Construct the deterministic ordinary-conversion fixture before enabling
-  // automatic live conversion; Mozkey product defaults enable live mode.
+  // automatic live conversion; Mozcot product defaults enable live mode.
   config::Config setup_config = config;
   setup_config.set_use_live_conversion(false);
   session.SetConfig(setup_config);
@@ -19348,7 +19348,7 @@ TEST_F(SessionTest, ZenzRevertPhysicalBackspaceWithLiveOnReconverts) {
   config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   // Construct the deterministic ordinary-conversion fixture before enabling
-  // automatic live conversion; Mozkey product defaults enable live mode.
+  // automatic live conversion; Mozcot product defaults enable live mode.
   config::Config setup_config = config;
   setup_config.set_use_live_conversion(false);
   session.SetConfig(setup_config);
@@ -19396,7 +19396,7 @@ TEST_F(SessionTest, ExplicitLiveBackspaceCancelOverridesLegacyPhysicalKey) {
   config::Config config = session.context().GetConfig();
   config.set_use_live_conversion(true);
   // Construct the deterministic ordinary-conversion fixture before enabling
-  // automatic live conversion; Mozkey product defaults enable live mode.
+  // automatic live conversion; Mozcot product defaults enable live mode.
   config::Config setup_config = config;
   setup_config.set_use_live_conversion(false);
   session.SetConfig(setup_config);
@@ -19425,7 +19425,7 @@ TEST_F(SessionTest, ManualZenzFromOrdinaryConversionWithLiveEnabledStaysOrdinary
   config::Config config = session.context().GetConfig();
   config.set_use_live_conversion(true);
   // Construct the deterministic ordinary-conversion fixture before enabling
-  // automatic live conversion; Mozkey product defaults enable live mode.
+  // automatic live conversion; Mozcot product defaults enable live mode.
   config::Config setup_config = config;
   setup_config.set_use_live_conversion(false);
   session.SetConfig(setup_config);
@@ -19471,7 +19471,7 @@ TEST_F(SessionTest, ManualZenzVisibleWithLiveEnabledDoesNotInheritLiveKeys) {
   config::Config config = session.context().GetConfig();
   config.set_use_live_conversion(true);
   // Construct the deterministic ordinary-conversion fixture before enabling
-  // automatic live conversion; Mozkey product defaults enable live mode.
+  // automatic live conversion; Mozcot product defaults enable live mode.
   config::Config setup_config = config;
   setup_config.set_use_live_conversion(false);
   session.SetConfig(setup_config);
@@ -28046,7 +28046,7 @@ TEST_F(SessionTest, ZenzMixedNumericIdenticalSurfacePreservesLiteralEdge) {
   EXPECT_EQ(result.value, "いつか5日");
 }
 
-// Mozkey verified-personal-name proxy regression tests.
+// Mozcot verified-personal-name proxy regression tests.
 // This fixture exercises production Session scheduling, a single asynchronous
 // fake scorer response, restoration, strict-reading validation and rejection.
 // It must not be used to claim that the fake scorer represents a live model.
@@ -28489,7 +28489,7 @@ TEST_F(SessionTest, SelectedDateNextKeyCommitPreservesParticleContext) {
       }
     }
   }
-  std::cout << "MOZKEY_DATE_NEXT_KEY_REGRESSION=PASS scenarios=10" << std::endl;
+  std::cout << "MOZCOT_DATE_NEXT_KEY_REGRESSION=PASS scenarios=10" << std::endl;
 }
 
 }  // namespace session

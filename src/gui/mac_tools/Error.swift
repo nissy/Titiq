@@ -11,7 +11,7 @@ import ToolRuntime
             ?? argument ?? ProcessInfo.processInfo.environment["FLAGS_error_type"]
         let messages = [
             "server_timeout":"変換エンジンが応答していません。使用中のアプリを再起動してください。",
-            "server_broken_message":"互換性のない変換エンジンに接続しました。Macを再起動してください。問題が続く場合はMozkeyを再インストールしてください。",
+            "server_broken_message":"互換性のない変換エンジンに接続しました。Macを再起動してください。問題が続く場合はMozcotを再インストールしてください。",
             "server_version_mismatch":"変換エンジンが更新されました。使用中のアプリを再起動してください。問題が続く場合はMacを再起動してください。",
             "server_shutdown":"変換エンジンが予期せず終了しました。エンジンを再起動しています。",
             "server_fatal":"変換エンジンを起動できません。Macを再起動してください。",
@@ -25,7 +25,7 @@ import ToolRuntime
         app.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.alertStyle = .critical
-        alert.messageText = "Mozkey エラー"
+        alert.messageText = "Mozcot エラー"
         alert.informativeText = message
         let button = alert.addButton(withTitle: "OK")
         button.isEnabled = false

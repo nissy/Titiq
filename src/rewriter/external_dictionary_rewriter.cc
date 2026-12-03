@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 #include "rewriter/external_dictionary_rewriter.h"
 
 #include <cstddef>

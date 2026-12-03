@@ -28,7 +28,7 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-"""Create and validate a native Linux Bazel vendor archive for Mozkey.
+"""Create and validate a native Linux Bazel vendor archive for Mozcot.
 
 Run in a dedicated Git checkout with the daily dictionary prepared and real
 Linux development packages installed. Use the same preinstalled Bazel binary
@@ -51,7 +51,7 @@ import tarfile
 
 ABS_MOZC_SRC_DIR = pathlib.Path(__file__).resolve().parents[1]
 VENDOR_INPUTS_SHA256_FILENAME = 'vendor_inputs.sha256'
-METADATA_FILENAME = 'mozkey_vendor.json'
+METADATA_FILENAME = 'mozcot_vendor.json'
 DAILY_FILES = (
     'dic-nico-pixiv-delta.txt',
     'koyasi-syntax-guard.txt',
@@ -106,7 +106,7 @@ def git_root(src: pathlib.Path) -> pathlib.Path:
   root = pathlib.Path(subprocess.check_output(
       ['git', 'rev-parse', '--show-toplevel'], cwd=src, text=True).strip())
   if (root / 'src').resolve() != src:
-    raise ValueError('Expected the Mozkey Git checkout src directory')
+    raise ValueError('Expected the Mozcot Git checkout src directory')
   return root
 
 
@@ -336,10 +336,10 @@ def main() -> None:
   args = parser.parse_args()
   if args.output_dir is not None:
     archive = create_vendor_archive(args.mozc_src_dir, args.output_dir, args.bazel_bin)
-    print(f'MOZKEY_VENDOR_GENERATE=PASS Archive={archive}')
+    print(f'MOZCOT_VENDOR_GENERATE=PASS Archive={archive}')
   else:
     verify_vendor(args.mozc_src_dir, args.verify_vendor, args.bazel_bin)
-    print('MOZKEY_VENDOR_INPUTS=PASS')
+    print('MOZCOT_VENDOR_INPUTS=PASS')
 
 
 if __name__ == '__main__':

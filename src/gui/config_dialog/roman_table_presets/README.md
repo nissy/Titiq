@@ -1,4 +1,4 @@
-# Mozkey bundled romaji table presets
+# Mozcot bundled romaji table presets
 
 This directory contains the four bundled romaji-table presets and their license notices. These TSV inputs are also embedded into `src/config/roman_table_presets.cc` using `src/config/generate_roman_table_presets_cc.py`.
 
@@ -14,7 +14,7 @@ The Seoto Plus preset extends Seoto with consecutive-consonant rules and rules u
 ## Runtime behavior
 
 - Bundled presets are resolved through `config::GetRomanTablePreset`. If an unmodified bundled preset is selected, `NormalizeRomanTablePreset` can replace an unchanged saved snapshot with the newly bundled table on upgrade. A changed or externally modified table is treated as custom and is not overwritten.
-- Personal presets are stored in the Mozkey configuration, subject to the editor's size and count limits. Personal preset changes are staged until the containing settings dialog is accepted.
+- Personal presets are stored in the Mozcot configuration, subject to the editor's size and count limits. Personal preset changes are staged until the containing settings dialog is accepted.
 - The table editor navigates search matches without sorting or filtering. The currently matched row is outlined and can be selected for editing/removal.
 - Before saving, an incomplete rule is rejected. Import into the current editor uses a full parse before replacing visible rows. Conflicting duplicate input keys prompt for confirmation when saving a personal preset; identical rules do not count as a conflict.
 - The editor exposes these notices through its built-in Origins and Licenses dialog.

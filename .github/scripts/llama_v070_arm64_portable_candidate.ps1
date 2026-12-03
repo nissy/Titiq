@@ -1,6 +1,6 @@
 ﻿#requires -Version 7.0
 # Isolated portable-baseline ARM64 ClangCL build and smoke test for pinned llama.cpp.
-# Does not install, stage, or modify the packaged Mozkey runtime.
+# Does not install, stage, or modify the packaged Mozcot runtime.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$RepositoryRoot,
@@ -57,7 +57,7 @@ $RepositoryRoot = (Resolve-Path -LiteralPath $RepositoryRoot).Path
 $OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
 if ($OutputRoot.StartsWith(($RepositoryRoot.TrimEnd('\')+'\'),[StringComparison]::OrdinalIgnoreCase) -or
     $OutputRoot.TrimEnd('\') -eq $RepositoryRoot.TrimEnd('\')) {
-    throw 'OutputRoot must be separate from Mozkey repository'
+    throw 'OutputRoot must be separate from Mozcot repository'
 }
 if (Test-Path -LiteralPath $OutputRoot) { throw 'Refusing to overwrite an existing candidate output directory' }
 New-Item -ItemType Directory -Force -Path $OutputRoot | Out-Null
@@ -89,9 +89,9 @@ try {
     $lines.Add('TokenizerPatchSHA256='+(Assert-Hash $patch $PatchHash))
     $head=(& git -C $RepositoryRoot rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Git identity check failed' }
-    $lines.Add("MozkeyHEAD=$head")
+    $lines.Add("MozcotHEAD=$head")
     $changed=@(& git -C $RepositoryRoot status --porcelain)
-    if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 0) { throw 'Mozkey worktree not clean; refusing to continue' }
+    if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 0) { throw 'Mozcot worktree not clean; refusing to continue' }
 
     Invoke-Checked 'CLONE EXACT UPSTREAM TAG' {
         & git -c core.autocrlf=false clone --depth 1 --filter=blob:none --single-branch --branch v0.7.0 'https://github.com/ggml-org/llama.cpp.git' $source
@@ -104,8 +104,8 @@ try {
         throw 'Upstream CVE parser fix not found'
     }
     $lines.Add('UpstreamParserSecurityFix=PASS')
-    Invoke-Checked 'CHECK TRACKED MOZKEY TOKENIZER PATCH' { & git -C $source apply --check $patch }
-    Invoke-Checked 'APPLY TRACKED MOZKEY TOKENIZER PATCH' { & git -C $source apply $patch }
+    Invoke-Checked 'CHECK TRACKED MOZCOT TOKENIZER PATCH' { & git -C $source apply --check $patch }
+    Invoke-Checked 'APPLY TRACKED MOZCOT TOKENIZER PATCH' { & git -C $source apply $patch }
     $vocab=Join-Path $source 'src/llama-vocab.cpp'
     $lines.Add('PatchedVocabSHA256='+(Assert-Hash $vocab $PatchedVocabHash))
     Invoke-Checked 'CHECK ISOLATED PATCH DIFF' { & git -C $source diff --check }
@@ -179,7 +179,7 @@ try {
     Invoke-WebRequest -Uri $ModelUrl -OutFile $model -MaximumRedirection 10 -TimeoutSec 900
     $lines.Add('ModelSHA256='+(Assert-Hash $model $ModelHash))
     $port=LocalPort
-    $apiKey='mozkey-ci-'+[guid]::NewGuid().ToString('N')
+    $apiKey='mozcot-ci-'+[guid]::NewGuid().ToString('N')
     $stdout=Join-Path $evidence 'llama-stdout.log'
     $stderr=Join-Path $evidence 'llama-stderr.log'
     $serverArgs=@('-m',('"'+$model+'"'),'-c','256','-t','4','--parallel','1','--cache-ram','0',
@@ -251,9 +251,9 @@ finally {
         try { if(-not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue } } catch {}
         try { $server.Dispose() } catch {}
     }
-    if($passed) { $lines.Insert(0,'MOZKEY_LLAMA_V070_ARM64_PORTABLE_EXPERIMENT=PASS') }
-    else { $lines.Insert(0,'MOZKEY_LLAMA_V070_ARM64_PORTABLE_EXPERIMENT=FAIL') }
-    $lines.Add('MozkeySourceAndInstalledRuntime=NOT_MODIFIED')
+    if($passed) { $lines.Insert(0,'MOZCOT_LLAMA_V070_ARM64_PORTABLE_EXPERIMENT=PASS') }
+    else { $lines.Insert(0,'MOZCOT_LLAMA_V070_ARM64_PORTABLE_EXPERIMENT=FAIL') }
+    $lines.Add('MozcotSourceAndInstalledRuntime=NOT_MODIFIED')
     $lines.Add('OutputDirectory='+$OutputRoot)
     $lines | Set-Content -LiteralPath $report -Encoding utf8
     if($transcribing) { Stop-Transcript | Out-Null }

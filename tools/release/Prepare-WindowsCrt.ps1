@@ -1,4 +1,4 @@
-# Prepare the exact CRT staging directory expected by Mozkey's existing WiX build.
+# Prepare the exact CRT staging directory expected by Mozcot's existing WiX build.
 # Run on an ephemeral GitHub-hosted Windows 2025 runner only.
 [CmdletBinding()]
 param()
@@ -41,4 +41,4 @@ foreach ($name in $required) {
   if ($sourceSha -cne $stagedSha) { throw "CRT copy hash mismatch: $name" }
   Write-Host "CRT_SHA256=$name $stagedSha"
 }
-Write-Host 'MOZKEY_RELEASE_CRT_STAGING=PASS'
+Write-Host 'MOZCOT_RELEASE_CRT_STAGING=PASS'

@@ -437,9 +437,9 @@ TEST(ZenzAdoptionPolicyTest, RejectsChangedNumericLiteral) {
 TEST(ZenzAdoptionPolicyTest, ProtectPromptKeyAndRestorePlaceholder) {
   ZenzAdoptionPolicy policy;
   ZenzProtectedPromptInput input;
-  input.key = "てんてきのかれはもずきーをつかっています";
+  input.key = "てんてきのかれはもずこっとをつかっています";
   input.protected_spans = {
-      BuildSpan("もずきー", "Mozkey",
+      BuildSpan("もずこっと", "Mozcot",
                 ProtectedConversionSpan::Tier::kIdentityCritical, true),
   };
 
@@ -452,7 +452,7 @@ TEST(ZenzAdoptionPolicyTest, ProtectPromptKeyAndRestorePlaceholder) {
   const std::string restored = policy.RestorePlaceholders(
       "点滴の彼は__MOZC_ZENZ_PROTECTED_0__を使用しています",
       prompt.protected_spans);
-  EXPECT_EQ(restored, "点滴の彼はMozkeyを使用しています");
+  EXPECT_EQ(restored, "点滴の彼はMozcotを使用しています");
 }
 
 TEST(ZenzAdoptionPolicyTest, DoesNotPlaceholderUserPreferredJapaneseSurface) {
@@ -514,9 +514,9 @@ TEST(ZenzAdoptionPolicyTest, UserPreferredJapaneseSurfaceIsGuardedOnOutputSide) 
 TEST(ZenzAdoptionPolicyTest, ProtectPromptKeyHandlesRepeatedSurface) {
   ZenzAdoptionPolicy policy;
   ZenzProtectedPromptInput input;
-  input.key = "もずきーともずきーをくらべます";
+  input.key = "もずこっとともずこっとをくらべます";
   ProtectedConversionSpan span = BuildSpan(
-      "もずきー", "Mozkey",
+      "もずこっと", "Mozcot",
       ProtectedConversionSpan::Tier::kIdentityCritical, true);
   span.required_occurrences = 2;
   input.protected_spans = {span};
@@ -532,37 +532,37 @@ TEST(ZenzAdoptionPolicyTest, ProtectPromptKeyHandlesRepeatedSurface) {
       "__MOZC_ZENZ_PROTECTED_0__と"
       "__MOZC_ZENZ_PROTECTED_0__を比較します",
       prompt.protected_spans);
-  EXPECT_EQ(restored, "MozkeyとMozkeyを比較します");
+  EXPECT_EQ(restored, "MozcotとMozcotを比較します");
 }
 
 TEST(ZenzAdoptionPolicyTest, AcceptsWhenProtectedSurfaceIsPreserved) {
   ZenzAdoptionPolicy policy;
   ZenzAdoptionInput input;
-  input.key = "もずきーをつかっています";
-  input.mozc_value = "Mozkeyを使っています";
-  input.zenz_value = "Mozkeyを使用しています";
+  input.key = "もずこっとをつかっています";
+  input.mozc_value = "Mozcotを使っています";
+  input.zenz_value = "Mozcotを使用しています";
   input.protected_spans = {
-      BuildSpan("もずきー", "Mozkey", ProtectedConversionSpan::Tier::kIdentityCritical, true),
+      BuildSpan("もずこっと", "Mozcot", ProtectedConversionSpan::Tier::kIdentityCritical, true),
   };
 
   const ZenzAdoptionResult result = policy.Decide(input);
   EXPECT_EQ(result.action, ZenzAdoptionResult::Action::kAcceptAsIs);
-  EXPECT_EQ(result.value, "Mozkeyを使用しています");
+  EXPECT_EQ(result.value, "Mozcotを使用しています");
 }
 
 TEST(ZenzAdoptionPolicyTest, RepairsIdentityCriticalKanaSurface) {
   ZenzAdoptionPolicy policy;
   ZenzAdoptionInput input;
-  input.key = "もずきーをつかっています";
-  input.mozc_value = "Mozkeyを使っています";
-  input.zenz_value = "モズキーを使用しています";
+  input.key = "もずこっとをつかっています";
+  input.mozc_value = "Mozcotを使っています";
+  input.zenz_value = "モズコットを使用しています";
   input.protected_spans = {
-      BuildSpan("もずきー", "Mozkey", ProtectedConversionSpan::Tier::kIdentityCritical, true),
+      BuildSpan("もずこっと", "Mozcot", ProtectedConversionSpan::Tier::kIdentityCritical, true),
   };
 
   const ZenzAdoptionResult result = policy.Decide(input);
   EXPECT_EQ(result.action, ZenzAdoptionResult::Action::kAcceptWithRepair);
-  EXPECT_EQ(result.value, "Mozkeyを使用しています");
+  EXPECT_EQ(result.value, "Mozcotを使用しています");
 }
 
 TEST(ZenzAdoptionPolicyTest, YoiInflectionUnchangedAttachmentAllowsCorrection) {
@@ -750,27 +750,27 @@ TEST(ZenzAdoptionPolicyTest, RejectsAttachedKanaWithoutSafeBoundaryRepair) {
 TEST(ZenzAdoptionPolicyTest, RejectsAsciiIdentitySurfaceAttachment) {
   ZenzAdoptionPolicy policy;
   ZenzAdoptionInput input;
-  input.key = "もずきーをつかっています";
-  input.mozc_value = "Mozkeyを使っています";
-  input.zenz_value = "MozkeyXを使用しています";
+  input.key = "もずこっとをつかっています";
+  input.mozc_value = "Mozcotを使っています";
+  input.zenz_value = "MozcotXを使用しています";
   input.protected_spans = {
-      BuildSpan("もずきー", "Mozkey",
+      BuildSpan("もずこっと", "Mozcot",
                 ProtectedConversionSpan::Tier::kIdentityCritical, true),
   };
 
   const ZenzAdoptionResult result = policy.Decide(input);
   EXPECT_EQ(result.action, ZenzAdoptionResult::Action::kReject);
-  EXPECT_EQ(result.value, "Mozkeyを使っています");
+  EXPECT_EQ(result.value, "Mozcotを使っています");
 }
 
 TEST(ZenzAdoptionPolicyTest, RejectsAmbiguousRepair) {
   ZenzAdoptionPolicy policy;
   ZenzAdoptionInput input;
-  input.key = "もずきー";
-  input.mozc_value = "MozkeyとMozkey";
-  input.zenz_value = "モズキーとモズキー";
+  input.key = "もずこっと";
+  input.mozc_value = "MozcotとMozcot";
+  input.zenz_value = "モズコットとモズコット";
   input.protected_spans = {
-      BuildSpan("もずきー", "Mozkey", ProtectedConversionSpan::Tier::kIdentityCritical, true),
+      BuildSpan("もずこっと", "Mozcot", ProtectedConversionSpan::Tier::kIdentityCritical, true),
   };
 
   const ZenzAdoptionResult result = policy.Decide(input);
@@ -781,30 +781,30 @@ TEST(ZenzAdoptionPolicyTest, RejectsAmbiguousRepair) {
 TEST(ZenzAdoptionPolicyTest, RepairsOneMissingRepeatedSurface) {
   ZenzAdoptionPolicy policy;
   ZenzAdoptionInput input;
-  input.key = "もずきーともずきー";
-  input.mozc_value = "MozkeyとMozkey";
-  input.zenz_value = "Mozkeyとモズキー";
+  input.key = "もずこっとともずこっと";
+  input.mozc_value = "MozcotとMozcot";
+  input.zenz_value = "Mozcotとモズコット";
 
   ProtectedConversionSpan span = BuildSpan(
-      "もずきー", "Mozkey",
+      "もずこっと", "Mozcot",
       ProtectedConversionSpan::Tier::kIdentityCritical, true);
   span.required_occurrences = 2;
   input.protected_spans = {span};
 
   const ZenzAdoptionResult result = policy.Decide(input);
   EXPECT_EQ(result.action, ZenzAdoptionResult::Action::kAcceptWithRepair);
-  EXPECT_EQ(result.value, "MozkeyとMozkey");
+  EXPECT_EQ(result.value, "MozcotとMozcot");
 }
 
 TEST(ZenzAdoptionPolicyTest, RejectsWhenRequiredOccurrenceIsMissing) {
   ZenzAdoptionPolicy policy;
   ZenzAdoptionInput input;
-  input.key = "もずきーともずきー";
-  input.mozc_value = "MozkeyとMozkey";
-  input.zenz_value = "Mozkeyだけ";
+  input.key = "もずこっとともずこっと";
+  input.mozc_value = "MozcotとMozcot";
+  input.zenz_value = "Mozcotだけ";
 
   ProtectedConversionSpan span = BuildSpan(
-      "もずきー", "Mozkey",
+      "もずこっと", "Mozcot",
       ProtectedConversionSpan::Tier::kIdentityCritical, true);
   span.required_occurrences = 2;
   input.protected_spans = {span};

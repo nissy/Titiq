@@ -73,7 +73,7 @@ std::string GetZenzUnixSocketDirectory() {
   return "";
 #elif defined(__linux__)
   const std::string root = GetValidatedRuntimeRoot();
-  return root.empty() ? std::string() : absl::StrCat(root, "/mozkey-zenz");
+  return root.empty() ? std::string() : absl::StrCat(root, "/mozcot-zenz");
 #else
   return absl::StrCat("/tmp/mozc_zenz_",
                       static_cast<uint64_t>(::geteuid()));

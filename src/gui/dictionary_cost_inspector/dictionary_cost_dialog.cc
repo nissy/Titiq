@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #include "gui/dictionary_cost_inspector/dictionary_cost_dialog.h"
 
@@ -45,7 +45,7 @@ class LookupThread final : public QThread {
   void run() override {
     // No server lifecycle operations: no launch, restart or shutdown.
     const QueryOutcome outcome =
-        QueryRunningMozkey(reading_, max_entries_, absl::Seconds(5));
+        QueryRunningMozcot(reading_, max_entries_, absl::Seconds(5));
     status_ = outcome.status;
     if (outcome.ok()) result_ = outcome.result;
   }
@@ -68,7 +68,7 @@ QString ErrorForStatus(QueryStatus status) {
     case QueryStatus::kInvalidTarget:
       return QStringLiteral("サーバーの実行ファイルパスを確認できません。");
     case QueryStatus::kServerUnavailable:
-      return QStringLiteral("Mozkeyサーバーに接続できません。日本語入力が起動しているか確認してください（検索からサーバーは起動しません）。");
+      return QStringLiteral("Mozcotサーバーに接続できません。日本語入力が起動しているか確認してください（検索からサーバーは起動しません）。");
     case QueryStatus::kPeerMismatch:
       return QStringLiteral("接続先サーバーの実行ファイルまたはプロセスIDが一致しません。安全のため検索を中止しました。");
     case QueryStatus::kTransportError:
@@ -103,7 +103,7 @@ QTableWidgetItem* NumericCell(qint64 value) {
 
 DictionaryCostDialog::DictionaryCostDialog(QWidget* parent)
     : QDialog(parent) {
-  setWindowTitle(QStringLiteral("Mozkey — 辞書コスト検索（読み取り専用）"));
+  setWindowTitle(QStringLiteral("Mozcot — 辞書コスト検索（読み取り専用）"));
   resize(1050, 560);
   auto* layout = new QVBoxLayout(this);
   auto* controls = new QHBoxLayout;
@@ -145,7 +145,7 @@ DictionaryCostDialog::DictionaryCostDialog(QWidget* parent)
   connect(search_, &QPushButton::clicked, this, [this] { Search(); });
   connect(reading_, &QLineEdit::returnPressed, this, [this] { Search(); });
   status_->setText(QStringLiteral(
-      "実行中のMozkeyサーバーを検索します。接続できなくてもサーバーの起動・再起動は行いません。"));
+      "実行中のMozcotサーバーを検索します。接続できなくてもサーバーの起動・再起動は行いません。"));
 }
 
 DictionaryCostDialog::~DictionaryCostDialog() {

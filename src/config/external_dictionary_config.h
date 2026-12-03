@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 #ifndef MOZC_CONFIG_EXTERNAL_DICTIONARY_CONFIG_H_
 #define MOZC_CONFIG_EXTERNAL_DICTIONARY_CONFIG_H_
 

@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 // Unit tests use *only* a private non-running channel. No production IPC.
 #ifdef _WIN32

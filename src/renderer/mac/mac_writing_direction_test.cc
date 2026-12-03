@@ -1,4 +1,4 @@
-// Copyright 2026, Mozkey authors.
+// Copyright 2026, Mozcot authors.
 // All rights reserved.
 
 #include "renderer/mac/mac_writing_direction.h"

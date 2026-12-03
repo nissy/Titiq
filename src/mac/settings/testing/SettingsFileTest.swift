@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 import Foundation
 import XCTest
@@ -70,7 +70,7 @@ final class SettingsFileTest: XCTestCase {
         try audit.switches(["use_history_suggest", "use_dictionary_suggest", "use_realtime_conversion",
                             "incognito_mode", "presentation_mode"])
         try audit.values("suggestions_size", [1, 9])
-        #if MOZKEY_DEBUG_SETTINGS
+        #if MOZCOT_DEBUG_SETTINGS
         try audit.values("verbose_level", [0, 1, 2])
         XCTAssertEqual(audit.fields.count, 165)
         #else

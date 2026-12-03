@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 #include "gui/base/external_dictionary_settings_dialog.h"
 
 #include <QAction>
@@ -186,7 +186,7 @@ void ShowHelp(QWidget* parent) {
       "3. 外部プログラムで同じパスの TSV を定期的に更新します。"
       "一時ファイルに書き込んでから置き換える方法を推奨します。\n"
       "4. 更新が反映された後に読みを入力し、通常変換します。再登録や再起動は不要です。\n\n"
-      "Mozkey 自体が API に接続したり、この機能で入力した読みを外部サービスへ送信したりすることはありません。"
+      "Mozcot 自体が API に接続したり、この機能で入力した読みを外部サービスへ送信したりすることはありません。"
       "取得間隔とファイルの変更検出（通常約3秒以内）は別です。表示中の候補が自動で書き換わるわけではありません。\n\n"
       "取得や読み込みに失敗すると古い情報が残る場合があります。情報源・取得日時を付記し、"
       "有効期限や取得失敗時の扱いは外部プログラム側で管理してください。"
@@ -197,7 +197,7 @@ void ShowHelp(QWidget* parent) {
                      "きょうのよてい\t14:00 開発ミーティング"));
   add_page(QStringLiteral("連携・制限"), QStringLiteral(
       "外部プログラムや業務システムでローカル TSV を生成・更新できます。"
-      "Git での管理も可能です。Mozkey が外部システムに直接接続する機能ではありません。\n\n"
+      "Git での管理も可能です。Mozcot が外部システムに直接接続する機能ではありません。\n\n"
       "ファイルの変更は通常約3秒以内に検出されます。読み込みに失敗した場合は最後に正常に読み込んだ内容が保持されます。"
       "一覧の状態はファイルの存在・読み取り可否であり、TSV の解析結果を保証するものではありません。\n\n"
       "上限：32ファイル、1ファイル16 MiB、1ファイルおよび統合辞書それぞれ20万エントリ、"
@@ -233,7 +233,7 @@ ExternalDictionarySettingsDialog::ExternalDictionarySettingsDialog(
   root->setSpacing(12);
 
   auto* lead = new QLabel(QStringLiteral(
-      "TSV ファイルを登録すると、Mozkey の変換候補に自動で追加されます。"
+      "TSV ファイルを登録すると、Mozcot の変換候補に自動で追加されます。"
       "\nファイルを更新すれば、通常は約3秒以内に再読み込みされます。"), this);
   lead->setWordWrap(true);
   root->addWidget(lead);

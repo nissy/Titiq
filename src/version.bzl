@@ -40,24 +40,24 @@ BUILD = BUILD_OSS
 # Represent the platform and release channel.
 REVISION = 100
 
-# User-facing Mozkey release version.  This is shown in the About dialog and
+# User-facing Mozcot release version.  This is shown in the About dialog and
 # should match the GitHub release tag without the leading "v".
-MOZKEY_RELEASE_VERSION_MAJOR = 1
-MOZKEY_RELEASE_VERSION_MINOR = 2
-MOZKEY_RELEASE_VERSION_PATCH = 0
+MOZCOT_RELEASE_VERSION_MAJOR = 1
+MOZCOT_RELEASE_VERSION_MINOR = 2
+MOZCOT_RELEASE_VERSION_PATCH = 0
 
 # macOS bundle and installer versions must advance beyond existing Mozc builds
-# (such as 3.33.6153.101) while retaining the user-visible Mozkey version.
-# Keep this mapping aligned with MozcVersion.GetMozkeyInstallerVersion().
-MOZKEY_RELEASE_VERSION = "%d.%d.%d" % (
-    MOZKEY_RELEASE_VERSION_MAJOR,
-    MOZKEY_RELEASE_VERSION_MINOR,
-    MOZKEY_RELEASE_VERSION_PATCH,
+# (such as 3.33.6153.101) while retaining the user-visible Mozcot version.
+# Keep this mapping aligned with MozcVersion.GetMozcotInstallerVersion().
+MOZCOT_RELEASE_VERSION = "%d.%d.%d" % (
+    MOZCOT_RELEASE_VERSION_MAJOR,
+    MOZCOT_RELEASE_VERSION_MINOR,
+    MOZCOT_RELEASE_VERSION_PATCH,
 )
-MOZKEY_MACOS_INSTALL_VERSION = "%d.%d.%d" % (
-    100 + MOZKEY_RELEASE_VERSION_MAJOR,
-    MOZKEY_RELEASE_VERSION_MINOR,
-    MOZKEY_RELEASE_VERSION_PATCH,
+MOZCOT_MACOS_INSTALL_VERSION = "%d.%d.%d" % (
+    100 + MOZCOT_RELEASE_VERSION_MAJOR,
+    MOZCOT_RELEASE_VERSION_MINOR,
+    MOZCOT_RELEASE_VERSION_PATCH,
 )
 
 # LINT.IfChange

@@ -337,7 +337,7 @@ class PinPopupWindow final
           ATL::CWinTraits<WS_POPUP,
                           WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST>> {
  public:
-  DECLARE_WND_CLASS_EX(L"MozkeyPinPopupWindow", CS_DBLCLKS, COLOR_MENU)
+  DECLARE_WND_CLASS_EX(L"MozcotPinPopupWindow", CS_DBLCLKS, COLOR_MENU)
 
   BEGIN_MSG_MAP(PinPopupWindow)
   MESSAGE_HANDLER(WM_MOUSEACTIVATE, OnMouseActivate)
@@ -977,7 +977,7 @@ void CandidateWindow::OnPinPopupSelected(HWND popup) {
   // This bridge queues a Windows message; the Output is not a synchronous
   // acknowledgement from Session. Only transport rejection is known here.
   if (!success) {
-    LOG(WARNING) << "[mozkey-pin] renderer callback rejected the command";
+    LOG(WARNING) << "[mozcot-pin] renderer callback rejected the command";
   }
 }
 

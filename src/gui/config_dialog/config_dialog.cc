@@ -732,7 +732,7 @@ ConfigDialog::ConfigDialog()
   QObject::connect(launchAdministrationDialogButton, SIGNAL(clicked()), this,
                    SLOT(LaunchAdministrationDialog()));
   QObject::connect(setDefaultImeButton, SIGNAL(clicked()), this,
-                   SLOT(SetMozkeyAsDefaultIme()));
+                   SLOT(SetMozcotAsDefaultIme()));
   QObject::connect(restoreDefaultImeButton, SIGNAL(clicked()), this,
                    SLOT(RestorePreviousDefaultImeSetting()));
 
@@ -1011,7 +1011,7 @@ bool ConfigDialog::Update() {
   if (result == commands::Output::CONFIG_UPDATE_CONFLICT) {
     QMessageBox::warning(
         this, windowTitle(),
-        QStringLiteral("編集中に Mozkey の設定が更新されました。"
+        QStringLiteral("編集中に Mozcot の設定が更新されました。"
                        "\n変更内容の上書きを防ぐため、設定画面を開き直してください。"));
     return false;
   }
@@ -1747,10 +1747,10 @@ int RunPowerShellScript(const std::wstring& script) {
   return static_cast<int>(exit_code);
 }
 
-std::wstring BuildSetDefaultImeScript(const std::wstring& mozkey_input_tip) {
+std::wstring BuildSetDefaultImeScript(const std::wstring& mozcot_input_tip) {
   return std::wstring(
              L"$ErrorActionPreference='Stop';"
-             L"$path='HKCU:\\Software\\Mozkey\\DefaultImeOverrideBackup';"
+             L"$path='HKCU:\\Software\\Mozcot\\DefaultImeOverrideBackup';"
 
              // Read the current Windows default input method override.
              L"$current=Get-WinDefaultInputMethodOverride;"
@@ -1759,8 +1759,8 @@ std::wstring BuildSetDefaultImeScript(const std::wstring& mozkey_input_tip) {
              L"    -not [string]::IsNullOrWhiteSpace($current.InputMethodTip)) {"
              L"  $currentTip=[string]$current.InputMethodTip;"
              L"};"
-             L"$mozkeyInputTip='") +
-         mozkey_input_tip +
+             L"$mozcotInputTip='") +
+         mozcot_input_tip +
          std::wstring(
              L"';"
 
@@ -1773,19 +1773,19 @@ std::wstring BuildSetDefaultImeScript(const std::wstring& mozkey_input_tip) {
              L"  if ($backup.BackupActive -eq 1) { $backupActive=1 }"
              L"};"
 
-             L"$alreadyMozkey=($currentTip -eq $mozkeyInputTip);"
+             L"$alreadyMozcot=($currentTip -eq $mozcotInputTip);"
              L"$list=Get-WinUserLanguageList;"
              L"$ja=@($list | Where-Object { $_.LanguageTag -eq 'ja' });"
              L"if ($ja.Count -ne 1) { throw 'Expected one Japanese language'; };"
              L"$currentTips=@($ja[0].InputMethodTips);"
              L"$alreadyFirst=($currentTips.Count -gt 0 -and "
-             L"  $currentTips[0] -ieq $mozkeyInputTip);"
-             L"$needsBackup=(-not $alreadyMozkey -or -not $alreadyFirst);"
+             L"  $currentTips[0] -ieq $mozcotInputTip);"
+             L"$needsBackup=(-not $alreadyMozcot -or -not $alreadyFirst);"
              // Reject a missing or duplicated target before creating a
              // historical restore point.
-             L"$matchingTips=@($currentTips | Where-Object { $_ -ieq $mozkeyInputTip });"
+             L"$matchingTips=@($currentTips | Where-Object { $_ -ieq $mozcotInputTip });"
              L"if ($matchingTips.Count -ne 1) {"
-             L"  throw 'Mozkey InputTip missing/duplicate';"
+             L"  throw 'Mozcot InputTip missing/duplicate';"
              L"};"
              // Reject malformed active backups before any persistent change.
              L"if ($backupActive -eq 1) {"
@@ -1810,7 +1810,7 @@ std::wstring BuildSetDefaultImeScript(const std::wstring& mozkey_input_tip) {
 
              // Keep the first restore point, but never skip repairing an
              // already-selected override: it may not match the active TSF.
-             // Back up even if override=Mozkey when this operation
+             // Back up even if override=Mozcot when this operation
              // will change Japanese IME ordering.
              L"if ($backupActive -ne 1 -and $needsBackup) {"
              L"if (!(Test-Path $path)) {"
@@ -1853,10 +1853,10 @@ std::wstring BuildSetDefaultImeScript(const std::wstring& mozkey_input_tip) {
 // its pre-attempt state if any write or verification fails. In particular,
 // the historical Restore-button snapshot is never used as a transaction.
 std::wstring BuildFinalizeDefaultImeScript(
-    const std::wstring& mozkey_input_tip) {
+    const std::wstring& mozcot_input_tip) {
   return std::wstring(
              L"$ErrorActionPreference='Stop';"
-             L"$target='") + mozkey_input_tip +
+             L"$target='") + mozcot_input_tip +
          std::wstring(
              L"';"
              L"$originalOverride=Get-WinDefaultInputMethodOverride;"
@@ -1870,7 +1870,7 @@ std::wstring BuildFinalizeDefaultImeScript(
              L"$tips=@($ja[0].InputMethodTips);"
              L"$matchingTips=@($tips | Where-Object { $_ -ieq $target });"
              L"if ($matchingTips.Count -ne 1) {"
-             L"  throw 'Mozkey InputTip missing/duplicate';"
+             L"  throw 'Mozcot InputTip missing/duplicate';"
              L"};"
              L"$expected=@($target) + @($tips | Where-Object { $_ -ine $target });"
              // Include other-language flags, not just their TIP sequences.
@@ -1988,16 +1988,16 @@ std::wstring BuildFinalizeDefaultImeScript(
 // occurred or a write failure's rollback was verified. Pre-existing points
 // are never discarded here.
 std::wstring BuildSafeSetDefaultImeScript(
-    const std::wstring& mozkey_input_tip) {
+    const std::wstring& mozcot_input_tip) {
   return std::wstring(
              L"$ErrorActionPreference='Stop';"
-             L"$backupPath='HKCU:\\Software\\Mozkey\\DefaultImeOverrideBackup';"
+             L"$backupPath='HKCU:\\Software\\Mozcot\\DefaultImeOverrideBackup';"
              L"$backupExisted=Test-Path -LiteralPath $backupPath;"
              L"$defaultImeWriteStarted=$false;"
              L"$defaultImeRollbackVerified=$false;"
              L"try {") +
-         BuildSetDefaultImeScript(mozkey_input_tip) +
-         BuildFinalizeDefaultImeScript(mozkey_input_tip) +
+         BuildSetDefaultImeScript(mozcot_input_tip) +
+         BuildFinalizeDefaultImeScript(mozcot_input_tip) +
          std::wstring(
              L"} catch {"
              L"  $failure=[string]$_.Exception.Message;"
@@ -2024,7 +2024,7 @@ std::wstring BuildRestoreDefaultImeScript() {
   // historical backup is an appropriate transaction rollback target.
   return
       L"$ErrorActionPreference='Stop';"
-      L"$path='HKCU:\\Software\\Mozkey\\DefaultImeOverrideBackup';"
+      L"$path='HKCU:\\Software\\Mozcot\\DefaultImeOverrideBackup';"
       L"if (!(Test-Path -LiteralPath $path)) { exit 2; };"
       L"$backup=Get-ItemProperty -LiteralPath $path;"
       L"if ($backup.BackupActive -ne 1) { exit 2; };"
@@ -2969,7 +2969,7 @@ bool ApplyTsfProfileIconStyle(config::Config::WindowsImeIconStyle style,
   return true;
 }
 
-bool ActivateMozkeyTsfProfile(ITfInputProcessorProfileMgr* profile_mgr,
+bool ActivateMozcotTsfProfile(ITfInputProcessorProfileMgr* profile_mgr,
                              const CLSID& mozc_tip_guid,
                              const GUID& mozc_profile_guid,
                              DWORD sleep_msec) {
@@ -3025,7 +3025,7 @@ bool RefreshTsfProfileIconViaInstalledInputProcessorProfile(
     }
 
     ::Sleep(700);
-    if (ActivateMozkeyTsfProfile(profile_mgr, mozc_tip_guid,
+    if (ActivateMozcotTsfProfile(profile_mgr, mozc_tip_guid,
                                  mozc_profile_guid, 500)) {
       result = true;
       break;
@@ -3059,7 +3059,7 @@ bool RefreshTsfProfileIconViaTemporaryKeyboardLayout(
   }
 
   ::Sleep(500);
-  const bool mozc_activated = ActivateMozkeyTsfProfile(
+  const bool mozc_activated = ActivateMozcotTsfProfile(
       profile_mgr, mozc_tip_guid, mozc_profile_guid, 300);
 
   bool unloaded = true;
@@ -6921,7 +6921,7 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
       FindComboBox(this, "suggestWindowFontNameComboBox"));
   const std::string ruby_font = selected_font(
       FindComboBox(this, "rubyWindowFontNameComboBox"));
-  // Retain the historical shared field for older Mozkey versions, with the
+  // Retain the historical shared field for older Mozcot versions, with the
   // candidate font as its compatibility value.
   if (!candidate_font.empty()) {
     config->set_candidate_ruby_font_name(candidate_font);
@@ -8089,7 +8089,7 @@ void ConfigDialog::EditUserDictionary() {
 void ConfigDialog::InspectDictionaryCosts() {
 #if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
   // Launch only. No config mutation, server start, or dictionary write.
-  // QueryRunningMozkey() runs in the tool only after explicit user search.
+  // QueryRunningMozcot() runs in the tool only after explicit user search.
   if (!client_->LaunchTool("dictionary_cost_inspector", "")) {
     QMessageBox::warning(
         this, windowTitle(),
@@ -8157,7 +8157,7 @@ void ShowEnglishExceptionsInfo(QWidget* parent) {
   info.resize(780, 610);
   auto* layout = new QVBoxLayout(&info);
   auto* guidance = new QLabel(QString::fromUtf8(
-      "Mozkey の英字表記辞書は、ローマ字入力中の特定の打鍵列を、"
+      "Mozcot の英字表記辞書は、ローマ字入力中の特定の打鍵列を、"
       "ユーザーが指定した英字表記に結びつける機能です。\n\n"
       "英語と日本語のローマ字入力を完全に自動判別する機能ではありません。"
       "人名、一般的な日本語、独自のローマ字テーブルとの衝突もあり得ます。\n\n"
@@ -8183,8 +8183,8 @@ void ShowEnglishExceptionsInfo(QWidget* parent) {
   layout->addWidget(ai_intro);
   auto* prompt = new QPlainTextEdit(&info);
   prompt->setReadOnly(true);
-  prompt->setPlainText(QString::fromUtf8(R"MOZKEYAI(
-Mozkey の英字表記辞書にインポートできる TSV ファイルを作成してください。
+  prompt->setPlainText(QString::fromUtf8(R"MOZCOTAI(
+Mozcot の英字表記辞書にインポートできる TSV ファイルを作成してください。
 日本語のローマ字入力と英語表記の完全な自動判定はできません。
 短い略語・日本語入力の途中と衝突する語は必ず candidate としてください。
 UTF-8 TSV、先頭行は次の4列を実際のタブで区切ってください。
@@ -8202,7 +8202,7 @@ ios	iOS	candidate	true
 対象分野: 【普段よく使う分野に書き換える。例：医学、統計、ソフトウェア開発】
 必要な語だけを30～100語程度。数合わせで増やさない。
 日本語のローマ字入力との衝突が大きい語は登録せず、迷う語は candidate にする。
-)MOZKEYAI"));
+)MOZCOTAI"));
   // Convert the human-readable escape sequences in the example into tabs.
   prompt->setPlainText(prompt->toPlainText().replace(
       QStringLiteral("\\t"), QStringLiteral("\t")));
@@ -9313,10 +9313,10 @@ void ConfigDialog::LaunchAdministrationDialog() {
 #endif  // _WIN32
 }
 
-void ConfigDialog::SetMozkeyAsDefaultIme() {
+void ConfigDialog::SetMozcotAsDefaultIme() {
 #ifdef _WIN32
-  const std::wstring mozkey_input_tip = mozc::win32::ImeUtil::GetInputTip();
-  if (mozkey_input_tip.empty()) {
+  const std::wstring mozcot_input_tip = mozc::win32::ImeUtil::GetInputTip();
+  if (mozcot_input_tip.empty()) {
     QMessageBox::critical(
         this, windowTitle(),
         tr("Failed to get %1 InputTip.").arg(GuiUtil::ProductName()));
@@ -9350,7 +9350,7 @@ void ConfigDialog::SetMozkeyAsDefaultIme() {
   // settings in one PowerShell process. Do not call ImeUtil::SetDefault:
   // its native default changes are not covered by our restore point.
   const int persist_exit_code =
-      RunPowerShellScript(BuildSafeSetDefaultImeScript(mozkey_input_tip));
+      RunPowerShellScript(BuildSafeSetDefaultImeScript(mozcot_input_tip));
   if (persist_exit_code != 0) {
     QMessageBox::critical(
         this, windowTitle(),

@@ -38,8 +38,8 @@
 # string fields are limited to 100 bytes.
 
 engines {
-  name : "mozkey-jp"
-  longname : "Mozkey"
+  name : "mozcot-jp"
+  longname : "Mozcot"
   layout : "default"
   layout_variant : ""
   layout_option : ""
@@ -47,8 +47,8 @@ engines {
   symbol : "あ"
 }
 engines {
-  name : "mozkey-on"
-  longname : "Mozkey:あ"
+  name : "mozcot-on"
+  longname : "Mozcot:あ"
   layout : "default"
   layout_variant : ""
   layout_option : ""
@@ -57,8 +57,8 @@ engines {
   composition_mode : HIRAGANA
 }
 engines {
-  name : "mozkey-off"
-  longname : "Mozkey:A_"
+  name : "mozcot-off"
+  longname : "Mozcot:A_"
   layout : "default"
   layout_variant : ""
   layout_option : ""

@@ -23,7 +23,7 @@ KEEP_LINES = (
     b"/usr/bin/sudo -u $CONSOLE_USER /usr/bin/killall mozc_zenz_scorer > /dev/null 2>&1\n",
     b"/usr/bin/sudo -u $CONSOLE_USER /usr/bin/killall Mozc > /dev/null\n",
 )
-TAIL_MARKER = b"# Mozkey OSS-only postinstall tail."
+TAIL_MARKER = b"# Mozcot OSS-only postinstall tail."
 
 
 def transform(base: bytes, tail: bytes) -> bytes:
@@ -79,5 +79,5 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except (OSError, ValueError) as exc:
-        print(f"MOZKEY_OSS_POSTFLIGHT_FILTER=BLOCKED {exc}", file=sys.stderr)
+        print(f"MOZCOT_OSS_POSTFLIGHT_FILTER=BLOCKED {exc}", file=sys.stderr)
         raise SystemExit(1)

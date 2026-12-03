@@ -1,4 +1,4 @@
-# Mozkey Zenz llama.cpp runtime lock
+# Mozcot Zenz llama.cpp runtime lock
 
 This is a **checked, explicit pin**, not a moving upstream dependency.  It
 separately records Windows (`v0.7.0` at integration time) and macOS (`b10268`

@@ -61,11 +61,11 @@ diff --git a/src/merge/merge_dictionaries.py b/src/merge/merge_dictionaries.py
 -            hyouki = normalize_entry(hyouki)
 -
 -            mozc_entry_mod.append([yomi, id1, id2, cost, hyouki])
-+    # Mozkey のローカル辞書を基準にする。
++    # Mozcot のローカル辞書を基準にする。
 +    # GitHub API / google/mozc master.zip にはアクセスしない。
-+    dictionary_root = os.environ.get("MOZKEY_DICTIONARY_OSS_DIR")
++    dictionary_root = os.environ.get("MOZCOT_DICTIONARY_OSS_DIR")
 +    if not dictionary_root:
-+        raise RuntimeError("MOZKEY_DICTIONARY_OSS_DIR is required")
++        raise RuntimeError("MOZCOT_DICTIONARY_OSS_DIR is required")
 +    dictionary_dir = Path(dictionary_root)
 +
 +    id_def = dictionary_dir / "id.def"
@@ -83,7 +83,7 @@ diff --git a/src/merge/merge_dictionaries.py b/src/merge/merge_dictionaries.py
 +    if id_mozc is None:
 +        raise RuntimeError("名詞,一般 ID not found in id.def")
 +
-+    # Mozkey ローカル辞書のエントリを取得
++    # Mozcot ローカル辞書のエントリを取得
 +    dict_files = sorted(dictionary_dir.glob("dictionary0*.txt"))
 +    if not dict_files:
 +        raise RuntimeError(f"No dictionary0*.txt files found in {dictionary_dir}")

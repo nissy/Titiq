@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Canonical public Mozkey release filenames; independent of build output names.
+"""Canonical public Mozcot release filenames; independent of build output names.
 
 Only release-approved OS / architecture / format combinations are accepted.
 Linux targets can be added here when their package contracts are finalized.
@@ -38,7 +38,7 @@ def artifact_name(version: str, target: ReleaseTarget) -> str:
         extension = SUPPORTED_TARGETS[target]
     except KeyError:
         raise ValueError(f"Unsupported release target: {target!r}") from None
-    return f"Mozkey_v{version}_{target.os}_{target.arch}{extension}"
+    return f"Mozcot_v{version}_{target.os}_{target.arch}{extension}"
 
 
 def main() -> None:

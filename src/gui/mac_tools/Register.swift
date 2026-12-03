@@ -47,5 +47,5 @@ private struct Registration: View {
     }
 }
 @main enum Register {
-    @MainActor static func main() { runTool("Mozkey 単語登録", size: CGSize(width: 500,height: 235)) { Registration() } }
+    @MainActor static func main() { runTool("Mozcot 単語登録", size: CGSize(width: 500,height: 235)) { Registration() } }
 }

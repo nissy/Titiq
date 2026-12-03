@@ -45,8 +45,8 @@ load("//:config.bzl", "BAZEL_TOOLS_PREFIX", "BRANDING")
 load(
     "//:version.bzl",
     "DEFAULT_BUILD_LABEL_MACOS",
-    "MOZKEY_MACOS_INSTALL_VERSION",
-    "MOZKEY_RELEASE_VERSION",
+    "MOZCOT_MACOS_INSTALL_VERSION",
+    "MOZCOT_RELEASE_VERSION",
 )
 load("//bazel:stubs.bzl", "bzl_library")
 
@@ -279,10 +279,10 @@ apple_bundle_version(
         }
     ),
     fallback_build_label = (
-        MOZKEY_MACOS_INSTALL_VERSION if BRANDING == "Mozc" else DEFAULT_BUILD_LABEL_MACOS
+        MOZCOT_MACOS_INSTALL_VERSION if BRANDING == "Mozc" else DEFAULT_BUILD_LABEL_MACOS
     ),
     short_version_string = (
-        MOZKEY_RELEASE_VERSION if BRANDING == "Mozc" else "{version}"
+        MOZCOT_RELEASE_VERSION if BRANDING == "Mozc" else "{version}"
     ),
     visibility = ["//:__subpackages__"],
 )

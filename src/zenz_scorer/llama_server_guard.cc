@@ -43,7 +43,7 @@ constexpr char kWorkerKeyPath[] = "/proc/self/fd/25";
 // pinned llama-server v0.7.0 supports --api-key-file. A sealed memfd is used
 // so the worker can read the exact key without a named or writable file.
 int CreateSealedKeyFile(std::string_view key) {
-  int fd = ::memfd_create("mozkey-zenz-auth", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+  int fd = ::memfd_create("mozcot-zenz-auth", MFD_CLOEXEC | MFD_ALLOW_SEALING);
   if (fd < 0) return -1;
   const int raised = ::fcntl(fd, F_DUPFD_CLOEXEC, 64);
   ::close(fd);
@@ -303,7 +303,7 @@ int RunGuard(const char* const* argv, int api_key_fd) {
 
   // Ignore inherited external API credentials: llama.cpp appends keys from
   // LLAMA_API_KEY and LLAMA_ARG_API_KEY_FILE rather than replacing them.
-  // The one key supplied by Mozkey must be the only accepted credential.
+  // The one key supplied by Mozcot must be the only accepted credential.
 #if defined(__linux__) && !defined(__ANDROID__)
   std::vector<char*> worker_environment;
   for (char** item = environ; *item != nullptr; ++item) {

@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 #include "config/external_dictionary_config.h"
 
 #include <algorithm>

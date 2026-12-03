@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 #ifndef MOZC_DICTIONARY_EXTERNAL_DICTIONARY_MANAGER_H_
 #define MOZC_DICTIONARY_EXTERNAL_DICTIONARY_MANAGER_H_
 

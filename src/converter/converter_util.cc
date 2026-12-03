@@ -73,7 +73,7 @@ std::optional<prediction::Result> ConversionSegmentsToResult(
     result.wcost += candidate.wcost;
     result.cost += candidate.cost;
     // A multi-segment candidate may itself contain several inner boundaries.
-    // Preserve Mozkey's ordering constraint at every resulting boundary.
+    // Preserve Mozcot's ordering constraint at every resulting boundary.
     for (const InnerSegments::IteratorData& data : candidate.inner_segments()) {
       builder.Add(data);
       result.inner_segment_ranking_constraints.push_back(

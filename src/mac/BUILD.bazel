@@ -52,7 +52,7 @@ load(
     "MACOS_KEYCHAIN_INSTALLER_RELEASE",
     "MACOS_KEYCHAIN_INSTALLER_TESTING",
 )
-load("//:version.bzl", "MOZKEY_MACOS_INSTALL_VERSION")
+load("//:version.bzl", "MOZCOT_MACOS_INSTALL_VERSION")
 
 package(default_visibility = ["//visibility:private"])
 
@@ -439,21 +439,21 @@ mozc_macos_application(
 )
 
 # The regular OSS package remains non-installable.  An installable package is
-# generated only with BOTH --config=oss_macos and --define=MOZKEY_INSTALLABLE=1.
+# generated only with BOTH --config=oss_macos and --define=MOZCOT_INSTALLABLE=1.
 # Never make the release preflight the default for local development builds.
 config_setting(
-    name = "mozkey_macos_installable",
+    name = "mozcot_macos_installable",
     define_values = {
         "TARGET": "oss_macos",
-        "MOZKEY_INSTALLABLE": "1",
+        "MOZCOT_INSTALLABLE": "1",
     },
 )
 
 filegroup(
-    name = "mozkey_macos_preflight_source",
+    name = "mozcot_macos_preflight_source",
     srcs = select({
-        ":mozkey_macos_installable": ["preflight_mozkey_release.sh"],
-        "//conditions:default": ["preflight_mozkey_stage1.sh"],
+        ":mozcot_macos_installable": ["preflight_mozcot_release.sh"],
+        "//conditions:default": ["preflight_mozcot_stage1.sh"],
     }),
 )
 
@@ -461,7 +461,7 @@ genrule(
     name = "tweak_preflight",
     srcs = mozc_select(
         default = ["//mac/installer:preflight_template.sh"],
-        oss = [":mozkey_macos_preflight_source"],
+        oss = [":mozcot_macos_preflight_source"],
     ),
     outs = ["preflight.sh"],
     cmd = " ".join([
@@ -471,8 +471,8 @@ genrule(
         " --input $<",
         " --build_type ",
     ]) + BUILD_TYPE_SELECT + (
-        " && /usr/bin/sed -e 's|@@@MOZKEY_INSTALL_VERSION@@@|" +
-        MOZKEY_MACOS_INSTALL_VERSION +
+        " && /usr/bin/sed -e 's|@@@MOZCOT_INSTALL_VERSION@@@|" +
+        MOZCOT_MACOS_INSTALL_VERSION +
         "|g' $@ > $@.versioned && /bin/mv $@.versioned $@"
     ),
     tools = ["//build_tools:tweak_macinstaller_script"],
@@ -507,8 +507,8 @@ genrule(
 # path removes the one known unsafe generic llama-server killall, fail-closed.
 # Default/proprietary builds retain their original unmodified postflight.
 mozc_py_binary(
-    name = "filter_postflight_mozkey_oss",
-    srcs = ["postflight_mozkey_oss_filter.py"],
+    name = "filter_postflight_mozcot_oss",
+    srcs = ["postflight_mozcot_oss_filter.py"],
     test_lib = False,
 )
 
@@ -516,20 +516,20 @@ genrule(
     name = "tweak_postflight",
     srcs = [":tweak_postflight_common"] + mozc_select(
         default = [],
-        oss = ["postflight_mozkey_oss_cleanup.sh"],
+        oss = ["postflight_mozcot_oss_cleanup.sh"],
     ),
     outs = ["postflight.sh"],
     cmd = mozc_select(
         default = "/bin/cat $(location :tweak_postflight_common) > $@",
-        oss = "$(location :filter_postflight_mozkey_oss)" +
+        oss = "$(location :filter_postflight_mozcot_oss)" +
               " --input $(location :tweak_postflight_common)" +
-              " --tail $(location postflight_mozkey_oss_cleanup.sh)" +
+              " --tail $(location postflight_mozcot_oss_cleanup.sh)" +
               " --output $@",
     ),
     tags = MOZC_TAGS.MAC_ONLY,
     tools = mozc_select(
         default = [],
-        oss = [":filter_postflight_mozkey_oss"],
+        oss = [":filter_postflight_mozcot_oss"],
     ),
 )
 

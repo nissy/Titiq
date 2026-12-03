@@ -1,8 +1,8 @@
-# How to build Mozc on macOS
+# How to build Mozcot on macOS
 
 <!-- disableFinding(LINK_RELATIVE_G3DOC) -->
 
-[![macOS](https://github.com/google/mozc/actions/workflows/macos.yaml/badge.svg)](https://github.com/google/mozc/actions/workflows/macos.yaml)
+[![macOS](https://github.com/nissy/mozcot/actions/workflows/macos.yaml/badge.svg)](https://github.com/nissy/mozcot/actions/workflows/macos.yaml)
 
 ## Summary
 
@@ -10,15 +10,18 @@ If you are not sure what the following commands do, please check the
 descriptions below and make sure the operations before running them.
 
 ```
-git clone https://github.com/google/mozc.git
-cd mozc/src
+git clone https://github.com/nissy/mozcot.git
+cd mozcot/src
+pwsh -File ../tools/dictionary/prepare_daily_dictionary.ps1
 
 python3 build_tools/update_deps.py
 
 
-bazelisk build package --config release_build
+bazelisk build package --config release_build --define=MOZCOT_INSTALLABLE=1
 open bazel-bin/mac/Mozc.pkg
 ```
+
+For a package that includes local Zenz inference, build and stage the runtime first and add `--define=macos_zenz_runtime=1 --macos_cpus=x86_64,arm64` to the package build. See the [runtime build instructions](../src/mac/installer/zenz_runtime/README.md).
 
 💡 With the above build steps, the target CPU architecture of the binaries in
 `Mozc.pkg` is the same as the CPU architecture of the build environment. That
@@ -52,11 +55,12 @@ Building on Mac requires the following software.
 
 ## Get the Code
 
-You can download Mozc source code as follows:
+You can download the Mozcot source code as follows:
 
 ```
-git clone https://github.com/google/mozc.git
-cd mozc/src
+git clone https://github.com/nissy/mozcot.git
+cd mozcot/src
+pwsh -File ../tools/dictionary/prepare_daily_dictionary.ps1
 ```
 
 Hereafter you can do all the operations without changing directory.
@@ -77,7 +81,7 @@ In this step, additional build dependencies will be downloaded.
 ### Build installer
 
 ```
-bazelisk build package --config release_build
+bazelisk build package --config release_build --define=MOZCOT_INSTALLABLE=1
 open bazel-bin/mac/Mozc.pkg
 ```
 
@@ -86,14 +90,14 @@ open bazel-bin/mac/Mozc.pkg
 To build an Intel64 macOS binary regardless of the host CPU architecture.
 
 ```
-bazelisk build package --config release_build --macos_cpus=x86_64
+bazelisk build package --config release_build --define=MOZCOT_INSTALLABLE=1 --macos_cpus=x86_64
 open bazel-bin/mac/Mozc.pkg
 ```
 
 To build a Universal macOS Binary both x86_64 and arm64.
 
 ```
-bazelisk build package --config release_build --macos_cpus=x86_64,arm64
+bazelisk build package --config release_build --define=MOZCOT_INSTALLABLE=1 --macos_cpus=x86_64,arm64
 open bazel-bin/mac/Mozc.pkg
 ```
 
@@ -126,29 +130,10 @@ git update-index --no-assume-unchanged src/config.bzl
 
 ## Build with GitHub Actions
 
-GitHub Actions steps are already set up in
-[macos.yaml](../.github/workflows/macos.yaml). With that, you can build and
-install Mozc with your own commit as follows.
-
-1.  Fork https://github.com/google/mozc to your GitHub repository.
-2.  Push a new commit to your own fork.
-3.  Click "Actions" tab on your fork.
-4.  Wait until the action triggered with your commit succeeds.
-5.  Download `Mozc.pkg` from the action result page.
-6.  Install `Mozc.pkg`.
-
-Files in the GitHub Actions page remain available up to 90 days.
-
-You can also find Mozc Installers for macOS in google/mozc repository. Please
-keep in mind that Mozc is not an officially supported Google product, even if
-downloaded from https://github.com/google/mozc/.
-
-1.  Sign in GitHub.
-2.  Check
-    [recent successful macOS runs](https://github.com/google/mozc/actions/workflows/macos.yaml?query=is%3Asuccess)
-    in google/mozc repository.
-3.  Find action in last 90 days and click it.
-4.  Download `Mozc.pkg` from the action result page.
+The [macOS CI workflow](../.github/workflows/macos.yaml) builds development
+packages. To build an installable Universal candidate with Zenz, use the
+[installable candidate workflow](../.github/workflows/macos_zenz_installable_candidate.yml).
+Published packages are available from [Mozcot Releases](https://github.com/nissy/mozcot/releases).
 
 --------------------------------------------------------------------------------
 

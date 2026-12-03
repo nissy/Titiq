@@ -59,7 +59,7 @@ NSString* Label(ConversionDisplayStatus status,
 }
 }  // namespace
 
-@interface MozkeyStatusView : NSView
+@interface MozcotStatusView : NSView
 - (void)configure:(NSString*)title
        background:(NSColor*)background
        foreground:(NSColor*)foreground
@@ -69,7 +69,7 @@ NSString* Label(ConversionDisplayStatus status,
         font:(NSFont*)font
       vertical:(BOOL)vertical;
 @end
-@implementation MozkeyStatusView {
+@implementation MozcotStatusView {
   NSString* title_;
   NSColor* background_;
   NSColor* foreground_;
@@ -203,7 +203,7 @@ WindowContentLayout LayoutStatusContent(NSView *view, ConversionDisplayStatus st
                    style.shape() == config::Config::CONVERSION_STATUS_PILL
       ? std::min(w, h) / 2
       : std::clamp<CGFloat>(style.corner_radius(), 0, std::min(w, h) / 2);
-  [(MozkeyStatusView*)view configure:displayed_title
+  [(MozcotStatusView*)view configure:displayed_title
         background:Color(ConversionStatusColor(state, style))
         foreground:Color(style.text_color()) border:Color(style.border_color())
         radius:radius borderWidth:std::clamp<CGFloat>(style.border_width(), 0, 5)
@@ -219,7 +219,7 @@ WindowContentLayout LayoutStatusContent(NSView *view, ConversionDisplayStatus st
 void ConversionStatusWindow::ResetView() { view_ = CreateStatusView(); }
 
 NSView *CreateStatusView() {
-  return [[MozkeyStatusView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
+  return [[MozcotStatusView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
 }
 bool ConversionStatusWindow::Update(const commands::RendererCommand& command,
                                    bool vertical) {

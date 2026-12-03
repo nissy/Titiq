@@ -27,11 +27,11 @@ namespace mozc {
 namespace session {
 namespace {
 
-// Uses a private synthetic endpoint, not the installed Mozkey scorer socket.
+// Uses a private synthetic endpoint, not the installed Mozcot scorer socket.
 class ScopedTestEndpoint final {
  public:
   ScopedTestEndpoint() {
-    char path[] = "/tmp/mozkey_zenz_bridge_test_XXXXXX";
+    char path[] = "/tmp/mozcot_zenz_bridge_test_XXXXXX";
     char* directory = ::mkdtemp(path);
     if (directory != nullptr) {
       directory_ = directory;
@@ -94,7 +94,7 @@ class ScopedXdgRuntimeDir final {
 class ScopedSyntheticRuntimeRoot final {
  public:
   ScopedSyntheticRuntimeRoot() {
-    char pattern[] = "/tmp/mozkey-z1a-xdg-integration-XXXXXX";
+    char pattern[] = "/tmp/mozcot-z1a-xdg-integration-XXXXXX";
     char* created = ::mkdtemp(pattern);
     if (created != nullptr) {
       path_ = created;
@@ -105,7 +105,7 @@ class ScopedSyntheticRuntimeRoot final {
     if (path_.empty()) {
       return;
     }
-    const std::string child = path_ + "/mozkey-zenz";
+    const std::string child = path_ + "/mozcot-zenz";
     ::unlink((child + "/scorer.sock").c_str());
     ::unlink((child + "/scorer.lock").c_str());
     ::rmdir(child.c_str());
@@ -386,13 +386,13 @@ TEST(ZenzPosixServerClientIntegrationTest,
   EXPECT_FALSE(response.timeout);
   EXPECT_EQ(response.debug, "scorer_launch_failed");
   // No socket directory, lock, scorer, model, or installed service touched.
-  EXPECT_EQ(::access((root.path() + "/mozkey-zenz").c_str(), F_OK), -1);
+  EXPECT_EQ(::access((root.path() + "/mozcot-zenz").c_str(), F_OK), -1);
 }
 // Opt-in real-runtime bridge.  Ordinary Bazel tests never start a GGUF model.
 // The external harness starts a pinned scorer in a private XDG runtime root,
 // waits until it is ready, and reaps the entire process family afterwards.
 TEST(ZenzPosixServerClientIntegrationTest, LinuxFactoryRealGgufOptIn) {
-  const char* enabled = ::getenv("MOZKEY_Z3_REAL_SCORER_TEST");
+  const char* enabled = ::getenv("MOZCOT_Z3_REAL_SCORER_TEST");
   if (enabled == nullptr || std::string(enabled) != "1") {
     GTEST_SKIP() << "Real model probe must be explicitly enabled";
   }
@@ -425,11 +425,11 @@ TEST(ZenzPosixServerClientIntegrationTest, LinuxFactoryRealGgufOptIn) {
 // absent at entry, so successful conversion proves the launcher was invoked.
 TEST(ZenzPosixServerClientIntegrationTest,
      LinuxFactoryAutolaunchRealGgufOptIn) {
-  const char* enabled = ::getenv("MOZKEY_Z3_AUTOLAUNCH_REAL_TEST");
+  const char* enabled = ::getenv("MOZCOT_Z3_AUTOLAUNCH_REAL_TEST");
   if (enabled == nullptr || std::string(enabled) != "1") {
     GTEST_SKIP() << "Stage4f real model autolaunch requires explicit opt-in";
   }
-  const char* launcher = ::getenv("MOZKEY_Z3_AUTOLAUNCH_TEST_LAUNCHER");
+  const char* launcher = ::getenv("MOZCOT_Z3_AUTOLAUNCH_TEST_LAUNCHER");
   ASSERT_NE(launcher, nullptr);
   const std::string socket_path = zenz::GetZenzUnixSocketPath();
   ASSERT_FALSE(socket_path.empty());
@@ -478,8 +478,8 @@ TEST(ZenzPosixServerClientIntegrationTest, LinuxXdgEndpointRoundTrip) {
   ASSERT_TRUE(environment.ok());
 
   const std::string socket_path = zenz::GetZenzUnixSocketPath();
-  ASSERT_EQ(socket_path, root.path() + "/mozkey-zenz/scorer.sock");
-  ASSERT_EQ(zenz::GetZenzUnixSocketDirectory(), root.path() + "/mozkey-zenz");
+  ASSERT_EQ(socket_path, root.path() + "/mozcot-zenz/scorer.sock");
+  ASSERT_EQ(zenz::GetZenzUnixSocketDirectory(), root.path() + "/mozcot-zenz");
 
   std::atomic<int> backend_calls{0};
   zenz_scorer::PosixZenzScorerServer server(

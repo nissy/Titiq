@@ -124,7 +124,7 @@ class EngineConverterInterface {
                    conversion_preferences());
   }
 
-  // Mozkey compatibility wrapper for fork-specific callers.
+  // Mozcot compatibility wrapper for fork-specific callers.
   virtual bool ConvertWithPreferences(
       const composer::Composer& composer,
       const ConversionPreferences& preferences) {
@@ -165,7 +165,7 @@ class EngineConverterInterface {
                    conversion_preferences());
   }
 
-  // Mozkey compatibility wrapper for fork-specific callers.
+  // Mozcot compatibility wrapper for fork-specific callers.
   virtual bool SuggestWithPreferences(
       const composer::Composer& composer, const commands::Context& context,
       const ConversionPreferences& preferences) {
@@ -189,7 +189,7 @@ class EngineConverterInterface {
                    conversion_preferences());
   }
 
-  // Mozkey compatibility wrapper for fork-specific callers.
+  // Mozcot compatibility wrapper for fork-specific callers.
   virtual bool PredictWithPreferences(
       const composer::Composer& composer,
       const ConversionPreferences& preferences) {

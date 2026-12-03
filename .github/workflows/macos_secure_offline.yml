@@ -18,7 +18,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 15
     steps:
-      - name: Checkout Mozkey
+      - name: Checkout Mozcot
         uses: actions/checkout@v6
         with:
           submodules: false

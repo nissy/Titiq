@@ -1,5 +1,5 @@
-// Windows version information for the in-tree Mozkey Zenz scorer.
-// This file uses the same version resource generator as other Mozkey PEs.
+// Windows version information for the in-tree Mozcot Zenz scorer.
+// This file uses the same version resource generator as other Mozcot PEs.
 #include "winres.h"
 
 LANGUAGE LANG_JAPANESE, SUBLANG_DEFAULT

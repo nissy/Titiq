@@ -822,8 +822,8 @@
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
-        <source>Requires a running Mozkey server. No dictionary data is modified.</source>
-        <translation>実行中の Mozkey サーバーが必要です。辞書データは変更しません。</translation>
+        <source>Requires a running Mozcot server. No dictionary data is modified.</source>
+        <translation>実行中の Mozcot サーバーが必要です。辞書データは変更しません。</translation>
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
@@ -1016,20 +1016,20 @@
         <translation>標準</translation>
     </message>
     <message>
-        <source>Standard Mozkey rules</source>
-        <translation>Mozkey標準の入力規則</translation>
+        <source>Standard Mozcot rules</source>
+        <translation>Mozcot標準の入力規則</translation>
     </message>
     <message>
         <source>Custom rules: not updated automatically</source>
         <translation>カスタム規則：自動更新なし</translation>
     </message>
     <message>
-        <source>Personal preset: remains unchanged when Mozkey is updated</source>
-        <translation>個人プリセット：Mozkey更新時も維持</translation>
+        <source>Personal preset: remains unchanged when Mozcot is updated</source>
+        <translation>個人プリセット：Mozcot更新時も維持</translation>
     </message>
     <message>
-        <source>Bundled preset: follows Mozkey updates unless edited</source>
-        <translation>内蔵プリセット：編集するまでMozkeyの更新に追従</translation>
+        <source>Bundled preset: follows Mozcot updates unless edited</source>
+        <translation>内蔵プリセット：編集するまでMozcotの更新に追従</translation>
     </message>
     <message>
         <source>Current: %1 — %2</source>
@@ -2230,28 +2230,28 @@ These assignments can match the same physical key input. Choose non-overlapping 
         <translation>標準</translation>
     </message>
     <message>
-        <source>Uses the Mozkey standard rules.</source>
-        <translation>Mozkey標準の規則を使用しています。</translation>
+        <source>Uses the Mozcot standard rules.</source>
+        <translation>Mozcot標準の規則を使用しています。</translation>
     </message>
     <message>
         <source>Custom</source>
         <translation>カスタム</translation>
     </message>
     <message>
-        <source>Personal edits are kept; Mozkey updates do not replace them.</source>
-        <translation>独自編集した規則は保持され、Mozkey更新時にも置き換わりません。</translation>
+        <source>Personal edits are kept; Mozcot updates do not replace them.</source>
+        <translation>独自編集した規則は保持され、Mozcot更新時にも置き換わりません。</translation>
     </message>
     <message>
         <source>Personal preset</source>
         <translation>ユーザープリセット</translation>
     </message>
     <message>
-        <source>Saved by you; unchanged by Mozkey updates.</source>
-        <translation>ユーザー保存版：Mozkey更新時も規則を維持します。</translation>
+        <source>Saved by you; unchanged by Mozcot updates.</source>
+        <translation>ユーザー保存版：Mozcot更新時も規則を維持します。</translation>
     </message>
     <message>
         <source>Follows bundled updates until you customize the rules.</source>
-        <translation>内蔵プリセット：規則を編集するまではMozkey更新に追従します。</translation>
+        <translation>内蔵プリセット：規則を編集するまではMozcot更新に追従します。</translation>
     </message>
     <message>
         <source>Selected: %1</source>
@@ -2374,8 +2374,8 @@ These assignments can match the same physical key input. Choose non-overlapping 
         <translation>プリセットの出典とライセンス</translation>
     </message>
     <message>
-        <source>These presets include their original notices. Changes to a selected preset follow Mozkey updates unless you edit the table.</source>
-        <translation>各プリセットの出典とライセンスを確認できます。プリセットを編集しない限り、Mozkeyの更新に合わせて定義も更新されます。</translation>
+        <source>These presets include their original notices. Changes to a selected preset follow Mozcot updates unless you edit the table.</source>
+        <translation>各プリセットの出典とライセンスを確認できます。プリセットを編集しない限り、Mozcotの更新に合わせて定義も更新されます。</translation>
     </message>
     <message>
         <source>Close</source>

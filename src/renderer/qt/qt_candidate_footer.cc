@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 #include "renderer/qt/qt_candidate_footer.h"
 
 #include <string>

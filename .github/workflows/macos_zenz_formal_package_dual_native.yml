@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 120
 
     steps:
-      - name: Checkout Mozkey
+      - name: Checkout Mozcot
         uses: actions/checkout@v6
         with:
           submodules: false
@@ -64,7 +64,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          RUNTIME="$RUNNER_TEMP/mozkey-zenz-formal-runtime"
+          RUNTIME="$RUNNER_TEMP/mozcot-zenz-formal-runtime"
           rm -rf "$RUNTIME"
 
           src/mac/installer/zenz_runtime/build_universal_runtime.zsh \
@@ -88,7 +88,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          RUNTIME="$RUNNER_TEMP/mozkey-zenz-formal-runtime"
+          RUNTIME="$RUNNER_TEMP/mozcot-zenz-formal-runtime"
 
           src/mac/installer/zenz_runtime/stage_runtime_assets.zsh \
             "$RUNTIME"
@@ -102,7 +102,7 @@ jobs:
         working-directory: ./src
         run: |
           bazelisk \
-            --output_user_root="$HOME/.cache/bazel_mozkey_zenz_formal_pkg" \
+            --output_user_root="$HOME/.cache/bazel_mozcot_zenz_formal_pkg" \
             build \
             --config=oss_macos \
             --config=release_build \
@@ -158,8 +158,8 @@ jobs:
 
           ARTIFACT="$GITHUB_WORKSPACE/formal-package"
 
-          MOZKEY_ZENZ_EXPECTED_CONTRACT="$ARTIFACT/BUILD-CONTRACT.txt" \
-          MOZKEY_ZENZ_VERIFY_BAZEL_ROOT="$HOME/.cache/bazel_mozkey_zenz_formal_pkg" \
+          MOZCOT_ZENZ_EXPECTED_CONTRACT="$ARTIFACT/BUILD-CONTRACT.txt" \
+          MOZCOT_ZENZ_VERIFY_BAZEL_ROOT="$HOME/.cache/bazel_mozcot_zenz_formal_pkg" \
             src/mac/installer/zenz_runtime/verify_release_package.zsh \
             "$ARTIFACT/Mozc_Zenz_Universal_formal_dev.pkg" \
             "$ARTIFACT/arm64-verify"
@@ -172,7 +172,7 @@ jobs:
       - name: Upload exact formal package
         uses: actions/upload-artifact@v6
         with:
-          name: mozkey-zenz-formal-universal-package
+          name: mozcot-zenz-formal-universal-package
           path: |
             formal-package/Mozc_Zenz_Universal_formal_dev.pkg
             formal-package/BUILD-CONTRACT.txt
@@ -212,7 +212,7 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      - name: Checkout identical Mozkey commit
+      - name: Checkout identical Mozcot commit
         uses: actions/checkout@v6
         with:
           submodules: false
@@ -221,7 +221,7 @@ jobs:
       - name: Download exact formal package
         uses: actions/download-artifact@v6
         with:
-          name: mozkey-zenz-formal-universal-package
+          name: mozcot-zenz-formal-universal-package
           path: formal-package
 
       - name: Validate source, architecture, and package identity
@@ -255,7 +255,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: mozkey-pr3-real-scorer-sigkill-${{ matrix.arch }}
+          name: mozcot-pr3-real-scorer-sigkill-${{ matrix.arch }}
           path: ${{ runner.temp }}/pr3-real-scorer-sigkill/result.json
           if-no-files-found: warn
           retention-days: 7
@@ -267,7 +267,7 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      - name: Checkout identical Mozkey commit
+      - name: Checkout identical Mozcot commit
         uses: actions/checkout@v6
         with:
           submodules: false
@@ -276,7 +276,7 @@ jobs:
       - name: Download exact formal package
         uses: actions/download-artifact@v6
         with:
-          name: mozkey-zenz-formal-universal-package
+          name: mozcot-zenz-formal-universal-package
           path: formal-package
 
       - name: Verify Intel host and exact artifact identity
@@ -353,8 +353,8 @@ jobs:
 
           ARTIFACT="$GITHUB_WORKSPACE/formal-package"
 
-          MOZKEY_ZENZ_EXPECTED_CONTRACT="$ARTIFACT/BUILD-CONTRACT.txt" \
-          MOZKEY_ZENZ_VERIFY_BAZEL_ROOT="$HOME/.cache/bazel_mozkey_zenz_intel_verify" \
+          MOZCOT_ZENZ_EXPECTED_CONTRACT="$ARTIFACT/BUILD-CONTRACT.txt" \
+          MOZCOT_ZENZ_VERIFY_BAZEL_ROOT="$HOME/.cache/bazel_mozcot_zenz_intel_verify" \
             src/mac/installer/zenz_runtime/verify_release_package.zsh \
             "$ARTIFACT/Mozc_Zenz_Universal_formal_dev.pkg" \
             "$ARTIFACT/intel-verify"
@@ -368,7 +368,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: mozkey-zenz-formal-native-intel-audit
+          name: mozcot-zenz-formal-native-intel-audit
           path: |
             formal-package/ARTIFACT-CONTRACT.txt
             formal-package/intel-audit.txt

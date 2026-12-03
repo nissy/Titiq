@@ -40,16 +40,16 @@ class ImeUtil {
   ImeUtil(const ImeUtil&) = delete;
   ImeUtil& operator=(const ImeUtil&) = delete;
 
-  // Returns the Windows InputTip string for Mozkey/Mozc Japanese profile.
+  // Returns the Windows InputTip string for Mozcot/Mozc Japanese profile.
   // Example:
   //   0411:{TEXT_SERVICE_GUID}{PROFILE_GUID}
   static std::wstring GetInputTip();
 
-  // Set Mozkey as the current user's default input method and activate it
+  // Set Mozcot as the current user's default input method and activate it
   // in the current desktop session. Returns false if a Windows API fails.
   static bool SetDefault();
 
-  // Re-activate Mozkey in the current desktop session after language-list
+  // Re-activate Mozcot in the current desktop session after language-list
   // updates. This does not replace persistent default-input settings.
   static bool Activate();
 };

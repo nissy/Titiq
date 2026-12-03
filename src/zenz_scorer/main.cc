@@ -1072,10 +1072,10 @@ bool LaunchLlamaServer(const Options& options,
   cmd += L" -t ";
   cmd += std::to_wstring(options.threads);
   // Keep the llama-server execution contract deterministic across upstream
-  // versions.  Mozkey has one local scorer client and does not need multiple
+  // versions.  Mozcot has one local scorer client and does not need multiple
   // parallel server slots.
   cmd += L" --parallel 1";
-  // Disable llama-server's global RAM prompt cache. Mozkey uses one local
+  // Disable llama-server's global RAM prompt cache. Mozcot uses one local
   // scorer client, and retaining historical prompt states causes private-memory
   // growth during continuous IME use. Request-level cache_prompt remains
   // enabled, so the current slot can still reuse common prompt prefixes.
@@ -1774,7 +1774,7 @@ int RunServer(const Options& options) {
     if (connection_result != PipeIoResult::kOk) {
       // A timed-out accept is normal idle polling.  It exists only so the
       // server periodically observes g_shutdown_requested; do not emit an
-      // error every second while no Mozkey client is connected.
+      // error every second while no Mozcot client is connected.
       if (connection_result == PipeIoResult::kError) {
         const DWORD err = ::GetLastError();
         Debug(L"ConnectPipeUntil failed error=" + std::to_wstring(err));

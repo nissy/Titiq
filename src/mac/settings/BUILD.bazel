@@ -55,7 +55,7 @@ swift_library(
     srcs = glob(["*.swift"]),
     defines = select({
         ":optimized": [],
-        "//conditions:default": ["MOZKEY_DEBUG_SETTINGS"],
+        "//conditions:default": ["MOZCOT_DEBUG_SETTINGS"],
     }),
     target_compatible_with = ["@platforms//os:macos"],
     visibility = ["//gui/config_dialog:__pkg__"],
@@ -134,7 +134,7 @@ swift_test(
     ],
     defines = select({
         ":optimized": [],
-        "//conditions:default": ["MOZKEY_DEBUG_SETTINGS"],
+        "//conditions:default": ["MOZCOT_DEBUG_SETTINGS"],
     }),
     target_compatible_with = ["@platforms//os:macos"],
     deps = [

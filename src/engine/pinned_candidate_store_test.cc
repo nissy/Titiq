@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 #include "engine/pinned_candidate_store.h"
 
 #include <atomic>

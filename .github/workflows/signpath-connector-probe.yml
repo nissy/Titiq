@@ -1,4 +1,4 @@
-# Diagnostic only: reuse the unsigned x64 MSI from GitHub Actions run 42186076890.
+# Diagnostic only: reuse the unsigned x64 candidate pinned in the signpath-test environment.
 # Do NOT use this workflow or its test-signed output for production releases.
 # The artifact uploaded here is a COPY of an earlier build. This does not
 # independently establish build provenance for SignPath origin verification.
@@ -17,18 +17,17 @@ concurrency:
 
 jobs:
   probe:
-    if: github.repository == 'koyasi777/mozkey' && github.ref == 'refs/heads/main'
+    if: github.repository == 'nissy/mozcot' && github.ref == 'refs/heads/main'
     runs-on: windows-2025
     environment: signpath-test
     timeout-minutes: 60
     env:
-      SOURCE_RUN_ID: '42186076890'
-      SOURCE_RUN_ATTEMPT: '1'
-      SOURCE_ARTIFACT_ID: '13491623777'
-      SOURCE_COMMIT: 'c3a7312539665cb603a421b429f83e1d6a218d30'
-      SOURCE_VERSION: '1.0.0'
-      SOURCE_FILENAME: 'Mozkey_v1.0.0_windows_x64.msi'
-      SOURCE_SHA256: 'B2082DE71CE0D6310A0480BB794691C6FCB07EBC3F8399337A969B87AD86B817'
+      SOURCE_RUN_ID: ${{ vars.SIGNPATH_PROBE_RUN_ID }}
+      SOURCE_RUN_ATTEMPT: ${{ vars.SIGNPATH_PROBE_RUN_ATTEMPT }}
+      SOURCE_ARTIFACT_ID: ${{ vars.SIGNPATH_PROBE_ARTIFACT_ID }}
+      SOURCE_COMMIT: ${{ vars.SIGNPATH_PROBE_COMMIT }}
+      SOURCE_VERSION: ${{ vars.SIGNPATH_PROBE_VERSION }}
+      SOURCE_SHA256: ${{ vars.SIGNPATH_PROBE_SHA256 }}
       TEST_CERT_SHA256: ${{ vars.SIGNPATH_TEST_CERTIFICATE_SHA256 }}
     steps:
       - name: Checkout tools from the exact original source revision
@@ -45,26 +44,32 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Probe verifier source revision mismatch.' }
-          if ($env:SOURCE_VERSION -cne '1.0.0') { throw 'Unexpected diagnostic version.' }
+          foreach ($id in @($env:SOURCE_RUN_ID, $env:SOURCE_RUN_ATTEMPT, $env:SOURCE_ARTIFACT_ID)) {
+            if ($id -notmatch '^[1-9][0-9]*$') { throw 'Missing or invalid pinned GitHub artifact identity.' }
+          }
+          if ($env:SOURCE_COMMIT -notmatch '^[0-9a-fA-F]{40}$' -or $env:SOURCE_SHA256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'Missing or invalid pinned source or MSI hash.' }
+          $filename = & python tools/release/artifact_name.py --version $env:SOURCE_VERSION --os windows --arch x64 --format msi
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid pinned release version.' }
+          "SOURCE_FILENAME=$filename" >> $env:GITHUB_ENV
           if ($env:SIGNPATH_ORGANIZATION_ID -notmatch '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$') { throw 'Missing SignPath organization ID.' }
           if ($env:TEST_CERT_SHA256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'Missing pinned test certificate SHA256.' }
-          Write-Host 'MOZKEY_SIGNPATH_CONNECTOR_PROBE_PREFLIGHT=PASS'
+          Write-Host 'MOZCOT_SIGNPATH_CONNECTOR_PROBE_PREFLIGHT=PASS'
 
       - name: Download exactly the previous run's unsigned x64 candidate
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: mozkey-unsigned-x64-candidate-42186076890-1
+          name: mozcot-unsigned-x64-candidate-${{ env.SOURCE_RUN_ID }}-${{ env.SOURCE_RUN_ATTEMPT }}
           path: ${{ runner.temp }}/connector-probe-input
-          run-id: 42186076890
+          run-id: ${{ env.SOURCE_RUN_ID }}
           github-token: ${{ github.token }}
           digest-mismatch: error
 
       - name: Download the previous run's original verification evidence
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: mozkey-unsigned-x64-evidence-42186076890-1
+          name: mozcot-unsigned-x64-evidence-${{ env.SOURCE_RUN_ID }}-${{ env.SOURCE_RUN_ATTEMPT }}
           path: ${{ runner.temp }}/connector-probe-evidence
-          run-id: 42186076890
+          run-id: ${{ env.SOURCE_RUN_ID }}
           github-token: ${{ github.token }}
           digest-mismatch: error
 
@@ -85,7 +90,7 @@ jobs:
           if ([string]$manifest.source_sha -cne $env:SOURCE_COMMIT) { throw 'Original source SHA mismatch.' }
           if ([string]$manifest.release_version -cne $env:SOURCE_VERSION -or [string]$manifest.target_architecture -cne 'x64') { throw 'Version/architecture mismatch.' }
           if ([string]$manifest.release_filename -cne $env:SOURCE_FILENAME -or [string]$manifest.unsigned_msi_name -cne $env:SOURCE_FILENAME) { throw 'MSI filename mismatch.' }
-          if ([string]$manifest.msi_product_name -cne 'Mozkey' -or [string]$manifest.msi_manufacturer -cne 'koyasi777') { throw 'Unexpected MSI identity.' }
+          if ([string]$manifest.msi_product_name -cne 'Mozcot' -or [string]$manifest.msi_manufacturer -cne 'koyasi777') { throw 'Unexpected MSI identity.' }
           $hash = (Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash
           if ($hash -ine $env:SOURCE_SHA256 -or $hash -ine [string]$manifest.unsigned_msi_sha256) { throw 'MSI SHA256 mismatch.' }
           if ((Get-Item -LiteralPath $original).Length -ne [long]$manifest.unsigned_msi_size) { throw 'MSI byte-length mismatch.' }
@@ -93,16 +98,16 @@ jobs:
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
           $uri = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:SOURCE_ARTIFACT_ID"
           $artifact = Invoke-RestMethod -Method Get -Uri $uri -Headers $headers
-          if ([string]$artifact.id -cne $env:SOURCE_ARTIFACT_ID -or [string]$artifact.name -cne 'mozkey-unsigned-x64-candidate-42186076890-1') { throw 'Original GitHub artifact identity mismatch.' }
+          if ([string]$artifact.id -cne $env:SOURCE_ARTIFACT_ID -or [string]$artifact.name -cne "mozcot-unsigned-x64-candidate-$env:SOURCE_RUN_ID-$env:SOURCE_RUN_ATTEMPT") { throw 'Original GitHub artifact identity mismatch.' }
           if ($artifact.expired -ne $false -or [string]$artifact.workflow_run.id -cne $env:SOURCE_RUN_ID) { throw 'Original GitHub artifact expired or belongs to another run.' }
-          Write-Host "MOZKEY_SIGNPATH_CONNECTOR_PROBE_ORIGINAL=PASS originalArtifactId=$env:SOURCE_ARTIFACT_ID sha256=$hash"
+          Write-Host "MOZCOT_SIGNPATH_CONNECTOR_PROBE_ORIGINAL=PASS originalArtifactId=$env:SOURCE_ARTIFACT_ID sha256=$hash"
 
       - name: Re-upload original bytes for this diagnostic run only
         id: upload-probe
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signpath-CONNECTOR-PROBE-UNSIGNED-NOT-FOR-RELEASE-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/connector-probe-input/Mozkey_v1.0.0_windows_x64.msi
+          path: ${{ runner.temp }}/connector-probe-input/${{ env.SOURCE_FILENAME }}
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
@@ -114,7 +119,7 @@ jobs:
           connector-url: https://githubactions.connectors.signpath.io
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: mozkey
+          project-slug: mozcot
           signing-policy-slug: test-signing
           artifact-configuration-slug: windows-msi
           github-artifact-id: ${{ steps.upload-probe.outputs.artifact-id }}
@@ -122,14 +127,14 @@ jobs:
           wait-for-completion-timeout-in-seconds: 1800
           output-artifact-directory: ${{ runner.temp }}/connector-probe-signed
           parameters: |
-            version: "1.0.0"
+            version: "${{ env.SOURCE_VERSION }}"
             architecture: "x64"
 
       - name: Retain TEST-signed diagnostic MSI BEFORE verification (UNVERIFIED; NOT FOR RELEASE)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signpath-CONNECTOR-PROBE-TEST-SIGNED-UNVERIFIED-NOT-FOR-RELEASE-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/connector-probe-signed/Mozkey_v1.0.0_windows_x64.msi
+          path: ${{ runner.temp }}/connector-probe-signed/${{ env.SOURCE_FILENAME }}
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
@@ -149,7 +154,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signpath-CONNECTOR-PROBE-TEST-SIGNED-NOT-FOR-RELEASE-${{ github.run_id }}
-          path: ${{ runner.temp }}/connector-probe-signed/Mozkey_v1.0.0_windows_x64.msi
+          path: ${{ runner.temp }}/connector-probe-signed/${{ env.SOURCE_FILENAME }}
           if-no-files-found: error
           retention-days: 7
           compression-level: 0

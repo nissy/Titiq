@@ -43,7 +43,7 @@ import sys
 # properties above.
 PRODUCT_NAMES = {
     'Mozc': 'Mozc',
-    'Mozkey': 'Mozkey',
+    'Mozcot': 'Mozcot',
     'GoogleJapaneseInput': 'Google Japanese Input',
 }
 
@@ -82,12 +82,12 @@ def OutputXml(component, ibus_mozc_path, branding):
   print('  <engines exec="%s --xml" />' % ibus_mozc_path)
   print('</component>')
 
-  profile = 'mozkey' if branding == 'Mozkey' else 'mozc'
+  profile = 'mozcot' if branding == 'Mozcot' else 'mozc'
   print('<!-- Settings of <engines> and <layout> are stored in ibus_config.textproto -->')
   print('<!-- under the user configuration directory, which is either of: -->')
   print(f'<!-- * $XDG_CONFIG_HOME/{profile}/ibus_config.textproto -->')
   print(f'<!-- * $HOME/.config/{profile}/ibus_config.textproto -->')
-  if branding != 'Mozkey':
+  if branding != 'Mozcot':
     print('<!-- * $HOME/.mozc/ibus_config.textproto -->')
   print('<!-- `ibus write-cache; ibus restart` might be necessary to apply changes. -->')
 
@@ -128,7 +128,7 @@ def main():
       '--branding',
       dest='branding',
       default=None,
-      help='GoogleJapaneseInput, Mozc, or Linux Mozkey.',
+      help='GoogleJapaneseInput, Mozc, or Linux Mozcot.',
   )
   parser.add_option(
       '--ibus_mozc_path',
@@ -155,20 +155,20 @@ def main():
   ibus_mozc_icon_path = options.ibus_mozc_icon_path
   setup_path = os.path.join(options.server_dir, 'mozc_tool')
 
-  # Linux Mozkey must have a distinct IBus component identity.  Retain the
+  # Linux Mozcot must have a distinct IBus component identity.  Retain the
   # existing values for the upstream branding options.
-  is_mozkey = options.branding == 'Mozkey'
+  is_mozcot = options.branding == 'Mozcot'
   component = {
-      'name': 'org.mozkey.IBus.Mozkey' if is_mozkey else 'com.google.IBus.Mozc',
+      'name': 'org.mozcot.IBus.Mozcot' if is_mozcot else 'com.google.IBus.Mozc',
       'description': product_name + ' Component',
       'exec': ibus_mozc_path + ' --ibus',
       # TODO(mazda): Generate the version number.
       'version': '0.0.0.0',
-      'author': 'Mozkey contributors' if is_mozkey else 'Google LLC',
+      'author': 'Mozcot contributors' if is_mozcot else 'Google LLC',
       'license': 'New BSD',
-      'homepage': ('https://github.com/koyasi777/mozkey' if is_mozkey
+      'homepage': ('https://github.com/nissy/mozcot' if is_mozcot
                    else 'https://github.com/google/mozc'),
-      'textdomain': 'ibus-mozkey' if is_mozkey else 'ibus-mozc',
+      'textdomain': 'ibus-mozcot' if is_mozcot else 'ibus-mozc',
   }
 
   engine_common = {

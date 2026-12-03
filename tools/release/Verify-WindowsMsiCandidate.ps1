@@ -110,7 +110,7 @@ Assert-Condition ($props -is [System.Collections.IDictionary]) 'Unexpected MSI P
 foreach ($p in @('ProductName','ProductVersion','ProductCode','UpgradeCode','Manufacturer')) {
   Assert-Condition ($props.ContainsKey($p) -and -not [string]::IsNullOrEmpty($props[$p])) "Missing MSI Property: $p"
 }
-Assert-Condition ($props.ProductName -ceq 'Mozkey') 'Unexpected MSI ProductName'
+Assert-Condition ($props.ProductName -ceq 'Mozcot') 'Unexpected MSI ProductName'
 Assert-Condition ($props.Manufacturer -ceq 'koyasi777') 'Unexpected MSI Manufacturer'
 Assert-Condition ($props.ProductVersion -ceq $expectedMsiVersion) "MSI ProductVersion mismatch: $($props.ProductVersion), expected $expectedMsiVersion"
 Assert-Condition ($props.UpgradeCode.Trim('{}') -ieq 'DD94B570-B5E2-4100-9D42-61930C611D8A') 'Unexpected UpgradeCode (upgrade compatibility risk)'
@@ -128,7 +128,7 @@ $signature = Get-AuthenticodeSignature -LiteralPath $SourceMsi
 Assert-Condition ($signature.Status -eq [System.Management.Automation.SignatureStatus]::NotSigned) "Expected unsigned MSI before SignPath; status=$($signature.Status)"
 
 # Administrative extraction is NOT an installation; use a disposable runner temp.
-$scratch = Join-Path $env:RUNNER_TEMP ("mozkey-msi-candidate-" + [guid]::NewGuid().ToString('N'))
+$scratch = Join-Path $env:RUNNER_TEMP ("mozcot-msi-candidate-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $scratch -ErrorAction Stop | Out-Null
 try {
   $extract = Join-Path $scratch 'extracted'
@@ -190,7 +190,7 @@ try {
     source_sha = $SourceSha
     github_run_id = $env:GITHUB_RUN_ID
     github_run_attempt = $env:GITHUB_RUN_ATTEMPT
-    github_run_url = if ($env:GITHUB_RUN_ID) { "https://github.com/koyasi777/mozkey/actions/runs/$($env:GITHUB_RUN_ID)" } else { '' }
+    github_run_url = if ($env:GITHUB_RUN_ID) { "https://github.com/nissy/mozcot/actions/runs/$($env:GITHUB_RUN_ID)" } else { '' }
     unsigned_msi_name = [IO.Path]::GetFileName($dest)
     unsigned_msi_sha256 = $stagedHash
     unsigned_msi_size = (Get-Item -LiteralPath $dest).Length
@@ -200,7 +200,7 @@ try {
   }
   $jsonPath = Join-Path $EvidenceDirectory 'candidate-manifest.json'
   $identity | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $jsonPath -Encoding UTF8
-  Write-Host 'MOZKEY_UNSIGNED_RELEASE_CANDIDATE=PASS'
+  Write-Host 'MOZCOT_UNSIGNED_RELEASE_CANDIDATE=PASS'
   Write-Host "Candidate=$dest"
   Write-Host "SHA256=$stagedHash"
   Write-Host "Evidence=$jsonPath"

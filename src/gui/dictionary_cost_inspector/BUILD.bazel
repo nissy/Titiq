@@ -1,4 +1,4 @@
-# Read-only dictionary cost inspection library, used by the Mozkey tool.
+# Read-only dictionary cost inspection library, used by the Mozcot tool.
 load("//:build_defs.bzl", "mozc_cc_library", "mozc_cc_test", "mozc_select")
 load("//bazel:qt.bzl", "mozc_cc_qt_library")
 

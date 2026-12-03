@@ -134,6 +134,7 @@ jobs:
         shell: cmd
         working-directory: .\src
         run: |
+          rmdir /s /q third_party\qt_src
 
       - name: Prepare CRT redist directory expected by WiX
         shell: pwsh

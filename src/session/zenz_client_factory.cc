@@ -160,7 +160,7 @@ std::unique_ptr<ZenzClient> CreateZenzClient() {
     // Invalid XDG_RUNTIME_DIR: fail closed without constructing a manager.
     return std::make_unique<ZenzUnixSocketClient>(socket_path);
   }
-  // This fixed product path comes from config.bzl (currently /usr/lib/mozkey).
+  // This fixed product path comes from config.bzl (currently /usr/lib/mozcot).
   // It cannot be overridden by XDG_RUNTIME_DIR or arbitrary environment vars.
   // An absent ZenzRuntime fails closed inside the manager, without spawning.
   static const std::shared_ptr<ZenzLinuxScorerLaunchManager> manager =

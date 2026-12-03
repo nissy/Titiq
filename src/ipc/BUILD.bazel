@@ -330,9 +330,9 @@ cc_proto_library(
 
 # Linux-only regression tests for runtime namespacing against upstream Mozc.
 mozc_cc_test(
-    name = "linux_mozkey_namespace_test",
+    name = "linux_mozcot_namespace_test",
     size = "small",
-    srcs = ["linux_mozkey_namespace_test.cc"],
+    srcs = ["linux_mozcot_namespace_test.cc"],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":ipc_path_manager",
@@ -348,9 +348,9 @@ mozc_cc_test(
 
 # P2-b4 test-only helper exercising the production IPCClient peer-path check.
 mozc_cc_binary(
-    name = "linux_mozkey_ipcclient_probe",
+    name = "linux_mozcot_ipcclient_probe",
     testonly = True,
-    srcs = ["linux_mozkey_ipcclient_probe.cc"],
+    srcs = ["linux_mozcot_ipcclient_probe.cc"],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":ipc",

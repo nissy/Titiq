@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // Candidate pinning stores explicit, per-reading user preferences, not history.
 #ifndef MOZC_ENGINE_PINNED_CANDIDATE_STORE_H_
 #define MOZC_ENGINE_PINNED_CANDIDATE_STORE_H_

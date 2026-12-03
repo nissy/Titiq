@@ -763,7 +763,7 @@ int wmain() {
         static_cast<unsigned long>(active_profile.dwFlags));
   }
 
-  const bool active_profile_is_mozkey =
+  const bool active_profile_is_mozcot =
       active_profile_hr == S_OK &&
       active_profile.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR &&
       ::IsEqualGUID(
@@ -774,8 +774,8 @@ int wmain() {
           mozc::win32::TsfProfile::GetProfileGuid());
 
   std::wprintf(
-      L"active_profile_is_mozkey=%ls\n",
-      active_profile_is_mozkey ? L"true" : L"false");
+      L"active_profile_is_mozcot=%ls\n",
+      active_profile_is_mozcot ? L"true" : L"false");
 
   ITfDocumentMgr *document_mgr = nullptr;
   hr = thread_mgr->CreateDocumentMgr(&document_mgr);
@@ -898,15 +898,15 @@ int wmain() {
     PrintGuid(L"foreground_service_clsid", foreground_clsid);
   }
 
-  const bool foreground_service_is_mozkey =
+  const bool foreground_service_is_mozcot =
       foreground_hr == S_OK &&
       ::IsEqualGUID(
           foreground_clsid,
           mozc::win32::TsfProfile::GetTextServiceGuid());
 
   std::wprintf(
-      L"foreground_service_is_mozkey=%ls\n",
-      foreground_service_is_mozkey ? L"true" : L"false");
+      L"foreground_service_is_mozcot=%ls\n",
+      foreground_service_is_mozcot ? L"true" : L"false");
 
   const bool mozc_tip64arm_loaded =
       ::GetModuleHandleW(L"mozc_tip64arm.dll") != nullptr;
@@ -933,7 +933,7 @@ int wmain() {
       mozc_tip64arm_loaded && !mozc_tip64_loaded;
 
   int result = 0;
-  if (!active_profile_is_mozkey) {
+  if (!active_profile_is_mozcot) {
     std::wprintf(L"gate_active_profile=FAIL\n");
     result = 100;
   } else {
@@ -975,7 +975,7 @@ int wmain() {
     std::wprintf(L"gate_text_store_sink=PASS\n");
   }
 
-  if (!foreground_service_is_mozkey) {
+  if (!foreground_service_is_mozcot) {
     std::wprintf(L"gate_foreground_service=FAIL\n");
     result = 160;
   } else {

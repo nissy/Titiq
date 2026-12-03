@@ -68,7 +68,9 @@ class RuntimeLockTests(unittest.TestCase):
                 "- Portable ARM64 candidate SHA256: `0ACD17D6EE5E361AFC06A7DCCD06EF012A00669546535889B874D5C3BB3DE81B`.\n")
         changed, issues = rl.apply_rules(text, rules, write=True)
         self.assertEqual(len(issues), 2)
-        self.assertEqual(changed.count(self.data["windows"]["arm64"]["sha256"]), 2)
+        asset = self.data["windows"]["arm64"]
+        self.assertIn(f'- SHA256: `{asset["sha256"]}`', changed)
+        self.assertIn(f'candidate SHA256: `{asset["build_sha256"]}`', changed)
 
     def test_mac_generated_build_info_pin_is_checked_twice(self):
         rule = next(r for r in rl.rules(self.data) if r.label == "macOS build-info short commit")

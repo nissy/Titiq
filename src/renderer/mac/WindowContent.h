@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #ifndef MOZC_RENDERER_MAC_WINDOW_CONTENT_H_
 #define MOZC_RENDERER_MAC_WINDOW_CONTENT_H_

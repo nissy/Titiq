@@ -123,7 +123,7 @@ message Config {
     optional string preferred = 2;
     optional Behavior behavior = 3 [default = AUTO_ASCII];
     optional bool enabled = 4 [default = true];
-    // Immutable catalog identifier for untouched Mozkey-managed entries.
+    // Immutable catalog identifier for untouched Mozcot-managed entries.
     // UI edits strip this value and record a suppression tombstone.
     optional string system_preset_id = 5;
   }
@@ -331,7 +331,7 @@ message Config {
     DIRECT_COMMIT_CLOSE_BRACKET = 128;
     DIRECT_COMMIT_MIDDLE_DOT = 256;
   }
-  // Mozkey disables direct commit by default in ConfigHandler but initially
+  // Mozcot disables direct commit by default in ConfigHandler but initially
   // selects `、。？！「」` for when the feature is enabled.
   optional bool use_direct_commit = 1001 [default = false];
 
@@ -385,7 +385,7 @@ message Config {
   // Use live conversion.
   // If this is true, the current composition is converted on every character
   // input without committing the previous live conversion result.
-  // Mozkey enables this by default in ConfigHandler.
+  // Mozcot enables this by default in ConfigHandler.
   optional bool use_live_conversion = 69 [default = false];
 
   // Delay in milliseconds before applying live conversion after character input.
@@ -399,12 +399,12 @@ message Config {
 
   // When live conversion is disabled, the initial Convert command in
   // composition mode opens the conversion candidate window without advancing
-  // the focused candidate. Mozkey enables this by default in ConfigHandler.
+  // the focused candidate. Mozcot enables this by default in ConfigHandler.
   optional bool show_candidate_window_on_initial_conversion = 72
       [default = false];
 
   // Use asynchronous zenz live correction after normal live conversion.
-  // Mozkey enables this by default in ConfigHandler.
+  // Mozcot enables this by default in ConfigHandler.
   optional bool use_zenz_live_correction = 1003 [default = false];
 
   // Debounce in milliseconds before submitting a zenz live correction request
@@ -457,7 +457,7 @@ message Config {
   optional bool use_zenz_feedback_learning = 1011 [default = false];
 
   // Independent learning permissions. ConfigHandler applies the legacy setting
-  // to each missing field, or enables all three for a fresh Mozkey profile.
+  // to each missing field, or enables all three for a fresh Mozcot profile.
   // Raw left context is never stored by the feedback TSV.
   // Automatic recording of accepted and rejected Zenz observations.
   optional bool use_zenz_feedback_recording = 1041 [default = false];
@@ -514,7 +514,7 @@ message Config {
   optional string zenz_live_correction_settings = 1015 [default = ""];
 
   // Zenzai v3.2 right-context support. The actual text is taken from
-  // commands::Context::following_text when the client supplies it. Mozkey keeps
+  // commands::Context::following_text when the client supplies it. Mozcot keeps
   // this enabled in its product defaults.
   optional bool use_zenz_live_correction_right_context = 1016
       [default = true];
@@ -782,9 +782,9 @@ message Config {
   // them and could reinterpret unknown fields preserved in existing configs.
   reserved 164, 165, 166;
 
-  // Ruby window spacing. These are Mozkey-specific logical design values at
+  // Ruby window spacing. These are Mozcot-specific logical design values at
   // the 150% (144 DPI) baseline and are additionally scaled by
-  // ruby_window_size_percent. Mozkey-specific fields use the 1000+ range.
+  // ruby_window_size_percent. Mozcot-specific fields use the 1000+ range.
   optional uint32 ruby_window_horizontal_padding = 1020 [default = 14];
   optional uint32 ruby_window_vertical_padding = 1021 [default = 6];
   optional uint32 ruby_window_composition_gap = 1022 [default = 4];
@@ -830,7 +830,7 @@ message Config {
       [default = WINDOWS_IME_ICON_DEFAULT];
 
   // Independent conversion status overlay, shared by Windows and macOS.
-  // Field numbers are Mozkey-specific and must never be reused.
+  // Field numbers are Mozcot-specific and must never be reused.
   enum ConversionStatusIndicatorShape {
     CONVERSION_STATUS_PILL = 0;
     CONVERSION_STATUS_CIRCLE = 1;

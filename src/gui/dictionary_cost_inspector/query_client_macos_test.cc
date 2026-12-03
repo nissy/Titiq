@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #include "gui/dictionary_cost_inspector/query_client.h"
 
@@ -29,7 +29,7 @@ class MacQueryClientTest : public ::testing::Test {
   void SetUp() override {
     char executable[PROC_PIDPATHINFO_MAXSIZE] = {};
     ASSERT_GT(proc_pidpath(getpid(), executable, sizeof(executable)), 0);
-    char pattern[] = "/private/tmp/mozkey-cost-client.XXXXXX";
+    char pattern[] = "/private/tmp/mozcot-cost-client.XXXXXX";
     const char* directory = mkdtemp(pattern);
     ASSERT_NE(directory, nullptr);
     directory_ = directory;
@@ -140,7 +140,7 @@ TEST_F(MacQueryClientTest, AuthenticatedRequestAndResult) {
 TEST_F(MacQueryClientTest, WrongPeerRejectedBeforeRequest) {
   bool invoked = false;
   auto wrong = target_;
-  wrong.server_path = "/nonexistent/mozkey-cost-client";
+  wrong.server_path = "/nonexistent/mozcot-cost-client";
   auto outcome = RoundTrip(wrong, "unused", &invoked);
   EXPECT_EQ(outcome.status, QueryStatus::kPeerMismatch);
   EXPECT_EQ(outcome.connected_server_pid, 0u);

@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 import AppKit
 import SwiftUI
@@ -23,7 +23,7 @@ private final class SettingsDelegate: NSObject, NSApplicationDelegate {
     private var pendingExternalDictionary = false
     private var window: NSWindow?
     func application(_ sender: NSApplication, open urls: [URL]) {
-        guard urls.contains(where: { $0.scheme == "mozkey-settings" && $0.host == "external-dictionary" }) else { return }
+        guard urls.contains(where: { $0.scheme == "mozcot-settings" && $0.host == "external-dictionary" }) else { return }
         pendingExternalDictionary = true
         if let window { store.requestsExternalDictionary = true; pendingExternalDictionary = false; window.makeKeyAndOrderFront(nil) }
     }
@@ -42,12 +42,12 @@ private final class SettingsDelegate: NSObject, NSApplicationDelegate {
         let editItem = NSMenuItem()
         bar.addItem(editItem)
         editItem.submenu = edit
-        appItem.submenu?.title = "Mozkey 環境設定"
+        appItem.submenu?.title = "Mozcot 環境設定"
         NSApp.mainMenu = bar
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 624),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
-        window.title = "Mozkey 環境設定"
+        window.title = "Mozcot 環境設定"
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: SettingsView(store: store, close: { [weak window] in window?.close() }))
         window.setContentSize(NSSize(width: 900, height: 624))

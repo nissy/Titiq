@@ -1,4 +1,4 @@
-// Copyright 2026 Mozkey contributors.
+// Copyright 2026 Mozcot contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #ifndef MOZC_GUI_DICTIONARY_COST_INSPECTOR_DICTIONARY_COST_DIALOG_H_
 #define MOZC_GUI_DICTIONARY_COST_INSPECTOR_DICTIONARY_COST_DIALOG_H_
@@ -18,7 +18,7 @@ namespace mozc::gui::cost_inspector {
 
 class LookupThread;
 
-// Read-only inspector for the installed Mozkey server.
+// Read-only inspector for the installed Mozcot server.
 class DictionaryCostDialog final : public QDialog {
  public:
   // Product entry point: connects only when the user explicitly searches.

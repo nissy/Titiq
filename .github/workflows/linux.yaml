@@ -121,9 +121,9 @@ jobs:
         shell: bash
         working-directory: ./src
         run: |
-          mkdir -p "$RUNNER_TEMP/mozkey-bazel-testlogs"
+          mkdir -p "$RUNNER_TEMP/mozcot-bazel-testlogs"
           if [ -d bazel-testlogs ]; then
-            cp -aL bazel-testlogs/. "$RUNNER_TEMP/mozkey-bazel-testlogs/"
+            cp -aL bazel-testlogs/. "$RUNNER_TEMP/mozcot-bazel-testlogs/"
           fi
 
       - name: Upload Bazel test diagnostics
@@ -131,5 +131,5 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: linux-bazel-testlogs
-          path: ${{ runner.temp }}/mozkey-bazel-testlogs
+          path: ${{ runner.temp }}/mozcot-bazel-testlogs
           if-no-files-found: warn

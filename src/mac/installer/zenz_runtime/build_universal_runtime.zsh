@@ -8,10 +8,11 @@ export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:${PATH:-}"
 LLAMA_REPOSITORY="https://github.com/ggml-org/llama.cpp.git"
 LLAMA_TAG="v0.7.0"
 LLAMA_COMMIT="620d2225cc436ab0b001e3200e590e3b286ef9ab"
+LLAMA_ARCHIVE_SHA256="1d4a987d9bd048f6e93107e838026438df70fbde237fc0c69c63d600512b4bd9"
 PATCH_SHA256="6db5c11b2da8415d6b37200ec6aa4f3fdcdde8efb1e7a71375fe331a7b0e829a"
 PATCHED_SOURCE_SHA256="3a65249edbcaf4a21742e44f89a2be810a75e53c892bb5905e1a5dc71227184d"
-DUAL_LIVENESS_PATCH_SHA256="3267e978f61456c32dfb83b15bf0f3a75393c5f98c946ee7a2846f7121b36dda"
-DUAL_LIVENESS_MAIN_SHA256="2197ffc83775b865b97b35528a99f1daa692cf25eb4e952509e46e2cfebbf976"
+DUAL_LIVENESS_PATCH_SHA256="7e1d7447395ce2efae76a8837142e3fa6d47265f4f474f83f6c1c23c7b73cfdf"
+DUAL_LIVENESS_MAIN_SHA256="122244d876ff261153aba6e52c3cd984e5c933c2fdfdfe887c0ae0f225980b19"
 
 MODEL_REPOSITORY="Miwa-Keita/zenz-v3.2-small-gguf"
 MODEL_REVISION="c67e03e07d215c869f591b274c1631170d3e11fe"
@@ -21,7 +22,7 @@ MODEL_SHA256="29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673"
 MODEL_URL="https://huggingface.co/${MODEL_REPOSITORY}/resolve/${MODEL_REVISION}/${MODEL_REMOTE_FILE}?download=true"
 
 MINIMUM_MACOS="12.0"
-CONTRACT_FORMAT="mozkey-macos-zenz-runtime-v1"
+CONTRACT_FORMAT="mozcot-macos-zenz-runtime-v1"
 
 die() {
   print -u2 -- "ERROR: $*"
@@ -111,7 +112,7 @@ if [[ -z "$output_root" ]]; then
   print -u2 -- "  $0 /path/to/output-runtime"
   print -u2 -- ""
   print -u2 -- "Optional:"
-  print -u2 -- "  MOZKEY_ZENZ_MODEL_SOURCE=/path/to/zenz-v3.2-small-Q5_K_M.gguf"
+  print -u2 -- "  MOZCOT_ZENZ_MODEL_SOURCE=/path/to/zenz-v3.2-small-Q5_K_M.gguf"
   exit 2
 fi
 
@@ -132,7 +133,7 @@ fi
 script_path="${0:A}"
 script_dir="${script_path:h}"
 patch_file="$script_dir/patches/llama-vocab-gpt2-small-japanese-char.patch"
-dual_patch_file="$script_dir/patches/llama-server-mozkey-dual-liveness.patch"
+dual_patch_file="$script_dir/patches/llama-server-mozcot-dual-liveness.patch"
 
 [[ -f "$patch_file" ]] ||
   die "Tracked patch missing: $patch_file"
@@ -191,7 +192,7 @@ universal="$output_root/llama-server"
 output_model="$models/$MODEL_OUTPUT_FILE"
 contract="$output_root/BUILD-CONTRACT.txt"
 
-work_root="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/mozkey-zenz-builder.XXXXXX")"
+work_root="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/mozcot-zenz-builder.XXXXXX")"
 source_dir="$work_root/source"
 arm_build="$work_root/build-arm64"
 x86_build="$work_root/build-x86_64"
@@ -215,24 +216,24 @@ echo "Patch SHA256     = $actual_patch_sha"
 echo "Model revision   = $MODEL_REVISION"
 
 echo
-echo "===== CLONE EXACT llama.cpp SOURCE ====="
+echo "===== PREPARE EXACT llama.cpp SOURCE ====="
 
-git clone \
-  --quiet \
-  --depth 1 \
-  --branch "$LLAMA_TAG" \
-  "$LLAMA_REPOSITORY" \
-  "$source_dir"
-
-actual_commit="$(git -C "$source_dir" rev-parse HEAD)"
-
-echo "Actual commit = $actual_commit"
-
-[[ "$actual_commit" == "$LLAMA_COMMIT" ]] ||
-  die "Unexpected llama.cpp commit"
-
-[[ -z "$(git -C "$source_dir" status --porcelain)" ]] ||
-  die "Fresh llama.cpp checkout is unexpectedly dirty"
+source_args=()
+if [[ -n "${MOZCOT_ZENZ_SOURCE_ARCHIVE:-}" ]]; then
+  archive="${MOZCOT_ZENZ_SOURCE_ARCHIVE:A}"
+  [[ "$(sha256_file "$archive")" == "$LLAMA_ARCHIVE_SHA256" ]] ||
+    die "Unexpected llama.cpp source archive SHA256"
+  /bin/mkdir "$source_dir"
+  /usr/bin/tar -xzf "$archive" -C "$source_dir" --strip-components=1
+  # Match the commit/build number reported by the default depth-one checkout.
+  source_args=("-DLLAMA_BUILD_COMMIT=${LLAMA_COMMIT[1,7]}" -DLLAMA_BUILD_NUMBER=1)
+else
+  git clone --quiet --depth 1 --branch "$LLAMA_TAG" "$LLAMA_REPOSITORY" "$source_dir"
+  [[ "$(git -C "$source_dir" rev-parse HEAD)" == "$LLAMA_COMMIT" ]] ||
+    die "Unexpected llama.cpp commit"
+  [[ -z "$(git -C "$source_dir" status --porcelain)" ]] ||
+    die "Fresh llama.cpp checkout is unexpectedly dirty"
+fi
 
 echo
 echo "===== CONFIGURE BOTH ARCHITECTURES WHILE SOURCE IS CLEAN ====="
@@ -249,6 +250,7 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET "$MINIMUM_MACOS" CACHE STRING "" FORCE)
 CMAKE
 
 COMMON_ARGS=(
+  "${source_args[@]}"
   -DCMAKE_BUILD_TYPE=Release
   -DBUILD_SHARED_LIBS=OFF
   -DGGML_ACCELERATE=ON
@@ -330,7 +332,7 @@ echo
 echo "===== APPLY TRACKED ZENZ PATCH ====="
 
 git -C "$source_dir" apply --check "$patch_file"
-git -C "$source_dir" apply "$patch_file"
+/usr/bin/patch -d "$source_dir" -p1 -i "$patch_file"
 
 patched_source_sha="$(sha256_file "$source_dir/src/llama-vocab.cpp")"
 
@@ -342,7 +344,7 @@ echo "Patched llama-vocab.cpp SHA256 = $patched_source_sha"
 # Keep the existing tokenizer patch intact; apply a second independent patch
 # against the pinned upstream server entrypoint only.
 git -C "$source_dir" apply --check "$dual_patch_file"
-git -C "$source_dir" apply "$dual_patch_file"
+/usr/bin/patch -d "$source_dir" -p1 -i "$dual_patch_file"
 [[ "$(sha256_file "$source_dir/tools/server/main.cpp")" == "$DUAL_LIVENESS_MAIN_SHA256" ]] ||
   die "Patched llama-server main.cpp identity mismatch"
 
@@ -436,11 +438,11 @@ echo "Universal unsigned SHA256 = $universal_sha"
 echo
 echo "===== ACQUIRE PINNED MODEL ====="
 
-if [[ -n "${MOZKEY_ZENZ_MODEL_SOURCE:-}" ]]; then
-  model_source="${MOZKEY_ZENZ_MODEL_SOURCE:A}"
+if [[ -n "${MOZCOT_ZENZ_MODEL_SOURCE:-}" ]]; then
+  model_source="${MOZCOT_ZENZ_MODEL_SOURCE:A}"
 
   [[ -f "$model_source" ]] ||
-    die "MOZKEY_ZENZ_MODEL_SOURCE does not exist: $model_source"
+    die "MOZCOT_ZENZ_MODEL_SOURCE does not exist: $model_source"
 
   /usr/bin/install \
     -m 0644 \
@@ -499,7 +501,7 @@ llama = Path(sys.argv[1]).resolve()
 model = Path(sys.argv[2]).resolve()
 log_path = Path(sys.argv[3]).resolve()
 
-api_key = "mozkey-formal-runtime-builder-smoke"
+api_key = "mozcot-formal-runtime-builder-smoke"
 
 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
     sock.bind(("127.0.0.1", 0))
@@ -631,7 +633,7 @@ PY
 echo
 # The exact opt-in switch must be present in both universal slices.
 for thin in "$extracted_arm" "$extracted_x86"; do
-  /usr/bin/strings "$thin" | /usr/bin/grep -F --     '--mozkey-zenz-dual-liveness-v1' >/dev/null ||
+  /usr/bin/strings "$thin" | /usr/bin/grep -F --     '--mozcot-zenz-dual-liveness-v1' >/dev/null ||
     die "Missing dual-liveness opt-in marker in $thin"
 done
 
@@ -651,7 +653,7 @@ llama_cpp_tag=$LLAMA_TAG
 llama_cpp_commit=$LLAMA_COMMIT
 zenz_patch_sha256=$PATCH_SHA256
 patched_llama_vocab_sha256=$PATCHED_SOURCE_SHA256
-mozkey_dual_liveness_patch_sha256=$DUAL_LIVENESS_PATCH_SHA256
+mozcot_dual_liveness_patch_sha256=$DUAL_LIVENESS_PATCH_SHA256
 patched_llama_server_main_sha256=$DUAL_LIVENESS_MAIN_SHA256
 model_repository=$MODEL_REPOSITORY
 model_revision=$MODEL_REVISION
