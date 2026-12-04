@@ -29,24 +29,103 @@ private enum Sheet: Identifiable {
     return alert.runModal() == .alertSecondButtonReturn
 }
 
+private struct FindCell: Equatable {
+    let row: Int
+    let column: Int
+}
+
+@MainActor private final class DictionaryFindPanel: NSObject, NSTextFieldDelegate, NSWindowDelegate {
+    let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 405, height: 94),
+                        styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    let input = NSTextField()
+    private let up = NSButton()
+    private let down = NSButton()
+    private var onClose: (() -> Void)?
+    private var onFind: (String, Bool) -> Void = { _, _ in }
+
+    override init() {
+        super.init()
+        panel.title = "Mozcot 辞書検索"
+        panel.isReleasedWhenClosed = false
+        panel.delegate = self
+        input.delegate = self
+        input.setAccessibilityLabel("よみ・単語")
+        up.title = "上に検索"
+        down.title = "下に検索"
+        up.target = self
+        down.target = self
+        up.action = #selector(find(_:))
+        down.action = #selector(find(_:))
+        down.keyEquivalent = "\r"
+        let cancel = NSButton(title: "キャンセル", target: panel, action: #selector(NSWindow.performClose(_:)))
+        cancel.keyEquivalent = "\u{1b}"
+        let field = NSStackView(views: [NSTextField(labelWithString: "よみ・単語"), input])
+        let buttons = NSStackView(views: [up, down, cancel])
+        let layout = NSStackView(views: [field, buttons])
+        layout.orientation = .vertical
+        layout.alignment = .trailing
+        layout.spacing = 12
+        layout.translatesAutoresizingMaskIntoConstraints = false
+        let content = NSView()
+        panel.contentView = content
+        content.addSubview(layout)
+        NSLayoutConstraint.activate([
+            layout.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
+            layout.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
+            layout.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            field.widthAnchor.constraint(equalTo: layout.widthAnchor),
+        ])
+    }
+
+    func show(for parent: NSWindow?, onClose: @escaping () -> Void, onFind: @escaping (String, Bool) -> Void) {
+        self.onFind = onFind
+        self.onClose = onClose
+        down.keyEquivalent = "\r"
+        up.keyEquivalent = ""
+        if panel.parent == nil { parent?.addChildWindow(panel, ordered: .above) }
+        if !panel.isVisible { panel.center() }
+        updateButtons()
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(input)
+        input.selectText(nil)
+    }
+    func windowWillClose(_ notification: Notification) {
+        onClose?()
+        onClose = nil
+        onFind = { _, _ in }
+    }
+    func controlTextDidChange(_ notification: Notification) { updateButtons() }
+    private func updateButtons() {
+        up.isEnabled = !input.stringValue.isEmpty
+        down.isEnabled = up.isEnabled
+    }
+    @objc private func find(_ sender: NSButton) {
+        down.keyEquivalent = sender === down ? "\r" : ""
+        up.keyEquivalent = sender === up ? "\r" : ""
+        onFind(input.stringValue, sender === down)
+    }
+    func showMiss(_ query: String) {
+        let alert = NSAlert()
+        alert.messageText = "\(query) は見つかりませんでした。"
+        alert.beginSheetModal(for: panel)
+    }
+}
+
 private struct DictionaryView: View {
     @StateObject private var model = Lexicon(showWords: true)
     @State private var selection: Set<Int> = []
     @State private var sort: [KeyPathComparator<Word>] = []
-    @State private var query = ""
+    @State private var findPanel: DictionaryFindPanel?
+    @State private var lastMatch: FindCell?
+    @State private var highlighted: FindCell?
+    @State private var currentColumn = 0
     @State private var sheet: Sheet?
-    @FocusState private var searching: Bool
     var current: DictionaryItem? { model.dictionaries.first { $0.id == model.selected } }
     var selectedEntry: Word? {
         guard selection.count == 1, let index = selection.first, model.words.indices.contains(index) else { return nil }
         return model.words[index]
     }
-    var visible: [Word] {
-        let filtered = query.isEmpty ? model.words : model.words.filter {
-            $0.reading.localizedCaseInsensitiveContains(query) || $0.word.localizedCaseInsensitiveContains(query)
-        }
-        return sort.isEmpty ? filtered : filtered.sorted(using: sort)
-    }
+    var orderedWords: [Word] { sort.isEmpty ? model.words : model.words.sorted(using: sort) }
     private func addDictionary() {
         if let name = prompt("新しい辞書の名前"), model.finish(model.bridge.create(name)) {
             model.selected = model.dictionaries.last?.id
@@ -76,11 +155,41 @@ private struct DictionaryView: View {
             if model.finish(model.bridge.removeEntries(id,indices: IndexSet(selection))) { selection.removeAll() }
         }
     }
-    private func advance(_ direction: Int, rows: [Word], proxy: ScrollViewProxy) {
-        guard !rows.isEmpty else { return }
-        let position = rows.firstIndex { selection.contains($0.id) } ?? (direction > 0 ? -1 : 0)
-        let id = rows[(position + direction + rows.count) % rows.count].id
-        selection = [id]; proxy.scrollTo(id)
+    private func showFind() {
+        let finder = findPanel ?? DictionaryFindPanel()
+        findPanel = finder
+        if !finder.panel.isVisible { lastMatch = nil }
+        finder.show(for: NSApp.mainWindow, onClose: { lastMatch = nil; highlighted = nil }) { query, forward in
+            let rows = orderedWords
+            let startRow = rows.firstIndex { selection.contains($0.id) } ?? 0
+            let step = forward ? 1 : -1
+            var position = startRow * 2 + currentColumn
+            while position >= 0 && position < rows.count * 2 {
+                let row = rows[position / 2]
+                let column = position % 2
+                let cell = FindCell(row: row.id, column: column)
+                let value = column == 0 ? row.reading : row.word
+                if cell != lastMatch && value.range(of: query, options: .caseInsensitive) != nil {
+                    lastMatch = cell
+                    highlighted = cell
+                    currentColumn = column
+                    selection = [row.id]
+                    return
+                }
+                position += step
+            }
+            lastMatch = nil
+            findPanel?.showMiss(query)
+        }
+    }
+    private func wordCell(_ text: String, row: Int, column: Int) -> some View {
+        let isMatch = highlighted == FindCell(row: row, column: column)
+        return Text(text)
+            .foregroundStyle(isMatch ? Color.black : .primary)
+            .background(isMatch ? Color.yellow : .clear)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .simultaneousGesture(TapGesture().onEnded { currentColumn = min(column, 1) })
     }
     @ViewBuilder private var dictionariesMenu: some View {
         Button("新しい辞書…", action: addDictionary)
@@ -133,19 +242,15 @@ private struct DictionaryView: View {
                 List(model.dictionaries,selection: $model.selected) { d in Text(d.name).tag(d.id) }
                     .contextMenu { dictionariesMenu }.frame(minWidth: 140,idealWidth: 180,maxWidth: 280)
                 ScrollViewReader { proxy in
-                    let rows = visible
-                    VStack(spacing: 8) {
-                        HStack {
-                            TextField("読み・単語を検索", text: $query).focused($searching)
-                                .onSubmit { advance(1,rows: rows,proxy: proxy) }
-                            Button("前へ") { advance(-1,rows: rows,proxy: proxy) }.disabled(rows.isEmpty)
-                            Button("次へ") { advance(1,rows: rows,proxy: proxy) }.disabled(rows.isEmpty)
-                        }.padding([.horizontal,.top],8)
-                        Table(rows,selection: $selection,sortOrder: $sort) {
-                            TableColumn("よみ",value: \.reading); TableColumn("単語",value: \.word)
-                            TableColumn("品詞",value: \.pos); TableColumn("コメント",value: \.comment)
-                        }.contextMenu { entryMenu }.onDeleteCommand(perform: remove)
-                    }.onChange(of: query) { _ in selection = [] }
+                    Table(orderedWords, selection: $selection, sortOrder: $sort) {
+                        TableColumn("よみ", value: \.reading) { wordCell($0.reading, row: $0.id, column: 0) }
+                        TableColumn("単語", value: \.word) { wordCell($0.word, row: $0.id, column: 1) }
+                        TableColumn("品詞", value: \.pos) { wordCell($0.pos, row: $0.id, column: 2) }
+                        TableColumn("コメント", value: \.comment) { wordCell($0.comment, row: $0.id, column: 3) }
+                    }.contextMenu { entryMenu }.onDeleteCommand(perform: remove)
+                    .onChange(of: selection) { selected in
+                        if let row = selected.first { proxy.scrollTo(row) }
+                    }
                 }.frame(minWidth: 370)
             }
             Divider()
@@ -153,10 +258,11 @@ private struct DictionaryView: View {
                 Text(model.message ?? "\(model.words.count) 件の単語").textSelection(.enabled)
                 if model.dictionaries.isEmpty { Button("再読み込み") { model.open() } }
                 Spacer()
-                Button("検索") { searching = true }.keyboardShortcut("f")
+                Button("検索", action: showFind).keyboardShortcut("f")
             }.font(.callout).padding(8)
         }.frame(minWidth: 650,minHeight: 320)
-        .onChange(of: model.selected) { _ in selection = []; query = "" }
+        .onChange(of: model.selected) { _ in selection = []; lastMatch = nil; highlighted = nil; currentColumn = 0 }
+        .onDisappear { findPanel?.panel.close(); findPanel = nil }
         .sheet(item: $sheet) { item in
             switch item {
             case .entry(let entry): EditWord(model: model,entry: entry)

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #import "mac/settings/SettingsBridge.h"
 #import "mac/KeyCodeMap.h"
+#import <Carbon/Carbon.h>
 
 #include <crt_externs.h>
 #include <algorithm>
@@ -36,6 +37,14 @@ using Mask = google::protobuf::util::FieldMaskUtil;
 
 absl::string_view Utf8(NSString* text) {
   return {text.UTF8String, [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]};
+}
+
+bool ParseBindingKey(NSString* key, mozc::commands::KeyEvent* event) {
+  const absl::string_view text = Utf8(key);
+  // Literal control characters cannot represent a shortcut in a TSV field.
+  return std::none_of(text.begin(), text.end(), [](unsigned char c) {
+    return c < 0x20 || c == 0x7f;
+  }) && mozc::KeyParser::ParseKey(text, event);
 }
 
 NSString *Text(absl::string_view value) {
@@ -85,7 +94,7 @@ void Flatten(const google::protobuf::Descriptor* descriptor, NSDictionary* value
   }
 }
 
-NSDictionary* Values(const Config& config) {
+NSDictionary* Values(const Config& config, BOOL loginItemEnabled) {
   NSMutableDictionary* result = [NSMutableDictionary dictionary];
   Flatten(Config::descriptor(), Object(config), @"", result);
   NSMutableArray* sources = [NSMutableArray array];
@@ -104,7 +113,7 @@ NSDictionary* Values(const Config& config) {
   if (!config.character_form_rules_size()) {
     result[@"character_form_rules"] = Object(mozc::config::ConfigHandler::DefaultConfig())[@"character_form_rules"] ?: @[];
   }
-  result[@"startup"] = @(mozc::MacUtil::CheckPrelauncherLoginItemStatus());
+  result[@"startup"] = @(loginItemEnabled);
   return result;
 }
 
@@ -112,12 +121,19 @@ NSDictionary* Values(const Config& config) {
 // from newer versions. Match retained rows by identity even after reordering.
 template <typename Row, typename Key>
 void PreserveRowFields(const google::protobuf::RepeatedPtrField<Row>& original,
-                       google::protobuf::RepeatedPtrField<Row>* edited, Key key) {
+                       google::protobuf::RepeatedPtrField<Row>* edited, Key key,
+                       NSDictionary<NSString*, NSString*>* sourceKeys = nil) {
   if (edited->empty() || original.empty()) return;
   std::multimap<absl::string_view, const Row*> rows;
   for (const Row& row : original) rows.emplace((row.*key)(), &row);
   for (Row& row : *edited) {
-    const auto [it, end] = rows.equal_range((row.*key)());
+    absl::string_view source = (row.*key)();
+    if (sourceKeys) {
+      NSString* savedKey = sourceKeys[Text(source)];
+      if (!savedKey) continue;  // The editor added this row.
+      source = Utf8(savedKey);
+    }
+    const auto [it, end] = rows.equal_range(source);
     if (it == end) continue;
     const Row& old = *it->second;
     rows.erase(it);
@@ -156,7 +172,19 @@ NSString* ReadTable(const char* path) {
   out << stream->rdbuf();
   return Text(out.str());
 }
+NSData* FieldBytes(const google::protobuf::UnknownFieldSet& fields) {
+  std::string bytes;
+  fields.SerializeToString(&bytes);
+  return [NSData dataWithBytes:bytes.data() length:bytes.size()];
+}
 }  // namespace
+
+NSData* MKExternalFieldsWithoutMatchMode(NSData* data) {
+  google::protobuf::UnknownFieldSet fields;
+  if (!fields.ParseFromArray(data.bytes, data.length)) return data;
+  fields.DeleteByNumber(Config::ExternalDictionarySourceOptions::kMatchModeFieldNumber);
+  return FieldBytes(fields);
+}
 
 void MKInitialize() {
   mozc::InitMozc((*_NSGetArgv())[0], _NSGetArgc(), _NSGetArgv());
@@ -171,26 +199,69 @@ void MKInitialize() {
 }
 - (NSString*)bindingForEvent:(NSEvent*)event distinguishSides:(BOOL)distinguish {
   using Key = mozc::commands::KeyEvent;
+  _canAccept = NO;
+  const bool flagsChanged = event.type == NSEventTypeFlagsChanged;
   Key key;
-  if ([_keyMap isModeSwitchingKey:event] ||
-      ![_keyMap getMozcKeyCodeFromKeyEvent:event toMozcKeyEvent:&key]) return nil;
-  if (event.type != NSEventTypeFlagsChanged && !key.has_key_code() && !key.has_special_key()) return nil;
+  const bool mapped = [_keyMap getMozcKeyCodeFromKeyEvent:event toMozcKeyEvent:&key];
+  if (!flagsChanged && [_keyMap isModeSwitchingKey:event]) {
+    _canAccept = YES;
+    return event.keyCode == kVK_JIS_Kana ? @"Hiragana" : @"Eisu";
+  }
+  if (!mapped) return nil;
+  uint32_t mods = mozc::KeyEventUtil::GetModifiers(key);
+  NSString* token = nil;
+  bool needsModifier = false;
+  if (!flagsChanged) {
+    // The runtime folds Shift into printable characters. The editor needs the
+    // physical Shift to validate the shortcut and to show its modifier tokens.
+    if (event.modifierFlags & NSEventModifierFlagShift) mods |= Key::SHIFT;
+    NSString* raw = event.charactersIgnoringModifiers;
+    unichar ch = raw.length == 1 ? [raw characterAtIndex:0] : 0;
+    if (ch == NSInsertFunctionKey) {
+      token = @"Insert";
+    } else if (ch >= NSF1FunctionKey && ch <= NSF24FunctionKey) {
+      token = [NSString stringWithFormat:@"F%d", ch - NSF1FunctionKey + 1];
+    } else if (key.has_special_key() && key.special_key() != Key::COMMA) {
+      if (key.special_key() == Key::PAGE_UP) token = @"PageUp";
+      else if (key.special_key() == Key::PAGE_DOWN) token = @"PageDown";
+      else token = Text(mozc::KeyParser::GetSpecialKeyString(key.special_key())).capitalizedString;
+    } else if (ch == 0xa5) {
+      token = @"\\";
+    } else {
+      if ((mods & Key::SHIFT) && !(mods & (Key::CTRL | Key::ALT))) {
+        NSString* shifted = event.characters;
+        if (shifted.length == 1) ch = [shifted characterAtIndex:0];
+      }
+      if (ch >= 0x21 && ch <= 0x7e) {
+        token = [NSString stringWithCharacters:&ch length:1].lowercaseString;
+        needsModifier = true;
+      }
+    }
+  }
   NSMutableArray<NSString*>* parts = [NSMutableArray array];
-  const uint32_t mods = mozc::KeyEventUtil::GetModifiers(key);
   auto add = [&](NSString* name, uint32_t generic, uint32_t left, uint32_t right) {
     if (!(mods & generic)) return;
     if (distinguish && (mods & (left | right))) {
       if (mods & left) [parts addObject:[@"Left" stringByAppendingString:name]];
       if (mods & right) [parts addObject:[@"Right" stringByAppendingString:name]];
     } else {
-      [parts addObject:name];
+      [parts addObject:generic == Key::ALT ? @"Option" : name];
     }
   };
   add(@"Ctrl", Key::CTRL, Key::LEFT_CTRL, Key::RIGHT_CTRL);
-  add(@"Alt", Key::ALT, Key::LEFT_ALT, Key::RIGHT_ALT);
   add(@"Shift", Key::SHIFT, Key::LEFT_SHIFT, Key::RIGHT_SHIFT);
-  if (key.has_special_key()) [parts addObject:Text(mozc::KeyParser::GetSpecialKeyString(key.special_key()))];
-  if (key.has_key_code()) [parts addObject:Text(mozc::Util::CodepointToUtf8(key.key_code()))];
+  add(@"Alt", Key::ALT, Key::LEFT_ALT, Key::RIGHT_ALT);
+  if (token) {
+    _canAccept = YES;
+    if (needsModifier) {
+      unichar ch = [token characterAtIndex:0];
+      _canAccept = (mods & (Key::CTRL | Key::ALT)) && (!(mods & Key::SHIFT) || (ch >= 'a' && ch <= 'z'));
+    }
+    [parts addObject:token];
+  } else if (flagsChanged) {
+    _canAccept = distinguish && parts.count == 1 &&
+        (mods & (Key::LEFT_CTRL | Key::RIGHT_CTRL | Key::LEFT_SHIFT | Key::RIGHT_SHIFT));
+  }
   return parts.count ? [parts componentsJoinedByString:@" "] : nil;
 }
 @end
@@ -210,20 +281,60 @@ void MKInitialize() {
     return nil;
   }
   _snapshot = current;
-  return Values(current);
+  return Values(current, [self isLoginItemEnabled]);
 }
-- (NSDictionary*)values { return _snapshot ? Values(*_snapshot) : @{}; }
+- (NSDictionary*)values { return _snapshot ? Values(*_snapshot, [self isLoginItemEnabled]) : @{}; }
+- (BOOL)englishRuleMetadataChangedForSources:(NSDictionary<NSString*, NSString*>*)sources {
+  if (!_snapshot) return NO;
+  for (const auto& row : _snapshot->english_input_exceptions()) {
+    if (row.GetReflection()->GetUnknownFields(row).empty()) continue;
+    NSString* input = Text(row.input());
+    if (![sources[input] isEqualToString:input]) return YES;
+  }
+  return NO;
+}
+- (BOOL)hasSameExternalSourcesAs:(MKSettingsClient*)other {
+  if (!_snapshot || !other->_snapshot) return NO;
+  const auto& lhs = *_snapshot;
+  const auto& rhs = *other->_snapshot;
+  const auto& paths = lhs.external_dictionary_paths();
+  const auto& otherPaths = rhs.external_dictionary_paths();
+  const auto& rows = lhs.external_dictionary_source_options();
+  const auto& otherRows = rhs.external_dictionary_source_options();
+  return lhs.external_dictionary_path() == rhs.external_dictionary_path() &&
+      std::equal(paths.begin(), paths.end(), otherPaths.begin(), otherPaths.end()) &&
+      std::equal(rows.begin(), rows.end(), otherRows.begin(), otherRows.end(), [](const auto& a, const auto& b) {
+        return a.SerializeAsString() == b.SerializeAsString();
+      });
+}
+- (NSArray<NSData*>*)externalSourceUnknownFields {
+  NSMutableArray* fields = [NSMutableArray array];
+  if (_snapshot) {
+    for (const auto& row : mozc::config::GetExternalDictionarySources(*_snapshot)) {
+      [fields addObject:FieldBytes(row.GetReflection()->GetUnknownFields(row))];
+    }
+  }
+  return fields;
+}
 - (Config)resetConfig {
   Config defaults = mozc::config::ConfigHandler::GetProductDefaultConfig();
   if (_snapshot) *defaults.mutable_user_roman_table_presets() = _snapshot->user_roman_table_presets();
   return defaults;
 }
-- (NSDictionary*)appearanceDefaults { return Values(Config()); }
-- (NSDictionary*)defaults { return Values([self resetConfig]); }
+- (NSDictionary*)appearanceDefaults { return Values(Config(), [self isLoginItemEnabled]); }
+- (NSDictionary*)defaults { return Values([self resetConfig], [self isLoginItemEnabled]); }
 - (NSString*)save:(NSDictionary<NSString*,id>*)changes reset:(BOOL)reset {
-  _lastSaveCommittedConfig = NO;
+  return [self save:changes reset:reset englishRuleSources:nil];
+}
+- (NSString*)save:(NSDictionary<NSString*,id>*)changes reset:(BOOL)reset
+    englishRuleSources:(NSDictionary<NSString*, NSString*>*)sources {
+  return [self save:changes reset:reset englishRuleSources:sources externalSourceUnknownFields:nil];
+}
+- (NSString*)buildConfig:(Config&)next changes:(NSDictionary<NSString*,id>*)changes reset:(BOOL)reset
+       englishRuleSources:(NSDictionary<NSString*, NSString*>*)sources
+       externalSourceUnknownFields:(NSArray<NSData*>*)unknownFields {
   if (!_snapshot) return @"設定を再読み込みしてください。";
-  Config next = reset ? [self resetConfig] : *_snapshot;
+  next = reset ? [self resetConfig] : *_snapshot;
   NSMutableDictionary* document = [NSMutableDictionary dictionary];
   google::protobuf::FieldMask mask;
   for (NSString* path in changes) {
@@ -253,12 +364,23 @@ void MKInitialize() {
   PreserveRowFields(next.character_form_rules(), patch.mutable_character_form_rules(),
                     &Config::CharacterFormRule::group);
   PreserveRowFields(next.english_input_exceptions(), patch.mutable_english_input_exceptions(),
-                    &Config::EnglishInputException::input);
+                    &Config::EnglishInputException::input, sources);
   PreserveRowFields(next.user_roman_table_presets(), patch.mutable_user_roman_table_presets(),
                     &Config::UserRomanTablePreset::id);
-  PreserveRowFields(next.external_dictionary_source_options(),
-                    patch.mutable_external_dictionary_source_options(),
-                    &Config::ExternalDictionarySourceOptions::path);
+  if (changes[@"external_dictionary_source_options"] && unknownFields) {
+    if (patch.external_dictionary_source_options_size() != unknownFields.count)
+      return @"外部辞書の登録情報を確認してください。";
+    for (int i = 0; i < patch.external_dictionary_source_options_size(); ++i) {
+      auto* row = patch.mutable_external_dictionary_source_options(i);
+      NSData* bytes = unknownFields[i];
+      if (!row->GetReflection()->MutableUnknownFields(row)->ParseFromArray(bytes.bytes, bytes.length))
+        return @"外部辞書の登録情報を確認してください。";
+    }
+  } else {
+    PreserveRowFields(next.external_dictionary_source_options(),
+                      patch.mutable_external_dictionary_source_options(),
+                      &Config::ExternalDictionarySourceOptions::path);
+  }
   Mask::MergeOptions options;
   options.set_replace_repeated_fields(true);
   Mask::MergeMessageTo(patch, mask, options, &next);
@@ -310,7 +432,12 @@ void MKInitialize() {
     }
   }
   if (roman_selection_changed) {
-    if (!next.custom_roman_table().empty()) {
+    // Removing a preset reference keeps the existing table, even if it was
+    // written by a version with different validation rules.
+    const bool detaching = next.roman_table_preset_id().empty() &&
+        !_snapshot->roman_table_preset_id().empty() &&
+        next.custom_roman_table() == _snapshot->custom_roman_table();
+    if (!detaching && !next.custom_roman_table().empty()) {
       NSString* error = [self romanError:Text(next.custom_roman_table()) personal:NO];
       if (error) return error;
     }
@@ -325,6 +452,25 @@ void MKInitialize() {
         return @"英字入力の例外に無効な値または重複があります。";
     }
   }
+  return nil;
+}
+- (NSData*)projectedConfig:(NSDictionary<NSString*,id>*)changes reset:(BOOL)reset
+        englishRuleSources:(NSDictionary<NSString*, NSString*>*)sources
+        externalSourceUnknownFields:(NSArray<NSData*>*)unknownFields {
+  Config next;
+  if ([self buildConfig:next changes:changes reset:reset englishRuleSources:sources
+      externalSourceUnknownFields:unknownFields]) return nil;
+  const std::string bytes = next.SerializeAsString();
+  return [NSData dataWithBytes:bytes.data() length:bytes.size()];
+}
+- (NSString*)save:(NSDictionary<NSString*,id>*)changes reset:(BOOL)reset
+    englishRuleSources:(NSDictionary<NSString*, NSString*>*)sources
+    externalSourceUnknownFields:(NSArray<NSData*>*)unknownFields {
+  _lastSaveCommittedConfig = NO;
+  Config next;
+  NSString* error = [self buildConfig:next changes:changes reset:reset englishRuleSources:sources
+      externalSourceUnknownFields:unknownFields];
+  if (error) return error;
   if (!_client->CheckVersionOrRestartServer()) return @"設定サーバーに接続できませんでした。";
   Config committed;
   using Output = mozc::commands::Output;
@@ -338,23 +484,33 @@ void MKInitialize() {
     default: return @"設定サーバーに保存できませんでした。";
   }
   NSNumber* startup = changes[@"startup"];
-  if (startup && startup.boolValue != mozc::MacUtil::CheckPrelauncherLoginItemStatus()) {
+  if (startup && startup.boolValue != [self isLoginItemEnabled]) {
     if (![self setLoginItemEnabled:startup.boolValue])
       return @"設定を保存しましたが、ログイン項目を変更できませんでした。";
   }
   return nil;
 }
+- (BOOL)isLoginItemEnabled { return mozc::MacUtil::CheckPrelauncherLoginItemStatus(); }
 - (BOOL)setLoginItemEnabled:(BOOL)enabled {
   if (enabled) mozc::MacUtil::AddPrelauncherLoginItem();
   else mozc::MacUtil::RemovePrelauncherLoginItem();
-  return enabled == mozc::MacUtil::CheckPrelauncherLoginItemStatus();
+  return enabled == [self isLoginItemEnabled];
 }
 - (BOOL)performAction:(NSString*)action {
   if ([action isEqual:@"dictionary_tool"] || [action isEqual:@"dictionary_cost_inspector"])
     return _client->LaunchTool(action.UTF8String, "");
-  if ([action isEqual:@"clearHistory"]) return _client->ClearUserHistory();
-  if ([action isEqual:@"clearPrediction"]) return _client->ClearUserPrediction();
-  if ([action isEqual:@"clearUnused"]) return _client->ClearUnusedUserPrediction();
+  if ([action isEqual:@"clearHistory"]) {
+    _client->CheckVersionOrRestartServer();
+    return _client->ClearUserHistory();
+  }
+  if ([action isEqual:@"clearPrediction"]) {
+    _client->CheckVersionOrRestartServer();
+    return _client->ClearUserPrediction();
+  }
+  if ([action isEqual:@"clearUnused"]) {
+    _client->CheckVersionOrRestartServer();
+    return _client->ClearUnusedUserPrediction();
+  }
   return NO;
 }
 - (NSString*)keymap:(NSInteger)preset {
@@ -381,7 +537,7 @@ void MKInitialize() {
 }
 - (BOOL)validKey:(NSString*)key {
   mozc::commands::KeyEvent event;
-  return mozc::KeyParser::ParseKey(Utf8(key), &event);
+  return ParseBindingKey(key, &event);
 }
 - (NSString*)canonicalCommand:(NSString*)command {
   return Text(mozc::keymap::KeyMapManager::CanonicalCommandName(Utf8(command)));
@@ -419,7 +575,7 @@ void MKInitialize() {
 - (BOOL)visibleKey:(NSString*)key {
   using Event = mozc::commands::KeyEvent;
   Event event;
-  if (!mozc::KeyParser::ParseKey(Utf8(key), &event)) return NO;
+  if (!ParseBindingKey(key, &event)) return NO;
   for (auto modifier : event.modifier_keys())
     if (modifier == Event::KEY_DOWN || modifier == Event::KEY_UP) return NO;
   return event.special_key() != Event::KANJI && event.special_key() != Event::ON &&
@@ -427,7 +583,7 @@ void MKInitialize() {
 }
 - (BOOL)key:(NSString*)key overlaps:(NSString*)other {
   mozc::commands::KeyEvent a, b;
-  return mozc::KeyParser::ParseKey(Utf8(key), &a) && mozc::KeyParser::ParseKey(Utf8(other), &b) &&
+  return ParseBindingKey(key, &a) && ParseBindingKey(other, &b) &&
          mozc::KeyEventUtil::KeyBindingPatternsOverlap(a, b);
 }
 - (NSString*)romanError:(NSString*)text personal:(BOOL)personal {
@@ -443,6 +599,10 @@ void MKInitialize() {
     return [NSString stringWithFormat:@"ローマ字テーブルには%d件まで登録できます。", limit];
   if (result.error == ParseError::kNoRules) return @"ローマ字テーブルに規則を追加してください。";
   return [NSString stringWithFormat:@"ローマ字テーブルの%zu行目の形式を確認してください。", result.error_line];
+}
+- (NSUInteger)personalRuleCount:(NSData*)table {
+  std::istringstream input{std::string(static_cast<const char*>(table.bytes) ?: "", table.length)};
+  return mozc::roman_table_rules::Parse(input, mozc::roman_table_rules::kMaxPersonalRules).rules.size();
 }
 - (BOOL)romanConflicts:(NSString*)text {
   std::istringstream input{std::string(Utf8(text))};

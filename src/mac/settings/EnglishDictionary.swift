@@ -40,19 +40,48 @@ struct EnglishRule: Identifiable {
     }
 }
 
+// JSONSerialization accepts a comma before a closing bracket or brace. Ignore commas inside strings.
+private func hasTrailingJSONComma(_ data: Data) -> Bool {
+    var inString = false
+    var escaped = false
+    var followsComma = false
+    for byte in data {
+        if inString {
+            if escaped { escaped = false }
+            else if byte == 0x5c { escaped = true }
+            else if byte == 0x22 { inString = false }
+        } else {
+            switch byte {
+            case 0x09, 0x0a, 0x0d, 0x20: continue
+            case 0x5d, 0x7d: if followsComma { return true }
+            case 0x22: inString = true
+            default: break
+            }
+            followsComma = byte == 0x2c
+        }
+    }
+    return false
+}
+
 struct EnglishDictionaryDraft {
     static let maxRules = 4096
     var rules: [EnglishRule]
     var auto: Bool
     private var suppressed: Set<String>
     private var originalRules: [UUID: EnglishRule]
+    private let savedInputs: [UUID: String]
     private let catalog: [EnglishRule]
     private var resetAll = false
 
     init(store: SettingsStore) {
         rules = store.rows("english_input_exceptions").map(EnglishRule.init)
+        let applied = store.baselineRows("english_input_exceptions")
+        let sources = store.englishRuleSourceInputs ?? applied.reduce(into: [String: String]()) { names, row in
+            if let input = row["input"] as? String { names[input] = input }
+        }
+        savedInputs = rules.reduce(into: [:]) { $0[$1.id] = sources[$1.input] }
         originalRules = Dictionary(uniqueKeysWithValues: rules.map { rule in
-            let original = store.pendingEnglishPresetSources[rule.input].map(EnglishRule.init) ?? rule
+            let original = store.pendingEnglishRuleSources[rule.input].map(EnglishRule.init) ?? rule
             return (rule.id, original)
         })
         auto = store.bool("auto_update_english_presets")
@@ -72,26 +101,28 @@ struct EnglishDictionaryDraft {
 
     static func importedRules(_ url: URL) throws -> [EnglishRule] {
         let data = try EditorImport.englishDictionary.read(url)
+        func imported(_ input: String, _ preferred: String, _ mode: String, _ enabled: Bool) throws -> EnglishRule {
+            guard mode == "auto" || mode == "candidate" else { throw EditorInputError("不明な動作モードです。") }
+            return EnglishRule(["input": input, "preferred": preferred,
+                                "behavior": mode == "candidate" ? 1 : 0, "enabled": enabled])
+        }
         let rules: [EnglishRule]
-        if url.pathExtension.lowercased() == "json" {
-            struct Document: Decodable {
-                struct Entry: Decodable {
-                    let input, preferred, mode: String
-                    let enabled: Bool
-                }
-                let schema_version: Int
-                let rules: [Entry]
-            }
-            guard let document = try? JSONDecoder().decode(Document.self, from: data), document.schema_version == 1 else {
+        if url.lastPathComponent.lowercased().hasSuffix(".json") {
+            // Foundation also accepts UTF-16/32 and trailing commas. The dictionary format uses strict UTF-8 JSON.
+            guard !data.contains(0), String(data: data, encoding: .utf8) != nil, !hasTrailingJSONComma(data),
+                  let root = try JSONSerialization.jsonObject(with: data, options: .mutableContainers) as? [String: Any],
+                  let version = root["schema_version"] as? NSNumber, CFGetTypeID(version) != CFBooleanGetTypeID(),
+                  version.doubleValue == 1, let entries = root["rules"] as? [[String: Any]] else {
                 throw EditorInputError("JSONの形式、必須項目、スキーマのバージョンを確認してください。")
             }
-            rules = document.rules.map { entry in
-                var rule = EnglishRule()
-                rule.input = entry.input
-                rule.preferred = entry.preferred
-                rule.mode = entry.mode
-                rule.enabled = entry.enabled
-                return rule
+            // Mutable dictionaries retain the last occurrence of each property, as QJsonObject does.
+            rules = try entries.map { entry in
+                guard let input = entry["input"] as? String, let preferred = entry["preferred"] as? String,
+                      let mode = entry["mode"] as? String, let enabled = entry["enabled"] as? NSNumber,
+                      CFGetTypeID(enabled) == CFBooleanGetTypeID() else {
+                    throw EditorInputError("JSONの規則に必須項目がありません。")
+                }
+                return try imported(input, preferred, mode, enabled.boolValue)
             }
         } else {
             guard var text = String(data: data, encoding: .utf8) else { throw EditorInputError("UTF-8のTSVを選択してください。") }
@@ -107,23 +138,39 @@ struct EnglishDictionaryDraft {
                 guard cells.count == 4, let enabled = Bool(cells[3]) else {
                     throw EditorInputError("TSVの\(index + 2)行目の列または有効値を確認してください。")
                 }
-                var rule = EnglishRule()
-                rule.input = cells[0]
-                rule.preferred = cells[1]
-                rule.mode = cells[2]
-                rule.enabled = enabled
-                return rule
+                return try imported(cells[0], cells[1], cells[2], enabled)
             }
         }
         if let error = validationError(rules) { throw EditorInputError(error) }
         return rules
     }
 
+    mutating func importRules(_ imported: [EnglishRule], replacing: Bool) throws {
+        var proposed = replacing ? [] : rules
+        if let error = Self.validationError(proposed) { throw EditorInputError(error) }
+        let indices = Dictionary(uniqueKeysWithValues: proposed.indices.map { (proposed[$0].input, $0) })
+        for rule in imported {
+            if let i = indices[rule.input] { proposed[i] = rule }
+            else { proposed.append(rule) }
+        }
+        if let error = Self.validationError(proposed) { throw EditorInputError(error) }
+        rules = proposed
+    }
+
+    mutating func insertExample(at index: Int) -> EnglishRule {
+        let row = EnglishRule(["input": "example", "preferred": "Example"])
+        rules.insert(row, at: index)
+        return row
+    }
+
     mutating func restoreRecommended(reset: Bool, all: Bool = false) {
         if all { rules = []; auto = true; resetAll = true }
         if reset {
             rules.removeAll { !$0.origin.isEmpty }
-            originalRules = Dictionary(uniqueKeysWithValues: rules.map { ($0.id, $0) })
+            originalRules = Dictionary(uniqueKeysWithValues: rules.map { rule in
+                if let original = originalRules[rule.id], original.origin.isEmpty { return (rule.id, original) }
+                return (rule.id, rule)
+            })
             if all { suppressed = [] } else { suppressed.subtract(catalog.map(\.origin)) }
         }
         var used = Set(rules.map(\.input))
@@ -146,7 +193,6 @@ struct EnglishDictionaryDraft {
     }
 
     func stage(in store: SettingsStore) -> String? {
-        let original = store.rows("english_input_exceptions").map(EnglishRule.init)
         let originalSuppressed = Set(store.values["suppressed_english_preset_ids"] as? [String] ?? [])
         var removed = suppressed
         let kept = Set(rules.map(\.origin).filter { !$0.isEmpty }), inputs = Set(rules.map(\.input)), official = Set(catalog.map(\.origin))
@@ -155,25 +201,22 @@ struct EnglishDictionaryDraft {
             if old.origin.isEmpty && official.contains(old.input) && !inputs.contains(old.input) { removed.insert(old.input) }
         }
         removed.subtract(kept)
-        if original.map({ $0.fields + [$0.origin] }) != rules.map({ $0.fields + [$0.origin] }) {
-            if let error = Self.validationError(rules) { return error }
-            // A sheet can be reopened repeatedly before the parent window applies.
-            // Reverting a field should also restore whether it was set in the profile.
-            let saved = Dictionary(store.baselineRows("english_input_exceptions").map {
-                ($0["input"] as? String ?? "", $0)
-            }, uniquingKeysWith: { first, _ in first })
-            store.set("english_input_exceptions", rules.map { rule in
-                guard let input = originalRules[rule.id]?.input, let source = saved[input] else { return rule.proto }
-                return rule.encoded(preserving: source)
-            })
+        if let error = Self.validationError(rules) { return error }
+        let entries = rules.map { rule in
+            guard let original = originalRules[rule.id] else { return rule.proto }
+            return rule.encoded(preserving: original.proto)
+        }
+        if !(store.rows("english_input_exceptions") as NSArray).isEqual(to: entries) {
+            store.set("english_input_exceptions", entries)
         }
         var sources: [String: [String: Any]] = [:]
-        for rule in rules where rule.origin.isEmpty {
-            if let original = originalRules[rule.id], !original.origin.isEmpty {
+        for rule in rules {
+            if let original = originalRules[rule.id], original.fields != rule.fields || original.origin != rule.origin {
                 sources[rule.input] = original.proto
             }
         }
-        store.pendingEnglishPresetSources = sources
+        store.pendingEnglishRuleSources = sources
+        store.englishRuleSourceInputs = rules.reduce(into: [:]) { $0[$1.input] = savedInputs[$1.id] }
         if originalSuppressed != removed { store.setSuppressedEnglishPresets(removed) }
         if resetAll { store.set("enable_english_input_exceptions", true) }
         store.set("auto_update_english_presets", auto)

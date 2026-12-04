@@ -130,9 +130,6 @@ commands::CandidateWindow ExampleCandidates(commands::Category category,
     [self addSubview:_preedit];
     [self addSubview:_rubyBody];
     [self addSubview:_mainBody];
-    _candidates = [[CandidateView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
-    _ruby = CreateRubyView();
-    _indicator = CreateStatusView();
   }
   return self;
 }
@@ -160,7 +157,9 @@ commands::CandidateWindow ExampleCandidates(commands::Category category,
   if (!json || !google::protobuf::json::JsonStringToMessage(
           {static_cast<const char *>(json.bytes), json.length}, &config).ok()) return;
   _config = std::move(config);
-  _styles = ResolveRendererWindowStyles(_config, dark ? SystemColorTheme::kDark : SystemColorTheme::kLight);
+  if (![kind isEqual:@"statusSample"]) {
+    _styles = ResolveRendererWindowStyles(_config, dark ? SystemColorTheme::kDark : SystemColorTheme::kLight);
+  }
   _values = [values copy];
   _kind = [kind copy];
   _state = [state copy];
@@ -174,9 +173,11 @@ commands::CandidateWindow ExampleCandidates(commands::Category category,
   const mozc::Rect area(0, 0, width, height);
   const CGFloat scale = self.window.backingScaleFactor ?: 1;
   const bool status = [_kind isEqual:@"status"];
+  const bool sample = [_kind isEqual:@"statusSample"];
   const bool ruby = [_kind isEqual:@"ruby"];
   const bool suggest = [_kind isEqual:@"suggest"];
   const bool fixed = _config.ruby_window_placement_mode() == config::Config::RUBY_WINDOW_FIXED_SCREEN;
+  _preedit.hidden = sample;
   NSString *composition = @"今日";
   if (ruby || status) {
     composition = ruby && fixed ? @"今日はいい天気なので、公園まで歩いていきます" : @"今日はいい天気です";
@@ -195,10 +196,12 @@ commands::CandidateWindow ExampleCandidates(commands::Category category,
                            text_width, std::ceil(NSHeight(_preedit.frame)));
   _preedit.frameOrigin = NSMakePoint(preedit.Left(), preedit.Top());
   _mainBody.frame = _rubyBody.frame = self.bounds;
+  _mainBody.bounds = self.bounds;
   _rubyBody.hidden = YES;
   _mainBody.hidden = YES;
   mozc::Rect ruby_rect;
   if (ruby || (status && _config.show_live_conversion_ruby_window())) {
+    if (!_ruby) _ruby = CreateRubyView();
     const int wrap = fixed ? std::max(1, int(width * std::clamp(
         _config.ruby_window_fixed_wrap_width_percent(), 40u, 100u) / 100.0)) : 0;
     const auto layout = LayoutRubyContent(_ruby, ruby && fixed
@@ -215,14 +218,30 @@ commands::CandidateWindow ExampleCandidates(commands::Category category,
     }
     if (ruby) return;
   }
-  if (status) {
-    if (!_config.show_conversion_status_indicator()) return;
+  if (status || sample) {
+    if (!sample && !_config.show_conversion_status_indicator()) return;
+    if (!_indicator) _indicator = CreateStatusView();
     ConversionDisplayStatus state = ConversionDisplayStatus::kReading;
     if ([_state isEqual:@"mozc"]) state = ConversionDisplayStatus::kMozc;
     if ([_state isEqual:@"pending"]) state = ConversionDisplayStatus::kZenzPending;
     if ([_state isEqual:@"zenz"]) state = ConversionDisplayStatus::kZenz;
     const auto &style = _config.conversion_status_indicator_style();
     const auto layout = LayoutStatusContent(_indicator, state, style, false);
+    if (sample) {
+      const auto &s = layout.shadow;
+      const auto g = ComputeWindowShadowGeometry(layout.size.width, layout.size.height,
+          s.opacity_percent ? s.size : 0, s.distance, s.angle_degrees, layout.corner_radius);
+      const CGFloat w = layout.size.width + g.left_margin + g.right_margin;
+      const CGFloat h = layout.size.height + g.top_margin + g.bottom_margin;
+      const CGFloat zoom = std::min({CGFloat(1), width / w, height / h});
+      if (zoom <= 0) return;
+      _mainBody.bounds = NSMakeRect(0, 0, width / zoom, height / zoom);
+      mozc::Rect rect((width / zoom - w) / 2 + g.left_margin, (height / zoom - h) / 2 + g.top_margin,
+                      layout.size.width, layout.size.height);
+      _mainBody.hidden = NO;
+      [_mainBody show:_indicator rect:rect layout:layout scale:scale];
+      return;
+    }
     mozc::Rect target;
     if (PlaceConversionStatusIndicator(preedit, _rubyBody.hidden ? nullptr : &ruby_rect, nullptr,
         area, mozc::Size(layout.size.width, layout.size.height), false, style, &target)) {
@@ -236,6 +255,7 @@ commands::CandidateWindow ExampleCandidates(commands::Category category,
   const auto list = ExampleCandidates(category, _config.selection_shortcut());
   const auto &effect = suggest ? _styles.suggestion_effect : _styles.candidate_effect;
   const CGFloat radius = suggest ? _styles.suggestion_radius : _styles.candidate_radius;
+  if (!_candidates) _candidates = [[CandidateView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
   [_candidates setCandidateWindow:&list style:(suggest ? _styles.suggestion : _styles.candidate)
                      cornerRadius:radius];
   const NSSize size = [_candidates updateLayout];

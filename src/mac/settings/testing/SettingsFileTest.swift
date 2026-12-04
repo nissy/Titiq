@@ -102,10 +102,11 @@ final class SettingsFileTest: XCTestCase {
         try a.edit(["session_keymap": 0, "custom_keymap_table": firstCustom],
                    also: ["custom_keymap_migration_version": 1]) {
             a.store.selectKeymap(0)
+            a.store.set("custom_keymap_table", firstCustom)
         }
         let keymap = a.store.client.keymap(3) + "Composition\tCtrl F12\tConvertToHiragana|Commit\n"
         try a.edit(["custom_keymap_table": encodeTable(keymap), "session_keymap": 0])
-        try a.values("session_keymap", [1, 2, 3, 0])
+        try a.values("session_keymap", [1, 2, 3, 4, 5, 0])
         a.store.selectKeymap(2)
         a.store.selectKeymap(0)
         XCTAssertFalse(a.store.dirty)

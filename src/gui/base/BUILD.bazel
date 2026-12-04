@@ -44,6 +44,15 @@ load("//bazel/win32:build_defs.bzl", "features_gdi")
 
 package(default_visibility = ["//gui:__subpackages__"])
 
+exports_files(
+    ["external_dictionary_settings_dialog.cc"],
+    visibility = [
+        "//gui:__subpackages__",
+        "//mac/settings:__pkg__",
+    ],
+)
+
+
 mozc_cc_library(
     name = "encoding_util",
     srcs = ["encoding_util.cc"],

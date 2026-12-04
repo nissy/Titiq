@@ -3,6 +3,13 @@
 #include "gui/dictionary_cost_inspector/cost_model.h"
 #include "gui/dictionary_cost_inspector/query_client.h"
 
+BOOL MKValidCostReading(NSString *reading, NSInteger limit) {
+  if (limit < 1 || limit > 256) return NO;
+  NSData *utf8 = [reading dataUsingEncoding:NSUTF8StringEncoding];
+  return utf8 && mozc::gui::cost_inspector::ValidReading(
+      {static_cast<const char *>(utf8.bytes), utf8.length}, static_cast<uint32_t>(limit));
+}
+
 NSDictionary<NSString *, id> *MKLookupCosts(NSString *reading, NSInteger limit) {
   using namespace mozc::gui::cost_inspector;
   if (limit < 1 || limit > 256) return @{@"message":@"件数は1〜256で指定してください。"};
@@ -12,14 +19,14 @@ NSDictionary<NSString *, id> *MKLookupCosts(NSString *reading, NSInteger limit) 
   if (!outcome.ok()) {
     NSString *message;
     switch (outcome.status) {
-      case QueryStatus::kInvalidInput: message = @"読みまたは件数が無効です。"; break;
-      case QueryStatus::kInvalidTarget: message = @"サーバーの実行ファイルを確認できません。"; break;
-      case QueryStatus::kServerUnavailable: message = @"サーバーに接続できません。Mozcotの日本語入力が起動しているか確認してください。"; break;
-      case QueryStatus::kPeerMismatch: message = @"接続先がMozcotサーバーと一致しません。"; break;
-      case QueryStatus::kTransportError: message = @"サーバーとの通信に失敗しました。"; break;
-      case QueryStatus::kMalformedResponse: message = @"サーバーの応答を読み取れません。"; break;
-      case QueryStatus::kServerRejected: message = @"サーバーが辞書コスト検索を受け付けませんでした。"; break;
-      default: message = @"この環境では辞書コスト検索を利用できません。"; break;
+      case QueryStatus::kInvalidInput: message = @"読みまたは件数指定が無効です。"; break;
+      case QueryStatus::kInvalidTarget: message = @"サーバーの実行ファイルパスを確認できません。"; break;
+      case QueryStatus::kServerUnavailable: message = @"Mozcotサーバーに接続できません。日本語入力が起動しているか確認してください（検索からサーバーは起動しません）。"; break;
+      case QueryStatus::kPeerMismatch: message = @"接続先サーバーの実行ファイルまたはプロセスIDが一致しません。安全のため検索を中止しました。"; break;
+      case QueryStatus::kTransportError: message = @"サーバーとの通信に失敗しました。検索内容は保存されていません。"; break;
+      case QueryStatus::kMalformedResponse: message = @"サーバーからの応答を解釈できません。"; break;
+      case QueryStatus::kServerRejected: message = @"サーバーが検索コマンドに対応していないか、検索を拒否しました。サーバーは再起動しません。"; break;
+      default: message = @"この環境では読み取り専用検索をまだ利用できません。"; break;
     }
     return @{@"message":message};
   }

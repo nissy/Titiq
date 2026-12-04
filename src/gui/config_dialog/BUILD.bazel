@@ -48,6 +48,15 @@ load(
 
 package(default_visibility = ["//gui:__subpackages__"])
 
+exports_files(
+    ["config_dialog.cc"],
+    visibility = [
+        "//gui:__subpackages__",
+        "//mac/settings:__pkg__",
+    ],
+)
+
+
 mozc_qt_moc(
     name = "moc_character_form_editor",
     srcs = [
