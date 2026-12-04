@@ -37,11 +37,34 @@ load(
 package(default_visibility = ["//visibility:private"])
 
 mozc_cc_library(
+    name = "keymap_table",
+    hdrs = ["keymap_table.h"],
+    visibility = ["//gui/config_dialog:__pkg__", "//session:__pkg__"],
+    deps = ["//base:util"],
+)
+
+mozc_cc_library(
+    name = "roman_table_rules",
+    srcs = ["roman_table_rules.cc"],
+    hdrs = ["roman_table_rules.h"],
+    visibility = [
+        "//gui/config_dialog:__pkg__",
+        "//mac/settings:__pkg__",
+    ],
+    deps = [
+        "//base:util",
+        "//base/strings:unicode",
+        "//composer:table",
+    ],
+)
+
+mozc_cc_library(
     name = "roman_table_presets",
     srcs = ["roman_table_presets.cc"],
     hdrs = ["roman_table_presets.h"],
     visibility = ["//:__subpackages__"],
     deps = [
+        ":roman_table_rules",
         "//base:hash",
         "//protocol:config_cc_proto",
         "@com_google_absl//absl/strings",
@@ -76,6 +99,7 @@ mozc_cc_library(
         "//:__subpackages__",
     ],
     deps = [
+        ":keymap_table",
         ":roman_table_presets",
         "//base:clock",
         "//base:config_file_stream",
@@ -86,6 +110,9 @@ mozc_cc_library(
         "//base:version",
         "//base:vlog",
         "//base/strings:assign",
+        "//composer:key_event_util",
+        "//composer:key_parser",
+        "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/base:no_destructor",
@@ -111,6 +138,7 @@ mozc_cc_test(
         "//base:clock",
         "//base:clock_mock",
         "//base:file_util",
+        "//base:hash",
         "//base:system_util",
         "//base:thread",
         "//base/file:temp_dir",

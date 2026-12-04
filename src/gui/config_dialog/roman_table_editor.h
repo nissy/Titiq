@@ -55,7 +55,9 @@ class RomanTableEditorDialog : public GenericTableEditorDialog {
  public:
   explicit RomanTableEditorDialog(QWidget *parent);
 
-  // show a modal dialog
+  static std::string ReadDefaultRomanTable();
+  static bool CheckPersonalTable(const QByteArray& bytes, QString* message,
+                                 bool* duplicates = nullptr);
   static void ShowPresetLicenses(QWidget *parent);
   static bool Show(QWidget *parent, const std::string &current_roman_table,
                    const std::string &current_preset_id,
@@ -80,15 +82,16 @@ class RomanTableEditorDialog : public GenericTableEditorDialog {
   bool eventFilter(QObject *obj, QEvent *event) override;
 
  private:
-  bool InsertRomanTableEntry(int row);
+  bool InsertRomanTableEntry(int row, bool below = false);
   void ImportCurrentRomanTable();
   bool LoadDefaultRomanTable();
-  static std::string GetDefaultRomanTable();
   void RefreshPresetState();
   void SelectPresetInEditor(int index);
   bool CreatePersonalPreset(const QString &name, const QByteArray &tsv);
   void SaveCurrentAsPreset();
   void OverwriteCurrentPersonalPreset();
+  QString DisplayedPreset(bool edited) const;
+  bool HasRuleEdits();
   bool IsUserPresetDirty();
   void ManagePersonalPresets();
 

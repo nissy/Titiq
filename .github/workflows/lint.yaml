@@ -12,6 +12,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  swiftlint:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install SwiftLint 0.61.0
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o portable_swiftlint.zip https://github.com/realm/SwiftLint/releases/download/0.61.0/portable_swiftlint.zip
+          echo '2342f3784307a02117e18f745fcd350c6acc6cab0e521c0c0e01c32a53a3b274  portable_swiftlint.zip' | shasum -a 256 -c -
+          unzip -q portable_swiftlint.zip -d swiftlint-tool
+
+      - name: Lint Swift sources and tests
+        shell: bash
+        run: git ls-files -z --cached --others --exclude-standard -- '*.swift' | xargs -0 "$RUNNER_TEMP/swiftlint-tool/swiftlint" lint --strict
+
   buildifier:
     runs-on: macos-15
     timeout-minutes: 20

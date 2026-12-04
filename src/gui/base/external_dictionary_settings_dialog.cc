@@ -468,9 +468,17 @@ void ExternalDictionarySettingsDialog::EditSelected() {
   connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
   connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
   if (dialog.exec() != QDialog::Accepted) return;
-  source.set_display_name(ToUtf8(name->text().trimmed()));
-  source.set_match_mode(mode->currentIndex() == 1
-                            ? SourceOptions::EXACT_AND_PREFIX : SourceOptions::EXACT);
+  if (name->text() != FromUtf8(source.display_name())) {
+    source.set_display_name(ToUtf8(name->text().trimmed()));
+  }
+  const auto match_mode = mode->currentIndex() == 1
+                              ? SourceOptions::EXACT_AND_PREFIX
+                              : SourceOptions::EXACT;
+  if (source.match_mode() != match_mode) {
+    source.set_match_mode(match_mode);
+    source.GetReflection()->MutableUnknownFields(&source)->DeleteByNumber(
+        source.kMatchModeFieldNumber);
+  }
   RefreshRows();
 }
 

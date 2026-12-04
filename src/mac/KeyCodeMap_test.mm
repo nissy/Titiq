@@ -31,6 +31,7 @@
 
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
+#import <IOKit/hidsystem/IOLLEvent.h>
 
 #include <cstdint>
 
@@ -168,6 +169,27 @@ TEST_F(KeyCodeMapTest, KanaEvent) {
     EXPECT_TRUE(CreateKeyEventFromTestCase(test_case, &event));
     EXPECT_EQ(GetDebugString(event), test_case.expected) << test_case.title;
   }
+}
+
+TEST_F(KeyCodeMapTest, DeviceModifierSidesAndChordRelease) {
+  const int left_ctrl = NSEventModifierFlagControl | NX_DEVICELCTLKEYMASK;
+  const int right_shift = NSEventModifierFlagShift | NX_DEVICERSHIFTKEYMASK;
+  KeyEvent event;
+  ASSERT_TRUE(CreateKeyEvent("0", "0", left_ctrl, kVK_ANSI_Keypad0, &event));
+  EXPECT_EQ(event.special_key(), KeyEvent::NUMPAD0);
+  EXPECT_EQ(GetDebugString(event), "special_key: NUMPAD0\nmodifier_keys: CTRL\nmodifier_keys: LEFT_CTRL\n");
+  event.Clear();
+  ASSERT_FALSE(CreateKeyEvent(nullptr, nullptr, right_shift, kVK_RightShift, &event));
+  ASSERT_FALSE(CreateKeyEvent(nullptr, nullptr, left_ctrl | right_shift, kVK_Control, &event));
+  ASSERT_FALSE(CreateKeyEvent(nullptr, nullptr, left_ctrl, kVK_RightShift, &event));
+  ASSERT_TRUE(CreateKeyEvent(nullptr, nullptr, 0, kVK_Control, &event));
+  EXPECT_EQ(GetDebugString(event), "modifier_keys: SHIFT\nmodifier_keys: CTRL\n"
+                                   "modifier_keys: RIGHT_SHIFT\nmodifier_keys: LEFT_CTRL\n");
+  event.Clear();
+  ASSERT_TRUE(CreateKeyEvent("a", "a", left_ctrl | right_shift, kVK_ANSI_A, &event));
+  event.Clear();
+  EXPECT_FALSE(CreateKeyEvent(nullptr, nullptr, left_ctrl, kVK_RightShift, &event));
+  EXPECT_FALSE(CreateKeyEvent(nullptr, nullptr, 0, kVK_Control, &event));
 }
 
 // Test for modifier key events

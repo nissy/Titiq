@@ -88,6 +88,28 @@ TEST(RomanTablePresetsTest, UpdatingUserPresetFollowsWhenUnmodified) {
   EXPECT_EQ(c.custom_roman_table(), "ka\tか\nki\tき\n");
 }
 
+TEST(RomanTablePresetsTest, UnusablePersonalUpdateRetainsLastWorkingTable) {
+  const std::string working = "# my layout\r\nqa\tきゅあ\r\n";
+  std::string oversized;
+  for (int i = 0; i < 4001; ++i) oversized += "a\tあ\n";
+  for (const std::string& invalid :
+       {std::string("qa\tきゅあ\nbroken"), std::string("a\t\tb\nb\t\ta"),
+        std::string("a\t\xff"), std::string("#\0x\na\tあ", 9), oversized}) {
+    Config config;
+    auto* preset = config.add_user_roman_table_presets();
+    preset->set_id("mine");
+    preset->set_table(invalid);
+    config.set_custom_roman_table(working);
+    config.set_roman_table_preset_id("user:mine");
+    config.set_roman_table_preset_snapshot_hash(CityFingerprint(working));
+    NormalizeRomanTablePreset(&config);
+    EXPECT_EQ(config.custom_roman_table(), working);
+    EXPECT_FALSE(config.has_roman_table_preset_id());
+    EXPECT_FALSE(config.has_roman_table_preset_snapshot_hash());
+    EXPECT_EQ(config.user_roman_table_presets(0).table(), invalid);
+  }
+}
+
 TEST(RomanTablePresetsTest, DeletingActivePresetRetainsCustomRules) {
   Config c;
   c.set_roman_table_preset_id("user:deleted");

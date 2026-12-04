@@ -670,6 +670,39 @@ TEST_F(KeyMapTest, GetKeyMapFileName) {
                KeyMapManager::GetKeyMapFileName(config::Config::CUSTOM));
 }
 
+TEST_F(KeyMapTest, HeaderlessTableExecutesTheFirstBinding) {
+  for (const std::string prefix : {"", "\xEF\xBB\xBF", "# old table\r\n",
+                                   "status\tkey\tcommand\r\n"}) {
+    config::Config cfg;
+    cfg.set_session_keymap(config::Config::CUSTOM);
+    cfg.set_custom_keymap_table(prefix + "Direct\tCtrl F10\tReconvert\r\nComposition\tF2\tCommit");
+    KeyMapManager manager(cfg);
+    commands::KeyEvent key;
+    ASSERT_TRUE(KeyParser::ParseKey("Ctrl F10", &key));
+    CommandSequence sequence;
+    ASSERT_TRUE(manager.GetCommandSequenceDirect(key, &sequence));
+    EXPECT_EQ(sequence, CommandSequence{"Reconvert"});
+  }
+}
+
+TEST_F(KeyMapTest, ExplicitBindingsSurviveDefaultAndOverlayLoading) {
+  config::Config cfg;
+  cfg.set_session_keymap(config::Config::CUSTOM);
+  cfg.set_custom_keymap_table("Precomposition\tIMEAction\tReconvert\n"
+                              "Composition\tTextInput\tCancel");
+  cfg.add_overlay_keymaps(config::Config::OVERLAY_HENKAN_MUHENKAN_TO_IME_ON_OFF);
+  KeyMapManager manager(cfg);
+  commands::KeyEvent key;
+  CommandSequence sequence;
+  ASSERT_TRUE(KeyParser::ParseKey("IMEAction", &key));
+  ASSERT_TRUE(manager.GetCommandSequencePrecomposition(key, &sequence));
+  EXPECT_EQ(sequence, CommandSequence{"Reconvert"});
+  key.Clear();
+  ASSERT_TRUE(KeyParser::ParseKey("TextInput", &key));
+  ASSERT_TRUE(manager.GetCommandSequenceComposition(key, &sequence));
+  EXPECT_EQ(sequence, CommandSequence{"Cancel"});
+}
+
 TEST_F(KeyMapTest, DefaultKeyBindings) {
   KeyMapManager manager;
 
@@ -733,6 +766,20 @@ TEST_F(KeyMapTest, LoadStreamWithErrors) {
   is = ConfigFileStream::OpenReadText("system://mobile.tsv");
   EXPECT_TRUE(manager_peer.LoadStreamWithErrors(is.get(), &errors));
   EXPECT_TRUE(errors.empty());
+}
+
+TEST_F(KeyMapTest, ReportsMalformedRowsWhileLoadingOtherBindings) {
+  KeyMapManager manager;
+  KeyMapManagerTestPeer peer(manager);
+  std::istringstream input("invalid row\nDirect\tCtrl F8\tReconvert");
+  std::vector<std::string> errors;
+  ASSERT_TRUE(peer.LoadStreamWithErrors(&input, &errors));
+  EXPECT_EQ(errors, (std::vector<std::string>{"invalid row"}));
+  commands::KeyEvent key;
+  ASSERT_TRUE(KeyParser::ParseKey("Ctrl F8", &key));
+  DirectInputState::Commands command;
+  ASSERT_TRUE(manager.GetCommandDirect(key, &command));
+  EXPECT_EQ(command, DirectInputState::RECONVERT);
 }
 
 TEST_F(KeyMapTest, GetName) {

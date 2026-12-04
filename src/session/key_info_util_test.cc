@@ -88,6 +88,34 @@ TEST(KeyInfoUtilTest, ExtractSortedDirectModeKeys) {
   }
 }
 
+TEST(KeyInfoUtilTest, HeaderlessDirectBindingsAndOverlayPrecedence) {
+  Config config;
+  config.set_session_keymap(Config::CUSTOM);
+  config.set_custom_keymap_table(
+      "\xEF\xBB\xBF" "Direct\tCtrl F10\tReconvert\r\n"
+      "Direct\tHenkan\tIMEOff\n"
+      "Composition\tMuhenkan\tIMEOn\n"
+      "Precomposition\tF2\t IMEOn \n"
+      "Precomposition\tF3\tIMEOn|Commit\n");
+  auto has = [](const auto& keys, const char* name) {
+    KeyEvent key;
+    return KeyParser::ParseKey(name, &key) && KeyInfoUtil::ContainsKey(keys, key);
+  };
+  EXPECT_TRUE(has(KeyInfoUtil::ExtractSortedDirectModeKeys(config), "Ctrl F10"));
+  EXPECT_TRUE(has(KeyInfoUtil::ExtractSortedDirectModeImeOffKeys(config), "Henkan"));
+  EXPECT_TRUE(has(KeyInfoUtil::ExtractSortedActiveModeImeOnKeys(config), "Muhenkan"));
+  config.add_overlay_keymaps(Config::OVERLAY_HENKAN_MUHENKAN_TO_IME_ON_OFF);
+  EXPECT_FALSE(has(KeyInfoUtil::ExtractSortedDirectModeImeOffKeys(config), "Henkan"));
+  auto active = KeyInfoUtil::ExtractSortedActiveModeImeOnKeys(config);
+  EXPECT_TRUE(has(active, "Henkan"));
+  EXPECT_FALSE(has(active, "Muhenkan"));
+  EXPECT_TRUE(has(active, "F2"));
+  EXPECT_FALSE(has(active, "F3"));
+  config.set_custom_keymap_table("Direct\tCtrl 2\tReconvert\nComposition\tF2\tCancel");
+  EXPECT_TRUE(has(KeyInfoUtil::ExtractSortedDirectModeKeys(config), "LeftCtrl Numpad2"));
+  EXPECT_TRUE(has(KeyInfoUtil::ExtractSortedDirectModeKeys(config), "Henkan"));
+}
+
 TEST(KeyInfoUtilTest, ContainsKey) {
   std::vector<KeyInformation> direct_mode_keys;
   PushKey("HENKAN", &direct_mode_keys);

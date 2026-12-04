@@ -801,10 +801,10 @@ mozc_cc_library(
     deps = [
         ":keymap",
         "//base:config_file_stream",
-        "//base:util",
         "//composer:key_event_util",
         "//composer:key_parser",
         "//config:config_handler",
+        "//config:keymap_table",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "@com_google_absl//absl/log",
@@ -1044,6 +1044,7 @@ mozc_cc_library(
         "//composer:key_event_util",
         "//composer:key_parser",
         "//config:config_handler",
+        "//config:keymap_table",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "@com_google_absl//absl/container:flat_hash_map",
@@ -1051,6 +1052,7 @@ mozc_cc_library(
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
     ],
 )
 

@@ -15,8 +15,8 @@ import ToolRuntime
     let appItem = NSMenuItem()
     menu.addItem(appItem); appItem.submenu = main
     let edit = NSMenu(title: "編集")
-    for (name, action, key) in [("取り消す","undo:","z"),("やり直す","redo:","Z"),("カット","cut:","x"),
-                                ("コピー","copy:","c"),("ペースト","paste:","v"),("すべてを選択","selectAll:","a")] {
+    for (name, action, key) in [("取り消す", "undo:", "z"), ("やり直す", "redo:", "Z"), ("カット", "cut:", "x"),
+                                ("コピー", "copy:", "c"), ("ペースト", "paste:", "v"), ("すべてを選択", "selectAll:", "a")] {
         edit.addItem(withTitle: name, action: NSSelectorFromString(action), keyEquivalent: key)
     }
     let editItem = NSMenuItem()
@@ -27,7 +27,8 @@ import ToolRuntime
     menu.addItem(windowItem); windowItem.submenu = windowMenu
     app.mainMenu = menu
     let window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
-                          styleMask: [.titled,.closable,.miniaturizable,.resizable], backing: .buffered, defer: false)
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
     window.title = title
     window.isReleasedWhenClosed = false
     window.contentView = NSHostingView(rootView: content())
@@ -48,7 +49,8 @@ private final class WindowDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-@MainActor public func siblingTool(_ name: String, urls: [URL] = [], completion: @escaping @MainActor @Sendable (Error?) -> Void) {
+@MainActor public func siblingTool(_ name: String, urls: [URL] = [],
+                                   completion: @escaping @MainActor @Sendable (Error?) -> Void) {
     let bundle = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent(name + ".app")
     let config = NSWorkspace.OpenConfiguration()
     let callback: @Sendable (NSRunningApplication?, Error?) -> Void = { _, error in

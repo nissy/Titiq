@@ -51,9 +51,9 @@
 #include "base/config_file_stream.h"
 #include "base/container/flat_map.h"
 #include "base/file_stream.h"
-#include "base/util.h"
 #include "composer/key_parser.h"
 #include "config/config_handler.h"
+#include "config/keymap_table.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 
@@ -112,15 +112,6 @@ static constexpr auto kLegacyCommandStringsToCommandStrings =
          kCommandStringCompositionModeSwitchKanaType},
     });
 
-constexpr absl::string_view NormalizeCommand(absl::string_view command_string) {
-  if (const absl::string_view* const normalized =
-          kLegacyCommandStringsToCommandStrings.FindOrNull(command_string);
-      normalized != nullptr) {
-    return *normalized;
-  }
-  return command_string;
-}
-
 // Delay commands are parsed separately from state-specific commands. The
 // syntax is intentionally bounded and independent from locale/UI translation.
 bool ParseSequenceDelay(absl::string_view name, uint32_t* delay_msec) {
@@ -135,11 +126,12 @@ bool ParseSequenceDelay(absl::string_view name, uint32_t* delay_msec) {
   return true;
 }
 
-CommandSequence ParseCommandSequenceString(
-    const std::string& command_sequence_string) {
+}  // namespace
+
+CommandSequence KeyMapManager::ParseCommandSequence(absl::string_view text) {
   CommandSequence sequence;
   for (absl::string_view token :
-       absl::StrSplit(command_sequence_string, '|', absl::SkipEmpty())) {
+       absl::StrSplit(text, '|', absl::SkipEmpty())) {
     token = absl::StripAsciiWhitespace(token);
     if (!token.empty()) {
       sequence.push_back(std::string(token));
@@ -147,7 +139,16 @@ CommandSequence ParseCommandSequenceString(
   }
   return sequence;
 }
-}  // namespace
+
+absl::string_view KeyMapManager::CanonicalCommandName(
+    absl::string_view command_string) {
+  if (const absl::string_view* const normalized =
+          kLegacyCommandStringsToCommandStrings.FindOrNull(command_string);
+      normalized != nullptr) {
+    return *normalized;
+  }
+  return command_string;
+}
 
 // static
 bool KeyMapManager::IsSameKeyMapManagerApplicable(
@@ -296,18 +297,12 @@ bool KeyMapManager::LoadStream(std::istream* ifs) {
 bool KeyMapManager::LoadStreamWithErrors(std::istream* ifs,
                                          std::vector<std::string>* errors) {
   std::string line;
-  std::getline(*ifs, line);  // Skip the first line.
-  while (!ifs->eof()) {
-    std::getline(*ifs, line);
-    Util::ChopReturns(&line);
-
-    if (line.empty() || line[0] == '#') {  // Skip empty or comment line.
-      continue;
-    }
-
+  config::KeymapTableReader reader(*ifs);
+  while (reader.Read(line)) {
     std::vector<std::string> rules =
         absl::StrSplit(line, '\t', absl::SkipEmpty());
     if (rules.size() != 3) {
+      errors->push_back(line);
       LOG(ERROR) << "Invalid format: " << line;
       continue;
     }
@@ -318,44 +313,40 @@ bool KeyMapManager::LoadStreamWithErrors(std::istream* ifs,
     }
   }
 
+  // Fill unbound keys only. Loading an overlay must also preserve explicit
+  // bindings from the primary table.
+  const auto add_default = [](auto& map, const commands::KeyEvent& event,
+                              auto command, const char* name) {
+    KeyInformation key;
+    if (KeyEventUtil::GetKeyInformation(event, &key) && !map.HasBinding(key)) {
+      map.AddRule(event, command, CommandSequence{name});
+    }
+  };
   commands::KeyEvent key_event;
   KeyParser::ParseKey("TextInput", &key_event);
-  keymap_precomposition_.AddRule(
-      key_event, PrecompositionState::INSERT_CHARACTER,
-      CommandSequence{"InsertCharacter"});
-  keymap_composition_.AddRule(
-      key_event, CompositionState::INSERT_CHARACTER,
-      CommandSequence{"InsertCharacter"});
-  keymap_conversion_.AddRule(
-      key_event, ConversionState::INSERT_CHARACTER,
-      CommandSequence{"InsertCharacter"});
-
+  add_default(keymap_precomposition_, key_event, PrecompositionState::INSERT_CHARACTER,
+              "InsertCharacter");
+  add_default(keymap_composition_, key_event, CompositionState::INSERT_CHARACTER,
+              "InsertCharacter");
+  add_default(keymap_conversion_, key_event, ConversionState::INSERT_CHARACTER,
+              "InsertCharacter");
   key_event.Clear();
   KeyParser::ParseKey("Shift", &key_event);
-  KeyInformation shift_key = 0;
-  if (KeyEventUtil::GetKeyInformation(key_event, &shift_key) &&
-      !keymap_composition_.HasBinding(shift_key)) {
-    // Preserve the historical fallback unless the active keymap explicitly
-    // assigns Composition Shift to a different command or sequence.
-    keymap_composition_.AddRule(
-        key_event, CompositionState::INSERT_CHARACTER,
-        CommandSequence{"InsertCharacter"});
-  }
-
+  add_default(keymap_composition_, key_event, CompositionState::INSERT_CHARACTER,
+              "InsertCharacter");
   key_event.Clear();
   key_event.set_special_key(commands::KeyEvent::IME_ACTION);
-  keymap_precomposition_.AddRule(
-      key_event, PrecompositionState::IME_ACTION,
-      CommandSequence{"IMEAction"});
+  add_default(keymap_precomposition_, key_event, PrecompositionState::IME_ACTION,
+              "IMEAction");
 
-  return true;
+  return ifs->eof() && !ifs->bad();
 }
 
 bool KeyMapManager::AddCommand(const std::string& state_name,
                                const std::string& key_event_name,
                                const std::string& command_name) {
   const CommandSequence command_sequence =
-      ParseCommandSequenceString(command_name);
+      ParseCommandSequence(command_name);
   if (command_sequence.empty()) {
     return false;
   }
@@ -596,6 +587,8 @@ void KeyMapManager::RegisterConversionCommand(
 
 void KeyMapManager::InitCommandData() {
   RegisterDirectCommand("IMEOn", DirectInputState::IME_ON);
+  // Windows uses this binding for the mode indicator when the IME is already off.
+  RegisterDirectCommand("IMEOff", DirectInputState::NONE);
   if (kCompositionModeXCommandSupported) {
     RegisterDirectCommand(kCommandStringCompositionModeHiragana,
                           DirectInputState::COMPOSITION_MODE_HIRAGANA);
@@ -1147,7 +1140,7 @@ bool KeyMapManager::ResolveConversionCommandName(
 bool KeyMapManager::ParseCommandDirect(
     const std::string& command_string,
     DirectInputState::Commands* command) const {
-  const auto it = command_direct_map_.find(NormalizeCommand(command_string));
+  const auto it = command_direct_map_.find(CanonicalCommandName(command_string));
   if (it == command_direct_map_.end()) {
     return false;
   }
@@ -1160,7 +1153,7 @@ bool KeyMapManager::ParseCommandPrecomposition(
     const std::string& command_string,
     PrecompositionState::Commands* command) const {
   const auto it =
-      command_precomposition_map_.find(NormalizeCommand(command_string));
+      command_precomposition_map_.find(CanonicalCommandName(command_string));
   if (it == command_precomposition_map_.end()) {
     return false;
   }
@@ -1172,7 +1165,7 @@ bool KeyMapManager::ParseCommandComposition(
     const std::string& command_string,
     CompositionState::Commands* command) const {
   const auto it =
-      command_composition_map_.find(NormalizeCommand(command_string));
+      command_composition_map_.find(CanonicalCommandName(command_string));
   if (it == command_composition_map_.end()) {
     return false;
   }
@@ -1184,7 +1177,7 @@ bool KeyMapManager::ParseCommandConversion(
     const std::string& command_string,
     ConversionState::Commands* command) const {
   const auto it =
-      command_conversion_map_.find(NormalizeCommand(command_string));
+      command_conversion_map_.find(CanonicalCommandName(command_string));
   if (it == command_conversion_map_.end()) {
     return false;
   }

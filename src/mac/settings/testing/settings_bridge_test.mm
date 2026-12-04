@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #import "mac/settings/SettingsBridge.h"
 #import "mac/settings/testing/SettingsSession.h"
+#include "config/config_handler.h"
 #include <fstream>
 #include <string>
 #include "google/protobuf/util/message_differencer.h"
@@ -27,6 +28,141 @@ void ExpectSavedSettings(NSString* path, const Config& expected) {
   comparison.ReportDifferencesToString(&differences);
   EXPECT_TRUE(comparison.Compare(expected, actual)) << differences;
 }
+
+void AddUnknown(google::protobuf::Message* row, int number, int value) {
+  row->GetReflection()->MutableUnknownFields(row)->AddVarint(number, value);
+}
+
+int UnknownValue(const google::protobuf::Message& row, int number) {
+  const auto& fields = row.GetReflection()->GetUnknownFields(row);
+  for (int i = 0; i < fields.field_count(); ++i) {
+    const auto& field = fields.field(i);
+    if (field.number() == number) return field.varint();
+  }
+  return -1;
+}
+
+void CheckRepeatedSettings(NSString* path, MKSettingsClient* editor) {
+  // Model entries written by a version that knows an additional setting.
+  constexpr int kExtra = 17000;
+  Config profile = mozc::config::ConfigHandler::GetCopiedConfig();
+  profile.clear_english_input_exceptions();
+  const auto& managed = mozc::config::ConfigHandler::RecommendedEnglishInputExceptions().front();
+  *profile.add_english_input_exceptions() = managed;
+  AddUnknown(profile.mutable_english_input_exceptions(0), kExtra, 7);
+  auto* english = profile.add_english_input_exceptions();
+  english->set_input("roundtrip");
+  english->set_preferred("RoundTrip");
+  AddUnknown(english, kExtra, 8);
+  profile.clear_character_form_rules();
+  auto* form = profile.add_character_form_rules();
+  form->set_group("A");
+  AddUnknown(form, kExtra, 9);
+  profile.add_character_form_rules()->set_group("0");
+  auto* preset = profile.add_user_roman_table_presets();
+  preset->set_id("roundtrip");
+  preset->set_name("Before");
+  preset->set_table("aa\tあ\n");
+  AddUnknown(preset, kExtra, 10);
+  profile.clear_external_dictionary_source_options();
+  profile.clear_external_dictionary_paths();
+  profile.set_external_dictionary_path("/first.tsv");
+  for (const char* name : {"/first.tsv", "/second.tsv"}) {
+    profile.add_external_dictionary_paths(name);
+    profile.add_external_dictionary_source_options()->set_path(name);
+  }
+  AddUnknown(profile.mutable_external_dictionary_source_options(0), kExtra, 11);
+  AddUnknown(profile.mutable_external_dictionary_source_options(1), kExtra, 12);
+  constexpr int kMode = Config::ExternalDictionarySourceOptions::kMatchModeFieldNumber;
+  AddUnknown(profile.mutable_external_dictionary_source_options(0), kMode, 91);
+  AddUnknown(profile.mutable_external_dictionary_source_options(1), kMode, 92);
+  constexpr int kWindow = Config::kAppearanceEditorWindowFieldNumber;
+  constexpr int kShape = Config::ConversionStatusIndicatorStyle::kShapeFieldNumber;
+  profile.clear_appearance_editor_window();
+  AddUnknown(&profile, kWindow, 93);
+  profile.mutable_conversion_status_indicator_style()->clear_shape();
+  AddUnknown(profile.mutable_conversion_status_indicator_style(), kShape, 94);
+  mozc::config::ConfigHandler::SetConfig(profile);
+
+  NSDictionary* values = [editor load];
+  ASSERT_NE(values, nil);
+  NSMutableArray* rules = [values[@"character_form_rules"] mutableCopy];
+  id first = rules.firstObject;
+  [rules removeObjectAtIndex:0];
+  [rules addObject:first];
+  NSMutableArray* englishRows = [values[@"english_input_exceptions"] mutableCopy];
+  for (NSUInteger i = 0; i < englishRows.count; ++i) {
+    if ([englishRows[i][@"input"] isEqual:@"roundtrip"]) {
+      NSMutableDictionary* row = [englishRows[i] mutableCopy];
+      row[@"preferred"] = @"ROUNDTRIP";
+      englishRows[i] = row;
+    }
+  }
+  NSMutableDictionary* renamed = [[values[@"user_roman_table_presets"] lastObject] mutableCopy];
+  renamed[@"name"] = @"After";
+  NSArray* sources = @[@{@"path": @"/second.tsv", @"match_mode": @1},
+                       @{@"path": @"/new.tsv"},
+                       @{@"path": @"/first.tsv", @"display_name": @"First", @"match_mode": @0}];
+  NSDictionary* changes = @{@"character_form_rules": rules, @"english_input_exceptions": englishRows,
+                            @"user_roman_table_presets": @[renamed], @"external_dictionary_source_options": sources};
+  ASSERT_EQ([editor save:changes reset:NO], nil);
+  Config saved;
+  ASSERT_TRUE(ReadSettings(path, &saved));
+  EXPECT_EQ(UnknownValue(saved.character_form_rules(saved.character_form_rules_size() - 1), kExtra), 9);
+  ASSERT_EQ(saved.user_roman_table_presets_size(), 1);
+  EXPECT_EQ(saved.user_roman_table_presets(0).name(), "After");
+  EXPECT_EQ(UnknownValue(saved.user_roman_table_presets(0), kExtra), 10);
+  ASSERT_EQ(saved.external_dictionary_source_options_size(), 3);
+  const auto& reordered = saved.external_dictionary_source_options();
+  EXPECT_EQ(UnknownValue(reordered[0], kExtra), 12);
+  EXPECT_EQ(UnknownValue(reordered[0], kMode), -1);
+  EXPECT_EQ(reordered[0].match_mode(), Config::ExternalDictionarySourceOptions::EXACT_AND_PREFIX);
+  EXPECT_EQ(UnknownValue(reordered[1], kExtra), -1);
+  EXPECT_EQ(UnknownValue(reordered[2], kExtra), 11);
+  EXPECT_EQ(UnknownValue(reordered[2], kMode), 91);
+  ASSERT_GE(saved.english_input_exceptions_size(), 2);
+  EXPECT_EQ(saved.english_input_exceptions(0).input(), managed.input());
+  EXPECT_EQ(UnknownValue(saved.english_input_exceptions(0), kExtra), 7);
+  EXPECT_EQ(saved.english_input_exceptions(1).preferred(), "ROUNDTRIP");
+  EXPECT_EQ(UnknownValue(saved.english_input_exceptions(1), kExtra), 8);
+  EXPECT_EQ(UnknownValue(saved, kWindow), 93);
+  EXPECT_EQ(UnknownValue(saved.conversion_status_indicator_style(), kShape), 94);
+  mozc::config::ConfigHandler::Reload();
+  ASSERT_NE([editor load], nil);
+  ASSERT_EQ([editor save:@{@"appearance_editor_window": @2} reset:NO], nil);
+  ASSERT_TRUE(ReadSettings(path, &saved));
+  EXPECT_EQ(saved.appearance_editor_window(), 2);
+  EXPECT_EQ(UnknownValue(saved, kWindow), -1);
+  EXPECT_EQ(UnknownValue(saved.conversion_status_indicator_style(), kShape), 94);
+  ASSERT_EQ([editor save:@{@"conversion_status_indicator_style.shape": @1} reset:NO], nil);
+  ASSERT_TRUE(ReadSettings(path, &saved));
+  EXPECT_EQ(saved.conversion_status_indicator_style().shape(), 1);
+  EXPECT_EQ(UnknownValue(saved.conversion_status_indicator_style(), kShape), -1);
+  EXPECT_EQ(UnknownValue(saved.external_dictionary_source_options(2), kMode), 91);
+}
+void CheckLegacyDictionaryRename(NSString* configPath, MKSettingsClient* editor) {
+  // Only the legacy path is authoritative in this profile. Renaming its
+  // dictionary must not change other metadata or create a second path list.
+  Config dictionaries = mozc::config::ConfigHandler::GetCopiedConfig();
+  dictionaries.set_external_dictionary_path("/old.tsv");
+  dictionaries.clear_external_dictionary_paths();
+  dictionaries.clear_external_dictionary_source_options();
+  auto* inactive = dictionaries.add_external_dictionary_source_options();
+  inactive->set_path("/inactive.tsv");
+  AddUnknown(inactive, 17000, 15);
+  ASSERT_TRUE(mozc::config::ConfigHandler::SetConfig(dictionaries));
+  ASSERT_NE([editor load], nil);
+  NSDictionary* nameChange = @{@"external_dictionary_source_options":
+      @[@{@"path": @"/old.tsv", @"display_name": @"新しい表示名"}]};
+  ASSERT_EQ([editor save:nameChange reset:NO], nil);
+  Config renamed;
+  ASSERT_TRUE(ReadSettings(configPath, &renamed));
+  EXPECT_TRUE(renamed.external_dictionary_paths().empty());
+  ASSERT_EQ(renamed.external_dictionary_source_options_size(), 2);
+  EXPECT_EQ(UnknownValue(renamed.external_dictionary_source_options(0), 17000), 15);
+  EXPECT_EQ(renamed.external_dictionary_source_options(1).display_name(), "新しい表示名");
+}
+
 }  // namespace
 
 TEST(NativeSettings, PreservesProfileAndUpdatesRunningIme) {
@@ -96,7 +232,36 @@ TEST(NativeSettings, PreservesProfileAndUpdatesRunningIme) {
   }
   EXPECT_TRUE([roundtrip[@"use_dark_mode_candidate_window"] boolValue]);
   EXPECT_TRUE([roundtrip[@"candidate_ruby_font_name"] isEqual:@"Menlo"]);
-  EXPECT_TRUE([session verifyHiraganaCommit]);
+  EXPECT_TRUE([session verifyHiraganaCommitWithKey:@"Ctrl F12"]);
+  CheckLegacyDictionaryRename(configPath, editor);
+  // Older profiles can contain values the current editor no longer offers.
+  // An unrelated edit must preserve them until their own setting is corrected.
+  Config legacy = mozc::config::ConfigHandler::GetCopiedConfig();
+  legacy.set_zenz_deferred_presentation_timeout_msec(10);
+  legacy.set_session_keymap(Config::CUSTOM);
+  legacy.clear_custom_keymap_table();
+  legacy.clear_roman_table_preset_id();
+  legacy.set_custom_roman_table("a\t\tb\nb\t\ta\n");
+  legacy.set_enable_external_dictionary(true);
+  legacy.clear_external_dictionary_path();
+  legacy.clear_external_dictionary_paths();
+  legacy.clear_external_dictionary_source_options();
+  mozc::config::ConfigHandler::SetConfig(legacy);
+  NSDictionary* oldValues = [editor load];
+  ASSERT_NE(oldValues, nil);
+  EXPECT_EQ([editor save:@{@"appearance_editor_window": @2} reset:NO], nil);
+  mozc::config::ConfigHandler::Reload();
+  NSDictionary* saved = [stale load];
+  EXPECT_EQ([saved[@"appearance_editor_window"] intValue], 2);
+  EXPECT_EQ([saved[@"zenz_deferred_presentation_timeout_msec"] intValue], 10);
+  EXPECT_EQ([saved[@"session_keymap"] intValue], Config::CUSTOM);
+  EXPECT_TRUE([saved[@"custom_roman_table"] isEqual:oldValues[@"custom_roman_table"]]);
+  EXPECT_TRUE([saved[@"enable_external_dictionary"] boolValue]);
+  EXPECT_NE([stale save:@{@"zenz_deferred_presentation_timeout_msec": @49} reset:NO], nil);
+  NSDictionary* repaired = @{@"zenz_deferred_presentation_timeout_msec": @50,
+                             @"session_keymap": @3, @"enable_external_dictionary": @NO};
+  EXPECT_EQ([stale save:repaired reset:NO], nil);
+  CheckRepeatedSettings(configPath, editor);
   [session shutdown];
   EXPECT_TRUE([[NSData dataWithContentsOfFile:dictionaryPath] isEqualToData:originalDictionary]);
   EXPECT_TRUE([[NSFileManager defaultManager] removeItemAtPath:path error:nil]);

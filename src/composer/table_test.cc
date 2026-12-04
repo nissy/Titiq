@@ -89,6 +89,13 @@ class TableTest : public ::testing::Test {
   config::Config config_;
 };
 
+TEST_F(TableTest, Utf8BomDoesNotBecomePartOfFirstRomanKey) {
+  Table table;
+  ASSERT_TRUE(table.LoadFromString("\xEF\xBB\xBFka\tか\r\nki\tき\uFEFFき"));
+  EXPECT_EQ(GetResult(table, "ka"), "か");
+  EXPECT_EQ(GetResult(table, "ki"), "き\uFEFFき");
+}
+
 TEST_F(TableTest, LookUp) {
   static const struct TestCase {
     absl::string_view input;
@@ -223,6 +230,24 @@ TEST_F(TableTest, KanaCombination) {
   ASSERT_NE(entry, nullptr);
   EXPECT_EQ(entry->result(), "が");
   EXPECT_TRUE(entry->pending().empty());
+}
+
+TEST_F(TableTest, ExplicitRomanRuleOverridesDefaultKanaCombination) {
+  TableManager manager;
+  commands::Request request;
+  config_.set_custom_roman_table("か゛\t自分の出力\t\tDisplayAmbiguousResult\n");
+  auto custom = manager.GetTable(request, config_);
+  ASSERT_NE(custom, nullptr);
+  const Entry* entry = custom->LookUp("か゛");
+  ASSERT_NE(entry, nullptr);
+  EXPECT_EQ(entry->result(), "自分の出力");
+  EXPECT_TRUE(entry->attributes() & DISPLAY_AMBIGUOUS_RESULT);
+  EXPECT_EQ(GetResult(*custom, "は゜"), "ぱ");
+  config_.set_preedit_method(Config::KANA);
+  EXPECT_EQ(GetResult(*manager.GetTable(request, config_), "か゛"), "が");
+  config_.set_preedit_method(Config::ROMAN);
+  config_.clear_custom_roman_table();
+  EXPECT_EQ(GetResult(*manager.GetTable(request, config_), "か゛"), "が");
 }
 
 TEST_F(TableTest, InvalidEntryTest) {

@@ -45,6 +45,7 @@
 #include <QListWidget>
 #include <QListWidgetItem>
 #include <QSignalBlocker>
+#include <QStringDecoder>
 #include <QSizePolicy>
 #include <QAbstractItemModel>
 #include <QFileDialog>
@@ -76,10 +77,10 @@
 #include "absl/log/check.h"
 #include "absl/strings/str_split.h"
 #include "base/config_file_stream.h"
-#include "config/roman_table_presets.h"
-#include "gui/config_dialog/roman_table_rules.h"
 #include "base/util.h"
 #include "base/vlog.h"
+#include "config/roman_table_presets.h"
+#include "config/roman_table_rules.h"
 #include "gui/base/table_util.h"
 #include "gui/base/util.h"
 #include "gui/config_dialog/generic_table_editor.h"
@@ -99,6 +100,13 @@ enum {
 };
 constexpr char kRomanTableFile[] = "system://romanji-hiragana.tsv";
 constexpr char kDisplayAmbiguousResult[] = "DisplayAmbiguousResult";
+
+QString RuleCellText(const std::string& cell) {
+  // A BOM has meaning only at the start of the document. Inside a cell it
+  // represents a literal U+FEFF.
+  QStringDecoder decoder(QStringDecoder::Utf8, QStringDecoder::Flag::ConvertInitialBom);
+  return decoder(QByteArrayView(cell.data(), cell.size()));
+}
 
 bool SplitDisplayAmbiguousResultAttribute(const std::string &attributes,
                                           std::string *remaining_attributes) {
@@ -139,7 +147,7 @@ QTableWidgetItem *CreateDisplayAmbiguousResultItem(
                   Qt::ItemIsSelectable) &
                   ~Qt::ItemIsEditable);
   item->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
-  item->setData(Qt::UserRole, QString::fromStdString(remaining_attributes));
+  item->setData(Qt::UserRole, RuleCellText(remaining_attributes));
   item->setToolTip(QObject::tr(
     "まだ入力途中でも、この行の出力を先に表示します。"
     "続きの入力で別の規則に一致した場合は表示が更新されます。"));
@@ -165,6 +173,15 @@ std::vector<roman_table_rules::Rule> CollectEditorRules(
     });
   }
   return rules;
+}
+std::vector<std::string> DisplayedRomanRows(
+    const std::vector<roman_table_rules::Rule>& rules) {
+  std::vector<std::string> rows;
+  rows.reserve(rules.size());
+  for (const auto& rule : rules) {
+    rows.push_back(roman_table_rules::SerializeRow(rule));
+  }
+  return rows;
 }
 }  // namespace
 
@@ -503,11 +520,6 @@ RomanTableEditorDialog::RomanTableEditorDialog(QWidget *parent)
                    [this]() { ShowPresetLicenses(this); });
   const auto on_structure_changed = [this]() {
     if (loading_table_) return;
-    default_table_requested_ = false;
-    if (preset_id_.rfind("user:", 0) != 0) {
-      preset_id_.clear();
-      preset_snapshot_.clear();
-    }
     RefreshPresetState();
   };
   QObject::connect(table_widget->model(), &QAbstractItemModel::rowsRemoved,
@@ -520,48 +532,26 @@ RomanTableEditorDialog::RomanTableEditorDialog(QWidget *parent)
   UpdateMenuStatus();
 }
 
-std::string RomanTableEditorDialog::GetDefaultRomanTable() {
-  std::unique_ptr<std::istream> ifs(
-      ConfigFileStream::LegacyOpen(kRomanTableFile));
-  CHECK(ifs.get() != nullptr);  // should never happen
-  std::string line, result;
-  while (std::getline(*ifs, line)) {
-    if (line.empty()) {
-      continue;
-    }
-    Util::ChopReturns(&line);
-    std::vector<std::string> fields =
-        absl::StrSplit(line, '\t', absl::AllowEmpty());
-    if (fields.size() < 2) {
-      MOZC_VLOG(3) << "field size < 2";
-      continue;
-    }
-    result += fields[0];
-    result += '\t';
-    result += fields[1];
-    if (fields.size() >= 3) {
-      result += '\t';
-      result += fields[2];
-    }
-    if (fields.size() >= 4) {
-      result += '\t';
-      result += fields[3];
-    }
-    result += '\n';
-  }
-  return result;
-}
-
 bool RomanTableEditorDialog::LoadFromStream(std::istream *is) {
   CHECK(is);
   // Validate all rows *before* modifying the QTableWidget. A malformed or
   // overlong import leaves the previously edited table completely intact.
-  const roman_table_rules::ParseResult parsed =
-      roman_table_rules::Parse(*is, max_entry_size());
+  std::ostringstream source;
+  source << is->rdbuf();
+  if (is->bad() || source.bad()) return false;
+  const std::string text = source.str();
+  if (!QByteArray::fromRawData(text.data(), text.size()).isValidUtf8()) {
+    QMessageBox::warning(this, dialog_title_,
+                         tr("Invalid roman table file encoding."));
+    return false;
+  }
+  std::istringstream stream(text);
+  const auto parsed = roman_table_rules::Parse(stream, max_entry_size());
   if (!parsed.ok()) {
     QString message;
     switch (parsed.error) {
       case roman_table_rules::ParseError::kInvalidRule:
+      case roman_table_rules::ParseError::kUnusableRule:
         message = tr("Invalid roman table rule on line %1. The table was not changed.")
                       .arg(static_cast<qulonglong>(parsed.error_line));
         break;
@@ -595,13 +585,20 @@ bool RomanTableEditorDialog::LoadFromStream(std::istream *is) {
                                              &remaining_attributes);
     widget->insertRow(row);
     widget->setItem(row, 0,
-        new QTableWidgetItem(QString::fromStdString(rule.input)));
+        new QTableWidgetItem(RuleCellText(rule.input)));
     widget->setItem(row, 1,
-        new QTableWidgetItem(QString::fromStdString(rule.output)));
+        new QTableWidgetItem(RuleCellText(rule.output)));
     widget->setItem(row, 2,
-        new QTableWidgetItem(QString::fromStdString(rule.pending)));
+        new QTableWidgetItem(RuleCellText(rule.pending)));
     widget->setItem(row, 3, CreateDisplayAmbiguousResultItem(
         display_ambiguous_result, remaining_attributes));
+  }
+  SetSourceText(text);
+  *mutable_table() = text;
+  auto displayed = DisplayedRomanRows(CollectEditorRules(widget));
+  for (int row = 0; row < widget->rowCount(); ++row) {
+    BindSourceRow(parsed.rules[row].source_line - 1, row,
+                  std::move(displayed[row]));
   }
   loading_table_ = was_loading_table;
   if (importing_table_) import_loaded_ = true;
@@ -609,14 +606,18 @@ bool RomanTableEditorDialog::LoadFromStream(std::istream *is) {
   return true;
 }
 
+std::string RomanTableEditorDialog::ReadDefaultRomanTable() {
+  auto input = ConfigFileStream::OpenReadBinary(kRomanTableFile);
+  std::ostringstream contents;
+  if (!input || !(contents << input->rdbuf()) || input->bad()) return {};
+  return contents.str();
+}
+
 bool RomanTableEditorDialog::LoadDefaultRomanTable() {
-  std::unique_ptr<std::istream> ifs(
-      ConfigFileStream::LegacyOpen(kRomanTableFile));
-  CHECK(ifs);  // should never happen
-  CHECK(LoadFromStream(ifs.get()));
+  if (!LoadFromString(ReadDefaultRomanTable())) return false;
   default_table_requested_ = true;
   preset_id_.clear();
-  preset_snapshot_.clear();
+  preset_snapshot_ = table();
   RefreshPresetState();
   return true;
 }
@@ -652,7 +653,17 @@ bool RomanTableEditorDialog::Update() {
       break;
     }
   }
-  *mutable_table() = roman_table_rules::Serialize(rules);
+  std::string text = RenderRows(DisplayedRomanRows(rules));
+  std::istringstream input(text);
+  const auto checked = roman_table_rules::Parse(input, max_entry_size());
+  if (!checked.ok()) {
+    QMessageBox::warning(
+        this, dialog_title_,
+        tr("Invalid roman table rule on line %1. The table was not changed.")
+            .arg(static_cast<qulonglong>(checked.error_line)));
+    return false;
+  }
+  *mutable_table() = std::move(text);
   if (contains_capital) {
     QMessageBox::information(this, dialog_title_,
                              tr("Input fields contain capital characters. "
@@ -676,7 +687,7 @@ void RomanTableEditorDialog::UpdateMenuStatus() {
   UpdateOKButton(has_rows);
 }
 
-bool RomanTableEditorDialog::InsertRomanTableEntry(int row) {
+bool RomanTableEditorDialog::InsertRomanTableEntry(int row, bool below) {
   QTableWidget *table = mutable_table_widget();
   if (static_cast<size_t>(table->rowCount()) >= max_entry_size()) {
     QMessageBox::warning(
@@ -690,11 +701,11 @@ bool RomanTableEditorDialog::InsertRomanTableEntry(int row) {
 
   // Keep all existing rows in their original order.  The fourth column is a
   // checkable item with hidden rule attributes, not an ordinary text cell.
-  InsertEmptyItem(row);
+  InsertEmptyItem(row, below);
+  if (below) ++row;
   delete table->takeItem(row, 3);
   table->setItem(row, 3,
                  CreateDisplayAmbiguousResultItem(false, std::string()));
-  default_table_requested_ = false;
   return true;
 }
 
@@ -738,9 +749,8 @@ void RomanTableEditorDialog::OnContextMenuRequested(const QPoint &pos) {
   } else if (selected_action == above_action) {
     InsertRomanTableEntry(row);
   } else if (selected_action == below_action) {
-    InsertRomanTableEntry(row + 1);
+    InsertRomanTableEntry(row, true);
   } else if (selected_action == remove_action) {
-    default_table_requested_ = false;
     DeleteSelectedItems();
   }
 }
@@ -752,11 +762,9 @@ void RomanTableEditorDialog::OnEditMenuAction(QAction *action) {
              action == actions_[INSERT_BELOW_INDEX]) {
     const int row = mutable_table_widget()->currentRow();
     if (row >= 0) {
-      InsertRomanTableEntry(
-          row + (action == actions_[INSERT_BELOW_INDEX] ? 1 : 0));
+      InsertRomanTableEntry(row, action == actions_[INSERT_BELOW_INDEX]);
     }
   } else if (action == actions_[REMOVE_INDEX]) {
-    default_table_requested_ = false;
     DeleteSelectedItems();
   } else if (action == actions_[IMPORT_FROM_FILE_INDEX] ||
              action == actions_[RESET_INDEX]) {  // import or reset
@@ -777,6 +785,7 @@ void RomanTableEditorDialog::OnEditMenuAction(QAction *action) {
       if (import_loaded_) {
         default_table_requested_ = false;
         preset_id_.clear();
+        preset_snapshot_.clear();
         RefreshPresetState();
       }
     } else if (action == actions_[RESET_INDEX]) {
@@ -798,35 +807,24 @@ void RomanTableEditorDialog::ImportCurrentRomanTable() {
                          tr("Could not read roman table file."));
     return;
   }
-  if (file.size() >= 100 * 1024) {
+  const QByteArray bytes = file.read(100 * 1024);
+  if (bytes.size() >= 100 * 1024) {
     QMessageBox::warning(this, dialog_title_,
                          tr("Import file is too large."));
     return;
   }
-  const QByteArray bytes = file.readAll();
   if (file.error() != QFile::NoError) {
     QMessageBox::warning(this, dialog_title_,
                          tr("Could not read roman table file."));
     return;
   }
-  if (bytes.contains('\0') || QString::fromUtf8(bytes).toUtf8() != bytes) {
-    QMessageBox::warning(this, dialog_title_,
-                         tr("Invalid roman table file encoding."));
-    return;
-  }
-  std::istringstream stream(std::string(bytes.constData(), bytes.size()));
-  LoadFromStream(&stream);  // Detailed parse error is displayed once.
+  LoadImport(bytes.toStdString());  // The parser reports the failing rule.
 }
 
 void RomanTableEditorDialog::MarkRomanTableEdited(QTableWidgetItem *item) {
   (void)item;
   if (loading_table_) {
     return;
-  }
-  default_table_requested_ = false;
-  if (preset_id_.rfind("user:", 0) != 0) {
-    preset_id_.clear();
-    preset_snapshot_.clear();
   }
   RefreshPresetState();
 }
@@ -947,21 +945,32 @@ constexpr int kPersonalPresetLimit = 16;
 constexpr int kPersonalPresetMaxBytes = 64 * 1024;
 constexpr int kPersonalPresetTotalBytes = 256 * 1024;
 
-bool CheckPersonalTable(const QByteArray &bytes, QString *message,
-                        bool *duplicates) {
-  *duplicates = false;
+bool SamePresetName(const std::string& stored, const QString& proposed) {
+  const QString existing = QString::fromStdString(stored).trimmed();
+  return existing.normalized(QString::NormalizationForm_C)
+             .compare(proposed.normalized(QString::NormalizationForm_C),
+                      Qt::CaseInsensitive) == 0;
+}
+
+}  // namespace
+
+bool RomanTableEditorDialog::CheckPersonalTable(const QByteArray& bytes,
+                                                QString* message,
+                                                bool* duplicates) {
+  if (duplicates) *duplicates = false;
   if (bytes.isEmpty() || bytes.size() > kPersonalPresetMaxBytes ||
-      bytes.contains('\0') || QString::fromUtf8(bytes).toUtf8() != bytes) {
+      bytes.contains('\0') || !bytes.isValidUtf8()) {
     *message = QCoreApplication::translate(
         "mozc::gui::RomanTableEditorDialog", "Invalid preset table data.");
     return false;
   }
   std::istringstream stream(std::string(bytes.constData(), bytes.size()));
   const roman_table_rules::ParseResult parsed =
-      roman_table_rules::Parse(stream, 4000);
+      roman_table_rules::Parse(stream, roman_table_rules::kMaxPersonalRules);
   if (!parsed.ok()) {
     const char *translation = "Invalid preset table data.";
-    if (parsed.error == roman_table_rules::ParseError::kInvalidRule) {
+    if (parsed.error == roman_table_rules::ParseError::kInvalidRule ||
+        parsed.error == roman_table_rules::ParseError::kUnusableRule) {
       *message = QCoreApplication::translate(
           "mozc::gui::RomanTableEditorDialog", "Invalid preset rule on line %1.")
           .arg(static_cast<qulonglong>(parsed.error_line));
@@ -976,18 +985,15 @@ bool CheckPersonalTable(const QByteArray &bytes, QString *message,
         "mozc::gui::RomanTableEditorDialog", translation);
     return false;
   }
-  *duplicates = roman_table_rules::HasConflictingInputKeys(parsed.rules);
+  if (duplicates)
+    *duplicates = roman_table_rules::HasConflictingInputKeys(parsed.rules);
   return true;
 }
-}  // namespace
 
 void RomanTableEditorDialog::SelectPresetInEditor(int index) {
   if (preset_selector_ == nullptr || index < 0) return;
   const QString selected = preset_selector_->itemData(index).toString();
-  const QString current = default_table_requested_
-      ? QStringLiteral("default")
-      : (preset_id_.empty() ? QStringLiteral("custom")
-                            : QString::fromStdString(preset_id_));
+  const QString current = DisplayedPreset(HasRuleEdits());
   if (selected == current) return;
 
   if (selected == QStringLiteral("custom")) {
@@ -1030,6 +1036,14 @@ void RomanTableEditorDialog::SelectPresetInEditor(int index) {
     RefreshPresetState();
     return;
   }
+  QString error;
+  if (id.starts_with("user:") &&
+      !CheckPersonalTable(QByteArray::fromRawData(preset.data(), preset.size()),
+                          &error)) {
+    QMessageBox::warning(this, dialog_title_, error);
+    RefreshPresetState();
+    return;
+  }
   const std::string rules(preset.data(), preset.size());
   if (!LoadFromString(rules) || !Update()) {
     QMessageBox::warning(this, dialog_title_, tr("Could not load preset."));
@@ -1042,8 +1056,19 @@ void RomanTableEditorDialog::SelectPresetInEditor(int index) {
   RefreshPresetState();
 }
 
+QString RomanTableEditorDialog::DisplayedPreset(bool edited) const {
+  if (default_table_requested_ && !edited) return QStringLiteral("default");
+  if (!preset_id_.empty() && (!edited || preset_id_.starts_with("user:")))
+    return QString::fromStdString(preset_id_);
+  return QStringLiteral("custom");
+}
+
 bool RomanTableEditorDialog::IsUserPresetDirty() {
-  if (default_table_requested_ || preset_id_.rfind("user:", 0) != 0) {
+  return preset_id_.starts_with("user:") && HasRuleEdits();
+}
+
+bool RomanTableEditorDialog::HasRuleEdits() {
+  if (!default_table_requested_ && preset_id_.empty()) {
     return false;
   }
   const std::vector<roman_table_rules::Rule> rules =
@@ -1053,7 +1078,7 @@ bool RomanTableEditorDialog::IsUserPresetDirty() {
   for (const auto &rule : rules) {
     if (!roman_table_rules::IsValidRule(rule)) return true;
   }
-  return roman_table_rules::Serialize(rules) != preset_snapshot_;
+  return RenderRows(DisplayedRomanRows(rules)) != preset_snapshot_;
 }
 
 void RomanTableEditorDialog::OverwriteCurrentPersonalPreset() {
@@ -1105,6 +1130,9 @@ void RomanTableEditorDialog::OverwriteCurrentPersonalPreset() {
 }
 
 void RomanTableEditorDialog::RefreshPresetState() {
+  const bool edited = HasRuleEdits();
+  const bool personal_edits = edited && preset_id_.starts_with("user:");
+  const QString id = DisplayedPreset(edited);
   if (preset_selector_ != nullptr) {
     QSignalBlocker blocker(preset_selector_);
     preset_selector_->clear();
@@ -1124,26 +1152,22 @@ void RomanTableEditorDialog::RefreshPresetState() {
     }
     for (const auto &entry : personal_presets_.user_roman_table_presets()) {
       QString label = QString::fromStdString(entry.name());
-      if (preset_id_ == "user:" + entry.id() && IsUserPresetDirty()) {
+      if (preset_id_ == "user:" + entry.id() && personal_edits) {
         label += tr(" (changes not saved)");
       }
       preset_selector_->addItem(label,
           QString::fromStdString("user:" + entry.id()));
     }
-    const QString id = default_table_requested_
-        ? QStringLiteral("default")
-        : (preset_id_.empty() ? QStringLiteral("custom")
-                              : QString::fromStdString(preset_id_));
     const int selected_index = preset_selector_->findData(id);
     preset_selector_->setCurrentIndex(selected_index >= 0 ? selected_index :
         preset_selector_->findData(QStringLiteral("custom")));
   }
   QString title;
   QString detail;
-  if (default_table_requested_) {
+  if (id == QStringLiteral("default")) {
     title = tr("Standard");
     detail = tr("Uses the Mozcot standard rules.");
-  } else if (preset_id_.empty()) {
+  } else if (id == QStringLiteral("custom")) {
     title = tr("Custom");
     detail = tr("Personal edits are kept; Mozcot updates do not replace them.");
   } else if (preset_id_.rfind("user:", 0) == 0) {
@@ -1155,10 +1179,11 @@ void RomanTableEditorDialog::RefreshPresetState() {
         break;
       }
     }
-    detail = IsUserPresetDirty()
-        ? tr("Changes not saved to this preset. Save it here, or OK will use "
-             "the edited rules as Custom without changing the saved preset.")
-        : tr("Saved by you; unchanged by Mozcot updates.");
+    detail = personal_edits ? tr("Changes not saved to this preset. Save it "
+                                 "here, or OK will use "
+                                 "the edited rules as Custom without changing "
+                                 "the saved preset.")
+                            : tr("Saved by you; unchanged by Mozcot updates.");
   } else {
     if (preset_id_ == "simplified_azik") {
       title = QStringLiteral("Simplified-AZIK");
@@ -1185,7 +1210,7 @@ void RomanTableEditorDialog::RefreshPresetState() {
         personal_presets_.user_roman_table_presets_size() < kPersonalPresetLimit);
   }
   if (overwrite_preset_button_) {
-    overwrite_preset_button_->setEnabled(IsUserPresetDirty());
+    overwrite_preset_button_->setEnabled(personal_edits);
   }
   if (manage_preset_button_) {
     manage_preset_button_->setEnabled(true);
@@ -1216,8 +1241,7 @@ bool RomanTableEditorDialog::CreatePersonalPreset(
   int size = tsv.size();
   for (const auto &preset : personal_presets_.user_roman_table_presets()) {
     size += static_cast<int>(preset.table().size());
-    if (QString::fromStdString(preset.name()).compare(
-            clean, Qt::CaseInsensitive) == 0) {
+    if (SamePresetName(preset.name(), clean)) {
       QMessageBox::warning(this, dialog_title_, tr("Preset name already exists."));
       return false;
     }
@@ -1327,14 +1351,10 @@ void RomanTableEditorDialog::ManagePersonalPresets() {
           .arg(staged.user_roman_table_presets_size()).arg(kPersonalPresetLimit));
     } else {
       const auto &entry = staged.user_roman_table_presets(index);
-      int count = 0;
-      const QByteArray table_bytes(entry.table().data(),
-                                   static_cast<int>(entry.table().size()));
-      for (const QByteArray &line : table_bytes.split('\n')) {
-        if (!line.isEmpty() && !line.startsWith('#')) ++count;
-      }
+      std::istringstream stream(entry.table());
+      const auto count = roman_table_rules::Parse(stream, roman_table_rules::kMaxPersonalRules).rules.size();
       detail->setText(tr("%1 — %2 rules").arg(
-          QString::fromStdString(entry.name())).arg(count));
+          QString::fromStdString(entry.name())).arg(static_cast<qulonglong>(count)));
     }
   };
   const auto repopulate = [&](const QString &preferred_id) {
@@ -1369,7 +1389,12 @@ void RomanTableEditorDialog::ManagePersonalPresets() {
                            tr("Cannot read preset file."));
       return;
     }
-    const QByteArray bytes = file.readAll();
+    const QByteArray bytes = file.read(kPersonalPresetMaxBytes + 1);
+    if (file.error() != QFile::NoError) {
+      QMessageBox::warning(&manager, manager.windowTitle(),
+                           tr("Cannot read preset file."));
+      return;
+    }
     QString error;
     bool duplicates = false;
     if (!CheckPersonalTable(bytes, &error, &duplicates)) {
@@ -1392,8 +1417,7 @@ void RomanTableEditorDialog::ManagePersonalPresets() {
     }
     int used = bytes.size();
     for (const auto &entry : staged.user_roman_table_presets()) {
-      if (QString::fromStdString(entry.name()).compare(
-              name, Qt::CaseInsensitive) == 0) {
+      if (SamePresetName(entry.name(), name)) {
         QMessageBox::warning(&manager, manager.windowTitle(),
                              tr("Preset name already exists."));
         return;
@@ -1433,9 +1457,7 @@ void RomanTableEditorDialog::ManagePersonalPresets() {
     }
     for (int i = 0; i < staged.user_roman_table_presets_size(); ++i) {
       if (i == index) continue;
-      if (QString::fromStdString(
-              staged.user_roman_table_presets(i).name()).compare(
-                  name, Qt::CaseInsensitive) == 0) {
+      if (SamePresetName(staged.user_roman_table_presets(i).name(), name)) {
         QMessageBox::warning(&manager, manager.windowTitle(),
                              tr("Preset name already exists."));
         return;
@@ -1508,14 +1530,16 @@ bool RomanTableEditorDialog::Show(QWidget *parent,
   CHECK(preset_library);
   RomanTableEditorDialog window(parent);
   window.personal_presets_ = *preset_library;
+  auto* scope = window.findChild<QComboBox*>("romanTableSearchScope");
+  scope->setCurrentIndex(preset_library->roman_editor_search_scope());
 
   if (current_roman_table.empty()) {
-    window.LoadDefaultRomanTable();
+    if (!window.LoadDefaultRomanTable()) return false;
   } else {
-    window.LoadFromString(current_roman_table);
+    if (!window.LoadFromString(current_roman_table)) return false;
     // The config loader already replaced the snapshot with the currently
     // bundled preset. Retain its ID if no table content is changed.
-    if (!current_preset_id.empty() && window.Update()) {
+    if (!current_preset_id.empty()) {
       window.preset_id_ = current_preset_id;
       window.preset_snapshot_ = window.table();
     }
@@ -1524,15 +1548,19 @@ bool RomanTableEditorDialog::Show(QWidget *parent,
   window.RefreshPresetState();
   const bool result = (QDialog::Accepted == window.exec());
   if (result) {
+    if (scope->currentIndex() != preset_library->roman_editor_search_scope()) {
+      preset_library->set_roman_editor_search_scope(
+          static_cast<config::Config::RomanEditorSearchScope>(
+              scope->currentIndex()));
+    }
     preset_library->mutable_user_roman_table_presets()->CopyFrom(
         window.personal_presets_.user_roman_table_presets());
   }
   new_roman_table->clear();
   new_preset_id->clear();
 
-  if (result && !window.default_table_requested_ &&
-      (!window.preset_id_.empty() ||
-       window.table() != window.GetDefaultRomanTable())) {
+  if (result && (!window.default_table_requested_ ||
+                 window.table() != window.preset_snapshot_)) {
     *new_roman_table = window.table();
     // Import, deletion, resetting, checkbox edits and manual row changes
     // all become custom whenever their resulting table differs.

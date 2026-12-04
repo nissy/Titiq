@@ -948,10 +948,14 @@ class Session {
   bool ExecuteCommandName(const std::string& command_name,
                           mozc::commands::Command* command);
 
-  bool SendKeyDirectInputState(mozc::commands::Command* command);
-  bool SendKeyPrecompositionState(mozc::commands::Command* command);
-  bool SendKeyCompositionState(mozc::commands::Command* command);
-  bool SendKeyConversionState(mozc::commands::Command* command);
+  bool SendKeyDirectInputState(const commands::KeyEvent& binding_key,
+                               commands::Command* command);
+  bool SendKeyPrecompositionState(const commands::KeyEvent& binding_key,
+                                  commands::Command* command);
+  bool SendKeyCompositionState(const commands::KeyEvent& binding_key,
+                               commands::Command* command);
+  bool SendKeyConversionState(const commands::KeyEvent& binding_key,
+                              commands::Command* command);
 
   bool MoveCursorToEndInternal(mozc::commands::Command* command,
                                bool clear_undo);
@@ -963,7 +967,7 @@ class Session {
   void UpdatePreferences(mozc::commands::Command* command);
 
   // Modify input of SendKey, TestSendKey, and SendCommand.
-  void TransformInput(mozc::commands::Input* input);
+  void TransformInput(commands::Input* input, commands::KeyEvent* numpad_key = nullptr);
 
   // ensure session status is not DIRECT.
   // if session status is DIRECT, set the status to PRECOMPOSITION.

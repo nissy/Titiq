@@ -129,6 +129,18 @@ constexpr auto kQtKeyModifierNonRequiredTable =
     });
 // LINT.ThenChange(//composer/key_parser_test.cc)
 
+constexpr auto kKeypadOperators = CreateFlatMap<int, absl::string_view>({
+    {Qt::Key_Asterisk, "Multiply"}, {Qt::Key_Plus, "Add"},
+    {Qt::Key_Minus, "Subtract"}, {Qt::Key_Period, "Decimal"},
+    {Qt::Key_Slash, "Divide"},
+#ifndef _WIN32
+    {Qt::Key_Equal, "Equals"},
+#endif
+#ifdef __APPLE__
+    {Qt::Key_Enter, "Separator"},
+#endif
+});
+
 #ifdef _WIN32
 constexpr auto kWinVirtualKeyModifierNonRequiredTable = CreateFlatMap<
     DWORD, absl::string_view>({
@@ -225,6 +237,12 @@ constexpr int kEitherSideIndex = 0;
 constexpr int kLeftOnlyIndex = 1;
 constexpr int kRightOnlyIndex = 2;
 
+bool IsModifierToken(const QString &token, const QString &name) {
+  return token.compare(name, Qt::CaseInsensitive) == 0 ||
+         (name == QStringLiteral("Ctrl") &&
+          token.compare(QStringLiteral("Control"), Qt::CaseInsensitive) == 0);
+}
+
 int ModifierSideIndexFromBinding(const QStringList &tokens,
                                  const QString &generic_token,
                                  const QString &left_token,
@@ -233,9 +251,9 @@ int ModifierSideIndexFromBinding(const QStringList &tokens,
   bool has_left = false;
   bool has_right = false;
   for (const QString &token : tokens) {
-    has_generic |= token == generic_token;
-    has_left |= token == left_token;
-    has_right |= token == right_token;
+    has_generic |= IsModifierToken(token, generic_token);
+    has_left |= IsModifierToken(token, left_token);
+    has_right |= IsModifierToken(token, right_token);
   }
 
   // An externally imported binding can explicitly require both physical sides
@@ -277,7 +295,8 @@ void RewriteModifierSide(QStringList *tokens, const QString &generic_token,
   int insert_index = -1;
   for (int i = tokens->size() - 1; i >= 0; --i) {
     const QString &token = tokens->at(i);
-    if (token == generic_token || token == left_token || token == right_token) {
+    if (IsModifierToken(token, generic_token) || IsModifierToken(token, left_token) ||
+        IsModifierToken(token, right_token)) {
       insert_index = i;
       tokens->removeAt(i);
     }
@@ -362,10 +381,9 @@ KeyBindingFilter::KeyState KeyBindingFilter::Encode(QString *result) const {
   if (alt_pressed_) {
 #ifdef __APPLE__
     results << QStringLiteral("Option");
-#else   // __APPLE__
-    // Do not support and show keybindings with alt for Windows
-    // results << "Alt";
-#endif  // __APPLE__
+#else
+    results << QStringLiteral("Alt");
+#endif
   }
 
   const bool has_modifier = !results.isEmpty();
@@ -395,20 +413,18 @@ KeyBindingFilter::KeyState KeyBindingFilter::Encode(QString *result) const {
                        ? 0
                        : modifier_required_key_[0].toLatin1();
 
-  // Alt or Ctrl or these combinations
-  const bool has_non_modifier_key =
-      !modifier_non_required_key_.isEmpty() ||
-      !modifier_required_key_.isEmpty();
-
 #ifdef _WIN32
   // Modifier-only Ctrl / Shift chords are valid Windows key bindings.  They
   // are required so a captured side-specific chord such as
   // "LeftCtrl LeftShift" can be generalized to "LeftCtrl Shift" in the UI.
   // Alt remains unsupported by the Windows keybinding editor.
-  if (!has_non_modifier_key && alt_pressed_) {
+  if (alt_pressed_) {
     result_state = KeyBindingFilter::DENY_KEY;
   }
 #else   // _WIN32
+  const bool has_non_modifier_key =
+      !modifier_non_required_key_.isEmpty() ||
+      !modifier_required_key_.isEmpty();
   const bool is_explicit_left_or_right_ctrl =
       (ctrl_key_name_ == QLatin1String("LeftCtrl") ||
        ctrl_key_name_ == QLatin1String("RightCtrl"));
@@ -527,6 +543,25 @@ KeyBindingFilter::KeyState KeyBindingFilter::AddKey(const QKeyEvent &key_event,
       break;
   }
 
+  if (key_event.modifiers().testFlag(Qt::KeypadModifier)) {
+    if (qt_key >= Qt::Key_0 && qt_key <= Qt::Key_9) {
+      modifier_non_required_key_ = QStringLiteral("Numpad%1").arg(qt_key - Qt::Key_0);
+      return Encode(result);
+    }
+    if (const auto* key = kKeypadOperators.FindOrNull(qt_key)) {
+      modifier_non_required_key_ = QLatin1String(key->data(), key->size());
+      return Encode(result);
+    }
+  }
+
+#ifdef __linux__
+  // XKB reports the same key symbol for both kana modes on some keyboards.
+  if (qt_key == Qt::Key_Hiragana_Katakana && key_event.modifiers().testFlag(Qt::ShiftModifier)) {
+    modifier_non_required_key_ = QStringLiteral("Katakana");
+    return Encode(result);
+  }
+#endif
+
   // non-printable command, which doesn't require modifier keys
   if (const absl::string_view *key =
           kQtKeyModifierNonRequiredTable.FindOrNull(qt_key);
@@ -544,31 +579,7 @@ KeyBindingFilter::KeyState KeyBindingFilter::AddKey(const QKeyEvent &key_event,
     return Encode(result);
   }
 
-#elif __linux__
-  // The XKB defines three types of logical key code: "xkb::Hiragana",
-  // "xkb::Katakana" and "xkb::Hiragana_Katakana".
-  // On most of Linux distributions, any key event against physical
-  // "ひらがな/カタカナ" key is likely to be mapped into
-  // "xkb::Hiragana_Katakana" regardless of the state of shift modifier. This
-  // means that you are likely to receive "Shift + xkb::Hiragana_Katakana"
-  // rather than "xkb::Katakana" when you physically press Shift +
-  // "ひらがな/カタカナ".
-  // On the other hand, Mozc protocol expects that Shift + "ひらがな/カタカナ"
-  // key event is always interpret as "{special_key: KeyEvent::KATAKANA}"
-  // without shift modifier. This is why we have the following special treatment
-  // against "shift + XK_Hiragana_Katakana". See b/6087341 for the background
-  // information.
-  // We use |key_event.modifiers()| instead of |shift_pressed_| because
-  // |shift_pressed_| is no longer valid in the following scenario.
-  //   1. Press "Shift"
-  //   2. Press "Hiragana/Katakana"  (shift_pressed_ == true)
-  //   3. Press "Hiragana/Katakana"  (shift_pressed_ == false)
-  const bool with_shift = (key_event.modifiers() & Qt::ShiftModifier) != 0;
-  if (with_shift && (qt_key == Qt::Key_Hiragana_Katakana)) {
-    modifier_non_required_key_ = QLatin1String("Katakana");
-    return Encode(result);
-  }
-#endif  // _WIN32, __linux__
+#endif  // _WIN32
 
   if (qt_key == Qt::Key_yen) {
     // Japanese Yen mark, treat it as backslash for compatibility
@@ -664,7 +675,6 @@ KeyBindingEditor::KeyBindingEditor(QWidget *parent, QWidget *trigger_parent)
 
   // no right click
   KeyBindingLineEdit->setContextMenuPolicy(Qt::NoContextMenu);
-  KeyBindingLineEdit->setMaxLength(32);
   KeyBindingLineEdit->setAttribute(Qt::WA_InputMethodEnabled, false);
 
 #ifdef _WIN32
@@ -830,13 +840,13 @@ void KeyBindingEditor::SetBinding(const QString &binding) {
   KeyBindingLineEdit->setCursorPosition(0);
 #ifdef _WIN32
   SyncModifierSideControlsFromBinding();
+#endif  // _WIN32
 
   if (QPushButton *ok_button =
           KeyBindingEditorbuttonBox->button(QDialogButtonBox::Ok);
       ok_button != nullptr) {
     ok_button->setEnabled(!binding.trimmed().isEmpty());
   }
-#endif  // _WIN32
 }
 }  // namespace gui
 }  // namespace mozc

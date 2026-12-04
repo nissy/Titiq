@@ -72,7 +72,6 @@ config::Config::CharacterForm StringToForm(const QString &str) {
 }
 
 QString GroupToString(absl::string_view str) {
-  // if (str == "ア") {
   if (str == "ア") {
     return QObject::tr("Katakana");
   } else if (str == "0") {
@@ -83,17 +82,6 @@ QString GroupToString(absl::string_view str) {
   return QString::fromUtf8(str.data(), static_cast<int>(str.size()));
 }
 
-std::string StringToGroup(const QString &str) {
-  if (str == QObject::tr("Katakana")) {
-    // return "ア";
-    return "ア";
-  } else if (str == QObject::tr("Numbers")) {
-    return "0";
-  } else if (str == QObject::tr("Alphabets")) {
-    return "A";
-  }
-  return str.toStdString();
-}
 }  // namespace
 
 CharacterFormEditor::CharacterFormEditor(QWidget *parent)
@@ -153,7 +141,7 @@ void CharacterFormEditor::Load(const config::Config &config) {
 
     // Preedit Katakan is always FULLWIDTH
     // This item should not be editable
-    if (group == QObject::tr("Katakana")) {
+    if (rule.group() == "ア") {
       item_preedit->setFlags(Qt::NoItemFlags);  // disable flag
     }
 
@@ -181,26 +169,30 @@ void CharacterFormEditor::Load(const config::Config &config) {
 }
 
 void CharacterFormEditor::Save(config::Config *config) {
-  if (rowCount() == 0) {
-    return;
-  }
-
-  config->clear_character_form_rules();
+  const bool using_defaults = config->character_form_rules().empty();
+  config::Config defaults;
+  if (using_defaults) config::ConfigHandler::GetDefaultConfig(&defaults);
+  auto* rules = using_defaults ? defaults.mutable_character_form_rules()
+                               : config->mutable_character_form_rules();
+  bool changed = false;
   for (int row = 0; row < rowCount(); ++row) {
-    if (item(row, 0)->text().isEmpty()) {
-      continue;
+    auto* rule = rules->Mutable(row);
+    if (item(row, 1)->text() != FormToString(rule->preedit_character_form())) {
+      rule->set_preedit_character_form(StringToForm(item(row, 1)->text()));
+      rule->GetReflection()->MutableUnknownFields(rule)->DeleteByNumber(
+          rule->kPreeditCharacterFormFieldNumber);
+      changed = true;
     }
-    const std::string group = StringToGroup(item(row, 0)->text());
-    config::Config::CharacterForm preedit_form =
-        StringToForm(item(row, 1)->text());
-    config::Config::CharacterForm conversion_form =
-        StringToForm(item(row, 2)->text());
-    config::Config::CharacterFormRule *rule =
-        config->add_character_form_rules();
-    rule->set_group(group);
-    rule->set_preedit_character_form(preedit_form);
-    rule->set_conversion_character_form(conversion_form);
+    if (item(row, 2)->text() !=
+        FormToString(rule->conversion_character_form())) {
+      rule->set_conversion_character_form(StringToForm(item(row, 2)->text()));
+      rule->GetReflection()->MutableUnknownFields(rule)->DeleteByNumber(
+          rule->kConversionCharacterFormFieldNumber);
+      changed = true;
+    }
   }
+  if (using_defaults && changed)
+    config->mutable_character_form_rules()->Swap(rules);
 }
 }  // namespace gui
 }  // namespace mozc

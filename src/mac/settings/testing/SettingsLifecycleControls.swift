@@ -1,0 +1,101 @@
+// Copyright 2026 Mozcot contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+import AppKit
+import SwiftUI
+import XCTest
+
+@MainActor
+private protocol AccessibleHost {
+    func accessibleView() -> NSView
+}
+
+extension NSHostingView: AccessibleHost {
+    fileprivate func accessibleView() -> NSView {
+        NSHostingView<AnyView>(rootView: AnyView(rootView.environment(\.accessibilityEnabled, true)))
+    }
+}
+
+extension SettingsLifecycleTest {
+    func settle() { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.12)) }
+
+    func element(_ title: String, in window: NSWindow) -> AnyObject? {
+        func matches(_ item: AnyObject) -> Bool {
+            item.accessibilityLabel?() == title || item.accessibilityTitle?() == title ||
+                item.accessibilityIdentifier?() == title
+        }
+        func search(_ item: AnyObject) -> AnyObject? {
+            if matches(item) { return item }
+            if item.accessibilityRole?() == .staticText,
+               let value = (item as? NSObject)?.perform(NSSelectorFromString("accessibilityValue")),
+               value.takeUnretainedValue() as? String == title { return item }
+            for child in item.accessibilityChildren?() ?? [] {
+                if let match = search(child as AnyObject) { return match }
+            }
+            return nil
+        }
+        guard let root = window.contentView else { return nil }
+        if let hit = search(root) { return hit }
+        // A SwiftUI scroll area can expose a control by hit testing without listing it as an AX child.
+        for vertical in stride(from: root.bounds.maxY - 8, through: 0, by: -12) {
+            for horizontal in stride(from: 8, to: root.bounds.maxX, by: 16) {
+                let point = root.convert(NSPoint(x: horizontal, y: vertical), to: nil)
+                guard let hit = root.accessibilityHitTest(window.convertPoint(toScreen: point)) as AnyObject?,
+                      matches(hit) else { continue }
+                return hit
+            }
+        }
+        return nil
+    }
+
+    func press(_ title: String, in window: NSWindow) throws {
+        let control = try XCTUnwrap(element(title, in: window), title)
+        XCTAssertEqual(control.isAccessibilityEnabled?(), true, title)
+        XCTAssertEqual(control.accessibilityPerformPress?(), true, title)
+        settle()
+    }
+
+    func dismiss(_ title: String, sheet: NSWindow) throws {
+        let parent = try XCTUnwrap(sheet.sheetParent)
+        let control = try XCTUnwrap(element(title, in: sheet), title)
+        XCTAssertEqual(control.isAccessibilityEnabled?(), true, title)
+        _ = control.accessibilityPerformPress?()
+        settle()
+        XCTAssertFalse(parent.attachedSheet === sheet, title)
+    }
+
+    private func enableAccessibility(in window: NSWindow?) {
+        if let host = window?.contentView as? AccessibleHost { window?.contentView = host.accessibleView() }
+    }
+
+    func external(_ delegate: SettingsDelegate) throws -> NSWindow {
+        let fresh = delegate.externalWindow == nil
+        let externalURL = URL(string: "mozcot-settings://external-dictionary")!
+        delegate.application(NSApp, open: [externalURL])
+        if fresh { enableAccessibility(in: delegate.externalWindow) }
+        settle()
+        return try XCTUnwrap(delegate.externalWindow)
+    }
+
+    func normal(_ delegate: SettingsDelegate) throws -> NSWindow {
+        let fresh = delegate.window == nil
+        XCTAssertTrue(delegate.applicationOpenUntitledFile(NSApp))
+        if fresh { enableAccessibility(in: delegate.window) }
+        settle()
+        return try XCTUnwrap(delegate.window)
+    }
+
+    func cancelWithKeys(_ label: String, in window: NSWindow) throws {
+        for (characters, code) in [("\r", UInt16(36)), ("\u{1b}", UInt16(53))] {
+            try press(label, in: window)
+            let sheet = try XCTUnwrap(window.attachedSheet)
+            XCTAssertEqual(sheet.defaultButtonCell?.title, "キャンセル")
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber,
+                context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                isARepeat: false, keyCode: code))
+            NSApp.sendEvent(event)
+            settle()
+            XCTAssertNil(window.attachedSheet, label)
+        }
+    }
+}

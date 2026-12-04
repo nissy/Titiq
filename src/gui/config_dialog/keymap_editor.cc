@@ -36,11 +36,13 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QtGui>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <istream>
 #include <iterator>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -48,8 +50,7 @@
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
-#include "absl/strings/ascii.h"
-#include "absl/strings/str_cat.h"
+#include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
@@ -58,6 +59,7 @@
 #include "base/vlog.h"
 #include "composer/key_event_util.h"
 #include "composer/key_parser.h"
+#include "config/keymap_table.h"
 #include "gui/base/table_util.h"
 #include "gui/base/util.h"
 #include "gui/config_dialog/combobox_delegate.h"
@@ -83,8 +85,8 @@ constexpr config::Config::SessionKeymap kKeyMaps[] = {
 
 constexpr absl::string_view kKeyMapStatus[] = {
     "DirectInput", "Precomposition", "Composition",
-    "Conversion", "LiveConversion", "ZenzConversion", "Suggestion",
-    "Prediction",
+    "Conversion",  "LiveConversion", "ZenzConversion",
+    "Suggestion",  "Prediction",     "ZeroQuerySuggestion",
 };
 
 constexpr char kInsertCharacterCommand[] = "InsertCharacter";
@@ -108,21 +110,6 @@ enum {
   MENU_SIZE = 6
 };
 
-std::vector<std::string> SplitCommandSequenceForEditor(
-    const std::string& command_sequence) {
-  std::vector<std::string> result;
-
-  for (absl::string_view token :
-       absl::StrSplit(command_sequence, '|', absl::SkipEmpty())) {
-    token = absl::StripAsciiWhitespace(token);
-    if (!token.empty()) {
-      result.push_back(std::string(token));
-    }
-  }
-
-  return result;
-}
-
 QString DisplayCommandSequenceForEditor(
     const std::string& command_sequence,
     const absl::flat_hash_map<std::string, std::string>&
@@ -130,7 +117,7 @@ QString DisplayCommandSequenceForEditor(
   QStringList display_commands;
 
   for (const std::string& raw_command :
-       SplitCommandSequenceForEditor(command_sequence)) {
+       keymap::KeyMapManager::ParseCommandSequence(command_sequence)) {
     const auto it = localized_command_map.find(raw_command);
     if (raw_command.starts_with("Delay(") && raw_command.ends_with(")")) {
       display_commands << QCoreApplication::translate(
@@ -144,6 +131,45 @@ QString DisplayCommandSequenceForEditor(
 
   return display_commands.join(QString::fromUtf8(" → "));
 }
+
+// Use the same overlap check for incoming files and manually edited rows.
+class KeymapConflicts {
+ public:
+  struct Binding {
+    std::string key;
+    std::string command;
+    commands::KeyEvent event;
+    bool visible;
+  };
+
+  const Binding* Add(const std::string& mode, const std::string& key,
+                     const std::string& command,
+                     const commands::KeyEvent& event, bool visible) {
+    auto steps = keymap::KeyMapManager::ParseCommandSequence(command);
+    // Retired bindings do not execute. Keep their source lines, but they do
+    // not reserve the key. Release builds also ignore ReportBug sequences.
+    if (steps.size() == 1 && steps.front() == kEditInsertCommand) return nullptr;
+#ifdef NDEBUG
+    if (std::find(steps.begin(), steps.end(), kReportBugCommand) != steps.end())
+      return nullptr;
+#endif
+    for (auto& step : steps) {
+      step = std::string(keymap::KeyMapManager::CanonicalCommandName(step));
+    }
+    const std::string canonical = absl::StrJoin(steps, "|");
+    auto& bindings = modes_[mode == "Direct" ? "DirectInput" : mode];
+    for (const auto& binding : bindings) {
+      if ((visible || binding.visible) && binding.command != canonical &&
+          KeyEventUtil::KeyBindingPatternsOverlap(binding.event, event))
+        return &binding;
+    }
+    bindings.push_back({key, canonical, event, visible});
+    return nullptr;
+  }
+
+ private:
+  absl::flat_hash_map<std::string, std::vector<Binding>> modes_;
+};
 
 }  // namespace
 
@@ -210,7 +236,7 @@ class KeyMapEditorDialog::KeyMapValidator {
 
   bool IsVisibleCommandSequence(const std::string& command_sequence) {
     const std::vector<std::string> commands =
-        SplitCommandSequenceForEditor(command_sequence);
+        keymap::KeyMapManager::ParseCommandSequence(command_sequence);
     if (commands.empty()) {
       return false;
     }
@@ -225,7 +251,6 @@ class KeyMapEditorDialog::KeyMapValidator {
   }
 
   // Returns true if the key map entry is valid
-  // invalid keymaps are not exported/imported.
   bool IsValidEntry(absl::Span<const std::string> fields) {
     if (fields.size() < 3) {
       return false;
@@ -233,7 +258,7 @@ class KeyMapEditorDialog::KeyMapValidator {
 
 #ifdef NDEBUG
     for (const std::string& command :
-         SplitCommandSequenceForEditor(fields[2])) {
+         keymap::KeyMapManager::ParseCommandSequence(fields[2])) {
       if (command == kReportBugCommand) {
         return false;
       }
@@ -407,32 +432,68 @@ KeyMapEditorDialog::KeyMapEditorDialog(QWidget *parent)
 
 KeyMapEditorDialog::~KeyMapEditorDialog() = default;
 
-bool KeyMapEditorDialog::LoadFromStream(std::istream *is) {
-  if (is == nullptr) {
+bool KeyMapEditorDialog::LoadImport(const std::string& text) {
+  if (!QByteArray::fromRawData(text.data(), text.size()).isValidUtf8() ||
+      text.find('\0') != std::string::npos)
     return false;
-  }
-
+  std::istringstream stream(text);
+  keymap::KeyMapManager validator;
   std::string line;
-  if (!std::getline(*is, line)) {  // must have 1st line
-    return false;
+  size_t bindings = 0;
+  KeymapConflicts conflicts;
+  config::KeymapTableReader reader(stream);
+  while (reader.Read(line)) {
+    const std::vector<std::string> cells = absl::StrSplit(line, '\t');
+    commands::KeyEvent event;
+    if (++bindings > max_entry_size() || cells.size() != 3 ||
+        (cells[0] != "Direct" &&
+         std::find(std::begin(kKeyMapStatus), std::end(kKeyMapStatus),
+                   cells[0]) == std::end(kKeyMapStatus)) ||
+        !KeyParser::ParseKey(cells[1], &event) ||
+        (!validator.AddCommand(cells[0], cells[1], cells[2]) &&
+         cells[2] != kEditInsertCommand) ||
+        conflicts.Add(cells[0], cells[1], cells[2], event,
+                      validator_->IsVisibleEntry(cells))) {
+      return false;
+    }
   }
+  return bindings > 0 && LoadFromString(text);
+}
 
+bool KeyMapEditorDialog::LoadFromStream(std::istream* is) {
+  if (is == nullptr || !*is) return false;
+  std::ostringstream source;
+  source << is->rdbuf();
+  if (source.bad() || is->bad()) return false;
+  std::string text = source.str();
+  const absl::string_view body = Util::StripUtf8Bom(text);
+  const absl::string_view first_line = body.substr(0, body.find('\n'));
+  if (first_line != "status\tkey\tcommand" && first_line != "status\tkey\tcommand\r") {
+    text.insert(text.size() - body.size(), "status\tkey\tcommand\n");
+  }
+  std::istringstream stream(text);
+  std::string line;
+  std::getline(stream, line);
+  SetSourceText(text);
+  const bool sorting = mutable_table_widget()->isSortingEnabled();
+  mutable_table_widget()->setSortingEnabled(false);
+  size_t physical_line = 0;
   int row = 0;
   mutable_table_widget()->setRowCount(0);
   mutable_table_widget()->verticalHeader()->hide();
 
-  invisible_keymap_table_.clear();
+  hidden_bindings_.clear();
   direct_mode_commands_.clear();
-  while (std::getline(*is, line)) {
+  while (std::getline(stream, line)) {
+    ++physical_line;
     if (line.empty() || line[0] == '#') {
       continue;
     }
     Util::ChopReturns(&line);
 
-    std::vector<std::string> fields =
-        absl::StrSplit(line, '\t', absl::SkipEmpty());
-    if (fields.size() < 3) {
-      MOZC_VLOG(3) << "field size < 3";
+    std::vector<std::string> fields = absl::StrSplit(line, '\t');
+    if (fields.size() != 3) {
+      MOZC_VLOG(3) << "Expected three keymap columns";
       continue;
     }
 
@@ -440,25 +501,20 @@ bool KeyMapEditorDialog::LoadFromStream(std::istream *is) {
     const std::string &key = fields[1];
     const std::string &command = fields[2];
 
-    // don't accept invalid keymap entries.
-    if (!validator_->IsValidEntry(fields)) {
-      MOZC_VLOG(3) << "invalid entry.";
+    const std::string mode = status == "Direct" ? "DirectInput" : status;
+    // Preserve unavailable and future bindings in their original positions.
+    if (!validator_->IsValidEntry(fields) ||
+        !validator_->IsVisibleEntry(fields) ||
+        !normalized_status_map_.contains(tr(mode.c_str()).toStdString())) {
+      hidden_bindings_.push_back({mode, key, command});
       continue;
     }
 
-    // don't show invisible (not configurable) keymap entries.
-    if (!validator_->IsVisibleEntry(fields)) {
-      MOZC_VLOG(3) << "invalid entry to show. add to invisible_keymap_table_";
-      absl::StrAppend(&invisible_keymap_table_, status, "\t", key, "\t",
-                      command, "\n");
-      continue;
-    }
-
-    if (status == kDirectMode) {
+    if (mode == kDirectMode) {
       direct_mode_commands_.insert(key);
     }
 
-    QTableWidgetItem *status_item = new QTableWidgetItem(tr(status.c_str()));
+    QTableWidgetItem* status_item = new QTableWidgetItem(tr(mode.c_str()));
     QTableWidgetItem *key_item =
         new QTableWidgetItem(QString::fromStdString(key));
     QTableWidgetItem *command_item = new QTableWidgetItem(
@@ -469,16 +525,17 @@ bool KeyMapEditorDialog::LoadFromStream(std::istream *is) {
     mutable_table_widget()->setItem(row, 0, status_item);
     mutable_table_widget()->setItem(row, 1, key_item);
     mutable_table_widget()->setItem(row, 2, command_item);
+    BindSourceRow(physical_line, row, mode + "\t" + key + "\t" + command);
     ++row;
   }
-
+  mutable_table_widget()->setSortingEnabled(sorting);
   UpdateMenuStatus();
 
   return true;
 }
 
 bool KeyMapEditorDialog::Update() {
-  if (mutable_table_widget()->rowCount() == 0) {
+  if (mutable_table_widget()->rowCount() == 0 && hidden_bindings_.empty()) {
     QMessageBox::warning(this, windowTitle(),
                          tr("Current keymap table is empty. "
                             "You might want to import a pre-defined "
@@ -488,17 +545,16 @@ bool KeyMapEditorDialog::Update() {
 
   absl::flat_hash_set<std::string> new_direct_mode_commands;
 
-  struct ValidatedBinding {
-    std::string status;
-    std::string key;
-    std::string command;
-    commands::KeyEvent key_event;
-  };
-  std::vector<ValidatedBinding> validated_bindings;
+  KeymapConflicts conflicts;
+  std::vector<std::string> displayed;
+  keymap::KeyMapManager validator;
 
-  std::string *keymap_table = mutable_table();
-
-  *keymap_table = "status\tkey\tcommand\n";
+  for (const auto& [mode, key, command] : hidden_bindings_) {
+    commands::KeyEvent event;
+    if (KeyParser::ParseKey(key, &event) && validator.AddCommand(mode, key, command)) {
+      conflicts.Add(mode, key, command, event, false);
+    }
+  }
 
   for (int i = 0; i < mutable_table_widget()->rowCount(); ++i) {
     const std::string &i18n_status =
@@ -526,14 +582,17 @@ bool KeyMapEditorDialog::Update() {
 
     const auto status_it = normalized_status_map_.find(i18n_status);
     if (status_it == normalized_status_map_.end()) {
-      LOG(ERROR) << "Unsupported i18n status name: " << i18n_status;
-      continue;
+      QMessageBox::warning(this, windowTitle(),
+                           tr("Invalid mode on row %1.").arg(i + 1));
+      return false;
     }
     const std::string &status = status_it->second;
 
-    if (!validator_->IsVisibleCommandSequence(command)) {
-      LOG(ERROR) << "Unsupported command sequence: " << command;
-      continue;
+    if (!validator_->IsVisibleCommandSequence(command) ||
+        !validator.AddCommand(status, key, command)) {
+      QMessageBox::warning(this, windowTitle(),
+                           tr("Invalid key assignment on row %1.").arg(i + 1));
+      return false;
     }
 
     if (!validator_->IsVisibleKey(key)) {
@@ -553,15 +612,8 @@ bool KeyMapEditorDialog::Update() {
       return false;
     }
 
-    for (const ValidatedBinding &existing : validated_bindings) {
-      if (existing.status != status || existing.command == command) {
-        continue;
-      }
-      if (!KeyEventUtil::KeyBindingPatternsOverlap(existing.key_event,
-                                                   parsed_key_event)) {
-        continue;
-      }
-
+    if (const auto* existing =
+            conflicts.Add(status, key, command, parsed_key_event, true)) {
       QMessageBox::warning(
           this, windowTitle(),
           tr("Conflicting key assignments:\n"
@@ -569,23 +621,20 @@ bool KeyMapEditorDialog::Update() {
              "%3 -> %4\n\n"
              "These assignments can match the same physical key input. "
              "Choose non-overlapping left/right conditions.")
-              .arg(QString::fromStdString(existing.key))
-              .arg(QString::fromStdString(existing.command))
+              .arg(QString::fromStdString(existing->key))
+              .arg(QString::fromStdString(existing->command))
               .arg(QString::fromStdString(key))
               .arg(QString::fromStdString(command)));
       return false;
     }
 
-    validated_bindings.push_back(
-        ValidatedBinding{status, key, command, parsed_key_event});
-
-    absl::StrAppend(keymap_table, status, "\t", key, "\t", command, "\n");
+    displayed.push_back(status + "\t" + key + "\t" + command);
 
     if (status == kDirectMode) {
       new_direct_mode_commands.insert(key);
     }
   }
-  absl::StrAppend(keymap_table, invisible_keymap_table_);
+  *mutable_table() = RenderRows(displayed);
 
   if (new_direct_mode_commands != direct_mode_commands_) {
 #if defined(_WIN32) || defined(__linux__)
@@ -605,22 +654,22 @@ void KeyMapEditorDialog::UpdateMenuStatus() {
   QTableWidget *table = mutable_table_widget();
   const bool has_rows = table->rowCount() > 0;
   const bool can_insert =
-      static_cast<size_t>(table->rowCount()) < max_entry_size();
+      hidden_bindings_.size() + table->rowCount() < max_entry_size();
   const bool has_current = table->currentItem() != nullptr;
   actions_[NEW_INDEX]->setEnabled(can_insert);
   actions_[INSERT_ABOVE_INDEX]->setEnabled(has_current && can_insert);
   actions_[INSERT_BELOW_INDEX]->setEnabled(has_current && can_insert);
   actions_[REMOVE_INDEX]->setEnabled(has_rows);
-  actions_[EXPORT_TO_FILE_INDEX]->setEnabled(has_rows);
-  UpdateOKButton(has_rows);
+  actions_[EXPORT_TO_FILE_INDEX]->setEnabled(has_rows || !hidden_bindings_.empty());
+  UpdateOKButton(has_rows || !hidden_bindings_.empty());
 }
 
-bool KeyMapEditorDialog::InsertKeyMapEntry(int row) {
+bool KeyMapEditorDialog::InsertKeyMapEntry(int row, bool below) {
   QTableWidget *table = mutable_table_widget();
   if (row < 0 || row > table->rowCount()) {
     return false;
   }
-  if (static_cast<size_t>(table->rowCount()) >= max_entry_size()) {
+  if (hidden_bindings_.size() + table->rowCount() >= max_entry_size()) {
     QMessageBox::warning(
         this, windowTitle(),
         tr("You can't have more than %1 entries").arg(max_entry_size()));
@@ -629,7 +678,7 @@ bool KeyMapEditorDialog::InsertKeyMapEntry(int row) {
 
   // This temporarily suspends table sorting while inserting a complete row.
   // Do not change existing key bindings or the user-selected sort behavior.
-  InsertEmptyItem(row);
+  InsertEmptyItem(row, below);
   return true;
 }
 
@@ -658,7 +707,7 @@ void KeyMapEditorDialog::OnContextMenuRequested(const QPoint &pos) {
   QAction *remove_action =
       menu.addAction(GenericTableEditorDialog::tr("Remove entry"));
   const bool can_insert =
-      static_cast<size_t>(table->rowCount()) < max_entry_size();
+      hidden_bindings_.size() + table->rowCount() < max_entry_size();
   new_action->setEnabled(can_insert);
   above_action->setEnabled(can_insert);
   below_action->setEnabled(can_insert);
@@ -671,7 +720,7 @@ void KeyMapEditorDialog::OnContextMenuRequested(const QPoint &pos) {
   } else if (selected_action == above_action) {
     InsertKeyMapEntry(row);
   } else if (selected_action == below_action) {
-    InsertKeyMapEntry(row + 1);
+    InsertKeyMapEntry(row, true);
   } else if (selected_action == remove_action) {
     DeleteSelectedItems();
   }
@@ -692,8 +741,7 @@ void KeyMapEditorDialog::OnEditMenuAction(QAction *action) {
              action == actions_[INSERT_BELOW_INDEX]) {
     const int row = mutable_table_widget()->currentRow();
     if (row >= 0) {
-      InsertKeyMapEntry(
-          row + (action == actions_[INSERT_BELOW_INDEX] ? 1 : 0));
+      InsertKeyMapEntry(row, action == actions_[INSERT_BELOW_INDEX]);
     }
   } else if (action == actions_[REMOVE_INDEX]) {
     DeleteSelectedItems();

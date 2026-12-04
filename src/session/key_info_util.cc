@@ -31,20 +31,21 @@
 
 #include <algorithm>
 #include <istream>
-#include <memory>
+#include <map>
+#include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "absl/log/log.h"
 #include "absl/strings/str_split.h"
-#include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "base/config_file_stream.h"
-#include "base/util.h"
 #include "composer/key_event_util.h"
 #include "composer/key_parser.h"
 #include "config/config_handler.h"
+#include "config/keymap_table.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "session/keymap.h"
@@ -60,99 +61,97 @@ enum class ExtractKeyType {
   kActiveModeImeOnKey,
 };
 
-bool IsDirectModeStatus(absl::string_view status) {
-  return status == "Direct" || status == "DirectInput";
-}
+// Keep bindings by mode until overlays have replaced the primary table's keys.
+// Direct IMEOff is also used by the Windows frontend while the IME is off.
+class ModeKeys {
+ public:
+  explicit ModeKeys(ExtractKeyType type) : type_(type) {}
 
-bool ShouldExtractKey(absl::string_view status, absl::string_view command,
-                      ExtractKeyType type) {
-  switch (type) {
-    case ExtractKeyType::kDirectModeKey:
-      return IsDirectModeStatus(status);
-
-    case ExtractKeyType::kDirectModeImeOffKey:
-      return IsDirectModeStatus(status) && command == "IMEOff";
-
-    case ExtractKeyType::kActiveModeImeOnKey:
-      return !IsDirectModeStatus(status) && command == "IMEOn";
-  }
-  return false;
-}
-
-void AddKeyInformation(const commands::KeyEvent& key_event,
-                       std::vector<KeyInformation>* result) {
-  KeyInformation info;
-  if (KeyEventUtil::GetKeyInformation(key_event, &info)) {
-    result->push_back(info);
-  }
-}
-
-std::vector<KeyInformation> ExtractSortedKeysFromStream(
-    std::istream* ifs, ExtractKeyType type) {
-  std::vector<KeyInformation> result;
-
-  std::string line;
-  std::getline(*ifs, line);  // Skip the first line.
-  while (!ifs->eof()) {
-    std::getline(*ifs, line);
-    Util::ChopReturns(&line);
-    if (line.empty() || line[0] == '#') {
-      continue;
-    }
-
-    std::vector<std::string> rules =
-        absl::StrSplit(line, '\t', absl::SkipEmpty());
-    if (rules.size() != 3) {
-      LOG(ERROR) << "Invalid format: " << line;
-      continue;
-    }
-
-    const absl::string_view status = rules[0];
-    const absl::string_view key = rules[1];
-    const absl::string_view command = rules[2];
-
-    if (!ShouldExtractKey(status, command, type)) {
-      continue;
-    }
-
-    commands::KeyEvent key_event;
-    if (KeyParser::ParseKey(key, &key_event)) {
-      AddKeyInformation(key_event, &result);
+  void Read(std::istream& input) {
+    config::KeymapTableReader reader(input);
+    std::string line;
+    while (reader.Read(line)) {
+      const std::vector<std::string> fields =
+          absl::StrSplit(line, '\t', absl::SkipEmpty());
+      if (fields.size() != 3) {
+        LOG(ERROR) << "Invalid format: " << line;
+        continue;
+      }
+      const auto& mode = fields[0];
+      const bool direct = mode == "Direct" || mode == "DirectInput";
+      const bool want_direct = type_ != ExtractKeyType::kActiveModeImeOnKey;
+      if (direct != want_direct) {
+        continue;
+      }
+      commands::KeyEvent event;
+      KeyInformation key;
+      if (!KeyParser::ParseKey(fields[1], &event) ||
+          !KeyEventUtil::GetKeyInformation(event, &key)) {
+        continue;
+      }
+      auto& keys = by_mode_[direct ? "DirectInput" : mode];
+      if (type_ == ExtractKeyType::kDirectModeKey) {
+        keys.insert(key);
+        continue;
+      }
+      const auto steps = keymap::KeyMapManager::ParseCommandSequence(fields[2]);
+      const bool matches =
+          steps.size() == 1 && steps.front() == (direct ? "IMEOff" : "IMEOn");
+      if (!matches && !keys.contains(key)) continue;
+#ifdef NDEBUG
+      if (std::find(steps.begin(), steps.end(), "ReportBug") != steps.end()) {
+        continue;
+      }
+#endif
+      if (!validator_) validator_.emplace();
+      if (!validator_->AddCommand(mode, fields[1], fields[2])) continue;
+      if (matches) {
+        keys.insert(key);
+      } else {
+        keys.erase(key);
+      }
     }
   }
 
-  std::sort(result.begin(), result.end());
-  result.erase(std::unique(result.begin(), result.end()), result.end());
-  return result;
-}
-
-std::vector<KeyInformation> ExtractSortedKeysFromFile(
-    const std::string& filename, ExtractKeyType type) {
-  std::unique_ptr<std::istream> ifs(ConfigFileStream::LegacyOpen(filename));
-  if (ifs == nullptr) {
-    DLOG(FATAL) << "could not open file: " << filename;
-    return std::vector<KeyInformation>();
+  void ReadFile(Config::SessionKeymap preset) {
+    const char* filename = keymap::KeyMapManager::GetKeyMapFileName(preset);
+    if (auto input = ConfigFileStream::LegacyOpen(filename)) {
+      Read(*input);
+    } else {
+      LOG(ERROR) << "Could not open keymap: " << filename;
+    }
   }
-  return ExtractSortedKeysFromStream(ifs.get(), type);
-}
+
+  std::vector<KeyInformation> Sorted() const {
+    std::set<KeyInformation> result;
+    for (const auto& [mode, keys] : by_mode_) {
+      result.insert(keys.begin(), keys.end());
+    }
+    return {result.begin(), result.end()};
+  }
+
+ private:
+  ExtractKeyType type_;
+  std::map<std::string, std::set<KeyInformation>> by_mode_;
+  std::optional<keymap::KeyMapManager> validator_;
+};
 
 std::vector<KeyInformation> ExtractSortedKeysFromConfig(
-    const config::Config& config, ExtractKeyType type) {
-  const config::Config::SessionKeymap& keymap = config.session_keymap();
-  if (keymap == Config::CUSTOM) {
-    const std::string& custom_keymap_table = config.custom_keymap_table();
-    if (custom_keymap_table.empty()) {
-      LOG(WARNING) << "custom_keymap_table is empty. use default setting";
-      const char* default_keymapfile = keymap::KeyMapManager::GetKeyMapFileName(
-          config::ConfigHandler::GetDefaultKeyMap());
-      return ExtractSortedKeysFromFile(default_keymapfile, type);
-    }
-    std::istringstream ifs(custom_keymap_table);
-    return ExtractSortedKeysFromStream(&ifs, type);
+    const Config& config, ExtractKeyType type) {
+  ModeKeys keys(type);
+  if (config.session_keymap() == Config::CUSTOM &&
+      !config.custom_keymap_table().empty()) {
+    std::istringstream input(config.custom_keymap_table());
+    keys.Read(input);
+  } else {
+    keys.ReadFile(config.session_keymap() == Config::CUSTOM
+                      ? config::ConfigHandler::GetDefaultKeyMap()
+                      : config.session_keymap());
   }
-
-  const char* keymap_file = keymap::KeyMapManager::GetKeyMapFileName(keymap);
-  return ExtractSortedKeysFromFile(keymap_file, type);
+  for (int overlay : config.overlay_keymaps()) {
+    keys.ReadFile(static_cast<Config::SessionKeymap>(overlay));
+  }
+  return keys.Sorted();
 }
 
 }  // namespace
@@ -181,6 +180,11 @@ bool KeyInfoUtil::ContainsKey(absl::Span<const KeyInformation> sorted_keys,
     if (std::binary_search(sorted_keys.begin(), sorted_keys.end(), key_info)) {
       return true;
     }
+  }
+  if (KeyEventUtil::IsNumpadKey(key_event)) {
+    commands::KeyEvent normalized;
+    KeyEventUtil::NormalizeNumpadKey(key_event, &normalized);
+    return ContainsKey(sorted_keys, normalized);
   }
   return false;
 }

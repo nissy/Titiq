@@ -17569,6 +17569,32 @@ TEST_F(SessionTest, ShortcutFromVK) {
   EXPECT_EQ(GetComposition(command), "１");
 }
 
+TEST_F(SessionTest, ExplicitNumpadBindingPrecedesNormalizedKey) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+  SetCustomKeymapForSession(
+      "Precomposition\tCtrl Numpad0\tInsertFullSpace\n"
+      "Precomposition\tCtrl 0\tInsertHalfSpace\n"
+      "Composition\tSeparator\tCancel\n"
+      "Composition\tEnter\tCommit", &session);
+  commands::Command command;
+  ASSERT_TRUE(TestSendKey("LeftCtrl Numpad0", &session, &command));
+  EXPECT_TRUE(command.output().consumed());
+  ASSERT_TRUE(SendKey("LeftCtrl Numpad0", &session, &command));
+  EXPECT_RESULT("　", command);
+  ASSERT_TRUE(SendKey("Ctrl 0", &session, &command));
+  EXPECT_RESULT(" ", command);
+  ASSERT_TRUE(SendKey("a", &session, &command));
+  ASSERT_TRUE(SendKey("Separator", &session, &command));
+  EXPECT_FALSE(command.output().has_result());
+  EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+  ASSERT_TRUE(SendKey("a", &session, &command));
+  ASSERT_TRUE(SendKey("Enter", &session, &command));
+  EXPECT_RESULT("あ", command);
+}
+
 TEST_F(SessionTest, NumpadKey) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);

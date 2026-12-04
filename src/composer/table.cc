@@ -227,6 +227,9 @@ bool Table::InitializeWithRequestAndConfig(const commands::Request& request,
       return true;
     }
   }
+  // Kana combinations are defaults. An explicit romaji mapping for the same
+  // input must retain its output, pending input and attributes.
+  if (!LoadFromFile(kKanaCombinationTableFile)) return false;
   switch (config.preedit_method()) {
     case config::Config::ROMAN:
       result = (config.has_custom_roman_table() &&
@@ -328,12 +331,7 @@ bool Table::InitializeWithRequestAndConfig(const commands::Request& request,
     }
   }
 
-  // result should be true here.
-  CHECK(result);
-
-  // Load Kana combination rules.
-  result = LoadFromFile(kKanaCombinationTableFile);
-  return result;
+  return true;
 }
 
 bool Table::IsLoopingEntry(const absl::string_view input,
@@ -469,11 +467,20 @@ TableAttributes ParseAttributes(const absl::string_view input) {
 }
 }  // namespace
 
+const Entry* Table::AddRuleFromTsv(absl::string_view input, absl::string_view output,
+                                   absl::string_view pending, absl::string_view attributes) {
+  return AddRuleWithAttributes(input, output, pending, ParseAttributes(attributes));
+}
+
 bool Table::LoadFromStream(std::istream* is) {
   DCHECK(is);
   std::string line;
-  while (!is->eof()) {
-    std::getline(*is, line);
+  bool first_line = true;
+  while (std::getline(*is, line)) {
+    if (first_line) {
+      line = Util::StripUtf8Bom(line);
+      first_line = false;
+    }
     Util::ChopReturns(&line);
     if (line.empty()) {
       continue;
@@ -482,8 +489,7 @@ bool Table::LoadFromStream(std::istream* is) {
     const std::vector<absl::string_view> rules =
         absl::StrSplit(line, '\t', absl::AllowEmpty());
     if (rules.size() == 4) {
-      const TableAttributes attributes = ParseAttributes(rules[3]);
-      AddRuleWithAttributes(rules[0], rules[1], rules[2], attributes);
+      AddRuleFromTsv(rules[0], rules[1], rules[2], rules[3]);
     } else if (rules.size() == 3) {
       AddRule(rules[0], rules[1], rules[2]);
     } else if (rules.size() == 2) {
@@ -496,7 +502,7 @@ bool Table::LoadFromStream(std::istream* is) {
     }
   }
 
-  return true;
+  return !is->bad();
 }
 
 const Entry* Table::LookUp(const absl::string_view input) const {

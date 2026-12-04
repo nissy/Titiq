@@ -158,6 +158,9 @@ message Config {
   // custom keymap
   // TODO(taku): replace it with repeated field
   optional bytes custom_keymap_table = 42;
+  // Completed shortcut migrations for this table. Explicit editor changes
+  // already use the current format, including deliberately unbound keys.
+  optional uint32 custom_keymap_migration_version = 1077;
 
   // custom roman table
   optional bytes custom_roman_table = 43;
@@ -692,6 +695,47 @@ message Config {
   // Show ruby window during live conversion on Windows.
   optional bool show_live_conversion_ruby_window = 135 [default = false];
 
+
+  // Window selected for editing in the appearance settings.
+  enum AppearanceEditorWindow {
+    APPEARANCE_EDITOR_CANDIDATE = 0;
+    APPEARANCE_EDITOR_SUGGESTION = 1;
+    APPEARANCE_EDITOR_RUBY = 2;
+  }
+  optional AppearanceEditorWindow appearance_editor_window = 1070
+      [default = APPEARANCE_EDITOR_CANDIDATE];
+
+  // Selections restored when the macOS settings dialog or its editors reopen.
+  enum SettingsDialogCategory {
+    SETTINGS_GENERAL = 0;
+    SETTINGS_DICTIONARY = 1;
+    SETTINGS_INPUT = 2;
+    SETTINGS_APPEARANCE = 3;
+    SETTINGS_SUGGESTIONS = 4;
+    SETTINGS_PRIVACY = 5;
+    SETTINGS_OTHER = 6;
+  }
+  optional SettingsDialogCategory settings_dialog_category = 1071
+      [default = SETTINGS_GENERAL];
+  optional bool suggest_preview_candidate_selected = 1072 [default = false];
+  enum IndicatorPreviewState {
+    INDICATOR_PREVIEW_READING = 0;
+    INDICATOR_PREVIEW_MOZC = 1;
+    INDICATOR_PREVIEW_ZENZ_PENDING = 2;
+    INDICATOR_PREVIEW_ZENZ_APPLIED = 3;
+  }
+  optional IndicatorPreviewState indicator_preview_state = 1073
+      [default = INDICATOR_PREVIEW_READING];
+  // Otherwise the preset is inferred from the saved indicator style.
+  optional bool indicator_preset_explicitly_custom = 1074 [default = false];
+  enum RomanEditorSearchScope {
+    ROMAN_SEARCH_INPUT_AND_OUTPUT = 0;
+    ROMAN_SEARCH_INPUT = 1;
+    ROMAN_SEARCH_OUTPUT = 2;
+  }
+  optional RomanEditorSearchScope roman_editor_search_scope = 1075
+      [default = ROMAN_SEARCH_INPUT_AND_OUTPUT];
+  optional bool key_editor_distinguish_modifier_sides = 1076 [default = false];
 
   enum RendererWindowColorTheme {
     RENDERER_WINDOW_COLOR_LIGHT = 0;

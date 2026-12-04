@@ -30,8 +30,10 @@
 #import "mac/KeyCodeMap.h"
 
 #include <map>
+#include <utility>
 
 #import <Carbon/Carbon.h>
+#import <IOKit/hidsystem/IOLLEvent.h>
 
 #include "protocol/commands.pb.h"
 
@@ -42,6 +44,11 @@ using mozc::commands::KeyEvent;
 #include "mac/init_kanamap.h"
 #include "mac/init_specialcharmap.h"
 #include "mac/init_specialkeymap.h"
+
+static constexpr NSUInteger kBindingModifierFlags =
+    NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption |
+    NSEventModifierFlagCommand | NX_DEVICELSHIFTKEYMASK | NX_DEVICERSHIFTKEYMASK |
+    NX_DEVICELCTLKEYMASK | NX_DEVICERCTLKEYMASK | NX_DEVICELALTKEYMASK | NX_DEVICERALTKEYMASK;
 
 static const unichar kYenMark = 0xA5;
 
@@ -68,14 +75,14 @@ static const unichar kYenMark = 0xA5;
     return self;
   }
   self = [super init];
-  if (!self) {
+  if (self) {
     inputMode_ = ASCII;
   }
   return self;
 }
 
 - (void)addModifierFlags:(NSUInteger)flags toMozcKeyEvent:(KeyEvent *)keyEvent {
-  if ((flags & NSEventModifierFlagShift)) {
+  if (flags & NSEventModifierFlagShift) {
     keyEvent->add_modifier_keys(KeyEvent::SHIFT);
   }
   if (flags & NSEventModifierFlagControl) {
@@ -84,38 +91,29 @@ static const unichar kYenMark = 0xA5;
   if (flags & NSEventModifierFlagOption) {
     keyEvent->add_modifier_keys(KeyEvent::ALT);
   }
+  for (const auto& [mask, modifier] : {
+           std::pair{NX_DEVICELSHIFTKEYMASK, KeyEvent::LEFT_SHIFT},
+           std::pair{NX_DEVICERSHIFTKEYMASK, KeyEvent::RIGHT_SHIFT},
+           std::pair{NX_DEVICELCTLKEYMASK, KeyEvent::LEFT_CTRL},
+           std::pair{NX_DEVICERCTLKEYMASK, KeyEvent::RIGHT_CTRL},
+           std::pair{NX_DEVICELALTKEYMASK, KeyEvent::LEFT_ALT},
+           std::pair{NX_DEVICERALTKEYMASK, KeyEvent::RIGHT_ALT}}) {
+    if (flags & mask) keyEvent->add_modifier_keys(modifier);
+  }
 }
 
 - (BOOL)handleModifierFlagsChange:(NSEvent *)event toMozcKeyEvent:(KeyEvent *)keyEvent {
-  NSUInteger newFlags = [event modifierFlags];
-  // Clear unused modifier flag bits.
-  newFlags = newFlags &
-             (NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption);
-  if (~modifierFlags_ & newFlags) {
-    // New modifier key is pressed: overwrite |modifierFlags_|.
-    // Consider the case as follows:
-    // 1. shift and control is pressed
-    // 2. only control is released
-    // 3. alt is newly pressed
-    // At that time, modifierFlags_ should be shift+alt.
+  const NSUInteger newFlags = event.modifierFlags & kBindingModifierFlags;
+  if (newFlags & ~heldModifierFlags_) {
     modifierFlags_ = newFlags;
   }
-  // If new modifier key is not pressed (i.e. some keys are released),
-  // we do not update |modifierFlags_| at that time.  |modifierFlags_|
-  // will become 0 when all modifier keys are released.
+  heldModifierFlags_ = newFlags;
+  if (newFlags != 0 || modifierFlags_ == 0) return NO;
 
-  if (newFlags != 0) {
-    // The user is still pressing some modifier keys.
-    return NO;
-  }
-  if (newFlags == 0 && modifierFlags_ == 0) {
-    // The user released modifier keys but modifierFlags_ are already cleared.
-    // Ex: Shift -> a (send Shift-a) -> release a -> release Shift (here)
-    return NO;
-  }
-
-  [self addModifierFlags:modifierFlags_ toMozcKeyEvent:keyEvent];
+  const NSUInteger chord = modifierFlags_;
   modifierFlags_ = 0;
+  if (chord & NSEventModifierFlagCommand) return NO;
+  [self addModifierFlags:chord toMozcKeyEvent:keyEvent];
   return YES;
 }
 
@@ -145,9 +143,9 @@ static const unichar kYenMark = 0xA5;
 
   if ([event type] == NSEventTypeFlagsChanged) {
     return [self handleModifierFlagsChange:event toMozcKeyEvent:keyEvent];
-  } else {
-    modifierFlags_ = 0;
   }
+  heldModifierFlags_ = event.modifierFlags & kBindingModifierFlags;
+  modifierFlags_ = 0;
 
   NSString *inputString = [event characters];
   NSString *inputStringRaw = [event charactersIgnoringModifiers];
@@ -207,7 +205,7 @@ static const unichar kYenMark = 0xA5;
     // don't put any modifiers.
     return YES;
   }
-  [self addModifierFlags:nsModifiers toMozcKeyEvent:keyEvent];
+  [self addModifierFlags:event.modifierFlags toMozcKeyEvent:keyEvent];
   return YES;
 }
 

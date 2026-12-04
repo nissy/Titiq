@@ -43,6 +43,8 @@ load(
 )
 load("//bazel:stubs.bzl", "register_extension_info")
 
+QT_MAC_REPO_NAME = Label("@qt_mac//:qt_mac").repo_name
+
 def mozc_cc_qt_library(name, deps = [], **kwargs):
     mozc_cc_library(
         name = name,

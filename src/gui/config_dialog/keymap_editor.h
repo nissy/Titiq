@@ -32,9 +32,11 @@
 
 #include <QAbstractButton>
 #include <QWidget>
+#include <array>
 #include <istream>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "absl/container/fixed_array.h"
 #include "absl/container/flat_hash_map.h"
@@ -69,12 +71,13 @@ class KeyMapEditorDialog : public GenericTableEditorDialog {
   QLatin1String GetDefaultFilename() const override {
     return QLatin1String("keymap.txt");
   }
+  bool LoadImport(const std::string& text) override;
   bool LoadFromStream(std::istream *is) override;
   bool Update() override;
 
  private:
-  bool InsertKeyMapEntry(int row);
-  std::string invisible_keymap_table_;
+  bool InsertKeyMapEntry(int row, bool below = false);
+  std::vector<std::array<std::string, 3>> hidden_bindings_;
   // This is used for deciding whether the user has changed the settings that
   // are valid only for new applications.
   absl::flat_hash_set<std::string> direct_mode_commands_;

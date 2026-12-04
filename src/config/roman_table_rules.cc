@@ -1,27 +1,40 @@
 // Copyright 2026, Mozcot contributors.
 // SPDX-License-Identifier: BSD-3-Clause
-#include "gui/config_dialog/roman_table_rules.h"
+#include "config/roman_table_rules.h"
 
 #include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
-namespace mozc::gui::roman_table_rules {
+#include "base/strings/unicode.h"
+#include "base/util.h"
+#include "composer/table.h"
+
+namespace mozc::roman_table_rules {
 
 bool IsValidRule(const Rule& rule) {
-  return !rule.input.empty() && (!rule.output.empty() || !rule.pending.empty());
+  if (rule.input.empty() || (rule.output.empty() && rule.pending.empty()))
+    return false;
+  for (const auto* cell :
+       {&rule.input, &rule.output, &rule.pending, &rule.attributes}) {
+    if (cell->find_first_of("\t\r\n\0", 0, 4) != std::string::npos)
+      return false;
+  }
+  return true;
 }
 
 ParseResult Parse(std::istream& input, std::size_t max_rules) {
   ParseResult result;
+  composer::Table table;
   std::string line;
   std::size_t physical_line = 0;
   while (std::getline(input, line)) {
     ++physical_line;
+    if (physical_line == 1) line = Util::StripUtf8Bom(line);
     if (!line.empty() && line.back() == '\r') line.pop_back();
-    if (line.empty() || line.front() == '#') continue;
-    if (line.find('\0') != std::string::npos) {
+    if (line.empty()) continue;
+    if (line.find('\0') != std::string::npos || !strings::IsValidUtf8(line)) {
       result.error = ParseError::kInvalidRule;
       result.error_line = physical_line;
       return result;
@@ -35,6 +48,8 @@ ParseResult Parse(std::istream& input, std::size_t max_rules) {
       start = end + 1;
     }
     if (columns.size() < 2 || columns.size() > 4) {
+      // As in composer::Table, a hash-prefixed TSV rule is a mapping.
+      if (line.front() == '#') continue;
       result.error = ParseError::kInvalidRule;
       result.error_line = physical_line;
       return result;
@@ -42,6 +57,7 @@ ParseResult Parse(std::istream& input, std::size_t max_rules) {
     Rule rule{columns[0], columns[1],
               columns.size() >= 3 ? columns[2] : "",
               columns.size() >= 4 ? columns[3] : ""};
+    rule.source_line = physical_line;
     if (!IsValidRule(rule)) {
       result.error = ParseError::kInvalidRule;
       result.error_line = physical_line;
@@ -49,6 +65,12 @@ ParseResult Parse(std::istream& input, std::size_t max_rules) {
     }
     if (result.rules.size() >= max_rules) {
       result.error = ParseError::kTooManyRules;
+      result.error_line = physical_line;
+      return result;
+    }
+    if (!table.AddRuleFromTsv(rule.input, rule.output, rule.pending,
+                              rule.attributes)) {
+      result.error = ParseError::kUnusableRule;
       result.error_line = physical_line;
       return result;
     }
@@ -62,20 +84,18 @@ ParseResult Parse(std::istream& input, std::size_t max_rules) {
   return result;
 }
 
+std::string SerializeRow(const Rule& rule) {
+  std::string text = rule.input + "\t" + rule.output;
+  if (!rule.pending.empty() || !rule.attributes.empty())
+    text += "\t" + rule.pending;
+  if (!rule.attributes.empty()) text += "\t" + rule.attributes;
+  return text;
+}
+
 std::string Serialize(const std::vector<Rule>& rules) {
   std::string text;
-  for (const Rule& rule : rules) {
-    text += rule.input;
-    text += '\t';
-    text += rule.output;
-    if (!rule.pending.empty() || !rule.attributes.empty()) {
-      text += '\t';
-      text += rule.pending;
-    }
-    if (!rule.attributes.empty()) {
-      text += '\t';
-      text += rule.attributes;
-    }
+  for (const auto& rule : rules) {
+    text += SerializeRow(rule);
     text += '\n';
   }
   return text;
@@ -94,4 +114,4 @@ bool HasConflictingInputKeys(const std::vector<Rule>& rules) {
   return false;
 }
 
-}  // namespace mozc::gui::roman_table_rules
+}  // namespace mozc::roman_table_rules

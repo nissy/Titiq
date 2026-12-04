@@ -3,6 +3,7 @@
 #import "mac/settings/testing/SettingsSession.h"
 
 #include <memory>
+#include "base/hash.h"
 #include "base/system_util.h"
 #include "client/client.h"
 #include "composer/key_parser.h"
@@ -79,11 +80,11 @@ class TestClients final : public client::ClientFactoryInterface {
   }
   return _output.live_conversion() && [self key:"ESC"];
 }
-- (BOOL)verifyHiraganaCommit {
+- (BOOL)verifyHiraganaCommitWithKey:(NSString*)key {
   mozc::commands::SessionCommand reset;
   reset.set_type(mozc::commands::SessionCommand::RESET_CONTEXT);
   if (!_ime->SendCommand(reset, &_output)) return NO;
-  if (![self type:"ai"] || ![self key:"Ctrl F12"]) return NO;
+  if (![self type:"ai"] || ![self key:key.UTF8String]) return NO;
   if (!_output.has_result() && _output.has_callback()) {
     auto command = _output.callback().session_command();
     if (!_ime->SendCommand(command, &_output)) return NO;
@@ -93,6 +94,62 @@ class TestClients final : public client::ClientFactoryInterface {
     return NO;
   }
   return YES;
+}
+- (BOOL)markExternalSources {
+  auto profile = mozc::config::ConfigHandler::GetCopiedConfig();
+  if (profile.external_dictionary_source_options_size() != 2) return NO;
+  for (int i = 0; i < 2; ++i) {
+    auto* row = profile.mutable_external_dictionary_source_options(i);
+    row->clear_display_name();
+    row->clear_match_mode();
+    auto* fields = row->GetReflection()->MutableUnknownFields(row);
+    fields->Clear();
+    fields->AddVarint(17000, i + 1);
+    if (i == 0) fields->AddVarint(row->kMatchModeFieldNumber, 42);
+  }
+  return mozc::config::ConfigHandler::SetConfig(profile);
+}
+- (BOOL)markEnglishRule:(NSString*)input value:(int)value {
+  auto profile = mozc::config::ConfigHandler::GetCopiedConfig();
+  for (auto& rule : *profile.mutable_english_input_exceptions()) {
+    if (rule.input() == input.UTF8String) {
+      rule.GetReflection()->MutableUnknownFields(&rule)->AddVarint(17000, value);
+      return mozc::config::ConfigHandler::SetConfig(profile);
+    }
+  }
+  return NO;
+}
+- (BOOL)installLegacyRomanPreset:(NSData*)table {
+  auto profile = mozc::config::ConfigHandler::GetCopiedConfig();
+  profile.clear_user_roman_table_presets();
+  auto* preset = profile.add_user_roman_table_presets();
+  preset->set_id("legacy");
+  preset->set_name("Legacy");
+  preset->set_table(static_cast<const char*>(table.bytes), table.length);
+  profile.set_roman_table_preset_id("user:legacy");
+  profile.set_custom_roman_table(preset->table());
+  profile.set_roman_table_preset_snapshot_hash(mozc::CityFingerprint(preset->table()));
+  return mozc::config::ConfigHandler::SetConfig(profile);
+}
+- (BOOL)installEmptyProfile {
+  return mozc::config::ConfigHandler::SetConfig(mozc::config::Config());
+}
+- (BOOL)installRomanSearchScopeProfile {
+  mozc::config::Config profile;
+  profile.set_custom_roman_table("ka\tか");
+  profile.set_roman_editor_search_scope(mozc::config::Config::ROMAN_SEARCH_OUTPUT);
+  return mozc::config::ConfigHandler::SetConfig(profile);
+}
+- (void)reloadProfile {
+  mozc::config::ConfigHandler::Reload();
+}
+- (BOOL)installLegacyAppearanceStyle {
+  mozc::config::Config profile;
+  profile.set_candidate_ruby_font_name("Inherited");
+  auto* style = profile.mutable_conversion_status_indicator_style();
+  style->set_width(999);
+  style->GetReflection()->MutableUnknownFields(style)->AddVarint(19000, 42);
+  return mozc::config::ConfigHandler::SetConfig(profile);
 }
 - (BOOL)verifyPersistedSettings {
   mozc::config::ConfigHandler::Reload();

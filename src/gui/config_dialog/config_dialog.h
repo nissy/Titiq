@@ -38,7 +38,6 @@
 
 class QCheckBox;
 class QLabel;
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -107,9 +106,13 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   bool eventFilter(QObject *obj, QEvent *event) override;
 
  private:
+  friend class ConfigDialogPersistenceTest;
+  static bool UpdateSystemCheckbox(QCheckBox* checkbox, bool initial,
+                                   bool actual, bool (*apply)(bool));
   bool GetConfig(config::Config *config);
   commands::Output::ConfigUpdateResult SetConfig(
       const config::Config& config, config::Config* committed);
+  void WriteControls(config::Config* config) const;
   void ConvertToProto(config::Config *config) const;
   void InitializeRendererAppearanceControls();
   void UpdateConversionStatusPreview();
@@ -124,6 +127,7 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   bool IsModified() const;
 
   QWidget* conversion_status_preview_ = nullptr;
+  bool indicator_explicitly_custom_ = false;
   // The settings-only controls are added to the existing Dictionary tab.
   QCheckBox* external_dictionary_enabled_ = nullptr;
   QLabel* external_dictionary_summary_ = nullptr;
@@ -141,6 +145,7 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   std::optional<config::Config> server_config_snapshot_;
   // Editable base, including fields not represented by GUI controls.
   config::Config base_config_;
+  config::Config loaded_control_values_;
   config::Config last_applied_config_;
   bool initial_ime_hot_key_disabled_;
   bool initial_startup_enabled_;
@@ -171,8 +176,6 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   bool initial_use_custom_zenz_live_correction_underline_color_;
   uint32_t initial_zenz_live_correction_underline_color_;
 
-  std::map<QString, config::Config::SessionKeymap>
-      keymapname_sessionkeymap_map_;
 };
 
 }  // namespace gui

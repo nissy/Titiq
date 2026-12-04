@@ -34,7 +34,10 @@
 #include <QDialog>
 #include <QWidget>
 #include <cstddef>
+#include <QPersistentModelIndex>
 #include <istream>
+#include <optional>
+#include <vector>
 #include <string>
 
 #include "gui/config_dialog/ui_generic_table_editor.h"
@@ -58,7 +61,7 @@ class GenericTableEditorDialog : public QDialog,
   virtual void DeleteSelectedItems();
   virtual void OnContextMenuRequested(const QPoint &pos);
   virtual void Clicked(QAbstractButton *button);
-  virtual void InsertEmptyItem(int row);
+  virtual void InsertEmptyItem(int row, bool below = false);
   virtual void UpdateOKButton(bool status);
   virtual void Import();
   virtual void Export();
@@ -67,6 +70,14 @@ class GenericTableEditorDialog : public QDialog,
   virtual void OnEditMenuAction(QAction *action);
 
  protected:
+  // Keep comments, hidden rules, physical order and original line endings.
+  void SetSourceText(const std::string& text);
+  void BindSourceRow(size_t line, int row, std::string displayed);
+  std::string RenderRows(const std::vector<std::string>& displayed) const;
+  virtual bool LoadImport(const std::string& text) {
+    return LoadFromString(text);
+  }
+
   std::string *mutable_table();
   QTableWidget *mutable_table_widget();
   QMenu *mutable_edit_menu();
@@ -86,6 +97,15 @@ class GenericTableEditorDialog : public QDialog,
   virtual size_t max_entry_size() const;
 
  private:
+  struct SourceLine {
+    std::string text;
+    std::string ending;
+    std::optional<QPersistentModelIndex> row;
+    std::string displayed;
+  };
+  std::vector<SourceLine> source_lines_;
+  std::string source_bom_;
+  std::string newline_ = "\n";
   QMenu *edit_menu_;
   std::string table_;
   size_t column_size_;

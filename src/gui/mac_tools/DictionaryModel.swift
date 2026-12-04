@@ -30,8 +30,8 @@ public final class Lexicon: ObservableObject {
     }
     private func loadWords() {
         guard showWords, let id = selected else { words = []; return }
-        words = bridge.entries(id).enumerated().map { i, cells in
-            var entry = Word(id: i)
+        words = bridge.entries(id).enumerated().map { index, cells in
+            var entry = Word(id: index)
             entry.reading = cells[0]; entry.word = cells[1]; entry.pos = cells[2]; entry.comment = cells[3]
             return entry
         }
@@ -41,8 +41,11 @@ public final class Lexicon: ObservableObject {
             guard let id = ($0["id"] as? NSNumber)?.uint64Value, let name = $0["name"] as? String else { return nil }
             return DictionaryItem(id: id, name: name)
         }
-        if !dictionaries.contains(where: { $0.id == selected }) { selected = dictionaries.first?.id }
-        else { loadWords() }
+        if dictionaries.contains(where: { $0.id == selected }) {
+            loadWords()
+        } else {
+            selected = dictionaries.first?.id
+        }
     }
     @discardableResult public func finish(_ error: String?) -> Bool {
         refresh()
@@ -61,7 +64,8 @@ public struct WordFields: View {
     let onFinishWord: () -> Void
     let registration: Bool
     @FocusState private var focus: Int?
-    public init(_ entry: Binding<Word>, parts: [String], registration: Bool = false, onFinishWord: @escaping () -> Void = {}) {
+    public init(_ entry: Binding<Word>, parts: [String], registration: Bool = false,
+                onFinishWord: @escaping () -> Void = {}) {
         _entry = entry; self.parts = parts; self.registration = registration; self.onFinishWord = onFinishWord
     }
     private func field(_ key: WritableKeyPath<Word, String>) -> Binding<String> {
@@ -72,7 +76,7 @@ public struct WordFields: View {
         let word = TextField("単語", text: field(\.word)).accessibilityLabel("単語").focused($focus, equals: 0)
         Group {
             if registration { word; reading } else { reading; word }
-            Picker("品詞", selection: $entry.pos) { ForEach(parts,id: \.self) { Text($0).tag($0) } }
+            Picker("品詞", selection: $entry.pos) { ForEach(parts, id: \.self) { Text($0).tag($0) } }
             if !registration { TextField("コメント", text: $entry.comment).accessibilityLabel("コメント") }
         }.onChange(of: focus) { value in
             if registration && value != 0 && entry.reading.isEmpty { onFinishWord() }

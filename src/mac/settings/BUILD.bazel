@@ -1,3 +1,4 @@
+load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_swift//swift:swift_library.bzl", "swift_library")
 load("@rules_swift//swift:swift_test.bzl", "swift_test")
 load("//:build_defs.bzl", "mozc_cc_test", "mozc_objc_library", "mozc_py_binary")
@@ -8,11 +9,15 @@ mozc_objc_library(
     hdrs = ["SettingsBridge.h"],
     enable_modules = True,
     module_name = "SettingsBridge",
-    sdk_frameworks = ["Foundation"],
+    sdk_frameworks = [
+        "AppKit",
+        "Foundation",
+    ],
     deps = [
         "//base:config_file_stream",
         "//base:hash",
         "//base:init_mozc",
+        "//base:util",
         "//base/mac:mac_util",
         "//client",
         "//composer:english_input_exceptions",
@@ -21,12 +26,14 @@ mozc_objc_library(
         "//config:config_handler",
         "//config:external_dictionary_config",
         "//config:roman_table_presets",
-        "//gui/config_dialog:roman_table_rules",
+        "//config:roman_table_rules",
+        "//mac:keycode_map",
         "//protocol:commands_cc_proto",
         "//session:keymap",
         "//session:zenz_feedback_store",
         "@com_google_protobuf//:field_mask_util",
         "@com_google_protobuf//:json",
+        "@com_google_protobuf//:protobuf",
     ],
 )
 
@@ -77,14 +84,32 @@ filegroup(
     visibility = ["//gui/config_dialog:__pkg__"],
 )
 
+py_test(
+    name = "editor_help_parity_test",
+    size = "small",
+    srcs = ["testing/editor_help_parity_test.py"],
+    data = [
+        ":editor_help",
+        "//gui/base:external_dictionary_settings_dialog.cc",
+        "//gui/config_dialog:config_dialog.cc",
+    ],
+    main = "testing/editor_help_parity_test.py",
+)
+
 mozc_objc_library(
     name = "test_session",
     testonly = True,
     srcs = [
+        "testing/QtPersistenceProfile.mm",
+        "testing/SettingsDialogTestProfile.mm",
         "testing/SettingsFile.mm",
         "testing/SettingsSession.mm",
     ],
-    hdrs = ["testing/SettingsSession.h"],
+    hdrs = [
+        "testing/QtPersistenceProfile.h",
+        "testing/SettingsDialogTestProfile.h",
+        "testing/SettingsSession.h",
+    ],
     enable_modules = True,
     module_name = "SettingsTestSession",
     sdk_frameworks = ["Foundation"],
@@ -109,6 +134,7 @@ mozc_objc_library(
     deps = [
         ":bridge",
         ":test_session",
+        "//config:config_handler",
         "//protocol:config_cc_proto",
         "//protocol:user_dictionary_storage_cc_proto",
         "//testing:gunit",
@@ -129,6 +155,8 @@ mozc_cc_test(
 swift_test(
     name = "settings_file_test",
     srcs = [
+        "EditorImport.swift",
+        "EnglishDictionary.swift",
         "SettingsStore.swift",
         "testing/SettingsFileTest.swift",
     ],
@@ -144,13 +172,99 @@ swift_test(
 )
 
 swift_test(
+    name = "editor_persistence_test",
+    srcs = glob(
+        [
+            "*.swift",
+            "testing/EditorPersistence*.swift",
+        ],
+        exclude = ["SettingsApp.swift"],
+    ) + ["testing/SettingsWindowTest.swift"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":appearance_preview",
+        ":bridge",
+        ":test_session",
+    ],
+)
+
+swift_test(
+    name = "feedback_page_parity_test",
+    srcs = glob(
+        ["*.swift"],
+        exclude = ["SettingsApp.swift"],
+    ) + ["testing/FeedbackPageParityTest.swift"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":appearance_preview",
+        ":bridge",
+        ":test_session",
+    ],
+)
+
+swift_test(
+    name = "settings_dialog_parity_test",
+    srcs = glob(
+        ["*.swift"],
+        exclude = ["SettingsApp.swift"],
+    ) + [
+        "testing/SettingsDialogControls.swift",
+        "testing/SettingsDialogDictionaryTests.swift",
+        "testing/SettingsDialogParityTest.swift",
+        "testing/SettingsDialogPresetTests.swift",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":appearance_preview",
+        ":bridge",
+        ":test_session",
+    ],
+)
+
+swift_test(
+    name = "input_page_parity_test",
+    srcs = glob(
+        ["*.swift"],
+        exclude = ["SettingsApp.swift"],
+    ) + ["testing/InputPageParityTest.swift"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":appearance_preview",
+        ":bridge",
+        ":test_session",
+    ],
+)
+
+swift_test(
     name = "appearance_preview_test",
     srcs = [
+        "AppearanceControls.swift",
         "AppearancePage.swift",
         "SettingsControls.swift",
         "SettingsStore.swift",
+        "testing/AppearancePaletteControls.swift",
         "testing/AppearancePreviewTest.swift",
     ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":appearance_preview",
+        ":bridge",
+        ":test_session",
+    ],
+)
+
+swift_test(
+    name = "settings_lifecycle_test",
+    srcs = glob(["*.swift"]) + [
+        "testing/QtExactPersistenceTest.swift",
+        "testing/QtPersistenceParityTest.swift",
+        "testing/SettingsLifecycleControls.swift",
+        "testing/SettingsLifecycleTest.swift",
+    ],
+    defines = ["MOZCOT_SETTINGS_TEST"] + select({
+        ":optimized": [],
+        "//conditions:default": ["MOZCOT_DEBUG_SETTINGS"],
+    }),
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":appearance_preview",
