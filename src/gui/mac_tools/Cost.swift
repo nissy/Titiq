@@ -56,13 +56,15 @@ private struct CostView: View {
         let key = reading, maximum = limit
         DispatchQueue.global(qos: .userInitiated).async {
             let result = MKLookupCosts(key, maximum)
-            let data = (result["rows"] as? [[Any]] ?? []).enumerated().compactMap { CostRow($0.offset,$0.element) }
+            let data = (result["rows"] as? [[Any]] ?? []).enumerated().compactMap { CostRow($0.offset, $0.element) }
             var status = result["message"] as? String ?? (data.isEmpty ? "該当する辞書エントリはありません。" :
                 "\(data.count)件の辞書エントリを取得しました（辞書格納順。見出しをクリックするとソート可能）。")
             let system = result["systemTruncated"] as? Bool == true
             let user = result["userTruncated"] as? Bool == true
             if system || user {
-                status += " 注意：上限または応答サイズ制限により一部省略されています（システム:\(system ? "省略あり" : "省略なし")、ユーザー:\(user ? "省略あり" : "省略なし")）。"
+                let systemStatus = system ? "省略あり" : "省略なし"
+                let userStatus = user ? "省略あり" : "省略なし"
+                status += " 注意：上限または応答サイズ制限により一部省略されています（システム:\(systemStatus)、ユーザー:\(userStatus)）。"
             }
             let finalStatus = status
             DispatchQueue.main.async { rows = data.sorted(using: sort); message = finalStatus; busy = false }
@@ -82,7 +84,9 @@ private struct CostView: View {
             }.disabled(busy)
             Text(message).foregroundStyle(.secondary)
             Table(rows, selection: $selection, sortOrder: $sort) {
-                TableColumn("辞書", value: \.source); TableColumn("読み", value: \.reading); TableColumn("表記", value: \.word)
+                TableColumn("辞書", value: \.source)
+                TableColumn("読み", value: \.reading)
+                TableColumn("表記", value: \.word)
                 TableColumn("単語コスト", value: \.cost) { Text(String($0.cost)) }
                 TableColumn("左文脈ID", value: \.left) { Text(String($0.left)) }
                 TableColumn("右文脈ID", value: \.right) { Text(String($0.right)) }
@@ -98,6 +102,6 @@ private struct CostView: View {
 }
 @main enum CostInspector {
     @MainActor static func main() {
-        runTool("Mozcot 辞書コスト検索（読み取り専用）", size: CGSize(width: 960,height: 510)) { CostView() }
+        runTool("Mozcot 辞書コスト検索（読み取り専用）", size: CGSize(width: 960, height: 510)) { CostView() }
     }
 }

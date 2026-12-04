@@ -15,20 +15,7 @@ private final class FailingActionClient: MKSettingsClient {
 }
 
 @MainActor
-private protocol AccessibleHost {
-    func accessibleView() -> NSView
-}
-
-extension NSHostingView: AccessibleHost {
-    fileprivate func accessibleView() -> NSView {
-        NSHostingView<AnyView>(rootView: AnyView(rootView.environment(\.accessibilityEnabled, true)))
-    }
-}
-
-@MainActor
 final class SettingsLifecycleTest: XCTestCase {
-    private let externalURL = URL(string: "mozcot-settings://external-dictionary")!
-
     func testLaunchRequestsAndConcurrentClients() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -55,85 +42,9 @@ final class SettingsLifecycleTest: XCTestCase {
         try checkConcurrentSources()
         try checkQtPersistence(delegate, file: file)
     }
+}
 
-    func settle() { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.12)) }
-
-    func element(_ title: String, in window: NSWindow) -> AnyObject? {
-        func search(_ item: AnyObject) -> AnyObject? {
-            if item.accessibilityLabel?() == title || item.accessibilityTitle?() == title || item.accessibilityIdentifier?() == title { return item }
-            if item.accessibilityRole?() == .staticText,
-               let text = (item as? NSObject)?.perform(NSSelectorFromString("accessibilityValue"))?.takeUnretainedValue() as? String,
-               text == title { return item }
-            for child in item.accessibilityChildren?() ?? [] {
-                if let match = search(child as AnyObject) { return match }
-            }
-            return nil
-        }
-        guard let root = window.contentView else { return nil }
-        if let hit = search(root) { return hit }
-        // A SwiftUI scroll area can expose a control by hit testing without listing it as an AX child.
-        for y in stride(from: root.bounds.maxY - 8, through: 0, by: -12) {
-            for x in stride(from: 8, to: root.bounds.maxX, by: 16) {
-                let point = root.convert(NSPoint(x: x, y: y), to: nil)
-                guard let hit = root.accessibilityHitTest(window.convertPoint(toScreen: point)) as AnyObject?,
-                      hit.accessibilityLabel?() == title || hit.accessibilityTitle?() == title || hit.accessibilityIdentifier?() == title else { continue }
-                return hit
-            }
-        }
-        return nil
-    }
-
-    func press(_ title: String, in window: NSWindow) throws {
-        let control = try XCTUnwrap(element(title, in: window), title)
-        XCTAssertEqual(control.isAccessibilityEnabled?(), true, title)
-        XCTAssertEqual(control.accessibilityPerformPress?(), true, title)
-        settle()
-    }
-
-    func dismiss(_ title: String, sheet: NSWindow) throws {
-        let parent = try XCTUnwrap(sheet.sheetParent)
-        let control = try XCTUnwrap(element(title, in: sheet), title)
-        XCTAssertEqual(control.isAccessibilityEnabled?(), true, title)
-        _ = control.accessibilityPerformPress?()
-        settle()
-        XCTAssertFalse(parent.attachedSheet === sheet, title)
-    }
-
-    private func enableAccessibility(in window: NSWindow?) {
-        if let host = window?.contentView as? AccessibleHost { window?.contentView = host.accessibleView() }
-    }
-
-    func external(_ delegate: SettingsDelegate) throws -> NSWindow {
-        let fresh = delegate.externalWindow == nil
-        delegate.application(NSApp, open: [externalURL])
-        if fresh { enableAccessibility(in: delegate.externalWindow) }
-        settle()
-        return try XCTUnwrap(delegate.externalWindow)
-    }
-
-    func normal(_ delegate: SettingsDelegate) throws -> NSWindow {
-        let fresh = delegate.window == nil
-        XCTAssertTrue(delegate.applicationOpenUntitledFile(NSApp))
-        if fresh { enableAccessibility(in: delegate.window) }
-        settle()
-        return try XCTUnwrap(delegate.window)
-    }
-
-    private func cancelWithKeys(_ label: String, in window: NSWindow) throws {
-        for (characters, code) in [("\r", UInt16(36)), ("\u{1b}", UInt16(53))] {
-            try press(label, in: window)
-            let sheet = try XCTUnwrap(window.attachedSheet)
-            XCTAssertEqual(sheet.defaultButtonCell?.title, "キャンセル")
-            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber,
-                context: nil, characters: characters, charactersIgnoringModifiers: characters,
-                isARepeat: false, keyCode: code))
-            NSApp.sendEvent(event)
-            settle()
-            XCTAssertNil(window.attachedSheet, label)
-        }
-    }
-
+extension SettingsLifecycleTest {
     private func checkStandaloneLaunch(_ delegate: SettingsDelegate, file: URL) throws {
         let before = try Data(contentsOf: file)
         delegate.application(NSApp, open: [URL(string: "mozcot-settings://unknown")!])
@@ -190,7 +101,9 @@ final class SettingsLifecycleTest: XCTestCase {
         XCTAssertNil(delegate.externalWindow)
         let committed = try Data(contentsOf: file)
         XCTAssertNil(MKSettingsFileDifference(latest, committed, ["enable_external_dictionary": true]))
-        XCTAssertNil(MKSettingsFileDifference(before, committed, ["enable_external_dictionary": true, "suggestions_size": 7]))
+        XCTAssertNil(MKSettingsFileDifference(before, committed, [
+            "enable_external_dictionary": true, "suggestions_size": 7
+        ]))
         XCTAssertTrue(parent.isVisible)
         try press("適用", in: parent)
         let error = try XCTUnwrap(parent.attachedSheet)
@@ -309,6 +222,13 @@ final class SettingsLifecycleTest: XCTestCase {
         XCTAssertNil(delegate.window)
     }
 
+    private func scrollToBottom(_ view: NSView) {
+        if let scroll = view as? NSScrollView, let document = scroll.documentView {
+            document.scrollToVisible(NSRect(x: 0, y: document.isFlipped ? document.bounds.maxY - 2 : 0,
+                                            width: 1, height: 2))
+        } else { view.subviews.forEach(scrollToBottom) }
+    }
+
     private func checkActionFailures(_ file: URL) throws {
         let before = try Data(contentsOf: file)
         let client = FailingActionClient()
@@ -324,12 +244,6 @@ final class SettingsLifecycleTest: XCTestCase {
         }.environment(\.accessibilityEnabled, true))
         window.makeKeyAndOrderFront(nil)
         settle()
-        func scrollToBottom(_ view: NSView) {
-            if let scroll = view as? NSScrollView, let document = scroll.documentView {
-                document.scrollToVisible(NSRect(x: 0, y: document.isFlipped ? document.bounds.maxY - 2 : 0,
-                                                width: 1, height: 2))
-            } else { view.subviews.forEach(scrollToBottom) }
-        }
         try press("辞書", in: window)
         try press("ユーザー辞書を編集…", in: window)
         XCTAssertEqual(client.actions, ["dictionary_tool"])
@@ -338,7 +252,7 @@ final class SettingsLifecycleTest: XCTestCase {
             ("学習履歴のクリア…", "clearHistory", "変換サーバーが応答しません。設定を反映できませんでした。"),
             ("辞書コスト検索（読み取り専用）…", "dictionary_cost_inspector", "辞書コスト検索を起動できませんでした。"),
             ("未使用の履歴を削除…", "clearUnused", "変換サーバーが応答しません。未使用の入力履歴を削除できませんでした。"),
-            ("全入力履歴を削除…", "clearPrediction", "変換サーバーが応答しません。設定を反映できませんでした。"),
+            ("全入力履歴を削除…", "clearPrediction", "変換サーバーが応答しません。設定を反映できませんでした。")
         ] {
             if action == "dictionary_cost_inspector" {
                 scrollToBottom(try XCTUnwrap(window.contentView))
@@ -379,7 +293,8 @@ final class SettingsLifecycleTest: XCTestCase {
         XCTAssertTrue(other.save())
         XCTAssertNotNil(external.saveExternalDictionary())
         XCTAssertTrue(SettingsStore().bool("enable_external_dictionary"))
-        XCTAssertEqual(SettingsStore().rows("external_dictionary_source_options").first?["display_name"] as? String, "更新済")
+        let savedName = SettingsStore().rows("external_dictionary_source_options").first?["display_name"] as? String
+        XCTAssertEqual(savedName, "更新済")
 
         let disabled = SettingsStore()
         disabled.set("enable_external_dictionary", false)

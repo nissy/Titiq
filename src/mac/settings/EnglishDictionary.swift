@@ -28,7 +28,7 @@ struct EnglishRule: Identifiable {
     var behaviorLabel: String { mode == "auto" ? "自動英字化" : "候補のみ" }
     var enabledLabel: String { enabled ? "オン" : "オフ" }
     var originLabel: String { origin.isEmpty ? "カスタム" : "システム" }
-    var fields: [String] { [input,preferred,mode,String(enabled)] }
+    var fields: [String] { [input, preferred, mode, String(enabled)] }
     mutating func trimEditedText() {
         input = input.trimmingCharacters(in: .whitespacesAndNewlines)
         preferred = preferred.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -36,7 +36,7 @@ struct EnglishRule: Identifiable {
     var valid: Bool {
         (2...64).contains(input.utf8.count) && input.utf8.allSatisfy { (97...122).contains($0) } &&
         (1...128).contains(preferred.utf8.count) && preferred.utf8.allSatisfy { (33...126).contains($0) } &&
-        ["auto","candidate"].contains(mode)
+        ["auto", "candidate"].contains(mode)
     }
 }
 
@@ -47,9 +47,13 @@ private func hasTrailingJSONComma(_ data: Data) -> Bool {
     var followsComma = false
     for byte in data {
         if inString {
-            if escaped { escaped = false }
-            else if byte == 0x5c { escaped = true }
-            else if byte == 0x22 { inString = false }
+            if escaped {
+                escaped = false
+            } else if byte == 0x5c {
+                escaped = true
+            } else if byte == 0x22 {
+                inString = false
+            }
         } else {
             switch byte {
             case 0x09, 0x0a, 0x0d, 0x20: continue
@@ -92,9 +96,9 @@ struct EnglishDictionaryDraft {
     static func validationError(_ proposed: [EnglishRule]) -> String? {
         guard proposed.count <= maxRules else { return "規則は4096件まで登録できます。" }
         var seen: Set<String> = []
-        for r in proposed {
-            if !r.valid { return "「\(r.input)」の入力または優先表記が無効です。" }
-            if !seen.insert(r.input).inserted { return "入力「\(r.input)」が重複しています。" }
+        for rule in proposed {
+            if !rule.valid { return "「\(rule.input)」の入力または優先表記が無効です。" }
+            if !seen.insert(rule.input).inserted { return "入力「\(rule.input)」が重複しています。" }
         }
         return nil
     }
@@ -110,7 +114,8 @@ struct EnglishDictionaryDraft {
         if url.lastPathComponent.lowercased().hasSuffix(".json") {
             // Foundation also accepts UTF-16/32 and trailing commas. The dictionary format uses strict UTF-8 JSON.
             guard !data.contains(0), String(data: data, encoding: .utf8) != nil, !hasTrailingJSONComma(data),
-                  let root = try JSONSerialization.jsonObject(with: data, options: .mutableContainers) as? [String: Any],
+                  let root = try JSONSerialization.jsonObject(with: data, options: .mutableContainers)
+                    as? [String: Any],
                   let version = root["schema_version"] as? NSNumber, CFGetTypeID(version) != CFBooleanGetTypeID(),
                   version.doubleValue == 1, let entries = root["rules"] as? [[String: Any]] else {
                 throw EditorInputError("JSONの形式、必須項目、スキーマのバージョンを確認してください。")
@@ -128,7 +133,8 @@ struct EnglishDictionaryDraft {
             guard var text = String(data: data, encoding: .utf8) else { throw EditorInputError("UTF-8のTSVを選択してください。") }
             if text.first == "\u{feff}" { text.removeFirst() }
             let lines = text.components(separatedBy: "\n")
-            guard lines.first?.trimmingCharacters(in: .whitespacesAndNewlines) == "input\tpreferred\tmode\tenabled" else {
+            let header = lines.first?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard header == "input\tpreferred\tmode\tenabled" else {
                 throw EditorInputError("TSVの見出しを確認してください。")
             }
             rules = try lines.dropFirst().enumerated().compactMap { index, raw in
@@ -150,8 +156,7 @@ struct EnglishDictionaryDraft {
         if let error = Self.validationError(proposed) { throw EditorInputError(error) }
         let indices = Dictionary(uniqueKeysWithValues: proposed.indices.map { (proposed[$0].input, $0) })
         for rule in imported {
-            if let i = indices[rule.input] { proposed[i] = rule }
-            else { proposed.append(rule) }
+            if let index = indices[rule.input] { proposed[index] = rule } else { proposed.append(rule) }
         }
         if let error = Self.validationError(proposed) { throw EditorInputError(error) }
         rules = proposed
@@ -183,22 +188,28 @@ struct EnglishDictionaryDraft {
 
     mutating func edit(_ edited: EnglishRule) {
         var rule = edited
-        if let i = rules.firstIndex(where: { $0.id == edited.id }) {
+        if let index = rules.firstIndex(where: { $0.id == edited.id }) {
             if let original = originalRules[edited.id], !original.origin.isEmpty,
-               original.fields == edited.fields || catalog.contains(where: { $0.origin == original.origin && $0.fields == edited.fields }) {
+               original.fields == edited.fields || catalog.contains(where: {
+                   $0.origin == original.origin && $0.fields == edited.fields
+               }) {
                 rule.origin = original.origin
-            } else if rules[i].fields != edited.fields { rule.origin = "" }
-            rules[i] = rule
+            } else if rules[index].fields != edited.fields { rule.origin = "" }
+            rules[index] = rule
         } else { rules.append(rule) }
     }
 
     func stage(in store: SettingsStore) -> String? {
         let originalSuppressed = Set(store.values["suppressed_english_preset_ids"] as? [String] ?? [])
         var removed = suppressed
-        let kept = Set(rules.map(\.origin).filter { !$0.isEmpty }), inputs = Set(rules.map(\.input)), official = Set(catalog.map(\.origin))
+        let kept = Set(rules.map(\.origin).filter { !$0.isEmpty })
+        let inputs = Set(rules.map(\.input))
+        let official = Set(catalog.map(\.origin))
         for old in originalRules.values {
             if !old.origin.isEmpty && !kept.contains(old.origin) { removed.insert(old.origin) }
-            if old.origin.isEmpty && official.contains(old.input) && !inputs.contains(old.input) { removed.insert(old.input) }
+            if old.origin.isEmpty && official.contains(old.input) && !inputs.contains(old.input) {
+                removed.insert(old.input)
+            }
         }
         removed.subtract(kept)
         if let error = Self.validationError(rules) { return error }

@@ -48,7 +48,9 @@ final class InputPageParityTest: XCTestCase {
         try checkInputEdits(store, file: file)
         try checkSuggestionCount(file)
     }
+}
 
+extension InputPageParityTest {
     private func refresh() {
         window.contentView?.layoutSubtreeIfNeeded()
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
@@ -105,7 +107,9 @@ final class InputPageParityTest: XCTestCase {
         XCTAssertTrue(control.sendAction(control.action, to: control.target))
         refresh()
     }
+}
 
+extension InputPageParityTest {
     private func checkLegacyTimeout(_ store: SettingsStore, file: URL) throws {
         let originalFile = try Data(contentsOf: file)
         let waitLabel = "Zenz 補正開始後の最大待機時間"
@@ -137,7 +141,29 @@ final class InputPageParityTest: XCTestCase {
 
     private func checkInputEdits(_ store: SettingsStore, file: URL) throws {
         let before = try Data(contentsOf: file)
+        let visible = String(longProfile.prefix(128))
+        try checkDelayAndProfile(store, visible: visible)
+        XCTAssertEqual(try Data(contentsOf: file), before)
+        try checkWaitField(store, file: file, before: before)
+        try checkDependentControls(store)
+        open(store)
+        try press("適用")
+        let applied = try Data(contentsOf: file)
+        XCTAssertNil(MKSettingsFileDifference(before, applied, [
+            "zenz_deferred_presentation_timeout_msec": 300, "use_direct_commit": true,
+            "auto_conversion_key": futureBit | 5, "direct_commit_key": futureBit,
+            "use_zenz_auto_block_rejected_correction": false, "use_zenz_live_correction_right_context": false
+        ]))
+        try step("ライブ変換の遅延", by: -1)
+        try press("キャンセル")
+        open(SettingsStore())
+        XCTAssertEqual(try field("ライブ変換の遅延").stringValue, "1000")
+        XCTAssertEqual(try field("プロファイル").stringValue, visible)
+        XCTAssertEqual(try field("Zenz 補正開始後の最大待機時間").stringValue, "300")
+        XCTAssertEqual(try Data(contentsOf: file), applied)
+    }
 
+    private func checkDelayAndProfile(_ store: SettingsStore, visible: String) throws {
         XCTAssertEqual(try field("ライブ変換の遅延").stringValue, "1000")
         try step("ライブ変換の遅延", by: -1)
         XCTAssertEqual(store.number("live_conversion_delay_msec"), 999)
@@ -154,7 +180,6 @@ final class InputPageParityTest: XCTestCase {
         }
         XCTAssertFalse(store.dirty)
         let profile = try field("プロファイル")
-        let visible = String(longProfile.prefix(128))
         XCTAssertEqual(profile.stringValue, visible)
         try replace(profile, "X", range: NSRange(location: 0, length: 0))
         XCTAssertEqual(profile.stringValue, visible)
@@ -165,8 +190,9 @@ final class InputPageParityTest: XCTestCase {
         XCTAssertEqual(store.string("zenz_live_correction_profile"), kana)
         try replace(profile, visible)
         XCTAssertFalse(store.dirty)
-        XCTAssertEqual(try Data(contentsOf: file), before)
+    }
 
+    private func checkWaitField(_ store: SettingsStore, file: URL, before: Data) throws {
         try step("Zenz 補正開始後の最大待機時間", by: 1)
         XCTAssertEqual(store.number("zenz_deferred_presentation_timeout_msec"), 300)
         let waitField = try field("Zenz 補正開始後の最大待機時間")
@@ -192,7 +218,9 @@ final class InputPageParityTest: XCTestCase {
         store.error = nil
         try replace(waitField, "300")
         XCTAssertTrue(window.makeFirstResponder(nil))
+    }
 
+    private func checkDependentControls(_ store: SettingsStore) throws {
         // Host the complete page so its off-screen SwiftUI controls can be operated together.
         window.contentView = NSHostingView(rootView: VStack { InputPage(store: store) {} }
             .environment(\.accessibilityEnabled, true))
@@ -232,22 +260,6 @@ final class InputPageParityTest: XCTestCase {
         let selected = (unknown as? NSObject)?.perform(NSSelectorFromString("accessibilityValue"))
         XCTAssertEqual(selected?.takeUnretainedValue() as? String, "不明")
         XCTAssertEqual(try element("character_form.1.preedit_character_form").isAccessibilityEnabled?(), false)
-        open(store)
-        try press("適用")
-        let applied = try Data(contentsOf: file)
-        XCTAssertNil(MKSettingsFileDifference(before, applied, [
-            "zenz_deferred_presentation_timeout_msec": 300, "use_direct_commit": true,
-            "auto_conversion_key": futureBit | 5, "direct_commit_key": futureBit,
-            "use_zenz_auto_block_rejected_correction": false, "use_zenz_live_correction_right_context": false,
-        ]))
-        try step("ライブ変換の遅延", by: -1)
-        try press("キャンセル")
-        open(SettingsStore())
-        XCTAssertEqual(try field("ライブ変換の遅延").stringValue, "1000")
-        XCTAssertEqual(try field("プロファイル").stringValue, visible)
-        XCTAssertEqual(try field("Zenz 補正開始後の最大待機時間").stringValue, "300")
-        XCTAssertEqual(try Data(contentsOf: file), applied)
-
     }
 
     private func checkSuggestionCount(_ file: URL) throws {

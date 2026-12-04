@@ -23,7 +23,7 @@ struct EditorSheet: View {
 struct EditorFooter: View {
     @Environment(\.dismiss) private var dismiss
     var canSave = true
-    var close: (() -> Void)? = nil
+    var close: (() -> Void)?
     let save: () -> Bool
     private func finish() {
         if let close { close() } else { dismiss() }
@@ -45,8 +45,11 @@ struct EditorFooter: View {
     let dialog = NSAlert()
     dialog.messageText = message
     dialog.addButton(withTitle: "閉じる")
-    if let window = NSApp.keyWindow { dialog.beginSheetModal(for: window) }
-    else { DispatchQueue.main.async { dialog.runModal() } }
+    if let window = NSApp.keyWindow {
+        dialog.beginSheetModal(for: window)
+    } else {
+        DispatchQueue.main.async { dialog.runModal() }
+    }
     return false
 }
 
@@ -148,8 +151,7 @@ func writeDocument(_ contents: Data?, as name: String, chooseFile: (String) -> U
         return
     }
     guard let file = chooseFile(name) else { return }
-    do { try contents.write(to: file, options: .atomic) }
-    catch { editorError(error.localizedDescription) }
+    do { try contents.write(to: file, options: .atomic) } catch { editorError(error.localizedDescription) }
 }
 
 func copyText(_ text: String) {
@@ -247,11 +249,12 @@ struct RuleDocument {
         var ids = rowIDs.makeIterator()
         var hidden = 0
         lines = parts.enumerated().map { index, part in
-            let cr = part.last == 13
-            let ending = (cr ? "\r" : "") + (index < parts.count - 1 ? "\n" : "")
-            let bytes = cr ? part.dropLast() : part
+            let hasCarriageReturn = part.last == 13
+            let ending = (hasCarriageReturn ? "\r" : "") + (index < parts.count - 1 ? "\n" : "")
+            let bytes = hasCarriageReturn ? part.dropLast() : part
             guard let body = decodeTableBytes(bytes) else {
-                if format == .storedKeymap, bytes.first != 35, bytes.split(separator: 9, omittingEmptySubsequences: false).count == 3 {
+                if format == .storedKeymap, bytes.first != 35,
+                   bytes.split(separator: 9, omittingEmptySubsequences: false).count == 3 {
                     hidden += 1
                 }
                 return Line(body: "", ending: ending, bytes: bytes, row: nil)
@@ -274,12 +277,13 @@ struct RuleDocument {
         hiddenBindings = hidden
     }
 
-    private func sameRule(_ a: RuleRow, _ b: RuleRow) -> Bool {
-        if a.hasSameCells(as: b) { return true }
-        guard format == .roman, a.cells.count == 4, b.cells.count == 4,
-              a.cells.prefix(3).elementsEqual(b.cells.prefix(3), by: { $0.utf8.elementsEqual($1.utf8) }) else { return false }
+    private func sameRule(_ original: RuleRow, _ edited: RuleRow) -> Bool {
+        if original.hasSameCells(as: edited) { return true }
+        guard format == .roman, original.cells.count == 4, edited.cells.count == 4,
+              original.cells.prefix(3).elementsEqual(edited.cells.prefix(3), by: { $0.utf8.elementsEqual($1.utf8) })
+        else { return false }
         // The composer treats the last column as a set of space-separated flags.
-        return Set(a.cells[3].split(separator: " ")) == Set(b.cells[3].split(separator: " "))
+        return Set(original.cells[3].split(separator: " ")) == Set(edited.cells[3].split(separator: " "))
     }
 
     mutating func insert(_ row: RuleRow, into edited: inout [RuleRow], at position: RuleInsertion) {
@@ -289,7 +293,7 @@ struct RuleDocument {
     }
 
     func render(_ edited: [RuleRow]) -> String {
-        String(decoding: renderData(edited), as: UTF8.self)
+        tableText(repairingUTF8: renderData(edited))
     }
 
     func renderData(_ edited: [RuleRow]) -> Data {
@@ -327,35 +331,37 @@ struct RuleList: View {
     let rows: [RuleRow]
     @Binding var selection: Set<UUID>
     let display: (RuleRow) -> [String]
-    var highlighted: UUID? = nil
-    var sort: ((Int) -> Void)? = nil
-    var insert: ((RuleInsertion) -> Void)? = nil
+    var highlighted: UUID?
+    var sort: ((Int) -> Void)?
+    var insert: ((RuleInsertion) -> Void)?
     var canInsert = true
-    var remove: ((Set<UUID>) -> Void)? = nil
+    var remove: ((Set<UUID>) -> Void)?
     let edit: (RuleRow) -> Void
     private func columns(_ cells: [String]) -> some View {
         HStack {
-            ForEach(titles.indices, id: \.self) { i in
-                Text(cells.indices.contains(i) ? cells[i] : "").lineLimit(1)
+            ForEach(titles.indices, id: \.self) { index in
+                Text(cells.indices.contains(index) ? cells[index] : "").lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
     var body: some View {
         HStack {
-            ForEach(titles.indices, id: \.self) { i in
+            ForEach(titles.indices, id: \.self) { index in
                 if let sort {
-                    Button(titles[i]) { sort(i) }.buttonStyle(.plain)
+                    Button(titles[index]) { sort(index) }.buttonStyle(.plain)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    Text(titles[i]).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(titles[index]).frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }.font(.caption.weight(.semibold)).padding(.horizontal, 12)
         List(rows, selection: $selection) { row in
             let item = columns(display(row))
                 .overlay {
-                    if highlighted == row.id { Rectangle().strokeBorder(Color.accentColor, lineWidth: 2).allowsHitTesting(false) }
+                    if highlighted == row.id {
+                        Rectangle().strokeBorder(Color.accentColor, lineWidth: 2).allowsHitTesting(false)
+                    }
                 }
                 .tag(row.id).contentShape(Rectangle())
                 .onTapGesture(count: 2) { selection = [row.id]; edit(row) }

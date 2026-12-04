@@ -75,7 +75,8 @@ extension SettingsLifecycleTest {
 
     private func checked(_ label: String, in window: NSWindow) throws -> Bool {
         let control = try XCTUnwrap(element(label, in: window) as? NSObject)
-        return try XCTUnwrap(control.perform(NSSelectorFromString("accessibilityValue"))?.takeUnretainedValue() as? NSNumber).boolValue
+        let value = control.perform(NSSelectorFromString("accessibilityValue"))?.takeUnretainedValue()
+        return try XCTUnwrap(value as? NSNumber).boolValue
     }
 
     func testQt01UnrelatedApplyPreservesLegacyValuesAndPresence() throws {
@@ -130,6 +131,15 @@ extension SettingsLifecycleTest {
         }
     }
 
+    private func editExternal(_ delegate: SettingsDelegate, accept: Bool = true, warning: Bool = false,
+                              _ change: (NSWindow) throws -> Void) throws {
+        let window = try external(delegate)
+        try change(window)
+        try press(accept ? "決定" : "キャンセル", in: window)
+        if warning { try dismiss("閉じる", sheet: XCTUnwrap(window.attachedSheet)) }
+        XCTAssertNil(delegate.externalWindow)
+    }
+
     func testQt03DictionaryToolOnlySavesEditedSettings() throws {
         try qtCase(3) {
             let before = MKQtConfig()
@@ -137,19 +147,12 @@ extension SettingsLifecycleTest {
             let page = pageWindow(InactivePage(store: parent, category: .suggestions))
             defer { page.close() }
             let delegate = SettingsDelegate()
-            @MainActor func edit(_ ok: Bool = true, warning: Bool = false, _ change: (NSWindow) throws -> Void) throws {
-                let window = try external(delegate)
-                try change(window)
-                try press(ok ? "決定" : "キャンセル", in: window)
-                if warning { try dismiss("閉じる", sheet: XCTUnwrap(window.attachedSheet)) }
-                XCTAssertNil(delegate.externalWindow)
-            }
-            try edit { _ in }
+            try editExternal(delegate) { _ in }
             MKReloadQtConfig()
             XCTAssertEqual(MKQtConfig(), before)
             try press(historyLabel, in: page)
             XCTAssertTrue(parent.save())
-            try edit { window in
+            try editExternal(delegate) { window in
                 try press("外部辞書を使用する", in: window)
                 XCTAssertTrue(MKAddQtLegacySourceName("別の画面で変更"))
             }
@@ -160,9 +163,9 @@ extension SettingsLifecycleTest {
             XCTAssertEqual(enabled.values["external_dictionary_paths"] as? [String], [])
             XCTAssertEqual(enabled.rows("external_dictionary_source_options").count, 1)
             XCTAssertEqual(enabled.rows("external_dictionary_source_options")[0]["display_name"] as? String, "別の画面で変更")
-            try edit(false) { try press("外部辞書を使用する", in: $0) }
+            try editExternal(delegate, accept: false) { try press("外部辞書を使用する", in: $0) }
             XCTAssertEqual(MKQtConfig(), saved)
-            try edit(warning: true) { window in
+            try editExternal(delegate, warning: true) { window in
                 try press("外部辞書を使用する", in: window)
                 @MainActor func table(in view: NSView) -> NSTableView? {
                     if let table = view as? NSTableView { return table }
@@ -180,7 +183,7 @@ extension SettingsLifecycleTest {
             XCTAssertEqual(renamed.rows("external_dictionary_source_options")[0]["display_name"] as? String, "更新済")
             XCTAssertTrue(renamed.bool("enable_external_dictionary"))
             XCTAssertTrue(MKQtSetExternalEnabled(false))
-            try edit(warning: true) { window in
+            try editExternal(delegate, warning: true) { window in
                 try press("外部辞書を使用する", in: window)
                 XCTAssertTrue(MKQtRemoveLegacySources())
             }
@@ -226,7 +229,8 @@ extension SettingsLifecycleTest {
             try dismiss("実行", sheet: XCTUnwrap(parent.attachedSheet))
             XCTAssertEqual(SettingsStore().number("suggestions_size"), 20)
             let defaults = store.client.defaults()
-            XCTAssertEqual(try XCTUnwrap(MKQtObservedFields(readControls(store)))["suggestions_size"] as? Int, defaults["suggestions_size"] as? Int)
+            let observed = try XCTUnwrap(MKQtObservedFields(readControls(store)))
+            XCTAssertEqual(observed["suggestions_size"] as? Int, defaults["suggestions_size"] as? Int)
             XCTAssertTrue(store.save())
             try press(historyLabel, in: suggestions)
             XCTAssertTrue(store.save())

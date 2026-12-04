@@ -54,7 +54,9 @@ final class SettingsDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
 
     func application(_ sender: NSApplication, open urls: [URL]) {
-        guard urls.contains(where: { $0.scheme == "mozcot-settings" && $0.host == "external-dictionary" }) else { return }
+        guard urls.contains(where: {
+            $0.scheme == "mozcot-settings" && $0.host == "external-dictionary"
+        }) else { return }
         if let externalWindow {
             present(externalWindow)
             return
@@ -64,8 +66,7 @@ final class SettingsDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         externalWindow = window
         window.contentView = NSHostingView(rootView: ExternalPage(store: store, close: { [weak window] in
             guard let window else { return }
-            if let error = store.saveExternalDictionary() { self.showError(error, in: window) }
-            else { window.close() }
+            if let error = store.saveExternalDictionary() { self.showError(error, in: window) } else { window.close() }
         }).padding(20))
         present(window)
         if let error = store.error { showError(error, in: window) }
@@ -86,7 +87,10 @@ final class SettingsDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let size = NSSize(width: 900, height: 624)
         let window = makeWindow("Mozcot 環境設定", size: size)
         self.window = window
-        window.contentView = NSHostingView(rootView: SettingsView(store: SettingsStore(), window: window, close: { [weak window] in window?.close() }))
+        let settings = SettingsView(store: SettingsStore(), window: window, close: { [weak window] in
+            window?.close()
+        })
+        window.contentView = NSHostingView(rootView: settings)
         window.setContentSize(size)
         window.contentMinSize = NSSize(width: 700, height: 400)
         present(window)

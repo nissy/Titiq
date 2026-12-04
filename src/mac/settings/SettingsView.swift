@@ -63,7 +63,7 @@ struct SettingsView: View {
             Zenz の学習データは、「入力補助」の「フィードバック学習データ」にある「管理…」で確認できます。
             """),
         "clearPrediction": ("すべての入力履歴を削除しますか？", nil),
-        "clearUnused": ("未使用の入力履歴を削除しますか？", nil),
+        "clearUnused": ("未使用の入力履歴を削除しますか？", nil)
     ]
     private func confirm(_ action: String) {
         guard let info = confirmations[action], let parentWindow else { return }
@@ -75,7 +75,7 @@ struct SettingsView: View {
         // An AppKit button has one key equivalent. Escape also cancels this sheet.
         let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard event.window === alert.window, event.charactersIgnoringModifiers == "\u{1b}",
-                  event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return event }
+                  event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]) else { return event }
             cancel.performClick(nil)
             return nil
         }
@@ -100,7 +100,8 @@ struct SettingsView: View {
                             Text(category.label.title)
                         }.padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
                             .foregroundColor(selected == category ? .white : .primary)
-                            .background(selected == category ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 6))
+                            .background(selected == category ? Color.accentColor : .clear,
+                                        in: RoundedRectangle(cornerRadius: 6))
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).focused($focusedCategory, equals: category)
                         .accessibilityAddTraits(category == selected ? .isSelected : [])
@@ -109,16 +110,18 @@ struct SettingsView: View {
             }.padding(.horizontal, 10).padding(.top, 14).frame(width: 200)
                 .background(Color(nsColor: .windowBackgroundColor))
                 .onMoveCommand { direction in
-                    guard focusedCategory != nil, let i = Category.allCases.firstIndex(of: selected),
+                    guard focusedCategory != nil, let index = Category.allCases.firstIndex(of: selected),
                           direction == .up || direction == .down else { return }
-                    let next = Category.allCases[min(Category.allCases.count-1, max(0,i + (direction == .up ? -1 : 1)))]
+                    let offset = direction == .up ? -1 : 1
+                    let next = Category.allCases[min(Category.allCases.count - 1, max(0, index + offset))]
                     page = next; focusedCategory = next
                 }
             Divider()
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 17) {
-                        Label(selected.label.title, systemImage: selected.label.symbol).font(.system(size: 19, weight: .semibold))
+                        Label(selected.label.title, systemImage: selected.label.symbol)
+                            .font(.system(size: 19, weight: .semibold))
                             .accessibilityAddTraits(.isHeader)
                         switch selected {
                         case .general: general
@@ -130,7 +133,7 @@ struct SettingsView: View {
                         case .other:
                             startup
                             #if MOZCOT_DEBUG_SETTINGS
-                            Card("ログ") { ChoiceRow("ログレベル（デバッグ）", ["0","1","2"], store.integer("verbose_level")) }
+                            Card("ログ") { ChoiceRow("ログレベル（デバッグ）", ["0", "1", "2"], store.integer("verbose_level")) }
                             #endif
                         }
                     }.padding(.horizontal, 25).padding(.vertical, 20).frame(maxWidth: .infinity, alignment: .leading)
@@ -141,12 +144,15 @@ struct SettingsView: View {
                     Spacer()
                     Button("キャンセル", action: close).keyboardShortcut(.cancelAction)
                     Button("適用") { store.save() }.disabled(!store.loaded || !store.dirty)
-                    Button("OK") { if store.save() { close() } }.keyboardShortcut(.defaultAction).disabled(!store.loaded)
+                    Button("OK") { if store.save() { close() } }
+                        .keyboardShortcut(.defaultAction).disabled(!store.loaded)
                 }.padding(.horizontal, 18).padding(.vertical, 12)
             }
         }
         .sheet(item: $editor) { destination in EditorSheet(editor: destination, store: store) }
-        .alert("Mozcot 環境設定", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
+        .alert("Mozcot 環境設定", isPresented: Binding(get: { store.error != nil }, set: {
+            if !$0 { store.error = nil }
+        })) {
             Button("再読み込み") { store.reload() }
             Button("閉じる", role: .cancel) {}
         } message: { Text(store.error ?? "") }
@@ -171,9 +177,11 @@ struct SettingsView: View {
         Card("キー設定", spacing: 5) {
             SettingRow("キー設定の選択") {
                 Picker("キー設定の選択", selection: Binding<Int>(get: {
-                    let n = store.number("session_keymap"); return n < 0 ? 3 : n
+                    let preset = store.number("session_keymap")
+                    return preset < 0 ? 3 : preset
                 }, set: store.selectKeymap)) {
-                    ForEach(Array(["カスタム","ATOK","MS-IME","ことえり","モバイル","ChromeOS"].enumerated()), id: \.offset) { Text($0.element).tag($0.offset) }
+                    let presets = ["カスタム", "ATOK", "MS-IME", "ことえり", "モバイル", "ChromeOS"]
+                    ForEach(Array(presets.enumerated()), id: \.offset) { Text($0.element).tag($0.offset) }
                 }.labelsHidden().fixedSize()
                 Button("編集…") { editor = .keys }.accessibilityLabel("キー設定を編集")
             }
@@ -181,7 +189,7 @@ struct SettingsView: View {
             SettingRow("ローマ字テーブル") {
                 Picker("ローマ字テーブル", selection: Binding(get: { romanSelection(store) }, set: { id in
                     if id == "custom" { applyRomanPreset(id, store); return }
-                    if romanSelection(store) == "custom" && !confirmChange("カスタムのローマ字テーブルを切り替えますか？","切り替える") { return }
+                    if romanSelection(store) == "custom" && !confirmChange("カスタムのローマ字テーブルを切り替えますか？", "切り替える") { return }
                     applyRomanPreset(id, store)
                 })) {
                     ForEach(romanOptions(store), id: \.id) { Text($0.name).tag($0.id) }
@@ -206,7 +214,8 @@ struct SettingsView: View {
                 Toggle("外部 TSV 辞書を使用する", isOn: store.toggle("enable_external_dictionary"))
                 Spacer(); Button("外部辞書の設定…") { openEditor(.external) }
             }
-            Text("登録済み：\(store.rows("external_dictionary_source_options").count) ファイル").font(.caption).foregroundStyle(.secondary)
+            Text("登録済み：\(store.rows("external_dictionary_source_options").count) ファイル")
+                .font(.caption).foregroundStyle(.secondary)
         }
         Card("英字表記辞書") {
             Toggle("英字表記辞書を有効にする", isOn: store.toggle("enable_english_input_exceptions"))
@@ -214,18 +223,22 @@ struct SettingsView: View {
         }
         Card("用例辞書") { Toggle("同音異義語辞書", isOn: store.toggle("information_list_config.use_local_usage_dictionary")) }
         Card("特殊変換") {
-            LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 8) {
+            let columns = Array(repeating: GridItem(.flexible(), alignment: .leading), count: 2)
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
                 ForEach(special, id: \.0) { key, label in Toggle(label, isOn: store.toggle(key)) }
             }
         }
-        Card("辞書の解析") { Text("単語コストや文脈IDを調べます").foregroundStyle(.secondary); Button("辞書コスト検索（読み取り専用）…") { runAction("dictionary_cost_inspector") } }
+        Card("辞書の解析") {
+            Text("単語コストや文脈IDを調べます").foregroundStyle(.secondary)
+            Button("辞書コスト検索（読み取り専用）…") { runAction("dictionary_cost_inspector") }
+        }
     }
-    private let special = [("use_single_kanji_conversion","単漢字変換"),("use_emoji_conversion","絵文字変換"),
-        ("use_symbol_conversion","記号変換"),("use_date_conversion","日付変換"),
-        ("use_emoticon_conversion","顔文字変換"),("use_number_conversion","特殊数字変換"),
-        ("use_t13n_conversion","カタカナ英語変換"),("use_calculator","計算機機能"),
-        ("use_zip_code_conversion","郵便番号変換"),("use_spelling_correction","「もしかして」変換"),
-        ("learn_typing_corrections","「打ち間違え」変換")]
+    private let special = [("use_single_kanji_conversion", "単漢字変換"), ("use_emoji_conversion", "絵文字変換"),
+        ("use_symbol_conversion", "記号変換"), ("use_date_conversion", "日付変換"),
+        ("use_emoticon_conversion", "顔文字変換"), ("use_number_conversion", "特殊数字変換"),
+        ("use_t13n_conversion", "カタカナ英語変換"), ("use_calculator", "計算機機能"),
+        ("use_zip_code_conversion", "郵便番号変換"), ("use_spelling_correction", "「もしかして」変換"),
+        ("learn_typing_corrections", "「打ち間違え」変換")]
     var startup: some View {
         Card("スタートアップ") { Toggle("ログイン時に変換エンジンプログラムを起動する", isOn: store.toggle("startup")) }
     }
@@ -250,8 +263,9 @@ struct SettingsView: View {
             Text("一時的に学習機能（Zenz学習を含む）、入力履歴からのサジェスト機能、ユーザー辞書機能を無効にします。").foregroundStyle(.secondary)
         }
         Card("プレゼンテーションモード") {
+            let suggestionKeys = ["use_history_suggest", "use_dictionary_suggest", "use_realtime_conversion"]
             Toggle("一時的にすべてのサジェスト機能を無効にする", isOn: store.toggle("presentation_mode"))
-                .disabled(!["use_history_suggest","use_dictionary_suggest","use_realtime_conversion"].contains(where: store.bool))
+                .disabled(!suggestionKeys.contains(where: store.bool))
         }
     }
 }

@@ -9,7 +9,10 @@ mozc_objc_library(
     hdrs = ["SettingsBridge.h"],
     enable_modules = True,
     module_name = "SettingsBridge",
-    sdk_frameworks = ["AppKit", "Foundation"],
+    sdk_frameworks = [
+        "AppKit",
+        "Foundation",
+    ],
     deps = [
         "//base:config_file_stream",
         "//base:hash",
@@ -171,12 +174,12 @@ swift_test(
 swift_test(
     name = "editor_persistence_test",
     srcs = glob(
-        ["*.swift"],
+        [
+            "*.swift",
+            "testing/EditorPersistence*.swift",
+        ],
         exclude = ["SettingsApp.swift"],
-    ) + [
-        "testing/EditorPersistenceTest.swift",
-        "testing/SettingsWindowTest.swift",
-    ],
+    ) + ["testing/SettingsWindowTest.swift"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":appearance_preview",
@@ -204,7 +207,12 @@ swift_test(
     srcs = glob(
         ["*.swift"],
         exclude = ["SettingsApp.swift"],
-    ) + ["testing/SettingsDialogParityTest.swift"],
+    ) + [
+        "testing/SettingsDialogControls.swift",
+        "testing/SettingsDialogDictionaryTests.swift",
+        "testing/SettingsDialogParityTest.swift",
+        "testing/SettingsDialogPresetTests.swift",
+    ],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":appearance_preview",
@@ -230,9 +238,11 @@ swift_test(
 swift_test(
     name = "appearance_preview_test",
     srcs = [
+        "AppearanceControls.swift",
         "AppearancePage.swift",
         "SettingsControls.swift",
         "SettingsStore.swift",
+        "testing/AppearancePaletteControls.swift",
         "testing/AppearancePreviewTest.swift",
     ],
     target_compatible_with = ["@platforms//os:macos"],
@@ -248,6 +258,7 @@ swift_test(
     srcs = glob(["*.swift"]) + [
         "testing/QtExactPersistenceTest.swift",
         "testing/QtPersistenceParityTest.swift",
+        "testing/SettingsLifecycleControls.swift",
         "testing/SettingsLifecycleTest.swift",
     ],
     defines = ["MOZCOT_SETTINGS_TEST"] + select({

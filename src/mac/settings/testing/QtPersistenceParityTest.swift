@@ -96,7 +96,8 @@ extension SettingsLifecycleTest {
         let renamed = try Data(contentsOf: file)
         try press("決定", in: window)
         XCTAssertNil(delegate.externalWindow)
-        XCTAssertNil(MKSettingsFileDifference(renamed, try Data(contentsOf: file), ["enable_external_dictionary": true]))
+        XCTAssertNil(MKSettingsFileDifference(renamed, try Data(contentsOf: file),
+                                              ["enable_external_dictionary": true]))
     }
 
     func openFormMenu(_ field: String, in window: NSWindow, select title: String?) throws {

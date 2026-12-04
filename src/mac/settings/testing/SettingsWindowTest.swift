@@ -79,8 +79,8 @@ extension EditorPersistenceTest {
     @MainActor func checkEnglishHeaderSort(_ file: URL) throws {
         let store = SettingsStore()
         store.set("auto_update_english_presets", false)
-        store.set("english_input_exceptions", [["input":"beta", "preferred":"A2"],
-                                               ["input":"alpha", "preferred":"a10"]])
+        store.set("english_input_exceptions", [["input": "beta", "preferred": "A2"],
+                                               ["input": "alpha", "preferred": "a10"]])
         XCTAssertTrue(store.save())
         let before = try Data(contentsOf: file)
         let settings = SettingsWindow()
@@ -112,12 +112,7 @@ extension EditorPersistenceTest {
     }
 
     @MainActor func checkSettingsWindow(_ file: URL) throws {
-        let initial = SettingsStore()
-        initial.set("settings_dialog_category", Category.general.rawValue)
-        initial.set("appearance_editor_window", 1)
-        initial.set("ruby_window_size_percent", 211)
-        initial.set("suggest_window_size_percent", 179)
-        XCTAssertTrue(initial.save(), initial.error ?? "")
+        try prepareAppearanceSettings()
         let before = try Data(contentsOf: file)
 
         var settings = SettingsWindow()
@@ -170,5 +165,14 @@ extension EditorPersistenceTest {
         try settings.press("OK")
         XCTAssertFalse(settings.window.isVisible)
         XCTAssertEqual(try Data(contentsOf: file), applied)
+    }
+
+    @MainActor private func prepareAppearanceSettings() throws {
+        let initial = SettingsStore()
+        initial.set("settings_dialog_category", Category.general.rawValue)
+        initial.set("appearance_editor_window", 1)
+        initial.set("ruby_window_size_percent", 211)
+        initial.set("suggest_window_size_percent", 179)
+        XCTAssertTrue(initial.save(), initial.error ?? "")
     }
 }

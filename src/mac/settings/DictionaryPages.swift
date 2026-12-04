@@ -34,7 +34,10 @@ struct ExternalDictionaryDraft {
         enabled = store.bool("enable_external_dictionary")
         let unknown = store.externalUnknownFields()
         files = store.rows("external_dictionary_source_options").enumerated().map { index, fields in
-            ExternalRegistration(fields: fields, unknownFields: unknown.indices.contains(index) ? unknown[index] : Data())
+            ExternalRegistration(
+                fields: fields,
+                unknownFields: unknown.indices.contains(index) ? unknown[index] : Data()
+            )
         }
         selectRow(at: 0)
     }
@@ -61,7 +64,9 @@ struct ExternalDictionaryDraft {
             let url = file.standardizedFileURL
             let canonical = url.resolvingSymlinksInPath()
             guard (try? canonical.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-                  !files.contains(where: { URL(fileURLWithPath: $0.path).standardizedFileURL.resolvingSymlinksInPath() == canonical }) else { continue }
+                  !files.contains(where: {
+                      URL(fileURLWithPath: $0.path).standardizedFileURL.resolvingSymlinksInPath() == canonical
+                  }) else { continue }
             guard files.count < 32 else { withinLimit = false; break }
             files.append(ExternalRegistration(fields: ["path": url.path], unknownFields: Data()))
         }
@@ -115,20 +120,37 @@ struct ExternalPage: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack { Text("外部辞書の設定").font(.title2.bold()); Spacer(); Button("使い方・活用例…") { help = true } }
             Toggle("外部辞書を使用する", isOn: $draft.enabled)
-            RuleList(titles: ["辞書名","一致方式","状態"], rows: draft.files.map(\.rule), selection: Binding(get: { draft.selection }, set: { draft.select($0) }), display: { row in
-                let path = row.cells[0]
-                return [row.cells[1].isEmpty ? URL(fileURLWithPath: path).lastPathComponent : row.cells[1],
+            RuleList(
+                titles: ["辞書名", "一致方式", "状態"],
+                rows: draft.files.map(\.rule),
+                selection: Binding(get: { draft.selection }, set: { draft.select($0) }),
+                display: { row in
+                    let path = row.cells[0]
+                    return [
+                        row.cells[1].isEmpty ? URL(fileURLWithPath: path).lastPathComponent : row.cells[1],
                         row.cells[2] == "1" ? "完全一致＋前方一致" : "完全一致",
-                        Self.fileState(path)]
-            }, remove: { ids in draft.select(ids); draft.remove(ids) }) { editing = $0 }
+                        Self.fileState(path)
+                    ]
+                },
+                remove: { ids in
+                    draft.select(ids)
+                    draft.remove(ids)
+                },
+                edit: { editing = $0 }
+            )
             .onDrop(of: ["public.file-url"], isTargeted: nil) { providers in
                 let group = DispatchGroup()
                 var urls = [URL?](repeating: nil, count: providers.count)
-                for (i, provider) in providers.enumerated() {
+                for (index, provider) in providers.enumerated() {
                     group.enter()
                     provider.loadItem(forTypeIdentifier: "public.file-url", options: nil) { item, _ in
-                        let url = (item as? URL) ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
-                        DispatchQueue.main.async { urls[i] = url; group.leave() }
+                        let url = (item as? URL) ?? (item as? Data).flatMap {
+                            URL(dataRepresentation: $0, relativeTo: nil)
+                        }
+                        DispatchQueue.main.async {
+                            urls[index] = url
+                            group.leave()
+                        }
                     }
                 }
                 group.notify(queue: .main) { add(urls.compactMap { $0 }) }
@@ -136,18 +158,29 @@ struct ExternalPage: View {
             }
             HStack {
                 Button("追加…") { add(openFiles(multiple: true, filters: [.tsv, .all], fromHome: false)) }
-                Button("編集…") { if let i = draft.selected { editing = draft.files[i].rule } }.disabled(draft.selected == nil)
+                Button("編集…") {
+                    if let index = draft.selected { editing = draft.files[index].rule }
+                }.disabled(draft.selected == nil)
                 Button("削除") { draft.remove(draft.selection) }.disabled(draft.selection.isEmpty)
                 Button("上へ") { draft.move(by: -1) }.disabled((draft.selected ?? 0) == 0)
-                Button("下へ") { draft.move(by: 1) }.disabled((draft.selected ?? draft.files.count) + 1 >= draft.files.count)
+                Button("下へ") { draft.move(by: 1) }
+                    .disabled((draft.selected ?? draft.files.count) + 1 >= draft.files.count)
                 Spacer()
-                Button("パスをコピー") { if let i = draft.selected { copyText(draft.files[i].path) } }.disabled(draft.selected == nil)
+                Button("パスをコピー") {
+                    if let index = draft.selected { copyText(draft.files[index].path) }
+                }.disabled(draft.selected == nil)
             }
-            Text(draft.selected.map { draft.files[$0].path } ?? (draft.selection.isEmpty ? "辞書を選択してください" : "\(draft.selection.count)件の辞書を選択中")).foregroundStyle(.secondary).textSelection(.enabled)
+            Text(draft.selected.map { draft.files[$0].path } ?? (
+                draft.selection.isEmpty ? "辞書を選択してください" : "\(draft.selection.count)件の辞書を選択中"
+            ))
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
             EditorFooter(close: close) {
                 draft.stage(in: store) || editorError("使用する TSV ファイルを追加してください。")
             }
-        }.sheet(item: $editing) { row in ExternalEdit(row: row) { draft.edit($0) } }.sheet(isPresented: $help) { HelpPage(topic: "external") }
+        }
+        .sheet(item: $editing) { row in ExternalEdit(row: row) { draft.edit($0) } }
+        .sheet(isPresented: $help) { HelpPage(topic: "external") }
     }
 }
 
@@ -172,8 +205,14 @@ func exportEnglishRules(_ rules: [EnglishRule], to file: URL) throws {
     var text: String
     if file.lastPathComponent.lowercased().hasSuffix(".json") {
         func quoted(_ value: String) throws -> String {
-            let data = try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes])
-            return String(decoding: data, as: UTF8.self)
+            let data = try JSONSerialization.data(
+                withJSONObject: value,
+                options: [.fragmentsAllowed, .withoutEscapingSlashes]
+            )
+            guard let string = String(data: data, encoding: .utf8) else {
+                throw CocoaError(.fileReadInapplicableStringEncoding)
+            }
+            return string
         }
         // Keep the same four-space indentation and trailing newline as the Qt exporter.
         let objects = try rules.map { row in
@@ -193,231 +232,6 @@ func exportEnglishRules(_ rules: [EnglishRule], to file: URL) throws {
         text = "input\tpreferred\tmode\tenabled\n" + rules.map { $0.fields.joined(separator: "\t") + "\n" }.joined()
     }
     try Data(text.utf8).write(to: file, options: .atomic)
-}
-
-private struct EnglishRulesTable: NSViewRepresentable {
-    let rows: [EnglishRule]
-    @Binding var selection: Set<UUID>
-    @Binding var sort: [NSSortDescriptor]
-    @Binding var newInput: UUID?
-    let sorted: (KeyPath<EnglishRule, String>, Bool) -> Void
-    let insert: (RuleInsertion) -> Void
-    let remove: (Set<UUID>) -> Void
-    let update: (EnglishRule) -> Void
-
-    private struct Column {
-        let title: String
-        let display: KeyPath<EnglishRule, String>
-        let order: KeyPath<EnglishRule, String>
-    }
-    private static let columns = [
-        Column(title: "入力", display: \.input, order: \.input),
-        Column(title: "優先表記", display: \.preferred, order: \.preferred),
-        Column(title: "動作", display: \.behaviorLabel, order: \.mode),
-        Column(title: "有効", display: \.enabledLabel, order: \.enabledLabel),
-        Column(title: "管理区分", display: \.originLabel, order: \.originLabel)
-    ]
-
-    final class Table: NSTableView {
-        var rowMenu: ((Int) -> NSMenu)?
-        override func menu(for event: NSEvent) -> NSMenu? {
-            let index = row(at: convert(event.locationInWindow, from: nil))
-            if index >= 0 && !selectedRowIndexes.contains(index) {
-                selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-            }
-            return rowMenu?(index)
-        }
-    }
-
-    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
-        var parent: EnglishRulesTable
-        var updating = false
-        weak var table: NSTableView?
-        private var textEdit: (field: NSTextField, id: UUID, key: WritableKeyPath<EnglishRule, String>)?
-        init(_ parent: EnglishRulesTable) { self.parent = parent }
-
-        func numberOfRows(in tableView: NSTableView) -> Int { parent.rows.count }
-        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-            guard let id = tableColumn?.identifier, let column = columns.first(where: { $0.title == id.rawValue }),
-                  parent.rows.indices.contains(row) else { return nil }
-            let rule = parent.rows[row]
-            let reusable = tableView.makeView(withIdentifier: id, owner: self)
-            if column.display == \.behaviorLabel {
-                let popup = reusable as? NSPopUpButton ?? NSPopUpButton()
-                if popup.numberOfItems == 0 { popup.addItems(withTitles: ["自動英字化", "候補のみ"]) }
-                popup.identifier = id
-                popup.selectItem(at: rule.mode == "candidate" ? 1 : 0)
-                popup.target = self
-                popup.action = #selector(changeMode(_:))
-                return popup
-            }
-            if column.display == \.enabledLabel {
-                let button = reusable as? NSButton ?? NSButton(checkboxWithTitle: "", target: self, action: #selector(changeEnabled(_:)))
-                button.identifier = id
-                button.setAccessibilityLabel("有効")
-                button.state = rule.enabled ? .on : .off
-                return button
-            }
-            let cell = reusable as? NSTextField ?? NSTextField(labelWithString: "")
-            cell.identifier = id
-            cell.lineBreakMode = .byTruncatingTail
-            cell.stringValue = rule[keyPath: column.display]
-            return cell
-        }
-        private func rule(for control: NSView) -> EnglishRule? {
-            guard let index = table?.row(for: control), parent.rows.indices.contains(index) else { return nil }
-            return parent.rows[index]
-        }
-        @objc private func changeMode(_ popup: NSPopUpButton) {
-            guard var rule = rule(for: popup) else { return }
-            rule.mode = popup.indexOfSelectedItem == 1 ? "candidate" : "auto"
-            parent.update(rule)
-        }
-        @objc private func changeEnabled(_ checkbox: NSButton) {
-            guard var rule = rule(for: checkbox) else { return }
-            rule.enabled = checkbox.state == .on
-            parent.update(rule)
-        }
-        func tableViewSelectionDidChange(_ notification: Notification) {
-            guard !updating, let table = notification.object as? NSTableView else { return }
-            parent.selection = Set(table.selectedRowIndexes.compactMap { parent.rows.indices.contains($0) ? parent.rows[$0].id : nil })
-        }
-        func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
-            guard !updating, let descriptor = tableView.sortDescriptors.first,
-                  let column = columns.first(where: { $0.title == descriptor.key }) else { return }
-            parent.sort = [descriptor]
-            parent.sorted(column.order, descriptor.ascending)
-        }
-        @objc func editCell(_ sender: NSTableView) {
-            beginEditing(in: sender, row: sender.clickedRow, column: sender.clickedColumn)
-        }
-        func beginEditing(in sender: NSTableView, row: Int, column: Int) {
-            guard parent.rows.indices.contains(row), sender.tableColumns.indices.contains(column),
-                  let field = sender.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTextField else { return }
-            let key: WritableKeyPath<EnglishRule, String>
-            switch sender.tableColumns[column].identifier.rawValue {
-            case "入力": key = \.input
-            case "優先表記": key = \.preferred
-            default: return
-            }
-            if let edit = textEdit {
-                if edit.field === field { return }
-                guard sender.window?.makeFirstResponder(sender) == true else { return }
-            }
-            textEdit = (field, parent.rows[row].id, key)
-            field.delegate = self
-            field.isEditable = true
-            field.selectText(nil)
-        }
-        func controlTextDidEndEditing(_ notification: Notification) {
-            guard let field = notification.object as? NSTextField, let edit = textEdit, edit.field === field else { return }
-            textEdit = nil
-            field.isEditable = false
-            field.isSelectable = false
-            guard var rule = parent.rows.first(where: { $0.id == edit.id }) else { return }
-            let value = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard value != rule[keyPath: edit.key] else {
-                field.stringValue = value
-                return
-            }
-            rule[keyPath: edit.key] = value
-            parent.update(rule)
-        }
-        func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
-            guard command == #selector(NSResponder.cancelOperation(_:)), let field = control as? NSTextField,
-                  let edit = textEdit, edit.field === field else { return false }
-            textEdit = nil
-            field.abortEditing()
-            if let rule = parent.rows.first(where: { $0.id == edit.id }) { field.stringValue = rule[keyPath: edit.key] }
-            field.isEditable = false
-            field.isSelectable = false
-            table?.window?.makeFirstResponder(table)
-            return true
-        }
-        func menu(at index: Int, in table: NSTableView) -> NSMenu {
-            let menu = NSMenu()
-            func item(_ title: String, _ action: Selector, _ context: Any? = nil) {
-                let entry = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
-                entry.target = self
-                entry.representedObject = context
-            }
-            guard parent.rows.indices.contains(index) else {
-                item("末尾に追加", #selector(append))
-                return menu
-            }
-            let id = parent.rows[index].id
-            let ids = table.selectedRowIndexes.compactMap { parent.rows.indices.contains($0) ? parent.rows[$0].id : nil }
-            item("この行の上に追加", #selector(above(_:)), id)
-            item("この行の下に追加", #selector(below(_:)), id)
-            menu.addItem(.separator())
-            item(ids.count > 1 ? "選択した\(ids.count)行を削除" : "この行を削除", #selector(erase(_:)), ids)
-            return menu
-        }
-        @objc private func append() { parent.insert(.end) }
-        @objc private func above(_ item: NSMenuItem) { if let id = item.representedObject as? UUID { parent.insert(.before(id)) } }
-        @objc private func below(_ item: NSMenuItem) { if let id = item.representedObject as? UUID { parent.insert(.after(id)) } }
-        @objc private func erase(_ item: NSMenuItem) { if let ids = item.representedObject as? [UUID] { parent.remove(Set(ids)) } }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-    func makeNSView(context: Context) -> NSScrollView {
-        let table = Table()
-        for column in Self.columns {
-            let col = NSTableColumn(identifier: .init(column.title))
-            col.title = column.title
-            col.sortDescriptorPrototype = NSSortDescriptor(key: column.title, ascending: true)
-            table.addTableColumn(col)
-        }
-        table.allowsMultipleSelection = true
-        table.autoresizingMask = [.width]
-        table.setAccessibilityLabel("英字表記辞書")
-        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        table.usesAlternatingRowBackgroundColors = true
-        table.dataSource = context.coordinator
-        table.delegate = context.coordinator
-        table.target = context.coordinator
-        table.doubleAction = #selector(Coordinator.editCell(_:))
-        context.coordinator.table = table
-        table.rowMenu = { [weak table, weak coordinator = context.coordinator] index in
-            guard let table, let coordinator else { return NSMenu() }
-            return coordinator.menu(at: index, in: table)
-        }
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.documentView = table
-        return scroll
-    }
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let table = scroll.documentView as? Table else { return }
-        let coordinator = context.coordinator
-        coordinator.updating = true
-        defer { coordinator.updating = false }
-        let previous = coordinator.parent.rows
-        coordinator.parent = self
-        if table.numberOfRows != rows.count || !rows.elementsEqual(previous, by: { $0.id == $1.id }) {
-            table.reloadData()
-        } else {
-            for (index, column) in Self.columns.enumerated() {
-                let changed = IndexSet(rows.indices.filter { rows[$0][keyPath: column.display] != previous[$0][keyPath: column.display] })
-                if !changed.isEmpty {
-                    table.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: index))
-                }
-            }
-        }
-        if table.sortDescriptors != sort { table.sortDescriptors = sort }
-        let indexes = IndexSet(rows.indices.filter { selection.contains(rows[$0].id) })
-        if indexes != table.selectedRowIndexes { table.selectRowIndexes(indexes, byExtendingSelection: false) }
-        if let id = newInput {
-            DispatchQueue.main.async {
-                guard coordinator.parent.newInput == id else { return }
-                coordinator.parent.newInput = nil
-                if let row = coordinator.parent.rows.firstIndex(where: { $0.id == id }) {
-                    table.scrollRowToVisible(row)
-                    coordinator.beginEditing(in: table, row: row, column: 0)
-                }
-            }
-        }
-    }
 }
 
 struct EnglishPage: View {
@@ -491,30 +305,36 @@ struct EnglishPage: View {
     private func export() {
         guard validate(draft.rules),
               let file = saveFile("english_exceptions.tsv", filters: [.tsv, .json], fromHome: false) else { return }
-        do { try exportEnglishRules(draft.rules, to: file) }
-        catch { editorError(error.localizedDescription) }
+        do { try exportEnglishRules(draft.rules, to: file) } catch { editorError(error.localizedDescription) }
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack { Text("英字表記辞書").font(.title2.bold()); Spacer(); Button("使い方…") { help = true } }
             let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            let filtered = draft.rules.filter { term.isEmpty || $0.input.localizedCaseInsensitiveContains(term) || $0.preferred.localizedCaseInsensitiveContains(term) }
+            let filtered = draft.rules.filter {
+                term.isEmpty || $0.input.localizedCaseInsensitiveContains(term)
+                    || $0.preferred.localizedCaseInsensitiveContains(term)
+            }
             HStack {
                 TextField("入力・優先表記を検索", text: Binding(get: { query }, set: { query = $0; selection = [] }))
                 Text("\(filtered.count) / \(draft.rules.count) 件")
             }
             Toggle("推奨語彙をバージョン更新時に自動更新する", isOn: $draft.auto)
             let selected = visibleSelection(selection, in: filtered)
-            EnglishRulesTable(rows: filtered, selection: $selection, sort: $sort, newInput: $newInput, sorted: { key, ascending in
-                draft.rules.sort { a, b in
-                    let order = a[keyPath: key].compare(b[keyPath: key], options: .caseInsensitive)
-                    return ascending ? order == .orderedAscending : order == .orderedDescending
-                }
-            }, insert: { position in
-                insert(at: position.index(in: draft.rules) { $0.id })
-            }, remove: remove, update: { draft.edit($0) })
+            EnglishRulesTable(
+                rows: filtered, selection: $selection, sort: $sort, newInput: $newInput,
+                sorted: { key, ascending in
+                    draft.rules.sort { lhs, rhs in
+                        let order = lhs[keyPath: key].compare(rhs[keyPath: key], options: .caseInsensitive)
+                        return ascending ? order == .orderedAscending : order == .orderedDescending
+                    }
+                },
+                insert: { position in insert(at: position.index(in: draft.rules) { $0.id }) },
+                remove: remove, update: { draft.edit($0) }
+            )
             HStack {
-                Button("追加…") { insert(at: draft.rules.count) }.disabled(draft.rules.count >= EnglishDictionaryDraft.maxRules)
+                Button("追加…") { insert(at: draft.rules.count) }
+                    .disabled(draft.rules.count >= EnglishDictionaryDraft.maxRules)
                 Button("編集…") { editing = draft.rules.first { selected.contains($0.id) } }.disabled(selected.count != 1)
                 Button("削除") { remove(selected) }.disabled(selected.isEmpty)
                 Spacer()
@@ -546,7 +366,10 @@ private struct EnglishEdit: View {
             Text("英字表記の規則").font(.headline)
             SettingRow("入力") { TextField("例：github", text: $row.input).frame(width: 220) }
             SettingRow("優先表記") { TextField("例：GitHub", text: $row.preferred).frame(width: 220) }
-            Picker("動作", selection: $row.mode) { Text("自動英字化").tag("auto"); Text("候補のみ").tag("candidate") }.pickerStyle(.segmented)
+            Picker("動作", selection: $row.mode) {
+                Text("自動英字化").tag("auto")
+                Text("候補のみ").tag("candidate")
+            }.pickerStyle(.segmented)
             Toggle("有効", isOn: $row.enabled)
             EditorFooter {
                 row.trimEditedText()

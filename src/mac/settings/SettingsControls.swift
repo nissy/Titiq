@@ -40,7 +40,9 @@ struct NumberRow: View {
     }
     var body: some View {
         SettingRow(label) {
-            TextField(label, value: Binding(get: { value }, set: { value = min(range.upperBound, max(range.lowerBound, $0)) }), format: .number)
+            TextField(label, value: Binding(get: { value }, set: {
+                value = min(range.upperBound, max(range.lowerBound, $0))
+            }), format: .number)
                 .labelsHidden().multilineTextAlignment(.trailing).frame(width: 66)
             if !unit.isEmpty { Text(unit).foregroundStyle(.secondary) }
             Stepper(label, value: $value, in: range).labelsHidden()

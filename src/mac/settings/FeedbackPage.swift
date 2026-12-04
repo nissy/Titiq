@@ -41,7 +41,8 @@ private struct FeedbackPolicy {
         minimumLength = min(20, max(1, store.baselineNumber("zenz_feedback_min_key_length")))
         autoBlock = store.baselineNumber("use_zenz_auto_block_rejected_correction") != 0
         rejectCount = Int(Int32(truncatingIfNeeded: store.baselineNumber("zenz_auto_block_reject_threshold")))
-        rejectPercent = Int(Int32(truncatingIfNeeded: store.baselineNumber("zenz_auto_block_minimum_reject_percentage")))
+        rejectPercent = Int(Int32(truncatingIfNeeded:
+            store.baselineNumber("zenz_auto_block_minimum_reject_percentage")))
     }
     var values: [String: Any] {
         ["use_zenz_feedback_min_key_length": limitLength, "zenz_feedback_min_key_length": minimumLength,
@@ -113,7 +114,7 @@ struct FeedbackPage: View {
     @State private var selection: UUID?
     @State private var queryBytes = Data()
     @State private var help = false
-    private var query: String { String(decoding: queryBytes, as: UTF8.self) }
+    private var query: String { decodeTableBytes(queryBytes) ?? "" }
 
     private func reload(matching filter: String) {
         let rows = (store.client.feedback(FeedbackPolicy(store).values) as? [[String: Any]] ?? [])
@@ -235,13 +236,17 @@ struct FeedbackPage: View {
                 Button("エクスポート…", action: exportFile).disabled(total == 0)
                 Button(selected?.blocked == true ? "ブロック済み" : "この補正をブロック") {
                     guard let selected, !selected.blocked else { return }
-                    let detail = "同じ読みと候補の組み合わせは、今後の Zenz 補正や候補順位に使われにくくなります。\n解除する場合はこの学習エントリを削除して、必要に応じて再学習してください。\n\n" + selected.details
-                    if message("選択した Zenz 補正をブロックしますか？", detail, buttons: ["キャンセル", "ブロック"], style: .warning) == .alertSecondButtonReturn {
+                    let detail = "同じ読みと候補の組み合わせは、今後の Zenz 補正や候補順位に使われにくくなります。\n"
+                        + "解除する場合はこの学習エントリを削除して、必要に応じて再学習してください。\n\n" + selected.details
+                    if message("選択した Zenz 補正をブロックしますか？", detail,
+                               buttons: ["キャンセル", "ブロック"], style: .warning) == .alertSecondButtonReturn {
                         perform("block", row: selected, failure: "Zenz 補正のブロックを保存できませんでした。",
                                 success: "選択した Zenz 補正をブロックしました。")
                     }
                 }.disabled(selected == nil || selected?.blocked == true)
-                    .help(selected?.blocked == true ? "この Zenz 補正はすでにブロックされています。解除する場合は「選択項目を削除」を使用します" : "選択した Zenz 補正を今後の補正や候補順位に使われにくくします")
+                    .help(selected?.blocked == true
+                          ? "この Zenz 補正はすでにブロックされています。解除する場合は「選択項目を削除」を使用します"
+                          : "選択した Zenz 補正を今後の補正や候補順位に使われにくくします")
                 Button("選択項目を削除") {
                     if let selected, message("選択したフィードバック学習エントリを削除しますか？", selected.details,
                                              buttons: ["キャンセル", "削除"], style: .warning) == .alertSecondButtonReturn {

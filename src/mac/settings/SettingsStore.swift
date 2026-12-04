@@ -227,9 +227,9 @@ final class SettingsStore: ObservableObject {
         let prefix = Self.indicatorStylePrefix
         let defaults = client.appearanceDefaults().filter { $0.key.hasPrefix(prefix) }
             .compactMapValues { $0 as? NSObject }
-        let overrides = [[:], ["shape":1,"label":2,"height":14,"opacity_percent":90,
-                               "shadow_size":0,"shadow_opacity_percent":0,"shadow_distance":0],
-                         ["width":84,"height":27,"font_size":13]]
+        let overrides = [[:], ["shape": 1, "label": 2, "height": 14, "opacity_percent": 90,
+                               "shadow_size": 0, "shadow_opacity_percent": 0, "shadow_distance": 0],
+                         ["width": 84, "height": 27, "font_size": 13]]
         return overrides.map { fields in
             var preset = defaults
             for (key, value) in fields { preset[prefix + key] = NSNumber(value: value) }
@@ -274,9 +274,13 @@ func conditionPrefix(_ text: String, limit: Int = 128) -> String {
     return String(decoding: units, as: UTF16.self)
 }
 
+// Keep a leading BOM in the displayed text and replace malformed sequences with U+FFFD.
+func tableText(repairingUTF8 data: Data) -> String {
+    String(unsafeUninitializedCapacity: data.count) { data.copyBytes(to: $0) }
+}
+
 func decodeTableBytes(_ data: Data) -> String? {
-    // Preserve the file signature and reject malformed UTF-8 on all supported macOS versions.
-    let text = String(decoding: data, as: UTF8.self)
+    let text = tableText(repairingUTF8: data)
     return text.utf8.elementsEqual(data) ? text : nil
 }
 
