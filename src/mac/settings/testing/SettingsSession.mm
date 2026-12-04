@@ -79,11 +79,11 @@ class TestClients final : public client::ClientFactoryInterface {
   }
   return _output.live_conversion() && [self key:"ESC"];
 }
-- (BOOL)verifyHiraganaCommit {
+- (BOOL)verifyHiraganaCommitWithKey:(NSString*)key {
   mozc::commands::SessionCommand reset;
   reset.set_type(mozc::commands::SessionCommand::RESET_CONTEXT);
   if (!_ime->SendCommand(reset, &_output)) return NO;
-  if (![self type:"ai"] || ![self key:"Ctrl F12"]) return NO;
+  if (![self type:"ai"] || ![self key:key.UTF8String]) return NO;
   if (!_output.has_result() && _output.has_callback()) {
     auto command = _output.callback().session_command();
     if (!_ime->SendCommand(command, &_output)) return NO;

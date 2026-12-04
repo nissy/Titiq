@@ -109,6 +109,10 @@ class Table final {
                                                    absl::string_view output,
                                                    absl::string_view pending,
                                                    TableAttributes attributes);
+  const Entry* absl_nullable AddRuleFromTsv(absl::string_view input,
+                                            absl::string_view output,
+                                            absl::string_view pending,
+                                            absl::string_view attributes);
 
   bool LoadFromString(absl::string_view str);
   bool LoadFromFile(absl::string_view filepath);

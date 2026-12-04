@@ -396,8 +396,18 @@ DictionaryTool::DictionaryTool(QWidget* parent)
       return;
     }
     bool enabled = config.enable_external_dictionary();
-    auto sources = config::GetExternalDictionarySources(config);
+    const auto original_sources = config::GetExternalDictionarySources(config);
+    auto sources = original_sources;
     if (!ExternalDictionarySettingsDialog::Edit(this, &enabled, &sources)) return;
+    const bool enabled_changed = enabled != config.enable_external_dictionary();
+    const auto same_sources = [](const auto& a, const auto& b) {
+      return std::equal(a.begin(), a.end(), b.begin(), b.end(),
+                        [](const auto& x, const auto& y) {
+                          return x.SerializeAsString() == y.SerializeAsString();
+                        });
+    };
+    const bool sources_changed = !same_sources(sources, original_sources);
+    if (!enabled_changed && !sources_changed) return;
     // The modal editor can remain open while ConfigDialog (or another tool)
     // updates the global configuration.  Re-read immediately before saving,
     // reject conflicting external-dictionary edits, and preserve all other
@@ -409,33 +419,13 @@ DictionaryTool::DictionaryTool(QWidget* parent)
                            QStringLiteral("現在の設定を再取得できませんでした。保存は行われていません。"));
       return;
     }
-    bool external_changed =
-        latest_config.enable_external_dictionary() !=
-            config.enable_external_dictionary() ||
-        latest_config.external_dictionary_path() !=
-            config.external_dictionary_path() ||
-        latest_config.external_dictionary_paths_size() !=
-            config.external_dictionary_paths_size();
-    if (!external_changed) {
-      for (int i = 0; i < config.external_dictionary_paths_size(); ++i) {
-        if (latest_config.external_dictionary_paths(i) !=
-            config.external_dictionary_paths(i)) {
-          external_changed = true;
-          break;
-        }
-      }
-    }
-    if (!external_changed) {
-      external_changed = latest_config.external_dictionary_source_options_size() !=
-                         config.external_dictionary_source_options_size();
-      for (int i = 0; !external_changed &&
-                      i < config.external_dictionary_source_options_size(); ++i) {
-        external_changed =
-            latest_config.external_dictionary_source_options(i).SerializeAsString() !=
-            config.external_dictionary_source_options(i).SerializeAsString();
-      }
-    }
-    if (external_changed) {
+    const auto& paths = config.external_dictionary_paths();
+    const auto& latest_paths = latest_config.external_dictionary_paths();
+    if (sources_changed &&
+        (latest_config.external_dictionary_path() != config.external_dictionary_path() ||
+         !std::equal(paths.begin(), paths.end(), latest_paths.begin(), latest_paths.end()) ||
+         !same_sources(config.external_dictionary_source_options(),
+                       latest_config.external_dictionary_source_options()))) {
       QMessageBox::warning(
           this, windowTitle(),
           QStringLiteral("編集中に外部辞書の設定が更新されました。"
@@ -443,8 +433,12 @@ DictionaryTool::DictionaryTool(QWidget* parent)
       return;
     }
     config::Config pending = latest_config;
-    pending.set_enable_external_dictionary(enabled);
-    config::SetExternalDictionarySources(sources, &pending);
+    if (enabled_changed) pending.set_enable_external_dictionary(enabled);
+    if (sources_changed) config::SetExternalDictionarySources(sources, &pending);
+    if (pending.enable_external_dictionary() && config::GetExternalDictionarySources(pending).empty()) {
+      QMessageBox::warning(this, windowTitle(), QStringLiteral("使用する TSV ファイルを追加してください。"));
+      return;
+    }
     config::Config committed;
     const auto result = client_->CompareAndSetConfig(latest_config, pending,
                                                      &committed);

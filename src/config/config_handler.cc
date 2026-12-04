@@ -32,10 +32,11 @@
 
 #include <atomic>
 #include <cstdint>
-#include <map>
-#include <set>
 #include <istream>
+#include <map>
 #include <memory>
+#include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -57,8 +58,12 @@
 #include "base/system_util.h"
 #include "base/thread.h"
 #include "base/version.h"
-#include "config/roman_table_presets.h"
 #include "base/vlog.h"
+#include "composer/key_event_util.h"
+#include "composer/key_parser.h"
+#include "config/keymap_table.h"
+#include "config/roman_table_presets.h"
+#include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 
 #ifdef _WIN32
@@ -80,221 +85,94 @@ constexpr uint32_t kMozcotDefaultDirectCommitKey =
     Config::DIRECT_COMMIT_OPEN_BRACKET |
     Config::DIRECT_COMMIT_CLOSE_BRACKET;
 
-constexpr absl::string_view kCandidateHideConversionRow =
-    "Conversion\tCtrl Delete\tDeleteSelectedCandidate";
+constexpr uint32_t kCustomKeymapMigrationVersion = 1;
 
-bool MaybeMigrateCandidateHideCustomKeymap(Config* config) {
-  if (config->session_keymap() != Config::CUSTOM ||
-      config->custom_keymap_table().empty()) {
-    return false;
+// A default may be specialized for live/Zenz conversion only if the base
+// binding is unambiguous. Use the same key identities as the running IME.
+struct LegacyBinding {
+  commands::KeyEvent pattern;
+  int matches = 0;
+  bool is_default = false;
+
+  explicit LegacyBinding(absl::string_view key) {
+    KeyParser::ParseKey(key, &pattern);
   }
-
-  bool has_conversion_delete_selected_candidate = false;
-  bool conversion_ctrl_delete_is_occupied = false;
-
-  for (absl::string_view line :
-       absl::StrSplit(config->custom_keymap_table(), '\n')) {
-    line = absl::StripAsciiWhitespace(line);
-    if (line.empty() || line.front() == '#') {
-      continue;
-    }
-
-    const std::vector<absl::string_view> columns =
-        absl::StrSplit(line, '\t');
-    if (columns.size() != 3) {
-      continue;
-    }
-
-    const absl::string_view state = absl::StripAsciiWhitespace(columns[0]);
-    const absl::string_view key = absl::StripAsciiWhitespace(columns[1]);
-    const absl::string_view command_sequence =
-        absl::StripAsciiWhitespace(columns[2]);
-
-    if (state != "Conversion") {
-      continue;
-    }
-
-    if (key == "Ctrl Delete") {
-      conversion_ctrl_delete_is_occupied = true;
-    }
-
-    for (absl::string_view command :
-         absl::StrSplit(command_sequence, '|', absl::SkipEmpty())) {
-      if (absl::StripAsciiWhitespace(command) ==
-          "DeleteSelectedCandidate") {
-        has_conversion_delete_selected_candidate = true;
-        break;
-      }
+  bool Overlaps(const commands::KeyEvent& event) const {
+    return KeyEventUtil::KeyBindingPatternsOverlap(pattern, event);
+  }
+  void Observe(const commands::KeyEvent& event, bool default_command) {
+    if (Overlaps(event)) {
+      ++matches;
+      is_default = matches == 1 && default_command &&
+                   KeyEventUtil::GetModifiers(pattern) ==
+                       KeyEventUtil::GetModifiers(event);
     }
   }
+};
 
-  if (has_conversion_delete_selected_candidate ||
-      conversion_ctrl_delete_is_occupied) {
-    return false;
-  }
-
-  std::string table = config->custom_keymap_table();
-  if (!table.empty() && table.back() != '\n') {
-    table.push_back('\n');
-  }
-  table.append(kCandidateHideConversionRow.data(),
-               kCandidateHideConversionRow.size());
-  table.push_back('\n');
-  config->set_custom_keymap_table(std::move(table));
-  return true;
-}
-
-// Persist an explicit Zenz Space action only for CUSTOM tables which still
-// use the original single-step Conversion Space behavior. Never overwrite
-// a user's Zenz-specific binding or reinterpret a customized Space key.
-constexpr absl::string_view kZenzRevertSpaceRow =
-    "ZenzConversion\tSpace\tRevertZenzToMozc";
-
-bool MaybeMigrateZenzRevertCustomKeymap(Config* config) {
-  if (config->session_keymap() != Config::CUSTOM ||
-      config->custom_keymap_table().empty()) {
-    return false;
-  }
-
-  int conversion_space_rows = 0;
-  bool conversion_space_is_convert_next = false;
-  for (absl::string_view line :
-       absl::StrSplit(config->custom_keymap_table(), '\n')) {
-    line = absl::StripAsciiWhitespace(line);
-    if (line.empty() || line.front() == '#') {
-      continue;
-    }
-    const std::vector<absl::string_view> columns =
-        absl::StrSplit(line, '\t');
-    if (columns.size() != 3) {
-      continue;
-    }
-    const absl::string_view state = absl::StripAsciiWhitespace(columns[0]);
-    const absl::string_view key = absl::StripAsciiWhitespace(columns[1]);
-    const absl::string_view value = absl::StripAsciiWhitespace(columns[2]);
-    // An existing Zenz-specific Space binding is owned by the user.
-    if (state == "ZenzConversion" && key == "Space") {
-      return false;
-    }
-    if (state == "Conversion" && key == "Space") {
-      ++conversion_space_rows;
-      conversion_space_is_convert_next = (value == "ConvertNext");
-    }
-  }
-  // No Space rule, duplicate Space rules, or a customized macro: do not alter.
-  if (conversion_space_rows != 1 || !conversion_space_is_convert_next) {
-    return false;
-  }
-  std::string table = config->custom_keymap_table();
-  if (!table.empty() && table.back() != '\n') {
-    table.push_back('\n');
-  }
-  table.append(kZenzRevertSpaceRow.data(), kZenzRevertSpaceRow.size());
-  table.push_back('\n');
-  config->set_custom_keymap_table(std::move(table));
-  return true;
-}
-
-constexpr absl::string_view kZenzBlockCtrlDeleteRow =
-    "ZenzConversion\tCtrl Delete\tBlockVisibleZenzCorrection";
-
-bool MaybeMigrateZenzBlockCustomKeymap(Config* config) {
-  if (config->session_keymap() != Config::CUSTOM ||
-      config->custom_keymap_table().empty()) {
-    return false;
-  }
-
-  int conversion_ctrl_delete_rows = 0;
-  bool base_is_default_delete = false;
-  for (absl::string_view line :
-       absl::StrSplit(config->custom_keymap_table(), '\n')) {
-    line = absl::StripAsciiWhitespace(line);
-    if (line.empty() || line.front() == '#') continue;
-    const std::vector<absl::string_view> columns = absl::StrSplit(line, '\t');
-    if (columns.size() != 3) continue;
-    const absl::string_view state = absl::StripAsciiWhitespace(columns[0]);
-    const absl::string_view key = absl::StripAsciiWhitespace(columns[1]);
-    const absl::string_view action = absl::StripAsciiWhitespace(columns[2]);
-    // The generic Ctrl Delete key overlaps side-specific and Caps-qualified
-    // bindings. A ZenzConversion rule also shadows LiveConversion fallback.
-    // Never inject a generic binding if the user has any specialized Delete
-    // assignment. The user can explicitly bind the new command in the editor.
-    if ((state == "ZenzConversion" || state == "LiveConversion") &&
-        key.find("Delete") != absl::string_view::npos) {
-      return false;
-    }
-    if (state == "Conversion" && key == "Ctrl Delete") {
-      ++conversion_ctrl_delete_rows;
-      base_is_default_delete = action == "DeleteSelectedCandidate";
-    }
-  }
-  if (conversion_ctrl_delete_rows != 1 || !base_is_default_delete) {
-    return false;
-  }
-
-  std::string table = config->custom_keymap_table();
-  if (!table.empty() && table.back() != '\n') table.push_back('\n');
-  table.append(kZenzBlockCtrlDeleteRow.data(), kZenzBlockCtrlDeleteRow.size());
-  table.push_back('\n');
-  config->set_custom_keymap_table(std::move(table));
-  return true;
-}
-
-// Preserve physical-Backspace editing when a legacy CUSTOM map inherits
-// Conversion+Backspace=Cancel in live mode. Manual Zenz must instead inherit
-// ordinary Conversion+Backspace; never create a ZenzConversion override.
-// Preserve any explicit user specialized binding.
-bool MaybeMigrateLiveBackspaceCustomKeymap(Config* config) {
-  if (config->session_keymap() != Config::CUSTOM ||
-      config->custom_keymap_table().empty()) {
-    return false;
-  }
-
-  int conversion_backspace_rows = 0;
-  bool is_single_cancel = false;
-  bool has_live_backspace = false;
-  for (absl::string_view line :
-       absl::StrSplit(config->custom_keymap_table(), '\n')) {
-    line = absl::StripAsciiWhitespace(line);
-    if (line.empty() || line.front() == '#') continue;
-    const std::vector<absl::string_view> columns = absl::StrSplit(line, '\t');
-    if (columns.size() != 3) continue;
-    const absl::string_view state = absl::StripAsciiWhitespace(columns[0]);
-    const absl::string_view key = absl::StripAsciiWhitespace(columns[1]);
-    const absl::string_view value = absl::StripAsciiWhitespace(columns[2]);
-    if (key != "Backspace") continue;
-    if (state == "Conversion") {
-      ++conversion_backspace_rows;
-      is_single_cancel = (value == "Cancel");
-    } else if (state == "LiveConversion") {
-      has_live_backspace = true;
-    }
-  }
-  if (conversion_backspace_rows != 1 || !is_single_cancel ||
-      has_live_backspace) {
-    return false;
-  }
-
-  std::string table = config->custom_keymap_table();
-  if (!table.empty() && table.back() != '\n') table.push_back('\n');
-  table.append("LiveConversion\tBackspace\tBackspace\n");
-  config->set_custom_keymap_table(std::move(table));
-  return true;
-}
-
-// Run all migrations even when an earlier one changes the table.
 bool MaybeMigrateMozcotCustomKeymap(Config* config) {
-  bool changed = MaybeMigrateCandidateHideCustomKeymap(config);
-  if (MaybeMigrateZenzRevertCustomKeymap(config)) {
-    changed = true;
+  if (config->custom_keymap_migration_version() >= kCustomKeymapMigrationVersion ||
+      config->session_keymap() != Config::CUSTOM ||
+      config->custom_keymap_table().empty()) {
+    return false;
   }
-  if (MaybeMigrateZenzBlockCustomKeymap(config)) {
-    changed = true;
+
+  LegacyBinding ctrl_delete("Ctrl Delete");
+  LegacyBinding space("Space");
+  LegacyBinding backspace("Backspace");
+  bool has_hide_command = false;
+  bool has_specialized_delete = false;
+  bool has_specialized_space = false;
+  bool has_live_backspace = false;
+  std::istringstream stream(config->custom_keymap_table());
+  KeymapTableReader reader(stream);
+  std::string row;
+  while (reader.Read(row)) {
+    const absl::string_view line = absl::StripAsciiWhitespace(row);
+    const std::vector<absl::string_view> cells = absl::StrSplit(line, '\t');
+    if (cells.size() != 3) continue;
+    const auto state = absl::StripAsciiWhitespace(cells[0]);
+    if (state != "Conversion" && state != "LiveConversion" &&
+        state != "ZenzConversion") continue;
+    commands::KeyEvent key;
+    if (!KeyParser::ParseKey(absl::StripAsciiWhitespace(cells[1]), &key)) continue;
+    const auto command = absl::StripAsciiWhitespace(cells[2]);
+    if (state == "Conversion") {
+      for (absl::string_view step : absl::StrSplit(command, '|')) {
+        if (absl::StripAsciiWhitespace(step) == "DeleteSelectedCandidate") {
+          has_hide_command = true;
+        }
+      }
+      ctrl_delete.Observe(key, command == "DeleteSelectedCandidate");
+      space.Observe(key, command == "ConvertNext");
+      backspace.Observe(key, command == "Cancel");
+    } else {
+      // A new Zenz binding takes precedence over both Zenz and live fallback.
+      has_specialized_delete |= key.special_key() == commands::KeyEvent::DEL;
+      has_specialized_space |= space.Overlaps(key);
+      if (state == "LiveConversion") has_live_backspace |= backspace.Overlaps(key);
+    }
   }
-  if (MaybeMigrateLiveBackspaceCustomKeymap(config)) {
-    changed = true;
+
+  const bool add_hide = ctrl_delete.matches == 0 && !has_hide_command;
+  std::string additions;
+  if (add_hide) additions += "Conversion\tCtrl Delete\tDeleteSelectedCandidate\n";
+  if (space.is_default && !has_specialized_space) {
+    additions += "ZenzConversion\tSpace\tRevertZenzToMozc\n";
   }
-  return changed;
+  if ((add_hide || ctrl_delete.is_default) && !has_specialized_delete) {
+    additions += "ZenzConversion\tCtrl Delete\tBlockVisibleZenzCorrection\n";
+  }
+  if (backspace.is_default && !has_live_backspace) {
+    additions += "LiveConversion\tBackspace\tBackspace\n";
+  }
+
+  config->set_custom_keymap_migration_version(kCustomKeymapMigrationVersion);
+  if (additions.empty()) return false;
+  auto* table = config->mutable_custom_keymap_table();
+  if (table->back() != '\n') table->push_back('\n');
+  table->append(additions);
+  return true;
 }
 
 // Applies Mozcot-specific product defaults only to fields that have not been
@@ -334,7 +212,7 @@ void SyncEnglishPresetCatalog(Config* config) {
     }
     // A managed row follows the packaged catalog's spelling and behavior.
     // User edits are converted to custom rows in the UI before being saved.
-    *entry = *it->second;
+    entry->MergeFrom(*it->second);
   }
   for (const auto& preset : catalog) {
     if (entries->size() >= 4096) break;
@@ -540,6 +418,7 @@ void NormalizeConfig(Config* config) {
   // including configs whose live-conversion field was absent.
   if (config->use_auto_conversion()) {
     config->set_use_live_conversion(false);
+    config->set_use_direct_commit(false);
   }
 
   // Follows bundled preset revisions only while the saved snapshot is intact.
@@ -615,6 +494,13 @@ ConfigHandler::UpdateResult ConfigHandlerImpl::CompareAndSetConfig(
   absl::WriterMutexLock lock(mutex_);
   if (GetSharedConfig()->SerializeAsString() != expected.SerializeAsString()) {
     return ConfigHandler::UpdateResult::kConflict;
+  }
+  // Both settings editors send a full replacement when the user edits or
+  // imports a table. Missing bindings in that replacement are intentional.
+  if (!config.custom_keymap_table().empty() &&
+      config.custom_keymap_table() != expected.custom_keymap_table() &&
+      config.custom_keymap_migration_version() < kCustomKeymapMigrationVersion) {
+    config.set_custom_keymap_migration_version(kCustomKeymapMigrationVersion);
   }
   if (!SetConfigLocked(std::move(config), /*require_persistence=*/true)) {
     return ConfigHandler::UpdateResult::kFailure;
@@ -699,7 +585,7 @@ void ConfigHandlerImpl::ReloadLocked() {
   MOZC_VLOG(1) << "Reloading config file: " << filename;
   std::unique_ptr<std::istream> is(ConfigFileStream::OpenReadBinary(filename));
   auto input_config = std::make_shared<Config>();
-  bool loaded_from_file = false;
+  bool persisted = false;
 
   if (is == nullptr) {
     LOG(ERROR) << filename << " is not found";
@@ -707,7 +593,7 @@ void ConfigHandlerImpl::ReloadLocked() {
     LOG(ERROR) << filename << " is broken";
     input_config->Clear();  // revert to default setting
   } else {
-    loaded_from_file = true;
+    persisted = true;
   }
 
   // Close the input stream before AtomicUpdate() replaces the same file.
@@ -720,6 +606,7 @@ void ConfigHandlerImpl::ReloadLocked() {
     SetMetaData(input_config.get());
     if (!ConfigFileStream::AtomicUpdate(filename,
                                         input_config->SerializeAsString())) {
+      persisted = false;
       LOG(ERROR) << "Failed to persist CUSTOM keymap migration: " << filename;
     } else {
 #ifdef _WIN32
@@ -734,8 +621,8 @@ void ConfigHandlerImpl::ReloadLocked() {
   // Keep SetConfig()'s deduplication fingerprints synchronized with the config
   // installed by Reload().  Otherwise an identical value from a previous
   // config file (or before an external reload) can suppress a necessary write.
-  // A missing or broken file has no persisted config to deduplicate against.
-  if (loaded_from_file) {
+  // A missing or broken file, or a failed migration write, requires a retry.
+  if (persisted) {
     config_hash_ = CityFingerprint(input_config->SerializeAsString());
     Config without_metadata = *input_config;
     ClearGeneratedMetadata(&without_metadata);

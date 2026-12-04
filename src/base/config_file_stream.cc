@@ -215,7 +215,7 @@ std::string ConfigFileStream::GetFileName(absl::string_view filename) {
     return FileUtil::JoinPath(SystemUtil::GetUserProfileDirectory(),
                               absl::StripPrefix(filename, kUserPrefix));
   } else if (filename.starts_with(kFilePrefix)) {
-    return std::string(absl::StripPrefix(filename, kUserPrefix));
+    return std::string(absl::StripPrefix(filename, kFilePrefix));
   } else {
     LOG(WARNING) << filename << " has no prefix. open from localfile";
     return std::string(filename);

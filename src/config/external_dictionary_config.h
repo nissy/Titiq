@@ -17,7 +17,7 @@ std::vector<ExternalDictionarySourceOptions> GetExternalDictionarySources(
     const Config& config);
 
 // Update the legacy path fields and metadata together. Does not change the
-// enable switch or any unrelated configuration fields.
+// enable switch. Metadata-only edits preserve the stored path list and other rows.
 void SetExternalDictionarySources(
     const std::vector<ExternalDictionarySourceOptions>& sources, Config* config);
 

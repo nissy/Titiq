@@ -108,6 +108,21 @@ TEST_F(ConfigFileStreamTest, AtomicUpdate) {
   EXPECT_OK(FileUtil::UnlinkIfExists(filename));
 }
 
+TEST_F(ConfigFileStreamTest, FileUriUsesSamePathForReadAndUpdate) {
+  const std::string path =
+      FileUtil::JoinPath(SystemUtil::GetUserProfileDirectory(), "config1.db");
+  const std::string uri = "file://" + path;
+  EXPECT_EQ(ConfigFileStream::GetFileName(uri), path);
+  ASSERT_TRUE(ConfigFileStream::AtomicUpdate(uri, "one"));
+  ASSERT_TRUE(ConfigFileStream::AtomicUpdate(uri, "two"));
+  const auto input = ConfigFileStream::OpenReadBinary(uri);
+  ASSERT_NE(input, nullptr);
+  std::string contents;
+  EXPECT_TRUE(std::getline(*input, contents));
+  EXPECT_EQ(contents, "two");
+  EXPECT_EQ(FileUtil::GetContents(path).value_or(""), "two");
+}
+
 TEST_F(ConfigFileStreamTest, OpenReadBinary) {
   // At first, generate a binary data file in (temporary) user directory
   // so that we can load it as "user://my_binary_file.dat"

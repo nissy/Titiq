@@ -32,6 +32,8 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QMenu>
+#include <QSaveFile>
+#include <algorithm>
 #include <QMessageBox>
 #include <QtGui>
 #include <cstddef>
@@ -41,14 +43,33 @@
 
 #include "absl/container/btree_set.h"
 #include "absl/log/check.h"
-#include "base/file_stream.h"
+#include "absl/strings/str_join.h"
+#include "absl/strings/str_split.h"
+#include "absl/strings/string_view.h"
 #include "base/port.h"
+#include "base/util.h"
 #include "gui/base/util.h"
 
 namespace mozc {
 namespace gui {
 namespace {
 constexpr size_t kMaxEntrySize = 10000;
+
+// A cell's display form can differ from its original spelling. Keep untouched
+// cells and explicit empty columns when another cell in the same row changes.
+std::string ApplyCellEdits(const std::string& original, const std::string& before,
+                           const std::string& after) {
+  std::vector<absl::string_view> cells = absl::StrSplit(original, '\t');
+  const std::vector<absl::string_view> old_cells = absl::StrSplit(before, '\t');
+  const std::vector<absl::string_view> new_cells = absl::StrSplit(after, '\t');
+  cells.resize(std::max(cells.size(), new_cells.size()));
+  for (size_t i = 0; i < cells.size(); ++i) {
+    const absl::string_view old_value = i < old_cells.size() ? old_cells[i] : "";
+    const absl::string_view new_value = i < new_cells.size() ? new_cells[i] : "";
+    if (old_value != new_value) cells[i] = new_value;
+  }
+  return absl::StrJoin(cells, "\t");
+}
 
 int GetTableHeight(QTableWidget *widget) {
   // Dragon Hack:
@@ -128,6 +149,50 @@ bool GenericTableEditorDialog::LoadFromString(const std::string &str) {
   return LoadFromStream(&istr);
 }
 
+void GenericTableEditorDialog::SetSourceText(const std::string& text) {
+  source_lines_.clear();
+  newline_ = "\n";
+  const size_t body_start = text.size() - Util::StripUtf8Bom(text).size();
+  source_bom_ = text.substr(0, body_start);
+  for (size_t start = body_start; start < text.size();) {
+    const size_t lf = text.find('\n', start);
+    const size_t next = lf == std::string::npos ? text.size() : lf + 1;
+    size_t end = lf == std::string::npos ? next : lf;
+    if (end > start && text[end - 1] == '\r') --end;
+    source_lines_.push_back({text.substr(start, end - start),
+                             text.substr(end, next - end),
+                             std::nullopt,
+                             {}});
+    if (start == body_start && lf != std::string::npos)
+      newline_ = source_lines_.back().ending;
+    start = next;
+  }
+}
+
+void GenericTableEditorDialog::BindSourceRow(size_t line, int row,
+                                             std::string displayed) {
+  auto& source = source_lines_.at(line);
+  source.row = editorTableWidget->model()->index(row, 0);
+  source.displayed = std::move(displayed);
+}
+
+std::string GenericTableEditorDialog::RenderRows(
+    const std::vector<std::string>& displayed) const {
+  std::string result = source_bom_;
+  bool needs_separator = false;
+  for (const auto& line : source_lines_) {
+    if (line.row && !line.row->isValid()) continue;  // Deleted by the user.
+    if (needs_separator) result += result.ends_with('\r') ? "\n" : newline_;
+    const bool edited =
+        line.row && displayed.at(line.row->row()) != line.displayed;
+    result += edited ? ApplyCellEdits(line.text, line.displayed, displayed.at(line.row->row()))
+                     : line.text;
+    result += line.ending;
+    needs_separator = !line.ending.ends_with('\n');
+  }
+  return result;
+}
+
 void GenericTableEditorDialog::DeleteSelectedItems() {
   absl::btree_set<int> rows;
   QList<QTableWidgetItem *> selected = editorTableWidget->selectedItems();
@@ -166,7 +231,7 @@ void GenericTableEditorDialog::DeleteSelectedItems() {
   UpdateMenuStatus();
 }
 
-void GenericTableEditorDialog::InsertEmptyItem(int row) {
+void GenericTableEditorDialog::InsertEmptyItem(int row, bool below) {
   editorTableWidget->verticalHeader()->hide();
 
   // It is important to disable auto-sorting before we programmatically edit
@@ -179,7 +244,21 @@ void GenericTableEditorDialog::InsertEmptyItem(int row) {
     editorTableWidget->setSortingEnabled(false);
   }
 
+  auto position = source_lines_.end();
+  if (row < editorTableWidget->rowCount()) {
+    const auto anchor = editorTableWidget->model()->index(row, 0);
+    position = std::find_if(source_lines_.begin(), source_lines_.end(),
+                            [&](const SourceLine& line) {
+                              return line.row && *line.row == anchor;
+                            });
+  }
+  if (below) {
+    ++row;
+    if (position != source_lines_.end()) ++position;
+  }
   editorTableWidget->insertRow(row);
+  source_lines_.insert(
+      position, {{}, newline_, editorTableWidget->model()->index(row, 0), {}});
   for (size_t i = 0; i < column_size_; ++i) {
     editorTableWidget->setItem(row, i, new QTableWidgetItem(QString()));
   }
@@ -209,7 +288,7 @@ void GenericTableEditorDialog::InsertItem() {
     QMessageBox::warning(this, windowTitle(), tr("No entry is selected"));
     return;
   }
-  InsertEmptyItem(current->row() + 1);
+  InsertEmptyItem(current->row(), true);
 }
 
 void GenericTableEditorDialog::AddNewItem() {
@@ -231,20 +310,18 @@ void GenericTableEditorDialog::Import() {
   }
 
   QFile file(filename);
-  if (!file.exists()) {
-    QMessageBox::warning(this, windowTitle(), tr("File not found"));
+  if (!file.open(QIODevice::ReadOnly)) {
+    QMessageBox::warning(this, windowTitle(), tr("Import failed"));
     return;
   }
-
-  const qint64 kMaxSize = 100 * 1024;
-  if (file.size() >= kMaxSize) {
+  constexpr int kMaxSize = 100 * 1024;
+  const QByteArray bytes = file.read(kMaxSize);
+  if (bytes.size() >= kMaxSize) {
     QMessageBox::warning(this, windowTitle(),
                          tr("The specified file is too large (>=100K byte)"));
     return;
   }
-
-  InputFileStream ifs(filename.toStdString());
-  if (!LoadFromStream(&ifs)) {
+  if (file.error() != QFile::NoError || !LoadImport(bytes.toStdString())) {
     QMessageBox::warning(this, windowTitle(), tr("Import failed"));
     return;
   }
@@ -262,13 +339,13 @@ void GenericTableEditorDialog::Export() {
     return;
   }
 
-  OutputFileStream ofs(filename.toStdString());
-  if (!ofs) {
+  QSaveFile file(filename);
+  if (!file.open(QIODevice::WriteOnly) ||
+      file.write(table().data(), table().size()) !=
+          static_cast<qint64>(table().size()) ||
+      !file.commit()) {
     QMessageBox::warning(this, windowTitle(), tr("Export failed"));
-    return;
   }
-
-  ofs << table();
 }
 
 void GenericTableEditorDialog::Clicked(QAbstractButton *button) {

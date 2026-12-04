@@ -130,5 +130,63 @@ final class AppearancePreviewTest: XCTestCase {
         update("status")
         XCTAssertNil(visible("MozcotStatusView"))
         XCTAssertEqual(try Data(contentsOf: file), saved)
+
+        func openPage(_ store: SettingsStore) {
+            let page = NSHostingView(rootView: ScrollView { AppearancePage(store: store) })
+            window.contentView = page
+            page.layoutSubtreeIfNeeded()
+        }
+        func picker(endingWith label: String) throws -> NSSegmentedControl {
+            let page = try XCTUnwrap(window.contentView)
+            return try XCTUnwrap(descendants(page).compactMap { $0 as? NSSegmentedControl }.first {
+                $0.segmentCount > 0 && $0.label(forSegment: $0.segmentCount - 1) == label
+            })
+        }
+        func select(_ index: Int, in label: String) throws {
+            let control = try picker(endingWith: label)
+            control.selectedSegment = index
+            XCTAssertTrue(control.sendAction(control.action, to: control.target))
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+        let editing = SettingsStore()
+        openPage(editing)
+        XCTAssertEqual(try picker(endingWith: "ルビウィンドウ").selectedSegment, 0)
+        try select(2, in: "ルビウィンドウ")
+        XCTAssertTrue(editing.dirty)
+        XCTAssertEqual(try Data(contentsOf: file), saved)
+        XCTAssertTrue(editing.save(), editing.error ?? "save")
+
+        let reopened = SettingsStore()
+        openPage(reopened)
+        XCTAssertEqual(try picker(endingWith: "ルビウィンドウ").selectedSegment, 2)
+        try select(1, in: "ルビウィンドウ")
+        try select(1, in: "候補選択中")
+        try select(3, in: "Zenz適用済み")
+        reopened.indicatorPreset = 1
+        XCTAssertEqual(reopened.number("conversion_status_indicator_style.height"), 14)
+        let beforeSave = SettingsStore()
+        XCTAssertEqual(beforeSave.number("appearance_editor_window"), 2)
+        XCTAssertFalse(beforeSave.bool("suggest_preview_candidate_selected"))
+        XCTAssertEqual(beforeSave.number("indicator_preview_state"), 0)
+        XCTAssertEqual(beforeSave.indicatorPreset, 0)
+        XCTAssertTrue(reopened.save(), reopened.error ?? "save")
+
+        let committed = SettingsStore()
+        openPage(committed)
+        XCTAssertEqual(try picker(endingWith: "候補選択中").selectedSegment, 1)
+        XCTAssertEqual(try picker(endingWith: "Zenz適用済み").selectedSegment, 3)
+        XCTAssertEqual(committed.indicatorPreset, 1)
+        committed.indicatorPreset = -1
+        XCTAssertTrue(committed.save())
+        let custom = SettingsStore()
+        XCTAssertEqual(custom.indicatorPreset, -1)
+        XCTAssertEqual(custom.number("conversion_status_indicator_style.height"), 14)
+        custom.indicatorPreset = 2
+        XCTAssertEqual(custom.number("conversion_status_indicator_style.width"), 84)
+        custom.set("conversion_status_indicator_style.width", 85)
+        XCTAssertEqual(custom.indicatorPreset, -1)
+        custom.indicatorPreset = 0
+        XCTAssertTrue(custom.save())
+        XCTAssertEqual(SettingsStore().indicatorPreset, 0)
     }
 }

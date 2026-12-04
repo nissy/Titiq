@@ -72,9 +72,9 @@ final class SettingsFileTest: XCTestCase {
         try audit.values("suggestions_size", [1, 9])
         #if MOZCOT_DEBUG_SETTINGS
         try audit.values("verbose_level", [0, 1, 2])
-        XCTAssertEqual(audit.fields.count, 165)
+        XCTAssertEqual(audit.fields.count, 172)
         #else
-        XCTAssertEqual(audit.fields.count, 164)
+        XCTAssertEqual(audit.fields.count, 171)
         #endif
         FileHandle.standardError.write(Data("Edited \(audit.fields.count) settings in \(audit.saves) file comparisons\n".utf8))
         let fields = audit.fields.sorted()
@@ -83,19 +83,33 @@ final class SettingsFileTest: XCTestCase {
             FileHandle.standardError.write(Data("SETTINGS_FIELDS \(names)\n".utf8))
         }
         try feedbackAndHistory(audit, in: dir)
+        try englishEditor(audit)
         try reset(audit)
     }
 
     private func general(_ a: FileAudit) throws {
+        try a.values("settings_dialog_category", Array(1...6) + [0])
+        try a.values("roman_editor_search_scope", [2, 1, 0])
+        try a.switches(["key_editor_distinguish_modifier_sides"])
         for (key, highest) in [("preedit_method", 1), ("punctuation_method", 3), ("symbol_method", 3),
                                ("yen_sign_character", 1), ("space_character_form", 2),
                                ("selection_shortcut", 2), ("numpad_character_form", 3)] {
             try a.values(key, Array(0...highest))
         }
         try a.rejected("session_keymap", 0)
+        try a.edit(["session_keymap": 1])
+        let firstCustom = encodeTable(a.store.client.keymap(1))
+        try a.edit(["session_keymap": 0, "custom_keymap_table": firstCustom],
+                   also: ["custom_keymap_migration_version": 1]) {
+            a.store.selectKeymap(0)
+        }
         let keymap = a.store.client.keymap(3) + "Composition\tCtrl F12\tConvertToHiragana|Commit\n"
         try a.edit(["custom_keymap_table": encodeTable(keymap), "session_keymap": 0])
         try a.values("session_keymap", [1, 2, 3, 0])
+        a.store.selectKeymap(2)
+        a.store.selectKeymap(0)
+        XCTAssertFalse(a.store.dirty)
+        XCTAssertEqual(a.store.table("custom_keymap_table"), keymap)
 
         let personal = ["id": "test", "name": "確認用", "table": encodeTable("qa\tきゅあ\n")]
         try a.edit(["user_roman_table_presets": [personal]])
@@ -151,11 +165,16 @@ final class SettingsFileTest: XCTestCase {
 
     private func input(_ a: FileAudit) throws {
         try a.edit(["use_live_conversion": true])
-        try a.edit(["use_auto_conversion": true], also: ["use_live_conversion": false, "direct_commit_key": 0])
+        try a.edit(["use_auto_conversion": true], also: ["use_live_conversion": false])
         for i in 0..<4 { try a.edit(["auto_conversion_key": 1 << i]) }
-        try a.edit(["use_direct_commit": true], also: ["use_auto_conversion": false, "auto_conversion_key": 0])
+        try a.edit(["auto_conversion_key": 5])
+        try a.edit(["use_direct_commit": true], also: ["use_auto_conversion": false])
+        XCTAssertEqual(a.store.number("auto_conversion_key"), 5)
         for i in 0..<9 { try a.edit(["direct_commit_key": 1 << i]) }
-        try a.edit(["use_auto_conversion": true], also: ["use_direct_commit": false, "direct_commit_key": 0])
+        try a.edit(["direct_commit_key": 257])
+        try a.edit(["use_auto_conversion": true], also: ["use_direct_commit": false])
+        XCTAssertEqual(a.store.number("direct_commit_key"), 257)
+        XCTAssertEqual(a.store.number("auto_conversion_key"), 5)
         try a.edit(["use_live_conversion": true], also: ["use_auto_conversion": false])
         try a.values("shift_key_mode_switch", [0, 1, 2])
         try a.switches(["use_japanese_layout", "auto_switch_composition_mode", "show_candidate_window_on_initial_conversion",
@@ -176,6 +195,7 @@ final class SettingsFileTest: XCTestCase {
             try a.values(key, [min, max])
         }
         try a.rejected("zenz_deferred_presentation_timeout_msec", 49)
+        try a.rejected("zenz_deferred_presentation_timeout_msec", 3001)
         for suffix in ["profile", "topic", "style", "settings"] {
             let key = "zenz_live_correction_" + suffix
             let kana = String(repeating: "あ", count: 127)
@@ -228,6 +248,41 @@ final class SettingsFileTest: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: a.file), before)
     }
 
+    private func englishEditor(_ a: FileAudit) throws {
+        let store = a.store
+        let row = try XCTUnwrap(EnglishDictionaryDraft(store: store).rules.first { !$0.origin.isEmpty })
+        store.set("enable_english_input_exceptions", false)
+        store.set("suppressed_english_preset_ids", ["old-catalog-id"])
+        XCTAssertTrue(store.save())
+        let before = try Data(contentsOf: a.file)
+        var draft = EnglishDictionaryDraft(store: store)
+        draft.restoreRecommended(reset: true)
+        draft.rules.removeAll { $0.input == row.input }
+        XCTAssertNil(draft.stage(in: store))
+        XCTAssertEqual(try Data(contentsOf: a.file), before)
+        XCTAssertTrue(store.save())
+        let reopened = SettingsStore()
+        XCTAssertFalse(EnglishDictionaryDraft(store: reopened).rules.contains { $0.input == row.input })
+        XCTAssertEqual(Set(reopened.values["suppressed_english_preset_ids"] as? [String] ?? []),
+                       [row.origin, "old-catalog-id"])
+        XCTAssertFalse(reopened.bool("enable_english_input_exceptions"))
+
+        draft = EnglishDictionaryDraft(store: reopened)
+        draft.restoreRecommended(reset: false)
+        var renamed = try XCTUnwrap(draft.rules.first { $0.origin == row.origin })
+        renamed.input = "renamedforuitest"
+        draft.edit(renamed)
+        draft.restoreRecommended(reset: false)
+        XCTAssertEqual(Set(draft.rules.map(\.id)).count, draft.rules.count)
+        draft.restoreRecommended(reset: true, all: true)
+        XCTAssertNil(draft.stage(in: reopened))
+        XCTAssertTrue(reopened.save())
+        store.reload()
+        XCTAssertTrue(store.bool("enable_english_input_exceptions"))
+        XCTAssertTrue(EnglishDictionaryDraft(store: store).rules.contains { $0.origin == row.origin })
+        XCTAssertEqual(store.values["suppressed_english_preset_ids"] as? [String], [])
+    }
+
     private func reset(_ a: FileAudit) throws {
         let preset = ["id": "kept", "name": "保存済み", "table": encodeTable("qa\tきゅあ\n")]
         try a.edit(["user_roman_table_presets": [preset]])
@@ -243,9 +298,18 @@ final class SettingsFileTest: XCTestCase {
             XCTAssertTrue((defaults[key] as? NSObject)?.isEqual(reopened.values[key]) == true, key)
         }
         XCTAssertTrue((reopened.rows("user_roman_table_presets") as NSArray).isEqual(to: [preset]))
+        let added = ["id": "new", "name": "追加済み", "table": encodeTable("xa\tぁ\n")]
+        reopened.set("user_roman_table_presets", [added])
+        reopened.reset()
+        XCTAssertTrue((SettingsStore().rows("user_roman_table_presets") as NSArray).isEqual(to: [preset]))
+        XCTAssertTrue(reopened.save())
+        XCTAssertTrue((SettingsStore().rows("user_roman_table_presets") as NSArray).isEqual(to: [added]))
     }
 
     private func appearance(_ a: FileAudit) throws {
+        try a.values("appearance_editor_window", [2, 1, 0])
+        try a.switches(["suggest_preview_candidate_selected", "indicator_preset_explicitly_custom"])
+        try a.values("indicator_preview_state", [1, 2, 3, 0])
         for window in ["candidate", "suggest", "ruby"] {
             let prefix = window + "_window_"
             let themes = window == "candidate" ? [0, 1, 2, 4] : [0, 1, 2, 3, 4]

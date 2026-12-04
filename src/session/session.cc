@@ -2373,7 +2373,10 @@ bool Session::SendCommand(commands::Command* command) {
 bool Session::TestSendKey(commands::Command* command) {
   UpdateTime();
   UpdatePreferences(command);
-  TransformInput(command->mutable_input());
+  commands::KeyEvent numpad_key;
+  TransformInput(command->mutable_input(), &numpad_key);
+  const auto& binding_key =
+      numpad_key.has_special_key() ? numpad_key : command->input().key();
 
   if (context_->state() == ImeContext::NONE) {
     // This must be an error.
@@ -2418,7 +2421,7 @@ bool Session::TestSendKey(commands::Command* command) {
   // Direct input
   if (state == ImeContext::DIRECT) {
     keymap::DirectInputState::Commands key_command;
-    if (!keymap->GetCommandDirect(key, &key_command) ||
+    if (!keymap->GetCommandDirect(binding_key, &key_command) ||
         key_command == keymap::DirectInputState::NONE) {
       return pass_through();
     }
@@ -2431,8 +2434,8 @@ bool Session::TestSendKey(commands::Command* command) {
     const bool is_suggestion =
         context_->converter().CheckState(EngineConverterInterface::SUGGESTION);
     const bool result =
-        is_suggestion ? keymap->GetCommandZeroQuerySuggestion(key, &key_command)
-                      : keymap->GetCommandPrecomposition(key, &key_command);
+        is_suggestion ? keymap->GetCommandZeroQuerySuggestion(binding_key, &key_command)
+                      : keymap->GetCommandPrecomposition(binding_key, &key_command);
     if (!result) {
       // Whether the unbound key represents a cross-state Cancel fallback is
       // irrelevant to this probe: every such action passes through.  The
@@ -2512,7 +2515,10 @@ bool Session::SendKey(commands::Command* command) {
   command_sequence_waits_for_reconversion_ = false;
   UpdateTime();
   UpdatePreferences(command);
-  TransformInput(command->mutable_input());
+  commands::KeyEvent numpad_key;
+  TransformInput(command->mutable_input(), &numpad_key);
+  const auto& binding_key =
+      numpad_key.has_special_key() ? numpad_key : command->input().key();
   // To support indirect IME on/off by using KeyEvent::activated, use effective
   // state instead of directly using context_->state().
   HandleIndirectImeOnOff(command);
@@ -2520,19 +2526,19 @@ bool Session::SendKey(commands::Command* command) {
   bool result = false;
   switch (context_->state()) {
     case ImeContext::DIRECT:
-      result = SendKeyDirectInputState(command);
+      result = SendKeyDirectInputState(binding_key, command);
       break;
 
     case ImeContext::PRECOMPOSITION:
-      result = SendKeyPrecompositionState(command);
+      result = SendKeyPrecompositionState(binding_key, command);
       break;
 
     case ImeContext::COMPOSITION:
-      result = SendKeyCompositionState(command);
+      result = SendKeyCompositionState(binding_key, command);
       break;
 
     case ImeContext::CONVERSION:
-      result = SendKeyConversionState(command);
+      result = SendKeyConversionState(binding_key, command);
       break;
 
     case ImeContext::NONE:
@@ -3215,36 +3221,37 @@ bool Session::ExecuteConversionCommand(
   return false;
 }
 
-bool Session::SendKeyDirectInputState(commands::Command* command) {
+bool Session::SendKeyDirectInputState(const commands::KeyEvent& binding_key,
+                                      commands::Command* command) {
   keymap::CommandSequence command_sequence;
   const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
-  if (!keymap->GetCommandSequenceDirect(command->input().key(),
-                                        &command_sequence)) {
+  if (!keymap->GetCommandSequenceDirect(binding_key, &command_sequence)) {
     return EchoBackAndClearUndoContext(command);
   }
 
   return ExecuteCommandSequence(command_sequence, command);
 }
 
-bool Session::SendKeyPrecompositionState(commands::Command* command) {
+bool Session::SendKeyPrecompositionState(const commands::KeyEvent& binding_key,
+                                         commands::Command* command) {
   keymap::CommandSequence command_sequence;
   const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
   const bool result =
       context_->converter().CheckState(EngineConverterInterface::SUGGESTION)
           ? keymap->GetCommandSequenceZeroQuerySuggestion(
-                command->input().key(), &command_sequence)
-          : keymap->GetCommandSequencePrecomposition(command->input().key(),
+                binding_key, &command_sequence)
+          : keymap->GetCommandSequencePrecomposition(binding_key,
                                                      &command_sequence);
 
   if (!result) {
     if (HasUndoContext() &&
-        IsCancelKeyForCompositionOrConversion(command->input().key())) {
+        IsCancelKeyForCompositionOrConversion(binding_key)) {
       return Revert(command);
     }
 
     if ((pending_direct_commit_learning_.pending ||
          pending_zenz_feedback_.pending) &&
-        IsCancelKeyForCompositionOrConversion(command->input().key())) {
+        IsCancelKeyForCompositionOrConversion(binding_key)) {
       // A direct-commit punctuation/symbol or accepted Zenz result may have
       // already sent text to the application without creating Mozc's undo
       // context. A cancel-like key such as Ctrl+Z should still cancel all
@@ -3296,7 +3303,8 @@ bool HaveSamePassiveSuggestionCandidates(
     const commands::CandidateWindow& rhs);
 }  // namespace
 
-bool Session::SendKeyCompositionState(commands::Command* command) {
+bool Session::SendKeyCompositionState(const commands::KeyEvent& binding_key,
+                                      commands::Command* command) {
   keymap::CommandSequence command_sequence;
   const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
   // During delayed live conversion, the real converter may still have an
@@ -3308,9 +3316,9 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
           : context_->converter().CheckState(EngineConverterInterface::SUGGESTION);
   const bool result =
       has_visible_suggestion
-          ? keymap->GetCommandSequenceSuggestion(command->input().key(),
+          ? keymap->GetCommandSequenceSuggestion(binding_key,
                                                  &command_sequence)
-          : keymap->GetCommandSequenceComposition(command->input().key(),
+          : keymap->GetCommandSequenceComposition(binding_key,
                                                   &command_sequence);
 
   if (!result) {
@@ -3320,7 +3328,8 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
   return ExecuteCommandSequence(command_sequence, command);
 }
 
-bool Session::SendKeyConversionState(commands::Command* command) {
+bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
+                                     commands::Command* command) {
   keymap::CommandSequence command_sequence;
   const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
   const bool is_prediction =
@@ -3335,20 +3344,18 @@ bool Session::SendKeyConversionState(commands::Command* command) {
   bool specialized_override = false;
   bool result = false;
   if (is_prediction) {
-    result = keymap->GetCommandSequencePrediction(command->input().key(),
-                                                 &command_sequence);
+    result = keymap->GetCommandSequencePrediction(binding_key, &command_sequence);
   } else if (zenz_visible && live_keymap_active) {
     result = keymap->GetCommandSequenceZenzLiveConversion(
-        command->input().key(), &command_sequence, &specialized_override);
+        binding_key, &command_sequence, &specialized_override);
   } else if (zenz_visible) {
     result = keymap->GetCommandSequenceZenzConversion(
-        command->input().key(), &command_sequence, &specialized_override);
+        binding_key, &command_sequence, &specialized_override);
   } else if (live_keymap_active) {
     result = keymap->GetCommandSequenceLiveConversion(
-        command->input().key(), &command_sequence, &specialized_override);
+        binding_key, &command_sequence, &specialized_override);
   } else {
-    result = keymap->GetCommandSequenceConversion(command->input().key(),
-                                                  &command_sequence);
+    result = keymap->GetCommandSequenceConversion(binding_key, &command_sequence);
   }
 
   // Resolve keys against the visible interaction target, not merely the
@@ -3364,7 +3371,7 @@ bool Session::SendKeyConversionState(commands::Command* command) {
           live_conversion_suggestion_candidate_window_)) {
     keymap::CommandSequence suggestion_sequence;
     if (keymap->GetCommandSequenceExplicitSuggestion(
-            command->input().key(), &suggestion_sequence) &&
+            binding_key, &suggestion_sequence) &&
         suggestion_sequence.size() == 1 &&
         (suggestion_sequence.front() == "CommitFirstSuggestion" ||
          suggestion_sequence.front() == "PredictAndConvert")) {
@@ -11824,11 +11831,17 @@ void Session::UpdateTime() {
   context_->set_last_command_time(Clock::GetAbslTime());
 }
 
-void Session::TransformInput(commands::Input* input) {
+void Session::TransformInput(commands::Input* input,
+                             commands::KeyEvent* numpad_key) {
   if (!input->has_key()) {
     return;
   }
 
+  // Execute commands with the configured number width and input style, while
+  // allowing shortcuts to distinguish a keypad key from its normal counterpart.
+  if (numpad_key != nullptr && KeyEventUtil::IsNumpadKey(input->key())) {
+    *numpad_key = input->key();
+  }
   context_->key_event_transformer().TransformKeyEvent(input->mutable_key());
 
   if (!input->has_context() || !input->context().vertical_writing()) {

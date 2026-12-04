@@ -2,24 +2,25 @@
 // SPDX-License-Identifier: BSD-3-Clause
 import SwiftUI
 
-enum Category: String, CaseIterable {
-    case general = "一般", dictionary = "辞書", input = "入力補助", appearance = "入力外観"
-    case suggestions = "サジェスト", privacy = "プライバシー", other = "その他"
-    var symbol: String {
+enum Category: Int, CaseIterable {
+    case general = 0, dictionary = 1, input = 2, appearance = 3
+    case suggestions = 4, privacy = 5, other = 6
+    var label: (title: String, symbol: String) {
         switch self {
-        case .general: return "gearshape"
-        case .dictionary: return "book"
-        case .input: return "square.and.pencil"
-        case .appearance: return "textformat"
-        case .suggestions: return "sparkles"
-        case .privacy: return "hand.raised"
-        case .other: return "ellipsis.circle"
+        case .general: return ("一般", "gearshape")
+        case .dictionary: return ("辞書", "book")
+        case .input: return ("入力補助", "square.and.pencil")
+        case .appearance: return ("入力外観", "textformat")
+        case .suggestions: return ("サジェスト", "sparkles")
+        case .privacy: return ("プライバシー", "hand.raised")
+        case .other: return ("その他", "ellipsis.circle")
         }
     }
 }
 
 enum Editor: String, Identifiable {
     case keys = "キー設定", roman = "ローマ字テーブル", english = "英字表記辞書"
+    case customRoman = "カスタムローマ字テーブル"
     case external = "外部辞書", feedback = "フィードバック学習データ"
     var id: Self { self }
 }
@@ -27,7 +28,10 @@ enum Editor: String, Identifiable {
 struct SettingsView: View {
     @ObservedObject var store: SettingsStore
     let close: () -> Void
-    @State private var page: Category? = .general
+    private var page: Category {
+        get { Category(rawValue: store.number("settings_dialog_category")) ?? .general }
+        nonmutating set { store.set("settings_dialog_category", newValue.rawValue) }
+    }
     @FocusState private var focusedCategory: Category?
     @State private var editor: Editor?
     @State private var confirm: String?
@@ -42,7 +46,7 @@ struct SettingsView: View {
         "clearHistory": "Mozcの変換学習を削除しますか？ Zenzの結果から反映した変換学習も削除されます。",
         "clearPrediction": "すべての入力履歴を削除しますか？", "clearUnused": "未使用の入力履歴を削除しますか？"]
     var body: some View {
-        let selected = page ?? .general
+        let selected = page
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Category.allCases, id: \.self) { category in
@@ -50,8 +54,8 @@ struct SettingsView: View {
                         page = category; focusedCategory = category
                     } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: category.symbol).frame(width: 18)
-                            Text(category.rawValue)
+                            Image(systemName: category.label.symbol).frame(width: 18)
+                            Text(category.label.title)
                         }.padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
                             .foregroundColor(selected == category ? .white : .primary)
                             .background(selected == category ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 6))
@@ -72,7 +76,7 @@ struct SettingsView: View {
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 17) {
-                        Label(selected.rawValue, systemImage: selected.symbol).font(.system(size: 19, weight: .semibold))
+                        Label(selected.label.title, systemImage: selected.label.symbol).font(.system(size: 19, weight: .semibold))
                             .accessibilityAddTraits(.isHeader)
                         switch selected {
                         case .general: general
@@ -133,22 +137,24 @@ struct SettingsView: View {
             SettingRow("キー設定の選択") {
                 Picker("キー設定の選択", selection: Binding<Int>(get: {
                     let n = store.number("session_keymap"); return n < 0 ? 3 : n
-                }, set: { store.set("session_keymap", $0) })) {
+                }, set: store.selectKeymap)) {
                     ForEach(Array(["カスタム","ATOK","MS-IME","ことえり"].enumerated()), id: \.offset) { Text($0.element).tag($0.offset) }
+                    if store.number("session_keymap") == 4 { Text("モバイル").tag(4) }
+                    if store.number("session_keymap") == 5 { Text("ChromeOS").tag(5) }
                 }.labelsHidden().fixedSize()
                 Button("編集…") { editor = .keys }.accessibilityLabel("キー設定を編集")
             }
             Divider()
             SettingRow("ローマ字テーブル") {
                 Picker("ローマ字テーブル", selection: Binding(get: { romanSelection(store) }, set: { id in
-                    if id == "custom" { editor = .roman; return }
+                    if id == "custom" { editor = .customRoman; return }
                     if romanSelection(store) == "custom" && !confirmChange("カスタムのローマ字テーブルを切り替えますか？","切り替える") { return }
                     applyRomanPreset(id, store)
                 })) {
                     ForEach(romanOptions(store), id: \.id) { Text($0.name).tag($0.id) }
                 }.labelsHidden().fixedSize()
                 Button("編集…") { editor = .roman }.accessibilityLabel("ローマ字テーブルを編集")
-            }
+            }.disabled(!store.usesRomanInput)
         }
     }
     @ViewBuilder private var dictionary: some View {

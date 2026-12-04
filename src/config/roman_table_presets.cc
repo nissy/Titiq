@@ -3,9 +3,11 @@
 // then rerun the generator. Exact raw TSV bytes are embedded here.
 #include "config/roman_table_presets.h"
 
+#include <sstream>
 #include <string>
 
 #include "base/hash.h"
+#include "config/roman_table_rules.h"
 
 namespace mozc {
 namespace config {
@@ -1103,7 +1105,15 @@ void NormalizeRomanTablePreset(Config* config) {
       config->has_roman_table_preset_snapshot_hash() &&
       config->roman_table_preset_snapshot_hash() ==
           CityFingerprint(config->custom_roman_table());
-  if (latest.empty() || !matches_snapshot) {
+  bool follow = matches_snapshot && !latest.empty();
+  if (follow && config->roman_table_preset_id().starts_with("user:") &&
+      latest != config->custom_roman_table()) {
+    // Before replacing a working snapshot, validate the incoming personal
+    // table exactly as the settings editors do.
+    std::istringstream input{std::string(latest)};
+    follow = roman_table_rules::Parse(input, roman_table_rules::kMaxPersonalRules).ok();
+  }
+  if (!follow) {
     // An unknown/removed preset or externally edited table becomes custom.
     // Never overwrite data that has been changed outside the editor.
     config->clear_roman_table_preset_id();

@@ -6,14 +6,19 @@ import SettingsBridge
 
 final class SettingsStore: ObservableObject {
     @Published var requestsExternalDictionary = false
-    let client = MKSettingsClient()
+    let client: MKSettingsClient
     @Published private(set) var values: [String: Any] = [:]
     @Published var error: String?
     private var baseline: [String: Any] = [:]
+    // Keyed by the current spelling while an edited system rule awaits Apply.
+    var pendingEnglishPresetSources: [String: [String: Any]] = [:]
     private var resetPending = false
     @Published private(set) var loaded = false
 
-    init() { reload() }
+    init(client: MKSettingsClient = MKSettingsClient()) {
+        self.client = client
+        reload()
+    }
 
     func reload() {
         guard let current = client.load() else {
@@ -24,6 +29,7 @@ final class SettingsStore: ObservableObject {
         accept(current)
     }
     private func accept(_ current: [String: Any]) {
+        pendingEnglishPresetSources.removeAll()
         baseline = current
         values = current
         resetPending = false
@@ -31,8 +37,11 @@ final class SettingsStore: ObservableObject {
         error = nil
     }
     func reset() {
+        pendingEnglishPresetSources.removeAll()
+        let personal = rows("user_roman_table_presets")
         baseline = client.defaults()
         values = baseline
+        set("user_roman_table_presets", personal)
         resetPending = true
     }
     private var changes: [String: Any] {
@@ -45,10 +54,12 @@ final class SettingsStore: ObservableObject {
     @discardableResult func save() -> Bool {
         guard loaded else { return false }
         guard dirty else { return true }
-        var patch = changes
-        if patch["use_auto_conversion"] != nil && bool("use_auto_conversion") { patch["direct_commit_key"] = 0 }
-        if patch["use_direct_commit"] != nil && bool("use_direct_commit") { patch["auto_conversion_key"] = 0 }
-        if let failure = client.save(patch, reset: resetPending) {
+        let edits = changes
+        if let failure = client.save(edits, reset: resetPending) {
+            if client.lastSaveCommittedConfig, let startup = edits["startup"] {
+                accept(client.values())
+                set("startup", startup)
+            }
             error = failure
             return false
         }
@@ -56,6 +67,7 @@ final class SettingsStore: ObservableObject {
         return true
     }
     func set(_ key: String, _ value: Any) {
+        if key == "english_input_exceptions" { pendingEnglishPresetSources.removeAll() }
         values[key] = value
         if value as? Bool == true {
             switch key {
@@ -73,7 +85,26 @@ final class SettingsStore: ObservableObject {
     func number(_ key: String) -> Int { (values[key] as? NSNumber)?.intValue ?? 0 }
     func string(_ key: String) -> String { values[key] as? String ?? "" }
     func rows(_ key: String) -> [[String: Any]] { values[key] as? [[String: Any]] ?? [] }
+    func baselineRows(_ key: String) -> [[String: Any]] { baseline[key] as? [[String: Any]] ?? [] }
+    func setSuppressedEnglishPresets(_ ids: Set<String>) {
+        let key = "suppressed_english_preset_ids"
+        let saved = (baseline[key] as? [String] ?? []).filter(ids.contains)
+        set(key, saved + ids.subtracting(saved).sorted())
+    }
     func table(_ key: String) -> String { decodeTable(string(key)) }
+    var usesRomanInput: Bool { number("preedit_method") == 0 }
+    func keymapTable(_ preset: Int) -> String {
+        if preset == 0 && !string("custom_keymap_table").isEmpty { return table("custom_keymap_table") }
+        return client.keymap(preset <= 0 ? 3 : preset)
+    }
+    func selectKeymap(_ preset: Int) {
+        if preset == 0 && string("custom_keymap_table").isEmpty {
+            let table = keymapTable(number("session_keymap"))
+            guard !table.isEmpty else { error = "現在のキー設定を読み込めませんでした。"; return }
+            set("custom_keymap_table", encodeTable(table))
+        }
+        set("session_keymap", preset)
+    }
     func toggle(_ key: String, inverted: Bool = false) -> Binding<Bool> {
         Binding(get: { self.bool(key) != inverted }, set: { self.set(key, $0 != inverted) })
     }
@@ -82,6 +113,34 @@ final class SettingsStore: ObservableObject {
     }
     func text(_ key: String) -> Binding<String> {
         Binding(get: { self.string(key) }, set: { self.set(key, $0) })
+    }
+    static let indicatorStylePrefix = "conversion_status_indicator_style."
+    private lazy var indicatorPresets: [[String: NSObject]] = {
+        let prefix = Self.indicatorStylePrefix
+        let defaults = client.appearanceDefaults().filter { $0.key.hasPrefix(prefix) }
+            .compactMapValues { $0 as? NSObject }
+        let overrides = [[:], ["shape":1,"label":2,"height":14,"opacity_percent":90,
+                               "shadow_size":0,"shadow_opacity_percent":0,"shadow_distance":0],
+                         ["width":84,"height":27,"font_size":13]]
+        return overrides.map { fields in
+            var preset = defaults
+            for (key, value) in fields { preset[prefix + key] = NSNumber(value: value) }
+            return preset
+        }
+    }()
+    var indicatorPreset: Int {
+        get {
+            if bool("indicator_preset_explicitly_custom") { return -1 }
+            let style = values.filter { $0.key.hasPrefix(Self.indicatorStylePrefix) }
+                .compactMapValues { $0 as? NSObject }
+            return indicatorPresets.firstIndex(of: style) ?? -1
+        }
+        set {
+            if indicatorPresets.indices.contains(newValue) {
+                values.merge(indicatorPresets[newValue]) { _, presetValue in presetValue }
+            }
+            set("indicator_preset_explicitly_custom", newValue == -1)
+        }
     }
     func zenzCondition(_ key: String) -> Binding<String> {
         Binding(get: { self.string(key) }, set: { text in
@@ -96,7 +155,13 @@ final class SettingsStore: ObservableObject {
     }
 }
 
+func decodeTableBytes(_ data: Data) -> String? {
+    // Preserve the file signature and reject malformed UTF-8 on all supported macOS versions.
+    let text = String(decoding: data, as: UTF8.self)
+    return text.utf8.elementsEqual(data) ? text : nil
+}
+
 func decodeTable(_ encoded: String) -> String {
-    Data(base64Encoded: encoded).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    Data(base64Encoded: encoded).flatMap(decodeTableBytes) ?? ""
 }
 func encodeTable(_ text: String) -> String { Data(text.utf8).base64EncodedString() }

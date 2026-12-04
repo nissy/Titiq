@@ -46,6 +46,25 @@ std::vector<ExternalDictionarySourceOptions> GetExternalDictionarySources(
 void SetExternalDictionarySources(
     const std::vector<ExternalDictionarySourceOptions>& sources,
     Config* config) {
+  const auto previous = GetExternalDictionarySources(*config);
+  if (std::equal(previous.begin(), previous.end(), sources.begin(), sources.end(),
+                 [](const auto& a, const auto& b) { return a.path() == b.path(); })) {
+    // A name or matching-mode edit does not change the registration format.
+    // Replace only edited rows; older profiles may have no metadata at all.
+    for (size_t i = 0; i < sources.size(); ++i) {
+      const auto& source = sources[i];
+      if (previous[i].SerializeAsString() == source.SerializeAsString()) continue;
+      auto* metadata = config->mutable_external_dictionary_source_options();
+      auto it = std::find_if(metadata->begin(), metadata->end(),
+                             [&](const auto& row) { return row.path() == source.path(); });
+      if (it == metadata->end()) {
+        *metadata->Add() = source;
+      } else {
+        *it = source;
+      }
+    }
+    return;
+  }
   config->clear_external_dictionary_path();
   config->clear_external_dictionary_paths();
   config->clear_external_dictionary_source_options();

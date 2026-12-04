@@ -48,6 +48,7 @@
 #include "base/clock_mock.h"
 #include "base/file/temp_dir.h"
 #include "base/file_util.h"
+#include "base/hash.h"
 #include "base/system_util.h"
 #include "base/thread.h"
 #include "config/external_dictionary_config.h"
@@ -352,6 +353,29 @@ TEST_F(ConfigHandlerTest, ExternalDictionaryMetadataRoundTripAndRemoval) {
   EXPECT_EQ(config.external_dictionary_source_options_size(), 0);
 }
 
+TEST_F(ConfigHandlerTest, ExternalDictionaryMetadataEditKeepsRegistration) {
+  Config profile;
+  profile.set_external_dictionary_path("legacy.tsv");
+  auto* inactive = profile.add_external_dictionary_source_options();
+  inactive->set_path("inactive.tsv");
+  inactive->set_display_name("以前の登録情報");
+  auto sources = GetExternalDictionarySources(profile);
+  ASSERT_EQ(sources.size(), 1);
+  const std::string original = profile.SerializeAsString();
+  SetExternalDictionarySources(sources, &profile);
+  EXPECT_EQ(profile.SerializeAsString(), original);
+  sources.front().set_display_name("新しい表示名");
+  SetExternalDictionarySources(sources, &profile);
+  EXPECT_TRUE(profile.external_dictionary_paths().empty());
+  EXPECT_EQ(profile.external_dictionary_path(), "legacy.tsv");
+  ASSERT_EQ(profile.external_dictionary_source_options_size(), 2);
+  EXPECT_EQ(profile.external_dictionary_source_options(0).display_name(), "以前の登録情報");
+  EXPECT_EQ(GetExternalDictionarySources(profile)[0].display_name(), "新しい表示名");
+  SetExternalDictionarySources({}, &profile);
+  EXPECT_TRUE(profile.external_dictionary_source_options().empty());
+  EXPECT_FALSE(profile.has_external_dictionary_path());
+}
+
 TEST_F(ConfigHandlerTest, ExternalDictionarySourceCountIsBounded) {
   Config config;
   std::vector<ExternalDictionarySourceOptions> sources;
@@ -414,6 +438,20 @@ TEST_F(ConfigHandlerTest, SetConfig) {
   EXPECT_EQ(absl::StrCat(output2), absl::StrCat(expected));
 }
 
+TEST_F(ConfigHandlerTest, MigrationKeepsHeaderlessFirstBindingWithBom) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const std::string file = FileUtil::JoinPath(dir.path(), "config1.db");
+  const std::string original = "\xEF\xBB\xBF" "Conversion\tCtrl Delete\tCancel\r\n";
+  Config config;
+  config.set_session_keymap(Config::CUSTOM);
+  config.set_custom_keymap_table(original);
+  ASSERT_OK(FileUtil::SetContents(file, config.SerializeAsString()));
+  ConfigHandler::SetConfigFileNameForTesting(file);
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), original);
+  ConfigHandler::Reload();
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), original);
+}
+
 TEST_F(ConfigHandlerTest, CustomKeymapAddsCandidateHideBindingWhenFree) {
   TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
   const std::string config_file =
@@ -450,6 +488,164 @@ TEST_F(ConfigHandlerTest, CustomKeymapAddsCandidateHideBindingWhenFree) {
                            std::istreambuf_iterator<char>());
   EXPECT_NE(stored.find("Conversion\tCtrl Delete\tDeleteSelectedCandidate"),
             std::string::npos);
+}
+
+TEST_F(ConfigHandlerTest, BrokenPersonalPresetOnDiskKeepsLastWorkingRules) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const std::string file = FileUtil::JoinPath(dir.path(), "config1.db");
+  const std::string original = "# saved\r\nqa\tきゅあ\r\n";
+  const std::string broken = "a\t\tb\nb\t\ta";
+  Config legacy;
+  legacy.set_custom_roman_table(original);
+  legacy.set_roman_table_preset_id("user:mine");
+  legacy.set_roman_table_preset_snapshot_hash(CityFingerprint(original));
+  auto* preset = legacy.add_user_roman_table_presets();
+  preset->set_id("mine");
+  preset->set_table(broken);
+  ASSERT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
+  ConfigHandler::SetConfigFileNameForTesting(file);
+  const Config recovered = ConfigHandler::GetCopiedConfig();
+  EXPECT_EQ(recovered.custom_roman_table(), original);
+  EXPECT_FALSE(recovered.has_roman_table_preset_id());
+  Config changed = recovered;
+  changed.set_use_emoji_conversion(!recovered.use_emoji_conversion());
+  Config saved;
+  ASSERT_EQ(ConfigHandler::CompareAndSetConfig(recovered, changed, &saved),
+            ConfigHandler::UpdateResult::kSuccess);
+  ConfigHandler::Reload();
+  Config reopened = ConfigHandler::GetCopiedConfig();
+  EXPECT_EQ(reopened.custom_roman_table(), original);
+  EXPECT_FALSE(reopened.has_roman_table_preset_snapshot_hash());
+  ASSERT_EQ(reopened.user_roman_table_presets_size(), 1);
+  EXPECT_EQ(reopened.user_roman_table_presets(0).table(), broken);
+}
+
+TEST_F(ConfigHandlerTest, ExplicitKeymapEditSurvivesReloadAndStaleWriter) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const std::string file = FileUtil::JoinPath(dir.path(), "config1.db");
+  Config legacy;
+  legacy.set_session_keymap(Config::CUSTOM);
+  const std::string original =
+      "status\tkey\tcommand\nConversion\tSpace\tConvertNext\n"
+      "Conversion\tBackspace\tCancel\n";
+  legacy.set_custom_keymap_table(original);
+  ASSERT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
+  ConfigHandler::SetConfigFileNameForTesting(file);
+  const Config migrated = ConfigHandler::GetCopiedConfig();
+  ASSERT_NE(migrated.custom_keymap_table(), original);
+  Config edited = migrated;
+  edited.set_custom_keymap_table(original);
+  Config committed;
+  using Result = ConfigHandler::UpdateResult;
+  ASSERT_EQ(ConfigHandler::CompareAndSetConfig(migrated, edited, &committed),
+            Result::kSuccess);
+  EXPECT_EQ(committed.custom_keymap_table(), original);
+  EXPECT_EQ(ConfigHandler::CompareAndSetConfig(migrated, migrated, &committed),
+            Result::kConflict);
+  ConfigHandler::Reload();
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), original);
+}
+
+TEST_F(ConfigHandlerTest, MigrationRetainsEquivalentLegacyKeyBindings) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const std::string file = FileUtil::JoinPath(dir.path(), "config1.db");
+  for (const char* occupied : {"Control Del", "delete ctrl", "RightCtrl DEL",
+                               "Caps Ctrl Delete"}) {
+    SCOPED_TRACE(occupied);
+    Config legacy;
+    legacy.set_session_keymap(Config::CUSTOM);
+    const std::string table = absl::StrCat(
+        "status\tkey\tcommand\nConversion\t", occupied, "\tCancel\n",
+        "Conversion\tSpace\tConvertNext\nZenzConversion\tSPACE\tCommit\n",
+        "Conversion\tBackspace\tCancel\nLiveConversion\tBS\tCommit\n");
+    legacy.set_custom_keymap_table(table);
+    ASSERT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
+    ConfigHandler::SetConfigFileNameForTesting(file);
+    EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), table);
+  }
+  Config legacy;
+  legacy.set_session_keymap(Config::CUSTOM);
+  const std::string table =
+      "status\tkey\tcommand\nConversion\tCtrl Delete\tDeleteSelectedCandidate\n"
+      "ZenzConversion\tdel\tCommit\n";
+  legacy.set_custom_keymap_table(table);
+  ASSERT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
+  ConfigHandler::Reload();
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), table);
+}
+
+TEST_F(ConfigHandlerTest, KeymapMigrationUsesEngineKeyNamesAndLiveFallback) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const std::string file = FileUtil::JoinPath(dir.path(), "config1.db");
+  Config legacy;
+  legacy.set_session_keymap(Config::CUSTOM);
+  const std::string table =
+      "status\tkey\tcommand\nConversion\tControl DEL\tDeleteSelectedCandidate\n"
+      "Conversion\tSPACE\tConvertNext\nConversion\tBS\tCancel\n";
+  legacy.set_custom_keymap_table(table);
+  ASSERT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
+  ConfigHandler::SetConfigFileNameForTesting(file);
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(),
+            table + "ZenzConversion\tSpace\tRevertZenzToMozc\n"
+                    "ZenzConversion\tCtrl Delete\tBlockVisibleZenzCorrection\n"
+                    "LiveConversion\tBackspace\tBackspace\n");
+
+  const std::string customized =
+      table + "LiveConversion\tspace\tCommit\nLiveConversion\tBS\tCommit\n"
+              "ZenzConversion\tRightCtrl DEL\tCommit\n";
+  legacy.set_custom_keymap_table(customized);
+  ASSERT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
+  ConfigHandler::Reload();
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), customized);
+}
+
+TEST_F(ConfigHandlerTest, FailedReloadMigrationMustRetryPersistence) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const std::string file = FileUtil::JoinPath(dir.path(), "config1.db");
+  Config legacy;
+  legacy.set_session_keymap(Config::CUSTOM);
+  legacy.set_custom_keymap_table("status\tkey\tcommand\nComposition\tCtrl f\tCommit\n");
+  ASSERT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
+  ASSERT_OK(FileUtil::CreateDirectory(file + ".tmp"));
+  ConfigHandler::SetConfigFileNameForTesting(file);
+  const Config runtime = ConfigHandler::GetCopiedConfig();
+  ASSERT_NE(runtime.custom_keymap_table(), legacy.custom_keymap_table());
+  Config committed;
+  using Result = ConfigHandler::UpdateResult;
+  EXPECT_EQ(ConfigHandler::CompareAndSetConfig(runtime, runtime, &committed),
+            Result::kFailure);
+  EXPECT_EQ(FileUtil::GetContents(file).value_or(""), legacy.SerializeAsString());
+  ASSERT_OK(FileUtil::RemoveDirectory(file + ".tmp"));
+  ASSERT_EQ(ConfigHandler::CompareAndSetConfig(runtime, runtime, &committed),
+            Result::kSuccess);
+  Config disk;
+  ASSERT_TRUE(disk.ParseFromString(FileUtil::GetContents(file).value_or("")));
+  EXPECT_EQ(disk.custom_keymap_table(), runtime.custom_keymap_table());
+}
+
+TEST_F(ConfigHandlerTest, ConflictingLegacyPunctuationModesKeepTriggerKeys) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const std::string file = FileUtil::JoinPath(dir.path(), "config1.db");
+  Config legacy;
+  legacy.set_use_auto_conversion(true);
+  legacy.set_auto_conversion_key(Config::AUTO_CONVERSION_QUESTION_MARK);
+  legacy.set_use_direct_commit(true);
+  legacy.set_direct_commit_key(Config::DIRECT_COMMIT_MIDDLE_DOT);
+  ASSERT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
+  ConfigHandler::SetConfigFileNameForTesting(file);
+  const Config current = ConfigHandler::GetCopiedConfig();
+  EXPECT_TRUE(current.use_auto_conversion());
+  EXPECT_FALSE(current.use_direct_commit());
+  Config edit = current;
+  edit.set_use_auto_conversion(false);
+  Config committed;
+  ASSERT_EQ(ConfigHandler::CompareAndSetConfig(current, edit, &committed),
+            ConfigHandler::UpdateResult::kSuccess);
+  ConfigHandler::Reload();
+  const Config reopened = ConfigHandler::GetCopiedConfig();
+  EXPECT_FALSE(reopened.use_direct_commit());
+  EXPECT_EQ(reopened.direct_commit_key(), Config::DIRECT_COMMIT_MIDDLE_DOT);
+  EXPECT_EQ(reopened.auto_conversion_key(), Config::AUTO_CONVERSION_QUESTION_MARK);
 }
 
 TEST_F(ConfigHandlerTest, CustomKeymapMigrationPersistsOnReload) {

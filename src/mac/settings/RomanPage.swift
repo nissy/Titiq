@@ -21,53 +21,104 @@ func romanSelection(_ store: SettingsStore) -> String {
 }
 private func romanContents(_ id: String, _ store: SettingsStore, _ personal: [[String: Any]]) -> String {
     if id == "custom", !store.string("custom_roman_table").isEmpty { return store.table("custom_roman_table") }
-    if id.hasPrefix("user:"), let row = personal.first(where: { $0["id"] as? String == String(id.dropFirst(5)) }) {
-        return decodeTable(row["table"] as? String ?? "")
+    if id.hasPrefix("user:") {
+        let row = personal.first { $0["id"] as? String == String(id.dropFirst(5)) }
+        return decodeTable(row?["table"] as? String ?? "")
     }
     return store.client.romanTable(["custom","default"].contains(id) ? "" : id)
 }
-func applyRomanPreset(_ id: String, _ store: SettingsStore) {
-    store.set("custom_roman_table", id == "default" ? "" : encodeTable(romanContents(id, store, store.rows("user_roman_table_presets"))))
-    store.set("roman_table_preset_id", ["custom","default"].contains(id) ? "" : id)
+private func presetError(_ id: String, text: String, store: SettingsStore) -> String? {
+    if text.isEmpty { return "このローマ字プリセットのテーブルを読み込めませんでした。" }
+    return store.client.romanError(text, personal: id.hasPrefix("user:"))
 }
 
-private func romanRows(_ text: String) -> [RuleRow] {
-    splitRules(text).map { row in
-        var row = row
-        while row.cells.count < 4 { row.cells.append("") }
-        return row
+@discardableResult func applyRomanPreset(_ id: String, _ store: SettingsStore) -> Bool {
+    let text = romanContents(id, store, store.rows("user_roman_table_presets"))
+    if let error = presetError(id, text: text, store: store) { store.error = error; return false }
+    store.set("custom_roman_table", id == "default" ? "" : encodeTable(text))
+    store.set("roman_table_preset_id", ["custom","default"].contains(id) ? "" : id)
+    return true
+}
+
+struct RomanTableDraft {
+    var preset: String
+    var personal: [[String: Any]]
+    var rows: [RuleRow]
+    var modified = false
+    private var source: String
+    private var template: RuleDocument
+
+    init(store: SettingsStore, selectCustom: Bool = false) {
+        let local = store.rows("user_roman_table_presets")
+        let selected = romanSelection(store)
+        personal = local
+        source = romanContents(selected, store, local)
+        template = RuleDocument(source, format: .roman)
+        rows = template.rows
+        preset = selectCustom ? "custom" : selected
+    }
+
+    var document: String { modified ? template.render(rows) : source }
+
+    mutating func load(_ text: String, preset id: String) {
+        source = text
+        template = RuleDocument(text, format: .roman)
+        rows = template.rows
+        preset = id
+        modified = id == "custom"
+    }
+
+    mutating func savedPreset(_ id: String, text: String) {
+        source = text
+        preset = "user:" + id
+        modified = false
+    }
+
+    mutating func updatePersonalPresets(_ updated: [[String: Any]]) {
+        personal = updated
+        guard preset.hasPrefix("user:") else { return }
+        let id = String(preset.dropFirst(5))
+        if !updated.contains(where: { $0["id"] as? String == id }) {
+            preset = "custom"
+            modified = true
+        }
+    }
+
+    func stage(in store: SettingsStore) -> Bool {
+        let text = document
+        let encoded = encodeTable(text)
+        let sameTable = preset == romanSelection(store) && encoded == store.string("custom_roman_table")
+        let changedRules = !text.utf8.elementsEqual(source.utf8)
+        let active = changedRules ? "custom" : preset
+        if !sameTable, let error = presetError(active, text: text, store: store) { return editorError(error) }
+        if modified && !text.utf8.elementsEqual(romanContents(preset, store, personal).utf8) &&
+            store.client.romanConflicts(text) && !confirmChange("同じ入力に異なる規則があります。行順を保持して使いますか？", "使用する") { return false }
+        store.set("user_roman_table_presets", personal)
+        store.set("custom_roman_table", active == "default" ? "" : encoded)
+        store.set("roman_table_preset_id", ["custom", "default"].contains(active) ? "" : active)
+        return true
     }
 }
-private func romanDocument(_ rows: [RuleRow]) -> String {
-    rows.map { row in
-        var cells = row.cells
-        while cells.count > 2 && cells.last == "" { cells.removeLast() }
-        return cells.joined(separator: "\t") + "\n"
-    }.joined()
-}
+
 struct RomanPage: View {
     @ObservedObject var store: SettingsStore
-    @State private var preset: String
-    @State private var personal: [[String: Any]]
-    @State private var rows: [RuleRow]
+    @State private var draft: RomanTableDraft
     @State private var selection: Set<UUID> = []
     @State private var query = ""
-    @State private var scope = 0
+    @State private var scope: Int
     @State private var editing: RuleRow?
     @State private var insertion = 0
-    @State private var modified = false
     @State private var managing = false
     @State private var licenses = false
-    init(store: SettingsStore) {
+    init(store: SettingsStore, selectCustom: Bool = false) {
         self.store = store
-        let local = store.rows("user_roman_table_presets"), id = romanSelection(store)
-        _personal = State(initialValue: local); _preset = State(initialValue: id)
-        _rows = State(initialValue: romanRows(romanContents(id, store, local)))
+        _scope = State(initialValue: store.number("roman_editor_search_scope"))
+        _draft = State(initialValue: RomanTableDraft(store: store, selectCustom: selectCustom))
     }
-    private var selectedIndex: Int? { rows.firstIndex { selection.contains($0.id) } }
+    private var selectedIndex: Int? { draft.rows.firstIndex { selection.contains($0.id) } }
     private var matches: [UUID] {
         guard !query.isEmpty else { return [] }
-        return rows.filter { row in
+        return draft.rows.filter { row in
             (scope != 2 && row.cells[0].localizedCaseInsensitiveContains(query)) ||
             (scope != 1 && row.cells[1].localizedCaseInsensitiveContains(query))
         }.map(\.id)
@@ -80,45 +131,51 @@ struct RomanPage: View {
         selection = [id]; proxy.scrollTo(id, anchor: .center)
     }
     private func select(_ id: String) {
-        guard id != preset || modified else { return }
-        if id == "custom" { preset = id; modified = true; return }
-        if modified && !confirmChange("編集したテーブルを切り替えますか？", "切り替える") { return }
-        preset = id; rows = romanRows(romanContents(id, store, personal)); modified = false; selection = []
+        guard id != draft.preset || draft.modified else { return }
+        if id == "custom" { draft.preset = id; draft.modified = true; return }
+        let text = romanContents(id, store, draft.personal)
+        if let error = presetError(id, text: text, store: store) { editorError(error); return }
+        if draft.modified && !confirmChange("編集したテーブルを切り替えますか？", "切り替える") { return }
+        draft.load(text, preset: id)
+        selection = []
     }
     private func add(at index: Int) {
-        guard rows.count < 10000 else { editorError("登録できる規則は10,000件までです。"); return }
+        guard draft.rows.count < 10000 else { editorError("登録できる規則は10,000件までです。"); return }
         insertion = index; editing = RuleRow(cells: ["","","",""])
     }
     private func storePreset(overwrite: Bool) {
-        let text = romanDocument(rows)
+        let text = draft.document
         guard checkPersonal(text, store) else { return }
-        let existing = personal.firstIndex { "user:" + ($0["id"] as? String ?? "") == preset }
-        var proposed = personal
-        if overwrite, let i = existing {
+        let existing = draft.personal.firstIndex { "user:" + ($0["id"] as? String ?? "") == draft.preset }
+        var proposed = draft.personal
+        let id: String
+        if overwrite {
+            guard let i = existing, let storedID = proposed[i]["id"] as? String else { return }
             guard confirmChange("個人プリセットを上書きしますか？", "上書き") else { return }
             proposed[i]["table"] = encodeTable(text)
+            id = storedID
         } else {
-            guard let name = requestText("個人プリセット名"), validName(name, personal) else { return }
-            proposed.append(["name": name, "id": UUID().uuidString.lowercased(), "table": encodeTable(text)])
+            guard let name = requestPresetName("個人プリセット名", rows: draft.personal) else { return }
+            id = UUID().uuidString.lowercased()
+            proposed.append(["name": name, "id": id, "table": encodeTable(text)])
         }
         guard withinLimits(proposed) else { return }
-        personal = proposed
-        if !overwrite, let id = personal.last?["id"] as? String { preset = "user:" + id }
-        modified = false
+        draft.personal = proposed
+        draft.savedPreset(id, text: text)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("ローマ字テーブル").font(.title2.bold())
             HStack {
-                Picker("プリセット", selection: Binding(get: { preset }, set: select)) {
-                    ForEach(options(personal), id: \.id) { Text($0.name).tag($0.id) }
+                Picker("プリセット", selection: Binding(get: { draft.preset }, set: select)) {
+                    ForEach(options(draft.personal), id: \.id) { Text($0.name).tag($0.id) }
                 }.fixedSize()
-                if modified { Text("編集中").foregroundStyle(.secondary) }
+                if draft.modified { Text("編集中").foregroundStyle(.secondary) }
                 Spacer()
                 Button("出典とライセンス…") { licenses = true }
                 Menu("個人プリセット") {
                     Button("名前を付けて保存…") { storePreset(overwrite: false) }
-                    Button("上書き保存…") { storePreset(overwrite: true) }.disabled(!preset.hasPrefix("user:"))
+                    Button("上書き保存…") { storePreset(overwrite: true) }.disabled(!draft.preset.hasPrefix("user:"))
                     Button("管理…") { managing = true }
                 }.fixedSize()
             }
@@ -131,51 +188,48 @@ struct RomanPage: View {
                     Button("前へ") { jump(-1, proxy: proxy) }; Button("次へ") { jump(1, proxy: proxy) }
                     if !query.isEmpty { Text("\(matches.count)件").foregroundStyle(.secondary) }
                 }
-                RuleList(titles: ["入力","出力","次の入力","途中一致表示"], rows: rows, selection: $selection, display: {
+                RuleList(titles: ["入力","出力","次の入力","途中一致表示"], rows: draft.rows, selection: $selection, display: {
                     [$0.cells[0],$0.cells[1],$0.cells[2],$0.cells[3].split(separator: " ").contains("DisplayAmbiguousResult") ? "オン" : "オフ"]
                 }) { editing = $0 }
             }
             HStack {
                 Menu("追加") {
-                    Button("末尾に追加") { add(at: rows.count) }
-                    Button("選択行の前に挿入") { add(at: selectedIndex ?? rows.count) }
-                    Button("選択行の後に挿入") { add(at: selectedIndex.map { $0 + 1 } ?? rows.count) }
+                    Button("末尾に追加") { add(at: draft.rows.count) }
+                    Button("選択行の前に挿入") { add(at: selectedIndex ?? draft.rows.count) }
+                    Button("選択行の後に挿入") { add(at: selectedIndex.map { $0 + 1 } ?? draft.rows.count) }
                 }.fixedSize()
-                Button("編集…") { if let i = selectedIndex { editing = rows[i] } }.disabled(selection.count != 1)
-                Button("削除") { rows.removeAll { selection.contains($0.id) }; selection = []; modified = true }.disabled(selection.isEmpty)
+                Button("編集…") { if let i = selectedIndex { editing = draft.rows[i] } }.disabled(selection.count != 1)
+                Button("削除") { draft.rows.removeAll { selection.contains($0.id) }; selection = []; draft.modified = true }.disabled(selection.isEmpty)
                 Spacer()
                 Button("初期値に戻す") { select("default") }
                 Button("読み込み…") {
                     guard let url = openFiles().first else { return }
                     do {
-                        let text = try String(contentsOf: url, encoding: .utf8)
+                        let text = try EditorImport.table.readTable(url)
                         if let error = store.client.romanError(text, personal: false) { editorError(error); return }
-                        rows = romanRows(text); preset = "custom"; modified = true; selection = []
+                        draft.load(text, preset: "custom")
+                        selection = []
                     } catch { editorError(error.localizedDescription) }
                 }
-                Button("書き出し…") { writeDocument(romanDocument(rows), as: "ローマ字テーブル.tsv") }
+                Button("書き出し…") { writeDocument(draft.document, as: "ローマ字テーブル.tsv") }
             }
             EditorFooter {
-                let text = romanDocument(rows)
-                if let error = store.client.romanError(text, personal: false) { return editorError(error) }
-                if modified && store.client.romanConflicts(text) && !confirmChange("同じ入力に異なる規則があります。行順を保持して使いますか？", "使用する") { return false }
-                store.set("user_roman_table_presets", personal)
-                if modified {
-                    store.set("custom_roman_table",encodeTable(text)); store.set("roman_table_preset_id","")
-                } else if preset != romanSelection(store) || preset.hasPrefix("user:") { applyRomanPreset(preset,store) }
+                guard draft.stage(in: store) else { return false }
+                store.set("roman_editor_search_scope", scope)
                 return true
             }
         }.sheet(item: $editing) { row in
             RomanEdit(row: row) { updated in
-                if let i = rows.firstIndex(where: { $0.id == updated.id }) { rows[i] = updated }
-                else { rows.insert(updated, at: min(insertion, rows.count)) }
-                modified = true; selection = [updated.id]
+                if let i = draft.rows.firstIndex(where: { $0.id == updated.id }) {
+                    guard !draft.rows[i].hasSameCells(as: updated) else { return }
+                    draft.rows[i] = updated
+                } else { draft.rows.insert(updated, at: min(insertion, draft.rows.count)) }
+                draft.modified = true; selection = [updated.id]
             }
         }.sheet(isPresented: $licenses) { PresetLicenses() }
         .sheet(isPresented: $managing) {
-            PersonalPresets(rows: personal, store: store) { updated in
-                personal = updated
-                if preset.hasPrefix("user:"), !options(updated).contains(where: { $0.id == preset }) { preset = "custom"; modified = true }
+            PersonalPresets(rows: draft.personal, store: store) { updated in
+                draft.updatePersonalPresets(updated)
             }
         }
     }
@@ -196,28 +250,41 @@ private struct RomanEdit: View {
             }))
             EditorFooter {
                 guard !row.cells[0].isEmpty, !row.cells[1].isEmpty || !row.cells[2].isEmpty,
-                      !row.cells.contains(where: { $0.contains("\t") || $0.contains("\n") || $0.contains("\r") }) else { return editorError("入力と、出力または次の入力を指定してください。") }
+                      !row.cells.contains(where: { $0.utf8.contains(where: { [0, 9, 10, 13].contains($0) }) }) else { return editorError("入力と、出力または次の入力を指定してください。タブ・改行・NUL文字は使用できません。") }
                 save(row); return true
             }
         }.padding(18).frame(width: 400)
     }
 }
 
-private func validName(_ name: String, _ rows: [[String: Any]]) -> Bool {
-    guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf16.count <= 64,
-          !rows.contains(where: { ($0["name"] as? String)?.localizedCaseInsensitiveCompare(name) == .orderedSame }) else {
-        return editorError("重複しない64文字以内の名前を指定してください。")
+func normalizedPresetName(_ text: String, rows: [[String: Any]]) throws -> String {
+    let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !name.isEmpty, name.utf16.count <= 64,
+          !rows.contains(where: { ($0["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(name) == .orderedSame }) else {
+        throw EditorInputError("重複しない64文字以内の名前を指定してください。")
     }
-    return true
+    return name
+}
+
+private func requestPresetName(_ title: String, initial: String = "", rows: [[String: Any]]) -> String? {
+    guard let text = requestText(title, initial: initial) else { return nil }
+    do { return try normalizedPresetName(text, rows: rows) }
+    catch { editorError(error.localizedDescription); return nil }
 }
 private func checkPersonal(_ text: String, _ store: SettingsStore) -> Bool {
-    if text.utf8.count > 65536 { return editorError("プリセットは64 KB以内にしてください。") }
     if let error = store.client.romanError(text, personal: true) { return editorError(error) }
     return !store.client.romanConflicts(text) || confirmChange("同じ入力に異なる規則があります。保存しますか？","保存")
 }
 private func withinLimits(_ rows: [[String: Any]]) -> Bool {
     let bytes = rows.reduce(0) { $0 + (Data(base64Encoded: $1["table"] as? String ?? "")?.count ?? 0) }
     return (rows.count <= 16 && bytes <= 262144) || editorError("個人プリセットは16件、合計256 KBまで登録できます。")
+}
+
+func exportPersonalPreset(_ row: [String: Any], to file: URL) throws {
+    guard let encoded = row["table"] as? String, let data = Data(base64Encoded: encoded) else {
+        throw EditorInputError("個人プリセットの保存データを読み取れませんでした。")
+    }
+    try data.write(to: file, options: .atomic)
 }
 
 private struct PersonalPresets: View {
@@ -236,18 +303,20 @@ private struct PersonalPresets: View {
                 Button("読み込み…") {
                     guard let file = openFiles().first else { return }
                     do {
-                        let text = try String(contentsOf: file, encoding: .utf8)
-                        guard checkPersonal(text, store), let name = requestText("個人プリセット名",initial: file.deletingPathExtension().lastPathComponent), validName(name,rows) else { return }
+                        let text = try EditorImport.personalPreset.readTable(file)
+                        guard checkPersonal(text, store), let name = requestPresetName("個人プリセット名", initial: file.deletingPathExtension().lastPathComponent, rows: rows) else { return }
                         let entry: [String: Any] = ["id":UUID().uuidString.lowercased(),"name":name,"table":encodeTable(text)]
                         if withinLimits(rows + [entry]) { rows.append(entry); id = entry["id"] as? String }
                     } catch { editorError(error.localizedDescription) }
                 }
                 Button("名前を変更…") {
-                    if let i = index, let name = requestText("個人プリセット名",initial: rows[i]["name"] as? String ?? ""),
-                       validName(name,rows.enumerated().filter { $0.offset != i }.map(\.element)) { rows[i]["name"] = name }
+                    if let i = index, let name = requestPresetName("個人プリセット名", initial: rows[i]["name"] as? String ?? "",
+                        rows: rows.enumerated().filter { $0.offset != i }.map(\.element)) { rows[i]["name"] = name }
                 }.disabled(index == nil)
                 Button("書き出し…") {
-                    if let i = index { writeDocument(decodeTable(rows[i]["table"] as? String ?? ""), as: (rows[i]["name"] as? String ?? "プリセット") + ".tsv") }
+                    guard let i = index, let file = saveFile((rows[i]["name"] as? String ?? "プリセット") + ".tsv") else { return }
+                    do { try exportPersonalPreset(rows[i], to: file) }
+                    catch { editorError(error.localizedDescription) }
                 }.disabled(index == nil)
                 Button("削除…") { if let i = index, confirmChange("個人プリセットを削除しますか？","削除") { rows.remove(at: i); id = nil } }.disabled(index == nil)
             }

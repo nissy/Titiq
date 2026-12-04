@@ -41,8 +41,8 @@ QWidget *ComboBoxDelegate::createEditor(QWidget *parent,
                                         const QStyleOptionViewItem &option,
                                         const QModelIndex &index) const {
   QComboBox *editor = new QComboBox(parent);
-  connect(editor, SIGNAL(currentIndexChanged(const QString &)), this,
-          SLOT(CommitAndCloseEditor(const QString &)));
+  connect(editor, &QComboBox::textActivated, this,
+          &ComboBoxDelegate::CommitAndCloseEditor);
   for (int i = 0; i < item_list_.size(); ++i) {
     editor->addItem(item_list_.at(i));
   }
@@ -66,7 +66,7 @@ void ComboBoxDelegate::setEditorData(QWidget *editor,
 void ComboBoxDelegate::setModelData(QWidget *editor, QAbstractItemModel *model,
                                     const QModelIndex &index) const {
   QComboBox *comboBox = static_cast<QComboBox *>(editor);
-  if (comboBox == nullptr || model == nullptr) {
+  if (comboBox == nullptr || model == nullptr || comboBox->currentIndex() < 0) {
     return;
   }
   model->setData(index, comboBox->currentText(), Qt::EditRole);

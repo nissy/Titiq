@@ -19,6 +19,20 @@ struct InputPage: View {
             }
         }
     }
+    func setCharacterForm(_ value: Int, row index: Int, field: String) {
+        let key = "character_form_rules"
+        var rows = store.rows(key)
+        guard rows.indices.contains(index) else { return }
+        let saved = store.baselineRows(key)
+        if saved.indices.contains(index),
+           saved[index]["group"] as? String == rows[index]["group"] as? String,
+           value == (saved[index][field] as? Int ?? 1) {
+            rows[index][field] = saved[index][field]
+        } else {
+            rows[index][field] = value
+        }
+        store.set(key, rows)
+    }
     var body: some View {
         Card("入力補助") {
             toggle("句読点変換を有効にする", "use_auto_conversion")
@@ -46,7 +60,7 @@ struct InputPage: View {
                 NumberRow("Zenz 補正開始の遅延",store.integer("zenz_live_correction_delay_msec"),0...5000,"ms")
                 NumberRow("Zenz 補正開始の最小文字数",store.integer("zenz_live_correction_min_key_length"),2...20,"文字")
                 toggle("Zenz 補正結果が返るまでライブ変換結果（Mozc）を表示しない","defer_live_conversion_display_until_zenz_result")
-                NumberRow("Zenz 補正開始後の最大待機時間",store.integer("zenz_deferred_presentation_timeout_msec"),0...3000,"ms")
+                NumberRow("Zenz 補正開始後の最大待機時間",store.integer("zenz_deferred_presentation_timeout_msec"),50...3000,"ms")
                     .disabled(!store.bool("defer_live_conversion_display_until_zenz_result"))
             }.disabled(!store.bool("use_live_conversion") || !store.bool("use_zenz_live_correction"))
         }
@@ -92,9 +106,7 @@ struct InputPage: View {
                         Picker(field == "preedit_character_form" ? "入力中" : "変換中", selection: Binding(get: {
                             row[field] as? Int ?? 1
                         }, set: { value in
-                            var rows = store.rows("character_form_rules")
-                            rows[i][field] = value
-                            store.set("character_form_rules", rows)
+                            setCharacterForm(value, row: i, field: field)
                         })) { Text("全角").tag(1); Text("半角").tag(0); Text("前回の値").tag(2) }
                         .labelsHidden().frame(width: 100).disabled(group == "ア" && field == "preedit_character_form")
                     }

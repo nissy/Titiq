@@ -1,6 +1,6 @@
 // Copyright 2026, Mozcot contributors.
 // SPDX-License-Identifier: BSD-3-Clause
-#include "gui/config_dialog/roman_table_rules.h"
+#include "config/roman_table_rules.h"
 
 #include <sstream>
 #include <string>
@@ -8,7 +8,7 @@
 
 #include "gtest/gtest.h"
 
-namespace mozc::gui::roman_table_rules {
+namespace mozc::roman_table_rules {
 namespace {
 
 TEST(RomanTableRulesTest, StandardIdenticalDuplicateIsHarmless) {
@@ -50,6 +50,15 @@ TEST(RomanTableRulesTest, ParseAndSerializePreserveOrderAndColumns) {
   EXPECT_EQ(Serialize(parsed.rules), "ki\tき\nka\tか\t\tOther\nkk\tっ\tk\n");
 }
 
+TEST(RomanTableRulesTest, HashInputsSurviveEditingAndRoundTrip) {
+  std::istringstream input("# comment\r\n#\tしゃーぷ\r\n##\t\t#\r\n");
+  const ParseResult parsed = Parse(input, 2);
+  ASSERT_TRUE(parsed.ok());
+  EXPECT_EQ(Serialize(parsed.rules), "#\tしゃーぷ\n##\t\t#\n");
+  std::istringstream duplicate("#\tしゃーぷ\n#\tいげた\n");
+  EXPECT_TRUE(HasConflictingInputKeys(Parse(duplicate, 2).rules));
+}
+
 TEST(RomanTableRulesTest, RejectsIncompleteAndMalformedRowsWithPhysicalLine) {
   for (const std::string& invalid : {"a", "\tあ", "ka\t", "ka\t\t",
                                      "ka\tか\t\t\textra"}) {
@@ -65,6 +74,21 @@ TEST(RomanTableRulesTest, RejectsNulInInput) {
   bytes.insert(2, 1, '\0');
   std::istringstream input(bytes);
   EXPECT_EQ(Parse(input, 4000).error, ParseError::kInvalidRule);
+}
+
+TEST(RomanTableRulesTest, ReportsRulesThatTheComposerCannotInstall) {
+  const auto parse = [](std::string text) {
+    std::istringstream input(text);
+    return Parse(input, 10000);
+  };
+  EXPECT_TRUE(parse(std::string(299, 'x') + "\t" + std::string(1023, 'y')).ok());
+  EXPECT_TRUE(parse("a\t\t" + std::string(299, 'x')).ok());
+  for (const std::string& rule : {std::string(300, 'x') + "\tあ", "x\t" + std::string(1024, 'y'),
+                                  "x\t\t" + std::string(300, 'y'), std::string("x\t\tx")}) {
+    EXPECT_EQ(parse("# comment\n" + rule + "\n").error_line, 2);
+  }
+  EXPECT_EQ(parse("a\t\tb\nb\t\ta\n").error_line, 2);
+  EXPECT_EQ(parse(std::string("# note") + '\0' + "\na\tあ\n").error_line, 1);
 }
 
 TEST(RomanTableRulesTest, RejectsTooManyOrEmpty) {
@@ -84,4 +108,4 @@ TEST(RomanTableRulesTest, IncompleteEditorRowIsNotValid) {
 }
 
 }  // namespace
-}  // namespace mozc::gui::roman_table_rules
+}  // namespace mozc::roman_table_rules

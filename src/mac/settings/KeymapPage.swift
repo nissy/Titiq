@@ -4,7 +4,7 @@ import AppKit
 import SwiftUI
 import SettingsBridge
 
-private let modes = ["DirectInput","Precomposition","Composition","Conversion","LiveConversion","ZenzConversion","Suggestion","Prediction"]
+private let modes = ["DirectInput","Precomposition","Composition","Conversion","LiveConversion","ZenzConversion","ZeroQuerySuggestion","Suggestion","Prediction"]
 private let hiddenCommands: Set<String> = ["IMEOn","IMEOff","InsertCharacter","EditInsert","ReportBug"]
 private let labels = Bundle.main.url(forResource: "KeymapLabels", withExtension: "plist")
     .flatMap { NSDictionary(contentsOf: $0) as? [String: String] } ?? [:]
@@ -13,18 +13,20 @@ private func localized(_ raw: String) -> String {
     return labels[raw] ?? raw
 }
 private let hiraganaCommit = "ConvertToHiragana|Commit"
-private func commandTitle(_ sequence: String) -> String {
-    sequence.components(separatedBy: "|").map(localized).joined(separator: " → ")
-}
-private func sequenceError(_ commands: [String], available: Set<String>) -> String? {
+func sequenceError(_ commands: [String], mode: String, available: Set<String>, client: MKSettingsClient) -> String? {
     if commands.isEmpty { return "操作を追加してください。" }
     for (index, command) in commands.enumerated() {
-        if command.hasPrefix("Delay("), command.hasSuffix(")"),
-           let ms = Int(command.dropFirst(6).dropLast()), (0...5000).contains(ms) {
+        if command.hasPrefix("Delay("), command.hasSuffix(")") {
+            let digits = command.dropFirst(6).dropLast()
+            guard (1...4).contains(digits.utf8.count), digits.utf8.allSatisfy({ (48...57).contains($0) }),
+                  let ms = Int(digits), ms <= 5000 else { return "待機時間は0〜5000 msの整数で指定してください。" }
             if index == 0 { return "待機は2番目以降に指定してください。" }
             continue
         }
-        guard available.contains(command), command != "Delay" else { return "操作を確認してください：" + command }
+        guard available.contains(client.canonicalCommand(command)), command != "Delay" else { return "操作を確認してください：" + command }
+        if index == 0 && !client.mode(mode, accepts: command) {
+            return "このモードでは最初の操作に「" + localized(command) + "」を指定できません。"
+        }
         if ["RevertZenzToMozc","BlockVisibleZenzCorrection"].contains(command) && commands.count != 1 {
             return "この操作は単独で割り当ててください。"
         }
@@ -35,70 +37,154 @@ private func sequenceError(_ commands: [String], available: Set<String>) -> Stri
     return nil
 }
 
+// Preserve imported bindings that require both physical sides of a modifier.
+struct ModifierSideBinding {
+    enum Side: Int { case either, left, right, both }
+    private let names: [String]
+    private let tokens: [String]
+    private let indices: [Int]
+    let side: Side?
+
+    init(_ key: String, modifier: String) {
+        names = [modifier, "Left" + modifier, "Right" + modifier]
+        tokens = key.split(separator: " ").map(String.init)
+        let spellings = names.map { $0.lowercased() }
+        let matches = tokens.enumerated().compactMap { index, token -> (Int, Int)? in
+            let name = token.lowercased()
+            if let side = spellings.firstIndex(of: name) { return (index, side) }
+            return modifier == "Ctrl" && name == "control" ? (index, 0) : nil
+        }
+        indices = matches.map { $0.0 }
+        let sides = Set(matches.map { $0.1 })
+        side = sides.contains(Side.left.rawValue) && sides.contains(Side.right.rawValue)
+            ? .both : sides.max().flatMap(Side.init(rawValue:))
+    }
+
+    func setting(_ value: Side) -> String? {
+        guard let first = indices.first, side != .both, value != .both else { return nil }
+        var updated = tokens
+        for index in indices.dropFirst().reversed() { updated.remove(at: index) }
+        updated[first] = names[value.rawValue]
+        return updated.joined(separator: " ")
+    }
+}
+
+struct KeymapTableDraft {
+    private let originalText: String
+    private let source: RuleDocument
+    var rows: [RuleRow]
+
+    init(_ text: String) {
+        originalText = text
+        source = RuleDocument(text, format: .keymap)
+        rows = source.rows
+    }
+
+    private var matchesSource: Bool { rows.elementsEqual(source.rows) { $0.hasSameCells(as: $1) } }
+    var document: String { source.render(rows) }
+
+    func matchesSettings(in store: SettingsStore, preset: Int) -> Bool {
+        guard preset == store.number("session_keymap"), matchesSource else { return false }
+        // Export may add a header to an old table. Compare the input bytes
+        // before rendering so reverting a binding also reverts the edit.
+        return preset != 0 || encodeTable(originalText) == store.string("custom_keymap_table")
+    }
+
+    func stage(in store: SettingsStore, preset: Int) {
+        if preset != 0 && matchesSource {
+            store.set("session_keymap", preset)
+        } else {
+            store.set("custom_keymap_table", encodeTable(document))
+            store.set("session_keymap", 0)
+        }
+    }
+}
+
 struct KeymapPage: View {
     @ObservedObject var store: SettingsStore
-    @State private var rows: [RuleRow]
+    @State private var table: KeymapTableDraft
     @State private var selection: Set<UUID> = []
     @State private var query = ""
     @State private var editing: RuleRow?
     @State private var changed = false
+    @State private var preset: Int
+    @State private var distinguish: Bool
     @State private var insertIndex = 0
     @State private var sortColumn: Int?
     @State private var ascending = true
     private let commands: [String]
     init(store: SettingsStore) {
         self.store = store
+        _distinguish = State(initialValue: store.bool("key_editor_distinguish_modifier_sides"))
         commands = store.client.commands().filter { !hiddenCommands.contains($0) }
         let preset = store.number("session_keymap")
-        let table = preset == 0 ? store.table("custom_keymap_table") : store.client.keymap(preset < 0 ? 3 : preset)
-        _rows = State(initialValue: splitRules(table).filter { $0.cells.first != "status" })
+        _preset = State(initialValue: preset)
+        _table = State(initialValue: KeymapTableDraft(store.keymapTable(preset)))
     }
     private func visible(_ row: RuleRow) -> Bool {
         let c = row.cells
         return c.count == 3 && store.client.visibleKey(c[1]) &&
-            !c[2].components(separatedBy: "|").contains(where: hiddenCommands.contains)
+            !store.client.parseCommandSequence(c[2]).contains(where: hiddenCommands.contains)
     }
     private func display(_ row: RuleRow) -> [String] {
-        [localized(row.cells[0]),row.cells[1],commandTitle(row.cells[2])]
+        [localized(row.cells[0]), row.cells[1], store.client.parseCommandSequence(row.cells[2]).map(localized).joined(separator: " → ")]
     }
-    private var document: String {
-        "status\tkey\tcommand\n" + rows.map { $0.cells.joined(separator: "\t") }.joined(separator: "\n") + "\n"
-    }
-    private func validate(_ entries: [RuleRow]) -> Bool {
-        var previous: [String: [RuleRow]] = [:]
-        let valid = Set(commands)
+    func validationError(_ entries: [RuleRow]) -> String? {
+        guard entries.count <= 10000 else { return "登録できる割り当ては10,000件までです。" }
+        var previous: [String: [(key: String, commands: [String], editable: Bool)]] = [:]
+        let valid = Set(commands).union(hiddenCommands.subtracting(["EditInsert"]))
         for row in entries {
             let c = row.cells
-            guard c.count == 3, store.client.validKey(c[1]) else { return editorError("キー設定の形式を確認してください。") }
-            if !visible(row) { continue }
-            if let error = sequenceError(c[2].components(separatedBy: "|"), available: valid) { return editorError(error) }
-            if let conflict = previous[c[0]]?.first(where: { $0.cells[2] != c[2] && store.client.key(c[1], overlaps: $0.cells[1]) }) {
-                return editorError("\(localized(c[0]))で「\(c[1])」と「\(conflict.cells[1])」の割り当てが重なっています。")
+            guard c.count == 3, store.client.validKey(c[1]) else { return "キー設定の形式を確認してください。" }
+            let mode = c[0] == "Direct" ? "DirectInput" : c[0]
+            guard modes.contains(mode) else { return "キー設定のモードを確認してください。" }
+            let sequence = store.client.parseCommandSequence(c[2]).map(store.client.canonicalCommand)
+            // Keep the retired single-command binding and the release engine's
+            // ignored ReportBug sequences when resaving an older keymap.
+            if sequence == ["EditInsert"] || (sequence.contains("ReportBug") && !store.client.mode("Conversion", accepts: "ReportBug")) {
+                continue
             }
-            previous[c[0], default: []].append(row)
+            if let error = sequenceError(sequence, mode: mode, available: valid, client: store.client) { return error }
+            guard store.client.visibleKey(c[1]) else { continue }
+            let editable = !sequence.contains(where: hiddenCommands.contains)
+            if let conflict = previous[mode]?.first(where: {
+                (editable || $0.editable) && $0.commands != sequence && store.client.key(c[1], overlaps: $0.key)
+            }) {
+                return "\(localized(mode))で「\(c[1])」と「\(conflict.key)」の割り当てが重なっています。"
+            }
+            previous[mode, default: []].append((c[1], sequence, editable))
         }
-        return true
+        return nil
     }
-    private func replace(with text: String) {
-        let parsed = splitRules(text).filter { $0.cells.first != "status" }
-        guard !parsed.isEmpty else { editorError("割り当てがありません。"); return }
-        guard validate(parsed) else { return }
-        rows = parsed; selection = []; changed = true
+    private func replace(with text: String, preset: Int = 0) {
+        let parsed = KeymapTableDraft(text)
+        guard !parsed.rows.isEmpty else { editorError("割り当てがありません。"); return }
+        if let error = validationError(parsed.rows) { editorError(error); return }
+        self.preset = preset
+        table = parsed; selection = []; changed = true
+    }
+    func stageEdits(_ table: KeymapTableDraft, preset: Int) -> String? {
+        if table.matchesSettings(in: store, preset: preset) { return nil }
+        guard !table.rows.isEmpty else { return "割り当てがありません。" }
+        if let error = validationError(table.rows) { return error }
+        table.stage(in: store, preset: preset)
+        return nil
     }
     private func add(_ action: String = "", at index: Int? = nil) {
-        guard rows.count < 10000 else { editorError("登録できる割り当ては10,000件までです。"); return }
-        insertIndex = index ?? rows.count
+        guard table.rows.count < 10000 else { editorError("登録できる割り当ては10,000件までです。"); return }
+        insertIndex = index ?? table.rows.count
         editing = RuleRow(cells: ["Composition","",action])
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("キー設定").font(.title2.bold())
             TextField("操作・キー・モードを検索", text: $query).textFieldStyle(.roundedBorder)
-            let filtered = rows.filter { row in
+            let filtered = table.rows.filter { row in
                 guard visible(row) else { return false }
                 let alias = row.cells[2] == hiraganaCommit ? "ひらがなで確定" : ""
                 return query.isEmpty || (display(row) + row.cells + [alias]).joined(separator: " ").localizedCaseInsensitiveContains(query)
             }
+            let selected = visibleSelection(selection, in: filtered)
             let ordered = sortColumn.map { column in
                 filtered.sorted { a,b in
                     let result = display(a)[column].localizedStandardCompare(display(b)[column])
@@ -112,11 +198,11 @@ struct KeymapPage: View {
             HStack {
                 Button("追加…") { add() }
                 Menu("挿入") {
-                    Button("選択行の前") { if let i = rows.firstIndex(where: { selection.contains($0.id) }) { add(at: i) } }
-                    Button("選択行の後") { if let i = rows.firstIndex(where: { selection.contains($0.id) }) { add(at: i + 1) } }
-                }.fixedSize().disabled(selection.count != 1)
-                Button("編集…") { editing = rows.first { selection.contains($0.id) } }.disabled(selection.count != 1)
-                Button("削除") { rows.removeAll { selection.contains($0.id) }; selection = []; changed = true }.disabled(selection.isEmpty)
+                    Button("選択行の前") { if let i = table.rows.firstIndex(where: { selected.contains($0.id) }) { add(at: i) } }
+                    Button("選択行の後") { if let i = table.rows.firstIndex(where: { selected.contains($0.id) }) { add(at: i + 1) } }
+                }.fixedSize().disabled(selected.count != 1)
+                Button("編集…") { editing = table.rows.first { selected.contains($0.id) } }.disabled(selected.count != 1)
+                Button("削除") { table.rows.removeAll { selected.contains($0.id) }; selection = []; changed = true }.disabled(selected.isEmpty)
                 Spacer()
                 Menu("並べ替え") {
                     Button("元の順序") { sortColumn = nil }
@@ -126,28 +212,31 @@ struct KeymapPage: View {
                 }.fixedSize()
                 Menu("読み込み") {
                     ForEach(Array(["ATOK","MS-IME","ことえり"].enumerated()), id: \.offset) { i, name in
-                        Button(name) { replace(with: store.client.keymap(i + 1)) }
+                        Button(name) { replace(with: store.client.keymap(i + 1), preset: i + 1) }
                     }
                     Divider()
                     Button("ファイルから…") {
                         guard let url = openFiles().first else { return }
-                        do { replace(with: try String(contentsOf: url, encoding: .utf8)) } catch { editorError(error.localizedDescription) }
+                        do { replace(with: try EditorImport.table.readTable(url)) } catch { editorError(error.localizedDescription) }
                     }
                 }.fixedSize()
-                Button("書き出し…") { writeDocument(document, as: "キー設定.tsv") }
+                Button("書き出し…") { writeDocument(table.document, as: "キー設定.tsv") }
             }
             EditorFooter {
-                guard changed else { return true }
-                guard !rows.isEmpty else { return editorError("割り当てがありません。") }
-                guard validate(rows) else { return false }
-                store.set("custom_keymap_table", encodeTable(document)); store.set("session_keymap", 0)
+                if changed, let error = stageEdits(table, preset: preset) { return editorError(error) }
+                store.set("key_editor_distinguish_modifier_sides", distinguish)
                 return true
             }
         }.sheet(item: $editing) { row in
-            KeyAssignment(row: row, commands: commands, client: store.client) { updated in
-                if let i = rows.firstIndex(where: { $0.id == updated.id }) { rows[i] = updated }
-                else { rows.insert(updated, at: min(insertIndex, rows.count)) }
-                selection = [updated.id]; changed = true
+            KeyAssignment(row: row, commands: commands, client: store.client, distinguish: distinguish) { updated, sides in
+                distinguish = sides
+                if let i = table.rows.firstIndex(where: { $0.id == updated.id }) {
+                    if !table.rows[i].hasSameCells(as: updated) { table.rows[i] = updated; changed = true }
+                } else {
+                    table.rows.insert(updated, at: min(insertIndex, table.rows.count))
+                    changed = true
+                }
+                selection = [updated.id]
             }
         }
     }
@@ -157,39 +246,43 @@ private struct KeyAssignment: View {
     @State var row: RuleRow
     let commands: [String]
     let client: MKSettingsClient
-    let commit: (RuleRow) -> Void
+    let commit: (RuleRow, Bool) -> Void
     @State private var query = ""
     @State private var available: String?
     @State private var index: Int?
     @State private var sequence: [String]
     @State private var delay = 700
     @State private var recording = false
-    @State private var distinguish = false
-    init(row: RuleRow, commands: [String], client: MKSettingsClient, commit: @escaping (RuleRow) -> Void) {
+    @State private var distinguish: Bool
+    init(row: RuleRow, commands: [String], client: MKSettingsClient, distinguish: Bool,
+         commit: @escaping (RuleRow, Bool) -> Void) {
         _row = State(initialValue: row); self.commands = commands; self.client = client; self.commit = commit
-        _sequence = State(initialValue: row.cells[2].split(separator: "|").map(String.init))
+        _sequence = State(initialValue: client.parseCommandSequence(row.cells[2]))
+        _distinguish = State(initialValue: distinguish)
     }
     private func modifierSide(_ modifier: String) -> some View {
-        let tokens = row.cells[1].split(separator: " ").map(String.init)
-        let names = [modifier, "Left" + modifier, "Right" + modifier]
-        let matched = tokens.firstIndex { token in names.contains { $0.caseInsensitiveCompare(token) == .orderedSame } }
-        return Picker(modifier, selection: Binding<Int>(get: {
-            matched.flatMap { i in names.firstIndex { $0.caseInsensitiveCompare(tokens[i]) == .orderedSame } } ?? 0
-        }, set: { value in
-            guard let i = matched else { return }
-            var updated = tokens; updated[i] = names[value]; row.cells[1] = updated.joined(separator: " ")
+        let binding = ModifierSideBinding(row.cells[1], modifier: modifier)
+        return Picker(modifier, selection: Binding(get: { binding.side ?? .either }, set: { value in
+            if let updated = binding.setting(value) { row.cells[1] = updated }
         })) {
-            Text("左右共通").tag(0); Text("左のみ").tag(1); Text("右のみ").tag(2)
-        }.fixedSize().disabled(matched == nil)
+            Text("左右共通").tag(ModifierSideBinding.Side.either)
+            Text("左のみ").tag(ModifierSideBinding.Side.left)
+            Text("右のみ").tag(ModifierSideBinding.Side.right)
+            if binding.side == .both { Text("左右両方").tag(ModifierSideBinding.Side.both) }
+        }.fixedSize().disabled(binding.side == nil || binding.side == .both)
     }
     private func add(_ action: String) {
         sequence.append(action == "Delay" ? "Delay(\(delay))" : action)
         index = sequence.count - 1
     }
+    private func canAppend(_ action: String) -> Bool {
+        !sequence.isEmpty || client.mode(row.cells[0], accepts: action == hiraganaCommit ? "ConvertToHiragana" : action)
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("キーの割り当て").font(.title2.bold())
-            Picker("モード", selection: $row.cells[0]) {
+            Picker("モード", selection: Binding(get: { row.cells[0] == "Direct" ? "DirectInput" : row.cells[0] },
+                                             set: { row.cells[0] = $0 })) {
                 ForEach(modes, id: \.self) { Text(localized($0)).tag($0) }
             }.fixedSize()
             HStack {
@@ -207,15 +300,15 @@ private struct KeyAssignment: View {
                     Text("操作を探す").font(.headline)
                     TextField("操作名を検索", text: $query)
                     List(selection: $available) {
-                        if query.isEmpty || "ひらがなで確定".contains(query) { Text("ひらがなで確定").tag(hiraganaCommit) }
-                        ForEach(commands.filter { query.isEmpty || (localized($0) + $0).localizedCaseInsensitiveContains(query) }
+                        if canAppend(hiraganaCommit) && (query.isEmpty || "ひらがなで確定".contains(query)) { Text("ひらがなで確定").tag(hiraganaCommit) }
+                        ForEach(commands.filter { canAppend($0) && (query.isEmpty || (localized($0) + $0).localizedCaseInsensitiveContains(query)) }
                             .sorted { localized($0) < localized($1) }, id: \.self) { Text(localized($0)).tag($0) }
                     }
                     HStack {
                         Button("追加 →") {
                             if available == hiraganaCommit { sequence += hiraganaCommit.components(separatedBy: "|"); index = sequence.count - 1 }
                             else if let available { add(available) }
-                        }.disabled(available == nil)
+                        }.disabled(available.map(canAppend) != true)
                         if available == "Delay" { TextField("ms", value: $delay, format: .number).frame(width: 55); Text("ms") }
                     }
                 }
@@ -238,14 +331,16 @@ private struct KeyAssignment: View {
             }
             EditorFooter {
                 guard client.visibleKey(row.cells[1]) else { return editorError("割り当てるキーを確認してください。") }
-                if let error = sequenceError(sequence, available: Set(commands)) { return editorError(error) }
-                row.cells[2] = sequence.joined(separator: "|"); commit(row); return true
+                if let error = sequenceError(sequence, mode: row.cells[0], available: Set(commands), client: client) { return editorError(error) }
+                if sequence != client.parseCommandSequence(row.cells[2]) { row.cells[2] = sequence.joined(separator: "|") }
+                commit(row, distinguish)
+                return true
             }
         }.padding(18).frame(width: 700, height: 470)
     }
 }
 
-private struct KeyRecorder: NSViewRepresentable {
+struct KeyRecorder: NSViewRepresentable {
     let distinguish: Bool
     let captured: (String) -> Void
     func makeNSView(context: Context) -> Recorder {
@@ -261,32 +356,16 @@ private struct KeyRecorder: NSViewRepresentable {
             guard window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
             keyDown(with: event); return true
         }
-        private var soloModifier: String?
+        private let mapping = MKKeyRecorder()
         override func flagsChanged(with event: NSEvent) {
-            let mask = event.modifierFlags.intersection([.control,.shift,.option,.command])
-            if mask.isEmpty {
-                if let name = soloModifier { captured?(name) }
-                soloModifier = nil
-            } else if mask == .control || mask == .shift {
-                soloModifier = [59:"LeftCtrl",62:"RightCtrl",56:"LeftShift",60:"RightShift"][event.keyCode]
-            } else { soloModifier = nil }
+            if let key = mapping.binding(for: event, distinguishSides: distinguish) { captured?(key) }
         }
         override func keyDown(with event: NSEvent) {
-            soloModifier = nil
-            var parts: [String] = []
-            let flags = event.modifierFlags.rawValue
-            for (flag, name, left, right) in [(NSEvent.ModifierFlags.control,"Ctrl",1,0x2000),(.option,"Alt",0x20,0x40),(.shift,"Shift",2,4)] where event.modifierFlags.contains(flag) {
-                if distinguish && flags & UInt(left|right) != 0 {
-                    if flags & UInt(left) != 0 { parts.append("Left" + name) }
-                    if flags & UInt(right) != 0 { parts.append("Right" + name) }
-                } else { parts.append(name) }
+            guard let key = mapping.binding(for: event, distinguishSides: distinguish) else {
+                NSSound.beep()
+                return
             }
-            guard !event.modifierFlags.contains(.command) else { NSSound.beep(); return }
-            let special: [UInt16:String] = [36:"Enter",48:"Tab",49:"Space",51:"Backspace",53:"Escape",115:"Home",116:"PageUp",117:"Delete",119:"End",121:"PageDown",123:"Left",124:"Right",125:"Down",126:"Up",102:"Eisu",104:"Kana",76:"NumpadEnter"]
-            var key = special[event.keyCode] ?? event.charactersIgnoringModifiers?.lowercased() ?? ""
-            if let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first, (0xf704...0xf726).contains(scalar.value) { key = "F" + String(scalar.value - 0xf704 + 1) }
-            guard !key.isEmpty else { return }
-            captured?((parts + [key]).joined(separator: " "))
+            captured?(key)
         }
     }
 }

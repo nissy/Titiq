@@ -9,7 +9,7 @@
 - (BOOL)verifyTypingCorrection;
 - (BOOL)verifyLiveConversion;
 - (BOOL)verifyPersistedSettings;
-- (BOOL)verifyHiraganaCommit;
+- (BOOL)verifyHiraganaCommitWithKey:(NSString * _Nonnull)key NS_SWIFT_NAME(verifyHiraganaCommit(key:));
 - (void)shutdown;
 @end
 

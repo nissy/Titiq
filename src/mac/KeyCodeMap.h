@@ -39,7 +39,8 @@ enum InputMode { ASCII, KANA };
 
 @interface KeyCodeMap : NSObject {
  @private
-  // |modifierFlags_| stores the current modifiers
+  // Modifiers held now and the pending modifier-only shortcut.
+  NSUInteger heldModifierFlags_;
   NSUInteger modifierFlags_;
   InputMode inputMode_;
 }

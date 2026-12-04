@@ -63,39 +63,30 @@ struct RendererPreview: NSViewRepresentable {
 
 struct AppearancePage: View {
     @ObservedObject var store: SettingsStore
-    @State private var window = "candidate"
-    @State private var previewState = "reading"
-    @State private var suggestionState = "input"
-    @State private var selectedStatusPreset: Int?
-    @State private var statusPresets: [[String: NSObject]] = []
-    @Environment(\.colorScheme) private var scheme
+    private var windowSelection: Binding<Int> { store.integer("appearance_editor_window") }
+    private var window: String {
+        switch windowSelection.wrappedValue {
+        case 1: return "suggest"
+        case 2: return "ruby"
+        default: return "candidate"
+        }
+    }
     private var prefix: String { window + "_window_" }
     private var ruby: Bool { window == "ruby" }
     private var fields: [PaletteField] { ruby ? [palette[0],palette[1],palette[4]] : palette }
-    private let status = "conversion_status_indicator_style."
-    private var currentStatusStyle: [String: NSObject] {
-        store.values.filter { $0.key.hasPrefix(status) }.compactMapValues { $0 as? NSObject }
-    }
-    private func loadStatusPresets() {
-        let defaults = store.client.appearanceDefaults().filter { $0.key.hasPrefix(status) }
-            .compactMapValues { $0 as? NSObject }
-        let overrides = [[:], ["shape":1,"label":2,"height":14,"opacity_percent":90,
-                               "shadow_size":0,"shadow_opacity_percent":0,"shadow_distance":0],
-                         ["width":84,"height":27,"font_size":13]]
-        statusPresets = overrides.map { fields in
-            var preset = defaults
-            for (key, value) in fields { preset[status + key] = NSNumber(value: value) }
-            return preset
+    private let status = SettingsStore.indicatorStylePrefix
+    private var indicatorPreview: String {
+        switch store.number("indicator_preview_state") {
+        case 1: return "mozc"
+        case 2: return "pending"
+        case 3: return "zenz"
+        default: return "reading"
         }
     }
-    private func resolved(_ f: PaletteField, window: String) -> Int {
-        let base = window + "_window_"
-        switch store.number(base + "color_theme") {
-        case 0: return f.light
-        case 1: return f.dark
-        case 2: return store.number(base + "custom_color_palette." + f.key)
-        case 3 where window != "candidate": return resolved(f, window: "candidate")
-        default: return scheme == .dark ? f.dark : f.light
+    func copyCandidatePalette() {
+        for field in fields {
+            let key = "custom_color_palette." + field.key
+            store.set(prefix + key, store.number("candidate_window_" + key))
         }
     }
     var body: some View {
@@ -104,18 +95,20 @@ struct AppearancePage: View {
                 let defaults = store.client.appearanceDefaults()
                 for (key,value) in defaults where ["candidate_window_","suggest_window_","ruby_window_"].contains(where: key.hasPrefix) { store.set(key,value) }
             }}
-            Picker("ウィンドウ",selection: $window) {
-                Text("候補ウィンドウ").tag("candidate"); Text("サジェストウィンドウ").tag("suggest"); Text("ルビウィンドウ").tag("ruby")
+            Picker("ウィンドウ", selection: windowSelection) {
+                Text("候補ウィンドウ").tag(0)
+                Text("サジェストウィンドウ").tag(1)
+                Text("ルビウィンドウ").tag(2)
             }.labelsHidden().pickerStyle(.segmented)
             Text(ruby && store.number("ruby_window_placement_mode") == 1
                  ? "プレビュー（枠内を画面に見立てた固定位置）" : "プレビュー（横書きの表示例）").font(.caption)
             if window == "suggest" {
-                Picker("表示例の状態", selection: $suggestionState) {
-                    Text("入力中").tag("input")
-                    Text("候補選択中").tag("prediction")
+                Picker("表示例の状態", selection: store.toggle("suggest_preview_candidate_selected")) {
+                    Text("入力中").tag(false)
+                    Text("候補選択中").tag(true)
                 }.pickerStyle(.segmented)
             }
-            RendererPreview(store: store, kind: window, state: suggestionState)
+            RendererPreview(store: store, kind: window, state: store.bool("suggest_preview_candidate_selected") ? "prediction" : "input")
                 .frame(height: max(170, CGFloat(store.number(prefix + "size_percent")) * (ruby ? 0.7 : 1.45)))
                 .background(Color(nsColor: .textBackgroundColor))
                 .accessibilityLabel("横書きの" + (ruby ? "ルビ" : window == "suggest" ? "サジェスト" : "候補") + "のプレビュー")
@@ -188,7 +181,7 @@ struct AppearancePage: View {
             HStack {
                 Button("ライト配色を読み込む") { for f in fields { store.set(prefix+"custom_color_palette."+f.key,f.light) } }
                 Button("ダーク配色を読み込む") { for f in fields { store.set(prefix+"custom_color_palette."+f.key,f.dark) } }
-                if window != "candidate" { Button("候補の配色を読み込む") { for f in fields { store.set(prefix+"custom_color_palette."+f.key,resolved(f, window:"candidate")) } } }
+                if window != "candidate" { Button("候補の配色を読み込む", action: copyCandidatePalette) }
             }
         }.disabled(store.number(prefix+"color_theme") != 2)
     }
@@ -203,27 +196,20 @@ struct AppearancePage: View {
         Card("変換状態インジケータ") {
             Toggle("未確定文字の近くに表示する",isOn: store.toggle("show_conversion_status_indicator"))
             Text("プレビュー").font(.caption)
-            Picker("表示例の状態", selection: $previewState) {
-                Text("入力中").tag("reading"); Text("Mozc").tag("mozc")
-                Text("Zenz処理中").tag("pending"); Text("Zenz適用済み").tag("zenz")
+            Picker("表示例の状態", selection: store.integer("indicator_preview_state")) {
+                Text("入力中").tag(0); Text("Mozc").tag(1)
+                Text("Zenz処理中").tag(2); Text("Zenz適用済み").tag(3)
             }.pickerStyle(.segmented)
-            RendererPreview(store: store, kind: "status", state: previewState)
+            RendererPreview(store: store, kind: "status", state: indicatorPreview)
                 .frame(height: 180)
                 .background(Color(nsColor: .textBackgroundColor))
                 .accessibilityLabel("変換状態のプレビュー")
             VStack(alignment: .leading,spacing: 10) {
                 Divider(); Text("基本").font(.headline)
                 SettingRow("プリセット") {
-                    let preset = selectedStatusPreset ?? statusPresets.firstIndex(of: currentStatusStyle) ?? -1
-                    Picker("プリセット", selection: Binding(get: { preset }, set: { selectedStatusPreset = $0 })) {
+                    Picker("プリセット", selection: $store.indicatorPreset) {
                         Text("カスタム").tag(-1); Text("標準").tag(0); Text("ミニマル").tag(1); Text("詳細").tag(2)
                     }.labelsHidden()
-                    Button("適用") {
-                        if statusPresets.indices.contains(preset) {
-                            for (key, value) in statusPresets[preset] { store.set(key, value) }
-                            selectedStatusPreset = nil
-                        }
-                    }.disabled(!statusPresets.indices.contains(preset))
                 }
                 ChoiceRow("形状",["カプセル","円形","角丸四角形"],store.integer(status+"shape"))
                 ChoiceRow("ラベル",["名称を表示","記号のみ","色のみ"],store.integer(status+"label"))
@@ -238,7 +224,6 @@ struct AppearancePage: View {
                     ForEach(detail,id: \.1) { label,key,range,unit in NumberRow(label,store.integer(status+key),range,unit) }
                 }
             }.disabled(!store.bool("show_conversion_status_indicator"))
-        }.onAppear(perform: loadStatusPresets)
-            .onChange(of: currentStatusStyle) { _ in selectedStatusPreset = nil }
+        }
     }
 }

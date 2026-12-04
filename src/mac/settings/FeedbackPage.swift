@@ -29,17 +29,17 @@ struct FeedbackPage: View {
     @State private var selection: UUID?
     @State private var query = ""
     @State private var help = false
-    private var selected: FeedbackEntry? { entries.first { $0.id == selection } }
     private func reload() {
         entries = (store.client.feedback(store.values) as? [[String: Any]] ?? []).map(FeedbackEntry.init(data:))
         selection = nil
     }
-    private func action(_ name: String, file: URL? = nil) {
-        if store.client.feedbackAction(name, row: selected?.data ?? [:], path: file?.path ?? "") { reload() }
+    private func action(_ name: String, row: FeedbackEntry? = nil, file: URL? = nil) {
+        if store.client.feedbackAction(name, row: row?.data ?? [:], path: file?.path ?? "") { reload() }
         else { editorError("学習データの操作を完了できませんでした。ファイルの形式とアクセス権を確認してください。") }
     }
     var body: some View {
         let visible = entries.filter { query.isEmpty || [$0.key,$0.value,$0.context].joined(separator: " ").localizedCaseInsensitiveContains(query) }
+        let selected = visible.first { $0.id == selection }
         VStack(alignment: .leading, spacing: 10) {
             HStack { Text("Zenz フィードバック学習データの管理").font(.title2.bold()); Spacer(); Button("詳しく…") { help = true } }
             TextField("読み・候補・文脈クラスを検索", text: $query)
@@ -65,9 +65,9 @@ struct FeedbackPage: View {
                 }.fixedSize()
                 Button("書き出し…") { if let file = saveFile("zenz-feedback.tsv") { action("export",file: file) } }.disabled(entries.isEmpty)
                 Button(selected?.blocked == true ? "ブロック済み" : "この補正をブロック…") {
-                    if confirmChange("選択したZenz補正をブロックしますか？","ブロック") { action("block") }
+                    if let selected, confirmChange("選択したZenz補正をブロックしますか？","ブロック") { action("block", row: selected) }
                 }.disabled(selected == nil || selected?.blocked == true)
-                Button("選択項目を削除…") { if confirmChange("選択した記録を削除しますか？","削除") { action("delete") } }.disabled(selected == nil)
+                Button("選択項目を削除…") { if let selected, confirmChange("選択した記録を削除しますか？","削除") { action("delete", row: selected) } }.disabled(selected == nil)
                 Button("すべて削除…") { if confirmChange("フィードバック学習データをすべて削除しますか？","削除") { action("clear") } }.disabled(entries.isEmpty)
                 Spacer(); Button("閉じる") { dismiss() }.keyboardShortcut(.cancelAction)
             }

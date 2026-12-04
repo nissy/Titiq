@@ -199,6 +199,7 @@ mozc_cc_library(
     hdrs = ["key_event_util.h"],
     visibility = [
         "//client:__pkg__",
+        "//config:__pkg__",
         "//gui/config_dialog:__pkg__",
         "//mac/settings:__pkg__",
         "//session:__pkg__",
@@ -232,6 +233,7 @@ mozc_cc_library(
     hdrs = ["key_parser.h"],
     visibility = [
         "//client:__pkg__",
+        "//config:__pkg__",
         "//gui/config_dialog:__pkg__",
         "//mac/settings:__pkg__",
         "//session:__pkg__",

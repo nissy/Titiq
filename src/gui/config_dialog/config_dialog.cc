@@ -89,6 +89,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 #include <istream>
 #include <iterator>
 #include <map>
@@ -121,6 +122,7 @@
 #include "config/roman_table_presets.h"
 #include "gui/base/util.h"
 #include "gui/base/external_dictionary_settings_dialog.h"
+#include "google/protobuf/util/message_differencer.h"
 #include "gui/config_dialog/keymap_editor.h"
 #include "gui/config_dialog/roman_table_editor.h"
 #include "protocol/config.pb.h"
@@ -502,10 +504,8 @@ ConfigDialog::ConfigDialog()
   keymapSettingComboBox->addItem(tr("ATOK"));
   keymapSettingComboBox->addItem(tr("MS-IME"));
   keymapSettingComboBox->addItem(tr("Kotoeri"));
-
-  keymapname_sessionkeymap_map_[tr("ATOK")] = config::Config::ATOK;
-  keymapname_sessionkeymap_map_[tr("MS-IME")] = config::Config::MSIME;
-  keymapname_sessionkeymap_map_[tr("Kotoeri")] = config::Config::KOTOERI;
+  keymapSettingComboBox->addItem(tr("Mobile"));
+  keymapSettingComboBox->addItem(tr("ChromeOS"));
 
   inputModeComboBox->addItem(tr("Romaji"));
   inputModeComboBox->addItem(tr("Kana"));
@@ -571,6 +571,14 @@ ConfigDialog::ConfigDialog()
 
   InitializeWindowsImeIconStyleControls();
   InitializeRendererAppearanceControls();
+  connect(configDialogTabWidget, &QTabWidget::currentChanged, this,
+          &ConfigDialog::EnableApplyButton);
+  connect(characterFormEditor, &QTableWidget::itemChanged, this,
+          &ConfigDialog::EnableApplyButton);
+  if (auto* tabs = findChild<QTabWidget*>("rendererWindowAppearanceTabs")) {
+    connect(tabs, &QTabWidget::currentChanged, this,
+            &ConfigDialog::EnableApplyButton);
+  }
 
 #ifndef _WIN32
   // Mode indicator is available only on Windows.
@@ -915,7 +923,6 @@ void ConfigDialog::Reload() {
   const bool was_suppressed = suppress_apply_button_update_;
   suppress_apply_button_update_ = true;
   ConvertFromProto(config);
-  UpdateDependentControls();
   suppress_apply_button_update_ = was_suppressed;
   initial_preedit_method_ = static_cast<int>(config.preedit_method());
   initial_use_keyboard_to_change_preedit_method_ =
@@ -977,6 +984,7 @@ bool RefreshTsfProfileIcon();
 #endif  // _WIN32
 
 bool ConfigDialog::Update() {
+  if (server_config_snapshot_ && !IsModified()) return true;
   if (zenzDeferredPresentationTimeoutSpinBox->value() < 50) {
     QMessageBox::warning(
         this, windowTitle(),
@@ -989,14 +997,18 @@ bool ConfigDialog::Update() {
   config::Config config;
   ConvertToProto(&config);
   if (config.enable_external_dictionary() &&
-      config.external_dictionary_paths_size() == 0) {
+      config::GetExternalDictionarySources(config).empty() &&
+      (!base_config_.enable_external_dictionary() ||
+       !config::GetExternalDictionarySources(base_config_).empty())) {
     QMessageBox::warning(this, windowTitle(),
                          QStringLiteral("外部辞書ファイルを追加してください。"));
     return false;
   }
 
   if (config.session_keymap() == config::Config::CUSTOM &&
-      config.custom_keymap_table().empty()) {
+      config.custom_keymap_table().empty() &&
+      (base_config_.session_keymap() != config::Config::CUSTOM ||
+       !base_config_.custom_keymap_table().empty())) {
     QMessageBox::warning(this, windowTitle(),
                          tr("The current custom keymap table is empty. "
                             "When custom keymap is selected, "
@@ -1043,11 +1055,12 @@ bool ConfigDialog::Update() {
     const bool requested_startup = startupCheckBox->isChecked();
 #endif  // __APPLE__
     ConvertFromProto(config);
-    UpdateDependentControls();
 #ifdef __APPLE__
     startupCheckBox->setChecked(requested_startup);
 #endif  // __APPLE__
     suppress_apply_button_update_ = was_suppressed;
+  } else {
+    WriteControls(&loaded_control_values_);
   }
 
   const bool preedit_setting_changed =
@@ -1187,8 +1200,9 @@ bool ConfigDialog::Update() {
 #endif  // _WIN32
 
 #ifdef _WIN32
-  // SetIMEHotKeyDisabled already checks the current registry value.
-  if (!WinUtil::SetIMEHotKeyDisabled(IMEHotKeyDisabledCheckBox->isChecked())) {
+  if (!UpdateSystemCheckbox(
+          IMEHotKeyDisabledCheckBox, initial_ime_hot_key_disabled_,
+          WinUtil::GetIMEHotKeyDisabled(), WinUtil::SetIMEHotKeyDisabled)) {
     LOG(ERROR) << "Failed to update IME HotKey status";
     // Config is already committed. Keep the OS operation retryable without
     // treating the committed config as pending edits.
@@ -1204,14 +1218,22 @@ bool ConfigDialog::Update() {
 #endif  // _WIN32
 
 #ifdef __APPLE__
-  if (startupCheckBox->isChecked()) {
-    if (!MacUtil::CheckPrelauncherLoginItemStatus()) {
-      MacUtil::AddPrelauncherLoginItem();
-    }
-  } else {
-    if (MacUtil::CheckPrelauncherLoginItemStatus()) {
-      MacUtil::RemovePrelauncherLoginItem();
-    }
+  if (!UpdateSystemCheckbox(
+          startupCheckBox, initial_startup_enabled_,
+          MacUtil::CheckPrelauncherLoginItemStatus(), [](bool enabled) {
+            if (enabled)
+              MacUtil::AddPrelauncherLoginItem();
+            else
+              MacUtil::RemovePrelauncherLoginItem();
+            return MacUtil::CheckPrelauncherLoginItemStatus() == enabled;
+          })) {
+    ConvertToProto(&last_applied_config_);
+    EnableApplyButton();
+    QMessageBox::warning(
+        this, windowTitle(),
+        QStringLiteral(
+            "設定を保存しましたが、ログイン項目を変更できませんでした。"));
+    return false;
   }
 #endif  // __APPLE__
 
@@ -1219,6 +1241,16 @@ bool ConfigDialog::Update() {
   EnableApplyButton();
 
   return true;
+}
+
+bool ConfigDialog::UpdateSystemCheckbox(QCheckBox* checkbox, bool initial,
+                                        bool actual, bool (*apply)(bool)) {
+  const bool requested = checkbox->isChecked();
+  if (requested == initial) {
+    checkbox->setChecked(actual);
+    return true;
+  }
+  return requested == actual || apply(requested);
 }
 
 #define SET_COMBOBOX(combobox, enumname, field)                    \
@@ -1231,10 +1263,12 @@ bool ConfigDialog::Update() {
     (checkbox)->setChecked(config.field()); \
   } while (0)
 
-#define GET_COMBOBOX(combobox, enumname, field)                              \
-  do {                                                                       \
-    config->set_##field(                                                     \
-        static_cast<config::Config_##enumname>((combobox)->currentIndex())); \
+#define GET_COMBOBOX(combobox, enumname, field)                                \
+  do {                                                                         \
+    if ((combobox)->currentIndex() >= 0) {                                     \
+      config->set_##field(                                                     \
+          static_cast<config::Config_##enumname>((combobox)->currentIndex())); \
+    }                                                                          \
   } while (0)
 
 #define GET_CHECKBOX(checkbox, field)             \
@@ -4261,7 +4295,7 @@ void ConfigDialog::UpdateConversionStatusPreview() {
   preview->Configure(style);
   if (QComboBox* preset = FindComboBox(this, "conversionStatusPresetComboBox")) {
     int matching = -1;  // Custom, including custom font and placement.
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; !indicator_explicitly_custom_ && i < 3; ++i) {
       if (SameConversionStatusStyle(style, ConversionStatusPreset(i))) {
         matching = i;
         break;
@@ -4866,7 +4900,11 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
       section_header->addWidget(preset_button);
       QObject::connect(preset_combo,
                        QOverload<int>::of(&QComboBox::currentIndexChanged),
-                       preset_button, [preset_combo, preset_button](int) {
+                       this, [this, preset_combo, preset_button](int) {
+                         if (preset_combo->currentData().toInt() == -1) {
+                           indicator_explicitly_custom_ = true;
+                           EnableApplyButton();
+                         }
                          preset_button->setEnabled(preset_combo->currentData().toInt() >= 0);
                        });
     }
@@ -5036,6 +5074,7 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
                    [this, preset_combo]() {
     const int preset = preset_combo->currentData().toInt();
     if (preset < 0 || preset > 2) return;
+    indicator_explicitly_custom_ = false;
     const auto style = ConversionStatusPreset(preset);
     auto set_spin = [this](const char* id, int value) {
       if (QSpinBox* spin = FindSpinBox(this, id)) spin->setValue(value);
@@ -6240,6 +6279,14 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
   const QSignalBlocker block_auto_conversion(useAutoConversion);
   const QSignalBlocker block_direct_commit(useDirectCommit);
   base_config_ = config;
+  indicator_explicitly_custom_ = config.indicator_preset_explicitly_custom();
+  // The Linux release omits the final (miscellaneous) tab.
+  const int category = config.settings_dialog_category();
+  if (category < configDialogTabWidget->count())
+    configDialogTabWidget->setCurrentIndex(category);
+  if (auto* tabs = findChild<QTabWidget*>("rendererWindowAppearanceTabs")) {
+    tabs->setCurrentIndex(config.appearance_editor_window());
+  }
   // tab1
   SetComboboxForPreeditMethod(config, inputModeComboBox);
   SET_COMBOBOX(punctuationsSettingComboBox, PunctuationMethod,
@@ -6656,10 +6703,75 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
 #ifdef __APPLE__
   startupCheckBox->setChecked(MacUtil::CheckPrelauncherLoginItemStatus());
 #endif  // __APPLE__
+  UpdateDependentControls();
+  WriteControls(&loaded_control_values_);
 }
 
+namespace {
+// A widget may show a fallback for an absent, out-of-range or newer value.
+// Compare what the widgets displayed at load time with what they display now.
+void ApplyControlChanges(const google::protobuf::Message& before,
+                         google::protobuf::Message* after,
+                         google::protobuf::Message* saved) {
+  using Field = google::protobuf::FieldDescriptor;
+  const auto* descriptor = before.GetDescriptor();
+  const auto* reflection = before.GetReflection();
+  google::protobuf::util::MessageDifferencer differ;
+  for (int i = 0; i < descriptor->field_count(); ++i) {
+    const auto* field = descriptor->field(i);
+    const std::vector<const Field*> fields = {field};
+    if ((field->is_repeated() || reflection->HasField(before, field) ==
+                                     reflection->HasField(*after, field)) &&
+        differ.CompareWithFields(before, *after, fields, fields)) {
+      continue;
+    }
+    if (!field->is_repeated() && field->cpp_type() == Field::CPPTYPE_MESSAGE &&
+        reflection->HasField(before, field) &&
+        reflection->HasField(*after, field)) {
+      ApplyControlChanges(reflection->GetMessage(before, field),
+                          reflection->MutableMessage(after, field),
+                          reflection->MutableMessage(saved, field));
+    } else {
+      reflection->SwapFields(saved, after, fields);
+      if (field->cpp_type() == Field::CPPTYPE_ENUM) {
+        reflection->MutableUnknownFields(saved)->DeleteByNumber(
+            field->number());
+      }
+    }
+  }
+}
+}  // namespace
+
 void ConfigDialog::ConvertToProto(config::Config *config) const {
+  config::Config current;
+  WriteControls(&current);
   *config = base_config_;
+  ApplyControlChanges(loaded_control_values_, &current, config);
+  // Older profiles inherit these two fonts from the shared candidate font.
+  if (config->candidate_ruby_font_name() !=
+      base_config_.candidate_ruby_font_name()) {
+    if (!config->has_suggest_window_font_name()) {
+      config->set_suggest_window_font_name(
+          base_config_.candidate_ruby_font_name());
+    }
+    if (!config->has_ruby_window_font_name()) {
+      config->set_ruby_window_font_name(
+          base_config_.candidate_ruby_font_name());
+    }
+  }
+}
+
+void ConfigDialog::WriteControls(config::Config* config) const {
+  *config = base_config_;
+  config->set_indicator_preset_explicitly_custom(indicator_explicitly_custom_);
+  config->set_settings_dialog_category(
+      static_cast<config::Config::SettingsDialogCategory>(
+          configDialogTabWidget->currentIndex()));
+  if (auto* tabs = findChild<QTabWidget*>("rendererWindowAppearanceTabs")) {
+    config->set_appearance_editor_window(
+        static_cast<config::Config::AppearanceEditorWindow>(
+            tabs->currentIndex()));
+  }
 
   // tab1
   GetComboboxForPreeditMethod(inputModeComboBox, config);
@@ -6991,60 +7103,38 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
       GetColorButtonRgb(zenzPreeditUnderlineColorButton,
                         kDefaultZenzPreeditUnderlineColor));
 
-  uint32_t auto_conversion_key = 0;
-  if (kutenCheckBox->isChecked()) {
-    auto_conversion_key |= config::Config::AUTO_CONVERSION_KUTEN;
-  }
-  if (toutenCheckBox->isChecked()) {
-    auto_conversion_key |= config::Config::AUTO_CONVERSION_TOUTEN;
-  }
-  if (questionMarkCheckBox->isChecked()) {
-    auto_conversion_key |= config::Config::AUTO_CONVERSION_QUESTION_MARK;
-  }
-  if (exclamationMarkCheckBox->isChecked()) {
-    auto_conversion_key |= config::Config::AUTO_CONVERSION_EXCLAMATION_MARK;
-  }
-  config->set_auto_conversion_key(auto_conversion_key);
+  const auto update_keys = [](uint32_t saved,
+      std::initializer_list<std::pair<const QCheckBox*, uint32_t>> controls) {
+    for (const auto& [box, bit] : controls) {
+      if (box->isChecked()) saved |= bit;
+      else saved &= ~bit;
+    }
+    return saved;
+  };
+  config->set_auto_conversion_key(update_keys(config->auto_conversion_key(), {
+      {kutenCheckBox, config::Config::AUTO_CONVERSION_KUTEN},
+      {toutenCheckBox, config::Config::AUTO_CONVERSION_TOUTEN},
+      {questionMarkCheckBox, config::Config::AUTO_CONVERSION_QUESTION_MARK},
+      {exclamationMarkCheckBox, config::Config::AUTO_CONVERSION_EXCLAMATION_MARK},
+  }));
+  config->set_direct_commit_key(update_keys(config->direct_commit_key(), {
+      {directCommitKutenCheckBox, config::Config::DIRECT_COMMIT_KUTEN},
+      {directCommitToutenCheckBox, config::Config::DIRECT_COMMIT_TOUTEN},
+      {directCommitQuestionMarkCheckBox, config::Config::DIRECT_COMMIT_QUESTION_MARK},
+      {directCommitExclamationMarkCheckBox, config::Config::DIRECT_COMMIT_EXCLAMATION_MARK},
+      {directCommitOpenParenthesisCheckBox, config::Config::DIRECT_COMMIT_OPEN_PARENTHESIS},
+      {directCommitCloseParenthesisCheckBox, config::Config::DIRECT_COMMIT_CLOSE_PARENTHESIS},
+      {directCommitOpenBracketCheckBox, config::Config::DIRECT_COMMIT_OPEN_BRACKET},
+      {directCommitCloseBracketCheckBox, config::Config::DIRECT_COMMIT_CLOSE_BRACKET},
+      {directCommitMiddleDotCheckBox, config::Config::DIRECT_COMMIT_MIDDLE_DOT},
+  }));
 
-  uint32_t direct_commit_key = 0;
-  if (directCommitKutenCheckBox->isChecked()) {
-    direct_commit_key |= config::Config::DIRECT_COMMIT_KUTEN;
-  }
-  if (directCommitToutenCheckBox->isChecked()) {
-    direct_commit_key |= config::Config::DIRECT_COMMIT_TOUTEN;
-  }
-  if (directCommitQuestionMarkCheckBox->isChecked()) {
-    direct_commit_key |= config::Config::DIRECT_COMMIT_QUESTION_MARK;
-  }
-  if (directCommitExclamationMarkCheckBox->isChecked()) {
-    direct_commit_key |= config::Config::DIRECT_COMMIT_EXCLAMATION_MARK;
-  }
-  if (directCommitOpenParenthesisCheckBox->isChecked()) {
-    direct_commit_key |= config::Config::DIRECT_COMMIT_OPEN_PARENTHESIS;
-  }
-  if (directCommitCloseParenthesisCheckBox->isChecked()) {
-    direct_commit_key |= config::Config::DIRECT_COMMIT_CLOSE_PARENTHESIS;
-  }
-  if (directCommitOpenBracketCheckBox->isChecked()) {
-    direct_commit_key |= config::Config::DIRECT_COMMIT_OPEN_BRACKET;
-  }
-  if (directCommitCloseBracketCheckBox->isChecked()) {
-    direct_commit_key |= config::Config::DIRECT_COMMIT_CLOSE_BRACKET;
-  }
-  if (directCommitMiddleDotCheckBox->isChecked()) {
-    direct_commit_key |= config::Config::DIRECT_COMMIT_MIDDLE_DOT;
-  }
-  config->set_direct_commit_key(direct_commit_key);
-
-  // Mutual exclusion normalization. Keep the Zenz live correction preference
-  // intact: it is only effective when live conversion itself is enabled.
+  // Disable the conflicting mode but retain its trigger keys for the next use.
   if (config->use_auto_conversion()) {
     config->set_use_live_conversion(false);
     config->set_use_direct_commit(false);
-    config->set_direct_commit_key(0);
   } else if (config->use_direct_commit()) {
     config->set_use_auto_conversion(false);
-    config->set_auto_conversion_key(0);
   }
 
   GET_COMBOBOX(shiftKeyModeSwitchComboBox, ShiftKeyModeSwitch,
@@ -8100,13 +8190,11 @@ void ConfigDialog::InspectDictionaryCosts() {
 
 void ConfigDialog::EditKeymap() {
   std::string current_keymap_table = "";
-  const QString keymap_name = keymapSettingComboBox->currentText();
-  const std::map<QString, config::Config::SessionKeymap>::const_iterator itr =
-      keymapname_sessionkeymap_map_.find(keymap_name);
-  if (itr != keymapname_sessionkeymap_map_.end()) {
-    // Load from predefined mapping file.
-    const char *keymap_file =
-        keymap::KeyMapManager::GetKeyMapFileName(itr->second);
+  const int preset = keymapSettingComboBox->currentIndex();
+  if (preset < 0) return;
+  if (preset != config::Config::CUSTOM) {
+    const char* keymap_file = keymap::KeyMapManager::GetKeyMapFileName(
+        static_cast<config::Config::SessionKeymap>(preset));
     std::unique_ptr<std::istream> ifs(
         ConfigFileStream::LegacyOpen(keymap_file));
     CHECK(ifs.get() != nullptr);  // should never happen
@@ -8117,7 +8205,8 @@ void ConfigDialog::EditKeymap() {
     current_keymap_table = custom_keymap_table_;
   }
   std::string output;
-  if (gui::KeyMapEditorDialog::Show(this, current_keymap_table, &output)) {
+  if (gui::KeyMapEditorDialog::Show(this, current_keymap_table, &output) &&
+      output != current_keymap_table) {
     custom_keymap_table_ = output;
     // set keymapSettingComboBox to "Custom keymap"
     keymapSettingComboBox->setCurrentIndex(0);
@@ -8145,6 +8234,7 @@ class EnglishBehaviorComboBox final : public QComboBox {
 // within this dialog can restore the system-managed state without ever
 // adopting an unrelated custom/imported row automatically.
 constexpr int kEnglishOriginalPresetRole = Qt::UserRole + 1;
+constexpr int kEnglishSourceRuleRole = Qt::UserRole + 2;
 
 bool SameEnglishRuleContent(const EnglishEntry& a, const EnglishEntry& b) {
   return a.input() == b.input() && a.preferred() == b.preferred() &&
@@ -8269,6 +8359,8 @@ void InsertEnglishExceptionRow(QTableWidget* table, const EnglishEntry& rule,
                                int row) {
   table->insertRow(row);
   auto* input_item = new QTableWidgetItem(QString::fromStdString(rule.input()));
+  input_item->setData(kEnglishSourceRuleRole,
+                      QByteArray::fromStdString(rule.SerializeAsString()));
   input_item->setData(Qt::UserRole,
                       QString::fromStdString(rule.system_preset_id()));
   if (!rule.system_preset_id().empty()) {
@@ -8327,6 +8419,7 @@ struct EnglishTableRowState {
   bool enabled = true;
   QString system_preset_id;
   QVariantMap original_system_preset;
+  QByteArray source_rule;
 };
 
 std::vector<EnglishTableRowState> CaptureEnglishTableRows(
@@ -8341,6 +8434,7 @@ std::vector<EnglishTableRowState> CaptureEnglishTableRows(
     EnglishTableRowState state;
     if (input) {
       state.input = input->text();
+      state.source_rule = input->data(kEnglishSourceRuleRole).toByteArray();
       state.system_preset_id = input->data(Qt::UserRole).toString();
       state.original_system_preset =
           input->data(kEnglishOriginalPresetRole).toMap();
@@ -8369,8 +8463,8 @@ void RestoreEnglishTableRows(QTableWidget* table,
     }
     AddEnglishExceptionRow(table, rule);
     if (auto* input = table->item(table->rowCount() - 1, 0)) {
-      input->setData(kEnglishOriginalPresetRole,
-                     state.original_system_preset);
+      input->setData(kEnglishOriginalPresetRole, state.original_system_preset);
+      input->setData(kEnglishSourceRuleRole, state.source_rule);
     }
   }
 }
@@ -8404,15 +8498,32 @@ bool ReadEnglishExceptionRows(QTableWidget* table,
       return false;
     }
     EnglishEntry rule;
-    rule.set_input(input->text().trimmed().toStdString());
-    rule.set_preferred(preferred->text().trimmed().toStdString());
-    rule.set_behavior(mode->currentIndex() == 1
-                          ? EnglishEntry::CANDIDATE_ONLY
-                          : EnglishEntry::AUTO_ASCII);
-    rule.set_enabled(enabled->checkState() == Qt::Checked);
-    const QString preset_id = input->data(Qt::UserRole).toString();
-    if (!preset_id.isEmpty()) {
-      rule.set_system_preset_id(preset_id.toStdString());
+    if (!rule.ParseFromString(
+            input->data(kEnglishSourceRuleRole).toByteArray().toStdString())) {
+      *error =
+          QStringLiteral("行%1の設定を読み込めませんでした。").arg(row + 1);
+      return false;
+    }
+    const auto key = input->text().trimmed().toStdString();
+    const auto spelling = preferred->text().trimmed().toStdString();
+    const auto behavior = mode->currentIndex() == 1
+                              ? EnglishEntry::CANDIDATE_ONLY
+                              : EnglishEntry::AUTO_ASCII;
+    const bool checked = enabled->checkState() == Qt::Checked;
+    if (rule.input() != key) rule.set_input(key);
+    if (rule.preferred() != spelling) rule.set_preferred(spelling);
+    if (rule.behavior() != behavior) {
+      rule.set_behavior(behavior);
+      rule.GetReflection()->MutableUnknownFields(&rule)->DeleteByNumber(
+          rule.kBehaviorFieldNumber);
+    }
+    if (rule.enabled() != checked) rule.set_enabled(checked);
+    const std::string id = input->data(Qt::UserRole).toString().toStdString();
+    if (rule.system_preset_id() != id) {
+      if (id.empty())
+        rule.clear_system_preset_id();
+      else
+        rule.set_system_preset_id(id);
     }
     if (!EnglishRules::IsValidEntry(rule)) {
       *error = QString::fromUtf8(
@@ -8638,7 +8749,11 @@ void ConfigDialog::EditEnglishInputExceptions() {
   reset_row->addStretch();
   layout->addLayout(reset_row);
   bool fully_reset = false;
-  bool reset_presets = false;
+  // Track the rows the user can subsequently remove, including newly restored presets.
+  std::vector<EnglishEntry> original_rows = english_input_exceptions_;
+  const std::set<std::string> saved_suppressed(base_config_.suppressed_english_preset_ids().begin(),
+                                                base_config_.suppressed_english_preset_ids().end());
+  auto suppressed = saved_suppressed;
   auto* confirm = new QDialogButtonBox(QDialogButtonBox::Ok |
                                         QDialogButtonBox::Cancel, &dialog);
   layout->addWidget(confirm);
@@ -8748,35 +8863,38 @@ void ConfigDialog::EditEnglishInputExceptions() {
   };
   QObject::connect(add, &QPushButton::clicked, &dialog,
                    [table, insert_row]() { insert_row(table->rowCount()); });
-  QObject::connect(recommended, &QPushButton::clicked, &dialog,
-                   [table, search, refresh_search, &dialog]() {
-    // Do not replace user-defined spellings, modes, or disabled rows.
-    // Commit the additions to the outer dialog only after its OK button.
-    std::vector<EnglishEntry> existing;
-    QString error;
-    if (!ReadEnglishExceptionRows(table, &existing, &error)) {
-      QMessageBox::warning(&dialog, dialog.windowTitle(), error);
-      return;
-    }
-    int appended = 0;
-    for (const auto& preset : config::ConfigHandler::RecommendedEnglishInputExceptions()) {
-      if (std::any_of(existing.begin(), existing.end(),
-                      [&preset](const EnglishEntry& old) {
-                        return old.input() == preset.input();
-                      })) {
-        continue;
-      }
-      if (table->rowCount() >= 4096) break;
-      AddEnglishExceptionRow(table, preset);
-      existing.push_back(preset);
-      ++appended;
-    }
-    if (!search->text().isEmpty()) search->clear();
-    refresh_search();
-    QMessageBox::information(&dialog, dialog.windowTitle(),
-                             QString::fromUtf8("推奨語彙を%1件追加しました。")
-                                 .arg(appended));
-  });
+  QObject::connect(
+      recommended, &QPushButton::clicked, &dialog,
+      [table, search, refresh_search, &dialog, &original_rows]() {
+        // Do not replace user-defined spellings, modes, or disabled rows.
+        // Commit the additions to the outer dialog only after its OK button.
+        std::vector<EnglishEntry> existing;
+        QString error;
+        if (!ReadEnglishExceptionRows(table, &existing, &error)) {
+          QMessageBox::warning(&dialog, dialog.windowTitle(), error);
+          return;
+        }
+        int appended = 0;
+        for (const auto& preset :
+             config::ConfigHandler::RecommendedEnglishInputExceptions()) {
+          if (std::any_of(existing.begin(), existing.end(),
+                          [&preset](const EnglishEntry& old) {
+                            return old.input() == preset.input();
+                          })) {
+            continue;
+          }
+          if (table->rowCount() >= 4096) break;
+          AddEnglishExceptionRow(table, preset);
+          existing.push_back(preset);
+          original_rows.push_back(preset);
+          ++appended;
+        }
+        if (!search->text().isEmpty()) search->clear();
+        refresh_search();
+        QMessageBox::information(
+            &dialog, dialog.windowTitle(),
+            QString::fromUtf8("推奨語彙を%1件追加しました。").arg(appended));
+      });
   // A reset is intentionally explicit; the outer dialog's Apply button is
   // still required before any configuration is persisted.
   const auto replace_rows = [table, search, refresh_search](
@@ -8787,43 +8905,57 @@ void ConfigDialog::EditEnglishInputExceptions() {
     search->clear();
     refresh_search();
   };
-  QObject::connect(reset_system, &QPushButton::clicked, &dialog,
-                   [table, replace_rows, &dialog, &reset_presets]() {
-    if (QMessageBox::question(&dialog, dialog.windowTitle(),
-        QString::fromUtf8("システム推奨語彙を現在の標準状態に戻します。"
-                          "カスタム行は維持します。続行しますか？"),
-        QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) return;
-    std::vector<EnglishEntry> existing;
-    QString error;
-    if (!ReadEnglishExceptionRows(table, &existing, &error)) {
-      QMessageBox::warning(&dialog, dialog.windowTitle(), error);
-      return;
-    }
-    std::vector<EnglishEntry> kept;
-    std::map<std::string, bool> keys;
-    for (const auto& row : existing) {
-      if (!row.has_system_preset_id() || row.system_preset_id().empty()) {
-        kept.push_back(row);
-        keys[row.input()] = true;
-      }
-    }
-    for (const auto& row :
-         config::ConfigHandler::RecommendedEnglishInputExceptions()) {
-      if (keys.emplace(row.input(), true).second) kept.push_back(row);
-    }
-    replace_rows(kept);
-    reset_presets = true;
-  });
-  QObject::connect(reset_all, &QPushButton::clicked, &dialog,
-                   [replace_rows, auto_update, &dialog, &fully_reset]() {
-    if (QMessageBox::question(&dialog, dialog.windowTitle(),
-        QString::fromUtf8("カスタム行もすべて削除し、英字表記辞書を初期状態に戻します。"
-                          "必要に応じて先にエクスポートしてください。続行しますか？"),
-        QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) return;
-    replace_rows(config::ConfigHandler::RecommendedEnglishInputExceptions());
-    auto_update->setChecked(true);
-    fully_reset = true;
-  });
+  QObject::connect(
+      reset_system, &QPushButton::clicked, &dialog,
+      [table, replace_rows, &dialog, &original_rows, &suppressed]() {
+        if (QMessageBox::question(
+                &dialog, dialog.windowTitle(),
+                QString::fromUtf8("システム推奨語彙を現在の標準状態に戻します。"
+                                  "カスタム行は維持します。続行しますか？"),
+                QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
+          return;
+        std::vector<EnglishEntry> existing;
+        QString error;
+        if (!ReadEnglishExceptionRows(table, &existing, &error)) {
+          QMessageBox::warning(&dialog, dialog.windowTitle(), error);
+          return;
+        }
+        std::vector<EnglishEntry> kept;
+        std::map<std::string, bool> keys;
+        for (const auto& row : existing) {
+          if (!row.has_system_preset_id() || row.system_preset_id().empty()) {
+            kept.push_back(row);
+            keys[row.input()] = true;
+          }
+        }
+        for (const auto& row :
+             config::ConfigHandler::RecommendedEnglishInputExceptions()) {
+          suppressed.erase(row.system_preset_id());
+          if (kept.size() < 4096 && keys.emplace(row.input(), true).second)
+            kept.push_back(row);
+        }
+        replace_rows(kept);
+        original_rows = std::move(kept);
+      });
+  QObject::connect(
+      reset_all, &QPushButton::clicked, &dialog,
+      [replace_rows, auto_update, &dialog, &fully_reset, &original_rows,
+       &suppressed]() {
+        if (QMessageBox::question(
+                &dialog, dialog.windowTitle(),
+                QString::fromUtf8(
+                    "カスタム行もすべて削除し、英字表記辞書を初期状態に戻します"
+                    "。"
+                    "必要に応じて先にエクスポートしてください。続行しますか？"),
+                QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
+          return;
+        original_rows =
+            config::ConfigHandler::RecommendedEnglishInputExceptions();
+        suppressed.clear();
+        replace_rows(original_rows);
+        auto_update->setChecked(true);
+        fully_reset = true;
+      });
   const auto remove_selected = [table, refresh_search, &dialog]() {
     const auto rows = SelectedVisibleEnglishRows(table);
     if (rows.empty()) return;
@@ -8891,10 +9023,14 @@ void ConfigDialog::EditEnglishInputExceptions() {
     }
     std::vector<EnglishEntry> incoming;
     QString error;
-    if (!LoadEnglishExceptionFile(file.readAll(),
-                                  path.endsWith(QStringLiteral(".json"),
-                                                Qt::CaseInsensitive),
-                                  &incoming, &error)) {
+    const QByteArray bytes = file.read(2 * 1024 * 1024 + 1);
+    if (file.error() != QFile::NoError) {
+      QMessageBox::warning(&dialog, dialog.windowTitle(), file.errorString());
+      return;
+    }
+    if (!LoadEnglishExceptionFile(
+            bytes, path.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive),
+            &incoming, &error)) {
       QMessageBox::warning(&dialog, dialog.windowTitle(), error);
       return;
     }
@@ -8960,85 +9096,78 @@ void ConfigDialog::EditEnglishInputExceptions() {
   });
   QObject::connect(confirm, &QDialogButtonBox::rejected,
                    &dialog, &QDialog::reject);
-  QObject::connect(confirm, &QDialogButtonBox::accepted, &dialog,
-                   [this, table, auto_update, &fully_reset, &reset_presets,
-                    &dialog]() {
-    std::vector<EnglishEntry> entries;
-    QString error;
-    if (!ReadEnglishExceptionRows(table, &entries, &error)) {
-      QMessageBox::warning(&dialog, dialog.windowTitle(), error);
-      return;
-    }
-    std::map<std::string, EnglishEntry> originals;
-    for (const auto& old : english_input_exceptions_) {
-      if (!old.system_preset_id().empty()) {
-        originals[old.system_preset_id()] = old;
-      }
-    }
-    std::set<std::string> kept_ids;
-    for (auto& row : entries) {
-      const std::string id = row.system_preset_id();
-      if (id.empty()) continue;
-      const auto it = originals.find(id);
-      bool matches_catalog = false;
-      for (const auto& preset :
-           config::ConfigHandler::RecommendedEnglishInputExceptions()) {
-        if (preset.system_preset_id() != id) continue;
-        matches_catalog = SameEnglishRuleContent(row, preset);
-        break;
-      }
-      const bool matches_original =
-          it != originals.end() && SameEnglishRuleContent(row, it->second);
-      if (!matches_original && !matches_catalog) {
-        row.clear_system_preset_id();
-        continue;
-      }
-      kept_ids.insert(id);
-    }
-    std::set<std::string> suppressed(
-        base_config_.suppressed_english_preset_ids().begin(),
-        base_config_.suppressed_english_preset_ids().end());
-    if (fully_reset) suppressed.clear();
-    if (!fully_reset && !reset_presets) {
-      std::set<std::string> remaining_inputs;
-      for (const auto& row : entries) remaining_inputs.insert(row.input());
-      std::set<std::string> official_ids;
-      for (const auto& preset :
-           config::ConfigHandler::RecommendedEnglishInputExceptions()) {
-        official_ids.insert(preset.system_preset_id());
-      }
-      for (const auto& old : english_input_exceptions_) {
-        if (old.system_preset_id().empty() &&
-            remaining_inputs.count(old.input()) == 0 &&
-            official_ids.count(old.input()) != 0) {
-          suppressed.insert(old.input());
+  QObject::connect(
+      confirm, &QDialogButtonBox::accepted, &dialog,
+      [this, table, auto_update, &fully_reset, &original_rows, &suppressed,
+       &saved_suppressed, &dialog]() {
+        std::vector<EnglishEntry> entries;
+        QString error;
+        if (!ReadEnglishExceptionRows(table, &entries, &error)) {
+          QMessageBox::warning(&dialog, dialog.windowTitle(), error);
+          return;
         }
-      }
-    }
-    if (reset_presets) {
-      for (const auto& preset :
-           config::ConfigHandler::RecommendedEnglishInputExceptions()) {
-        suppressed.erase(preset.system_preset_id());
-      }
-    }
-    for (const auto& [id, old] : originals) {
-      if (kept_ids.find(id) == kept_ids.end() && !reset_presets &&
-          !fully_reset) {
-        suppressed.insert(id);
-      }
-    }
-    // Explicitly restored managed rows override old tombstones.
-    for (const auto& id : kept_ids) suppressed.erase(id);
-    base_config_.clear_suppressed_english_preset_ids();
-    for (const auto& id : suppressed) {
-      base_config_.add_suppressed_english_preset_ids(id);
-    }
-    base_config_.set_auto_update_english_presets(auto_update->isChecked());
-    if (fully_reset) enableEnglishExceptionsCheckBox->setChecked(true);
-    english_input_exceptions_ = std::move(entries);
-    dialog.accept();
-    EnableApplyButton();
-  });
+        std::map<std::string, EnglishEntry> originals;
+        for (const auto& old : original_rows) {
+          if (!old.system_preset_id().empty()) {
+            originals[old.system_preset_id()] = old;
+          }
+        }
+        std::set<std::string> kept_ids;
+        for (auto& row : entries) {
+          const std::string id = row.system_preset_id();
+          if (id.empty()) continue;
+          const auto it = originals.find(id);
+          bool matches_catalog = false;
+          for (const auto& preset :
+               config::ConfigHandler::RecommendedEnglishInputExceptions()) {
+            if (preset.system_preset_id() != id) continue;
+            matches_catalog = SameEnglishRuleContent(row, preset);
+            break;
+          }
+          const bool matches_original =
+              it != originals.end() && SameEnglishRuleContent(row, it->second);
+          if (!matches_original && !matches_catalog) {
+            row.clear_system_preset_id();
+            continue;
+          }
+          kept_ids.insert(id);
+        }
+        std::set<std::string> remaining_inputs;
+        for (const auto& row : entries) remaining_inputs.insert(row.input());
+        std::set<std::string> official_ids;
+        for (const auto& preset :
+             config::ConfigHandler::RecommendedEnglishInputExceptions()) {
+          official_ids.insert(preset.system_preset_id());
+        }
+        for (const auto& old : original_rows) {
+          if (old.system_preset_id().empty() &&
+              remaining_inputs.count(old.input()) == 0 &&
+              official_ids.count(old.input()) != 0) {
+            suppressed.insert(old.input());
+          }
+        }
+        for (const auto& [id, old] : originals) {
+          if (kept_ids.find(id) == kept_ids.end()) {
+            suppressed.insert(id);
+          }
+        }
+        // Explicitly restored managed rows override old tombstones.
+        for (const auto& id : kept_ids) suppressed.erase(id);
+        if (saved_suppressed != suppressed) {
+          base_config_.clear_suppressed_english_preset_ids();
+          for (const auto& id : suppressed)
+            base_config_.add_suppressed_english_preset_ids(id);
+        }
+        if (base_config_.auto_update_english_presets() !=
+            auto_update->isChecked()) {
+          base_config_.set_auto_update_english_presets(
+              auto_update->isChecked());
+        }
+        if (fully_reset) enableEnglishExceptionsCheckBox->setChecked(true);
+        english_input_exceptions_ = std::move(entries);
+        dialog.accept();
+        EnableApplyButton();
+      });
   refresh_search();
   dialog.exec();
 }
@@ -9077,8 +9206,17 @@ void ConfigDialog::RefreshRomanPresetUi() {
 void ConfigDialog::SelectRomanPreset(int index) {
   if (index < 0) return;
   const QString selected = romanTablePresetComboBox->itemData(index).toString();
-  if (selected == QStringLiteral("custom") && !roman_table_preset_id_.empty()) {
-    roman_table_preset_id_.clear();  // Detach, retaining the current snapshot.
+  if (selected == QStringLiteral("custom")) {
+    // A standard table has no stored snapshot until the user detaches it.
+    if (custom_roman_table_.empty()) {
+      custom_roman_table_ = RomanTableEditorDialog::ReadDefaultRomanTable();
+      if (custom_roman_table_.empty()) {
+        QMessageBox::warning(this, windowTitle(), tr("Preset is unavailable."));
+        RefreshRomanPresetUi();
+        return;
+      }
+    }
+    roman_table_preset_id_.clear();
   } else if (selected == QStringLiteral("default")) {
     if (roman_table_preset_id_.empty() && custom_roman_table_.empty()) return;
     if (roman_table_preset_id_.empty() && !custom_roman_table_.empty() &&
@@ -9090,11 +9228,19 @@ void ConfigDialog::SelectRomanPreset(int index) {
     }
     roman_table_preset_id_.clear();
     custom_roman_table_.clear();
-  } else if (selected != QStringLiteral("custom")) {
+  } else {
     const std::string id = selected.toStdString();
     if (roman_table_preset_id_ == id) return;
     const absl::string_view next =
         config::ResolveRomanTablePreset(base_config_, id);
+    QString error;
+    if (id.starts_with("user:") &&
+        !RomanTableEditorDialog::CheckPersonalTable(
+            QByteArray::fromRawData(next.data(), next.size()), &error)) {
+      QMessageBox::warning(this, windowTitle(), error);
+      RefreshRomanPresetUi();
+      return;
+    }
     if (next.empty()) {
       QMessageBox::warning(this, windowTitle(), tr("Preset is unavailable."));
       RefreshRomanPresetUi();
@@ -9109,9 +9255,6 @@ void ConfigDialog::SelectRomanPreset(int index) {
     }
     roman_table_preset_id_ = id;
     custom_roman_table_.assign(next.data(), next.size());
-  } else {
-    RefreshRomanPresetUi();
-    return;
   }
   RefreshRomanPresetUi();
   EnableApplyButton();
@@ -9126,8 +9269,7 @@ void ConfigDialog::EditRomanTable() {
   if (gui::RomanTableEditorDialog::Show(
           this, custom_roman_table_, roman_table_preset_id_, &staged_library,
           &output, &preset_id)) {
-    base_config_.mutable_user_roman_table_presets()->CopyFrom(
-        staged_library.user_roman_table_presets());
+    base_config_ = std::move(staged_library);
     custom_roman_table_ = output;
     roman_table_preset_id_ = preset_id;
     RefreshRomanPresetUi();
@@ -9301,7 +9443,6 @@ void ConfigDialog::ResetToDefaults() {
       *defaults.add_user_roman_table_presets() = item;
     }
     ConvertFromProto(defaults);
-    UpdateDependentControls();
     suppress_apply_button_update_ = was_suppressed;
     EnableApplyButton();
   }

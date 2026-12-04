@@ -39,6 +39,7 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/strings/string_view.h"
 #include "base/protobuf/repeated_field.h"
 #include "composer/key_event_util.h"
 #include "protocol/commands.pb.h"
@@ -242,6 +243,10 @@ class KeyMap {
   void Clear();
 
  private:
+  template <typename Value>
+  static bool Lookup(const absl::flat_hash_map<KeyInformation, Value>& bindings,
+                     const commands::KeyEvent& event, Value* value);
+
   using KeyToCommandMap = absl::flat_hash_map<KeyInformation, CommandsType>;
   using KeyToCommandSequenceMap =
       absl::flat_hash_map<KeyInformation, CommandSequence>;
@@ -357,6 +362,11 @@ class KeyMapManager {
   bool GetNameFromCommandConversion(ConversionState::Commands command,
                                     std::string* name) const;
 
+  static CommandSequence ParseCommandSequence(absl::string_view text);
+
+  // Returns the current spelling for a legacy command, or the input unchanged.
+  static absl::string_view CanonicalCommandName(absl::string_view command);
+
   // Append command names to command_names.
   void AppendAvailableCommandNameDirect(
       absl::flat_hash_set<std::string>& command_names) const;
@@ -375,6 +385,11 @@ class KeyMapManager {
 
   // Return the file name bound with the keymap enum.
   static const char* GetKeyMapFileName(config::Config::SessionKeymap keymap);
+
+  // Add a command bound with state and key_event.
+  bool AddCommand(const std::string& state_name,
+                  const std::string& key_event_name,
+                  const std::string& command_name);
 
   // Returns true if both `new_config` and `old_config`
   // can use the same KeyMapManager.
@@ -399,11 +414,6 @@ class KeyMapManager {
   // Applies "overlay" SessionKeymaps, like OVERLAY_HENKAN_TO_IME_ON.
   void ApplyOverlaySessionKeymap(
       const ::mozc::protobuf::RepeatedField<int>& overlay_keymaps);
-
-  // Add a command bound with state and key_event.
-  bool AddCommand(const std::string& state_name,
-                  const std::string& key_event_name,
-                  const std::string& command_name);
 
   bool IsKnownCommandNameForAnyState(
       const std::string& command_string) const;
@@ -476,33 +486,19 @@ class KeyMapManager {
 template <typename T>
 bool KeyMap<T>::GetCommand(const commands::KeyEvent& key_event,
                            CommandsType* command) const {
-  for (const commands::KeyEvent& candidate :
-       KeyEventUtil::GetKeyEventLookupCandidates(key_event)) {
-    KeyInformation key;
-    if (!KeyEventUtil::GetKeyInformation(candidate, &key)) {
-      continue;
-    }
-
-    if (const auto it = keymap_.find(key); it != keymap_.end()) {
-      *command = it->second;
-      return true;
-    }
-
-    if (KeyEventUtil::MaybeGetKeyStub(candidate, &key)) {
-      const auto it = keymap_.find(key);
-      if (it != keymap_.end()) {
-        *command = it->second;
-        return true;
-      }
-    }
-  }
-
-  return false;
+  return Lookup(keymap_, key_event, command);
 }
 
 template <typename T>
 bool KeyMap<T>::GetCommandSequence(const commands::KeyEvent& key_event,
                                    CommandSequence* commands) const {
+  return Lookup(sequence_keymap_, key_event, commands);
+}
+
+template <typename T>
+template <typename Value>
+bool KeyMap<T>::Lookup(const absl::flat_hash_map<KeyInformation, Value>& bindings,
+                       const commands::KeyEvent& key_event, Value* value) {
   for (const commands::KeyEvent& candidate :
        KeyEventUtil::GetKeyEventLookupCandidates(key_event)) {
     KeyInformation key;
@@ -510,21 +506,25 @@ bool KeyMap<T>::GetCommandSequence(const commands::KeyEvent& key_event,
       continue;
     }
 
-    if (const auto it = sequence_keymap_.find(key);
-        it != sequence_keymap_.end()) {
-      *commands = it->second;
+    if (const auto it = bindings.find(key); it != bindings.end()) {
+      *value = it->second;
       return true;
     }
 
     if (KeyEventUtil::MaybeGetKeyStub(candidate, &key)) {
-      const auto it = sequence_keymap_.find(key);
-      if (it != sequence_keymap_.end()) {
-        *commands = it->second;
+      const auto it = bindings.find(key);
+      if (it != bindings.end()) {
+        *value = it->second;
         return true;
       }
     }
   }
 
+  if (KeyEventUtil::IsNumpadKey(key_event)) {
+    commands::KeyEvent normalized;
+    KeyEventUtil::NormalizeNumpadKey(key_event, &normalized);
+    return Lookup(bindings, normalized, value);
+  }
   return false;
 }
 

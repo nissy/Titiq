@@ -136,4 +136,19 @@ filegroup(
     srcs = ["plugins/platforms/libqcocoa.dylib"],
 )
 
+# The command-line widget test loads Qt and the offscreen plugin from runfiles.
+filegroup(
+    name = "widget_test_runtime",
+    testonly = True,
+    srcs = [
+        "lib/%s.framework/Versions/A/%s" % (name, name)
+        for name in [
+            "QtCore",
+            "QtGui",
+            "QtPrintSupport",
+            "QtWidgets",
+        ]
+    ] + ["plugins/platforms/libqoffscreen.dylib"],
+)
+
 exports_files(glob(["libexec/*"]))
