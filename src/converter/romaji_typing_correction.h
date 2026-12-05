@@ -32,6 +32,8 @@ struct RomajiCorrection {
 // A correction covers the leading conversion segments up to the first
 // segment boundary after the edit that both conversions share, so that the
 // following segments keep their own candidates.
+// An edit whose typed keys lie inside one known word of the literal
+// conversion is never offered: the user typed that word on purpose.
 std::vector<RomajiCorrection> FindRomajiTypingCorrections(
     const ConversionRequest& request, const Segments& original,
     const ImmutableConverterInterface& converter, const Connector& connector,

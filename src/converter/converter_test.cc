@@ -5865,6 +5865,30 @@ TEST_F(RomajiCorrectionTest, CoversOnlyTheSegmentsThroughTheEdit) {
   EXPECT_EQ(corrections[0].segment_count, 2);
 }
 
+TEST_F(RomajiCorrectionTest, KeepsTypedKeysThatFormAKnownWord) {
+  // "kai" converts as one known word, so it is what the user typed on
+  // purpose, however cheap the swapped reading is.
+  const RomajiRequest request("kaidesu");
+  ASSERT_EQ(request.get().key(), "かいです");
+  converter_.paths["かいです"] = {{"かい", "飼い", 3000}, {"です", "です", 0}};
+  converter_.paths["きあです"] = {{"きあです", "キアです", 0}};
+  EXPECT_TRUE(Find(request).empty());
+
+  // The same keys made of characters that are in no dictionary.
+  converter_.paths["かいです"] = {{"かい", "かい", 2 * 32767},
+                                  {"です", "です", 0}};
+  const auto corrections = Find(request);
+  ASSERT_FALSE(corrections.empty());
+  EXPECT_EQ(corrections[0].reading, "きあです");
+
+  // A change across two words (くだし|あ) breaks the literal conversion apart,
+  // even though あ alone is a word.
+  const RomajiRequest broken("kudasia");
+  converter_.paths["くだしあ"] = {{"くだし", "下し", 3000}, {"あ", "あ", 3000}};
+  converter_.paths["ください"] = {{"ください", "ください", 0}};
+  EXPECT_FALSE(Find(broken).empty());
+}
+
 TEST_F(RomajiCorrectionTest, PenaltyDependsOnTheKindOfEdit) {
   const RomajiRequest request("kudasia");
   converter_.paths["くだしあ"] = {{"くだし", "下し", 3000}, {"あ", "あ", 0}};

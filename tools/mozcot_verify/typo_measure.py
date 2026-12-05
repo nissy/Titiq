@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Measures how often typing correction is offered, rightly and wrongly.
 
-Phrases are cut from a kana corpus (by default the stress-test sentences in
-src/data/test/stress_test/sentences.txt), typed as romaji through
+Phrases are cut from kana corpora (by default the Soseki stress-test
+sentences, or --corpus=modern for the readings of the conversion evaluation
+and regression sets, which are modern sentences), typed as romaji through
 //session:session_handler_main with live conversion and suggestions on, and
 never committed, so the empty temporary profile learns nothing. For each
 phrase it records:
@@ -18,7 +19,7 @@ phrase it records:
 A phrase whose correct romaji does not reproduce its reading is left out.
 
   typo_measure.py --binary=<session_handler_main> --out=<dir>
-                  [--corpus=<file>] [--phrases=1000] [--seed=0] [--jobs=4]
+                  [--corpus=soseki|modern|<file>,...] [--phrases=1000] [--seed=0] [--jobs=4]
 """
 import argparse
 import json
@@ -34,7 +35,12 @@ from pathlib import Path
 
 T = '\t'
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_CORPUS = ROOT / 'src/data/test/stress_test/sentences.txt'
+CORPORA = {
+    'soseki': [ROOT / 'src/data/test/stress_test/sentences.txt'],
+    'modern': [ROOT / 'src/data/dictionary_oss/evaluation.tsv',
+               ROOT / 'src/data/test/quality_regression_test/oss.tsv',
+               ROOT / 'src/data/test/quality_regression_test/regression.tsv'],
+}
 CONFIG = [
     ('use_live_conversion', 'true'), ('use_zenz_live_correction', 'false'),
     ('use_history_suggest', 'true'), ('use_dictionary_suggest', 'true'),
@@ -128,11 +134,22 @@ def mistype(romaji, kind, rng):
   return None
 
 
-def phrases(corpus, count, seed):
-  seen, found = set(), []
+def corpus_lines(corpus):
+  """Kana text of a corpus: whole lines, or the reading column of a .tsv."""
   for line in corpus.read_text().splitlines():
     if line.startswith('#'):
       continue
+    if corpus.suffix == '.tsv':
+      fields = line.split(T)
+      if len(fields) < 2:
+        continue
+      line = fields[1]
+    yield line
+
+
+def phrases(corpora, count, seed):
+  seen, found = set(), []
+  for line in (line for corpus in corpora for line in corpus_lines(corpus)):
     for part in re.split(r'[^ぁ-ゔー]+', line):
       if 4 <= len(part) <= 16 and part not in seen and to_romaji(part):
         seen.add(part)
@@ -202,7 +219,7 @@ def main():
   ap = argparse.ArgumentParser()
   ap.add_argument('--binary', required=True)
   ap.add_argument('--out', required=True)
-  ap.add_argument('--corpus', default=str(DEFAULT_CORPUS))
+  ap.add_argument('--corpus', default='soseki')
   ap.add_argument('--phrases', type=int, default=1000)
   ap.add_argument('--seed', type=int, default=0)
   ap.add_argument('--jobs', type=int, default=4)
@@ -210,10 +227,11 @@ def main():
   out = Path(args.out)
   if out.exists():
     sys.exit(f'refusing to reuse {out}')
+  corpora = [p for name in args.corpus.split(',') for p in CORPORA.get(name, [Path(name)])]
   rng = random.Random(args.seed)
   kinds = ['adjacent', 'swapped', 'missing', 'extra']
   cases = []  # (phrase, kind or None, romaji)
-  for i, kana in enumerate(phrases(Path(args.corpus), args.phrases, args.seed)):
+  for i, kana in enumerate(phrases(corpora, args.phrases, args.seed)):
     romaji = to_romaji(kana)
     cases.append((kana, None, romaji))
     kind = kinds[i % len(kinds)]
@@ -233,7 +251,7 @@ def main():
 
   verified = {kana for (kana, kind, _), res in got.items() if kind is None and res['reading'] == kana}
   correct = {'n': 0, 'offered': [], 'fixed': []}
-  typos = {k: {'n': 0, 'right': 0, 'wrong': [], 'none': 0, 'fixed': 0, 'same_reading': 0} for k in kinds}
+  typos = {k: {'n': 0, 'right': 0, 'restored': [], 'wrong': [], 'none': 0, 'fixed': 0, 'same_reading': 0} for k in kinds}
   for (kana, kind, romaji), res in sorted(got.items(), key=lambda x: (x[0][0], x[0][1] or '')):
     if kana not in verified:
       continue
@@ -252,6 +270,7 @@ def main():
     t['fixed'] += res['fixed']
     if kana in res['offered']:
       t['right'] += 1
+      t['restored'].append({'reading': kana, 'typed': romaji})
     elif res['offered']:
       t['wrong'].append({'reading': kana, 'typed': romaji, 'offered': res['offered']})
     else:

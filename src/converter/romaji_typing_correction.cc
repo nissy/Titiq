@@ -205,6 +205,55 @@ std::vector<ReadingAlternative> GetReadingAlternatives(
   return readings;
 }
 
+// The immutable converter gives a character that is in no dictionary this
+// cost of its own (kMaxCost in immutable_converter.cc).
+constexpr int kUnknownCharacterCost = 32767;
+
+// Byte spans of the literal reading that the top conversion in `segments`
+// reads as known words: one span for each segment, unless the segment holds
+// a letter or a character that is in no dictionary.
+std::vector<std::pair<size_t, size_t>> KnownWordSpans(
+    const Segments& segments) {
+  std::vector<std::pair<size_t, size_t>> spans;
+  size_t offset = 0;
+  for (const auto& segment : segments.conversion_segments()) {
+    const size_t end = offset + segment.key().size();
+    if (segment.candidates_size() > 0 &&
+        segment.candidate(0).wcost < kUnknownCharacterCost &&
+        Util::GetScriptType(segment.key()) == Util::HIRAGANA) {
+      spans.emplace_back(offset, end);
+    }
+    offset = end;
+  }
+  return spans;
+}
+
+// Whether the characters where `literal` and `edited` differ lie inside one
+// of `spans` of `literal`. A missing key (nothing differs in `literal`) must
+// fall strictly inside the span, not at its edge.
+bool EditLiesInSpan(absl::string_view literal, absl::string_view edited,
+                    absl::Span<const std::pair<size_t, size_t>> spans) {
+  const std::vector<std::string> a = Util::SplitStringToUtf8Chars(literal);
+  const std::vector<std::string> b = Util::SplitStringToUtf8Chars(edited);
+  size_t prefix = 0;
+  while (prefix < a.size() && prefix < b.size() && a[prefix] == b[prefix]) {
+    ++prefix;
+  }
+  size_t suffix = 0;
+  while (suffix < a.size() - prefix && suffix < b.size() - prefix &&
+         a[a.size() - 1 - suffix] == b[b.size() - 1 - suffix]) {
+    ++suffix;
+  }
+  size_t begin = 0;
+  for (size_t i = 0; i < prefix; ++i) begin += a[i].size();
+  size_t end = begin;
+  for (size_t i = prefix; i < a.size() - suffix; ++i) end += a[i].size();
+  return std::any_of(spans.begin(), spans.end(), [&](const auto& span) {
+    return begin < end ? span.first <= begin && end <= span.second
+                       : span.first < begin && begin < span.second;
+  });
+}
+
 // Top-path word costs include internal transitions. Add each boundary once,
 // including the connection to the previously committed segment and EOS.
 std::optional<int> PathCost(const Segments& segments,
@@ -298,10 +347,14 @@ std::vector<RomajiCorrection> FindRomajiTypingCorrections(
     }
     return result;
   };
-  const auto literal_cost = convert(apply_learned(key));
+  const std::string literal_reading = apply_learned(key);
+  const auto literal_cost = convert(literal_reading);
   if (!literal_cost) return {};
   const std::string literal_value =
       top_value(probe, probe.conversion_segments_size());
+  // Typed keys that already form a word are what the user meant more often
+  // than not: えらい is not a mistyped えりあ.
+  const auto known_words = KnownWordSpans(probe);
   const std::string original_value =
       top_value(original, original.conversion_segments_size());
 
@@ -339,6 +392,10 @@ std::vector<RomajiCorrection> FindRomajiTypingCorrections(
     const std::string value =
         top_value(probe, probe.conversion_segments_size());
     const int bonus = history_bonus(reading, value);
+    // Unless the user has typed the corrected phrase before.
+    if (bonus == 0 && EditLiesInSpan(literal_reading, reading, known_words)) {
+      continue;
+    }
     if ((needs_history && bonus == 0) || value == original_value ||
         value == literal_value ||
         *cost - bonus >= literal_score - EditPenalty(edit))
