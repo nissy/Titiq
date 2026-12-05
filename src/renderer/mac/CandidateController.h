@@ -44,6 +44,7 @@ namespace renderer {
 namespace mac {
 class CandidateWindow;
 class ConversionStatusWindow;
+class CorrectionWindow;
 class InfolistWindow;
 class RubyWindow;
 
@@ -77,6 +78,7 @@ class CandidateController : public RendererInterface {
   CandidateWindow *cascading_window_;
   InfolistWindow *infolist_window_;
   RubyWindow *ruby_window_;
+  CorrectionWindow* correction_window_;
   ConversionStatusWindow *conversion_status_window_;
   mozc::Rect candidate_rect_;
   bool has_candidate_rect_ = false;

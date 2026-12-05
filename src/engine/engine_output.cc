@@ -67,10 +67,10 @@ bool FillAnnotation(const converter::Candidate& candidate_value,
                     CandidateDeletionAction action,
                     commands::Annotation* annotation) {
   bool is_modified = false;
-  if (!candidate_value.learned_typing_correction_reading.empty()) {
+  if (candidate_value.HasTypingCorrectionReading()) {
     annotation->set_prefix("→ ");
-    annotation->set_description(absl::StrCat(
-        "<打ち間違え: ", candidate_value.learned_typing_correction_reading, ">"));
+    annotation->set_description(
+        absl::StrCat("<打ち間違え: ", candidate_value.corrected_reading, ">"));
     is_modified = true;
   } else {
     if (!candidate_value.prefix.empty()) {
@@ -557,22 +557,37 @@ void FillConversion(const Segments& segments, const size_t segment_index,
 
   for (size_t i = 0; i < conversion_segments.size();) {
     const Segment& segment = conversion_segments[i];
-    if (i == focused_segment_index) {
-      const converter::Candidate& candidate = segment.candidate(candidate_id);
-      if (AddSegment(GetKey(segment, candidate), candidate.value,
-                     kBaseType | FOCUSED, preedit) &&
-          (!preedit->has_highlighted_position())) {
+    const bool focused = i == focused_segment_index;
+    const converter::Candidate& candidate =
+        segment.candidate(focused ? candidate_id : 0);
+    const absl::string_view key = GetKey(segment, candidate);
+    if (AddSegment(key, candidate.value,
+                   focused ? kBaseType | FOCUSED : kBaseType, preedit)) {
+      if (focused && !preedit->has_highlighted_position()) {
         preedit->set_highlighted_position(cursor);
       }
-      cursor += Util::CharsLen(candidate.value);
-      i += GetSegmentSpan(i, focused_segment_index, candidate);
-    } else {
-      const converter::Candidate& candidate = segment.candidate(0);
-      AddSegment(GetKey(segment, candidate), candidate.value, kBaseType,
-                 preedit);
-      cursor += Util::CharsLen(candidate.value);
-      i += GetSegmentSpan(i, focused_segment_index, candidate);
+      if (!candidate.corrected_reading.empty() && candidate.key == key &&
+          candidate.corrected_reading != key) {
+        auto type = commands::DEFAULT_ATTRIBUTE;
+        if (candidate.HasTypingCorrectionReading() &&
+            (candidate.attributes & converter::Attribute::TYPING_CORRECTION)) {
+          type = commands::TYPING_CORRECTION;
+        } else if (candidate.reading_correction ==
+                       converter::Candidate::ReadingCorrection::kSpelling &&
+                   (candidate.attributes &
+                    converter::Attribute::SPELLING_CORRECTION)) {
+          type = commands::SPELLING_CORRECTION;
+        }
+        if (type != commands::DEFAULT_ATTRIBUTE) {
+          auto* displayed =
+              preedit->mutable_segment(preedit->segment_size() - 1);
+          displayed->set_corrected_reading(candidate.corrected_reading);
+          displayed->set_reading_correction_type(type);
+        }
+      }
     }
+    cursor += Util::CharsLen(candidate.value);
+    i += GetSegmentSpan(i, focused_segment_index, candidate);
   }
   preedit->set_cursor(cursor);
 }

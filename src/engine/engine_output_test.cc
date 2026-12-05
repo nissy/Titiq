@@ -1122,6 +1122,35 @@ TEST(EngineOutputTest, FillRemovedCandidateWords) {
   output::FillRemovedCandidates(segment, &candidates_proto);
 }
 
+TEST(EngineOutputTest, OnlyDisplayedReadingCorrectionsReachPreedit) {
+  Segments segments;
+  auto* word = segments.add_segment();
+  word->set_key("ふいんき");
+  auto* literal = word->push_back_candidate();
+  literal->key = "ふいんき";
+  literal->value = "ふいんき";
+  auto* spelling = word->push_back_candidate();
+  spelling->key = "ふいんき";
+  spelling->value = "雰囲気";
+  spelling->attributes = converter::Attribute::SPELLING_CORRECTION;
+  spelling->reading_correction =
+      converter::Candidate::ReadingCorrection::kSpelling;
+  spelling->corrected_reading = "ふんいき";
+  commands::Preedit preedit;
+  output::FillConversion(segments, 0, 0, &preedit);
+  EXPECT_FALSE(preedit.segment(0).has_corrected_reading());
+  preedit.Clear();
+  output::FillConversion(segments, 0, 1, &preedit);
+  EXPECT_EQ(preedit.segment(0).corrected_reading(), "ふんいき");
+  EXPECT_EQ(preedit.segment(0).reading_correction_type(),
+            commands::SPELLING_CORRECTION);
+  EXPECT_EQ(preedit.segment(0).key(), "ふいんき");
+  spelling->attributes = converter::Attribute::USER_DICTIONARY;
+  preedit.Clear();
+  output::FillConversion(segments, 0, 1, &preedit);
+  EXPECT_FALSE(preedit.segment(0).has_corrected_reading());
+}
+
 TEST(EngineOutputTest, FillConversion_MultiSegmentSpan) {
   Segments segments;
   Segment* seg0 = segments.add_segment();

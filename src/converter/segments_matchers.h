@@ -78,6 +78,8 @@ MATCHER_P(EqualsCandidate, candidate, "") {
   COMPARE_FIELD(rid);
   COMPARE_FIELD(attributes);
   COMPARE_FIELD(ranking_constraints);
+  COMPARE_FIELD(reading_correction);
+  COMPARE_FIELD(corrected_reading);
   COMPARE_FIELD(category);
   COMPARE_FIELD(style);
   COMPARE_FIELD(command);

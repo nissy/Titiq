@@ -44,6 +44,8 @@ class RendererCommand;
 namespace renderer {
 namespace mac {
 
+struct LiveReading;
+
 class RubyWindow : public RendererBaseWindow {
  public:
   RubyWindow();
@@ -54,7 +56,8 @@ class RubyWindow : public RendererBaseWindow {
   void SetWritingDirection(WritingDirection writing_direction);
   // Zero disables fixed-mode bounds. Values are Cocoa points.
   void SetFixedLayoutBounds(int32_t maximum_width, int32_t maximum_height);
-  bool Update(const commands::RendererCommand &command);
+  bool Update(const LiveReading& reading,
+              const RendererStyleHandler::RubyWindowStyle& appearance);
 
   // Returns the scaled distance between the composition text and ruby window.
   int32_t GetCompositionGap() const;
@@ -66,9 +69,6 @@ class RubyWindow : public RendererBaseWindow {
  private:
   void InitWindow() override;
   void ResetView() override;
-
-  bool BuildReadingText(const commands::RendererCommand &command,
-                        std::string *reading) const;
 
   WritingDirection writing_direction_ = WritingDirection::kHorizontal;
   int32_t fixed_maximum_width_ = 0;

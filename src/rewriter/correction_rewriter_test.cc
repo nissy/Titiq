@@ -318,6 +318,7 @@ TEST_F(CorrectionRewriterTest,
     const converter::Candidate candidate =
         rewrite("すくつ", "巣窟", commands::Request::NOT_SUPPORTED);
     EXPECT_EQ(candidate.description, "<もしかして: そうくつ>");
+    EXPECT_EQ(candidate.corrected_reading, "そうくつ");
     EXPECT_TRUE(candidate.display_value.empty());
   }
 
@@ -333,6 +334,7 @@ TEST_F(CorrectionRewriterTest,
         rewrite("ふいんき", "雰囲気", commands::Request::PLAIN_TEXT);
     EXPECT_TRUE(candidate.description.empty());
     EXPECT_EQ(candidate.display_value, "雰囲気(ふんいき)");
+    EXPECT_EQ(candidate.corrected_reading, "ふんいき");
   }
 
   {

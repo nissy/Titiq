@@ -33,6 +33,7 @@ load(
     "mozc_cc_test",
     "mozc_macos_application",
     "mozc_objc_library",
+    "mozc_objc_test",
     "mozc_select",
 )
 load(
@@ -248,6 +249,26 @@ mozc_cc_test(
         ":table_layout",
         "//base:coordinates",
         "//testing:gunit_main",
+    ],
+)
+
+mozc_objc_library(
+    name = "mac_live_reading",
+    srcs = ["mac/live_reading.mm"],
+    hdrs = ["mac/live_reading.h"],
+    sdk_frameworks = ["Foundation"],
+    visibility = ["//mac:__pkg__"],
+    deps = ["//protocol:commands_cc_proto"],
+)
+
+mozc_objc_test(
+    name = "mac_live_reading_test",
+    size = "small",
+    srcs = ["mac/live_reading_test.mm"],
+    deps = [
+        ":mac_live_reading",
+        ":mozc_renderer_lib_macos",
+        "//testing:gunit_main_objc",
     ],
 )
 
@@ -527,6 +548,7 @@ mozc_objc_library(
         "mac/CandidateView.mm",
         "mac/CandidateWindow.mm",
         "mac/ConversionStatusWindow.mm",
+        "mac/CorrectionWindow.mm",
         "mac/InfolistView.mm",
         "mac/InfolistWindow.mm",
         "mac/RendererBaseWindow.mm",
@@ -541,6 +563,7 @@ mozc_objc_library(
         "mac/CandidateView.h",
         "mac/CandidateWindow.h",
         "mac/ConversionStatusWindow.h",
+        "mac/CorrectionWindow.h",
         "mac/InfolistView.h",
         "mac/InfolistWindow.h",
         "mac/RendererBaseWindow.h",
@@ -561,6 +584,7 @@ mozc_objc_library(
     deps = [
         ":conversion_status_indicator",
         ":mac_candidate_interaction",
+        ":mac_live_reading",
         ":mac_vertical_candidate_layout",
         ":mac_vertical_infolist_layout",
         ":mac_writing_direction",

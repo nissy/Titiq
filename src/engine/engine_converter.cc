@@ -2262,7 +2262,7 @@ void EngineConverter::FocusSelectedCandidate() {
   if (GetCandidateIndexForConverter(segment_index_) == 0) {
     auto* candidate = segments_.mutable_conversion_segment(segment_index_)
                           ->mutable_candidate(0);
-    if (!candidate->learned_typing_correction_reading.empty()) {
+    if (candidate->HasTypingCorrectionReading()) {
       candidate->attributes |= converter::Attribute::RERANKED;
     }
   }

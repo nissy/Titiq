@@ -219,6 +219,15 @@ TEST_F(SessionRegressionTest, RepeatedManualEditsWaitForExplicitChoice) {
       command.output().callback().session_command();
   ASSERT_TRUE(session_->SendCommand(&delayed));
   EXPECT_EQ(GetComposition(delayed), learned);
+  ASSERT_TRUE(delayed.output().live_conversion());
+  const auto& displayed = delayed.output().preedit();
+  ASSERT_EQ(displayed.segment_size(), 1);
+  EXPECT_EQ(displayed.segment(0).key(), "くだしあ");
+  EXPECT_EQ(displayed.segment(0).corrected_reading(), "ください");
+  EXPECT_EQ(displayed.segment(0).reading_correction_type(),
+            commands::TYPING_CORRECTION);
+  ASSERT_TRUE(SendKey("Enter", &command));
+  EXPECT_FALSE(command.output().has_preedit());
   config->set_use_live_conversion(false);
   config->set_incognito_mode(true);
   begin();

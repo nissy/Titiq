@@ -158,7 +158,8 @@ void ApplyTypingCorrection(
   }
   Segment* first = segments.mutable_conversion_segment(begin);
   const auto mark_correction = [&](Candidate& candidate) {
-    candidate.learned_typing_correction_reading = corrected_reading;
+    candidate.reading_correction = Candidate::ReadingCorrection::kTyping;
+    candidate.corrected_reading = corrected_reading;
     candidate.typing_correction_origin = origin;
     // Only selection in this candidate window may confirm the correction.
     candidate.attributes &= ~Attribute::RERANKED;

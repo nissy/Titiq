@@ -183,9 +183,15 @@ class Candidate {
   // Final ordering constraints. These are separate from scoring attributes so
   // that score/history changes cannot violate hard candidate-ordering policy.
   uint8_t ranking_constraints = RankingConstraint::NONE;
-  // Corrected reading for the candidate-window annotation, separate from
-  // the input key and the description that can be saved in history.
-  std::string learned_typing_correction_reading;
+  // Both correction sources share one string. Only a romaji correction
+  // participates in confirmation and typing-history learning.
+  enum class ReadingCorrection : uint8_t { kNone, kSpelling, kTyping };
+  ReadingCorrection reading_correction = ReadingCorrection::kNone;
+  std::string corrected_reading;
+  bool HasTypingCorrectionReading() const {
+    return reading_correction == ReadingCorrection::kTyping &&
+           !corrected_reading.empty();
+  }
   // Identifies a stored correction for confirmation and history deletion.
   std::optional<TypingCorrectionOrigin> typing_correction_origin;
 

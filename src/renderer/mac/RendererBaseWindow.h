@@ -60,6 +60,8 @@ class RendererBaseWindow {
   NSPanel *window_;
   NSView *view_;
   virtual void InitWindow();
+  // Passive annotations must never take key focus from the host editor.
+  void InitPanel(bool make_key);
 
   // Applies whole-window opacity and the custom renderer shadow while keeping
   // the owner NSPanel geometry unchanged. |corner_radius| is in Cocoa points.

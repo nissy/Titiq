@@ -66,8 +66,13 @@ NSFontWeight ToNSFontWeight(int renderer_weight) {
   return NSFontWeightBlack;
 }
 
-NSFont *CreateFont(
-    const mozc::renderer::RendererStyle::TextStyle &style) {
+}  // namespace
+
+namespace mozc {
+namespace renderer {
+namespace mac {
+
+NSFont *MacViewUtil::ToNSFont(const RendererStyle::TextStyle &style) {
   const CGFloat font_size =
       std::max<CGFloat>(1.0, static_cast<CGFloat>(style.font_size()));
   const NSFontWeight font_weight = ToNSFontWeight(style.font_weight());
@@ -105,12 +110,6 @@ NSFont *CreateFont(
   return [NSFont systemFontOfSize:font_size weight:font_weight];
 }
 
-}  // namespace
-
-namespace mozc {
-namespace renderer {
-namespace mac {
-
 NSPoint MacViewUtil::ToNSPoint(const mozc::Point &point) { return NSMakePoint(point.x, point.y); }
 
 mozc::Point MacViewUtil::ToPoint(const NSPoint &nspoint) {
@@ -147,7 +146,7 @@ NSAttributedString *MacViewUtil::ToNSAttributedString(
     const std::string &str,
     const RendererStyle::TextStyle &style) {
   NSString *nsstr = [NSString stringWithUTF8String:str.c_str()];
-  NSFont *font = CreateFont(style);
+  NSFont *font = ToNSFont(style);
 
   NSMutableDictionary *attributes =
       [NSMutableDictionary dictionaryWithObject:font
@@ -161,6 +160,6 @@ NSAttributedString *MacViewUtil::ToNSAttributedString(
   return [[NSAttributedString alloc] initWithString:nsstr
                                          attributes:attributes];
 }
-}  // namespace mozc::renderer::mac
-}  // namespace mozc::renderer
+}  // namespace mac
+}  // namespace renderer
 }  // namespace mozc

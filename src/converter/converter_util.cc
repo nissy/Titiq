@@ -77,7 +77,7 @@ std::optional<prediction::Result> ConversionSegmentsToResult(
     // Preserve Mozcot's ordering constraint at every resulting boundary.
     const bool blocked = candidate.attributes & Attribute::NO_SUGGEST_LEARNING;
     const bool correction =
-        blocked && !candidate.learned_typing_correction_reading.empty() &&
+        blocked && candidate.HasTypingCorrectionReading() &&
         (candidate.attributes & Attribute::TYPING_CORRECTION);
     if (blocked && !correction) has_other_learning_restriction = true;
     for (const InnerSegments::IteratorData& data : candidate.inner_segments()) {
@@ -175,8 +175,9 @@ prediction::Result CandidateToResult(const Candidate& candidate) {
   result.attributes = candidate.attributes;
   result.ranking_constraints = candidate.ranking_constraints;
   result.typing_correction_origin = candidate.typing_correction_origin;
-  result.typing_correction_reading =
-      candidate.learned_typing_correction_reading;
+  if (candidate.HasTypingCorrectionReading()) {
+    result.typing_correction_reading = candidate.corrected_reading;
+  }
   result.consumed_key_size = candidate.consumed_key_size;
   result.inner_segment_boundary = candidate.inner_segment_boundary;
   if (result.inner_segment_boundary.empty()) {

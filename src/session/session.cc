@@ -1610,6 +1610,8 @@ void MarkPendingRomanTailOnPreedit(const composer::Composer& composer,
 
   if (value_length == pending_length) {
     last->set_is_pending_roman(true);
+    last->clear_corrected_reading();
+    last->clear_reading_correction_type();
     return;
   }
 
@@ -1633,6 +1635,18 @@ void MarkPendingRomanTailOnPreedit(const composer::Composer& composer,
       Util::Utf8SubString(last->key(), stable_key_length, pending_length));
 
   commands::Preedit::Segment pending_segment = *last;
+  // The transient roman suffix is literal, never part of a reading fix.
+  pending_segment.clear_corrected_reading();
+  pending_segment.clear_reading_correction_type();
+  if (last->has_corrected_reading()) {
+    auto* reading = last->mutable_corrected_reading();
+    if (reading->ends_with(pending_key)) {
+      reading->resize(reading->size() - pending_key.size());
+    } else {
+      last->clear_corrected_reading();
+      last->clear_reading_correction_type();
+    }
+  }
 
   last->set_key(stable_key);
   last->set_value(stable_value);

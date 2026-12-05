@@ -5,6 +5,7 @@
 
 #import <AppKit/AppKit.h>
 #include <string>
+#include <vector>
 #include "renderer/conversion_status_indicator.h"
 #include "renderer/renderer_style_handler.h"
 
@@ -24,9 +25,12 @@ struct RubyContentLayout {
 };
 
 NSView *CreateRubyView();
+NSFont *RubyFont(const RendererStyleHandler::RubyWindowStyle &appearance);
+NSColor *CorrectionTextColor(NSColor *background);
 RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
-    const RendererStyleHandler::RubyWindowStyle &appearance, bool vertical,
-    int maximum_width, int maximum_height);
+                                    const RendererStyleHandler::RubyWindowStyle &appearance,
+                                    bool vertical, int maximum_width, int maximum_height,
+                                    const std::vector<NSRange> &highlights = {});
 
 NSView *CreateStatusView();
 WindowContentLayout LayoutStatusContent(NSView *view, ConversionDisplayStatus state,

@@ -74,7 +74,8 @@ void Candidate::Clear() {
   usage_id = 0;
   attributes = 0;
   ranking_constraints = RankingConstraint::NONE;
-  learned_typing_correction_reading.clear();
+  reading_correction = ReadingCorrection::kNone;
+  corrected_reading.clear();
   typing_correction_origin.reset();
   style = NumberUtil::NumberString::DEFAULT_STYLE;
   command = DEFAULT_COMMAND;

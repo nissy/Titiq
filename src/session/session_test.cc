@@ -11331,6 +11331,60 @@ TEST_F(SessionTest,
   EXPECT_EQ(pending.value_length(), 1);
   EXPECT_TRUE(pending.is_pending_roman());
 }
+TEST_F(SessionTest, ReadingCorrectionDoesNotOwnTheUnresolvedRomanTail) {
+  for (bool dim : {false, true}) {
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_preedit_method(config::Config::ROMAN);
+    config.set_use_live_conversion(false);
+    config.set_dim_pending_roman_input(dim);
+    session.SetConfig(config);
+    auto table = std::make_shared<composer::Table>();
+    ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+        commands::Request::default_instance(), config));
+    session.SetTable(table);
+
+    commands::Command command;
+    InsertCharacterChars("fuinkit", &session, &command);
+    Segments segments;
+    auto* segment = segments.add_segment();
+    segment->set_key("ふいんきt");
+    AddCandidate("ふいんきt", "雰囲気ｔ", segment);
+    auto* candidate = segment->mutable_candidate(0);
+    candidate->attributes |= converter::Attribute::SPELLING_CORRECTION;
+    candidate->reading_correction =
+        converter::Candidate::ReadingCorrection::kSpelling;
+    candidate->corrected_reading = "ふんいきt";
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+
+    config.set_use_live_conversion(true);
+    config.set_live_conversion_delay_msec(0);
+    session.SetConfig(config);
+    command.Clear();
+    ASSERT_TRUE(peer.MaybeStartLiveConversion(&command));
+    const auto& preedit = command.output().preedit();
+    if (!dim) {
+      ASSERT_EQ(preedit.segment_size(), 1);
+      EXPECT_EQ(preedit.segment(0).key(), "ふいんきt");
+      EXPECT_EQ(preedit.segment(0).corrected_reading(), "ふんいきt");
+      EXPECT_FALSE(preedit.segment(0).is_pending_roman());
+      continue;
+    }
+    ASSERT_EQ(preedit.segment_size(), 2);
+    EXPECT_EQ(preedit.segment(0).key(), "ふいんき");
+    EXPECT_EQ(preedit.segment(0).corrected_reading(), "ふんいき");
+    EXPECT_TRUE(preedit.segment(1).is_pending_roman());
+    EXPECT_FALSE(preedit.segment(1).has_corrected_reading());
+    EXPECT_FALSE(preedit.segment(1).has_reading_correction_type());
+  }
+}
+
 TEST_F(SessionTest,
        PendingLiveConversionDimmingPreservesSuffixKeyAndValue) {
   MockEngine engine;

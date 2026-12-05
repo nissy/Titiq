@@ -44,6 +44,7 @@ namespace mac {
 // this is pure static class
 class MacViewUtil {
  public:
+  static NSFont *ToNSFont(const mozc::renderer::RendererStyle::TextStyle &style);
   static NSColor *ToNSColor(
       const mozc::renderer::RendererStyle::RGBAColor &color);
 

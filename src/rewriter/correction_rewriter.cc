@@ -136,6 +136,19 @@ void CorrectionRewriter::SetCandidate(
     commands::Request::DisplayValueCapability capability,
     Candidate* candidate) const {
   candidate->attributes |= Attribute::SPELLING_CORRECTION;
+  if (!candidate->HasTypingCorrectionReading()) {
+    candidate->reading_correction = Candidate::ReadingCorrection::kSpelling;
+    if (!item.correction.empty()) {
+      candidate->corrected_reading =
+          absl::StrCat(item.correction, candidate->functional_key());
+    } else if (Util::IsScriptType(candidate->content_value, Util::KATAKANA)) {
+      candidate->corrected_reading = absl::StrCat(
+          japanese_util::KatakanaToHiragana(candidate->content_value),
+          candidate->functional_key());
+    } else {
+      candidate->corrected_reading.clear();
+    }
+  }
 
   // Assigns display_value when the client supports it.
   // Try Katakana diff first so Katakana entries in reading_correction.tsv

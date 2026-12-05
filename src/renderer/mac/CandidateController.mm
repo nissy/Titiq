@@ -34,13 +34,15 @@
 #include <cstdint>
 
 #include "base/coordinates.h"
+#include "config/config_handler.h"
 #include "protocol/commands.pb.h"
 #include "renderer/mac/CandidateController.h"
 #include "renderer/mac/CandidateWindow.h"
 #include "renderer/mac/ConversionStatusWindow.h"
-#include "config/config_handler.h"
+#include "renderer/mac/CorrectionWindow.h"
 #include "renderer/mac/InfolistWindow.h"
 #include "renderer/mac/RubyWindow.h"
+#include "renderer/mac/live_reading.h"
 #include "renderer/mac/mac_candidate_interaction.h"
 #include "renderer/mac/mac_view_util.h"
 #include "renderer/renderer_style_handler.h"
@@ -130,12 +132,14 @@ CandidateController::CandidateController()
       cascading_window_(new mac::CandidateWindow),
       infolist_window_(new mac::InfolistWindow),
       ruby_window_(new mac::RubyWindow),
+      correction_window_(new mac::CorrectionWindow),
       conversion_status_window_(new mac::ConversionStatusWindow) {
   candidate_window_->SetWindowLevel(NSPopUpMenuWindowLevel);
   // Cascading window should be over the normal candidate window.
   cascading_window_->SetWindowLevel(NSPopUpMenuWindowLevel + 1);
   // Infolist window should be under the normal candidate window.
   infolist_window_->SetWindowLevel(NSPopUpMenuWindowLevel - 1);
+  correction_window_->SetWindowLevel(NSPopUpMenuWindowLevel + 2);
   ruby_window_->SetWindowLevel(NSPopUpMenuWindowLevel + 2);
   conversion_status_window_->SetWindowLevel(NSPopUpMenuWindowLevel + 3);
 }
@@ -145,6 +149,7 @@ CandidateController::~CandidateController() {
   delete cascading_window_;
   delete infolist_window_;
   delete ruby_window_;
+  delete correction_window_;
   delete conversion_status_window_;
 }
 
@@ -211,6 +216,10 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     ruby_window_->SetFixedLayoutBounds(0, 0);
   }
 
+  if ((!command_.visible() || !command_.output().live_conversion()) &&
+      correction_window_->IsVisible()) {
+    correction_window_->Hide();
+  }
   if (!command_.visible()) {
     candidate_window_->Hide();
     cascading_window_->Hide();
@@ -247,13 +256,34 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
 
     const RendererStyleHandler::RubyWindowStyle ruby_style =
         RendererStyleHandler::GetRubyWindowStyle();
-    if (ruby_style.enabled && ruby_window_->Update(command_) &&
+    const LiveReading reading = ruby_style.enabled || ActiveLiveCorrection(command_.output())
+                                    ? BuildLiveReading(command_.output())
+                                    : LiveReading{};
+    if (ruby_style.enabled && ruby_window_->Update(reading, ruby_style) &&
         AlignRubyWindow(ruby_avoid_rect)) {
       ruby_window_->Show();
     } else {
       ruby_window_->Hide();
     }
     UpdateConversionStatus();
+    if (reading.detail && command_.has_correction_rectangle()) {
+      const int screen_height = GetBaseScreenHeight();
+      const auto screenRect = [screen_height](const RendererCommand::Rectangle &box) {
+        return NSMakeRect(box.left(), screen_height - box.bottom(), box.right() - box.left(),
+                          box.bottom() - box.top());
+      };
+      const NSRect word = screenRect(command_.correction_rectangle());
+      const auto visibleFrame = [](RendererBaseWindow *w) {
+        return w->IsVisible() ? w->GetWindowFrame() : NSZeroRect;
+      };
+      correction_window_->Update(
+          reading.detail, ruby_style, word, GetNearestScreen(RectInMozcCoord(word)).visibleFrame,
+          {visibleFrame(ruby_window_), visibleFrame(conversion_status_window_),
+           visibleFrame(candidate_window_),
+           screenRect(command_.conversion_status_preedit_bounds())});
+    } else if (correction_window_->IsVisible()) {
+      correction_window_->Hide();
+    }
     return true;
   }
 
@@ -266,7 +296,8 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
 
     const RendererStyleHandler::RubyWindowStyle ruby_style =
         RendererStyleHandler::GetRubyWindowStyle();
-    if (ruby_style.enabled && ruby_window_->Update(command_) &&
+    if (ruby_style.enabled &&
+        ruby_window_->Update(BuildLiveReading(command_.output()), ruby_style) &&
         AlignRubyWindow(nullptr)) {
       ruby_window_->Show();
     } else {
