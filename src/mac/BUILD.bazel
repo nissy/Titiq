@@ -274,12 +274,12 @@ mozc_objc_library(
         "Cocoa",
     ],
     tags = ["manual"],
-    visibility = ["//mac/settings:__pkg__"],
     textual_hdrs = [
         ":init_kanamap",
         ":init_specialkeymap",
         ":init_specialcharmap",
     ],
+    visibility = ["//mac/settings:__pkg__"],
     deps = [
         "//protocol:commands_cc_proto",
         "@com_google_absl//absl/base",

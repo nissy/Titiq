@@ -52,7 +52,6 @@ exports_files(
     ],
 )
 
-
 mozc_cc_library(
     name = "encoding_util",
     srcs = ["encoding_util.cc"],
