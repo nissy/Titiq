@@ -62,6 +62,7 @@ namespace look {
 // Content view classes of the renderer's windows.
 NSString *const kRubyView = @"RubyView";
 NSString *const kCandidateView = @"CandidateView";
+NSString *const kCorrectionView = @"MozcotCorrectionView";
 NSString *const kShadowView = @"MozcRendererShadowView";  // not content
 // A visible mark changes at least this many pixels of the ruby window.
 constexpr int kMinMarkPixels = 6;
@@ -288,6 +289,14 @@ NSWindow *VisibleWindow(NSString *view_class) {
   return nil;
 }
 
+// The text the correction window shows, read from its view.
+NSString *CorrectionText() {
+  NSWindow *window = VisibleWindow(look::kCorrectionView);
+  if (!window) return @"";
+  NSAttributedString *label = [window.contentView valueForKey:@"label"];
+  return label.string ?: @"";
+}
+
 NSRect ScreensFrame() {
   NSRect all = NSZeroRect;
   for (NSScreen *s in NSScreen.screens) all = NSUnionRect(all, s.frame);
@@ -398,7 +407,16 @@ void Describe(const std::string &label) {
   const auto reading = Reading();
   g_log << "  ruby=" << (ruby ? Str(RubyText(ruby).string) : "-")
         << " mistyped=" << Join(Substrings(reading.text, reading.highlights))
-        << " inserted=" << Join(Substrings(reading.text, reading.insertions)) << std::endl;
+        << " correction_window="
+        << (VisibleWindow(look::kCorrectionView) ? Str(CorrectionText()) : "-")
+        << " correction_rect="
+        << (g_last.has_correction_rectangle()
+                ? std::to_string(g_last.correction_rectangle().left()) + "," +
+                      std::to_string(g_last.correction_rectangle().top()) + "," +
+                      std::to_string(g_last.correction_rectangle().right()) + "," +
+                      std::to_string(g_last.correction_rectangle().bottom())
+                : "-")
+        << std::endl;
   const auto &output = g_last.output();
   for (const auto &seg : output.preedit().segment()) {
     if (seg.has_corrected_reading()) {
@@ -476,18 +494,28 @@ void RunChecks(NSDictionary *want, const std::string &label) {
         Expect(ruby && Str(ruby_text.string) == Str(v), at + "ruby shows " + Str(v),
                ruby ? Str(ruby_text.string) : "no ruby window");
       }
-    } else if (k == "mistyped" || k == "inserted") {
+    } else if (k == "correction_window") {
+      // The window below the composition that names the correction.
+      const bool shown = VisibleWindow(look::kCorrectionView) != nil;
+      const std::string got = shown ? Str(CorrectionText()) : "";
+      if (v == NSNull.null) {
+        Expect(!shown, at + "no correction window", got);
+      } else {
+        Expect(shown && got == Str(v), at + "correction window shows " + Str(v),
+               shown ? got : "window hidden");
+      }
+    } else if (k == "mistyped") {
       // Judged by meaning (which kana the ruby marks), not by the drawing
       // style, so a restyle needs no change here.
       const auto reading = Reading();
-      const auto &ranges = k == "mistyped" ? reading.highlights : reading.insertions;
+      const auto &ranges = reading.highlights;
       const auto got = Substrings(reading.text, ranges);
       const auto expected = Strings(v);
       Expect(ruby && got == expected,
              at + "ruby marks " + (expected.empty() ? std::string("nothing") : Join(expected)) +
                  " as " + k,
              ruby ? Join(got) : "no ruby window");
-      if (k == "mistyped" && ruby && !expected.empty()) {
+      if (ruby && !expected.empty()) {
         const bool same_text = Str(ruby_text.string) == reading.text;
         const int pixels = same_text ? MarkPixels(ruby, ranges) : -1;
         Expect(pixels >= look::kMinMarkPixels, at + "the mark is visible in the ruby window",
@@ -628,6 +656,8 @@ void ApplyConfig(NSDictionary *c) {
       g_config.set_use_live_conversion(on);
     } else if (k == "ruby_window") {
       g_config.set_show_live_conversion_ruby_window(on);
+    } else if (k == "correction_window") {
+      g_config.set_show_live_correction_window(on);
     } else if (k == "spelling_correction") {
       g_config.set_use_spelling_correction(on);
     } else if (k == "learn_typing_corrections") {

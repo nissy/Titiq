@@ -6,7 +6,7 @@
 Same scenario format as the LiveEditor (see docs/mozcot_verification.md), for
 what the session decides: the composition, the corrections it reports, the
 focused and listed candidates and the committed text. Display checks
-(mistyped, inserted, ruby, layout, wrapped) belong to the LiveEditor and are
+(mistyped, correction_window, ruby, layout, wrapped) belong to the LiveEditor and are
 skipped here. Each scenario runs with an empty temporary profile.
 
   session_matrix.py --binary=<session_handler_main> --scenarios=<file.json>
@@ -28,10 +28,11 @@ CONFIG_FIELDS = {
     'zenz': ['use_zenz_live_correction'],
     'live_conversion': ['use_live_conversion'],
     'ruby_window': ['show_live_conversion_ruby_window'],
+    'correction_window': ['show_live_correction_window'],
     'spelling_correction': ['use_spelling_correction'],
     'learn_typing_corrections': ['learn_typing_corrections'],
 }
-DISPLAY_ONLY = {'mistyped', 'inserted', 'ruby', 'layout', 'wrapped', 'text', 'text_suffix', 'zenz_settled'}
+DISPLAY_ONLY = {'mistyped', 'correction_window', 'ruby', 'layout', 'wrapped', 'text', 'text_suffix', 'zenz_settled'}
 DEFAULTS = {'live_conversion': True, 'zenz': False, 'spelling_correction': True,
             'learn_typing_corrections': True}
 

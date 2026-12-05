@@ -44,6 +44,7 @@ namespace renderer {
 namespace mac {
 class CandidateWindow;
 class ConversionStatusWindow;
+class CorrectionWindow;
 class InfolistWindow;
 class RubyWindow;
 
@@ -64,7 +65,9 @@ class CandidateController : public RendererInterface {
 
  private:
   // Relocate windows to prevent overlaps.
-  void AlignWindows();
+  // keep_clear (Mozc coordinates) is a window below the composition that the
+  // candidate window must stay under in horizontal writing; null for none.
+  void AlignWindows(const mozc::Rect *keep_clear = nullptr);
   bool AlignRubyWindow(const mozc::Rect *avoid_rect);
   void UpdateConversionStatus();
 
@@ -77,6 +80,7 @@ class CandidateController : public RendererInterface {
   CandidateWindow *cascading_window_;
   InfolistWindow *infolist_window_;
   RubyWindow *ruby_window_;
+  CorrectionWindow *correction_window_;
   ConversionStatusWindow *conversion_status_window_;
   mozc::Rect candidate_rect_;
   bool has_candidate_rect_ = false;

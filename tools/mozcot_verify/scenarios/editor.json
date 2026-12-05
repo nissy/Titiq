@@ -12,7 +12,7 @@
       ]},
       {"type": "arigatpu"},
       {"check": {"marked": "ありがとう", "correction": ["ありがtぷ>ありがとう:TYPING_CORRECTION"],
-                 "mistyped": ["tぷ"], "inserted": ["とう"], "layout": true}, "label": "first by itself"},
+                 "mistyped": ["tぷ"], "correction_window": "打ち間違い　入力 tぷ　補正後 とう", "layout": true}, "label": "first by itself"},
       {"capture": "learned"},
       {"key": "Enter"},
       {"check": {"text_suffix": "ありがとう", "ruby": null}, "label": "committed"}
@@ -43,10 +43,11 @@
     "steps": [
       {"type": "kaijounofuinki"},
       {"check": {"marked": "会場の雰囲気", "correction": ["ふいんき>ふんいき:SPELLING_CORRECTION"],
-                 "mistyped": ["いん"], "layout": true}, "label": "composing"},
+                 "mistyped": ["いん"], "correction_window": "もしかして　入力 いん　補正後 んい",
+                 "layout": true}, "label": "composing"},
       {"capture": "composing"},
       {"key": "Enter"},
-      {"check": {"text": "会場の雰囲気", "ruby": null}, "label": "committed"}
+      {"check": {"text": "会場の雰囲気", "ruby": null, "correction_window": null}, "label": "committed"}
     ]
   },
   {
@@ -56,6 +57,18 @@
     "steps": [
       {"type": "kaijounofuinki"},
       {"check": {"correction": [], "mistyped": [], "layout": true}, "label": "composing"}
+    ]
+  },
+  {
+    "name": "correction_window_off",
+    "description": "With the correction window turned off, もしかして still corrects and strikes the kana in the ruby, but no window opens.",
+    "variants": {"suggest_off": {"suggest": false}, "suggest_on": {"suggest": true}},
+    "config": {"correction_window": false},
+    "steps": [
+      {"type": "kaijounofuinki"},
+      {"check": {"marked": "会場の雰囲気", "correction": ["ふいんき>ふんいき:SPELLING_CORRECTION"],
+                 "mistyped": ["いん"], "correction_window": null, "layout": true}, "label": "composing"},
+      {"capture": "composing"}
     ]
   },
   {
@@ -74,7 +87,7 @@
     "description": "Two changed kana in one word are marked separately (ばんかきょう -> まんげきょう).",
     "steps": [
       {"type": "bankakyou"},
-      {"check": {"marked": "万華鏡", "mistyped": ["ば", "か"], "inserted": ["ま", "げ"], "layout": true},
+      {"check": {"marked": "万華鏡", "mistyped": ["ば", "か"], "correction_window": "もしかして　入力 ばんか　補正後 まんげ", "layout": true},
        "label": "composing"},
       {"capture": "composing"}
     ]
@@ -124,7 +137,7 @@
     "config": {"suggest": true},
     "steps": [
       {"type": "kudasia"},
-      {"check": {"marked": "下しあ", "second_candidate": "ください", "correction": [], "layout": true}, "label": "offered as suggestion"},
+      {"check": {"marked": "下しあ", "second_candidate": "ください", "correction": [], "correction_window": null, "layout": true}, "label": "offered as suggestion"},
       {"capture": "suggested"}
     ]
   }

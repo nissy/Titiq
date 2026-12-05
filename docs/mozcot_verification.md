@@ -138,6 +138,7 @@ These fields are optional:
 - `zenz`
 - `live_conversion`
 - `ruby_window`
+- `correction_window`
 - `spelling_correction`
 - `learn_typing_corrections`
 
@@ -146,6 +147,7 @@ These fields are optional:
 Checks look at what the IME means, not at how it is drawn:
 
 - which kana the ruby marks as mistyped;
+- what the correction window below the composition says;
 - what kind of correction the session reported;
 - what was committed.
 
@@ -159,7 +161,7 @@ Checks look at what the IME means, not at how it is drawn:
 | `candidates_start` | ✓ | ✓ | The candidate list starts with these rows. In the LiveEditor, the window must also be visible. |
 | `second_candidate` | ✓ | ✓ | The second row of the candidate list is this, where a guessed correction is offered. In the LiveEditor, the window must also be visible. |
 | `mistyped` | | ✓ | The ruby marks exactly these runs as mistyped, and the mark is visible: drawing them unmarked changes the ruby window's pixels. |
-| `inserted` | | ✓ | The ruby shows exactly these corrected runs. |
+| `correction_window` | | ✓ | The correction window below the composition shows exactly this text (`null`: no window). |
 | `ruby` | | ✓ | `null` means no ruby window is shown; a string means the ruby window shows exactly that text. |
 | `wrapped` | | ✓ | The composition spans more than one line (`true`) or one line (`false`). |
 | `layout` | | ✓ | Every window is on screen, nothing covers the composition, and the ruby sits next to its first line. |

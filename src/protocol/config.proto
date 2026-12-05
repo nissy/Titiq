@@ -695,6 +695,11 @@ message Config {
   // Show ruby window during live conversion on Windows.
   optional bool show_live_conversion_ruby_window = 135 [default = false];
 
+  // Show what an automatic correction (もしかして or a learned typo) changed in
+  // a small window under the composition during live conversion (macOS).
+  // Only that window: the correction itself and the ruby strikethrough stay.
+  optional bool show_live_correction_window = 1078 [default = true];
+
 
   // Window selected for editing in the appearance settings.
   enum AppearanceEditorWindow {

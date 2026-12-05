@@ -59,6 +59,7 @@ struct InputPage: View {
                 numberRow("ライブ変換の遅延", "live_conversion_delay_msec", 0...1000, "ms", zeroText: "即時")
                 numberRow("ライブ変換開始の最小文字数", "live_conversion_min_key_length", 1...20, "文字")
                 toggle("ライブ変換中にルビ表示を出す", "show_live_conversion_ruby_window")
+                toggle("自動で訂正したとき、入力の下に訂正内容を出す", "show_live_correction_window")
             }.disabled(!store.bool("use_live_conversion"))
         }
         Card("Zenz ライブ補正") {
