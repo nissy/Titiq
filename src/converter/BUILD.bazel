@@ -603,9 +603,11 @@ mozc_cc_library(
     srcs = [
         "converter.cc",
         "romaji_typing_correction.cc",
+    ],
+    hdrs = [
+        "converter.h",
         "romaji_typing_correction.h",
     ],
-    hdrs = ["converter.h"],
     visibility = [
         "//converter:__pkg__",
         "//engine:__pkg__",
@@ -695,6 +697,7 @@ mozc_cc_test(
         "//testing:mozctest",
         "//testing:test_peer",
         "//transliteration",
+        "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",

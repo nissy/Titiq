@@ -51,6 +51,22 @@
 
 namespace mozc::converter {
 
+namespace {
+std::optional<prediction::Result::TypingCorrectionChoice> GetTypingCorrection(
+    const Candidate& candidate) {
+  if (!candidate.HasTypingCorrectionReading()) return std::nullopt;
+  return prediction::Result::TypingCorrectionChoice{
+      candidate.key,
+      candidate.corrected_reading,
+      candidate.value,
+      candidate.typing_correction_origin,
+      (candidate.attributes & Attribute::RERANKED) &&
+          !(candidate.ranking_constraints & RankingConstraint::NO_TOP),
+      (candidate.attributes & Attribute::TYPING_CORRECTION) &&
+          !candidate.typing_correction_origin};
+}
+}  // namespace
+
 std::optional<prediction::Result> ConversionSegmentsToResult(
     Segments::const_range segments) {
   if (segments.empty()) {
@@ -67,6 +83,9 @@ std::optional<prediction::Result> ConversionSegmentsToResult(
       return std::nullopt;
     }
     const Candidate& candidate = segment.candidate(0);
+    if (auto correction = GetTypingCorrection(candidate)) {
+      result.typing_corrections.push_back(*std::move(correction));
+    }
     absl::StrAppend(&result.key, candidate.key);
     absl::StrAppend(&result.value, candidate.value);
     result.attributes |= candidate.attributes;
@@ -177,6 +196,9 @@ prediction::Result CandidateToResult(const Candidate& candidate) {
   result.typing_correction_origin = candidate.typing_correction_origin;
   if (candidate.HasTypingCorrectionReading()) {
     result.typing_correction_reading = candidate.corrected_reading;
+  }
+  if (auto correction = GetTypingCorrection(candidate)) {
+    result.typing_corrections.push_back(*std::move(correction));
   }
   result.consumed_key_size = candidate.consumed_key_size;
   result.inner_segment_boundary = candidate.inner_segment_boundary;

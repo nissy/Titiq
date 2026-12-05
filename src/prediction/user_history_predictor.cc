@@ -2210,31 +2210,49 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
       request.options().reversible_external_learning;
 
   const Result& selected = results.front();
-  if (!selected.typing_correction_reading.empty() &&
-      (selected.attributes & converter::Attribute::RERANKED) &&
-      !(selected.ranking_constraints & converter::RankingConstraint::NO_TOP) &&
-      request.AllowsLearnedTypingCorrection() &&
+  if (request.AllowsLearnedTypingCorrection() &&
       selected.key == request.composer().GetQueryForConversion()) {
-    if (selected.typing_correction_origin) {
-      revert_entries.typing_correction = storage_.ConfirmTypingCorrection(
-          *selected.typing_correction_origin, revert_id);
-    } else if ((selected.attributes &
-                converter::Attribute::TYPING_CORRECTION) &&
-               !storage_.LookupTypingCorrection(selected.key)) {
-      // An explicit choice of an inferred correction confirms that mapping.
-      // Learn the corrected reading. Undo covers the entry and the alias.
-      Result target;
-      target.key = selected.typing_correction_reading;
-      target.value = selected.value;
-      const auto verified =
-          MakeLearningSegments(request, absl::MakeConstSpan(&target, 1));
-      InsertHistory(request, verified, revert_entries);
-      if (!revert_entries.entries.empty()) {
-        revert_entries.typing_correction = storage_.RecordTypingCorrection(
-            selected.key, target.key, target.value, revert_id, 0, std::nullopt,
-            /*explicitly_selected=*/true);
+    // One correction per commit can be learned, as undo keeps one change.
+    const auto chosen = absl::c_find_if(
+        selected.typing_corrections,
+        [](const Result::TypingCorrectionChoice& c) { return c.chosen; });
+    if (chosen == selected.typing_corrections.end()) {
+      // Nothing to learn.
+    } else if (chosen->origin) {
+      revert_entries.typing_correction =
+          storage_.ConfirmTypingCorrection(*chosen->origin, revert_id);
+    } else if (chosen->inferred) {
+      // An explicit choice of an inferred correction records that mapping.
+      // The inferred candidate sits where repeated conversion keys land on
+      // the next homophone, so one choice cannot replace the literal input.
+      // It stays second until it is chosen again on a later conversion,
+      // which may also be inside another phrase.
+      const auto existing = storage_.LookupTypingCorrection(chosen->source);
+      if (!existing) {
+        // Learn the corrected reading. Undo covers the entry and the alias.
+        Result target;
+        target.key = chosen->reading;
+        target.value = chosen->value;
+        const auto verified =
+            MakeLearningSegments(request, absl::MakeConstSpan(&target, 1));
+        InsertHistory(request, verified, revert_entries);
+        if (!revert_entries.entries.empty()) {
+          revert_entries.typing_correction = storage_.RecordTypingCorrection(
+              chosen->source, target.key, target.value, revert_id, 0,
+              std::nullopt, /*explicitly_selected=*/false);
+        }
+      } else if (existing->pending_confirmation_id &&
+                 existing->key == chosen->reading &&
+                 existing->value == chosen->value) {
+        revert_entries.typing_correction =
+            storage_.ConfirmTypingCorrection(existing->origin, revert_id);
       }
     }
+  }
+  // A stored correction that keeps being used must not age out of the
+  // bounded correction cache or lose its history entry.
+  for (const auto& correction : selected.typing_corrections) {
+    if (correction.origin) storage_.TouchTypingCorrection(*correction.origin);
   }
 
   // A generated correction can confirm the existing mapping without creating

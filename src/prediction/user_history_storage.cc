@@ -245,8 +245,10 @@ bool UserHistoryStorage::Save() {
     for (const auto& item : typing_corrections_) {
       auto* saved = proto.add_typing_corrections();
       *saved = item.value;
-      // Older clients can still read the preferred target.
-      if (!saved->targets().empty()) {
+      // Older clients can still read the preferred target. They would read a
+      // deleted mapping as a live one, so omit it from the legacy fields.
+      if (!saved->targets().empty() &&
+          saved->stem_selection() != TypingCorrection::DELETED) {
         const auto& first = saved->targets(0);
         saved->set_target(first.fingerprint());
         saved->set_literal_suffix_bytes(first.key_suffix_bytes());
@@ -553,16 +555,42 @@ bool UserHistoryStorage::DeleteTypingCorrection(
     correction->set_stem_selection(TypingCorrection::DELETED);
   }
   // Undo of an earlier observation must not restore a deleted spelling.
+  // The record stays as a tombstone so that inference cannot offer the
+  // same correction again from the history it left behind.
   correction->clear_last_revert_id();
-  if (correction->stem_selection() == TypingCorrection::DELETED &&
-      std::none_of(correction->targets().begin(), correction->targets().end(),
-                   [](const auto& t) {
-                     return t.has_value_suffix_bytes() &&
-                            t.compound_selection() != TypingCorrection::DELETED;
-                   }))
-    typing_corrections_.Erase(origin.source);
   needs_sync_ = true;
   return true;
+}
+
+void UserHistoryStorage::TouchTypingCorrection(
+    const converter::TypingCorrectionOrigin& origin) {
+  auto lock = AcquireUniqueLock();
+  // MutableLookup moves the element to the head of each LRU list.
+  const TypingCorrection* correction =
+      typing_corrections_.MutableLookup(origin.source);
+  if (!correction) return;
+  for (const auto& target : correction->targets()) {
+    dic_->MutableLookup(target.fingerprint());
+  }
+  needs_sync_ = true;
+}
+
+bool UserHistoryStorage::IsTypingCorrectionDeleted(
+    absl::string_view before, absl::string_view key,
+    absl::string_view value) const {
+  auto lock = AcquireUniqueLock();
+  if (typing_corrections_.empty()) return false;
+  const TypingCorrection* correction =
+      typing_corrections_.LookupWithoutInsert(Fingerprint(before, ""));
+  if (!correction || correction->stem_selection() != TypingCorrection::DELETED)
+    return false;
+  const uint64_t target = Fingerprint(key, value);
+  return std::any_of(correction->targets().begin(), correction->targets().end(),
+                     [&](const auto& t) {
+                       return t.fingerprint() == target &&
+                              t.key_suffix_bytes() == 0 &&
+                              !t.has_value_suffix_bytes();
+                     });
 }
 
 void UserHistoryStorage::ClearTypingCorrections() {

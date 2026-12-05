@@ -13,9 +13,9 @@ bool IsCorrected(const Segment& segment) {
           segment.reading_correction_type() == commands::SPELLING_CORRECTION);
 }
 
+// A Zenz result carries a correction only where it kept the corrected surface.
 bool ShowCorrections(const commands::Output& output) {
-  return output.live_conversion() && !output.zenz_live_correction_applied() &&
-         !output.candidate_window().has_focused_index();
+  return output.live_conversion() && !output.candidate_window().has_focused_index();
 }
 
 NSString* ToNSString(const std::string& text) {

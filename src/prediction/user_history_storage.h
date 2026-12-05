@@ -153,6 +153,14 @@ class UserHistoryStorage {
   std::optional<CorrectionChange> ConfirmTypingCorrection(
       const converter::TypingCorrectionOrigin& origin, uint32_t revert_id);
   bool DeleteTypingCorrection(const converter::TypingCorrectionOrigin& origin);
+  // Marks a stored correction, and the history entries it resolves to, as
+  // recently used. Revisions and selections are unchanged.
+  void TouchTypingCorrection(const converter::TypingCorrectionOrigin& origin);
+  // True when the user deleted this correction. Inference must not offer it
+  // again, even though history for the corrected spelling remains.
+  bool IsTypingCorrectionDeleted(absl::string_view before,
+                                 absl::string_view key,
+                                 absl::string_view value) const;
   void ClearTypingCorrections();
   void RevertTypingCorrection(const CorrectionChange& change,
                               uint32_t revert_id);

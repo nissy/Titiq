@@ -33,6 +33,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
@@ -495,6 +496,28 @@ namespace {
 
 constexpr absl::string_view kRomajiTypingKeys = "abcdefghijklmnopqrstuvwxyz-";
 
+// True when two keys touch on a staggered desktop QWERTY keyboard.
+bool AreAdjacentKeys(char a, char b) {
+  constexpr absl::string_view kRows[] = {"1234567890-", "qwertyuiop",
+                                         "asdfghjkl", "zxcvbnm"};
+  for (size_t row = 0; row < std::size(kRows); ++row) {
+    const size_t i = kRows[row].find(a);
+    if (i == absl::string_view::npos) continue;
+    const auto at = [&](size_t r, size_t column) {
+      return column < kRows[r].size() && kRows[r][column] == b;
+    };
+    // Each row is shifted half a key right of the one above.
+    return (i > 0 && at(row, i - 1)) || at(row, i + 1) ||
+           (row > 0 && (at(row - 1, i) || at(row - 1, i + 1))) ||
+           (row + 1 < std::size(kRows) &&
+            ((i > 0 && at(row + 1, i - 1)) || at(row + 1, i)));
+  }
+  return false;
+}
+
+// A missing key, an extra key, two swapped keys, or a neighbouring key.
+// Replacing a key with a distant one is a change of word (kami -> kama),
+// not a slip of the finger.
 bool IsSingleRomajiEdit(absl::string_view before, absl::string_view after) {
   while (!before.empty() && !after.empty() && before.front() == after.front()) {
     before.remove_prefix(1);
@@ -504,8 +527,19 @@ bool IsSingleRomajiEdit(absl::string_view before, absl::string_view after) {
     before.remove_suffix(1);
     after.remove_suffix(1);
   }
-  return (before.size() <= 1 && after.size() <= 1 &&
-          !(before.empty() && after.empty())) ||
+  if (before.size() == 1 && after.size() == 1) {
+    // Spelling pairs of the same sound are corrections, not word changes:
+    // ず/づ, じ/ぢ, and long vowels written おう/おお, えい/ええ.
+    constexpr absl::string_view kSameSound[] = {"zd", "jd", "ou", "ei"};
+    const char a = before.front();
+    const char b = after.front();
+    for (absl::string_view pair : kSameSound) {
+      if ((a == pair[0] && b == pair[1]) || (a == pair[1] && b == pair[0]))
+        return true;
+    }
+    return AreAdjacentKeys(a, b);
+  }
+  return (before.size() + after.size() == 1) ||
          (before.size() == 2 && after.size() == 2 &&
           before.front() == after.back() && before.back() == after.front());
 }

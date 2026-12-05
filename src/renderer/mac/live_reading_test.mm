@@ -220,7 +220,7 @@ TEST(LiveReadingTest, PreservesUnchangedKanaBetweenTwoEdits) {
   EXPECT_TRUE(NSEqualRanges(reading.highlights[1], NSMakeRange(2, 1)));
 }
 
-TEST(LiveReadingTest, DoesNotAttributePendingRomanCandidatesOrZenz) {
+TEST(LiveReadingTest, DoesNotAttributePendingRomanOrCandidates) {
   commands::Output output;
   output.set_live_conversion(true);
   auto* word = output.mutable_preedit()->add_segment();
@@ -233,13 +233,30 @@ TEST(LiveReadingTest, DoesNotAttributePendingRomanCandidatesOrZenz) {
   output.mutable_candidate_window()->set_focused_index(0);
   EXPECT_TRUE(BuildLiveReading(output).highlights.empty());
   output.clear_candidate_window();
-  output.set_zenz_live_correction_applied(true);
-  EXPECT_TRUE(BuildLiveReading(output).highlights.empty());
-  output.clear_zenz_live_correction_applied();
   output.set_live_conversion(false);
   output.set_pre_live_conversion_reading(true);
   EXPECT_EQ(BuildLiveReading(output).text, "くだしあ");
   EXPECT_FALSE(BuildLiveReading(output).detail);
+}
+
+// Zenz keeps the correction in its own segment; the rest is Zenz's text.
+TEST(LiveReadingTest, ShowsCorrectionKeptByZenz) {
+  commands::Output output;
+  output.set_live_conversion(true);
+  output.set_zenz_live_correction_applied(true);
+  auto* before = output.mutable_preedit()->add_segment();
+  before->set_key("いい");
+  before->set_value("良い");
+  auto* word = output.mutable_preedit()->add_segment();
+  word->set_key("ふいんき");
+  word->set_value("雰囲気");
+  word->set_corrected_reading("ふんいき");
+  word->set_reading_correction_type(commands::SPELLING_CORRECTION);
+  const auto reading = BuildLiveReading(output);
+  EXPECT_EQ(reading.text, "いいふいんき");
+  ASSERT_EQ(reading.highlights.size(), 1);
+  EXPECT_TRUE(NSEqualRanges(reading.highlights[0], NSMakeRange(3, 2)));
+  EXPECT_EQ(ActiveLiveCorrection(output), word);
 }
 }  // namespace
 }  // namespace mozc::renderer::mac

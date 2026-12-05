@@ -166,6 +166,20 @@ struct Result {
   // Present on a committed conversion candidate offered by correction history.
   std::optional<converter::TypingCorrectionOrigin> typing_correction_origin;
   std::string typing_correction_reading;
+  // One committed romaji typing correction, inferred or learned.
+  struct TypingCorrectionChoice {
+    // The literal reading it replaced, and the corrected reading and value.
+    std::string source;
+    std::string reading;
+    std::string value;
+    std::optional<converter::TypingCorrectionOrigin> origin;
+    // Explicitly chosen in the candidate window.
+    bool chosen = false;
+    // Offered by inference rather than by a stored correction.
+    bool inferred = false;
+  };
+  // Typing corrections committed in this result, in segment order.
+  std::vector<TypingCorrectionChoice> typing_corrections;
   // Context "insensitive" candidate cost.
   int wcost = 0;
   // Context "sensitive" candidate cost.

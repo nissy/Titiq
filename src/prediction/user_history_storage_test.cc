@@ -102,6 +102,74 @@ TEST_F(UserHistoryStorageTest, TypingCorrectionsPersistAndUndoIndependently) {
   EXPECT_FALSE(storage.LookupTypingCorrection("くだしあ"));
 }
 
+TEST_F(UserHistoryStorageTest, DeletedTypingCorrectionStaysDeleted) {
+  TempFile file(testing::MakeTempFileOrDie());
+  UserHistoryStorage storage(file.path());
+  storage.Wait();
+  Entry entry;
+  entry.set_key("ください");
+  entry.set_value("下さい");
+  entry.set_suggestion_freq(1);
+  storage.Insert(entry);
+  ASSERT_TRUE(
+      storage.RecordTypingCorrection("くだしあ", "ください", "下さい", 1));
+  EXPECT_FALSE(
+      storage.IsTypingCorrectionDeleted("くだしあ", "ください", "下さい"));
+  const auto match = storage.LookupTypingCorrection("くだしあ");
+  ASSERT_TRUE(match);
+  ASSERT_TRUE(storage.DeleteTypingCorrection(match->origin));
+  EXPECT_FALSE(storage.LookupTypingCorrection("くだしあ"));
+  // The history entry of the corrected spelling remains, but the deletion
+  // must still be visible to inference, also after a reload.
+  ASSERT_TRUE(storage.Lookup("ください", "下さい"));
+  ASSERT_TRUE(storage.Save());
+  ASSERT_TRUE(storage.Load());
+  EXPECT_TRUE(
+      storage.IsTypingCorrectionDeleted("くだしあ", "ください", "下さい"));
+  EXPECT_FALSE(
+      storage.IsTypingCorrectionDeleted("くだしあ", "ください", "ください"));
+  EXPECT_FALSE(
+      storage.IsTypingCorrectionDeleted("くだしい", "ください", "下さい"));
+  EXPECT_FALSE(storage.LookupTypingCorrection("くだしあ"));
+
+  // Older clients only read the legacy fields. They must not see the
+  // deleted mapping as a live one.
+  storage::EncryptedStringStorage on_disk(file.path());
+  std::string saved;
+  ASSERT_TRUE(on_disk.Load(&saved));
+  user_history_predictor::UserHistory proto;
+  ASSERT_TRUE(proto.ParseFromString(saved));
+  ASSERT_EQ(proto.typing_corrections_size(), 1);
+  EXPECT_FALSE(proto.typing_corrections(0).has_target());
+}
+
+TEST_F(UserHistoryStorageTest, UsedTypingCorrectionDoesNotAgeOut) {
+  UserHistoryStorage storage;
+  storage.Wait();
+  const auto record = [&](absl::string_view before, absl::string_view key,
+                          absl::string_view value, uint32_t revert_id) {
+    Entry entry;
+    entry.set_key(key);
+    entry.set_value(value);
+    entry.set_suggestion_freq(1);
+    storage.Insert(entry);
+    return storage.RecordTypingCorrection(before, key, value, revert_id);
+  };
+  ASSERT_TRUE(record("くだしあ", "ください", "下さい", 1));
+  const auto used = storage.LookupTypingCorrection("くだしあ");
+  ASSERT_TRUE(used);
+  // Many newer corrections fill the bounded cache. The one in use is
+  // touched whenever it is committed, so it stays.
+  for (int i = 0; i < 400; ++i) {
+    ASSERT_TRUE(record(absl::StrCat("source", i), absl::StrCat("key", i),
+                       absl::StrCat("value", i), i + 2));
+    if (i % 100 == 0) storage.TouchTypingCorrection(used->origin);
+  }
+  EXPECT_TRUE(storage.LookupTypingCorrection("くだしあ"));
+  // An untouched old one is evicted.
+  EXPECT_FALSE(storage.LookupTypingCorrection("source0"));
+}
+
 TEST_F(UserHistoryStorageTest, OnlyConfirmsThePendingObservationOnce) {
   UserHistoryStorage storage;
   storage.Wait();

@@ -40,6 +40,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
@@ -58,6 +59,7 @@
 #include "converter/immutable_converter.h"
 #include "converter/immutable_converter_interface.h"
 #include "converter/inner_segment.h"
+#include "converter/romaji_typing_correction.h"
 #include "converter/segments.h"
 #include "converter/segments_matchers.h"
 #include "data_manager/data_manager.h"
@@ -5684,6 +5686,201 @@ TEST_F(ConverterTest,
     const Segment& seg0 = segments.conversion_segment(0);
     EXPECT_TRUE(FindCandidateByValue("教", seg0));
   }
+}
+
+// Returns fixed top paths so that typing-correction scoring is deterministic.
+class FixedPathImmutableConverter : public ImmutableConverterInterface {
+ public:
+  struct Word {
+    std::string key;
+    std::string value;
+    int wcost;
+  };
+  absl::flat_hash_map<std::string, std::vector<Word>> paths;
+
+  bool Convert(const ConversionOptions& options,
+               Segments* segments) const override {
+    const auto it = paths.find(segments->conversion_segment(0).key());
+    if (it == paths.end()) return false;
+    for (size_t i = 0; i < it->second.size(); ++i) {
+      const Word& word = it->second[i];
+      Segment* segment = i == 0 ? segments->mutable_conversion_segment(0)
+                                : segments->add_segment();
+      segment->set_key(word.key);
+      segment->clear_candidates();
+      Candidate* candidate = segment->add_candidate();
+      candidate->key = word.key;
+      candidate->content_key = word.key;
+      candidate->value = word.value;
+      candidate->content_value = word.value;
+      candidate->wcost = word.wcost;
+      candidate->cost = word.wcost;
+    }
+    return true;
+  }
+};
+
+TEST_F(ConverterTest, RomajiCorrectionScoresLiteralInputOnThePlainLattice) {
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<engine::Modules> modules,
+      engine::Modules::Create(std::make_unique<testing::MockDataManager>()));
+  const commands::Request client_request;
+  const config::Config config;
+  auto table = std::make_shared<composer::Table>();
+  ASSERT_TRUE(table->InitializeWithRequestAndConfig(client_request, config));
+  composer::Composer composer(table, client_request, config);
+  composer.InsertCharacter("kudasia");
+  const ConversionRequest request = ConversionRequestBuilder()
+                                        .SetComposer(composer)
+                                        .SetRequestView(client_request)
+                                        .SetConfigView(config)
+                                        .Build();
+  ASSERT_EQ(request.key(), "くだしあ");
+
+  FixedPathImmutableConverter converter;
+  converter.paths["くだしあ"] = {{"くだし", "下し", 3000}, {"あ", "あ", 0}};
+  // The displayed conversion as left by a rewriter that promoted a costlier
+  // spelling of the first word. It must not make the literal input look
+  // less likely than its plain conversion.
+  Segments displayed;
+  displayed.InitForConvert(request.key());
+  ASSERT_TRUE(converter.Convert(request.options(), &displayed));
+  displayed.mutable_conversion_segment(0)->mutable_candidate(0)->value = "降し";
+  displayed.mutable_conversion_segment(0)->mutable_candidate(0)->wcost = 9000;
+
+  const auto find = [&] {
+    return FindRomajiTypingCorrections(request, displayed, converter,
+                                       modules->GetConnector(),
+                                       modules->GetUserHistoryStorage(), {});
+  };
+  // The literal path has one more word boundary than the correction.
+  const int boundary = modules->GetConnector().GetTransitionCost(0, 0);
+  // Within the edit penalty of the plain literal path: no correction.
+  converter.paths["ください"] = {{"ください", "ください", 2500 + boundary}};
+  EXPECT_TRUE(find().empty());
+
+  // A clear improvement over the plain literal path is still offered.
+  converter.paths["ください"] = {{"ください", "ください", 1000 + boundary}};
+  const auto corrections = find();
+  ASSERT_EQ(corrections.size(), 1);
+  EXPECT_EQ(corrections[0].reading, "ください");
+  EXPECT_EQ(corrections[0].value, "ください");
+}
+
+// Builds a conversion request for romaji typed with the default table.
+class RomajiRequest {
+ public:
+  explicit RomajiRequest(absl::string_view raw)
+      : table_(std::make_shared<composer::Table>()) {
+    CHECK(table_->InitializeWithRequestAndConfig(client_request_, config_));
+    composer_ = composer::Composer(table_, client_request_, config_);
+    composer_.InsertCharacter(std::string(raw));
+    request_ =
+        std::make_unique<ConversionRequest>(ConversionRequestBuilder()
+                                                .SetComposer(composer_)
+                                                .SetRequestView(client_request_)
+                                                .SetConfigView(config_)
+                                                .Build());
+  }
+  const ConversionRequest& get() const { return *request_; }
+
+ private:
+  const commands::Request client_request_;
+  const config::Config config_;
+  std::shared_ptr<composer::Table> table_;
+  composer::Composer composer_;
+  std::unique_ptr<ConversionRequest> request_;
+};
+
+class RomajiCorrectionTest : public testing::TestWithTempUserProfile {
+ protected:
+  void SetUp() override {
+    modules_ =
+        engine::Modules::Create(std::make_unique<testing::MockDataManager>())
+            .value();
+    boundary_ = modules_->GetConnector().GetTransitionCost(0, 0);
+  }
+
+  std::vector<RomajiCorrection> Find(const RomajiRequest& request) {
+    Segments displayed;
+    displayed.InitForConvert(request.get().key());
+    CHECK(converter_.Convert(request.get().options(), &displayed));
+    return FindRomajiTypingCorrections(request.get(), displayed, converter_,
+                                       modules_->GetConnector(),
+                                       modules_->GetUserHistoryStorage(), {});
+  }
+
+  std::unique_ptr<engine::Modules> modules_;
+  FixedPathImmutableConverter converter_;
+  int boundary_ = 0;
+};
+
+TEST_F(RomajiCorrectionTest, IgnoresTheLetterStillBeingTyped) {
+  // "kudasiak": the trailing k starts the next kana. Dropping it is not a
+  // correction, however much cheaper the shorter reading is.
+  const RomajiRequest request("kudasiak");
+  ASSERT_EQ(request.get().key(), "くだしあk");
+  converter_.paths["くだしあk"] = {{"くだし", "下し", 3000},
+                                   {"あk", "あk", 9000}};
+  converter_.paths["くだしあ"] = {{"くだしあ", "くだしあ", 0}};
+  EXPECT_TRUE(Find(request).empty());
+
+  const RomajiRequest completed("kudasiaka");
+  converter_.paths["くだしあか"] = {{"くだし", "下し", 3000},
+                                    {"あか", "赤", 9000}};
+  converter_.paths["くださいか"] = {{"ください", "ください", 0},
+                                    {"か", "か", 0}};
+  EXPECT_FALSE(Find(completed).empty());
+}
+
+TEST_F(RomajiCorrectionTest, ProbesABrokenWordAfterManyVowelPairs) {
+  // Every "ai", "ue" and "ea" below is an ordinary vowel pair inside one
+  // segment. The vowel that stands alone as a segment ("し|あ") is where the
+  // word broke, and it must be probed even after the budget would be spent.
+  const RomajiRequest request("aiueaiueaiueaiuekudasia");
+  const std::string intact = "あいうえあいうえあいうえあいうえ";
+  ASSERT_EQ(request.get().key(), intact + "くだしあ");
+  converter_.paths[intact + "くだしあ"] = {
+      {intact, "愛上", 0}, {"くだし", "下し", 3000}, {"あ", "あ", 3000}};
+  converter_.paths[intact + "ください"] = {{intact, "愛上", 0},
+                                           {"ください", "ください", 1000}};
+  const auto corrections = Find(request);
+  ASSERT_EQ(corrections.size(), 1);
+  EXPECT_EQ(corrections[0].value, "愛上ください");
+}
+
+TEST_F(RomajiCorrectionTest, CoversOnlyTheSegmentsThroughTheEdit) {
+  const RomajiRequest request("kudasiawokaku");
+  ASSERT_EQ(request.get().key(), "くだしあをかく");
+  converter_.paths["くだしあをかく"] = {
+      {"くだし", "下し", 3000}, {"あを", "あを", 3000}, {"かく", "書く", 0}};
+  converter_.paths["くださいをかく"] = {
+      {"ください", "ください", 0}, {"を", "を", 0}, {"かく", "書く", 0}};
+  const auto corrections = Find(request);
+  ASSERT_EQ(corrections.size(), 1);
+  // 書く keeps its own candidates in the third segment.
+  EXPECT_EQ(corrections[0].source, "くだしあを");
+  EXPECT_EQ(corrections[0].reading, "くださいを");
+  EXPECT_EQ(corrections[0].value, "くださいを");
+  EXPECT_EQ(corrections[0].segment_count, 2);
+}
+
+TEST_F(RomajiCorrectionTest, PenaltyDependsOnTheKindOfEdit) {
+  const RomajiRequest request("kudasia");
+  converter_.paths["くだしあ"] = {{"くだし", "下し", 3000}, {"あ", "あ", 0}};
+  // A swap of two keys is the most common slip: 950 is enough.
+  converter_.paths["ください"] = {
+      {"ください", "ください", 3000 - 950 + boundary_}};
+  EXPECT_FALSE(Find(request).empty());
+
+  // An extra key must save more, as a shorter reading needs fewer words.
+  const RomajiRequest extra("bgata");
+  ASSERT_EQ(extra.get().key(), "bがた");
+  converter_.paths["bがた"] = {{"b", "b", 0}, {"がた", "型", 3000}};
+  converter_.paths["がた"] = {{"がた", "方", 3000 - 1200 + boundary_}};
+  EXPECT_TRUE(Find(extra).empty());
+  converter_.paths["がた"] = {{"がた", "方", 3000 - 1400 + boundary_}};
+  EXPECT_FALSE(Find(extra).empty());
 }
 
 }  // namespace converter

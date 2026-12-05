@@ -131,6 +131,7 @@ void Result::SetTypesAndTokenAttributes(PredictionTypes prediction_types,
   ranking_constraints = RankingConstraint::NONE;
   typing_correction_origin.reset();
   typing_correction_reading.clear();
+  typing_corrections.clear();
   typing_correction_segments.clear();
   if (attributes & Attribute::REALTIME_TOP) {
     attributes |= Attribute::NO_VARIANTS_EXPANSION;

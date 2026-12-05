@@ -255,24 +255,52 @@ bool Converter::StartConversion(const ConversionRequest& request,
       segments->conversion_segments_size() > 0) {
     const auto matches =
         modules_->GetUserHistoryStorage().LookupTypingCorrectionSpans(key);
+    std::vector<RomajiCorrection> guesses;
     if (matches.empty() || matches.front().byte_length < key.size()) {
-      const auto guesses = FindRomajiTypingCorrections(
+      // A guess for another typo must keep an accepted correction rather
+      // than convert its mistyped spelling again. A dictionary word can be
+      // intended elsewhere, so it stays literal in the guess as well.
+      std::vector<size_t> applied;
+      for (size_t i = 0; i < matches.size(); ++i) {
+        const auto& span = matches[i];
+        if (!span.match.pending_confirmation_id &&
+            !modules_->GetDictionary().HasKey(
+                key.substr(span.byte_offset, span.byte_length))) {
+          applied.push_back(i);
+        }
+      }
+      guesses = FindRomajiTypingCorrections(
           request, *segments, *immutable_converter_, modules_->GetConnector(),
-          modules_->GetUserHistoryStorage(), matches);
+          modules_->GetUserHistoryStorage(), matches, applied);
+    }
+    // Learned corrections rank above inferred ones.
+    ApplyTypingCorrectionSpans(request, matches, *segments);
+    for (const auto& guess : guesses) {
+      if (user_dictionary_.IsSuppressedEntry(guess.reading, guess.value) ||
+          user_dictionary_.IsSuppressedEntry(guess.source, guess.value))
+        continue;
+      // A guess is converted from the literal spelling of any learned span
+      // it covers. Do not offer it against a learned correction shown first.
+      bool replaces_learned = false;
+      for (size_t i = 0; i < guess.segment_count; ++i) {
+        const Segment& segment = segments->conversion_segment(i);
+        if (segment.candidates_size() &&
+            segment.candidate(0).HasTypingCorrectionReading()) {
+          replaces_learned = true;
+        }
+      }
+      if (replaces_learned) continue;
+      // Keep learned corrections, and earlier guesses, ahead of this one.
+      const Segment& first = segments->conversion_segment(0);
       size_t rank = 1;
-      for (const auto& guess : guesses) {
-        if (user_dictionary_.IsSuppressedEntry(guess.reading, guess.value) ||
-            user_dictionary_.IsSuppressedEntry(key, guess.value))
-          continue;
-        ApplyTypingCorrection(
-            key, guess.reading, guess.value, 0,
-            segments->conversion_segments_size(),
-            std::min(rank, segments->conversion_segment(0).candidates_size()),
-            std::nullopt, *segments);
+      while (rank < first.candidates_size() &&
+             first.candidate(rank).HasTypingCorrectionReading()) {
         ++rank;
       }
+      ApplyTypingCorrection(
+          guess.source, guess.reading, guess.value, 0, guess.segment_count,
+          std::min(rank, first.candidates_size()), std::nullopt, *segments);
     }
-    ApplyTypingCorrectionSpans(request, matches, *segments);
   }
   return IsValidSegments(request, *segments);
 }

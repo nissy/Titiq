@@ -4,6 +4,7 @@
 #ifndef MOZC_CONVERTER_ROMAJI_TYPING_CORRECTION_H_
 #define MOZC_CONVERTER_ROMAJI_TYPING_CORRECTION_H_
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -17,16 +18,28 @@
 namespace mozc::converter {
 
 struct RomajiCorrection {
+  // The literal reading covered by this correction, from the start of the key.
+  std::string source;
+  // The corrected reading and its conversion for the same span.
   std::string reading;
   std::string value;
+  // Number of leading conversion segments covered by `source`.
+  size_t segment_count = 0;
 };
 
 // Scores a bounded set of single-key edits in the current conversion context.
+// Every edit lies outside the `learned` spans.
+// A correction covers the leading conversion segments up to the first
+// segment boundary after the edit that both conversions share, so that the
+// following segments keep their own candidates.
 std::vector<RomajiCorrection> FindRomajiTypingCorrections(
     const ConversionRequest& request, const Segments& original,
     const ImmutableConverterInterface& converter, const Connector& connector,
     const prediction::UserHistoryStorage& history,
-    absl::Span<const prediction::UserHistoryStorage::CorrectionSpan> learned);
+    absl::Span<const prediction::UserHistoryStorage::CorrectionSpan> learned,
+    // Indices of `learned` spans whose corrected reading replaces the literal
+    // one in every probe, so that a guess keeps an accepted correction.
+    absl::Span<const size_t> applied = {});
 
 }  // namespace mozc::converter
 

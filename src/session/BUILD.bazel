@@ -196,6 +196,18 @@ mozc_cc_library(
 )
 
 mozc_cc_library(
+    name = "zenz_reading_correction",
+    srcs = ["zenz_reading_correction.cc"],
+    hdrs = ["zenz_reading_correction.h"],
+    deps = [
+        "//base:util",
+        "//protocol:candidate_window_cc_proto",
+        "//protocol:commands_cc_proto",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_library(
     name = "session",
     srcs = [
         "session.cc",
@@ -226,6 +238,7 @@ mozc_cc_library(
         ":zenz_feedback_store",
         ":zenz_output_validator",
         ":zenz_prompt_builder",
+        ":zenz_reading_correction",
         ":zenz_segment_projection",
         ":zenz_text_privacy_analyzer",
         "//base:clock",
@@ -438,6 +451,18 @@ mozc_cc_test(
     srcs = ["zenz_context_selector_test.cc"],
     deps = [
         ":zenz_context_selector",
+        "//testing:gunit_main",
+    ],
+)
+
+mozc_cc_test(
+    name = "zenz_reading_correction_test",
+    size = "small",
+    srcs = ["zenz_reading_correction_test.cc"],
+    deps = [
+        ":zenz_reading_correction",
+        "//protocol:candidate_window_cc_proto",
+        "//protocol:commands_cc_proto",
         "//testing:gunit_main",
     ],
 )

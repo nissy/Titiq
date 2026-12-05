@@ -633,6 +633,35 @@ struct ZenzReverseLearningProjection {
   std::vector<ZenzProjectedLearningSegment> projected_segments;
 };
 
+// A typing/spelling correction is learned only through an explicit candidate
+// selection. Turn every projected segment that touches a corrected reading
+// into a learning barrier, and drop the unpositioned changed-segment pairs.
+void ExcludeReadingCorrectionsFromZenzLearning(
+    absl::string_view key,
+    const std::vector<ReadingCorrectionSpan>& reading_corrections,
+    ZenzReverseLearningProjection* projection) {
+  projection->changed_segments.clear();
+  std::string joined_key;
+  for (const ZenzProjectedLearningSegment& segment :
+       projection->projected_segments) {
+    joined_key += segment.key;
+  }
+  if (joined_key != key) {
+    // Offsets cannot be proven, so nothing is safe to learn.
+    projection->projected_segments.clear();
+    return;
+  }
+  size_t key_offset = 0;
+  for (ZenzProjectedLearningSegment& segment : projection->projected_segments) {
+    if (OverlapsReadingCorrection(key_offset, segment.key.size(),
+                                  reading_corrections)) {
+      segment.needs_native_resolution = true;
+      segment.is_reranked = false;
+    }
+    key_offset += segment.key.size();
+  }
+}
+
 ZenzReverseLearningProjection BuildZenzReverseLearningSegmentsFromPreedit(
     const commands::Preedit& preedit,
     absl::string_view full_key,
@@ -3545,6 +3574,8 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
               ? "empty"
               : zenz_live_context_class_;
       const std::string cancelled_zenz_value = zenz_live_value_;
+      const bool cancelled_zenz_has_reading_corrections =
+          !zenz_live_reading_corrections_.empty();
 
       if (!ExecuteCommandSequence(command_sequence, command)) {
         return false;
@@ -3554,11 +3585,9 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
           context_->composer().GetQueryForConversion() ==
               cancelled_zenz_key) {
         SetPendingZenzFeedbackComparison(
-            cancelled_zenz_key,
-            cancelled_zenz_context_class,
-            cancelled_zenz_value,
-            "cancel_visible_zenz_to_composition",
-            true);
+            cancelled_zenz_key, cancelled_zenz_context_class,
+            cancelled_zenz_value, "cancel_visible_zenz_to_composition", true,
+            cancelled_zenz_has_reading_corrections);
       }
       return true;
     }
@@ -5947,7 +5976,9 @@ void Session::ApplyPendingZenzAcceptedMozcHistoryLearning() {
 
   bool learned_to_mozc_history = false;
   int reverse_segment_learning_count = 0;
-  if (projected_segment_learning_count == 0) {
+  // The full typed reading and the changed pairs include the correction.
+  if (projected_segment_learning_count == 0 &&
+      !pending_zenz_feedback_.has_reading_corrections) {
     learned_to_mozc_history =
         MaybeLearnZenzCandidateToMozcHistory(
             pending_zenz_feedback_.key,
@@ -5996,10 +6027,14 @@ bool Session::HasVisibleZenzLiveCorrection() const {
 }
 
 void Session::SetPendingZenzFeedbackAccepted(
-    absl::string_view key,
-    absl::string_view context_class,
-    absl::string_view value) {
-  const bool record_feedback = CanRecordZenzFeedback(*context_);
+    absl::string_view key, absl::string_view context_class,
+    absl::string_view value,
+    const std::vector<ReadingCorrectionSpan>& reading_corrections) {
+  // The full sequence pairs the typed reading with a corrected surface.
+  // Storing it would replay the correction without an explicit selection.
+  const bool has_reading_corrections = !reading_corrections.empty();
+  const bool record_feedback =
+      CanRecordZenzFeedback(*context_) && !has_reading_corrections;
   const bool learn_mozc_history = CanLearnZenzToMozcHistory(*context_);
   if (!record_feedback && !learn_mozc_history) {
     return;
@@ -6046,6 +6081,7 @@ void Session::SetPendingZenzFeedbackAccepted(
   pending_zenz_feedback_.mozc_history_learning_requested = learn_mozc_history;
   pending_zenz_feedback_.mozc_history_learning_applied = false;
   pending_zenz_feedback_.mozc_history_revert_ids.clear();
+  pending_zenz_feedback_.has_reading_corrections = has_reading_corrections;
 
   // A=ON/C=OFF records the full sequence without constructing generalized
   // Mozc-learning segments. A=OFF/C=ON does the converse.
@@ -6509,6 +6545,11 @@ void Session::SetPendingZenzFeedbackAccepted(
   reverse_learning_projection.changed_segments =
       std::move(validated_changed_segments);
 
+  if (has_reading_corrections) {
+    ExcludeReadingCorrectionsFromZenzLearning(key, reading_corrections,
+                                              &reverse_learning_projection);
+  }
+
   pending_zenz_feedback_.reverse_learning_segments =
       reverse_learning_projection.changed_segments;
   pending_zenz_feedback_.reverse_projected_learning_segments =
@@ -6532,11 +6573,9 @@ void Session::SetPendingZenzFeedbackAccepted(
 }
 
 void Session::SetPendingZenzFeedbackComparison(
-    absl::string_view key,
-    absl::string_view context_class,
-    absl::string_view value,
-    absl::string_view reason,
-    bool require_final_committed_key_match) {
+    absl::string_view key, absl::string_view context_class,
+    absl::string_view value, absl::string_view reason,
+    bool require_final_committed_key_match, bool has_reading_corrections) {
   if (!CanRecordZenzFeedback(*context_)) {
     return;
   }
@@ -6585,6 +6624,7 @@ void Session::SetPendingZenzFeedbackComparison(
   pending_zenz_feedback_.mozc_history_learning_requested = false;
   pending_zenz_feedback_.mozc_history_learning_applied = false;
   pending_zenz_feedback_.mozc_history_revert_ids.clear();
+  pending_zenz_feedback_.has_reading_corrections = has_reading_corrections;
 
   ZenzDebugOutput(absl::StrCat(
       "[zenz-feedback] pending final comparison ",
@@ -6604,7 +6644,7 @@ void Session::SetPendingZenzFeedbackRejected(absl::string_view reason) {
   SetPendingZenzFeedbackComparison(
       zenz_live_key_,
       zenz_live_context_class_.empty() ? "empty" : zenz_live_context_class_,
-      zenz_live_value_, reason, false);
+      zenz_live_value_, reason, false, !zenz_live_reading_corrections_.empty());
 }
 
 void Session::ObservePendingZenzFeedbackCommittedResult(
@@ -6698,7 +6738,8 @@ void Session::ConfirmPendingZenzFeedback() {
 
       bool learned_to_mozc_history = false;
       int reverse_segment_learning_count = 0;
-      if (projected_segment_learning_count == 0) {
+      if (projected_segment_learning_count == 0 &&
+          !pending_zenz_feedback_.has_reading_corrections) {
         learned_to_mozc_history =
             MaybeLearnZenzCandidateToMozcHistory(
                 pending_zenz_feedback_.key,
@@ -6746,11 +6787,13 @@ void Session::ConfirmPendingZenzFeedback() {
       // A matching normal commit is positive evidence for the Zenz correction,
       // but it is not an explicit Zenz commit. The normal conversion path has
       // already handled Mozc history learning, so update only the Zenz feedback
-      // full-sequence observation here.
-      zenz_feedback_store_.RecordAccepted(
-          pending_zenz_feedback_.key,
-          pending_zenz_feedback_.context_class,
-          pending_zenz_feedback_.value);
+      // full-sequence observation here. A result with a typing/spelling
+      // correction is not stored under the typed reading.
+      if (!pending_zenz_feedback_.has_reading_corrections) {
+        zenz_feedback_store_.RecordAccepted(
+            pending_zenz_feedback_.key, pending_zenz_feedback_.context_class,
+            pending_zenz_feedback_.value);
+      }
     } else {
       ZenzDebugOutput(absl::StrCat(
           "[zenz-feedback] confirm final comparison rejected ",
@@ -7198,6 +7241,8 @@ void Session::ClearZenzLiveCorrectionState() {
   zenz_live_context_class_.clear();
   zenz_live_left_context_.clear();
   zenz_live_preedit_output_.Clear();
+  zenz_live_reading_corrections_.clear();
+  zenz_live_reading_correction_offsets_.clear();
   zenz_live_stable_spans_.clear();
 }
 
@@ -7242,6 +7287,17 @@ bool Session::MaybeApplyZenzFeedbackLiveCorrection(
   // ZenzFeedbackCandidateRewriter without collapsing converter-owned segment
   // boundaries.  Keep the fast path only for those full-phrase corrections.
   if (live_conversion_preedit_output_.segment_size() <= 1) {
+    return false;
+  }
+
+  // Stored feedback is keyed by the typed reading and cannot prove that a
+  // visible typing/spelling correction survives. Leave it to the model path.
+  const std::optional<std::vector<ReadingCorrectionSpan>>
+      fast_path_reading_corrections = ExtractReadingCorrectionSpans(
+          live_conversion_preedit_output_, live_conversion_key_,
+          live_conversion_value_);
+  if (!fast_path_reading_corrections.has_value() ||
+      !fast_path_reading_corrections->empty()) {
     return false;
   }
 
@@ -7443,6 +7499,8 @@ bool Session::MaybeApplyZenzFeedbackLiveCorrection(
     zenz_live_mozc_value_ = live_conversion_value_;
     zenz_live_context_class_ = context_class;
     zenz_live_left_context_ = left_context_for_validation;
+    zenz_live_reading_corrections_.clear();
+    zenz_live_reading_correction_offsets_.clear();
 
     ZenzDebugOutput(absl::StrCat(
         "[zenz-feedback] fast path applied ",
@@ -7617,6 +7675,21 @@ bool Session::MaybeScheduleZenzLiveCorrection(
     return false;
   }
 
+  // A visible typing/spelling correction must survive Zenz. If its position
+  // cannot be proven, keep the Mozc result rather than risk rewriting it.
+  std::optional<std::vector<ReadingCorrectionSpan>> reading_corrections =
+      ExtractReadingCorrectionSpans(live_conversion_preedit_output_,
+                                    live_conversion_key_,
+                                    live_conversion_value_);
+  if (!reading_corrections.has_value()) {
+    ZenzDebugOutput(
+        absl::StrCat("[zenz] skip reading_correction_unaligned ",
+                     ZenzRedactedTextStats("key", live_conversion_key_)));
+    return false;
+  }
+  const std::string corrected_key =
+      ApplyReadingCorrections(live_conversion_key_, *reading_corrections);
+
   const uint32_t left_context_len =
       GetZenzLiveCorrectionLeftContextLength(config);
   const uint32_t right_context_len =
@@ -7646,14 +7719,19 @@ bool Session::MaybeScheduleZenzLiveCorrection(
   prompt_options.style = config.zenz_live_correction_style();
   prompt_options.settings = config.zenz_live_correction_settings();
 
+  // Zenz reads the corrected reading, e.g. ふんいき for a typed ふいんき.
   ZenzProtectedPromptInput protected_prompt_input;
-  protected_prompt_input.key = live_conversion_key_;
+  protected_prompt_input.key = corrected_key;
   protected_prompt_input.protected_spans = live_conversion_protected_spans_;
   ZenzProtectedPromptResult protected_prompt =
       zenz_adoption_policy_.ProtectPromptKey(protected_prompt_input);
-  const bool proper_name_proxy_active = TryApplySingleVerifiedNameProxy(
-      live_conversion_key_, live_conversion_value_, left_context_for_prompt,
-      right_context_for_prompt, &protected_prompt);
+  // The name proxy locates its reading in the typed key, so it is not
+  // combined with a corrected prompt reading.
+  const bool proper_name_proxy_active =
+      reading_corrections->empty() &&
+      TryApplySingleVerifiedNameProxy(
+          live_conversion_key_, live_conversion_value_, left_context_for_prompt,
+          right_context_for_prompt, &protected_prompt);
 
   ZenzPromptBuilder prompt_builder;
   const std::string prompt =
@@ -7677,6 +7755,8 @@ bool Session::MaybeScheduleZenzLiveCorrection(
   pending_zenz_live_.baseline_segments = BuildZenzAdoptionBaselineSegments(
       live_conversion_preedit_output_, live_conversion_key_,
       live_conversion_value_);
+  pending_zenz_live_.reading_corrections = std::move(*reading_corrections);
+  pending_zenz_live_.corrected_key = corrected_key;
   pending_zenz_live_.issued_at = Clock::GetAbslTime();
   pending_zenz_live_.pending = true;
   pending_zenz_live_.submitted = false;
@@ -8311,6 +8391,30 @@ bool Session::ApplyZenzLiveCorrectionResult(
         command, "emoji_sequence_changed_after_adoption");
   }
 
+  // Every typing/spelling correction must keep its surface in place.
+  // Otherwise show the whole Mozc result instead of a partial Zenz rewrite.
+  std::vector<size_t> reading_correction_offsets;
+  if (!pending_zenz_live_.reading_corrections.empty()) {
+    std::optional<std::vector<size_t>> located =
+        LocateReadingCorrections(pending_zenz_live_.mozc_value, zenz_value,
+                                 pending_zenz_live_.reading_corrections);
+    commands::Preedit corrected_preedit;
+    if (!located.has_value() ||
+        !BuildPreeditWithReadingCorrections(
+            pending_zenz_live_.key, zenz_value,
+            pending_zenz_live_.reading_corrections, *located,
+            commands::Preedit::Segment::HIGHLIGHT, &corrected_preedit)) {
+      ZenzDebugOutput(absl::StrCat(
+          "[zenz] adoption rejected reason=reading_correction_not_preserved ",
+          ZenzRedactedTextStats("value", zenz_value), " ",
+          ZenzRedactedTextStats("mozc_value", pending_zenz_live_.mozc_value)));
+      CancelPendingZenzLiveCorrection();
+      return OutputCurrentLiveConversionAfterZenzStop(
+          command, "reading_correction_not_preserved");
+    }
+    reading_correction_offsets = std::move(*located);
+  }
+
   // Validation already rejects a raw Zenz value that is identical to Mozc, but
   // adoption can repair an initially different candidate back to the exact
   // baseline surface. Treat that final no-op exactly like same_as_mozc: do not
@@ -8352,8 +8456,14 @@ bool Session::ApplyZenzLiveCorrectionResult(
   }
 
   if (config.use_zenz_strict_reading_preservation()) {
-    const ZenzValidationResult reading_validation = ValidateZenzStrictReading(
-        context_->mutable_converter(), pending_zenz_live_.key, zenz_value);
+    // Compare against the corrected reading: the typed reading would reject
+    // every result that keeps a correction.
+    const ZenzValidationResult reading_validation =
+        ValidateZenzStrictReading(context_->mutable_converter(),
+                                  pending_zenz_live_.corrected_key.empty()
+                                      ? pending_zenz_live_.key
+                                      : pending_zenz_live_.corrected_key,
+                                  zenz_value);
     if (!reading_validation.accept) {
       ZenzDebugOutput(absl::StrCat(
           "[zenz] strict reading rejected reason=", reading_validation.reason,
@@ -8414,7 +8524,8 @@ bool Session::ApplyZenzLiveCorrectionResult(
       if (feedback_decision.auto_blocked) {
         SetPendingZenzFeedbackComparison(
             pending_zenz_live_.key, context_class, zenz_value,
-            "auto_block_shadow_compare", true);
+            "auto_block_shadow_compare", true,
+            !pending_zenz_live_.reading_corrections.empty());
       }
 
       CancelPendingZenzLiveCorrection();
@@ -8439,6 +8550,8 @@ bool Session::ApplyZenzLiveCorrectionResult(
   zenz_live_mozc_value_ = pending_zenz_live_.mozc_value;
   zenz_live_context_class_ = context_class.empty() ? "empty" : context_class;
   zenz_live_left_context_ = pending_zenz_live_.left_context;
+  zenz_live_reading_corrections_ = pending_zenz_live_.reading_corrections;
+  zenz_live_reading_correction_offsets_ = std::move(reading_correction_offsets);
   pending_zenz_live_.pending = false;
 
   // Preserve previously proven reading/value boundaries across Zenz rounds.
@@ -8503,11 +8616,18 @@ bool Session::OutputZenzLiveCorrection(
   const absl::string_view display_key =
       zenz_live_display_key_.empty() ? zenz_live_key_ : zenz_live_display_key_;
 
-  AddPreeditSegment(
-      display_key,
-      value,
-      commands::Preedit::Segment::HIGHLIGHT,
-      preedit);
+  // Split at kept corrections so that the renderer can still show the typed
+  // and corrected readings. Correction offsets index the typed key.
+  const bool split_at_corrections =
+      !zenz_live_reading_corrections_.empty() && value == zenz_live_value_ &&
+      BuildPreeditWithReadingCorrections(
+          zenz_live_key_, value, zenz_live_reading_corrections_,
+          zenz_live_reading_correction_offsets_,
+          commands::Preedit::Segment::HIGHLIGHT, preedit);
+  if (!split_at_corrections) {
+    AddPreeditSegment(display_key, value, commands::Preedit::Segment::HIGHLIGHT,
+                      preedit);
+  }
 
   MarkPendingRomanTailOnPreedit(context_->composer(), preedit);
   preedit->set_cursor(Util::CharsLen(value));
@@ -8645,7 +8765,8 @@ bool Session::CommitZenzLiveCorrectionResult(commands::Command* command) {
       " context_class=", context_class,
       " visible_generation=", zenz_live_visible_generation_));
 
-  SetPendingZenzFeedbackAccepted(key, context_class, value);
+  SetPendingZenzFeedbackAccepted(key, context_class, value,
+                                 zenz_live_reading_corrections_);
 
   ClearLiveConversionState();
   CommitStringDirectly(key, value, command);
@@ -9092,6 +9213,8 @@ bool Session::InsertCharacter(commands::Command* command) {
 
   const std::string zenz_key_before_edit = zenz_live_key_;
   const std::string zenz_value_before_edit = zenz_live_value_;
+  const std::vector<ReadingCorrectionSpan> zenz_corrections_before_edit =
+      zenz_live_reading_corrections_;
   const std::string zenz_context_class_before_edit =
       zenz_live_context_class_.empty() ? "empty" : zenz_live_context_class_;
 
@@ -9368,9 +9491,8 @@ bool Session::InsertCharacter(commands::Command* command) {
       // applied immediately after the direct commit and kept reversible during
       // the same rollback window. Backspace/Escape/Ctrl+Z rolls back both.
       SetPendingZenzFeedbackAccepted(
-          zenz_key_before_edit,
-          zenz_context_class_before_edit,
-          zenz_value_before_edit);
+          zenz_key_before_edit, zenz_context_class_before_edit,
+          zenz_value_before_edit, zenz_corrections_before_edit);
 
       ClearLiveConversionState();
       CommitStringDirectly(commit_key, commit_value, command);
