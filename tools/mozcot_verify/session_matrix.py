@@ -51,9 +51,16 @@ def expand_variants(scenarios):
       yield copy
 
 
+# Enum-valued settings take the proto enum name as written, e.g. "MACOS".
+ENUM_CONFIG_FIELDS = {'keymap': 'session_keymap'}
+
+
 def config_lines(config):
   lines = []
   for key, value in config.items():
+    if key in ENUM_CONFIG_FIELDS:
+      lines.append(f'SET_CONFIG{T}{ENUM_CONFIG_FIELDS[key]}{T}{value}')
+      continue
     if key not in CONFIG_FIELDS:
       raise ValueError(f'unknown config {key}')
     lines += [f'SET_CONFIG{T}{f}{T}{str(bool(value)).lower()}' for f in CONFIG_FIELDS[key]]
@@ -90,9 +97,10 @@ def parse(raw):
       corrections.append(f"{field('key')}>{field('corrected_reading')}:{field('reading_correction_type')}")
   result = re.search(r'^result \{\n(.*?)^\}', raw, re.M | re.S)
   window = re.search(r'^candidate_window \{\n(.*?)^\}', raw, re.M | re.S)
-  rows, focused = [], ''
+  rows, focused, focused_index = [], '', None
   if window:
     focus = re.search(r'^  focused_index: (\d+)', window[1], re.M)
+    focused_index = int(focus[1]) if focus else None
     for c in re.findall(r'^  Candidate \{\n(.*?)^  \}', window[1], re.M | re.S):
       value = re.search(r'^    value: "([^"]*)"', c, re.M)[1]
       rows.append(value)
@@ -101,7 +109,7 @@ def parse(raw):
         focused = value
   return {'marked': ''.join(marked), 'correction': corrections,
           'committed': ''.join(re.findall(r'^  value: "([^"]*)"', result[1], re.M)) if result else '',
-          'candidates': rows, 'focused': focused}
+          'candidates': rows, 'focused': focused, 'focused_index': focused_index}
 
 
 def judge(key, want, got):
@@ -112,6 +120,8 @@ def judge(key, want, got):
     return got['committed'] == want, f'commits {want}', got['committed']
   if key == 'focused':
     return got['focused'] == want, f'focused candidate is {want}', got['focused']
+  if key == 'focused_index':
+    return got['focused_index'] == want, f'focused index is {want}', str(got['focused_index'])
   if key == 'second_candidate':
     rows = got['candidates']
     second = rows[1] if len(rows) > 1 else ''

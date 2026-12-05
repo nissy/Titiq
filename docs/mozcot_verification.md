@@ -130,7 +130,7 @@ These fields are optional:
 - Space, Enter, Backspace, Escape, Tab
 - Left, Right, Up, Down
 - `Shift+<key>`
-- `Ctrl+Delete` (session scenarios only)
+- `Ctrl+Delete` and `Ctrl+<letter>` (session scenarios only)
 
 `config` names:
 
@@ -141,6 +141,8 @@ These fields are optional:
 - `correction_window`
 - `spelling_correction`
 - `learn_typing_corrections`
+- `keymap`: a `session_keymap` name such as `KOTOERI` or `MACOS` (session
+  scenarios only)
 
 ### Checks
 
@@ -158,6 +160,7 @@ Checks look at what the IME means, not at how it is drawn:
 | `text`, `text_suffix` | | ✓ | The whole document is, or ends with, this. |
 | `correction` | ✓ | ✓ | Each entry is part of a reported correction `<typed reading>><corrected reading>:<type>`. `[]` means no correction. |
 | `focused` | ✓ | ✓ | The focused candidate is this. |
+| `focused_index` | ✓ | | The focused row of the candidate list, counting from 0. |
 | `candidates_start` | ✓ | ✓ | The candidate list starts with these rows. In the LiveEditor, the window must also be visible. |
 | `second_candidate` | ✓ | ✓ | The second row of the candidate list is this, where a guessed correction is offered. In the LiveEditor, the window must also be visible. |
 | `mistyped` | | ✓ | The ruby marks exactly these runs as mistyped, and the mark is visible: drawing them unmarked changes the ruby window's pixels. |

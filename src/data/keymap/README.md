@@ -13,7 +13,10 @@ Shortcut keys are configurable from the preferences dialog GUI.
 *   ms-ime.tsv
     +   Windows style keymap. default for the Windows version.
 *   kotoeri.tsv
-    +   macOS style keymap. default for the macOS version.
+    +   Kotoeri (classic macOS) style keymap. default for the macOS version.
+*   macos.tsv
+    +   Current macOS Japanese Input Method style keymap (Apple Japanese
+        Input Method User Guide 6.3, macOS 27).
 *   chromeos.tsv
     +   default keymap for ChromeOS, similar with the Windows style.
 *   mobile.tsv

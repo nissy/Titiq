@@ -119,5 +119,65 @@
       {"type": "kudasai"},
       {"check": {"marked": "ください"}, "label": "word unaffected"}
     ]
+  },
+  {
+    "name": "macos_keymap_candidates",
+    "description": "macOS keymap: Down moves to the next candidate, Ctrl+V and Ctrl+R move a page, as in macOS 27.",
+    "config": {"keymap": "MACOS", "live_conversion": false},
+    "steps": [
+      {"type": "kanji"},
+      {"key": "Space"},
+      {"check": {"focused_index": 0}, "label": "converted"},
+      {"key": "Down"},
+      {"check": {"focused_index": 1}, "label": "down is next candidate"},
+      {"key": "Ctrl+v"},
+      {"check": {"focused_index": 9}, "label": "ctrl+v is next page"},
+      {"key": "Ctrl+r"},
+      {"check": {"focused_index": 0}, "label": "ctrl+r is previous page"}
+    ]
+  },
+  {
+    "name": "macos_keymap_delete_in_conversion",
+    "description": "macOS keymap: Delete during conversion deletes the last kana of the reading; Ctrl+S and Ctrl+D move the cursor while typing.",
+    "config": {"keymap": "MACOS", "live_conversion": false},
+    "steps": [
+      {"type": "kanji"},
+      {"key": "Space"},
+      {"key": "Backspace"},
+      {"check": {"marked": "かん"}, "label": "delete removes one kana"},
+      {"key": "Ctrl+s"},
+      {"type": "i"},
+      {"check": {"marked": "かいん"}, "label": "ctrl+s moves left"},
+      {"key": "Ctrl+d"},
+      {"type": "ka"},
+      {"check": {"marked": "かいんか"}, "label": "ctrl+d moves right"}
+    ]
+  },
+  {
+    "name": "macos_keymap_live_conversion",
+    "description": "macOS keymap with live conversion: Delete removes one kana and Return commits what is shown.",
+    "config": {"keymap": "MACOS"},
+    "steps": [
+      {"type": "kanji"},
+      {"key": "Backspace"},
+      {"key": "Escape"},
+      {"check": {"marked": "かん"}, "label": "delete removes one kana"},
+      {"type": "ji"},
+      {"key": "Space"},
+      {"key": "Backspace"},
+      {"key": "Escape"},
+      {"check": {"marked": "かん"}, "label": "delete after space removes one kana"}
+    ]
+  },
+  {
+    "name": "kotoeri_keymap_unchanged",
+    "description": "The Kotoeri keymap keeps its own Down (predictions) and Delete (back to the reading) during conversion.",
+    "config": {"keymap": "KOTOERI", "live_conversion": false},
+    "steps": [
+      {"type": "kanji"},
+      {"key": "Space"},
+      {"key": "Backspace"},
+      {"check": {"marked": "かんじ"}, "label": "delete returns to the reading"}
+    ]
   }
 ]

@@ -3117,9 +3117,14 @@ bool Session::ExecuteConversionCommand(
       // Backspace() edits the composer, not the visible kanji surface. An
       // ordinary (non-live) conversion must first return to composition.
       if (!live_conversion_active_ &&
-          context_->state() == ImeContext::CONVERSION &&
-          !ConvertCancel(command)) {
-        return false;
+          context_->state() == ImeContext::CONVERSION) {
+        if (!ConvertCancel(command)) {
+          return false;
+        }
+        // Report only the edited composition. Otherwise the preedit of the
+        // cancelled conversion and the edited one are both appended to this
+        // key's output, as separate steps of a command sequence are not.
+        command->mutable_output()->Clear();
       }
       return Backspace(command);
     case keymap::ConversionState::INSERT_CHARACTER:

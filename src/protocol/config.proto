@@ -150,6 +150,7 @@ message Config {
     KOTOERI = 3;
     MOBILE = 4;
     CHROMEOS = 5;
+    MACOS = 6;  // Current macOS Japanese Input Method (macOS 27).
     OVERLAY_HENKAN_MUHENKAN_TO_IME_ON_OFF = 100;
     OVERLAY_FOR_TEST = 10000;
   }

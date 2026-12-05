@@ -35,6 +35,7 @@ filegroup(
         "atok.tsv",
         "chromeos.tsv",
         "kotoeri.tsv",
+        "macos.tsv",
         "mobile.tsv",
         "ms-ime.tsv",
         "overlay_henkan_muhenkan_to_ime_on_off.tsv",

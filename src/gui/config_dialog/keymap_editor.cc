@@ -81,6 +81,7 @@ constexpr config::Config::SessionKeymap kKeyMaps[] = {
     config::Config::ATOK,
     config::Config::MSIME,
     config::Config::KOTOERI,
+    config::Config::MACOS,
 };
 
 constexpr absl::string_view kKeyMapStatus[] = {
@@ -359,6 +360,7 @@ KeyMapEditorDialog::KeyMapEditorDialog(QWidget *parent)
   import_actions_[0] = sub_menu->addAction(tr("ATOK"));
   import_actions_[1] = sub_menu->addAction(tr("MS-IME"));
   import_actions_[2] = sub_menu->addAction(tr("Kotoeri"));
+  import_actions_[3] = sub_menu->addAction(tr("macOS"));
 
   mutable_edit_menu()->addSeparator();
   actions_[IMPORT_FROM_FILE_INDEX] =

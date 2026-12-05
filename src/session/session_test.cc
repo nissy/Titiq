@@ -5902,7 +5902,8 @@ TEST_F(SessionTest, LiveSuggestionDownUsesSuggestionRuleAcrossKeymaps) {
   for (const auto keymap_type : {config::Config::ATOK,
                                  config::Config::MOBILE,
                                  config::Config::CHROMEOS,
-                                 config::Config::KOTOERI}) {
+                                 config::Config::KOTOERI,
+                                 config::Config::MACOS}) {
     SCOPED_TRACE(static_cast<int>(keymap_type));
     MockEngine engine;
     std::shared_ptr<MockConverter> converter =
