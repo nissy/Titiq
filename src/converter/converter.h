@@ -53,6 +53,7 @@
 #include "engine/modules.h"
 #include "prediction/predictor_interface.h"
 #include "prediction/result.h"
+#include "prediction/user_history_storage.h"
 #include "request/conversion_request.h"
 #include "rewriter/rewriter_interface.h"
 
@@ -228,6 +229,11 @@ class Converter final : public ConverterInterface {
       std::vector<UserDictionaryLookupResult>* results) const override;
 
  private:
+  void ApplyTypingCorrectionSpans(
+      const ConversionRequest& request,
+      absl::Span<const prediction::UserHistoryStorage::CorrectionSpan> matches,
+      Segments& segments) const;
+
   friend class ConverterTestPeer;
 
   // Complete Left id/Right id if they are not defined.

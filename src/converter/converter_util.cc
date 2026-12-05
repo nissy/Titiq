@@ -59,6 +59,7 @@ std::optional<prediction::Result> ConversionSegmentsToResult(
 
   prediction::Result result;
   InnerSegmentBoundaryBuilder builder;
+  bool has_other_learning_restriction = false;
   int last_rid = 0;
   for (size_t i = 0; i < segments.size();) {
     const Segment& segment = segments[i];
@@ -74,7 +75,16 @@ std::optional<prediction::Result> ConversionSegmentsToResult(
     result.cost += candidate.cost;
     // A multi-segment candidate may itself contain several inner boundaries.
     // Preserve Mozcot's ordering constraint at every resulting boundary.
+    const bool blocked = candidate.attributes & Attribute::NO_SUGGEST_LEARNING;
+    const bool correction =
+        blocked && !candidate.learned_typing_correction_reading.empty() &&
+        (candidate.attributes & Attribute::TYPING_CORRECTION);
+    if (blocked && !correction) has_other_learning_restriction = true;
     for (const InnerSegments::IteratorData& data : candidate.inner_segments()) {
+      if (correction) {
+        result.typing_correction_segments.push_back(
+            result.inner_segment_ranking_constraints.size());
+      }
       builder.Add(data);
       result.inner_segment_ranking_constraints.push_back(
           candidate.ranking_constraints);
@@ -84,6 +94,11 @@ std::optional<prediction::Result> ConversionSegmentsToResult(
   }
 
   result.inner_segment_boundary = builder.Build(result.key, result.value);
+  if (has_other_learning_restriction ||
+      result.inner_segment_boundary.size() !=
+          result.inner_segment_ranking_constraints.size()) {
+    result.typing_correction_segments.clear();
+  }
   result.lid = segments.front().candidate(0).lid;
   result.rid = last_rid;
 
@@ -159,7 +174,9 @@ prediction::Result CandidateToResult(const Candidate& candidate) {
   result.cost = candidate.cost;
   result.attributes = candidate.attributes;
   result.ranking_constraints = candidate.ranking_constraints;
-  result.pending_typing_correction_id = candidate.pending_typing_correction_id;
+  result.typing_correction_origin = candidate.typing_correction_origin;
+  result.typing_correction_reading =
+      candidate.learned_typing_correction_reading;
   result.consumed_key_size = candidate.consumed_key_size;
   result.inner_segment_boundary = candidate.inner_segment_boundary;
   if (result.inner_segment_boundary.empty()) {

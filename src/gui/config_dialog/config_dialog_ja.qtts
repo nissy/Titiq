@@ -215,8 +215,8 @@
     </message>
     <message>
         <location filename="config_dialog.ui" line="889"/>
-        <source>Learn from typos you correct while typing and offer the corrected word as a conversion candidate next time.</source>
-        <translation>入力中に手で直して確定した表記を覚え、次に同じ打ち間違いをしたときに変換候補に表示します。</translation>
+        <source>Suggest corrections for likely romaji typos and remember corrections you make while typing.</source>
+        <translation>ローマ字の打ち間違いを変換候補に表示します。入力中に直して確定した表記は、文中でも候補に使います。</translation>
     </message>
     <message>
         <location filename="config_dialog.ui" line="529"/>

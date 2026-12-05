@@ -354,6 +354,7 @@ class EngineConverter : public EngineConverterInterface {
   void ResetState();
 
   // Notifies the converter that the current segment is focused.
+  void FocusSelectedCandidate();
   void SegmentFocus();
 
   // Notifies the converter that the current segment is fixed.

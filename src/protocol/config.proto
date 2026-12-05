@@ -537,7 +537,7 @@ message Config {
   optional bool use_t13n_conversion = 86 [default = true];
   optional bool use_zip_code_conversion = 87 [default = true];
   optional bool use_spelling_correction = 88 [default = true];
-  // Learn close romaji edits that the user subsequently commits.
+  // Suggest likely romaji corrections and learn edits the user commits.
   optional bool learn_typing_corrections = 1069 [default = true];
 
   // If use_emoji_conversion is true, the user can input emoji characters

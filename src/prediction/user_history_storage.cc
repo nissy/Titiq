@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -50,6 +51,7 @@
 #include "base/config_file_stream.h"
 #include "base/file_util.h"
 #include "base/hash.h"
+#include "base/strings/unicode.h"
 #include "base/util.h"
 #include "prediction/user_history_predictor.pb.h"
 #include "storage/encrypted_string_storage.h"
@@ -165,7 +167,32 @@ bool UserHistoryStorage::Load(user_history_predictor::UserHistory&& proto) {
 
   dic_->Clear();
   typing_corrections_.Clear();
-  for (const TypingCorrection& correction : proto.typing_corrections()) {
+  for (TypingCorrection& correction : *proto.mutable_typing_corrections()) {
+    if (correction.targets().empty() && correction.has_target()) {
+      auto* target = correction.add_targets();
+      target->set_fingerprint(correction.target());
+      target->set_key_suffix_bytes(correction.literal_suffix_bytes());
+      if (correction.has_value_suffix_bytes())
+        target->set_value_suffix_bytes(correction.value_suffix_bytes());
+      // Legacy observations counted repeated manual edits as confirmations.
+    }
+    correction.clear_target();
+    correction.clear_value_suffix_bytes();
+    correction.clear_literal_suffix_bytes();
+    correction.clear_observations();
+    if (!correction.has_stem_selection()) {
+      // A legacy compound and its stem shared one flag. The selected spelling
+      // can only be recovered when there was no independently selectable
+      // suffix.
+      const bool ambiguous = std::any_of(
+          correction.targets().begin(), correction.targets().end(),
+          [](const auto& target) { return target.has_value_suffix_bytes(); });
+      correction.set_stem_selection(correction.explicitly_selected() &&
+                                            !ambiguous
+                                        ? TypingCorrection::SELECTED
+                                        : TypingCorrection::SUGGESTED);
+    }
+    correction.clear_explicitly_selected();
     typing_corrections_.Insert(correction.source(), correction);
   }
 
@@ -216,7 +243,20 @@ bool UserHistoryStorage::Save() {
     // Preserve changes made after this snapshot for the next save.
     if (!needs_sync_.exchange(false)) return true;
     for (const auto& item : typing_corrections_) {
-      *proto.add_typing_corrections() = item.value;
+      auto* saved = proto.add_typing_corrections();
+      *saved = item.value;
+      // Older clients can still read the preferred target.
+      if (!saved->targets().empty()) {
+        const auto& first = saved->targets(0);
+        saved->set_target(first.fingerprint());
+        saved->set_literal_suffix_bytes(first.key_suffix_bytes());
+        if (first.has_value_suffix_bytes())
+          saved->set_value_suffix_bytes(first.value_suffix_bytes());
+        const bool selected =
+            saved->stem_selection() == TypingCorrection::SELECTED;
+        saved->set_explicitly_selected(selected);
+        saved->set_observations(selected ? 2 : 1);
+      }
     }
     absl::c_reverse(*proto.mutable_typing_corrections());
     proto.mutable_entries()->Reserve(dic_->Size());
@@ -258,10 +298,10 @@ bool UserHistoryStorage::Save() {
 }
 
 std::optional<UserHistoryStorage::CorrectionChange>
-UserHistoryStorage::RecordTypingCorrection(absl::string_view before,
-                                           absl::string_view key,
-                                           absl::string_view value,
-                                           uint32_t revert_id) {
+UserHistoryStorage::RecordTypingCorrection(
+    absl::string_view before, absl::string_view key, absl::string_view value,
+    uint32_t revert_id, size_t key_suffix_bytes,
+    std::optional<size_t> value_suffix_bytes, bool explicitly_selected) {
   auto lock = AcquireUniqueLock();
   const uint64_t target = Fingerprint(key, value);
   const Entry* entry = dic_->LookupWithoutInsert(target);
@@ -274,8 +314,48 @@ UserHistoryStorage::RecordTypingCorrection(absl::string_view before,
   TypingCorrection correction;
   if (previous) change.previous = *previous;
   correction.set_source(source);
-  correction.set_target(target);
-  correction.set_observations(previous && previous->target() == target ? 2 : 1);
+  auto* committed = correction.add_targets();
+  committed->set_fingerprint(target);
+  committed->set_key_suffix_bytes(key_suffix_bytes);
+  if (value_suffix_bytes)
+    committed->set_value_suffix_bytes(*value_suffix_bytes);
+  correction.set_source_bytes(before.size());
+  correction.set_stem_selection(explicitly_selected
+                                    ? TypingCorrection::SELECTED
+                                    : TypingCorrection::SUGGESTED);
+  const auto current = ResolveTypingCorrection(correction);
+  if (!current) return std::nullopt;
+  // Compare stems even if the user hid the stem and retained its compounds.
+  auto old = previous ? ResolveTypingCorrection(*previous) : std::nullopt;
+  if (previous && previous->stem_selection() == TypingCorrection::DELETED) {
+    TypingCorrection visible = *previous;
+    visible.set_stem_selection(TypingCorrection::SUGGESTED);
+    old = ResolveTypingCorrection(visible);
+  }
+  if (old && old->key == current->key && old->value == current->value) {
+    if (!explicitly_selected)
+      correction.set_stem_selection(previous->stem_selection());
+    // Keep earlier spellings of this same corrected stem. Each still depends
+    // on its live history entry, so removing an entry also removes its effect.
+    for (const auto& other : previous->targets()) {
+      const Entry* existing = dic_->LookupWithoutInsert(other.fingerprint());
+      if (other.fingerprint() == target) {
+        committed->set_compound_selection(other.compound_selection());
+      } else if (existing && !existing->removed() &&
+                 existing->suggestion_freq() != 0) {
+        *correction.add_targets() = other;
+      }
+    }
+  } else if (old && !explicitly_selected) {
+    // A manual edit to a homophone is ordinary history for that spelling.
+    if (!old->pending_confirmation_id) return std::nullopt;
+    for (const auto& other : previous->targets()) {
+      if (other.compound_selection() != TypingCorrection::SELECTED) continue;
+      const Entry* entry = dic_->LookupWithoutInsert(other.fingerprint());
+      if (entry && !entry->removed() && entry->suggestion_freq() != 0)
+        return std::nullopt;
+    }
+  }
   correction.set_last_revert_id(revert_id);
   typing_corrections_.Insert(source, std::move(correction));
   needs_sync_ = true;
@@ -288,14 +368,116 @@ UserHistoryStorage::LookupTypingCorrection(absl::string_view key) const {
   if (typing_corrections_.empty()) return std::nullopt;
   const TypingCorrection* correction =
       typing_corrections_.LookupWithoutInsert(Fingerprint(key, ""));
-  if (!correction) return std::nullopt;
-  const Entry* entry = dic_->LookupWithoutInsert(correction->target());
-  if (!entry || entry->removed() || entry->suggestion_freq() == 0)
-    return std::nullopt;
-  return CorrectionMatch{entry->key(), entry->value(),
-                         correction->observations() == 1
-                             ? std::optional(correction->last_revert_id())
-                             : std::nullopt};
+  return correction ? ResolveTypingCorrection(*correction) : std::nullopt;
+}
+
+std::optional<UserHistoryStorage::CorrectionMatch>
+UserHistoryStorage::ResolveTypingCorrection(const TypingCorrection& correction,
+                                            absl::string_view continuation,
+                                            bool incomplete_romaji) const {
+  std::optional<CorrectionMatch> best;
+  for (const auto& target : correction.targets()) {
+    const Entry* entry = dic_->LookupWithoutInsert(target.fingerprint());
+    if (!entry || entry->removed() || entry->suggestion_freq() == 0) continue;
+    const absl::string_view key = entry->key();
+    const absl::string_view value = entry->value();
+    const size_t suffix = target.key_suffix_bytes();
+    const size_t value_suffix =
+        target.has_value_suffix_bytes() ? target.value_suffix_bytes() : suffix;
+    if (suffix >= key.size() || value_suffix >= value.size() ||
+        (suffix == 0) != (value_suffix == 0))
+      continue;
+    const auto key_tail = key.substr(key.size() - suffix);
+    const auto value_tail = value.substr(value.size() - value_suffix);
+    if ((!target.has_value_suffix_bytes() && key_tail != value_tail) ||
+        (suffix &&
+         (!Util::IsValidUtf8(key_tail) || !Util::IsValidUtf8(value_tail))))
+      continue;
+    const bool compound =
+        target.compound_selection() != TypingCorrection::DELETED &&
+        target.has_value_suffix_bytes() && suffix &&
+        continuation.starts_with(key_tail);
+    if (!compound && correction.stem_selection() == TypingCorrection::DELETED)
+      continue;
+    const size_t consumed = compound ? suffix : 0;
+    const size_t observed = !compound && key_tail == value_tail &&
+                                    continuation.starts_with(key_tail)
+                                ? suffix
+                                : 0;
+    if (best && (best->consumed_suffix > consumed ||
+                 (best->consumed_suffix == consumed &&
+                  best->observed_literal_bytes >= observed)))
+      continue;
+    const bool stem_selected =
+        correction.stem_selection() == TypingCorrection::SELECTED;
+    const bool selected =
+        compound ? target.compound_selection() == TypingCorrection::SELECTED ||
+                       (incomplete_romaji && stem_selected)
+                 : stem_selected;
+    best = CorrectionMatch{
+        std::string(compound ? key : key.substr(0, key.size() - suffix)),
+        std::string(compound ? value
+                             : value.substr(0, value.size() - value_suffix)),
+        selected ? std::nullopt : std::optional(correction.last_revert_id()),
+        suffix != 0 && !compound,
+        {correction.source(), correction.last_revert_id(),
+         compound ? std::optional(target.fingerprint()) : std::nullopt},
+        consumed,
+        observed};
+    if (consumed == continuation.size()) break;
+  }
+  return best;
+}
+
+std::vector<UserHistoryStorage::CorrectionSpan>
+UserHistoryStorage::LookupTypingCorrectionSpans(absl::string_view key) const {
+  auto lock = AcquireUniqueLock();
+  std::vector<CorrectionSpan> spans;
+  if (typing_corrections_.empty()) return spans;
+  // Only hash lengths actually present in the cache. Older profiles have no
+  // length metadata and still support exact and embedded matches.
+  constexpr size_t kMaxSourceBytes = 48 * 3;
+  std::bitset<kMaxSourceBytes + 1> lengths;
+  for (const auto& item : typing_corrections_) {
+    if (!item.value.has_source_bytes()) {
+      lengths.set();
+      break;
+    }
+    if (item.value.source_bytes() <= kMaxSourceBytes) {
+      lengths.set(item.value.source_bytes());
+    }
+  }
+  for (size_t begin = 0; begin < key.size();) {
+    size_t length = std::min(kMaxSourceBytes, key.size() - begin);
+    for (; length > 0; --length) {
+      if (!lengths[length]) continue;
+      const size_t end = begin + length;
+      if (end < key.size() && (static_cast<uint8_t>(key[end]) & 0xc0) == 0x80)
+        continue;
+      const auto* correction = typing_corrections_.LookupWithoutInsert(
+          Fingerprint(key.substr(begin, length), ""));
+      if (!correction) continue;
+      if (auto match = ResolveTypingCorrection(
+              *correction, key.substr(end),
+              Util::ContainsScriptType(key.substr(begin, length),
+                                       Util::ALPHABET))) {
+        const size_t covered = length + match->consumed_suffix;
+        if (covered != key.size() &&
+            (match->pending_confirmation_id ||
+             Util::CharsLen(key.substr(begin, length)) < 2))
+          continue;
+        length = covered;
+        spans.push_back({begin, length, *std::move(match)});
+        break;
+      }
+    }
+    if (length) {
+      begin += length;
+    } else {
+      begin += strings::OneCharLen(key.data() + begin);
+    }
+  }
+  return spans;
 }
 
 std::optional<UserHistoryStorage::CorrectionChange>
@@ -307,20 +489,80 @@ UserHistoryStorage::ConfirmTypingCorrection(absl::string_view before,
   const uint64_t source = Fingerprint(before, "");
   TypingCorrection* correction =
       typing_corrections_.MutableLookupWithoutInsert(source);
-  if (!correction || correction->observations() != 1 ||
-      correction->last_revert_id() != observation_id) {
+  if (!correction || correction->last_revert_id() != observation_id) {
     return std::nullopt;
   }
-  const Entry* entry = dic_->LookupWithoutInsert(correction->target());
-  if (!entry || entry->value() != value || entry->removed() ||
-      entry->suggestion_freq() == 0) {
+  const auto match = ResolveTypingCorrection(*correction);
+  if (!match || match->value != value) {
     return std::nullopt;
   }
-  CorrectionChange change{source, *correction};
-  correction->set_observations(2);
+  return ConfirmTypingCorrection(match->origin, revert_id);
+}
+
+std::optional<UserHistoryStorage::CorrectionChange>
+UserHistoryStorage::ConfirmTypingCorrection(
+    const converter::TypingCorrectionOrigin& origin, uint32_t revert_id) {
+  auto lock = AcquireUniqueLock();
+  TypingCorrection* correction =
+      typing_corrections_.MutableLookupWithoutInsert(origin.source);
+  if (!correction || correction->last_revert_id() != origin.revision)
+    return std::nullopt;
+  CorrectionChange change{origin.source, *correction};
+  if (origin.compound) {
+    const auto* target = dic_->LookupWithoutInsert(*origin.compound);
+    if (!target || target->removed() || target->suggestion_freq() == 0)
+      return std::nullopt;
+    auto* targets = correction->mutable_targets();
+    auto it = std::find_if(
+        targets->begin(), targets->end(),
+        [&](const auto& t) { return t.fingerprint() == *origin.compound; });
+    if (it == targets->end() ||
+        it->compound_selection() != TypingCorrection::SUGGESTED)
+      return std::nullopt;
+    it->set_compound_selection(TypingCorrection::SELECTED);
+  } else {
+    if (correction->stem_selection() != TypingCorrection::SUGGESTED ||
+        !ResolveTypingCorrection(*correction))
+      return std::nullopt;
+    correction->set_stem_selection(TypingCorrection::SELECTED);
+  }
   correction->set_last_revert_id(revert_id);
   needs_sync_ = true;
   return change;
+}
+
+bool UserHistoryStorage::DeleteTypingCorrection(
+    const converter::TypingCorrectionOrigin& origin) {
+  auto lock = AcquireUniqueLock();
+  auto* correction =
+      typing_corrections_.MutableLookupWithoutInsert(origin.source);
+  if (!correction || correction->last_revert_id() != origin.revision)
+    return false;
+  if (origin.compound) {
+    auto* targets = correction->mutable_targets();
+    auto it =
+        std::find_if(targets->begin(), targets->end(), [&](const auto& target) {
+          return target.fingerprint() == *origin.compound;
+        });
+    if (it == targets->end() ||
+        it->compound_selection() == TypingCorrection::DELETED)
+      return false;
+    it->set_compound_selection(TypingCorrection::DELETED);
+  } else {
+    if (correction->stem_selection() == TypingCorrection::DELETED) return false;
+    correction->set_stem_selection(TypingCorrection::DELETED);
+  }
+  // Undo of an earlier observation must not restore a deleted spelling.
+  correction->clear_last_revert_id();
+  if (correction->stem_selection() == TypingCorrection::DELETED &&
+      std::none_of(correction->targets().begin(), correction->targets().end(),
+                   [](const auto& t) {
+                     return t.has_value_suffix_bytes() &&
+                            t.compound_selection() != TypingCorrection::DELETED;
+                   }))
+    typing_corrections_.Erase(origin.source);
+  needs_sync_ = true;
+  return true;
 }
 
 void UserHistoryStorage::ClearTypingCorrections() {
@@ -337,7 +579,9 @@ void UserHistoryStorage::RevertTypingCorrection(const CorrectionChange& change,
   auto lock = AcquireUniqueLock();
   const TypingCorrection* current =
       typing_corrections_.LookupWithoutInsert(change.source);
-  if (!current || current->last_revert_id() != revert_id) return;
+  if (!current || !current->has_last_revert_id() ||
+      current->last_revert_id() != revert_id)
+    return;
   if (change.previous) {
     typing_corrections_.Insert(change.source, *change.previous);
   } else {

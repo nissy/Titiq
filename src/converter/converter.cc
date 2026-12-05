@@ -61,6 +61,7 @@
 #include "converter/immutable_converter_interface.h"
 #include "converter/inner_segment.h"
 #include "converter/reverse_converter.h"
+#include "converter/romaji_typing_correction.h"
 #include "converter/segments.h"
 #include "dictionary/dictionary_interface.h"
 #include "dictionary/pos_matcher.h"
@@ -140,36 +141,41 @@ bool ShouldInitSegmentsForPrediction(absl::string_view key,
 
 // One correction can span several native segments. Preserve their boundaries
 // and all original candidates so the user can still select the literal input.
-void ApplyLearnedTypingCorrection(
-    absl::string_view key,
-    const prediction::UserHistoryStorage::CorrectionMatch& match,
+void ApplyTypingCorrection(
+    absl::string_view key, absl::string_view corrected_reading,
+    absl::string_view value, size_t begin, size_t span, size_t rank,
+    std::optional<converter::TypingCorrectionOrigin> origin,
     Segments& segments) {
-  const absl::string_view value = match.value;
-  const size_t span = segments.conversion_segments_size();
   std::string native_value;
-  for (const Segment& segment : segments.conversion_segments()) {
+  for (size_t i = begin; i < begin + span; ++i) {
+    const Segment& segment = segments.conversion_segment(i);
     if (segment.candidates_size() == 0 ||
-        segment.candidate(0).effective_converted_segment_count() != 1)
+        segment.candidate(0).effective_converted_segment_count() != 1 ||
+        (segment.candidate(0).attributes & Attribute::NO_MODIFICATION)) {
       return;
+    }
     native_value += segment.candidate(0).value;
   }
-  Segment* first = segments.mutable_conversion_segment(0);
+  Segment* first = segments.mutable_conversion_segment(begin);
+  const auto mark_correction = [&](Candidate& candidate) {
+    candidate.learned_typing_correction_reading = corrected_reading;
+    candidate.typing_correction_origin = origin;
+    // Only selection in this candidate window may confirm the correction.
+    candidate.attributes &= ~Attribute::RERANKED;
+    candidate.attributes |=
+        Attribute::TYPING_CORRECTION | Attribute::NO_LEARNING;
+  };
   if (native_value == value) {
-    // A single candidate can be labelled for the whole learned reading.
-    if (span == 1) {
-      first->mutable_candidate(0)->learned_typing_correction_reading = match.key;
-    }
+    if (span == 1) mark_correction(*first->mutable_candidate(0));
     return;
   }
-  const size_t rank = match.pending_confirmation_id.has_value() ? 1 : 0;
   for (size_t i = 0; i < first->candidates_size(); ++i) {
     const Candidate& candidate = first->candidate(i);
     if (candidate.value == value &&
         candidate.effective_converted_segment_count() == span) {
       if (candidate.ranking_constraints & RankingConstraint::NO_TOP) return;
       Candidate* matched = first->mutable_candidate(i);
-      matched->learned_typing_correction_reading = match.key;
-      matched->pending_typing_correction_id = match.pending_confirmation_id;
+      mark_correction(*matched);
       if (i > rank) first->move_candidate(i, rank);
       return;
     }
@@ -181,13 +187,12 @@ void ApplyLearnedTypingCorrection(
   corrected.value = std::string(value);
   corrected.content_value = corrected.value;
   corrected.lid = first->candidate(0).lid;
-  corrected.rid = segments.conversion_segment(span - 1).candidate(0).rid;
+  corrected.rid =
+      segments.conversion_segment(begin + span - 1).candidate(0).rid;
   corrected.cost = first->candidate(0).cost;
   corrected.wcost = first->candidate(0).wcost;
   corrected.converted_segment_count = span;
-  corrected.attributes = Attribute::TYPING_CORRECTION | Attribute::NO_LEARNING;
-  corrected.pending_typing_correction_id = match.pending_confirmation_id;
-  corrected.learned_typing_correction_reading = match.key;
+  mark_correction(corrected);
   *first->insert_candidate(rank) = std::move(corrected);
 }
 
@@ -247,15 +252,135 @@ bool Converter::StartConversion(const ConversionRequest& request,
   ApplyConversion(segments, request);
   if (request.AllowsLearnedTypingCorrection() && !segments->resized() &&
       segments->conversion_segments_size() > 0) {
-    const auto match =
-        modules_->GetUserHistoryStorage().LookupTypingCorrection(key);
-    if (match &&
-        !user_dictionary_.IsSuppressedEntry(match->key, match->value) &&
-        !user_dictionary_.IsSuppressedEntry(key, match->value)) {
-      ApplyLearnedTypingCorrection(key, *match, *segments);
+    const auto matches =
+        modules_->GetUserHistoryStorage().LookupTypingCorrectionSpans(key);
+    if (matches.empty() || matches.front().byte_length < key.size()) {
+      const auto guesses = FindRomajiTypingCorrections(
+          request, *segments, *immutable_converter_, modules_->GetConnector(),
+          modules_->GetUserHistoryStorage(), matches);
+      size_t rank = 1;
+      for (const auto& guess : guesses) {
+        if (user_dictionary_.IsSuppressedEntry(guess.reading, guess.value) ||
+            user_dictionary_.IsSuppressedEntry(key, guess.value))
+          continue;
+        ApplyTypingCorrection(
+            key, guess.reading, guess.value, 0,
+            segments->conversion_segments_size(),
+            std::min(rank, segments->conversion_segment(0).candidates_size()),
+            std::nullopt, *segments);
+        ++rank;
+      }
     }
+    ApplyTypingCorrectionSpans(request, matches, *segments);
   }
   return IsValidSegments(request, *segments);
+}
+
+void Converter::ApplyTypingCorrectionSpans(
+    const ConversionRequest& request,
+    absl::Span<const prediction::UserHistoryStorage::CorrectionSpan> matches,
+    Segments& segments) const {
+  const absl::string_view key = request.key();
+  size_t segment = 0;
+  size_t offset = 0;
+  for (const auto& span : matches) {
+    while (segment < segments.conversion_segments_size() &&
+           offset + segments.conversion_segment(segment).key().size() <=
+               span.byte_offset) {
+      offset += segments.conversion_segment(segment++).key().size();
+    }
+    const size_t end = span.byte_offset + span.byte_length;
+    size_t covered_end = offset;
+    size_t count = 0;
+    while (segment + count < segments.conversion_segments_size() &&
+           covered_end < end) {
+      covered_end +=
+          segments.conversion_segment(segment + count++).key().size();
+    }
+    if (offset > span.byte_offset || covered_end < end || !count) continue;
+    const auto& match = span.match;
+    const auto original_word = key.substr(span.byte_offset, span.byte_length);
+    // Older profiles can contain stems inferred from ordinary inflection edits.
+    if (match.from_entry_prefix && original_word.starts_with(match.key) &&
+        modules_->GetDictionary().HasKey(original_word)) {
+      continue;
+    }
+    if (match.from_entry_prefix && count == 1) {
+      const auto& literal = segments.conversion_segment(segment);
+      if (literal.key() == original_word && literal.candidates_size()) {
+        const auto& word = literal.candidate(0);
+        if ((word.content_key.size() < original_word.size() &&
+             match.key.starts_with(word.content_key)) ||
+            pos_matcher_.IsFunctional(word.lid)) {
+          continue;
+        }
+      }
+    }
+    const auto source = key.substr(offset, covered_end - offset);
+    const auto left = key.substr(offset, span.byte_offset - offset);
+    const auto right = key.substr(end, covered_end - end);
+    const std::string reading = absl::StrCat(left, match.key, right);
+    const std::string value = absl::StrCat(left, match.value, right);
+    if (user_dictionary_.IsSuppressedEntry(match.key, match.value) ||
+        user_dictionary_.IsSuppressedEntry(original_word, match.value) ||
+        user_dictionary_.IsSuppressedEntry(reading, value) ||
+        user_dictionary_.IsSuppressedEntry(source, value))
+      continue;
+    const bool extended = !left.empty() || !right.empty();
+    bool keep_literal_first = match.pending_confirmation_id.has_value();
+    if (extended) {
+      // A native segment straddles the learned word. Only keep the extra
+      // characters literally when the corrected conversion verifies them.
+      Segments probe;
+      probe.InitForConvert(reading);
+      auto options = request.options();
+      options.max_conversion_candidates_size = 1;
+      if (!immutable_converter_->Convert(options, &probe)) continue;
+      std::string verified;
+      for (const auto& part : probe.conversion_segments()) {
+        if (part.candidates_size()) verified += part.candidate(0).value;
+      }
+      if (verified != value) continue;
+      // Crossing a native word boundary can turn 下し合う into くださいう.
+      // Only promote a kana extension when its full spelling was observed.
+      if (!Util::ContainsScriptType(original_word, Util::ALPHABET)) {
+        const bool observed =
+            left.empty() && right.size() == match.observed_literal_bytes;
+        if (!observed) {
+          const auto& last = segments.conversion_segment(segment + count - 1);
+          if (last.candidates_size() == 0) continue;
+          const auto& word = last.candidate(0);
+          // A kana prefix of a conjugated word belongs to that word (合う,
+          // 合わない). Splicing its ending onto the correction invents a word.
+          if (last.key().size() - right.size() < word.content_key.size() &&
+              (pos_matcher_.IsContentWordWithConjugation(word.lid) ||
+               pos_matcher_.IsVerbSuffix(word.lid)))
+            continue;
+          keep_literal_first = true;
+        }
+      }
+    }
+    const bool embedded = span.byte_length != key.size();
+    if (embedded) {
+      // A legitimate word may be intentional in a different sentence.
+      // Also respect a registered word that overlaps the learned span.
+      keep_literal_first |= modules_->GetDictionary().HasKey(original_word);
+      for (size_t i = segment; i < segment + count; ++i) {
+        const auto& part = segments.conversion_segment(i);
+        if (part.candidates_size() &&
+            (part.candidate(0).attributes & Attribute::USER_DICTIONARY)) {
+          keep_literal_first = true;
+        }
+      }
+    }
+    // The extended candidate has its own displayed reading. Hiding it must
+    // only suppress that spelling; it does not own the underlying history.
+    ApplyTypingCorrection(
+        source, reading, value, segment, count, keep_literal_first ? 1 : 0,
+        extended ? std::nullopt : std::optional(match.origin), segments);
+    segment += count;
+    offset = covered_end;
+  }
 }
 
 bool Converter::StartReverseConversion(Segments* segments,
@@ -1542,6 +1667,10 @@ bool Converter::DeleteCandidateFromHistory(const Segments& segments,
   const Segment& segment = segments.segment(segment_index);
   DCHECK(segment.is_valid_index(candidate_index));
   const Candidate& candidate = segment.candidate(candidate_index);
+  if (candidate.typing_correction_origin) {
+    return modules_->GetUserHistoryStorage().DeleteTypingCorrection(
+        *candidate.typing_correction_origin);
+  }
   bool result = false;
   result |=
       rewriter_->ClearHistoryEntry(segments, segment_index, candidate_index);

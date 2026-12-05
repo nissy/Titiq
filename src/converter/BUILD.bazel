@@ -59,6 +59,7 @@ mozc_cc_library(
     deps = [
         ":attribute",
         ":inner_segment",
+        ":typing_correction_origin",
         "//base:number_util",
         "//base:util",
         "//base:vlog",
@@ -137,6 +138,12 @@ mozc_cc_test(
         "//testing:gunit_main",
         "@com_google_absl//absl/strings",
     ],
+)
+
+mozc_cc_library(
+    name = "typing_correction_origin",
+    hdrs = ["typing_correction_origin.h"],
+    visibility = ["//prediction:__pkg__"],
 )
 
 mozc_cc_library(
@@ -595,6 +602,8 @@ mozc_cc_library(
     name = "converter",
     srcs = [
         "converter.cc",
+        "romaji_typing_correction.cc",
+        "romaji_typing_correction.h",
     ],
     hdrs = ["converter.h"],
     visibility = [
@@ -605,6 +614,7 @@ mozc_cc_library(
     ],
     deps = [
         ":attribute",
+        ":connector",
         ":converter_interface",
         ":converter_util",
         ":history_reconstructor",
@@ -615,6 +625,7 @@ mozc_cc_library(
         "//base:util",
         "//base:vlog",
         "//base/strings:assign",
+        "//base/strings:japanese",
         "//composer",
         "//dictionary:dictionary_interface",
         "//dictionary:pos_matcher",

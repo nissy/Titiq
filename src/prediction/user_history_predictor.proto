@@ -96,6 +96,30 @@ message UserHistory {
     optional fixed64 target = 2;
     optional uint32 observations = 3;
     optional uint32 last_revert_id = 4;
+    // Literal kana typed after the correction in the same committed segment.
+    // Omitted by older writers, which always refer to the entire entry.
+    optional uint32 literal_suffix_bytes = 5;
+    optional uint32 source_bytes = 6;
+    // Present when a dictionary-verified suffix has a different written form.
+    // Field 5 then measures the reading suffix, and this measures the surface.
+    optional uint32 value_suffix_bytes = 7;
+
+    enum Selection {
+      SUGGESTED = 0;
+      SELECTED = 1;
+      DELETED = 2;
+    }
+    message Target {
+      optional fixed64 fingerprint = 1;
+      optional uint32 key_suffix_bytes = 2;
+      optional uint32 value_suffix_bytes = 3;
+      optional Selection compound_selection = 4;
+    }
+    // Most recently committed spelling first. Fields 2, 5 and 7 describe
+    // the single target in older profiles.
+    repeated Target targets = 8;
+    optional bool explicitly_selected = 9;  // Older shared selection flag.
+    optional Selection stem_selection = 10;
   }
   repeated TypingCorrection typing_corrections = 7;
   repeated Entry entries = 6;

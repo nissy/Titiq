@@ -28,7 +28,6 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "session/session.h"
-#include "session/zenz_prompt_builder.h"
 
 #include <atomic>
 #include <chrono>
@@ -40,6 +39,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -73,6 +73,7 @@
 #include "engine/engine_mock.h"
 #include "engine/mock_data_engine_factory.h"
 #include "engine/modules.h"
+#include "prediction/user_history_storage.h"
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -82,6 +83,7 @@
 #include "rewriter/transliteration_rewriter.h"
 #include "session/ime_context.h"
 #include "session/keymap.h"
+#include "session/zenz_prompt_builder.h"
 #include "testing/gmock.h"
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
@@ -18124,6 +18126,597 @@ TEST_F(SessionTest, Suggest) {
   ASSERT_TRUE(command.output().has_candidate_window());
   EXPECT_EQ(command.output().candidate_window().candidate_size(), 2);
   EXPECT_EQ(command.output().candidate_window().candidate(0).value(), "MOCHA");
+}
+
+TEST_F(SessionTest, RomajiCorrectionsUseContextAndKeepLiteralFirst) {
+  auto engine = EngineFactory::Create().value();
+  config::Config config;
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(false);
+  commands::Command command;
+  struct Example {
+    const char* raw;
+    const char* correction;
+  };
+  for (const Example example : {
+           Example{"kudasia", "ください"},
+           Example{"okuttekudasia", "送ってください"},
+           Example{"kpmando", "コマンド"},
+           Example{"arigatpu", "ありがとう"},
+           Example{"ohayougozaiamsu", "おはようございます"},
+           Example{"sukerkou", "助六"},
+           Example{"sakananotmaago", "魚の卵"},
+           Example{"knseiti-mu", "混成チーム"},
+           Example{"brokkuongaku", "バロック音楽"},
+           Example{"brokkubei", "ブロック塀"},
+       }) {
+    SCOPED_TRACE(example.raw);
+    Session session(*engine);
+    session.SetConfig(config);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterChars(example.raw, &session, &command);
+    ASSERT_TRUE(SendKey("Space", &session, &command));
+    const auto& words = command.output().all_candidate_words();
+    ASSERT_GT(words.candidates_size(), 1);
+    EXPECT_NE(GetComposition(command), example.correction);
+    EXPECT_EQ(words.candidates(1).value(), example.correction);
+    EXPECT_TRUE(words.candidates(1).annotation().description().starts_with(
+        "<打ち間違え"));
+  }
+  Session session(*engine);
+  session.SetConfig(config);
+  InitSessionToPrecomposition(&session);
+  InsertCharacterChars("butanokakuni", &session, &command);
+  ASSERT_TRUE(SendKey("Space", &session, &command));
+  EXPECT_EQ(GetComposition(command), "豚の角煮");
+}
+
+TEST_F(SessionTest, ExplicitlyAcceptsInferredCorrectionAndRespectsPrivacy) {
+  auto engine = EngineFactory::Create().value();
+  config::Config config;
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(false);
+  commands::Command command;
+  const auto start = [&](Session& session) {
+    session.SetConfig(config);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterChars("kudasia", &session, &command);
+    ASSERT_TRUE(SendKey("Space", &session, &command));
+  };
+  {
+    Session session(*engine);
+    start(session);
+    ASSERT_TRUE(SendKey("Down", &session, &command));
+    ASSERT_TRUE(SendKey("Enter", &session, &command));
+    ASSERT_EQ(command.output().result().value(), "ください");
+  }
+  {
+    Session session(*engine);
+    start(session);
+    EXPECT_EQ(GetComposition(command), "ください");
+  }
+  for (bool incognito : {false, true}) {
+    config.set_incognito_mode(incognito);
+    config.set_learn_typing_corrections(incognito);
+    Session session(*engine);
+    start(session);
+    EXPECT_NE(GetComposition(command), "ください");
+    for (const auto& word :
+         command.output().all_candidate_words().candidates()) {
+      EXPECT_FALSE(word.annotation().description().starts_with("<打ち間違え"));
+    }
+  }
+}
+
+TEST_F(SessionTest, AmbiguousRomajiOmissionUsesPreviousPhrase) {
+  auto engine = EngineFactory::Create().value();
+  config::Config config;
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(false);
+  Session session(*engine);
+  session.SetConfig(config);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  const auto convert = [&](const std::string& keys) {
+    InsertCharacterChars(keys, &session, &command);
+    ASSERT_TRUE(SendKey("Space", &session, &command));
+  };
+  const auto has_confirmation = [&] {
+    for (const auto& word :
+         command.output().all_candidate_words().candidates()) {
+      if (word.value() == "確認をお願い") return true;
+    }
+    return false;
+  };
+  convert("kakuniwoonegai");
+  EXPECT_EQ(GetComposition(command), "角煮をお願い");
+  EXPECT_FALSE(has_confirmation());
+  ASSERT_TRUE(SendKey("Escape", &session, &command));
+  ASSERT_TRUE(SendKey("Escape", &session, &command));
+  convert("kakuninwoonegai");
+  ASSERT_TRUE(SendKey("Enter", &session, &command));
+  ASSERT_EQ(command.output().result().value(), "確認をお願い");
+  convert("kakuniwoonegai");
+  EXPECT_EQ(GetComposition(command), "角煮をお願い");
+  EXPECT_TRUE(has_confirmation());
+}
+
+TEST_F(SessionTest, RemembersInlineEditAfterTypingMoreKana) {
+  auto engine = EngineFactory::Create().value();
+  config::Config config;
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(false);
+  commands::Command command;
+  for (int observation = 0; observation < 2; ++observation) {
+    Session session(*engine);
+    session.SetConfig(config);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterChars("kudasia", &session, &command);
+    ASSERT_TRUE(SendKey("Backspace", &session, &command));
+    ASSERT_TRUE(SendKey("Backspace", &session, &command));
+    InsertCharacterChars("saine", &session, &command);
+    ASSERT_TRUE(SendKey("Space", &session, &command));
+    ASSERT_TRUE(SendKey("Enter", &session, &command));
+    ASSERT_EQ(command.output().result().value(), "くださいね");
+  }
+  {
+    Session session(*engine);
+    session.SetConfig(config);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterChars("kudasia", &session, &command);
+    ASSERT_TRUE(SendKey("Space", &session, &command));
+    EXPECT_NE(GetComposition(command), "ください");
+    ASSERT_TRUE(SendKey("Down", &session, &command));
+    ASSERT_TRUE(SendKey("Enter", &session, &command));
+    ASSERT_EQ(command.output().result().value(), "ください");
+  }
+  for (const auto& [raw, expected] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"kudasia", "ください"},
+           {"okuttekudasia", "送ってください"},
+           {"okuttekudasiane", "送ってくださいね"}}) {
+    SCOPED_TRACE(raw);
+    Session session(*engine);
+    session.SetConfig(config);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterChars(raw, &session, &command);
+    ASSERT_TRUE(SendKey("Space", &session, &command));
+    EXPECT_EQ(GetComposition(command), expected);
+    ASSERT_TRUE(SendKey("Enter", &session, &command));
+    EXPECT_EQ(command.output().result().value(), expected);
+  }
+}
+
+class TypingCorrectionRegressionTest : public SessionTest {
+ protected:
+  void SetUp() override {
+    SessionTest::SetUp();
+    engine_ = EngineFactory::Create().value();
+    engine_->GetModulesForTesting().GetUserHistoryStorage().Wait();
+  }
+
+  void TearDown() override {
+    engine_.reset();
+    SessionTest::TearDown();
+  }
+
+  void Start(Session& session, absl::string_view raw) {
+    session.SetConfig(config_);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterChars(raw, &session, &command_);
+  }
+
+  void CommitEditTwice(absl::string_view before, int backspaces,
+                       absl::string_view replacement, absl::string_view value) {
+    for (int i = 0; i < 2; ++i) {
+      Session session(*engine_);
+      Start(session, before);
+      for (int j = 0; j < backspaces; ++j) {
+        ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+      }
+      InsertCharacterChars(replacement, &session, &command_);
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      ASSERT_TRUE(SendKey("Enter", &session, &command_));
+      ASSERT_EQ(command_.output().result().value(), value);
+    }
+  }
+
+  void ChooseCorrection(absl::string_view raw, absl::string_view value) {
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_NE(GetComposition(command_), value);
+    const int id = CandidateId(value);
+    ASSERT_GE(id, 0);
+    SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE,
+                          &command_);
+    command_.mutable_input()->mutable_command()->set_id(id);
+    ASSERT_TRUE(session.SendCommand(&command_));
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    ASSERT_EQ(command_.output().result().value(), value);
+  }
+
+  int CandidateId(absl::string_view value) const {
+    for (const auto& word :
+         command_.output().all_candidate_words().candidates()) {
+      if (word.value() == value) return word.id();
+    }
+    return -1;
+  }
+
+  std::unique_ptr<Engine> engine_;
+  config::Config config_;
+  commands::Command command_;
+};
+
+TEST_F(TypingCorrectionRegressionTest, RewritingAnInflectionKeepsOriginalWord) {
+  for (const auto& [raw, replacement, edited, original] :
+       {std::tuple{"atarasii", "ku", "新しく", "新しい"},
+        std::tuple{"tanoshii", "ku", "楽しく", "楽しい"},
+        std::tuple{"aruku", "ke", "歩け", "歩く"}}) {
+    SCOPED_TRACE(raw);
+    CommitEditTwice(raw, 1, replacement, edited);
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), original);
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest, ThirdCandidateLearnsItsOwnReading) {
+  Session session(*engine_);
+  Start(session, "askomu");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  const auto& words = command_.output().all_candidate_words();
+  ASSERT_GE(words.candidates_size(), 3);
+  EXPECT_EQ(words.candidates(1).value(), "アコム");
+  EXPECT_EQ(words.candidates(2).value(), "アスコム");
+  EXPECT_EQ(words.candidates(2).annotation().description(),
+            "<打ち間違え: あすこむ>");
+  ASSERT_NO_FATAL_FAILURE(ChooseCorrection("askomu", "アスコム"));
+  Session next(*engine_);
+  Start(next, "askomu");
+  ASSERT_TRUE(SendKey("Space", &next, &command_));
+  EXPECT_EQ(GetComposition(command_), "アスコム");
+  EXPECT_EQ(command_.output()
+                .all_candidate_words()
+                .candidates(0)
+                .annotation()
+                .description(),
+            "<打ち間違え: あすこむ>");
+}
+
+TEST_F(TypingCorrectionRegressionTest, MixedLetterNamesKeepOrdinaryChoices) {
+  for (const auto& [raw, correction] :
+       {std::pair{"bgata", "方"}, std::pair{"webkaigi", "ウェブ会議"},
+        std::pair{"kurasuwdesu", "クラスです"}}) {
+    SCOPED_TRACE(raw);
+    config_.set_learn_typing_corrections(false);
+    Session literal(*engine_);
+    Start(literal, raw);
+    ASSERT_TRUE(SendKey("Space", &literal, &command_));
+    const std::string first = GetComposition(command_);
+    ASSERT_TRUE(SendKey("Down", &literal, &command_));
+    const std::string next_literal = GetComposition(command_);
+
+    config_.set_learn_typing_corrections(true);
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), first);
+    ASSERT_TRUE(SendKey("Down", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), correction);
+    ASSERT_TRUE(SendKey("Down", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), next_literal);
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest, IgnoresPreviouslyLearnedInflectionStem) {
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  history.Wait();
+  prediction::UserHistoryStorage::Entry entry;
+  entry.set_key("あたらしく");
+  entry.set_value("新しく");
+  entry.set_suggestion_freq(2);
+  history.Insert(entry);
+  for (int id : {1, 2}) {
+    ASSERT_TRUE(history.RecordTypingCorrection("あたらしい", entry.key(),
+                                               entry.value(), id,
+                                               std::string("く").size()));
+  }
+  Session session(*engine_);
+  Start(session, "atarasii");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  EXPECT_EQ(GetComposition(command_), "新しい");
+  EXPECT_EQ(CandidateId("新し"), -1);
+}
+
+TEST_F(TypingCorrectionRegressionTest, LearnedNounAllowsUnrelatedRomajiRepair) {
+  CommitEditTwice("kakuni", 1, "nin", "確認");
+  ChooseCorrection("kakuni", "確認");
+  for (const auto& [raw, guess] :
+       {std::pair{"butanokakuniwokudasia", "豚の角煮をください"},
+        std::pair{"kakuniwokudasia", "角煮をください"}}) {
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_NE(CandidateId(guess), -1);
+    EXPECT_NE(GetComposition(command_), guess);
+    if (absl::string_view(raw) == "kakuniwokudasia")
+      EXPECT_NE(CandidateId("確認を"), -1);
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest, LearnsOtherSegmentsOfCorrectedPhrase) {
+  CommitEditTwice("kudasia", 2, "sai", "ください");
+  ChooseCorrection("kudasia", "ください");
+  for (int i = 0; i < 2; ++i) {
+    Session session(*engine_);
+    Start(session, "siryouwookuttekudasia");
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    const int id = CandidateId("史料を");
+    ASSERT_GE(id, 0);
+    SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE,
+                          &command_);
+    command_.mutable_input()->mutable_command()->set_id(id);
+    ASSERT_TRUE(session.SendCommand(&command_));
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    ASSERT_EQ(command_.output().result().value(), "史料を送ってください");
+  }
+  Session session(*engine_);
+  Start(session, "siri");
+  EXPECT_NE(CandidateId("史料"), -1);
+  const auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  EXPECT_FALSE(
+      history.Lookup("しりょうをおくってくだしあ", "史料を送ってください"));
+  EXPECT_FALSE(history.Lookup("くだしあ", "ください"));
+}
+
+TEST_F(TypingCorrectionRegressionTest, LearnsPrefixOfCommittedKanjiCompound) {
+  CommitEditTwice("nihom", 1, "ngo", "日本語");
+  ChooseCorrection("nihom", "日本");
+  for (const auto& [raw, expected] :
+       {std::pair{"nihom", "日本"}, std::pair{"nihomgo", "日本語"}}) {
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), expected);
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest, CompoundChoiceKeepsTheLiteralStemFirst) {
+  for (const auto& [stem, compound, literal] :
+       {std::tuple{"kougaku", "kougakubu", "高額"},
+        std::tuple{"nougaku", "nougakubu", "能楽"}}) {
+    SCOPED_TRACE(stem);
+    Session edit(*engine_);
+    Start(edit, stem);
+    ASSERT_TRUE(SendKey("Home", &edit, &command_));
+    ASSERT_TRUE(SendKey("Delete", &edit, &command_));
+    InsertCharacterChars("ho", &edit, &command_);
+    ASSERT_TRUE(SendKey("End", &edit, &command_));
+    InsertCharacterChars("bu", &edit, &command_);
+    ASSERT_TRUE(SendKey("Space", &edit, &command_));
+    ASSERT_TRUE(SendKey("Enter", &edit, &command_));
+    ASSERT_EQ(command_.output().result().value(), "法学部");
+    ASSERT_NO_FATAL_FAILURE(ChooseCorrection(compound, "法学部"));
+    Session repeat(*engine_);
+    Start(repeat, compound);
+    ASSERT_TRUE(SendKey("Space", &repeat, &command_));
+    EXPECT_EQ(GetComposition(command_), "法学部");
+    Session other(*engine_);
+    Start(other, stem);
+    ASSERT_TRUE(SendKey("Space", &other, &command_));
+    EXPECT_EQ(GetComposition(command_), literal);
+    EXPECT_GE(CandidateId("法学"), 0);
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest, KeepsAnOverlappingVerbIntact) {
+  ASSERT_NO_FATAL_FAILURE(ChooseCorrection("kudasia", "ください"));
+  for (const auto& [raw, expected] :
+       {std::pair{"kudasia", "ください"},
+        std::pair{"okuttekudasia", "送ってください"},
+        std::pair{"kudasiau", "下し合う"},
+        std::pair{"handanwokudasiau", "判断を下し合う"},
+        std::pair{"kudasiawanai", "下し合わない"}}) {
+    SCOPED_TRACE(raw);
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), expected);
+    EXPECT_LT(CandidateId("くださいう"), 0);
+    EXPECT_LT(CandidateId("くださいわない"), 0);
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest, SentenceEndingEditsAreNotTypos) {
+  for (const auto& [raw, replacement, edited, original, reading] :
+       {std::tuple{"arimasu", "sen", "ありません", "あります", "あります"},
+        std::tuple{"tabemasu", "sita", "食べました", "食べます", "たべます"},
+        std::tuple{"desu", "sita", "でした", "です", "です"},
+        std::tuple{"kareno", "ni", "彼に", "彼の", "かれの"},
+        std::tuple{"youna", "ni", "ように", "ような", "ような"},
+        std::tuple{"souna", "ni", "そうに", "そうな", "そうな"},
+        std::tuple{"tabetai", "katta", "食べたかった", "食べたい",
+                   "たべたい"}}) {
+    SCOPED_TRACE(raw);
+    CommitEditTwice(raw, 1, replacement, edited);
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), original);
+    EXPECT_FALSE(engine_->GetModulesForTesting()
+                     .GetUserHistoryStorage()
+                     .LookupTypingCorrection(reading));
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest, OneTypoKeepsMultipleConfirmedCompounds) {
+  CommitEditTwice("nihom", 1, "ngo", "日本語");
+  ChooseCorrection("nihom", "日本");
+  CommitEditTwice("nihom", 1, "nzin", "日本人");
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  ASSERT_TRUE(history.Save());
+  ASSERT_TRUE(history.Load());
+  for (const auto& [raw, expected] :
+       {std::pair{"nihomgo", "日本語"}, std::pair{"nihomzin", "日本人"}}) {
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), expected);
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest, HomophoneEditPreservesChosenSpelling) {
+  CommitEditTwice("nihom", 1, "ngo", "日本語");
+  ChooseCorrection("nihom", "日本");
+  Session edit(*engine_);
+  Start(edit, "nihom");
+  ASSERT_TRUE(SendKey("Backspace", &edit, &command_));
+  InsertCharacterChars("n", &edit, &command_);
+  ASSERT_TRUE(SendKey("Space", &edit, &command_));
+  const int id = CandidateId("二本");
+  ASSERT_GE(id, 0);
+  SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE, &command_);
+  command_.mutable_input()->mutable_command()->set_id(id);
+  ASSERT_TRUE(edit.SendCommand(&command_));
+  ASSERT_TRUE(SendKey("Enter", &edit, &command_));
+  ASSERT_EQ(command_.output().result().value(), "二本");
+  for (const auto& [raw, expected] :
+       {std::pair{"nihom", "日本"}, std::pair{"nihomgo", "日本語"}}) {
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), expected);
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest, HidesOnlyTheDisplayedExtendedCandidate) {
+  CommitEditTwice("nihom", 1, "ngo", "日本語");
+  ChooseCorrection("nihom", "日本");
+  for (const auto& [raw, hidden] :
+       {std::pair{"nihomdesu", "日本です"}, std::pair{"nihomgo", "日本語"}}) {
+    SCOPED_TRACE(raw);
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_EQ(GetComposition(command_), hidden);
+    ASSERT_TRUE(SendKey("Ctrl Delete", &session, &command_));
+    EXPECT_TRUE(command_.output().consumed());
+    Session next(*engine_);
+    Start(next, raw);
+    ASSERT_TRUE(SendKey("Space", &next, &command_));
+    EXPECT_LT(CandidateId(hidden), 0);
+    Session stem(*engine_);
+    Start(stem, "nihom");
+    ASSERT_TRUE(SendKey("Space", &stem, &command_));
+    EXPECT_EQ(GetComposition(command_), "日本");
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest,
+       NativeCorrectionDoesNotLearnMistypedReading) {
+  CommitEditTwice("kizuku", 2, "duku", "気づく");
+  ChooseCorrection("kizuku", "気づく");
+  Session session(*engine_);
+  Start(session, "kizuku");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_EQ(GetComposition(command_), "気づく");
+  ASSERT_TRUE(SendKey("Enter", &session, &command_));
+  const auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  EXPECT_FALSE(history.Lookup("きずく", "気づく"));
+  config_.set_learn_typing_corrections(false);
+  Session clean(*engine_);
+  Start(clean, "kizu");
+  EXPECT_EQ(CandidateId("気づく"), -1);
+}
+
+TEST_F(TypingCorrectionRegressionTest,
+       EnterOnNativeFirstCandidateDoesNotConfirm) {
+  CommitEditTwice("hanaji", 1, "di", "鼻血");
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  const auto before = history.LookupTypingCorrection("はなじ");
+  ASSERT_TRUE(before && before->pending_confirmation_id);
+  Session session(*engine_);
+  Start(session, "hanaji");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_EQ(GetComposition(command_), "鼻血");
+  ASSERT_TRUE(SendKey("Enter", &session, &command_));
+  const auto after = history.LookupTypingCorrection("はなじ");
+  ASSERT_TRUE(after);
+  EXPECT_EQ(after->pending_confirmation_id, before->pending_confirmation_id);
+  EXPECT_FALSE(history.Lookup("はなじ", "鼻血"));
+
+  Session click(*engine_);
+  Start(click, "hanaji");
+  ASSERT_TRUE(SendKey("Space", &click, &command_));
+  ASSERT_EQ(CandidateId("鼻血"), 0);
+  SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE, &command_);
+  command_.mutable_input()->mutable_command()->set_id(0);
+  ASSERT_TRUE(click.SendCommand(&command_));
+  ASSERT_TRUE(SendKey("Enter", &click, &command_));
+  const auto confirmed = history.LookupTypingCorrection("はなじ");
+  ASSERT_TRUE(confirmed);
+  EXPECT_FALSE(confirmed->pending_confirmation_id);
+  EXPECT_FALSE(history.Lookup("はなじ", "鼻血"));
+}
+
+TEST_F(TypingCorrectionRegressionTest,
+       ManualLongVowelCorrectionRequiresChoice) {
+  CommitEditTwice("ra-mem", 1, "n", "ラーメン");
+  ChooseCorrection("ra-mem", "ラーメン");
+  Session session(*engine_);
+  Start(session, "ra-mem");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  EXPECT_EQ(GetComposition(command_), "ラーメン");
+}
+
+TEST_F(TypingCorrectionRegressionTest, LearnsCursorEditBeforeLongVowel) {
+  Session edit(*engine_);
+  Start(edit, "knseiti-mu");
+  ASSERT_TRUE(SendKey("Home", &edit, &command_));
+  ASSERT_TRUE(SendKey("Right", &edit, &command_));
+  InsertCharacterChars("o", &edit, &command_);
+  ASSERT_TRUE(SendKey("Space", &edit, &command_));
+  ASSERT_TRUE(SendKey("Enter", &edit, &command_));
+  ASSERT_EQ(command_.output().result().value(), "混成チーム");
+
+  Session next(*engine_);
+  Start(next, "knseiti-mu");
+  ASSERT_TRUE(SendKey("Space", &next, &command_));
+  const auto& words = command_.output().all_candidate_words();
+  ASSERT_GT(words.candidates_size(), 1);
+  EXPECT_EQ(words.candidates(1).value(), "混成チーム");
+  EXPECT_TRUE(words.candidates(1).annotation().deletable());
+  ChooseCorrection("knseiti-mu", "混成チーム");
+  Session confirmed(*engine_);
+  Start(confirmed, "knseiti-mu");
+  ASSERT_TRUE(SendKey("Space", &confirmed, &command_));
+  EXPECT_EQ(GetComposition(command_), "混成チーム");
+}
+
+TEST_F(TypingCorrectionRegressionTest,
+       DeletesOnlySelectedCorrectionFromHistory) {
+  CommitEditTwice("nihom", 1, "ngo", "日本語");
+  ChooseCorrection("nihom", "日本");
+  Session session(*engine_);
+  Start(session, "nihom");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_EQ(GetComposition(command_), "日本");
+  SetSendCommandCommand(commands::SessionCommand::DELETE_CANDIDATE_FROM_HISTORY,
+                        &command_);
+  command_.mutable_input()->mutable_command()->set_id(0);
+  ASSERT_TRUE(session.SendCommand(&command_));
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  ASSERT_TRUE(history.Save());
+  ASSERT_TRUE(history.Load());
+  EXPECT_FALSE(history.LookupTypingCorrection("にほm"));
+  EXPECT_TRUE(history.Lookup("にほんご", "日本語"));
+  Session fresh(*engine_);
+  Start(fresh, "nihom");
+  ASSERT_TRUE(SendKey("Space", &fresh, &command_));
+  EXPECT_NE(GetComposition(command_), "日本");
 }
 
 TEST_F(SessionTest, CommitCandidateTypingCorrection) {

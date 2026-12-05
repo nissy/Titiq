@@ -44,6 +44,7 @@
 #include "base/number_util.h"
 #include "converter/attribute.h"
 #include "converter/inner_segment.h"
+#include "converter/typing_correction_origin.h"
 
 #ifndef NDEBUG
 #define MOZC_CANDIDATE_DEBUG
@@ -185,9 +186,8 @@ class Candidate {
   // Corrected reading for the candidate-window annotation, separate from
   // the input key and the description that can be saved in history.
   std::string learned_typing_correction_reading;
-  // Identifies the manual correction that offered this candidate for
-  // confirmation.
-  std::optional<uint32_t> pending_typing_correction_id;
+  // Identifies a stored correction for confirmation and history deletion.
+  std::optional<TypingCorrectionOrigin> typing_correction_origin;
 
   Category category = DEFAULT_CATEGORY;
 

@@ -162,6 +162,22 @@ TEST_F(ComposerTest, RecognizesOneManualRomajiEditWithinSameComposition) {
   }
 }
 
+TEST_F(ComposerTest, KeepsEditedReadingWhenTypingALongContinuation) {
+  ASSERT_TRUE(table_->InitializeWithRequestAndConfig(*request_, *config_));
+  for (char c : std::string("kudasia")) {
+    ASSERT_TRUE(InsertKey(std::string(1, c), composer_.get()));
+  }
+  composer_->Backspace();
+  composer_->Backspace();
+  for (char c : std::string("sai") + std::string(60, 'a')) {
+    ASSERT_TRUE(InsertKey(std::string(1, c), composer_.get()));
+  }
+  const auto snapshot = composer_->CreateComposerData();
+  std::string corrected;
+  EXPECT_EQ(snapshot.GetCorrectedFromReading(&corrected), "くだしあ");
+  EXPECT_EQ(corrected, "ください");
+}
+
 TEST_F(ComposerTest, TypingCorrectionLengthBoundsApplyBeforeAndAfterEditing) {
   ASSERT_TRUE(table_->InitializeWithRequestAndConfig(*request_, *config_));
   struct LengthCase {
