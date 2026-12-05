@@ -301,8 +301,111 @@ bool Converter::StartConversion(const ConversionRequest& request,
           guess.source, guess.reading, guess.value, 0, guess.segment_count,
           std::min(rank, first.candidates_size()), std::nullopt, *segments);
     }
+    RememberCorrectionSuggestion(request, *segments);
   }
   return IsValidSegments(request, *segments);
+}
+
+void Converter::RememberCorrectionSuggestion(const ConversionRequest& request,
+                                             const Segments& segments) const {
+  std::optional<Candidate> suggestion;
+  const Segment& first = segments.conversion_segment(0);
+  for (size_t i = 1; i < first.candidates_size() && !suggestion; ++i) {
+    const Candidate& correction = first.candidate(i);
+    if (!(correction.attributes & Attribute::TYPING_CORRECTION) ||
+        !correction.HasTypingCorrectionReading()) {
+      continue;
+    }
+    // The rest of the composition keeps its displayed conversion.
+    const size_t span = correction.effective_converted_segment_count();
+    std::string rest_key, rest_value;
+    uint16_t rid = correction.rid;
+    bool complete = span <= segments.conversion_segments_size();
+    for (size_t j = span; complete && j < segments.conversion_segments_size();
+         ++j) {
+      const Segment& segment = segments.conversion_segment(j);
+      if (segment.candidates_size() == 0) {
+        complete = false;
+        break;
+      }
+      absl::StrAppend(&rest_key, segment.key());
+      absl::StrAppend(&rest_value, segment.candidate(0).value);
+      rid = segment.candidate(0).rid;
+    }
+    if (!complete || absl::StrCat(correction.key, rest_key) != request.key()) {
+      continue;
+    }
+    Candidate& whole = suggestion.emplace(correction);
+    if (!rest_key.empty()) {
+      whole.typing_correction_scope = Candidate::TypingCorrectionScope{
+          correction.key.size(), correction.corrected_reading.size(),
+          correction.value.size()};
+    }
+    whole.key = request.key();
+    whole.content_key = whole.key;
+    absl::StrAppend(&whole.value, rest_value);
+    whole.content_value = whole.value;
+    absl::StrAppend(&whole.corrected_reading, rest_key);
+    whole.rid = rid;
+    whole.converted_segment_count = 1;
+    whole.inner_segment_boundary.clear();
+    whole.attributes &= ~Attribute::RERANKED;
+  }
+  absl::MutexLock lock(&correction_suggestion_mutex_);
+  correction_suggestion_key_ = std::string(request.key());
+  correction_suggestion_ = std::move(suggestion);
+}
+
+void Converter::ForgetCorrectionSuggestion() const {
+  absl::MutexLock lock(&correction_suggestion_mutex_);
+  correction_suggestion_key_.clear();
+  correction_suggestion_.reset();
+}
+
+void Converter::InsertCorrectionSuggestion(const ConversionRequest& request,
+                                           Segments* segments) const {
+  if ((request.request_type() != ConversionRequest::SUGGESTION &&
+       request.request_type() != ConversionRequest::PREDICTION) ||
+      !request.AllowsLearnedTypingCorrection() ||
+      segments->conversion_segments_size() != 1) {
+    return;
+  }
+  std::optional<Candidate> suggestion;
+  {
+    absl::MutexLock lock(&correction_suggestion_mutex_);
+    if (correction_suggestion_key_ != request.key()) return;
+    suggestion = correction_suggestion_;
+  }
+  if (!suggestion) return;
+  // Ctrl+Delete hides the correction itself, which may be followed by more
+  // of the composition here.
+  absl::string_view source = suggestion->key;
+  absl::string_view reading = suggestion->corrected_reading;
+  absl::string_view value = suggestion->value;
+  if (const auto& scope = suggestion->typing_correction_scope) {
+    source = source.substr(0, scope->key_bytes);
+    reading = reading.substr(0, scope->reading_bytes);
+    value = value.substr(0, scope->value_bytes);
+  }
+  if (user_dictionary_.IsSuppressedEntry(source, value) ||
+      user_dictionary_.IsSuppressedEntry(suggestion->key, suggestion->value) ||
+      (!suggestion->typing_correction_origin &&
+       modules_->GetUserHistoryStorage().IsTypingCorrectionDeleted(
+           source, reading, value))) {
+    return;
+  }
+  Segment* segment = segments->mutable_conversion_segment(0);
+  // The first suggestion is committed by Shift+Enter. A correction is only an
+  // offer, so it never takes that place or appears alone.
+  if (segment->candidates_size() == 0) return;
+  for (size_t i = 0; i < segment->candidates_size(); ++i) {
+    if (segment->candidate(i).value == suggestion->value) {
+      if (i == 0) return;
+      segment->erase_candidate(i);
+      break;
+    }
+  }
+  *segment->insert_candidate(1) = *std::move(suggestion);
 }
 
 void Converter::ApplyTypingCorrectionSpans(
@@ -489,8 +592,62 @@ bool Converter::StartPrediction(const ConversionRequest& request,
     MOZC_VLOG(1) << "PredictForRequest failed for key: "
                  << segments->segment(0).key();
   }
+  PrependCorrectedPredictions(request, segments);
   ApplyPostProcessing(request, segments);
+  InsertCorrectionSuggestion(request, segments);
   return IsValidSegments(request, *segments);
+}
+
+void Converter::PrependCorrectedPredictions(const ConversionRequest& request,
+                                            Segments* segments) const {
+  if ((request.request_type() != ConversionRequest::SUGGESTION &&
+       request.request_type() != ConversionRequest::PREDICTION) ||
+      !request.AllowsLearnedTypingCorrection() ||
+      segments->conversion_segments_size() != 1) {
+    return;
+  }
+  // Like the conversion, a confirmed correction fixes the reading. A word in
+  // the dictionary can be intended, so it keeps its literal reading here.
+  const absl::string_view key = request.key();
+  std::string corrected;
+  size_t offset = 0;
+  for (const auto& span :
+       modules_->GetUserHistoryStorage().LookupTypingCorrectionSpans(key)) {
+    const auto& match = span.match;
+    const absl::string_view word =
+        key.substr(span.byte_offset, span.byte_length);
+    if (span.byte_offset < offset || match.pending_confirmation_id ||
+        match.from_entry_prefix || modules_->GetDictionary().HasKey(word) ||
+        user_dictionary_.IsSuppressedEntry(match.key, match.value) ||
+        user_dictionary_.IsSuppressedEntry(word, match.value)) {
+      continue;
+    }
+    absl::StrAppend(&corrected, key.substr(offset, span.byte_offset - offset),
+                    match.key);
+    offset = span.byte_offset + span.byte_length;
+  }
+  if (corrected.empty()) return;
+  absl::StrAppend(&corrected, key.substr(offset));
+
+  Segments fixed = *segments;
+  fixed.InitForConvert(corrected);
+  const ConversionRequest fixed_request = ConversionRequestBuilder()
+                                              .SetConversionRequestView(request)
+                                              .SetKey(corrected)
+                                              .Build();
+  if (!PredictForRequestWithSegments(fixed_request, &fixed)) return;
+  const Segment& from = fixed.conversion_segment(0);
+  Segment* to = segments->mutable_conversion_segment(0);
+  for (int i = static_cast<int>(from.candidates_size()) - 1; i >= 0; --i) {
+    const Candidate& candidate = from.candidate(i);
+    for (size_t j = 0; j < to->candidates_size(); ++j) {
+      if (to->candidate(j).value == candidate.value) {
+        to->erase_candidate(j);
+        break;
+      }
+    }
+    *to->push_front_candidate() = candidate;
+  }
 }
 
 bool Converter::StartPredictionWithPreviousSuggestion(
@@ -503,6 +660,7 @@ bool Converter::StartPredictionWithPreviousSuggestion(
   }
 
   ApplyPostProcessing(request, segments);
+  InsertCorrectionSuggestion(request, segments);
   return IsValidSegments(request, *segments);
 }
 
@@ -1696,6 +1854,7 @@ bool Converter::DeleteCandidateFromHistory(const Segments& segments,
   const Segment& segment = segments.segment(segment_index);
   DCHECK(segment.is_valid_index(candidate_index));
   const Candidate& candidate = segment.candidate(candidate_index);
+  ForgetCorrectionSuggestion();
   if (candidate.typing_correction_origin) {
     return modules_->GetUserHistoryStorage().DeleteTypingCorrection(
         *candidate.typing_correction_origin);
@@ -1710,6 +1869,7 @@ bool Converter::DeleteCandidateFromHistory(const Segments& segments,
 
 bool Converter::AddSuppressionEntry(absl::string_view key,
                                     absl::string_view value) const {
+  ForgetCorrectionSuggestion();
   return user_dictionary_.AddSuppressionEntry(key, value);
 }
 

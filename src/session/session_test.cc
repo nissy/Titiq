@@ -37,6 +37,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -18313,6 +18314,153 @@ TEST_F(SessionTest, ExplicitlyAcceptsInferredCorrectionAndRespectsPrivacy) {
       EXPECT_FALSE(word.annotation().description().starts_with("<打ち間違え"));
     }
   }
+}
+
+// Typing correction fixes the reading. It works, and learns, whether or not
+// suggestions are shown, and suggestions follow the fixed reading.
+TEST_F(SessionTest, TypingCorrectionDoesNotDependOnSuggestions) {
+  auto engine = EngineFactory::Create().value();
+  for (bool suggest : {false, true}) {
+    SCOPED_TRACE(suggest);
+    ASSERT_TRUE(engine->ClearUserHistory());
+    ASSERT_TRUE(engine->ClearUserPrediction());
+    config::Config config;
+    config.set_use_live_conversion(false);
+    config.set_use_zenz_live_correction(false);
+    config.set_use_history_suggest(suggest);
+    config.set_use_dictionary_suggest(suggest);
+    config.set_use_realtime_conversion(suggest);
+    commands::Command command;
+    const auto type = [&](Session& session) {
+      session.SetConfig(config);
+      InitSessionToPrecomposition(&session);
+      InsertCharacterChars("kudasia", &session, &command);
+    };
+    const auto pick = [&] {
+      Session session(*engine);
+      type(session);
+      ASSERT_TRUE(SendKey("Space", &session, &command));
+      const auto& words = command.output().all_candidate_words();
+      ASSERT_GT(words.candidates_size(), 1);
+      ASSERT_EQ(words.candidates(1).value(), "ください");
+      ASSERT_TRUE(SendKey("Down", &session, &command));
+      ASSERT_TRUE(SendKey("Enter", &session, &command));
+      ASSERT_EQ(command.output().result().value(), "ください");
+    };
+    pick();
+    pick();
+    Session session(*engine);
+    type(session);
+    if (suggest) {
+      const auto& window = command.output().candidate_window();
+      ASSERT_GT(window.candidate_size(), 0);
+      EXPECT_TRUE(window.candidate(0).value().starts_with("ください"))
+          << window.candidate(0).value();
+    } else {
+      EXPECT_FALSE(command.output().has_candidate_window());
+    }
+    ASSERT_TRUE(SendKey("Space", &session, &command));
+    EXPECT_EQ(GetComposition(command), "ください");
+  }
+}
+
+// While typing with live conversion, a guessed correction is offered as the
+// second suggestion. Picking it there counts like picking it after Space.
+TEST_F(SessionTest, GuessedTypingCorrectionIsOfferedAsSecondSuggestion) {
+  auto engine = EngineFactory::Create().value();
+  ASSERT_TRUE(engine->ClearUserHistory());
+  ASSERT_TRUE(engine->ClearUserPrediction());
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(true);
+  config.set_live_conversion_delay_msec(0);
+  config.set_live_conversion_min_key_length(1);
+  config.set_use_zenz_live_correction(false);
+  config.set_use_history_suggest(true);
+  config.set_use_dictionary_suggest(true);
+  config.set_session_keymap(config::Config::MSIME);
+  commands::Command command;
+  const auto type = [&](Session& session) {
+    session.SetConfig(config);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterChars("kudasia", &session, &command);
+  };
+  const auto offered = [&]() -> std::optional<int> {
+    const auto& window = command.output().candidate_window();
+    for (int i = 0; i < window.candidate_size(); ++i) {
+      if (window.candidate(i).value() != "ください") continue;
+      EXPECT_EQ(i, 1);
+      EXPECT_EQ(window.candidate(i).annotation().description(),
+                "<打ち間違え: ください>");
+      return window.candidate(i).id();
+    }
+    return std::nullopt;
+  };
+  for (int pick = 0; pick < 2; ++pick) {
+    SCOPED_TRACE(pick);
+    Session session(*engine);
+    type(session);
+    EXPECT_EQ(GetComposition(command), "下しあ");
+    const auto id = offered();
+    ASSERT_TRUE(id.has_value());
+    command.Clear();
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
+    command.mutable_input()->mutable_command()->set_id(*id);
+    ASSERT_TRUE(session.SendCommand(&command));
+    EXPECT_RESULT("ください", command);
+  }
+  // Two picks make the correction the live conversion itself.
+  Session session(*engine);
+  type(session);
+  EXPECT_EQ(GetComposition(command), "ください");
+}
+
+TEST_F(SessionTest, DeletingSuggestedCorrectionHidesOnlyTheCorrection) {
+  auto engine = EngineFactory::Create().value();
+  ASSERT_TRUE(engine->ClearUserHistory());
+  ASSERT_TRUE(engine->ClearUserPrediction());
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(true);
+  config.set_live_conversion_delay_msec(0);
+  config.set_live_conversion_min_key_length(1);
+  config.set_use_zenz_live_correction(false);
+  config.set_use_history_suggest(true);
+  config.set_use_dictionary_suggest(true);
+  config.set_session_keymap(config::Config::MSIME);
+  commands::Command command;
+  {
+    Session session(*engine);
+    session.SetConfig(config);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterChars("kudasia", &session, &command);
+    const auto& window = command.output().candidate_window();
+    ASSERT_GT(window.candidate_size(), 1);
+    ASSERT_EQ(window.candidate(1).value(), "ください");
+    ASSERT_TRUE(SendKey("Down", &session, &command));
+    ASSERT_TRUE(SendKey("Down", &session, &command));
+    ASSERT_EQ(command.output().candidate_window().focused_index(), 1);
+    ASSERT_TRUE(SendKey("Ctrl Delete", &session, &command));
+  }
+  Session session(*engine);
+  session.SetConfig(config);
+  InitSessionToPrecomposition(&session);
+  InsertCharacterChars("kudasia", &session, &command);
+  for (const auto& candidate :
+       command.output().candidate_window().candidate()) {
+    EXPECT_NE(candidate.value(), "ください");
+  }
+  ASSERT_TRUE(SendKey("Space", &session, &command));
+  for (const auto& candidate :
+       command.output().all_candidate_words().candidates()) {
+    EXPECT_NE(candidate.value(), "ください");
+  }
+  // The word itself is still converted from its own reading.
+  Session other(*engine);
+  other.SetConfig(config);
+  InitSessionToPrecomposition(&other);
+  InsertCharacterChars("kudasai", &other, &command);
+  EXPECT_EQ(GetComposition(command), "ください");
 }
 
 TEST_F(SessionTest, AmbiguousRomajiOmissionUsesPreviousPhrase) {

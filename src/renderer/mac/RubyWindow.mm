@@ -504,6 +504,9 @@ void DrawVerticalAttributedString(
       NSMutableDictionary *attributes = [[complete attributesAtIndex:0
                                                       effectiveRange:nullptr] mutableCopy];
       attributes[NSForegroundColorAttributeName] = normalColor;
+      [attributes removeObjectsForKeys:@[
+        NSStrikethroughStyleAttributeName, NSStrikethroughColorAttributeName
+      ]];
       if (verticalWriting_) {
         NSColor *rgb = [normalColor colorUsingColorSpace:NSColorSpace.deviceRGBColorSpace];
         attributes[(__bridge id)kCTForegroundColorAttributeName] = (__bridge id)rgb.CGColor;
@@ -778,7 +781,18 @@ RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
     NSColor *accent = CorrectionTextColor(background);
     for (NSRange range : highlights) {
       if (range.location <= marked.length && range.length <= marked.length - range.location) {
-        [marked addAttribute:NSForegroundColorAttributeName value:accent range:range];
+        if (vertical_writing) {
+          // Core Text draws vertical ruby and has no strikethrough.
+          [marked addAttribute:NSForegroundColorAttributeName value:accent range:range];
+        } else {
+          // Strike out the mistyped characters so the correction does not
+          // depend on telling a color apart.
+          [marked addAttributes:@{
+            NSStrikethroughStyleAttributeName : @(NSUnderlineStyleThick),
+            NSStrikethroughColorAttributeName : normalColor
+          }
+                          range:range];
+        }
       }
     }
     text = marked;

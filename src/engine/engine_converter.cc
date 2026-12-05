@@ -1687,6 +1687,15 @@ bool EngineConverter::DeleteOrSuppressCandidate(std::optional<int> id) {
           segments_, segments_.history_segments_size() + segment_index_, *id);
     case CandidateDeletionAction::kSuppress: {
       const converter::Candidate& candidate = segment.candidate(*id);
+      // A suggested correction hides only the corrected word, not the rest of
+      // the composition that follows it.
+      if (const auto& scope = candidate.typing_correction_scope;
+          scope && scope->key_bytes <= candidate.key.size() &&
+          scope->value_bytes <= candidate.value.size()) {
+        return converter_->AddSuppressionEntry(
+            absl::string_view(candidate.key).substr(0, scope->key_bytes),
+            absl::string_view(candidate.value).substr(0, scope->value_bytes));
+      }
       return converter_->AddSuppressionEntry(candidate.key, candidate.value);
     }
     case CandidateDeletionAction::kNone:

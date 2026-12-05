@@ -225,6 +225,7 @@ mozc_cc_library(
     ],
     visibility = [
         "//evaluation/candidates_diff_checker:__pkg__",
+        "//mac:__pkg__",  # live_editor_qa
     ],
     deps = [
         ":ime_context",
@@ -567,6 +568,7 @@ mozc_cc_library(
     visibility = [
         "//android/jni:__pkg__",
         "//ios:__pkg__",
+        "//mac:__pkg__",  # live_editor_qa
     ],
     deps = [
         ":keymap",

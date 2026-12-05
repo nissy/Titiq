@@ -13,13 +13,12 @@
 namespace mozc::renderer::mac {
 struct LiveReading {
   std::string text;
-  std::vector<NSRange> highlights;  // UTF-16 offsets in the entire ruby.
-  NSString* detail = nil;
+  // UTF-16 offsets in the entire ruby: the mistyped kana, struck out, and the
+  // corrected kana shown right after them.
+  std::vector<NSRange> highlights;
+  std::vector<NSRange> insertions;
 };
 
-// Native live conversion is materialized with the caret at the end. An
-// earlier corrected segment stays highlighted but no longer owns the popover.
-const commands::Preedit::Segment* ActiveLiveCorrection(const commands::Output& output);
 LiveReading BuildLiveReading(const commands::Output& output);
 }  // namespace mozc::renderer::mac
 #endif  // MOZC_RENDERER_MAC_LIVE_READING_H_

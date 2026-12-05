@@ -99,7 +99,6 @@
 @property(readwrite, assign) NSRect expectedCursor;
 @property(readwrite) NSDictionary *expectedAttributes;
 @property(readwrite, assign) NSRange expectedRange;
-@property(nonatomic) NSUInteger wrapAt;
 @property(readonly) int lastCharacterIndex;
 @property(readonly) NSRange lastMarkedSelectionRange;
 @property(readonly) std::string selectedMode;
@@ -150,20 +149,6 @@
 - (NSRange)selectedRange {
   counters_["selectedRange"]++;
   return expectedRange;
-}
-
-- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual {
-  ++counters_["firstRectForCharacterRange"];
-  ++counters_[std::string("rect:") + std::to_string(range.location) + ":" +
-              std::to_string(range.length)];
-  if (actual) {
-    *actual = range;
-    if (range.location < self.wrapAt && self.wrapAt < NSMaxRange(range)) {
-      actual->length = self.wrapAt - range.location;
-    }
-  }
-  return self.wrapAt && range.location >= self.wrapAt ? NSOffsetRect(expectedCursor, -10, -20)
-                                                      : expectedCursor;
 }
 
 - (NSRange)markedRange {
@@ -830,53 +815,6 @@ TEST_F(MozcImkInputControllerTest,
       controller_.rendererCommand.output().candidate_window().focused_index(),
       1);
 }
-TEST_F(MozcImkInputControllerTest, OnlyActiveCorrectionRequestsWordGeometry) {
-  commands::Output output;
-  output.set_live_conversion(true);
-  auto *preedit = output.mutable_preedit();
-  auto *prefix = preedit->add_segment();
-  prefix->set_annotation(commands::Preedit::Segment::UNDERLINE);
-  prefix->set_key("📅の");
-  prefix->set_value("📅の");
-  prefix->set_value_length(2);
-  auto *word = preedit->add_segment();
-  word->set_annotation(commands::Preedit::Segment::UNDERLINE);
-  word->set_key("ふいんき");
-  word->set_value("雰囲気");
-  word->set_value_length(3);
-  preedit->set_cursor(5);
-  mock_client_.expectedCursor = NSMakeRect(60, 80, 40, 16);
-  mock_client_.expectedAttributes =
-      @{@"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(60, 718)]};
-  mock_client_.expectedRange = NSMakeRange(20, 6);
-  const auto refresh = [&] {
-    [controller_ updateComposedString:preedit liveConversion:true];
-    [controller_ updateCandidates:&output];
-    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
-  };
-  refresh();
-  EXPECT_EQ([mock_client_ getCounter:"rect:23:3"], 0);
-  EXPECT_FALSE(controller_.rendererCommand.has_correction_rectangle());
-  word->set_corrected_reading("ふんいき");
-  word->set_reading_correction_type(commands::SPELLING_CORRECTION);
-  refresh();
-  EXPECT_EQ([mock_client_ getCounter:"rect:23:3"], 1);
-  EXPECT_TRUE(controller_.rendererCommand.has_correction_rectangle());
-  const int first_line = controller_.rendererCommand.correction_rectangle().top();
-  mock_client_.wrapAt = 24;
-  refresh();
-  EXPECT_EQ([mock_client_ getCounter:"rect:25:1"], 1);
-  EXPECT_EQ(controller_.rendererCommand.correction_rectangle().top(), first_line + 20);
-  auto *next = preedit->add_segment();
-  next->set_annotation(commands::Preedit::Segment::UNDERLINE);
-  next->set_value("を");
-  next->set_value_length(1);
-  preedit->set_cursor(6);
-  refresh();
-  EXPECT_EQ([mock_client_ getCounter:"rect:23:3"], 2);
-  EXPECT_FALSE(controller_.rendererCommand.has_correction_rectangle());
-}
-
 TEST_F(MozcImkInputControllerTest, UpdateCandidatesForLiveConversionWithoutCandidateWindow) {
   commands::Output output;
   output.set_live_conversion(true);

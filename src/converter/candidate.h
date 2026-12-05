@@ -194,6 +194,15 @@ class Candidate {
   }
   // Identifies a stored correction for confirmation and history deletion.
   std::optional<TypingCorrectionOrigin> typing_correction_origin;
+  // On a suggestion for the whole composition, the correction covers only
+  // these leading bytes of key, corrected_reading and value. The rest is
+  // converted from the reading as typed.
+  struct TypingCorrectionScope {
+    size_t key_bytes = 0;
+    size_t reading_bytes = 0;
+    size_t value_bytes = 0;
+  };
+  std::optional<TypingCorrectionScope> typing_correction_scope;
 
   Category category = DEFAULT_CATEGORY;
 

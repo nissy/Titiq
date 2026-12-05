@@ -16,6 +16,7 @@ mozc_cc_library(
     srcs = ["zenz_unix_socket_path.cc"],
     hdrs = ["zenz_unix_socket_path.h"],
     visibility = [
+        "//mac:__pkg__",  # live_editor_qa
         "//session:__pkg__",
         "//zenz_scorer:__pkg__",
     ],

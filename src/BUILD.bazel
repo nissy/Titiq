@@ -85,6 +85,17 @@ config_setting(
     },
 )
 
+# MOZCOT_VERIFY_INSTANCE=1 is only for the pre-install checkers in
+# tools/mozcot_verify.  It moves the run-time names they could share with the
+# installed IME (profile, logs, sockets) apart.  Never ship a build with it; see
+# docs/mozcot_verification.md.
+config_setting(
+    name = "mozcot_verify_instance",
+    define_values = {
+        "MOZCOT_VERIFY_INSTANCE": "1",
+    },
+)
+
 # CODESIGN=release is used to build binaries that are signed for external product release.
 config_setting(
     name = "codesign_release",
@@ -240,6 +251,9 @@ cc_library(
         off = ["NO_USAGE_REWRITER"],
     ) + select({
         ":dev_channel": ["CHANNEL_DEV=1"],
+        "//conditions:default": [],
+    }) + select({
+        ":mozcot_verify_instance": ["MOZCOT_VERIFY_INSTANCE=1"],
         "//conditions:default": [],
     }),
 )

@@ -74,6 +74,10 @@ std::string GetZenzUnixSocketDirectory() {
 #elif defined(__linux__)
   const std::string root = GetValidatedRuntimeRoot();
   return root.empty() ? std::string() : absl::StrCat(root, "/mozcot-zenz");
+#elif defined(MOZCOT_VERIFY_INSTANCE)
+  // Keep the pre-install checkers away from the installed IME's scorer.
+  return absl::StrCat("/tmp/mozcverify_zenz_",
+                      static_cast<uint64_t>(::geteuid()));
 #else
   return absl::StrCat("/tmp/mozc_zenz_",
                       static_cast<uint64_t>(::geteuid()));

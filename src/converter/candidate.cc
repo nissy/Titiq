@@ -77,6 +77,7 @@ void Candidate::Clear() {
   reading_correction = ReadingCorrection::kNone;
   corrected_reading.clear();
   typing_correction_origin.reset();
+  typing_correction_scope.reset();
   style = NumberUtil::NumberString::DEFAULT_STYLE;
   command = DEFAULT_COMMAND;
   inner_segment_boundary.clear();

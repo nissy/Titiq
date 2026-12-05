@@ -55,10 +55,23 @@ namespace {
 std::optional<prediction::Result::TypingCorrectionChoice> GetTypingCorrection(
     const Candidate& candidate) {
   if (!candidate.HasTypingCorrectionReading()) return std::nullopt;
+  absl::string_view source = candidate.key;
+  absl::string_view reading = candidate.corrected_reading;
+  absl::string_view value = candidate.value;
+  if (const auto& scope = candidate.typing_correction_scope) {
+    if (scope->key_bytes > source.size() ||
+        scope->reading_bytes > reading.size() ||
+        scope->value_bytes > value.size()) {
+      return std::nullopt;
+    }
+    source = source.substr(0, scope->key_bytes);
+    reading = reading.substr(0, scope->reading_bytes);
+    value = value.substr(0, scope->value_bytes);
+  }
   return prediction::Result::TypingCorrectionChoice{
-      candidate.key,
-      candidate.corrected_reading,
-      candidate.value,
+      std::string(source),
+      std::string(reading),
+      std::string(value),
       candidate.typing_correction_origin,
       (candidate.attributes & Attribute::RERANKED) &&
           !(candidate.ranking_constraints & RankingConstraint::NO_TOP),

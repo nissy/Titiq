@@ -57,83 +57,66 @@ NSArray<NSString*>* Graphemes(NSString* text, NSRange range) {
   return result;
 }
 
-void AddHighlights(NSString* input, NSRange a, NSString* corrected, NSRange b, NSUInteger offset,
-                   std::vector<NSRange>& highlights) {
-  const NSUInteger base = offset + a.location;
-  if (!b.length || a.length == 1) {
-    highlights.push_back(NSMakeRange(base, a.length));
-    return;
-  }
+// Appends `input` to `ruby` with each edit shown in proofreading style: the
+// mistyped kana are struck out and the corrected kana follow them.
+void AppendCorrection(NSString* input, NSRange a, NSString* corrected, NSRange b,
+                      NSMutableString* ruby, LiveReading& result) {
+  const auto strike = [&](NSString* text) {
+    if (!text.length) return;
+    result.highlights.push_back(NSMakeRange(ruby.length, text.length));
+    [ruby appendString:text];
+  };
+  const auto insert = [&](NSString* text) {
+    if (!text.length) return;
+    result.insertions.push_back(NSMakeRange(ruby.length, text.length));
+    [ruby appendString:text];
+  };
+  [ruby appendString:[input substringToIndex:a.location]];
   NSArray<NSString*>* from = Graphemes(input, a);
   NSArray<NSString*>* to = Graphemes(corrected, b);
-  NSMutableIndexSet* changed = [NSMutableIndexSet indexSet];
-  if (from.count == to.count) {
-    for (NSUInteger i = 0; i < from.count; ++i) {
-      if (![from[i] isEqualToString:to[i]]) [changed addIndex:i];
+  if (from.count > 1 && from.count == to.count) {
+    // Keep equal kana between separated edits (ばんか / まんげ).
+    NSMutableString* struck = [NSMutableString string];
+    NSMutableString* fixed = [NSMutableString string];
+    for (NSUInteger i = 0; i <= from.count; ++i) {
+      if (i < from.count && ![from[i] isEqualToString:to[i]]) {
+        [struck appendString:from[i]];
+        [fixed appendString:to[i]];
+        continue;
+      }
+      strike(struck);
+      insert(fixed);
+      [struck setString:@""];
+      [fixed setString:@""];
+      if (i < from.count) [ruby appendString:from[i]];
     }
   } else {
-    for (NSOrderedCollectionChange<NSString*>* removal in [to differenceFromArray:from].removals) {
-      [changed addIndex:removal.index];
-    }
+    strike([input substringWithRange:a]);
+    insert([corrected substringWithRange:b]);
   }
-  NSUInteger location = base;
-  for (NSUInteger i = 0; i < from.count; ++i) {
-    const NSUInteger length = from[i].length;
-    if ([changed containsIndex:i]) {
-      if (!highlights.empty() && NSMaxRange(highlights.back()) == location) {
-        highlights.back().length += length;
-      } else {
-        highlights.push_back(NSMakeRange(location, length));
-      }
-    }
-    location += length;
-  }
+  [ruby appendString:[input substringFromIndex:NSMaxRange(a)]];
 }
 }  // namespace
-
-const Segment* ActiveLiveCorrection(const commands::Output& output) {
-  const int count = output.preedit().segment_size();
-  if (!count || !ShowCorrections(output)) return nullptr;
-  const auto& last = output.preedit().segment(count - 1);
-  return IsCorrected(last) ? &last : nullptr;
-}
 
 LiveReading BuildLiveReading(const commands::Output& output) {
   LiveReading result;
   if (!output.live_conversion() && !output.pre_live_conversion_reading()) return result;
   const bool show = ShowCorrections(output);
-  const auto* active = ActiveLiveCorrection(output);
-  size_t counted_bytes = 0;
-  NSUInteger counted_units = 0;
+  NSMutableString* ruby = [NSMutableString string];
   for (const auto& segment : output.preedit().segment()) {
     const auto& key = segment.key().empty() ? segment.value() : segment.key();
-    if (show && IsCorrected(segment)) {
-      NSString* input = ToNSString(key);
-      NSString* corrected = ToNSString(segment.corrected_reading());
-      NSRange a = NSMakeRange(0, input.length);
-      NSRange b = NSMakeRange(0, corrected.length);
-      TrimMatchingEnds(input, corrected, a, b);
-      if (a.length != 0) {
-        // Convert only prefixes preceding a highlight, once per byte.
-        NSString* prefix = [[NSString alloc] initWithBytes:result.text.data() + counted_bytes
-                                                    length:result.text.size() - counted_bytes
-                                                  encoding:NSUTF8StringEncoding];
-        counted_units += prefix.length;
-        counted_bytes = result.text.size();
-        AddHighlights(input, a, corrected, b, counted_units, result.highlights);
-      }
-      if (&segment == active) {
-        NSString* kind = segment.reading_correction_type() == commands::TYPING_CORRECTION
-                             ? @"打ち間違い"
-                             : @"もしかして";
-        result.detail =
-            [NSString stringWithFormat:@"%@　入力 %@　補正後 %@", kind,
-                                       a.length ? [input substringWithRange:a] : @"なし",
-                                       b.length ? [corrected substringWithRange:b] : @"なし"];
-      }
+    NSString* input = ToNSString(key);
+    if (!show || !IsCorrected(segment)) {
+      [ruby appendString:input];
+      continue;
     }
-    result.text.append(key);
+    NSString* corrected = ToNSString(segment.corrected_reading());
+    NSRange a = NSMakeRange(0, input.length);
+    NSRange b = NSMakeRange(0, corrected.length);
+    TrimMatchingEnds(input, corrected, a, b);
+    AppendCorrection(input, a, corrected, b, ruby, result);
   }
+  result.text = ruby.UTF8String;
   return result;
 }
 }  // namespace mozc::renderer::mac

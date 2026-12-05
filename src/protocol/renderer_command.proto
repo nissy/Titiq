@@ -79,9 +79,9 @@ message RendererCommand {
   // Uses the same host coordinate system as preedit_rectangle.
   optional Rectangle conversion_status_preedit_bounds = 1002;
 
-  // macOS screen coordinates (top/bottom as in preedit_rectangle) of the
-  // displayed correction, as measured by the host, including wrapped text.
-  optional Rectangle correction_rectangle = 1003;
+  // Was the host-measured position of the removed correction window.
+  reserved 1003;
+  reserved "correction_rectangle";
 
   // An equivalent to IMECHARPOSITION in IMM32. (For Windows only)
   // TODO(yukawa): make a common candidate form format for all platforms.

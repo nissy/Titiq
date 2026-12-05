@@ -41,6 +41,20 @@ inline constexpr char kProductNameInEnglish[] = "Mozc";
 
 inline constexpr char kVersionRewriterVersionPrefix[] = kProductPrefix "-";
 
+// MOZCOT_VERIFY_INSTANCE (--define=MOZCOT_VERIFY_INSTANCE=1) is set only for
+// the pre-install checkers in tools/mozcot_verify.  On macOS the profile and
+// log folders take kMacInstanceName instead of "Mozc", and the Zenz and
+// dictionary cost sockets move too, so the checkers share nothing with the
+// installed IME.  See docs/mozcot_verification.md.
+#if defined(__APPLE__) && defined(MOZCOT_VERIFY_INSTANCE)
+#ifdef GOOGLE_JAPANESE_INPUT_BUILD
+#error MOZCOT_VERIFY_INSTANCE is only for the OSS Mozcot build.
+#endif  // GOOGLE_JAPANESE_INPUT_BUILD
+#define kMacInstanceName "MozcVerify"
+#else  // __APPLE__ && MOZCOT_VERIFY_INSTANCE
+#define kMacInstanceName kProductPrefix
+#endif  // __APPLE__ && MOZCOT_VERIFY_INSTANCE
+
 #if defined(_WIN32)
 // Safe length of IME name in terms of IME_ESC_IME_NAME request.
 // See http://msdn.microsoft.com/en-us/library/dd318166.aspx for details.
