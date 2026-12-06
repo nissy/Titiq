@@ -14,8 +14,7 @@
 # Results: tools/mozcot_verify/out/<time>/ (git-ignored), also reachable as
 # tools/mozcot_verify/out/latest. The last 5 runs are kept.
 #
-# Environment: BAZEL (default: bazelisk or bazel on PATH), BAZEL_STARTUP_ARGS,
-# MOZC_QT_PATH (Qt when src/third_party/qt is absent).
+# Environment: BAZEL (default: bazelisk or bazel on PATH), BAZEL_STARTUP_ARGS.
 
 emulate -L zsh
 setopt err_exit no_unset pipe_fail
@@ -50,13 +49,11 @@ cd $SRC_DIR
 if (( build )); then
   bazel=${BAZEL:-$(command -v bazelisk || command -v bazel || true)}
   [[ -n $bazel ]] || die "set BAZEL to the bazel binary"
-  qt=()
-  [[ -n ${MOZC_QT_PATH:-} ]] && qt=(--repo_env=MOZC_QT_PATH="$MOZC_QT_PATH")
   # MOZCOT_VERIFY_INSTANCE keeps every name the checkers could share with the
   # installed IME (profile, logs, Zenz and dictionary cost sockets) apart.
   "$bazel" ${=BAZEL_STARTUP_ARGS:-} build -c opt --config=oss_macos \
     --define=MOZCOT_VERIFY_INSTANCE=1 \
-    --output_filter=DONT_MATCH_ANYTHING $qt $bazel_args \
+    --output_filter=DONT_MATCH_ANYTHING $bazel_args \
     //session:session_handler_main //mac:live_editor_qa \
     //zenz_scorer:mozc_zenz_scorer //zenz_scorer:mozc_zenz_guard
 fi

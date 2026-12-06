@@ -1,13 +1,10 @@
 name: Windows release candidates (x64 / ARM64, unsigned)
 
 # Audited unsigned release candidates; no signing or automatic publication.
-# Pull requests execute contract tests only; MSI builds require dispatch from main.
+# MSI builds require dispatch from main.
 # Universal MSI remains supported by the regular Windows CI, NOT released here.
+# Automatic triggers are off: CI runs locally with tools/check.zsh. See git history to restore them.
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/windows-release-candidate.yml'
-      - 'tools/release/**'
   workflow_dispatch:
     inputs:
       release_version:

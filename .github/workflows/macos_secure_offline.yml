@@ -1,12 +1,7 @@
 name: macOS secure offline source gate
 
+# Automatic triggers are off: CI runs locally with tools/check.zsh. See git history to restore them.
 on:
-  push:
-    branches:
-      - main
-  pull_request:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:

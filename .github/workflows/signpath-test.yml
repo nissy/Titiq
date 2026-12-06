@@ -3,6 +3,7 @@
 # reusable workflow so the MSI artifact remains linked to the SAME Actions run.
 name: SignPath test MSI signing (x64 / ARM64, no release)
 
+# Automatic triggers are off: CI runs locally with tools/check.zsh. See git history to restore them.
 on:
   workflow_dispatch:
     inputs:

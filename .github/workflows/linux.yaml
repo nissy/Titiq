@@ -1,8 +1,9 @@
 name: CI for Linux
 # https://github.com/google/mozc/blob/master/docs/build_mozc_for_linux.md
 
-# Run on push.
-on: push
+# Automatic triggers are off: CI runs locally with tools/check.zsh. See git history to restore them.
+on:
+  workflow_dispatch:
 
 permissions:
   contents: read

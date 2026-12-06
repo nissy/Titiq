@@ -1,6 +1,7 @@
 name: macOS release candidate (Universal PKG, not notarized)
 
 # Installable unsigned PKG for manual review: no CI installation or publication.
+# Automatic triggers are off: CI runs locally with tools/check.zsh. See git history to restore them.
 on:
   workflow_dispatch:
     inputs:

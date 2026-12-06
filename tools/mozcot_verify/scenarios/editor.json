@@ -106,10 +106,6 @@
     "name": "wrapped_composition",
     "description": "A long composition that wraps in a narrow editor keeps the ruby beside its first line and off the text.",
     "width": 300,
-    "known_issue": {
-      "why": "the suggestion window is placed under the first line and covers the wrapped rest of the composition",
-      "checks": ["CandidateView does not cover the composition"]
-    },
     "steps": [
       {"type": "honjitunohoukokushonihasankashanohannoutokaijounofuinki"},
       {"check": {"wrapped": true, "mistyped": ["いん"], "layout": true}, "label": "wrapped"},

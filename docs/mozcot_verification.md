@@ -21,7 +21,7 @@ It builds the two checkers, runs every scenario and ends with one line, for
 example `RESULT PASS: 18 passed, 0 failed, 1 known/fixed/skipped`. It exits
 with status 1 if anything failed. It takes about 80 seconds when little has
 changed. `BAZEL` selects the Bazel binary and `BAZEL_STARTUP_ARGS` adds startup
-options; `MOZC_QT_PATH` points at Qt when `src/third_party/qt` is absent.
+options.
 
 | Option | Effect |
 | :-- | :-- |
