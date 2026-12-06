@@ -424,6 +424,7 @@ TEST_F(KeyMapTest, BuiltinKeymapsExplicitlyBindZenzSpaceRevert) {
        {config::Config::ATOK, config::Config::MSIME, config::Config::KOTOERI,
         config::Config::MOBILE, config::Config::CHROMEOS,
         config::Config::MACOS}) {
+    SCOPED_TRACE(config::Config::SessionKeymap_Name(kind));
     KeyMapManager manager(GetDefaultConfig(kind));
     CommandSequence ordinary;
     ASSERT_TRUE(manager.GetCommandSequenceConversion(space, &ordinary));
@@ -444,6 +445,7 @@ TEST_F(KeyMapTest, BuiltinKeymapsBindZenzCtrlDeleteSeparately) {
        {config::Config::ATOK, config::Config::MSIME, config::Config::KOTOERI,
         config::Config::MOBILE, config::Config::CHROMEOS,
         config::Config::MACOS}) {
+    SCOPED_TRACE(config::Config::SessionKeymap_Name(kind));
     KeyMapManager manager(GetDefaultConfig(kind));
     CommandSequence ordinary;
     ASSERT_TRUE(manager.GetCommandSequenceConversion(key, &ordinary));

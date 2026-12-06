@@ -66,6 +66,9 @@ static void RegisterGoogleJapaneseInput() {
 // for IMEs, and make it as the default IME.
 static void ActivateGoogleJapaneseInput() {
   CFArrayRef sourceList = TISCreateInputSourceList(nullptr, true);
+  if (sourceList == nullptr) {
+    return;
+  }
   for (int i = 0; i < CFArrayGetCount(sourceList); ++i) {
     TISInputSourceRef inputSource = (TISInputSourceRef)(CFArrayGetValueAtIndex(sourceList, i));
     NSString *sourceID =
@@ -76,6 +79,7 @@ static void ActivateGoogleJapaneseInput() {
       break;
     }
   }
+  CFRelease(sourceList);
 }
 
 // Load the launchd preferences
@@ -92,24 +96,35 @@ static void LoadLaunchdPlistFiles() {
 // Check if Google Japanese Input is already active on the user
 // machine (e.g. the user already installed Google Japanese Input).
 // Called at the initialization of this module.
+// Returns the boolean value of |key| of |inputSource|. Returns NO if the
+// property is missing or is not a CFBoolean.
+static BOOL GetInputSourceBoolProperty(TISInputSourceRef inputSource, CFStringRef key) {
+  CFTypeRef value = TISGetInputSourceProperty(inputSource, key);
+  if (value == nullptr || CFGetTypeID(value) != CFBooleanGetTypeID()) {
+    return NO;
+  }
+  return CFBooleanGetValue((CFBooleanRef)value) ? YES : NO;
+}
+
 static BOOL IsAlreadyActive() {
   BOOL isActive = NO;
   CFArrayRef sourceList = TISCreateInputSourceList(nullptr, true);
+  if (sourceList == nullptr) {
+    return NO;
+  }
   for (int i = 0; i < CFArrayGetCount(sourceList); ++i) {
     TISInputSourceRef inputSource = (TISInputSourceRef)(CFArrayGetValueAtIndex(sourceList, i));
     NSString *sourceID =
         (__bridge NSString *)(TISGetInputSourceProperty(inputSource, kTISPropertyInputSourceID));
     if ([sourceID isEqualToString:kSourceID]) {
-      CFBooleanRef isEnabled =
-          (CFBooleanRef)(TISGetInputSourceProperty(inputSource, kTISPropertyInputSourceIsEnabled));
-      CFBooleanRef isSelected =
-          (CFBooleanRef)(TISGetInputSourceProperty(inputSource, kTISPropertyInputSourceIsEnabled));
-      if (CFBooleanGetValue(isEnabled) || CFBooleanGetValue(isSelected)) {
+      if (GetInputSourceBoolProperty(inputSource, kTISPropertyInputSourceIsEnabled) ||
+          GetInputSourceBoolProperty(inputSource, kTISPropertyInputSourceIsSelected)) {
         isActive = YES;
         break;
       }
     }
   }
+  CFRelease(sourceList);
   return isActive;
 }
 
