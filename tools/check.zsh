@@ -31,9 +31,10 @@ readonly MOZC_LOG_DIR=$HOME/Library/Logs/Mozc
 readonly SWIFTLINT_VERSION=0.61.0
 readonly BUILDIFIER_VERSION=10.2.0
 
-# The options the tests are built with: the same as verify.zsh and the
-# shipped IME, so the outputs are shared. --config=oss_macos also applies
-# .bazelrc's `test:macos_env --test_tag_filters=-nomac`.
+# The options the tests are built with: the same as the shipped IME.
+# verify.zsh adds a --define and builds in its own output base, so running it
+# does not discard the analysis cache of these tests. --config=oss_macos also
+# applies .bazelrc's `test:macos_env --test_tag_filters=-nomac`.
 readonly BAZEL_OPTS=(-c opt --config=oss_macos)
 
 # Tests that are left out of every run because they cannot be analysed
@@ -199,7 +200,9 @@ select_tests() {
   for f in $changed; do
     rel=${f#src/}
     case $rel in
-      (MODULE.bazel|MODULE.bazel.lock|.bazelrc|.bazelversion|*.bzl|bazel/*)
+      # .bazeliskrc pins the Bazel version (USE_BAZEL_VERSION); .bazelignore
+      # decides which packages exist.
+      (MODULE.bazel|MODULE.bazel.lock|.bazelrc|.bazeliskrc|.bazelversion|.bazelignore|*.bzl|bazel/*)
         note "$f changes the build setup; running every test"
         targets=($universe)
         return 0 ;;

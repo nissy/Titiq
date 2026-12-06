@@ -14,7 +14,15 @@
 # Results: tools/mozcot_verify/out/<time>/ (git-ignored), also reachable as
 # tools/mozcot_verify/out/latest. The last 5 runs are kept.
 #
-# Environment: BAZEL (default: bazelisk or bazel on PATH), BAZEL_STARTUP_ARGS.
+# --only names are matched against each scenario file; a checker runs only
+# when its file has one of them. A name that no file to run has is an error.
+#
+# The checkers build into their own Bazel output base, next to the default
+# one with "-verify" appended, so that the build options they need do not
+# throw away the analysis cache of ordinary builds and tests.
+#
+# Environment: BAZEL (default: bazelisk or bazel on PATH), BAZEL_STARTUP_ARGS,
+# MOZCOT_VERIFY_OUTPUT_BASE (the output base for the checkers).
 
 emulate -L zsh
 setopt err_exit no_unset pipe_fail
@@ -38,28 +46,78 @@ for arg in "$@"; do
     --editor-only) run_session=0 ;;
     --session=*) session_file=${arg#--session=} ;;
     --editor=*) editor_file=${arg#--editor=} ;;
-    -h|--help) sed -n '2,20p' $0; exit 0 ;;
+    -h|--help) sed -n '2,27p' $0; exit 0 ;;
     *) bazel_args+=$arg ;;
   esac
 done
 session_file=${session_file:A}
 editor_file=${editor_file:A}
 
+# The same search as tools/check.zsh: python3.12 first, because the system
+# python3 can be old.
+python=
+for p in $HOME/.local/bin/python3.12 ${commands[python3.12]:-} ${commands[python3]:-}; do
+  [[ -x $p ]] && { python=$p; break; }
+done
+[[ -n $python ]] || die "python3 not found"
+
+# Splits the --only names between the two files: each checker gets the names
+# its file has (a base name matches all of its variants), and is not run if
+# it has none.
+session_only= editor_only=
+if [[ -n $only ]]; then
+  # Prints the names in $2 (comma-separated) that the scenario file $1 has.
+  matching() {
+    local -a names wanted found
+    names=(${(f)"$($python -I $HERE/session_matrix.py --list --scenarios=$1)"}) ||
+      die "cannot read $1"
+    wanted=(${(s:,:)2})
+    local n m
+    for n in $wanted; do
+      for m in $names; do
+        [[ $m == $n || $m == $n.* ]] && { found+=$n; break; }
+      done
+    done
+    print -r -- ${(j:,:)found}
+  }
+  (( run_session )) && session_only=$(matching $session_file $only)
+  (( run_editor )) && editor_only=$(matching $editor_file $only)
+  wanted=(${(s:,:)only}) found=(${(s:,:)session_only} ${(s:,:)editor_only})
+  unknown=(${wanted:|found})
+  (( ${#unknown} )) && die "no scenario matches --only=${(j:,:)unknown}"
+  [[ -n $session_only ]] || run_session=0
+  [[ -n $editor_only ]] || run_editor=0
+fi
+
 cd $SRC_DIR
+bazel=${BAZEL:-$(command -v bazelisk || command -v bazel || true)}
+[[ -n $bazel ]] || die "set BAZEL to the bazel binary"
+# A separate output base: the --define below is part of the build options,
+# and building with it in the default output base would discard the analysis
+# cache of every ordinary build and test (and back again).
+output_base=${MOZCOT_VERIFY_OUTPUT_BASE:-}
+if [[ -z $output_base ]]; then
+  output_base=$("$bazel" ${=BAZEL_STARTUP_ARGS:-} info output_base 2>/dev/null) ||
+    die "cannot get the Bazel output base; set MOZCOT_VERIFY_OUTPUT_BASE"
+  output_base=$output_base-verify
+fi
+# The convenience symlinks go into the output base itself, so src/bazel-bin
+# keeps pointing at the ordinary build.
+readonly BIN=$output_base/verify-bin
 if (( build )); then
-  bazel=${BAZEL:-$(command -v bazelisk || command -v bazel || true)}
-  [[ -n $bazel ]] || die "set BAZEL to the bazel binary"
   # MOZCOT_VERIFY_INSTANCE keeps every name the checkers could share with the
   # installed IME (profile, logs, Zenz and dictionary cost sockets) apart.
-  "$bazel" ${=BAZEL_STARTUP_ARGS:-} build -c opt --config=oss_macos \
-    --define=MOZCOT_VERIFY_INSTANCE=1 \
+  "$bazel" ${=BAZEL_STARTUP_ARGS:-} --output_base=$output_base build \
+    -c opt --config=oss_macos --define=MOZCOT_VERIFY_INSTANCE=1 \
+    --symlink_prefix=$output_base/verify- \
     --output_filter=DONT_MATCH_ANYTHING $bazel_args \
     //session:session_handler_main //mac:live_editor_qa \
     //zenz_scorer:mozc_zenz_scorer //zenz_scorer:mozc_zenz_guard
 fi
-readonly SESSION_BIN=$SRC_DIR/bazel-bin/session/session_handler_main
-readonly EDITOR_BIN=$SRC_DIR/bazel-bin/mac/live_editor_qa
-[[ -x $SESSION_BIN && -x $EDITOR_BIN ]] || die "checkers not built; run without --no-build"
+readonly SESSION_BIN=$BIN/session/session_handler_main
+readonly EDITOR_BIN=$BIN/mac/live_editor_qa
+[[ -x $SESSION_BIN && -x $EDITOR_BIN ]] ||
+  die "checkers not built in $output_base; run without --no-build"
 
 mkdir -p $OUT_ROOT
 readonly RUN=$OUT_ROOT/$(date +%Y%m%d-%H%M%S)
@@ -76,8 +134,8 @@ summary=$RUN/summary.txt
 
 if (( run_session )); then
   print "== session scenarios (${session_file:t})" | tee -a $summary
-  python3 -I $HERE/session_matrix.py --binary=$SESSION_BIN --scenarios=$session_file \
-    --out=$RUN/session ${only:+--only=$only} 2>&1 | tee -a $summary || rc=1
+  $python -I $HERE/session_matrix.py --binary=$SESSION_BIN --scenarios=$session_file \
+    --out=$RUN/session ${session_only:+--only=$session_only} 2>&1 | tee -a $summary || rc=1
   print | tee -a $summary
 fi
 if (( run_editor )); then
@@ -88,17 +146,17 @@ if (( run_editor )); then
   zenz_runtime=
   readonly ASSETS=$SRC_DIR/mac/installer/zenz_runtime
   readonly MODEL=models/zenz-v3.2-small-Q5_K_M.gguf
-  if [[ -x $SRC_DIR/bazel-bin/zenz_scorer/mozc_zenz_scorer && -x $ASSETS/llama-server &&
+  if [[ -x $BIN/zenz_scorer/mozc_zenz_scorer && -x $ASSETS/llama-server &&
         -f $ASSETS/$MODEL ]]; then
     zenz_runtime=$RUN/zenz_runtime
     mkdir -p $zenz_runtime/models
-    cp $SRC_DIR/bazel-bin/zenz_scorer/{mozc_zenz_scorer,mozc_zenz_guard} $zenz_runtime/
+    cp $BIN/zenz_scorer/{mozc_zenz_scorer,mozc_zenz_guard} $zenz_runtime/
     cp -c $ASSETS/llama-server $zenz_runtime/ 2>/dev/null || cp $ASSETS/llama-server $zenz_runtime/
     cp -c $ASSETS/$MODEL $zenz_runtime/models/ 2>/dev/null || cp $ASSETS/$MODEL $zenz_runtime/models/
     chmod u+w $zenz_runtime/*(.)
   fi
   print "== LiveEditor scenarios (${editor_file:t})" | tee -a $summary
-  $EDITOR_BIN --scenarios=$editor_file --out=$RUN/editor ${only:+--only=$only} \
+  $EDITOR_BIN --scenarios=$editor_file --out=$RUN/editor ${editor_only:+--only=$editor_only} \
     --zenz_runtime=$zenz_runtime 2>&1 \
     | tee -a $summary || rc=1
   print | tee -a $summary

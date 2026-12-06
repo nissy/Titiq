@@ -21,12 +21,20 @@ It builds the two checkers, runs every scenario and ends with one line, for
 example `RESULT PASS: 18 passed, 0 failed, 1 known/fixed/skipped`. It exits
 with status 1 if anything failed. It takes about 80 seconds when little has
 changed. `BAZEL` selects the Bazel binary and `BAZEL_STARTUP_ARGS` adds startup
-options.
+options. It runs `session_matrix.py` with `python3.12` if there is one
+(`~/.local/bin` first), otherwise `python3`.
+
+The checkers are built in their own Bazel output base: the default one (`bazel
+info output_base`) with `-verify` appended, or `MOZCOT_VERIFY_OUTPUT_BASE` if
+set. Their `--define` (see below) would otherwise discard the analysis cache
+of ordinary builds and tests each time the two alternate. The first run builds
+everything there once. This keeps a second Bazel server running, which uses
+its own memory. `src/bazel-bin` is not changed.
 
 | Option | Effect |
 | :-- | :-- |
-| `--no-build` | Reuse the last build. |
-| `--only=spelling,typo_learning` | Run only these scenarios. A base name includes all of its variants. |
+| `--no-build` | Reuse the last build in the same output base. |
+| `--only=spelling,typo_learning` | Run only these scenarios. A base name includes all of its variants. Each checker gets the names its file has and is not run if it has none; a name that none of the files being run has is an error. |
 | `--session-only`, `--editor-only` | Run one of the two checkers. |
 | `--editor=<file.json>`, `--session=<file.json>` | Use another scenario file, for example one in `tools/mozcot_verify/local/`. |
 

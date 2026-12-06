@@ -20,13 +20,15 @@ $MergeRepo = Join-Path $RunRoot "merge-ut-dictionaries"
 $PatchPath = Join-Path $PSScriptRoot "patches\merge_ut_mozcot_local.patch"
 $InputLockFile = Join-Path $PSScriptRoot "locks\daily_sources.json"
 $PinTool = Join-Path $PSScriptRoot "pin_dictionary_inputs.py"
+. (Join-Path $PSScriptRoot "resolve_python.ps1")
+$Python = Resolve-MozcotPython
 if (-not (Test-Path -LiteralPath $InputLockFile -PathType Leaf)) { throw "Missing dictionary lock: $InputLockFile" }
 if (-not (Test-Path -LiteralPath $PinTool -PathType Leaf)) { throw "Missing dictionary lock tool: $PinTool" }
 $InputLock = Get-Content -LiteralPath $InputLockFile -Encoding UTF8 -Raw | ConvertFrom-Json
 if ($InputLock.merge_ut.revision -ne $UpstreamRevision) {
     throw "merge-ut parent revision and input lock disagree; review before running"
 }
-& python $PinTool --lock $InputLockFile validate
+& $Python $PinTool --lock $InputLockFile validate
 if ($LASTEXITCODE -ne 0) { throw "Dictionary lock schema validation failed" }
 
 if ($Profile -eq "safe") {
@@ -104,7 +106,7 @@ function Test-BashToolchain {
             $env:PATH = "$ToolsDirectory;$PreviousPath"
         }
         # No login shell: profile startup files may replace the inherited PATH.
-        $Probe = 'for utility in rm mv cat bzip2 git python; do command -v "$utility" >/dev/null 2>&1 || exit 22; done'
+        $Probe = 'for utility in rm mv cat bzip2 git; do command -v "$utility" >/dev/null 2>&1 || exit 22; done'
         & $Candidate --noprofile --norc -c $Probe 2>$null | Out-Null
         return ($LASTEXITCODE -eq 0)
     } catch {
@@ -123,7 +125,7 @@ function Find-Bash {
         if (Test-BashToolchain $RequestedBashPath) {
             return (Resolve-Path $RequestedBashPath).Path
         }
-        throw "Specified bash lacks required tools (rm, mv, cat, bzip2, git, python): $RequestedBashPath"
+        throw "Specified bash lacks required tools (rm, mv, cat, bzip2, git): $RequestedBashPath"
     }
 
     if (Test-IsWindowsHost) {
@@ -160,7 +162,7 @@ function Find-Bash {
             }
         }
 
-        throw "No complete Bash toolchain found (requires rm, mv, cat, bzip2, git, python). Check MSYS2 or Git for Windows usr\bin."
+        throw "No complete Bash toolchain found (requires rm, mv, cat, bzip2, git). Check MSYS2 or Git for Windows usr\bin."
     }
 
     $Command = Get-Command bash -ErrorAction SilentlyContinue
@@ -174,18 +176,19 @@ function Find-Bash {
         }
     }
 
-    throw "No complete Bash toolchain found (requires rm, mv, cat, bzip2, git, python)."
+    throw "No complete Bash toolchain found (requires rm, mv, cat, bzip2, git)."
 }
 
 $BashPath = Find-Bash -RequestedBashPath $BashPath
 $BashToolsDirectory = Get-BashToolsDirectory -Candidate $BashPath
 Write-Host "Using bash: $BashPath"
 Write-Host "Using Bash tool directory: $BashToolsDirectory"
-Write-Host "Required shell tools: rm, mv, cat, bzip2, git, python (preflight PASS)"
+Write-Host "Required shell tools: rm, mv, cat, bzip2, git (preflight PASS)"
+Write-Host "Using Python: $Python"
 
 # Verify/copy/download the EXACT dated Wikipedia snapshot before building.
 # The hash in daily_sources.json is the only acceptable content identity.
-$WikiIndexPath = & python $PinTool --lock $InputLockFile stage-wiki --repo-root $RepoRoot
+$WikiIndexPath = & $Python $PinTool --lock $InputLockFile stage-wiki --repo-root $RepoRoot
 if ($LASTEXITCODE -ne 0 -or -not $WikiIndexPath) {
     throw "Cannot stage the SHA256-locked Wikipedia index"
 }
@@ -230,7 +233,7 @@ if ($LASTEXITCODE -ne 0) { throw "Managed Mozcot patch application failed." }
 Write-Host "Managed merge_dictionaries.py patch applied: PASS"
 
 $ContractTest = Join-Path $PSScriptRoot "tests\test_merge_ut_patch.py"
-& python $ContractTest --script $MergeScript
+& $Python $ContractTest --script $MergeScript
 if ($LASTEXITCODE -ne 0) { throw "Patched merge_dictionaries.py contract test failed." }
 Write-Host "Mozcot dictionary patch contract: PASS"
 
@@ -351,13 +354,22 @@ if ($FirstNewline -lt 0 -or -not $Content.StartsWith('#!')) {
 $Content = $Content.Substring(0, $FirstNewline + 1) +
     "set -eo pipefail`n" + $Content.Substring($FirstNewline + 1)
 
+# make.sh runs a bare `python`, which macOS does not have. Run the Python
+# chosen above instead, passed in through MOZCOT_PYTHON.
+$PythonLinePattern = '(?m)^python (?=merge_dictionaries\.py mozcdic-ut\.txt\r?$)'
+$PythonLineCount = [System.Text.RegularExpressions.Regex]::Matches($Content, $PythonLinePattern).Count
+if ($PythonLineCount -ne 1) {
+    throw "Expected one make.sh python command, found $PythonLineCount. Upstream layout changed."
+}
+$Content = [System.Text.RegularExpressions.Regex]::Replace($Content, $PythonLinePattern, '"$MOZCOT_PYTHON" ')
+
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($MakePath, $Content, $Utf8NoBom)
 
 # The following edits affect ONLY the disposable merge-ut checkout.
 # Replace moving child clones with exact Git revisions, and disable
 # merge-ut's latest-Wikipedia RSS lookup in favor of the pinned index.
-& python $PinTool --lock $InputLockFile patch-staged-merge --make $MakePath --merge-script $MergeScript
+& $Python $PinTool --lock $InputLockFile patch-staged-merge --make $MakePath --merge-script $MergeScript
 if ($LASTEXITCODE -ne 0) { throw "Failed to lock child clones and Wikipedia index code" }
 
 $MergeDir = Join-Path $MergeRepo "src\merge"
@@ -371,8 +383,11 @@ $BaseDictFiles = @(Get-ChildItem -LiteralPath $DictionaryOssDir -File -Filter "d
 if ($BaseDictFiles.Count -eq 0) { throw "Mozcot base dictionaries not found: $DictionaryOssDir" }
 $PreviousDictionaryDir = [Environment]::GetEnvironmentVariable("MOZCOT_DICTIONARY_OSS_DIR", "Process")
 $PreviousWikiIndexPath = [Environment]::GetEnvironmentVariable("MOZCOT_JAWIKI_INDEX_BZ2", "Process")
+$PreviousPython = [Environment]::GetEnvironmentVariable("MOZCOT_PYTHON", "Process")
 $env:MOZCOT_JAWIKI_INDEX_BZ2 = $WikiIndexPath
 $env:MOZCOT_DICTIONARY_OSS_DIR = (Resolve-Path -LiteralPath $DictionaryOssDir).Path
+# Forward slashes so that MSYS / Git Bash on Windows can run the path too.
+$env:MOZCOT_PYTHON = $Python -replace '\\', '/'
 
 Write-Host "Running make.sh with Mozcot base dictionary..."
 $PreviousPath = $env:PATH
@@ -393,6 +408,7 @@ try {
     $env:PATH = $PreviousPath
     [Environment]::SetEnvironmentVariable("MOZCOT_DICTIONARY_OSS_DIR", $PreviousDictionaryDir, "Process")
     [Environment]::SetEnvironmentVariable("MOZCOT_JAWIKI_INDEX_BZ2", $PreviousWikiIndexPath, "Process")
+    [Environment]::SetEnvironmentVariable("MOZCOT_PYTHON", $PreviousPython, "Process")
 }
 
 # Fail before replacing existing output if any dependent source is unexpected.

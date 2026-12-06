@@ -11,6 +11,11 @@ skipped here. Each scenario runs with an empty temporary profile.
 
   session_matrix.py --binary=<session_handler_main> --scenarios=<file.json>
                     --out=<dir> [--only=a,b]
+  session_matrix.py --list --scenarios=<file.json>
+
+--list prints every scenario name of the file, variants expanded, one per
+line. verify.zsh uses it to send each --only name to the file that has it;
+the LiveEditor expands variants the same way.
 """
 import argparse
 import json
@@ -171,11 +176,18 @@ def run(scenario, binary, out):
 
 def main():
   ap = argparse.ArgumentParser()
-  ap.add_argument('--binary', required=True)
+  ap.add_argument('--binary')
   ap.add_argument('--scenarios', required=True)
-  ap.add_argument('--out', required=True)
+  ap.add_argument('--out')
   ap.add_argument('--only', default='')
+  ap.add_argument('--list', action='store_true')
   args = ap.parse_args()
+  if args.list:
+    for s in expand_variants(json.loads(Path(args.scenarios).read_text())):
+      print(s['name'])
+    return
+  if not args.binary or not args.out:
+    ap.error('--binary and --out are required')
   out = Path(args.out)
   if out.exists():
     sys.exit(f'refusing to reuse {out}')
