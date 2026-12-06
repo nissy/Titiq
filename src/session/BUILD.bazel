@@ -285,7 +285,10 @@ mozc_cc_test(
         "//zenz:unix_socket_path",
     ] + mozc_select(
         macos = [
+            "//base:file_util",
             "//base:process",
+            "//base:system_util",
+            "@com_google_absl//absl/time",
         ],
     ),
 )

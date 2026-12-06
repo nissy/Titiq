@@ -33,7 +33,9 @@
 #include <cstring>
 #include <string>
 
+#include "absl/base/const_init.h"
 #include "absl/base/no_destructor.h"
+#include "absl/base/thread_annotations.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
@@ -486,7 +488,31 @@ std::string GetMozcInstallDirFromRegistry() {
 }  // namespace
 #endif  // _WIN32
 
+namespace {
+
+ABSL_CONST_INIT absl::Mutex g_server_directory_for_testing_mutex(
+    absl::kConstInit);
+
+std::string& ServerDirectoryForTesting()
+    ABSL_EXCLUSIVE_LOCKS_REQUIRED(g_server_directory_for_testing_mutex) {
+  static absl::NoDestructor<std::string> directory;
+  return *directory;
+}
+
+}  // namespace
+
+void SystemUtil::SetServerDirectoryForTesting(absl::string_view path) {
+  absl::MutexLock lock(g_server_directory_for_testing_mutex);
+  ServerDirectoryForTesting() = std::string(path);
+}
+
 std::string SystemUtil::GetServerDirectory() {
+  {
+    absl::MutexLock lock(g_server_directory_for_testing_mutex);
+    if (!ServerDirectoryForTesting().empty()) {
+      return ServerDirectoryForTesting();
+    }
+  }
   if constexpr (port::IsLinuxBase() || port::IsWasm()) {
     return std::string(kMozcServerDir);
   }

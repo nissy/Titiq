@@ -63,18 +63,24 @@ tools/check.zsh
 ```
 
 It runs SwiftLint `--strict`, buildifier, the Bazel tests that the change can
-affect, and the pre-install check `tools/mozcot_verify/verify.zsh`. It ends
-with one PASS, FAIL or SKIP line per stage.
+affect, the pre-install check `tools/mozcot_verify/verify.zsh`, and `vm-e2e`:
+it installs the package in a throwaway macOS VM and types into TextEdit there
+(`tools/mozcot_vm/e2e_textedit.zsh`). It ends with one PASS, FAIL or SKIP line
+per stage.
 
 | Option | Effect |
 | :-- | :-- |
-| `--all` | Run every macOS test. |
+| `--all` | Run every macOS test, and `vm-e2e` whatever changed. |
 | `--base=<ref>` | Compare with `<ref>` instead of `main`. |
 | `--no-verify` | Skip `verify.zsh`. |
+| `--no-vm` | Skip `vm-e2e`. |
 | `--lint-only` | Run only SwiftLint and buildifier. |
 
-See [docs/mozcot_verification.md](docs/mozcot_verification.md) for the
-scenarios and their results.
+`vm-e2e` runs when something under `src/` or `tools/mozcot_vm/` changed. It
+is skipped when Tart or the golden VM is missing, or when two macOS VMs run
+already. See [docs/mozcot_vm.md](docs/mozcot_vm.md) to set it up, and
+[docs/mozcot_verification.md](docs/mozcot_verification.md) for the scenarios
+and their results.
 
 The GitHub Actions workflows run only when started by hand. Checks are run
 locally.

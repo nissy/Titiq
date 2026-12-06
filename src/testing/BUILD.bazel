@@ -79,8 +79,10 @@ mozc_cc_library(
     deps = [
         ":benchmark",
         ":gunit",
+        "//base:file_util",
         "//base:system_util",
         "//base/file:temp_dir",
+        "//zenz:unix_socket_path",
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status:statusor",

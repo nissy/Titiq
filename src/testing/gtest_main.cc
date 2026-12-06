@@ -32,20 +32,24 @@
 #include <crtdbg.h>
 #endif  // _WIN32
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif  // __APPLE__
+
 #include <cstddef>
-#include <optional>
 #include <string>
-#include <utility>
 
 #include "absl/flags/declare.h"
 #include "absl/flags/flag.h"
 #include "absl/log/check.h"
 #include "absl/status/statusor.h"
 #include "base/file/temp_dir.h"
+#include "base/file_util.h"
 #include "base/init_mozc.h"
 #include "base/system_util.h"
 #include "testing/benchmark.h"
 #include "testing/gunit.h"
+#include "zenz/zenz_unix_socket_path.h"
 
 ABSL_DECLARE_FLAG(std::string, log_dir);
 
@@ -65,16 +69,29 @@ int main(int argc, char** argv) {
   benchmark::Initialize(&argc, argv);
   const bool run_benchmarks = !benchmark::GetBenchmarkFilter().empty();
 
-  // Benchmarks must not use the installed IME's profile or default log path.
-  // Ordinary unit tests retain their existing setup and flag handling.
-  std::optional<mozc::TempDirectory> benchmark_profile;
-  if (run_benchmarks) {
-    auto profile = mozc::TempDirectory::Default().CreateTempDirectory();
-    CHECK_OK(profile);
-    benchmark_profile.emplace(*std::move(profile));
-    mozc::SystemUtil::SetUserProfileDirectory(benchmark_profile->path());
-    absl::SetFlag(&FLAGS_log_dir, benchmark_profile->path());
-  }
+  // Tests and benchmarks must not read the installed IME's user profile nor
+  // write to its default log directory (e.g. ~/Library/Logs/Mozc on macOS,
+  // which does not follow $HOME). Both point to a temporary directory under
+  // TEST_TMPDIR, which is removed when the tests finish. This has to happen
+  // before InitMozc, which opens the log file. --log_dir on the command line
+  // still takes precedence, and fixtures such as TestWithTempUserProfile
+  // replace the profile directory for each test.
+  absl::StatusOr<mozc::TempDirectory> test_profile =
+      mozc::TempDirectory::Default().CreateTempDirectory();
+  CHECK_OK(test_profile);
+  mozc::SystemUtil::SetUserProfileDirectory(test_profile->path());
+  absl::SetFlag(&FLAGS_log_dir, test_profile->path());
+#if defined(__APPLE__) && TARGET_OS_OSX
+  // Nor may they reach the installed IME's processes. The server directory
+  // points to a directory that does not exist, so that nothing installed can
+  // be launched (e.g. the Zenz scorer that CreateZenzClient() launches on
+  // demand), and the Zenz socket moves away from the installed scorer's fixed
+  // path under /tmp. Tests that need a scorer endpoint create their own.
+  mozc::SystemUtil::SetServerDirectoryForTesting(
+      mozc::FileUtil::JoinPath(test_profile->path(), "not_installed"));
+  mozc::zenz::SetZenzUnixSocketDirectoryForTesting(
+      mozc::FileUtil::JoinPath(test_profile->path(), "zenz"));
+#endif  // __APPLE__ && TARGET_OS_OSX
   mozc::InitMozc(usage, &argc, &argv);
   testing::InitGoogleTest(&argc, argv);
 

@@ -99,7 +99,9 @@ mozc_cc_test(
     }),
     deps = [
         ":llama_server_process",
+        "//base/file:temp_dir",
         "//testing:gunit_main",
+        "//testing:mozctest",
     ],
 )
 
@@ -168,7 +170,9 @@ mozc_cc_test(
     }),
     deps = [
         ":posix_runtime",
+        "//base/file:temp_dir",
         "//testing:gunit_main",
+        "//testing:mozctest",
         "//zenz:wire_protocol",
     ],
 )

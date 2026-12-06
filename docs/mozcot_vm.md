@@ -1,0 +1,161 @@
+# Installing and typing in a throwaway macOS VM
+
+`tools/mozcot_vm/` installs the package in a throwaway macOS virtual machine
+and types into a real app there. The Mac that runs it gets no IME, no input
+source and no settings changes. It is meant for automated checks, by a person
+or by an AI agent. It does not replace the final hands-on check on a real Mac
+(see [mozcot_verification.md](mozcot_verification.md)).
+
+Each run clones a prepared "golden" VM, starts it without a window, runs a
+script in it over SSH, copies the results out, then stops and deletes the
+clone. The clone is deleted also when the run fails or is interrupted.
+
+## What you need
+
+- An Apple silicon Mac with about 80 GB free. Tart keeps the downloaded image
+  in its cache (35 GB), and the local copy and the golden VM are about 35 GB
+  each (APFS clones share what has not changed).
+- [Tart](https://tart.run/quick-start/) 2.42 or later, licensed under
+  FSL-1.1-ALv2. Homebrew asks to trust the formula and its dependency
+  `softnet`; trust only these two:
+
+  ```sh
+  brew trust --formula openai/tools/tart
+  brew trust --formula openai/tools/softnet
+  brew install openai/tools/tart
+  ```
+
+- The Cirrus Labs vanilla macOS image (about 30 GB to download), built from
+  [vanilla-golden-gate.pkr.hcl](https://github.com/cirruslabs/macos-image-templates/blob/main/templates/vanilla-golden-gate.pkr.hcl):
+  automatic login, SSH and screen sharing on, the user `admin` with the
+  password `admin`, sudo without a password, Gatekeeper off, SIP on.
+
+  ```sh
+  tart clone ghcr.io/cirruslabs/macos-golden-gate-vanilla:latest mozcot-vanilla
+  ```
+
+- Xcode's `swiftc` (for `tis_tool`, a small input source tool) and the Bazel
+  setup of the README, to build the package.
+
+## Make the golden VM
+
+The golden VM is made in three steps, because some permissions can only be
+given by a person.
+
+```sh
+tools/mozcot_vm/make_golden.zsh prepare   # automatic, about 30 s
+tools/mozcot_vm/make_golden.zsh grant     # opens the VM in a window
+# ... give the permissions by hand, see below ...
+tools/mozcot_vm/make_golden.zsh finish    # checks them, saves mozcot-golden
+```
+
+`make_golden.zsh discard` deletes an unfinished VM. `prepare --force` starts
+again when `mozcot-golden` exists; `finish` then replaces it. Mozcot is not
+installed in the golden VM.
+
+`prepare` clones `mozcot-vanilla` to `mozcot-golden-build` (4 CPUs, 8 GB) and:
+
+- puts the key `~/.ssh/mozcot_vm_ed25519` (made if missing; no other key is
+  used) into the VM, using the password once through `expect`, then turns
+  SSH password login off;
+- turns Gatekeeper back on (`spctl --status`: `assessments enabled`).
+
+### Permissions given by hand
+
+To type into apps and take screenshots, scripts run over SSH need macOS
+privacy (TCC) permissions. For TCC, everything run over SSH is done by the
+responsible process `/usr/libexec/sshd-keygen-wrapper`. macOS keeps these
+permissions in databases that SIP protects: even `sudo sqlite3` cannot write
+them while SIP is on (the way Cirrus Labs' base image grants them needs SIP
+off). SIP stays on, so a person gives them once, in the VM's window:
+
+1. Automation: if a dialog asks whether "sshd-keygen-wrapper" may control
+   "System Events", click Allow.
+2. System Settings > Privacy & Security > Accessibility: turn on
+   "sshd-keygen-wrapper".
+3. System Settings > Privacy & Security > Screen & System Audio Recording:
+   turn on "sshd-keygen-wrapper". If it is not listed, click +, press
+   Cmd+Shift+G, type `/usr/libexec/sshd-keygen-wrapper` and add it.
+
+`grant` makes the requests so that the dialog appears and prints these
+steps. `finish` reads the system TCC database (read only) for Accessibility
+and Screen Recording, and checks all three by using them
+(`guest/tcc_check.zsh`); the user's TCC database, which holds Automation, is
+not readable over SSH on macOS 27. The permissions stay in every clone.
+
+**Making the golden VM again after a macOS update (a new vanilla image)
+needs these steps by hand again.**
+
+The current golden VM was also set to Japanese by hand (`AppleLanguages`
+`ja-JP`, `AppleLocale` `ja_JP`); the scripts do not do this. The check below
+looks for the Japanese text of a macOS dialog, so it needs this setting.
+
+## Run the check
+
+```sh
+tools/mozcot_vm/e2e_textedit.zsh          # or --pkg=<Mozc.pkg>
+```
+
+It builds the installable arm64 package (in its own Bazel output base, the
+default one with `-vm` appended), then in a throwaway VM
+(`guest/e2e_textedit.zsh`):
+
+1. installs it with `sudo installer` and runs
+   `Mozc.app/Contents/MacOS/Mozc --register_input_source`, as the package's
+   postinstall does after a GUI install (it skips this for command-line
+   installs);
+2. answers macOS's confirmation "“Mozcot”が“Mozcot”を有効にすることを
+   許可しますか?" (a sheet of System Settings) with 許可. The script clicks
+   only when the sheet's question is exactly this one and its buttons are
+   許可しない and 許可; any other sheet fails the run with a screenshot. It
+   does this only in the throwaway VM, never in the golden VM or on the Mac
+   that runs it;
+3. restarts the VM, because macOS loads the converter's LaunchAgent only at
+   login;
+4. opens a plain-text file in TextEdit, selects Hiragana (Mozcot) with
+   `tis_tool`, switches to Finder and back (an app takes up an input source
+   selected this way only when it is activated again), types `nihon` and
+   Return through System Events, saves with Cmd+S and passes if the file
+   holds `日本`. There is no Space: Mozcot converts as you type (live
+   conversion), so the composition already shows `日本`, and Space would move
+   to the next candidate (`にほん`). Return commits what is shown.
+
+Results go to `tools/mozcot_vm/out/<time>/` (git-ignored): `result.txt`,
+screenshots of each step, the installer log, the input sources, and on a
+failure the Mozc processes, logs, signature and system log. A run takes
+about 80 seconds after the build.
+
+To run another script in a throwaway VM:
+
+```sh
+tools/mozcot_vm/run.zsh [--put=<file>]... [--out=<dir>] [--wait=<s>] [--keep] \
+  <guest script> [args...]
+```
+
+The script runs with zsh as `admin` over SSH in `~/mozcot_vm/in/`, next to
+the `--put` files, with `MOZCOT_VM_OUT` naming a folder that is copied back
+to `--out`. Exit status 100 asks for a restart of the VM and a second run
+(`MOZCOT_VM_PASS` is then 2). Run commands directly, not through
+`launchctl asuser`, which fails over SSH. `--keep` leaves the stopped clone
+for a look with `tart run <name>`; delete it with `tart delete <name>`.
+
+macOS runs at most two macOS VMs at once. `run.zsh` fails when two run
+already, or waits up to `--wait` seconds for one to stop.
+
+## Security
+
+- The password `admin` is known to everyone who uses these images. The VMs
+  are on Tart's NAT network, which only this Mac reaches, and SSH in the
+  golden VM accepts only the key.
+- Each VM gets its own `known_hosts` file in
+  `~/Library/Application Support/mozcot-vm/`, deleted with the VM;
+  `~/.ssh/known_hosts` is not used. The host key is taken on the first
+  connection to a VM and checked on every later one.
+- SIP is on and Gatekeeper is on in the golden VM. The TCC permissions above
+  are given to `sshd-keygen-wrapper` in the VM only.
+- No folder, clipboard or audio is shared between this Mac and a VM. Files go
+  in and out with `scp` only.
+- Tart's VNC (`--vnc-experimental`) is not used: its server listens on every
+  network interface of this Mac, not only on localhost.
+- The VMs run without a window (`tart run --no-graphics`), except during
+  `make_golden.zsh grant` and `finish`.

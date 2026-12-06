@@ -71,6 +71,12 @@ class SystemUtil {
   // return the directory name where the mozc server exist.
   static std::string GetServerDirectory();
 
+  // Makes GetServerDirectory(), and so the paths of the server, the renderer
+  // and the tool, point to |path| instead of the installed application, so
+  // that unit tests cannot launch the installed binaries. An empty |path|
+  // restores the default. (for unit testing)
+  static void SetServerDirectoryForTesting(absl::string_view path);
+
   // return the path of the mozc server.
   static std::string GetServerPath();
 

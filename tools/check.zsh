@@ -3,18 +3,26 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # Runs every local check of a macOS change in one go: the lint that CI runs
-# (SwiftLint, buildifier), the Bazel tests that the change can affect, and the
-# pre-install check (tools/mozcot_verify/verify.zsh). It ends with one line per
-# stage and exits with status 1 if any stage failed. See
+# (SwiftLint, buildifier), the Bazel tests that the change can affect, the
+# pre-install check (tools/mozcot_verify/verify.zsh) and the install-and-type
+# check in a throwaway VM (tools/mozcot_vm/e2e_textedit.zsh). It ends with one
+# line per stage and exits with status 1 if any stage failed. See
 # docs/mozcot_verification.md.
 #
-#   check.zsh [--all | --base=<ref>] [--no-verify] [--lint-only]
+#   check.zsh [--all | --base=<ref>] [--no-verify] [--no-vm] [--lint-only]
 #
-#   --all        Run every macOS test instead of the affected ones.
+#   --all        Run every macOS test instead of the affected ones, and the
+#                VM check whatever changed.
 #   --base=<ref> Compare with `git merge-base HEAD <ref>` (default: main).
 #                Uncommitted and untracked files always count as changed.
 #   --no-verify  Skip verify.zsh.
+#   --no-vm      Skip the VM check.
 #   --lint-only  Run only SwiftLint and buildifier.
+#
+# The VM check runs when something under src/ or tools/mozcot_vm/ changed.
+# It is skipped, with the reason, when Tart or the golden VM
+# (tools/mozcot_vm/make_golden.zsh) is missing, or when two macOS VMs run
+# already (the most macOS allows).
 #
 # Environment: BAZEL (default: bazelisk or bazel on PATH), BAZEL_STARTUP_ARGS.
 # Qt is not needed.
@@ -51,14 +59,15 @@ readonly QT_TESTS=(
 die() { print -u2 -- "check: $*"; exit 2; }
 note() { print -- "check: $*"; }
 
-all=0 base=main run_verify=1 lint_only=0
+all=0 base=main run_verify=1 run_vm=1 lint_only=0
 for arg in "$@"; do
   case $arg in
     --all) all=1 ;;
     --base=*) base=${arg#--base=} ;;
     --no-verify) run_verify=0 ;;
+    --no-vm) run_vm=0 ;;
     --lint-only) lint_only=1 ;;
-    -h|--help) sed -n '2,21p' $0; exit 0 ;;
+    -h|--help) sed -n '2,29p' $0; exit 0 ;;
     *) die "unknown option: $arg (see --help)" ;;
   esac
 done
@@ -265,7 +274,7 @@ stage_test() {
   select_tests || return 1
   if (( ! ${#targets} )); then
     note "no test is affected by the change"
-    test_skipped=1
+    skip_reason="nothing affected"
     return 0
   fi
   note "running ${#targets} test(s)"
@@ -290,16 +299,59 @@ stage_verify() {
   $HERE/mozcot_verify/verify.zsh
 }
 
+# Installs the package in a throwaway VM and types into TextEdit. A simple
+# rule decides whether to run: any change under src/ (most of it can reach
+# the package) or tools/mozcot_vm/.
+stage_vm_e2e() {
+  if ! command -v tart >/dev/null; then
+    note "tart not found; see docs/mozcot_vm.md"
+    skip_reason="tart not found"
+    return 0
+  fi
+  local golden=${MOZCOT_VM_GOLDEN:-mozcot-golden}
+  if ! tart get $golden >/dev/null 2>&1; then
+    note "no golden VM $golden; see docs/mozcot_vm.md"
+    skip_reason="no golden VM $golden"
+    return 0
+  fi
+  if (( ! all )); then
+    local merge_base out
+    local -a changed
+    merge_base=$(git -C $ROOT merge-base HEAD $base) || return 1
+    out=$(git -C $ROOT diff --name-only --no-renames -z $merge_base -- src tools/mozcot_vm) ||
+      return 1
+    changed=(${(0)out})
+    out=$(git -C $ROOT ls-files --others --exclude-standard -z -- src tools/mozcot_vm) ||
+      return 1
+    changed+=(${(0)out})
+    if (( ! ${#changed} )); then
+      note "nothing under src/ or tools/mozcot_vm/ changed"
+      skip_reason="nothing affected"
+      return 0
+    fi
+  fi
+  # macOS runs at most two macOS VMs at a time; not a failure of the change.
+  local running
+  running=$(tart list --source local | awk 'NR > 1 && $NF == "running" { n++ } END { print n + 0 }')
+  if (( running >= 2 )); then
+    note "$running macOS VMs are running already (macOS allows 2)"
+    skip_reason="$running VMs running"
+    return 0
+  fi
+  $HERE/mozcot_vm/e2e_textedit.zsh
+}
+
 # Runs one stage and records its result.
 typeset -a results
 failed=0
 run() {
   local name=$1 fn=$2 start=$SECONDS
-  test_skipped=0
+  # A stage that decides not to run sets skip_reason and returns 0.
+  skip_reason=
   print -- "\n== $name"
   if $fn; then
-    if (( test_skipped )); then
-      results+="SKIP $name (nothing affected)"
+    if [[ -n $skip_reason ]]; then
+      results+="SKIP $name ($skip_reason)"
     else
       results+="PASS $name ($((SECONDS - start))s)"
     fi
@@ -317,12 +369,18 @@ run buildifier stage_buildifier
 if (( lint_only )); then
   skip "bazel test" --lint-only
   skip verify --lint-only
+  skip vm-e2e --lint-only
 else
   run "bazel test" stage_test
   if (( run_verify )); then
     run verify stage_verify
   else
     skip verify --no-verify
+  fi
+  if (( run_vm )); then
+    run vm-e2e stage_vm_e2e
+  else
+    skip vm-e2e --no-vm
   fi
 fi
 

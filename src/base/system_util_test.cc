@@ -100,6 +100,24 @@ TEST_F(SystemUtilTest, GetUserProfileDirectory) {
 #endif  // Platforms
 }
 
+TEST_F(SystemUtilTest, SetServerDirectoryForTesting) {
+  // gtest_main may already have replaced the directory; restore it at the end.
+  const std::string saved = SystemUtil::GetServerDirectory();
+  SystemUtil::SetServerDirectoryForTesting("");
+  const std::string installed = SystemUtil::GetServerDirectory();
+
+  SystemUtil::SetServerDirectoryForTesting("/nonexistent/mozc_server_dir");
+  EXPECT_EQ(SystemUtil::GetServerDirectory(), "/nonexistent/mozc_server_dir");
+  EXPECT_EQ(SystemUtil::GetServerPath().rfind("/nonexistent/mozc_server_dir",
+                                              0),
+            0);
+
+  SystemUtil::SetServerDirectoryForTesting("");
+  EXPECT_EQ(SystemUtil::GetServerDirectory(), installed);
+
+  SystemUtil::SetServerDirectoryForTesting(saved == installed ? "" : saved);
+}
+
 #if defined(__linux__) && !defined(__ANDROID__)
 TEST_F(SystemUtilTest, LinuxInstallationPathsAreMozcotSpecific) {
   EXPECT_EQ(SystemUtil::GetServerDirectory(), "/usr/lib/mozcot");

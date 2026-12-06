@@ -4,7 +4,12 @@
 #include <cstdlib>
 #include <string>
 
+#include "absl/base/const_init.h"
+#include "absl/base/no_destructor.h"
+#include "absl/base/thread_annotations.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/string_view.h"
+#include "absl/synchronization/mutex.h"
 
 #if !defined(_WIN32)
 #include <sys/un.h>
@@ -18,6 +23,14 @@
 namespace mozc {
 namespace zenz {
 namespace {
+
+ABSL_CONST_INIT absl::Mutex g_directory_for_testing_mutex(absl::kConstInit);
+
+std::string& DirectoryForTesting()
+    ABSL_EXCLUSIVE_LOCKS_REQUIRED(g_directory_for_testing_mutex) {
+  static absl::NoDestructor<std::string> directory;
+  return *directory;
+}
 
 #if defined(__linux__)
 // Reject dot components as well as repeated separators.  The runtime root
@@ -69,6 +82,12 @@ std::string GetValidatedRuntimeRoot() {
 }  // namespace
 
 std::string GetZenzUnixSocketDirectory() {
+  {
+    absl::MutexLock lock(g_directory_for_testing_mutex);
+    if (!DirectoryForTesting().empty()) {
+      return DirectoryForTesting();
+    }
+  }
 #if defined(_WIN32)
   return "";
 #elif defined(__linux__)
@@ -105,6 +124,11 @@ bool IsValidZenzUnixSocketPath(const absl::string_view socket_path) {
          socket_path.find('\0') == absl::string_view::npos &&
          socket_path.size() < sizeof(sockaddr_un::sun_path);
 #endif  // _WIN32
+}
+
+void SetZenzUnixSocketDirectoryForTesting(const absl::string_view directory) {
+  absl::MutexLock lock(g_directory_for_testing_mutex);
+  DirectoryForTesting() = std::string(directory);
 }
 
 }  // namespace zenz

@@ -68,16 +68,25 @@ tools/check.zsh
 ```
 
 It runs, in order: SwiftLint `--strict` and buildifier as CI does, the Bazel
-tests the change can affect (`-c opt --config=oss_macos`), and `verify.zsh`.
-The change is everything since `git merge-base HEAD main` plus uncommitted
-and untracked files. It ends with one PASS, FAIL or SKIP line per stage and
-exits with status 1 if any stage failed. Qt is not needed.
+tests the change can affect (`-c opt --config=oss_macos`), `verify.zsh`, and
+`vm-e2e`. The change is everything since `git merge-base HEAD main` plus
+uncommitted and untracked files. It ends with one PASS, FAIL or SKIP line per
+stage and exits with status 1 if any stage failed. Qt is not needed.
+
+`vm-e2e` runs `tools/mozcot_vm/e2e_textedit.zsh`: it builds the installable
+package, installs it in a throwaway macOS VM, and types `nihon` and Return
+into TextEdit there, expecting `日本` (see [mozcot_vm.md](mozcot_vm.md)). It
+runs when anything under `src/` or `tools/mozcot_vm/` changed, and takes
+about 80 seconds plus the package build. It is skipped, with the reason on
+its line, when Tart or the golden VM `mozcot-golden` is missing, or when two
+macOS VMs run already (the most macOS allows).
 
 | Option | Effect |
 | :-- | :-- |
-| `--all` | Run every macOS test. |
+| `--all` | Run every macOS test, and `vm-e2e` whatever changed. |
 | `--base=<ref>` | Compare with `<ref>` instead of `main`. |
 | `--no-verify` | Skip `verify.zsh`. |
+| `--no-vm` | Skip `vm-e2e`. |
 | `--lint-only` | Run only SwiftLint and buildifier. |
 
 SwiftLint and buildifier come from Homebrew. The script warns when their

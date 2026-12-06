@@ -25,6 +25,12 @@ std::string GetZenzUnixSocketPath();
 // socket address structure without truncation.
 bool IsValidZenzUnixSocketPath(absl::string_view socket_path);
 
+// Makes GetZenzUnixSocketDirectory() return |directory| instead of the
+// installed scorer's endpoint, so that unit tests can neither reach the scorer
+// of the installed IME nor make the client launch it. An empty |directory|
+// restores the default. (for unit testing)
+void SetZenzUnixSocketDirectoryForTesting(absl::string_view directory);
+
 }  // namespace zenz
 }  // namespace mozc
 
