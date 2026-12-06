@@ -259,6 +259,23 @@ void Cleanup(const std::string& directory) {
   ::rmdir(directory.c_str());
 }
 
+// The socket path has to fit in sockaddr_un::sun_path (104 bytes on macOS),
+// and Bazel's TEST_TMPDIR is longer than that, so the endpoint directory is
+// created directly under /tmp. It is removed when the test ends, also when an
+// assertion ends the test early.
+class ScopedTestDirectory final {
+ public:
+  ScopedTestDirectory() : path_(MakeTestDirectory()) { Cleanup(path_); }
+  ~ScopedTestDirectory() { Cleanup(path_); }
+  ScopedTestDirectory(const ScopedTestDirectory&) = delete;
+  ScopedTestDirectory& operator=(const ScopedTestDirectory&) = delete;
+
+  const std::string& path() const { return path_; }
+
+ private:
+  const std::string path_;
+};
+
 int ConnectUnixSocket(const std::string& socket_path) {
   const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
   if (fd < 0 || !DisableSigPipe(fd)) {
@@ -351,8 +368,8 @@ TEST(LlamaBackendIntegrationTest, ForwardsUnixSocketRequestToLlamaHttp) {
     return SendAll(fd, response);
   }));
 
-  const std::string directory = MakeTestDirectory();
-  Cleanup(directory);
+  const ScopedTestDirectory test_directory;
+  const std::string& directory = test_directory.path();
   const std::string socket_path = directory + "/scorer.sock";
 
   LlamaBackendOptions options;
@@ -386,7 +403,6 @@ TEST(LlamaBackendIntegrationTest, ForwardsUnixSocketRequestToLlamaHttp) {
 
   llama.Join();
   EXPECT_TRUE(llama.ok());
-  Cleanup(directory);
 }
 
 // The scorer serves requests serially. Once the Unix caller has gone away,
@@ -410,8 +426,8 @@ TEST(LlamaBackendIntegrationTest, UnixDisconnectAbortsHttpWait) {
     return ::recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 0;
   }));
 
-  const std::string directory = MakeTestDirectory();
-  Cleanup(directory);
+  const ScopedTestDirectory test_directory;
+  const std::string& directory = test_directory.path();
   const std::string socket_path = directory + "/scorer.sock";
   LlamaBackendOptions options;
   options.port = llama.port();
@@ -471,7 +487,6 @@ TEST(LlamaBackendIntegrationTest, UnixDisconnectAbortsHttpWait) {
   EXPECT_TRUE(finished_early);
   EXPECT_TRUE(server_ok);
   EXPECT_TRUE(llama.ok());
-  Cleanup(directory);
 }
 
 TEST(LlamaBackendIntegrationTest, MapsHttpErrorsAndTimeoutsToWireStatus) {

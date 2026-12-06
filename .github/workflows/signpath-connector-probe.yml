@@ -4,6 +4,7 @@
 # independently establish build provenance for SignPath origin verification.
 name: SignPath legacy connector probe (existing x64 MSI, TEST ONLY)
 
+# Automatic triggers are off: CI runs locally with tools/check.zsh. See git history to restore them.
 on:
   workflow_dispatch:
 

@@ -1,7 +1,8 @@
 name: CI for Lint checks
 
-# Run on push.
-on: push
+# Automatic triggers are off: CI runs locally with tools/check.zsh. See git history to restore them.
+on:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -51,5 +52,5 @@ jobs:
       - name: Run
         working-directory: ./src
         run: |
-          go install github.com/bazelbuild/buildtools/buildifier@latest
+          go install github.com/bazel-contrib/buildtools/v10/buildifier@v10.2.0
           $(go env GOPATH)/bin/buildifier --mode=diff -r .

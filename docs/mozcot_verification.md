@@ -21,12 +21,20 @@ It builds the two checkers, runs every scenario and ends with one line, for
 example `RESULT PASS: 18 passed, 0 failed, 1 known/fixed/skipped`. It exits
 with status 1 if anything failed. It takes about 80 seconds when little has
 changed. `BAZEL` selects the Bazel binary and `BAZEL_STARTUP_ARGS` adds startup
-options; `MOZC_QT_PATH` points at Qt when `src/third_party/qt` is absent.
+options. It runs `session_matrix.py` with `python3.12` if there is one
+(`~/.local/bin` first), otherwise `python3`.
+
+The checkers are built in their own Bazel output base: the default one (`bazel
+info output_base`) with `-verify` appended, or `MOZCOT_VERIFY_OUTPUT_BASE` if
+set. Their `--define` (see below) would otherwise discard the analysis cache
+of ordinary builds and tests each time the two alternate. The first run builds
+everything there once. This keeps a second Bazel server running, which uses
+its own memory. `src/bazel-bin` is not changed.
 
 | Option | Effect |
 | :-- | :-- |
-| `--no-build` | Reuse the last build. |
-| `--only=spelling,typo_learning` | Run only these scenarios. A base name includes all of its variants. |
+| `--no-build` | Reuse the last build in the same output base. |
+| `--only=spelling,typo_learning` | Run only these scenarios. A base name includes all of its variants. Each checker gets the names its file has and is not run if it has none; a name that none of the files being run has is an error. |
 | `--session-only`, `--editor-only` | Run one of the two checkers. |
 | `--editor=<file.json>`, `--session=<file.json>` | Use another scenario file, for example one in `tools/mozcot_verify/local/`. |
 
@@ -50,6 +58,39 @@ kept. Each run holds:
   `capture` step.
 
 Look at the PNGs as well as the result line.
+
+## Run every local check
+
+To run the lint, the tests and this check together before review:
+
+```bash
+tools/check.zsh
+```
+
+It runs, in order: SwiftLint `--strict` and buildifier as CI does, the Bazel
+tests the change can affect (`-c opt --config=oss_macos`), `verify.zsh`, and
+`vm-e2e`. The change is everything since `git merge-base HEAD main` plus
+uncommitted and untracked files. It ends with one PASS, FAIL or SKIP line per
+stage and exits with status 1 if any stage failed. Qt is not needed.
+
+`vm-e2e` runs `tools/mozcot_vm/e2e_textedit.zsh`: it builds the installable
+package, installs it in a throwaway macOS VM, and types `nihon` and Return
+into TextEdit there, expecting `日本` (see [mozcot_vm.md](mozcot_vm.md)). It
+runs when anything under `src/` or `tools/mozcot_vm/` changed, and takes
+about 80 seconds plus the package build. It is skipped, with the reason on
+its line, when Tart or the golden VM `mozcot-golden` is missing, or when two
+macOS VMs run already (the most macOS allows).
+
+| Option | Effect |
+| :-- | :-- |
+| `--all` | Run every macOS test, and `vm-e2e` whatever changed. |
+| `--base=<ref>` | Compare with `<ref>` instead of `main`. |
+| `--no-verify` | Skip `verify.zsh`. |
+| `--no-vm` | Skip `vm-e2e`. |
+| `--lint-only` | Run only SwiftLint and buildifier. |
+
+SwiftLint and buildifier come from Homebrew. The script warns when their
+versions differ from the ones CI pins (SwiftLint 0.61.0, buildifier 10.2.0).
 
 ## The two checkers
 

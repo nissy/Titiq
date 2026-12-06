@@ -1661,6 +1661,9 @@ TEST_F(SessionHandlerTest, DictionaryCostDedicatedRequestUnavailableEngine) {
 namespace {
 // Keep this endpoint completely separate from the installed Converter. The
 // existing gunit_main provides a temporary profile for the dictionary engine.
+// The socket path has to fit in sockaddr_un::sun_path (104 bytes on macOS),
+// and Bazel's TEST_TMPDIR is longer than that, so the endpoint directory is
+// created directly under /tmp and removed by the destructor.
 struct PrivateCostEndpoint {
   std::string directory;
   std::string path;

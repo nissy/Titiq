@@ -30,6 +30,10 @@ void Check(bool ok, const char* label) {
   if (!ok) std::exit(1);
 }
 
+// The socket path has to fit in sockaddr_un::sun_path (104 bytes), and
+// Bazel's TEST_TMPDIR is longer than that, so the endpoint directory is
+// created directly under /tmp. main() keeps the fixture in a static so that
+// the std::exit() in Check() also removes it; a forked child leaves it alone.
 struct Fixture {
   Fixture() {
     char pattern[] = "/private/tmp/mozcot-cost-service.XXXXXX";
@@ -39,12 +43,14 @@ struct Fixture {
     path = directory + "/session.sock";
   }
   ~Fixture() {
+    if (getpid() != owner) return;
     unlink(path.c_str());
     unlink((path + ".lock").c_str());
     rmdir(directory.c_str());
   }
   std::string directory;
   std::string path;
+  const pid_t owner = getpid();
 };
 
 int ConnectIncomplete(const std::string& path) {
@@ -69,7 +75,7 @@ int main() {
   char image[PROC_PIDPATHINFO_MAXSIZE] = {};
   Check(proc_pidpath(getpid(), image, sizeof(image)) > 0, "SelfImageKnown");
   const cost::Peer peer{image, getpid()};
-  Fixture fixture;
+  static Fixture fixture;
   {
     // A disabled auxiliary endpoint must not alter ordinary command handling.
     MacDictionaryCostService disabled;

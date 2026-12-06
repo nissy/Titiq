@@ -1,0 +1,389 @@
+#!/bin/zsh
+# Copyright 2026 Mozcot contributors.
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# Runs every local check of a macOS change in one go: the lint that CI runs
+# (SwiftLint, buildifier), the Bazel tests that the change can affect, the
+# pre-install check (tools/mozcot_verify/verify.zsh) and the install-and-type
+# check in a throwaway VM (tools/mozcot_vm/e2e_textedit.zsh). It ends with one
+# line per stage and exits with status 1 if any stage failed. See
+# docs/mozcot_verification.md.
+#
+#   check.zsh [--all | --base=<ref>] [--no-verify] [--no-vm] [--lint-only]
+#
+#   --all        Run every macOS test instead of the affected ones, and the
+#                VM check whatever changed.
+#   --base=<ref> Compare with `git merge-base HEAD <ref>` (default: main).
+#                Uncommitted and untracked files always count as changed.
+#   --no-verify  Skip verify.zsh.
+#   --no-vm      Skip the VM check.
+#   --lint-only  Run only SwiftLint and buildifier.
+#
+# The VM check runs when something under src/ or tools/mozcot_vm/ changed.
+# It is skipped, with the reason, when Tart or the golden VM
+# (tools/mozcot_vm/make_golden.zsh) is missing, or when two macOS VMs run
+# already (the most macOS allows).
+#
+# Environment: BAZEL (default: bazelisk or bazel on PATH), BAZEL_STARTUP_ARGS.
+# Qt is not needed.
+
+emulate -L zsh
+setopt err_exit no_unset pipe_fail extended_glob
+
+readonly HERE=${0:A:h}
+readonly ROOT=${HERE:h}
+readonly SRC_DIR=$ROOT/src
+readonly MOZC_LOG_DIR=$HOME/Library/Logs/Mozc
+
+# Keep these in step with .github/workflows/lint.yaml.
+readonly SWIFTLINT_VERSION=0.61.0
+readonly BUILDIFIER_VERSION=10.2.0
+
+# The options the tests are built with: the same as the shipped IME.
+# verify.zsh adds a --define and builds in its own output base, so running it
+# does not discard the analysis cache of these tests. --config=oss_macos also
+# applies .bazelrc's `test:macos_env --test_tag_filters=-nomac`.
+readonly BAZEL_OPTS=(-c opt --config=oss_macos)
+
+# Tests that are left out of every run because they cannot be analysed
+# without Qt, which is no longer installed (and is to be removed):
+#   config_dialog_persistence_test  needs @qt_mac//:QtPrintSupport_mac.
+#   qt_build_test                   is Linux-only and builds the Qt renderer.
+# If another test starts to need Qt, the cquery below fails and names it; add
+# it here.
+readonly QT_TESTS=(
+  //gui/config_dialog:config_dialog_persistence_test
+  //renderer/qt:qt_build_test
+)
+
+die() { print -u2 -- "check: $*"; exit 2; }
+note() { print -- "check: $*"; }
+
+all=0 base=main run_verify=1 run_vm=1 lint_only=0
+for arg in "$@"; do
+  case $arg in
+    --all) all=1 ;;
+    --base=*) base=${arg#--base=} ;;
+    --no-verify) run_verify=0 ;;
+    --no-vm) run_vm=0 ;;
+    --lint-only) lint_only=1 ;;
+    -h|--help) sed -n '2,29p' $0; exit 0 ;;
+    *) die "unknown option: $arg (see --help)" ;;
+  esac
+done
+
+TMP=$(mktemp -d -t mozcot_check)
+trap 'rm -rf -- $TMP' EXIT
+
+# Prints how to install a missing tool and fails.
+need() {
+  local tool=$1
+  command -v $tool >/dev/null && return 0
+  print -u2 -- "check: $tool not found. Install it with: brew install $tool"
+  return 1
+}
+
+# Warns when the local tool is not the version CI pins.
+check_version() {
+  local tool=$1 want=$2 have=$3
+  if [[ -z $have ]]; then
+    print -u2 -- "check: warning: cannot tell the $tool version; CI uses $want"
+  elif [[ $have != $want ]]; then
+    print -u2 -- "check: warning: $tool is $have; CI uses $want"
+  fi
+}
+
+stage_swiftlint() {
+  need swiftlint || return 1
+  check_version swiftlint $SWIFTLINT_VERSION "$(swiftlint version 2>/dev/null || true)"
+  # The same file list as CI: tracked and untracked, not ignored.
+  local out f
+  local -a files
+  out=$(git -C $ROOT ls-files -z --cached --others --exclude-standard -- '*.swift') || return 1
+  for f in ${(0)out}; do
+    [[ -e $ROOT/$f ]] && files+=$f   # skip files deleted in the work tree
+  done
+  if (( ! ${#files} )); then
+    note "no Swift files"
+    return 0
+  fi
+  (cd $ROOT && swiftlint lint --strict -- $files)
+}
+
+buildifier_version() {
+  local v
+  v=$(buildifier --version 2>/dev/null | sed -n 's/^buildifier version: *//p')
+  # Builds made with `go install` or Homebrew report "redacted"; ask Homebrew.
+  if [[ $v != [0-9]* ]] && command -v brew >/dev/null &&
+     [[ ${$(command -v buildifier):A} == ${$(brew --prefix):A}/* ]]; then
+    v=$(brew list --versions buildifier 2>/dev/null | awk '{print $2}')
+    v=${v%_<->}
+  fi
+  [[ $v == [0-9]* ]] && print -- $v
+  return 0
+}
+
+stage_buildifier() {
+  need buildifier || return 1
+  check_version buildifier $BUILDIFIER_VERSION "$(buildifier_version)"
+  (cd $SRC_DIR && buildifier --mode=diff -r .)
+}
+
+bz() { "$bazel" ${=BAZEL_STARTUP_ARGS:-} "$@"; }
+
+# Runs a Bazel query command; shows its log only when it fails.
+bz_query() {
+  local log=$TMP/query.log
+  if ! bz "$@" 2>$log; then
+    cat $log >&2
+    return 1
+  fi
+}
+
+# Prints the Bazel package (relative to src/) of a path relative to src/:
+# the nearest directory with a BUILD file. Empty output: none.
+package_of() {
+  local dir=${1:h}
+  while true; do
+    [[ $dir == . ]] && dir=
+    if [[ -f $SRC_DIR/${dir:+$dir/}BUILD.bazel || -f $SRC_DIR/${dir:+$dir/}BUILD ]]; then
+      print -r -- "pkg:$dir"
+      return 0
+    fi
+    [[ -z $dir ]] && return 0
+    dir=${dir:h}
+  done
+}
+
+# Prints a Python 3 to run the graph walk with; python3.12 first, because
+# the system python3 can be old.
+find_python() {
+  local p
+  for p in $HOME/.local/bin/python3.12 ${commands[python3.12]:-} ${commands[python3]:-}; do
+    [[ -x $p ]] && { print -- $p; return 0; }
+  done
+  print -u2 -- "check: python3 not found"
+  return 1
+}
+
+# Finds the tests to run, into the array `targets`. A change to the build
+# setup selects every test.
+select_tests() {
+  # The universe is every macOS test: tests(//...) without those tagged
+  # nomac (as .bazelrc's test_tag_filters) or manual (as //... skips them),
+  # and without QT_TESTS. Why this set:
+  # - `query` (not cquery) lists tests without analysing them, so //...
+  #   is safe here even though //gui/... has Qt targets.
+  # - `query rdeps(...)` cannot be used: it is not configuration-aware, so it
+  #   follows every select() branch into packages that are absent from this
+  #   tree (//data_manager/android, //supplemental_model, Qt).
+  # - `cquery` resolves select() for macOS, but //... (or //gui/..., //mac/...)
+  #   as its universe analyses targets that fail without Qt or that are
+  #   broken on macOS (e.g. //mac:keystone_install). An explicit list of
+  #   tests analyses only what those tests use.
+  local -a universe
+  universe=(${(f)"$(bz_query query --output=label \
+    'tests(//...) except attr(tags, "\bnomac\b|\bmanual\b", tests(//...))')"}) || return 1
+  universe=(${universe:|QT_TESTS})
+
+  if (( all )); then
+    targets=($universe)
+    return 0
+  fi
+
+  local merge_base
+  merge_base=$(git -C $ROOT merge-base HEAD $base) || return 1
+  local out
+  local -a changed
+  out=$(git -C $ROOT diff --name-only --no-renames -z $merge_base -- src) || return 1
+  changed=(${(0)out})
+  out=$(git -C $ROOT ls-files --others --exclude-standard -z -- src) || return 1
+  changed+=(${(0)out})
+  changed=(${(u)changed})
+  note "${#changed} changed file(s) under src/ since ${merge_base[1,9]} ($base)"
+
+  # Map each file to labels: an existing file to its own label; a BUILD file
+  # or a deleted file to every target of its package.
+  local f rel pkg
+  local -a file_labels whole_pkgs
+  for f in $changed; do
+    rel=${f#src/}
+    case $rel in
+      # .bazeliskrc pins the Bazel version (USE_BAZEL_VERSION); .bazelignore
+      # decides which packages exist.
+      (MODULE.bazel|MODULE.bazel.lock|.bazelrc|.bazeliskrc|.bazelversion|.bazelignore|*.bzl|bazel/*)
+        note "$f changes the build setup; running every test"
+        targets=($universe)
+        return 0 ;;
+    esac
+    pkg=$(package_of $rel)
+    [[ -n $pkg ]] || continue
+    pkg=${pkg#pkg:}
+    if [[ ${rel:t} == (BUILD|BUILD.bazel) || ! -e $SRC_DIR/$rel ]]; then
+      whole_pkgs+=$pkg
+    else
+      file_labels+="//$pkg:${rel#${pkg:+$pkg/}}"
+    fi
+  done
+  if (( ! ${#file_labels} && ! ${#whole_pkgs} )); then
+    targets=()
+    return 0
+  fi
+
+  # Walk the dependency graph backwards from the changed files to the tests.
+  # cquery's own rdeps() is not used: here it reports a select() condition
+  # (//:compiler_msvc_like) as depending on //zenz:wire_protocol, and through
+  # it selects nearly every test for any change. The graph of configured
+  # targets from deps() has no such edge. Tool and implicit dependencies
+  # stay in, so a change to a generator selects the tests of its output.
+  local graph=$TMP/deps.dot
+  bz_query cquery $BAZEL_OPTS --output=graph --nograph:factored \
+    "deps(set($universe))" >$graph || return 1
+  local python
+  python=$(find_python) || return 1
+  targets=(${(f)"$(print -l -- $universe | $python -I -c '
+import collections, re, sys
+graph, labels, pkgs = sys.argv[1], set(sys.argv[2].split()), sys.argv[3].split()
+tests = set(sys.stdin.read().split())
+rdeps = collections.defaultdict(set)
+for line in open(graph):
+    m = re.match(r"\s*\"([^\"]+)\" -> \"([^\"]+)\"", line)
+    if m:
+        rdeps[m.group(2)].add(m.group(1))
+        rdeps[m.group(1)]  # make every node a key, tests included
+label = lambda node: node.split(" ")[0]
+# A changed file that no rule uses (a README) matches no node.
+todo = [n for n in rdeps if label(n) in labels or
+        any(label(n).startswith("//%s:" % p) for p in pkgs)]
+seen = set(todo)
+while todo:
+    for n in rdeps[todo.pop()] - seen:
+        seen.add(n)
+        todo.append(n)
+print("\n".join(sorted({label(n) for n in seen} & tests)))
+' $graph "$file_labels" "${(u)whole_pkgs}")"}) || return 1
+  return 0
+}
+
+stage_test() {
+  bazel=${BAZEL:-$(command -v bazelisk || command -v bazel || true)}
+  [[ -n $bazel ]] || { print -u2 -- "check: set BAZEL to the bazel binary"; return 1; }
+  cd $SRC_DIR
+
+  local -a targets
+  select_tests || return 1
+  if (( ! ${#targets} )); then
+    note "no test is affected by the change"
+    skip_reason="nothing affected"
+    return 0
+  fi
+  note "running ${#targets} test(s)"
+
+  # Tests write *_test.log into the IME's log folder. Remove the ones this run
+  # creates; logs that were there before are left alone.
+  local -a logs_before logs_after
+  logs_before=($MOZC_LOG_DIR/*_test.log(N))
+  local rc=0
+  bz test $BAZEL_OPTS --skip_incompatible_explicit_targets --test_output=errors \
+    --output_filter=DONT_MATCH_ANYTHING -- $targets || rc=1
+  logs_after=($MOZC_LOG_DIR/*_test.log(N))
+  logs_after=(${logs_after:|logs_before})
+  if (( ${#logs_after} )); then
+    rm -f -- $logs_after
+    note "removed ${#logs_after} new test log(s) from $MOZC_LOG_DIR"
+  fi
+  return $rc
+}
+
+stage_verify() {
+  $HERE/mozcot_verify/verify.zsh
+}
+
+# Installs the package in a throwaway VM and types into TextEdit. A simple
+# rule decides whether to run: any change under src/ (most of it can reach
+# the package) or tools/mozcot_vm/.
+stage_vm_e2e() {
+  if ! command -v tart >/dev/null; then
+    note "tart not found; see docs/mozcot_vm.md"
+    skip_reason="tart not found"
+    return 0
+  fi
+  local golden=${MOZCOT_VM_GOLDEN:-mozcot-golden}
+  if ! tart get $golden >/dev/null 2>&1; then
+    note "no golden VM $golden; see docs/mozcot_vm.md"
+    skip_reason="no golden VM $golden"
+    return 0
+  fi
+  if (( ! all )); then
+    local merge_base out
+    local -a changed
+    merge_base=$(git -C $ROOT merge-base HEAD $base) || return 1
+    out=$(git -C $ROOT diff --name-only --no-renames -z $merge_base -- src tools/mozcot_vm) ||
+      return 1
+    changed=(${(0)out})
+    out=$(git -C $ROOT ls-files --others --exclude-standard -z -- src tools/mozcot_vm) ||
+      return 1
+    changed+=(${(0)out})
+    if (( ! ${#changed} )); then
+      note "nothing under src/ or tools/mozcot_vm/ changed"
+      skip_reason="nothing affected"
+      return 0
+    fi
+  fi
+  # macOS runs at most two macOS VMs at a time; not a failure of the change.
+  local running
+  running=$(tart list --source local | awk 'NR > 1 && $NF == "running" { n++ } END { print n + 0 }')
+  if (( running >= 2 )); then
+    note "$running macOS VMs are running already (macOS allows 2)"
+    skip_reason="$running VMs running"
+    return 0
+  fi
+  $HERE/mozcot_vm/e2e_textedit.zsh
+}
+
+# Runs one stage and records its result.
+typeset -a results
+failed=0
+run() {
+  local name=$1 fn=$2 start=$SECONDS
+  # A stage that decides not to run sets skip_reason and returns 0.
+  skip_reason=
+  print -- "\n== $name"
+  if $fn; then
+    if [[ -n $skip_reason ]]; then
+      results+="SKIP $name ($skip_reason)"
+    else
+      results+="PASS $name ($((SECONDS - start))s)"
+    fi
+  else
+    results+="FAIL $name ($((SECONDS - start))s)"
+    failed=1
+  fi
+  cd $ROOT
+}
+skip() { results+="SKIP $1 ($2)"; }
+
+cd $ROOT
+run swiftlint stage_swiftlint
+run buildifier stage_buildifier
+if (( lint_only )); then
+  skip "bazel test" --lint-only
+  skip verify --lint-only
+  skip vm-e2e --lint-only
+else
+  run "bazel test" stage_test
+  if (( run_verify )); then
+    run verify stage_verify
+  else
+    skip verify --no-verify
+  fi
+  if (( run_vm )); then
+    run vm-e2e stage_vm_e2e
+  else
+    skip vm-e2e --no-vm
+  fi
+fi
+
+print -- "\n== summary"
+print -l -- $results
+exit $failed

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -14,7 +15,9 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include "base/file/temp_dir.h"
 #include "testing/gunit.h"
+#include "testing/mozctest.h"
 #include "zenz/zenz_wire_protocol.h"
 
 namespace mozc {
@@ -63,28 +66,14 @@ std::string GuardPath() {
 
 class TemporaryModel final {
  public:
-  TemporaryModel() {
-    char path[] = "/tmp/mozc_posix_runtime_model_XXXXXX";
-    const int fd = ::mkstemp(path);
-    if (fd >= 0) {
-      constexpr char kContents[] = "test model";
-      const ssize_t ignored = ::write(fd, kContents, sizeof(kContents) - 1);
-      static_cast<void>(ignored);
-      ::close(fd);
-      path_ = path;
-    }
+  TemporaryModel() : file_(testing::MakeTempFileOrDie()) {
+    std::ofstream(file_.path(), std::ios::binary) << "test model";
   }
 
-  ~TemporaryModel() {
-    if (!path_.empty()) {
-      ::unlink(path_.c_str());
-    }
-  }
-
-  const std::string& path() const { return path_; }
+  const std::string& path() const { return file_.path(); }
 
  private:
-  std::string path_;
+  TempFile file_;
 };
 
 std::string MakeTestDirectory() {
@@ -98,6 +87,23 @@ void Cleanup(const std::string& directory) {
   ::unlink((directory + "/scorer.lock").c_str());
   ::rmdir(directory.c_str());
 }
+
+// The socket path has to fit in sockaddr_un::sun_path (104 bytes on macOS),
+// and Bazel's TEST_TMPDIR is longer than that, so the endpoint directory is
+// created directly under /tmp. It is removed when the test ends, also when an
+// assertion ends the test early.
+class ScopedTestDirectory final {
+ public:
+  ScopedTestDirectory() : path_(MakeTestDirectory()) { Cleanup(path_); }
+  ~ScopedTestDirectory() { Cleanup(path_); }
+  ScopedTestDirectory(const ScopedTestDirectory&) = delete;
+  ScopedTestDirectory& operator=(const ScopedTestDirectory&) = delete;
+
+  const std::string& path() const { return path_; }
+
+ private:
+  const std::string path_;
+};
 
 bool WriteAll(int fd, const void* data, size_t size) {
   const uint8_t* current = static_cast<const uint8_t*>(data);
@@ -177,8 +183,8 @@ TEST(PosixScorerRuntimeTest, ServesZenzRequestThroughManagedChild) {
   ASSERT_FALSE(model.path().empty());
   ASSERT_FALSE(TestHelperPath().empty());
 
-  const std::string directory = MakeTestDirectory();
-  Cleanup(directory);
+  const ScopedTestDirectory test_directory;
+  const std::string& directory = test_directory.path();
   const std::string socket_path = directory + "/scorer.sock";
 
   {
@@ -241,15 +247,14 @@ TEST(PosixScorerRuntimeTest, ServesZenzRequestThroughManagedChild) {
   }
 
   EXPECT_NE(::access(socket_path.c_str(), F_OK), 0);
-  Cleanup(directory);
 }
 
 TEST(PosixScorerRuntimeTest, CleansUpChildWhenSocketStartFails) {
   TemporaryModel model;
   ASSERT_FALSE(model.path().empty());
 
-  const std::string directory = MakeTestDirectory();
-  Cleanup(directory);
+  const ScopedTestDirectory test_directory;
+  const std::string& directory = test_directory.path();
   const std::string socket_path = directory + "/scorer.sock";
 
   PosixScorerRuntime first(MakeOptions(socket_path, model.path()));
@@ -262,7 +267,6 @@ TEST(PosixScorerRuntimeTest, CleansUpChildWhenSocketStartFails) {
   EXPECT_FALSE(second.running());
 
   first.Stop();
-  Cleanup(directory);
 }
 
 }  // namespace

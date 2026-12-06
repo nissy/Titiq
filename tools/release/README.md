@@ -189,5 +189,4 @@ The release-candidate workflow is independent of any signing provider.
 Real Windows installation, upgrade, Japanese input, Zenz operation,
 and uninstall testing remain separate release acceptance requirements.
 
-Policy references: `CODE_SIGNING_POLICY.md` and
-`docs/security/release_checklist.md`.
+Policy reference: `docs/security/release_checklist.md`.

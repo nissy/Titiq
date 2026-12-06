@@ -36,6 +36,9 @@ using ::mozc::zenz::kZenzWireVersion;
 using ::mozc::zenz::ZenzWireRequestHeader;
 using ::mozc::zenz::ZenzWireResponseHeader;
 
+// The socket path has to fit in sockaddr_un::sun_path (104 bytes on macOS),
+// and Bazel's TEST_TMPDIR is longer than that, so the endpoint directory is
+// created directly under /tmp and removed by the destructor.
 class ScopedSocketDirectory {
  public:
   ScopedSocketDirectory() {

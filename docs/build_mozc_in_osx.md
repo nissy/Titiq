@@ -2,8 +2,6 @@
 
 <!-- disableFinding(LINK_RELATIVE_G3DOC) -->
 
-[![macOS](https://github.com/nissy/mozcot/actions/workflows/macos.yaml/badge.svg)](https://github.com/nissy/mozcot/actions/workflows/macos.yaml)
-
 ## Summary
 
 If you are not sure what the following commands do, please check the
@@ -13,10 +11,6 @@ descriptions below and make sure the operations before running them.
 git clone https://github.com/nissy/mozcot.git
 cd mozcot/src
 pwsh -File ../tools/dictionary/prepare_daily_dictionary.ps1
-
-python3 build_tools/update_deps.py
-
-
 bazelisk build package --config release_build --define=MOZCOT_INSTALLABLE=1
 open bazel-bin/mac/Mozc.pkg
 ```
@@ -29,9 +23,6 @@ is, if you build Mozc on arm64 environment, `Mozc.pkg` contains arm64 binaries.
 See the
 ["how to specify target CPU architectures"](#how-to-specify-target-cpu-architectures)
 section below about how to do cross build.
-
-💡 You can also download `Mozc.pkg` from GitHub Actions. Check
-[Build with GitHub Actions](#build-with-github-actions) for details.
 
 ## Setup
 
@@ -52,6 +43,19 @@ Building on Mac requires the following software.
     *   [src/.bazeliskrc](../src/.bazeliskrc) controls which version of Bazel is
         used.
 *   Python 3.12 or later.
+*   PowerShell (`pwsh`), to prepare the dictionary. Its scripts run the first
+    of `python3.12`, `python3` and `python` on `PATH` that is 3.12 or later.
+*   SwiftLint 0.61.0 and buildifier 10.2.0, for the checks run by
+    [tools/check.zsh](../tools/check.zsh).
+
+With [Homebrew](https://brew.sh/), all but Xcode and Python can be installed
+as follows. `powershell` is a formula, not a cask.
+
+```
+brew install bazelisk powershell swiftlint buildifier
+```
+
+Qt is not needed, and `build_tools/update_deps.py` does not need to be run.
 
 ## Get the Code
 
@@ -60,20 +64,21 @@ You can download the Mozcot source code as follows:
 ```
 git clone https://github.com/nissy/mozcot.git
 cd mozcot/src
-pwsh -File ../tools/dictionary/prepare_daily_dictionary.ps1
 ```
 
 Hereafter you can do all the operations without changing directory.
 
-### Check out additional build dependencies
+### Prepare the dictionary
+
+The dictionary files used by the build are generated and not committed to Git.
+Prepare them once after cloning, and again when you want to refresh them.
 
 ```
-python build_tools/update_deps.py
+pwsh -File ../tools/dictionary/prepare_daily_dictionary.ps1
 ```
 
-In this step, additional build dependencies will be downloaded.
+This step downloads the source dictionaries and generates the files.
 
-*   [Ninja 1.11.0](https://github.com/ninja-build/ninja/releases/download/v1.11.0/ninja-mac.zip)
 --------------------------------------------------------------------------------
 
 ## Build with Bazel
@@ -101,13 +106,31 @@ bazelisk build package --config release_build --define=MOZCOT_INSTALLABLE=1 --ma
 open bazel-bin/mac/Mozc.pkg
 ```
 
+### Personal Bazel settings
+
+Put machine-specific options in `src/user.bazelrc`, which Git ignores and
+[src/.bazelrc](../src/.bazelrc) imports. Options that `src/.bazelrc` sets in a
+config, such as the disk cache in `macos_env`, have to be overridden in the
+same config:
+
+```
+build:macos_env --disk_cache=/path/to/cache
+```
+
 ### Unit tests
 
+Run the local checks from the repository root:
+
 ```
-bazelisk test ... --build_tests_only -c dbg
+tools/check.zsh
 ```
 
-See [build Mozc in Docker](build_mozc_in_docker.md#unittests) for details.
+It runs SwiftLint, buildifier, the Bazel tests that the change can affect, and
+the pre-install check. Add `--all` to run every macOS test. See
+[docs/mozcot_verification.md](mozcot_verification.md) for details.
+
+The GitHub Actions workflows run only when started by hand, so run the checks
+locally.
 
 ### Edit src/config.bzl
 
@@ -125,15 +148,6 @@ This command reverts the above change.
 ```
 git update-index --no-assume-unchanged src/config.bzl
 ```
-
---------------------------------------------------------------------------------
-
-## Build with GitHub Actions
-
-The [macOS CI workflow](../.github/workflows/macos.yaml) builds development
-packages. To build an installable Universal candidate with Zenz, use the
-[installable candidate workflow](../.github/workflows/macos_zenz_installable_candidate.yml).
-Published packages are available from [Mozcot Releases](https://github.com/nissy/mozcot/releases).
 
 --------------------------------------------------------------------------------
 

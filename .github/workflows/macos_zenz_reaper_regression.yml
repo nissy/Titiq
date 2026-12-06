@@ -1,22 +1,8 @@
 name: macOS Zenz scorer reaper regression
 
+# Automatic triggers are off: CI runs locally with tools/check.zsh. See git history to restore them.
 on:
-  push:
-    paths:
-      - '.github/workflows/macos_zenz_reaper_regression.yml'
-      - 'src/session/BUILD.bazel'
-      - 'src/session/zenz_client_factory.cc'
-      - 'src/session/zenz_client_factory.h'
-      - 'src/session/zenz_client_factory_test.cc'
-  pull_request:
-    branches:
-      - main
-    paths:
-      - '.github/workflows/macos_zenz_reaper_regression.yml'
-      - 'src/session/BUILD.bazel'
-      - 'src/session/zenz_client_factory.cc'
-      - 'src/session/zenz_client_factory.h'
-      - 'src/session/zenz_client_factory_test.cc'
+  workflow_dispatch:
 
 permissions:
   contents: read

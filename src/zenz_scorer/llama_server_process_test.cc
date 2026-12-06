@@ -18,7 +18,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "base/file/temp_dir.h"
 #include "testing/gunit.h"
+#include "testing/mozctest.h"
 
 namespace mozc {
 namespace zenz_scorer {
@@ -56,28 +58,14 @@ std::string GuardPath() {
 
 class TemporaryModel final {
  public:
-  TemporaryModel() {
-    char path[] = "/tmp/mozc_llama_process_model_XXXXXX";
-    const int fd = ::mkstemp(path);
-    if (fd >= 0) {
-      constexpr char kContents[] = "test model";
-      const ssize_t ignored = ::write(fd, kContents, sizeof(kContents) - 1);
-      static_cast<void>(ignored);
-      ::close(fd);
-      path_ = path;
-    }
+  TemporaryModel() : file_(testing::MakeTempFileOrDie()) {
+    std::ofstream(file_.path(), std::ios::binary) << "test model";
   }
 
-  ~TemporaryModel() {
-    if (!path_.empty()) {
-      ::unlink(path_.c_str());
-    }
-  }
-
-  const std::string& path() const { return path_; }
+  const std::string& path() const { return file_.path(); }
 
  private:
-  std::string path_;
+  TempFile file_;
 };
 
 bool IsLowerHex(std::string_view value) {

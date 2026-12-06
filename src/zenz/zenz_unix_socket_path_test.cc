@@ -73,7 +73,23 @@ TEST(ZenzUnixSocketPathTest, RejectsEmptyAndEmbeddedNullPaths) {
   EXPECT_FALSE(IsValidZenzUnixSocketPath(embedded_null));
 }
 
+// gtest_main moves the endpoint for tests on macOS. Restores the default
+// within a scope, so that the production endpoint can be checked.
+class ScopedDefaultDirectory final {
+ public:
+  ScopedDefaultDirectory() : saved_(GetZenzUnixSocketDirectory()) {
+    SetZenzUnixSocketDirectoryForTesting("");
+  }
+  ~ScopedDefaultDirectory() { SetZenzUnixSocketDirectoryForTesting(saved_); }
+  ScopedDefaultDirectory(const ScopedDefaultDirectory&) = delete;
+  ScopedDefaultDirectory& operator=(const ScopedDefaultDirectory&) = delete;
+
+ private:
+  const std::string saved_;
+};
+
 TEST(ZenzUnixSocketPathTest, ReturnsPlatformEndpoint) {
+  const ScopedDefaultDirectory default_directory;
 #if defined(__linux__)
   ScopedTestRuntimeRoot root;
   ASSERT_FALSE(root.path().empty());
@@ -98,6 +114,24 @@ TEST(ZenzUnixSocketPathTest, ReturnsPlatformEndpoint) {
   EXPECT_EQ(socket_path, directory + "/scorer.sock");
   EXPECT_TRUE(IsValidZenzUnixSocketPath(socket_path));
 #endif  // _WIN32
+}
+
+TEST(ZenzUnixSocketPathTest, DirectoryCanBeReplacedForTesting) {
+  const ScopedDefaultDirectory default_directory;
+  const std::string production = GetZenzUnixSocketDirectory();
+
+  SetZenzUnixSocketDirectoryForTesting("/tmp/mozcot_test_endpoint");
+  EXPECT_EQ(GetZenzUnixSocketDirectory(), "/tmp/mozcot_test_endpoint");
+#if !defined(_WIN32)
+  EXPECT_EQ(GetZenzUnixSocketPath(), "/tmp/mozcot_test_endpoint/scorer.sock");
+#endif  // !_WIN32
+
+  // A directory too long for sockaddr_un leaves no endpoint.
+  SetZenzUnixSocketDirectoryForTesting("/" + std::string(200, 'a'));
+  EXPECT_TRUE(GetZenzUnixSocketPath().empty());
+
+  SetZenzUnixSocketDirectoryForTesting("");
+  EXPECT_EQ(GetZenzUnixSocketDirectory(), production);
 }
 
 #if defined(__linux__)

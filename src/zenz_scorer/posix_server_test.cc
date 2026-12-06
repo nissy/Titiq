@@ -47,6 +47,23 @@ void Cleanup(const std::string& directory) {
   ::rmdir(directory.c_str());
 }
 
+// The socket path has to fit in sockaddr_un::sun_path (104 bytes on macOS),
+// and Bazel's TEST_TMPDIR is longer than that, so the endpoint directory is
+// created directly under /tmp. It is removed when the test ends, also when an
+// assertion ends the test early.
+class ScopedTestDirectory final {
+ public:
+  ScopedTestDirectory() : path_(MakeTestDirectory()) { Cleanup(path_); }
+  ~ScopedTestDirectory() { Cleanup(path_); }
+  ScopedTestDirectory(const ScopedTestDirectory&) = delete;
+  ScopedTestDirectory& operator=(const ScopedTestDirectory&) = delete;
+
+  const std::string& path() const { return path_; }
+
+ private:
+  const std::string path_;
+};
+
 bool WriteChunks(int fd, const void* data, size_t size) {
   const uint8_t* current = static_cast<const uint8_t*>(data);
   for (size_t i = 0; i < size; ++i) {
@@ -100,8 +117,8 @@ int Connect(const std::string& socket_path) {
 }
 
 TEST(PosixZenzScorerServerTest, CreatesPrivateSocketAndLock) {
-  const std::string directory = MakeTestDirectory();
-  Cleanup(directory);
+  const ScopedTestDirectory test_directory;
+  const std::string& directory = test_directory.path();
   const std::string socket_path = directory + "/scorer.sock";
 
   {
@@ -129,12 +146,11 @@ TEST(PosixZenzScorerServerTest, CreatesPrivateSocketAndLock) {
 
   struct stat removed_socket_status = {};
   EXPECT_NE(::lstat(socket_path.c_str(), &removed_socket_status), 0);
-  Cleanup(directory);
 }
 
 TEST(PosixZenzScorerServerTest, ServesWireRequestWithPartialWrites) {
-  const std::string directory = MakeTestDirectory();
-  Cleanup(directory);
+  const ScopedTestDirectory test_directory;
+  const std::string& directory = test_directory.path();
   const std::string socket_path = directory + "/scorer.sock";
 
   {
@@ -202,12 +218,11 @@ TEST(PosixZenzScorerServerTest, ServesWireRequestWithPartialWrites) {
     client.join();
     EXPECT_TRUE(client_ok);
   }
-  Cleanup(directory);
 }
 
 TEST(PosixZenzScorerServerTest, RejectsSecondServerForSameUserEndpoint) {
-  const std::string directory = MakeTestDirectory();
-  Cleanup(directory);
+  const ScopedTestDirectory test_directory;
+  const std::string& directory = test_directory.path();
   const std::string socket_path = directory + "/scorer.sock";
 
   {
@@ -219,7 +234,6 @@ TEST(PosixZenzScorerServerTest, RejectsSecondServerForSameUserEndpoint) {
     EXPECT_FALSE(second.Start(&error));
     EXPECT_EQ(error, "lock_busy");
   }
-  Cleanup(directory);
 }
 
 #if defined(__linux__)
@@ -248,8 +262,8 @@ TEST(PosixZenzScorerServerTest, RejectsSymlinkDirectory) {
 }
 
 TEST(PosixZenzScorerServerTest, DoesNotReplaceRegularFileAtSocketPath) {
-  const std::string directory = MakeTestDirectory();
-  Cleanup(directory);
+  const ScopedTestDirectory test_directory;
+  const std::string& directory = test_directory.path();
   ASSERT_EQ(::mkdir(directory.c_str(), 0700), 0);
   const std::string socket_path = directory + "/scorer.sock";
   const int fd = ::open(socket_path.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
@@ -265,12 +279,11 @@ TEST(PosixZenzScorerServerTest, DoesNotReplaceRegularFileAtSocketPath) {
   struct stat status = {};
   ASSERT_EQ(::lstat(socket_path.c_str(), &status), 0);
   EXPECT_TRUE(S_ISREG(status.st_mode));
-  Cleanup(directory);
 }
 
 TEST(PosixZenzScorerServerTest, DoesNotFollowSymlinkLockFile) {
-  const std::string directory = MakeTestDirectory();
-  Cleanup(directory);
+  const ScopedTestDirectory test_directory;
+  const std::string& directory = test_directory.path();
   ASSERT_EQ(::mkdir(directory.c_str(), 0700), 0);
   const std::string sentinel_path = directory + "/sentinel";
   const std::string lock_path = directory + "/scorer.lock";
@@ -292,12 +305,11 @@ TEST(PosixZenzScorerServerTest, DoesNotFollowSymlinkLockFile) {
   ASSERT_EQ(::lstat(sentinel_path.c_str(), &status), 0);
   EXPECT_TRUE(S_ISREG(status.st_mode));
   EXPECT_EQ(::unlink(sentinel_path.c_str()), 0);
-  Cleanup(directory);
 }
 
 TEST(PosixZenzScorerServerTest, ClientDisconnectDoesNotSendSigpipe) {
-  const std::string directory = MakeTestDirectory();
-  Cleanup(directory);
+  const ScopedTestDirectory test_directory;
+  const std::string& directory = test_directory.path();
   const std::string socket_path = directory + "/scorer.sock";
   std::atomic<bool> client_closed{false};
   std::atomic<bool> backend_called{false};
@@ -344,12 +356,11 @@ TEST(PosixZenzScorerServerTest, ClientDisconnectDoesNotSendSigpipe) {
     EXPECT_TRUE(backend_called.load());
     EXPECT_EQ(error, "response_write_failed");
   }
-  Cleanup(directory);
 }
 
 TEST(PosixZenzScorerServerTest, UnreadClientCannotBlockWritePastDeadline) {
-  const std::string directory = MakeTestDirectory();
-  Cleanup(directory);
+  const ScopedTestDirectory test_directory;
+  const std::string& directory = test_directory.path();
   const std::string socket_path = directory + "/scorer.sock";
 
   {
@@ -412,12 +423,11 @@ TEST(PosixZenzScorerServerTest, UnreadClientCannotBlockWritePastDeadline) {
     EXPECT_EQ(error, "response_write_failed");
     EXPECT_LT(elapsed, std::chrono::milliseconds(2500));
   }
-  Cleanup(directory);
 }
 
 TEST(PosixZenzScorerServerTest, DoesNotUnlinkReplacementSocketOnShutdown) {
-  const std::string directory = MakeTestDirectory();
-  Cleanup(directory);
+  const ScopedTestDirectory test_directory;
+  const std::string& directory = test_directory.path();
   const std::string socket_path = directory + "/scorer.sock";
   const std::string renamed_socket_path = directory + "/original.sock";
   int replacement_fd = -1;
@@ -454,7 +464,6 @@ TEST(PosixZenzScorerServerTest, DoesNotUnlinkReplacementSocketOnShutdown) {
     ::close(replacement_fd);
   }
   ::unlink(renamed_socket_path.c_str());
-  Cleanup(directory);
 }
 
 #endif  // __linux__

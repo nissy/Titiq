@@ -7,8 +7,11 @@ param(
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+. (Join-Path $PSScriptRoot "resolve_python.ps1")
+$Python = Resolve-MozcotPython
 
 Write-Host "Repo root: $RepoRoot"
+Write-Host "Python: $Python"
 Write-Host ""
 
 if (-not $SkipDownload) {
@@ -37,31 +40,31 @@ if (-not $SkipDownload) {
 
 Write-Host ""
 Write-Host "Step 3: Generate merge-ut daily profile..."
-python (Join-Path $RepoRoot "tools\dictionary\profile_merge_ut.py") --profile daily
+& $Python (Join-Path $RepoRoot "tools\dictionary\profile_merge_ut.py") --profile daily
 if ($LASTEXITCODE -ne 0) {
     throw "profile_merge_ut.py failed."
 }
 
 Write-Host ""
 Write-Host "Step 4: Convert nico/pixiv delta..."
-python (Join-Path $RepoRoot "tools\dictionary\convert_nico_pixiv.py")
+& $Python (Join-Path $RepoRoot "tools\dictionary\convert_nico_pixiv.py")
 if ($LASTEXITCODE -ne 0) { throw "convert_nico_pixiv.py failed." }
 
 Write-Host ""
 Write-Host "Step 4b: Profile personal names dictionary..."
-python (Join-Path $RepoRoot "tools\dictionary\profile_personal_names.py")
+& $Python (Join-Path $RepoRoot "tools\dictionary\profile_personal_names.py")
 if ($LASTEXITCODE -ne 0) { throw "profile_personal_names.py failed." }
 
 Write-Host ""
 Write-Host "Step 5: Check daily profile..."
-python (Join-Path $RepoRoot "tools\dictionary\check_merge_ut_profile.py") --profile daily
+& $Python (Join-Path $RepoRoot "tools\dictionary\check_merge_ut_profile.py") --profile daily
 if ($LASTEXITCODE -ne 0) {
     throw "check_merge_ut_profile.py failed."
 }
 
 Write-Host ""
 Write-Host "Step 6: Generate syntax guard dictionary..."
-python (Join-Path $RepoRoot "tools\dictionary\generate_syntax_guard_dictionary.py")
+& $Python (Join-Path $RepoRoot "tools\dictionary\generate_syntax_guard_dictionary.py")
 if ($LASTEXITCODE -ne 0) {
     throw "generate_syntax_guard_dictionary.py failed."
 }

@@ -18,10 +18,14 @@ mozc_cc_library(
     visibility = [
         "//mac:__pkg__",  # live_editor_qa
         "//session:__pkg__",
+        "//testing:__pkg__",  # gtest_main
         "//zenz_scorer:__pkg__",
     ],
     deps = [
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/base:no_destructor",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
     ],
 )
 

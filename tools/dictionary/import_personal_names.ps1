@@ -5,6 +5,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+. (Join-Path $PSScriptRoot "resolve_python.ps1")
 $OutDir = Join-Path $RepoRoot "src\data\dictionary_koyasi\generated\personal_names"
 $Bz2 = Join-Path $OutDir "mozcdic-ut-personal-names.txt.bz2"
 $Txt = Join-Path $OutDir "mozcdic-ut-personal-names.txt"
@@ -50,9 +51,10 @@ if ((Get-Item -LiteralPath $Bz2).Length -ne $ExpectedBytes -or
 $env:MOZCOT_PERSONAL_NAMES_BZ2 = (Resolve-Path $Bz2).Path
 $env:MOZCOT_PERSONAL_NAMES_TXT = $Txt
 
+$Python = Resolve-MozcotPython
 $PythonCode = "import bz2, os, pathlib; src = pathlib.Path(os.environ['MOZCOT_PERSONAL_NAMES_BZ2']); dst = pathlib.Path(os.environ['MOZCOT_PERSONAL_NAMES_TXT']); dst.write_bytes(bz2.decompress(src.read_bytes())); print(f'wrote: {dst}'); print(f'bytes: {dst.stat().st_size}')"
 
-python -c $PythonCode
+& $Python -c $PythonCode
 
 if ($LASTEXITCODE -ne 0) {
   throw "failed to decompress mozcdic-ut personal names dictionary."

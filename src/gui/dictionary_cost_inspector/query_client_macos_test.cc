@@ -29,6 +29,9 @@ class MacQueryClientTest : public ::testing::Test {
   void SetUp() override {
     char executable[PROC_PIDPATHINFO_MAXSIZE] = {};
     ASSERT_GT(proc_pidpath(getpid(), executable, sizeof(executable)), 0);
+    // The socket path has to fit in sockaddr_un::sun_path (104 bytes), and
+    // Bazel's TEST_TMPDIR is longer than that, so the endpoint directory is
+    // created directly under /tmp and removed by TearDown().
     char pattern[] = "/private/tmp/mozcot-cost-client.XXXXXX";
     const char* directory = mkdtemp(pattern);
     ASSERT_NE(directory, nullptr);
