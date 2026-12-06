@@ -51,6 +51,30 @@ kept. Each run holds:
 
 Look at the PNGs as well as the result line.
 
+## Run every local check
+
+To run the lint, the tests and this check together before review:
+
+```bash
+tools/check.zsh
+```
+
+It runs, in order: SwiftLint `--strict` and buildifier as CI does, the Bazel
+tests the change can affect (`-c opt --config=oss_macos`), and `verify.zsh`.
+The change is everything since `git merge-base HEAD main` plus uncommitted
+and untracked files. It ends with one PASS, FAIL or SKIP line per stage and
+exits with status 1 if any stage failed. Qt is not needed.
+
+| Option | Effect |
+| :-- | :-- |
+| `--all` | Run every macOS test. |
+| `--base=<ref>` | Compare with `<ref>` instead of `main`. |
+| `--no-verify` | Skip `verify.zsh`. |
+| `--lint-only` | Run only SwiftLint and buildifier. |
+
+SwiftLint and buildifier come from Homebrew. The script warns when their
+versions differ from the ones CI pins (SwiftLint 0.61.0, buildifier 10.2.0).
+
 ## The two checkers
 
 **Session scenarios** (`scenarios/session.json`) run through

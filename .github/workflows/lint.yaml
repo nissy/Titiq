@@ -51,5 +51,5 @@ jobs:
       - name: Run
         working-directory: ./src
         run: |
-          go install github.com/bazelbuild/buildtools/buildifier@latest
+          go install github.com/bazel-contrib/buildtools/v10/buildifier@v10.2.0
           $(go env GOPATH)/bin/buildifier --mode=diff -r .
