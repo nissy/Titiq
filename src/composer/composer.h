@@ -108,9 +108,10 @@ class ComposerData {
   // Returns a conversion query normalized ascii characters in half width
   std::string GetQueryForConversion() const;
 
-  // The pre-edit reading, only for a one-key correction in the same
-  // composition.
-  absl::string_view GetCorrectedFromReading() const;
+  // Returns the pre-edit reading for a one-key correction. When requested,
+  // corrected_prefix receives its matching reading before any continued input.
+  absl::string_view GetCorrectedFromReading(
+      std::string* corrected_prefix = nullptr) const;
 
   // Returns a prediction query trimmed the tail alphabet characters.
   std::string GetQueryForPrediction() const;

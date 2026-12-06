@@ -39,7 +39,10 @@ package(default_visibility = ["//visibility:private"])
 mozc_cc_library(
     name = "keymap_table",
     hdrs = ["keymap_table.h"],
-    visibility = ["//gui/config_dialog:__pkg__", "//session:__pkg__"],
+    visibility = [
+        "//gui/config_dialog:__pkg__",
+        "//session:__pkg__",
+    ],
     deps = ["//base:util"],
 )
 

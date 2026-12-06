@@ -59,6 +59,7 @@ mozc_cc_library(
     deps = [
         ":attribute",
         ":inner_segment",
+        ":typing_correction_origin",
         "//base:number_util",
         "//base:util",
         "//base:vlog",
@@ -137,6 +138,12 @@ mozc_cc_test(
         "//testing:gunit_main",
         "@com_google_absl//absl/strings",
     ],
+)
+
+mozc_cc_library(
+    name = "typing_correction_origin",
+    hdrs = ["typing_correction_origin.h"],
+    visibility = ["//prediction:__pkg__"],
 )
 
 mozc_cc_library(
@@ -595,8 +602,12 @@ mozc_cc_library(
     name = "converter",
     srcs = [
         "converter.cc",
+        "romaji_typing_correction.cc",
     ],
-    hdrs = ["converter.h"],
+    hdrs = [
+        "converter.h",
+        "romaji_typing_correction.h",
+    ],
     visibility = [
         "//converter:__pkg__",
         "//engine:__pkg__",
@@ -605,6 +616,7 @@ mozc_cc_library(
     ],
     deps = [
         ":attribute",
+        ":connector",
         ":converter_interface",
         ":converter_util",
         ":history_reconstructor",
@@ -615,6 +627,7 @@ mozc_cc_library(
         "//base:util",
         "//base:vlog",
         "//base/strings:assign",
+        "//base/strings:japanese",
         "//composer",
         "//dictionary:dictionary_interface",
         "//dictionary:pos_matcher",
@@ -633,6 +646,7 @@ mozc_cc_library(
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/random",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/types:span",
     ],
 )
@@ -684,6 +698,7 @@ mozc_cc_test(
         "//testing:mozctest",
         "//testing:test_peer",
         "//transliteration",
+        "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",

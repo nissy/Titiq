@@ -2191,7 +2191,10 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
     return;
   }
 
-  if (!request.config().use_history_suggest()) {
+  // Without history suggestions, only typing corrections are learned: they
+  // fix the reading of a conversion and are not shown as suggestions.
+  const bool learn_history = request.config().use_history_suggest();
+  if (!learn_history && !request.AllowsLearnedTypingCorrection()) {
     MOZC_VLOG(2) << "no history suggest";
     return;
   }
@@ -2210,19 +2213,57 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
       request.options().reversible_external_learning;
 
   const Result& selected = results.front();
-  if (selected.pending_typing_correction_id &&
-      (selected.attributes & converter::Attribute::RERANKED) &&
-      !(selected.ranking_constraints & converter::RankingConstraint::NO_TOP) &&
-      request.AllowsLearnedTypingCorrection() &&
+  if (request.AllowsLearnedTypingCorrection() &&
       selected.key == request.composer().GetQueryForConversion()) {
-    revert_entries.typing_correction = storage_.ConfirmTypingCorrection(
-        selected.key, selected.value, *selected.pending_typing_correction_id,
-        revert_id);
+    // One correction per commit can be learned, as undo keeps one change.
+    const auto chosen = absl::c_find_if(
+        selected.typing_corrections,
+        [](const Result::TypingCorrectionChoice& c) { return c.chosen; });
+    if (chosen == selected.typing_corrections.end()) {
+      // Nothing to learn.
+    } else if (chosen->origin) {
+      revert_entries.typing_correction =
+          storage_.ConfirmTypingCorrection(*chosen->origin, revert_id);
+    } else if (chosen->inferred) {
+      // An explicit choice of an inferred correction records that mapping.
+      // The inferred candidate sits where repeated conversion keys land on
+      // the next homophone, so one choice cannot replace the literal input.
+      // It stays second until it is chosen again on a later conversion,
+      // which may also be inside another phrase.
+      const auto existing = storage_.LookupTypingCorrection(chosen->source);
+      if (!existing) {
+        // Learn the corrected reading. Undo covers the entry and the alias.
+        Result target;
+        target.key = chosen->reading;
+        target.value = chosen->value;
+        const auto verified =
+            MakeLearningSegments(request, absl::MakeConstSpan(&target, 1));
+        InsertHistory(request, verified, revert_entries);
+        if (!revert_entries.entries.empty()) {
+          revert_entries.typing_correction = storage_.RecordTypingCorrection(
+              chosen->source, target.key, target.value, revert_id, 0,
+              std::nullopt, /*explicitly_selected=*/false);
+        }
+      } else if (existing->pending_confirmation_id &&
+                 existing->key == chosen->reading &&
+                 existing->value == chosen->value) {
+        revert_entries.typing_correction =
+            storage_.ConfirmTypingCorrection(existing->origin, revert_id);
+      }
+    }
+  }
+  // A stored correction that keeps being used must not age out of the
+  // bounded correction cache or lose its history entry.
+  for (const auto& correction : selected.typing_corrections) {
+    if (correction.origin) storage_.TouchTypingCorrection(*correction.origin);
   }
 
   // A generated correction can confirm the existing mapping without creating
   // an ordinary history entry for the mistyped reading.
-  if (!(selected.attributes & converter::Attribute::NO_SUGGEST_LEARNING)) {
+  if (!learn_history) {
+    // Keep only the correction learned above.
+  } else if (!(selected.attributes &
+               converter::Attribute::NO_SUGGEST_LEARNING)) {
     const SegmentsForLearning learning_segments =
         MakeLearningSegments(request, results);
     InsertHistory(request, learning_segments, revert_entries);
@@ -2233,21 +2274,172 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
         !(selected.attributes & converter::Attribute::NO_LEARNING) &&
         !(selected.ranking_constraints &
           converter::RankingConstraint::NO_TOP)) {
-      const absl::string_view before =
-          request.composer().GetCorrectedFromReading();
-      if (!before.empty() && before != selected.key &&
-          selected.key == request.composer().GetQueryForConversion()) {
-        revert_entries.typing_correction = storage_.RecordTypingCorrection(
-            before, selected.key, selected.value, revert_id);
-      }
+      revert_entries.typing_correction = LearnManualTypingCorrection(
+          request, selected, learning_segments, revert_id);
     }
     MaybeRemoveUnselectedHistory(results, revert_entries);
+  } else if (!selected.typing_correction_segments.empty() &&
+             selected.typing_correction_segments.size() <
+                 selected.inner_segments().size()) {
+    InsertHistory(request, MakeLearningSegments(request, results),
+                  revert_entries);
   }
 
   if (!revert_entries.entries.empty() || revert_entries.typing_correction) {
     revert_entries.result = selected;
     revert_cache_.Insert(revert_id, std::move(revert_entries));
   }
+}
+
+namespace {
+// Recognize a change to the ending of the same dictionary verb or adjective.
+// The old reading and written form must both agree with the selected stem.
+bool IsInflectionEdit(const engine::Modules& modules,
+                      const ConversionRequest& request,
+                      absl::string_view before, absl::string_view key,
+                      absl::string_view value, bool functional_phrase) {
+  absl::string_view stem;
+  char32_t last;
+  if (!Util::SplitLastChar32(before, &stem, &last) || stem.empty() ||
+      Util::GetScriptType(last) != Util::HIRAGANA || !key.starts_with(stem))
+    return false;
+  const auto ending = key.substr(stem.size());
+  if (ending.empty() || !value.ends_with(ending)) return false;
+  std::string previous_value =
+      absl::StrCat(value.substr(0, value.size() - ending.size()),
+                   before.substr(stem.size()));
+  // Some grammatical expressions form a single learning segment (ように).
+  // For a kana-only functional phrase, check the replaced ending (な) itself.
+  if (functional_phrase) {
+    before.remove_prefix(stem.size());
+    previous_value = std::string(before);
+  }
+  bool found = false;
+  dictionary::InlineCallback callback;
+  callback.OnToken([&](absl::string_view, absl::string_view,
+                       const dictionary::Token& token) {
+    if (token.value == previous_value &&
+        ((!functional_phrase &&
+          modules.GetPosMatcher().IsContentWordWithConjugation(token.lid)) ||
+         modules.GetPosMatcher().IsFunctional(token.lid))) {
+      found = true;
+      return dictionary::InlineCallback::TRAVERSE_DONE;
+    }
+    return dictionary::InlineCallback::TRAVERSE_CONTINUE;
+  });
+  modules.GetDictionary().LookupExact(before, request.options(), &callback);
+  return found;
+}
+
+// Both parts of a compound must independently agree on the same surface
+// boundary. Counting kana or kanji cannot establish this (にほんご / 日本語).
+std::optional<size_t> FindCompoundSuffixBytes(
+    const dictionary::DictionaryInterface& dictionary,
+    const ConversionRequest& request, absl::string_view key_prefix,
+    absl::string_view key_suffix, absl::string_view value) {
+  absl::flat_hash_set<size_t> prefix_ends;
+  dictionary::InlineCallback prefixes;
+  prefixes.OnToken([&](absl::string_view, absl::string_view,
+                       const dictionary::Token& token) {
+    if (!token.value.empty() && token.value.size() < value.size() &&
+        value.starts_with(token.value)) {
+      prefix_ends.insert(token.value.size());
+    }
+    return dictionary::InlineCallback::TRAVERSE_CONTINUE;
+  });
+  dictionary.LookupExact(key_prefix, request.options(), &prefixes);
+  if (prefix_ends.empty()) return std::nullopt;
+
+  std::optional<size_t> suffix_bytes;
+  bool ambiguous = false;
+  dictionary::InlineCallback suffixes;
+  suffixes.OnToken([&](absl::string_view, absl::string_view,
+                       const dictionary::Token& token) {
+    if (value.ends_with(token.value) &&
+        prefix_ends.contains(value.size() - token.value.size())) {
+      if (suffix_bytes && *suffix_bytes != token.value.size()) {
+        ambiguous = true;
+        return dictionary::InlineCallback::TRAVERSE_DONE;
+      }
+      suffix_bytes = token.value.size();
+    }
+    return dictionary::InlineCallback::TRAVERSE_CONTINUE;
+  });
+  dictionary.LookupExact(key_suffix, request.options(), &suffixes);
+  return ambiguous ? std::nullopt : suffix_bytes;
+}
+}  // namespace
+
+std::optional<UserHistoryStorage::CorrectionChange>
+UserHistoryPredictor::LearnManualTypingCorrection(
+    const ConversionRequest& request, const Result& selected,
+    const SegmentsForLearning& segments, uint32_t revert_id) {
+  std::string corrected;
+  const absl::string_view before =
+      request.composer().GetCorrectedFromReading(&corrected);
+  if (before.empty() || before == corrected ||
+      selected.key != request.composer().GetQueryForConversion() ||
+      !selected.key.starts_with(corrected))
+    return std::nullopt;
+
+  // Reuse the committed segment containing the change. The unchanged
+  // context may be on either side when the cursor was moved back to edit.
+  const absl::string_view reading = corrected;
+  for (const auto& seg : segments.conversion_segments) {
+    const size_t start = seg.key_begin;
+    if (start >= reading.size()) break;
+    const size_t end = std::min(reading.size(), start + seg.key.size());
+    const auto left = reading.substr(0, start);
+    const auto right = reading.substr(end);
+    if (left.size() + right.size() >= before.size() ||
+        !before.starts_with(left) || !before.ends_with(right))
+      continue;
+    const auto source =
+        before.substr(start, before.size() - start - right.size());
+    const auto corrected_word = reading.substr(start, end - start);
+    if (source == corrected_word) continue;
+    // A change confined to the functional part (食べ | ます -> 食べ | ました)
+    // is ordinary editing. A learned alias must actually change the stem.
+    if (seg.content_key.size() < seg.key.size() &&
+        source.starts_with(seg.content_key) &&
+        corrected_word.starts_with(seg.content_key)) {
+      return std::nullopt;
+    }
+    // A known word shortened to its stem while typing a continuation is
+    // ambiguous (あたらしい -> あたらし | く). Do not learn that truncation.
+    if (end < start + seg.key.size() && source.starts_with(corrected_word) &&
+        dictionary_.HasKey(source)) {
+      return std::nullopt;
+    }
+    const bool functional_phrase =
+        seg.key == selected.key && seg.value == seg.key &&
+        modules_.GetPosMatcher().IsFunctional(selected.lid) &&
+        modules_.GetPosMatcher().IsFunctional(selected.rid);
+    if ((seg.ranking_constraints & converter::RankingConstraint::NO_TOP) ||
+        IsInflectionEdit(modules_, request, source, seg.key, seg.value,
+                         functional_phrase)) {
+      return std::nullopt;
+    }
+    const auto suffix = seg.key.substr(corrected_word.size());
+    std::optional<size_t> value_suffix_bytes;
+    if (!seg.value.ends_with(suffix)) {
+      // Functional kana after the compound already have a known boundary.
+      const bool in_content = seg.content_key.starts_with(corrected_word) &&
+                              seg.key.substr(seg.content_key.size()) ==
+                                  seg.value.substr(seg.content_value.size());
+      const auto compound_key = in_content ? seg.content_key : seg.key;
+      const auto compound_value = in_content ? seg.content_value : seg.value;
+      value_suffix_bytes = FindCompoundSuffixBytes(
+          dictionary_, request, corrected_word,
+          compound_key.substr(corrected_word.size()), compound_value);
+      if (!value_suffix_bytes) return std::nullopt;
+      *value_suffix_bytes += seg.value.size() - compound_value.size();
+    }
+    return storage_.RecordTypingCorrection(source, seg.key, seg.value,
+                                           revert_id, suffix.size(),
+                                           value_suffix_bytes);
+  }
+  return std::nullopt;
 }
 
 UserHistoryPredictor::SegmentsForLearning
@@ -2293,11 +2485,13 @@ UserHistoryPredictor::MakeLearningSegments(
               : (is_single_segment
                      ? result.ranking_constraints
                      : converter::RankingConstraint::NONE);
-      segments.push_back({key_begin, value_begin, iter.GetKey(),
-                          iter.GetValue(), iter.GetContentKey(),
-                          iter.GetContentValue(),
-                          is_single_segment ? GetDescription(result) : "",
-                          ranking_constraints});
+      segments.push_back(
+          {key_begin, value_begin, iter.GetKey(), iter.GetValue(),
+           iter.GetContentKey(), iter.GetContentValue(),
+           is_single_segment ? GetDescription(result) : "", ranking_constraints,
+           std::binary_search(result.typing_correction_segments.begin(),
+                              result.typing_correction_segments.end(),
+                              inner_index)});
       ++inner_index;
     }
 
@@ -2380,6 +2574,9 @@ void UserHistoryPredictor::InsertHistoryForHistorySegments(
       learning_segments.history_segments.back();
   const SegmentForLearning& conversion_segment =
       learning_segments.conversion_segments.front();
+  if (conversion_segment.skip_suggestion_learning ||
+      history_segment.skip_suggestion_learning)
+    return;
   absl::string_view history_value = history_segment.value;
   if (history_value.empty() || conversion_segment.value.empty()) {
     return;
@@ -2454,7 +2651,11 @@ void UserHistoryPredictor::InsertHistoryForConversionSegments(
     UserHistoryPredictor::RevertEntries& revert_entries) {
   // Inserts all_key/all_value.
   // We don't insert it for mobile.
-  if (learning_segments.conversion_segments.size() > 1) {
+  if (learning_segments.conversion_segments.size() > 1 &&
+      absl::c_none_of(learning_segments.conversion_segments,
+                      [](const auto& segment) {
+                        return segment.skip_suggestion_learning;
+                      })) {
     Insert(request, 0, 0, learning_segments.conversion_segments_key,
            learning_segments.conversion_segments_value, "",
            learning_segments.inner_segment_boundary, {},
@@ -2471,8 +2672,16 @@ void UserHistoryPredictor::InsertHistoryForConversionSegments(
   for (size_t i = 0; i < learning_segments.conversion_segments.size(); ++i) {
     const SegmentForLearning& segment =
         learning_segments.conversion_segments[i];
+    if (segment.skip_suggestion_learning) {
+      prev_value = {};
+      seen.clear();
+      this_was_seen = false;
+      continue;
+    }
     std::vector<uint64_t> next_fps;
-    if (i + 1 < learning_segments.conversion_segments.size()) {
+    if (i + 1 < learning_segments.conversion_segments.size() &&
+        !learning_segments.conversion_segments[i + 1]
+             .skip_suggestion_learning) {
       next_fps = LearningSegmentFingerprints(
           learning_segments.conversion_segments[i + 1]);
     }

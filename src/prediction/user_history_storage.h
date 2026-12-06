@@ -47,6 +47,7 @@
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
 #include "base/thread.h"
+#include "converter/typing_correction_origin.h"
 #include "prediction/user_history_predictor.pb.h"
 #include "storage/encrypted_string_storage.h"
 #include "storage/lru_cache.h"
@@ -125,15 +126,41 @@ class UserHistoryStorage {
     std::string value;
     // Empty after the mapping has been confirmed and can be ranked first.
     std::optional<uint32_t> pending_confirmation_id;
+    // The committed word continued past this inferred boundary.
+    bool from_entry_prefix = false;
+    converter::TypingCorrectionOrigin origin{};
+    size_t consumed_suffix = 0;
+    // Matching kana that followed the stem in this history entry.
+    size_t observed_literal_bytes = 0;
   };
+  struct CorrectionSpan {
+    size_t byte_offset;
+    size_t byte_length;
+    CorrectionMatch match;
+  };
+  std::vector<CorrectionSpan> LookupTypingCorrectionSpans(
+      absl::string_view key) const;
   std::optional<CorrectionChange> RecordTypingCorrection(
       absl::string_view before, absl::string_view key, absl::string_view value,
-      uint32_t revert_id);
+      uint32_t revert_id, size_t key_suffix_bytes = 0,
+      std::optional<size_t> value_suffix_bytes = std::nullopt,
+      bool explicitly_selected = false);
   std::optional<CorrectionChange> ConfirmTypingCorrection(
       absl::string_view before, absl::string_view value,
       uint32_t observation_id, uint32_t revert_id);
   std::optional<CorrectionMatch> LookupTypingCorrection(
       absl::string_view key) const;
+  std::optional<CorrectionChange> ConfirmTypingCorrection(
+      const converter::TypingCorrectionOrigin& origin, uint32_t revert_id);
+  bool DeleteTypingCorrection(const converter::TypingCorrectionOrigin& origin);
+  // Marks a stored correction, and the history entries it resolves to, as
+  // recently used. Revisions and selections are unchanged.
+  void TouchTypingCorrection(const converter::TypingCorrectionOrigin& origin);
+  // True when the user deleted this correction. Inference must not offer it
+  // again, even though history for the corrected spelling remains.
+  bool IsTypingCorrectionDeleted(absl::string_view before,
+                                 absl::string_view key,
+                                 absl::string_view value) const;
   void ClearTypingCorrections();
   void RevertTypingCorrection(const CorrectionChange& change,
                               uint32_t revert_id);
@@ -252,6 +279,10 @@ class UserHistoryStorage {
   static uint64_t Fingerprint(const Entry& entry);
 
  private:
+  std::optional<CorrectionMatch> ResolveTypingCorrection(
+      const TypingCorrection& correction, absl::string_view continuation = {},
+      bool incomplete_romaji = false) const;  // Caller holds the lock.
+
   friend class UserHistoryStorageTestPeer;
 
   const std::string& filename() const { return filename_; }

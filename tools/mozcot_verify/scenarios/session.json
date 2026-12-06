@@ -1,0 +1,183 @@
+[
+  {
+    "name": "spelling",
+    "description": "もしかして in a sentence: the session reports the corrected reading and commits the corrected word.",
+    "steps": [
+      {"type": "kaijounofuinki"},
+      {"check": {"marked": "会場の雰囲気", "correction": ["ふいんき>ふんいき:SPELLING_CORRECTION"]}, "label": "composing"},
+      {"key": "Enter"},
+      {"check": {"committed": "会場の雰囲気", "correction": []}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "spelling_correction_off",
+    "config": {"spelling_correction": false},
+    "steps": [
+      {"type": "kaijounofuinki"},
+      {"check": {"correction": []}, "label": "composing"}
+    ]
+  },
+  {
+    "name": "correct_text_untouched",
+    "steps": [
+      {"type": "funniki"},
+      {"check": {"marked": "雰囲気", "correction": []}, "label": "funniki"},
+      {"key": "Enter"},
+      {"type": "toukyouniikimasu"},
+      {"check": {"correction": []}, "label": "toukyou"}
+    ]
+  },
+  {
+    "name": "two_changes_in_one_word",
+    "steps": [
+      {"type": "bankakyou"},
+      {"check": {"marked": "万華鏡", "correction": ["ばんかきょう>まんげきょう:SPELLING_CORRECTION"]}, "label": "composing"}
+    ]
+  },
+  {
+    "name": "typo_learning",
+    "description": "Offered second, first by itself after two picks; independent of the suggestion settings.",
+    "variants": {"suggest_off": {"suggest": false}, "suggest_on": {"suggest": true}},
+    "steps": [
+      {"type": "arigatpu"},
+      {"key": "Space"},
+      {"check": {"focused": "ありがとう", "correction": ["TYPING_CORRECTION"]}, "label": "offered second"},
+      {"key": "Enter"},
+      {"type": "arigatpu"}, {"key": "Space"}, {"key": "Enter"},
+      {"type": "arigatpu"},
+      {"check": {"marked": "ありがとう", "correction": ["ありがtぷ>ありがとう:TYPING_CORRECTION"]}, "label": "first by itself"},
+      {"key": "Enter"},
+      {"check": {"committed": "ありがとう"}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "typo_one_pick_not_enough",
+    "steps": [
+      {"type": "arigatpu"}, {"key": "Space"}, {"key": "Enter"},
+      {"type": "arigatpu"},
+      {"check": {"correction": []}, "label": "still not first"}
+    ]
+  },
+  {
+    "name": "manual_fixes_alone",
+    "description": "Fixing kudasia by hand records the correction but does not move it first; it stays offered second.",
+    "config": {"live_conversion": false},
+    "steps": [
+      {"times": 2, "steps": [
+        {"type": "kudasia"}, {"key": "Backspace", "repeat": 2}, {"type": "sai"}, {"key": "Space"}, {"key": "Enter"}
+      ]},
+      {"config": {"live_conversion": true}},
+      {"type": "kudasia"},
+      {"check": {"correction": []}, "label": "not first"},
+      {"key": "Space"},
+      {"check": {"focused": "ください"}, "label": "offered second"}
+    ]
+  },
+  {
+    "name": "manual_fix_then_pick",
+    "description": "The handoff case: two manual fixes and one explicit pick make ください first.",
+    "config": {"live_conversion": false},
+    "steps": [
+      {"times": 2, "steps": [
+        {"type": "kudasia"}, {"key": "Backspace", "repeat": 2}, {"type": "sai"}, {"key": "Space"}, {"key": "Enter"}
+      ]},
+      {"type": "kudasia"}, {"key": "Space"}, {"key": "Down"}, {"key": "Enter"},
+      {"config": {"live_conversion": true}},
+      {"type": "kudasia"},
+      {"check": {"marked": "ください", "correction": ["TYPING_CORRECTION"]}, "label": "learned"}
+    ]
+  },
+  {
+    "name": "typo_offered_as_suggestion",
+    "description": "While typing, a guessed correction is the second suggestion. Picking it there twice makes it the conversion itself.",
+    "config": {"suggest": true},
+    "steps": [
+      {"type": "kudasia"},
+      {"check": {"marked": "下しあ", "second_candidate": "ください", "correction": []}, "label": "offered as suggestion"},
+      {"key": "Down"}, {"key": "Down"},
+      {"check": {"focused": "ください"}, "label": "focused in suggestions"},
+      {"key": "Enter"},
+      {"check": {"committed": "ください"}, "label": "picked"},
+      {"type": "kudasia"}, {"key": "Down"}, {"key": "Down"}, {"key": "Enter"},
+      {"type": "kudasia"},
+      {"check": {"marked": "ください", "correction": ["TYPING_CORRECTION"]}, "label": "first by itself"}
+    ]
+  },
+  {
+    "name": "typo_suggestion_deleted",
+    "description": "Ctrl+Delete on the offered correction hides that correction only; the word still converts from its own reading.",
+    "config": {"suggest": true},
+    "steps": [
+      {"type": "kudasia"},
+      {"key": "Down"}, {"key": "Down"},
+      {"check": {"focused": "ください"}, "label": "focused in suggestions"},
+      {"key": "Ctrl+Delete"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "kudasia"},
+      {"check": {"second_candidate": "", "correction": []}, "label": "no longer offered"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "kudasai"},
+      {"check": {"marked": "ください"}, "label": "word unaffected"}
+    ]
+  },
+  {
+    "name": "macos_keymap_candidates",
+    "description": "macOS keymap: Down moves to the next candidate, Ctrl+V and Ctrl+R move a page, as in macOS 27.",
+    "config": {"keymap": "MACOS", "live_conversion": false},
+    "steps": [
+      {"type": "kanji"},
+      {"key": "Space"},
+      {"check": {"focused_index": 0}, "label": "converted"},
+      {"key": "Down"},
+      {"check": {"focused_index": 1}, "label": "down is next candidate"},
+      {"key": "Ctrl+v"},
+      {"check": {"focused_index": 9}, "label": "ctrl+v is next page"},
+      {"key": "Ctrl+r"},
+      {"check": {"focused_index": 0}, "label": "ctrl+r is previous page"}
+    ]
+  },
+  {
+    "name": "macos_keymap_delete_in_conversion",
+    "description": "macOS keymap: Delete during conversion deletes the last kana of the reading; Ctrl+S and Ctrl+D move the cursor while typing.",
+    "config": {"keymap": "MACOS", "live_conversion": false},
+    "steps": [
+      {"type": "kanji"},
+      {"key": "Space"},
+      {"key": "Backspace"},
+      {"check": {"marked": "かん"}, "label": "delete removes one kana"},
+      {"key": "Ctrl+s"},
+      {"type": "i"},
+      {"check": {"marked": "かいん"}, "label": "ctrl+s moves left"},
+      {"key": "Ctrl+d"},
+      {"type": "ka"},
+      {"check": {"marked": "かいんか"}, "label": "ctrl+d moves right"}
+    ]
+  },
+  {
+    "name": "macos_keymap_live_conversion",
+    "description": "macOS keymap with live conversion: Delete removes one kana and Return commits what is shown.",
+    "config": {"keymap": "MACOS"},
+    "steps": [
+      {"type": "kanji"},
+      {"key": "Backspace"},
+      {"key": "Escape"},
+      {"check": {"marked": "かん"}, "label": "delete removes one kana"},
+      {"type": "ji"},
+      {"key": "Space"},
+      {"key": "Backspace"},
+      {"key": "Escape"},
+      {"check": {"marked": "かん"}, "label": "delete after space removes one kana"}
+    ]
+  },
+  {
+    "name": "kotoeri_keymap_unchanged",
+    "description": "The Kotoeri keymap keeps its own Down (predictions) and Delete (back to the reading) during conversion.",
+    "config": {"keymap": "KOTOERI", "live_conversion": false},
+    "steps": [
+      {"type": "kanji"},
+      {"key": "Space"},
+      {"key": "Backspace"},
+      {"check": {"marked": "かんじ"}, "label": "delete returns to the reading"}
+    ]
+  }
+]

@@ -180,7 +180,7 @@ struct SettingsView: View {
                     let preset = store.number("session_keymap")
                     return preset < 0 ? 3 : preset
                 }, set: store.selectKeymap)) {
-                    let presets = ["カスタム", "ATOK", "MS-IME", "ことえり", "モバイル", "ChromeOS"]
+                    let presets = ["カスタム", "ATOK", "MS-IME", "ことえり", "モバイル", "ChromeOS", "macOS"]
                     ForEach(Array(presets.enumerated()), id: \.offset) { Text($0.element).tag($0.offset) }
                 }.labelsHidden().fixedSize()
                 Button("編集…") { editor = .keys }.accessibilityLabel("キー設定を編集")

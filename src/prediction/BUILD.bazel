@@ -74,6 +74,7 @@ mozc_cc_library(
     visibility = [
         "//converter:__pkg__",
         "//engine:__pkg__",
+        "//session:__pkg__",  # Session regression tests seed and inspect history.
     ],
     deps = [
         ":user_history_predictor_cc_proto",
@@ -82,6 +83,8 @@ mozc_cc_library(
         "//base:hash",
         "//base:thread",
         "//base:util",
+        "//base/strings:unicode",
+        "//converter:typing_correction_origin",
         "//storage:encrypted_string_storage",
         "//storage:lru_cache",
         "@com_google_absl//absl/algorithm:container",
@@ -269,6 +272,7 @@ mozc_cc_library(
         "//composer:query",
         "//converter:attribute",
         "//converter:inner_segment",
+        "//converter:typing_correction_origin",
         "//dictionary:dictionary_token",
         "@com_google_absl//absl/base:no_destructor",
         "@com_google_absl//absl/base:nullability",

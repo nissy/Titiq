@@ -39,8 +39,10 @@
 #include <string>
 #include <vector>
 
+#include "absl/base/thread_annotations.h"
 #include "absl/log/check.h"
 #include "absl/strings/string_view.h"
+#include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
 #include "converter/candidate.h"
 #include "converter/converter_interface.h"
@@ -53,6 +55,7 @@
 #include "engine/modules.h"
 #include "prediction/predictor_interface.h"
 #include "prediction/result.h"
+#include "prediction/user_history_storage.h"
 #include "request/conversion_request.h"
 #include "rewriter/rewriter_interface.h"
 
@@ -228,6 +231,24 @@ class Converter final : public ConverterInterface {
       std::vector<UserDictionaryLookupResult>* results) const override;
 
  private:
+  void ApplyTypingCorrectionSpans(
+      const ConversionRequest& request,
+      absl::Span<const prediction::UserHistoryStorage::CorrectionSpan> matches,
+      Segments& segments) const;
+  // Puts suggestions for the reading fixed by confirmed typing corrections
+  // ahead of those for the literal reading.
+  void PrependCorrectedPredictions(const ConversionRequest& request,
+                                   Segments* segments) const;
+  // A typing correction that a conversion offers below its top candidate is
+  // also offered as the second suggestion for the same reading, so that it
+  // can be seen and picked while typing. Live conversion converts each
+  // reading before it is suggested, so the guess is not searched again.
+  void RememberCorrectionSuggestion(const ConversionRequest& request,
+                                    const Segments& segments) const;
+  void InsertCorrectionSuggestion(const ConversionRequest& request,
+                                  Segments* segments) const;
+  void ForgetCorrectionSuggestion() const;
+
   friend class ConverterTestPeer;
 
   // Complete Left id/Right id if they are not defined.
@@ -326,6 +347,13 @@ class Converter final : public ConverterInterface {
   const HistoryReconstructor history_reconstructor_;
   const ReverseConverter reverse_converter_;
   const uint16_t general_noun_id_ = std::numeric_limits<uint16_t>::max();
+
+  // The last conversion's offered correction, as a suggestion for its reading.
+  mutable absl::Mutex correction_suggestion_mutex_;
+  mutable std::string correction_suggestion_key_
+      ABSL_GUARDED_BY(correction_suggestion_mutex_);
+  mutable std::optional<Candidate> correction_suggestion_
+      ABSL_GUARDED_BY(correction_suggestion_mutex_);
 };
 }  // namespace converter
 }  // namespace mozc

@@ -90,6 +90,8 @@ TEST(ZenzUnixSocketPathTest, ReturnsPlatformEndpoint) {
   EXPECT_FALSE(socket_path.empty());
 #if defined(__linux__)
   EXPECT_EQ(directory, root.path() + "/mozcot-zenz");
+#elif defined(MOZCOT_VERIFY_INSTANCE)
+  EXPECT_EQ(directory.find("/tmp/mozcverify_zenz_"), 0);
 #else
   EXPECT_EQ(directory.find("/tmp/mozc_zenz_"), 0);
 #endif

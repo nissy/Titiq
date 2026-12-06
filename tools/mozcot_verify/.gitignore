@@ -1,0 +1,3 @@
+# Run results and throwaway scenarios. See docs/mozcot_verification.md.
+out/
+local/

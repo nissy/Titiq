@@ -609,7 +609,8 @@ TEST_F(ConfigDialogPersistenceTest,
 TEST_F(ConfigDialogPersistenceTest,
        AcceptingBuiltinKeymapKeepsPresetAndCustomBackup) {
   for (const auto preset : {Config::ATOK, Config::MSIME, Config::KOTOERI,
-                            Config::MOBILE, Config::CHROMEOS}) {
+                            Config::MOBILE, Config::CHROMEOS,
+                            Config::MACOS}) {
     SCOPED_TRACE(preset);
     Config profile;
     profile.set_session_keymap(preset);

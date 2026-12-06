@@ -198,8 +198,9 @@ class ConversionRequest {
   }
 
   bool AllowsLearnedTypingCorrection() const {
+    // Typing correction fixes the reading, so it does not depend on whether
+    // history suggestions are shown.
     return config().learn_typing_corrections() &&
-           config().use_history_suggest() &&
            config().history_learning_level() != config::Config::NO_HISTORY &&
            config().preedit_method() == config::Config::ROMAN &&
            options_.enable_user_history_for_conversion &&

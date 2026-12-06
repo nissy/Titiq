@@ -514,7 +514,7 @@ void MKInitialize() {
   return NO;
 }
 - (NSString*)keymap:(NSInteger)preset {
-  if (preset < Config::ATOK || preset > Config::CHROMEOS) return @"";
+  if (preset < Config::ATOK || preset > Config::MACOS) return @"";
   return ReadTable(mozc::keymap::KeyMapManager::GetKeyMapFileName(static_cast<Config::SessionKeymap>(preset)));
 }
 - (NSString*)romanTable:(NSString*)preset {

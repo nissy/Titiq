@@ -17,9 +17,10 @@ enum class CandidateDeletionAction {
 };
 
 inline bool HasDeletableHistory(const converter::Candidate& candidate) {
-  return candidate.attributes &
-         (converter::Attribute::USER_HISTORY_PREDICTION |
-          converter::Attribute::USER_SEGMENT_HISTORY_REWRITER);
+  return candidate.typing_correction_origin.has_value() ||
+         candidate.attributes &
+             (converter::Attribute::USER_HISTORY_PREDICTION |
+              converter::Attribute::USER_SEGMENT_HISTORY_REWRITER);
 }
 
 // Determine the action advertised for the displayed candidate. Keep history

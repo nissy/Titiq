@@ -44,6 +44,7 @@
 #include "base/number_util.h"
 #include "converter/attribute.h"
 #include "converter/inner_segment.h"
+#include "converter/typing_correction_origin.h"
 
 #ifndef NDEBUG
 #define MOZC_CANDIDATE_DEBUG
@@ -182,12 +183,26 @@ class Candidate {
   // Final ordering constraints. These are separate from scoring attributes so
   // that score/history changes cannot violate hard candidate-ordering policy.
   uint8_t ranking_constraints = RankingConstraint::NONE;
-  // Corrected reading for the candidate-window annotation, separate from
-  // the input key and the description that can be saved in history.
-  std::string learned_typing_correction_reading;
-  // Identifies the manual correction that offered this candidate for
-  // confirmation.
-  std::optional<uint32_t> pending_typing_correction_id;
+  // Both correction sources share one string. Only a romaji correction
+  // participates in confirmation and typing-history learning.
+  enum class ReadingCorrection : uint8_t { kNone, kSpelling, kTyping };
+  ReadingCorrection reading_correction = ReadingCorrection::kNone;
+  std::string corrected_reading;
+  bool HasTypingCorrectionReading() const {
+    return reading_correction == ReadingCorrection::kTyping &&
+           !corrected_reading.empty();
+  }
+  // Identifies a stored correction for confirmation and history deletion.
+  std::optional<TypingCorrectionOrigin> typing_correction_origin;
+  // On a suggestion for the whole composition, the correction covers only
+  // these leading bytes of key, corrected_reading and value. The rest is
+  // converted from the reading as typed.
+  struct TypingCorrectionScope {
+    size_t key_bytes = 0;
+    size_t reading_bytes = 0;
+    size_t value_bytes = 0;
+  };
+  std::optional<TypingCorrectionScope> typing_correction_scope;
 
   Category category = DEFAULT_CATEGORY;
 

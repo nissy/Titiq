@@ -29,6 +29,7 @@
 
 #include "renderer/mac/RubyWindow.h"
 #include "renderer/mac/WindowContent.h"
+#include "renderer/mac/live_reading.h"
 
 #import <Cocoa/Cocoa.h>
 #import <CoreText/CoreText.h>
@@ -81,14 +82,6 @@ NSColor *ToNSColor(uint32_t rgb) {
                        alpha:1.0];
 }
 
-void SetRgbColor(uint32_t rgb,
-                 mozc::renderer::RendererStyle::RGBAColor *color) {
-  color->set_r(static_cast<double>((rgb >> 16) & 0xff));
-  color->set_g(static_cast<double>((rgb >> 8) & 0xff));
-  color->set_b(static_cast<double>(rgb & 0xff));
-  color->set_a(1.0);
-}
-
 constexpr CGFloat kVerticalCoreTextSafety = 4.0;
 
 NSDictionary *VerticalFrameAttributes() {
@@ -128,19 +121,17 @@ NSAttributedString *MakeVerticalAttributedString(
     }
   }
 
-  NSColor *foreground =
-      [base attribute:NSForegroundColorAttributeName
-              atIndex:0
-       effectiveRange:nullptr];
-  if (foreground != nil) {
-    NSColor *rgb = [foreground
-        colorUsingColorSpace:[NSColorSpace deviceRGBColorSpace]];
-    if (rgb != nil && [rgb CGColor] != nullptr) {
-      [vertical addAttribute:(__bridge id)kCTForegroundColorAttributeName
-                       value:(__bridge id)[rgb CGColor]
-                       range:full_range];
-    }
-  }
+  [base enumerateAttribute:NSForegroundColorAttributeName
+                   inRange:full_range
+                   options:0
+                usingBlock:^(NSColor *color, NSRange range, BOOL *) {
+                  NSColor *rgb = [color colorUsingColorSpace:[NSColorSpace deviceRGBColorSpace]];
+                  if (rgb.CGColor) {
+                    [vertical addAttribute:(__bridge id)kCTForegroundColorAttributeName
+                                     value:(__bridge id)rgb.CGColor
+                                     range:range];
+                  }
+                }];
 
   return vertical;
 }
@@ -288,16 +279,12 @@ VerticalRubyMetrics MeasureVerticalAttributedString(
   return result;
 }
 
-NSAttributedString *SuffixByComposedCharacterRange(
-    NSAttributedString *original, NSUInteger start) {
+NSAttributedString *SuffixByComposedCharacterRange(NSAttributedString *original, NSUInteger start,
+                                                   NSAttributedString *ellipsis) {
   if (original == nil || [original length] == 0 || start == 0) {
     return original;
   }
-  NSDictionary *attributes =
-      [original attributesAtIndex:0 effectiveRange:nullptr];
-  NSMutableAttributedString *result =
-      [[NSMutableAttributedString alloc] initWithString:@"…"
-                                          attributes:attributes];
+  NSMutableAttributedString *result = [ellipsis mutableCopy];
   if (start < [original length]) {
     [result appendAttributedString:[original attributedSubstringFromRange:
         NSMakeRange(start, [original length] - start)]];
@@ -402,7 +389,7 @@ void DrawVerticalAttributedString(
 
 @interface RubyView : NSView
 - (void)setVerticalWriting:(BOOL)verticalWriting;
-- (void)setRubyText:(NSAttributedString *)text;
+- (void)setRubyText:(NSAttributedString *)text normalColor:(NSColor *)normalColor;
 - (void)setFixedLayoutBoundsWithWidth:(CGFloat)width height:(CGFloat)height;
 - (void)setBackgroundColor:(NSColor *)backgroundColor
                borderColor:(NSColor *)borderColor
@@ -454,7 +441,7 @@ void DrawVerticalAttributedString(
   maximumHeight_ = std::max<CGFloat>(0.0, height);
 }
 
-- (void)setRubyText:(NSAttributedString *)text {
+- (void)setRubyText:(NSAttributedString *)text normalColor:(NSColor *)normalColor {
   NSAttributedString *source = text;
   if (source == nil) {
     source = [[NSAttributedString alloc] initWithString:@""];
@@ -514,6 +501,18 @@ void DrawVerticalAttributedString(
         : horizontalTextSize_.height;
     if (original_height > available_height) {
       NSAttributedString *complete = text_;
+      NSMutableDictionary *attributes = [[complete attributesAtIndex:0
+                                                      effectiveRange:nullptr] mutableCopy];
+      attributes[NSForegroundColorAttributeName] = normalColor;
+      [attributes removeObjectsForKeys:@[
+        NSStrikethroughStyleAttributeName, NSStrikethroughColorAttributeName
+      ]];
+      if (verticalWriting_) {
+        NSColor *rgb = [normalColor colorUsingColorSpace:NSColorSpace.deviceRGBColorSpace];
+        attributes[(__bridge id)kCTForegroundColorAttributeName] = (__bridge id)rgb.CGColor;
+      }
+      NSAttributedString *ellipsis = [[NSAttributedString alloc] initWithString:@"…"
+                                                                     attributes:attributes];
       const std::vector<NSUInteger> starts =
           ComposedCharacterStarts([complete string]);
       size_t low = 1;
@@ -521,7 +520,7 @@ void DrawVerticalAttributedString(
       while (low < high) {
         const size_t mid = low + (high - low) / 2;
         NSAttributedString *candidate =
-            SuffixByComposedCharacterRange(text_, starts[mid]);
+            SuffixByComposedCharacterRange(complete, starts[mid], ellipsis);
         CGFloat height = 0.0;
         if (verticalWriting_) {
           const VerticalRubyMetrics candidate_metrics =
@@ -537,8 +536,7 @@ void DrawVerticalAttributedString(
           low = mid + 1;
         }
       }
-      text_ = [SuffixByComposedCharacterRange(
-          text_, starts[low]) copy];
+      text_ = [SuffixByComposedCharacterRange(complete, starts[low], ellipsis) copy];
       if (verticalWriting_) {
         verticalMetrics_ = MeasureVerticalAttributedString(text_);
       } else {
@@ -680,38 +678,9 @@ void RubyWindow::SetFixedLayoutBounds(
   fixed_maximum_height_ = std::max<int32_t>(0, maximum_height);
 }
 
-bool RubyWindow::BuildReadingText(
-    const commands::RendererCommand &command,
-    std::string *reading) const {
-  reading->clear();
-
-  if (!command.has_output()) {
-    return false;
-  }
-
-  const commands::Output &output = command.output();
-  if ((!output.live_conversion() &&
-       !output.pre_live_conversion_reading()) ||
-      !output.has_preedit()) {
-    return false;
-  }
-
-  const commands::Preedit &preedit = output.preedit();
-  for (int i = 0; i < preedit.segment_size(); ++i) {
-    const commands::Preedit::Segment &segment = preedit.segment(i);
-    if (segment.has_key() && !segment.key().empty()) {
-      reading->append(segment.key());
-    } else {
-      reading->append(segment.value());
-    }
-  }
-
-  return !reading->empty();
-}
-
-bool RubyWindow::Update(const commands::RendererCommand &command) {
-  std::string reading;
-  if (!BuildReadingText(command, &reading)) {
+bool RubyWindow::Update(const LiveReading &reading,
+                        const RendererStyleHandler::RubyWindowStyle &appearance) {
+  if (reading.text.empty()) {
     return false;
   }
 
@@ -719,11 +688,9 @@ bool RubyWindow::Update(const commands::RendererCommand &command) {
     InitWindow();
   }
 
-  const RendererStyleHandler::RubyWindowStyle appearance =
-      RendererStyleHandler::GetRubyWindowStyle();
-
-  const auto layout = LayoutRubyContent(view_, reading, appearance, IsVerticalWriting(writing_direction_),
-                                       fixed_maximum_width_, fixed_maximum_height_);
+  const auto layout =
+      LayoutRubyContent(view_, reading.text, appearance, IsVerticalWriting(writing_direction_),
+                        fixed_maximum_width_, fixed_maximum_height_, reading.highlights);
   text_top_offset_ = layout.text_top_offset;
   composition_gap_ = layout.composition_gap;
   ResizeWindow(layout.body.size.width, layout.body.size.height);
@@ -731,21 +698,46 @@ bool RubyWindow::Update(const commands::RendererCommand &command) {
   return true;
 }
 
-RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
-    const RendererStyleHandler::RubyWindowStyle &appearance, bool vertical_writing,
-    int maximum_width, int maximum_height) {
+NSFont *RubyFont(const RendererStyleHandler::RubyWindowStyle &appearance) {
   RendererStyle::TextStyle text_style;
   text_style.set_font_size(ScaleFontSize(appearance.size_percent));
-  text_style.set_font_weight(
-      static_cast<int32_t>(appearance.font_weight));
-  SetRgbColor(
-      appearance.text_color,
-      text_style.mutable_foreground_color());
-
+  text_style.set_font_weight(appearance.font_weight);
   if (!appearance.font_name.empty()) {
     text_style.set_font_name(appearance.font_name);
   }
+  return MacViewUtil::ToNSFont(text_style);
+}
 
+NSColor *CorrectionTextColor(NSColor *background) {
+  NSColor *srgb = [background colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+  const auto linear = [](CGFloat component) {
+    return component <= 0.04045 ? component / 12.92 : std::pow((component + 0.055) / 1.055, 2.4);
+  };
+  const CGFloat luminance = 0.2126 * linear(srgb.redComponent) +
+                            0.7152 * linear(srgb.greenComponent) +
+                            0.0722 * linear(srgb.blueComponent);
+  // Start with burnt or bright orange. On mid-tone backgrounds use a deeper
+  // or paler shade until the small text reaches a 4.5:1 contrast ratio.
+  const bool dark = luminance < 0.18;
+  for (CGFloat mix : {0.0, 0.4, 0.7, 0.92, 0.99}) {
+    const auto shade = [dark, mix](CGFloat channel) {
+      return channel * (1 - mix) + (dark ? mix : 0);
+    };
+    const CGFloat r = shade(dark ? 1.0 : 0.70);
+    const CGFloat g = shade(dark ? 0.66 : 0.27);
+    const CGFloat b = shade(dark ? 0.36 : 0.0);
+    const CGFloat ink = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    if (std::max(ink, luminance) + 0.05 >= 4.5 * (std::min(ink, luminance) + 0.05)) {
+      return [NSColor colorWithSRGBRed:r green:g blue:b alpha:1];
+    }
+  }
+  return dark ? NSColor.whiteColor : NSColor.blackColor;
+}
+
+RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
+                                    const RendererStyleHandler::RubyWindowStyle &appearance,
+                                    bool vertical_writing, int maximum_width, int maximum_height,
+                                    const std::vector<NSRange> &highlights) {
   RubyView *ruby_view = (RubyView *)view;
   [ruby_view setVerticalWriting:vertical_writing];
 
@@ -768,17 +760,44 @@ RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
 
   const CGFloat corner_radius =
       ScaleMetric(appearance.corner_radius, appearance.size_percent);
-  [ruby_view
-      setBackgroundColor:ToNSColor(appearance.background_color)
-             borderColor:ToNSColor(appearance.border_color)
-            cornerRadius:corner_radius
-       horizontalPadding:horizontal_padding
-         verticalPadding:vertical_padding];
+  NSColor *background = ToNSColor(appearance.background_color);
+  [ruby_view setBackgroundColor:background
+                    borderColor:ToNSColor(appearance.border_color)
+                   cornerRadius:corner_radius
+              horizontalPadding:horizontal_padding
+                verticalPadding:vertical_padding];
   [ruby_view setFixedLayoutBoundsWithWidth:maximum_width
                                    height:maximum_height];
 
-  [ruby_view setRubyText:
-      MacViewUtil::ToNSAttributedString(reading, text_style)];
+  NSColor *normalColor = ToNSColor(appearance.text_color);
+  NSAttributedString *text =
+      [[NSAttributedString alloc] initWithString:[NSString stringWithUTF8String:reading.c_str()]
+                                      attributes:@{
+                                        NSFontAttributeName : RubyFont(appearance),
+                                        NSForegroundColorAttributeName : normalColor
+                                      }];
+  if (!highlights.empty()) {
+    NSMutableAttributedString *marked = [text mutableCopy];
+    NSColor *accent = CorrectionTextColor(background);
+    for (NSRange range : highlights) {
+      if (range.location <= marked.length && range.length <= marked.length - range.location) {
+        if (vertical_writing) {
+          // Core Text draws vertical ruby and has no strikethrough.
+          [marked addAttribute:NSForegroundColorAttributeName value:accent range:range];
+        } else {
+          // Strike out the mistyped characters so the correction does not
+          // depend on telling a color apart.
+          [marked addAttributes:@{
+            NSStrikethroughStyleAttributeName : @(NSUnderlineStyleThick),
+            NSStrikethroughColorAttributeName : normalColor
+          }
+                          range:range];
+        }
+      }
+    }
+    text = marked;
+  }
+  [ruby_view setRubyText:text normalColor:normalColor];
 
   const int text_top_offset =
       vertical_writing

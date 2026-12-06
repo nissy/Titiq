@@ -1401,6 +1401,11 @@ message Preedit {
     // do not support a dedicated appearance can safely ignore this field and
     // continue to render the segment according to |annotation|.
     optional bool is_pending_roman = 7 [default = false];
+
+    // Reading of the selected correction for this displayed segment.
+    // |key| remains the user's original reading.
+    optional string corrected_reading = 8;
+    optional CandidateAttribute reading_correction_type = 9;
   }
 
   // The position of the first segment whose annotation is 'HIGHLIGHT'. Not set

@@ -506,6 +506,7 @@ ConfigDialog::ConfigDialog()
   keymapSettingComboBox->addItem(tr("Kotoeri"));
   keymapSettingComboBox->addItem(tr("Mobile"));
   keymapSettingComboBox->addItem(tr("ChromeOS"));
+  keymapSettingComboBox->addItem(tr("macOS"));
 
   inputModeComboBox->addItem(tr("Romaji"));
   inputModeComboBox->addItem(tr("Kana"));

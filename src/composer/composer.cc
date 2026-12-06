@@ -33,6 +33,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
@@ -56,8 +57,8 @@
 #include "base/vlog.h"
 #include "composer/composition.h"
 #include "composer/composition_input.h"
-#include "composer/key_event_util.h"
 #include "composer/english_input_exceptions.h"
+#include "composer/key_event_util.h"
 #include "composer/mode_switching_handler.h"
 #include "composer/table.h"
 #include "composer/transliterators.h"
@@ -491,15 +492,33 @@ std::string ComposerData::GetQueryForConversion() const {
   return common::GetQueryForConversion(composition_);
 }
 
-absl::string_view ComposerData::GetCorrectedFromReading() const {
-  if (typing_edit_.raw.empty()) return {};
-  const std::string raw = GetRawString();
-  absl::string_view before = typing_edit_.raw;
-  absl::string_view after = raw;
-  if (after.size() < 4 || after.size() > 48 ||
-      after.find_first_not_of("abcdefghijklmnopqrstuvwxyz") != after.npos) {
-    return {};
+namespace {
+
+constexpr absl::string_view kRomajiTypingKeys = "abcdefghijklmnopqrstuvwxyz-";
+
+// True when two keys touch on a staggered desktop QWERTY keyboard.
+bool AreAdjacentKeys(char a, char b) {
+  constexpr absl::string_view kRows[] = {"1234567890-", "qwertyuiop",
+                                         "asdfghjkl", "zxcvbnm"};
+  for (size_t row = 0; row < std::size(kRows); ++row) {
+    const size_t i = kRows[row].find(a);
+    if (i == absl::string_view::npos) continue;
+    const auto at = [&](size_t r, size_t column) {
+      return column < kRows[r].size() && kRows[r][column] == b;
+    };
+    // Each row is shifted half a key right of the one above.
+    return (i > 0 && at(row, i - 1)) || at(row, i + 1) ||
+           (row > 0 && (at(row - 1, i) || at(row - 1, i + 1))) ||
+           (row + 1 < std::size(kRows) &&
+            ((i > 0 && at(row + 1, i - 1)) || at(row + 1, i)));
   }
+  return false;
+}
+
+// A missing key, an extra key, two swapped keys, or a neighbouring key.
+// Replacing a key with a distant one is a change of word (kami -> kama),
+// not a slip of the finger.
+bool IsSingleRomajiEdit(absl::string_view before, absl::string_view after) {
   while (!before.empty() && !after.empty() && before.front() == after.front()) {
     before.remove_prefix(1);
     after.remove_prefix(1);
@@ -508,11 +527,64 @@ absl::string_view ComposerData::GetCorrectedFromReading() const {
     before.remove_suffix(1);
     after.remove_suffix(1);
   }
-  if ((before.size() <= 1 && after.size() <= 1 &&
-       !(before.empty() && after.empty())) ||
-      (before.size() == 2 && after.size() == 2 &&
-       before.front() == after.back() && before.back() == after.front())) {
+  if (before.size() == 1 && after.size() == 1) {
+    // Spelling pairs of the same sound are corrections, not word changes:
+    // ず/づ, じ/ぢ, and long vowels written おう/おお, えい/ええ.
+    constexpr absl::string_view kSameSound[] = {"zd", "jd", "ou", "ei"};
+    const char a = before.front();
+    const char b = after.front();
+    for (absl::string_view pair : kSameSound) {
+      if ((a == pair[0] && b == pair[1]) || (a == pair[1] && b == pair[0]))
+        return true;
+    }
+    return AreAdjacentKeys(a, b);
+  }
+  return (before.size() + after.size() == 1) ||
+         (before.size() == 2 && after.size() == 2 &&
+          before.front() == after.back() && before.back() == after.front());
+}
+
+}  // namespace
+
+absl::string_view ComposerData::GetCorrectedFromReading(
+    std::string* corrected_prefix) const {
+  if (typing_edit_.raw.empty()) return {};
+  const std::string raw = GetRawString();
+  const absl::string_view before = typing_edit_.raw;
+  if (raw.size() < 4) return {};
+  if (raw.size() <= 48 &&
+      raw.find_first_not_of(kRomajiTypingKeys) == raw.npos &&
+      IsSingleRomajiEdit(before, raw)) {
+    if (corrected_prefix) *corrected_prefix = GetQueryForConversion();
     return typing_edit_.reading;
+  }
+  if (!corrected_prefix || raw.starts_with(before)) return {};
+
+  // A completed correction can be followed by more typing. Only cut at a
+  // real composition boundary: a pending consonant can change the next kana.
+  const std::string reading = GetQueryForConversion();
+  if (Util::CharsLen(reading) != GetLength()) return {};
+  // After a swap, the first vowel of the continuation can also look like
+  // a one-key insertion (kudasia -> kudasai | a). Prefer the equal-length
+  // repair in that ambiguous case.
+  for (size_t end : {before.size(), before.size() + 1, before.size() - 1}) {
+    if (end < 4 || end > 48 || end >= raw.size()) continue;
+    const auto prefix_raw = absl::string_view(raw).substr(0, end);
+    if (prefix_raw.find_first_not_of(kRomajiTypingKeys) != raw.npos ||
+        !IsSingleRomajiEdit(before, prefix_raw)) {
+      continue;
+    }
+    const size_t pos = composition_.ConvertPosition(
+        end, Transliterators::RAW_STRING, Transliterators::LOCAL);
+    if (pos == 0 || pos >= GetLength() ||
+        GetRawSubString(0, pos).size() != end) {
+      continue;
+    }
+    const absl::string_view prefix = Util::Utf8SubString(reading, 0, pos);
+    if (Util::GetScriptType(prefix) == Util::HIRAGANA) {
+      corrected_prefix->assign(prefix);
+      return typing_edit_.reading;
+    }
   }
   return {};
 }
@@ -1021,7 +1093,7 @@ void Composer::RememberTypingEdit() {
   }
   std::string raw = GetRawString();
   if (raw.size() >= 4 && raw.size() <= 48 &&
-      raw.find_first_not_of("abcdefghijklmnopqrstuvwxyz") == raw.npos) {
+      raw.find_first_not_of(kRomajiTypingKeys) == raw.npos) {
     typing_edit_ = {std::move(raw), GetQueryForConversion()};
   }
 }

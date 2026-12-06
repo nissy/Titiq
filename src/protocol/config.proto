@@ -150,6 +150,7 @@ message Config {
     KOTOERI = 3;
     MOBILE = 4;
     CHROMEOS = 5;
+    MACOS = 6;  // Current macOS Japanese Input Method (macOS 27).
     OVERLAY_HENKAN_MUHENKAN_TO_IME_ON_OFF = 100;
     OVERLAY_FOR_TEST = 10000;
   }
@@ -537,7 +538,7 @@ message Config {
   optional bool use_t13n_conversion = 86 [default = true];
   optional bool use_zip_code_conversion = 87 [default = true];
   optional bool use_spelling_correction = 88 [default = true];
-  // Learn close romaji edits that the user subsequently commits.
+  // Suggest likely romaji corrections and learn edits the user commits.
   optional bool learn_typing_corrections = 1069 [default = true];
 
   // If use_emoji_conversion is true, the user can input emoji characters
@@ -694,6 +695,11 @@ message Config {
 
   // Show ruby window during live conversion on Windows.
   optional bool show_live_conversion_ruby_window = 135 [default = false];
+
+  // Show what an automatic correction (もしかして or a learned typo) changed in
+  // a small window under the composition during live conversion (macOS).
+  // Only that window: the correction itself and the ruby strikethrough stay.
+  optional bool show_live_correction_window = 1078 [default = true];
 
 
   // Window selected for editing in the appearance settings.

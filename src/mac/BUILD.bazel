@@ -30,6 +30,7 @@
 load(
     "//:build_defs.bzl",
     "MOZC_TAGS",
+    "mozc_cc_binary",
     "mozc_cc_library",
     "mozc_cc_test",
     "mozc_macos_application",
@@ -218,6 +219,7 @@ mozc_objc_library(
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "//protocol:renderer_cc_proto",
+        "//renderer:mac_live_reading",
         "//renderer:renderer_client",
         "//renderer:renderer_interface",
         "@com_google_absl//absl/log",
@@ -274,12 +276,12 @@ mozc_objc_library(
         "Cocoa",
     ],
     tags = ["manual"],
-    visibility = ["//mac/settings:__pkg__"],
     textual_hdrs = [
         ":init_kanamap",
         ":init_specialkeymap",
         ":init_specialcharmap",
     ],
+    visibility = ["//mac/settings:__pkg__"],
     deps = [
         "//protocol:commands_cc_proto",
         "@com_google_absl//absl/base",
@@ -715,4 +717,40 @@ genrule(
     # Use local execution instead of sandbox because it uses `codesign` that accesses to keychain.
     local = True,
     tags = ["manual"],
+)
+
+# LiveEditor: an editor window driven by the input controller, a real engine
+# and the real renderer in one process, for checking what is shown on screen.
+# Built and run by tools/mozcot_verify/verify.zsh; needs
+# --define=MOZCOT_VERIFY_INSTANCE=1. See docs/mozcot_verification.md.
+mozc_objc_library(
+    name = "live_editor_qa_lib",
+    srcs = ["live_editor_qa.mm"],
+    sdk_frameworks = [
+        "Carbon",
+        "Cocoa",
+        "InputMethodKit",
+    ],
+    tags = ["manual"],
+    deps = [
+        ":mozc_imk_input_controller",
+        "//base:system_util",
+        "//client",
+        "//composer:table",
+        "//config:config_handler",
+        "//data_manager/oss:oss_data_manager",
+        "//engine",
+        "//protocol:renderer_cc_proto",
+        "//renderer:mac_live_reading",
+        "//renderer:mozc_renderer_lib_macos",
+        "//session",
+        "//session:session_handler",
+        "//zenz:unix_socket_path",
+    ],
+)
+
+mozc_cc_binary(
+    name = "live_editor_qa",
+    tags = ["manual"],
+    deps = [":live_editor_qa_lib"],
 )

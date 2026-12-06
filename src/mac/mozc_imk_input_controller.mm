@@ -66,6 +66,7 @@
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
+#include "renderer/mac/live_reading.h"
 #include "renderer/renderer_client.h"
 
 using mozc::kProductNameInEnglish;
@@ -1005,11 +1006,78 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
       ->set_vertical_writing(verticalWriting_);
 }
 
+// Use the actual host line fragment for the selected surface. The candidate
+// anchor is frequently at the start of another line in a long composition.
+- (void)updateCorrectionRectangleForValue:(const std::string &)value {
+  id client = [self client];
+  NSString *word = [NSString stringWithUTF8String:value.c_str()];
+  NSString *composing = [composedString_ string];
+  if (!word.length || ![composing hasSuffix:word]) return;
+
+  const NSUInteger start = composing.length - word.length;
+  @try {
+    if ([client respondsToSelector:@selector(firstRectForCharacterRange:actualRange:)]) {
+      const NSRange marked = [client markedRange];
+      if (marked.location != NSNotFound && marked.length == composing.length &&
+          marked.length <= NSUIntegerMax - marked.location) {
+        NSRange target = NSMakeRange(marked.location + start, word.length);
+        NSRange actual = NSMakeRange(NSNotFound, 0);
+        NSRect rect = [client firstRectForCharacterRange:target actualRange:&actual];
+        if (actual.location == target.location && actual.length && actual.length < target.length) {
+          // The word itself wraps. Point at its last visible fragment so the
+          // panel below the line cannot cover the remainder of the word.
+          const NSRange last = [word rangeOfComposedCharacterSequenceAtIndex:word.length - 1];
+          target = NSMakeRange(target.location + last.location, last.length);
+          actual = NSMakeRange(NSNotFound, 0);
+          rect = [client firstRectForCharacterRange:target actualRange:&actual];
+        }
+        NSScreen *primary = NSScreen.screens.firstObject;
+        if (primary && NSEqualRanges(target, actual) && !NSIsEmptyRect(rect)) {
+          const double screen_top = NSMaxY(primary.frame);
+          const double x = NSMinX(rect), y = screen_top - NSMaxY(rect);
+          const double right = NSMaxX(rect), bottom = screen_top - NSMinY(rect);
+          if (x >= INT32_MIN && y >= INT32_MIN && right <= INT32_MAX && bottom <= INT32_MAX &&
+              x < right && y < bottom) {
+            auto *box = rendererCommand_.mutable_correction_rectangle();
+            box->set_left(std::floor(x));
+            box->set_top(std::floor(y));
+            box->set_right(std::ceil(right));
+            box->set_bottom(std::ceil(bottom));
+            return;
+          }
+        }
+      }
+    }
+  } @catch (NSException *exception) {
+    // Some IMK clients expose only the character-index geometry API.
+  } @
+  try {
+    const NSRange last = [word rangeOfComposedCharacterSequenceAtIndex:word.length - 1];
+    if (start + last.location > INT32_MAX) return;
+    NSRect line = NSZeroRect;
+    NSDictionary *attributes =
+        [client attributesForCharacterIndex:static_cast<int>(start + last.location)
+                        lineHeightRectangle:&line];
+    NSValue *baseline = attributes[@"IMKBaseline"];
+    if (!baseline || NSIsEmptyRect(line)) return;
+    const NSPoint point = baseline.pointValue;
+    if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(NSWidth(line)) ||
+        !std::isfinite(NSHeight(line)) || point.x < INT32_MIN ||
+        point.x + NSWidth(line) > INT32_MAX || point.y - NSHeight(line) < INT32_MIN ||
+        point.y > INT32_MAX)
+      return;
+    SetRendererRectangle(line, point, rendererCommand_.mutable_correction_rectangle());
+  } @catch (NSException *exception) {
+    DLOG(WARNING) << "Cannot obtain the correction's IMK geometry";
+  }
+}
+
 - (void)delayedUpdateCandidates {
   if (!mozcRenderer_) {
     return;
   }
 
+  rendererCommand_.clear_correction_rectangle();
   if (!rendererCommand_.has_output() ||
       !ShouldDisplayRendererForOutput(rendererCommand_.output(),
                                       useConversionStatusIndicator_)) {
@@ -1148,6 +1216,10 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
         DLOG(WARNING) << "Cannot obtain complete IMK preedit bounds: "
                       << [[exception name] UTF8String];
       }
+    }
+
+    if (const auto *correction = mozc::renderer::mac::ActiveLiveCorrection(output)) {
+      [self updateCorrectionRectangleForValue:correction->value()];
     }
 
     rendererCommand_.clear_ruby_preedit_rectangle();

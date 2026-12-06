@@ -162,6 +162,57 @@ TEST_F(ComposerTest, RecognizesOneManualRomajiEditWithinSameComposition) {
   }
 }
 
+TEST_F(ComposerTest, OnlyKeyboardSlipsAndSameSoundSpellingsAreTypingEdits) {
+  ASSERT_TRUE(table_->InitializeWithRequestAndConfig(*request_, *config_));
+  struct Case {
+    std::string mistype;
+    std::string retyped;
+    bool typing_edit;
+  };
+  for (const auto& [mistype, retyped, typing_edit] : std::vector<Case>{
+           // Neighbouring keys.
+           {"kami", "mu", true},
+           {"hanaji", "hi", true},
+           // Same sound, different spelling (じ/ぢ, ず/づ).
+           {"hanaji", "di", true},
+           {"kizu", "du", true},
+           // A distant key changes the word (紙 -> 釜), it is not a slip.
+           {"kami", "ma", false},
+           {"hanaji", "bi", false},
+       }) {
+    SCOPED_TRACE(mistype + " -> " + retyped);
+    composer_->Reset();
+    for (char c : mistype)
+      ASSERT_TRUE(InsertKey(std::string(1, c), composer_.get()));
+    const auto before = composer_->GetQueryForConversion();
+    composer_->Backspace();
+    for (char c : retyped)
+      ASSERT_TRUE(InsertKey(std::string(1, c), composer_.get()));
+    const auto snapshot = composer_->CreateComposerData();
+    if (typing_edit) {
+      EXPECT_EQ(snapshot.GetCorrectedFromReading(), before);
+    } else {
+      EXPECT_TRUE(snapshot.GetCorrectedFromReading().empty());
+    }
+  }
+}
+
+TEST_F(ComposerTest, KeepsEditedReadingWhenTypingALongContinuation) {
+  ASSERT_TRUE(table_->InitializeWithRequestAndConfig(*request_, *config_));
+  for (char c : std::string("kudasia")) {
+    ASSERT_TRUE(InsertKey(std::string(1, c), composer_.get()));
+  }
+  composer_->Backspace();
+  composer_->Backspace();
+  for (char c : std::string("sai") + std::string(60, 'a')) {
+    ASSERT_TRUE(InsertKey(std::string(1, c), composer_.get()));
+  }
+  const auto snapshot = composer_->CreateComposerData();
+  std::string corrected;
+  EXPECT_EQ(snapshot.GetCorrectedFromReading(&corrected), "くだしあ");
+  EXPECT_EQ(corrected, "ください");
+}
+
 TEST_F(ComposerTest, TypingCorrectionLengthBoundsApplyBeforeAndAfterEditing) {
   ASSERT_TRUE(table_->InitializeWithRequestAndConfig(*request_, *config_));
   struct LengthCase {

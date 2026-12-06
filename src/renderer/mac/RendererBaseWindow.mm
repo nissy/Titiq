@@ -53,7 +53,9 @@ RendererBaseWindow::RendererBaseWindow()
       shadow_style_(),
       window_level_(NSPopUpMenuWindowLevel) {}
 
-void RendererBaseWindow::InitWindow() {
+void RendererBaseWindow::InitWindow() { InitPanel(true); }
+
+void RendererBaseWindow::InitPanel(bool make_key) {
   if (window_) {
     LOG(ERROR) << "window is already initialized.";
     return;
@@ -67,7 +69,7 @@ void RendererBaseWindow::InitWindow() {
   ResetView();
   [window_ setContentView:view_];
   [window_ setDisplaysWhenScreenProfileChanges:YES];
-  [window_ makeKeyAndOrderFront:nil];
+  if (make_key) [window_ makeKeyAndOrderFront:nil];
   [window_ setFloatingPanel:YES];
   [window_ setWorksWhenModal:YES];
   [window_ setBackgroundColor:NSColor.whiteColor];

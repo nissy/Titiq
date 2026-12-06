@@ -1,0 +1,1012 @@
+// Copyright 2026 Mozcot contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+//
+// LiveEditor: an NSTextView driven by the real Mozcot input controller, a real
+// engine and the real candidate/ruby renderer, all in this one process. Keys
+// are posted to this process only (CGEventPostToPid), so no input source is
+// selected, no permission is needed and the installed IME is never involved.
+// Each scenario runs in its own process with an empty temporary profile.
+//
+//   live_editor_qa --scenarios=<file.json> --out=<dir> [--only=a,b]
+//                  [--zenz_runtime=<dir with mozc_zenz_scorer>]
+//
+// Writes <dir>/<scenario>/{result.log,result.json,<capture>.png} and prints one
+// line per scenario. See docs/mozcot_verification.md for the scenario format.
+
+#import <Carbon/Carbon.h>
+#import <Cocoa/Cocoa.h>
+
+#include <unistd.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "base/system_util.h"
+#include "client/client.h"
+#include "composer/table.h"
+#include "config/config_handler.h"
+#include "data_manager/oss/oss_data_manager.h"
+#include "engine/engine.h"
+#include "mac/mozc_imk_input_controller.h"
+#include "protocol/renderer_command.pb.h"
+#include "renderer/mac/CandidateController.h"
+#include "renderer/mac/live_reading.h"
+#include "session/session.h"
+#include "session/session_handler.h"
+#include "zenz/zenz_unix_socket_path.h"
+
+#ifndef MOZCOT_VERIFY_INSTANCE
+// Without the switch this process would share names with the installed IME
+// (Zenz scorer socket and runtime, logs). Build it with
+// --define=MOZCOT_VERIFY_INSTANCE=1, as tools/mozcot_verify/verify.zsh does.
+#error live_editor_qa must be built with --define=MOZCOT_VERIFY_INSTANCE=1
+#endif  // MOZCOT_VERIFY_INSTANCE
+
+namespace {
+
+// Everything here that depends on how the renderer draws, in one place. The
+// checks themselves read what the ruby means (BuildLiveReading) and what the
+// session reports, so a change of colour, line style or wording of the
+// display needs no change to the scenarios.
+namespace look {
+// Content view classes of the renderer's windows.
+NSString *const kRubyView = @"RubyView";
+NSString *const kCandidateView = @"CandidateView";
+NSString *const kCorrectionView = @"MozcotCorrectionView";
+NSString *const kShadowView = @"MozcRendererShadowView";  // not content
+// A visible mark changes at least this many pixels of the ruby window.
+constexpr int kMinMarkPixels = 6;
+// The ruby window is next to the composition: at most this far above or
+// below its first line, and overlapping it horizontally (with this slack).
+constexpr double kMaxRubyGap = 12;
+constexpr double kRubySlack = 40;
+}  // namespace look
+
+using ::mozc::commands::RendererCommand;
+namespace fs = std::filesystem;
+
+std::ofstream g_log;
+fs::path g_dir;
+NSWindow *g_host;
+int g_sent = 0, g_delivered = 0, g_renders = 0;
+MozcImkInputController *g_controller;
+RendererCommand g_last;
+mozc::config::Config g_config;
+
+struct Check {
+  std::string what;
+  bool ok;
+  std::string detail;
+};
+std::vector<Check> g_checks;
+std::vector<std::string> g_pngs;
+
+// `what` states the expectation; `detail` is what was actually seen.
+void Expect(bool ok, const std::string &what, const std::string &detail = "") {
+  g_checks.push_back({what, ok, detail});
+  g_log << (ok ? "ok   " : "FAIL ") << what;
+  if (!detail.empty()) g_log << "  [got: " << detail << "]";
+  g_log << std::endl;
+}
+
+std::string Str(NSString *s) { return s ? std::string(s.UTF8String) : std::string(); }
+NSString *NS(const std::string &s) { return [NSString stringWithUTF8String:s.c_str()]; }
+
+}  // namespace
+
+// The session is called directly: no IPC, no converter process.
+class DirectClient : public mozc::client::Client {
+ public:
+  explicit DirectClient(std::unique_ptr<mozc::session::Session> s) : session_(std::move(s)) {}
+  bool SendKeyWithContext(const mozc::commands::KeyEvent &key,
+                          const mozc::commands::Context &context,
+                          mozc::commands::Output *output) override {
+    mozc::commands::Command c;
+    c.mutable_input()->set_type(mozc::commands::Input::SEND_KEY);
+    *c.mutable_input()->mutable_key() = key;
+    *c.mutable_input()->mutable_context() = context;
+    const bool ok = session_->SendKey(&c);
+    *output = c.output();
+    return ok;
+  }
+  bool SendCommandWithContext(const mozc::commands::SessionCommand &command,
+                              const mozc::commands::Context &context,
+                              mozc::commands::Output *output) override {
+    mozc::commands::Command c;
+    c.mutable_input()->set_type(mozc::commands::Input::SEND_COMMAND);
+    *c.mutable_input()->mutable_command() = command;
+    *c.mutable_input()->mutable_context() = context;
+    const bool ok = session_->SendCommand(&c);
+    *output = c.output();
+    return ok;
+  }
+  bool GetConfig(mozc::config::Config *config) override {
+    *config = g_config;
+    return true;
+  }
+  void Apply() { session_->SetConfig(g_config); }
+
+ private:
+  std::unique_ptr<mozc::session::Session> session_;
+};
+static DirectClient *g_client;
+
+// Records every command the controller sends to the renderer.
+class ObservedRenderer : public mozc::renderer::mac::CandidateController {
+ public:
+  bool ExecCommand(const RendererCommand &command) override {
+    g_last = command;
+    ++g_renders;
+    return CandidateController::ExecCommand(command);
+  }
+};
+
+@interface QAView : NSTextView
+@end
+
+@implementation QAView
+- (void)keyDown:(NSEvent *)event {
+  ++g_delivered;
+  if (![g_controller handleEvent:event client:self]) [super keyDown:event];
+}
+- (NSString *)bundleIdentifier {
+  return @"local.mozcot.LiveEditor";
+}
+- (NSUInteger)length {
+  return self.string.length;
+}
+- (NSAttributedString *)attributedSubstringFromRange:(NSRange)range {
+  return [self.textStorage attributedSubstringFromRange:range];
+}
+- (void)setMarkedText:(id)text selectionRange:(NSRange)r replacementRange:(NSRange)replacement {
+  if (r.location == NSNotFound) r = NSMakeRange([text length], 0);
+  [self setMarkedText:text selectedRange:r replacementRange:replacement];
+}
+// The calls the input controller makes, as an app would receive them.
+- (void)setMarkedText:(id)text selectedRange:(NSRange)r replacementRange:(NSRange)replacement {
+  g_log << "  > setMarkedText \""
+        << Str([text isKindOfClass:NSAttributedString.class] ? [text string] : text)
+        << "\" replace=" << Str(NSStringFromRange(replacement)) << std::endl;
+  [super setMarkedText:text selectedRange:r replacementRange:replacement];
+}
+- (void)insertText:(id)text replacementRange:(NSRange)replacement {
+  g_log << "  > insertText \""
+        << Str([text isKindOfClass:NSAttributedString.class] ? [text string] : text)
+        << "\" replace=" << Str(NSStringFromRange(replacement))
+        << " marked=" << Str(NSStringFromRange(self.markedRange)) << std::endl;
+  [super insertText:text replacementRange:replacement];
+}
+- (NSDictionary *)attributesForCharacterIndex:(NSInteger)index lineHeightRectangle:(NSRect *)rect {
+  const NSRange mark = self.markedRange;
+  const NSUInteger base = mark.location == NSNotFound ? self.selectedRange.location : mark.location;
+  const NSUInteger at =
+      std::min(self.string.length, base + (NSUInteger)std::max<NSInteger>(0, index));
+  const NSRect r = [self firstRectForCharacterRange:NSMakeRange(at, at < self.string.length ? 1 : 0)
+                                        actualRange:nullptr];
+  if (rect) *rect = r;
+  return @{
+    @"IMKBaseline" :
+        [NSValue valueWithPoint:NSMakePoint(NSMinX(r),
+                                            NSMaxY(NSScreen.screens.firstObject.frame) - NSMinY(r))]
+  };
+}
+@end
+
+@interface MozcImkInputController (LiveEditor)
+- (void)handleConfig;
+@end
+
+static QAView *g_editor;
+
+namespace {
+
+// Marks the key events this process posts to itself.
+constexpr int64_t kOwnKeyTag = 0x4d6f7a63;  // "Mozc"
+
+// The editor never activates itself, so it does not take the keyboard from
+// whoever is using the Mac. Its own key events go straight to the editor;
+// anything else from the keyboard is dropped and counted.
+int g_foreign_keys = 0;
+void Dispatch(NSEvent *e) {
+  if (e.type != NSEventTypeKeyDown && e.type != NSEventTypeKeyUp &&
+      e.type != NSEventTypeFlagsChanged) {
+    [NSApp sendEvent:e];
+    return;
+  }
+  if (CGEventGetIntegerValueField(e.CGEvent, kCGEventSourceUserData) != kOwnKeyTag) {
+    ++g_foreign_keys;
+    return;
+  }
+  if (e.type == NSEventTypeKeyDown) [g_editor keyDown:e];
+}
+
+// Runs the event loop until the renderer has been quiet for `quiet` seconds
+// (at least `min`, at most `max`).
+void Settle(double min = .15, double quiet = .3, double max = 4) {
+  NSDate *start = [NSDate date];
+  NSDate *changed = start;
+  int renders = g_renders;
+  while (true) {
+    NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                    untilDate:[NSDate dateWithTimeIntervalSinceNow:.005]
+                                       inMode:NSDefaultRunLoopMode
+                                      dequeue:YES];
+    if (e) Dispatch(e);
+    [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode
+                           beforeDate:[NSDate dateWithTimeIntervalSinceNow:.001]];
+    if (renders != g_renders) {
+      renders = g_renders;
+      changed = [NSDate date];
+    }
+    const double elapsed = -start.timeIntervalSinceNow;
+    if (elapsed >= max || (elapsed >= min && -changed.timeIntervalSinceNow >= quiet)) return;
+  }
+}
+
+const std::map<std::string, int> &KeyCodes() {
+  static const auto *codes = new std::map<std::string, int>{
+      {"Enter", 36}, {"Tab", 48},    {"Space", 49}, {"Backspace", 51}, {"Escape", 53},
+      {"Left", 123}, {"Right", 124}, {"Down", 125}, {"Up", 126},
+  };
+  return *codes;
+}
+
+int CharCode(char c) {
+  static const std::string keys = "asdfhgzxcv\x01"
+                                  "bqweryt123465=97-80]ou[ip\x01lj'k;\\,/nm.";
+  const size_t i = keys.find(c);
+  return i == std::string::npos ? -1 : static_cast<int>(i);
+}
+
+void Post(int code, CGEventFlags flags = 0) {
+  for (bool down : {true, false}) {
+    CGEventRef e = CGEventCreateKeyboardEvent(nullptr, code, down);
+    CGEventSetFlags(e, flags);
+    CGEventSetIntegerValueField(e, kCGEventSourceUserData, kOwnKeyTag);
+    CGEventPostToPid(getpid(), e);
+    CFRelease(e);
+  }
+  ++g_sent;
+  Settle(.02, .02, .2);
+}
+
+NSWindow *VisibleWindow(NSString *view_class) {
+  for (NSWindow *w in NSApp.windows) {
+    if (w.isVisible && w.alphaValue > 0 &&
+        [NSStringFromClass(w.contentView.class) isEqual:view_class])
+      return w;
+  }
+  return nil;
+}
+
+// The text the correction window shows, read from its view.
+NSString *CorrectionText() {
+  NSWindow *window = VisibleWindow(look::kCorrectionView);
+  if (!window) return @"";
+  NSAttributedString *label = [window.contentView valueForKey:@"label"];
+  return label.string ?: @"";
+}
+
+NSRect ScreensFrame() {
+  NSRect all = NSZeroRect;
+  for (NSScreen *s in NSScreen.screens) all = NSUnionRect(all, s.frame);
+  return all;
+}
+
+// Screen rectangles of the marked text, one per line, asked the way an input
+// method asks an app (firstRectForCharacterRange).
+std::vector<NSRect> MarkedLineRects() {
+  std::vector<NSRect> rects;
+  NSRange rest = g_editor.markedRange;
+  if (rest.location == NSNotFound) return rects;
+  while (rest.length > 0 && rects.size() < 64) {
+    NSRange actual = NSMakeRange(NSNotFound, 0);
+    const NSRect r = [g_editor firstRectForCharacterRange:rest actualRange:&actual];
+    if (actual.location == NSNotFound || actual.length == 0) break;
+    rects.push_back(r);
+    const NSUInteger end = NSMaxRange(rest);
+    rest = NSMakeRange(NSMaxRange(actual), end > NSMaxRange(actual) ? end - NSMaxRange(actual) : 0);
+  }
+  return rects;
+}
+
+NSAttributedString *RubyText(NSWindow *ruby) {
+  return ruby ? [ruby.contentView valueForKey:@"text_"] : nil;
+}
+
+// What the ruby means, independent of how it is drawn: the reading, the kana
+// marked as mistyped and the corrected kana shown with them.
+mozc::renderer::mac::LiveReading Reading() {
+  return mozc::renderer::mac::BuildLiveReading(g_last.output());
+}
+
+std::vector<std::string> Substrings(const std::string &text, const std::vector<NSRange> &ranges) {
+  std::vector<std::string> out;
+  NSString *s = NS(text);
+  for (const NSRange &r : ranges) {
+    if (NSMaxRange(r) <= s.length) out.push_back(Str([s substringWithRange:r]));
+  }
+  return out;
+}
+
+// Counts pixels that change when the marked kana are drawn like the rest of
+// the ruby. Whatever the style (strikethrough, color, ...), a mark a person
+// can see changes pixels.
+int MarkPixels(NSWindow *ruby, const std::vector<NSRange> &marks) {
+  NSView *view = ruby.contentView;
+  NSAttributedString *text = RubyText(ruby);
+  if (!text || text.length == 0 || view.bounds.size.width < 1) return 0;
+  NSUInteger plain_at = NSNotFound;
+  for (NSUInteger i = 0; i < text.length && plain_at == NSNotFound; ++i) {
+    bool marked = false;
+    for (const NSRange &r : marks) marked = marked || NSLocationInRange(i, r);
+    if (!marked) plain_at = i;
+  }
+  if (plain_at == NSNotFound) return -1;
+  NSDictionary *plain_attrs = [text attributesAtIndex:plain_at effectiveRange:nullptr];
+  NSMutableAttributedString *plain = [text mutableCopy];
+  for (const NSRange &r : marks) {
+    if (NSMaxRange(r) <= plain.length) [plain setAttributes:plain_attrs range:r];
+  }
+  auto render = [&]() {
+    NSBitmapImageRep *rep = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+    [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
+    return rep;
+  };
+  NSBitmapImageRep *with = render();
+  [view setValue:plain forKey:@"text_"];
+  NSBitmapImageRep *without = render();
+  [view setValue:text forKey:@"text_"];
+  [view setNeedsDisplay:YES];
+  if (with.pixelsWide != without.pixelsWide || with.pixelsHigh != without.pixelsHigh) return -1;
+  int changed = 0;
+  for (NSInteger y = 0; y < with.pixelsHigh; ++y) {
+    for (NSInteger x = 0; x < with.pixelsWide; ++x) {
+      NSUInteger a[4] = {}, b[4] = {};
+      [with getPixel:a atX:x y:y];
+      [without getPixel:b atX:x y:y];
+      int diff = 0;
+      for (int c = 0; c < 3; ++c) diff += std::abs((int)a[c] - (int)b[c]);
+      if (diff > 60) ++changed;
+    }
+  }
+  return changed;
+}
+
+std::string Join(const std::vector<std::string> &v, const char *sep = "|") {
+  std::string s;
+  for (size_t i = 0; i < v.size(); ++i) s += (i ? sep : "") + v[i];
+  return s;
+}
+
+std::vector<std::string> Strings(id value) {
+  std::vector<std::string> out;
+  if ([value isKindOfClass:NSString.class]) out.push_back(Str(value));
+  if ([value isKindOfClass:NSArray.class])
+    for (id v in value) out.push_back(Str([v description]));
+  return out;
+}
+
+std::string RectText(NSRect r) { return Str(NSStringFromRect(r)); }
+
+void Describe(const std::string &label) {
+  g_log << "--- " << label << std::endl;
+  g_log << "  text=" << Str(g_editor.string)
+        << " marked=" << Str(NSStringFromRange(g_editor.markedRange)) << std::endl;
+  NSWindow *ruby = VisibleWindow(look::kRubyView);
+  const auto reading = Reading();
+  g_log << "  ruby=" << (ruby ? Str(RubyText(ruby).string) : "-")
+        << " mistyped=" << Join(Substrings(reading.text, reading.highlights))
+        << " correction_window="
+        << (VisibleWindow(look::kCorrectionView) ? Str(CorrectionText()) : "-")
+        << " correction_rect="
+        << (g_last.has_correction_rectangle()
+                ? std::to_string(g_last.correction_rectangle().left()) + "," +
+                      std::to_string(g_last.correction_rectangle().top()) + "," +
+                      std::to_string(g_last.correction_rectangle().right()) + "," +
+                      std::to_string(g_last.correction_rectangle().bottom())
+                : "-")
+        << std::endl;
+  const auto &output = g_last.output();
+  for (const auto &seg : output.preedit().segment()) {
+    if (seg.has_corrected_reading()) {
+      g_log << "  correction " << seg.key() << " -> " << seg.corrected_reading() << " ("
+            << mozc::commands::CandidateAttribute_Name(seg.reading_correction_type()) << ")"
+            << std::endl;
+    }
+  }
+  if (output.has_zenz_live_correction_debug())
+    g_log << "  zenz=" << output.zenz_live_correction_debug() << std::endl;
+  const auto &window = output.candidate_window();
+  g_log << "  candidates(" << window.candidate_size() << ", focused="
+        << (window.has_focused_index() ? std::to_string(window.focused_index()) : "-") << "):";
+  for (int i = 0; i < window.candidate_size() && i < 6; ++i)
+    g_log << " " << window.candidate(i).value();
+  g_log << std::endl << "  windows:";
+  for (NSWindow *w in NSApp.windows) {
+    if (w.isVisible && w != g_host)
+      g_log << " " << Str(NSStringFromClass(w.contentView.class)) << RectText(w.frame);
+  }
+  g_log << std::endl;
+}
+
+std::string FocusedCandidate() {
+  const auto &w = g_last.output().candidate_window();
+  for (const auto &c : w.candidate()) {
+    if (w.has_focused_index() && c.index() == w.focused_index()) return c.value();
+  }
+  return "";
+}
+
+void RunChecks(NSDictionary *want, const std::string &label) {
+  Settle();
+  Describe(label);
+  const std::string at = label + ": ";
+  NSWindow *ruby = VisibleWindow(look::kRubyView);
+  NSAttributedString *ruby_text = RubyText(ruby);
+  const std::string text = Str(g_editor.string);
+  const NSRange marked_range = g_editor.markedRange;
+  const std::string marked = marked_range.location == NSNotFound
+                                 ? ""
+                                 : Str([g_editor.string substringWithRange:marked_range]);
+  for (NSString *name in want) {
+    id v = want[name];
+    const std::string k = Str(name);
+    if (k == "text") {
+      Expect(text == Str(v), at + "text is " + Str(v), text);
+    } else if (k == "text_suffix") {
+      Expect(text.ends_with(Str(v)), at + "text ends with " + Str(v), text);
+    } else if (k == "marked") {
+      Expect(marked == Str(v), at + "composition shows " + Str(v), marked);
+    } else if (k == "focused") {
+      Expect(FocusedCandidate() == Str(v), at + "focused candidate is " + Str(v),
+             FocusedCandidate());
+    } else if (k == "candidates_start") {
+      const auto rows = Strings(v);
+      const auto &w = g_last.output().candidate_window();
+      std::vector<std::string> got;
+      for (int i = 0; i < w.candidate_size() && got.size() < rows.size(); ++i)
+        got.push_back(w.candidate(i).value());
+      const bool shown = VisibleWindow(look::kCandidateView) != nil;
+      Expect(shown && got == rows, at + "candidate window starts with " + Join(rows),
+             (shown ? "" : "window hidden; ") + Join(got));
+    } else if (k == "second_candidate") {
+      // The second row of the visible window, where an offered correction sits.
+      const auto &w = g_last.output().candidate_window();
+      const std::string got = w.candidate_size() > 1 ? w.candidate(1).value() : "";
+      const bool shown = VisibleWindow(look::kCandidateView) != nil;
+      Expect(shown && got == Str(v), at + "second candidate is " + Str(v),
+             (shown ? "" : "window hidden; ") + got);
+    } else if (k == "ruby") {
+      if (v == NSNull.null) {
+        Expect(ruby == nil, at + "no ruby shown", ruby ? Str(ruby_text.string) : "");
+      } else {
+        Expect(ruby && Str(ruby_text.string) == Str(v), at + "ruby shows " + Str(v),
+               ruby ? Str(ruby_text.string) : "no ruby window");
+      }
+    } else if (k == "correction_window") {
+      // The window below the composition that names the correction.
+      const bool shown = VisibleWindow(look::kCorrectionView) != nil;
+      const std::string got = shown ? Str(CorrectionText()) : "";
+      if (v == NSNull.null) {
+        Expect(!shown, at + "no correction window", got);
+      } else {
+        Expect(shown && got == Str(v), at + "correction window shows " + Str(v),
+               shown ? got : "window hidden");
+      }
+    } else if (k == "mistyped") {
+      // Judged by meaning (which kana the ruby marks), not by the drawing
+      // style, so a restyle needs no change here.
+      const auto reading = Reading();
+      const auto &ranges = reading.highlights;
+      const auto got = Substrings(reading.text, ranges);
+      const auto expected = Strings(v);
+      Expect(ruby && got == expected,
+             at + "ruby marks " + (expected.empty() ? std::string("nothing") : Join(expected)) +
+                 " as " + k,
+             ruby ? Join(got) : "no ruby window");
+      if (ruby && !expected.empty()) {
+        const bool same_text = Str(ruby_text.string) == reading.text;
+        const int pixels = same_text ? MarkPixels(ruby, ranges) : -1;
+        Expect(pixels >= look::kMinMarkPixels, at + "the mark is visible in the ruby window",
+               same_text ? std::to_string(pixels) + " px differ" : "ruby window shows other text");
+      }
+    } else if (k == "correction") {
+      std::vector<std::string> got;
+      for (const auto &seg : g_last.output().preedit().segment()) {
+        if (seg.has_corrected_reading())
+          got.push_back(seg.key() + ">" + seg.corrected_reading() + ":" +
+                        mozc::commands::CandidateAttribute_Name(seg.reading_correction_type()));
+      }
+      const auto expected = Strings(v);
+      bool ok = expected.empty() ? got.empty() : true;
+      for (const auto &e : expected) {
+        ok = ok && std::any_of(got.begin(), got.end(), [&](const std::string &g) {
+               return g.find(e) != std::string::npos;
+             });
+      }
+      Expect(ok, at + "correction " + (expected.empty() ? std::string("none") : Join(expected)),
+             Join(got));
+    } else if (k == "wrapped") {
+      const size_t lines = MarkedLineRects().size();
+      Expect((lines > 1) == [v boolValue],
+             at + ([v boolValue] ? "composition wraps" : "composition on one line"),
+             std::to_string(lines) + " lines");
+    } else if (k == "layout") {
+      // What a person would see: every window on screen, the ruby next to the
+      // composition and nothing on top of the composition itself.
+      const auto lines = MarkedLineRects();
+      const NSRect screens = ScreensFrame();
+      Expect(!lines.empty(), at + "composition is on screen");
+      for (NSWindow *w in NSApp.windows) {
+        if (!w.isVisible || w == g_host || w.alphaValue == 0) continue;
+        const std::string cls = Str(NSStringFromClass(w.contentView.class));
+        if (NS(cls) == nil || [NS(cls) isEqualToString:look::kShadowView]) continue;
+        Expect(NSContainsRect(screens, w.frame), at + cls + " inside the screen",
+               RectText(w.frame));
+        bool covers = false;
+        for (const NSRect &r : lines)
+          covers = covers || NSIntersectsRect(NSInsetRect(r, 1, 1), w.frame);
+        Expect(!covers, at + cls + " does not cover the composition", RectText(w.frame));
+      }
+      if (ruby && !lines.empty()) {
+        const NSRect first = lines.front();
+        const double gap = std::min(std::abs(NSMinY(ruby.frame) - NSMaxY(first)),
+                                    std::abs(NSMinY(first) - NSMaxY(ruby.frame)));
+        const bool beside = NSMaxX(ruby.frame) > NSMinX(first) &&
+                            NSMinX(ruby.frame) < NSMaxX(first) + look::kRubySlack;
+        Expect(gap <= look::kMaxRubyGap && beside, at + "ruby sits next to the composition",
+               "gap=" + std::to_string(gap) + " ruby=" + RectText(ruby.frame) +
+                   " text=" + RectText(first));
+      }
+    } else if (k == "zenz_settled") {
+      // Transport outcomes (socket_*, scorer_*, ...) mean Zenz never ran.
+      const std::string debug = g_last.output().zenz_live_correction_debug();
+      bool transport_failure = debug.empty();
+      for (const char *prefix :
+           {"socket_", "pipe_", "scorer_", "invalid_", "zenz_client_", "prompt_too_large"}) {
+        transport_failure = transport_failure || debug.starts_with(prefix);
+      }
+      Expect(!g_last.output().zenz_live_correction_pending() && !transport_failure,
+             at + "Zenz answered", debug.empty() ? "no answer" : debug);
+    } else {
+      Expect(false, at + "unknown check " + k);
+    }
+  }
+}
+
+// Draws this process's own windows (editor, ruby, candidates, status) into one
+// PNG at their screen positions. Nothing else on the screen is recorded, and
+// no screen recording permission is needed.
+void Capture(const std::string &name) {
+  Settle();
+  std::vector<NSWindow *> windows;
+  NSRect box = NSZeroRect;
+  for (NSWindow *w in NSApp.windows) {
+    if (!w.isVisible || w.alphaValue == 0 ||
+        [NSStringFromClass(w.contentView.class) isEqualToString:look::kShadowView])
+      continue;
+    windows.push_back(w);
+    box = NSUnionRect(box, w.frame);
+  }
+  // Back to front: lower level first, then by stacking order.
+  std::sort(windows.begin(), windows.end(), [](NSWindow *a, NSWindow *b) {
+    if (a.level != b.level) return a.level < b.level;
+    return a.orderedIndex > b.orderedIndex;
+  });
+  box = NSInsetRect(box, -8, -8);
+  const CGFloat scale = NSScreen.mainScreen.backingScaleFactor ?: 2;
+  NSBitmapImageRep *canvas =
+      [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr
+                                              pixelsWide:(NSInteger)(NSWidth(box) * scale)
+                                              pixelsHigh:(NSInteger)(NSHeight(box) * scale)
+                                           bitsPerSample:8
+                                         samplesPerPixel:4
+                                                hasAlpha:YES
+                                                isPlanar:NO
+                                          colorSpaceName:NSDeviceRGBColorSpace
+                                             bytesPerRow:0
+                                            bitsPerPixel:0];
+  canvas.size = box.size;
+  [NSGraphicsContext saveGraphicsState];
+  NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:canvas];
+  [NSColor.windowBackgroundColor setFill];
+  NSRectFill(NSMakeRect(0, 0, NSWidth(box), NSHeight(box)));
+  for (NSWindow *w : windows) {
+    NSView *view = w.contentView.superview ?: w.contentView;  // with the title bar
+    NSBitmapImageRep *rep = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+    [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
+    const NSRect at = NSOffsetRect(w.frame, -NSMinX(box), -NSMinY(box));
+    [rep drawInRect:at
+              fromRect:NSZeroRect
+             operation:NSCompositingOperationSourceOver
+              fraction:1
+        respectFlipped:YES
+                 hints:nil];
+  }
+  [NSGraphicsContext restoreGraphicsState];
+  const fs::path png = g_dir / (name + ".png");
+  NSData *data = [canvas representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+  const bool ok = [data writeToFile:NS(png.string()) atomically:YES];
+  Expect(ok, "capture " + name + ".png");
+  if (ok) g_pngs.push_back(png.filename().string());
+}
+
+void ApplyConfig(NSDictionary *c) {
+  for (NSString *name in c) {
+    const std::string k = Str(name);
+    const bool on = [c[name] boolValue];
+    if (k == "suggest") {
+      g_config.set_use_history_suggest(on);
+      g_config.set_use_dictionary_suggest(on);
+      g_config.set_use_realtime_conversion(on);
+    } else if (k == "zenz") {
+      g_config.set_use_zenz_live_correction(on);
+    } else if (k == "live_conversion") {
+      g_config.set_use_live_conversion(on);
+    } else if (k == "ruby_window") {
+      g_config.set_show_live_conversion_ruby_window(on);
+    } else if (k == "correction_window") {
+      g_config.set_show_live_correction_window(on);
+    } else if (k == "spelling_correction") {
+      g_config.set_use_spelling_correction(on);
+    } else if (k == "learn_typing_corrections") {
+      g_config.set_learn_typing_corrections(on);
+    } else {
+      Expect(false, "unknown config " + k);
+    }
+  }
+  mozc::config::ConfigHandler::SetConfig(g_config);
+  if (g_client) {
+    g_client->Apply();
+    [g_controller handleConfig];
+  }
+}
+
+void RunSteps(NSArray *steps) {
+  for (NSDictionary *step in steps) {
+    if (step[@"type"]) {
+      for (char ch : Str(step[@"type"])) {
+        const int code = CharCode(ch);
+        if (code < 0) {
+          Expect(false, std::string("cannot type ") + ch);
+          continue;
+        }
+        Post(code);
+      }
+      Settle();
+    }
+    if (step[@"key"]) {
+      std::string name = Str(step[@"key"]);
+      CGEventFlags flags = 0;
+      if (name.starts_with("Shift+")) {
+        flags = kCGEventFlagMaskShift;
+        name = name.substr(6);
+      }
+      const auto it = KeyCodes().find(name);
+      const int repeat = step[@"repeat"] ? [step[@"repeat"] intValue] : 1;
+      for (int i = 0; i < repeat; ++i) {
+        if (it == KeyCodes().end()) {
+          Expect(false, "unknown key " + name);
+          break;
+        }
+        Post(it->second, flags);
+      }
+      Settle();
+    }
+    if (step[@"insert"]) {
+      // Text already in the document, entered without the IME.
+      [g_editor insertText:step[@"insert"] replacementRange:g_editor.selectedRange];
+      Settle();
+    }
+    if (step[@"config"]) ApplyConfig(step[@"config"]);
+    if (step[@"wait"]) Settle([step[@"wait"] doubleValue], .3, [step[@"wait"] doubleValue] + 4);
+    if (step[@"wait_zenz"]) {
+      NSDate *until = [NSDate dateWithTimeIntervalSinceNow:[step[@"wait_zenz"] doubleValue]];
+      do Settle(.1, .1, .5);
+      while (g_last.output().zenz_live_correction_pending() && until.timeIntervalSinceNow > 0);
+      Settle();
+    }
+    if (step[@"times"]) {
+      for (int i = 0; i < [step[@"times"] intValue]; ++i) RunSteps(step[@"steps"]);
+    }
+    if (step[@"check"]) {
+      RunChecks(step[@"check"], step[@"label"] ? Str(step[@"label"]) : "check");
+    }
+    if (step[@"capture"]) Capture(Str(step[@"capture"]));
+  }
+}
+
+// A Zenz runtime staged by verify.zsh from the build output (scorer, guard,
+// llama-server and model in one folder). Nothing installed is used.
+std::string g_zenz_runtime;
+NSTask *g_scorer;
+
+// The scorer serves one request per connection and stops on a connection that
+// sends none, so readiness is read from its socket file, not by connecting.
+bool SocketReadySince(fs::file_time_type since) {
+  const std::string path = mozc::zenz::GetZenzUnixSocketPath();
+  std::error_code ec;
+  return !path.empty() && fs::is_socket(path, ec) && fs::last_write_time(path, ec) >= since;
+}
+
+// Starts the staged scorer and waits until it accepts connections. Returns
+// the reason when Zenz cannot be used.
+std::string StartScorer() {
+  if (g_zenz_runtime.empty()) return "no Zenz runtime given (--zenz_runtime)";
+  const fs::path scorer = fs::path(g_zenz_runtime) / "mozc_zenz_scorer";
+  if (!fs::exists(scorer)) return "no scorer in " + g_zenz_runtime;
+  const auto launched_at = fs::file_time_type::clock::now() - std::chrono::seconds(1);
+  g_scorer = [NSTask new];
+  g_scorer.executableURL = [NSURL fileURLWithPath:NS(scorer.string())];
+  g_scorer.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+  g_scorer.standardError = [NSFileHandle fileHandleWithNullDevice];
+  if (![g_scorer launchAndReturnError:nil]) return "the scorer did not start";
+  for (int i = 0; i < 300 && g_scorer.isRunning; ++i) {
+    if (SocketReadySince(launched_at)) return "";
+    usleep(100 * 1000);
+  }
+  return g_scorer.isRunning ? "the scorer did not open its socket within 30 s"
+                            : "the scorer exited (another checker's scorer may hold its lock)";
+}
+
+void StopScorer() {
+  if (!g_scorer) return;
+  [g_scorer terminate];
+  [g_scorer waitUntilExit];
+  g_scorer = nil;
+}
+
+void WriteJson(const std::string &name, const std::string &status, const std::string &reason) {
+  NSMutableArray *checks = [NSMutableArray array];
+  for (const auto &c : g_checks) {
+    [checks addObject:@{@"what" : NS(c.what), @"ok" : @(c.ok), @"detail" : NS(c.detail)}];
+  }
+  NSMutableArray *pngs = [NSMutableArray array];
+  for (const auto &p : g_pngs) [pngs addObject:NS(p)];
+  NSDictionary *json = @{
+    @"name" : NS(name),
+    @"status" : NS(status),
+    @"reason" : NS(reason),
+    @"keys_sent" : @(g_sent),
+    @"keys_delivered" : @(g_delivered),
+    @"checks" : checks,
+    @"pngs" : pngs,
+  };
+  NSData *data =
+      [NSJSONSerialization dataWithJSONObject:json
+                                      options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys
+                                        error:nil];
+  [data writeToFile:NS((g_dir / "result.json").string()) atomically:YES];
+}
+
+int RunScenario(NSDictionary *scenario, const fs::path &dir) {
+  const std::string name = Str(scenario[@"name"]);
+  g_dir = dir;
+  std::error_code ec;
+  const fs::path profile = dir / "profile";
+  if (fs::exists(dir) || !fs::create_directories(profile, ec)) {
+    std::cerr << "refusing to reuse " << dir << std::endl;
+    return 2;
+  }
+  g_log.open(dir / "result.log");
+  g_log << "scenario " << name << ": " << Str(scenario[@"description"]) << std::endl;
+
+  for (const auto &need : Strings(scenario[@"requires"])) {
+    if (need != "zenz") continue;
+    const std::string reason = StartScorer();
+    if (!reason.empty()) {
+      StopScorer();
+      g_log << "SKIP " << reason << std::endl;
+      WriteJson(name, "SKIP", reason);
+      return 0;
+    }
+  }
+
+  // Everything this process stores goes to the empty temporary profile.
+  mozc::SystemUtil::SetUserProfileDirectory(profile.string());
+  [NSApplication sharedApplication];
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+  mozc::config::ConfigHandler::GetDefaultConfig(&g_config);
+  g_config.set_use_live_conversion(true);
+  g_config.set_live_conversion_delay_msec(180);
+  g_config.set_use_zenz_live_correction(false);
+  g_config.set_show_live_conversion_ruby_window(true);
+  g_config.set_use_spelling_correction(true);
+  g_config.set_learn_typing_corrections(true);
+  if (scenario[@"config"]) ApplyConfig(scenario[@"config"]);
+  mozc::config::ConfigHandler::SetConfig(g_config);
+
+  auto engine =
+      mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>()).value();
+  auto handler = std::make_unique<mozc::SessionHandler>(std::move(engine));
+  auto session = handler->NewSession();
+  auto table = std::make_shared<mozc::composer::Table>();
+  table->InitializeWithRequestAndConfig({}, g_config);
+  session->SetTable(table);
+  session->SetConfig(g_config);
+
+  const double width = scenario[@"width"] ? [scenario[@"width"] doubleValue] : 660;
+  g_host = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width + 40, 300)
+                                       styleMask:NSWindowStyleMaskTitled
+                                         backing:NSBackingStoreBuffered
+                                           defer:NO];
+  [g_host center];
+  g_host.title = NS("LiveEditor: " + name);
+  g_editor = [[QAView alloc] initWithFrame:NSMakeRect(20, 20, width, 260)];
+  g_editor.font = [NSFont fontWithName:@"HiraginoSans-W3" size:20];
+  g_editor.richText = NO;
+  g_editor.automaticSpellingCorrectionEnabled = NO;
+  g_editor.continuousSpellCheckingEnabled = NO;
+  [g_host.contentView addSubview:g_editor];
+  g_controller = [[MozcImkInputController alloc] initWithServer:nil delegate:nil client:g_editor];
+  auto client = std::make_unique<DirectClient>(std::move(session));
+  g_client = client.get();
+  [g_controller setMozcClient:std::move(client)];
+  [g_controller setRenderer:std::make_unique<ObservedRenderer>()];
+  g_controller.mode = mozc::commands::HIRAGANA;
+  [g_controller handleConfig];
+  [NSApp finishLaunching];
+  // Shown above other windows for the screenshots, without taking focus.
+  g_host.level = NSFloatingWindowLevel;
+  [g_host orderFrontRegardless];
+  [g_host makeFirstResponder:g_editor];
+  Settle(.4);
+
+  @try {
+    RunSteps(scenario[@"steps"]);
+  } @catch (NSException *e) {
+    Expect(false, "exception " + Str(e.description));
+  }
+  Expect(g_sent == g_delivered, "every posted key reached the editor",
+         std::to_string(g_delivered) + "/" + std::to_string(g_sent));
+  if (g_foreign_keys)
+    g_log << "ignored " << g_foreign_keys << " key events from the keyboard" << std::endl;
+  [g_host orderOut:nil];
+
+  // "known_issue": the listed expectations are known to fail today. They are
+  // reported as KNOWN, and as FIXED once they pass, so the entry can go.
+  const auto known = Strings(scenario[@"known_issue"][@"checks"]);
+  auto is_known = [&](const Check &c) {
+    return std::any_of(known.begin(), known.end(),
+                       [&](const std::string &k) { return c.what.find(k) != std::string::npos; });
+  };
+  bool failed = false, known_failed = false, known_seen = false;
+  for (const auto &c : g_checks) {
+    if (is_known(c)) {
+      known_seen = true;
+      known_failed = known_failed || !c.ok;
+    } else {
+      failed = failed || !c.ok;
+    }
+  }
+  const std::string status = failed         ? "FAIL"
+                             : known_failed ? "KNOWN"
+                             : known_seen   ? "FIXED"
+                                            : "PASS";
+  StopScorer();
+  g_log << "RESULT " << status << " keys=" << g_sent << std::endl;
+  WriteJson(name, status, Str(scenario[@"known_issue"][@"why"]));
+  return failed ? 1 : 0;
+}
+
+std::string Flag(int argc, char **argv, const std::string &name) {
+  const std::string prefix = "--" + name + "=";
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = argv[i];
+    if (a.starts_with(prefix)) return a.substr(prefix.size());
+  }
+  return "";
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+  @autoreleasepool {
+    const std::string scenarios_path = Flag(argc, argv, "scenarios");
+    const std::string out = Flag(argc, argv, "out");
+    const std::string only = Flag(argc, argv, "only");
+    const bool child = !Flag(argc, argv, "child").empty();
+    g_zenz_runtime = Flag(argc, argv, "zenz_runtime");
+    if (scenarios_path.empty() || out.empty()) {
+      std::cerr << "usage: live_editor_qa --scenarios=<file.json> --out=<dir> [--only=a,b]"
+                << std::endl;
+      return 2;
+    }
+    NSData *data = [NSData dataWithContentsOfFile:NS(scenarios_path)];
+    NSError *error = nil;
+    NSArray *scenarios =
+        data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&error] : nil;
+    if (![scenarios isKindOfClass:NSArray.class]) {
+      std::cerr << "cannot read " << scenarios_path << ": " << Str(error.description) << std::endl;
+      return 2;
+    }
+    // "variants": {"suggest_off": {"suggest": false}, ...} runs the same steps
+    // and expectations once per configuration, as <name>.<variant>.
+    NSMutableArray *expanded = [NSMutableArray array];
+    for (NSDictionary *s in scenarios) {
+      NSDictionary *variants = s[@"variants"];
+      if (![variants isKindOfClass:NSDictionary.class]) {
+        [expanded addObject:s];
+        continue;
+      }
+      for (NSString *variant in [variants.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        NSMutableDictionary *copy = [s mutableCopy];
+        NSMutableDictionary *config =
+            [NSMutableDictionary dictionaryWithDictionary:s[@"config"] ?: @{}];
+        [config addEntriesFromDictionary:variants[variant]];
+        copy[@"config"] = config;
+        copy[@"name"] = [NSString stringWithFormat:@"%@.%@", s[@"name"], variant];
+        [copy removeObjectForKey:@"variants"];
+        [expanded addObject:copy];
+      }
+    }
+    scenarios = expanded;
+    std::vector<std::string> selected;
+    for (NSString *s in [NS(only) componentsSeparatedByString:@","]) {
+      if (s.length) selected.push_back(Str(s));
+    }
+    auto wanted = [&](NSDictionary *s) {
+      const std::string name = Str(s[@"name"]);
+      return selected.empty() ||
+             std::any_of(selected.begin(), selected.end(), [&](const std::string &n) {
+               return n == name || name.starts_with(n + ".");
+             });
+    };
+
+    if (child) {
+      for (NSDictionary *s in scenarios) {
+        if (wanted(s)) return RunScenario(s, fs::path(out) / Str(s[@"name"]));
+      }
+      return 2;
+    }
+
+    // One process per scenario: each gets a fresh engine and profile.
+    int failed = 0, count = 0;
+    for (NSDictionary *s in scenarios) {
+      if (!wanted(s)) continue;
+      ++count;
+      const std::string name = Str(s[@"name"]);
+      NSTask *task = [NSTask new];
+      task.executableURL = [NSURL fileURLWithPath:NS(fs::absolute(argv[0]).string())];
+      task.arguments = @[
+        NS("--scenarios=" + scenarios_path), NS("--out=" + out), NS("--only=" + name), @"--child=1",
+        NS("--zenz_runtime=" + g_zenz_runtime)
+      ];
+      task.standardError = [NSFileHandle fileHandleWithNullDevice];
+      [task launchAndReturnError:nil];
+      [task waitUntilExit];
+      NSData *json =
+          [NSData dataWithContentsOfFile:NS((fs::path(out) / name / "result.json").string())];
+      NSDictionary *result =
+          json ? [NSJSONSerialization JSONObjectWithData:json options:0 error:nil] : nil;
+      const std::string status = result ? Str(result[@"status"]) : "FAIL";
+      if (status == "FAIL") ++failed;
+      std::cout << status << " " << name;
+      if (!result) std::cout << "  (crashed, exit " << task.terminationStatus << ")";
+      for (NSDictionary *c in result[@"checks"]) {
+        if (![c[@"ok"] boolValue] && status != "KNOWN")
+          std::cout << "\n    want: " << Str(c[@"what"]) << "\n    got:  " << Str(c[@"detail"]);
+      }
+      if (status == "SKIP" || status == "KNOWN")
+        std::cout << "  (" << Str(result[@"reason"]) << ")";
+      if (status == "FIXED") std::cout << "  (the known issue no longer shows; remove known_issue)";
+      std::cout << std::endl;
+    }
+    if (count == 0) {
+      std::cerr << "no scenario matches --only=" << only << std::endl;
+      return 2;
+    }
+    return failed ? 1 : 0;
+  }
+}

@@ -1687,6 +1687,15 @@ bool EngineConverter::DeleteOrSuppressCandidate(std::optional<int> id) {
           segments_, segments_.history_segments_size() + segment_index_, *id);
     case CandidateDeletionAction::kSuppress: {
       const converter::Candidate& candidate = segment.candidate(*id);
+      // A suggested correction hides only the corrected word, not the rest of
+      // the composition that follows it.
+      if (const auto& scope = candidate.typing_correction_scope;
+          scope && scope->key_bytes <= candidate.key.size() &&
+          scope->value_bytes <= candidate.value.size()) {
+        return converter_->AddSuppressionEntry(
+            absl::string_view(candidate.key).substr(0, scope->key_bytes),
+            absl::string_view(candidate.value).substr(0, scope->value_bytes));
+      }
       return converter_->AddSuppressionEntry(candidate.key, candidate.value);
     }
     case CandidateDeletionAction::kNone:
@@ -1857,8 +1866,7 @@ void EngineConverter::CandidateNext(const composer::Composer& composer) {
   MaybeExpandPrediction(composer);
   candidate_list_.MoveNext();
   candidate_list_visible_ = true;
-  UpdateSelectedCandidateIndex();
-  SegmentFocus();
+  FocusSelectedCandidate();
 }
 
 void EngineConverter::CandidateNextPage() {
@@ -1867,8 +1875,7 @@ void EngineConverter::CandidateNextPage() {
 
   candidate_list_.MoveNextPage();
   candidate_list_visible_ = true;
-  UpdateSelectedCandidateIndex();
-  SegmentFocus();
+  FocusSelectedCandidate();
 }
 
 void EngineConverter::CandidatePrev() {
@@ -1877,8 +1884,7 @@ void EngineConverter::CandidatePrev() {
 
   candidate_list_.MovePrev();
   candidate_list_visible_ = true;
-  UpdateSelectedCandidateIndex();
-  SegmentFocus();
+  FocusSelectedCandidate();
 }
 
 void EngineConverter::CandidatePrevPage() {
@@ -1887,8 +1893,7 @@ void EngineConverter::CandidatePrevPage() {
 
   candidate_list_.MovePrevPage();
   candidate_list_visible_ = true;
-  UpdateSelectedCandidateIndex();
-  SegmentFocus();
+  FocusSelectedCandidate();
 }
 
 void EngineConverter::CandidateMoveToId(const int id,
@@ -1906,20 +1911,18 @@ void EngineConverter::CandidateMoveToId(const int id,
   }
   DCHECK(CheckState(PREDICTION | CONVERSION));
 
-  candidate_list_.MoveToId(id);
+  if (!candidate_list_.MoveToId(id)) return;
   candidate_list_visible_ = false;
-  UpdateSelectedCandidateIndex();
-  SegmentFocus();
+  FocusSelectedCandidate();
 }
 
 void EngineConverter::CandidateMoveToPageIndex(const size_t index) {
   DCHECK(CheckState(PREDICTION | CONVERSION));
   ResetResult();
 
-  candidate_list_.MoveToPageIndex(index);
+  if (!candidate_list_.MoveToPageIndex(index)) return;
   candidate_list_visible_ = false;
-  UpdateSelectedCandidateIndex();
-  SegmentFocus();
+  FocusSelectedCandidate();
 }
 
 bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
@@ -1949,9 +1952,8 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
     MOZC_VLOG(1) << "shortcut is out of the range.";
     return false;
   }
-  UpdateSelectedCandidateIndex();
   ResetResult();
-  SegmentFocus();
+  FocusSelectedCandidate();
   return true;
 }
 
@@ -2260,6 +2262,20 @@ void EngineConverter::ResetState() {
   candidate_list_.Clear();
   selected_candidate_indices_.clear();
   incognito_segments_.Clear();
+}
+
+void EngineConverter::FocusSelectedCandidate() {
+  UpdateSelectedCandidateIndex();
+  // A click or keyboard selection of the first correction is explicit even
+  // when it shares the top spelling of the ordinary dictionary candidate.
+  if (GetCandidateIndexForConverter(segment_index_) == 0) {
+    auto* candidate = segments_.mutable_conversion_segment(segment_index_)
+                          ->mutable_candidate(0);
+    if (candidate->HasTypingCorrectionReading()) {
+      candidate->attributes |= converter::Attribute::RERANKED;
+    }
+  }
+  SegmentFocus();
 }
 
 void EngineConverter::SegmentFocus() {

@@ -65,7 +65,7 @@ extension SettingsDialogParityTest {
     }
 
     func testQt17AcceptingBuiltinKeymapKeepsPresetAndCustomBackup() throws {
-        for (offset, title) in ["ATOK", "MS-IME", "ことえり", "モバイル", "ChromeOS"].enumerated() {
+        for (offset, title) in ["ATOK", "MS-IME", "ことえり", "モバイル", "ChromeOS", "macOS"].enumerated() {
             let preset = offset + 1
             try withQtProfile(17, keymap: preset) { _ in
                 let store = SettingsStore()

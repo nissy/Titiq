@@ -56,6 +56,7 @@
 #include "session/zenz_feedback_store.h"
 #include "session/zenz_live_corrector.h"
 #include "session/zenz_output_validator.h"
+#include "session/zenz_reading_correction.h"
 #include "session/zenz_segment_projection.h"
 #include "transliteration/transliteration.h"
 
@@ -515,6 +516,11 @@ class Session {
     bool proper_name_proxy_active = false;
     std::vector<ProtectedConversionSpan> protected_spans;
     std::vector<ZenzBaselineSegment> baseline_segments;
+    // Typing/spelling corrections visible in the Mozc baseline. The prompt
+    // uses their corrected reading, and the result must keep their surfaces.
+    std::vector<ReadingCorrectionSpan> reading_corrections;
+    // |key| with every correction applied. Used for strict reading checks.
+    std::string corrected_key;
     absl::Time issued_at;
     bool pending = false;
     bool submitted = false;
@@ -576,6 +582,11 @@ class Session {
     // reverse order if the commit is immediately undone.
     bool mozc_history_learning_applied = false;
     std::vector<uint64_t> mozc_history_revert_ids;
+
+    // The Zenz result kept a typing/spelling correction. A correction is
+    // learned only when the user selects it in the candidate window, so
+    // neither the full-sequence feedback nor a corrected segment is learned.
+    bool has_reading_corrections = false;
   };
 
   PendingZenzFeedback pending_zenz_feedback_;
@@ -603,6 +614,10 @@ class Session {
   std::string zenz_live_context_class_;
   std::string zenz_live_left_context_;
   commands::Preedit zenz_live_preedit_output_;
+  // Corrections kept by the visible Zenz result, and their byte offsets in
+  // zenz_live_value_.
+  std::vector<ReadingCorrectionSpan> zenz_live_reading_corrections_;
+  std::vector<size_t> zenz_live_reading_correction_offsets_;
 
   // Reading/value spans that were proven by an earlier Mozc presentation and
   // are still valid for the currently visible Zenz result.  Unlike the latest
@@ -883,16 +898,16 @@ class Session {
 
   bool HasVisibleZenzLiveCorrection() const;
   void SetPendingZenzFeedbackAccepted(
-      absl::string_view key,
-      absl::string_view context_class,
-      absl::string_view value);
-  void ApplyPendingZenzAcceptedMozcHistoryLearning();
-  void SetPendingZenzFeedbackComparison(
-      absl::string_view key,
-      absl::string_view context_class,
+      absl::string_view key, absl::string_view context_class,
       absl::string_view value,
-      absl::string_view reason,
-      bool require_final_committed_key_match);
+      const std::vector<ReadingCorrectionSpan>& reading_corrections);
+  void ApplyPendingZenzAcceptedMozcHistoryLearning();
+  void SetPendingZenzFeedbackComparison(absl::string_view key,
+                                        absl::string_view context_class,
+                                        absl::string_view value,
+                                        absl::string_view reason,
+                                        bool require_final_committed_key_match,
+                                        bool has_reading_corrections);
   void SetPendingZenzFeedbackRejected(absl::string_view reason);
   void ObservePendingZenzFeedbackCommittedResult(
       const mozc::commands::Command& command,

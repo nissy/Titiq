@@ -886,7 +886,7 @@
                <string>Learned typo correction</string>
               </property>
               <property name="toolTip">
-               <string>Learn from typos you correct while typing and offer the corrected word as a conversion candidate next time.</string>
+               <string>Suggest corrections for likely romaji typos and remember corrections you make while typing.</string>
               </property>
              </widget>
             </item>

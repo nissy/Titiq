@@ -28,7 +28,6 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "session/session.h"
-#include "session/zenz_prompt_builder.h"
 
 #include <atomic>
 #include <chrono>
@@ -38,8 +37,10 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -73,6 +74,7 @@
 #include "engine/engine_mock.h"
 #include "engine/mock_data_engine_factory.h"
 #include "engine/modules.h"
+#include "prediction/user_history_storage.h"
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -82,6 +84,7 @@
 #include "rewriter/transliteration_rewriter.h"
 #include "session/ime_context.h"
 #include "session/keymap.h"
+#include "session/zenz_prompt_builder.h"
 #include "testing/gmock.h"
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
@@ -157,6 +160,7 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_VARIABLE(zenz_live_mozc_value_);
   PEER_VARIABLE(zenz_live_context_class_);
   PEER_VARIABLE(zenz_live_stable_spans_);
+  PEER_VARIABLE(zenz_live_reading_corrections_);
   PEER_VARIABLE(live_conversion_protected_spans_);
   PEER_VARIABLE(zenz_live_corrector_);
   PEER_VARIABLE(pending_zenz_live_);
@@ -178,6 +182,12 @@ using ::testing::Invoke;
 using ::testing::Mock;
 using ::testing::Return;
 using ::testing::SetArgPointee;
+
+const std::vector<ReadingCorrectionSpan>& NoReadingCorrections() {
+  static const std::vector<ReadingCorrectionSpan>* kNone =
+      new std::vector<ReadingCorrectionSpan>();
+  return *kNone;
+}
 
 #if defined(_WIN32)
 
@@ -902,8 +912,8 @@ class SessionTest : public testing::TestWithTempUserProfile {
         std::make_shared<keymap::KeyMapManager>(config));
 
     session_peer->SetPendingZenzFeedbackComparison(
-        "あいうえお", "empty", "アイウエオ",
-        "space_revert_zenz_to_mozc", false);
+        "あいうえお", "empty", "アイウエオ", "space_revert_zenz_to_mozc", false,
+        false);
     ASSERT_TRUE(session_peer->pending_zenz_feedback_().pending);
     ASSERT_EQ(session->context().state(), ImeContext::CONVERSION);
 
@@ -1447,8 +1457,8 @@ TEST_F(SessionTest,
   InitSessionToPrecomposition(&session, request);
   EnableZenzFeedbackLearning(&session);
 
-  session_peer.SetPendingZenzFeedbackAccepted(
-      "あい", "empty", "亜衣");
+  session_peer.SetPendingZenzFeedbackAccepted("あい", "empty", "亜衣",
+                                              NoReadingCorrections());
 
   EXPECT_FALSE(session_peer.pending_zenz_feedback_().pending);
   EXPECT_TRUE(session_peer.zenz_feedback_store_().ListEntries().empty());
@@ -1467,8 +1477,8 @@ TEST_F(SessionTest, ZenzFeedbackPendingAcceptedIsDisabledByPrivateInput) {
       ->mutable_client_context()
       ->set_is_private_input(true);
 
-  session_peer.SetPendingZenzFeedbackAccepted(
-      "あい", "empty", "亜衣");
+  session_peer.SetPendingZenzFeedbackAccepted("あい", "empty", "亜衣",
+                                              NoReadingCorrections());
 
   EXPECT_FALSE(session_peer.pending_zenz_feedback_().pending);
   EXPECT_TRUE(session_peer.zenz_feedback_store_().ListEntries().empty());
@@ -1488,7 +1498,7 @@ TEST_F(SessionTest, ZenzFeedbackComparisonIsDisabledByPrivateInput) {
       ->set_is_private_input(true);
 
   session_peer.SetPendingZenzFeedbackComparison(
-      "あい", "empty", "亜衣", "private_shadow_test", true);
+      "あい", "empty", "亜衣", "private_shadow_test", true, false);
 
   EXPECT_FALSE(session_peer.pending_zenz_feedback_().pending);
   EXPECT_TRUE(session_peer.zenz_feedback_store_().ListEntries().empty());
@@ -1519,7 +1529,8 @@ TEST_F(SessionTest, ExplicitLearningCancelHonorsKeymapAndIgnoresRetention) {
 
   constexpr absl::string_view kKey = "かれはてんきです";
   constexpr absl::string_view kValue = "彼は天気です";
-  peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue);
+  peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue,
+                                      NoReadingCorrections());
   ASSERT_TRUE(peer.pending_zenz_feedback_().pending);
   ASSERT_TRUE(peer.pending_zenz_feedback_()
                   .feedback_acceptance_write_succeeded);
@@ -1575,7 +1586,8 @@ TEST_F(SessionTest, StandardRevertPreservesZenzAcceptanceWhenEnabled) {
 
   constexpr absl::string_view kKey = "かれはてんきです";
   constexpr absl::string_view kValue = "彼は天気です";
-  peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue);
+  peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue,
+                                      NoReadingCorrections());
   ASSERT_TRUE(peer.pending_zenz_feedback_().pending);
   ASSERT_TRUE(peer.pending_zenz_feedback_()
                   .feedback_acceptance_write_succeeded);
@@ -1616,7 +1628,8 @@ TEST_F(SessionTest, CustomBackspaceCommandDoesNotUndoZenzLearning) {
 
   constexpr absl::string_view kKey = "かれはてんきです";
   constexpr absl::string_view kValue = "彼は天気です";
-  peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue);
+  peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue,
+                                      NoReadingCorrections());
   ASSERT_TRUE(peer.pending_zenz_feedback_().pending);
   ASSERT_TRUE(peer.pending_zenz_feedback_()
                   .feedback_acceptance_write_succeeded);
@@ -1642,7 +1655,7 @@ TEST_F(SessionTest, PendingZenzFeedbackIsConfirmedByNextTextInput) {
   EnableZenzFeedbackLearning(&session);
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "かれはてんてきです", "", "彼は天敵です");
+      "かれはてんてきです", "", "彼は天敵です", NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
 
@@ -1662,7 +1675,7 @@ TEST_F(SessionTest, PendingZenzFeedbackIsDiscardedByBackspace) {
   EnableZenzFeedbackLearning(&session);
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "かれはてんてきです", "", "彼は天敵です");
+      "かれはてんてきです", "", "彼は天敵です", NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
 
@@ -1682,7 +1695,7 @@ TEST_F(SessionTest, PendingZenzFeedbackSurvivesPureModifierKey) {
   EnableZenzFeedbackLearning(&session);
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "かれはてんてきです", "", "彼は天敵です");
+      "かれはてんてきです", "", "彼は天敵です", NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
 
@@ -1701,8 +1714,9 @@ TEST_F(SessionTest, PendingZenzFeedbackStoresContextClassOnly) {
   InitSessionToPrecomposition(&session);
   EnableZenzFeedbackLearning(&session);
 
-  session_peer.SetPendingZenzFeedbackAccepted(
-      "かれはてんてきです", "sensitive_like", "彼は天敵です");
+  session_peer.SetPendingZenzFeedbackAccepted("かれはてんてきです",
+                                              "sensitive_like", "彼は天敵です",
+                                              NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   EXPECT_EQ(session_peer.pending_zenz_feedback_().context_class,
@@ -1733,7 +1747,7 @@ TEST_F(SessionTest,
   EnableZenzFeedbackLearning(&session);
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "かれはてんてきです", "empty", "彼は天敵です");
+      "かれはてんてきです", "empty", "彼は天敵です", NoReadingCorrections());
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
 
   ZenzFeedbackDecision decision =
@@ -1775,7 +1789,7 @@ TEST_F(SessionTest,
   EnableZenzFeedbackLearning(&session);
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "かれはてんてきです", "empty", "彼は天敵です");
+      "かれはてんてきです", "empty", "彼は天敵です", NoReadingCorrections());
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
 
   ZenzFeedbackDecision decision =
@@ -1813,7 +1827,7 @@ TEST_F(SessionTest, PendingAcceptedZenzFeedbackResetContextKeepsAcceptance) {
   EnableZenzFeedbackLearning(&session);
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "かれはてんてきです", "empty", "彼は天敵です");
+      "かれはてんてきです", "empty", "彼は天敵です", NoReadingCorrections());
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
 
   session_peer.HandlePendingZenzFeedbackForSessionCommand(
@@ -2018,7 +2032,7 @@ TEST_F(SessionTest,
   EnableZenzFeedbackLearning(&session);
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "かれはてんてきです", "empty", "彼は天敵です");
+      "かれはてんてきです", "empty", "彼は天敵です", NoReadingCorrections());
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   EXPECT_EQ(converter->learn_call_count, 0);
 
@@ -2073,7 +2087,7 @@ TEST_F(SessionTest,
   EnableZenzFeedbackLearning(&session);
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "かれはてんてきです", "empty", "彼は天敵です");
+      "かれはてんてきです", "empty", "彼は天敵です", NoReadingCorrections());
   session_peer.ApplyPendingZenzAcceptedMozcHistoryLearning();
 
   ASSERT_EQ(converter->learn_call_count, 1);
@@ -2110,7 +2124,7 @@ TEST_F(SessionTest,
   EnableZenzFeedbackLearning(&session);
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "かれはてんてきです", "empty", "彼は天敵です");
+      "かれはてんてきです", "empty", "彼は天敵です", NoReadingCorrections());
   auto& pending = session_peer.pending_zenz_feedback_();
   pending.reverse_projected_learning_segments.clear();
   pending.reverse_learning_segments = {
@@ -2176,7 +2190,8 @@ TEST_F(SessionTest, ZenzBypassAfterReverseConversionPreservesExternalLearningRev
 
   // State immediately after Zenz commit: a reversible Mozc-learning handle
   // exists and the next user action has not yet confirmed that learning.
-  peer.SetPendingZenzFeedbackAccepted("かれはてんてきです", "empty", "彼は天敵です");
+  peer.SetPendingZenzFeedbackAccepted("かれはてんてきです", "empty",
+                                      "彼は天敵です", NoReadingCorrections());
   peer.ApplyPendingZenzAcceptedMozcHistoryLearning();
   ASSERT_TRUE(peer.pending_zenz_feedback_().pending);
   ASSERT_TRUE(peer.pending_zenz_feedback_().mozc_history_learning_applied);
@@ -2251,7 +2266,8 @@ TEST_F(SessionTest, ZenzBypassFailedReconversionKeepsExternalLearningRevert) {
   session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
   SessionTestPeer peer(session);
 
-  peer.SetPendingZenzFeedbackAccepted("かれはてんてきです", "empty", "彼は天敵です");
+  peer.SetPendingZenzFeedbackAccepted("かれはてんてきです", "empty",
+                                      "彼は天敵です", NoReadingCorrections());
   peer.ApplyPendingZenzAcceptedMozcHistoryLearning();
   ASSERT_EQ(peer.pending_zenz_feedback_().mozc_history_revert_ids.size(), 1);
   const uint64_t revert_id =
@@ -2325,7 +2341,8 @@ TEST_F(SessionTest, FailedAcceptedAppendUndoPreservesPriorFeedback) {
     HANDLE lock = ::CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr,
                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     ASSERT_NE(lock, INVALID_HANDLE_VALUE);
-    peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue);
+    peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue,
+                                        NoReadingCorrections());
     EXPECT_EQ(converter->learn_call_count, 0);
     ASSERT_TRUE(peer.pending_zenz_feedback_().pending);
     EXPECT_FALSE(peer.pending_zenz_feedback_()
@@ -2340,7 +2357,8 @@ TEST_F(SessionTest, FailedAcceptedAppendUndoPreservesPriorFeedback) {
     EXPECT_EQ(after_failure.rejected_count, 0);
 
     // A later successful acceptance still receives an exact Undo compensation.
-    peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue);
+    peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue,
+                                        NoReadingCorrections());
     ASSERT_TRUE(peer.pending_zenz_feedback_().pending);
     EXPECT_TRUE(peer.pending_zenz_feedback_()
                     .feedback_acceptance_write_succeeded);
@@ -2380,7 +2398,8 @@ TEST_F(SessionTest, IndependentZenzLearningControlsAllEightCombinations) {
     config.set_use_zenz_mozc_history_learning(learn);
     session.SetConfig(config);
 
-    peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue);
+    peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue,
+                                        NoReadingCorrections());
     ASSERT_EQ(peer.pending_zenz_feedback_().pending, record || learn);
     EXPECT_EQ(peer.zenz_feedback_store_().ListEntries().empty(), !record);
     if (!record && !learn) {
@@ -2428,7 +2447,8 @@ TEST_F(SessionTest, IndependentZenzLearningUndoCompensatesRecordedEffects) {
     config.set_use_zenz_feedback_reuse(reuse);
     config.set_use_zenz_mozc_history_learning(learn);
     session.SetConfig(config);
-    peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue);
+    peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue,
+                                        NoReadingCorrections());
     peer.ApplyPendingZenzAcceptedMozcHistoryLearning();
     EXPECT_EQ(converter->learn_call_count, learn ? 1 : 0);
 
@@ -2463,8 +2483,9 @@ TEST_F(SessionTest, RecordingOffPreventsDeferredComparisonWithHistoryOn) {
   config.set_use_zenz_feedback_recording(false);
   config.set_use_zenz_mozc_history_learning(true);
   session.SetConfig(config);
-  peer.SetPendingZenzFeedbackComparison(
-      "かれはてんきです", "empty", "彼は天気です", "explicit_conversion", false);
+  peer.SetPendingZenzFeedbackComparison("かれはてんきです", "empty",
+                                        "彼は天気です", "explicit_conversion",
+                                        false, false);
   EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
   EXPECT_TRUE(peer.zenz_feedback_store_().ListEntries().empty());
   EXPECT_EQ(converter->learn_call_count, 0);
@@ -2490,8 +2511,8 @@ TEST_F(SessionTest, HistoryOnRecordingOffIsDisabledByPrivateInput) {
   config.set_use_zenz_mozc_history_learning(true);
   session.SetConfig(config);
   peer.context_()->mutable_client_context()->set_is_private_input(true);
-  peer.SetPendingZenzFeedbackAccepted(
-      "かれはてんきです", "empty", "彼は天気です");
+  peer.SetPendingZenzFeedbackAccepted("かれはてんきです", "empty",
+                                      "彼は天気です", NoReadingCorrections());
   EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
   EXPECT_FALSE(peer.MaybeLearnZenzCandidateToMozcHistory(
       "かれはてんきです", "彼は天気です"));
@@ -2600,7 +2621,7 @@ TEST_F(SessionTest,
   segment->set_value_length(Util::CharsLen("点滴です"));
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "かれはてんてきです", "empty", "彼は天敵です");
+      "かれはてんてきです", "empty", "彼は天敵です", NoReadingCorrections());
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   ASSERT_EQ(session_peer.pending_zenz_feedback_()
                 .reverse_learning_segments.size(),
@@ -2666,9 +2687,8 @@ TEST_F(SessionTest,
   segment->set_value_length(Util::CharsLen("いい"));
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "かたろぐにのせたほうがいい",
-      "empty",
-      "カタログに載せた方がいい");
+      "かたろぐにのせたほうがいい", "empty", "カタログに載せた方がいい",
+      NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   ASSERT_EQ(session_peer.pending_zenz_feedback_()
@@ -2741,8 +2761,8 @@ TEST_F(SessionTest,
   converter->resolved_segments = {
       {"ほん", "本", false}, {"むりょう", "無料", false}};
 
-  session_peer.SetPendingZenzFeedbackAccepted(
-      "ほんむりょう", "empty", "本無料");
+  session_peer.SetPendingZenzFeedbackAccepted("ほんむりょう", "empty", "本無料",
+                                              NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   ASSERT_EQ(converter->resolve_segments_call_count, 1);
@@ -2825,8 +2845,8 @@ TEST_F(SessionTest,
   // Projection can prove only the outer span.  Leave native resolution
   // disabled so the aggregate remains ambiguous. It must remain a barrier and
   // must not be committed as one synthetic structured segment.
-  session_peer.SetPendingZenzFeedbackAccepted(
-      "ほんむりょう", "empty", "本無料");
+  session_peer.SetPendingZenzFeedbackAccepted("ほんむりょう", "empty", "本無料",
+                                              NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   ASSERT_EQ(converter->resolve_segments_call_count, 1);
@@ -2880,8 +2900,9 @@ TEST_F(SessionTest,
     segment->set_value_length(Util::CharsLen(value));
   }
 
-  session_peer.SetPendingZenzFeedbackAccepted(
-      "あのいはうにえをお", "empty", "阿の衣は羽に絵を緒");
+  session_peer.SetPendingZenzFeedbackAccepted("あのいはうにえをお", "empty",
+                                              "阿の衣は羽に絵を緒",
+                                              NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   const auto& fallback =
@@ -2922,7 +2943,7 @@ TEST_F(SessionTest,
       {"え", "江", true}, {"お", "尾", true}};
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "あいうえお", "empty", "亜伊宇江尾");
+      "あいうえお", "empty", "亜伊宇江尾", NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   const auto& projected = session_peer.pending_zenz_feedback_()
@@ -3006,7 +3027,7 @@ TEST_F(SessionTest,
 
   session_peer.SetPendingZenzFeedbackAccepted(
       "ほんむりょう(げんかく)のことです.", "empty",
-      "本無料（幻覚）のことです。");
+      "本無料（幻覚）のことです。", NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   ASSERT_EQ(converter->resolve_segments_call_count, 1);
@@ -3084,8 +3105,8 @@ TEST_F(SessionTest,
   segment->set_value_length(Util::CharsLen("のことです。"));
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "げんしょう(げんかく)のことです.", "empty",
-      "現象（幻覚）のことです。");
+      "げんしょう(げんかく)のことです.", "empty", "現象（幻覚）のことです。",
+      NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   // A changed lexical core first gets an exact-boundary read-only probe. This
@@ -3200,8 +3221,8 @@ TEST_F(SessionTest,
        {"げんかく", "幻覚", false, false}}};
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "きいたりするげんしょう(げんかく)", "empty",
-      "聞いたりする現象（幻覚）");
+      "きいたりするげんしょう(げんかく)", "empty", "聞いたりする現象（幻覚）",
+      NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   EXPECT_EQ(converter->resolve_segments_call_count, 0);
@@ -3313,7 +3334,7 @@ TEST_F(SessionTest,
        {"げんしょう", "現象", true, false}}};
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "てんてき,げんしょう(", "empty", "天敵、現象（");
+      "てんてき,げんしょう(", "empty", "天敵、現象（", NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   EXPECT_EQ(converter->resolve_segments_call_count, 0);
@@ -3387,7 +3408,7 @@ TEST_F(SessionTest,
        {"い", "伊", false, false}}};
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "あ,い.う(", "empty", "亜、伊。宇（");
+      "あ,い.う(", "empty", "亜、伊。宇（", NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   EXPECT_EQ(converter->resolve_segments_call_count, 0);
@@ -3460,7 +3481,7 @@ TEST_F(SessionTest,
 
   session_peer.SetPendingZenzFeedbackAccepted(
       "きいたりするげんしょう(げんかく)のことです.", "empty",
-      "聞いたりする現象（幻覚）のことです。");
+      "聞いたりする現象（幻覚）のことです。", NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   ASSERT_EQ(converter->evaluate_segments_call_count, 2);
@@ -3557,7 +3578,7 @@ TEST_F(SessionTest,
       {"げんしょう", "現象", true, false}};
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "げんしょう(げんかく", "empty", "現象（幻覚");
+      "げんしょう(げんかく", "empty", "現象（幻覚", NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   ASSERT_EQ(converter->evaluate_segments_call_count, 1);
@@ -3632,7 +3653,7 @@ TEST_F(SessionTest,
       {"すすめる", "勧める", false}};
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "こうしょうをすすめる", "empty", "交渉を勧める");
+      "こうしょうをすすめる", "empty", "交渉を勧める", NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   ASSERT_EQ(converter->evaluate_segments_call_count, 1);
@@ -3707,7 +3728,7 @@ TEST_F(SessionTest,
       {"げんしょう", "現象", false, false}};
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "げんしょう(げんかく", "empty", "現象（幻覚");
+      "げんしょう(げんかく", "empty", "現象（幻覚", NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   ASSERT_EQ(converter->evaluate_segments_call_count, 1);
@@ -3774,8 +3795,8 @@ TEST_F(SessionTest,
   converter->resolved_segments = {
       {"あ", "阿", false}, {"い", "衣中", false}, {"う", "雨雲", false}};
 
-  session_peer.SetPendingZenzFeedbackAccepted(
-      "あいう", "empty", "阿衣中雨雲");
+  session_peer.SetPendingZenzFeedbackAccepted("あいう", "empty", "阿衣中雨雲",
+                                              NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   ASSERT_EQ(converter->evaluate_segments_call_count, 1);
@@ -3840,8 +3861,8 @@ TEST_F(SessionTest,
   converter->resolved_segments = {
       {"ほんむりょう", "本無料", false}};
 
-  session_peer.SetPendingZenzFeedbackAccepted(
-      "ほんむりょう", "empty", "本無料");
+  session_peer.SetPendingZenzFeedbackAccepted("ほんむりょう", "empty", "本無料",
+                                              NoReadingCorrections());
 
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   ASSERT_EQ(converter->resolve_segments_call_count, 1);
@@ -3902,7 +3923,7 @@ TEST_F(SessionTest,
   segment->set_value_length(Util::CharsLen("点滴です"));
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "かれはてんてきです", "empty", "天敵です彼は");
+      "かれはてんてきです", "empty", "天敵です彼は", NoReadingCorrections());
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
   EXPECT_TRUE(session_peer.pending_zenz_feedback_()
                   .reverse_learning_segments.empty());
@@ -4200,7 +4221,7 @@ TEST_F(SessionTest, PendingShadowZenzFeedbackIgnoresDifferentFinalReading) {
   EnableZenzFeedbackLearning(&session);
 
   session_peer.SetPendingZenzFeedbackComparison(
-      "あい", "empty", "亜衣", "auto_block_shadow_compare", true);
+      "あい", "empty", "亜衣", "auto_block_shadow_compare", true, false);
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
 
   session_peer.context_()->set_state(ImeContext::PRECOMPOSITION);
@@ -5881,7 +5902,8 @@ TEST_F(SessionTest, LiveSuggestionDownUsesSuggestionRuleAcrossKeymaps) {
   for (const auto keymap_type : {config::Config::ATOK,
                                  config::Config::MOBILE,
                                  config::Config::CHROMEOS,
-                                 config::Config::KOTOERI}) {
+                                 config::Config::KOTOERI,
+                                 config::Config::MACOS}) {
     SCOPED_TRACE(static_cast<int>(keymap_type));
     MockEngine engine;
     std::shared_ptr<MockConverter> converter =
@@ -11329,6 +11351,60 @@ TEST_F(SessionTest,
   EXPECT_EQ(pending.value_length(), 1);
   EXPECT_TRUE(pending.is_pending_roman());
 }
+TEST_F(SessionTest, ReadingCorrectionDoesNotOwnTheUnresolvedRomanTail) {
+  for (bool dim : {false, true}) {
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_preedit_method(config::Config::ROMAN);
+    config.set_use_live_conversion(false);
+    config.set_dim_pending_roman_input(dim);
+    session.SetConfig(config);
+    auto table = std::make_shared<composer::Table>();
+    ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+        commands::Request::default_instance(), config));
+    session.SetTable(table);
+
+    commands::Command command;
+    InsertCharacterChars("fuinkit", &session, &command);
+    Segments segments;
+    auto* segment = segments.add_segment();
+    segment->set_key("ふいんきt");
+    AddCandidate("ふいんきt", "雰囲気ｔ", segment);
+    auto* candidate = segment->mutable_candidate(0);
+    candidate->attributes |= converter::Attribute::SPELLING_CORRECTION;
+    candidate->reading_correction =
+        converter::Candidate::ReadingCorrection::kSpelling;
+    candidate->corrected_reading = "ふんいきt";
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+
+    config.set_use_live_conversion(true);
+    config.set_live_conversion_delay_msec(0);
+    session.SetConfig(config);
+    command.Clear();
+    ASSERT_TRUE(peer.MaybeStartLiveConversion(&command));
+    const auto& preedit = command.output().preedit();
+    if (!dim) {
+      ASSERT_EQ(preedit.segment_size(), 1);
+      EXPECT_EQ(preedit.segment(0).key(), "ふいんきt");
+      EXPECT_EQ(preedit.segment(0).corrected_reading(), "ふんいきt");
+      EXPECT_FALSE(preedit.segment(0).is_pending_roman());
+      continue;
+    }
+    ASSERT_EQ(preedit.segment_size(), 2);
+    EXPECT_EQ(preedit.segment(0).key(), "ふいんき");
+    EXPECT_EQ(preedit.segment(0).corrected_reading(), "ふんいき");
+    EXPECT_TRUE(preedit.segment(1).is_pending_roman());
+    EXPECT_FALSE(preedit.segment(1).has_corrected_reading());
+    EXPECT_FALSE(preedit.segment(1).has_reading_correction_type());
+  }
+}
+
 TEST_F(SessionTest,
        PendingLiveConversionDimmingPreservesSuffixKeyAndValue) {
   MockEngine engine;
@@ -15913,7 +15989,8 @@ TEST_F(SessionTest, FailedUndoDoesNotCompensateZenzAcceptance) {
   ASSERT_GT(undo_count, 0);
   constexpr absl::string_view kKey = "かれはてんきです";
   constexpr absl::string_view kValue = "彼は天気です";
-  peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue);
+  peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue,
+                                      NoReadingCorrections());
   ASSERT_TRUE(peer.pending_zenz_feedback_().pending);
   EXPECT_EQ(peer.zenz_feedback_store_().Decide(kKey, "empty", kValue)
                 .accepted_count, 1);
@@ -18124,6 +18201,804 @@ TEST_F(SessionTest, Suggest) {
   ASSERT_TRUE(command.output().has_candidate_window());
   EXPECT_EQ(command.output().candidate_window().candidate_size(), 2);
   EXPECT_EQ(command.output().candidate_window().candidate(0).value(), "MOCHA");
+}
+
+TEST_F(SessionTest, RomajiCorrectionsUseContextAndKeepLiteralFirst) {
+  auto engine = EngineFactory::Create().value();
+  config::Config config;
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(false);
+  commands::Command command;
+  struct Example {
+    const char* raw;
+    const char* correction;
+  };
+  for (const Example example : {
+           Example{"kudasia", "ください"},
+           Example{"okuttekudasia", "送ってください"},
+           Example{"kpmando", "コマンド"},
+           Example{"arigatpu", "ありがとう"},
+           Example{"ohayougozaiamsu", "おはようございます"},
+           Example{"sukerkou", "助六"},
+           Example{"sakananotmaago", "魚の卵"},
+           Example{"knseiti-mu", "混成チーム"},
+           Example{"brokkuongaku", "バロック音楽"},
+           Example{"brokkubei", "ブロック塀"},
+       }) {
+    SCOPED_TRACE(example.raw);
+    Session session(*engine);
+    session.SetConfig(config);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterChars(example.raw, &session, &command);
+    ASSERT_TRUE(SendKey("Space", &session, &command));
+    const auto& words = command.output().all_candidate_words();
+    ASSERT_GT(words.candidates_size(), 1);
+    EXPECT_NE(GetComposition(command), example.correction);
+    EXPECT_EQ(words.candidates(1).value(), example.correction);
+    EXPECT_TRUE(words.candidates(1).annotation().description().starts_with(
+        "<打ち間違え"));
+  }
+  Session session(*engine);
+  session.SetConfig(config);
+  InitSessionToPrecomposition(&session);
+  InsertCharacterChars("butanokakuni", &session, &command);
+  ASSERT_TRUE(SendKey("Space", &session, &command));
+  EXPECT_EQ(GetComposition(command), "豚の角煮");
+}
+
+TEST_F(SessionTest, ExplicitlyAcceptsInferredCorrectionAndRespectsPrivacy) {
+  auto engine = EngineFactory::Create().value();
+  config::Config config;
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(false);
+  commands::Command command;
+  const auto start = [&](Session& session) {
+    session.SetConfig(config);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterChars("kudasia", &session, &command);
+    ASSERT_TRUE(SendKey("Space", &session, &command));
+  };
+  const auto is_offered_correction = [&](size_t index) {
+    const auto& words = command.output().all_candidate_words();
+    return words.candidates_size() > index &&
+           words.candidates(index).value() == "ください" &&
+           words.candidates(index).annotation().description().starts_with(
+               "<打ち間違え");
+  };
+  const auto choose_second = [&](Session& session) {
+    ASSERT_TRUE(SendKey("Down", &session, &command));
+    ASSERT_TRUE(SendKey("Enter", &session, &command));
+    ASSERT_EQ(command.output().result().value(), "ください");
+  };
+  {
+    Session session(*engine);
+    start(session);
+    ASSERT_TRUE(is_offered_correction(1));
+    choose_second(session);
+  }
+  // Repeated conversion keys land on the second candidate. One choice there
+  // must not replace the literal input yet.
+  {
+    Session session(*engine);
+    start(session);
+    EXPECT_NE(GetComposition(command), "ください");
+    ASSERT_TRUE(is_offered_correction(1));
+    choose_second(session);
+  }
+  // Choosing it again on a later conversion confirms the mapping.
+  {
+    Session session(*engine);
+    start(session);
+    EXPECT_EQ(GetComposition(command), "ください");
+    // Deleting the confirmed correction from history ...
+    ASSERT_TRUE(SendKey("Ctrl Delete", &session, &command));
+    EXPECT_TRUE(command.output().consumed());
+  }
+  // ... must not let inference offer it again from the remaining history.
+  {
+    Session session(*engine);
+    start(session);
+    EXPECT_NE(GetComposition(command), "ください");
+    for (size_t i = 0;
+         i < command.output().all_candidate_words().candidates_size(); ++i) {
+      EXPECT_FALSE(is_offered_correction(i)) << i;
+    }
+  }
+  for (bool incognito : {false, true}) {
+    config.set_incognito_mode(incognito);
+    config.set_learn_typing_corrections(incognito);
+    Session session(*engine);
+    start(session);
+    EXPECT_NE(GetComposition(command), "ください");
+    for (const auto& word :
+         command.output().all_candidate_words().candidates()) {
+      EXPECT_FALSE(word.annotation().description().starts_with("<打ち間違え"));
+    }
+  }
+}
+
+// Typing correction fixes the reading. It works, and learns, whether or not
+// suggestions are shown, and suggestions follow the fixed reading.
+TEST_F(SessionTest, TypingCorrectionDoesNotDependOnSuggestions) {
+  auto engine = EngineFactory::Create().value();
+  for (bool suggest : {false, true}) {
+    SCOPED_TRACE(suggest);
+    ASSERT_TRUE(engine->ClearUserHistory());
+    ASSERT_TRUE(engine->ClearUserPrediction());
+    config::Config config;
+    config.set_use_live_conversion(false);
+    config.set_use_zenz_live_correction(false);
+    config.set_use_history_suggest(suggest);
+    config.set_use_dictionary_suggest(suggest);
+    config.set_use_realtime_conversion(suggest);
+    commands::Command command;
+    const auto type = [&](Session& session) {
+      session.SetConfig(config);
+      InitSessionToPrecomposition(&session);
+      InsertCharacterChars("kudasia", &session, &command);
+    };
+    const auto pick = [&] {
+      Session session(*engine);
+      type(session);
+      ASSERT_TRUE(SendKey("Space", &session, &command));
+      const auto& words = command.output().all_candidate_words();
+      ASSERT_GT(words.candidates_size(), 1);
+      ASSERT_EQ(words.candidates(1).value(), "ください");
+      ASSERT_TRUE(SendKey("Down", &session, &command));
+      ASSERT_TRUE(SendKey("Enter", &session, &command));
+      ASSERT_EQ(command.output().result().value(), "ください");
+    };
+    pick();
+    pick();
+    Session session(*engine);
+    type(session);
+    if (suggest) {
+      const auto& window = command.output().candidate_window();
+      ASSERT_GT(window.candidate_size(), 0);
+      EXPECT_TRUE(window.candidate(0).value().starts_with("ください"))
+          << window.candidate(0).value();
+    } else {
+      EXPECT_FALSE(command.output().has_candidate_window());
+    }
+    ASSERT_TRUE(SendKey("Space", &session, &command));
+    EXPECT_EQ(GetComposition(command), "ください");
+  }
+}
+
+// While typing with live conversion, a guessed correction is offered as the
+// second suggestion. Picking it there counts like picking it after Space.
+TEST_F(SessionTest, GuessedTypingCorrectionIsOfferedAsSecondSuggestion) {
+  auto engine = EngineFactory::Create().value();
+  ASSERT_TRUE(engine->ClearUserHistory());
+  ASSERT_TRUE(engine->ClearUserPrediction());
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(true);
+  config.set_live_conversion_delay_msec(0);
+  config.set_live_conversion_min_key_length(1);
+  config.set_use_zenz_live_correction(false);
+  config.set_use_history_suggest(true);
+  config.set_use_dictionary_suggest(true);
+  config.set_session_keymap(config::Config::MSIME);
+  commands::Command command;
+  const auto type = [&](Session& session) {
+    session.SetConfig(config);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterChars("kudasia", &session, &command);
+  };
+  const auto offered = [&]() -> std::optional<int> {
+    const auto& window = command.output().candidate_window();
+    for (int i = 0; i < window.candidate_size(); ++i) {
+      if (window.candidate(i).value() != "ください") continue;
+      EXPECT_EQ(i, 1);
+      EXPECT_EQ(window.candidate(i).annotation().description(),
+                "<打ち間違え: ください>");
+      return window.candidate(i).id();
+    }
+    return std::nullopt;
+  };
+  for (int pick = 0; pick < 2; ++pick) {
+    SCOPED_TRACE(pick);
+    Session session(*engine);
+    type(session);
+    EXPECT_EQ(GetComposition(command), "下しあ");
+    const auto id = offered();
+    ASSERT_TRUE(id.has_value());
+    command.Clear();
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
+    command.mutable_input()->mutable_command()->set_id(*id);
+    ASSERT_TRUE(session.SendCommand(&command));
+    EXPECT_RESULT("ください", command);
+  }
+  // Two picks make the correction the live conversion itself.
+  Session session(*engine);
+  type(session);
+  EXPECT_EQ(GetComposition(command), "ください");
+}
+
+TEST_F(SessionTest, DeletingSuggestedCorrectionHidesOnlyTheCorrection) {
+  auto engine = EngineFactory::Create().value();
+  ASSERT_TRUE(engine->ClearUserHistory());
+  ASSERT_TRUE(engine->ClearUserPrediction());
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(true);
+  config.set_live_conversion_delay_msec(0);
+  config.set_live_conversion_min_key_length(1);
+  config.set_use_zenz_live_correction(false);
+  config.set_use_history_suggest(true);
+  config.set_use_dictionary_suggest(true);
+  config.set_session_keymap(config::Config::MSIME);
+  commands::Command command;
+  {
+    Session session(*engine);
+    session.SetConfig(config);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterChars("kudasia", &session, &command);
+    const auto& window = command.output().candidate_window();
+    ASSERT_GT(window.candidate_size(), 1);
+    ASSERT_EQ(window.candidate(1).value(), "ください");
+    ASSERT_TRUE(SendKey("Down", &session, &command));
+    ASSERT_TRUE(SendKey("Down", &session, &command));
+    ASSERT_EQ(command.output().candidate_window().focused_index(), 1);
+    ASSERT_TRUE(SendKey("Ctrl Delete", &session, &command));
+  }
+  Session session(*engine);
+  session.SetConfig(config);
+  InitSessionToPrecomposition(&session);
+  InsertCharacterChars("kudasia", &session, &command);
+  for (const auto& candidate :
+       command.output().candidate_window().candidate()) {
+    EXPECT_NE(candidate.value(), "ください");
+  }
+  ASSERT_TRUE(SendKey("Space", &session, &command));
+  for (const auto& candidate :
+       command.output().all_candidate_words().candidates()) {
+    EXPECT_NE(candidate.value(), "ください");
+  }
+  // The word itself is still converted from its own reading.
+  Session other(*engine);
+  other.SetConfig(config);
+  InitSessionToPrecomposition(&other);
+  InsertCharacterChars("kudasai", &other, &command);
+  EXPECT_EQ(GetComposition(command), "ください");
+}
+
+TEST_F(SessionTest, AmbiguousRomajiOmissionUsesPreviousPhrase) {
+  auto engine = EngineFactory::Create().value();
+  config::Config config;
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(false);
+  Session session(*engine);
+  session.SetConfig(config);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  const auto convert = [&](const std::string& keys) {
+    InsertCharacterChars(keys, &session, &command);
+    ASSERT_TRUE(SendKey("Space", &session, &command));
+  };
+  // The correction covers the leading segments through the edit; the rest
+  // of the phrase keeps its own candidates.
+  const auto has_confirmation = [&] {
+    for (const auto& word :
+         command.output().all_candidate_words().candidates()) {
+      if (word.value().starts_with("確認") &&
+          word.annotation().description().starts_with("<打ち間違え: かくにん"))
+        return true;
+    }
+    return false;
+  };
+  convert("kakuniwoonegai");
+  EXPECT_EQ(GetComposition(command), "角煮をお願い");
+  EXPECT_FALSE(has_confirmation());
+  ASSERT_TRUE(SendKey("Escape", &session, &command));
+  ASSERT_TRUE(SendKey("Escape", &session, &command));
+  convert("kakuninwoonegai");
+  ASSERT_TRUE(SendKey("Enter", &session, &command));
+  ASSERT_EQ(command.output().result().value(), "確認をお願い");
+  convert("kakuniwoonegai");
+  EXPECT_EQ(GetComposition(command), "角煮をお願い");
+  EXPECT_TRUE(has_confirmation());
+}
+
+TEST_F(SessionTest, RemembersInlineEditAfterTypingMoreKana) {
+  auto engine = EngineFactory::Create().value();
+  config::Config config;
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(false);
+  commands::Command command;
+  for (int observation = 0; observation < 2; ++observation) {
+    Session session(*engine);
+    session.SetConfig(config);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterChars("kudasia", &session, &command);
+    ASSERT_TRUE(SendKey("Backspace", &session, &command));
+    ASSERT_TRUE(SendKey("Backspace", &session, &command));
+    InsertCharacterChars("saine", &session, &command);
+    ASSERT_TRUE(SendKey("Space", &session, &command));
+    ASSERT_TRUE(SendKey("Enter", &session, &command));
+    ASSERT_EQ(command.output().result().value(), "くださいね");
+  }
+  {
+    Session session(*engine);
+    session.SetConfig(config);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterChars("kudasia", &session, &command);
+    ASSERT_TRUE(SendKey("Space", &session, &command));
+    EXPECT_NE(GetComposition(command), "ください");
+    ASSERT_TRUE(SendKey("Down", &session, &command));
+    ASSERT_TRUE(SendKey("Enter", &session, &command));
+    ASSERT_EQ(command.output().result().value(), "ください");
+  }
+  for (const auto& [raw, expected] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"kudasia", "ください"},
+           {"okuttekudasia", "送ってください"},
+           {"okuttekudasiane", "送ってくださいね"}}) {
+    SCOPED_TRACE(raw);
+    Session session(*engine);
+    session.SetConfig(config);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterChars(raw, &session, &command);
+    ASSERT_TRUE(SendKey("Space", &session, &command));
+    EXPECT_EQ(GetComposition(command), expected);
+    ASSERT_TRUE(SendKey("Enter", &session, &command));
+    EXPECT_EQ(command.output().result().value(), expected);
+  }
+}
+
+class TypingCorrectionRegressionTest : public SessionTest {
+ protected:
+  void SetUp() override {
+    SessionTest::SetUp();
+    engine_ = EngineFactory::Create().value();
+    engine_->GetModulesForTesting().GetUserHistoryStorage().Wait();
+  }
+
+  void TearDown() override {
+    engine_.reset();
+    SessionTest::TearDown();
+  }
+
+  void Start(Session& session, absl::string_view raw) {
+    session.SetConfig(config_);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterChars(raw, &session, &command_);
+  }
+
+  void CommitEditTwice(absl::string_view before, int backspaces,
+                       absl::string_view replacement, absl::string_view value) {
+    for (int i = 0; i < 2; ++i) {
+      Session session(*engine_);
+      Start(session, before);
+      for (int j = 0; j < backspaces; ++j) {
+        ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+      }
+      InsertCharacterChars(replacement, &session, &command_);
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      ASSERT_TRUE(SendKey("Enter", &session, &command_));
+      ASSERT_EQ(command_.output().result().value(), value);
+    }
+  }
+
+  void ChooseCorrection(absl::string_view raw, absl::string_view value) {
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_NE(GetComposition(command_), value);
+    const int id = CandidateId(value);
+    ASSERT_GE(id, 0);
+    SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE,
+                          &command_);
+    command_.mutable_input()->mutable_command()->set_id(id);
+    ASSERT_TRUE(session.SendCommand(&command_));
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    ASSERT_EQ(command_.output().result().value(), value);
+  }
+
+  int CandidateId(absl::string_view value) const {
+    for (const auto& word :
+         command_.output().all_candidate_words().candidates()) {
+      if (word.value() == value) return word.id();
+    }
+    return -1;
+  }
+
+  std::unique_ptr<Engine> engine_;
+  config::Config config_;
+  commands::Command command_;
+};
+
+TEST_F(TypingCorrectionRegressionTest, RewritingAnInflectionKeepsOriginalWord) {
+  for (const auto& [raw, replacement, edited, original] :
+       {std::tuple{"atarasii", "ku", "新しく", "新しい"},
+        std::tuple{"tanoshii", "ku", "楽しく", "楽しい"},
+        std::tuple{"aruku", "ke", "歩け", "歩く"}}) {
+    SCOPED_TRACE(raw);
+    CommitEditTwice(raw, 1, replacement, edited);
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), original);
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest, ThirdCandidateLearnsItsOwnReading) {
+  Session session(*engine_);
+  Start(session, "askomu");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  const auto& words = command_.output().all_candidate_words();
+  ASSERT_GE(words.candidates_size(), 3);
+  EXPECT_EQ(words.candidates(1).value(), "アコム");
+  EXPECT_EQ(words.candidates(2).value(), "アスコム");
+  EXPECT_EQ(words.candidates(2).annotation().description(),
+            "<打ち間違え: あすこむ>");
+  // The first choice is offered second again; a later choice confirms it.
+  ASSERT_NO_FATAL_FAILURE(ChooseCorrection("askomu", "アスコム"));
+  ASSERT_NO_FATAL_FAILURE(ChooseCorrection("askomu", "アスコム"));
+  Session next(*engine_);
+  Start(next, "askomu");
+  ASSERT_TRUE(SendKey("Space", &next, &command_));
+  EXPECT_EQ(GetComposition(command_), "アスコム");
+  EXPECT_EQ(command_.output()
+                .all_candidate_words()
+                .candidates(0)
+                .annotation()
+                .description(),
+            "<打ち間違え: あすこむ>");
+}
+
+TEST_F(TypingCorrectionRegressionTest, MixedLetterNamesKeepOrdinaryChoices) {
+  for (const auto& [raw, correction] :
+       {std::pair{"bgata", "方"}, std::pair{"webkaigi", "ウェブ会議"},
+        std::pair{"kurasuwdesu", "クラスです"}}) {
+    SCOPED_TRACE(raw);
+    config_.set_learn_typing_corrections(false);
+    Session literal(*engine_);
+    Start(literal, raw);
+    ASSERT_TRUE(SendKey("Space", &literal, &command_));
+    const std::string first = GetComposition(command_);
+    ASSERT_TRUE(SendKey("Down", &literal, &command_));
+    const std::string next_literal = GetComposition(command_);
+
+    config_.set_learn_typing_corrections(true);
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), first);
+    ASSERT_TRUE(SendKey("Down", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), correction);
+    ASSERT_TRUE(SendKey("Down", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), next_literal);
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest, IgnoresPreviouslyLearnedInflectionStem) {
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  history.Wait();
+  prediction::UserHistoryStorage::Entry entry;
+  entry.set_key("あたらしく");
+  entry.set_value("新しく");
+  entry.set_suggestion_freq(2);
+  history.Insert(entry);
+  for (int id : {1, 2}) {
+    ASSERT_TRUE(history.RecordTypingCorrection("あたらしい", entry.key(),
+                                               entry.value(), id,
+                                               std::string("く").size()));
+  }
+  Session session(*engine_);
+  Start(session, "atarasii");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  EXPECT_EQ(GetComposition(command_), "新しい");
+  EXPECT_EQ(CandidateId("新し"), -1);
+}
+
+TEST_F(TypingCorrectionRegressionTest, LearnedNounAllowsUnrelatedRomajiRepair) {
+  CommitEditTwice("kakuni", 1, "nin", "確認");
+  ChooseCorrection("kakuni", "確認");
+  for (const auto& [raw, guess] :
+       {std::pair{"butanokakuniwokudasia", "豚の角煮をください"},
+        std::pair{"kakuniwokudasia", "角煮をください"}}) {
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_NE(CandidateId(guess), -1);
+    EXPECT_NE(GetComposition(command_), guess);
+    if (absl::string_view(raw) == "kakuniwokudasia")
+      EXPECT_NE(CandidateId("確認を"), -1);
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest, LearnsOtherSegmentsOfCorrectedPhrase) {
+  CommitEditTwice("kudasia", 2, "sai", "ください");
+  ChooseCorrection("kudasia", "ください");
+  for (int i = 0; i < 2; ++i) {
+    Session session(*engine_);
+    Start(session, "siryouwookuttekudasia");
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    const int id = CandidateId("史料を");
+    ASSERT_GE(id, 0);
+    SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE,
+                          &command_);
+    command_.mutable_input()->mutable_command()->set_id(id);
+    ASSERT_TRUE(session.SendCommand(&command_));
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    ASSERT_EQ(command_.output().result().value(), "史料を送ってください");
+  }
+  Session session(*engine_);
+  Start(session, "siri");
+  EXPECT_NE(CandidateId("史料"), -1);
+  const auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  EXPECT_FALSE(
+      history.Lookup("しりょうをおくってくだしあ", "史料を送ってください"));
+  EXPECT_FALSE(history.Lookup("くだしあ", "ください"));
+}
+
+TEST_F(TypingCorrectionRegressionTest, LearnsPrefixOfCommittedKanjiCompound) {
+  CommitEditTwice("nihom", 1, "ngo", "日本語");
+  ChooseCorrection("nihom", "日本");
+  for (const auto& [raw, expected] :
+       {std::pair{"nihom", "日本"}, std::pair{"nihomgo", "日本語"}}) {
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), expected);
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest, CompoundChoiceKeepsTheLiteralStemFirst) {
+  for (const auto& [stem, compound, literal] :
+       {std::tuple{"yougaku", "yougakubu", "洋楽"},
+        std::tuple{"nougaku", "nougakubu", "能楽"}}) {
+    SCOPED_TRACE(stem);
+    Session edit(*engine_);
+    Start(edit, stem);
+    ASSERT_TRUE(SendKey("Home", &edit, &command_));
+    ASSERT_TRUE(SendKey("Delete", &edit, &command_));
+    InsertCharacterChars("ho", &edit, &command_);
+    ASSERT_TRUE(SendKey("End", &edit, &command_));
+    InsertCharacterChars("bu", &edit, &command_);
+    ASSERT_TRUE(SendKey("Space", &edit, &command_));
+    ASSERT_TRUE(SendKey("Enter", &edit, &command_));
+    ASSERT_EQ(command_.output().result().value(), "法学部");
+    ASSERT_NO_FATAL_FAILURE(ChooseCorrection(compound, "法学部"));
+    Session repeat(*engine_);
+    Start(repeat, compound);
+    ASSERT_TRUE(SendKey("Space", &repeat, &command_));
+    EXPECT_EQ(GetComposition(command_), "法学部");
+    Session other(*engine_);
+    Start(other, stem);
+    ASSERT_TRUE(SendKey("Space", &other, &command_));
+    EXPECT_EQ(GetComposition(command_), literal);
+    EXPECT_GE(CandidateId("法学"), 0);
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest, GuessKeepsALearnedCorrection) {
+  ASSERT_NO_FATAL_FAILURE(ChooseCorrection("kudasia", "ください"));
+  ASSERT_NO_FATAL_FAILURE(ChooseCorrection("kudasia", "ください"));
+  Session session(*engine_);
+  Start(session, "kudasiatoarigatpu");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  // A guess for the later typo must not bring back the learned mistake.
+  bool both_corrected = false;
+  for (const auto& word :
+       command_.output().all_candidate_words().candidates()) {
+    if (word.annotation().description().starts_with("<打ち間違え")) {
+      EXPECT_EQ(word.value().find("下し"), std::string::npos) << word.value();
+      both_corrected |= word.value() == "くださいとありがとう";
+    }
+  }
+  EXPECT_TRUE(both_corrected);
+}
+
+TEST_F(TypingCorrectionRegressionTest, KeepsAnOverlappingVerbIntact) {
+  // Two choices on separate conversions confirm an inferred correction.
+  ASSERT_NO_FATAL_FAILURE(ChooseCorrection("kudasia", "ください"));
+  ASSERT_NO_FATAL_FAILURE(ChooseCorrection("kudasia", "ください"));
+  for (const auto& [raw, expected] :
+       {std::pair{"kudasia", "ください"},
+        std::pair{"okuttekudasia", "送ってください"},
+        std::pair{"kudasiau", "下し合う"},
+        std::pair{"handanwokudasiau", "判断を下し合う"},
+        std::pair{"kudasiawanai", "下し合わない"}}) {
+    SCOPED_TRACE(raw);
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), expected);
+    EXPECT_LT(CandidateId("くださいう"), 0);
+    EXPECT_LT(CandidateId("くださいわない"), 0);
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest, SentenceEndingEditsAreNotTypos) {
+  for (const auto& [raw, replacement, edited, original, reading] :
+       {std::tuple{"arimasu", "sen", "ありません", "あります", "あります"},
+        std::tuple{"tabemasu", "sita", "食べました", "食べます", "たべます"},
+        std::tuple{"desu", "sita", "でした", "です", "です"},
+        std::tuple{"kareno", "ni", "彼に", "彼の", "かれの"},
+        std::tuple{"youna", "ni", "ように", "ような", "ような"},
+        std::tuple{"souna", "ni", "そうに", "そうな", "そうな"},
+        std::tuple{"tabetai", "katta", "食べたかった", "食べたい",
+                   "たべたい"}}) {
+    SCOPED_TRACE(raw);
+    CommitEditTwice(raw, 1, replacement, edited);
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), original);
+    EXPECT_FALSE(engine_->GetModulesForTesting()
+                     .GetUserHistoryStorage()
+                     .LookupTypingCorrection(reading));
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest, OneTypoKeepsMultipleConfirmedCompounds) {
+  CommitEditTwice("nihom", 1, "ngo", "日本語");
+  ChooseCorrection("nihom", "日本");
+  CommitEditTwice("nihom", 1, "nzin", "日本人");
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  ASSERT_TRUE(history.Save());
+  ASSERT_TRUE(history.Load());
+  for (const auto& [raw, expected] :
+       {std::pair{"nihomgo", "日本語"}, std::pair{"nihomzin", "日本人"}}) {
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), expected);
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest, HomophoneEditPreservesChosenSpelling) {
+  CommitEditTwice("nihom", 1, "ngo", "日本語");
+  ChooseCorrection("nihom", "日本");
+  Session edit(*engine_);
+  Start(edit, "nihom");
+  ASSERT_TRUE(SendKey("Backspace", &edit, &command_));
+  InsertCharacterChars("n", &edit, &command_);
+  ASSERT_TRUE(SendKey("Space", &edit, &command_));
+  const int id = CandidateId("二本");
+  ASSERT_GE(id, 0);
+  SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE, &command_);
+  command_.mutable_input()->mutable_command()->set_id(id);
+  ASSERT_TRUE(edit.SendCommand(&command_));
+  ASSERT_TRUE(SendKey("Enter", &edit, &command_));
+  ASSERT_EQ(command_.output().result().value(), "二本");
+  for (const auto& [raw, expected] :
+       {std::pair{"nihom", "日本"}, std::pair{"nihomgo", "日本語"}}) {
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), expected);
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest, HidesOnlyTheDisplayedExtendedCandidate) {
+  CommitEditTwice("nihom", 1, "ngo", "日本語");
+  ChooseCorrection("nihom", "日本");
+  for (const auto& [raw, hidden] :
+       {std::pair{"nihomdesu", "日本です"}, std::pair{"nihomgo", "日本語"}}) {
+    SCOPED_TRACE(raw);
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_EQ(GetComposition(command_), hidden);
+    ASSERT_TRUE(SendKey("Ctrl Delete", &session, &command_));
+    EXPECT_TRUE(command_.output().consumed());
+    Session next(*engine_);
+    Start(next, raw);
+    ASSERT_TRUE(SendKey("Space", &next, &command_));
+    EXPECT_LT(CandidateId(hidden), 0);
+    Session stem(*engine_);
+    Start(stem, "nihom");
+    ASSERT_TRUE(SendKey("Space", &stem, &command_));
+    EXPECT_EQ(GetComposition(command_), "日本");
+  }
+}
+
+TEST_F(TypingCorrectionRegressionTest,
+       NativeCorrectionDoesNotLearnMistypedReading) {
+  CommitEditTwice("kizuku", 2, "duku", "気づく");
+  ChooseCorrection("kizuku", "気づく");
+  Session session(*engine_);
+  Start(session, "kizuku");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_EQ(GetComposition(command_), "気づく");
+  ASSERT_TRUE(SendKey("Enter", &session, &command_));
+  const auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  EXPECT_FALSE(history.Lookup("きずく", "気づく"));
+  config_.set_learn_typing_corrections(false);
+  Session clean(*engine_);
+  Start(clean, "kizu");
+  EXPECT_EQ(CandidateId("気づく"), -1);
+}
+
+TEST_F(TypingCorrectionRegressionTest,
+       EnterOnNativeFirstCandidateDoesNotConfirm) {
+  CommitEditTwice("hanaji", 1, "di", "鼻血");
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  const auto before = history.LookupTypingCorrection("はなじ");
+  ASSERT_TRUE(before && before->pending_confirmation_id);
+  Session session(*engine_);
+  Start(session, "hanaji");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_EQ(GetComposition(command_), "鼻血");
+  ASSERT_TRUE(SendKey("Enter", &session, &command_));
+  const auto after = history.LookupTypingCorrection("はなじ");
+  ASSERT_TRUE(after);
+  EXPECT_EQ(after->pending_confirmation_id, before->pending_confirmation_id);
+  EXPECT_FALSE(history.Lookup("はなじ", "鼻血"));
+
+  Session click(*engine_);
+  Start(click, "hanaji");
+  ASSERT_TRUE(SendKey("Space", &click, &command_));
+  ASSERT_EQ(CandidateId("鼻血"), 0);
+  SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE, &command_);
+  command_.mutable_input()->mutable_command()->set_id(0);
+  ASSERT_TRUE(click.SendCommand(&command_));
+  ASSERT_TRUE(SendKey("Enter", &click, &command_));
+  const auto confirmed = history.LookupTypingCorrection("はなじ");
+  ASSERT_TRUE(confirmed);
+  EXPECT_FALSE(confirmed->pending_confirmation_id);
+  EXPECT_FALSE(history.Lookup("はなじ", "鼻血"));
+}
+
+TEST_F(TypingCorrectionRegressionTest,
+       ManualLongVowelCorrectionRequiresChoice) {
+  CommitEditTwice("ra-mem", 1, "n", "ラーメン");
+  ChooseCorrection("ra-mem", "ラーメン");
+  Session session(*engine_);
+  Start(session, "ra-mem");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  EXPECT_EQ(GetComposition(command_), "ラーメン");
+}
+
+TEST_F(TypingCorrectionRegressionTest, LearnsCursorEditBeforeLongVowel) {
+  Session edit(*engine_);
+  Start(edit, "knseiti-mu");
+  ASSERT_TRUE(SendKey("Home", &edit, &command_));
+  ASSERT_TRUE(SendKey("Right", &edit, &command_));
+  InsertCharacterChars("o", &edit, &command_);
+  ASSERT_TRUE(SendKey("Space", &edit, &command_));
+  ASSERT_TRUE(SendKey("Enter", &edit, &command_));
+  ASSERT_EQ(command_.output().result().value(), "混成チーム");
+
+  Session next(*engine_);
+  Start(next, "knseiti-mu");
+  ASSERT_TRUE(SendKey("Space", &next, &command_));
+  const auto& words = command_.output().all_candidate_words();
+  ASSERT_GT(words.candidates_size(), 1);
+  EXPECT_EQ(words.candidates(1).value(), "混成チーム");
+  EXPECT_TRUE(words.candidates(1).annotation().deletable());
+  ChooseCorrection("knseiti-mu", "混成チーム");
+  Session confirmed(*engine_);
+  Start(confirmed, "knseiti-mu");
+  ASSERT_TRUE(SendKey("Space", &confirmed, &command_));
+  EXPECT_EQ(GetComposition(command_), "混成チーム");
+}
+
+TEST_F(TypingCorrectionRegressionTest,
+       DeletesOnlySelectedCorrectionFromHistory) {
+  CommitEditTwice("nihom", 1, "ngo", "日本語");
+  ChooseCorrection("nihom", "日本");
+  Session session(*engine_);
+  Start(session, "nihom");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_EQ(GetComposition(command_), "日本");
+  SetSendCommandCommand(commands::SessionCommand::DELETE_CANDIDATE_FROM_HISTORY,
+                        &command_);
+  command_.mutable_input()->mutable_command()->set_id(0);
+  ASSERT_TRUE(session.SendCommand(&command_));
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  ASSERT_TRUE(history.Save());
+  ASSERT_TRUE(history.Load());
+  EXPECT_FALSE(history.LookupTypingCorrection("にほm"));
+  EXPECT_TRUE(history.Lookup("にほんご", "日本語"));
+  Session fresh(*engine_);
+  Start(fresh, "nihom");
+  ASSERT_TRUE(SendKey("Space", &fresh, &command_));
+  EXPECT_NE(GetComposition(command_), "日本");
 }
 
 TEST_F(SessionTest, CommitCandidateTypingCorrection) {
@@ -23032,7 +23907,7 @@ TEST_F(SessionTest, PendingZenzFeedbackIsDiscardedByCancelKeyEchoBack) {
   EnableZenzFeedbackLearning(&session);
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "\xE3\x81\x82", "empty", "zenzvalue");
+      "\xE3\x81\x82", "empty", "zenzvalue", NoReadingCorrections());
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
 
   commands::Command command;
@@ -23060,7 +23935,7 @@ TEST_F(SessionTest,
   EnableZenzFeedbackLearning(&session);
 
   session_peer.SetPendingZenzFeedbackAccepted(
-      "\xE3\x81\x82", "empty", "zenzvalue");
+      "\xE3\x81\x82", "empty", "zenzvalue", NoReadingCorrections());
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
 
   commands::Command command;
@@ -28516,6 +29391,173 @@ TEST_F(SessionTest, SelectedDateNextKeyCommitPreservesParticleContext) {
     }
   }
   std::cout << "MOZCOT_DATE_NEXT_KEY_REGRESSION=PASS scenarios=10" << std::endl;
+}
+
+// Typing/spelling corrections and Zenz live correction must work together.
+namespace {
+void ZenzReadingCorrectionSetupSession(
+    Session* session, SessionTestPeer* peer,
+    const std::shared_ptr<MockConverter>& converter, bool strict_reading,
+    commands::Command* command) {
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_live_conversion_delay_msec(0);
+  config.set_live_conversion_min_key_length(2);
+  config.set_use_zenz_live_correction(true);
+  config.set_zenz_live_correction_delay_msec(1000);
+  config.set_zenz_live_correction_min_key_length(2);
+  config.set_use_zenz_synthetic_candidate(true);
+  config.set_use_zenz_strict_reading_preservation(strict_reading);
+  config.set_use_zenz_feedback_reuse(false);
+  config.set_use_zenz_feedback_recording(true);
+  config.set_use_zenz_mozc_history_learning(true);
+  session->SetConfig(config);
+
+  // "ふいんき" is shown as "雰囲気" with the reading "ふんいき".
+  Segments segments;
+  for (const auto& item : {std::pair<const char*, const char*>{"いい", "良い"},
+                           {"ふいんき", "雰囲気"},
+                           {"です", "です"}}) {
+    Segment* segment = segments.add_segment();
+    segment->set_key(item.first);
+    converter::Candidate* candidate =
+        AddCandidate(item.first, item.second, segment);
+    if (std::string(item.first) == "ふいんき") {
+      candidate->attributes |= converter::Attribute::SPELLING_CORRECTION;
+      candidate->reading_correction =
+          converter::Candidate::ReadingCorrection::kSpelling;
+      candidate->corrected_reading = "ふんいき";
+    }
+  }
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  config.set_use_live_conversion(true);
+  session->SetConfig(config);
+  command->mutable_output()->Clear();
+  ASSERT_TRUE(peer->MaybeStartLiveConversion(command));
+  ASSERT_TRUE(command->output().zenz_live_correction_pending());
+  ASSERT_TRUE(command->output().has_callback());
+}
+}  // namespace
+
+TEST_F(SessionTest, ZenzReceivesCorrectedReadingAndKeepsCorrection) {
+  for (const bool strict_reading : {false, true}) {
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter =
+        CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    commands::Command command;
+    InsertCharacterString("いいふいんきです", "abcdefgh", &session, &command);
+    ZenzReadingCorrectionSetupSession(&session, &peer, converter,
+                                      strict_reading, &command);
+
+    const auto& pending = peer.pending_zenz_live_();
+    ASSERT_EQ(pending.key, "いいふいんきです");
+    ASSERT_EQ(pending.reading_corrections.size(), 1u);
+    EXPECT_EQ(pending.reading_corrections[0].key, "ふいんき");
+    EXPECT_EQ(pending.corrected_key, "いいふんいきです");
+    EXPECT_EQ(pending.prompt_reading, "いいふんいきです");
+
+    if (strict_reading) {
+      // The typed reading would reject this result.
+      ExpectZenzReverseReading(converter.get(), "いい雰囲気です",
+                               "いいふんいきです");
+    }
+    auto state = std::make_shared<ZenzNameProxyTransportState>();
+    ZenzV12RunWorkerResponse(&session, &peer, state, "いい雰囲気です",
+                             &command);
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      EXPECT_EQ(state->last_reading_katakana, "イイフンイキデス");
+    }
+    ASSERT_TRUE(command.output().zenz_live_correction_applied())
+        << command.output().zenz_live_correction_debug();
+    EXPECT_EQ(peer.zenz_live_value_(), "いい雰囲気です");
+    const commands::Preedit& preedit = command.output().preedit();
+    ASSERT_EQ(preedit.segment_size(), 3);
+    EXPECT_EQ(preedit.segment(0).key(), "いい");
+    EXPECT_EQ(preedit.segment(0).value(), "いい");
+    EXPECT_FALSE(preedit.segment(0).has_corrected_reading());
+    EXPECT_EQ(preedit.segment(1).key(), "ふいんき");
+    EXPECT_EQ(preedit.segment(1).value(), "雰囲気");
+    EXPECT_EQ(preedit.segment(1).corrected_reading(), "ふんいき");
+    EXPECT_EQ(preedit.segment(1).reading_correction_type(),
+              commands::SPELLING_CORRECTION);
+    EXPECT_EQ(preedit.segment(2).value(), "です");
+    EXPECT_EQ(preedit.cursor(), 7);
+  }
+}
+
+TEST_F(SessionTest, ZenzResultThatDropsCorrectionShowsMozc) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  InsertCharacterString("いいふいんきです", "abcdefgh", &session, &command);
+  ZenzReadingCorrectionSetupSession(&session, &peer, converter,
+                                    /*strict_reading=*/false, &command);
+  auto state = std::make_shared<ZenzNameProxyTransportState>();
+  ZenzV12RunWorkerResponse(&session, &peer, state, "いい不陰気です", &command);
+  EXPECT_FALSE(command.output().zenz_live_correction_applied());
+  EXPECT_NE(command.output().zenz_live_correction_debug().find(
+                "reading_correction_not_preserved"),
+            std::string::npos);
+  EXPECT_EQ(peer.zenz_live_visible_generation_(), 0u);
+}
+
+TEST_F(SessionTest, ZenzAcceptanceDoesNotLearnCorrectedReading) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  InsertCharacterString("いいふいんきです", "abcdefgh", &session, &command);
+  ZenzReadingCorrectionSetupSession(&session, &peer, converter,
+                                    /*strict_reading=*/false, &command);
+  auto state = std::make_shared<ZenzNameProxyTransportState>();
+  ZenzV12RunWorkerResponse(&session, &peer, state, "いい雰囲気です", &command);
+  ASSERT_TRUE(command.output().zenz_live_correction_applied());
+  ASSERT_EQ(peer.zenz_live_reading_corrections_().size(), 1u);
+
+  peer.SetPendingZenzFeedbackAccepted("いいふいんきです", "empty",
+                                      "いい雰囲気です",
+                                      peer.zenz_live_reading_corrections_());
+  const auto& feedback = peer.pending_zenz_feedback_();
+  ASSERT_TRUE(feedback.pending);
+  EXPECT_TRUE(feedback.has_reading_corrections);
+  // The full-sequence pair would replay the correction later.
+  EXPECT_FALSE(feedback.feedback_acceptance_write_succeeded);
+  EXPECT_TRUE(feedback.reverse_learning_segments.empty());
+  for (const ZenzProjectedLearningSegment& segment :
+       feedback.reverse_projected_learning_segments) {
+    if (segment.key.find("ふいんき") != std::string::npos) {
+      EXPECT_TRUE(segment.needs_native_resolution) << segment.key;
+      EXPECT_FALSE(segment.is_reranked) << segment.key;
+    }
+  }
+}
+
+TEST_F(SessionTest, ZenzSkipsUnalignedReadingCorrection) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  InsertCharacterString("いいふいんきです", "abcdefgh", &session, &command);
+  ZenzReadingCorrectionSetupSession(&session, &peer, converter,
+                                    /*strict_reading=*/false, &command);
+  // A corrected segment whose key no longer matches the live key.
+  peer.live_conversion_preedit_output_().mutable_segment(1)->set_key("ふい");
+  command.Clear();
+  EXPECT_FALSE(peer.MaybeScheduleZenzLiveCorrection(
+      &command, /*forced=*/false, /*bypass_automatic_feedback=*/false));
 }
 
 }  // namespace session

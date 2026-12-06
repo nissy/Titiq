@@ -172,7 +172,7 @@ class SessionRegressionTest : public testing::TestWithTempUserProfile {
   config::Config config_;
 };
 
-TEST_F(SessionRegressionTest, LearnsRepeatedRomajiCorrectionOnCommit) {
+TEST_F(SessionRegressionTest, RepeatedManualEditsWaitForExplicitChoice) {
   auto config = std::make_shared<config::Config>();
   config->set_use_live_conversion(false);
   config->set_use_zenz_live_correction(false);
@@ -196,18 +196,19 @@ TEST_F(SessionRegressionTest, LearnsRepeatedRomajiCorrectionOnCommit) {
     ASSERT_EQ(command.output().result().value(), learned);
     begin();
     ASSERT_TRUE(SendKey("Space", &command));
-    if (observation == 0) {
-      EXPECT_NE(GetComposition(command), learned);
-      const auto& words = command.output().all_candidate_words();
-      EXPECT_TRUE(
-          std::any_of(words.candidates().begin(), words.candidates().end(),
-                      [&](const auto& c) { return c.value() == learned; }));
-    } else {
-      EXPECT_EQ(GetComposition(command), learned);
-      ASSERT_TRUE(SendKey("Enter", &command));
-      EXPECT_EQ(command.output().result().value(), learned);
-    }
+    EXPECT_NE(GetComposition(command), learned);
+    const auto& words = command.output().all_candidate_words();
+    ASSERT_GT(words.candidates_size(), 1);
+    EXPECT_EQ(words.candidates(1).value(), learned);
   }
+  ASSERT_TRUE(SendKey("Down", &command));
+  ASSERT_TRUE(SendKey("Enter", &command));
+  EXPECT_EQ(command.output().result().value(), learned);
+  begin();
+  ASSERT_TRUE(SendKey("Space", &command));
+  EXPECT_EQ(GetComposition(command), learned);
+  ASSERT_TRUE(SendKey("Enter", &command));
+  EXPECT_EQ(command.output().result().value(), learned);
   config->set_use_live_conversion(true);
   config->set_live_conversion_delay_msec(200);
   begin();
@@ -218,6 +219,15 @@ TEST_F(SessionRegressionTest, LearnsRepeatedRomajiCorrectionOnCommit) {
       command.output().callback().session_command();
   ASSERT_TRUE(session_->SendCommand(&delayed));
   EXPECT_EQ(GetComposition(delayed), learned);
+  ASSERT_TRUE(delayed.output().live_conversion());
+  const auto& displayed = delayed.output().preedit();
+  ASSERT_EQ(displayed.segment_size(), 1);
+  EXPECT_EQ(displayed.segment(0).key(), "くだしあ");
+  EXPECT_EQ(displayed.segment(0).corrected_reading(), "ください");
+  EXPECT_EQ(displayed.segment(0).reading_correction_type(),
+            commands::TYPING_CORRECTION);
+  ASSERT_TRUE(SendKey("Enter", &command));
+  EXPECT_FALSE(command.output().has_preedit());
   config->set_use_live_conversion(false);
   config->set_incognito_mode(true);
   begin();

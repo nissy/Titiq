@@ -99,13 +99,13 @@ bazel_dep(
 )
 bazel_dep(name = "rules_swift", version = "3.5.0")
 
-# apple_support: 2.4.0 2026-03-27
+# apple_support: 2.5.2 2026-03-29
 # https://github.com/bazelbuild/apple_support/
 ## this must come above 'rules_cc'
 ## https://github.com/bazelbuild/apple_support/blob/d87e8b07f3345e750834dbb6ce38c7c7d3b8b44b/README.md#bazel-7-setup
 bazel_dep(
     name = "apple_support",
-    version = "2.4.0",
+    version = "2.5.2",
     repo_name = "build_bazel_apple_support",
 )
 

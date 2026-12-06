@@ -54,7 +54,13 @@
 
 namespace mozc {
 namespace {
+#ifdef MOZCOT_VERIFY_INSTANCE
+// The pre-install checkers must never start programs from the installed IME,
+// such as its Zenz scorer, so they get a folder that does not exist.
+const char kServerDirectory[] = "/var/empty/" kMacInstanceName;
+#else   // MOZCOT_VERIFY_INSTANCE
 const char kServerDirectory[] = "/Library/Input Methods/" kProductPrefix ".app/Contents/Resources";
+#endif  // MOZCOT_VERIFY_INSTANCE
 #if TARGET_OS_OSX
 const unsigned char kPrelauncherPath[] =
     "/Library/Input Methods/" kProductPrefix ".app/Contents/Resources/" kProductPrefix
@@ -152,7 +158,7 @@ std::string MacUtil::GetLoggingDirectory() {
     NSArray *paths = NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES);
     if ([paths count] > 0) {
       dir.assign([[[[paths objectAtIndex:0] stringByAppendingPathComponent:@"Logs"]
-          stringByAppendingPathComponent:@kProductPrefix] fileSystemRepresentation]);
+          stringByAppendingPathComponent:@kMacInstanceName] fileSystemRepresentation]);
     }
   }
   return dir;

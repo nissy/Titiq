@@ -1,0 +1,144 @@
+[
+  {
+    "name": "typo_learning",
+    "description": "A mistyped word is offered second; after two picks it comes first by itself, and the ruby marks the mistyped kana. Runs with suggestions off and on.",
+    "variants": {"suggest_off": {"suggest": false}, "suggest_on": {"suggest": true}},
+    "steps": [
+      {"times": 2, "steps": [
+        {"type": "arigatpu"},
+        {"key": "Space", "comment": "live conversion shows the first candidate; Space focuses the second"},
+        {"check": {"focused": "ありがとう", "correction": ["TYPING_CORRECTION"]}, "label": "offered second"},
+        {"key": "Enter", "repeat": 2}
+      ]},
+      {"type": "arigatpu"},
+      {"check": {"marked": "ありがとう", "correction": ["ありがtぷ>ありがとう:TYPING_CORRECTION"],
+                 "mistyped": ["tぷ"], "correction_window": "打ち間違い　入力 tぷ　補正後 とう", "layout": true}, "label": "first by itself"},
+      {"capture": "learned"},
+      {"key": "Enter"},
+      {"check": {"text_suffix": "ありがとう", "ruby": null}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "manual_fix_then_pick",
+    "description": "The handoff case: kudasia fixed by hand twice (BS BS sai) and picked once; the next kudasia becomes ください.",
+    "config": {"live_conversion": false},
+    "steps": [
+      {"times": 2, "steps": [
+        {"type": "kudasia"}, {"key": "Backspace", "repeat": 2}, {"type": "sai"},
+        {"key": "Space"}, {"key": "Enter", "repeat": 2}
+      ]},
+      {"type": "kudasia"}, {"key": "Space"}, {"key": "Down"},
+      {"check": {"focused": "ください"}, "label": "picked explicitly"},
+      {"key": "Enter", "repeat": 2},
+      {"config": {"live_conversion": true}},
+      {"type": "kudasia"},
+      {"check": {"marked": "ください", "correction": ["TYPING_CORRECTION"], "mistyped": ["しあ"], "layout": true},
+       "label": "learned"},
+      {"capture": "learned"}
+    ]
+  },
+  {
+    "name": "spelling",
+    "description": "もしかして inside a sentence: only the misspelled kana are marked, and committing clears the ruby.",
+    "steps": [
+      {"type": "kaijounofuinki"},
+      {"check": {"marked": "会場の雰囲気", "correction": ["ふいんき>ふんいき:SPELLING_CORRECTION"],
+                 "mistyped": ["いん"], "correction_window": "もしかして　入力 いん　補正後 んい",
+                 "layout": true}, "label": "composing"},
+      {"capture": "composing"},
+      {"key": "Enter"},
+      {"check": {"text": "会場の雰囲気", "ruby": null, "correction_window": null}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "spelling_correction_off",
+    "description": "With spelling correction off nothing is corrected or marked.",
+    "config": {"spelling_correction": false},
+    "steps": [
+      {"type": "kaijounofuinki"},
+      {"check": {"correction": [], "mistyped": [], "layout": true}, "label": "composing"}
+    ]
+  },
+  {
+    "name": "correction_window_off",
+    "description": "With the correction window turned off, もしかして still corrects and strikes the kana in the ruby, but no window opens.",
+    "variants": {"suggest_off": {"suggest": false}, "suggest_on": {"suggest": true}},
+    "config": {"correction_window": false},
+    "steps": [
+      {"type": "kaijounofuinki"},
+      {"check": {"marked": "会場の雰囲気", "correction": ["ふいんき>ふんいき:SPELLING_CORRECTION"],
+                 "mistyped": ["いん"], "correction_window": null, "layout": true}, "label": "composing"},
+      {"capture": "composing"}
+    ]
+  },
+  {
+    "name": "correct_text_untouched",
+    "description": "Correctly typed words get no correction.",
+    "steps": [
+      {"type": "funniki"},
+      {"check": {"marked": "雰囲気", "correction": [], "mistyped": []}, "label": "funniki"},
+      {"key": "Enter"},
+      {"type": "toukyouniikimasu"},
+      {"check": {"correction": [], "mistyped": []}, "label": "toukyou"}
+    ]
+  },
+  {
+    "name": "two_changes_in_one_word",
+    "description": "Two changed kana in one word are marked separately (ばんかきょう -> まんげきょう).",
+    "steps": [
+      {"type": "bankakyou"},
+      {"check": {"marked": "万華鏡", "mistyped": ["ば", "か"], "correction_window": "もしかして　入力 ばんか　補正後 まんげ", "layout": true},
+       "label": "composing"},
+      {"capture": "composing"}
+    ]
+  },
+  {
+    "name": "long_context",
+    "description": "A correction after a long committed sentence.",
+    "steps": [
+      {"insert": "本日は会場の様子を記録しました。発表が終わったあと、参加者の皆さんと意見を交換しました。また、"},
+      {"type": "honjitunokaijounofuinki"},
+      {"check": {"text_suffix": "雰囲気", "mistyped": ["いん"], "layout": true}, "label": "composing"},
+      {"capture": "composing"}
+    ]
+  },
+  {
+    "name": "wrapped_composition",
+    "description": "A long composition that wraps in a narrow editor keeps the ruby beside its first line and off the text.",
+    "width": 300,
+    "known_issue": {
+      "why": "the suggestion window is placed under the first line and covers the wrapped rest of the composition",
+      "checks": ["CandidateView does not cover the composition"]
+    },
+    "steps": [
+      {"type": "honjitunohoukokushonihasankashanohannoutokaijounofuinki"},
+      {"check": {"wrapped": true, "mistyped": ["いん"], "layout": true}, "label": "wrapped"},
+      {"capture": "wrapped"}
+    ]
+  },
+  {
+    "name": "zenz_on",
+    "description": "Zenz live correction on, with the runtime verify.zsh stages from the build: Zenz answers and everything stays laid out. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true},
+    "steps": [
+      {"insert": "昨日は"},
+      {"type": "kaijounofuinkigayokattadesu"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "layout": true}, "label": "after Zenz"},
+      {"capture": "after_zenz"},
+      {"key": "Enter"},
+      {"check": {"ruby": null}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "typo_offered_as_suggestion",
+    "description": "While typing, the suggestion window shows the guessed correction as its second row.",
+    "config": {"suggest": true},
+    "steps": [
+      {"type": "kudasia"},
+      {"check": {"marked": "下しあ", "second_candidate": "ください", "correction": [], "correction_window": null, "layout": true}, "label": "offered as suggestion"},
+      {"capture": "suggested"}
+    ]
+  }
+]

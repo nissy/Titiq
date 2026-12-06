@@ -35,9 +35,11 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/container/flat_hash_set.h"
+#include "absl/strings/string_view.h"
 #include "base/config_file_stream.h"
 #include "composer/key_parser.h"
 #include "protocol/commands.pb.h"
@@ -420,7 +422,9 @@ TEST_F(KeyMapTest, BuiltinKeymapsExplicitlyBindZenzSpaceRevert) {
   ASSERT_TRUE(KeyParser::ParseKey("Space", &space));
   for (const config::Config::SessionKeymap kind :
        {config::Config::ATOK, config::Config::MSIME, config::Config::KOTOERI,
-        config::Config::MOBILE, config::Config::CHROMEOS}) {
+        config::Config::MOBILE, config::Config::CHROMEOS,
+        config::Config::MACOS}) {
+    SCOPED_TRACE(config::Config::SessionKeymap_Name(kind));
     KeyMapManager manager(GetDefaultConfig(kind));
     CommandSequence ordinary;
     ASSERT_TRUE(manager.GetCommandSequenceConversion(space, &ordinary));
@@ -439,7 +443,9 @@ TEST_F(KeyMapTest, BuiltinKeymapsBindZenzCtrlDeleteSeparately) {
   ASSERT_TRUE(KeyParser::ParseKey("Ctrl Delete", &key));
   for (const config::Config::SessionKeymap kind :
        {config::Config::ATOK, config::Config::MSIME, config::Config::KOTOERI,
-        config::Config::MOBILE, config::Config::CHROMEOS}) {
+        config::Config::MOBILE, config::Config::CHROMEOS,
+        config::Config::MACOS}) {
+    SCOPED_TRACE(config::Config::SessionKeymap_Name(kind));
     KeyMapManager manager(GetDefaultConfig(kind));
     CommandSequence ordinary;
     ASSERT_TRUE(manager.GetCommandSequenceConversion(key, &ordinary));
@@ -666,6 +672,8 @@ TEST_F(KeyMapTest, GetKeyMapFileName) {
                KeyMapManager::GetKeyMapFileName(config::Config::KOTOERI));
   EXPECT_STREQ("system://chromeos.tsv",
                KeyMapManager::GetKeyMapFileName(config::Config::CHROMEOS));
+  EXPECT_STREQ("system://macos.tsv",
+               KeyMapManager::GetKeyMapFileName(config::Config::MACOS));
   EXPECT_STREQ("user://keymap.tsv",
                KeyMapManager::GetKeyMapFileName(config::Config::CUSTOM));
 }
@@ -759,6 +767,11 @@ TEST_F(KeyMapTest, LoadStreamWithErrors) {
 
   errors.clear();
   is = ConfigFileStream::OpenReadText("system://kotoeri.tsv");
+  EXPECT_TRUE(manager_peer.LoadStreamWithErrors(is.get(), &errors));
+  EXPECT_TRUE(errors.empty());
+
+  errors.clear();
+  is = ConfigFileStream::OpenReadText("system://macos.tsv");
   EXPECT_TRUE(manager_peer.LoadStreamWithErrors(is.get(), &errors));
   EXPECT_TRUE(errors.empty());
 
@@ -1393,6 +1406,68 @@ TEST_F(KeyMapTest, ConversionDownBindings) {
   }
 }
 
+// The macOS preset follows the Mac column of Apple's Japanese Input Method
+// guide 6.3 (macOS 27) where Mozc has an equivalent command.
+TEST_F(KeyMapTest, MacOsKeymapFollowsCurrentMacBindings) {
+  KeyMapManager manager(GetDefaultConfig(config::Config::MACOS));
+  auto conversion = [&](absl::string_view key) {
+    commands::KeyEvent key_event;
+    EXPECT_TRUE(KeyParser::ParseKey(key, &key_event)) << key;
+    CommandSequence sequence;
+    EXPECT_TRUE(manager.GetCommandSequenceConversion(key_event, &sequence))
+        << key;
+    return sequence.empty() ? std::string() : sequence.front();
+  };
+  auto composition = [&](absl::string_view key) {
+    commands::KeyEvent key_event;
+    EXPECT_TRUE(KeyParser::ParseKey(key, &key_event)) << key;
+    CommandSequence sequence;
+    EXPECT_TRUE(manager.GetCommandSequenceComposition(key_event, &sequence))
+        << key;
+    return sequence.empty() ? std::string() : sequence.front();
+  };
+
+  EXPECT_EQ(conversion("Down"), "ConvertNext");
+  EXPECT_EQ(conversion("Up"), "ConvertPrev");
+  EXPECT_EQ(conversion("Ctrl v"), "ConvertNextPage");
+  EXPECT_EQ(conversion("Ctrl r"), "ConvertPrevPage");
+  EXPECT_EQ(conversion("Backspace"), "Backspace");
+  EXPECT_EQ(conversion("Ctrl h"), "Backspace");
+  EXPECT_EQ(conversion("ESC"), "Cancel");
+  EXPECT_EQ(composition("Ctrl s"), "MoveCursorLeft");
+  EXPECT_EQ(composition("Ctrl d"), "MoveCursorRight");
+  EXPECT_EQ(composition("Clear"), "Cancel");
+
+  commands::KeyEvent reconvert;
+  ASSERT_TRUE(KeyParser::ParseKey("Option Shift r", &reconvert));
+  DirectInputState::Commands direct;
+  ASSERT_TRUE(manager.GetCommandDirect(reconvert, &direct));
+  EXPECT_EQ(direct, DirectInputState::RECONVERT);
+  PrecompositionState::Commands precomposition;
+  ASSERT_TRUE(manager.GetCommandPrecomposition(reconvert, &precomposition));
+  EXPECT_EQ(precomposition, PrecompositionState::RECONVERT);
+
+  // Visible suggestions still move into predictions with Down.
+  commands::KeyEvent down;
+  ASSERT_TRUE(KeyParser::ParseKey("Down", &down));
+  CompositionState::Commands suggestion;
+  ASSERT_TRUE(manager.GetCommandSuggestion(down, &suggestion));
+  EXPECT_EQ(suggestion, CompositionState::PREDICT_AND_CONVERT);
+}
+
+TEST_F(KeyMapTest, KotoeriKeymapStaysIndependentOfMacOs) {
+  KeyMapManager manager(GetDefaultConfig(config::Config::KOTOERI));
+  for (const auto& [key, expected] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"Down", "PredictAndConvert"}, {"Backspace", "Cancel"}}) {
+    commands::KeyEvent key_event;
+    ASSERT_TRUE(KeyParser::ParseKey(key, &key_event));
+    CommandSequence sequence;
+    ASSERT_TRUE(manager.GetCommandSequenceConversion(key_event, &sequence));
+    EXPECT_EQ(sequence.front(), expected) << key;
+  }
+}
+
 TEST_F(KeyMapTest, ShiftTabToConvertPrev) {
   // http://b/2973471
   // Shift+TAB does not work on a suggestion window
@@ -1616,7 +1691,8 @@ TEST_F(KeyMapTest, CtrlDeleteIsAvailableDuringPredictionAndConversion) {
 
   for (const auto keymap :
        {config::Config::ATOK, config::Config::MSIME, config::Config::KOTOERI,
-        config::Config::CHROMEOS, config::Config::MOBILE}) {
+        config::Config::CHROMEOS, config::Config::MOBILE,
+        config::Config::MACOS}) {
     KeyMapManager manager(GetDefaultConfig(keymap));
     ConversionState::Commands command;
 

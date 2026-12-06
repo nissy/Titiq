@@ -139,6 +139,7 @@ class UserHistoryPredictor : public PredictorInterface {
     absl::string_view content_value;
     absl::string_view description;
     uint8_t ranking_constraints = converter::RankingConstraint::NONE;
+    bool skip_suggestion_learning = false;
   };
 
   // Fingerprint of key/value.
@@ -376,6 +377,12 @@ class UserHistoryPredictor : public PredictorInterface {
                                   size_t max_prediction_size,
                                   size_t max_prediction_char_coverage,
                                   EntryPriorityQueue& entry_queue) const;
+
+  std::optional<UserHistoryStorage::CorrectionChange>
+  LearnManualTypingCorrection(const ConversionRequest& request,
+                              const Result& selected,
+                              const SegmentsForLearning& segments,
+                              uint32_t revert_id);
 
   SegmentsForLearning MakeLearningSegments(
       const ConversionRequest& request, absl::Span<const Result> results) const;

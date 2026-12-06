@@ -1,0 +1,222 @@
+# Checking a macOS change before installing it
+
+This is the check to run before installing a build and using it. It catches
+wrong conversions and wrong displays quickly and the same way each time. It is
+not the final check: after it passes, install the IME itself and type in real
+apps. The final check is that hands-on use.
+
+What it does not cover:
+
+- Real settings and learning: every scenario starts from an empty profile.
+- Differences between apps, because the LiveEditor is not a real app.
+- How typing feels: delays and flicker.
+
+## Run it
+
+```bash
+tools/mozcot_verify/verify.zsh
+```
+
+It builds the two checkers, runs every scenario and ends with one line, for
+example `RESULT PASS: 18 passed, 0 failed, 1 known/fixed/skipped`. It exits
+with status 1 if anything failed. It takes about 80 seconds when little has
+changed. `BAZEL` selects the Bazel binary and `BAZEL_STARTUP_ARGS` adds startup
+options; `MOZC_QT_PATH` points at Qt when `src/third_party/qt` is absent.
+
+| Option | Effect |
+| :-- | :-- |
+| `--no-build` | Reuse the last build. |
+| `--only=spelling,typo_learning` | Run only these scenarios. A base name includes all of its variants. |
+| `--session-only`, `--editor-only` | Run one of the two checkers. |
+| `--editor=<file.json>`, `--session=<file.json>` | Use another scenario file, for example one in `tools/mozcot_verify/local/`. |
+
+A failure prints what was expected and what was seen:
+
+```text
+FAIL spelling
+    want: committed: text is 会場の雰囲気
+    got:  会場の雰囲気会場の雰囲気
+```
+
+Results go to `tools/mozcot_verify/out/<date-time>/`, and
+`tools/mozcot_verify/out/latest` points to the newest run. The last 5 runs are
+kept. Each run holds:
+
+- `summary.txt`: what the command printed.
+- `session/<scenario>/`: `input.tsv` (the commands sent), `output.txt` (the
+  session's raw output) and `result.log`.
+- `editor/<scenario>/`: `result.log` (each step, what the input controller
+  sent to the editor and every check), `result.json`, and one PNG per
+  `capture` step.
+
+Look at the PNGs as well as the result line.
+
+## The two checkers
+
+**Session scenarios** (`scenarios/session.json`) run through
+`//session:session_handler_main`. They cover conversion logic: the
+composition, the corrections the session reports, the focused and listed
+candidates, and the committed text. They take about one second in all.
+
+**LiveEditor scenarios** (`scenarios/editor.json`) run in `//mac:live_editor_qa`.
+It is an editor window driven by the real input controller, engine and
+candidate and ruby renderer, all in one process. Keys are posted to that
+process only, so:
+
+- no input source is switched;
+- no permission prompt appears;
+- the installed IME is not involved.
+
+The editor never makes itself the active app, so you can keep working while it
+runs. Keys you press meanwhile are ignored and counted in `result.log`.
+Screenshots draw only the editor's own windows, so nothing else on your screen
+ends up in them.
+
+Both checkers are built with `--define=MOZCOT_VERIFY_INSTANCE=1`. On macOS this
+moves every name they could share at run time with the installed IME: the
+profile and log folders (`MozcVerify`), the Zenz scorer socket
+(`/tmp/mozcverify_zenz_<uid>`) and the dictionary cost socket
+(`mozcot-verify-cost-v1`). The installed IME's folder is never used to start
+programs. The define is for the checkers only: the IME's own entry point
+refuses to build with it, so a shipped build cannot carry it. Each scenario runs in its own process with an empty temporary
+profile under the run's output folder. Nothing needs to be installed.
+
+For scenarios marked `"requires": ["zenz"]`, `verify.zsh` builds the Zenz
+scorer and guard and stages them into the run folder (`zenz_runtime/`). It
+adds `llama-server` and the model from `src/mac/installer/zenz_runtime` (see
+its README for staging those). The LiveEditor starts that scorer for the
+scenario and stops it afterwards. If the assets are not staged, those
+scenarios report `SKIP`. `zenz_settled` fails when Zenz never ran, for
+example when the scorer could not be reached.
+
+## Scenario format
+
+A scenario file is a JSON list. Both checkers read the same format, so a
+scenario can move between the two files as it is.
+
+```json
+{
+  "name": "typo_learning",
+  "description": "What it shows, in one sentence.",
+  "variants": {"suggest_off": {"suggest": false}, "suggest_on": {"suggest": true}},
+  "config": {"live_conversion": true},
+  "requires": ["zenz"],
+  "width": 300,
+  "known_issue": {"why": "...", "checks": ["CandidateView does not cover the composition"]},
+  "steps": [
+    {"type": "arigatpu"},
+    {"key": "Space"},
+    {"key": "Enter", "repeat": 2},
+    {"times": 2, "steps": [ ... ]},
+    {"config": {"suggest": true}},
+    {"insert": "Text already in the document"},
+    {"wait_zenz": 15},
+    {"check": {"marked": "ありがとう", "mistyped": ["tぷ"]}, "label": "first by itself"},
+    {"capture": "learned"}
+  ]
+}
+```
+
+These fields are optional:
+
+- `variants` runs the same steps and checks once for each configuration,
+  named `<name>.<variant>`.
+- `width` sets the editor width, for wrapping.
+- `requires`, `known_issue`, `insert` and `wait_zenz` apply to the LiveEditor
+  only.
+
+`type` accepts a–z, digits and `-,./;'[]\=`. `key` accepts these keys:
+
+- Space, Enter, Backspace, Escape, Tab
+- Left, Right, Up, Down
+- `Shift+<key>`
+- `Ctrl+Delete` and `Ctrl+<letter>` (session scenarios only)
+
+`config` names:
+
+- `suggest` (history, dictionary and realtime suggestions together)
+- `zenz`
+- `live_conversion`
+- `ruby_window`
+- `correction_window`
+- `spelling_correction`
+- `learn_typing_corrections`
+- `keymap`: a `session_keymap` name such as `KOTOERI` or `MACOS` (session
+  scenarios only)
+
+### Checks
+
+Checks look at what the IME means, not at how it is drawn:
+
+- which kana the ruby marks as mistyped;
+- what the correction window below the composition says;
+- what kind of correction the session reported;
+- what was committed.
+
+| Check | Session | LiveEditor | Passes when |
+| :-- | :-: | :-: | :-- |
+| `marked` | ✓ | ✓ | The composition reads exactly this. |
+| `committed` | ✓ | | This text was committed by the step. |
+| `text`, `text_suffix` | | ✓ | The whole document is, or ends with, this. |
+| `correction` | ✓ | ✓ | Each entry is part of a reported correction `<typed reading>><corrected reading>:<type>`. `[]` means no correction. |
+| `focused` | ✓ | ✓ | The focused candidate is this. |
+| `focused_index` | ✓ | | The focused row of the candidate list, counting from 0. |
+| `candidates_start` | ✓ | ✓ | The candidate list starts with these rows. In the LiveEditor, the window must also be visible. |
+| `second_candidate` | ✓ | ✓ | The second row of the candidate list is this, where a guessed correction is offered. In the LiveEditor, the window must also be visible. |
+| `mistyped` | | ✓ | The ruby marks exactly these runs as mistyped, and the mark is visible: drawing them unmarked changes the ruby window's pixels. |
+| `correction_window` | | ✓ | The correction window below the composition shows exactly this text (`null`: no window). |
+| `ruby` | | ✓ | `null` means no ruby window is shown; a string means the ruby window shows exactly that text. |
+| `wrapped` | | ✓ | The composition spans more than one line (`true`) or one line (`false`). |
+| `layout` | | ✓ | Every window is on screen, nothing covers the composition, and the ruby sits next to its first line. |
+| `zenz_settled` | | ✓ | Zenz has answered (not pending, and not a transport failure such as `scorer_launch_failed`). |
+
+The session checker skips the LiveEditor-only checks.
+
+`known_issue` lists checks that are known to fail today. The scenario reports
+`KNOWN` instead of `FAIL`. Once those checks pass, it reports `FIXED` and the
+entry can be removed.
+
+## Keeping the checks up to date
+
+The scenarios describe behaviour: which kana count as mistyped, which word
+comes first, what is committed. They change only when the behaviour changes,
+and then in the same commit.
+
+Everything that depends on the drawing is in the `look` block at the top of
+`src/mac/live_editor_qa.mm`: renderer class names, the minimum pixel change
+for a visible mark, and how close the ruby must be to the composition.
+
+Example: if the strikethrough becomes a coloured underline, no scenario
+changes. `mistyped` still reads the marked runs from `BuildLiveReading`, and
+the pixel check still sees that the marked runs look different. If the ruby
+window class were renamed, only `look::kRubyView` changes.
+
+When the behaviour itself changes, the failure output names the scenario, the
+step label, the expectation and what was seen. Update that expectation by
+hand after checking that the new result is right. Nothing rewrites
+expectations automatically.
+
+## What is in the repository and what is not
+
+In the repository:
+
+- `src/mac/live_editor_qa.mm` and its targets in `src/mac/BUILD.bazel`
+  (`//mac:live_editor_qa`, tagged `manual`)
+- the `MOZCOT_VERIFY_INSTANCE` define (`src/BUILD.bazel`) and the names it
+  moves (`src/base/const.h`, `src/base/mac/mac_util.mm`,
+  `src/base/system_util.cc`, `src/zenz/zenz_unix_socket_path.cc`,
+  `src/ipc/macos_dictionary_cost_socket.cc`)
+- the `//mac:__pkg__` visibility entries in `src/session/BUILD.bazel`,
+  `src/renderer/BUILD.bazel` and `src/zenz/BUILD.bazel` that it needs
+- `tools/mozcot_verify/verify.zsh`, `tools/mozcot_verify/session_matrix.py`
+- `tools/mozcot_verify/scenarios/session.json`,
+  `tools/mozcot_verify/scenarios/editor.json`: the standing scenarios and
+  their expectations
+- this document, and `tools/mozcot_verify/.gitignore`
+
+Not in the repository (ignored by `tools/mozcot_verify/.gitignore`):
+
+- `tools/mozcot_verify/out/`: run results, screenshots, logs, the temporary
+  profiles and the staged Zenz runtime
+- `tools/mozcot_verify/local/`: throwaway scenarios for a one-off check; run
+  them with `--editor=` or `--session=`

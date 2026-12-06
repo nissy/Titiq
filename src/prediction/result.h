@@ -45,6 +45,7 @@
 #include "composer/query.h"
 #include "converter/attribute.h"
 #include "converter/inner_segment.h"
+#include "converter/typing_correction_origin.h"
 #include "dictionary/dictionary_token.h"
 
 namespace mozc {
@@ -163,7 +164,22 @@ struct Result {
   // Hard final-ranking constraints for this whole result.
   uint8_t ranking_constraints = ::mozc::converter::RankingConstraint::NONE;
   // Present on a committed conversion candidate offered by correction history.
-  std::optional<uint32_t> pending_typing_correction_id;
+  std::optional<converter::TypingCorrectionOrigin> typing_correction_origin;
+  std::string typing_correction_reading;
+  // One committed romaji typing correction, inferred or learned.
+  struct TypingCorrectionChoice {
+    // The literal reading it replaced, and the corrected reading and value.
+    std::string source;
+    std::string reading;
+    std::string value;
+    std::optional<converter::TypingCorrectionOrigin> origin;
+    // Explicitly chosen in the candidate window.
+    bool chosen = false;
+    // Offered by inference rather than by a stored correction.
+    bool inferred = false;
+  };
+  // Typing corrections committed in this result, in segment order.
+  std::vector<TypingCorrectionChoice> typing_corrections;
   // Context "insensitive" candidate cost.
   int wcost = 0;
   // Context "sensitive" candidate cost.
@@ -186,6 +202,9 @@ struct Result {
   // Optional per-inner-segment ranking metadata. When populated, its size
   // matches inner_segment_boundary.size().
   std::vector<uint8_t> inner_segment_ranking_constraints;
+  // Inner segments whose mistyped keys must be excluded from ordinary history.
+  // Empty for whole-result learning restrictions.
+  std::vector<size_t> typing_correction_segments;
   size_t consumed_key_size = 0;
   // The total penalty added to this result.
   int penalty = 0;
