@@ -260,6 +260,8 @@ class EngineConverter : public EngineConverterInterface {
   // Reverts the last "Commit" operation
   void Revert() override;
 
+  std::string GetHistoryValue() const override;
+
   // Keeps the learned result while freeing the previous commit's undo state.
   void ConfirmLastCommitLearning() override;
 

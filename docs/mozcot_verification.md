@@ -183,6 +183,10 @@ These fields are optional:
 - `correction_window`
 - `spelling_correction`
 - `learn_typing_corrections`
+- `silent_client` (LiveEditor scenarios only): the editor answers as an app
+  that tells an input method nothing about its text, neither its length nor
+  what precedes the cursor. Many apps are like this; without it the editor
+  always reports its text.
 - `keymap`: a `session_keymap` name such as `KOTOERI` or `MACOS` (session
   scenarios only)
 

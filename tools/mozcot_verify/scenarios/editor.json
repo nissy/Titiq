@@ -128,6 +128,21 @@
     ]
   },
   {
+    "name": "zenz_after_commit_in_silent_app",
+    "description": "An app that tells the input method nothing about its text: Zenz still reads what was committed just before, as Mozc does. After a committed 彼, はいしゃです stays は医者です (Zenz alone, without the 彼, answers 歯医者です). Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "silent_client": true},
+    "steps": [
+      {"type": "kare"},
+      {"wait_zenz": 15},
+      {"key": "Enter"},
+      {"type": "haisyadesu"},
+      {"check": {"marked": "は医者です"}, "label": "Mozc right after typing"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "は医者です"}, "label": "after Zenz"}
+    ]
+  },
+  {
     "name": "typo_offered_as_suggestion",
     "description": "While typing, the suggestion window shows the guessed correction as its second row.",
     "config": {"suggest": true},

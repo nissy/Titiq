@@ -1642,6 +1642,10 @@ void EngineConverter::CommitHead(size_t count,
 
 void EngineConverter::Revert() { converter_->RevertConversion(&segments_); }
 
+std::string EngineConverter::GetHistoryValue() const {
+  return segments_.history_value();
+}
+
 void EngineConverter::ConfirmLastCommitLearning() {
   converter_->DiscardConversionRevertState(&segments_);
 }
