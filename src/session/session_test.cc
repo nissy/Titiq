@@ -29091,6 +29091,36 @@ void ZenzV12RunWorkerResponse(Session* session, SessionTestPeer* peer,
 }
 }  // namespace
 
+TEST_F(SessionTest, ZenzSkipForLongKeyReportsReason) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+
+  // 65 characters: one more than Zenz is sent.
+  std::string key;
+  for (int i = 0; i < 13; ++i) {
+    key += "あいうえお";
+  }
+  session_peer.context_()->set_state(ImeContext::CONVERSION);
+  session_peer.live_conversion_active_() = true;
+  session_peer.live_conversion_key_() = key;
+  session_peer.live_conversion_value_() = key;
+
+  commands::Command command;
+  EXPECT_FALSE(session_peer.MaybeScheduleZenzLiveCorrection(&command));
+  EXPECT_EQ(command.output().zenz_live_correction_debug(),
+            "skipped_key_privacy_key_too_long");
+  EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
+}
+
 TEST_F(SessionTest, ZenzV12ActualSchedulerOneRequestAndStrictReadingOn) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);

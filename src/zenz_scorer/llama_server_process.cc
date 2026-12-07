@@ -751,6 +751,8 @@ bool LlamaServerProcess::WaitUntilReady(std::string* error) {
     request.timeout_msec = static_cast<uint32_t>(std::min(
         options_.readiness_probe_timeout_msec, remaining_msec));
     request.max_output_chars = 4;
+    // Four tokens may well stop the probe mid-text; that is still a success.
+    request.reject_truncated_output = false;
     request.prompt = kReadinessPrompt;
 
     const LlamaHttpCompletionResponse response =

@@ -684,7 +684,15 @@ std::string TruncateUtf8ByChars(std::string_view input, uint32_t max_chars) {
   return std::string(input.substr(0, position));
 }
 
-std::string CleanGeneratedText(std::string text, uint32_t max_output_chars) {
+struct CleanedText {
+  std::string text;
+  // A stop marker ended the text: the model finished it.
+  bool ended_by_marker = false;
+  // max_output_chars cut the text.
+  bool cut_by_length = false;
+};
+
+CleanedText CleanGeneratedText(std::string text, uint32_t max_output_chars) {
   const std::array<std::string_view, 22> stop_markers = {
       "\xEE\xB8\x80", "\xEE\xB8\x81", "\xEE\xB8\x82", "\xEE\xB8\x83",
       "\xEE\xB8\x84", "\xEE\xB8\x85", "\xEE\xB8\x86", "\xEE\xB8\x87",
@@ -700,9 +708,13 @@ std::string CleanGeneratedText(std::string text, uint32_t max_output_chars) {
       end = std::min(end, position);
     }
   }
+  CleanedText cleaned;
+  cleaned.ended_by_marker = end < text.size();
   text.resize(end);
   text = TrimAsciiWhitespace(std::move(text));
-  return TruncateUtf8ByChars(text, max_output_chars);
+  cleaned.text = TruncateUtf8ByChars(text, max_output_chars);
+  cleaned.cut_by_length = cleaned.text.size() < text.size();
+  return cleaned;
 }
 
 std::string BuildJsonBody(const LlamaHttpCompletionRequest& request,
@@ -956,7 +968,19 @@ LlamaHttpCompletionResponse PostLlamaHttpCompletion(
   if (!ExtractJsonStringField(response_body, "content", &content)) {
     return Error("content_field_not_found");
   }
-  content = CleanGeneratedText(std::move(content), max_output_chars);
+  // llama-server reports why it stopped: "limit" means n_predict ran out.
+  std::string stop_type;
+  const bool stopped_at_limit =
+      ExtractJsonStringField(response_body, "stop_type", &stop_type) &&
+      stop_type == "limit";
+  CleanedText cleaned =
+      CleanGeneratedText(std::move(content), max_output_chars);
+  if (request.reject_truncated_output &&
+      ((stopped_at_limit && !cleaned.ended_by_marker) ||
+       cleaned.cut_by_length)) {
+    return Error("generation_truncated");
+  }
+  content = std::move(cleaned.text);
   if (content.empty()) {
     return Error("empty_content");
   }

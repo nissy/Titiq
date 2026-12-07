@@ -306,6 +306,68 @@ TEST(LlamaHttpClientTest, RejectsOversizedResponseBeforeReadingBody) {
   EXPECT_EQ(response.debug, "http_response_too_large");
 }
 
+// Serves one completion whose JSON body is |body|.
+LlamaHttpCompletionResponse PostWithBody(const std::string& body,
+                                         bool reject_truncated_output = true) {
+  FakeHttpServer server;
+  if (!server.Start([body](int fd, const std::string&) {
+        const std::string response =
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+            "Content-Length: " +
+            std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" +
+            body;
+        return SendAll(fd, response, true);
+      })) {
+    return {};
+  }
+  LlamaHttpCompletionRequest request = MakeRequest(server.port());
+  request.reject_truncated_output = reject_truncated_output;
+  LlamaHttpCompletionResponse response = PostLlamaHttpCompletion(request);
+  server.Join();
+  return response;
+}
+
+TEST(LlamaHttpClientTest, RejectsCompletionStoppedAtTokenLimit) {
+  // n_predict ran out: the text is only the start of the conversion.
+  const LlamaHttpCompletionResponse response =
+      PostWithBody("{\"content\":\"変換の途中\",\"stop_type\":\"limit\"}");
+  EXPECT_EQ(response.status, LlamaHttpCompletionStatus::kError);
+  EXPECT_EQ(response.debug, "generation_truncated");
+  EXPECT_TRUE(response.value.empty());
+}
+
+TEST(LlamaHttpClientTest, AcceptsCompletionEndedByModel) {
+  const LlamaHttpCompletionResponse response =
+      PostWithBody("{\"content\":\"変換結果\",\"stop_type\":\"word\"}");
+  EXPECT_EQ(response.status, LlamaHttpCompletionStatus::kOk);
+  EXPECT_EQ(response.value, "変換結果");
+}
+
+TEST(LlamaHttpClientTest, AcceptsLimitAfterStopMarker) {
+  // The model ended the conversion with a newline and went on; the text
+  // before the marker is complete.
+  const LlamaHttpCompletionResponse response = PostWithBody(
+      "{\"content\":\"変換結果\\nignored\",\"stop_type\":\"limit\"}");
+  EXPECT_EQ(response.status, LlamaHttpCompletionStatus::kOk);
+  EXPECT_EQ(response.value, "変換結果");
+}
+
+TEST(LlamaHttpClientTest, RejectsCompletionLongerThanMaxOutputChars) {
+  // MakeRequest() allows 8 characters; cutting the text would drop its tail.
+  const LlamaHttpCompletionResponse response =
+      PostWithBody("{\"content\":\"一二三四五六七八九\"}");
+  EXPECT_EQ(response.status, LlamaHttpCompletionStatus::kError);
+  EXPECT_EQ(response.debug, "generation_truncated");
+}
+
+TEST(LlamaHttpClientTest, ReadinessProbeAcceptsTruncatedCompletion) {
+  const LlamaHttpCompletionResponse response = PostWithBody(
+      "{\"content\":\"test\",\"stop_type\":\"limit\"}",
+      /*reject_truncated_output=*/false);
+  EXPECT_EQ(response.status, LlamaHttpCompletionStatus::kOk);
+  EXPECT_EQ(response.value, "test");
+}
+
 TEST(LlamaHttpClientTest, RejectsHeaderInjectionInApiKey) {
   LlamaHttpCompletionRequest request = MakeRequest(12345);
   request.api_key = "bad\r\nInjected: yes";
