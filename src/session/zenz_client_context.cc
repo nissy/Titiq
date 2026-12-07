@@ -20,5 +20,12 @@ ZenzClientContextView GetZenzClientContextView(
   return result;
 }
 
+absl::string_view ResolveZenzPrecedingText(
+    const absl::string_view client_preceding_text,
+    const absl::string_view committed_before) {
+  return client_preceding_text.empty() ? committed_before
+                                       : client_preceding_text;
+}
+
 }  // namespace session
 }  // namespace mozc

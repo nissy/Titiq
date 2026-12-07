@@ -432,6 +432,12 @@ class EngineConverterInterface {
   // Revert the last "Commit" operation
   virtual void Revert() = 0;
 
+  // The text of the history segments: what was committed just before, for as
+  // long as the converter still takes it as the text before the cursor (it
+  // drops the history when the client reports a different text there). Empty
+  // when there is none. Converters without history have none.
+  virtual std::string GetHistoryValue() const { return std::string(); }
+
   // Keep learning from the last commit and consume its undo metadata only.
   // Converters without reversible learning have nothing to finalize.
   virtual void ConfirmLastCommitLearning() {}

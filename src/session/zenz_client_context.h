@@ -22,6 +22,19 @@ struct ZenzClientContextView {
 ZenzClientContextView GetZenzClientContextView(
     const commands::Context& context);
 
+// The text before the cursor that Zenz is given: what the client reports
+// (|client_preceding_text|), or, when it reports none, |committed_before|,
+// the text the converter keeps as committed just before.
+//
+// Many applications do not tell an input method what precedes the cursor, or
+// say that nothing does. Mozc then still converts with what it committed
+// itself, and without this Zenz would read the same reading as the start of
+// a text: after a committed 彼, はいしゃです is は医者です for Mozc but
+// 歯医者です for Zenz.
+absl::string_view ResolveZenzPrecedingText(
+    absl::string_view client_preceding_text,
+    absl::string_view committed_before);
+
 }  // namespace session
 }  // namespace mozc
 

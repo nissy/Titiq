@@ -4543,6 +4543,28 @@ TEST_F(EngineConverterTest, ResetByClientRevision) {
   converter.OnStartComposition(context);
 }
 
+TEST_F(EngineConverterTest, GetHistoryValueJoinsTheHistorySegments) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  EXPECT_EQ(converter.GetHistoryValue(), "");
+
+  Segments segments;
+  for (const char* value : {"昨日", "彼"}) {
+    Segment* segment = segments.add_segment();
+    segment->set_segment_type(Segment::HISTORY);
+    segment->set_key(value);
+    segment->add_candidate()->value = value;
+  }
+  // The text being converted is not history.
+  Segment* segment = segments.add_segment();
+  segment->set_segment_type(Segment::FREE);
+  segment->set_key("はいしゃです");
+  segment->add_candidate()->value = "は医者です";
+  SetSegments(segments, &converter);
+
+  EXPECT_EQ(converter.GetHistoryValue(), "昨日彼");
+}
+
 TEST_F(EngineConverterTest, ResetByPrecedingText) {
   auto mock_converter = std::make_shared<MockConverter>();
   EngineConverter converter(mock_converter, request_, config_);

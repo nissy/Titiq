@@ -74,6 +74,15 @@ TEST(ZenzClientContextTest, GenericContextIsNotMutated) {
   EXPECT_EQ(context.following_text(), "generic-right");
 }
 
+TEST(ZenzClientContextTest, ClientTextComesBeforeCommittedText) {
+  EXPECT_EQ(ResolveZenzPrecedingText("昨日は", "彼"), "昨日は");
+}
+
+TEST(ZenzClientContextTest, CommittedTextFillsInForASilentClient) {
+  EXPECT_EQ(ResolveZenzPrecedingText("", "彼"), "彼");
+  EXPECT_EQ(ResolveZenzPrecedingText("", ""), "");
+}
+
 }  // namespace
 }  // namespace session
 }  // namespace mozc

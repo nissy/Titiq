@@ -7360,8 +7360,12 @@ bool Session::MaybeApplyZenzFeedbackLiveCorrection(
 
   const ZenzClientContextView zenz_client_context =
       GetZenzClientContextView(context_->client_context());
+  // Where the client does not say what precedes the cursor, Zenz reads what
+  // Mozc itself committed there, as Mozc's own conversion does.
+  const std::string committed_before = context_->converter().GetHistoryValue();
   ZenzContextAssemblyInput context_input;
-  context_input.preceding_text = zenz_client_context.preceding_text;
+  context_input.preceding_text = ResolveZenzPrecedingText(
+      zenz_client_context.preceding_text, committed_before);
   context_input.left_max_chars = left_context_len;
 
   const ZenzContextAssemblyResult assembled_context =
@@ -7734,8 +7738,12 @@ bool Session::MaybeScheduleZenzLiveCorrection(
 
   const ZenzClientContextView zenz_client_context =
       GetZenzClientContextView(context_->client_context());
+  // Where the client does not say what precedes the cursor, Zenz reads what
+  // Mozc itself committed there, as Mozc's own conversion does.
+  const std::string committed_before = context_->converter().GetHistoryValue();
   ZenzContextAssemblyInput context_input;
-  context_input.preceding_text = zenz_client_context.preceding_text;
+  context_input.preceding_text = ResolveZenzPrecedingText(
+      zenz_client_context.preceding_text, committed_before);
   context_input.following_text = zenz_client_context.following_text;
   context_input.left_max_chars = left_context_len;
   context_input.right_max_chars = right_context_len;

@@ -151,6 +151,11 @@ class ObservedRenderer : public mozc::renderer::mac::CandidateController {
   }
 };
 
+// "silent_client" in a scenario's config: the editor answers as an app does
+// that tells an input method nothing about its text (no length, no text
+// before the cursor). Many apps are like this.
+static bool g_silent_client = false;
+
 @interface QAView : NSTextView
 @end
 
@@ -163,10 +168,10 @@ class ObservedRenderer : public mozc::renderer::mac::CandidateController {
   return @"local.mozcot.LiveEditor";
 }
 - (NSUInteger)length {
-  return self.string.length;
+  return g_silent_client ? 0 : self.string.length;
 }
 - (NSAttributedString *)attributedSubstringFromRange:(NSRange)range {
-  return [self.textStorage attributedSubstringFromRange:range];
+  return g_silent_client ? nil : [self.textStorage attributedSubstringFromRange:range];
 }
 - (void)setMarkedText:(id)text selectionRange:(NSRange)r replacementRange:(NSRange)replacement {
   if (r.location == NSNotFound) r = NSMakeRange([text length], 0);
@@ -662,6 +667,8 @@ void ApplyConfig(NSDictionary *c) {
       g_config.set_use_spelling_correction(on);
     } else if (k == "learn_typing_corrections") {
       g_config.set_learn_typing_corrections(on);
+    } else if (k == "silent_client") {
+      g_silent_client = on;
     } else {
       Expect(false, "unknown config " + k);
     }
