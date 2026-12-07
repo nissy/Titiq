@@ -66,6 +66,7 @@
 #include "session/zenz_client_context.h"
 #include "session/zenz_client_factory.h"
 #include "session/zenz_context_assembler.h"
+#include "session/zenz_chunk_planner.h"
 #include "session/zenz_prompt_builder.h"
 #include "session/zenz_text_privacy_analyzer.h"
 #include "transliteration/transliteration.h"
@@ -1395,6 +1396,16 @@ bool StartsWithString(absl::string_view text, absl::string_view prefix) {
 constexpr size_t kMaxZenzLiveCorrectionKeyChars = 64;
 constexpr size_t kMaxZenzLiveCorrectionValueChars = 128;
 
+// Zenz reads a long reading worse and may stop before its end, so a reading
+// longer than one chunk is asked in chunks cut where the Mozc conversion ends
+// a segment (see PlanZenzReadingChunks). The limits above still hold for a
+// reading that is sent in one request; these hold for one sent in chunks.
+constexpr size_t kZenzLiveCorrectionChunkChars = 48;
+constexpr size_t kMaxZenzChunkedLiveCorrectionKeyChars = 192;
+constexpr size_t kMaxZenzChunkedLiveCorrectionValueChars = 384;
+// A chunk reads at least this much of the text before it.
+constexpr size_t kMinZenzChunkLeftContextChars = 24;
+
 struct ZenzTextPrivacyDecision {
   bool allow = false;
   const char* reason = "unspecified";
@@ -1457,7 +1468,8 @@ bool ContainsJapaneseScriptSignal(
   return false;
 }
 ZenzTextPrivacyDecision EvaluateZenzLiveKeyPrivacy(
-    absl::string_view key) {
+    absl::string_view key,
+    const size_t max_chars = kMaxZenzLiveCorrectionKeyChars) {
   if (key.empty()) {
     return {false, "empty_key"};
   }
@@ -1473,8 +1485,7 @@ ZenzTextPrivacyDecision EvaluateZenzLiveKeyPrivacy(
     }
   }
 
-  if (Util::CharsLen(key) >
-      kMaxZenzLiveCorrectionKeyChars) {
+  if (Util::CharsLen(key) > max_chars) {
     return {false, "key_too_long"};
   }
 
@@ -1499,7 +1510,8 @@ ZenzTextPrivacyDecision EvaluateZenzLiveKeyPrivacy(
   return {true, "allow"};
 }
 ZenzTextPrivacyDecision EvaluateZenzLiveValuePrivacy(
-    absl::string_view value) {
+    absl::string_view value,
+    const size_t max_chars = kMaxZenzLiveCorrectionValueChars) {
   if (value.empty()) {
     return {false, "empty_value"};
   }
@@ -1515,8 +1527,7 @@ ZenzTextPrivacyDecision EvaluateZenzLiveValuePrivacy(
     }
   }
 
-  if (Util::CharsLen(value) >
-      kMaxZenzLiveCorrectionValueChars) {
+  if (Util::CharsLen(value) > max_chars) {
     return {false, "value_too_long"};
   }
 
@@ -7664,8 +7675,11 @@ bool Session::MaybeScheduleZenzLiveCorrection(
     return false;
   }
 
-  const ZenzTextPrivacyDecision key_privacy =
-      EvaluateZenzLiveKeyPrivacy(live_conversion_key_);
+  // The whole text is checked here whether or not it is sent in chunks. The
+  // length a single request may carry is checked below, once it is known
+  // whether this reading can be sent in chunks.
+  const ZenzTextPrivacyDecision key_privacy = EvaluateZenzLiveKeyPrivacy(
+      live_conversion_key_, kMaxZenzChunkedLiveCorrectionKeyChars);
   if (!key_privacy.allow) {
     ZenzDebugOutput(absl::StrCat(
         "[zenz] skip key_privacy reason=",
@@ -7678,7 +7692,8 @@ bool Session::MaybeScheduleZenzLiveCorrection(
   }
 
   const ZenzTextPrivacyDecision mozc_value_privacy =
-      EvaluateZenzLiveValuePrivacy(live_conversion_value_);
+      EvaluateZenzLiveValuePrivacy(live_conversion_value_,
+                                   kMaxZenzChunkedLiveCorrectionValueChars);
   if (!mozc_value_privacy.allow) {
     ZenzDebugOutput(absl::StrCat(
         "[zenz] skip mozc_value_privacy reason=",
@@ -7755,6 +7770,40 @@ bool Session::MaybeScheduleZenzLiveCorrection(
           live_conversion_key_, live_conversion_value_, left_context_for_prompt,
           right_context_for_prompt, &protected_prompt);
 
+  std::vector<ZenzBaselineSegment> baseline_segments =
+      BuildZenzAdoptionBaselineSegments(live_conversion_preedit_output_,
+                                        live_conversion_key_,
+                                        live_conversion_value_);
+
+  // Chunks are cut in the typed reading, so they are used only when that is
+  // exactly what Zenz is asked: no corrected reading, no protected span and
+  // no name proxy, each of which points into the whole reading.
+  std::vector<std::string> chunk_readings;
+  if (reading_corrections->empty() && !proper_name_proxy_active &&
+      protected_prompt.placeholder_count == 0 &&
+      protected_prompt.key == live_conversion_key_) {
+    chunk_readings = PlanZenzReadingChunks(
+        baseline_segments, live_conversion_key_, kZenzLiveCorrectionChunkChars);
+  }
+  if (chunk_readings.empty()) {
+    // One request carries the whole reading: the single-request limits hold.
+    const char* too_long = nullptr;
+    if (Util::CharsLen(live_conversion_key_) >
+        kMaxZenzLiveCorrectionKeyChars) {
+      too_long = "skipped_key_privacy_key_too_long";
+    } else if (Util::CharsLen(live_conversion_value_) >
+               kMaxZenzLiveCorrectionValueChars) {
+      too_long = "skipped_mozc_value_privacy_value_too_long";
+    }
+    if (too_long != nullptr) {
+      ZenzDebugOutput(absl::StrCat(
+          "[zenz] skip unchunked reason=", too_long, " ",
+          ZenzRedactedTextStats("key", live_conversion_key_)));
+      SetZenzNotSentReason(too_long, command);
+      return false;
+    }
+  }
+
   ZenzPromptBuilder prompt_builder;
   const std::string prompt =
       prompt_builder.Build(protected_prompt.key, prompt_options);
@@ -7774,9 +7823,11 @@ bool Session::MaybeScheduleZenzLiveCorrection(
   pending_zenz_live_.prompt_reading = protected_prompt.key;
   pending_zenz_live_.proper_name_proxy_active = proper_name_proxy_active;
   pending_zenz_live_.protected_spans = protected_prompt.protected_spans;
-  pending_zenz_live_.baseline_segments = BuildZenzAdoptionBaselineSegments(
-      live_conversion_preedit_output_, live_conversion_key_,
-      live_conversion_value_);
+  pending_zenz_live_.baseline_segments = std::move(baseline_segments);
+  pending_zenz_live_.chunk_readings = std::move(chunk_readings);
+  pending_zenz_live_.prompt_options = std::move(prompt_options);
+  pending_zenz_live_.chunk_left_context_chars =
+      std::max<size_t>(left_context_len, kMinZenzChunkLeftContextChars);
   pending_zenz_live_.reading_corrections = std::move(*reading_corrections);
   pending_zenz_live_.corrected_key = corrected_key;
   pending_zenz_live_.issued_at = Clock::GetAbslTime();
@@ -7799,7 +7850,8 @@ bool Session::MaybeScheduleZenzLiveCorrection(
       ZenzBool(assembled_context.right.allowed_for_prompt),
       " right_context_reason=", assembled_context.right.reason,
       " protected_prompt_replacements=",
-      protected_prompt.placeholder_count));
+      protected_prompt.placeholder_count,
+      " chunks=", pending_zenz_live_.chunk_readings.size()));
 
   const uint32_t delay_msec =
       forced ? 0 : GetZenzLiveCorrectionDelayMsec(config);
@@ -8096,6 +8148,10 @@ bool Session::AdvancePendingZenzLiveCorrection(
     request.timeout_msec = timeout_msec;
     request.max_output_chars = 256;
     request.issued_at = pending_zenz_live_.issued_at;
+    request.chunk_readings = pending_zenz_live_.chunk_readings;
+    request.prompt_options = pending_zenz_live_.prompt_options;
+    request.chunk_left_context_chars =
+        pending_zenz_live_.chunk_left_context_chars;
 
     ZenzPromptBuilder prompt_builder;
     request.reading_katakana = prompt_builder.HiraganaToKatakana(
@@ -8173,8 +8229,11 @@ bool Session::AdvancePendingZenzLiveCorrection(
 
   ++pending_zenz_live_.poll_count;
 
-  const uint32_t async_wait_msec =
-      std::max<uint32_t>(timeout_msec, kZenzLiveCorrectionAsyncWaitMsec);
+  // Chunks are asked one after another, each with its own timeout.
+  const uint32_t request_count = std::max<uint32_t>(
+      1, static_cast<uint32_t>(pending_zenz_live_.chunk_readings.size()));
+  const uint32_t async_wait_msec = std::max<uint32_t>(
+      timeout_msec * request_count, kZenzLiveCorrectionAsyncWaitMsec);
 
   const uint32_t max_poll_count =
       std::max<uint32_t>(
@@ -8344,8 +8403,14 @@ bool Session::ApplyZenzLiveCorrectionResult(
         command, validation.reason);
   }
 
+  const bool chunked = !pending_zenz_live_.chunk_readings.empty();
+  const size_t max_key_chars = chunked ? kMaxZenzChunkedLiveCorrectionKeyChars
+                                       : kMaxZenzLiveCorrectionKeyChars;
+  const size_t max_value_chars = chunked
+                                     ? kMaxZenzChunkedLiveCorrectionValueChars
+                                     : kMaxZenzLiveCorrectionValueChars;
   const ZenzTextPrivacyDecision key_privacy =
-      EvaluateZenzLiveKeyPrivacy(pending_zenz_live_.key);
+      EvaluateZenzLiveKeyPrivacy(pending_zenz_live_.key, max_key_chars);
   if (!key_privacy.allow) {
     ZenzDebugOutput(absl::StrCat(
         "[zenz] validation rejected reason=key_privacy_",
@@ -8363,7 +8428,7 @@ bool Session::ApplyZenzLiveCorrectionResult(
   }
 
   const ZenzTextPrivacyDecision value_privacy =
-      EvaluateZenzLiveValuePrivacy(zenz_value);
+      EvaluateZenzLiveValuePrivacy(zenz_value, max_value_chars);
   if (!value_privacy.allow) {
     ZenzDebugOutput(absl::StrCat(
         "[zenz] validation rejected reason=value_privacy_",
@@ -8463,7 +8528,7 @@ bool Session::ApplyZenzLiveCorrectionResult(
   }
 
   const ZenzTextPrivacyDecision adopted_value_privacy =
-      EvaluateZenzLiveValuePrivacy(zenz_value);
+      EvaluateZenzLiveValuePrivacy(zenz_value, max_value_chars);
   if (!adopted_value_privacy.allow) {
     ZenzDebugOutput(absl::StrCat(
         "[zenz] adoption rejected reason=adopted_value_privacy_",

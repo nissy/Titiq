@@ -100,6 +100,17 @@ mozc_cc_library(
 )
 
 mozc_cc_library(
+    name = "zenz_chunk_planner",
+    srcs = ["zenz_chunk_planner.cc"],
+    hdrs = ["zenz_chunk_planner.h"],
+    deps = [
+        ":zenz_segment_projection",
+        "//base:util",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_library(
     name = "zenz_orthography_policy",
     srcs = ["zenz_orthography_policy.cc"],
     hdrs = ["zenz_orthography_policy.h"],
@@ -233,6 +244,7 @@ mozc_cc_library(
         ":keymap",
         ":vertical_writing_key_transform",
         ":zenz_adoption_policy",
+        ":zenz_chunk_planner",
         ":zenz_client_context",
         ":zenz_context_assembler",
         ":zenz_context_sanitizer",
@@ -363,6 +375,17 @@ mozc_cc_test(
     size = "small",
     srcs = ["zenz_segment_projection_test.cc"],
     deps = [
+        ":zenz_segment_projection",
+        "//testing:gunit_main",
+    ],
+)
+
+mozc_cc_test(
+    name = "zenz_chunk_planner_test",
+    size = "small",
+    srcs = ["zenz_chunk_planner_test.cc"],
+    deps = [
+        ":zenz_chunk_planner",
         ":zenz_segment_projection",
         "//testing:gunit_main",
     ],

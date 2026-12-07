@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -11,8 +12,10 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "absl/time/time.h"
+#include "session/zenz_prompt_builder.h"
 
 namespace mozc {
 namespace session {
@@ -39,6 +42,16 @@ struct ZenzLiveRequest {
   uint32_t max_output_chars = 128;
 
   absl::Time issued_at;
+
+  // A long reading cut into chunks (see PlanZenzReadingChunks). When this is
+  // not empty the worker ignores |prompt| and |reading_katakana|: it converts
+  // the chunks in order and joins the answers. Each chunk is asked with the
+  // last |chunk_left_context_chars| characters of |prompt_options|'s left
+  // context plus the answers so far; only the last chunk gets the right
+  // context. One failed chunk fails the whole request.
+  std::vector<std::string> chunk_readings;
+  ZenzPromptOptions prompt_options;
+  size_t chunk_left_context_chars = 24;
 };
 
 struct ZenzLiveResponse {
@@ -148,6 +161,7 @@ class ZenzLiveCorrector {
 
  private:
   void WorkerLoop();
+  ZenzLiveResponse ConvertInChunks(const ZenzLiveRequest& request);
 
   std::unique_ptr<ZenzClient> client_;
 
