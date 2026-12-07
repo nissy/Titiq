@@ -1,8 +1,12 @@
 #include "session/zenz_live_corrector.h"
 
+#include <cstddef>
+#include <string>
 #include <utility>
 
 #include "absl/log/log.h"
+#include "session/zenz_chunk_planner.h"
+#include "session/zenz_prompt_builder.h"
 
 namespace mozc {
 namespace session {
@@ -93,6 +97,66 @@ std::optional<ZenzLiveResponse> ZenzLiveCorrector::TakeResult(
   return result;
 }
 
+ZenzLiveResponse ZenzLiveCorrector::ConvertInChunks(
+    const ZenzLiveRequest& request) {
+  ZenzLiveResponse response;
+  response.generation = request.generation;
+  response.key = request.key;
+
+  const ZenzPromptBuilder prompt_builder;
+  const size_t chunk_count = request.chunk_readings.size();
+  std::string converted;
+  for (size_t i = 0; i < chunk_count; ++i) {
+    // A cancelled or superseded request must not keep the model busy with
+    // the chunks that are left.
+    if (client_->IsStopRequested() || client_->IsCancelRequested()) {
+      response.debug = "zenz_chunk_cancelled";
+      return response;
+    }
+
+    const std::string& reading = request.chunk_readings[i];
+    ZenzPromptOptions options = request.prompt_options;
+    options.left_context = BuildZenzChunkLeftContext(
+        request.prompt_options.left_context, converted,
+        request.chunk_left_context_chars);
+    if (i + 1 < chunk_count) {
+      // The text after the cursor follows the last chunk only.
+      options.right_context.clear();
+    }
+
+    ZenzLiveRequest chunk;
+    chunk.generation = request.generation;
+    chunk.key = reading;
+    chunk.prompt = prompt_builder.Build(reading, options);
+    chunk.reading_katakana = prompt_builder.HiraganaToKatakana(reading);
+    chunk.left_context = options.left_context;
+    chunk.pipe_name = request.pipe_name;
+    chunk.timeout_msec = request.timeout_msec;
+    chunk.max_output_chars = request.max_output_chars;
+    chunk.issued_at = request.issued_at;
+
+    ZenzLiveResponse chunk_response = client_->Convert(chunk);
+    response.latency += chunk_response.latency;
+    if (!chunk_response.ok || chunk_response.timeout) {
+      response.timeout = chunk_response.timeout;
+      response.debug = chunk_response.debug.empty()
+                           ? "zenz_chunk_failed"
+                           : std::move(chunk_response.debug);
+      return response;
+    }
+    if (chunk_response.value.empty()) {
+      response.debug = "zenz_chunk_empty";
+      return response;
+    }
+    converted.append(chunk_response.value);
+  }
+
+  response.ok = true;
+  response.value = std::move(converted);
+  response.debug = "zenz_chunked";
+  return response;
+}
+
 void ZenzLiveCorrector::WorkerLoop() {
   while (true) {
     std::optional<ZenzLiveRequest> request;
@@ -130,7 +194,9 @@ void ZenzLiveCorrector::WorkerLoop() {
       response.ok = false;
       response.debug = "zenz_client_unavailable";
     } else {
-      response = client_->Convert(*request);
+      response = request->chunk_readings.empty()
+                     ? client_->Convert(*request)
+                     : ConvertInChunks(*request);
     }
 
     {

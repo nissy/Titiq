@@ -29104,7 +29104,8 @@ TEST_F(SessionTest, ZenzSkipForLongKeyReportsReason) {
   config.set_use_zenz_live_correction(true);
   session.SetConfig(config);
 
-  // 65 characters: one more than Zenz is sent.
+  // 65 characters, one more than one request carries, and no segment
+  // boundary to cut it at.
   std::string key;
   for (int i = 0; i < 13; ++i) {
     key += "あいうえお";
@@ -29113,6 +29114,120 @@ TEST_F(SessionTest, ZenzSkipForLongKeyReportsReason) {
   session_peer.live_conversion_active_() = true;
   session_peer.live_conversion_key_() = key;
   session_peer.live_conversion_value_() = key;
+
+  commands::Command command;
+  EXPECT_FALSE(session_peer.MaybeScheduleZenzLiveCorrection(&command));
+  EXPECT_EQ(command.output().zenz_live_correction_debug(),
+            "skipped_key_privacy_key_too_long");
+  EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
+}
+
+namespace {
+// Answers each request with its own reading and counts the requests.
+class ZenzChunkEchoClient final : public ZenzClient {
+ public:
+  explicit ZenzChunkEchoClient(std::shared_ptr<std::atomic<int>> calls)
+      : calls_(std::move(calls)) {}
+
+  bool IsAvailable() const override { return true; }
+
+  ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+    ZenzLiveResponse response;
+    response.generation = request.generation;
+    response.key = request.key;
+    response.value = request.key;
+    response.ok = true;
+    calls_->fetch_add(1);
+    return response;
+  }
+
+ private:
+  std::shared_ptr<std::atomic<int>> calls_;
+};
+
+// |segment_count| segments of five characters each, shown as they are read.
+void SetLongLiveConversion(SessionTestPeer* peer, int segment_count) {
+  std::string key;
+  commands::Preedit preedit;
+  for (int i = 0; i < segment_count; ++i) {
+    commands::Preedit::Segment* segment = preedit.add_segment();
+    segment->set_key("あいうえお");
+    segment->set_value("あいうえお");
+    segment->set_value_length(5);
+    key += "あいうえお";
+  }
+  peer->context_()->set_state(ImeContext::CONVERSION);
+  peer->live_conversion_active_() = true;
+  peer->live_conversion_key_() = key;
+  peer->live_conversion_value_() = key;
+  peer->live_conversion_preedit_output_() = preedit;
+}
+}  // namespace
+
+TEST_F(SessionTest, ZenzLongKeyIsSentInChunksAtSegmentBoundaries) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+
+  // 65 characters in 13 segments: too long for one request, so it is cut
+  // after the ninth segment (45 characters).
+  SetLongLiveConversion(&session_peer, 13);
+
+  commands::Command command;
+  ASSERT_TRUE(session_peer.MaybeScheduleZenzLiveCorrection(&command));
+  ASSERT_TRUE(session_peer.pending_zenz_live_().pending);
+  const std::vector<std::string>& chunks =
+      session_peer.pending_zenz_live_().chunk_readings;
+  ASSERT_EQ(chunks.size(), 2);
+  EXPECT_EQ(Util::CharsLen(chunks[0]), 45);
+  EXPECT_EQ(Util::CharsLen(chunks[1]), 20);
+  EXPECT_EQ(chunks[0] + chunks[1], session_peer.live_conversion_key_());
+
+  // Each chunk is one request to Zenz, and the joined answer is not turned
+  // away for its length.
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzChunkEchoClient>(calls));
+  ASSERT_TRUE(command.output().has_callback());
+  const commands::SessionCommand start =
+      command.output().callback().session_command();
+  ASSERT_TRUE(ZenzNameProxySendSessionCallback(&session, start, &command));
+  for (int i = 0; i < 500 && calls->load() < 2; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  ASSERT_EQ(calls->load(), 2);
+  std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  ASSERT_TRUE(command.output().has_callback());
+  const commands::SessionCommand poll =
+      command.output().callback().session_command();
+  ASSERT_TRUE(ZenzNameProxySendSessionCallback(&session, poll, &command));
+  // The echoed readings join to the text Mozc already shows.
+  EXPECT_EQ(command.output().zenz_live_correction_debug(), "same_as_mozc");
+}
+
+TEST_F(SessionTest, ZenzKeyLongerThanTheChunkedLimitIsNotSent) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+
+  // 195 characters: more than is sent even in chunks.
+  SetLongLiveConversion(&session_peer, 39);
 
   commands::Command command;
   EXPECT_FALSE(session_peer.MaybeScheduleZenzLiveCorrection(&command));

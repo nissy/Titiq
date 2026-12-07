@@ -57,6 +57,7 @@
 #include "session/zenz_live_corrector.h"
 #include "session/zenz_output_validator.h"
 #include "session/zenz_reading_correction.h"
+#include "session/zenz_prompt_builder.h"
 #include "session/zenz_segment_projection.h"
 #include "transliteration/transliteration.h"
 
@@ -516,6 +517,10 @@ class Session {
     bool proper_name_proxy_active = false;
     std::vector<ProtectedConversionSpan> protected_spans;
     std::vector<ZenzBaselineSegment> baseline_segments;
+    // Not empty when the reading is sent to Zenz in chunks.
+    std::vector<std::string> chunk_readings;
+    ZenzPromptOptions prompt_options;
+    size_t chunk_left_context_chars = 0;
     // Typing/spelling corrections visible in the Mozc baseline. The prompt
     // uses their corrected reading, and the result must keep their surfaces.
     std::vector<ReadingCorrectionSpan> reading_corrections;
