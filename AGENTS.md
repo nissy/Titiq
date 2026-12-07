@@ -7,3 +7,10 @@
 
 - CI の確認は手元でのみ行う。GitHub Actions には頼らず、`tools/check.zsh`（SwiftLint、buildifier、影響範囲の bazel test、verify.zsh）で確認する。
 - GitHub Actions のワークフローは手動起動（workflow_dispatch）だけにしてあり、push や PR では動かない。自動起動を戻すときは、事前にユーザーに確認する。
+
+# ホストを汚さない確認
+
+- 開発中の pkg をホスト（開発している Mac）にインストールしない。インストールや実際のアプリでの入力の確認は、使い捨ての VM で行う（`tools/check.zsh` の `vm-e2e`、手順は `docs/mozcot_vm.md`）。最終確認は、ユーザーが本体をインストールして行う。
+- ホストの入力ソースの設定（TIS の登録・有効化・選択）を変えない。
+- VM の原本（`mozcot-golden`）は、作り直すときに許可（TCC）と日本語の表示を手で設定する必要がある。作り直しが要るときは、ユーザーに頼む。
+- VM の E2E は `nihon` → Return で「日本」を確かめる。ライブ変換中に Space を押すと次の候補（「にほん」）へ移るのは、意図どおりの動き。

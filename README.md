@@ -102,6 +102,7 @@ appear in the input source menu.
 - [CONTRIBUTING.md](CONTRIBUTING.md): how changes are made.
 - [docs/build_mozc_in_osx.md](docs/build_mozc_in_osx.md): building on macOS.
 - [docs/mozcot_verification.md](docs/mozcot_verification.md): the local checks.
+- [docs/mozcot_vm.md](docs/mozcot_vm.md): the throwaway VM for install checks.
 - [src/mac/MOZCOT_MACOS_INSTALL_TESTING.md](src/mac/MOZCOT_MACOS_INSTALL_TESTING.md):
   installer tests.
 - [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

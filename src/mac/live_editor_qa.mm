@@ -918,9 +918,12 @@ int main(int argc, char **argv) {
     const std::string only = Flag(argc, argv, "only");
     const bool child = !Flag(argc, argv, "child").empty();
     g_zenz_runtime = Flag(argc, argv, "zenz_runtime");
-    if (scenarios_path.empty() || out.empty()) {
+    // --jobs=N runs up to N scenarios side by side (1 to 8, default 1).
+    const std::string jobs_flag = Flag(argc, argv, "jobs");
+    const int jobs = jobs_flag.empty() ? 1 : std::atoi(jobs_flag.c_str());
+    if (scenarios_path.empty() || out.empty() || jobs < 1 || jobs > 8) {
       std::cerr << "usage: live_editor_qa --scenarios=<file.json> --out=<dir> [--only=a,b]"
-                << std::endl;
+                << " [--jobs=1..8]" << std::endl;
       return 2;
     }
     NSData *data = [NSData dataWithContentsOfFile:NS(scenarios_path)];
@@ -971,28 +974,36 @@ int main(int argc, char **argv) {
       return 2;
     }
 
-    // One process per scenario: each gets a fresh engine and profile.
-    int failed = 0, count = 0;
-    for (NSDictionary *s in scenarios) {
-      if (!wanted(s)) continue;
-      ++count;
-      const std::string name = Str(s[@"name"]);
+    // One process per scenario: each gets a fresh engine and profile. With
+    // --jobs, each slot also gets its own Zenz scorer (see
+    // zenz/zenz_unix_socket_path.cc).
+    const auto launch = [&](const std::string &name, int slot) {
       NSTask *task = [NSTask new];
       task.executableURL = [NSURL fileURLWithPath:NS(fs::absolute(argv[0]).string())];
       task.arguments = @[
         NS("--scenarios=" + scenarios_path), NS("--out=" + out), NS("--only=" + name), @"--child=1",
         NS("--zenz_runtime=" + g_zenz_runtime)
       ];
+      if (slot >= 0) {
+        NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
+        env[@"MOZCOT_VERIFY_ZENZ_SLOT"] = NS(std::to_string(slot));
+        task.environment = env;
+      }
       task.standardError = [NSFileHandle fileHandleWithNullDevice];
       [task launchAndReturnError:nil];
-      [task waitUntilExit];
+      return task;
+    };
+    const auto read_result = [&](const std::string &name) -> NSDictionary * {
       NSData *json =
           [NSData dataWithContentsOfFile:NS((fs::path(out) / name / "result.json").string())];
-      NSDictionary *result =
-          json ? [NSJSONSerialization JSONObjectWithData:json options:0 error:nil] : nil;
+      return json ? [NSJSONSerialization JSONObjectWithData:json options:0 error:nil] : nil;
+    };
+    int failed = 0;
+    const auto report = [&](const std::string &name, NSTask *task, const std::string &note) {
+      NSDictionary *result = read_result(name);
       const std::string status = result ? Str(result[@"status"]) : "FAIL";
       if (status == "FAIL") ++failed;
-      std::cout << status << " " << name;
+      std::cout << status << " " << name << note;
       if (!result) std::cout << "  (crashed, exit " << task.terminationStatus << ")";
       for (NSDictionary *c in result[@"checks"]) {
         if (![c[@"ok"] boolValue] && status != "KNOWN")
@@ -1002,6 +1013,57 @@ int main(int argc, char **argv) {
         std::cout << "  (" << Str(result[@"reason"]) << ")";
       if (status == "FIXED") std::cout << "  (the known issue no longer shows; remove known_issue)";
       std::cout << std::endl;
+    };
+
+    std::vector<std::string> names;
+    for (NSDictionary *s in scenarios) {
+      if (wanted(s)) names.push_back(Str(s[@"name"]));
+    }
+    const int count = static_cast<int>(names.size());
+    if (jobs == 1) {
+      for (const std::string &name : names) {
+        NSTask *task = launch(name, -1);
+        [task waitUntilExit];
+        report(name, task, "");
+      }
+    } else {
+      // Results are printed as scenarios finish, so the order varies.
+      std::vector<NSTask *> running(jobs, nil);
+      std::vector<std::string> running_name(jobs);
+      // Side-by-side runs share the CPU, which can make a timing check fail
+      // that passes alone. Such scenarios run again, one at a time.
+      std::vector<std::string> again;
+      size_t next = 0;
+      int active = 0;
+      while (next < names.size() || active > 0) {
+        for (int slot = 0; slot < jobs; ++slot) {
+          if (running[slot] && !running[slot].isRunning) {
+            const std::string name = running_name[slot];
+            NSDictionary *result = read_result(name);
+            if (!result || Str(result[@"status"]) == "FAIL") {
+              again.push_back(name);
+            } else {
+              report(name, running[slot], "");
+            }
+            running[slot] = nil;
+            --active;
+          }
+          if (!running[slot] && next < names.size()) {
+            running_name[slot] = names[next++];
+            running[slot] = launch(running_name[slot], slot);
+            ++active;
+          }
+        }
+        usleep(20 * 1000);
+      }
+      for (const std::string &name : again) {
+        // RunScenario refuses to reuse a folder; keep the first try beside it.
+        std::error_code ec;
+        fs::rename(fs::path(out) / name, fs::path(out) / (name + ".first_try"), ec);
+        NSTask *task = launch(name, -1);
+        [task waitUntilExit];
+        report(name, task, "  (run again alone)");
+      }
     }
     if (count == 0) {
       std::cerr << "no scenario matches --only=" << only << std::endl;

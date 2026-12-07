@@ -89,6 +89,16 @@ needs these steps by hand again.**
 The current golden VM was also set to Japanese by hand (`AppleLanguages`
 `ja-JP`, `AppleLocale` `ja_JP`); the scripts do not do this. The check below
 looks for the Japanese text of a macOS dialog, so it needs this setting.
+When you make the golden VM again, do this too, in the VM's window after
+`grant`, before `finish`: open Terminal in the VM, run
+
+```sh
+defaults write -g AppleLanguages -array ja-JP en-JP
+defaults write -g AppleLocale ja_JP
+```
+
+and restart the VM from the Apple menu (Restart). The permissions above
+stay. Then run `finish`.
 
 ## Run the check
 

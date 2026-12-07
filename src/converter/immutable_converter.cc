@@ -3052,15 +3052,32 @@ void ImmutableConverter::ApplyPrefixSuffixPenalty(
   DCHECK_LE(conversion_key.size(), key.size());
 
   if (!options.disable_prefix_penalty) {
-    for (Node* node :
-         lattice->begin_nodes(key.size() - conversion_key.size())) {
-      // TODO(taku):
-      // We might be able to tweak the penalty according to
-      // the size of history segments.
-      // If history-segments is non-empty, we can make the
-      // penalty smaller so that history context is more likely
-      // selected.
-      node->wcost += segmenter_.GetPrefixPenalty(node->lid);
+    const size_t conversion_begin = key.size() - conversion_key.size();
+    // The prefix penalty assumes that the conversion key begins a phrase. A
+    // particle typed right after a committed noun or pronoun ("彼" then
+    // "はいしゃです") continues that phrase instead, so it gets half of the
+    // penalty. Otherwise words such as "歯医者" win over "は" + "医者".
+    // Half, not zero: the history may be stale, and a reading that starts
+    // like a particle may still begin a new sentence. Prediction keeps the
+    // full penalty so that the order of its candidates does not change.
+    bool continues_noun = false;
+    if (options.request_type == RequestType::CONVERSION &&
+        !options.used_in_predictor_realtime_conversion) {
+      for (const Node* history : lattice->end_nodes(conversion_begin)) {
+        if (history->node_type == Node::HIS_NODE && history->rid != 0 &&
+            (pos_matcher_.IsContentNoun(history->rid) ||
+             pos_matcher_.IsPronoun(history->rid))) {
+          continues_noun = true;
+          break;
+        }
+      }
+    }
+    for (Node* node : lattice->begin_nodes(conversion_begin)) {
+      int32_t penalty = segmenter_.GetPrefixPenalty(node->lid);
+      if (continues_noun && (node->attributes & Node::STARTS_WITH_PARTICLE)) {
+        penalty /= 2;
+      }
+      node->wcost += penalty;
     }
   }
 

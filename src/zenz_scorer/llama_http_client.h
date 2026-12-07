@@ -20,6 +20,11 @@ struct LlamaHttpCompletionRequest {
   uint32_t timeout_msec = 0;
   uint32_t max_output_chars = 0;
   std::string prompt;
+  // Reject a completion that stopped at n_predict or max_output_chars before
+  // the model ended it. Such a text is a prefix: showing it would drop the
+  // tail of the user's input. Readiness probes, which only check that
+  // inference runs, turn this off.
+  bool reject_truncated_output = true;
   // Optional peer socket watched for closure; owned by the scorer caller.
   // The file descriptor is not closed by the HTTP client.
   int cancellation_fd = -1;

@@ -9,7 +9,12 @@
 # docs/mozcot_verification.md.
 #
 #   verify.zsh [--no-build] [--only=a,b] [--session-only | --editor-only]
-#              [--session=<file.json>] [--editor=<file.json>] [bazel args...]
+#              [--session=<file.json>] [--editor=<file.json>] [--jobs=N]
+#              [bazel args...]
+#
+# --jobs=N (1 to 8, default 1) runs up to N LiveEditor scenarios side by side;
+# it is for long scenario files such as measurements. A scenario that fails
+# side by side is run again alone before it counts as failed.
 #
 # Results: tools/mozcot_verify/out/<time>/ (git-ignored), also reachable as
 # tools/mozcot_verify/out/latest. The last 5 runs are kept.
@@ -34,7 +39,7 @@ readonly KEEP_RUNS=5
 
 die() { print -u2 -- "verify: $*"; exit 2; }
 
-build=1 only= run_session=1 run_editor=1
+build=1 only= run_session=1 run_editor=1 jobs=1
 session_file=$HERE/scenarios/session.json
 editor_file=$HERE/scenarios/editor.json
 bazel_args=()
@@ -46,10 +51,12 @@ for arg in "$@"; do
     --editor-only) run_session=0 ;;
     --session=*) session_file=${arg#--session=} ;;
     --editor=*) editor_file=${arg#--editor=} ;;
-    -h|--help) sed -n '2,27p' $0; exit 0 ;;
+    --jobs=*) jobs=${arg#--jobs=} ;;
+    -h|--help) sed -n '2,32p' $0; exit 0 ;;
     *) bazel_args+=$arg ;;
   esac
 done
+[[ $jobs == [1-8] ]] || die "--jobs must be 1 to 8"
 session_file=${session_file:A}
 editor_file=${editor_file:A}
 
@@ -157,7 +164,7 @@ if (( run_editor )); then
   fi
   print "== LiveEditor scenarios (${editor_file:t})" | tee -a $summary
   $EDITOR_BIN --scenarios=$editor_file --out=$RUN/editor ${editor_only:+--only=$editor_only} \
-    --zenz_runtime=$zenz_runtime 2>&1 \
+    --zenz_runtime=$zenz_runtime --jobs=$jobs 2>&1 \
     | tee -a $summary || rc=1
   print | tee -a $summary
 fi

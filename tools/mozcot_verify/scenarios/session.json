@@ -179,5 +179,41 @@
       {"key": "Backspace"},
       {"check": {"marked": "かんじ"}, "label": "delete returns to the reading"}
     ]
+  },
+  {
+    "name": "particle_after_committed_noun",
+    "description": "A particle typed right after a committed noun or pronoun continues that phrase: 彼 then はいしゃです gives は医者です (not 歯医者です), 駅 then にちかい gives に近い.",
+    "steps": [
+      {"type": "kare"},
+      {"check": {"marked": "彼"}, "label": "彼"},
+      {"key": "Enter"},
+      {"type": "haisyadesu"},
+      {"check": {"marked": "は医者です"}, "label": "は医者です after 彼"},
+      {"key": "Enter"},
+      {"type": "eki"},
+      {"check": {"marked": "駅"}, "label": "駅"},
+      {"key": "Enter"},
+      {"type": "nitikai"},
+      {"check": {"marked": "に近い"}, "label": "に近い after 駅"},
+      {"key": "Enter"}
+    ]
+  },
+  {
+    "name": "word_after_committed_text",
+    "description": "The lighter penalty for such particles does not split a word that follows committed text: 私の then なまえ stays 名前, 東京 then にほんばし stays 日本橋.",
+    "steps": [
+      {"type": "watasino"},
+      {"check": {"marked": "私の"}, "label": "私の"},
+      {"key": "Enter"},
+      {"type": "namae"},
+      {"check": {"marked": "名前"}, "label": "名前 after 私の"},
+      {"key": "Enter"},
+      {"type": "toukyou"},
+      {"check": {"marked": "東京"}, "label": "東京"},
+      {"key": "Enter"},
+      {"type": "nihonbasi"},
+      {"check": {"marked": "日本橋"}, "label": "日本橋 after 東京"},
+      {"key": "Enter"}
+    ]
   }
 ]

@@ -69,6 +69,7 @@ class ImmutableConverterTestPeer : testing::TestPeer<ImmutableConverter> {
   PEER_METHOD(Viterbi);
   PEER_METHOD(InsertDummyCandidates);
   PEER_METHOD(ApplyFunctionalKanaGuard);
+  PEER_METHOD(ApplyPrefixSuffixPenalty);
 };
 
 namespace {
@@ -787,6 +788,117 @@ TEST(ImmutableConverterTest,
   EXPECT_EQ(segments.history_segment(0).candidate(0).value, "2");
   EXPECT_TRUE(
       segments.history_segment(0).candidate(0).inner_segment_boundary.empty());
+}
+
+namespace {
+
+// The cost that ApplyPrefixSuffixPenalty adds to a particle and to a noun at
+// the beginning of the conversion key "はい", typed after the history "かれ"
+// whose POS is |history_rid|. Both nodes end before the key does, so that no
+// suffix penalty is mixed in.
+struct PrefixPenalties {
+  int32_t particle = 0;
+  int32_t noun = 0;
+};
+
+PrefixPenalties GetPrefixPenaltiesAfterHistory(
+    MockDataAndImmutableConverter* fixture, uint16_t history_rid,
+    const ConversionOptions& options) {
+  const dictionary::PosMatcher& pos = fixture->GetPosMatcher();
+  const uint16_t particle_id = pos.GetAcceptableParticleAtBeginOfSegmentId();
+  const uint16_t noun_id = pos.GetGeneralNounId();
+  const std::string history_key = "かれ";
+
+  Lattice lattice;
+  lattice.SetKey("かれはい");
+  Node* history = lattice.NewNode();
+  history->key = history_key;
+  history->value = "彼";
+  history->lid = history_rid;
+  history->rid = history_rid;
+  history->node_type = Node::HIS_NODE;
+  lattice.Insert(0, history);
+
+  Node* particle = lattice.NewNode();
+  particle->key = "は";
+  particle->value = "は";
+  particle->lid = particle_id;
+  particle->rid = particle_id;
+  particle->node_type = Node::NOR_NODE;
+  particle->attributes |= Node::STARTS_WITH_PARTICLE;
+  lattice.Insert(history_key.size(), particle);
+
+  Node* noun = lattice.NewNode();
+  noun->key = "は";
+  noun->value = "歯";
+  noun->lid = noun_id;
+  noun->rid = noun_id;
+  noun->node_type = Node::NOR_NODE;
+  lattice.Insert(history_key.size(), noun);
+
+  fixture->GetConverterTestPeer().ApplyPrefixSuffixPenalty(options, "はい",
+                                                           &lattice);
+  return {particle->wcost, noun->wcost};
+}
+
+}  // namespace
+
+TEST(ImmutableConverterTest, ParticleAfterNounHistoryGetsHalfPrefixPenalty) {
+  auto fixture = std::make_unique<MockDataAndImmutableConverter>();
+  const dictionary::PosMatcher& pos = fixture->GetPosMatcher();
+  const uint16_t particle_id = pos.GetAcceptableParticleAtBeginOfSegmentId();
+  ASSERT_TRUE(pos.IsContentNoun(pos.GetGeneralNounId()));
+  ASSERT_FALSE(pos.IsContentNoun(particle_id));
+  ASSERT_FALSE(pos.IsPronoun(particle_id));
+
+  ConversionOptions conversion;
+  conversion.request_type = RequestType::CONVERSION;
+
+  // After a particle ("の" then "なまえ"), nothing changes.
+  const PrefixPenalties full =
+      GetPrefixPenaltiesAfterHistory(fixture.get(), particle_id, conversion);
+  ASSERT_GT(full.particle, 1);
+
+  // After a noun, only the particle gets the relief.
+  const PrefixPenalties after_noun = GetPrefixPenaltiesAfterHistory(
+      fixture.get(), pos.GetGeneralNounId(), conversion);
+  EXPECT_EQ(after_noun.particle, full.particle / 2);
+  EXPECT_EQ(after_noun.noun, full.noun);
+
+  // A number is not a noun that a particle continues here.
+  const PrefixPenalties after_number = GetPrefixPenaltiesAfterHistory(
+      fixture.get(), pos.GetNumberId(), conversion);
+  EXPECT_EQ(after_number.particle, full.particle);
+}
+
+TEST(ImmutableConverterTest, ParticleReliefIsOnlyForConversion) {
+  auto fixture = std::make_unique<MockDataAndImmutableConverter>();
+  const dictionary::PosMatcher& pos = fixture->GetPosMatcher();
+  const uint16_t particle_id = pos.GetAcceptableParticleAtBeginOfSegmentId();
+  const uint16_t noun_id = pos.GetGeneralNounId();
+
+  ConversionOptions conversion;
+  conversion.request_type = RequestType::CONVERSION;
+  const PrefixPenalties full =
+      GetPrefixPenaltiesAfterHistory(fixture.get(), particle_id, conversion);
+  ASSERT_GT(full.particle, 1);
+
+  for (const RequestType type :
+       {RequestType::PREDICTION,
+        RequestType::SUGGESTION}) {
+    ConversionOptions options;
+    options.request_type = type;
+    const PrefixPenalties after_noun =
+        GetPrefixPenaltiesAfterHistory(fixture.get(), noun_id, options);
+    EXPECT_EQ(after_noun.particle, full.particle);
+  }
+
+  // The realtime conversion inside the predictor asks for CONVERSION.
+  ConversionOptions realtime = conversion;
+  realtime.used_in_predictor_realtime_conversion = true;
+  const PrefixPenalties after_noun =
+      GetPrefixPenaltiesAfterHistory(fixture.get(), noun_id, realtime);
+  EXPECT_EQ(after_noun.particle, full.particle);
 }
 
 TEST(ImmutableConverterTest, FunctionalNiShikaPenalizesKanjiHijack) {

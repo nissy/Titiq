@@ -182,6 +182,17 @@ std::string ZenzSafeDebugReason(absl::string_view debug) {
   return std::string(debug);
 }
 
+// Debug-only: says why an eligible live conversion was not sent to Zenz, so
+// that a measurement can tell it from a rejected Zenz result. The reason is a
+// fixed symbolic string; it never carries the user's text.
+void SetZenzNotSentReason(absl::string_view reason,
+                          commands::Command* command) {
+  if (command != nullptr) {
+    command->mutable_output()->set_zenz_live_correction_debug(
+        std::string(reason));
+  }
+}
+
 // Reverse-conversion anchors are cached per Zenz request when multiple
 // feedback candidates are inspected.  Nothing calls this on the OFF path.
 struct ZenzStrictReadingCache {
@@ -7661,6 +7672,8 @@ bool Session::MaybeScheduleZenzLiveCorrection(
         key_privacy.reason,
         " ",
         ZenzRedactedTextStats("key", live_conversion_key_)));
+    SetZenzNotSentReason(
+        absl::StrCat("skipped_key_privacy_", key_privacy.reason), command);
     return false;
   }
 
@@ -7672,6 +7685,9 @@ bool Session::MaybeScheduleZenzLiveCorrection(
         mozc_value_privacy.reason,
         " ",
         ZenzRedactedTextStats("value", live_conversion_value_)));
+    SetZenzNotSentReason(absl::StrCat("skipped_mozc_value_privacy_",
+                                      mozc_value_privacy.reason),
+                         command);
     return false;
   }
 
@@ -7690,6 +7706,7 @@ bool Session::MaybeScheduleZenzLiveCorrection(
     ZenzDebugOutput(
         absl::StrCat("[zenz] skip reading_correction_unaligned ",
                      ZenzRedactedTextStats("key", live_conversion_key_)));
+    SetZenzNotSentReason("skipped_reading_correction_unaligned", command);
     return false;
   }
   const std::string corrected_key =
