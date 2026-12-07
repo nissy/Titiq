@@ -95,6 +95,14 @@ std::string GetZenzUnixSocketDirectory() {
   return root.empty() ? std::string() : absl::StrCat(root, "/mozcot-zenz");
 #elif defined(MOZCOT_VERIFY_INSTANCE)
   // Keep the pre-install checkers away from the installed IME's scorer.
+  // A checker that runs scenarios side by side (live_editor_qa --jobs) gives
+  // each slot its own scorer through MOZCOT_VERIFY_ZENZ_SLOT, a single digit.
+  // Only this checker-only build reads the variable.
+  if (const char* const slot = std::getenv("MOZCOT_VERIFY_ZENZ_SLOT");
+      slot != nullptr && slot[0] >= '0' && slot[0] <= '9' && slot[1] == '\0') {
+    return absl::StrCat("/tmp/mozcverify_zenz_",
+                        static_cast<uint64_t>(::geteuid()), "_", slot);
+  }
   return absl::StrCat("/tmp/mozcverify_zenz_",
                       static_cast<uint64_t>(::geteuid()));
 #else

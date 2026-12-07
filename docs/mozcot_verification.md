@@ -35,6 +35,7 @@ its own memory. `src/bazel-bin` is not changed.
 | :-- | :-- |
 | `--no-build` | Reuse the last build in the same output base. |
 | `--only=spelling,typo_learning` | Run only these scenarios. A base name includes all of its variants. Each checker gets the names its file has and is not run if it has none; a name that none of the files being run has is an error. |
+| `--jobs=4` | Run up to this many LiveEditor scenarios side by side (1 to 8, default 1). For long scenario files such as measurements. Each slot gets its own Zenz scorer. A scenario that fails side by side is run again alone before it counts as failed; its first try is kept as `<name>.first_try`. Results are printed as scenarios finish. |
 | `--session-only`, `--editor-only` | Run one of the two checkers. |
 | `--editor=<file.json>`, `--session=<file.json>` | Use another scenario file, for example one in `tools/mozcot_verify/local/`. |
 
@@ -116,7 +117,7 @@ ends up in them.
 Both checkers are built with `--define=MOZCOT_VERIFY_INSTANCE=1`. On macOS this
 moves every name they could share at run time with the installed IME: the
 profile and log folders (`MozcVerify`), the Zenz scorer socket
-(`/tmp/mozcverify_zenz_<uid>`) and the dictionary cost socket
+(`/tmp/mozcverify_zenz_<uid>`, or `/tmp/mozcverify_zenz_<uid>_<slot>` under `--jobs`) and the dictionary cost socket
 (`mozcot-verify-cost-v1`). The installed IME's folder is never used to start
 programs. The define is for the checkers only: the IME's own entry point
 refuses to build with it, so a shipped build cannot carry it. Each scenario runs in its own process with an empty temporary
