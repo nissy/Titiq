@@ -140,12 +140,14 @@ def main():
         '/usr/bin/productbuild',
         '--distribution',
         'distribution.xml',
-        '--plugins',
-        'Plugins/',
         '--resources',
         'Resources/',
-        'package.pkg',  # this name is only used within this script.
     ]
+    # Only the dev channel has installer plug-ins (tweak_installer_files.py).
+    if os.path.isdir('Plugins'):
+      productbuild_commands += ['--plugins', 'Plugins/']
+    # This name is only used within this script.
+    productbuild_commands.append('package.pkg')
     util.RunOrDie(productbuild_commands)
 
     # codesign the package and copy it to the output path.

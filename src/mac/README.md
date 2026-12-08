@@ -8,9 +8,11 @@ It contains
 *   Uninstaller
 *   Interface classes for macOS IMF (i.e. the subclass of `IMKInputController`).
 
-## ActivatePane / DevConfirmPane
+## DevConfirmPane
 
-Modules used in the installer.
+An installer plug-in of the dev channel. Mozcot's package has no installer
+plug-in: with one, the Installer app first asks whether the package may run a
+program.
 
 ## English.lproj / Japanese.lproj
 
