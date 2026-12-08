@@ -10,13 +10,16 @@ class ConversionStatusWindow : public RendererBaseWindow {
  public:
   ConversionStatusWindow() = default;
   ~ConversionStatusWindow() override = default;
-  bool Update(const commands::RendererCommand& command, bool vertical);
+  // |in_panel|: the status sits in the reading row of the input panel.
+  bool Update(const commands::RendererCommand& command, bool vertical,
+              bool in_panel = false);
 
  private:
   void ResetView() override;
   ConversionDisplayStatus last_status_ = ConversionDisplayStatus::kHidden;
   config::Config::ConversionStatusIndicatorStyle last_style_;
   bool last_vertical_ = false;
+  bool last_in_panel_ = false;
 };
 }  // namespace mozc::renderer::mac
 #endif

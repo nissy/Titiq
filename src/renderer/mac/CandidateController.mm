@@ -689,7 +689,7 @@ bool CandidateController::ShowPanel(bool with_suggestions, bool conversion) {
   const bool status_shown =
       status_in_panel &&
       (conversion || !ShouldHideConversionStatusForCandidate(output, has_passive_suggestion)) &&
-      conversion_status_window_->Update(command_, /*vertical=*/false);
+      conversion_status_window_->Update(command_, /*vertical=*/false, /*in_panel=*/true);
   const mozc::Size status_size =
       status_shown ? conversion_status_window_->GetWindowSize() : mozc::Size(0, 0);
   constexpr int kStatusSpacing = 8;

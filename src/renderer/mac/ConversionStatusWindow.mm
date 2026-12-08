@@ -13,7 +13,15 @@ using mozc::renderer::ConversionDisplayStatus;
 using mozc::renderer::ConversionStatusColor;
 using mozc::renderer::ConversionStatusVerticalFullLabelFontReduction;
 namespace config = mozc::config;
+using mozc::renderer::RendererStyleHandler;
 namespace {
+// The panel tag follows the number keys of the list (CandidateView).
+constexpr CGFloat kPanelTagHeight = 16;
+constexpr CGFloat kPanelTagRadius = 4;
+constexpr CGFloat kPanelTagPadding = 6;
+constexpr CGFloat kPanelTagDot = 6;
+constexpr CGFloat kPanelTagGap = 4;
+
 NSColor* Color(uint32_t rgb) {
   return [NSColor colorWithCalibratedRed:((rgb >> 16) & 255) / 255.0
                                   green:((rgb >> 8) & 255) / 255.0
@@ -68,6 +76,13 @@ NSString* Label(ConversionDisplayStatus status,
       borderWidth:(CGFloat)borderWidth
         font:(NSFont*)font
       vertical:(BOOL)vertical;
+// The panel tag: an outlined key in |ink| with a dot in |state|. The dot is
+// a ring while the text may still change.
+- (void)configurePanelTag:(NSString*)title
+                      ink:(NSColor*)ink
+                    state:(NSColor*)state
+                     ring:(BOOL)ring
+                     font:(NSFont*)font;
 @end
 @implementation MozcotStatusView {
   NSString* title_;
@@ -78,6 +93,9 @@ NSString* Label(ConversionDisplayStatus status,
   CGFloat borderWidth_;
   NSFont* font_;
   BOOL vertical_;
+  BOOL panelTag_;
+  NSColor* state_;
+  BOOL ring_;
 }
 - (void)configure:(NSString*)title background:(NSColor*)background
        foreground:(NSColor*)foreground border:(NSColor*)border
@@ -91,10 +109,57 @@ NSString* Label(ConversionDisplayStatus status,
   borderWidth_ = borderWidth;
   font_ = font;
   vertical_ = vertical;
+  panelTag_ = NO;
   [self setNeedsDisplay:YES];
+}
+- (void)configurePanelTag:(NSString*)title ink:(NSColor*)ink
+                    state:(NSColor*)state ring:(BOOL)ring font:(NSFont*)font {
+  title_ = [title copy];
+  foreground_ = ink;
+  state_ = state;
+  ring_ = ring;
+  font_ = font;
+  vertical_ = NO;
+  panelTag_ = YES;
+  [self setNeedsDisplay:YES];
+}
+- (void)drawPanelTag {
+  const NSRect r = [self bounds];
+  NSBezierPath* path = [NSBezierPath
+      bezierPathWithRoundedRect:NSInsetRect(r, 0.5, 0.5)
+                        xRadius:kPanelTagRadius yRadius:kPanelTagRadius];
+  [[foreground_ colorWithAlphaComponent:0.08] setFill];
+  [path fill];
+  [[foreground_ colorWithAlphaComponent:0.45] setStroke];
+  [path setLineWidth:1.0];
+  [path stroke];
+  const NSRect dot = NSMakeRect(kPanelTagPadding,
+                                std::round((r.size.height - kPanelTagDot) / 2),
+                                kPanelTagDot, kPanelTagDot);
+  if (ring_) {
+    NSBezierPath* ring = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(dot, 0.75, 0.75)];
+    [ring setLineWidth:1.5];
+    [state_ setStroke];
+    [ring stroke];
+  } else {
+    [state_ setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
+  }
+  if ([title_ length] == 0) return;
+  NSAttributedString* label = [[NSAttributedString alloc]
+      initWithString:title_
+          attributes:@{NSFontAttributeName: font_,
+                       NSForegroundColorAttributeName: foreground_}];
+  const NSSize size = label.size;
+  [label drawAtPoint:NSMakePoint(NSMaxX(dot) + kPanelTagGap,
+                                 (r.size.height - size.height) / 2)];
 }
 - (void)drawRect:(NSRect)dirtyRect {
   (void)dirtyRect;
+  if (panelTag_) {
+    [self drawPanelTag];
+    return;
+  }
   NSRect r = [self bounds];
   NSBezierPath* path = [NSBezierPath bezierPathWithRoundedRect:r
                                               xRadius:radius_ yRadius:radius_];
@@ -165,8 +230,45 @@ NSString* Label(ConversionDisplayStatus status,
 @end
 
 namespace mozc::renderer::mac {
+namespace {
+WindowContentLayout LayoutPanelTag(NSView *view, ConversionDisplayStatus state,
+    const config::Config::ConversionStatusIndicatorStyle &style) {
+  mozc::renderer::RendererStyle candidate;
+  if (!RendererStyleHandler::GetRendererStyleForWindowType(
+          RendererStyleHandler::RendererStyleType::kCandidate, &candidate)) {
+    RendererStyleHandler::GetDefaultRendererStyle(&candidate);
+  }
+  const auto &ink_rgb = candidate.description_style().foreground_color();
+  NSColor* ink = [NSColor colorWithCalibratedRed:ink_rgb.r() / 255.0
+                                           green:ink_rgb.g() / 255.0
+                                            blue:ink_rgb.b() / 255.0
+                                           alpha:1.0];
+  // Light notes mean a dark panel, where the state colors sink: lift them.
+  const bool dark = (ink_rgb.r() + ink_rgb.g() + ink_rgb.b()) / 3 > 128;
+  NSColor* dot = Color(ConversionStatusColor(state, style));
+  if (dark) dot = [dot blendedColorWithFraction:0.3 ofColor:NSColor.whiteColor];
+  const CGFloat font_size =
+      std::max<CGFloat>(9.0, candidate.description_style().font_size() * 0.8);
+  NSFont* font = [NSFont systemFontOfSize:font_size weight:NSFontWeightMedium];
+  NSString* title = Label(state, style.label());
+  CGFloat w = kPanelTagPadding * 2 + kPanelTagDot;
+  if ([title length] > 0) {
+    w += kPanelTagGap + [title sizeWithAttributes:@{NSFontAttributeName: font}].width;
+  }
+  [(MozcotStatusView*)view configurePanelTag:title ink:ink state:dot
+      ring:state == ConversionDisplayStatus::kZenzPending font:font];
+  RendererStyleHandler::WindowShadowStyle no_shadow;
+  no_shadow.size = 0;
+  no_shadow.opacity_percent = 0;
+  no_shadow.distance = 0;
+  return {{std::ceil(w), kPanelTagHeight}, kPanelTagRadius, 100u, no_shadow};
+}
+}  // namespace
+
 WindowContentLayout LayoutStatusContent(NSView *view, ConversionDisplayStatus state,
-    const config::Config::ConversionStatusIndicatorStyle &style, bool vertical) {
+    const config::Config::ConversionStatusIndicatorStyle &style, bool vertical,
+    bool in_panel) {
+  if (in_panel && !vertical) return LayoutPanelTag(view, state, style);
   const CGFloat thickness = std::clamp<CGFloat>(style.height(), 12, 100);
   CGFloat h = thickness;
   CGFloat w = style.shape() == config::Config::CONVERSION_STATUS_CIRCLE
@@ -222,7 +324,7 @@ NSView *CreateStatusView() {
   return [[MozcotStatusView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
 }
 bool ConversionStatusWindow::Update(const commands::RendererCommand& command,
-                                   bool vertical) {
+                                   bool vertical, bool in_panel) {
   const auto settings = config::ConfigHandler::GetSharedConfig();
   if (!command.visible() || !command.has_output() ||
       !settings->show_conversion_status_indicator()) return false;
@@ -231,18 +333,22 @@ bool ConversionStatusWindow::Update(const commands::RendererCommand& command,
   const auto& style = settings->conversion_status_indicator_style();
   if (!window_) InitWindow();
   if (!window_) return false;
-  if (last_status_ == state && last_vertical_ == vertical &&
+  // The panel tag takes its ink from the candidate theme, which follows the
+  // system appearance: lay it out each time.
+  if (!in_panel && last_status_ == state && last_vertical_ == vertical &&
+      last_in_panel_ == in_panel &&
       last_style_.SerializeAsString() == style.SerializeAsString()) {
     return true;
   }
   [window_ setOpaque:NO];
   [window_ setBackgroundColor:NSColor.clearColor];
-  const auto layout = LayoutStatusContent(view_, state, style, vertical);
+  const auto layout = LayoutStatusContent(view_, state, style, vertical, in_panel);
   ResizeWindow(layout.size.width, layout.size.height);
   SetWindowEffects(layout.opacity, layout.corner_radius, layout.shadow);
   last_status_ = state;
   last_style_.CopyFrom(style);
   last_vertical_ = vertical;
+  last_in_panel_ = in_panel;
   return true;
 }
 }  // namespace mozc::renderer::mac

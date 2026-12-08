@@ -34,7 +34,10 @@ RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
                                     NSRange focus = NSMakeRange(NSNotFound, 0));
 
 NSView *CreateStatusView();
+// |in_panel|: drawn at the end of the reading row of the input panel, as a
+// small outlined tag like the number keys of the list.
 WindowContentLayout LayoutStatusContent(NSView *view, ConversionDisplayStatus state,
-    const config::Config::ConversionStatusIndicatorStyle &style, bool vertical);
+    const config::Config::ConversionStatusIndicatorStyle &style, bool vertical,
+    bool in_panel = false);
 }  // namespace mozc::renderer::mac
 #endif  // MOZC_RENDERER_MAC_WINDOW_CONTENT_H_
