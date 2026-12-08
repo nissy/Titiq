@@ -117,6 +117,21 @@ class DirectClient : public mozc::client::Client {
     *c.mutable_input()->mutable_context() = context;
     const bool ok = session_->SendKey(&c);
     *output = c.output();
+    if (output->has_zenz_continuation())
+      g_log << "  < continuation \"" << output->zenz_continuation() << "\"" << std::endl;
+    return ok;
+  }
+  // The controller asks this before each key when Zenz is on. Without it the
+  // base class looks for a server process, and waits for one that never comes.
+  bool TestSendKeyWithContext(const mozc::commands::KeyEvent &key,
+                              const mozc::commands::Context &context,
+                              mozc::commands::Output *output) override {
+    mozc::commands::Command c;
+    c.mutable_input()->set_type(mozc::commands::Input::TEST_SEND_KEY);
+    *c.mutable_input()->mutable_key() = key;
+    *c.mutable_input()->mutable_context() = context;
+    const bool ok = session_->TestSendKey(&c);
+    *output = c.output();
     return ok;
   }
   bool SendCommandWithContext(const mozc::commands::SessionCommand &command,
@@ -147,6 +162,11 @@ class ObservedRenderer : public mozc::renderer::mac::CandidateController {
   bool ExecCommand(const RendererCommand &command) override {
     g_last = command;
     ++g_renders;
+    if (command.has_ghost_text()) {
+      const auto &r = command.ghost_text().caret_rectangle();
+      g_log << "  > ghost text \"" << command.ghost_text().text() << "\" at " << r.left() << ","
+            << r.top() << "," << r.right() << "," << r.bottom() << std::endl;
+    }
     return CandidateController::ExecCommand(command);
   }
 };
@@ -156,12 +176,16 @@ class ObservedRenderer : public mozc::renderer::mac::CandidateController {
 // before the cursor). Many apps are like this.
 static bool g_silent_client = false;
 
+// --manual: the editor takes the keys typed into it (see RunManual).
+static bool g_manual = false;
+
 @interface QAView : NSTextView
 @end
 
 @implementation QAView
 - (void)keyDown:(NSEvent *)event {
   ++g_delivered;
+  if (g_manual) g_log << "key " << event.keyCode << std::endl;
   if (![g_controller handleEvent:event client:self]) [super keyDown:event];
 }
 - (NSString *)bundleIdentifier {
@@ -509,6 +533,25 @@ void RunChecks(NSDictionary *want, const std::string &label) {
         Expect(shown && got == Str(v), at + "correction window shows " + Str(v),
                shown ? got : "window hidden");
       }
+    } else if (k == "ghost_text") {
+      // The continuation offered after a commit, in the ruby window. Its
+      // place is checked with it: it sits right above the caret.
+      const std::string got = Str(ruby_text.string);
+      if (v == NSNull.null) {
+        // While composing, the ruby window holds the reading instead.
+        Expect(ruby == nil || g_editor.markedRange.length > 0, at + "no ghost text", got);
+      } else {
+        const NSRect caret = [g_editor firstRectForCharacterRange:g_editor.selectedRange
+                                                      actualRange:nullptr];
+        const double gap = NSMinY(ruby.frame) - NSMaxY(caret);
+        const bool placed = ruby && g_editor.markedRange.length == 0 && gap >= -1 &&
+                            gap <= look::kMaxRubyGap && NSMinX(ruby.frame) <= NSMinX(caret) &&
+                            NSMaxX(ruby.frame) > NSMinX(caret);
+        Expect(placed && got == Str(v), at + "ghost text above the caret is " + Str(v),
+               !ruby ? "no ruby window"
+                     : got + " at " + Str(NSStringFromRect(ruby.frame)) + ", caret " +
+                           Str(NSStringFromRect(caret)));
+      }
     } else if (k == "mistyped") {
       // Judged by meaning (which kana the ruby marks), not by the drawing
       // style, so a restyle needs no change here.
@@ -657,6 +700,8 @@ void ApplyConfig(NSDictionary *c) {
       g_config.set_use_realtime_conversion(on);
     } else if (k == "zenz") {
       g_config.set_use_zenz_live_correction(on);
+    } else if (k == "continuation") {
+      g_config.set_use_zenz_continuation_prediction(on);
     } else if (k == "live_conversion") {
       g_config.set_use_live_conversion(on);
     } else if (k == "ruby_window") {
@@ -682,6 +727,9 @@ void ApplyConfig(NSDictionary *c) {
 
 void RunSteps(NSArray *steps) {
   for (NSDictionary *step in steps) {
+    // "fast": the next step follows at once, as when the next key is already
+    // on its way. "pause" then waits exactly that long, whatever is drawn.
+    const bool fast = [step[@"fast"] boolValue];
     if (step[@"type"]) {
       for (char ch : Str(step[@"type"])) {
         const int code = CharCode(ch);
@@ -691,7 +739,7 @@ void RunSteps(NSArray *steps) {
         }
         Post(code);
       }
-      Settle();
+      if (!fast) Settle();
     }
     if (step[@"key"]) {
       std::string name = Str(step[@"key"]);
@@ -709,7 +757,7 @@ void RunSteps(NSArray *steps) {
         }
         Post(it->second, flags);
       }
-      Settle();
+      if (!fast) Settle();
     }
     if (step[@"insert"]) {
       // Text already in the document, entered without the IME.
@@ -717,6 +765,7 @@ void RunSteps(NSArray *steps) {
       Settle();
     }
     if (step[@"config"]) ApplyConfig(step[@"config"]);
+    if (step[@"pause"]) Settle([step[@"pause"] doubleValue], 0, [step[@"pause"] doubleValue]);
     if (step[@"wait"]) Settle([step[@"wait"] doubleValue], .3, [step[@"wait"] doubleValue] + 4);
     if (step[@"wait_zenz"]) {
       NSDate *until = [NSDate dateWithTimeIntervalSinceNow:[step[@"wait_zenz"] doubleValue]];
@@ -797,6 +846,66 @@ void WriteJson(const std::string &name, const std::string &status, const std::st
   [data writeToFile:NS((g_dir / "result.json").string()) atomically:YES];
 }
 
+// --manual: the editor becomes an ordinary app window that takes the keys
+// typed into it, instead of running steps. Everything else is as in a
+// scenario: the same controller, engine and renderer, an empty temporary
+// profile, and no input source touched.
+void RunManual() {
+  NSMenu *bar = [NSMenu new];
+  NSMenu *app = [NSMenu new];
+  [app addItemWithTitle:@"LiveEditor を終了" action:@selector(terminate:) keyEquivalent:@"q"];
+  [bar addItemWithTitle:@"" action:nil keyEquivalent:@""].submenu = app;
+  NSMenu *edit = [[NSMenu alloc] initWithTitle:@"編集"];
+  [edit addItemWithTitle:@"取り消す" action:@selector(undo:) keyEquivalent:@"z"];
+  [edit addItemWithTitle:@"カット" action:@selector(cut:) keyEquivalent:@"x"];
+  [edit addItemWithTitle:@"コピー" action:@selector(copy:) keyEquivalent:@"c"];
+  [edit addItemWithTitle:@"ペースト" action:@selector(paste:) keyEquivalent:@"v"];
+  [edit addItemWithTitle:@"すべてを選択" action:@selector(selectAll:) keyEquivalent:@"a"];
+  [bar addItemWithTitle:@"" action:nil keyEquivalent:@""].submenu = edit;
+  NSApp.mainMenu = bar;
+  NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+  [center addObserverForName:NSWindowWillCloseNotification
+                      object:g_host
+                       queue:nil
+                  usingBlock:^(NSNotification *) {
+                    [NSApp terminate:nil];
+                  }];
+  [center addObserverForName:NSApplicationWillTerminateNotification
+                      object:nil
+                       queue:nil
+                  usingBlock:^(NSNotification *) {
+                    StopScorer();
+                  }];
+  // Ctrl-C in the terminal, or a kill, also ends through terminate:, so the
+  // scorer never outlives the editor.
+  static NSMutableArray *signals = [NSMutableArray array];
+  for (int sig : {SIGINT, SIGTERM, SIGHUP}) {
+    signal(sig, SIG_IGN);
+    dispatch_source_t source =
+        dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, sig, 0, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(source, ^{
+      [NSApp terminate:nil];
+    });
+    dispatch_resume(source);
+    [signals addObject:source];
+  }
+  // The renderer's windows make themselves key when they are created. In the
+  // product they belong to another process, which is never active; here they
+  // would take the keyboard from the editor. So typed keys go to the editor
+  // whichever window is key. Command shortcuts are left to the menu.
+  [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                        handler:^NSEvent *(NSEvent *event) {
+                                          if (event.modifierFlags & NSEventModifierFlagCommand)
+                                            return event;
+                                          if (!g_host.isKeyWindow) [g_host makeKeyWindow];
+                                          [g_editor keyDown:event];
+                                          return nil;
+                                        }];
+  [g_host makeKeyAndOrderFront:nil];
+  [NSApp activateIgnoringOtherApps:YES];
+  [NSApp run];
+}
+
 int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   const std::string name = Str(scenario[@"name"]);
   g_dir = dir;
@@ -809,11 +918,16 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   g_log.open(dir / "result.log");
   g_log << "scenario " << name << ": " << Str(scenario[@"description"]) << std::endl;
 
+  std::string no_zenz;
   for (const auto &need : Strings(scenario[@"requires"])) {
     if (need != "zenz") continue;
     const std::string reason = StartScorer();
     if (!reason.empty()) {
       StopScorer();
+      if (g_manual) {
+        no_zenz = reason;
+        continue;
+      }
       g_log << "SKIP " << reason << std::endl;
       WriteJson(name, "SKIP", reason);
       return 0;
@@ -823,7 +937,8 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   // Everything this process stores goes to the empty temporary profile.
   mozc::SystemUtil::SetUserProfileDirectory(profile.string());
   [NSApplication sharedApplication];
-  [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+  [NSApp setActivationPolicy:g_manual ? NSApplicationActivationPolicyRegular
+                                      : NSApplicationActivationPolicyAccessory];
   mozc::config::ConfigHandler::GetDefaultConfig(&g_config);
   g_config.set_use_live_conversion(true);
   g_config.set_live_conversion_delay_msec(180);
@@ -832,6 +947,18 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   g_config.set_use_spelling_correction(true);
   g_config.set_learn_typing_corrections(true);
   if (scenario[@"config"]) ApplyConfig(scenario[@"config"]);
+  if (g_manual) {
+    for (const auto &c : g_checks) {
+      if (c.ok) continue;
+      std::cerr << c.what << std::endl;
+      return 2;
+    }
+    if (!no_zenz.empty()) {
+      std::cout << "Zenz is off: " << no_zenz << std::endl;
+      g_config.set_use_zenz_live_correction(false);
+      g_config.set_use_zenz_continuation_prediction(false);
+    }
+  }
   mozc::config::ConfigHandler::SetConfig(g_config);
 
   auto engine =
@@ -845,13 +972,18 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
 
   const double width = scenario[@"width"] ? [scenario[@"width"] doubleValue] : 660;
   g_host = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width + 40, 300)
-                                       styleMask:NSWindowStyleMaskTitled
+                                       styleMask:g_manual ? NSWindowStyleMaskTitled |
+                                                                NSWindowStyleMaskClosable |
+                                                                NSWindowStyleMaskMiniaturizable |
+                                                                NSWindowStyleMaskResizable
+                                                          : NSWindowStyleMaskTitled
                                          backing:NSBackingStoreBuffered
                                            defer:NO];
   [g_host center];
   g_host.title = NS("LiveEditor: " + name);
   g_editor = [[QAView alloc] initWithFrame:NSMakeRect(20, 20, width, 260)];
   g_editor.font = [NSFont fontWithName:@"HiraginoSans-W3" size:20];
+  g_editor.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   g_editor.richText = NO;
   g_editor.automaticSpellingCorrectionEnabled = NO;
   g_editor.continuousSpellCheckingEnabled = NO;
@@ -864,6 +996,11 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   g_controller.mode = mozc::commands::HIRAGANA;
   [g_controller handleConfig];
   [NSApp finishLaunching];
+  if (g_manual) {
+    RunManual();
+    StopScorer();
+    return 0;
+  }
   // Shown above other windows for the screenshots, without taking focus.
   g_host.level = NSFloatingWindowLevel;
   [g_host orderFrontRegardless];
@@ -928,9 +1065,30 @@ int main(int argc, char **argv) {
     // --jobs=N runs up to N scenarios side by side (1 to 8, default 1).
     const std::string jobs_flag = Flag(argc, argv, "jobs");
     const int jobs = jobs_flag.empty() ? 1 : std::atoi(jobs_flag.c_str());
+    // --manual=1 opens the editor for typing by hand. --config=name=0,name=1
+    // sets the same names as a scenario's "config"; Zenz and the
+    // continuation prediction are on unless turned off there.
+    g_manual = !Flag(argc, argv, "manual").empty();
+    if (g_manual && !out.empty()) {
+      NSMutableDictionary *config =
+          [@{@"zenz" : @YES, @"continuation" : @YES} mutableCopy];
+      for (NSString *pair in [NS(Flag(argc, argv, "config")) componentsSeparatedByString:@","]) {
+        NSArray<NSString *> *kv = [pair componentsSeparatedByString:@"="];
+        if (kv.count == 2) config[kv[0]] = @(kv[1].boolValue);
+      }
+      return RunScenario(@{
+        @"name" : @"manual",
+        @"description" : @"typed by hand",
+        @"requires" : @[ @"zenz" ],
+        @"config" : config
+      },
+                         fs::path(out));
+    }
     if (scenarios_path.empty() || out.empty() || jobs < 1 || jobs > 8) {
       std::cerr << "usage: live_editor_qa --scenarios=<file.json> --out=<dir> [--only=a,b]"
-                << " [--jobs=1..8]" << std::endl;
+                << " [--jobs=1..8]\n"
+                << "       live_editor_qa --manual=1 --out=<new dir> [--config=name=0,...]"
+                << " [--zenz_runtime=<dir>]" << std::endl;
       return 2;
     }
     NSData *data = [NSData dataWithContentsOfFile:NS(scenarios_path)];

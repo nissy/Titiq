@@ -113,6 +113,21 @@
   bool useConversionStatusIndicator_;
   /** True when a Zenz context-length preflight is useful for this config. */
   bool useZenzContextAcquisition_;
+  /** True while the renderer has a ghost text to show, or one is about to be measured. */
+  bool ghostTextShown_;
+  /** The text to show once the caret has been measured in the next event loop. */
+  NSString *pendingGhostText_;
+  /** Where the composition |compositionEndText_| ends, in the renderer's coordinates. */
+  bool hasCompositionEnd_;
+  mozc::commands::RendererCommand::Rectangle compositionEnd_;
+  NSString *compositionEndText_;
+  /** The client's selection when the shown continuation was offered. */
+  NSRange ghostSelection_;
+  // The length of the text committed before the shown continuation, as long
+  // as the client's caret may still be before that text; 0 afterwards.
+  NSUInteger ghostCommittedLength_;
+  /** Runs while a continuation is shown, to take it away when the caret leaves. */
+  NSTimer *ghostCaretTimer_;
   /** -1 uses Carbon; 0/1 are deterministic test overrides. */
   int secureEventInputStateForTest_;
 
@@ -213,6 +228,16 @@
 
 /** Clears all candidate data in |candidates_|. */
 - (void)clearCandidates;
+/** Remembers where |composition|, the marked text, ends on the screen. NO when the client does not
+ * tell. */
+- (BOOL)measureEndOfComposition:(NSString *)composition;
+/** Shows |text| in the ruby window above the caret, as a continuation the user may accept after
+ * |committed|. It is placed where that composition was measured to end; without that measure nothing
+ * is shown. Nor is it while there is a composition, in vertical writing, in a password field, or when
+ * the client does not tell its selection. It goes away when the selection changes. */
+- (void)showGhostText:(NSString *)text after:(NSString *)committed;
+/** Hides the ghost text, if any. */
+- (void)hideGhostText;
 
 /** Opens a link specified by the URL.
  *

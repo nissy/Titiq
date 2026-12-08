@@ -417,6 +417,9 @@ bool IsKnownContextClass(absl::string_view context_class) {
          context_class == "symbol_or_other" ||
          context_class == "ascii_or_digit" ||
          context_class == "sensitive_like" ||
+         // Not a class of context: what the user did with a continuation
+         // offered after a commit (see zenz_continuation_predictor.h).
+         context_class == "continuation" ||
          context_class == "legacy";
 }
 

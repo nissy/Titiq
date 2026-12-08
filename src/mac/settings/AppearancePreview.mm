@@ -175,6 +175,9 @@ commands::CandidateWindow ExampleCandidates(commands::Category category,
   const bool status = [_kind isEqual:@"status"];
   const bool sample = [_kind isEqual:@"statusSample"];
   const bool ruby = [_kind isEqual:@"ruby"];
+  // The offer after a commit: a ruby window above the caret, after text
+  // that is no longer being composed.
+  const bool continuation = [_kind isEqual:@"continuation"];
   const bool suggest = [_kind isEqual:@"suggest"];
   const bool fixed = _config.ruby_window_placement_mode() == config::Config::RUBY_WINDOW_FIXED_SCREEN;
   _preedit.hidden = sample;
@@ -184,15 +187,18 @@ commands::CandidateWindow ExampleCandidates(commands::Category category,
     if (status && [_state isEqual:@"reading"]) composition = @"きょうはいいてんきです";
   } else if (suggest) {
     composition = [_state isEqual:@"prediction"] ? @"今日は" : @"きょう";
+  } else if (continuation) {
+    composition = @"いつもお世話に";
   }
   _preedit.attributedStringValue = [[NSAttributedString alloc]
-      initWithString:composition attributes:@{NSUnderlineStyleAttributeName: @(NSUnderlineStyleSingle),
+      initWithString:composition attributes:@{NSUnderlineStyleAttributeName:
+                                                  @(continuation ? NSUnderlineStyleNone : NSUnderlineStyleSingle),
                                               NSForegroundColorAttributeName: NSColor.textColor,
                                               NSFontAttributeName: [NSFont systemFontOfSize:NSFont.systemFontSize]}];
   [_preedit sizeToFit];
   const int text_width = std::ceil(NSWidth(_preedit.frame));
   const mozc::Rect preedit(std::clamp(width - text_width, 0, width / 3),
-                           ruby || status ? height / 2 : 14,
+                           ruby || status || continuation ? height / 2 : 14,
                            text_width, std::ceil(NSHeight(_preedit.frame)));
   _preedit.frameOrigin = NSMakePoint(preedit.Left(), preedit.Top());
   _mainBody.frame = _rubyBody.frame = self.bounds;
@@ -200,6 +206,17 @@ commands::CandidateWindow ExampleCandidates(commands::Category category,
   _rubyBody.hidden = YES;
   _mainBody.hidden = YES;
   mozc::Rect ruby_rect;
+  if (continuation) {
+    if (!_ruby) _ruby = CreateRubyView();
+    const auto layout = LayoutRubyContent(_ruby, "なっております。", _styles.continuation, false, 0, 0);
+    const mozc::Rect caret(preedit.Right(), preedit.Top(), 0, preedit.Height());
+    if (WindowUtil::GetRubyWindowRect(caret, mozc::Size(layout.body.size.width, layout.body.size.height),
+                                      layout.composition_gap, area, nullptr, &ruby_rect)) {
+      _rubyBody.hidden = NO;
+      [_rubyBody show:_ruby rect:ruby_rect layout:layout.body scale:scale];
+    }
+    return;
+  }
   if (ruby || (status && _config.show_live_conversion_ruby_window())) {
     if (!_ruby) _ruby = CreateRubyView();
     const int wrap = fixed ? std::max(1, int(width * std::clamp(

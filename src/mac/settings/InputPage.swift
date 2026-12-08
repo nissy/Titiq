@@ -71,6 +71,7 @@ struct InputPage: View {
                 SettingsNumberRow(label: "Zenz 補正開始後の最大待機時間", value: store.deferredTimeout,
                                   range: 0...3000, unit: "ms", step: 50)
                     .disabled(!store.bool("defer_live_conversion_display_until_zenz_result"))
+                toggle("確定後に文の続きを予測して出す（Tab か → で入力）", "use_zenz_continuation_prediction")
             }.disabled(!store.bool("use_live_conversion") || !store.bool("use_zenz_live_correction"))
         }
         Card("Zenz 補正結果の採用条件") {

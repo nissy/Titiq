@@ -11,17 +11,17 @@ extension SettingsDialogParityTest {
             let store = SettingsStore()
             let dialog = DialogControls(store)
             try dialog.press("入力外観")
-            XCTAssertEqual(try dialog.segment("ルビウィンドウ").selectedSegment, 1)
-            try dialog.select(2, in: "ルビウィンドウ")
+            XCTAssertEqual(try dialog.segment("予測ウィンドウ").selectedSegment, 1)
+            try dialog.select(2, in: "予測ウィンドウ")
             XCTAssertEqual(MKDialogAppearanceWindow(MKQtConfig()), 1)
             try dialog.press("適用")
-            try dialog.select(0, in: "ルビウィンドウ")
+            try dialog.select(0, in: "予測ウィンドウ")
             dialog.window.close()
             MKReloadQtConfig()
             let reopened = SettingsStore()
             let second = DialogControls(reopened)
             defer { second.window.close() }
-            XCTAssertEqual(try second.segment("ルビウィンドウ").selectedSegment, 2)
+            XCTAssertEqual(try second.segment("予測ウィンドウ").selectedSegment, 2)
             XCTAssertEqual(reopened.number("settings_dialog_category"), Category.appearance.rawValue)
         }
     }

@@ -68,8 +68,11 @@ class CandidateController : public RendererInterface {
   // keep_clear (Mozc coordinates) is a window below the composition that the
   // candidate window must stay under in horizontal writing; null for none.
   void AlignWindows(const mozc::Rect *keep_clear = nullptr);
-  bool AlignRubyWindow(const mozc::Rect *avoid_rect);
+  // |may_be_fixed|: follow the ruby window's fixed place on the screen when
+  // the user chose one.
+  bool AlignRubyWindow(const mozc::Rect *avoid_rect, bool may_be_fixed = true);
   void UpdateConversionStatus();
+  bool ShowGhostText();
 
   // We don't use std::unique_ptr<> for those two pointers because we don't
   // want to include CandidateWindow.h when the user of this class

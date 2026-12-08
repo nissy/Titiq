@@ -176,6 +176,12 @@ bool CanOpenLink(absl::string_view bundle_id) {
   return bundle_id != "com.apple.securityagent";
 }
 
+// How often the caret is looked at while a continuation is shown.
+constexpr NSTimeInterval kGhostCaretWatchInterval = 0.25;
+// A line of text is at least this high. Clients that do not tell where a
+// character is answer with an empty rectangle, or with one next to empty.
+constexpr double kMinLineHeight = 1;
+
 bool CanSelectedRange(absl::string_view bundle_id) {
   // Do not call selectedRange: method for the following
   // applications because it could lead to application crash.
@@ -373,6 +379,8 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   useLiveConversion_ = false;
   useConversionStatusIndicator_ = false;
   useZenzContextAcquisition_ = false;
+  ghostTextShown_ = false;
+  hasCompositionEnd_ = false;
   secureEventInputStateForTest_ = (server == nil) ? 0 : -1;
   // Unit tests inject mock renderer/client objects immediately after
   // construction. Avoid creating production process/IPC dependencies in the
@@ -414,6 +422,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 
 - (void)dealloc {
   [self cancelDelayedSessionCommand];
+  [ghostCaretTimer_ invalidate];
   keyCodeMap_ = nil;
   originalString_ = nil;
   composedString_ = nil;
@@ -471,6 +480,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
 
   [self cancelDelayedSessionCommand];
+  [self hideGhostText];
 
   RendererCommand clearCommand;
   clearCommand.set_type(RendererCommand::UPDATE);
@@ -760,6 +770,21 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
                 liveConversion:output->live_conversion()];
   [self updateCandidates:output];
 
+  [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                           selector:@selector(delayedMeasureEndOfComposition)
+                                             object:nil];
+  if (output->has_result() && composedString_.length == 0 && output->has_zenz_continuation()) {
+    [self showGhostText:[NSString stringWithUTF8String:output->zenz_continuation().c_str()]
+                  after:[NSString stringWithUTF8String:output->result().value().c_str()]];
+  } else if (composedString_.length && output->live_conversion()) {
+    // A continuation is offered only after a live conversion. In the next
+    // event loop, as for the candidates.
+    [self performSelector:@selector(delayedMeasureEndOfComposition) withObject:nil afterDelay:0];
+  } else {
+    hasCompositionEnd_ = false;
+    compositionEndText_ = nil;
+  }
+
   if (output->has_mode()) {
     CompositionMode new_mode = output->mode();
     // Do not allow HALF_ASCII with empty composition.  This should be
@@ -948,6 +973,170 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   return composedString_;
 }
 
+
+// Remembers where the composition ends on the screen: the caret is there
+// once it is committed. Asked while it is composed, as for the candidates and
+// the ruby: every client tells where its marked text is, but what they tell
+// about a caret with nothing marked differs (Zed: no rectangle).
+- (BOOL)measureEndOfComposition:(NSString *)composition {
+  hasCompositionEnd_ = false;
+  compositionEndText_ = nil;
+  if (!composition.length || composition.length > INT32_MAX) return NO;
+  const NSRange last = [composition rangeOfComposedCharacterSequenceAtIndex:composition.length - 1];
+  // The client tells where a character begins, not how wide it is. The last
+  // one is as wide as the step between two characters next to each other on
+  // one line: itself and the one before it, or else the two before it (it
+  // may be the first of its line).
+  constexpr int kNeighbours = 3;
+  NSRect lines[kNeighbours] = {};
+  NSValue *baselines[kNeighbours] = {};
+  double width = 0;
+  @try {
+    id client = [self client];
+    NSUInteger at = last.location;
+    for (int i = 0; i < kNeighbours; ++i) {
+      baselines[i] = [client attributesForCharacterIndex:static_cast<int>(at)
+                                     lineHeightRectangle:&lines[i]][@"IMKBaseline"];
+      if (!baselines[i]) break;
+      if (i > 0) {
+        const NSPoint from = baselines[i].pointValue, to = baselines[i - 1].pointValue;
+        const double advance = to.x - from.x;
+        if (from.y == to.y && advance >= 1 && advance <= 2 * NSHeight(lines[0])) {
+          width = advance;
+          break;
+        }
+      }
+      if (at == 0) break;
+      at = [composition rangeOfComposedCharacterSequenceAtIndex:at - 1].location;
+    }
+  } @catch (NSException *exception) {
+    DLOG(WARNING) << "Cannot obtain the composition's IMK geometry";
+    return NO;
+  }
+  if (!baselines[0]) return NO;
+  const NSPoint point = baselines[0].pointValue;
+  const double height = NSHeight(lines[0]);
+  if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(height) ||
+      height < kMinLineHeight) {
+    return NO;
+  }
+  // A composition of one character, or of one on each line: a character is
+  // about as wide as its line is high.
+  if (width == 0) width = height;
+  const double left = point.x + width, top = point.y - height;
+  if (left < INT32_MIN || top < INT32_MIN || left + 1 > INT32_MAX || point.y > INT32_MAX) return NO;
+  compositionEnd_.set_left(std::floor(left));
+  compositionEnd_.set_top(std::floor(top));
+  compositionEnd_.set_right(std::floor(left) + 1);
+  compositionEnd_.set_bottom(std::ceil(point.y));
+  compositionEndText_ = [composition copy];
+  hasCompositionEnd_ = true;
+  return YES;
+}
+
+- (void)delayedMeasureEndOfComposition {
+  [self measureEndOfComposition:[composedString_ string]];
+}
+
+// The client's selection when it is a caret: NO for a selected text, and
+// when the client does not tell.
+- (BOOL)caretSelection:(NSRange *)selection {
+  if (!CanSelectedRange(clientBundle_)) return NO;
+  @try {
+    *selection = [[self client] selectedRange];
+  } @catch (NSException *exception) {
+    return NO;
+  }
+  return selection->location != NSNotFound && selection->length == 0;
+}
+
+// Offers |text| after |committed|, at the place remembered for it.
+- (void)showGhostText:(NSString *)text after:(NSString *)committed {
+  [self hideGhostText];
+  const bool measured = hasCompositionEnd_ && [compositionEndText_ isEqualToString:committed];
+  hasCompositionEnd_ = false;
+  compositionEndText_ = nil;
+  if (!text.length || !measured) return;
+  ghostTextShown_ = true;
+  pendingGhostText_ = [text copy];
+  ghostCommittedLength_ = committed.length;
+  // The client's selection is that of the committed text only in the next
+  // event loop, as its answers for the candidates are.
+  [self performSelector:@selector(delayedShowGhostText) withObject:nil afterDelay:0];
+}
+
+- (void)delayedShowGhostText {
+  NSString *text = pendingGhostText_;
+  pendingGhostText_ = nil;
+  ghostTextShown_ = false;
+  if (!text.length) return;
+  if (!mozcRenderer_ || composedString_.length || (hasWritingDirection_ && verticalWriting_) ||
+      [self isSecureEventInputEnabledForContext] || ![self caretSelection:&ghostSelection_]) {
+    return;
+  }
+  auto *ghost = rendererCommand_.mutable_ghost_text();
+  ghost->set_text(text.UTF8String);
+  *ghost->mutable_caret_rectangle() = compositionEnd_;
+  ghostTextShown_ = true;
+  rendererCommand_.set_type(RendererCommand::UPDATE);
+  mozcRenderer_->ExecCommand(rendererCommand_);
+  // An input method is not told when a click moves the caret, nor of a key
+  // that the application takes for itself (Zed: Tab and Return). The offer
+  // would stay on the screen at a place it no longer belongs to.
+  __weak MozcImkInputController *weakSelf = self;
+  ghostCaretTimer_ = [NSTimer scheduledTimerWithTimeInterval:kGhostCaretWatchInterval
+                                                     repeats:YES
+                                                       block:^(NSTimer *timer) {
+                                                         [weakSelf hideGhostTextIfCaretMoved];
+                                                       }];
+}
+
+// Whether the caret is where the shown continuation was offered. Asked by
+// the selection, not by a rectangle: every client that is offered one tells
+// it, also while it handles a key.
+- (BOOL)isCaretWhereGhostTextWasOffered {
+  NSRange selection;
+  if (!rendererCommand_.has_ghost_text() || ![self caretSelection:&selection]) return NO;
+  if (NSEqualRanges(selection, ghostSelection_)) return YES;
+  // A terminal has the committed text only once its shell has echoed it:
+  // the caret was still before that text when the continuation was shown.
+  if (ghostCommittedLength_ == 0 ||
+      selection.location != ghostSelection_.location + ghostCommittedLength_) {
+    return NO;
+  }
+  ghostSelection_ = selection;
+  ghostCommittedLength_ = 0;
+  return YES;
+}
+
+- (void)hideGhostTextIfCaretMoved {
+  if (![self isCaretWhereGhostTextWasOffered]) [self hideGhostText];
+}
+
+// Tells the session what became of the continuation it offered, so that it
+// is offered again, or not again, after the same text.
+- (void)sendContinuationFeedback:(bool)accepted {
+  SessionCommand command;
+  command.set_type(SessionCommand::ZENZ_CONTINUATION_FEEDBACK);
+  command.set_zenz_continuation_accepted(accepted);
+  Output output;
+  mozcClient_->SendCommand(command, &output);
+}
+
+- (void)hideGhostText {
+  [ghostCaretTimer_ invalidate];
+  ghostCaretTimer_ = nil;
+  if (!ghostTextShown_) return;
+  ghostTextShown_ = false;
+  pendingGhostText_ = nil;
+  [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                           selector:@selector(delayedShowGhostText)
+                                             object:nil];
+  if (!rendererCommand_.has_ghost_text()) return;
+  rendererCommand_.clear_ghost_text();
+  rendererCommand_.set_type(RendererCommand::UPDATE);
+  if (mozcRenderer_) mozcRenderer_->ExecCommand(rendererCommand_);
+}
 
 - (void)clearCandidates {
   hasLiveConversionAnchorLeft_ = false;
@@ -1441,6 +1630,38 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
   if ([event type] != NSEventTypeKeyDown && [event type] != NSEventTypeFlagsChanged) {
     return NO;
+  }
+  if ([event type] == NSEventTypeKeyDown) {
+    const NSEventModifierFlags modifiers =
+        [event modifierFlags] & (NSEventModifierFlagShift | NSEventModifierFlagControl |
+                                 NSEventModifierFlagOption | NSEventModifierFlagCommand);
+    bool offered = rendererCommand_.has_ghost_text() && modifiers == 0;
+    // Tab takes the continuation, and so does the right arrow: some
+    // applications (Zed) keep Tab for themselves.
+    const bool takes = [event keyCode] == kVK_Tab || [event keyCode] == kVK_RightArrow;
+    if (offered && (takes || [event keyCode] == kVK_Escape)) {
+      // A click moves the caret without telling an input method. The
+      // continuation belongs where it was offered, so elsewhere these keys
+      // are the application's again.
+      offered = [self isCaretWhereGhostTextWasOffered];
+    }
+    if (offered && takes) {
+      // It was never part of a composition, so it goes to the document as
+      // it is.
+      NSString *text = [NSString stringWithUTF8String:rendererCommand_.ghost_text().text().c_str()];
+      [self hideGhostText];
+      [sender insertText:text replacementRange:NSMakeRange(NSNotFound, 0)];
+      [self sendContinuationFeedback:true];
+      return YES;
+    }
+    // Whatever else the key does, the text before the caret is no longer
+    // what the continuation was predicted for. Escape only declines it.
+    const bool declined = offered && [event keyCode] == kVK_Escape;
+    [self hideGhostText];
+    if (declined) {
+      [self sendContinuationFeedback:false];
+      return YES;
+    }
   }
 
   // Handle KANA key and EISU key.  We explicitly handles this here

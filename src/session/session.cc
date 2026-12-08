@@ -2335,6 +2335,9 @@ bool Session::SendCommand(commands::Command* command) {
     case commands::SessionCommand::PIN_CANDIDATE:
       result = UpdatePinnedCandidate(command, true);
       break;
+    case commands::SessionCommand::ZENZ_CONTINUATION_FEEDBACK:
+      result = RecordZenzContinuationFeedback(command);
+      break;
     case commands::SessionCommand::UNPIN_CANDIDATE:
       result = UpdatePinnedCandidate(command, false);
       break;
@@ -2424,6 +2427,7 @@ bool Session::SendCommand(commands::Command* command) {
       result = DoNothing(command);
       break;
   }
+  UpdateZenzContinuation(command);
   if (context_->state() != ImeContext::CONVERSION) {
     live_conversion_active_ = false;
     live_conversion_from_composition_ = false;
@@ -2611,6 +2615,7 @@ bool Session::SendKey(commands::Command* command) {
       break;
   }
 
+  UpdateZenzContinuation(command);
   if (context_->state() != ImeContext::CONVERSION) {
     live_conversion_active_ = false;
     live_conversion_from_composition_ = false;
@@ -7821,6 +7826,8 @@ bool Session::MaybeScheduleZenzLiveCorrection(
   pending_zenz_live_.generation = zenz_live_generation_;
   pending_zenz_live_.key = live_conversion_key_;
   pending_zenz_live_.left_context = left_context_for_prompt;
+  zenz_continuation_context_key_ = live_conversion_key_;
+  zenz_continuation_context_ = left_context_for_prompt;
   pending_zenz_live_.right_context = right_context_for_prompt;
   pending_zenz_live_.context_class = assembled_context.left.context_class;
   pending_zenz_live_.mozc_value = live_conversion_value_;
@@ -8115,6 +8122,91 @@ ZenzLiveCorrector* Session::EnsureZenzLiveCorrector() {
         std::make_unique<ZenzLiveCorrector>(CreateZenzClient());
   }
   return zenz_live_corrector_.get();
+}
+
+void Session::UpdateZenzContinuation(commands::Command* command) {
+  const config::Config& config = context_->GetConfig();
+  if (!config.use_zenz_continuation_prediction() ||
+      !config.use_zenz_live_correction() || !config.use_live_conversion()) {
+    zenz_continuation_predictor_.reset();
+    return;
+  }
+  commands::Output* output = command->mutable_output();
+  if (command->input().type() == commands::Input::SEND_KEY) {
+    // A key came instead of an answer: the offer is over, and says nothing
+    // about what the user wants. People type on before they read it.
+    zenz_offered_text_.clear();
+    zenz_offered_continuation_.clear();
+  }
+  if (output->has_preedit()) {
+    // Asked for as soon as the live conversion is on screen, not after the
+    // Zenz correction: that one waits before it asks, and a commit that
+    // comes meanwhile would find no answer. A correction that changes the
+    // text makes this ask again for the new text.
+    std::string text;
+    for (const commands::Preedit::Segment& segment :
+         output->preedit().segment()) {
+      text += segment.value();
+    }
+    const bool settled =
+        context_->state() == ImeContext::CONVERSION &&
+        output->live_conversion() && !output->live_conversion_pending() &&
+        context_->composer().GetInputFieldType() !=
+            commands::Context::PASSWORD &&
+        EvaluateZenzLiveValuePrivacy(text).allow;
+    if (!settled) {
+      if (zenz_continuation_predictor_ != nullptr) {
+        zenz_continuation_predictor_->Cancel();
+      }
+      return;
+    }
+    if (zenz_continuation_predictor_ == nullptr) {
+      zenz_continuation_predictor_ =
+          std::make_unique<ZenzContinuationPredictor>(CreateZenzClient());
+    }
+    zenz_continuation_predictor_->Request(
+        zenz_continuation_context_key_ == live_conversion_key_
+            ? zenz_continuation_context_
+            : std::string(),
+        text, config.zenz_live_correction_pipe_name(),
+        GetZenzLiveCorrectionTimeoutMsec(config));
+    return;
+  }
+  if (zenz_continuation_predictor_ == nullptr || !output->has_result()) {
+    return;
+  }
+  const std::string& text = output->result().value();
+  // Only a text that was asked about passed the checks for offering one.
+  const bool asked = zenz_continuation_predictor_->IsAskedAbout(text);
+  const std::string predicted = zenz_continuation_predictor_->Take(text);
+  if (!asked) {
+    return;
+  }
+  std::string continuation = ChooseZenzContinuation(
+      zenz_feedback_store_, text, predicted,
+      IsZenzPersistentPersonalizationContextAllowed(*context_));
+  if (!continuation.empty()) {
+    zenz_offered_text_ = text;
+    zenz_offered_continuation_ = continuation;
+    output->set_zenz_continuation(std::move(continuation));
+  }
+}
+
+bool Session::RecordZenzContinuationFeedback(commands::Command* command) {
+  command->mutable_output()->set_consumed(true);
+  const std::string text = std::move(zenz_offered_text_);
+  const std::string continuation = std::move(zenz_offered_continuation_);
+  zenz_offered_text_.clear();
+  zenz_offered_continuation_.clear();
+  // Taking or declining is the user's own word about this continuation, so
+  // it is kept whatever the switches for the corrections' statistics say.
+  // Nothing is kept of private input.
+  if (!continuation.empty() && CanPersistZenzLearningFromInput(*context_)) {
+    session::RecordZenzContinuationFeedback(
+        &zenz_feedback_store_, text, continuation,
+        command->input().command().zenz_continuation_accepted());
+  }
+  return true;
 }
 
 bool Session::ApplyZenzLiveCorrection(commands::Command* command) {

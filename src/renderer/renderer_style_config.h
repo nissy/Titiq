@@ -46,6 +46,8 @@ struct RendererWindowStyles {
   uint32_t suggestion_radius;
   RendererStyleHandler::CandidateWindowEffectStyle candidate_effect;
   RendererStyleHandler::CandidateWindowEffectStyle suggestion_effect;
+  // The window that offers a continuation after a commit.
+  RendererStyleHandler::RubyWindowStyle continuation;
 };
 
 // Resolve a snapshot without reading or publishing process-wide settings.
