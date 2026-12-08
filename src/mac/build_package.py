@@ -152,18 +152,22 @@ def main():
     if args.codesign_identity == '-':
       shutil.copyfile('package.pkg', output_path)
     else:
-      keychain_path = os.path.join(
-          os.getenv('HOME'), 'Library/Keychains', args.keychain
-      )
       codesign_commands = [
           '/usr/bin/productsign',
           '--sign',
           args.codesign_identity,
-          '--keychain',
-          keychain_path,
-          'package.pkg',
-          output_path,
+          # A secure timestamp is required for notarization.
+          '--timestamp',
       ]
+      if args.keychain:
+        # Not $HOME: Bazel may run this action without it.
+        codesign_commands += [
+            '--keychain',
+            os.path.join(
+                os.path.expanduser('~'), 'Library/Keychains', args.keychain
+            ),
+        ]
+      codesign_commands += ['package.pkg', output_path]
       util.RunOrDie(codesign_commands)
 
 

@@ -62,16 +62,20 @@ MACOS_CODESIGN_IDENTITY_PSEUDO = "-"
 # identity for continuous testing build
 MACOS_CODESIGN_IDENTITY_TESTING = MACOS_CODESIGN_IDENTITY_PSEUDO
 
-# identyty for external release build
-MACOS_CODESIGN_IDENTITY_RELEASE = MACOS_CODESIGN_IDENTITY_PSEUDO
+# identity for external release build
+# Not written here: `--define MOZCOT_CODESIGN_IDENTITY=...` gives it, together
+# with `--define CODESIGN=release` (see tools/release/macos_sign_notarize.zsh).
+MACOS_CODESIGN_IDENTITY_RELEASE = "$(MOZCOT_CODESIGN_IDENTITY)"
 
 # identity for installer codesign
 MACOS_CODESIGN_IDENTITY_INSTALLER_TESTING = MACOS_CODESIGN_IDENTITY_PSEUDO
-MACOS_CODESIGN_IDENTITY_INSTALLER_RELEASE = MACOS_CODESIGN_IDENTITY_PSEUDO
+
+# `--define MOZCOT_INSTALLER_IDENTITY=...`, as above.
+MACOS_CODESIGN_IDENTITY_INSTALLER_RELEASE = "$(MOZCOT_INSTALLER_IDENTITY)"
 
 # keychain for installer codesign
 MACOS_KEYCHAIN_INSTALLER_TESTING = ""
-MACOS_KEYCHAIN_INSTALLER_RELEASE = ""
+MACOS_KEYCHAIN_INSTALLER_RELEASE = "login.keychain-db"
 
 ## Qt path for macOS
 # The paths are the default paths of Qt 6.5.2 installed by "make install".
