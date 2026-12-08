@@ -14,7 +14,7 @@ Install the normal Linux build prerequisites (including Qt 6, IBus,
 `pkg-config`, Git and Python 3.10+). Use the actual preinstalled Bazel
 executable, not a launcher that may download Bazel. Use the same executable
 and host architecture to consume the archive. Prepare the daily dictionary
-using the existing `tools/dictionary/prepare_daily_dictionary.ps1` workflow.
+using the existing `tools/dictionary/prepare_daily_dictionary.py` workflow.
 See `src/data/dictionary_koyasi/README.md`. The four daily generated files
 must be present; the vendor archive does not include them. Keep the
 checked-in daily profile. The local OS SDK and other build prerequisites

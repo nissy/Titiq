@@ -71,7 +71,7 @@ jobs:
       - name: Generate daily dictionary once on x64 Windows
         shell: pwsh
         run: |
-          ./tools/dictionary/prepare_daily_dictionary.ps1
+          python tools/dictionary/prepare_daily_dictionary.py
           if ($LASTEXITCODE -ne 0) { throw 'Dictionary preparation failed.' }
 
       - name: Record generated dictionary bytes and source modifications

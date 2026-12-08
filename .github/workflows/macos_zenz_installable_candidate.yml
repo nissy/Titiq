@@ -87,13 +87,12 @@ jobs:
           python3 src/mac/preflight_mozcot_release_test.py
 
       - name: Prepare daily dictionary
-        shell: pwsh
+        shell: bash
         env:
           PYTHONUTF8: '1'
           PYTHONIOENCODING: utf-8
         run: |
-          $ErrorActionPreference = 'Stop'
-          ./tools/dictionary/prepare_daily_dictionary.ps1
+          python3 tools/dictionary/prepare_daily_dictionary.py
 
       - name: Restore dependency cache
         uses: actions/cache@v5

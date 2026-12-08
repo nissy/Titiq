@@ -12,7 +12,7 @@ descriptions below and make sure the operations before running them.
 ```sh
 git clone https://github.com/nissy/mozcot.git
 cd mozcot/src
-pwsh -File ../tools/dictionary/prepare_daily_dictionary.ps1
+python3 ../tools/dictionary/prepare_daily_dictionary.py
 
 bazelisk build package --config release_build
 ```
@@ -107,7 +107,7 @@ You can download Mozc source code as follows.
 ```sh
 git clone https://github.com/nissy/mozcot.git
 cd mozcot/src
-pwsh -File ../tools/dictionary/prepare_daily_dictionary.ps1
+python3 ../tools/dictionary/prepare_daily_dictionary.py
 ```
 
 Hereafter you can do all the operations without changing directory.
