@@ -77,8 +77,6 @@ def TweakForProductbuild(
       (f'Uninstall{name}.app', f'root/Applications/{folder}/'),
       (f'{name}.app', 'root/Library/Input Methods/'),
       ('LaunchAgents', 'root/Library/'),
-      ('ActivatePane.bundle', 'Plugins/'),
-      ('InstallerSections.plist', 'Plugins/'),
       ('postflight.sh', 'scripts/postinstall'),
       ('preflight.sh', 'scripts/preinstall'),
       (
@@ -91,20 +89,17 @@ def TweakForProductbuild(
       ),
   ]
 
-  # For the dev channel, add the dev confirm section to the installer.
+  # Installer plug-ins make the Installer app ask, before anything else,
+  # whether the package may run a program. Only the dev channel has one: its
+  # confirmation section.
   if is_dev_channel:
-    renames += [('DevConfirmPane.bundle', 'Plugins/')]
+    renames += [
+        ('DevConfirmPane.bundle', 'Plugins/'),
+        ('InstallerSections.plist', 'Plugins/'),
+    ]
   else:
     shutil.rmtree('DevConfirmPane.bundle')
-    # Remove the dev confirm section from InstallerSections.plist
-    contents = []
-    with open('InstallerSections.plist', 'r') as f:
-      for line in f:
-        if 'DevConfirmPane' in line:
-          continue
-        contents.append(line)
-    with open('InstallerSections.plist', 'w') as f:
-      f.write(''.join(contents))
+    os.remove('InstallerSections.plist')
 
   for src, dst in renames:
     if dst.endswith('/'):
