@@ -1,12 +1,36 @@
 [
   {
+    "name": "space_walks_the_list",
+    "description": "Live conversion: Space walks the suggestion list on screen, and → turns to the segments of the reading in the same panel. Light and dark.",
+    "config": {"live_conversion": true, "suggest": true},
+    "variants": {"light": {"dark": false}, "dark": {"dark": true}},
+    "steps": [
+      {"type": "kaijounofuinki"},
+      {"key": "Space"},
+      {"check": {"focused": "会場の雰囲気", "reading_focus": ""}, "label": "first row"},
+      {"key": "Space"},
+      {"check": {"focused": "海上の雰囲気", "marked": "海上の雰囲気"}, "label": "second row"},
+      {"capture": "walked"},
+      {"key": "Right"},
+      {"check": {"focused": "会場の", "marked": "会場の雰囲気", "reading_focus": "かいじょうの"}, "label": "segments of the reading"},
+      {"capture": "segments"},
+      {"key": "Space"},
+      {"check": {"focused": "海上の"}, "label": "next candidate of the segment"},
+      {"key": "Right"},
+      {"check": {"marked": "海上の雰囲気", "reading_focus": "ふいんき"}, "label": "next segment marked in the reading"},
+      {"capture": "next_segment"},
+      {"key": "Enter"},
+      {"check": {"text_suffix": "海上の雰囲気"}, "label": "committed"}
+    ]
+  },
+  {
     "name": "typo_learning",
     "description": "A mistyped word is offered second; after two picks it comes first by itself, and the ruby marks the mistyped kana. Runs with suggestions off and on.",
     "variants": {"suggest_off": {"suggest": false}, "suggest_on": {"suggest": true}},
     "steps": [
       {"times": 2, "steps": [
         {"type": "arigatpu"},
-        {"key": "Space", "comment": "live conversion shows the first candidate; Space focuses the second"},
+        {"key": "Space", "repeat": 2, "comment": "Space walks the suggestion list; the correction is its second row"},
         {"check": {"focused": "ありがとう", "correction": ["TYPING_CORRECTION"]}, "label": "offered second"},
         {"key": "Enter", "repeat": 2}
       ]},
@@ -352,6 +376,45 @@
       {"wait": 1},
       {"key": "Enter"},
       {"check": {"text": "いつもお世話に", "ghost_text": null}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "eisu_passes_to_the_editor",
+    "description": "After 英数 the keys go into the editor as plain letters, not to the input method selected on the Mac (which would be the installed Mozcot).",
+    "config": {"live_conversion": true, "suggest": true},
+    "steps": [
+      {"type": "a"},
+      {"key": "Enter"},
+      {"key": "Eisu"},
+      {"type": "ab"},
+      {"check": {"text_suffix": "あab", "marked": ""}, "label": "plain letters"},
+      {"key": "Kana"},
+      {"type": "a"},
+      {"check": {"marked": "あ"}, "label": "back to kana"}
+    ]
+  },
+  {
+    "name": "nothing_above_the_text",
+    "description": "Every display stays in the one panel under the composition: typing, segments with no list, and conversion, with live conversion on and off.",
+    "config": {"suggest": true},
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "steps": [
+      {"type": "a"},
+      {"check": {"below": true}, "label": "one kana"},
+      {"type": "aa"},
+      {"check": {"below": true}, "label": "three kana"},
+      {"key": "Left"},
+      {"check": {"below": true}, "label": "Left"},
+      {"key": "Space"},
+      {"check": {"below": true}, "label": "Space"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "kaijounofuinki"},
+      {"check": {"below": true}, "label": "a phrase"},
+      {"key": "Space"},
+      {"key": "Right"},
+      {"check": {"below": true}, "label": "segments"},
+      {"capture": "segments"},
+      {"key": "Enter"}
     ]
   }
 ]

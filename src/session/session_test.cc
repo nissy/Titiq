@@ -6588,9 +6588,10 @@ TEST_F(SessionTest, LiveConversionAttachesPassiveSuggestionCandidateWindow) {
   EXPECT_EQ(command.output().candidate_window().candidate(1).value(),
             "ありがたい");
 
-  // The passive suggestion window must not disturb the real live-conversion
-  // state.  Space still enters the normal conversion candidate path.
+  // Space walks the list that is on screen, as Tab does: the first Space
+  // selects its first row and the next one moves down.  Neither predicts again.
   Mock::VerifyAndClearExpectations(converter.get());
+  EXPECT_CALL(*converter, StartPrediction(_, _)).Times(0);
   EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
       .Times(0);
 
@@ -6598,6 +6599,31 @@ TEST_F(SessionTest, LiveConversionAttachesPassiveSuggestionCandidateWindow) {
   EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
   EXPECT_FALSE(session_peer.live_conversion_active_());
   EXPECT_FALSE(command.output().live_conversion());
+  EXPECT_PREEDIT("ありがとう", command);
+  ASSERT_TRUE(command.output().has_candidate_window());
+  EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
+
+  command.Clear();
+  EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
+  EXPECT_PREEDIT("ありがたい", command);
+
+  // → leaves the list for the ordinary conversion of the reading, with the
+  // segment's candidates shown at once.
+  Mock::VerifyAndClearExpectations(converter.get());
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(live_segments), Return(true)));
+  command.Clear();
+  EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::RIGHT, &session, &command));
+  EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+  EXPECT_PREEDIT("亜", command);
+  ASSERT_TRUE(command.output().has_candidate_window());
+  EXPECT_EQ(command.output().candidate_window().category(),
+            commands::CONVERSION);
+  EXPECT_EQ(command.output().candidate_window().candidate(0).value(), "亜");
+
+  // Space then picks the segment's next candidate, as before.
+  command.Clear();
+  EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
   EXPECT_PREEDIT("阿", command);
 }
 

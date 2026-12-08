@@ -137,6 +137,7 @@ mozc_cc_library(
     srcs = ["renderer_style_config.cc"],
     hdrs = ["renderer_style_config.h"],
     visibility = [
+        "//mac:__pkg__",
         "//mac/settings:__pkg__",
         "//renderer:__subpackages__",
         "//win32/tip:__subpackages__",

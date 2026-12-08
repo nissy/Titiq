@@ -789,6 +789,10 @@ class Session {
   // keymap-defined conversion path, while Tab-style prediction keys focus
   // prediction candidates.
   bool PredictAndConvertFromLiveConversion(mozc::commands::Command* command);
+  // With live conversion, the prediction list is one segment; → and ← leave
+  // it for the ordinary conversion of the same reading, segment by segment.
+  bool LeavePredictionForSegments(mozc::commands::Command* command,
+                                  bool focus_last);
   // Adds a non-focused suggestion candidate window to live-conversion output
   // without mutating the real converter state.  This keeps live conversion as a
   // CONVERSION state for normal conversion keys while still showing passive

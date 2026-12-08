@@ -28,6 +28,7 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "renderer/mac/RubyWindow.h"
+#include "renderer/mac/CorrectionWindow.h"
 #include "renderer/mac/WindowContent.h"
 #include "renderer/mac/live_reading.h"
 
@@ -397,7 +398,78 @@ void DrawVerticalAttributedString(
          horizontalPadding:(CGFloat)horizontalPadding
            verticalPadding:(CGFloat)verticalPadding;
 - (NSSize)preferredSize;
+// Panel mode (horizontal only): the reading is drawn from the leading edge,
+// |detail| (may be nil) on a line below it, |trailingReserve| points are kept
+// free at the end of the first line and the view is at least |minimumWidth|
+// wide. A plain ruby window turns it off with setPanel:NO ...
+- (void)setPanel:(BOOL)panel
+            detail:(NSAttributedString *)detail
+   trailingReserve:(CGFloat)trailingReserve
+      minimumWidth:(CGFloat)minimumWidth;
+// The edge that touches the suggestions of the panel: 0 none, 1 bottom,
+// 2 top. That edge has square corners and no border line.
+- (void)setJoinEdge:(int)joinEdge;
+// Panel mode: |height| points of the view, below the reading or above it,
+// belong to a subview (the suggestions); the reading is drawn in the rest.
+- (void)setAttachedHeight:(CGFloat)height below:(BOOL)below;
+// Panel mode with no reading row: the view only holds the attached view.
+- (void)setReadingHidden:(BOOL)hidden;
+- (BOOL)readingHidden;
+// Distance from the top of the view to the middle of the reading line.
+- (CGFloat)firstLineMiddle;
+- (CGFloat)horizontalPadding;
 @end
+
+namespace {
+constexpr CGFloat kPanelDetailGap = 2.0;
+// The reading outside the segment being converted.
+constexpr CGFloat kDimmedReadingAlpha = 0.55;
+// The band behind that segment's reading: a little wider than the text and
+// rounded like the selected candidate. The text itself does not move.
+constexpr CGFloat kReadingFocusInset = 3.0;
+constexpr CGFloat kReadingFocusRadius = 5.0;
+
+// A rounded rectangle whose |join| edge (1 bottom, 2 top) is square. With
+// |close| false the joined edge is left out, for drawing the border.
+NSBezierPath *PanelPath(NSRect r, CGFloat radius, int join, bool close) {
+  const CGFloat top_radius = join == 2 ? 0 : radius;
+  const CGFloat bottom_radius = join == 1 ? 0 : radius;
+  NSBezierPath *path = [NSBezierPath bezierPath];
+  const NSPoint bottom_left = NSMakePoint(NSMinX(r), NSMinY(r));
+  const NSPoint bottom_right = NSMakePoint(NSMaxX(r), NSMinY(r));
+  const NSPoint top_right = NSMakePoint(NSMaxX(r), NSMaxY(r));
+  const NSPoint top_left = NSMakePoint(NSMinX(r), NSMaxY(r));
+  // Start on the joined edge so that an open path leaves exactly that edge out.
+  if (join == 2) {
+    [path moveToPoint:top_left];
+    [path appendBezierPathWithArcFromPoint:bottom_left toPoint:bottom_right radius:bottom_radius];
+    [path appendBezierPathWithArcFromPoint:bottom_right toPoint:top_right radius:bottom_radius];
+    [path lineToPoint:top_right];
+    if (close) [path closePath];
+    return path;
+  }
+  [path moveToPoint:NSMakePoint(NSMaxX(r), NSMinY(r) + bottom_radius)];
+  [path appendBezierPathWithArcFromPoint:top_right toPoint:top_left radius:top_radius];
+  [path appendBezierPathWithArcFromPoint:top_left toPoint:bottom_left radius:top_radius];
+  [path appendBezierPathWithArcFromPoint:bottom_left toPoint:bottom_right radius:bottom_radius];
+  if (join == 1) {
+    [path lineToPoint:bottom_right];
+    if (!close) {
+      // Leave the bottom edge out: redraw without it.
+      NSBezierPath *open = [NSBezierPath bezierPath];
+      [open moveToPoint:bottom_left];
+      [open appendBezierPathWithArcFromPoint:top_left toPoint:top_right radius:top_radius];
+      [open appendBezierPathWithArcFromPoint:top_right toPoint:bottom_right radius:top_radius];
+      [open lineToPoint:bottom_right];
+      return open;
+    }
+  } else {
+    [path appendBezierPathWithArcFromPoint:bottom_right toPoint:top_right radius:bottom_radius];
+  }
+  [path closePath];
+  return path;
+}
+}  // namespace
 
 @implementation RubyView {
   NSAttributedString *text_;
@@ -411,6 +483,17 @@ void DrawVerticalAttributedString(
   CGFloat maximumWidth_;
   CGFloat maximumHeight_;
   NSSize horizontalTextSize_;
+  BOOL panel_;
+  NSAttributedString *detail_;
+  NSSize detailSize_;
+  CGFloat trailingReserve_;
+  CGFloat minimumWidth_;
+  int joinEdge_;
+  // Height of the view held under (or over) the reading, see
+  // RubyWindow::AttachView.
+  CGFloat attachedHeight_;
+  BOOL attachedBelow_;
+  BOOL readingHidden_;
 }
 
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -427,6 +510,15 @@ void DrawVerticalAttributedString(
     maximumWidth_ = 0.0;
     maximumHeight_ = 0.0;
     horizontalTextSize_ = NSZeroSize;
+    panel_ = NO;
+    detail_ = nil;
+    detailSize_ = NSZeroSize;
+    trailingReserve_ = 0.0;
+    minimumWidth_ = 0.0;
+    joinEdge_ = 0;
+    attachedHeight_ = 0.0;
+    attachedBelow_ = YES;
+    readingHidden_ = NO;
     [self setWantsLayer:YES];
   }
   return self;
@@ -560,6 +652,57 @@ void DrawVerticalAttributedString(
   [self setNeedsDisplay:YES];
 }
 
+- (void)setPanel:(BOOL)panel
+            detail:(NSAttributedString *)detail
+   trailingReserve:(CGFloat)trailingReserve
+      minimumWidth:(CGFloat)minimumWidth {
+  panel_ = panel && !verticalWriting_;
+  detail_ = panel_ && detail.length ? [detail copy] : nil;
+  detailSize_ = detail_ ? [detail_ size] : NSZeroSize;
+  trailingReserve_ = panel_ ? std::max<CGFloat>(0.0, trailingReserve) : 0.0;
+  minimumWidth_ = panel_ ? std::max<CGFloat>(0.0, minimumWidth) : 0.0;
+  if (!panel_) joinEdge_ = 0;
+  readingHidden_ = NO;
+  [self setNeedsDisplay:YES];
+}
+
+- (void)setJoinEdge:(int)joinEdge {
+  joinEdge_ = panel_ ? joinEdge : 0;
+  [self setNeedsDisplay:YES];
+}
+
+- (void)setAttachedHeight:(CGFloat)height below:(BOOL)below {
+  attachedHeight_ = panel_ ? std::max<CGFloat>(0.0, height) : 0.0;
+  attachedBelow_ = below;
+  [self setNeedsDisplay:YES];
+}
+
+- (void)setReadingHidden:(BOOL)hidden {
+  readingHidden_ = panel_ && hidden;
+  [self setNeedsDisplay:YES];
+}
+
+- (BOOL)readingHidden {
+  return readingHidden_;
+}
+
+// The part of the view the reading takes; the rest holds the attached view.
+- (NSRect)readingBounds {
+  NSRect bounds = self.bounds;
+  if (attachedHeight_ <= 0.0) return bounds;
+  bounds.size.height = std::max<CGFloat>(0.0, NSHeight(bounds) - attachedHeight_);
+  if (attachedBelow_) bounds.origin.y += attachedHeight_;
+  return bounds;
+}
+
+- (CGFloat)firstLineMiddle {
+  return verticalPadding_ + horizontalTextSize_.height / 2.0;
+}
+
+- (CGFloat)horizontalPadding {
+  return horizontalPadding_;
+}
+
 - (CGFloat)verticalContentScale {
   if (!verticalWriting_) {
     return 1.0;
@@ -576,6 +719,12 @@ void DrawVerticalAttributedString(
       : horizontalTextSize_;
   CGFloat width = std::ceil(content.width + horizontalPadding_ * 2.0);
   CGFloat height = std::ceil(content.height + verticalPadding_ * 2.0);
+  if (panel_) {
+    width = std::ceil(std::max(content.width, detailSize_.width) + trailingReserve_ +
+                      horizontalPadding_ * 2.0);
+    width = std::max(width, std::ceil(minimumWidth_));
+    if (detail_) height = std::ceil(height + kPanelDetailGap + detailSize_.height);
+  }
   if (maximumWidth_ > 0.0) {
     width = std::min(width, maximumWidth_);
   }
@@ -589,8 +738,11 @@ void DrawVerticalAttributedString(
 - (void)drawRect:(NSRect)dirtyRect {
   [super drawRect:dirtyRect];
   NSRectFillUsingOperation(self.bounds, NSCompositingOperationClear);
+  // Only the attached suggestions or candidates are shown.
+  if (readingHidden_) return;
 
-  const NSRect pathBounds = NSInsetRect(self.bounds, 0.5, 0.5);
+  const NSRect readingBounds = [self readingBounds];
+  const NSRect pathBounds = NSInsetRect(readingBounds, 0.5, 0.5);
   const CGFloat maximumRadius =
       std::max<CGFloat>(
           0.0,
@@ -599,17 +751,20 @@ void DrawVerticalAttributedString(
       std::min(cornerRadius_, maximumRadius);
 
   NSBezierPath *background =
-      [NSBezierPath bezierPathWithRoundedRect:pathBounds
-                                     xRadius:effectiveRadius
-                                     yRadius:effectiveRadius];
+      joinEdge_ != 0 ? PanelPath(pathBounds, effectiveRadius, joinEdge_, true)
+                     : [NSBezierPath bezierPathWithRoundedRect:pathBounds
+                                                       xRadius:effectiveRadius
+                                                       yRadius:effectiveRadius];
 
   [backgroundColor_ setFill];
   [background fill];
 
   if (borderColor_ != nil) {
+    NSBezierPath *border =
+        joinEdge_ != 0 ? PanelPath(pathBounds, effectiveRadius, joinEdge_, false) : background;
     [borderColor_ setStroke];
-    [background setLineWidth:1.0];
-    [background stroke];
+    [border setLineWidth:1.0];
+    [border stroke];
   }
 
   if (verticalWriting_) {
@@ -643,6 +798,34 @@ void DrawVerticalAttributedString(
   }
 
   const NSSize textSize = horizontalTextSize_;
+  if (panel_) {
+    const NSRect readingRect =
+        NSMakeRect(horizontalPadding_, NSMaxY(readingBounds) - verticalPadding_ - textSize.height,
+                   textSize.width, textSize.height);
+    [text_ enumerateAttribute:mozc::renderer::mac::kReadingFocusAttributeName
+                      inRange:NSMakeRange(0, text_.length)
+                      options:0
+                   usingBlock:^(id color, NSRange range, BOOL *) {
+                     if (![color isKindOfClass:NSColor.class]) return;
+                     const CGFloat start =
+                         [text_ attributedSubstringFromRange:NSMakeRange(0, range.location)]
+                             .size.width;
+                     const CGFloat width = [text_ attributedSubstringFromRange:range].size.width;
+                     const NSRect band = NSMakeRect(
+                         NSMinX(readingRect) + start - kReadingFocusInset, NSMinY(readingRect),
+                         width + 2 * kReadingFocusInset, NSHeight(readingRect));
+                     [(NSColor *)color setFill];
+                     [[NSBezierPath bezierPathWithRoundedRect:band
+                                                      xRadius:kReadingFocusRadius
+                                                      yRadius:kReadingFocusRadius] fill];
+                   }];
+    [text_ drawInRect:readingRect];
+    if (detail_) {
+      [detail_ drawInRect:NSMakeRect(horizontalPadding_, NSMinY(readingBounds) + verticalPadding_,
+                                     detailSize_.width, detailSize_.height)];
+    }
+    return;
+  }
   const NSRect textRect =
       NSMakeRect((NSWidth(self.bounds) - textSize.width) / 2.0,
                  (NSHeight(self.bounds) - textSize.height) / 2.0,
@@ -688,14 +871,39 @@ bool RubyWindow::Update(const LiveReading &reading,
     InitWindow();
   }
 
+  // The suggestions are attached again after each update of the panel.
+  DetachView();
   const auto layout =
       LayoutRubyContent(view_, reading.text, appearance, IsVerticalWriting(writing_direction_),
-                        fixed_maximum_width_, fixed_maximum_height_, reading.highlights);
+                        fixed_maximum_width_, fixed_maximum_height_, reading.highlights,
+                        reading.focus);
   text_top_offset_ = layout.text_top_offset;
   composition_gap_ = layout.composition_gap;
-  ResizeWindow(layout.body.size.width, layout.body.size.height);
+  RubyView *ruby_view = (RubyView *)view_;
+  NSAttributedString *detail = nil;
+  if (panel_ && panel_detail_.length) {
+    NSColor *normal = ToNSColor(appearance.text_color);
+    detail = CorrectionDetailLabel(panel_detail_, RubyFont(appearance), normal,
+                                   [normal colorWithAlphaComponent:0.65],
+                                   CorrectionTextColor(ToNSColor(appearance.background_color)));
+  }
+  [ruby_view setPanel:panel_
+               detail:detail
+      trailingReserve:panel_trailing_reserve_
+         minimumWidth:panel_minimum_width_];
+  if (panel_) {
+    const NSSize size = [ruby_view preferredSize];
+    ResizeWindow(std::ceil(size.width), std::ceil(size.height));
+  } else {
+    ResizeWindow(layout.body.size.width, layout.body.size.height);
+  }
   SetWindowEffects(layout.body.opacity, layout.body.corner_radius, layout.body.shadow);
   return true;
+}
+
+CGFloat PanelLeadingInset(const RendererStyleHandler::RubyWindowStyle &appearance) {
+  return ScaleWindowsRubySpacingToCocoaPoints(appearance.horizontal_padding,
+                                              appearance.size_percent);
 }
 
 NSFont *RubyFont(const RendererStyleHandler::RubyWindowStyle &appearance) {
@@ -737,7 +945,7 @@ NSColor *CorrectionTextColor(NSColor *background) {
 RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
                                     const RendererStyleHandler::RubyWindowStyle &appearance,
                                     bool vertical_writing, int maximum_width, int maximum_height,
-                                    const std::vector<NSRange> &highlights) {
+                                    const std::vector<NSRange> &highlights, NSRange focus) {
   RubyView *ruby_view = (RubyView *)view;
   [ruby_view setVerticalWriting:vertical_writing];
 
@@ -797,6 +1005,27 @@ RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
     }
     text = marked;
   }
+  if (focus.location != NSNotFound && focus.length != 0 &&
+      focus.location <= text.length && focus.length <= text.length - focus.location) {
+    // The reading the candidates are for sits on the color of the selected
+    // candidate, so the two read as one; the rest of the reading steps back.
+    RendererStyle candidate_style;
+    if (!RendererStyleHandler::GetRendererStyleForWindowType(
+            RendererStyleHandler::RendererStyleType::kCandidate, &candidate_style)) {
+      RendererStyleHandler::GetDefaultRendererStyle(&candidate_style);
+    }
+    NSMutableAttributedString *focused = [text mutableCopy];
+    [focused addAttribute:NSForegroundColorAttributeName
+                    value:[normalColor colorWithAlphaComponent:kDimmedReadingAlpha]
+                    range:NSMakeRange(0, focused.length)];
+    [focused addAttributes:@{
+      NSForegroundColorAttributeName : normalColor,
+      kReadingFocusAttributeName :
+          MacViewUtil::ToNSColor(candidate_style.focused_background_color())
+    }
+                     range:focus];
+    text = focused;
+  }
   [ruby_view setRubyText:text normalColor:normalColor];
 
   const int text_top_offset =
@@ -812,6 +1041,83 @@ RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
   const NSSize size = [ruby_view preferredSize];
   return {{{ceil(size.width), ceil(size.height)}, corner_radius, appearance.opacity_percent,
            appearance.shadow}, composition_gap, text_top_offset};
+}
+
+void RubyWindow::SetPanel(NSString *detail, CGFloat trailing_reserve,
+                          CGFloat minimum_width) {
+  panel_ = true;
+  panel_detail_ = detail;
+  panel_trailing_reserve_ = trailing_reserve;
+  panel_minimum_width_ = minimum_width;
+}
+
+void RubyWindow::ClearPanel() {
+  DetachView();
+  panel_ = false;
+  panel_detail_ = nil;
+  panel_trailing_reserve_ = 0;
+  panel_minimum_width_ = 0;
+}
+
+void RubyWindow::AttachView(NSView *view, NSSize size, bool below) {
+  DetachView();
+  const CGFloat height = std::ceil(size.height);
+  if (!panel_ || view == nil || view_ == nil || !window_ || height <= 0) return;
+  RubyView *ruby_view = (RubyView *)view_;
+  const NSSize reading = [ruby_view readingHidden] ? NSZeroSize : [ruby_view preferredSize];
+  const CGFloat width = std::ceil(std::max(reading.width, size.width));
+  const CGFloat reading_height = std::ceil(reading.height);
+  // The window (and so its view) grows by the suggestions' height; the reading keeps its
+  // part and the suggestions take the rest, so the two are one window.
+  ResizeWindow(width, reading_height + height);
+  [view removeFromSuperview];
+  [view setAutoresizingMask:NSViewNotSizable];
+  [view setFrame:NSMakeRect(0, below ? 0 : reading_height, width, height)];
+  [ruby_view setAttachedHeight:height below:below];
+  [ruby_view addSubview:view];
+  attached_view_ = view;
+  // The suggestions can be clicked, as in their own window.
+  [window_ setIgnoresMouseEvents:NO];
+}
+
+void RubyWindow::ShowListOnly(const RendererStyleHandler::RubyWindowStyle &appearance,
+                              uint32_t opacity_percent, CGFloat corner_radius,
+                              const RendererStyleHandler::WindowShadowStyle &shadow) {
+  if (!window_) InitWindow();
+  DetachView();
+  panel_ = true;
+  panel_detail_ = nil;
+  panel_trailing_reserve_ = 0;
+  panel_minimum_width_ = 0;
+  RubyView *ruby_view = (RubyView *)view_;
+  [ruby_view setPanel:YES detail:nil trailingReserve:0 minimumWidth:0];
+  [ruby_view setReadingHidden:YES];
+  [ruby_view setJoinEdge:0];
+  // The same distance from the composition as the panel with a reading.
+  composition_gap_ =
+      static_cast<int32_t>(ScaleMetric(appearance.composition_gap, appearance.size_percent));
+  SetWindowEffects(opacity_percent, corner_radius, shadow);
+}
+
+void RubyWindow::DetachView() {
+  if (attached_view_ != nil) {
+    if (attached_view_.superview == view_) [attached_view_ removeFromSuperview];
+    attached_view_ = nil;
+  }
+  if (view_ != nil) [(RubyView *)view_ setAttachedHeight:0 below:YES];
+  if (window_) [window_ setIgnoresMouseEvents:YES];
+}
+
+void RubyWindow::SetJoinEdge(int join_edge) {
+  if (view_ != nil) [(RubyView *)view_ setJoinEdge:join_edge];
+}
+
+CGFloat RubyWindow::GetFirstLineMiddle() const {
+  return view_ != nil ? [(RubyView *)view_ firstLineMiddle] : 0;
+}
+
+CGFloat RubyWindow::GetHorizontalPadding() const {
+  return view_ != nil ? [(RubyView *)view_ horizontalPadding] : 0;
 }
 
 int32_t RubyWindow::GetCompositionGap() const {

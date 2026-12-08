@@ -353,6 +353,34 @@ Rect WindowUtil::GetWindowRectForCascadingWindowForVerticalWriting(
   return window_rect;
 }
 
+bool WindowUtil::GetPanelWindowRect(const Rect& anchor,
+                                    const Size& window_size, int gap,
+                                    const Rect& working_area,
+                                    Rect* window_rect, bool* below) {
+  if (window_rect == nullptr || below == nullptr || window_size.width <= 0 ||
+      window_size.height <= 0 || working_area.Width() <= 0 ||
+      working_area.Height() <= 0) {
+    return false;
+  }
+  const int normalized_gap = std::max(0, gap);
+  const int max_left = std::max(working_area.Left(),
+                                working_area.Right() - window_size.width);
+  const int left = std::clamp(anchor.Left(), working_area.Left(), max_left);
+  const int below_top = anchor.Bottom() + normalized_gap;
+  if (below_top + window_size.height <= working_area.Bottom()) {
+    *window_rect = Rect(left, below_top, window_size.width, window_size.height);
+    *below = true;
+    return true;
+  }
+  const int above_top = anchor.Top() - normalized_gap - window_size.height;
+  if (above_top >= working_area.Top()) {
+    *window_rect = Rect(left, above_top, window_size.width, window_size.height);
+    *below = false;
+    return true;
+  }
+  return false;
+}
+
 bool WindowUtil::GetRubyWindowRect(
     const Rect& preedit_rect, const Size& window_size, int gap,
     const Rect& working_area, const Rect* avoid_rect, Rect* window_rect) {

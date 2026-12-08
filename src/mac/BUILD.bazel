@@ -739,6 +739,7 @@ mozc_objc_library(
         "//protocol:renderer_cc_proto",
         "//renderer:mac_live_reading",
         "//renderer:mozc_renderer_lib_macos",
+        "//renderer:renderer_style_config",
         "//session",
         "//session:session_handler",
         "//zenz:unix_socket_path",

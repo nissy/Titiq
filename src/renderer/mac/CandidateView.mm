@@ -73,6 +73,24 @@ using mozc::renderer::mac::WritingDirection;
 
 namespace {
 
+// A reading correction offered among the candidates comes as the prefix
+// "→ " and the description "<もしかして: ふんいき>" (or "<もしかして>").
+bool IsDidYouMean(const std::string &description) {
+  constexpr char kHead[] = "<もしかして";
+  return description.size() >= sizeof(kHead) && description.compare(0, sizeof(kHead) - 1, kHead) == 0 &&
+         description.back() == '>';
+}
+
+// The panel names it plainly in the gray of the notes, like the other notes:
+// "もしかして ふんいき".
+std::string PanelDescription(const std::string &description) {
+  if (!IsDidYouMean(description)) return description;
+  std::string plain = description.substr(1, description.size() - 2);
+  const size_t colon = plain.find(": ");
+  if (colon != std::string::npos) plain.replace(colon, 2, " ");
+  return plain;
+}
+
 constexpr int kVerticalCrossAxisEdgePadding = 2;
 constexpr int kVerticalCandidateGap = 1;
 constexpr int kVerticalCardHorizontalPadding = 2;
@@ -97,6 +115,9 @@ NSDictionary *VerticalFrameAttributes() {
         @(kCTFrameProgressionRightToLeft)
   };
 }
+
+// The space under the last row of the panel's list, in points.
+constexpr int kPanelListBottomPadding = 4;
 
 bool ShouldRenderFooterText(const std::string &text) {
   return text != "Tabキーで選択";
@@ -414,6 +435,13 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 @implementation CandidateView {
   const NSImage *logoImage_;
   int columnMinimumWidth_;
+  // While positive, the candidate and description columns together are at
+  // least this wide (see updateLayoutWithMinimumWidth:).
+  int panelColumnsWidth_;
+  // See setJoinEdge:.
+  int joinEdge_;
+  // See setPanelLookWithLeadingInset:.
+  BOOL panelLook_;
 
   mozc::commands::CandidateWindow candidate_window_;
   mozc::renderer::TableLayout tableLayout_;
@@ -462,6 +490,9 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
     verticalFooterLogoVisible_ = false;
     writingDirection_ = WritingDirection::kHorizontal;
     suggestionMouseGestureActive_ = false;
+    panelColumnsWidth_ = 0;
+    joinEdge_ = 0;
+    panelLook_ = NO;
   }
   return self;
 }
@@ -529,6 +560,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   candidate_window_ = *candidate_window;
   style_ = style;
   cornerRadius_ = cornerRadius;
+  panelLook_ = NO;
   [self updateStyleDependentResources];
 }
 
@@ -610,8 +642,9 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
     focusedRow_ = -1;
   }
 
-  // Reserve footer space.
-  if (candidate_window_.has_footer()) {
+  // Reserve footer space. The panel has no footer: its lists look alike
+  // whether they are suggestions or conversion candidates.
+  if (!panelLook_ && candidate_window_.has_footer()) {
     NSSize footerSize = NSZeroSize;
 
     const mozc::commands::Footer &footer = candidate_window_.footer();
@@ -660,23 +693,34 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
     }
   }
 
+  if (panelLook_) {
+    // Without a footer the last row would touch the panel's edge.
+    tableLayout_.EnsureFooterSize(mozc::Size(0, kPanelListBottomPadding));
+  }
+
   tableLayout_.SetRowRectPadding(style_.row_rect_padding());
-  if (candidate_window_.candidate_size() < candidate_window_.size()) {
+  // The panel shows no scroll bar either.
+  if (!panelLook_ && candidate_window_.candidate_size() < candidate_window_.size()) {
     tableLayout_.SetVScrollBar(style_.scrollbar_width());
   }
 
   const NSAttributedString *gap1 =
       MacViewUtil::ToNSAttributedString(" ", style_.gap1_style());
-  tableLayout_.EnsureCellSize(kColumnGap1, MacViewUtil::ToSize([gap1 size]));
+  // Without shortcuts the panel's text starts at its leading inset.
+  if (!panelLook_ || [self hasShortcuts]) {
+    tableLayout_.EnsureCellSize(kColumnGap1, MacViewUtil::ToSize([gap1 size]));
+  }
 
   NSMutableArray *newCache = [[NSMutableArray array] init];
   for (int i = 0; i < candidate_window_.candidate_size(); ++i) {
     const CandidateWindow::Candidate &candidate = candidate_window_.candidate(i);
+    // The panel does not show the number keys; they still select.
     const NSAttributedString *shortcut = MacViewUtil::ToNSAttributedString(
-        (candidate.pinned() ? "固" : candidate.annotation().shortcut()),
+        (candidate.pinned() ? "固" : panelLook_ ? "" : candidate.annotation().shortcut()),
         style_.shortcut_style());
     std::string value = candidate.value();
-    if (candidate.annotation().has_prefix()) {
+    const bool plain_correction = panelLook_ && IsDidYouMean(candidate.annotation().description());
+    if (candidate.annotation().has_prefix() && !plain_correction) {
       value.insert(0, candidate.annotation().prefix());  // Prepend the prefix() to value.
     }
     if (candidate.annotation().has_suffix()) {
@@ -689,7 +733,9 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
     const NSAttributedString *candidateValue =
         MacViewUtil::ToNSAttributedString(value, style_.candidate_style());
     const NSAttributedString *description = MacViewUtil::ToNSAttributedString(
-        candidate.annotation().description(), style_.description_style());
+        plain_correction ? PanelDescription(candidate.annotation().description())
+                         : candidate.annotation().description(),
+        style_.description_style());
     if ([shortcut length] > 0) {
       const NSSize shortcutSize =
           MacViewUtil::applyTheme([shortcut size], style_.shortcut_style());
@@ -710,11 +756,79 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
         addObject:[NSArray arrayWithObjects:shortcut, gap1, candidateValue, description, nil]];
   }
 
-  tableLayout_.EnsureColumnsWidth(kColumnCandidate, kColumnDescription, columnMinimumWidth_);
+  tableLayout_.EnsureColumnsWidth(kColumnCandidate, kColumnDescription,
+                                  std::max(columnMinimumWidth_, panelColumnsWidth_));
 
   candidateStringsCache_ = newCache;
   tableLayout_.FreezeLayout();
   return MacViewUtil::ToNSSize(tableLayout_.GetTotalSize());
+}
+
+- (void)setJoinEdge:(int)joinEdge {
+  joinEdge_ = joinEdge;
+  [self setNeedsDisplay:YES];
+}
+
+- (BOOL)hasShortcuts {
+  for (const auto &candidate : candidate_window_.candidate()) {
+    if (candidate.pinned()) return YES;
+    if (!panelLook_ && !candidate.annotation().shortcut().empty()) return YES;
+  }
+  return NO;
+}
+
+- (void)setPanelLookWithLeadingInset:(CGFloat)leadingInset {
+  if (writingDirection_ == WritingDirection::kVertical) return;
+  panelLook_ = YES;
+  // The first text of a row starts where the reading does.
+  const int leading =
+      std::max(0, static_cast<int>(std::lround(leadingInset)) - style_.window_border());
+  auto *shortcut = style_.mutable_shortcut_style();
+  shortcut->clear_background_color();
+  if (style_.description_style().has_foreground_color()) {
+    *shortcut->mutable_foreground_color() = style_.description_style().foreground_color();
+  }
+  if ([self hasShortcuts]) {
+    shortcut->set_left_padding(leading);
+  } else {
+    style_.mutable_candidate_style()->set_left_padding(leading);
+  }
+  // The list is painted with the reading's background: one panel, one color.
+  const uint32_t background = RendererStyleHandler::GetRubyWindowStyle().background_color;
+  auto *panelBackground = style_.mutable_candidate_style()->mutable_background_color();
+  panelBackground->set_r((background >> 16) & 0xff);
+  panelBackground->set_g((background >> 8) & 0xff);
+  panelBackground->set_b(background & 0xff);
+  panelBackground->set_a(1.0);
+  style_.mutable_description_style()->clear_background_color();
+  style_.mutable_gap1_style()->clear_background_color();
+  [self setNeedsDisplay:YES];
+}
+
+- (NSSize)updateLayoutWithMinimumWidth:(CGFloat)minimumWidth {
+  NSSize size = [self updateLayout];
+  if (writingDirection_ == WritingDirection::kVertical) return size;
+  // The width of the cells of a row. A footer wider than them sets the
+  // window's width, and then the rows (their focus and their cells) would
+  // stop short of it.
+  const auto cellsWidth = [&] {
+    int width = 2 * style_.row_rect_padding();
+    for (int column = 0; column < kNumberOfColumns; ++column) {
+      width += tableLayout_.GetColumnRect(column).Width();
+    }
+    return width;
+  };
+  // In the panel the cells fill the window, also under a wider footer.
+  minimumWidth = std::max<CGFloat>(minimumWidth, panelLook_ ? size.width : 0);
+  const int wanted = static_cast<int>(std::ceil(minimumWidth)) - 2 * style_.window_border();
+  const int missing = wanted - cellsWidth();
+  if (missing <= 0) return size;
+  // Widen the candidate and description columns by what is missing.
+  panelColumnsWidth_ = tableLayout_.GetColumnRect(kColumnCandidate).Width() +
+                       tableLayout_.GetColumnRect(kColumnDescription).Width() + missing;
+  size = [self updateLayout];
+  panelColumnsWidth_ = 0;
+  return size;
 }
 
 - (NSSize)verticalFooterSizeForAvailableWidth:(CGFloat)availableWidth {
@@ -952,10 +1066,25 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
       0.0, std::min(NSWidth(pathBounds), NSHeight(pathBounds)) / 2.0);
   const CGFloat effectiveRadius =
       std::min(std::max<CGFloat>(cornerRadius_, 0.0), maximumRadius);
-  NSBezierPath *windowPath =
-      [NSBezierPath bezierPathWithRoundedRect:pathBounds
-                                     xRadius:effectiveRadius
-                                     yRadius:effectiveRadius];
+  // Joined to the reading of the panel: that edge is square. The view is
+  // flipped, so the top edge on screen is at the minimum y.
+  const CGFloat minYRadius = joinEdge_ == 1 ? 0.0 : effectiveRadius;
+  const CGFloat maxYRadius = joinEdge_ == 2 ? 0.0 : effectiveRadius;
+  NSBezierPath *windowPath = [NSBezierPath bezierPath];
+  [windowPath moveToPoint:NSMakePoint(NSMidX(pathBounds), NSMaxY(pathBounds))];
+  [windowPath appendBezierPathWithArcFromPoint:NSMakePoint(NSMinX(pathBounds), NSMaxY(pathBounds))
+                                       toPoint:NSMakePoint(NSMinX(pathBounds), NSMinY(pathBounds))
+                                        radius:maxYRadius];
+  [windowPath appendBezierPathWithArcFromPoint:NSMakePoint(NSMinX(pathBounds), NSMinY(pathBounds))
+                                       toPoint:NSMakePoint(NSMaxX(pathBounds), NSMinY(pathBounds))
+                                        radius:minYRadius];
+  [windowPath appendBezierPathWithArcFromPoint:NSMakePoint(NSMaxX(pathBounds), NSMinY(pathBounds))
+                                       toPoint:NSMakePoint(NSMaxX(pathBounds), NSMaxY(pathBounds))
+                                        radius:minYRadius];
+  [windowPath appendBezierPathWithArcFromPoint:NSMakePoint(NSMaxX(pathBounds), NSMaxY(pathBounds))
+                                       toPoint:NSMakePoint(NSMinX(pathBounds), NSMaxY(pathBounds))
+                                        radius:maxYRadius];
+  [windowPath closePath];
 
   [NSGraphicsContext saveGraphicsState];
   [windowPath addClip];
@@ -974,7 +1103,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
     [self drawRow:i];
   }
 
-  if (candidate_window_.candidate_size() < candidate_window_.size()) {
+  if (!panelLook_ && candidate_window_.candidate_size() < candidate_window_.size()) {
     [self drawVScrollBar];
   }
   [self drawFooter];
@@ -1218,7 +1347,15 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 #pragma mark drawing aux methods
 
 - (void)drawRow:(int)row {
-  if (row == focusedRow_) {
+  if (panelLook_ && row == focusedRow_) {
+    // A rounded band inside the panel.
+    const NSRect rowRect = MacViewUtil::ToNSRect(tableLayout_.GetRowRect(focusedRow_));
+    const NSRect band = NSInsetRect(rowRect, 3.0, 0.5);
+    [MacViewUtil::ToNSColor(style_.focused_background_color()) set];
+    [[NSBezierPath bezierPathWithRoundedRect:band xRadius:5.0 yRadius:5.0] fill];
+  } else if (panelLook_) {
+    // The panel's background shows through the rows.
+  } else if (row == focusedRow_) {
     // Draw focused background
     NSRect focusedRect = MacViewUtil::ToNSRect(tableLayout_.GetRowRect(focusedRow_));
     [MacViewUtil::ToNSColor(style_.focused_background_color()) set];
@@ -1281,7 +1418,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 }
 
 - (void)drawFooter {
-  if (!candidate_window_.has_footer()) {
+  if (panelLook_ || !candidate_window_.has_footer()) {
     return;
   }
   const mozc::Rect footerLogicalRect = tableLayout_.GetFooterRect();

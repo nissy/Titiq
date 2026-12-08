@@ -41,6 +41,7 @@
 #include "protocol/renderer_command.pb.h"
 #include "renderer/mac/CandidateController.h"
 #include "renderer/mac/live_reading.h"
+#include "renderer/renderer_style_config.h"
 #include "session/session.h"
 #include "session/session_handler.h"
 #include "zenz/zenz_unix_socket_path.h"
@@ -167,6 +168,11 @@ class ObservedRenderer : public mozc::renderer::mac::CandidateController {
       g_log << "  > ghost text \"" << command.ghost_text().text() << "\" at " << r.left() << ","
             << r.top() << "," << r.right() << "," << r.bottom() << std::endl;
     }
+    // As the renderer server does: the style follows the config and the
+    // appearance (light or dark) at each update.
+    if (command.type() == RendererCommand::UPDATE) {
+      mozc::renderer::UpdateRendererStyleFromConfig();
+    }
     return CandidateController::ExecCommand(command);
   }
 };
@@ -188,8 +194,20 @@ static bool g_manual = false;
   if (g_manual) g_log << "key " << event.keyCode << std::endl;
   if (![g_controller handleEvent:event client:self]) [super keyDown:event];
 }
+// The controller under test is this editor's only input method. Without
+// this, a key the controller passes on (as it does after 英数) would reach
+// the input source selected on the Mac, and the Mozcot installed there would
+// draw and learn from it.
+- (NSTextInputContext *)inputContext {
+  return nil;
+}
 - (NSString *)bundleIdentifier {
   return @"local.mozcot.LiveEditor";
+}
+// In an app this switches the Mac's input source. The editor leaves the Mac's
+// input sources alone and only notes the call.
+- (void)selectInputMode:(NSString *)mode {
+  g_log << "  > selectInputMode " << Str(mode) << std::endl;
 }
 - (NSUInteger)length {
   return g_silent_client ? 0 : self.string.length;
@@ -205,7 +223,20 @@ static bool g_manual = false;
 - (void)setMarkedText:(id)text selectedRange:(NSRange)r replacementRange:(NSRange)replacement {
   g_log << "  > setMarkedText \""
         << Str([text isKindOfClass:NSAttributedString.class] ? [text string] : text)
-        << "\" replace=" << Str(NSStringFromRange(replacement)) << std::endl;
+        << "\" replace=" << Str(NSStringFromRange(replacement))
+        << " selected=" << Str(NSStringFromRange(r)) << std::endl;
+  if ([text isKindOfClass:NSAttributedString.class]) {
+    // How the marked text is underlined: style and color of each run.
+    NSAttributedString *marked = text;
+    [marked enumerateAttributesInRange:NSMakeRange(0, marked.length)
+                               options:0
+                            usingBlock:^(NSDictionary *a, NSRange range, BOOL *) {
+                              g_log << "    underline " << Str(NSStringFromRange(range)) << " style="
+                                    << [a[NSUnderlineStyleAttributeName] integerValue] << " color="
+                                    << Str([a[NSUnderlineColorAttributeName] description])
+                                    << std::endl;
+                            }];
+  }
   [super setMarkedText:text selectedRange:r replacementRange:replacement];
 }
 - (void)insertText:(id)text replacementRange:(NSRange)replacement {
@@ -286,6 +317,7 @@ const std::map<std::string, int> &KeyCodes() {
   static const auto *codes = new std::map<std::string, int>{
       {"Enter", 36}, {"Tab", 48},    {"Space", 49}, {"Backspace", 51}, {"Escape", 53},
       {"Left", 123}, {"Right", 124}, {"Down", 125}, {"Up", 126},
+      {"Eisu", 102}, {"Kana", 104},
   };
   return *codes;
 }
@@ -312,14 +344,41 @@ void Post(int code, CGEventFlags flags = 0) {
 NSWindow *VisibleWindow(NSString *view_class) {
   for (NSWindow *w in NSApp.windows) {
     if (w.isVisible && w.alphaValue > 0 &&
-        [NSStringFromClass(w.contentView.class) isEqual:view_class])
+        [NSStringFromClass(w.contentView.class) isEqual:view_class]) {
+      // The panel's window holding only candidates shows no ruby.
+      if ([view_class isEqual:look::kRubyView] &&
+          [[w.contentView valueForKey:@"readingHidden"] boolValue])
+        continue;
       return w;
+    }
   }
   return nil;
 }
 
-// The text the correction window shows, read from its view.
+// Whether a view of |view_class| is on screen: a window's own view, or one
+// held inside another window (the suggestions in the panel).
+bool ViewShown(NSString *view_class) {
+  for (NSWindow *w in NSApp.windows) {
+    if (!w.isVisible || w.alphaValue == 0) continue;
+    NSMutableArray<NSView *> *views = [NSMutableArray arrayWithObject:w.contentView ?: [NSView new]];
+    while (views.count) {
+      NSView *view = views.lastObject;
+      [views removeLastObject];
+      if ([NSStringFromClass(view.class) isEqual:view_class] && !view.hiddenOrHasHiddenAncestor)
+        return true;
+      [views addObjectsFromArray:view.subviews];
+    }
+  }
+  return false;
+}
+
+// The text that names the correction: the line under the reading in the
+// panel, or the separate correction window.
 NSString *CorrectionText() {
+  if (NSWindow *ruby = VisibleWindow(look::kRubyView)) {
+    NSAttributedString *detail = [ruby.contentView valueForKey:@"detail_"];
+    if (detail.length) return detail.string;
+  }
   NSWindow *window = VisibleWindow(look::kCorrectionView);
   if (!window) return @"";
   NSAttributedString *label = [window.contentView valueForKey:@"label"];
@@ -506,14 +565,14 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       std::vector<std::string> got;
       for (int i = 0; i < w.candidate_size() && got.size() < rows.size(); ++i)
         got.push_back(w.candidate(i).value());
-      const bool shown = VisibleWindow(look::kCandidateView) != nil;
+      const bool shown = ViewShown(look::kCandidateView);
       Expect(shown && got == rows, at + "candidate window starts with " + Join(rows),
              (shown ? "" : "window hidden; ") + Join(got));
     } else if (k == "second_candidate") {
       // The second row of the visible window, where an offered correction sits.
       const auto &w = g_last.output().candidate_window();
       const std::string got = w.candidate_size() > 1 ? w.candidate(1).value() : "";
-      const bool shown = VisibleWindow(look::kCandidateView) != nil;
+      const bool shown = ViewShown(look::kCandidateView);
       Expect(shown && got == Str(v), at + "second candidate is " + Str(v),
              (shown ? "" : "window hidden; ") + got);
     } else if (k == "ruby") {
@@ -523,10 +582,23 @@ void RunChecks(NSDictionary *want, const std::string &label) {
         Expect(ruby && Str(ruby_text.string) == Str(v), at + "ruby shows " + Str(v),
                ruby ? Str(ruby_text.string) : "no ruby window");
       }
+    } else if (k == "reading_focus") {
+      // The part of the reading on the band of the selected candidate: the
+      // segment being converted. "" when there is none.
+      NSMutableString *focused = [NSMutableString string];
+      [ruby_text enumerateAttribute:mozc::renderer::mac::kReadingFocusAttributeName
+                            inRange:NSMakeRange(0, ruby_text.length)
+                            options:0
+                         usingBlock:^(id color, NSRange range, BOOL *) {
+                           if (color) [focused appendString:[ruby_text.string substringWithRange:range]];
+                         }];
+      const std::string got = Str(focused);
+      Expect(ruby && got == Str(v), at + "reading marks " + Str(v),
+             ruby ? got : "no ruby window");
     } else if (k == "correction_window") {
-      // The window below the composition that names the correction.
-      const bool shown = VisibleWindow(look::kCorrectionView) != nil;
-      const std::string got = shown ? Str(CorrectionText()) : "";
+      // The line (or window) below the composition that names the correction.
+      const std::string got = Str(CorrectionText());
+      const bool shown = !got.empty();
       if (v == NSNull.null) {
         Expect(!shown, at + "no correction window", got);
       } else {
@@ -535,7 +607,8 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       }
     } else if (k == "ghost_text") {
       // The continuation offered after a commit, in the ruby window. Its
-      // place is checked with it: it sits right above the caret.
+      // place is checked with it: it sits right below the caret (above it
+      // only at the bottom of the screen, which no scenario reaches).
       const std::string got = Str(ruby_text.string);
       if (v == NSNull.null) {
         // While composing, the ruby window holds the reading instead.
@@ -543,11 +616,11 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       } else {
         const NSRect caret = [g_editor firstRectForCharacterRange:g_editor.selectedRange
                                                       actualRange:nullptr];
-        const double gap = NSMinY(ruby.frame) - NSMaxY(caret);
+        const double gap = NSMinY(caret) - NSMaxY(ruby.frame);
         const bool placed = ruby && g_editor.markedRange.length == 0 && gap >= -1 &&
                             gap <= look::kMaxRubyGap && NSMinX(ruby.frame) <= NSMinX(caret) &&
                             NSMaxX(ruby.frame) > NSMinX(caret);
-        Expect(placed && got == Str(v), at + "ghost text above the caret is " + Str(v),
+        Expect(placed && got == Str(v), at + "ghost text below the caret is " + Str(v),
                !ruby ? "no ruby window"
                      : got + " at " + Str(NSStringFromRect(ruby.frame)) + ", caret " +
                            Str(NSStringFromRect(caret)));
@@ -608,14 +681,34 @@ void RunChecks(NSDictionary *want, const std::string &label) {
         Expect(!covers, at + cls + " does not cover the composition", RectText(w.frame));
       }
       if (ruby && !lines.empty()) {
+        // Above the first line, or below the last one (the panel).
         const NSRect first = lines.front();
-        const double gap = std::min(std::abs(NSMinY(ruby.frame) - NSMaxY(first)),
-                                    std::abs(NSMinY(first) - NSMaxY(ruby.frame)));
-        const bool beside = NSMaxX(ruby.frame) > NSMinX(first) &&
-                            NSMinX(ruby.frame) < NSMaxX(first) + look::kRubySlack;
+        const NSRect last = lines.back();
+        const double above = std::abs(NSMinY(ruby.frame) - NSMaxY(first));
+        const double under = std::abs(NSMinY(last) - NSMaxY(ruby.frame));
+        const NSRect line = under < above ? last : first;
+        const double gap = std::min(above, under);
+        const bool beside = NSMaxX(ruby.frame) > NSMinX(line) &&
+                            NSMinX(ruby.frame) < NSMaxX(line) + look::kRubySlack;
         Expect(gap <= look::kMaxRubyGap && beside, at + "ruby sits next to the composition",
                "gap=" + std::to_string(gap) + " ruby=" + RectText(ruby.frame) +
-                   " text=" + RectText(first));
+                   " text=" + RectText(line));
+      }
+    } else if (k == "below") {
+      // The one panel: every window of the input method is under the
+      // composition, none above it (the screen's bottom edge aside).
+      // Nothing may sit above the composition. With no composition (after
+      // a commit or Escape) there is nothing to check.
+      const auto lines = MarkedLineRects();
+      if (!lines.empty()) {
+        const NSRect last = lines.back();
+        for (NSWindow *w in NSApp.windows) {
+          if (!w.isVisible || w == g_host || w.alphaValue == 0) continue;
+          const std::string cls = Str(NSStringFromClass(w.contentView.class));
+          if (NS(cls) == nil || [NS(cls) isEqualToString:look::kShadowView]) continue;
+          Expect(NSMaxY(w.frame) <= NSMinY(last) + 1, at + cls + " is under the composition",
+                 RectText(w.frame) + " text=" + RectText(last));
+        }
       }
     } else if (k == "zenz_settled") {
       // Transport outcomes (socket_*, scorer_*, ...) mean Zenz never ran.
@@ -714,6 +807,29 @@ void ApplyConfig(NSDictionary *c) {
       g_config.set_learn_typing_corrections(on);
     } else if (k == "silent_client") {
       g_silent_client = on;
+    } else if (k == "status_indicator") {
+      g_config.set_show_conversion_status_indicator(on);
+    } else if (k == "status_placement") {
+      // auto, ruby_side, ruby_above, preedit_above or preedit_below.
+      static const std::map<std::string, mozc::config::Config::ConversionStatusIndicatorPlacement>
+          placements = {
+              {"auto", mozc::config::Config::CONVERSION_STATUS_AUTO},
+              {"ruby_side", mozc::config::Config::CONVERSION_STATUS_RUBY_SIDE},
+              {"ruby_above", mozc::config::Config::CONVERSION_STATUS_RUBY_ABOVE},
+              {"preedit_above", mozc::config::Config::CONVERSION_STATUS_PREEDIT_ABOVE},
+              {"preedit_below", mozc::config::Config::CONVERSION_STATUS_PREEDIT_BELOW},
+          };
+      const auto it = placements.find(Str([c[name] description]));
+      Expect(it != placements.end(), "unknown status placement " + Str([c[name] description]));
+      if (it != placements.end())
+        g_config.mutable_conversion_status_indicator_style()->set_placement(it->second);
+    } else if (k == "ruby_fixed_screen") {
+      g_config.set_ruby_window_placement_mode(on ? mozc::config::Config::RUBY_WINDOW_FIXED_SCREEN
+                                                 : mozc::config::Config::RUBY_WINDOW_FOLLOW_PREEDIT);
+    } else if (k == "dark") {
+      // The editor and the panels follow the app's appearance.
+      NSApp.appearance = [NSAppearance
+          appearanceNamed:on ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
     } else {
       Expect(false, "unknown config " + k);
     }

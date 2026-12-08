@@ -3400,6 +3400,12 @@ bool Session::SendKeyCompositionState(const commands::KeyEvent& binding_key,
     return DoNothing(command);
   }
 
+  // Live conversion: Space walks the list that is on screen, as Tab does.
+  if (live_conversion_pending_ && has_visible_suggestion &&
+      command_sequence.size() == 1 && command_sequence.front() == "Convert") {
+    command_sequence = {"PredictAndConvert"};
+  }
+
   return ExecuteCommandSequence(command_sequence, command);
 }
 
@@ -3452,6 +3458,11 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
          suggestion_sequence.front() == "PredictAndConvert")) {
       command_sequence = std::move(suggestion_sequence);
       result = true;
+    } else if (result && command_sequence.size() == 1 &&
+               command_sequence.front() == "ConvertNext") {
+      // Space walks the list that is on screen, as Tab does. → and ← then
+      // turn to the segments (see LeavePredictionForSegments).
+      command_sequence = {"PredictAndConvert"};
     }
   }
 
@@ -11421,9 +11432,43 @@ bool Session::Backspace(commands::Command* command) {
   return true;
 }
 
+bool Session::LeavePredictionForSegments(commands::Command* command,
+                                         bool focus_last) {
+  if (!(context_->state() & ImeContext::CONVERSION) ||
+      !context_->GetConfig().use_live_conversion() ||
+      !context_->converter().CheckState(EngineConverterInterface::PREDICTION)) {
+    return false;
+  }
+  // Convert the reading again, not the predicted sentence: what prediction
+  // added after it (such as を) is not part of the input.
+  context_->mutable_converter()->Cancel();
+  SetSessionState(ImeContext::COMPOSITION, context_.get());
+  ConversionPreferences preferences =
+      context_->converter().conversion_preferences();
+  preferences.prefer_zipcode_literal_top = true;
+  if (!context_->mutable_converter()->Convert(
+          context_->composer(), context_->client_context(), preferences)) {
+    command->mutable_output()->set_consumed(true);
+    OutputComposition(command);
+    return true;
+  }
+  SetSessionState(ImeContext::CONVERSION, context_.get());
+  if (focus_last) {
+    context_->mutable_converter()->SegmentFocusLast();
+  }
+  // The segment's candidates replace the prediction list at once.
+  context_->mutable_converter()->SetCandidateListVisible(true);
+  command->mutable_output()->set_consumed(true);
+  Output(command);
+  return true;
+}
+
 bool Session::SegmentFocusRight(commands::Command* command) {
   if (!(context_->state() & (ImeContext::CONVERSION))) {
     return DoNothing(command);
+  }
+  if (LeavePredictionForSegments(command, false)) {
+    return true;
   }
   command->mutable_output()->set_consumed(true);
   context_->mutable_converter()->SegmentFocusRight();
@@ -11444,6 +11489,9 @@ bool Session::SegmentFocusLast(commands::Command* command) {
 bool Session::SegmentFocusLeft(commands::Command* command) {
   if (!(context_->state() & (ImeContext::CONVERSION))) {
     return DoNothing(command);
+  }
+  if (LeavePredictionForSegments(command, true)) {
+    return true;
   }
   command->mutable_output()->set_consumed(true);
   context_->mutable_converter()->SegmentFocusLeft();

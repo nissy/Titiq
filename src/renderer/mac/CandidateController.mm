@@ -181,9 +181,24 @@ bool CandidateController::ShowGhostText() {
   // An offer belongs to the caret: the reading's fixed place on the screen
   // is not for it.
   ruby_window_->SetFixedLayoutBounds(0, 0);
-  if (!ruby_window_->Update(reading, style) ||
-      !AlignRubyWindow(nullptr, /*may_be_fixed=*/false)) {
+  ruby_window_->ClearPanel();
+  if (!ruby_window_->Update(reading, style)) {
     return false;
+  }
+  if (IsVerticalWriting(writing_direction_)) {
+    if (!AlignRubyWindow(nullptr, /*may_be_fixed=*/false)) return false;
+  } else {
+    // Under the caret, where the panel of a composition would start.
+    const mozc::Rect caret(box.left(), box.top() - GetBaseScreenHeight(),
+                           box.right() - box.left(), box.bottom() - box.top());
+    mozc::Rect rect;
+    bool below = true;
+    if (!WindowUtil::GetPanelWindowRect(caret, ruby_window_->GetWindowSize(),
+                                        ruby_window_->GetCompositionGap(),
+                                        GetNearestDisplayRect(caret), &rect, &below)) {
+      return false;
+    }
+    ruby_window_->MoveWindow(OriginPointInCocoaCoord(rect));
   }
   candidate_window_->Hide();
   cascading_window_->Hide();
@@ -206,6 +221,9 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     return false;
   }
   command_.CopyFrom(command);
+  candidates_in_panel_ = false;
+  status_in_panel_ = false;
+  list_only_panel_ = false;
   // Resolve the host writing direction before any candidate window performs
   // layout, then propagate that exact snapshot to both candidate windows.
   writing_direction_ = ResolveWritingDirection(command_);
@@ -268,6 +286,8 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
   }
 
   if (command_.has_output() && command_.output().live_conversion()) {
+    if (ShowLivePanel(/*with_suggestions=*/true)) return true;
+    ruby_window_->ClearPanel();
     const bool has_passive_suggestion =
         command_.output().has_candidate_window() &&
         IsPassiveSuggestionCandidateWindow(
@@ -341,9 +361,11 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     cascading_window_->Hide();
     infolist_window_->Hide();
     has_candidate_rect_ = false;
+    if (ShowLivePanel(/*with_suggestions=*/false)) return true;
 
     const RendererStyleHandler::RubyWindowStyle ruby_style =
         RendererStyleHandler::GetRubyWindowStyle();
+    ruby_window_->ClearPanel();
     if (ruby_style.enabled &&
         ruby_window_->Update(BuildLiveReading(command_.output()), ruby_style) &&
         AlignRubyWindow(nullptr)) {
@@ -355,11 +377,24 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     return true;
   }
 
-  ruby_window_->Hide();
-
   if (!command_.has_output() ||
       !command_.output().has_candidate_window() ||
       command_.output().candidate_window().candidate_size() == 0) {
+    // A composition with no list still gets the panel under it: the reading
+    // (with the segment being converted marked) and the conversion status.
+    if (command_.has_output() && command_.output().preedit().segment_size() > 0) {
+      bool converting = false;
+      for (const auto &segment : command_.output().preedit().segment()) {
+        converting |= segment.annotation() == commands::Preedit::Segment::HIGHLIGHT;
+      }
+      if (ShowPanel(/*with_suggestions=*/false, converting)) {
+        cascading_window_->Hide();
+        infolist_window_->Hide();
+        return true;
+      }
+      ruby_window_->ClearPanel();
+    }
+    ruby_window_->Hide();
     candidate_window_->Hide();
     cascading_window_->Hide();
     infolist_window_->Hide();
@@ -367,8 +402,6 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     UpdateConversionStatus();
     return true;
   }
-
-  candidate_window_->SetCandidateWindow(command_.output().candidate_window());
 
   bool cascading_visible = false;
   if (command_.output().has_candidate_window() &&
@@ -385,8 +418,14 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     infolist_visible = true;
   }
 
-  AlignWindows();
-  candidate_window_->Show();
+  // The candidates go into the panel's window; the windows of their own are
+  // for vertical writing.
+  if (!ShowCandidatePanel()) {
+    ruby_window_->Hide();
+    candidate_window_->SetCandidateWindow(command_.output().candidate_window());
+    AlignWindows();
+    candidate_window_->Show();
+  }
   if (cascading_visible) {
     cascading_window_->Show();
   } else {
@@ -419,12 +458,14 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
 void CandidateController::UpdateConversionStatus() {
   // Match the ruby overlay: passive suggestions may accompany live
   // composition, but focused candidate lists take precedence.
-  if (candidate_window_->IsVisible() &&
+  if (CandidatesShown() &&
       (!command_.has_output() ||
        ShouldHideConversionStatusForCandidate(command_.output(), true))) {
     conversion_status_window_->Hide();
     return;
   }
+  // Already placed in the panel's reading row.
+  if (status_in_panel_ && ruby_window_->IsVisible()) return;
   if (!conversion_status_window_->Update(
           command_, IsVerticalWriting(writing_direction_)) ||
       !command_.has_preedit_rectangle()) {
@@ -451,7 +492,8 @@ void CandidateController::UpdateConversionStatus() {
   }
   mozc::Rect ruby_rect;
   const mozc::Rect *ruby_ptr = nullptr;
-  if (ruby_window_->IsVisible()) {
+  // The panel's window holding only candidates is a candidate window here.
+  if (ruby_window_->IsVisible() && !list_only_panel_) {
     // RubyWindow uses Cocoa bottom-left coordinates.
     const NSRect frame = ruby_window_->GetWindowFrame();
     ruby_rect = RectInMozcCoord(frame);
@@ -462,7 +504,7 @@ void CandidateController::UpdateConversionStatus() {
   // AlignWindows() stores the actual candidate geometry in candidate_rect_.
   // Do not pass a fresh empty rectangle: passive suggestions remain visible
   // with the status and must be excluded from placement.
-  const mozc::Rect* obstacle = has_candidate_rect_ && candidate_window_->IsVisible()
+  const mozc::Rect* obstacle = has_candidate_rect_ && CandidatesShown()
       ? &candidate_rect_ : nullptr;
   mozc::Rect target;
   if (!PlaceConversionStatusIndicator(preedit, ruby_ptr, obstacle, display,
@@ -535,7 +577,13 @@ void CandidateController::AlignWindows(const mozc::Rect *keep_clear) {
   candidate_rect_ = candidate_rect;
   has_candidate_rect_ = true;
   candidate_window_->MoveWindow(OriginPointInCocoaCoord(candidate_rect));
+  AlignSubWindows(candidate_rect, preedit_rect, display_rect);
+}
 
+void CandidateController::AlignSubWindows(const mozc::Rect &candidate_rect,
+                                          const mozc::Rect &preedit_rect,
+                                          const mozc::Rect &display_rect) {
+  const bool is_vertical = IsVerticalWriting(writing_direction_);
   // Align infolist window. In vertical writing, keep the usage window on
   // the outside of the candidate/preedit pair so it cannot cover the active
   // composition. Horizontal writing preserves the historical placement.
@@ -577,6 +625,233 @@ void CandidateController::AlignWindows(const mozc::Rect *keep_clear) {
                 focused_rect, cascading_window_->GetWindowSize(),
                 mozc::Point(0, 0), display_rect);
   cascading_window_->MoveWindow(OriginPointInCocoaCoord(cascading_rect));
+}
+
+bool CandidateController::ShowLivePanel(bool with_suggestions) {
+  return ShowPanel(with_suggestions, /*conversion=*/false);
+}
+
+bool CandidateController::ShowPanel(bool with_suggestions, bool conversion) {
+  const commands::Output &output = command_.output();
+  const auto config = config::ConfigHandler::GetSharedConfig();
+  const RendererStyleHandler::RubyWindowStyle ruby_style =
+      RendererStyleHandler::GetRubyWindowStyle();
+  // A ruby turned off or put at a fixed place on the screen keeps the
+  // separate windows, and so does vertical writing.
+  if (config == nullptr || !ruby_style.enabled || IsVerticalWriting(writing_direction_) ||
+      !command_.has_preedit_rectangle() ||
+      config->ruby_window_placement_mode() == config::Config::RUBY_WINDOW_FIXED_SCREEN) {
+    return false;
+  }
+  LiveReading reading;
+  // Without live conversion the composition is its own reading; the row
+  // still holds the conversion status, so every state has the same panel.
+  if (conversion || (!output.live_conversion() && !output.pre_live_conversion_reading())) {
+    // The reading of the whole composition stays above the candidates. With
+    // more than one segment, the reading of the one being converted is
+    // marked (see kReadingFocusAttributeName).
+    const bool segmented = output.preedit().segment_size() > 1;
+    NSUInteger units = 0;
+    for (const auto &segment : output.preedit().segment()) {
+      const std::string &key = segment.key().empty() ? segment.value() : segment.key();
+      const NSUInteger length =
+          [[NSString alloc] initWithBytes:key.data() length:key.size() encoding:NSUTF8StringEncoding]
+              .length;
+      if (segmented && segment.annotation() == commands::Preedit::Segment::HIGHLIGHT) {
+        reading.focus = NSMakeRange(units, length);
+      }
+      units += length;
+      reading.text.append(key);
+    }
+  } else {
+    reading = BuildLiveReading(output);
+  }
+  if (reading.text.empty()) return false;
+
+  // The list under the reading: the suggestions while typing, or the
+  // candidates being chosen.
+  const bool has_passive_suggestion =
+      with_suggestions && output.has_candidate_window() &&
+      output.candidate_window().candidate_size() > 0 &&
+      (conversion || IsPassiveSuggestionCandidateWindow(output.candidate_window()));
+  // The correction line is shown when the correction window would be.
+  NSString *detail = reading.detail && command_.has_correction_rectangle() &&
+                             config->show_live_correction_window()
+                         ? reading.detail
+                         : nil;
+
+  // The conversion status sits at the end of the reading line when it
+  // would go beside the ruby; other placements keep their own place.
+  const auto placement = config->conversion_status_indicator_style().placement();
+  const bool status_in_panel = placement == config::Config::CONVERSION_STATUS_AUTO ||
+                               placement == config::Config::CONVERSION_STATUS_RUBY_SIDE;
+  // In the panel it covers nothing, so it stays while candidates are chosen.
+  const bool status_shown =
+      status_in_panel &&
+      (conversion || !ShouldHideConversionStatusForCandidate(output, has_passive_suggestion)) &&
+      conversion_status_window_->Update(command_, /*vertical=*/false);
+  const mozc::Size status_size =
+      status_shown ? conversion_status_window_->GetWindowSize() : mozc::Size(0, 0);
+  constexpr int kStatusSpacing = 8;
+
+  const CGFloat inset = PanelLeadingInset(ruby_style);
+  int candidate_width = 0;
+  if (has_passive_suggestion) {
+    candidate_window_->SetCandidateWindow(output.candidate_window(), 0, inset);
+    candidate_width = candidate_window_->GetWindowSize().width;
+  }
+  ruby_window_->SetPanel(detail, status_shown ? status_size.width + kStatusSpacing : 0,
+                         candidate_width);
+  if (!ruby_window_->Update(reading, ruby_style)) {
+    ruby_window_->ClearPanel();
+    return false;
+  }
+  const mozc::Size ruby_size = ruby_window_->GetWindowSize();
+  if (has_passive_suggestion && ruby_size.width > candidate_width) {
+    candidate_window_->SetCandidateWindow(output.candidate_window(), ruby_size.width, inset);
+  }
+  const mozc::Size candidate_size =
+      has_passive_suggestion ? candidate_window_->GetWindowSize() : mozc::Size(0, 0);
+
+  // Under the whole composition, also when it wraps onto more lines. In
+  // conversion too: the panel stays put while the focus moves between
+  // segments, and the marked reading shows which segment the list is for.
+  mozc::Rect anchor(command_.preedit_rectangle().left(),
+                    command_.preedit_rectangle().top() - GetBaseScreenHeight(),
+                    command_.preedit_rectangle().right() - command_.preedit_rectangle().left(),
+                    command_.preedit_rectangle().bottom() - command_.preedit_rectangle().top());
+  if (command_.has_conversion_status_preedit_bounds()) {
+    const auto &box = command_.conversion_status_preedit_bounds();
+    if (box.right() > box.left() && box.bottom() > box.top()) {
+      anchor = mozc::Rect(box.left(), box.top() - GetBaseScreenHeight(), box.right() - box.left(),
+                          box.bottom() - box.top());
+    }
+  }
+  const mozc::Size total(std::max(ruby_size.width, candidate_size.width),
+                         ruby_size.height + candidate_size.height);
+  mozc::Rect panel;
+  bool below = true;
+  const mozc::Rect display = GetNearestDisplayRect(anchor);
+  if (!WindowUtil::GetPanelWindowRect(anchor, total, ruby_window_->GetCompositionGap(), display,
+                                      &panel, &below)) {
+    ruby_window_->ClearPanel();
+    return false;
+  }
+  // One window: the reading is the row next to the composition and the
+  // suggestions, put into the same window, are on the far side of it.
+  const mozc::Rect reading_rect(panel.Left(),
+                                below ? panel.Top() : panel.Bottom() - ruby_size.height,
+                                ruby_size.width, ruby_size.height);
+  const mozc::Rect candidate_rect(panel.Left(),
+                                  below ? reading_rect.Bottom() : panel.Top(),
+                                  candidate_size.width, candidate_size.height);
+
+  if (!conversion) {
+    cascading_window_->Hide();
+    infolist_window_->Hide();
+  }
+  if (correction_window_->IsVisible()) correction_window_->Hide();
+  ruby_window_->SetJoinEdge(has_passive_suggestion ? (below ? 1 : 2) : 0);
+  NSView *suggestions = nil;
+  if (has_passive_suggestion) {
+    candidate_window_->SetJoinEdge(below ? 1 : 2);
+    suggestions = candidate_window_->TakeViewForPanel();
+  } else {
+    candidate_window_->Hide();
+  }
+  if (suggestions != nil) {
+    candidates_in_panel_ = true;
+    ruby_window_->AttachView(
+        suggestions, NSMakeSize(candidate_size.width, candidate_size.height), below);
+    candidate_rect_ = candidate_rect;
+    has_candidate_rect_ = true;
+    // Sub-candidates and usages open beside the list, as from its own window.
+    if (conversion) AlignSubWindows(candidate_rect, anchor, display);
+  } else {
+    has_candidate_rect_ = false;
+  }
+  ruby_window_->MoveWindow(OriginPointInCocoaCoord(
+      mozc::Rect(panel.Left(), panel.Top(), ruby_window_->GetWindowSize().width,
+                 ruby_window_->GetWindowSize().height)));
+  ruby_window_->Show();
+
+  if (status_shown) {
+    const int padding = static_cast<int>(std::ceil(ruby_window_->GetHorizontalPadding()));
+    const int middle = static_cast<int>(std::lround(ruby_window_->GetFirstLineMiddle()));
+    const mozc::Rect status_rect(reading_rect.Right() - padding - status_size.width,
+                                 reading_rect.Top() + middle - status_size.height / 2,
+                                 status_size.width, status_size.height);
+    conversion_status_window_->MoveWindow(OriginPointInCocoaCoord(status_rect));
+    if (!conversion_status_window_->IsVisible()) conversion_status_window_->Show();
+    status_in_panel_ = true;
+  } else if (status_in_panel) {
+    conversion_status_window_->Hide();
+  } else {
+    UpdateConversionStatus();
+  }
+  return true;
+}
+
+bool CandidateController::CandidatesShown() {
+  return candidate_window_->IsVisible() || (candidates_in_panel_ && ruby_window_->IsVisible());
+}
+
+bool CandidateController::ShowCandidatePanel() {
+  if (IsVerticalWriting(writing_direction_) || !command_.has_preedit_rectangle()) {
+    return false;
+  }
+  // Choosing candidates: the reading stays above them, as while typing.
+  if (command_.output().candidate_window().has_focused_index() &&
+      ShowPanel(/*with_suggestions=*/true, /*conversion=*/true)) {
+    return true;
+  }
+  // Suggestions while typing without live conversion: under the reading
+  // row, which holds the conversion status, as with live conversion.
+  if (!command_.output().candidate_window().has_focused_index() &&
+      ShowPanel(/*with_suggestions=*/true, /*conversion=*/false)) {
+    return true;
+  }
+  const RendererStyleHandler::RubyWindowStyle ruby_style =
+      RendererStyleHandler::GetRubyWindowStyle();
+  const commands::CandidateWindow &candidates = command_.output().candidate_window();
+  candidate_window_->SetCandidateWindow(candidates, 0, PanelLeadingInset(ruby_style));
+  const mozc::Size size = candidate_window_->GetWindowSize();
+  const RendererStyleHandler::RendererStyleType style_type =
+      RendererStyleHandler::GetRendererStyleTypeForCandidateWindow(candidates);
+  const RendererStyleHandler::CandidateWindowEffectStyle effect =
+      RendererStyleHandler::GetCandidateWindowEffectStyle(style_type);
+  ruby_window_->ShowListOnly(
+      ruby_style, effect.opacity_percent,
+      static_cast<CGFloat>(RendererStyleHandler::GetCandidateWindowCornerRadius(style_type)),
+      effect.shadow);
+
+  // Under the composition (in conversion, the focused segment), where the
+  // panel with a reading starts.
+  const mozc::Rect anchor(
+      command_.preedit_rectangle().left(),
+      command_.preedit_rectangle().top() - GetBaseScreenHeight(),
+      command_.preedit_rectangle().right() - command_.preedit_rectangle().left(),
+      command_.preedit_rectangle().bottom() - command_.preedit_rectangle().top());
+  const mozc::Rect display = GetNearestDisplayRect(anchor);
+  mozc::Rect panel;
+  bool below = true;
+  NSView *list = nil;
+  if (!WindowUtil::GetPanelWindowRect(anchor, size, ruby_window_->GetCompositionGap(), display,
+                                      &panel, &below) ||
+      (list = candidate_window_->TakeViewForPanel()) == nil) {
+    ruby_window_->ClearPanel();
+    return false;
+  }
+  ruby_window_->AttachView(list, NSMakeSize(size.width, size.height), /*below=*/true);
+  ruby_window_->MoveWindow(OriginPointInCocoaCoord(panel));
+  ruby_window_->Show();
+  if (correction_window_->IsVisible()) correction_window_->Hide();
+  candidates_in_panel_ = true;
+  list_only_panel_ = true;
+  candidate_rect_ = panel;
+  has_candidate_rect_ = true;
+  AlignSubWindows(panel, anchor, display);
+  return true;
 }
 
 bool CandidateController::AlignRubyWindow(

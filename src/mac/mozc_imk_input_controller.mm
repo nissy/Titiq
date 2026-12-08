@@ -92,6 +92,15 @@ using SetOfString = std::set<std::string, std::less<>>;
 @end
 
 namespace {
+
+// markForStyle gives fixed near-black underline colors, which vanish on a
+// dark background. System colors follow the app's light or dark look where
+// the app draws them.
+NSDictionary *WithUnderlineColor(NSDictionary *attributes, NSColor *color) {
+  NSMutableDictionary *result = [attributes mutableCopy];
+  result[NSUnderlineColorAttributeName] = color;
+  return result;
+}
 // Global object used as a singleton used as a proxy to receive messages from
 // the renderer process.
 RendererReceiver *gRendererReceiver = nil;
@@ -912,21 +921,23 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   cursorPosition_ = -1;
   useUnspecifiedSelectionRange_ = false;
   if (preedit != nullptr) {
-    NSDictionary *highlightAttributes =
-        [self markForStyle:kTSMHiliteSelectedConvertedText
-                   atRange:NSMakeRange(NSNotFound, 0)];
-    NSDictionary *underlineAttributes =
-        [self markForStyle:kTSMHiliteConvertedText
-                   atRange:NSMakeRange(NSNotFound, 0)];
+    // The thick line has the color of the text, the thin one a lighter gray.
+    NSDictionary *highlightAttributes = WithUnderlineColor(
+        [self markForStyle:kTSMHiliteSelectedConvertedText atRange:NSMakeRange(NSNotFound, 0)],
+        NSColor.textColor);
+    NSDictionary *underlineAttributes = WithUnderlineColor(
+        [self markForStyle:kTSMHiliteConvertedText atRange:NSMakeRange(NSNotFound, 0)],
+        NSColor.tertiaryLabelColor);
 
     for (size_t i = 0; i < preedit->segment_size(); ++i) {
       const Preedit::Segment &seg = preedit->segment(static_cast<int32_t>(i));
-      NSDictionary *attributes = nil;
-      if (!live_conversion) {
-        attributes = (seg.annotation() == Preedit::Segment::HIGHLIGHT)
-                         ? highlightAttributes
-                         : underlineAttributes;
-      }
+      // Live conversion shows a thin underline under the whole text, so that
+      // it is not taken for committed text. The thick one is for the part
+      // the next key changes (a focused segment or prediction).
+      NSDictionary *attributes =
+          (!live_conversion && seg.annotation() == Preedit::Segment::HIGHLIGHT)
+              ? highlightAttributes
+              : underlineAttributes;
       NSString *seg_string = [NSString stringWithUTF8String:seg.value().c_str()];
       NSAttributedString *seg_attributed_string =
           [[NSAttributedString alloc] initWithString:seg_string attributes:attributes];

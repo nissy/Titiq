@@ -210,8 +210,10 @@ commands::CandidateWindow ExampleCandidates(commands::Category category,
     if (!_ruby) _ruby = CreateRubyView();
     const auto layout = LayoutRubyContent(_ruby, "なっております。", _styles.continuation, false, 0, 0);
     const mozc::Rect caret(preedit.Right(), preedit.Top(), 0, preedit.Height());
-    if (WindowUtil::GetRubyWindowRect(caret, mozc::Size(layout.body.size.width, layout.body.size.height),
-                                      layout.composition_gap, area, nullptr, &ruby_rect)) {
+    // Under the caret, as the renderer places it in horizontal writing.
+    bool below = true;
+    if (WindowUtil::GetPanelWindowRect(caret, mozc::Size(layout.body.size.width, layout.body.size.height),
+                                       layout.composition_gap, area, &ruby_rect, &below)) {
       _rubyBody.hidden = NO;
       [_rubyBody show:_ruby rect:ruby_rect layout:layout.body scale:scale];
     }

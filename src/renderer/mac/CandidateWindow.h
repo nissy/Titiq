@@ -58,10 +58,24 @@ class CandidateWindow : public RendererBaseWindow {
   void SetSendCommandInterface(
       client::SendCommandInterface *send_command_interface);
   void SetWritingDirection(WritingDirection writing_direction);
-  void SetCandidateWindow(const commands::CandidateWindow &candidate_window);
+  // A positive |minimum_width| (Cocoa points) widens a horizontal window to
+  // at least that width. A |panel_inset| of 0 or more gives the candidates
+  // the look of the input panel, with their text that far from the leading
+  // edge (see CandidateView setPanelLookWithLeadingInset:).
+  void SetCandidateWindow(const commands::CandidateWindow &candidate_window,
+                          int minimum_width = 0, CGFloat panel_inset = -1);
 
   // Layout-independent geometry consumed by CandidateController. CandidateView
   // decides whether these values come from the horizontal or vertical engine.
+  // The edge joined to the reading of the panel: 0 none, 1 top, 2 bottom.
+  // SetCandidateWindow resets it to 0.
+  void SetJoinEdge(int join_edge);
+  // The view laid out by the last SetCandidateWindow, for the reading's
+  // window to hold (RubyWindow::AttachView); this window is hidden. Show()
+  // takes the view back.
+  NSView* TakeViewForPanel();
+  void Show() override;
+
   mozc::Point GetCandidateAnchorOffset() const;
   mozc::Rect GetCascadingAnchorRect(size_t row) const;
 
@@ -70,6 +84,7 @@ class CandidateWindow : public RendererBaseWindow {
   void ResetView();
   mozc::client::SendCommandInterface *command_sender_;
   WritingDirection writing_direction_;
+  NSUInteger content_autoresizing_mask_ = 0;
 };
 
 }  // namespace mac

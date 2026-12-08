@@ -163,7 +163,7 @@ struct AppearancePage: View {
                 .accessibilityLabel("横書きの" + (ruby ? "ルビ" : continuation ? "予測" : window == "suggest"
                                                   ? "サジェスト" : "候補") + "のプレビュー")
             if continuation {
-                Text("確定した直後に、文の続きをカーソルの上に出すウィンドウです。カスタム以外の配色では、字と枠を薄くして表示します。")
+                Text("確定した直後に、文の続きをカーソルの下に出すウィンドウです。カスタム以外の配色では、字と枠を薄くして表示します。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Divider()

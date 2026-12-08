@@ -873,5 +873,55 @@ TEST_F(WindowUtilTest, FixedRubyRejectsOversizeOrInvalidGeometry) {
       Point(0, 0), nullptr));
 }
 
+TEST(WindowUtilPanelTest, PanelGoesBelowTheComposition) {
+  const Rect area(0, 0, 1000, 800);
+  Rect rect;
+  bool below = false;
+  ASSERT_TRUE(WindowUtil::GetPanelWindowRect(Rect(100, 200, 80, 20),
+                                             Size(150, 60), 4, area, &rect,
+                                             &below));
+  EXPECT_TRUE(below);
+  EXPECT_EQ(rect.Left(), 100);
+  EXPECT_EQ(rect.Top(), 224);
+  EXPECT_EQ(rect.Width(), 150);
+  EXPECT_EQ(rect.Height(), 60);
+}
+
+TEST(WindowUtilPanelTest, PanelGoesAboveAtTheBottomEdge) {
+  const Rect area(0, 0, 1000, 800);
+  Rect rect;
+  bool below = true;
+  ASSERT_TRUE(WindowUtil::GetPanelWindowRect(Rect(100, 760, 80, 20),
+                                             Size(150, 60), 4, area, &rect,
+                                             &below));
+  EXPECT_FALSE(below);
+  EXPECT_EQ(rect.Left(), 100);
+  EXPECT_EQ(rect.Top(), 696);
+  EXPECT_EQ(rect.Width(), 150);
+  EXPECT_EQ(rect.Height(), 60);
+}
+
+TEST(WindowUtilPanelTest, PanelStaysInsideTheRightEdge) {
+  const Rect area(-500, 0, 1000, 800);
+  Rect rect;
+  bool below = false;
+  ASSERT_TRUE(WindowUtil::GetPanelWindowRect(Rect(450, 100, 30, 20),
+                                             Size(150, 60), 4, area, &rect,
+                                             &below));
+  EXPECT_EQ(rect.Left(), 350);
+  EXPECT_EQ(rect.Top(), 124);
+  EXPECT_EQ(rect.Width(), 150);
+  EXPECT_EQ(rect.Height(), 60);
+}
+
+TEST(WindowUtilPanelTest, PanelFailsWithoutRoom) {
+  Rect rect;
+  bool below = false;
+  EXPECT_FALSE(WindowUtil::GetPanelWindowRect(Rect(0, 30, 30, 20),
+                                              Size(150, 60), 4,
+                                              Rect(0, 0, 1000, 100), &rect,
+                                              &below));
+}
+
 }  // namespace renderer
 }  // namespace mozc

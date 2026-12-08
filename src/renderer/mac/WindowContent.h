@@ -30,7 +30,8 @@ NSColor *CorrectionTextColor(NSColor *background);
 RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
                                     const RendererStyleHandler::RubyWindowStyle &appearance,
                                     bool vertical, int maximum_width, int maximum_height,
-                                    const std::vector<NSRange> &highlights = {});
+                                    const std::vector<NSRange> &highlights = {},
+                                    NSRange focus = NSMakeRange(NSNotFound, 0));
 
 NSView *CreateStatusView();
 WindowContentLayout LayoutStatusContent(NSView *view, ConversionDisplayStatus state,
