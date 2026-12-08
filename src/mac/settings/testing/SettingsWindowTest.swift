@@ -53,7 +53,7 @@ final class SettingsWindow {
 
     func picker() throws -> NSSegmentedControl {
         try XCTUnwrap(controls(NSSegmentedControl.self).first {
-            $0.segmentCount == 3 && $0.label(forSegment: 2) == "ルビウィンドウ"
+            $0.segmentCount == 4 && $0.label(forSegment: 2) == "ルビウィンドウ"
         })
     }
 

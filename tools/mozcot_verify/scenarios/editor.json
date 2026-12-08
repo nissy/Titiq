@@ -151,5 +151,135 @@
       {"check": {"marked": "下しあ", "second_candidate": "ください", "correction": [], "correction_window": null, "layout": true}, "label": "offered as suggestion"},
       {"capture": "suggested"}
     ]
+  },
+  {
+    "name": "continuation_accepted",
+    "description": "With the prediction on, Zenz is asked how the composed text goes on. After the commit its answer is offered in the ruby window above the caret, and Tab puts it into the document.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "continuation": true},
+    "steps": [
+      {"type": "itumoosewani"},
+      {"wait_zenz": 15},
+      {"wait": 1},
+      {"check": {"ghost_text": null}, "label": "composing"},
+      {"capture": "composing"},
+      {"key": "Enter"},
+      {"check": {"text": "いつもお世話に", "ghost_text": "なっております。"}, "label": "committed"},
+      {"capture": "committed"},
+      {"key": "Tab"},
+      {"check": {"text": "いつもお世話になっております。", "ghost_text": null}, "label": "accepted"},
+      {"capture": "accepted"}
+    ]
+  },
+  {
+    "name": "continuation_declined",
+    "description": "The offered continuation is not part of the document. Escape takes it away and nothing else; a typed key takes it away and is typed.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "continuation": true},
+    "steps": [
+      {"type": "itumoosewani"},
+      {"wait_zenz": 15},
+      {"wait": 1},
+      {"key": "Enter"},
+      {"check": {"text": "いつもお世話に", "ghost_text": "なっております。"}, "label": "committed"},
+      {"key": "Escape"},
+      {"check": {"text": "いつもお世話に", "ghost_text": null}, "label": "declined"},
+      {"key": "Tab"},
+      {"check": {"text": "いつもお世話に\t", "ghost_text": null}, "label": "Tab is the application's again"}
+    ]
+  },
+  {
+    "name": "continuation_typed_over",
+    "description": "Typing on takes the offered continuation away, and the key is typed as usual.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "continuation": true},
+    "steps": [
+      {"type": "itumoosewani"},
+      {"wait_zenz": 15},
+      {"wait": 1},
+      {"key": "Enter"},
+      {"check": {"text": "いつもお世話に", "ghost_text": "なっております。"}, "label": "committed"},
+      {"type": "n"},
+      {"check": {"ghost_text": null}, "label": "typed over"},
+      {"key": "Backspace"},
+      {"check": {"text": "いつもお世話に", "ghost_text": null}, "label": "not offered again by itself"}
+    ]
+  },
+  {
+    "name": "continuation_caret_moved",
+    "description": "The continuation belongs where it was offered. Once the document changed without the input method (a click, a paste), Tab is the application's again.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "continuation": true},
+    "steps": [
+      {"type": "itumoosewani"},
+      {"wait_zenz": 15},
+      {"wait": 1},
+      {"key": "Enter"},
+      {"check": {"text": "いつもお世話に", "ghost_text": "なっております。"}, "label": "committed"},
+      {"insert": "。"},
+      {"key": "Tab"},
+      {"check": {"text": "いつもお世話に。\t", "ghost_text": null}, "label": "Tab after the caret moved"}
+    ]
+  },
+  {
+    "name": "continuation_declined_is_remembered",
+    "description": "Escape is the user's word about that continuation. Once may be a slip; after the second time it is not offered again after the same text, in the same place.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "continuation": true},
+    "steps": [
+      {"type": "arigatou"},
+      {"wait_zenz": 15},
+      {"wait": 1},
+      {"key": "Enter"},
+      {"check": {"ghost_text": "ございます。"}, "label": "offered"},
+      {"key": "Escape"},
+      {"key": "Backspace", "repeat": 5},
+      {"check": {"text": ""}, "label": "document empty again"},
+      {"type": "arigatou"},
+      {"wait_zenz": 15},
+      {"wait": 1},
+      {"key": "Enter"},
+      {"check": {"text": "ありがとう", "ghost_text": "ございます。"}, "label": "offered again after one Escape"},
+      {"key": "Escape"},
+      {"key": "Backspace", "repeat": 5},
+      {"type": "arigatou"},
+      {"wait_zenz": 15},
+      {"wait": 1},
+      {"key": "Enter"},
+      {"check": {"text": "ありがとう", "ghost_text": null}, "label": "not offered after the second Escape"}
+    ]
+  },
+  {
+    "name": "continuation_taken_is_remembered",
+    "description": "A continuation taken with Tab is offered again after the same text.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "continuation": true},
+    "steps": [
+      {"type": "arigatou"},
+      {"wait_zenz": 15},
+      {"wait": 1},
+      {"key": "Enter"},
+      {"key": "Tab"},
+      {"check": {"text": "ありがとうございます。"}, "label": "taken"},
+      {"key": "Enter"},
+      {"type": "arigatou"},
+      {"wait_zenz": 15},
+      {"wait": 1},
+      {"key": "Enter"},
+      {"check": {"ghost_text": "ございます。"}, "label": "offered again, whatever Zenz says here"}
+    ]
+  },
+  {
+    "name": "continuation_off",
+    "description": "The prediction is off by default: nothing is offered after a commit, and Tab stays the application's.",
+    "requires": ["zenz"],
+    "config": {"zenz": true},
+    "steps": [
+      {"type": "itumoosewani"},
+      {"wait_zenz": 15},
+      {"wait": 1},
+      {"key": "Enter"},
+      {"check": {"text": "いつもお世話に", "ghost_text": null}, "label": "committed"}
+    ]
   }
 ]

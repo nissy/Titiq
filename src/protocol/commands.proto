@@ -475,6 +475,10 @@ message SessionCommand {
     // Explicit user preference; does not commit a candidate.
     PIN_CANDIDATE = 32;
     UNPIN_CANDIDATE = 33;
+
+    // What the user did with the continuation offered after a commit (see
+    // Output.zenz_continuation): took it, or declined it explicitly.
+    ZENZ_CONTINUATION_FEEDBACK = 34;
   }
   required CommandType type = 1;
 
@@ -521,6 +525,10 @@ message SessionCommand {
   optional uint32 command_sequence_generation = 14;
   // Exact reading captured by the renderer to reject stale candidate IDs.
   optional string pin_reading = 15;
+
+  // For ZENZ_CONTINUATION_FEEDBACK: true when the continuation was taken,
+  // false when it was declined.
+  optional bool zenz_continuation_accepted = 16;
 }
 
 message Context {
@@ -1587,6 +1595,10 @@ message Output {
   // must bound the text eventually written to Context::zenz_*_text.
   optional uint32 zenz_preceding_text_request_length = 1001 [default = 0];
   optional uint32 zenz_following_text_request_length = 1002 [default = 0];
+
+  // How the text committed by |result| goes on, according to Zenz. The
+  // client may offer it; it is not part of the result.
+  optional string zenz_continuation = 1003;
 
   // Raw dictionary entries. No user data is sent to a remote service.
   optional DictionaryCostLookupResult dictionary_cost_lookup_result = 34;

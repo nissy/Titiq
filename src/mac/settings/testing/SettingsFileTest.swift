@@ -72,9 +72,9 @@ final class SettingsFileTest: XCTestCase {
         try audit.values("suggestions_size", [1, 9])
         #if MOZCOT_DEBUG_SETTINGS
         try audit.values("verbose_level", [0, 1, 2])
-        XCTAssertEqual(audit.fields.count, 173)
+        XCTAssertEqual(audit.fields.count, 190)
         #else
-        XCTAssertEqual(audit.fields.count, 172)
+        XCTAssertEqual(audit.fields.count, 189)
         #endif
         let summary = "Edited \(audit.fields.count) settings in \(audit.saves) file comparisons\n"
         FileHandle.standardError.write(Data(summary.utf8))
@@ -185,7 +185,7 @@ extension SettingsFileTest {
         try audit.switches([
             "use_japanese_layout", "auto_switch_composition_mode", "show_candidate_window_on_initial_conversion",
             "show_live_conversion_ruby_window", "show_live_correction_window", "use_zenz_live_correction",
-            "defer_live_conversion_display_until_zenz_result",
+            "defer_live_conversion_display_until_zenz_result", "use_zenz_continuation_prediction",
             "use_zenz_strict_reading_preservation", "use_zenz_live_correction_right_context",
             "use_zenz_mozc_history_learning", "use_zenz_feedback_recording", "use_zenz_feedback_reuse",
             "use_zenz_auto_block_rejected_correction", "use_zenz_feedback_min_key_length"
@@ -323,12 +323,14 @@ extension SettingsFileTest {
     }
 
     private func appearance(_ audit: FileAudit) throws {
-        try audit.values("appearance_editor_window", [2, 1, 0])
+        try audit.values("appearance_editor_window", [3, 2, 1, 0])
         try audit.switches(["suggest_preview_candidate_selected", "indicator_preset_explicitly_custom"])
         try audit.values("indicator_preview_state", [1, 2, 3, 0])
-        for window in ["candidate", "suggest", "ruby"] {
+        for window in ["candidate", "suggest", "ruby", "continuation"] {
             let prefix = window + "_window_"
-            let themes = window == "candidate" ? [0, 1, 2, 4] : [0, 1, 2, 3, 4]
+            // The last one is the default.
+            let themes = window == "candidate" ? [0, 1, 2, 4] : window == "continuation" ? [0, 1, 2, 4, 3]
+                : [0, 1, 2, 3, 4]
             for theme in themes {
                 let compat: [String: Any] = window == "candidate" ? ["use_dark_mode_candidate_window": theme == 1] : [:]
                 try audit.edit([prefix + "color_theme": theme], also: compat)
@@ -347,7 +349,7 @@ extension SettingsFileTest {
                 try audit.values(prefix + key, [min, max])
             }
             var colors = ["background_color", "text_color", "border_color"]
-            if window != "ruby" {
+            if window != "ruby" && window != "continuation" {
                 colors += ["selected_background_color", "selected_border_color", "shortcut_text_color",
                            "shortcut_background_color", "description_text_color", "footer_text_color",
                            "footer_background_color", "footer_border_color", "scrollbar_background_color",
@@ -362,6 +364,9 @@ extension SettingsFileTest {
             ("fixed_offset_y", -400, 400), ("fixed_wrap_width_percent", 40, 100)
         ] {
             try audit.values("ruby_window_" + key, [min, max])
+        }
+        for (key, max) in [("horizontal_padding", 40), ("vertical_padding", 24), ("composition_gap", 32)] {
+            try audit.values("continuation_window_" + key, [0, max])
         }
         try indicatorStyle(audit)
     }

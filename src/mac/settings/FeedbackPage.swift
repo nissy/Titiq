@@ -10,7 +10,11 @@ private struct FeedbackEntry: Identifiable {
     var value: String { data["value"] as? String ?? "" }
     var context: String { data["context"] as? String ?? "" }
     var blocked: Bool { data["blocked"] as? Bool ?? false }
-    var excluded: Bool { data["excluded"] as? Bool ?? false }
+    /// What the user did with a continuation offered after a commit: the committed text and the
+    /// continuation, not a reading and a correction. The length limit for readings does not apply.
+    var continuation: Bool { context == "continuation" }
+    var contextLabel: String { continuation ? "続きの予測" : context }
+    var excluded: Bool { !continuation && data["excluded"] as? Bool ?? false }
     var status: String {
         if excluded && data["automatic"] as? Bool == true { return "自動ブロック条件成立" }
         switch data["reason"] as? String {
@@ -25,7 +29,10 @@ private struct FeedbackEntry: Identifiable {
     var application: String {
         blocked ? "手動ブロック有効" : excluded ? "対象外（記録のみ）" : "有効"
     }
-    var details: String { "読み: \(key)\n候補: \(value)\n文脈クラス: \(context)" }
+    var details: String {
+        continuation ? "確定した文: \(key)\n続き: \(value)\n種類: \(contextLabel)"
+            : "読み: \(key)\n候補: \(value)\n文脈クラス: \(context)"
+    }
 }
 
 private struct FeedbackPolicy {
@@ -130,7 +137,7 @@ struct FeedbackPage: View {
         let pattern = filter.unicodeScalars.map { "[\\x{" + String($0.value, radix: 16) + "}]" }.joined()
         let expression = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive)
         visible = rows.filter { row in
-            [row.key, row.value, row.context].contains { field in
+            [row.key, row.value, row.contextLabel].contains { field in
                 expression?.firstMatch(in: field, range: NSRange(field.startIndex..., in: field)) != nil
             }
         }
@@ -222,7 +229,7 @@ struct FeedbackPage: View {
                     Text(row.key).help(row.excluded ? "短い読みのため自動 feedback 適用対象外。記録・集計は継続します。" : row.key)
                 }
                 TableColumn("候補", value: \.value)
-                TableColumn("文脈クラス", value: \.context)
+                TableColumn("文脈クラス", value: \.contextLabel)
                 TableColumn("採用") { Text(String($0.data["accepted"] as? Int ?? 0)) }.width(35)
                 TableColumn("却下") { Text(String($0.data["rejected"] as? Int ?? 0)) }.width(35)
                 TableColumn("拒否割合") { Text($0.blocked ? "-" : "\($0.data["rejectPercent"] as? Int ?? 0) %") }.width(65)

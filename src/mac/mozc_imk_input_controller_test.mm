@@ -585,6 +585,162 @@ TEST_F(MozcImkInputControllerTest, ExplicitCompositionRestoresSpecifiedSelection
   EXPECT_TRUE(NSEqualRanges(mock_client_.lastMarkedSelectionRange, NSMakeRange(1, 0)));
 }
 
+TEST_F(MozcImkInputControllerTest, GhostTextIsMeasuredAtTheCaret) {
+  mock_client_.expectedRange = NSMakeRange(7, 0);
+  mock_client_.expectedCursor = NSMakeRect(100, 200, 0, 18);
+
+  [controller_ showGhostText:@"なっております。"];
+  // The caret is measured in the next event loop, as for the candidates.
+  EXPECT_FALSE(controller_.rendererCommand.has_ghost_text());
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+
+  const commands::RendererCommand::GhostText &ghost = mock_renderer_->CalledCommand().ghost_text();
+  EXPECT_EQ(ghost.text(), "なっております。");
+  const int screen_top = NSMaxY(NSScreen.screens.firstObject.frame);
+  EXPECT_EQ(ghost.caret_rectangle().left(), 100);
+  EXPECT_EQ(ghost.caret_rectangle().right(), 100);
+  EXPECT_EQ(ghost.caret_rectangle().top(), screen_top - 218);
+  EXPECT_EQ(ghost.caret_rectangle().bottom(), screen_top - 200);
+
+  // Any key takes it away, before the key is handled.
+  const int before = mock_renderer_->counter_ExecCommand();
+  SendKeyEvent(kVK_ANSI_A, controller_, mock_client_);
+  EXPECT_FALSE(controller_.rendererCommand.has_ghost_text());
+  EXPECT_GT(mock_renderer_->counter_ExecCommand(), before);
+  EXPECT_FALSE(mock_renderer_->CalledCommand().has_ghost_text());
+}
+
+TEST_F(MozcImkInputControllerTest, TabTakesTheOfferedContinuation) {
+  mock_client_.expectedRange = NSMakeRange(7, 0);
+  mock_client_.expectedCursor = NSMakeRect(100, 200, 0, 18);
+  [controller_ showGhostText:@"なっております。"];
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  ASSERT_TRUE(controller_.rendererCommand.has_ghost_text());
+
+  // The session is told, so that it offers the same again next time.
+  commands::SessionCommand feedback;
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SaveArg<0>(&feedback), Return(true)));
+  EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
+  EXPECT_TRUE([@"なっております。" isEqualToString:mock_client_.insertedText]);
+  EXPECT_FALSE(controller_.rendererCommand.has_ghost_text());
+  EXPECT_FALSE(mock_renderer_->CalledCommand().has_ghost_text());
+  EXPECT_THAT(feedback, Type(commands::SessionCommand::ZENZ_CONTINUATION_FEEDBACK));
+  EXPECT_TRUE(feedback.zenz_continuation_accepted());
+}
+
+TEST_F(MozcImkInputControllerTest, TabIsNotTakenOnceTheCaretHasMoved) {
+  mock_client_.expectedRange = NSMakeRange(7, 0);
+  mock_client_.expectedCursor = NSMakeRect(100, 200, 0, 18);
+  [controller_ showGhostText:@"なっております。"];
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  ASSERT_TRUE(controller_.rendererCommand.has_ghost_text());
+
+  // A click put the caret elsewhere; an input method is not told.
+  mock_client_.expectedRange = NSMakeRange(2, 0);
+  mock_client_.expectedCursor = NSMakeRect(40, 200, 0, 18);
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+  SendKeyEvent(kVK_Tab, controller_, mock_client_);
+  EXPECT_EQ(mock_client_.insertedText, nil);
+  EXPECT_FALSE(controller_.rendererCommand.has_ghost_text());
+
+  // Nor is Escape a decline there.
+  [controller_ showGhostText:@"なっております。"];
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  ASSERT_TRUE(controller_.rendererCommand.has_ghost_text());
+  mock_client_.expectedCursor = NSMakeRect(60, 200, 0, 18);
+  SendKeyEvent(kVK_Escape, controller_, mock_client_);
+  EXPECT_FALSE(controller_.rendererCommand.has_ghost_text());
+}
+
+TEST_F(MozcImkInputControllerTest, EscapeOnlyDeclinesTheOfferedContinuation) {
+  mock_client_.expectedRange = NSMakeRange(7, 0);
+  mock_client_.expectedCursor = NSMakeRect(100, 200, 0, 18);
+  [controller_ showGhostText:@"なっております。"];
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  ASSERT_TRUE(controller_.rendererCommand.has_ghost_text());
+
+  // The application does not see this Escape, and nothing is inserted. The
+  // session is told, so that it does not offer the same again.
+  commands::SessionCommand feedback;
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SaveArg<0>(&feedback), Return(true)));
+  EXPECT_TRUE(SendKeyEvent(kVK_Escape, controller_, mock_client_));
+  EXPECT_EQ(mock_client_.insertedText, nil);
+  EXPECT_FALSE(controller_.rendererCommand.has_ghost_text());
+  EXPECT_THAT(feedback, Type(commands::SessionCommand::ZENZ_CONTINUATION_FEEDBACK));
+  EXPECT_FALSE(feedback.zenz_continuation_accepted());
+}
+
+TEST_F(MozcImkInputControllerTest, AnotherKeySaysNothingAboutTheContinuation) {
+  mock_client_.expectedRange = NSMakeRange(7, 0);
+  mock_client_.expectedCursor = NSMakeRect(100, 200, 0, 18);
+  [controller_ showGhostText:@"なっております。"];
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  ASSERT_TRUE(controller_.rendererCommand.has_ghost_text());
+
+  // Typing on is not an answer: people do it before they have read the offer.
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+  SendKeyEvent(kVK_ANSI_A, controller_, mock_client_);
+  EXPECT_FALSE(controller_.rendererCommand.has_ghost_text());
+}
+
+TEST_F(MozcImkInputControllerTest, GhostTextIsNotShownWithoutACaret) {
+  const auto shown = [&] {
+    [controller_ showGhostText:@"なっております。"];
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+    const bool result = controller_.rendererCommand.has_ghost_text();
+    [controller_ hideGhostText];
+    return result;
+  };
+  mock_client_.expectedRange = NSMakeRange(7, 0);
+  mock_client_.expectedCursor = NSMakeRect(100, 200, 0, 18);
+  EXPECT_TRUE(shown());
+
+  // The client does not tell where the caret is.
+  mock_client_.expectedCursor = NSZeroRect;
+  EXPECT_FALSE(shown());
+  mock_client_.expectedCursor = NSMakeRect(100, 200, 0, 18);
+  mock_client_.expectedRange = NSMakeRange(NSNotFound, 0);
+  EXPECT_FALSE(shown());
+
+  // A selection: typing would replace it, so nothing continues it.
+  mock_client_.expectedRange = NSMakeRange(3, 4);
+  EXPECT_FALSE(shown());
+  mock_client_.expectedRange = NSMakeRange(7, 0);
+
+  // A password field.
+  controller_.secureEventInputStateForTest = 1;
+  EXPECT_FALSE(shown());
+  controller_.secureEventInputStateForTest = 0;
+
+  // A composition: the text after the caret belongs to the conversion.
+  commands::Preedit preedit;
+  commands::Preedit::Segment *segment = preedit.add_segment();
+  segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+  segment->set_value("あ");
+  segment->set_value_length(1);
+  [controller_ updateComposedString:&preedit];
+  EXPECT_FALSE(shown());
+  [controller_ updateComposedString:nullptr];
+  EXPECT_TRUE(shown());
+
+  // Hiding twice sends nothing more.
+  const int before = mock_renderer_->counter_ExecCommand();
+  [controller_ hideGhostText];
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), before);
+}
+
+TEST_F(MozcImkInputControllerTest, GhostTextIsNotAskedOfClientsThatCrashOnSelectedRange) {
+  ResetClientBundleIdentifier(@"com.microsoft.Word");
+  mock_client_.expectedRange = NSMakeRange(7, 0);
+  mock_client_.expectedCursor = NSMakeRect(100, 200, 0, 18);
+  [controller_ showGhostText:@"なっております。"];
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  EXPECT_FALSE(controller_.rendererCommand.has_ghost_text());
+  EXPECT_EQ([mock_client_ getCounter:"selectedRange"], 0);
+}
+
 TEST_F(MozcImkInputControllerTest, ClearCandidates) {
   [controller_ clearCandidates];
   EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 1);

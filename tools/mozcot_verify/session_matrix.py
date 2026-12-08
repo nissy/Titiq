@@ -31,13 +31,15 @@ T = '\t'
 CONFIG_FIELDS = {
     'suggest': ['use_history_suggest', 'use_dictionary_suggest', 'use_realtime_conversion'],
     'zenz': ['use_zenz_live_correction'],
+    'continuation': ['use_zenz_continuation_prediction'],
     'live_conversion': ['use_live_conversion'],
     'ruby_window': ['show_live_conversion_ruby_window'],
     'correction_window': ['show_live_correction_window'],
     'spelling_correction': ['use_spelling_correction'],
     'learn_typing_corrections': ['learn_typing_corrections'],
 }
-DISPLAY_ONLY = {'mistyped', 'correction_window', 'ruby', 'layout', 'wrapped', 'text', 'text_suffix', 'zenz_settled'}
+DISPLAY_ONLY = {'mistyped', 'correction_window', 'ruby', 'layout', 'wrapped', 'text', 'text_suffix', 'zenz_settled',
+                'ghost_text'}
 DEFAULTS = {'live_conversion': True, 'zenz': False, 'spelling_correction': True,
             'learn_typing_corrections': True}
 

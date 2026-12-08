@@ -83,6 +83,18 @@ message RendererCommand {
   // displayed correction, as measured by the host, including wrapped text.
   optional Rectangle correction_rectangle = 1003;
 
+  // Mozcot macOS extension: a continuation of the committed text, shown
+  // in the ruby window above the caret. It is never part of the composition, so the host
+  // cannot commit it by accident. It is shown whatever |visible| says, since
+  // it appears when there is no composition.
+  message GhostText {
+    optional string text = 1;
+    // The caret, as measured by the host. Same coordinates as
+    // correction_rectangle. Its width may be zero.
+    optional Rectangle caret_rectangle = 2;
+  }
+  optional GhostText ghost_text = 1004;
+
   // An equivalent to IMECHARPOSITION in IMM32. (For Windows only)
   // TODO(yukawa): make a common candidate form format for all platforms.
   message CharacterPosition {

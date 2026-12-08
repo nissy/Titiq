@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include "absl/base/no_destructor.h"
@@ -275,8 +276,18 @@ class RendererStyleHandlerImpl {
   GetCandidateWindowEffectStyle(
       RendererStyleHandler::RendererStyleType type) const;
   RendererStyleHandler::RubyWindowStyle GetRubyWindowStyle() const;
+  void SetContinuationWindowStyle(
+      const RendererStyleHandler::RubyWindowStyle& style) {
+    continuation_style_ = style;
+  }
+  RendererStyleHandler::RubyWindowStyle GetContinuationWindowStyle() const {
+    return continuation_style_.has_value()
+               ? *continuation_style_
+               : RendererStyleHandler::FaintRubyWindowStyle(ruby_style_);
+  }
 
  private:
+  std::optional<RendererStyleHandler::RubyWindowStyle> continuation_style_;
   RendererStyle candidate_style_;
   RendererStyle suggestion_style_;
   RendererStyleHandler::RubyWindowStyle ruby_style_;
@@ -435,6 +446,31 @@ RendererStyleHandler::GetCandidateWindowEffectStyle(RendererStyleType type) {
 
 RendererStyleHandler::RubyWindowStyle RendererStyleHandler::GetRubyWindowStyle() {
   return GetRendererStyleHandlerImpl()->GetRubyWindowStyle();
+}
+
+void RendererStyleHandler::SetContinuationWindowStyle(
+    const RubyWindowStyle& style) {
+  GetRendererStyleHandlerImpl()->SetContinuationWindowStyle(style);
+}
+
+RendererStyleHandler::RubyWindowStyle
+RendererStyleHandler::GetContinuationWindowStyle() {
+  return GetRendererStyleHandlerImpl()->GetContinuationWindowStyle();
+}
+
+RendererStyleHandler::RubyWindowStyle
+RendererStyleHandler::FaintRubyWindowStyle(RubyWindowStyle style) {
+  const auto faint = [&style](uint32_t color) {
+    uint32_t result = 0;
+    for (const int shift : {16, 8, 0}) {
+      const uint32_t background = (style.background_color >> shift) & 0xff;
+      result |= ((((color >> shift) & 0xff) + background) / 2) << shift;
+    }
+    return result;
+  };
+  style.text_color = faint(style.text_color);
+  style.border_color = faint(style.border_color);
+  return style;
 }
 
 void RendererStyleHandler::GetDefaultRendererStyle(RendererStyle* style) {

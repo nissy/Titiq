@@ -114,6 +114,23 @@ runs. Keys you press meanwhile are ignored and counted in `result.log`.
 Screenshots draw only the editor's own windows, so nothing else on your screen
 ends up in them.
 
+### Typing into the LiveEditor by hand
+
+`tools/mozcot_verify/verify.zsh --manual` builds the same editor and opens it
+as an ordinary window that takes the keys you type, so a change can be tried
+without installing anything. It starts in hiragana mode with live conversion,
+Zenz and the continuation prediction on. `--manual=name=0,name=1` sets the
+names of a scenario's `config` (for example `--manual=continuation=0`).
+Close the window, press Cmd-Q, or press Ctrl-C in the terminal to finish.
+
+It is the tree's input controller, engine, renderer and Zenz in one process,
+with an empty temporary profile: nothing is learned between runs, the
+installed IME is not involved, and no input source is registered or selected.
+It differs from an installed IME in that it is always this one editor (other
+apps answer an input method differently), and in that the 英数 and かな keys
+also switch the Mac's own input source, as they always do. The keys and the
+calls the editor received are written to `out/<time>/manual/result.log`.
+
 Both checkers are built with `--define=MOZCOT_VERIFY_INSTANCE=1`. On macOS this
 moves every name they could share at run time with the installed IME: the
 profile and log folders (`MozcVerify`), the Zenz scorer socket
@@ -166,6 +183,10 @@ These fields are optional:
 - `width` sets the editor width, for wrapping.
 - `requires`, `known_issue`, `insert` and `wait_zenz` apply to the LiveEditor
   only.
+- `"fast": true` on a `type` or `key` step (LiveEditor only) goes on to the
+  next step at once, as when the next key is already on its way; `pause`
+  then waits exactly that many seconds. Together they time a commit against
+  what is still being worked out.
 
 `type` accepts a–z, digits and `-,./;'[]\=`. `key` accepts these keys:
 
@@ -178,6 +199,7 @@ These fields are optional:
 
 - `suggest` (history, dictionary and realtime suggestions together)
 - `zenz`
+- `continuation` (after a commit, offer how the sentence goes on; needs `zenz`)
 - `live_conversion`
 - `ruby_window`
 - `correction_window`
@@ -211,6 +233,7 @@ Checks look at what the IME means, not at how it is drawn:
 | `second_candidate` | ✓ | ✓ | The second row of the candidate list is this, where a guessed correction is offered. In the LiveEditor, the window must also be visible. |
 | `mistyped` | | ✓ | The ruby marks exactly these runs as mistyped, and the mark is visible: drawing them unmarked changes the ruby window's pixels. |
 | `correction_window` | | ✓ | The correction window below the composition shows exactly this text (`null`: no window). |
+| `ghost_text` | | ✓ | The continuation offered after a commit is shown in the ruby window, right above the caret, with exactly this text (`null`: no ruby window is shown). |
 | `ruby` | | ✓ | `null` means no ruby window is shown; a string means the ruby window shows exactly that text. |
 | `wrapped` | | ✓ | The composition spans more than one line (`true`) or one line (`false`). |
 | `layout` | | ✓ | Every window is on screen, nothing covers the composition, and the ruby sits next to its first line. |

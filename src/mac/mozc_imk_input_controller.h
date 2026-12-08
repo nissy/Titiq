@@ -113,6 +113,10 @@
   bool useConversionStatusIndicator_;
   /** True when a Zenz context-length preflight is useful for this config. */
   bool useZenzContextAcquisition_;
+  /** True while the renderer has a ghost text to show, or one is about to be measured. */
+  bool ghostTextShown_;
+  /** The text to show once the caret has been measured in the next event loop. */
+  NSString *pendingGhostText_;
   /** -1 uses Carbon; 0/1 are deterministic test overrides. */
   int secureEventInputStateForTest_;
 
@@ -213,6 +217,12 @@
 
 /** Clears all candidate data in |candidates_|. */
 - (void)clearCandidates;
+/** Shows |text| in the ruby window above the caret, as a continuation the user may accept. It is measured in
+ * the next event loop, as the candidates are. Nothing is shown while there is a composition, in
+ * vertical writing, in a password field, or when the client does not tell where the caret is. */
+- (void)showGhostText:(NSString *)text;
+/** Hides the ghost text, if any. */
+- (void)hideGhostText;
 
 /** Opens a link specified by the URL.
  *

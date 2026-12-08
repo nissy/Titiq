@@ -185,25 +185,25 @@ private struct AppearanceEditorWindow {
     func checkSelection(file: URL, saved: Data) throws {
         let editing = SettingsStore()
         openPage(editing)
-        XCTAssertEqual(try picker(endingWith: "ルビウィンドウ").selectedSegment, 0)
-        try select(2, in: "ルビウィンドウ")
+        XCTAssertEqual(try picker(endingWith: "予測ウィンドウ").selectedSegment, 0)
+        try select(2, in: "予測ウィンドウ")
         XCTAssertTrue(editing.dirty)
         XCTAssertEqual(try Data(contentsOf: file), saved)
         XCTAssertTrue(editing.save(), editing.error ?? "save")
 
         let reopened = SettingsStore()
         openPage(reopened)
-        XCTAssertEqual(try picker(endingWith: "ルビウィンドウ").selectedSegment, 2)
+        XCTAssertEqual(try picker(endingWith: "予測ウィンドウ").selectedSegment, 2)
         reopened.set("candidate_window_size_percent", 147)
         reopened.set("suggest_window_size_percent", 179)
         reopened.set("ruby_window_size_percent", 211)
-        try select(0, in: "ルビウィンドウ")
+        try select(0, in: "予測ウィンドウ")
         try editSize(from: 147, to: 153)
-        try select(1, in: "ルビウィンドウ")
+        try select(1, in: "予測ウィンドウ")
         try editSize(from: 179, to: 185)
-        try select(2, in: "ルビウィンドウ")
+        try select(2, in: "予測ウィンドウ")
         try editSize(from: 211, to: 237)
-        try select(1, in: "ルビウィンドウ")
+        try select(1, in: "予測ウィンドウ")
         try select(1, in: "候補選択中")
         try select(3, in: "Zenz適用済み")
         reopened.indicatorPreset = 1
@@ -275,7 +275,8 @@ private struct AppearanceRendererChecks {
             view.cacheDisplay(in: view.bounds, to: image)
             return try XCTUnwrap(image.tiffRepresentation)
         }
-        for (kind, viewName) in [("candidate", "CandidateView"), ("suggest", "CandidateView"), ("ruby", "RubyView")] {
+        for (kind, viewName) in [("candidate", "CandidateView"), ("suggest", "CandidateView"), ("ruby", "RubyView"),
+                                 ("continuation", "RubyView")] {
             let light = try bitmap(kind, viewName, dark: false)
             let dark = try bitmap(kind, viewName, dark: true)
             XCTAssertNotEqual(light, dark, kind)

@@ -340,9 +340,51 @@ RendererWindowStyles ResolveRendererWindowStyles(
           settings.suggest_window_shadow_angle_degrees(),
           settings.suggest_window_shadow_distance());
 
+  // The continuation window is a ruby window with its own settings. A preset
+  // theme is drawn fainter; custom colors are the user's as they are.
+  const ColorTheme continuation_theme = settings.continuation_window_color_theme();
+  RendererStyleHandler::RubyWindowStyle continuation_style;
+  if (continuation_theme == config::Config::RENDERER_WINDOW_COLOR_FOLLOW_CANDIDATE) {
+    continuation_style = RendererStyleHandler::FaintRubyWindowStyle(ruby_style);
+  } else {
+    continuation_style = BuildRubyStyle(
+        ResolveRendererWindowColorTheme(
+            continuation_theme,
+            continuation_theme == config::Config::RENDERER_WINDOW_COLOR_AUTO
+                ? (platform_theme.has_value() ? *platform_theme : GetSystemColorTheme())
+                : SystemColorTheme::kLight),
+        settings.continuation_window_custom_color_palette(), candidate_style, 0, 100);
+    if (continuation_theme != config::Config::RENDERER_WINDOW_COLOR_CUSTOM) {
+      continuation_style = RendererStyleHandler::FaintRubyWindowStyle(continuation_style);
+    }
+  }
+  continuation_style.enabled = true;
+  continuation_style.corner_radius =
+      ClampCornerRadius(settings.continuation_window_custom_corner_radius());
+  continuation_style.size_percent =
+      ClampWindowSizePercent(settings.continuation_window_size_percent());
+  continuation_style.font_weight =
+      NormalizeFontWeight(settings.continuation_window_font_weight());
+  continuation_style.font_name = settings.has_continuation_window_font_name()
+                                     ? settings.continuation_window_font_name()
+                                     : ruby_font;
+  continuation_style.opacity_percent =
+      ClampWindowOpacityPercent(settings.continuation_window_opacity_percent());
+  continuation_style.horizontal_padding =
+      ClampRubyHorizontalPadding(settings.continuation_window_horizontal_padding());
+  continuation_style.vertical_padding =
+      ClampRubyVerticalPadding(settings.continuation_window_vertical_padding());
+  continuation_style.composition_gap =
+      ClampRubyCompositionGap(settings.continuation_window_composition_gap());
+  continuation_style.shadow = BuildShadowStyle(
+      settings.continuation_window_shadow_size(),
+      settings.continuation_window_shadow_opacity_percent(),
+      settings.continuation_window_shadow_angle_degrees(),
+      settings.continuation_window_shadow_distance());
+
   return {std::move(candidate_style), std::move(suggestion_style), std::move(ruby_style),
           candidate_corner_radius, suggestion_corner_radius, candidate_effect_style,
-          suggestion_effect_style};
+          suggestion_effect_style, std::move(continuation_style)};
 }
 
 static void UpdateRendererStyleFromConfigImpl(std::optional<SystemColorTheme> theme) {
@@ -351,6 +393,7 @@ static void UpdateRendererStyleFromConfigImpl(std::optional<SystemColorTheme> th
   RendererStyleHandler::SetRendererWindowStyles(
       styles.candidate, styles.suggestion, styles.ruby, styles.candidate_radius,
       styles.suggestion_radius, styles.candidate_effect, styles.suggestion_effect);
+  RendererStyleHandler::SetContinuationWindowStyle(styles.continuation);
 }
 
 void UpdateRendererStyleFromConfig() {

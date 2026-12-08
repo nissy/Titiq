@@ -70,7 +70,8 @@ struct RendererPreview: NSViewRepresentable {
         values = store.values.filter { key, _ in
             if key.hasPrefix(SettingsStore.indicatorStylePrefix) { return true }
             if kind == "statusSample" { return false }
-            return ["candidate_window_", "suggest_window_", "ruby_window_"].contains(where: key.hasPrefix) ||
+            return ["candidate_window_", "suggest_window_", "ruby_window_", "continuation_window_"]
+                .contains(where: key.hasPrefix) ||
                 ["show_live_conversion_ruby_window", "show_conversion_status_indicator", "selection_shortcut"]
                     .contains(key)
         }
@@ -89,6 +90,7 @@ struct AppearancePage: View {
         switch windowSelection.wrappedValue {
         case 1: return "suggest"
         case 2: return "ruby"
+        case 3: return "continuation"
         default: return "candidate"
         }
     }
@@ -115,7 +117,9 @@ struct AppearancePage: View {
         NumberRow(label, number(key, range), range, unit)
     }
     private var ruby: Bool { window == "ruby" }
-    private var fields: [PaletteField] { ruby ? [palette[0], palette[1], palette[4]] : palette }
+    /// The window that offers a continuation after a commit: a ruby window with its own settings.
+    private var continuation: Bool { window == "continuation" }
+    private var fields: [PaletteField] { ruby || continuation ? [palette[0], palette[1], palette[4]] : palette }
     private let status = SettingsStore.indicatorStylePrefix
     private let states = [("reading", "入力中"), ("mozc", "Mozc"), ("pending", "Zenz処理中"), ("zenz", "Zenz適用済み")]
     private var indicatorPreview: String {
@@ -129,10 +133,10 @@ struct AppearancePage: View {
         }
     }
     var body: some View {
-        Card("候補・サジェスト・ルビウィンドウの外観") {
+        Card("候補・サジェスト・ルビ・予測ウィンドウの外観") {
             HStack { Spacer(); Button("初期化") {
                 let defaults = store.client.appearanceDefaults()
-                let prefixes = ["candidate_window_", "suggest_window_", "ruby_window_"]
+                let prefixes = ["candidate_window_", "suggest_window_", "ruby_window_", "continuation_window_"]
                 for (key, value) in defaults where prefixes.contains(where: key.hasPrefix) {
                     store.set(key, value)
                 }
@@ -141,6 +145,7 @@ struct AppearancePage: View {
                 Text("候補ウィンドウ").tag(0)
                 Text("サジェストウィンドウ").tag(1)
                 Text("ルビウィンドウ").tag(2)
+                Text("予測ウィンドウ").tag(3)
             }.labelsHidden().pickerStyle(.segmented)
             Text(ruby && store.number("ruby_window_placement_mode") == 1
                  ? "プレビュー（枠内を画面に見立てた固定位置）" : "プレビュー（横書きの表示例）").font(.caption)
@@ -152,9 +157,15 @@ struct AppearancePage: View {
             }
             RendererPreview(store: store, kind: window,
                             state: store.bool("suggest_preview_candidate_selected") ? "prediction" : "input")
-                .frame(height: max(170, CGFloat(store.number(prefix + "size_percent")) * (ruby ? 0.7 : 1.45)))
+                .frame(height: max(170, CGFloat(store.number(prefix + "size_percent")) *
+                           (ruby || continuation ? 0.7 : 1.45)))
                 .background(Color(nsColor: .textBackgroundColor))
-                .accessibilityLabel("横書きの" + (ruby ? "ルビ" : window == "suggest" ? "サジェスト" : "候補") + "のプレビュー")
+                .accessibilityLabel("横書きの" + (ruby ? "ルビ" : continuation ? "予測" : window == "suggest"
+                                                  ? "サジェスト" : "候補") + "のプレビュー")
+            if continuation {
+                Text("確定した直後に、文の続きをカーソルの上に出すウィンドウです。カスタム以外の配色では、字と枠を薄くして表示します。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Divider()
             windowControls.id(window)
         }
@@ -165,7 +176,9 @@ struct AppearancePage: View {
             Text("外観").font(.headline)
             SettingRow("配色テーマ") {
                 Picker("配色テーマ", selection: theme) {
-                    if window != "candidate" { Text("候補ウィンドウに合わせる").tag(3) }
+                    if window != "candidate" {
+                        Text(continuation ? "ルビウィンドウに合わせる" : "候補ウィンドウに合わせる").tag(3)
+                    }
                     Text("自動（システムテーマに合わせる）").tag(4); Text("ライト").tag(0); Text("ダーク").tag(1); Text("カスタム").tag(2)
                 }.labelsHidden().fixedSize()
             }
@@ -186,6 +199,7 @@ struct AppearancePage: View {
             }
             shadow
             if ruby { rubyPlacement }
+            if continuation { continuationSpacing }
             customPalette
         }
     }
@@ -202,7 +216,7 @@ struct AppearancePage: View {
                 Button(label) {
                     if index == 4 { distance.wrappedValue = 0 } else {
                         angle.wrappedValue = [225, 270, 315, 180, 0, 0, 135, 90, 45][index]
-                        if distance.wrappedValue == 0 { distance.wrappedValue = ruby ? 3 : 6 }
+                        if distance.wrappedValue == 0 { distance.wrappedValue = ruby || continuation ? 3 : 6 }
                     }
                 }.controlSize(.small)
             }
@@ -315,5 +329,14 @@ struct AppearancePage: View {
             store.pendingIndicatorPreset = nil
         }
         .onChange(of: store.bool("show_conversion_status_indicator")) { _ in store.pendingIndicatorPreset = nil }
+    }
+}
+
+private extension AppearancePage {
+    @ViewBuilder var continuationSpacing: some View {
+        Divider(); Text("予測の余白").font(.headline)
+        numberRow("左右の余白", "continuation_window_horizontal_padding", 0...40, "px")
+        numberRow("上下の余白", "continuation_window_vertical_padding", 0...24, "px")
+        numberRow("カーソルの行との間隔", "continuation_window_composition_gap", 0...32, "px")
     }
 }

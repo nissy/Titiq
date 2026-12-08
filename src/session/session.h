@@ -53,6 +53,7 @@
 #include "session/zenz_adoption_policy.h"
 #include "session/zenz_context_assembler.h"
 #include "session/zenz_context_sanitizer.h"
+#include "session/zenz_continuation_predictor.h"
 #include "session/zenz_feedback_store.h"
 #include "session/zenz_live_corrector.h"
 #include "session/zenz_output_validator.h"
@@ -637,6 +638,15 @@ class Session {
   ZenzAdoptionPolicy zenz_adoption_policy_;
   ZenzFeedbackStore zenz_feedback_store_;
   std::unique_ptr<ZenzLiveCorrector> zenz_live_corrector_;
+  std::unique_ptr<ZenzContinuationPredictor> zenz_continuation_predictor_;
+  // The left context last sent to Zenz, and the reading it was sent with.
+  // The continuation is asked with the same one.
+  std::string zenz_continuation_context_key_;
+  std::string zenz_continuation_context_;
+  // The continuation on offer and the committed text it follows, until the
+  // next key or the user's answer.
+  std::string zenz_offered_text_;
+  std::string zenz_offered_continuation_;
 
   struct PendingLiveConversionUndoState {
     std::string pending_key;
@@ -857,6 +867,11 @@ class Session {
       mozc::commands::Command* command,
       absl::string_view debug);
   ZenzLiveCorrector* EnsureZenzLiveCorrector();
+  // Asks Zenz how the visible live conversion goes on, and hands the answer
+  // out with the commit of that text. Called with the output of every key
+  // and command.
+  void UpdateZenzContinuation(mozc::commands::Command* command);
+  bool RecordZenzContinuationFeedback(mozc::commands::Command* command);
   bool ApplyZenzLiveCorrectionResult(
       const ZenzLiveResponse& response,
       mozc::commands::Command* command);

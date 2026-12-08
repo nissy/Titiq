@@ -11,6 +11,13 @@
 #   verify.zsh [--no-build] [--only=a,b] [--session-only | --editor-only]
 #              [--session=<file.json>] [--editor=<file.json>] [--jobs=N]
 #              [bazel args...]
+#   verify.zsh --manual[=name=0,name=1] [--no-build]
+#
+# --manual opens the LiveEditor for typing by hand instead of running the
+# scenarios: the tree's input controller, engine, renderer and Zenz, with an
+# empty temporary profile and nothing installed. Zenz and the continuation
+# prediction are on; the names of a scenario's "config" turn things on or off
+# (--manual=continuation=0). Close the window or press Cmd-Q to finish.
 #
 # --jobs=N (1 to 8, default 1) runs up to N LiveEditor scenarios side by side;
 # it is for long scenario files such as measurements. A scenario that fails
@@ -39,7 +46,7 @@ readonly KEEP_RUNS=5
 
 die() { print -u2 -- "verify: $*"; exit 2; }
 
-build=1 only= run_session=1 run_editor=1 jobs=1
+build=1 only= run_session=1 run_editor=1 jobs=1 manual=0 manual_config=
 session_file=$HERE/scenarios/session.json
 editor_file=$HERE/scenarios/editor.json
 bazel_args=()
@@ -52,11 +59,14 @@ for arg in "$@"; do
     --session=*) session_file=${arg#--session=} ;;
     --editor=*) editor_file=${arg#--editor=} ;;
     --jobs=*) jobs=${arg#--jobs=} ;;
-    -h|--help) sed -n '2,32p' $0; exit 0 ;;
+    --manual) manual=1 ;;
+    --manual=*) manual=1 manual_config=${arg#--manual=} ;;
+    -h|--help) sed -n '2,37p' $0; exit 0 ;;
     *) bazel_args+=$arg ;;
   esac
 done
 [[ $jobs == [1-8] ]] || die "--jobs must be 1 to 8"
+(( manual )) && run_session=0
 session_file=${session_file:A}
 editor_file=${editor_file:A}
 
@@ -161,6 +171,13 @@ if (( run_editor )); then
     cp -c $ASSETS/llama-server $zenz_runtime/ 2>/dev/null || cp $ASSETS/llama-server $zenz_runtime/
     cp -c $ASSETS/$MODEL $zenz_runtime/models/ 2>/dev/null || cp $ASSETS/$MODEL $zenz_runtime/models/
     chmod u+w $zenz_runtime/*(.)
+  fi
+  if (( manual )); then
+    print "LiveEditor is open. Close its window or press Cmd-Q to finish."
+    $EDITOR_BIN --manual=1 --out=$RUN/manual --zenz_runtime=$zenz_runtime \
+      ${manual_config:+--config=$manual_config} 2> $RUN/manual.stderr.log || rc=$?
+    print "The keys and the calls the editor received: $RUN/manual/result.log"
+    exit $rc
   fi
   print "== LiveEditor scenarios (${editor_file:t})" | tee -a $summary
   $EDITOR_BIN --scenarios=$editor_file --out=$RUN/editor ${editor_only:+--only=$editor_only} \

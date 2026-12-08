@@ -140,6 +140,7 @@ CandidateController::CandidateController()
   // Infolist window should be under the normal candidate window.
   infolist_window_->SetWindowLevel(NSPopUpMenuWindowLevel - 1);
   correction_window_->SetWindowLevel(NSPopUpMenuWindowLevel + 2);
+  // Under every other window: the candidates must stay readable.
   ruby_window_->SetWindowLevel(NSPopUpMenuWindowLevel + 2);
   conversion_status_window_->SetWindowLevel(NSPopUpMenuWindowLevel + 3);
 }
@@ -159,6 +160,40 @@ bool CandidateController::Activate() {
 }
 
 bool CandidateController::IsAvailable() const { return true; }
+
+// A continuation offered after a commit is shown in the ruby window, above
+// the caret. Nothing is being composed then, so |visible| does not matter and
+// every other window is hidden.
+bool CandidateController::ShowGhostText() {
+  const auto &ghost = command_.ghost_text();
+  const auto &box = ghost.caret_rectangle();
+  const RendererStyleHandler::RubyWindowStyle style =
+      RendererStyleHandler::GetContinuationWindowStyle();
+  if (ghost.text().empty() || !ghost.has_caret_rectangle() ||
+      box.bottom() <= box.top()) {
+    return false;
+  }
+  // The ruby goes where that of a composition starting at the caret would.
+  *command_.mutable_preedit_rectangle() = box;
+  command_.clear_ruby_preedit_rectangle();
+  mac::LiveReading reading;
+  reading.text = ghost.text();
+  // An offer belongs to the caret: the reading's fixed place on the screen
+  // is not for it.
+  ruby_window_->SetFixedLayoutBounds(0, 0);
+  if (!ruby_window_->Update(reading, style) ||
+      !AlignRubyWindow(nullptr, /*may_be_fixed=*/false)) {
+    return false;
+  }
+  candidate_window_->Hide();
+  cascading_window_->Hide();
+  infolist_window_->Hide();
+  conversion_status_window_->Hide();
+  if (correction_window_->IsVisible()) correction_window_->Hide();
+  has_candidate_rect_ = false;
+  ruby_window_->Show();
+  return true;
+}
 
 void CandidateController::SetSendCommandInterface(SendCommandInterface *send_command_interface) {
   candidate_window_->SetSendCommandInterface(send_command_interface);
@@ -215,6 +250,8 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
   } else {
     ruby_window_->SetFixedLayoutBounds(0, 0);
   }
+
+  if (ShowGhostText()) return true;
 
   if ((!command_.visible() || !command_.output().live_conversion()) &&
       correction_window_->IsVisible()) {
@@ -543,9 +580,9 @@ void CandidateController::AlignWindows(const mozc::Rect *keep_clear) {
 }
 
 bool CandidateController::AlignRubyWindow(
-    const mozc::Rect *avoid_rect) {
+    const mozc::Rect *avoid_rect, bool may_be_fixed) {
   const auto placement_config = config::ConfigHandler::GetSharedConfig();
-  if (placement_config != nullptr &&
+  if (may_be_fixed && placement_config != nullptr &&
       placement_config->ruby_window_placement_mode() ==
           config::Config::RUBY_WINDOW_FIXED_SCREEN) {
     const mozc::Size size = ruby_window_->GetWindowSize();
