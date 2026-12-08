@@ -27,13 +27,12 @@ jobs:
           persist-credentials: false
 
       - name: Prepare daily dictionary
-        shell: pwsh
+        shell: bash
         env:
           PYTHONUTF8: "1"
           PYTHONIOENCODING: "utf-8"
         run: |
-          $ErrorActionPreference = "Stop"
-          ./tools/dictionary/prepare_daily_dictionary.ps1
+          python3 tools/dictionary/prepare_daily_dictionary.py
 
       - name: upload daily dictionary
         uses: actions/upload-artifact@v6

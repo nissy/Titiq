@@ -16,14 +16,13 @@ macOS is the only target for now. Android and iOS may follow later.
   The Command Line Tools alone are not enough.
 - [Bazelisk](https://github.com/bazelbuild/bazelisk). It runs the Bazel
   version set in [src/.bazeliskrc](src/.bazeliskrc).
-- Python 3.12 or later.
+- Python 3.12 or later. The script that prepares the dictionary (see below)
+  runs the first of `python3.12`, `python3` and `python` on `PATH` that is
+  3.12 or later, whichever Python starts it.
 - SwiftLint 0.61.0 and buildifier 10.2.0, for the checks.
-- PowerShell (`pwsh`), only to prepare the dictionary (see below). Its
-  scripts run the first of `python3.12`, `python3` and `python` on `PATH`
-  that is 3.12 or later.
 
 ```sh
-brew install bazelisk powershell swiftlint buildifier
+brew install bazelisk swiftlint buildifier
 ```
 
 Qt is not needed.
@@ -36,7 +35,7 @@ Prepare them once after cloning, and again when you want to refresh them:
 ```sh
 git clone https://github.com/nissy/mozcot.git
 cd mozcot/src
-pwsh -File ../tools/dictionary/prepare_daily_dictionary.ps1
+python3 ../tools/dictionary/prepare_daily_dictionary.py
 ```
 
 Then build the installer package in `src/`:

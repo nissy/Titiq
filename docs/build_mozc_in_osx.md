@@ -10,7 +10,7 @@ descriptions below and make sure the operations before running them.
 ```
 git clone https://github.com/nissy/mozcot.git
 cd mozcot/src
-pwsh -File ../tools/dictionary/prepare_daily_dictionary.ps1
+python3 ../tools/dictionary/prepare_daily_dictionary.py
 bazelisk build package --config release_build --define=MOZCOT_INSTALLABLE=1
 open bazel-bin/mac/Mozc.pkg
 ```
@@ -42,17 +42,17 @@ Building on Mac requires the following software.
         specific version of Bazel.
     *   [src/.bazeliskrc](../src/.bazeliskrc) controls which version of Bazel is
         used.
-*   Python 3.12 or later.
-*   PowerShell (`pwsh`), to prepare the dictionary. Its scripts run the first
-    of `python3.12`, `python3` and `python` on `PATH` that is 3.12 or later.
+*   Python 3.12 or later. The script that prepares the dictionary runs the
+    first of `python3.12`, `python3` and `python` on `PATH` that is 3.12 or
+    later, whichever Python starts it.
 *   SwiftLint 0.61.0 and buildifier 10.2.0, for the checks run by
     [tools/check.zsh](../tools/check.zsh).
 
 With [Homebrew](https://brew.sh/), all but Xcode and Python can be installed
-as follows. `powershell` is a formula, not a cask.
+as follows.
 
 ```
-brew install bazelisk powershell swiftlint buildifier
+brew install bazelisk swiftlint buildifier
 ```
 
 Qt is not needed, and `build_tools/update_deps.py` does not need to be run.
@@ -74,7 +74,7 @@ The dictionary files used by the build are generated and not committed to Git.
 Prepare them once after cloning, and again when you want to refresh them.
 
 ```
-pwsh -File ../tools/dictionary/prepare_daily_dictionary.ps1
+python3 ../tools/dictionary/prepare_daily_dictionary.py
 ```
 
 This step downloads the source dictionaries and generates the files.

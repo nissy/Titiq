@@ -81,13 +81,13 @@ Get-Content -Encoding UTF8 src/data/dictionary_koyasi/generated/profiled/koyasi-
 The recommended way to prepare the enhanced daily dictionary is:
 
 ```powershell
-.\tools\dictionary\prepare_daily_dictionary.ps1
+python tools/dictionary/prepare_daily_dictionary.py
 ```
 
 If external source dictionaries have already been downloaded, use:
 
 ```powershell
-.\tools\dictionary\prepare_daily_dictionary.ps1 -SkipDownload
+python tools/dictionary/prepare_daily_dictionary.py --skip-download
 ```
 
 This script performs the following steps:
@@ -124,7 +124,7 @@ cd ..
 Before committing unrelated work, preserve the checked-in `daily` profile. If you temporarily selected another profile, prepare the daily files if necessary and switch back:
 
 ```powershell
-.\tools\dictionary\use_merge_ut_profile.ps1 -Profile daily
+python tools/dictionary/use_merge_ut_profile.py --profile daily
 ```
 
 Then confirm:
@@ -144,13 +144,13 @@ git status --short
 Sample profile:
 
 ```powershell
-.\tools\dictionary\import_merge_ut.ps1 -Profile sample -SampleLines 5000
+python tools/dictionary/import_merge_ut.py --profile sample --sample-lines 5000
 ```
 
 Rich profile:
 
 ```powershell
-.\tools\dictionary\import_merge_ut.ps1 -Profile rich -SampleLines 5000
+python tools/dictionary/import_merge_ut.py --profile rich --sample-lines 5000
 ```
 
 Generated files are written under:
@@ -194,13 +194,13 @@ The positive checks must pass. Watch keys are informational and are used to insp
 Use the tracked sample dictionary:
 
 ```powershell
-.\tools\dictionary\use_merge_ut_profile.ps1 -Profile sample
+python tools/dictionary/use_merge_ut_profile.py --profile sample
 ```
 
 Use the locally generated daily dictionary:
 
 ```powershell
-.\tools\dictionary\use_merge_ut_profile.ps1 -Profile daily
+python tools/dictionary/use_merge_ut_profile.py --profile daily
 ```
 
 The checked-in configuration selects `daily`, but its generated dictionary files are not committed. Prepare them with the daily workflow before building. Selecting `sample` is a local development choice, not the default committed configuration.
@@ -220,7 +220,7 @@ Entries whose values end with decorative symbols such as `☆`, `★`, `♡`, `�
 ### Download source dictionary
 
 ```powershell
-.\tools\dictionary\import_nico_pixiv.ps1
+python tools/dictionary/import_nico_pixiv.py
 ```
 
 ### Convert to Mozc system dictionary delta
@@ -242,13 +242,13 @@ This file is ignored by Git.
 The recommended daily workflow already includes nico/pixiv delta conversion:
 
 ```powershell
-.\tools\dictionary\prepare_daily_dictionary.ps1
+python tools/dictionary/prepare_daily_dictionary.py
 ```
 
 If source dictionaries are already available locally:
 
 ```powershell
-.\tools\dictionary\prepare_daily_dictionary.ps1 -SkipDownload
+python tools/dictionary/prepare_daily_dictionary.py --skip-download
 ```
 
 ## Personal names dictionary workflow
@@ -268,13 +268,13 @@ The personal names profiler uses Mozc personal-name POS IDs. Full-name-like entr
 ### Download source dictionary
 
 ```powershell
-.\tools\dictionary\import_personal_names.ps1
+python tools/dictionary/import_personal_names.py
 ```
 
 If the source archive already exists locally:
 
 ```powershell
-.\tools\dictionary\import_personal_names.ps1 -SkipDownload
+python tools/dictionary/import_personal_names.py --skip-download
 ```
 
 ### Profile personal names for daily use
@@ -296,13 +296,13 @@ This file is ignored by Git.
 The recommended daily workflow already includes personal-name import and profiling:
 
 ```powershell
-.\tools\dictionary\prepare_daily_dictionary.ps1
+python tools/dictionary/prepare_daily_dictionary.py
 ```
 
 If source dictionaries are already available locally:
 
 ```powershell
-.\tools\dictionary\prepare_daily_dictionary.ps1 -SkipDownload
+python tools/dictionary/prepare_daily_dictionary.py --skip-download
 ```
 
 ## Syntax guard dictionary
@@ -403,7 +403,7 @@ Small tracked dictionary for lightweight local builds without generated external
 To select it temporarily:
 
 ```powershell
-.\tools\dictionary\use_merge_ut_profile.ps1 -Profile sample
+python tools/dictionary/use_merge_ut_profile.py --profile sample
 ```
 
 ### `daily`
@@ -420,13 +420,13 @@ It currently combines:
 Prepare it with:
 
 ```powershell
-.\tools\dictionary\prepare_daily_dictionary.ps1
+python tools/dictionary/prepare_daily_dictionary.py
 ```
 
 Or, when sources are already available:
 
 ```powershell
-.\tools\dictionary\prepare_daily_dictionary.ps1 -SkipDownload
+python tools/dictionary/prepare_daily_dictionary.py --skip-download
 ```
 
 ### `rich`

@@ -33,7 +33,7 @@ dotnet tool run wix --version
 
 Push-Location ..
 try {
-    .\tools\dictionary\prepare_daily_dictionary.ps1
+    python tools\dictionary\prepare_daily_dictionary.py
     python tools/zenz_runtime/runtime_lock.py check
 } finally {
     Pop-Location
@@ -151,7 +151,7 @@ From `src/`, temporarily enter the repository root:
 ```powershell
 Push-Location ..
 try {
-    .\tools\dictionary\prepare_daily_dictionary.ps1
+    python tools\dictionary\prepare_daily_dictionary.py
 } finally {
     Pop-Location
 }
