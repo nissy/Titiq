@@ -51,6 +51,7 @@
 #include <utility>
 
 #import "mac/KeyCodeMap.h"
+#import "mac/continuation_key_tap.h"
 #import "mac/renderer_receiver.h"
 #include "mac/zenz_context_acquisition.h"
 
@@ -387,6 +388,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   // server == nil test environment.
   if (server != nil) {
     mozcRenderer_ = mozc::renderer::RendererClient::Create();
+    continuationKeyTap_ = [[MozcContinuationKeyTap alloc] init];
     mozcClient_ = mozc::client::ClientFactory::NewClient();
   }
   lastKeyDownTime_ = 0;
@@ -1089,6 +1091,11 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
                                                        block:^(NSTimer *timer) {
                                                          [weakSelf hideGhostTextIfCaretMoved];
                                                        }];
+  // Tab, too, is such a key in some applications (Zed, Terminal). Where
+  // macOS allows it, it is taken before the application while this is shown.
+  [continuationKeyTap_ startWithHandler:^BOOL {
+    return [weakSelf takeOfferedContinuation];
+  }];
 }
 
 // Whether the caret is where the shown continuation was offered. Asked by
@@ -1110,7 +1117,29 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 }
 
 - (void)hideGhostTextIfCaretMoved {
-  if (![self isCaretWhereGhostTextWasOffered]) [self hideGhostText];
+  if (![self isCaretWhereGhostTextWasOffered]) {
+    [self hideGhostText];
+  } else if (![MozcContinuationKeyTap isAllowed]) {
+    // The permission was taken away meanwhile.
+    [continuationKeyTap_ stop];
+  }
+}
+
+// It was never part of a composition, so it goes to the document as it is.
+- (void)acceptGhostTextInto:(id)client {
+  NSString *text = [NSString stringWithUTF8String:rendererCommand_.ghost_text().text().c_str()];
+  [self hideGhostText];
+  [client insertText:text replacementRange:NSMakeRange(NSNotFound, 0)];
+  [self sendContinuationFeedback:true];
+}
+
+- (BOOL)takeOfferedContinuation {
+  if (!rendererCommand_.has_ghost_text() || [self isSecureEventInputEnabledForContext] ||
+      ![self isCaretWhereGhostTextWasOffered]) {
+    return NO;
+  }
+  [self acceptGhostTextInto:[self client]];
+  return YES;
 }
 
 // Tells the session what became of the continuation it offered, so that it
@@ -1126,6 +1155,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 - (void)hideGhostText {
   [ghostCaretTimer_ invalidate];
   ghostCaretTimer_ = nil;
+  [continuationKeyTap_ stop];
   if (!ghostTextShown_) return;
   ghostTextShown_ = false;
   pendingGhostText_ = nil;
@@ -1646,12 +1676,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
       offered = [self isCaretWhereGhostTextWasOffered];
     }
     if (offered && takes) {
-      // It was never part of a composition, so it goes to the document as
-      // it is.
-      NSString *text = [NSString stringWithUTF8String:rendererCommand_.ghost_text().text().c_str()];
-      [self hideGhostText];
-      [sender insertText:text replacementRange:NSMakeRange(NSNotFound, 0)];
-      [self sendContinuationFeedback:true];
+      [self acceptGhostTextInto:sender];
       return YES;
     }
     // Whatever else the key does, the text before the caret is no longer
