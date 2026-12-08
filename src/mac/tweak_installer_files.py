@@ -143,8 +143,10 @@ def Codesign(top_dir: str, identity: str) -> None:
   # --option=runtime is required for notarization.
   # On the other hand, do not add the option for the pseudo identity ('-').
   # https://github.com/google/mozc/issues/1412
+  # A secure timestamp is required for notarization, too.
   if identity != '-':
     args.append('--option=runtime')
+    args.append('--timestamp')
 
   # Codesign the raw Zenz Mach-O helpers before signing their parent app.
   zenz_helper_names = frozenset(['llama-server', 'mozc_zenz_scorer', 'mozc_zenz_guard'])

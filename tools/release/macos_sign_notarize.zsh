@@ -1,0 +1,217 @@
+#!/bin/zsh
+# Copyright 2026 Mozcot contributors.
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# Builds the macOS installer signed with Developer ID, has Apple notarize it
+# and staples the ticket to it. See docs/mozcot_macos_signing.md.
+#
+#   macos_sign_notarize.zsh build [--name=<word>]
+#   macos_sign_notarize.zsh notarize [--wait] [<pkg>]
+#   macos_sign_notarize.zsh status [<submission id>]
+#   macos_sign_notarize.zsh staple [<pkg>]
+#
+#   build     Builds the Universal package with the apps signed by the
+#             "Developer ID Application" certificate and the package by the
+#             "Developer ID Installer" one, checks the signatures and copies
+#             it to dist/Mozcot_v<version>[_<word>]_<commit>_signed_macos_universal.pkg.
+#             Nothing is sent anywhere.
+#   notarize  Sends the package to Apple's notary service. With --wait it
+#             waits for the answer (minutes); otherwise ask later with
+#             `status`.
+#   status    Asks for the state of a submission, and prints Apple's log when
+#             it was rejected.
+#   staple    Staples the ticket of an accepted package to it and checks it
+#             as Gatekeeper does.
+#
+# <pkg> and <submission id> default to the last `build` and `notarize`
+# (remembered in dist/.macos_release_state, git-ignored like all of dist/).
+#
+# Environment, as in a git-ignored .envrc at the top of the repository (read
+# by this script when APPLE_ID is not set; never commit it):
+#   APPLE_ID, APPLE_PASSWORD   For notarize and status: the Apple ID and an
+#                              app-specific password (not the account's).
+#   DEVELOPMENT_TEAM           The team ID.
+#   MOZCOT_CODESIGN_IDENTITY   Default "Developer ID Application".
+#   MOZCOT_INSTALLER_IDENTITY  Default "Developer ID Installer".
+#   BAZEL, BAZEL_STARTUP_ARGS  As in tools/check.zsh.
+
+emulate -L zsh
+setopt err_exit no_unset pipe_fail
+
+readonly ROOT=${0:A:h:h:h}
+readonly SRC_DIR=$ROOT/src
+readonly DIST=$ROOT/dist
+readonly STATE=$DIST/.macos_release_state
+
+die() { print -u2 -- "${ZSH_ARGZERO:t:r}: $*"; exit 2; }
+note() { print -- "${ZSH_ARGZERO:t:r}: $*"; }
+
+# The values may hold a password: read them, never print them.
+if [[ -z ${APPLE_ID:-} && -f $ROOT/.envrc ]]; then
+  source $ROOT/.envrc
+fi
+readonly APP_IDENTITY=${MOZCOT_CODESIGN_IDENTITY:-Developer ID Application}
+readonly PKG_IDENTITY=${MOZCOT_INSTALLER_IDENTITY:-Developer ID Installer}
+
+state_get() {
+  [[ -f $STATE ]] || return 0
+  sed -n "s/^$1=//p" $STATE | tail -1
+}
+state_set() {
+  mkdir -p $DIST
+  { [[ -f $STATE ]] && grep -v "^$1=" $STATE || true; print -- "$1=$2"; } > $STATE.new
+  mv $STATE.new $STATE
+}
+
+# Sets the array notary_auth, or fails with what is missing.
+notary_credentials() {
+  local missing=()
+  [[ -n ${APPLE_ID:-} ]] || missing+=APPLE_ID
+  [[ -n ${APPLE_PASSWORD:-} ]] || missing+=APPLE_PASSWORD
+  [[ -n ${DEVELOPMENT_TEAM:-} ]] || missing+=DEVELOPMENT_TEAM
+  (( ! ${#missing} )) || die "not set: $missing (see the head of this script)"
+  notary_auth=(--apple-id $APPLE_ID --password $APPLE_PASSWORD --team-id $DEVELOPMENT_TEAM)
+}
+
+# Fails unless every Mach-O file of package $1 is signed by the Developer ID
+# Application certificate with the hardened runtime and a secure timestamp,
+# and the package itself by the Developer ID Installer certificate: what the
+# notary service will ask for.
+check_signatures() {
+  local pkg=$1 tmp file info bad=0
+  note "checking the signatures"
+  info=$(pkgutil --check-signature $pkg) || info=
+  [[ $info == *'Developer ID Installer'* ]] ||
+    die "the package is not signed by a Developer ID Installer certificate"
+  tmp=$(mktemp -d -t mozcot_release)
+  {
+    pkgutil --expand-full $pkg $tmp/expanded
+    while IFS= read -r -d '' file; do
+      [[ $(file -b $file) == *Mach-O* ]] || continue
+      info=$(codesign -dvv $file 2>&1) || info=
+      if [[ $info != *'Authority=Developer ID Application'* ||
+            $info != *'Timestamp='* || $info != *'runtime'* ]]; then
+        print -u2 -- "not signed for notarization: ${file#$tmp/expanded/}"
+        bad=1
+      fi
+    done < <(find $tmp/expanded -type f -print0)
+    # The seals of the bundles, with what is nested in them.
+    while IFS= read -r -d '' file; do
+      codesign --verify --deep --strict $file 2>&1 || bad=1
+    done < <(find $tmp/expanded -type d \( -name '*.app' -o -name '*.bundle' \) -prune -print0)
+  } always {
+    rm -rf $tmp
+  }
+  (( ! bad )) || die "the package would not pass notarization"
+}
+
+cmd_build() {
+  local word= arg
+  for arg in "$@"; do
+    case $arg in
+      --name=*) word=${arg#--name=} ;;
+      *) die "unknown argument: $arg" ;;
+    esac
+  done
+  [[ $word =~ '^[A-Za-z0-9_]*$' ]] || die "--name takes letters, digits and _"
+  local bazel=${BAZEL:-${commands[bazelisk]:-${commands[bazel]:-}}}
+  [[ -n $bazel ]] || die "bazelisk not found; set BAZEL"
+  local identities
+  identities=$(security find-identity -v)
+  [[ $identities == *"\"$APP_IDENTITY"* ]] || die "no certificate \"$APP_IDENTITY\" in the keychain"
+  [[ $identities == *"\"$PKG_IDENTITY"* ]] || die "no certificate \"$PKG_IDENTITY\" in the keychain"
+
+  note "building the signed package"
+  (cd $SRC_DIR && env -u MOZC_QT_PATH "$bazel" ${=BAZEL_STARTUP_ARGS:-} build package \
+    --config oss_macos --config release_build \
+    --define=MOZCOT_INSTALLABLE=1 --define=macos_zenz_runtime=1 \
+    --macos_cpus=x86_64,arm64 \
+    --define=CODESIGN=release \
+    --define="MOZCOT_CODESIGN_IDENTITY=$APP_IDENTITY" \
+    --define="MOZCOT_INSTALLER_IDENTITY=$PKG_IDENTITY")
+  local built=$SRC_DIR/bazel-bin/mac/Mozc.pkg
+  [[ -f $built ]] || die "no package: $built"
+  # Not `| grep -q`: it would end the pipe early and fail it (pipe_fail).
+  local payload
+  payload=$(pkgutil --payload-files $built)
+  [[ $payload == *ZenzRuntime/llama-server* ]] || die "the package has no Zenz runtime"
+  check_signatures $built
+
+  local version commit out
+  version=$(python3 -c '
+import re, sys
+s = open(sys.argv[1]).read()
+print(".".join(re.search(r"^MOZCOT_RELEASE_VERSION_%s = (\d+)" % k, s, re.M).group(1)
+               for k in ("MAJOR", "MINOR", "PATCH")))' $SRC_DIR/version.bzl)
+  commit=$(git -C $ROOT rev-parse --short=9 HEAD)
+  [[ -z $(git -C $ROOT status --porcelain --untracked-files=no) ]] || commit+=_dirty
+  out=$DIST/Mozcot_v${version}${word:+_$word}_${commit}_signed_macos_universal.pkg
+  mkdir -p $DIST
+  [[ ! -e $out ]] || die "exists already: $out"
+  cp $built $out
+  state_set pkg $out
+  note "signed, not notarized yet: $out"
+}
+
+cmd_notarize() {
+  local wait=0 pkg= arg
+  for arg in "$@"; do
+    case $arg in
+      --wait) wait=1 ;;
+      -*) die "unknown option: $arg" ;;
+      *) pkg=${arg:A} ;;
+    esac
+  done
+  [[ -n $pkg ]] || pkg=$(state_get pkg)
+  [[ -f $pkg ]] || die "no package; run build first or name one"
+  local -a notary_auth
+  notary_credentials
+  note "sending ${pkg:t} to Apple's notary service"
+  local result id
+  result=$(xcrun notarytool submit $pkg $notary_auth --output-format json)
+  id=$(print -r -- $result | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
+  state_set pkg $pkg
+  state_set submission $id
+  note "submission $id"
+  if (( wait )); then
+    xcrun notarytool wait $id $notary_auth
+    cmd_status $id
+  else
+    note "ask for the answer with: ${ZSH_ARGZERO:t} status"
+  fi
+}
+
+cmd_status() {
+  local id=${1:-$(state_get submission)}
+  [[ -n $id ]] || die "no submission; run notarize first or give an id"
+  local -a notary_auth
+  notary_credentials
+  local st
+  st=$(xcrun notarytool info $id $notary_auth --output-format json |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])')
+  note "submission $id: $st"
+  case $st in
+    Accepted) note "now run: ${ZSH_ARGZERO:t} staple" ;;
+    "In Progress") ;;
+    *) xcrun notarytool log $id $notary_auth; return 1 ;;
+  esac
+}
+
+cmd_staple() {
+  local pkg=${1:+${1:A}}
+  [[ -n $pkg ]] || pkg=$(state_get pkg)
+  [[ -f $pkg ]] || die "no package; run build first or name one"
+  xcrun stapler staple $pkg
+  xcrun stapler validate $pkg
+  # What Gatekeeper decides when the package is opened.
+  spctl --assess -vv --type install $pkg
+  note "ready to hand out: $pkg"
+}
+
+(( $# )) || { sed -n '2,40p' $0; exit 2; }
+cmd=$1; shift
+case $cmd in
+  build|notarize|status|staple) cmd_$cmd "$@" ;;
+  -h|--help) sed -n '2,40p' $0 ;;
+  *) die "unknown command: $cmd" ;;
+esac
