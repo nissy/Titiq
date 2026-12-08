@@ -55,9 +55,11 @@ The original compatibility IDs remain:
 - Package receipt: `org.mozc.pkg.JapaneseInput`
 - Uninstaller: `/Applications/Mozc/UninstallMozc.app`
 
-macOS 0.7.7 (internal installer version `100.7.7`) was verified on a physical
-Mac in October 2026: the installer accepted a known valid orphan receipt,
-rewrote the receipt and restored input and Zenz functionality. Following a
-fresh GUI installation, the user's input-source menu required logout/login
-before `Hiragana (Mozcot)` appeared. That is a separate known UX issue, not
-a test fixture expectation.
+The installer does not ask for a logout. Its postinstall loads the converter
+and renderer LaunchAgents into the running session, registers the input
+source after a GUI install and starts `Mozc.app`: until the next login, macOS
+does not start an input method that was not installed at login, also not
+again after an upgrade stopped it. The VM check
+(`docs/mozcot_vm.md`) types after a fresh install and after an upgrade
+without a new login session. If `Hiragana (Mozcot)` still does not appear in
+the input source menu after a fresh install, log out and back in.

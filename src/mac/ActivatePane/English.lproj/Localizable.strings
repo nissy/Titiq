@@ -9,5 +9,5 @@
 "mainMessage" = "Do you want to enable ${CF_BUNDLE_NAME_EN}?";
 "activateLabel" = "Yes";
 "doNotActivateLabel" = "No, I will enable it later.";
-"upgradeMessage" = "${CF_BUNDLE_NAME_EN} has been updated.  Some features will not be available until you log out and log back in.";
+"upgradeMessage" = "${CF_BUNDLE_NAME_EN} has been updated.  You can keep using it without logging out.";
 "usageStatsMessage" = "Help make ${CF_BUNDLE_NAME_EN} better by automatically sending usage statistics and crash reports to Google.";

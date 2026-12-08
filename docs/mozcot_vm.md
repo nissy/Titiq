@@ -110,25 +110,30 @@ It builds the installable arm64 package (in its own Bazel output base, the
 default one with `-vm` appended), then in a throwaway VM
 (`guest/e2e_textedit.zsh`):
 
-1. installs it with `sudo installer` and runs
-   `Mozc.app/Contents/MacOS/Mozc --register_input_source`, as the package's
-   postinstall does after a GUI install (it skips this for command-line
-   installs);
+1. installs it with `sudo installer` and runs the packaged postinstall once
+   more as root, as the Installer app runs it (for a command-line install it
+   does not register the input source). The postinstall
+   loads the converter and renderer LaunchAgents into the running session,
+   registers the input source and starts `Mozc.app`;
 2. answers macOS's confirmation "“Mozcot”が“Mozcot”を有効にすることを
    許可しますか?" (a sheet of System Settings) with 許可. The script clicks
    only when the sheet's question is exactly this one and its buttons are
    許可しない and 許可; any other sheet fails the run with a screenshot. It
    does this only in the throwaway VM, never in the golden VM or on the Mac
    that runs it;
-3. restarts the VM, because macOS loads the converter's LaunchAgent only at
-   login;
-4. opens a plain-text file in TextEdit, selects Hiragana (Mozcot) with
+3. opens a plain-text file in TextEdit, selects Hiragana (Mozcot) with
    `tis_tool`, switches to Finder and back (an app takes up an input source
    selected this way only when it is activated again), types `nihon` and
-   Return through System Events, saves with Cmd+S and passes if the file
+   Return through System Events, saves with Cmd+S and checks that the file
    holds `日本`. There is no Space: Mozcot converts as you type (live
    conversion), so the composition already shows `日本`, and Space would move
-   to the next candidate (`にほん`). Return commits what is shown.
+   to the next candidate (`にほん`). Return commits what is shown;
+4. installs the package again while TextEdit stays open (an upgrade), types
+   into a new document the same way and checks that a new `Mozc` process
+   answered.
+
+The VM is never restarted and nobody logs out: the installer must work
+without a new login session, after a fresh install and after an upgrade.
 
 Results go to `tools/mozcot_vm/out/<time>/` (git-ignored): `result.txt`,
 screenshots of each step, the installer log, the input sources, and on a
