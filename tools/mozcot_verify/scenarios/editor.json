@@ -206,6 +206,38 @@
     ]
   },
   {
+    "name": "continuation_accepted_with_arrow",
+    "description": "The right arrow takes the offered continuation as Tab does: some applications keep Tab for themselves.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "continuation": true},
+    "steps": [
+      {"type": "itumoosewani"},
+      {"wait_zenz": 15},
+      {"wait": 1},
+      {"key": "Enter"},
+      {"check": {"text": "いつもお世話に", "ghost_text": "なっております。"}, "label": "committed"},
+      {"key": "Right"},
+      {"check": {"text": "いつもお世話になっております。", "ghost_text": null}, "label": "accepted"}
+    ]
+  },
+  {
+    "name": "continuation_leaves_with_the_caret",
+    "description": "No event tells an input method of a click, or of a key that the application takes for itself. The offer goes away by itself once the caret is no longer where it was made, and stays as long as it is.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "continuation": true},
+    "steps": [
+      {"type": "itumoosewani"},
+      {"wait_zenz": 15},
+      {"wait": 1},
+      {"key": "Enter"},
+      {"wait": 1},
+      {"check": {"text": "いつもお世話に", "ghost_text": "なっております。"}, "label": "still offered"},
+      {"insert": "。"},
+      {"wait": 1},
+      {"check": {"text": "いつもお世話に。", "ghost_text": null}, "label": "after the caret moved"}
+    ]
+  },
+  {
     "name": "continuation_caret_moved",
     "description": "The continuation belongs where it was offered. Once the document changed without the input method (a click, a paste), Tab is the application's again.",
     "requires": ["zenz"],
