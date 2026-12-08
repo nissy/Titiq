@@ -117,6 +117,8 @@ class DirectClient : public mozc::client::Client {
     *c.mutable_input()->mutable_context() = context;
     const bool ok = session_->SendKey(&c);
     *output = c.output();
+    if (output->has_zenz_continuation())
+      g_log << "  < continuation \"" << output->zenz_continuation() << "\"" << std::endl;
     return ok;
   }
   // The controller asks this before each key when Zenz is on. Without it the
@@ -160,6 +162,11 @@ class ObservedRenderer : public mozc::renderer::mac::CandidateController {
   bool ExecCommand(const RendererCommand &command) override {
     g_last = command;
     ++g_renders;
+    if (command.has_ghost_text()) {
+      const auto &r = command.ghost_text().caret_rectangle();
+      g_log << "  > ghost text \"" << command.ghost_text().text() << "\" at " << r.left() << ","
+            << r.top() << "," << r.right() << "," << r.bottom() << std::endl;
+    }
     return CandidateController::ExecCommand(command);
   }
 };

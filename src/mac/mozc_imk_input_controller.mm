@@ -983,37 +983,46 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   compositionEndText_ = nil;
   if (!composition.length || composition.length > INT32_MAX) return NO;
   const NSRange last = [composition rangeOfComposedCharacterSequenceAtIndex:composition.length - 1];
-  NSRect line = NSZeroRect, previousLine = NSZeroRect;
-  NSValue *baseline = nil, *previousBaseline = nil;
+  // The client tells where a character begins, not how wide it is. The last
+  // one is as wide as the step between two characters next to each other on
+  // one line: itself and the one before it, or else the two before it (it
+  // may be the first of its line).
+  constexpr int kNeighbours = 3;
+  NSRect lines[kNeighbours] = {};
+  NSValue *baselines[kNeighbours] = {};
+  double width = 0;
   @try {
     id client = [self client];
-    baseline = [client attributesForCharacterIndex:static_cast<int>(last.location)
-                               lineHeightRectangle:&line][@"IMKBaseline"];
-    if (last.location > 0) {
-      const NSRange previous = [composition rangeOfComposedCharacterSequenceAtIndex:last.location - 1];
-      previousBaseline = [client attributesForCharacterIndex:static_cast<int>(previous.location)
-                                         lineHeightRectangle:&previousLine][@"IMKBaseline"];
+    NSUInteger at = last.location;
+    for (int i = 0; i < kNeighbours; ++i) {
+      baselines[i] = [client attributesForCharacterIndex:static_cast<int>(at)
+                                     lineHeightRectangle:&lines[i]][@"IMKBaseline"];
+      if (!baselines[i]) break;
+      if (i > 0) {
+        const NSPoint from = baselines[i].pointValue, to = baselines[i - 1].pointValue;
+        const double advance = to.x - from.x;
+        if (from.y == to.y && advance >= 1 && advance <= 2 * NSHeight(lines[0])) {
+          width = advance;
+          break;
+        }
+      }
+      if (at == 0) break;
+      at = [composition rangeOfComposedCharacterSequenceAtIndex:at - 1].location;
     }
   } @catch (NSException *exception) {
     DLOG(WARNING) << "Cannot obtain the composition's IMK geometry";
     return NO;
   }
-  if (!baseline) return NO;
-  const NSPoint point = baseline.pointValue;
-  const double height = NSHeight(line);
+  if (!baselines[0]) return NO;
+  const NSPoint point = baselines[0].pointValue;
+  const double height = NSHeight(lines[0]);
   if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(height) ||
       height < kMinLineHeight) {
     return NO;
   }
-  // The client tells where the last character begins, not how wide it is.
-  // It is as wide as the one before it on the same line, or else about as
-  // wide as the line is high.
-  double width = height;
-  if (previousBaseline) {
-    const NSPoint previous = previousBaseline.pointValue;
-    const double advance = point.x - previous.x;
-    if (previous.y == point.y && advance >= 1 && advance <= 2 * height) width = advance;
-  }
+  // A composition of one character, or of one on each line: a character is
+  // about as wide as its line is high.
+  if (width == 0) width = height;
   const double left = point.x + width, top = point.y - height;
   if (left < INT32_MIN || top < INT32_MIN || left + 1 > INT32_MAX || point.y > INT32_MAX) return NO;
   compositionEnd_.set_left(std::floor(left));
@@ -1050,6 +1059,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   if (!text.length || !measured) return;
   ghostTextShown_ = true;
   pendingGhostText_ = [text copy];
+  ghostCommittedLength_ = committed.length;
   // The client's selection is that of the committed text only in the next
   // event loop, as its answers for the candidates are.
   [self performSelector:@selector(delayedShowGhostText) withObject:nil afterDelay:0];
@@ -1086,8 +1096,17 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 // it, also while it handles a key.
 - (BOOL)isCaretWhereGhostTextWasOffered {
   NSRange selection;
-  return rendererCommand_.has_ghost_text() && [self caretSelection:&selection] &&
-         NSEqualRanges(selection, ghostSelection_);
+  if (!rendererCommand_.has_ghost_text() || ![self caretSelection:&selection]) return NO;
+  if (NSEqualRanges(selection, ghostSelection_)) return YES;
+  // A terminal has the committed text only once its shell has echoed it:
+  // the caret was still before that text when the continuation was shown.
+  if (ghostCommittedLength_ == 0 ||
+      selection.location != ghostSelection_.location + ghostCommittedLength_) {
+    return NO;
+  }
+  ghostSelection_ = selection;
+  ghostCommittedLength_ = 0;
+  return YES;
 }
 
 - (void)hideGhostTextIfCaretMoved {

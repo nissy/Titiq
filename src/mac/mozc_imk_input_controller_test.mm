@@ -102,6 +102,9 @@
 @property(nonatomic) NSUInteger wrapAt;
 // When not 0, each character index is this far right of the one before it.
 @property(nonatomic) CGFloat characterAdvance;
+// When not 0, that many characters are on a line; the next ones are on the
+// line below it.
+@property(nonatomic) int charactersPerLine;
 @property(readonly) int lastCharacterIndex;
 @property(readonly) NSRange lastMarkedSelectionRange;
 @property(readonly) std::string selectedMode;
@@ -148,9 +151,12 @@
   *rect = expectedCursor;
   if (self.characterAdvance != 0) {
     const NSPoint first = [expectedAttributes[@"IMKBaseline"] pointValue];
+    const int per_line = self.charactersPerLine;
+    const int column = per_line ? index % per_line : index, row = per_line ? index / per_line : 0;
     return @{
       @"IMKBaseline" :
-          [NSValue valueWithPoint:NSMakePoint(first.x + index * self.characterAdvance, first.y)]
+          [NSValue valueWithPoint:NSMakePoint(first.x + column * self.characterAdvance,
+                                              first.y + row * NSHeight(expectedCursor))]
     };
   }
   return expectedAttributes;
@@ -718,6 +724,57 @@ TEST_F(MozcImkInputControllerTest, EndOfCompositionIsTheLastCharacterAndItsWidth
   // The measure is for one commit only.
   [controller_ showGhostText:@"ございます。" after:@"ありがとう"];
   [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  EXPECT_FALSE(controller_.rendererCommand.has_ghost_text());
+}
+
+TEST_F(MozcImkInputControllerTest, WidthOfALastCharacterAloneOnItsLine) {
+  mock_client_.expectedRange = NSMakeRange(5, 0);
+  mock_client_.expectedCursor = NSMakeRect(0, 0, 1, 24);
+  mock_client_.expectedAttributes = @{@"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(91, 166)]};
+  mock_client_.characterAdvance = 15;
+  // "ありがと" on one line and "う" on the next: the step between "が" and
+  // "と" tells how wide "う" is.
+  mock_client_.charactersPerLine = 4;
+  ASSERT_TRUE([controller_ measureEndOfComposition:@"ありがとう"]);
+  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], 3);
+  [controller_ showGhostText:@"ございます。" after:@"ありがとう"];
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  ASSERT_TRUE(controller_.rendererCommand.has_ghost_text());
+  const auto &caret = controller_.rendererCommand.ghost_text().caret_rectangle();
+  EXPECT_EQ(caret.left(), 91 + 15);
+  EXPECT_EQ(caret.top(), 166);
+  EXPECT_EQ(caret.bottom(), 166 + 24);
+  [controller_ hideGhostText];
+
+  // One character on each line, or one character in all: about as wide as
+  // the line is high.
+  mock_client_.charactersPerLine = 1;
+  ASSERT_TRUE([controller_ measureEndOfComposition:@"ありが"]);
+  [controller_ showGhostText:@"とう。" after:@"ありが"];
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  ASSERT_TRUE(controller_.rendererCommand.has_ghost_text());
+  EXPECT_EQ(controller_.rendererCommand.ghost_text().caret_rectangle().left(), 91 + 24);
+  [controller_ hideGhostText];
+  const int asked = [mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"];
+  ASSERT_TRUE([controller_ measureEndOfComposition:@"あ"]);
+  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], asked + 1);
+}
+
+TEST_F(MozcImkInputControllerTest, ContinuationStaysWhenTheCommittedTextArrivesLate) {
+  // As Terminal: the caret is still before the committed text when the
+  // continuation is shown, and after it once the shell has echoed it.
+  mock_client_.expectedRange = NSMakeRange(675, 0);
+  mock_client_.expectedCursor = NSMakeRect(100, 200, 0, 18);
+  OfferContinuation(@"なっております。");
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  ASSERT_TRUE(controller_.rendererCommand.has_ghost_text());
+  mock_client_.expectedRange = NSMakeRange(675 + 7, 0);
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
+  EXPECT_TRUE(controller_.rendererCommand.has_ghost_text());
+
+  // Once only: the caret that moves on by as much again has moved.
+  mock_client_.expectedRange = NSMakeRange(675 + 14, 0);
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
   EXPECT_FALSE(controller_.rendererCommand.has_ghost_text());
 }
 

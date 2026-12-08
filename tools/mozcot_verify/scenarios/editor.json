@@ -221,6 +221,46 @@
     ]
   },
   {
+    "name": "continuation_in_the_middle_of_a_line",
+    "description": "A continuation is offered where the composition ended, also with text after it. The right arrow takes it there; without an offer it moves the caret as ever.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "continuation": true},
+    "steps": [
+      {"insert": "前の文です。後ろの文"},
+      {"key": "Left", "repeat": 4},
+      {"type": "arigatou"},
+      {"wait_zenz": 15},
+      {"wait": 1},
+      {"key": "Enter"},
+      {"check": {"text": "前の文です。ありがとう後ろの文", "ghost_text": "ございます。"}, "label": "committed"},
+      {"capture": "committed"},
+      {"key": "Right"},
+      {"check": {"text": "前の文です。ありがとうございます。後ろの文", "ghost_text": null}, "label": "accepted"},
+      {"key": "Right"},
+      {"insert": "X"},
+      {"check": {"text": "前の文です。ありがとうございます。後Xろの文"}, "label": "the arrow moves the caret again"}
+    ]
+  },
+  {
+    "name": "continuation_after_a_wrapped_composition",
+    "description": "The composition's last character is alone on its line. The continuation is offered right after that character: its width is taken from the characters before it.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "continuation": true},
+    "width": 200,
+    "steps": [
+      {"insert": "本日は誠に"},
+      {"type": "arigatou"},
+      {"wait_zenz": 15},
+      {"wait": 1},
+      {"check": {"wrapped": true}, "label": "composing"},
+      {"key": "Enter"},
+      {"check": {"text": "本日は誠にありがとう", "ghost_text": "ございました。"}, "label": "committed"},
+      {"capture": "committed"},
+      {"key": "Tab"},
+      {"check": {"text": "本日は誠にありがとうございました。", "ghost_text": null}, "label": "accepted"}
+    ]
+  },
+  {
     "name": "continuation_leaves_with_the_caret",
     "description": "No event tells an input method of a click, or of a key that the application takes for itself. The offer goes away by itself once the caret is no longer where it was made, and stays as long as it is.",
     "requires": ["zenz"],

@@ -123,6 +123,9 @@
   NSString *compositionEndText_;
   /** The client's selection when the shown continuation was offered. */
   NSRange ghostSelection_;
+  // The length of the text committed before the shown continuation, as long
+  // as the client's caret may still be before that text; 0 afterwards.
+  NSUInteger ghostCommittedLength_;
   /** Runs while a continuation is shown, to take it away when the caret leaves. */
   NSTimer *ghostCaretTimer_;
   /** -1 uses Carbon; 0/1 are deterministic test overrides. */
