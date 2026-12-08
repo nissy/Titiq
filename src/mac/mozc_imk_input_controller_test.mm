@@ -660,6 +660,44 @@ TEST_F(MozcImkInputControllerTest, TabTakesTheOfferedContinuation) {
   EXPECT_TRUE(feedback.zenz_continuation_accepted());
 }
 
+TEST_F(MozcImkInputControllerTest, TabSeenBeforeTheApplicationTakesTheOfferedContinuation) {
+  // Zed and Terminal keep Tab for themselves; where macOS allows it, an
+  // event tap sees the key first and asks for this.
+  mock_client_.expectedRange = NSMakeRange(7, 0);
+  mock_client_.expectedCursor = NSMakeRect(100, 200, 0, 18);
+  OfferContinuation(@"なっております。");
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  ASSERT_TRUE(controller_.rendererCommand.has_ghost_text());
+
+  commands::SessionCommand feedback;
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SaveArg<0>(&feedback), Return(true)));
+  EXPECT_TRUE([controller_ takeOfferedContinuation]);
+  EXPECT_TRUE([@"なっております。" isEqualToString:mock_client_.insertedText]);
+  EXPECT_FALSE(controller_.rendererCommand.has_ghost_text());
+  EXPECT_THAT(feedback, Type(commands::SessionCommand::ZENZ_CONTINUATION_FEEDBACK));
+  EXPECT_TRUE(feedback.zenz_continuation_accepted());
+
+  // Taken once: the next Tab is the application's.
+  EXPECT_FALSE([controller_ takeOfferedContinuation]);
+}
+
+TEST_F(MozcImkInputControllerTest, TabSeenBeforeTheApplicationIsLeftAloneElsewhere) {
+  // Nothing is offered: the application gets its Tab.
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+  EXPECT_FALSE([controller_ takeOfferedContinuation]);
+
+  // A click moved the caret away from where the continuation was offered.
+  mock_client_.expectedRange = NSMakeRange(7, 0);
+  mock_client_.expectedCursor = NSMakeRect(100, 200, 0, 18);
+  OfferContinuation(@"なっております。");
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  ASSERT_TRUE(controller_.rendererCommand.has_ghost_text());
+  mock_client_.expectedRange = NSMakeRange(3, 0);
+  EXPECT_FALSE([controller_ takeOfferedContinuation]);
+  EXPECT_EQ(mock_client_.insertedText, nil);
+}
+
 TEST_F(MozcImkInputControllerTest, RightArrowTakesTheOfferedContinuation) {
   // Some applications (Zed) keep Tab for themselves; the arrow reaches us.
   mock_client_.expectedRange = NSMakeRange(7, 0);

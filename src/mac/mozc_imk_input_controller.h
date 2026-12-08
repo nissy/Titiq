@@ -51,6 +51,8 @@
  * For the detail of IMKInputController itself, see the ADC document
  * http://developer.apple.com/documentation/Cocoa/Reference/IMKInputController_Class/
  */
+@class MozcContinuationKeyTap;
+
 @interface MozcImkInputController : IMKInputController <ControllerCallback> {
  @private
   /** Instance variables are all strong references. */
@@ -128,6 +130,9 @@
   NSUInteger ghostCommittedLength_;
   /** Runs while a continuation is shown, to take it away when the caret leaves. */
   NSTimer *ghostCaretTimer_;
+  /** Takes Tab before the application while a continuation is shown, where macOS allows it. nil in
+   * unit tests. */
+  MozcContinuationKeyTap *continuationKeyTap_;
   /** -1 uses Carbon; 0/1 are deterministic test overrides. */
   int secureEventInputStateForTest_;
 
@@ -238,6 +243,9 @@
 - (void)showGhostText:(NSString *)text after:(NSString *)committed;
 /** Hides the ghost text, if any. */
 - (void)hideGhostText;
+/** Puts the shown continuation into the document, as Tab does, when the caret is still where it was
+ * offered. NO when nothing was taken. For a Tab that the application would keep for itself. */
+- (BOOL)takeOfferedContinuation;
 
 /** Opens a link specified by the URL.
  *
