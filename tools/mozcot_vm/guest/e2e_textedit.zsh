@@ -2,14 +2,16 @@
 # Copyright 2026 Mozcot contributors.
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# Runs in the throwaway VM over SSH (see ../e2e_textedit.zsh), by run.zsh, in
-# two passes:
-#   1. Installs Mozc.pkg, registers the input source, allows it in macOS's
-#      confirmation and asks run.zsh for a new login session (exit 100):
-#      macOS loads the converter's LaunchAgent only at login.
-#   2. Selects Mozcot's Hiragana input source, types "nihon" and Return into
-#      a plain-text TextEdit document, saves it and checks that the file then
-#      holds "日本".
+# Runs in the throwaway VM over SSH (see ../e2e_textedit.zsh), by run.zsh.
+# There is no new login session anywhere: the installer must not need one.
+#   1. Fresh install: installs Mozc.pkg, runs its postinstall as a GUI
+#      install does (it loads the LaunchAgents, registers the input source
+#      and starts Mozc.app) and allows the input source in macOS's
+#      confirmation. Selects Mozcot's Hiragana input source, types "nihon"
+#      and Return into a plain-text TextEdit document, saves it and checks
+#      that the file then holds "日本".
+#   2. Upgrade: installs Mozc.pkg again while TextEdit stays open, types
+#      again and checks that a new Mozc process answered.
 # Screenshots, logs and result.txt go to $MOZCOT_VM_OUT.
 #
 #   e2e_textedit.zsh    (Mozc.pkg and tis_tool in the current folder)
@@ -26,7 +28,6 @@ readonly OUT=$MOZCOT_VM_OUT
 readonly APP='/Library/Input Methods/Mozc.app'
 readonly HIRAGANA=org.mozc.inputmethod.Japanese.base
 readonly EXPECTED=日本
-readonly DOC=$HOME/mozcot_vm/e2e.txt
 
 step() { print -- "e2e: $*"; }
 shot() { /usr/sbin/screencapture -x $OUT/$1.png || step "screenshot $1 failed"; }
@@ -48,7 +49,7 @@ fail() {
   exit 1
 }
 
-# Pass 1: install, register, allow; then ask for a new login session.
+# Fresh install: install, do what a GUI install does, allow.
 install_and_allow() {
   { sw_vers; uname -m; spctl --status || true; csrutil status || true; } > $OUT/system.txt 2>&1
   ./tis_tool list > $OUT/input_sources-before.txt
@@ -57,11 +58,15 @@ install_and_allow() {
   sudo installer -pkg ./Mozc.pkg -target / > $OUT/installer.log 2>&1 || fail "installer"
   pkgutil --pkg-info org.mozc.pkg.JapaneseInput >> $OUT/installer.log 2>&1 || true
 
-  # The package's postinstall registers the input source only for GUI
-  # installs (COMMAND_LINE_INSTALL is 1 here). Do what it does for the
-  # logged-in user.
-  step "registering the input source"
-  "$APP/Contents/MacOS/Mozc" --register_input_source 2> $OUT/register.log
+  # For a command-line install (COMMAND_LINE_INSTALL is 1 above) the
+  # package's postinstall does not register the input source. Run the packaged postinstall again as the Installer app runs
+  # it: as root, without that variable (sudo does not pass it on).
+  step "running the package's postinstall as a GUI install does"
+  pkgutil --expand ./Mozc.pkg $HOME/mozcot_vm/expanded > $OUT/postinstall.log 2>&1 ||
+    fail "cannot expand the package"
+  local postinstall=$HOME/mozcot_vm/expanded/Mozc.pkg/Scripts/postinstall
+  [[ -f $postinstall ]] || fail "no postinstall in the package"
+  sudo /bin/sh $postinstall ./Mozc.pkg / / >> $OUT/postinstall.log 2>&1 || fail "postinstall"
 
   # macOS asks before it enables a third-party input source, in a sheet of
   # System Settings. Click its Allow button only when the sheet is exactly
@@ -105,16 +110,15 @@ AS
     shot 0-not-enabled
     fail "Mozcot is not enabled after the confirmation; see input_sources.txt"
   }
-  step "asking for a new login session"
-  exit 100
 }
 
-# Pass 2: select Hiragana, type into TextEdit, check the saved file.
+# Selects Hiragana, types into a new TextEdit document $1.txt and checks the
+# saved file. $1 also names the screenshots.
 type_and_check() {
-  [[ -f $OUT/input_sources.txt ]] || fail "pass 2 without pass 1"
-  step "opening TextEdit"
-  : > $DOC
-  /usr/bin/open -a TextEdit $DOC
+  local label=$1 doc=$HOME/mozcot_vm/$1.txt
+  step "$label: opening TextEdit"
+  : > $doc
+  /usr/bin/open -a TextEdit $doc
   local i
   for (( i = 0; i < 20; i++ )); do
     [[ $(keys 'name of first process whose frontmost is true') == TextEdit ]] && break
@@ -123,7 +127,7 @@ type_and_check() {
   sleep 1
 
   ./tis_tool select $HIRAGANA 2>> $OUT/register.log || {
-    shot 1-select-failed
+    shot $label-1-select-failed
     fail "cannot select $HIRAGANA; see register.log and input_sources.txt"
   }
   # An app takes up an input source selected through TIS only when it is
@@ -135,37 +139,50 @@ type_and_check() {
   sleep 3
   local current
   current=$(./tis_tool current)
-  step "selected input source: $current"
-  shot 1-before
+  step "$label: selected input source: $current"
+  shot $label-1-before
   [[ $current == $HIRAGANA ]] || fail "the selected input source is $current"
 
   # Key codes of the US layout rather than text.
-  step "typing"
+  step "$label: typing"
   keys 'key code {45, 34, 4, 31, 45}'  # n i h o n
   sleep 2
   # Mozcot converts as you type (live conversion): the composition already
   # shows the first candidate, and Space would move to the next one. Return
   # commits what is shown.
-  shot 2-composing
+  shot $label-2-composing
   keys 'key code 36'  # Return
   sleep 1
-  shot 3-committed
+  shot $label-3-committed
   keys 'keystroke "s" using command down'
   sleep 2
-  shot 4-saved
+  shot $label-4-saved
 
   local text
-  text=$(<$DOC)
-  cp $DOC $OUT/e2e.txt
+  text=$(<$doc)
+  cp $doc $OUT/$label.txt
   [[ $text == $EXPECTED ]] ||
-    fail "the saved document holds \"$text\", expected \"$EXPECTED\""
-  print -- "PASS: the saved document holds \"$text\"" > $OUT/result.txt
-  step "PASS: the saved document holds \"$text\""
+    fail "$label: the saved document holds \"$text\", expected \"$EXPECTED\""
+  step "$label: the saved document holds \"$text\""
+}
+
+# Upgrade: install again while TextEdit stays open. The postinstall stops the
+# running Mozc and starts the new one.
+upgrade() {
+  local before after
+  before=$(pgrep -x Mozc) || fail "no Mozc process before the upgrade"
+  step "installing Mozc.pkg again"
+  sudo installer -pkg ./Mozc.pkg -target / > $OUT/installer-upgrade.log 2>&1 ||
+    fail "installer (upgrade)"
+  type_and_check upgrade
+  after=$(pgrep -x Mozc) || fail "no Mozc process after the upgrade"
+  step "Mozc process: $before before, $after after"
+  [[ $before != $after ]] || fail "the upgrade did not restart Mozc (process $before)"
 }
 
 chmod +x ./tis_tool
-case ${MOZCOT_VM_PASS:-1} in
-  1) install_and_allow ;;
-  2) type_and_check ;;
-  *) fail "unexpected pass ${MOZCOT_VM_PASS}" ;;
-esac
+install_and_allow
+type_and_check fresh
+upgrade
+print -- "PASS: \"$EXPECTED\" after a fresh install and after an upgrade, with no new login" > $OUT/result.txt
+step "PASS"

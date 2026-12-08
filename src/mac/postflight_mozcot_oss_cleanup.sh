@@ -102,16 +102,34 @@ if ! /usr/bin/codesign --verify --deep --strict "$_mozcot_app"; then
   exit 1
 fi
 
-# Enable the newly installed input source only after the app signature passes.
-# Do not prompt or switch input sources during CLI installs or upgrades where
-# Mozcot is already enabled (the executable checks this via TIS).
-# An unavailable desktop session must not fail the package installation.
-if [ "${COMMAND_LINE_INSTALL:-}" != '1' ]; then
-  _mozcot_console_user=$(/usr/bin/stat -f%Su /dev/console 2>/dev/null) || _mozcot_console_user=''
-  if [ -n "$_mozcot_console_user" ] && [ "$_mozcot_console_user" != 'root' ] && \
-     [ "$_mozcot_console_user" != 'loginwindow' ]; then
-    /usr/bin/sudo -u "$_mozcot_console_user" \
-      "$_mozcot_app/Contents/MacOS/Mozc" --register_input_source >/dev/null 2>&1 || true
+# Make the new build usable without a logout, only after the app signature
+# passes. An unavailable desktop session must not fail the installation.
+_mozcot_console_user=$(/usr/bin/stat -f%Su /dev/console 2>/dev/null) || _mozcot_console_user=''
+if [ -n "$_mozcot_console_user" ] && [ "$_mozcot_console_user" != 'root' ] && \
+   [ "$_mozcot_console_user" != 'loginwindow' ]; then
+  _mozcot_console_uid=$(/usr/bin/id -u "$_mozcot_console_user" 2>/dev/null) || _mozcot_console_uid=''
+  if [ -n "$_mozcot_console_uid" ]; then
+    # macOS loads LaunchAgents at login. Load the converter and the renderer
+    # into the running session; this fails harmlessly when they are loaded
+    # already (an upgrade).
+    for _mozcot_agent in Converter Renderer; do
+      /bin/launchctl bootstrap "gui/$_mozcot_console_uid" \
+        "/Library/LaunchAgents/org.mozc.inputmethod.Japanese.$_mozcot_agent.plist" \
+        >/dev/null 2>&1 || true
+    done
+    # Do not prompt or switch input sources during CLI installs or upgrades
+    # where Mozcot is already enabled (the executable checks this via TIS).
+    if [ "${COMMAND_LINE_INSTALL:-}" != '1' ]; then
+      /usr/bin/sudo -u "$_mozcot_console_user" \
+        "$_mozcot_app/Contents/MacOS/Mozc" --register_input_source >/dev/null 2>&1 || true
+    fi
+    # Until the next login, macOS does not start an input method that was
+    # not installed at login, also not again after the upgrade above stopped
+    # it: start it here, for GUI and CLI installs alike. This prompts for
+    # nothing and starts the new build at once.
+    /bin/launchctl asuser "$_mozcot_console_uid" \
+      /usr/bin/sudo -u "$_mozcot_console_user" \
+      /usr/bin/open -g "$_mozcot_app" >/dev/null 2>&1 || true
   fi
 fi
 exit 0
