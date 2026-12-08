@@ -149,6 +149,8 @@ print(".".join(re.search(r"^MOZCOT_RELEASE_VERSION_%s = (\d+)" % k, s, re.M).gro
   mkdir -p $DIST
   [[ ! -e $out ]] || die "exists already: $out"
   cp $built $out
+  # Bazel's outputs are read-only; `staple` writes the ticket into the file.
+  chmod 644 $out
   state_set pkg $out
   note "signed, not notarized yet: $out"
 }
