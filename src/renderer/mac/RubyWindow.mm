@@ -49,7 +49,9 @@
 
 namespace {
 
-constexpr CGFloat kBaseFontSize = 13.0;
+// The size of the candidate rows (renderer_style.textproto), so the reading
+// and the list under it read as one panel.
+constexpr CGFloat kBaseFontSize = 14.0;
 
 CGFloat ScaleMetric(uint32_t value, uint32_t size_percent) {
   return std::round(
