@@ -64,6 +64,10 @@ bool PosixScorerRuntime::Start(std::string* error) {
       options_.socket_path,
       [this, http_backend = std::move(http_backend)](
           const PosixZenzRequest& request) mutable -> PosixZenzResponse {
+        // The model in the scorer's own process answers everything it can.
+        if (options_.verify_backend) {
+          return options_.verify_backend(request);
+        }
         if (request.verify) {
           if (!options_.verify_backend) {
             PosixZenzResponse response;

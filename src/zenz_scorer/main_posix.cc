@@ -142,7 +142,8 @@ mozc::zenz_scorer::PosixScorerRuntimeOptions LoadRuntimeOptions(
   }
 #endif  // MOZCOT_VERIFY_INSTANCE
   options.verify_backend =
-      mozc::zenz_scorer::CreateLlamaVerifyBackend(std::move(verifier));
+      mozc::zenz_scorer::CreateLlamaVerifyBackend(std::move(verifier),
+                                                 options.n_predict);
 #endif  // MOZC_ZENZ_EMBEDDED_LLAMA
   return options;
 }

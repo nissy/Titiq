@@ -1,6 +1,8 @@
 #ifndef MOZC_ZENZ_SCORER_LLAMA_VERIFIER_H_
 #define MOZC_ZENZ_SCORER_LLAMA_VERIFIER_H_
 
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -67,10 +69,25 @@ class LlamaVerifier final {
               std::vector<::mozc::zenz::ZenzTokenInfo>* tokens,
               LlamaVerifierStats* stats, std::string* error);
 
+  // Writes what follows `prompt`, as llama-server does with temperature 0:
+  // the most likely token each time, at most `max_tokens` tokens and
+  // `max_chars` characters, up to the end of the text, a control token or a
+  // stop marker (U+EE00..U+EE0F, a line end). Fails past `deadline`, and
+  // when nothing was written.
+  bool Generate(std::string_view prompt, int max_tokens, size_t max_chars,
+                std::chrono::steady_clock::time_point deadline,
+                std::string* text, LlamaVerifierStats* stats,
+                std::string* error);
+
  private:
   bool LoadOn(bool gpu, std::string* error);
   void Unload();
   bool Warmup();
+  // Makes the context hold `all`, evaluating what follows the part it shares
+  // with what it holds, with the log probabilities after every position from
+  // `first_row` in rows_. On a GPU failure, goes on with the CPU.
+  bool Extend(const std::vector<int32_t>& all, size_t first_row,
+              size_t* reused, std::string* error);
   bool Tokenize(std::string_view text, bool is_prompt,
                 std::vector<int32_t>* tokens) const;
   std::string Piece(int32_t token) const;
@@ -90,10 +107,13 @@ class LlamaVerifier final {
   std::vector<std::vector<float>> rows_;
 };
 
-// The scorer backend for kZenzWireVersionVerify requests. Loads the model
-// and warms it up when created; if it could not, it tries again at each
+// The scorer backend, in the scorer's own process: checks for
+// kZenzWireVersionVerify requests, and writes what follows the prompt for the
+// others (continuation prediction), at most `n_predict` tokens. Loads the
+// model and warms it up when created; if it could not, it tries again at each
 // request and answers with an error until it can.
-PosixZenzBackend CreateLlamaVerifyBackend(LlamaVerifierOptions options);
+PosixZenzBackend CreateLlamaVerifyBackend(LlamaVerifierOptions options,
+                                          int n_predict);
 
 }  // namespace zenz_scorer
 }  // namespace mozc
