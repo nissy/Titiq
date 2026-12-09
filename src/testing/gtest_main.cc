@@ -85,8 +85,8 @@ int main(int argc, char** argv) {
   // Nor may they reach the installed IME's processes. The server directory
   // points to a directory that does not exist, so that nothing installed can
   // be launched (e.g. the Zenz scorer that CreateZenzClient() launches on
-  // demand), and the Zenz socket moves away from the installed scorer's fixed
-  // path under /tmp. Tests that need a scorer endpoint create their own.
+  // demand), and the Zenz socket moves away from the installed scorer's
+  // endpoint. Tests that need a scorer endpoint create their own.
   mozc::SystemUtil::SetServerDirectoryForTesting(
       mozc::FileUtil::JoinPath(test_profile->path(), "not_installed"));
   mozc::zenz::SetZenzUnixSocketDirectoryForTesting(
