@@ -124,6 +124,19 @@ class EngineConverterInterface {
                    conversion_preferences());
   }
 
+  // The first candidates of what Convert() would show now, without changing
+  // this converter, the converter's learning or the rewriters' state. With
+  // `constraint`, the surface starts with its prefix where Mozc has such a
+  // path (`outcome` says whether). Used by Zenz's check of the conversion.
+  // Returns nullopt where Convert() would fail.
+  virtual std::optional<std::string> ConvertForCheck(
+      const composer::Composer& composer, const commands::Context& context,
+      const ConversionPreferences& preferences,
+      const SurfacePrefixConstraint* constraint,
+      SurfacePrefixOutcome* outcome) const {
+    return std::nullopt;
+  }
+
   // Mozcot compatibility wrapper for fork-specific callers.
   virtual bool ConvertWithPreferences(
       const composer::Composer& composer,

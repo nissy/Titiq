@@ -5848,5 +5848,55 @@ TEST_F(EngineConverterTest, PredictWithContext) {
   EXPECT_TRUE(converter.Predict(*composer_, context));
 }
 
+TEST_F(EngineConverterTest, ConvertForCheckChangesNothing) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  composer_->InsertCharacterPreedit(kChars_Aiueo);
+
+  // The segments the user committed before stay in the check's conversion.
+  Segments history;
+  Segment* committed = history.add_segment();
+  committed->set_key("きょう");
+  committed->set_segment_type(Segment::HISTORY);
+  converter::Candidate* candidate = committed->add_candidate();
+  candidate->key = candidate->content_key = "きょう";
+  candidate->value = candidate->content_value = "今日";
+  SetSegments(history, &converter);
+
+  Segments result;
+  SetAiueo(&result);
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce([&result](const ConversionRequest& request,
+                          Segments* segments) {
+        EXPECT_TRUE(request.options().without_side_effects);
+        EXPECT_EQ(segments->history_segments_size(), 1);
+        *segments = result;
+        return true;
+      });
+  const std::optional<std::string> value = converter.ConvertForCheck(
+      *composer_, Context::default_instance(),
+      converter.conversion_preferences(), nullptr, nullptr);
+  ASSERT_TRUE(value.has_value());
+  EXPECT_EQ(*value, "あいうえお");
+
+  // The converter's own state did not move.
+  EXPECT_FALSE(converter.IsActive());
+  const Segments& kept = GetSegments(converter);
+  EXPECT_EQ(kept.segments_size(), 1);
+  EXPECT_EQ(kept.segment(0).key(), "きょう");
+}
+
+TEST_F(EngineConverterTest, ConvertForCheckFailsWhereConvertWould) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  composer_->InsertCharacterPreedit(kChars_Aiueo);
+  EXPECT_CALL(*mock_converter, StartConversion(_, _)).WillOnce(Return(false));
+  EXPECT_FALSE(converter
+                   .ConvertForCheck(*composer_, Context::default_instance(),
+                                    converter.conversion_preferences(),
+                                    nullptr, nullptr)
+                   .has_value());
+}
+
 }  // namespace engine
 }  // namespace mozc

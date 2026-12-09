@@ -506,6 +506,41 @@ TEST_F(UserSegmentHistoryRewriterTest,
   EXPECT_EQ(after_undo.segment(0).candidate(0).value, "candidate0");
 }
 
+// A conversion made only to look at its result (Zenz's check) leaves an
+// undo's deferred delete for the next ordinary conversion.
+TEST_F(UserSegmentHistoryRewriterTest, CheckConversionKeepsPendingRevert) {
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  rewriter->Clear();
+  const ConversionRequest request = CreateConversionRequest();
+  ConversionRequest::Options check_options = request.options();
+  check_options.without_side_effects = true;
+  const ConversionRequest check_request = ConversionRequestBuilder()
+                                              .SetConversionRequestView(request)
+                                              .SetOptions(check_options)
+                                              .Build();
+
+  Segments committed;
+  InitSegments(&committed, 1);
+  committed.mutable_segment(0)->move_candidate(2, 0);
+  committed.mutable_segment(0)->mutable_candidate(0)->attributes |=
+      converter::Attribute::RERANKED;
+  committed.mutable_segment(0)->set_segment_type(Segment::FIXED_VALUE);
+  committed.set_revert_id(704);
+  rewriter->Finish(request, committed);
+  rewriter->Revert(committed);
+
+  Segments check;
+  InitSegments(&check, 1);
+  rewriter->Rewrite(check_request, &check);
+  // The deferred delete has not run.
+  EXPECT_EQ(check.segment(0).candidate(0).value, "candidate2");
+
+  Segments ordinary;
+  InitSegments(&ordinary, 1);
+  rewriter->Rewrite(request, &ordinary);
+  EXPECT_EQ(ordinary.segment(0).candidate(0).value, "candidate0");
+}
+
 // A suggestion with reverse-resolved native boundaries must learn the local
 // selections as one transaction. An undo of that one commit removes both
 // locally learned preferences using the original revert ID.

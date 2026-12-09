@@ -118,6 +118,12 @@ struct ConversionOptions {
   // this false, so their existing pending-revert semantics are unchanged.
   bool skip_pending_revert_for_suggestion_learning = false;
 
+  // A conversion made only to look at its result (Zenz's check of the
+  // conversion): it leaves the converter's and the rewriters' state as it
+  // was. It consumes no pending revert and remembers no correction
+  // suggestion.
+  bool without_side_effects = false;
+
   // The temporary full-reading conversion used for verified suggestion
   // learning keeps the user's original (prefix) ComposerData for input mode
   // and context. UserHistoryPredictor::Convert must search using the explicit

@@ -297,61 +297,65 @@ const ConversionPreferences& EngineConverter::conversion_preferences() const {
   return conversion_preferences_;
 }
 
-bool EngineConverter::Convert(const composer::Composer& composer,
-                              const commands::Context& context,
-                              const ConversionPreferences& preferences) {
-  DCHECK(CheckState(COMPOSITION | SUGGESTION | CONVERSION));
-  focused_suggestion_for_learning_ = false;
+namespace {
 
-  DCHECK(request_);
-  DCHECK(config_);
+// The config a conversion with `preferences` uses. Kept request-local: do
+// not mutate the shared config or disable native Mozc user history while
+// bypassing Zenz feedback.
+const config::Config& EffectiveConversionConfig(
+    const config::Config& config, const ConversionPreferences& preferences,
+    config::Config* storage) {
+  if (!preferences.ignore_zenz_feedback) {
+    return config;
+  }
+  *storage = config;
+  storage->set_use_zenz_feedback_reuse(false);
+  return *storage;
+}
+
+}  // namespace
+
+ConversionRequest EngineConverter::MakeConversionRequest(
+    const composer::Composer& composer, const commands::Context& context,
+    const ConversionPreferences& preferences,
+    const config::Config& effective_config, bool without_side_effects) const {
   ConversionRequest::Options options;
   options.enable_user_history_for_conversion = preferences.use_history;
-  SetRequestType(ConversionRequest::CONVERSION, options);
-  // Keep this override request-local. Do not mutate the shared config or
-  // disable native Mozc user history while bypassing Zenz feedback.
-  config::Config request_config;
-  const config::Config* effective_config = config_.get();
-  if (preferences.ignore_zenz_feedback) {
-    request_config = *config_;
-    request_config.set_use_zenz_feedback_reuse(false);
-    effective_config = &request_config;
-  }
-  const ConversionRequest conversion_request =
-      ConversionRequestBuilder()
-          .SetComposer(composer)
-          .SetRequestView(*request_)
-          .SetContextView(context)
-          .SetConfigView(*effective_config)
-          .SetOptions(std::move(options))
-          .Build();
+  options.without_side_effects = without_side_effects;
+  options.request_type = ConversionRequest::CONVERSION;
+  return ConversionRequestBuilder()
+      .SetComposer(composer)
+      .SetRequestView(*request_)
+      .SetContextView(context)
+      .SetConfigView(effective_config)
+      .SetOptions(std::move(options))
+      .Build();
+}
 
-  if (!converter_->StartConversion(conversion_request, &segments_)) {
-    LOG(WARNING) << "StartConversion() failed";
-    ResetState();
-    return false;
-  }
-
+bool EngineConverter::FinishConversionRanking(
+    const composer::Composer& composer, const commands::Context& context,
+    const ConversionPreferences& preferences,
+    const config::Config& effective_config,
+    const ConversionRequest& conversion_request, Segments* segments) const {
   ContextualCandidateReranker contextual_candidate_reranker;
-  contextual_candidate_reranker.Rerank(&segments_, context.preceding_text());
+  contextual_candidate_reranker.Rerank(segments, context.preceding_text());
   if (preferences.prevent_candidate_only_english_auto_selection &&
-      !PreferJapaneseOverCandidateOnlyEnglish(
-          composer, *effective_config, *request_, &segments_)) {
-    ResetState();
+      !PreferJapaneseOverCandidateOnlyEnglish(composer, effective_config,
+                                              *request_, segments)) {
     return false;
   }
   // The numeric TOP1 override belongs to the ZIP feature. When that feature
   // is disabled, retain the converter's original ranking even in live mode.
   if (preferences.prefer_zipcode_literal_top &&
       conversion_request.options().use_zip_code_conversion) {
-    PreferStandalonePostalLiteral(composer, &segments_);
+    PreferStandalonePostalLiteral(composer, segments);
   }
 
   // Explicit user pin has higher priority than history, contextual reranking,
   // and the normal one-segment ranking. Do not alter partial phrases or Zenz.
-  if (!effective_config->incognito_mode() &&
-      segments_.conversion_segments_size() == 1) {
-    Segment* segment = segments_.mutable_conversion_segment(0);
+  if (!effective_config.incognito_mode() &&
+      segments->conversion_segments_size() == 1) {
+    Segment* segment = segments->mutable_conversion_segment(0);
     const auto pinned = PinnedCandidateStore::Instance().Lookup(segment->key());
     if (pinned.has_value()) {
       for (size_t i = 0; i < segment->candidates_size(); ++i) {
@@ -364,6 +368,35 @@ bool EngineConverter::Convert(const composer::Composer& composer,
         }
       }
     }
+  }
+  return true;
+}
+
+bool EngineConverter::Convert(const composer::Composer& composer,
+                              const commands::Context& context,
+                              const ConversionPreferences& preferences) {
+  DCHECK(CheckState(COMPOSITION | SUGGESTION | CONVERSION));
+  focused_suggestion_for_learning_ = false;
+
+  DCHECK(request_);
+  DCHECK(config_);
+  request_type_ = ConversionRequest::CONVERSION;
+  config::Config request_config;
+  const config::Config& effective_config =
+      EffectiveConversionConfig(*config_, preferences, &request_config);
+  const ConversionRequest conversion_request = MakeConversionRequest(
+      composer, context, preferences, effective_config, false);
+
+  if (!converter_->StartConversion(conversion_request, &segments_)) {
+    LOG(WARNING) << "StartConversion() failed";
+    ResetState();
+    return false;
+  }
+  if (!FinishConversionRanking(composer, context, preferences,
+                               effective_config, conversion_request,
+                               &segments_)) {
+    ResetState();
+    return false;
   }
 
 #if defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
@@ -381,6 +414,46 @@ bool EngineConverter::Convert(const composer::Composer& composer,
   UpdateCandidateList();
   InitializeSelectedCandidateIndices();
   return true;
+}
+
+std::optional<std::string> EngineConverter::ConvertForCheck(
+    const composer::Composer& composer, const commands::Context& context,
+    const ConversionPreferences& preferences,
+    const SurfacePrefixConstraint* constraint,
+    SurfacePrefixOutcome* outcome) const {
+  if (outcome != nullptr) {
+    *outcome = SurfacePrefixOutcome::kNotAsked;
+  }
+  DCHECK(request_);
+  DCHECK(config_);
+  config::Config request_config;
+  const config::Config& effective_config =
+      EffectiveConversionConfig(*config_, preferences, &request_config);
+  const ConversionRequest conversion_request = MakeConversionRequest(
+      composer, context, preferences, effective_config,
+      /*without_side_effects=*/true);
+  // The committed segments before the reading weigh on the conversion, as
+  // in Convert().
+  Segments segments = segments_;
+  const bool converted =
+      constraint == nullptr
+          ? converter_->StartConversion(conversion_request, &segments)
+          : converter_->StartConversionWithSurfacePrefix(
+                conversion_request, *constraint, &segments, outcome);
+  if (!converted ||
+      !FinishConversionRanking(composer, context, preferences,
+                               effective_config, conversion_request,
+                               &segments)) {
+    return std::nullopt;
+  }
+  std::string value;
+  for (const Segment& segment : segments.conversion_segments()) {
+    if (segment.candidates_size() == 0) {
+      return std::nullopt;
+    }
+    absl::StrAppend(&value, segment.candidate(0).value);
+  }
+  return value;
 }
 
 bool EngineConverter::GetReadingText(absl::string_view source_text,

@@ -324,7 +324,9 @@ bool Converter::StartConversionInternal(
           guess.source, guess.reading, guess.value, 0, guess.segment_count,
           std::min(rank, first.candidates_size()), std::nullopt, *segments);
     }
-    RememberCorrectionSuggestion(request, *segments);
+    if (!request.options().without_side_effects) {
+      RememberCorrectionSuggestion(request, *segments);
+    }
   }
   return IsValidSegments(request, *segments);
 }

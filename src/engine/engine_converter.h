@@ -83,6 +83,11 @@ class EngineConverter : public EngineConverterInterface {
   bool Convert(const composer::Composer& composer,
                const commands::Context& context,
                const ConversionPreferences& preferences) override;
+  std::optional<std::string> ConvertForCheck(
+      const composer::Composer& composer, const commands::Context& context,
+      const ConversionPreferences& preferences,
+      const SurfacePrefixConstraint* constraint,
+      SurfacePrefixOutcome* outcome) const override;
 
   // Gets reading text (e.g. from "猫" to "ねこ").
   bool GetReadingText(absl::string_view source_text,
@@ -344,6 +349,18 @@ class EngineConverter : public EngineConverterInterface {
       std::vector<UserDictionaryLookupResult>* results) const override;
 
  private:
+  ConversionRequest MakeConversionRequest(
+      const composer::Composer& composer, const commands::Context& context,
+      const ConversionPreferences& preferences,
+      const config::Config& effective_config, bool without_side_effects) const;
+  // The ranking Convert() applies after the converter. Returns false where
+  // Convert() gives up.
+  bool FinishConversionRanking(const composer::Composer& composer,
+                               const commands::Context& context,
+                               const ConversionPreferences& preferences,
+                               const config::Config& effective_config,
+                               const ConversionRequest& conversion_request,
+                               Segments* segments) const;
   // Uses default copy operator to simply copy all members.
   EngineConverter& operator=(const EngineConverter&) = default;
 
