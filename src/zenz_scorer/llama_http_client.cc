@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <optional>
@@ -26,6 +27,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "zenz/zenz_token_info.h"
+
 namespace mozc {
 namespace zenz_scorer {
 namespace {
@@ -40,7 +43,9 @@ constexpr int kMaxNPredict = 256;
 constexpr size_t kMaxPromptBytes = 8192;
 constexpr size_t kMaxApiKeyBytes = 256;
 constexpr size_t kMaxHttpHeaderBytes = 16 * 1024;
-constexpr size_t kMaxHttpResponseBytes = 64 * 1024;
+// The token probabilities (n_probs) take most of the answer: about 0.9 KiB a
+// token with 10 candidates.
+constexpr size_t kMaxHttpResponseBytes = 512 * 1024;
 
 using Clock = std::chrono::steady_clock;
 using Deadline = Clock::time_point;
@@ -563,24 +568,12 @@ bool ParseUnicodeEscape(const std::string& json, size_t* position,
   return true;
 }
 
-bool ExtractJsonStringField(const std::string& json, std::string_view field,
-                            std::string* output) {
+// Reads the JSON string whose opening quote is at *position, and leaves
+// *position after its closing quote.
+bool ParseJsonStringAt(const std::string& json, size_t* position_in,
+                       std::string* output) {
   output->clear();
-  const std::string needle = "\"" + std::string(field) + "\"";
-  size_t position = json.find(needle);
-  if (position == std::string::npos) {
-    return false;
-  }
-  position = json.find(':', position + needle.size());
-  if (position == std::string::npos) {
-    return false;
-  }
-  ++position;
-  while (position < json.size() &&
-         (json[position] == ' ' || json[position] == '\t' ||
-          json[position] == '\r' || json[position] == '\n')) {
-    ++position;
-  }
+  size_t position = *position_in;
   if (position >= json.size() || json[position] != '"') {
     return false;
   }
@@ -589,6 +582,7 @@ bool ExtractJsonStringField(const std::string& json, std::string_view field,
   while (position < json.size()) {
     const char c = json[position++];
     if (c == '"') {
+      *position_in = position;
       return true;
     }
     if (c != '\\') {
@@ -636,6 +630,242 @@ bool ExtractJsonStringField(const std::string& json, std::string_view field,
     }
   }
   return false;
+}
+
+bool ExtractJsonStringField(const std::string& json, std::string_view field,
+                            std::string* output) {
+  output->clear();
+  const std::string needle = "\"" + std::string(field) + "\"";
+  size_t position = json.find(needle);
+  if (position == std::string::npos) {
+    return false;
+  }
+  position = json.find(':', position + needle.size());
+  if (position == std::string::npos) {
+    return false;
+  }
+  ++position;
+  while (position < json.size() &&
+         (json[position] == ' ' || json[position] == '\t' ||
+          json[position] == '\r' || json[position] == '\n')) {
+    ++position;
+  }
+  return ParseJsonStringAt(json, &position, output);
+}
+
+// A small reader for the "completion_probabilities" part of llama-server's
+// answer. Only what the confidence check needs is kept; any other field is
+// skipped. Anything unexpected makes the whole part unusable, never the
+// completion itself.
+class JsonCursor {
+ public:
+  JsonCursor(const std::string& json, size_t position)
+      : json_(json), position_(position) {}
+
+  void SkipSpace() {
+    while (position_ < json_.size() &&
+           (json_[position_] == ' ' || json_[position_] == '\t' ||
+            json_[position_] == '\r' || json_[position_] == '\n')) {
+      ++position_;
+    }
+  }
+
+  // Consumes `c` after any space.
+  bool Consume(char c) {
+    SkipSpace();
+    if (position_ < json_.size() && json_[position_] == c) {
+      ++position_;
+      return true;
+    }
+    return false;
+  }
+
+  bool ReadString(std::string* output) {
+    SkipSpace();
+    return ParseJsonStringAt(json_, &position_, output);
+  }
+
+  bool ReadNumber(double* value) {
+    SkipSpace();
+    const size_t begin = position_;
+    while (position_ < json_.size() &&
+           std::string_view("+-.0123456789eE").find(json_[position_]) !=
+               std::string_view::npos) {
+      ++position_;
+    }
+    if (begin == position_ || position_ - begin > 32) {
+      return false;
+    }
+    const std::string text = json_.substr(begin, position_ - begin);
+    char* end = nullptr;
+    *value = std::strtod(text.c_str(), &end);
+    return end == text.c_str() + text.size();
+  }
+
+  // Reads [n, n, ...] of byte values.
+  bool ReadByteArray(std::string* output) {
+    output->clear();
+    if (!Consume('[')) {
+      return false;
+    }
+    if (Consume(']')) {
+      return true;
+    }
+    do {
+      double value = 0;
+      if (!ReadNumber(&value) || value < 0 || value > 255 ||
+          value != static_cast<int>(value)) {
+        return false;
+      }
+      output->push_back(static_cast<char>(static_cast<int>(value)));
+    } while (Consume(','));
+    return Consume(']');
+  }
+
+  bool SkipValue(int depth = 0) {
+    SkipSpace();
+    if (position_ >= json_.size() || depth > 8) {
+      return false;
+    }
+    const char c = json_[position_];
+    if (c == '"') {
+      return SkipString();
+    }
+    if (c == '[' || c == '{') {
+      const char close = c == '[' ? ']' : '}';
+      ++position_;
+      if (Consume(close)) {
+        return true;
+      }
+      do {
+        if (c == '{' && (!SkipString() || !Consume(':'))) {
+          return false;
+        }
+        if (!SkipValue(depth + 1)) {
+          return false;
+        }
+      } while (Consume(','));
+      return Consume(close);
+    }
+    const size_t begin = position_;
+    while (position_ < json_.size() &&
+           std::string_view(",]} \t\r\n").find(json_[position_]) ==
+               std::string_view::npos) {
+      ++position_;
+    }
+    return position_ > begin;
+  }
+
+ private:
+  // Skips a string without decoding it: a token may hold half a character.
+  bool SkipString() {
+    SkipSpace();
+    if (position_ >= json_.size() || json_[position_] != '"') {
+      return false;
+    }
+    ++position_;
+    while (position_ < json_.size()) {
+      const char c = json_[position_++];
+      if (c == '\\') {
+        ++position_;
+      } else if (c == '"') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const std::string& json_;
+  size_t position_;
+};
+
+// Reads one {"bytes": [...], "logprob": x, ...} entry. With `top`, also its
+// "top_logprobs".
+bool ReadTokenEntry(JsonCursor* cursor, std::string* bytes, float* logprob,
+                    std::vector<zenz::ZenzTokenAlternative>* top) {
+  if (!cursor->Consume('{')) {
+    return false;
+  }
+  bool has_bytes = false, has_logprob = false, has_top = false;
+  if (!cursor->Consume('}')) {
+    do {
+      std::string key;
+      if (!cursor->ReadString(&key) || !cursor->Consume(':')) {
+        return false;
+      }
+      if (key == "bytes") {
+        has_bytes = cursor->ReadByteArray(bytes);
+        if (!has_bytes) {
+          return false;
+        }
+      } else if (key == "logprob") {
+        double value = 0;
+        if (!cursor->ReadNumber(&value)) {
+          return false;
+        }
+        *logprob = static_cast<float>(value);
+        has_logprob = true;
+      } else if (top != nullptr && key == "top_logprobs") {
+        if (!cursor->Consume('[')) {
+          return false;
+        }
+        top->clear();
+        if (!cursor->Consume(']')) {
+          do {
+            zenz::ZenzTokenAlternative alternative;
+            if (!ReadTokenEntry(cursor, &alternative.bytes,
+                                &alternative.logprob, nullptr)) {
+              return false;
+            }
+            if (top->size() < zenz::kMaxZenzTokenInfoAlternatives) {
+              top->push_back(std::move(alternative));
+            }
+          } while (cursor->Consume(','));
+          if (!cursor->Consume(']')) {
+            return false;
+          }
+        }
+        has_top = true;
+      } else if (!cursor->SkipValue()) {
+        return false;
+      }
+    } while (cursor->Consume(','));
+    if (!cursor->Consume('}')) {
+      return false;
+    }
+  }
+  return has_bytes && has_logprob && (top == nullptr || has_top);
+}
+
+// Reads "completion_probabilities". Returns an empty list when it is missing
+// or not as expected.
+std::vector<zenz::ZenzTokenInfo> ExtractCompletionProbabilities(
+    const std::string& json) {
+  constexpr std::string_view kNeedle = "\"completion_probabilities\"";
+  const size_t found = json.find(kNeedle);
+  if (found == std::string::npos) {
+    return {};
+  }
+  JsonCursor cursor(json, found + kNeedle.size());
+  std::vector<zenz::ZenzTokenInfo> tokens;
+  if (!cursor.Consume(':') || !cursor.Consume('[')) {
+    return {};
+  }
+  if (cursor.Consume(']')) {
+    return {};
+  }
+  do {
+    zenz::ZenzTokenInfo token;
+    if (tokens.size() >= zenz::kMaxZenzTokenInfoTokens ||
+        !ReadTokenEntry(&cursor, &token.bytes, &token.logprob, &token.top)) {
+      return {};
+    }
+    tokens.push_back(std::move(token));
+  } while (cursor.Consume(','));
+  if (!cursor.Consume(']')) {
+    return {};
+  }
+  return tokens;
 }
 
 std::string TrimAsciiWhitespace(std::string text) {
@@ -726,6 +956,9 @@ std::string BuildJsonBody(const LlamaHttpCompletionRequest& request,
   body += JsonEscapeUtf8(request.prompt);
   body += "\",";
   body += "\"n_predict\":" + std::to_string(n_predict) + ",";
+  if (request.n_probs > 0) {
+    body += "\"n_probs\":" + std::to_string(request.n_probs) + ",";
+  }
   body += "\"temperature\":0.0,";
   body += "\"top_k\":1,";
   body += "\"top_p\":1.0,";
@@ -988,6 +1221,9 @@ LlamaHttpCompletionResponse PostLlamaHttpCompletion(
   LlamaHttpCompletionResponse response;
   response.status = LlamaHttpCompletionStatus::kOk;
   response.value = std::move(content);
+  if (request.n_probs > 0) {
+    response.tokens = ExtractCompletionProbabilities(response_body);
+  }
   response.debug = "ok";
   return response;
 }

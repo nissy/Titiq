@@ -12,6 +12,7 @@
 
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
+#include "zenz/zenz_token_info.h"
 #include "zenz/zenz_unix_socket_path.h"
 #include "zenz/zenz_wire_protocol.h"
 
@@ -40,9 +41,12 @@ using ::mozc::zenz::kZenzWireKindResponse;
 using ::mozc::zenz::kZenzWireMagic;
 using ::mozc::zenz::kZenzWireStatusOk;
 using ::mozc::zenz::kZenzWireStatusTimeout;
+using ::mozc::zenz::kZenzWireMaxTokenInfoBytes;
 using ::mozc::zenz::kZenzWireVersion;
+using ::mozc::zenz::kZenzWireVersionTokenInfo;
 using ::mozc::zenz::ZenzWireRequestHeader;
 using ::mozc::zenz::ZenzWireResponseHeader;
+using ::mozc::zenz::ZenzWireTokenInfoHeader;
 
 #if !defined(_WIN32)
 
@@ -510,8 +514,12 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   bool timed_out = false;
 
   ZenzWireRequestHeader request_header = {};
+  const bool want_token_info =
+      request.want_token_info && !token_info_unsupported_.load();
+  const uint16_t version =
+      want_token_info ? kZenzWireVersionTokenInfo : kZenzWireVersion;
   request_header.magic = kZenzWireMagic;
-  request_header.version = kZenzWireVersion;
+  request_header.version = version;
   request_header.kind = kZenzWireKindRequest;
   request_header.generation = request.generation;
   request_header.timeout_msec = request.timeout_msec;
@@ -542,11 +550,38 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     return response;
   }
   if (response_header.magic != kZenzWireMagic ||
-      response_header.version != kZenzWireVersion ||
       response_header.kind != kZenzWireKindResponse ||
       response_header.generation != request.generation) {
     response.debug = "socket_response_header_invalid";
     return response;
+  }
+  if (response_header.version != version) {
+    // An older scorer answers a version 2 request with a version 1 error.
+    // This request is lost; the next ones are asked in version 1.
+    if (want_token_info && response_header.version == kZenzWireVersion &&
+        response_header.status != kZenzWireStatusOk) {
+      token_info_unsupported_.store(true);
+      response.debug = "socket_token_info_unsupported";
+    } else {
+      response.debug = "socket_response_header_invalid";
+    }
+    return response;
+  }
+  ZenzWireTokenInfoHeader token_info_header = {};
+  if (want_token_info) {
+    ok = ReadAll(socket_fd.get(), &token_info_header,
+                 sizeof(token_info_header), request_deadline, &timed_out,
+                 cancellation_read.get());
+    if (!ok) {
+      response.timeout = timed_out;
+      response.debug = timed_out ? "socket_read_header_timeout"
+                                 : "socket_read_header_failed";
+      return response;
+    }
+    if (token_info_header.token_info_size > kZenzWireMaxTokenInfoBytes) {
+      response.debug = "socket_response_payload_too_large";
+      return response;
+    }
   }
   if (response_header.value_size > kMaxResponseValueBytes ||
       response_header.debug_size > kMaxResponseDebugBytes) {
@@ -564,11 +599,22 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     ok = ReadAll(socket_fd.get(), debug.data(), response_header.debug_size,
                  request_deadline, &timed_out, cancellation_read.get());
   }
+  std::string token_info(token_info_header.token_info_size, '\0');
+  if (ok && !token_info.empty()) {
+    ok = ReadAll(socket_fd.get(), token_info.data(),
+                 token_info_header.token_info_size,
+                 request_deadline, &timed_out, cancellation_read.get());
+  }
   if (!ok) {
     response.timeout = timed_out;
     response.debug =
         timed_out ? "socket_read_payload_timeout" : "socket_read_payload_failed";
     return response;
+  }
+  // Unreadable token information only turns the confidence check off.
+  if (!token_info.empty() &&
+      !::mozc::zenz::DecodeZenzTokenInfo(token_info, &response.tokens)) {
+    response.tokens.clear();
   }
 
   response.ok = response_header.status == kZenzWireStatusOk;

@@ -15,6 +15,15 @@ namespace zenz {
 // together with a protocol version change.
 inline constexpr uint32_t kZenzWireMagic = 0x315A4E5A;  // "ZNZ1"
 inline constexpr uint16_t kZenzWireVersion = 1;
+// A request of this version also asks for the generated tokens' candidates
+// with their probabilities (zenz/zenz_token_info.h). Its request header is
+// the same as version 1. Its response header is followed by a
+// ZenzWireTokenInfoHeader, then the value, the debug text and the token
+// information. A scorer answers in the version it was asked in, so a client
+// and a scorer of different builds still talk version 1; a scorer that does
+// not know version 2 answers it with a version 1 error.
+inline constexpr uint16_t kZenzWireVersionTokenInfo = 2;
+inline constexpr uint32_t kZenzWireMaxTokenInfoBytes = 256 * 1024;
 inline constexpr uint16_t kZenzWireKindRequest = 1;
 inline constexpr uint16_t kZenzWireKindResponse = 2;
 
@@ -43,10 +52,15 @@ struct ZenzWireResponseHeader {
   uint32_t value_size;
   uint32_t debug_size;
 };
+
+struct ZenzWireTokenInfoHeader {
+  uint32_t token_info_size;
+};
 #pragma pack(pop)
 
 static_assert(sizeof(ZenzWireRequestHeader) == 24);
 static_assert(sizeof(ZenzWireResponseHeader) == 28);
+static_assert(sizeof(ZenzWireTokenInfoHeader) == 4);
 static_assert(std::is_trivially_copyable_v<ZenzWireRequestHeader>);
 static_assert(std::is_trivially_copyable_v<ZenzWireResponseHeader>);
 static_assert(std::is_standard_layout_v<ZenzWireRequestHeader>);

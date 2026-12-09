@@ -35,9 +35,12 @@ using ::mozc::zenz::kZenzWireMagic;
 using ::mozc::zenz::kZenzWireStatusError;
 using ::mozc::zenz::kZenzWireStatusOk;
 using ::mozc::zenz::kZenzWireStatusTimeout;
+using ::mozc::zenz::kZenzWireMaxTokenInfoBytes;
 using ::mozc::zenz::kZenzWireVersion;
+using ::mozc::zenz::kZenzWireVersionTokenInfo;
 using ::mozc::zenz::ZenzWireRequestHeader;
 using ::mozc::zenz::ZenzWireResponseHeader;
+using ::mozc::zenz::ZenzWireTokenInfoHeader;
 
 constexpr uint32_t kMaxPromptBytes = 8192;
 constexpr uint32_t kMaxOutputChars = 256;
@@ -279,10 +282,11 @@ bool RemoveOwnedSocket(const std::string& socket_path, bool require_socket,
 }
 
 bool SendResponse(int fd, uint32_t generation,
-                  const PosixZenzResponse& response) {
+                  const PosixZenzResponse& response,
+                  uint16_t version = kZenzWireVersion) {
   ZenzWireResponseHeader header = {};
   header.magic = kZenzWireMagic;
-  header.version = kZenzWireVersion;
+  header.version = version;
   header.kind = kZenzWireKindResponse;
   header.generation = generation;
   header.status = response.status;
@@ -296,14 +300,29 @@ bool SendResponse(int fd, uint32_t generation,
   if (!WriteAll(fd, &header, sizeof(header), deadline, &timed_out)) {
     return false;
   }
+  const bool with_token_info = version == kZenzWireVersionTokenInfo;
+  ZenzWireTokenInfoHeader token_info_header = {};
+  if (with_token_info) {
+    token_info_header.token_info_size =
+        static_cast<uint32_t>(response.token_info.size());
+    if (!WriteAll(fd, &token_info_header, sizeof(token_info_header),
+                  deadline, &timed_out)) {
+      return false;
+    }
+  }
   if (!response.value.empty() &&
       !WriteAll(fd, response.value.data(), header.value_size, deadline,
                 &timed_out)) {
     return false;
   }
-  return response.debug.empty() ||
-         WriteAll(fd, response.debug.data(), header.debug_size, deadline,
-                  &timed_out);
+  if (!response.debug.empty() &&
+      !WriteAll(fd, response.debug.data(), header.debug_size, deadline,
+                &timed_out)) {
+    return false;
+  }
+  return !with_token_info || response.token_info.empty() ||
+         WriteAll(fd, response.token_info.data(),
+                  token_info_header.token_info_size, deadline, &timed_out);
 }
 
 PosixZenzResponse ErrorResponse(const std::string& debug) {
@@ -473,17 +492,20 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
   }
 
   if (header.magic != kZenzWireMagic ||
-      header.version != kZenzWireVersion ||
+      (header.version != kZenzWireVersion &&
+       header.version != kZenzWireVersionTokenInfo) ||
       header.kind != kZenzWireKindRequest) {
     SendResponse(client_fd, header.generation,
                  ErrorResponse("bad_request_header"));
     return true;
   }
+  const uint16_t version = header.version;
   if (header.prompt_size == 0 || header.prompt_size > kMaxPromptBytes) {
     SendResponse(client_fd, header.generation,
                  ErrorResponse(header.prompt_size == 0
                                    ? "empty_prompt"
-                                   : "prompt_too_large"));
+                                   : "prompt_too_large"),
+                 version);
     return true;
   }
 
@@ -498,6 +520,7 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
                                    : header.max_output_chars,
       1, kMaxOutputChars);
   request.prompt.resize(header.prompt_size);
+  request.want_token_info = version == kZenzWireVersionTokenInfo;
 
   const Deadline request_deadline =
       Clock::now() + std::chrono::milliseconds(request.timeout_msec);
@@ -505,7 +528,8 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
                request_deadline, &timed_out)) {
     SendResponse(client_fd, request.generation,
                  ErrorResponse(timed_out ? "prompt_read_timeout"
-                                         : "prompt_read_failed"));
+                                         : "prompt_read_failed"),
+                 version);
     return true;
   }
 
@@ -524,6 +548,10 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
       response.debug.size() > kMaxResponseDebugBytes) {
     response = ErrorResponse("backend_response_too_large");
   }
+  if (!request.want_token_info ||
+      response.token_info.size() > kZenzWireMaxTokenInfoBytes) {
+    response.token_info.clear();
+  }
   if (response.latency_msec == 0) {
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         Clock::now() - started);
@@ -532,7 +560,7 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
         std::numeric_limits<uint32_t>::max()));
   }
 
-  if (!SendResponse(client_fd, request.generation, response)) {
+  if (!SendResponse(client_fd, request.generation, response, version)) {
     *error = "response_write_failed";
   }
   return true;

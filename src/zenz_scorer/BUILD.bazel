@@ -27,7 +27,7 @@ mozc_cc_library(
         "@platforms//os:linux": [],
         "@platforms//os:macos": [],
         "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    }),    deps = ["//zenz:token_info"],
 )
 
 mozc_cc_test(
@@ -117,6 +117,7 @@ mozc_cc_library(
     deps = [
         ":llama_http_client",
         ":posix_server",
+        "//zenz:token_info",
         "//zenz:wire_protocol",
     ],
 )
