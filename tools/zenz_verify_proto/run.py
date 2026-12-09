@@ -61,7 +61,7 @@ class Converter:
     cols = self.p.stdout.readline().rstrip('\n').split('\t')
     return {'value': cols[0], 'applied': int(cols[1]), 'no_path': int(cols[2]),
             'unsupported': int(cols[3]), 'constrain_us': int(cols[4]),
-            'total_us': int(cols[5])}
+            'total_us': int(cols[5]), 'selected': int(cols[6])}
 
 
 def is_end(b):
@@ -110,6 +110,25 @@ def nfkc(b):
   return unicodedata.normalize('NFKC', b.decode('utf-8', errors='ignore'))
 
 
+def _digits_after(self, prompt, text):
+  """The digits Zenz writes next after `text`, greedily."""
+  body = {'prompt': prompt + text, 'n_predict': 12, 'temperature': 0.0, 'top_k': 1,
+          'cache_prompt': True, 'grammar': 'root ::= [0-9]* [^0-9]'}
+  req = urllib.request.Request(self.url, data=json.dumps(body).encode(),
+                               headers={'Content-Type': 'application/json'})
+  with urllib.request.urlopen(req, timeout=60) as r:
+    content = json.load(r)['content']
+  digits = ''
+  for c in content:
+    if not (c.isascii() and c.isdigit()):
+      break
+    digits += c
+  return digits
+
+
+Zenz.digits_after = _digits_after
+
+
 def continues(alt, rest):
   """Whether the token `alt` follows the rest of the sentence. Full and half
   width forms count as the same: the width is a setting, not a conversion."""
@@ -149,11 +168,17 @@ def first_disagreement(steps, sentence, threshold):
   return None
 
 
+def half_ascii(text):
+  """Full-width ASCII as half width, character for character: the width is a
+  setting the rewriters apply, and Zenz writes ASCII in half width."""
+  return ''.join(chr(ord(c) - 0xFEE0) if 0xFF01 <= ord(c) <= 0xFF5E else c for c in text)
+
+
 def same_text_prefix(value, prefix):
   return unicodedata.normalize('NFKC', value).startswith(unicodedata.normalize('NFKC', prefix))
 
 
-def correct(item, conv, zenz, log, score_check):
+def correct(item, conv, zenz, log, score_check, numbers):
   key, context = item['key'], item['context']
   threshold = 2.0 if (len(key) <= SHORT and not context) else 1.0
   prompt = prompt_for(key, context)
@@ -165,20 +190,25 @@ def correct(item, conv, zenz, log, score_check):
   rec['mozc_us'], rec['fix_us'], rec['verify_ms'] = first['total_us'], [], []
   seen_prefixes = set()
   previous = None  # (sentence, Zenz's total logprob) before the last fix
+  original, last_total = None, None
   while sentence:
-    steps, t = zenz.verify(prompt, sentence)
+    zenz_text = half_ascii(sentence) if numbers else sentence
+    steps, t = zenz.verify(prompt, zenz_text)
     rec['verifies'] += 1
     log['verify_wall_ms'].append(t['wall_ms'])
     log['verify_server_ms'].append(t['prompt_ms'] + t['predicted_ms'])
     rec['verify_ms'].append(round(t['wall_ms'], 1))
-    if score_check and previous and t['total'] <= previous[1]:
+    if original is None:
+      original = (sentence, t['total'])
+    last_total = t['total']
+    if score_check == 'step' and previous and t['total'] <= previous[1]:
       # Zenz likes the whole of the new sentence less: keep the one before.
       rec['stop'] = 'score_worse'
       rec['rejected'] = sentence
       sentence = previous[0]
       break
     previous = (sentence, t['total'])
-    found = first_disagreement(steps, sentence, threshold)
+    found = first_disagreement(steps, zenz_text, threshold)
     if not found:
       rec['stop'] = 'passed'
       break
@@ -186,9 +216,13 @@ def correct(item, conv, zenz, log, score_check):
       rec['stop'] = 'max_fixes'
       break
     pos, choices, margin = found
-    head = sentence.encode()[:pos].decode()
+    head = sentence[:len(zenz_text.encode()[:pos].decode())]
     fixed = None
     for i, (ch, m) in enumerate(choices):
+      if numbers and ch.isascii() and ch.isdigit():
+        # A number is one unit: take the whole of it as Zenz writes it.
+        ch += zenz.digits_after(prompt, half_ascii(head) + ch)
+        rec['number_fixes'] = rec.get('number_fixes', 0) + 1
       prefix = head + ch
       if prefix in seen_prefixes:
         rec['stop'] = 'same_constraint'
@@ -213,6 +247,12 @@ def correct(item, conv, zenz, log, score_check):
     rec['steps'].append({'prefix': prefix, 'value': value, 'rank': rank, 'margin': round(m, 2)})
     rec['fixes'] += 1
     sentence = value
+  if score_check == 'final' and original and sentence != original[0]:
+    if last_total is None or last_total <= original[1]:
+      # Zenz likes where the fixes ended less than Mozc's sentence.
+      rec['rejected'] = sentence
+      rec['stop'] = rec.get('stop', '') + '+score_worse'
+      sentence = original[0]
   rec['final'] = sentence
   return rec
 
@@ -233,7 +273,12 @@ def main():
   ap.add_argument('--port', type=int, required=True)
   ap.add_argument('--out', required=True)
   ap.add_argument('--limit', type=int, default=0)
-  ap.add_argument('--score-check', action='store_true')
+  ap.add_argument('--score-check', nargs='?', const='step', default='',
+                  choices=['', 'step', 'final'],
+                  help='step: undo a fix Zenz likes less than the sentence before it; '
+                  'final: keep where the fixes end only if Zenz likes it more than Mozc\'s')
+  ap.add_argument('--numbers', action='store_true',
+                  help='take the whole number Zenz writes, and verify in half-width ASCII')
   args = ap.parse_args()
   items = {i['id']: i for i in json.loads(Path(args.items).read_text(encoding='utf-8'))}
   pr22 = json.loads(Path(args.pr22).read_text(encoding='utf-8'))
@@ -257,7 +302,7 @@ def main():
   for group, ids in groups.items():
     for n, item_id in enumerate(ids):
       it = items[item_id]
-      rec = correct(it, conv, zenz, log, args.score_check)
+      rec = correct(it, conv, zenz, log, args.score_check, args.numbers)
       rec['group'] = group
       rec['ok_mozc'] = mozcot_eval.judge(it['command'], it['expected'], rec['mozc'])
       rec['ok_proto'] = mozcot_eval.judge(it['command'], it['expected'], rec['final'])

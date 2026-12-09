@@ -6,7 +6,8 @@
 // optional surface prefix the path must start with. One request per line on
 // stdin, "<reading>\t<prefix>" (the prefix may be empty); one answer per line
 // on stdout:
-//   <value>\t<applied>\t<no_path>\t<unsupported>\t<constrain_us>\t<total_us>
+//   <value>\t<applied>\t<no_path>\t<unsupported>\t<constrain_us>\t<total_us>\t
+//   <candidates chosen below the first>
 // tools/zenz_verify_proto/run.py drives it.
 
 #include <chrono>
@@ -24,6 +25,7 @@
 #include "absl/strings/str_split.h"
 #include "base/file/temp_dir.h"
 #include "base/init_mozc.h"
+#include "base/japanese_util.h"
 #include "base/system_util.h"
 #include "composer/composer.h"
 #include "composer/table.h"
@@ -38,6 +40,7 @@
 
 ABSL_FLAG(std::string, data_file, "", "engine data file");
 ABSL_FLAG(std::string, data_type, "oss", "engine data type");
+ABSL_FLAG(bool, dump, false, "print the segments and candidates to stderr");
 
 int main(int argc, char** argv) {
   mozc::InitMozc(argv[0], &argc, &argv);
@@ -75,12 +78,59 @@ int main(int argc, char** argv) {
             .SetConfigView(config)
             .Build();
     std::string value;
-    if (converter.StartConversion(conv_req, &segments)) {
+    const bool converted = converter.StartConversion(conv_req, &segments);
+    if (converted && absl::GetFlag(FLAGS_dump)) {
+      for (const mozc::Segment& segment : segments.conversion_segments()) {
+        std::cerr << "[" << segment.key() << "]";
+        for (size_t c = 0; c < segment.candidates_size() && c < 12; ++c) {
+          std::cerr << " " << segment.candidate(c).value << "("
+                    << segment.candidate(c).lid << ")";
+        }
+        std::cerr << std::endl;
+      }
+    }
+    // The prefix may also ask for a form the rewriters give as another
+    // candidate of the same segment (the Arabic digits NumberRewriter adds
+    // below the Kanji number): then that candidate is chosen, as the user
+    // would choose it.
+    const std::string prefix =
+        mozc::japanese_util::FullWidthAsciiToHalfWidthAscii(cols[1]);
+    std::string canonical;
+    int selected = 0;
+    if (converted) {
       for (size_t i = 0; i < segments.segments_size();) {
         const mozc::Segment& segment = segments.segment(i);
         if (segment.candidates_size() == 0) break;
-        absl::StrAppend(&value, segment.candidate(0).value);
-        i += segment.candidate(0).effective_converted_segment_count();
+        const mozc::converter::Candidate* chosen = &segment.candidate(0);
+        if (segment.segment_type() != mozc::Segment::HISTORY &&
+            canonical.size() < prefix.size()) {
+          const absl::string_view rest =
+              absl::string_view(prefix).substr(canonical.size());
+          auto continues = [&](const mozc::converter::Candidate& c) {
+            const std::string v =
+                mozc::japanese_util::FullWidthAsciiToHalfWidthAscii(c.value);
+            return rest.starts_with(v) || absl::string_view(v).starts_with(rest);
+          };
+          if (!continues(*chosen)) {
+            for (size_t c = 1; c < segment.candidates_size(); ++c) {
+              const mozc::converter::Candidate& alt = segment.candidate(c);
+              if (alt.effective_converted_segment_count() ==
+                      chosen->effective_converted_segment_count() &&
+                  continues(alt)) {
+                chosen = &alt;
+                ++selected;
+                break;
+              }
+            }
+          }
+        }
+        if (segment.segment_type() != mozc::Segment::HISTORY) {
+          absl::StrAppend(&value, chosen->value);
+          absl::StrAppend(&canonical,
+                          mozc::japanese_util::FullWidthAsciiToHalfWidthAscii(
+                              chosen->value));
+        }
+        i += chosen->effective_converted_segment_count();
       }
     }
     const int64_t total_us =
@@ -89,7 +139,8 @@ int main(int argc, char** argv) {
             .count();
     std::cout << value << '\t' << proto.applied << '\t' << proto.no_path
               << '\t' << proto.unsupported << '\t'
-              << proto.constrain_ns / 1000 << '\t' << total_us << std::endl;
+              << proto.constrain_ns / 1000 << '\t' << total_us << '\t'
+              << selected << std::endl;
     proto = mozc::ZenzProtoPrefixState();
   }
   return 0;

@@ -54,6 +54,7 @@
 #include "absl/types/span.h"
 #include "base/container/trie.h"
 #include "base/japanese_util.h"
+#include "base/number_util.h"
 #include "base/strings/unicode.h"
 #include "base/util.h"
 #include "base/vlog.h"
@@ -2600,10 +2601,23 @@ int AdvanceSurfacePrefix(absl::string_view prefix, int matched,
 
 struct SurfacePrefixState {
   int matched = 0;
+  // The numerals read so far of a number the prefix writes in Arabic digits
+  // from `matched` on, while more number nodes may follow as part of it.
+  std::string number;
   int cost = 0;
   const Node* prev = nullptr;
   int prev_matched = 0;
+  std::string prev_number;
 };
+
+bool HasAsciiDigit(absl::string_view value) {
+  const std::string half = japanese_util::FullWidthAsciiToHalfWidthAscii(value);
+  return absl::c_any_of(half, [](char c) { return '0' <= c && c <= '9'; });
+}
+
+constexpr size_t kMaxNumberRunChars = 16;
+
+bool IsAsciiDigit(char c) { return '0' <= c && c <= '9'; }
 
 }  // namespace
 
@@ -2617,13 +2631,58 @@ bool ImmutableConverter::FixPathForSurfacePrefix(absl::string_view raw_prefix,
   const size_t key_size = lattice->key().size();
   const int prefix_size = static_cast<int>(prefix.size());
   const Node* bos_node = lattice->bos_node();
+  // Arabic digits in the prefix are a number written as NumberRewriter
+  // writes it, while the lattice has it in numerals (三, 千|九百九十|一):
+  // a run of digits matches a run of number nodes whose numerals
+  // NumberUtil reads as those digits (or as digits that start with them at
+  // the end of the prefix), followed by what comes after the numerals in the
+  // last node. NumberRewriter then gives the Arabic form as a candidate.
+  auto number_parts = [&](const Node* node, absl::string_view* numerals,
+                          absl::string_view* suffix) {
+    std::string kanji, arabic, rest;
+    if (!NumberUtil::NormalizeNumbersWithSuffix(node->value, false, &kanji,
+                                                &arabic, &rest) ||
+        arabic.empty()) {
+      return false;
+    }
+    if (!pos_matcher_.IsNumber(node->lid) &&
+        !pos_matcher_.IsKanjiNumber(node->lid) &&
+        rest.size() == node->value.size()) {
+      return false;
+    }
+    const size_t numeral_size = node->value.size() - rest.size();
+    *numerals = absl::string_view(node->value).substr(0, numeral_size);
+    *suffix = absl::string_view(node->value).substr(numeral_size);
+    return true;
+  };
+  auto digits_at = [&](int matched) {
+    int end = matched;
+    while (end < prefix_size && IsAsciiDigit(prefix[end])) ++end;
+    return end;
+  };
+  // Where the digits from `matched` end if `numerals` read as them; -1 if not.
+  auto read_digits = [&](int matched, absl::string_view numerals) {
+    const int end = digits_at(matched);
+    std::string kanji, arabic;
+    if (end == matched ||
+        !NumberUtil::NormalizeNumbers(numerals, false, &kanji, &arabic)) {
+      return -1;
+    }
+    const absl::string_view digits =
+        absl::string_view(prefix).substr(matched, end - matched);
+    if (end == prefix_size ? !absl::string_view(arabic).starts_with(digits)
+                           : arabic != digits) {
+      return -1;
+    }
+    return end;
+  };
   // A forward search over (node, bytes of the prefix matched at its end):
   // the least cost of reaching the node with that much matched.
   std::unordered_map<const Node*, std::vector<SurfacePrefixState>> states;
   auto relax = [&](const Node* node, const SurfacePrefixState& state) {
     std::vector<SurfacePrefixState>& list = states[node];
     for (SurfacePrefixState& s : list) {
-      if (s.matched == state.matched) {
+      if (s.matched == state.matched && s.number == state.number) {
         if (state.cost < s.cost) s = state;
         return;
       }
@@ -2637,6 +2696,11 @@ bool ImmutableConverter::FixPathForSurfacePrefix(absl::string_view raw_prefix,
       }
       const std::string value =
           japanese_util::FullWidthAsciiToHalfWidthAscii(rnode->value);
+      absl::string_view numerals, number_suffix;
+      const bool is_number = number_parts(rnode, &numerals, &number_suffix);
+      const bool arabic_node = is_number && HasAsciiDigit(numerals);
+      const std::string suffix =
+          japanese_util::FullWidthAsciiToHalfWidthAscii(number_suffix);
       for (const Node* lnode : lattice->end_nodes(pos)) {
         if (rnode->constrained_prev != nullptr &&
             rnode->constrained_prev != lnode) {
@@ -2645,23 +2709,52 @@ bool ImmutableConverter::FixPathForSurfacePrefix(absl::string_view raw_prefix,
         const int transition =
             connector_.GetTransitionCost(lnode->rid, rnode->lid) +
             rnode->wcost;
-        auto step = [&](int matched, int cost) {
-          const int next =
-              AdvanceSurfacePrefix(prefix, matched, value);
-          if (next < 0) return;
-          relax(rnode, {next, cost + transition, lnode, matched});
+        auto step = [&](const SurfacePrefixState& s, int base_cost) {
+          const int cost = base_cost + transition;
+          auto add = [&](int next, std::string number) {
+            relax(rnode, {next, std::move(number), cost, lnode, s.matched,
+                          s.number});
+          };
+          if (s.number.empty()) {
+            // As written.
+            const int next = AdvanceSurfacePrefix(prefix, s.matched, value);
+            if (next >= 0) add(next, "");
+          }
+          if (!is_number || s.matched == prefix_size ||
+              !IsAsciiDigit(prefix[s.matched])) {
+            return;
+          }
+          // As a number in Arabic digits. A node already in Arabic digits
+          // is a number on its own, never part of a longer one.
+          if (arabic_node && !s.number.empty()) return;
+          const std::string run = absl::StrCat(s.number, numerals);
+          if (Util::CharsLen(run) > kMaxNumberRunChars) return;
+          const int end = read_digits(s.matched, run);
+          if (end >= 0) {
+            if (end == prefix_size) {
+              add(prefix_size, "");
+            } else if (suffix.empty()) {
+              add(end, "");
+            } else {
+              const int next = AdvanceSurfacePrefix(prefix, end, suffix);
+              if (next >= 0) add(next, "");
+            }
+          }
+          if (suffix.empty() && !arabic_node) {
+            add(s.matched, run);  // The number may go on.
+          }
         };
         if (pos == history_key_size) {
           // The start: BOS, or the history, whose path is its own.
           if (lnode == bos_node || lnode->prev != nullptr) {
-            step(0, lnode->cost);
+            step(SurfacePrefixState(), lnode->cost);
           }
           continue;
         }
         const auto it = states.find(lnode);
         if (it == states.end()) continue;
         for (const SurfacePrefixState& s : it->second) {
-          step(s.matched, s.cost);
+          step(s, s.cost);
         }
       }
     }
@@ -2674,7 +2767,7 @@ bool ImmutableConverter::FixPathForSurfacePrefix(absl::string_view raw_prefix,
     const auto it = states.find(lnode);
     if (it == states.end()) continue;
     for (const SurfacePrefixState& s : it->second) {
-      if (s.matched != prefix_size) continue;
+      if (s.matched != prefix_size || !s.number.empty()) continue;
       const int cost =
           s.cost + connector_.GetTransitionCost(lnode->rid, eos_node->lid);
       if (cost < best_cost) {
@@ -2691,16 +2784,19 @@ bool ImmutableConverter::FixPathForSurfacePrefix(absl::string_view raw_prefix,
   std::vector<std::pair<const Node*, int>> path;
   const Node* node = best;
   int matched = prefix_size;
+  std::string number;
   while (node != nullptr) {
     const auto it = states.find(node);
     if (it == states.end()) break;
     const SurfacePrefixState* found = nullptr;
     for (const SurfacePrefixState& s : it->second) {
-      if (s.matched == matched) found = &s;
+      if (s.matched == matched && s.number == number) found = &s;
     }
     if (found == nullptr) break;
-    path.emplace_back(node, matched);
+    // A node inside a number has not matched its digits yet.
+    path.emplace_back(node, number.empty() ? matched : -1);
     matched = found->prev_matched;
+    number = found->prev_number;
     node = found->prev;
   }
   std::reverse(path.begin(), path.end());
@@ -2721,6 +2817,14 @@ bool ImmutableConverter::FixPathForSurfacePrefix(absl::string_view raw_prefix,
         rnode->constrained_prev = disabled;
       }
     }
+  }
+  // Chain the fixed nodes as Resegment chains the nodes it splits: the
+  // candidates made of them are then context sensitive, and CandidateFilter
+  // does not drop them for a shape it would not pick itself (a number in
+  // several number nodes, for one).
+  for (size_t i = 1; i < path.size() && fixed.contains(path[i].first); ++i) {
+    const_cast<Node*>(path[i].first)->constrained_prev =
+        const_cast<Node*>(path[i - 1].first);
   }
   return true;
 }
