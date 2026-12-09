@@ -510,5 +510,27 @@
       {"check": {"ruby": "にほな"}, "label": "n then a makes な"},
       {"capture": "nihona"}
     ]
+  },
+  {
+    "name": "zenz_verify_fixes_live_text",
+    "description": "Zenz checks Mozc's live conversion and fixes it along Mozc's own paths (use_zenz_verify_correction): 方がこる becomes 肩がこる in the live text; Space brings back Mozc's text, as with Zenz's own text; Enter commits what is shown. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "zenz_verify": true, "live_conversion": true},
+    "steps": [
+      {"type": "katagakoru"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "肩がこる", "layout": true}, "label": "after Zenz"},
+      {"capture": "after_zenz"},
+      {"key": "Space"},
+      {"check": {"marked": "方がこる"}, "label": "Space brings back Mozc"},
+      {"capture": "space"},
+      {"key": "Escape"},
+      {"key": "Escape"},
+      {"type": "katagakoru"},
+      {"wait_zenz": 15},
+      {"check": {"marked": "肩がこる"}, "label": "again"},
+      {"key": "Enter"},
+      {"check": {"text_suffix": "肩がこる"}, "label": "committed"}
+    ]
   }
 ]

@@ -822,6 +822,9 @@ void ApplyConfig(NSDictionary *c) {
       g_config.set_use_realtime_conversion(on);
     } else if (k == "zenz") {
       g_config.set_use_zenz_live_correction(on);
+    } else if (k == "zenz_verify") {
+      // Zenz checks Mozc's text and fixes it (development setting).
+      g_config.set_use_zenz_verify_correction(on);
     } else if (k == "continuation") {
       g_config.set_use_zenz_continuation_prediction(on);
     } else if (k == "live_conversion") {
