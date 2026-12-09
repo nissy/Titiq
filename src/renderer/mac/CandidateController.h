@@ -68,9 +68,7 @@ class CandidateController : public RendererInterface {
   // keep_clear (Mozc coordinates) is a window below the composition that the
   // candidate window must stay under in horizontal writing; null for none.
   void AlignWindows(const mozc::Rect *keep_clear = nullptr);
-  // |may_be_fixed|: follow the ruby window's fixed place on the screen when
-  // the user chose one.
-  bool AlignRubyWindow(const mozc::Rect *avoid_rect, bool may_be_fixed = true);
+  bool AlignRubyWindow(const mozc::Rect *avoid_rect);
   void UpdateConversionStatus();
   bool ShowGhostText();
   // Live conversion in horizontal writing: the reading, the correction that

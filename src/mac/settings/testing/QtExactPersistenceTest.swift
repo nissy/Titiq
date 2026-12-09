@@ -26,8 +26,8 @@ private struct InactivePage: View {
         let view = SettingsView(store: store) {}
         switch category {
         case .dictionary: view.dictionary
-        case .other: view.startup
-        default: view.suggestions
+        case .general: view.startup
+        default: ConversionPage(store: store, confirm: { _ in })
         }
     }
 }
@@ -84,7 +84,7 @@ extension SettingsLifecycleTest {
             let expected = MKQtConfig()
             let store = SettingsStore()
             XCTAssertEqual(try readControls(store), expected)
-            let page = pageWindow(InactivePage(store: store, category: .suggestions))
+            let page = pageWindow(InactivePage(store: store, category: .conversion))
             defer { page.close() }
             try press(historyLabel, in: page)
             let history = try checked(historyLabel, in: page)
@@ -106,7 +106,7 @@ extension SettingsLifecycleTest {
     func testQt02CleanOkAfterApplyKeepsNewerSettings() throws {
         try qtCase(2) {
             let store = SettingsStore()
-            let page = pageWindow(InactivePage(store: store, category: .suggestions))
+            let page = pageWindow(InactivePage(store: store, category: .conversion))
             let parent = parentWindow(store, shown: false)
             defer { page.close(); parent.close() }
             XCTAssertFalse(parent.isVisible)
@@ -144,7 +144,7 @@ extension SettingsLifecycleTest {
         try qtCase(3) {
             let before = MKQtConfig()
             let parent = SettingsStore()
-            let page = pageWindow(InactivePage(store: parent, category: .suggestions))
+            let page = pageWindow(InactivePage(store: parent, category: .conversion))
             defer { page.close() }
             let delegate = SettingsDelegate()
             try editExternal(delegate) { _ in }
@@ -223,7 +223,7 @@ extension SettingsLifecycleTest {
         try qtCase(26) {
             let store = SettingsStore()
             let parent = parentWindow(store)
-            let suggestions = pageWindow(InactivePage(store: store, category: .suggestions))
+            let suggestions = pageWindow(InactivePage(store: store, category: .conversion))
             defer { parent.close(); suggestions.close() }
             try press("初期値に戻す", in: parent)
             try dismiss("実行", sheet: XCTUnwrap(parent.attachedSheet))
@@ -248,7 +248,7 @@ extension SettingsLifecycleTest {
         try qtCase(31) {
             let store = SettingsStore()
             let parent = parentWindow(store)
-            let suggestions = pageWindow(InactivePage(store: store, category: .suggestions))
+            let suggestions = pageWindow(InactivePage(store: store, category: .conversion))
             let dictionary = pageWindow(InactivePage(store: store, category: .dictionary))
             defer { parent.close(); suggestions.close(); dictionary.close() }
             try press(historyLabel, in: suggestions)
@@ -292,7 +292,7 @@ extension SettingsLifecycleTest {
         try qtCase(29) {
             let client = ExactLoginClient()
             let store = SettingsStore(client: client)
-            let page = pageWindow(InactivePage(store: store, category: .other))
+            let page = pageWindow(InactivePage(store: store, category: .general))
             defer { page.close() }
             let login = "ログイン時に変換エンジンプログラムを起動する"
             client.actual = true
@@ -315,7 +315,7 @@ extension SettingsLifecycleTest {
         try qtCase(33) {
             let client = ExactLoginClient()
             let store = SettingsStore(client: client)
-            let page = pageWindow(InactivePage(store: store, category: .other))
+            let page = pageWindow(InactivePage(store: store, category: .general))
             defer { page.close() }
             let login = "ログイン時に変換エンジンプログラムを起動する"
             if try checked(login, in: page) { try press(login, in: page) }

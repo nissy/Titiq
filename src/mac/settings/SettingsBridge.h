@@ -15,7 +15,6 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable NSDictionary<NSString *, id> *)load;
 - (NSDictionary<NSString *, id> *)values;
 - (NSDictionary<NSString *, id> *)defaults;
-- (NSDictionary<NSString *, id> *)appearanceDefaults;
 - (BOOL)englishRuleMetadataChangedForSources:(NSDictionary<NSString *, NSString *> *)sources
     NS_SWIFT_NAME(englishRuleMetadataChanged(sources:));
 // nil on success. The server compares the original snapshot atomically.

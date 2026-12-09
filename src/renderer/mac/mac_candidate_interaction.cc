@@ -40,6 +40,20 @@ bool IsPassiveSuggestionCandidateWindow(
          !candidate_window.has_focused_index();
 }
 
+bool IsPassiveSuggestionEchoingComposition(const commands::Output& output) {
+  if (!output.has_candidate_window() || !output.has_preedit()) return false;
+  const commands::CandidateWindow& window = output.candidate_window();
+  if (!IsPassiveSuggestionCandidateWindow(window) ||
+      window.candidate_size() != 1 || window.size() > 1) {
+    return false;
+  }
+  std::string composition;
+  for (const auto& segment : output.preedit().segment()) {
+    composition.append(segment.value());
+  }
+  return !composition.empty() && window.candidate(0).value() == composition;
+}
+
 std::optional<PassiveSuggestionCandidateIdentity>
 GetPassiveSuggestionCandidateIdentity(
     const commands::CandidateWindow& candidate_window,

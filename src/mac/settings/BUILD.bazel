@@ -179,7 +179,10 @@ swift_test(
             "testing/EditorPersistence*.swift",
         ],
         exclude = ["SettingsApp.swift"],
-    ) + ["testing/SettingsWindowTest.swift"],
+    ) + [
+        "testing/InputPagesShim.swift",
+        "testing/SettingsWindowTest.swift",
+    ],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":appearance_preview",
@@ -226,7 +229,10 @@ swift_test(
     srcs = glob(
         ["*.swift"],
         exclude = ["SettingsApp.swift"],
-    ) + ["testing/InputPageParityTest.swift"],
+    ) + [
+        "testing/InputPageParityTest.swift",
+        "testing/InputPagesShim.swift",
+    ],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":appearance_preview",
@@ -242,9 +248,24 @@ swift_test(
         "AppearancePage.swift",
         "SettingsControls.swift",
         "SettingsStore.swift",
-        "testing/AppearancePaletteControls.swift",
         "testing/AppearancePreviewTest.swift",
     ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":appearance_preview",
+        ":bridge",
+        ":test_session",
+    ],
+)
+
+# Draws every page of the settings window into PNG files (in the test's
+# outputs.zip): how a change of the settings looks, without installing.
+swift_test(
+    name = "settings_snapshot_test",
+    srcs = glob(
+        ["*.swift"],
+        exclude = ["SettingsApp.swift"],
+    ) + ["testing/SettingsSnapshotTest.swift"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":appearance_preview",
@@ -256,6 +277,7 @@ swift_test(
 swift_test(
     name = "settings_lifecycle_test",
     srcs = glob(["*.swift"]) + [
+        "testing/InputPagesShim.swift",
         "testing/QtExactPersistenceTest.swift",
         "testing/QtPersistenceParityTest.swift",
         "testing/SettingsLifecycleControls.swift",

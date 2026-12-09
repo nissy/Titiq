@@ -12,53 +12,68 @@
 #include "renderer/mac/RendererShadowWindow.h"
 #include "renderer/mac/WindowContent.h"
 #include "renderer/renderer_style_config.h"
-#include "renderer/window_util.h"
 
 namespace {
 namespace commands = mozc::commands;
 namespace config = mozc::config;
 using mozc::renderer::ComputeWindowShadowGeometry;
 using mozc::renderer::ConversionDisplayStatus;
-using mozc::renderer::PlaceConversionStatusIndicator;
 using mozc::renderer::RendererWindowStyles;
+using mozc::renderer::ApplyInputPanelDesign;
 using mozc::renderer::ResolveRendererWindowStyles;
 using mozc::renderer::SystemColorTheme;
 using mozc::renderer::WindowShadowGeometry;
-using mozc::renderer::WindowUtil;
 using mozc::renderer::mac::CreateRubyView;
+using mozc::renderer::mac::AttachToRubyPanel;
 using mozc::renderer::mac::CreateShadowImage;
 using mozc::renderer::mac::CreateStatusView;
+using mozc::renderer::mac::DetachFromRubyPanel;
 using mozc::renderer::mac::LayoutRubyContent;
 using mozc::renderer::mac::LayoutStatusContent;
+using mozc::renderer::mac::PanelLeadingInset;
+using mozc::renderer::mac::RubyPanelFirstLineMiddle;
+using mozc::renderer::mac::RubyPanelHorizontalPadding;
+using mozc::renderer::mac::SetRubyPanel;
+using mozc::renderer::mac::SetRubyPanelJoinEdge;
 using Layout = mozc::renderer::mac::WindowContentLayout;
 
-commands::CandidateWindow ExampleCandidates(commands::Category category,
-                                             config::Config::SelectionShortcut shortcuts) {
+// The list of an example panel: one suggestion while typing, or the
+// candidates being chosen, with their number keys.
+commands::CandidateWindow ExampleList(bool choosing, bool live,
+                                    config::Config::SelectionShortcut shortcuts) {
   commands::CandidateWindow list;
-  list.set_category(category);
-  list.set_size(12);
   list.set_position(0);
-  if (category == commands::SUGGESTION) {
-    list.mutable_footer()->set_label("Tabキーで選択");
-  } else {
-    list.set_focused_index(0);
-    list.mutable_footer()->set_index_visible(true);
+  if (!choosing) {
+    list.set_category(commands::SUGGESTION);
+    list.set_size(1);
+    auto *row = list.add_candidate();
+    row->set_index(0);
+    row->set_id(0);
+    // With live conversion the text already reads 会場の雰囲気.
+    row->set_value(live ? "会場の雰囲気がいい" : "会場の雰囲気");
+    return list;
   }
-  const char *values[] = {"今日", "京", "きょう"};
-  const char *predictions[] = {"今日は", "今日の予定", "今日も"};
+  list.set_category(commands::CONVERSION);
+  list.set_focused_index(1);
+  const char *values[] = {"会場の雰囲気", "海上の雰囲気", "開場の雰囲気"};
+  list.set_size(3);
   for (int i = 0; i < 3; ++i) {
     auto *row = list.add_candidate();
     row->set_index(i);
     row->set_id(i);
-    row->set_value(category == commands::CONVERSION ? values[i] : predictions[i]);
-    if (category != commands::SUGGESTION && shortcuts != config::Config::NO_SHORTCUT) {
+    row->set_value(values[i]);
+    if (shortcuts != config::Config::NO_SHORTCUT) {
       row->mutable_annotation()->set_shortcut(
           std::string(1, shortcuts == config::Config::SHORTCUT_123456789 ? '1' + i : "asd"[i]));
     }
-    if (category == commands::CONVERSION && i == 2) row->mutable_annotation()->set_description("ひらがな");
   }
   return list;
 }
+
+// The space the state tag keeps clear of the reading, as in the renderer.
+constexpr CGFloat kStatusSpacing = 8;
+constexpr CGFloat kMargin = 16;
+constexpr CGFloat kCaptionGap = 6;
 
 }  // namespace
 
@@ -106,30 +121,139 @@ commands::CandidateWindow ExampleCandidates(commands::Category category,
 }
 @end
 
+// One example: a caption, the text being typed and the panel under it.
+@interface MKPreviewExample : NSView
+- (void)show:(BOOL)choosing config:(const config::Config &)config
+      styles:(const RendererWindowStyles &)styles scale:(CGFloat)scale;
+@end
+@implementation MKPreviewExample {
+  NSTextField *_caption;
+  NSTextField *_preedit;
+  MKPreviewBody *_body;
+  NSView *_ruby;
+  NSView *_tag;
+  CandidateView *_list;
+}
+- (instancetype)initWithFrame:(NSRect)frame {
+  if ((self = [super initWithFrame:frame])) {
+    _caption = [NSTextField labelWithString:@""];
+    _caption.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+    _caption.textColor = NSColor.secondaryLabelColor;
+    _preedit = [NSTextField labelWithString:@""];
+    _body = [[MKPreviewBody alloc] initWithFrame:NSZeroRect];
+    _ruby = CreateRubyView();
+    _tag = CreateStatusView();
+    _list = [[CandidateView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
+    // The renderer's views clear their own corners, as in a window of their
+    // own: each gets its own layer, so that this does not cut into the page.
+    _ruby.wantsLayer = YES;
+    _list.wantsLayer = YES;
+    _tag.wantsLayer = YES;
+    [self addSubview:_caption];
+    [self addSubview:_preedit];
+    [self addSubview:_body];
+    [self addSubview:_tag];
+  }
+  return self;
+}
+- (BOOL)isFlipped { return YES; }
+- (void)show:(BOOL)choosing config:(const config::Config &)config
+      styles:(const RendererWindowStyles &)styles scale:(CGFloat)scale {
+  // Without live conversion the text stays as typed until it is converted.
+  const bool live = config.use_live_conversion();
+  // While typing the list holds the suggestions. A conversion result comes
+  // with the dictionary suggestions. One that only repeats the text is not
+  // shown, so with live conversion the example is a phrase typed before.
+  const bool listed = choosing || config.use_history_suggest() ||
+                      (!live && config.use_dictionary_suggest());
+  _caption.stringValue = choosing ? @"候補を選ぶとき" : @"入力中";
+  [_caption sizeToFit];
+  _caption.frameOrigin = NSMakePoint(0, 0);
+  // The text in the application: converted, and underlined while composed.
+  _preedit.attributedStringValue = [[NSAttributedString alloc]
+      initWithString:choosing ? @"海上の雰囲気" : live ? @"会場の雰囲気" : @"かいじょうのふいんき"
+          attributes:@{
+            NSUnderlineStyleAttributeName : @(choosing ? NSUnderlineStyleThick : NSUnderlineStyleSingle),
+            NSForegroundColorAttributeName : NSColor.textColor,
+            NSFontAttributeName : [NSFont systemFontOfSize:15]
+          }];
+  [_preedit sizeToFit];
+  _preedit.frameOrigin = NSMakePoint(0, NSMaxY(_caption.frame) + kCaptionGap);
+
+  // The panel, put together as the renderer does (CandidateController::ShowPanel).
+  const bool corrected = !choosing && live && config.use_spelling_correction();
+  DetachFromRubyPanel(_ruby, _list);
+  std::vector<NSRange> highlights;
+  if (corrected) highlights.push_back(NSMakeRange(7, 2));
+  const auto layout = LayoutRubyContent(_ruby, "かいじょうのふいんき", styles.ruby, false, 0, 0, highlights);
+  NSSize tag = NSZeroSize;
+  _tag.hidden = choosing || !config.show_conversion_status_indicator();
+  if (!_tag.hidden) {
+    tag = LayoutStatusContent(_tag, ConversionDisplayStatus::kZenz,
+                              config.conversion_status_indicator_style(), false, true,
+                              &styles.candidate).size;
+  }
+  const auto list = ExampleList(choosing, live, config.selection_shortcut());
+  const CGFloat inset = PanelLeadingInset(styles.ruby);
+  const auto arrange = [&](CGFloat minimum) {
+    [_list setCandidateWindow:&list
+                        style:(choosing ? styles.candidate : styles.suggestion)
+                 cornerRadius:(choosing ? styles.candidate_radius : styles.suggestion_radius)];
+    [_list setJoinEdge:1];
+    [_list setPanelLookWithLeadingInset:inset background:styles.ruby.background_color];
+    return [_list updateLayoutWithMinimumWidth:minimum];
+  };
+  NSSize list_size = listed ? arrange(0) : NSZeroSize;
+  const NSSize reading = SetRubyPanel(
+      _ruby, styles.ruby, corrected ? @"もしかして　入力 いん　補正後 んい" : nil,
+      _tag.hidden ? 0 : tag.width + kStatusSpacing, list_size.width);
+  NSSize whole = reading;
+  if (listed) {
+    if (reading.width > list_size.width) list_size = arrange(reading.width);
+    SetRubyPanelJoinEdge(_ruby, 1);
+    whole = AttachToRubyPanel(_ruby, _list, list_size, true);
+    _list.needsDisplay = YES;
+  } else {
+    SetRubyPanelJoinEdge(_ruby, 0);
+  }
+
+  const CGFloat top = NSMaxY(_preedit.frame) + layout.composition_gap;
+  const mozc::Rect panel(0, top, whole.width, whole.height);
+  Layout body = layout.body;
+  body.size = whole;
+  // The body draws in the example's own coordinates.
+  _body.frame = NSMakeRect(0, 0, std::max<CGFloat>(whole.width, NSMaxX(_preedit.frame)) + 40,
+                           top + whole.height + 40);
+  [_body show:_ruby rect:panel layout:body scale:scale];
+  if (!_tag.hidden) {
+    const CGFloat padding = std::ceil(RubyPanelHorizontalPadding(_ruby));
+    const CGFloat middle = std::round(RubyPanelFirstLineMiddle(_ruby));
+    _tag.frame = NSMakeRect(reading.width - padding - tag.width,
+                            top + middle - std::floor(tag.height / 2), tag.width, tag.height);
+    _tag.needsDisplay = YES;
+  }
+  self.frameSize = NSMakeSize(std::max({whole.width, NSMaxX(_preedit.frame), NSMaxX(_caption.frame)}),
+                              top + whole.height);
+}
+@end
+
 @implementation MKAppearancePreview {
   NSDictionary *_values;
-  NSString *_kind;
-  NSString *_state;
   BOOL _dark;
+  BOOL _resolved;
   config::Config _config;
   RendererWindowStyles _styles;
-  MKPreviewBody *_mainBody;
-  MKPreviewBody *_rubyBody;
-  CandidateView *_candidates;
-  NSView *_ruby;
-  NSView *_indicator;
-  NSTextField *_preedit;
+  MKPreviewExample *_typing;
+  MKPreviewExample *_choosing;
 }
 - (instancetype)initWithFrame:(NSRect)frame {
   if ((self = [super initWithFrame:frame])) {
     self.wantsLayer = YES;
     self.layer.masksToBounds = YES;
-    _mainBody = [[MKPreviewBody alloc] initWithFrame:NSZeroRect];
-    _rubyBody = [[MKPreviewBody alloc] initWithFrame:NSZeroRect];
-    _preedit = [NSTextField labelWithString:@""];
-    [self addSubview:_preedit];
-    [self addSubview:_rubyBody];
-    [self addSubview:_mainBody];
+    _typing = [[MKPreviewExample alloc] initWithFrame:NSZeroRect];
+    _choosing = [[MKPreviewExample alloc] initWithFrame:NSZeroRect];
+    [self addSubview:_typing];
+    [self addSubview:_choosing];
   }
   return self;
 }
@@ -139,150 +263,29 @@ commands::CandidateWindow ExampleCandidates(commands::Category category,
   [super viewDidChangeBackingProperties];
   self.needsLayout = YES;
 }
-- (void)updateWithValues:(NSDictionary<NSString *, id> *)values kind:(NSString *)kind
-                   state:(NSString *)state dark:(BOOL)dark {
-  if ([_values isEqual:values] && [_kind isEqual:kind] && [_state isEqual:state] && dark == _dark) return;
-  NSMutableDictionary *fields = [NSMutableDictionary dictionary];
-  for (NSString *key in values) {
-    NSArray<NSString *> *path = [key componentsSeparatedByString:@"."];
-    if (path.count == 1) fields[key] = values[key];
-    else {
-      NSMutableDictionary *nested = fields[path.firstObject];
-      if (!nested) fields[path.firstObject] = nested = [NSMutableDictionary dictionary];
-      nested[path.lastObject] = values[key];
-    }
-  }
-  NSData *json = [NSJSONSerialization dataWithJSONObject:fields options:0 error:nil];
-  config::Config config;
+- (void)updateWithValues:(NSDictionary<NSString *, id> *)values dark:(BOOL)dark {
+  if ([_values isEqual:values] && dark == _dark) return;
+  NSData *json = [NSJSONSerialization dataWithJSONObject:values options:0 error:nil];
+  config::Config stored;
   if (!json || !google::protobuf::json::JsonStringToMessage(
-          {static_cast<const char *>(json.bytes), json.length}, &config).ok()) return;
-  _config = std::move(config);
-  if (![kind isEqual:@"statusSample"]) {
-    _styles = ResolveRendererWindowStyles(_config, dark ? SystemColorTheme::kDark : SystemColorTheme::kLight);
-  }
+          {static_cast<const char *>(json.bytes), json.length}, &stored).ok()) return;
+  // What the renderer makes of these settings.
+  _config = ApplyInputPanelDesign(stored);
+  _styles = ResolveRendererWindowStyles(_config, dark ? SystemColorTheme::kDark : SystemColorTheme::kLight);
   _values = [values copy];
-  _kind = [kind copy];
-  _state = [state copy];
   _dark = dark;
+  _resolved = YES;
   self.needsLayout = YES;
 }
 - (void)layout {
   [super layout];
-  if (!_kind || NSIsEmptyRect(self.bounds)) return;
-  const int width = NSWidth(self.bounds), height = NSHeight(self.bounds);
-  const mozc::Rect area(0, 0, width, height);
+  if (!_resolved || NSIsEmptyRect(self.bounds)) return;
   const CGFloat scale = self.window.backingScaleFactor ?: 1;
-  const bool status = [_kind isEqual:@"status"];
-  const bool sample = [_kind isEqual:@"statusSample"];
-  const bool ruby = [_kind isEqual:@"ruby"];
-  // The offer after a commit: a ruby window above the caret, after text
-  // that is no longer being composed.
-  const bool continuation = [_kind isEqual:@"continuation"];
-  const bool suggest = [_kind isEqual:@"suggest"];
-  const bool fixed = _config.ruby_window_placement_mode() == config::Config::RUBY_WINDOW_FIXED_SCREEN;
-  _preedit.hidden = sample;
-  NSString *composition = @"今日";
-  if (ruby || status) {
-    composition = ruby && fixed ? @"今日はいい天気なので、公園まで歩いていきます" : @"今日はいい天気です";
-    if (status && [_state isEqual:@"reading"]) composition = @"きょうはいいてんきです";
-  } else if (suggest) {
-    composition = [_state isEqual:@"prediction"] ? @"今日は" : @"きょう";
-  } else if (continuation) {
-    composition = @"いつもお世話に";
-  }
-  _preedit.attributedStringValue = [[NSAttributedString alloc]
-      initWithString:composition attributes:@{NSUnderlineStyleAttributeName:
-                                                  @(continuation ? NSUnderlineStyleNone : NSUnderlineStyleSingle),
-                                              NSForegroundColorAttributeName: NSColor.textColor,
-                                              NSFontAttributeName: [NSFont systemFontOfSize:NSFont.systemFontSize]}];
-  [_preedit sizeToFit];
-  const int text_width = std::ceil(NSWidth(_preedit.frame));
-  const mozc::Rect preedit(std::clamp(width - text_width, 0, width / 3),
-                           ruby || status || continuation ? height / 2 : 14,
-                           text_width, std::ceil(NSHeight(_preedit.frame)));
-  _preedit.frameOrigin = NSMakePoint(preedit.Left(), preedit.Top());
-  _mainBody.frame = _rubyBody.frame = self.bounds;
-  _mainBody.bounds = self.bounds;
-  _rubyBody.hidden = YES;
-  _mainBody.hidden = YES;
-  mozc::Rect ruby_rect;
-  if (continuation) {
-    if (!_ruby) _ruby = CreateRubyView();
-    const auto layout = LayoutRubyContent(_ruby, "なっております。", _styles.continuation, false, 0, 0);
-    const mozc::Rect caret(preedit.Right(), preedit.Top(), 0, preedit.Height());
-    // Under the caret, as the renderer places it in horizontal writing.
-    bool below = true;
-    if (WindowUtil::GetPanelWindowRect(caret, mozc::Size(layout.body.size.width, layout.body.size.height),
-                                       layout.composition_gap, area, &ruby_rect, &below)) {
-      _rubyBody.hidden = NO;
-      [_rubyBody show:_ruby rect:ruby_rect layout:layout.body scale:scale];
-    }
-    return;
-  }
-  if (ruby || (status && _config.show_live_conversion_ruby_window())) {
-    if (!_ruby) _ruby = CreateRubyView();
-    const int wrap = fixed ? std::max(1, int(width * std::clamp(
-        _config.ruby_window_fixed_wrap_width_percent(), 40u, 100u) / 100.0)) : 0;
-    const auto layout = LayoutRubyContent(_ruby, ruby && fixed
-        ? "きょうはいいてんきなので、こうえんまであるいていきます" : "きょうはいいてんきです", _styles.ruby,
-                                          false, wrap, fixed ? int(height * .9) : 0);
-    const mozc::Size size(layout.body.size.width, layout.body.size.height);
-    const bool placed = fixed ? WindowUtil::GetFixedRubyWindowRect(area, size,
-        _config.ruby_window_fixed_x_percent(), _config.ruby_window_fixed_y_percent(),
-        mozc::Point(_config.ruby_window_fixed_offset_x(), _config.ruby_window_fixed_offset_y()), &ruby_rect)
-        : WindowUtil::GetRubyWindowRect(preedit, size, layout.composition_gap, area, nullptr, &ruby_rect);
-    if (placed) {
-      _rubyBody.hidden = NO;
-      [_rubyBody show:_ruby rect:ruby_rect layout:layout.body scale:scale];
-    }
-    if (ruby) return;
-  }
-  if (status || sample) {
-    if (!sample && !_config.show_conversion_status_indicator()) return;
-    if (!_indicator) _indicator = CreateStatusView();
-    ConversionDisplayStatus state = ConversionDisplayStatus::kReading;
-    if ([_state isEqual:@"mozc"]) state = ConversionDisplayStatus::kMozc;
-    if ([_state isEqual:@"pending"]) state = ConversionDisplayStatus::kZenzPending;
-    if ([_state isEqual:@"zenz"]) state = ConversionDisplayStatus::kZenz;
-    const auto &style = _config.conversion_status_indicator_style();
-    const auto layout = LayoutStatusContent(_indicator, state, style, false);
-    if (sample) {
-      const auto &s = layout.shadow;
-      const auto g = ComputeWindowShadowGeometry(layout.size.width, layout.size.height,
-          s.opacity_percent ? s.size : 0, s.distance, s.angle_degrees, layout.corner_radius);
-      const CGFloat w = layout.size.width + g.left_margin + g.right_margin;
-      const CGFloat h = layout.size.height + g.top_margin + g.bottom_margin;
-      const CGFloat zoom = std::min({CGFloat(1), width / w, height / h});
-      if (zoom <= 0) return;
-      _mainBody.bounds = NSMakeRect(0, 0, width / zoom, height / zoom);
-      mozc::Rect rect((width / zoom - w) / 2 + g.left_margin, (height / zoom - h) / 2 + g.top_margin,
-                      layout.size.width, layout.size.height);
-      _mainBody.hidden = NO;
-      [_mainBody show:_indicator rect:rect layout:layout scale:scale];
-      return;
-    }
-    mozc::Rect target;
-    if (PlaceConversionStatusIndicator(preedit, _rubyBody.hidden ? nullptr : &ruby_rect, nullptr,
-        area, mozc::Size(layout.size.width, layout.size.height), false, style, &target)) {
-      _mainBody.hidden = NO;
-      [_mainBody show:_indicator rect:target layout:layout scale:scale];
-    }
-    return;
-  }
-  commands::Category category = commands::CONVERSION;
-  if (suggest) category = [_state isEqual:@"prediction"] ? commands::PREDICTION : commands::SUGGESTION;
-  const auto list = ExampleCandidates(category, _config.selection_shortcut());
-  const auto &effect = suggest ? _styles.suggestion_effect : _styles.candidate_effect;
-  const CGFloat radius = suggest ? _styles.suggestion_radius : _styles.candidate_radius;
-  if (!_candidates) _candidates = [[CandidateView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
-  [_candidates setCandidateWindow:&list style:(suggest ? _styles.suggestion : _styles.candidate)
-                     cornerRadius:radius];
-  const NSSize size = [_candidates updateLayout];
-  mozc::Rect target = WindowUtil::GetWindowRectForMainWindowFromTargetPointAndPreedit(
-      mozc::Point(preedit.Left(), preedit.Bottom()), preedit, mozc::Size(size.width, size.height),
-      [_candidates candidateAnchorOffset], area, false);
-  _mainBody.hidden = NO;
-  [_mainBody show:_candidates rect:target layout:Layout{size, radius, effect.opacity_percent, effect.shadow}
-            scale:scale];
+  [_typing show:NO config:_config styles:_styles scale:scale];
+  [_choosing show:YES config:_config styles:_styles scale:scale];
+  // Two columns, each starting at the same place whatever the other holds.
+  _typing.frameOrigin = NSMakePoint(kMargin, kMargin);
+  _choosing.frameOrigin = NSMakePoint(
+      std::max(NSMaxX(_typing.frame) + kMargin * 2, std::floor(NSWidth(self.bounds) / 2)), kMargin);
 }
 @end

@@ -247,26 +247,14 @@ extension SettingsDialogParityTest {
             .fixedSize(horizontal: false, vertical: true).environment(\.accessibilityEnabled, true))
         window.contentView = page
         refresh(window)
-        try DialogControls(window: window).menu("フォント", item: "既定（OS標準）")
+        try DialogControls(window: window).menu("フォント", item: "OS 標準")
         XCTAssertEqual(store.string("candidate_window_font_name"), "")
 
-        func heightField(in view: NSView) -> NSTextField? {
-            if let text = view as? NSTextField, text.placeholderString == "高さ" { return text }
-            return view.subviews.lazy.compactMap(heightField).first
-        }
-        let height = try XCTUnwrap(heightField(in: page))
-        XCTAssertTrue(window.makeFirstResponder(height))
-        let editor = try XCTUnwrap(height.currentEditor() as? NSTextView)
-        editor.selectAll(nil)
-        editor.insertText("13", replacementRange: editor.selectedRange())
-        window.makeFirstResponder(nil)
-        refresh(window)
         XCTAssertTrue(store.save(), store.error ?? "")
         let after = try Data(contentsOf: file)
         XCTAssertNil(MKSettingsFileDifference(before, after, [
             "candidate_window_font_name": "", "candidate_ruby_font_name": NSNull(),
-            "suggest_window_font_name": "Inherited", "ruby_window_font_name": "Inherited",
-            "conversion_status_indicator_style.height": 13
+            "suggest_window_font_name": "Inherited", "ruby_window_font_name": "Inherited"
         ]))
         store.reload()
         XCTAssertEqual(store.number("conversion_status_indicator_style.width"), 999)

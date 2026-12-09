@@ -547,7 +547,11 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   yenSignCharacter_ = config.yen_sign_character();
   useLiveConversion_ =
       config.use_live_conversion() && !suppressLiveConversion_;
-  useConversionStatusIndicator_ = config.show_conversion_status_indicator();
+  // The input panel is shown for every composition and is placed under the
+  // whole of it, so the renderer always gets the composition's bounds. Whether
+  // the state tag is in the panel is the renderer's decision
+  // (renderer::ApplyInputPanelDesign).
+  useConversionStatusIndicator_ = true;
   // Avoid an extra TEST_SEND_KEY round trip for ordinary Mozc input.
   useZenzContextAcquisition_ =
       useLiveConversion_ && config.use_zenz_live_correction();

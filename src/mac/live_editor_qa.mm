@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -64,6 +65,7 @@ namespace look {
 NSString *const kRubyView = @"RubyView";
 NSString *const kCandidateView = @"CandidateView";
 NSString *const kCorrectionView = @"MozcotCorrectionView";
+NSString *const kStatusView = @"MozcotStatusView";
 NSString *const kShadowView = @"MozcRendererShadowView";  // not content
 // A visible mark changes at least this many pixels of the ruby window.
 constexpr int kMinMarkPixels = 6;
@@ -595,6 +597,24 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       const std::string got = Str(focused);
       Expect(ruby && got == Str(v), at + "reading marks " + Str(v),
              ruby ? got : "no ruby window");
+    } else if (k == "list") {
+      // The list under the reading (suggestions, or candidates being chosen).
+      const bool shown = ViewShown(look::kCandidateView);
+      Expect(shown == [v boolValue], at + ([v boolValue] ? "a list is shown" : "no list is shown"),
+             shown ? "shown" : "hidden");
+    } else if (k == "status_tag") {
+      // The tag at the end of the reading row that tells how the text was
+      // converted. Shown, it has the height of the display size (16 points at
+      // the standard size).
+      NSWindow *tag = VisibleWindow(look::kStatusView);
+      const std::string got = tag ? std::to_string(static_cast<int>(NSHeight(tag.frame))) : "none";
+      if ([v boolValue]) {
+        const long height = std::lround(16.0 * g_config.candidate_window_size_percent() / 100);
+        Expect(tag && NSHeight(tag.frame) == height,
+               at + "state tag shown, " + std::to_string(height) + " high", got);
+      } else {
+        Expect(tag == nil, at + "no state tag", got);
+      }
     } else if (k == "correction_window") {
       // The line (or window) below the composition that names the correction.
       const std::string got = Str(CorrectionText());
@@ -791,41 +811,54 @@ void ApplyConfig(NSDictionary *c) {
       g_config.set_use_history_suggest(on);
       g_config.set_use_dictionary_suggest(on);
       g_config.set_use_realtime_conversion(on);
+    } else if (k == "history_suggest") {
+      g_config.set_use_history_suggest(on);
+    } else if (k == "dictionary_suggest") {
+      g_config.set_use_dictionary_suggest(on);
+    } else if (k == "realtime_conversion") {
+      g_config.set_use_realtime_conversion(on);
     } else if (k == "zenz") {
       g_config.set_use_zenz_live_correction(on);
     } else if (k == "continuation") {
       g_config.set_use_zenz_continuation_prediction(on);
     } else if (k == "live_conversion") {
       g_config.set_use_live_conversion(on);
-    } else if (k == "ruby_window") {
-      g_config.set_show_live_conversion_ruby_window(on);
-    } else if (k == "correction_window") {
-      g_config.set_show_live_correction_window(on);
     } else if (k == "spelling_correction") {
       g_config.set_use_spelling_correction(on);
     } else if (k == "learn_typing_corrections") {
       g_config.set_learn_typing_corrections(on);
     } else if (k == "silent_client") {
       g_silent_client = on;
-    } else if (k == "status_indicator") {
-      g_config.set_show_conversion_status_indicator(on);
-    } else if (k == "status_placement") {
-      // auto, ruby_side, ruby_above, preedit_above or preedit_below.
-      static const std::map<std::string, mozc::config::Config::ConversionStatusIndicatorPlacement>
-          placements = {
-              {"auto", mozc::config::Config::CONVERSION_STATUS_AUTO},
-              {"ruby_side", mozc::config::Config::CONVERSION_STATUS_RUBY_SIDE},
-              {"ruby_above", mozc::config::Config::CONVERSION_STATUS_RUBY_ABOVE},
-              {"preedit_above", mozc::config::Config::CONVERSION_STATUS_PREEDIT_ABOVE},
-              {"preedit_below", mozc::config::Config::CONVERSION_STATUS_PREEDIT_BELOW},
-          };
-      const auto it = placements.find(Str([c[name] description]));
-      Expect(it != placements.end(), "unknown status placement " + Str([c[name] description]));
-      if (it != placements.end())
-        g_config.mutable_conversion_status_indicator_style()->set_placement(it->second);
-    } else if (k == "ruby_fixed_screen") {
-      g_config.set_ruby_window_placement_mode(on ? mozc::config::Config::RUBY_WINDOW_FIXED_SCREEN
-                                                 : mozc::config::Config::RUBY_WINDOW_FOLLOW_PREEDIT);
+    } else if (k == "theme") {
+      // auto, light or dark: the panel's color setting.
+      static const std::map<std::string, mozc::config::Config::RendererWindowColorTheme> themes = {
+          {"auto", mozc::config::Config::RENDERER_WINDOW_COLOR_AUTO},
+          {"light", mozc::config::Config::RENDERER_WINDOW_COLOR_LIGHT},
+          {"dark", mozc::config::Config::RENDERER_WINDOW_COLOR_DARK},
+      };
+      const auto it = themes.find(Str([c[name] description]));
+      Expect(it != themes.end(), "unknown theme " + Str([c[name] description]));
+      if (it != themes.end()) g_config.set_candidate_window_color_theme(it->second);
+    } else if (k == "size") {
+      // small, standard or large: the panel's display size.
+      static const std::map<std::string, uint32_t> sizes = {
+          {"small", 85}, {"standard", 100}, {"large", 125}};
+      const auto it = sizes.find(Str([c[name] description]));
+      Expect(it != sizes.end(), "unknown size " + Str([c[name] description]));
+      if (it != sizes.end()) g_config.set_candidate_window_size_percent(it->second);
+    } else if (k == "number_keys") {
+      // none, digits (1-9) or letters (A-L): the keys that pick a candidate.
+      static const std::map<std::string, mozc::config::Config::SelectionShortcut> keys = {
+          {"none", mozc::config::Config::NO_SHORTCUT},
+          {"digits", mozc::config::Config::SHORTCUT_123456789},
+          {"letters", mozc::config::Config::SHORTCUT_ASDFGHJKL},
+      };
+      const auto it = keys.find(Str([c[name] description]));
+      Expect(it != keys.end(), "unknown number keys " + Str([c[name] description]));
+      if (it != keys.end()) g_config.set_selection_shortcut(it->second);
+    } else if (k == "font") {
+      // A font family for the panel's text; "" is the system font.
+      g_config.set_candidate_window_font_name(Str([c[name] description]));
     } else if (k == "dark") {
       // The editor and the panels follow the app's appearance.
       NSApp.appearance = [NSAppearance
@@ -1059,7 +1092,6 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   g_config.set_use_live_conversion(true);
   g_config.set_live_conversion_delay_msec(180);
   g_config.set_use_zenz_live_correction(false);
-  g_config.set_show_live_conversion_ruby_window(true);
   g_config.set_use_spelling_correction(true);
   g_config.set_learn_typing_corrections(true);
   if (scenario[@"config"]) ApplyConfig(scenario[@"config"]);

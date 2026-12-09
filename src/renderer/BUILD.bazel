@@ -152,6 +152,18 @@ mozc_cc_library(
     ],
 )
 
+mozc_cc_test(
+    name = "renderer_style_config_test",
+    srcs = ["renderer_style_config_test.cc"],
+    deps = [
+        ":renderer_style_config",
+        "//config:config_handler",
+        "//protocol:config_cc_proto",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+    ],
+)
+
 mozc_cc_library(
     name = "pin_callback_token",
     hdrs = ["pin_callback_token.h"],
@@ -594,6 +606,7 @@ mozc_objc_library(
         ":mac_writing_direction",
         ":renderer_interface",
         ":renderer_server",
+        ":renderer_style_config",
         ":renderer_style_handler",
         ":table_layout",
         ":window_effect_util",

@@ -84,18 +84,6 @@
     ]
   },
   {
-    "name": "correction_window_off",
-    "description": "With the correction window turned off, もしかして still corrects and strikes the kana in the ruby, but no window opens.",
-    "variants": {"suggest_off": {"suggest": false}, "suggest_on": {"suggest": true}},
-    "config": {"correction_window": false},
-    "steps": [
-      {"type": "kaijounofuinki"},
-      {"check": {"marked": "会場の雰囲気", "correction": ["ふいんき>ふんいき:SPELLING_CORRECTION"],
-                 "mistyped": ["いん"], "correction_window": null, "layout": true}, "label": "composing"},
-      {"capture": "composing"}
-    ]
-  },
-  {
     "name": "correct_text_untouched",
     "description": "Correctly typed words get no correction.",
     "steps": [
@@ -415,6 +403,65 @@
       {"check": {"below": true}, "label": "segments"},
       {"capture": "segments"},
       {"key": "Enter"}
+    ]
+  },
+  {
+    "name": "panel_look",
+    "description": "The appearance settings reach the whole panel: the display size is seen in the height of the state tag, and the captures show the theme, the font and the number keys while typing and while choosing. The state tag leaves while candidates are chosen.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "suggest": true},
+    "variants": {
+      "light_small": {"theme": "light", "size": "small"},
+      "light_large": {"theme": "light", "size": "large"},
+      "dark_standard": {"theme": "dark", "size": "standard"},
+      "auto_in_dark_app": {"theme": "auto", "dark": true},
+      "mincho_large": {"font": "Hiragino Mincho ProN", "size": "large"},
+      "letters_large": {"number_keys": "letters", "size": "large"},
+      "no_keys": {"number_keys": "none"}
+    },
+    "steps": [
+      {"type": "kaijounofuinki"},
+      {"wait_zenz": 15},
+      {"check": {"layout": true, "status_tag": true}, "label": "composing"},
+      {"capture": "composing"},
+      {"key": "Space"},
+      {"key": "Space"},
+      {"check": {"layout": true, "focused": "海上の雰囲気", "status_tag": false}, "label": "choosing"},
+      {"capture": "choosing"},
+      {"key": "Enter"},
+      {"check": {"text_suffix": "海上の雰囲気"}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "panel_without_zenz",
+    "description": "Without Zenz correction the reading row has no state tag, with live conversion on or off.",
+    "config": {"zenz": false, "suggest": true},
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "steps": [
+      {"type": "kaijounofuinki"},
+      {"wait": 1},
+      {"check": {"layout": true, "status_tag": false}, "label": "composing"},
+      {"capture": "composing"}
+    ]
+  },
+  {
+    "name": "suggestion_repeating_the_text",
+    "description": "Live conversion: a suggestion that only repeats the composition is not listed, so the reading row stands alone, and Space still opens the candidates. Once a longer phrase is in the history the list is shown whole, with the row that repeats the text.",
+    "config": {"live_conversion": true, "suggest": true},
+    "steps": [
+      {"type": "kaijounofuinki"},
+      {"wait": 1},
+      {"check": {"marked": "会場の雰囲気", "list": false, "layout": true}, "label": "only the reading row"},
+      {"capture": "alone"},
+      {"key": "Space"},
+      {"check": {"focused": "会場の雰囲気", "list": true}, "label": "Space opens the candidates"},
+      {"key": "Enter"},
+      {"type": "kyouha"},
+      {"key": "Enter"},
+      {"type": "kaijounofuinki"},
+      {"wait": 1},
+      {"check": {"marked": "会場の雰囲気", "list": true, "layout": true}, "label": "more than the text: listed"},
+      {"capture": "listed"}
     ]
   }
 ]

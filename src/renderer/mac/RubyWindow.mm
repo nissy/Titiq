@@ -855,12 +855,6 @@ void RubyWindow::SetWritingDirection(
   writing_direction_ = writing_direction;
 }
 
-void RubyWindow::SetFixedLayoutBounds(
-    int32_t maximum_width, int32_t maximum_height) {
-  fixed_maximum_width_ = std::max<int32_t>(0, maximum_width);
-  fixed_maximum_height_ = std::max<int32_t>(0, maximum_height);
-}
-
 bool RubyWindow::Update(const LiveReading &reading,
                         const RendererStyleHandler::RubyWindowStyle &appearance) {
   if (reading.text.empty()) {
@@ -875,31 +869,60 @@ bool RubyWindow::Update(const LiveReading &reading,
   DetachView();
   const auto layout =
       LayoutRubyContent(view_, reading.text, appearance, IsVerticalWriting(writing_direction_),
-                        fixed_maximum_width_, fixed_maximum_height_, reading.highlights,
+                        0, 0, reading.highlights,
                         reading.focus);
   text_top_offset_ = layout.text_top_offset;
   composition_gap_ = layout.composition_gap;
-  RubyView *ruby_view = (RubyView *)view_;
-  NSAttributedString *detail = nil;
-  if (panel_ && panel_detail_.length) {
-    NSColor *normal = ToNSColor(appearance.text_color);
-    detail = CorrectionDetailLabel(panel_detail_, RubyFont(appearance), normal,
-                                   [normal colorWithAlphaComponent:0.65],
-                                   CorrectionTextColor(ToNSColor(appearance.background_color)));
-  }
-  [ruby_view setPanel:panel_
-               detail:detail
-      trailingReserve:panel_trailing_reserve_
-         minimumWidth:panel_minimum_width_];
   if (panel_) {
-    const NSSize size = [ruby_view preferredSize];
-    ResizeWindow(std::ceil(size.width), std::ceil(size.height));
+    const NSSize size = SetRubyPanel(view_, appearance, panel_detail_, panel_trailing_reserve_,
+                                     panel_minimum_width_);
+    ResizeWindow(size.width, size.height);
   } else {
+    [(RubyView *)view_ setPanel:NO detail:nil trailingReserve:0 minimumWidth:0];
     ResizeWindow(layout.body.size.width, layout.body.size.height);
   }
   SetWindowEffects(layout.body.opacity, layout.body.corner_radius, layout.body.shadow);
   return true;
 }
+
+NSSize SetRubyPanel(NSView *view, const RendererStyleHandler::RubyWindowStyle &appearance,
+                    NSString *detail, CGFloat trailing_reserve, CGFloat minimum_width) {
+  RubyView *ruby_view = (RubyView *)view;
+  NSAttributedString *label = nil;
+  if (detail.length) {
+    NSColor *normal = ToNSColor(appearance.text_color);
+    label = CorrectionDetailLabel(detail, RubyFont(appearance), normal,
+                                  [normal colorWithAlphaComponent:0.65],
+                                  CorrectionTextColor(ToNSColor(appearance.background_color)));
+  }
+  [ruby_view setPanel:YES detail:label trailingReserve:trailing_reserve minimumWidth:minimum_width];
+  const NSSize size = [ruby_view preferredSize];
+  return NSMakeSize(std::ceil(size.width), std::ceil(size.height));
+}
+
+NSSize AttachToRubyPanel(NSView *view, NSView *list, NSSize size, bool below) {
+  RubyView *ruby_view = (RubyView *)view;
+  const CGFloat height = std::ceil(size.height);
+  const NSSize reading = [ruby_view readingHidden] ? NSZeroSize : [ruby_view preferredSize];
+  const CGFloat width = std::ceil(std::max(reading.width, size.width));
+  const CGFloat reading_height = std::ceil(reading.height);
+  [ruby_view setFrameSize:NSMakeSize(width, reading_height + height)];
+  [list removeFromSuperview];
+  [list setAutoresizingMask:NSViewNotSizable];
+  [list setFrame:NSMakeRect(0, below ? 0 : reading_height, width, height)];
+  [ruby_view setAttachedHeight:height below:below];
+  [ruby_view addSubview:list];
+  return NSMakeSize(width, reading_height + height);
+}
+
+void DetachFromRubyPanel(NSView *view, NSView *list) {
+  if (list.superview == view) [list removeFromSuperview];
+  [(RubyView *)view setAttachedHeight:0 below:YES];
+}
+
+void SetRubyPanelJoinEdge(NSView *view, int join_edge) { [(RubyView *)view setJoinEdge:join_edge]; }
+CGFloat RubyPanelFirstLineMiddle(NSView *view) { return [(RubyView *)view firstLineMiddle]; }
+CGFloat RubyPanelHorizontalPadding(NSView *view) { return [(RubyView *)view horizontalPadding]; }
 
 CGFloat PanelLeadingInset(const RendererStyleHandler::RubyWindowStyle &appearance) {
   return ScaleWindowsRubySpacingToCocoaPoints(appearance.horizontal_padding,
@@ -1063,18 +1086,10 @@ void RubyWindow::AttachView(NSView *view, NSSize size, bool below) {
   DetachView();
   const CGFloat height = std::ceil(size.height);
   if (!panel_ || view == nil || view_ == nil || !window_ || height <= 0) return;
-  RubyView *ruby_view = (RubyView *)view_;
-  const NSSize reading = [ruby_view readingHidden] ? NSZeroSize : [ruby_view preferredSize];
-  const CGFloat width = std::ceil(std::max(reading.width, size.width));
-  const CGFloat reading_height = std::ceil(reading.height);
   // The window (and so its view) grows by the suggestions' height; the reading keeps its
   // part and the suggestions take the rest, so the two are one window.
-  ResizeWindow(width, reading_height + height);
-  [view removeFromSuperview];
-  [view setAutoresizingMask:NSViewNotSizable];
-  [view setFrame:NSMakeRect(0, below ? 0 : reading_height, width, height)];
-  [ruby_view setAttachedHeight:height below:below];
-  [ruby_view addSubview:view];
+  const NSSize whole = AttachToRubyPanel(view_, view, size, below);
+  ResizeWindow(whole.width, whole.height);
   attached_view_ = view;
   // The suggestions can be clicked, as in their own window.
   [window_ setIgnoresMouseEvents:NO];
@@ -1100,11 +1115,8 @@ void RubyWindow::ShowListOnly(const RendererStyleHandler::RubyWindowStyle &appea
 }
 
 void RubyWindow::DetachView() {
-  if (attached_view_ != nil) {
-    if (attached_view_.superview == view_) [attached_view_ removeFromSuperview];
-    attached_view_ = nil;
-  }
-  if (view_ != nil) [(RubyView *)view_ setAttachedHeight:0 below:YES];
+  if (view_ != nil) DetachFromRubyPanel(view_, attached_view_);
+  attached_view_ = nil;
   if (window_) [window_ setIgnoresMouseEvents:YES];
 }
 

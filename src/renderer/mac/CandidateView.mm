@@ -99,6 +99,15 @@ constexpr CGFloat kPanelKeyGap = 10.0;
 constexpr CGFloat kPanelKeyTrailing = 10.0;
 constexpr CGFloat kPanelKeyRadius = 4.0;
 
+// The key grows and shrinks with the display size, as the text beside it does.
+CGFloat PanelKeySize(CGFloat scale) { return std::round(kPanelKeySize * scale); }
+
+// The line height of the system font at the size of |style|.
+CGFloat SystemLineHeight(const mozc::renderer::RendererStyle::TextStyle &style) {
+  NSFont *font = [NSFont systemFontOfSize:std::max<CGFloat>(1.0, style.font_size())];
+  return std::ceil([@"あ" sizeWithAttributes:@{NSFontAttributeName : font}].height);
+}
+
 constexpr int kVerticalCrossAxisEdgePadding = 2;
 constexpr int kVerticalCandidateGap = 1;
 constexpr int kVerticalCardHorizontalPadding = 2;
@@ -726,6 +735,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 
   NSMutableArray *newCache = [[NSMutableArray array] init];
   panelKeys_.clear();
+  const CGFloat systemLineHeight = SystemLineHeight(style_.candidate_style());
   for (int i = 0; i < candidate_window_.candidate_size(); ++i) {
     const CandidateWindow::Candidate &candidate = candidate_window_.candidate(i);
     // The panel shows the number keys at the right end of the rows, so the
@@ -758,8 +768,11 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
       tableLayout_.EnsureCellSize(kColumnShortcut, MacViewUtil::ToSize(shortcutSize));
     }
     if ([candidateValue length] > 0) {
-      const NSSize valueSize =
+      NSSize valueSize =
           MacViewUtil::applyTheme([candidateValue size], style_.candidate_style());
+      // Fonts differ in line height. The rows keep that of the system font,
+      // so that a chosen font does not pack them together.
+      valueSize.height = std::max(valueSize.height, systemLineHeight);
       tableLayout_.EnsureCellSize(kColumnCandidate, MacViewUtil::ToSize(valueSize));
     }
     NSSize descriptionSize = NSZeroSize;
@@ -768,7 +781,9 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
     }
     if (panelLook_ && !panelKeys_.back().empty()) {
       // Room for the key after the note.
-      descriptionSize.width += kPanelKeyGap + kPanelKeySize + kPanelKeyTrailing;
+      const CGFloat scale = MacViewUtil::PanelScale(style_);
+      descriptionSize.width += std::round(kPanelKeyGap * scale) + PanelKeySize(scale) +
+                               std::round(kPanelKeyTrailing * scale);
     }
     if (descriptionSize.width > 0) {
       tableLayout_.EnsureCellSize(kColumnDescription, MacViewUtil::ToSize(descriptionSize));
@@ -800,6 +815,11 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 }
 
 - (void)setPanelLookWithLeadingInset:(CGFloat)leadingInset {
+  [self setPanelLookWithLeadingInset:leadingInset
+                          background:RendererStyleHandler::GetRubyWindowStyle().background_color];
+}
+
+- (void)setPanelLookWithLeadingInset:(CGFloat)leadingInset background:(uint32_t)background {
   if (writingDirection_ == WritingDirection::kVertical) return;
   panelLook_ = YES;
   // The first text of a row starts where the reading does.
@@ -816,7 +836,6 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
     style_.mutable_candidate_style()->set_left_padding(leading);
   }
   // The list is painted with the reading's background: one panel, one color.
-  const uint32_t background = RendererStyleHandler::GetRubyWindowStyle().background_color;
   auto *panelBackground = style_.mutable_candidate_style()->mutable_background_color();
   panelBackground->set_r((background >> 16) & 0xff);
   panelBackground->set_g((background >> 8) & 0xff);
@@ -1447,24 +1466,26 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 // notes, a little darker on the selected row.
 - (void)drawPanelKey:(const std::string &)key row:(int)row {
   const NSRect rowRect = MacViewUtil::ToNSRect(tableLayout_.GetRowRect(row));
-  const NSRect cap = NSMakeRect(NSMaxX(rowRect) - kPanelKeyTrailing - kPanelKeySize,
-                                std::round(NSMidY(rowRect) - kPanelKeySize / 2), kPanelKeySize,
-                                kPanelKeySize);
+  const CGFloat scale = MacViewUtil::PanelScale(style_);
+  const CGFloat keySize = PanelKeySize(scale);
+  const NSRect cap = NSMakeRect(NSMaxX(rowRect) - std::round(kPanelKeyTrailing * scale) - keySize,
+                                std::round(NSMidY(rowRect) - keySize / 2), keySize, keySize);
   NSColor *ink = MacViewUtil::ToNSColor(style_.description_style().foreground_color());
   if (row == focusedRow_) {
     ink = [MacViewUtil::ToNSColor(style_.candidate_style().foreground_color())
         colorWithAlphaComponent:0.7];
   }
   NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(cap, 0.5, 0.5)
-                                                       xRadius:kPanelKeyRadius
-                                                       yRadius:kPanelKeyRadius];
+                                                       xRadius:kPanelKeyRadius * scale
+                                                       yRadius:kPanelKeyRadius * scale];
   [[ink colorWithAlphaComponent:0.08] setFill];
   [path fill];
   [[ink colorWithAlphaComponent:0.45] setStroke];
   [path setLineWidth:1.0];
   [path stroke];
   const CGFloat fontSize =
-      std::max<CGFloat>(9.0, style_.description_style().font_size() * 0.8);
+      std::max<CGFloat>(std::min<CGFloat>(9.0, 9.0 * scale),
+                        style_.description_style().font_size() * 0.8);
   NSAttributedString *label = [[NSAttributedString alloc]
       initWithString:[NSString stringWithUTF8String:key.c_str()]
           attributes:@{

@@ -51,27 +51,18 @@ final class SettingsWindow {
         refresh()
     }
 
-    func picker() throws -> NSSegmentedControl {
+    /// The display size of the input panel: small, standard, large.
+    func sizePicker() throws -> NSSegmentedControl {
         try XCTUnwrap(controls(NSSegmentedControl.self).first {
-            $0.segmentCount == 4 && $0.label(forSegment: 2) == "ルビウィンドウ"
+            $0.segmentCount == 3 && $0.label(forSegment: 1) == "標準"
         })
     }
 
-    func selectWindow(_ index: Int) throws {
-        let control = try picker()
+    func selectSize(_ index: Int) throws {
+        let control = try sizePicker()
         control.selectedSegment = index
         XCTAssertTrue(control.sendAction(control.action, to: control.target))
         refresh()
-    }
-
-    func editSize(from old: Int, to new: Int) throws {
-        let field = try XCTUnwrap(controls(NSTextField.self).first {
-            $0.isEditable && $0.stringValue == String(old)
-        })
-        XCTAssertTrue(window.makeFirstResponder(field))
-        let text = try XCTUnwrap(field.currentEditor() as? NSTextView)
-        text.selectAll(nil)
-        text.insertText(String(new), replacementRange: text.selectedRange())
     }
 }
 
@@ -118,61 +109,60 @@ extension EditorPersistenceTest {
         var settings = SettingsWindow()
         defer { settings.window.close() }
         try settings.press("入力外観")
-        XCTAssertEqual(try settings.picker().selectedSegment, 1)
-        try settings.selectWindow(2)
-        XCTAssertEqual(try Data(contentsOf: file), before)
+        // A size from an older version is shown as the nearest of the three.
+        XCTAssertEqual(try settings.sizePicker().selectedSegment, 2)
+        // Choosing the size it is shown as keeps the stored value.
+        try settings.selectSize(1)
+        try settings.selectSize(2)
+        try settings.press("OK")
+        let kept = try Data(contentsOf: file)
+        XCTAssertNil(MKSettingsFileDifference(before, kept, [
+            "settings_dialog_category": Category.appearance.rawValue
+        ]))
+        XCTAssertEqual(SettingsStore().number("candidate_window_size_percent"), 211)
+
+        settings = SettingsWindow()
+        try settings.selectSize(0)
+        XCTAssertEqual(try Data(contentsOf: file), kept)
         try settings.press("適用")
         XCTAssertTrue(settings.window.isVisible)
-        let selected = try Data(contentsOf: file)
-        XCTAssertNil(MKSettingsFileDifference(before, selected, ["settings_dialog_category": 3,
-                                                                 "appearance_editor_window": 2]))
-        try settings.selectWindow(0)
+        let small = try Data(contentsOf: file)
+        XCTAssertNil(MKSettingsFileDifference(kept, small, ["candidate_window_size_percent": 85]))
+        // A choice that is not applied is not saved.
+        try settings.selectSize(1)
         settings.window.performClose(nil)
         XCTAssertFalse(settings.window.isVisible)
+        XCTAssertEqual(try Data(contentsOf: file), small)
 
         settings = SettingsWindow()
-        XCTAssertEqual(try settings.picker().selectedSegment, 2)
-        try settings.editSize(from: 211, to: 237)
+        XCTAssertEqual(try settings.sizePicker().selectedSegment, 0)
+        try settings.selectSize(1)
         try settings.press("OK")
         XCTAssertFalse(settings.window.isVisible)
-        let ruby = try Data(contentsOf: file)
-        XCTAssertNil(MKSettingsFileDifference(selected, ruby, ["ruby_window_size_percent": 237]))
+        let standard = try Data(contentsOf: file)
+        XCTAssertNil(MKSettingsFileDifference(small, standard, ["candidate_window_size_percent": 100]))
 
         settings = SettingsWindow()
-        XCTAssertEqual(try settings.picker().selectedSegment, 2)
-        try settings.selectWindow(1)
-        try settings.editSize(from: 179, to: 185)
-        try settings.press("適用")
-        XCTAssertTrue(settings.window.isVisible)
-        let applied = try Data(contentsOf: file)
-        XCTAssertNil(MKSettingsFileDifference(ruby, applied, ["appearance_editor_window": 1,
-                                                              "suggest_window_size_percent": 185]))
-        try settings.selectWindow(2)
-        try settings.editSize(from: 237, to: 241)
+        XCTAssertEqual(try settings.sizePicker().selectedSegment, 1)
+        try settings.selectSize(2)
         try settings.press("一般")
         try settings.press("キャンセル")
         XCTAssertFalse(settings.window.isVisible)
-
-        settings = SettingsWindow()
-        XCTAssertEqual(try settings.picker().selectedSegment, 1)
-        XCTAssertEqual(SettingsStore().number("ruby_window_size_percent"), 237)
-        XCTAssertEqual(try Data(contentsOf: file), applied)
-        try settings.selectWindow(2)
-        settings.window.performClose(nil)
-        XCTAssertFalse(settings.window.isVisible)
-        settings = SettingsWindow()
-        XCTAssertEqual(try settings.picker().selectedSegment, 1)
-        try settings.press("OK")
-        XCTAssertFalse(settings.window.isVisible)
-        XCTAssertEqual(try Data(contentsOf: file), applied)
+        XCTAssertEqual(try Data(contentsOf: file), standard)
     }
 
     @MainActor private func prepareAppearanceSettings() throws {
         let initial = SettingsStore()
         initial.set("settings_dialog_category", Category.general.rawValue)
-        initial.set("appearance_editor_window", 1)
-        initial.set("ruby_window_size_percent", 211)
-        initial.set("suggest_window_size_percent", 179)
+        initial.set("candidate_window_size_percent", 211)
         XCTAssertTrue(initial.save(), initial.error ?? "")
+        // Values of older versions are shown as the nearest choice.
+        XCTAssertEqual(PanelAppearance.size(211), 125)
+        XCTAssertEqual(PanelAppearance.size(92), 85)
+        XCTAssertEqual(PanelAppearance.size(93), 100)
+        XCTAssertEqual(PanelAppearance.theme(2), 4)
+        // A page open before the update opens as the page that took it over.
+        XCTAssertEqual((0...7).map { Category(stored: $0) },
+                       [.general, .dictionary, .zenz, .appearance, .conversion, .privacy, .general, .general])
     }
 }

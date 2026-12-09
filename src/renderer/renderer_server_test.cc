@@ -32,6 +32,7 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "absl/log/log.h"
 #include "absl/strings/string_view.h"
@@ -144,6 +145,7 @@ TEST_F(RendererServerTest,
   EXPECT_TRUE(RendererStyleHandler::GetRubyWindowStyle().enabled);
 }
 
+#ifndef __APPLE__
 TEST_F(RendererServerTest, AppliesLiveConversionRubyVisibilityConfig) {
   config::Config input = config::ConfigHandler::DefaultConfig();
   input.set_show_live_conversion_ruby_window(false);
@@ -152,6 +154,7 @@ TEST_F(RendererServerTest, AppliesLiveConversionRubyVisibilityConfig) {
   TestRendererServer server;
   EXPECT_FALSE(RendererStyleHandler::GetRubyWindowStyle().enabled);
 }
+#endif  // !__APPLE__
 
 TEST_F(RendererServerTest, UsesFontWeightDefaultsWhenFieldsAreAbsent) {
   config::Config input = config::ConfigHandler::DefaultConfig();
@@ -175,6 +178,7 @@ TEST_F(RendererServerTest, UsesFontWeightDefaultsWhenFieldsAreAbsent) {
   EXPECT_EQ(400u, RendererStyleHandler::GetRubyWindowStyle().font_weight);
 }
 
+#ifndef __APPLE__
 TEST_F(RendererServerTest, AppliesIndependentFontWeightsWithNormalization) {
   config::Config input = config::ConfigHandler::DefaultConfig();
   input.set_candidate_window_font_weight(149);
@@ -196,6 +200,7 @@ TEST_F(RendererServerTest, AppliesIndependentFontWeightsWithNormalization) {
   EXPECT_EQ(700, suggestion_style.candidate_style().font_weight());
   EXPECT_EQ(900u, RendererStyleHandler::GetRubyWindowStyle().font_weight);
 }
+#endif  // !__APPLE__
 
 TEST_F(RendererServerTest, UsesWindowEffectDefaultsWhenFieldsAreAbsent) {
   config::Config input = config::ConfigHandler::DefaultConfig();
@@ -239,6 +244,7 @@ TEST_F(RendererServerTest, UsesWindowEffectDefaultsWhenFieldsAreAbsent) {
   EXPECT_EQ(3u, ruby.shadow.distance);
 }
 
+#ifndef __APPLE__
 TEST_F(RendererServerTest, AppliesWindowEffectsWithClamping) {
   config::Config input = config::ConfigHandler::DefaultConfig();
   input.set_candidate_window_custom_corner_radius(999);
@@ -295,7 +301,9 @@ TEST_F(RendererServerTest, AppliesWindowEffectsWithClamping) {
   EXPECT_EQ(279u, ruby.shadow.angle_degrees);
   EXPECT_EQ(96u, ruby.shadow.distance);
 }
+#endif  // !__APPLE__
 
+#ifndef __APPLE__
 TEST_F(RendererServerTest, AppliesRubySpacingConfigWithClamping) {
   config::Config input = config::ConfigHandler::DefaultConfig();
   input.set_ruby_window_horizontal_padding(999);
@@ -311,6 +319,70 @@ TEST_F(RendererServerTest, AppliesRubySpacingConfigWithClamping) {
   EXPECT_EQ(23u, style.vertical_padding);
   EXPECT_EQ(32u, style.composition_gap);
 }
+#endif  // !__APPLE__
+
+#ifdef __APPLE__
+// On the Mac the input panel has one design. Appearance settings of older
+// versions are kept in the file but do not reach what is drawn.
+TEST_F(RendererServerTest, MacKeepsTheInputPanelDesign) {
+  const auto drawn = [](const config::Config& input) {
+    config::ConfigHandler::SetConfig(input);
+    TestRendererServer server;
+    RendererStyle candidate, suggestion;
+    EXPECT_TRUE(RendererStyleHandler::GetRendererStyleForWindowType(
+        RendererStyleHandler::RendererStyleType::kCandidate, &candidate));
+    EXPECT_TRUE(RendererStyleHandler::GetRendererStyleForWindowType(
+        RendererStyleHandler::RendererStyleType::kSuggestion, &suggestion));
+    const auto ruby = RendererStyleHandler::GetRubyWindowStyle();
+    std::vector<uint32_t> values = {
+        ruby.enabled, ruby.font_weight, ruby.horizontal_padding,
+        ruby.vertical_padding, ruby.composition_gap, ruby.corner_radius,
+        ruby.opacity_percent, ruby.shadow.size, ruby.shadow.opacity_percent,
+        ruby.shadow.angle_degrees, ruby.shadow.distance,
+        static_cast<uint32_t>(candidate.candidate_style().font_weight()),
+        static_cast<uint32_t>(suggestion.candidate_style().font_weight())};
+    for (const auto type : {RendererStyleHandler::RendererStyleType::kCandidate,
+                            RendererStyleHandler::RendererStyleType::kSuggestion}) {
+      const auto effect = RendererStyleHandler::GetCandidateWindowEffectStyle(type);
+      values.insert(values.end(),
+                    {RendererStyleHandler::GetCandidateWindowCornerRadius(type),
+                     effect.opacity_percent, effect.shadow.size,
+                     effect.shadow.opacity_percent, effect.shadow.angle_degrees,
+                     effect.shadow.distance});
+    }
+    return values;
+  };
+  const auto design = drawn(config::ConfigHandler::DefaultConfig());
+
+  config::Config older = config::ConfigHandler::DefaultConfig();
+  older.set_show_live_conversion_ruby_window(false);
+  older.set_candidate_window_font_weight(100);
+  older.set_suggest_window_font_weight(700);
+  older.set_ruby_window_font_weight(900);
+  older.set_candidate_window_custom_corner_radius(24);
+  older.set_suggest_window_custom_corner_radius(23);
+  older.set_ruby_window_custom_corner_radius(24);
+  older.set_candidate_window_opacity_percent(20);
+  older.set_suggest_window_opacity_percent(50);
+  older.set_ruby_window_opacity_percent(20);
+  older.set_candidate_window_shadow_size(96);
+  older.set_candidate_window_shadow_opacity_percent(100);
+  older.set_candidate_window_shadow_angle_degrees(5);
+  older.set_candidate_window_shadow_distance(96);
+  older.set_suggest_window_shadow_size(0);
+  older.set_suggest_window_shadow_distance(17);
+  older.set_ruby_window_shadow_size(11);
+  older.set_ruby_window_shadow_opacity_percent(37);
+  older.set_ruby_window_shadow_angle_degrees(279);
+  older.set_ruby_window_shadow_distance(96);
+  older.set_ruby_window_horizontal_padding(40);
+  older.set_ruby_window_vertical_padding(23);
+  older.set_ruby_window_composition_gap(32);
+  EXPECT_EQ(design, drawn(older));
+  // The reading is always shown.
+  EXPECT_EQ(1u, design[0]);
+}
+#endif  // __APPLE__
 
 TEST_F(RendererServerTest, IPCTest) {
   mozc::IPCClientFactoryOnMemory on_memory_client_factory;

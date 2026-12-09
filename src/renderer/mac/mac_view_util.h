@@ -67,6 +67,11 @@ class MacViewUtil {
   static NSSize applyTheme(const NSSize &size,
                            const RendererStyle::TextStyle &style);
 
+  // How much larger or smaller than the standard display size |style| is:
+  // 1.0 at the standard size. The number keys and the state tag of the input
+  // panel, which are drawn in their own font, follow it.
+  static CGFloat PanelScale(const mozc::renderer::RendererStyle &style);
+
   // Do not allow instantiation
  private:
   MacViewUtil() {}

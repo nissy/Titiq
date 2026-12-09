@@ -325,7 +325,6 @@ void MKInitialize() {
   if (_snapshot) *defaults.mutable_user_roman_table_presets() = _snapshot->user_roman_table_presets();
   return defaults;
 }
-- (NSDictionary*)appearanceDefaults { return Values(Config(), [self isLoginItemEnabled]); }
 - (NSDictionary*)defaults { return Values([self resetConfig], [self isLoginItemEnabled]); }
 - (NSString*)save:(NSDictionary<NSString*,id>*)changes reset:(BOOL)reset {
   return [self save:changes reset:reset englishRuleSources:nil];

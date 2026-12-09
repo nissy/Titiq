@@ -1,5 +1,7 @@
 #include "renderer/mac/ConversionStatusWindow.h"
 #include "renderer/mac/WindowContent.h"
+#include "renderer/mac/mac_view_util.h"
+#include "renderer/renderer_style_config.h"
 
 #import <Cocoa/Cocoa.h>
 
@@ -82,7 +84,8 @@ NSString* Label(ConversionDisplayStatus status,
                       ink:(NSColor*)ink
                     state:(NSColor*)state
                      ring:(BOOL)ring
-                     font:(NSFont*)font;
+                     font:(NSFont*)font
+                    scale:(CGFloat)scale;
 @end
 @implementation MozcotStatusView {
   NSString* title_;
@@ -96,6 +99,7 @@ NSString* Label(ConversionDisplayStatus status,
   BOOL panelTag_;
   NSColor* state_;
   BOOL ring_;
+  CGFloat scale_;
 }
 - (void)configure:(NSString*)title background:(NSColor*)background
        foreground:(NSColor*)foreground border:(NSColor*)border
@@ -113,8 +117,10 @@ NSString* Label(ConversionDisplayStatus status,
   [self setNeedsDisplay:YES];
 }
 - (void)configurePanelTag:(NSString*)title ink:(NSColor*)ink
-                    state:(NSColor*)state ring:(BOOL)ring font:(NSFont*)font {
+                    state:(NSColor*)state ring:(BOOL)ring font:(NSFont*)font
+                    scale:(CGFloat)scale {
   title_ = [title copy];
+  scale_ = scale;
   foreground_ = ink;
   state_ = state;
   ring_ = ring;
@@ -127,15 +133,17 @@ NSString* Label(ConversionDisplayStatus status,
   const NSRect r = [self bounds];
   NSBezierPath* path = [NSBezierPath
       bezierPathWithRoundedRect:NSInsetRect(r, 0.5, 0.5)
-                        xRadius:kPanelTagRadius yRadius:kPanelTagRadius];
+                        xRadius:kPanelTagRadius * scale_
+                        yRadius:kPanelTagRadius * scale_];
   [[foreground_ colorWithAlphaComponent:0.08] setFill];
   [path fill];
   [[foreground_ colorWithAlphaComponent:0.45] setStroke];
   [path setLineWidth:1.0];
   [path stroke];
-  const NSRect dot = NSMakeRect(kPanelTagPadding,
-                                std::round((r.size.height - kPanelTagDot) / 2),
-                                kPanelTagDot, kPanelTagDot);
+  const CGFloat dotSize = std::round(kPanelTagDot * scale_);
+  const NSRect dot = NSMakeRect(std::round(kPanelTagPadding * scale_),
+                                std::round((r.size.height - dotSize) / 2),
+                                dotSize, dotSize);
   if (ring_) {
     NSBezierPath* ring = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(dot, 0.75, 0.75)];
     [ring setLineWidth:1.5];
@@ -151,7 +159,7 @@ NSString* Label(ConversionDisplayStatus status,
           attributes:@{NSFontAttributeName: font_,
                        NSForegroundColorAttributeName: foreground_}];
   const NSSize size = label.size;
-  [label drawAtPoint:NSMakePoint(NSMaxX(dot) + kPanelTagGap,
+  [label drawAtPoint:NSMakePoint(NSMaxX(dot) + std::round(kPanelTagGap * scale_),
                                  (r.size.height - size.height) / 2)];
 }
 - (void)drawRect:(NSRect)dirtyRect {
@@ -232,10 +240,13 @@ NSString* Label(ConversionDisplayStatus status,
 namespace mozc::renderer::mac {
 namespace {
 WindowContentLayout LayoutPanelTag(NSView *view, ConversionDisplayStatus state,
-    const config::Config::ConversionStatusIndicatorStyle &style) {
+    const config::Config::ConversionStatusIndicatorStyle &style,
+    const mozc::renderer::RendererStyle *panel_style) {
   mozc::renderer::RendererStyle candidate;
-  if (!RendererStyleHandler::GetRendererStyleForWindowType(
-          RendererStyleHandler::RendererStyleType::kCandidate, &candidate)) {
+  if (panel_style != nullptr) {
+    candidate = *panel_style;
+  } else if (!RendererStyleHandler::GetRendererStyleForWindowType(
+                 RendererStyleHandler::RendererStyleType::kCandidate, &candidate)) {
     RendererStyleHandler::GetDefaultRendererStyle(&candidate);
   }
   const auto &ink_rgb = candidate.description_style().foreground_color();
@@ -247,28 +258,33 @@ WindowContentLayout LayoutPanelTag(NSView *view, ConversionDisplayStatus state,
   const bool dark = (ink_rgb.r() + ink_rgb.g() + ink_rgb.b()) / 3 > 128;
   NSColor* dot = Color(ConversionStatusColor(state, style));
   if (dark) dot = [dot blendedColorWithFraction:0.3 ofColor:NSColor.whiteColor];
+  // The tag grows and shrinks with the display size, as the number keys do.
+  const CGFloat scale = MacViewUtil::PanelScale(candidate);
   const CGFloat font_size =
-      std::max<CGFloat>(9.0, candidate.description_style().font_size() * 0.8);
+      std::max<CGFloat>(std::min<CGFloat>(9.0, 9.0 * scale),
+                        candidate.description_style().font_size() * 0.8);
   NSFont* font = [NSFont systemFontOfSize:font_size weight:NSFontWeightMedium];
   NSString* title = Label(state, style.label());
-  CGFloat w = kPanelTagPadding * 2 + kPanelTagDot;
+  CGFloat w = std::round(kPanelTagPadding * scale) * 2 + std::round(kPanelTagDot * scale);
   if ([title length] > 0) {
-    w += kPanelTagGap + [title sizeWithAttributes:@{NSFontAttributeName: font}].width;
+    w += std::round(kPanelTagGap * scale) +
+         [title sizeWithAttributes:@{NSFontAttributeName: font}].width;
   }
   [(MozcotStatusView*)view configurePanelTag:title ink:ink state:dot
-      ring:state == ConversionDisplayStatus::kZenzPending font:font];
+      ring:state == ConversionDisplayStatus::kZenzPending font:font scale:scale];
   RendererStyleHandler::WindowShadowStyle no_shadow;
   no_shadow.size = 0;
   no_shadow.opacity_percent = 0;
   no_shadow.distance = 0;
-  return {{std::ceil(w), kPanelTagHeight}, kPanelTagRadius, 100u, no_shadow};
+  return {{std::ceil(w), std::round(kPanelTagHeight * scale)}, kPanelTagRadius * scale, 100u,
+          no_shadow};
 }
 }  // namespace
 
 WindowContentLayout LayoutStatusContent(NSView *view, ConversionDisplayStatus state,
     const config::Config::ConversionStatusIndicatorStyle &style, bool vertical,
-    bool in_panel) {
-  if (in_panel && !vertical) return LayoutPanelTag(view, state, style);
+    bool in_panel, const RendererStyle *panel_style) {
+  if (in_panel && !vertical) return LayoutPanelTag(view, state, style, panel_style);
   const CGFloat thickness = std::clamp<CGFloat>(style.height(), 12, 100);
   CGFloat h = thickness;
   CGFloat w = style.shape() == config::Config::CONVERSION_STATUS_CIRCLE
@@ -325,7 +341,7 @@ NSView *CreateStatusView() {
 }
 bool ConversionStatusWindow::Update(const commands::RendererCommand& command,
                                    bool vertical, bool in_panel) {
-  const auto settings = config::ConfigHandler::GetSharedConfig();
+  const auto settings = mozc::renderer::GetRendererConfig();
   if (!command.visible() || !command.has_output() ||
       !settings->show_conversion_status_indicator()) return false;
   ConversionDisplayStatus state = ResolveConversionDisplayStatus(command.output());

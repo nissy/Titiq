@@ -43,7 +43,6 @@ final class EditorPersistenceTest: XCTestCase {
         checkEditingIndividualTableRows()
         try checkDeletedBindingsAndConcurrentEdit(file)
         checkUnavailableRomanPreset()
-        try checkCopyingCandidatePalette(file)
         checkKanaMode()
         checkFilteredSelection()
         try checkReopenedEditors(session, directory: directory, file: file)
@@ -122,28 +121,6 @@ final class EditorPersistenceTest: XCTestCase {
         XCTAssertEqual(reopened.number("appearance_editor_window"), defaultWindow)
         XCTAssertEqual(reopened.number("suggestions_size"), 8)
         XCTAssertTrue((reopened.rows("user_roman_table_presets") as NSArray).isEqual(to: [preset]))
-    }
-
-    @MainActor private func checkCopyingCandidatePalette(_ file: URL) throws {
-        let store = SettingsStore()
-        store.set("candidate_window_color_theme", 0)
-        store.set("candidate_window_custom_color_palette.background_color", 0x123456)
-        store.set("candidate_window_custom_color_palette.footer_text_color", 0x654321)
-        for (index, name) in [(1, "suggest"), (2, "ruby")] {
-            store.set("appearance_editor_window", index)
-            store.set(name + "_window_color_theme", 2)
-            AppearancePage(store: store).copyCandidatePalette()
-            XCTAssertTrue(store.save())
-            XCTAssertEqual(SettingsStore().number(name + "_window_custom_color_palette.background_color"), 0x123456)
-        }
-        XCTAssertEqual(SettingsStore().number("suggest_window_custom_color_palette.footer_text_color"), 0x654321)
-        let before = try Data(contentsOf: file)
-        store.reset()
-        store.set("appearance_editor_window", 2)
-        AppearancePage(store: store).copyCandidatePalette()
-        store.reload()
-        XCTAssertEqual(try Data(contentsOf: file), before)
-        XCTAssertEqual(store.number("ruby_window_custom_color_palette.background_color"), 0x123456)
     }
 
     private func checkKanaMode() {

@@ -97,13 +97,9 @@ enum ColumnType {
 // setCandidateWindow:.
 - (void)setPanelLookWithLeadingInset:(CGFloat)leadingInset;
 
-// The look of the input panel (horizontal layout only), set after the
-// candidates and before updateLayout: the text starts |leadingInset| points
-// from the leading edge like the reading above it, the shortcuts are light
-// without a background of their own, the focused row is a rounded band, the
-// footer has no background and there is no scroll bar. Reset by each
-// setCandidateWindow:.
-- (void)setPanelLookWithLeadingInset:(CGFloat)leadingInset;
+// The same, with the background of the reading (0xRRGGBB) given instead of
+// taken from the renderer's current style: for the settings preview.
+- (void)setPanelLookWithLeadingInset:(CGFloat)leadingInset background:(uint32_t)background;
 
 // Returns the table layout of the current candidates.
 // Kept for compatibility with existing TableLayout consumers.

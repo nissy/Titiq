@@ -117,5 +117,47 @@ TEST(MacCandidateInteractionTest, IdentityMustKeepBothIdAndValue) {
       ContainsPassiveSuggestionCandidateIdentity(candidate_window, original));
 }
 
+TEST(MacCandidateInteractionTest, OneRowThatRepeatsTheCompositionIsAnEcho) {
+  commands::Output output;
+  output.mutable_preedit()->add_segment()->set_value("会場の");
+  output.mutable_preedit()->add_segment()->set_value("雰囲気");
+  auto* window = output.mutable_candidate_window();
+  window->set_category(commands::SUGGESTION);
+  window->set_size(1);
+  auto* row = window->add_candidate();
+  row->set_id(0);
+  row->set_value("会場の雰囲気");
+  EXPECT_TRUE(IsPassiveSuggestionEchoingComposition(output));
+
+  // Another reading of the same text is worth showing.
+  row->set_value("海上の雰囲気");
+  EXPECT_FALSE(IsPassiveSuggestionEchoingComposition(output));
+  row->set_value("会場の雰囲気");
+
+  // With a second row the list is shown whole.
+  auto* second = window->add_candidate();
+  second->set_id(1);
+  second->set_value("会場の雰囲気がいい");
+  window->set_size(2);
+  EXPECT_FALSE(IsPassiveSuggestionEchoingComposition(output));
+  window->mutable_candidate()->RemoveLast();
+  // More rows than the page holds are still more rows.
+  EXPECT_FALSE(IsPassiveSuggestionEchoingComposition(output));
+  window->set_size(1);
+  EXPECT_TRUE(IsPassiveSuggestionEchoingComposition(output));
+
+  // Candidates being chosen are never an echo.
+  window->set_focused_index(0);
+  EXPECT_FALSE(IsPassiveSuggestionEchoingComposition(output));
+  window->clear_focused_index();
+  window->set_category(commands::CONVERSION);
+  EXPECT_FALSE(IsPassiveSuggestionEchoingComposition(output));
+  window->set_category(commands::SUGGESTION);
+
+  // Nothing composed: nothing to repeat.
+  output.clear_preedit();
+  EXPECT_FALSE(IsPassiveSuggestionEchoingComposition(output));
+}
+
 }  // namespace
 }  // namespace mozc::renderer::mac

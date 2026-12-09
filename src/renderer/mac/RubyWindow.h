@@ -34,6 +34,7 @@
 #include <string>
 
 #include "renderer/mac/RendererBaseWindow.h"
+#include "renderer/mac/WindowContent.h"
 #include "renderer/mac/mac_writing_direction.h"
 
 namespace mozc {
@@ -46,9 +47,6 @@ namespace mac {
 
 struct LiveReading;
 
-// Space between the leading edge of the panel and its text (the reading in
-// horizontal writing), for the candidates shown under it.
-CGFloat PanelLeadingInset(const RendererStyleHandler::RubyWindowStyle& appearance);
 
 class RubyWindow : public RendererBaseWindow {
  public:
@@ -58,8 +56,6 @@ class RubyWindow : public RendererBaseWindow {
   ~RubyWindow() override;
 
   void SetWritingDirection(WritingDirection writing_direction);
-  // Zero disables fixed-mode bounds. Values are Cocoa points.
-  void SetFixedLayoutBounds(int32_t maximum_width, int32_t maximum_height);
   bool Update(const LiveReading& reading,
               const RendererStyleHandler::RubyWindowStyle& appearance);
 
@@ -100,8 +96,6 @@ class RubyWindow : public RendererBaseWindow {
   void ResetView() override;
 
   WritingDirection writing_direction_ = WritingDirection::kHorizontal;
-  int32_t fixed_maximum_width_ = 0;
-  int32_t fixed_maximum_height_ = 0;
   int32_t composition_gap_ = 4;
   int32_t text_top_offset_ = 0;
   bool panel_ = false;
