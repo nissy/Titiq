@@ -10,8 +10,16 @@ focused and listed candidates and the committed text. Display checks
 skipped here. Each scenario runs with an empty temporary profile.
 
   session_matrix.py --binary=<session_handler_main> --scenarios=<file.json>
-                    --out=<dir> [--only=a,b]
+                    --out=<dir> [--only=a,b] [--jobs=N]
+                    [--zenz_runtime=<dir with mozc_zenz_scorer>]
   session_matrix.py --list --scenarios=<file.json>
+
+--jobs=N (1 to 8, default 4) runs N scenarios side by side. With
+--zenz_runtime (staged as verify.zsh stages it for the LiveEditor), each of
+the N slots starts its own scorer once and keeps it for the whole run, on the
+slot's own socket (MOZCOT_VERIFY_ZENZ_SLOT, as live_editor_qa --jobs does);
+without it, scenarios that require Zenz are skipped. Every scenario writes
+<out>/<name>/result.json with what each check saw.
 
 --list prints every scenario name of the file, variants expanded, one per
 line. verify.zsh uses it to send each --only name to the file that has it;
@@ -19,11 +27,14 @@ the LiveEditor expands variants the same way.
 """
 import argparse
 import json
+import os
+import queue
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -36,8 +47,12 @@ CONFIG_FIELDS = {
     'spelling_correction': ['use_spelling_correction'],
     'learn_typing_corrections': ['learn_typing_corrections'],
 }
-DISPLAY_ONLY = {'mistyped', 'correction_window', 'ruby', 'layout', 'wrapped', 'text', 'text_suffix', 'zenz_settled',
+DISPLAY_ONLY = {'mistyped', 'correction_window', 'ruby', 'layout', 'wrapped', 'text', 'text_suffix',
                 'ghost_text'}
+# zenz_live_correction_debug values that mean Zenz never ran (as the LiveEditor
+# reads them).
+ZENZ_TRANSPORT_FAILURES = ('socket_', 'pipe_', 'scorer_', 'invalid_', 'zenz_client_',
+                           'prompt_too_large')
 DEFAULTS = {'live_conversion': True, 'zenz': False, 'spelling_correction': True,
             'learn_typing_corrections': True}
 
@@ -69,12 +84,19 @@ def config_lines(config):
     if key not in CONFIG_FIELDS:
       raise ValueError(f'unknown config {key}')
     lines += [f'SET_CONFIG{T}{f}{T}{str(bool(value)).lower()}' for f in CONFIG_FIELDS[key]]
+    if key == 'zenz' and value:
+      # Zenz is asked after the callback's delay, as by a client; wait_zenz
+      # sends it.
+      lines.append('DEFER_ZENZ_CALLBACKS')
   return lines
 
 
 def compile_steps(steps, lines, checks):
   """Turns steps into session_handler_main commands; one SHOW_OUTPUT per check."""
   for step in steps:
+    if 'insert' in step:
+      # The text before the cursor, as the application reports it.
+      lines.append(f"SET_PRECEDING_TEXT{T}{step['insert']}")
     if 'type' in step:
       lines.append(f"SEND_KEYS{T}{step['type']}")
     if 'key' in step:
@@ -82,6 +104,8 @@ def compile_steps(steps, lines, checks):
       lines += [f'SEND_KEY{T}{key}'] * step.get('repeat', 1)
     if 'config' in step:
       lines += config_lines(step['config'])
+    if 'wait_zenz' in step:
+      lines.append(f"WAIT_ZENZ{T}{step['wait_zenz']}")
     if 'times' in step:
       for _ in range(step['times']):
         compile_steps(step['steps'], lines, checks)
@@ -94,10 +118,11 @@ def compile_steps(steps, lines, checks):
 
 def parse(raw):
   pre = re.search(r'^preedit \{\n(.*?)^\}', raw, re.M | re.S)
-  marked, corrections = [], []
+  marked, corrections, reading = [], [], []
   for seg in re.findall(r'^  Segment \{\n(.*?)^  \}', pre[1], re.M | re.S) if pre else []:
     field = lambda f: (re.search(rf'^    {f}: "?([^"\n]*)"?$', seg, re.M) or [None, ''])[1]
     marked.append(field('value'))
+    reading.append(field('key') or field('value'))
     if field('corrected_reading'):
       corrections.append(f"{field('key')}>{field('corrected_reading')}:{field('reading_correction_type')}")
   result = re.search(r'^result \{\n(.*?)^\}', raw, re.M | re.S)
@@ -112,7 +137,11 @@ def parse(raw):
       index = re.search(r'^    index: (\d+)', c, re.M)
       if focus and index and index[1] == focus[1]:
         focused = value
-  return {'marked': ''.join(marked), 'correction': corrections,
+  debug = re.search(r'^zenz_live_correction_debug: "([^"]*)"', raw, re.M)
+  return {'marked': ''.join(marked), 'reading': ''.join(reading), 'correction': corrections,
+          'zenz_pending': bool(re.search(r'^zenz_live_correction_pending: true', raw, re.M)),
+          'zenz_applied': bool(re.search(r'^zenz_live_correction_applied: true', raw, re.M)),
+          'zenz_debug': debug[1] if debug else '',
           'committed': ''.join(re.findall(r'^  value: "([^"]*)"', result[1], re.M)) if result else '',
           'candidates': rows, 'focused': focused, 'focused_index': focused_index}
 
@@ -121,6 +150,13 @@ def judge(key, want, got):
   """Returns (ok, expectation, what was seen)."""
   if key == 'marked':
     return got['marked'] == want, f'composition shows {want}', got['marked']
+  if key == 'reading':
+    return got['reading'] == want, f'composition reads {want}', got['reading']
+  if key == 'zenz_settled':
+    # An applied correction carries no debug text.
+    debug = 'applied' if got['zenz_applied'] else got['zenz_debug']
+    ok = (not got['zenz_pending'] and bool(debug) and not debug.startswith(ZENZ_TRANSPORT_FAILURES))
+    return ok == want, 'Zenz answered', debug or 'no answer'
   if key == 'committed':
     return got['committed'] == want, f'commits {want}', got['committed']
   if key == 'focused':
@@ -141,37 +177,95 @@ def judge(key, want, got):
   return False, f'unknown check {key}', ''
 
 
-def run(scenario, binary, out):
+def write_result(case_dir, name, status, checks, reason=''):
+  (case_dir / 'result.json').write_text(json.dumps(
+      {'name': name, 'status': status, 'reason': reason,
+       'checks': [{'what': f'{label}: {what}', 'ok': ok, 'detail': seen}
+                  for label, what, ok, seen in checks]},
+      ensure_ascii=False, indent=1))
+
+
+def run(scenario, binary, out, slot=None):
   name = scenario['name']
+  case_dir = out / name
+  case_dir.mkdir(parents=True)
+  if 'zenz' in scenario.get('requires', []) and slot is None:
+    write_result(case_dir, name, 'SKIP', [], 'no Zenz runtime given (--zenz_runtime)')
+    return name, 'SKIP', []
   lines, checks = [], []
   lines += config_lines({**DEFAULTS, **scenario.get('config', {})})
   lines.append(f'SEND_KEY{T}ON')
   compile_steps(scenario.get('steps', []), lines, checks)
-  case_dir = out / name
-  case_dir.mkdir(parents=True)
   tsv = case_dir / 'input.tsv'
   tsv.write_text('\n'.join(lines) + '\n')
+  env = dict(os.environ)
+  if slot is not None:
+    env['MOZCOT_VERIFY_ZENZ_SLOT'] = str(slot)
   profile = Path(tempfile.mkdtemp(prefix='profile-', dir=case_dir))
   try:
     p = subprocess.run([str(binary), '--test', '--dictionary=oss', f'--profile={profile}',
-                        f'--input={tsv}'], capture_output=True, text=True, timeout=300)
+                        f'--input={tsv}'], capture_output=True, text=True, timeout=300, env=env)
   finally:
     shutil.rmtree(profile, ignore_errors=True)
   (case_dir / 'output.txt').write_text(p.stdout)
   parts = re.split(r'goo\.gle/[a-z]+[ \t]*\n', p.stdout)[1:]
   if p.returncode or len(parts) != len(checks):
-    return name, 'FAIL', [('', f'session_handler_main ran ({len(checks)} outputs)',
-                           f'exit {p.returncode}, {len(parts)} outputs; see {case_dir}/output.txt')]
-  log, failures = [], []
+    reason = f'exit {p.returncode}, {len(parts)} outputs; see {case_dir}/output.txt'
+    write_result(case_dir, name, 'FAIL', [], reason)
+    return name, 'FAIL', [('', f'session_handler_main ran ({len(checks)} outputs)', reason)]
+  log, failures, seen_checks = [], [], []
   for (label, wanted), part in zip(checks, parts):
     got = parse(part.partition('[ PASSED ]')[0])
     for key, want in wanted.items():
       ok, what, seen = judge(key, want, got)
       log.append(f"{'ok  ' if ok else 'FAIL'} {label}: {what}  [got: {seen}]")
+      seen_checks.append((label, what, ok, seen))
       if not ok:
         failures.append((label, what, seen))
   (case_dir / 'result.log').write_text('\n'.join(log) + '\n')
-  return name, 'FAIL' if failures else 'PASS', failures
+  status = 'FAIL' if failures else 'PASS'
+  write_result(case_dir, name, status, seen_checks)
+  return name, status, failures
+
+
+def zenz_socket(slot):
+  # As zenz/zenz_unix_socket_path.cc names it in the checkers' build.
+  return Path(f'/tmp/mozcverify_zenz_{os.geteuid()}_{slot}/scorer.sock')
+
+
+def start_scorers(runtime, slots):
+  """One scorer per slot, kept for the whole run; returns the processes."""
+  scorer = Path(runtime) / 'mozc_zenz_scorer'
+  if not scorer.exists():
+    sys.exit(f'no scorer in {runtime}')
+  started = time.time() - 1
+  procs = []
+  for slot in range(slots):
+    env = {**os.environ, 'MOZCOT_VERIFY_ZENZ_SLOT': str(slot)}
+    procs.append(subprocess.Popen([str(scorer)], env=env, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL))
+  # The scorer serves one request per connection and stops on a connection
+  # that sends none, so readiness is read from its socket file.
+  deadline = time.time() + 30
+  for slot, proc in enumerate(procs):
+    sock = zenz_socket(slot)
+    while not (sock.is_socket() and sock.stat().st_mtime >= started):
+      if proc.poll() is not None or time.time() > deadline:
+        stop_scorers(procs)
+        sys.exit(f'the scorer of slot {slot} did not open {sock} '
+                 '(another checker\'s scorer may hold its lock)')
+      time.sleep(0.1)
+  return procs
+
+
+def stop_scorers(procs):
+  for proc in procs:
+    proc.terminate()
+  for proc in procs:
+    try:
+      proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+      proc.kill()
 
 
 def main():
@@ -181,6 +275,8 @@ def main():
   ap.add_argument('--out')
   ap.add_argument('--only', default='')
   ap.add_argument('--list', action='store_true')
+  ap.add_argument('--jobs', type=int, default=4, choices=range(1, 9))
+  ap.add_argument('--zenz_runtime', default='')
   args = ap.parse_args()
   if args.list:
     for s in expand_variants(json.loads(Path(args.scenarios).read_text())):
@@ -196,8 +292,25 @@ def main():
                if not only or any(s['name'] == n or s['name'].startswith(n + '.') for n in only)]
   if not scenarios:
     sys.exit(f'no scenario matches --only={args.only}')
-  with ThreadPoolExecutor(max_workers=4) as pool:
-    results = list(pool.map(lambda s: run(s, args.binary, out), scenarios))
+  needs_zenz = args.zenz_runtime and any('zenz' in s.get('requires', []) for s in scenarios)
+  scorers = start_scorers(args.zenz_runtime, args.jobs) if needs_zenz else []
+  # Each worker holds one slot (and so one scorer) at a time.
+  slots = queue.Queue()
+  for slot in range(args.jobs):
+    slots.put(slot)
+
+  def run_in_slot(scenario):
+    slot = slots.get()
+    try:
+      return run(scenario, args.binary, out, slot if scorers else None)
+    finally:
+      slots.put(slot)
+
+  try:
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+      results = list(pool.map(run_in_slot, scenarios))
+  finally:
+    stop_scorers(scorers)
   failed = 0
   for name, status, failures in results:
     print(f'{status} {name}')

@@ -149,29 +149,31 @@ summary=$RUN/summary.txt
   print
 } > $summary
 
+# Zenz scenarios use a runtime staged here from the build output and the
+# runtime assets in src/mac/installer/zenz_runtime (see its README); nothing
+# installed is used. Without the assets they are skipped. cp -c clones the
+# large files instead of copying them.
+zenz_runtime=
+readonly ASSETS=$SRC_DIR/mac/installer/zenz_runtime
+readonly MODEL=models/zenz-v3.2-small-Q5_K_M.gguf
+if [[ -x $BIN/zenz_scorer/mozc_zenz_scorer && -x $ASSETS/llama-server &&
+      -f $ASSETS/$MODEL ]]; then
+  zenz_runtime=$RUN/zenz_runtime
+  mkdir -p $zenz_runtime/models
+  cp $BIN/zenz_scorer/{mozc_zenz_scorer,mozc_zenz_guard} $zenz_runtime/
+  cp -c $ASSETS/llama-server $zenz_runtime/ 2>/dev/null || cp $ASSETS/llama-server $zenz_runtime/
+  cp -c $ASSETS/$MODEL $zenz_runtime/models/ 2>/dev/null || cp $ASSETS/$MODEL $zenz_runtime/models/
+  chmod u+w $zenz_runtime/*(.)
+fi
+
 if (( run_session )); then
   print "== session scenarios (${session_file:t})" | tee -a $summary
   $python -I $HERE/session_matrix.py --binary=$SESSION_BIN --scenarios=$session_file \
-    --out=$RUN/session ${session_only:+--only=$session_only} 2>&1 | tee -a $summary || rc=1
+    --out=$RUN/session ${session_only:+--only=$session_only} \
+    ${zenz_runtime:+--zenz_runtime=$zenz_runtime} 2>&1 | tee -a $summary || rc=1
   print | tee -a $summary
 fi
 if (( run_editor )); then
-  # Zenz scenarios use a runtime staged here from the build output and the
-  # runtime assets in src/mac/installer/zenz_runtime (see its README); nothing
-  # installed is used. Without the assets they are skipped. cp -c clones the
-  # large files instead of copying them.
-  zenz_runtime=
-  readonly ASSETS=$SRC_DIR/mac/installer/zenz_runtime
-  readonly MODEL=models/zenz-v3.2-small-Q5_K_M.gguf
-  if [[ -x $BIN/zenz_scorer/mozc_zenz_scorer && -x $ASSETS/llama-server &&
-        -f $ASSETS/$MODEL ]]; then
-    zenz_runtime=$RUN/zenz_runtime
-    mkdir -p $zenz_runtime/models
-    cp $BIN/zenz_scorer/{mozc_zenz_scorer,mozc_zenz_guard} $zenz_runtime/
-    cp -c $ASSETS/llama-server $zenz_runtime/ 2>/dev/null || cp $ASSETS/llama-server $zenz_runtime/
-    cp -c $ASSETS/$MODEL $zenz_runtime/models/ 2>/dev/null || cp $ASSETS/$MODEL $zenz_runtime/models/
-    chmod u+w $zenz_runtime/*(.)
-  fi
   if (( manual )); then
     print "LiveEditor is open. Close its window or press Cmd-Q to finish."
     $EDITOR_BIN --manual=1 --out=$RUN/manual --zenz_runtime=$zenz_runtime \

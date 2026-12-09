@@ -1,0 +1,4 @@
+# label	key	value	command
+# Misconversions met while using Mozcot, held out: the comparison reports
+# them only as counts, and no change is tuned on them. mozcot_eval.py add
+# puts one in five here, chosen by the reading.
