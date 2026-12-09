@@ -9,10 +9,13 @@ docs/mozcot_evaluation.md for what is measured and how the verdict is reached.
   mozcot_eval.py prepare --trees=<base root>,<candidate root> --out=<dir>
                          [--no-ajimee]
   mozcot_eval.py run --inputs=<dir> --bin=<bazel-bin> --out=<dir>
-                     [--zenz-runtime=<dir> [--live-editor]] [--jobs=N]
+                     [--zenz-runtime=<dir> [--live-editor]
+                      [--zenz-config=name=0,name=1]] [--jobs=N]
 
 With --zenz-runtime the typed items are measured a second time with Zenz on;
---live-editor also runs the LiveEditor scenarios of verify.zsh.
+--zenz-config sets the checker's config names for that second time (for
+example zenz_verify=1); --live-editor also runs the LiveEditor scenarios of
+verify.zsh.
   mozcot_eval.py report --inputs=<dir> --base=<dir> --candidate=<dir>
                         --out=<report.txt> [--accepted=<file>]
   mozcot_eval.py add <reading> <expected>
@@ -251,22 +254,25 @@ def run_table(inputs, bin_dir, out):
   return results
 
 
-def typed_scenario(item, romaji, zenz):
+def typed_scenario(item, romaji, zenz, zenz_config=None):
   """Types the reading after its left context, waits for Zenz if it is on,
   presses Return. The checks only record what was seen: the reading composed
   and the text committed."""
   steps = [{'insert': item['context']}] if item['context'] else []
   steps += [{'type': romaji}, {'check': {'reading': item['key']}, 'label': 'typed'}]
+  config = {**TYPED_CONFIG, 'zenz': zenz, **((zenz_config or {}) if zenz else {})}
+  if not config['live_conversion']:
+    # Without live conversion, Space converts and Return commits the conversion.
+    steps += [{'key': 'Space'}]
   if zenz:
     # Return once Zenz has answered, so that the result does not depend on how
     # fast the machine is.
     steps += [{'wait_zenz': 15}, {'check': {'zenz_settled': True}, 'label': 'zenz'}]
   steps += [{'key': 'Enter'}, {'check': {'committed': item['expected'][0]}, 'label': 'commit'}]
-  return {'requires': ['zenz'] if zenz else [], 'config': {**TYPED_CONFIG, 'zenz': zenz},
-          'steps': steps}
+  return {'requires': ['zenz'] if zenz else [], 'config': config, 'steps': steps}
 
 
-def run_typed(inputs, bin_dir, out, jobs, zenz_runtime):
+def run_typed(inputs, bin_dir, out, jobs, zenz_runtime, zenz_config=None):
   """Types each reading as romaji with live conversion on, presses Return and
   compares the commit, through verify.zsh's session checker. With a Zenz
   runtime, Zenz is on (its correction is made in the session; the input
@@ -282,7 +288,8 @@ def run_typed(inputs, bin_dir, out, jobs, zenz_runtime):
       continue
     name = f't{len(names):04d}'
     names[name] = item
-    scenarios.append({'name': name, **typed_scenario(item, romaji, bool(zenz_runtime))})
+    scenarios.append({'name': name,
+                      **typed_scenario(item, romaji, bool(zenz_runtime), zenz_config)})
   work = out / ('typed_zenz' if zenz_runtime else 'typed')
   work.mkdir(parents=True)
   (work / 'scenarios.json').write_text(json.dumps(scenarios, ensure_ascii=False), encoding='utf-8')
@@ -315,6 +322,9 @@ def run_typed(inputs, bin_dir, out, jobs, zenz_runtime):
                              'actual': actual}
       continue
     results[item['id']] = {'ok': judge(item['command'], item['expected'], actual), 'actual': actual}
+    if zenz_runtime:
+      # What Zenz did: applied, or why the Mozc text stayed.
+      results[item['id']]['zenz'] = checks['zenz']['detail']
   return results
 
 
@@ -354,7 +364,12 @@ def run(args):
   suites = {'table': run_table(inputs, bin_dir, out)}
   suites['typed'] = run_typed(inputs, bin_dir, out, args.jobs, '')
   if args.zenz_runtime:
-    suites['typed_zenz'] = run_typed(inputs, bin_dir, out, args.jobs, args.zenz_runtime)
+    zenz_config = {}
+    for pair in filter(None, args.zenz_config.split(',')):
+      name, _, value = pair.partition('=')
+      zenz_config[name] = value not in ('0', 'false', '')
+    suites['typed_zenz'] = run_typed(inputs, bin_dir, out, args.jobs, args.zenz_runtime,
+                                     zenz_config)
   suites['scenarios'] = run_scenarios(inputs, bin_dir, out, args.live_editor, args.zenz_runtime,
                                       args.jobs)
   (out / 'results.json').write_text(json.dumps(suites, ensure_ascii=False, indent=1), encoding='utf-8')
@@ -587,6 +602,7 @@ def main():
   p.add_argument('--out', required=True)
   p.add_argument('--live-editor', action='store_true')
   p.add_argument('--zenz-runtime', default='')
+  p.add_argument('--zenz-config', default='')
   p.add_argument('--jobs', type=int, default=4)
   p = sub.add_parser('report')
   p.add_argument('--inputs', required=True)

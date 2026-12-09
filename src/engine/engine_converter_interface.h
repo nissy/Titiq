@@ -37,6 +37,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/strings/string_view.h"
@@ -50,6 +51,16 @@
 
 namespace mozc {
 namespace engine {
+
+// What EngineConverterInterface::ConvertForCheck() gives.
+struct ConversionForCheck {
+  // The first candidates of the conversion segments.
+  std::string value;
+  // Character ranges [first, second) of `value` that come from the user:
+  // user dictionary words, what Mozc learned from the user's choices, and a
+  // pinned candidate.
+  std::vector<std::pair<size_t, size_t>> user_ranges;
+};
 
 struct ConversionPreferences {
   bool use_history;
@@ -124,12 +135,27 @@ class EngineConverterInterface {
                    conversion_preferences());
   }
 
+  // Convert() with the surface starting with `constraint.prefix` (Zenz's
+  // fix), where Mozc has such a path and it stays first after the ranking;
+  // otherwise Convert(). `outcome` (may be null) is kApplied when the prefix
+  // was kept. The segments the prefix reaches are not learned on commit.
+  virtual bool ConvertWithSurfacePrefix(
+      const composer::Composer& composer, const commands::Context& context,
+      const ConversionPreferences& preferences,
+      const SurfacePrefixConstraint& constraint,
+      SurfacePrefixOutcome* outcome) {
+    if (outcome != nullptr) {
+      *outcome = SurfacePrefixOutcome::kUnsupported;
+    }
+    return Convert(composer, context, preferences);
+  }
+
   // The first candidates of what Convert() would show now, without changing
   // this converter, the converter's learning or the rewriters' state. With
   // `constraint`, the surface starts with its prefix where Mozc has such a
   // path (`outcome` says whether). Used by Zenz's check of the conversion.
   // Returns nullopt where Convert() would fail.
-  virtual std::optional<std::string> ConvertForCheck(
+  virtual std::optional<ConversionForCheck> ConvertForCheck(
       const composer::Composer& composer, const commands::Context& context,
       const ConversionPreferences& preferences,
       const SurfacePrefixConstraint* constraint,

@@ -28,14 +28,19 @@ struct ZenzVerifyDisagreement {
   std::vector<std::pair<std::string, float>> choices;
 };
 
+// Character ranges [first, second) of a sentence that Zenz must not change:
+// the user's dictionary words and what Mozc learned from the user.
+using ZenzProtectedRanges = std::vector<std::pair<size_t, size_t>>;
+
 // `tokens` is a check of `sentence` (kZenzWireVersionVerify): an entry for
 // every token of the sentence, then one for what follows it. Positions where
 // Zenz's best token is the end of the text are passed over: the sentence goes
-// on there. Full and half width forms count as the same. Returns nullopt when
-// Zenz agrees everywhere, or when the tokens do not spell the sentence.
+// on there, and so are positions inside `protected_ranges`. Full and half
+// width forms count as the same. Returns nullopt when Zenz agrees everywhere,
+// or when the tokens do not spell the sentence.
 std::optional<ZenzVerifyDisagreement> FindZenzVerifyDisagreement(
     const std::vector<zenz::ZenzTokenInfo>& tokens, absl::string_view sentence,
-    float threshold);
+    float threshold, const ZenzProtectedRanges& protected_ranges = {});
 
 // The sum of the log probabilities of the sentence's tokens and of the end
 // after it: how much Zenz likes the whole sentence.
@@ -86,11 +91,14 @@ class ZenzVerifyFixer {
     // The path would have put kana in place of a Kanji word of Mozc's own
     // path, so the conversion kept Mozc's path.
     bool kept_word = false;
+    // See ZenzProtectedRanges, in `value`.
+    ZenzProtectedRanges protected_ranges;
   };
 
   // `sentence`: Mozc's conversion of the reading. `threshold`: see
   // ZenzConfidenceMarginFor.
-  ZenzVerifyFixer(std::string sentence, float threshold);
+  ZenzVerifyFixer(std::string sentence, float threshold,
+                  ZenzProtectedRanges protected_ranges = {});
 
   Step NextStep() const;
   // The answer to a kVerify step: its tokens, or nullopt if it failed.
@@ -126,6 +134,8 @@ class ZenzVerifyFixer {
   // The sentence before the last fix and Zenz's total for it.
   std::optional<std::pair<std::string, float>> previous_;
   std::string previous_prefix_;
+  ZenzProtectedRanges protected_;
+  ZenzProtectedRanges previous_protected_;
   std::set<std::string> seen_prefixes_;
 
   // The disagreement being fixed.

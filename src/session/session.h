@@ -540,9 +540,19 @@ class Session {
     bool verify = false;
     bool keep_kanji_words = false;
     std::optional<ZenzVerifyFixer> verify_fixer;
+    // The preferences of the conversion checked.
+    engine::ConversionPreferences preferences;
+    // The user's words in Mozc's text: a fix must keep each of them.
+    std::vector<std::string> user_words;
+    // Started by Space with live conversion off: the composition stays until
+    // the check ends, then the conversion (fixed or Mozc's) is shown.
+    bool space = false;
+    bool space_show_candidate_window = false;
   };
 
   uint32_t zenz_live_generation_ = 0;
+  // The scorer said it does not answer checks.
+  bool zenz_verify_unsupported_ = false;
   PendingZenzLiveCorrection pending_zenz_live_;
 
   struct PendingZenzFeedback {
@@ -885,6 +895,18 @@ class Session {
   bool ApplyZenzLiveCorrectionResult(
       const ZenzLiveResponse& response,
       mozc::commands::Command* command);
+  // Space with live conversion off: checks Mozc's conversion with Zenz
+  // before showing it. Returns false when Zenz is not used for it.
+  bool MaybeStartZenzVerifyOnSpace(
+      mozc::commands::Command* command,
+      const engine::ConversionPreferences& preferences,
+      bool show_candidate_window);
+  // Shows the conversion Space asked for: along `prefix` (Zenz's fix) when it
+  // is not empty, otherwise Mozc's.
+  // `reason` says how the check ended, in the output's Zenz debug text.
+  bool FinishZenzVerifyOnSpace(mozc::commands::Command* command,
+                               const std::string& prefix,
+                               absl::string_view reason);
   // Runs the check and fix of pending_zenz_live_ until it needs Zenz (then
   // asks and waits) or ends (then shows the result).
   bool AdvanceZenzVerifyCorrection(mozc::commands::Command* command,

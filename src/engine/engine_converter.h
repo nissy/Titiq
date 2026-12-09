@@ -83,7 +83,12 @@ class EngineConverter : public EngineConverterInterface {
   bool Convert(const composer::Composer& composer,
                const commands::Context& context,
                const ConversionPreferences& preferences) override;
-  std::optional<std::string> ConvertForCheck(
+  bool ConvertWithSurfacePrefix(const composer::Composer& composer,
+                                const commands::Context& context,
+                                const ConversionPreferences& preferences,
+                                const SurfacePrefixConstraint& constraint,
+                                SurfacePrefixOutcome* outcome) override;
+  std::optional<ConversionForCheck> ConvertForCheck(
       const composer::Composer& composer, const commands::Context& context,
       const ConversionPreferences& preferences,
       const SurfacePrefixConstraint* constraint,
@@ -349,6 +354,17 @@ class EngineConverter : public EngineConverterInterface {
       std::vector<UserDictionaryLookupResult>* results) const override;
 
  private:
+  bool ConvertInternal(const composer::Composer& composer,
+                       const commands::Context& context,
+                       const ConversionPreferences& preferences,
+                       const SurfacePrefixConstraint* constraint,
+                       SurfacePrefixOutcome* outcome);
+  // The state after the segments of a conversion are made.
+  bool FinishStartedConversion();
+  // Checks that the surface starts with `prefix`, and keeps the segments it
+  // reaches from the learning.
+  static bool MarkSurfacePrefixSegments(absl::string_view prefix,
+                                        Segments* segments);
   ConversionRequest MakeConversionRequest(
       const composer::Composer& composer, const commands::Context& context,
       const ConversionPreferences& preferences,

@@ -44,6 +44,7 @@
 
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "base/strings/japanese.h"
@@ -375,8 +376,25 @@ bool EngineConverter::FinishConversionRanking(
 bool EngineConverter::Convert(const composer::Composer& composer,
                               const commands::Context& context,
                               const ConversionPreferences& preferences) {
+  return ConvertInternal(composer, context, preferences, nullptr, nullptr);
+}
+
+bool EngineConverter::ConvertWithSurfacePrefix(
+    const composer::Composer& composer, const commands::Context& context,
+    const ConversionPreferences& preferences,
+    const SurfacePrefixConstraint& constraint, SurfacePrefixOutcome* outcome) {
+  return ConvertInternal(composer, context, preferences, &constraint, outcome);
+}
+
+bool EngineConverter::ConvertInternal(
+    const composer::Composer& composer, const commands::Context& context,
+    const ConversionPreferences& preferences,
+    const SurfacePrefixConstraint* constraint, SurfacePrefixOutcome* outcome) {
   DCHECK(CheckState(COMPOSITION | SUGGESTION | CONVERSION));
   focused_suggestion_for_learning_ = false;
+  if (outcome != nullptr) {
+    *outcome = SurfacePrefixOutcome::kNotAsked;
+  }
 
   DCHECK(request_);
   DCHECK(config_);
@@ -386,6 +404,31 @@ bool EngineConverter::Convert(const composer::Composer& composer,
       EffectiveConversionConfig(*config_, preferences, &request_config);
   const ConversionRequest conversion_request = MakeConversionRequest(
       composer, context, preferences, effective_config, false);
+
+  if (constraint != nullptr) {
+    // Zenz's fix: the surface starts with the prefix, or Mozc's own
+    // conversion is shown.
+    Segments fixed = segments_;
+    SurfacePrefixOutcome applied = SurfacePrefixOutcome::kNotAsked;
+    if (converter_->StartConversionWithSurfacePrefix(
+            conversion_request, *constraint, &fixed, &applied) &&
+        applied == SurfacePrefixOutcome::kApplied &&
+        FinishConversionRanking(composer, context, preferences,
+                                effective_config, conversion_request,
+                                &fixed) &&
+        MarkSurfacePrefixSegments(constraint->prefix, &fixed)) {
+      segments_ = std::move(fixed);
+      if (outcome != nullptr) {
+        *outcome = SurfacePrefixOutcome::kApplied;
+      }
+      return FinishStartedConversion();
+    }
+    if (outcome != nullptr) {
+      *outcome = applied == SurfacePrefixOutcome::kApplied
+                     ? SurfacePrefixOutcome::kNoPath
+                     : applied;
+    }
+  }
 
   if (!converter_->StartConversion(conversion_request, &segments_)) {
     LOG(WARNING) << "StartConversion() failed";
@@ -398,6 +441,42 @@ bool EngineConverter::Convert(const composer::Composer& composer,
     ResetState();
     return false;
   }
+  return FinishStartedConversion();
+}
+
+bool EngineConverter::MarkSurfacePrefixSegments(absl::string_view prefix,
+                                                Segments* segments) {
+  // The surface must still start with the prefix after the ranking; full and
+  // half width ASCII count as the same.
+  const std::string folded =
+      japanese::FullWidthAsciiToHalfWidthAscii(prefix);
+  std::string value;
+  for (const Segment& segment : segments->conversion_segments()) {
+    if (segment.candidates_size() == 0) {
+      return false;
+    }
+    absl::StrAppend(&value, japanese::FullWidthAsciiToHalfWidthAscii(
+                                segment.candidate(0).value));
+  }
+  if (!absl::StartsWith(value, folded)) {
+    return false;
+  }
+  // The segments the prefix reaches show Zenz's choice, not the user's:
+  // committing them teaches Mozc nothing.
+  size_t covered = 0;
+  for (Segment& segment : segments->conversion_segments()) {
+    if (covered >= folded.size()) {
+      break;
+    }
+    converter::Candidate* top = segment.mutable_candidate(0);
+    top->attributes |= converter::Attribute::NO_LEARNING;
+    covered +=
+        japanese::FullWidthAsciiToHalfWidthAscii(top->value).size();
+  }
+  return true;
+}
+
+bool EngineConverter::FinishStartedConversion() {
 
 #if defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
   MozcLeftContextDebugOutput(absl::StrCat(
@@ -416,7 +495,7 @@ bool EngineConverter::Convert(const composer::Composer& composer,
   return true;
 }
 
-std::optional<std::string> EngineConverter::ConvertForCheck(
+std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
     const composer::Composer& composer, const commands::Context& context,
     const ConversionPreferences& preferences,
     const SurfacePrefixConstraint* constraint,
@@ -446,14 +525,32 @@ std::optional<std::string> EngineConverter::ConvertForCheck(
                                &segments)) {
     return std::nullopt;
   }
-  std::string value;
+  constexpr uint32_t kFromUser =
+      converter::Attribute::USER_DICTIONARY |
+      converter::Attribute::USER_SEGMENT_HISTORY_REWRITER |
+      converter::Attribute::USER_HISTORY_PREDICTION;
+  ConversionForCheck result;
+  size_t chars = 0;
   for (const Segment& segment : segments.conversion_segments()) {
     if (segment.candidates_size() == 0) {
       return std::nullopt;
     }
-    absl::StrAppend(&value, segment.candidate(0).value);
+    const converter::Candidate& top = segment.candidate(0);
+    const size_t length = Util::CharsLen(top.value);
+    bool from_user = (top.attributes & kFromUser) != 0;
+    if (!from_user && !effective_config.incognito_mode() &&
+        segments.conversion_segments_size() == 1) {
+      const auto pinned =
+          PinnedCandidateStore::Instance().Lookup(segment.key());
+      from_user = pinned.has_value() && *pinned == top.value;
+    }
+    if (from_user && length > 0) {
+      result.user_ranges.emplace_back(chars, chars + length);
+    }
+    absl::StrAppend(&result.value, top.value);
+    chars += length;
   }
-  return value;
+  return result;
 }
 
 bool EngineConverter::GetReadingText(absl::string_view source_text,

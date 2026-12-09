@@ -96,7 +96,7 @@ bool SameTextPrefix(absl::string_view value, absl::string_view prefix) {
 
 std::optional<ZenzVerifyDisagreement> FindZenzVerifyDisagreement(
     const std::vector<zenz::ZenzTokenInfo>& tokens, absl::string_view sentence,
-    float threshold) {
+    float threshold, const ZenzProtectedRanges& protected_ranges) {
   if (tokens.empty()) {
     return std::nullopt;
   }
@@ -111,7 +111,14 @@ std::optional<ZenzVerifyDisagreement> FindZenzVerifyDisagreement(
   for (size_t i = 0; i + 1 < tokens.size(); ++i) {
     const zenz::ZenzTokenInfo& step = tokens[i];
     const absl::string_view rest = sentence.substr(pos);
+    // The character the token starts in (a token may start inside one).
+    const size_t at_char = Util::CharsLen(WholeChars(sentence.substr(0, pos)));
     pos += step.bytes.size();
+    if (absl::c_any_of(protected_ranges, [&](const auto& range) {
+          return range.first <= at_char && at_char < range.second;
+        })) {
+      continue;
+    }
     // No end of the text in the middle of the sentence.
     std::vector<const zenz::ZenzTokenAlternative*> tops;
     for (const zenz::ZenzTokenAlternative& c : step.top) {
@@ -164,8 +171,12 @@ float ZenzVerifyTotal(const std::vector<zenz::ZenzTokenInfo>& tokens) {
   return total;
 }
 
-ZenzVerifyFixer::ZenzVerifyFixer(std::string sentence, float threshold)
-    : original_(sentence), threshold_(threshold), sentence_(std::move(sentence)) {
+ZenzVerifyFixer::ZenzVerifyFixer(std::string sentence, float threshold,
+                                 ZenzProtectedRanges protected_ranges)
+    : original_(sentence),
+      threshold_(threshold),
+      sentence_(std::move(sentence)),
+      protected_(std::move(protected_ranges)) {
   if (sentence_.empty()) {
     Finish(Stop::kPassed);
   }
@@ -236,13 +247,15 @@ void ZenzVerifyFixer::OnVerified(
     // Zenz likes the fixed sentence less: keep the one before.
     sentence_ = previous_->first;
     prefix_ = previous_prefix_;
+    protected_ = previous_protected_;
     Finish(Stop::kScoreWorse);
     return;
   }
   previous_ = {sentence_, total};
   previous_prefix_ = prefix_;
+  previous_protected_ = protected_;
   const std::optional<ZenzVerifyDisagreement> found =
-      FindZenzVerifyDisagreement(*tokens, checked, threshold_);
+      FindZenzVerifyDisagreement(*tokens, checked, threshold_, protected_);
   if (!found.has_value()) {
     Finish(Stop::kPassed);
     return;
@@ -303,6 +316,7 @@ void ZenzVerifyFixer::OnConverted(const ConversionResult& result) {
     ++fixes_;
     sentence_ = result.value;
     prefix_ = prefix;
+    protected_ = result.protected_ranges;
     reading_digits_done_.clear();
     phase_ = Phase::kVerifySentence;
     return;

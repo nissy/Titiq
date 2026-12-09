@@ -44,6 +44,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "absl/log/check.h"
@@ -5873,17 +5874,46 @@ TEST_F(EngineConverterTest, ConvertForCheckChangesNothing) {
         *segments = result;
         return true;
       });
-  const std::optional<std::string> value = converter.ConvertForCheck(
+  const std::optional<ConversionForCheck> value = converter.ConvertForCheck(
       *composer_, Context::default_instance(),
       converter.conversion_preferences(), nullptr, nullptr);
   ASSERT_TRUE(value.has_value());
-  EXPECT_EQ(*value, "あいうえお");
+  EXPECT_EQ(value->value, "あいうえお");
+  EXPECT_TRUE(value->user_ranges.empty());
 
   // The converter's own state did not move.
   EXPECT_FALSE(converter.IsActive());
   const Segments& kept = GetSegments(converter);
   EXPECT_EQ(kept.segments_size(), 1);
   EXPECT_EQ(kept.segment(0).key(), "きょう");
+}
+
+TEST_F(EngineConverterTest, ConvertForCheckMarksTheUsersWords) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  composer_->InsertCharacterPreedit("きょうはあめ");
+  Segments result;
+  for (const auto& [key, value, attributes] :
+       std::vector<std::tuple<std::string, std::string, uint32_t>>{
+           {"きょうは", "今日は", 0},
+           {"あめ", "飴", converter::Attribute::USER_DICTIONARY}}) {
+    Segment* segment = result.add_segment();
+    segment->set_key(key);
+    converter::Candidate* candidate = segment->add_candidate();
+    candidate->key = candidate->content_key = key;
+    candidate->value = candidate->content_value = value;
+    candidate->attributes = attributes;
+  }
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(result), Return(true)));
+  const std::optional<ConversionForCheck> check = converter.ConvertForCheck(
+      *composer_, Context::default_instance(),
+      converter.conversion_preferences(), nullptr, nullptr);
+  ASSERT_TRUE(check.has_value());
+  EXPECT_EQ(check->value, "今日は飴");
+  ASSERT_EQ(check->user_ranges.size(), 1);
+  EXPECT_EQ(check->user_ranges[0].first, 3);
+  EXPECT_EQ(check->user_ranges[0].second, 4);
 }
 
 TEST_F(EngineConverterTest, ConvertForCheckFailsWhereConvertWould) {

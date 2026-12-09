@@ -286,6 +286,10 @@ constexpr uint32_t kMaxLiveConversionMinKeyLength = 20;
 constexpr uint32_t kDefaultZenzLiveCorrectionDelayMsec = 700;
 constexpr uint32_t kDefaultZenzLiveCorrectionTimeoutMsec = 180;
 constexpr uint32_t kDefaultZenzLiveCorrectionPollMsec = 24;
+// Space with live conversion off waits this long at most for Zenz's check
+// before it shows Mozc's conversion, asking again every few milliseconds.
+constexpr uint32_t kZenzVerifyOnSpaceWaitMsec = 80;
+constexpr uint32_t kZenzVerifyOnSpacePollMsec = 4;
 constexpr uint32_t kDefaultZenzLiveCorrectionMinKeyLength = 2;
 constexpr uint32_t kDefaultZenzDeferredPresentationTimeoutMsec = 300;
 constexpr uint32_t kMinZenzDeferredPresentationTimeoutMsec = 50;
@@ -2457,7 +2461,11 @@ bool Session::SendCommand(commands::Command* command) {
     live_conversion_active_ = false;
     live_conversion_from_composition_ = false;
     manual_zenz_commit_on_next_input_ = false;
-    ClearZenzLiveCorrectionState();
+    // Space with live conversion off waits for Zenz in the composition.
+    if (!(pending_zenz_live_.space &&
+          context_->state() == ImeContext::COMPOSITION)) {
+      ClearZenzLiveCorrectionState();
+    }
   }
 
   MaybeSetUndoStatus(command);
@@ -2607,6 +2615,11 @@ bool Session::SendKey(commands::Command* command) {
   pending_command_sequence_.clear();
   pending_command_sequence_key_.clear();
   command_sequence_waits_for_reconversion_ = false;
+  if (pending_zenz_live_.space) {
+    // A key while Space waits for Zenz: the composition is what is shown,
+    // and the key acts on it.
+    CancelPendingZenzLiveCorrection();
+  }
   UpdateTime();
   UpdatePreferences(command);
   commands::KeyEvent numpad_key;
@@ -2645,7 +2658,11 @@ bool Session::SendKey(commands::Command* command) {
     live_conversion_active_ = false;
     live_conversion_from_composition_ = false;
     manual_zenz_commit_on_next_input_ = false;
-    ClearZenzLiveCorrectionState();
+    // Space with live conversion off waits for Zenz in the composition.
+    if (!(pending_zenz_live_.space &&
+          context_->state() == ImeContext::COMPOSITION)) {
+      ClearZenzLiveCorrectionState();
+    }
   }
 
   MaybeSetUndoStatus(command);
@@ -7914,6 +7931,11 @@ bool Session::MaybeScheduleZenzLiveCorrection(
       Util::CharsLen(live_conversion_key_) <= kZenzConfidenceShortKeyChars &&
       left_context_for_prompt.empty();
   pending_zenz_live_.verify_fixer.reset();
+  pending_zenz_live_.verify =
+      pending_zenz_live_.verify && !zenz_verify_unsupported_;
+  pending_zenz_live_.preferences = LiveConversionPreferences();
+  pending_zenz_live_.user_words.clear();
+  pending_zenz_live_.space = false;
 
   ZenzDebugOutput(absl::StrCat(
       "[zenz] scheduled ",
@@ -8054,6 +8076,13 @@ bool Session::IsCurrentZenzLiveCorrectionCallback(
         " context_class=", pending_zenz_live_.context_class,
         " state=", static_cast<int>(context_->state())));
     return false;
+  }
+
+  if (pending_zenz_live_.space) {
+    // Space waits in the composition that was converted.
+    return context_->state() == ImeContext::COMPOSITION &&
+           context_->composer().GetQueryForConversion() ==
+               pending_zenz_live_.key;
   }
 
   if (context_->state() != ImeContext::CONVERSION) {
@@ -8296,14 +8325,29 @@ bool Session::AdvancePendingZenzLiveCorrection(
       GetZenzDeferredPresentationTimeoutMsec(config);
 
   if (!pending_zenz_live_.submitted && pending_zenz_live_.verify) {
-    pending_zenz_live_.issued_at = now;
-    pending_zenz_live_.submitted = true;
-    pending_zenz_live_.poll_count = 0;
-    pending_zenz_live_.verify_fixer.emplace(
-        pending_zenz_live_.mozc_value,
-        ZenzConfidenceMarginFor(pending_zenz_live_.key,
-                                !pending_zenz_live_.left_context.empty()));
-    return AdvanceZenzVerifyCorrection(command, refresh_output_on_submit);
+    // The user's words in the shown text, from the same conversion.
+    const std::optional<engine::ConversionForCheck> shown =
+        context_->converter().ConvertForCheck(
+            context_->composer(), context_->client_context(),
+            pending_zenz_live_.preferences, nullptr, nullptr);
+    if (shown.has_value() && shown->value == pending_zenz_live_.mozc_value) {
+      pending_zenz_live_.issued_at = now;
+      pending_zenz_live_.submitted = true;
+      pending_zenz_live_.poll_count = 0;
+      for (const auto& [first, second] : shown->user_ranges) {
+        pending_zenz_live_.user_words.emplace_back(Util::Utf8SubString(
+            shown->value, first, second - first));
+      }
+      pending_zenz_live_.verify_fixer.emplace(
+          pending_zenz_live_.mozc_value,
+          ZenzConfidenceMarginFor(pending_zenz_live_.key,
+                                  !pending_zenz_live_.left_context.empty()),
+          shown->user_ranges);
+      return AdvanceZenzVerifyCorrection(command, refresh_output_on_submit);
+    }
+    // The check would not start from the text shown: Zenz writes its own.
+    ZenzDebugOutput("[zenz] verify skipped: shown text differs");
+    pending_zenz_live_.verify = false;
   }
 
   if (!pending_zenz_live_.submitted) {
@@ -8367,12 +8411,16 @@ bool Session::AdvancePendingZenzLiveCorrection(
 
   if (zenz_live_corrector_ == nullptr) {
     ZenzDebugOutput("[zenz] async corrector missing");
+    if (pending_zenz_live_.space) {
+      return FinishZenzVerifyOnSpace(command, "", "zenz_async_corrector_missing");
+    }
     CancelPendingZenzLiveCorrection();
     return OutputCurrentLiveConversionAfterZenzStop(
         command, "zenz_async_corrector_missing");
   }
 
-  if (config.defer_live_conversion_display_until_zenz_result() &&
+  if (!pending_zenz_live_.space &&
+      config.defer_live_conversion_display_until_zenz_result() &&
       now - pending_zenz_live_.issued_at >=
           absl::Milliseconds(deferred_presentation_timeout_msec)) {
     ZenzDebugOutput(absl::StrCat(
@@ -8403,6 +8451,11 @@ bool Session::AdvancePendingZenzLiveCorrection(
 
     if (pending_zenz_live_.verify && pending_zenz_live_.verify_fixer) {
       if (!response->ok && response->debug == "socket_verify_unsupported") {
+        zenz_verify_unsupported_ = true;
+        if (pending_zenz_live_.space) {
+          return FinishZenzVerifyOnSpace(command, "",
+                                         "socket_verify_unsupported");
+        }
         // The scorer does not answer checks: Zenz writes its own text.
         pending_zenz_live_.verify = false;
         pending_zenz_live_.verify_fixer.reset();
@@ -8423,6 +8476,20 @@ bool Session::AdvancePendingZenzLiveCorrection(
   }
 
   ++pending_zenz_live_.poll_count;
+
+  if (pending_zenz_live_.space) {
+    if (now - pending_zenz_live_.issued_at >=
+        absl::Milliseconds(kZenzVerifyOnSpaceWaitMsec)) {
+      ZenzDebugOutput("[zenz] verify on space: no answer in time");
+      return FinishZenzVerifyOnSpace(command, "", "zenz_verify_space_timeout");
+    }
+    OutputComposition(command);
+    command->mutable_output()->set_zenz_live_correction_pending(true);
+    AttachZenzLiveCorrectionPollCallback(command);
+    command->mutable_output()->mutable_callback()->set_delay_millisec(
+        kZenzVerifyOnSpacePollMsec);
+    return true;
+  }
 
   // Chunks are asked one after another, each with its own timeout.
   const uint32_t request_count = std::max<uint32_t>(
@@ -8479,6 +8546,135 @@ ConversionPreferences Session::LiveConversionPreferences() const {
   return live_preferences;
 }
 
+bool Session::MaybeStartZenzVerifyOnSpace(
+    commands::Command* command, const ConversionPreferences& preferences,
+    const bool show_candidate_window) {
+  const config::Config& config = context_->GetConfig();
+  if (!config.use_zenz_verify_correction() ||
+      !config.use_zenz_live_correction() || config.use_live_conversion() ||
+      zenz_verify_unsupported_) {
+    return false;
+  }
+  if (context_->state() != ImeContext::COMPOSITION) {
+    return false;
+  }
+  const composer::Composer& composer = context_->composer();
+  if (composer.GetInputFieldType() == commands::Context::PASSWORD ||
+      config.incognito_mode() || context_->GetRequest().is_incognito_mode()) {
+    return false;
+  }
+  if (composer.GetInputMode() == transliteration::HALF_ASCII ||
+      composer.GetInputMode() == transliteration::FULL_ASCII) {
+    return false;
+  }
+  const std::string key = composer.GetQueryForConversion();
+  if (key.empty() ||
+      Util::CharsLen(key) < GetZenzLiveCorrectionMinKeyLength(config) ||
+      !EvaluateZenzLiveKeyPrivacy(key, kMaxZenzLiveCorrectionKeyChars).allow) {
+    return false;
+  }
+  const std::optional<engine::ConversionForCheck> mozc =
+      context_->converter().ConvertForCheck(
+          composer, context_->client_context(), preferences, nullptr, nullptr);
+  if (!mozc.has_value() || mozc->value.empty() ||
+      !EvaluateZenzLiveValuePrivacy(mozc->value,
+                                    kMaxZenzLiveCorrectionValueChars)
+           .allow) {
+    return false;
+  }
+
+  // The text before the cursor, read as live conversion reads it.
+  const ZenzClientContextView zenz_client_context =
+      GetZenzClientContextView(context_->client_context());
+  ZenzContextAssemblyInput context_input;
+  context_input.preceding_text =
+      ResolveZenzPrecedingText(zenz_client_context.preceding_text,
+                               context_->converter().GetHistoryValue());
+  context_input.left_max_chars = GetZenzLiveCorrectionLeftContextLength(config);
+  context_input.right_max_chars = 0;
+  const ZenzContextAssemblyResult assembled_context =
+      zenz_context_assembler_.Assemble(context_input);
+  ZenzPromptOptions prompt_options;
+  prompt_options.left_context = assembled_context.left.prompt_context;
+  prompt_options.profile = config.zenz_live_correction_profile();
+  prompt_options.topic = config.zenz_live_correction_topic();
+  prompt_options.style = config.zenz_live_correction_style();
+  prompt_options.settings = config.zenz_live_correction_settings();
+
+  CancelPendingZenzLiveCorrection();
+  ++zenz_live_generation_;
+  PendingZenzLiveCorrection& pending = pending_zenz_live_;
+  pending.generation = zenz_live_generation_;
+  pending.key = key;
+  pending.left_context = prompt_options.left_context;
+  pending.context_class = assembled_context.left.context_class;
+  pending.mozc_value = mozc->value;
+  pending.prompt = ZenzPromptBuilder().Build(key, prompt_options);
+  pending.prompt_reading = key;
+  pending.prompt_options = std::move(prompt_options);
+  pending.preferences = preferences;
+  pending.verify = true;
+  pending.space = true;
+  pending.space_show_candidate_window = show_candidate_window;
+  pending.keep_kanji_words =
+      Util::CharsLen(key) <= kZenzConfidenceShortKeyChars &&
+      pending.left_context.empty();
+  for (const auto& [first, second] : mozc->user_ranges) {
+    pending.user_words.emplace_back(
+        Util::Utf8SubString(mozc->value, first, second - first));
+  }
+  pending.verify_fixer.emplace(
+      mozc->value, ZenzConfidenceMarginFor(key, !pending.left_context.empty()),
+      mozc->user_ranges);
+  pending.issued_at = Clock::GetAbslTime();
+  pending.pending = true;
+  pending.submitted = true;
+  ZenzDebugOutput("[zenz] verify on space started");
+  return AdvanceZenzVerifyCorrection(command,
+                                     /*refresh_output_on_submit=*/true);
+}
+
+bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
+                                      const std::string& prefix,
+                                      const absl::string_view reason) {
+  command->mutable_output()->set_consumed(true);
+  const ConversionPreferences preferences = pending_zenz_live_.preferences;
+  const bool show_candidate_window =
+      pending_zenz_live_.space_show_candidate_window;
+  SurfacePrefixConstraint constraint;
+  constraint.prefix = prefix;
+  constraint.keep_kanji_words = pending_zenz_live_.keep_kanji_words;
+  CancelPendingZenzLiveCorrection();
+
+  bool converted = false;
+  if (!prefix.empty()) {
+    SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
+    converted = context_->mutable_converter()->ConvertWithSurfacePrefix(
+        context_->composer(), context_->client_context(), preferences,
+        constraint, &outcome);
+    ZenzDebugOutput(absl::StrCat(
+        "[zenz] verify on space applied=",
+        ZenzBool(outcome == SurfacePrefixOutcome::kApplied)));
+  } else {
+    converted = context_->mutable_converter()->Convert(
+        context_->composer(), context_->client_context(), preferences);
+  }
+  if (!converted) {
+    LOG(ERROR) << "Conversion failed for some reasons.";
+    OutputComposition(command);
+    return true;
+  }
+  ClearPendingRerankedPreeditCommitAfterConvertCancel();
+  SetSessionState(ImeContext::CONVERSION, context_.get());
+  if (show_candidate_window) {
+    context_->mutable_converter()->SetCandidateListVisible(true);
+  }
+  Output(command);
+  command->mutable_output()->set_zenz_live_correction_debug(
+      std::string(reason));
+  return true;
+}
+
 bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
                                           const bool refresh_output_on_submit) {
   ZenzVerifyFixer& fixer = *pending_zenz_live_.verify_fixer;
@@ -8492,13 +8688,14 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
       constraint.prefix = step.text;
       constraint.keep_kanji_words = pending_zenz_live_.keep_kanji_words;
       SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
-      const std::optional<std::string> value =
+      const std::optional<engine::ConversionForCheck> converted =
           context_->converter().ConvertForCheck(
               context_->composer(), context_->client_context(),
-              LiveConversionPreferences(), &constraint, &outcome);
+              pending_zenz_live_.preferences, &constraint, &outcome);
       ZenzVerifyFixer::ConversionResult result;
-      if (value.has_value()) {
-        result.value = *value;
+      if (converted.has_value()) {
+        result.value = converted->value;
+        result.protected_ranges = converted->user_ranges;
         result.applied = outcome == SurfacePrefixOutcome::kApplied;
         result.kept_word = outcome == SurfacePrefixOutcome::kKeptWord;
       }
@@ -8523,6 +8720,14 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
     request.verify_target = step.text;
     EnsureZenzLiveCorrector()->Submit(std::move(request));
 
+    if (pending_zenz_live_.space) {
+      OutputComposition(command);
+      command->mutable_output()->set_zenz_live_correction_pending(true);
+      AttachZenzLiveCorrectionPollCallback(command);
+      command->mutable_output()->mutable_callback()->set_delay_millisec(
+          kZenzVerifyOnSpacePollMsec);
+      return true;
+    }
     bool result = true;
     if (refresh_output_on_submit) {
       result = OutputCurrentLiveConversionWithZenzPending(command);
@@ -8542,10 +8747,26 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
       " verifies=", fixer.verifies(), " fixes=", fixer.fixes(),
       " generation=", pending_zenz_live_.generation, " ",
       ZenzRedactedTextStats("value", fixer.sentence())));
-  if (fixer.sentence() == pending_zenz_live_.mozc_value) {
+  // A fix must keep every word of the user's that Mozc's text has.
+  bool keeps_user_words = true;
+  for (const std::string& word : pending_zenz_live_.user_words) {
+    keeps_user_words =
+        keeps_user_words && absl::StrContains(fixer.sentence(), word);
+  }
+  const bool fixed =
+      fixer.sentence() != pending_zenz_live_.mozc_value && keeps_user_words;
+  if (pending_zenz_live_.space) {
+    return FinishZenzVerifyOnSpace(
+        command, fixed ? fixer.prefix() : "",
+        fixed              ? "zenz_verify_space_fixed"
+        : keeps_user_words ? "zenz_verify_mozc_stands"
+                           : "zenz_verify_user_word_changed");
+  }
+  if (!fixed) {
     CancelPendingZenzLiveCorrection();
-    return OutputCurrentLiveConversionAfterZenzStop(command,
-                                                    "zenz_verify_mozc_stands");
+    return OutputCurrentLiveConversionAfterZenzStop(
+        command, keeps_user_words ? "zenz_verify_mozc_stands"
+                                  : "zenz_verify_user_word_changed");
   }
   // Zenz's fix goes through the same checks as a text Zenz wrote. The
   // confidence check is already part of the fix.
@@ -11415,6 +11636,11 @@ bool Session::Convert(commands::Command* command) {
       context_->converter().conversion_preferences();
   explicit_preferences.prefer_zipcode_literal_top =
       context_->GetConfig().use_live_conversion();
+  if (MaybeStartZenzVerifyOnSpace(
+          command, explicit_preferences,
+          should_show_candidate_window_on_initial_conversion)) {
+    return true;
+  }
   if (!context_->mutable_converter()->Convert(
           context_->composer(), context_->client_context(),
           explicit_preferences)) {

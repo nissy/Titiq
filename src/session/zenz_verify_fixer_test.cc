@@ -47,6 +47,21 @@ std::vector<ZenzTokenInfo> Agreeing(const std::string& sentence,
   return tokens;
 }
 
+TEST(FindZenzVerifyDisagreementTest, PassesOverProtectedWords) {
+  // 今日は飴: 飴 (character 3) is the user's word.
+  const std::vector<ZenzTokenInfo> tokens = {
+      Token("今日", -0.1f, {{"今日", -0.1f}}),
+      Token("は", -0.1f, {{"は", -0.1f}}),
+      Token("飴", -2.5f, {{"雨", -0.1f}, {"飴", -2.5f}}),
+      End(),
+  };
+  EXPECT_TRUE(FindZenzVerifyDisagreement(tokens, "今日は飴", 1.0f).has_value());
+  EXPECT_FALSE(
+      FindZenzVerifyDisagreement(tokens, "今日は飴", 1.0f, {{3, 4}}).has_value());
+  EXPECT_TRUE(
+      FindZenzVerifyDisagreement(tokens, "今日は飴", 1.0f, {{0, 2}}).has_value());
+}
+
 TEST(FindZenzVerifyDisagreementTest, FindsWhereZenzPrefersAnotherCharacter) {
   // 今日|は|飴 : Zenz prefers 雨 by 2.4 and 天 by 1.2 at the third token.
   const std::vector<ZenzTokenInfo> tokens = {

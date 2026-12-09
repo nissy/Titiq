@@ -532,5 +532,21 @@
       {"key": "Enter"},
       {"check": {"text_suffix": "肩がこる"}, "label": "committed"}
     ]
+  },
+  {
+    "name": "zenz_verify_fixes_on_space",
+    "description": "With live conversion off, Space has Zenz check Mozc's conversion before it is shown (use_zenz_verify_correction): katagakoru converts to 肩がこる, not 方がこる; Enter commits it. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "zenz_verify": true, "live_conversion": false},
+    "steps": [
+      {"type": "katagakoru"},
+      {"check": {"marked": "かたがこる"}, "label": "composition"},
+      {"key": "Space"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "肩がこる", "layout": true}, "label": "after Space"},
+      {"capture": "space"},
+      {"key": "Enter"},
+      {"check": {"text_suffix": "肩がこる"}, "label": "committed"}
+    ]
   }
 ]

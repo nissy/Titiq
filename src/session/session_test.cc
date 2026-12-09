@@ -29654,6 +29654,17 @@ TEST_F(SessionTest, ZenzLongKeyIsSentInChunksAtSegmentBoundaries) {
 
 namespace {
 
+// Mozc's conversion of the reading: one segment.
+Segments OneSegment(absl::string_view key, absl::string_view value) {
+  Segments segments;
+  Segment* segment = segments.add_segment();
+  segment->set_key(key);
+  converter::Candidate* candidate = segment->add_candidate();
+  candidate->key = candidate->content_key = std::string(key);
+  candidate->value = candidate->content_value = std::string(value);
+  return segments;
+}
+
 zenz::ZenzTokenInfo VerifyToken(
     std::string bytes, float logprob,
     std::vector<std::pair<std::string, float>> top) {
@@ -29721,6 +29732,10 @@ TEST_F(SessionTest, ZenzVerifyFixesLiveConversionAlongMozcPaths) {
   commands::Command command;
   ASSERT_TRUE(session_peer.MaybeScheduleZenzLiveCorrection(&command));
   ASSERT_TRUE(session_peer.pending_zenz_live_().verify);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(
+          SetArgPointee<1>(OneSegment("あいうえお", "あいうえお")),
+          Return(true)));
 
   // Mozc's path starting with 愛.
   EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
@@ -29785,6 +29800,9 @@ TEST_F(SessionTest, ZenzVerifyKeepsMozcWhenZenzAgrees) {
 
   commands::Command command;
   ASSERT_TRUE(session_peer.MaybeScheduleZenzLiveCorrection(&command));
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(
+          SetArgPointee<1>(OneSegment("あいうえお", "愛うえお")), Return(true)));
   EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
       .Times(0);
   auto calls = std::make_shared<std::atomic<int>>(0);
@@ -29801,6 +29819,132 @@ TEST_F(SessionTest, ZenzVerifyKeepsMozcWhenZenzAgrees) {
   EXPECT_EQ(calls->load(), 1);
   EXPECT_EQ(command.output().zenz_live_correction_debug(),
             "zenz_verify_mozc_stands");
+}
+
+TEST_F(SessionTest, ZenzVerifyOnSpaceShowsTheFixedConversion) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(true);
+  config.set_use_zenz_verify_correction(true);
+  session.SetConfig(config);
+
+  commands::Command command;
+  InsertCharacterChars("aiueo", &session, &command);
+  Segments mozc;
+  SetAiueo(&mozc);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+  EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+      .WillRepeatedly([](const ConversionRequest&,
+                         const SurfacePrefixConstraint& constraint,
+                         Segments* segments, SurfacePrefixOutcome* outcome) {
+        EXPECT_EQ(constraint.prefix, "愛");
+        segments->clear_conversion_segments();
+        Segment* segment = segments->add_segment();
+        segment->set_key("あいうえお");
+        converter::Candidate* candidate = segment->add_candidate();
+        candidate->key = candidate->content_key = "あいうえお";
+        candidate->value = candidate->content_value = "愛うえお";
+        *outcome = SurfacePrefixOutcome::kApplied;
+        return true;
+      });
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  // The composition stays while Zenz checks.
+  EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
+  EXPECT_TRUE(command.output().zenz_live_correction_pending());
+  for (int i = 0; i < 200 && session.context().state() != ImeContext::CONVERSION;
+       ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    ASSERT_TRUE(command.output().has_callback());
+    const commands::SessionCommand next =
+        command.output().callback().session_command();
+    ASSERT_TRUE(ZenzNameProxySendSessionCallback(&session, next, &command));
+  }
+  ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
+  EXPECT_PREEDIT("愛うえお", command);
+  EXPECT_EQ(calls->load(), 2);
+  EXPECT_EQ(command.output().zenz_live_correction_debug(),
+            "zenz_verify_space_fixed");
+}
+
+TEST_F(SessionTest, ZenzVerifyOnSpaceKeyWhileWaitingActsOnComposition) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(true);
+  config.set_use_zenz_verify_correction(true);
+  session.SetConfig(config);
+
+  commands::Command command;
+  InsertCharacterChars("aiueo", &session, &command);
+  Segments mozc;
+  SetAiueo(&mozc);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  ASSERT_TRUE(command.output().has_callback());
+  const commands::SessionCommand waiting =
+      command.output().callback().session_command();
+  // Enter while waiting commits the composition shown.
+  command.Clear();
+  command.mutable_input()->mutable_key()->set_special_key(
+      commands::KeyEvent::ENTER);
+  ASSERT_TRUE(session.SendKey(&command));
+  EXPECT_EQ(command.output().result().value(), "あいうえお");
+  // The late callback changes nothing.
+  ASSERT_TRUE(ZenzNameProxySendSessionCallback(&session, waiting, &command));
+  EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+}
+
+TEST_F(SessionTest, ZenzVerifyOnSpaceIsNotUsedInPasswordFields) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(true);
+  config.set_use_zenz_verify_correction(true);
+  session.SetConfig(config);
+  SwitchInputFieldType(commands::Context::PASSWORD, &session);
+  commands::Command command;
+  InsertCharacterChars("aiueo", &session, &command);
+  ASSERT_EQ(session.context().composer().GetInputFieldType(),
+            commands::Context::PASSWORD);
+  if (session.context().state() != ImeContext::COMPOSITION) {
+    GTEST_SKIP() << "password fields do not compose";
+  }
+  Segments mozc;
+  SetAiueo(&mozc);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  EXPECT_FALSE(command.output().zenz_live_correction_pending());
 }
 
 TEST_F(SessionTest, ZenzKeyLongerThanTheChunkedLimitIsNotSent) {
