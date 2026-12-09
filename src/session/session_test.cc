@@ -25615,6 +25615,101 @@ TEST_F(SessionTest, ConvertReverse) {
   EXPECT_GT(command.output().candidate_window().candidate_size(), 0);
 }
 
+TEST_F(SessionTest, ConvertReverseTypesRomajiReadingAsKeys) {
+  // Letters typed in the alphabet mode have no reading in the dictionary and
+  // come back from the reverse conversion as they are. They are read as
+  // romaji, as typing them in the kana mode would: a lone vowel and "n"
+  // become kana too.
+  constexpr std::pair<absl::string_view, absl::string_view> kCases[] = {
+      {"arigatou", "ありがとう"}, {"nihongo", "にほんご"},
+      {"toukyou", "とうきょう"},   {"henkan", "へんかん"},
+      {"konnnichiha", "こんにちは"}, {"Nihongo", "にほんご"},
+      {"ra-men", "らーめん"},
+  };
+  for (const auto& [text, reading] : kCases) {
+    SCOPED_TRACE(text);
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter =
+        CreateEngineConverterMock(&engine);
+    Session session(engine);
+    InitSessionToPrecomposition(&session);
+
+    Segments reverse_segments;
+    Segment* segment = reverse_segments.add_segment();
+    segment->set_key(text);
+    converter::Candidate* candidate = segment->add_candidate();
+    candidate->key = text;
+    candidate->value = text;
+    EXPECT_CALL(*converter, StartReverseConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<0>(reverse_segments), Return(true)));
+    std::string query;
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce([&](const ConversionRequest& request, Segments* segments) {
+          query = request.composer().GetQueryForConversion();
+          Segment* converted = segments->add_segment();
+          converted->set_key(query);
+          converter::Candidate* c = converted->add_candidate();
+          c->key = query;
+          c->value = "漢字";
+          return true;
+        });
+
+    commands::Command command;
+    SetupCommandForReverseConversion(text, command.mutable_input());
+    EXPECT_TRUE(session.SendCommand(&command));
+    EXPECT_TRUE(command.output().consumed());
+    EXPECT_EQ(query, reading);
+    EXPECT_EQ(GetComposition(command), "漢字");
+
+    // Escape twice gives back the letters as they were.
+    SendKey("ESC", &session, &command);
+    SendKey("ESC", &session, &command);
+    EXPECT_FALSE(command.output().has_preedit());
+    EXPECT_RESULT_AND_KEY(text, text, command);
+  }
+}
+
+TEST_F(SessionTest, ConvertReverseKeepsReadingWithOtherCharacters) {
+  // Only a reading of letters (and "-") is read as romaji. A kana reading,
+  // or letters mixed with digits, go into the composition as they are.
+  constexpr std::pair<absl::string_view, absl::string_view> kCases[] = {
+      {"阿伊宇江於", "あいうえお"},
+      {"abc123", "abc123"},
+  };
+  for (const auto& [text, reading] : kCases) {
+    SCOPED_TRACE(text);
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter =
+        CreateEngineConverterMock(&engine);
+    Session session(engine);
+    InitSessionToPrecomposition(&session);
+    SetupMockForReverseConversion(text, reading, converter.get());
+
+    commands::Command command;
+    SetupCommandForReverseConversion(text, command.mutable_input());
+    EXPECT_TRUE(session.SendCommand(&command));
+    EXPECT_EQ(session.context().composer().GetQueryForConversion(), reading);
+  }
+}
+
+TEST_F(SessionTest, ConvertReverseDoesNotReadLettersAsRomajiInKanaInput) {
+  // With kana input the keys are not romaji, so letters are not read as such.
+  config::Config config;
+  config.set_preedit_method(config::Config::KANA);
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  session.SetConfig(config);
+  InitSessionToPrecomposition(&session);
+  SetupMockForReverseConversion("arigatou", "arigatou", converter.get());
+
+  commands::Command command;
+  SetupCommandForReverseConversion("arigatou", command.mutable_input());
+  EXPECT_TRUE(session.SendCommand(&command));
+  EXPECT_NE(session.context().composer().GetQueryForConversion(),
+            "ありがとう");
+}
+
 TEST_F(SessionTest, EscapeFromConvertReverse) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
