@@ -732,7 +732,10 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       }
     } else if (k == "zenz_settled") {
       // Transport outcomes (socket_*, scorer_*, ...) mean Zenz never ran.
-      const std::string debug = g_last.output().zenz_live_correction_debug();
+      // An applied correction carries no debug text.
+      const std::string debug = g_last.output().zenz_live_correction_applied()
+                                    ? "applied"
+                                    : g_last.output().zenz_live_correction_debug();
       bool transport_failure = debug.empty();
       for (const char *prefix :
            {"socket_", "pipe_", "scorer_", "invalid_", "zenz_client_", "prompt_too_large"}) {

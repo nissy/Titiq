@@ -29,11 +29,13 @@
 
 #include "session/session_handler_tool.h"
 
+#include <chrono>  // NOLINT
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>  // NOLINT
 #include <utility>
 #include <vector>
 
@@ -267,10 +269,46 @@ bool SessionHandlerTool::ReloadSupplementalModel(absl::string_view model_path) {
   return EvalCommand(&input, &output);
 }
 
+void SessionHandlerTool::SetPrecedingText(absl::string_view text) {
+  if (text.empty()) {
+    context_.reset();
+    return;
+  }
+  context_.emplace();
+  context_->set_preceding_text(text);
+  context_->set_zenz_preceding_text(text);
+}
+
+bool SessionHandlerTool::WaitZenz(uint32_t timeout_msec,
+                                  commands::Output* output) {
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(timeout_msec);
+  while (output->zenz_live_correction_pending() && output->has_callback() &&
+         output->callback().has_session_command() &&
+         output->callback().session_command().type() ==
+             commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(
+        std::chrono::milliseconds(output->callback().delay_millisec()));
+    commands::Input input;
+    input.set_type(commands::Input::SEND_COMMAND);
+    *input.mutable_command() = output->callback().session_command();
+    commands::Output next;
+    if (!EvalCommandInternal(&input, &next, false)) {
+      return false;
+    }
+    *output = std::move(next);
+  }
+  return true;
+}
+
 bool SessionHandlerTool::EvalCommandInternal(commands::Input* input,
                                              commands::Output* output,
                                              bool allow_callback) {
   input->set_id(id_);
+  if (context_.has_value() && !input->has_context()) {
+    *input->mutable_context() = *context_;
+  }
   commands::Command command;
   *command.mutable_input() = *input;
   bool result = handler_->EvalCommand(&command);
@@ -289,8 +327,13 @@ bool SessionHandlerTool::EvalCommandInternal(commands::Input* input,
     // application-side selected text.  Do not replay it as a server-side
     // SEND_COMMAND here; otherwise the fallback InsertSpace output would be
     // overwritten.
-    if (callback_command.type() !=
-        commands::SessionCommand::RECONVERT_SELECTION_OR_INSERT_SPACE) {
+    const bool deferred =
+        defer_zenz_callbacks_ &&
+        callback_command.type() ==
+            commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION;
+    if (!deferred &&
+        callback_command.type() !=
+            commands::SessionCommand::RECONVERT_SELECTION_OR_INSERT_SPACE) {
       commands::Input input2;
       input2.set_type(commands::Input::SEND_COMMAND);
       *input2.mutable_command() = callback_command;
@@ -740,6 +783,24 @@ absl::Status SessionHandlerInterpreter::Eval(
     request_->set_special_romanji_table(special_romanji_table);
     request_->set_space_on_alphanumeric(space_on_alphanumeric);
     MOZC_ASSERT_TRUE(client_->SetRequest(*request_, last_output_.get()));
+  } else if (command == "SET_PRECEDING_TEXT") {
+    // SET_PRECEDING_TEXT<tab><text>: what the application reports before the
+    // cursor from now on. Without <text>: nothing.
+    MOZC_ASSERT_TRUE(args.size() == 1 || args.size() == 2);
+    client_->SetPrecedingText(args.size() == 2 ? args[1] : "");
+  } else if (command == "DEFER_ZENZ_CALLBACKS") {
+    // Leaves Zenz live correction callbacks for WAIT_ZENZ, as a client that
+    // honours their delay does.
+    MOZC_ASSERT_EQ(1, args.size());
+    client_->SetDeferZenzCallbacks(true);
+  } else if (command == "WAIT_ZENZ") {
+    // WAIT_ZENZ<tab><seconds>: sends the pending Zenz callbacks until Zenz
+    // has answered or the time is up.
+    MOZC_ASSERT_EQ(2, args.size());
+    double seconds = 0;
+    MOZC_ASSERT_TRUE(NumberUtil::SafeStrToDouble(args[1], &seconds));
+    MOZC_ASSERT_TRUE(client_->WaitZenz(static_cast<uint32_t>(seconds * 1000),
+                                       last_output_.get()));
   } else if (command == "CLEAR_ALL") {
     MOZC_ASSERT_EQ(1, args.size());
     ClearAll();

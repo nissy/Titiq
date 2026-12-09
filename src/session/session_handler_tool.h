@@ -92,6 +92,16 @@ class SessionHandlerTool {
   bool SyncData();
   void SetCallbackText(absl::string_view text);
   bool ReloadSupplementalModel(absl::string_view model_path);
+  // The text before the cursor that every later input reports, as an
+  // application does (empty: none).
+  void SetPrecedingText(absl::string_view text);
+  // When set, a Zenz live correction callback is not replayed at once: it is
+  // left in the output, for WaitZenz() to send after its delay, as a client
+  // does.
+  void SetDeferZenzCallbacks(bool defer) { defer_zenz_callbacks_ = defer; }
+  // Sends the callback commands of `output` after their delays until no Zenz
+  // live correction is pending, or `timeout_msec` has passed.
+  bool WaitZenz(uint32_t timeout_msec, commands::Output* output);
 
  private:
   bool EvalCommand(commands::Input* input, commands::Output* output);
@@ -102,6 +112,8 @@ class SessionHandlerTool {
   EngineInterface* engine_ = nullptr;
   std::unique_ptr<SessionHandler> handler_;
   std::string callback_text_;
+  std::optional<commands::Context> context_;
+  bool defer_zenz_callbacks_ = false;
 };
 
 class SessionHandlerInterpreter final {

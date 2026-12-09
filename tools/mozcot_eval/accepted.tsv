@@ -1,0 +1,4 @@
+# Breaks accepted on purpose: the comparison lists them as accepted instead of
+# counting them against the candidate. Keep each one narrow, with its reason.
+#
+# reading (or session|<scenario>, editor|<scenario>, ajimee|<index>)	expected (or -)	the output accepted	why

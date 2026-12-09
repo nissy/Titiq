@@ -144,8 +144,10 @@ For scenarios marked `"requires": ["zenz"]`, `verify.zsh` builds the Zenz
 scorer and guard and stages them into the run folder (`zenz_runtime/`). It
 adds `llama-server` and the model from `src/mac/installer/zenz_runtime` (see
 its README for staging those). The LiveEditor starts that scorer for the
-scenario and stops it afterwards. If the assets are not staged, those
-scenarios report `SKIP`. `zenz_settled` fails when Zenz never ran, for
+scenario and stops it afterwards. The session checker
+(`session_matrix.py --jobs=N --zenz_runtime=<dir>`) starts one scorer per slot
+for the whole run, on the slot's own socket, and runs its scenarios through
+them. If the assets are not staged, those scenarios report `SKIP`. `zenz_settled` fails when Zenz never ran, for
 example when the scorer could not be reached.
 
 ## Scenario format
@@ -181,8 +183,11 @@ These fields are optional:
 - `variants` runs the same steps and checks once for each configuration,
   named `<name>.<variant>`.
 - `width` sets the editor width, for wrapping.
-- `requires`, `known_issue`, `insert` and `wait_zenz` apply to the LiveEditor
-  only.
+- `known_issue` applies to the LiveEditor only.
+- `requires` (`["zenz"]`), `insert` and `wait_zenz` apply to both. In the
+  session checker, `insert` sets the text the application reports before the
+  cursor (there is no document), and `wait_zenz` sends Zenz's callbacks after
+  their delay, as the input controller does, until Zenz has answered.
 - `"fast": true` on a `type` or `key` step (LiveEditor only) goes on to the
   next step at once, as when the next key is already on its way; `pause`
   then waits exactly that many seconds. Together they time a commit against
@@ -244,7 +249,8 @@ Checks look at what the IME means, not at how it is drawn:
 | `ruby` | | ✓ | `null` means no ruby window is shown; a string means the ruby window shows exactly that text. |
 | `wrapped` | | ✓ | The composition spans more than one line (`true`) or one line (`false`). |
 | `layout` | | ✓ | Every window is on screen, nothing covers the composition, and the ruby sits next to its first line. |
-| `zenz_settled` | | ✓ | Zenz has answered (not pending, and not a transport failure such as `scorer_launch_failed`). |
+| `reading` | ✓ | | The reading being composed (the segments' keys) is exactly this. |
+| `zenz_settled` | ✓ | ✓ | Zenz has answered: not pending, and either a correction applied or a reason that is not a transport failure such as `scorer_launch_failed`. |
 
 The session checker skips the LiveEditor-only checks.
 
