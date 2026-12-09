@@ -1,0 +1,101 @@
+#ifndef MOZC_ZENZ_SCORER_LLAMA_VERIFIER_H_
+#define MOZC_ZENZ_SCORER_LLAMA_VERIFIER_H_
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "zenz/zenz_token_info.h"
+#include "zenz_scorer/posix_server.h"
+
+struct llama_context;
+struct llama_model;
+
+namespace mozc {
+namespace zenz_scorer {
+
+struct LlamaVerifierOptions {
+  std::string model_path;
+  int context_size = 512;
+  int threads = 4;
+  // Candidates reported at every position.
+  int top_k = 10;
+  // Keeps the evaluated tokens between requests and evaluates only what
+  // follows the part they share with the next request.
+  bool reuse_prefix = true;
+  // Evaluates on the GPU (Metal) where there is one, as llama-server does.
+  // Where there is none, or the GPU cannot load, warm up or evaluate, the
+  // verifier goes on with the CPU alone.
+  bool use_gpu = true;
+  // Checker builds only: the GPU fails to load, or to evaluate the first
+  // sentence, to test the change to the CPU.
+  bool fail_gpu_for_test = false;
+  bool fail_gpu_decode_for_test = false;
+};
+
+struct LlamaVerifierStats {
+  int prompt_tokens = 0;
+  int target_tokens = 0;
+  // Tokens taken from the previous request instead of evaluated again.
+  int reused_tokens = 0;
+  int64_t decode_usec = 0;
+  // Whether the GPU evaluated it.
+  bool gpu = false;
+};
+
+// Checks a sentence against the model in the scorer's own process: the
+// prompt and the sentence go through one llama_decode, and every position of
+// the sentence reports the sentence's own token and the model's most likely
+// tokens with their natural log probabilities (log-softmax of the raw
+// logits, as llama-server's n_probs). One more entry follows the sentence:
+// what the model would write after it, with the end of text's probability as
+// its logprob (the most likely end-of-generation token's). A token that ends
+// the text is reported with empty bytes.
+class LlamaVerifier final {
+ public:
+  explicit LlamaVerifier(LlamaVerifierOptions options);
+  ~LlamaVerifier();
+
+  LlamaVerifier(const LlamaVerifier&) = delete;
+  LlamaVerifier& operator=(const LlamaVerifier&) = delete;
+
+  bool Load(std::string* error);
+
+  bool Verify(std::string_view prompt, std::string_view target,
+              std::vector<::mozc::zenz::ZenzTokenInfo>* tokens,
+              LlamaVerifierStats* stats, std::string* error);
+
+ private:
+  bool LoadOn(bool gpu, std::string* error);
+  void Unload();
+  bool Warmup();
+  bool Tokenize(std::string_view text, bool is_prompt,
+                std::vector<int32_t>* tokens) const;
+  std::string Piece(int32_t token) const;
+  void Describe(const float* logits, int32_t own,
+                ::mozc::zenz::ZenzTokenInfo* info) const;
+
+  LlamaVerifierOptions options_;
+  llama_model* model_ = nullptr;
+  llama_context* context_ = nullptr;
+  bool on_gpu_ = false;
+  int n_vocab_ = 0;
+  std::vector<int32_t> end_tokens_;
+  // The tokens whose keys and values the context holds, from position 0.
+  std::vector<int32_t> evaluated_;
+  // rows_[i]: the log probabilities after evaluated_[i], or empty where they
+  // were not asked for.
+  std::vector<std::vector<float>> rows_;
+};
+
+// The scorer backend for kZenzWireVersionVerify requests. Loads the model
+// and warms it up when created; if it could not, it tries again at each
+// request and answers with an error until it can.
+PosixZenzBackend CreateLlamaVerifyBackend(LlamaVerifierOptions options);
+
+}  // namespace zenz_scorer
+}  // namespace mozc
+
+#endif  // MOZC_ZENZ_SCORER_LLAMA_VERIFIER_H_

@@ -38,12 +38,16 @@ using ::mozc::zenz::kZenzWireStatusTimeout;
 using ::mozc::zenz::kZenzWireMaxTokenInfoBytes;
 using ::mozc::zenz::kZenzWireVersion;
 using ::mozc::zenz::kZenzWireVersionTokenInfo;
+using ::mozc::zenz::kZenzWireVersionVerify;
+using ::mozc::zenz::kZenzWireMaxVerifyTargetBytes;
+using ::mozc::zenz::ZenzWireVerifyHeader;
 using ::mozc::zenz::ZenzWireRequestHeader;
 using ::mozc::zenz::ZenzWireResponseHeader;
 using ::mozc::zenz::ZenzWireTokenInfoHeader;
 
 constexpr uint32_t kMaxPromptBytes = 8192;
 constexpr uint32_t kMaxOutputChars = 256;
+constexpr uint32_t kMaxVerifyTargetBytes = kZenzWireMaxVerifyTargetBytes;
 // Production live-conversion requests normally carry their own much shorter
 // deadline. This is only the defensive upper ceiling accepted by the local
 // scorer, and must also permit bounded package/runtime verification on slower
@@ -300,7 +304,8 @@ bool SendResponse(int fd, uint32_t generation,
   if (!WriteAll(fd, &header, sizeof(header), deadline, &timed_out)) {
     return false;
   }
-  const bool with_token_info = version == kZenzWireVersionTokenInfo;
+  const bool with_token_info = version == kZenzWireVersionTokenInfo ||
+                               version == kZenzWireVersionVerify;
   ZenzWireTokenInfoHeader token_info_header = {};
   if (with_token_info) {
     token_info_header.token_info_size =
@@ -493,7 +498,8 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
 
   if (header.magic != kZenzWireMagic ||
       (header.version != kZenzWireVersion &&
-       header.version != kZenzWireVersionTokenInfo) ||
+       header.version != kZenzWireVersionTokenInfo &&
+       header.version != kZenzWireVersionVerify) ||
       header.kind != kZenzWireKindRequest) {
     SendResponse(client_fd, header.generation,
                  ErrorResponse("bad_request_header"));
@@ -520,12 +526,35 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
                                    : header.max_output_chars,
       1, kMaxOutputChars);
   request.prompt.resize(header.prompt_size);
-  request.want_token_info = version == kZenzWireVersionTokenInfo;
+  request.verify = version == kZenzWireVersionVerify;
+  request.want_token_info =
+      version == kZenzWireVersionTokenInfo || request.verify;
 
   const Deadline request_deadline =
       Clock::now() + std::chrono::milliseconds(request.timeout_msec);
+  ZenzWireVerifyHeader verify_header = {};
+  if (request.verify) {
+    if (!ReadAll(client_fd, &verify_header, sizeof(verify_header),
+                 request_deadline, &timed_out)) {
+      SendResponse(client_fd, request.generation,
+                   ErrorResponse(timed_out ? "verify_header_read_timeout"
+                                           : "verify_header_read_failed"),
+                   version);
+      return true;
+    }
+    // An empty sentence asks only what the model writes after the prompt.
+    if (verify_header.target_size > kMaxVerifyTargetBytes) {
+      SendResponse(client_fd, request.generation,
+                   ErrorResponse("verify_target_too_large"), version);
+      return true;
+    }
+    request.verify_target.resize(verify_header.target_size);
+  }
   if (!ReadAll(client_fd, request.prompt.data(), header.prompt_size,
-               request_deadline, &timed_out)) {
+               request_deadline, &timed_out) ||
+      (request.verify && verify_header.target_size > 0 &&
+       !ReadAll(client_fd, request.verify_target.data(),
+                verify_header.target_size, request_deadline, &timed_out))) {
     SendResponse(client_fd, request.generation,
                  ErrorResponse(timed_out ? "prompt_read_timeout"
                                          : "prompt_read_failed"),

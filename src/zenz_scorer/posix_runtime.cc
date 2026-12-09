@@ -64,6 +64,15 @@ bool PosixScorerRuntime::Start(std::string* error) {
       options_.socket_path,
       [this, http_backend = std::move(http_backend)](
           const PosixZenzRequest& request) mutable -> PosixZenzResponse {
+        if (request.verify) {
+          if (!options_.verify_backend) {
+            PosixZenzResponse response;
+            response.status = ::mozc::zenz::kZenzWireStatusError;
+            response.debug = "verify_unavailable";
+            return response;
+          }
+          return options_.verify_backend(request);
+        }
         if (!llama_process_.running()) {
           return ChildUnavailableResponse();
         }

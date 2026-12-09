@@ -5,6 +5,7 @@
 #include <string>
 
 #include "zenz_scorer/llama_server_process.h"
+#include "zenz_scorer/posix_server.h"
 
 namespace mozc {
 namespace zenz_scorer {
@@ -15,6 +16,9 @@ struct PosixScorerRuntimeOptions {
   std::string socket_path;
   LlamaServerProcessOptions llama_server;
   int n_predict = 64;
+  // Answers kZenzWireVersionVerify requests when set (a scorer built with
+  // the model in its own process); otherwise they get an error.
+  PosixZenzBackend verify_backend;
 };
 
 // Owns the complete macOS scorer runtime: the private Unix-domain socket

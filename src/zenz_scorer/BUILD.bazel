@@ -8,6 +8,32 @@ load(
 
 package(default_visibility = ["//visibility:private"])
 
+# --define=zenz_embedded_llama=1: the scorer also runs the model in its own
+# process (llama.cpp built by Bazel, Metal and CPU) and answers sentence checks
+# (zenz/zenz_wire_protocol.h, kZenzWireVersionVerify). Off by default: the
+# packaged scorer stays as it is until this is adopted.
+config_setting(
+    name = "embedded_llama",
+    define_values = {"zenz_embedded_llama": "1"},
+)
+
+mozc_cc_library(
+    name = "llama_verifier",
+    srcs = ["llama_verifier.cc"],
+    hdrs = ["llama_verifier.h"],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:macos": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":posix_server",
+        "//zenz:token_info",
+        "//zenz:wire_protocol",
+        "@llama_cpp//:llama",
+    ],
+)
+
 mozc_cc_test(
     name = "synchronous_io_deadline_test",
     size = "small",
@@ -254,8 +280,15 @@ mozc_cc_binary(
         "@platforms//os:windows": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+    local_defines = select({
+        ":embedded_llama": ["MOZC_ZENZ_EMBEDDED_LLAMA"],
+        "//conditions:default": [],
+    }),
     visibility = ["//visibility:public"],
     deps = ["//zenz:wire_protocol"] + select({
+        ":embedded_llama": [":llama_verifier"],
+        "//conditions:default": [],
+    }) + select({
         "@platforms//os:linux": [
             ":linux_inference_threads",
             ":posix_runtime",

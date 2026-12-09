@@ -1,0 +1,347 @@
+# llama.cpp (ggml and libllama), built by Bazel for the Zenz scorer.
+#
+# The source is the commit that the llama-server runtime is built from
+# (mac/installer/zenz_runtime/build_universal_runtime.zsh), with the same
+# tokenizer patch. This file follows what that builder's CMake configuration
+# compiles, for the parts the scorer needs:
+#
+#   BUILD_SHARED_LIBS=OFF  GGML_NATIVE=OFF  GGML_OPENMP=OFF  GGML_BLAS=OFF
+#   GGML_ACCELERATE=ON  GGML_LLAMAFILE=ON (llama.cpp's default)
+#   GGML_CPU_KLEIDIAI=OFF
+#
+#   GGML_METAL=ON  GGML_METAL_EMBED_LIBRARY=ON
+#
+# The CPU backend and, as in both slices of the runtime, the Metal backend
+# with its kernel sources embedded in the binary (Metal compiles them when the
+# backend starts). For arm64 the builder adds no architecture flags (Apple
+# clang's arm64 default applies); for its x86_64 cross-build CMake turns
+# every optional x86 instruction set off, so neither does this file.
+# apple_universal_binary builds both slices from here.
+
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+
+package(default_visibility = ["//visibility:private"])
+
+GGML_VERSION = "0.27.0"
+
+LLAMA_VERSION = "0.7.0-dev"
+
+# The short commit the runtime builder records (LLAMA_BUILD_COMMIT).
+LLAMA_COMMIT = "620d222"
+
+COMMON_COPTS = [
+    "-O3",
+    "-w",
+    # Mozc builds with -funsigned-char; llama.cpp is built with the
+    # platform's default, which is signed on macOS.
+    "-fsigned-char",
+]
+
+COMMON_CONLYOPTS = ["-std=c11"]
+
+GGML_PRIVATE_HDRS = glob([
+    "ggml/src/*.h",
+    "ggml/src/ggml-cpu/**/*.h",
+])
+
+COMMON_CXXOPTS = ["-std=c++17"]
+
+# ggml/src/CMakeLists.txt: add_compile_definitions for the ggml directory.
+GGML_LOCAL_DEFINES = [
+    "GGML_SCHED_MAX_COPIES=4",
+    "_XOPEN_SOURCE=600",
+    "_DARWIN_C_SOURCE",
+]
+
+write_file(
+    name = "ggml_version_h",
+    out = "generated/ggml-version.h",
+    content = [
+        "#pragma once",
+        "",
+        "#define GGML_VERSION \"%s\"" % GGML_VERSION,
+        "#define GGML_COMMIT  \"%s\"" % LLAMA_COMMIT,
+        "",
+    ],
+)
+
+write_file(
+    name = "llama_version_h",
+    out = "generated/llama-version.h",
+    content = [
+        "#pragma once",
+        "",
+        "#define LLAMA_VERSION \"%s\"" % LLAMA_VERSION,
+        "#define LLAMA_COMMIT  \"%s\"" % LLAMA_COMMIT,
+        "",
+    ],
+)
+
+cc_library(
+    name = "ggml_headers",
+    hdrs = glob(["ggml/include/*.h"]),
+    includes = ["ggml/include"],
+)
+
+cc_library(
+    name = "ggml_base",
+    srcs = [
+        "ggml/src/ggml.c",
+        "ggml/src/ggml.cpp",
+        "ggml/src/ggml-alloc.c",
+        "ggml/src/ggml-backend.cpp",
+        "ggml/src/ggml-backend-meta.cpp",
+        "ggml/src/ggml-opt.cpp",
+        "ggml/src/ggml-threading.cpp",
+        "ggml/src/ggml-quants.c",
+        "ggml/src/gguf.cpp",
+        ":ggml_version_h",
+    ] + GGML_PRIVATE_HDRS,
+    conlyopts = COMMON_CONLYOPTS,
+    copts = COMMON_COPTS + [
+        "-Iexternal/+http_archive+llama_cpp/ggml/src",
+        "-I$(GENDIR)/external/+http_archive+llama_cpp/generated",
+    ],
+    cxxopts = COMMON_CXXOPTS,
+    local_defines = GGML_LOCAL_DEFINES,
+    linkstatic = True,
+    deps = [":ggml_headers"],
+)
+
+GGML_CPU_ARCH_SRCS = select({
+    "@platforms//cpu:aarch64": [
+        "ggml/src/ggml-cpu/arch/arm/quants.c",
+        "ggml/src/ggml-cpu/arch/arm/repack.cpp",
+    ],
+    "@platforms//cpu:x86_64": [
+        "ggml/src/ggml-cpu/arch/x86/quants.c",
+        "ggml/src/ggml-cpu/arch/x86/repack.cpp",
+    ],
+})
+
+cc_library(
+    name = "ggml_cpu",
+    srcs = [
+        "ggml/src/ggml-cpu/ggml-cpu.c",
+        "ggml/src/ggml-cpu/ggml-cpu.cpp",
+        "ggml/src/ggml-cpu/repack.cpp",
+        "ggml/src/ggml-cpu/hbm.cpp",
+        "ggml/src/ggml-cpu/quants.c",
+        "ggml/src/ggml-cpu/traits.cpp",
+        "ggml/src/ggml-cpu/amx/amx.cpp",
+        "ggml/src/ggml-cpu/amx/mmq.cpp",
+        "ggml/src/ggml-cpu/tiled/tiled.cpp",
+        "ggml/src/ggml-cpu/tiled/tiled-kernel.cpp",
+        "ggml/src/ggml-cpu/binary-ops.cpp",
+        "ggml/src/ggml-cpu/unary-ops.cpp",
+        "ggml/src/ggml-cpu/vec.cpp",
+        "ggml/src/ggml-cpu/ops.cpp",
+        "ggml/src/ggml-cpu/llamafile/sgemm.cpp",
+    ] + GGML_CPU_ARCH_SRCS + GGML_PRIVATE_HDRS,
+    conlyopts = COMMON_CONLYOPTS,
+    copts = COMMON_COPTS + [
+        "-Iexternal/+http_archive+llama_cpp/ggml/src",
+        "-Iexternal/+http_archive+llama_cpp/ggml/src/ggml-cpu",
+    ],
+    cxxopts = COMMON_CXXOPTS,
+    linkopts = ["-framework Accelerate"],
+    linkstatic = True,
+    local_defines = GGML_LOCAL_DEFINES + [
+        "GGML_USE_ACCELERATE",
+        "ACCELERATE_NEW_LAPACK",
+        "ACCELERATE_LAPACK_ILP64",
+        "GGML_USE_LLAMAFILE",
+    ],
+    deps = [
+        ":ggml_base",
+        ":ggml_headers",
+    ],
+)
+
+# ggml/src/ggml-metal/CMakeLists.txt (GGML_METAL_EMBED_LIBRARY): every kernel
+# source with the headers it includes inlined, then an assembly file that
+# puts it between ggml_metallib_<kind>_start and _end.
+METAL_KERNELS = [
+    "fa_aux",
+    "fa_f16",
+    "fa_f32",
+    "fa_q4_0",
+    "fa_q4_1",
+    "fa_q5_0",
+    "fa_q5_1",
+    "fa_q8_0",
+    "fa_tensor",
+    "fa_vec_f16",
+    "fa_vec_f32",
+    "fa_vec_q4_0",
+    "fa_vec_q4_1",
+    "fa_vec_q5_0",
+    "fa_vec_q5_1",
+    "fa_vec_q8_0",
+    "mul_mv",
+    "mul_mv_mma",
+    "mul_mm",
+    "quantize",
+    "softmax",
+    "norm",
+    "unary",
+    "binbcast",
+    "reduce",
+    "tri",
+    "ssm",
+    "wkv",
+    "gated_delta_net",
+    "solve_tri",
+    "rope",
+    "conv",
+    "upscale",
+    "argsort",
+    "pool",
+    "misc",
+]
+
+METAL_DIR = "ggml/src/ggml-metal"
+
+METAL_EMBED_CMD = """
+set -e
+src=$(location {dir}/kernels/{kind}.metal)
+kernels=$$(dirname $$src)
+embed=$(location metal/ggml-metal-embed-{kind}.metal)
+headers=$$kernels/common.h
+if grep -q '#include "dequantize[.]h"' $$src; then headers="$$headers $$kernels/dequantize.h"; fi
+if grep -q '#include "quantize[.]h"' $$src; then headers="$$headers $$kernels/quantize.h"; fi
+if grep -q '#include "fa_common[.]metal"' $$src; then headers="$$headers $$kernels/fa_common.metal"; fi
+if grep -q '#include "fa_vec_common[.]metal"' $$src; then headers="$$headers $$kernels/fa_vec_common.metal"; fi
+cat $$headers $$src |
+  sed -e '/#include "common.h"/d' -e '/#include "dequantize.h"/d' -e '/#include "quantize.h"/d' -e '/#include "fa_common.metal"/d' -e '/#include "fa_vec_common.metal"/d' -e '/#pragma once/d' |
+  sed -e '/__embed_ggml-common.h__/r $(location ggml/src/ggml-common.h)' -e '/__embed_ggml-common.h__/d' |
+  sed -e '/#include "ggml-metal-impl.h"/r $(location {dir}/ggml-metal-impl.h)' -e '/#include "ggml-metal-impl.h"/d' > $$embed
+{{
+  echo '.section __DATA,__ggml_metallib'
+  echo '.globl _ggml_metallib_{kind}_start'
+  echo '_ggml_metallib_{kind}_start:'
+  echo ".incbin \\"$$embed\\""
+  echo '.globl _ggml_metallib_{kind}_end'
+  echo '_ggml_metallib_{kind}_end:'
+}} > $(location metal/ggml-metal-embed-{kind}.s)
+"""
+
+[genrule(
+    name = "metal_embed_" + kind,
+    srcs = [
+        METAL_DIR + "/kernels/%s.metal" % kind,
+        METAL_DIR + "/kernels/common.h",
+        METAL_DIR + "/kernels/dequantize.h",
+        METAL_DIR + "/kernels/quantize.h",
+        METAL_DIR + "/kernels/fa_common.metal",
+        METAL_DIR + "/kernels/fa_vec_common.metal",
+        METAL_DIR + "/ggml-metal-impl.h",
+        "ggml/src/ggml-common.h",
+    ],
+    outs = [
+        "metal/ggml-metal-embed-%s.metal" % kind,
+        "metal/ggml-metal-embed-%s.s" % kind,
+    ],
+    cmd = METAL_EMBED_CMD.format(dir = METAL_DIR, kind = kind),
+) for kind in METAL_KERNELS]
+
+METAL_COPTS = COMMON_COPTS + [
+    "-Iexternal/+http_archive+llama_cpp/ggml/src",
+    "-Iexternal/+http_archive+llama_cpp/ggml/src/ggml-metal",
+]
+
+# GGML_METAL_EMBED_LIBRARY and the ggml directory's definitions.
+METAL_DEFINES = GGML_LOCAL_DEFINES + ["GGML_METAL_EMBED_LIBRARY"]
+
+# The Objective-C half, built without ARC as by CMake.
+objc_library(
+    name = "ggml_metal_objc",
+    non_arc_srcs = [
+        METAL_DIR + "/ggml-metal-context.m",
+        METAL_DIR + "/ggml-metal-device.m",
+    ],
+    hdrs = glob([METAL_DIR + "/*.h"]) + GGML_PRIVATE_HDRS,
+    copts = METAL_COPTS + ["-D" + d for d in METAL_DEFINES],
+    sdk_frameworks = [
+        "Foundation",
+        "Metal",
+        "MetalKit",
+    ],
+    deps = [
+        ":ggml_base",
+        ":ggml_headers",
+    ],
+)
+
+cc_library(
+    name = "ggml_metal",
+    srcs = [
+        METAL_DIR + "/ggml-metal.cpp",
+        METAL_DIR + "/ggml-metal-device.cpp",
+        METAL_DIR + "/ggml-metal-common.cpp",
+        METAL_DIR + "/ggml-metal-fusion.cpp",
+        METAL_DIR + "/ggml-metal-ops.cpp",
+        METAL_DIR + "/ggml-metal-tuning.cpp",
+    ] + glob([METAL_DIR + "/*.h"]) + GGML_PRIVATE_HDRS + [
+        "metal/ggml-metal-embed-%s.s" % kind
+        for kind in METAL_KERNELS
+    ],
+    additional_compiler_inputs = [
+        "metal/ggml-metal-embed-%s.metal" % kind
+        for kind in METAL_KERNELS
+    ],
+    copts = METAL_COPTS,
+    cxxopts = COMMON_CXXOPTS,
+    linkstatic = True,
+    local_defines = METAL_DEFINES,
+    deps = [
+        ":ggml_base",
+        ":ggml_headers",
+        ":ggml_metal_objc",
+    ],
+)
+
+cc_library(
+    name = "ggml",
+    srcs = [
+        "ggml/src/ggml-backend-dl.cpp",
+        "ggml/src/ggml-backend-reg.cpp",
+    ] + GGML_PRIVATE_HDRS,
+    copts = COMMON_COPTS + ["-Iexternal/+http_archive+llama_cpp/ggml/src"],
+    cxxopts = COMMON_CXXOPTS,
+    # ggml_add_backend(CPU) and (METAL): both backends are compiled in.
+    defines = [
+        "GGML_USE_CPU",
+        "GGML_USE_METAL",
+    ],
+    linkstatic = True,
+    local_defines = GGML_LOCAL_DEFINES,
+    deps = [
+        ":ggml_base",
+        ":ggml_cpu",
+        ":ggml_headers",
+        ":ggml_metal",
+    ],
+)
+
+cc_library(
+    name = "llama",
+    srcs = glob([
+        "src/*.cpp",
+        "src/*.h",
+        "src/models/*.cpp",
+        "src/models/*.h",
+    ]) + [":llama_version_h"],
+    hdrs = ["include/llama.h"],
+    copts = COMMON_COPTS + [
+        "-Iexternal/+http_archive+llama_cpp/src",
+        "-I$(GENDIR)/external/+http_archive+llama_cpp/generated",
+    ],
+    cxxopts = COMMON_CXXOPTS,
+    includes = ["include"],
+    linkstatic = True,
+    visibility = ["//visibility:public"],
+    deps = [":ggml"],
+)

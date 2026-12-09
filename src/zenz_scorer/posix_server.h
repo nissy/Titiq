@@ -20,6 +20,10 @@ struct PosixZenzRequest {
   int peer_fd = -1;
   // Asked in kZenzWireVersionTokenInfo: also report the generated tokens.
   bool want_token_info = false;
+  // Asked in kZenzWireVersionVerify: check |verify_target| instead of
+  // generating. want_token_info is also set.
+  bool verify = false;
+  std::string verify_target;
 };
 
 struct PosixZenzResponse {
