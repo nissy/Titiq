@@ -2,3 +2,4 @@
 # counting them against the candidate. Keep each one narrow, with its reason.
 #
 # reading (or session|<scenario>, editor|<scenario>, ajimee|<index>)	expected (or -)	the output accepted	why
+いかなければ	行かなければ	いかなければ	Zenz の確率が「い」約 50%、「行」約 48% とほぼ互角で、自信の線引き（短い読み・文脈なしは差 2.0）により Mozc の答えが残る。Zenz が迷う置き換えを止める代わりに受け入れる（2026-12-09）
