@@ -77,3 +77,6 @@
 /src/android/tests/libs/
 
 dist/
+
+# Personal agent instructions (not shared)
+/AGENTS.md
