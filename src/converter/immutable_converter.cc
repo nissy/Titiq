@@ -2801,6 +2801,34 @@ bool ImmutableConverter::FixPathForSurfacePrefix(absl::string_view raw_prefix,
   }
   std::reverse(path.begin(), path.end());
 
+  if (ZenzProtoPrefix().keep_kanji_words) {
+    absl::string_view numerals, suffix;
+    auto is_kanji_word = [&](const Node* n) {
+      return Util::CharsLen(n->value) >= 2 &&
+             Util::GetScriptType(n->value) == Util::KANJI &&
+             !number_parts(n, &numerals, &suffix);
+    };
+    auto has_kana = [](absl::string_view value) {
+      for (const char32_t c : Utf8AsChars32(value)) {
+        if (0x3041 <= c && c <= 0x30FF) return true;
+      }
+      return false;
+    };
+    // Mozc's path, as the first Viterbi left it.
+    for (const Node* o = lattice->eos_node()->prev;
+         o != nullptr && o != bos_node && o->begin_pos >= history_key_size;
+         o = o->prev) {
+      if (!is_kanji_word(o)) continue;
+      for (const auto& [n, unused] : path) {
+        if (n->begin_pos >= o->begin_pos && n->end_pos <= o->end_pos &&
+            has_kana(n->value)) {
+          ++ZenzProtoPrefix().kept;
+          return false;
+        }
+      }
+    }
+  }
+
   // Fix the nodes up to the one that completes the prefix.
   absl::flat_hash_set<const Node*> fixed;
   size_t fixed_end = history_key_size;

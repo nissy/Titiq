@@ -65,6 +65,11 @@ struct ZenzProtoPrefixState {
   int no_path = 0;      // Convert calls with no path matching it (left as is)
   int unsupported = 0;  // Convert calls it could not be applied to
   int64_t constrain_ns = 0;  // time spent on the constrained search
+  // Keep the words of two or more Kanji on Mozc's own path: a path that
+  // puts kana in their place, in nodes of its own inside the word's reading,
+  // does not count as matching (特区|つ for 突厥, カ|条|ワン for 渦状腕).
+  bool keep_kanji_words = false;
+  int kept = 0;  // Convert calls whose best matching path was refused so
 };
 ZenzProtoPrefixState& ZenzProtoPrefix();
 

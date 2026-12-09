@@ -44,9 +44,21 @@ def sanitize(s):
                  if not 0xEE00 <= ord(c) <= 0xEE0F and (ord(c) >= 0x20 or c in '\t\r\n'))
 
 
+# How the text reaches Zenz; set from the command line.
+PROMPT = {'mark_empty_context': True, 'context_chars': LEFT_CONTEXT_CHARS,
+          'full_width_space': False}
+
+
+def for_zenz(text):
+  """llama-server drops half-width spaces: give them to Zenz in full width
+  (one character for one, so positions stay)."""
+  return text.replace(' ', '\u3000') if PROMPT['full_width_space'] else text
+
+
 def prompt_for(key, context):
-  ctx = sanitize(context)[-LEFT_CONTEXT_CHARS:] if context else ''
-  return '' + ctx + '' + katakana(key) + ''
+  ctx = for_zenz(sanitize(context)[-PROMPT['context_chars']:]) if context else ''
+  mark = '\uee02' if ctx or PROMPT['mark_empty_context'] else ''
+  return mark + ctx + '\uee00' + katakana(key) + '\uee01'
 
 
 class Converter:
@@ -55,13 +67,13 @@ class Converter:
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True, encoding='utf-8')
 
-  def convert(self, key, prefix=''):
-    self.p.stdin.write(f'{key}\t{prefix}\n')
+  def convert(self, key, prefix='', keep=False):
+    self.p.stdin.write(f'{key}\t{prefix}\t{"keep" if keep else ""}\n')
     self.p.stdin.flush()
     cols = self.p.stdout.readline().rstrip('\n').split('\t')
     return {'value': cols[0], 'applied': int(cols[1]), 'no_path': int(cols[2]),
             'unsupported': int(cols[3]), 'constrain_us': int(cols[4]),
-            'total_us': int(cols[5]), 'selected': int(cols[6])}
+            'total_us': int(cols[5]), 'selected': int(cols[6]), 'kept': int(cols[7])}
 
 
 def is_end(b):
@@ -178,8 +190,9 @@ def same_text_prefix(value, prefix):
   return unicodedata.normalize('NFKC', value).startswith(unicodedata.normalize('NFKC', prefix))
 
 
-def correct(item, conv, zenz, log, score_check, numbers):
+def correct(item, conv, zenz, log, score_check, numbers, keep_kanji_words):
   key, context = item['key'], item['context']
+  keep = keep_kanji_words and len(key) <= SHORT and not context
   threshold = 2.0 if (len(key) <= SHORT and not context) else 1.0
   prompt = prompt_for(key, context)
   first = conv.convert(key)
@@ -192,7 +205,7 @@ def correct(item, conv, zenz, log, score_check, numbers):
   previous = None  # (sentence, Zenz's total logprob) before the last fix
   original, last_total = None, None
   while sentence:
-    zenz_text = half_ascii(sentence) if numbers else sentence
+    zenz_text = for_zenz(half_ascii(sentence) if numbers else sentence)
     steps, t = zenz.verify(prompt, zenz_text)
     rec['verifies'] += 1
     log['verify_wall_ms'].append(t['wall_ms'])
@@ -221,13 +234,19 @@ def correct(item, conv, zenz, log, score_check, numbers):
     for i, (ch, m) in enumerate(choices):
       if numbers and ch.isascii() and ch.isdigit():
         # A number is one unit: take the whole of it as Zenz writes it.
-        ch += zenz.digits_after(prompt, half_ascii(head) + ch)
+        ch += zenz.digits_after(prompt, for_zenz(half_ascii(head)) + ch)
         rec['number_fixes'] = rec.get('number_fixes', 0) + 1
       prefix = head + ch
       if prefix in seen_prefixes:
         rec['stop'] = 'same_constraint'
         break
-      r = conv.convert(key, prefix)
+      r = conv.convert(key, prefix, keep)
+      if r['kept']:
+        # Zenz's way through needs kana in place of a Kanji word of Mozc's:
+        # the word stays, and so does the rest (no weaker choice instead).
+        rec['kept'] = rec.get('kept', 0) + 1
+        rec['stop'] = 'kept_word'
+        break
       log['fix_total_us'].append(r['total_us'])
       rec['fix_us'].append(r['total_us'])
       log['constrain_us'].append(r['constrain_us'])
@@ -279,7 +298,16 @@ def main():
                   'final: keep where the fixes end only if Zenz likes it more than Mozc\'s')
   ap.add_argument('--numbers', action='store_true',
                   help='take the whole number Zenz writes, and verify in half-width ASCII')
+  ap.add_argument('--no-empty-context-mark', action='store_true',
+                  help='no U+EE02 when there is no left context')
+  ap.add_argument('--context-chars', type=int, default=LEFT_CONTEXT_CHARS)
+  ap.add_argument('--full-width-space', action='store_true')
+  ap.add_argument('--keep-kanji-words', action='store_true',
+                  help='short readings without context: a fix may not put kana in place '
+                  'of a word of two or more Kanji on Mozc\'s path')
   args = ap.parse_args()
+  PROMPT.update(mark_empty_context=not args.no_empty_context_mark,
+                context_chars=args.context_chars, full_width_space=args.full_width_space)
   items = {i['id']: i for i in json.loads(Path(args.items).read_text(encoding='utf-8'))}
   pr22 = json.loads(Path(args.pr22).read_text(encoding='utf-8'))
   zon, zoff = pr22['typed_zenz'], pr22['typed']
@@ -302,7 +330,8 @@ def main():
   for group, ids in groups.items():
     for n, item_id in enumerate(ids):
       it = items[item_id]
-      rec = correct(it, conv, zenz, log, args.score_check, args.numbers)
+      rec = correct(it, conv, zenz, log, args.score_check, args.numbers,
+                    args.keep_kanji_words)
       rec['group'] = group
       rec['ok_mozc'] = mozcot_eval.judge(it['command'], it['expected'], rec['mozc'])
       rec['ok_proto'] = mozcot_eval.judge(it['command'], it['expected'], rec['final'])

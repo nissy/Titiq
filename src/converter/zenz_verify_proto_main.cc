@@ -62,10 +62,11 @@ int main(int argc, char** argv) {
   std::string line;
   while (std::getline(std::cin, line)) {
     std::vector<std::string> cols = absl::StrSplit(line, '\t');
-    cols.resize(2);
+    cols.resize(3);
     mozc::ZenzProtoPrefixState& proto = mozc::ZenzProtoPrefix();
     proto = mozc::ZenzProtoPrefixState();
     proto.prefix = cols[1];
+    proto.keep_kanji_words = cols[2] == "keep";
 
     const auto start = std::chrono::steady_clock::now();
     mozc::Segments segments;
@@ -102,7 +103,8 @@ int main(int argc, char** argv) {
         const mozc::Segment& segment = segments.segment(i);
         if (segment.candidates_size() == 0) break;
         const mozc::converter::Candidate* chosen = &segment.candidate(0);
-        if (segment.segment_type() != mozc::Segment::HISTORY &&
+        if (proto.applied > 0 &&
+            segment.segment_type() != mozc::Segment::HISTORY &&
             canonical.size() < prefix.size()) {
           const absl::string_view rest =
               absl::string_view(prefix).substr(canonical.size());
@@ -140,7 +142,7 @@ int main(int argc, char** argv) {
     std::cout << value << '\t' << proto.applied << '\t' << proto.no_path
               << '\t' << proto.unsupported << '\t'
               << proto.constrain_ns / 1000 << '\t' << total_us << '\t'
-              << selected << std::endl;
+              << selected << '\t' << proto.kept << std::endl;
     proto = mozc::ZenzProtoPrefixState();
   }
   return 0;
