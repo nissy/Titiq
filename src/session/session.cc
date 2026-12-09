@@ -4920,12 +4920,7 @@ bool Session::MaybeStartLiveConversionInternal(
 
   // Keep ZIP lookup enabled during live conversion, while keeping the
   // numeric literal first. Space can then navigate the SAME candidate set.
-  ConversionPreferences live_preferences =
-      context_->converter().conversion_preferences();
-  live_preferences.prefer_zipcode_literal_top = true;
-  // Live presentation is not an explicit choice of a candidate-only spelling.
-  // Keep Japanese conversion active and select a native Japanese result.
-  live_preferences.prevent_candidate_only_english_auto_selection = true;
+  const ConversionPreferences live_preferences = LiveConversionPreferences();
   // Use the same client context as ordinary conversion.  The compatibility
   // ConvertWithPreferences wrapper supplies an empty Context, which discards
   // preceding_text needed by the contextual particle reranker in live mode.
@@ -7908,6 +7903,17 @@ bool Session::MaybeScheduleZenzLiveCorrection(
   pending_zenz_live_.bypass_automatic_feedback =
       bypass_automatic_feedback;
   pending_zenz_live_.poll_count = 0;
+  // The check compares Zenz with Mozc's own text, so the prompt must read
+  // the reading of that text: no placeholder and no name proxy. A manual
+  // call for Zenz asks for Zenz's own text.
+  pending_zenz_live_.verify =
+      config.use_zenz_verify_correction() && !forced &&
+      pending_zenz_live_.chunk_readings.empty() &&
+      protected_prompt.placeholder_count == 0 && !proper_name_proxy_active;
+  pending_zenz_live_.keep_kanji_words =
+      Util::CharsLen(live_conversion_key_) <= kZenzConfidenceShortKeyChars &&
+      left_context_for_prompt.empty();
+  pending_zenz_live_.verify_fixer.reset();
 
   ZenzDebugOutput(absl::StrCat(
       "[zenz] scheduled ",
@@ -8289,6 +8295,17 @@ bool Session::AdvancePendingZenzLiveCorrection(
   const uint32_t deferred_presentation_timeout_msec =
       GetZenzDeferredPresentationTimeoutMsec(config);
 
+  if (!pending_zenz_live_.submitted && pending_zenz_live_.verify) {
+    pending_zenz_live_.issued_at = now;
+    pending_zenz_live_.submitted = true;
+    pending_zenz_live_.poll_count = 0;
+    pending_zenz_live_.verify_fixer.emplace(
+        pending_zenz_live_.mozc_value,
+        ZenzConfidenceMarginFor(pending_zenz_live_.key,
+                                !pending_zenz_live_.left_context.empty()));
+    return AdvanceZenzVerifyCorrection(command, refresh_output_on_submit);
+  }
+
   if (!pending_zenz_live_.submitted) {
     pending_zenz_live_.issued_at = now;
     pending_zenz_live_.submitted = true;
@@ -8384,6 +8401,24 @@ bool Session::AdvancePendingZenzLiveCorrection(
         " ", ZenzRedactedTextStats("value", response->value),
         " ", ZenzRedactedTextStats("debug", response->debug)));
 
+    if (pending_zenz_live_.verify && pending_zenz_live_.verify_fixer) {
+      if (!response->ok && response->debug == "socket_verify_unsupported") {
+        // The scorer does not answer checks: Zenz writes its own text.
+        pending_zenz_live_.verify = false;
+        pending_zenz_live_.verify_fixer.reset();
+        pending_zenz_live_.submitted = false;
+        return AdvancePendingZenzLiveCorrection(command,
+                                                /*refresh_output_on_submit=*/
+                                                true);
+      }
+      if (response->ok && !response->timeout) {
+        pending_zenz_live_.verify_fixer->OnVerified(std::move(response->tokens));
+      } else {
+        pending_zenz_live_.verify_fixer->OnVerified(std::nullopt);
+      }
+      return AdvanceZenzVerifyCorrection(command,
+                                         /*refresh_output_on_submit=*/true);
+    }
     return ApplyZenzLiveCorrectionResult(*response, command);
   }
 
@@ -8432,6 +8467,94 @@ bool Session::AdvancePendingZenzLiveCorrection(
   const bool result = OutputCurrentLiveConversionWithZenzPending(command);
   AttachZenzLiveCorrectionPollCallback(command);
   return result;
+}
+
+ConversionPreferences Session::LiveConversionPreferences() const {
+  ConversionPreferences live_preferences =
+      context_->converter().conversion_preferences();
+  live_preferences.prefer_zipcode_literal_top = true;
+  // Live presentation is not an explicit choice of a candidate-only spelling.
+  // Keep Japanese conversion active and select a native Japanese result.
+  live_preferences.prevent_candidate_only_english_auto_selection = true;
+  return live_preferences;
+}
+
+bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
+                                          const bool refresh_output_on_submit) {
+  ZenzVerifyFixer& fixer = *pending_zenz_live_.verify_fixer;
+  while (!fixer.done()) {
+    const ZenzVerifyFixer::Step step = fixer.NextStep();
+    if (step.kind == ZenzVerifyFixer::Step::Kind::kConvert) {
+      // Mozc converts the reading again, its surface starting with Zenz's
+      // choice. The conversion changes nothing in the session or the
+      // learning.
+      SurfacePrefixConstraint constraint;
+      constraint.prefix = step.text;
+      constraint.keep_kanji_words = pending_zenz_live_.keep_kanji_words;
+      SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
+      const std::optional<std::string> value =
+          context_->converter().ConvertForCheck(
+              context_->composer(), context_->client_context(),
+              LiveConversionPreferences(), &constraint, &outcome);
+      ZenzVerifyFixer::ConversionResult result;
+      if (value.has_value()) {
+        result.value = *value;
+        result.applied = outcome == SurfacePrefixOutcome::kApplied;
+        result.kept_word = outcome == SurfacePrefixOutcome::kKeptWord;
+      }
+      fixer.OnConverted(result);
+      continue;
+    }
+    if (step.kind != ZenzVerifyFixer::Step::Kind::kVerify) {
+      break;
+    }
+
+    const config::Config& config = context_->GetConfig();
+    ZenzLiveRequest request;
+    request.generation = pending_zenz_live_.generation;
+    request.key = pending_zenz_live_.key;
+    request.prompt = pending_zenz_live_.prompt;
+    request.left_context = pending_zenz_live_.left_context;
+    request.mozc_value = pending_zenz_live_.mozc_value;
+    request.pipe_name = config.zenz_live_correction_pipe_name();
+    request.timeout_msec = GetZenzLiveCorrectionTimeoutMsec(config);
+    request.issued_at = pending_zenz_live_.issued_at;
+    request.verify = true;
+    request.verify_target = step.text;
+    EnsureZenzLiveCorrector()->Submit(std::move(request));
+
+    bool result = true;
+    if (refresh_output_on_submit) {
+      result = OutputCurrentLiveConversionWithZenzPending(command);
+    } else {
+      commands::Output* output = command->mutable_output();
+      output->set_live_conversion(true);
+      output->set_live_conversion_pending(false);
+      output->set_zenz_live_correction_pending(true);
+      AttachCachedLiveConversionSuggestionCandidateWindow(output);
+    }
+    AttachZenzLiveCorrectionPollCallback(command);
+    return result;
+  }
+
+  ZenzDebugOutput(absl::StrCat(
+      "[zenz] verify done stop=", static_cast<int>(fixer.stop()),
+      " verifies=", fixer.verifies(), " fixes=", fixer.fixes(),
+      " generation=", pending_zenz_live_.generation, " ",
+      ZenzRedactedTextStats("value", fixer.sentence())));
+  if (fixer.sentence() == pending_zenz_live_.mozc_value) {
+    CancelPendingZenzLiveCorrection();
+    return OutputCurrentLiveConversionAfterZenzStop(command,
+                                                    "zenz_verify_mozc_stands");
+  }
+  // Zenz's fix goes through the same checks as a text Zenz wrote. The
+  // confidence check is already part of the fix.
+  ZenzLiveResponse response;
+  response.generation = pending_zenz_live_.generation;
+  response.key = pending_zenz_live_.key;
+  response.value = fixer.sentence();
+  response.ok = true;
+  return ApplyZenzLiveCorrectionResult(response, command);
 }
 
 bool Session::ApplyZenzLiveCorrectionResult(

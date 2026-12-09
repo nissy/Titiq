@@ -29652,6 +29652,157 @@ TEST_F(SessionTest, ZenzLongKeyIsSentInChunksAtSegmentBoundaries) {
   EXPECT_EQ(command.output().zenz_live_correction_debug(), "same_as_mozc");
 }
 
+namespace {
+
+zenz::ZenzTokenInfo VerifyToken(
+    std::string bytes, float logprob,
+    std::vector<std::pair<std::string, float>> top) {
+  zenz::ZenzTokenInfo token;
+  token.bytes = std::move(bytes);
+  token.logprob = logprob;
+  for (auto& [b, lp] : top) {
+    token.top.push_back({std::move(b), lp});
+  }
+  return token;
+}
+
+// Answers checks: Zenz prefers 愛 to あ at the start of あいうえお, and agrees
+// with every character of anything else.
+class ZenzVerifyAnswerClient final : public ZenzClient {
+ public:
+  explicit ZenzVerifyAnswerClient(std::shared_ptr<std::atomic<int>> calls)
+      : calls_(std::move(calls)) {}
+
+  bool IsAvailable() const override { return true; }
+
+  ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+    ZenzLiveResponse response;
+    response.generation = request.generation;
+    response.key = request.key;
+    response.ok = request.verify;
+    const std::string& target = request.verify_target;
+    for (size_t i = 0; i < target.size();) {
+      const size_t n = strings::OneCharLen(target[i]);
+      const std::string ch = target.substr(i, n);
+      if (i == 0 && ch == "あ") {
+        response.tokens.push_back(
+            VerifyToken(ch, -4.0f, {{"愛", -0.1f}, {"あ", -4.0f}}));
+      } else {
+        response.tokens.push_back(VerifyToken(ch, -0.1f, {{ch, -0.1f}}));
+      }
+      i += n;
+    }
+    response.tokens.push_back(VerifyToken("", -0.01f, {{"", -0.01f}}));
+    calls_->fetch_add(1);
+    return response;
+  }
+
+ private:
+  std::shared_ptr<std::atomic<int>> calls_;
+};
+
+}  // namespace
+
+TEST_F(SessionTest, ZenzVerifyFixesLiveConversionAlongMozcPaths) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  config.set_use_zenz_verify_correction(true);
+  session.SetConfig(config);
+  SetLongLiveConversion(&session_peer, 1);
+
+  commands::Command command;
+  ASSERT_TRUE(session_peer.MaybeScheduleZenzLiveCorrection(&command));
+  ASSERT_TRUE(session_peer.pending_zenz_live_().verify);
+
+  // Mozc's path starting with 愛.
+  EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+      .WillOnce([](const ConversionRequest& request,
+                   const SurfacePrefixConstraint& constraint,
+                   Segments* segments, SurfacePrefixOutcome* outcome) {
+        EXPECT_EQ(constraint.prefix, "愛");
+        EXPECT_TRUE(request.options().without_side_effects);
+        segments->clear_conversion_segments();
+        Segment* segment = segments->add_segment();
+        segment->set_key("あいうえお");
+        converter::Candidate* candidate = segment->add_candidate();
+        candidate->key = candidate->content_key = "あいうえお";
+        candidate->value = candidate->content_value = "愛うえお";
+        *outcome = SurfacePrefixOutcome::kApplied;
+        return true;
+      });
+
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+  ASSERT_TRUE(command.output().has_callback());
+  commands::SessionCommand next = command.output().callback().session_command();
+  ASSERT_TRUE(ZenzNameProxySendSessionCallback(&session, next, &command));
+  // Check, fix, check again.
+  for (int round = 0; round < 2; ++round) {
+    for (int i = 0; i < 500 && calls->load() <= round; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    ASSERT_GT(calls->load(), round);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    ASSERT_TRUE(command.output().has_callback());
+    next = command.output().callback().session_command();
+    ASSERT_TRUE(ZenzNameProxySendSessionCallback(&session, next, &command));
+  }
+  EXPECT_EQ(calls->load(), 2);
+  EXPECT_EQ(session_peer.zenz_live_value_(), "愛うえお")
+      << command.output().zenz_live_correction_debug();
+}
+
+TEST_F(SessionTest, ZenzVerifyKeepsMozcWhenZenzAgrees) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  config.set_use_zenz_verify_correction(true);
+  session.SetConfig(config);
+  SetLongLiveConversion(&session_peer, 1);
+  // Mozc already shows 愛うえお: nothing to fix.
+  session_peer.live_conversion_value_() = "愛うえお";
+  session_peer.live_conversion_preedit_output_().mutable_segment(0)->set_value(
+      "愛うえお");
+  session_peer.live_conversion_preedit_output_()
+      .mutable_segment(0)
+      ->set_value_length(4);
+
+  commands::Command command;
+  ASSERT_TRUE(session_peer.MaybeScheduleZenzLiveCorrection(&command));
+  EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+      .Times(0);
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+  commands::SessionCommand next = command.output().callback().session_command();
+  ASSERT_TRUE(ZenzNameProxySendSessionCallback(&session, next, &command));
+  for (int i = 0; i < 500 && calls->load() < 1; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  next = command.output().callback().session_command();
+  ASSERT_TRUE(ZenzNameProxySendSessionCallback(&session, next, &command));
+  EXPECT_EQ(calls->load(), 1);
+  EXPECT_EQ(command.output().zenz_live_correction_debug(),
+            "zenz_verify_mozc_stands");
+}
+
 TEST_F(SessionTest, ZenzKeyLongerThanTheChunkedLimitIsNotSent) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);

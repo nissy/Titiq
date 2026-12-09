@@ -60,6 +60,7 @@
 #include "session/zenz_reading_correction.h"
 #include "session/zenz_prompt_builder.h"
 #include "session/zenz_segment_projection.h"
+#include "session/zenz_verify_fixer.h"
 #include "transliteration/transliteration.h"
 
 namespace mozc {
@@ -534,6 +535,11 @@ class Session {
     bool forced = false;
     bool bypass_automatic_feedback = false;
     uint32_t poll_count = 0;
+    // Zenz checks Mozc's text and fixes it (use_zenz_verify_correction)
+    // rather than writing its own.
+    bool verify = false;
+    bool keep_kanji_words = false;
+    std::optional<ZenzVerifyFixer> verify_fixer;
   };
 
   uint32_t zenz_live_generation_ = 0;
@@ -879,6 +885,12 @@ class Session {
   bool ApplyZenzLiveCorrectionResult(
       const ZenzLiveResponse& response,
       mozc::commands::Command* command);
+  // Runs the check and fix of pending_zenz_live_ until it needs Zenz (then
+  // asks and waits) or ends (then shows the result).
+  bool AdvanceZenzVerifyCorrection(mozc::commands::Command* command,
+                                   bool refresh_output_on_submit);
+  // The preferences live conversion converts with.
+  engine::ConversionPreferences LiveConversionPreferences() const;
   bool OutputZenzLiveCorrection(
       absl::string_view value,
       mozc::commands::Command* command);

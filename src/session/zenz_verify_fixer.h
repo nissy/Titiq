@@ -114,8 +114,8 @@ class ZenzVerifyFixer {
   void TryNextChoice();
   void Finish(Stop stop);
 
-  const std::string original_;
-  const float threshold_;
+  std::string original_;
+  float threshold_;
   std::string sentence_;
   std::string prefix_;
   Phase phase_ = Phase::kVerifySentence;

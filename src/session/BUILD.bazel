@@ -306,6 +306,7 @@ mozc_cc_library(
         ":zenz_reading_correction",
         ":zenz_segment_projection",
         ":zenz_text_privacy_analyzer",
+        ":zenz_verify_fixer",
         "//base:clock",
         "//base:util",
         "//composer",
