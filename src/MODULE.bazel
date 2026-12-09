@@ -351,8 +351,8 @@ http_archive(
     ],
 )
 
-# llama.cpp for the Zenz scorer's in-process inference on macOS. The same commit, archive and tokenizer patch as the
-# llama-server runtime (mac/installer/zenz_runtime/build_universal_runtime.zsh).
+# llama.cpp for the Zenz scorer's in-process inference on macOS, with the Zenz tokenizer patch. Pinned in
+# zenz_runtime/llama_runtime.lock.json (macos), checked by tools/zenz_runtime/runtime_lock.py.
 LLAMA_CPP_COMMIT = "620d2225cc436ab0b001e3200e590e3b286ef9ab"
 
 http_archive(

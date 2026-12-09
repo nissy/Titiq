@@ -144,7 +144,7 @@ class ZenzLiveCorrector {
   // Clears queued request/result. Requests interruption of in-flight
   // transport I/O without setting sticky RequestStop(). Result publication
   // is additionally guarded by the submission epoch. Cancellation of the
-  // llama-server's own compute is not guaranteed.
+  // model's own compute is not guaranteed.
   void CancelPending();
 
   // Returns the latest result only if its generation matches.

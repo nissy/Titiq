@@ -18,37 +18,21 @@ class SocketParsingTest(unittest.TestCase):
         sample = (
             "11 1 /Applications/Mozc.app/Mozc\n"
             "80 11 /tmp/mozc_zenz_scorer\n"
-            "81 80 /tmp/mozc_zenz_guard\n"
-            "82 81 /tmp/llama-server\n"
+            "81 80 /tmp/child\n"
             "83 1 /usr/bin/curl\n"
         )
-        self.assertEqual(set(sockets.parse_process_tree(sample, 80)), {80, 81, 82})
+        self.assertEqual(set(sockets.parse_process_tree(sample, 80)), {80, 81})
         self.assertNotIn(83, sockets.parse_process_tree(sample, 80))
 
     def test_lsof_parsing(self):
         sample = (
             "p80\ncmozc_zenz_scorer\nf3\nn127.0.0.1:50100\n"
-            "p82\ncllama-server\nf9\nn127.0.0.1:50100->127.0.0.1:50102\n"
+            "p81\ncchild\nf9\nn127.0.0.1:50100->127.0.0.1:50102\n"
         )
         self.assertEqual(sockets.parse_lsof_names(sample), [
             (80, "127.0.0.1:50100"),
-            (82, "127.0.0.1:50100->127.0.0.1:50102"),
+            (81, "127.0.0.1:50100->127.0.0.1:50102"),
         ])
-
-    def test_strict_loopback(self):
-        for name in ("127.0.0.1:5090", "127.0.0.1:5090->127.0.0.1:5091",
-                     "[::1]:5000", "[::1]:5000->[::1]:5001"):
-            with self.subTest(name=name):
-                self.assertIsNone(sockets.validate_loopback_name(name))
-
-    def test_external_and_wildcard_fail_closed(self):
-        for name in (
-            "0.0.0.0:8080", "*:8080", "127.0.0.1:9000->8.8.8.8:443",
-            "192.168.0.1:9000", "[::]:8080", "[::ffff:127.0.0.1]:8080",
-            "not-an-ip", "127.0.0.1:80->example.com:443",
-        ):
-            with self.subTest(name=name):
-                self.assertIsNotNone(sockets.validate_loopback_name(name))
 
 
 class SourceGateTest(unittest.TestCase):
@@ -63,12 +47,12 @@ class SourceGateTest(unittest.TestCase):
             for folder in source_gate.ROOTS:
                 (root / folder).mkdir(parents=True, exist_ok=True)
             windows = root / "src/zenz_scorer/main.cc"
-            macos = root / "src/zenz_scorer/main_posix.cc"
+            macos = root / "src/zenz_scorer/main_mac.cc"
             windows.write_text("::socket(AF_INET, SOCK_STREAM, 0);\n", encoding="utf-8")
             macos.write_text("::socket(AF_INET, SOCK_STREAM, 0);\n", encoding="utf-8")
             violations, _ = source_gate.check_source(root)
             self.assertFalse(any("src/zenz_scorer/main.cc:" in item for item in violations))
-            self.assertTrue(any("src/zenz_scorer/main_posix.cc:" in item for item in violations))
+            self.assertTrue(any("src/zenz_scorer/main_mac.cc:" in item for item in violations))
 
     def test_platform_mapping_change_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -79,7 +63,7 @@ class SourceGateTest(unittest.TestCase):
             build.write_text('''mozc_cc_binary(
     name = "mozc_zenz_scorer",
     srcs = select({
-        "@platforms//os:macos": ["main_posix.cc"],
+        "@platforms//os:macos": ["main_mac.cc"],
         "@platforms//os:windows": ["main.cc", "header.h"],
     }),
 )
@@ -87,7 +71,7 @@ class SourceGateTest(unittest.TestCase):
             violations, _ = source_gate.check_source(root)
             self.assertFalse(any("entrypoint contract missing" in v for v in violations))
             build.write_text(build.read_text(encoding="utf-8").replace(
-                '"@platforms//os:macos": ["main_posix.cc"]',
+                '"@platforms//os:macos": ["main_mac.cc"]',
                 '"@platforms//os:macos": ["main.cc"]'), encoding="utf-8")
             violations, _ = source_gate.check_source(root)
             self.assertTrue(any("entrypoint contract missing" in v for v in violations))
@@ -97,7 +81,7 @@ class SourceGateTest(unittest.TestCase):
     name = "mozc_zenz_scorer",
     srcs = select({
         "@platforms//os:linux": ["main_posix.cc"],
-        "@platforms//os:macos": ["main_posix.cc"],
+        "@platforms//os:macos": ["main_mac.cc"],
         "@platforms//os:windows": ["main.cc", "header.h"],
     }),
 )
@@ -115,7 +99,7 @@ class SourceGateTest(unittest.TestCase):
         )
 
         wrong_macos = valid.replace(
-            '"@platforms//os:macos": ["main_posix.cc"]',
+            '"@platforms//os:macos": ["main_mac.cc"]',
             '"@platforms//os:macos": ["main.cc"]',
         )
         self.assertIsNone(

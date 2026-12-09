@@ -107,14 +107,11 @@ jobs:
           set -euo pipefail
           python3 build_tools/update_deps.py
 
-      - name: Build and stage source-pinned Universal Zenz runtime
+      - name: Stage the pinned Zenz model
         shell: /bin/zsh {0}
         run: |
           set -euo pipefail
-          RUNTIME="$RUNNER_TEMP/mozcot-zenz-installable-candidate-runtime"
-          test ! -e "$RUNTIME"
-          src/mac/installer/zenz_runtime/build_universal_runtime.zsh "$RUNTIME"
-          src/mac/installer/zenz_runtime/stage_runtime_assets.zsh "$RUNTIME"
+          src/mac/installer/zenz_runtime/stage_model.zsh
 
       - name: Build separate installable candidate PKG (never install in CI)
         working-directory: ./src
@@ -132,7 +129,7 @@ jobs:
             //mac:package \
             --verbose_failures
 
-      - name: Capture package and source-build contract
+      - name: Capture package
         shell: /bin/zsh {0}
         run: |
           set -euo pipefail
@@ -142,10 +139,7 @@ jobs:
           test ! -e "$OUT/$RELEASE_FILE"
           install -m 0644 src/bazel-bin/mac/Mozc.pkg \
             "$OUT/$RELEASE_FILE"
-          install -m 0644 src/mac/installer/zenz_runtime/BUILD-CONTRACT.txt \
-            "$OUT/BUILD-CONTRACT.txt"
           PKG_SHA="$(/usr/bin/shasum -a 256 "$OUT/$RELEASE_FILE" | /usr/bin/awk '{print $1}')"
-          CONTRACT_SHA="$(/usr/bin/shasum -a 256 "$OUT/BUILD-CONTRACT.txt" | /usr/bin/awk '{print $1}')"
           {
             echo "source_commit=$GITHUB_SHA"
             echo "release_version=$EXPECTED_RELEASE_VERSION"
@@ -153,7 +147,6 @@ jobs:
             echo "package_format=pkg"
             echo "release_filename=$RELEASE_FILE"
             echo "package_sha256=$PKG_SHA"
-            echo "build_contract_sha256=$CONTRACT_SHA"
             echo "candidate_type=explicit-installable-unsigned-release-candidate"
           } > "$OUT/ARTIFACT-CONTRACT.txt"
           cat "$OUT/ARTIFACT-CONTRACT.txt"
@@ -163,7 +156,6 @@ jobs:
         run: |
           set -euo pipefail
           OUT="$GITHUB_WORKSPACE/installable-candidate"
-          MOZCOT_ZENZ_EXPECTED_CONTRACT="$OUT/BUILD-CONTRACT.txt" \
           MOZCOT_ZENZ_VERIFY_BAZEL_ROOT="$HOME/.cache/bazel_mozcot_zenz_installable_candidate" \
             src/mac/installer/zenz_runtime/verify_release_package.zsh \
             "$OUT/$RELEASE_FILE" \
@@ -232,7 +224,6 @@ jobs:
           name: mozcot-macos-universal-unsigned-candidate-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             installable-candidate/${{ steps.resolve_artifact.outputs.filename }}
-            installable-candidate/BUILD-CONTRACT.txt
             installable-candidate/ARTIFACT-CONTRACT.txt
             installable-candidate/PREINSTALL-AUDIT.txt
             installable-candidate/arm64-audit.txt
@@ -307,7 +298,6 @@ jobs:
         run: |
           set -euo pipefail
           OUT="$GITHUB_WORKSPACE/installable-candidate"
-          MOZCOT_ZENZ_EXPECTED_CONTRACT="$OUT/BUILD-CONTRACT.txt" \
           MOZCOT_ZENZ_VERIFY_BAZEL_ROOT="$HOME/.cache/bazel_mozcot_zenz_installable_intel_verify" \
             src/mac/installer/zenz_runtime/verify_release_package.zsh \
             "$OUT/$RELEASE_FILE" \

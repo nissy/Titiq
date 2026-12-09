@@ -20,12 +20,13 @@ This product includes third-party software and model files.
 - Source repository URL: https://github.com/ggml-org/llama.cpp
 - Source tag: v0.7.0
 - Source commit: 620d2225cc436ab0b001e3200e590e3b286ef9ab
-- Included executable: llama-server (macOS Universal, arm64 and x86_64)
+- Included in: mozc_zenz_scorer (macOS Universal, arm64 and x86_64), statically linked
+- Modifications: the Mozcot tokenizer compatibility patch (patches/llama-vocab-gpt2-small-japanese-char.patch)
 - License: MIT License
-- Notes: Distributed as local inference runtime components used by the bundled Zenz GGUF model.
+- Notes: Runs the bundled Zenz GGUF model inside the scorer process.
 
 ## Privacy note
 
-Zenz live correction is designed to run locally. The bundled runtime is started as a local process and the HTTP inference endpoint is expected to bind to 127.0.0.1 only. User input is not intentionally sent to external servers by this feature.
+Zenz live correction is designed to run locally. The scorer runs the model in its own process and is reached only through a private per-user Unix-domain socket; it opens no network socket. User input is not intentionally sent to external servers by this feature.
 
 Left context is sanitized before being included in prompts; sensitive-looking context such as URLs, email addresses, file paths, tokens, and long numeric identifiers is rejected before prompt construction.

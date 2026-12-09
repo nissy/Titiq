@@ -53,44 +53,11 @@ jobs:
         run: |
           python3 build_tools/update_deps.py
 
-      - name: Build formal Universal Zenz runtime from pinned source
+      - name: Stage the pinned Zenz model
         shell: /bin/zsh {0}
         run: |
           set -euo pipefail
-
-          RUNTIME="$RUNNER_TEMP/mozcot-zenz-formal-runtime"
-          rm -rf "$RUNTIME"
-
-          src/mac/installer/zenz_runtime/build_universal_runtime.zsh \
-            "$RUNTIME"
-
-          test -f "$RUNTIME/llama-server"
-          test -f "$RUNTIME/BUILD-CONTRACT.txt"
-          test -f "$RUNTIME/models/zenz-v3.2-small-Q5_K_M.gguf"
-
-          echo "===== FORMAL RUNTIME CONTRACT ====="
-          cat "$RUNTIME/BUILD-CONTRACT.txt"
-
-          echo "===== FORMAL RUNTIME IDENTITIES ====="
-          /usr/bin/shasum -a 256 \
-            "$RUNTIME/llama-server" \
-            "$RUNTIME/BUILD-CONTRACT.txt" \
-            "$RUNTIME/models/zenz-v3.2-small-Q5_K_M.gguf"
-
-      - name: Stage formal runtime
-        shell: /bin/zsh {0}
-        run: |
-          set -euo pipefail
-
-          RUNTIME="$RUNNER_TEMP/mozcot-zenz-formal-runtime"
-
-          src/mac/installer/zenz_runtime/stage_runtime_assets.zsh \
-            "$RUNTIME"
-
-          test -f src/mac/installer/zenz_runtime/llama-server
-          test -f src/mac/installer/zenz_runtime/BUILD-CONTRACT.txt
-          test -f \
-            src/mac/installer/zenz_runtime/models/zenz-v3.2-small-Q5_K_M.gguf
+          src/mac/installer/zenz_runtime/stage_model.zsh
 
       - name: Build exact formal Universal Zenz PKG
         working-directory: ./src
@@ -118,31 +85,18 @@ jobs:
             src/bazel-bin/mac/Mozc.pkg \
             "$ARTIFACT/Mozc_Zenz_Universal_formal_dev.pkg"
 
-          install \
-            -m 0644 \
-            src/mac/installer/zenz_runtime/BUILD-CONTRACT.txt \
-            "$ARTIFACT/BUILD-CONTRACT.txt"
-
           PACKAGE_SHA="$(
             /usr/bin/shasum -a 256 \
               "$ARTIFACT/Mozc_Zenz_Universal_formal_dev.pkg" |
             /usr/bin/awk '{print $1}'
           )"
 
-          CONTRACT_SHA="$(
-            /usr/bin/shasum -a 256 \
-              "$ARTIFACT/BUILD-CONTRACT.txt" |
-            /usr/bin/awk '{print $1}'
-          )"
-
           {
             echo "package_sha256=$PACKAGE_SHA"
-            echo "build_contract_sha256=$CONTRACT_SHA"
             echo "source_commit=$GITHUB_SHA"
           } > "$ARTIFACT/ARTIFACT-CONTRACT.txt"
 
           echo "Package SHA256       = $PACKAGE_SHA"
-          echo "BUILD-CONTRACT SHA256= $CONTRACT_SHA"
           cat "$ARTIFACT/ARTIFACT-CONTRACT.txt"
 
       - name: Verify exact package on Apple Silicon
@@ -152,7 +106,6 @@ jobs:
 
           ARTIFACT="$GITHUB_WORKSPACE/formal-package"
 
-          MOZCOT_ZENZ_EXPECTED_CONTRACT="$ARTIFACT/BUILD-CONTRACT.txt" \
           MOZCOT_ZENZ_VERIFY_BAZEL_ROOT="$HOME/.cache/bazel_mozcot_zenz_formal_pkg" \
             src/mac/installer/zenz_runtime/verify_release_package.zsh \
             "$ARTIFACT/Mozc_Zenz_Universal_formal_dev.pkg" \
@@ -169,7 +122,6 @@ jobs:
           name: mozcot-zenz-formal-universal-package
           path: |
             formal-package/Mozc_Zenz_Universal_formal_dev.pkg
-            formal-package/BUILD-CONTRACT.txt
             formal-package/ARTIFACT-CONTRACT.txt
             formal-package/arm64-audit.txt
           if-no-files-found: error
@@ -190,69 +142,6 @@ jobs:
           echo
           echo "===== ARM64 PACKAGE AUDIT ====="
           cat formal-package/arm64-audit.txt 2>/dev/null || true
-
-  verify_real_scorer_sigkill_noninterference:
-    name: Real scorer SIGKILL and unrelated worker (${{ matrix.arch }})
-    needs: build_and_verify_arm64
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-
-    steps:
-      - name: Checkout identical Mozcot commit
-        uses: actions/checkout@v6
-        with:
-          submodules: false
-          persist-credentials: false
-
-      - name: Download exact formal package
-        uses: actions/download-artifact@v6
-        with:
-          name: mozcot-zenz-formal-universal-package
-          path: formal-package
-
-      - name: Validate source, architecture, and package identity
-        shell: /bin/zsh {0}
-        run: |
-          set -euo pipefail
-          test "$(/usr/bin/uname -m)" = '${{ matrix.arch }}'
-          CONTRACT="formal-package/ARTIFACT-CONTRACT.txt"
-          PACKAGE="formal-package/Mozc_Zenz_Universal_formal_dev.pkg"
-          test -f "$CONTRACT" && test -f "$PACKAGE"
-          SOURCE_SHA="$(/usr/bin/awk -F= '$1 == "source_commit" {print $2}' "$CONTRACT")"
-          PACKAGE_SHA="$(/usr/bin/awk -F= '$1 == "package_sha256" {print $2}' "$CONTRACT")"
-          test "$SOURCE_SHA" = "$GITHUB_SHA"
-          test "${#PACKAGE_SHA}" -eq 64
-          test "$(/usr/bin/shasum -a 256 "$PACKAGE" | /usr/bin/awk '{print $1}')" = "$PACKAGE_SHA"
-          echo "SOURCE_AND_PKG_IDENTITY=PASS native=${{ matrix.arch }}"
-
-      - name: Test real scorer SIGKILL and unrelated worker noninterference
-        shell: /bin/zsh {0}
-        run: |
-          set -euo pipefail
-          CONTRACT="formal-package/ARTIFACT-CONTRACT.txt"
-          PACKAGE_SHA="$(/usr/bin/awk -F= '$1 == "package_sha256" {print $2}' "$CONTRACT")"
-          /usr/bin/python3 -B \
-            src/mac/installer/zenz_runtime/verify_dual_liveness_sigkill_ci.py \
-            --package formal-package/Mozc_Zenz_Universal_formal_dev.pkg \
-            --expected-sha256 "$PACKAGE_SHA" \
-            --output-root "$RUNNER_TEMP/pr3-real-scorer-sigkill"
-
-      - name: Upload SIGKILL verification summary
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: mozcot-pr3-real-scorer-sigkill-${{ matrix.arch }}
-          path: ${{ runner.temp }}/pr3-real-scorer-sigkill/result.json
-          if-no-files-found: warn
-          retention-days: 7
 
   verify_same_package_on_native_intel:
     name: Verify same formal PKG on native Intel
@@ -290,13 +179,6 @@ jobs:
               "$CONTRACT"
           )"
 
-          EXPECTED_CONTRACT_SHA="$(
-            /usr/bin/awk \
-              -F= \
-              '$1 == "build_contract_sha256" {print $2}' \
-              "$CONTRACT"
-          )"
-
           EXPECTED_SOURCE_COMMIT="$(
             /usr/bin/awk \
               -F= \
@@ -310,21 +192,12 @@ jobs:
             /usr/bin/awk '{print $1}'
           )"
 
-          ACTUAL_CONTRACT_SHA="$(
-            /usr/bin/shasum -a 256 \
-              "$ARTIFACT/BUILD-CONTRACT.txt" |
-            /usr/bin/awk '{print $1}'
-          )"
-
           echo "Expected package SHA = $EXPECTED_PACKAGE_SHA"
           echo "Actual package SHA   = $ACTUAL_PACKAGE_SHA"
-          echo "Expected contract SHA= $EXPECTED_CONTRACT_SHA"
-          echo "Actual contract SHA  = $ACTUAL_CONTRACT_SHA"
           echo "Expected source SHA  = $EXPECTED_SOURCE_COMMIT"
           echo "Checkout source SHA  = $GITHUB_SHA"
 
           test "$ACTUAL_PACKAGE_SHA" = "$EXPECTED_PACKAGE_SHA"
-          test "$ACTUAL_CONTRACT_SHA" = "$EXPECTED_CONTRACT_SHA"
           test "$GITHUB_SHA" = "$EXPECTED_SOURCE_COMMIT"
 
           /usr/bin/sw_vers
@@ -347,7 +220,6 @@ jobs:
 
           ARTIFACT="$GITHUB_WORKSPACE/formal-package"
 
-          MOZCOT_ZENZ_EXPECTED_CONTRACT="$ARTIFACT/BUILD-CONTRACT.txt" \
           MOZCOT_ZENZ_VERIFY_BAZEL_ROOT="$HOME/.cache/bazel_mozcot_zenz_intel_verify" \
             src/mac/installer/zenz_runtime/verify_release_package.zsh \
             "$ARTIFACT/Mozc_Zenz_Universal_formal_dev.pkg" \

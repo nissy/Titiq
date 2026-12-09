@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Observe packaged macOS Zenz scorer and descendants during a real inference.
 
+The scorer runs the model in its own process and is reached only through a
+Unix-domain socket, so any IPv4/IPv6 socket of it or of a descendant fails.
 This is a fail-closed sampled socket audit, NOT an OS firewall and NOT proof
 against a connection opened and closed between samples. Uses only macOS ps/lsof.
 Report contains process IDs and endpoints, never prompts or model output.
@@ -9,7 +11,6 @@ Report contains process IDs and endpoints, never prompts or model output.
 from __future__ import annotations
 
 import argparse
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -49,32 +50,6 @@ def parse_lsof_names(stdout: str) -> list[tuple[int, str]]:
     return names
 
 
-def endpoint_host(endpoint: str) -> str:
-    endpoint = endpoint.strip()
-    if endpoint.startswith("["):
-        closing = endpoint.find("]:")
-        if closing <= 0:
-            raise ValueError("malformed IPv6 endpoint")
-        return endpoint[1:closing]
-    if ":" not in endpoint:
-        raise ValueError("endpoint has no port")
-    return endpoint.rsplit(":", 1)[0]
-
-
-def validate_loopback_name(name: str) -> str | None:
-    """Return reason if any IP endpoint is non-loopback or unparseable."""
-    for endpoint in name.split("->"):
-        try:
-            host = endpoint_host(endpoint)
-            address = ipaddress.ip_address(host.split("%", 1)[0])
-        except ValueError:
-            return f"unparseable_ip_endpoint:{name}"
-        # Strict address contract. ::ffff:127.0.0.1 is not whitelisted.
-        if str(address) not in ("127.0.0.1", "::1"):
-            return f"nonloopback_ip_endpoint:{name}"
-    return None
-
-
 def scan_sockets(scorer_pid: int) -> tuple[dict[int, str], list[tuple[int, str]], list[str]]:
     errors: list[str] = []
     proc = subprocess.run(
@@ -97,9 +72,7 @@ def scan_sockets(scorer_pid: int) -> tuple[dict[int, str], list[tuple[int, str]]
     if any(pid not in tree for pid, _ in names):
         errors.append("unexpected_lsof_process")
     for pid, name in names:
-        reason = validate_loopback_name(name)
-        if reason is not None:
-            errors.append(f"pid={pid}:{reason}")
+        errors.append(f"pid={pid}:ip_socket:{name}")
     return tree, names, errors
 
 
@@ -109,8 +82,6 @@ def run_audit(scorer_pid: int, command: list[str], interval: float, report: Path
     seen_sockets: set[str] = set()
     samples = 0
     saw_scorer = False
-    saw_llama = False
-    saw_llama_listener = False
     result: int | None = None
 
     if sys.platform != "darwin":
@@ -136,10 +107,6 @@ def run_audit(scorer_pid: int, command: list[str], interval: float, report: Path
                 seen_processes.add(basename)
                 if pid == scorer_pid and basename in ("mozc_zenz_scorer", "mozc_zenz_score"):
                     saw_scorer = True
-                if basename == "llama-server":
-                    saw_llama = True
-                    if any(npid == pid and name.startswith("127.0.0.1:") for npid, name in names):
-                        saw_llama_listener = True
             seen_sockets.update(name for _, name in names)
             # Preserve all violations; no false success when lsof/ps fails.
             if errors:
@@ -158,10 +125,6 @@ def run_audit(scorer_pid: int, command: list[str], interval: float, report: Path
             child.wait()
     if not saw_scorer:
         errors.append("packaged_scorer_not_observed")
-    if not saw_llama:
-        errors.append("llama_server_not_observed")
-    if not saw_llama_listener:
-        errors.append("llama_loopback_listener_not_observed")
     if samples == 0:
         errors.append("no_samples")
     status = "FAIL" if errors else "PASS"

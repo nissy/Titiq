@@ -27,7 +27,7 @@ using ::mozc::zenz::ZenzWireRequestHeader;
 using ::mozc::zenz::ZenzWireResponseHeader;
 
 constexpr uint32_t kGeneration = 0x5A4E5A31;
-// This verifies one real scorer -> llama-server inference, not interactive
+// This verifies one real inference by the packaged scorer, not interactive
 // latency. Match the scorer's bounded maximum request deadline while keeping
 // generation minimal enough for slower hosted native runners.
 constexpr uint32_t kRequestTimeoutMsec = 30000;

@@ -1,9 +1,8 @@
 # llama.cpp (ggml and libllama), built by Bazel for the Zenz scorer.
 #
-# The source is the commit that the llama-server runtime is built from
-# (mac/installer/zenz_runtime/build_universal_runtime.zsh), with the same
-# tokenizer patch. This file follows what that builder's CMake configuration
-# compiles, for the parts the scorer needs:
+# The source is the pinned commit (zenz_runtime/llama_runtime.lock.json), with
+# the Zenz tokenizer patch. This file follows what llama.cpp's CMake build
+# compiles with the configuration below, for the parts the scorer needs:
 #
 #   BUILD_SHARED_LIBS=OFF  GGML_NATIVE=OFF  GGML_OPENMP=OFF  GGML_BLAS=OFF
 #   GGML_ACCELERATE=ON  GGML_LLAMAFILE=ON (llama.cpp's default)
@@ -11,11 +10,11 @@
 #
 #   GGML_METAL=ON  GGML_METAL_EMBED_LIBRARY=ON
 #
-# The CPU backend and, as in both slices of the runtime, the Metal backend
-# with its kernel sources embedded in the binary (Metal compiles them when the
-# backend starts). For arm64 the builder adds no architecture flags (Apple
-# clang's arm64 default applies); for its x86_64 cross-build CMake turns
-# every optional x86 instruction set off, so neither does this file.
+# The CPU backend and, in both slices, the Metal backend with its kernel
+# sources embedded in the binary (Metal compiles them when the backend
+# starts). For arm64 no architecture flags are added (Apple clang's arm64
+# default applies); for x86_64 every optional x86 instruction set stays off,
+# as in CMake's x86_64 cross-build from an Apple Silicon host.
 # apple_universal_binary builds both slices from here.
 
 load("@rules_cc//cc:cc_library.bzl", "cc_library")

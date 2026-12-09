@@ -563,7 +563,7 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
   }
 
   // The synchronous backend can monitor peer closure while it waits for
-  // llama-server. A disconnected client must not occupy the serial scorer.
+  // the model. A disconnected client must not occupy the serial scorer.
   request.peer_fd = client_fd;
   PosixZenzResponse response =
       backend_ ? backend_(request)

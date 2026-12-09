@@ -12,28 +12,10 @@ config_setting(
     },
 )
 
-exports_files(
-    ["llama-server"],
-    visibility = ["//mac/installer/zenz_runtime/checked:__pkg__"],
-)
-
-# The tokenizer patch is applied to the llama.cpp that Bazel builds too
-# (MODULE.bazel: llama_cpp).
+# The tokenizer patch is applied to the llama.cpp that Bazel builds for the
+# scorer (MODULE.bazel: llama_cpp). The Windows and Linux llama-server builds
+# use it too.
 exports_files(["patches/llama-vocab-gpt2-small-japanese-char.patch"])
-
-filegroup(
-    name = "llama_server",
-    srcs = select({
-        ":macos_with_runtime": [
-            "//mac/installer/zenz_runtime/checked:llama_server_checked",
-        ],
-        "//conditions:default": [],
-    }),
-    target_compatible_with = [
-        "@platforms//os:macos",
-    ],
-    visibility = ["//mac:__pkg__"],
-)
 
 filegroup(
     name = "model",
@@ -47,45 +29,9 @@ filegroup(
     visibility = ["//mac:__pkg__"],
 )
 
-filegroup(
-    name = "build_contract",
-    srcs = select({
-        ":macos_with_runtime": ["BUILD-CONTRACT.txt"],
-        "//conditions:default": [],
-    }),
-    target_compatible_with = [
-        "@platforms//os:macos",
-    ],
-    visibility = ["//mac:__pkg__"],
-)
-
 # Keep the cross-platform scorer target itself architecture-agnostic. The
 # macOS packaging layer is responsible for producing one same-path Universal
 # executable for the final app bundle.
-apple_universal_binary(
-    name = "mozc_zenz_guard_macos_universal",
-    binary = "//zenz_scorer:mozc_zenz_guard",
-    forced_cpus = [
-        "x86_64",
-        "arm64",
-    ],
-    minimum_deployment_os_version = "12.0",
-    minimum_os_version = "12.0",
-    platform_type = "macos",
-    tags = ["manual"],
-    target_compatible_with = ["@platforms//os:macos"],
-)
-
-genrule(
-    name = "mozc_zenz_guard_runtime",
-    srcs = [":mozc_zenz_guard_macos_universal"],
-    outs = ["mozc_zenz_guard"],
-    cmd = "/bin/cp $< $@ && /bin/chmod 0755 $@",
-    tags = ["manual"],
-    target_compatible_with = ["@platforms//os:macos"],
-    visibility = ["//mac:__pkg__"],
-)
-
 apple_universal_binary(
     name = "mozc_zenz_scorer_macos_universal",
     binary = "//zenz_scorer:mozc_zenz_scorer",

@@ -134,7 +134,12 @@ cmd_build() {
   # Not `| grep -q`: it would end the pipe early and fail it (pipe_fail).
   local payload
   payload=$(pkgutil --payload-files $built)
-  [[ $payload == *ZenzRuntime/llama-server* ]] || die "the package has no Zenz runtime"
+  [[ $payload == *ZenzRuntime/mozc_zenz_scorer* &&
+     $payload == *ZenzRuntime/models/zenz-v3.2-small-Q5_K_M.gguf* ]] ||
+    die "the package has no Zenz runtime"
+  # The scorer runs the model in its own process.
+  [[ $payload != *ZenzRuntime/llama-server* && $payload != *ZenzRuntime/mozc_zenz_guard* ]] ||
+    die "the package still has llama-server or mozc_zenz_guard"
   check_signatures $built
 
   local version commit out

@@ -45,8 +45,6 @@ def read_lock(root: pathlib.Path) -> dict:
                 f"{platform} invalid source tag/commit")
         for field in ("patched_vocab_sha256",):
             require(bool(SHA.fullmatch(data[platform][field])), f"{platform}.{field} invalid")
-    require(bool(SHA.fullmatch(data["macos"]["patched_main_sha256"])),
-            "macos patched main hash invalid")
     require(bool(SHA.fullmatch(data["macos"]["source_archive_sha256"])),
             "invalid macOS source archive hash")
     for name, p in data["patches"].items():
@@ -141,7 +139,6 @@ def rules(data: dict) -> list[Rule]:
     w, m, p, model = data["windows"], data["macos"], data["patches"], data["model"]
     wc = "src/win32/installer/zenz_runtime/WINDOWS_ZENZ_RUNTIME_CONTRACT.md"
     wn = "src/win32/installer/zenz_runtime/licenses/THIRD_PARTY_NOTICES.md"
-    mac = "src/mac/installer/zenz_runtime/"
     wb = ".github/workflows/windows.yaml"
     wl = ".github/scripts/windows_zenz_arm64_installer_lifecycle_audit.ps1"
     tag, commit = w["upstream"]["tag"], w["upstream"]["commit"]
@@ -169,50 +166,24 @@ def rules(data: dict) -> list[Rule]:
         Rule(wn, "Windows notices upstream tag in prose", r'(?P<prefix>Source is pinned to upstream )(?P<value>[^;\r\n]+)(?P<suffix>; MSI installed-lifecycle validation)', tag),
     ]
     mt, mc = m["upstream"]["tag"], m["upstream"]["commit"]
-    mp, mv, md, mm = (p["tokenizer"]["sha256"], m["patched_vocab_sha256"],
-                      p["dual_liveness"]["sha256"], m["patched_main_sha256"])
-    build = mac + "build_universal_runtime.zsh"
-    stage = mac + "stage_runtime_assets.zsh"
-    verify = mac + "verify_release_package.zsh"
+    mp, mv = p["tokenizer"]["sha256"], m["patched_vocab_sha256"]
+    mac = "src/mac/installer/zenz_runtime/"
+    # macOS builds llama.cpp with Bazel into the scorer (MODULE.bazel).
+    module = "src/MODULE.bazel"
+    r.append(assignment(module, "LLAMA_CPP_COMMIT", mc))
+    r.append(Rule(module, "macOS Bazel llama.cpp archive SHA",
+                  r'(?P<prefix>^http_archive\(\r?\n[ \t]*name = "llama_cpp",(?:\r?\n[^\r\n]*)*?\r?\n[ \t]*sha256 = ")'
+                  r'(?P<value>[0-9a-fA-F]{64})(?P<suffix>",)',
+                  m["source_archive_sha256"]))
+    stage = mac + "stage_model.zsh"
     for var, v in [
-        ("LLAMA_TAG", mt), ("LLAMA_COMMIT", mc),
-        ("LLAMA_ARCHIVE_SHA256", m["source_archive_sha256"]),
-        ("PATCH_SHA256", mp.lower()), ("PATCHED_SOURCE_SHA256", mv),
-        ("DUAL_LIVENESS_PATCH_SHA256", md.lower()), ("DUAL_LIVENESS_MAIN_SHA256", mm),
         ("MODEL_REPOSITORY", model["repository"]), ("MODEL_REVISION", model["revision"]),
         ("MODEL_REMOTE_FILE", model["remote_file"]), ("MODEL_OUTPUT_FILE", model["file"]),
         ("MODEL_SHA256", model["sha256"].lower()),
-        ("MINIMUM_MACOS", m["minimum_os"]),
-    ]:
-        r.append(assignment(build, var, v))
-    r.append(Rule(build, "macOS build-info short commit",
-                  r'(?P<prefix>\x27LLAMA_COMMIT = \")(?P<value>[0-9a-fA-F]{7})(?P<suffix>\"\x27)',
-                  mc[:7], 2))
-    for var, v in [
-        ("EXPECTED_LLAMA_TAG", mt), ("EXPECTED_LLAMA_COMMIT", mc),
-        ("EXPECTED_PATCH_SHA256", mp.lower()), ("EXPECTED_PATCHED_SOURCE_SHA256", mv),
-        ("EXPECTED_DUAL_LIVENESS_PATCH_SHA256", md.lower()), ("EXPECTED_PATCHED_LLAMA_MAIN_SHA256", mm),
-        ("EXPECTED_MODEL_REPOSITORY", model["repository"]),
-        ("EXPECTED_MODEL_REVISION", model["revision"]),
-        ("EXPECTED_MODEL_REMOTE_FILE", model["remote_file"]),
-        ("EXPECTED_MODEL_OUTPUT_FILE", model["file"]),
-        ("EXPECTED_MODEL_SHA256", model["sha256"].lower()),
-        ("EXPECTED_MINIMUM_MACOS", m["minimum_os"]),
-        ("EXPECTED_ARCHITECTURES", m["architectures"]),
     ]:
         r.append(assignment(stage, var, v))
-    for var, v in [
-        ("EXPECTED_LLAMA_TAG", mt), ("EXPECTED_LLAMA_COMMIT", mc),
-        ("EXPECTED_PATCH_SHA", mp.lower()), ("EXPECTED_PATCHED_SOURCE_SHA", mv),
-        ("EXPECTED_DUAL_LIVENESS_PATCH_SHA", md.lower()),
-        ("EXPECTED_PATCHED_LLAMA_MAIN_SHA", mm),
-        ("EXPECTED_MODEL_REPOSITORY", model["repository"]),
-        ("EXPECTED_MODEL_REVISION", model["revision"]),
-        ("EXPECTED_MODEL_SHA", model["sha256"].lower()),
-        ("EXPECTED_MINIMUM_MACOS", m["minimum_os"]),
-        ("EXPECTED_ARCHITECTURES", m["architectures"]),
-    ]:
-        r.append(assignment(verify, var, v))
+    r.append(assignment(mac + "verify_release_package.zsh", "EXPECTED_MODEL_SHA",
+                        model["sha256"].lower()))
     # The macOS README is documentation only; do not rewrite the full content
     # automatically.  Require pinned source identity to match, however.
     mr = mac + "README.md"

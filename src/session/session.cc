@@ -244,7 +244,7 @@ constexpr uint32_t kMaxZenzLiveCorrectionTimeoutMsec = 1000;
 
 // This is not the model inference timeout.  It is the maximum time the session
 // keeps polling the async worker after the request has been submitted.  Cold
-// start may include scorer process launch, pipe creation, llama-server startup,
+// start may include scorer process launch, pipe creation, model loading,
 // ready probing, and then the actual completion request.  Since this path is
 // async, a longer poll window does not block the IME thread.
 constexpr uint32_t kZenzLiveCorrectionAsyncWaitMsec = 3000;

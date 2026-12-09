@@ -939,8 +939,8 @@ void RunSteps(NSArray *steps) {
   }
 }
 
-// A Zenz runtime staged by verify.zsh from the build output (scorer, guard,
-// llama-server and model in one folder). Nothing installed is used.
+// A Zenz runtime staged by verify.zsh from the build output (the scorer and
+// the model in one folder). Nothing installed is used.
 std::string g_zenz_runtime;
 NSTask *g_scorer;
 

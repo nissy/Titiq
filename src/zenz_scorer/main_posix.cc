@@ -4,28 +4,17 @@
 #include <iostream>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
-#if defined(__APPLE__)
-#include <limits.h>
-#include <mach-o/dyld.h>
-#elif defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__)
 #include <unistd.h>
 #else
-#error "Zenz POSIX scorer requires macOS or desktop Linux"
+#error "Zenz POSIX scorer requires desktop Linux (macOS uses main_mac.cc)"
 #endif
 
 #include "zenz/zenz_unix_socket_path.h"
-#include "zenz_scorer/posix_runtime.h"
-
-#if defined(MOZC_ZENZ_EMBEDDED_LLAMA)
-#include "zenz_scorer/llama_verifier.h"
-#endif
-
-#if defined(__linux__) && !defined(__ANDROID__)
 #include "zenz_scorer/linux_inference_threads.h"
-#endif
+#include "zenz_scorer/posix_runtime.h"
 
 namespace {
 
@@ -49,22 +38,6 @@ std::string JoinPath(std::string_view directory, std::string_view name) {
 }
 
 std::string GetExecutablePath() {
-#if defined(__APPLE__)
-  uint32_t size = PATH_MAX;
-  std::vector<char> buffer(size, '\0');
-  if (_NSGetExecutablePath(buffer.data(), &size) != 0) {
-    buffer.assign(size, '\0');
-    if (_NSGetExecutablePath(buffer.data(), &size) != 0) {
-      return "";
-    }
-  }
-
-  char resolved[PATH_MAX] = {};
-  if (::realpath(buffer.data(), resolved) != nullptr) {
-    return resolved;
-  }
-  return buffer.data();
-#else
   // /proc/self/exe identifies the running binary, even if invoked via a
   // symlink. Grow the buffer rather than accepting a truncated result.
   for (size_t capacity = 256; capacity <= 65536; capacity *= 2) {
@@ -79,7 +52,6 @@ std::string GetExecutablePath() {
     }
   }
   return "";
-#endif
 }
 
 std::string DirectoryName(std::string_view path) {
@@ -104,47 +76,13 @@ mozc::zenz_scorer::PosixScorerRuntimeOptions LoadRuntimeOptions(
   options.llama_server.model_path =
       JoinPath(JoinPath(executable_directory, "models"), kModelFileName);
   options.llama_server.context_size = kDefaultContextSize;
-#if defined(__linux__) && !defined(__ANDROID__)
   options.llama_server.threads =
       mozc::zenz_scorer::GetLinuxInferenceThreads(kDefaultThreads);
-#else
-  options.llama_server.threads = kDefaultThreads;
-#endif
   // Mozcot uses one local scorer client. Retaining historical prompt states in
   // llama-server's global RAM cache causes memory growth during continuous IME
   // use. Request-level cache_prompt remains enabled for current-prefix reuse.
   options.llama_server.disable_global_prompt_cache = true;
   options.n_predict = kDefaultNPredict;
-#if defined(MOZC_ZENZ_EMBEDDED_LLAMA)
-  mozc::zenz_scorer::LlamaVerifierOptions verifier;
-  verifier.model_path = options.llama_server.model_path;
-  verifier.threads = options.llama_server.threads;
-#if defined(MOZCOT_VERIFY_INSTANCE)
-  // Checker builds only, for measuring: without the reuse of the shared
-  // beginning (MOZCOT_ZENZ_VERIFY_REUSE=0) and with another thread count.
-  if (const char* reuse = std::getenv("MOZCOT_ZENZ_VERIFY_REUSE");
-      reuse != nullptr && reuse[0] == '0') {
-    verifier.reuse_prefix = false;
-  }
-  if (const char* threads = std::getenv("MOZCOT_ZENZ_VERIFY_THREADS");
-      threads != nullptr && threads[0] >= '1' && threads[0] <= '9' &&
-      threads[1] == '\0') {
-    verifier.threads = threads[0] - '0';
-  }
-  // And on the CPU alone (MOZCOT_ZENZ_VERIFY_GPU=0), or with a GPU that
-  // fails to load (=fail) or to evaluate (=fail-decode), to test the change
-  // to the CPU.
-  if (const char* gpu = std::getenv("MOZCOT_ZENZ_VERIFY_GPU"); gpu != nullptr) {
-    const std::string_view value(gpu);
-    verifier.use_gpu = value != "0";
-    verifier.fail_gpu_for_test = value == "fail";
-    verifier.fail_gpu_decode_for_test = value == "fail-decode";
-  }
-#endif  // MOZCOT_VERIFY_INSTANCE
-  options.verify_backend =
-      mozc::zenz_scorer::CreateLlamaVerifyBackend(std::move(verifier),
-                                                 options.n_predict);
-#endif  // MOZC_ZENZ_EMBEDDED_LLAMA
   return options;
 }
 

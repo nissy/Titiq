@@ -68,7 +68,7 @@ repository. In the `signpath-test` environment, pin `SIGNPATH_PROBE_RUN_ID`,
   the exact same PKG SHA-256 and executes its native packaged-runtime probe.
   **Both jobs must pass** before any candidate is considered for publication.
 - The versioned PKG is uploaded as a **candidate-only** artifact, with
-  `ARTIFACT-CONTRACT.txt`, `BUILD-CONTRACT.txt`, and preinstall/arm64 audits.
+  `ARTIFACT-CONTRACT.txt` and preinstall/arm64 audits.
   The separate Intel evidence is also mandatory. The workflow does not install
   the PKG, sign/notarize it, create tags, or publish a GitHub Release.
 - The `macos.yaml` and `macos_zenz_formal_package_dual_native.yml` outputs

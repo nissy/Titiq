@@ -337,7 +337,7 @@ mozc_cc_test(
     ),
 )
 
-# Worker-only lifetime tests; never start llama-server or the installed IME.
+# Worker-only lifetime tests; never start a model or the installed IME.
 mozc_cc_test(
     name = "zenz_live_corrector_test",
     size = "small",
@@ -382,7 +382,7 @@ mozc_cc_binary(
 )
 
 # Exercises the real POSIX scorer socket server against the real session
-# transport without launching a model, guard, or installed IME.
+# transport without launching a model or the installed IME.
 mozc_cc_test(
     name = "zenz_posix_server_client_integration_test",
     size = "small",

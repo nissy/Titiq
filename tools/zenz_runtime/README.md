@@ -19,8 +19,9 @@ python -m unittest discover -s tools/zenz_runtime -p 'test_*.py' -v
 The check verifies the tracked Windows x64/ARM64 executable hashes and PE
 architectures, tracked model hash, tracked tokenizer and dual-liveness patches,
 and the current pinned versions/hashes in Windows CI, Windows lifecycle audit,
-Windows contract and notices, and three macOS build/staging/package scripts plus
-macOS source README.  It is **read-only**, runs on any Python 3.10+ system, and
+Windows contract and notices, the macOS Bazel llama.cpp pin (`MODULE.bazel`),
+the macOS model staging and package verification scripts, and the macOS source
+README.  It is **read-only**, runs on any Python 3.10+ system, and
 needs no external packages.
 
 ## Updating llama.cpp in a future change
@@ -31,7 +32,8 @@ needs no external packages.
    predecessor identity.  Never use moving `HEAD` as a release pin.
 2. Build Windows x64/ARM64 candidates separately, check native architecture,
    imports and CRT requirements, compare model outputs and latency against the
-   tracked version; run macOS universal/liveness tests when updating macOS.
+   tracked version; build and verify the macOS Universal scorer and package
+   when updating macOS.
    Only after these succeed, stage the tested binaries through a guarded process.
 3. Change the **current platform's** upstream and candidate hash entries in
    `src/zenz_runtime/llama_runtime.lock.json`.  Keep the unchanged platform's
@@ -77,11 +79,13 @@ approved merely because the lock and staged hashes match.
   not replace this end-to-end test.
 - The historical MSI upgrade baseline is separate from the current runtime and
   must remain pinned to the historical build.
-- The dual-liveness patch is active only on Apple platforms.  The Windows x64
-  build historically includes the source patch but does not activate its
-  conditional implementation; the ARM64 portable build does not apply it.
+- The dual-liveness patch is for llama-server, which macOS no longer ships
+  (the macOS scorer runs llama.cpp in its own process).  The Windows x64 build
+  historically includes the source patch but does not activate its
+  conditional implementation; the ARM64 portable build does not apply it; the
+  Linux overlay builds on it.
 - macOS generated Universal executables/PKGs are not tracked in this lock as
-  current files, and are separately audited against the stage/build contract.
+  current files; `verify_release_package.zsh` audits each package.
 - This initial migration uses **synchronized literal pins** in the existing
   consumers instead of changing executable build/install logic.  This is
   intentional to keep the first migration low-risk: the lock is the single
