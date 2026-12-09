@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
@@ -39,6 +40,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -2472,8 +2474,12 @@ bool ImmutableConverter::Viterbi(const ConversionOptions& options,
         continue;
       }
 
-      // Ensure no constraint.
-      DCHECK(rnode->constrained_prev == nullptr);
+      // Only the prototype's prefix search (FixPathForSurfacePrefix) puts a
+      // constraint here, to disable the node.
+      if (rnode->constrained_prev != nullptr) {
+        rnode->prev = nullptr;
+        continue;
+      }
 
       rnode->prev = bos_node;
       rnode->cost = bos_node->cost +
@@ -2563,6 +2569,159 @@ bool ImmutableConverter::Viterbi(const ConversionOptions& options,
     return false;
   }
 
+  return true;
+}
+
+ZenzProtoPrefixState& ZenzProtoPrefix() {
+  thread_local ZenzProtoPrefixState state;
+  return state;
+}
+
+namespace {
+
+// How many bytes of `prefix` a path matches after `value`, given `matched`
+// before it; the whole prefix once it is passed. -1 when `value` departs
+// from it.
+int AdvanceSurfacePrefix(absl::string_view prefix, int matched,
+                         absl::string_view value) {
+  const int size = static_cast<int>(prefix.size());
+  if (matched == size) {
+    return size;
+  }
+  const absl::string_view rest = prefix.substr(matched);
+  if (rest.starts_with(value)) {
+    return matched + static_cast<int>(value.size());
+  }
+  if (value.starts_with(rest)) {
+    return size;
+  }
+  return -1;
+}
+
+struct SurfacePrefixState {
+  int matched = 0;
+  int cost = 0;
+  const Node* prev = nullptr;
+  int prev_matched = 0;
+};
+
+}  // namespace
+
+bool ImmutableConverter::FixPathForSurfacePrefix(absl::string_view raw_prefix,
+                                                 size_t history_key_size,
+                                                 Lattice* lattice) const {
+  // Full and half width ASCII count as the same: the rewriters set the width
+  // afterwards.
+  const std::string prefix =
+      japanese_util::FullWidthAsciiToHalfWidthAscii(raw_prefix);
+  const size_t key_size = lattice->key().size();
+  const int prefix_size = static_cast<int>(prefix.size());
+  const Node* bos_node = lattice->bos_node();
+  // A forward search over (node, bytes of the prefix matched at its end):
+  // the least cost of reaching the node with that much matched.
+  std::unordered_map<const Node*, std::vector<SurfacePrefixState>> states;
+  auto relax = [&](const Node* node, const SurfacePrefixState& state) {
+    std::vector<SurfacePrefixState>& list = states[node];
+    for (SurfacePrefixState& s : list) {
+      if (s.matched == state.matched) {
+        if (state.cost < s.cost) s = state;
+        return;
+      }
+    }
+    list.push_back(state);
+  };
+  for (size_t pos = history_key_size; pos < key_size; ++pos) {
+    for (const Node* rnode : lattice->begin_nodes(pos)) {
+      if (rnode->prev == nullptr) {
+        continue;  // Not reachable in Viterbi.
+      }
+      const std::string value =
+          japanese_util::FullWidthAsciiToHalfWidthAscii(rnode->value);
+      for (const Node* lnode : lattice->end_nodes(pos)) {
+        if (rnode->constrained_prev != nullptr &&
+            rnode->constrained_prev != lnode) {
+          continue;
+        }
+        const int transition =
+            connector_.GetTransitionCost(lnode->rid, rnode->lid) +
+            rnode->wcost;
+        auto step = [&](int matched, int cost) {
+          const int next =
+              AdvanceSurfacePrefix(prefix, matched, value);
+          if (next < 0) return;
+          relax(rnode, {next, cost + transition, lnode, matched});
+        };
+        if (pos == history_key_size) {
+          // The start: BOS, or the history, whose path is its own.
+          if (lnode == bos_node || lnode->prev != nullptr) {
+            step(0, lnode->cost);
+          }
+          continue;
+        }
+        const auto it = states.find(lnode);
+        if (it == states.end()) continue;
+        for (const SurfacePrefixState& s : it->second) {
+          step(s.matched, s.cost);
+        }
+      }
+    }
+  }
+
+  const Node* eos_node = lattice->eos_node();
+  const Node* best = nullptr;
+  int best_cost = kVeryBigCost;
+  for (const Node* lnode : lattice->end_nodes(key_size)) {
+    const auto it = states.find(lnode);
+    if (it == states.end()) continue;
+    for (const SurfacePrefixState& s : it->second) {
+      if (s.matched != prefix_size) continue;
+      const int cost =
+          s.cost + connector_.GetTransitionCost(lnode->rid, eos_node->lid);
+      if (cost < best_cost) {
+        best_cost = cost;
+        best = lnode;
+      }
+    }
+  }
+  if (best == nullptr) {
+    return false;
+  }
+
+  // Walk back: the path, with the bytes matched at the end of each node.
+  std::vector<std::pair<const Node*, int>> path;
+  const Node* node = best;
+  int matched = prefix_size;
+  while (node != nullptr) {
+    const auto it = states.find(node);
+    if (it == states.end()) break;
+    const SurfacePrefixState* found = nullptr;
+    for (const SurfacePrefixState& s : it->second) {
+      if (s.matched == matched) found = &s;
+    }
+    if (found == nullptr) break;
+    path.emplace_back(node, matched);
+    matched = found->prev_matched;
+    node = found->prev;
+  }
+  std::reverse(path.begin(), path.end());
+
+  // Fix the nodes up to the one that completes the prefix.
+  absl::flat_hash_set<const Node*> fixed;
+  size_t fixed_end = history_key_size;
+  for (size_t i = 0; i < path.size(); ++i) {
+    fixed.insert(path[i].first);
+    fixed_end = path[i].first->end_pos;
+    if (path[i].second == prefix_size) break;
+  }
+  Node* disabled = lattice->NewNode();
+  disabled->prev = nullptr;
+  for (size_t pos = history_key_size; pos < fixed_end; ++pos) {
+    for (Node* rnode : lattice->begin_nodes(pos)) {
+      if (!fixed.contains(rnode)) {
+        rnode->constrained_prev = disabled;
+      }
+    }
+  }
   return true;
 }
 
@@ -3976,6 +4135,31 @@ bool ImmutableConverter::Convert(const ConversionOptions& options,
     if (!Viterbi(options, *segments, lattice)) {
       LOG(WARNING) << "viterbi failed";
       return false;
+    }
+    ZenzProtoPrefixState& proto = ZenzProtoPrefix();
+    if (!proto.prefix.empty()) {
+      const Segments::range conversion = segments->conversion_segments();
+      if (options.request_type == RequestType::CONVERSION &&
+          conversion.size() == 1 &&
+          conversion.front().segment_type() == Segment::FREE) {
+        const auto start = std::chrono::steady_clock::now();
+        const size_t history_key_size =
+            lattice->key().size() - conversion.front().key().size();
+        if (FixPathForSurfacePrefix(proto.prefix, history_key_size, lattice)) {
+          ++proto.applied;
+          if (!Viterbi(options, *segments, lattice)) {
+            LOG(WARNING) << "viterbi with the surface prefix failed";
+            return false;
+          }
+        } else {
+          ++proto.no_path;
+        }
+        proto.constrain_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now() - start)
+                                  .count();
+      } else {
+        ++proto.unsupported;
+      }
     }
   }
 
