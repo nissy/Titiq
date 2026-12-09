@@ -553,8 +553,6 @@ class Session {
   uint32_t zenz_live_generation_ = 0;
   // The scorer said it does not answer checks.
   bool zenz_verify_unsupported_ = false;
-  // Converting because of auto conversion's punctuation, not Space.
-  bool auto_converting_ = false;
   PendingZenzLiveCorrection pending_zenz_live_;
 
   struct PendingZenzFeedback {

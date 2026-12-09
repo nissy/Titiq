@@ -2647,9 +2647,10 @@ bool Session::SendKey(commands::Command* command) {
   pending_command_sequence_key_.clear();
   command_sequence_waits_for_reconversion_ = false;
   if (pending_zenz_live_.space) {
-    // A key while Space waits for Zenz: the composition is what is shown,
-    // and the key acts on it.
-    CancelPendingZenzLiveCorrection();
+    // A key while Space waits for Zenz: Space's conversion comes first, as
+    // Mozc's, and the key acts on it as on any conversion.
+    commands::Command converted;
+    FinishZenzVerifyOnSpace(&converted, "", "zenz_verify_space_interrupted");
   }
   UpdateTime();
   UpdatePreferences(command);
@@ -8584,7 +8585,7 @@ bool Session::MaybeStartZenzVerifyOnSpace(
     const bool show_candidate_window) {
   const config::Config& config = context_->GetConfig();
   if (!config.use_zenz_live_correction() || config.use_live_conversion() ||
-      zenz_verify_unsupported_ || auto_converting_) {
+      zenz_verify_unsupported_) {
     return false;
   }
   if (context_->state() != ImeContext::COMPOSITION) {
@@ -10224,11 +10225,7 @@ bool Session::InsertCharacter(commands::Command* command) {
   SetSessionState(ImeContext::COMPOSITION, context_.get());
   if (CanStartAutoConversion(key)) {
     CancelPendingLiveConversion();
-    // Zenz's check is for Space: the punctuation converts at once.
-    auto_converting_ = true;
-    const bool result = Convert(command);
-    auto_converting_ = false;
-    return result;
+    return Convert(command);
   }
 
   composition_holds_passive_suggestion_ = false;

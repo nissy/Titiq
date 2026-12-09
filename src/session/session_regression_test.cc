@@ -904,10 +904,18 @@ TEST_F(SessionRegressionTest, PunctuationModeDoesNotScheduleLiveConversion) {
   EXPECT_FALSE(command.output().has_callback());
 
   InsertCharacterChars(".", &command);
-  EXPECT_EQ(session_->context().state(), session::ImeContext::CONVERSION);
   EXPECT_FALSE(command.output().live_conversion());
   EXPECT_FALSE(command.output().live_conversion_pending());
-  EXPECT_FALSE(command.output().has_callback());
+  // The punctuation converts as Space does: with Zenz's check, whose only
+  // callback is Zenz's.
+  if (command.output().has_callback()) {
+    EXPECT_EQ(session_->context().state(), session::ImeContext::COMPOSITION);
+    EXPECT_TRUE(command.output().zenz_live_correction_pending());
+    EXPECT_EQ(command.output().callback().session_command().type(),
+              commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
+  } else {
+    EXPECT_EQ(session_->context().state(), session::ImeContext::CONVERSION);
+  }
 }
 
 TEST_F(SessionRegressionTest, PunctuationModeInvalidatesPendingLiveConversion) {

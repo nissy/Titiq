@@ -29877,7 +29877,7 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceShowsTheFixedConversion) {
             "zenz_verify_space_fixed");
 }
 
-TEST_F(SessionTest, ZenzVerifyOnSpaceKeyWhileWaitingActsOnComposition) {
+TEST_F(SessionTest, ZenzVerifyOnSpaceKeyWhileWaitingActsOnConversion) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
   Session session(engine);
@@ -29892,10 +29892,9 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceKeyWhileWaitingActsOnComposition) {
 
   commands::Command command;
   InsertCharacterChars("aiueo", &session, &command);
-  Segments mozc;
-  SetAiueo(&mozc);
   EXPECT_CALL(*converter, StartConversion(_, _))
-      .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+      .WillRepeatedly(DoAll(
+          SetArgPointee<1>(OneSegment("あいうえお", "藍上尾")), Return(true)));
   auto calls = std::make_shared<std::atomic<int>>(0);
   session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
       std::make_unique<ZenzVerifyAnswerClient>(calls));
@@ -29905,12 +29904,13 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceKeyWhileWaitingActsOnComposition) {
   ASSERT_TRUE(command.output().has_callback());
   const commands::SessionCommand waiting =
       command.output().callback().session_command();
-  // Enter while waiting commits the composition shown.
+  // Enter while waiting commits Space's conversion, Mozc's: a fast Space and
+  // Enter does what it did without Zenz.
   command.Clear();
   command.mutable_input()->mutable_key()->set_special_key(
       commands::KeyEvent::ENTER);
   ASSERT_TRUE(session.SendKey(&command));
-  EXPECT_EQ(command.output().result().value(), "あいうえお");
+  EXPECT_EQ(command.output().result().value(), "藍上尾");
   // The late callback changes nothing.
   ASSERT_TRUE(ZenzNameProxySendSessionCallback(&session, waiting, &command));
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
