@@ -1335,3 +1335,35 @@ mozc_cc_test(
         "//testing:mozctest",
     ],
 )
+
+# Measures ZenzVerifyFixer with the product's converter and scorer client
+# (tools/zenz_verify_proto/run.py --product).
+mozc_cc_binary(
+    name = "zenz_verify_eval_main",
+    testonly = True,
+    srcs = ["zenz_verify_eval_main.cc"],
+    deps = [
+        ":session",
+        ":zenz_confidence_gate",
+        ":zenz_prompt_builder",
+        ":zenz_verify_fixer",
+        "//base:init_mozc",
+        "//base:system_util",
+        "//base:util",
+        "//base/file:temp_dir",
+        "//composer",
+        "//composer:table",
+        "//converter:converter_interface",
+        "//converter:segments",
+        "//converter:surface_prefix_constraint",
+        "//engine",
+        "//engine:eval_engine_factory",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//request:conversion_request",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+    ],
+)
