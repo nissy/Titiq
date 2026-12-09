@@ -68,7 +68,7 @@
 #include "session/zenz_confidence_gate.h"
 #include "session/zenz_client_factory.h"
 #include "session/zenz_context_assembler.h"
-#include "session/zenz_chunk_planner.h"
+#include "session/zenz_output_validator.h"
 #include "session/zenz_prompt_builder.h"
 #include "session/zenz_text_privacy_analyzer.h"
 #include "transliteration/transliteration.h"
@@ -153,38 +153,6 @@ std::string ZenzBool(bool value) {
   return value ? "true" : "false";
 }
 
-std::string ZenzSafeDebugReason(absl::string_view debug) {
-  if (debug.empty()) {
-    return "";
-  }
-
-  // The scorer is a local helper process, but the response still crosses a
-  // process boundary.  Never propagate arbitrary scorer-provided debug text to
-  // DebugView or client-visible Output fields.  Keep only short symbolic ASCII
-  // reason strings.  Anything else is collapsed to a generic marker.
-  constexpr size_t kMaxSafeDebugReasonBytes = 80;
-
-  if (debug.size() > kMaxSafeDebugReasonBytes) {
-    return "external_debug";
-  }
-
-  for (const unsigned char c : debug) {
-    const bool safe =
-        ('a' <= c && c <= 'z') ||
-        ('A' <= c && c <= 'Z') ||
-        ('0' <= c && c <= '9') ||
-        c == '_' ||
-        c == '-' ||
-        c == '.';
-
-    if (!safe) {
-      return "external_debug";
-    }
-  }
-
-  return std::string(debug);
-}
-
 // Debug-only: says why an eligible live conversion was not sent to Zenz, so
 // that a measurement can tell it from a rejected Zenz result. The reason is a
 // fixed symbolic string; it never carries the user's text.
@@ -194,53 +162,6 @@ void SetZenzNotSentReason(absl::string_view reason,
     command->mutable_output()->set_zenz_live_correction_debug(
         std::string(reason));
   }
-}
-
-// Reverse-conversion anchors are cached per Zenz request when multiple
-// feedback candidates are inspected.  Nothing calls this on the OFF path.
-struct ZenzStrictReadingCache {
-  std::optional<std::string> normalized_key_reading;
-};
-
-ZenzValidationResult ValidateZenzStrictReading(
-    EngineConverterInterface* converter, absl::string_view key,
-    absl::string_view candidate_value,
-    ZenzStrictReadingCache* shared_cache = nullptr) {
-  if (candidate_value == key) {
-    return ZenzOutputValidator::ValidateReadingPreservation(key, "", key);
-  }
-
-  std::string candidate_reading;
-  if (converter == nullptr ||
-      !converter->GetReadingText(candidate_value, &candidate_reading)) {
-    return ZenzOutputValidator::ValidateReadingPreservation(key, "", "");
-  }
-  if (candidate_reading == key) {
-    return ZenzOutputValidator::ValidateReadingPreservation(
-        key, "", candidate_reading);
-  }
-
-  ZenzStrictReadingCache local_cache;
-  ZenzStrictReadingCache* cache =
-      shared_cache != nullptr ? shared_cache : &local_cache;
-  if (!cache->normalized_key_reading.has_value()) {
-    std::string reading;
-    if (!converter->GetReadingText(key, &reading)) {
-      reading.clear();
-    }
-    cache->normalized_key_reading = std::move(reading);
-  }
-  if (candidate_reading == *cache->normalized_key_reading &&
-      !candidate_reading.empty()) {
-    return ZenzOutputValidator::ValidateReadingPreservation(
-        key, *cache->normalized_key_reading, candidate_reading);
-  }
-
-  // The Mozc baseline is a safe display fallback, not a reading authority:
-  // it may itself omit part of the typed text.  Accepting its reverse reading
-  // as an independent anchor would defeat the purpose of strict mode.
-  return ZenzOutputValidator::ValidateReadingPreservation(
-      key, *cache->normalized_key_reading, candidate_reading);
 }
 
 // Maximum size of multiple undo stack.
@@ -283,7 +204,10 @@ constexpr uint32_t kDefaultLiveConversionMinKeyLength = 2;
 constexpr uint32_t kMinLiveConversionMinKeyLength = 1;
 constexpr uint32_t kMaxLiveConversionMinKeyLength = 20;
 
-constexpr uint32_t kDefaultZenzLiveCorrectionDelayMsec = 700;
+// Live conversion shows Mozc's text this long before Zenz is asked to check
+// it. Fixed since the free-generation correction went away, at the default
+// the setting had (zenz_live_correction_delay_msec).
+constexpr uint32_t kZenzLiveCorrectionDelayMsec = 700;
 constexpr uint32_t kDefaultZenzLiveCorrectionTimeoutMsec = 180;
 constexpr uint32_t kDefaultZenzLiveCorrectionPollMsec = 24;
 // Space with live conversion off waits this long at most for Zenz's check
@@ -291,11 +215,7 @@ constexpr uint32_t kDefaultZenzLiveCorrectionPollMsec = 24;
 constexpr uint32_t kZenzVerifyOnSpaceWaitMsec = 80;
 constexpr uint32_t kZenzVerifyOnSpacePollMsec = 4;
 constexpr uint32_t kDefaultZenzLiveCorrectionMinKeyLength = 2;
-constexpr uint32_t kDefaultZenzDeferredPresentationTimeoutMsec = 300;
-constexpr uint32_t kMinZenzDeferredPresentationTimeoutMsec = 50;
-constexpr uint32_t kMaxZenzDeferredPresentationTimeoutMsec = 3000;
 constexpr uint32_t kMaxZenzLiveCorrectionRightContextLength = 128;
-constexpr uint32_t kMaxZenzLiveCorrectionDelayMsec = 5000;
 constexpr uint32_t kMaxZenzLiveCorrectionTimeoutMsec = 1000;
 
 // This is not the model inference timeout.  It is the maximum time the session
@@ -377,8 +297,8 @@ bool HasExplicitPostalCodeToken(absl::string_view key) {
   return false;
 }
 
-// A CANDIDATE_ONLY English surface is an explicit choice, even if an
-// asynchronous Zenz reply or automatically reused Zenz feedback proposes it.
+// A CANDIDATE_ONLY English surface is an explicit choice, even if Zenz's
+// fix proposes it.
 // Unlike the former guard, this does not prevent Japanese live conversion.
 bool IsCandidateOnlyAutomaticEnglishValue(
     const ImeContext& context, absl::string_view automatic_value) {
@@ -644,81 +564,6 @@ std::vector<ZenzBaselineSegment> BuildZenzAdoptionBaselineSegments(
     return {};
   }
   return {{std::string(full_key), std::string(full_value)}};
-}
-
-struct ZenzReverseLearningProjection {
-  std::vector<std::pair<std::string, std::string>> changed_segments;
-  std::vector<ZenzProjectedLearningSegment> projected_segments;
-};
-
-// A typing/spelling correction is learned only through an explicit candidate
-// selection. Turn every projected segment that touches a corrected reading
-// into a learning barrier, and drop the unpositioned changed-segment pairs.
-void ExcludeReadingCorrectionsFromZenzLearning(
-    absl::string_view key,
-    const std::vector<ReadingCorrectionSpan>& reading_corrections,
-    ZenzReverseLearningProjection* projection) {
-  projection->changed_segments.clear();
-  std::string joined_key;
-  for (const ZenzProjectedLearningSegment& segment :
-       projection->projected_segments) {
-    joined_key += segment.key;
-  }
-  if (joined_key != key) {
-    // Offsets cannot be proven, so nothing is safe to learn.
-    projection->projected_segments.clear();
-    return;
-  }
-  size_t key_offset = 0;
-  for (ZenzProjectedLearningSegment& segment : projection->projected_segments) {
-    if (OverlapsReadingCorrection(key_offset, segment.key.size(),
-                                  reading_corrections)) {
-      segment.needs_native_resolution = true;
-      segment.is_reranked = false;
-    }
-    key_offset += segment.key.size();
-  }
-}
-
-ZenzReverseLearningProjection BuildZenzReverseLearningSegmentsFromPreedit(
-    const commands::Preedit& preedit,
-    absl::string_view full_key,
-    absl::string_view full_value) {
-  const std::vector<ZenzBaselineSegment> baseline_segments =
-      BuildZenzBaselineSegmentsFromPreedit(preedit);
-  const ZenzSegmentProjection projection = ProjectZenzValueToMozcSegments(
-      baseline_segments, full_key, full_value);
-  if (!projection.success) {
-    return {};
-  }
-
-  ZenzReverseLearningProjection result;
-  result.projected_segments.reserve(projection.segments.size());
-  for (const ZenzProjectedSegment& segment : projection.segments) {
-    result.projected_segments.push_back(
-        {segment.key, segment.zenz_value, segment.changed, false,
-         !segment.boundary_known, segment.baseline_keys});
-
-    // If structured projected learning later fails, the full-sequence fallback
-    // still covers the accepted result. Local synthetic fallback is allowed
-    // only when projection proved an exact original Mozc boundary. Ambiguous
-    // aggregate gaps must be converter-resolved instead of being generalized
-    // merely because they fit under an arbitrary count cap.
-    if (!segment.changed || !segment.boundary_known) {
-      continue;
-    }
-    if (segment.key == full_key && segment.zenz_value == full_value) {
-      continue;
-    }
-    result.changed_segments.push_back({segment.key, segment.zenz_value});
-  }
-
-  // Keep the projected sequence even when the full-context Mozc surfaces are
-  // already identical to the accepted Zenz result. A later context-loss probe
-  // may still find that a segment (for example "げんしょう" -> "現象") stops
-  // being the top candidate when a following punctuation separator has not yet
-  // been typed. No learning happens merely because this projection is kept.
-  return result;
 }
 
 
@@ -1138,10 +983,10 @@ std::vector<ProtectedConversionSpan> BuildZenzProtectedConversionSpans(
   AddDirectUserDictionaryEntryProtectedSpans(converter, output, live_key,
                                              mozc_value, &protected_spans);
 
-  // Extend the existing output-side, non-placeholder guard to normal-Mozc
-  // system proper nouns, including embedded names in longer conversion paths.
-  // Retain lexical boundaries: never match an arbitrary dictionary word against
-  // the complete reading and never let the exception list weaken user entries.
+  // Extend the existing output-side guard to normal-Mozc system proper nouns,
+  // including embedded names in longer conversion paths. Retain lexical
+  // boundaries: never match an arbitrary dictionary word against the complete
+  // reading and never let the exception list weaken user entries.
   std::vector<converter::ProperNounSpan> selected_names;
   const bool has_selected_names =
       converter.GetSelectedProperNounSpans(&selected_names);
@@ -1222,56 +1067,6 @@ std::vector<std::pair<size_t, size_t>> ZenzVerifyProtectedRanges(
   return ranges;
 }
 
-// Protect a single verified personal name with a natural proxy when the
-// selected source reading and surface are uniquely and positionally verified.
-// This never changes the original reading used for adoption and stale replies.
-bool TryApplySingleVerifiedNameProxy(
-    absl::string_view original_key, absl::string_view mozc_value,
-    absl::string_view left_context, absl::string_view right_context,
-    ZenzProtectedPromptResult* protected_prompt) {
-  constexpr absl::string_view kProxyReading = "きむら";
-  constexpr absl::string_view kProxySurface = "木村";
-  if (protected_prompt == nullptr || protected_prompt->placeholder_count != 0 ||
-      protected_prompt->protected_spans.size() != 1 ||
-      protected_prompt->key != original_key) {
-    return false;
-  }
-  ProtectedConversionSpan& name = protected_prompt->protected_spans.front();
-  if (name.tier != ProtectedConversionSpan::Tier::kSystemProperNoun ||
-      !name.verified_personal_full_name || name.key.empty() ||
-      name.value.empty() || !name.placeholder.empty() ||
-      name.source_key_offset == std::string::npos ||
-      name.source_value_offset == std::string::npos ||
-      name.source_key_offset > original_key.size() ||
-      name.source_value_offset > mozc_value.size() ||
-      original_key.substr(name.source_key_offset, name.key.size()) != name.key ||
-      mozc_value.substr(name.source_value_offset, name.value.size()) !=
-          name.value ||
-      CountSurfaceOccurrences(original_key, name.key) != 1 ||
-      CountSurfaceOccurrences(mozc_value, name.value) != 1 ||
-      absl::StrContains(original_key, kProxyReading) ||
-      absl::StrContains(mozc_value, kProxySurface) ||
-      absl::StrContains(left_context, kProxySurface) ||
-      absl::StrContains(right_context, kProxySurface) ||
-      absl::StrContains(left_context, kProxyReading) ||
-      absl::StrContains(right_context, kProxyReading)) {
-    return false;
-  }
-  // Do not proxy a name followed by an honorific in the original reading.
-  const absl::string_view suffix =
-      original_key.substr(name.source_key_offset + name.key.size());
-  for (absl::string_view honorific : {"さん", "さま", "ちゃん", "くん"}) {
-    if (absl::StartsWith(suffix, honorific)) {
-      return false;
-    }
-  }
-  protected_prompt->key.replace(name.source_key_offset, name.key.size(),
-                                std::string(kProxyReading));
-  name.placeholder = std::string(kProxySurface);
-  protected_prompt->placeholder_count = 1;
-  return true;
-}
-
 uint32_t GetLiveConversionDelayMillisec(const config::Config& config) {
   if (!config.has_live_conversion_delay_msec()) {
     return kDefaultLiveConversionDelayMillisec;
@@ -1328,31 +1123,12 @@ bool ShouldExposePreLiveConversionReading(const ImeContext& context) {
       key, kMinLiveConversionMinKeyLength);
 }
 
-uint32_t GetZenzLiveCorrectionDelayMsec(const config::Config& config) {
-  if (!config.has_zenz_live_correction_delay_msec()) {
-    return kDefaultZenzLiveCorrectionDelayMsec;
-  }
-  return std::min(config.zenz_live_correction_delay_msec(),
-                  kMaxZenzLiveCorrectionDelayMsec);
-}
-
 uint32_t GetZenzLiveCorrectionTimeoutMsec(const config::Config& config) {
   if (!config.has_zenz_live_correction_timeout_msec()) {
     return kDefaultZenzLiveCorrectionTimeoutMsec;
   }
   return std::min(config.zenz_live_correction_timeout_msec(),
                   kMaxZenzLiveCorrectionTimeoutMsec);
-}
-
-uint32_t GetZenzDeferredPresentationTimeoutMsec(
-    const config::Config& config) {
-  const uint32_t value =
-      config.has_zenz_deferred_presentation_timeout_msec()
-          ? config.zenz_deferred_presentation_timeout_msec()
-          : kDefaultZenzDeferredPresentationTimeoutMsec;
-  return std::clamp(value,
-                    kMinZenzDeferredPresentationTimeoutMsec,
-                    kMaxZenzDeferredPresentationTimeoutMsec);
 }
 
 uint32_t GetZenzLiveCorrectionMinKeyLength(const config::Config& config) {
@@ -1386,43 +1162,12 @@ bool IsZenzPersistentPersonalizationContextAllowed(const ImeContext& context) {
          !context.GetRequest().is_incognito_mode();
 }
 
-bool CanReuseZenzFeedbackAutomatically(const ImeContext& context) {
-  return context.GetConfig().use_zenz_feedback_reuse() &&
-         IsZenzPersistentPersonalizationContextAllowed(context);
-}
-
-// Private input is read-only, whereas incognito cannot even read user feedback.
-// Password fields must never generate persisted learning observations.
+// Private input is read-only, whereas incognito cannot even read what the user
+// did with earlier continuations. Password fields are never recorded.
 bool CanPersistZenzLearningFromInput(const ImeContext& context) {
   return IsZenzPersistentPersonalizationContextAllowed(context) &&
          !context.client_context().is_private_input() &&
          context.composer().GetInputFieldType() != commands::Context::PASSWORD;
-}
-
-bool CanRecordZenzFeedback(const ImeContext& context) {
-  return context.GetConfig().use_zenz_feedback_recording() &&
-         CanPersistZenzLearningFromInput(context);
-}
-
-bool CanLearnZenzToMozcHistory(const ImeContext& context) {
-  return context.GetConfig().use_zenz_mozc_history_learning() &&
-         CanPersistZenzLearningFromInput(context);
-}
-
-ZenzFeedbackReusePolicy GetZenzFeedbackReusePolicy(
-    const config::Config& config) {
-  ZenzFeedbackReusePolicy policy;
-  policy.minimum_key_length_enabled =
-      config.use_zenz_feedback_min_key_length();
-  policy.minimum_key_length =
-      std::clamp<uint32_t>(config.zenz_feedback_min_key_length(), 1, 20);
-  policy.auto_block_policy.enabled =
-      config.use_zenz_auto_block_rejected_correction();
-  policy.auto_block_policy.minimum_reject_count =
-      static_cast<int>(config.zenz_auto_block_reject_threshold());
-  policy.auto_block_policy.minimum_reject_percentage = static_cast<int>(
-      config.zenz_auto_block_minimum_reject_percentage());
-  return policy;
 }
 
 bool StartsWithString(absl::string_view text, absl::string_view prefix) {
@@ -1430,18 +1175,11 @@ bool StartsWithString(absl::string_view text, absl::string_view prefix) {
          text.substr(0, prefix.size()) == prefix;
 }
 
-constexpr size_t kMaxZenzLiveCorrectionKeyChars = 64;
-constexpr size_t kMaxZenzLiveCorrectionValueChars = 128;
-
-// Zenz reads a long reading worse and may stop before its end, so a reading
-// longer than one chunk is asked in chunks cut where the Mozc conversion ends
-// a segment (see PlanZenzReadingChunks). The limits above still hold for a
-// reading that is sent in one request; these hold for one sent in chunks.
-constexpr size_t kZenzLiveCorrectionChunkChars = 48;
-constexpr size_t kMaxZenzChunkedLiveCorrectionKeyChars = 192;
-constexpr size_t kMaxZenzChunkedLiveCorrectionValueChars = 384;
-// A chunk reads at least this much of the text before it.
-constexpr size_t kMinZenzChunkLeftContextChars = 24;
+// The longest reading and text Zenz checks.
+constexpr size_t kMaxZenzVerifyKeyChars = 192;
+constexpr size_t kMaxZenzVerifyValueChars = 384;
+// The longest committed text whose continuation Zenz is asked for.
+constexpr size_t kMaxZenzContinuationValueChars = 128;
 
 struct ZenzTextPrivacyDecision {
   bool allow = false;
@@ -1506,7 +1244,7 @@ bool ContainsJapaneseScriptSignal(
 }
 ZenzTextPrivacyDecision EvaluateZenzLiveKeyPrivacy(
     absl::string_view key,
-    const size_t max_chars = kMaxZenzLiveCorrectionKeyChars) {
+    const size_t max_chars = kMaxZenzVerifyKeyChars) {
   if (key.empty()) {
     return {false, "empty_key"};
   }
@@ -1548,7 +1286,7 @@ ZenzTextPrivacyDecision EvaluateZenzLiveKeyPrivacy(
 }
 ZenzTextPrivacyDecision EvaluateZenzLiveValuePrivacy(
     absl::string_view value,
-    const size_t max_chars = kMaxZenzLiveCorrectionValueChars) {
+    const size_t max_chars = kMaxZenzContinuationValueChars) {
   if (value.empty()) {
     return {false, "empty_value"};
   }
@@ -1756,7 +1494,7 @@ void RestorePreeditSegmentKeysForSymbolStyle(
   }
 
   // Restore only display keys.  The converter-owned internal key, candidate
-  // value, and feedback key remain unchanged.  Multi-segment preedit is handled
+  // value, and Zenz key remain unchanged.  Multi-segment preedit is handled
   // by restoring the concatenated display key and then distributing it back by
   // the original segment key character lengths.  This is safe for wave-dash
   // restoration because ASCII '~', FULLWIDTH TILDE '～', and WAVE DASH '〜' are
@@ -2337,7 +2075,6 @@ bool Session::SendCommand(commands::Command* command) {
       break;
   }
   HandlePendingDirectCommitLearningForSessionCommand(session_command.type());
-  HandlePendingZenzFeedbackForSessionCommand(session_command.type());
 
   bool result = false;
   if (session_command.type() ==
@@ -2490,8 +2227,6 @@ bool Session::SendCommand(commands::Command* command) {
   UpdateZenzContinuation(command);
   if (context_->state() != ImeContext::CONVERSION) {
     live_conversion_active_ = false;
-    live_conversion_from_composition_ = false;
-    manual_zenz_commit_on_next_input_ = false;
     // Space with live conversion off waits for Zenz in the composition.
     if (!(pending_zenz_live_.space &&
           context_->state() == ImeContext::COMPOSITION)) {
@@ -2688,8 +2423,6 @@ bool Session::SendKey(commands::Command* command) {
   UpdateZenzContinuation(command);
   if (context_->state() != ImeContext::CONVERSION) {
     live_conversion_active_ = false;
-    live_conversion_from_composition_ = false;
-    manual_zenz_commit_on_next_input_ = false;
     // Space with live conversion off waits for Zenz in the composition.
     if (!(pending_zenz_live_.space &&
           context_->state() == ImeContext::COMPOSITION)) {
@@ -2911,13 +2644,6 @@ bool Session::ResumeCommandSequence(commands::Command* command) {
   // A continuation may only install a new callback, not emit fresh preedit.
   // The baseline output must be carried forward, or the Windows TSF client
   // will interpret an empty output as EndComposition.
-  if (!remaining.empty() &&
-      (remaining.front() == "ForceZenzLiveCorrection" ||
-       remaining.front() == "ForceZenzLiveCorrectionWithoutFeedback")) {
-    // ForceZenzLiveCorrection builds its own baseline output. Avoid a second
-    // PopOutput in one callback, which may duplicate TSF composition text.
-    return ExecuteCommandSequence(remaining, command);
-  }
   OutputFromState(command);
   const commands::Output initial = command->output();
   return ExecuteCommandSequenceWithInitialOutput(remaining, &initial, command);
@@ -3069,10 +2795,6 @@ bool Session::ExecuteCompositionCommand(
     keymap::CompositionState::Commands key_command,
     commands::Command* command) {
   switch (key_command) {
-    case keymap::CompositionState::FORCE_ZENZ_LIVE_CORRECTION:
-      return ForceZenzLiveCorrection(command);
-    case keymap::CompositionState::FORCE_ZENZ_LIVE_CORRECTION_WITHOUT_FEEDBACK:
-      return ForceZenzLiveCorrection(command, /*bypass_automatic_feedback=*/true);
     case keymap::CompositionState::INSERT_CHARACTER:
       return InsertCharacter(command);
 
@@ -3204,16 +2926,10 @@ bool Session::ExecuteConversionCommand(
     keymap::ConversionState::Commands key_command,
     commands::Command* command) {
   switch (key_command) {
-    case keymap::ConversionState::FORCE_ZENZ_LIVE_CORRECTION:
-      return ForceZenzLiveCorrection(command);
-    case keymap::ConversionState::FORCE_ZENZ_LIVE_CORRECTION_WITHOUT_FEEDBACK:
-      return ForceZenzLiveCorrection(command, /*bypass_automatic_feedback=*/true);
     case keymap::ConversionState::REVERT_ZENZ_TO_MOZC:
       return HasVisibleZenzLiveCorrection()
                  ? RevertZenzLiveCorrectionToNormalConversion(command)
                  : DoNothing(command);
-    case keymap::ConversionState::BLOCK_VISIBLE_ZENZ_CORRECTION:
-      return BlockVisibleZenzCorrection(command);
     case keymap::ConversionState::BACKSPACE:
       // Backspace() edits the composer, not the visible kanji surface. An
       // ordinary (non-live) conversion must first return to composition.
@@ -3398,18 +3114,15 @@ bool Session::SendKeyPrecompositionState(const commands::KeyEvent& binding_key,
       return Revert(command);
     }
 
-    if ((pending_direct_commit_learning_.pending ||
-         pending_zenz_feedback_.pending) &&
+    if (pending_direct_commit_learning_.pending &&
         IsCancelKeyForCompositionOrConversion(binding_key)) {
-      // A direct-commit punctuation/symbol or accepted Zenz result may have
-      // already sent text to the application without creating Mozc's undo
-      // context. A cancel-like key such as Ctrl+Z should still cancel all
-      // pending learning/feedback, while the key itself is echoed back so
-      // that the application can undo the visible text.
+      // A direct-commit punctuation/symbol may have already sent text to the
+      // application without creating Mozc's undo context. A cancel-like key
+      // such as Ctrl+Z should still cancel the pending learning, while the
+      // key itself is echoed back so that the application can undo the
+      // visible text.
       DiscardPendingDirectCommitLearning(
           "precomposition_cancel_key_after_direct_commit_learning");
-      DiscardPendingZenzFeedback(
-          "precomposition_cancel_key_after_pending_zenz_feedback");
       return EchoBackAndClearUndoContext(command);
     }
     return EchoBackAndClearUndoContext(command);
@@ -3483,11 +3196,7 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
   const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
   const bool is_prediction =
       context_->converter().CheckState(EngineConverterInterface::PREDICTION);
-  // Manual Zenz can temporarily use the live converter implementation even
-  // when use_live_conversion() is false.  Do not equate its internal flag with
-  // the user's live-conversion mode.
   const bool live_keymap_active = live_conversion_active_ &&
-      live_conversion_from_composition_ &&
       context_->GetConfig().use_live_conversion();
   const bool zenz_visible = HasVisibleZenzLiveCorrection();
   bool specialized_override = false;
@@ -3542,7 +3251,7 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
   const commands::KeyEvent& input_key = command->input().key();
 
   ZenzDebugOutput(absl::StrCat(
-      "[zenz-feedback] SendKeyConversionState"
+      "[zenz] SendKeyConversionState"
       " key_command=", static_cast<int>(key_command),
       " live_conversion_active=", ZenzBool(live_conversion_active_),
       " ", ZenzRedactedTextStats("live_key", live_conversion_key_),
@@ -3571,13 +3280,6 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
       " mode=", input_key.has_mode() ? static_cast<int>(input_key.mode()) : -1,
       " input_style=", static_cast<int>(input_key.input_style())));
 
-  // Manual block must run while the visible Zenz snapshot still exists.
-  // It is not an ordinary Mozc candidate deletion.
-  if (key_command ==
-      keymap::ConversionState::BLOCK_VISIBLE_ZENZ_CORRECTION) {
-    return BlockVisibleZenzCorrection(command);
-  }
-
   // Explicit user-selected return to the baseline. Handle before the
   // generic live-conversion promotion clears the visible Zenz snapshot.
   // Ordinary Conversion is preserved if the command is not applicable.
@@ -3587,19 +3289,9 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
                : DoNothing(command);
   }
 
-  // A standalone manual Zenz correction is not a candidate-navigation action.
-  // Avoid clearing live provenance before ForceZenzLiveCorrection captures it.
-  // Multi-step sequences retain their existing ordered-command semantics.
-  if ((key_command == keymap::ConversionState::FORCE_ZENZ_LIVE_CORRECTION ||
-       key_command == keymap::ConversionState::
-                          FORCE_ZENZ_LIVE_CORRECTION_WITHOUT_FEEDBACK) &&
-      command_sequence.size() == 1) {
-    return ExecuteCommandSequence(command_sequence, command);
-  }
-
   // Honor an explicit editing command on any bound key. Keep the command
   // sequence dispatcher responsible for executing macro continuations.
-  // This must precede generic live-conversion promotion/feedback rejection.
+  // This must precede generic live-conversion promotion.
   if (key_command == keymap::ConversionState::BACKSPACE) {
     return ExecuteCommandSequence(command_sequence, command);
   }
@@ -3607,37 +3299,11 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
   if (live_conversion_active_) {
     // Backward compatibility with older CUSTOM tables lacking a specialized
     // Backspace row. Built-in maps now express this behavior explicitly in
-    // LiveConversion, and custom explicit overrides always win. Manual Zenz
-    // can temporarily set live_conversion_active_ even when it originated in
-    // ordinary conversion, where an inherited Cancel must remain Cancel.
+    // LiveConversion, and custom explicit overrides always win.
     if (live_keymap_active && IsPlainBackspaceKey(input_key) &&
         key_command == keymap::ConversionState::CANCEL &&
         !specialized_override) {
-      DiscardPendingZenzFeedback("backspace_after_zenz");
-      // Backspace() calls CancelLiveConversionForEditing(), which must see a
-      // deferred Zenz presentation before it is cleared so it can restore the
-      // actually visible preedit rather than the hidden Mozc result.
       return Backspace(command);
-    }
-
-    // In deferred-presentation mode, Enter must commit only the preedit the
-    // user actually saw.  The internal Mozc conversion is speculative until it
-    // has either been revealed explicitly or selected as the Zenz fallback.
-    if (key_command == keymap::ConversionState::COMMIT &&
-        HasDeferredZenzLivePresentation()) {
-      if (!CommitDeferredZenzLivePresentationForSubmit(command)) {
-        return false;
-      }
-
-      if (command_sequence.size() == 1) {
-        return true;
-      }
-
-      const commands::Output deferred_commit_output = command->output();
-      keymap::CommandSequence remaining_sequence(
-          command_sequence.begin() + 1, command_sequence.end());
-      return ExecuteCommandSequenceWithInitialOutput(
-          remaining_sequence, &deferred_commit_output, command);
     }
 
     // If a zenz correction is visible, Enter should commit the zenz value
@@ -3646,11 +3312,6 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
     // zenz state.
     if (key_command == keymap::ConversionState::COMMIT &&
         HasVisibleZenzLiveCorrection()) {
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz-feedback] commit key while zenz visible ",
-          ZenzRedactedTextStats("key", zenz_live_key_),
-          " ", ZenzRedactedTextStats("value", zenz_live_value_)));
-
       if (!CommitZenzLiveCorrectionResult(command)) {
         return false;
       }
@@ -3667,46 +3328,6 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
           remaining_sequence, &zenz_commit_output, command);
     }
 
-    // Cancelling a still-visible Zenz correction is not itself negative
-    // feedback. Preserve the exact Zenz observation across ConvertCancel(),
-    // then compare it with the user's eventual full commit. Requiring the
-    // reading to match prevents edits to the composition from being treated as
-    // rejection of the original correction.
-    if (key_command == keymap::ConversionState::CANCEL &&
-        HasVisibleZenzLiveCorrection()) {
-      const std::string cancelled_zenz_key = zenz_live_key_;
-      const std::string cancelled_zenz_context_class =
-          zenz_live_context_class_.empty()
-              ? "empty"
-              : zenz_live_context_class_;
-      const std::string cancelled_zenz_value = zenz_live_value_;
-      const bool cancelled_zenz_has_reading_corrections =
-          !zenz_live_reading_corrections_.empty();
-
-      if (!ExecuteCommandSequence(command_sequence, command)) {
-        return false;
-      }
-
-      if (context_->state() == ImeContext::COMPOSITION &&
-          context_->composer().GetQueryForConversion() ==
-              cancelled_zenz_key) {
-        SetPendingZenzFeedbackComparison(
-            cancelled_zenz_key, cancelled_zenz_context_class,
-            cancelled_zenz_value, "cancel_visible_zenz_to_composition", true,
-            cancelled_zenz_has_reading_corrections);
-      }
-      return true;
-    }
-
-    // While a hidden Mozc result is waiting for Zenz, plain Space explicitly
-    // asks for normal Mozc conversion. Reveal the already-computed first Mozc
-    // result without advancing to the second candidate on the same keypress.
-    if (key_command == keymap::ConversionState::CONVERT_NEXT &&
-        IsPureSpaceKey(input_key) &&
-        HasDeferredZenzLivePresentation()) {
-      return RevealDeferredZenzLiveConversion(command);
-    }
-
     // While a zenz correction is visible, plain Space is an explicit
     // candidate-change operation.  Reject the speculative zenz layer and
     // restore the underlying Mozc conversion, but promote it to ordinary
@@ -3720,11 +3341,9 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
 
     // IME-off commits the current user-visible presentation before switching
     // to direct input.  Do not let the generic conversion-command path clear a
-    // deferred or visible Zenz presentation first; Commit() already knows how
-    // to commit either presentation correctly.
+    // visible Zenz presentation first; Commit() already knows how to commit it.
     if (key_command == keymap::ConversionState::IME_OFF &&
-        (HasDeferredZenzLivePresentation() ||
-         HasVisibleZenzLiveCorrection())) {
+        HasVisibleZenzLiveCorrection()) {
       return ExecuteCommandSequence(command_sequence, command);
     }
 
@@ -3761,18 +3380,9 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
     // zenz layer exists, plain Space is consumed above to peel off that layer first.
     if (key_command != keymap::ConversionState::INSERT_CHARACTER) {
       if (key_command != keymap::ConversionState::COMMIT) {
-        if (key_command == keymap::ConversionState::CANCEL ||
-            key_command == keymap::ConversionState::CANCEL_AND_IME_OFF ||
-            key_command == keymap::ConversionState::UNDO) {
-          DiscardPendingZenzFeedback("cancel_after_zenz");
-        } else if (HasVisibleZenzLiveCorrection()) {
-          SetPendingZenzFeedbackRejected("explicit_conversion_after_zenz");
-        }
         ClearZenzLiveCorrectionState();
       }
       live_conversion_active_ = false;
-      live_conversion_from_composition_ = false;
-      manual_zenz_commit_on_next_input_ = false;
       context_->mutable_converter()->SetCandidateListVisible(true);
     }
   }
@@ -3837,7 +3447,6 @@ bool Session::IMEOff(commands::Command* command) {
   ClearUndoContext();
 
   Commit(command);
-  ConfirmPendingZenzFeedback();
 
   // Reset the context.
   context_->mutable_converter()->Reset();
@@ -3888,7 +3497,6 @@ bool Session::MakeSureIMEOff(mozc::commands::Command* command) {
     context_->mutable_converter()->Reset();
     SetSessionState(ImeContext::DIRECT, context_.get());
   }
-  ConfirmPendingZenzFeedback();
   if (command->input().has_command() &&
       command->input().command().has_composition_mode()) {
     ApplyCompositionMode(command->input().command().composition_mode(),
@@ -3920,7 +3528,6 @@ bool Session::EchoBackAndClearUndoContext(commands::Command* command) {
   // are handled before reaching this method in SendKeyPrecompositionState().
   if (!IsPureModifierKeyEvent(key_event)) {
     ConfirmPendingDirectCommitLearning("echo_back_after_direct_commit");
-    ConfirmPendingZenzFeedback();
     ClearUndoContext();
   }
 
@@ -3953,7 +3560,6 @@ bool Session::CancelLastLearning(commands::Command* command) {
   // Bypass the retention preference only for this explicit command.  Preserve
   // the Undo snapshot so the user may still restore the text independently.
   DiscardPendingDirectCommitLearning("explicit_cancel_last_learning", true);
-  DiscardPendingZenzFeedback("explicit_cancel_last_learning", true);
   if (ShouldRevertConverterOnUndo()) {
     context_->mutable_converter()->Revert();
     // A subsequent text Undo must not revert the same learning a second time.
@@ -3968,7 +3574,6 @@ bool Session::CancelLastLearning(commands::Command* command) {
 bool Session::Revert(commands::Command* command) {
   DiscardPendingDirectCommitLearning(
       "revert_after_direct_commit_learning");
-  DiscardPendingZenzFeedback("revert_after_pending_feedback");
 
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
@@ -3998,7 +3603,6 @@ bool Session::Revert(commands::Command* command) {
 bool Session::ResetContext(commands::Command* command) {
   ConfirmPendingDirectCommitLearning(
       "reset_context_after_direct_commit_learning");
-  ConfirmPendingZenzFeedback();
 
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
@@ -4038,9 +3642,8 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
       config = std::move(normalized);
     }
     // A settings change must invalidate existing automatic live work, not
-    // just prevent scheduling new work. Keep ordinary/manual conversion.
-    if (live_conversion_pending_ ||
-        (live_conversion_active_ && live_conversion_from_composition_)) {
+    // just prevent scheduling new work. Keep ordinary conversion.
+    if (live_conversion_pending_ || live_conversion_active_) {
       CancelLiveConversionForEditing();
       ClearLiveConversionState();
     }
@@ -4231,7 +3834,6 @@ bool Session::Undo(commands::Command* command) {
   // must not leave the committed text visible with its learning deleted.
   DiscardPendingDirectCommitLearning(
       "undo_command_after_direct_commit_learning");
-  DiscardPendingZenzFeedback("undo_command_after_pending_feedback");
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
   // Roll back converter learning only for commit paths that actually used the
@@ -4332,7 +3934,6 @@ bool Session::SelectCandidateInternal(commands::Command* command) {
       return false;
     }
     if (HasVisibleZenzLiveCorrection()) {
-      SetPendingZenzFeedbackRejected("candidate_selection_after_zenz");
     }
     ClearLiveConversionState();
     context_ = std::move(focused_context);
@@ -4565,7 +4166,6 @@ bool Session::CommitCandidate(commands::Command* command) {
     // context that produced the displayed ID, then reuse the ordinary
     // CommitSuggestionById path below.
     if (HasVisibleZenzLiveCorrection()) {
-      SetPendingZenzFeedbackRejected("suggestion_click_after_zenz");
     }
 
     std::unique_ptr<ImeContext> suggestion_context =
@@ -4667,8 +4267,6 @@ void Session::ClearLiveConversionState() {
 
   live_conversion_active_ = false;
 
-  live_conversion_from_composition_ = false;
-  manual_zenz_commit_on_next_input_ = false;
   live_conversion_pending_ = false;
   pending_live_conversion_generation_ = 0;
   pending_live_conversion_key_.clear();
@@ -4690,13 +4288,6 @@ void Session::ClearLiveConversionState() {
 }
 
 void Session::CancelLiveConversionForEditing() {
-  manual_zenz_commit_on_next_input_ = false;
-  if (HasDeferredZenzLivePresentation()) {
-    RestoreDeferredZenzLivePresentationForEditing();
-    pending_live_conversion_presentation_.reset();
-    return;
-  }
-
   pending_live_conversion_presentation_.reset();
   CancelPendingLiveConversion();
   ClearZenzLiveCorrectionState();
@@ -4707,7 +4298,6 @@ void Session::CancelLiveConversionForEditing() {
 
   live_conversion_active_ = false;
 
-  live_conversion_from_composition_ = false;
   SetSessionState(ImeContext::COMPOSITION, context_.get());
   context_->mutable_converter()->Cancel();
 }
@@ -4835,25 +4425,12 @@ bool ShouldSuppressShiftedAsciiAutoSuggestion(
 }  // namespace
 
 bool Session::MaybeStartLiveConversion(commands::Command* command) {
-  return MaybeStartLiveConversionInternal(
-      command, /*allow_zenz_live_correction=*/true,
-      /*held_suggestion=*/nullptr);
-}
-
-bool Session::MaybeStartLiveConversionAfterEditing(
-    commands::Command* command) {
-  const config::Config& config = context_->GetConfig();
-  const bool suppress_zenz_for_edit =
-      config.use_zenz_live_correction() &&
-      config.defer_live_conversion_display_until_zenz_result();
-  return MaybeStartLiveConversionInternal(
-      command, /*allow_zenz_live_correction=*/!suppress_zenz_for_edit,
-      /*held_suggestion=*/nullptr);
+  return MaybeStartLiveConversionInternal(command,
+                                          /*held_suggestion=*/nullptr);
 }
 
 bool Session::MaybeStartLiveConversionInternal(
-    commands::Command* command, const bool allow_zenz_live_correction,
-    PassiveSuggestionSnapshot* held_suggestion) {
+    commands::Command* command, PassiveSuggestionSnapshot* held_suggestion) {
   if (!context_->GetConfig().use_live_conversion()) {
     return false;
   }
@@ -4888,56 +4465,6 @@ bool Session::MaybeStartLiveConversionInternal(
   // source for the next pending-suffix display.
   const std::string live_conversion_preedit =
       context_->composer().GetStringForPreedit();
-
-  // In deferred-presentation mode, Mozc still runs first because its result is
-  // the Zenz baseline, validation reference, and fallback. Preserve the last
-  // presentation the user actually saw, but do not construct the next visible
-  // snapshot yet. A romaji key can rewrite the current chunk in place, so the
-  // safe reusable prefix must be determined against the *new* Mozc segments
-  // produced by Convert(), not against the previous hidden Mozc result.
-  std::optional<DeferredZenzLivePresentation> deferred_zenz_presentation;
-  const config::Config& config = context_->GetConfig();
-  if (allow_zenz_live_correction && config.use_zenz_live_correction() &&
-      config.defer_live_conversion_display_until_zenz_result()) {
-    DeferredZenzLivePresentation state;
-    state.previous_live_key = live_conversion_key_;
-    state.previous_live_preedit = live_conversion_preedit_;
-    state.previous_live_value = live_conversion_value_;
-    state.previous_live_preedit_output = live_conversion_preedit_output_;
-    state.previous_live_suggestion_candidate_window =
-        live_conversion_suggestion_candidate_window_;
-    if (IsPassiveLiveSuggestionCandidateWindow(
-            state.previous_live_suggestion_candidate_window) &&
-        live_conversion_suggestion_context_ != nullptr) {
-      state.previous_live_suggestion_context =
-          std::make_unique<ImeContext>(*live_conversion_suggestion_context_);
-    } else {
-      state.previous_live_suggestion_candidate_window.Clear();
-    }
-
-    if (pending_live_conversion_presentation_.has_value()) {
-      // Keep the full previous visible basis even when the current composition
-      // is no longer a textual prefix of it. After Convert(), the new Mozc
-      // segment boundaries may still prove that a leading part is safe to
-      // preserve.
-      state.continued_input_presentation =
-          *pending_live_conversion_presentation_;
-    } else if (!live_conversion_key_.empty() &&
-               !live_conversion_preedit_.empty() &&
-               !live_conversion_value_.empty() &&
-               live_conversion_preedit_output_.segment_size() > 0) {
-      PendingLiveConversionPresentation presentation;
-      presentation.key = live_conversion_key_;
-      presentation.raw_preedit = live_conversion_preedit_;
-      presentation.value = live_conversion_value_;
-      presentation.preedit_output = live_conversion_preedit_output_;
-      presentation.stable_spans =
-          BuildStablePresentationSpans(presentation.value);
-      state.continued_input_presentation = std::move(presentation);
-    }
-
-    deferred_zenz_presentation = std::move(state);
-  }
 
   // Delayed live-conversion callbacks are SEND_COMMAND inputs and may not carry
   // the same request_suggestion/context data as the original SEND_KEY input.
@@ -4995,7 +4522,6 @@ bool Session::MaybeStartLiveConversionInternal(
   // Preserve the composer input mode and chunk continuity for further typing.
   context_->set_state(ImeContext::CONVERSION);
   live_conversion_active_ = true;
-  live_conversion_from_composition_ = true;
 
   // Keep the candidate list visible internally so that the Windows renderer is
   // updated.
@@ -5037,10 +4563,7 @@ bool Session::MaybeStartLiveConversionInternal(
 
   ClearZenzLiveCorrectionState();
 
-  // Passive suggestion belongs to the current composer query and must be
-  // materialized before any synchronous Zenz feedback fast-path can replace
-  // the preedit. Otherwise a feedback hit skips Suggest() entirely and either
-  // hides the suggestion or leaves a renderer-specific stale window behind.
+  // Passive suggestion belongs to the current composer query.
   const bool should_suppress_shifted_ascii_suggestion =
       ShouldSuppressShiftedAsciiAutoSuggestion(context_->GetConfig(),
                                                context_->composer());
@@ -5108,62 +4631,7 @@ bool Session::MaybeStartLiveConversionInternal(
         command->mutable_output());
   }
 
-  if (allow_zenz_live_correction &&
-      MaybeApplyZenzFeedbackLiveCorrection(command)) {
-    return true;
-  }
-
-  const bool zenz_scheduled =
-      allow_zenz_live_correction && MaybeScheduleZenzLiveCorrection(command);
-  if (zenz_scheduled && deferred_zenz_presentation.has_value()) {
-    DeferredZenzLivePresentation& state = *deferred_zenz_presentation;
-
-    commands::Command visible_command;
-    *visible_command.mutable_input() = command->input();
-
-    PendingLiveConversionPresentation stable_presentation;
-    bool built_from_previous_presentation = false;
-    if (state.continued_input_presentation.has_value()) {
-      built_from_previous_presentation =
-          OutputPendingLiveConversionWithPresentation(
-              &visible_command, &*state.continued_input_presentation,
-              &stable_presentation);
-    }
-
-    if (!built_from_previous_presentation) {
-      // There is no provably reusable visible prefix. Raw composition is the
-      // truthful fallback, but only after the new Mozc result has had a chance
-      // to establish safe segment boundaries.
-      OutputComposition(&visible_command);
-      state.continued_input_presentation.reset();
-    } else if (!stable_presentation.key.empty() &&
-               !stable_presentation.raw_preedit.empty() &&
-               !stable_presentation.value.empty() &&
-               stable_presentation.preedit_output.segment_size() > 0) {
-      // Preserve exactly the basis that was proven safe against the new Mozc
-      // result. This may be a shorter segment prefix than the old visible
-      // presentation and must survive transient romaji rewrites on the next
-      // key event.
-      state.continued_input_presentation =
-          std::move(stable_presentation);
-    } else {
-      state.continued_input_presentation.reset();
-    }
-
-    if (visible_command.output().has_preedit()) {
-      state.visible_preedit = visible_command.output().preedit();
-      state.visible_raw_preedit = live_conversion_preedit;
-      state.visible_key = live_conversion_key;
-
-      std::string unused_visible_key;
-      ExtractPreeditKeyAndValue(
-          visible_command.output().preedit(),
-          &unused_visible_key, &state.visible_value);
-
-      deferred_zenz_live_presentation_ = std::move(state);
-      OverrideOutputWithDeferredZenzLivePresentation(command);
-    }
-  }
+  MaybeScheduleZenzLiveCorrection(command);
   return true;
 }
 
@@ -5593,27 +5061,6 @@ Session::CapturePendingLiveConversionPresentationForContinuedInput() const {
     }
   }
 
-  if (HasDeferredZenzLivePresentation()) {
-    if (deferred_zenz_live_presentation_->continued_input_presentation
-            .has_value()) {
-      return deferred_zenz_live_presentation_->continued_input_presentation;
-    }
-
-    presentation.key = deferred_zenz_live_presentation_->visible_key;
-    presentation.raw_preedit =
-        deferred_zenz_live_presentation_->visible_raw_preedit;
-    presentation.value = deferred_zenz_live_presentation_->visible_value;
-    presentation.preedit_output =
-        deferred_zenz_live_presentation_->visible_preedit;
-    presentation.stable_spans =
-        BuildStablePresentationSpans(presentation.value);
-    if (!presentation.key.empty() && !presentation.raw_preedit.empty() &&
-        !presentation.value.empty() &&
-        presentation.preedit_output.segment_size() > 0) {
-      return presentation;
-    }
-  }
-
   if (pending_live_conversion_presentation_.has_value()) {
     return pending_live_conversion_presentation_;
   }
@@ -5680,7 +5127,7 @@ bool Session::MaybeScheduleLiveConversion(
       GetLiveConversionDelayMillisec(context_->GetConfig());
   if (delay_msec == 0) {
     return MaybeStartLiveConversionInternal(
-        command, /*allow_zenz_live_correction=*/true, held_suggestion);
+        command, held_suggestion);
   }
 
   ++live_conversion_generation_;
@@ -5769,7 +5216,6 @@ bool Session::IgnoreStaleDelayedLiveConversion(commands::Command* command) {
     command->mutable_output()->set_live_conversion_pending(false);
     AttachCachedLiveConversionSuggestionCandidateWindow(
         command->mutable_output());
-    OverrideOutputWithDeferredZenzLivePresentation(command);
     return true;
   }
 
@@ -5824,313 +5270,6 @@ bool Session::ApplyDelayedLiveConversion(commands::Command* command) {
   return MaybeStartLiveConversion(command);
 }
 
-std::string Session::BuildZenzFeedbackContextClass(
-    absl::string_view left_context) const {
-  const ZenzContextSanitizationResult result =
-      zenz_context_sanitizer_.SanitizeForZenz(
-          left_context, GetZenzLiveCorrectionLeftContextLength(
-                            context_->GetConfig()));
-
-  // Do not persist raw context or reversible context snippets.  Feedback uses
-  // only a coarse non-reversible class.
-  return result.context_class.empty() ? "empty" : result.context_class;
-}
-
-void Session::RecordZenzLiveCorrectionAccepted(
-    absl::string_view key,
-    absl::string_view left_context,
-    absl::string_view value) {
-  if (!CanRecordZenzFeedback(*context_)) {
-    return;
-  }
-
-  if (key.empty() || value.empty()) {
-    LOG(ERROR) << "[zenz-feedback] skip accepted empty key/value";
-    return;
-  }
-
-  const ZenzTextPrivacyDecision key_privacy =
-      EvaluateZenzLiveKeyPrivacy(key);
-  if (!key_privacy.allow) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz-feedback] skip accepted key_privacy reason=",
-        key_privacy.reason,
-        " ",
-        ZenzRedactedTextStats("key", key)));
-    return;
-  }
-
-  const ZenzTextPrivacyDecision value_privacy =
-      EvaluateZenzLiveValuePrivacy(value);
-  if (!value_privacy.allow) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz-feedback] skip accepted value_privacy reason=",
-        value_privacy.reason,
-        " ",
-        ZenzRedactedTextStats("value", value)));
-    return;
-  }
-
-  const std::string context_class =
-      BuildZenzFeedbackContextClass(left_context);
-
-  ZenzDebugOutput(absl::StrCat(
-      "[zenz-feedback] accepted ",
-      ZenzRedactedTextStats("key", key),
-      " ", ZenzRedactedTextStats("value", value),
-      " context_class=", context_class));
-
-  // ZenzFeedbackStore owns only the full request/response pair.  More general
-  // learning from an accepted correction is handled separately through Mozc
-  // history below.
-  zenz_feedback_store_.RecordAccepted(key, context_class, value);
-
-  ZenzDebugOutput("[zenz-feedback] RecordAccepted returned");
-}
-
-bool Session::MaybeLearnZenzCandidateToMozcHistory(
-    absl::string_view key,
-    absl::string_view value,
-    std::vector<uint64_t>* revert_ids) {
-  if (!CanLearnZenzToMozcHistory(*context_)) {
-    return false;
-  }
-
-  // Mozc history learning is intentionally separate from ZenzFeedbackStore.
-  // The feedback TSV remains full-sequence scoped, while Mozc history can learn
-  // the accepted external conversion result using converter/history semantics.
-  if (key.empty() || value.empty()) {
-    return false;
-  }
-
-  if (context_->composer().GetInputFieldType() ==
-      commands::Context::PASSWORD) {
-    return false;
-  }
-
-  const ZenzTextPrivacyDecision key_privacy =
-      EvaluateZenzLiveKeyPrivacy(key);
-  if (!key_privacy.allow) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz-feedback] skip mozc history key_privacy reason=",
-        key_privacy.reason,
-        " ",
-        ZenzRedactedTextStats("key", key)));
-    return false;
-  }
-
-  const ZenzTextPrivacyDecision value_privacy =
-      EvaluateZenzLiveValuePrivacy(value);
-  if (!value_privacy.allow) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz-feedback] skip mozc history value_privacy reason=",
-        value_privacy.reason,
-        " ",
-        ZenzRedactedTextStats("value", value)));
-    return false;
-  }
-
-  if (revert_ids == nullptr) {
-    return context_->mutable_converter()->LearnExternalConversionResult(
-        key, value, context_->client_context());
-  }
-
-  const uint64_t revert_id =
-      context_->mutable_converter()->LearnExternalConversionResultReversibly(
-          key, value, context_->client_context());
-  if (revert_id == 0) {
-    return false;
-  }
-  revert_ids->push_back(revert_id);
-  return true;
-}
-
-int Session::MaybeLearnZenzReverseSegmentsToMozcHistory(
-    const std::vector<std::pair<std::string, std::string>>& segments,
-    std::vector<uint64_t>* revert_ids) {
-  int learned_count = 0;
-  for (const auto& [key, value] : segments) {
-    if (MaybeLearnZenzCandidateToMozcHistory(key, value, revert_ids)) {
-      ++learned_count;
-    }
-  }
-  return learned_count;
-}
-
-int Session::MaybeLearnZenzProjectedSegmentsToMozcHistory(
-    const std::vector<ZenzProjectedLearningSegment>& segments,
-    std::vector<uint64_t>* revert_ids) {
-  if (!CanLearnZenzToMozcHistory(*context_)) {
-    return 0;
-  }
-  if (context_->composer().GetInputFieldType() ==
-      commands::Context::PASSWORD) {
-    return 0;
-  }
-
-  int learned_count = 0;
-  std::vector<ExternalConversionSegment> external_span;
-  external_span.reserve(segments.size());
-
-  auto flush_span = [&]() {
-    if (external_span.empty()) {
-      return;
-    }
-
-    bool has_learning_signal = external_span.front().boundary_resized;
-    for (const ExternalConversionSegment& segment : external_span) {
-      has_learning_signal = has_learning_signal || segment.is_reranked;
-    }
-    if (!has_learning_signal) {
-      external_span.clear();
-      return;
-    }
-
-    bool learned_span = false;
-    if (revert_ids == nullptr) {
-      learned_span =
-          context_->mutable_converter()->LearnExternalConversionSegments(
-              external_span, context_->client_context());
-    } else {
-      const uint64_t revert_id =
-          context_->mutable_converter()
-              ->LearnExternalConversionSegmentsReversibly(
-                  external_span, context_->client_context());
-      if (revert_id != 0) {
-        revert_ids->push_back(revert_id);
-        learned_span = true;
-      }
-    }
-
-    if (learned_span) {
-      learned_count += static_cast<int>(external_span.size());
-      external_span.clear();
-      return;
-    }
-
-    // A structured commit can still fail for a local downstream reason.
-    // Preserve only explicit rerank evidence as independent single-segment
-    // learning; never synthesize boundary history from a degraded span.
-    for (const ExternalConversionSegment& segment : external_span) {
-      if (segment.is_reranked &&
-          MaybeLearnZenzCandidateToMozcHistory(
-              segment.key, segment.value, revert_ids)) {
-        ++learned_count;
-      }
-    }
-    external_span.clear();
-  };
-
-  bool span_boundary_resized = false;
-  for (const ZenzProjectedLearningSegment& segment : segments) {
-    const std::string& key = segment.key;
-    const std::string& value = segment.value;
-
-    // An unresolved aggregate proves only its outer correspondence. Keep it as
-    // a barrier between independently safe spans, but never generalize it as a
-    // synthetic reranked segment when native resegmentation failed.
-    if (segment.needs_native_resolution) {
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz-feedback] split projected mozc history unresolved native ",
-          ZenzRedactedTextStats("key", key),
-          " ", ZenzRedactedTextStats("value", value)));
-      flush_span();
-      continue;
-    }
-
-    if (key.empty() || value.empty()) {
-      flush_span();
-      continue;
-    }
-
-    const ZenzTextPrivacyDecision key_privacy =
-        EvaluateZenzLiveKeyPrivacy(key);
-    if (!key_privacy.allow) {
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz-feedback] split projected mozc history key_privacy reason=",
-          key_privacy.reason,
-          " ",
-          ZenzRedactedTextStats("key", key)));
-      flush_span();
-      continue;
-    }
-
-    const ZenzTextPrivacyDecision value_privacy =
-        EvaluateZenzLiveValuePrivacy(value);
-    if (!value_privacy.allow) {
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz-feedback] split projected mozc history value_privacy reason=",
-          value_privacy.reason,
-          " ",
-          ZenzRedactedTextStats("value", value)));
-      flush_span();
-      continue;
-    }
-
-    if (!external_span.empty() &&
-        span_boundary_resized != segment.boundary_resized) {
-      flush_span();
-    }
-    if (external_span.empty()) {
-      span_boundary_resized = segment.boundary_resized;
-    }
-
-    external_span.push_back(
-        {key, value, segment.is_reranked, segment.boundary_resized});
-  }
-
-  flush_span();
-  return learned_count;
-}
-
-void Session::ApplyPendingZenzAcceptedMozcHistoryLearning() {
-  if (!pending_zenz_feedback_.pending ||
-      pending_zenz_feedback_.action !=
-          PendingZenzFeedback::Action::kAccepted ||
-      !pending_zenz_feedback_.mozc_history_learning_requested ||
-      pending_zenz_feedback_.mozc_history_learning_applied) {
-    return;
-  }
-
-  // Mark this commit point exactly once. If privacy/configuration now denies
-  // learning, never re-attempt it when the rollback window later closes.
-  pending_zenz_feedback_.mozc_history_learning_applied = true;
-  if (!CanLearnZenzToMozcHistory(*context_)) {
-    return;
-  }
-  std::vector<uint64_t>* revert_ids =
-      &pending_zenz_feedback_.mozc_history_revert_ids;
-
-  const int projected_segment_learning_count =
-      MaybeLearnZenzProjectedSegmentsToMozcHistory(
-          pending_zenz_feedback_.reverse_projected_learning_segments,
-          revert_ids);
-
-  bool learned_to_mozc_history = false;
-  int reverse_segment_learning_count = 0;
-  // The full typed reading and the changed pairs include the correction.
-  if (projected_segment_learning_count == 0 &&
-      !pending_zenz_feedback_.has_reading_corrections) {
-    learned_to_mozc_history =
-        MaybeLearnZenzCandidateToMozcHistory(
-            pending_zenz_feedback_.key,
-            pending_zenz_feedback_.value,
-            revert_ids);
-    reverse_segment_learning_count =
-        MaybeLearnZenzReverseSegmentsToMozcHistory(
-            pending_zenz_feedback_.reverse_learning_segments,
-            revert_ids);
-  }
-
-  ZenzDebugOutput(absl::StrCat(
-      "[zenz-feedback] commit-point mozc history applied projected=",
-      projected_segment_learning_count,
-      " fallback_full=", ZenzBool(learned_to_mozc_history),
-      " reverse_segments=", reverse_segment_learning_count,
-      " revert_handles=", revert_ids->size(),
-      " context_class=", pending_zenz_feedback_.context_class));
-}
-
 bool Session::HasVisibleZenzLiveCorrection() const {
   if (zenz_live_visible_generation_ == 0 ||
       zenz_live_key_.empty() ||
@@ -6156,853 +5295,6 @@ bool Session::HasVisibleZenzLiveCorrection() const {
   }
 
   return true;
-}
-
-void Session::SetPendingZenzFeedbackAccepted(
-    absl::string_view key, absl::string_view context_class,
-    absl::string_view value,
-    const std::vector<ReadingCorrectionSpan>& reading_corrections) {
-  // The full sequence pairs the typed reading with a corrected surface.
-  // Storing it would replay the correction without an explicit selection.
-  const bool has_reading_corrections = !reading_corrections.empty();
-  const bool record_feedback =
-      CanRecordZenzFeedback(*context_) && !has_reading_corrections;
-  const bool learn_mozc_history = CanLearnZenzToMozcHistory(*context_);
-  if (!record_feedback && !learn_mozc_history) {
-    return;
-  }
-
-  if (key.empty() || value.empty()) {
-    return;
-  }
-
-  const ZenzTextPrivacyDecision key_privacy =
-      EvaluateZenzLiveKeyPrivacy(key);
-  if (!key_privacy.allow) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz-feedback] skip pending accepted key_privacy reason=",
-        key_privacy.reason,
-        " ",
-        ZenzRedactedTextStats("key", key)));
-    return;
-  }
-
-  const ZenzTextPrivacyDecision value_privacy =
-      EvaluateZenzLiveValuePrivacy(value);
-  if (!value_privacy.allow) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz-feedback] skip pending accepted value_privacy reason=",
-        value_privacy.reason,
-        " ",
-        ZenzRedactedTextStats("value", value)));
-    return;
-  }
-
-  pending_zenz_feedback_.pending = true;
-  pending_zenz_feedback_.action = PendingZenzFeedback::Action::kAccepted;
-  pending_zenz_feedback_.key = std::string(key);
-  pending_zenz_feedback_.context_class =
-      context_class.empty() ? "empty" : std::string(context_class);
-  pending_zenz_feedback_.value = std::string(value);
-  pending_zenz_feedback_.reason.clear();
-  pending_zenz_feedback_.has_final_committed_value = false;
-  pending_zenz_feedback_.final_committed_value.clear();
-  pending_zenz_feedback_.require_final_committed_key_match = false;
-  pending_zenz_feedback_.final_committed_key.clear();
-  pending_zenz_feedback_.feedback_acceptance_write_succeeded = false;
-  pending_zenz_feedback_.mozc_history_learning_requested = learn_mozc_history;
-  pending_zenz_feedback_.mozc_history_learning_applied = false;
-  pending_zenz_feedback_.mozc_history_revert_ids.clear();
-  pending_zenz_feedback_.has_reading_corrections = has_reading_corrections;
-
-  // A=ON/C=OFF records the full sequence without constructing generalized
-  // Mozc-learning segments. A=OFF/C=ON does the converse.
-  if (!learn_mozc_history) {
-    pending_zenz_feedback_.feedback_acceptance_write_succeeded =
-        zenz_feedback_store_.RecordAccepted(
-            pending_zenz_feedback_.key,
-            pending_zenz_feedback_.context_class,
-            pending_zenz_feedback_.value);
-    return;
-  }
-
-  ZenzReverseLearningProjection reverse_learning_projection =
-      BuildZenzReverseLearningSegmentsFromPreedit(
-          live_conversion_preedit_output_, key, value);
-
-  auto is_projected_segment_learnable =
-      [&](const ZenzProjectedLearningSegment& projected) {
-        return !projected.key.empty() && !projected.value.empty() &&
-               EvaluateZenzLiveKeyPrivacy(projected.key).allow &&
-               EvaluateZenzLiveValuePrivacy(projected.value).allow;
-      };
-
-  auto append_native_resolution =
-      [&](absl::Span<const ZenzProjectedLearningSegment> projected_span,
-          absl::string_view reason,
-          std::vector<ZenzProjectedLearningSegment>* output) -> bool {
-        if (projected_span.empty() || output == nullptr) {
-          return false;
-        }
-
-        // Prefer the exact live-Mozc boundaries whenever projection already
-        // proved them. A fixed-boundary immutable conversion is stronger
-        // evidence than reverse conversion because it does not have to infer
-        // reading boundaries from the accepted surface. Native resegmentation
-        // remains the fallback only when these known boundaries cannot
-        // reproduce the accepted surfaces.
-        bool all_boundaries_known = true;
-        std::vector<ExternalConversionSegment> fixed_boundary_segments;
-        fixed_boundary_segments.reserve(projected_span.size());
-        for (const ZenzProjectedLearningSegment& projected : projected_span) {
-          if (projected.needs_native_resolution ||
-              projected.boundary_resized) {
-            all_boundaries_known = false;
-            break;
-          }
-          fixed_boundary_segments.push_back(
-              {projected.key, projected.value, false, false});
-        }
-
-        if (all_boundaries_known) {
-          std::vector<ExternalConversionSegment> evaluated_segments;
-          if (context_->mutable_converter()->EvaluateExternalConversionSegments(
-                  fixed_boundary_segments, context_->client_context(),
-                  &evaluated_segments) &&
-              evaluated_segments.size() == projected_span.size()) {
-            bool exact_fixed_boundary_match = true;
-            for (size_t i = 0; i < evaluated_segments.size(); ++i) {
-              if (evaluated_segments[i].key != projected_span[i].key ||
-                  evaluated_segments[i].value != projected_span[i].value ||
-                  evaluated_segments[i].boundary_resized) {
-                exact_fixed_boundary_match = false;
-                break;
-              }
-            }
-
-            if (exact_fixed_boundary_match) {
-              size_t reranked_count = 0;
-              for (size_t i = 0; i < evaluated_segments.size(); ++i) {
-                const bool is_reranked =
-                    evaluated_segments[i].is_reranked ||
-                    projected_span[i].is_reranked;
-                if (is_reranked) {
-                  ++reranked_count;
-                }
-                output->push_back(
-                    {evaluated_segments[i].key, evaluated_segments[i].value,
-                     is_reranked, false, false, {}});
-              }
-
-              ZenzDebugOutput(absl::StrCat(
-                  "[zenz-feedback] fixed-boundary projection preserved ",
-                  reason, " segments=", evaluated_segments.size(),
-                  " reranked=", reranked_count));
-              return true;
-            }
-          }
-        }
-
-        std::string span_key;
-        std::string span_value;
-        std::vector<std::string> baseline_keys;
-        for (const ZenzProjectedLearningSegment& projected : projected_span) {
-          span_key.append(projected.key);
-          span_value.append(projected.value);
-          if (projected.needs_native_resolution &&
-              !projected.baseline_keys.empty()) {
-            baseline_keys.insert(baseline_keys.end(),
-                                 projected.baseline_keys.begin(),
-                                 projected.baseline_keys.end());
-          } else {
-            baseline_keys.push_back(projected.key);
-          }
-        }
-
-        std::vector<ExternalConversionSegment> native_segments;
-        if (!context_->mutable_converter()->ResolveExternalConversionSegments(
-                span_key, span_value, context_->client_context(),
-                &native_segments)) {
-          return false;
-        }
-
-        if (native_segments.empty()) {
-          return false;
-        }
-
-        bool boundary_resized =
-            native_segments.size() != baseline_keys.size();
-        if (!boundary_resized) {
-          for (size_t i = 0; i < native_segments.size(); ++i) {
-            if (native_segments[i].key != baseline_keys[i]) {
-              boundary_resized = true;
-              break;
-            }
-          }
-        }
-
-        bool one_to_one_projection =
-            native_segments.size() == projected_span.size();
-        if (one_to_one_projection) {
-          for (size_t i = 0; i < native_segments.size(); ++i) {
-            if (native_segments[i].key != projected_span[i].key ||
-                native_segments[i].value != projected_span[i].value) {
-              one_to_one_projection = false;
-              break;
-            }
-          }
-        }
-
-        size_t reranked_count = 0;
-        for (size_t i = 0; i < native_segments.size(); ++i) {
-          const ExternalConversionSegment& segment = native_segments[i];
-          const bool is_reranked =
-              segment.is_reranked ||
-              (one_to_one_projection && projected_span[i].is_reranked);
-          if (is_reranked) {
-            ++reranked_count;
-          }
-          output->push_back(
-              {segment.key, segment.value, is_reranked,
-               boundary_resized, false, {}});
-        }
-
-        ZenzDebugOutput(absl::StrCat(
-            "[zenz-feedback] native resegmentation resolved ", reason,
-            " segments=", native_segments.size(),
-            " reranked=", reranked_count,
-            " boundary_resized=", ZenzBool(boundary_resized)));
-        return true;
-      };
-
-  // Context-loss hardening is useful for reusable lexical choices such as
-  // "げんしょう -> 現象", but it is optional learning work. Bound the number
-  // of extra fixed-boundary conversions per accepted Zenz result so
-  // punctuation-heavy text cannot turn history enrichment into input latency.
-  constexpr size_t kMaxContextLossProbesPerAcceptedFeedback = 2;
-  size_t context_loss_probe_count = 0;
-
-  auto append_context_loss_hardening =
-      [&](absl::Span<const ZenzProjectedLearningSegment> evaluation_prefix,
-          absl::Span<const ZenzProjectedLearningSegment> lexical_island,
-          std::vector<ZenzProjectedLearningSegment>* output) -> bool {
-        if (evaluation_prefix.empty() || lexical_island.empty() ||
-            output == nullptr) {
-          return false;
-        }
-
-        std::vector<ExternalConversionSegment> expected_segments;
-        expected_segments.reserve(evaluation_prefix.size());
-        for (const ZenzProjectedLearningSegment& projected :
-             evaluation_prefix) {
-          if (projected.needs_native_resolution ||
-              projected.boundary_resized) {
-            return false;
-          }
-          expected_segments.push_back(
-              {projected.key, projected.value, false, false});
-        }
-
-        if (context_loss_probe_count >=
-            kMaxContextLossProbesPerAcceptedFeedback) {
-          ZenzDebugOutput(
-              "[zenz-feedback] context-loss probe budget exhausted");
-          return false;
-        }
-        ++context_loss_probe_count;
-
-        std::vector<ExternalConversionSegment> evaluated_segments;
-        if (!context_->mutable_converter()->EvaluateExternalConversionSegments(
-                expected_segments, context_->client_context(),
-                &evaluated_segments)) {
-          return false;
-        }
-
-        if (evaluated_segments.size() != evaluation_prefix.size()) {
-          return false;
-        }
-
-        for (size_t i = 0; i < evaluated_segments.size(); ++i) {
-          if (evaluated_segments[i].key != evaluation_prefix[i].key ||
-              evaluated_segments[i].value != evaluation_prefix[i].value ||
-              evaluated_segments[i].boundary_resized) {
-            return false;
-          }
-        }
-
-        // The prefix probe preserves every already-typed segment and removes
-        // only future right context. Therefore only the final lexical segment
-        // has direct evidence of context loss. Do not promote earlier non-top
-        // candidates merely because they are lower ranked in a history-free
-        // probe.
-        if (!evaluated_segments.back().is_reranked) {
-          return false;
-        }
-
-        for (size_t i = 0; i < lexical_island.size(); ++i) {
-          const ZenzProjectedLearningSegment& segment = lexical_island[i];
-          output->push_back(
-              {segment.key, segment.value,
-               i + 1 == lexical_island.size(),
-               false, false, {}});
-        }
-
-        ZenzDebugOutput(absl::StrCat(
-            "[zenz-feedback] fixed-boundary context-loss hardening prefix=",
-            evaluated_segments.size(), " island=", lexical_island.size(),
-            " reranked=1"));
-        return true;
-      };
-  // Punctuation and other non-learnable projected units divide the accepted
-  // text into lexical islands. Within each island, re-run Mozc-native
-  // resegmentation only for the smallest range that actually changed. This is
-  // important when a changed lexical item is embedded in a larger live-Mozc
-  // segment, e.g.
-  //   key:   きいたりするげんしょう(
-  //   Mozc:  聞いたりする減少（
-  //   Zenz:  聞いたりする現象（
-  // Stage 2D can peel the unchanged '(' separator. The resolver below then
-  // sees "きいたりするげんしょう" -> "聞いたりする現象" and can recover
-  // [きいたりする][げんしょう], allowing boundary history and candidate
-  // history to be learned without teaching any boundary across punctuation.
-  if (!reverse_learning_projection.projected_segments.empty()) {
-    const std::vector<ZenzProjectedLearningSegment> projected_segments =
-        reverse_learning_projection.projected_segments;
-    std::vector<ZenzProjectedLearningSegment> resolved_projection;
-    resolved_projection.reserve(projected_segments.size());
-
-    size_t island_begin = 0;
-    while (island_begin < projected_segments.size()) {
-      if (!is_projected_segment_learnable(
-              projected_segments[island_begin])) {
-        ZenzProjectedLearningSegment separator =
-            projected_segments[island_begin];
-        separator.boundary_resized = false;
-        separator.needs_native_resolution = false;
-        separator.baseline_keys.clear();
-        resolved_projection.push_back(std::move(separator));
-        ++island_begin;
-        continue;
-      }
-
-      size_t island_end = island_begin;
-      while (island_end < projected_segments.size() &&
-             is_projected_segment_learnable(
-                 projected_segments[island_end])) {
-        ++island_end;
-      }
-
-      size_t first_changed = island_end;
-      size_t last_changed = island_begin;
-      for (size_t i = island_begin; i < island_end; ++i) {
-        if (projected_segments[i].is_reranked ||
-            projected_segments[i].needs_native_resolution) {
-          if (first_changed == island_end) {
-            first_changed = i;
-          }
-          last_changed = i;
-        }
-      }
-
-      if (first_changed == island_end) {
-        const absl::Span<const ZenzProjectedLearningSegment> unchanged_island(
-            projected_segments.data() + island_begin,
-            island_end - island_begin);
-        const bool has_following_separator =
-            island_end < projected_segments.size() &&
-            !is_projected_segment_learnable(projected_segments[island_end]);
-
-        // Full-context Mozc may already show the accepted surface because of
-        // future right context that has not been typed yet. Preserve all
-        // already-typed left context in the read-only prefix probe, omit the
-        // following separator/right context, and harden only the final lexical
-        // segment when that exact surface stops being top-ranked.
-        const absl::Span<const ZenzProjectedLearningSegment> evaluation_prefix(
-            projected_segments.data(), island_end);
-        if (!has_following_separator ||
-            !append_context_loss_hardening(
-                evaluation_prefix, unchanged_island,
-                &resolved_projection)) {
-          for (size_t i = island_begin; i < island_end; ++i) {
-            resolved_projection.push_back(projected_segments[i]);
-          }
-        }
-        island_begin = island_end;
-        continue;
-      }
-
-      for (size_t i = island_begin; i < first_changed; ++i) {
-        resolved_projection.push_back(projected_segments[i]);
-      }
-
-      const absl::Span<const ZenzProjectedLearningSegment> changed_span(
-          projected_segments.data() + first_changed,
-          last_changed - first_changed + 1);
-      const bool range_resolved = append_native_resolution(
-          changed_span, "lexical island", &resolved_projection);
-
-      if (!range_resolved) {
-        for (size_t i = first_changed; i <= last_changed; ++i) {
-          ZenzProjectedLearningSegment projected = projected_segments[i];
-
-          // If the failed changed range contains several projected units, an
-          // unresolved aggregate inside it may still be independently
-          // resolvable. Preserve that narrower fallback. For a one-unit range
-          // the exact same key/value was already tried above, so do not probe
-          // it twice.
-          if (projected.needs_native_resolution &&
-              first_changed != last_changed) {
-            const absl::Span<const ZenzProjectedLearningSegment> local_span(
-                &projected_segments[i], 1);
-            if (append_native_resolution(local_span, "local span",
-                                         &resolved_projection)) {
-              continue;
-            }
-          }
-
-          if (projected.needs_native_resolution) {
-            // Native resegmentation failed, so preserve the unresolved marker.
-            // MaybeLearnZenzProjectedSegmentsToMozcHistory treats this unit as
-            // a non-learnable span barrier instead of inventing one segment.
-            projected.boundary_resized = false;
-            resolved_projection.push_back(std::move(projected));
-            continue;
-          }
-
-          projected.boundary_resized = false;
-          projected.baseline_keys.clear();
-          resolved_projection.push_back(std::move(projected));
-        }
-      }
-
-      for (size_t i = last_changed + 1; i < island_end; ++i) {
-        resolved_projection.push_back(projected_segments[i]);
-      }
-
-      island_begin = island_end;
-    }
-
-    reverse_learning_projection.projected_segments =
-        std::move(resolved_projection);
-  }
-
-  // A projection can still be unavailable when the live snapshot does not
-  // describe the accepted full key at all. Preserve the conservative
-  // whole-sequence native fallback for that case.
-  if (reverse_learning_projection.projected_segments.empty()) {
-    std::vector<ExternalConversionSegment> native_segments;
-    if (context_->mutable_converter()->ResolveExternalConversionSegments(
-            key, value, context_->client_context(), &native_segments)) {
-      size_t reranked_count = 0;
-      bool all_native_segments_privacy_valid = true;
-      for (const ExternalConversionSegment& segment : native_segments) {
-        if (segment.is_reranked) {
-          ++reranked_count;
-        }
-        if (!EvaluateZenzLiveKeyPrivacy(segment.key).allow ||
-            !EvaluateZenzLiveValuePrivacy(segment.value).allow) {
-          all_native_segments_privacy_valid = false;
-        }
-      }
-
-      if (!native_segments.empty()) {
-        bool boundary_resized = false;
-        if (all_native_segments_privacy_valid) {
-          const std::vector<ZenzBaselineSegment> live_baseline =
-              BuildZenzBaselineSegmentsFromPreedit(
-                  live_conversion_preedit_output_);
-          std::vector<ZenzBaselineSegment> reconciled_live_baseline;
-          if (ReconcileZenzBaselineKeysForRequest(
-                  live_baseline, key, &reconciled_live_baseline)) {
-            boundary_resized =
-                reconciled_live_baseline.size() != native_segments.size();
-            if (!boundary_resized) {
-              for (size_t i = 0; i < native_segments.size(); ++i) {
-                if (reconciled_live_baseline[i].key !=
-                    native_segments[i].key) {
-                  boundary_resized = true;
-                  break;
-                }
-              }
-            }
-          }
-        }
-
-        reverse_learning_projection.projected_segments.reserve(
-            native_segments.size());
-        for (const ExternalConversionSegment& segment : native_segments) {
-          reverse_learning_projection.projected_segments.push_back(
-              {segment.key, segment.value, segment.is_reranked,
-               boundary_resized, false, {}});
-          if (segment.is_reranked &&
-              !(segment.key == key && segment.value == value)) {
-            reverse_learning_projection.changed_segments.push_back(
-                {segment.key, segment.value});
-          }
-        }
-        ZenzDebugOutput(absl::StrCat(
-            "[zenz-feedback] native resegmentation resolved full sequence"
-            " segments=",
-            native_segments.size(), " reranked=", reranked_count,
-            " boundary_resized=", ZenzBool(boundary_resized)));
-      }
-    }
-  }
-
-  // reverse_learning_projection.changed_segments was collected before native
-  // fixed-boundary evaluation / resegmentation.  Do not let that stale local
-  // evidence reappear through ConfirmPendingZenzFeedback's fallback after the
-  // resolved projection changed either the surface partition or its rerank
-  // evidence.  A local fallback pair remains valid only when the final
-  // projection still contains the exact key/value pair with explicit rerank
-  // evidence and no unresolved native-boundary question.
-  std::vector<std::pair<std::string, std::string>>
-      validated_changed_segments;
-  validated_changed_segments.reserve(
-      reverse_learning_projection.changed_segments.size());
-  for (const auto& changed_segment :
-       reverse_learning_projection.changed_segments) {
-    const auto resolved = std::find_if(
-        reverse_learning_projection.projected_segments.begin(),
-        reverse_learning_projection.projected_segments.end(),
-        [&](const ZenzProjectedLearningSegment& segment) {
-          return !segment.needs_native_resolution && segment.is_reranked &&
-                 segment.key == changed_segment.first &&
-                 segment.value == changed_segment.second;
-        });
-    if (resolved != reverse_learning_projection.projected_segments.end()) {
-      validated_changed_segments.push_back(changed_segment);
-    }
-  }
-  reverse_learning_projection.changed_segments =
-      std::move(validated_changed_segments);
-
-  if (has_reading_corrections) {
-    ExcludeReadingCorrectionsFromZenzLearning(key, reading_corrections,
-                                              &reverse_learning_projection);
-  }
-
-  pending_zenz_feedback_.reverse_learning_segments =
-      reverse_learning_projection.changed_segments;
-  pending_zenz_feedback_.reverse_projected_learning_segments =
-      reverse_learning_projection.projected_segments;
-
-  // An explicit commit is authoritative positive evidence for A, independent
-  // of whether C will add a Mozc history observation.
-  if (record_feedback) {
-    pending_zenz_feedback_.feedback_acceptance_write_succeeded =
-        zenz_feedback_store_.RecordAccepted(
-            pending_zenz_feedback_.key,
-            pending_zenz_feedback_.context_class,
-            pending_zenz_feedback_.value);
-  }
-
-  ZenzDebugOutput(absl::StrCat(
-      "[zenz-feedback] accepted pending with rollback window ",
-      ZenzRedactedTextStats("key", key),
-      " ", ZenzRedactedTextStats("value", value),
-      " context_class=", pending_zenz_feedback_.context_class));
-}
-
-void Session::SetPendingZenzFeedbackComparison(
-    absl::string_view key, absl::string_view context_class,
-    absl::string_view value, absl::string_view reason,
-    bool require_final_committed_key_match, bool has_reading_corrections) {
-  if (!CanRecordZenzFeedback(*context_)) {
-    return;
-  }
-
-  if (key.empty() || value.empty()) {
-    return;
-  }
-
-  const ZenzTextPrivacyDecision key_privacy = EvaluateZenzLiveKeyPrivacy(key);
-  if (!key_privacy.allow) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz-feedback] skip pending comparison key_privacy reason=",
-        key_privacy.reason,
-        " ",
-        ZenzRedactedTextStats("key", key)));
-    return;
-  }
-
-  const ZenzTextPrivacyDecision value_privacy =
-      EvaluateZenzLiveValuePrivacy(value);
-  if (!value_privacy.allow) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz-feedback] skip pending comparison value_privacy reason=",
-        value_privacy.reason,
-        " ",
-        ZenzRedactedTextStats("value", value)));
-    return;
-  }
-
-  pending_zenz_feedback_.pending = true;
-  pending_zenz_feedback_.action =
-      PendingZenzFeedback::Action::kCompareFinalCommit;
-  pending_zenz_feedback_.key = std::string(key);
-  pending_zenz_feedback_.context_class =
-      context_class.empty() ? "empty" : std::string(context_class);
-  pending_zenz_feedback_.value = std::string(value);
-  pending_zenz_feedback_.reason = std::string(reason);
-  pending_zenz_feedback_.has_final_committed_value = false;
-  pending_zenz_feedback_.final_committed_value.clear();
-  pending_zenz_feedback_.require_final_committed_key_match =
-      require_final_committed_key_match;
-  pending_zenz_feedback_.final_committed_key.clear();
-  pending_zenz_feedback_.reverse_learning_segments.clear();
-  pending_zenz_feedback_.reverse_projected_learning_segments.clear();
-  pending_zenz_feedback_.feedback_acceptance_write_succeeded = false;
-  pending_zenz_feedback_.mozc_history_learning_requested = false;
-  pending_zenz_feedback_.mozc_history_learning_applied = false;
-  pending_zenz_feedback_.mozc_history_revert_ids.clear();
-  pending_zenz_feedback_.has_reading_corrections = has_reading_corrections;
-
-  ZenzDebugOutput(absl::StrCat(
-      "[zenz-feedback] pending final comparison ",
-      ZenzRedactedTextStats("key", pending_zenz_feedback_.key),
-      " ", ZenzRedactedTextStats("value", pending_zenz_feedback_.value),
-      " context_class=", pending_zenz_feedback_.context_class,
-      " reason=", pending_zenz_feedback_.reason,
-      " require_key_match=",
-      ZenzBool(pending_zenz_feedback_.require_final_committed_key_match)));
-}
-
-void Session::SetPendingZenzFeedbackRejected(absl::string_view reason) {
-  if (!HasVisibleZenzLiveCorrection()) {
-    return;
-  }
-
-  SetPendingZenzFeedbackComparison(
-      zenz_live_key_,
-      zenz_live_context_class_.empty() ? "empty" : zenz_live_context_class_,
-      zenz_live_value_, reason, false, !zenz_live_reading_corrections_.empty());
-}
-
-void Session::ObservePendingZenzFeedbackCommittedResult(
-    const commands::Command& command,
-    absl::string_view reason) {
-  if (!pending_zenz_feedback_.pending ||
-      pending_zenz_feedback_.action !=
-          PendingZenzFeedback::Action::kCompareFinalCommit) {
-    return;
-  }
-
-  // A direct-commit punctuation path may have already captured the user's
-  // suffix-free final choice before emitting a result that contains the
-  // punctuation. Do not overwrite that stronger comparison target.
-  if (pending_zenz_feedback_.has_final_committed_value) {
-    return;
-  }
-
-  // Only a fully committed conversion/direct commit should resolve a pending
-  // final comparison. Partial segment commits stay in CONVERSION and must not
-  // be interpreted as the user's final full-sequence decision.
-  if (context_->state() != ImeContext::PRECOMPOSITION) {
-    return;
-  }
-
-  if (!command.output().has_result() ||
-      !command.output().result().has_value()) {
-    return;
-  }
-
-  pending_zenz_feedback_.has_final_committed_value = true;
-  pending_zenz_feedback_.final_committed_value =
-      command.output().result().value();
-  pending_zenz_feedback_.final_committed_key = command.output().result().key();
-
-  ZenzDebugOutput(absl::StrCat(
-      "[zenz-feedback] observed final committed value reason=", reason,
-      " ", ZenzRedactedTextStats("key", pending_zenz_feedback_.key),
-      " ", ZenzRedactedTextStats("zenz_value", pending_zenz_feedback_.value),
-      " ", ZenzRedactedTextStats("final_value",
-                                  pending_zenz_feedback_.final_committed_value),
-      " ", ZenzRedactedTextStats("final_key",
-                                  pending_zenz_feedback_.final_committed_key),
-      " context_class=", pending_zenz_feedback_.context_class,
-      " pending_reason=", pending_zenz_feedback_.reason));
-}
-
-void Session::ConfirmPendingZenzFeedback() {
-  if (!pending_zenz_feedback_.pending) {
-    return;
-  }
-
-  if (!IsZenzPersistentPersonalizationContextAllowed(*context_)) {
-    for (const uint64_t revert_id :
-         pending_zenz_feedback_.mozc_history_revert_ids) {
-      context_->mutable_converter()->ConfirmExternalConversionLearning(
-          revert_id);
-    }
-    pending_zenz_feedback_ = PendingZenzFeedback();
-    return;
-  }
-
-  if (pending_zenz_feedback_.action ==
-      PendingZenzFeedback::Action::kAccepted) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz-feedback] confirm pending accepted ",
-        ZenzRedactedTextStats("key", pending_zenz_feedback_.key),
-        " ", ZenzRedactedTextStats("value", pending_zenz_feedback_.value),
-        " context_class=", pending_zenz_feedback_.context_class));
-
-    if (pending_zenz_feedback_.mozc_history_learning_applied) {
-      int confirmed_count = 0;
-      for (const uint64_t revert_id :
-           pending_zenz_feedback_.mozc_history_revert_ids) {
-        if (context_->mutable_converter()->ConfirmExternalConversionLearning(
-                revert_id)) {
-          ++confirmed_count;
-        }
-      }
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz-feedback] confirm commit-point mozc history handles=",
-          confirmed_count,
-          " context_class=", pending_zenz_feedback_.context_class));
-    } else if (pending_zenz_feedback_.mozc_history_learning_requested &&
-               CanLearnZenzToMozcHistory(*context_)) {
-      // Compatibility path for callers that prepare a pending acceptance
-      // without a commit-point callback. C remains authoritative here.
-      const int projected_segment_learning_count =
-          MaybeLearnZenzProjectedSegmentsToMozcHistory(
-              pending_zenz_feedback_.reverse_projected_learning_segments);
-
-      bool learned_to_mozc_history = false;
-      int reverse_segment_learning_count = 0;
-      if (projected_segment_learning_count == 0 &&
-          !pending_zenz_feedback_.has_reading_corrections) {
-        learned_to_mozc_history =
-            MaybeLearnZenzCandidateToMozcHistory(
-                pending_zenz_feedback_.key,
-                pending_zenz_feedback_.value);
-        reverse_segment_learning_count =
-            MaybeLearnZenzReverseSegmentsToMozcHistory(
-                pending_zenz_feedback_.reverse_learning_segments);
-      }
-
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz-feedback] deferred compatibility mozc history projected=",
-          projected_segment_learning_count,
-          " fallback_full=", ZenzBool(learned_to_mozc_history),
-          " reverse_segments=", reverse_segment_learning_count,
-          " context_class=", pending_zenz_feedback_.context_class));
-    }
-  } else if (pending_zenz_feedback_.action ==
-             PendingZenzFeedback::Action::kCompareFinalCommit &&
-             CanRecordZenzFeedback(*context_)) {
-    if (!pending_zenz_feedback_.has_final_committed_value) {
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz-feedback] neutralize pending comparison without final commit ",
-          ZenzRedactedTextStats("key", pending_zenz_feedback_.key),
-          " ", ZenzRedactedTextStats("value", pending_zenz_feedback_.value),
-          " context_class=", pending_zenz_feedback_.context_class,
-          " reason=", pending_zenz_feedback_.reason));
-    } else if (pending_zenz_feedback_.require_final_committed_key_match &&
-               pending_zenz_feedback_.final_committed_key !=
-                   pending_zenz_feedback_.key) {
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz-feedback] neutralize shadow comparison key mismatch ",
-          ZenzRedactedTextStats("key", pending_zenz_feedback_.key),
-          " ", ZenzRedactedTextStats(
-                   "final_key", pending_zenz_feedback_.final_committed_key),
-          " context_class=", pending_zenz_feedback_.context_class));
-    } else if (pending_zenz_feedback_.final_committed_value ==
-               pending_zenz_feedback_.value) {
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz-feedback] confirm final comparison accepted ",
-          ZenzRedactedTextStats("key", pending_zenz_feedback_.key),
-          " ", ZenzRedactedTextStats("value", pending_zenz_feedback_.value),
-          " context_class=", pending_zenz_feedback_.context_class,
-          " reason=", pending_zenz_feedback_.reason));
-
-      // A matching normal commit is positive evidence for the Zenz correction,
-      // but it is not an explicit Zenz commit. The normal conversion path has
-      // already handled Mozc history learning, so update only the Zenz feedback
-      // full-sequence observation here. A result with a typing/spelling
-      // correction is not stored under the typed reading.
-      if (!pending_zenz_feedback_.has_reading_corrections) {
-        zenz_feedback_store_.RecordAccepted(
-            pending_zenz_feedback_.key, pending_zenz_feedback_.context_class,
-            pending_zenz_feedback_.value);
-      }
-    } else {
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz-feedback] confirm final comparison rejected ",
-          ZenzRedactedTextStats("key", pending_zenz_feedback_.key),
-          " ", ZenzRedactedTextStats("value", pending_zenz_feedback_.value),
-          " context_class=", pending_zenz_feedback_.context_class,
-          " reason=", pending_zenz_feedback_.reason));
-
-      // Mismatching feedback remains full-sequence scoped and must not create
-      // segment-local negative evidence.
-      zenz_feedback_store_.RecordRejected(
-          pending_zenz_feedback_.key,
-          pending_zenz_feedback_.context_class,
-          pending_zenz_feedback_.value,
-          pending_zenz_feedback_.reason);
-    }
-  }
-
-  pending_zenz_feedback_ = PendingZenzFeedback();
-}
-
-void Session::DiscardPendingZenzFeedback(absl::string_view reason,
-                                         bool force_rollback) {
-  if (!pending_zenz_feedback_.pending) {
-    return;
-  }
-
-  // Only an accepted Zenz commit or an actually observed final Mozc commit
-  // qualifies for retention.  An uncommitted Zenz proposal is not evidence.
-  if (!force_rollback &&
-      context_->GetConfig().preserve_learning_on_commit_undo() &&
-      (pending_zenz_feedback_.action ==
-           PendingZenzFeedback::Action::kAccepted ||
-       pending_zenz_feedback_.has_final_committed_value)) {
-    ConfirmPendingZenzFeedback();
-    return;
-  }
-
-  // When A recorded an accepted observation, Undo/Backspace/Escape append
-  // its positive-event compensation (not a rejected event). C's independent
-  // reversible handles are reverted even if A was disabled.
-  if (pending_zenz_feedback_.action ==
-      PendingZenzFeedback::Action::kAccepted) {
-    int reverted_mozc_history_count = 0;
-    if (pending_zenz_feedback_.mozc_history_learning_applied) {
-      for (auto it = pending_zenz_feedback_.mozc_history_revert_ids.rbegin();
-           it != pending_zenz_feedback_.mozc_history_revert_ids.rend(); ++it) {
-        if (context_->mutable_converter()->RevertExternalConversionLearning(
-                *it)) {
-          ++reverted_mozc_history_count;
-        }
-      }
-    }
-
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz-feedback] rollback commit-point mozc history handles=",
-        reverted_mozc_history_count,
-        " reason=", reason));
-
-    // Only compensate an acceptance successfully appended by A. A failed
-    // append must not subtract a previously accepted observation for this key.
-    // Incognito remains the exception: never write the TSV while active.
-    if (pending_zenz_feedback_.feedback_acceptance_write_succeeded &&
-        IsZenzPersistentPersonalizationContextAllowed(*context_)) {
-      zenz_feedback_store_.RecordAcceptedRollback(
-          pending_zenz_feedback_.key, pending_zenz_feedback_.context_class,
-          pending_zenz_feedback_.value, reason);
-    }
-  }
-
-  ZenzDebugOutput(absl::StrCat(
-      "[zenz-feedback] discard pending feedback reason=", reason,
-      " ", ZenzRedactedTextStats("key", pending_zenz_feedback_.key),
-      " ", ZenzRedactedTextStats("value", pending_zenz_feedback_.value),
-      " context_class=", pending_zenz_feedback_.context_class));
-
-  pending_zenz_feedback_ = PendingZenzFeedback();
 }
 
 bool Session::SetPendingDirectCommitLearning(
@@ -7148,208 +5440,9 @@ void Session::HandlePendingDirectCommitLearningForSessionCommand(
   }
 }
 
-void Session::HandlePendingZenzFeedbackForKeyEvent(
-    const commands::KeyEvent& key) {
-  if (!pending_zenz_feedback_.pending) {
-    return;
-  }
-
-  // This function is called only from InsertCharacter(), i.e. after the keymap
-  // has already classified the event as text insertion.  Do not re-classify the
-  // event here by key_string/key_code; some real romaji input events may have no
-  // useful key_string.
-  //
-  // While still in conversion, keys such as Space, Enter, candidate movement,
-  // and candidate shortcut selection are still part of deciding the current
-  // conversion result. They must not confirm pending zenz feedback.
-  if (context_->state() == ImeContext::CONVERSION) {
-    return;
-  }
-
-  ZenzDebugOutput(absl::StrCat(
-      "[zenz-feedback] confirm pending by InsertCharacter"
-      " state=", static_cast<int>(context_->state()),
-      " has_key_string=", ZenzBool(key.has_key_string()),
-      " key_string_bytes=",
-      key.has_key_string() ? key.key_string().size() : 0,
-      " has_key_code=", ZenzBool(key.has_key_code()),
-      " key_code=", key.has_key_code() ? key.key_code() : 0));
-
-  ConfirmPendingZenzFeedback();
-}
-
-void Session::HandlePendingZenzFeedbackForSessionCommand(
-    commands::SessionCommand::CommandType type) {
-  switch (type) {
-    case commands::SessionCommand::REVERT:
-      // UNDO is handled by Undo() after validating text restoration support.
-      DiscardPendingZenzFeedback("session_command_discard");
-      break;
-    case commands::SessionCommand::RESET_CONTEXT:
-      // A focus/page/context transition after commit is a confirmation, not an
-      // undo. kCompareFinalCommit without an observed final value remains
-      // neutral inside ConfirmPendingZenzFeedback().
-      ConfirmPendingZenzFeedback();
-      break;
-    default:
-      break;
-  }
-}
-
-bool Session::HasDeferredZenzLivePresentation() const {
-  return deferred_zenz_live_presentation_.has_value();
-}
-
-void Session::ClearDeferredZenzLivePresentation() {
-  deferred_zenz_live_presentation_.reset();
-}
-
-void Session::OverrideOutputWithDeferredZenzLivePresentation(
-    commands::Command* command) const {
-  if (!HasDeferredZenzLivePresentation()) {
-    return;
-  }
-
-  commands::Output* output = command->mutable_output();
-  if (output->has_candidate_window() &&
-      !IsPassiveLiveSuggestionCandidateWindow(output->candidate_window())) {
-    output->clear_candidate_window();
-  }
-  *output->mutable_preedit() =
-      deferred_zenz_live_presentation_->visible_preedit;
-  output->set_live_conversion(true);
-  output->set_live_conversion_pending(false);
-  output->set_zenz_live_correction_pending(true);
-  output->set_zenz_live_correction_applied(false);
-}
-
-void Session::RestoreDeferredZenzLivePresentationForEditing() {
-  if (!HasDeferredZenzLivePresentation()) {
-    return;
-  }
-
-  DeferredZenzLivePresentation state =
-      std::move(*deferred_zenz_live_presentation_);
-  deferred_zenz_live_presentation_.reset();
-
-  ++live_conversion_generation_;
-  live_conversion_pending_ = false;
-  pending_live_conversion_generation_ = 0;
-  pending_live_conversion_key_.clear();
-  pending_live_conversion_input_.Clear();
-  pending_live_conversion_suggestion_candidate_window_.Clear();
-  pending_live_conversion_suggestion_context_.reset();
-
-  CancelPendingZenzLiveCorrection();
-
-  if (live_conversion_active_ &&
-      context_->state() == ImeContext::CONVERSION) {
-    live_conversion_active_ = false;
-    live_conversion_from_composition_ = false;
-    SetSessionState(ImeContext::COMPOSITION, context_.get());
-    context_->mutable_converter()->Cancel();
-  }
-
-  live_conversion_key_ = std::move(state.previous_live_key);
-  live_conversion_preedit_ = std::move(state.previous_live_preedit);
-  live_conversion_value_ = std::move(state.previous_live_value);
-  live_conversion_preedit_output_ =
-      std::move(state.previous_live_preedit_output);
-  live_conversion_suggestion_candidate_window_ =
-      std::move(state.previous_live_suggestion_candidate_window);
-  live_conversion_suggestion_context_ =
-      std::move(state.previous_live_suggestion_context);
-  live_conversion_protected_spans_.clear();
-}
-
-bool Session::CommitDeferredZenzLivePresentationForSubmit(
-    commands::Command* command) {
-  if (!HasDeferredZenzLivePresentation()) {
-    return false;
-  }
-
-  PendingLiveConversionPresentation visible_presentation;
-  visible_presentation.key = deferred_zenz_live_presentation_->visible_key;
-  visible_presentation.raw_preedit =
-      deferred_zenz_live_presentation_->visible_raw_preedit;
-  visible_presentation.value =
-      deferred_zenz_live_presentation_->visible_value;
-  visible_presentation.preedit_output =
-      deferred_zenz_live_presentation_->visible_preedit;
-  if (deferred_zenz_live_presentation_->continued_input_presentation
-          .has_value()) {
-    visible_presentation.stable_spans =
-        deferred_zenz_live_presentation_->continued_input_presentation
-            ->stable_spans;
-  }
-
-  const std::string visible_key = visible_presentation.key;
-  const std::string visible_value = visible_presentation.value;
-
-  RestoreDeferredZenzLivePresentationForEditing();
-
-  if (visible_key.empty() || visible_value.empty()) {
-    return CommitInternal(
-        command, context_->GetRequest().zero_query_suggestion());
-  }
-
-  // Model this as the same visible-pending state used by delayed live
-  // conversion so Undo restores exactly what the user saw before Enter.
-  ++live_conversion_generation_;
-  live_conversion_pending_ = true;
-  pending_live_conversion_generation_ = live_conversion_generation_;
-  pending_live_conversion_key_ =
-      context_->composer().GetQueryForConversion();
-  pending_live_conversion_input_ = command->input();
-  pending_live_conversion_presentation_ = std::move(visible_presentation);
-
-  PushDirectCommitUndoContext();
-  ClearPendingRerankedPreeditCommitAfterConvertCancel();
-  ClearLiveConversionState();
-  CommitStringDirectly(visible_key, visible_value, command);
-  *context_->mutable_output() = command->output();
-  return true;
-}
-
-bool Session::RevealDeferredZenzLiveConversion(
-    commands::Command* command) {
-  if (!HasDeferredZenzLivePresentation() || !live_conversion_active_ ||
-      context_->state() != ImeContext::CONVERSION) {
-    return false;
-  }
-
-  const commands::Preedit live_preedit = live_conversion_preedit_output_;
-  const std::string live_value = live_conversion_value_;
-
-  CancelPendingZenzLiveCorrection();
-  ClearLiveConversionState();
-  context_->mutable_converter()->SetCandidateListVisible(false);
-
-  command->mutable_output()->set_consumed(true);
-  OutputMode(command);
-
-  commands::Output* output = command->mutable_output();
-  output->clear_candidate_window();
-  if (live_preedit.segment_size() > 0) {
-    *output->mutable_preedit() = live_preedit;
-    output->mutable_preedit()->set_cursor(Util::CharsLen(live_value));
-  } else {
-    Output(command);
-    output = command->mutable_output();
-    output->clear_candidate_window();
-  }
-
-  output->set_live_conversion(false);
-  output->set_live_conversion_pending(false);
-  output->set_zenz_live_correction_pending(false);
-  output->set_zenz_live_correction_applied(false);
-  return true;
-}
-
 void Session::CancelPendingZenzLiveCorrection() {
   ++zenz_live_generation_;
   pending_zenz_live_ = PendingZenzLiveCorrection();
-  ClearDeferredZenzLivePresentation();
 
   if (zenz_live_corrector_ != nullptr) {
     zenz_live_corrector_->CancelPending();
@@ -7359,7 +5452,6 @@ void Session::CancelPendingZenzLiveCorrection() {
 void Session::ClearZenzLiveCorrectionState() {
   ++zenz_live_generation_;
   pending_zenz_live_ = PendingZenzLiveCorrection();
-  ClearDeferredZenzLivePresentation();
 
   if (zenz_live_corrector_ != nullptr) {
     zenz_live_corrector_->CancelPending();
@@ -7370,27 +5462,16 @@ void Session::ClearZenzLiveCorrectionState() {
   zenz_live_display_key_.clear();
   zenz_live_value_.clear();
   zenz_live_mozc_value_.clear();
-  zenz_live_context_class_.clear();
-  zenz_live_left_context_.clear();
   zenz_live_preedit_output_.Clear();
   zenz_live_reading_corrections_.clear();
   zenz_live_reading_correction_offsets_.clear();
   zenz_live_stable_spans_.clear();
 }
 
-bool Session::MaybeApplyZenzFeedbackLiveCorrection(
-    commands::Command* command) {
+bool Session::MaybeScheduleZenzLiveCorrection(commands::Command* command) {
   const config::Config& config = context_->GetConfig();
 
-  if (!CanReuseZenzFeedbackAutomatically(*context_)) {
-    return false;
-  }
-
-  if (!config.use_zenz_live_correction()) {
-    return false;
-  }
-
-  if (!config.use_live_conversion()) {
+  if (!config.use_zenz_live_correction() || !config.use_live_conversion()) {
     return false;
   }
 
@@ -7410,385 +5491,13 @@ bool Session::MaybeApplyZenzFeedbackLiveCorrection(
     return false;
   }
 
-  // Single-segment feedback is handled by ZenzFeedbackCandidateRewriter in the
-  // converter rewriter chain, before UserSegmentHistoryRewriter.  Do not replay
-  // it again here as a session-level fast path; otherwise stale Zenz feedback
-  // can override a newer explicit user-history selection.
-  //
-  // Multi-segment live conversions cannot be safely represented by
-  // ZenzFeedbackCandidateRewriter without collapsing converter-owned segment
-  // boundaries.  Keep the fast path only for those full-phrase corrections.
-  if (live_conversion_preedit_output_.segment_size() <= 1) {
-    return false;
-  }
-
-  // Stored feedback is keyed by the typed reading and cannot prove that a
-  // visible typing/spelling correction survives. Leave it to the model path.
-  const std::optional<std::vector<ReadingCorrectionSpan>>
-      fast_path_reading_corrections = ExtractReadingCorrectionSpans(
-          live_conversion_preedit_output_, live_conversion_key_,
-          live_conversion_value_);
-  if (!fast_path_reading_corrections.has_value() ||
-      !fast_path_reading_corrections->empty()) {
+  if (zenz_verify_unsupported_) {
+    SetZenzNotSentReason("zenz_verify_unsupported", command);
     return false;
   }
 
   const ZenzTextPrivacyDecision key_privacy =
-      EvaluateZenzLiveKeyPrivacy(live_conversion_key_);
-  if (!key_privacy.allow) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz-feedback] fast path skip key_privacy reason=",
-        key_privacy.reason,
-        " ",
-        ZenzRedactedTextStats("key", live_conversion_key_)));
-    return false;
-  }
-
-  const ZenzTextPrivacyDecision mozc_value_privacy =
-      EvaluateZenzLiveValuePrivacy(live_conversion_value_);
-  if (!mozc_value_privacy.allow) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz-feedback] fast path skip mozc_value_privacy reason=",
-        mozc_value_privacy.reason,
-        " ",
-        ZenzRedactedTextStats("value", live_conversion_value_)));
-    return false;
-  }
-
-  const uint32_t min_key_len = GetZenzLiveCorrectionMinKeyLength(config);
-  if (Util::CharsLen(live_conversion_key_) < min_key_len) {
-    return false;
-  }
-
-  const uint32_t left_context_len =
-      GetZenzLiveCorrectionLeftContextLength(config);
-
-  const ZenzClientContextView zenz_client_context =
-      GetZenzClientContextView(context_->client_context());
-  // Where the client does not say what precedes the cursor, Zenz reads what
-  // Mozc itself committed there, as Mozc's own conversion does.
-  const std::string committed_before = context_->converter().GetHistoryValue();
-  ZenzContextAssemblyInput context_input;
-  context_input.preceding_text = ResolveZenzPrecedingText(
-      zenz_client_context.preceding_text, committed_before);
-  context_input.left_max_chars = left_context_len;
-
-  const ZenzContextAssemblyResult assembled_context =
-      zenz_context_assembler_.Assemble(context_input);
-
-  const std::string& left_context_for_validation =
-      assembled_context.left.prompt_context;
-
-  const std::string context_class =
-      assembled_context.left.context_class.empty()
-          ? std::string("empty")
-          : assembled_context.left.context_class;
-
-  const std::vector<ZenzFeedbackCandidate> feedback_candidates =
-      zenz_feedback_store_.GetAcceptedCandidates(
-          live_conversion_key_, context_class,
-          GetZenzFeedbackReusePolicy(config));
-
-  if (feedback_candidates.empty()) {
-    return false;
-  }
-
-  const absl::string_view feedback_symbol_style_source =
-      live_conversion_preedit_.empty() ? live_conversion_key_
-                                       : live_conversion_preedit_;
-
-  ZenzStrictReadingCache strict_reading_cache;
-  for (const ZenzFeedbackCandidate& feedback_candidate :
-       feedback_candidates) {
-    const std::string feedback_value =
-        ZenzOutputValidator::RepairUserControlledSymbols(
-            feedback_symbol_style_source, live_conversion_value_,
-            feedback_candidate.value);
-
-    if (feedback_value != feedback_candidate.value) {
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz-feedback] repaired user-controlled symbols ",
-          ZenzRedactedTextStats("value", feedback_value),
-          " ", ZenzRedactedTextStats("raw_value", feedback_candidate.value),
-          " context_class=", context_class));
-    }
-
-    const ZenzTextPrivacyDecision feedback_value_privacy =
-        EvaluateZenzLiveValuePrivacy(feedback_value);
-    if (!feedback_value_privacy.allow) {
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz-feedback] fast path candidate rejected reason=value_privacy_",
-          feedback_value_privacy.reason,
-          " ",
-          ZenzRedactedTextStats("key", live_conversion_key_),
-          " ",
-          ZenzRedactedTextStats("value", feedback_value),
-          " context_class=", context_class,
-          " accepted_count=", feedback_candidate.accepted_count,
-          " rejected_count=", feedback_candidate.rejected_count));
-      continue;
-    }
-
-    ZenzValidationInput validation_input;
-    validation_input.key = live_conversion_key_;
-    validation_input.mozc_value = live_conversion_value_;
-    validation_input.zenz_value = feedback_value;
-    validation_input.left_context = left_context_for_validation;
-    validation_input.min_key_length = min_key_len;
-    validation_input.allow_synthetic_candidate =
-        config.use_zenz_synthetic_candidate();
-    validation_input.allow_zenz_emoji_changes =
-        config.allow_zenz_emoji_changes();
-
-    const ZenzValidationResult validation =
-        zenz_output_validator_.Validate(validation_input);
-
-    if (!validation.accept) {
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz-feedback] fast path candidate rejected reason=",
-          validation.reason,
-          " ", ZenzRedactedTextStats("key", live_conversion_key_),
-          " ", ZenzRedactedTextStats("value", feedback_value),
-          " context_class=", context_class,
-          " accepted_count=", feedback_candidate.accepted_count,
-          " rejected_count=", feedback_candidate.rejected_count));
-      continue;
-    }
-
-    ZenzAdoptionInput adoption_input;
-    adoption_input.key = live_conversion_key_;
-    adoption_input.mozc_value = live_conversion_value_;
-    adoption_input.zenz_value = feedback_value;
-    adoption_input.protected_spans = live_conversion_protected_spans_;
-    adoption_input.baseline_segments = BuildZenzAdoptionBaselineSegments(
-        live_conversion_preedit_output_, live_conversion_key_,
-        live_conversion_value_);
-
-    const ZenzAdoptionResult adoption =
-        zenz_adoption_policy_.Decide(adoption_input);
-    if (adoption.action == ZenzAdoptionResult::Action::kReject) {
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz-feedback] fast path candidate rejected reason=",
-          adoption.reason,
-          " ", ZenzRedactedTextStats("key", live_conversion_key_),
-          " ", ZenzRedactedTextStats("value", feedback_value),
-          " context_class=", context_class,
-          " accepted_count=", feedback_candidate.accepted_count,
-          " rejected_count=", feedback_candidate.rejected_count));
-      continue;
-    }
-
-    // Apply the same policy to the final (potentially repaired) surface.
-    if (!config.allow_zenz_emoji_changes() &&
-        !ZenzOutputValidator::PreservesEmojiSequences(
-            live_conversion_value_, adoption.value)) {
-      ZenzDebugOutput(
-          "[zenz-feedback] rejected "
-          "reason=emoji_sequence_changed_after_adoption");
-      continue;
-    }
-
-    const std::string adopted_feedback_value = adoption.value;
-    if (IsCandidateOnlyAutomaticEnglishValue(
-            *context_, adopted_feedback_value)) {
-      continue;
-    }
-
-    // Adoption may safely repair a learned Zenz candidate back to the exact
-    // normal Mozc surface. Such a result has no presentation value and must not
-    // create visible Zenz state. Keep scanning in case a later feedback
-    // candidate still provides a meaningful correction.
-    if (adopted_feedback_value == live_conversion_value_) {
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz-feedback] fast path candidate skipped "
-          "reason=same_as_mozc_after_adoption ",
-          ZenzRedactedTextStats("key", live_conversion_key_),
-          " ", ZenzRedactedTextStats("value", adopted_feedback_value),
-          " context_class=", context_class,
-          " adoption=", adoption.reason,
-          " accepted_count=", feedback_candidate.accepted_count,
-          " rejected_count=", feedback_candidate.rejected_count));
-      continue;
-    }
-
-    if (config.use_zenz_strict_reading_preservation()) {
-      const ZenzValidationResult reading_validation = ValidateZenzStrictReading(
-          context_->mutable_converter(), live_conversion_key_,
-          adopted_feedback_value, &strict_reading_cache);
-      if (!reading_validation.accept) {
-        ZenzDebugOutput(absl::StrCat(
-            "[zenz-feedback] fast path rejected reason=",
-            reading_validation.reason));
-        continue;
-      }
-    }
-
-    ++zenz_live_generation_;
-    pending_zenz_live_ = PendingZenzLiveCorrection();
-
-    zenz_live_visible_generation_ = zenz_live_generation_;
-    zenz_live_key_ = live_conversion_key_;
-    zenz_live_display_key_ = live_conversion_preedit_.empty()
-                                 ? live_conversion_key_
-                                 : live_conversion_preedit_;
-    zenz_live_value_ = adopted_feedback_value;
-    zenz_live_mozc_value_ = live_conversion_value_;
-    zenz_live_context_class_ = context_class;
-    zenz_live_left_context_ = left_context_for_validation;
-    zenz_live_reading_corrections_.clear();
-    zenz_live_reading_correction_offsets_.clear();
-
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz-feedback] fast path applied ",
-        ZenzRedactedTextStats("key", zenz_live_key_),
-        " ", ZenzRedactedTextStats("value", zenz_live_value_),
-        " ", ZenzRedactedTextStats("mozc_value", zenz_live_mozc_value_),
-        " adoption=", adoption.reason,
-        " context_class=", zenz_live_context_class_,
-        " accepted_count=", feedback_candidate.accepted_count,
-        " rejected_count=", feedback_candidate.rejected_count));
-
-    return OutputZenzLiveCorrection(adopted_feedback_value, command);
-  }
-
-  return false;
-}
-
-bool Session::ForceZenzLiveCorrection(
-    commands::Command* command, const bool bypass_automatic_feedback) {
-  // Explicit user action. Build a regular Mozc conversion as the baseline,
-  // then run the existing asynchronous Zenz validation/adoption pipeline.
-  // A manual request must never convert or export a password preedit.
-  if (context_->composer().GetInputFieldType() == commands::Context::PASSWORD) {
-    return DoNothing(command);
-  }
-  const bool previously_live = live_conversion_active_;
-  const bool originally_live_composition =
-      (live_conversion_active_ && live_conversion_from_composition_) ||
-      (live_conversion_pending_ && context_->GetConfig().use_live_conversion());
-  if (context_->state() == ImeContext::COMPOSITION ||
-      (bypass_automatic_feedback &&
-       context_->state() == ImeContext::CONVERSION)) {
-    if (context_->composer().GetQueryForConversion().empty()) {
-      return DoNothing(command);
-    }
-    // A feedback-free invocation must regenerate even an existing
-    // conversion baseline; it may already contain feedback-ranked text.
-    engine::ConversionPreferences preferences =
-        context_->converter().conversion_preferences();
-    preferences.ignore_zenz_feedback = bypass_automatic_feedback;
-    if (context_->state() == ImeContext::CONVERSION) {
-      // Re-convert on a detached session context. StartConversion() resets
-      // EngineConverter's state on failure, so touching the active converter
-      // could strand the session in CONVERSION with no conversion result.
-      auto tentative_context = std::make_unique<ImeContext>(*context_);
-      if (!tentative_context->mutable_converter()->Convert(
-              tentative_context->composer(),
-              tentative_context->client_context(), preferences)) {
-        return DoNothing(command);
-      }
-      // Clone() deliberately drops external-learning rollback ownership.
-      // Now that conversion succeeded, transfer the original handles
-      // rather than losing them when replacing the session context.
-      // A failed handoff leaves the original context untouched.
-      if (!context_->mutable_converter()
-               ->TransferExternalConversionLearningOwnershipTo(
-                   tentative_context->mutable_converter())) {
-        return DoNothing(command);
-      }
-      // Discard superseded callbacks only when the replacement succeeded.
-      // The composer was already in CONVERSION: do not call SetSessionState,
-      // which resets the active input mode and can split a pending romaji chunk.
-      CancelPendingLiveConversion();
-      context_ = std::move(tentative_context);
-    } else {
-      // Preserve the established composition -> conversion transition.
-      CancelPendingLiveConversion();
-      if (!context_->mutable_converter()->Convert(
-              context_->composer(), context_->client_context(), preferences)) {
-        return DoNothing(command);
-      }
-      SetSessionState(ImeContext::CONVERSION, context_.get());
-    }
-  } else if (context_->state() != ImeContext::CONVERSION) {
-    return DoNothing(command);
-  }
-
-  // A successful explicit conversion supersedes any earlier decision to
-  // commit the hiragana restored by ConvertCancel().  In particular, direct
-  // punctuation must commit the newly visible Zenz result, not the old preedit.
-  ClearPendingRerankedPreeditCommitAfterConvertCancel();
-
-  command->mutable_output()->set_consumed(true);
-  Output(command);
-  const std::string key = context_->composer().GetQueryForConversion();
-  if (key.empty() || !command->output().has_preedit()) {
-    return true;
-  }
-  std::string unused_key;
-  std::string mozc_value;
-  ExtractPreeditKeyAndValue(command->output().preedit(), &unused_key,
-                            &mozc_value);
-  if (mozc_value.empty()) return true;
-
-  // Clear any earlier auto request before creating the explicit generation.
-  ClearZenzLiveCorrectionState();
-  live_conversion_active_ = true;
-  live_conversion_from_composition_ = originally_live_composition;
-  live_conversion_key_ = key;
-  live_conversion_preedit_ = context_->composer().GetStringForPreedit();
-  live_conversion_value_ = mozc_value;
-  live_conversion_preedit_output_ = command->output().preedit();
-  live_conversion_protected_spans_ = BuildZenzProtectedConversionSpans(
-      context_->converter(), command->output(), key, mozc_value);
-  const bool scheduled = MaybeScheduleZenzLiveCorrection(
-      command, /*forced=*/true, bypass_automatic_feedback);
-  if (!scheduled && !previously_live) {
-    // Rejected by the regular privacy/eligibility gates. Preserve ordinary
-    // conversion semantics rather than leaving a spurious live-conversion mode.
-    ClearLiveConversionState();
-  } else {
-    // Even when the asynchronous response fails, the user's explicit
-    // conversion decision remains until text insertion or another command.
-    manual_zenz_commit_on_next_input_ = true;
-  }
-  return true;
-}
-
-bool Session::MaybeScheduleZenzLiveCorrection(
-    commands::Command* command, const bool forced,
-    const bool bypass_automatic_feedback) {
-  const config::Config& config = context_->GetConfig();
-
-  if (!forced && !config.use_zenz_live_correction()) {
-    return false;
-  }
-
-  if (!forced && !config.use_live_conversion()) {
-    return false;
-  }
-
-  if (!live_conversion_active_) {
-    return false;
-  }
-
-  if (context_->state() != ImeContext::CONVERSION) {
-    return false;
-  }
-
-  if (context_->composer().GetInputFieldType() == commands::Context::PASSWORD) {
-    return false;
-  }
-
-  if (live_conversion_key_.empty() || live_conversion_value_.empty()) {
-    return false;
-  }
-
-  // The whole text is checked here whether or not it is sent in chunks. The
-  // length a single request may carry is checked below, once it is known
-  // whether this reading can be sent in chunks.
-  const ZenzTextPrivacyDecision key_privacy = EvaluateZenzLiveKeyPrivacy(
-      live_conversion_key_, kMaxZenzChunkedLiveCorrectionKeyChars);
+      EvaluateZenzLiveKeyPrivacy(live_conversion_key_, kMaxZenzVerifyKeyChars);
   if (!key_privacy.allow) {
     ZenzDebugOutput(absl::StrCat(
         "[zenz] skip key_privacy reason=",
@@ -7802,7 +5511,7 @@ bool Session::MaybeScheduleZenzLiveCorrection(
 
   const ZenzTextPrivacyDecision mozc_value_privacy =
       EvaluateZenzLiveValuePrivacy(live_conversion_value_,
-                                   kMaxZenzChunkedLiveCorrectionValueChars);
+                                   kMaxZenzVerifyValueChars);
   if (!mozc_value_privacy.allow) {
     ZenzDebugOutput(absl::StrCat(
         "[zenz] skip mozc_value_privacy reason=",
@@ -7815,8 +5524,8 @@ bool Session::MaybeScheduleZenzLiveCorrection(
     return false;
   }
 
-  const uint32_t min_key_len = GetZenzLiveCorrectionMinKeyLength(config);
-  if (!forced && Util::CharsLen(live_conversion_key_) < min_key_len) {
+  if (Util::CharsLen(live_conversion_key_) <
+      GetZenzLiveCorrectionMinKeyLength(config)) {
     return false;
   }
 
@@ -7833,13 +5542,9 @@ bool Session::MaybeScheduleZenzLiveCorrection(
     SetZenzNotSentReason("skipped_reading_correction_unaligned", command);
     return false;
   }
+  // Zenz reads the corrected reading, e.g. ふんいき for a typed ふいんき.
   const std::string corrected_key =
       ApplyReadingCorrections(live_conversion_key_, *reading_corrections);
-
-  const uint32_t left_context_len =
-      GetZenzLiveCorrectionLeftContextLength(config);
-  const uint32_t right_context_len =
-      GetZenzLiveCorrectionRightContextLength(config);
 
   const ZenzClientContextView zenz_client_context =
       GetZenzClientContextView(context_->client_context());
@@ -7850,76 +5555,23 @@ bool Session::MaybeScheduleZenzLiveCorrection(
   context_input.preceding_text = ResolveZenzPrecedingText(
       zenz_client_context.preceding_text, committed_before);
   context_input.following_text = zenz_client_context.following_text;
-  context_input.left_max_chars = left_context_len;
-  context_input.right_max_chars = right_context_len;
+  context_input.left_max_chars = GetZenzLiveCorrectionLeftContextLength(config);
+  context_input.right_max_chars =
+      GetZenzLiveCorrectionRightContextLength(config);
 
   const ZenzContextAssemblyResult assembled_context =
       zenz_context_assembler_.Assemble(context_input);
 
   const std::string& left_context_for_prompt =
       assembled_context.left.prompt_context;
-  const std::string& right_context_for_prompt =
-      assembled_context.right.prompt_context;
 
   ZenzPromptOptions prompt_options;
   prompt_options.left_context = left_context_for_prompt;
-  prompt_options.right_context = right_context_for_prompt;
+  prompt_options.right_context = assembled_context.right.prompt_context;
   prompt_options.profile = config.zenz_live_correction_profile();
   prompt_options.topic = config.zenz_live_correction_topic();
   prompt_options.style = config.zenz_live_correction_style();
   prompt_options.settings = config.zenz_live_correction_settings();
-
-  // Zenz reads the corrected reading, e.g. ふんいき for a typed ふいんき.
-  ZenzProtectedPromptInput protected_prompt_input;
-  protected_prompt_input.key = corrected_key;
-  protected_prompt_input.protected_spans = live_conversion_protected_spans_;
-  ZenzProtectedPromptResult protected_prompt =
-      zenz_adoption_policy_.ProtectPromptKey(protected_prompt_input);
-  // The name proxy locates its reading in the typed key, so it is not
-  // combined with a corrected prompt reading.
-  const bool proper_name_proxy_active =
-      reading_corrections->empty() &&
-      TryApplySingleVerifiedNameProxy(
-          live_conversion_key_, live_conversion_value_, left_context_for_prompt,
-          right_context_for_prompt, &protected_prompt);
-
-  std::vector<ZenzBaselineSegment> baseline_segments =
-      BuildZenzAdoptionBaselineSegments(live_conversion_preedit_output_,
-                                        live_conversion_key_,
-                                        live_conversion_value_);
-
-  // Chunks are cut in the typed reading, so they are used only when that is
-  // exactly what Zenz is asked: no corrected reading, no protected span and
-  // no name proxy, each of which points into the whole reading.
-  std::vector<std::string> chunk_readings;
-  if (reading_corrections->empty() && !proper_name_proxy_active &&
-      protected_prompt.placeholder_count == 0 &&
-      protected_prompt.key == live_conversion_key_) {
-    chunk_readings = PlanZenzReadingChunks(
-        baseline_segments, live_conversion_key_, kZenzLiveCorrectionChunkChars);
-  }
-  if (chunk_readings.empty()) {
-    // One request carries the whole reading: the single-request limits hold.
-    const char* too_long = nullptr;
-    if (Util::CharsLen(live_conversion_key_) >
-        kMaxZenzLiveCorrectionKeyChars) {
-      too_long = "skipped_key_privacy_key_too_long";
-    } else if (Util::CharsLen(live_conversion_value_) >
-               kMaxZenzLiveCorrectionValueChars) {
-      too_long = "skipped_mozc_value_privacy_value_too_long";
-    }
-    if (too_long != nullptr) {
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz] skip unchunked reason=", too_long, " ",
-          ZenzRedactedTextStats("key", live_conversion_key_)));
-      SetZenzNotSentReason(too_long, command);
-      return false;
-    }
-  }
-
-  ZenzPromptBuilder prompt_builder;
-  const std::string prompt =
-      prompt_builder.Build(protected_prompt.key, prompt_options);
 
   ++zenz_live_generation_;
 
@@ -7928,43 +5580,27 @@ bool Session::MaybeScheduleZenzLiveCorrection(
   pending_zenz_live_.left_context = left_context_for_prompt;
   zenz_continuation_context_key_ = live_conversion_key_;
   zenz_continuation_context_ = left_context_for_prompt;
-  pending_zenz_live_.right_context = right_context_for_prompt;
   pending_zenz_live_.context_class = assembled_context.left.context_class;
   pending_zenz_live_.mozc_value = live_conversion_value_;
   pending_zenz_live_.symbol_style_source =
       live_conversion_preedit_.empty() ? live_conversion_key_
                                        : live_conversion_preedit_;
-  pending_zenz_live_.prompt = prompt;
-  pending_zenz_live_.prompt_reading = protected_prompt.key;
-  pending_zenz_live_.proper_name_proxy_active = proper_name_proxy_active;
-  pending_zenz_live_.protected_spans = protected_prompt.protected_spans;
-  pending_zenz_live_.baseline_segments = std::move(baseline_segments);
-  pending_zenz_live_.chunk_readings = std::move(chunk_readings);
-  pending_zenz_live_.prompt_options = std::move(prompt_options);
-  pending_zenz_live_.chunk_left_context_chars =
-      std::max<size_t>(left_context_len, kMinZenzChunkLeftContextChars);
+  // The check reads the reading of Mozc's own text.
+  pending_zenz_live_.prompt =
+      ZenzPromptBuilder().Build(corrected_key, prompt_options);
+  pending_zenz_live_.protected_spans = live_conversion_protected_spans_;
+  pending_zenz_live_.baseline_segments = BuildZenzAdoptionBaselineSegments(
+      live_conversion_preedit_output_, live_conversion_key_,
+      live_conversion_value_);
   pending_zenz_live_.reading_corrections = std::move(*reading_corrections);
-  pending_zenz_live_.corrected_key = corrected_key;
   pending_zenz_live_.issued_at = Clock::GetAbslTime();
   pending_zenz_live_.pending = true;
   pending_zenz_live_.submitted = false;
-  pending_zenz_live_.forced = forced;
-  pending_zenz_live_.bypass_automatic_feedback =
-      bypass_automatic_feedback;
   pending_zenz_live_.poll_count = 0;
-  // The check compares Zenz with Mozc's own text, so the prompt must read
-  // the reading of that text: no placeholder and no name proxy. A manual
-  // call for Zenz asks for Zenz's own text.
-  pending_zenz_live_.verify =
-      !forced &&
-      pending_zenz_live_.chunk_readings.empty() &&
-      protected_prompt.placeholder_count == 0 && !proper_name_proxy_active;
   pending_zenz_live_.keep_kanji_words =
       Util::CharsLen(live_conversion_key_) <= kZenzConfidenceShortKeyChars &&
       left_context_for_prompt.empty();
   pending_zenz_live_.verify_fixer.reset();
-  pending_zenz_live_.verify =
-      pending_zenz_live_.verify && !zenz_verify_unsupported_;
   pending_zenz_live_.preferences = LiveConversionPreferences();
   pending_zenz_live_.user_words.clear();
   pending_zenz_live_.space = false;
@@ -7979,23 +5615,7 @@ bool Session::MaybeScheduleZenzLiveCorrection(
       " context_reason=", assembled_context.left.reason,
       " right_context_allowed=",
       ZenzBool(assembled_context.right.allowed_for_prompt),
-      " right_context_reason=", assembled_context.right.reason,
-      " protected_prompt_replacements=",
-      protected_prompt.placeholder_count,
-      " chunks=", pending_zenz_live_.chunk_readings.size()));
-
-  const uint32_t delay_msec =
-      forced ? 0 : GetZenzLiveCorrectionDelayMsec(config);
-  if (delay_msec == 0) {
-    ZenzDebugOutput("[zenz] start immediately");
-    // The current command already contains the freshly generated live
-    // conversion output from MaybeStartLiveConversion().  Do not call
-    // Output() again in the same key-event path, because PopOutput() is
-    // destructive and a second output refresh can momentarily duplicate the
-    // composition text on some TSF clients.
-    return AdvancePendingZenzLiveCorrection(
-        command, /*refresh_output_on_submit=*/false);
-  }
+      " right_context_reason=", assembled_context.right.reason));
 
   AttachZenzLiveCorrectionStartCallback(command);
   command->mutable_output()->set_zenz_live_correction_pending(true);
@@ -8015,8 +5635,7 @@ void Session::AttachZenzLiveCorrectionStartCallback(
       pending_zenz_live_.generation);
   session_command->set_live_conversion_key(pending_zenz_live_.key);
 
-  callback->set_delay_millisec(
-      GetZenzLiveCorrectionDelayMsec(context_->GetConfig()));
+  callback->set_delay_millisec(kZenzLiveCorrectionDelayMsec);
 }
 
 void Session::AttachZenzLiveCorrectionPollCallback(
@@ -8196,7 +5815,6 @@ bool Session::OutputCurrentLiveConversionWithZenzPending(
     output->set_live_conversion_pending(false);
     output->set_zenz_live_correction_pending(true);
     AttachCachedLiveConversionSuggestionCandidateWindow(output);
-    OverrideOutputWithDeferredZenzLivePresentation(command);
     return true;
   }
 
@@ -8350,100 +5968,39 @@ bool Session::AdvancePendingZenzLiveCorrection(
     const bool refresh_output_on_submit) {
   command->mutable_output()->set_consumed(true);
 
-  const config::Config& config = context_->GetConfig();
   const absl::Time now = Clock::GetAbslTime();
-  const uint32_t timeout_msec = GetZenzLiveCorrectionTimeoutMsec(config);
-  const uint32_t deferred_presentation_timeout_msec =
-      GetZenzDeferredPresentationTimeoutMsec(config);
 
-  if (!pending_zenz_live_.submitted && pending_zenz_live_.verify) {
+  if (!pending_zenz_live_.submitted) {
     // The user's words in the shown text, from the same conversion.
     const std::optional<engine::ConversionForCheck> shown =
         context_->converter().ConvertForCheck(
             context_->composer(), context_->client_context(),
             pending_zenz_live_.preferences, nullptr, nullptr);
-    if (shown.has_value() && shown->value == pending_zenz_live_.mozc_value) {
-      pending_zenz_live_.issued_at = now;
-      pending_zenz_live_.submitted = true;
-      pending_zenz_live_.poll_count = 0;
-      const std::vector<std::pair<size_t, size_t>> protected_ranges =
-          ZenzVerifyProtectedRanges(*shown, pending_zenz_live_.key);
-      for (const auto& [first, second] : protected_ranges) {
-        pending_zenz_live_.user_words.emplace_back(Util::Utf8SubString(
-            shown->value, first, second - first));
-      }
-      pending_zenz_live_.verify_fixer.emplace(
-          pending_zenz_live_.mozc_value,
-          ZenzConfidenceMarginFor(pending_zenz_live_.key,
-                                  !pending_zenz_live_.left_context.empty()),
-          protected_ranges);
-      return AdvanceZenzVerifyCorrection(command, refresh_output_on_submit);
+    if (!shown.has_value() || shown->value != pending_zenz_live_.mozc_value) {
+      // The check would not start from the text shown: Mozc's text stays.
+      ZenzDebugOutput("[zenz] verify skipped: shown text differs");
+      CancelPendingZenzLiveCorrection();
+      return OutputCurrentLiveConversionAfterZenzStop(
+          command, "zenz_verify_shown_text_differs");
     }
-    // The check would not start from the text shown: Zenz writes its own.
-    ZenzDebugOutput("[zenz] verify skipped: shown text differs");
-    pending_zenz_live_.verify = false;
-  }
-
-  if (!pending_zenz_live_.submitted) {
     pending_zenz_live_.issued_at = now;
     pending_zenz_live_.submitted = true;
     pending_zenz_live_.poll_count = 0;
-
-    ZenzLiveRequest request;
-    request.generation = pending_zenz_live_.generation;
-    request.key = pending_zenz_live_.key;
-    request.prompt = pending_zenz_live_.prompt;
-    request.left_context = pending_zenz_live_.left_context;
-    request.mozc_value = pending_zenz_live_.mozc_value;
-    request.pipe_name = config.zenz_live_correction_pipe_name();
-    request.timeout_msec = timeout_msec;
-    request.max_output_chars = 256;
-    request.issued_at = pending_zenz_live_.issued_at;
-    request.chunk_readings = pending_zenz_live_.chunk_readings;
-    request.prompt_options = pending_zenz_live_.prompt_options;
-    request.chunk_left_context_chars =
-        pending_zenz_live_.chunk_left_context_chars;
-    // The confidence check needs one completion for the whole reading, and
-    // does not overrule the user's own call for Zenz.
-    request.want_token_info =
-        pending_zenz_live_.chunk_readings.empty() && !pending_zenz_live_.forced;
-
-    ZenzPromptBuilder prompt_builder;
-    request.reading_katakana = prompt_builder.HiraganaToKatakana(
-        pending_zenz_live_.prompt_reading.empty()
-            ? pending_zenz_live_.key
-            : pending_zenz_live_.prompt_reading);
-
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz] async submit pipe_configured=",
-        config.zenz_live_correction_pipe_name().empty() ? "false" : "true",
-        " generation=", pending_zenz_live_.generation,
-        " ", ZenzRedactedTextStats("key", pending_zenz_live_.key),
-        " ", ZenzRedactedTextStats("mozc_value",
-                                    pending_zenz_live_.mozc_value),
-        " context_class=", pending_zenz_live_.context_class,
-        " ", ZenzRedactedTextStats("context",
-                                    pending_zenz_live_.left_context),
-        " ", ZenzRedactedTextStats("right_context",
-                                    pending_zenz_live_.right_context)));
-
-    EnsureZenzLiveCorrector()->Submit(std::move(request));
-
-    bool result = true;
-    if (refresh_output_on_submit) {
-      result = OutputCurrentLiveConversionWithZenzPending(command);
-    } else {
-      commands::Output* output = command->mutable_output();
-      output->set_live_conversion(true);
-      output->set_live_conversion_pending(false);
-      output->set_zenz_live_correction_pending(true);
-      AttachCachedLiveConversionSuggestionCandidateWindow(output);
+    const std::vector<std::pair<size_t, size_t>> protected_ranges =
+        ZenzVerifyProtectedRanges(*shown, pending_zenz_live_.key);
+    for (const auto& [first, second] : protected_ranges) {
+      pending_zenz_live_.user_words.emplace_back(
+          Util::Utf8SubString(shown->value, first, second - first));
     }
-    AttachZenzLiveCorrectionPollCallback(command);
-    return result;
+    pending_zenz_live_.verify_fixer.emplace(
+        pending_zenz_live_.mozc_value,
+        ZenzConfidenceMarginFor(pending_zenz_live_.key,
+                                !pending_zenz_live_.left_context.empty()),
+        protected_ranges);
+    return AdvanceZenzVerifyCorrection(command, refresh_output_on_submit);
   }
 
-  if (zenz_live_corrector_ == nullptr) {
+  if (zenz_live_corrector_ == nullptr || !pending_zenz_live_.verify_fixer) {
     ZenzDebugOutput("[zenz] async corrector missing");
     if (pending_zenz_live_.space) {
       return FinishZenzVerifyOnSpace(command, "", "zenz_async_corrector_missing");
@@ -8451,25 +6008,6 @@ bool Session::AdvancePendingZenzLiveCorrection(
     CancelPendingZenzLiveCorrection();
     return OutputCurrentLiveConversionAfterZenzStop(
         command, "zenz_async_corrector_missing");
-  }
-
-  if (!pending_zenz_live_.space &&
-      config.defer_live_conversion_display_until_zenz_result() &&
-      now - pending_zenz_live_.issued_at >=
-          absl::Milliseconds(deferred_presentation_timeout_msec)) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz] deferred presentation timeout generation=",
-        pending_zenz_live_.generation,
-        " presentation_timeout_msec=",
-        deferred_presentation_timeout_msec,
-        " ", ZenzRedactedTextStats("key", pending_zenz_live_.key),
-        " ", ZenzRedactedTextStats("mozc_value",
-                                    pending_zenz_live_.mozc_value),
-        " context_class=", pending_zenz_live_.context_class));
-
-    CancelPendingZenzLiveCorrection();
-    return OutputCurrentLiveConversionAfterZenzStop(
-        command, "zenz_deferred_presentation_timeout");
   }
 
   std::optional<ZenzLiveResponse> response =
@@ -8480,33 +6018,26 @@ bool Session::AdvancePendingZenzLiveCorrection(
         "[zenz] async response ok=", ZenzBool(response->ok),
         " timeout=", ZenzBool(response->timeout),
         " generation=", response->generation,
-        " ", ZenzRedactedTextStats("value", response->value),
         " ", ZenzRedactedTextStats("debug", response->debug)));
 
-    if (pending_zenz_live_.verify && pending_zenz_live_.verify_fixer) {
-      if (!response->ok && response->debug == "socket_verify_unsupported") {
-        zenz_verify_unsupported_ = true;
-        if (pending_zenz_live_.space) {
-          return FinishZenzVerifyOnSpace(command, "",
-                                         "socket_verify_unsupported");
-        }
-        // The scorer does not answer checks: Zenz writes its own text.
-        pending_zenz_live_.verify = false;
-        pending_zenz_live_.verify_fixer.reset();
-        pending_zenz_live_.submitted = false;
-        return AdvancePendingZenzLiveCorrection(command,
-                                                /*refresh_output_on_submit=*/
-                                                true);
+    if (!response->ok && response->debug == "socket_verify_unsupported") {
+      zenz_verify_unsupported_ = true;
+      if (pending_zenz_live_.space) {
+        return FinishZenzVerifyOnSpace(command, "",
+                                       "socket_verify_unsupported");
       }
-      if (response->ok && !response->timeout) {
-        pending_zenz_live_.verify_fixer->OnVerified(std::move(response->tokens));
-      } else {
-        pending_zenz_live_.verify_fixer->OnVerified(std::nullopt);
-      }
-      return AdvanceZenzVerifyCorrection(command,
-                                         /*refresh_output_on_submit=*/true);
+      // The scorer does not answer checks: Mozc's text stays.
+      CancelPendingZenzLiveCorrection();
+      return OutputCurrentLiveConversionAfterZenzStop(
+          command, "socket_verify_unsupported");
     }
-    return ApplyZenzLiveCorrectionResult(*response, command);
+    if (response->ok && !response->timeout) {
+      pending_zenz_live_.verify_fixer->OnVerified(std::move(response->tokens));
+    } else {
+      pending_zenz_live_.verify_fixer->OnVerified(std::nullopt);
+    }
+    return AdvanceZenzVerifyCorrection(command,
+                                       /*refresh_output_on_submit=*/true);
   }
 
   ++pending_zenz_live_.poll_count;
@@ -8525,20 +6056,14 @@ bool Session::AdvancePendingZenzLiveCorrection(
     return true;
   }
 
-  // Chunks are asked one after another, each with its own timeout.
-  const uint32_t request_count = std::max<uint32_t>(
-      1, static_cast<uint32_t>(pending_zenz_live_.chunk_readings.size()));
-  const uint32_t async_wait_msec = std::max<uint32_t>(
-      timeout_msec * request_count, kZenzLiveCorrectionAsyncWaitMsec);
-
-  const uint32_t max_poll_count =
-      std::max<uint32_t>(
-          1,
-          async_wait_msec / kDefaultZenzLiveCorrectionPollMsec + 2);
-
-  const bool timed_out =
-      now - pending_zenz_live_.issued_at >=
-      absl::Milliseconds(async_wait_msec);
+  const uint32_t timeout_msec =
+      GetZenzLiveCorrectionTimeoutMsec(context_->GetConfig());
+  const uint32_t async_wait_msec =
+      std::max<uint32_t>(timeout_msec, kZenzLiveCorrectionAsyncWaitMsec);
+  const uint32_t max_poll_count = std::max<uint32_t>(
+      1, async_wait_msec / kDefaultZenzLiveCorrectionPollMsec + 2);
+  const bool timed_out = now - pending_zenz_live_.issued_at >=
+                         absl::Milliseconds(async_wait_msec);
 
   if (timed_out || pending_zenz_live_.poll_count >= max_poll_count) {
     const std::string reason =
@@ -8551,8 +6076,6 @@ bool Session::AdvancePendingZenzLiveCorrection(
         " timeout_msec=", timeout_msec,
         " async_wait_msec=", async_wait_msec,
         " ", ZenzRedactedTextStats("key", pending_zenz_live_.key),
-        " ", ZenzRedactedTextStats("mozc_value",
-                                    pending_zenz_live_.mozc_value),
         " context_class=", pending_zenz_live_.context_class));
 
     CancelPendingZenzLiveCorrection();
@@ -8603,7 +6126,8 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   const std::string key = composer.GetQueryForConversion();
   if (key.empty() ||
       Util::CharsLen(key) < GetZenzLiveCorrectionMinKeyLength(config) ||
-      !EvaluateZenzLiveKeyPrivacy(key, kMaxZenzLiveCorrectionKeyChars).allow) {
+      !EvaluateZenzLiveKeyPrivacy(key, kMaxZenzVerifyKeyChars)
+           .allow) {
     return false;
   }
   const std::optional<engine::ConversionForCheck> mozc =
@@ -8611,7 +6135,7 @@ bool Session::MaybeStartZenzVerifyOnSpace(
           composer, context_->client_context(), preferences, nullptr, nullptr);
   if (!mozc.has_value() || mozc->value.empty() ||
       !EvaluateZenzLiveValuePrivacy(mozc->value,
-                                    kMaxZenzLiveCorrectionValueChars)
+                                    kMaxZenzVerifyValueChars)
            .allow) {
     return false;
   }
@@ -8643,10 +6167,7 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   pending.context_class = assembled_context.left.context_class;
   pending.mozc_value = mozc->value;
   pending.prompt = ZenzPromptBuilder().Build(key, prompt_options);
-  pending.prompt_reading = key;
-  pending.prompt_options = std::move(prompt_options);
   pending.preferences = preferences;
-  pending.verify = true;
   pending.space = true;
   pending.space_show_candidate_window = show_candidate_window;
   pending.keep_kanji_words =
@@ -8747,11 +6268,8 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
     request.generation = pending_zenz_live_.generation;
     request.key = pending_zenz_live_.key;
     request.prompt = pending_zenz_live_.prompt;
-    request.left_context = pending_zenz_live_.left_context;
-    request.mozc_value = pending_zenz_live_.mozc_value;
     request.pipe_name = config.zenz_live_correction_pipe_name();
     request.timeout_msec = GetZenzLiveCorrectionTimeoutMsec(config);
-    request.issued_at = pending_zenz_live_.issued_at;
     request.verify = true;
     request.verify_target = step.text;
     EnsureZenzLiveCorrector()->Submit(std::move(request));
@@ -8804,8 +6322,7 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
         command, keeps_user_words ? "zenz_verify_mozc_stands"
                                   : "zenz_verify_user_word_changed");
   }
-  // Zenz's fix goes through the same checks as a text Zenz wrote. The
-  // confidence check is already part of the fix.
+  // The confidence check is already part of the fix.
   ZenzLiveResponse response;
   response.generation = pending_zenz_live_.generation;
   response.key = pending_zenz_live_.key;
@@ -8817,178 +6334,29 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
 bool Session::ApplyZenzLiveCorrectionResult(
     const ZenzLiveResponse& response,
     commands::Command* command) {
-  const config::Config& config = context_->GetConfig();
-
   if (!response.ok || response.timeout) {
-    const std::string debug =
-        response.debug.empty()
-            ? "zenz_response_not_ok"
-            : ZenzSafeDebugReason(response.debug);
-
     CancelPendingZenzLiveCorrection();
-    return OutputCurrentLiveConversionAfterZenzStop(command, debug);
+    return OutputCurrentLiveConversionAfterZenzStop(command,
+                                                    "zenz_response_not_ok");
   }
 
-  // Do not erase a matching left-context prefix blindly: it can be part of
-  // the user's own reading.  Only strip an echo if the entire remainder is
-  // exactly the already-computed Mozc conversion; otherwise fail closed.
-  const ZenzContextPrefixDecision prefix =
-      ZenzOutputValidator::ResolveLeftContextPrefix(
-          response.value, pending_zenz_live_.left_context,
-          pending_zenz_live_.mozc_value);
-  if (!prefix.safe) {
-    ZenzDebugOutput("[zenz] ambiguous left_context prefix; fallback to Mozc");
-    CancelPendingZenzLiveCorrection();
-    return OutputCurrentLiveConversionAfterZenzStop(
-        command, "ambiguous_left_context_prefix");
-  }
-  std::string zenz_value = prefix.value;
-  if (prefix.stripped) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz] stripped verified left_context prefix ",
-        ZenzRedactedTextStats("value", zenz_value),
-        " context_class=", pending_zenz_live_.context_class));
-  }
-
-  if (pending_zenz_live_.proper_name_proxy_active) {
-    // A single validated proxy must survive exactly once. The model may
-    // otherwise delete or duplicate the surrogate, so fail closed.
-    constexpr absl::string_view kProxySurface = "木村";
-    if (CountSurfaceOccurrences(zenz_value, kProxySurface) != 1) {
-      CancelPendingZenzLiveCorrection();
-      return OutputCurrentLiveConversionAfterZenzStop(
-          command, "natural_name_proxy_missing_or_ambiguous");
-    }
-    const size_t proxy_offset = zenz_value.find(kProxySurface);
-    const absl::string_view after_proxy =
-        absl::string_view(zenz_value).substr(proxy_offset + kProxySurface.size());
-    for (absl::string_view honorific : {"さん", "さま", "様", "ちゃん",
-                                       "くん", "君", "氏"}) {
-      if (absl::StartsWith(after_proxy, honorific)) {
-        CancelPendingZenzLiveCorrection();
-        return OutputCurrentLiveConversionAfterZenzStop(
-            command, "natural_name_proxy_unrequested_honorific");
-      }
-    }
-  }
-
-  const std::string zenz_value_before_placeholder_restore = zenz_value;
-  zenz_value = zenz_adoption_policy_.RestorePlaceholders(
-      zenz_value, pending_zenz_live_.protected_spans);
-  if (zenz_value != zenz_value_before_placeholder_restore) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz] restored protected placeholders ",
-        ZenzRedactedTextStats("value", zenz_value),
-        " ", ZenzRedactedTextStats(
-                 "raw_value", zenz_value_before_placeholder_restore),
-        " context_class=", pending_zenz_live_.context_class));
-  }
-
-  const absl::string_view zenz_symbol_style_source =
-      pending_zenz_live_.symbol_style_source.empty()
-          ? pending_zenz_live_.key
-          : pending_zenz_live_.symbol_style_source;
-
-  const std::string zenz_value_before_symbol_repair = zenz_value;
-  zenz_value = ZenzOutputValidator::RepairUserControlledSymbols(
-      zenz_symbol_style_source, pending_zenz_live_.mozc_value, zenz_value);
-
-  const std::string zenz_display_key =
-      ZenzOutputValidator::RestoreUserVisibleSymbolStyle(
-          zenz_symbol_style_source,
-          pending_zenz_live_.mozc_value,
-          pending_zenz_live_.key);
-
-  if (zenz_value != zenz_value_before_symbol_repair) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz] repaired user-controlled symbols ",
-        ZenzRedactedTextStats("value", zenz_value),
-        " ", ZenzRedactedTextStats("raw_value",
-                                   zenz_value_before_symbol_repair),
-        " context_class=", pending_zenz_live_.context_class));
-  }
-
-  const std::string context_class =
-      pending_zenz_live_.context_class.empty()
-          ? BuildZenzFeedbackContextClass(pending_zenz_live_.left_context)
-          : pending_zenz_live_.context_class;
-
-  ZenzValidationInput validation_input;
-  validation_input.key = pending_zenz_live_.key;
-  validation_input.mozc_value = pending_zenz_live_.mozc_value;
-  validation_input.zenz_value = zenz_value;
-  validation_input.left_context = pending_zenz_live_.left_context;
-  // The minimum reading length is an automatic-execution threshold, not
-  // a validity constraint for an explicit manual invocation.
-  validation_input.min_key_length =
-      pending_zenz_live_.forced ? 0 : GetZenzLiveCorrectionMinKeyLength(config);
-  validation_input.allow_synthetic_candidate =
-      config.use_zenz_synthetic_candidate();
-  validation_input.allow_zenz_emoji_changes =
-      config.allow_zenz_emoji_changes();
-
-  const ZenzValidationResult validation =
-      zenz_output_validator_.Validate(validation_input);
-
-  if (!validation.accept) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz] validation rejected reason=", validation.reason,
-        " ", ZenzRedactedTextStats("value", zenz_value),
-        " ", ZenzRedactedTextStats("mozc_value",
-                                    pending_zenz_live_.mozc_value),
-        " context_class=", context_class));
-
-    CancelPendingZenzLiveCorrection();
-    return OutputCurrentLiveConversionAfterZenzStop(
-        command, validation.reason);
-  }
-
-  const bool chunked = !pending_zenz_live_.chunk_readings.empty();
-  const size_t max_key_chars = chunked ? kMaxZenzChunkedLiveCorrectionKeyChars
-                                       : kMaxZenzLiveCorrectionKeyChars;
-  const size_t max_value_chars = chunked
-                                     ? kMaxZenzChunkedLiveCorrectionValueChars
-                                     : kMaxZenzLiveCorrectionValueChars;
+  // Zenz's fix is a path of Mozc's own conversion. It still has to keep the
+  // words Mozc's text protects (user dictionary words, proper nouns, typed
+  // ASCII spellings and numbers) and the typing corrections shown, and pass
+  // the privacy checks before it is shown.
+  const std::string& context_class = pending_zenz_live_.context_class;
   const ZenzTextPrivacyDecision key_privacy =
-      EvaluateZenzLiveKeyPrivacy(pending_zenz_live_.key, max_key_chars);
+      EvaluateZenzLiveKeyPrivacy(pending_zenz_live_.key, kMaxZenzVerifyKeyChars);
   if (!key_privacy.allow) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz] validation rejected reason=key_privacy_",
-        key_privacy.reason,
-        " ",
-        ZenzRedactedTextStats("key", pending_zenz_live_.key),
-        " ",
-        ZenzRedactedTextStats("mozc_value",
-                              pending_zenz_live_.mozc_value),
-        " context_class=", context_class));
-
     CancelPendingZenzLiveCorrection();
     return OutputCurrentLiveConversionAfterZenzStop(
         command, absl::StrCat("key_privacy_", key_privacy.reason));
   }
 
-  const ZenzTextPrivacyDecision value_privacy =
-      EvaluateZenzLiveValuePrivacy(zenz_value, max_value_chars);
-  if (!value_privacy.allow) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz] validation rejected reason=value_privacy_",
-        value_privacy.reason,
-        " ",
-        ZenzRedactedTextStats("value", zenz_value),
-        " ",
-        ZenzRedactedTextStats("mozc_value",
-                              pending_zenz_live_.mozc_value),
-        " context_class=", context_class));
-
-    CancelPendingZenzLiveCorrection();
-    return OutputCurrentLiveConversionAfterZenzStop(
-        command, absl::StrCat("value_privacy_", value_privacy.reason));
-  }
-
   ZenzAdoptionInput adoption_input;
   adoption_input.key = pending_zenz_live_.key;
   adoption_input.mozc_value = pending_zenz_live_.mozc_value;
-  adoption_input.zenz_value = zenz_value;
+  adoption_input.zenz_value = response.value;
   adoption_input.protected_spans = pending_zenz_live_.protected_spans;
   adoption_input.baseline_segments = pending_zenz_live_.baseline_segments;
 
@@ -8997,7 +6365,7 @@ bool Session::ApplyZenzLiveCorrectionResult(
   if (adoption.action == ZenzAdoptionResult::Action::kReject) {
     ZenzDebugOutput(absl::StrCat(
         "[zenz] adoption rejected reason=", adoption.reason,
-        " ", ZenzRedactedTextStats("value", zenz_value),
+        " ", ZenzRedactedTextStats("value", response.value),
         " ", ZenzRedactedTextStats("mozc_value",
                                     pending_zenz_live_.mozc_value),
         " context_class=", context_class));
@@ -9006,17 +6374,7 @@ bool Session::ApplyZenzLiveCorrectionResult(
     return OutputCurrentLiveConversionAfterZenzStop(
         command, adoption.reason);
   }
-
-  zenz_value = adoption.value;
-
-  // Repairs and restored protected spans must not bypass the emoji policy.
-  if (!config.allow_zenz_emoji_changes() &&
-      !ZenzOutputValidator::PreservesEmojiSequences(
-          pending_zenz_live_.mozc_value, zenz_value)) {
-    CancelPendingZenzLiveCorrection();
-    return OutputCurrentLiveConversionAfterZenzStop(
-        command, "emoji_sequence_changed_after_adoption");
-  }
+  const std::string zenz_value = adoption.value;
 
   // Every typing/spelling correction must keep its surface in place.
   // Otherwise show the whole Mozc result instead of a partial Zenz rewrite.
@@ -9042,18 +6400,8 @@ bool Session::ApplyZenzLiveCorrectionResult(
     reading_correction_offsets = std::move(*located);
   }
 
-  // Validation already rejects a raw Zenz value that is identical to Mozc, but
-  // adoption can repair an initially different candidate back to the exact
-  // baseline surface. Treat that final no-op exactly like same_as_mozc: do not
-  // expose it as a Zenz correction and do not feed it into feedback learning.
+  // Adoption can repair the fix back to Mozc's own text: nothing to show.
   if (zenz_value == pending_zenz_live_.mozc_value) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz] adoption produced no-op "
-        "reason=same_as_mozc_after_adoption ",
-        ZenzRedactedTextStats("value", zenz_value),
-        " context_class=", context_class,
-        " adoption=", adoption.reason));
-
     CancelPendingZenzLiveCorrection();
     return OutputCurrentLiveConversionAfterZenzStop(
         command, "same_as_mozc_after_adoption");
@@ -9067,141 +6415,39 @@ bool Session::ApplyZenzLiveCorrectionResult(
         command, "candidate_only_english_requires_explicit_selection");
   }
 
-  const ZenzTextPrivacyDecision adopted_value_privacy =
-      EvaluateZenzLiveValuePrivacy(zenz_value, max_value_chars);
-  if (!adopted_value_privacy.allow) {
+  const ZenzTextPrivacyDecision value_privacy =
+      EvaluateZenzLiveValuePrivacy(zenz_value, kMaxZenzVerifyValueChars);
+  if (!value_privacy.allow) {
     ZenzDebugOutput(absl::StrCat(
-        "[zenz] adoption rejected reason=adopted_value_privacy_",
-        adopted_value_privacy.reason,
+        "[zenz] adoption rejected reason=value_privacy_",
+        value_privacy.reason,
         " ", ZenzRedactedTextStats("value", zenz_value),
         " context_class=", context_class));
 
     CancelPendingZenzLiveCorrection();
     return OutputCurrentLiveConversionAfterZenzStop(
-        command, absl::StrCat("adopted_value_privacy_",
-                              adopted_value_privacy.reason));
-  }
-
-  if (config.use_zenz_strict_reading_preservation()) {
-    // Compare against the corrected reading: the typed reading would reject
-    // every result that keeps a correction.
-    const ZenzValidationResult reading_validation =
-        ValidateZenzStrictReading(context_->mutable_converter(),
-                                  pending_zenz_live_.corrected_key.empty()
-                                      ? pending_zenz_live_.key
-                                      : pending_zenz_live_.corrected_key,
-                                  zenz_value);
-    if (!reading_validation.accept) {
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz] strict reading rejected reason=", reading_validation.reason,
-          " ", ZenzRedactedTextStats("value", zenz_value),
-          " context_class=", context_class));
-      CancelPendingZenzLiveCorrection();
-      return OutputCurrentLiveConversionAfterZenzStop(
-          command, reading_validation.reason);
-    }
-  }
-
-  std::string feedback_reason = "feedback_reuse_disabled";
-
-  // An explicit hard reject is a user instruction, not statistical reuse.
-  // It remains effective even with B=OFF, including for short readings.
-  // Incognito must not read persistent feedback of either kind.
-  if (!config.incognito_mode() &&
-      !context_->GetRequest().is_incognito_mode()) {
-    ZenzFeedbackDecision feedback_decision;
-    if (pending_zenz_live_.bypass_automatic_feedback) {
-      // Preserve explicit user hard-blocks, but do not consult statistical
-      // ranking or automatic rejection history on this invocation.
-      if (zenz_feedback_store_.IsManuallyBlocked(
-              pending_zenz_live_.key, context_class, zenz_value)) {
-        feedback_decision.action = ZenzFeedbackAction::kReject;
-        feedback_decision.reason = "feedback_hard_rejected";
-        feedback_decision.hard_rejected = true;
-      } else {
-        feedback_decision.reason = "feedback_bypassed";
-      }
-    } else if (config.use_zenz_feedback_reuse()) {
-      feedback_decision = zenz_feedback_store_.Decide(
-          pending_zenz_live_.key, context_class, zenz_value,
-          GetZenzFeedbackReusePolicy(config));
-    } else if (zenz_feedback_store_.IsManuallyBlocked(
-                   pending_zenz_live_.key, context_class, zenz_value)) {
-      feedback_decision.action = ZenzFeedbackAction::kReject;
-      feedback_decision.reason = "feedback_hard_rejected";
-      feedback_decision.hard_rejected = true;
-    } else {
-      feedback_decision.reason = "feedback_reuse_disabled";
-    }
-
-    feedback_reason = feedback_decision.reason;
-
-    if (feedback_decision.action == ZenzFeedbackAction::kReject) {
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz] feedback rejected reason=", feedback_decision.reason,
-          " ", ZenzRedactedTextStats("value", zenz_value),
-          " context_class=", context_class,
-          " accepted_count=", feedback_decision.accepted_count,
-          " rejected_count=", feedback_decision.rejected_count));
-
-      // Auto-block suppresses presentation, not inference. Keep the validated,
-      // adopted full-sequence result as a shadow observation and compare it
-      // with the user's eventual normal commit. Manual hard rejects remain
-      // absolute and do not self-recover through shadow feedback.
-      if (feedback_decision.auto_blocked) {
-        SetPendingZenzFeedbackComparison(
-            pending_zenz_live_.key, context_class, zenz_value,
-            "auto_block_shadow_compare", true,
-            !pending_zenz_live_.reading_corrections.empty());
-      }
-
-      CancelPendingZenzLiveCorrection();
-      return OutputCurrentLiveConversionAfterZenzStop(
-          command, feedback_decision.reason);
-    }
-  }
-
-  // Where Zenz's text first parts from Mozc's, Zenz must have preferred its
-  // own text clearly; otherwise it was guessing and Mozc's text stays. Only
-  // a text shown as Zenz wrote it is checked: the token probabilities
-  // describe that text.
-  if (!response.tokens.empty() && zenz_value == response.value &&
-      !pending_zenz_live_.forced &&
-      pending_zenz_live_.chunk_readings.empty()) {
-    const std::optional<ZenzDivergence> divergence =
-        MeasureZenzDivergence(response.tokens, response.value,
-                              pending_zenz_live_.mozc_value);
-    const float required_margin = ZenzConfidenceMarginFor(
-        pending_zenz_live_.key, !pending_zenz_live_.left_context.empty());
-    if (divergence.has_value() && divergence->mozc_seen &&
-        divergence->margin < required_margin) {
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz] confidence rejected margin=", divergence->margin,
-          " required=", required_margin, " ",
-          ZenzRedactedTextStats("value", zenz_value),
-          " context_class=", context_class));
-      CancelPendingZenzLiveCorrection();
-      return OutputCurrentLiveConversionAfterZenzStop(command,
-                                                      "zenz_low_confidence");
-    }
+        command, absl::StrCat("value_privacy_", value_privacy.reason));
   }
 
   ZenzDebugOutput(absl::StrCat(
-      "[zenz] validation accepted ",
+      "[zenz] fix accepted ",
       ZenzRedactedTextStats("value", zenz_value),
       " ", ZenzRedactedTextStats("old_mozc_value",
                                   pending_zenz_live_.mozc_value),
       " context_class=", context_class,
-      " adoption=", adoption.reason,
-      " feedback=", feedback_reason));
+      " adoption=", adoption.reason));
 
+  const absl::string_view symbol_style_source =
+      pending_zenz_live_.symbol_style_source.empty()
+          ? pending_zenz_live_.key
+          : pending_zenz_live_.symbol_style_source;
   zenz_live_visible_generation_ = pending_zenz_live_.generation;
   zenz_live_key_ = pending_zenz_live_.key;
-  zenz_live_display_key_ = zenz_display_key;
+  zenz_live_display_key_ = ZenzOutputValidator::RestoreUserVisibleSymbolStyle(
+      symbol_style_source, pending_zenz_live_.mozc_value,
+      pending_zenz_live_.key);
   zenz_live_value_ = zenz_value;
   zenz_live_mozc_value_ = pending_zenz_live_.mozc_value;
-  zenz_live_context_class_ = context_class.empty() ? "empty" : context_class;
-  zenz_live_left_context_ = pending_zenz_live_.left_context;
   zenz_live_reading_corrections_ = pending_zenz_live_.reading_corrections;
   zenz_live_reading_correction_offsets_ = std::move(reading_correction_offsets);
   pending_zenz_live_.pending = false;
@@ -9209,43 +6455,13 @@ bool Session::ApplyZenzLiveCorrectionResult(
   // Preserve previously proven reading/value boundaries across Zenz rounds.
   // A newly computed Mozc result is allowed to extend this prefix, but its
   // current segmentation must not coarsen an unchanged old boundary.
-  const std::vector<StablePresentationSpan>* previous_stable_spans = nullptr;
-  if (HasDeferredZenzLivePresentation() &&
-      deferred_zenz_live_presentation_->continued_input_presentation
-          .has_value()) {
-    previous_stable_spans =
-        &deferred_zenz_live_presentation_->continued_input_presentation
-             ->stable_spans;
-  } else if (pending_live_conversion_presentation_.has_value()) {
-    previous_stable_spans =
-        &pending_live_conversion_presentation_->stable_spans;
-  }
-
-  if (previous_stable_spans != nullptr) {
-    zenz_live_stable_spans_ =
-        MergeStablePresentationSpans(zenz_value, *previous_stable_spans);
+  if (pending_live_conversion_presentation_.has_value()) {
+    zenz_live_stable_spans_ = MergeStablePresentationSpans(
+        zenz_value, pending_live_conversion_presentation_->stable_spans);
   } else {
     zenz_live_stable_spans_ = BuildStablePresentationSpans(zenz_value);
   }
-
-  // A Zenz response can arrive while the composer still ends in unresolved
-  // romaji.  Keep the stable presentation basis from before that suffix so the
-  // next key can rewrite the suffix (for example, "s" -> "す") without
-  // falling back to the hidden Mozc surface.  Once the query is fully resolved,
-  // the newly adopted Zenz result becomes the next stable visible basis.
-  const bool has_transient_trailing_alphabet =
-      context_->composer().GetQueryForPrediction() !=
-      context_->composer().GetQueryForConversion();
-  if (has_transient_trailing_alphabet &&
-      HasDeferredZenzLivePresentation() &&
-      deferred_zenz_live_presentation_->continued_input_presentation
-          .has_value()) {
-    pending_live_conversion_presentation_ =
-        deferred_zenz_live_presentation_->continued_input_presentation;
-  } else {
-    pending_live_conversion_presentation_.reset();
-  }
-  ClearDeferredZenzLivePresentation();
+  pending_live_conversion_presentation_.reset();
 
   return OutputZenzLiveCorrection(zenz_value, command);
 }
@@ -9284,83 +6500,33 @@ bool Session::OutputZenzLiveCorrection(
   MarkPendingRomanTailOnPreedit(context_->composer(), preedit);
   preedit->set_cursor(Util::CharsLen(value));
 
-  ZenzDebugOutput(absl::StrCat(
-      "[zenz-feedback] output zenz correction ",
-      ZenzRedactedTextStats("key", zenz_live_key_),
-      " ", ZenzRedactedTextStats("value", value),
-      " context_class=", zenz_live_context_class_));
-
-  // Do not record acceptance here. Displaying a zenz correction is not the same
-  // as user acceptance. Acceptance must be recorded only when the user commits
-  // the visible zenz result.
   zenz_live_preedit_output_ = *preedit;
 
   AttachCachedLiveConversionSuggestionCandidateWindow(output);
   return true;
 }
 
-bool Session::BlockVisibleZenzCorrection(commands::Command* command) {
-  if (!HasVisibleZenzLiveCorrection()) {
-    return DoNothing(command);
-  }
-
-  const std::string key = zenz_live_key_;
-  const std::string context_class =
-      zenz_live_context_class_.empty() ? "empty" : zenz_live_context_class_;
-  const std::string value = zenz_live_value_;
-
-  // A deliberate user hard-block is independent of automatic recording
-  // and automatic reuse, but never bypasses the privacy gate.
-  const bool can_persist =
-      CanPersistZenzLearningFromInput(*context_) &&
-      EvaluateZenzLiveKeyPrivacy(key).allow &&
-      EvaluateZenzLiveValuePrivacy(value).allow;
-  const bool saved =
-      can_persist &&
-      zenz_feedback_store_.RecordManualBlock(key, context_class, value);
-  ZenzDebugOutput(absl::StrCat(
-      "[zenz-feedback] manual block saved=", ZenzBool(saved),
-      " allowed=", ZenzBool(can_persist),
-      " ", ZenzRedactedTextStats("key", key),
-      " ", ZenzRedactedTextStats("value", value),
-      " context_class=", context_class));
-
-  // Unlike Space, a hard block is already the final user decision.
-  // Do not queue another statistical rejection for the same correction.
-  return RevertZenzLiveCorrectionToNormalConversion(
-      command, /*record_rejection=*/false);
-}
-
 bool Session::RevertZenzLiveCorrectionToNormalConversion(
-    commands::Command* command, bool record_rejection) {
+    commands::Command* command) {
   if (!HasVisibleZenzLiveCorrection()) {
     return false;
   }
-  // Space/explicit revert overrides the manual acceptance intent and keeps
-  // the existing Mozc candidate-navigation or live-edit semantics.
-  manual_zenz_commit_on_next_input_ = false;
 
   ZenzDebugOutput(absl::StrCat(
-      "[zenz-feedback] revert zenz correction to mozc normal conversion ",
+      "[zenz] revert zenz correction to mozc normal conversion ",
       ZenzRedactedTextStats("key", zenz_live_key_),
       " ", ZenzRedactedTextStats("zenz_value", zenz_live_value_),
       " ", ZenzRedactedTextStats("mozc_value", zenz_live_mozc_value_),
       " visible_generation=", zenz_live_visible_generation_));
 
-  if (record_rejection) {
-    SetPendingZenzFeedbackRejected("space_revert_zenz_to_mozc");
-  }
-
   const commands::Preedit live_preedit = live_conversion_preedit_output_;
   const std::string live_value = live_conversion_value_;
 
   // Reverting the Zenz presentation does not inherently terminate live
-  // composition.  Preserve the live Mozc snapshot when the user selected
-  // live conversion; manual Zenz used with live conversion disabled retains
-  // the original ordinary-conversion behavior.
+  // composition: the live Mozc snapshot is kept.
   const bool keep_live_conversion =
       context_->GetConfig().use_live_conversion() &&
-      live_conversion_active_ && live_conversion_from_composition_;
+      live_conversion_active_;
   if (keep_live_conversion) {
     // Cancel stale asynchronous results but retain live Mozc key/value/preedit
     // and the converter's existing segments for continued input or Backspace.
@@ -9407,22 +6573,8 @@ bool Session::CommitZenzLiveCorrectionResult(commands::Command* command) {
 
   const std::string key = zenz_live_key_;
   const std::string value = zenz_live_value_;
-  const std::string context_class =
-      zenz_live_context_class_.empty() ? "empty" : zenz_live_context_class_;
-
-  ZenzDebugOutput(absl::StrCat(
-      "[zenz-feedback] CommitZenzLiveCorrectionResult ",
-      ZenzRedactedTextStats("key", key),
-      " ", ZenzRedactedTextStats("value", value),
-      " context_class=", context_class,
-      " visible_generation=", zenz_live_visible_generation_));
-
-  SetPendingZenzFeedbackAccepted(key, context_class, value,
-                                 zenz_live_reading_corrections_);
-
   ClearLiveConversionState();
   CommitStringDirectly(key, value, command);
-  ApplyPendingZenzAcceptedMozcHistoryLearning();
   return true;
 }
 
@@ -9684,57 +6836,9 @@ bool Session::InsertCharacter(commands::Command* command) {
 
   const commands::KeyEvent& key = command->input().key();
 
-  // A cancel-to-composition Zenz comparison normally treats the next inserted
-  // character as continued editing and neutralizes it. A configured
-  // direct-commit punctuation/symbol is different: it finalizes the restored
-  // preedit. Defer feedback confirmation until after insertion so the
-  // suffix-free preedit can be captured as the user's final choice.
-  const bool defer_pending_zenz_comparison_for_direct_commit =
-      pending_zenz_feedback_.pending &&
-      pending_zenz_feedback_.action ==
-          PendingZenzFeedback::Action::kCompareFinalCommit &&
-      pending_zenz_feedback_.require_final_committed_key_match &&
-      !pending_zenz_feedback_.has_final_committed_value &&
-      context_->state() == ImeContext::COMPOSITION &&
-      context_->composer().GetQueryForConversion() ==
-          pending_zenz_feedback_.key &&
-      CanDirectCommitPendingLiveConversionBeforeInsert(key);
-
-  // Space may have peeled a visible Zenz correction back to normal conversion.
-  // If the next inserted key is configured as a direct-commit trigger, the
-  // restored Mozc conversion is the commit produced by that same user action.
-  // Capture its final value, but keep the comparison pending until the short
-  // rollback window closes so Backspace/Escape/Ctrl+Z can still neutralize it.
-  const config::Config& config = context_->GetConfig();
-  const bool is_direct_commit_from_conversion =
-      context_->state() == ImeContext::CONVERSION &&
-      config.use_direct_commit() && !config.use_auto_conversion() &&
-      key.input_style() == commands::KeyEvent::FOLLOW_MODE &&
-      key.mode() != commands::HALF_ASCII &&
-      key.mode() != commands::FULL_ASCII &&
-      context_->composer().GetLength() > 0 &&
-      context_->composer().GetLength() ==
-          context_->composer().GetCursor() &&
-      IsValidDirectCommitTriggerKey(config, key);
-  const bool
-      defer_pending_zenz_comparison_for_conversion_direct_commit =
-          pending_zenz_feedback_.pending &&
-          pending_zenz_feedback_.action ==
-              PendingZenzFeedback::Action::kCompareFinalCommit &&
-          !pending_zenz_feedback_.has_final_committed_value &&
-          is_direct_commit_from_conversion;
-
   // A pending direct-commit learning entry is finalized only when the next real
   // text input starts. If the next key is Backspace/Escape, it is discarded.
   HandlePendingDirectCommitLearningForKeyEvent(key);
-
-  // Exact kAccepted Zenz feedback and reversible generalized Mozc history are
-  // already applied at commit time. The next real text input only closes that
-  // rollback window. kCompareFinalCommit remains genuinely deferred until the
-  // user's final committed value is known.
-  if (!defer_pending_zenz_comparison_for_direct_commit) {
-    HandlePendingZenzFeedbackForKeyEvent(key);
-  }
 
   if (key.input_style() == commands::KeyEvent::DIRECT_INPUT &&
       context_->state() == ImeContext::PRECOMPOSITION) {
@@ -9814,61 +6918,14 @@ bool Session::InsertCharacter(commands::Command* command) {
     return true;
   }
 
-  // Unlike automatic Zenz, an explicitly requested correction is a conversion
-  // decision. The next ordinary text input accepts the *visible* result and
-  // starts a fresh composition. Do this before live editing cancels the Zenz
-  // layer and restores the underlying Mozc composition.
-  // Keep the existing single-action punctuation/direct-commit path unchanged.
-  if (manual_zenz_commit_on_next_input_ &&
-      context_->state() == ImeContext::CONVERSION &&
-      !is_direct_commit_from_conversion &&
-      !ShouldCommitLiveConversionBeforeShiftAsciiInput(
-          config, context_->composer(), key)) {
-    bool committed = false;
-    if (HasVisibleZenzLiveCorrection()) {
-      committed = CommitZenzLiveCorrectionResult(command);
-    } else if (HasDeferredZenzLivePresentation()) {
-      // An unseen speculative Mozc result must not be silently committed.
-      committed = CommitDeferredZenzLivePresentationForSubmit(command);
-    } else {
-      // The manual request may still be pending or may have failed. Commit
-      // the Mozc conversion actually visible to the user.
-      ClearLiveConversionState();
-      committed = CommitNotTriggeringZeroQuerySuggest(command);
-    }
-    if (!committed) {
-      return false;
-    }
-    RefreshClientContextAfterCommitForNextInput(*command);
-    if (key.input_style() == commands::KeyEvent::DIRECT_INPUT) {
-      context_->mutable_composer()->InsertCharacterKeyEvent(key);
-      ClearUndoContext();
-      CommitCompositionDirectly(command);
-      return true;
-    }
-  }
-
   const bool was_live_conversion = live_conversion_active_;
   const bool was_pending_live_conversion = live_conversion_pending_;
-  const bool was_deferred_zenz_live_presentation =
-      HasDeferredZenzLivePresentation();
 
   // Preserve the visible zenz correction before editing cancels the temporary
   // live conversion state.
-  //
-  // Continuing to type after a visible zenz correction is not necessarily an
-  // explicit acceptance.  Therefore do not record positive feedback here.
-  // Positive feedback is recorded only on explicit commit paths such as Enter
-  // and direct-commit punctuation.
   const bool had_visible_zenz_correction =
       HasVisibleZenzLiveCorrection();
-
-  const std::string zenz_key_before_edit = zenz_live_key_;
   const std::string zenz_value_before_edit = zenz_live_value_;
-  const std::vector<ReadingCorrectionSpan> zenz_corrections_before_edit =
-      zenz_live_reading_corrections_;
-  const std::string zenz_context_class_before_edit =
-      zenz_live_context_class_.empty() ? "empty" : zenz_live_context_class_;
 
   if ((live_conversion_active_ || live_conversion_pending_) &&
       ShouldCommitLiveConversionBeforeShiftAsciiInput(
@@ -9876,10 +6933,6 @@ bool Session::InsertCharacter(commands::Command* command) {
     ClearPendingRerankedPreeditCommitAfterConvertCancel();
     if (had_visible_zenz_correction) {
       CommitZenzLiveCorrectionResult(command);
-    } else if (was_deferred_zenz_live_presentation) {
-      if (!CommitDeferredZenzLivePresentationForSubmit(command)) {
-        return false;
-      }
     } else if (live_conversion_active_) {
       const std::string live_key =
           live_conversion_key_.empty()
@@ -10060,20 +7113,6 @@ bool Session::InsertCharacter(commands::Command* command) {
     CommitNotTriggeringZeroQuerySuggest(command);
     committed_conversion_before_insert = true;
 
-    // HandlePendingZenzFeedbackForKeyEvent() intentionally does not confirm
-    // feedback while the session is still in CONVERSION, because conversion
-    // keys may still be part of selecting the result. An ordinary text input
-    // normally closes the rollback window after committing the conversion.
-    //
-    // Direct-commit punctuation is different: the conversion commit and the
-    // punctuation commit are one user action, so keep kCompareFinalCommit
-    // pending through that action. Output() above has already captured the
-    // suffix-free final Mozc value. A following rollback key can therefore
-    // neutralize the observation before it is persisted as rejected feedback.
-    if (!defer_pending_zenz_comparison_for_conversion_direct_commit) {
-      ConfirmPendingZenzFeedback();
-    }
-
     // Apply the same left-context freshness rule to every conversion commit
     // that begins a new composition on this keypress.
     RefreshClientContextAfterCommitForNextInput(*command);
@@ -10108,24 +7147,6 @@ bool Session::InsertCharacter(commands::Command* command) {
         GetDirectCommitStringsWithDirectCommitSuffixFallback(
             composer_before_insert, key);
 
-    if (defer_pending_zenz_comparison_for_direct_commit) {
-      pending_zenz_feedback_.has_final_committed_value = true;
-      pending_zenz_feedback_.final_committed_key =
-          composer_before_insert.GetQueryForConversion();
-      pending_zenz_feedback_.final_committed_value =
-          composer_before_insert.GetStringForSubmission();
-
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz-feedback] captured suffix-free final choice before direct "
-          "commit ",
-          ZenzRedactedTextStats(
-              "key", pending_zenz_feedback_.final_committed_key),
-          " ",
-          ZenzRedactedTextStats(
-              "value", pending_zenz_feedback_.final_committed_value),
-          " pending_reason=", pending_zenz_feedback_.reason));
-    }
-
     const bool learned_reranked_preedit_after_cancel =
         CommitPendingRerankedPreeditAfterConvertCancelForDirectCommit(
             composer_before_insert, command->input().context(),
@@ -10141,29 +7162,13 @@ bool Session::InsertCharacter(commands::Command* command) {
       std::string commit_value = zenz_value_before_edit;
       commit_value.append(last_char);
 
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz-feedback] direct commit zenz with punctuation ",
-          ZenzRedactedTextStats("key", zenz_key_before_edit),
-          " ", ZenzRedactedTextStats("value", zenz_value_before_edit),
-          " suffix_chars=", Util::CharsLen(last_char)));
-
-      // Direct-commit punctuation is an explicit commit point. The exact Zenz
-      // acceptance is persisted immediately. Generalized Mozc history is
-      // applied immediately after the direct commit and kept reversible during
-      // the same rollback window. Backspace/Escape/Ctrl+Z rolls back both.
-      SetPendingZenzFeedbackAccepted(
-          zenz_key_before_edit, zenz_context_class_before_edit,
-          zenz_value_before_edit, zenz_corrections_before_edit);
-
       ClearLiveConversionState();
       CommitStringDirectly(commit_key, commit_value, command);
-      ApplyPendingZenzAcceptedMozcHistoryLearning();
       return true;
     }
 
     if (!learned_reranked_preedit_after_cancel &&
-        (live_conversion_pending_ || was_pending_live_conversion ||
-         was_deferred_zenz_live_presentation)) {
+        (live_conversion_pending_ || was_pending_live_conversion)) {
       return CommitPendingLiveConversionDisplayDirectly(command);
     }
 
@@ -10198,17 +7203,6 @@ bool Session::InsertCharacter(commands::Command* command) {
 
     CommitCompositionDirectly(command);
     return true;
-  }
-
-  if (defer_pending_zenz_comparison_for_direct_commit ||
-      defer_pending_zenz_comparison_for_conversion_direct_commit) {
-    // The physical key looked like a configured direct-commit trigger, but
-    // insertion did not produce a direct commit (for example because a custom
-    // roman rule transformed it). This is ordinary editing. A cancel-to-
-    // composition comparison remains neutral without a final commit, while a
-    // conversion comparison already has its final Mozc value and can now be
-    // finalized normally.
-    ConfirmPendingZenzFeedback();
   }
 
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
@@ -10423,7 +7417,6 @@ bool Session::EditCancelOnPasswordField(commands::Command* command) {
 bool Session::EditCancel(commands::Command* command) {
   DiscardPendingDirectCommitLearning(
       "edit_cancel_after_direct_commit_learning");
-  DiscardPendingZenzFeedback("edit_cancel_after_pending_feedback");
 
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
@@ -10444,7 +7437,6 @@ bool Session::EditCancel(commands::Command* command) {
 bool Session::EditCancelAndIMEOff(commands::Command* command) {
   DiscardPendingDirectCommitLearning(
       "edit_cancel_and_ime_off_after_direct_commit_learning");
-  DiscardPendingZenzFeedback("edit_cancel_and_ime_off_after_pending_feedback");
 
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
@@ -10515,17 +7507,6 @@ bool Session::CommitInternal(commands::Command* command,
 }
 
 bool Session::Commit(commands::Command* command) {
-  ZenzDebugOutput(absl::StrCat(
-      "[zenz-feedback] Commit entered live_conversion_active=",
-      ZenzBool(live_conversion_active_),
-      " ", ZenzRedactedTextStats("zenz_key", zenz_live_key_),
-      " ", ZenzRedactedTextStats("zenz_value", zenz_live_value_),
-      " state=", static_cast<int>(context_->state())));
-
-  if (CommitDeferredZenzLivePresentationForSubmit(command)) {
-    return true;
-  }
-
   if (CommitZenzLiveCorrectionResult(command)) {
     return true;
   }
@@ -10563,7 +7544,6 @@ bool Session::CommitHead(size_t count, commands::Command* command) {
 bool Session::CommitFirstSuggestion(commands::Command* command) {
   const bool active_live_suggestion =
       context_->state() == ImeContext::CONVERSION && live_conversion_active_ &&
-      live_conversion_from_composition_ &&
       context_->GetConfig().use_live_conversion();
   if (!(context_->state() == ImeContext::COMPOSITION ||
         context_->state() == ImeContext::PRECOMPOSITION ||
@@ -10616,7 +7596,7 @@ bool Session::CommitFirstSuggestion(commands::Command* command) {
 
   // Commit on a detached converter. EngineConverter::CommitSuggestionByIndex()
   // can fail after changing its internal result/state; on failure we must keep
-  // the original reading, candidate list, live state, Zenz feedback and Undo.
+  // the original reading, candidate list, live state and Undo.
   if (suggestion_context == nullptr ||
       !suggestion_context->converter().CheckState(
           EngineConverterInterface::SUGGESTION)) {
@@ -10631,23 +7611,11 @@ bool Session::CommitFirstSuggestion(commands::Command* command) {
     return preserve_output_on_failure();
   }
 
-  // Clone() drops reversible external-learning ownership. If an ordinary
-  // suggestion is being committed, move any outstanding ownership from its
-  // original context to the successful successor; do not lose the handles.
-  if (!has_live_snapshot &&
-      !context_->mutable_converter()
-           ->TransferExternalConversionLearningOwnershipTo(
-               committed_context->mutable_converter())) {
-    committed_context->mutable_converter()->Revert();
-    return preserve_output_on_failure();
-  }
-
   // Only a successful commit is a user decision. Keep an unmodified snapshot
   // for Undo, and reject visible Zenz only after success is established.
   if (has_live_snapshot) {
     auto undo_context = std::make_unique<ImeContext>(*suggestion_context);
     if (active_live_suggestion && HasVisibleZenzLiveCorrection()) {
-      SetPendingZenzFeedbackRejected("commit_visible_suggestion_after_zenz");
     }
     ClearLiveConversionState();
     context_ = std::move(undo_context);
@@ -11074,7 +8042,6 @@ bool Session::FocusDisplayedPassiveSuggestion(commands::Command* command) {
   // suffix.  Therefore Cancel can still return to the current input rather than
   // rolling the Composer back to the older suggestion query.
   if (HasVisibleZenzLiveCorrection()) {
-    SetPendingZenzFeedbackRejected("predict_held_suggestion_after_zenz");
   }
 
   command->mutable_output()->set_consumed(true);
@@ -11864,7 +8831,6 @@ bool Session::MoveCursorToBeginning(commands::Command* command) {
 bool Session::Delete(commands::Command* command) {
   DiscardPendingDirectCommitLearning(
       "delete_after_direct_commit_learning");
-  DiscardPendingZenzFeedback("delete_after_pending_feedback");
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
   command->mutable_output()->set_consumed(true);
@@ -11874,7 +8840,7 @@ bool Session::Delete(commands::Command* command) {
   if (context_->mutable_composer()->Empty()) {
     SetStateToPredompositionAndCancel(context_.get());
     Output(command);
-  } else if (MaybeStartLiveConversionAfterEditing(command)) {
+  } else if (MaybeStartLiveConversion(command)) {
     return true;
   } else if (Suggest(command->input())) {
     Output(command);
@@ -11887,7 +8853,6 @@ bool Session::Delete(commands::Command* command) {
 bool Session::Backspace(commands::Command* command) {
   DiscardPendingDirectCommitLearning(
       "backspace_after_direct_commit_learning");
-  DiscardPendingZenzFeedback("backspace_after_pending_feedback");
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
   command->mutable_output()->set_consumed(true);
@@ -11897,7 +8862,7 @@ bool Session::Backspace(commands::Command* command) {
   if (context_->mutable_composer()->Empty()) {
     SetStateToPredompositionAndCancel(context_.get());
     Output(command);
-  } else if (MaybeStartLiveConversionAfterEditing(command)) {
+  } else if (MaybeStartLiveConversion(command)) {
     return true;
   } else if (Suggest(command->input())) {
     Output(command);
@@ -12045,7 +9010,6 @@ bool Session::ConvertPrevPage(commands::Command* command) {
 bool Session::ConvertCancel(commands::Command* command) {
   DiscardPendingDirectCommitLearning(
       "convert_cancel_after_direct_commit_learning");
-  DiscardPendingZenzFeedback("convert_cancel_after_pending_feedback");
 
   command->mutable_output()->set_consumed(true);
 
@@ -12080,7 +9044,6 @@ bool Session::PredictAndConvertFromLiveConversion(commands::Command* command) {
   // currently visible live conversion result.  If a zenz correction is visible,
   // remember it as rejected before removing the speculative layer.
   if (HasVisibleZenzLiveCorrection()) {
-    SetPendingZenzFeedbackRejected("predict_after_zenz");
   }
   ClearZenzLiveCorrectionState();
 
@@ -12163,8 +9126,6 @@ void Session::Output(commands::Command* command) {
   command->mutable_output()->set_pre_live_conversion_reading(
       command->output().has_preedit() &&
       ShouldExposePreLiveConversionReading(*context_));
-
-  ObservePendingZenzFeedbackCommittedResult(*command, "output_result");
 }
 
 void Session::MaybeUpdateCandidateActionFooter(

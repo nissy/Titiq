@@ -571,40 +571,6 @@ size_t CountBoundaryPreservedOccurrences(absl::string_view value,
   return count;
 }
 
-std::string BuildProtectedPlaceholder(size_t index) {
-  return std::string("__MOZC_ZENZ_PROTECTED_") + std::to_string(index) +
-         "__";
-}
-
-std::string BuildUniqueProtectedPlaceholder(size_t index,
-                                            absl::string_view key) {
-  std::string placeholder = BuildProtectedPlaceholder(index);
-  size_t suffix = 0;
-  while (absl::StrContains(key, placeholder)) {
-    placeholder = std::string("__MOZC_ZENZ_PROTECTED_") +
-                  std::to_string(index) + "_" + std::to_string(++suffix) +
-                  "__";
-  }
-  return placeholder;
-}
-
-size_t ReplaceAllLiteral(absl::string_view from, absl::string_view to,
-                         std::string* value) {
-  if (value == nullptr || from.empty()) {
-    return 0;
-  }
-
-  size_t count = 0;
-  size_t pos = 0;
-  while ((pos = value->find(from.data(), pos, from.size())) !=
-         std::string::npos) {
-    value->replace(pos, from.size(), to.data(), to.size());
-    pos += to.size();
-    ++count;
-  }
-  return count;
-}
-
 bool IsRepairCandidateSafe(absl::string_view from,
                            const ProtectedConversionSpan& span) {
   if (from.empty() || from == span.value) {
@@ -1111,72 +1077,6 @@ bool ShouldProtectSelectedSystemProperNoun(
     }
   }
   return ShouldProtectSystemProperNounReadings(token_readings);
-}
-
-ZenzProtectedPromptResult ZenzAdoptionPolicy::ProtectPromptKey(
-    const ZenzProtectedPromptInput& input) const {
-  ZenzProtectedPromptResult result;
-  result.key = std::string(input.key);
-  result.protected_spans = input.protected_spans;
-
-  std::vector<size_t> order;
-  order.reserve(result.protected_spans.size());
-  for (size_t i = 0; i < result.protected_spans.size(); ++i) {
-    const ProtectedConversionSpan& span = result.protected_spans[i];
-    // Prompt-side placeholders are intentionally limited to identity-critical
-    // surfaces such as ASCII / mixed-script product names.  Japanese
-    // user-dictionary entries are protected on the output side instead: keeping
-    // their natural reading in the prompt preserves Zenz's ability to improve
-    // the surrounding Japanese text, while Decide() still repairs or rejects
-    // boundary changes such as an extra kana attached to the protected surface.
-    if (!span.key.empty() && !span.value.empty() &&
-        span.tier == ProtectedConversionSpan::Tier::kIdentityCritical) {
-      order.push_back(i);
-    }
-  }
-
-  std::stable_sort(order.begin(), order.end(),
-                   [&](size_t lhs, size_t rhs) {
-                     return result.protected_spans[lhs].key.size() >
-                            result.protected_spans[rhs].key.size();
-                   });
-
-  size_t placeholder_index = 0;
-  for (const size_t span_index : order) {
-    ProtectedConversionSpan& span = result.protected_spans[span_index];
-    if (CountOccurrences(result.key, span.key) == 0) {
-      continue;
-    }
-
-    const std::string placeholder =
-        BuildUniqueProtectedPlaceholder(placeholder_index++, result.key);
-    const size_t replaced =
-        ReplaceAllLiteral(span.key, placeholder, &result.key);
-    if (replaced == 0) {
-      continue;
-    }
-
-    span.placeholder = placeholder;
-    if (span.required_occurrences < replaced) {
-      span.required_occurrences = replaced;
-    }
-    result.placeholder_count += replaced;
-  }
-
-  return result;
-}
-
-std::string ZenzAdoptionPolicy::RestorePlaceholders(
-    absl::string_view value,
-    const std::vector<ProtectedConversionSpan>& protected_spans) const {
-  std::string restored(value);
-  for (const ProtectedConversionSpan& span : protected_spans) {
-    if (span.placeholder.empty() || span.value.empty()) {
-      continue;
-    }
-    ReplaceAllLiteral(span.placeholder, span.value, &restored);
-  }
-  return restored;
 }
 
 // Numeric-only tokens in the original conversion reading.  Checking exact

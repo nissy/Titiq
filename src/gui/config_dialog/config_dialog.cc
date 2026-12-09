@@ -130,7 +130,6 @@
 #include "renderer/renderer_color_theme.h"
 #include "renderer/renderer_style_handler.h"
 #include "session/keymap.h"
-#include "session/zenz_feedback_store.h"
 
 #if defined(__ANDROID__) || defined(__wasm__)
 #error "This platform is not supported."
@@ -449,16 +448,6 @@ ConfigDialog::ConfigDialog()
   liveConversionMinKeyLengthSpinBox->setSingleStep(1);
   liveConversionMinKeyLengthSpinBox->setSuffix(QString::fromUtf8(" 文字"));
 
-  zenzLiveCorrectionDelaySpinBox->setRange(0, 5000);
-  zenzLiveCorrectionDelaySpinBox->setSingleStep(1);
-  zenzLiveCorrectionDelaySpinBox->setSuffix(QString::fromUtf8(" ms"));
-  zenzLiveCorrectionDelaySpinBox->setSpecialValueText(QString::fromUtf8("即時"));
-
-  zenzDeferredPresentationTimeoutSpinBox->setRange(0, 3000);
-  zenzDeferredPresentationTimeoutSpinBox->setSingleStep(50);
-  zenzDeferredPresentationTimeoutSpinBox->setSuffix(
-      QString::fromUtf8(" ms"));
-
   zenzLiveCorrectionMinKeyLengthSpinBox->setRange(2, 20);
   zenzLiveCorrectionMinKeyLengthSpinBox->setSingleStep(1);
   zenzLiveCorrectionMinKeyLengthSpinBox->setSuffix(QString::fromUtf8(" 文字"));
@@ -474,21 +463,6 @@ ConfigDialog::ConfigDialog()
       QString::fromUtf8(" 文字"));
   zenzLiveCorrectionRightContextLengthSpinBox->setSpecialValueText(
       QString::fromUtf8("使わない"));
-
-  zenzFeedbackMinKeyLengthSpinBox->setRange(1, 20);
-  zenzFeedbackMinKeyLengthSpinBox->setSingleStep(1);
-  zenzFeedbackMinKeyLengthSpinBox->setSuffix(
-      QString::fromUtf8(" 文字以上"));
-
-  zenzFeedbackAutoBlockRejectThresholdSpinBox->setRange(1, 999);
-  zenzFeedbackAutoBlockRejectThresholdSpinBox->setSingleStep(1);
-  zenzFeedbackAutoBlockRejectThresholdSpinBox->setSuffix(
-      tr(" 回"));
-
-  zenzFeedbackAutoBlockMinimumRejectPercentageSpinBox->setRange(1, 100);
-  zenzFeedbackAutoBlockMinimumRejectPercentageSpinBox->setSingleStep(1);
-  zenzFeedbackAutoBlockMinimumRejectPercentageSpinBox->setSuffix(
-      tr(" % 以上"));
 
   punctuationsSettingComboBox->addItem(QString::fromUtf8("、。"));
   punctuationsSettingComboBox->addItem(QString::fromUtf8("，．"));
@@ -626,8 +600,6 @@ ConfigDialog::ConfigDialog()
                    SLOT(ClearUserPrediction()));
   QObject::connect(clearUnusedUserPredictionButton, SIGNAL(clicked()), this,
                    SLOT(ClearUnusedUserPrediction()));
-  QObject::connect(editZenzFeedbackButton, SIGNAL(clicked()), this,
-                   SLOT(EditZenzFeedback()));
   QObject::connect(editUserDictionaryButton, SIGNAL(clicked()), this,
                    SLOT(EditUserDictionary()));
   // Keep the external overlay distinct from user_dictionary.db.
@@ -709,23 +681,9 @@ ConfigDialog::ConfigDialog()
                    SLOT(SelectLiveConversionSetting(int)));
   QObject::connect(zenzLiveCorrectionCheckBox, SIGNAL(stateChanged(int)), this,
                    SLOT(SelectZenzLiveCorrectionSetting(int)));
-  QObject::connect(zenzDeferLiveConversionDisplayCheckBox,
-                   SIGNAL(stateChanged(int)), this,
-                   SLOT(SelectZenzDeferredPresentationSetting(int)));
   QObject::connect(zenzLiveCorrectionRightContextCheckBox,
                    SIGNAL(stateChanged(int)), this,
                    SLOT(SelectZenzRightContextSetting(int)));
-  QObject::connect(zenzFeedbackReuseCheckBox,
-                   SIGNAL(stateChanged(int)), this,
-                   SLOT(SelectZenzFeedbackReuseSetting(int)));
-  QObject::connect(zenzFeedbackMinKeyLengthCheckBox,
-                   &QCheckBox::stateChanged, this, [this](int) {
-                     SelectZenzFeedbackReuseSetting(
-                         zenzFeedbackReuseCheckBox->isChecked());
-                   });
-  QObject::connect(zenzFeedbackAutoBlockCheckBox,
-                   SIGNAL(stateChanged(int)), this,
-                   SLOT(SelectZenzFeedbackAutoBlockSetting(int)));
   QObject::connect(useAutoConversion, SIGNAL(stateChanged(int)), this,
                    SLOT(SelectAutoConversionSetting(int)));
   QObject::connect(useDirectCommit, SIGNAL(stateChanged(int)), this,
@@ -986,14 +944,6 @@ bool RefreshTsfProfileIcon();
 
 bool ConfigDialog::Update() {
   if (server_config_snapshot_ && !IsModified()) return true;
-  if (zenzDeferredPresentationTimeoutSpinBox->value() < 50) {
-    QMessageBox::warning(
-        this, windowTitle(),
-        tr("Zenz correction maximum wait must be at least 50 ms."));
-    zenzDeferredPresentationTimeoutSpinBox->setFocus();
-    zenzDeferredPresentationTimeoutSpinBox->selectAll();
-    return false;
-  }
 
   config::Config config;
   ConvertToProto(&config);
@@ -1290,21 +1240,10 @@ constexpr uint32_t kMaxLiveConversionDelayMsec = 1000;
 constexpr uint32_t kDefaultLiveConversionMinKeyLength = 2;
 constexpr uint32_t kMinLiveConversionMinKeyLength = 1;
 constexpr uint32_t kMaxLiveConversionMinKeyLength = 20;
-constexpr uint32_t kDefaultZenzLiveCorrectionDelayMsec = 700;
-constexpr uint32_t kMaxZenzLiveCorrectionDelayMsec = 5000;
-constexpr uint32_t kDefaultZenzDeferredPresentationTimeoutMsec = 250;
-constexpr uint32_t kMinZenzDeferredPresentationTimeoutMsec = 50;
-constexpr uint32_t kMaxZenzDeferredPresentationTimeoutMsec = 3000;
 constexpr uint32_t kDefaultZenzLiveCorrectionMinKeyLength = 2;
 constexpr uint32_t kMinZenzLiveCorrectionMinKeyLength = 2;
 constexpr uint32_t kMaxZenzLiveCorrectionMinKeyLength = 20;
 constexpr uint32_t kMaxZenzLiveCorrectionRightContextLength = 128;
-constexpr uint32_t kDefaultZenzAutoBlockMinimumRejectCount = 1;
-constexpr uint32_t kMinZenzAutoBlockMinimumRejectCount = 1;
-constexpr uint32_t kMaxZenzAutoBlockMinimumRejectCount = 999;
-constexpr uint32_t kDefaultZenzAutoBlockMinimumRejectPercentage = 50;
-constexpr uint32_t kMinZenzAutoBlockMinimumRejectPercentage = 1;
-constexpr uint32_t kMaxZenzAutoBlockMinimumRejectPercentage = 100;
 
 constexpr uint32_t kDefaultInputPreeditTextColor = 0xff5000;
 constexpr uint32_t kDefaultInputPreeditBackgroundColor = 0xffffcc;
@@ -1638,117 +1577,6 @@ void SaveRubyPaletteToProto(const QObject* parent, const QString& prefix,
 
 QString ToQString(absl::string_view s) {
   return QString::fromUtf8(s.data(), static_cast<int>(s.size()));
-}
-
-QString FeedbackReasonLabel(absl::string_view reason) {
-  if (reason == "feedback_preferred") {
-    return QString::fromUtf8("優先スコアあり");
-  }
-  if (reason == "feedback_hard_rejected") {
-    return QString::fromUtf8("手動ブロック中");
-  }
-  if (reason == "feedback_auto_blocked") {
-    return QString::fromUtf8("自動ブロック中");
-  }
-  if (reason == "feedback_reject_count_dominant") {
-    return QString::fromUtf8("却下数優勢");
-  }
-  if (reason == "feedback_rejected" || reason == "feedback_downgraded") {
-    return QString::fromUtf8("却下スコアあり");
-  }
-  return QString::fromUtf8("中立");
-}
-
-void SetTableItem(QTableWidget* table,
-                  int row,
-                  int column,
-                  const QString& text) {
-  QTableWidgetItem* item = new QTableWidgetItem(text);
-  item->setFlags(item->flags() & ~Qt::ItemIsEditable);
-  table->setItem(row, column, item);
-}
-
-void ShowJapaneseInformation(QWidget* parent,
-                             const QString& title,
-                             const QString& text) {
-  QMessageBox message_box(parent);
-  message_box.setWindowTitle(title);
-  message_box.setIcon(QMessageBox::Information);
-  message_box.setText(text);
-
-  QPushButton* ok_button =
-      message_box.addButton(QString::fromUtf8("OK"),
-                            QMessageBox::AcceptRole);
-  message_box.setDefaultButton(ok_button);
-  message_box.exec();
-}
-
-void ShowJapaneseLongInformation(QWidget* parent,
-                                 const QString& title,
-                                 const QString& text) {
-  QDialog dialog(parent);
-  dialog.setWindowTitle(title);
-  dialog.setModal(true);
-
-  QVBoxLayout* root_layout = new QVBoxLayout(&dialog);
-
-  QPlainTextEdit* text_view = new QPlainTextEdit(&dialog);
-  text_view->setPlainText(text);
-  text_view->setReadOnly(true);
-  text_view->setFrameShape(QFrame::NoFrame);
-  text_view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  text_view->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-  text_view->setLineWrapMode(QPlainTextEdit::WidgetWidth);
-  root_layout->addWidget(text_view, 1);
-
-  QDialogButtonBox* button_box =
-      new QDialogButtonBox(QDialogButtonBox::Ok, &dialog);
-  if (QPushButton* ok_button = button_box->button(QDialogButtonBox::Ok)) {
-    ok_button->setText(QString::fromUtf8("OK"));
-    ok_button->setDefault(true);
-  }
-  QObject::connect(button_box, &QDialogButtonBox::accepted,
-                   &dialog, &QDialog::accept);
-  root_layout->addWidget(button_box);
-
-  int dialog_width = 960;
-  int dialog_height = 720;
-  QScreen* screen = parent != nullptr ? parent->screen() : nullptr;
-  if (screen != nullptr) {
-    const QRect available = screen->availableGeometry();
-    constexpr int kScreenMargin = 64;
-    dialog_width = std::min(
-        dialog_width, std::max(1, available.width() - kScreenMargin));
-    dialog_height = std::min(
-        dialog_height, std::max(1, available.height() - kScreenMargin));
-    dialog.setMaximumSize(
-        std::max(1, available.width() - kScreenMargin),
-        std::max(1, available.height() - kScreenMargin));
-  }
-
-  dialog.resize(dialog_width, dialog_height);
-  if (screen != nullptr) {
-    const QRect available = screen->availableGeometry();
-    dialog.move(
-        available.left() + (available.width() - dialog.width()) / 2,
-        available.top() + (available.height() - dialog.height()) / 2);
-  }
-  dialog.exec();
-}
-
-void ShowJapaneseCritical(QWidget* parent,
-                          const QString& title,
-                          const QString& text) {
-  QMessageBox message_box(parent);
-  message_box.setWindowTitle(title);
-  message_box.setIcon(QMessageBox::Critical);
-  message_box.setText(text);
-
-  QPushButton* ok_button =
-      message_box.addButton(QString::fromUtf8("OK"),
-                            QMessageBox::AcceptRole);
-  message_box.setDefaultButton(ok_button);
-  message_box.exec();
 }
 
 #ifdef _WIN32
@@ -2139,594 +1967,6 @@ std::wstring BuildRestoreDefaultImeScript() {
       L"catch { exit 3; };";
 }
 #endif  // _WIN32
-
-void ShowZenzFeedbackManagementDialog(QWidget* parent,
-                                      const config::Config& current_config) {
-  QDialog dialog(parent);
-  dialog.setWindowTitle(QString::fromUtf8("Zenz フィードバック学習データの管理"));
-  dialog.resize(760, 440);
-
-  session::ZenzFeedbackStore store;
-
-  session::ZenzFeedbackReusePolicy reuse_policy;
-  reuse_policy.minimum_key_length_enabled =
-      current_config.use_zenz_feedback_min_key_length();
-  reuse_policy.minimum_key_length = std::clamp<uint32_t>(
-      current_config.zenz_feedback_min_key_length(), 1, 20);
-  reuse_policy.auto_block_policy.enabled =
-      current_config.use_zenz_auto_block_rejected_correction();
-  reuse_policy.auto_block_policy.minimum_reject_count =
-      static_cast<int>(current_config.zenz_auto_block_reject_threshold());
-  reuse_policy.auto_block_policy.minimum_reject_percentage =
-      static_cast<int>(current_config.zenz_auto_block_minimum_reject_percentage());
-
-  QVBoxLayout* root_layout = new QVBoxLayout(&dialog);
-
-  QWidget* description_widget = new QWidget(&dialog);
-  QHBoxLayout* description_layout = new QHBoxLayout(description_widget);
-  description_layout->setContentsMargins(0, 0, 0, 0);
-  description_layout->setSpacing(8);
-
-  QLabel* description_label = new QLabel(
-      QString::fromUtf8(
-          "Zenz 補正の採用・却下・手動ブロックの記録を管理します。"
-          "記録は次回以降の候補順位や自動ブロックの判定に使われます。"
-          "Mozc の通常変換履歴とは別に保存されています。"),
-      &dialog);
-  description_label->setWordWrap(true);
-
-  QPushButton* details_button =
-      new QPushButton(QString::fromUtf8("詳しく..."), &dialog);
-  details_button->setFixedWidth(84);
-  details_button->setToolTip(QString::fromUtf8(
-      "状態ラベル、フィードバック学習の記録条件、通常の変換履歴との違いを表示します"));
-
-  description_layout->addWidget(description_label, 1);
-  description_layout->addWidget(details_button, 0, Qt::AlignTop);
-  root_layout->addWidget(description_widget);
-
-  QObject::connect(details_button, &QPushButton::clicked,
-                   &dialog, [&]() {
-                     ShowJapaneseLongInformation(
-                         &dialog, dialog.windowTitle(),
-                         QString::fromUtf8(
-                             "【この画面で扱うデータ】\n"
-                             "この画面で扱うのは、Zenz が検証・採用ポリシーを通過した"
-                             "読み全体、補正後の候補、文脈クラス、採用/却下の記録です。"
-                             "表示された Zenz 補正だけでなく、自動ブロック中に内部で"
-                             "生成された同じ補正も、最終確定との比較対象になります。\n\n"
-                             "フィードバック学習データは full-sequence 単位です。"
-                             "単語や文節ごとの学習ではなく、同じ読み全体、同じ文脈クラス、"
-                             "同じ補正結果の組み合わせごとに集計します。"
-                             "左文脈そのものは保存せず、empty / japanese_only / "
-                             "mixed_japanese_ascii / sensitive_like などの"
-                             "非可逆な文脈クラスだけを保存します。\n\n"
-                             "【いつ採用として記録されるか】\n"
-                             "Zenz 補正が表示され、その補正結果を Enter や"
-                             "句読点・記号の単打確定などでそのまま確定した場合、"
-                             "採用候補として一時保留されます。"
-                             "その後、次の実テキスト入力までに Backspace / Escape / "
-                             "Revert / Undo などで取り消されなかった場合だけ、"
-                             "採用として保存されます。"
-                             "また、表示された Zenz 補正を通常変換へ戻した後、または"
-                             "自動ブロック中の hidden Zenz 補正に対して、同じ読み全体を"
-                             "最終的に同じ値で確定した場合も採用として記録されます。"
-                             "hidden match は Zenz feedback の統計だけを更新し、通常 Mozc "
-                             "履歴への追加学習は行いません。\n\n"
-                             "【いつ却下として記録されるか】\n"
-                             "Zenz 補正が表示された後に Space や候補移動などで"
-                             "通常変換へ戻り、最終的に Zenz 補正とは異なる値で"
-                             "確定された場合、その Zenz 補正は却下として保存されます。"
-                             "自動ブロック中も、hidden Zenz 補正と同じ読み全体を"
-                             "異なる値で確定した場合は却下として記録されます。"
-                             "これは通常候補を削除する命令ではなく、次回以降の"
-                             "候補順位や自動ブロック判定を調整するための"
-                             "弱いマイナス信号です。\n\n"
-                             "【記録されない操作】\n"
-                             "対応する visible / hidden Zenz 観測がない通常変換、通常候補の"
-                             "選択、通常変換の確定は、この画面のフィードバック学習スコアには"
-                             "影響しません。hidden Zenz の読みより入力が伸びた場合も、"
-                             "別の full-sequence として扱い、その古い観測は数えません。"
-                             "また、Zenz が通常 Mozc と同じ値を返した場合、"
-                             "出力検証や採用ポリシーで不採用になった場合、"
-                             "password / privacy gate で止められた場合も、"
-                             "表示済み Zenz 補正としては扱われません。\n\n"
-                             "【状態ラベルの意味】\n"
-                             "優先スコアあり: 採用・却下を重み付きで見た結果、"
-                             "この Zenz 補正を優先候補や保存済み feedback による即時補正として"
-                             "再利用できる状態です。\n"
-                             "却下スコアあり: 却下履歴により順位を下げる信号があります。"
-                             "ただし、手動ブロックや自動ブロックではありません。\n"
-                             "却下数優勢: 同じ読み全体・同じ文脈クラス・同じ補正結果で、"
-                             "通常却下回数が採用回数を上回っています。"
-                             "この場合、auto-block が OFF でも、Zenz feedback による"
-                             "優先候補や保存済み feedback による即時補正としては使いません。"
-                             "ただし hard block ではないため、Zenz が新しく同じ補正を"
-                             "返すこと自体や、通常 Mozc 候補を消すことはありません。\n"
-                             "自動ブロック中: auto-block が ON で、同じ exact 文脈クラスの"
-                             "通常却下回数が最低拒否回数以上、かつ拒否割合が最低拒否割合以上"
-                             "です。拒否割合は 通常却下 / (採用 + 通常却下) で計算します。"
-                             "TSV に hard reject を固定保存するのではなく、現在の設定と"
-                             "観測履歴から動的に判定し、hidden match が増えて割合が下がれば"
-                             "自動解除されます。\n"
-                             "手動ブロック中: この画面で明示的にブロックされた状態です。"
-                             "解除したい場合は、該当エントリを削除して必要に応じて"
-                             "再学習してください。\n"
-                             "中立: 優先にもブロックにも使うだけの有効な信号がない状態です。\n\n"
-                             "【短い読みの自動 feedback 制限】\n"
-                             "既定では7文字未満の読みは採用・却下履歴を集計しますが、"
-                             "保存済み補正の優先・即時適用・自動ブロックには使いません。"
-                             "手動ブロックだけは文字数に関係なく有効です。"
-                             "対象外かどうかは現在の設定から動的に決まります。\n\n"
-                             "【通常の変換履歴との違い】\n"
-                             "Zenz の結果を確定した場合、条件によっては通常の変換履歴にも"
-                             "反映されます。また、安全に判断できる場合は、直前の通常 Mozc "
-                             "ライブ変換文節列へ逆投影し、文節列全体を通常変換履歴に近い形で"
-                             "反映します。このとき、Zenz が実際に直した文節だけを"
-                             "強い選択履歴として扱います。\n\n"
-                             "そのため、この画面でフィードバック学習データを削除しても、"
-                             "通常の変換履歴にすでに反映された内容は削除されません。"
-                             "通常の変換履歴を消したい場合は、設定画面の辞書タブ内にある"
-                             "学習履歴のクリアを使用してください。"));
-                   });
-
-  QHBoxLayout* search_layout = new QHBoxLayout;
-  QLabel* search_label = new QLabel(QString::fromUtf8("検索:"), &dialog);
-  QLineEdit* search_edit = new QLineEdit(&dialog);
-  search_edit->setPlaceholderText(
-      QString::fromUtf8("読み、候補、文脈クラスで絞り込み"));
-  search_layout->addWidget(search_label);
-  search_layout->addWidget(search_edit);
-  root_layout->addLayout(search_layout);
-
-  QTableWidget* table = new QTableWidget(&dialog);
-  table->setColumnCount(8);
-  table->setHorizontalHeaderLabels(QStringList()
-                                   << QString::fromUtf8("読み")
-                                   << QString::fromUtf8("候補")
-                                   << QString::fromUtf8("文脈クラス")
-                                   << QString::fromUtf8("採用")
-                                   << QString::fromUtf8("却下")
-                                   << QString::fromUtf8("拒否割合")
-                                   << QString::fromUtf8("状態")
-                                   << QString::fromUtf8("feedback適用"));
-  table->setSelectionBehavior(QAbstractItemView::SelectRows);
-  table->setSelectionMode(QAbstractItemView::SingleSelection);
-  table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-  table->horizontalHeader()->setStretchLastSection(true);
-  root_layout->addWidget(table);
-
-  QLabel* status_label = new QLabel(&dialog);
-  root_layout->addWidget(status_label);
-
-  QHBoxLayout* button_layout = new QHBoxLayout;
-  QPushButton* import_button =
-      new QPushButton(QString::fromUtf8("インポート..."), &dialog);
-  QPushButton* export_button =
-      new QPushButton(QString::fromUtf8("エクスポート..."), &dialog);
-  QPushButton* block_button =
-      new QPushButton(QString::fromUtf8("この補正をブロック"), &dialog);
-  block_button->setToolTip(QString::fromUtf8(
-      "選択した Zenz 補正を今後の補正や候補順位に使われにくくします"));
-  QPushButton* delete_button =
-      new QPushButton(QString::fromUtf8("選択項目を削除"), &dialog);
-  QPushButton* clear_button =
-      new QPushButton(QString::fromUtf8("すべて削除"), &dialog);
-  QDialogButtonBox* close_buttons =
-      new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
-
-  if (QPushButton* close_button =
-          close_buttons->button(QDialogButtonBox::Close)) {
-    close_button->setText(QString::fromUtf8("閉じる"));
-  }
-
-  button_layout->addWidget(import_button);
-  button_layout->addWidget(export_button);
-  button_layout->addWidget(block_button);
-  button_layout->addWidget(delete_button);
-  button_layout->addWidget(clear_button);
-  button_layout->addStretch();
-  button_layout->addWidget(close_buttons);
-  root_layout->addLayout(button_layout);
-
-  auto selected_row_is_hard_rejected = [&]() -> bool {
-    const int row = table->currentRow();
-    if (row < 0) {
-      return false;
-    }
-    QTableWidgetItem* reason_item = table->item(row, 6);
-    if (reason_item == nullptr) {
-      return false;
-    }
-    return reason_item->data(Qt::UserRole).toString() ==
-           QStringLiteral("feedback_hard_rejected");
-  };
-
-  auto update_selection_buttons = [&]() {
-    const bool has_selected_row = table->currentRow() >= 0;
-    delete_button->setEnabled(has_selected_row);
-
-    if (!has_selected_row) {
-      block_button->setText(QString::fromUtf8("この補正をブロック"));
-      block_button->setEnabled(false);
-      block_button->setToolTip(QString::fromUtf8(
-          "選択した Zenz 補正を今後の補正や候補順位に使われにくくします"));
-      return;
-    }
-
-    if (selected_row_is_hard_rejected()) {
-      block_button->setText(QString::fromUtf8("ブロック済み"));
-      block_button->setEnabled(false);
-      block_button->setToolTip(QString::fromUtf8(
-          "この Zenz 補正はすでにブロックされています。"
-          "解除する場合は「選択項目を削除」を使用します"));
-      return;
-    }
-
-    block_button->setText(QString::fromUtf8("この補正をブロック"));
-    block_button->setEnabled(true);
-    block_button->setToolTip(QString::fromUtf8(
-        "選択した Zenz 補正を今後の補正や候補順位に使われにくくします"));
-  };
-
-  auto reload_table = [&]() {
-    const QString filter = search_edit->text();
-    const std::vector<session::ZenzFeedbackEntry> entries =
-        store.ListEntries(reuse_policy);
-
-    table->setRowCount(0);
-
-    int visible_count = 0;
-    for (const session::ZenzFeedbackEntry& entry : entries) {
-      const QString key = ToQString(entry.key);
-      const QString value = ToQString(entry.value);
-      const QString context_class = ToQString(entry.context_class);
-
-      if (!filter.isEmpty() &&
-          !key.contains(filter, Qt::CaseInsensitive) &&
-          !value.contains(filter, Qt::CaseInsensitive) &&
-          !context_class.contains(filter, Qt::CaseInsensitive)) {
-        continue;
-      }
-
-      const int row = table->rowCount();
-      table->insertRow(row);
-
-      SetTableItem(table, row, 0, key);
-      SetTableItem(table, row, 1, value);
-      SetTableItem(table, row, 2, context_class);
-      SetTableItem(table, row, 3, QString::number(entry.accepted_count));
-      SetTableItem(table, row, 4, QString::number(entry.rejected_count));
-      SetTableItem(
-          table, row, 5,
-          entry.hard_rejected
-              ? QString::fromUtf8("-")
-              : QString::fromUtf8("%1 %")
-                    .arg(entry.auto_block_reject_percentage));
-      QString feedback_status = FeedbackReasonLabel(entry.reason);
-      if (entry.reuse_excluded && entry.auto_blocked) {
-        feedback_status = QString::fromUtf8("自動ブロック条件成立");
-      }
-      SetTableItem(table, row, 6, feedback_status);
-      SetTableItem(
-          table, row, 7,
-          entry.hard_rejected
-              ? QString::fromUtf8("手動ブロック有効")
-              : entry.reuse_excluded
-                    ? QString::fromUtf8("対象外（記録のみ）")
-                    : QString::fromUtf8("有効"));
-      if (entry.reuse_excluded) {
-        table->item(row, 0)->setToolTip(QString::fromUtf8(
-            "短い読みのため自動 feedback 適用対象外。記録・集計は継続します。"));
-      }
-
-      table->item(row, 0)->setData(Qt::UserRole, key);
-      table->item(row, 1)->setData(Qt::UserRole, value);
-      table->item(row, 2)->setData(Qt::UserRole, context_class);
-      table->item(row, 6)->setData(Qt::UserRole, ToQString(entry.reason));
-
-      ++visible_count;
-    }
-
-    table->resizeColumnsToContents();
-
-    const QString auto_block_status =
-        reuse_policy.auto_block_policy.enabled
-            ? QString::fromUtf8(
-                  " / 自動ブロック条件 最低拒否 %1 回 / %2 %")
-                  .arg(reuse_policy.auto_block_policy.minimum_reject_count)
-                  .arg(reuse_policy.auto_block_policy.minimum_reject_percentage)
-            : QString::fromUtf8(" / 自動ブロック OFF");
-    const QString min_key_status =
-        reuse_policy.minimum_key_length_enabled
-            ? QString::fromUtf8(" / 自動feedback %1文字以上")
-                  .arg(reuse_policy.minimum_key_length)
-            : QString::fromUtf8(" / 読み文字数制限 OFF");
-    status_label->setText(
-        QString::fromUtf8("表示 %1 件 / 全 %2 件%3%4")
-            .arg(visible_count)
-            .arg(static_cast<int>(entries.size()))
-            .arg(auto_block_status)
-            .arg(min_key_status));
-
-    export_button->setEnabled(!entries.empty());
-    clear_button->setEnabled(!entries.empty());
-    update_selection_buttons();
-  };
-
-  QObject::connect(table, &QTableWidget::itemSelectionChanged,
-                   &dialog, [&]() {
-                     update_selection_buttons();
-                   });
-
-  QObject::connect(search_edit, &QLineEdit::textChanged,
-                   &dialog, [&](const QString&) {
-                     reload_table();
-                   });
-
-  QObject::connect(close_buttons, &QDialogButtonBox::rejected,
-                   &dialog, &QDialog::reject);
-
-  QObject::connect(export_button, &QPushButton::clicked,
-                   &dialog, [&]() {
-                     const QString path = QFileDialog::getSaveFileName(
-                         &dialog,
-                         QString::fromUtf8("フィードバック学習データをエクスポート"),
-                         QStringLiteral("zenz_feedback.tsv"),
-                         QString::fromUtf8(
-                             "TSV ファイル (*.tsv);;すべてのファイル (*)"));
-                     if (path.isEmpty()) {
-                       return;
-                     }
-
-                     if (!store.ExportToFile(path.toUtf8().toStdString())) {
-                       ShowJapaneseCritical(
-                           &dialog, dialog.windowTitle(),
-                           QString::fromUtf8(
-                               "フィードバック学習データをエクスポートできませんでした。"));
-                       return;
-                     }
-
-                     ShowJapaneseInformation(
-                         &dialog, dialog.windowTitle(),
-                         QString::fromUtf8(
-                             "フィードバック学習データをエクスポートしました。"));
-                   });
-
-  QObject::connect(import_button, &QPushButton::clicked,
-                   &dialog, [&]() {
-                     const QString path = QFileDialog::getOpenFileName(
-                         &dialog,
-                         QString::fromUtf8("フィードバック学習データをインポート"),
-                         QString(),
-                         QString::fromUtf8(
-                             "TSV ファイル (*.tsv);;すべてのファイル (*)"));
-                     if (path.isEmpty()) {
-                       return;
-                     }
-
-                     QMessageBox message_box(&dialog);
-                     message_box.setWindowTitle(dialog.windowTitle());
-                     message_box.setIcon(QMessageBox::Question);
-                     message_box.setText(
-                         QString::fromUtf8("フィードバック学習データをインポートします。"));
-                     message_box.setInformativeText(
-                         QString::fromUtf8(
-                             "既存のフィードバック学習データに追加しますか？\n\n"
-                             "「追加」: 既存データに追加\n"
-                             "「置き換え」: 既存データを削除してから取り込み\n"
-                             "「キャンセル」: 中止"));
-
-                     QPushButton* append_button =
-                         message_box.addButton(QString::fromUtf8("追加"),
-                                               QMessageBox::AcceptRole);
-                     QPushButton* replace_button =
-                         message_box.addButton(QString::fromUtf8("置き換え"),
-                                               QMessageBox::DestructiveRole);
-                     QPushButton* cancel_button =
-                         message_box.addButton(QString::fromUtf8("キャンセル"),
-                                               QMessageBox::RejectRole);
-
-                     message_box.setDefaultButton(append_button);
-                     message_box.exec();
-
-                     if (message_box.clickedButton() == cancel_button) {
-                       return;
-                     }
-
-                     const session::ZenzFeedbackImportMode import_mode =
-                         message_box.clickedButton() == replace_button
-                             ? session::ZenzFeedbackImportMode::kReplace
-                             : session::ZenzFeedbackImportMode::kAppend;
-
-                     if (!store.ImportFromFile(path.toUtf8().toStdString(),
-                                               import_mode)) {
-                       ShowJapaneseCritical(
-                           &dialog, dialog.windowTitle(),
-                           QString::fromUtf8(
-                               "フィードバック学習データをインポートできませんでした。\n"
-                               "ファイル形式が壊れているか、未対応の行が含まれています。"));
-                       return;
-                     }
-
-                     reload_table();
-
-                     ShowJapaneseInformation(
-                         &dialog, dialog.windowTitle(),
-                         QString::fromUtf8(
-                             "フィードバック学習データをインポートしました。"));
-                   });
-
-  QObject::connect(block_button, &QPushButton::clicked,
-                   &dialog, [&]() {
-                     const int row = table->currentRow();
-                     if (row < 0 || selected_row_is_hard_rejected()) {
-                       return;
-                     }
-
-                     QTableWidgetItem* key_item = table->item(row, 0);
-                     QTableWidgetItem* value_item = table->item(row, 1);
-                     QTableWidgetItem* context_item = table->item(row, 2);
-                     if (key_item == nullptr ||
-                         value_item == nullptr ||
-                         context_item == nullptr) {
-                       return;
-                     }
-
-                     const QString key =
-                         key_item->data(Qt::UserRole).toString();
-                     const QString value =
-                         value_item->data(Qt::UserRole).toString();
-                     const QString context_class =
-                         context_item->data(Qt::UserRole).toString();
-
-                     QMessageBox message_box(&dialog);
-                     message_box.setWindowTitle(dialog.windowTitle());
-                     message_box.setIcon(QMessageBox::Warning);
-                     message_box.setText(
-                         QString::fromUtf8("選択した Zenz 補正をブロックしますか？"));
-                     message_box.setInformativeText(
-                         QString::fromUtf8(
-                             "同じ読みと候補の組み合わせは、今後の Zenz 補正や"
-                             "候補順位に使われにくくなります。\n\n"
-                             "解除したい場合は、この学習エントリを削除してから"
-                             "必要に応じて再学習してください。\n\n"
-                             "読み: %1\n候補: %2\n文脈クラス: %3")
-                             .arg(key, value, context_class));
-
-                     QPushButton* block_confirm_button =
-                         message_box.addButton(QString::fromUtf8("ブロック"),
-                                               QMessageBox::DestructiveRole);
-                     QPushButton* cancel_button =
-                         message_box.addButton(QString::fromUtf8("キャンセル"),
-                                               QMessageBox::RejectRole);
-
-                     message_box.setDefaultButton(cancel_button);
-                     message_box.exec();
-
-                     if (message_box.clickedButton() != block_confirm_button) {
-                       return;
-                     }
-
-                     if (!store.RecordManualBlock(
-                             key.toUtf8().constData(),
-                             context_class.toUtf8().constData(),
-                             value.toUtf8().constData())) {
-                       ShowJapaneseCritical(
-                           &dialog, dialog.windowTitle(),
-                           QString::fromUtf8(
-                               "Zenz 補正のブロックを保存できませんでした。"));
-                       return;
-                     }
-
-                     reload_table();
-
-                     ShowJapaneseInformation(
-                         &dialog, dialog.windowTitle(),
-                         QString::fromUtf8(
-                             "選択した Zenz 補正をブロックしました。"));
-                   });
-
-  QObject::connect(delete_button, &QPushButton::clicked,
-                   &dialog, [&]() {
-                     const int row = table->currentRow();
-                     if (row < 0) {
-                       return;
-                     }
-
-                     QTableWidgetItem* key_item = table->item(row, 0);
-                     QTableWidgetItem* value_item = table->item(row, 1);
-                     QTableWidgetItem* context_item = table->item(row, 2);
-                     if (key_item == nullptr ||
-                         value_item == nullptr ||
-                         context_item == nullptr) {
-                       return;
-                     }
-
-                     const QString key =
-                         key_item->data(Qt::UserRole).toString();
-                     const QString value =
-                         value_item->data(Qt::UserRole).toString();
-                     const QString context_class =
-                         context_item->data(Qt::UserRole).toString();
-
-                     QMessageBox message_box(&dialog);
-                     message_box.setWindowTitle(dialog.windowTitle());
-                     message_box.setIcon(QMessageBox::Warning);
-                     message_box.setText(
-                         QString::fromUtf8("選択したフィードバック学習エントリを削除しますか？"));
-                     message_box.setInformativeText(
-                         QString::fromUtf8("読み: %1\n候補: %2\n文脈クラス: %3")
-                             .arg(key, value, context_class));
-
-                     QPushButton* delete_confirm_button =
-                         message_box.addButton(QString::fromUtf8("削除"),
-                                               QMessageBox::DestructiveRole);
-                     QPushButton* cancel_button =
-                         message_box.addButton(QString::fromUtf8("キャンセル"),
-                                               QMessageBox::RejectRole);
-
-                     message_box.setDefaultButton(cancel_button);
-                     message_box.exec();
-
-                     if (message_box.clickedButton() != delete_confirm_button) {
-                       return;
-                     }
-
-                     if (!store.DeleteEntry(
-                             key.toUtf8().constData(),
-                             context_class.toUtf8().constData(),
-                             value.toUtf8().constData())) {
-                       ShowJapaneseCritical(
-                           &dialog, dialog.windowTitle(),
-                           QString::fromUtf8(
-                               "フィードバック学習エントリを削除できませんでした。"));
-                       return;
-                     }
-
-                     reload_table();
-                   });
-
-  QObject::connect(clear_button, &QPushButton::clicked,
-                   &dialog, [&]() {
-                     QMessageBox message_box(&dialog);
-                     message_box.setWindowTitle(dialog.windowTitle());
-                     message_box.setIcon(QMessageBox::Warning);
-                     message_box.setText(
-                         QString::fromUtf8("フィードバック学習データをすべて削除しますか？"));
-                     message_box.setInformativeText(
-                         QString::fromUtf8(
-                             "この操作は元に戻せません。\n"
-                             "Mozc の通常変換履歴に追加学習した内容は削除されません。"));
-
-                     QPushButton* clear_confirm_button =
-                         message_box.addButton(QString::fromUtf8("すべて削除"),
-                                              QMessageBox::DestructiveRole);
-                     QPushButton* cancel_button =
-                         message_box.addButton(QString::fromUtf8("キャンセル"),
-                                               QMessageBox::RejectRole);
-
-                     message_box.setDefaultButton(cancel_button);
-                     message_box.exec();
-
-                     if (message_box.clickedButton() != clear_confirm_button) {
-                       return;
-                     }
-
-                     if (!store.ClearAll()) {
-                       ShowJapaneseCritical(
-                           &dialog, dialog.windowTitle(),
-                           QString::fromUtf8(
-                               "フィードバック学習データを削除できませんでした。"));
-                       return;
-                     }
-
-                     reload_table();
-                   });
-
-  reload_table();
-  dialog.exec();
-}
 
 #ifdef _WIN32
 void NotifyDisplayAttributeUpdate() {
@@ -6372,34 +5612,6 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
                show_live_conversion_ruby_window);
 
   SET_CHECKBOX(zenzLiveCorrectionCheckBox, use_zenz_live_correction);
-  SET_CHECKBOX(zenzStrictReadingPreservationCheckBox,
-               use_zenz_strict_reading_preservation);
-  // Invert only the UI: the persisted field remains an opt-in for emoji changes.
-  zenzSuppressEmojiChangesCheckBox->setChecked(
-      !config.allow_zenz_emoji_changes());
-  SET_CHECKBOX(zenzDeferLiveConversionDisplayCheckBox,
-               defer_live_conversion_display_until_zenz_result);
-
-  const uint32_t zenz_live_correction_delay_msec =
-      config.has_zenz_live_correction_delay_msec()
-          ? config.zenz_live_correction_delay_msec()
-          : kDefaultZenzLiveCorrectionDelayMsec;
-  zenzLiveCorrectionDelaySpinBox->setValue(
-      static_cast<int>(
-          std::clamp(zenz_live_correction_delay_msec,
-                     0u,
-                     kMaxZenzLiveCorrectionDelayMsec)));
-
-  const uint32_t zenz_deferred_presentation_timeout_msec =
-      config.has_zenz_deferred_presentation_timeout_msec()
-          ? config.zenz_deferred_presentation_timeout_msec()
-          : kDefaultZenzDeferredPresentationTimeoutMsec;
-  zenzDeferredPresentationTimeoutSpinBox->setValue(
-      static_cast<int>(
-          std::clamp(zenz_deferred_presentation_timeout_msec,
-                     kMinZenzDeferredPresentationTimeoutMsec,
-                     kMaxZenzDeferredPresentationTimeoutMsec)));
-
   const uint32_t zenz_live_correction_min_key_length =
       config.has_zenz_live_correction_min_key_length()
           ? config.zenz_live_correction_min_key_length()
@@ -6431,38 +5643,6 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
 
   SelectZenzLiveCorrectionSetting(
       static_cast<int>(zenzLiveCorrectionCheckBox->isChecked()));
-
-  SET_CHECKBOX(zenzFeedbackRecordingCheckBox, use_zenz_feedback_recording);
-  SET_CHECKBOX(zenzFeedbackReuseCheckBox, use_zenz_feedback_reuse);
-  SET_CHECKBOX(zenzMozcHistoryLearningCheckBox,
-               use_zenz_mozc_history_learning);
-  SET_CHECKBOX(zenzFeedbackMinKeyLengthCheckBox,
-               use_zenz_feedback_min_key_length);
-  zenzFeedbackMinKeyLengthSpinBox->setValue(static_cast<int>(
-      std::clamp<uint32_t>(config.zenz_feedback_min_key_length(), 1, 20)));
-
-  SET_CHECKBOX(zenzFeedbackAutoBlockCheckBox,
-               use_zenz_auto_block_rejected_correction);
-  const uint32_t zenz_auto_block_minimum_reject_count =
-      config.has_zenz_auto_block_reject_threshold()
-          ? config.zenz_auto_block_reject_threshold()
-          : kDefaultZenzAutoBlockMinimumRejectCount;
-  zenzFeedbackAutoBlockRejectThresholdSpinBox->setValue(
-      static_cast<int>(
-          std::clamp(zenz_auto_block_minimum_reject_count,
-                     kMinZenzAutoBlockMinimumRejectCount,
-                     kMaxZenzAutoBlockMinimumRejectCount)));
-  const uint32_t zenz_auto_block_minimum_reject_percentage =
-      config.has_zenz_auto_block_minimum_reject_percentage()
-          ? config.zenz_auto_block_minimum_reject_percentage()
-          : kDefaultZenzAutoBlockMinimumRejectPercentage;
-  zenzFeedbackAutoBlockMinimumRejectPercentageSpinBox->setValue(
-      static_cast<int>(
-          std::clamp(zenz_auto_block_minimum_reject_percentage,
-                     kMinZenzAutoBlockMinimumRejectPercentage,
-                     kMaxZenzAutoBlockMinimumRejectPercentage)));
-  SelectZenzFeedbackReuseSetting(
-      static_cast<int>(zenzFeedbackReuseCheckBox->isChecked()));
 
   SET_CHECKBOX(useAutoConversion, use_auto_conversion);
   kutenCheckBox->setChecked(config.auto_conversion_key() &
@@ -6846,17 +6026,6 @@ void ConfigDialog::WriteControls(config::Config* config) const {
                show_live_conversion_ruby_window);
 
   GET_CHECKBOX(zenzLiveCorrectionCheckBox, use_zenz_live_correction);
-  GET_CHECKBOX(zenzStrictReadingPreservationCheckBox,
-               use_zenz_strict_reading_preservation);
-  config->set_allow_zenz_emoji_changes(
-      !zenzSuppressEmojiChangesCheckBox->isChecked());
-  GET_CHECKBOX(zenzDeferLiveConversionDisplayCheckBox,
-               defer_live_conversion_display_until_zenz_result);
-  config->set_zenz_live_correction_delay_msec(
-      static_cast<uint32_t>(zenzLiveCorrectionDelaySpinBox->value()));
-  config->set_zenz_deferred_presentation_timeout_msec(
-      static_cast<uint32_t>(
-          zenzDeferredPresentationTimeoutSpinBox->value()));
   config->set_zenz_live_correction_min_key_length(
       static_cast<uint32_t>(
           zenzLiveCorrectionMinKeyLengthSpinBox->value()));
@@ -6873,23 +6042,6 @@ void ConfigDialog::WriteControls(config::Config* config) const {
   config->set_zenz_live_correction_right_context_length(
       static_cast<uint32_t>(
           zenzLiveCorrectionRightContextLengthSpinBox->value()));
-
-  GET_CHECKBOX(zenzFeedbackRecordingCheckBox, use_zenz_feedback_recording);
-  GET_CHECKBOX(zenzFeedbackReuseCheckBox, use_zenz_feedback_reuse);
-  GET_CHECKBOX(zenzMozcHistoryLearningCheckBox,
-               use_zenz_mozc_history_learning);
-  GET_CHECKBOX(zenzFeedbackMinKeyLengthCheckBox,
-               use_zenz_feedback_min_key_length);
-  config->set_zenz_feedback_min_key_length(
-      static_cast<uint32_t>(zenzFeedbackMinKeyLengthSpinBox->value()));
-  GET_CHECKBOX(zenzFeedbackAutoBlockCheckBox,
-               use_zenz_auto_block_rejected_correction);
-  config->set_zenz_auto_block_reject_threshold(
-      static_cast<uint32_t>(
-          zenzFeedbackAutoBlockRejectThresholdSpinBox->value()));
-  config->set_zenz_auto_block_minimum_reject_percentage(
-      static_cast<uint32_t>(
-          zenzFeedbackAutoBlockMinimumRejectPercentageSpinBox->value()));
 
   GET_CHECKBOX(useAutoConversion, use_auto_conversion);
   GET_CHECKBOX(useDirectCommit, use_direct_commit);
@@ -8113,12 +7265,10 @@ void ConfigDialog::ClearUserHistory() {
   if (QMessageBox::Ok !=
       QMessageBox::question(
           this, windowTitle(),
-          tr("This operation clears Mozc conversion learning, including "
-             "learning reflected from accepted Zenz results. Input history "
-             "data and Zenz learning data itself are not cleared. To remove "
-             "input history data, use \"Suggestion\" -> \"Clear all history\". "
-             "To manage Zenz learning data, use "
-             "\"Advanced\" -> \"Zenz Learning\". Do you want to continue?"),
+          tr("This operation clears Mozc conversion learning. Input history "
+             "data is not cleared. To remove input history data, use "
+             "\"Suggestion\" -> \"Clear all history\". Do you want to "
+             "continue?"),
           QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel)) {
     return;
   }
@@ -8167,10 +7317,6 @@ void ConfigDialog::ClearUnusedUserPrediction() {
         tr("%1 Converter is not running. Operation was not executed.")
             .arg(GuiUtil::ProductName()));
   }
-}
-
-void ConfigDialog::EditZenzFeedback() {
-  ShowZenzFeedbackManagementDialog(this, base_config_);
 }
 
 void ConfigDialog::EditUserDictionary() {
@@ -9314,60 +8460,12 @@ void ConfigDialog::SelectZenzLiveCorrectionSetting(int state) {
   const bool enabled =
       liveConversionCheckBox->isChecked() && static_cast<bool>(state);
 
-  zenzLiveCorrectionDelayLabel->setEnabled(enabled);
-  zenzLiveCorrectionDelaySpinBox->setEnabled(enabled);
-  zenzDeferLiveConversionDisplayCheckBox->setEnabled(enabled);
-  SelectZenzDeferredPresentationSetting(
-      enabled ? static_cast<int>(
-                    zenzDeferLiveConversionDisplayCheckBox->isChecked())
-              : 0);
   zenzLiveCorrectionMinKeyLengthLabel->setEnabled(enabled);
   zenzLiveCorrectionMinKeyLengthSpinBox->setEnabled(enabled);
-  // Condition fields and right context are shared by automatic and explicit
-  // manual Zenz correction.  Keep them editable with live conversion off.
+  // Condition fields and right context also apply to the check on Space with
+  // live conversion off.  Keep them editable with live conversion off.
   SelectZenzRightContextSetting(
       static_cast<int>(zenzLiveCorrectionRightContextCheckBox->isChecked()));
-  // Recording, automatic reuse, and external Mozc history learning are
-  // independent preferences. Keep their controls available even when live
-  // correction is disabled: the feedback candidate rewriter also operates
-  // on normal conversion, and turning live correction back on must not
-  // silently change any of the three persisted choices.
-}
-
-void ConfigDialog::SelectZenzDeferredPresentationSetting(int state) {
-  const bool enabled =
-      liveConversionCheckBox->isChecked() &&
-      zenzLiveCorrectionCheckBox->isChecked() &&
-      static_cast<bool>(state);
-
-  zenzDeferredPresentationTimeoutLabel->setEnabled(enabled);
-  zenzDeferredPresentationTimeoutSpinBox->setEnabled(enabled);
-}
-
-void ConfigDialog::SelectZenzFeedbackReuseSetting(int state) {
-  const bool enabled = static_cast<bool>(state);
-
-  zenzFeedbackAutoBlockCheckBox->setEnabled(enabled);
-  zenzFeedbackMinKeyLengthCheckBox->setEnabled(enabled);
-  const bool min_key_enabled =
-      enabled && zenzFeedbackMinKeyLengthCheckBox->isChecked();
-  zenzFeedbackMinKeyLengthLabel->setEnabled(min_key_enabled);
-  zenzFeedbackMinKeyLengthSpinBox->setEnabled(min_key_enabled);
-
-  SelectZenzFeedbackAutoBlockSetting(
-      enabled ? static_cast<int>(
-                    zenzFeedbackAutoBlockCheckBox->isChecked())
-              : 0);
-}
-
-void ConfigDialog::SelectZenzFeedbackAutoBlockSetting(int state) {
-  const bool enabled =
-      zenzFeedbackReuseCheckBox->isChecked() && static_cast<bool>(state);
-
-  zenzFeedbackAutoBlockRejectThresholdLabel->setEnabled(enabled);
-  zenzFeedbackAutoBlockRejectThresholdSpinBox->setEnabled(enabled);
-  zenzFeedbackAutoBlockMinimumRejectPercentageLabel->setEnabled(enabled);
-  zenzFeedbackAutoBlockMinimumRejectPercentageSpinBox->setEnabled(enabled);
 }
 
 void ConfigDialog::SelectZenzRightContextSetting(int state) {

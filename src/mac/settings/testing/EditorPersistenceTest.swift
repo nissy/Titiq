@@ -77,7 +77,7 @@ final class EditorPersistenceTest: XCTestCase {
         store.set(key, [first, second])
         XCTAssertTrue(store.save())
         let before = try Data(contentsOf: file)
-        let page = InputPage(store: store, feedback: {})
+        let page = InputPage(store: store)
         for index in [0, 1] {
             page.setCharacterForm(0, row: index, field: preedit)
             page.setCharacterForm(1, row: index, field: preedit)

@@ -139,49 +139,6 @@ class EngineConverter : public EngineConverterInterface {
   void CommitContext(const composer::Composer& composer,
                      const commands::Context& context) override;
 
-  [[nodiscard]]
-  bool LearnExternalConversionResult(
-      absl::string_view key,
-      absl::string_view value,
-      const commands::Context& context) override;
-
-  [[nodiscard]]
-  bool LearnExternalConversionSegments(
-      absl::Span<const ExternalConversionSegment> segments,
-      const commands::Context& context) override;
-
-  [[nodiscard]]
-  uint64_t LearnExternalConversionResultReversibly(
-      absl::string_view key,
-      absl::string_view value,
-      const commands::Context& context) override;
-
-  [[nodiscard]]
-  uint64_t LearnExternalConversionSegmentsReversibly(
-      absl::Span<const ExternalConversionSegment> segments,
-      const commands::Context& context) override;
-
-  bool RevertExternalConversionLearning(uint64_t revert_id) override;
-  bool ConfirmExternalConversionLearning(uint64_t revert_id) override;
-
-  bool TransferExternalConversionLearningOwnershipTo(
-      EngineConverterInterface* successor) override;
-  bool ReceiveExternalConversionLearningOwnership(
-      const ConverterInterface* source_backend,
-      std::vector<Segments>* handles) override;
-
-  [[nodiscard]]
-  bool ResolveExternalConversionSegments(
-      absl::string_view key, absl::string_view value,
-      const commands::Context& context,
-      std::vector<ExternalConversionSegment>* segments) override;
-
-  [[nodiscard]]
-  bool EvaluateExternalConversionSegments(
-      absl::Span<const ExternalConversionSegment> segments,
-      const commands::Context& context,
-      std::vector<ExternalConversionSegment>* evaluated_segments) override;
-
   // Fixes the suggestion candidate. Stores the number of characters in the key
   // of the committed candidate to committed_key_size.
   // For example, assume that "日本語" was suggested as a candidate for "にほ".
@@ -491,17 +448,7 @@ class EngineConverter : public EngineConverterInterface {
   void SetRequestType(ConversionRequest::RequestType request_type,
                       ConversionRequest::Options& options);
 
-  // Keep exactly one reversible external FinishConversion open per session.
-  // UserSegmentHistoryRewriter intentionally has a single pending-revert slot;
-  // allowing several handles in one user rollback window would overwrite it.
-  static constexpr size_t kMaxExternalLearningRevertEntries = 1;
-
   std::shared_ptr<const ConverterInterface> converter_;
-
-  // Revert snapshots for external learning. These are deliberately separate
-  // from |segments_| so external history learning never changes visible
-  // conversion/session state.
-  std::vector<Segments> external_learning_revert_segments_;
 
   // Conversion stats used by converter_.
   Segments segments_;

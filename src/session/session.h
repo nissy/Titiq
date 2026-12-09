@@ -52,11 +52,9 @@
 #include "session/keymap.h"
 #include "session/zenz_adoption_policy.h"
 #include "session/zenz_context_assembler.h"
-#include "session/zenz_context_sanitizer.h"
 #include "session/zenz_continuation_predictor.h"
 #include "session/zenz_feedback_store.h"
 #include "session/zenz_live_corrector.h"
-#include "session/zenz_output_validator.h"
 #include "session/zenz_reading_correction.h"
 #include "session/zenz_prompt_builder.h"
 #include "session/zenz_segment_projection.h"
@@ -65,26 +63,6 @@
 
 namespace mozc {
 namespace session {
-
-struct ZenzProjectedLearningSegment {
-  std::string key;
-  std::string value;
-  bool is_reranked = false;
-
-  // Sequence-level signal consumed by LearnExternalConversionSegments.
-  bool boundary_resized = false;
-
-  // True only for an aggregate projection whose internal live-Mozc boundary
-  // was intentionally left unresolved. SetPendingZenzFeedbackAccepted tries
-  // Mozc-native resegmentation for this unit without affecting neighboring
-  // safe units.
-  bool needs_native_resolution = false;
-
-  // Original live-Mozc segment keys inside an unresolved aggregate. Used only
-  // to decide whether a successfully resolved native sequence really changed
-  // a boundary; never used to guess a boundary.
-  std::vector<std::string> baseline_keys;
-};
 
 class Session {
  public:
@@ -351,19 +329,6 @@ class Session {
   // composition instead of committing the conversion.
   bool live_conversion_active_ = false;
 
-  // Provenance of the active live conversion. A forced Zenz request sets
-  // live_conversion_active_ even for ordinary conversion with live mode OFF
-  // or ON.  That temporary state must not acquire LiveConversion bindings or
-  // live-edit continuation unless conversion actually started from streaming
-  // composition (including a pending live-conversion request).
-  bool live_conversion_from_composition_ = false;
-
-  // An explicit Zenz conversion is accepted when the next ordinary text key
-  // starts a new composition. Automatic Zenz corrections keep live editing.
-  // Keep this intent independent of pending asynchronous Zenz state: a failed
-  // or delayed response still leaves an explicitly requested Mozc conversion.
-  bool manual_zenz_commit_on_next_input_ = false;
-
   // True while a live conversion request has been scheduled but not applied yet.
   bool live_conversion_pending_ = false;
 
@@ -459,43 +424,6 @@ class Session {
   // surfaces must be preserved or safely repaired before adoption.
   std::vector<ProtectedConversionSpan> live_conversion_protected_spans_;
 
-  // Presentation snapshot used when normal live conversion is computed as the
-  // first stage for Zenz, but its result is intentionally kept hidden until
-  // Zenz finishes. The previous visible basis is captured before Convert(), and
-  // any previously proven reading/value spans are kept independent of the next
-  // Mozc segmentation. The converter and live_conversion_* fields continue to
-  // represent the newly computed Mozc result.
-  struct DeferredZenzLivePresentation {
-    std::string visible_key;
-    std::string visible_value;
-    std::string visible_raw_preedit;
-    commands::Preedit visible_preedit;
-
-    // Stable live-conversion state from before the hidden Mozc conversion.
-    // Restore this state when the user edits the still-visible preedit so the
-    // hidden Mozc result never leaks into the next pending display.
-    std::string previous_live_key;
-    std::string previous_live_preedit;
-    std::string previous_live_value;
-    commands::Preedit previous_live_preedit_output;
-    commands::CandidateWindow previous_live_suggestion_candidate_window;
-
-    // Exact cloned context that produced the previous passive suggestion
-    // window. Candidate IDs are meaningful only together with this converter
-    // state, so deferred presentation must preserve both as one snapshot.
-    std::unique_ptr<ImeContext> previous_live_suggestion_context;
-
-    // Stable presentation basis from before any transient unresolved-romaji
-    // suffix.  Keep this basis across hidden Mozc/Zenz rounds so a sequence
-    // such as "s" -> "su" can rewrite the suffix to "す" without exposing
-    // the hidden Mozc surface.
-    std::optional<PendingLiveConversionPresentation>
-        continued_input_presentation;
-  };
-
-  std::optional<DeferredZenzLivePresentation>
-      deferred_zenz_live_presentation_;
-
   // Set only after an explicit conversion Cancel command, such as Esc or Ctrl+Z
   // in the default keymap.  If the user commits the unchanged hiragana preedit
   // immediately after that cancel, the raw preedit should be learned like an
@@ -509,35 +437,19 @@ class Session {
     uint32_t generation = 0;
     std::string key;
     std::string left_context;
-    std::string right_context;
     std::string context_class;
     std::string mozc_value;
     std::string symbol_style_source;
     std::string prompt;
-    // Input actually sent to the model; original key remains unchanged.
-    std::string prompt_reading;
-    bool proper_name_proxy_active = false;
     std::vector<ProtectedConversionSpan> protected_spans;
     std::vector<ZenzBaselineSegment> baseline_segments;
-    // Not empty when the reading is sent to Zenz in chunks.
-    std::vector<std::string> chunk_readings;
-    ZenzPromptOptions prompt_options;
-    size_t chunk_left_context_chars = 0;
     // Typing/spelling corrections visible in the Mozc baseline. The prompt
     // uses their corrected reading, and the result must keep their surfaces.
     std::vector<ReadingCorrectionSpan> reading_corrections;
-    // |key| with every correction applied. Used for strict reading checks.
-    std::string corrected_key;
     absl::Time issued_at;
     bool pending = false;
     bool submitted = false;
-    // Snapshot manual invocation policy for asynchronous responses.
-    bool forced = false;
-    bool bypass_automatic_feedback = false;
     uint32_t poll_count = 0;
-    // Zenz checks Mozc's text and fixes it (use_zenz_verify_correction)
-    // rather than writing its own.
-    bool verify = false;
     bool keep_kanji_words = false;
     std::optional<ZenzVerifyFixer> verify_fixer;
     // The preferences of the conversion checked.
@@ -554,64 +466,6 @@ class Session {
   // The scorer said it does not answer checks.
   bool zenz_verify_unsupported_ = false;
   PendingZenzLiveCorrection pending_zenz_live_;
-
-  struct PendingZenzFeedback {
-    enum class Action {
-      kNone,
-      kAccepted,
-      kCompareFinalCommit,
-    };
-
-    bool pending = false;
-    Action action = Action::kNone;
-    std::string key;
-    std::string context_class;
-    std::string value;
-    std::string reason;
-
-    // Set when a Zenz candidate is compared with a later real commit. Visible
-    // overrides and auto-blocked shadow candidates share this final-observation
-    // path so one user decision contributes at most one accepted/rejected event.
-    bool has_final_committed_value = false;
-    std::string final_committed_value;
-
-    // Auto-block shadow observations are speculative prefixes until the same
-    // full reading is actually committed. Require an exact committed key match
-    // for those observations so continued typing is never miscounted as a reject.
-    bool require_final_committed_key_match = false;
-    std::string final_committed_key;
-
-    // Snapshot of reverse-projected segment-local learning pairs derived from
-    // the Mozc live-conversion segments that were visible when the Zenz result
-    // was accepted.  These pairs are learned only through Mozc history; they
-    // are never written to ZenzFeedbackStore.
-    std::vector<std::pair<std::string, std::string>> reverse_learning_segments;
-
-    // Full projected Mozc live-conversion segment sequence after applying the
-    // accepted Zenz result.  This is learned as one external multi-segment
-    // conversion commit so Mozc history can observe phrase-boundary context.
-    std::vector<ZenzProjectedLearningSegment>
-        reverse_projected_learning_segments;
-
-    // Only a successfully flushed accepted record requires Undo compensation.
-    // Do not compensate earlier accepted records if this append failed.
-    bool feedback_acceptance_write_succeeded = false;
-    bool mozc_history_learning_requested = false;
-
-    // Phase 2: generalized Mozc history may be applied at the same explicit
-    // commit point as the Zenz acceptance. Each handle corresponds to one
-    // reversible external FinishConversion operation and must be reverted in
-    // reverse order if the commit is immediately undone.
-    bool mozc_history_learning_applied = false;
-    std::vector<uint64_t> mozc_history_revert_ids;
-
-    // The Zenz result kept a typing/spelling correction. A correction is
-    // learned only when the user selects it in the candidate window, so
-    // neither the full-sequence feedback nor a corrected segment is learned.
-    bool has_reading_corrections = false;
-  };
-
-  PendingZenzFeedback pending_zenz_feedback_;
 
   struct PendingDirectCommitLearning {
     bool pending = false;
@@ -633,8 +487,6 @@ class Session {
   std::string zenz_live_display_key_;
   std::string zenz_live_value_;
   std::string zenz_live_mozc_value_;
-  std::string zenz_live_context_class_;
-  std::string zenz_live_left_context_;
   commands::Preedit zenz_live_preedit_output_;
   // Corrections kept by the visible Zenz result, and their byte offsets in
   // zenz_live_value_.
@@ -649,8 +501,6 @@ class Session {
   std::vector<StablePresentationSpan> zenz_live_stable_spans_;
 
   ZenzContextAssembler zenz_context_assembler_;
-  ZenzContextSanitizer zenz_context_sanitizer_;
-  ZenzOutputValidator zenz_output_validator_;
   ZenzAdoptionPolicy zenz_adoption_policy_;
   ZenzFeedbackStore zenz_feedback_store_;
   std::unique_ptr<ZenzLiveCorrector> zenz_live_corrector_;
@@ -788,10 +638,8 @@ class Session {
   // Live conversion.
   bool MaybeStartLiveConversion(mozc::commands::Command* command);
   bool MaybeStartLiveConversionInternal(
-      mozc::commands::Command* command, bool allow_zenz_live_correction,
+      mozc::commands::Command* command,
       PassiveSuggestionSnapshot* held_suggestion);
-  bool MaybeStartLiveConversionAfterEditing(
-      mozc::commands::Command* command);
   bool MaybeScheduleLiveConversion(
       mozc::commands::Command* command,
       PassiveSuggestionSnapshot* held_suggestion = nullptr);
@@ -848,28 +696,8 @@ class Session {
   void AttachDelayedLiveConversionCallback(
       mozc::commands::Command* command) const;
 
-  // Deferred Zenz presentation keeps the pre-Zenz display visible while the
-  // normal Mozc result remains available internally as the Zenz baseline and
-  // fallback.
-  bool HasDeferredZenzLivePresentation() const;
-  void ClearDeferredZenzLivePresentation();
-  void OverrideOutputWithDeferredZenzLivePresentation(
-      mozc::commands::Command* command) const;
-  void RestoreDeferredZenzLivePresentationForEditing();
-  bool CommitDeferredZenzLivePresentationForSubmit(
-      mozc::commands::Command* command);
-  bool RevealDeferredZenzLiveConversion(
-      mozc::commands::Command* command);
-
   // zenz live correction.
-  bool MaybeApplyZenzFeedbackLiveCorrection(
-      mozc::commands::Command* command);
-  bool MaybeScheduleZenzLiveCorrection(
-      mozc::commands::Command* command, bool forced = false,
-      bool bypass_automatic_feedback = false);
-  bool ForceZenzLiveCorrection(
-      mozc::commands::Command* command,
-      bool bypass_automatic_feedback = false);
+  bool MaybeScheduleZenzLiveCorrection(mozc::commands::Command* command);
   bool ResumeCommandSequence(mozc::commands::Command* command);
   void AttachZenzLiveCorrectionStartCallback(
       mozc::commands::Command* command) const;
@@ -917,27 +745,8 @@ class Session {
       absl::string_view value,
       mozc::commands::Command* command);
   bool RevertZenzLiveCorrectionToNormalConversion(
-      mozc::commands::Command* command, bool record_rejection = true);
-  bool BlockVisibleZenzCorrection(mozc::commands::Command* command);
+      mozc::commands::Command* command);
   bool CommitZenzLiveCorrectionResult(mozc::commands::Command* command);
-
-  std::string BuildZenzFeedbackContextClass(
-      absl::string_view left_context) const;
-  void RecordZenzLiveCorrectionAccepted(
-      absl::string_view key,
-      absl::string_view left_context,
-      absl::string_view value);
-
-  bool MaybeLearnZenzCandidateToMozcHistory(
-      absl::string_view key,
-      absl::string_view value,
-      std::vector<uint64_t>* revert_ids = nullptr);
-  int MaybeLearnZenzReverseSegmentsToMozcHistory(
-      const std::vector<std::pair<std::string, std::string>>& segments,
-      std::vector<uint64_t>* revert_ids = nullptr);
-  int MaybeLearnZenzProjectedSegmentsToMozcHistory(
-      const std::vector<ZenzProjectedLearningSegment>& segments,
-      std::vector<uint64_t>* revert_ids = nullptr);
 
   bool SetPendingDirectCommitLearning(
       absl::string_view key,
@@ -955,29 +764,6 @@ class Session {
       mozc::commands::SessionCommand::CommandType type);
 
   bool HasVisibleZenzLiveCorrection() const;
-  void SetPendingZenzFeedbackAccepted(
-      absl::string_view key, absl::string_view context_class,
-      absl::string_view value,
-      const std::vector<ReadingCorrectionSpan>& reading_corrections);
-  void ApplyPendingZenzAcceptedMozcHistoryLearning();
-  void SetPendingZenzFeedbackComparison(absl::string_view key,
-                                        absl::string_view context_class,
-                                        absl::string_view value,
-                                        absl::string_view reason,
-                                        bool require_final_committed_key_match,
-                                        bool has_reading_corrections);
-  void SetPendingZenzFeedbackRejected(absl::string_view reason);
-  void ObservePendingZenzFeedbackCommittedResult(
-      const mozc::commands::Command& command,
-      absl::string_view reason);
-  void ConfirmPendingZenzFeedback();
-  void DiscardPendingZenzFeedback(
-      absl::string_view reason, bool force_rollback = false);
-  void HandlePendingZenzFeedbackForKeyEvent(
-      const mozc::commands::KeyEvent& key);
-  void HandlePendingZenzFeedbackForSessionCommand(
-      mozc::commands::SessionCommand::CommandType type);
-
   void CancelPendingZenzLiveCorrection();
   void ClearZenzLiveCorrectionState();
 

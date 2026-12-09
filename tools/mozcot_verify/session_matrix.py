@@ -42,7 +42,6 @@ T = '\t'
 CONFIG_FIELDS = {
     'suggest': ['use_history_suggest', 'use_dictionary_suggest', 'use_realtime_conversion'],
     'zenz': ['use_zenz_live_correction'],
-    # Zenz checks Mozc's text and fixes it (development setting).
     'continuation': ['use_zenz_continuation_prediction'],
     'live_conversion': ['use_live_conversion'],
     'spelling_correction': ['use_spelling_correction'],

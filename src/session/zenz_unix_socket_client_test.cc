@@ -218,7 +218,6 @@ ZenzLiveRequest MakeRequest(uint32_t generation, const std::string& prompt,
   request.prompt = prompt;
   request.timeout_msec = timeout_msec;
   request.max_output_chars = 128;
-  request.issued_at = absl::Now();
   return request;
 }
 
@@ -264,79 +263,6 @@ TEST(ZenzUnixSocketClientTest, ExchangesSharedWireProtocolWithoutLaunching) {
   EXPECT_EQ(response.key, request.key);
   EXPECT_EQ(response.value, expected_value);
   EXPECT_EQ(response.debug, expected_debug);
-}
-
-TEST(ZenzUnixSocketClientTest, ReceivesTokenInfoWhenAsked) {
-  ScopedSocketDirectory socket_directory;
-  ASSERT_FALSE(socket_directory.directory().empty());
-  const int server_fd =
-      CreateListeningSocket(socket_directory.socket_path());
-  ASSERT_GE(server_fd, 0);
-
-  ::mozc::zenz::ZenzTokenInfo token;
-  token.bytes = "雨";
-  token.logprob = -0.1f;
-  token.top = {{"雨", -0.1f}, {"飴", -2.5f}};
-  const std::string token_info = ::mozc::zenz::EncodeZenzTokenInfo({token});
-
-  ZenzLiveRequest request = MakeRequest(38, "prompt", 1000);
-  request.want_token_info = true;
-  std::atomic<bool> server_ok = false;
-  std::thread server([&] {
-    server_ok.store(ServeOneRequest(
-        server_fd, request, "雨", "ok",
-        ::mozc::zenz::kZenzWireVersionTokenInfo,
-        ::mozc::zenz::kZenzWireVersionTokenInfo, token_info));
-  });
-  ZenzUnixSocketClient client(socket_directory.socket_path());
-  const ZenzLiveResponse response = client.Convert(request);
-  server.join();
-  ::close(server_fd);
-
-  EXPECT_TRUE(server_ok.load());
-  EXPECT_TRUE(response.ok);
-  EXPECT_EQ(response.value, "雨");
-  ASSERT_EQ(response.tokens.size(), 1);
-  EXPECT_EQ(response.tokens[0].bytes, "雨");
-  ASSERT_EQ(response.tokens[0].top.size(), 2);
-  EXPECT_EQ(response.tokens[0].top[1].bytes, "飴");
-}
-
-TEST(ZenzUnixSocketClientTest, FallsBackToVersion1ForOlderScorer) {
-  ScopedSocketDirectory socket_directory;
-  ASSERT_FALSE(socket_directory.directory().empty());
-  const int server_fd =
-      CreateListeningSocket(socket_directory.socket_path());
-  ASSERT_GE(server_fd, 0);
-  ZenzUnixSocketClient client(socket_directory.socket_path());
-
-  ZenzLiveRequest request = MakeRequest(39, "prompt", 1000);
-  request.want_token_info = true;
-  std::atomic<bool> server_ok = false;
-  // The older scorer refuses version 2 with a version 1 error.
-  std::thread refusing([&] {
-    server_ok.store(ServeOneRequest(server_fd, request, "", "bad_request_header",
-                                    ::mozc::zenz::kZenzWireVersionTokenInfo,
-                                    kZenzWireVersion));
-  });
-  ZenzLiveResponse response = client.Convert(request);
-  refusing.join();
-  EXPECT_TRUE(server_ok.load());
-  EXPECT_FALSE(response.ok);
-  EXPECT_EQ(response.debug, "socket_token_info_unsupported");
-
-  // From then on the client asks in version 1.
-  request.generation = 40;
-  std::thread serving([&] {
-    server_ok.store(ServeOneRequest(server_fd, request, "雨", "ok"));
-  });
-  response = client.Convert(request);
-  serving.join();
-  ::close(server_fd);
-  EXPECT_TRUE(server_ok.load());
-  EXPECT_TRUE(response.ok);
-  EXPECT_EQ(response.value, "雨");
-  EXPECT_TRUE(response.tokens.empty());
 }
 
 TEST(ZenzUnixSocketClientTest, ChecksSentenceInVersion3) {

@@ -237,7 +237,6 @@ TEST(NativeSettings, PreservesProfileAndUpdatesRunningIme) {
   // Older profiles can contain values the current editor no longer offers.
   // An unrelated edit must preserve them until their own setting is corrected.
   Config legacy = mozc::config::ConfigHandler::GetCopiedConfig();
-  legacy.set_zenz_deferred_presentation_timeout_msec(10);
   legacy.set_session_keymap(Config::CUSTOM);
   legacy.clear_custom_keymap_table();
   legacy.clear_roman_table_preset_id();
@@ -253,13 +252,10 @@ TEST(NativeSettings, PreservesProfileAndUpdatesRunningIme) {
   mozc::config::ConfigHandler::Reload();
   NSDictionary* saved = [stale load];
   EXPECT_EQ([saved[@"appearance_editor_window"] intValue], 2);
-  EXPECT_EQ([saved[@"zenz_deferred_presentation_timeout_msec"] intValue], 10);
   EXPECT_EQ([saved[@"session_keymap"] intValue], Config::CUSTOM);
   EXPECT_TRUE([saved[@"custom_roman_table"] isEqual:oldValues[@"custom_roman_table"]]);
   EXPECT_TRUE([saved[@"enable_external_dictionary"] boolValue]);
-  EXPECT_NE([stale save:@{@"zenz_deferred_presentation_timeout_msec": @49} reset:NO], nil);
-  NSDictionary* repaired = @{@"zenz_deferred_presentation_timeout_msec": @50,
-                             @"session_keymap": @3, @"enable_external_dictionary": @NO};
+  NSDictionary* repaired = @{@"session_keymap": @3, @"enable_external_dictionary": @NO};
   EXPECT_EQ([stale save:repaired reset:NO], nil);
   CheckRepeatedSettings(configPath, editor);
   [session shutdown];

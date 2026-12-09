@@ -48,12 +48,6 @@ mozc_cc_library(
     name = "zenz_feedback_store",
     srcs = ["zenz_feedback_store.cc"],
     hdrs = ["zenz_feedback_store.h"],
-    visibility = [
-        "//gui/config_dialog:__pkg__",
-        "//mac/settings:__pkg__",
-        "//rewriter:__pkg__",
-        "//session:__pkg__",
-    ],
     deps = [
         "//base:file_stream",
         "//base:file_util",
@@ -84,7 +78,6 @@ mozc_cc_library(
         "//rewriter:__pkg__",
     ],
     deps = [
-        "//base:util",
         "@com_google_absl//absl/strings",
     ],
 )
@@ -95,7 +88,6 @@ mozc_cc_library(
     hdrs = ["zenz_confidence_gate.h"],
     deps = [
         "//base:util",
-        "//zenz:token_info",
         "@com_google_absl//absl/strings",
     ],
 )
@@ -107,7 +99,6 @@ mozc_cc_test(
     deps = [
         ":zenz_confidence_gate",
         "//testing:gunit_main",
-        "//zenz:token_info",
     ],
 )
 
@@ -140,17 +131,6 @@ mozc_cc_library(
     srcs = ["zenz_segment_projection.cc"],
     hdrs = ["zenz_segment_projection.h"],
     deps = [
-        "//base:util",
-        "@com_google_absl//absl/strings",
-    ],
-)
-
-mozc_cc_library(
-    name = "zenz_chunk_planner",
-    srcs = ["zenz_chunk_planner.cc"],
-    hdrs = ["zenz_chunk_planner.h"],
-    deps = [
-        ":zenz_segment_projection",
         "//base:util",
         "@com_google_absl//absl/strings",
     ],
@@ -295,11 +275,9 @@ mozc_cc_library(
         ":keymap",
         ":vertical_writing_key_transform",
         ":zenz_adoption_policy",
-        ":zenz_chunk_planner",
         ":zenz_client_context",
         ":zenz_confidence_gate",
         ":zenz_context_assembler",
-        ":zenz_context_sanitizer",
         ":zenz_feedback_store",
         ":zenz_output_validator",
         ":zenz_prompt_builder",
@@ -444,17 +422,6 @@ mozc_cc_test(
     size = "small",
     srcs = ["zenz_segment_projection_test.cc"],
     deps = [
-        ":zenz_segment_projection",
-        "//testing:gunit_main",
-    ],
-)
-
-mozc_cc_test(
-    name = "zenz_chunk_planner_test",
-    size = "small",
-    srcs = ["zenz_chunk_planner_test.cc"],
-    deps = [
-        ":zenz_chunk_planner",
         ":zenz_segment_projection",
         "//testing:gunit_main",
     ],

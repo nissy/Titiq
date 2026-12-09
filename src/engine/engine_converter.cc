@@ -298,24 +298,6 @@ const ConversionPreferences& EngineConverter::conversion_preferences() const {
   return conversion_preferences_;
 }
 
-namespace {
-
-// The config a conversion with `preferences` uses. Kept request-local: do
-// not mutate the shared config or disable native Mozc user history while
-// bypassing Zenz feedback.
-const config::Config& EffectiveConversionConfig(
-    const config::Config& config, const ConversionPreferences& preferences,
-    config::Config* storage) {
-  if (!preferences.ignore_zenz_feedback) {
-    return config;
-  }
-  *storage = config;
-  storage->set_use_zenz_feedback_reuse(false);
-  return *storage;
-}
-
-}  // namespace
-
 ConversionRequest EngineConverter::MakeConversionRequest(
     const composer::Composer& composer, const commands::Context& context,
     const ConversionPreferences& preferences,
@@ -399,9 +381,7 @@ bool EngineConverter::ConvertInternal(
   DCHECK(request_);
   DCHECK(config_);
   request_type_ = ConversionRequest::CONVERSION;
-  config::Config request_config;
-  const config::Config& effective_config =
-      EffectiveConversionConfig(*config_, preferences, &request_config);
+  const config::Config& effective_config = *config_;
   const ConversionRequest conversion_request = MakeConversionRequest(
       composer, context, preferences, effective_config, false);
 
@@ -505,9 +485,7 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
   }
   DCHECK(request_);
   DCHECK(config_);
-  config::Config request_config;
-  const config::Config& effective_config =
-      EffectiveConversionConfig(*config_, preferences, &request_config);
+  const config::Config& effective_config = *config_;
   const ConversionRequest conversion_request = MakeConversionRequest(
       composer, context, preferences, effective_config,
       /*without_side_effects=*/true);
@@ -1224,303 +1202,6 @@ void EngineConverter::CommitContext(const composer::Composer& composer,
                                                    .SetConfigView(*config_)
                                                    .Build();
   converter_->CommitContext(conversion_request);
-}
-
-bool EngineConverter::LearnExternalConversionResult(
-    absl::string_view key,
-    absl::string_view value,
-    const commands::Context& context) {
-  if (key.empty() || value.empty()) {
-    return false;
-  }
-
-  DCHECK(request_);
-  DCHECK(config_);
-
-  if (!conversion_preferences_.use_history) {
-    return false;
-  }
-
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = true;
-
-  // This path intentionally learns exactly one external full-sequence
-  // conversion result.  It must not write Zenz feedback TSV records or infer
-  // segment-local evidence.
-  const ConversionRequest conversion_request =
-      ConversionRequestBuilder()
-          .SetRequestView(*request_)
-          .SetContextView(context)
-          .SetConfigView(*config_)
-          .SetOptions(std::move(options))
-          .SetKey(key)
-          .Build();
-
-  return converter_->LearnExternalConversionResult(
-      conversion_request, key, value);
-}
-
-bool EngineConverter::LearnExternalConversionSegments(
-    absl::Span<const ExternalConversionSegment> segments,
-    const commands::Context& context) {
-  if (segments.empty()) {
-    return false;
-  }
-
-  DCHECK(request_);
-  DCHECK(config_);
-
-  if (!conversion_preferences_.use_history) {
-    return false;
-  }
-
-  std::string full_key;
-  for (const ExternalConversionSegment& segment : segments) {
-    if (segment.key.empty() || segment.value.empty()) {
-      return false;
-    }
-    absl::StrAppend(&full_key, segment.key);
-  }
-
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = true;
-
-  // Learn one externally committed segmented result.  The segment list is
-  // already projected by session code and represents a virtual normal
-  // conversion commit, not segment-local Zenz feedback-store records.
-  const ConversionRequest conversion_request =
-      ConversionRequestBuilder()
-          .SetRequestView(*request_)
-          .SetContextView(context)
-          .SetConfigView(*config_)
-          .SetOptions(std::move(options))
-          .SetKey(full_key)
-          .Build();
-
-  return converter_->LearnExternalConversionSegments(
-      conversion_request, segments);
-}
-
-uint64_t EngineConverter::LearnExternalConversionResultReversibly(
-    absl::string_view key,
-    absl::string_view value,
-    const commands::Context& context) {
-  if (key.empty() || value.empty() ||
-      external_learning_revert_segments_.size() >=
-          kMaxExternalLearningRevertEntries) {
-    return 0;
-  }
-
-  DCHECK(request_);
-  DCHECK(config_);
-  if (!conversion_preferences_.use_history) {
-    return 0;
-  }
-
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = true;
-  options.reversible_external_learning = true;
-  const ConversionRequest conversion_request =
-      ConversionRequestBuilder()
-          .SetRequestView(*request_)
-          .SetContextView(context)
-          .SetConfigView(*config_)
-          .SetOptions(std::move(options))
-          .SetKey(key)
-          .Build();
-
-  Segments revert_segments;
-  if (!converter_->LearnExternalConversionResultReversibly(
-          conversion_request, key, value, &revert_segments)) {
-    return 0;
-  }
-  const uint64_t revert_id = revert_segments.revert_id();
-  if (revert_id == 0) {
-    LOG(ERROR) << "Reversible external learning returned no revert_id";
-    return 0;
-  }
-  external_learning_revert_segments_.push_back(revert_segments);
-  return revert_id;
-}
-
-uint64_t EngineConverter::LearnExternalConversionSegmentsReversibly(
-    absl::Span<const ExternalConversionSegment> segments,
-    const commands::Context& context) {
-  if (segments.empty() ||
-      external_learning_revert_segments_.size() >=
-          kMaxExternalLearningRevertEntries) {
-    return 0;
-  }
-
-  DCHECK(request_);
-  DCHECK(config_);
-  if (!conversion_preferences_.use_history) {
-    return 0;
-  }
-
-  std::string full_key;
-  for (const ExternalConversionSegment& segment : segments) {
-    if (segment.key.empty() || segment.value.empty()) {
-      return 0;
-    }
-    absl::StrAppend(&full_key, segment.key);
-  }
-
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = true;
-  options.reversible_external_learning = true;
-  const ConversionRequest conversion_request =
-      ConversionRequestBuilder()
-          .SetRequestView(*request_)
-          .SetContextView(context)
-          .SetConfigView(*config_)
-          .SetOptions(std::move(options))
-          .SetKey(full_key)
-          .Build();
-
-  Segments revert_segments;
-  if (!converter_->LearnExternalConversionSegmentsReversibly(
-          conversion_request, segments, &revert_segments)) {
-    return 0;
-  }
-  const uint64_t revert_id = revert_segments.revert_id();
-  if (revert_id == 0) {
-    LOG(ERROR) << "Reversible external segment learning returned no revert_id";
-    return 0;
-  }
-  external_learning_revert_segments_.push_back(revert_segments);
-  return revert_id;
-}
-
-bool EngineConverter::RevertExternalConversionLearning(uint64_t revert_id) {
-  const auto it = std::find_if(
-      external_learning_revert_segments_.begin(),
-      external_learning_revert_segments_.end(),
-      [revert_id](const Segments& segments) {
-        return segments.revert_id() == revert_id;
-      });
-  if (it == external_learning_revert_segments_.end()) {
-    return false;
-  }
-
-  converter_->RevertConversion(&*it);
-  external_learning_revert_segments_.erase(it);
-  return true;
-}
-
-bool EngineConverter::ConfirmExternalConversionLearning(uint64_t revert_id) {
-  const auto it = std::find_if(
-      external_learning_revert_segments_.begin(),
-      external_learning_revert_segments_.end(),
-      [revert_id](const Segments& segments) {
-        return segments.revert_id() == revert_id;
-      });
-  if (it == external_learning_revert_segments_.end()) {
-    return false;
-  }
-
-  converter_->DiscardConversionRevertState(&*it);
-  external_learning_revert_segments_.erase(it);
-  return true;
-}
-
-// The successful successor and the old owner share the same backing
-// converter. Move opaque rollback tokens exactly once; Clone() must
-// continue to drop ownership in ordinary snapshots/Undo contexts.
-bool EngineConverter::TransferExternalConversionLearningOwnershipTo(
-    EngineConverterInterface* successor) {
-  if (successor == nullptr || successor == this) {
-    return false;
-  }
-  return successor->ReceiveExternalConversionLearningOwnership(
-      converter_.get(), &external_learning_revert_segments_);
-}
-
-bool EngineConverter::ReceiveExternalConversionLearningOwnership(
-    const ConverterInterface* source_backend,
-    std::vector<Segments>* handles) {
-  if (source_backend == nullptr || source_backend != converter_.get() ||
-      handles == nullptr || !external_learning_revert_segments_.empty()) {
-    return false;
-  }
-  external_learning_revert_segments_ = std::move(*handles);
-  return true;
-}
-
-bool EngineConverter::ResolveExternalConversionSegments(
-    absl::string_view key, absl::string_view value,
-    const commands::Context& context,
-    std::vector<ExternalConversionSegment>* segments) {
-  if (segments == nullptr) {
-    return false;
-  }
-  segments->clear();
-  if (key.empty() || value.empty()) {
-    return false;
-  }
-
-  DCHECK(request_);
-  DCHECK(config_);
-
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = false;
-
-  const ConversionRequest conversion_request =
-      ConversionRequestBuilder()
-          .SetRequestView(*request_)
-          .SetContextView(context)
-          .SetConfigView(*config_)
-          .SetOptions(std::move(options))
-          .SetKey(key)
-          .Build();
-
-  return converter_->ResolveExternalConversionSegments(
-      conversion_request, key, value, segments);
-}
-
-bool EngineConverter::EvaluateExternalConversionSegments(
-    absl::Span<const ExternalConversionSegment> segments,
-    const commands::Context& context,
-    std::vector<ExternalConversionSegment>* evaluated_segments) {
-  if (evaluated_segments == nullptr) {
-    return false;
-  }
-  evaluated_segments->clear();
-  if (segments.empty()) {
-    return false;
-  }
-
-  DCHECK(request_);
-  DCHECK(config_);
-
-  std::string full_key;
-  for (const ExternalConversionSegment& segment : segments) {
-    if (segment.key.empty() || segment.value.empty()) {
-      return false;
-    }
-    absl::StrAppend(&full_key, segment.key);
-  }
-
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = false;
-
-  const ConversionRequest conversion_request =
-      ConversionRequestBuilder()
-          .SetRequestView(*request_)
-          .SetContextView(context)
-          .SetConfigView(*config_)
-          .SetOptions(std::move(options))
-          .SetKey(full_key)
-          .Build();
-
-  return converter_->EvaluateExternalConversionSegments(
-      conversion_request, segments, evaluated_segments);
 }
 
 void EngineConverter::LookupUserDictionaryPrefixEntries(
@@ -2427,10 +2108,6 @@ EngineConverter* EngineConverter::Clone() const {
   EngineConverter* engine_converter =
       new EngineConverter(converter_, request_, config_);
   *engine_converter = *this;
-
-  // Reversible external-learning handles are transaction ownership tokens, not
-  // ordinary converter state. Snapshot clones must never duplicate ownership.
-  engine_converter->external_learning_revert_segments_.clear();
 
   if (engine_converter->CheckState(SUGGESTION | PREDICTION | CONVERSION)) {
     // UpdateCandidateList() is not simple setter and it uses some members.

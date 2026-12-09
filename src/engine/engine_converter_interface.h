@@ -80,10 +80,6 @@ struct ConversionPreferences {
   //   refactoring is done and gets safer for future development/extensions.
   bool request_suggestion;
 
-  // Skip only Zenz feedback reuse on this conversion request. Ordinary
-  // Mozc user history and user dictionary remain available.
-  bool ignore_zenz_feedback = false;
-
   // Keep a postal-code numeric literal TOP1 during live conversion, as well
   // as explicit conversion in live mode; leave the ZIP dictionary enabled.
   bool prefer_zipcode_literal_top = false;
@@ -253,108 +249,6 @@ class EngineConverterInterface {
   // performs an edit (e.g., via Backspace).
   virtual void CommitContext(const composer::Composer& composer,
                              const commands::Context& context) = 0;
-
-  // Learns an externally committed full-sequence conversion result without
-  // changing the current session-visible conversion state.  This is used for
-  // delayed confirmation of Zenz accepted feedback and does not create
-  // segment-local Zenz feedback records.
-  [[nodiscard]]
-  virtual bool LearnExternalConversionResult(
-      absl::string_view key,
-      absl::string_view value,
-      const commands::Context& context) {
-    return false;
-  }
-
-  // Learns an externally committed segmented conversion result without
-  // changing the current session-visible conversion state.  This is used when
-  // an accepted Zenz correction can be safely projected onto Mozc
-  // live-conversion phrase boundaries.
-  [[nodiscard]]
-  virtual bool LearnExternalConversionSegments(
-      absl::Span<const ExternalConversionSegment> segments,
-      const commands::Context& context) {
-    return false;
-  }
-
-  // Applies the same external learning as the APIs above while retaining an
-  // opaque rollback handle. Zero means that no reversible learning was applied.
-  [[nodiscard]]
-  virtual uint64_t LearnExternalConversionResultReversibly(
-      absl::string_view key,
-      absl::string_view value,
-      const commands::Context& context) {
-    return 0;
-  }
-
-  [[nodiscard]]
-  virtual uint64_t LearnExternalConversionSegmentsReversibly(
-      absl::Span<const ExternalConversionSegment> segments,
-      const commands::Context& context) {
-    return 0;
-  }
-
-  // Rolls back or confirms one reversible external-learning operation.
-  // Revert must be invoked in reverse application order when several handles
-  // belong to one higher-level user transaction.
-  virtual bool RevertExternalConversionLearning(uint64_t revert_id) {
-    return false;
-  }
-  virtual bool ConfirmExternalConversionLearning(uint64_t revert_id) {
-    return false;
-  }
-
-  // After a successfully completed detached re-conversion, move (never
-  // copy) any pending rollback handles to its successor. On failure the
-  // original converter must retain full ownership. Unsupported converter
-  // implementations fail closed.
-  [[nodiscard]]
-  virtual bool TransferExternalConversionLearningOwnershipTo(
-      EngineConverterInterface* successor) {
-    (void)successor;
-    return false;
-  }
-
-  // Internal half of the ownership handoff. Receivers must verify
-  // identical backing ConverterInterface identity and reject nonempty
-  // destination ownership before moving any handles.
-  virtual bool ReceiveExternalConversionLearningOwnership(
-      const ConverterInterface* source_backend,
-      std::vector<Segments>* handles) {
-    (void)source_backend;
-    (void)handles;
-    return false;
-  }
-
-  // Resolves an accepted external full-sequence result into Mozc-native
-  // phrase boundaries without changing session-visible converter state or
-  // writing history.  This is a conservative fallback for Zenz corrections
-  // whose accepted surface cannot be projected onto the current live
-  // conversion boundaries.
-  [[nodiscard]]
-  virtual bool ResolveExternalConversionSegments(
-      absl::string_view key, absl::string_view value,
-      const commands::Context& context,
-      std::vector<ExternalConversionSegment>* segments) {
-    if (segments != nullptr) {
-      segments->clear();
-    }
-    return false;
-  }
-
-  // Evaluates an already-known segment sequence with those exact boundaries,
-  // without mutating history. This is used for context-loss hardening when the
-  // live full-context Mozc segmentation is already trustworthy.
-  [[nodiscard]]
-  virtual bool EvaluateExternalConversionSegments(
-      absl::Span<const ExternalConversionSegment> segments,
-      const commands::Context& context,
-      std::vector<ExternalConversionSegment>* evaluated_segments) {
-    if (evaluated_segments != nullptr) {
-      evaluated_segments->clear();
-    }
-    return false;
-  }
 
   // Fix the suggestion candidate.  True is returned if the selected
   // candidate is successfully committed.

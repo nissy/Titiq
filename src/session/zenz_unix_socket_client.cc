@@ -43,7 +43,6 @@ using ::mozc::zenz::kZenzWireStatusOk;
 using ::mozc::zenz::kZenzWireStatusTimeout;
 using ::mozc::zenz::kZenzWireMaxTokenInfoBytes;
 using ::mozc::zenz::kZenzWireVersion;
-using ::mozc::zenz::kZenzWireVersionTokenInfo;
 using ::mozc::zenz::kZenzWireVersionVerify;
 using ::mozc::zenz::kZenzWireMaxVerifyTargetBytes;
 using ::mozc::zenz::ZenzWireVerifyHeader;
@@ -527,13 +526,10 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   bool timed_out = false;
 
   ZenzWireRequestHeader request_header = {};
-  // A check always reports its tokens.
-  const bool want_token_info =
-      request.verify ||
-      (request.want_token_info && !token_info_unsupported_.load());
-  const uint16_t version = request.verify    ? kZenzWireVersionVerify
-                           : want_token_info ? kZenzWireVersionTokenInfo
-                                             : kZenzWireVersion;
+  // A check is answered with its tokens; text written for a continuation
+  // is answered with the text alone.
+  const uint16_t version =
+      request.verify ? kZenzWireVersionVerify : kZenzWireVersion;
   request_header.magic = kZenzWireMagic;
   request_header.version = version;
   request_header.kind = kZenzWireKindRequest;
@@ -584,23 +580,19 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     return response;
   }
   if (response_header.version != version) {
-    // An older scorer answers a version 2 request with a version 1 error.
-    // This request is lost; the next ones are asked in version 1.
+    // An older scorer answers a check with an error in its own version.
+    // This request is lost; no more checks are asked of it.
     if (request.verify && response_header.version < version &&
         response_header.status != kZenzWireStatusOk) {
       verify_unsupported_.store(true);
       response.debug = "socket_verify_unsupported";
-    } else if (want_token_info && response_header.version == kZenzWireVersion &&
-               response_header.status != kZenzWireStatusOk) {
-      token_info_unsupported_.store(true);
-      response.debug = "socket_token_info_unsupported";
     } else {
       response.debug = "socket_response_header_invalid";
     }
     return response;
   }
   ZenzWireTokenInfoHeader token_info_header = {};
-  if (want_token_info) {
+  if (request.verify) {
     ok = ReadAll(socket_fd.get(), &token_info_header,
                  sizeof(token_info_header), request_deadline, &timed_out,
                  cancellation_read.get());
@@ -643,7 +635,7 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
         timed_out ? "socket_read_payload_timeout" : "socket_read_payload_failed";
     return response;
   }
-  // Unreadable token information only turns the confidence check off.
+  // Unreadable tokens fail the check below.
   if (!token_info.empty() &&
       !::mozc::zenz::DecodeZenzTokenInfo(token_info, &response.tokens)) {
     response.tokens.clear();

@@ -98,11 +98,6 @@ struct ProtectedConversionSpan {
   // Reading offset of the same lexical occurrence in the original key.
   size_t source_key_offset = std::string::npos;
   bool verified_personal_full_name = false;
-
-  // Placeholder used only in the Zenz prompt.  When non-empty, the prompt key
-  // contains this token instead of key, and the Zenz output is restored to
-  // value before validation and adoption.
-  std::string placeholder;
 };
 
 // Classifies an ASCII identity surface extracted from the visible Mozc
@@ -127,17 +122,6 @@ bool ShouldProtectSelectedSystemProperNoun(
     const std::vector<std::string>& token_readings,
     bool verified_personal_full_name);
 
-struct ZenzProtectedPromptInput {
-  absl::string_view key;
-  std::vector<ProtectedConversionSpan> protected_spans;
-};
-
-struct ZenzProtectedPromptResult {
-  std::string key;
-  std::vector<ProtectedConversionSpan> protected_spans;
-  size_t placeholder_count = 0;
-};
-
 struct ZenzAdoptionInput {
   absl::string_view key;
   absl::string_view mozc_value;
@@ -160,13 +144,6 @@ struct ZenzAdoptionResult {
 
 class ZenzAdoptionPolicy {
  public:
-  ZenzProtectedPromptResult ProtectPromptKey(
-      const ZenzProtectedPromptInput& input) const;
-
-  std::string RestorePlaceholders(
-      absl::string_view value,
-      const std::vector<ProtectedConversionSpan>& protected_spans) const;
-
   ZenzAdoptionResult Decide(const ZenzAdoptionInput& input) const;
 
  private:

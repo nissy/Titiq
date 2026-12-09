@@ -196,7 +196,7 @@ extension SettingsLifecycleTest {
     func testQt05CharacterFormEditPreservesOtherFieldsAndGroups() throws {
         try qtCase(5) {
             let store = SettingsStore()
-            let page = pageWindow(InputPage(store: store) {}, height: 2400)
+            let page = pageWindow(InputPage(store: store), height: 2400)
             let parent = parentWindow(store)
             defer { page.close(); parent.close() }
             XCTAssertNotNil(element("character_form.0.preedit_character_form", in: page))
@@ -211,7 +211,7 @@ extension SettingsLifecycleTest {
     func testQt23LeavingUnknownFormWithoutSelection() throws {
         try qtCase(23) {
             let store = SettingsStore()
-            let page = pageWindow(InputPage(store: store) {}, height: 2400)
+            let page = pageWindow(InputPage(store: store), height: 2400)
             defer { page.close() }
             try openFormMenu("preedit_character_form", in: page, select: nil)
             XCTAssertEqual(store.rows("character_form_rules").first?["preedit_character_form"] as? Int, 3)
@@ -267,7 +267,7 @@ extension SettingsLifecycleTest {
     func testQt32ModeSwitchKeepsBothSetsOfTriggerKeys() throws {
         try qtCase(32) {
             let store = SettingsStore()
-            let input = pageWindow(InputPage(store: store) {}, height: 2400)
+            let input = pageWindow(InputPage(store: store), height: 2400)
             defer { input.close() }
             let auto = (1 << 24) | 4, direct = (1 << 24) | 256
             let before = try XCTUnwrap(MKQtObservedFields(readControls(store)))

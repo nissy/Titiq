@@ -73,22 +73,6 @@ TEST(ZenzAdoptionPolicyTest, ClassifiesNumericLiteralSurfaces) {
             ProtectedConversionSpan::Tier::kIdentityCritical);
 }
 
-TEST(ZenzAdoptionPolicyTest, DoesNotPlaceholderNumericLiteral) {
-  ZenzAdoptionPolicy policy;
-  ZenzProtectedPromptInput input;
-  input.key = "1にちめのかれはてんてきです";
-  input.protected_spans = {
-      BuildSpan("1", "1", ProtectedConversionSpan::Tier::kNumericLiteral,
-                false),
-  };
-
-  const ZenzProtectedPromptResult prompt = policy.ProtectPromptKey(input);
-  EXPECT_EQ(prompt.placeholder_count, 0);
-  EXPECT_EQ(prompt.key, "1にちめのかれはてんてきです");
-  ASSERT_EQ(prompt.protected_spans.size(), 1);
-  EXPECT_TRUE(prompt.protected_spans[0].placeholder.empty());
-}
-
 TEST(ZenzAdoptionPolicyTest, AcceptsNumericLiteralWithJapaneseContext) {
   ZenzAdoptionPolicy policy;
   ZenzAdoptionInput input;
@@ -434,53 +418,6 @@ TEST(ZenzAdoptionPolicyTest, RejectsChangedNumericLiteral) {
   EXPECT_EQ(result.reason, "protected_numeric_literal_not_preserved");
 }
 
-TEST(ZenzAdoptionPolicyTest, ProtectPromptKeyAndRestorePlaceholder) {
-  ZenzAdoptionPolicy policy;
-  ZenzProtectedPromptInput input;
-  input.key = "てんてきのかれはもずこっとをつかっています";
-  input.protected_spans = {
-      BuildSpan("もずこっと", "Mozcot",
-                ProtectedConversionSpan::Tier::kIdentityCritical, true),
-  };
-
-  const ZenzProtectedPromptResult prompt = policy.ProtectPromptKey(input);
-  ASSERT_EQ(prompt.protected_spans.size(), 1);
-  EXPECT_EQ(prompt.placeholder_count, 1);
-  EXPECT_EQ(prompt.key,
-            "てんてきのかれは__MOZC_ZENZ_PROTECTED_0__をつかっています");
-
-  const std::string restored = policy.RestorePlaceholders(
-      "点滴の彼は__MOZC_ZENZ_PROTECTED_0__を使用しています",
-      prompt.protected_spans);
-  EXPECT_EQ(restored, "点滴の彼はMozcotを使用しています");
-}
-
-TEST(ZenzAdoptionPolicyTest, DoesNotPlaceholderUserPreferredJapaneseSurface) {
-  ZenzAdoptionPolicy policy;
-  ZenzProtectedPromptInput prompt_input;
-  prompt_input.key = "かれはじしょごのてんてきです";
-  prompt_input.protected_spans = {
-      BuildSpan("じしょご", "辞書語",
-                ProtectedConversionSpan::Tier::kUserPreferred, false),
-  };
-
-  const ZenzProtectedPromptResult prompt = policy.ProtectPromptKey(prompt_input);
-  ASSERT_EQ(prompt.protected_spans.size(), 1);
-  EXPECT_EQ(prompt.placeholder_count, 0);
-  EXPECT_EQ(prompt.key, "かれはじしょごのてんてきです");
-  EXPECT_TRUE(prompt.protected_spans[0].placeholder.empty());
-
-  ZenzAdoptionInput adoption_input;
-  adoption_input.key = prompt.key;
-  adoption_input.mozc_value = "彼は辞書語の点滴です";
-  adoption_input.zenz_value = "彼は辞書語けの天敵です";
-  adoption_input.protected_spans = prompt.protected_spans;
-
-  const ZenzAdoptionResult result = policy.Decide(adoption_input);
-  EXPECT_EQ(result.action, ZenzAdoptionResult::Action::kAcceptWithRepair);
-  EXPECT_EQ(result.value, "彼は辞書語の天敵です");
-}
-
 TEST(ZenzAdoptionPolicyTest, UserPreferredJapaneseSurfaceIsGuardedOnOutputSide) {
   ZenzAdoptionPolicy policy;
 
@@ -491,15 +428,6 @@ TEST(ZenzAdoptionPolicyTest, UserPreferredJapaneseSurfaceIsGuardedOnOutputSide) 
   span.repairable = false;
   span.required_occurrences = 1;
 
-  ZenzProtectedPromptInput prompt_input;
-  prompt_input.key = "かれはじしょごのてんてきです";
-  prompt_input.protected_spans = {span};
-
-  const ZenzProtectedPromptResult prompt =
-      policy.ProtectPromptKey(prompt_input);
-  EXPECT_EQ(prompt.placeholder_count, 0);
-  EXPECT_EQ(prompt.key, "かれはじしょごのてんてきです");
-
   ZenzAdoptionInput adoption_input;
   adoption_input.key = "かれはじしょごのてんてきです";
   adoption_input.mozc_value = "彼は辞書語の点滴です";
@@ -509,30 +437,6 @@ TEST(ZenzAdoptionPolicyTest, UserPreferredJapaneseSurfaceIsGuardedOnOutputSide) 
   const ZenzAdoptionResult result = policy.Decide(adoption_input);
   EXPECT_EQ(result.action, ZenzAdoptionResult::Action::kAcceptWithRepair);
   EXPECT_EQ(result.value, "彼は辞書語の天敵です");
-}
-
-TEST(ZenzAdoptionPolicyTest, ProtectPromptKeyHandlesRepeatedSurface) {
-  ZenzAdoptionPolicy policy;
-  ZenzProtectedPromptInput input;
-  input.key = "もずこっとともずこっとをくらべます";
-  ProtectedConversionSpan span = BuildSpan(
-      "もずこっと", "Mozcot",
-      ProtectedConversionSpan::Tier::kIdentityCritical, true);
-  span.required_occurrences = 2;
-  input.protected_spans = {span};
-
-  const ZenzProtectedPromptResult prompt = policy.ProtectPromptKey(input);
-  ASSERT_EQ(prompt.protected_spans.size(), 1);
-  EXPECT_EQ(prompt.placeholder_count, 2);
-  EXPECT_EQ(prompt.key,
-            "__MOZC_ZENZ_PROTECTED_0__と"
-            "__MOZC_ZENZ_PROTECTED_0__をくらべます");
-
-  const std::string restored = policy.RestorePlaceholders(
-      "__MOZC_ZENZ_PROTECTED_0__と"
-      "__MOZC_ZENZ_PROTECTED_0__を比較します",
-      prompt.protected_spans);
-  EXPECT_EQ(restored, "MozcotとMozcotを比較します");
 }
 
 TEST(ZenzAdoptionPolicyTest, AcceptsWhenProtectedSurfaceIsPreserved) {

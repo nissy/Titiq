@@ -7,7 +7,6 @@ import SwiftUI
 /// pages together, also the ones that are folded away or off the screen.
 struct InputPage: View {
     @ObservedObject var store: SettingsStore
-    let feedback: () -> Void
 
     func setCharacterForm(_ value: Int, row index: Int, field: String) {
         store.setCharacterForm(value, row: index, field: field)
@@ -17,7 +16,7 @@ struct InputPage: View {
         Group {
             SettingsView(store: store) {}.general
             ConversionPage(store: store, confirm: { _ in })
-            ZenzPage(store: store, feedback: feedback)
+            ZenzPage(store: store)
         }.environment(\.detailsOpen, true)
     }
 }

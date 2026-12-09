@@ -35,14 +35,8 @@ func sequenceError(_ commands: [String], mode: String, available: Set<String>, c
 
 private func sequenceOrderError(_ commands: [String]) -> String? {
     if commands.first?.hasPrefix("Delay(") == true { return "待機は2番目以降に指定してください。" }
-    for (index, command) in commands.enumerated() {
-        if ["RevertZenzToMozc", "BlockVisibleZenzCorrection"].contains(command) && commands.count != 1 {
-            return "この操作は単独で割り当ててください。"
-        }
-        if ["ForceZenzLiveCorrection", "ForceZenzLiveCorrectionWithoutFeedback"].contains(command)
-            && index != commands.count - 1 {
-            return "手動のZenz補正は最後に指定してください。"
-        }
+    if commands.contains("RevertZenzToMozc") && commands.count != 1 {
+        return "この操作は単独で割り当ててください。"
     }
     return nil
 }

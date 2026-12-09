@@ -72,7 +72,6 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   virtual void ClearUserHistory();
   virtual void ClearUserPrediction();
   virtual void ClearUnusedUserPrediction();
-  virtual void EditZenzFeedback();
   virtual void EditUserDictionary();
   virtual void InspectDictionaryCosts();
   virtual void EditKeymap();
@@ -82,10 +81,7 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   virtual void SelectInputModeSetting(int index);
   virtual void SelectLiveConversionSetting(int state);
   virtual void SelectZenzLiveCorrectionSetting(int state);
-  virtual void SelectZenzDeferredPresentationSetting(int state);
   virtual void SelectZenzRightContextSetting(int state);
-  virtual void SelectZenzFeedbackReuseSetting(int state);
-  virtual void SelectZenzFeedbackAutoBlockSetting(int state);
   virtual void SelectAutoConversionSetting(int state);
   virtual void SelectDirectCommitSetting(int state);
   virtual void SelectSuggestionSetting(int state);

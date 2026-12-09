@@ -56,10 +56,6 @@ class ZenzUnixSocketClient final : public ZenzClient {
   const CancellableScorerLauncher cancellable_scorer_launcher_;
   const absl::Duration startup_timeout_;
   const std::string expected_peer_executable_;
-  // Set once the scorer has refused kZenzWireVersionTokenInfo: a scorer of
-  // an older build is still running. Token information is not asked for
-  // again from this client.
-  std::atomic<bool> token_info_unsupported_{false};
   // Set once the scorer has refused kZenzWireVersionVerify in an older
   // version: it does not know the request.
   std::atomic<bool> verify_unsupported_{false};

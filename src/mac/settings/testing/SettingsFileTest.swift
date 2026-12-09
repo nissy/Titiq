@@ -72,9 +72,9 @@ final class SettingsFileTest: XCTestCase {
         try audit.values("suggestions_size", [1, 9])
         #if MOZCOT_DEBUG_SETTINGS
         try audit.values("verbose_level", [0, 1, 2])
-        XCTAssertEqual(audit.fields.count, 190)
+        XCTAssertEqual(audit.fields.count, 177)
         #else
-        XCTAssertEqual(audit.fields.count, 189)
+        XCTAssertEqual(audit.fields.count, 176)
         #endif
         let summary = "Edited \(audit.fields.count) settings in \(audit.saves) file comparisons\n"
         FileHandle.standardError.write(Data(summary.utf8))
@@ -83,7 +83,7 @@ final class SettingsFileTest: XCTestCase {
             let names = fields[index..<min(index + 8, fields.count)].joined(separator: " ")
             FileHandle.standardError.write(Data("SETTINGS_FIELDS \(names)\n".utf8))
         }
-        try feedbackAndHistory(audit, in: dir)
+        try history(audit)
         try englishEditor(audit)
         try reset(audit)
     }
@@ -185,27 +185,14 @@ extension SettingsFileTest {
         try audit.switches([
             "use_japanese_layout", "auto_switch_composition_mode", "show_candidate_window_on_initial_conversion",
             "show_live_conversion_ruby_window", "show_live_correction_window", "use_zenz_live_correction",
-            "defer_live_conversion_display_until_zenz_result", "use_zenz_continuation_prediction",
-            "use_zenz_strict_reading_preservation", "use_zenz_live_correction_right_context",
-            "use_zenz_mozc_history_learning", "use_zenz_feedback_recording", "use_zenz_feedback_reuse",
-            "use_zenz_auto_block_rejected_correction", "use_zenz_feedback_min_key_length"
+            "use_zenz_continuation_prediction", "use_zenz_live_correction_right_context"
         ])
-        for selected in [false, true] {
-            try audit.edit(["allow_zenz_emoji_changes": !selected]) {
-                audit.store.toggle("allow_zenz_emoji_changes", inverted: true).wrappedValue = selected
-            }
-        }
         for (key, min, max) in [
             ("live_conversion_delay_msec", 0, 1000), ("live_conversion_min_key_length", 1, 20),
-            ("zenz_live_correction_delay_msec", 0, 5000), ("zenz_live_correction_min_key_length", 2, 20),
-            ("zenz_deferred_presentation_timeout_msec", 50, 3000),
-            ("zenz_live_correction_right_context_length", 0, 128), ("zenz_feedback_min_key_length", 1, 20),
-            ("zenz_auto_block_reject_threshold", 1, 999), ("zenz_auto_block_minimum_reject_percentage", 1, 100)
+            ("zenz_live_correction_min_key_length", 2, 20), ("zenz_live_correction_right_context_length", 0, 128)
         ] {
             try audit.values(key, [min, max])
         }
-        try audit.rejected("zenz_deferred_presentation_timeout_msec", 49)
-        try audit.rejected("zenz_deferred_presentation_timeout_msec", 3001)
         for suffix in ["profile", "topic", "style", "settings"] {
             let key = "zenz_live_correction_" + suffix
             let kana = String(repeating: "あ", count: 127)
@@ -235,29 +222,9 @@ extension SettingsFileTest {
 }
 
 extension SettingsFileTest {
-    private func feedbackAndHistory(_ audit: FileAudit, in directory: URL) throws {
+    private func history(_ audit: FileAudit) throws {
         let before = try Data(contentsOf: audit.file)
         let client = audit.store.client
-        func rows() throws -> [[String: Any]] {
-            try XCTUnwrap(client.feedback(audit.store.values) as? [[String: Any]])
-        }
-        let input = directory.appendingPathComponent("import.tsv")
-        let exported = directory.appendingPathComponent("export.tsv")
-        try Data("v2\taccepted\tかな\tempty\t仮名\t\n".utf8).write(to: input)
-        XCTAssertTrue(try rows().isEmpty)
-        XCTAssertTrue(client.feedbackAction("append", row: [:], path: input.path))
-        let row = try XCTUnwrap(try rows().first)
-        XCTAssertEqual(row["value"] as? String, "仮名")
-        XCTAssertEqual(row["accepted"] as? Int, 1)
-        XCTAssertTrue(client.feedbackAction("export", row: [:], path: exported.path))
-        XCTAssertTrue(client.feedbackAction("block", row: row, path: ""))
-        XCTAssertEqual(try rows().first?["blocked"] as? Bool, true)
-        XCTAssertTrue(client.feedbackAction("delete", row: row, path: ""))
-        XCTAssertTrue(try rows().isEmpty)
-        XCTAssertTrue(client.feedbackAction("replace", row: [:], path: exported.path))
-        XCTAssertTrue(try (rows() as NSArray).isEqual(to: [row]))
-        XCTAssertTrue(client.feedbackAction("clear", row: [:], path: ""))
-        XCTAssertTrue(try rows().isEmpty)
         for action in ["clearHistory", "clearUnused", "clearPrediction"] {
             XCTAssertTrue(client.performAction(action), action)
         }

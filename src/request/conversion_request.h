@@ -205,7 +205,7 @@ class ConversionRequest {
            config().preedit_method() == config::Config::ROMAN &&
            options_.enable_user_history_for_conversion &&
            !options_.used_in_predictor_realtime_conversion &&
-           !options_.reversible_external_learning && !incognito_mode() &&
+           !incognito_mode() &&
            !context().is_private_input() &&
            context().input_field_type() == commands::Context::NORMAL &&
            composer().GetInputFieldType() == commands::Context::NORMAL &&

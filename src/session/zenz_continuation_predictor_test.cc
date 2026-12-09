@@ -193,7 +193,7 @@ TEST_F(ZenzContinuationFeedbackTest, NothingRememberedIsReadInIncognito) {
 }
 
 TEST_F(ZenzContinuationFeedbackTest, AnEditedFileCannotOfferWhatWouldNotBeOffered) {
-  // As if imported: a fragment that does not finish the sentence.
+  // As if edited by hand: a fragment that does not finish the sentence.
   store_.RecordAccepted("今日は天気が", "continuation", "良くて");
   EXPECT_EQ(ChooseZenzContinuation(store_, "今日は天気が", "", true), "");
 }

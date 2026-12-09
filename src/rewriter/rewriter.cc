@@ -64,7 +64,6 @@
 #include "rewriter/user_segment_history_rewriter.h"
 #include "rewriter/variants_rewriter.h"
 #include "rewriter/version_rewriter.h"
-#include "rewriter/zenz_feedback_candidate_rewriter.h"
 #include "rewriter/zipcode_rewriter.h"
 
 #ifdef __APPLE__
@@ -174,7 +173,6 @@ Rewriter::Rewriter(const engine::Modules& modules) {
 
   if (absl::GetFlag(FLAGS_use_history_rewriter)) {
     AddRewriter(std::make_unique<UserBoundaryHistoryRewriter>());
-    AddRewriter(std::make_unique<ZenzFeedbackCandidateRewriter>());
   }
 
 #ifdef MOZC_DATE_REWRITER

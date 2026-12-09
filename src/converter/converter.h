@@ -113,41 +113,15 @@ class Converter final : public ConverterInterface {
   void FinishConversion(const ConversionRequest& request,
                         Segments* segments) const override;
 
-  [[nodiscard]]
-  bool LearnExternalConversionResult(
-      const ConversionRequest& request,
-      absl::string_view key,
-      absl::string_view value) const override;
-
-  [[nodiscard]]
-  bool LearnExternalConversionResultReversibly(
-      const ConversionRequest& request,
-      absl::string_view key,
-      absl::string_view value,
-      Segments* revert_segments) const override;
-
-  [[nodiscard]]
-  bool LearnExternalConversionSegments(
-      const ConversionRequest& request,
-      absl::Span<const ExternalConversionSegment> segments) const override;
-
-  [[nodiscard]]
-  bool LearnExternalConversionSegmentsReversibly(
-      const ConversionRequest& request,
-      absl::Span<const ExternalConversionSegment> segments,
-      Segments* revert_segments) const override;
-
+  // Resolves a full key/value pair into Mozc-native phrase boundaries without
+  // mutating user history. Returns only boundaries for which both reverse
+  // reading and fixed-boundary forward conversion agree exactly with |key|
+  // and |value|.
   [[nodiscard]]
   bool ResolveExternalConversionSegments(
       const ConversionRequest& request, absl::string_view key,
       absl::string_view value,
-      std::vector<ExternalConversionSegment>* segments) const override;
-
-  [[nodiscard]]
-  bool EvaluateExternalConversionSegments(
-      const ConversionRequest& request,
-      absl::Span<const ExternalConversionSegment> segments,
-      std::vector<ExternalConversionSegment>* evaluated_segments) const override;
+      std::vector<ExternalConversionSegment>* segments) const;
 
   void CancelConversion(Segments* segments) const override;
   void ResetConversion(Segments* segments) const override;

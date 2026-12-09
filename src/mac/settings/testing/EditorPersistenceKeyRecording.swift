@@ -289,11 +289,7 @@ extension EditorPersistenceTest {
         XCTAssertNil(empty.add("Delay"))
         XCTAssertTrue(empty.commands.isEmpty)
         XCTAssertNil(empty.error)
-        for invalid in [["RevertZenzToMozc", "Commit"], ["Commit", "BlockVisibleZenzCorrection"],
-                        ["ForceZenzLiveCorrection", "Commit"], [
-                            "ForceZenzLiveCorrectionWithoutFeedback",
-                            "Commit"
-                        ]] {
+        for invalid in [["RevertZenzToMozc", "Commit"], ["Commit", "RevertZenzToMozc"]] {
             XCTAssertNotNil(CommandSequenceDraft(commands: invalid).error)
         }
 

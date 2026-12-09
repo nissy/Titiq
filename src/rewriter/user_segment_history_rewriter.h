@@ -107,19 +107,9 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
     size_t value_end = 0;
   };
 
-  struct StorageRevertEntry {
-    std::string key;
-    std::optional<std::string> previous_value;
-  };
-
   struct PendingRevert {
     std::vector<RevertEntry> entries;
     std::string committed_value;
-
-    // Ordinary Mozc commits use deferred partial revert. External Zenz commits
-    // are one transaction and restore every touched segment.db key immediately.
-    bool reversible_external_learning = false;
-    std::vector<StorageRevertEntry> external_storage_entries;
   };
 
   static Segments MakeLearningSegmentsFromInnerSegments(
@@ -134,37 +124,25 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
                    const converter::Candidate& target_candidate) const;
   // |revert_entries| will be stored to Segments and used to revert last
   // Finish() operation in Revert().
-  void RememberFirstCandidate(
-      const ConversionRequest& request, const Segments& segments,
-      size_t segment_index, size_t value_begin, size_t value_end,
-      std::vector<RevertEntry>& revert_entries,
-      std::vector<StorageRevertEntry>* external_storage_entries);
+  void RememberFirstCandidate(const ConversionRequest& request,
+                              const Segments& segments, size_t segment_index,
+                              size_t value_begin, size_t value_end,
+                              std::vector<RevertEntry>& revert_entries);
 
   bool ShouldRewrite(const Segment& segment, size_t* max_candidates_size) const;
-  void InsertTriggerKey(
-      const Segment& segment,
-      std::vector<StorageRevertEntry>* external_storage_entries);
+  void InsertTriggerKey(const Segment& segment);
   bool IsPunctuation(const Segment& seg,
                      const converter::Candidate& candidate) const;
   bool SortCandidates(absl::Span<const ScoreCandidate> sorted_scores,
                       Segment* segment) const;
   Score Fetch(absl::string_view key, uint32_t weight) const;
-  void Insert(
-      absl::string_view key, absl::string_view value,
-      size_t value_begin, size_t value_end, bool force,
-      std::vector<RevertEntry>& revert_entries,
-      std::vector<StorageRevertEntry>* external_storage_entries);
+  void Insert(absl::string_view key, absl::string_view value,
+              size_t value_begin, size_t value_end, bool force,
+              std::vector<RevertEntry>& revert_entries);
 
   void MaybeInsertRevertEntry(absl::string_view key, absl::string_view value,
                               size_t value_begin, size_t value_end,
                               std::vector<RevertEntry>& revert_entries);
-
-  // Captures the exact raw 4-byte segment.db value before an external
-  // transaction touches |key|. Returns false when a new insertion would evict
-  // unrelated history from a full LRU, in which case that enrichment is skipped.
-  bool PrepareExternalStorageWrite(
-      absl::string_view key,
-      std::vector<StorageRevertEntry>* external_storage_entries);
 
   void MaybeApplyPendingRevert(const ConversionRequest& request) const;
   // Returns true if deletion succeeded.

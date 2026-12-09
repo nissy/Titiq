@@ -54,9 +54,9 @@ std::string ChooseZenzContinuation(const ZenzFeedbackStore& store, absl::string_
                                    absl::string_view predicted, bool personal) {
   if (!personal) return std::string(predicted);
   for (const ZenzFeedbackCandidate& taken : store.GetAcceptedCandidates(text, kFeedbackClass)) {
-    // The file can be edited and imported: what it holds is offered only if
-    // it could have been offered in the first place.
-    if (!taken.hard_rejected && TrimZenzContinuation(taken.value) == taken.value) {
+    // The file can be edited by hand: what it holds is offered only if it
+    // could have been offered in the first place.
+    if (TrimZenzContinuation(taken.value) == taken.value) {
       return taken.value;
     }
   }

@@ -3,7 +3,6 @@
 
 #include <atomic>
 #include <condition_variable>
-#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -15,7 +14,6 @@
 #include <vector>
 
 #include "absl/time/time.h"
-#include "session/zenz_prompt_builder.h"
 #include "zenz/zenz_token_info.h"
 
 namespace mozc {
@@ -27,37 +25,14 @@ struct ZenzLiveRequest {
   // Original Mozc reading, usually hiragana.
   std::string key;
 
-  // zenz prompt:
-  //   U+EE02 + left_context + U+EE00 + reading_katakana + U+EE01
+  // zenz prompt (see ZenzPromptBuilder), or the text to continue.
   std::string prompt;
-
-  std::string reading_katakana;
-  std::string left_context;
-
-  // Current visible Mozc live conversion result.
-  std::string mozc_value;
 
   // Runtime options.
   std::string pipe_name;
   uint32_t timeout_msec = 180;
   uint32_t max_output_chars = 128;
 
-  absl::Time issued_at;
-
-  // A long reading cut into chunks (see PlanZenzReadingChunks). When this is
-  // not empty the worker ignores |prompt| and |reading_katakana|: it converts
-  // the chunks in order and joins the answers. Each chunk is asked with the
-  // last |chunk_left_context_chars| characters of |prompt_options|'s left
-  // context plus the answers so far; only the last chunk gets the right
-  // context. One failed chunk fails the whole request.
-  std::vector<std::string> chunk_readings;
-  ZenzPromptOptions prompt_options;
-  size_t chunk_left_context_chars = 24;
-
-  // Also ask for the generated tokens' candidates and probabilities, for the
-  // confidence check (session/zenz_confidence_gate.h). A client that cannot
-  // report them leaves ZenzLiveResponse::tokens empty.
-  bool want_token_info = false;
   // Checks |verify_target| against Zenz instead of asking Zenz to write:
   // ZenzLiveResponse::tokens then has an entry for every token of the
   // sentence (its own token and Zenz's candidates there) and one for what
@@ -78,7 +53,7 @@ struct ZenzLiveResponse {
 
   absl::Duration latency = absl::ZeroDuration();
 
-  // The generated tokens, when they were asked for and reported.
+  // For a verify request, the checked tokens (see ZenzLiveRequest::verify).
   std::vector<zenz::ZenzTokenInfo> tokens;
 };
 
@@ -177,7 +152,6 @@ class ZenzLiveCorrector {
 
  private:
   void WorkerLoop();
-  ZenzLiveResponse ConvertInChunks(const ZenzLiveRequest& request);
 
   std::unique_ptr<ZenzClient> client_;
 

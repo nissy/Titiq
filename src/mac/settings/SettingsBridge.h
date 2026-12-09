@@ -47,8 +47,6 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSUInteger)personalRuleCount:(NSData *)table;
 - (BOOL)romanConflicts:(NSString *)text;
 - (NSArray<NSDictionary<NSString *, id> *> *)recommendedEnglish;
-- (NSArray<NSDictionary *> *)feedback:(NSDictionary *)values;
-- (BOOL)feedbackAction:(NSString *)action row:(NSDictionary *)row path:(NSString *)path;
 @end
 FOUNDATION_EXPORT NSData *MKExternalFieldsWithoutMatchMode(NSData *data);
 FOUNDATION_EXPORT void MKInitialize(void);

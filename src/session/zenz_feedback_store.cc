@@ -7,7 +7,6 @@
 #include <map>
 #include <mutex>
 #include <ostream>
-#include <sstream>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -31,38 +30,12 @@ namespace mozc {
 namespace session {
 namespace {
 
-constexpr int kAcceptThreshold = 1;
+// Taking a continuation counts for more than declining it, so a value taken
+// as often as it was declined stays first among the values for its key.
+constexpr int kAcceptedWeight = 1000;
+constexpr int kDeclinedWeight = 400;
 
-// Count Unicode scalar values, not UTF-8 bytes or Roman keystrokes.
-// Persisted feedback keys are UTF-8 validated by the store.
-bool ExcludesAutomaticFeedback(absl::string_view key,
-                               const ZenzFeedbackReusePolicy& policy) {
-  if (!policy.minimum_key_length_enabled ||
-      policy.minimum_key_length <= 1) {
-    return false;
-  }
-  const size_t char_count = std::count_if(
-      key.begin(), key.end(), [](unsigned char c) {
-        return (c & 0xC0) != 0x80;
-      });
-  return char_count < policy.minimum_key_length;
-}
-
-// Stored records are full-sequence observations for one Zenz request/response
-// pair.  Do not add segment-local or lexical-unit records here; those should be
-// learned through Mozc history so phrase-boundary and dictionary semantics stay
-// owned by the converter/history layers.
-//
-// Feedback is interpreted as a ranking signal.  Accepted feedback is a strong
-// positive observation.  Rejected feedback is usually a weak or medium negative
-// observation: Space after a visible Zenz result often means "show me the
-// normal candidates now", not "never show this candidate again".
-constexpr int kAcceptedFeedbackWeight = 1000;
-constexpr int kSpaceRevertRejectWeight = 150;
-constexpr int kPredictAfterZenzRejectWeight = 200;
-constexpr int kExplicitConversionRejectWeight = 400;
-constexpr int kLegacyRejectWeight = 400;
-constexpr int kHardRejectWeight = 2000;
+constexpr absl::string_view kHardRejectReason = "hard_reject";
 
 #if defined(_WIN32)
 
@@ -81,24 +54,6 @@ std::wstring Utf8ToWide(absl::string_view s) {
   std::wstring w(wide_size, L'\0');
   ::MultiByteToWideChar(CP_UTF8, 0, s.data(), input_size, w.data(), wide_size);
   return w;
-}
-
-std::string WideToUtf8(const std::wstring& w) {
-  if (w.empty()) {
-    return "";
-  }
-
-  const int utf8_size = ::WideCharToMultiByte(
-      CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr,
-      nullptr);
-  if (utf8_size <= 0) {
-    return "";
-  }
-
-  std::string s(utf8_size, '\0');
-  ::WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
-                        s.data(), utf8_size, nullptr, nullptr);
-  return s;
 }
 
 void StoreDebugOutputWide(const std::wstring& message) {
@@ -409,25 +364,6 @@ bool IsValidUtf8ForFeedback(absl::string_view) {
 }
 #endif
 
-bool IsKnownContextClass(absl::string_view context_class) {
-  return context_class == "empty" ||
-         context_class == "japanese_only" ||
-         context_class == "japanese_with_punctuation" ||
-         context_class == "mixed_japanese_ascii" ||
-         context_class == "symbol_or_other" ||
-         context_class == "ascii_or_digit" ||
-         context_class == "sensitive_like" ||
-         // Not a class of context: what the user did with a continuation
-         // offered after a commit (see zenz_continuation_predictor.h).
-         context_class == "continuation" ||
-         context_class == "legacy";
-}
-
-std::string NormalizeContextClass(absl::string_view context_class) {
-  return context_class.empty() ? std::string("empty")
-                               : std::string(context_class);
-}
-
 struct ParsedFeedbackRecord {
   std::string action;
   std::string key;
@@ -437,17 +373,12 @@ struct ParsedFeedbackRecord {
 };
 
 bool IsSafeFeedbackRecord(const ParsedFeedbackRecord& record) {
-  if (record.action != "accepted" &&
-      record.action != "accepted_rollback" &&
-      record.action != "rejected") {
+  if (record.action != "accepted" && record.action != "rejected") {
     return false;
   }
 
-  if (record.key.empty() || record.value.empty()) {
-    return false;
-  }
-
-  if (!IsKnownContextClass(record.context_class)) {
+  if (record.key.empty() || record.context_class.empty() ||
+      record.value.empty()) {
     return false;
   }
 
@@ -477,213 +408,47 @@ bool IsSafeFeedbackRecord(const ParsedFeedbackRecord& record) {
          IsValidUtf8ForFeedback(record.reason);
 }
 
+// v2  accepted|rejected  key  context_class  value  reason
+//
+// Other rows (unversioned v1 rows and "accepted_rollback" rows left by
+// earlier Zenz live correction) are skipped.
 bool ParseFeedbackRecord(const std::vector<std::string>& fields,
                          ParsedFeedbackRecord* record) {
-  if (record == nullptr) {
+  if (fields.size() < 5 || fields[0] != "v2") {
     return false;
   }
-
-  // v2:
-  //   v2  accepted|accepted_rollback|rejected
-  //       key  context_class  value  reason
-  //
-  // The key/value fields are full-sequence reading/correction pairs.  The TSV
-  // intentionally has no columns for segment-local evidence or raw left
-  // context.  Context is persisted only as a coarse non-reversible class.
-  if (fields.size() >= 5 && fields[0] == "v2") {
-    ParsedFeedbackRecord parsed;
-    parsed.action = UnescapeTsv(fields[1]);
-    parsed.key = UnescapeTsv(fields[2]);
-    parsed.context_class =
-        NormalizeContextClass(UnescapeTsv(fields[3]));
-    parsed.value = UnescapeTsv(fields[4]);
-    parsed.reason = fields.size() >= 6 ? UnescapeTsv(fields[5]) : "";
-
-    if (!IsSafeFeedbackRecord(parsed)) {
-      return false;
-    }
-
-    *record = std::move(parsed);
-    return true;
+  ParsedFeedbackRecord parsed;
+  parsed.action = UnescapeTsv(fields[1]);
+  parsed.key = UnescapeTsv(fields[2]);
+  parsed.context_class = UnescapeTsv(fields[3]);
+  parsed.value = UnescapeTsv(fields[4]);
+  parsed.reason = fields.size() >= 6 ? UnescapeTsv(fields[5]) : "";
+  if (!IsSafeFeedbackRecord(parsed)) {
+    return false;
   }
-
-  // v1 legacy:
-  //   accepted|rejected  key  context  value  reason
-  //
-  // The v1 context field may contain raw or reversible left context.  Never use
-  // it as a lookup key after the privacy migration.  Keep only a coarse legacy
-  // bucket so old feedback can still influence non-contextual decisions without
-  // preserving or comparing raw context.
-  if (fields.size() >= 4 &&
-      (fields[0] == "accepted" || fields[0] == "rejected")) {
-    ParsedFeedbackRecord parsed;
-    parsed.action = UnescapeTsv(fields[0]);
-    parsed.key = UnescapeTsv(fields[1]);
-    parsed.context_class = "legacy";
-    parsed.value = UnescapeTsv(fields[3]);
-    parsed.reason = fields.size() >= 5 ? UnescapeTsv(fields[4]) : "";
-
-    if (!IsSafeFeedbackRecord(parsed)) {
-      return false;
-    }
-
-    *record = std::move(parsed);
-    return true;
-  }
-
-  return false;
+  *record = std::move(parsed);
+  return true;
 }
 
 struct Counts {
   int accepted = 0;
-  int rejected = 0;
-  int auto_block_rejected = 0;
-  int positive_score = 0;
-  int negative_score = 0;
+  int rejected = 0;  // Including manual blocks.
+  int declined = 0;  // Not including manual blocks.
   bool hard_rejected = false;
 };
 
-int TotalScore(const Counts& c) {
-  return c.positive_score - c.negative_score;
-}
-
-bool IsHardRejectReason(absl::string_view reason) {
-  return reason == "hard_reject" ||
-         reason == "user_hard_reject" ||
-         reason == "manual_hard_reject" ||
-         reason == "explicit_hard_reject";
-}
-
-int RejectWeightForReason(absl::string_view reason) {
-  if (IsHardRejectReason(reason)) {
-    return kHardRejectWeight;
-  }
-  if (reason == "space_revert_zenz_to_mozc" ||
-      reason == "auto_block_shadow_compare") {
-    return kSpaceRevertRejectWeight;
-  }
-  if (reason == "predict_after_zenz") {
-    return kPredictAfterZenzRejectWeight;
-  }
-  if (reason == "explicit_conversion_after_zenz" ||
-      reason == "cancel_visible_zenz_to_composition") {
-    return kExplicitConversionRejectWeight;
-  }
-  return kLegacyRejectWeight;
-}
-
-void AddAccepted(Counts* c) {
-  ++c->accepted;
-  c->positive_score += kAcceptedFeedbackWeight;
-}
-
-void RollbackAccepted(Counts* c) {
-  if (c->accepted <= 0) {
+void AddRecord(const ParsedFeedbackRecord& record, Counts* c) {
+  if (record.action == "accepted") {
+    ++c->accepted;
     return;
   }
-  --c->accepted;
-  c->positive_score =
-      std::max(0, c->positive_score - kAcceptedFeedbackWeight);
-}
-
-void AddRejected(absl::string_view reason, Counts* c) {
   ++c->rejected;
-  c->negative_score += RejectWeightForReason(reason);
-  if (!IsHardRejectReason(reason)) {
-    ++c->auto_block_rejected;
+  if (record.reason == kHardRejectReason) {
+    c->hard_rejected = true;
+  } else {
+    ++c->declined;
   }
-  c->hard_rejected |= IsHardRejectReason(reason);
 }
-
-void MergeCounts(const Counts& src, Counts* dest) {
-  dest->accepted += src.accepted;
-  dest->rejected += src.rejected;
-  dest->auto_block_rejected += src.auto_block_rejected;
-  dest->positive_score += src.positive_score;
-  dest->negative_score += src.negative_score;
-  dest->hard_rejected |= src.hard_rejected;
-}
-
-ZenzFeedbackAutoBlockPolicy NormalizeAutoBlockPolicy(
-    ZenzFeedbackAutoBlockPolicy policy) {
-  if (!policy.enabled || policy.minimum_reject_count <= 0 ||
-      policy.minimum_reject_percentage <= 0) {
-    return ZenzFeedbackAutoBlockPolicy();
-  }
-  policy.minimum_reject_percentage =
-      std::min(policy.minimum_reject_percentage, 100);
-  return policy;
-}
-
-int AutoBlockRejectPercentage(const Counts& c) {
-  const int64_t accepted = c.accepted;
-  const int64_t rejected = c.auto_block_rejected;
-  const int64_t observations = accepted + rejected;
-  if (observations <= 0) {
-    return 0;
-  }
-  return static_cast<int>((rejected * 100) / observations);
-}
-
-bool IsAutoBlockedByPolicy(
-    const Counts& c,
-    const ZenzFeedbackAutoBlockPolicy& auto_block_policy) {
-  const ZenzFeedbackAutoBlockPolicy policy =
-      NormalizeAutoBlockPolicy(auto_block_policy);
-  if (!policy.enabled ||
-      c.auto_block_rejected < policy.minimum_reject_count) {
-    return false;
-  }
-
-  const int64_t accepted = c.accepted;
-  const int64_t rejected = c.auto_block_rejected;
-  const int64_t observations = accepted + rejected;
-  return observations > 0 &&
-         rejected * 100 >=
-             static_cast<int64_t>(policy.minimum_reject_percentage) *
-                 observations;
-}
-
-bool IsRejectCountDominant(const Counts& c) {
-  return c.auto_block_rejected > c.accepted;
-}
-
-void ApplyRejectDominanceDecision(const Counts& exact_counts,
-                                  ZenzFeedbackDecision* decision) {
-  if (decision == nullptr || decision->hard_rejected ||
-      decision->auto_blocked ||
-      decision->action != ZenzFeedbackAction::kPrefer) {
-    return;
-  }
-
-  decision->auto_block_reject_count = exact_counts.auto_block_rejected;
-  if (!IsRejectCountDominant(exact_counts)) {
-    return;
-  }
-
-  decision->action = ZenzFeedbackAction::kNeutral;
-  decision->reason = "feedback_reject_count_dominant";
-}
-
-void ApplyAutoBlockDecision(
-    const Counts& exact_counts,
-    const ZenzFeedbackAutoBlockPolicy& auto_block_policy,
-    ZenzFeedbackDecision* decision) {
-  if (decision == nullptr || decision->hard_rejected) {
-    return;
-  }
-
-  decision->auto_block_reject_count = exact_counts.auto_block_rejected;
-  if (!IsAutoBlockedByPolicy(exact_counts, auto_block_policy)) {
-    return;
-  }
-
-  decision->action = ZenzFeedbackAction::kReject;
-  decision->reason = "feedback_auto_blocked";
-  decision->auto_blocked = true;
-}
-
-using FeedbackKey = std::tuple<std::string, std::string, std::string>;
 
 #if defined(_WIN32)
 struct FeedbackFileStamp {
@@ -791,143 +556,19 @@ void InvalidateFeedbackRecordsCache() {
 void InvalidateFeedbackRecordsCache() {}
 #endif
 
-bool IsSensitiveFeedbackContextClass(absl::string_view context_class) {
-  return context_class == "sensitive_like";
-}
-
-bool IsSharedPromotionContextClass(absl::string_view context_class) {
-  // These buckets do not contain raw left context.  They are coarse classes
-  // only, so feedback learned in one safe text context can be reused in normal
-  // conversion.  This is important for cases such as:
-  //
-  //   learned: key + japanese_only
-  //   lookup:  key + empty / symbol_or_other
-  //
-  // The correction itself is key/value feedback and should not be lost merely
-  // because the later conversion has no preceding text or because the preceding
-  // text was rejected as non-Japanese context.
-  return context_class == "empty" ||
-         context_class == "japanese_only" ||
-         context_class == "japanese_with_punctuation" ||
-         context_class == "mixed_japanese_ascii" ||
-         context_class == "symbol_or_other" ||
-         context_class == "legacy";
-}
-
-bool IsPromotionCompatibleContextClass(
-    absl::string_view requested_context_class,
-    absl::string_view record_context_class) {
-  // Exact bucket reuse is allowed even for sensitive_like.
-  //
-  // This does not expose or compare raw left context.  It only reuses the
-  // non-reversible context class already stored in feedback TSV.
-  //
-  // Important:
-  //   sensitive_like -> sensitive_like is allowed for live fast path.
-  //   sensitive_like -> normal context is still forbidden.
-  //   normal context -> sensitive_like is still forbidden.
-  if (requested_context_class == record_context_class) {
-    return true;
-  }
-
-  if (IsSensitiveFeedbackContextClass(requested_context_class) ||
-      IsSensitiveFeedbackContextClass(record_context_class)) {
-    return false;
-  }
-
-  if (IsSharedPromotionContextClass(requested_context_class) &&
-      IsSharedPromotionContextClass(record_context_class)) {
-    return true;
-  }
-
-  return false;
-}
-
-bool IsDecisionCompatibleContextClass(
-    absl::string_view requested_context_class,
-    absl::string_view record_context_class) {
-  if (requested_context_class == record_context_class) {
-    return true;
-  }
-
-  if (IsSensitiveFeedbackContextClass(requested_context_class) ||
-      IsSensitiveFeedbackContextClass(record_context_class)) {
-    return false;
-  }
-
-  if (IsSharedPromotionContextClass(requested_context_class) &&
-      IsSharedPromotionContextClass(record_context_class)) {
-    return true;
-  }
-
-  return false;
-}
-
-ZenzFeedbackDecision BuildDecisionFromCounts(const Counts& c) {
-  ZenzFeedbackDecision decision;
-  decision.accepted_count = c.accepted;
-  decision.rejected_count = c.rejected;
-  decision.auto_block_reject_count = c.auto_block_rejected;
-  decision.positive_score = c.positive_score;
-  decision.negative_score = c.negative_score;
-  decision.total_score = TotalScore(c);
-  decision.hard_rejected = c.hard_rejected;
-
-  if (c.hard_rejected) {
-    decision.action = ZenzFeedbackAction::kReject;
-    decision.reason = "feedback_hard_rejected";
-    return decision;
-  }
-
-  if (c.accepted >= kAcceptThreshold && decision.total_score > 0) {
-    decision.action = ZenzFeedbackAction::kPrefer;
-    decision.reason = "feedback_preferred";
-    return decision;
-  }
-
-  decision.action = ZenzFeedbackAction::kNeutral;
-  decision.reason = c.rejected > 0 ? "feedback_downgraded"
-                                   : "feedback_neutral";
-  return decision;
-}
-
 void WriteRecordToStream(const ParsedFeedbackRecord& record,
                          std::ostream* output) {
   *output << "v2" << '\t'
           << EscapeTsv(record.action) << '\t'
           << EscapeTsv(record.key) << '\t'
-          << EscapeTsv(NormalizeContextClass(record.context_class)) << '\t'
+          << EscapeTsv(record.context_class) << '\t'
           << EscapeTsv(record.value) << '\t'
           << EscapeTsv(record.reason) << '\n';
 }
 
-bool WriteRecordsToStream(const std::vector<ParsedFeedbackRecord>& records,
-                          std::ostream* output) {
-  if (output == nullptr) {
-    return false;
-  }
-
-  for (const ParsedFeedbackRecord& record : records) {
-    if (!IsSafeFeedbackRecord(record)) {
-      return false;
-    }
-    WriteRecordToStream(record, output);
-  }
-
-  output->flush();
-  return static_cast<bool>(*output);
-}
-
-bool LoadRecordsFromStream(std::istream* input,
-                           bool strict,
+void LoadRecordsFromStream(std::istream* input,
                            std::vector<ParsedFeedbackRecord>* records) {
-  if (input == nullptr || records == nullptr) {
-    return false;
-  }
-
   records->clear();
-
-  bool ok = true;
   std::string line;
   while (std::getline(*input, line)) {
     if (line.empty()) {
@@ -938,18 +579,10 @@ bool LoadRecordsFromStream(std::istream* input,
     StripUtf8BomFromFirstField(&fields);
 
     ParsedFeedbackRecord record;
-    if (!ParseFeedbackRecord(fields, &record)) {
-      ok = false;
-      if (strict) {
-        return false;
-      }
-      continue;
+    if (ParseFeedbackRecord(fields, &record)) {
+      records->push_back(std::move(record));
     }
-
-    records->push_back(std::move(record));
   }
-
-  return ok || !strict;
 }
 
 std::vector<ParsedFeedbackRecord> LoadFeedbackRecords() {
@@ -994,7 +627,7 @@ std::vector<ParsedFeedbackRecord> LoadFeedbackRecords() {
     return records;
   }
 
-  LoadRecordsFromStream(&file, false, &records);
+  LoadRecordsFromStream(&file, &records);
 
   g_feedback_records_cache.valid = true;
   g_feedback_records_cache.path = path_w;
@@ -1037,7 +670,7 @@ std::vector<ParsedFeedbackRecord> LoadFeedbackRecords() {
     return records;
   }
 
-  LoadRecordsFromStream(&file, false, &records);
+  LoadRecordsFromStream(&file, &records);
 
   g_feedback_records_cache.valid = true;
   g_feedback_records_cache.path = path;
@@ -1051,165 +684,17 @@ std::vector<ParsedFeedbackRecord> LoadFeedbackRecords() {
 #endif
 }
 
-std::map<FeedbackKey, Counts> LoadCounts() {
-  std::map<FeedbackKey, Counts> counts;
-
+// Counts for one key/context_class, by value.
+std::map<std::string, Counts> LoadCounts(absl::string_view key,
+                                         absl::string_view context_class) {
+  std::map<std::string, Counts> counts;
   for (const ParsedFeedbackRecord& record : LoadFeedbackRecords()) {
-    Counts& c = counts[FeedbackKey(
-        record.key, record.context_class, record.value)];
-
-    if (record.action == "accepted") {
-      AddAccepted(&c);
-    } else if (record.action == "accepted_rollback") {
-      RollbackAccepted(&c);
-    } else if (record.action == "rejected") {
-      AddRejected(record.reason, &c);
+    if (record.key == key && record.context_class == context_class) {
+      AddRecord(record, &counts[record.value]);
     }
   }
-
-  // A fully compensated accepted observation has no remaining learning signal.
-  // Drop the zero-count key so ListEntries() does not expose a ghost neutral
-  // entry while Decide() still behaves as if no record existed.
-  for (auto it = counts.begin(); it != counts.end();) {
-    if (it->second.accepted == 0 && it->second.rejected == 0) {
-      it = counts.erase(it);
-    } else {
-      ++it;
-    }
-  }
-
   return counts;
 }
-
-#if defined(_WIN32)
-bool WriteRecordsToPath(const std::wstring& path,
-                        const std::vector<ParsedFeedbackRecord>& records) {
-  if (path.empty()) {
-    return false;
-  }
-
-  std::ofstream file(path, std::ios::binary | std::ios::trunc);
-  if (!file) {
-    StoreDebugOutputWide(
-        std::wstring(L"write open failed ")
-            .append(RedactedWidePathStats(L"path", path)));
-    return false;
-  }
-
-  return WriteRecordsToStream(records, &file);
-}
-
-bool WriteFeedbackRecordsAtomically(
-    const std::vector<ParsedFeedbackRecord>& records) {
-  const std::wstring dir_w = GetFeedbackDirWide();
-  const std::wstring path_w = GetFeedbackPathWideFromDir(dir_w);
-
-  if (dir_w.empty() || path_w.empty()) {
-    StoreDebugOutput("atomic write failed: empty path");
-    return false;
-  }
-
-  if (records.empty()) {
-    if (::DeleteFileW(path_w.c_str())) {
-      StoreDebugOutput("clear ok: file removed");
-      InvalidateFeedbackRecordsCache();
-      return true;
-    }
-
-    const DWORD error = ::GetLastError();
-    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
-      StoreDebugOutput("clear ok: file already absent");
-      InvalidateFeedbackRecordsCache();
-      return true;
-    }
-
-    StoreDebugOutputWide(
-        std::wstring(L"clear failed error=")
-            .append(std::to_wstring(error))
-            .append(L" ")
-            .append(RedactedWidePathStats(L"path", path_w)));
-    return false;
-  }
-
-  const std::wstring tmp_path_w =
-      path_w + L".tmp." + std::to_wstring(::GetCurrentProcessId());
-
-  if (!WriteRecordsToPath(tmp_path_w, records)) {
-    ::DeleteFileW(tmp_path_w.c_str());
-    return false;
-  }
-
-  if (!::MoveFileExW(tmp_path_w.c_str(),
-                     path_w.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-    const DWORD error = ::GetLastError();
-    StoreDebugOutputWide(
-        std::wstring(L"atomic replace failed error=")
-            .append(std::to_wstring(error))
-            .append(L" ")
-            .append(RedactedWidePathStats(L"path", path_w)));
-    ::DeleteFileW(tmp_path_w.c_str());
-    return false;
-  }
-
-  StoreDebugOutputWide(
-      std::wstring(L"atomic write ok ")
-          .append(RedactedWidePathStats(L"path", path_w)));
-  InvalidateFeedbackRecordsCache();
-  return true;
-}
-#elif defined(__APPLE__)
-bool WriteRecordsToPath(
-    absl::string_view path,
-    const std::vector<ParsedFeedbackRecord>& records) {
-  if (path.empty()) {
-    return false;
-  }
-  OutputFileStream file(
-      path, std::ios::out | std::ios::binary | std::ios::trunc);
-  if (!file) {
-    return false;
-  }
-  return WriteRecordsToStream(records, &file);
-}
-
-bool WriteFeedbackRecordsAtomically(
-    const std::vector<ParsedFeedbackRecord>& records) {
-  const std::string path = GetFeedbackPath();
-  if (path.empty()) {
-    return false;
-  }
-
-  if (records.empty()) {
-    if (!FileUtil::UnlinkIfExists(path).ok()) {
-      return false;
-    }
-    InvalidateFeedbackRecordsCache();
-    return true;
-  }
-
-  const std::string tmp_path =
-      absl::StrCat(path, ".tmp.", static_cast<uint64_t>(::getpid()));
-  if (!WriteRecordsToPath(tmp_path, records)) {
-    FileUtil::UnlinkOrLogError(tmp_path);
-    return false;
-  }
-  if (!FileUtil::AtomicRename(tmp_path, path).ok()) {
-    FileUtil::UnlinkOrLogError(tmp_path);
-    return false;
-  }
-
-  InvalidateFeedbackRecordsCache();
-  return true;
-}
-#else
-bool WriteFeedbackRecordsAtomically(
-    const std::vector<ParsedFeedbackRecord>&) {
-  StoreDebugOutput(
-      "atomic write failed: zenz feedback store persistence is unsupported");
-  return false;
-}
-#endif
 
 bool AppendRecord(absl::string_view action,
                   absl::string_view key,
@@ -1219,7 +704,7 @@ bool AppendRecord(absl::string_view action,
   ParsedFeedbackRecord record;
   record.action = std::string(action);
   record.key = std::string(key);
-  record.context_class = NormalizeContextClass(context_class);
+  record.context_class = std::string(context_class);
   record.value = std::string(value);
   record.reason = std::string(reason);
 
@@ -1303,426 +788,67 @@ bool AppendRecord(absl::string_view action,
 }  // namespace
 
 ZenzFeedbackDecision ZenzFeedbackStore::Decide(
-    absl::string_view key,
-    absl::string_view context_class,
-    absl::string_view value) const {
-  return Decide(key, context_class, value, ZenzFeedbackAutoBlockPolicy());
-}
-
-ZenzFeedbackDecision ZenzFeedbackStore::Decide(
-    absl::string_view key,
-    absl::string_view context_class,
-    absl::string_view value,
-    const ZenzFeedbackAutoBlockPolicy& auto_block_policy) const {
-  ZenzFeedbackReusePolicy policy;
-  policy.auto_block_policy = auto_block_policy;
-  return Decide(key, context_class, value, policy);
-}
-
-ZenzFeedbackDecision ZenzFeedbackStore::Decide(
     absl::string_view key, absl::string_view context_class,
-    absl::string_view value,
-    const ZenzFeedbackReusePolicy& reuse_policy) const {
-  const std::map<FeedbackKey, Counts> counts = LoadCounts();
-
-  const std::string normalized_key(key);
-  const std::string normalized_context_class =
-      NormalizeContextClass(context_class);
-  const std::string normalized_value(value);
-
-  Counts aggregated;
-  Counts exact;
-
-  for (const auto& item : counts) {
-    const FeedbackKey& feedback_key = item.first;
-    const Counts& c = item.second;
-
-    const std::string& record_key = std::get<0>(feedback_key);
-    const std::string& record_context_class = std::get<1>(feedback_key);
-    const std::string& record_value = std::get<2>(feedback_key);
-
-    if (record_key != normalized_key || record_value != normalized_value) {
-      continue;
-    }
-
-    if (record_context_class == normalized_context_class) {
-      MergeCounts(c, &exact);
-    }
-
-    if (!IsDecisionCompatibleContextClass(
-            normalized_context_class, record_context_class)) {
-      continue;
-    }
-
-    MergeCounts(c, &aggregated);
+    absl::string_view value) const {
+  const std::map<std::string, Counts> counts = LoadCounts(key, context_class);
+  const auto it = counts.find(std::string(value));
+  ZenzFeedbackDecision decision;
+  if (it != counts.end()) {
+    decision.accepted_count = it->second.accepted;
+    decision.rejected_count = it->second.rejected;
+    decision.hard_rejected = it->second.hard_rejected;
   }
-
-  ZenzFeedbackDecision decision = BuildDecisionFromCounts(aggregated);
-  if (ExcludesAutomaticFeedback(key, reuse_policy)) {
-    // Explicit manual hard blocks are intentionally exempt.
-    if (!decision.hard_rejected) {
-      decision.action = ZenzFeedbackAction::kNeutral;
-      decision.reason = "feedback_key_length_excluded";
-    }
-    return decision;
-  }
-  ApplyRejectDominanceDecision(exact, &decision);
-  ApplyAutoBlockDecision(exact, reuse_policy.auto_block_policy, &decision);
   return decision;
 }
 
 bool ZenzFeedbackStore::IsManuallyBlocked(
     absl::string_view key, absl::string_view context_class,
     absl::string_view value) const {
-  const std::string normalized_key(key);
-  const std::string normalized_context_class =
-      NormalizeContextClass(context_class);
-  const std::string normalized_value(value);
-  const std::map<FeedbackKey, Counts> counts = LoadCounts();
-  for (const auto& item : counts) {
-    const FeedbackKey& feedback_key = item.first;
-    if (!item.second.hard_rejected || std::get<0>(feedback_key) != normalized_key ||
-        std::get<2>(feedback_key) != normalized_value) {
-      continue;
-    }
-    if (IsDecisionCompatibleContextClass(normalized_context_class,
-                                         std::get<1>(feedback_key))) {
-      return true;
-    }
-  }
-  return false;
+  return Decide(key, context_class, value).hard_rejected;
 }
 
-std::vector<ZenzFeedbackCandidate> ZenzFeedbackStore::GetRankedCandidates(
-    absl::string_view key,
-    absl::string_view context_class) const {
-  return GetRankedCandidates(key, context_class,
-                             ZenzFeedbackAutoBlockPolicy());
-}
-
-std::vector<ZenzFeedbackCandidate> ZenzFeedbackStore::GetRankedCandidates(
-    absl::string_view key,
-    absl::string_view context_class,
-    const ZenzFeedbackAutoBlockPolicy& auto_block_policy) const {
-  ZenzFeedbackReusePolicy policy;
-  policy.auto_block_policy = auto_block_policy;
-  return GetRankedCandidates(key, context_class, policy);
-}
-
-std::vector<ZenzFeedbackCandidate> ZenzFeedbackStore::GetRankedCandidates(
-    absl::string_view key, absl::string_view context_class,
-    const ZenzFeedbackReusePolicy& reuse_policy) const {
-  if (ExcludesAutomaticFeedback(key, reuse_policy)) {
-    return {};
-  }
-  const std::map<FeedbackKey, Counts> counts = LoadCounts();
-
-  const std::string normalized_key(key);
-  const std::string normalized_context_class =
-      NormalizeContextClass(context_class);
-
-  std::map<std::string, Counts> value_counts;
-  std::map<std::string, Counts> exact_value_counts;
-
-  for (const auto& item : counts) {
-    const FeedbackKey& feedback_key = item.first;
-    const Counts& c = item.second;
-
-    const std::string& record_key = std::get<0>(feedback_key);
-    const std::string& record_context_class = std::get<1>(feedback_key);
-    const std::string& record_value = std::get<2>(feedback_key);
-
-    if (record_key != normalized_key) {
+std::vector<ZenzFeedbackCandidate> ZenzFeedbackStore::GetAcceptedCandidates(
+    absl::string_view key, absl::string_view context_class) const {
+  struct Ranked {
+    ZenzFeedbackCandidate candidate;
+    int declined = 0;
+    int score = 0;
+  };
+  std::vector<Ranked> ranked;
+  for (const auto& [value, c] : LoadCounts(key, context_class)) {
+    if (c.hard_rejected || c.accepted == 0 || c.declined > c.accepted) {
       continue;
     }
-
-    if (record_context_class == normalized_context_class) {
-      Counts& exact = exact_value_counts[record_value];
-      MergeCounts(c, &exact);
-    }
-
-    if (!IsPromotionCompatibleContextClass(
-            normalized_context_class, record_context_class)) {
-      continue;
-    }
-
-    Counts& aggregated = value_counts[record_value];
-    MergeCounts(c, &aggregated);
+    Ranked r;
+    r.candidate.value = value;
+    r.candidate.accepted_count = c.accepted;
+    r.candidate.rejected_count = c.rejected;
+    r.declined = c.declined;
+    r.score = c.accepted * kAcceptedWeight - c.declined * kDeclinedWeight;
+    ranked.push_back(std::move(r));
   }
+
+  std::sort(ranked.begin(), ranked.end(),
+            [](const Ranked& a, const Ranked& b) {
+              return std::make_tuple(-a.score, -a.candidate.accepted_count,
+                                     a.declined, a.candidate.value) <
+                     std::make_tuple(-b.score, -b.candidate.accepted_count,
+                                     b.declined, b.candidate.value);
+            });
 
   std::vector<ZenzFeedbackCandidate> candidates;
-
-  for (const auto& item : value_counts) {
-    const std::string& value = item.first;
-    const Counts& c = item.second;
-
-    const auto exact_it = exact_value_counts.find(value);
-    const Counts exact_counts =
-        exact_it == exact_value_counts.end() ? Counts() : exact_it->second;
-
-    if (c.hard_rejected ||
-        IsAutoBlockedByPolicy(exact_counts, reuse_policy.auto_block_policy) ||
-        IsRejectCountDominant(exact_counts) ||
-        c.accepted < kAcceptThreshold ||
-        TotalScore(c) <= 0) {
-      continue;
-    }
-
-    ZenzFeedbackCandidate candidate;
-    candidate.value = value;
-    candidate.accepted_count = c.accepted;
-    candidate.rejected_count = c.rejected;
-    candidate.positive_score = c.positive_score;
-    candidate.negative_score = c.negative_score;
-    candidate.total_score = TotalScore(c);
-    candidate.auto_block_reject_count = exact_counts.auto_block_rejected;
-    candidate.hard_rejected = c.hard_rejected;
-    candidate.auto_blocked = false;
-    candidate.reason = "feedback_preferred";
-    candidates.push_back(std::move(candidate));
+  candidates.reserve(ranked.size());
+  for (Ranked& r : ranked) {
+    candidates.push_back(std::move(r.candidate));
   }
-
-  std::sort(candidates.begin(), candidates.end(),
-            [](const ZenzFeedbackCandidate& a,
-               const ZenzFeedbackCandidate& b) {
-              if (a.total_score != b.total_score) {
-                return a.total_score > b.total_score;
-              }
-              if (a.positive_score != b.positive_score) {
-                return a.positive_score > b.positive_score;
-              }
-              if (a.negative_score != b.negative_score) {
-                return a.negative_score < b.negative_score;
-              }
-              return a.value < b.value;
-            });
-
   return candidates;
-}
-
-std::vector<ZenzFeedbackCandidate> ZenzFeedbackStore::GetAcceptedCandidates(
-    absl::string_view key,
-    absl::string_view context_class) const {
-  return GetRankedCandidates(key, context_class);
-}
-
-std::vector<ZenzFeedbackCandidate> ZenzFeedbackStore::GetAcceptedCandidates(
-    absl::string_view key,
-    absl::string_view context_class,
-    const ZenzFeedbackAutoBlockPolicy& auto_block_policy) const {
-  return GetRankedCandidates(key, context_class, auto_block_policy);
-}
-
-std::vector<ZenzFeedbackCandidate> ZenzFeedbackStore::GetAcceptedCandidates(
-    absl::string_view key, absl::string_view context_class,
-    const ZenzFeedbackReusePolicy& reuse_policy) const {
-  return GetRankedCandidates(key, context_class, reuse_policy);
-}
-
-std::vector<ZenzFeedbackEntry> ZenzFeedbackStore::ListEntries() const {
-  return ListEntries(ZenzFeedbackAutoBlockPolicy());
-}
-
-std::vector<ZenzFeedbackEntry> ZenzFeedbackStore::ListEntries(
-    const ZenzFeedbackAutoBlockPolicy& auto_block_policy) const {
-  ZenzFeedbackReusePolicy policy;
-  policy.auto_block_policy = auto_block_policy;
-  return ListEntries(policy);
-}
-
-std::vector<ZenzFeedbackEntry> ZenzFeedbackStore::ListEntries(
-    const ZenzFeedbackReusePolicy& reuse_policy) const {
-  const std::map<FeedbackKey, Counts> counts = LoadCounts();
-
-  std::vector<ZenzFeedbackEntry> entries;
-  entries.reserve(counts.size());
-
-  for (const auto& item : counts) {
-    const FeedbackKey& feedback_key = item.first;
-    const Counts& c = item.second;
-    ZenzFeedbackDecision decision = BuildDecisionFromCounts(c);
-    ApplyRejectDominanceDecision(c, &decision);
-    ApplyAutoBlockDecision(c, reuse_policy.auto_block_policy, &decision);
-
-    ZenzFeedbackEntry entry;
-    entry.key = std::get<0>(feedback_key);
-    entry.context_class = std::get<1>(feedback_key);
-    entry.value = std::get<2>(feedback_key);
-    entry.accepted_count = c.accepted;
-    entry.rejected_count = c.rejected;
-    entry.auto_block_reject_count = c.auto_block_rejected;
-    entry.auto_block_reject_percentage = AutoBlockRejectPercentage(c);
-    entry.hard_rejected = decision.hard_rejected;
-    entry.auto_blocked = decision.auto_blocked;
-    entry.reuse_excluded = !decision.hard_rejected &&
-        ExcludesAutomaticFeedback(entry.key, reuse_policy);
-    entry.reason = decision.reason;
-    entries.push_back(std::move(entry));
-  }
-
-  std::sort(entries.begin(), entries.end(),
-            [](const ZenzFeedbackEntry& a,
-               const ZenzFeedbackEntry& b) {
-              if (a.key != b.key) {
-                return a.key < b.key;
-              }
-              if (a.value != b.value) {
-                return a.value < b.value;
-              }
-              return a.context_class < b.context_class;
-            });
-
-  return entries;
-}
-
-bool ZenzFeedbackStore::ExportToFile(absl::string_view path) const {
-#if defined(_WIN32)
-  return ExportToFile(Utf8ToWide(path));
-#elif defined(__APPLE__)
-  if (path.empty()) {
-    return false;
-  }
-  const std::vector<ParsedFeedbackRecord> records = LoadFeedbackRecords();
-  return WriteRecordsToPath(path, records);
-#else
-  StoreDebugOutput(
-      "export failed: zenz feedback store persistence is unsupported");
-  return false;
-#endif
-}
-
-bool ZenzFeedbackStore::ImportFromFile(
-    absl::string_view path,
-    ZenzFeedbackImportMode mode) {
-#if defined(_WIN32)
-  return ImportFromFile(Utf8ToWide(path), mode);
-#elif defined(__APPLE__)
-  if (path.empty()) {
-    return false;
-  }
-
-  InputFileStream file(path, std::ios::in | std::ios::binary);
-  if (!file) {
-    return false;
-  }
-
-  std::vector<ParsedFeedbackRecord> imported_records;
-  if (!LoadRecordsFromStream(&file, true, &imported_records)) {
-    return false;
-  }
-
-  std::vector<ParsedFeedbackRecord> new_records;
-  if (mode == ZenzFeedbackImportMode::kAppend) {
-    new_records = LoadFeedbackRecords();
-  }
-  new_records.insert(new_records.end(),
-                     imported_records.begin(),
-                     imported_records.end());
-  return WriteFeedbackRecordsAtomically(new_records);
-#else
-  StoreDebugOutput(
-      "import failed: zenz feedback store persistence is unsupported");
-  return false;
-#endif
-}
-
-bool ZenzFeedbackStore::ExportToFile(const std::wstring& path) const {
-#if defined(_WIN32)
-  const std::vector<ParsedFeedbackRecord> records = LoadFeedbackRecords();
-  return WriteRecordsToPath(path, records);
-#else
-  StoreDebugOutput("export failed: zenz feedback store is Windows-only");
-  return false;
-#endif
-}
-
-bool ZenzFeedbackStore::ImportFromFile(
-    const std::wstring& path,
-    ZenzFeedbackImportMode mode) {
-#if defined(_WIN32)
-  if (path.empty()) {
-    return false;
-  }
-
-  std::ifstream file(path, std::ios::binary);
-  if (!file) {
-    StoreDebugOutputWide(
-        std::wstring(L"import open failed ")
-            .append(RedactedWidePathStats(L"path", path)));
-    return false;
-  }
-
-  std::vector<ParsedFeedbackRecord> imported_records;
-  if (!LoadRecordsFromStream(&file, true, &imported_records)) {
-    StoreDebugOutputWide(
-        std::wstring(L"import parse failed ")
-            .append(RedactedWidePathStats(L"path", path)));
-    return false;
-  }
-
-  std::vector<ParsedFeedbackRecord> new_records;
-  if (mode == ZenzFeedbackImportMode::kAppend) {
-    new_records = LoadFeedbackRecords();
-  }
-
-  new_records.insert(new_records.end(),
-                     imported_records.begin(),
-                     imported_records.end());
-
-  return WriteFeedbackRecordsAtomically(new_records);
-#else
-  StoreDebugOutput("import failed: zenz feedback store is Windows-only");
-  return false;
-#endif
-}
-
-bool ZenzFeedbackStore::DeleteEntry(absl::string_view key,
-                                    absl::string_view context_class,
-                                    absl::string_view value) {
-  std::vector<ParsedFeedbackRecord> records = LoadFeedbackRecords();
-
-  const std::string normalized_key(key);
-  const std::string normalized_context_class =
-      NormalizeContextClass(context_class);
-  const std::string normalized_value(value);
-
-  const auto new_end =
-      std::remove_if(records.begin(), records.end(),
-                     [&](const ParsedFeedbackRecord& record) {
-                       return record.key == normalized_key &&
-                              record.context_class == normalized_context_class &&
-                              record.value == normalized_value;
-                     });
-
-  if (new_end == records.end()) {
-    return true;
-  }
-
-  records.erase(new_end, records.end());
-  return WriteFeedbackRecordsAtomically(records);
-}
-
-bool ZenzFeedbackStore::ClearAll() {
-  return WriteFeedbackRecordsAtomically({});
 }
 
 bool ZenzFeedbackStore::RecordAccepted(
     absl::string_view key,
     absl::string_view context_class,
     absl::string_view value) {
-  // The caller is responsible for passing the complete Zenz reading/correction
-  // pair.  This store must not synthesize or persist segment-local derivatives.
   return AppendRecord("accepted", key, context_class, value, "");
-}
-
-void ZenzFeedbackStore::RecordAcceptedRollback(
-    absl::string_view key,
-    absl::string_view context_class,
-    absl::string_view value,
-    absl::string_view reason) {
-  // This cancels positive evidence only. It must never be interpreted as a
-  // rejected Zenz observation.
-  AppendRecord("accepted_rollback", key, context_class, value, reason);
 }
 
 void ZenzFeedbackStore::RecordRejected(
@@ -1730,8 +856,6 @@ void ZenzFeedbackStore::RecordRejected(
     absl::string_view context_class,
     absl::string_view value,
     absl::string_view reason) {
-  // A rejected record is also full-sequence scoped.  It may lower ranking of the
-  // same full correction, but it must not become lexical-unit negative evidence.
   AppendRecord("rejected", key, context_class, value, reason);
 }
 
@@ -1742,7 +866,7 @@ bool ZenzFeedbackStore::RecordManualBlock(
     return true;
   }
   return AppendRecord("rejected", key, context_class, value,
-                      "hard_reject");
+                      kHardRejectReason);
 }
 
 }  // namespace session

@@ -22,14 +22,14 @@ class ZenzPromptBuilder {
  public:
   ZenzPromptBuilder() = default;
 
-  std::string HiraganaToKatakana(absl::string_view input) const;
-
   std::string Build(absl::string_view left_context,
                     absl::string_view reading_hiragana) const;
   std::string Build(absl::string_view reading_hiragana,
                     const ZenzPromptOptions& options) const;
 
  private:
+  std::string HiraganaToKatakana(absl::string_view input) const;
+
   static bool DecodeOneUtf8(absl::string_view input, size_t* index,
                             char32_t* codepoint);
   static void AppendUtf8(char32_t codepoint, std::string* output);

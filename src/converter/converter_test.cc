@@ -1798,199 +1798,13 @@ TEST_F(ConverterTest, EmptyConvertReverseIssue8661091) {
   EXPECT_FALSE(converter->StartReverseConversion(&segments, ""));
 }
 
-TEST_F(ConverterTest, LearnExternalConversionSegmentsMarksNativeResegmentation) {
-  auto rewriter = std::make_unique<RecordingFinishRewriter>();
-  RecordingFinishRewriter* recording_rewriter = rewriter.get();
-  std::unique_ptr<Converter> converter =
-      CreateConverter(std::move(rewriter), STUB_PREDICTOR);
-
-  config::Config config;
-  config.set_history_learning_level(config::Config::DEFAULT_HISTORY);
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = true;
-  const ConversionRequest request =
-      ConversionRequestBuilder()
-          .SetConfig(config)
-          .SetOptions(std::move(options))
-          .SetKey("あいうえお")
-          .Build();
-
-  const std::vector<ExternalConversionSegment> segments = {
-      {"あ", "あ", false, true}, {"い", "い", false, true},
-      {"う", "う", false, true}, {"え", "え", false, true},
-      {"お", "お", false, true}};
-
-  ASSERT_TRUE(converter->LearnExternalConversionSegments(request, segments));
-  ASSERT_EQ(recording_rewriter->finish_count, 1);
-  EXPECT_TRUE(recording_rewriter->last_resized);
-}
-
-TEST_F(ConverterTest,
-       LearnExternalConversionSegmentsReversiblyReturnsRevertState) {
-  auto rewriter = std::make_unique<RecordingFinishRewriter>();
-  std::unique_ptr<Converter> converter =
-      CreateConverter(std::move(rewriter), STUB_PREDICTOR);
-
-  config::Config config;
-  config.set_history_learning_level(config::Config::DEFAULT_HISTORY);
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = true;
-  const ConversionRequest request =
-      ConversionRequestBuilder()
-          .SetConfig(config)
-          .SetOptions(std::move(options))
-          .SetKey("あいう")
-          .Build();
-
-  const std::vector<ExternalConversionSegment> segments = {
-      {"あ", "あ", false, false},
-      {"いう", "いう", true, false}};
-
-  Segments revert_segments;
-  ASSERT_TRUE(converter->LearnExternalConversionSegmentsReversibly(
-      request, segments, &revert_segments));
-  EXPECT_NE(revert_segments.revert_id(), 0);
-
-  converter->RevertConversion(&revert_segments);
-  EXPECT_EQ(revert_segments.revert_id(), 0);
-}
-
-TEST_F(ConverterTest,
-       DiscardExternalConversionRevertStateConsumesRevertMetadata) {
-  auto rewriter = std::make_unique<RecordingFinishRewriter>();
-  RecordingFinishRewriter* recording_rewriter = rewriter.get();
-  std::unique_ptr<Converter> converter =
-      CreateConverter(std::move(rewriter), STUB_PREDICTOR);
-
-  config::Config config;
-  config.set_history_learning_level(config::Config::DEFAULT_HISTORY);
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = true;
-  options.reversible_external_learning = true;
-  const ConversionRequest request =
-      ConversionRequestBuilder()
-          .SetConfig(config)
-          .SetOptions(std::move(options))
-          .SetKey("あいう")
-          .Build();
-
-  const std::vector<ExternalConversionSegment> segments = {
-      {"あ", "あ", false, false},
-      {"いう", "いう", true, false}};
-
-  Segments revert_segments;
-  ASSERT_TRUE(converter->LearnExternalConversionSegmentsReversibly(
-      request, segments, &revert_segments));
-  const uint64_t revert_id = revert_segments.revert_id();
-  ASSERT_NE(revert_id, 0);
-
-  converter->DiscardConversionRevertState(&revert_segments);
-
-  EXPECT_EQ(recording_rewriter->discard_revert_count, 1);
-  EXPECT_EQ(recording_rewriter->last_discard_revert_id, revert_id);
-  EXPECT_EQ(revert_segments.revert_id(), 0);
-}
-
-TEST_F(ConverterTest,
-       LearnExternalConversionSegmentsLearnsSingleSegmentBoundaryJoin) {
-  auto rewriter = std::make_unique<RecordingFinishRewriter>();
-  RecordingFinishRewriter* recording_rewriter = rewriter.get();
-  std::unique_ptr<Converter> converter =
-      CreateConverter(std::move(rewriter), STUB_PREDICTOR);
-
-  config::Config config;
-  config.set_history_learning_level(config::Config::DEFAULT_HISTORY);
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = true;
-  const ConversionRequest request =
-      ConversionRequestBuilder()
-          .SetConfig(config)
-          .SetOptions(std::move(options))
-          .SetKey("あいうえお")
-          .Build();
-
-  // A one-segment resized result represents joining multiple old segments.
-  // UserBoundaryHistoryRewriter natively supports this signal.
-  const std::vector<ExternalConversionSegment> segments = {
-      {"あいうえお", "あいうえお", false, true}};
-
-  ASSERT_TRUE(converter->LearnExternalConversionSegments(request, segments));
-  ASSERT_EQ(recording_rewriter->finish_count, 1);
-  EXPECT_TRUE(recording_rewriter->last_resized);
-}
-
-TEST_F(ConverterTest,
-       LearnExternalConversionSegmentsRejectsUnrepresentableBoundaryHistory) {
-  auto rewriter = std::make_unique<RecordingFinishRewriter>();
-  RecordingFinishRewriter* recording_rewriter = rewriter.get();
-  std::unique_ptr<Converter> converter =
-      CreateConverter(std::move(rewriter), STUB_PREDICTOR);
-
-  config::Config config;
-  config.set_history_learning_level(config::Config::DEFAULT_HISTORY);
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = true;
-  const ConversionRequest request =
-      ConversionRequestBuilder()
-          .SetConfig(config)
-          .SetOptions(std::move(options))
-          .SetKey("abcdefghijklmnop")
-          .Build();
-
-  // UserBoundaryHistoryRewriter stores each target segment length in 4 bits.
-  // Sixteen characters therefore cannot represent a resized target boundary
-  // exactly. Fail closed before FinishConversion instead of truncating it in
-  // boundary.db.
-  const std::vector<ExternalConversionSegment> resized_segments = {
-      {"abcdefghijklmnop",
-       "abcdefghijklmnop", false, true}};
-
-  EXPECT_FALSE(
-      converter->LearnExternalConversionSegments(request, resized_segments));
-  EXPECT_EQ(recording_rewriter->finish_count, 0);
-}
-
-TEST_F(ConverterTest,
-       LearnExternalConversionSegmentsDoesNotInventBoundaryResize) {
-  auto rewriter = std::make_unique<RecordingFinishRewriter>();
-  RecordingFinishRewriter* recording_rewriter = rewriter.get();
-  std::unique_ptr<Converter> converter =
-      CreateConverter(std::move(rewriter), STUB_PREDICTOR);
-
-  config::Config config;
-  config.set_history_learning_level(config::Config::DEFAULT_HISTORY);
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = true;
-  const ConversionRequest request =
-      ConversionRequestBuilder()
-          .SetConfig(config)
-          .SetOptions(std::move(options))
-          .SetKey("あいうえお")
-          .Build();
-
-  // These phrase boundaries may differ from immutable conversion defaults, but
-  // the caller did not observe an actual boundary change from live conversion.
-  const std::vector<ExternalConversionSegment> segments = {
-      {"あ", "あ", false}, {"い", "い", false}, {"う", "う", false},
-      {"え", "え", false}, {"お", "お", false}};
-
-  ASSERT_TRUE(converter->LearnExternalConversionSegments(request, segments));
-  ASSERT_EQ(recording_rewriter->finish_count, 1);
-  EXPECT_FALSE(recording_rewriter->last_resized);
-}
-
 TEST_F(ConverterTest,
        ResolveExternalConversionSegmentsRoundTripsNativeBoundaries) {
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<Engine> engine,
                        MockDataEngineFactory::Create());
-  const std::shared_ptr<const ConverterInterface> converter =
-      engine->GetConverter();
+  // The engine's converter is a Converter once its data is loaded.
+  const auto* converter =
+      static_cast<const Converter*>(engine->GetConverter().get());
 
   ConversionRequest::Options options;
   options.request_type = ConversionRequest::CONVERSION;
@@ -2020,8 +1834,9 @@ TEST_F(ConverterTest,
        ResolveExternalConversionSegmentsRejectsOverBudgetLongSpan) {
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<Engine> engine,
                        MockDataEngineFactory::Create());
-  const std::shared_ptr<const ConverterInterface> converter =
-      engine->GetConverter();
+  // The engine's converter is a Converter once its data is loaded.
+  const auto* converter =
+      static_cast<const Converter*>(engine->GetConverter().get());
 
   const std::string key(65, 'a');
   const std::string value(65, 'A');
@@ -2065,8 +1880,9 @@ TEST_F(ConverterTest,
        ResolveExternalConversionSegmentsRejectsUnlearnableWhitespaceBoundary) {
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<Engine> engine,
                        MockDataEngineFactory::Create());
-  const std::shared_ptr<const ConverterInterface> converter =
-      engine->GetConverter();
+  // The engine's converter is a Converter once its data is loaded.
+  const auto* converter =
+      static_cast<const Converter*>(engine->GetConverter().get());
 
   ConversionRequest::Options options;
   options.request_type = ConversionRequest::CONVERSION;
@@ -2086,8 +1902,9 @@ TEST_F(ConverterTest,
 TEST_F(ConverterTest, ResolveExternalConversionSegmentsSupportsSingleSegment) {
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<Engine> engine,
                        MockDataEngineFactory::Create());
-  const std::shared_ptr<const ConverterInterface> converter =
-      engine->GetConverter();
+  // The engine's converter is a Converter once its data is loaded.
+  const auto* converter =
+      static_cast<const Converter*>(engine->GetConverter().get());
 
   ConversionRequest::Options options;
   options.request_type = ConversionRequest::CONVERSION;
@@ -2172,65 +1989,6 @@ TEST_F(ConverterTest,
   EXPECT_TRUE(segments.empty());
 }
 
-TEST_F(ConverterTest,
-       EvaluateExternalConversionSegmentsSupportsSingleSegment) {
-  ASSERT_OK_AND_ASSIGN(std::unique_ptr<Engine> engine,
-                       MockDataEngineFactory::Create());
-  const std::shared_ptr<const ConverterInterface> converter =
-      engine->GetConverter();
-
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = false;
-  const ConversionRequest request =
-      ConversionRequestBuilder()
-          .SetOptions(std::move(options))
-          .SetKey("ほん")
-          .Build();
-
-  const std::vector<ExternalConversionSegment> expected = {
-      {"ほん", "本", false, false}};
-  std::vector<ExternalConversionSegment> evaluated;
-  ASSERT_TRUE(converter->EvaluateExternalConversionSegments(
-      request, expected, &evaluated));
-  ASSERT_EQ(evaluated.size(), 1);
-  EXPECT_EQ(evaluated[0].key, "ほん");
-  EXPECT_EQ(evaluated[0].value, "本");
-  EXPECT_FALSE(evaluated[0].boundary_resized);
-}
-
-TEST_F(ConverterTest,
-       EvaluateExternalConversionSegmentsUsesSuppliedNativeBoundaries) {
-  ASSERT_OK_AND_ASSIGN(std::unique_ptr<Engine> engine,
-                       MockDataEngineFactory::Create());
-  const std::shared_ptr<const ConverterInterface> converter =
-      engine->GetConverter();
-
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = false;
-  const ConversionRequest request =
-      ConversionRequestBuilder()
-          .SetOptions(std::move(options))
-          .SetKey("わたしのなまえ")
-          .Build();
-
-  std::vector<ExternalConversionSegment> native_segments;
-  ASSERT_TRUE(converter->ResolveExternalConversionSegments(
-      request, "わたしのなまえ", "私の名前", &native_segments));
-  ASSERT_GE(native_segments.size(), 2);
-
-  std::vector<ExternalConversionSegment> evaluated_segments;
-  ASSERT_TRUE(converter->EvaluateExternalConversionSegments(
-      request, native_segments, &evaluated_segments));
-  ASSERT_EQ(evaluated_segments.size(), native_segments.size());
-
-  for (size_t i = 0; i < native_segments.size(); ++i) {
-    EXPECT_EQ(evaluated_segments[i].key, native_segments[i].key);
-    EXPECT_EQ(evaluated_segments[i].value, native_segments[i].value);
-    EXPECT_FALSE(evaluated_segments[i].boundary_resized);
-  }
-}
 TEST_F(ConverterTest, StartReverseConversion) {
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<Engine> engine,
                        MockDataEngineFactory::Create());

@@ -89,15 +89,6 @@ void SetMozcotProductDefaultsForTesting(Config* config) {
   config->set_use_direct_commit(false);
   config->set_direct_commit_key(kExpectedMozcotDirectCommitKey);
   config->set_use_zenz_live_correction(true);
-  config->set_use_zenz_feedback_learning(true);
-  config->set_use_zenz_feedback_recording(true);
-  config->set_use_zenz_feedback_reuse(true);
-  config->set_use_zenz_mozc_history_learning(true);
-  config->set_use_zenz_strict_reading_preservation(false);
-  config->set_allow_zenz_emoji_changes(false);
-  config->set_use_zenz_feedback_min_key_length(true);
-  config->set_zenz_feedback_min_key_length(7);
-  config->set_use_zenz_auto_block_rejected_correction(true);
   config->set_use_zenz_live_correction_right_context(true);
   config->set_use_realtime_conversion(false);
 #ifdef _WIN32
@@ -131,24 +122,9 @@ void ExpectMozcotProductDefaults(const Config& config) {
   EXPECT_EQ(config.direct_commit_key(), kExpectedMozcotDirectCommitKey);
 
   EXPECT_TRUE(config.use_zenz_live_correction());
-  EXPECT_FALSE(config.use_zenz_strict_reading_preservation());
-  EXPECT_FALSE(config.allow_zenz_emoji_changes());
-  EXPECT_FALSE(config.defer_live_conversion_display_until_zenz_result());
-  EXPECT_EQ(config.zenz_live_correction_delay_msec(), 700);
-  EXPECT_EQ(config.zenz_deferred_presentation_timeout_msec(), 250);
   EXPECT_EQ(config.zenz_live_correction_timeout_msec(), 180);
   EXPECT_EQ(config.zenz_live_correction_min_key_length(), 2);
   EXPECT_EQ(config.zenz_live_correction_left_context_length(), 24);
-  EXPECT_TRUE(config.use_zenz_synthetic_candidate());
-  EXPECT_TRUE(config.use_zenz_feedback_learning());
-  EXPECT_TRUE(config.use_zenz_feedback_recording());
-  EXPECT_TRUE(config.use_zenz_feedback_reuse());
-  EXPECT_TRUE(config.use_zenz_mozc_history_learning());
-  EXPECT_TRUE(config.use_zenz_feedback_min_key_length());
-  EXPECT_EQ(config.zenz_feedback_min_key_length(), 7);
-  EXPECT_TRUE(config.use_zenz_auto_block_rejected_correction());
-  EXPECT_EQ(config.zenz_auto_block_reject_threshold(), 1);
-  EXPECT_EQ(config.zenz_auto_block_minimum_reject_percentage(), 50);
   EXPECT_TRUE(config.use_zenz_live_correction_right_context());
   EXPECT_EQ(config.zenz_live_correction_right_context_length(), 6);
 
@@ -587,7 +563,6 @@ TEST_F(ConfigHandlerTest, KeymapMigrationUsesEngineKeyNamesAndLiveFallback) {
   ConfigHandler::SetConfigFileNameForTesting(file);
   EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(),
             table + "ZenzConversion\tSpace\tRevertZenzToMozc\n"
-                    "ZenzConversion\tCtrl Delete\tBlockVisibleZenzCorrection\n"
                     "LiveConversion\tBackspace\tBackspace\n");
 
   const std::string customized =
@@ -915,82 +890,6 @@ TEST_F(ConfigHandlerTest, CustomKeymapZenzMigrationPreservesExistingRevert) {
   EXPECT_EQ(table.find(kRevert, first + 1), std::string::npos);
 }
 
-TEST_F(ConfigHandlerTest, CustomZenzBlockMigrationIsSafeAndIdempotent) {
-  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
-  const std::string config_file =
-      FileUtil::JoinPath(temp_dir.path(), "zenz_block_migration.db");
-  ASSERT_OK(FileUtil::UnlinkIfExists(config_file));
-  ConfigHandler::SetConfigFileNameForTesting(config_file);
-
-  Config config;
-  config.set_session_keymap(Config::CUSTOM);
-  config.set_custom_keymap_table(
-      "status\tkey\tcommand\n"
-      "Conversion\tCtrl Delete\tDeleteSelectedCandidate\n");
-  ConfigHandler::SetConfig(config);
-  const std::string migrated =
-      ConfigHandler::GetCopiedConfig().custom_keymap_table();
-  constexpr absl::string_view row =
-      "ZenzConversion\tCtrl Delete\tBlockVisibleZenzCorrection";
-  const size_t first = migrated.find(row);
-  ASSERT_NE(first, std::string::npos);
-  EXPECT_EQ(migrated.find(row, first + 1), std::string::npos);
-  ConfigHandler::SetConfig(ConfigHandler::GetCopiedConfig());
-  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), migrated);
-  ConfigHandler::Reload();
-  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), migrated);
-
-  config.set_custom_keymap_table(
-      "status\tkey\tcommand\n"
-      "Conversion\tCtrl Delete\tCancel\n");
-  ConfigHandler::SetConfig(config);
-  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table().find(row),
-            std::string::npos);
-
-  config.set_custom_keymap_table(
-      "status\tkey\tcommand\n"
-      "Conversion\tCtrl Delete\tDeleteSelectedCandidate\n"
-      "ZenzConversion\tCtrl Delete\tCommit\n");
-  ConfigHandler::SetConfig(config);
-  const std::string custom =
-      ConfigHandler::GetCopiedConfig().custom_keymap_table();
-  EXPECT_EQ(custom.find(row), std::string::npos);
-  EXPECT_NE(custom.find("ZenzConversion\tCtrl Delete\tCommit"),
-            std::string::npos);
-}
-
-TEST_F(ConfigHandlerTest,
-       CustomZenzBlockMigrationPreservesSpecializedDeleteBindings) {
-  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
-  const std::string config_file = FileUtil::JoinPath(
-      temp_dir.path(), "zenz_block_specialized_delete.db");
-  ASSERT_OK(FileUtil::UnlinkIfExists(config_file));
-  ConfigHandler::SetConfigFileNameForTesting(config_file);
-
-  // Ctrl Delete overlaps side-specific rules; ZenzConversion also has
-  // precedence over any LiveConversion Ctrl Delete fallback.
-  const std::vector<std::string> specialized_bindings = {
-      "ZenzConversion\tRightCtrl Delete\tCommit",
-      "ZenzConversion\tLeftCtrl Delete\tCommit",
-      "ZenzConversion\tCaps Ctrl Delete\tCommit",
-      "ZenzConversion\tCtrl Shift Delete\tCommit",
-      "LiveConversion\tCtrl Delete\tCancel",
-      "LiveConversion\tRightCtrl Delete\tCommit",
-  };
-  for (const std::string& specialized : specialized_bindings) {
-    Config config;
-    config.set_session_keymap(Config::CUSTOM);
-    const std::string table =
-        absl::StrCat("status\tkey\tcommand\n",
-                     "Conversion\tCtrl Delete\tDeleteSelectedCandidate\n",
-                     specialized, "\n");
-    config.set_custom_keymap_table(table);
-    ConfigHandler::SetConfig(config);
-    EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), table)
-        << specialized;
-  }
-}
-
 TEST_F(ConfigHandlerTest, LiveBackspaceMigrationAddsOnlyLiveRuleOnce) {
   TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
   const std::string config_file =
@@ -1053,12 +952,9 @@ TEST_F(ConfigHandlerTest, LiveBackspaceMigrationWithExistingLiveBindingIsNoop) {
 
   // The missing terminal newline detects a no-op migration that needlessly
   // serializes a rewritten table without adding a new rule.
-  // Suppress the independent Ctrl+Delete migration so that this test
-  // exclusively exercises a no-op LiveConversion Backspace migration.
   const std::string original_table =
       "status\tkey\tcommand\n"
       "Conversion\tCtrl Delete\tDeleteSelectedCandidate\n"
-      "ZenzConversion\tCtrl Delete\tBlockVisibleZenzCorrection\n"
       "Conversion\tBackspace\tCancel\n"
       "LiveConversion\tBackspace\tCommit";
   Config config;
@@ -1284,15 +1180,6 @@ TEST_F(ConfigHandlerTest, MozcotProductDefaultsPreserveExplicitSettings) {
   input.set_use_direct_commit(false);
   input.set_direct_commit_key(0);
   input.set_use_zenz_live_correction(false);
-  input.set_use_zenz_strict_reading_preservation(true);
-  input.set_allow_zenz_emoji_changes(true);
-  input.set_use_zenz_feedback_learning(false);
-  input.set_use_zenz_feedback_recording(false);
-  input.set_use_zenz_feedback_reuse(true);
-  input.set_use_zenz_mozc_history_learning(false);
-  input.set_use_zenz_feedback_min_key_length(false);
-  input.set_zenz_feedback_min_key_length(4);
-  input.set_use_zenz_auto_block_rejected_correction(false);
   input.set_use_zenz_live_correction_right_context(false);
   input.set_use_realtime_conversion(true);
 #ifdef _WIN32
@@ -1315,15 +1202,6 @@ TEST_F(ConfigHandlerTest, MozcotProductDefaultsPreserveExplicitSettings) {
   EXPECT_FALSE(output.use_direct_commit());
   EXPECT_EQ(output.direct_commit_key(), 0);
   EXPECT_FALSE(output.use_zenz_live_correction());
-  EXPECT_TRUE(output.use_zenz_strict_reading_preservation());
-  EXPECT_TRUE(output.allow_zenz_emoji_changes());
-  EXPECT_FALSE(output.use_zenz_feedback_learning());
-  EXPECT_FALSE(output.use_zenz_feedback_recording());
-  EXPECT_TRUE(output.use_zenz_feedback_reuse());
-  EXPECT_FALSE(output.use_zenz_mozc_history_learning());
-  EXPECT_FALSE(output.use_zenz_feedback_min_key_length());
-  EXPECT_EQ(output.zenz_feedback_min_key_length(), 4);
-  EXPECT_FALSE(output.use_zenz_auto_block_rejected_correction());
   EXPECT_FALSE(output.use_zenz_live_correction_right_context());
   EXPECT_TRUE(output.use_realtime_conversion());
 #ifdef _WIN32
@@ -1338,181 +1216,8 @@ TEST_F(ConfigHandlerTest, MozcotProductDefaultsPreserveExplicitSettings) {
 
 // Strict reading is opt-in. Missing fields must remain OFF, while an explicit
 // ON preference must survive persistence and reload.
-TEST_F(ConfigHandlerTest, StrictReadingDefaultOffPreservesExplicitOn) {
-  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
-  const std::string config_file =
-      FileUtil::JoinPath(temp_dir.path(), "strict_reading_default.db");
-  ASSERT_OK(FileUtil::UnlinkIfExists(config_file));
-  ConfigHandler::SetConfigFileNameForTesting(config_file);
-  ConfigHandler::Reload();
-
-  Config fresh;
-  EXPECT_FALSE(fresh.use_zenz_strict_reading_preservation());
-  EXPECT_FALSE(fresh.has_use_zenz_strict_reading_preservation());
-  EXPECT_FALSE(
-      ConfigHandler::GetCopiedConfig().use_zenz_strict_reading_preservation());
-
-  Config explicit_on;
-  explicit_on.set_use_zenz_strict_reading_preservation(true);
-  ConfigHandler::SetConfig(explicit_on);
-  EXPECT_TRUE(
-      ConfigHandler::GetCopiedConfig().use_zenz_strict_reading_preservation());
-  ConfigHandler::Reload();
-  const Config persisted = ConfigHandler::GetCopiedConfig();
-  EXPECT_TRUE(persisted.has_use_zenz_strict_reading_preservation());
-  EXPECT_TRUE(persisted.use_zenz_strict_reading_preservation());
-}
-
 // A legacy on-disk config may contain only field 1011. Normalization must
 // preserve that choice for all three new fields without rewriting the file.
-TEST_F(ConfigHandlerTest, LegacyZenzFeedbackSettingsMigrateWithoutDiskRewrite) {
-  for (const bool legacy_enabled : std::array{false, true}) {
-    TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
-    const std::string config_file = FileUtil::JoinPath(
-        temp_dir.path(), "zenz_legacy_feedback_config.db");
-    Config legacy;
-    legacy.set_use_zenz_feedback_learning(legacy_enabled);
-    {
-      std::ofstream ofs(config_file, std::ios::binary | std::ios::trunc);
-      ASSERT_TRUE(ofs);
-      const std::string serialized = legacy.SerializeAsString();
-      ofs.write(serialized.data(), serialized.size());
-      ASSERT_TRUE(ofs);
-    }
-
-    ConfigHandler::SetConfigFileNameForTesting(config_file);
-    const Config migrated = ConfigHandler::GetCopiedConfig();
-    EXPECT_EQ(migrated.use_zenz_feedback_learning(), legacy_enabled);
-    EXPECT_EQ(migrated.use_zenz_feedback_recording(), legacy_enabled);
-    EXPECT_EQ(migrated.use_zenz_feedback_reuse(), legacy_enabled);
-    EXPECT_EQ(migrated.use_zenz_mozc_history_learning(), legacy_enabled);
-    EXPECT_TRUE(migrated.has_use_zenz_feedback_recording());
-    EXPECT_TRUE(migrated.has_use_zenz_feedback_reuse());
-    EXPECT_TRUE(migrated.has_use_zenz_mozc_history_learning());
-
-    std::ifstream ifs(config_file, std::ios::binary);
-    ASSERT_TRUE(ifs);
-    Config persisted;
-    ASSERT_TRUE(persisted.ParseFromIstream(&ifs));
-    EXPECT_EQ(persisted.use_zenz_feedback_learning(), legacy_enabled);
-    EXPECT_FALSE(persisted.has_use_zenz_feedback_recording());
-    EXPECT_FALSE(persisted.has_use_zenz_feedback_reuse());
-    EXPECT_FALSE(persisted.has_use_zenz_mozc_history_learning());
-  }
-}
-
-TEST_F(ConfigHandlerTest, PartialZenzFeedbackMigrationHonorsNewFields) {
-  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
-  const std::string config_file = FileUtil::JoinPath(
-      temp_dir.path(), "zenz_partial_feedback_config.db");
-  ASSERT_OK(FileUtil::UnlinkIfExists(config_file));
-  ConfigHandler::SetConfigFileNameForTesting(config_file);
-
-  // An explicit new ON overrides old OFF. Missing siblings inherit old OFF.
-  Config input;
-  input.set_use_zenz_feedback_learning(false);
-  input.set_use_zenz_feedback_recording(true);
-  ConfigHandler::SetConfig(input);
-  const Config output = ConfigHandler::GetCopiedConfig();
-  EXPECT_FALSE(output.use_zenz_feedback_learning());
-  EXPECT_TRUE(output.use_zenz_feedback_recording());
-  EXPECT_FALSE(output.use_zenz_feedback_reuse());
-  EXPECT_FALSE(output.use_zenz_mozc_history_learning());
-
-  // The three preferences are not synchronized back to the old field.
-  ConfigHandler::Reload();
-  const Config reloaded = ConfigHandler::GetCopiedConfig();
-  EXPECT_FALSE(reloaded.use_zenz_feedback_learning());
-  EXPECT_TRUE(reloaded.use_zenz_feedback_recording());
-  EXPECT_FALSE(reloaded.use_zenz_feedback_reuse());
-  EXPECT_FALSE(reloaded.use_zenz_mozc_history_learning());
-
-  // Explicit new OFF must also override old ON (proto2 presence matters).
-  Config opposite;
-  opposite.set_use_zenz_feedback_learning(true);
-  opposite.set_use_zenz_feedback_recording(false);
-  ConfigHandler::SetConfig(opposite);
-  ConfigHandler::Reload();
-  const Config opposite_reloaded = ConfigHandler::GetCopiedConfig();
-  EXPECT_TRUE(opposite_reloaded.use_zenz_feedback_learning());
-  EXPECT_FALSE(opposite_reloaded.use_zenz_feedback_recording());
-  EXPECT_TRUE(opposite_reloaded.use_zenz_feedback_reuse());
-  EXPECT_TRUE(opposite_reloaded.use_zenz_mozc_history_learning());
-}
-
-TEST_F(ConfigHandlerTest, AllZenzLearningToggleCombinationsRoundTrip) {
-  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
-  const std::string config_file = FileUtil::JoinPath(
-      temp_dir.path(), "zenz_all_toggle_combinations.db");
-  ASSERT_OK(FileUtil::UnlinkIfExists(config_file));
-  ConfigHandler::SetConfigFileNameForTesting(config_file);
-
-  // A/B/C must be independently persisted for all eight combinations.
-  for (int mask = 0; mask < 8; ++mask) {
-    const bool recording = (mask & 1) != 0;
-    const bool reuse = (mask & 2) != 0;
-    const bool mozc_history = (mask & 4) != 0;
-    Config config = ConfigHandler::GetCopiedConfig();
-    config.set_use_zenz_feedback_learning(false);
-    config.set_use_zenz_feedback_recording(recording);
-    config.set_use_zenz_feedback_reuse(reuse);
-    config.set_use_zenz_mozc_history_learning(mozc_history);
-    ConfigHandler::SetConfig(config);
-    ConfigHandler::Reload();
-
-    const Config actual = ConfigHandler::GetCopiedConfig();
-    EXPECT_FALSE(actual.use_zenz_feedback_learning()) << "mask=" << mask;
-    EXPECT_EQ(actual.use_zenz_feedback_recording(), recording)
-        << "mask=" << mask;
-    EXPECT_EQ(actual.use_zenz_feedback_reuse(), reuse) << "mask=" << mask;
-    EXPECT_EQ(actual.use_zenz_mozc_history_learning(), mozc_history)
-        << "mask=" << mask;
-  }
-}
-
-TEST_F(ConfigHandlerTest, ZenzFeedbackIndependentSettingsSurviveReload) {
-  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
-  const std::string config_file = FileUtil::JoinPath(
-      temp_dir.path(), "zenz_independent_feedback_config.db");
-  ASSERT_OK(FileUtil::UnlinkIfExists(config_file));
-  ConfigHandler::SetConfigFileNameForTesting(config_file);
-
-  Config input;
-  input.set_use_zenz_feedback_learning(false);
-  input.set_use_zenz_feedback_recording(true);
-  input.set_use_zenz_feedback_reuse(false);
-  input.set_use_zenz_mozc_history_learning(true);
-  ConfigHandler::SetConfig(input);
-
-  Config normalized = ConfigHandler::GetCopiedConfig();
-  EXPECT_FALSE(normalized.use_zenz_feedback_learning());
-  EXPECT_TRUE(normalized.use_zenz_feedback_recording());
-  EXPECT_FALSE(normalized.use_zenz_feedback_reuse());
-  EXPECT_TRUE(normalized.use_zenz_mozc_history_learning());
-
-  // Changing B must not modify A, C, or the legacy preference.
-  normalized.set_use_zenz_feedback_reuse(true);
-  ConfigHandler::SetConfig(normalized);
-  ConfigHandler::Reload();
-  const Config reloaded = ConfigHandler::GetCopiedConfig();
-  EXPECT_FALSE(reloaded.use_zenz_feedback_learning());
-  EXPECT_TRUE(reloaded.use_zenz_feedback_recording());
-  EXPECT_TRUE(reloaded.use_zenz_feedback_reuse());
-  EXPECT_TRUE(reloaded.use_zenz_mozc_history_learning());
-
-  std::ifstream ifs(config_file, std::ios::binary);
-  ASSERT_TRUE(ifs);
-  Config persisted;
-  ASSERT_TRUE(persisted.ParseFromIstream(&ifs));
-  EXPECT_TRUE(persisted.has_use_zenz_feedback_recording());
-  EXPECT_TRUE(persisted.has_use_zenz_feedback_reuse());
-  EXPECT_TRUE(persisted.has_use_zenz_mozc_history_learning());
-  EXPECT_FALSE(persisted.use_zenz_feedback_learning());
-  EXPECT_TRUE(persisted.use_zenz_feedback_recording());
-  EXPECT_TRUE(persisted.use_zenz_feedback_reuse());
-  EXPECT_TRUE(persisted.use_zenz_mozc_history_learning());
-}
-
 TEST_F(ConfigHandlerTest, CompareAndSetConfigReturnsCommittedSnapshot) {
   TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
   const std::string file = FileUtil::JoinPath(temp_dir.path(), "cas.db");
@@ -1798,10 +1503,6 @@ TEST_F(ConfigHandlerTest, GetDefaultConfig) {
   EXPECT_FALSE(output.has_use_direct_commit());
   EXPECT_FALSE(output.has_direct_commit_key());
   EXPECT_FALSE(output.has_use_zenz_live_correction());
-  EXPECT_FALSE(output.has_use_zenz_feedback_learning());
-  EXPECT_FALSE(output.has_use_zenz_feedback_recording());
-  EXPECT_FALSE(output.has_use_zenz_feedback_reuse());
-  EXPECT_FALSE(output.has_use_zenz_mozc_history_learning());
   EXPECT_FALSE(output.has_use_zenz_live_correction_right_context());
   EXPECT_FALSE(output.has_use_realtime_conversion());
   EXPECT_EQ(output.live_conversion_min_key_length(), 2);

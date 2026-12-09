@@ -121,7 +121,6 @@ bool MaybeMigrateMozcotCustomKeymap(Config* config) {
   LegacyBinding space("Space");
   LegacyBinding backspace("Backspace");
   bool has_hide_command = false;
-  bool has_specialized_delete = false;
   bool has_specialized_space = false;
   bool has_live_backspace = false;
   std::istringstream stream(config->custom_keymap_table());
@@ -148,7 +147,6 @@ bool MaybeMigrateMozcotCustomKeymap(Config* config) {
       backspace.Observe(key, command == "Cancel");
     } else {
       // A new Zenz binding takes precedence over both Zenz and live fallback.
-      has_specialized_delete |= key.special_key() == commands::KeyEvent::DEL;
       has_specialized_space |= space.Overlaps(key);
       if (state == "LiveConversion") has_live_backspace |= backspace.Overlaps(key);
     }
@@ -159,9 +157,6 @@ bool MaybeMigrateMozcotCustomKeymap(Config* config) {
   if (add_hide) additions += "Conversion\tCtrl Delete\tDeleteSelectedCandidate\n";
   if (space.is_default && !has_specialized_space) {
     additions += "ZenzConversion\tSpace\tRevertZenzToMozc\n";
-  }
-  if ((add_hide || ctrl_delete.is_default) && !has_specialized_delete) {
-    additions += "ZenzConversion\tCtrl Delete\tBlockVisibleZenzCorrection\n";
   }
   if (backspace.is_default && !has_live_backspace) {
     additions += "LiveConversion\tBackspace\tBackspace\n";
@@ -241,38 +236,6 @@ void ApplyMozcotProductDefaults(Config* config) {
   }
   if (!config->has_use_zenz_live_correction()) {
     config->set_use_zenz_live_correction(true);
-  }
-  if (!config->has_use_zenz_strict_reading_preservation()) {
-    config->set_use_zenz_strict_reading_preservation(false);
-  }
-  if (!config->has_allow_zenz_emoji_changes()) {
-    config->set_allow_zenz_emoji_changes(false);
-  }
-  if (!config->has_use_zenz_feedback_learning()) {
-    config->set_use_zenz_feedback_learning(true);
-  }
-  // Inherit the original combined preference independently for each field.
-  // Respect explicitly saved new values, even when they disagree with 1011.
-  // A missing legacy preference has just received the Mozcot ON default.
-  const bool legacy_zenz_feedback_learning =
-      config->use_zenz_feedback_learning();
-  if (!config->has_use_zenz_feedback_recording()) {
-    config->set_use_zenz_feedback_recording(legacy_zenz_feedback_learning);
-  }
-  if (!config->has_use_zenz_feedback_reuse()) {
-    config->set_use_zenz_feedback_reuse(legacy_zenz_feedback_learning);
-  }
-  if (!config->has_use_zenz_mozc_history_learning()) {
-    config->set_use_zenz_mozc_history_learning(legacy_zenz_feedback_learning);
-  }
-  if (!config->has_use_zenz_feedback_min_key_length()) {
-    config->set_use_zenz_feedback_min_key_length(true);
-  }
-  if (!config->has_zenz_feedback_min_key_length()) {
-    config->set_zenz_feedback_min_key_length(7);
-  }
-  if (!config->has_use_zenz_auto_block_rejected_correction()) {
-    config->set_use_zenz_auto_block_rejected_correction(true);
   }
   if (!config->has_use_zenz_live_correction_right_context()) {
     config->set_use_zenz_live_correction_right_context(true);

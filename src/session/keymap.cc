@@ -371,21 +371,10 @@ bool KeyMapManager::AddCommand(const std::string& state_name,
     if (!IsKnownCommandNameForAnyState(command)) {
       return false;
     }
-    // Output::Callback carries only one SessionCommand. Starting Zenz and
-    // then continuing with Delay/another command would replace its async poll
-    // callback. Until callback chaining is explicitly supported, make manual
-    // Zenz correction a terminal command instead of silently losing results.
-    if ((command == "ForceZenzLiveCorrection" ||
-         command == "ForceZenzLiveCorrectionWithoutFeedback") &&
-        i + 1 != command_sequence.size()) {
-      return false;
-    }
     // Switching the visible presentation to ordinary conversion is a
     // stand-alone action. Do not silently discard later macro steps from
     // SendKeyConversionState's special-case dispatch.
-    if ((command == "RevertZenzToMozc" ||
-         command == "BlockVisibleZenzCorrection") &&
-        command_sequence.size() != 1) {
+    if (command == "RevertZenzToMozc" && command_sequence.size() != 1) {
       return false;
     }
   }
@@ -693,11 +682,6 @@ void KeyMapManager::InitCommandData() {
                                 PrecompositionState::PREDICT_AND_CONVERT);
 
   // Composition
-  RegisterCompositionCommand("ForceZenzLiveCorrection",
-                             CompositionState::FORCE_ZENZ_LIVE_CORRECTION);
-  RegisterCompositionCommand(
-      "ForceZenzLiveCorrectionWithoutFeedback",
-      CompositionState::FORCE_ZENZ_LIVE_CORRECTION_WITHOUT_FEEDBACK);
   RegisterCompositionCommand("IMEOff", CompositionState::IME_OFF);
   RegisterCompositionCommand("IMEOn", CompositionState::IME_ON);
   RegisterCompositionCommand("InsertCharacter",
@@ -788,15 +772,8 @@ void KeyMapManager::InitCommandData() {
   }
 
   // Conversion
-  RegisterConversionCommand("ForceZenzLiveCorrection",
-                            ConversionState::FORCE_ZENZ_LIVE_CORRECTION);
-  RegisterConversionCommand(
-      "ForceZenzLiveCorrectionWithoutFeedback",
-      ConversionState::FORCE_ZENZ_LIVE_CORRECTION_WITHOUT_FEEDBACK);
   RegisterConversionCommand("RevertZenzToMozc",
                             ConversionState::REVERT_ZENZ_TO_MOZC);
-  RegisterConversionCommand("BlockVisibleZenzCorrection",
-                            ConversionState::BLOCK_VISIBLE_ZENZ_CORRECTION);
   RegisterConversionCommand("Backspace", ConversionState::BACKSPACE);
   RegisterConversionCommand("IMEOff", ConversionState::IME_OFF);
   RegisterConversionCommand("IMEOn", ConversionState::IME_ON);
