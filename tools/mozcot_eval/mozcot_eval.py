@@ -14,7 +14,7 @@ docs/mozcot_evaluation.md for what is measured and how the verdict is reached.
 
 With --zenz-runtime the typed items are measured a second time with Zenz on;
 --zenz-config sets the checker's config names for that second time (for
-example zenz_verify=1); --live-editor also runs the LiveEditor scenarios of
+example live_conversion=0, to convert with Space); --live-editor also runs the LiveEditor scenarios of
 verify.zsh.
   mozcot_eval.py report --inputs=<dir> --base=<dir> --candidate=<dir>
                         --out=<report.txt> [--accepted=<file>]

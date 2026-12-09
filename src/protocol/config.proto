@@ -407,14 +407,16 @@ message Config {
   optional bool show_candidate_window_on_initial_conversion = 72
       [default = false];
 
-  // Use asynchronous zenz live correction after normal live conversion.
+  // Use Zenz's correction: Zenz checks Mozc's conversion and fixes it along
+  // Mozc's own paths (session/zenz_verify_fixer.h), in the live conversion
+  // text, or on Space when live conversion is off.
   // Mozcot enables this by default in ConfigHandler.
   optional bool use_zenz_live_correction = 1003 [default = false];
 
-  // DEVELOPMENT, not shown in the settings: instead of writing its own text,
-  // Zenz checks Mozc's live conversion and fixes it along Mozc's own paths
-  // (session/zenz_verify_fixer.h). Needs a scorer that answers checks.
-  optional bool use_zenz_verify_correction = 1094 [default = false];
+  // use_zenz_verify_correction: a development switch for the check, now what
+  // use_zenz_live_correction does.
+  reserved 1094;
+  reserved "use_zenz_verify_correction";
 
   // Debounce in milliseconds before submitting a zenz live correction request
   // after normal live conversion has been computed. Normally the Mozc result is

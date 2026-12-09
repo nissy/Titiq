@@ -5916,6 +5916,43 @@ TEST_F(EngineConverterTest, ConvertForCheckMarksTheUsersWords) {
   EXPECT_EQ(check->user_ranges[0].second, 4);
 }
 
+TEST_F(EngineConverterTest, ConvertForCheckReportsProperNouns) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  composer_->InsertCharacterPreedit("ぶたいはもくさじんじゃ");
+  Segments result;
+  Segment* segment = result.add_segment();
+  segment->set_key("ぶたいは");
+  converter::Candidate* candidate = segment->add_candidate();
+  candidate->key = candidate->content_key = "ぶたいは";
+  candidate->value = candidate->content_value = "舞台は";
+  segment = result.add_segment();
+  segment->set_key("もくさじんじゃ");
+  candidate = segment->add_candidate();
+  candidate->key = candidate->content_key = "もくさじんじゃ";
+  candidate->value = candidate->content_value = "儛草神社";
+  converter::ProperNounSpan name;
+  name.key = "もくさ";
+  name.value = "儛草";
+  candidate->proper_noun_spans.push_back(name);
+  converter::ProperNounSpan stale;
+  stale.key = "もくさ";
+  stale.value = "木佐";
+  candidate->proper_noun_spans.push_back(stale);
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(result), Return(true)));
+  const std::optional<ConversionForCheck> check = converter.ConvertForCheck(
+      *composer_, Context::default_instance(),
+      converter.conversion_preferences(), nullptr, nullptr);
+  ASSERT_TRUE(check.has_value());
+  // Offsets are in the whole reading and text; a span the candidate does not
+  // have is left out.
+  ASSERT_EQ(check->proper_nouns.size(), 1);
+  EXPECT_EQ(check->proper_nouns[0].value, "儛草");
+  EXPECT_EQ(check->proper_nouns[0].key_offset, std::string("ぶたいは").size());
+  EXPECT_EQ(check->proper_nouns[0].value_offset, std::string("舞台は").size());
+}
+
 TEST_F(EngineConverterTest, ConvertForCheckFailsWhereConvertWould) {
   auto mock_converter = std::make_shared<MockConverter>();
   EngineConverter converter(mock_converter, request_, config_);

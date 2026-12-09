@@ -531,6 +531,7 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
       converter::Attribute::USER_HISTORY_PREDICTION;
   ConversionForCheck result;
   size_t chars = 0;
+  size_t key_offset = 0;
   for (const Segment& segment : segments.conversion_segments()) {
     if (segment.candidates_size() == 0) {
       return std::nullopt;
@@ -547,6 +548,22 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
     if (from_user && length > 0) {
       result.user_ranges.emplace_back(chars, chars + length);
     }
+    for (const converter::ProperNounSpan& span : top.proper_noun_spans) {
+      // As GetSelectedProperNounSpans: stale lexical metadata is not used.
+      if (span.key.empty() || span.value.empty() ||
+          span.key_offset > top.key.size() ||
+          span.value_offset > top.value.size() ||
+          top.key.compare(span.key_offset, span.key.size(), span.key) != 0 ||
+          top.value.compare(span.value_offset, span.value.size(),
+                            span.value) != 0) {
+        continue;
+      }
+      converter::ProperNounSpan selected = span;
+      selected.key_offset += key_offset;
+      selected.value_offset += result.value.size();
+      result.proper_nouns.push_back(std::move(selected));
+    }
+    key_offset += top.key.size();
     absl::StrAppend(&result.value, top.value);
     chars += length;
   }

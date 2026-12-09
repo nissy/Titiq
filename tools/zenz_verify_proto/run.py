@@ -13,7 +13,7 @@ text up to there plus Zenz's character as a surface prefix. No IME involved.
   run.py ... --scorer-socket=<path>   (instead of --port)
 
 --scorer-socket checks through mozc_zenz_scorer built with
---define=zenz_embedded_llama=1: one decode of the prompt and the sentence in
+(macOS): one decode of the prompt and the sentence in
 the scorer's own process (zenz/zenz_wire_protocol.h, version 3).
 
 --items and --pr22 are a compare.zsh run's inputs/items.json and the

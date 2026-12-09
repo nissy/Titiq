@@ -1191,6 +1191,37 @@ std::vector<ProtectedConversionSpan> BuildZenzProtectedConversionSpans(
   return protected_spans;
 }
 
+// The character ranges of Mozc's conversion that Zenz's check must leave as
+// they are: the user's words, and the system dictionary's proper nouns that
+// live conversion protects (CollectProtectedSpans).
+std::vector<std::pair<size_t, size_t>> ZenzVerifyProtectedRanges(
+    const engine::ConversionForCheck& conversion, absl::string_view key) {
+  std::vector<std::pair<size_t, size_t>> ranges = conversion.user_ranges;
+  for (const converter::ProperNounSpan& name : conversion.proper_nouns) {
+    if (!kProtectSystemGeographicNames && name.is_geographic_name &&
+        !name.verified_personal_full_name) {
+      continue;
+    }
+    if (!ShouldProtectSelectedSystemProperNoun(
+            name.key, name.value, name.token_readings,
+            name.verified_personal_full_name)) {
+      continue;
+    }
+    if (CountSurfaceOccurrences(conversion.value, name.value) != 1 ||
+        name.value_offset > conversion.value.size() ||
+        conversion.value.compare(name.value_offset, name.value.size(),
+                                 name.value) != 0 ||
+        name.key_offset > key.size() ||
+        key.compare(name.key_offset, name.key.size(), name.key) != 0) {
+      continue;
+    }
+    const size_t first = Util::CharsLen(
+        absl::string_view(conversion.value).substr(0, name.value_offset));
+    ranges.emplace_back(first, first + Util::CharsLen(name.value));
+  }
+  return ranges;
+}
+
 // Protect a single verified personal name with a natural proxy when the
 // selected source reading and surface are uniquely and positionally verified.
 // This never changes the original reading used for adoption and stale replies.
@@ -7924,7 +7955,7 @@ bool Session::MaybeScheduleZenzLiveCorrection(
   // the reading of that text: no placeholder and no name proxy. A manual
   // call for Zenz asks for Zenz's own text.
   pending_zenz_live_.verify =
-      config.use_zenz_verify_correction() && !forced &&
+      !forced &&
       pending_zenz_live_.chunk_readings.empty() &&
       protected_prompt.placeholder_count == 0 && !proper_name_proxy_active;
   pending_zenz_live_.keep_kanji_words =
@@ -8334,7 +8365,9 @@ bool Session::AdvancePendingZenzLiveCorrection(
       pending_zenz_live_.issued_at = now;
       pending_zenz_live_.submitted = true;
       pending_zenz_live_.poll_count = 0;
-      for (const auto& [first, second] : shown->user_ranges) {
+      const std::vector<std::pair<size_t, size_t>> protected_ranges =
+          ZenzVerifyProtectedRanges(*shown, pending_zenz_live_.key);
+      for (const auto& [first, second] : protected_ranges) {
         pending_zenz_live_.user_words.emplace_back(Util::Utf8SubString(
             shown->value, first, second - first));
       }
@@ -8342,7 +8375,7 @@ bool Session::AdvancePendingZenzLiveCorrection(
           pending_zenz_live_.mozc_value,
           ZenzConfidenceMarginFor(pending_zenz_live_.key,
                                   !pending_zenz_live_.left_context.empty()),
-          shown->user_ranges);
+          protected_ranges);
       return AdvanceZenzVerifyCorrection(command, refresh_output_on_submit);
     }
     // The check would not start from the text shown: Zenz writes its own.
@@ -8550,9 +8583,8 @@ bool Session::MaybeStartZenzVerifyOnSpace(
     commands::Command* command, const ConversionPreferences& preferences,
     const bool show_candidate_window) {
   const config::Config& config = context_->GetConfig();
-  if (!config.use_zenz_verify_correction() ||
-      !config.use_zenz_live_correction() || config.use_live_conversion() ||
-      zenz_verify_unsupported_) {
+  if (!config.use_zenz_live_correction() || config.use_live_conversion() ||
+      zenz_verify_unsupported_ || auto_converting_) {
     return false;
   }
   if (context_->state() != ImeContext::COMPOSITION) {
@@ -8619,13 +8651,15 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   pending.keep_kanji_words =
       Util::CharsLen(key) <= kZenzConfidenceShortKeyChars &&
       pending.left_context.empty();
-  for (const auto& [first, second] : mozc->user_ranges) {
+  const std::vector<std::pair<size_t, size_t>> protected_ranges =
+      ZenzVerifyProtectedRanges(*mozc, key);
+  for (const auto& [first, second] : protected_ranges) {
     pending.user_words.emplace_back(
         Util::Utf8SubString(mozc->value, first, second - first));
   }
   pending.verify_fixer.emplace(
       mozc->value, ZenzConfidenceMarginFor(key, !pending.left_context.empty()),
-      mozc->user_ranges);
+      protected_ranges);
   pending.issued_at = Clock::GetAbslTime();
   pending.pending = true;
   pending.submitted = true;
@@ -8695,7 +8729,8 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
       ZenzVerifyFixer::ConversionResult result;
       if (converted.has_value()) {
         result.value = converted->value;
-        result.protected_ranges = converted->user_ranges;
+        result.protected_ranges =
+            ZenzVerifyProtectedRanges(*converted, pending_zenz_live_.key);
         result.applied = outcome == SurfacePrefixOutcome::kApplied;
         result.kept_word = outcome == SurfacePrefixOutcome::kKeptWord;
       }
@@ -10189,7 +10224,11 @@ bool Session::InsertCharacter(commands::Command* command) {
   SetSessionState(ImeContext::COMPOSITION, context_.get());
   if (CanStartAutoConversion(key)) {
     CancelPendingLiveConversion();
-    return Convert(command);
+    // Zenz's check is for Space: the punctuation converts at once.
+    auto_converting_ = true;
+    const bool result = Convert(command);
+    auto_converting_ = false;
+    return result;
   }
 
   composition_holds_passive_suggestion_ = false;

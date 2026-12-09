@@ -164,6 +164,7 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_VARIABLE(live_conversion_protected_spans_);
   PEER_VARIABLE(zenz_live_corrector_);
   PEER_VARIABLE(pending_zenz_live_);
+  PEER_VARIABLE(zenz_verify_unsupported_);
   PEER_VARIABLE(zenz_feedback_store_);
   PEER_VARIABLE(pending_zenz_feedback_);
   PEER_VARIABLE(pending_direct_commit_learning_);
@@ -8643,8 +8644,8 @@ TEST_F(SessionTest,
   candidate->value = "愛";
 
   EXPECT_CALL(*converter, StartConversion(_, _))
-      .Times(1)
-      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+      // Once for the live conversion, once more for the check of it.
+      .WillRepeatedly(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   commands::Command command;
   InsertCharacterString("あい", "ai", &session, &command);
@@ -8735,8 +8736,8 @@ TEST_F(SessionTest,
   AddCandidate("あい", "愛", segment);
 
   EXPECT_CALL(*converter, StartConversion(_, _))
-      .Times(1)
-      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+      // Once for the live conversion, once more for the check of it.
+      .WillRepeatedly(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   commands::Command command;
   InsertCharacterString("あい", "ai", &session, &command);
@@ -9107,8 +9108,8 @@ TEST_F(SessionTest,
   AddCandidate("あい", "愛", segment);
 
   EXPECT_CALL(*converter, StartConversion(_, _))
-      .Times(1)
-      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+      // Once for the live conversion, once more for the check of it.
+      .WillRepeatedly(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   commands::Command command;
   InsertCharacterString("あい", "ai", &session, &command);
@@ -29725,7 +29726,6 @@ TEST_F(SessionTest, ZenzVerifyFixesLiveConversionAlongMozcPaths) {
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
   config.set_use_zenz_live_correction(true);
-  config.set_use_zenz_verify_correction(true);
   session.SetConfig(config);
   SetLongLiveConversion(&session_peer, 1);
 
@@ -29787,7 +29787,6 @@ TEST_F(SessionTest, ZenzVerifyKeepsMozcWhenZenzAgrees) {
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
   config.set_use_zenz_live_correction(true);
-  config.set_use_zenz_verify_correction(true);
   session.SetConfig(config);
   SetLongLiveConversion(&session_peer, 1);
   // Mozc already shows 愛うえお: nothing to fix.
@@ -29832,7 +29831,6 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceShowsTheFixedConversion) {
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(false);
   config.set_use_zenz_live_correction(true);
-  config.set_use_zenz_verify_correction(true);
   session.SetConfig(config);
 
   commands::Command command;
@@ -29890,7 +29888,6 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceKeyWhileWaitingActsOnComposition) {
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(false);
   config.set_use_zenz_live_correction(true);
-  config.set_use_zenz_verify_correction(true);
   session.SetConfig(config);
 
   commands::Command command;
@@ -29928,7 +29925,6 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceIsNotUsedInPasswordFields) {
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(false);
   config.set_use_zenz_live_correction(true);
-  config.set_use_zenz_verify_correction(true);
   session.SetConfig(config);
   SwitchInputFieldType(commands::Context::PASSWORD, &session);
   commands::Command command;
@@ -30310,9 +30306,12 @@ void ZenzReadingCorrectionSetupSession(
     }
   }
   EXPECT_CALL(*converter, StartConversion(_, _))
-      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+      .WillRepeatedly(DoAll(SetArgPointee<1>(segments), Return(true)));
   config.set_use_live_conversion(true);
   session->SetConfig(config);
+  // These tests are for Zenz's own text (free generation), which the check
+  // falls back to when the scorer does not answer checks.
+  peer->zenz_verify_unsupported_() = true;
   command->mutable_output()->Clear();
   ASSERT_TRUE(peer->MaybeStartLiveConversion(command));
   ASSERT_TRUE(command->output().zenz_live_correction_pending());

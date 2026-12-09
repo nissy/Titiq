@@ -60,6 +60,9 @@ struct ConversionForCheck {
   // user dictionary words, what Mozc learned from the user's choices, and a
   // pinned candidate.
   std::vector<std::pair<size_t, size_t>> user_ranges;
+  // The system dictionary's proper nouns in the first candidates, with their
+  // offsets (bytes) in the reading and in `value`.
+  std::vector<converter::ProperNounSpan> proper_nouns;
 };
 
 struct ConversionPreferences {

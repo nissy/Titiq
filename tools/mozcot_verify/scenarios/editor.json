@@ -513,9 +513,9 @@
   },
   {
     "name": "zenz_verify_fixes_live_text",
-    "description": "Zenz checks Mozc's live conversion and fixes it along Mozc's own paths (use_zenz_verify_correction): 方がこる becomes 肩がこる in the live text; Space brings back Mozc's text, as with Zenz's own text; Enter commits what is shown. Skipped when the runtime assets are not staged.",
+    "description": "Zenz checks Mozc's live conversion and fixes it along Mozc's own paths: 方がこる becomes 肩がこる in the live text; Space brings back Mozc's text, as with Zenz's own text; Enter commits what is shown. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],
-    "config": {"zenz": true, "zenz_verify": true, "live_conversion": true},
+    "config": {"zenz": true, "live_conversion": true},
     "steps": [
       {"type": "katagakoru"},
       {"wait_zenz": 15},
@@ -535,9 +535,9 @@
   },
   {
     "name": "zenz_verify_fixes_on_space",
-    "description": "With live conversion off, Space has Zenz check Mozc's conversion before it is shown (use_zenz_verify_correction): katagakoru converts to 肩がこる, not 方がこる; Enter commits it. Skipped when the runtime assets are not staged.",
+    "description": "With live conversion off, Space has Zenz check Mozc's conversion before it is shown: katagakoru converts to 肩がこる, not 方がこる; Enter commits it. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],
-    "config": {"zenz": true, "zenz_verify": true, "live_conversion": false},
+    "config": {"zenz": true, "live_conversion": false},
     "steps": [
       {"type": "katagakoru"},
       {"check": {"marked": "かたがこる"}, "label": "composition"},
