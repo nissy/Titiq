@@ -1,6 +1,7 @@
 #include "session/zenz_client_factory.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -16,6 +17,7 @@
 #include <thread>
 
 #include "absl/log/log.h"
+#include "absl/time/time.h"
 #include "base/file_util.h"
 #include "base/process.h"
 #include "base/system_util.h"
@@ -69,6 +71,33 @@ namespace {
 constexpr char kZenzRuntimeDirectory[] = "ZenzRuntime";
 constexpr char kZenzScorerExecutable[] = "mozc_zenz_scorer";
 constexpr auto kScorerLaunchThrottle = std::chrono::seconds(2);
+constexpr absl::Duration kScorerStartupTimeout = absl::Milliseconds(1500);
+
+std::string GetMacZenzScorerPath() {
+  return FileUtil::JoinPath({
+      SystemUtil::GetServerDirectory(),
+      kZenzRuntimeDirectory,
+      kZenzScorerExecutable,
+  });
+}
+
+// The scorer that the converter sends text to: the bundled one, which is
+// also the one it launches.
+std::string GetExpectedMacZenzScorerPath() {
+#if defined(MOZCOT_VERIFY_INSTANCE)
+  // The pre-install checkers start a scorer staged in their own run folder
+  // (live_editor_qa --zenz_runtime) and name it here, so the peer check still
+  // compares against the scorer actually serving the socket. The launch path
+  // stays the bundled one, which does not exist for these checkers, so they
+  // never start a scorer through the converter. Only this checker-only build
+  // reads the variable.
+  if (const char* const staged = std::getenv("MOZCOT_VERIFY_ZENZ_SCORER");
+      staged != nullptr && staged[0] == '/') {
+    return staged;
+  }
+#endif  // MOZCOT_VERIFY_INSTANCE
+  return GetMacZenzScorerPath();
+}
 
 bool LaunchMacZenzScorer() {
   // MozcConverter is normally a singleton, but several Zenz worker requests
@@ -84,11 +113,7 @@ bool LaunchMacZenzScorer() {
     return true;
   }
 
-  const std::string scorer_path = FileUtil::JoinPath({
-      SystemUtil::GetServerDirectory(),
-      kZenzRuntimeDirectory,
-      kZenzScorerExecutable,
-  });
+  const std::string scorer_path = GetMacZenzScorerPath();
 
   size_t pid = 0;
   // The converter may concurrently create IPC descriptors and set CLOEXEC
@@ -153,7 +178,8 @@ std::unique_ptr<ZenzClient> CreateLinuxZenzClientForTest(
 std::unique_ptr<ZenzClient> CreateZenzClient() {
 #if defined(__APPLE__) && TARGET_OS_OSX
   return std::make_unique<ZenzUnixSocketClient>(
-      ::mozc::zenz::GetZenzUnixSocketPath(), &LaunchMacZenzScorer);
+      ::mozc::zenz::GetZenzUnixSocketPath(), &LaunchMacZenzScorer,
+      kScorerStartupTimeout, GetExpectedMacZenzScorerPath());
 #elif defined(__linux__) && !defined(__ANDROID__)
   const std::string socket_path = ::mozc::zenz::GetZenzUnixSocketPath();
   if (socket_path.empty()) {

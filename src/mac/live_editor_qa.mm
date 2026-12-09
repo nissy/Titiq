@@ -1213,6 +1213,12 @@ int main(int argc, char **argv) {
     const std::string only = Flag(argc, argv, "only");
     const bool child = !Flag(argc, argv, "child").empty();
     g_zenz_runtime = Flag(argc, argv, "zenz_runtime");
+    if (!g_zenz_runtime.empty()) {
+      // The converter sends text only to this scorer (see
+      // session/zenz_client_factory.cc). Child processes inherit it.
+      setenv("MOZCOT_VERIFY_ZENZ_SCORER",
+             fs::absolute(fs::path(g_zenz_runtime) / "mozc_zenz_scorer").c_str(), 1);
+    }
     // --jobs=N runs up to N scenarios side by side (1 to 8, default 1).
     const std::string jobs_flag = Flag(argc, argv, "jobs");
     const int jobs = jobs_flag.empty() ? 1 : std::atoi(jobs_flag.c_str());

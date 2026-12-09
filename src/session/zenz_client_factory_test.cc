@@ -16,6 +16,8 @@
 
 #include <cerrno>
 #include <chrono>
+#include <climits>
+#include <cstdlib>
 #include <thread>
 #include <vector>
 
@@ -81,8 +83,15 @@ TEST(ZenzClientFactoryTest, CreatesCurrentPlatformClient) {
 // server directory to one that does not exist, so a conversion with nothing
 // listening fails at the launch, without starting any process.
 TEST(ZenzClientFactoryTest, TestsCannotReachInstalledScorer) {
-  EXPECT_NE(zenz::GetZenzUnixSocketDirectory().rfind("/tmp/mozc_zenz_", 0),
-            0);
+  // Neither the installed IME's endpoint nor the one it used before moving
+  // out of /tmp.
+  const std::string directory = zenz::GetZenzUnixSocketDirectory();
+  EXPECT_NE(directory.rfind("/tmp/mozc_zenz_", 0), 0);
+  char raw[PATH_MAX] = {};
+  ASSERT_GT(::confstr(_CS_DARWIN_USER_TEMP_DIR, raw, sizeof(raw)), 0);
+  char canonical[PATH_MAX] = {};
+  ASSERT_NE(::realpath(raw, canonical), nullptr);
+  EXPECT_NE(directory.rfind(std::string(canonical) + "/mozcot-", 0), 0);
   EXPECT_FALSE(
       FileUtil::DirectoryExists(SystemUtil::GetServerDirectory()).ok());
 
