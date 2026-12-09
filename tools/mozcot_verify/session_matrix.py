@@ -229,8 +229,11 @@ def run(scenario, binary, out, slot=None):
 
 
 def zenz_socket(slot):
-  # As zenz/zenz_unix_socket_path.cc names it in the checkers' build.
-  return Path(f'/tmp/mozcverify_zenz_{os.geteuid()}_{slot}/scorer.sock')
+  # As zenz/zenz_unix_socket_path.cc names it in the checkers' build: in the
+  # user's own temporary folder (confstr _CS_DARWIN_USER_TEMP_DIR).
+  temp = subprocess.run(['/usr/bin/getconf', 'DARWIN_USER_TEMP_DIR'], check=True,
+                        capture_output=True, text=True).stdout.strip()
+  return Path(os.path.realpath(temp)) / f'mozcot-verify-zenz-{slot}' / 'scorer.sock'
 
 
 def start_scorers(runtime, slots):
@@ -238,6 +241,10 @@ def start_scorers(runtime, slots):
   scorer = Path(runtime) / 'mozc_zenz_scorer'
   if not scorer.exists():
     sys.exit(f'no scorer in {runtime}')
+  # The converter sends text only to the scorer it expects
+  # (zenz_client_factory.cc); the checkers name the staged one, as
+  # live_editor_qa does. The cases' processes inherit it.
+  os.environ['MOZCOT_VERIFY_ZENZ_SCORER'] = os.path.realpath(scorer)
   started = time.time() - 1
   procs = []
   for slot in range(slots):
