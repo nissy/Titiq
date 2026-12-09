@@ -10,6 +10,11 @@ text up to there plus Zenz's character as a surface prefix. No IME involved.
 
   run.py --items=<items.json> --pr22=<results.json> --converter=<bin>
          --data=<mozc.data> --port=<llama-server port> --out=<dir> [--limit=N]
+  run.py ... --scorer-socket=<path>   (instead of --port)
+
+--scorer-socket checks through mozc_zenz_scorer built with
+--define=zenz_embedded_llama=1: one decode of the prompt and the sentence in
+the scorer's own process (zenz/zenz_wire_protocol.h, version 3).
 
 --items and --pr22 are a compare.zsh run's inputs/items.json and the
 candidate's results.json: the items measured are the short phrases and the
@@ -17,6 +22,8 @@ AJIMEE items that run measured with Zenz on, so the two compare one to one.
 """
 import argparse
 import json
+import socket
+import struct
 import statistics
 import subprocess
 import sys
@@ -116,6 +123,105 @@ class Zenz:
     timings = answer.get('timings', {})
     return steps, {'total': total, 'wall_ms': wall * 1000, 'prompt_ms': timings.get('prompt_ms', 0),
                    'predicted_ms': timings.get('predicted_ms', 0)}
+
+
+WIRE_MAGIC = 0x315A4E5A
+WIRE_VERSION_VERIFY = 3
+
+
+def decode_token_info(data):
+  """zenz/zenz_token_info.cc's encoding: [(bytes, logprob, [(bytes, logprob)])]."""
+  pos = 3
+  count = data[1] | (data[2] << 8)
+  if data[0] != 1:
+    raise RuntimeError('token info version')
+
+  def entry():
+    nonlocal pos
+    size = data[pos]
+    b = bytes(data[pos + 1:pos + 1 + size])
+    lp = struct.unpack_from('<f', data, pos + 1 + size)[0]
+    pos += 1 + size + 4
+    return b, lp
+
+  tokens = []
+  for _ in range(count):
+    b, lp = entry()
+    alts = data[pos]
+    pos += 1
+    tokens.append((b, lp, [entry() for _ in range(alts)]))
+  if pos != len(data):
+    raise RuntimeError('token info trailing bytes')
+  return tokens
+
+
+class ScorerZenz:
+  """Zenz through mozc_zenz_scorer's sentence check (one decode)."""
+
+  def __init__(self, socket_path):
+    self.path = socket_path
+    self.generation = 0
+
+  def request(self, prompt, sentence):
+    self.generation += 1
+    p, s = prompt.encode(), sentence.encode()
+    msg = struct.pack('<IHHIIII', WIRE_MAGIC, WIRE_VERSION_VERIFY, 1, self.generation,
+                      10000, 0, len(p)) + struct.pack('<I', len(s)) + p + s
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+      c.settimeout(30)
+      c.connect(self.path)
+      c.sendall(msg)
+      buf = b''
+      while True:
+        chunk = c.recv(65536)
+        if not chunk:
+          break
+        buf += chunk
+    (magic, version, kind, generation, status, latency, value_size,
+     debug_size) = struct.unpack_from('<IHHIIIII', buf, 0)
+    if magic != WIRE_MAGIC or generation != self.generation:
+      raise RuntimeError('bad scorer response')
+    if version != WIRE_VERSION_VERIFY:
+      raise RuntimeError(f'scorer answered version {version}: '
+                         f'{buf[28:28 + debug_size].decode(errors="replace")}')
+    info_size = struct.unpack_from('<I', buf, 28)[0]
+    at = 32 + value_size
+    debug = buf[at:at + debug_size].decode(errors='replace')
+    if status != 0:
+      raise RuntimeError(f'scorer verify failed: {debug}')
+    info = buf[at + debug_size:at + debug_size + info_size]
+    fields = dict(kv.split('=') for kv in debug.split()[1:])
+    return decode_token_info(info), latency, fields
+
+  def verify(self, prompt, sentence):
+    t = time.perf_counter()
+    tokens, _, fields = self.request(prompt, sentence)
+    wall = time.perf_counter() - t
+    target = sentence.encode()
+    steps, pos = [], 0
+    for b, lp, top in tokens[:-1]:
+      steps.append({'pos': pos, 'bytes': b, 'logprob': lp, 'top': top})
+      pos += len(b)
+    if pos != len(target):
+      raise RuntimeError(f'scorer tokens do not spell {sentence!r}')
+    # As llama-server's grammar run: the sentence's tokens, then the end.
+    total = sum(s['logprob'] for s in steps) + tokens[-1][1]
+    return steps, {'total': total, 'wall_ms': wall * 1000,
+                   'prompt_ms': int(fields.get('decode_us', 0)) / 1000, 'predicted_ms': 0,
+                   'reused': int(fields.get('reused', 0))}
+
+  def digits_after(self, prompt, text):
+    """As the grammar [0-9]* [^0-9] at temperature 0: the best token that is
+    not the end, while it is a digit."""
+    digits = ''
+    for _ in range(12):
+      tokens, _, _ = self.request(prompt, text + digits)
+      best = next((b for b, _ in tokens[-1][2] if b), b'')
+      ch = best.decode('utf-8', errors='ignore')
+      if not (len(ch) == 1 and ch.isascii() and ch.isdigit()):
+        break
+      digits += ch
+    return digits
 
 
 def nfkc(b):
@@ -289,7 +395,8 @@ def main():
   ap.add_argument('--pr22', required=True)
   ap.add_argument('--converter', required=True)
   ap.add_argument('--data', required=True)
-  ap.add_argument('--port', type=int, required=True)
+  ap.add_argument('--port', type=int, default=0)
+  ap.add_argument('--scorer-socket', default='')
   ap.add_argument('--out', required=True)
   ap.add_argument('--limit', type=int, default=0)
   ap.add_argument('--score-check', nargs='?', const='step', default='',
@@ -321,17 +428,20 @@ def main():
   }
   if args.limit:
     groups = {g: ids[:args.limit] for g, ids in groups.items()}
-  conv, zenz = Converter(args.converter, args.data), Zenz(args.port)
+  conv = Converter(args.converter, args.data)
+  zenz = ScorerZenz(args.scorer_socket) if args.scorer_socket else Zenz(args.port)
   log = {k: [] for k in ('mozc_total_us', 'fix_total_us', 'constrain_us', 'verify_wall_ms',
-                         'verify_server_ms')}
+                         'verify_server_ms', 'item_wall_ms')}
   out = Path(args.out)
   out.mkdir(parents=True, exist_ok=True)
   records = {}
   for group, ids in groups.items():
     for n, item_id in enumerate(ids):
       it = items[item_id]
+      started = time.perf_counter()
       rec = correct(it, conv, zenz, log, args.score_check, args.numbers,
                     args.keep_kanji_words)
+      log['item_wall_ms'].append((time.perf_counter() - started) * 1000)
       rec['group'] = group
       rec['ok_mozc'] = mozcot_eval.judge(it['command'], it['expected'], rec['mozc'])
       rec['ok_proto'] = mozcot_eval.judge(it['command'], it['expected'], rec['final'])
@@ -364,7 +474,8 @@ def main():
                f' (events {sum(r["no_path_top"] for r in rs)}); rewriter broke prefix: '
                f'{sum(r["rewriter_broke"] for r in rs)}')
   for k, unit in (('mozc_total_us', 'us'), ('fix_total_us', 'us'), ('constrain_us', 'us'),
-                  ('verify_wall_ms', 'ms'), ('verify_server_ms', 'ms')):
+                  ('verify_wall_ms', 'ms'), ('verify_server_ms', 'ms'),
+                  ('item_wall_ms', 'ms')):
     v = log[k]
     lines.append(f'{k}: n={len(v)} p50={pctl(v, .5):.1f}{unit} p95={pctl(v, .95):.1f}{unit} '
                  f'max={max(v) if v else 0:.1f}{unit}')
