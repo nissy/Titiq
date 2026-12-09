@@ -826,6 +826,10 @@ void ApplyConfig(NSDictionary *c) {
       g_config.set_use_zenz_continuation_prediction(on);
     } else if (k == "live_conversion") {
       g_config.set_use_live_conversion(on);
+    } else if (k == "live_conversion_delay_msec") {
+      // As typed text waits before live conversion shows it; the checker's
+      // own default is 180.
+      g_config.set_live_conversion_delay_msec([c[name] intValue]);
     } else if (k == "spelling_correction") {
       g_config.set_use_spelling_correction(on);
     } else if (k == "learn_typing_corrections") {

@@ -32,8 +32,11 @@
 #include "session/session.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -136,6 +139,25 @@ void ZenzDebugOutput(absl::string_view message) {
   w.push_back(L'\n');
   ::OutputDebugStringW(w.c_str());
 }
+#elif defined(MOZCOT_VERIFY_INSTANCE)
+// Checker builds only: the same lines, with the time in microseconds, go to
+// the file MOZCOT_VERIFY_ZENZ_TRACE names, for measuring when Zenz starts,
+// what it is asked and what is dropped. The lines never carry typed text.
+void ZenzDebugOutput(absl::string_view message) {
+  static FILE* const file = [] {
+    const char* const path = std::getenv("MOZCOT_VERIFY_ZENZ_TRACE");
+    return path != nullptr && path[0] == '/' ? std::fopen(path, "a") : nullptr;
+  }();
+  if (file == nullptr) {
+    return;
+  }
+  const int64_t usec = std::chrono::duration_cast<std::chrono::microseconds>(
+                           std::chrono::steady_clock::now().time_since_epoch())
+                           .count();
+  std::fprintf(file, "%lld %.*s\n", static_cast<long long>(usec),
+               static_cast<int>(message.size()), message.data());
+  std::fflush(file);
+}
 #else
 void ZenzDebugOutput(absl::string_view) {}
 #endif
@@ -204,12 +226,14 @@ constexpr uint32_t kDefaultLiveConversionMinKeyLength = 2;
 constexpr uint32_t kMinLiveConversionMinKeyLength = 1;
 constexpr uint32_t kMaxLiveConversionMinKeyLength = 20;
 
-// Live conversion shows Mozc's text this long before Zenz is asked to check
-// it. Fixed since the free-generation correction went away, at the default
-// the setting had (zenz_live_correction_delay_msec).
-constexpr uint32_t kZenzLiveCorrectionDelayMsec = 700;
+// How long after live conversion shows Mozc's text Zenz is asked to check it:
+// at once. A check takes a few milliseconds and the next key drops it, so
+// waiting saves little and only delays the fix.
+constexpr uint32_t kZenzLiveCorrectionDelayMsec = 0;
 constexpr uint32_t kDefaultZenzLiveCorrectionTimeoutMsec = 180;
-constexpr uint32_t kDefaultZenzLiveCorrectionPollMsec = 24;
+// How often the session asks for Zenz's answer while it waits: often, as a
+// check answers in a few milliseconds and asking costs next to nothing.
+constexpr uint32_t kDefaultZenzLiveCorrectionPollMsec = 4;
 // Space with live conversion off waits this long at most for Zenz's check
 // before it shows Mozc's conversion, asking again every few milliseconds.
 constexpr uint32_t kZenzVerifyOnSpaceWaitMsec = 80;
@@ -2375,6 +2399,7 @@ bool Session::TestSendKey(commands::Command* command) {
 }
 
 bool Session::SendKey(commands::Command* command) {
+  ZenzDebugOutput("[key]");
   // A new physical key always invalidates a suspended macro, including a
   // reconversion continuation that has not reached the TSF callback yet.
   ++command_sequence_generation_;
@@ -5450,6 +5475,14 @@ void Session::CancelPendingZenzLiveCorrection() {
 }
 
 void Session::ClearZenzLiveCorrectionState() {
+  if (pending_zenz_live_.pending) {
+    ZenzDebugOutput(absl::StrCat(
+        "[zenz] dropped generation=", pending_zenz_live_.generation,
+        " verifies=",
+        pending_zenz_live_.verify_fixer
+            ? pending_zenz_live_.verify_fixer->verifies()
+            : 0));
+  }
   ++zenz_live_generation_;
   pending_zenz_live_ = PendingZenzLiveCorrection();
 
@@ -5635,7 +5668,17 @@ void Session::AttachZenzLiveCorrectionStartCallback(
       pending_zenz_live_.generation);
   session_command->set_live_conversion_key(pending_zenz_live_.key);
 
-  callback->set_delay_millisec(kZenzLiveCorrectionDelayMsec);
+  uint32_t delay_msec = kZenzLiveCorrectionDelayMsec;
+#if defined(MOZCOT_VERIFY_INSTANCE)
+  // Checker builds only: another wait, to measure it.
+  if (const char* const value = std::getenv("MOZCOT_VERIFY_ZENZ_DELAY_MSEC");
+      value != nullptr && value[0] >= '0' && value[0] <= '9') {
+    delay_msec = static_cast<uint32_t>(std::strtoul(value, nullptr, 10));
+  }
+#endif  // MOZCOT_VERIFY_INSTANCE
+  ZenzDebugOutput(absl::StrCat("[zenz] scheduled delay_msec=", delay_msec,
+                               " generation=", pending_zenz_live_.generation));
+  callback->set_delay_millisec(delay_msec);
 }
 
 void Session::AttachZenzLiveCorrectionPollCallback(
@@ -6019,6 +6062,12 @@ bool Session::AdvancePendingZenzLiveCorrection(
         " timeout=", ZenzBool(response->timeout),
         " generation=", response->generation,
         " ", ZenzRedactedTextStats("debug", response->debug)));
+#if defined(MOZCOT_VERIFY_INSTANCE)
+    // The scorer's own figures (token counts and decode time), no text.
+    if (absl::StartsWith(response->debug, "verify ")) {
+      ZenzDebugOutput(absl::StrCat("[zenz] scorer ", response->debug));
+    }
+#endif  // MOZCOT_VERIFY_INSTANCE
 
     if (!response->ok && response->debug == "socket_verify_unsupported") {
       zenz_verify_unsupported_ = true;
@@ -6272,6 +6321,9 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
     request.timeout_msec = GetZenzLiveCorrectionTimeoutMsec(config);
     request.verify = true;
     request.verify_target = step.text;
+    ZenzDebugOutput(absl::StrCat("[zenz] verify submit generation=",
+                                 pending_zenz_live_.generation,
+                                 " space=", ZenzBool(pending_zenz_live_.space)));
     EnsureZenzLiveCorrector()->Submit(std::move(request));
 
     if (pending_zenz_live_.space) {

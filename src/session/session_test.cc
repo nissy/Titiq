@@ -4343,7 +4343,7 @@ TEST_F(SessionTest,
   EXPECT_TRUE(EnsurePreedit("あ", command));
 }
 
-TEST_F(SessionTest, ZenzLiveCorrectionStartsAfterFixedDelay) {
+TEST_F(SessionTest, ZenzLiveCorrectionStartsAtOnce) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
 
@@ -4384,9 +4384,8 @@ TEST_F(SessionTest, ZenzLiveCorrectionStartsAfterFixedDelay) {
   ASSERT_TRUE(command.output().callback().has_session_command());
   EXPECT_EQ(command.output().callback().session_command().type(),
             commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
-  ASSERT_TRUE(command.output().callback().has_delay_millisec());
-  // kZenzLiveCorrectionDelayMsec in session.cc.
-  EXPECT_EQ(command.output().callback().delay_millisec(), 700);
+  // kZenzLiveCorrectionDelayMsec in session.cc: no wait.
+  EXPECT_EQ(command.output().callback().delay_millisec(), 0);
 }
 
 TEST_F(SessionTest,
