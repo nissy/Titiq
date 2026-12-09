@@ -3400,12 +3400,6 @@ bool Session::SendKeyCompositionState(const commands::KeyEvent& binding_key,
     return DoNothing(command);
   }
 
-  // Live conversion: Space walks the list that is on screen, as Tab does.
-  if (live_conversion_pending_ && has_visible_suggestion &&
-      command_sequence.size() == 1 && command_sequence.front() == "Convert") {
-    command_sequence = {"PredictAndConvert"};
-  }
-
   return ExecuteCommandSequence(command_sequence, command);
 }
 
@@ -3458,11 +3452,6 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
          suggestion_sequence.front() == "PredictAndConvert")) {
       command_sequence = std::move(suggestion_sequence);
       result = true;
-    } else if (result && command_sequence.size() == 1 &&
-               command_sequence.front() == "ConvertNext") {
-      // Space walks the list that is on screen, as Tab does. → and ← then
-      // turn to the segments (see LeavePredictionForSegments).
-      command_sequence = {"PredictAndConvert"};
     }
   }
 
@@ -4671,6 +4660,32 @@ bool ShouldHoldSuggestionForPendingRoman(
   }
 
   return pending_length > kMaxPendingRomanLengthForSuggestionRefresh;
+}
+
+// A reading that ends in one unresolved "n" after a fixed reading (にほ + n).
+// Live conversion converts it as ん (日本), so the suggestions must come from
+// the same reading; a list held from にほ would offer 二歩 under 日本, and
+// Space would walk into it. Returns the composer with that "n" resolved to
+// ん, to generate suggestions from; the composer being edited keeps its "n",
+// so a following vowel still makes な.
+std::optional<composer::Composer> ResolveLoneTrailingN(
+    const composer::Composer& composer) {
+  if (composer.GetPendingRomanInputLength() != 1 ||
+      composer.IsPendingRomanInputAtCompositionStart()) {
+    return std::nullopt;
+  }
+  const std::string raw = composer.GetRawString();
+  if (raw.empty() || raw.back() != 'n') {
+    return std::nullopt;
+  }
+  composer::Composer resolved = composer;
+  resolved.InsertCharacter("n");
+  // Only when the table really turns "nn" into the ん the conversion uses.
+  if (resolved.GetPendingRomanInputLength() != 0 ||
+      resolved.GetQueryForPrediction() != composer.GetQueryForConversion()) {
+    return std::nullopt;
+  }
+  return resolved;
 }
 
 bool IsPendingRomanSuggestionHoldKey(const commands::KeyEvent& key) {
@@ -9500,6 +9515,15 @@ bool Session::InsertCharacter(commands::Command* command) {
       }
     }
 
+    // With live conversion a lone trailing "n" already reads as ん in the
+    // text, so the list is refreshed for that reading instead of held.
+    if (should_hold_pending_roman_suggestion &&
+        context_->GetConfig().use_live_conversion() &&
+        ResolveLoneTrailingN(composer_after_insert_for_suggestion)
+            .has_value()) {
+      should_hold_pending_roman_suggestion = false;
+    }
+
     // When a registered CANDIDATE_ONLY token becomes exact, the previous
     // Japanese suggestion is no longer the right list. Refresh *once* for the
     // whole raw token. Ordinary pending-Roman HOLD remains unchanged, and the
@@ -10662,6 +10686,14 @@ bool Session::AttachLiveConversionSuggestionCandidateWindow(
   }
   suggestion_context->set_state(ImeContext::COMPOSITION);
 
+  // Suggest from the reading the live conversion shows: a lone trailing "n"
+  // counts as ん. The stored context keeps the composer as typed.
+  const std::optional<composer::Composer> resolved_composer =
+      ResolveLoneTrailingN(suggestion_context->composer());
+  const composer::Composer& suggestion_composer =
+      resolved_composer.has_value() ? *resolved_composer
+                                    : suggestion_context->composer();
+
   bool has_suggestion = false;
   if (input.has_request_suggestion() &&
       input.type() == commands::Input::SEND_KEY) {
@@ -10670,11 +10702,10 @@ bool Session::AttachLiveConversionSuggestionCandidateWindow(
     conversion_preferences.request_suggestion = input.request_suggestion();
     has_suggestion =
         suggestion_context->mutable_converter()->SuggestWithPreferences(
-            suggestion_context->composer(), input.context(),
-            conversion_preferences);
+            suggestion_composer, input.context(), conversion_preferences);
   } else {
     has_suggestion = suggestion_context->mutable_converter()->Suggest(
-        suggestion_context->composer(), input.context());
+        suggestion_composer, input.context());
   }
 
   if (!has_suggestion) {

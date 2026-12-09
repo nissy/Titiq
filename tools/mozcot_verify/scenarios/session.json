@@ -36,14 +36,14 @@
   },
   {
     "name": "typo_learning",
-    "description": "Offered second (Space walks the suggestion list, where it is the second row), first by itself after two picks; independent of the suggestion settings.",
+    "description": "Offered second, first by itself after two picks; independent of the suggestion settings.",
     "variants": {"suggest_off": {"suggest": false}, "suggest_on": {"suggest": true}},
     "steps": [
       {"type": "arigatpu"},
-      {"key": "Space"}, {"key": "Space"},
+      {"key": "Space"},
       {"check": {"focused": "ありがとう", "correction": ["TYPING_CORRECTION"]}, "label": "offered second"},
       {"key": "Enter"},
-      {"type": "arigatpu"}, {"key": "Space"}, {"key": "Space"}, {"key": "Enter"},
+      {"type": "arigatpu"}, {"key": "Space"}, {"key": "Enter"},
       {"type": "arigatpu"},
       {"check": {"marked": "ありがとう", "correction": ["ありがtぷ>ありがとう:TYPING_CORRECTION"]}, "label": "first by itself"},
       {"key": "Enter"},
@@ -53,7 +53,7 @@
   {
     "name": "typo_one_pick_not_enough",
     "steps": [
-      {"type": "arigatpu"}, {"key": "Space"}, {"key": "Space"}, {"key": "Enter"},
+      {"type": "arigatpu"}, {"key": "Space"}, {"key": "Enter"},
       {"type": "arigatpu"},
       {"check": {"correction": []}, "label": "still not first"}
     ]

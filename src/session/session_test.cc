@@ -6588,15 +6588,15 @@ TEST_F(SessionTest, LiveConversionAttachesPassiveSuggestionCandidateWindow) {
   EXPECT_EQ(command.output().candidate_window().candidate(1).value(),
             "ありがたい");
 
-  // Space walks the list that is on screen, as Tab does: the first Space
-  // selects its first row and the next one moves down.  Neither predicts again.
+  // Tab walks the list that is on screen: the first Tab selects its first
+  // row and the next one moves down.  Neither predicts again.
   Mock::VerifyAndClearExpectations(converter.get());
   EXPECT_CALL(*converter, StartPrediction(_, _)).Times(0);
   EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
       .Times(0);
 
   command.Clear();
-  EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
+  EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::TAB, &session, &command));
   EXPECT_FALSE(session_peer.live_conversion_active_());
   EXPECT_FALSE(command.output().live_conversion());
   EXPECT_PREEDIT("ありがとう", command);
@@ -6604,7 +6604,7 @@ TEST_F(SessionTest, LiveConversionAttachesPassiveSuggestionCandidateWindow) {
   EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
 
   command.Clear();
-  EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
+  EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::TAB, &session, &command));
   EXPECT_PREEDIT("ありがたい", command);
 
   // → leaves the list for the ordinary conversion of the reading, with the
@@ -6625,6 +6625,75 @@ TEST_F(SessionTest, LiveConversionAttachesPassiveSuggestionCandidateWindow) {
   command.Clear();
   EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
   EXPECT_PREEDIT("阿", command);
+}
+
+TEST_F(SessionTest, LiveConversionSpaceConvertsTheTextNotThePredictions) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(true);
+  config.set_live_conversion_delay_msec(0);
+  config.set_live_conversion_min_key_length(1);
+  config.set_session_keymap(config::Config::MSIME);
+  session.SetConfig(config);
+
+  Segments live_segments;
+  Segment* live_segment = live_segments.add_segment();
+  live_segment->set_key("あ");
+  AddCandidate("あ", "亜", live_segment);
+  AddCandidate("あ", "阿", live_segment);
+
+  Segments suggestion_segments;
+  Segment* suggestion_segment = suggestion_segments.add_segment();
+  suggestion_segment->set_key("あ");
+  AddCandidate("あ", "ありがとう", suggestion_segment);
+  AddCandidate("あ", "ありがたい", suggestion_segment);
+
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .Times(1)
+      .WillOnce(DoAll(SetArgPointee<1>(live_segments), Return(true)));
+  EXPECT_CALL(*converter, StartPrediction(_, _))
+      .Times(1)
+      .WillOnce(DoAll(SetArgPointee<1>(suggestion_segments), Return(true)));
+
+  commands::Command command;
+  InsertCharacterString("あ", "a", &session, &command);
+
+  EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+  EXPECT_TRUE(session_peer.live_conversion_active_());
+  EXPECT_TRUE(command.output().live_conversion());
+  EXPECT_TRUE(EnsurePreedit("亜", command));
+  ASSERT_TRUE(command.output().has_candidate_window());
+  EXPECT_EQ(command.output().candidate_window().category(),
+            commands::SUGGESTION);
+  EXPECT_FALSE(command.output().candidate_window().has_focused_index());
+  ASSERT_EQ(command.output().candidate_window().candidate_size(), 2);
+  EXPECT_EQ(command.output().candidate_window().candidate(0).value(),
+            "ありがとう");
+  EXPECT_EQ(command.output().candidate_window().candidate(1).value(),
+            "ありがたい");
+
+  // Space is conversion: it moves to the next candidate of the text and
+  // never into the predictions listed under it.
+  Mock::VerifyAndClearExpectations(converter.get());
+  EXPECT_CALL(*converter, StartPrediction(_, _)).Times(0);
+  EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
+      .Times(0);
+
+  command.Clear();
+  EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
+  EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+  EXPECT_PREEDIT("阿", command);
+  ASSERT_TRUE(command.output().has_candidate_window());
+  EXPECT_EQ(command.output().candidate_window().category(),
+            commands::CONVERSION);
+  EXPECT_EQ(command.output().candidate_window().candidate(0).value(), "亜");
 }
 
 TEST_F(SessionTest,
@@ -6904,6 +6973,158 @@ TEST_F(SessionTest,
   ASSERT_EQ(command.output().candidate_window().candidate_size(), 1);
   EXPECT_EQ(command.output().candidate_window().candidate(0).value(),
             "resolved suggestion");
+}
+
+// Live conversion reads a lone trailing "n" as ん (あ + n shows 案), so the
+// suggestions are made again from あん instead of held from あ. The composer
+// keeps its "n": a following vowel still makes な.
+TEST_F(SessionTest, LoneTrailingNRefreshesSuggestionAsResolved) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_preedit_method(config::Config::ROMAN);
+  config.set_use_live_conversion(true);
+  config.set_live_conversion_delay_msec(0);
+  config.set_live_conversion_min_key_length(2);
+  config.set_use_zenz_live_correction(false);
+  config.set_session_keymap(config::Config::MSIME);
+  session.SetConfig(config);
+
+  std::vector<std::string> prediction_keys;
+  EXPECT_CALL(*converter, StartPrediction(_, _))
+      .WillRepeatedly(
+          [&prediction_keys](const ConversionRequest& request,
+                             Segments* segments) {
+            prediction_keys.push_back(std::string(request.key()));
+            segments->Clear();
+            Segment* segment = segments->add_segment();
+            segment->set_key(request.key());
+            AddCandidate(request.key(),
+                         absl::StrCat("suggestion for ", request.key()),
+                         segment);
+            return true;
+          });
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly([](const ConversionRequest& request,
+                         Segments* segments) {
+        segments->Clear();
+        Segment* segment = segments->add_segment();
+        segment->set_key(request.key());
+        AddCandidate(request.key(), absl::StrCat("live ", request.key()),
+                     segment);
+        return true;
+      });
+
+  commands::Command command;
+  ASSERT_TRUE(SendKey("a", &session, &command));
+  ASSERT_TRUE(command.output().has_candidate_window());
+  EXPECT_EQ(command.output().candidate_window().candidate(0).value(),
+            "suggestion for あ");
+
+  command.Clear();
+  ASSERT_TRUE(SendKey("n", &session, &command));
+  // The composer still holds the unresolved "n".
+  EXPECT_EQ(session.context().composer().GetPendingRomanInputLength(), 1);
+  EXPECT_EQ(session.context().composer().GetQueryForPrediction(), "あ");
+  ASSERT_FALSE(prediction_keys.empty());
+  EXPECT_EQ(prediction_keys.back(), "あん");
+  ASSERT_TRUE(command.output().has_candidate_window());
+  ASSERT_EQ(command.output().candidate_window().candidate_size(), 1);
+  EXPECT_EQ(command.output().candidate_window().candidate(0).value(),
+            "suggestion for あん");
+  EXPECT_FALSE(command.output().candidate_window().has_focused_index());
+
+  // The list on screen is the one Tab walks.
+  command.Clear();
+  ASSERT_TRUE(SendKey("Tab", &session, &command));
+  ASSERT_TRUE(command.output().has_candidate_window());
+  EXPECT_EQ(GetComposition(command), "suggestion for あん");
+
+  // A vowel after the "n" makes な, not んあ.
+  command.Clear();
+  ASSERT_TRUE(SendKey("Escape", &session, &command));
+  command.Clear();
+  ASSERT_TRUE(SendKey("Escape", &session, &command));
+  command.Clear();
+  ASSERT_TRUE(SendKey("a", &session, &command));
+  command.Clear();
+  ASSERT_TRUE(SendKey("n", &session, &command));
+  command.Clear();
+  ASSERT_TRUE(SendKey("a", &session, &command));
+  EXPECT_EQ(session.context().composer().GetQueryForConversion(), "あな");
+  EXPECT_EQ(prediction_keys.back(), "あな");
+}
+
+// A consonant other than a lone "n" still holds the list (no flicker).
+TEST_F(SessionTest, TrailingConsonantAfterNStillHoldsSuggestion) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_preedit_method(config::Config::ROMAN);
+  config.set_use_live_conversion(true);
+  config.set_live_conversion_delay_msec(0);
+  config.set_live_conversion_min_key_length(2);
+  config.set_use_zenz_live_correction(false);
+  config.set_session_keymap(config::Config::MSIME);
+  session.SetConfig(config);
+
+  std::vector<std::string> prediction_keys;
+  EXPECT_CALL(*converter, StartPrediction(_, _))
+      .WillRepeatedly(
+          [&prediction_keys](const ConversionRequest& request,
+                             Segments* segments) {
+            prediction_keys.push_back(std::string(request.key()));
+            segments->Clear();
+            Segment* segment = segments->add_segment();
+            segment->set_key(request.key());
+            AddCandidate(request.key(),
+                         absl::StrCat("suggestion for ", request.key()),
+                         segment);
+            return true;
+          });
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly([](const ConversionRequest& request,
+                         Segments* segments) {
+        segments->Clear();
+        Segment* segment = segments->add_segment();
+        segment->set_key(request.key());
+        AddCandidate(request.key(), absl::StrCat("live ", request.key()),
+                     segment);
+        return true;
+      });
+
+  commands::Command command;
+  ASSERT_TRUE(SendKey("a", &session, &command));
+  command.Clear();
+  ASSERT_TRUE(SendKey("k", &session, &command));
+  EXPECT_EQ(prediction_keys.back(), "あ");
+  ASSERT_TRUE(command.output().has_candidate_window());
+  EXPECT_EQ(command.output().candidate_window().candidate(0).value(),
+            "suggestion for あ");
+
+  // あ + n + g: the ん is fixed and "g" is pending; the あん list is held.
+  command.Clear();
+  ASSERT_TRUE(SendKey("Backspace", &session, &command));
+  command.Clear();
+  ASSERT_TRUE(SendKey("n", &session, &command));
+  const size_t count = prediction_keys.size();
+  EXPECT_EQ(prediction_keys.back(), "あん");
+  command.Clear();
+  ASSERT_TRUE(SendKey("g", &session, &command));
+  EXPECT_EQ(prediction_keys.size(), count);
+  ASSERT_TRUE(command.output().has_candidate_window());
+  EXPECT_EQ(command.output().candidate_window().candidate(0).value(),
+            "suggestion for あん");
 }
 
 TEST_F(SessionTest,
