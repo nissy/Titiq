@@ -48,3 +48,23 @@ mozc_cc_test(
         "//testing:gunit_main",
     ],
 )
+
+mozc_cc_library(
+    name = "token_info",
+    srcs = ["zenz_token_info.cc"],
+    hdrs = ["zenz_token_info.h"],
+    visibility = [
+        "//session:__pkg__",
+        "//zenz_scorer:__pkg__",
+    ],
+)
+
+mozc_cc_test(
+    name = "zenz_token_info_test",
+    size = "small",
+    srcs = ["zenz_token_info_test.cc"],
+    deps = [
+        ":token_info",
+        "//testing:gunit_main",
+    ],
+)

@@ -9320,6 +9320,103 @@ TEST_F(SessionTest, StrictReadingOffDoesNotReverseZenzCandidate) {
   EXPECT_TRUE(command.output().zenz_live_correction_applied());
 }
 
+namespace {
+
+// Composes うつだ, shown by Mozc as 鬱だ, with a Zenz request pending.
+void StartZenzForUtsuda(Session* session, SessionTestPeer* peer,
+                        const std::shared_ptr<MockConverter>& converter,
+                        commands::Command* command,
+                        const std::function<void(absl::string_view,
+                                                 absl::string_view, Session*,
+                                                 commands::Command*)>& insert) {
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_live_conversion_delay_msec(0);
+  config.set_zenz_live_correction_delay_msec(1000);
+  config.set_defer_live_conversion_display_until_zenz_result(true);
+  config.set_use_zenz_live_correction(true);
+  config.set_use_zenz_strict_reading_preservation(false);
+  config.set_zenz_live_correction_min_key_length(2);
+  session->SetConfig(config);
+
+  Segments segments;
+  Segment* segment = segments.add_segment();
+  segment->set_key("うつだ");
+  AddCandidate("うつだ", "鬱だ", segment);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .Times(1)
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  insert("うつだ", "utsuda", session, command);
+  config.set_use_live_conversion(true);
+  session->SetConfig(config);
+  command->mutable_output()->Clear();
+  ASSERT_TRUE(peer->MaybeStartLiveConversion(command));
+  ASSERT_TRUE(command->output().zenz_live_correction_pending());
+}
+
+// Zenz's うつだ, where it chose う over 鬱 by |margin| (natural log).
+ZenzLiveResponse UtsudaResponse(float margin) {
+  ZenzLiveResponse response;
+  response.ok = true;
+  response.value = "うつだ";
+  auto token = [](const char* bytes, float logprob,
+                  std::vector<zenz::ZenzTokenAlternative> top) {
+    zenz::ZenzTokenInfo info;
+    info.bytes = bytes;
+    info.logprob = logprob;
+    info.top = std::move(top);
+    return info;
+  };
+  response.tokens = {
+      token("う", -0.5f, {{"う", -0.5f}, {"鬱", -0.5f - margin}}),
+      token("つ", -0.01f, {{"つ", -0.01f}}),
+      token("だ", -0.01f, {{"だ", -0.01f}}),
+      token("", -0.01f, {{"", -0.01f}})};
+  return response;
+}
+
+}  // namespace
+
+TEST_F(SessionTest, ZenzGuessKeepsMozcConversion) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  StartZenzForUtsuda(&session, &peer, converter, &command,
+                     [this](absl::string_view key, absl::string_view romaji,
+                            Session* session, commands::Command* command) {
+                       InsertCharacterString(key, romaji, session, command);
+                     });
+  // A short reading with nothing before it needs a margin of 2.
+  command.Clear();
+  ASSERT_TRUE(
+      peer.ApplyZenzLiveCorrectionResult(UtsudaResponse(1.2f), &command));
+  EXPECT_PREEDIT("鬱だ", command);
+  EXPECT_FALSE(command.output().zenz_live_correction_applied());
+}
+
+TEST_F(SessionTest, ZenzConfidentCorrectionIsShown) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  StartZenzForUtsuda(&session, &peer, converter, &command,
+                     [this](absl::string_view key, absl::string_view romaji,
+                            Session* session, commands::Command* command) {
+                       InsertCharacterString(key, romaji, session, command);
+                     });
+  command.Clear();
+  ASSERT_TRUE(
+      peer.ApplyZenzLiveCorrectionResult(UtsudaResponse(2.5f), &command));
+  EXPECT_PREEDIT("うつだ", command);
+  EXPECT_TRUE(command.output().zenz_live_correction_applied());
+}
+
 TEST_F(SessionTest, StrictReadingOnRejectsOmittedPrefix) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);

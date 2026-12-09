@@ -1,6 +1,7 @@
 #ifndef MOZC_SESSION_ZENZ_UNIX_SOCKET_CLIENT_H_
 #define MOZC_SESSION_ZENZ_UNIX_SOCKET_CLIENT_H_
 
+#include <atomic>
 #include <functional>
 #include <string>
 
@@ -55,6 +56,10 @@ class ZenzUnixSocketClient final : public ZenzClient {
   const CancellableScorerLauncher cancellable_scorer_launcher_;
   const absl::Duration startup_timeout_;
   const std::string expected_peer_executable_;
+  // Set once the scorer has refused kZenzWireVersionTokenInfo: a scorer of
+  // an older build is still running. Token information is not asked for
+  // again from this client.
+  std::atomic<bool> token_info_unsupported_{false};
 };
 
 }  // namespace session

@@ -90,6 +90,28 @@ mozc_cc_library(
 )
 
 mozc_cc_library(
+    name = "zenz_confidence_gate",
+    srcs = ["zenz_confidence_gate.cc"],
+    hdrs = ["zenz_confidence_gate.h"],
+    deps = [
+        "//base:util",
+        "//zenz:token_info",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_test(
+    name = "zenz_confidence_gate_test",
+    size = "small",
+    srcs = ["zenz_confidence_gate_test.cc"],
+    deps = [
+        ":zenz_confidence_gate",
+        "//testing:gunit_main",
+        "//zenz:token_info",
+    ],
+)
+
+mozc_cc_library(
     name = "zenz_segment_projection",
     srcs = ["zenz_segment_projection.cc"],
     hdrs = ["zenz_segment_projection.h"],
@@ -251,6 +273,7 @@ mozc_cc_library(
         ":zenz_adoption_policy",
         ":zenz_chunk_planner",
         ":zenz_client_context",
+        ":zenz_confidence_gate",
         ":zenz_context_assembler",
         ":zenz_context_sanitizer",
         ":zenz_feedback_store",
@@ -272,6 +295,7 @@ mozc_cc_library(
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "//transliteration",
+        "//zenz:token_info",
         "//zenz:unix_socket_path",
         "//zenz:wire_protocol",
         "@com_google_absl//absl/log",
@@ -342,6 +366,7 @@ mozc_cc_test(
     deps = [
         ":session",
         "//testing:gunit_main",
+        "//zenz:token_info",
         "//zenz:wire_protocol",
         "@com_google_absl//absl/time",
     ],

@@ -65,6 +65,7 @@
 #include "session/keymap.h"
 #include "session/vertical_writing_key_transform.h"
 #include "session/zenz_client_context.h"
+#include "session/zenz_confidence_gate.h"
 #include "session/zenz_client_factory.h"
 #include "session/zenz_context_assembler.h"
 #include "session/zenz_chunk_planner.h"
@@ -8307,6 +8308,10 @@ bool Session::AdvancePendingZenzLiveCorrection(
     request.prompt_options = pending_zenz_live_.prompt_options;
     request.chunk_left_context_chars =
         pending_zenz_live_.chunk_left_context_chars;
+    // The confidence check needs one completion for the whole reading, and
+    // does not overrule the user's own call for Zenz.
+    request.want_token_info =
+        pending_zenz_live_.chunk_readings.empty() && !pending_zenz_live_.forced;
 
     ZenzPromptBuilder prompt_builder;
     request.reading_katakana = prompt_builder.HiraganaToKatakana(
@@ -8773,6 +8778,31 @@ bool Session::ApplyZenzLiveCorrectionResult(
       CancelPendingZenzLiveCorrection();
       return OutputCurrentLiveConversionAfterZenzStop(
           command, feedback_decision.reason);
+    }
+  }
+
+  // Where Zenz's text first parts from Mozc's, Zenz must have preferred its
+  // own text clearly; otherwise it was guessing and Mozc's text stays. Only
+  // a text shown as Zenz wrote it is checked: the token probabilities
+  // describe that text.
+  if (!response.tokens.empty() && zenz_value == response.value &&
+      !pending_zenz_live_.forced &&
+      pending_zenz_live_.chunk_readings.empty()) {
+    const std::optional<ZenzDivergence> divergence =
+        MeasureZenzDivergence(response.tokens, response.value,
+                              pending_zenz_live_.mozc_value);
+    const float required_margin = ZenzConfidenceMarginFor(
+        pending_zenz_live_.key, !pending_zenz_live_.left_context.empty());
+    if (divergence.has_value() && divergence->mozc_seen &&
+        divergence->margin < required_margin) {
+      ZenzDebugOutput(absl::StrCat(
+          "[zenz] confidence rejected margin=", divergence->margin,
+          " required=", required_margin, " ",
+          ZenzRedactedTextStats("value", zenz_value),
+          " context_class=", context_class));
+      CancelPendingZenzLiveCorrection();
+      return OutputCurrentLiveConversionAfterZenzStop(command,
+                                                      "zenz_low_confidence");
     }
   }
 

@@ -16,6 +16,7 @@
 
 #include "absl/time/time.h"
 #include "session/zenz_prompt_builder.h"
+#include "zenz/zenz_token_info.h"
 
 namespace mozc {
 namespace session {
@@ -52,6 +53,11 @@ struct ZenzLiveRequest {
   std::vector<std::string> chunk_readings;
   ZenzPromptOptions prompt_options;
   size_t chunk_left_context_chars = 24;
+
+  // Also ask for the generated tokens' candidates and probabilities, for the
+  // confidence check (session/zenz_confidence_gate.h). A client that cannot
+  // report them leaves ZenzLiveResponse::tokens empty.
+  bool want_token_info = false;
 };
 
 struct ZenzLiveResponse {
@@ -64,6 +70,9 @@ struct ZenzLiveResponse {
   bool timeout = false;
 
   absl::Duration latency = absl::ZeroDuration();
+
+  // The generated tokens, when they were asked for and reported.
+  std::vector<zenz::ZenzTokenInfo> tokens;
 };
 
 class ZenzClient {

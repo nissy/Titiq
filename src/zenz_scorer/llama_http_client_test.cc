@@ -292,7 +292,7 @@ TEST(LlamaHttpClientTest, RejectsOversizedResponseBeforeReadingBody) {
   FakeHttpServer server;
   ASSERT_TRUE(server.Start([](int fd, const std::string&) {
     const std::string response =
-        "HTTP/1.1 200 OK\r\nContent-Length: 65537\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Length: 524289\r\n"
         "Connection: close\r\n\r\n";
     return SendAll(fd, response, false);
   }));
@@ -308,9 +308,14 @@ TEST(LlamaHttpClientTest, RejectsOversizedResponseBeforeReadingBody) {
 
 // Serves one completion whose JSON body is |body|.
 LlamaHttpCompletionResponse PostWithBody(const std::string& body,
-                                         bool reject_truncated_output = true) {
+                                         bool reject_truncated_output = true,
+                                         int n_probs = 0,
+                                         std::string* sent = nullptr) {
   FakeHttpServer server;
-  if (!server.Start([body](int fd, const std::string&) {
+  if (!server.Start([body, sent](int fd, const std::string& request) {
+        if (sent != nullptr) {
+          *sent = request;
+        }
         const std::string response =
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
             "Content-Length: " +
@@ -322,6 +327,7 @@ LlamaHttpCompletionResponse PostWithBody(const std::string& body,
   }
   LlamaHttpCompletionRequest request = MakeRequest(server.port());
   request.reject_truncated_output = reject_truncated_output;
+  request.n_probs = n_probs;
   LlamaHttpCompletionResponse response = PostLlamaHttpCompletion(request);
   server.Join();
   return response;
@@ -366,6 +372,66 @@ TEST(LlamaHttpClientTest, ReadinessProbeAcceptsTruncatedCompletion) {
       /*reject_truncated_output=*/false);
   EXPECT_EQ(response.status, LlamaHttpCompletionStatus::kOk);
   EXPECT_EQ(response.value, "test");
+}
+
+// As llama-server answers with "n_probs": the chosen token, then its
+// candidates; "token" may hold half a character, so "bytes" is read.
+constexpr char kBodyWithProbabilities[] =
+    "{\"content\":\"うつ\",\"stop_type\":\"eos\","
+    "\"completion_probabilities\":["
+    "{\"id\":1,\"token\":\"う\",\"bytes\":[227,129,134],\"logprob\":-0.585,"
+    "\"top_logprobs\":[{\"id\":1,\"token\":\"う\",\"bytes\":[227,129,134],"
+    "\"logprob\":-0.585},{\"id\":2,\"token\":\"\\ud83d\",\"bytes\":[233,172,177],"
+    "\"logprob\":-1.75e0}]},"
+    "{\"id\":3,\"token\":\"つ\",\"bytes\":[227,129,164],\"logprob\":-0.001,"
+    "\"top_logprobs\":[{\"id\":3,\"token\":\"つ\",\"bytes\":[227,129,164],"
+    "\"logprob\":-0.001}]},"
+    "{\"id\":0,\"token\":\"\",\"bytes\":[],\"logprob\":-0.002,"
+    "\"top_logprobs\":[]}],\"timings\":{\"predicted_ms\":11.3}}";
+
+TEST(LlamaHttpClientTest, ReadsTokenProbabilitiesWhenAsked) {
+  std::string sent;
+  const LlamaHttpCompletionResponse response = PostWithBody(
+      kBodyWithProbabilities, true, /*n_probs=*/10, &sent);
+  EXPECT_NE(sent.find("\"n_probs\":10,"), std::string::npos);
+  ASSERT_EQ(response.status, LlamaHttpCompletionStatus::kOk);
+  EXPECT_EQ(response.value, "うつ");
+  ASSERT_EQ(response.tokens.size(), 3);
+  EXPECT_EQ(response.tokens[0].bytes, "う");
+  EXPECT_FLOAT_EQ(response.tokens[0].logprob, -0.585f);
+  ASSERT_EQ(response.tokens[0].top.size(), 2);
+  EXPECT_EQ(response.tokens[0].top[1].bytes, "鬱");
+  EXPECT_FLOAT_EQ(response.tokens[0].top[1].logprob, -1.75f);
+  EXPECT_EQ(response.tokens[2].bytes, "");
+  EXPECT_TRUE(response.tokens[2].top.empty());
+}
+
+TEST(LlamaHttpClientTest, DoesNotAskForTokenProbabilitiesByDefault) {
+  std::string sent;
+  const LlamaHttpCompletionResponse response =
+      PostWithBody(kBodyWithProbabilities, true, /*n_probs=*/0, &sent);
+  EXPECT_EQ(sent.find("n_probs"), std::string::npos);
+  EXPECT_EQ(response.status, LlamaHttpCompletionStatus::kOk);
+  EXPECT_TRUE(response.tokens.empty());
+}
+
+TEST(LlamaHttpClientTest, KeepsCompletionWhenProbabilitiesAreUnreadable) {
+  for (const char* probabilities : {
+           "[{\"bytes\":[227,129,134],\"logprob\":-0.5}]",  // no candidates
+           "[{\"bytes\":[256],\"logprob\":-0.5,\"top_logprobs\":[]}]",
+           "[{\"bytes\":[227],\"logprob\":\"x\",\"top_logprobs\":[]}]",
+           "[{\"bytes\":[227],\"logprob\":-0.5,\"top_logprobs\":[]}",
+           "{}",
+       }) {
+    const LlamaHttpCompletionResponse response = PostWithBody(
+        std::string("{\"content\":\"うつ\",\"completion_probabilities\":") +
+            probabilities + "}",
+        true, /*n_probs=*/10);
+    EXPECT_EQ(response.status, LlamaHttpCompletionStatus::kOk)
+        << probabilities;
+    EXPECT_EQ(response.value, "うつ");
+    EXPECT_TRUE(response.tokens.empty()) << probabilities;
+  }
 }
 
 TEST(LlamaHttpClientTest, RejectsHeaderInjectionInApiKey) {

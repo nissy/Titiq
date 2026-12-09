@@ -164,6 +164,9 @@ TEST(PosixZenzScorerServerTest, ServesWireRequestWithPartialWrites) {
           response.status = kZenzWireStatusOk;
           response.value = "converted";
           response.debug = "test_backend";
+          // Not asked for in version 1, so not sent.
+          EXPECT_FALSE(request.want_token_info);
+          response.token_info = "unasked";
           return response;
         });
     std::string error;
@@ -218,6 +221,66 @@ TEST(PosixZenzScorerServerTest, ServesWireRequestWithPartialWrites) {
     client.join();
     EXPECT_TRUE(client_ok);
   }
+}
+
+TEST(PosixZenzScorerServerTest, ServesTokenInfoInVersion2) {
+  const ScopedTestDirectory test_directory;
+  const std::string socket_path = test_directory.path() + "/scorer.sock";
+
+  PosixZenzScorerServer server(
+      socket_path, [](const PosixZenzRequest& request) {
+        EXPECT_TRUE(request.want_token_info);
+        PosixZenzResponse response;
+        response.status = kZenzWireStatusOk;
+        response.value = "converted";
+        response.debug = "ok";
+        response.token_info = "token-info";
+        return response;
+      });
+  std::string error;
+  ASSERT_TRUE(server.Start(&error)) << error;
+
+  bool client_ok = false;
+  std::thread client([&]() {
+    const int fd = Connect(socket_path);
+    if (fd < 0) {
+      return;
+    }
+    const std::string prompt = "prompt-data";
+    ZenzWireRequestHeader request = {};
+    request.magic = kZenzWireMagic;
+    request.version = ::mozc::zenz::kZenzWireVersionTokenInfo;
+    request.kind = kZenzWireKindRequest;
+    request.generation = 74;
+    request.timeout_msec = 1200;
+    request.max_output_chars = 48;
+    request.prompt_size = static_cast<uint32_t>(prompt.size());
+    ZenzWireResponseHeader response = {};
+    ::mozc::zenz::ZenzWireTokenInfoHeader token_info_header = {};
+    if (!WriteChunks(fd, &request, sizeof(request)) ||
+        !WriteChunks(fd, prompt.data(), prompt.size()) ||
+        !ReadAll(fd, &response, sizeof(response)) ||
+        !ReadAll(fd, &token_info_header, sizeof(token_info_header))) {
+      ::close(fd);
+      return;
+    }
+    std::string value(response.value_size, '\0');
+    std::string debug(response.debug_size, '\0');
+    std::string token_info(token_info_header.token_info_size, '\0');
+    if (ReadAll(fd, value.data(), value.size()) &&
+        ReadAll(fd, debug.data(), debug.size()) &&
+        ReadAll(fd, token_info.data(), token_info.size())) {
+      client_ok =
+          response.version == ::mozc::zenz::kZenzWireVersionTokenInfo &&
+          response.generation == 74 && value == "converted" &&
+          debug == "ok" && token_info == "token-info";
+    }
+    ::close(fd);
+  });
+
+  EXPECT_TRUE(server.ServeOne(2000, &error)) << error;
+  client.join();
+  EXPECT_TRUE(client_ok);
 }
 
 TEST(PosixZenzScorerServerTest, RejectsSecondServerForSameUserEndpoint) {

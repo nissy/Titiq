@@ -18,6 +18,8 @@ struct PosixZenzRequest {
   // Server-owned connected peer; valid only during synchronous backend call.
   // Not part of the ZNZ1 wire protocol.  -1 disables cancellation.
   int peer_fd = -1;
+  // Asked in kZenzWireVersionTokenInfo: also report the generated tokens.
+  bool want_token_info = false;
 };
 
 struct PosixZenzResponse {
@@ -25,6 +27,9 @@ struct PosixZenzResponse {
   uint32_t latency_msec = 0;
   std::string value;
   std::string debug;
+  // EncodeZenzTokenInfo()'s output, or empty. Sent only to a request that
+  // asked for it.
+  std::string token_info;
 };
 
 using PosixZenzBackend =

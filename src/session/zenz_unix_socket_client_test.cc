@@ -12,6 +12,7 @@
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "testing/gunit.h"
+#include "zenz/zenz_token_info.h"
 #include "zenz/zenz_wire_protocol.h"
 
 #if !defined(_WIN32)
@@ -124,9 +125,14 @@ int CreateListeningSocket(const std::string& socket_path) {
   return server_fd;
 }
 
+// Serves one request. In version 2 the response carries |token_info|; an
+// |answer_version| of 1 to a version 2 request plays an older scorer.
 bool ServeOneRequest(int server_fd, const ZenzLiveRequest& expected_request,
                      const std::string& response_value,
-                     const std::string& response_debug) {
+                     const std::string& response_debug,
+                     uint16_t expected_version = kZenzWireVersion,
+                     uint16_t answer_version = kZenzWireVersion,
+                     const std::string& token_info = "") {
   pollfd descriptor = {};
   descriptor.fd = server_fd;
   descriptor.events = POLLIN;
@@ -153,7 +159,7 @@ bool ServeOneRequest(int server_fd, const ZenzLiveRequest& expected_request,
   }
 
   ok = ok && request_header.magic == kZenzWireMagic &&
-       request_header.version == kZenzWireVersion &&
+       request_header.version == expected_version &&
        request_header.kind == kZenzWireKindRequest &&
        request_header.generation == expected_request.generation &&
        request_header.timeout_msec == expected_request.timeout_msec &&
@@ -162,17 +168,30 @@ bool ServeOneRequest(int server_fd, const ZenzLiveRequest& expected_request,
 
   ZenzWireResponseHeader response_header = {};
   response_header.magic = kZenzWireMagic;
-  response_header.version = kZenzWireVersion;
+  response_header.version = answer_version;
   response_header.kind = kZenzWireKindResponse;
   response_header.generation = expected_request.generation;
-  response_header.status = kZenzWireStatusOk;
+  response_header.status = answer_version == expected_version
+                               ? kZenzWireStatusOk
+                               : ::mozc::zenz::kZenzWireStatusError;
   response_header.latency_msec = 7;
   response_header.value_size = static_cast<uint32_t>(response_value.size());
   response_header.debug_size = static_cast<uint32_t>(response_debug.size());
 
   ok = ok && WriteAll(client_fd, &response_header, sizeof(response_header));
+  const bool with_token_info =
+      answer_version == ::mozc::zenz::kZenzWireVersionTokenInfo;
+  ::mozc::zenz::ZenzWireTokenInfoHeader token_info_header = {
+      static_cast<uint32_t>(token_info.size())};
+  if (with_token_info) {
+    ok = ok &&
+         WriteAll(client_fd, &token_info_header, sizeof(token_info_header));
+  }
   ok = ok && WriteAll(client_fd, response_value.data(), response_value.size());
   ok = ok && WriteAll(client_fd, response_debug.data(), response_debug.size());
+  if (with_token_info) {
+    ok = ok && WriteAll(client_fd, token_info.data(), token_info.size());
+  }
   ::close(client_fd);
   return ok;
 }
@@ -231,6 +250,79 @@ TEST(ZenzUnixSocketClientTest, ExchangesSharedWireProtocolWithoutLaunching) {
   EXPECT_EQ(response.key, request.key);
   EXPECT_EQ(response.value, expected_value);
   EXPECT_EQ(response.debug, expected_debug);
+}
+
+TEST(ZenzUnixSocketClientTest, ReceivesTokenInfoWhenAsked) {
+  ScopedSocketDirectory socket_directory;
+  ASSERT_FALSE(socket_directory.directory().empty());
+  const int server_fd =
+      CreateListeningSocket(socket_directory.socket_path());
+  ASSERT_GE(server_fd, 0);
+
+  ::mozc::zenz::ZenzTokenInfo token;
+  token.bytes = "雨";
+  token.logprob = -0.1f;
+  token.top = {{"雨", -0.1f}, {"飴", -2.5f}};
+  const std::string token_info = ::mozc::zenz::EncodeZenzTokenInfo({token});
+
+  ZenzLiveRequest request = MakeRequest(38, "prompt", 1000);
+  request.want_token_info = true;
+  std::atomic<bool> server_ok = false;
+  std::thread server([&] {
+    server_ok.store(ServeOneRequest(
+        server_fd, request, "雨", "ok",
+        ::mozc::zenz::kZenzWireVersionTokenInfo,
+        ::mozc::zenz::kZenzWireVersionTokenInfo, token_info));
+  });
+  ZenzUnixSocketClient client(socket_directory.socket_path());
+  const ZenzLiveResponse response = client.Convert(request);
+  server.join();
+  ::close(server_fd);
+
+  EXPECT_TRUE(server_ok.load());
+  EXPECT_TRUE(response.ok);
+  EXPECT_EQ(response.value, "雨");
+  ASSERT_EQ(response.tokens.size(), 1);
+  EXPECT_EQ(response.tokens[0].bytes, "雨");
+  ASSERT_EQ(response.tokens[0].top.size(), 2);
+  EXPECT_EQ(response.tokens[0].top[1].bytes, "飴");
+}
+
+TEST(ZenzUnixSocketClientTest, FallsBackToVersion1ForOlderScorer) {
+  ScopedSocketDirectory socket_directory;
+  ASSERT_FALSE(socket_directory.directory().empty());
+  const int server_fd =
+      CreateListeningSocket(socket_directory.socket_path());
+  ASSERT_GE(server_fd, 0);
+  ZenzUnixSocketClient client(socket_directory.socket_path());
+
+  ZenzLiveRequest request = MakeRequest(39, "prompt", 1000);
+  request.want_token_info = true;
+  std::atomic<bool> server_ok = false;
+  // The older scorer refuses version 2 with a version 1 error.
+  std::thread refusing([&] {
+    server_ok.store(ServeOneRequest(server_fd, request, "", "bad_request_header",
+                                    ::mozc::zenz::kZenzWireVersionTokenInfo,
+                                    kZenzWireVersion));
+  });
+  ZenzLiveResponse response = client.Convert(request);
+  refusing.join();
+  EXPECT_TRUE(server_ok.load());
+  EXPECT_FALSE(response.ok);
+  EXPECT_EQ(response.debug, "socket_token_info_unsupported");
+
+  // From then on the client asks in version 1.
+  request.generation = 40;
+  std::thread serving([&] {
+    server_ok.store(ServeOneRequest(server_fd, request, "雨", "ok"));
+  });
+  response = client.Convert(request);
+  serving.join();
+  ::close(server_fd);
+  EXPECT_TRUE(server_ok.load());
+  EXPECT_TRUE(response.ok);
+  EXPECT_EQ(response.value, "雨");
+  EXPECT_TRUE(response.tokens.empty());
 }
 
 TEST(ZenzUnixSocketClientTest, LaunchesScorerAndUsesFreshRequestDeadline) {
