@@ -3,7 +3,7 @@
 
 // Runs ZenzVerifyFixer with the product's converter and scorer client, for
 // tools/zenz_verify_proto/run.py --product. Reads "key<TAB>left context"
-// lines; writes "value<TAB>stop<TAB>verifies<TAB>fixes<TAB>total us<TAB>
+// lines, optionally with "<TAB>right context" (text after the cursor); writes "value<TAB>stop<TAB>verifies<TAB>fixes<TAB>total us<TAB>
 // verify us (comma separated)<TAB>convert us (comma separated)".
 
 #include <chrono>
@@ -44,6 +44,11 @@ ABSL_FLAG(std::string, data_file, "", "engine data file");
 ABSL_FLAG(std::string, data_type, "oss", "engine data type");
 ABSL_FLAG(std::string, socket, "", "scorer socket");
 ABSL_FLAG(int32_t, left_context_chars, 24, "left context characters");
+ABSL_FLAG(int32_t, right_context_chars, 0,
+          "right context characters (0: none), as the product's setting");
+ABSL_FLAG(std::string, profile, "", "Zenz profile condition");
+ABSL_FLAG(std::string, topic, "", "Zenz topic condition");
+ABSL_FLAG(std::string, style, "", "Zenz style condition");
 
 namespace mozc {
 namespace {
@@ -90,7 +95,7 @@ int Run() {
   std::string line;
   while (std::getline(std::cin, line)) {
     std::vector<std::string> cols = absl::StrSplit(line, '\t');
-    cols.resize(2);
+    cols.resize(3);
     const std::string& key = cols[0];
     std::string context = cols[1];
     const size_t context_chars = Util::CharsLen(context);
@@ -103,7 +108,14 @@ int Run() {
     const bool keep_kanji_words =
         Util::CharsLen(key) <= session::kZenzConfidenceShortKeyChars &&
         !has_context;
-    const std::string prompt = prompt_builder.Build(context, key);
+    session::ZenzPromptOptions prompt_options;
+    prompt_options.left_context = context;
+    prompt_options.right_context = std::string(Util::Utf8SubString(
+        cols[2], 0, absl::GetFlag(FLAGS_right_context_chars)));
+    prompt_options.profile = absl::GetFlag(FLAGS_profile);
+    prompt_options.topic = absl::GetFlag(FLAGS_topic);
+    prompt_options.style = absl::GetFlag(FLAGS_style);
+    const std::string prompt = prompt_builder.Build(key, prompt_options);
 
     composer::Composer composer(table, request, config);
     composer.SetPreeditTextForTestOnly(key);
