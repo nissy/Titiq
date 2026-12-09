@@ -32,13 +32,16 @@ extension SettingsLifecycleTest {
 
     // Qt 31. An initially invalid registration blocks only an edit that re-enables it.
     private func checkInvalidDictionary(_ delegate: SettingsDelegate, file: URL) throws {
+        let seed = SettingsStore()
+        seed.set("settings_dialog_category", Category.conversion.rawValue)
+        XCTAssertTrue(seed.save())
         let before = try Data(contentsOf: file)
-        let history = !SettingsStore().bool("use_history_suggest")
+        let history = !seed.bool("use_history_suggest")
         let window = try normal(delegate)
         try press("入力履歴からのサジェスト自動表示を有効にする", in: window)
         try press("適用", in: window)
         XCTAssertNil(MKSettingsFileDifference(before, try Data(contentsOf: file), ["use_history_suggest": history]))
-        try press("辞書", in: window)
+        try press("辞書と学習", in: window)
         try press("外部 TSV 辞書を使用する", in: window)
         try press("適用", in: window)
         let disabled = try Data(contentsOf: file)
@@ -55,6 +58,7 @@ extension SettingsLifecycleTest {
         XCTAssertTrue(MKInstallQtLegacyProfile())
         let seed = SettingsStore()
         seed.set("external_dictionary_path", "/legacy.tsv")
+        seed.set("settings_dialog_category", Category.conversion.rawValue)
         XCTAssertTrue(seed.save())
         let before = try Data(contentsOf: file)
         let window = try normal(delegate)
@@ -123,15 +127,10 @@ extension SettingsLifecycleTest {
     // Qt 5 and 23. Operate the actual menu, including ending tracking without selecting an item.
     private func checkCharacterForms(_ delegate: SettingsDelegate, file: URL) throws {
         let seed = SettingsStore()
-        seed.set("settings_dialog_category", Category.input.rawValue)
+        seed.set("settings_dialog_category", Category.general.rawValue)
         XCTAssertTrue(seed.save())
-        func scrollToForm(_ view: NSView) {
-            if let scroll = view as? NSScrollView, let doc = scroll.documentView {
-                doc.scrollToVisible(NSRect(x: 0, y: doc.isFlipped ? doc.bounds.maxY - 2 : 0, width: 1, height: 2))
-            } else { view.subviews.forEach(scrollToForm) }
-        }
         var window = try normal(delegate)
-        scrollToForm(try XCTUnwrap(window.contentView))
+        scrollToBottom(try XCTUnwrap(window.contentView))
         settle()
         XCTAssertTrue(MKQtCharacterFormMatches(try Data(contentsOf: file), false))
         try openFormMenu("conversion_character_form", in: window, select: "半角")
@@ -143,7 +142,7 @@ extension SettingsLifecycleTest {
         XCTAssertTrue(seed.save())
         let before = try Data(contentsOf: file)
         window = try normal(delegate)
-        scrollToForm(try XCTUnwrap(window.contentView))
+        scrollToBottom(try XCTUnwrap(window.contentView))
         settle()
         try openFormMenu("preedit_character_form", in: window, select: nil)
         XCTAssertEqual(element("適用", in: window)?.isAccessibilityEnabled?(), false)
@@ -160,9 +159,12 @@ extension SettingsLifecycleTest {
         seed.set("use_auto_conversion", true)
         seed.set("auto_conversion_key", autoKeys)
         seed.set("direct_commit_key", directKeys)
+        seed.set("settings_dialog_category", Category.general.rawValue)
         XCTAssertTrue(seed.save())
         let before = try Data(contentsOf: file)
         let window = try normal(delegate)
+        scrollToBottom(try XCTUnwrap(window.contentView))
+        settle()
         try press("use_direct_commit", in: window)
         try press("OK", in: window)
         XCTAssertNil(MKSettingsFileDifference(before, try Data(contentsOf: file),
@@ -188,7 +190,7 @@ extension SettingsLifecycleTest {
         try press("適用", in: window)
         let defaults = seed.client.defaults()
         let desiredHistory = !(defaults["use_history_suggest"] as? Bool ?? false)
-        try press("サジェスト", in: window)
+        try press("変換", in: window)
         try press("入力履歴からのサジェスト自動表示を有効にする", in: window)
         try press("適用", in: window)
         try press("OK", in: window)
@@ -202,22 +204,16 @@ extension SettingsLifecycleTest {
     private func checkExternalLoginChangeAndRetry() throws {
         let client = LoginItemClient()
         let store = SettingsStore(client: client)
-        store.set("settings_dialog_category", Category.other.rawValue)
+        store.set("settings_dialog_category", Category.conversion.rawValue)
         XCTAssertTrue(store.save())
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 624),
-                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
+        let window = settingsWindow(store)
         defer { window.close() }
-        window.contentView = NSHostingView(rootView: SettingsView(store: store, window: window) { [weak window] in
-            window?.close()
-        }.environment(\.accessibilityEnabled, true))
-        window.makeKeyAndOrderFront(nil)
-        settle()
 
         client.actual = true
         try press("一般", in: window)
         try press("適用", in: window)
-        try press("その他", in: window)
+        scrollToBottom(try XCTUnwrap(window.contentView))
+        settle()
         XCTAssertTrue(store.bool("startup"))
         XCTAssertEqual(client.writes, [])
         let toggle = "ログイン時に変換エンジンプログラムを起動する"

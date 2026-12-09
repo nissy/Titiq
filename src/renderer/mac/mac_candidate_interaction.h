@@ -34,6 +34,7 @@
 #include <string>
 
 #include "protocol/candidate_window.pb.h"
+#include "protocol/commands.pb.h"
 
 namespace mozc::renderer::mac {
 
@@ -44,6 +45,13 @@ struct PassiveSuggestionCandidateIdentity {
 
 bool IsPassiveSuggestionCandidateWindow(
     const commands::CandidateWindow& candidate_window);
+
+// True when the passive suggestions are a single row that reads exactly as
+// the composition on screen does (with live conversion, its own result
+// offered again). Such a list tells nothing new, so it is not shown. A list
+// with any other row is shown whole: the rows keep the places the keys and
+// the mouse pick them by.
+bool IsPassiveSuggestionEchoingComposition(const commands::Output& output);
 
 std::optional<PassiveSuggestionCandidateIdentity>
 GetPassiveSuggestionCandidateIdentity(

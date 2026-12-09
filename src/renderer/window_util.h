@@ -131,6 +131,15 @@ class WindowUtil {
   // Returns a ruby-window rectangle that stays inside |working_area| and
   // does not intersect |avoid_rect|. Placement above the preedit is preferred;
   // below is used as the fallback. Returns false if neither side is usable.
+  // Returns the rectangle of the reading panel shown under a horizontal
+  // composition (macOS): its left edge at |anchor|'s left, |gap| below
+  // |anchor|. When it does not fit there, it goes |gap| above |anchor| and
+  // |*below| is set to false. The left edge is kept inside |working_area|.
+  // Returns false if neither side has room.
+  static bool GetPanelWindowRect(const Rect& anchor, const Size& window_size,
+                                 int gap, const Rect& working_area,
+                                 Rect* window_rect, bool* below);
+
   static bool GetRubyWindowRect(const Rect& preedit_rect,
                                 const Size& window_size, int gap,
                                 const Rect& working_area,

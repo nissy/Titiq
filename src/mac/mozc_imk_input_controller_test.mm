@@ -348,6 +348,17 @@ class MozcImkInputControllerTest : public testing::Test {
   MockIMKServer *mock_server_;
 };
 
+// The attributes the controller gives a run of marked text: those of
+// markForStyle with the underline in a color that follows light and dark.
+NSDictionary *Marked(MozcImkInputController *controller, NSInteger style) {
+  NSMutableDictionary *result =
+      [[controller markForStyle:style atRange:NSMakeRange(NSNotFound, 0)] mutableCopy];
+  result[NSUnderlineColorAttributeName] = style == kTSMHiliteSelectedConvertedText
+                                              ? NSColor.textColor
+                                              : NSColor.tertiaryLabelColor;
+  return result;
+}
+
 // Because preedit has NSMarkedClauseSegment attribute which has to
 // change for each call of creating preedit, we can't use simple
 // isEqualToAttributedString method.
@@ -466,10 +477,8 @@ TEST_F(MozcImkInputControllerTest, UpdateComposedString) {
   new_segment->set_value("def");
   new_segment->set_value_length(2);
 
-  NSDictionary *highlightAttributes = [controller_ markForStyle:kTSMHiliteSelectedConvertedText
-                                                        atRange:NSMakeRange(NSNotFound, 0)];
-  NSDictionary *underlineAttributes = [controller_ markForStyle:kTSMHiliteConvertedText
-                                                        atRange:NSMakeRange(NSNotFound, 0)];
+  NSDictionary *highlightAttributes = Marked(controller_, kTSMHiliteSelectedConvertedText);
+  NSDictionary *underlineAttributes = Marked(controller_, kTSMHiliteConvertedText);
   expected = [[NSMutableAttributedString alloc] initWithString:@"abcdef"];
   [expected addAttributes:underlineAttributes range:NSMakeRange(0, 1)];
   [expected addAttributes:highlightAttributes range:NSMakeRange(1, 2)];
@@ -498,11 +507,9 @@ TEST_F(MozcImkInputControllerTest, ExplicitConversionPreservesFocusedClauseCurso
 
   EXPECT_TRUE(NSEqualRanges(mock_client_.lastMarkedSelectionRange, NSMakeRange(4, 0)));
   NSDictionary *highlightAttributes =
-      [controller_ markForStyle:kTSMHiliteSelectedConvertedText
-                        atRange:NSMakeRange(NSNotFound, 0)];
+      Marked(controller_, kTSMHiliteSelectedConvertedText);
   NSDictionary *underlineAttributes =
-      [controller_ markForStyle:kTSMHiliteConvertedText
-                        atRange:NSMakeRange(NSNotFound, 0)];
+      Marked(controller_, kTSMHiliteConvertedText);
   NSMutableAttributedString *expected =
       [[NSMutableAttributedString alloc] initWithString:@"どういうこと"];
   [expected addAttributes:highlightAttributes range:NSMakeRange(0, 4)];
@@ -533,8 +540,15 @@ TEST_F(MozcImkInputControllerTest,
                             NSMakeRange(NSNotFound, 0)));
   NSAttributedString *actual = [controller_ composedString:nil];
   EXPECT_EQ([actual length], 6);
-  EXPECT_EQ([[actual attributesAtIndex:0 effectiveRange:nullptr] count], 0);
-  EXPECT_EQ([[actual attributesAtIndex:4 effectiveRange:nullptr] count], 0);
+  // The whole live text has the thin underline: no focused clause, but not
+  // taken for committed text either.
+  NSDictionary *thin =
+      Marked(controller_, kTSMHiliteConvertedText);
+  NSMutableAttributedString *expected =
+      [[NSMutableAttributedString alloc] initWithString:@"どういうこと"];
+  [expected addAttributes:thin range:NSMakeRange(0, 4)];
+  [expected addAttributes:thin range:NSMakeRange(4, 2)];
+  EXPECT_TRUE(ComparePreedit(expected, actual));
   EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], 0);
 }
 
@@ -554,7 +568,10 @@ TEST_F(MozcImkInputControllerTest, ProcessOutputAppliesLiveConversionPresentatio
   EXPECT_TRUE(NSEqualRanges(mock_client_.lastMarkedSelectionRange,
                             NSMakeRange(NSNotFound, 0)));
   NSAttributedString *actual = [controller_ composedString:nil];
-  EXPECT_EQ([[actual attributesAtIndex:0 effectiveRange:nullptr] count], 0);
+  NSMutableAttributedString *expected = [[NSMutableAttributedString alloc] initWithString:@"愛"];
+  [expected addAttributes:Marked(controller_, kTSMHiliteConvertedText)
+                    range:NSMakeRange(0, 1)];
+  EXPECT_TRUE(ComparePreedit(expected, actual));
 }
 
 TEST_F(MozcImkInputControllerTest, CompositionConvertsCodePointCursorToUtf16) {
@@ -587,7 +604,10 @@ TEST_F(MozcImkInputControllerTest, LiveConversionUsesDisplayedValueWithoutClause
                             NSMakeRange(NSNotFound, 0)));
   NSAttributedString *actual = [controller_ composedString:nil];
   EXPECT_TRUE([[actual string] isEqualToString:@"愛"]);
-  EXPECT_EQ([[actual attributesAtIndex:0 effectiveRange:nullptr] count], 0);
+  NSMutableAttributedString *expected = [[NSMutableAttributedString alloc] initWithString:@"愛"];
+  [expected addAttributes:Marked(controller_, kTSMHiliteConvertedText)
+                    range:NSMakeRange(0, 1)];
+  EXPECT_TRUE(ComparePreedit(expected, actual));
 }
 
 TEST_F(MozcImkInputControllerTest, ExplicitCompositionRestoresSpecifiedSelectionAfterLiveConversion) {

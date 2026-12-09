@@ -25,7 +25,6 @@ Config Profile(NSInteger number, NSInteger keymap = 0) {
     preset->set_table(table);
   };
   switch (number) {
-    case 4: profile.set_appearance_editor_window(Config::APPEARANCE_EDITOR_SUGGESTION); break;
     case 17:
       profile.set_session_keymap(static_cast<Config::SessionKeymap>(keymap));
       profile.set_custom_keymap_table(kBackup);
@@ -79,11 +78,6 @@ NSInteger MKDialogSettingsCategory(NSData *data) {
   return Read(data, &profile) ? static_cast<NSInteger>(profile.settings_dialog_category()) : -1;
 }
 
-NSInteger MKDialogAppearanceWindow(NSData *data) {
-  Config profile;
-  return Read(data, &profile) ? static_cast<NSInteger>(profile.appearance_editor_window()) : -1;
-}
-
 NSDictionary<NSString *, id> *MKDialogRoman(NSData *data) {
   Config profile;
   if (!Read(data, &profile)) return @{};
@@ -120,21 +114,15 @@ BOOL MKDialogSuppressesEnglishInput(NSData *data, NSString *input) {
   return YES;
 }
 
-BOOL MKDialogMatchesFontEdit(NSData *data, BOOL editedHeight) {
+BOOL MKDialogMatchesFontEdit(NSData *data) {
   Config profile;
   if (!Read(data, &profile) || profile.has_candidate_ruby_font_name() ||
       !profile.has_candidate_window_font_name() || !profile.candidate_window_font_name().empty() ||
       !profile.has_suggest_window_font_name() || profile.suggest_window_font_name() != "Inherited" ||
       !profile.has_ruby_window_font_name() || profile.ruby_window_font_name() != "Inherited") return NO;
   auto expected = Profile(24);
-  if (editedHeight) expected.mutable_conversion_status_indicator_style()->set_height(13);
   return profile.conversion_status_indicator_style().SerializeAsString() ==
          expected.conversion_status_indicator_style().SerializeAsString();
-}
-
-BOOL MKDialogExplicitIndicator(NSData *data) {
-  Config profile;
-  return Read(data, &profile) && profile.indicator_preset_explicitly_custom();
 }
 
 BOOL MKDialogMatchesSourceRename(NSData *data) {

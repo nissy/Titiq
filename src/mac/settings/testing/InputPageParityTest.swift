@@ -7,10 +7,14 @@ import SettingsTestSession
 @MainActor
 final class InputPageParityTest: XCTestCase {
     private var window: NSWindow!
+    private var shown: SettingsStore!
     private let futureBit = 1 << 24
     private let longProfile = String(repeating: "a", count: 135)
 
-    func testInputControlsAcrossApplyCancelAndReopen() throws {
+    /// The controls of the input pages, saved and loaded again. The buttons of
+    /// the window (適用, キャンセル, OK) are operated in SettingsLifecycleTest and
+    /// SettingsWindowTest; here they stand for saving and for leaving unsaved.
+    func testInputControlsAcrossSaveAndReopen() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -21,7 +25,6 @@ final class InputPageParityTest: XCTestCase {
         defer { session.shutdown() }
 
         let store = SettingsStore()
-        store.set("settings_dialog_category", Category.input.rawValue)
         store.set("use_live_conversion", true)
         store.set("use_zenz_live_correction", true)
         store.set("defer_live_conversion_display_until_zenz_result", true)
@@ -57,10 +60,12 @@ extension InputPageParityTest {
         window.contentView?.layoutSubtreeIfNeeded()
     }
     private func open(_ current: SettingsStore) {
-        window.contentView = NSHostingView(rootView: SettingsView(store: current) { [weak window] in
-            window?.close()
-        }.environment(\.accessibilityEnabled, true))
-        window.setContentSize(NSSize(width: 900, height: 624))
+        // Every input page at once, with the folded settings open: the checks
+        // go from a control of one page to a control of another.
+        shown = current
+        window.contentView = NSHostingView(rootView: VStack { InputPage(store: current) {} }
+            .environment(\.accessibilityEnabled, true))
+        window.setContentSize(NSSize(width: 900, height: 2600))
         window.orderBack(nil)
         refresh()
     }
@@ -82,6 +87,10 @@ extension InputPageParityTest {
         return try XCTUnwrap(search(try XCTUnwrap(window.contentView)), key)
     }
     private func press(_ key: String) throws {
+        // The pages are shown without the window around them: 適用 saves, and
+        // キャンセル leaves what was not saved (the next step opens a new store).
+        if key == "適用" { XCTAssertTrue(shown.save(), shown.error ?? ""); refresh(); return }
+        if key == "キャンセル" { return }
         let item = try element(key)
         XCTAssertEqual(item.isAccessibilityEnabled?(), true, key)
         XCTAssertEqual(item.accessibilityPerformPress?(), true, key)
@@ -130,7 +139,6 @@ extension InputPageParityTest {
         try replace(initialWait, "10")
         store.reset()
         refresh()
-        try press("入力補助")
         XCTAssertEqual(try field(waitLabel).stringValue, "250")
         store.reload()
         refresh()
@@ -222,17 +230,15 @@ extension InputPageParityTest {
 
     private func checkDependentControls(_ store: SettingsStore) throws {
         // Host the complete page so its off-screen SwiftUI controls can be operated together.
-        window.contentView = NSHostingView(rootView: VStack { InputPage(store: store) {} }
-            .environment(\.accessibilityEnabled, true))
-        window.setContentSize(NSSize(width: 900, height: 2300))
-        refresh()
+        open(store)
         let stagedWait = try field("Zenz 補正開始後の最大待機時間")
         try press("defer_live_conversion_display_until_zenz_result")
         XCTAssertFalse(stagedWait.isEnabled)
         try press("defer_live_conversion_display_until_zenz_result")
         try press("use_zenz_live_correction")
         XCTAssertFalse(stagedWait.isEnabled)
-        XCTAssertTrue(try field("プロファイル").isEnabled)
+        // Everything of Zenz correction waits for it to be turned on.
+        XCTAssertFalse(try field("プロファイル").isEnabled)
         try press("use_zenz_live_correction")
         try press("use_auto_conversion")
         XCTAssertFalse(store.bool("use_live_conversion"))
@@ -264,7 +270,6 @@ extension InputPageParityTest {
 
     private func checkSuggestionCount(_ file: URL) throws {
         let suggestions = SettingsStore()
-        suggestions.set("settings_dialog_category", Category.suggestions.rawValue)
         suggestions.set("suggestions_size", 16)
         XCTAssertTrue(suggestions.save())
         open(suggestions)

@@ -76,6 +76,27 @@ void CandidateWindow::InitWindow() {
   [candidate_view setWritingDirection:writing_direction_];
 }
 
+NSView* CandidateWindow::TakeViewForPanel() {
+  if (!window_ || view_ == nil) return nil;
+  Hide();
+  if ([window_ contentView] == view_) content_autoresizing_mask_ = [view_ autoresizingMask];
+  return view_;
+}
+
+void CandidateWindow::Show() {
+  // Back from the panel, where the view sat in the reading's window.
+  if (window_ && view_ != nil && [window_ contentView] != view_) {
+    [view_ removeFromSuperview];
+    [view_ setAutoresizingMask:content_autoresizing_mask_];
+    [window_ setContentView:view_];
+  }
+  RendererBaseWindow::Show();
+}
+
+void CandidateWindow::SetJoinEdge(int join_edge) {
+  if (view_ != nil) [(CandidateView*)view_ setJoinEdge:join_edge];
+}
+
 mozc::Point CandidateWindow::GetCandidateAnchorOffset() const {
   const CandidateView* candidate_view = (CandidateView*)view_;
   return [candidate_view candidateAnchorOffset];
@@ -86,7 +107,8 @@ mozc::Rect CandidateWindow::GetCascadingAnchorRect(size_t row) const {
   return [candidate_view cascadingAnchorRectForRow:row];
 }
 
-void CandidateWindow::SetCandidateWindow(const commands::CandidateWindow& candidate_window) {
+void CandidateWindow::SetCandidateWindow(const commands::CandidateWindow& candidate_window,
+                                         int minimum_width, CGFloat panel_inset) {
   DLOG(INFO) << "CandidateWindow::SetCandidateWindow";
   if (candidate_window.candidate_size() == 0) {
     return;
@@ -97,8 +119,12 @@ void CandidateWindow::SetCandidateWindow(const commands::CandidateWindow& candid
   }
   CandidateView* candidate_view = (CandidateView*)view_;
   [candidate_view setCandidateWindow:&candidate_window];
+  [candidate_view setJoinEdge:0];
+  if (panel_inset >= 0) [candidate_view setPanelLookWithLeadingInset:panel_inset];
   [candidate_view setNeedsDisplay:YES];
-  NSSize size = [candidate_view updateLayout];
+  NSSize size = minimum_width > 0 || panel_inset >= 0
+                    ? [candidate_view updateLayoutWithMinimumWidth:minimum_width]
+                    : [candidate_view updateLayout];
   ResizeWindow(size.width, size.height);
 
   const RendererStyleHandler::RendererStyleType style_type =

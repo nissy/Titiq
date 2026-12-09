@@ -68,11 +68,28 @@ class CandidateController : public RendererInterface {
   // keep_clear (Mozc coordinates) is a window below the composition that the
   // candidate window must stay under in horizontal writing; null for none.
   void AlignWindows(const mozc::Rect *keep_clear = nullptr);
-  // |may_be_fixed|: follow the ruby window's fixed place on the screen when
-  // the user chose one.
-  bool AlignRubyWindow(const mozc::Rect *avoid_rect, bool may_be_fixed = true);
+  bool AlignRubyWindow(const mozc::Rect *avoid_rect);
   void UpdateConversionStatus();
   bool ShowGhostText();
+  // Live conversion in horizontal writing: the reading, the correction that
+  // was applied, the conversion status and the passive suggestions as one
+  // panel under the composition. Before live conversion starts there are no
+  // suggestions in it (|with_suggestions| false), as before. Returns false to
+  // use the separate windows.
+  bool ShowLivePanel(bool with_suggestions);
+  // The panel with the reading at the top. |conversion|: the candidates being
+  // chosen (focused) are its list and the reading is that of the whole
+  // composition; otherwise the passive suggestions of live conversion.
+  bool ShowPanel(bool with_suggestions, bool conversion);
+  // Horizontal writing: candidates on their own (conversion, or suggestions
+  // without live conversion) in the panel's window, where the panel with a
+  // reading would be. Returns false to use the candidate window.
+  bool ShowCandidatePanel();
+  // Places the cascading and infolist windows next to |candidate_rect|.
+  void AlignSubWindows(const mozc::Rect &candidate_rect, const mozc::Rect &preedit_rect,
+                       const mozc::Rect &display_rect);
+  // The candidate list is on screen, in its own window or in the panel's.
+  bool CandidatesShown();
 
   // We don't use std::unique_ptr<> for those two pointers because we don't
   // want to include CandidateWindow.h when the user of this class
@@ -87,6 +104,11 @@ class CandidateController : public RendererInterface {
   ConversionStatusWindow *conversion_status_window_;
   mozc::Rect candidate_rect_;
   bool has_candidate_rect_ = false;
+  bool candidates_in_panel_ = false;
+  // The conversion status was put into the panel's reading row.
+  bool status_in_panel_ = false;
+  // The panel's window shows candidates without a reading (ShowCandidatePanel).
+  bool list_only_panel_ = false;
   WritingDirection writing_direction_ = WritingDirection::kHorizontal;
   mozc::commands::RendererCommand command_;
 };

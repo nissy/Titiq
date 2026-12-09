@@ -3,6 +3,8 @@
 #include "renderer/mac/live_reading.h"
 
 namespace mozc::renderer::mac {
+NSString* const kReadingFocusAttributeName = @"MozcotReadingFocus";
+
 namespace {
 using Segment = commands::Preedit::Segment;
 

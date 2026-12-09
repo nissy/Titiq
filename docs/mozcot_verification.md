@@ -198,17 +198,22 @@ These fields are optional:
 `config` names:
 
 - `suggest` (history, dictionary and realtime suggestions together)
+- `history_suggest`, `dictionary_suggest`, `realtime_conversion` (each kind of suggestion by itself; give all three)
 - `zenz`
 - `continuation` (after a commit, offer how the sentence goes on; needs `zenz`)
 - `live_conversion`
-- `ruby_window`
-- `correction_window`
 - `spelling_correction`
 - `learn_typing_corrections`
 - `silent_client` (LiveEditor scenarios only): the editor answers as an app
   that tells an input method nothing about its text, neither its length nor
   what precedes the cursor. Many apps are like this; without it the editor
   always reports its text.
+- `theme` (`auto`, `light` or `dark`), `size` (`small`, `standard` or `large`)
+  and `font` (a family name): the input panel's three appearance settings;
+  `number_keys` (`none`, `digits` or `letters`): the keys that pick a candidate
+  (LiveEditor scenarios only)
+- `dark`: the app's appearance, which the `auto` theme follows (LiveEditor
+  scenarios only)
 - `keymap`: a `session_keymap` name such as `KOTOERI` or `MACOS` (session
   scenarios only)
 
@@ -232,7 +237,9 @@ Checks look at what the IME means, not at how it is drawn:
 | `candidates_start` | ✓ | ✓ | The candidate list starts with these rows. In the LiveEditor, the window must also be visible. |
 | `second_candidate` | ✓ | ✓ | The second row of the candidate list is this, where a guessed correction is offered. In the LiveEditor, the window must also be visible. |
 | `mistyped` | | ✓ | The ruby marks exactly these runs as mistyped, and the mark is visible: drawing them unmarked changes the ruby window's pixels. |
-| `correction_window` | | ✓ | The correction window below the composition shows exactly this text (`null`: no window). |
+| `correction_window` | | ✓ | The line of the panel that names the correction (in vertical writing, the window below the composition) shows exactly this text (`null`: none). |
+| `list` | | ✓ | `true`: a list (suggestions, or candidates being chosen) is on screen. `false`: none. |
+| `status_tag` | | ✓ | `true`: the state tag is at the end of the reading row, at the height of the display size. `false`: no state tag. |
 | `ghost_text` | | ✓ | The continuation offered after a commit is shown in the ruby window, right above the caret, with exactly this text (`null`: no ruby window is shown). |
 | `ruby` | | ✓ | `null` means no ruby window is shown; a string means the ruby window shows exactly that text. |
 | `wrapped` | | ✓ | The composition spans more than one line (`true`) or one line (`false`). |

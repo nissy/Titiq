@@ -80,6 +80,27 @@ enum ColumnType {
 // the size necessary to draw all GUI elements.
 - (NSSize)updateLayout;
 
+// Like updateLayout, but widens the candidate columns of a horizontal layout
+// so that the window is at least |minimumWidth| points wide. Used when the
+// suggestions are joined to the reading above them as one panel.
+- (NSSize)updateLayoutWithMinimumWidth:(CGFloat)minimumWidth;
+
+// The edge joined to the reading above or below it in one panel: 0 none,
+// 1 top, 2 bottom. That edge has square corners. Horizontal layout only.
+- (void)setJoinEdge:(int)joinEdge;
+
+// The look of the input panel (horizontal layout only), set after the
+// candidates and before updateLayout: the text starts |leadingInset| points
+// from the leading edge like the reading above it, the shortcuts are light
+// without a background of their own, the focused row is a rounded band, the
+// footer has no background and there is no scroll bar. Reset by each
+// setCandidateWindow:.
+- (void)setPanelLookWithLeadingInset:(CGFloat)leadingInset;
+
+// The same, with the background of the reading (0xRRGGBB) given instead of
+// taken from the renderer's current style: for the settings preview.
+- (void)setPanelLookWithLeadingInset:(CGFloat)leadingInset background:(uint32_t)background;
+
 // Returns the table layout of the current candidates.
 // Kept for compatibility with existing TableLayout consumers.
 - (const mozc::renderer::TableLayout *)tableLayout;

@@ -33,8 +33,6 @@ CONFIG_FIELDS = {
     'zenz': ['use_zenz_live_correction'],
     'continuation': ['use_zenz_continuation_prediction'],
     'live_conversion': ['use_live_conversion'],
-    'ruby_window': ['show_live_conversion_ruby_window'],
-    'correction_window': ['show_live_correction_window'],
     'spelling_correction': ['use_spelling_correction'],
     'learn_typing_corrections': ['learn_typing_corrections'],
 }

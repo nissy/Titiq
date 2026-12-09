@@ -44,6 +44,26 @@ constexpr CGFloat kGap = 2;
 @end
 
 namespace mozc::renderer::mac {
+NSAttributedString* CorrectionDetailLabel(NSString* detail, NSFont* font, NSColor* normal,
+                                          NSColor* secondary, NSColor* accent) {
+  NSMutableAttributedString* label = [[NSMutableAttributedString alloc]
+      initWithString:detail
+          attributes:@{NSFontAttributeName : font, NSForegroundColorAttributeName : normal}];
+  // Only the replacement is accented.
+  NSRange before = [detail rangeOfString:@"　入力 "];
+  NSRange after = [detail rangeOfString:@"　補正後 " options:NSBackwardsSearch];
+  if (before.location != NSNotFound && after.location != NSNotFound) {
+    [label addAttribute:NSForegroundColorAttributeName
+                  value:secondary
+                  range:NSMakeRange(0, NSMaxRange(before))];
+    [label addAttribute:NSForegroundColorAttributeName value:secondary range:after];
+    [label addAttribute:NSForegroundColorAttributeName
+                  value:accent
+                  range:NSMakeRange(NSMaxRange(after), detail.length - NSMaxRange(after))];
+  }
+  return label;
+}
+
 void CorrectionWindow::ResetView() {
   view_ = [[MozcotCorrectionView alloc] initWithFrame:NSZeroRect];
 }
@@ -65,35 +85,19 @@ void CorrectionWindow::Update(NSString* detail,
   auto* view = (MozcotCorrectionView*)view_;
   if (![view.label.string isEqualToString:detail] || font_name_ != ruby_style.font_name ||
       font_weight_ != ruby_style.font_weight || size_percent_ != ruby_style.size_percent) {
-    NSMutableAttributedString* label =
-        [[NSMutableAttributedString alloc] initWithString:detail
-                                               attributes:@{
-                                                 NSFontAttributeName : RubyFont(ruby_style),
-                                                 NSForegroundColorAttributeName : NSColor.labelColor
-                                               }];
-    // Only the replacement is accented. Resolve its color again if the
-    // system appearance changes while the cached label is visible.
-    NSRange before = [detail rangeOfString:@"　入力 "];
-    NSRange after = [detail rangeOfString:@"　補正後 " options:NSBackwardsSearch];
-    if (before.location != NSNotFound && after.location != NSNotFound) {
-      [label addAttribute:NSForegroundColorAttributeName
-                    value:NSColor.secondaryLabelColor
-                    range:NSMakeRange(0, NSMaxRange(before))];
-      [label addAttribute:NSForegroundColorAttributeName
-                    value:NSColor.secondaryLabelColor
-                    range:after];
-      NSColor* accent = [NSColor colorWithName:nil
-                               dynamicProvider:^NSColor*(NSAppearance* appearance) {
-                                 __block NSColor* color;
-                                 [appearance performAsCurrentDrawingAppearance:^{
-                                   color = CorrectionTextColor(NSColor.windowBackgroundColor);
-                                 }];
-                                 return color;
+    NSColor* accent = [NSColor colorWithName:nil
+                             dynamicProvider:^NSColor*(NSAppearance* appearance) {
+                               __block NSColor* color;
+                               [appearance performAsCurrentDrawingAppearance:^{
+                                 color = CorrectionTextColor(NSColor.windowBackgroundColor);
                                }];
-      [label addAttribute:NSForegroundColorAttributeName
-                    value:accent
-                    range:NSMakeRange(NSMaxRange(after), detail.length - NSMaxRange(after))];
-    }
+                               return color;
+                             }];
+    // Resolve the accent again if the system appearance changes while the
+    // cached label is visible.
+    NSAttributedString* label =
+        CorrectionDetailLabel(detail, RubyFont(ruby_style), NSColor.labelColor,
+                              NSColor.secondaryLabelColor, accent);
     view.label = label;
     view.labelSize = label.size;
     font_name_ = ruby_style.font_name;

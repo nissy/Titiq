@@ -127,7 +127,7 @@ extension SettingsLifecycleTest {
         XCTAssertFalse(next.isMiniaturized)
         try press("適用", in: next)
         let applied = try Data(contentsOf: file)
-        try press("サジェスト", in: next)
+        try press("変換", in: next)
         try press("キャンセル", in: next)
         XCTAssertEqual(try Data(contentsOf: file), applied)
         XCTAssertEqual(SettingsStore().number("settings_dialog_category"), Category.general.rawValue)
@@ -136,7 +136,7 @@ extension SettingsLifecycleTest {
     private func checkParentSheet(_ delegate: SettingsDelegate, file: URL) throws {
         let before = try Data(contentsOf: file)
         let parent = try normal(delegate)
-        try press("辞書", in: parent)
+        try press("辞書と学習", in: parent)
         try press("外部辞書の設定…", in: parent)
         let sheet = try XCTUnwrap(parent.attachedSheet)
         try press("外部辞書を使用する", in: sheet)
@@ -182,7 +182,7 @@ extension SettingsLifecycleTest {
 
     private func checkDebugControls(_ delegate: SettingsDelegate) throws {
         let seed = SettingsStore()
-        seed.set("settings_dialog_category", Category.other.rawValue)
+        seed.set("settings_dialog_category", Category.general.rawValue)
         seed.set("verbose_level", 1)
         XCTAssertTrue(seed.save())
         let window = try normal(delegate)
@@ -222,11 +222,24 @@ extension SettingsLifecycleTest {
         XCTAssertNil(delegate.window)
     }
 
-    private func scrollToBottom(_ view: NSView) {
+    /// Shows the end of the page, where the later groups are.
+    func scrollToBottom(_ view: NSView) {
         if let scroll = view as? NSScrollView, let document = scroll.documentView {
             document.scrollToVisible(NSRect(x: 0, y: document.isFlipped ? document.bounds.maxY - 2 : 0,
                                             width: 1, height: 2))
         } else { view.subviews.forEach(scrollToBottom) }
+    }
+
+    func settingsWindow(_ store: SettingsStore) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 624),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: SettingsView(store: store, window: window) { [weak window] in
+            window?.close()
+        }.environment(\.accessibilityEnabled, true))
+        window.makeKeyAndOrderFront(nil)
+        settle()
+        return window
     }
 
     private func checkActionFailures(_ file: URL) throws {
@@ -235,19 +248,13 @@ extension SettingsLifecycleTest {
         let store = SettingsStore(client: client)
         let draft = !store.bool("incognito_mode")
         store.set("incognito_mode", draft)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 624),
-                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
+        let window = settingsWindow(store)
         defer { window.close() }
-        window.contentView = NSHostingView(rootView: SettingsView(store: store, window: window) { [weak window] in
-            window?.close()
-        }.environment(\.accessibilityEnabled, true))
-        window.makeKeyAndOrderFront(nil)
-        settle()
-        try press("辞書", in: window)
+        try press("辞書と学習", in: window)
         try press("ユーザー辞書を編集…", in: window)
         XCTAssertEqual(client.actions, ["dictionary_tool"])
         XCTAssertNil(window.attachedSheet)
+        try press("詳細", in: window)
         for (label, action, message) in [
             ("学習履歴のクリア…", "clearHistory", "変換サーバーが応答しません。設定を反映できませんでした。"),
             ("辞書コスト検索（読み取り専用）…", "dictionary_cost_inspector", "辞書コスト検索を起動できませんでした。"),
@@ -258,7 +265,7 @@ extension SettingsLifecycleTest {
                 scrollToBottom(try XCTUnwrap(window.contentView))
                 settle()
             }
-            if action == "clearUnused" { try press("サジェスト", in: window) }
+            if action == "clearUnused" { try press("変換", in: window) }
             if action != "dictionary_cost_inspector" {
                 let previous = client.actions
                 try cancelWithKeys(label, in: window)

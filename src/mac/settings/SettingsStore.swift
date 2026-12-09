@@ -5,7 +5,6 @@ import SwiftUI
 import SettingsBridge
 
 final class SettingsStore: ObservableObject {
-    @Published var pendingIndicatorPreset: Int?
     let client: MKSettingsClient
     @Published private(set) var values: [String: Any] = [:]
     @Published var error: String?
@@ -41,7 +40,6 @@ final class SettingsStore: ObservableObject {
             error = "設定サーバーから読み込めませんでした。"
             return
         }
-        pendingIndicatorPreset = nil
         accept(current)
     }
     private func clearStagedEditorState() {
@@ -61,7 +59,6 @@ final class SettingsStore: ObservableObject {
         error = nil
     }
     func reset() {
-        pendingIndicatorPreset = nil
         clearStagedEditorState()
         let personal = rows("user_roman_table_presets")
         baseline = client.defaults()
@@ -221,34 +218,6 @@ final class SettingsStore: ObservableObject {
     }
     func text(_ key: String) -> Binding<String> {
         Binding(get: { self.string(key) }, set: { self.set(key, $0) })
-    }
-    static let indicatorStylePrefix = "conversion_status_indicator_style."
-    private lazy var indicatorPresets: [[String: NSObject]] = {
-        let prefix = Self.indicatorStylePrefix
-        let defaults = client.appearanceDefaults().filter { $0.key.hasPrefix(prefix) }
-            .compactMapValues { $0 as? NSObject }
-        let overrides = [[:], ["shape": 1, "label": 2, "height": 14, "opacity_percent": 90,
-                               "shadow_size": 0, "shadow_opacity_percent": 0, "shadow_distance": 0],
-                         ["width": 84, "height": 27, "font_size": 13]]
-        return overrides.map { fields in
-            var preset = defaults
-            for (key, value) in fields { preset[prefix + key] = NSNumber(value: value) }
-            return preset
-        }
-    }()
-    var indicatorPreset: Int {
-        get {
-            if bool("indicator_preset_explicitly_custom") { return -1 }
-            let style = values.filter { $0.key.hasPrefix(Self.indicatorStylePrefix) }
-                .compactMapValues { $0 as? NSObject }
-            return indicatorPresets.firstIndex(of: style) ?? -1
-        }
-        set {
-            if indicatorPresets.indices.contains(newValue) {
-                values.merge(indicatorPresets[newValue]) { _, presetValue in presetValue }
-            }
-            set("indicator_preset_explicitly_custom", newValue == -1)
-        }
     }
     func zenzCondition(_ key: String) -> Binding<String> {
         Binding(get: { conditionPrefix(self.string(key)) }, set: { text in

@@ -3,17 +3,20 @@
 import SwiftUI
 
 enum Category: Int, CaseIterable {
-    case general = 0, dictionary = 1, input = 2, appearance = 3
-    case suggestions = 4, privacy = 5, other = 6
+    // In the order of the sidebar. The numbers are those of the pages these
+    // took over (Config.SettingsDialogCategory), so a page that was open before
+    // an update opens as its successor.
+    case general = 0, appearance = 3, conversion = 4, zenz = 2, dictionary = 1, privacy = 5
+    /// The page for a stored number; the former "その他" (6) is part of 一般.
+    init(stored: Int) { self = Category(rawValue: stored) ?? .general }
     var label: (title: String, symbol: String) {
         switch self {
         case .general: return ("一般", "gearshape")
-        case .dictionary: return ("辞書", "book")
-        case .input: return ("入力補助", "square.and.pencil")
         case .appearance: return ("入力外観", "textformat")
-        case .suggestions: return ("サジェスト", "sparkles")
+        case .conversion: return ("変換", "arrow.triangle.2.circlepath")
+        case .zenz: return ("Zenz 補正", "sparkles")
+        case .dictionary: return ("辞書と学習", "book")
         case .privacy: return ("プライバシー", "hand.raised")
-        case .other: return ("その他", "ellipsis.circle")
         }
     }
 }
@@ -29,11 +32,11 @@ struct SettingsView: View {
     weak var window: NSWindow?
     let close: () -> Void
     private var page: Category {
-        get { Category(rawValue: store.number("settings_dialog_category")) ?? .general }
+        get { Category(stored: store.number("settings_dialog_category")) }
         nonmutating set { store.set("settings_dialog_category", newValue.rawValue) }
     }
     @FocusState private var focusedCategory: Category?
-    @State private var editor: Editor?
+    @State var editor: Editor?
     func romanEditor() -> Editor? {
         if let error = romanEditorError(store) {
             store.error = error
@@ -59,13 +62,13 @@ struct SettingsView: View {
         "clearHistory": ("Mozc の変換学習を削除しますか？", """
             Zenz の結果から Mozc に反映された変換学習も削除します。入力履歴と Zenz の学習データは保持されます。
 
-            入力履歴を削除するには、「サジェスト」の「全入力履歴を削除…」を選んでください。
-            Zenz の学習データは、「入力補助」の「フィードバック学習データ」にある「管理…」で確認できます。
+            入力履歴を削除するには、「変換」の「全入力履歴を削除…」を選んでください。
+            Zenz の学習データは、「Zenz 補正」の「フィードバック学習データ」にある「管理…」で確認できます。
             """),
         "clearPrediction": ("すべての入力履歴を削除しますか？", nil),
         "clearUnused": ("未使用の入力履歴を削除しますか？", nil)
     ]
-    private func confirm(_ action: String) {
+    func confirm(_ action: String) {
         guard let info = confirmations[action], let parentWindow else { return }
         let alert = NSAlert()
         alert.messageText = info.title
@@ -125,16 +128,11 @@ struct SettingsView: View {
                             .accessibilityAddTraits(.isHeader)
                         switch selected {
                         case .general: general
-                        case .dictionary: dictionary
-                        case .input: InputPage(store: store) { editor = .feedback }
                         case .appearance: AppearancePage(store: store)
-                        case .suggestions: suggestions
+                        case .conversion: ConversionPage(store: store, confirm: confirm)
+                        case .zenz: ZenzPage(store: store) { editor = .feedback }
+                        case .dictionary: dictionary
                         case .privacy: privacy
-                        case .other:
-                            startup
-                            #if MOZCOT_DEBUG_SETTINGS
-                            Card("ログ") { ChoiceRow("ログレベル（デバッグ）", ["0", "1", "2"], store.integer("verbose_level")) }
-                            #endif
                         }
                     }.padding(.horizontal, 25).padding(.vertical, 20).frame(maxWidth: .infinity, alignment: .leading)
                 }.id(selected).background(Color(nsColor: .textBackgroundColor)).disabled(!store.loaded)
@@ -158,46 +156,6 @@ struct SettingsView: View {
         } message: { Text(store.error ?? "") }
     }
 
-    @ViewBuilder private var general: some View {
-        Card("基本設定", spacing: 5) {
-            ChoiceRow("ローマ字入力・かな入力", ["ローマ字入力", "かな入力"], store.integer("preedit_method"))
-            Divider()
-            ChoiceRow("句読点", ["、。", "，．", "、．", "，。"], store.integer("punctuation_method"))
-            Divider()
-            ChoiceRow("記号", ["「」・", "[]／", "「」／", "[]・"], store.integer("symbol_method"))
-            Divider()
-            ChoiceRow("¥キーで入力する文字", ["円記号 (¥)", "バックスラッシュ"], store.integer("yen_sign_character"))
-            Divider()
-            ChoiceRow("スペースの入力", ["入力モードに従う", "全角", "半角"], store.integer("space_character_form"))
-            Divider()
-            ChoiceRow("候補選択ショートカット", ["なし", "1 – 9", "A – L"], store.integer("selection_shortcut"))
-            Divider()
-            ChoiceRow("テンキーからの入力", ["入力モードに従う", "全角", "半角", "直接入力"], store.integer("numpad_character_form"))
-        }
-        Card("キー設定", spacing: 5) {
-            SettingRow("キー設定の選択") {
-                Picker("キー設定の選択", selection: Binding<Int>(get: {
-                    let preset = store.number("session_keymap")
-                    return preset < 0 ? 3 : preset
-                }, set: store.selectKeymap)) {
-                    let presets = ["カスタム", "ATOK", "MS-IME", "ことえり", "モバイル", "ChromeOS", "macOS"]
-                    ForEach(Array(presets.enumerated()), id: \.offset) { Text($0.element).tag($0.offset) }
-                }.labelsHidden().fixedSize()
-                Button("編集…") { editor = .keys }.accessibilityLabel("キー設定を編集")
-            }
-            Divider()
-            SettingRow("ローマ字テーブル") {
-                Picker("ローマ字テーブル", selection: Binding(get: { romanSelection(store) }, set: { id in
-                    if id == "custom" { applyRomanPreset(id, store); return }
-                    if romanSelection(store) == "custom" && !confirmChange("カスタムのローマ字テーブルを切り替えますか？", "切り替える") { return }
-                    applyRomanPreset(id, store)
-                })) {
-                    ForEach(romanOptions(store), id: \.id) { Text($0.name).tag($0.id) }
-                }.labelsHidden().fixedSize()
-                Button("編集…") { editor = romanEditor() }.accessibilityLabel("ローマ字テーブルを編集")
-            }.disabled(!store.usesRomanInput)
-        }
-    }
     var dictionary: some View { dictionary(openEditor: { editor = $0 }) }
 
     @ViewBuilder func dictionary(openEditor: @escaping (Editor) -> Void) -> some View {
@@ -205,10 +163,17 @@ struct SettingsView: View {
             ChoiceRow("学習機能", ["有効", "有効（新規学習はしない）", "無効"], store.integer("history_learning_level"))
             Button("学習履歴のクリア…") { confirm("clearHistory") }
             Toggle("変換確定直後の取り消しによる学習削除", isOn: store.toggle("preserve_learning_on_commit_undo", inverted: true))
-            Text("Zenzの学習は「入力補助」の「Zenz 学習」で設定・管理できます。").font(.caption)
-            Text("非表示にした候補は、ユーザー辞書の「非表示候補」に登録されます。再表示するには、その辞書から該当する単語を削除してください。").font(.caption)
+            Note("Zenz の学習は「Zenz 補正」の「学習」で設定・管理できます。")
+            Note("非表示にした候補は、ユーザー辞書の「非表示候補」に登録されます。再表示するには、その辞書から該当する単語を削除してください。")
         }
-        Card("ユーザー辞書") { Button("ユーザー辞書を編集…") { runAction("dictionary_tool") } }
+        Card("ユーザー辞書") {
+            Button("ユーザー辞書を編集…") { runAction("dictionary_tool") }
+            Details("dictionary") {
+                SettingRow("単語コストや文脈 ID を調べる") {
+                    Button("辞書コスト検索（読み取り専用）…") { runAction("dictionary_cost_inspector") }
+                }
+            }
+        }
         Card("外部辞書") {
             HStack {
                 Toggle("外部 TSV 辞書を使用する", isOn: store.toggle("enable_external_dictionary"))
@@ -222,40 +187,6 @@ struct SettingsView: View {
             Button("表記辞書を管理…") { openEditor(.english) }
         }
         Card("用例辞書") { Toggle("同音異義語辞書", isOn: store.toggle("information_list_config.use_local_usage_dictionary")) }
-        Card("特殊変換") {
-            let columns = Array(repeating: GridItem(.flexible(), alignment: .leading), count: 2)
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
-                ForEach(special, id: \.0) { key, label in Toggle(label, isOn: store.toggle(key)) }
-            }
-        }
-        Card("辞書の解析") {
-            Text("単語コストや文脈IDを調べます").foregroundStyle(.secondary)
-            Button("辞書コスト検索（読み取り専用）…") { runAction("dictionary_cost_inspector") }
-        }
-    }
-    private let special = [("use_single_kanji_conversion", "単漢字変換"), ("use_emoji_conversion", "絵文字変換"),
-        ("use_symbol_conversion", "記号変換"), ("use_date_conversion", "日付変換"),
-        ("use_emoticon_conversion", "顔文字変換"), ("use_number_conversion", "特殊数字変換"),
-        ("use_t13n_conversion", "カタカナ英語変換"), ("use_calculator", "計算機機能"),
-        ("use_zip_code_conversion", "郵便番号変換"), ("use_spelling_correction", "「もしかして」変換"),
-        ("learn_typing_corrections", "「打ち間違え」変換")]
-    var startup: some View {
-        Card("スタートアップ") { Toggle("ログイン時に変換エンジンプログラムを起動する", isOn: store.toggle("startup")) }
-    }
-    @ViewBuilder var suggestions: some View {
-        Card("サジェストの種類") {
-            Toggle("入力履歴からのサジェスト自動表示を有効にする", isOn: store.toggle("use_history_suggest"))
-            HStack {
-                Button("未使用の履歴を削除…") { confirm("clearUnused") }
-                Button("全入力履歴を削除…") { confirm("clearPrediction") }
-            }
-            Toggle("システム辞書からのサジェスト自動表示を有効にする", isOn: store.toggle("use_dictionary_suggest"))
-            Toggle("リアルタイム変換を有効にする", isOn: store.toggle("use_realtime_conversion"))
-        }
-        Card("その他の設定") {
-            SettingsNumberRow(label: "サジェストの最大候補数",
-                              value: store.boundedInteger("suggestions_size", in: 1...9), range: 1...9)
-        }
     }
     @ViewBuilder private var privacy: some View {
         Card("シークレットモード") {
@@ -264,8 +195,10 @@ struct SettingsView: View {
         }
         Card("プレゼンテーションモード") {
             let suggestionKeys = ["use_history_suggest", "use_dictionary_suggest", "use_realtime_conversion"]
+            let suggesting = suggestionKeys.contains(where: store.bool)
             Toggle("一時的にすべてのサジェスト機能を無効にする", isOn: store.toggle("presentation_mode"))
-                .disabled(!suggestionKeys.contains(where: store.bool))
+                .disabled(!suggesting)
+            if !suggesting { Note("サジェストがすべてオフのため使えません。") }
         }
     }
 }

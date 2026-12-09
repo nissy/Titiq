@@ -65,7 +65,7 @@ TEST(LiveReadingTest, PanelFollowsRubyFontEvenWhenTheCorrectionIsUnchanged) {
     EXPECT_TRUE(NSEqualRanges(range, NSMakeRange(0, detail.length)));
     return font;
   };
-  EXPECT_DOUBLE_EQ(update().pointSize, 13);
+  EXPECT_DOUBLE_EQ(update().pointSize, 14);  // the size of the candidate rows
   style.font_name = "Menlo";
   NSFont* regular = update();
   EXPECT_TRUE([regular.familyName isEqualToString:@"Menlo"]);
@@ -74,7 +74,7 @@ TEST(LiveReadingTest, PanelFollowsRubyFontEvenWhenTheCorrectionIsUnchanged) {
   EXPECT_FALSE([regular.fontName isEqualToString:bold.fontName]);
   const CGFloat width = NSWidth(panel.GetWindowFrame());
   style.size_percent = 150;
-  EXPECT_DOUBLE_EQ(update().pointSize, 19.5);
+  EXPECT_DOUBLE_EQ(update().pointSize, 21);
   EXPECT_GT(NSWidth(panel.GetWindowFrame()), width);
   NSAttributedString* cached = panel.label();
   update();

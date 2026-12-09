@@ -10,6 +10,11 @@
 #include "renderer/mac/RendererBaseWindow.h"
 
 namespace mozc::renderer::mac {
+// "もしかして　入力 いん　補正後 んい": the label is |secondary| and only the
+// replacement is |accent|; text that does not have that form is |normal|.
+NSAttributedString* CorrectionDetailLabel(NSString* detail, NSFont* font, NSColor* normal,
+                                          NSColor* secondary, NSColor* accent);
+
 class CorrectionWindow : public RendererBaseWindow {
  public:
   // All geometry is in Cocoa screen coordinates. Empty obstacles are ignored.

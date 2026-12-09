@@ -6,26 +6,6 @@ import XCTest
 import SettingsTestSession
 
 extension SettingsDialogParityTest {
-    func testQt04AppearanceWindowIsSavedOnlyOnApply() throws {
-        try withQtProfile(4) { _ in
-            let store = SettingsStore()
-            let dialog = DialogControls(store)
-            try dialog.press("入力外観")
-            XCTAssertEqual(try dialog.segment("予測ウィンドウ").selectedSegment, 1)
-            try dialog.select(2, in: "予測ウィンドウ")
-            XCTAssertEqual(MKDialogAppearanceWindow(MKQtConfig()), 1)
-            try dialog.press("適用")
-            try dialog.select(0, in: "予測ウィンドウ")
-            dialog.window.close()
-            MKReloadQtConfig()
-            let reopened = SettingsStore()
-            let second = DialogControls(reopened)
-            defer { second.window.close() }
-            XCTAssertEqual(try second.segment("予測ウィンドウ").selectedSegment, 2)
-            XCTAssertEqual(reopened.number("settings_dialog_category"), Category.appearance.rawValue)
-        }
-    }
-
     func testQt15EquivalentKeymapCommandSpellingsRoundTrip() throws {
         try withQtProfile(15) { _ in
             let store = SettingsStore()
@@ -98,43 +78,16 @@ extension SettingsDialogParityTest {
         }
     }
 
-    func testQt24NestedEditsPreserveInheritedFontsAndStyleFields() throws {
+    func testQt24FontEditPreservesInheritedFontsAndStyleFields() throws {
         try withQtProfile(24) { _ in
             let store = SettingsStore()
             let dialog = DialogControls(store)
             defer { dialog.window.close() }
             dialog.host(VStack { AppearancePage(store: store) }.fixedSize(horizontal: false, vertical: true))
-            try dialog.menu("フォント", item: "既定（OS標準）")
-            XCTAssertTrue(MKDialogMatchesFontEdit(try projection(store), false))
-            let height = try XCTUnwrap(dialog.views(NSTextField.self).first { $0.placeholderString == "高さ" })
-            try dialog.type("13", in: height)
-            XCTAssertTrue(MKDialogMatchesFontEdit(try projection(store), true))
+            try dialog.menu("フォント", item: "OS 標準")
+            XCTAssertTrue(MKDialogMatchesFontEdit(try projection(store)))
             XCTAssertTrue(store.save(), store.error ?? "")
             XCTAssertEqual(try projection(store), MKQtConfig())
-        }
-    }
-
-    func testQt25ExplicitCustomIndicatorSurvivesReopening() throws {
-        try withQtProfile(25) { _ in
-            let store = SettingsStore()
-            let dialog = DialogControls(store)
-            defer { dialog.window.close() }
-            @MainActor func appearance(_ store: SettingsStore) {
-                dialog.host(VStack { AppearancePage(store: store) }.fixedSize(horizontal: false, vertical: true))
-            }
-            appearance(store)
-            try dialog.select(1, in: "詳細")
-            try dialog.press("プリセットを適用")
-            try dialog.select(0, in: "詳細")
-            XCTAssertTrue(store.save(), store.error ?? "")
-            MKReloadQtConfig()
-            let reopened = SettingsStore()
-            appearance(reopened)
-            XCTAssertEqual(try dialog.segment("詳細").selectedSegment, 0)
-            XCTAssertTrue(MKDialogExplicitIndicator(try projection(reopened)))
-            try dialog.select(2, in: "詳細")
-            try dialog.press("プリセットを適用")
-            XCTAssertFalse(MKDialogExplicitIndicator(try projection(reopened)))
         }
     }
 }

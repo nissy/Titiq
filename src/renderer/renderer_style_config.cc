@@ -31,6 +31,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <utility>
 #include <string>
@@ -387,9 +389,137 @@ RendererWindowStyles ResolveRendererWindowStyles(
           suggestion_effect_style, std::move(continuation_style)};
 }
 
+uint32_t SnapInputPanelSizePercent(uint32_t percent) {
+  uint32_t nearest = 100;
+  uint32_t distance = UINT32_MAX;
+  for (const uint32_t step : kInputPanelSizePercents) {
+    const uint32_t d = step > percent ? step - percent : percent - step;
+    // A tie goes to the larger size.
+    if (d <= distance) {
+      distance = d;
+      nearest = step;
+    }
+  }
+  return nearest;
+}
+
+config::Config ApplyInputPanelDesign(const config::Config& stored) {
+  config::Config design = stored;
+  // What remains a setting.
+  ColorTheme theme = GetConfiguredCandidateWindowColorTheme(stored);
+  if (theme != config::Config::RENDERER_WINDOW_COLOR_LIGHT &&
+      theme != config::Config::RENDERER_WINDOW_COLOR_DARK) {
+    theme = config::Config::RENDERER_WINDOW_COLOR_AUTO;
+  }
+  const uint32_t size = SnapInputPanelSizePercent(stored.candidate_window_size_percent());
+  const std::string font = stored.has_candidate_window_font_name()
+                               ? stored.candidate_window_font_name()
+                               : stored.candidate_ruby_font_name();
+
+  design.set_candidate_window_color_theme(theme);
+  design.set_suggest_window_color_theme(theme);
+  design.set_ruby_window_color_theme(theme);
+  design.clear_continuation_window_color_theme();
+  design.clear_candidate_window_custom_color_palette();
+  design.clear_suggest_window_custom_color_palette();
+  design.clear_ruby_window_custom_color_palette();
+  design.clear_continuation_window_custom_color_palette();
+
+  design.set_candidate_window_size_percent(size);
+  design.set_suggest_window_size_percent(size);
+  design.set_ruby_window_size_percent(size);
+  design.set_continuation_window_size_percent(size);
+
+  design.set_candidate_window_font_name(font);
+  design.set_suggest_window_font_name(font);
+  design.set_ruby_window_font_name(font);
+  design.set_continuation_window_font_name(font);
+  design.clear_candidate_window_font_weight();
+  design.clear_suggest_window_font_weight();
+  design.clear_ruby_window_font_weight();
+  design.clear_continuation_window_font_weight();
+
+  // The fixed design.
+  design.clear_candidate_window_custom_corner_radius();
+  design.clear_suggest_window_custom_corner_radius();
+  design.clear_ruby_window_custom_corner_radius();
+  design.clear_continuation_window_custom_corner_radius();
+  design.set_candidate_window_opacity_percent(100);
+  design.set_suggest_window_opacity_percent(100);
+  design.set_ruby_window_opacity_percent(100);
+  design.set_continuation_window_opacity_percent(100);
+  design.clear_candidate_window_shadow_size();
+  design.clear_candidate_window_shadow_opacity_percent();
+  design.clear_candidate_window_shadow_angle_degrees();
+  design.clear_candidate_window_shadow_distance();
+  design.clear_suggest_window_shadow_size();
+  design.clear_suggest_window_shadow_opacity_percent();
+  design.clear_suggest_window_shadow_angle_degrees();
+  design.clear_suggest_window_shadow_distance();
+  design.clear_ruby_window_shadow_size();
+  design.clear_ruby_window_shadow_opacity_percent();
+  design.clear_ruby_window_shadow_angle_degrees();
+  design.clear_ruby_window_shadow_distance();
+  design.clear_continuation_window_shadow_size();
+  design.clear_continuation_window_shadow_opacity_percent();
+  design.clear_continuation_window_shadow_angle_degrees();
+  design.clear_continuation_window_shadow_distance();
+  design.clear_ruby_window_horizontal_padding();
+  design.clear_ruby_window_vertical_padding();
+  design.clear_ruby_window_composition_gap();
+  design.clear_continuation_window_horizontal_padding();
+  design.clear_continuation_window_vertical_padding();
+  design.clear_continuation_window_composition_gap();
+  design.clear_ruby_window_placement_mode();
+  design.clear_ruby_window_fixed_x_percent();
+  design.clear_ruby_window_fixed_y_percent();
+  design.clear_ruby_window_fixed_offset_x();
+  design.clear_ruby_window_fixed_offset_y();
+  design.clear_ruby_window_fixed_wrap_width_percent();
+  design.clear_conversion_status_indicator_style();
+  if (size != 100) {
+    // The state tag of vertical writing, a window of its own, grows and
+    // shrinks with the rest. In the panel it follows the panel's text.
+    auto* tag = design.mutable_conversion_status_indicator_style();
+    const auto scaled = [size](uint32_t value) { return (value * size + 50) / 100; };
+    tag->set_width(scaled(tag->width()));
+    tag->set_height(scaled(tag->height()));
+    tag->set_font_size(scaled(tag->font_size()));
+    tag->set_corner_radius(scaled(tag->corner_radius()));
+    tag->set_gap(scaled(tag->gap()));
+  }
+
+  // A display follows its feature.
+  design.set_show_live_conversion_ruby_window(true);
+  design.set_show_live_correction_window(true);
+  design.set_show_conversion_status_indicator(stored.use_live_conversion() &&
+                                              stored.use_zenz_live_correction());
+  return design;
+}
+
+std::shared_ptr<const config::Config> GetRendererConfig() {
+  std::shared_ptr<const config::Config> stored = config::ConfigHandler::GetSharedConfig();
+#ifdef __APPLE__
+  // The shared config is replaced, never changed in place: keep the design
+  // made from the one last seen.
+  static std::mutex mutex;
+  static std::shared_ptr<const config::Config> source;
+  static std::shared_ptr<const config::Config> design;
+  std::lock_guard<std::mutex> lock(mutex);
+  if (stored == nullptr) return stored;
+  if (source != stored || design == nullptr) {
+    design = std::make_shared<const config::Config>(ApplyInputPanelDesign(*stored));
+    source = stored;
+  }
+  return design;
+#else
+  return stored;
+#endif
+}
+
 static void UpdateRendererStyleFromConfigImpl(std::optional<SystemColorTheme> theme) {
   config::ConfigHandler::Reload();
-  const auto styles = ResolveRendererWindowStyles(*config::ConfigHandler::GetSharedConfig(), theme);
+  const auto styles = ResolveRendererWindowStyles(*GetRendererConfig(), theme);
   RendererStyleHandler::SetRendererWindowStyles(
       styles.candidate, styles.suggestion, styles.ruby, styles.candidate_radius,
       styles.suggestion_radius, styles.candidate_effect, styles.suggestion_effect);

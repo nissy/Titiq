@@ -30,6 +30,7 @@
 #ifndef MOZC_RENDERER_RENDERER_STYLE_CONFIG_H_
 #define MOZC_RENDERER_RENDERER_STYLE_CONFIG_H_
 
+#include <memory>
 #include <optional>
 
 #include "renderer/renderer_color_theme.h"
@@ -53,6 +54,23 @@ struct RendererWindowStyles {
 // Resolve a snapshot without reading or publishing process-wide settings.
 RendererWindowStyles ResolveRendererWindowStyles(
     const config::Config& config, std::optional<SystemColorTheme> platform_theme);
+
+// macOS draws every input display as one panel with one fixed design. Of the
+// appearance settings only the color theme, the size and the font remain, and
+// they are the candidate window's: this returns |stored| with every other
+// appearance field put back to the design's value, so the renderer reads one
+// consistent set whatever an older profile holds. A display follows its
+// feature: the reading and the correction detail are always shown, and the
+// conversion status is shown while Zenz live correction is on.
+config::Config ApplyInputPanelDesign(const config::Config& stored);
+
+// The sizes the panel is offered in, and the one |percent| stands for.
+inline constexpr uint32_t kInputPanelSizePercents[] = {85, 100, 125};
+uint32_t SnapInputPanelSizePercent(uint32_t percent);
+
+// The shared config as the renderer of this platform reads it: on macOS
+// through ApplyInputPanelDesign, elsewhere as stored.
+std::shared_ptr<const config::Config> GetRendererConfig();
 
 // Use the platform-supplied appearance when AUTO is selected. The Qt renderer
 // obtains this from QStyleHints instead of the non-Qt platform API.
