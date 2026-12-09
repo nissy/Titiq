@@ -90,6 +90,11 @@ class Converter final : public ConverterInterface {
   bool StartConversion(const ConversionRequest& request,
                        Segments* segments) const override;
   [[nodiscard]]
+  bool StartConversionWithSurfacePrefix(
+      const ConversionRequest& request,
+      const SurfacePrefixConstraint& constraint, Segments* segments,
+      SurfacePrefixOutcome* outcome) const override;
+  [[nodiscard]]
   bool StartReverseConversion(Segments* segments,
                               absl::string_view key) const override;
   [[nodiscard]]
@@ -192,6 +197,10 @@ class Converter final : public ConverterInterface {
   // ApplyConversion does not initialize the Segment unlike StartConversion.
   void ApplyConversion(Segments* segments,
                        const ConversionRequest& request) const;
+  // With the surface prefix constraint, when it is not null.
+  void ApplyConversion(Segments* segments, const ConversionRequest& request,
+                       const SurfacePrefixConstraint* constraint,
+                       SurfacePrefixOutcome* outcome) const;
 
   // Reloads internal data, e.g., user dictionary, etc.
   bool Reload();
@@ -231,6 +240,14 @@ class Converter final : public ConverterInterface {
       std::vector<UserDictionaryLookupResult>* results) const override;
 
  private:
+  // Puts first, in each segment the prefix covers, a candidate that goes on
+  // with it when the first does not.
+  static void PreferSurfacePrefixCandidates(absl::string_view prefix,
+                                            Segments* segments);
+  bool StartConversionInternal(const ConversionRequest& request,
+                               const SurfacePrefixConstraint* constraint,
+                               Segments* segments,
+                               SurfacePrefixOutcome* outcome) const;
   void ApplyTypingCorrectionSpans(
       const ConversionRequest& request,
       absl::Span<const prediction::UserHistoryStorage::CorrectionSpan> matches,

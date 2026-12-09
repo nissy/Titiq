@@ -44,6 +44,9 @@ using ::mozc::zenz::kZenzWireStatusTimeout;
 using ::mozc::zenz::kZenzWireMaxTokenInfoBytes;
 using ::mozc::zenz::kZenzWireVersion;
 using ::mozc::zenz::kZenzWireVersionTokenInfo;
+using ::mozc::zenz::kZenzWireVersionVerify;
+using ::mozc::zenz::kZenzWireMaxVerifyTargetBytes;
+using ::mozc::zenz::ZenzWireVerifyHeader;
 using ::mozc::zenz::ZenzWireRequestHeader;
 using ::mozc::zenz::ZenzWireResponseHeader;
 using ::mozc::zenz::ZenzWireTokenInfoHeader;
@@ -412,6 +415,16 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     response.debug = "prompt_too_large";
     return response;
   }
+  if (request.verify) {
+    if (verify_unsupported_.load()) {
+      response.debug = "socket_verify_unsupported";
+      return response;
+    }
+    if (request.verify_target.size() > kZenzWireMaxVerifyTargetBytes) {
+      response.debug = "verify_target_too_large";
+      return response;
+    }
+  }
 
   int cancellation_pipe[2];
   if (::pipe(cancellation_pipe) != 0) {
@@ -514,10 +527,13 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   bool timed_out = false;
 
   ZenzWireRequestHeader request_header = {};
+  // A check always reports its tokens.
   const bool want_token_info =
-      request.want_token_info && !token_info_unsupported_.load();
-  const uint16_t version =
-      want_token_info ? kZenzWireVersionTokenInfo : kZenzWireVersion;
+      request.verify ||
+      (request.want_token_info && !token_info_unsupported_.load());
+  const uint16_t version = request.verify    ? kZenzWireVersionVerify
+                           : want_token_info ? kZenzWireVersionTokenInfo
+                                             : kZenzWireVersion;
   request_header.magic = kZenzWireMagic;
   request_header.version = version;
   request_header.kind = kZenzWireKindRequest;
@@ -528,9 +544,21 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
 
   bool ok = WriteAll(socket_fd.get(), &request_header, sizeof(request_header),
                      request_deadline, &timed_out, cancellation_read.get());
+  if (ok && request.verify) {
+    ZenzWireVerifyHeader verify_header = {};
+    verify_header.target_size =
+        static_cast<uint32_t>(request.verify_target.size());
+    ok = WriteAll(socket_fd.get(), &verify_header, sizeof(verify_header),
+                  request_deadline, &timed_out, cancellation_read.get());
+  }
   if (ok && !request.prompt.empty()) {
     ok = WriteAll(socket_fd.get(), request.prompt.data(),
                   static_cast<uint32_t>(request.prompt.size()),
+                  request_deadline, &timed_out, cancellation_read.get());
+  }
+  if (ok && request.verify && !request.verify_target.empty()) {
+    ok = WriteAll(socket_fd.get(), request.verify_target.data(),
+                  static_cast<uint32_t>(request.verify_target.size()),
                   request_deadline, &timed_out, cancellation_read.get());
   }
   if (!ok) {
@@ -558,8 +586,12 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   if (response_header.version != version) {
     // An older scorer answers a version 2 request with a version 1 error.
     // This request is lost; the next ones are asked in version 1.
-    if (want_token_info && response_header.version == kZenzWireVersion &&
+    if (request.verify && response_header.version < version &&
         response_header.status != kZenzWireStatusOk) {
+      verify_unsupported_.store(true);
+      response.debug = "socket_verify_unsupported";
+    } else if (want_token_info && response_header.version == kZenzWireVersion &&
+               response_header.status != kZenzWireStatusOk) {
       token_info_unsupported_.store(true);
       response.debug = "socket_token_info_unsupported";
     } else {
@@ -622,6 +654,11 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   response.value = std::move(value);
   response.debug = std::move(debug);
   response.latency = absl::Now() - start;
+  if (request.verify && response.ok && response.tokens.empty()) {
+    // A check is its tokens.
+    response.ok = false;
+    response.debug = "socket_verify_token_info_invalid";
+  }
   return response;
 #endif  // _WIN32
 }

@@ -1,0 +1,145 @@
+// Copyright 2026 Mozcot contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+#ifndef MOZC_SESSION_ZENZ_VERIFY_FIXER_H_
+#define MOZC_SESSION_ZENZ_VERIFY_FIXER_H_
+
+#include <cstddef>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "absl/strings/string_view.h"
+#include "zenz/zenz_token_info.h"
+
+namespace mozc::session {
+
+// Where Zenz, checking a sentence, first prefers by `threshold` or more a
+// token that leaves it.
+struct ZenzVerifyDisagreement {
+  // Byte offset in the checked sentence.
+  size_t offset = 0;
+  // Zenz's best token's log probability minus the sentence's own there.
+  float margin = 0.0f;
+  // The first character of each token Zenz prefers by `threshold` or more
+  // to the sentence's, best first, each once.
+  std::vector<std::pair<std::string, float>> choices;
+};
+
+// `tokens` is a check of `sentence` (kZenzWireVersionVerify): an entry for
+// every token of the sentence, then one for what follows it. Positions where
+// Zenz's best token is the end of the text are passed over: the sentence goes
+// on there. Full and half width forms count as the same. Returns nullopt when
+// Zenz agrees everywhere, or when the tokens do not spell the sentence.
+std::optional<ZenzVerifyDisagreement> FindZenzVerifyDisagreement(
+    const std::vector<zenz::ZenzTokenInfo>& tokens, absl::string_view sentence,
+    float threshold);
+
+// The sum of the log probabilities of the sentence's tokens and of the end
+// after it: how much Zenz likes the whole sentence.
+float ZenzVerifyTotal(const std::vector<zenz::ZenzTokenInfo>& tokens);
+
+// Checks Mozc's sentence with Zenz and, where Zenz disagrees, has Mozc
+// convert again with the surface fixed up to Zenz's character there; at most
+// kMaxFixes times. Holds no converter and no client: the caller does what
+// NextStep() asks and reports back, on whatever thread suits it.
+//
+// Ends (see Stop) when Zenz agrees with the sentence, after kMaxFixes fixes,
+// when a fix asks for the same surface prefix again, when Mozc has no path
+// with Zenz's characters (the sentence stays as it is), when the fixed
+// sentence would change a Kanji word of Mozc's into kana, or when Zenz likes
+// the fixed sentence less than the one before (that one is kept).
+class ZenzVerifyFixer {
+ public:
+  static constexpr int kMaxFixes = 3;
+  // Digits Zenz may add to a number it writes in Arabic digits.
+  static constexpr int kMaxNumberDigits = 12;
+
+  enum class Stop {
+    kNone,
+    kPassed,
+    kMaxFixes,
+    kSameConstraint,
+    kNoPath,
+    kKeptWord,
+    kScoreWorse,
+    kFailed,  // The check could not be had: Mozc's sentence stays.
+  };
+
+  struct Step {
+    enum class Kind {
+      kVerify,   // Check `text` against Zenz.
+      kConvert,  // Convert again with the surface starting with `text`.
+      kDone,
+    };
+    Kind kind = Kind::kDone;
+    std::string text;
+  };
+
+  struct ConversionResult {
+    // The first candidate's value.
+    std::string value;
+    // Mozc had a path with the surface prefix and converted along it.
+    bool applied = false;
+    // The path would have put kana in place of a Kanji word of Mozc's own
+    // path, so the conversion kept Mozc's path.
+    bool kept_word = false;
+  };
+
+  // `sentence`: Mozc's conversion of the reading. `threshold`: see
+  // ZenzConfidenceMarginFor.
+  ZenzVerifyFixer(std::string sentence, float threshold);
+
+  Step NextStep() const;
+  // The answer to a kVerify step: its tokens, or nullopt if it failed.
+  void OnVerified(std::optional<std::vector<zenz::ZenzTokenInfo>> tokens);
+  // The answer to a kConvert step.
+  void OnConverted(const ConversionResult& result);
+
+  bool done() const { return stop_ != Stop::kNone; }
+  Stop stop() const { return stop_; }
+  // The sentence to show: Mozc's, or Zenz's fix of it.
+  const std::string& sentence() const { return sentence_; }
+  // The surface prefix the last accepted fix converted with; empty when
+  // Mozc's sentence stands.
+  const std::string& prefix() const { return prefix_; }
+  int verifies() const { return verifies_; }
+  int fixes() const { return fixes_; }
+
+ private:
+  enum class Phase { kVerifySentence, kReadDigits, kConvert, kDone };
+
+  void TryNextChoice();
+  void Finish(Stop stop);
+
+  const std::string original_;
+  const float threshold_;
+  std::string sentence_;
+  std::string prefix_;
+  Phase phase_ = Phase::kVerifySentence;
+  Stop stop_ = Stop::kNone;
+  int verifies_ = 0;
+  int fixes_ = 0;
+
+  // The sentence before the last fix and Zenz's total for it.
+  std::optional<std::pair<std::string, float>> previous_;
+  std::string previous_prefix_;
+  std::set<std::string> seen_prefixes_;
+
+  // The disagreement being fixed.
+  std::string head_;  // The sentence before it.
+  std::vector<std::pair<std::string, float>> choices_;
+  size_t choice_ = 0;
+  // A number in Arabic digits read so far; the text checked for its next
+  // digit.
+  std::string digits_;
+  std::string pending_text_;
+  // The choices whose number has been read on.
+  std::set<size_t> reading_digits_done_;
+};
+
+}  // namespace mozc::session
+
+#endif  // MOZC_SESSION_ZENZ_VERIFY_FIXER_H_

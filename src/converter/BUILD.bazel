@@ -493,6 +493,14 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "surface_prefix_constraint",
+    hdrs = ["surface_prefix_constraint.h"],
+    visibility = [
+        "//:__subpackages__",
+    ],
+)
+
+mozc_cc_library(
     name = "immutable_converter_interface",
     hdrs = ["immutable_converter_interface.h"],
     visibility = [
@@ -500,6 +508,7 @@ mozc_cc_library(
     ],
     deps = [
         ":segments",
+        ":surface_prefix_constraint",
         "//request:options",
     ],
 )
@@ -593,6 +602,7 @@ mozc_cc_library(
     ],
     deps = [
         ":segments",
+        ":surface_prefix_constraint",
         "//request:conversion_request",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/types:span",
@@ -625,6 +635,8 @@ mozc_cc_library(
         ":inner_segment",
         ":reverse_converter",
         ":segments",
+        ":surface_prefix_constraint",
+        "//base:japanese_util",
         "//base:util",
         "//base:vlog",
         "//base/strings:assign",

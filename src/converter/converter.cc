@@ -50,6 +50,7 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
+#include "base/japanese_util.h"
 #include "base/strings/assign.h"
 #include "base/util.h"
 #include "base/vlog.h"
@@ -242,7 +243,22 @@ Converter::Converter(
 
 bool Converter::StartConversion(const ConversionRequest& request,
                                 Segments* segments) const {
+  return StartConversionInternal(request, nullptr, segments, nullptr);
+}
+
+bool Converter::StartConversionWithSurfacePrefix(
+    const ConversionRequest& request, const SurfacePrefixConstraint& constraint,
+    Segments* segments, SurfacePrefixOutcome* outcome) const {
+  return StartConversionInternal(request, &constraint, segments, outcome);
+}
+
+bool Converter::StartConversionInternal(
+    const ConversionRequest& request, const SurfacePrefixConstraint* constraint,
+    Segments* segments, SurfacePrefixOutcome* outcome) const {
   DCHECK_EQ(request.request_type(), ConversionRequest::CONVERSION);
+  if (outcome != nullptr) {
+    *outcome = SurfacePrefixOutcome::kNotAsked;
+  }
 
   absl::string_view key = request.key();
   if (key.empty()) {
@@ -250,7 +266,14 @@ bool Converter::StartConversion(const ConversionRequest& request,
   }
 
   segments->InitForConvert(key);
-  ApplyConversion(segments, request);
+  SurfacePrefixOutcome applied = SurfacePrefixOutcome::kNotAsked;
+  ApplyConversion(segments, request, constraint, &applied);
+  if (outcome != nullptr) {
+    *outcome = applied;
+  }
+  if (applied == SurfacePrefixOutcome::kApplied) {
+    PreferSurfacePrefixCandidates(constraint->prefix, segments);
+  }
   if (request.AllowsLearnedTypingCorrection() && !segments->resized() &&
       segments->conversion_segments_size() > 0) {
     const auto matches =
@@ -2016,7 +2039,52 @@ void Converter::CommitContext(const ConversionRequest& request) const {
 
 void Converter::ApplyConversion(Segments* segments,
                                 const ConversionRequest& request) const {
-  if (!immutable_converter_->Convert(request.options(), segments)) {
+  ApplyConversion(segments, request, nullptr, nullptr);
+}
+
+void Converter::PreferSurfacePrefixCandidates(absl::string_view prefix,
+                                              Segments* segments) {
+  // The prefix may ask for a form the rewriters give as another candidate of
+  // the same segment (the Arabic digits NumberRewriter adds below the Kanji
+  // number): that candidate comes first, as the user would choose it. Full
+  // and half width ASCII count as the same.
+  const std::string folded = japanese_util::FullWidthAsciiToHalfWidthAscii(prefix);
+  size_t matched = 0;
+  for (Segment& segment : segments->conversion_segments()) {
+    if (matched >= folded.size() || segment.candidates_size() == 0) {
+      break;
+    }
+    const absl::string_view rest = absl::string_view(folded).substr(matched);
+    auto continues = [&](const Candidate& c) {
+      const std::string v = japanese_util::FullWidthAsciiToHalfWidthAscii(c.value);
+      return absl::StartsWith(rest, v) || absl::StartsWith(v, rest);
+    };
+    if (!continues(segment.candidate(0))) {
+      for (size_t i = 1; i < segment.candidates_size(); ++i) {
+        if (segment.candidate(i).effective_converted_segment_count() ==
+                segment.candidate(0).effective_converted_segment_count() &&
+            continues(segment.candidate(i))) {
+          segment.move_candidate(i, 0);
+          break;
+        }
+      }
+    }
+    matched += japanese_util::FullWidthAsciiToHalfWidthAscii(
+                   segment.candidate(0).value)
+                   .size();
+  }
+}
+
+void Converter::ApplyConversion(Segments* segments,
+                                const ConversionRequest& request,
+                                const SurfacePrefixConstraint* constraint,
+                                SurfacePrefixOutcome* outcome) const {
+  const bool converted =
+      constraint != nullptr && !constraint->prefix.empty()
+          ? immutable_converter_->ConvertWithSurfacePrefix(
+                request.options(), *constraint, segments, outcome)
+          : immutable_converter_->Convert(request.options(), segments);
+  if (!converted) {
     // Conversion can fail for keys like "12". Even in such cases, rewriters
     // (e.g., number and variant rewriters) can populate some candidates.
     // Therefore, this is not an error.

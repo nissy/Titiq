@@ -31,7 +31,6 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
@@ -2573,11 +2572,6 @@ bool ImmutableConverter::Viterbi(const ConversionOptions& options,
   return true;
 }
 
-ZenzProtoPrefixState& ZenzProtoPrefix() {
-  thread_local ZenzProtoPrefixState state;
-  return state;
-}
-
 namespace {
 
 // How many bytes of `prefix` a path matches after `value`, given `matched`
@@ -2621,13 +2615,13 @@ bool IsAsciiDigit(char c) { return '0' <= c && c <= '9'; }
 
 }  // namespace
 
-bool ImmutableConverter::FixPathForSurfacePrefix(absl::string_view raw_prefix,
-                                                 size_t history_key_size,
-                                                 Lattice* lattice) const {
+SurfacePrefixOutcome ImmutableConverter::FixPathForSurfacePrefix(
+    const SurfacePrefixConstraint& constraint, size_t history_key_size,
+    Lattice* lattice) const {
   // Full and half width ASCII count as the same: the rewriters set the width
   // afterwards.
   const std::string prefix =
-      japanese_util::FullWidthAsciiToHalfWidthAscii(raw_prefix);
+      japanese_util::FullWidthAsciiToHalfWidthAscii(constraint.prefix);
   const size_t key_size = lattice->key().size();
   const int prefix_size = static_cast<int>(prefix.size());
   const Node* bos_node = lattice->bos_node();
@@ -2777,7 +2771,7 @@ bool ImmutableConverter::FixPathForSurfacePrefix(absl::string_view raw_prefix,
     }
   }
   if (best == nullptr) {
-    return false;
+    return SurfacePrefixOutcome::kNoPath;
   }
 
   // Walk back: the path, with the bytes matched at the end of each node.
@@ -2801,7 +2795,7 @@ bool ImmutableConverter::FixPathForSurfacePrefix(absl::string_view raw_prefix,
   }
   std::reverse(path.begin(), path.end());
 
-  if (ZenzProtoPrefix().keep_kanji_words) {
+  if (constraint.keep_kanji_words) {
     absl::string_view numerals, suffix;
     auto is_kanji_word = [&](const Node* n) {
       return Util::CharsLen(n->value) >= 2 &&
@@ -2822,8 +2816,7 @@ bool ImmutableConverter::FixPathForSurfacePrefix(absl::string_view raw_prefix,
       for (const auto& [n, unused] : path) {
         if (n->begin_pos >= o->begin_pos && n->end_pos <= o->end_pos &&
             has_kana(n->value)) {
-          ++ZenzProtoPrefix().kept;
-          return false;
+          return SurfacePrefixOutcome::kKeptWord;
         }
       }
     }
@@ -2854,7 +2847,7 @@ bool ImmutableConverter::FixPathForSurfacePrefix(absl::string_view raw_prefix,
     const_cast<Node*>(path[i].first)->constrained_prev =
         const_cast<Node*>(path[i - 1].first);
   }
-  return true;
+  return SurfacePrefixOutcome::kApplied;
 }
 
 // faster Viterbi algorithm for prediction
@@ -4250,6 +4243,16 @@ std::vector<uint16_t> ImmutableConverter::MakeGroup(
 
 bool ImmutableConverter::Convert(const ConversionOptions& options,
                                  Segments* segments, Lattice* lattice) const {
+  return Convert(options, nullptr, segments, lattice, nullptr);
+}
+
+bool ImmutableConverter::Convert(const ConversionOptions& options,
+                                 const SurfacePrefixConstraint* constraint,
+                                 Segments* segments, Lattice* lattice,
+                                 SurfacePrefixOutcome* outcome) const {
+  if (outcome != nullptr) {
+    *outcome = SurfacePrefixOutcome::kNotAsked;
+  }
   const bool is_prediction = (options.request_type == RequestType::PREDICTION ||
                               options.request_type == RequestType::SUGGESTION);
 
@@ -4268,29 +4271,24 @@ bool ImmutableConverter::Convert(const ConversionOptions& options,
       LOG(WARNING) << "viterbi failed";
       return false;
     }
-    ZenzProtoPrefixState& proto = ZenzProtoPrefix();
-    if (!proto.prefix.empty()) {
+    if (constraint != nullptr && !constraint->prefix.empty()) {
       const Segments::range conversion = segments->conversion_segments();
+      SurfacePrefixOutcome applied = SurfacePrefixOutcome::kUnsupported;
       if (options.request_type == RequestType::CONVERSION &&
           conversion.size() == 1 &&
           conversion.front().segment_type() == Segment::FREE) {
-        const auto start = std::chrono::steady_clock::now();
         const size_t history_key_size =
             lattice->key().size() - conversion.front().key().size();
-        if (FixPathForSurfacePrefix(proto.prefix, history_key_size, lattice)) {
-          ++proto.applied;
-          if (!Viterbi(options, *segments, lattice)) {
-            LOG(WARNING) << "viterbi with the surface prefix failed";
-            return false;
-          }
-        } else {
-          ++proto.no_path;
+        applied =
+            FixPathForSurfacePrefix(*constraint, history_key_size, lattice);
+        if (applied == SurfacePrefixOutcome::kApplied &&
+            !Viterbi(options, *segments, lattice)) {
+          LOG(WARNING) << "viterbi with the surface prefix failed";
+          return false;
         }
-        proto.constrain_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                  std::chrono::steady_clock::now() - start)
-                                  .count();
-      } else {
-        ++proto.unsupported;
+      }
+      if (outcome != nullptr) {
+        *outcome = applied;
       }
     }
   }
@@ -4304,8 +4302,11 @@ bool ImmutableConverter::Convert(const ConversionOptions& options,
   return true;
 }
 
-bool ImmutableConverter::Convert(const ConversionOptions& options,
-                                 Segments* segments) const {
+namespace {
+
+// The lattice the conversions of this thread reuse.
+template <typename Fn>
+bool WithLattice(Fn fn) {
 #if defined(__ANDROID__) || defined(_WIN32) || defined(__APPLE__)
   // These platforms run the converter persistently on the same thread. Using
   // thread_local allows the Lattice to be reused, which improves the
@@ -4317,8 +4318,23 @@ bool ImmutableConverter::Convert(const ConversionOptions& options,
 #else   // defined(__ANDROID__) || defined(_WIN32) || defined(__APPLE__)
   Lattice lattice;
 #endif  // defined(__ANDROID__) || defined(_WIN32) || defined(__APPLE__)
+  return fn(&lattice);
+}
 
-  return Convert(options, segments, &lattice);
+}  // namespace
+
+bool ImmutableConverter::Convert(const ConversionOptions& options,
+                                 Segments* segments) const {
+  return WithLattice(
+      [&](Lattice* lattice) { return Convert(options, segments, lattice); });
+}
+
+bool ImmutableConverter::ConvertWithSurfacePrefix(
+    const ConversionOptions& options, const SurfacePrefixConstraint& constraint,
+    Segments* segments, SurfacePrefixOutcome* outcome) const {
+  return WithLattice([&](Lattice* lattice) {
+    return Convert(options, &constraint, segments, lattice, outcome);
+  });
 }
 
 }  // namespace mozc

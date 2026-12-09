@@ -58,6 +58,13 @@ struct ZenzLiveRequest {
   // confidence check (session/zenz_confidence_gate.h). A client that cannot
   // report them leaves ZenzLiveResponse::tokens empty.
   bool want_token_info = false;
+  // Checks |verify_target| against Zenz instead of asking Zenz to write:
+  // ZenzLiveResponse::tokens then has an entry for every token of the
+  // sentence (its own token and Zenz's candidates there) and one for what
+  // follows it. Only a scorer with the model in its own process
+  // (kZenzWireVersionVerify) answers; ZenzLiveResponse::value stays empty.
+  bool verify = false;
+  std::string verify_target;
 };
 
 struct ZenzLiveResponse {

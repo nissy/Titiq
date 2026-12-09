@@ -148,6 +148,15 @@ bool ServeOneRequest(int server_fd, const ZenzLiveRequest& expected_request,
   ZenzWireRequestHeader request_header = {};
   std::string received_prompt;
   bool ok = ReadAll(client_fd, &request_header, sizeof(request_header));
+  // A sentence check (version 3) sends the sentence's size first and the
+  // sentence after the prompt.
+  ::mozc::zenz::ZenzWireVerifyHeader verify_header = {};
+  const bool verify =
+      ok && request_header.version == ::mozc::zenz::kZenzWireVersionVerify;
+  if (verify) {
+    ok = ReadAll(client_fd, &verify_header, sizeof(verify_header)) &&
+         verify_header.target_size <= 4096;
+  }
   if (ok && request_header.prompt_size <= 4096) {
     received_prompt.assign(request_header.prompt_size, '\0');
     if (request_header.prompt_size > 0) {
@@ -157,6 +166,11 @@ bool ServeOneRequest(int server_fd, const ZenzLiveRequest& expected_request,
   } else {
     ok = false;
   }
+  std::string received_target(verify ? verify_header.target_size : 0, '\0');
+  if (ok && !received_target.empty()) {
+    ok = ReadAll(client_fd, received_target.data(), received_target.size());
+  }
+  ok = ok && received_target == (verify ? expected_request.verify_target : "");
 
   ok = ok && request_header.magic == kZenzWireMagic &&
        request_header.version == expected_version &&
@@ -180,7 +194,7 @@ bool ServeOneRequest(int server_fd, const ZenzLiveRequest& expected_request,
 
   ok = ok && WriteAll(client_fd, &response_header, sizeof(response_header));
   const bool with_token_info =
-      answer_version == ::mozc::zenz::kZenzWireVersionTokenInfo;
+      answer_version >= ::mozc::zenz::kZenzWireVersionTokenInfo;
   ::mozc::zenz::ZenzWireTokenInfoHeader token_info_header = {
       static_cast<uint32_t>(token_info.size())};
   if (with_token_info) {
@@ -323,6 +337,79 @@ TEST(ZenzUnixSocketClientTest, FallsBackToVersion1ForOlderScorer) {
   EXPECT_TRUE(response.ok);
   EXPECT_EQ(response.value, "雨");
   EXPECT_TRUE(response.tokens.empty());
+}
+
+TEST(ZenzUnixSocketClientTest, ChecksSentenceInVersion3) {
+  ScopedSocketDirectory socket_directory;
+  ASSERT_FALSE(socket_directory.directory().empty());
+  const int server_fd =
+      CreateListeningSocket(socket_directory.socket_path());
+  ASSERT_GE(server_fd, 0);
+
+  ::mozc::zenz::ZenzTokenInfo own;
+  own.bytes = "飴";
+  own.logprob = -2.5f;
+  own.top = {{"雨", -0.1f}, {"飴", -2.5f}};
+  ::mozc::zenz::ZenzTokenInfo end;
+  end.logprob = -0.01f;
+  end.top = {{"", -0.01f}};
+  const std::string token_info =
+      ::mozc::zenz::EncodeZenzTokenInfo({own, end});
+
+  ZenzLiveRequest request = MakeRequest(41, "prompt", 1000);
+  request.verify = true;
+  request.verify_target = "飴";
+  std::atomic<bool> server_ok = false;
+  std::thread server([&] {
+    server_ok.store(ServeOneRequest(
+        server_fd, request, "", "verify", ::mozc::zenz::kZenzWireVersionVerify,
+        ::mozc::zenz::kZenzWireVersionVerify, token_info));
+  });
+  ZenzUnixSocketClient client(socket_directory.socket_path());
+  const ZenzLiveResponse response = client.Convert(request);
+  server.join();
+  ::close(server_fd);
+
+  EXPECT_TRUE(server_ok.load());
+  EXPECT_TRUE(response.ok);
+  EXPECT_TRUE(response.value.empty());
+  ASSERT_EQ(response.tokens.size(), 2);
+  EXPECT_EQ(response.tokens[0].bytes, "飴");
+  EXPECT_EQ(response.tokens[0].top[0].bytes, "雨");
+  EXPECT_TRUE(response.tokens[1].bytes.empty());
+}
+
+TEST(ZenzUnixSocketClientTest, StopsAskingForChecksAnOlderScorerRefuses) {
+  ScopedSocketDirectory socket_directory;
+  ASSERT_FALSE(socket_directory.directory().empty());
+  const int server_fd =
+      CreateListeningSocket(socket_directory.socket_path());
+  ASSERT_GE(server_fd, 0);
+  ZenzUnixSocketClient client(socket_directory.socket_path());
+
+  ZenzLiveRequest request = MakeRequest(42, "prompt", 1000);
+  request.verify = true;
+  request.verify_target = "飴";
+  std::atomic<bool> server_ok = false;
+  // A scorer that knows only versions 1 and 2 refuses with a version 2 error.
+  std::thread refusing([&] {
+    server_ok.store(ServeOneRequest(
+        server_fd, request, "", "bad_request_header",
+        ::mozc::zenz::kZenzWireVersionVerify,
+        ::mozc::zenz::kZenzWireVersionTokenInfo));
+  });
+  ZenzLiveResponse response = client.Convert(request);
+  refusing.join();
+  ::close(server_fd);
+  EXPECT_TRUE(server_ok.load());
+  EXPECT_FALSE(response.ok);
+  EXPECT_EQ(response.debug, "socket_verify_unsupported");
+
+  // Not asked again: nothing listens any more, and the answer is the same.
+  request.generation = 43;
+  response = client.Convert(request);
+  EXPECT_FALSE(response.ok);
+  EXPECT_EQ(response.debug, "socket_verify_unsupported");
 }
 
 TEST(ZenzUnixSocketClientTest, LaunchesScorerAndUsesFreshRequestDeadline) {

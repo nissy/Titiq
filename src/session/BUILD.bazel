@@ -112,6 +112,30 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "zenz_verify_fixer",
+    srcs = ["zenz_verify_fixer.cc"],
+    hdrs = ["zenz_verify_fixer.h"],
+    deps = [
+        "//base:util",
+        "//base/strings:japanese",
+        "//zenz:token_info",
+        "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_test(
+    name = "zenz_verify_fixer_test",
+    size = "small",
+    srcs = ["zenz_verify_fixer_test.cc"],
+    deps = [
+        ":zenz_verify_fixer",
+        "//testing:gunit_main",
+        "//zenz:token_info",
+    ],
+)
+
+mozc_cc_library(
     name = "zenz_segment_projection",
     srcs = ["zenz_segment_projection.cc"],
     hdrs = ["zenz_segment_projection.h"],

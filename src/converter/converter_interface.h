@@ -38,6 +38,7 @@
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "converter/segments.h"
+#include "converter/surface_prefix_constraint.h"
 #include "request/conversion_request.h"
 
 namespace mozc {
@@ -77,6 +78,22 @@ class ConverterInterface {
   [[nodiscard]]
   virtual bool StartConversion(const ConversionRequest& request,
                                Segments* segments) const = 0;
+
+  // StartConversion() keeping only the paths whose surface starts with
+  // `constraint.prefix` (see SurfacePrefixConstraint). Only this call takes
+  // the constraint: no other conversion, nor one made from a copy of
+  // `request`, is constrained. `outcome` (may be null) says whether it was
+  // applied.
+  [[nodiscard]]
+  virtual bool StartConversionWithSurfacePrefix(
+      const ConversionRequest& request,
+      const SurfacePrefixConstraint& constraint, Segments* segments,
+      SurfacePrefixOutcome* outcome) const {
+    if (outcome != nullptr) {
+      *outcome = SurfacePrefixOutcome::kUnsupported;
+    }
+    return StartConversion(request, segments);
+  }
 
   // Start reverse conversion with key.
   [[nodiscard]]

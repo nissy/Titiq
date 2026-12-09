@@ -54,24 +54,6 @@
 
 namespace mozc {
 
-// PROTOTYPE (zenz verify, not for the product). When `prefix` is not empty,
-// a plain CONVERSION on this thread keeps only the paths whose surface (the
-// conversion segments, history excluded) starts with it. Only the prototype
-// tool (converter/zenz_verify_proto_main.cc) sets it; nothing else does, so
-// the product converts as before.
-struct ZenzProtoPrefixState {
-  std::string prefix;
-  int applied = 0;      // Convert calls the prefix was applied to
-  int no_path = 0;      // Convert calls with no path matching it (left as is)
-  int unsupported = 0;  // Convert calls it could not be applied to
-  int64_t constrain_ns = 0;  // time spent on the constrained search
-  // Keep the words of two or more Kanji on Mozc's own path: a path that
-  // puts kana in their place, in nodes of its own inside the word's reading,
-  // does not count as matching (特区|つ for 突厥, カ|条|ワン for 渦状腕).
-  bool keep_kanji_words = false;
-  int kept = 0;  // Convert calls whose best matching path was refused so
-};
-ZenzProtoPrefixState& ZenzProtoPrefix();
 
 class ImmutableConverter : public ImmutableConverterInterface {
  public:
@@ -83,9 +65,18 @@ class ImmutableConverter : public ImmutableConverterInterface {
   // Accepts the internal lattice structure for debugging.
   [[nodiscard]] bool Convert(const ConversionOptions& options,
                              Segments* segments, Lattice* lattice) const;
+  [[nodiscard]] bool Convert(const ConversionOptions& options,
+                             const SurfacePrefixConstraint* constraint,
+                             Segments* segments, Lattice* lattice,
+                             SurfacePrefixOutcome* outcome) const;
 
   [[nodiscard]] bool Convert(const ConversionOptions& options,
                              Segments* segments) const override;
+
+  [[nodiscard]] bool ConvertWithSurfacePrefix(
+      const ConversionOptions& options,
+      const SurfacePrefixConstraint& constraint, Segments* segments,
+      SurfacePrefixOutcome* outcome) const override;
 
  private:
   friend class ImmutableConverterTestPeer;
@@ -212,14 +203,14 @@ class ImmutableConverter : public ImmutableConverterInterface {
   bool Viterbi(const ConversionOptions& options, const Segments& segments,
                Lattice* lattice) const;
 
-  // PROTOTYPE: after Viterbi, fixes the nodes of the least-cost path whose
-  // surface starts with `prefix` up to where the prefix ends, and disables
+  // After Viterbi, fixes the nodes of the least-cost path whose surface
+  // starts with `constraint.prefix` up to where the prefix ends, and disables
   // every other node there, so that running Viterbi again keeps the costs and
-  // links later stages use. Returns false, leaving the lattice as it is, when
-  // no path matches.
-  bool FixPathForSurfacePrefix(absl::string_view prefix,
-                               size_t history_key_size,
-                               Lattice* lattice) const;
+  // links later stages use. Leaves the lattice as it is unless it returns
+  // kApplied.
+  SurfacePrefixOutcome FixPathForSurfacePrefix(
+      const SurfacePrefixConstraint& constraint, size_t history_key_size,
+      Lattice* lattice) const;
 
   bool PredictionViterbi(const ConversionOptions& options,
                          const Segments& segments, Lattice* lattice) const;
