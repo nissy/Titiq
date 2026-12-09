@@ -43,6 +43,7 @@
 
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
@@ -2078,6 +2079,29 @@ void AccumulateCommandOutput(const commands::Output& step_output,
   }
 }
 
+// True when the reading of a reverse conversion is romaji: letters typed in
+// the alphabet mode have no reading in the dictionary and come back as they
+// are. Such a reading is typed into the composer key by key, so that the
+// romaji table makes the kana as typing it in the kana mode would ("n" and a
+// lone vowel included). A kana reading keeps the preedit path.
+bool IsRomajiReadingForReverseConversion(const ImeContext& context,
+                                         absl::string_view reading) {
+  if (context.GetConfig().preedit_method() != config::Config::ROMAN ||
+      context.GetRequest().special_romanji_table() !=
+          commands::Request::DEFAULT_TABLE) {
+    return false;
+  }
+  bool has_letter = false;
+  for (const char c : reading) {
+    if (absl::ascii_isalpha(static_cast<unsigned char>(c))) {
+      has_letter = true;
+    } else if (c != '-') {
+      return false;
+    }
+  }
+  return has_letter;
+}
+
 }  // namespace
 
 Session::Session(const EngineInterface& engine)
@@ -4061,8 +4085,13 @@ bool Session::ConvertReverse(commands::Command* command) {
   composer::Composer* composer = context_->mutable_composer();
   composer->Reset();
   ClearUndoContext();
-  std::vector<std::string> reading_characters;
-  composer->InsertCharacterPreedit(reading);
+  if (IsRomajiReadingForReverseConversion(*context_, reading)) {
+    for (const char c : reading) {
+      composer->InsertCharacter(std::string(1, c));
+    }
+  } else {
+    composer->InsertCharacterPreedit(reading);
+  }
   composer->set_source_text(composition);
   // start conversion here.
   if (!context_->mutable_converter()->Convert(*composer)) {
