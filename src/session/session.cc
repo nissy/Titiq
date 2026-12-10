@@ -215,10 +215,6 @@ std::optional<uint32_t> ParseKeymapDelay(absl::string_view command) {
   return delay;
 }
 
-// Default live conversion debounce delay. The user-visible value is stored in
-// Config::live_conversion_delay_msec.
-constexpr uint32_t kDefaultLiveConversionDelayMillisec = 228;
-constexpr uint32_t kMaxLiveConversionDelayMillisec = 1000;
 
 // Default minimum composition length before live conversion is allowed.
 // Single-character input is often a particle such as 「に」「を」「が」,
@@ -1104,14 +1100,6 @@ std::vector<std::pair<size_t, size_t>> ZenzVerifyProtectedRanges(
     ranges.emplace_back(first, first + Util::CharsLen(name.value));
   }
   return ranges;
-}
-
-uint32_t GetLiveConversionDelayMillisec(const config::Config& config) {
-  if (!config.has_live_conversion_delay_msec()) {
-    return kDefaultLiveConversionDelayMillisec;
-  }
-  return std::min(config.live_conversion_delay_msec(),
-                  kMaxLiveConversionDelayMillisec);
 }
 
 size_t GetLiveConversionMinKeyLength(const config::Config& config) {
@@ -5178,14 +5166,15 @@ Session::CaptureShownLiveConversionPresentationForEditing() const {
   if (!context_->GetConfig().use_zenz_live_correction()) {
     return std::nullopt;
   }
-  std::optional<PendingLiveConversionPresentation> shown =
-      CapturePendingLiveConversionPresentationForContinuedInput();
-  if (shown.has_value() || !live_conversion_active_ ||
+  // Mozc's own text is shown (live conversion ran, Zenz changed nothing
+  // shown): its segments are the words to keep. An earlier presentation kept
+  // for pending romaji is not what is on the screen then.
+  if (!live_conversion_active_ || HasVisibleZenzLiveCorrection() ||
       live_conversion_key_.empty() || live_conversion_value_.empty() ||
       live_conversion_preedit_output_.segment_size() == 0) {
-    return shown;
+    return CapturePendingLiveConversionPresentationForContinuedInput();
   }
-  // Mozc's text is shown: its segments are the words to keep.
+  std::optional<PendingLiveConversionPresentation> shown;
   shown.emplace();
   shown->key = live_conversion_key_;
   shown->raw_preedit = live_conversion_preedit_;
@@ -5209,8 +5198,7 @@ void Session::AttachDelayedLiveConversionCallback(
       pending_live_conversion_generation_);
   session_command->set_live_conversion_key(pending_live_conversion_key_);
 
-  callback->set_delay_millisec(
-    GetLiveConversionDelayMillisec(context_->GetConfig()));
+  callback->set_delay_millisec(0);
 }
 
 bool Session::MaybeScheduleLiveConversion(
@@ -5250,53 +5238,8 @@ bool Session::MaybeScheduleLiveConversion(
     return false;
   }
 
-  const uint32_t delay_msec =
-      GetLiveConversionDelayMillisec(context_->GetConfig());
-  if (delay_msec == 0) {
-    return MaybeStartLiveConversionInternal(
-        command, held_suggestion);
-  }
-
-  ++live_conversion_generation_;
-  live_conversion_pending_ = true;
-  pending_live_conversion_generation_ = live_conversion_generation_;
-  pending_live_conversion_key_ = key;
-  pending_live_conversion_input_ = command->input();
-  pending_live_conversion_suggestion_candidate_window_.Clear();
-  pending_live_conversion_suggestion_context_.reset();
-  pending_live_conversion_holds_passive_suggestion_ = false;
-
-  if (!OutputPendingLiveConversion(command)) {
-    // Avoid showing raw hiragana fallback. If pending display cannot be built
-    // from the stable converted prefix, materialize live conversion immediately.
-    return MaybeStartLiveConversion(command);
-  }
-
-  if (held_suggestion != nullptr) {
-    if (AttachPassiveSuggestionSnapshot(
-            command->input(), held_suggestion, command->mutable_output())) {
-      pending_live_conversion_suggestion_candidate_window_ =
-          held_suggestion->candidate_window;
-      pending_live_conversion_suggestion_context_ =
-          std::move(held_suggestion->context);
-      pending_live_conversion_holds_passive_suggestion_ = true;
-      live_conversion_suggestion_candidate_window_.Clear();
-      live_conversion_suggestion_context_.reset();
-    } else {
-      command->mutable_output()->clear_candidate_window();
-    }
-  } else if (
-      AttachLiveConversionSuggestionCandidateWindow(
-          command->input(), command->mutable_output())) {
-    pending_live_conversion_suggestion_candidate_window_ =
-        command->output().candidate_window();
-    pending_live_conversion_suggestion_context_ =
-        std::move(live_conversion_suggestion_context_);
-    live_conversion_suggestion_candidate_window_.Clear();
-  }
-  AttachDelayedLiveConversionCallback(command);
-
-  return true;
+  // Live conversion runs at once after each key.
+  return MaybeStartLiveConversionInternal(command, held_suggestion);
 }
 
 bool Session::IgnoreStaleDelayedLiveConversion(commands::Command* command) {
@@ -6744,12 +6687,15 @@ bool Session::ApplyZenzLiveCorrectionResult(
   zenz_live_value_ = zenz_value;
   zenz_live_mozc_value_ = pending_zenz_live_.mozc_value;
   zenz_live_changes_.clear();
+  // The words of Zenz's text, from the conversion that made it.
+  const std::vector<engine::ZenzSegment>* zenz_segments = nullptr;
   if (!pending_zenz_live_.sentence_segments.empty()) {
     for (const auto& [sentence, segments] :
          pending_zenz_live_.sentence_segments) {
       if (sentence == zenz_value) {
         zenz_live_changes_ = engine::ZenzChangesBetween(
             pending_zenz_live_.sentence_segments.front().second, segments);
+        zenz_segments = &segments;
         break;
       }
     }
@@ -6767,9 +6713,64 @@ bool Session::ApplyZenzLiveCorrectionResult(
   } else {
     zenz_live_stable_spans_ = BuildStablePresentationSpans(zenz_value);
   }
+  // Zenz's words where they differ from Mozc's are proven by the conversion
+  // that made Zenz's text: they stay shown while a longer reading is checked
+  // (肩が + こ shows 肩がこ, not かたがこ).
+  if (zenz_segments != nullptr) {
+    std::vector<StablePresentationSpan> spans =
+        StablePresentationSpansOf(*zenz_segments, zenz_value);
+    if (spans.size() > 0 &&
+        SpansValueLength(spans) > SpansValueLength(zenz_live_stable_spans_)) {
+      zenz_live_stable_spans_ = std::move(spans);
+    }
+  }
   pending_live_conversion_presentation_.reset();
 
   return OutputZenzLiveCorrection(zenz_value, command);
+}
+
+size_t Session::SpansValueLength(
+    const std::vector<StablePresentationSpan>& spans) {
+  size_t length = 0;
+  for (const StablePresentationSpan& span : spans) {
+    length += span.value.size();
+  }
+  return length;
+}
+
+std::vector<Session::StablePresentationSpan> Session::StablePresentationSpansOf(
+    const std::vector<engine::ZenzSegment>& segments,
+    absl::string_view value) const {
+  std::vector<StablePresentationSpan> spans;
+  const std::string current_key = context_->composer().GetQueryForConversion();
+  const std::string raw_preedit = context_->composer().GetStringForPreedit();
+  std::string key, shown;
+  for (const engine::ZenzSegment& segment : segments) {
+    if (segment.key.empty() || segment.value.empty()) {
+      break;
+    }
+    // The reading as typed: only where it is the segment's reading itself
+    // (not a corrected reading, nor romaji not yet made kana).
+    const std::string next_key = absl::StrCat(key, segment.key);
+    const std::string next_value = absl::StrCat(shown, segment.value);
+    if (!StartsWithString(current_key, next_key) ||
+        !StartsWithString(raw_preedit, next_key) ||
+        !StartsWithString(value, next_value)) {
+      break;
+    }
+    StablePresentationSpan span;
+    span.key = segment.key;
+    span.raw_preedit = segment.key;
+    span.value = segment.value;
+    span.preedit_segment.set_key(segment.key);
+    span.preedit_segment.set_value(segment.value);
+    span.preedit_segment.set_value_length(Util::CharsLen(segment.value));
+    span.preedit_segment.set_annotation(commands::Preedit::Segment::HIGHLIGHT);
+    spans.push_back(std::move(span));
+    key = next_key;
+    shown = next_value;
+  }
+  return spans;
 }
 
 bool Session::OutputZenzLiveCorrection(
@@ -7396,8 +7397,13 @@ bool Session::InsertCharacter(commands::Command* command) {
   // hidden Mozc baseline.
   // A check still running: its text was never shown, the held display was.
   RestoreHeldLiveConversionDisplay();
+  // With Zenz, the words shown stay while the new reading is checked, also
+  // when what was shown ended in romaji not yet made kana (今日h + a shows
+  // 今日 + は, not きょうは), as for Backspace.
   std::optional<PendingLiveConversionPresentation> continued_presentation =
-      CapturePendingLiveConversionPresentationForContinuedInput();
+      context_->GetConfig().use_zenz_live_correction()
+          ? CaptureShownLiveConversionPresentationForEditing()
+          : CapturePendingLiveConversionPresentationForContinuedInput();
   CancelLiveConversionForEditing();
   if (continued_presentation.has_value()) {
     pending_live_conversion_presentation_ =

@@ -29,7 +29,7 @@ final class InputPageParityTest: XCTestCase {
         store.set("use_direct_commit", false)
         store.set("auto_conversion_key", futureBit | 4)
         store.set("direct_commit_key", futureBit | 256)
-        store.set("live_conversion_delay_msec", 1200)
+        store.set("live_conversion_min_key_length", 25)
         store.set("zenz_live_correction_profile", longProfile)
         store.set("character_form_rules", [["group": "A", "preedit_character_form": 3], ["group": "ア"]])
         XCTAssertTrue(store.save(), store.error ?? "")
@@ -114,7 +114,7 @@ extension InputPageParityTest {
     private func checkInputEdits(_ store: SettingsStore, file: URL) throws {
         let before = try Data(contentsOf: file)
         let visible = String(longProfile.prefix(128))
-        try checkDelayAndProfile(store, visible: visible)
+        try checkLengthAndProfile(store, visible: visible)
         XCTAssertEqual(try Data(contentsOf: file), before)
         try checkDependentControls(store)
         open(store)
@@ -124,26 +124,20 @@ extension InputPageParityTest {
             "use_direct_commit": true,
             "auto_conversion_key": futureBit | 5, "direct_commit_key": futureBit
         ]))
-        try step("ライブ変換の遅延", by: -1)
+        try step("ライブ変換開始の最小文字数", by: -1)
         try press("キャンセル")
         open(SettingsStore())
-        XCTAssertEqual(try field("ライブ変換の遅延").stringValue, "1000")
+        XCTAssertEqual(try field("ライブ変換開始の最小文字数").stringValue, "20")
         XCTAssertEqual(try field("プロファイル").stringValue, visible)
         XCTAssertEqual(try Data(contentsOf: file), applied)
     }
 
-    private func checkDelayAndProfile(_ store: SettingsStore, visible: String) throws {
-        XCTAssertEqual(try field("ライブ変換の遅延").stringValue, "1000")
-        try step("ライブ変換の遅延", by: -1)
-        XCTAssertEqual(store.number("live_conversion_delay_msec"), 999)
-        try step("ライブ変換の遅延", by: 1)
-        XCTAssertFalse(store.dirty)
-        let delay = try field("ライブ変換の遅延")
-        let previous = delay.stringValue
-        try replace(delay, "0")
-        XCTAssertTrue(window.makeFirstResponder(nil))
-        XCTAssertEqual(delay.stringValue, "即時")
-        try replace(delay, previous)
+    private func checkLengthAndProfile(_ store: SettingsStore, visible: String) throws {
+        // A stored value past the range shows its end.
+        XCTAssertEqual(try field("ライブ変換開始の最小文字数").stringValue, "20")
+        try step("ライブ変換開始の最小文字数", by: -1)
+        XCTAssertEqual(store.number("live_conversion_min_key_length"), 19)
+        try step("ライブ変換開始の最小文字数", by: 1)
         XCTAssertFalse(store.dirty)
         let profile = try field("プロファイル")
         XCTAssertEqual(profile.stringValue, visible)

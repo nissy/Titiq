@@ -392,9 +392,10 @@ message Config {
   // Mozcot enables this by default in ConfigHandler.
   optional bool use_live_conversion = 69 [default = false];
 
-  // Delay in milliseconds before applying live conversion after character input.
-  // If this value is 0, live conversion is applied immediately.
-  optional uint32 live_conversion_delay_msec = 70 [default = 228];
+  // Was the delay before live conversion after character input. Live
+  // conversion now runs at once; an old value is not read.
+  reserved 70;
+  reserved "live_conversion_delay_msec";
 
   // Minimum reading length in Unicode characters before live conversion is
   // allowed.  The default keeps single-character particles such as 「に」,
@@ -418,8 +419,10 @@ message Config {
   reserved 1094;
   reserved "use_zenz_verify_correction";
 
-  // Timeout in milliseconds for one zenz live correction request.
-  optional uint32 zenz_live_correction_timeout_msec = 1005 [default = 180];
+  // Was the time limit of one Zenz request. Each request now has its own,
+  // fixed in the session; an old value is not read.
+  reserved 1005;
+  reserved "zenz_live_correction_timeout_msec";
 
   // Minimum reading length in Unicode characters before zenz is allowed to run.
   optional uint32 zenz_live_correction_min_key_length = 1006 [default = 2];

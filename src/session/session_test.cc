@@ -1129,7 +1129,6 @@ TEST_F(SessionTest, CandidateOnlyEnglishAllowsJapaneseLiveConversion) {
     ASSERT_EQ(session.context().composer().GetRawString(), spelling);
     ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
     config.set_use_live_conversion(true);
-    config.set_live_conversion_delay_msec(0);
     session.SetConfig(config);
     session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
     EXPECT_CALL(*backend, StartConversion(_, _))
@@ -1180,7 +1179,6 @@ TEST_F(SessionTest, CandidateOnlyLiveGuardIsDisabledWithDictionary) {
   ASSERT_NE(session.context().composer().GetStringForPreedit(), "Jest");
 
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   session.SetConfig(config);
   session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
   EXPECT_CALL(*backend, StartConversion(_, _))
@@ -1219,7 +1217,6 @@ TEST_F(SessionTest, LiveConversionPreservesClientContext) {
   ASSERT_EQ(session.context().composer().GetQueryForConversion(), "あいうえお");
 
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   session.SetConfig(config);
   session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
   session_peer.context_()->mutable_client_context()->set_preceding_text("API ");
@@ -1257,7 +1254,6 @@ TEST_F(SessionTest, PostalLiveFirstSpaceSelectsExistingAddressCandidate) {
     ASSERT_EQ(session.context().composer().GetQueryForConversion(), key);
 
     config.set_use_live_conversion(true);
-    config.set_live_conversion_delay_msec(0);
     session.SetConfig(config);
     session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
     EXPECT_CALL(*backend, StartConversion(_, _))
@@ -1301,7 +1297,6 @@ TEST_F(SessionTest, PostalFirstSpaceShowsCandidateWindowInLiveMode) {
     config::Config config;
     config::ConfigHandler::GetDefaultConfig(&config);
     config.set_use_live_conversion(true);
-    config.set_live_conversion_delay_msec(0);
     session.SetConfig(config);
     EXPECT_CALL(*converter, StartConversion(_, _))
         .Times(::testing::AnyNumber())
@@ -1335,7 +1330,6 @@ TEST_F(SessionTest, ZipcodeDisabledDoesNotForceInitialLiveCandidateWindow) {
   config.set_use_live_conversion(true);
   config.set_use_zip_code_conversion(false);
   config.set_show_candidate_window_on_initial_conversion(false);
-  config.set_live_conversion_delay_msec(0);
   config.set_session_keymap(config::Config::MSIME);
   session.SetConfig(config);
   session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
@@ -1379,7 +1373,6 @@ TEST_F(SessionTest, PostalLiveSentenceKeepsZipCandidatesWithoutReconversion) {
             "きょうは1000001です");
 
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   session.SetConfig(config);
   session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
   EXPECT_CALL(*backend, StartConversion(_, _))
@@ -1436,7 +1429,6 @@ TEST_F(SessionTest, SuppressLiveConversionPreservesExplicitConversion) {
   config.set_use_live_conversion(true);
   config.set_use_zenz_live_correction(false);
   config.set_live_conversion_min_key_length(1);
-  config.set_live_conversion_delay_msec(0);
   session.SetConfig(config);
 
   EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
@@ -1452,7 +1444,6 @@ TEST_F(SessionTest, SuppressLiveConversionPreservesExplicitConversion) {
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
 
   // A configured debounce delay must not reserve a live conversion either.
-  config.set_live_conversion_delay_msec(228);
   session.SetConfig(config);
   InsertCharacterString("あ", "a", &session, &command);
   EXPECT_FALSE(command.output().live_conversion());
@@ -1487,7 +1478,6 @@ TEST_F(SessionTest, LiveConversionUsesDefaultMinKeyLength) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   session.SetConfig(config);
 
   EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
@@ -1512,7 +1502,6 @@ TEST_F(SessionTest, LiveConversionAllowsSingleCharacterWhenMinKeyLengthIsOne) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   session.SetConfig(config);
 
@@ -1548,7 +1537,6 @@ TEST_F(SessionTest,
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   session.SetConfig(config);
 
   EXPECT_CALL(*converter, StartConversion(_, _))
@@ -1576,7 +1564,6 @@ TEST_F(SessionTest, LiveConversionRecoversAfterTransientSokuonPrefix) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   session.SetConfig(config);
 
   EXPECT_CALL(*converter, StartConversion(_, _))
@@ -1626,7 +1613,6 @@ TEST_F(SessionTest, ShiftEnterCommitsDisplayedSuggestionDuringLiveConversion) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_use_zenz_live_correction(false);
   config.set_session_keymap(config::Config::MSIME);
@@ -1688,7 +1674,6 @@ TEST_F(SessionTest, LiveSuggestionDownUsesSuggestionRuleAcrossKeymaps) {
     config::Config config;
     config::ConfigHandler::GetDefaultConfig(&config);
     config.set_use_live_conversion(true);
-    config.set_live_conversion_delay_msec(0);
     config.set_live_conversion_min_key_length(1);
     config.set_use_zenz_live_correction(false);
     config.set_session_keymap(keymap_type);
@@ -1751,7 +1736,6 @@ TEST_F(SessionTest, VisibleSuggestionOverridesCustomConversionBinding) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_use_zenz_live_correction(false);
   config.set_session_keymap(config::Config::CUSTOM);
@@ -1803,7 +1787,6 @@ TEST_F(SessionTest, ExplicitLiveConversionBindingOverridesSuggestion) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_use_zenz_live_correction(false);
   config.set_session_keymap(config::Config::CUSTOM);
@@ -1856,7 +1839,6 @@ TEST_F(SessionTest, MultiStepSuggestionMacroDoesNotCrossLiveState) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_use_zenz_live_correction(false);
   config.set_session_keymap(config::Config::CUSTOM);
@@ -1909,7 +1891,6 @@ TEST_F(SessionTest, StaleLiveSuggestionSnapshotCannotCommit) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_use_zenz_live_correction(false);
   config.set_session_keymap(config::Config::MSIME);
@@ -1956,7 +1937,6 @@ TEST_F(SessionTest, UndoAfterLiveSuggestionCommitRestoresComposition) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_use_zenz_live_correction(false);
   config.set_session_keymap(config::Config::MSIME);
@@ -2017,7 +1997,6 @@ TEST_F(SessionTest, VisibleZenzDoesNotEraseSuggestionBinding) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_use_zenz_live_correction(false);
   config.set_session_keymap(config::Config::MSIME);
@@ -2071,7 +2050,6 @@ TEST_F(SessionTest, FailedLiveSuggestionCommitIsAtomicAndRetryable) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_use_zenz_live_correction(false);
   config.set_session_keymap(config::Config::MSIME);
@@ -2126,77 +2104,6 @@ TEST_F(SessionTest, FailedLiveSuggestionCommitIsAtomicAndRetryable) {
   EXPECT_RESULT("ありがとう", command);
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
   EXPECT_EQ(peer.undo_contexts_().size(), undo_count + 1);
-}
-
-TEST_F(SessionTest, FailedPendingLiveSuggestionCommitIsAtomicAndRetryable) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-  Session session(engine);
-  SessionTestPeer peer(session);
-  InitSessionToPrecomposition(&session);
-
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_preedit_method(config::Config::ROMAN);
-  config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(1000);
-  config.set_live_conversion_min_key_length(2);
-  config.set_use_zenz_live_correction(false);
-  config.set_session_keymap(config::Config::MSIME);
-  session.SetConfig(config);
-
-  Segments first;
-  Segment* first_segment = first.add_segment();
-  first_segment->set_key("あ");
-  AddCandidate("あ", "old candidate", first_segment);
-  Segments current;
-  Segment* current_segment = current.add_segment();
-  current_segment->set_key("あい");
-  AddCandidate("あい", "visible first", current_segment);
-  EXPECT_CALL(*converter, StartPrediction(_, _))
-      .Times(2)
-      .WillOnce(DoAll(SetArgPointee<1>(first), Return(true)))
-      .WillOnce(DoAll(SetArgPointee<1>(current), Return(true)));
-
-  commands::Command command;
-  ASSERT_TRUE(SendKey("a", &session, &command));
-  command.Clear();
-  ASSERT_TRUE(SendKey("i", &session, &command));
-  ASSERT_TRUE(command.output().live_conversion_pending());
-  ASSERT_TRUE(peer.live_conversion_pending_());
-  ASSERT_TRUE(command.output().has_candidate_window());
-  Mock::VerifyAndClearExpectations(converter.get());
-
-  const size_t undo_count = peer.undo_contexts_().size();
-  EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
-      .WillOnce(Return(false));
-  EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
-  command.Clear();
-  ASSERT_TRUE(SendKey("Shift Enter", &session, &command));
-  EXPECT_TRUE(command.output().consumed());
-  EXPECT_FALSE(command.output().has_result());
-  EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
-  EXPECT_TRUE(peer.live_conversion_pending_());
-  EXPECT_TRUE(command.output().live_conversion_pending());
-  EXPECT_EQ(peer.undo_contexts_().size(), undo_count);
-  ASSERT_TRUE(command.output().has_candidate_window());
-  EXPECT_EQ(command.output().candidate_window().category(),
-            commands::SUGGESTION);
-  EXPECT_EQ(command.output().candidate_window().candidate(0).value(),
-            "visible first");
-  ASSERT_TRUE(command.output().has_callback());
-  EXPECT_EQ(command.output().callback().session_command().type(),
-            commands::SessionCommand::APPLY_LIVE_CONVERSION);
-  Mock::VerifyAndClearExpectations(converter.get());
-
-  EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
-      .WillOnce(Return(true));
-  EXPECT_CALL(*converter, FinishConversion(_, _))
-      .WillOnce(SetArgPointee<1>(Segments()));
-  command.Clear();
-  ASSERT_TRUE(SendKey("Shift Enter", &session, &command));
-  EXPECT_RESULT("visible first", command);
-  EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
 }
 
 TEST_F(SessionTest, FailedOrdinarySuggestionCommitPreservesCandidates) {
@@ -2263,7 +2170,6 @@ TEST_F(SessionTest, FailedLiveSuggestionCommitKeepsVisibleZenz) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_use_zenz_live_correction(false);
   config.set_session_keymap(config::Config::MSIME);
@@ -2320,7 +2226,6 @@ TEST_F(SessionTest, LiveConversionAttachesPassiveSuggestionCandidateWindow) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_session_keymap(config::Config::MSIME);
   session.SetConfig(config);
@@ -2411,7 +2316,6 @@ TEST_F(SessionTest, LiveConversionSpaceConvertsTheTextNotThePredictions) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_session_keymap(config::Config::MSIME);
   session.SetConfig(config);
@@ -2482,7 +2386,6 @@ TEST_F(SessionTest,
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_preedit_method(config::Config::ROMAN);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(2);
   config.set_session_keymap(config::Config::MSIME);
   session.SetConfig(config);
@@ -2584,7 +2487,6 @@ TEST_F(SessionTest, CandidateOnlyChatGptRefreshesPendingRomanSuggestion) {
       config.set_use_zenz_live_correction(false);
       config.set_use_dictionary_suggest(true);
       config.set_use_live_conversion(enable_live);
-      config.set_live_conversion_delay_msec(0);
       config.set_live_conversion_min_key_length(2);
       config.set_enable_english_input_exceptions(enable_exception);
       config.clear_english_input_exceptions();
@@ -2653,7 +2555,6 @@ TEST_F(SessionTest,
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_preedit_method(config::Config::ROMAN);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(2);
   config.set_session_keymap(config::Config::MSIME);
   session.SetConfig(config);
@@ -2762,7 +2663,6 @@ TEST_F(SessionTest, LoneTrailingNRefreshesSuggestionAsResolved) {
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_preedit_method(config::Config::ROMAN);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(2);
   config.set_use_zenz_live_correction(false);
   config.set_session_keymap(config::Config::MSIME);
@@ -2845,7 +2745,6 @@ TEST_F(SessionTest, TrailingConsonantAfterNStillHoldsSuggestion) {
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_preedit_method(config::Config::ROMAN);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(2);
   config.set_use_zenz_live_correction(false);
   config.set_session_keymap(config::Config::MSIME);
@@ -2912,7 +2811,6 @@ TEST_F(SessionTest,
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_preedit_method(config::Config::ROMAN);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(2);
   config.set_use_zenz_live_correction(false);
   config.set_session_keymap(config::Config::MSIME);
@@ -3009,7 +2907,6 @@ TEST_F(SessionTest,
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_preedit_method(config::Config::ROMAN);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(2);
   config.set_use_zenz_live_correction(false);
   config.set_session_keymap(config::Config::MSIME);
@@ -3084,242 +2981,6 @@ TEST_F(SessionTest,
 }
 
 TEST_F(SessionTest,
-       DelayedLiveConversionDoesNotResurrectHiddenSuggestionOnPendingRoman) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter =
-      CreateEngineConverterMock(&engine);
-  Session session(engine);
-  InitSessionToPrecomposition(&session);
-
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_preedit_method(config::Config::ROMAN);
-  config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(1000);
-  config.set_live_conversion_min_key_length(2);
-  config.set_use_zenz_live_correction(false);
-  session.SetConfig(config);
-
-  Segments old_suggestion;
-  Segment* old_segment = old_suggestion.add_segment();
-  old_segment->set_key("あ");
-  AddCandidate("あ", "old hidden suggestion", old_segment);
-  EXPECT_CALL(*converter, StartPrediction(_, _))
-      .Times(2)
-      .WillOnce(DoAll(SetArgPointee<1>(old_suggestion), Return(true)))
-      .WillOnce(Return(false));
-
-  commands::Command command;
-  ASSERT_TRUE(SendKey("a", &session, &command));
-  ASSERT_TRUE(command.output().has_candidate_window());
-  EXPECT_EQ(command.output().candidate_window().candidate(0).value(),
-            "old hidden suggestion");
-
-  // The pending output has no visible suggestion.  The *real* converter still
-  // has the obsolete suggestion from "a", however.
-  command.Clear();
-  ASSERT_TRUE(SendKey("i", &session, &command));
-  ASSERT_TRUE(command.output().live_conversion_pending());
-  EXPECT_FALSE(command.output().has_candidate_window());
-  EXPECT_EQ(session.context().composer().GetQueryForConversion(), "あい");
-
-  // Unresolved trailing "k" requests HOLD.  It must not revive the old
-  // candidate after the preceding output explicitly hid all suggestions.
-  command.Clear();
-  ASSERT_TRUE(SendKey("k", &session, &command));
-  EXPECT_EQ(session.context().composer().GetPendingRomanInputLength(), 1);
-  EXPECT_TRUE(command.output().live_conversion_pending());
-  EXPECT_FALSE(command.output().has_candidate_window());
-  Mock::VerifyAndClearExpectations(converter.get());
-}
-
-TEST_F(SessionTest,
-       DelayedLiveConversionDownSelectsFreshDisplayedSuggestion) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter =
-      CreateEngineConverterMock(&engine);
-  Session session(engine);
-  InitSessionToPrecomposition(&session);
-
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_preedit_method(config::Config::ROMAN);
-  config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(1000);
-  config.set_live_conversion_min_key_length(2);
-  config.set_use_zenz_live_correction(false);
-  config.set_session_keymap(config::Config::MSIME);
-  session.SetConfig(config);
-
-  Segments old_suggestion;
-  Segment* old_segment = old_suggestion.add_segment();
-  old_segment->set_key("あ");
-  AddCandidate("あ", "old hidden suggestion", old_segment);
-
-  Segments new_suggestion;
-  Segment* new_segment = new_suggestion.add_segment();
-  new_segment->set_key("あい");
-  AddCandidate("あい", "visible first", new_segment);
-  AddCandidate("あい", "visible second", new_segment);
-
-  EXPECT_CALL(*converter, StartPrediction(_, _))
-      .Times(2)
-      .WillOnce(DoAll(SetArgPointee<1>(old_suggestion), Return(true)))
-      .WillOnce(DoAll(SetArgPointee<1>(new_suggestion), Return(true)));
-
-  commands::Command command;
-  ASSERT_TRUE(SendKey("a", &session, &command));
-  command.Clear();
-  ASSERT_TRUE(SendKey("i", &session, &command));
-  ASSERT_TRUE(command.output().live_conversion_pending());
-  ASSERT_TRUE(command.output().has_candidate_window());
-  EXPECT_EQ(command.output().candidate_window().candidate(0).value(),
-            "visible first");
-  EXPECT_EQ(command.output().candidate_window().candidate(1).value(),
-            "visible second");
-
-  Mock::VerifyAndClearExpectations(converter.get());
-  // Selecting the displayed suggestion must not regenerate prediction from
-  // the real converter's old "a" candidate list.
-  EXPECT_CALL(*converter, StartPrediction(_, _)).Times(0);
-  EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
-      .Times(0);
-  EXPECT_CALL(*converter, PrependCandidates(_, _, _)).Times(0);
-  EXPECT_CALL(*converter, FocusSegmentValue(_, 0, _))
-      .Times(AtLeast(1))
-      .WillRepeatedly(Return(true));
-
-  command.Clear();
-  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::DOWN, &session, &command));
-  EXPECT_TRUE(command.output().consumed());
-  EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
-  ASSERT_TRUE(command.output().has_candidate_window());
-  EXPECT_EQ(command.output().candidate_window().category(),
-            commands::PREDICTION);
-  ASSERT_TRUE(command.output().candidate_window().has_focused_index());
-  EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
-  EXPECT_EQ(command.output().candidate_window().candidate(0).value(),
-            "visible first");
-  EXPECT_EQ(command.output().candidate_window().candidate(1).value(),
-            "visible second");
-  EXPECT_PREEDIT("visible first", command);
-  Mock::VerifyAndClearExpectations(converter.get());
-}
-
-TEST_F(SessionTest,
-       DelayedLiveConversionCommitFirstUsesDisplayedSuggestion) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter =
-      CreateEngineConverterMock(&engine);
-  Session session(engine);
-  InitSessionToPrecomposition(&session);
-
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_preedit_method(config::Config::ROMAN);
-  config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(1000);
-  config.set_live_conversion_min_key_length(2);
-  config.set_use_zenz_live_correction(false);
-  config.set_session_keymap(config::Config::MSIME);
-  session.SetConfig(config);
-
-  Segments old_suggestion;
-  Segment* old_segment = old_suggestion.add_segment();
-  old_segment->set_key("あ");
-  AddCandidate("あ", "old hidden suggestion", old_segment);
-  Segments new_suggestion;
-  Segment* new_segment = new_suggestion.add_segment();
-  new_segment->set_key("あい");
-  AddCandidate("あい", "visible first", new_segment);
-
-  EXPECT_CALL(*converter, StartPrediction(_, _))
-      .Times(2)
-      .WillOnce(DoAll(SetArgPointee<1>(old_suggestion), Return(true)))
-      .WillOnce(DoAll(SetArgPointee<1>(new_suggestion), Return(true)));
-
-  commands::Command command;
-  ASSERT_TRUE(SendKey("a", &session, &command));
-  command.Clear();
-  ASSERT_TRUE(SendKey("i", &session, &command));
-  ASSERT_TRUE(command.output().live_conversion_pending());
-  ASSERT_TRUE(command.output().has_candidate_window());
-  EXPECT_EQ(command.output().candidate_window().candidate(0).value(),
-            "visible first");
-
-  Mock::VerifyAndClearExpectations(converter.get());
-  // CommitSuggestionInternal() must first commit the segment successfully;
-  // otherwise it returns before FinishConversion() is invoked.
-  EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
-      .WillOnce(Return(true));
-  EXPECT_CALL(*converter, FinishConversion(_, _))
-      .WillOnce(SetArgPointee<1>(Segments()));
-  command.Clear();
-  ASSERT_TRUE(SendKey("Shift Enter", &session, &command));
-  EXPECT_TRUE(command.output().consumed());
-  EXPECT_RESULT("visible first", command);
-  EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
-  Mock::VerifyAndClearExpectations(converter.get());
-}
-
-TEST_F(SessionTest,
-       DelayedLiveConversionSelectCandidateByIdUsesDisplayedContext) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter =
-      CreateEngineConverterMock(&engine);
-  Session session(engine);
-  InitSessionToPrecomposition(&session);
-
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_preedit_method(config::Config::ROMAN);
-  config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(1000);
-  config.set_live_conversion_min_key_length(2);
-  config.set_use_zenz_live_correction(false);
-  session.SetConfig(config);
-
-  Segments old_suggestion;
-  Segment* old_segment = old_suggestion.add_segment();
-  old_segment->set_key("あ");
-  AddCandidate("あ", "old hidden suggestion", old_segment);
-  Segments new_suggestion;
-  Segment* new_segment = new_suggestion.add_segment();
-  new_segment->set_key("あい");
-  AddCandidate("あい", "visible first", new_segment);
-
-  EXPECT_CALL(*converter, StartPrediction(_, _))
-      .Times(2)
-      .WillOnce(DoAll(SetArgPointee<1>(old_suggestion), Return(true)))
-      .WillOnce(DoAll(SetArgPointee<1>(new_suggestion), Return(true)));
-
-  commands::Command command;
-  ASSERT_TRUE(SendKey("a", &session, &command));
-  command.Clear();
-  ASSERT_TRUE(SendKey("i", &session, &command));
-  ASSERT_TRUE(command.output().live_conversion_pending());
-  ASSERT_TRUE(command.output().has_candidate_window());
-  const int displayed_id = command.output().candidate_window().candidate(0).id();
-
-  Mock::VerifyAndClearExpectations(converter.get());
-  EXPECT_CALL(*converter, StartPrediction(_, _)).Times(0);
-  EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
-      .Times(0);
-  EXPECT_CALL(*converter, FocusSegmentValue(_, 0, _))
-      .Times(AtLeast(1))
-      .WillRepeatedly(Return(true));
-
-  command.Clear();
-  SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE, &command);
-  command.mutable_input()->mutable_command()->set_id(displayed_id);
-  ASSERT_TRUE(session.SendCommand(&command));
-  EXPECT_TRUE(command.output().consumed());
-  EXPECT_PREEDIT("visible first", command);
-  EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
-  Mock::VerifyAndClearExpectations(converter.get());
-}
-
-TEST_F(SessionTest,
        HeldPendingRomanSuggestionUsesExactDisplayedSuggestionContext) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
@@ -3332,7 +2993,6 @@ TEST_F(SessionTest,
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_preedit_method(config::Config::ROMAN);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(2);
   config.set_session_keymap(config::Config::MSIME);
   session.SetConfig(config);
@@ -3590,7 +3250,6 @@ TEST_F(SessionTest,
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_preedit_method(config::Config::ROMAN);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(2);
   config.set_session_keymap(config::Config::MSIME);
   session.SetConfig(config);
@@ -3700,7 +3359,6 @@ TEST_F(SessionTest,
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_session_keymap(config::Config::MSIME);
   session.SetConfig(config);
@@ -3790,7 +3448,6 @@ TEST_F(
 
   config.set_use_dictionary_suggest(true);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   session.SetConfig(config);
 
@@ -4031,7 +3688,6 @@ TEST_F(SessionTest, TabDuringLiveConversionFocusesPredictionCandidates) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_session_keymap(config::Config::MSIME);
   session.SetConfig(config);
@@ -4090,7 +3746,6 @@ TEST_F(SessionTest,
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_session_keymap(config::Config::MSIME);
   session.SetConfig(config);
@@ -4183,7 +3838,6 @@ TEST_F(SessionTest, SpaceDuringLiveConversionKeepsNormalCandidateNavigation) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_session_keymap(config::Config::MSIME);
   session.SetConfig(config);
@@ -4232,7 +3886,6 @@ TEST_F(SessionTest, DownDuringLiveConversionFocusesPredictionCandidates) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_session_keymap(config::Config::MSIME);
   session.SetConfig(config);
@@ -4302,7 +3955,6 @@ TEST_F(SessionTest,
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_session_keymap(config::Config::MSIME);
   session.SetConfig(config);
@@ -4351,7 +4003,6 @@ TEST_F(SessionTest, ZenzLiveCorrectionStartsAtOnce) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(2);
   config.set_use_zenz_live_correction(true);
   config.set_zenz_live_correction_min_key_length(2);
@@ -4760,7 +4411,6 @@ TEST_F(SessionTest, LiveConversionHonorsRaisedMinKeyLength) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(3);
   session.SetConfig(config);
 
@@ -4782,125 +4432,6 @@ TEST_F(SessionTest, LiveConversionHonorsRaisedMinKeyLength) {
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_TRUE(command.output().live_conversion());
   EXPECT_TRUE(EnsurePreedit("愛雨", command));
-}
-
-TEST_F(SessionTest,
-       PendingLiveConversionEnterCommitsVisibleRawPreeditWithoutConversion) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-
-  Session session(engine);
-  SessionTestPeer session_peer(session);
-  InitSessionToPrecomposition(&session);
-
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(1000);
-  config.set_live_conversion_min_key_length(1);
-  session.SetConfig(config);
-
-  commands::Command command;
-  InsertCharacterString("あめ", "ab", &session, &command);
-
-  ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
-  ASSERT_TRUE(session_peer.live_conversion_pending_());
-  ASSERT_TRUE(command.output().live_conversion_pending());
-  EXPECT_PREEDIT("あめ", command);
-
-  EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
-
-  command.Clear();
-  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ENTER, &session, &command));
-
-  EXPECT_RESULT("あめ", command);
-  EXPECT_FALSE(command.output().has_preedit());
-  EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
-  EXPECT_FALSE(session_peer.live_conversion_pending_());
-}
-
-TEST_F(SessionTest,
-       PendingLiveConversionEnterCommitsVisibleStablePrefixAndUndoRestoresIt) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-
-  Session session(engine);
-  SessionTestPeer session_peer(session);
-  InitSessionToPrecomposition(&session);
-
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(1000);
-  config.set_live_conversion_min_key_length(1);
-  session.SetConfig(config);
-
-  commands::Capability capability;
-  capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
-  session.set_client_capability(capability);
-
-  commands::Command command;
-  InsertCharacterString("きょうはあめ", "abcdef", &session, &command);
-
-  ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
-  ASSERT_TRUE(session_peer.live_conversion_pending_());
-  ASSERT_TRUE(command.output().has_callback());
-  ASSERT_TRUE(command.output().callback().has_session_command());
-  const commands::SessionCommand old_delayed_command =
-      command.output().callback().session_command();
-
-  session_peer.live_conversion_key_() = "きょうは";
-  session_peer.live_conversion_preedit_() = "きょうは";
-  session_peer.live_conversion_value_() = "今日は";
-
-  commands::Preedit& live_preedit =
-      session_peer.live_conversion_preedit_output_();
-  live_preedit.Clear();
-  commands::Preedit::Segment* segment = live_preedit.add_segment();
-  segment->set_key("きょうは");
-  segment->set_value("今日は");
-  segment->set_value_length(Util::CharsLen("今日は"));
-
-  command.Clear();
-  ASSERT_TRUE(session_peer.OutputPendingLiveConversion(&command));
-  EXPECT_PREEDIT("今日はあめ", command);
-
-  EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
-
-  command.Clear();
-  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ENTER, &session, &command));
-
-  EXPECT_RESULT("今日はあめ", command);
-  EXPECT_FALSE(command.output().has_preedit());
-  EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
-  EXPECT_FALSE(session_peer.live_conversion_pending_());
-
-  command.Clear();
-  ASSERT_TRUE(session.Undo(&command));
-
-  ASSERT_TRUE(command.output().has_deletion_range());
-  EXPECT_EQ(command.output().deletion_range().offset(), -5);
-  EXPECT_EQ(command.output().deletion_range().length(), 5);
-  EXPECT_PREEDIT("今日はあめ", command);
-  EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
-  EXPECT_TRUE(session_peer.live_conversion_pending_());
-  ASSERT_TRUE(command.output().has_callback());
-  ASSERT_TRUE(command.output().callback().has_session_command());
-  const commands::SessionCommand new_delayed_command =
-      command.output().callback().session_command();
-  EXPECT_NE(new_delayed_command.live_conversion_generation(),
-            old_delayed_command.live_conversion_generation());
-
-  // The callback issued before Enter must remain stale even after Undo.
-  command.Clear();
-  command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
-  *command.mutable_input()->mutable_command() = old_delayed_command;
-  ASSERT_TRUE(session.SendCommand(&command));
-
-  EXPECT_PREEDIT("今日はあめ", command);
-  EXPECT_TRUE(command.output().live_conversion_pending());
-  EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
-  EXPECT_TRUE(session_peer.live_conversion_pending_());
 }
 
 TEST_F(SessionTest,
@@ -4942,7 +4473,6 @@ TEST_F(SessionTest,
       .WillOnce(DoAll(SetArgPointee<1>(live_segments), Return(true)));
 
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   session.SetConfig(config);
 
   command.Clear();
@@ -5009,7 +4539,6 @@ TEST_F(SessionTest, ReadingCorrectionDoesNotOwnTheUnresolvedRomanTail) {
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
     config.set_use_live_conversion(true);
-    config.set_live_conversion_delay_msec(0);
     session.SetConfig(config);
     command.Clear();
     ASSERT_TRUE(peer.MaybeStartLiveConversion(&command));
@@ -5093,108 +4622,6 @@ TEST_F(SessionTest,
   }
   EXPECT_EQ(joined_key, session.context().composer().GetQueryForConversion());
   EXPECT_EQ(joined_value, "今日はｔ");
-}
-
-TEST_F(SessionTest,
-       PendingLiveConversionKeepsConvertedPrefixForRomajiEllipsis) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-
-  Session session(engine);
-  SessionTestPeer session_peer(session);
-  InitSessionToPrecomposition(&session);
-
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_use_live_conversion(true);
-  config.set_use_direct_commit(true);
-  config.set_direct_commit_key(config::Config::DIRECT_COMMIT_KUTEN);
-  session.SetConfig(config);
-
-  auto table = std::make_shared<composer::Table>();
-  table->InitializeWithRequestAndConfig(
-      commands::Request::default_instance(),
-      config::ConfigHandler::DefaultConfig());
-  table->AddRule("v.", "…", "");
-  session.SetTable(table);
-
-  commands::Command command;
-  InsertCharacterChars("kyouhav", &session, &command);
-  ASSERT_EQ(session.context().composer().GetQueryForConversion(), "きょうはv");
-
-  session_peer.context_()->set_state(ImeContext::COMPOSITION);
-  session_peer.live_conversion_pending_() = true;
-  session_peer.live_conversion_key_() = "きょうは";
-  session_peer.live_conversion_preedit_() = "きょうは";
-  session_peer.live_conversion_value_() = "今日は";
-
-  commands::Preedit& live_preedit =
-      session_peer.live_conversion_preedit_output_();
-  live_preedit.Clear();
-
-  commands::Preedit::Segment* segment = live_preedit.add_segment();
-  segment->set_key("きょうは");
-  segment->set_value("今日は");
-  segment->set_value_length(Util::CharsLen("今日は"));
-
-  command.Clear();
-  ASSERT_TRUE(SendKey(".", &session, &command));
-
-  EXPECT_TRUE(command.output().live_conversion());
-  EXPECT_TRUE(command.output().live_conversion_pending());
-  EXPECT_PREEDIT("今日は…", command);
-  EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
-}
-
-TEST_F(SessionTest,
-       PendingLiveConversionKeepsConvertedPrefixForRomajiTwoDotLeader) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-
-  Session session(engine);
-  SessionTestPeer session_peer(session);
-  InitSessionToPrecomposition(&session);
-
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_use_live_conversion(true);
-  config.set_use_direct_commit(true);
-  config.set_direct_commit_key(config::Config::DIRECT_COMMIT_TOUTEN);
-  session.SetConfig(config);
-
-  auto table = std::make_shared<composer::Table>();
-  table->InitializeWithRequestAndConfig(
-      commands::Request::default_instance(),
-      config::ConfigHandler::DefaultConfig());
-  table->AddRule("v,", "‥", "");
-  session.SetTable(table);
-
-  commands::Command command;
-  InsertCharacterChars("kyouhav", &session, &command);
-  ASSERT_EQ(session.context().composer().GetQueryForConversion(), "きょうはv");
-
-  session_peer.context_()->set_state(ImeContext::COMPOSITION);
-  session_peer.live_conversion_pending_() = true;
-  session_peer.live_conversion_key_() = "きょうは";
-  session_peer.live_conversion_preedit_() = "きょうは";
-  session_peer.live_conversion_value_() = "今日は";
-
-  commands::Preedit& live_preedit =
-      session_peer.live_conversion_preedit_output_();
-  live_preedit.Clear();
-
-  commands::Preedit::Segment* segment = live_preedit.add_segment();
-  segment->set_key("きょうは");
-  segment->set_value("今日は");
-  segment->set_value_length(Util::CharsLen("今日は"));
-
-  command.Clear();
-  ASSERT_TRUE(SendKey(",", &session, &command));
-
-  EXPECT_TRUE(command.output().live_conversion());
-  EXPECT_TRUE(command.output().live_conversion_pending());
-  EXPECT_PREEDIT("今日は‥", command);
-  EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
 }
 
 TEST_F(SessionTest,
@@ -5339,7 +4766,6 @@ TEST_F(SessionTest,
     config::Config config;
     config::ConfigHandler::GetDefaultConfig(&config);
     config.set_use_live_conversion(true);
-    config.set_live_conversion_delay_msec(0);
     session.SetConfig(config);
 
     std::vector<absl::string_view> chars;
@@ -5469,7 +4895,6 @@ TEST_F(SessionTest, LiveConversionRunsConverterForFormerSokuonExpressivePrefixes
     config::Config config;
     config::ConfigHandler::GetDefaultConfig(&config);
     config.set_use_live_conversion(true);
-    config.set_live_conversion_delay_msec(0);
     session.SetConfig(config);
 
     std::vector<absl::string_view> chars;
@@ -5543,7 +4968,6 @@ TEST_F(SessionTest,
     config::Config config;
     config::ConfigHandler::GetDefaultConfig(&config);
     config.set_use_live_conversion(true);
-    config.set_live_conversion_delay_msec(0);
     session.SetConfig(config);
 
     EXPECT_CALL(*converter, StartConversion(_, _))
@@ -5588,7 +5012,6 @@ TEST_F(SessionTest, LiveConversionDoesNotHoldHohoAsExpressiveAtom) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   session.SetConfig(config);
 
   Segments segments;
@@ -5622,7 +5045,6 @@ TEST_F(SessionTest, LiveConversionDoesNotHoldHouhouAsExpressiveAtom) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   session.SetConfig(config);
 
   Segments segments;
@@ -5705,7 +5127,6 @@ TEST_F(SessionTest, LiveConversionDoesNotHoldNonExpressiveSokuonWords) {
     config::Config config;
     config::ConfigHandler::GetDefaultConfig(&config);
     config.set_use_live_conversion(true);
-    config.set_live_conversion_delay_msec(0);
     session.SetConfig(config);
 
     Segments segments;
@@ -5729,98 +5150,6 @@ TEST_F(SessionTest, LiveConversionDoesNotHoldNonExpressiveSokuonWords) {
 
     Mock::VerifyAndClearExpectations(converter.get());
   }
-}
-
-TEST_F(SessionTest,
-       DelayedLiveConversionClearsPendingOutputWhenCurrentKeyIsSkipped) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter =
-      CreateEngineConverterMock(&engine);
-
-  Session session(engine);
-  InitSessionToPrecomposition(&session);
-
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(100);
-  config.set_live_conversion_min_key_length(2);
-  session.SetConfig(config);
-
-  commands::Command command;
-
-  EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
-  InsertCharacterString("\xE3\x81\x8B\xE3\x81\x8D", "aa",
-                        &session, &command);
-  ASSERT_TRUE(command.output().has_callback());
-  ASSERT_TRUE(command.output().callback().has_session_command());
-
-  const commands::SessionCommand delayed_command =
-      command.output().callback().session_command();
-
-  Mock::VerifyAndClearExpectations(converter.get());
-
-  EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
-
-  command.Clear();
-  EXPECT_TRUE(SendKey("Escape", &session, &command));
-
-  command.Clear();
-  InsertCharacterString("\xE3\x81\x82", "a", &session, &command);
-
-  command.Clear();
-  command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
-  *command.mutable_input()->mutable_command() = delayed_command;
-
-  EXPECT_TRUE(session.SendCommand(&command));
-  EXPECT_FALSE(command.output().live_conversion());
-  EXPECT_FALSE(command.output().live_conversion_pending());
-  EXPECT_TRUE(EnsurePreedit("\xE3\x81\x82", command));
-}
-TEST_F(SessionTest,
-       DelayedLiveConversionKeepsPendingOutputForExpressiveKanaWithPendingRomanSuffix) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter =
-      CreateEngineConverterMock(&engine);
-
-  Session session(engine);
-  InitSessionToPrecomposition(&session);
-
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(100);
-  session.SetConfig(config);
-
-  commands::Command command;
-
-  EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
-  InsertCharacterString("かき", "aa", &session, &command);
-  ASSERT_TRUE(command.output().has_callback());
-  ASSERT_TRUE(command.output().callback().has_session_command());
-
-  const commands::SessionCommand delayed_command =
-      command.output().callback().session_command();
-
-  Mock::VerifyAndClearExpectations(converter.get());
-
-  EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
-
-  command.Clear();
-  EXPECT_TRUE(SendKey("Escape", &session, &command));
-
-  command.Clear();
-  InsertCharacterString("ふんっlt", "aaaaa", &session, &command);
-
-  command.Clear();
-  command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
-  *command.mutable_input()->mutable_command() = delayed_command;
-
-  EXPECT_TRUE(session.SendCommand(&command));
-  EXPECT_TRUE(command.output().live_conversion());
-  EXPECT_TRUE(command.output().live_conversion_pending());
-  EXPECT_FALSE(command.output().has_candidate_window());
-  EXPECT_TRUE(EnsurePreedit("ふんっｌｔ", command));
 }
 
 TEST_F(SessionTest,
@@ -5860,7 +5189,6 @@ TEST_F(SessionTest,
     config::Config config;
     config::ConfigHandler::GetDefaultConfig(&config);
     config.set_use_live_conversion(true);
-    config.set_live_conversion_delay_msec(0);
     session.SetConfig(config);
 
     // Setting up the kana prefix may run live conversion for an earlier stable
@@ -5927,7 +5255,6 @@ TEST_F(SessionTest,
     config::Config config;
     config::ConfigHandler::GetDefaultConfig(&config);
     config.set_use_live_conversion(true);
-    config.set_live_conversion_delay_msec(0);
     session.SetConfig(config);
 
     // Setting up the kana prefix may run live conversion for an earlier stable
@@ -5996,7 +5323,6 @@ TEST_F(SessionTest,
     config::Config config;
     config::ConfigHandler::GetDefaultConfig(&config);
     config.set_use_live_conversion(true);
-    config.set_live_conversion_delay_msec(0);
     session.SetConfig(config);
 
     EXPECT_CALL(*converter, StartConversion(_, _))
@@ -6032,51 +5358,6 @@ TEST_F(SessionTest,
   }
 }
 
-TEST_F(SessionTest,
-       DelayedLiveConversionPreservesStablePrefixForPendingRomanSuffix) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-
-  Session session(engine);
-  SessionTestPeer session_peer(session);
-  InitSessionToPrecomposition(&session);
-
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(100);
-  session.SetConfig(config);
-
-  EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
-
-  commands::Command command;
-  InsertCharacterString("ふんっ", "aaa", &session, &command);
-  ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
-
-  session_peer.live_conversion_key_() = "ふんっ";
-  session_peer.live_conversion_preedit_() = "ふんっ";
-  session_peer.live_conversion_value_() = "フンッ";
-
-  commands::Preedit& live_preedit =
-      session_peer.live_conversion_preedit_output_();
-  live_preedit.Clear();
-  commands::Preedit::Segment* segment = live_preedit.add_segment();
-  segment->set_key("ふんっ");
-  segment->set_value("フンッ");
-  segment->set_value_length(Util::CharsLen("フンッ"));
-
-  command.Clear();
-  InsertCharacterChars("l", &session, &command);
-
-  EXPECT_TRUE(command.output().live_conversion());
-  EXPECT_TRUE(command.output().live_conversion_pending());
-  EXPECT_FALSE(command.output().has_candidate_window());
-  EXPECT_PREEDIT("フンッｌ", command);
-  EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
-
-  Mock::VerifyAndClearExpectations(converter.get());
-}
-
 TEST_F(SessionTest, LiveConversionPreservesPendingRomanBeforeCustomSymbol) {
   struct TestCase {
     absl::string_view input;
@@ -6090,9 +5371,9 @@ TEST_F(SessionTest, LiveConversionPreservesPendingRomanBeforeCustomSymbol) {
       {"ana", "あな", "あな"},
   };
 
-  for (const uint32_t delay_msec : {0, 100}) {
+  {
     for (const TestCase& test_case : kCases) {
-      SCOPED_TRACE(absl::StrCat(test_case.input, " delay=", delay_msec));
+      SCOPED_TRACE(test_case.input);
       MockEngine engine;
       std::shared_ptr<MockConverter> converter =
           CreateEngineConverterMock(&engine);
@@ -6102,7 +5383,6 @@ TEST_F(SessionTest, LiveConversionPreservesPendingRomanBeforeCustomSymbol) {
       config::Config config;
       config::ConfigHandler::GetDefaultConfig(&config);
       config.set_use_live_conversion(true);
-      config.set_live_conversion_delay_msec(delay_msec);
       config.set_live_conversion_min_key_length(2);
       config.set_use_direct_commit(false);
       config.set_use_zenz_live_correction(false);
@@ -6187,73 +5467,6 @@ TEST_F(SessionTest, ExplicitConversionStillStartsNewComposerInput) {
   ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_TRUE(session.context().composer().is_new_input());
-}
-
-TEST_F(SessionTest,
-       PendingPresentationEnterUndoRestoresVisiblePresentation) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-
-  Session session(engine);
-  SessionTestPeer session_peer(session);
-  InitSessionToPrecomposition(&session);
-
-  commands::Capability capability;
-  capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
-  session.set_client_capability(capability);
-
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(1000);
-  config.set_live_conversion_min_key_length(1);
-  session.SetConfig(config);
-
-  commands::Command command;
-  InsertCharacterString("あい", "ai", &session, &command);
-  ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
-  ASSERT_TRUE(session_peer.live_conversion_pending_());
-
-  // Model a Session-owned visible presentation on top of the real delayed
-  // live-conversion pending state.  The hidden Mozc baseline deliberately
-  // differs so losing pending_presentation across Undo is observable.
-  session_peer.live_conversion_key_() = "あい";
-  session_peer.live_conversion_preedit_() = "あい";
-  session_peer.live_conversion_value_() = "愛";
-  commands::Preedit& hidden_preedit =
-      session_peer.live_conversion_preedit_output_();
-  hidden_preedit.Clear();
-  commands::Preedit::Segment* segment = hidden_preedit.add_segment();
-  segment->set_key("あい");
-  segment->set_value("愛");
-  segment->set_value_length(Util::CharsLen("愛"));
-
-  auto& visible = session_peer.pending_live_conversion_presentation_();
-  visible.emplace();
-  visible->key = "あい";
-  visible->raw_preedit = "あい";
-  visible->value = "藍";
-  segment = visible->preedit_output.add_segment();
-  segment->set_key("あい");
-  segment->set_value("藍");
-  segment->set_value_length(Util::CharsLen("藍"));
-
-  command.Clear();
-  ASSERT_TRUE(session_peer.OutputPendingLiveConversion(&command));
-  EXPECT_PREEDIT("藍", command);
-
-  EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
-
-  command.Clear();
-  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ENTER, &session, &command));
-  EXPECT_RESULT("藍", command);
-  EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
-
-  command.Clear();
-  ASSERT_TRUE(session.Undo(&command));
-  EXPECT_PREEDIT("藍", command);
-  EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
-  EXPECT_TRUE(session_peer.live_conversion_pending_());
 }
 
 TEST_F(SessionTest,
@@ -8991,51 +8204,6 @@ TEST_F(SessionTest, DirectCommitKeepsNumericPunctuationInComposition) {
   }
 }
 
-TEST_F(SessionTest,
-       PendingLiveConversionDoesNotDirectCommitNumericPunctuation) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_use_auto_conversion(false);
-  config.set_use_live_conversion(true);
-  config.set_use_zenz_live_correction(false);
-  config.set_use_direct_commit(true);
-  config.set_direct_commit_key(
-      config::Config::DIRECT_COMMIT_KUTEN |
-      config::Config::DIRECT_COMMIT_TOUTEN);
-
-  for (const absl::string_view input : {"10.", "10,"}) {
-    SCOPED_TRACE(input);
-
-    Session session(engine);
-    SessionTestPeer session_peer(session);
-    session.SetConfig(config);
-    InitSessionToPrecomposition(&session);
-
-    auto table = std::make_shared<composer::Table>();
-    table->InitializeWithRequestAndConfig(
-        commands::Request::default_instance(), config);
-    session.SetTable(table);
-
-    commands::Command command;
-    InsertCharacterChars("10", &session, &command);
-
-    ASSERT_EQ(session.context().composer().GetQueryForConversion(), "10");
-    ASSERT_TRUE(session_peer.live_conversion_pending_());
-
-    command.Clear();
-    const std::string trigger(input.substr(input.size() - 1));
-    ASSERT_TRUE(SendKey(trigger, &session, &command));
-
-    EXPECT_TRUE(command.output().consumed());
-    EXPECT_FALSE(command.output().has_result());
-    EXPECT_TRUE(command.output().has_preedit());
-    EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
-    EXPECT_EQ(session.context().composer().GetQueryForConversion(), input);
-  }
-}
 TEST_F(SessionTest, RomajiInput) {
   auto table = std::make_shared<composer::Table>();
   table->AddRule("pa", "ぱ", "");
@@ -11699,7 +10867,6 @@ TEST_F(SessionTest, GuessedTypingCorrectionIsOfferedAsSecondSuggestion) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_use_zenz_live_correction(false);
   config.set_use_history_suggest(true);
@@ -11748,7 +10915,6 @@ TEST_F(SessionTest, DeletingSuggestedCorrectionHidesOnlyTheCorrection) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_use_zenz_live_correction(false);
   config.set_use_history_suggest(true);
@@ -13441,7 +12607,6 @@ TEST_F(SessionTest, ZenzRevertPhysicalBackspaceWithLiveOnReconverts) {
   config::Config config = session.context().GetConfig();
   config.set_use_live_conversion(true);
   config.set_use_zenz_live_correction(false);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   // Construct the deterministic ordinary-conversion fixture before enabling
   // automatic live conversion; Mozcot product defaults enable live mode.
@@ -13709,7 +12874,6 @@ TEST_F(SessionTest, ActualLiveInputZenzReplyRevertThenPhysicalBackspace) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_use_zenz_live_correction(true);
   config.set_zenz_live_correction_min_key_length(2);
@@ -13789,7 +12953,6 @@ TEST_F(SessionTest, ActualLiveInputZenzRevertThenContinuedTyping) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(1);
   config.set_use_zenz_live_correction(true);
   config.set_zenz_live_correction_min_key_length(2);
@@ -13869,7 +13032,6 @@ TEST_F(SessionTest, ActualLiveZenzRevertThenEnterEscapeOrSecondSpace) {
     config::Config config;
     config::ConfigHandler::GetDefaultConfig(&config);
     config.set_use_live_conversion(true);
-    config.set_live_conversion_delay_msec(0);
     config.set_live_conversion_min_key_length(2);
     config.set_use_zenz_live_correction(true);
     config.set_zenz_live_correction_min_key_length(2);
@@ -13943,7 +13105,6 @@ TEST_F(SessionTest, ActualLiveStaleZenzCallbackAfterVisibleReplyAndRevert) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(2);
   config.set_use_zenz_live_correction(true);
   config.set_zenz_live_correction_min_key_length(2);
@@ -14036,7 +13197,6 @@ TEST_F(SessionTest, ActualLiveOldZenzCallbackAfterContinuedTyping) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(2);
   config.set_use_zenz_live_correction(true);
   config.set_zenz_live_correction_min_key_length(2);
@@ -21887,7 +21047,6 @@ TEST_F(SessionTest, SelectedDateNextKeyCommitPreservesParticleContext) {
         // deterministic across scenarios. No installed binary is touched.
         if (enable_followon_live_conversion) {
           config.set_use_live_conversion(true);
-          config.set_live_conversion_delay_msec(0);
           session.SetConfig(config);
           session.SetKeyMapManager(
               std::make_shared<keymap::KeyMapManager>(config));
@@ -21975,7 +21134,6 @@ void ZenzReadingCorrectionSetupSession(
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(false);
-  config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(2);
   config.set_use_zenz_live_correction(true);
   config.set_zenz_live_correction_min_key_length(2);

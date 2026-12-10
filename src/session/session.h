@@ -692,6 +692,13 @@ class Session {
   // The held display stays: what it was built from becomes the live
   // conversion's again.
   void RestoreHeldLiveConversionDisplay();
+  // The spans of `value` made by `segments` (a conversion's words), as far as
+  // their readings are the reading typed now.
+  std::vector<StablePresentationSpan> StablePresentationSpansOf(
+      const std::vector<engine::ZenzSegment>& segments,
+      absl::string_view value) const;
+  static size_t SpansValueLength(
+      const std::vector<StablePresentationSpan>& spans);
   // A commit while Zenz checks the live text waits for the check (at most
   // until the held display would give way) and commits what it shows.
   void SettleHeldZenzCheckBeforeCommit();

@@ -111,7 +111,6 @@ void SetMozcotProductDefaultsForTesting(Config* config) {
 
 void ExpectMozcotProductDefaults(const Config& config) {
   EXPECT_TRUE(config.use_live_conversion());
-  EXPECT_EQ(config.live_conversion_delay_msec(), 228);
   EXPECT_EQ(config.live_conversion_min_key_length(), 2);
   EXPECT_TRUE(config.show_live_conversion_ruby_window());
   EXPECT_TRUE(config.show_candidate_window_on_initial_conversion());
@@ -121,7 +120,6 @@ void ExpectMozcotProductDefaults(const Config& config) {
   EXPECT_EQ(config.direct_commit_key(), kExpectedMozcotDirectCommitKey);
 
   EXPECT_TRUE(config.use_zenz_live_correction());
-  EXPECT_EQ(config.zenz_live_correction_timeout_msec(), 180);
   EXPECT_EQ(config.zenz_live_correction_min_key_length(), 2);
   EXPECT_EQ(config.zenz_live_correction_left_context_length(), 24);
 

@@ -39,7 +39,6 @@ class TestClients final : public client::ClientFactoryInterface {
   initial.set_use_live_conversion(false);
   initial.set_use_zenz_live_correction(false);
   initial.set_learn_typing_corrections(false);
-  initial.set_live_conversion_delay_msec(100);
   initial.set_live_conversion_min_key_length(2);
   initial.set_punctuation_method(mozc::config::Config::COMMA_PERIOD);
   initial.GetReflection()->MutableUnknownFields(&initial)->AddVarint(20000, 42);

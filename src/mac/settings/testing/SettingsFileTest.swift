@@ -72,9 +72,9 @@ final class SettingsFileTest: XCTestCase {
         try audit.values("suggestions_size", [1, 9])
         #if MOZCOT_DEBUG_SETTINGS
         try audit.values("verbose_level", [0, 1, 2])
-        XCTAssertEqual(audit.fields.count, 175)
-        #else
         XCTAssertEqual(audit.fields.count, 174)
+        #else
+        XCTAssertEqual(audit.fields.count, 173)
         #endif
         let summary = "Edited \(audit.fields.count) settings in \(audit.saves) file comparisons\n"
         FileHandle.standardError.write(Data(summary.utf8))
@@ -188,7 +188,7 @@ extension SettingsFileTest {
             "use_zenz_continuation_prediction"
         ])
         for (key, min, max) in [
-            ("live_conversion_delay_msec", 0, 1000), ("live_conversion_min_key_length", 1, 20),
+            ("live_conversion_min_key_length", 1, 20),
             ("zenz_live_correction_min_key_length", 2, 20)
         ] {
             try audit.values(key, [min, max])

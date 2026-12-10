@@ -24,10 +24,8 @@ struct ConversionPage: View {
             rows.toggle("初回の変換操作で候補を開く", "show_candidate_window_on_initial_conversion").disabled(live)
             if live { Note("ライブ変換がオンの間は使いません。") }
             Details("live") {
-                Group {
-                    rows.number("ライブ変換の遅延", "live_conversion_delay_msec", 0...1000, "ms", zeroText: "即時")
-                    rows.number("ライブ変換開始の最小文字数", "live_conversion_min_key_length", 1...20, "文字")
-                }.disabled(!live)
+                rows.number("ライブ変換開始の最小文字数", "live_conversion_min_key_length", 1...20, "文字")
+                    .disabled(!live)
             }
         }
         Card("サジェスト") {
