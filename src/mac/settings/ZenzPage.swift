@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 import SwiftUI
 
-/// Zenz: the correction of what live conversion made, and what comes with it.
+/// Zenz: the correction of the conversion, and what comes with it. Live
+/// conversion only decides when Zenz checks: while typing, or on Space.
 struct ZenzPage: View {
     @ObservedObject var store: SettingsStore
     private var rows: InputRows { InputRows(store: store) }
     private var live: Bool { store.bool("use_live_conversion") }
-    private var zenz: Bool { live && store.bool("use_zenz_live_correction") }
+    private var zenz: Bool { store.bool("use_zenz_live_correction") }
     private var continuation: Bool { zenz && store.bool("use_zenz_continuation_prediction") }
 
     // The input method asks macOS for the permission itself: only then is it
@@ -25,11 +26,11 @@ struct ZenzPage: View {
 
     var body: some View {
         Card("Zenz 補正") {
-            rows.toggle("Zenz 補正を有効にする", "use_zenz_live_correction").disabled(!live)
+            rows.toggle("Zenz 補正を有効にする", "use_zenz_live_correction")
             if live {
-                Note("ライブ変換の結果を Zenz が文脈に合わせて直します。オンの間、入力パネルの読みの右に変換の状態を出します。")
+                Note("入力しながら Zenz が文脈に合わせて確かめ、確かなところだけ直します。スペースで Mozc の変換に戻せます。オンの間、入力パネルの読みの右に変換の状態を出します。")
             } else {
-                Note("ライブ変換がオフのため使えません。「変換」でライブ変換をオンにしてください。")
+                Note("スペースで変換すると、Zenz が文脈に合わせて確かめてから出します。直した変換を戻すには、候補から Mozc の変換を選びます。")
             }
             Details("zenz") { tuning.disabled(!zenz) }
         }

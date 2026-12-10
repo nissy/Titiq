@@ -163,7 +163,9 @@ extension InputPageParityTest {
         try press("use_zenz_live_correction")
         try press("use_auto_conversion")
         XCTAssertFalse(store.bool("use_live_conversion"))
-        XCTAssertEqual(try element("use_zenz_live_correction").isAccessibilityEnabled?(), false)
+        // Zenz checks on Space when live conversion is off, so it stays usable.
+        XCTAssertEqual(try element("use_zenz_live_correction").isAccessibilityEnabled?(), true)
+        XCTAssertTrue(minLength.isEnabled)
         XCTAssertEqual(try element("show_candidate_window_on_initial_conversion").isAccessibilityEnabled?(), true)
         try press("auto_conversion_key.0")
         try press("use_direct_commit")

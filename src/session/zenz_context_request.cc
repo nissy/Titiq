@@ -20,8 +20,7 @@ uint32_t GetZenzPrecedingTextRequestLength(
     const config::Config& config,
     const commands::Context::InputFieldType input_field_type,
     const bool may_snapshot_client_context) {
-  if (!may_snapshot_client_context || !config.use_live_conversion() ||
-      !config.use_zenz_live_correction() ||
+  if (!may_snapshot_client_context || !config.use_zenz_live_correction() ||
       input_field_type == commands::Context::PASSWORD) {
     return 0;
   }

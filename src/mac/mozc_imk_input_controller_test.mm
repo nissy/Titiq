@@ -1654,8 +1654,8 @@ TEST_F(MozcImkInputControllerTest, SuppressLiveConversionForDictionaryTools) {
           .WillOnce(DoAll(SetArgPointee<0>(config), Return(true)));
       [controller_ handleConfig];
       EXPECT_EQ(controller_.useLiveConversionForTest, live && !test.suppress);
-      EXPECT_EQ(controller_.useZenzContextAcquisitionForTest,
-                live && !test.suppress);
+      // Zenz checks on Space too, so live conversion does not decide.
+      EXPECT_TRUE(controller_.useZenzContextAcquisitionForTest);
     }
   }
 }

@@ -28,14 +28,16 @@ TEST(ZenzContextRequestTest, DisabledZenzRequestsNothing) {
             0);
 }
 
-TEST(ZenzContextRequestTest, DisabledLiveConversionRequestsNothing) {
+TEST(ZenzContextRequestTest, DisabledLiveConversionStillRequests) {
+  // With live conversion off, Space runs the Zenz check, which wants the
+  // preceding text too.
   config::Config config;
   config.set_use_live_conversion(false);
   config.set_use_zenz_live_correction(true);
 
   EXPECT_EQ(GetZenzPrecedingTextRequestLength(config,
                                               commands::Context::NORMAL, true),
-            0);
+            24);
 }
 
 TEST(ZenzContextRequestTest, NonSnapshotStateRequestsNothing) {

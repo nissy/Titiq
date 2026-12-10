@@ -552,9 +552,10 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   // the state tag is in the panel is the renderer's decision
   // (renderer::ApplyInputPanelDesign).
   useConversionStatusIndicator_ = true;
-  // Avoid an extra TEST_SEND_KEY round trip for ordinary Mozc input.
-  useZenzContextAcquisition_ =
-      useLiveConversion_ && config.use_zenz_live_correction();
+  // Avoid an extra TEST_SEND_KEY round trip for ordinary Mozc input. Zenz
+  // also checks on Space when live conversion is off, so only its own setting
+  // decides.
+  useZenzContextAcquisition_ = config.use_zenz_live_correction();
 
   if (config.use_japanese_layout()) {
     // Apple does not have "Japanese" layout actually -- here sets
