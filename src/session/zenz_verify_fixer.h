@@ -70,7 +70,9 @@ class ZenzVerifyFixer {
     kNoPath,
     kKeptWord,
     kScoreWorse,
-    kFailed,  // The check could not be had: Mozc's sentence stays.
+    // The check could not be had: the sentence the checks so far gave
+    // stays (Mozc's sentence when the first check fails, else the last fix).
+    kFailed,
   };
 
   struct Step {

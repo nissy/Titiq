@@ -296,9 +296,8 @@ TEST(ZenzVerifyFixerTest, ReadingDigitsThatFailsConvertsWithWhatWasRead) {
   EXPECT_EQ(step.text, "20");
 }
 
-// The behaviour as it is: the check after a fix failing keeps the fixed
-// sentence, which Zenz has not checked yet (see Stop::kFailed, whose comment
-// says Mozc's sentence stays).
+// The check after a fix failing keeps the fixed sentence, which Zenz has not
+// checked yet (see Stop::kFailed).
 TEST(ZenzVerifyFixerTest, KeepsTheFixedSentenceWhenTheCheckAfterItFails) {
   ZenzVerifyFixer fixer("今日は飴", 1.0f);
   fixer.OnVerified(std::vector<ZenzTokenInfo>{
