@@ -277,12 +277,12 @@ Checks look at what the IME means, not at how it is drawn:
 | `mistyped` | | ✓ | The ruby marks exactly these runs as mistyped, and the mark is visible: drawing them unmarked changes the ruby window's pixels. |
 | `correction_window` | | ✓ | The line of the panel that names the correction (in vertical writing, the window below the composition) shows exactly this text (`null`: none). |
 | `list` | | ✓ | `true`: a list (suggestions, or candidates being chosen) is on screen. `false`: none. |
-| `status_tag` | | ✓ | `true`: the state tag is at the end of the reading row, at the height of the display size. `false`: no state tag. |
+| `status_tag` | | ✓ | `false` only: no state tag is on screen (the input panel no longer has one). |
 | `ruby` | | ✓ | `null` means no ruby window is shown; a string means the ruby window shows exactly that text. |
 | `wrapped` | | ✓ | The composition spans more than one line (`true`) or one line (`false`). |
 | `layout` | | ✓ | Every window is on screen, nothing covers the composition, and the ruby sits next to its first line. |
 | `reading` | ✓ | | The reading being composed (the segments' keys) is exactly this. |
-| `zenz_settled` | ✓ | ✓ | Zenz has answered: not pending, and either a correction applied or a reason that is not a transport failure such as `scorer_launch_failed`. |
+| `zenz_settled` | ✓ | ✓ | Zenz has answered: not pending, with a reason that is not a transport failure such as `scorer_launch_failed` (a fix shown is `zenz_live_fixed`). |
 
 The session checker skips the LiveEditor-only checks.
 

@@ -420,24 +420,10 @@ config::Config ApplyInputPanelDesign(const config::Config& stored) {
   design.clear_ruby_window_fixed_offset_x();
   design.clear_ruby_window_fixed_offset_y();
   design.clear_ruby_window_fixed_wrap_width_percent();
-  design.clear_conversion_status_indicator_style();
-  if (size != 100) {
-    // The state tag of vertical writing, a window of its own, grows and
-    // shrinks with the rest. In the panel it follows the panel's text.
-    auto* tag = design.mutable_conversion_status_indicator_style();
-    const auto scaled = [size](uint32_t value) { return (value * size + 50) / 100; };
-    tag->set_width(scaled(tag->width()));
-    tag->set_height(scaled(tag->height()));
-    tag->set_font_size(scaled(tag->font_size()));
-    tag->set_corner_radius(scaled(tag->corner_radius()));
-    tag->set_gap(scaled(tag->gap()));
-  }
 
   // A display follows its feature.
   design.set_show_live_conversion_ruby_window(true);
   design.set_show_live_correction_window(true);
-  design.set_show_conversion_status_indicator(stored.use_live_conversion() &&
-                                              stored.use_zenz_live_correction());
   return design;
 }
 

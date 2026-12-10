@@ -344,7 +344,7 @@ const std::map<std::string, int> &KeyCodes() {
   static const auto *codes = new std::map<std::string, int>{
       {"Enter", 36}, {"Tab", 48},    {"Space", 49}, {"Backspace", 51}, {"Escape", 53},
       {"Left", 123}, {"Right", 124}, {"Down", 125}, {"Up", 126},
-      {"Eisu", 102}, {"Kana", 104},
+      {"Eisu", 102}, {"Kana", 104}, {"Delete", 117},  // The forward delete.
   };
   return *codes;
 }
@@ -641,18 +641,11 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       Expect(shown == [v boolValue], at + ([v boolValue] ? "a list is shown" : "no list is shown"),
              shown ? "shown" : "hidden");
     } else if (k == "status_tag") {
-      // The tag at the end of the reading row that tells how the text was
-      // converted. Shown, it has the height of the display size (16 points at
-      // the standard size).
+      // The tag that told how the text was converted is gone: none may be on
+      // screen (its view's class name, in case it ever comes back).
+      Expect(![v boolValue], at + "status_tag takes false only", "true");
       NSWindow *tag = VisibleWindow(look::kStatusView);
-      const std::string got = tag ? std::to_string(static_cast<int>(NSHeight(tag.frame))) : "none";
-      if ([v boolValue]) {
-        const long height = std::lround(16.0 * g_config.candidate_window_size_percent() / 100);
-        Expect(tag && NSHeight(tag.frame) == height,
-               at + "state tag shown, " + std::to_string(height) + " high", got);
-      } else {
-        Expect(tag == nil, at + "no state tag", got);
-      }
+      Expect(tag == nil, at + "no state tag", tag ? "shown" : "none");
     } else if (k == "correction_window") {
       // The line (or window) below the composition that names the correction.
       const std::string got = Str(CorrectionText());
@@ -750,10 +743,7 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       }
     } else if (k == "zenz_settled") {
       // Transport outcomes (socket_*, scorer_*, ...) mean Zenz never ran.
-      // An applied correction carries no debug text.
-      const std::string debug = g_last.output().zenz_live_correction_applied()
-                                    ? "applied"
-                                    : g_last.output().zenz_live_correction_debug();
+      const std::string debug = g_last.output().zenz_live_correction_debug();
       bool transport_failure = debug.empty();
       for (const char *prefix :
            {"socket_", "pipe_", "scorer_", "invalid_", "zenz_client_", "prompt_too_large"}) {
@@ -913,9 +903,17 @@ void RunSteps(NSArray *steps) {
     if (step[@"key"]) {
       std::string name = Str(step[@"key"]);
       CGEventFlags flags = 0;
-      if (name.starts_with("Shift+")) {
-        flags = kCGEventFlagMaskShift;
-        name = name.substr(6);
+      for (bool modifier = true; modifier;) {
+        modifier = false;
+        if (name.starts_with("Shift+")) {
+          flags |= kCGEventFlagMaskShift;
+          name = name.substr(6);
+          modifier = true;
+        } else if (name.starts_with("Ctrl+")) {
+          flags |= kCGEventFlagMaskControl;
+          name = name.substr(5);
+          modifier = true;
+        }
       }
       const auto it = KeyCodes().find(name);
       // A single letter names its key, e.g. "Shift+t".

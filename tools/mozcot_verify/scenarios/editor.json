@@ -236,7 +236,7 @@
   },
   {
     "name": "panel_look",
-    "description": "The appearance settings reach the whole panel: the display size is seen in the height of the state tag, and the captures show the theme, the font and the number keys while typing and while choosing. The state tag leaves while candidates are chosen.",
+    "description": "The appearance settings reach the whole panel: the captures show the display size, the theme, the font and the number keys while typing and while choosing. The reading row has no tag that tells how the text was converted, while typing (after Zenz has checked) or choosing.",
     "requires": ["zenz"],
     "config": {"zenz": true, "suggest": true},
     "variants": {
@@ -251,7 +251,7 @@
     "steps": [
       {"type": "kaijounofuinki"},
       {"wait_zenz": 15},
-      {"check": {"layout": true, "status_tag": true}, "label": "composing"},
+      {"check": {"layout": true, "status_tag": false}, "label": "composing"},
       {"capture": "composing"},
       {"key": "Space"},
       {"check": {"layout": true, "focused": "海上の", "marked": "海上の雰囲気", "status_tag": false}, "label": "choosing"},
@@ -262,7 +262,7 @@
   },
   {
     "name": "panel_without_zenz",
-    "description": "Without Zenz correction the reading row has no state tag, with live conversion on or off.",
+    "description": "Without Zenz correction too, the reading row has no state tag, with live conversion on or off.",
     "config": {"zenz": false, "suggest": true},
     "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
     "steps": [
@@ -401,7 +401,7 @@
   },
   {
     "name": "zenz_turned_down_change_is_not_made_again",
-    "description": "Space brings back Mozc's 方がこる from Zenz's 肩がこる, and Enter commits it as it is: Zenz does not make that change again, in another sentence too (最近方がこる), with other text before it. Without the turn-down Zenz makes it there (最近肩がこる). Skipped when the runtime assets are not staged.",
+    "description": "Ctrl+Delete on Zenz's 肩がこる brings back Mozc's 方がこる, with no list; Enter commits it: Zenz does not make that change again, in another sentence too (最近方がこる), with other text before it. Without the turn-down Zenz makes it there (最近肩がこる). Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
@@ -413,11 +413,11 @@
       {"key": "Escape"},
       {"type": "katagakoru"},
       {"wait_zenz": 15},
-      {"check": {"marked": "肩がこる"}, "label": "Zenz's fix"},
-      {"key": "Space"},
-      {"check": {"marked": "方がこる"}, "label": "Space brings back Mozc"},
+      {"check": {"marked": "肩がこる", "status_tag": false}, "label": "Zenz's fix"},
+      {"key": "Ctrl+Delete"},
+      {"check": {"marked": "方がこる", "list": false, "status_tag": false}, "label": "Ctrl+Delete brings back Mozc's text"},
       {"key": "Enter"},
-      {"check": {"text_suffix": "方がこる"}, "label": "committed as it is"},
+      {"check": {"text_suffix": "方がこる"}, "label": "committed"},
       {"key": "Enter"},
       {"insert": "今日は朝から晴れていて、駅までの道を歩きながら次の旅行の計画を考えていた。\n"},
       {"type": "saikinnkatagakoru"},
@@ -515,7 +515,7 @@
   },
   {
     "name": "zenz_verify_fixes_live_text",
-    "description": "Zenz checks Mozc's live conversion and fixes it along Mozc's own paths: 方がこる becomes 肩がこる in the live text; Space brings back Mozc's text, as with Zenz's own text; Enter commits what is shown. Skipped when the runtime assets are not staged.",
+    "description": "Zenz checks Mozc's live conversion and fixes it along Mozc's own paths: 方がこる becomes 肩がこる in the live text; Space opens the candidates of the fix with Mozc's word next, as on any text; Enter commits it. Zenz keeps no turn-down of it; Mozc learns the word as from any pick, and Zenz leaves a word the user chose, so the next 方がこる stays. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
@@ -524,15 +524,15 @@
       {"check": {"zenz_settled": true, "marked": "肩がこる", "layout": true}, "label": "after Zenz"},
       {"capture": "after_zenz"},
       {"key": "Space"},
-      {"check": {"marked": "方がこる"}, "label": "Space brings back Mozc"},
+      {"check": {"marked": "方がこる", "focused": "方が", "candidates_start": ["肩が", "方が"], "status_tag": false}, "label": "Space opens the candidates, Mozc's word next"},
       {"capture": "space"},
-      {"key": "Escape"},
-      {"key": "Escape"},
+      {"key": "Enter"},
+      {"check": {"text_suffix": "方がこる"}, "label": "Mozc's word picked from the list"},
       {"type": "katagakoru"},
       {"wait_zenz": 15},
-      {"check": {"marked": "肩がこる"}, "label": "again"},
+      {"check": {"zenz_settled": true, "marked": "方がこる"}, "label": "Mozc learned the pick; Zenz leaves it"},
       {"key": "Enter"},
-      {"check": {"text_suffix": "肩がこる"}, "label": "committed"}
+      {"check": {"text_suffix": "方がこる方がこる"}, "label": "committed"}
     ]
   },
   {

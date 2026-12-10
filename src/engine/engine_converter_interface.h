@@ -451,6 +451,9 @@ class EngineConverterInterface {
 
   // Operation for the candidate list.
   virtual void SetCandidateListVisible(bool visible) = 0;
+  // Whether the candidate list is open.  Lightweight implementations never
+  // open one.
+  virtual bool IsCandidateListVisible() const { return false; }
 
   // Fill protocol buffers and update internal status.
   virtual void PopOutput(const composer::Composer& composer,

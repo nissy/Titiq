@@ -43,7 +43,6 @@ class SendCommandInterface;
 namespace renderer {
 namespace mac {
 class CandidateWindow;
-class ConversionStatusWindow;
 class CorrectionWindow;
 class InfolistWindow;
 class RubyWindow;
@@ -69,9 +68,8 @@ class CandidateController : public RendererInterface {
   // candidate window must stay under in horizontal writing; null for none.
   void AlignWindows(const mozc::Rect *keep_clear = nullptr);
   bool AlignRubyWindow(const mozc::Rect *avoid_rect);
-  void UpdateConversionStatus();
   // Live conversion in horizontal writing: the reading, the correction that
-  // was applied, the conversion status and the passive suggestions as one
+  // was applied and the passive suggestions as one
   // panel under the composition. Before live conversion starts there are no
   // suggestions in it (|with_suggestions| false), as before. Returns false to
   // use the separate windows.
@@ -100,12 +98,9 @@ class CandidateController : public RendererInterface {
   InfolistWindow *infolist_window_;
   RubyWindow *ruby_window_;
   CorrectionWindow *correction_window_;
-  ConversionStatusWindow *conversion_status_window_;
   mozc::Rect candidate_rect_;
   bool has_candidate_rect_ = false;
   bool candidates_in_panel_ = false;
-  // The conversion status was put into the panel's reading row.
-  bool status_in_panel_ = false;
   // The panel's window shows candidates without a reading (ShowCandidatePanel).
   bool list_only_panel_ = false;
   WritingDirection writing_direction_ = WritingDirection::kHorizontal;

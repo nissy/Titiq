@@ -914,6 +914,62 @@ TEST_F(EngineConverterTest, CandidateOnlySuggestPreservesFullRomanQuery) {
             "ChatGPT");
 }
 
+// A conversion with Zenz's fix as its surface prefix lists, after the fix,
+// the candidates of the same segments converted freely: Mozc's own word comes
+// right after the fix, so that the user can pick it.
+TEST_F(EngineConverterTest, ConvertWithSurfacePrefixListsTheFreeCandidates) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  const auto segments_of = [](std::initializer_list<const char*> values) {
+    Segments segments;
+    Segment* segment = segments.add_segment();
+    segment->set_key("かたが");
+    for (const char* value : values) {
+      converter::Candidate* candidate = segment->add_candidate();
+      candidate->key = candidate->content_key = "かたが";
+      candidate->value = candidate->content_value = value;
+    }
+    return segments;
+  };
+  EXPECT_CALL(*mock_converter, StartConversionWithSurfacePrefix(_, _, _, _))
+      .WillOnce([&](const ConversionRequest&, const SurfacePrefixConstraint&,
+                    Segments* segments, SurfacePrefixOutcome* outcome) {
+        // The path of the prefix: the fix and the forms of its reading.
+        *segments = segments_of({"肩が", "カタが", "かたが"});
+        *outcome = SurfacePrefixOutcome::kApplied;
+        return true;
+      });
+  EXPECT_CALL(*mock_converter, ResizeSegments(_, _, 0, _))
+      .WillOnce([&](Segments* segments, const ConversionRequest&, size_t,
+                    absl::Span<const uint8_t> sizes) {
+        EXPECT_EQ(std::vector<uint8_t>(sizes.begin(), sizes.end()),
+                  std::vector<uint8_t>{3});
+        *segments = segments_of({"方が", "肩が", "型が", "カタが"});
+        return true;
+      });
+
+  composer_->InsertCharacterPreedit("かたが");
+  SurfacePrefixConstraint constraint;
+  constraint.prefix = "肩が";
+  SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
+  ASSERT_TRUE(converter.ConvertWithSurfacePrefix(
+      *composer_, Context::default_instance(),
+      converter.conversion_preferences(), constraint, &outcome));
+  EXPECT_EQ(outcome, SurfacePrefixOutcome::kApplied);
+
+  converter.CandidateNext(*composer_);
+  commands::Output output;
+  converter.FillOutput(*composer_, &output);
+  ASSERT_TRUE(output.has_candidate_window());
+  std::vector<std::string> values;
+  for (const auto& candidate : output.candidate_window().candidate()) {
+    values.push_back(candidate.value());
+  }
+  EXPECT_THAT(values,
+              ::testing::ElementsAre("肩が", "方が", "型が", "カタが", "かたが"));
+  EXPECT_EQ(output.preedit().segment(0).value(), "方が");
+}
+
 TEST_F(EngineConverterTest, Convert) {
   auto mock_converter = std::make_shared<MockConverter>();
   EngineConverter converter(mock_converter, request_, config_);

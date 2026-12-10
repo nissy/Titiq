@@ -813,6 +813,8 @@ TEST_F(SessionHandlerTest, CustomLiveConversionTableUpdatesExistingSession) {
     config::Config config = config::ConfigHandler::GetCopiedConfig();
     config.set_session_keymap(config::Config::CUSTOM);
     config.set_use_live_conversion(true);
+    // A table the user saved: taken as it is, with no migration.
+    config.set_custom_keymap_migration_version(2);
     config.set_custom_keymap_table(
         "status\tkey\tcommand\n"
         "Conversion\tSpace\tConvertNext\n"

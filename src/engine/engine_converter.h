@@ -269,6 +269,9 @@ class EngineConverter : public EngineConverterInterface {
 
   // Operation for the candidate list.
   void SetCandidateListVisible(bool visible) override;
+  bool IsCandidateListVisible() const override {
+    return candidate_list_visible_;
+  }
 
   // Fills protocol buffers and update the internal status.
   void PopOutput(const composer::Composer& composer,
@@ -322,6 +325,11 @@ class EngineConverter : public EngineConverterInterface {
   bool FinishStartedConversion();
   // Checks that the surface starts with `prefix`, and keeps the segments it
   // reaches from the learning.
+  // The segments of the conversion with a surface prefix list only the
+  // candidates on the prefix's path: adds those of the same segments
+  // converted freely (Mozc's own word first) after the prefix's candidate.
+  void AddFreeCandidates(const ConversionRequest& request,
+                         Segments* segments) const;
   static bool MarkSurfacePrefixSegments(absl::string_view prefix,
                                         Segments* segments);
   ConversionRequest MakeConversionRequest(

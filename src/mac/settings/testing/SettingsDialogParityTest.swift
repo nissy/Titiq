@@ -257,7 +257,7 @@ extension SettingsDialogParityTest {
             "suggest_window_font_name": "Inherited", "ruby_window_font_name": "Inherited"
         ]))
         store.reload()
-        XCTAssertEqual(store.number("conversion_status_indicator_style.width"), 999)
+        XCTAssertEqual(store.number("ruby_window_custom_color_palette.background_color"), 999)
     }
 
     private func checkDictionaryRename(_ session: MKTestSession, file: URL) throws {

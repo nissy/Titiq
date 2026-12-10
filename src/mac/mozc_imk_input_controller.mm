@@ -218,12 +218,12 @@ bool HasLiveConversionReading(const Output &output) {
 }
 
 bool ShouldDisplayRendererForOutput(const Output &output,
-                                    bool show_conversion_status_indicator) {
-  const bool status_visible = show_conversion_status_indicator &&
+                                    bool show_preedit_panel) {
+  const bool panel_visible = show_preedit_panel &&
       output.has_preedit() && output.preedit().segment_size() > 0;
   return (output.has_candidate_window() &&
           output.candidate_window().candidate_size() > 0) ||
-         HasLiveConversionReading(output) || status_visible;
+         HasLiveConversionReading(output) || panel_visible;
 }
 
 bool ShouldSuppressCandidateWindowForLiveConversion(
@@ -245,10 +245,10 @@ bool ShouldSuppressCandidateWindowForLiveConversion(
 }
 
 bool ShouldRecalculateRendererPosition(const RendererCommand &command,
-                                       bool show_conversion_status_indicator) {
+                                       bool show_preedit_panel) {
   return !command.visible() || (command.has_output() &&
       (HasLiveConversionReading(command.output()) ||
-       (show_conversion_status_indicator &&
+       (show_preedit_panel &&
         command.output().has_preedit())));
 }
 
@@ -381,7 +381,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   hasLiveConversionAnchorLeft_ = false;
   suppressLiveConversion_ = false;
   useLiveConversion_ = false;
-  useConversionStatusIndicator_ = false;
+  showPreeditPanel_ = false;
   useZenzContextAcquisition_ = false;
   zenzReconversionPrecedingLength_ = 0;
   secureEventInputStateForTest_ = (server == nil) ? 0 : -1;
@@ -538,10 +538,9 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   useLiveConversion_ =
       config.use_live_conversion() && !suppressLiveConversion_;
   // The input panel is shown for every composition and is placed under the
-  // whole of it, so the renderer always gets the composition's bounds. Whether
-  // the state tag is in the panel is the renderer's decision
-  // (renderer::ApplyInputPanelDesign).
-  useConversionStatusIndicator_ = true;
+  // whole of it, so the renderer always gets the composition's bounds. Until
+  // the config is read (the server may be unreachable) it is not shown.
+  showPreeditPanel_ = true;
   // Avoid an extra TEST_SEND_KEY round trip for ordinary Mozc input. Zenz
   // also checks on Space when live conversion is off, so only its own setting
   // decides.
@@ -1128,7 +1127,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   rendererCommand_.clear_correction_rectangle();
   if (!rendererCommand_.has_output() ||
       !ShouldDisplayRendererForOutput(rendererCommand_.output(),
-                                      useConversionStatusIndicator_)) {
+                                      showPreeditPanel_)) {
     hasLiveConversionAnchorLeft_ = false;
     rendererCommand_.set_visible(false);
     mozcRenderer_->ExecCommand(rendererCommand_);
@@ -1148,7 +1147,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   //    frequently with those application, which irritates users.
   //  - Kotoeri does this too.
   if (!ShouldRecalculateRendererPosition(rendererCommand_,
-                                         useConversionStatusIndicator_)) {
+                                         showPreeditPanel_)) {
     // Call ExecCommand anyway to update other information like candidate words.
     mozcRenderer_->ExecCommand(rendererCommand_);
     return;
@@ -1191,7 +1190,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     // Ask for line fragments of the marked range, keeping the established
     // candidate anchor untouched. Some IMK hosts do not implement reliable
     // full-range geometry, so failure is an optional-data path.
-    if (useConversionStatusIndicator_ && output.has_preedit() &&
+    if (showPreeditPanel_ && output.has_preedit() &&
         [composedString_ length] > 0) {
       @try {
         const NSRange marked = [[self client] markedRange];

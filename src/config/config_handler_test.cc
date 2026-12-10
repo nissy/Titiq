@@ -524,7 +524,9 @@ TEST_F(ConfigHandlerTest, MigrationRetainsEquivalentLegacyKeyBindings) {
   legacy.set_custom_keymap_table(table);
   ASSERT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
   ConfigHandler::Reload();
-  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), table);
+  // Delete without Ctrl leaves Ctrl Delete on Zenz's fix to the default's.
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(),
+            table + "ZenzConversion\tCtrl Delete\tRevertZenzToMozc\n");
 }
 
 TEST_F(ConfigHandlerTest, KeymapMigrationUsesEngineKeyNamesAndLiveFallback) {
@@ -539,8 +541,8 @@ TEST_F(ConfigHandlerTest, KeymapMigrationUsesEngineKeyNamesAndLiveFallback) {
   ASSERT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
   ConfigHandler::SetConfigFileNameForTesting(file);
   EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(),
-            table + "ZenzConversion\tSpace\tRevertZenzToMozc\n"
-                    "LiveConversion\tBackspace\tBackspace\n");
+            table + "LiveConversion\tBackspace\tBackspace\n"
+                    "ZenzConversion\tCtrl Delete\tRevertZenzToMozc\n");
 
   const std::string customized =
       table + "LiveConversion\tspace\tCommit\nLiveConversion\tBS\tCommit\n"
@@ -732,9 +734,35 @@ TEST_F(ConfigHandlerTest, CustomKeymapMigrationPreservesOccupiedCtrlDelete) {
   EXPECT_EQ(output.custom_keymap_table().find(
                 "Conversion\tCtrl Delete\tDeleteSelectedCandidate"),
             std::string::npos);
+  // Ctrl Delete is the user's: Zenz's fix gets no binding of it either.
+  EXPECT_EQ(output.custom_keymap_table().find("RevertZenzToMozc"),
+            std::string::npos);
 }
 
-TEST_F(ConfigHandlerTest, CustomKeymapMigratesZenzSpaceExactlyOnce) {
+// A binding of Ctrl Delete for Zenz's fix in the table is the user's, kept
+// as it is.
+TEST_F(ConfigHandlerTest, CustomKeymapMigrationKeepsUserZenzCtrlDelete) {
+  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
+  const std::string config_file =
+      FileUtil::JoinPath(temp_dir.path(), "zenz_ctrl_delete_user.db");
+  ASSERT_OK(FileUtil::UnlinkIfExists(config_file));
+  ConfigHandler::SetConfigFileNameForTesting(config_file);
+
+  const std::string table =
+      "status\tkey\tcommand\n"
+      "Conversion\tCtrl Delete\tDeleteSelectedCandidate\n"
+      "ZenzConversion\tCtrl Delete\tCommit\n";
+  Config input;
+  input.set_session_keymap(Config::CUSTOM);
+  input.set_custom_keymap_table(table);
+  ConfigHandler::SetConfig(input);
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), table);
+}
+
+// Space opens the candidates of the text on screen: no migration binds it to
+// bring back Mozc's text from Zenz's fix.  Ctrl Delete does, as in the
+// presets, where it is the default's.
+TEST_F(ConfigHandlerTest, CustomKeymapMigrationBindsZenzRevertToCtrlDelete) {
   TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
   const std::string config_file =
       FileUtil::JoinPath(temp_dir.path(), "zenz_space_migration.db");
@@ -743,49 +771,45 @@ TEST_F(ConfigHandlerTest, CustomKeymapMigratesZenzSpaceExactlyOnce) {
 
   Config config;
   config.set_session_keymap(Config::CUSTOM);
-  config.set_custom_keymap_table(
+  const std::string table =
       "status\tkey\tcommand\n"
       "Conversion\tSpace\tConvertNext\n"
-      "Conversion\tEnter\tCommit\n");
+      "Conversion\tEnter\tCommit\n";
+  config.set_custom_keymap_table(table);
   ConfigHandler::SetConfig(config);
 
   const std::string migrated =
       ConfigHandler::GetCopiedConfig().custom_keymap_table();
-  constexpr absl::string_view row =
-      "ZenzConversion\tSpace\tRevertZenzToMozc";
-  const size_t at = migrated.find(row);
-  ASSERT_NE(at, std::string::npos);
-  EXPECT_EQ(migrated.find(row, at + 1), std::string::npos);
-  EXPECT_NE(migrated.find("Conversion\tSpace\tConvertNext"),
-            std::string::npos);
-  EXPECT_NE(migrated.find("Conversion\tEnter\tCommit"),
-            std::string::npos);
-
-  ConfigHandler::SetConfig(ConfigHandler::GetCopiedConfig());
-  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), migrated);
-
-  // The migrated row must survive storage and a subsequent reload.
+  EXPECT_EQ(migrated,
+            table + "Conversion\tCtrl Delete\tDeleteSelectedCandidate\n"
+                    "ZenzConversion\tCtrl Delete\tRevertZenzToMozc\n");
   ConfigHandler::Reload();
   EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), migrated);
-  std::ifstream ifs(config_file, std::ios::binary);
-  ASSERT_TRUE(ifs);
-  Config stored;
-  ASSERT_TRUE(stored.ParseFromIstream(&ifs));
-  EXPECT_EQ(stored.custom_keymap_table(), migrated);
 }
 
-TEST_F(ConfigHandlerTest, CustomKeymapZenzMigrationOnReloadPersists) {
+// The row that bound Space to bring back Mozc's text (added by the first
+// migration, or copied from a preset) is taken out once, on reload too, and
+// the rest of the table stays as it was.
+TEST_F(ConfigHandlerTest, CustomKeymapMigrationRemovesZenzSpaceRevert) {
   TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
   const std::string config_file =
-      FileUtil::JoinPath(temp_dir.path(), "zenz_space_reload.db");
+      FileUtil::JoinPath(temp_dir.path(), "zenz_space_removal.db");
   ASSERT_OK(FileUtil::UnlinkIfExists(config_file));
   ConfigHandler::SetConfigFileNameForTesting(config_file);
 
+  const std::string kept_head =
+      "status\tkey\tcommand\n"
+      "Conversion\tSpace\tConvertNext\n"
+      "Conversion\tCtrl Delete\tDeleteSelectedCandidate\n";
+  const std::string kept_tail =
+      "ZenzConversion\tCtrl Space\tRevertZenzToMozc\n"
+      "ZenzConversion\tEnter\tCommit\n";
   Config legacy;
   legacy.set_session_keymap(Config::CUSTOM);
+  legacy.set_custom_keymap_migration_version(1);
   legacy.set_custom_keymap_table(
-      "status\tkey\tcommand\n"
-      "Conversion\tSpace\tConvertNext\n");
+      kept_head + "ZenzConversion\tSpace\tRevertZenzToMozc\n" + kept_tail +
+      "ZenzConversion\tSPACE\tRevertZenzToMozc\n");
   {
     std::ofstream ofs(config_file, std::ios::binary | std::ios::trunc);
     ASSERT_TRUE(ofs);
@@ -794,9 +818,12 @@ TEST_F(ConfigHandlerTest, CustomKeymapZenzMigrationOnReloadPersists) {
     ASSERT_TRUE(ofs);
   }
   ConfigHandler::Reload();
-  const auto migrated = ConfigHandler::GetCopiedConfig().custom_keymap_table();
-  EXPECT_NE(migrated.find("ZenzConversion\tSpace\tRevertZenzToMozc"),
-            std::string::npos);
+  const std::string migrated =
+      ConfigHandler::GetCopiedConfig().custom_keymap_table();
+  EXPECT_EQ(migrated, kept_head + kept_tail +
+                          "ZenzConversion\tCtrl Delete\tRevertZenzToMozc\n");
+
+  // Stored, and not migrated again.
   ConfigHandler::Reload();
   EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), migrated);
   std::ifstream ifs(config_file, std::ios::binary);
@@ -804,6 +831,14 @@ TEST_F(ConfigHandlerTest, CustomKeymapZenzMigrationOnReloadPersists) {
   Config stored;
   ASSERT_TRUE(stored.ParseFromIstream(&ifs));
   EXPECT_EQ(stored.custom_keymap_table(), migrated);
+
+  // A table saved after this, with the row, is the user's choice and kept.
+  Config chosen = ConfigHandler::GetCopiedConfig();
+  chosen.set_custom_keymap_table(migrated +
+                                 "ZenzConversion\tSpace\tRevertZenzToMozc\n");
+  ConfigHandler::SetConfig(chosen);
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(),
+            chosen.custom_keymap_table());
 }
 
 TEST_F(ConfigHandlerTest, CustomKeymapZenzMigrationPreservesUserSpaceRules) {
@@ -843,28 +878,6 @@ TEST_F(ConfigHandlerTest, CustomKeymapZenzMigrationPreservesUserSpaceRules) {
     EXPECT_NE(saved.find(table.substr(table.find("\n") + 1)),
               std::string::npos);
   }
-}
-
-TEST_F(ConfigHandlerTest, CustomKeymapZenzMigrationPreservesExistingRevert) {
-  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
-  const std::string config_file =
-      FileUtil::JoinPath(temp_dir.path(), "zenz_space_existing_revert.db");
-  ASSERT_OK(FileUtil::UnlinkIfExists(config_file));
-  ConfigHandler::SetConfigFileNameForTesting(config_file);
-
-  Config config;
-  config.set_session_keymap(Config::CUSTOM);
-  config.set_custom_keymap_table(
-      "status\tkey\tcommand\n"
-      "Conversion\tSpace\tConvertNext\n"
-      "ZenzConversion\tSpace\tRevertZenzToMozc\n");
-  ConfigHandler::SetConfig(config);
-  const std::string table = ConfigHandler::GetCopiedConfig().custom_keymap_table();
-  constexpr absl::string_view kRevert =
-      "ZenzConversion\tSpace\tRevertZenzToMozc";
-  const size_t first = table.find(kRevert);
-  ASSERT_NE(first, std::string::npos);
-  EXPECT_EQ(table.find(kRevert, first + 1), std::string::npos);
 }
 
 TEST_F(ConfigHandlerTest, LiveBackspaceMigrationAddsOnlyLiveRuleOnce) {
@@ -932,6 +945,7 @@ TEST_F(ConfigHandlerTest, LiveBackspaceMigrationWithExistingLiveBindingIsNoop) {
   const std::string original_table =
       "status\tkey\tcommand\n"
       "Conversion\tCtrl Delete\tDeleteSelectedCandidate\n"
+      "ZenzConversion\tCtrl Delete\tRevertZenzToMozc\n"
       "Conversion\tBackspace\tCancel\n"
       "LiveConversion\tBackspace\tCommit";
   Config config;

@@ -44,8 +44,8 @@ Config Profile(NSInteger number, NSInteger keymap = 0) {
     }
     case 24: {
       profile.set_candidate_ruby_font_name("Inherited");
-      auto *style = profile.mutable_conversion_status_indicator_style();
-      style->set_width(999);
+      auto *style = profile.mutable_ruby_window_custom_color_palette();
+      style->set_background_color(999);
       style->GetReflection()->MutableUnknownFields(style)->AddVarint(19000, 42);
       break;
     }
@@ -121,8 +121,8 @@ BOOL MKDialogMatchesFontEdit(NSData *data) {
       !profile.has_suggest_window_font_name() || profile.suggest_window_font_name() != "Inherited" ||
       !profile.has_ruby_window_font_name() || profile.ruby_window_font_name() != "Inherited") return NO;
   auto expected = Profile(24);
-  return profile.conversion_status_indicator_style().SerializeAsString() ==
-         expected.conversion_status_indicator_style().SerializeAsString();
+  return profile.ruby_window_custom_color_palette().SerializeAsString() ==
+         expected.ruby_window_custom_color_palette().SerializeAsString();
 }
 
 BOOL MKDialogMatchesSourceRename(NSData *data) {

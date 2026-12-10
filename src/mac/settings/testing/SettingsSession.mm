@@ -155,8 +155,8 @@ class TestClients final : public client::ClientFactoryInterface {
 - (BOOL)installLegacyAppearanceStyle {
   mozc::config::Config profile;
   profile.set_candidate_ruby_font_name("Inherited");
-  auto* style = profile.mutable_conversion_status_indicator_style();
-  style->set_width(999);
+  auto* style = profile.mutable_ruby_window_custom_color_palette();
+  style->set_background_color(999);
   style->GetReflection()->MutableUnknownFields(style)->AddVarint(19000, 42);
   return mozc::config::ConfigHandler::SetConfig(profile);
 }

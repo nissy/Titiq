@@ -394,7 +394,9 @@ TEST_F(KeyMapTest, ZenzLiveInheritsLiveWhileManualZenzInheritsOrdinary) {
   EXPECT_EQ(sequence.front(), "Cancel");
 }
 
-TEST_F(KeyMapTest, BuiltinKeymapsExplicitlyBindZenzSpaceRevert) {
+// Space with Zenz's fix shown opens its candidates, as on any text: no
+// built-in keymap binds it to bring back Mozc's text.
+TEST_F(KeyMapTest, BuiltinKeymapsKeepSpaceOnZenzFixConverting) {
   commands::KeyEvent space;
   ASSERT_TRUE(KeyParser::ParseKey("Space", &space));
   for (const config::Config::SessionKeymap kind :
@@ -411,7 +413,33 @@ TEST_F(KeyMapTest, BuiltinKeymapsExplicitlyBindZenzSpaceRevert) {
     CommandSequence zenz;
     ASSERT_TRUE(manager.GetCommandSequenceZenzConversion(space, &zenz));
     ASSERT_EQ(zenz.size(), 1);
+    EXPECT_EQ(zenz.front(), "ConvertNext");
+  }
+}
+
+// Ctrl Delete brings back Mozc's text from Zenz's fix, and on any other
+// conversion keeps deleting the selected candidate.
+TEST_F(KeyMapTest, BuiltinKeymapsRevertZenzFixWithCtrlDelete) {
+  commands::KeyEvent ctrl_delete;
+  ASSERT_TRUE(KeyParser::ParseKey("Ctrl Delete", &ctrl_delete));
+  for (const config::Config::SessionKeymap kind :
+       {config::Config::ATOK, config::Config::MSIME, config::Config::KOTOERI,
+        config::Config::MOBILE, config::Config::CHROMEOS,
+        config::Config::MACOS}) {
+    SCOPED_TRACE(config::Config::SessionKeymap_Name(kind));
+    KeyMapManager manager(GetDefaultConfig(kind));
+    CommandSequence ordinary;
+    ASSERT_TRUE(manager.GetCommandSequenceConversion(ctrl_delete, &ordinary));
+    ASSERT_EQ(ordinary.size(), 1);
+    EXPECT_EQ(ordinary.front(), "DeleteSelectedCandidate");
+
+    CommandSequence zenz;
+    bool zenz_override = false;
+    ASSERT_TRUE(manager.GetCommandSequenceZenzConversion(ctrl_delete, &zenz,
+                                                         &zenz_override));
+    ASSERT_EQ(zenz.size(), 1);
     EXPECT_EQ(zenz.front(), "RevertZenzToMozc");
+    EXPECT_TRUE(zenz_override);
   }
 }
 

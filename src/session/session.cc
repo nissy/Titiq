@@ -1444,7 +1444,7 @@ bool Session::SendCommand(commands::Command* command) {
   const commands::SessionCommand& session_command = command->input().command();
   // The check's own timer shows the fix; any other command comes from the
   // user, who may not have seen a fix that arrives while it waits.
-  bool zenz_fix_unseen = false;
+  zenz_key_fix_unseen_ = false;
   switch (session_command.type()) {
     case commands::SessionCommand::NONE:
     case commands::SessionCommand::GET_STATUS:
@@ -1452,7 +1452,7 @@ bool Session::SendCommand(commands::Command* command) {
     case commands::SessionCommand::RESUME_COMMAND_SEQUENCE:
       break;
     default:
-      zenz_fix_unseen = IsZenzFixUnseen();
+      zenz_key_fix_unseen_ = IsZenzFixUnseen();
       break;
   }
   // SEND_COMMAND bypasses SendKey's generation invalidation. Candidate
@@ -1685,9 +1685,12 @@ bool Session::SendCommand(commands::Command* command) {
       result = DoNothing(command);
       break;
   }
-  ForgetZenzTurnDownNotSeen(zenz_fix_unseen, *command);
   UpdateZenzRejections(*command);
+  if (context_->state() == ImeContext::PRECOMPOSITION) {
+    zenz_reverted_changes_.clear();
+  }
   if (context_->state() != ImeContext::CONVERSION) {
+    zenz_space_fix_.reset();
     live_conversion_active_ = false;
     // Space with live conversion off waits for Zenz in the composition.
     if (!(pending_zenz_live_.space &&
@@ -1858,7 +1861,7 @@ bool Session::SendKey(commands::Command* command) {
   settled_zenz_check_output_.reset();
   zenz_dropped_shown_ = std::exchange(zenz_dropped_shown_next_, std::nullopt);
   NoteZenzInputField(command->input());
-  const bool zenz_fix_unseen = IsZenzFixUnseen();
+  zenz_key_fix_unseen_ = IsZenzFixUnseen();
   // A new physical key always invalidates a suspended macro, including a
   // reconversion continuation that has not reached the TSF callback yet.
   ++command_sequence_generation_;
@@ -1910,9 +1913,12 @@ bool Session::SendKey(commands::Command* command) {
     }
   }
 
-  ForgetZenzTurnDownNotSeen(zenz_fix_unseen, *command);
   UpdateZenzRejections(*command);
+  if (context_->state() == ImeContext::PRECOMPOSITION) {
+    zenz_reverted_changes_.clear();
+  }
   if (context_->state() != ImeContext::CONVERSION) {
+    zenz_space_fix_.reset();
     live_conversion_active_ = false;
     // Space with live conversion off waits for Zenz in the composition.
     if (!(pending_zenz_live_.space &&
@@ -2413,9 +2419,7 @@ bool Session::ExecuteConversionCommand(
     commands::Command* command) {
   switch (key_command) {
     case keymap::ConversionState::REVERT_ZENZ_TO_MOZC:
-      return HasVisibleZenzLiveCorrection()
-                 ? RevertZenzLiveCorrectionToNormalConversion(command)
-                 : DoNothing(command);
+      return RevertShownZenzFix(command);
     case keymap::ConversionState::BACKSPACE:
       // Backspace() edits the composer, not the visible kanji surface. An
       // ordinary (non-live) conversion must first return to composition.
@@ -2672,7 +2676,7 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
   } else if (zenz_visible && live_keymap_active) {
     result = keymap->GetCommandSequenceZenzLiveConversion(
         binding_key, &command_sequence, &specialized_override);
-  } else if (zenz_visible) {
+  } else if (zenz_visible || IsZenzSpaceFixShown()) {
     result = keymap->GetCommandSequenceZenzConversion(
         binding_key, &command_sequence, &specialized_override);
   } else if (live_keymap_active) {
@@ -2795,9 +2799,7 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
   // generic live-conversion promotion clears the visible Zenz snapshot.
   // Ordinary Conversion is preserved if the command is not applicable.
   if (key_command == keymap::ConversionState::REVERT_ZENZ_TO_MOZC) {
-    return HasVisibleZenzLiveCorrection()
-               ? RevertZenzLiveCorrectionToNormalConversion(command)
-               : DoNothing(command);
+    return RevertShownZenzFix(command);
   }
 
   // Honor an explicit editing command on any bound key. Keep the command
@@ -2839,20 +2841,12 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
           remaining_sequence, &zenz_commit_output, command);
     }
 
-    // While a zenz correction is visible, plain Space is an explicit
-    // candidate-change operation.  Reject the speculative zenz layer and
-    // restore the underlying Mozc conversion, but promote it to ordinary
-    // conversion state so the next text input commits it instead of extending
-    // the same live-conversion composition.
+    // Space opens the candidates of the text on screen, whoever wrote it.
+    // A fix that was on screen when Space was pressed is made the conversion
+    // below, as the arrows do, and Space goes to its next candidate: Mozc's
+    // text is among them.  Picking it corrects this text only; Ctrl+Delete
+    // on the fix is what turns it down.
     //
-    // Only a fix that was on screen when Space was pressed is put back (and
-    // may be turned down).  A fix that came while Space waited for the check
-    // was never seen: Space makes it the conversion, as the arrows do.
-    if (key_command == keymap::ConversionState::CONVERT_NEXT &&
-        IsPureSpaceKey(input_key) && zenz_visible &&
-        HasVisibleZenzLiveCorrection()) {
-      return RevertZenzLiveCorrectionToNormalConversion(command);
-    }
     // Space or ↓ (the next candidate) that waited for a fix nobody has seen
     // yet does not pass over it: the fix is shown as the conversion, with
     // its candidates from it, or, when Mozc cannot write it, as it is.
@@ -5700,61 +5694,6 @@ bool Session::IsZenzFixUnseen() const {
          (pending_zenz_live_.space || !HasVisibleZenzLiveCorrection());
 }
 
-void Session::ForgetZenzTurnDownNotSeen(const bool fix_unseen,
-                                        const commands::Command& command) {
-  if (!fix_unseen || !zenz_rejection_reverted_.has_value()) {
-    return;
-  }
-  // The fix came while the operation waited for the check.  It may be
-  // turned down only while it stays on screen, where the user sees it.
-  if (context_->state() == ImeContext::CONVERSION) {
-    // After a partial commit the segments on screen are the rest's: only
-    // the changes there are compared, from where the rest begins.  Those in
-    // the committed segments were never seen and are not turned down.
-    size_t committed_key_size = 0;
-    if (command.output().has_result() &&
-        ZenzCommittedSegments(zenz_commit_segments_,
-                              command.output().result().value(),
-                              &committed_key_size)
-            .empty()) {
-      zenz_rejection_reverted_.reset();
-      return;
-    }
-    std::vector<engine::ZenzPlacedChange> rest;
-    for (const engine::ZenzPlacedChange& placed :
-         zenz_rejection_reverted_->changes) {
-      if (placed.begin >= committed_key_size) {
-        rest.push_back(placed);
-      }
-    }
-    std::vector<engine::ConversionForCheck::Segment> selected;
-    if (context_->converter().GetSelectedSegments(&selected)) {
-      std::vector<engine::ZenzSegment> segments;
-      for (engine::ConversionForCheck::Segment& segment : selected) {
-        segments.push_back(
-            {std::move(segment.key), std::move(segment.value),
-             std::move(segment.content_key), std::move(segment.content_value)});
-      }
-      const bool shown =
-          !rest.empty() &&
-          std::all_of(rest.begin(), rest.end(),
-                      [&](const engine::ZenzPlacedChange& placed) {
-                        const engine::ZenzPlacedChange in_rest{
-                            placed.change, placed.begin - committed_key_size,
-                            placed.end - committed_key_size};
-                        return engine::ZenzSegmentsShow(segments, in_rest,
-                                                        placed.change.zenz,
-                                                        placed.change.mozc);
-                      });
-      if (shown) {
-        zenz_rejection_reverted_->changes = std::move(rest);
-        return;
-      }
-    }
-  }
-  zenz_rejection_reverted_.reset();
-}
-
 bool Session::IsZenzAllowedForInput() const {
   return !zenz_password_input_ &&
          context_->composer().GetInputFieldType() !=
@@ -5768,15 +5707,6 @@ bool Session::CanReadZenzMemory() const {
 
 bool Session::CanWriteZenzMemory() const {
   return IsZenzAllowedForInput() && CanPersistZenzLearningFromInput(*context_);
-}
-
-void Session::KeepZenzLiveFixForTurnDown() {
-  if (!CanWriteZenzMemory() ||
-      zenz_live_mozc_value_.empty() || zenz_live_changes_.empty()) {
-    return;
-  }
-  zenz_rejection_reverted_ =
-      ZenzRejectionCandidate{zenz_live_mozc_value_, zenz_live_changes_};
 }
 
 void Session::KeepZenzCommitSegments() {
@@ -6159,8 +6089,8 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   SurfacePrefixConstraint constraint;
   constraint.prefix = prefix;
   constraint.keep_kanji_words = pending_zenz_live_.keep_kanji_words;
-  // Zenz's changes to Mozc's text, turned down if the user commits Mozc's
-  // text after all (picked from the candidates), as with live conversion.
+  // Zenz's changes to Mozc's text, which Ctrl+Delete brings back and turns
+  // down.  Picking Mozc's words from the candidates turns nothing down.
   std::optional<ZenzRejectionCandidate> turn_down;
   if (!prefix.empty() && pending_zenz_live_.verify_fixer.has_value() &&
       !pending_zenz_live_.sentence_segments.empty()) {
@@ -6178,6 +6108,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
     }
   }
   CancelPendingZenzLiveCorrection();
+  zenz_space_fix_.reset();
 
   bool converted = false;
   if (!prefix.empty()) {
@@ -6189,9 +6120,9 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
         "[zenz] verify on space applied=",
         ZenzBool(outcome == SurfacePrefixOutcome::kApplied)));
     if (converted && outcome == SurfacePrefixOutcome::kApplied &&
-        turn_down.has_value() && !turn_down->changes.empty() &&
-        CanReadZenzMemory()) {
-      zenz_rejection_reverted_ = std::move(turn_down);
+        turn_down.has_value() && !turn_down->changes.empty()) {
+      zenz_space_fix_ = ZenzSpaceFix{SelectedConversionText(),
+                                     std::move(*turn_down), preferences};
     }
   } else {
     converted = context_->mutable_converter()->Convert(
@@ -6244,8 +6175,15 @@ bool Session::TakeZenzFixUnlessTurnedDown(
       }
     }
     std::vector<engine::ZenzPlacedChange> turned_down;
+    // Ctrl+Delete put these back in this composition: they are not made
+    // again while it is typed on.
+    const auto reverted = [&](const engine::ZenzChange& change) {
+      return std::find(zenz_reverted_changes_.begin(),
+                       zenz_reverted_changes_.end(),
+                       change) != zenz_reverted_changes_.end();
+    };
     for (engine::ZenzPlacedChange& change : changes) {
-      if (!store.Contains(change.change)) {
+      if (!store.Contains(change.change) && !reverted(change.change)) {
         continue;
       }
       const bool seen = std::any_of(
@@ -6571,7 +6509,9 @@ bool Session::OutputZenzLiveCorrection(
   output->set_live_conversion(true);
   output->set_live_conversion_pending(false);
   output->set_zenz_live_correction_pending(false);
-  output->set_zenz_live_correction_applied(true);
+  // The name of this outcome for the verification tools (the product does
+  // not read it): Zenz's fix is shown, whatever was said before.
+  output->set_zenz_live_correction_debug("zenz_live_fixed");
 
   commands::Preedit* preedit = output->mutable_preedit();
   preedit->Clear();
@@ -6601,6 +6541,70 @@ bool Session::OutputZenzLiveCorrection(
   return true;
 }
 
+void Session::NoteZenzRevertedChanges(
+    const std::vector<engine::ZenzPlacedChange>& changes) {
+  for (const engine::ZenzPlacedChange& placed : changes) {
+    if (std::find(zenz_reverted_changes_.begin(), zenz_reverted_changes_.end(),
+                  placed.change) == zenz_reverted_changes_.end()) {
+      zenz_reverted_changes_.push_back(placed.change);
+    }
+  }
+}
+
+std::string Session::SelectedConversionText() const {
+  std::vector<engine::ConversionForCheck::Segment> selected;
+  std::string text;
+  if (context_->converter().GetSelectedSegments(&selected)) {
+    for (const engine::ConversionForCheck::Segment& segment : selected) {
+      text += segment.value;
+    }
+  }
+  return text;
+}
+
+bool Session::IsZenzSpaceFixShown() const {
+  return zenz_space_fix_.has_value() && !live_conversion_active_ &&
+         context_->state() == ImeContext::CONVERSION &&
+         !context_->converter().IsCandidateListVisible() &&
+         SelectedConversionText() == zenz_space_fix_->shown;
+}
+
+bool Session::RevertZenzSpaceFix(commands::Command* command) {
+  ZenzSpaceFix fix = std::move(*zenz_space_fix_);
+  zenz_space_fix_.reset();
+  ZenzDebugOutput("[zenz] revert the fix of Space's conversion to mozc");
+  command->mutable_output()->set_consumed(true);
+  if (!context_->mutable_converter()->Convert(
+          context_->composer(), context_->client_context(),
+          fix.preferences)) {
+    return DoNothing(command);
+  }
+  NoteZenzRevertedChanges(fix.mozc.changes);
+  // Committed as it is, Mozc's text turns Zenz's changes down.
+  if (CanReadZenzMemory()) {
+    zenz_rejection_reverted_ = std::move(fix.mozc);
+  }
+  Output(command);
+  return true;
+}
+
+bool Session::RevertShownZenzFix(commands::Command* command) {
+  if (zenz_key_fix_unseen_ &&
+      (HasVisibleZenzLiveCorrection() || IsZenzSpaceFixShown())) {
+    // The fix came while the key waited for the check: the user has not
+    // seen it, and it is shown as it is, not brought back.
+    ZenzDebugOutput("[zenz] revert skipped: the fix was not seen");
+    return DoNothing(command);
+  }
+  if (HasVisibleZenzLiveCorrection()) {
+    return RevertZenzLiveCorrectionToNormalConversion(command);
+  }
+  if (IsZenzSpaceFixShown()) {
+    return RevertZenzSpaceFix(command);
+  }
+  return DoNothing(command);
+}
+
 bool Session::RevertZenzLiveCorrectionToNormalConversion(
     commands::Command* command) {
   if (!HasVisibleZenzLiveCorrection()) {
@@ -6617,6 +6621,7 @@ bool Session::RevertZenzLiveCorrectionToNormalConversion(
   const commands::Preedit live_preedit = live_conversion_preedit_output_;
   const std::string live_value = live_conversion_value_;
 
+  NoteZenzRevertedChanges(zenz_live_changes_);
   // Committed as it is, Mozc's text turns Zenz's changes down.
   if (CanReadZenzMemory()) {
     zenz_rejection_reverted_ =
@@ -6656,7 +6661,6 @@ bool Session::RevertZenzLiveCorrectionToNormalConversion(
   output->set_live_conversion(keep_live_conversion);
   output->set_live_conversion_pending(false);
   output->set_zenz_live_correction_pending(false);
-  output->set_zenz_live_correction_applied(false);
 
   return true;
 }
@@ -7643,8 +7647,8 @@ bool Session::ZenzCheckWaitsForKey(
     case keymap::ConversionState::CONVERT_NEXT_PAGE:
     case keymap::ConversionState::CONVERT_PREV_PAGE:
     case keymap::ConversionState::CONVERT_PREV:
-    // Space and the arrows: the conversion's candidates.  Space then brings
-    // back Mozc's text if Zenz's fix is shown, or converts the checked text.
+    // Space and the arrows: the candidates of the checked text, from Zenz's
+    // fix when it is shown.
     case keymap::ConversionState::CONVERT_NEXT:
     // The input mode by a key makes the live text an ordinary conversion,
     // which is shown (the SWITCH_COMPOSITION_MODE command leaves the live
@@ -7685,14 +7689,12 @@ bool Session::PromoteVisibleZenzFixToConversion() {
       "[zenz] fix kept for the conversion applied=",
       ZenzBool(converted && outcome == SurfacePrefixOutcome::kApplied)));
   if (converted && outcome == SurfacePrefixOutcome::kApplied) {
-    // The fix is now the conversion the user works on.  Putting Mozc's text
-    // back in a segment and committing turns that change down, as with live
-    // conversion off.
-    KeepZenzLiveFixForTurnDown();
+    // The fix is now the conversion the user works on.  Picking Mozc's
+    // words from its candidates corrects this text only: it turns nothing
+    // down (Ctrl+Delete does, on the live text).
     return true;
   }
-  // Mozc cannot write the fix: Mozc's live text, which Zenz checked, as
-  // Space brings it back.
+  // Mozc cannot write the fix: Mozc's live text, which Zenz checked.
   return false;
 }
 

@@ -266,7 +266,6 @@ TEST(LiveReadingTest, DoesNotAttributePendingRomanOrCandidates) {
 TEST(LiveReadingTest, ShowsCorrectionKeptByZenz) {
   commands::Output output;
   output.set_live_conversion(true);
-  output.set_zenz_live_correction_applied(true);
   auto* before = output.mutable_preedit()->add_segment();
   before->set_key("いい");
   before->set_value("良い");

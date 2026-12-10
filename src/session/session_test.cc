@@ -137,12 +137,14 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_VARIABLE(zenz_live_key_);
   PEER_VARIABLE(zenz_live_value_);
   PEER_VARIABLE(zenz_rejection_reverted_);
+  PEER_VARIABLE(zenz_space_fix_);
+  PEER_VARIABLE(zenz_reverted_changes_);
   PEER_VARIABLE(zenz_rejection_withheld_);
   PEER_VARIABLE(zenz_live_changes_);
   PEER_VARIABLE(held_live_conversion_display_);
   PEER_METHOD(ClearZenzLiveCorrectionState);
-  PEER_METHOD(KeepZenzLiveFixForTurnDown);
   PEER_METHOD(TakeZenzFixUnlessTurnedDown);
+  PEER_METHOD(HasVisibleZenzLiveCorrection);
   PEER_VARIABLE(zenz_live_mozc_value_);
   PEER_VARIABLE(zenz_live_stable_spans_);
   PEER_VARIABLE(zenz_live_reading_corrections_);
@@ -12161,7 +12163,6 @@ TEST_F(SessionTest, StaleKeymapResumeKeepsVisibleZenzSurface) {
   resume->set_command_sequence_generation(42);  // No such pending sequence.
   ASSERT_TRUE(session.SendCommand(&command));
   EXPECT_TRUE(command.output().consumed());
-  EXPECT_TRUE(command.output().zenz_live_correction_applied());
   EXPECT_PREEDIT("愛上尾", command);
 }
 
@@ -12195,7 +12196,6 @@ TEST_F(SessionTest, ZenzConversionCustomRevertPreservesMozcPreedit) {
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_FALSE(peer.live_conversion_active_());
   EXPECT_TRUE(peer.zenz_live_key_().empty());
-  EXPECT_FALSE(command.output().zenz_live_correction_applied());
   EXPECT_PREEDIT("あいうえお", command);
 }
 
@@ -12236,7 +12236,6 @@ TEST_F(SessionTest, ZenzRevertPreservesLiveStateWhenEnabled) {
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_TRUE(peer.live_conversion_active_());
   EXPECT_TRUE(command.output().live_conversion());
-  EXPECT_FALSE(command.output().zenz_live_correction_applied());
   EXPECT_TRUE(peer.zenz_live_key_().empty());
   EXPECT_EQ(peer.live_conversion_key_(), "あいうえお");
   EXPECT_PREEDIT("あいうえお", command);
@@ -12566,12 +12565,10 @@ TEST_F(SessionTest, ActualLiveInputZenzReplyRevertThenPhysicalBackspace) {
   response.value = "亜衣";
   command.Clear();
   ASSERT_TRUE(peer.ShowZenzLiveFix(response.value, std::vector<size_t>(), &command));
-  ASSERT_TRUE(command.output().zenz_live_correction_applied());
   EXPECT_PREEDIT("亜衣", command);
 
   ASSERT_TRUE(SendKey("Space", &session, &command));
   EXPECT_TRUE(command.output().consumed());
-  EXPECT_FALSE(command.output().zenz_live_correction_applied());
   EXPECT_TRUE(command.output().live_conversion());
   EXPECT_PREEDIT("愛", command);
   ASSERT_TRUE(peer.live_conversion_active_());
@@ -12644,7 +12641,6 @@ TEST_F(SessionTest, ActualLiveInputZenzRevertThenContinuedTyping) {
   response.value = "亜衣";
   command.Clear();
   ASSERT_TRUE(peer.ShowZenzLiveFix(response.value, std::vector<size_t>(), &command));
-  ASSERT_TRUE(command.output().zenz_live_correction_applied());
   EXPECT_PREEDIT("亜衣", command);
 
   ASSERT_TRUE(SendKey("Space", &session, &command));
@@ -12728,7 +12724,6 @@ TEST_F(SessionTest, ActualLiveZenzRevertThenEnterEscapeOrSecondSpace) {
     ASSERT_TRUE(SendKey(std::string(final_key), &session, &command));
     EXPECT_TRUE(command.output().consumed());
     EXPECT_FALSE(peer.live_conversion_active_());
-    EXPECT_FALSE(command.output().zenz_live_correction_applied());
     if (final_key == "Enter") {
       EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
       EXPECT_RESULT_AND_KEY("愛", "あい", command);
@@ -12794,7 +12789,6 @@ TEST_F(SessionTest, ActualLiveStaleZenzCallbackAfterVisibleReplyAndRevert) {
   response.value = "亜衣";
   command.Clear();
   ASSERT_TRUE(peer.ShowZenzLiveFix(response.value, std::vector<size_t>(), &command));
-  ASSERT_TRUE(command.output().zenz_live_correction_applied());
   EXPECT_PREEDIT("亜衣", command);
 
   // Old Zenz callback after result adoption: preserve the Zenz overlay.
@@ -12803,13 +12797,11 @@ TEST_F(SessionTest, ActualLiveStaleZenzCallbackAfterVisibleReplyAndRevert) {
   *command.mutable_input()->mutable_command() = stale_callback;
   ASSERT_TRUE(session.SendCommand(&command));
   EXPECT_TRUE(command.output().consumed());
-  EXPECT_TRUE(command.output().zenz_live_correction_applied());
   EXPECT_PREEDIT("亜衣", command);
 
   ASSERT_TRUE(SendKey("Space", &session, &command));
   ASSERT_TRUE(peer.live_conversion_active_());
   EXPECT_PREEDIT("愛", command);
-  EXPECT_FALSE(command.output().zenz_live_correction_applied());
 
   // The same callback is still stale after the user returned to Mozc.
   command.Clear();
@@ -12820,7 +12812,6 @@ TEST_F(SessionTest, ActualLiveStaleZenzCallbackAfterVisibleReplyAndRevert) {
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_TRUE(peer.live_conversion_active_());
   EXPECT_EQ(session.context().composer().GetQueryForConversion(), "あい");
-  EXPECT_FALSE(command.output().zenz_live_correction_applied());
   EXPECT_FALSE(command.output().has_result());
   EXPECT_PREEDIT("愛", command);
 
@@ -12834,7 +12825,6 @@ TEST_F(SessionTest, ActualLiveStaleZenzCallbackAfterVisibleReplyAndRevert) {
   *command.mutable_input()->mutable_command() = stale_callback;
   ASSERT_TRUE(session.SendCommand(&command));
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
-  EXPECT_FALSE(command.output().zenz_live_correction_applied());
   EXPECT_FALSE(command.output().has_preedit());
   EXPECT_FALSE(command.output().has_result());
 }
@@ -12908,7 +12898,6 @@ TEST_F(SessionTest, ActualLiveOldZenzCallbackAfterContinuedTyping) {
   EXPECT_TRUE(peer.pending_zenz_live_().pending);
   EXPECT_EQ(peer.pending_zenz_live_().generation, current_generation);
   EXPECT_EQ(peer.pending_zenz_live_().key, "あいう");
-  EXPECT_FALSE(command.output().zenz_live_correction_applied());
   EXPECT_FALSE(command.output().has_result());
 }
 
@@ -19887,10 +19876,89 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceFixCanBeTurnedDown) {
   }
   ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_PREEDIT("愛うえお", command);
-  // Committing Mozc's text, picked from the candidates, turns the fix down.
+  // The fix alone turns nothing down.
+  EXPECT_FALSE(session_peer.zenz_rejection_reverted_().has_value());
+  // Ctrl+Delete brings back Mozc's text, and its commit will turn the fix
+  // down.
+  command.Clear();
+  ASSERT_TRUE(SendKey("Ctrl Delete", &session, &command));
+  EXPECT_TRUE(command.output().consumed());
+  EXPECT_PREEDIT("あいうえお", command);
+  EXPECT_FALSE(command.output().has_candidate_window());
   ASSERT_TRUE(session_peer.zenz_rejection_reverted_().has_value());
   EXPECT_EQ(session_peer.zenz_rejection_reverted_()->value, "あいうえお");
   EXPECT_FALSE(session_peer.zenz_rejection_reverted_()->changes.empty());
+  // Mozc's text is no fix: Ctrl+Delete again is Mozc's, on the candidate.
+  EXPECT_FALSE(session_peer.zenz_space_fix_().has_value());
+}
+
+// Once the candidates are opened on Space's fix, Ctrl+Delete is Mozc's, on
+// the candidate the list selects: it brings nothing back and turns nothing
+// down.
+TEST_F(SessionTest, ZenzSpaceFixCtrlDeleteInTheListIsMozcs) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+
+  commands::Command command;
+  InsertCharacterChars("aiueo", &session, &command);
+  Segments mozc;
+  SetAiueo(&mozc);
+  mozc.mutable_conversion_segment(0)->mutable_candidate(0)->content_value =
+      "あいうえお";
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+  EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+      .WillRepeatedly([](const ConversionRequest&,
+                         const SurfacePrefixConstraint& constraint,
+                         Segments* segments, SurfacePrefixOutcome* outcome) {
+        segments->clear_conversion_segments();
+        Segment* segment = segments->add_segment();
+        segment->set_key("あいうえお");
+        for (const char* value : {"愛うえお", "あいうえお"}) {
+          converter::Candidate* candidate = segment->add_candidate();
+          candidate->key = candidate->content_key = "あいうえお";
+          candidate->value = candidate->content_value = value;
+        }
+        *outcome = SurfacePrefixOutcome::kApplied;
+        return true;
+      });
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  for (int i = 0; i < 200 && session.context().state() != ImeContext::CONVERSION;
+       ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    ASSERT_TRUE(command.output().has_callback());
+    const commands::SessionCommand next =
+        command.output().callback().session_command();
+    ASSERT_TRUE(SendZenzSessionCallback(&session, next, &command));
+  }
+  ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
+  ASSERT_TRUE(session_peer.zenz_space_fix_().has_value());
+  // The list opens on the next candidate, Mozc's word.
+  command.Clear();
+  ASSERT_TRUE(SendKey("Space", &session, &command));
+  ASSERT_TRUE(command.output().has_candidate_window());
+  EXPECT_PREEDIT("あいうえお", command);
+  command.Clear();
+  ASSERT_TRUE(SendKey("Ctrl Delete", &session, &command));
+  EXPECT_FALSE(session_peer.zenz_rejection_reverted_().has_value());
+  // Picking Mozc's word from the list turns nothing down either.
+  command.Clear();
+  ASSERT_TRUE(SendKey("Enter", &session, &command));
+  EXPECT_FALSE(session_peer.zenz_rejection_reverted_().has_value());
 }
 
 TEST_F(SessionTest, ZenzTurnDownIsForgottenBackInTheReading) {
@@ -19943,6 +20011,8 @@ TEST_F(SessionTest, ZenzTurnDownIsForgottenBackInTheReading) {
   }
   ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_PREEDIT("愛うえお", command);
+  command.Clear();
+  ASSERT_TRUE(SendKey("Ctrl Delete", &session, &command));
   ASSERT_TRUE(session_peer.zenz_rejection_reverted_().has_value());
   // Escape goes back to the reading: no text is shown that could turn the
   // fix down, and committing the same text later is not a turn-down.
@@ -20553,8 +20623,9 @@ TEST_F(SessionTest, ZenzFixNotTurnedDownByTheReadingAfterEscape) {
   store.Clear();
 }
 
-// With live conversion, Zenz's fix made the conversion (KeepZenzLiveFixFor
-// TurnDown) is turned down segment by segment, as after Space's check.
+// Ctrl+Delete's turn-down waits for the commit, segment by segment: Mozc's
+// word committed in a segment turns that change down, and a segment changed
+// back to Zenz's word does not.
 TEST_F(SessionTest, ZenzLiveFixInTheConversionTurnedDownBySegment) {
   engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
   store.Clear();
@@ -20576,10 +20647,9 @@ TEST_F(SessionTest, ZenzLiveFixInTheConversionTurnedDownBySegment) {
   command.Clear();
   ASSERT_TRUE(session.Convert(&command));
   EXPECT_PREEDIT("肩が箸", command);
-  session_peer.zenz_live_mozc_value_() = "方が橋";
-  session_peer.zenz_live_changes_() = KatagaHasiChanges();
-  session_peer.KeepZenzLiveFixForTurnDown();
-  ASSERT_TRUE(session_peer.zenz_rejection_reverted_().has_value());
+  session_peer.zenz_rejection_reverted_().emplace();
+  session_peer.zenz_rejection_reverted_()->value = "方が橋";
+  session_peer.zenz_rejection_reverted_()->changes = KatagaHasiChanges();
   command.Clear();
   ASSERT_TRUE(SendKey("Space", &session, &command));
   command.Clear();
@@ -20627,8 +20697,159 @@ TEST_F(SessionTest, ZenzTurnDownMatchesAFixOfSeveralSteps) {
   store.Clear();
 }
 
-// With live conversion, Space brings back all of Mozc's text, and its commit
-// turns all the changes down.
+// Ctrl+Delete reverted these changes in this composition: Zenz does not
+// make them again while the text is typed on (the turn-down itself waits for
+// the commit).
+TEST_F(SessionTest, ZenzFixRevertedInTheCompositionIsNotMadeAgain) {
+  engine::ZenzRejectionStore::Instance().Clear();
+  MockEngine engine;
+  CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  engine::ConversionForCheck converted;
+  converted.value = "肩が橋";
+  converted.segments = {{"かたが", "肩が", "かた", "肩", "かたが"},
+                        {"はし", "橋", "はし", "橋", "はし"}};
+  auto& pending = session_peer.pending_zenz_live_();
+  pending.sentence_segments = {
+      {"方が橋",
+       {{"かたが", "方が", "かた", "方"}, {"はし", "橋", "はし", "橋"}}}};
+  session_peer.zenz_reverted_changes_() = {kKataChange};
+  EXPECT_FALSE(
+      session_peer.TakeZenzFixUnlessTurnedDown("方が橋", converted, &pending));
+  ASSERT_EQ(pending.withheld.size(), 1);
+  // Another fix is made.
+  session_peer.zenz_reverted_changes_() = {kHasiChange};
+  pending.withheld.clear();
+  EXPECT_TRUE(
+      session_peer.TakeZenzFixUnlessTurnedDown("方が橋", converted, &pending));
+}
+
+// Space on Zenz's fix in the live text opens the candidates of the fix, as
+// it does on any text: Space goes to the next candidate, Mozc's word.
+// Committing it corrects this text only and turns nothing down.
+TEST_F(SessionTest, ZenzLiveSpaceOnTheFixOpensItsCandidates) {
+  engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
+  store.Clear();
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config config = session.context().GetConfig();
+  config.set_session_keymap(config::Config::MACOS);
+  config.set_use_live_conversion(false);
+  session.SetConfig(config);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+
+  commands::Command command;
+  InsertCharacterChars("katagahasi", &session, &command);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(KatagaHasi()), Return(true)));
+  EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+      .WillRepeatedly([](const ConversionRequest&,
+                         const SurfacePrefixConstraint& constraint,
+                         Segments* segments, SurfacePrefixOutcome* outcome) {
+        EXPECT_EQ(constraint.prefix, "肩が箸");
+        *segments = KatagaHasi();
+        *outcome = SurfacePrefixOutcome::kApplied;
+        return true;
+      });
+  ExpectCommitsOfSegments(converter.get());
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  config.set_use_live_conversion(true);
+  session.SetConfig(config);
+
+  // The live text: Mozc wrote 方が橋, Zenz's fix 肩が箸 is on screen.
+  peer.live_conversion_active_() = true;
+  peer.live_conversion_key_() = "かたがはし";
+  peer.live_conversion_preedit_() = "かたがはし";
+  peer.live_conversion_value_() = "方が橋";
+  peer.zenz_live_visible_generation_() = 1;
+  peer.zenz_live_key_() = "かたがはし";
+  peer.zenz_live_value_() = "肩が箸";
+  peer.zenz_live_mozc_value_() = "方が橋";
+  peer.zenz_live_changes_() = KatagaHasiChanges();
+
+  command.Clear();
+  ASSERT_TRUE(SendKey("Space", &session, &command));
+  EXPECT_FALSE(peer.live_conversion_active_());
+  EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+  ASSERT_TRUE(command.output().has_candidate_window());
+  EXPECT_TRUE(command.output().candidate_window().has_focused_index());
+  EXPECT_PREEDIT("方が箸", command);
+
+  command.Clear();
+  ASSERT_TRUE(SendKey("Enter", &session, &command));
+  EXPECT_RESULT("方が箸", command);
+  EXPECT_FALSE(store.Contains(kKataChange));
+  EXPECT_FALSE(store.Contains(kHasiChange));
+  store.Clear();
+}
+
+// Ctrl+Delete on Zenz's fix in the live text, in every preset, brings back
+// all of Mozc's text, and its commit turns all the changes down.  The live
+// conversion goes on, and Zenz does not make the changes again while the
+// text is typed on.
+TEST_F(SessionTest, ZenzLiveCtrlDeleteRevertsInEveryPreset) {
+  for (const config::Config::SessionKeymap kind :
+       {config::Config::ATOK, config::Config::MSIME, config::Config::KOTOERI,
+        config::Config::MOBILE, config::Config::CHROMEOS,
+        config::Config::MACOS}) {
+    SCOPED_TRACE(config::Config::SessionKeymap_Name(kind));
+    engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
+    store.Clear();
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter =
+        CreateEngineConverterMock(&engine);
+    Session session(engine);
+    config::Config config = session.context().GetConfig();
+    config.set_session_keymap(kind);
+    config.set_use_live_conversion(false);
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    InitSessionToConversionWithAiueo(&session, converter.get());
+    config.set_use_live_conversion(true);
+    session.SetConfig(config);
+
+    SessionTestPeer peer(session);
+    peer.live_conversion_active_() = true;
+    peer.live_conversion_key_() = "あいうえお";
+    peer.live_conversion_preedit_() = "あいうえお";
+    peer.live_conversion_value_() = "あいうえお";
+    peer.zenz_live_visible_generation_() = 1;
+    peer.zenz_live_key_() = "あいうえお";
+    peer.zenz_live_value_() = "愛上尾";
+    peer.zenz_live_mozc_value_() = "あいうえお";
+    peer.zenz_live_changes_() = engine::ZenzPlacedChangesBetween(
+        {{"あいうえお", "あいうえお", "あいうえお", "あいうえお"}},
+        {{"あいうえお", "愛上尾", "あいうえお", "愛上尾"}});
+    const engine::ZenzChange change{"あいうえお", "あいうえお", "愛上尾"};
+
+    commands::Command command;
+    ASSERT_TRUE(SendKey("Ctrl Delete", &session, &command));
+    EXPECT_TRUE(command.output().consumed());
+    EXPECT_PREEDIT("あいうえお", command);
+    EXPECT_FALSE(command.output().has_candidate_window());
+    EXPECT_TRUE(peer.live_conversion_active_());
+    EXPECT_THAT(peer.zenz_reverted_changes_(), ::testing::ElementsAre(change));
+    // Mozc's text on screen is no fix: Ctrl+Delete is Mozc's again.
+    EXPECT_FALSE(peer.HasVisibleZenzLiveCorrection());
+    command.Clear();
+    ASSERT_TRUE(SendKey("Enter", &session, &command));
+    EXPECT_RESULT("あいうえお", command);
+    EXPECT_TRUE(store.Contains(change));
+    // Nothing waits after the commit.
+    EXPECT_TRUE(peer.zenz_reverted_changes_().empty());
+    store.Clear();
+  }
+}
+
+// A custom table may still bind RevertZenzToMozc: it brings back all of
+// Mozc's text, and its commit turns all the changes down.
 TEST_F(SessionTest, ZenzLiveRevertTurnsDownTheWholeFix) {
   engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
   store.Clear();
@@ -20880,6 +21101,11 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceChecksInSecretModeWithoutTurnDowns) {
   ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_PREEDIT("愛うえお", command);
   // Secret mode neither writes nor reads the turned-down changes.
+  EXPECT_FALSE(session_peer.zenz_rejection_reverted_().has_value());
+  // Ctrl+Delete still brings back Mozc's text, for this text only.
+  command.Clear();
+  ASSERT_TRUE(SendKey("Ctrl Delete", &session, &command));
+  EXPECT_PREEDIT("あいうえお", command);
   EXPECT_FALSE(session_peer.zenz_rejection_reverted_().has_value());
 }
 
@@ -21710,6 +21936,7 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
     kSwitchFieldType,   // SWITCH_INPUT_FIELD_TYPE to a normal field.
     kUndo,
     kConvertReverse,
+    kCtrlDelete,        // Brings back Mozc's text from the fix shown.
     kCount,
   };
   struct Want {
@@ -21719,7 +21946,8 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
     std::string shown;
     // The check goes on afterwards.
     bool checking = false;
-    // Zenz's fix is kept to be turned down if Mozc's text is committed.
+    // Ctrl+Delete brought back Mozc's text from Zenz's fix: committed, it
+    // turns the fix down.
     bool turn_down = false;
     // The candidate list is shown.
     bool list = false;
@@ -21752,25 +21980,25 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       // Nothing shown by them; the conversion stays.
       case Op::kIndirectImeOff:
       case Op::kTurnOnCommand:
-        return {"", "", false, true};
+        return {"", ""};
       // The next candidate after the fix, which was seen.
       case Op::kDown:
       case Op::kSpace:
-        return {"", "あいうえお", false, true, true};
+        return {"", "あいうえお", false};
       case Op::kTab:
-        return {"", "あいうえお", false, true};
+        return {"", "あいうえお"};
       // The kana forms: the fix may still be turned down by the commit.
       case Op::kF6:
       case Op::kF7:
       case Op::kF8:
       case Op::kF9:
       case Op::kF10:
-        return {"", "あいうえお", false, true};
+        return {"", "あいうえお"};
       case Op::kEscape:
       case Op::kBackspace:
         return {"", "あいうえお"};
       default:
-        return {"", fixed, false, true};
+        return {"", fixed};
     }
   };
   // The field turned a password's: Zenz is dropped.  A commit by the same
@@ -21799,7 +22027,7 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       // place (never seen): it is shown with its list at its head.
       case Op::kDown:
       case Op::kSpace:
-        if (on_screen != mozc) return {"", mozc, false, false, true};
+        if (on_screen != mozc) return {"", mozc, false};
         return {"", "アイウエオ"};
       case Op::kF6:
       case Op::kF7:
@@ -21864,7 +22092,7 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
         // Space and ↓: Mozc's text, never seen, with its list at its head.
         case Op::kDown:
         case Op::kSpace:
-          return {"", mozc, false, false, true};
+          return {"", mozc, false};
         case Op::kF6:
         case Op::kF7:
         case Op::kF8:
@@ -21911,6 +22139,21 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
   // The general states.
   std::function<Want(Check, Op)> checked_want;
   const auto want_for = [&](const Check check, const Op op) -> Want {
+    if (op == Op::kCtrlDelete) {
+      // Zenz's fix on screen: Mozc's text instead, kept to be turned down.
+      // Zenz checks nothing more in this text until it is typed on.
+      if (check == Check::kLiveFixed || check == Check::kLiveFixedNoPath ||
+          check == Check::kSpaceShown) {
+        return {"", "あいうえお", false, true};
+      }
+      // Space's check ends while Ctrl+Delete waits: its fix was not seen,
+      // and is shown as it is, neither brought back nor turned down.
+      if (check == Check::kSpace) return {"", "愛うえお"};
+      // No fix on screen (the check is dropped), or no turn-down (the
+      // password field, Zenz or live conversion turned off): Mozc's
+      // Ctrl+Delete, on the text Mozc shows.
+      return {"", "あいうえお"};
+    }
     if (check == Check::kSpaceShown) return space_shown_want(op);
     if (check == Check::kPassword) return password_want("あいうえお", op);
     if (check == Check::kPasswordFixed) return password_want("愛うえお", op);
@@ -21974,7 +22217,7 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       case Op::kModeKey:
       case Op::kNextPageCommand:
         if (no_path || check == Check::kLiveNoPath) return {"", "あいうえお"};
-        return {"", fixed, false, true};
+        return {"", fixed};
       // Space and ↓ (the next candidate) do not pass over a text not yet
       // seen (kLive, kSpace: the check's end): it is shown as the
       // conversion, with its list from it, as Space's conversion is.  A fix
@@ -21982,16 +22225,14 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       case Op::kDown:
       case Op::kSpace:
         if (check == Check::kLive || check == Check::kSpace) {
-          return {"", fixed, false, true, true};
+          return {"", fixed, false};
         }
         if (check == Check::kLiveNoPath) return {"", fixed};
-        // ↓ on a fix seen: the next candidate after it.  Space: the fix
-        // gives way to Mozc's text, which turns it down if committed.
-        if (op == Op::kDown) {
-          if (no_path) return {"", "アイウエオ"};
-          return {"", "あいうえお", false, true};
-        }
-        return {"", "あいうえお", false, true};
+        // Space and ↓ on a fix seen: the next candidate after it, which
+        // turns the fix down if committed.  With no path, the next one after
+        // Mozc's live text.
+        if (no_path) return {"", "アイウエオ"};
+        return {"", "あいうえお"};
       // The kana forms of the reading.  The mock converter gives one form
       // for all of them.
       case Op::kF6:
@@ -22139,7 +22380,7 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
         }
         ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
         ASSERT_FALSE(session_peer.pending_zenz_live_().pending);
-        ASSERT_TRUE(session_peer.zenz_rejection_reverted_().has_value());
+        ASSERT_TRUE(session_peer.zenz_space_fix_().has_value());
       }
       const bool config_off =
           check == Check::kConfigZenzOff || check == Check::kConfigLiveOff;
@@ -22319,6 +22560,11 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
           command.mutable_input()->mutable_command()->set_text("藍");
           ASSERT_TRUE(send_command(commands::SessionCommand::CONVERT_REVERSE));
           break;
+        case Op::kCtrlDelete:
+          command.mutable_input()->mutable_key()->add_modifier_keys(
+              commands::KeyEvent::CTRL);
+          send_key(commands::KeyEvent::DEL);
+          break;
         case Op::kCount:
           break;
       }
@@ -22332,8 +22578,13 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       if (want.list) {
         EXPECT_TRUE(command.output().has_candidate_window());
       }
-      // The turn-down memory: a fix is kept to be turned down only where it
-      // was seen, and nothing is written by these operations alone.
+      if (op == Op::kCtrlDelete && want.turn_down) {
+        // Mozc's text is shown as a conversion, with no list.
+        EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+        EXPECT_FALSE(command.output().has_candidate_window());
+      }
+      // The turn-down memory: only Ctrl+Delete on a fix on screen keeps it
+      // to be turned down, and nothing is written by these operations alone.
       EXPECT_EQ(session_peer.zenz_rejection_reverted_().has_value(),
                 want.turn_down);
       if (session_peer.zenz_rejection_reverted_().has_value()) {
@@ -22894,6 +23145,7 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
     kPasswordThenEnter,  // The field turns a password's, then Enter.
     kStaleSelectCandidate,  // A list's candidate that is not there.
     kStaleSubmitCandidate,
+    kCtrlDelete,  // No fix of Zenz's on screen: Mozc's Ctrl+Delete.
   };
   struct Want {
     std::string committed;
@@ -22938,6 +23190,9 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
       {Op::kStaleSubmitCandidate,
        "stale submit candidate",
        {"", "会議し", "会議し", true}},
+      // Mozc's text of the reading is shown, as for the arrows; nothing of
+      // Zenz's is on screen to bring back or turn down.
+      {Op::kCtrlDelete, "ctrl delete", {"", "会議氏", "会議氏"}},
   };
   for (const Row& row : kRows) {
     SCOPED_TRACE(row.name);
@@ -22975,6 +23230,8 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
         "Conversion\tRight\tSegmentFocusRight\n"
         "Conversion\tBackspace\tCancel\n"
         "Conversion\tESC\tCancel\n"
+        "Conversion\tCtrl Delete\tDeleteSelectedCandidate\n"
+        "ZenzConversion\tCtrl Delete\tRevertZenzToMozc\n"
         "LiveConversion\tBackspace\tBackspace\n"
         "Prediction\tEnter\tCommit\n");
     session.SetConfig(config);
@@ -23125,6 +23382,10 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
                               &command);
         command.mutable_input()->mutable_command()->set_id(999);
         session.SendCommand(&command);
+        break;
+      case Op::kCtrlDelete:
+        ASSERT_TRUE(SendKey("Ctrl Delete", &session, &command));
+        EXPECT_FALSE(peer.zenz_rejection_reverted_().has_value());
         break;
     }
     EXPECT_EQ(command.output().result().value(), row.want.committed);

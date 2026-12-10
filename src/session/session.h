@@ -415,8 +415,22 @@ class Session {
     std::string value;
     std::vector<engine::ZenzPlacedChange> changes;
   };
-  // Space brought back Mozc's text (`value`) from Zenz's fix.
+  // Ctrl+Delete brought back Mozc's text (`value`) from Zenz's fix.
   std::optional<ZenzRejectionCandidate> zenz_rejection_reverted_;
+  // Space's conversion (live conversion off, or a reconversion) shows Zenz's
+  // fix: `shown`, and what Ctrl+Delete brings back and turns down.
+  struct ZenzSpaceFix {
+    std::string shown;
+    ZenzRejectionCandidate mozc;
+    engine::ConversionPreferences preferences;
+  };
+  std::optional<ZenzSpaceFix> zenz_space_fix_;
+  // The changes Ctrl+Delete put back in this composition: Zenz does not make
+  // them again while it is typed on.
+  std::vector<engine::ZenzChange> zenz_reverted_changes_;
+  // The operation being handled came while Zenz's check went on, before its
+  // fix was seen (IsZenzFixUnseen() when it came).
+  bool zenz_key_fix_unseen_ = false;
   // Fixes (`value`, Zenz's text) not made because they were turned down.
   std::vector<ZenzRejectionCandidate> zenz_rejection_withheld_;
   // An Undo entry was pushed since the last UpdateZenzRejections(): the
@@ -740,11 +754,6 @@ class Session {
   // Zenz is checking and its fix is not on screen yet (live: no fix shown;
   // Space: the conversion is being checked).
   bool IsZenzFixUnseen() const;
-  // A turn-down is kept only of a fix the user saw: when the fix was not on
-  // screen before the operation (`fix_unseen`), only while it is now, and
-  // after a partial commit (`command` has its result) only of the rest.
-  void ForgetZenzTurnDownNotSeen(bool fix_unseen,
-                                 const mozc::commands::Command& command);
   // Takes the field's type from the context the client sent, if any.
   void NoteZenzInputField(const commands::Input& input);
   // The text live conversion shows now, Zenz's while it is on screen (a
@@ -851,9 +860,6 @@ class Session {
   // Undo entry (just pushed), so that its Undo puts them back with the whole
   // conversion.
   void KeepZenzTurnDownBeforePartialCommit();
-  // Zenz's visible live fix becomes the conversion: committing Mozc's words
-  // back in its segments turns those changes down, as after Space's check.
-  void KeepZenzLiveFixForTurnDown();
   // Whether the scorer is known not to answer checks. Asked again once it
   // is seen to be replaced.
   bool IsZenzVerifyUnsupported();
@@ -900,6 +906,19 @@ class Session {
       mozc::commands::Command* command);
   bool RevertZenzLiveCorrectionToNormalConversion(
       mozc::commands::Command* command);
+  // Keeps the changes Ctrl+Delete put back, for the rest of the composition.
+  void NoteZenzRevertedChanges(
+      const std::vector<engine::ZenzPlacedChange>& changes);
+  // The text of the conversion on screen, its selected candidates.
+  std::string SelectedConversionText() const;
+  // Space's conversion shows Zenz's fix as it was made: no list is open and
+  // nothing in it was changed.
+  bool IsZenzSpaceFixShown() const;
+  // Ctrl+Delete on it: Mozc's conversion instead, whose commit turns the fix
+  // down.
+  bool RevertZenzSpaceFix(mozc::commands::Command* command);
+  // Ctrl+Delete (RevertZenzToMozc) on whichever fix is shown.
+  bool RevertShownZenzFix(mozc::commands::Command* command);
   bool CommitZenzLiveCorrectionResult(mozc::commands::Command* command);
 
   bool SetPendingDirectCommitLearning(

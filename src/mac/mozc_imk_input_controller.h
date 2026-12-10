@@ -109,8 +109,9 @@
   bool suppressLiveConversion_;
   /** True when live conversion is enabled for this input session. */
   bool useLiveConversion_;
-  /** True when the current config enables the independent status overlay. */
-  bool useConversionStatusIndicator_;
+  /** True once the config is read: the input panel is shown for every
+   *  composition, under the whole of it. */
+  bool showPreeditPanel_;
   /** True when a Zenz context-length preflight is useful for this config. */
   bool useZenzContextAcquisition_;
   /** How much text before a reconversion Zenz reads; 0 when Zenz is off. */
