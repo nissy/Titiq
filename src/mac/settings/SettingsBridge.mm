@@ -105,10 +105,6 @@ NSDictionary* Values(const Config& config, BOOL loginItemEnabled) {
     auto* field = Config::descriptor()->FindFieldByName(key.UTF8String);
     if (!config.GetReflection()->HasField(config, field)) result[key] = Text(config.candidate_ruby_font_name());
   }
-  // The continuation window's font is the ruby window's until it has its own.
-  if (!config.has_continuation_window_font_name()) {
-    result[@"continuation_window_font_name"] = result[@"ruby_window_font_name"];
-  }
   if (!config.has_candidate_window_color_theme() && config.has_use_dark_mode_candidate_window()) {
     result[@"candidate_window_color_theme"] = @(config.use_dark_mode_candidate_window() ?
         Config::RENDERER_WINDOW_COLOR_DARK : Config::RENDERER_WINDOW_COLOR_LIGHT);

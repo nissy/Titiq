@@ -4,12 +4,14 @@
 
 #include <memory>
 #include "base/hash.h"
+#include "base/file_util.h"
 #include "base/system_util.h"
 #include "client/client.h"
 #include "composer/key_parser.h"
 #include "config/config_handler.h"
 #include "ipc/ipc_test_util.h"
 #include "session/session_server.h"
+#include "zenz/zenz_unix_socket_path.h"
 
 namespace {
 using namespace mozc;
@@ -33,6 +35,13 @@ class TestClients final : public client::ClientFactoryInterface {
 - (instancetype)initWithDirectory:(NSString*)directory {
   if (!(self = [super init])) return nil;
   mozc::SystemUtil::SetUserProfileDirectory(directory.fileSystemRepresentation);
+  // Keep away from the installed IME's processes, as testing/gtest_main.cc
+  // does: nothing installed can be launched, and the Zenz socket is not the
+  // installed scorer's.
+  const std::string root = directory.fileSystemRepresentation;
+  mozc::SystemUtil::SetServerDirectoryForTesting(mozc::FileUtil::JoinPath(root, "not_installed"));
+  mozc::zenz::SetZenzUnixSocketDirectoryForTesting(mozc::FileUtil::JoinPath(root, "zenz"));
+  if (!mozc::zenz::GetZenzUnixSocketPath().starts_with(root + "/")) return nil;
   mozc::client::ClientFactory::SetClientFactory(&_clients);
   auto initial = mozc::config::ConfigHandler::GetCopiedConfig();
   initial.set_use_auto_conversion(false);

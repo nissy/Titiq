@@ -104,8 +104,6 @@ class Candidate {
     DISABLE_PRESENTATION_MODE,  // disables "presentation mode".
     ENABLE_LIVE_CONVERSION,
     DISABLE_LIVE_CONVERSION,
-    ENABLE_ZENZ_LIVE_CORRECTION,
-    DISABLE_ZENZ_LIVE_CORRECTION,
   };
 
   enum Category {

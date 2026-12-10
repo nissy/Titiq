@@ -70,7 +70,6 @@ class CandidateController : public RendererInterface {
   void AlignWindows(const mozc::Rect *keep_clear = nullptr);
   bool AlignRubyWindow(const mozc::Rect *avoid_rect);
   void UpdateConversionStatus();
-  bool ShowGhostText();
   // Live conversion in horizontal writing: the reading, the correction that
   // was applied, the conversion status and the passive suggestions as one
   // panel under the composition. Before live conversion starts there are no

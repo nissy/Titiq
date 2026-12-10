@@ -43,15 +43,14 @@ TEST_F(RendererStyleConfigTest, OneThemeSizeAndFontForEveryWindow) {
   EXPECT_EQ(Config::RENDERER_WINDOW_COLOR_DARK, design.candidate_window_color_theme());
   EXPECT_EQ(Config::RENDERER_WINDOW_COLOR_DARK, design.suggest_window_color_theme());
   EXPECT_EQ(Config::RENDERER_WINDOW_COLOR_DARK, design.ruby_window_color_theme());
-  EXPECT_FALSE(design.has_continuation_window_color_theme());
   for (const uint32_t size :
        {design.candidate_window_size_percent(), design.suggest_window_size_percent(),
-        design.ruby_window_size_percent(), design.continuation_window_size_percent()}) {
+        design.ruby_window_size_percent()}) {
     EXPECT_EQ(125u, size);
   }
   for (const std::string& font :
        {design.candidate_window_font_name(), design.suggest_window_font_name(),
-        design.ruby_window_font_name(), design.continuation_window_font_name()}) {
+        design.ruby_window_font_name()}) {
     EXPECT_EQ("Hiragino Mincho ProN", font);
   }
   // What is stored is left as it is.

@@ -57,8 +57,6 @@ constexpr char kDisableAllSuggestionOn[] = "サジェスト機能の一時停止
 constexpr char kDisableAllSuggestionOff[] = "サジェスト機能を元に戻す";
 constexpr char kLiveConversionOn[] = "ライブ変換をオン";
 constexpr char kLiveConversionOff[] = "ライブ変換をオフ";
-constexpr char kZenzLiveCorrectionOn[] = "Zenzライブ補正をオン";
-constexpr char kZenzLiveCorrectionOff[] = "Zenzライブ補正をオフ";
 
 // Trigger CommandRewriter if and only if the Segment::key is one of
 // kTriggerKeys[]
@@ -161,22 +159,6 @@ void CommandRewriter::InsertLiveConversionToggleCommand(
   candidate->content_value = candidate->value;
 }
 
-void CommandRewriter::InsertZenzLiveCorrectionToggleCommand(
-    const config::Config& config, Segment* segment,
-    const converter::Candidate& reference, size_t insert_pos) const {
-  converter::Candidate* candidate =
-      InsertCommandCandidate(segment, reference, insert_pos);
-  DCHECK(candidate);
-  if (config.use_zenz_live_correction()) {
-    candidate->value = kZenzLiveCorrectionOff;
-    candidate->command = converter::Candidate::DISABLE_ZENZ_LIVE_CORRECTION;
-  } else {
-    candidate->value = kZenzLiveCorrectionOn;
-    candidate->command = converter::Candidate::ENABLE_ZENZ_LIVE_CORRECTION;
-  }
-  candidate->content_value = candidate->value;
-}
-
 bool CommandRewriter::RewriteSegment(const config::Config& config,
                                      Segment* segment) const {
   DCHECK(segment);
@@ -189,8 +171,6 @@ bool CommandRewriter::RewriteSegment(const config::Config& config,
       // Insert in reverse display order at the same clamped position, even
       // when the segment has fewer than six ordinary candidates.
       const size_t insert_pos = std::min(segment->candidates_size(), size_t{6});
-      InsertZenzLiveCorrectionToggleCommand(config, segment, reference,
-                                            insert_pos);
       InsertLiveConversionToggleCommand(config, segment, reference, insert_pos);
       InsertDisableAllSuggestionToggleCommand(config, segment, reference,
                                               insert_pos);

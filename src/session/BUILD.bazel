@@ -45,32 +45,6 @@ load("//bazel:run_build_tool.bzl", "mozc_run_build_tool")
 package(default_visibility = ["//visibility:private"])
 
 mozc_cc_library(
-    name = "zenz_feedback_store",
-    srcs = ["zenz_feedback_store.cc"],
-    hdrs = ["zenz_feedback_store.h"],
-    deps = [
-        "//base:file_stream",
-        "//base:file_util",
-        "//base:system_util",
-        "@com_google_absl//absl/strings",
-    ],
-)
-
-mozc_cc_test(
-    name = "zenz_feedback_store_test",
-    size = "small",
-    srcs = ["zenz_feedback_store_test.cc"],
-    deps = [
-        ":zenz_feedback_store",
-        "//base:file_util",
-        "//base:system_util",
-        "//base/file:temp_dir",
-        "//testing:gunit_main",
-        "//testing:mozctest",
-    ],
-)
-
-mozc_cc_library(
     name = "zenz_output_validator",
     srcs = ["zenz_output_validator.cc"],
     hdrs = ["zenz_output_validator.h"],
@@ -223,7 +197,6 @@ mozc_cc_library(
     srcs = [
         "session.cc",
         "zenz_client_factory.cc",
-        "zenz_continuation_predictor.cc",
         "zenz_live_corrector.cc",
         "zenz_named_pipe_client.cc",
         "zenz_unix_socket_client.cc",
@@ -231,7 +204,6 @@ mozc_cc_library(
     hdrs = [
         "session.h",
         "zenz_client_factory.h",
-        "zenz_continuation_predictor.h",
         "zenz_live_corrector.h",
         "zenz_named_pipe_client.h",
         "zenz_unix_socket_client.h",
@@ -251,7 +223,6 @@ mozc_cc_library(
         ":zenz_client_context",
         ":zenz_confidence_gate",
         ":zenz_context_assembler",
-        ":zenz_feedback_store",
         ":zenz_output_validator",
         ":zenz_prompt_builder",
         ":zenz_proper_noun_protection",
@@ -320,20 +291,6 @@ mozc_cc_test(
         ":session",
         "//testing:gunit_main",
         "@com_google_absl//absl/time",
-    ],
-)
-
-mozc_cc_test(
-    name = "zenz_continuation_predictor_test",
-    size = "small",
-    srcs = ["zenz_continuation_predictor_test.cc"],
-    deps = [
-        ":session",
-        ":zenz_feedback_store",
-        "//base:system_util",
-        "//base/file:temp_dir",
-        "//testing:gunit_main",
-        "//testing:mozctest",
     ],
 )
 
@@ -593,7 +550,6 @@ mozc_cc_library(
         ":keymap",
         ":session",
         ":zenz_context_request",
-        ":zenz_feedback_store",
         "//base:clock",
         "//base:stopwatch",
         "//base:util",
@@ -736,6 +692,32 @@ mozc_cc_test(
     deps = [
         ":macos_dictionary_cost_service",
         "//ipc:macos_dictionary_cost_socket",
+    ],
+)
+
+mozc_cc_library(
+    name = "retired_profile_files",
+    srcs = ["retired_profile_files.cc"],
+    hdrs = ["retired_profile_files.h"],
+    visibility = ["//server:__pkg__"],
+    deps = [
+        "//base:file_util",
+        "//base:system_util",
+    ],
+)
+
+mozc_cc_test(
+    name = "retired_profile_files_test",
+    size = "small",
+    srcs = ["retired_profile_files_test.cc"],
+    deps = [
+        ":retired_profile_files",
+        ":session_handler",
+        "//base:file_util",
+        "//base:system_util",
+        "//engine",
+        "//testing:gunit_main",
+        "//testing:mozctest",
     ],
 )
 

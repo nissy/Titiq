@@ -118,9 +118,9 @@ ends up in them.
 
 `tools/mozcot_verify/verify.zsh --manual` builds the same editor and opens it
 as an ordinary window that takes the keys you type, so a change can be tried
-without installing anything. It starts in hiragana mode with live conversion,
-Zenz and the continuation prediction on. `--manual=name=0,name=1` sets the
-names of a scenario's `config` (for example `--manual=continuation=0`).
+without installing anything. It starts in hiragana mode with live conversion
+and Zenz on. `--manual=name=0,name=1` sets the names of a scenario's `config`
+(for example `--manual=zenz=0`).
 Close the window, press Cmd-Q, or press Ctrl-C in the terminal to finish.
 
 It is the tree's input controller, engine, renderer and Zenz in one process,
@@ -207,7 +207,6 @@ These fields are optional:
 - `suggest` (history, dictionary and realtime suggestions together)
 - `history_suggest`, `dictionary_suggest`, `realtime_conversion` (each kind of suggestion by itself; give all three)
 - `zenz`
-- `continuation` (after a commit, offer how the sentence goes on; needs `zenz`)
 - `live_conversion`
 - `spelling_correction`
 - `learn_typing_corrections`
@@ -247,7 +246,6 @@ Checks look at what the IME means, not at how it is drawn:
 | `correction_window` | | ✓ | The line of the panel that names the correction (in vertical writing, the window below the composition) shows exactly this text (`null`: none). |
 | `list` | | ✓ | `true`: a list (suggestions, or candidates being chosen) is on screen. `false`: none. |
 | `status_tag` | | ✓ | `true`: the state tag is at the end of the reading row, at the height of the display size. `false`: no state tag. |
-| `ghost_text` | | ✓ | The continuation offered after a commit is shown in the ruby window, right above the caret, with exactly this text (`null`: no ruby window is shown). |
 | `ruby` | | ✓ | `null` means no ruby window is shown; a string means the ruby window shows exactly that text. |
 | `wrapped` | | ✓ | The composition spans more than one line (`true`) or one line (`false`). |
 | `layout` | | ✓ | Every window is on screen, nothing covers the composition, and the ruby sits next to its first line. |

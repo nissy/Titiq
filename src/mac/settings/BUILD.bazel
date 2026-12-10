@@ -133,6 +133,7 @@ mozc_objc_library(
     module_name = "SettingsTestSession",
     sdk_frameworks = ["Foundation"],
     deps = [
+        "//base:file_util",
         "//base:hash",
         "//base:system_util",
         "//client",
@@ -141,6 +142,7 @@ mozc_objc_library(
         "//ipc:ipc_test_util",
         "//protocol:config_cc_proto",
         "//session:session_server",
+        "//zenz:unix_socket_path",
         "@com_google_protobuf//:differencer",
         "@com_google_protobuf//:json",
     ],

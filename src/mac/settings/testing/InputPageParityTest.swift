@@ -69,14 +69,17 @@ extension InputPageParityTest {
         return window.contentView.map(descendants) ?? []
     }
     private func element(_ key: String) throws -> AnyObject {
-        func search(_ item: AnyObject) -> AnyObject? {
+        try XCTUnwrap(search(key), key)
+    }
+    private func search(_ key: String) -> AnyObject? {
+        func find(_ item: AnyObject) -> AnyObject? {
             if item.accessibilityIdentifier?() == key || item.accessibilityLabel?() == key { return item }
             for child in item.accessibilityChildren?() ?? [] {
-                if let match = search(child as AnyObject) { return match }
+                if let match = find(child as AnyObject) { return match }
             }
             return nil
         }
-        return try XCTUnwrap(search(try XCTUnwrap(window.contentView)), key)
+        return window.contentView.flatMap { find($0) }
     }
     private func press(_ key: String) throws {
         // The pages are shown without the window around them: 適用 saves, and
@@ -156,15 +159,12 @@ extension InputPageParityTest {
         // Host the complete page so its off-screen SwiftUI controls can be operated together.
         open(store)
         let minLength = try field("Zenz 補正開始の最小文字数")
-        try press("use_zenz_live_correction")
-        XCTAssertFalse(minLength.isEnabled)
-        // Everything of Zenz correction waits for it to be turned on.
-        XCTAssertFalse(try field("プロファイル").isEnabled)
-        try press("use_zenz_live_correction")
+        // Zenz is always on: nothing turns it off, and its settings are always there.
+        XCTAssertNil(search("use_zenz_live_correction"))
+        XCTAssertTrue(try field("プロファイル").isEnabled)
         try press("use_auto_conversion")
         XCTAssertFalse(store.bool("use_live_conversion"))
         // Zenz checks on Space when live conversion is off, so it stays usable.
-        XCTAssertEqual(try element("use_zenz_live_correction").isAccessibilityEnabled?(), true)
         XCTAssertTrue(minLength.isEnabled)
         XCTAssertEqual(try element("show_candidate_window_on_initial_conversion").isAccessibilityEnabled?(), true)
         try press("auto_conversion_key.0")

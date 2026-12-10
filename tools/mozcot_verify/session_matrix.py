@@ -42,13 +42,11 @@ T = '\t'
 CONFIG_FIELDS = {
     'suggest': ['use_history_suggest', 'use_dictionary_suggest', 'use_realtime_conversion'],
     'zenz': ['use_zenz_live_correction'],
-    'continuation': ['use_zenz_continuation_prediction'],
     'live_conversion': ['use_live_conversion'],
     'spelling_correction': ['use_spelling_correction'],
     'learn_typing_corrections': ['learn_typing_corrections'],
 }
-DISPLAY_ONLY = {'mistyped', 'correction_window', 'ruby', 'layout', 'wrapped', 'text', 'text_suffix',
-                'ghost_text'}
+DISPLAY_ONLY = {'mistyped', 'correction_window', 'ruby', 'layout', 'wrapped', 'text', 'text_suffix'}
 # zenz_live_correction_debug values that mean Zenz never ran (as the LiveEditor
 # reads them).
 ZENZ_TRANSPORT_FAILURES = ('socket_', 'pipe_', 'scorer_', 'invalid_', 'zenz_client_',

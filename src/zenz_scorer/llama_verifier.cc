@@ -30,66 +30,12 @@ namespace mozc {
 namespace zenz_scorer {
 namespace {
 
-// As llama-server's client (llama_http_client.cc).
-constexpr uint32_t kDefaultGenerateTimeoutMsec = 5000;
-constexpr uint32_t kMinGenerateTimeoutMsec = 50;
-constexpr uint32_t kMaxGenerateTimeoutMsec = 30000;
-constexpr uint32_t kMaxGenerateChars = 256;
-
-// The markers that end a generated text, as llama-server's stop list
-// (zenz_scorer/llama_http_client.cc): the prompt's private-use field marks
-// (U+EE00..U+EE0F) and line ends. Cuts `text` at the first one.
-bool CutAtStopMarker(std::string* text) {
-  size_t end = std::string::npos;
-  for (size_t i = 0; i < text->size(); ++i) {
-    const unsigned char c = (*text)[i];
-    if (c == '\n' || c == '\r') {
-      end = i;
-      break;
-    }
-    // U+EE00..U+EE0F: EE B8 80..8F.
-    if (c == 0xEE && i + 2 < text->size() &&
-        static_cast<unsigned char>((*text)[i + 1]) == 0xB8 &&
-        (static_cast<unsigned char>((*text)[i + 2]) & 0xF0) == 0x80) {
-      end = i;
-      break;
-    }
-  }
-  if (end == std::string::npos) {
-    return false;
-  }
-  text->resize(end);
-  return true;
-}
-
 int CountChars(std::string_view text) {
   int n = 0;
   for (const char c : text) {
     n += (static_cast<unsigned char>(c) & 0xC0) != 0x80;
   }
   return n;
-}
-
-// Trims ASCII white space and keeps at most `max_chars` characters.
-void TrimToChars(std::string* text, size_t max_chars) {
-  size_t begin = 0, end = text->size();
-  while (begin < end && ((*text)[begin] == ' ' || (*text)[begin] == '\t')) {
-    ++begin;
-  }
-  while (end > begin && ((*text)[end - 1] == ' ' || (*text)[end - 1] == '\t')) {
-    --end;
-  }
-  *text = text->substr(begin, end - begin);
-  size_t chars = 0;
-  for (size_t i = 0; i < text->size(); ++i) {
-    if ((static_cast<unsigned char>((*text)[i]) & 0xC0) != 0x80) {
-      if (chars == max_chars) {
-        text->resize(i);
-        return;
-      }
-      ++chars;
-    }
-  }
 }
 
 void QuietLog(ggml_log_level level, const char* text, void*) {
@@ -659,77 +605,6 @@ bool LlamaVerifier::Verify(std::string_view prompt, std::string_view target,
   return true;
 }
 
-bool LlamaVerifier::Generate(std::string_view prompt, int max_tokens,
-                             size_t max_chars,
-                             std::chrono::steady_clock::time_point deadline,
-                             std::string* text, LlamaVerifierStats* stats,
-                             std::string* error) {
-  text->clear();
-  if (context_ == nullptr) {
-    *error = "verifier_not_loaded";
-    return false;
-  }
-  std::vector<int32_t> all;
-  // Room is kept for at least one written token.
-  PromptCut cut;
-  if (!TokenizeToFit(prompt, 1, &all, &cut, error)) {
-    return false;
-  }
-  const size_t prompt_size = all.size();
-  const llama_vocab* vocab = llama_model_get_vocab(model_);
-  const auto began = std::chrono::steady_clock::now();
-  size_t reused = 0;
-  if (!Extend(all, prompt_size - 1, &reused, error)) {
-    return false;
-  }
-  // As llama-server with temperature 0: the most likely token each time,
-  // until the end of the text, a control token or a stop marker.
-  bool ended = false;
-  for (int i = 0; i < max_tokens; ++i) {
-    if (std::chrono::steady_clock::now() >= deadline) {
-      *error = "generation_timeout";
-      return false;
-    }
-    const std::vector<float>& row = rows_[all.size() - 1];
-    const int32_t next = static_cast<int32_t>(
-        std::max_element(row.begin(), row.end()) - row.begin());
-    if (llama_vocab_is_eog(vocab, next) || llama_vocab_is_control(vocab, next) ||
-        std::find(end_tokens_.begin(), end_tokens_.end(), next) !=
-            end_tokens_.end()) {
-      ended = true;
-      break;
-    }
-    text->append(Piece(next));
-    if (CutAtStopMarker(text) ||
-        static_cast<size_t>(CountChars(*text)) > max_chars ||
-        all.size() + 1 >= static_cast<size_t>(options_.context_size)) {
-      ended = true;
-      break;
-    }
-    all.push_back(next);
-    if (!Extend(all, all.size() - 1, &reused, error)) {
-      return false;
-    }
-  }
-  (void)ended;
-  TrimToChars(text, max_chars);
-  if (stats != nullptr) {
-    stats->prompt_tokens = static_cast<int>(prompt_size);
-    stats->target_tokens = static_cast<int>(all.size() - prompt_size);
-    stats->gpu = on_gpu_;
-    stats->context_steps_dropped = static_cast<int>(cut.context_steps);
-    stats->conditions_dropped = static_cast<int>(cut.conditions);
-    stats->decode_usec = std::chrono::duration_cast<std::chrono::microseconds>(
-                             std::chrono::steady_clock::now() - began)
-                             .count();
-  }
-  if (text->empty()) {
-    *error = "empty_content";
-    return false;
-  }
-  return true;
-}
-
 namespace {
 
 // The answer's figures for what of the prompt gave way to fit the window
@@ -800,14 +675,14 @@ class ScopedStopOnPeerClose final {
 }  // namespace
 
 PosixZenzBackend CreateLlamaVerifyBackend(
-    std::shared_ptr<LlamaVerifier> verifier, int n_predict,
+    std::shared_ptr<LlamaVerifier> verifier,
     std::chrono::steady_clock::duration load_retry_interval) {
   struct LoadFailure {
     std::optional<std::chrono::steady_clock::time_point> at;
     std::string error;
   };
   auto failure = std::make_shared<LoadFailure>();
-  return [verifier, n_predict, load_retry_interval, failure](
+  return [verifier, load_retry_interval, failure](
              const PosixZenzRequest& request) -> PosixZenzResponse {
     PosixZenzResponse response;
     response.status = ::mozc::zenz::kZenzWireStatusError;
@@ -827,39 +702,14 @@ PosixZenzBackend CreateLlamaVerifyBackend(
       }
       failure->at.reset();
     }
+    // Only sentence checks are asked of this scorer.
+    if (!request.verify) {
+      response.debug = "unsupported_request";
+      return response;
+    }
     // A client that gave up is not answered: a newer request waits.
     ScopedStopOnPeerClose stop_on_close(*verifier, request.peer_fd);
     LlamaVerifierStats stats;
-    if (!request.verify) {
-      // Continuation prediction: what follows the prompt.
-      const uint32_t timeout_msec = std::clamp<uint32_t>(
-          request.timeout_msec == 0 ? kDefaultGenerateTimeoutMsec
-                                    : request.timeout_msec,
-          kMinGenerateTimeoutMsec, kMaxGenerateTimeoutMsec);
-      const size_t max_chars = std::clamp<uint32_t>(
-          request.max_output_chars == 0 ? kMaxGenerateChars
-                                        : request.max_output_chars,
-          1, kMaxGenerateChars);
-      const int max_tokens =
-          std::max(4, std::min(n_predict, static_cast<int>(max_chars)));
-      std::string text;
-      if (!verifier->Generate(request.prompt, max_tokens, max_chars,
-                              std::chrono::steady_clock::now() +
-                                  std::chrono::milliseconds(timeout_msec),
-                              &text, &stats, &error)) {
-        response.debug = error;
-        return response;
-      }
-      response.value = std::move(text);
-      response.status = ::mozc::zenz::kZenzWireStatusOk;
-      response.debug = "generate prompt_tokens=" +
-                       std::to_string(stats.prompt_tokens) +
-                       " tokens=" + std::to_string(stats.target_tokens) +
-                       " decode_us=" + std::to_string(stats.decode_usec) +
-                       (stats.gpu ? " device=gpu" : " device=cpu") +
-                       PromptCutStats(stats);
-      return response;
-    }
     std::vector<::mozc::zenz::ZenzTokenInfo> tokens;
     if (!verifier->Verify(request.prompt, request.verify_target, &tokens,
                           &stats, &error)) {

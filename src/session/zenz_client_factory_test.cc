@@ -77,6 +77,19 @@ TEST(ZenzClientFactoryTest, CreatesCurrentPlatformClient) {
 
 #if defined(__APPLE__) && TARGET_OS_OSX
 
+// The converter starts the scorer bundled in its server directory. In the
+// pre-install checkers' build that directory is still the installed IME's, so
+// the converter starts none: the checkers start their own scorers.
+TEST(ZenzClientFactoryTest, LaunchesOnlyTheBundledScorer) {
+#if defined(MOZCOT_VERIFY_INSTANCE)
+  EXPECT_EQ(internal::GetMacZenzScorerLaunchPath(), "");
+#else   // MOZCOT_VERIFY_INSTANCE
+  EXPECT_EQ(internal::GetMacZenzScorerLaunchPath(),
+            FileUtil::JoinPath({SystemUtil::GetServerDirectory(),
+                                "ZenzRuntime", "mozc_zenz_scorer"}));
+#endif  // MOZCOT_VERIFY_INSTANCE
+}
+
 // The installed IME's scorer must be out of reach of every test. gtest_main
 // moves the socket away from the installed scorer's endpoint and points the
 // server directory to one that does not exist, so a conversion with nothing

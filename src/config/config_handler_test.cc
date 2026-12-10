@@ -1111,6 +1111,31 @@ TEST_F(ConfigHandlerTest, PunctuationConversionOverridesLiveConversion) {
   EXPECT_TRUE(output.use_zenz_live_correction());
 }
 
+// The settings could turn Zenz off as field 1003. That field is not read
+// any more: Zenz is on after the update.
+TEST_F(ConfigHandlerTest, ZenzOffOfEarlierSettingsIsNotRead) {
+  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
+  const std::string config_file =
+      FileUtil::JoinPath(temp_dir.path(), "zenz_off_of_earlier_settings.db");
+  ASSERT_OK(FileUtil::UnlinkIfExists(config_file));
+  ConfigHandler::SetConfigFileNameForTesting(config_file);
+
+  Config input;
+  input.set_use_live_conversion(false);
+  std::string stored = input.SerializeAsString();
+  // Field 1003, varint, false.
+  stored += std::string("\xd8\x3e\x00", 3);
+  {
+    std::ofstream ofs(config_file, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(ofs);
+    ofs << stored;
+  }
+  ConfigHandler::Reload();
+  const Config output = ConfigHandler::GetCopiedConfig();
+  EXPECT_FALSE(output.use_live_conversion());
+  EXPECT_TRUE(output.use_zenz_live_correction());
+}
+
 TEST_F(ConfigHandlerTest, PunctuationConversionNormalizesLegacyConfigOnReload) {
   TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
   const std::string config_file =

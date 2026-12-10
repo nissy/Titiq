@@ -121,8 +121,6 @@ class DirectClient : public mozc::client::Client {
     *c.mutable_input()->mutable_context() = context;
     const bool ok = session_->SendKey(&c);
     *output = c.output();
-    if (output->has_zenz_continuation())
-      g_log << "  < continuation \"" << output->zenz_continuation() << "\"" << std::endl;
     return ok;
   }
   // The controller asks this before each key when Zenz is on. Without it the
@@ -166,11 +164,6 @@ class ObservedRenderer : public mozc::renderer::mac::CandidateController {
   bool ExecCommand(const RendererCommand &command) override {
     g_last = command;
     ++g_renders;
-    if (command.has_ghost_text()) {
-      const auto &r = command.ghost_text().caret_rectangle();
-      g_log << "  > ghost text \"" << command.ghost_text().text() << "\" at " << r.left() << ","
-            << r.top() << "," << r.right() << "," << r.bottom() << std::endl;
-    }
     // As the renderer server does: the style follows the config and the
     // appearance (light or dark) at each update.
     if (command.type() == RendererCommand::UPDATE) {
@@ -644,26 +637,6 @@ void RunChecks(NSDictionary *want, const std::string &label) {
         Expect(shown && got == Str(v), at + "correction window shows " + Str(v),
                shown ? got : "window hidden");
       }
-    } else if (k == "ghost_text") {
-      // The continuation offered after a commit, in the ruby window. Its
-      // place is checked with it: it sits right below the caret (above it
-      // only at the bottom of the screen, which no scenario reaches).
-      const std::string got = Str(ruby_text.string);
-      if (v == NSNull.null) {
-        // While composing, the ruby window holds the reading instead.
-        Expect(ruby == nil || g_editor.markedRange.length > 0, at + "no ghost text", got);
-      } else {
-        const NSRect caret = [g_editor firstRectForCharacterRange:g_editor.selectedRange
-                                                      actualRange:nullptr];
-        const double gap = NSMinY(caret) - NSMaxY(ruby.frame);
-        const bool placed = ruby && g_editor.markedRange.length == 0 && gap >= -1 &&
-                            gap <= look::kMaxRubyGap && NSMinX(ruby.frame) <= NSMinX(caret) &&
-                            NSMaxX(ruby.frame) > NSMinX(caret);
-        Expect(placed && got == Str(v), at + "ghost text below the caret is " + Str(v),
-               !ruby ? "no ruby window"
-                     : got + " at " + Str(NSStringFromRect(ruby.frame)) + ", caret " +
-                           Str(NSStringFromRect(caret)));
-      }
     } else if (k == "mistyped") {
       // Judged by meaning (which kana the ruby marks), not by the drawing
       // style, so a restyle needs no change here.
@@ -842,8 +815,6 @@ void ApplyConfig(NSDictionary *c) {
       g_config.set_use_realtime_conversion(on);
     } else if (k == "zenz") {
       g_config.set_use_zenz_live_correction(on);
-    } else if (k == "continuation") {
-      g_config.set_use_zenz_continuation_prediction(on);
     } else if (k == "live_conversion") {
       g_config.set_use_live_conversion(on);
     } else if (k == "spelling_correction") {
@@ -1138,7 +1109,6 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
     if (!no_zenz.empty()) {
       std::cout << "Zenz is off: " << no_zenz << std::endl;
       g_config.set_use_zenz_live_correction(false);
-      g_config.set_use_zenz_continuation_prediction(false);
     }
   }
   mozc::config::ConfigHandler::SetConfig(g_config);
@@ -1271,12 +1241,12 @@ int main(int argc, char **argv) {
     const std::string jobs_flag = Flag(argc, argv, "jobs");
     const int jobs = jobs_flag.empty() ? 1 : std::atoi(jobs_flag.c_str());
     // --manual=1 opens the editor for typing by hand. --config=name=0,name=1
-    // sets the same names as a scenario's "config"; Zenz and the
-    // continuation prediction are on unless turned off there.
+    // sets the same names as a scenario's "config"; Zenz is on unless turned
+    // off there.
     g_manual = !Flag(argc, argv, "manual").empty();
     if (g_manual && !out.empty()) {
       NSMutableDictionary *config =
-          [@{@"zenz" : @YES, @"continuation" : @YES} mutableCopy];
+          [@{@"zenz" : @YES} mutableCopy];
       for (NSString *pair in [NS(Flag(argc, argv, "config")) componentsSeparatedByString:@","]) {
         NSArray<NSString *> *kv = [pair componentsSeparatedByString:@"="];
         if (kv.count == 2) config[kv[0]] = @(kv[1].boolValue);
