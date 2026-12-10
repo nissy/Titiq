@@ -55,6 +55,7 @@
 #include "dictionary/user_dictionary.h"
 #include "engine/data_loader.h"
 #include "engine/dictionary_cost_response.h"
+#include "engine/zenz_rejection_store.h"
 #include "engine/minimal_converter.h"
 #include "engine/modules.h"
 #include "engine/supplemental_model_interface.h"
@@ -235,6 +236,8 @@ bool Engine::ClearUserHistory() {
     history.ClearTypingCorrections();
     history.AsyncSave();
   }
+  // The changes of Zenz's that the user turned down are learning too.
+  engine::ZenzRejectionStore::Instance().Clear();
   return true;
 }
 

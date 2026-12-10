@@ -231,6 +231,7 @@ mozc_cc_library(
     deps = [
         ":data_loader",
         ":dictionary_cost_response",
+        ":zenz_rejection_store",
         ":engine_converter",
         ":engine_converter_interface",
         ":engine_interface",
@@ -517,6 +518,35 @@ mozc_cc_library(
         "//base:system_util",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_library(
+    name = "zenz_rejection_store",
+    srcs = ["zenz_rejection_store.cc"],
+    hdrs = ["zenz_rejection_store.h"],
+    visibility = [
+        "//engine:__pkg__",
+        "//session:__pkg__",
+    ],
+    deps = [
+        "//base:file_util",
+        "//base:system_util",
+        "//base:util",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_test(
+    name = "zenz_rejection_store_test",
+    size = "small",
+    srcs = ["zenz_rejection_store_test.cc"],
+    deps = [
+        ":zenz_rejection_store",
+        "//base:file_util",
+        "//base/file:temp_dir",
+        "//testing:gunit_main",
     ],
 )
 
