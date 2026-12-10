@@ -82,15 +82,11 @@ TEST_F(RendererStyleConfigTest, DisplaysFollowTheirFeatures) {
   stored.set_show_live_correction_window(false);
   for (const bool live : {false, true}) {
     for (const bool zenz : {false, true}) {
-      for (const bool shown : {false, true}) {
-        stored.set_use_live_conversion(live);
-        stored.set_use_zenz_live_correction(zenz);
-        stored.set_show_conversion_status_indicator(shown);
-        const Config design = ApplyInputPanelDesign(stored);
-        EXPECT_TRUE(design.show_live_conversion_ruby_window());
-        EXPECT_TRUE(design.show_live_correction_window());
-        EXPECT_EQ(live && zenz, design.show_conversion_status_indicator());
-      }
+      stored.set_use_live_conversion(live);
+      stored.set_use_zenz_live_correction(zenz);
+      const Config design = ApplyInputPanelDesign(stored);
+      EXPECT_TRUE(design.show_live_conversion_ruby_window());
+      EXPECT_TRUE(design.show_live_correction_window());
     }
   }
 }

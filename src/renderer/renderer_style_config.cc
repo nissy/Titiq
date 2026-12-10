@@ -424,8 +424,6 @@ config::Config ApplyInputPanelDesign(const config::Config& stored) {
   // A display follows its feature.
   design.set_show_live_conversion_ruby_window(true);
   design.set_show_live_correction_window(true);
-  design.set_show_conversion_status_indicator(stored.use_live_conversion() &&
-                                              stored.use_zenz_live_correction());
   return design;
 }
 

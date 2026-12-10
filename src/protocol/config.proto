@@ -859,13 +859,13 @@ message Config {
   optional WindowsImeIconStyle windows_ime_icon_style = 163
       [default = WINDOWS_IME_ICON_DEFAULT];
 
-  // The conversion status tag (removed): its style is no longer read.
+  // The conversion status tag (removed): whether it was shown, and its
+  // style, are no longer read.
   // Field numbers are Mozcot-specific and must never be reused.
+  reserved 1045;
+  reserved "show_conversion_status_indicator";
   reserved 1046;
   reserved "conversion_status_indicator_style";
-  // Enabled by default only when the setting is absent. An explicitly saved
-  // false value continues to be honored for existing user configurations.
-  optional bool show_conversion_status_indicator = 1045 [default = true];
 
   //////////////////////////////////////////////////////////////
   //
