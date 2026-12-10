@@ -184,7 +184,7 @@ if (( run_session )); then
   print "== session scenarios (${session_file:t})" | tee -a $summary
   $python -I $HERE/session_matrix.py --binary=$SESSION_BIN --scenarios=$session_file \
     --out=$RUN/session ${session_only:+--only=$session_only} \
-    ${zenz_runtime:+--zenz_runtime=$zenz_runtime} 2>&1 | tee -a $summary || rc=1
+    ${zenz_runtime:+--zenz_runtime=$zenz_runtime} --trace 2>&1 | tee -a $summary || rc=1
   print | tee -a $summary
 fi
 if (( run_editor )); then
@@ -197,7 +197,7 @@ if (( run_editor )); then
   fi
   print "== LiveEditor scenarios (${editor_file:t})" | tee -a $summary
   $EDITOR_BIN --scenarios=$editor_file --out=$RUN/editor ${editor_only:+--only=$editor_only} \
-    --zenz_runtime=$zenz_runtime --jobs=$jobs 2>&1 \
+    --zenz_runtime=$zenz_runtime --jobs=$jobs --trace=1 2>&1 \
     | tee -a $summary || rc=1
   print | tee -a $summary
 fi

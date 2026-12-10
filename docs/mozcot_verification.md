@@ -60,8 +60,13 @@ kept. Each run holds:
 - For a scenario that requires Zenz, also `zenz_trace.log` beside its result:
   the session's Zenz trace (when each check starts, what it is asked, what
   comes back and what is dropped, with times in microseconds and without the
-  typed text). In `editor/<scenario>/`, `scorer.log` is that scenario's
-  scorer's stderr; in `session/`, `scorer-<slot>.log` is each slot's.
+  typed text). In `editor/<scenario>/`, the LiveEditor adds its own steps
+  (`[qa] --- <label>`), checks (`[qa] check #<n> ok|FAIL`, numbered as in
+  `result.json`) and editor calls (`[qa] setMarkedText chars=<n>`) on the same
+  clock, so they read in one order with Zenz's lines. `scorer.log` is that
+  scenario's scorer's stderr; in `session/`, `scorer-<slot>.log` is each
+  slot's. Only verify.zsh turns the trace on (`--trace`); the measurements do
+  not.
 
 The records of failed and skipped cases outlive the last 5 runs: after each
 run, `tools/mozcot_verify/keep_failures.py` copies them to

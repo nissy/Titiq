@@ -11,7 +11,7 @@ skipped here. Each scenario runs with an empty temporary profile.
 
   session_matrix.py --binary=<session_handler_main> --scenarios=<file.json>
                     --out=<dir> [--only=a,b] [--jobs=N]
-                    [--zenz_runtime=<dir with mozc_zenz_scorer>]
+                    [--zenz_runtime=<dir with mozc_zenz_scorer>] [--trace]
   session_matrix.py --list --scenarios=<file.json>
 
 --jobs=N (1 to 8, default 4) runs N scenarios side by side. With
@@ -19,9 +19,10 @@ skipped here. Each scenario runs with an empty temporary profile.
 the N slots starts its own scorer once and keeps it for the whole run, on the
 slot's own socket (MOZCOT_VERIFY_ZENZ_SLOT, as live_editor_qa --jobs does);
 without it, scenarios that require Zenz are skipped. Every scenario writes
-<out>/<name>/result.json with what each check saw; one that requires Zenz
-also writes the session's Zenz trace, <out>/<name>/zenz_trace.log, and each
-slot's scorer writes <out>/scorer-<slot>.log.
+<out>/<name>/result.json with what each check saw, and each slot's scorer
+writes <out>/scorer-<slot>.log. With --trace (verify.zsh gives it, the
+measurements do not), a scenario that requires Zenz also writes the session's
+Zenz trace, <out>/<name>/zenz_trace.log.
 
 --list prints every scenario name of the file, variants expanded, one per
 line. verify.zsh uses it to send each --only name to the file that has it;
@@ -185,7 +186,7 @@ def write_result(case_dir, name, status, checks, reason=''):
       ensure_ascii=False, indent=1))
 
 
-def run(scenario, binary, out, slot=None):
+def run(scenario, binary, out, slot=None, trace=False):
   name = scenario['name']
   case_dir = out / name
   case_dir.mkdir(parents=True)
@@ -201,6 +202,7 @@ def run(scenario, binary, out, slot=None):
   env = dict(os.environ)
   if slot is not None:
     env['MOZCOT_VERIFY_ZENZ_SLOT'] = str(slot)
+  if slot is not None and trace:
     # The session's Zenz trace (session/session.cc, checker builds only), as
     # the LiveEditor keeps it.
     env['MOZCOT_VERIFY_ZENZ_TRACE'] = str((case_dir / 'zenz_trace.log').resolve())
@@ -291,6 +293,7 @@ def main():
   ap.add_argument('--list', action='store_true')
   ap.add_argument('--jobs', type=int, default=4, choices=range(1, 9))
   ap.add_argument('--zenz_runtime', default='')
+  ap.add_argument('--trace', action='store_true')
   args = ap.parse_args()
   if args.list:
     for s in expand_variants(json.loads(Path(args.scenarios).read_text())):
@@ -318,7 +321,7 @@ def main():
   def run_in_slot(scenario):
     slot = slots.get()
     try:
-      return run(scenario, args.binary, out, slot if scorers else None)
+      return run(scenario, args.binary, out, slot if scorers else None, args.trace)
     finally:
       slots.put(slot)
 
