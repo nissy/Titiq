@@ -296,9 +296,9 @@ TEST(ZenzVerifyFixerTest, ReadingDigitsThatFailsConvertsWithWhatWasRead) {
   EXPECT_EQ(step.text, "20");
 }
 
-// The check after a fix failing keeps the fixed sentence, which Zenz has not
-// checked yet (see Stop::kFailed).
-TEST(ZenzVerifyFixerTest, KeepsTheFixedSentenceWhenTheCheckAfterItFails) {
+// The check after a fix failing leaves Mozc's sentence: Zenz has not checked
+// the fixed one (see Stop::kFailed).
+TEST(ZenzVerifyFixerTest, KeepsMozcsSentenceWhenTheCheckAfterAFixFails) {
   ZenzVerifyFixer fixer("今日は飴", 1.0f);
   fixer.OnVerified(std::vector<ZenzTokenInfo>{
       Token("今日", -0.1f, {{"今日", -0.1f}}),
@@ -310,8 +310,8 @@ TEST(ZenzVerifyFixerTest, KeepsTheFixedSentenceWhenTheCheckAfterItFails) {
   ASSERT_EQ(fixer.NextStep().kind, Kind::kVerify);
   fixer.OnVerified(std::nullopt);
   EXPECT_EQ(fixer.stop(), Stop::kFailed);
-  EXPECT_EQ(fixer.sentence(), "今日は雨");
-  EXPECT_EQ(fixer.prefix(), "今日は雨");
+  EXPECT_EQ(fixer.sentence(), "今日は飴");
+  EXPECT_EQ(fixer.prefix(), "");
   EXPECT_EQ(fixer.fixes(), 1);
   EXPECT_EQ(fixer.verifies(), 1);
 }

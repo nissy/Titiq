@@ -19886,6 +19886,87 @@ TEST_F(SessionTest, ZenzVerifyKeepsMozcWhenZenzAgrees) {
             "zenz_verify_mozc_stands");
 }
 
+// Mozc's あい|う絵お, 絵 the user's word, and Zenz's fix along 愛: the fix is
+// taken only if it keeps 絵 as the user's word in its place; the same
+// character elsewhere is not the user's word.
+TEST_F(SessionTest, ZenzVerifyKeepsTheUsersWordInItsPlace) {
+  auto fix_with_users_word = [&](bool fix_keeps_the_word) -> std::string {
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer session_peer(session);
+    InitSessionToPrecomposition(&session);
+
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_live_conversion(true);
+    config.set_use_zenz_live_correction(true);
+    session.SetConfig(config);
+    SetLongLiveConversion(&session_peer, 1);
+    session_peer.live_conversion_value_() = "あいう絵お";
+    session_peer.live_conversion_preedit_output_().mutable_segment(0)->set_value(
+        "あいう絵お");
+
+    auto add = [](Segments* segments, absl::string_view key,
+                  absl::string_view value, absl::string_view content_key,
+                  absl::string_view content_value, bool user) {
+      Segment* segment = segments->add_segment();
+      segment->set_key(key);
+      converter::Candidate* candidate = segment->add_candidate();
+      candidate->key = std::string(key);
+      candidate->value = std::string(value);
+      candidate->content_key = std::string(content_key);
+      candidate->content_value = std::string(content_value);
+      if (user) {
+        candidate->attributes = converter::Attribute::USER_DICTIONARY;
+      }
+    };
+    Segments mozc;
+    add(&mozc, "あい", "あい", "あい", "あい", false);
+    add(&mozc, "うえお", "う絵お", "え", "絵", true);
+
+    commands::Command command;
+    if (!session_peer.MaybeScheduleZenzLiveCorrection(&command)) {
+      return "not scheduled";
+    }
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+    EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+        .WillRepeatedly([&](const ConversionRequest&,
+                            const SurfacePrefixConstraint& constraint,
+                            Segments* segments, SurfacePrefixOutcome* outcome) {
+          EXPECT_EQ(constraint.prefix, "愛");
+          segments->clear_conversion_segments();
+          if (fix_keeps_the_word) {
+            add(segments, "あい", "愛い", "あい", "愛い", false);
+            add(segments, "うえお", "う絵お", "え", "絵", true);
+          } else {
+            // 絵 is no longer the user's word; a 絵 of the system's elsewhere.
+            add(segments, "あいうえお", "愛い絵うお", "あいうえお", "愛い絵うお",
+                false);
+          }
+          *outcome = SurfacePrefixOutcome::kApplied;
+          return true;
+        });
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+        std::make_unique<ZenzVerifyAnswerClient>(calls));
+    commands::SessionCommand next = command.output().callback().session_command();
+    EXPECT_TRUE(SendZenzSessionCallback(&session, next, &command));
+    for (int i = 0; i < 100 && command.output().has_callback(); ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      next = command.output().callback().session_command();
+      EXPECT_TRUE(SendZenzSessionCallback(&session, next, &command));
+    }
+    if (!session_peer.zenz_live_value_().empty()) {
+      return session_peer.zenz_live_value_();
+    }
+    return command.output().zenz_live_correction_debug();
+  };
+  EXPECT_EQ(fix_with_users_word(true), "愛いう絵お");
+  EXPECT_EQ(fix_with_users_word(false), "zenz_verify_user_word_changed");
+}
+
 TEST_F(SessionTest, ZenzVerifyOnSpaceShowsTheFixedConversion) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);

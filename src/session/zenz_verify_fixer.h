@@ -70,8 +70,8 @@ class ZenzVerifyFixer {
     kNoPath,
     kKeptWord,
     kScoreWorse,
-    // The check could not be had: the sentence the checks so far gave
-    // stays (Mozc's sentence when the first check fails, else the last fix).
+    // A check could not be had: Mozc's sentence stays, even after a fix,
+    // since the fixed sentence was not checked.
     kFailed,
   };
 

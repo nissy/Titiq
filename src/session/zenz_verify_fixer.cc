@@ -235,7 +235,10 @@ void ZenzVerifyFixer::OnVerified(
     return;
   }
   if (!tokens.has_value() || tokens->empty()) {
-    // Keep what the checks so far gave.
+    // The sentence is not checked: only checked text is shown, and a fix
+    // stands only if its own check finds it better. Mozc's sentence stays.
+    sentence_ = original_;
+    prefix_.clear();
     Finish(Stop::kFailed);
     return;
   }

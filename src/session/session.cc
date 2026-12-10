@@ -523,6 +523,59 @@ std::vector<std::pair<size_t, size_t>> ZenzVerifyProtectedRanges(
   return ranges;
 }
 
+// ZenzVerifyProtectedRanges() as (where the word starts in
+// ReadingOfConversion() (bytes), the word). A user's word is placed by its
+// segment, and in the segment by its content word when it is not the whole
+// segment (see UserWordRange()).
+std::vector<std::pair<size_t, std::string>> ZenzVerifyProtectedWords(
+    const engine::ConversionForCheck& conversion) {
+  const std::vector<std::pair<size_t, size_t>> ranges =
+      ZenzVerifyProtectedRanges(conversion);
+  std::vector<std::pair<size_t, std::string>> words;
+  words.reserve(ranges.size());
+  for (size_t i = 0; i < ranges.size(); ++i) {
+    const auto [first, second] = ranges[i];
+    std::optional<size_t> key_offset;
+    if (i < conversion.user_ranges.size()) {
+      size_t chars = 0;
+      size_t offset = 0;
+      for (const engine::ConversionForCheck::Segment& segment :
+           conversion.segments) {
+        const absl::string_view reading =
+            segment.reading.empty() ? segment.key : segment.reading;
+        const size_t length = Util::CharsLen(segment.value);
+        if (first < chars + length) {
+          if (first > chars && !segment.content_key.empty()) {
+            const size_t at = reading.find(segment.content_key);
+            if (at != absl::string_view::npos) {
+              offset += at;
+            }
+          }
+          key_offset = offset;
+          break;
+        }
+        chars += length;
+        offset += reading.size();
+      }
+    } else {
+      for (const converter::ProperNounSpan& name : conversion.proper_nouns) {
+        if (name.value_offset <= conversion.value.size() &&
+            Util::CharsLen(absl::string_view(conversion.value)
+                               .substr(0, name.value_offset)) == first) {
+          key_offset = name.key_offset;
+          break;
+        }
+      }
+    }
+    if (key_offset.has_value()) {
+      words.emplace_back(*key_offset,
+                         std::string(Util::Utf8SubString(
+                             conversion.value, first, second - first)));
+    }
+  }
+  return words;
+}
+
 size_t GetLiveConversionMinKeyLength(const config::Config& config) {
   const uint32_t value = config.has_live_conversion_min_key_length()
                              ? config.live_conversion_min_key_length()
@@ -5817,10 +5870,38 @@ std::optional<std::string> Session::CheckZenzFix(
   if (!key_privacy.allow) {
     return absl::StrCat("key_privacy_", key_privacy.reason);
   }
-  // Every word of the user's that Mozc's text has stays.
-  for (const std::string& word : pending_zenz_live_.user_words) {
-    if (!absl::StrContains(fixed, word)) {
+  // Every word of the user's that Mozc's text has stays, in its place: the
+  // conversion that made the fix has it at the same place in the reading,
+  // not merely its characters somewhere in the text.
+  if (!pending_zenz_live_.user_words.empty()) {
+    if (!pending_zenz_live_.verify_fixer.has_value()) {
       return "zenz_verify_user_word_changed";
+    }
+    const std::optional<engine::ConversionForCheck> mozc =
+        context_->converter().ConvertForCheck(
+            context_->composer(), context_->client_context(),
+            pending_zenz_live_.preferences, nullptr, nullptr);
+    SurfacePrefixConstraint constraint;
+    constraint.prefix = pending_zenz_live_.verify_fixer->prefix();
+    constraint.keep_kanji_words = pending_zenz_live_.keep_kanji_words;
+    SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
+    const std::optional<engine::ConversionForCheck> fix =
+        constraint.prefix.empty()
+            ? std::nullopt
+            : context_->converter().ConvertForCheck(
+                  context_->composer(), context_->client_context(),
+                  pending_zenz_live_.preferences, &constraint, &outcome);
+    if (!mozc.has_value() || mozc->value != pending_zenz_live_.mozc_value ||
+        !fix.has_value() || outcome != SurfacePrefixOutcome::kApplied ||
+        fix->value != fixed) {
+      return "zenz_verify_user_word_changed";
+    }
+    const std::vector<std::pair<size_t, std::string>> kept =
+        ZenzVerifyProtectedWords(*fix);
+    for (const auto& word : ZenzVerifyProtectedWords(*mozc)) {
+      if (std::find(kept.begin(), kept.end(), word) == kept.end()) {
+        return "zenz_verify_user_word_changed";
+      }
     }
   }
   // Every typing/spelling correction shown keeps its surface in place.
