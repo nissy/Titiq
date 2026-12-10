@@ -72,8 +72,7 @@ uint32_t SnapInputPanelSizePercent(uint32_t percent);
 // through ApplyInputPanelDesign, elsewhere as stored.
 std::shared_ptr<const config::Config> GetRendererConfig();
 
-// Use the platform-supplied appearance when AUTO is selected. The Qt renderer
-// obtains this from QStyleHints instead of the non-Qt platform API.
+// Use the platform-supplied appearance when AUTO is selected.
 void UpdateRendererStyleFromConfig(SystemColorTheme system_color_theme);
 void UpdateRendererStyleFromConfig();
 

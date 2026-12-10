@@ -38,13 +38,8 @@ BRANDING = "Mozc"
 BAZEL_TOOLS_PREFIX = "@bazel_tools"
 
 LINUX_MOZC_BROWSER_COMMAND = "/usr/bin/xdg-open"
-LINUX_MOZC_ICONS_DIR = "/usr/share/icons/mozcot"
 LINUX_MOZC_SERVER_DIR = "/usr/lib/mozcot"
 LINUX_MOZC_DOCUMENT_DIR = LINUX_MOZC_SERVER_DIR + "/documents"
-IBUS_COMPONENT_DIR = "/usr/share/ibus/component"
-IBUS_MOZC_INSTALL_DIR = "/usr/share/ibus-mozcot"
-IBUS_MOZC_ICON_PATH = IBUS_MOZC_INSTALL_DIR + "/product_icon.png"
-IBUS_MOZC_PATH = "/usr/lib/ibus-mozcot/ibus-engine-mozcot"
 EMACS_MOZC_CLIENT_DIR = "/usr/share/emacs/site-lisp/emacs-mozc"
 EMACS_MOZC_HELPER_DIR = "/usr/bin"
 
@@ -76,11 +71,3 @@ MACOS_CODESIGN_IDENTITY_INSTALLER_RELEASE = "$(MOZCOT_INSTALLER_IDENTITY)"
 # keychain for installer codesign
 MACOS_KEYCHAIN_INSTALLER_TESTING = ""
 MACOS_KEYCHAIN_INSTALLER_RELEASE = "login.keychain-db"
-
-## Qt path for macOS
-# The paths are the default paths of Qt 6.5.2 installed by "make install".
-#
-# If MOZC_QT_PATH env var is specified, it is used for MACOS_QT_PATH instead.
-#
-# For Linux, Qt paths are managed by pkg_config_repository in WORKSPACE.bazel.
-MACOS_QT_PATH = "/usr/local/Qt-6.5.2"

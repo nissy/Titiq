@@ -1,6 +1,7 @@
 # gui
 
-`gui` is the directory of GUI tools for desktop platforms (Linux, macOS and
-Windows).
+`gui` is the directory of the GUI tools for macOS (about, dictionary tool,
+word register, error message, dictionary cost inspector and prelauncher).
 
-GUI tools are implemented with Qt.
+The tools are implemented in Swift in [`mac_tools`](mac_tools). The settings
+app is in [`mac/settings`](../mac/settings).

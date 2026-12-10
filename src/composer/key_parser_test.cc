@@ -223,7 +223,7 @@ TEST(KeyParserTest, Combination) {
 }
 
 TEST(KeyParserTest, GetSpecialKeyString) {
-  // Strings are defined in gui/config_dialog/keybinding_editor.cc
+  // The strings are stored in the user's keymap; keep them stable.
   EXPECT_EQ(KeyEvent::NUM_SPECIALKEYS, 78);
   EXPECT_EQ(KeyParser::GetSpecialKeyString(KeyEvent::ON), "on");
   EXPECT_EQ(KeyParser::GetSpecialKeyString(KeyEvent::OFF), "off");

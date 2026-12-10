@@ -43,7 +43,7 @@ if [[ -z $pkg ]]; then
     output_base=$output_base-vm
   fi
   note "building the package"
-  (cd $SRC_DIR && env -u MOZC_QT_PATH "$bazel" ${=BAZEL_STARTUP_ARGS:-} \
+  (cd $SRC_DIR && "$bazel" ${=BAZEL_STARTUP_ARGS:-} \
     --output_base=$output_base build package \
     --config oss_macos --config release_build \
     --define=MOZCOT_INSTALLABLE=1 --macos_cpus=arm64 \

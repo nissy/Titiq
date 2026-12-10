@@ -49,7 +49,7 @@ as a proof that a malicious or compromised process cannot access the Internet.
   continuous network event trace.
 * **Binary coverage gap:** a successful `codesign`, `otool -L`, or static symbol
   scan does not prove the absence of socket syscalls or dynamically loaded
-  networking code. The source guard does not scan vendored `llama.cpp`, Qt, or
+  networking code. The source guard does not scan vendored `llama.cpp` or
   the full transitive Mozc build graph.
 * **Process coverage:** the package E2E focuses on the packaged Zenz scorer. Before a release, perform an installed `Mozc.app` session test covering
   server, renderer, prelauncher, settings, dictionary tool, upgrade/uninstall,

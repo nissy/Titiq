@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   verify-pinned-runtime:
-    name: Verify Windows/macOS pins, staged EXEs, model and patches
+    name: Verify macOS pins and patches
     runs-on: macos-15
     timeout-minutes: 15
     steps:

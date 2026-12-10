@@ -122,7 +122,7 @@ cmd_build() {
   [[ $identities == *"\"$PKG_IDENTITY"* ]] || die "no certificate \"$PKG_IDENTITY\" in the keychain"
 
   note "building the signed package"
-  (cd $SRC_DIR && env -u MOZC_QT_PATH "$bazel" ${=BAZEL_STARTUP_ARGS:-} build package \
+  (cd $SRC_DIR && "$bazel" ${=BAZEL_STARTUP_ARGS:-} build package \
     --config oss_macos --config release_build \
     --define=MOZCOT_INSTALLABLE=1 --define=macos_zenz_runtime=1 \
     --macos_cpus=x86_64,arm64 \

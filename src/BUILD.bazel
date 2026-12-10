@@ -337,9 +337,7 @@ filegroup(
     srcs = mozc_select(
         android = ["//android/jni:native_libs"],
         default = [],
-        linux = ["//unix:package"],
         macos = ["//mac:package"],
-        windows = ["//win32/installer"],
     ),
 )
 

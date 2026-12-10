@@ -13,7 +13,6 @@ import hashlib
 import json
 import pathlib
 import re
-import struct
 import sys
 from dataclasses import dataclass
 
@@ -37,14 +36,13 @@ def read_lock(root: pathlib.Path) -> dict:
     data = json.loads(filename.read_text(encoding="utf-8-sig"))
     require(type(data) is dict and data.get("schema_version") == 1,
             "unsupported lock schema_version")
-    for platform in ("windows", "macos"):
-        u = data[platform]["upstream"]
-        require(u["repository"] == "https://github.com/ggml-org/llama.cpp.git",
-                f"{platform} upstream repository mismatch")
-        require(bool(u["tag"]) and bool(COMMIT.fullmatch(u["commit"])),
-                f"{platform} invalid source tag/commit")
-        for field in ("patched_vocab_sha256",):
-            require(bool(SHA.fullmatch(data[platform][field])), f"{platform}.{field} invalid")
+    u = data["macos"]["upstream"]
+    require(u["repository"] == "https://github.com/ggml-org/llama.cpp.git",
+            "macos upstream repository mismatch")
+    require(bool(u["tag"]) and bool(COMMIT.fullmatch(u["commit"])),
+            "macos invalid source tag/commit")
+    require(bool(SHA.fullmatch(data["macos"]["patched_vocab_sha256"])),
+            "macos.patched_vocab_sha256 invalid")
     require(bool(SHA.fullmatch(data["macos"]["source_archive_sha256"])),
             "invalid macOS source archive hash")
     for name, p in data["patches"].items():
@@ -53,22 +51,7 @@ def read_lock(root: pathlib.Path) -> dict:
                 "patch path outside allowlist")
     model = data["model"]
     require(bool(SHA.fullmatch(model["sha256"])), "model hash invalid")
-    require(model["windows_file"].startswith("src/win32/installer/zenz_runtime/models/"),
-            "model path outside allowlist")
     require(bool(COMMIT.fullmatch(model["revision"])), "model revision invalid")
-    for arch, machine in (("x64", "0x8664"), ("arm64", "0xAA64")):
-        asset = data["windows"][arch]
-        require(asset["path"] == f"src/win32/installer/zenz_runtime/{arch}/llama-server.exe",
-                f"unexpected Windows {arch} path")
-        require(asset["pe_machine"].lower() == machine.lower(), "invalid PE machine contract")
-        for field in ("sha256", "build_sha256"):
-            require(bool(SHA.fullmatch(asset[field])), f"invalid {arch} {field}")
-        require(isinstance(asset["source_patches"], list) and
-                all(p in data["patches"] for p in asset["source_patches"]),
-                "unknown applied patch")
-    require(data["windows"]["arm64"]["ggml_native"] is False and
-            data["windows"]["arm64"]["ggml_cpu_arm_arch"] == "armv8-a",
-            "ARM64 portability policy changed: requires separate review")
     return data
 
 
@@ -81,34 +64,14 @@ def sha256_file(path: pathlib.Path) -> str:
     return h.hexdigest().upper()
 
 
-def pe_machine(path: pathlib.Path) -> str:
-    with path.open("rb") as f:
-        require(f.read(2) == b"MZ", f"invalid DOS magic: {path}")
-        f.seek(0x3c)
-        pe_offset = struct.unpack("<I", f.read(4))[0]
-        require(0x40 <= pe_offset <= 64 * 1024 * 1024, f"invalid PE offset: {path}")
-        f.seek(pe_offset)
-        require(f.read(4) == b"PE\0\0", f"invalid PE signature: {path}")
-        return f"0x{struct.unpack('<H', f.read(2))[0]:04X}"
-
-
 def validate_assets(root: pathlib.Path, data: dict) -> list[str]:
     out = []
-    for key, asset in (("tokenizer", data["patches"]["tokenizer"]),
-                       ("dual_liveness", data["patches"]["dual_liveness"]),
-                       ("model", {"file": data["model"]["windows_file"],
-                                  "sha256": data["model"]["sha256"]})):
+    # The model is not tracked in Git: stage_model.zsh and the release
+    # package verifier check it against the locked hash (see rules()).
+    for key, asset in data["patches"].items():
         h = sha256_file(root / asset["file"])
         require(h == asset["sha256"].upper(), f"{key} SHA256 mismatch: {h}")
         out.append(f"{key}: {h}")
-    for arch in ("x64", "arm64"):
-        a = data["windows"][arch]
-        path = root / a["path"]
-        h = sha256_file(path)
-        require(h == a["sha256"].upper(), f"{arch} EXE SHA256 mismatch: {h}")
-        require(pe_machine(path).lower() == a["pe_machine"].lower(),
-                f"{arch} EXE PE machine mismatch")
-        out.append(f"windows_{arch}: {h} ({a['pe_machine']})")
     return out
 
 
@@ -136,35 +99,8 @@ def markdown(path: str, label: str, prefix: str, value: str, value_re: str = r'[
 
 
 def rules(data: dict) -> list[Rule]:
-    w, m, p, model = data["windows"], data["macos"], data["patches"], data["model"]
-    wc = "src/win32/installer/zenz_runtime/WINDOWS_ZENZ_RUNTIME_CONTRACT.md"
-    wn = "src/win32/installer/zenz_runtime/licenses/THIRD_PARTY_NOTICES.md"
-    wb = ".github/workflows/windows.yaml"
-    wl = ".github/scripts/windows_zenz_arm64_installer_lifecycle_audit.ps1"
-    tag, commit = w["upstream"]["tag"], w["upstream"]["commit"]
-    vocab, patch = w["patched_vocab_sha256"], p["tokenizer"]["sha256"]
-    r = [
-        Rule(wb, "Windows CI installed ARM64 expected SHA",
-             r'(?P<prefix>^[ \t]*EXPECTED_LLAMA_SHA256:[ \t]*)(?P<value>[0-9a-fA-F]{64})(?P<suffix>[ \t]*$)', w["arm64"]["sha256"]),
-        assignment(wl, "$ExpectedCurrentLlamaSha", w["arm64"]["sha256"]),
-        # No rule for $ExpectedBaselineLlamaSha: historical fixture is immutable.
-        Rule(wc, "Windows contract tag", r'(?P<prefix>^- tag: `)(?P<value>[^`\r\n]+)(?P<suffix>`$)', tag),
-        Rule(wc, "Windows contract commit", r'(?P<prefix>^- commit: `)(?P<value>[0-9a-fA-F]{40})(?P<suffix>`$)', commit),
-        Rule(wc, "Windows contract patch", r'(?P<prefix>^- tokenizer compatibility patch SHA256: `)(?P<value>[0-9a-fA-F]{64})(?P<suffix>`$)', patch),
-        Rule(wc, "Windows contract vocab", r'(?P<prefix>^- patched `src/llama-vocab.cpp` SHA256: `)(?P<value>[0-9a-fA-F]{64})(?P<suffix>`$)', vocab),
-        Rule(wc, "Windows contract model", r'(?P<prefix>^## Model identity\r?\n\r?\n- file: `[^`\r\n]+`\r?\n- SHA256: `)(?P<value>[0-9a-fA-F]{64})(?P<suffix>`)', model["sha256"]),
-        Rule(wc, "Windows contract x64 EXE", r'(?P<prefix>^### x64\r?\n\r?\n- source-tree file: `[^`\r\n]+`\r?\n- PE: [^\r\n]+\r?\n- SHA256: `)(?P<value>[0-9a-fA-F]{64})(?P<suffix>`)', w["x64"]["sha256"]),
-        Rule(wc, "Windows contract arm64 EXE", r'(?P<prefix>^### ARM64\r?\n\r?\n- source-tree file: `[^`\r\n]+`\r?\n- PE: [^\r\n]+\r?\n- SHA256: `)(?P<value>[0-9a-fA-F]{64})(?P<suffix>`)', w["arm64"]["sha256"]),
-        Rule(wc, "Windows contract x64 provenance", r'(?P<prefix>^- Windows x64 \*\*rebuilt\*\* isolated MSVC candidate SHA256: `)(?P<value>[0-9a-fA-F]{64})(?P<suffix>`)', w["x64"]["build_sha256"]),
-        Rule(wc, "Windows contract arm64 provenance", r'(?P<prefix>^- Portable ARM64 candidate SHA256: `)(?P<value>[0-9a-fA-F]{64})(?P<suffix>`)', w["arm64"]["build_sha256"]),
-        markdown(wn, "Windows third-party source tag", "- Source tag: ", tag),
-        markdown(wn, "Windows third-party source commit", "- Source commit: ", commit),
-        markdown(wn, "Windows third-party patch", "- Mozcot tokenizer compatibility patch SHA256: ", patch),
-        markdown(wn, "Windows third-party vocab", "- Patched src/llama-vocab.cpp SHA256: ", vocab),
-        Rule(wn, "Windows notices x64 EXE", r'(?P<prefix>Windows x64 is [^\r\n(]+\(SHA256 )(?P<value>[0-9a-fA-F]{64})(?P<suffix>\))', w["x64"]["sha256"]),
-        Rule(wn, "Windows notices ARM64 EXE", r'(?P<prefix>Windows ARM64 is [^\r\n(]+\(SHA256 )(?P<value>[0-9a-fA-F]{64})(?P<suffix>\))', w["arm64"]["sha256"]),
-        Rule(wn, "Windows notices upstream tag in prose", r'(?P<prefix>Source is pinned to upstream )(?P<value>[^;\r\n]+)(?P<suffix>; MSI installed-lifecycle validation)', tag),
-    ]
+    m, p, model = data["macos"], data["patches"], data["model"]
+    r: list[Rule] = []
     mt, mc = m["upstream"]["tag"], m["upstream"]["commit"]
     mp, mv = p["tokenizer"]["sha256"], m["patched_vocab_sha256"]
     mac = "src/mac/installer/zenz_runtime/"
@@ -255,7 +191,6 @@ def main(argv: list[str] | None = None) -> int:
     data = read_lock(root)
     print("===== MOZCOT ZENZ RUNTIME LOCK =====")
     print(f"Action={ns.action} Write={ns.write} Schema={data['schema_version']}")
-    print("WindowsPin=" + data["windows"]["upstream"]["tag"] + "@" + data["windows"]["upstream"]["commit"])
     print("macOSPin=" + data["macos"]["upstream"]["tag"] + "@" + data["macos"]["upstream"]["commit"])
     # Refuse writes unless all referenced assets match the *new* lock.
     # During a future upgrade: replace tested candidate binaries, then update lock,

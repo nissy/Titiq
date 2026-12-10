@@ -1,54 +1,11 @@
-# Mozcot release candidate workflows: Windows and macOS
+# Mozcot release candidate workflow: macOS
 
-**Independent of signing providers.** These workflows generate unsigned
-Windows MSI and unsigned, unnotarized macOS PKG **release candidates**, with
-audit evidence. Neither workflow signs, notarizes, installs, or publishes its
-packages. A successful Actions run is **not** release approval. The **exact
+**Independent of signing providers.** This workflow generates unsigned,
+unnotarized macOS PKG **release candidates**, with audit evidence. It does not
+sign, notarize, install, or publish its packages. Signed and notarized
+packages are built locally with `macos_sign_notarize.zsh`. A successful Actions run is **not** release approval. The **exact
 candidate bytes** may be published only after the manual promotion gate below
 is satisfied; unsigned/unnotarized status must be disclosed.
-
-## Windows x64 + ARM64 (`windows-release-candidate.yml`)
-
-This workflow leaves `.github/workflows/windows.yaml` unchanged. Universal MSI
-remains a normal CI test target, **not** a public release candidate.
-
-### CI architecture
-
-- On PR: source-contract regression tests only, with no secrets or build outputs.
-- On manual `workflow_dispatch` from `main` only: `release_version` MUST match
-  the canonical public version defined in `src/version.bzl`.
-  Exact `github.sha` and repository origin are validated.
-- Dictionary source preparation is run **once** on `windows-2025` (the same
-  runner type as the ordinary Windows CI); it uploads same-run generated data
-  plus an independent SHA-256 inventory. No ARM64 WSL installation is assumed.
-- Independent native package builds run on `windows-2025` for x64 and
-  `windows-11-arm` for ARM64. Both download the **same-run** dictionary input
-  artifact and fail if files differ from the recorded inventory. Build failure
-  in one architecture does not cancel the other, but **both must pass** before
-  the project can consider a future release candidate ready.
-- No `actions/cache` is used. `update_deps.py` verifies pinned external
-  archives. Qt uses `--target_arch=arm64` on ARM64, matching existing CI.
-- Native ARM64 Bazel command mirrors `.github/workflows/windows.yaml`:
-  `bazelisk build package --config release_build` on `windows-11-arm`.
-  x64 retains `--config oss_windows --config release_build package`.
-- The shared MSI verifier reads the Windows Installer database, checks identity
-  and product version, requires unsigned status, administratively extracts
-  (does not install) the MSI, and checks the architecture-specific hash and
-  PE architecture of packaged llama-server and scorer, and the model SHA-256.
-- Verified artifacts are named `Mozcot_vX.Y.Z_windows_x64.msi` and
-  `Mozcot_vX.Y.Z_windows_arm64.msi`. Source build output remains `Mozc64.msi`;
-  ProductCode/UpgradeCode and existing installer identities are not changed.
-- Evidence is stored per architecture: source contract, dictionary input
-  equality verification, MSI product identity, payload hashes, source revision,
-  and candidate file SHA-256. The dictionary preparation inventory is a
-  separate evidence artifact.
-- Missing MSI or evidence is a hard error. No signing credentials, no
-  `contents: write` and no release-publication step exist in this workflow.
-
-The manual SignPath connector probe reuses a verified x64 candidate from this
-repository. In the `signpath-test` environment, pin `SIGNPATH_PROBE_RUN_ID`,
-`SIGNPATH_PROBE_RUN_ATTEMPT`, `SIGNPATH_PROBE_ARTIFACT_ID`, `SIGNPATH_PROBE_COMMIT`,
-`SIGNPATH_PROBE_VERSION`, and `SIGNPATH_PROBE_SHA256` to that build and its MSI.
 
 ## macOS Universal (`macos_zenz_installable_candidate.yml`)
 
@@ -81,60 +38,43 @@ repository. In the `signpath-test` environment, pin `SIGNPATH_PROBE_RUN_ID`,
   provenance, content licensing, deterministic generation, or hermeticity**.
 - Native compilation and administrative extraction do not establish real-world
   Japanese IME quality, successful updates, or complete security assurance.
-- Some third-party Windows runtime binaries are checked into the public repo
-  and are packaged rather than rebuilt from source here. Signing-provider
-  origin-verification eligibility remains subject to independent review.
-- CRT staging uses the available Visual Studio installation on each ephemeral
-  runner. A recorded hash match confirms copies, not that the CRT version is
-  cryptographically pinned across runner image updates.
-- Tests and builds still need to execute on actual GitHub Windows runners.
-  A successful local unit test is not an end-to-end release qualification.
+- A successful local unit test is not an end-to-end release qualification.
 
 ## Required follow-up before publishing
 
-1. Successful Actions run for **both** native architectures at the SAME source
-   revision and dictionary inputs; inspect both MSI evidence manifests.
-2. Existing `windows.yaml` ARM64 native install, TSF application-host,
-   lifecycle, model hash, and x64/ARM64 comparison jobs must remain passing.
-   These jobs are not bypassed or implicitly claimed as passing by this PR.
-3. Review downloaded dictionary input revisions, license notices, CRT/toolchain
+1. Successful arm64 and Intel jobs for the **same Universal PKG**.
+2. Review downloaded dictionary input revisions, license notices, toolchain
    provenance, source dependencies, and planned upgrade compatibility.
-4. In Windows test VMs, run new installs, realistic prior-version upgrades,
-   Zenz ON/OFF, real Japanese typing, uninstall and TSF registration checks.
-5. Require the manual promotion gate below for publication. An automated
-   provider-independent publication gate and optional signing adapter may be
-   added later. If signing is required, **never** publish unsigned artifacts
-   on signature or verification failure.
+3. Run new installs, realistic prior-version upgrades, Zenz, real Japanese
+   typing, and uninstall checks.
+4. Require the manual promotion gate below for publication. If signing is
+   required, **never** publish unsigned artifacts on signature or
+   verification failure.
 
 ## Canonical filenames for releases after v1.0.0
 
 Release filenames are generated by `tools/release/artifact_name.py`, using
-`version`, `os`, `arch`, and package `format` as separate inputs. Current approved
-release targets are `windows/x64/msi`, `windows/arm64/msi`, and
-`macos/universal/pkg`. For example:
+`version`, `os`, `arch`, and package `format` as separate inputs. The current
+approved release target is `macos/universal/pkg`. For example:
 
 ```text
-Mozcot_vX.Y.Z_windows_x64.msi
-Mozcot_vX.Y.Z_windows_arm64.msi
 Mozcot_vX.Y.Z_macos_universal.pkg
 ```
 
-The Bazel output names (`Mozc64.msi`, `Mozc.pkg`) and the package-internal
+The Bazel output name (`Mozc.pkg`) and the package-internal
 identities remain unchanged. The name is assigned only while staging verified
 release candidates; the staging copy must be byte-identical to the source.
-Linux formats and architectures must be explicitly approved in the target
-allowlist only once Linux packaging and install tests exist. A successful
-Linux CI `mozc.zip` build is not a Linux release package.
 
 The exact staged filenames, hashes, and source SHA must be recorded in the
 candidate evidence. For future releases, promote the *same named and hashed*
 candidate files, rather than renaming them during manual publication. Generate
 `SHA256SUMS.txt` from exactly the files to be published; verify the downloaded
 Release assets against the approved manifest. GitHub Actions artifact *labels*
-are not the names of the MSI/PKG files inside those artifacts.
+are not the names of the PKG files inside those artifacts.
 
 The following v1.0.0 promotion gate is preserved as a historical record. That
-release was published using the earlier Windows names without `_windows`.
+release also published Windows MSIs, using names without `_windows`. Windows
+support has since been removed.
 
 ## Manual v1.0.0 release promotion gate
 
@@ -176,17 +116,12 @@ signature or verification failure.
 The release-candidate workflow is independent of any signing provider.
 
 - Run `python -B -m unittest discover -s tools/release/tests -v`.
-- Check PowerShell syntax and review all workflow changes.
-- Windows PRs run source-contract tests only; the macOS candidate workflow
-  is manually dispatched only.
-- After merging, manually dispatch both candidate workflows from `main`.
-- Supply the exact public version defined by `src/version.bzl`.
-- Require successful x64 and ARM64 builds for the same source revision.
-- Review both MSI artifacts and their verification evidence.
+- The macOS candidate workflow is manually dispatched only, from `main`, with
+  the exact public version defined by `src/version.bzl`.
 - Treat CI artifacts as **candidates only** until the manual promotion
   gate above is fully satisfied.
 
-Real Windows installation, upgrade, Japanese input, Zenz operation,
-and uninstall testing remain separate release acceptance requirements.
+Real installation, upgrade, Japanese input, Zenz operation, and uninstall
+testing remain separate release acceptance requirements.
 
 Policy reference: `docs/security/release_checklist.md`.

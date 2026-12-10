@@ -25,8 +25,6 @@ macOS is the only target for now. Android and iOS may follow later.
 brew install bazelisk swiftlint buildifier
 ```
 
-Qt is not needed.
-
 ## Build
 
 The dictionary files that the build uses are generated and not committed.

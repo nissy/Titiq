@@ -119,6 +119,6 @@ platform's `ZenzRuntime/licenses/` (macOS) or `licenses/` (Windows). The existin
 `credits_en.html` covers additional base software and dictionary material.
 
 Before publication, separately verify the terms applying to the final
-third-party dictionary data (especially scraped data and Wikipedia use) and
-any Qt LGPLv3 distribution obligations. Providing a notice document alone does
-not establish compliance with all applicable license conditions.
+third-party dictionary data (especially scraped data and Wikipedia use).
+Providing a notice document alone does not establish compliance with all
+applicable license conditions.

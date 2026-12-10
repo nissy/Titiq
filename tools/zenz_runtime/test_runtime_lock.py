@@ -1,7 +1,6 @@
 import copy
 import json
 import pathlib
-import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -17,22 +16,18 @@ class RuntimeLockTests(unittest.TestCase):
         if self.data is None:
             self.data = json.loads((pathlib.Path(__file__).resolve().parents[2] / rl.LOCK).read_text())
 
-    def test_lock_schema_and_platform_independence(self):
+    def test_lock_schema(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             path = root / rl.LOCK
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps(self.data), encoding="utf-8")
             loaded = rl.read_lock(root)
-            self.assertEqual(loaded["windows"]["upstream"], self.data["windows"]["upstream"])
             self.assertEqual(loaded["macos"]["upstream"], self.data["macos"]["upstream"])
-            self.assertIsNot(loaded["windows"]["upstream"], loaded["macos"]["upstream"])
-            loaded["macos"]["upstream"]["tag"] = "independent-macos-test-tag"
-            self.assertEqual(loaded["windows"]["upstream"], self.data["windows"]["upstream"])
 
-    def test_reject_moving_revision_and_unknown_patch(self):
+    def test_reject_moving_revision_and_untracked_patch(self):
         changed = copy.deepcopy(self.data)
-        changed["windows"]["upstream"]["commit"] = "main"
+        changed["macos"]["upstream"]["commit"] = "main"
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             path = root / rl.LOCK
@@ -41,7 +36,7 @@ class RuntimeLockTests(unittest.TestCase):
             with self.assertRaises(rl.LockError):
                 rl.read_lock(root)
         changed = copy.deepcopy(self.data)
-        changed["windows"]["arm64"]["source_patches"] = ["untracked"]
+        changed["patches"]["tokenizer"]["file"] = "src/untracked/tokenizer.patch"
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             path = root / rl.LOCK
@@ -49,28 +44,6 @@ class RuntimeLockTests(unittest.TestCase):
             path.write_text(json.dumps(changed), encoding="utf-8")
             with self.assertRaises(rl.LockError):
                 rl.read_lock(root)
-
-    def test_win_current_hash_assignment_never_touches_historical_baseline(self):
-        rule = next(r for r in rl.rules(self.data) if r.label == "$ExpectedCurrentLlamaSha")
-        src = ('$ExpectedBaselineLlamaSha = "A826D6BC47645A9E9907FEEA49109C0FF25D49CFD268D3349AC5F9BD6DBAAEC0"\r\n'
-               '$ExpectedCurrentLlamaSha = "0ACD17D6EE5E361AFC06A7DCCD06EF012A00669546535889B874D5C3BB3DE81B"\r\n')
-        output, issues = rl.apply_rules(src, [rule], write=True)
-        self.assertEqual(len(issues), 1)
-        self.assertIn(self.data["windows"]["arm64"]["sha256"], output)
-        self.assertIn('A826D6BC47645A9E9907FEEA49109C0FF25D49CFD268D3349AC5F9BD6DBAAEC0', output)
-        self.assertEqual(output.count('\r\n'), 2)
-
-    def test_win_document_arm64_two_distinct_fields(self):
-        rules = [r for r in rl.rules(self.data) if r.label in
-                 ("Windows contract arm64 EXE", "Windows contract arm64 provenance")]
-        text = ("### ARM64\n\n- source-tree file: `arm64/llama-server.exe`\n- PE: ARM64 / 0xAA64\n"
-                "- SHA256: `0ACD17D6EE5E361AFC06A7DCCD06EF012A00669546535889B874D5C3BB3DE81B`\n"
-                "- Portable ARM64 candidate SHA256: `0ACD17D6EE5E361AFC06A7DCCD06EF012A00669546535889B874D5C3BB3DE81B`.\n")
-        changed, issues = rl.apply_rules(text, rules, write=True)
-        self.assertEqual(len(issues), 2)
-        asset = self.data["windows"]["arm64"]
-        self.assertIn(f'- SHA256: `{asset["sha256"]}`', changed)
-        self.assertIn(f'candidate SHA256: `{asset["build_sha256"]}`', changed)
 
     def test_mac_bazel_llama_cpp_pin(self):
         rules = [r for r in rl.rules(self.data) if r.path == "src/MODULE.bazel"]
@@ -126,58 +99,19 @@ class RuntimeLockTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn('expected 1 matches', errors[0])
 
-    def test_pe_machine_reader(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = pathlib.Path(tmp) / "test.exe"
-            raw = bytearray(512)
-            raw[:2] = b"MZ"
-            struct.pack_into("<I", raw, 0x3c, 0x80)
-            raw[0x80:0x84] = b"PE\0\0"
-            struct.pack_into("<H", raw, 0x84, 0xAA64)
-            path.write_bytes(raw)
-            self.assertEqual(rl.pe_machine(path), "0xAA64")
-            raw[0x80] = 0
-            path.write_bytes(raw)
-            with self.assertRaises(rl.LockError):
-                rl.pe_machine(path)
-
-    def test_model_and_patch_sha_check_refuses_incorrect_files(self):
+    def test_patch_sha_check_refuses_incorrect_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             data = copy.deepcopy(self.data)
-            for key in ("tokenizer", "dual_liveness"):
-                field = data["patches"][key]
+            for field in data["patches"].values():
                 path = root / field["file"]
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"test fixture")
                 field["sha256"] = rl.sha256_file(path)
-            model = root / data["model"]["windows_file"]
-            model.parent.mkdir(parents=True, exist_ok=True)
-            model.write_bytes(b"GGUF test fixture")
-            data["model"]["sha256"] = rl.sha256_file(model)
-            for arch, machine in (("x64", 0x8664), ("arm64", 0xAA64)):
-                path = root / data["windows"][arch]["path"]
-                path.parent.mkdir(parents=True, exist_ok=True)
-                raw = bytearray(256)
-                raw[:2] = b"MZ"
-                struct.pack_into("<I", raw, 0x3c, 0x80)
-                raw[0x80:0x84] = b"PE\0\0"
-                struct.pack_into("<H", raw, 0x84, machine)
-                path.write_bytes(raw)
-                data["windows"][arch]["sha256"] = rl.sha256_file(path)
-            self.assertEqual(len(rl.validate_assets(root, data)), 5)
-            model.write_bytes(b"altered")
-            with self.assertRaisesRegex(rl.LockError, 'model SHA256 mismatch'):
+            self.assertEqual(len(rl.validate_assets(root, data)), len(data["patches"]))
+            (root / data["patches"]["tokenizer"]["file"]).write_bytes(b"altered")
+            with self.assertRaisesRegex(rl.LockError, 'tokenizer SHA256 mismatch'):
                 rl.validate_assets(root, data)
-
-    def test_windows_workflow_pin_stale_detection(self):
-        rule = next(r for r in rl.rules(self.data) if r.label == "Windows CI installed ARM64 expected SHA")
-        text = '          EXPECTED_LLAMA_SHA256: 0ACD17D6EE5E361AFC06A7DCCD06EF012A00669546535889B874D5C3BB3DE81B\n'
-        _, issues = rl.apply_rules(text, [rule], write=False)
-        self.assertEqual(len(issues), 1)
-        updated, _ = rl.apply_rules(text, [rule], write=True)
-        _, issues = rl.apply_rules(updated, [rule], write=False)
-        self.assertEqual(issues, [])
 
 
 if __name__ == '__main__':

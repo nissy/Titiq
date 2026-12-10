@@ -1,5 +1,13 @@
-load("//:build_defs.bzl", "mozc_cc_library", "mozc_cc_test", "mozc_objc_library")
-load(":application.bzl", "mac_swift_library")
+load(
+    "//:build_defs.bzl",
+    "mozc_cc_library",
+    "mozc_cc_test",
+    "mozc_infoplist_strings",
+    "mozc_objc_library",
+    "mozc_select",
+)
+load("//:config.bzl", "BRANDING")
+load(":application.bzl", "mac_swift_library", "native_tool")
 
 package(default_visibility = ["//gui:__subpackages__"])
 
@@ -113,8 +121,21 @@ mozc_cc_library(
     deps = [
         "//base:init_mozc",
         "//base:run_level",
-        "//gui/tool:prelauncher_lib",
+        ":prelauncher_lib",
     ],
+)
+
+mozc_cc_library(
+    name = "prelauncher_lib",
+    srcs = ["prelauncher_libmain.cc"],
+    deps = [
+        "//client",
+        "//client:client_interface",
+        "//renderer:renderer_client",
+        "@com_google_absl//absl/flags:flag",
+    ] + mozc_select(
+        macos = ["//base/mac:mac_util"],
+    ),
 )
 
 mozc_objc_library(
@@ -149,4 +170,68 @@ mozc_cc_test(
         ":dictionary_test_cases",
         "//testing:gunit_main",
     ],
+)
+
+mozc_infoplist_strings(
+    name = "dictionary_tool_strings_en",
+    srcs = ["//data/mac:DictionaryTool/English.lproj/InfoPlist.strings"],
+    outs = ["English.lproj/InfoPlist.strings"],
+)
+
+mozc_infoplist_strings(
+    name = "dictionary_tool_strings_ja",
+    srcs = ["//data/mac:DictionaryTool/Japanese.lproj/InfoPlist.strings"],
+    outs = ["Japanese.lproj/InfoPlist.strings"],
+)
+
+native_tool(
+    name = "about_dialog_macos",
+    bundle_name = "AboutDialog",
+    deps = [":about"],
+)
+
+native_tool(
+    name = "dictionary_tool_macos",
+    bundle_name = "DictionaryTool",
+    strings = [
+        ":dictionary_tool_strings_en",
+        ":dictionary_tool_strings_ja",
+    ],
+    deps = [":dictionary"],
+)
+
+native_tool(
+    name = "error_message_dialog_macos",
+    bundle_name = "ErrorMessageDialog",
+    deps = [":error"],
+)
+
+native_tool(
+    name = "word_register_dialog_macos",
+    bundle_name = "WordRegisterDialog",
+    deps = [":register"],
+)
+
+native_tool(
+    name = "post_install_dialog_macos",
+    bundle_name = "PostInstallDialog",
+    deps = [":post_install"],
+)
+
+native_tool(
+    name = "mozc_tool_macos",
+    bundle_name = "MozcTool",
+    deps = [":launcher"],
+)
+
+native_tool(
+    name = "dictionary_cost_inspector_macos",
+    bundle_name = "DictionaryCostInspector",
+    deps = [":cost"],
+)
+
+native_tool(
+    name = "mozc_prelauncher_macos",
+    bundle_name = BRANDING + "Prelauncher",
+    deps = [":prelauncher"],
 )

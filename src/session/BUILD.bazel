@@ -844,7 +844,6 @@ mozc_cc_library(
     hdrs = ["key_info_util.h"],
     visibility = [
         "//client:__pkg__",
-        "//win32/base:__pkg__",
     ],
     deps = [
         ":keymap",
@@ -1080,7 +1079,6 @@ mozc_cc_library(
     srcs = ["keymap.cc"],
     hdrs = ["keymap.h"],
     visibility = [
-        "//gui/config_dialog:__pkg__",
         "//mac/settings:__pkg__",
     ],
     deps = [

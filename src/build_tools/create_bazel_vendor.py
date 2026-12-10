@@ -160,7 +160,7 @@ def run_vendor(binary: pathlib.Path, src: pathlib.Path, output: pathlib.Path,
                vendor_dir: pathlib.Path) -> None:
   # Native SDKs are required; no placeholder repo overrides are used.
   subprocess.run(['pkg-config', '--exists', 'glib-2.0', 'gobject-2.0',
-                  'ibus-1.0', 'Qt6Core', 'Qt6Gui', 'Qt6Widgets'], check=True)
+                  'ibus-1.0'], check=True)
   env = dict(os.environ, ANDROID_NDK_HOME='')
   command = [str(binary), '--batch', '--nosystem_rc', '--nohome_rc',
              f'--output_user_root={output / "bazel_root"}', 'vendor',
@@ -248,7 +248,7 @@ def check_local_repos(vendor_dir: pathlib.Path) -> None:
     name = entry.name
     if ('local_config_cc' in name or
         'local_config_xcode' in name or name.endswith((
-            '+ibus', '+qt_linux', '+qt_mac', '+qt_win', '+windows_sdk', '+wix',
+            '+ibus', '+windows_sdk', '+wix',
             '+androidndk'))):
       raise ValueError(f'Host-specific repository in vendor output: {name}')
 

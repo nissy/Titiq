@@ -113,11 +113,11 @@ generated/profiled/mozcdic-ut-personal-names-daily.txt
 
 After preparing the daily dictionary, build Mozc from `src/`:
 
-```powershell
+```sh
 cd src
-bazelisk build --config oss_windows --config release_build //data/dictionary_oss:dictionary_data
-bazelisk build --config oss_windows --config release_build package
-python build_tools/open.py bazel-bin/win32/installer/Mozc64.msi
+bazelisk build --config oss_macos --config release_build //data/dictionary_oss:dictionary_data
+bazelisk build --config oss_macos --config release_build package
+python3 build_tools/open.py bazel-bin/mac/Mozc.pkg
 cd ..
 ```
 

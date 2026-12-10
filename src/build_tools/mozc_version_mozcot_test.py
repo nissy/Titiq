@@ -20,7 +20,6 @@ class MozcotReleaseVersionTest(unittest.TestCase):
         'MOZCOT_RELEASE_VERSION_PATCH': str(patch),
         'TARGET_PLATFORM': 'Windows',
         'BUILD_OSS': '6153',
-        'QT_VERSION': '6.9.1',
         'ENGINE_VERSION': '24',
         'DATA_VERSION': '11',
     }

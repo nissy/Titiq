@@ -39,10 +39,7 @@ package(default_visibility = ["//visibility:private"])
 mozc_cc_library(
     name = "keymap_table",
     hdrs = ["keymap_table.h"],
-    visibility = [
-        "//gui/config_dialog:__pkg__",
-        "//session:__pkg__",
-    ],
+    visibility = ["//session:__pkg__"],
     deps = ["//base:util"],
 )
 
@@ -50,15 +47,33 @@ mozc_cc_library(
     name = "roman_table_rules",
     srcs = ["roman_table_rules.cc"],
     hdrs = ["roman_table_rules.h"],
-    visibility = [
-        "//gui/config_dialog:__pkg__",
-        "//mac/settings:__pkg__",
-    ],
+    visibility = ["//mac/settings:__pkg__"],
     deps = [
         "//base:util",
         "//base/strings:unicode",
         "//composer:table",
     ],
+)
+
+mozc_cc_test(
+    name = "roman_table_rules_test",
+    size = "small",
+    srcs = ["roman_table_rules_test.cc"],
+    deps = [
+        ":roman_table_rules",
+        "//testing:gunit_main",
+    ],
+)
+
+# The license notices of the bundled romaji-table presets in
+# roman_table_presets/. The TSVs are embedded in roman_table_presets.cc.
+filegroup(
+    name = "roman_table_preset_licenses",
+    srcs = glob([
+        "roman_table_presets/*.LICENSE",
+        "roman_table_presets/*.BSD-LICENSE",
+    ]),
+    visibility = ["//mac/settings:__pkg__"],
 )
 
 mozc_cc_library(
