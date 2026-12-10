@@ -70,9 +70,6 @@ mozc_cc_library(
         apple = [
             "//base/mac:mac_util",
         ],
-        windows = [
-            "//base:system_util",
-        ],
     ),
 )
 
@@ -125,10 +122,6 @@ mozc_cc_library(
         apple = [
             "//base/mac:mac_process",
             "//base/mac:mac_util",
-        ],
-        windows = [
-            "//base/win32:wide_char",
-            "//base/win32:win_sandbox",
         ],
     ),
 )

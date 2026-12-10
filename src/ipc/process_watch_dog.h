@@ -37,11 +37,7 @@
 #include "absl/synchronization/mutex.h"
 #include "base/thread.h"
 
-#ifdef _WIN32
-#include <wil/resource.h>
-#else  // _WIN32
 #include <sys/types.h>
-#endif  // _WIN32
 
 // Usage:
 //
@@ -69,16 +65,11 @@ class ProcessWatchDog {
 
   using Handler = absl::AnyInvocable<void(SignalType)>;
 
-#ifdef _WIN32
-  using ProcessId = uint32_t;
-  using ThreadId = uint32_t;
-#else   // _WIN32
   using ProcessId = pid_t;
   // Linux/Mac has no way to export ThreadID to other process.
   // For instance, Mac's thread id is just a pointer to the some
   // internal data structure (_opaque_pthread_t*).
   using ThreadId = uint32_t;
-#endif  // !_WIN32
 
   static constexpr ProcessId kUnknownProcessId = ~ProcessId{0};
   static constexpr ThreadId kUnknownThreadId = ~ProcessId{0};
@@ -111,15 +102,10 @@ class ProcessWatchDog {
   // Use mutex-guarded boolean instead of `absl::Notification` so that we can
   // `Await()` for pid/tid change and termination signal all at once.
   bool terminating_ ABSL_GUARDED_BY(mutex_) = false;
-#ifdef _WIN32
-  // Used to interrupt `WaitForMultipleObjects` to perform control operations.
-  wil::unique_event_nothrow event_;
-#else   // _WIN32
   // Set to true when any of pid_, tid_ or terminating_ is updated.
   // absl::Condition on this is used to interrupt the sleep between polls to
   // perform control operations.
   bool dirty_ ABSL_GUARDED_BY(mutex_) = false;
-#endif  // !_WIN32
   Handler handler_;
   Thread thread_;
 };

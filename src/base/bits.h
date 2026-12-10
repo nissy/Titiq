@@ -51,16 +51,7 @@
 #include <bits>
 #endif  // __has_include(<bits>)
 
-#ifdef _MSC_VER
-#include <stdlib.h>  // for _byteswap_
-#endif               // _MSC_VER
-
-#ifdef _MSC_VER
-// MSVC's _byteswap_ functions are not constexpr.
-#define MOZC_BITS_BYTESWAP_CONSTEXPR
-#else  // _MSC_VER
 #define MOZC_BITS_BYTESWAP_CONSTEXPR constexpr
-#endif  // !_MSC_VER
 
 namespace mozc {
 namespace bits_internal {
@@ -223,8 +214,6 @@ inline constexpr void Advance(Iterator& iter) {
 inline MOZC_BITS_BYTESWAP_CONSTEXPR uint16_t ByteSwap16(const uint16_t n) {
 #if ABSL_HAVE_BUILTIN(__builtin_bswap16) || defined(__GNUC__)
   return __builtin_bswap16(n);
-#elif defined(_MSC_VER)
-  return _byteswap_ushort(n);
 #else  // clang, gcc, or msvc
 #error unsuppoorted compiler
 #endif  // not clang, gcc, or msvc
@@ -233,8 +222,6 @@ inline MOZC_BITS_BYTESWAP_CONSTEXPR uint16_t ByteSwap16(const uint16_t n) {
 inline MOZC_BITS_BYTESWAP_CONSTEXPR uint32_t ByteSwap32(const uint32_t n) {
 #if ABSL_HAVE_BUILTIN(__builtin_bswap32) || defined(__GNUC__)
   return __builtin_bswap32(n);
-#elif defined(_MSC_VER)
-  return _byteswap_ulong(n);
 #else  // clang, gcc, or msvc
 #error unsuppoorted compiler
 #endif  // not clang, gcc, or msvc
@@ -243,8 +230,6 @@ inline MOZC_BITS_BYTESWAP_CONSTEXPR uint32_t ByteSwap32(const uint32_t n) {
 inline MOZC_BITS_BYTESWAP_CONSTEXPR uint64_t ByteSwap64(const uint64_t n) {
 #if ABSL_HAVE_BUILTIN(__builtin_bswap64) || defined(__GNUC__)
   return __builtin_bswap64(n);
-#elif defined(_MSC_VER)
-  return _byteswap_uint64(n);
 #else  // clang, gcc, or msvc
 #error unsuppoorted compiler
 #endif  // not clang, gcc, or msvc

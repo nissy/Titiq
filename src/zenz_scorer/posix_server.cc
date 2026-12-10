@@ -1,9 +1,5 @@
 #include "zenz_scorer/posix_server.h"
 
-#if defined(_WIN32)
-#error "posix_server.cc must not be built on Windows"
-#endif
-
 #include <algorithm>
 #include <cerrno>
 #include <chrono>

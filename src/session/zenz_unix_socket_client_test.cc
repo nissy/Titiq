@@ -16,7 +16,6 @@
 #include "zenz/zenz_token_info.h"
 #include "zenz/zenz_wire_protocol.h"
 
-#if !defined(_WIN32)
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/file.h>
@@ -24,7 +23,6 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
-#endif  // !_WIN32
 
 #if defined(__APPLE__)
 #include <libproc.h>
@@ -33,8 +31,6 @@
 namespace mozc {
 namespace session {
 namespace {
-
-#if !defined(_WIN32)
 
 using ::mozc::zenz::kZenzWireKindRequest;
 using ::mozc::zenz::kZenzWireKindResponse;
@@ -829,21 +825,6 @@ TEST(ZenzUnixSocketClientTest, RejectsInvalidSocketPath) {
   EXPECT_FALSE(response.timeout);
   EXPECT_EQ(response.debug, "invalid_socket_path");
 }
-
-#else
-
-TEST(ZenzUnixSocketClientTest, IsUnavailableOnWindows) {
-  ZenzUnixSocketClient client("unused");
-  EXPECT_FALSE(client.IsAvailable());
-
-  ZenzLiveRequest request;
-  request.generation = 9;
-  const ZenzLiveResponse response = client.Convert(request);
-  EXPECT_FALSE(response.ok);
-  EXPECT_EQ(response.debug, "unix_socket_not_supported_on_windows");
-}
-
-#endif  // !_WIN32
 
 }  // namespace
 }  // namespace session

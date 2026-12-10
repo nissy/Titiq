@@ -45,26 +45,16 @@
 #include "base/system_util.h"
 #include "base/vlog.h"
 
-#ifdef _WIN32
-#include <sddl.h>
-#include <wil/resource.h>
-#include <windows.h>
-
-#include "base/win32/wide_char.h"
-#include "base/win32/win_sandbox.h"
-#else  // _WIN32
 #include <errno.h>
 #include <fcntl.h>
 #include <semaphore.h>
 #include <signal.h>
 #include <string.h>
 #include <sys/types.h>
-#endif  // _WIN32
 
 namespace mozc {
 namespace {
 
-#ifndef _WIN32
 const pid_t kInvalidPid = 1;  // We can safely use 1 as 1 is reserved for init.
 
 // Returns true if the process is alive.
@@ -77,16 +67,12 @@ bool IsProcessAlive(pid_t pid) {
   // still performed.
   return ::kill(pid, kSig) == 0;
 }
-#endif  // !_WIN32
 }  // namespace
 
 std::string NamedEventUtil::GetEventPath(absl::string_view name) {
   name = name.empty() ? "nullptr" : name;
   std::string event_name = absl::StrCat(
       kEventPathPrefix, SystemUtil::GetUserSidAsString(), ".", name);
-#ifdef _WIN32
-  return event_name;
-#else   // _WIN32
   // To maximize mozc portability, (especially on BSD including OSX),
   // makes the length of path name shorter than 14byte.
   // Please see the following man page for detail:
@@ -99,154 +85,7 @@ std::string NamedEventUtil::GetEventPath(absl::string_view name) {
   std::string buf = absl::StrFormat("/%x", CityFingerprint(event_name));
   buf.erase(std::min(kEventPathLength, buf.size()));
   return buf;
-#endif  // _WIN32
 }
-
-#ifdef _WIN32
-NamedEventListener::NamedEventListener(absl::string_view name)
-    : is_owner_(false), handle_(nullptr) {
-  std::wstring event_path =
-      win32::Utf8ToWide(NamedEventUtil::GetEventPath(name));
-
-  handle_ = ::OpenEventW(EVENT_ALL_ACCESS, false, event_path.c_str());
-
-  if (handle_ == nullptr) {
-    wil::unique_hlocal_security_descriptor security_descriptor =
-        WinSandbox::MakeSecurityDescriptor(WinSandbox::kSharableEvent);
-    if (!security_descriptor) {
-      LOG(ERROR) << "Cannot make SecurityDescriptor";
-      return;
-    }
-    SECURITY_ATTRIBUTES security_attributes = {
-        .nLength = sizeof(SECURITY_ATTRIBUTES),
-        .lpSecurityDescriptor = security_descriptor.get(),
-        .bInheritHandle = FALSE,
-    };
-    handle_ =
-        ::CreateEventW(&security_attributes, true, false, event_path.c_str());
-    if (handle_ == nullptr) {
-      LOG(ERROR) << "CreateEvent() failed: " << ::GetLastError();
-      return;
-    }
-
-    is_owner_ = true;
-  }
-
-  MOZC_VLOG(1) << "NamedEventListener " << name << " is created";
-}
-
-NamedEventListener::~NamedEventListener() {
-  if (nullptr != handle_) {
-    ::CloseHandle(handle_);
-  }
-  handle_ = nullptr;
-}
-
-bool NamedEventListener::IsAvailable() const { return (handle_ != nullptr); }
-
-bool NamedEventListener::IsOwner() const {
-  return (IsAvailable() && is_owner_);
-}
-
-bool NamedEventListener::Wait(absl::Duration msec) {
-  if (!IsAvailable()) {
-    LOG(ERROR) << "NamedEventListener is not available";
-    return false;
-  }
-
-  const DWORD result = ::WaitForSingleObject(
-      handle_,
-      msec < absl::ZeroDuration() ? INFINITE : absl::ToInt64Milliseconds(msec));
-  if (result == WAIT_TIMEOUT) {
-    LOG(WARNING) << "NamedEvent timeout " << ::GetLastError();
-    return false;
-  }
-
-  return true;
-}
-
-int NamedEventListener::WaitEventOrProcess(absl::Duration msec, size_t pid) {
-  if (!IsAvailable()) {
-    return TIMEOUT;
-  }
-
-  HANDLE handle = ::OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
-  if (nullptr == handle) {
-    LOG(ERROR) << "OpenProcess: failed() " << ::GetLastError() << " " << pid;
-    if (::GetLastError() == ERROR_INVALID_PARAMETER) {
-      LOG(ERROR) << "No such process found: " << pid;
-      return PROCESS_SIGNALED;
-    }
-  }
-
-  HANDLE handles[2] = {handle_, handle};
-
-  const DWORD handles_size = (handle == nullptr) ? 1 : 2;
-
-  const DWORD ret = ::WaitForMultipleObjects(
-      handles_size, handles, FALSE,
-      msec < absl::ZeroDuration() ? INFINITE : absl::ToInt64Milliseconds(msec));
-  int result = TIMEOUT;
-  switch (ret) {
-    case WAIT_OBJECT_0:
-    case WAIT_ABANDONED_0:
-      result = EVENT_SIGNALED;
-      break;
-    case WAIT_OBJECT_0 + 1:
-    case WAIT_ABANDONED_0 + 1:
-      result = PROCESS_SIGNALED;
-      break;
-    case WAIT_TIMEOUT:
-      LOG(WARNING) << "NamedEvent timeout " << ::GetLastError();
-      result = TIMEOUT;
-      break;
-    default:
-      result = TIMEOUT;
-      break;
-  }
-
-  if (nullptr != handle) {
-    ::CloseHandle(handle);
-  }
-
-  return result;
-}
-
-NamedEventNotifier::NamedEventNotifier(absl::string_view name)
-    : handle_(nullptr) {
-  std::wstring event_path =
-      win32::Utf8ToWide(NamedEventUtil::GetEventPath(name));
-  handle_ = ::OpenEventW(EVENT_MODIFY_STATE, false, event_path.c_str());
-  if (handle_ == nullptr) {
-    LOG(ERROR) << "Cannot open Event name: " << name;
-    return;
-  }
-}
-
-NamedEventNotifier::~NamedEventNotifier() {
-  if (nullptr != handle_) {
-    ::CloseHandle(handle_);
-  }
-  handle_ = nullptr;
-}
-
-bool NamedEventNotifier::IsAvailable() const { return handle_ != nullptr; }
-
-bool NamedEventNotifier::Notify() {
-  if (!IsAvailable()) {
-    LOG(ERROR) << "NamedEventListener is not available";
-    return false;
-  }
-
-  if (0 == ::SetEvent(handle_)) {
-    LOG(ERROR) << "SetEvent() failed: " << ::GetLastError();
-    return false;
-  }
-
-  return true;
-}
-
-#else   // _WIN32
 
 NamedEventListener::NamedEventListener(absl::string_view name)
     : is_owner_(false), sem_(SEM_FAILED) {
@@ -355,5 +194,4 @@ bool NamedEventNotifier::Notify() {
 
   return true;
 }
-#endif  // _WIN32
 }  // namespace mozc

@@ -72,7 +72,6 @@ mozc_cc_library(
             ":file_util",
             "@com_google_absl//absl/flags:parse",
         ],
-        windows = ["//base"],
     ),
 )
 
@@ -258,9 +257,7 @@ mozc_cc_library(
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/types:span",
-    ] + mozc_select(
-        windows = ["//base/win32:wide_char"],
-    ),
+    ],
 )
 
 mozc_cc_test(
@@ -385,12 +382,7 @@ mozc_cc_library(
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/types:span",
-    ] + mozc_select(
-        windows = [
-            "//base/win32:wide_char",
-            "@com_microsoft_wil//:wil",
-        ],
-    ),
+    ],
 )
 
 mozc_cc_test(
@@ -444,12 +436,7 @@ mozc_cc_library(
         "@com_google_absl//absl/strings:resize_and_overwrite",
         "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/types:span",
-    ] + mozc_select(
-        windows = [
-            ":util",
-            "//base/win32:wide_char",
-        ],
-    ),
+    ],
 )
 
 mozc_cc_library(
@@ -495,23 +482,15 @@ mozc_cc_test(
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/time",
-    ] + mozc_select(
-        windows = ["//base/win32:wide_char"],
-    ),
+    ],
 )
 
 mozc_cc_library(
     name = "system_util",
     # TODO(b/269889028): win_util has cyclic dependency between this library.
     # Solve it and make them independent libraries.
-    srcs = ["system_util.cc"] +
-           mozc_select(
-               windows = ["//base/win32:win_util_cc"],
-           ),
-    hdrs = ["system_util.h"] +
-           mozc_select(
-               windows = ["//base/win32:win_util_h"],
-           ),
+    srcs = ["system_util.cc"],
+    hdrs = ["system_util.h"],
     local_defines = mozc_select(
         linux = [
             'MOZC_DOCUMENT_DIR=\\"' + LINUX_MOZC_DOCUMENT_DIR + '\\"',
@@ -524,8 +503,6 @@ mozc_cc_library(
         ":file_util",
         ":port",
         ":util",
-        "//bazel/win32:aux_ulib",  # win_util
-        "//bazel/win32:imm32",
         "@com_google_absl//absl/base",
         "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/base:no_destructor",
@@ -538,12 +515,6 @@ mozc_cc_library(
     ] + mozc_select(
         android = [":android_util"],
         apple = ["//base/mac:mac_util"],
-        windows = [
-            ":vlog",
-            "//base/win32:ntdll_dll",
-            "//base/win32:wide_char",
-            "@com_microsoft_wil//:wil",
-        ],
     ),
 )
 
@@ -606,11 +577,6 @@ mozc_cc_library(
         "@com_google_absl//absl/time",
     ] + mozc_select(
         macos = ["//base/mac:mac_process"],
-        windows = [
-            ":const",
-            "//base/win32:wide_char",
-            "@com_microsoft_wil//:wil",
-        ],
     ),
 )
 
@@ -636,11 +602,6 @@ mozc_cc_library(
             "@com_google_absl//absl/container:flat_hash_map",
             "@com_google_absl//absl/status",
             "@com_google_absl//absl/status:statusor",
-        ],
-        windows = [
-            "//base/win32:wide_char",
-            "//base/win32:win_sandbox",
-            "@com_microsoft_wil//:wil",
         ],
     ),
 )
@@ -672,14 +633,7 @@ mozc_cc_library(
         ":system_util",
         ":util",
         "@com_google_absl//absl/strings",
-    ] + mozc_select(
-        windows = [
-            "//base/win32:wide_char",
-            "//base/win32:win_sandbox",
-            "@com_google_absl//absl/log:check",
-            "@com_microsoft_wil//:wil",
-        ],
-    ),
+    ],
 )
 
 mozc_py_binary(
@@ -716,12 +670,7 @@ mozc_cc_library(
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/strings",
-    ] + mozc_select(
-        windows = [
-            "//base/win32:win_sandbox",
-            "//base/win32:wide_char",
-        ],
-    ),
+    ],
 )
 
 mozc_cc_test(
@@ -756,7 +705,6 @@ mozc_run_build_tool(
                linux = ["--target_platform=Linux"],
                macos = ["--target_platform=Mac"],
                wasm = ["--target_platform=Wasm"],
-               windows = ["--target_platform=Windows"],
            ) + mozc_select_release_channel(
         dev = ["--channel=dev"],
         stable = ["--channel=stable"],
@@ -795,9 +743,7 @@ mozc_cc_library(
         ":util",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/strings",
-    ] + mozc_select(
-        windows = ["//base/win32:wide_char"],
-    ),
+    ],
 )
 
 mozc_cc_test(
@@ -869,7 +815,6 @@ mozc_cc_library(
         ":random",
         ":system_util",
         ":util",
-        "//bazel/win32:crypt32",
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/log",
@@ -881,7 +826,6 @@ mozc_cc_library(
         "@com_google_absl//absl/synchronization",
     ] + mozc_select(
         apple = ["//base/mac:mac_util"],
-        windows = ["//base/win32:wide_char"],
     ),
 )
 
@@ -892,9 +836,6 @@ mozc_cc_test(
         "encryptor_test.cc",
         "password_manager_test.cc",
     ],
-    # Skipped for Windows Presubmit as CryptProtectData doesn't work on a headless Windows VM.
-    # Background: https://github.com/Azure/azure-cli/issues/20695#issuecomment-992086316
-    tags = ["nowin"],
     visibility = ["//visibility:private"],
     deps = [
         ":encryptor",
@@ -1096,9 +1037,7 @@ mozc_cc_test(
     deps = [
         ":update_util",
         "//testing:gunit_main",
-    ] + mozc_select(
-        windows = ["//base/win32:win_api_test_helper"],
-    ),
+    ],
 )
 
 mozc_cc_library(

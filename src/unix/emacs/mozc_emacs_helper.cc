@@ -128,11 +128,7 @@ void ProcessLoop() {
 int main(int argc, char** argv) {
   mozc::InitMozc(argv[0], &argc, &argv);
   if (absl::GetFlag(FLAGS_suppress_stderr)) {
-#ifdef _WIN32
-    constexpr char kPath[] = "NUL";
-#else   // _WIN32
     constexpr char kPath[] = "/dev/null";
-#endif  // _WIN32
     if (!freopen(kPath, "a", stderr)) {
       mozc::emacs::ErrorExit(mozc::emacs::kErrFileError,
                              "freopen for stderr failed");

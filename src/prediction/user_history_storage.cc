@@ -71,11 +71,7 @@ constexpr absl::string_view kDelimiter = "\t";
 constexpr size_t kLruCacheSize = 10000;
 
 // File name for the history
-#ifdef _WIN32
-constexpr absl::string_view kFileName = "user://history.db";
-#else   // _WIN32
 constexpr absl::string_view kFileName = "user://.history.db";
-#endif  // _WIN32
 }  // namespace
 
 UserHistoryStorage::UserHistoryStorage(absl::string_view filename)

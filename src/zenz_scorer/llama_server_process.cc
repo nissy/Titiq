@@ -1,9 +1,5 @@
 #include "zenz_scorer/llama_server_process.h"
 
-#if defined(_WIN32)
-#error "llama_server_process.cc must not be built on Windows"
-#endif
-
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -61,7 +57,6 @@ constexpr int kGuardShutdownTimeoutMsec = 4500;
 constexpr char kReadinessPrompt[] =
     "\xEE\xB8\x82\xEE\xB8\x80\xE3\x83\x86\xE3\x82\xB9\xE3\x83\x88"
     "\xEE\xB8\x81";
-
 
 bool SetCloseOnExec(int fd) {
   int flags;

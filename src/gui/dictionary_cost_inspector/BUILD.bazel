@@ -48,22 +48,7 @@ mozc_cc_library(
             "//base:const",
             "//ipc:macos_dictionary_cost_socket",
         ],
-        windows = ["//ipc"],
     ),
-)
-
-mozc_cc_test(
-    name = "query_client_test",
-    size = "small",
-    srcs = ["query_client_test.cc"],
-    target_compatible_with = ["@platforms//os:windows"],
-    deps = [
-        ":query_client",
-        "//base/win32:wide_char",
-        "//testing:gunit_main",
-        "//testing:mozctest",
-        "@com_google_absl//absl/time",
-    ],
 )
 
 mozc_cc_test(

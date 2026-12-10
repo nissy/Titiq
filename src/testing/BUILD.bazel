@@ -112,10 +112,6 @@ mozc_cc_library(
         ],
         oss = [":gunit_main_internal"],
         wasm = [":gunit_main_internal"],
-        windows = [
-            ":gunit_main_internal",
-            "@com_google_googletest//:gtest",
-        ],
     ),
 )
 

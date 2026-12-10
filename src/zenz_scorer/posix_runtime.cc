@@ -1,9 +1,5 @@
 #include "zenz_scorer/posix_runtime.h"
 
-#if defined(_WIN32)
-#error "posix_runtime.cc must not be built on Windows"
-#endif
-
 #include <memory>
 #include <string>
 #include <utility>

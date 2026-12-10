@@ -52,12 +52,7 @@ namespace {
 // testing tool rut.py misunderstood that the file named
 // kServerAddress is a binary to be tested.
 constexpr char kServerAddress[] = "test_echo_server";
-#ifdef _WIN32
-// On windows, multiple-connections failed.
-constexpr int kNumThreads = 1;
-#else   // _WIN32
 constexpr int kNumThreads = 5;
-#endif  // _WIN32
 constexpr int kNumRequests = 100;
 
 class EchoServer : public IPCServer {

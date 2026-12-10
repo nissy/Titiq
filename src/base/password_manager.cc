@@ -29,11 +29,7 @@
 
 #include "base/password_manager.h"
 
-#ifdef _WIN32
-#include <windows.h>
-#else  // _WIN32
 #include <sys/stat.h>
-#endif  // _WIN32
 
 #include <cstddef>
 #include <cstdlib>
@@ -49,22 +45,14 @@
 #include "base/random.h"
 #include "base/system_util.h"
 
-#ifdef _WIN32
-#include "base/win32/wide_char.h"
-#endif  // _WIN32
-
-#if (defined(_WIN32) || defined(__APPLE__))
+#if defined(__APPLE__)
 #include "base/encryptor.h"
-#endif  // _WIN32 | __APPLE__
+#endif  // __APPLE__
 
 namespace mozc {
 namespace {
 
-#ifdef _WIN32
-constexpr char kPasswordFile[] = "encrypt_key.db";
-#else   // _WIN32
 constexpr char kPasswordFile[] = ".encrypt_key.db";  // dot-file (hidden file)
-#endif  // _WIN32
 
 constexpr size_t kPasswordSize = 32;
 
@@ -82,14 +70,7 @@ class ScopedReadWriteFile {
       LOG(WARNING) << "file not found: " << filename << ": " << s;
       return;
     }
-#ifdef _WIN32
-    if (!::SetFileAttributesW(win32::Utf8ToWide(filename).c_str(),
-                              FILE_ATTRIBUTE_NORMAL)) {
-      LOG(ERROR) << "Cannot make writable: " << filename_;
-    }
-#else   // _WIN32
     chmod(filename_.c_str(), 0600);  // write temporary
-#endif  // _WIN32
   }
 
   ~ScopedReadWriteFile() {
@@ -97,14 +78,7 @@ class ScopedReadWriteFile {
       LOG(WARNING) << "file not found: " << filename_;
       return;
     }
-#ifdef _WIN32
-    if (!FileUtil::HideFileWithExtraAttributes(filename_,
-                                               FILE_ATTRIBUTE_READONLY)) {
-      LOG(ERROR) << "Cannot make readonly: " << filename_;
-    }
-#else   // _WIN32
     chmod(filename_.c_str(), 0400);  // read only
-#endif  // _WIN32
   }
 
  private:
@@ -209,7 +183,7 @@ bool PlainPasswordManager::RemovePassword() { return RemovePasswordFile(); }
 //////////////////////////////////////////////////////////////////
 // WinPasswordManager
 // We use this manager with both Windows and Mac
-#if (defined(_WIN32) || defined(__APPLE__))
+#if defined(__APPLE__)
 class WinMacPasswordManager {
  public:
   static bool SetPassword(const std::string& password);
@@ -259,7 +233,7 @@ bool WinMacPasswordManager::GetPassword(std::string* password) {
 }
 
 bool WinMacPasswordManager::RemovePassword() { return RemovePasswordFile(); }
-#endif  // _WIN32 | __APPLE__
+#endif  // __APPLE__
 
 // We use plain text file for password storage on Linux. If you port this module
 // to other Linux distro, you might want to implement a new password manager
@@ -269,9 +243,9 @@ typedef PlainPasswordManager DefaultPasswordManager;
 #endif  // __linux__ || __wasm__
 
 // Windows or Mac
-#if (defined(_WIN32) || defined(__APPLE__))
+#if defined(__APPLE__)
 typedef WinMacPasswordManager DefaultPasswordManager;
-#endif  // (defined(_WIN32) || defined(__APPLE__))
+#endif  // defined(__APPLE__)
 
 namespace {
 

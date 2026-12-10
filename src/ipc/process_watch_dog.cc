@@ -37,32 +37,13 @@
 #include "base/port.h"
 #include "base/thread.h"
 
-#ifdef _WIN32
-// clang-format off
-#include <windows.h>  // wil/resource.h requires windows.h for events
-// clang-format on
-#include <wil/resource.h>
-
-#include "base/vlog.h"
-#include "base/win32/hresult.h"
-#else  // _WIN32
 #include <errno.h>
 #include <signal.h>
-#endif  // _WIN32
 
 namespace mozc {
 
 ProcessWatchDog::ProcessWatchDog(Handler handler)
     : handler_(std::move(handler)) {
-#ifdef _WIN32
-  if (win32::HResult hr(event_.create(wil::EventOptions::ManualReset));
-      hr.Failed()) {
-    LOG(ERROR) << "::CreateEvent() failed." << hr;
-    // Spawn a no-op thread on failure for implementation simplicity.
-    thread_ = Thread([] {});
-    return;
-  }
-#endif  // _WIN32
   thread_ = Thread([this] { ThreadMain(); });
 }
 
@@ -90,135 +71,10 @@ bool ProcessWatchDog::SetId(ProcessId process_id, ThreadId thread_id) {
 }
 
 bool ProcessWatchDog::SignalControlOperation() {
-#ifdef _WIN32
-  if (!event_) {
-    return false;
-  }
-  event_.SetEvent();
-#else   // _WIN32
   dirty_ = true;
-#endif  // !_WIN32
 
   return true;
 }
-
-#ifdef _WIN32
-
-void ProcessWatchDog::ThreadMain() {
-  while (true) {
-    {
-      absl::MutexLock l(&mutex_);
-      if (terminating_) {
-        break;
-      }
-    }
-
-    wil::unique_process_handle process_handle, thread_handle;
-
-    // read the current ids
-    {
-      absl::MutexLock l(&mutex_);
-
-      if (pid_ != kUnknownProcessId) {
-        process_handle.reset(::OpenProcess(SYNCHRONIZE, FALSE, pid_));
-        const DWORD error = ::GetLastError();
-        if (!process_handle) {
-          LOG(ERROR) << "OpenProcess failed: " << pid_ << " " << error;
-          switch (error) {
-            case ERROR_ACCESS_DENIED:
-              handler_(SignalType::PROCESS_ACCESS_DENIED);
-              break;
-            case ERROR_INVALID_PARAMETER:
-              handler_(SignalType::PROCESS_NOT_FOUND);
-              break;
-            default:
-              handler_(SignalType::PROCESS_ERROR);
-              break;
-          }
-        }
-      }
-
-      if (tid_ != kUnknownThreadId) {
-        thread_handle.reset(::OpenThread(SYNCHRONIZE, FALSE, tid_));
-        const DWORD error = ::GetLastError();
-        if (!thread_handle) {
-          LOG(ERROR) << "OpenThread failed: " << tid_ << " " << error;
-          switch (error) {
-            case ERROR_ACCESS_DENIED:
-              handler_(SignalType::THREAD_ACCESS_DENIED);
-              break;
-            case ERROR_INVALID_PARAMETER:
-              handler_(SignalType::THREAD_NOT_FOUND);
-              break;
-            default:
-              handler_(SignalType::THREAD_ERROR);
-              break;
-          }
-        }
-      }
-
-      pid_ = kUnknownProcessId;
-      tid_ = kUnknownThreadId;
-    }
-
-    SignalType types[3];
-    HANDLE handles[3] = {};
-
-    // set event
-    handles[0] = event_.get();
-
-    // set handles
-    DWORD size = 1;
-    if (process_handle.get() != nullptr) {
-      MOZC_VLOG(2) << "Inserting process handle";
-      handles[size] = process_handle.get();
-      types[size] = SignalType::PROCESS_SIGNALED;
-      ++size;
-    }
-
-    if (thread_handle.get() != nullptr) {
-      MOZC_VLOG(2) << "Inserting thread handle";
-      handles[size] = thread_handle.get();
-      types[size] = SignalType::THREAD_SIGNALED;
-      ++size;
-    }
-
-    const DWORD result =
-        ::WaitForMultipleObjects(size, handles, FALSE, INFINITE);
-    SignalType result_type = SignalType::UNKNOWN;
-    switch (result) {
-      case WAIT_OBJECT_0:
-      case WAIT_ABANDONED_0:
-        MOZC_VLOG(2) << "event is signaled";
-        event_.ResetEvent();  // reset event to wait for the new request
-        break;
-      case WAIT_OBJECT_0 + 1:
-      case WAIT_ABANDONED_0 + 1:
-        MOZC_VLOG(2) << "handle 1 is signaled";
-        result_type = types[1];
-        break;
-      case WAIT_OBJECT_0 + 2:
-      case WAIT_ABANDONED_0 + 2:
-        MOZC_VLOG(2) << "handle 2 is signaled";
-        result_type = types[2];
-        break;
-      case WAIT_TIMEOUT:
-        MOZC_VLOG(2) << "timeout is signaled";
-        result_type = SignalType::TIMEOUT;
-        break;
-      default:
-        LOG(ERROR) << "WaitForMultipleObjects() failed: " << GetLastError();
-        break;
-    }
-
-    if (result_type != SignalType::UNKNOWN) {
-      MOZC_VLOG(1) << "Sending signal: " << static_cast<int>(result_type);
-      handler_(result_type);  // call signal handler
-    }
-  }
-}
-
-#else  // _WIN32
 
 void ProcessWatchDog::ThreadMain() {
   // Polling-based watch-dog.
@@ -258,7 +114,5 @@ void ProcessWatchDog::ThreadMain() {
     }
   }
 }
-
-#endif  // !_WIN32
 
 }  // namespace mozc

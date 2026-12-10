@@ -36,11 +36,7 @@
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
 
-#ifdef _WIN32
-#include <windows.h>
-#else  // _WIN32
 #include <semaphore.h>
-#endif  // _WIN32
 
 // Named Event class for Inter Process Communication:
 // This is a shallow wrapper for Windows CreateEvent() API.
@@ -141,12 +137,8 @@ class NamedEventListener {
  private:
   bool is_owner_;
 
-#ifdef _WIN32
-  HANDLE handle_;
-#else   // _WIN32
   sem_t* sem_;
   std::string key_filename_;
-#endif  // _WIN32
 };
 
 class NamedEventNotifier {
@@ -164,11 +156,7 @@ class NamedEventNotifier {
   bool Notify();
 
  private:
-#ifdef _WIN32
-  HANDLE handle_;
-#else   // _WIN32
   sem_t* sem_;
-#endif  // _WIN32
 };
 }  // namespace mozc
 

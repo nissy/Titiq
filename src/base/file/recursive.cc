@@ -37,14 +37,6 @@
 #include "absl/strings/string_view.h"
 #include "base/strings/pfchar.h"
 
-#ifdef _WIN32
-#include <wil/filesystem.h>
-#include <windows.h>
-
-#include "absl/strings/str_cat.h"
-#include "base/win32/hresult.h"
-#include "base/win32/wide_char.h"
-#else  // _WIN32
 #include <fts.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -53,7 +45,6 @@
 
 #include "absl/base/dynamic_annotations.h"
 #include "base/file_util.h"
-#endif  // !_WIN32
 
 #ifdef __APPLE__
 #include <TargetConditionals.h>  // for TARGET_OS_OSX
@@ -64,28 +55,6 @@
 #endif  // __ANDROID__ || TARGET_OS_IPHONE
 
 namespace mozc::file {
-
-#ifdef _WIN32
-
-absl::Status DeleteRecursively(const absl::string_view path) {
-  const win32::HResult hr(wil::RemoveDirectoryRecursiveNoThrow(
-      win32::Utf8ToWide(path).c_str(),
-      wil::RemoveDirectoryOptions::RemoveReadOnly));
-  if (hr.Succeeded()) {
-    return absl::OkStatus();
-  }
-  if (HRESULT_CODE(hr) == ERROR_FILE_NOT_FOUND ||
-      HRESULT_CODE(hr) == ERROR_PATH_NOT_FOUND) {
-    // Return Ok if file is not found. Same behavior as the POSIX version.
-    return absl::OkStatus();
-  }
-  if (HRESULT_CODE(hr) == ERROR_ACCESS_DENIED) {
-    return absl::PermissionDeniedError(hr.ToString());
-  }
-  return absl::UnknownError(hr.ToString());
-}
-
-#else  // _WIN32
 
 namespace {
 void RemoveDirectoryOrLog(const char* path) {
@@ -194,6 +163,5 @@ absl::Status DeleteRecursively(const absl::string_view path) {
 }
 
 #endif  // !(__linux__ && !__ANDROID__) || TARGET_OS_OSX)
-#endif  // !_WIN32
 
 }  // namespace mozc::file

@@ -58,25 +58,12 @@
 #include "base/port.h"
 #include "base/strings/pfchar.h"
 
-#ifdef _WIN32
-#include <wil/resource.h>
-#include <windows.h>
-
-#include "base/util.h"
-#include "base/win32/wide_char.h"
-
-#else  // _WIN32
 #include <sys/stat.h>
 #include <unistd.h>
-#endif  // _WIN32
 
 namespace {
 
-#ifdef _WIN32
-constexpr char kFileDelimiter = '\\';
-#else   // _WIN32
 constexpr char kFileDelimiter = '/';
-#endif  // _WIN32
 
 }  // namespace
 
@@ -103,90 +90,11 @@ constinit static std::atomic<FileUtilInterface*> g_mock = nullptr;
     return mock->method(__VA_ARGS__);                                     \
   }
 
-#ifdef _WIN32
-namespace {
-
-// Converts the Win32 error code to absl::StatusCode.
-absl::StatusCode Win32ErrorToStatusCode(DWORD error_code) {
-  switch (error_code) {
-    case ERROR_SUCCESS:
-      return absl::StatusCode::kOk;
-    case ERROR_FILE_NOT_FOUND:
-    case ERROR_PATH_NOT_FOUND:
-      return absl::StatusCode::kNotFound;
-    case ERROR_ACCESS_DENIED:
-      return absl::StatusCode::kPermissionDenied;
-    case ERROR_ALREADY_EXISTS:
-      return absl::StatusCode::kAlreadyExists;
-    default:
-      return absl::StatusCode::kUnknown;
-  }
-}
-
-// Converts the Win32 error code to absl::Status.
-absl::Status Win32ErrorToStatus(DWORD error_code, absl::string_view message) {
-  return absl::Status(Win32ErrorToStatusCode(error_code),
-                      absl::StrCat(message, ": error_code=", error_code));
-}
-
-absl::StatusOr<DWORD> GetFileAttributes(const std::wstring& filename) {
-  if (const DWORD attrs = ::GetFileAttributesW(filename.c_str());
-      attrs != INVALID_FILE_ATTRIBUTES) {
-    return attrs;
-  }
-  const DWORD error = ::GetLastError();
-  return Win32ErrorToStatus(error, "GetFileAttributesW failed");
-}
-
-absl::Status SetFileAttributes(const std::wstring& filename, DWORD attrs) {
-  if (::SetFileAttributesW(filename.c_str(), attrs)) {
-    return absl::OkStatus();
-  }
-  const DWORD error = ::GetLastError();
-  return Win32ErrorToStatus(
-      error, absl::StrCat("SetFileAttributesW failed: attrs = ", attrs));
-}
-
-// Some high-level file APIs such as MoveFileEx simply fail if the target file
-// has some special attribute like read-only. This method tries to strip system,
-// hidden, and read-only attributes from |filename|.
-// This function does nothing if |filename| does not exist.
-absl::Status StripWritePreventingAttributesIfExists(
-    absl::string_view filename) {
-  if (absl::Status s = FileUtil::FileExists(filename); absl::IsNotFound(s)) {
-    return absl::OkStatus();
-  } else if (!s.ok()) {
-    return s;
-  }
-  const pfstring pf_filename = to_pfstring(filename);
-  constexpr DWORD kDropAttributes =
-      FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_READONLY;
-  absl::StatusOr<DWORD> attributes = GetFileAttributes(pf_filename);
-  if (!attributes.ok()) {
-    return std::move(attributes).status();
-  }
-  if (*attributes & kDropAttributes) {
-    const DWORD attrs = *attributes & ~kDropAttributes;
-    if (absl::Status s = SetFileAttributes(pf_filename, attrs); !s.ok()) {
-      return absl::Status(
-          s.code(),
-          absl::StrFormat(
-              "Cannot drop the write-preventing file attributes of %s: %s",
-              filename, s.message()));
-    }
-  }
-  return absl::OkStatus();
-}
-
-}  // namespace
-#endif  // _WIN32
-
 absl::Status FileUtil::CreateDirectory(absl::string_view path) {
   MAYBE_INVOKE_MOCK(CreateDirectory, path);
 
   const pfstring pf_path = to_pfstring(path);
 
-#if !defined(_WIN32)
   // On Windows, this check is skipped to avoid freeze of the host application.
   // This platform dependent behavior is a temporary solution to avoid
   // freeze of the host application.
@@ -196,23 +104,12 @@ absl::Status FileUtil::CreateDirectory(absl::string_view path) {
   if (const absl::Status status = DirectoryExists(path); status.ok()) {
     return absl::OkStatus();
   }
-#endif  // !_WIN32
 
-#if defined(_WIN32)
-  if (pf_path.empty()) {
-    return absl::InvalidArgumentError("Failed to convert to wstring");
-  }
-  if (!::CreateDirectoryW(pf_path.c_str(), nullptr)) {
-    return Win32ErrorToStatus(::GetLastError(), "CreateDirectoryW failed");
-  }
-  return absl::OkStatus();
-#else   // !_WIN32
   if (::mkdir(pf_path.c_str(), 0700) != 0) {
     const int err = errno;
     return absl::ErrnoToStatus(err, "mkdir failed");
   }
   return absl::OkStatus();
-#endif  // _WIN32
 }
 
 absl::Status FileUtil::RemoveDirectory(absl::string_view dirname) {
@@ -220,21 +117,11 @@ absl::Status FileUtil::RemoveDirectory(absl::string_view dirname) {
 
   const pfstring pf_dirname = to_pfstring(dirname);
 
-#ifdef _WIN32
-  if (pf_dirname.empty()) {
-    return absl::InvalidArgumentError("Failed to convert to wstring");
-  }
-  if (!::RemoveDirectoryW(pf_dirname.c_str())) {
-    return Win32ErrorToStatus(::GetLastError(), "RemoveDirectoryW failed");
-  }
-  return absl::OkStatus();
-#else   // !_WIN32
   if (::rmdir(pf_dirname.c_str()) != 0) {
     const int err = errno;
     return absl::ErrnoToStatus(err, "rmdir failed");
   }
   return absl::OkStatus();
-#endif  // _WIN32
 }
 
 absl::Status FileUtil::RemoveDirectoryIfExists(absl::string_view dirname) {
@@ -253,28 +140,12 @@ absl::Status FileUtil::Unlink(absl::string_view filename) {
 
   const pfstring pf_filename = to_pfstring(filename);
 
-#ifdef _WIN32
-  if (absl::Status s = StripWritePreventingAttributesIfExists(filename);
-      !s.ok()) {
-    return absl::UnknownError(absl::StrFormat(
-        "StripWritePreventingAttributesIfExists failed: %s", s.ToString()));
-  }
-  if (pf_filename.empty()) {
-    return absl::InvalidArgumentError("Utf8ToWide failed");
-  }
-  if (!::DeleteFileW(pf_filename.c_str())) {
-    const DWORD err = ::GetLastError();
-    return absl::UnknownError(absl::StrFormat("DeleteFileW failed: %d", err));
-  }
-  return absl::OkStatus();
-#else   // !_WIN32
   if (::unlink(pf_filename.c_str()) != 0) {
     const int err = errno;
     return absl::UnknownError(
         absl::StrFormat("unlink failed: errno = %d", err));
   }
   return absl::OkStatus();
-#endif  // _WIN32
 }
 
 absl::Status FileUtil::UnlinkIfExists(absl::string_view filename) {
@@ -299,19 +170,12 @@ absl::Status FileUtil::FileExists(absl::string_view filename) {
 
   const pfstring pf_filename = to_pfstring(filename);
 
-#ifdef _WIN32
-  if (pf_filename.empty()) {
-    return absl::InvalidArgumentError("Utf8ToWide failed");
-  }
-  return GetFileAttributes(pf_filename).status();
-#else   // !_WIN32
   struct stat s;
   if (::stat(pf_filename.c_str(), &s) == 0) {
     return absl::OkStatus();
   }
   const int err = errno;
   return absl::ErrnoToStatus(err, absl::StrCat("Cannot stat ", filename));
-#endif  // _WIN32
 }
 
 absl::Status FileUtil::DirectoryExists(absl::string_view dirname) {
@@ -319,18 +183,6 @@ absl::Status FileUtil::DirectoryExists(absl::string_view dirname) {
 
   const pfstring pf_dirname = to_pfstring(dirname);
 
-#ifdef _WIN32
-  if (pf_dirname.empty()) {
-    return absl::InvalidArgumentError("Utf8ToWide failed");
-  }
-
-  absl::StatusOr<DWORD> attrs = GetFileAttributes(pf_dirname);
-  if (!attrs.ok()) {
-    return std::move(attrs).status();
-  }
-  return (*attrs & FILE_ATTRIBUTE_DIRECTORY) ? absl::OkStatus()
-                                             : absl::NotFoundError(dirname);
-#else   // !_WIN32
   struct stat s;
   if (::stat(pf_dirname.c_str(), &s) == 0) {
     return S_ISDIR(s.st_mode)
@@ -339,59 +191,10 @@ absl::Status FileUtil::DirectoryExists(absl::string_view dirname) {
   }
   const int err = errno;
   return absl::ErrnoToStatus(err, absl::StrCat("Cannot stat ", dirname));
-#endif  // _WIN32
 }
-
-#ifdef _WIN32
-bool FileUtil::HideFile(absl::string_view filename) {
-  return HideFileWithExtraAttributes(filename, 0);
-}
-
-bool FileUtil::HideFileWithExtraAttributes(absl::string_view filename,
-                                           DWORD extra_attributes) {
-  if (absl::Status s = FileUtil::FileExists(filename); !s.ok()) {
-    LOG(WARNING) << "File not exists: " << filename << ": " << s;
-    return false;
-  }
-
-  const pfstring pf_filename = to_pfstring(filename);
-  const absl::StatusOr<DWORD> original_attributes =
-      GetFileAttributes(pf_filename);
-  if (!original_attributes.ok()) {
-    LOG(ERROR) << original_attributes.status();
-    return false;
-  }
-  absl::Status s = SetFileAttributes(
-      pf_filename, (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM |
-                    FILE_ATTRIBUTE_NOT_CONTENT_INDEXED | *original_attributes |
-                    extra_attributes) &
-                       ~FILE_ATTRIBUTE_NORMAL);
-  if (!s.ok()) {
-    LOG(ERROR) << s;
-  }
-  return s.ok();
-}
-#endif  // _WIN32
 
 absl::Status FileUtil::CopyFile(absl::string_view from, absl::string_view to) {
   MAYBE_INVOKE_MOCK(CopyFile, from, to);
-
-#ifdef _WIN32
-  const pfstring pf_from = to_pfstring(from);
-  const pfstring pf_to = to_pfstring(to);
-
-  if (pf_from.empty()) {
-    return absl::InvalidArgumentError(
-        absl::StrCat("Cannot convert to wstring: ", from));
-  }
-  if (pf_to.empty()) {
-    return absl::InvalidArgumentError(
-        absl::StrCat("Cannot convert to wstring: ", to));
-  }
-  if (absl::Status s = StripWritePreventingAttributesIfExists(to); !s.ok()) {
-    return s;
-  }
-#endif  // _WIN32
 
   InputFileStream ifs(from, std::ios::binary);
   if (!ifs) {
@@ -409,17 +212,6 @@ absl::Status FileUtil::CopyFile(absl::string_view from, absl::string_view to) {
   }
   ifs.close();
   ofs.close();
-
-#ifdef _WIN32
-  absl::StatusOr<DWORD> attrs = GetFileAttributes(pf_from);
-  if (attrs.ok()) {
-    if (absl::Status s = SetFileAttributes(pf_to, *attrs); !s.ok()) {
-      LOG(ERROR) << s;
-    }
-  } else {
-    LOG(ERROR) << attrs.status();
-  }
-#endif  // _WIN32
 
   return absl::OkStatus();
 }
@@ -469,51 +261,6 @@ absl::Status FileUtil::AtomicRename(absl::string_view from,
   const pfstring pf_from = to_pfstring(from);
   const pfstring pf_to = to_pfstring(to);
 
-#ifdef _WIN32
-
-  const absl::StatusOr<DWORD> original_attributes = GetFileAttributes(pf_from);
-  if (!original_attributes.ok()) {
-    return absl::Status(
-        original_attributes.status().code(),
-        absl::StrFormat("GetFileAttributes failed: %s",
-                        original_attributes.status().message()));
-  }
-  if (absl::Status s = StripWritePreventingAttributesIfExists(to); !s.ok()) {
-    return absl::Status(
-        s.code(),
-        absl::StrFormat("StripWritePreventingAttributesIfExists failed: %s",
-                        s.message()));
-  }
-  // MoveFileExW fails with ERROR_ACCESS_DENIED or ERROR_SHARING_VIOLATION while
-  // |to| is open by someone else, e.g. the user dictionary reloader running in
-  // another thread or an antivirus software scanning the file. As such handles
-  // are usually short-lived, retry several times before giving up.
-  // Retry counts and intervals are based on Chromium's ImportantFileWriter.
-  // https://github.com/chromium/chromium/blob/db776c333e0157636be44892c14e6e45bbe9b96e/base/files/important_file_writer.cc#L50-L61
-  constexpr int kMaxRetries = 5;
-  constexpr DWORD kRetryIntervalMsec = 100;
-  for (int retry = 0;; ++retry) {
-    if (::MoveFileExW(pf_from.c_str(), pf_to.c_str(),
-                      MOVEFILE_COPY_ALLOWED | MOVEFILE_REPLACE_EXISTING)) {
-      break;
-    }
-    const DWORD move_file_ex_error = ::GetLastError();
-    const bool retriable = move_file_ex_error == ERROR_ACCESS_DENIED ||
-                           move_file_ex_error == ERROR_SHARING_VIOLATION;
-    if (!retriable || retry >= kMaxRetries) {
-      return Win32ErrorToStatus(move_file_ex_error, "MoveFileExW failed");
-    }
-    ::Sleep(kRetryIntervalMsec);
-  }
-  if (absl::Status s = SetFileAttributes(pf_to, *original_attributes);
-      !s.ok()) {
-    return absl::Status(
-        s.code(),
-        absl::StrFormat("SetFileAttributes failed: original_attrs: %d",
-                        *original_attributes));
-  }
-  return absl::OkStatus();
-#else   // !_WIN32
   // macOS: use rename(2), but rename(2) on macOS is not properly implemented,
   // atomic rename is POSIX spec though.
   // http://www.weirdnet.nl/apple/rename.html
@@ -523,7 +270,6 @@ absl::Status FileUtil::AtomicRename(absl::string_view from,
         absl::StrFormat("errno(%d): %s", err, std::strerror(err)));
   }
   return absl::OkStatus();
-#endif  // _WIN32
 }
 
 absl::Status FileUtil::CreateHardLink(absl::string_view from,

@@ -27,9 +27,6 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#ifdef _WIN32
-#include "base/win32/winmain.h"
-#endif  // _WIN32
 #include "server/mozc_server.h"
 
 int main(int argc, char* argv[]) {

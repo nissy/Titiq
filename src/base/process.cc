@@ -46,14 +46,6 @@
 #include "base/system_util.h"
 #include "base/vlog.h"
 
-#ifdef _WIN32
-#include <wil/resource.h>
-#include <windows.h>
-
-#include "base/const.h"
-#include "base/win32/wide_char.h"
-#include "base/win32/win_util.h"
-#else  // _WIN32
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>  // for posix_spawn().
@@ -62,7 +54,6 @@
 #include <unistd.h>
 
 #include <cerrno>
-#endif  // !_WIN32
 
 #ifdef __linux
 #include <sys/types.h>
@@ -80,12 +71,12 @@
 // See the "PROGRAMMING" section of http://goo.gl/4Hq0D for the
 // detailed information.
 static char** environ = *_NSGetEnviron();
-#elif !defined(_WIN32)
+#else
 // Defined somewhere in libc. We can't pass nullptr as the 6th argument of
 // posix_spawn() since Qt applications use (at least) DISPLAY and QT_IM_MODULE
 // environment variables.
 extern char** environ;
-#endif  // !__APPLE__ && !_WIN32
+#endif  // !__APPLE__
 
 namespace mozc {
 
@@ -138,11 +129,6 @@ bool Process::OpenBrowser(absl::string_view url) {
     return false;
   }
 
-#ifdef _WIN32
-  return WinUtil::ShellExecuteInSystemDir(
-      L"open", win32::Utf8ToWide(url).c_str(), nullptr);
-#endif  // _WIN32
-
 #ifdef __linux__
 
 #ifndef MOZC_BROWSER_COMMAND
@@ -176,47 +162,7 @@ bool Process::SpawnProcessWithFileDescriptorPolicy(
 #endif  // !__APPLE__
   pfstring pf_path = to_pfstring(path);
 
-#ifdef _WIN32
-  pf_path = L"\"" + pf_path + L"\"";
-  if (!arg.empty()) {
-    std::wstring warg = win32::Utf8ToWide(arg);
-    pf_path += L" ";
-    pf_path += warg;
-  }
-
-  // The |lpCommandLine| parameter of CreateProcessW should be writable
-  // so that we create a std::unique_ptr<wchar_t[]> here.
-  auto pf_path2 = std::make_unique<wchar_t[]>(pf_path.size() + 1);
-  if (0 != wcscpy_s(pf_path2.get(), pf_path.size() + 1, pf_path.c_str())) {
-    return false;
-  }
-
-  STARTUPINFOW si = {0};
-  si.cb = sizeof(si);
-  si.dwFlags = STARTF_FORCEOFFFEEDBACK;
-  PROCESS_INFORMATION pi = {0};
-
-  // If both |lpApplicationName| and |lpCommandLine| are non-nullptr,
-  // the argument array of the process will be shifted.
-  // http://support.microsoft.com/kb/175986
-  const bool create_process_succeeded =
-      ::CreateProcessW(
-          nullptr, pf_path2.get(), nullptr, nullptr, FALSE,
-          CREATE_DEFAULT_ERROR_MODE, nullptr,
-          // NOTE: Working directory will be locked by the system.
-          // We use system directory to spawn process so that users will not
-          // to be aware of any undeletable directory. (http://b/2017482)
-          SystemUtil::GetSystemDir(), &si, &pi) != FALSE;
-
-  if (create_process_succeeded) {
-    ::CloseHandle(pi.hThread);
-    ::CloseHandle(pi.hProcess);
-  } else {
-    LOG(ERROR) << "Create process failed: " << ::GetLastError();
-  }
-
-  return create_process_succeeded;
-#elif defined(__wasm__) || defined(__ANDROID__)
+#if defined(__wasm__) || defined(__ANDROID__)
   // Spawning processes is not supported in WASM or Android.
   return false;
 #else  // __wasm__ || __ANDROID__
@@ -298,7 +244,7 @@ bool Process::SpawnProcessWithFileDescriptorPolicy(
     *pid = tmp_pid;
   }
   return result == 0;
-#endif  // !_WIN32
+#endif  // __wasm__ || __ANDROID__
 }
 
 bool Process::SpawnMozcProcess(absl::string_view filename,
@@ -318,27 +264,7 @@ bool Process::WaitProcess(size_t pid, int timeout) {
     return false;
   }
 
-#ifdef _WIN32
-  DWORD processe_id = static_cast<DWORD>(pid);
-  wil::unique_process_handle handle(
-      ::OpenProcess(SYNCHRONIZE, FALSE, processe_id));
-  if (!handle) {
-    LOG(ERROR) << "Cannot get handle id";
-    return true;
-  }
-
-  if (timeout < 0) {
-    timeout = INFINITE;
-  }
-
-  const DWORD result = ::WaitForSingleObject(handle.get(), timeout);
-  if (result == WAIT_TIMEOUT) {
-    LOG(ERROR) << pid << " didn't terminate within " << timeout << " msec";
-    return false;
-  }
-
-  return true;
-#elif defined(__wasm__)
+#if defined(__wasm__)
   // Process handling is not supported in WASM.
   return false;
 #else   // __wasm__
@@ -368,29 +294,10 @@ bool Process::IsProcessAlive(size_t pid, bool default_result) {
     return default_result;
   }
 
-#ifdef _WIN32
-  {
-    wil::unique_process_handle handle(
-        ::OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid)));
-    if (!handle) {
-      const DWORD error = ::GetLastError();
-      if (error == ERROR_ACCESS_DENIED) {
-        LOG(ERROR) << "OpenProcess failed: " << error;
-        return default_result;  // unknown
-      }
-      return false;  // not running
-    }
-
-    if (WAIT_TIMEOUT == ::WaitForSingleObject(handle.get(), 0)) {
-      return true;  // running
-    }
-  }  // release handle
-
-  return default_result;  // unknown
-#elif defined(__wasm__)
+#if defined(__wasm__)
   // Process handling is not supported in WASM.
   return false;
-#else   // _WIN32
+#else  // __wasm__
   constexpr int kSig = 0;
   if (::kill(static_cast<pid_t>(pid), kSig) == -1) {
     if (errno == EPERM || errno == EINVAL) {
@@ -401,39 +308,13 @@ bool Process::IsProcessAlive(size_t pid, bool default_result) {
   }
 
   return true;
-#endif  // _WIN32
+#endif  // __wasm__
 }
 
 bool Process::IsThreadAlive(size_t thread_id, bool default_result) {
-#ifdef _WIN32
-  if (thread_id == 0) {
-    return default_result;
-  }
-
-  {
-    wil::unique_process_handle handle(
-        ::OpenThread(SYNCHRONIZE, FALSE, static_cast<DWORD>(thread_id)));
-    if (!handle) {
-      const DWORD error = ::GetLastError();
-      if (error == ERROR_ACCESS_DENIED) {
-        LOG(ERROR) << "OpenThread failed: " << error;
-        return default_result;  // unknown
-      }
-      return false;  // not running
-    }
-
-    if (WAIT_TIMEOUT == ::WaitForSingleObject(handle.get(), 0)) {
-      return true;  // running
-    }
-  }  // release handle
-
-  return default_result;  // unknown
-
-#else   // _WIN32
   // On Linux/Mac, there is no way to check the status of thread id from
   // other process.
   return default_result;
-#endif  // _WIN32
 }
 
 bool Process::LaunchErrorMessageDialog(absl::string_view error_type) {
@@ -443,16 +324,6 @@ bool Process::LaunchErrorMessageDialog(absl::string_view error_type) {
     return false;
   }
 #endif  // __APPLE__
-
-#ifdef _WIN32
-  const std::string arg =
-      absl::StrCat("--mode=error_message_dialog --error_type=", error_type);
-  size_t pid = 0;
-  if (!Process::SpawnProcess(SystemUtil::GetToolPath(), arg, &pid)) {
-    LOG(ERROR) << "cannot launch " << kMozcTool;
-    return false;
-  }
-#endif  // _WIN32
 
 #if defined(__linux__) && !defined(__ANDROID__)
   constexpr char kMozcTool[] = "mozc_tool";

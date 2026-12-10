@@ -47,11 +47,6 @@ class Version {
   // Get the user-facing Mozcot release version, such as "v0.7.6".
   static std::string GetMozcotReleaseVersion();
 
-#ifdef _WIN32
-  // Get current mozc version (former called MOZC_VERSION) by std::wstring
-  static std::wstring GetMozcVersionW();
-#endif  // _WIN32
-
   static int GetMozcVersionMajor();
   static int GetMozcVersionMinor();
   static int GetMozcVersionBuildNumber();

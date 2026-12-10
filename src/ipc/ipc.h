@@ -44,10 +44,6 @@
 #include <mach/mach.h>  // for mach_port_t
 #endif                  // __APPLE__
 
-#ifdef _WIN32
-#include <wil/resource.h>
-#endif  // _WIN32
-
 // The obsolete and unmaintained ipc_main.cc file was removed to decrease
 // maintenance costs and accelerate build times.
 
@@ -138,13 +134,6 @@ class IPCClient : public IPCClientInterface {
 
   uint32_t GetServerProcessId() const override;
 
-#ifdef _WIN32
-  // Returns the OS-reported PID of the current named-pipe peer.
-  // Returns 0 if disconnected or the PID cannot be obtained.
-  // Unlike GetServerProcessId(), this does not read IPC path metadata.
-  uint32_t GetConnectedServerProcessId() const;
-#endif  // _WIN32
-
   // Synchronous IPC call:
   // Client request is encoded in 'request'.
   // Server response is stored in 'response'.
@@ -171,16 +160,12 @@ class IPCClient : public IPCClientInterface {
  private:
   void Init(absl::string_view name, absl::string_view server_path);
 
-#ifdef _WIN32
-  // Windows
-  wil::unique_hfile pipe_handle_;
-  wil::unique_event_nothrow pipe_event_;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
   std::string name_;
   MachPortManagerInterface* mach_port_manager_;
-#else   // _WIN32
+#else  // __APPLE__
   int socket_;
-#endif  // _WIN32
+#endif  // __APPLE__
   bool connected_;
   IPCPathManager* ipc_path_manager_;
   IPCErrorType last_ipc_error_;
@@ -274,22 +259,15 @@ class IPCServer {
  private:
   std::string name_;
   bool connected_;
-#ifdef _WIN32
-  wil::unique_event_nothrow quit_event_;
-#else   // _WIN32
   absl::Notification terminate_;
-#endif  // !_WIN32
   std::unique_ptr<Thread> server_thread_;
 
-#ifdef _WIN32
-  wil::unique_hfile pipe_handle_;
-  wil::unique_event_nothrow pipe_event_;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
   MachPortManagerInterface* mach_port_manager_;
-#else   // _WIN32
+#else  // __APPLE__
   int socket_;
   std::string server_address_;
-#endif  // _WIN32
+#endif  // __APPLE__
 
   absl::Duration timeout_;
 };

@@ -29,20 +29,11 @@
 
 #include "config/stats_config_util.h"
 
-#ifdef _WIN32
-#include <atlbase.h>
-#include <lmcons.h>
-#include <sddl.h>
-#include <shlobj.h>
-#include <time.h>
-#include <windows.h>
-#else  // _WIN32
 #include <pwd.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <unistd.h>
-#endif  // _WIN32
 
 #ifdef __APPLE__
 #include <cstdint>
@@ -66,85 +57,6 @@ namespace config {
 namespace {
 
 #ifdef GOOGLE_JAPANESE_INPUT_BUILD
-#ifdef _WIN32
-
-constexpr wchar_t kOmahaGUID[] = L"{DDCCD2A9-025E-4142-BCEB-F467B88CF830}";
-constexpr wchar_t kOmahaUsageKey[] =
-    L"Software\\Google\\Update\\ClientState\\"
-    L"{DDCCD2A9-025E-4142-BCEB-F467B88CF830}";
-constexpr wchar_t kOmahaUsageKeyForEveryone[] =
-    L"Software\\Google\\Update\\ClientStateMedium\\"
-    L"{DDCCD2A9-025E-4142-BCEB-F467B88CF830}";
-
-constexpr wchar_t kSendStatsName[] = L"usagestats";
-
-class WinStatsConfigUtilImpl {
- public:
-  static bool IsEnabled();
-  static bool SetEnabled(bool val);
-};
-
-bool WinStatsConfigUtilImpl::IsEnabled() {
-#ifdef CHANNEL_DEV
-  return true;
-#else   // CHANNEL_DEV
-  constexpr REGSAM sam_desired = KEY_QUERY_VALUE | KEY_WOW64_32KEY;
-  // Like the crash handler, check the "ClientStateMedium" key first.
-  // Then we check "ClientState" key.
-  {
-    ATL::CRegKey key_medium;
-    LONG result = key_medium.Open(HKEY_LOCAL_MACHINE, kOmahaUsageKeyForEveryone,
-                                  sam_desired);
-    if (result == ERROR_SUCCESS && key_medium) {
-      DWORD value = 0;
-      result = key_medium.QueryDWORDValue(kSendStatsName, value);
-      if (result == ERROR_SUCCESS) {
-        return (value != 0);
-      }
-    }
-  }  // Close |key_medium|
-
-  ATL::CRegKey key;
-  LONG result = key.Open(HKEY_LOCAL_MACHINE, kOmahaUsageKey, sam_desired);
-  if (result != ERROR_SUCCESS || !key) {
-    return false;
-  }
-  DWORD value = 0;
-  result = key.QueryDWORDValue(kSendStatsName, value);
-  if (result != ERROR_SUCCESS) {
-    return false;
-  }
-  return (value != 0);
-#endif  // CHANNEL_DEV
-}
-
-bool WinStatsConfigUtilImpl::SetEnabled(bool val) {
-#ifdef CHANNEL_DEV
-  // On Dev channel, usage stats and crash report should be always sent.
-  val = true;
-  // We always returns true in DevChannel.
-  constexpr bool kReturnCodeInError = true;
-#else   // CHANNEL_DEV
-  constexpr bool kReturnCodeInError = false;
-#endif  // CHANNEL_DEV
-
-  ATL::CRegKey key;
-  constexpr REGSAM sam_desired = KEY_WRITE | KEY_WOW64_32KEY;
-  LONG result = key.Create(HKEY_LOCAL_MACHINE, kOmahaUsageKey, REG_NONE,
-                           REG_OPTION_NON_VOLATILE, sam_desired);
-  if (ERROR_SUCCESS != result) {
-    return kReturnCodeInError;
-  }
-
-  result = key.SetDWORDValue(kSendStatsName, val ? 1 : 0);
-  if (ERROR_SUCCESS != result) {
-    return kReturnCodeInError;
-  }
-
-  return true;
-}
-
-#endif  // _WIN32
 
 #ifdef __APPLE__
 constinit absl::Mutex g_mutex(absl::kConstInit);

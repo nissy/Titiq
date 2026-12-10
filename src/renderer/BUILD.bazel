@@ -79,9 +79,6 @@ mozc_cc_library(
         "@com_google_absl//absl/time",
     ] + mozc_select(
         apple = ["//base/mac:mac_util"],
-        windows = [
-            "//base/win32:win_sandbox",
-        ],
     ),
 )
 
@@ -115,7 +112,6 @@ mozc_cc_library(
         "//protocol:config_cc_proto",
     ] + mozc_select(
         macos = [":renderer_color_theme_macos"],
-        windows = ["//bazel/win32:advapi32"],
     ),
 )
 

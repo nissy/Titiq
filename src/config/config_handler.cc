@@ -66,11 +66,6 @@
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 
-#ifdef _WIN32
-#include "base/win32/wide_char.h"
-#include "base/win32/win_sandbox.h"
-#endif  // _WIN32
-
 namespace mozc {
 namespace config {
 namespace {
@@ -241,33 +236,6 @@ void ApplyMozcotProductDefaults(Config* config) {
     config->set_use_realtime_conversion(false);
   }
 
-#ifdef _WIN32
-  // Pending-Roman presentation is a Windows TSF feature. Keep it disabled
-  // by default so users opt in explicitly. Presence checks still preserve any
-  // stored user choice, including an older explicit ON value.
-  if (!config->has_dim_pending_roman_input()) {
-    config->set_dim_pending_roman_input(false);
-  }
-  if (!config->has_pending_roman_dimness_percent()) {
-    config->set_pending_roman_dimness_percent(85);
-  }
-
-  // Default Windows TSF preedit underlines for Mozcot. Presence checks are
-  // deliberate: older/fresh profiles get the product defaults, while any
-  // explicitly stored user choice (including OFF or a custom color) is kept.
-  if (!config->has_use_custom_preedit_underline_color()) {
-    config->set_use_custom_preedit_underline_color(true);
-  }
-  if (!config->has_preedit_underline_color()) {
-    config->set_preedit_underline_color(0x30dcc8);
-  }
-  if (!config->has_use_custom_preedit_target_underline_color()) {
-    config->set_use_custom_preedit_target_underline_color(true);
-  }
-  if (!config->has_preedit_target_underline_color()) {
-    config->set_preedit_target_underline_color(0xc1a5ab);
-  }
-#endif  // _WIN32
   if (!config->has_enable_english_input_exceptions()) {
     config->set_enable_english_input_exceptions(true);
   }
@@ -517,10 +485,6 @@ bool ConfigHandlerImpl::SetConfigLocked(Config config,
   content_hash_ = content_hash;
   config_hash_ = CityFingerprint(serialized);
 
-#ifdef _WIN32
-  ConfigFileStream::FixupFilePermission(filename);
-#endif  // _WIN32
-
 #ifdef DEBUG
   const std::string debug_content = absl::StrCat(
       "# This is a text-based config file for debugging.\n"
@@ -569,9 +533,6 @@ void ConfigHandlerImpl::ReloadLocked() {
       persisted = false;
       LOG(ERROR) << "Failed to persist CUSTOM keymap migration: " << filename;
     } else {
-#ifdef _WIN32
-      ConfigFileStream::FixupFilePermission(filename);
-#endif  // _WIN32
     }
   }
 
@@ -710,13 +671,6 @@ Config::SessionKeymap ConfigHandler::GetDefaultKeyMap() {
     return Config::MSIME;
   }
 }
-
-#ifdef _WIN32
-// static
-void ConfigHandler::FixupFilePermission() {
-  ConfigFileStream::FixupFilePermission(GetConfigFileNameForTesting());
-}
-#endif  // _WIN32
 
 }  // namespace config
 }  // namespace mozc

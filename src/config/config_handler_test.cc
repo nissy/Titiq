@@ -90,14 +90,6 @@ void SetMozcotProductDefaultsForTesting(Config* config) {
   config->set_direct_commit_key(kExpectedMozcotDirectCommitKey);
   config->set_use_zenz_live_correction(true);
   config->set_use_realtime_conversion(false);
-#ifdef _WIN32
-  config->set_dim_pending_roman_input(false);
-  config->set_pending_roman_dimness_percent(85);
-  config->set_use_custom_preedit_underline_color(true);
-  config->set_preedit_underline_color(0x30dcc8);
-  config->set_use_custom_preedit_target_underline_color(true);
-  config->set_preedit_target_underline_color(0xc1a5ab);
-#endif  // _WIN32
   // English preset values are product defaults resolved by normalization.
   // Use the same source of truth when checking SetConfig() round-tripping.
   const Config english_defaults = ConfigHandler::GetProductDefaultConfig();
@@ -128,16 +120,6 @@ void ExpectMozcotProductDefaults(const Config& config) {
   EXPECT_TRUE(config.use_history_suggest());
   EXPECT_TRUE(config.use_dictionary_suggest());
   EXPECT_FALSE(config.use_realtime_conversion());
-#ifdef _WIN32
-  EXPECT_FALSE(config.dim_pending_roman_input());
-  EXPECT_EQ(config.pending_roman_dimness_percent(), 85);
-  EXPECT_TRUE(config.use_custom_preedit_underline_color());
-  EXPECT_EQ(config.preedit_underline_color(), 0x30dcc8);
-  EXPECT_TRUE(config.use_custom_preedit_target_underline_color());
-  EXPECT_EQ(config.preedit_target_underline_color(), 0xc1a5ab);
-  EXPECT_TRUE(config.use_custom_zenz_live_correction_underline_color());
-  EXPECT_EQ(config.zenz_live_correction_underline_color(), 0xc4dc6c);
-#endif  // _WIN32
   EXPECT_EQ(config.suggestions_size(), 3);
 }
 
@@ -1201,16 +1183,6 @@ TEST_F(ConfigHandlerTest, MozcotProductDefaultsPreserveExplicitSettings) {
   input.set_direct_commit_key(0);
   input.set_use_zenz_live_correction(false);
   input.set_use_realtime_conversion(true);
-#ifdef _WIN32
-  // Use values opposite to the product defaults so this test proves that
-  // presence, not value equality, protects explicit user choices.
-  input.set_dim_pending_roman_input(true);
-  input.set_pending_roman_dimness_percent(40);
-  input.set_use_custom_preedit_underline_color(false);
-  input.set_preedit_underline_color(0x112233);
-  input.set_use_custom_preedit_target_underline_color(false);
-  input.set_preedit_target_underline_color(0x445566);
-#endif  // _WIN32
 
   ConfigHandler::SetConfig(input);
   const Config output = ConfigHandler::GetCopiedConfig();
@@ -1222,14 +1194,6 @@ TEST_F(ConfigHandlerTest, MozcotProductDefaultsPreserveExplicitSettings) {
   EXPECT_EQ(output.direct_commit_key(), 0);
   EXPECT_FALSE(output.use_zenz_live_correction());
   EXPECT_TRUE(output.use_realtime_conversion());
-#ifdef _WIN32
-  EXPECT_TRUE(output.dim_pending_roman_input());
-  EXPECT_EQ(output.pending_roman_dimness_percent(), 40);
-  EXPECT_FALSE(output.use_custom_preedit_underline_color());
-  EXPECT_EQ(output.preedit_underline_color(), 0x112233);
-  EXPECT_FALSE(output.use_custom_preedit_target_underline_color());
-  EXPECT_EQ(output.preedit_target_underline_color(), 0x445566);
-#endif  // _WIN32
 }
 
 // Strict reading is opt-in. Missing fields must remain OFF, while an explicit
@@ -1481,10 +1445,9 @@ TEST_F(ConfigHandlerTest, LoadTestConfig) {
   // TODO(yukawa): Generate test data automatically so that we can keep
   //     the compatibility among variety of config files.
   // TODO(yukawa): Enumerate test data in the directory automatically.
-  constexpr std::array<absl::string_view, 3> kDataFiles = {
+  constexpr std::array<absl::string_view, 2> kDataFiles = {
       "linux_config1.db",
       "mac_config1.db",
-      "win_config1.db",
   };
 
   for (absl::string_view file_name : kDataFiles) {

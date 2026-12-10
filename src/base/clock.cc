@@ -35,13 +35,13 @@
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 
-#if defined(OS_CHROMEOS) || defined(_WIN32)
+#if defined(OS_CHROMEOS)
 constexpr bool kUseAbslLocalTimeZone = false;
 
-#else  // defined(OS_CHROMEOS) || defined(_WIN32)
+#else  // defined(OS_CHROMEOS)
 constexpr bool kUseAbslLocalTimeZone = true;
 
-#endif  // defined(OS_CHROMEOS) || defined(_WIN32)
+#endif  // defined(OS_CHROMEOS)
 
 namespace mozc {
 namespace {

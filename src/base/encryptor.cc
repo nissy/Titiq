@@ -43,12 +43,7 @@
 #include "base/unverified_aes256.h"
 #include "base/unverified_sha1.h"
 
-#if defined(_WIN32)
-// clang-format off
-#include <windows.h>
-#include <wincrypt.h>
-// clang-format on
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -56,7 +51,7 @@
 #include "base/mac/mac_util.h"
 #else  // Other platforms
 #include <string.h>
-#endif  // platforms (_WIN32, __APPLE__, ...)
+#endif  // platforms (__APPLE__, ...)
 
 namespace mozc {
 namespace {
@@ -257,57 +252,7 @@ bool Encryptor::DecryptArray(const Encryptor::Key& key, char* buf,
 }
 
 // Protect|Unprotect Data
-#ifdef _WIN32
-// See. http://msdn.microsoft.com/en-us/library/aa380261.aspx
-bool Encryptor::ProtectData(const absl::string_view plain_text,
-                            std::string* cipher_text) {
-  DCHECK(cipher_text);
-  DATA_BLOB input;
-  input.pbData =
-      const_cast<BYTE*>(reinterpret_cast<const BYTE*>(plain_text.data()));
-  input.cbData = static_cast<DWORD>(plain_text.size());
-
-  DATA_BLOB output;
-  const BOOL result = ::CryptProtectData(&input, L"", nullptr, nullptr, nullptr,
-                                         CRYPTPROTECT_UI_FORBIDDEN, &output);
-  if (!result) {
-    LOG(ERROR) << "CryptProtectData failed: " << ::GetLastError();
-    return false;
-  }
-
-  cipher_text->assign(reinterpret_cast<char*>(output.pbData), output.cbData);
-
-  ::LocalFree(output.pbData);
-
-  return true;
-}
-
-// See. http://msdn.microsoft.com/en-us/library/aa380882(VS.85).aspx
-bool Encryptor::UnprotectData(const absl::string_view cipher_text,
-                              std::string* plain_text) {
-  DCHECK(plain_text);
-  DATA_BLOB input;
-  input.pbData =
-      const_cast<BYTE*>(reinterpret_cast<const BYTE*>(cipher_text.data()));
-  input.cbData = static_cast<DWORD>(cipher_text.length());
-
-  DATA_BLOB output;
-  const BOOL result =
-      ::CryptUnprotectData(&input, nullptr, nullptr, nullptr, nullptr,
-                           CRYPTPROTECT_UI_FORBIDDEN, &output);
-  if (!result) {
-    LOG(ERROR) << "CryptUnprotectData failed: " << ::GetLastError();
-    return false;
-  }
-
-  plain_text->assign(reinterpret_cast<char*>(output.pbData), output.cbData);
-
-  ::LocalFree(output.pbData);
-
-  return true;
-}
-
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 
 // ProtectData for Mac uses the serial number and the current pid as the key.
 bool Encryptor::ProtectData(const absl::string_view plain_text,
@@ -359,7 +304,7 @@ bool Encryptor::UnprotectData(const absl::string_view cipher_text,
   return true;
 }
 
-#else   // _WIN32 | __APPLE__
+#else   // __APPLE__
 
 namespace {
 
@@ -430,6 +375,6 @@ bool Encryptor::UnprotectData(const absl::string_view cipher_text,
 
   return true;
 }
-#endif  // _WIN32
+#endif  // __APPLE__
 
 }  // namespace mozc

@@ -139,10 +139,7 @@ mozc_cc_library(
         "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/time",
-    ] + mozc_select(windows = [
-        "//base/win32:wide_char",
-        "//base/win32:win_sandbox",
-    ]),
+    ],
 )
 
 mozc_cc_test(
@@ -212,12 +209,6 @@ mozc_cc_test(
             "//base:system_util",
             "//testing:mozctest",
             "@com_google_absl//absl/strings",
-        ],
-        windows = [
-            "//base:bits",
-            "//base/win32:win_api_test_helper",
-            "@com_google_absl//absl/base",
-            "@com_google_absl//absl/container:flat_hash_map",
         ],
     ),
 )

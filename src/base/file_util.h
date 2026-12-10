@@ -39,10 +39,6 @@
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 
-#ifdef _WIN32
-#include <windows.h>
-#endif  // _WIN32
-
 // Ad-hoc workaround against macro problem on Windows.
 // On Windows, following macros, defined when you include <windows.h>,
 // should be removed here because they affects the method name definition of
@@ -115,14 +111,6 @@ class FileUtil {
 
   // Returns true if the directory exists.
   static absl::Status DirectoryExists(absl::string_view dirname);
-
-#ifdef _WIN32
-  // Adds file attributes to the file to hide it.
-  // FILE_ATTRIBUTE_NORMAL will be removed.
-  static bool HideFile(absl::string_view filename);
-  static bool HideFileWithExtraAttributes(absl::string_view filename,
-                                          DWORD extra_attributes);
-#endif  // _WIN32
 
   // Copies a file to another file, using mmap internally.
   // The destination file will be overwritten if exists.

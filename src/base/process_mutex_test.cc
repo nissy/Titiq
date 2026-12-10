@@ -37,11 +37,9 @@
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
 
-#ifndef _WIN32
 #include <unistd.h>
 
 #include <cstdlib>
-#endif  // _WIN32
 
 namespace mozc {
 namespace {
@@ -60,7 +58,6 @@ class ProcessMutexTest : public testing::TestWithTempUserProfile {
   }
 };
 
-#if !defined(_WIN32)
 TEST_F(ProcessMutexTest, ForkProcessMutexTest) {
   const pid_t pid = ::fork();
   if (pid == 0) {  // child process
@@ -85,7 +82,6 @@ TEST_F(ProcessMutexTest, ForkProcessMutexTest) {
     LOG(FATAL) << "fork() failed";
   }
 }
-#endif  // !_WIN32
 
 TEST_F(ProcessMutexTest, BasicTest) {
   ProcessMutex m1(kName);

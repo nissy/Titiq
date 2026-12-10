@@ -58,9 +58,7 @@ inline constexpr PlatformType kTargetPlatform = PlatformType::kChromeos;
 #else                                        // OS_CHROMEOS
 inline constexpr PlatformType kTargetPlatform = PlatformType::kLinux;
 #endif                                       // !OS_CHROMEOS
-#elif defined(_WIN32)                        // __linux__
-inline constexpr PlatformType kTargetPlatform = PlatformType::kWindows;
-#elif defined(__APPLE__)                     // _WIN32
+#elif defined(__APPLE__)
 #if TARGET_OS_OSX
 inline constexpr PlatformType kTargetPlatform = PlatformType::kMacos;
 #elif TARGET_OS_IPHONE  // TARGET_OS_OSX
@@ -164,11 +162,7 @@ constexpr bool IsChromeos() {
 
 // MSVC uses a vendor-specific attribute for [[no_unique_address]].
 // https://en.cppreference.com/w/cpp/language/attributes/no_unique_address
-#ifdef _MSC_VER
-#define MOZC_NO_UNIQUE_ADDRESS_ATTRIBUTE [[msvc::no_unique_address]]
-#else  // _MSC_VER
 #define MOZC_NO_UNIQUE_ADDRESS_ATTRIBUTE [[no_unique_address]]
-#endif  // !_MSC_VER
 
 }  // namespace mozc
 

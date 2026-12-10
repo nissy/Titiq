@@ -11,10 +11,8 @@
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 
-#if !defined(_WIN32)
 #include <sys/un.h>
 #include <unistd.h>
-#endif  // !_WIN32
 
 #if defined(__linux__) || defined(__APPLE__)
 #include <sys/stat.h>
@@ -112,9 +110,7 @@ std::string GetZenzUnixSocketDirectory() {
       return DirectoryForTesting();
     }
   }
-#if defined(_WIN32)
-  return "";
-#elif defined(__linux__)
+#if defined(__linux__)
   const std::string root = GetValidatedRuntimeRoot();
   return root.empty() ? std::string() : absl::StrCat(root, "/mozcot-zenz");
 #elif defined(__APPLE__)
@@ -144,26 +140,18 @@ std::string GetZenzUnixSocketDirectory() {
 }
 
 std::string GetZenzUnixSocketPath() {
-#if defined(_WIN32)
-  return "";
-#else
   const std::string directory = GetZenzUnixSocketDirectory();
   if (directory.empty()) {
     return "";
   }
   const std::string socket_path = absl::StrCat(directory, "/scorer.sock");
   return IsValidZenzUnixSocketPath(socket_path) ? socket_path : std::string();
-#endif  // _WIN32
 }
 
 bool IsValidZenzUnixSocketPath(const absl::string_view socket_path) {
-#if defined(_WIN32)
-  return false;
-#else
   return !socket_path.empty() &&
          socket_path.find('\0') == absl::string_view::npos &&
          socket_path.size() < sizeof(sockaddr_un::sun_path);
-#endif  // _WIN32
 }
 
 void SetZenzUnixSocketDirectoryForTesting(const absl::string_view directory) {

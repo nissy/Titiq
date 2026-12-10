@@ -1,6 +1,3 @@
-#if defined(_WIN32)
-#error "llama_server_process_test_helper.cc must not be built on Windows"
-#endif
 
 #include <cerrno>
 #include <csignal>

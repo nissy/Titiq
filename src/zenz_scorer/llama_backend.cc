@@ -1,9 +1,5 @@
 #include "zenz_scorer/llama_backend.h"
 
-#if defined(_WIN32)
-#error "llama_backend.cc must not be built on Windows"
-#endif
-
 #include <utility>
 
 #include "zenz/zenz_token_info.h"

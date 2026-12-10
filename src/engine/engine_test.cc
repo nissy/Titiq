@@ -302,7 +302,6 @@ TEST_F(EngineTest, SupplementalModelReloadTest) {
   EXPECT_EQ(supplemental_model_ptr->clear_old_models_count(), 1);
 }
 
-#ifndef _WIN32
 // EncryptedStringStorage::Save() uses CryptProtectData on Windows, which fails
 // with ERROR_ACCESS_DENIED on headless test VMs without a user profile.
 TEST_F(EngineTest, ReloadModulesSyncsUserHistoryStorageTest) {
@@ -349,6 +348,5 @@ TEST_F(EngineTest, ReloadModulesSyncsUserHistoryStorageTest) {
   EXPECT_FALSE(
       engine_->GetModulesForTesting().GetUserHistoryStorage().IsEmpty());
 }
-#endif  // !_WIN32
 }  // namespace engine
 }  // namespace mozc

@@ -32,10 +32,6 @@
 #include <algorithm>
 #include <cstdint>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif  // _WIN32
-
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #if TARGET_OS_OSX
@@ -47,22 +43,7 @@ namespace mozc {
 namespace renderer {
 
 SystemColorTheme GetSystemColorTheme() {
-#ifdef _WIN32
-  // Windows Settings -> Personalization -> Colors -> app mode.
-  // AppsUseLightTheme: 0 = Dark, nonzero = Light.
-  DWORD apps_use_light_theme = 1;
-  DWORD size = sizeof(apps_use_light_theme);
-  const LONG result = ::RegGetValueW(
-      HKEY_CURRENT_USER,
-      L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-      L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &apps_use_light_theme,
-      &size);
-  if (result != ERROR_SUCCESS) {
-    return SystemColorTheme::kLight;
-  }
-  return apps_use_light_theme == 0 ? SystemColorTheme::kDark
-                                   : SystemColorTheme::kLight;
-#elif defined(__APPLE__) && TARGET_OS_OSX
+#if defined(__APPLE__) && TARGET_OS_OSX
   return mac::IsSystemDarkColorTheme() ? SystemColorTheme::kDark
                                        : SystemColorTheme::kLight;
 #else

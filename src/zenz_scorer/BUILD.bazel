@@ -3,7 +3,6 @@ load(
     "mozc_cc_binary",
     "mozc_cc_library",
     "mozc_cc_test",
-    "mozc_win32_resource_from_template",
 )
 
 package(default_visibility = ["//visibility:private"])
@@ -40,17 +39,6 @@ mozc_cc_test(
         "//zenz:token_info",
         "//zenz:wire_protocol",
     ],
-)
-
-mozc_cc_test(
-    name = "synchronous_io_deadline_test",
-    size = "small",
-    srcs = [
-        "synchronous_io_deadline.h",
-        "synchronous_io_deadline_test.cc",
-    ],
-    target_compatible_with = ["@platforms//os:windows"],
-    deps = ["//testing:gunit_main"],
 )
 
 mozc_cc_library(
@@ -227,25 +215,14 @@ mozc_cc_binary(
     srcs = select({
         "@platforms//os:linux": ["main_posix.cc"],
         "@platforms//os:macos": ["main_mac.cc"],
-        "@platforms//os:windows": [
-            "main.cc",
-            "synchronous_io_deadline.h",
-        ],
         "//conditions:default": [],
     }),
     linkopts = select({
-        "@platforms//os:windows": [
-            "Advapi32.lib",
-            "Bcrypt.lib",
-            "Winhttp.lib",
-            "Ws2_32.lib",
-        ],
         "//conditions:default": [],
     }),
     target_compatible_with = select({
         "@platforms//os:linux": [],
         "@platforms//os:macos": [],
-        "@platforms//os:windows": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     visibility = ["//visibility:public"],
@@ -260,14 +237,8 @@ mozc_cc_binary(
             ":posix_server",
             "//zenz:unix_socket_path",
         ],
-        "@platforms//os:windows": [":mozc_zenz_scorer_resources"],
         "//conditions:default": [],
     }),
-)
-
-mozc_win32_resource_from_template(
-    name = "mozc_zenz_scorer_resources",
-    src = "mozc_zenz_scorer.rc",
 )
 
 # Package-level release verification helper. Keep it in //zenz_scorer so it

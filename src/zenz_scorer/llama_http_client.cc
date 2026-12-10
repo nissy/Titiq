@@ -1,9 +1,5 @@
 #include "zenz_scorer/llama_http_client.h"
 
-#if defined(_WIN32)
-#error "llama_http_client.cc must not be built on Windows"
-#endif
-
 #include <algorithm>
 #include <array>
 #include <cerrno>

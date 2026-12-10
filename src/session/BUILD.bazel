@@ -307,12 +307,6 @@ mozc_cc_test(
     ],
 )
 
-mozc_cc_binary(
-    name = "zenz_named_pipe_fake_server_test_helper",
-    srcs = ["zenz_named_pipe_fake_server_test_helper.cc"],
-    target_compatible_with = ["@platforms//os:windows"],
-)
-
 # Exercises the real POSIX scorer socket server against the real session
 # transport without launching a model or the installed IME.
 mozc_cc_test(
@@ -339,7 +333,6 @@ mozc_cc_test(
     size = "small",
     srcs = ["zenz_named_pipe_client_test.cc"],
     data = select({
-        "@platforms//os:windows": [":zenz_named_pipe_fake_server_test_helper"],
         "//conditions:default": [],
     }),
     deps = [

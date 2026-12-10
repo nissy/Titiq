@@ -9,13 +9,9 @@
 #include <string>
 #include <utility>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
-#endif
 
 #include "absl/status/status.h"
 #include "absl/strings/string_view.h"
@@ -38,60 +34,26 @@ class ScopedPinFileLock final {
   explicit ScopedPinFileLock(const std::string& path) {
     if (path.empty()) return;
     const std::string lock_path = path + ".lock";
-#ifdef _WIN32
-    const int chars = ::MultiByteToWideChar(
-        CP_UTF8, MB_ERR_INVALID_CHARS, lock_path.data(),
-        static_cast<int>(lock_path.size()), nullptr, 0);
-    if (chars <= 0) return;
-    std::wstring wide_path(chars, L'\0');
-    if (::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
-                              lock_path.data(),
-                              static_cast<int>(lock_path.size()),
-                              wide_path.data(), chars) != chars) {
-      return;
-    }
-    handle_ = ::CreateFileW(wide_path.c_str(), GENERIC_READ | GENERIC_WRITE,
-                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle_ == INVALID_HANDLE_VALUE) return;
-    locked_ = ::LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK, 0,
-                           MAXDWORD, MAXDWORD, &overlapped_) != 0;
-#else
     fd_ = ::open(lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (fd_ < 0) return;
     while (::flock(fd_, LOCK_EX) < 0) {
       if (errno != EINTR) return;
     }
     locked_ = true;
-#endif
   }
   ScopedPinFileLock(const ScopedPinFileLock&) = delete;
   ScopedPinFileLock& operator=(const ScopedPinFileLock&) = delete;
   ~ScopedPinFileLock() {
-#ifdef _WIN32
-    if (handle_ != INVALID_HANDLE_VALUE) {
-      if (locked_) {
-        ::UnlockFileEx(handle_, 0, MAXDWORD, MAXDWORD, &overlapped_);
-      }
-      ::CloseHandle(handle_);
-    }
-#else
     if (fd_ >= 0) {
       if (locked_) ::flock(fd_, LOCK_UN);
       ::close(fd_);
     }
-#endif
   }
   bool locked() const { return locked_; }
 
  private:
   bool locked_ = false;
-#ifdef _WIN32
-  HANDLE handle_ = INVALID_HANDLE_VALUE;
-  OVERLAPPED overlapped_ = {};
-#else
   int fd_ = -1;
-#endif
 };
 
 bool IsValidField(absl::string_view field) {

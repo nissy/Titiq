@@ -49,10 +49,6 @@
 #include <TargetConditionals.h>
 #endif  // __APPLE__
 
-#ifdef _WIN32
-#include <windows.h>
-#endif  // _WIN32
-
 ABSL_DECLARE_FLAG(bool, restricted);  // in SessionHandler
 
 namespace {
@@ -71,11 +67,6 @@ void InitMozcAndMozcServer(const char *arg0, int *argc, char ***argv,
   // will see some problems.
   static_assert(std::endian::native == std::endian::little,
                 "Big endian is not supported.");
-#ifdef _WIN32
-  // http://msdn.microsoft.com/en-us/library/ms686227.aspx
-  // Make sure that mozc_server exits all after other processes.
-  ::SetProcessShutdownParameters(0x100, SHUTDOWN_NORETRY);
-#endif  // _WIN32
 
   // call GetRunLevel before mozc::InitMozc().
   // mozc::InitMozc() will do all static initialization and may access
@@ -119,11 +110,6 @@ int MozcServer::Run() {
     g_session_server->StartDictionaryCostService();
 #endif  // __APPLE__ && TARGET_OS_OSX
 
-#if defined(_WIN32)
-    // On Windows, ShutdownSessionCallback is not called intentionally in order
-    // to avoid crashes oritinates from it. See b/2696087.
-    g_session_server->Loop();
-#else   // defined(_WIN32)
     // Create a new thread.
     // We can't call Loop() as Loop() doesn't make a thread.
     // We have to make a thread here so that ShutdownSessionCallback()
@@ -132,7 +118,6 @@ int MozcServer::Run() {
 
     // Wait until the session server thread finishes.
     g_session_server->Wait();
-#endif  // defined(_WIN32)
   }
 
   return 0;

@@ -104,10 +104,6 @@ TEST(ZenzUnixSocketPathTest, ReturnsPlatformEndpoint) {
   const std::string directory = GetZenzUnixSocketDirectory();
   const std::string socket_path = GetZenzUnixSocketPath();
 
-#if defined(_WIN32)
-  EXPECT_TRUE(directory.empty());
-  EXPECT_TRUE(socket_path.empty());
-#else
   EXPECT_FALSE(directory.empty());
   EXPECT_FALSE(socket_path.empty());
 #if defined(__linux__)
@@ -127,7 +123,6 @@ TEST(ZenzUnixSocketPathTest, ReturnsPlatformEndpoint) {
 #endif
   EXPECT_EQ(socket_path, directory + "/scorer.sock");
   EXPECT_TRUE(IsValidZenzUnixSocketPath(socket_path));
-#endif  // _WIN32
 }
 
 TEST(ZenzUnixSocketPathTest, DirectoryCanBeReplacedForTesting) {
@@ -136,9 +131,7 @@ TEST(ZenzUnixSocketPathTest, DirectoryCanBeReplacedForTesting) {
 
   SetZenzUnixSocketDirectoryForTesting("/tmp/mozcot_test_endpoint");
   EXPECT_EQ(GetZenzUnixSocketDirectory(), "/tmp/mozcot_test_endpoint");
-#if !defined(_WIN32)
   EXPECT_EQ(GetZenzUnixSocketPath(), "/tmp/mozcot_test_endpoint/scorer.sock");
-#endif  // !_WIN32
 
   // A directory too long for sockaddr_un leaves no endpoint.
   SetZenzUnixSocketDirectoryForTesting("/" + std::string(200, 'a'));

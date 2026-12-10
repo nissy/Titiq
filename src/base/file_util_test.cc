@@ -43,12 +43,6 @@
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
 
-#ifdef _WIN32
-#include <windows.h>
-
-#include "base/win32/wide_char.h"
-#endif  // _WIN32
-
 // Ad-hoc workaround against macro problem on Windows.
 // On Windows, following macros, defined when you include <windows.h>,
 // should be removed here because they affects the method name definition of
@@ -78,14 +72,12 @@ TEST(FileUtilTest, CreateDirectory) {
   EXPECT_OK(FileUtil::CreateDirectory(dirpath));
   EXPECT_OK(FileUtil::DirectoryExists(dirpath));
 
-#if !defined(_WIN32)
   // On Windows, CreateDirectory does not return OK if the directory already
   // exists. See the implementation of CreateDirectory in file_util.cc.
   // https://github.com/google/mozc/issues/1076
   //
   // Create the same directory again.
   EXPECT_OK(FileUtil::CreateDirectory(dirpath));
-#endif  // !_WIN32
 
   // Delete the directory.
   ASSERT_OK(FileUtil::RemoveDirectory(dirpath));
@@ -122,73 +114,8 @@ TEST(FileUtilTest, Unlink) {
   EXPECT_OK(FileUtil::Unlink(filepath));
   EXPECT_FALSE(FileUtil::FileExists(filepath).ok());
 
-#ifdef _WIN32
-  constexpr DWORD kTestAttributeList[] = {
-      FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN,
-      FILE_ATTRIBUTE_NORMAL,  FILE_ATTRIBUTE_NOT_CONTENT_INDEXED,
-      FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_READONLY,
-      FILE_ATTRIBUTE_SYSTEM,  FILE_ATTRIBUTE_TEMPORARY,
-  };
-
-  const std::wstring wfilepath = win32::Utf8ToWide(filepath);
-  for (size_t i = 0; i < std::size(kTestAttributeList); ++i) {
-    SCOPED_TRACE(absl::StrFormat("AttributeTest %zd", i));
-    CreateTestFile(filepath, "attribute_test");
-    EXPECT_NE(FALSE,
-              ::SetFileAttributesW(wfilepath.c_str(), kTestAttributeList[i]));
-    EXPECT_OK(FileUtil::FileExists(filepath));
-    EXPECT_OK(FileUtil::Unlink(filepath));
-    EXPECT_FALSE(FileUtil::FileExists(filepath).ok());
-  }
-#endif  // _WIN32
-
   EXPECT_OK(FileUtil::UnlinkIfExists(filepath));
 }
-
-#ifdef _WIN32
-TEST(FileUtilTest, HideFile) {
-  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
-  const std::string filename = FileUtil::JoinPath(temp_dir.path(), "testfile");
-
-  EXPECT_FALSE(FileUtil::HideFile(filename));
-
-  const std::wstring wfilename = win32::Utf8ToWide(filename);
-
-  CreateTestFile(filename, "test data");
-  EXPECT_OK(FileUtil::FileExists(filename));
-
-  EXPECT_NE(FALSE,
-            ::SetFileAttributesW(wfilename.c_str(), FILE_ATTRIBUTE_NORMAL));
-  EXPECT_TRUE(FileUtil::HideFile(filename));
-  EXPECT_EQ(::GetFileAttributesW(wfilename.c_str()),
-            FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM |
-                FILE_ATTRIBUTE_NOT_CONTENT_INDEXED);
-
-  EXPECT_NE(::SetFileAttributesW(wfilename.c_str(), FILE_ATTRIBUTE_ARCHIVE),
-            FALSE);
-  EXPECT_TRUE(FileUtil::HideFile(filename));
-  EXPECT_EQ(::GetFileAttributesW(wfilename.c_str()),
-            FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM |
-                FILE_ATTRIBUTE_NOT_CONTENT_INDEXED | FILE_ATTRIBUTE_ARCHIVE);
-
-  EXPECT_NE(::SetFileAttributesW(wfilename.c_str(), FILE_ATTRIBUTE_NORMAL),
-            FALSE);
-  EXPECT_TRUE(FileUtil::HideFileWithExtraAttributes(filename,
-                                                    FILE_ATTRIBUTE_TEMPORARY));
-  EXPECT_EQ(::GetFileAttributesW(wfilename.c_str()),
-            FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM |
-                FILE_ATTRIBUTE_NOT_CONTENT_INDEXED | FILE_ATTRIBUTE_TEMPORARY);
-
-  EXPECT_NE(FALSE,
-            ::SetFileAttributesW(wfilename.c_str(), FILE_ATTRIBUTE_ARCHIVE));
-  EXPECT_TRUE(FileUtil::HideFileWithExtraAttributes(filename,
-                                                    FILE_ATTRIBUTE_TEMPORARY));
-  EXPECT_EQ(::GetFileAttributesW(wfilename.c_str()),
-            FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM |
-                FILE_ATTRIBUTE_NOT_CONTENT_INDEXED | FILE_ATTRIBUTE_ARCHIVE |
-                FILE_ATTRIBUTE_TEMPORARY);
-}
-#endif  // _WIN32
 
 TEST(FileUtilTest, IsEqualFile) {
   TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
@@ -259,54 +186,6 @@ TEST(FileUtilTest, CopyFile) {
   EXPECT_OK(s);
   EXPECT_TRUE(*s);
 
-#ifdef _WIN32
-  struct TestData {
-    TestData(DWORD from, DWORD to) : from_attributes(from), to_attributes(to) {}
-    const DWORD from_attributes;
-    const DWORD to_attributes;
-  };
-  const TestData kTestDataList[] = {
-      TestData(FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_ARCHIVE),
-      TestData(FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_HIDDEN),
-      TestData(FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NORMAL),
-      TestData(FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED),
-      TestData(FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE),
-      TestData(FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY),
-      TestData(FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_SYSTEM),
-      TestData(FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_TEMPORARY),
-
-      TestData(FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_NORMAL),
-      TestData(FILE_ATTRIBUTE_NORMAL,
-               FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_READONLY),
-      TestData(FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM,
-               FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM),
-  };
-
-  for (size_t i = 0; i < std::size(kTestDataList); ++i) {
-    const std::string test_label =
-        "overwrite test with attributes " + std::to_string(i);
-    SCOPED_TRACE(test_label);
-    CreateTestFile(from, test_label);
-
-    const TestData& kData = kTestDataList[i];
-    const std::wstring wfrom = win32::Utf8ToWide(from);
-    const std::wstring wto = win32::Utf8ToWide(to);
-    EXPECT_NE(FALSE,
-              ::SetFileAttributesW(wfrom.c_str(), kData.from_attributes));
-    EXPECT_NE(FALSE, ::SetFileAttributesW(wto.c_str(), kData.to_attributes));
-
-    EXPECT_OK(FileUtil::CopyFile(from, to));
-    absl::StatusOr<bool> s = FileUtil::IsEqualFile(from, to);
-    EXPECT_OK(s);
-    EXPECT_TRUE(*s);
-    EXPECT_EQ(::GetFileAttributesW(wfrom.c_str()), kData.from_attributes);
-    EXPECT_EQ(::GetFileAttributesW(wto.c_str()), kData.from_attributes);
-
-    EXPECT_NE(FALSE,
-              ::SetFileAttributesW(wfrom.c_str(), FILE_ATTRIBUTE_NORMAL));
-    EXPECT_NE(FALSE, ::SetFileAttributesW(wto.c_str(), FILE_ATTRIBUTE_NORMAL));
-  }
-#endif  // _WIN32
 }
 
 TEST(FileUtilTest, AtomicRename) {
@@ -342,51 +221,6 @@ TEST(FileUtilTest, AtomicRename) {
   CreateTestFile(to, "test");
   EXPECT_OK(FileUtil::AtomicRename(from, to));
 
-#ifdef _WIN32
-  struct TestData {
-    TestData(DWORD from, DWORD to) : from_attributes(from), to_attributes(to) {}
-    const DWORD from_attributes;
-    const DWORD to_attributes;
-  };
-  const TestData kTestDataList[] = {
-      TestData(FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_ARCHIVE),
-      TestData(FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_HIDDEN),
-      TestData(FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NORMAL),
-      TestData(FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED),
-      TestData(FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE),
-      TestData(FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY),
-      TestData(FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_SYSTEM),
-      TestData(FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_TEMPORARY),
-
-      TestData(FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_NORMAL),
-      TestData(FILE_ATTRIBUTE_NORMAL,
-               FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_READONLY),
-      TestData(FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM,
-               FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM),
-  };
-
-  for (size_t i = 0; i < std::size(kTestDataList); ++i) {
-    const std::string test_label =
-        "overwrite file with attributes " + std::to_string(i);
-    SCOPED_TRACE(test_label);
-    CreateTestFile(from, test_label);
-
-    const TestData& kData = kTestDataList[i];
-    const std::wstring wfrom = win32::Utf8ToWide(from);
-    const std::wstring wto = win32::Utf8ToWide(to);
-    EXPECT_NE(FALSE,
-              ::SetFileAttributesW(wfrom.c_str(), kData.from_attributes));
-    EXPECT_NE(FALSE, ::SetFileAttributesW(wto.c_str(), kData.to_attributes));
-
-    EXPECT_OK(FileUtil::AtomicRename(from, to));
-    EXPECT_EQ(::GetFileAttributesW(wto.c_str()), kData.from_attributes);
-    EXPECT_FALSE(FileUtil::FileExists(from).ok());
-    EXPECT_OK(FileUtil::FileExists(to));
-
-    ::SetFileAttributesW(wfrom.c_str(), FILE_ATTRIBUTE_NORMAL);
-    ::SetFileAttributesW(wto.c_str(), FILE_ATTRIBUTE_NORMAL);
-  }
-#endif  // _WIN32
 }
 
 TEST(FileUtilTest, AtomicRenameWhileReading) {
@@ -435,11 +269,7 @@ TEST(FileUtilTest, CreateHardLink) {
   EXPECT_FALSE(FileUtil::CreateHardLink(filename1, filename2).ok());
 }
 
-#ifdef _WIN32
-#define SP "\\"
-#else  // _WIN32
 #define SP "/"
-#endif  // _WIN32
 
 TEST(FileUtilTest, JoinPath) {
   EXPECT_TRUE(FileUtil::JoinPath({}).empty());
@@ -502,18 +332,6 @@ TEST(FileUtilTest, Basename) {
 #undef SP
 
 TEST(FileUtilTest, NormalizeDirectorySeparator) {
-#ifdef _WIN32
-  EXPECT_EQ(FileUtil::NormalizeDirectorySeparator("\\foo\\bar"), "\\foo\\bar");
-  EXPECT_EQ(FileUtil::NormalizeDirectorySeparator("/foo\\bar"), "\\foo\\bar");
-  EXPECT_EQ(FileUtil::NormalizeDirectorySeparator("\\foo/bar"), "\\foo\\bar");
-  EXPECT_EQ(FileUtil::NormalizeDirectorySeparator("/foo/bar"), "\\foo\\bar");
-  EXPECT_EQ(FileUtil::NormalizeDirectorySeparator("\\foo\\bar\\"),
-            "\\foo\\bar\\");
-  EXPECT_EQ(FileUtil::NormalizeDirectorySeparator("/foo/bar/"), "\\foo\\bar\\");
-  EXPECT_EQ(FileUtil::NormalizeDirectorySeparator(""), "");
-  EXPECT_EQ(FileUtil::NormalizeDirectorySeparator("/"), "\\");
-  EXPECT_EQ(FileUtil::NormalizeDirectorySeparator("\\"), "\\");
-#else   // _WIN32
   EXPECT_EQ(FileUtil::NormalizeDirectorySeparator("\\foo\\bar"), "\\foo\\bar");
   EXPECT_EQ(FileUtil::NormalizeDirectorySeparator("/foo\\bar"), "/foo\\bar");
   EXPECT_EQ(FileUtil::NormalizeDirectorySeparator("\\foo/bar"), "\\foo/bar");
@@ -524,7 +342,6 @@ TEST(FileUtilTest, NormalizeDirectorySeparator) {
   EXPECT_EQ(FileUtil::NormalizeDirectorySeparator(""), "");
   EXPECT_EQ(FileUtil::NormalizeDirectorySeparator("/"), "/");
   EXPECT_EQ(FileUtil::NormalizeDirectorySeparator("\\"), "\\");
-#endif  // _WIN32
 }
 
 TEST(FileUtilTest, GetModificationTime) {
@@ -570,21 +387,13 @@ TEST(FileUtilTest, GetAndSetContents) {
   ASSERT_OK(FileUtil::SetContents(filename, "test\ntest\n", std::ios::out));
   content = FileUtil::GetContents(filename);
   EXPECT_OK(content);
-#ifdef _WIN32
-  EXPECT_EQ(*content, "test\r\ntest\r\n");
-#else   // _WIN32
   EXPECT_EQ(*content, "test\ntest\n");
-#endif  // _WIN32
 
   // Text mode read.
   ASSERT_OK(FileUtil::SetContents(filename, "test\r\ntest\r\n"));
   content = FileUtil::GetContents(filename, std::ios::in);
   EXPECT_OK(content);
-#ifdef _WIN32
-  EXPECT_EQ(*content, "test\ntest\n");
-#else   // _WIN32
   EXPECT_EQ(*content, "test\r\ntest\r\n");
-#endif  // _WIN32
 }
 
 TEST(FileUtilTest, FileUnlinker) {
