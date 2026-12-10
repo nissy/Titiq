@@ -695,6 +695,9 @@ class Session {
   // A commit while Zenz checks the live text waits for the check (at most
   // until the held display would give way) and commits what it shows.
   void SettleHeldZenzCheckBeforeCommit();
+  // Waits for the running check's answer until `wait_end`; true when it is
+  // there.
+  bool WaitForZenzCheckAnswer(absl::Time wait_end);
   bool MaybeScheduleLiveConversion(
       mozc::commands::Command* command,
       PassiveSuggestionSnapshot* held_suggestion = nullptr);

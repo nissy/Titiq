@@ -232,7 +232,6 @@ constexpr uint32_t kMaxLiveConversionMinKeyLength = 20;
 // at once. A check takes a few milliseconds and the next key drops it, so
 // waiting saves little and only delays the fix.
 constexpr uint32_t kZenzLiveCorrectionDelayMsec = 0;
-constexpr uint32_t kDefaultZenzLiveCorrectionTimeoutMsec = 180;
 // How often the session asks for Zenz's answer while it waits: often, as a
 // check answers in a few milliseconds and asking costs next to nothing.
 constexpr uint32_t kDefaultZenzLiveCorrectionPollMsec = 4;
@@ -244,8 +243,13 @@ constexpr uint32_t kZenzLiveHoldMaxMsec = 300;
 // before it shows Mozc's conversion, asking again every few milliseconds.
 constexpr uint32_t kZenzVerifyOnSpaceWaitMsec = 80;
 constexpr uint32_t kZenzVerifyOnSpacePollMsec = 4;
+// Asked for the check's answer, the session waits for it this long at most
+// before it answers: the answer is shown as soon as it is there, not at the
+// next ask. Keys typed meanwhile wait as long, and none is lost.
+constexpr uint32_t kZenzCheckAnswerWaitMsec = 10;
+// Continuation prediction's request: the writing of a few words.
+constexpr uint32_t kZenzContinuationTimeoutMsec = 180;
 constexpr uint32_t kDefaultZenzLiveCorrectionMinKeyLength = 2;
-constexpr uint32_t kMaxZenzLiveCorrectionTimeoutMsec = 1000;
 
 
 bool IsLiveConversionTrailingDecorativeSymbol(char32_t c) {
@@ -1156,14 +1160,6 @@ bool ShouldExposePreLiveConversionReading(const ImeContext& context) {
   }
   return !ShouldSkipLiveConversionForCompositionKey(
       key, kMinLiveConversionMinKeyLength);
-}
-
-uint32_t GetZenzLiveCorrectionTimeoutMsec(const config::Config& config) {
-  if (!config.has_zenz_live_correction_timeout_msec()) {
-    return kDefaultZenzLiveCorrectionTimeoutMsec;
-  }
-  return std::min(config.zenz_live_correction_timeout_msec(),
-                  kMaxZenzLiveCorrectionTimeoutMsec);
 }
 
 uint32_t GetZenzLiveCorrectionMinKeyLength(const config::Config& config) {
@@ -6109,7 +6105,7 @@ void Session::UpdateZenzContinuation(commands::Command* command) {
             ? zenz_continuation_context_
             : std::string(),
         text, config.zenz_live_correction_pipe_name(),
-        GetZenzLiveCorrectionTimeoutMsec(config));
+        kZenzContinuationTimeoutMsec);
     return;
   }
   if (zenz_continuation_predictor_ == nullptr || !output->has_result()) {
@@ -6158,8 +6154,49 @@ bool Session::ApplyZenzLiveCorrection(commands::Command* command) {
     return IgnoreStaleDelayedLiveConversion(command);
   }
 
-  return AdvancePendingZenzLiveCorrection(
+  uint32_t wait_msec = kZenzCheckAnswerWaitMsec;
+#if defined(MOZCOT_VERIFY_INSTANCE)
+  // Checker builds: other waits, to compare them.
+  if (const char* env = std::getenv("MOZCOT_VERIFY_ZENZ_ANSWER_WAIT_MSEC")) {
+    wait_msec = static_cast<uint32_t>(std::atoi(env));
+  }
+#endif  // MOZCOT_VERIFY_INSTANCE
+  // The answers that come within the wait are taken in this call, the next
+  // check's too (a fix is checked again).
+  const absl::Time wait_end = absl::Now() + absl::Milliseconds(wait_msec);
+  WaitForZenzCheckAnswer(wait_end);
+  bool result = AdvancePendingZenzLiveCorrection(
       command, /*refresh_output_on_submit=*/true);
+  while (WaitForZenzCheckAnswer(wait_end)) {
+    command->clear_output();
+    result = AdvancePendingZenzLiveCorrection(
+        command, /*refresh_output_on_submit=*/true);
+  }
+  return result;
+}
+
+bool Session::WaitForZenzCheckAnswer(const absl::Time wait_end) {
+  if (zenz_live_corrector_ == nullptr || !pending_zenz_live_.pending ||
+      !pending_zenz_live_.submitted) {
+    return false;
+  }
+  // Not past the time the answer is waited for at all.
+  const absl::Time limit =
+      pending_zenz_live_.issued_at +
+      absl::Milliseconds(pending_zenz_live_.space ? kZenzVerifyOnSpaceWaitMsec
+                                                  : kZenzLiveHoldMaxMsec);
+  const absl::Duration wait =
+      std::min(wait_end - absl::Now(), limit - Clock::GetAbslTime());
+  if (wait <= absl::ZeroDuration()) {
+    return false;
+  }
+  const absl::Time began = absl::Now();
+  const bool answered = zenz_live_corrector_->WaitForResult(
+      pending_zenz_live_.generation, began + wait);
+  ZenzDebugOutput(absl::StrCat(
+      "[zenz] answer wait us=", absl::ToInt64Microseconds(absl::Now() - began),
+      " answered=", ZenzBool(answered)));
+  return answered;
 }
 
 bool Session::AdvancePendingZenzLiveCorrection(
@@ -6263,8 +6300,6 @@ bool Session::AdvancePendingZenzLiveCorrection(
     return true;
   }
 
-  const uint32_t timeout_msec =
-      GetZenzLiveCorrectionTimeoutMsec(context_->GetConfig());
   // An answer later than the held display's limit is not used, held or not:
   // the text being typed does not change by itself afterwards.
   const uint32_t async_wait_msec = kZenzLiveHoldMaxMsec;
@@ -6289,7 +6324,6 @@ bool Session::AdvancePendingZenzLiveCorrection(
         "[zenz] async no result reason=", reason,
         " generation=", pending_zenz_live_.generation,
         " poll_count=", pending_zenz_live_.poll_count,
-        " timeout_msec=", timeout_msec,
         " async_wait_msec=", async_wait_msec,
         " ", ZenzRedactedTextStats("key", pending_zenz_live_.key),
         " context_class=", pending_zenz_live_.context_class));
@@ -6520,7 +6554,10 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
     request.key = pending_zenz_live_.key;
     request.prompt = pending_zenz_live_.prompt;
     request.pipe_name = config.zenz_live_correction_pipe_name();
-    request.timeout_msec = GetZenzLiveCorrectionTimeoutMsec(config);
+    // The check may take as long as its answer is waited for.
+    request.timeout_msec = pending_zenz_live_.space
+                               ? kZenzVerifyOnSpaceWaitMsec
+                               : kZenzLiveHoldMaxMsec;
     request.verify = true;
     request.verify_target = step.text;
     ZenzDebugOutput(absl::StrCat("[zenz] verify submit generation=",

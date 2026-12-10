@@ -21507,14 +21507,10 @@ TEST_F(SessionTest, ZenzVerifyFixesLiveConversionAlongMozcPaths) {
   ASSERT_TRUE(command.output().has_callback());
   commands::SessionCommand next = command.output().callback().session_command();
   ASSERT_TRUE(SendZenzSessionCallback(&session, next, &command));
-  // Check, fix, check again.
-  for (int round = 0; round < 2; ++round) {
-    for (int i = 0; i < 500 && calls->load() <= round; ++i) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    ASSERT_GT(calls->load(), round);
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    ASSERT_TRUE(command.output().has_callback());
+  // Check, fix, check again: each ask waits a little for the answer, and
+  // takes the next check's too when it comes in time.
+  for (int i = 0; i < 100 && command.output().has_callback(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
     next = command.output().callback().session_command();
     ASSERT_TRUE(SendZenzSessionCallback(&session, next, &command));
   }
@@ -21556,12 +21552,12 @@ TEST_F(SessionTest, ZenzVerifyKeepsMozcWhenZenzAgrees) {
       std::make_unique<ZenzVerifyAnswerClient>(calls));
   commands::SessionCommand next = command.output().callback().session_command();
   ASSERT_TRUE(SendZenzSessionCallback(&session, next, &command));
-  for (int i = 0; i < 500 && calls->load() < 1; ++i) {
+  // The ask waits a little for the answer; ask again while it says to.
+  for (int i = 0; i < 100 && command.output().has_callback(); ++i) {
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    next = command.output().callback().session_command();
+    ASSERT_TRUE(SendZenzSessionCallback(&session, next, &command));
   }
-  std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  next = command.output().callback().session_command();
-  ASSERT_TRUE(SendZenzSessionCallback(&session, next, &command));
   EXPECT_EQ(calls->load(), 1);
   EXPECT_EQ(command.output().zenz_live_correction_debug(),
             "zenz_verify_mozc_stands");
