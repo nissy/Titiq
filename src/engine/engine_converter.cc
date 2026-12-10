@@ -542,7 +542,7 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
       result.proper_nouns.push_back(std::move(selected));
     }
     result.segments.push_back({std::string(segment.key()), top.value,
-                               top.content_key, top.content_value});
+                               top.content_key, top.content_value, top.key});
     key_offset += top.key.size();
     absl::StrAppend(&result.value, top.value);
     chars += length;

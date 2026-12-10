@@ -1074,8 +1074,21 @@ std::vector<engine::ZenzSegment> ZenzSegmentsOf(
   return segments;
 }
 
+// The reading of Mozc's own text: where Mozc fixed a typing or spelling
+// mistake, the fixed reading (ふんいき for a typed ふいんき).
+std::string ReadingOfConversion(const engine::ConversionForCheck& conversion) {
+  std::string reading;
+  for (const engine::ConversionForCheck::Segment& segment :
+       conversion.segments) {
+    reading += segment.reading.empty() ? segment.key : segment.reading;
+  }
+  return reading;
+}
+
+// `conversion`'s proper nouns are placed in ReadingOfConversion(conversion).
 std::vector<std::pair<size_t, size_t>> ZenzVerifyProtectedRanges(
-    const engine::ConversionForCheck& conversion, absl::string_view key) {
+    const engine::ConversionForCheck& conversion) {
+  const std::string key = ReadingOfConversion(conversion);
   std::vector<std::pair<size_t, size_t>> ranges = conversion.user_ranges;
   for (const converter::ProperNounSpan& name : conversion.proper_nouns) {
     if (!kProtectSystemGeographicNames && name.is_geographic_name &&
@@ -6166,7 +6179,7 @@ bool Session::AdvancePendingZenzLiveCorrection(
     pending_zenz_live_.submitted = true;
     pending_zenz_live_.poll_count = 0;
     const std::vector<std::pair<size_t, size_t>> protected_ranges =
-        ZenzVerifyProtectedRanges(*shown, pending_zenz_live_.key);
+        ZenzVerifyProtectedRanges(*shown);
     for (const auto& [first, second] : protected_ranges) {
       pending_zenz_live_.user_words.emplace_back(
           Util::Utf8SubString(shown->value, first, second - first));
@@ -6333,6 +6346,9 @@ bool Session::MaybeStartZenzVerifyOnSpace(
     return false;
   }
 
+  // Zenz reads the reading of Mozc's own text, as on the live path.
+  const std::string corrected_key = ReadingOfConversion(*mozc);
+
   // The text before the cursor, read as live conversion reads it.
   const ZenzAssembledContext assembled_context =
       zenz_context_assembler_.Assemble(
@@ -6354,7 +6370,7 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   pending.left_context = prompt_options.left_context;
   pending.context_class = assembled_context.context_class;
   pending.mozc_value = mozc->value;
-  pending.prompt = ZenzPromptBuilder().Build(key, prompt_options);
+  pending.prompt = ZenzPromptBuilder().Build(corrected_key, prompt_options);
   pending.preferences = preferences;
   pending.space = true;
   pending.space_show_candidate_window = show_candidate_window;
@@ -6362,7 +6378,7 @@ bool Session::MaybeStartZenzVerifyOnSpace(
       Util::CharsLen(key) <= kZenzConfidenceShortKeyChars &&
       pending.left_context.empty();
   const std::vector<std::pair<size_t, size_t>> protected_ranges =
-      ZenzVerifyProtectedRanges(*mozc, key);
+      ZenzVerifyProtectedRanges(*mozc);
   for (const auto& [first, second] : protected_ranges) {
     pending.user_words.emplace_back(
         Util::Utf8SubString(mozc->value, first, second - first));
@@ -6476,7 +6492,7 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
       if (converted.has_value()) {
         result.value = converted->value;
         result.protected_ranges =
-            ZenzVerifyProtectedRanges(*converted, pending_zenz_live_.key);
+            ZenzVerifyProtectedRanges(*converted);
         result.applied = outcome == SurfacePrefixOutcome::kApplied;
         result.kept_word = outcome == SurfacePrefixOutcome::kKeptWord;
         if (result.applied) {

@@ -70,6 +70,9 @@ struct ConversionForCheck {
     std::string value;
     std::string content_key;
     std::string content_value;
+    // The first candidate's reading: where Mozc fixed a typing or spelling
+    // mistake, the fixed reading (ふんいき for a typed ふいんき).
+    std::string reading;
   };
   std::vector<Segment> segments;
 };

@@ -20584,8 +20584,15 @@ zenz::ZenzTokenInfo VerifyToken(
 // with every character of anything else.
 class ZenzVerifyAnswerClient final : public ZenzClient {
  public:
-  explicit ZenzVerifyAnswerClient(std::shared_ptr<std::atomic<int>> calls)
-      : calls_(std::move(calls)) {}
+  // The prompts the client is asked about.
+  struct Prompts {
+    std::mutex mutex;
+    std::vector<std::string> prompts;
+  };
+
+  explicit ZenzVerifyAnswerClient(std::shared_ptr<std::atomic<int>> calls,
+                                  std::shared_ptr<Prompts> prompts = nullptr)
+      : calls_(std::move(calls)), prompts_(std::move(prompts)) {}
 
   bool IsAvailable() const override { return true; }
 
@@ -20607,12 +20614,17 @@ class ZenzVerifyAnswerClient final : public ZenzClient {
       i += n;
     }
     response.tokens.push_back(VerifyToken("", -0.01f, {{"", -0.01f}}));
+    if (prompts_ != nullptr) {
+      std::lock_guard<std::mutex> lock(prompts_->mutex);
+      prompts_->prompts.push_back(request.prompt);
+    }
     calls_->fetch_add(1);
     return response;
   }
 
  private:
   std::shared_ptr<std::atomic<int>> calls_;
+  std::shared_ptr<Prompts> prompts_;
 };
 
 }  // namespace
@@ -20773,6 +20785,53 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceShowsTheFixedConversion) {
   EXPECT_EQ(calls->load(), 2);
   EXPECT_EQ(command.output().zenz_live_correction_debug(),
             "zenz_verify_space_fixed");
+}
+
+TEST_F(SessionTest, ZenzVerifyOnSpaceReadsTheReadingMozcFixed) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+
+  commands::Command command;
+  InsertCharacterChars("fuinki", &session, &command);
+  // Mozc fixes the typed ふいんき to ふんいき.
+  Segments mozc;
+  Segment* segment = mozc.add_segment();
+  segment->set_key("ふいんき");
+  converter::Candidate* candidate = segment->add_candidate();
+  candidate->key = candidate->content_key = "ふんいき";
+  candidate->value = candidate->content_value = "雰囲気";
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  auto prompts = std::make_shared<ZenzVerifyAnswerClient::Prompts>();
+  session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls, prompts));
+
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  for (int i = 0; i < 200 && session.context().state() != ImeContext::CONVERSION;
+       ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    ASSERT_TRUE(command.output().has_callback());
+    const commands::SessionCommand next =
+        command.output().callback().session_command();
+    ASSERT_TRUE(SendZenzSessionCallback(&session, next, &command));
+  }
+  ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
+  EXPECT_PREEDIT("雰囲気", command);
+  std::lock_guard<std::mutex> lock(prompts->mutex);
+  ASSERT_FALSE(prompts->prompts.empty());
+  EXPECT_NE(prompts->prompts.front().find("フンイキ"), std::string::npos);
+  EXPECT_EQ(prompts->prompts.front().find("フインキ"), std::string::npos);
 }
 
 TEST_F(SessionTest, ZenzVerifyOnSpaceKeyWhileWaitingActsOnConversion) {
