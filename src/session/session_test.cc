@@ -22160,6 +22160,9 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
           check == Check::kSpaceShown) {
         return {"", "あいうえお", false, true};
       }
+      // Space's check ends while Ctrl+Delete waits: its fix was not seen,
+      // and is shown as it is, neither brought back nor turned down.
+      if (check == Check::kSpace) return {"", "愛うえお"};
       // No fix on screen (the check is dropped), or no turn-down (the
       // password field, Zenz or live conversion turned off): Mozc's
       // Ctrl+Delete, on the text Mozc shows.

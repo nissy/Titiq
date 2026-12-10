@@ -1455,6 +1455,7 @@ bool Session::SendCommand(commands::Command* command) {
       zenz_fix_unseen = IsZenzFixUnseen();
       break;
   }
+  zenz_key_fix_unseen_ = zenz_fix_unseen;
   // SEND_COMMAND bypasses SendKey's generation invalidation. Candidate
   // selection/highlighting, cursor movement, and other client-side actions
   // must cancel a pending macro too, even when the reading stays unchanged.
@@ -1863,6 +1864,7 @@ bool Session::SendKey(commands::Command* command) {
   zenz_dropped_shown_ = std::exchange(zenz_dropped_shown_next_, std::nullopt);
   NoteZenzInputField(command->input());
   const bool zenz_fix_unseen = IsZenzFixUnseen();
+  zenz_key_fix_unseen_ = zenz_fix_unseen;
   // A new physical key always invalidates a suspended macro, including a
   // reconversion continuation that has not reached the TSF callback yet.
   ++command_sequence_generation_;
@@ -6644,6 +6646,13 @@ bool Session::RevertZenzSpaceFix(commands::Command* command) {
 }
 
 bool Session::RevertShownZenzFix(commands::Command* command) {
+  if (zenz_key_fix_unseen_ &&
+      (HasVisibleZenzLiveCorrection() || IsZenzSpaceFixShown())) {
+    // The fix came while the key waited for the check: the user has not
+    // seen it, and it is shown as it is, not brought back.
+    ZenzDebugOutput("[zenz] revert skipped: the fix was not seen");
+    return DoNothing(command);
+  }
   if (HasVisibleZenzLiveCorrection()) {
     return RevertZenzLiveCorrectionToNormalConversion(command);
   }

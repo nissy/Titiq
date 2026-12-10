@@ -428,6 +428,9 @@ class Session {
   // The changes Ctrl+Delete put back in this composition: Zenz does not make
   // them again while it is typed on.
   std::vector<engine::ZenzChange> zenz_reverted_changes_;
+  // The operation being handled came while Zenz's check went on, before its
+  // fix was seen (IsZenzFixUnseen() when it came).
+  bool zenz_key_fix_unseen_ = false;
   // Fixes (`value`, Zenz's text) not made because they were turned down.
   std::vector<ZenzRejectionCandidate> zenz_rejection_withheld_;
   // An Undo entry was pushed since the last UpdateZenzRejections(): the
