@@ -402,6 +402,9 @@ class Session {
     commands::Preedit preedit_output;
   };
   std::optional<HeldLiveConversionDisplay> held_live_conversion_display_;
+  // The check's end that SettleZenzCheck() dropped, for an operation that
+  // gives no text (see OutputSettledZenzCheckIfNone()).
+  std::optional<commands::Output> settled_zenz_check_output_;
 
   // A text and Zenz's changes to Mozc's text that the next commit of exactly
   // that text decides on.
@@ -658,13 +661,24 @@ class Session {
   // `shown`, when given, gets the output of the check's end (what is shown
   // then); otherwise it is dropped, for the operation's own output.
   void SettleZenzCheck(commands::Command* shown = nullptr);
+  // When SettleZenzCheck() dropped the check's end and the operation gave no
+  // text, gives the check's end (what is shown now).
+  void OutputSettledZenzCheckIfNone(commands::Command* command);
+  // While the live text is checked, gives what is shown (the held display,
+  // the fix, or the live text), not the converter's text.
+  void OutputShownWhileZenzChecks(commands::Command* command);
+  // Commands that commit the conversion or move in it.
   static bool ZenzCheckWaitsForCommand(
+      commands::SessionCommand::CommandType type);
+  // Commands that neither use nor change the conversion: Space's check goes
+  // on (the others drop it, and act on the kana shown).
+  static bool ZenzCheckKeptByCommand(
       commands::SessionCommand::CommandType type);
   bool ZenzCheckWaitsForKey(keymap::ConversionState::Commands key_command,
                             const commands::KeyEvent& key) const;
   // Makes the converter hold Zenz's visible fix, so that moving among the
   // segments and candidates works on the checked text.  False when Mozc
-  // cannot write the fix (then Mozc's conversion is used, as before).
+  // cannot write the fix (then Mozc's live text, which Zenz checked).
   bool PromoteVisibleZenzFixToConversion();
   // Waits for the running check's answer until `wait_end`; true when it is
   // there.

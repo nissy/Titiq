@@ -1412,6 +1412,7 @@ void Session::EnsureIMEIsOn() {
 }
 
 bool Session::SendCommand(commands::Command* command) {
+  settled_zenz_check_output_.reset();
   UpdateTime();
   UpdatePreferences(command);
   if (!command->input().has_command()) {
@@ -1449,15 +1450,29 @@ bool Session::SendCommand(commands::Command* command) {
     if (ZenzCheckWaitsForCommand(session_command.type())) {
       SettleZenzCheck();
     } else if (pending_zenz_live_.space &&
-               session_command.type() !=
-                   commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION &&
-               session_command.type() != commands::SessionCommand::NONE &&
-               session_command.type() !=
-                   commands::SessionCommand::GET_STATUS &&
-               session_command.type() !=
-                   commands::SessionCommand::RESUME_COMMAND_SEQUENCE) {
+               !ZenzCheckKeptByCommand(session_command.type())) {
       CancelPendingZenzLiveCorrection();
     }
+  }
+  // A command that leaves the live text as it is, while Zenz still checks
+  // it, gives what is shown, not the converter's text that is not checked.
+  // Not the queries, the check's timer and the list's own commands.
+  bool output_shown_while_checking = false;
+  switch (session_command.type()) {
+    case commands::SessionCommand::NONE:
+    case commands::SessionCommand::GET_STATUS:
+    case commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION:
+    case commands::SessionCommand::RESUME_COMMAND_SEQUENCE:
+    case commands::SessionCommand::SELECT_CANDIDATE:
+    case commands::SessionCommand::HIGHLIGHT_CANDIDATE:
+    case commands::SessionCommand::SUBMIT_CANDIDATE:
+    case commands::SessionCommand::DELETE_CANDIDATE_FROM_HISTORY:
+    case commands::SessionCommand::REQUEST_NWP:
+      break;
+    default:
+      output_shown_while_checking =
+          !ZenzCheckWaitsForCommand(session_command.type());
+      break;
   }
   HandlePendingDirectCommitLearningForSessionCommand(session_command.type());
 
@@ -1490,6 +1505,10 @@ bool Session::SendCommand(commands::Command* command) {
         LOG(ERROR) << "Unknown mode: " << session_command.composition_mode();
         break;
     }
+    if (output_shown_while_checking) {
+      OutputShownWhileZenzChecks(command);
+    }
+    OutputSettledZenzCheckIfNone(command);
     MaybeSetUndoStatus(command);
     return result;
   }
@@ -1616,6 +1635,10 @@ bool Session::SendCommand(commands::Command* command) {
     }
   }
 
+  if (output_shown_while_checking) {
+    OutputShownWhileZenzChecks(command);
+  }
+  OutputSettledZenzCheckIfNone(command);
   MaybeSetUndoStatus(command);
   return result;
 }
@@ -1758,6 +1781,7 @@ bool Session::TestSendKey(commands::Command* command) {
 
 bool Session::SendKey(commands::Command* command) {
   ZenzDebugOutput("[key]");
+  settled_zenz_check_output_.reset();
   // A new physical key always invalidates a suspended macro, including a
   // reconversion continuation that has not reached the TSF callback yet.
   ++command_sequence_generation_;
@@ -1813,6 +1837,7 @@ bool Session::SendKey(commands::Command* command) {
     }
   }
 
+  OutputSettledZenzCheckIfNone(command);
   MaybeSetUndoStatus(command);
   return result;
 }
@@ -6894,13 +6919,13 @@ void Session::SettleZenzCheck(commands::Command* shown) {
       absl::Now() +
       std::max(limit - (Clock::GetAbslTime() - from), absl::ZeroDuration());
   ZenzDebugOutput("[zenz] the operation waits for the check");
+  commands::Command scratch;
+  commands::Command* const output = shown != nullptr ? shown : &scratch;
   while (pending_zenz_live_.pending) {
     if (zenz_live_corrector_ != nullptr && pending_zenz_live_.submitted) {
       zenz_live_corrector_->WaitForResult(pending_zenz_live_.generation,
                                           deadline);
     }
-    commands::Command scratch;
-    commands::Command* const output = shown != nullptr ? shown : &scratch;
     output->clear_output();
     AdvancePendingZenzLiveCorrection(output,
                                      /*refresh_output_on_submit=*/false);
@@ -6918,9 +6943,65 @@ void Session::SettleZenzCheck(commands::Command* shown) {
     }
   }
   held_live_conversion_display_.reset();
+  if (shown == nullptr && scratch.output().has_preedit()) {
+    settled_zenz_check_output_ = scratch.output();
+  }
+}
+
+void Session::OutputSettledZenzCheckIfNone(commands::Command* command) {
+  std::optional<commands::Output> settled =
+      std::move(settled_zenz_check_output_);
+  settled_zenz_check_output_.reset();
+  if (!settled.has_value() || command->output().has_preedit() ||
+      command->output().has_result() ||
+      command->output().has_candidate_window() ||
+      !(context_->state() &
+        (ImeContext::COMPOSITION | ImeContext::CONVERSION))) {
+    return;
+  }
+  // The operation gave no text, but the check's end changed what is shown:
+  // give that, so that the screen does not wait for the check's timer.
+  settled->MergeFrom(command->output());
+  settled->clear_callback();
+  if (command->output().has_callback()) {
+    *settled->mutable_callback() = command->output().callback();
+  }
+  *command->mutable_output() = *std::move(settled);
+}
+
+void Session::OutputShownWhileZenzChecks(commands::Command* command) {
+  if (!pending_zenz_live_.pending || !live_conversion_active_ ||
+      context_->state() != ImeContext::CONVERSION) {
+    return;
+  }
+  const bool consumed = command->output().consumed();
+  command->clear_output();
+  OutputShownLiveConversion(command);
+  OutputMode(command);
+  command->mutable_output()->set_consumed(consumed);
+  AttachZenzLiveCorrectionPollCallback(command);
 }
 
 bool Session::ZenzCheckWaitsForCommand(
+    const commands::SessionCommand::CommandType type) {
+  switch (type) {
+    // Commits the conversion: a click elsewhere, the app losing focus, the
+    // IME turned off.
+    case commands::SessionCommand::SUBMIT:
+    case commands::SessionCommand::TURN_OFF_IME:
+    // Moves among the candidates of the conversion.
+    case commands::SessionCommand::CONVERT_PREV_PAGE:
+    case commands::SessionCommand::CONVERT_NEXT_PAGE:
+      return true;
+    // The rest neither commit the conversion nor move in it: they change the
+    // reading, leave the conversion (the list shown, the kana typed), or
+    // change neither (see ZenzCheckKeptByCommand).
+    default:
+      return false;
+  }
+}
+
+bool Session::ZenzCheckKeptByCommand(
     const commands::SessionCommand::CommandType type) {
   switch (type) {
     // Queries and the check's own timer.
@@ -6928,20 +7009,23 @@ bool Session::ZenzCheckWaitsForCommand(
     case commands::SessionCommand::GET_STATUS:
     case commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION:
     case commands::SessionCommand::RESUME_COMMAND_SEQUENCE:
-    // These drop the composition, or commit what was typed as it is: the
-    // conversion is not used.
-    case commands::SessionCommand::REVERT:
-    case commands::SessionCommand::RESET_CONTEXT:
-    case commands::SessionCommand::COMMIT_RAW_TEXT:
-    // The user picks from the list shown: that is what is used.
-    case commands::SessionCommand::SELECT_CANDIDATE:
-    case commands::SessionCommand::HIGHLIGHT_CANDIDATE:
-    case commands::SessionCommand::SUBMIT_CANDIDATE:
-      return false;
-    // Everything else acts on the conversion: commit (SUBMIT, also when the
-    // app loses focus), IME off, the cursor, and so on.
-    default:
+    // The input mode, the field and the like: the conversion stays as it is
+    // shown.  (The Mac switches the mode by this command and does not show
+    // its output.)
+    case commands::SessionCommand::SWITCH_COMPOSITION_MODE:
+    case commands::SessionCommand::SWITCH_INPUT_FIELD_TYPE:
+    case commands::SessionCommand::TURN_ON_IME:
+    case commands::SessionCommand::STOP_KEY_TOGGLING:
+    // Undo while composing has nothing to undo: Undo's text was committed
+    // before the composition.
+    case commands::SessionCommand::UNDO:
+    case commands::SessionCommand::PIN_CANDIDATE:
+    case commands::SessionCommand::UNPIN_CANDIDATE:
+    case commands::SessionCommand::ZENZ_CONTINUATION_FEEDBACK:
+    case commands::SessionCommand::RECONVERT_SELECTION_OR_INSERT_SPACE:
       return true;
+    default:
+      return false;
   }
 }
 
@@ -6967,11 +7051,19 @@ bool Session::ZenzCheckWaitsForKey(
     case keymap::ConversionState::CONVERT_NEXT_PAGE:
     case keymap::ConversionState::CONVERT_PREV_PAGE:
     case keymap::ConversionState::CONVERT_PREV:
-      return true;
-    // Space brings back Mozc's conversion: the check is not waited for, as
-    // the fix it would give is not shown.  Other keys (arrows) move.
+    // Space and the arrows: the conversion's candidates.  Space then brings
+    // back Mozc's text if Zenz's fix is shown, or converts the checked text.
     case keymap::ConversionState::CONVERT_NEXT:
-      return !IsPureSpaceKey(key);
+    // The input mode by a key makes the live text an ordinary conversion,
+    // which is shown (the SWITCH_COMPOSITION_MODE command leaves the live
+    // text as it is, and does not wait).
+    case keymap::ConversionState::TOGGLE_ALPHANUMERIC_MODE:
+    case keymap::ConversionState::COMPOSITION_MODE_HIRAGANA:
+    case keymap::ConversionState::COMPOSITION_MODE_FULL_KATAKANA:
+    case keymap::ConversionState::COMPOSITION_MODE_HALF_KATAKANA:
+    case keymap::ConversionState::COMPOSITION_MODE_FULL_ALPHANUMERIC:
+    case keymap::ConversionState::COMPOSITION_MODE_HALF_ALPHANUMERIC:
+      return true;
     // Shift+letter commits the text first (where it is set to).
     case keymap::ConversionState::INSERT_CHARACTER:
       return ShouldCommitLiveConversionBeforeShiftAsciiInput(
@@ -6990,21 +7082,24 @@ bool Session::PromoteVisibleZenzFixToConversion() {
   SurfacePrefixConstraint constraint;
   constraint.prefix = zenz_live_value_;
   SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
+  // With the live conversion's preferences: when Mozc cannot write the fix,
+  // the converter falls back to the live text Zenz checked, not to another
+  // conversion nobody checked.
   const bool converted =
       context_->mutable_converter()->ConvertWithSurfacePrefix(
           context_->composer(), context_->client_context(),
-          context_->converter().conversion_preferences(), constraint,
-          &outcome);
+          LiveConversionPreferences(), constraint, &outcome);
   ZenzDebugOutput(absl::StrCat(
       "[zenz] fix kept for the conversion applied=",
       ZenzBool(converted && outcome == SurfacePrefixOutcome::kApplied)));
   if (converted && outcome == SurfacePrefixOutcome::kApplied) {
+    // The fix is now the conversion the user works on.
+    // TODO(turn-down): remember {zenz_live_mozc_value_, zenz_live_changes_}
+    // as the turn-down candidate here (wired with UpdateZenzRejections).
     return true;
   }
-  // Mozc cannot write the fix: its own conversion, as before.
-  context_->mutable_converter()->Convert(
-      context_->composer(), context_->client_context(),
-      context_->converter().conversion_preferences());
+  // Mozc cannot write the fix: Mozc's live text, which Zenz checked, as
+  // Space brings it back.
   return false;
 }
 
@@ -9047,7 +9142,12 @@ bool Session::HandleIndirectImeOnOff(commands::Command* command) {
       return false;
     }
   } else if (state != ImeContext::DIRECT && !key.activated()) {
-    // Indirect IME Off found.
+    // Indirect IME Off found.  It commits: the check is waited for, as for
+    // the IME off key.
+    if (pending_zenz_live_.pending &&
+        (live_conversion_active_ || pending_zenz_live_.space)) {
+      SettleZenzCheck();
+    }
     commands::Command off_command;
     off_command = *command;
     if (!IMEOff(&off_command)) {

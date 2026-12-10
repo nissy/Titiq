@@ -20401,14 +20401,18 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceOtherCommandWhileWaitingActsOnConversion) {
   ASSERT_TRUE(session.SendKey(&command));
   EXPECT_EQ(command.output().result().value(), "藍上尾");
 }
-
 // While Zenz checks, an operation that acts on the conversion waits for the
 // check; one that changes the reading or leaves the conversion acts on what
 // is shown.  The same rule with live conversion on (the live text is being
 // checked) and off (Space's conversion is being checked).  Mozc writes
 // あいうえお; Zenz fixes it to 愛うえお.
 TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
-  enum class Check { kNone, kLive, kSpace };
+  enum class Check {
+    kLive,       // The live text is being checked.
+    kLiveFixed,  // Zenz's fix is shown, and the live text is checked again.
+    kLiveFixedNoPath,  // Zenz's fix is shown; Mozc cannot write it.
+    kSpace,      // Space's conversion is being checked (live conversion off).
+  };
   enum class Op {
     kEnter,
     kShiftLetter,       // Commits first, then types the letter.
@@ -20417,15 +20421,28 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
     kEscape,
     kBackspace,
     kLetter,
+    kSpace,             // Plain Space.
+    kTab,               // Prediction.
+    kDown,              // The next candidate, by a key other than Space.
+    kCommitFirstSegment,
+    kModeKey,           // The input mode by a key (Eisu).
+    kModeCommand,       // The input mode by SWITCH_COMPOSITION_MODE.
     kSubmitCommand,     // A click elsewhere, the app losing focus.
     kTurnOffCommand,    // The IME turned off from the menu.
     kRevertCommand,
+    kCommitRawText,
+    kSubmitCandidate,   // A click on the list.
+    kSelectCandidate,
+    kUndo,
+    kConvertReverse,
   };
   struct Want {
     // The text committed, or empty.
     const char* committed;
-    // The text shown afterwards, or empty.
+    // The text shown afterwards: empty for none, nullptr when not checked.
     const char* shown;
+    // The check goes on afterwards.
+    bool checking = false;
   };
   struct Case {
     Check check;
@@ -20434,25 +20451,62 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
   };
   const Case kCases[] = {
       // Live conversion on, while the live text is checked.
+      // Commits: after the check.
       {Check::kLive, Op::kEnter, {"愛うえお", ""}},
-      {Check::kLive, Op::kShiftLetter, {"愛うえお", ""}},
+      {Check::kLive, Op::kShiftLetter, {"愛うえお", "A"}},
       {Check::kLive, Op::kImeOffKey, {"愛うえお", ""}},
       {Check::kLive, Op::kSubmitCommand, {"愛うえお", ""}},
       {Check::kLive, Op::kTurnOffCommand, {"愛うえお", ""}},
+      {Check::kLive, Op::kCommitFirstSegment, {"愛うえお", ""}},
+      // Moves in the conversion: after the check, on the fix.
       {Check::kLive, Op::kRightArrow, {"", "愛うえお"}},
+      {Check::kLive, Op::kDown, {"", "愛うえお"}},
+      {Check::kLive, Op::kModeKey, {"", "愛うえお"}},
+      // Space after the check: Zenz's fix gives way to Mozc's text.
+      {Check::kLive, Op::kSpace, {"", "あいうえお"}},
+      // The rest act on what is shown; the check goes on where the live
+      // text stays.
+      {Check::kLive, Op::kModeCommand, {"", "あいうえお", true}},
       {Check::kLive, Op::kEscape, {"", "あいうえお"}},
-      {Check::kLive, Op::kLetter, {"", ""}},
-      // Live conversion off, while Space's conversion is checked.
+      {Check::kLive, Op::kBackspace, {"", "あいうえ", true}},
+      {Check::kLive, Op::kLetter, {"", "あいうえおｋ", true}},
+      {Check::kLive, Op::kTab, {"", "あいうえお", true}},
+      {Check::kLive, Op::kRevertCommand, {"", ""}},
+      {Check::kLive, Op::kCommitRawText, {"aiueo", ""}},
+      {Check::kLive, Op::kSubmitCandidate, {"", "あいうえお", true}},
+      {Check::kLive, Op::kSelectCandidate, {"", "あいうえお", true}},
+      {Check::kLive, Op::kUndo, {"", "あいうえお", true}},
+      {Check::kLive, Op::kConvertReverse, {"", "あいうえお", true}},
+      // Zenz's fix shown, while the live text is checked again.
+      {Check::kLiveFixed, Op::kEnter, {"愛うえお", ""}},
+      {Check::kLiveFixed, Op::kRightArrow, {"", "愛うえお"}},
+      {Check::kLiveFixed, Op::kSpace, {"", "あいうえお"}},
+      {Check::kLiveFixed, Op::kModeCommand, {"", "愛うえお", true}},
+      {Check::kLiveFixed, Op::kEscape, {"", "あいうえお"}},
+      // Mozc cannot write Zenz's fix: the moves work on Mozc's live text,
+      // which Zenz checked (not on another conversion).
+      {Check::kLiveFixedNoPath, Op::kRightArrow, {"", "あいうえお"}},
+      {Check::kLiveFixedNoPath, Op::kDown, {"", "アイウエオ"}},
+      {Check::kLiveFixedNoPath, Op::kEnter, {"愛うえお", ""}},
+      // Live conversion off, while Space's conversion is checked.  Every
+      // key waits; commands as with live conversion on.
       {Check::kSpace, Op::kEnter, {"愛うえお", ""}},
-      {Check::kSpace, Op::kShiftLetter, {"愛うえお", ""}},
+      {Check::kSpace, Op::kShiftLetter, {"愛うえお", "A"}},
       {Check::kSpace, Op::kImeOffKey, {"愛うえお", ""}},
       {Check::kSpace, Op::kSubmitCommand, {"愛うえお", ""}},
       {Check::kSpace, Op::kTurnOffCommand, {"愛うえお", ""}},
       {Check::kSpace, Op::kRightArrow, {"", "愛うえお"}},
+      {Check::kSpace, Op::kModeKey, {"", "愛うえお"}},
+      {Check::kSpace, Op::kLetter, {"愛うえお", "ｋ"}},
       {Check::kSpace, Op::kEscape, {"", "あいうえお"}},
       {Check::kSpace, Op::kBackspace, {"", "あいうえお"}},
-      {Check::kSpace, Op::kLetter, {"愛うえお", ""}},
+      {Check::kSpace, Op::kModeCommand, {"", "あいうえお", true}},
+      {Check::kSpace, Op::kUndo, {"", "あいうえお", true}},
       {Check::kSpace, Op::kRevertCommand, {"", ""}},
+      {Check::kSpace, Op::kCommitRawText, {"aiueo", ""}},
+      {Check::kSpace, Op::kSubmitCandidate, {"", nullptr}},
+      {Check::kSpace, Op::kSelectCandidate, {"", "あいうえお"}},
+      {Check::kSpace, Op::kConvertReverse, {"", "あいうえお"}},
   };
   for (const Case& test_case : kCases) {
     SCOPED_TRACE(absl::StrCat("check=", static_cast<int>(test_case.check),
@@ -20465,21 +20519,38 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
     InitSessionToPrecomposition(&session);
     config::Config config;
     config::ConfigHandler::GetDefaultConfig(&config);
-    const bool live = test_case.check == Check::kLive;
+    const bool live = test_case.check != Check::kSpace;
     config.set_use_live_conversion(live);
     config.set_use_zenz_live_correction(true);
     config.set_shift_key_mode_switch(config::Config::ASCII_INPUT_MODE);
+    // Keys: ↓ is the next candidate on the macOS keymap; Eisu and Ctrl+↓
+    // (the first segment) on MS-IME's.
+    if (test_case.op == Op::kDown) {
+      config.set_session_keymap(config::Config::MACOS);
+    } else if (test_case.op == Op::kModeKey ||
+               test_case.op == Op::kCommitFirstSegment) {
+      config.set_session_keymap(config::Config::MSIME);
+    }
     session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
     Segments mozc;
     SetAiueo(&mozc);
     mozc.mutable_conversion_segment(0)->mutable_candidate(0)->content_value =
         "あいうえお";
     EXPECT_CALL(*converter, StartConversion(_, _))
         .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+    // Mozc writes the fix, except (kLiveFixedNoPath) when the fix shown is
+    // made a conversion.
+    auto writes_fix = std::make_shared<bool>(true);
     EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
-        .WillRepeatedly([](const ConversionRequest&,
-                           const SurfacePrefixConstraint&, Segments* segments,
-                           SurfacePrefixOutcome* outcome) {
+        .WillRepeatedly([writes_fix](const ConversionRequest&,
+                                     const SurfacePrefixConstraint&,
+                                     Segments* segments,
+                                     SurfacePrefixOutcome* outcome) {
+          if (!*writes_fix) {
+            *outcome = SurfacePrefixOutcome::kNoPath;
+            return true;
+          }
           segments->clear_conversion_segments();
           Segment* segment = segments->add_segment();
           segment->set_key("あいうえお");
@@ -20499,8 +20570,30 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       command.Clear();
       ASSERT_TRUE(session.Convert(&command));
     }
-    ASSERT_TRUE(session_peer.pending_zenz_live_().pending);
+    if (test_case.check == Check::kLiveFixed ||
+        test_case.check == Check::kLiveFixedNoPath) {
+      // The check's timer until the fix is shown.
+      for (int i = 0; i < 100 && command.output().has_callback(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        const commands::SessionCommand next =
+            command.output().callback().session_command();
+        ASSERT_TRUE(SendZenzSessionCallback(&session, next, &command));
+      }
+      ASSERT_EQ(session_peer.zenz_live_value_(), "愛うえお");
+      *writes_fix = test_case.check != Check::kLiveFixedNoPath;
+      if (test_case.check == Check::kLiveFixed) {
+        command.Clear();
+        ASSERT_TRUE(session_peer.MaybeScheduleZenzLiveCorrection(&command));
+      }
+    }
+    if (test_case.check != Check::kLiveFixedNoPath) {
+      ASSERT_TRUE(session_peer.pending_zenz_live_().pending);
+    }
 
+    if (test_case.op == Op::kDown || test_case.op == Op::kCommitFirstSegment) {
+      // No suggestion list, whose keys ↓ and Ctrl+↓ would be.
+      session_peer.live_conversion_suggestion_candidate_window_().Clear();
+    }
     command.Clear();
     auto send_key = [&](commands::KeyEvent::SpecialKey key) {
       command.mutable_input()->set_type(commands::Input::SEND_KEY);
@@ -20538,6 +20631,29 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
         command.mutable_input()->mutable_key()->set_key_code('k');
         ASSERT_TRUE(session.SendKey(&command));
         break;
+      case Op::kSpace:
+        ASSERT_TRUE(send_key(commands::KeyEvent::SPACE));
+        break;
+      case Op::kTab:
+        ASSERT_TRUE(send_key(commands::KeyEvent::TAB));
+        break;
+      case Op::kDown:
+        ASSERT_TRUE(send_key(commands::KeyEvent::DOWN));
+        break;
+      case Op::kCommitFirstSegment:
+        command.mutable_input()->mutable_key()->add_modifier_keys(
+            commands::KeyEvent::CTRL);
+        ASSERT_TRUE(send_key(commands::KeyEvent::DOWN));
+        break;
+      case Op::kModeKey:
+        ASSERT_TRUE(send_key(commands::KeyEvent::EISU));
+        break;
+      case Op::kModeCommand:
+        command.mutable_input()->mutable_command()->set_composition_mode(
+            commands::HALF_ASCII);
+        ASSERT_TRUE(
+            send_command(commands::SessionCommand::SWITCH_COMPOSITION_MODE));
+        break;
       case Op::kSubmitCommand:
         ASSERT_TRUE(send_command(commands::SessionCommand::SUBMIT));
         break;
@@ -20547,15 +20663,39 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       case Op::kRevertCommand:
         ASSERT_TRUE(send_command(commands::SessionCommand::REVERT));
         break;
+      case Op::kCommitRawText:
+        ASSERT_TRUE(send_command(commands::SessionCommand::COMMIT_RAW_TEXT));
+        break;
+      case Op::kSubmitCandidate:
+        command.mutable_input()->mutable_command()->set_id(0);
+        send_command(commands::SessionCommand::SUBMIT_CANDIDATE);
+        break;
+      case Op::kSelectCandidate:
+        command.mutable_input()->mutable_command()->set_id(0);
+        send_command(commands::SessionCommand::SELECT_CANDIDATE);
+        break;
+      case Op::kUndo:
+        ASSERT_TRUE(send_command(commands::SessionCommand::UNDO));
+        break;
+      case Op::kConvertReverse:
+        command.mutable_input()->mutable_command()->set_text("藍");
+        ASSERT_TRUE(send_command(commands::SessionCommand::CONVERT_REVERSE));
+        break;
+    }
+    std::string shown;
+    for (const auto& segment : command.output().preedit().segment()) {
+      shown += segment.value();
     }
     EXPECT_EQ(command.output().result().value(), test_case.want.committed);
-    if (test_case.want.shown[0] != '\0') {
-      ASSERT_TRUE(command.output().has_preedit());
-      std::string shown;
-      for (const auto& segment : command.output().preedit().segment()) {
-        shown += segment.value();
+    EXPECT_EQ(session_peer.pending_zenz_live_().pending,
+              test_case.want.checking);
+    if (test_case.want.shown != nullptr) {
+      if (test_case.want.shown[0] == '\0') {
+        EXPECT_FALSE(command.output().has_preedit()) << shown;
+      } else {
+        ASSERT_TRUE(command.output().has_preedit());
+        EXPECT_EQ(shown, test_case.want.shown);
       }
-      EXPECT_EQ(shown, test_case.want.shown);
     }
   }
 }
