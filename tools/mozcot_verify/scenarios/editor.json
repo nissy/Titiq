@@ -200,6 +200,38 @@
     ]
   },
   {
+    "name": "continuation_with_live_conversion_off",
+    "description": "With live conversion off, Zenz is asked how the text Space converted goes on, and the answer is offered after the commit as with live conversion. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "continuation": true, "live_conversion": false},
+    "steps": [
+      {"type": "itumoosewani"},
+      {"key": "Space"},
+      {"wait_zenz": 15},
+      {"wait": 1},
+      {"check": {"marked": "いつもお世話に", "ghost_text": null}, "label": "converted"},
+      {"key": "Enter"},
+      {"check": {"text": "いつもお世話に", "ghost_text": "なっております。"}, "label": "committed"},
+      {"key": "Tab"},
+      {"check": {"text": "いつもお世話になっております。", "ghost_text": null}, "label": "accepted"}
+    ]
+  },
+  {
+    "name": "zenz_reads_the_text_before_with_live_conversion_off",
+    "description": "With live conversion off, Space's check reads the text before the caret in the document too: after 彼, はいしゃです converts to は医者です (Zenz alone answers 歯医者です). Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": false},
+    "steps": [
+      {"insert": "彼"},
+      {"type": "haisyadesu"},
+      {"key": "Space"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "は医者です"}, "label": "after Space"},
+      {"key": "Escape"},
+      {"key": "Escape"}
+    ]
+  },
+  {
     "name": "continuation_declined",
     "description": "The offered continuation is not part of the document. Escape takes it away and nothing else; a typed key takes it away and is typed.",
     "requires": ["zenz"],

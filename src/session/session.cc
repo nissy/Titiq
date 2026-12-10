@@ -6019,7 +6019,7 @@ void Session::UndoZenzRejections() {
 void Session::UpdateZenzContinuation(commands::Command* command) {
   const config::Config& config = context_->GetConfig();
   if (!config.use_zenz_continuation_prediction() ||
-      !config.use_zenz_live_correction() || !config.use_live_conversion()) {
+      !config.use_zenz_live_correction()) {
     zenz_continuation_predictor_.reset();
     return;
   }
@@ -6040,9 +6040,13 @@ void Session::UpdateZenzContinuation(commands::Command* command) {
          output->preedit().segment()) {
       text += segment.value();
     }
+    // The text is settled when live conversion shows it, or, with live
+    // conversion off, when Space's conversion is shown after its check.
     const bool settled =
         context_->state() == ImeContext::CONVERSION &&
-        output->live_conversion() && !output->live_conversion_pending() &&
+        (config.use_live_conversion()
+             ? output->live_conversion() && !output->live_conversion_pending()
+             : !output->zenz_live_correction_pending()) &&
         context_->composer().GetInputFieldType() !=
             commands::Context::PASSWORD &&
         EvaluateZenzLiveValuePrivacy(text).allow;
@@ -6056,8 +6060,12 @@ void Session::UpdateZenzContinuation(commands::Command* command) {
       zenz_continuation_predictor_ =
           std::make_unique<ZenzContinuationPredictor>(CreateZenzClient());
     }
+    const std::string context_key =
+        config.use_live_conversion()
+            ? live_conversion_key_
+            : context_->composer().GetQueryForConversion();
     zenz_continuation_predictor_->Request(
-        zenz_continuation_context_key_ == live_conversion_key_
+        zenz_continuation_context_key_ == context_key
             ? zenz_continuation_context_
             : std::string(),
         text, config.zenz_live_correction_pipe_name(),
@@ -6368,6 +6376,8 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   pending.generation = zenz_live_generation_;
   pending.key = key;
   pending.left_context = prompt_options.left_context;
+  zenz_continuation_context_key_ = key;
+  zenz_continuation_context_ = prompt_options.left_context;
   pending.context_class = assembled_context.context_class;
   pending.mozc_value = mozc->value;
   pending.prompt = ZenzPromptBuilder().Build(corrected_key, prompt_options);

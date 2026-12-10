@@ -792,9 +792,12 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   if (output->has_result() && composedString_.length == 0 && output->has_zenz_continuation()) {
     [self showGhostText:[NSString stringWithUTF8String:output->zenz_continuation().c_str()]
                   after:[NSString stringWithUTF8String:output->result().value().c_str()]];
-  } else if (composedString_.length && output->live_conversion()) {
-    // A continuation is offered only after a live conversion. In the next
-    // event loop, as for the candidates.
+  } else if (composedString_.length &&
+             (output->live_conversion() ||
+              (useZenzContextAcquisition_ && !useLiveConversion_))) {
+    // A continuation is offered after a live conversion, and with live
+    // conversion off after Space's conversion. In the next event loop, as for
+    // the candidates.
     [self performSelector:@selector(delayedMeasureEndOfComposition) withObject:nil afterDelay:0];
   } else {
     hasCompositionEnd_ = false;
