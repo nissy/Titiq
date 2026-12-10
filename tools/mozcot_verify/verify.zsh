@@ -201,16 +201,36 @@ fi
 # The Zenz scorer at rest, with the model loaded and no request: it should
 # hardly run. With Metal residency sets on (see zenz_scorer/main_mac.cc), a
 # thread of llama.cpp wakes every 5 ms, about 1,600 context switches in 10 s;
-# without it, under 100. (top's idle wakeups would not tell: they count only
-# wakeups from an idle CPU, so they depend on what else runs.) Slot 9 is not
-# one of live_editor_qa's (--jobs is at most 8). Only on a full run.
-if [[ -n $zenz_runtime && -z $only ]]; then
+# without it, about 90 (the accept poll wakes every 250 ms). top's idle
+# wakeups would not tell: they count only wakeups from an idle CPU, so they
+# depend on what else runs. Slot 9 is not one of live_editor_qa's (--jobs is
+# at most 8). Only on a full run: not with --only, --session-only,
+# --editor-only or --manual.
+rest_pid=
+stop_rest_scorer() {
+  [[ -n $rest_pid ]] || return 0
+  kill $rest_pid 2>/dev/null || true
+  wait $rest_pid 2>/dev/null || true
+  rest_pid=
+}
+if [[ -n $zenz_runtime && -z $only ]] && (( run_session && run_editor && !manual )); then
   print "== Zenz scorer at rest" | tee -a $summary
   rest_dir=$(getconf DARWIN_USER_TEMP_DIR)mozcot-verify-zenz-9
+  # Ctrl+C or an error must not leave the scorer holding slot 9.
+  trap 'stop_rest_scorer' EXIT
+  trap 'stop_rest_scorer; exit 130' INT
+  trap 'stop_rest_scorer; exit 143' TERM
   MOZCOT_VERIFY_ZENZ_SLOT=9 $zenz_runtime/mozc_zenz_scorer 2> $RUN/scorer_rest.log &
   rest_pid=$!
   for _ in {1..300}; do [[ -S $rest_dir/scorer.sock ]] && break; sleep 0.1; done
-  if [[ -S $rest_dir/scorer.sock ]]; then
+  if [[ ! -S $rest_dir/scorer.sock ]]; then
+    print "FAIL zenz_scorer_rest: the scorer did not start (see $RUN/scorer_rest.log)" | tee -a $summary
+    rc=1
+  elif grep -q 'model load failed' $RUN/scorer_rest.log; then
+    # It still opens the socket, to try again at a request.
+    print "FAIL zenz_scorer_rest: the model did not load (see $RUN/scorer_rest.log)" | tee -a $summary
+    rc=1
+  else
     # The loading threads end within the first seconds.
     sleep 3
     # CSW counts from the start; the two samples are 10 seconds apart.
@@ -222,11 +242,9 @@ if [[ -n $zenz_runtime && -z $only ]]; then
       print "FAIL zenz_scorer_rest: $rest_switches context switches in 10 s (400 at most)" | tee -a $summary
       rc=1
     fi
-  else
-    print "FAIL zenz_scorer_rest: the scorer did not start (see $RUN/scorer_rest.log)" | tee -a $summary
-    rc=1
   fi
-  kill $rest_pid 2>/dev/null || true; wait $rest_pid 2>/dev/null || true
+  stop_rest_scorer
+  trap - EXIT INT TERM
   print | tee -a $summary
 fi
 
