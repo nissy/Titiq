@@ -1365,6 +1365,30 @@ bool IsRomajiReadingForReverseConversion(const ImeContext& context,
   return has_letter;
 }
 
+// The segments of `selected` that make up `committed` (all of them, or the
+// first ones of a partial commit), and their reading's size; none where they
+// do not.
+std::vector<engine::ZenzSegment> ZenzCommittedSegments(
+    const std::vector<engine::ZenzSegment>& selected,
+    const std::string& committed, size_t* key_size) {
+  std::vector<engine::ZenzSegment> segments;
+  *key_size = 0;
+  std::string value;
+  for (const engine::ZenzSegment& segment : selected) {
+    if (value.size() >= committed.size()) {
+      break;
+    }
+    value += segment.value;
+    *key_size += segment.key.size();
+    segments.push_back(segment);
+  }
+  if (value != committed) {
+    segments.clear();
+    *key_size = 0;
+  }
+  return segments;
+}
+
 }  // namespace
 
 Session::Session(const EngineInterface& engine)
@@ -1696,7 +1720,7 @@ bool Session::SendCommand(commands::Command* command) {
       break;
   }
   UpdateZenzContinuation(command);
-  ForgetZenzTurnDownNotSeen(zenz_fix_unseen);
+  ForgetZenzTurnDownNotSeen(zenz_fix_unseen, *command);
   UpdateZenzRejections(*command);
   if (context_->state() != ImeContext::CONVERSION) {
     live_conversion_active_ = false;
@@ -1913,7 +1937,7 @@ bool Session::SendKey(commands::Command* command) {
   }
 
   UpdateZenzContinuation(command);
-  ForgetZenzTurnDownNotSeen(zenz_fix_unseen);
+  ForgetZenzTurnDownNotSeen(zenz_fix_unseen, *command);
   UpdateZenzRejections(*command);
   if (context_->state() != ImeContext::CONVERSION) {
     live_conversion_active_ = false;
@@ -5283,9 +5307,6 @@ void Session::UpdateZenzRejections(const commands::Command& command) {
   const std::vector<engine::ZenzSegment> selected =
       std::move(zenz_commit_segments_);
   zenz_commit_segments_.clear();
-  std::optional<ZenzTurnDownCandidates> before_commit =
-      std::move(zenz_turn_down_before_commit_);
-  zenz_turn_down_before_commit_.reset();
   if (!command.output().has_result()) {
     if (context_->state() == ImeContext::PRECOMPOSITION) {
       // The text was dropped, not committed.
@@ -5301,23 +5322,9 @@ void Session::UpdateZenzRejections(const commands::Command& command) {
   const std::string& committed = command.output().result().value();
   // The segments committed: the first of those selected that make up the
   // committed text (all of them, or the first ones of a partial commit).
-  std::vector<engine::ZenzSegment> segments;
   size_t committed_key_size = 0;
-  {
-    std::string value;
-    for (const engine::ZenzSegment& segment : selected) {
-      if (value.size() >= committed.size()) {
-        break;
-      }
-      value += segment.value;
-      committed_key_size += segment.key.size();
-      segments.push_back(segment);
-    }
-    if (value != committed) {
-      segments.clear();
-      committed_key_size = 0;
-    }
-  }
+  const std::vector<engine::ZenzSegment> segments =
+      ZenzCommittedSegments(selected, committed, &committed_key_size);
   // Whether `candidate` is decided by this commit, and if so, of its changes
   // those whose `mozc_side` (Mozc's text, or Zenz's) was committed.
   const auto committed_changes = [&](const ZenzRejectionCandidate& candidate,
@@ -5337,10 +5344,11 @@ void Session::UpdateZenzRejections(const commands::Command& command) {
   };
   zenz_rejections_added_.clear();
   zenz_rejections_removed_.clear();
-  zenz_turn_down_for_undo_ = std::move(before_commit);
   // Read in private input, but written only from input that may be recorded.
   if (CanWriteZenzMemory()) {
     engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
+    // Read before the writes: a Clear() in between only stops their Undo.
+    zenz_rejections_generation_ = store.Generation();
     if (zenz_rejection_reverted_.has_value()) {
       // The changes the user put back to Mozc's text.
       const std::vector<engine::ZenzChange> put_back =
@@ -5418,13 +5426,33 @@ bool Session::IsZenzFixUnseen() const {
          (pending_zenz_live_.space || !HasVisibleZenzLiveCorrection());
 }
 
-void Session::ForgetZenzTurnDownNotSeen(const bool fix_unseen) {
+void Session::ForgetZenzTurnDownNotSeen(const bool fix_unseen,
+                                        const commands::Command& command) {
   if (!fix_unseen || !zenz_rejection_reverted_.has_value()) {
     return;
   }
   // The fix came while the operation waited for the check.  It may be
   // turned down only while it stays on screen, where the user sees it.
   if (context_->state() == ImeContext::CONVERSION) {
+    // After a partial commit the segments on screen are the rest's: only
+    // the changes there are compared, from where the rest begins.  Those in
+    // the committed segments were never seen and are not turned down.
+    size_t committed_key_size = 0;
+    if (command.output().has_result() &&
+        ZenzCommittedSegments(zenz_commit_segments_,
+                              command.output().result().value(),
+                              &committed_key_size)
+            .empty()) {
+      zenz_rejection_reverted_.reset();
+      return;
+    }
+    std::vector<engine::ZenzPlacedChange> rest;
+    for (const engine::ZenzPlacedChange& placed :
+         zenz_rejection_reverted_->changes) {
+      if (placed.begin >= committed_key_size) {
+        rest.push_back(placed);
+      }
+    }
     std::vector<engine::ConversionForCheck::Segment> selected;
     if (context_->converter().GetSelectedSegments(&selected)) {
       std::vector<engine::ZenzSegment> segments;
@@ -5433,15 +5461,19 @@ void Session::ForgetZenzTurnDownNotSeen(const bool fix_unseen) {
             {std::move(segment.key), std::move(segment.value),
              std::move(segment.content_key), std::move(segment.content_value)});
       }
-      const bool shown = std::all_of(
-          zenz_rejection_reverted_->changes.begin(),
-          zenz_rejection_reverted_->changes.end(),
-          [&](const engine::ZenzPlacedChange& placed) {
-            return engine::ZenzSegmentsShow(segments, placed,
-                                            placed.change.zenz,
-                                            placed.change.mozc);
-          });
+      const bool shown =
+          !rest.empty() &&
+          std::all_of(rest.begin(), rest.end(),
+                      [&](const engine::ZenzPlacedChange& placed) {
+                        const engine::ZenzPlacedChange in_rest{
+                            placed.change, placed.begin - committed_key_size,
+                            placed.end - committed_key_size};
+                        return engine::ZenzSegmentsShow(segments, in_rest,
+                                                        placed.change.zenz,
+                                                        placed.change.mozc);
+                      });
       if (shown) {
+        zenz_rejection_reverted_->changes = std::move(rest);
         return;
       }
     }
@@ -5492,33 +5524,39 @@ void Session::KeepZenzCommitSegments() {
 
 void Session::UndoZenzRejections() {
   engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
-  if (!zenz_rejections_added_.empty()) {
-    store.Remove(zenz_rejections_added_);
-  }
-  if (!zenz_rejections_removed_.empty()) {
-    store.Add(zenz_rejections_removed_);
+  // The learning cleared since the commit stays cleared.
+  if (store.Generation() == zenz_rejections_generation_) {
+    if (!zenz_rejections_added_.empty()) {
+      store.Remove(zenz_rejections_added_);
+    }
+    if (!zenz_rejections_removed_.empty()) {
+      store.Add(zenz_rejections_removed_);
+    }
   }
   zenz_rejections_added_.clear();
   zenz_rejections_removed_.clear();
   // Undo of a partial commit brings the whole conversion back, and with it
-  // what waited for its commit. After any other commit nothing waits.
-  if (zenz_turn_down_for_undo_.has_value()) {
-    zenz_rejection_reverted_ = std::move(zenz_turn_down_for_undo_->reverted);
-    zenz_rejection_withheld_ = std::move(zenz_turn_down_for_undo_->withheld);
+  // what waited for its commit (kept with the entry this Undo pops). After
+  // any other commit nothing waits.
+  std::optional<ZenzTurnDownCandidates> turn_down;
+  if (HasUndoContext()) {
+    turn_down = std::move(undo_contexts_.back().zenz_turn_down);
+  }
+  if (turn_down.has_value()) {
+    zenz_rejection_reverted_ = std::move(turn_down->reverted);
+    zenz_rejection_withheld_ = std::move(turn_down->withheld);
   } else {
     zenz_rejection_reverted_.reset();
     zenz_rejection_withheld_.clear();
   }
-  zenz_turn_down_for_undo_.reset();
 }
 
 void Session::KeepZenzTurnDownBeforePartialCommit() {
-  zenz_turn_down_before_commit_.reset();
-  if (!zenz_rejection_reverted_.has_value() &&
-      zenz_rejection_withheld_.empty()) {
+  if (!HasUndoContext() || (!zenz_rejection_reverted_.has_value() &&
+                            zenz_rejection_withheld_.empty())) {
     return;
   }
-  zenz_turn_down_before_commit_ =
+  undo_contexts_.back().zenz_turn_down =
       ZenzTurnDownCandidates{zenz_rejection_reverted_, zenz_rejection_withheld_};
 }
 
