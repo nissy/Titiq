@@ -36,8 +36,10 @@ mozc_cc_test(
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":llama_verifier",
+        ":posix_server",
         "//testing:gunit_main",
         "//zenz:token_info",
+        "//zenz:wire_protocol",
     ],
 )
 

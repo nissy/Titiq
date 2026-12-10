@@ -345,11 +345,14 @@ PosixZenzScorerServer::PosixZenzScorerServer(
 
 PosixZenzScorerServer::~PosixZenzScorerServer() { Reset(); }
 
-bool PosixZenzScorerServer::Start(std::string* error) {
+bool PosixZenzScorerServer::Lock(std::string* error) {
   if (error == nullptr) {
     return false;
   }
   error->clear();
+  if (lock_fd_ >= 0) {
+    return true;
+  }
   Reset();
 
   if (!::mozc::zenz::IsValidZenzUnixSocketPath(socket_path_)) {
@@ -368,7 +371,18 @@ bool PosixZenzScorerServer::Start(std::string* error) {
     return false;
   }
   lock_fd_ = OpenPrivateLockFile(lock_path_, error);
-  if (lock_fd_ < 0) {
+  return lock_fd_ >= 0;
+}
+
+bool PosixZenzScorerServer::Start(std::string* error) {
+  if (error == nullptr) {
+    return false;
+  }
+  if (listen_fd_ >= 0) {
+    *error = "already_started";
+    return false;
+  }
+  if (!Lock(error)) {
     return false;
   }
   if (!RemoveOwnedSocket(socket_path_, true, error)) {

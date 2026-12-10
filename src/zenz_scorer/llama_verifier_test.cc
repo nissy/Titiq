@@ -4,12 +4,16 @@
 #include "zenz_scorer/llama_verifier.h"
 
 #include <cmath>
+#include <chrono>
 #include <cstdlib>
+#include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "testing/gunit.h"
 #include "zenz/zenz_token_info.h"
+#include "zenz/zenz_wire_protocol.h"
 
 namespace mozc::zenz_scorer {
 namespace {
@@ -39,6 +43,47 @@ bool SameTokens(const std::vector<zenz::ZenzTokenInfo>& a,
 }
 
 class LlamaVerifierTest : public ::testing::TestWithParam<bool> {};
+
+// A model that could not load is not loaded again at every request: requests
+// get the error at once until the wait has passed.
+TEST(LlamaVerifyBackendTest, LoadIsRetriedOnlyAfterTheWait) {
+  const std::string model = ModelPath();
+  if (model.empty()) {
+    GTEST_SKIP() << "MOZCOT_ZENZ_TEST_MODEL is not set";
+  }
+  const std::string link =
+      std::string(::testing::TempDir()) + "/zenz_backend_model.gguf";
+  std::filesystem::remove(link);
+  PosixZenzRequest request;
+  request.prompt = kPrompt;
+  request.verify = true;
+  request.verify_target = kTarget;
+
+  for (const bool wait : {true, false}) {
+    SCOPED_TRACE(wait ? "with a wait" : "without");
+    std::filesystem::remove(link);
+    LlamaVerifierOptions options;
+    options.model_path = link;
+    options.use_gpu = false;
+    const PosixZenzBackend backend = CreateLlamaVerifyBackend(
+        std::make_shared<LlamaVerifier>(options), 64,
+        wait ? std::chrono::steady_clock::duration(std::chrono::hours(1))
+             : std::chrono::steady_clock::duration::zero());
+    PosixZenzResponse response = backend(request);
+    EXPECT_EQ(response.status, zenz::kZenzWireStatusError);
+    EXPECT_EQ(response.debug, "verifier_model_load_failed");
+    // The model is there now.
+    std::filesystem::create_symlink(model, link);
+    response = backend(request);
+    if (wait) {
+      EXPECT_EQ(response.status, zenz::kZenzWireStatusError);
+      EXPECT_EQ(response.debug, "verifier_model_load_failed");
+    } else {
+      EXPECT_EQ(response.status, zenz::kZenzWireStatusOk) << response.debug;
+    }
+  }
+  std::filesystem::remove(link);
+}
 
 TEST_P(LlamaVerifierTest, StoppedRequestLeavesTheReuseGood) {
   const std::string model = ModelPath();

@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <numeric>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -581,20 +582,33 @@ class ScopedStopOnPeerClose final {
 
 }  // namespace
 
-PosixZenzBackend CreateLlamaVerifyBackend(LlamaVerifierOptions options,
-                                          int n_predict) {
-  auto verifier = std::make_shared<LlamaVerifier>(std::move(options));
-  // Load now, not at the first request; a failure is retried then.
-  std::string load_error;
-  verifier->Load(&load_error);
-  return [verifier, n_predict](
+PosixZenzBackend CreateLlamaVerifyBackend(
+    std::shared_ptr<LlamaVerifier> verifier, int n_predict,
+    std::chrono::steady_clock::duration load_retry_interval) {
+  struct LoadFailure {
+    std::optional<std::chrono::steady_clock::time_point> at;
+    std::string error;
+  };
+  auto failure = std::make_shared<LoadFailure>();
+  return [verifier, n_predict, load_retry_interval, failure](
              const PosixZenzRequest& request) -> PosixZenzResponse {
     PosixZenzResponse response;
     response.status = ::mozc::zenz::kZenzWireStatusError;
     std::string error;
-    if (!verifier->Load(&error)) {
-      response.debug = error;
-      return response;
+    if (!verifier->loaded()) {
+      const auto now = std::chrono::steady_clock::now();
+      if (failure->at.has_value() &&
+          now - *failure->at < load_retry_interval) {
+        response.debug = failure->error;
+        return response;
+      }
+      if (!verifier->Load(&error)) {
+        failure->at = now;
+        failure->error = error;
+        response.debug = error;
+        return response;
+      }
+      failure->at.reset();
     }
     // A client that gave up is not answered: a newer request waits.
     ScopedStopOnPeerClose stop_on_close(*verifier, request.peer_fd);

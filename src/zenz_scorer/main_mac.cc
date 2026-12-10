@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -100,12 +101,23 @@ int main() {
     return 1;
   }
 
-  // Loads the model before the socket appears; a model that cannot load is
-  // tried again at each request, which gets an error until then.
+  auto verifier = std::make_shared<mozc::zenz_scorer::LlamaVerifier>(
+      LoadVerifierOptions(executable_directory));
   mozc::zenz_scorer::PosixZenzScorerServer server(
-      socket_path, mozc::zenz_scorer::CreateLlamaVerifyBackend(
-                       LoadVerifierOptions(executable_directory), kNPredict));
+      socket_path,
+      mozc::zenz_scorer::CreateLlamaVerifyBackend(verifier, kNPredict));
   std::string error;
+  // Only the scorer that holds the lock loads the model: a second one started
+  // at the same time ends here without loading it.
+  if (!server.Lock(&error)) {
+    std::cerr << "[mozc-zenz-scorer] start failed: " << error << '\n';
+    return 1;
+  }
+  // Loads the model before the socket appears. A model that cannot load is
+  // tried again at a request (see CreateLlamaVerifyBackend).
+  if (!verifier->Load(&error)) {
+    std::cerr << "[mozc-zenz-scorer] model load failed: " << error << '\n';
+  }
   if (!server.Start(&error)) {
     std::cerr << "[mozc-zenz-scorer] start failed: " << error << '\n';
     return 1;

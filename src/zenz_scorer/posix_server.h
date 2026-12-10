@@ -47,6 +47,11 @@ class PosixZenzScorerServer final {
   PosixZenzScorerServer(const PosixZenzScorerServer&) = delete;
   PosixZenzScorerServer& operator=(const PosixZenzScorerServer&) = delete;
 
+  // Takes the lock only one scorer holds ("lock_busy" when another has it).
+  // Start() takes it when it is not held yet; take it first to do nothing
+  // costly, such as loading the model, in a scorer that would not serve.
+  bool Lock(std::string* error);
+
   bool Start(std::string* error);
 
   // Waits for at most |timeout_msec| and serves one client when available.

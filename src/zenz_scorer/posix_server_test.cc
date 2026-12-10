@@ -363,6 +363,24 @@ TEST(PosixZenzScorerServerTest, RejectsSecondServerForSameUserEndpoint) {
   }
 }
 
+TEST(PosixZenzScorerServerTest, LockComesBeforeStartAndKeepsOthersOut) {
+  const ScopedTestDirectory test_directory;
+  const std::string socket_path = test_directory.path() + "/scorer.sock";
+
+  PosixZenzScorerServer first(socket_path, {});
+  std::string error;
+  ASSERT_TRUE(first.Lock(&error)) << error;
+  // Held: a second scorer stops before it would load anything.
+  PosixZenzScorerServer second(socket_path, {});
+  EXPECT_FALSE(second.Lock(&error));
+  EXPECT_EQ(error, "lock_busy");
+  // The holder starts with the lock it took.
+  EXPECT_TRUE(first.Lock(&error)) << error;
+  EXPECT_TRUE(first.Start(&error)) << error;
+  EXPECT_FALSE(first.Start(&error));
+  EXPECT_EQ(error, "already_started");
+}
+
 #if defined(__linux__)
 
 TEST(PosixZenzScorerServerTest, RejectsSymlinkDirectory) {

@@ -65,6 +65,7 @@ class LlamaVerifier final {
   LlamaVerifier& operator=(const LlamaVerifier&) = delete;
 
   bool Load(std::string* error);
+  bool loaded() const { return model_ != nullptr; }
 
   // Asked now and then while the model computes, and before it starts: when
   // it says to stop, the request is dropped (Verify() and Generate() fail
@@ -118,11 +119,14 @@ class LlamaVerifier final {
 
 // The scorer backend, in the scorer's own process: checks for
 // kZenzWireVersionVerify requests, and writes what follows the prompt for the
-// others (continuation prediction), at most `n_predict` tokens. Loads the
-// model and warms it up when created; if it could not, it tries again at each
-// request and answers with an error until it can.
-PosixZenzBackend CreateLlamaVerifyBackend(LlamaVerifierOptions options,
-                                          int n_predict);
+// others (continuation prediction), at most `n_predict` tokens. A model not
+// loaded yet is loaded at a request; after a load fails, it is tried again
+// no sooner than `load_retry_interval` later, and requests until then get
+// that error at once (loading takes long and rarely succeeds right away).
+PosixZenzBackend CreateLlamaVerifyBackend(
+    std::shared_ptr<LlamaVerifier> verifier, int n_predict,
+    std::chrono::steady_clock::duration load_retry_interval =
+        std::chrono::seconds(60));
 
 }  // namespace zenz_scorer
 }  // namespace mozc
