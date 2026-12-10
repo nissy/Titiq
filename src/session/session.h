@@ -492,6 +492,9 @@ class Session {
     // the check ends, then the conversion (fixed or Mozc's) is shown.
     bool space = false;
     bool space_show_candidate_window = false;
+    // Started by reconversion: Space's check, whatever the live conversion
+    // setting.
+    bool reconversion = false;
     // The segments of each sentence the check went through, Mozc's first:
     // a fix's changes are between them.
     std::vector<std::pair<std::string, std::vector<engine::ZenzSegment>>>
@@ -808,12 +811,16 @@ class Session {
   std::optional<std::string> CheckZenzFix(
       absl::string_view fixed,
       std::vector<size_t>* reading_correction_offsets) const;
-  // Space with live conversion off: checks Mozc's conversion with Zenz
-  // before showing it. Returns false when Zenz is not used for it.
+  // Space with live conversion off, and reconversion: checks Mozc's
+  // conversion with Zenz before showing it. Returns false when Zenz is not
+  // used for it.
+  // Lets a command sequence waiting for the reconversion go on.
+  void ResumeCommandSequenceAfterReconversion(
+      mozc::commands::Command* command) const;
   bool MaybeStartZenzVerifyOnSpace(
       mozc::commands::Command* command,
       const engine::ConversionPreferences& preferences,
-      bool show_candidate_window);
+      bool show_candidate_window, bool reconversion = false);
   // Shows the conversion Space asked for: along `prefix` (Zenz's fix) when it
   // is not empty, otherwise Mozc's.
   // `reason` says how the check ended, in the output's Zenz debug text.

@@ -746,5 +746,21 @@
       {"key": "Escape"},
       {"key": "Escape"}
     ]
+  },
+  {
+    "name": "zenz_checks_the_reconversion",
+    "description": "Reconversion (the kana key twice on a selection) has Zenz check the conversion as Space does: 方がこる reconverts to 肩がこる, the candidates open as before, and Enter commits it in place of the selection. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"insert": "方がこる"},
+      {"select": 4},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "肩がこる"}, "label": "reconverted"},
+      {"key": "Enter"},
+      {"check": {"text": "肩がこる"}, "label": "committed"}
+    ]
   }
 ]

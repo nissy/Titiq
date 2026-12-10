@@ -3802,6 +3802,30 @@ bool Session::ConvertReverse(commands::Command* command) {
     composer->InsertCharacterPreedit(reading);
   }
   composer->set_source_text(composition);
+  // Zenz checks the conversion as on Space, before it is shown.  The
+  // selected text is replaced by the conversion in one step, so the check is
+  // waited for here (at most as long as Space waits), not shown in kana.
+  SetSessionState(ImeContext::COMPOSITION, context_.get());
+  if (MaybeStartZenzVerifyOnSpace(
+          command, context_->converter().conversion_preferences(),
+          /*show_candidate_window=*/true, /*reconversion=*/true)) {
+    const absl::Time deadline =
+        absl::Now() + absl::Milliseconds(kZenzVerifyOnSpaceWaitMsec);
+    while (pending_zenz_live_.pending) {
+      if (zenz_live_corrector_ != nullptr && pending_zenz_live_.submitted) {
+        zenz_live_corrector_->WaitForResult(pending_zenz_live_.generation,
+                                            deadline);
+      }
+      command->clear_output();
+      AdvancePendingZenzLiveCorrection(command,
+                                       /*refresh_output_on_submit=*/false);
+      if (pending_zenz_live_.pending && absl::Now() >= deadline) {
+        command->clear_output();
+        FinishZenzVerifyOnSpace(command, "", "zenz_verify_space_timeout");
+      }
+    }
+    return true;
+  }
   // start conversion here.
   if (!context_->mutable_converter()->Convert(*composer)) {
     LOG(ERROR) << "Failed to start conversion for reverse conversion";
@@ -3813,12 +3837,17 @@ bool Session::ConvertReverse(commands::Command* command) {
   SetSessionState(ImeContext::CONVERSION, context_.get());
   context_->mutable_converter()->SetCandidateListVisible(true);
   Output(command);
+  ResumeCommandSequenceAfterReconversion(command);
+  return true;
+}
+
+void Session::ResumeCommandSequenceAfterReconversion(
+    commands::Command* command) const {
   if (command_sequence_waits_for_reconversion_ &&
       !pending_command_sequence_.empty()) {
     command->mutable_output()->set_command_sequence_resume_generation(
         command_sequence_generation_);
   }
-  return true;
 }
 
 bool Session::RequestUndo(commands::Command* command) {
@@ -6320,9 +6349,10 @@ ConversionPreferences Session::LiveConversionPreferences() const {
 
 bool Session::MaybeStartZenzVerifyOnSpace(
     commands::Command* command, const ConversionPreferences& preferences,
-    const bool show_candidate_window) {
+    const bool show_candidate_window, const bool reconversion) {
   const config::Config& config = context_->GetConfig();
-  if (!config.use_zenz_live_correction() || config.use_live_conversion() ||
+  if (!config.use_zenz_live_correction() ||
+      (config.use_live_conversion() && !reconversion) ||
       zenz_verify_unsupported_) {
     return false;
   }
@@ -6386,6 +6416,7 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   pending.preferences = preferences;
   pending.space = true;
   pending.space_show_candidate_window = show_candidate_window;
+  pending.reconversion = reconversion;
   pending.keep_kanji_words =
       Util::CharsLen(key) <= kZenzConfidenceShortKeyChars &&
       pending.left_context.empty();
@@ -6414,6 +6445,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   const ConversionPreferences preferences = pending_zenz_live_.preferences;
   const bool show_candidate_window =
       pending_zenz_live_.space_show_candidate_window;
+  const bool reconversion = pending_zenz_live_.reconversion;
   SurfacePrefixConstraint constraint;
   constraint.prefix = prefix;
   constraint.keep_kanji_words = pending_zenz_live_.keep_kanji_words;
@@ -6436,7 +6468,6 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
     }
   }
   CancelPendingZenzLiveCorrection();
-
 
   bool converted = false;
   if (!prefix.empty()) {
@@ -6469,6 +6500,9 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   Output(command);
   command->mutable_output()->set_zenz_live_correction_debug(
       std::string(reason));
+  if (reconversion) {
+    ResumeCommandSequenceAfterReconversion(command);
+  }
   return true;
 }
 

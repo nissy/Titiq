@@ -20854,6 +20854,61 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceChecksInSecretModeWithoutTurnDowns) {
   EXPECT_FALSE(session_peer.zenz_rejection_reverted_().has_value());
 }
 
+TEST_F(SessionTest, ZenzVerifyChecksTheReconversion) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  // Reconversion is checked whatever the live conversion setting.
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+
+  Segments reverse;
+  Segment* reverse_segment = reverse.add_segment();
+  reverse_segment->set_key("あいうえお");
+  converter::Candidate* reverse_candidate = reverse_segment->add_candidate();
+  reverse_candidate->key = "あいうえお";
+  reverse_candidate->value = "あいうえお";
+  EXPECT_CALL(*converter, StartReverseConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<0>(reverse), Return(true)));
+  Segments mozc;
+  SetAiueo(&mozc);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+  EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+      .WillRepeatedly([](const ConversionRequest&,
+                         const SurfacePrefixConstraint& constraint,
+                         Segments* segments, SurfacePrefixOutcome* outcome) {
+        segments->clear_conversion_segments();
+        Segment* segment = segments->add_segment();
+        segment->set_key("あいうえお");
+        converter::Candidate* candidate = segment->add_candidate();
+        candidate->key = candidate->content_key = "あいうえお";
+        candidate->value = candidate->content_value = "愛うえお";
+        *outcome = SurfacePrefixOutcome::kApplied;
+        return true;
+      });
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+  commands::Command command;
+  SetupCommandForReverseConversion("あいうえお", command.mutable_input());
+  // The reconversion waits for the check and shows its result at once.
+  ASSERT_TRUE(session.SendCommand(&command));
+  ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
+  EXPECT_FALSE(command.output().has_callback());
+  EXPECT_PREEDIT("愛うえお", command);
+  EXPECT_TRUE(command.output().has_candidate_window());
+  EXPECT_EQ(command.output().zenz_live_correction_debug(),
+            "zenz_verify_space_fixed");
+}
+
 TEST_F(SessionTest, ZenzVerifyOnSpaceReadsTheReadingMozcFixed) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);

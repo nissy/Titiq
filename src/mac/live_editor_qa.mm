@@ -939,6 +939,14 @@ void RunSteps(NSArray *steps) {
       [g_editor insertText:step[@"insert"] replacementRange:g_editor.selectedRange];
       Settle();
     }
+    if (step[@"select"]) {
+      // Selects that many characters before the caret, e.g. to reconvert.
+      const NSUInteger caret = g_editor.selectedRange.location;
+      const NSUInteger length =
+          MIN((NSUInteger)[step[@"select"] integerValue], caret);
+      g_editor.selectedRange = NSMakeRange(caret - length, length);
+      Settle();
+    }
     if (step[@"config"]) ApplyConfig(step[@"config"]);
     if (step[@"pause"]) Settle([step[@"pause"] doubleValue], 0, [step[@"pause"] doubleValue]);
     if (step[@"wait"]) Settle([step[@"wait"] doubleValue], .3, [step[@"wait"] doubleValue] + 4);
