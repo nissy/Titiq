@@ -44,11 +44,13 @@ std::vector<ZenzChange> ZenzChangesBetween(
     const std::vector<ZenzSegment>& mozc,
     const std::vector<ZenzSegment>& zenz);
 
-// The changes of Zenz's that the user turned down: Space brought back Mozc's
-// text and the user committed it as it was. Zenz does not make them again.
-// At most kMaxEntries, the least recently turned down dropped first; kept in
-// zenz_rejections.tsv in the user profile, cleared with the learning. The
-// caller keeps it out of incognito and password input.
+// The changes of Zenz's that the user turned down: the user brought back
+// Mozc's text (Space with live conversion, the candidates without) and
+// committed it as it was. Zenz does not make them again. At most kMaxEntries,
+// the least recently turned down dropped first; kept in zenz_rejections.tsv in
+// the user profile, cleared with the learning. The caller neither reads nor
+// writes it in secret mode, and in input that is not recorded (private input)
+// only reads it; password fields are not checked at all.
 class ZenzRejectionStore final {
  public:
   static constexpr size_t kMaxEntries = 1000;

@@ -19675,6 +19675,19 @@ zenz::ZenzTokenInfo VerifyToken(
 
 // Answers checks: Zenz prefers 愛 to あ at the start of あいうえお, and agrees
 // with every character of anything else.
+// A scorer that answers too late for any wait.
+class BlockingZenzClient final : public ZenzClient {
+ public:
+  bool IsAvailable() const override { return true; }
+  ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    ZenzLiveResponse response;
+    response.generation = request.generation;
+    response.key = request.key;
+    return response;
+  }
+};
+
 class ZenzVerifyAnswerClient final : public ZenzClient {
  public:
   // The prompts the client is asked about.
@@ -20486,6 +20499,117 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       EXPECT_EQ(shown, test_case.want.shown);
     }
   }
+}
+
+// What Zenz may not change in Space's conversion: the user's words and the
+// names of people and organizations; a system place name is not protected.
+// Zenz would write 愛 for the あ of あいうえお.
+TEST_F(SessionTest, ZenzVerifyProtectsUsersWordsAndNamesNotPlaces) {
+  enum class Mark { kNone, kUserWord, kPlaceName, kPersonName };
+  struct Case {
+    Mark mark;
+    const char* want;
+  };
+  const Case kCases[] = {
+      {Mark::kNone, "愛うえお"},
+      {Mark::kUserWord, "あいうえお"},
+      {Mark::kPlaceName, "愛うえお"},
+      {Mark::kPersonName, "あいうえお"},
+  };
+  for (const Case& test_case : kCases) {
+    SCOPED_TRACE(static_cast<int>(test_case.mark));
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter =
+        CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer session_peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_live_conversion(false);
+    config.set_use_zenz_live_correction(true);
+    session.SetConfig(config);
+
+    Segments mozc;
+    Segment* segment = mozc.add_segment();
+    segment->set_key("あいうえお");
+    converter::Candidate* candidate = segment->add_candidate();
+    candidate->key = candidate->content_key = "あいうえお";
+    candidate->value = candidate->content_value = "あいうえお";
+    if (test_case.mark == Mark::kUserWord) {
+      candidate->attributes = converter::Attribute::USER_DICTIONARY;
+    } else if (test_case.mark != Mark::kNone) {
+      converter::ProperNounSpan name;
+      name.key = name.value = "あいうえお";
+      name.token_readings = {"あいうえお"};
+      name.is_geographic_name = test_case.mark == Mark::kPlaceName;
+      name.verified_personal_full_name = test_case.mark == Mark::kPersonName;
+      candidate->proper_noun_spans.push_back(name);
+    }
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+    EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+        .WillRepeatedly([](const ConversionRequest&,
+                           const SurfacePrefixConstraint&, Segments* segments,
+                           SurfacePrefixOutcome* outcome) {
+          segments->clear_conversion_segments();
+          Segment* segment = segments->add_segment();
+          segment->set_key("あいうえお");
+          converter::Candidate* candidate = segment->add_candidate();
+          candidate->key = candidate->content_key = "あいうえお";
+          candidate->value = candidate->content_value = "愛うえお";
+          *outcome = SurfacePrefixOutcome::kApplied;
+          return true;
+        });
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+        std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+    commands::Command command;
+    InsertCharacterChars("aiueo", &session, &command);
+    command.Clear();
+    ASSERT_TRUE(session.Convert(&command));
+    // Enter waits for the check and commits what it gives.
+    command.Clear();
+    command.mutable_input()->mutable_key()->set_special_key(
+        commands::KeyEvent::ENTER);
+    ASSERT_TRUE(session.SendKey(&command));
+    EXPECT_EQ(command.output().result().value(), test_case.want);
+  }
+}
+
+// Enter while the live text is checked waits for the check, but not past
+// the held display's limit: then Mozc's text is committed.
+TEST_F(SessionTest, ZenzCheckWaitEndsAtItsLimit) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+  Segments mozc;
+  SetAiueo(&mozc);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+  // Zenz does not answer in time.
+  session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<BlockingZenzClient>());
+
+  commands::Command command;
+  InsertCharacterChars("aiueo", &session, &command);
+  ASSERT_TRUE(session_peer.pending_zenz_live_().pending);
+  command.Clear();
+  command.mutable_input()->mutable_key()->set_special_key(
+      commands::KeyEvent::ENTER);
+  const absl::Time began = absl::Now();
+  ASSERT_TRUE(session.SendKey(&command));
+  EXPECT_LE(absl::Now() - began, absl::Milliseconds(1000));
+  EXPECT_EQ(command.output().result().value(), "あいうえお");
+  EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
 }
 
 TEST_F(SessionTest, ZenzVerifyOnSpaceIsNotUsedInPasswordFields) {
