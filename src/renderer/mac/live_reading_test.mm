@@ -23,10 +23,30 @@ class TestPanel : public CorrectionWindow {
   bool shown = false;
 };
 
+// "もしかして ふんいき" with んい marked as changed, as BuildLiveReading makes it.
+NSAttributedString* Detail() {
+  NSMutableAttributedString* detail =
+      [[NSMutableAttributedString alloc] initWithString:@"もしかして ふんいき"];
+  [detail addAttribute:kCorrectionChangeAttributeName value:@YES range:NSMakeRange(7, 2)];
+  return detail;
+}
+
+// The changed kana of a detail line, joined.
+std::string Changes(NSAttributedString* detail) {
+  NSMutableString* changed = [NSMutableString string];
+  [detail enumerateAttribute:kCorrectionChangeAttributeName
+                     inRange:NSMakeRange(0, detail.length)
+                     options:0
+                  usingBlock:^(id mark, NSRange range, BOOL*) {
+                    if (mark) [changed appendString:[detail.string substringWithRange:range]];
+                  }];
+  return changed.UTF8String;
+}
+
 TEST(LiveReadingTest, PanelPointsToWrappedWordAndAvoidsOtherWindows) {
   [NSApplication sharedApplication];
   TestPanel panel;
-  NSString* detail = @"もしかして　入力 いん　補正後 んい";
+  NSAttributedString* detail = Detail();
   const NSRect work = NSMakeRect(0, 0, 800, 600);
   const NSRect word = NSMakeRect(310, 230, 40, 18);
   panel.Update(detail, {}, word, work, {});
@@ -48,7 +68,7 @@ TEST(LiveReadingTest, PanelFollowsRubyFontEvenWhenTheCorrectionIsUnchanged) {
   TestPanel panel;
   NSView* ruby = CreateRubyView();
   RendererStyleHandler::RubyWindowStyle style;
-  NSString* detail = @"もしかして　入力 いん　補正後 んい";
+  NSAttributedString* detail = Detail();
   const NSRect word = NSMakeRect(310, 230, 40, 18);
   const NSRect work = NSMakeRect(0, 0, 800, 600);
   const auto update = [&]() -> NSFont* {
@@ -99,24 +119,33 @@ void ExpectReadableOrange(NSColor* ink, NSColor* background) {
   EXPECT_GE((std::max(fg, bg) + 0.05) / (std::min(fg, bg) + 0.05), 4.5);
 }
 
-TEST(LiveReadingTest, PanelAccentsReplacementAndRubyStrikesOnlyTheEdit) {
+TEST(LiveReadingTest, PanelAccentsReplacementAndRubyMarksOnlyTheEdit) {
   [NSApplication sharedApplication];
   TestPanel panel;
-  NSString* detail = @"もしかして　入力 いん　補正後 んい";
+  NSAttributedString* detail = Detail();
   panel.Update(detail, {}, NSMakeRect(310, 230, 40, 18), NSMakeRect(0, 0, 800, 600), {});
   NSAttributedString* label = panel.label();
-  NSUInteger value = NSMaxRange([detail rangeOfString:@"補正後 "]);
+  NSUInteger value = [detail.string rangeOfString:@"んい"].location;
   NSRange range;
-  NSColor* replacement = [label attribute:NSForegroundColorAttributeName
-                                  atIndex:value
-                           effectiveRange:&range];
+  // The corrected kana sit on a blue band and keep the normal ink.
+  NSColor* band = [label attribute:kReadingFocusAttributeName atIndex:value effectiveRange:&range];
+  ASSERT_NE(band, nil);
   EXPECT_TRUE(NSEqualRanges(range, NSMakeRange(value, 2)));
+  EXPECT_EQ([label attribute:kReadingFocusAttributeName
+                     atIndex:[detail.string rangeOfString:@"ふ"].location
+              effectiveRange:nullptr],
+            nil);
   EXPECT_TRUE([[label attribute:NSForegroundColorAttributeName
-                        atIndex:[detail rangeOfString:@"いん"].location
+                        atIndex:value
                  effectiveRange:nullptr] isEqual:NSColor.labelColor]);
   for (NSAppearanceName name in @[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]) {
     [[NSAppearance appearanceNamed:name] performAsCurrentDrawingAppearance:^{
-      ExpectReadableOrange(replacement, NSColor.windowBackgroundColor);
+      NSColor* rgb = [band colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+      EXPECT_GT(rgb.blueComponent, rgb.redComponent);
+      // Seen apart from the panel, unlike the dark selection blue.
+      const CGFloat fg = Luminance(band);
+      const CGFloat bg = Luminance(NSColor.windowBackgroundColor);
+      EXPECT_GE((std::max(fg, bg) + 0.05) / (std::min(fg, bg) + 0.05), 1.1);
     }];
   }
 
@@ -128,19 +157,21 @@ TEST(LiveReadingTest, PanelAccentsReplacementAndRubyStrikesOnlyTheEdit) {
                                                     green:((color >> 8) & 255) / 255.0
                                                      blue:(color & 255) / 255.0
                                                     alpha:1];
-    // Horizontal ruby strikes the edit out in the normal ink.
+    // Horizontal ruby puts a red band behind the edit; the kana keep the
+    // normal ink.
     LayoutRubyContent(ruby, "ふいんき", style, false, 0, 0, {NSMakeRange(1, 2)});
     NSAttributedString* text = [ruby valueForKey:@"text_"];
-    EXPECT_NE([text attribute:NSStrikethroughStyleAttributeName atIndex:1 effectiveRange:&range],
-              nil);
+    EXPECT_TRUE([[text attribute:kReadingCorrectionAttributeName atIndex:1 effectiveRange:&range]
+        isEqual:CorrectionBandColor(background)]);
     EXPECT_TRUE(NSEqualRanges(range, NSMakeRange(1, 2)));
-    EXPECT_EQ([text attribute:NSStrikethroughStyleAttributeName atIndex:0 effectiveRange:nullptr],
+    EXPECT_EQ([text attribute:kReadingCorrectionAttributeName atIndex:0 effectiveRange:nullptr], nil);
+    EXPECT_EQ([text attribute:NSStrikethroughStyleAttributeName atIndex:1 effectiveRange:nullptr],
               nil);
     EXPECT_TRUE([[text attribute:NSForegroundColorAttributeName atIndex:1
                   effectiveRange:nullptr] isEqual:[text attribute:NSForegroundColorAttributeName
                                                              atIndex:0
                                                       effectiveRange:nullptr]]);
-    // Core Text draws vertical ruby without strikethrough, so it keeps the
+    // Core Text draws vertical ruby without the band, so it keeps the
     // orange ink.
     LayoutRubyContent(ruby, "ふいんき", style, true, 0, 0, {NSMakeRange(1, 2)});
     text = [ruby valueForKey:@"text_"];
@@ -173,9 +204,9 @@ TEST(LiveReadingTest, TruncatedRubyLeavesEllipsisNeutralAndKeepsVisibleCorrectio
       check(NSForegroundColorAttributeName);
       check((__bridge NSString*)kCTForegroundColorAttributeName);
     } else {
-      EXPECT_EQ([text attribute:NSStrikethroughStyleAttributeName atIndex:0 effectiveRange:nullptr],
+      EXPECT_EQ([text attribute:kReadingCorrectionAttributeName atIndex:0 effectiveRange:nullptr],
                 nil);
-      EXPECT_NE([text attribute:NSStrikethroughStyleAttributeName
+      EXPECT_NE([text attribute:kReadingCorrectionAttributeName
                            atIndex:text.length - 1
                     effectiveRange:nullptr],
                 nil);
@@ -197,7 +228,8 @@ TEST(LiveReadingTest, OnlyChangedKanaAreMarkedUntilCommit) {
   EXPECT_EQ(reading.text, "📅かいじょうのふいんき");
   ASSERT_EQ(reading.highlights.size(), 1);
   EXPECT_TRUE(NSEqualRanges(reading.highlights[0], NSMakeRange([@"📅かいじょうのふ" length], 2)));
-  EXPECT_TRUE([reading.detail isEqualToString:@"もしかして　入力 いん　補正後 んい"]);
+  EXPECT_TRUE([reading.detail.string isEqualToString:@"もしかして ふんいき"]);
+  EXPECT_EQ(Changes(reading.detail), "んい");
   EXPECT_EQ(ActiveLiveCorrection(output), word);
   preedit->add_segment()->set_key("をきろくした");
   reading = BuildLiveReading(output);
@@ -223,11 +255,13 @@ TEST(LiveReadingTest, DoesNotSplitComposedCharactersOrMarkInsertedCharacters) {
   word->set_corrected_reading("かい");
   reading = BuildLiveReading(output);
   EXPECT_TRUE(reading.highlights.empty());
-  EXPECT_TRUE([reading.detail isEqualToString:@"打ち間違い　入力 なし　補正後 い"]);
+  EXPECT_TRUE([reading.detail.string isEqualToString:@"打ち間違い かい"]);
+  EXPECT_EQ(Changes(reading.detail), "い");
   word->set_key("かい");
   word->set_corrected_reading("か");
-  EXPECT_TRUE(
-      [BuildLiveReading(output).detail isEqualToString:@"打ち間違い　入力 い　補正後 なし"]);
+  reading = BuildLiveReading(output);
+  EXPECT_TRUE([reading.detail.string isEqualToString:@"打ち間違い か"]);
+  EXPECT_EQ(Changes(reading.detail), "");
 }
 
 TEST(LiveReadingTest, PreservesUnchangedKanaBetweenTwoEdits) {
@@ -241,6 +275,9 @@ TEST(LiveReadingTest, PreservesUnchangedKanaBetweenTwoEdits) {
   ASSERT_EQ(reading.highlights.size(), 2);
   EXPECT_TRUE(NSEqualRanges(reading.highlights[0], NSMakeRange(0, 1)));
   EXPECT_TRUE(NSEqualRanges(reading.highlights[1], NSMakeRange(2, 1)));
+  // The detail marks the kana that replaced them: ま and げ.
+  EXPECT_TRUE([reading.detail.string isEqualToString:@"もしかして まんげきょう"]);
+  EXPECT_EQ(Changes(reading.detail), "まげ");
 }
 
 TEST(LiveReadingTest, DoesNotAttributePendingRomanOrCandidates) {

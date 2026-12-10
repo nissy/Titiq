@@ -18,13 +18,23 @@ struct LiveReading {
   // selected candidate and the rest of the reading is dimmed. NSNotFound when
   // the reading is one piece.
   NSRange focus = NSMakeRange(NSNotFound, 0);
-  NSString* detail = nil;
+  // The line that names the correction: its kind, a space and the corrected
+  // reading of the word ("もしかして ふんいき"); the kana the correction
+  // changed carry kCorrectionChangeAttributeName. nil without a correction.
+  NSAttributedString* detail = nil;
 };
+
+// Marks the changed kana in LiveReading::detail (the value is @YES).
+extern NSString* const kCorrectionChangeAttributeName;
 
 // Marks the reading of the segment being converted in the ruby text. The
 // value is the color of the rounded band drawn behind it, the same as the
 // selected row of the candidates under it.
 extern NSString* const kReadingFocusAttributeName;
+
+// Marks the kana a correction changed in the ruby text. The value is the color
+// of the rounded band drawn behind them.
+extern NSString* const kReadingCorrectionAttributeName;
 
 // Native live conversion is materialized with the caret at the end. An
 // earlier corrected segment stays highlighted but no longer owns the popover.

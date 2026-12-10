@@ -26,6 +26,14 @@ struct RubyContentLayout {
 NSView *CreateRubyView();
 NSFont *RubyFont(const RendererStyleHandler::RubyWindowStyle &appearance);
 NSColor *CorrectionTextColor(NSColor *background);
+// The band behind the corrected kana of the reading on |background|.
+NSColor *CorrectionBandColor(NSColor *background);
+// The band behind the kana a correction put in (the correction line) on
+// |background|: the blue of the selected candidate.
+NSColor *CorrectedBandColor(NSColor *background);
+// Draws the rounded bands that kReadingFocusAttributeName and
+// kReadingCorrectionAttributeName ask for behind |text| drawn in |rect|.
+void DrawReadingBands(NSAttributedString *text, NSRect rect);
 RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
                                     const RendererStyleHandler::RubyWindowStyle &appearance,
                                     bool vertical, int maximum_width, int maximum_height,
@@ -38,7 +46,8 @@ RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
 // reading for the state tag and makes the view at least |minimum_width| wide.
 // It returns the size the reading part takes.
 NSSize SetRubyPanel(NSView *view, const RendererStyleHandler::RubyWindowStyle &appearance,
-                    NSString *detail, CGFloat trailing_reserve, CGFloat minimum_width);
+                    NSAttributedString *detail, CGFloat trailing_reserve,
+                    CGFloat minimum_width);
 // Puts |list| (the candidates, |size| large) into the panel, under the
 // reading or above it, and resizes the panel's view. Returns the whole size.
 NSSize AttachToRubyPanel(NSView *view, NSView *list, NSSize size, bool below);

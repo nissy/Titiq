@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #import "renderer/mac/CorrectionWindow.h"
 #import "renderer/mac/WindowContent.h"
+#include "renderer/mac/live_reading.h"
 
 #include <algorithm>
 #include <cmath>
@@ -39,28 +40,36 @@ constexpr CGFloat kGap = 2;
   [tip lineToPoint:NSMakePoint(self.tipX + kTip, base - sign * 0.75)];
   [tip fill];
   [tip stroke];
-  [self.label drawAtPoint:NSMakePoint(kInset, NSMidY(body) - self.labelSize.height / 2)];
+  const NSPoint origin = NSMakePoint(kInset, NSMidY(body) - self.labelSize.height / 2);
+  mozc::renderer::mac::DrawReadingBands(
+      self.label, NSMakeRect(origin.x, origin.y, self.labelSize.width, self.labelSize.height));
+  [self.label drawAtPoint:origin];
 }
 @end
 
 namespace mozc::renderer::mac {
-NSAttributedString* CorrectionDetailLabel(NSString* detail, NSFont* font, NSColor* normal,
-                                          NSColor* secondary, NSColor* accent) {
+NSAttributedString* CorrectionDetailLabel(NSAttributedString* detail, NSFont* font,
+                                          NSColor* normal, NSColor* secondary, NSColor* band) {
+  NSString* text = detail.string;
   NSMutableAttributedString* label = [[NSMutableAttributedString alloc]
-      initWithString:detail
+      initWithString:text
           attributes:@{NSFontAttributeName : font, NSForegroundColorAttributeName : normal}];
-  // Only the replacement is accented.
-  NSRange before = [detail rangeOfString:@"　入力 "];
-  NSRange after = [detail rangeOfString:@"　補正後 " options:NSBackwardsSearch];
-  if (before.location != NSNotFound && after.location != NSNotFound) {
+  // The kind, up to the first space, steps back; the changed kana sit on a
+  // band (drawn by DrawReadingBands) and keep the normal ink.
+  const NSRange space = [text rangeOfString:@" "];
+  if (space.location != NSNotFound) {
     [label addAttribute:NSForegroundColorAttributeName
                   value:secondary
-                  range:NSMakeRange(0, NSMaxRange(before))];
-    [label addAttribute:NSForegroundColorAttributeName value:secondary range:after];
-    [label addAttribute:NSForegroundColorAttributeName
-                  value:accent
-                  range:NSMakeRange(NSMaxRange(after), detail.length - NSMaxRange(after))];
+                  range:NSMakeRange(0, space.location)];
   }
+  [detail enumerateAttribute:kCorrectionChangeAttributeName
+                     inRange:NSMakeRange(0, detail.length)
+                     options:0
+                  usingBlock:^(id changed, NSRange range, BOOL*) {
+                    if (changed) {
+                      [label addAttribute:kReadingFocusAttributeName value:band range:range];
+                    }
+                  }];
   return label;
 }
 
@@ -68,7 +77,7 @@ void CorrectionWindow::ResetView() {
   view_ = [[MozcotCorrectionView alloc] initWithFrame:NSZeroRect];
 }
 
-void CorrectionWindow::Update(NSString* detail,
+void CorrectionWindow::Update(NSAttributedString* detail,
                               const RendererStyleHandler::RubyWindowStyle& ruby_style, NSRect word,
                               NSRect work, const std::array<NSRect, 4>& obstacles) {
   if (!detail.length || NSIsEmptyRect(word) || !NSIntersectsRect(word, work)) {
@@ -83,23 +92,24 @@ void CorrectionWindow::Update(NSString* detail,
     [window_ setHasShadow:NO];
   }
   auto* view = (MozcotCorrectionView*)view_;
-  if (![view.label.string isEqualToString:detail] || font_name_ != ruby_style.font_name ||
+  if (![detail_ isEqualToAttributedString:detail] || font_name_ != ruby_style.font_name ||
       font_weight_ != ruby_style.font_weight || size_percent_ != ruby_style.size_percent) {
-    NSColor* accent = [NSColor colorWithName:nil
-                             dynamicProvider:^NSColor*(NSAppearance* appearance) {
-                               __block NSColor* color;
-                               [appearance performAsCurrentDrawingAppearance:^{
-                                 color = CorrectionTextColor(NSColor.windowBackgroundColor);
-                               }];
-                               return color;
+    NSColor* band = [NSColor colorWithName:nil
+                           dynamicProvider:^NSColor*(NSAppearance* appearance) {
+                             __block NSColor* color;
+                             [appearance performAsCurrentDrawingAppearance:^{
+                               color = CorrectedBandColor(NSColor.windowBackgroundColor);
                              }];
-    // Resolve the accent again if the system appearance changes while the
+                             return color;
+                           }];
+    // Resolve the band again if the system appearance changes while the
     // cached label is visible.
     NSAttributedString* label =
         CorrectionDetailLabel(detail, RubyFont(ruby_style), NSColor.labelColor,
-                              NSColor.secondaryLabelColor, accent);
+                              NSColor.secondaryLabelColor, band);
     view.label = label;
     view.labelSize = label.size;
+    detail_ = [detail copy];
     font_name_ = ruby_style.font_name;
     font_weight_ = ruby_style.font_weight;
     size_percent_ = ruby_style.size_percent;

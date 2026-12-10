@@ -167,6 +167,8 @@ extension InputPageParityTest {
         // Zenz checks on Space when live conversion is off, so it stays usable.
         XCTAssertTrue(minLength.isEnabled)
         XCTAssertEqual(try element("show_candidate_window_on_initial_conversion").isAccessibilityEnabled?(), true)
+        // The reading alone only matters while live conversion is on.
+        XCTAssertEqual(try element("show_reading_only_panel").isAccessibilityEnabled?(), false)
         try press("auto_conversion_key.0")
         try press("use_direct_commit")
         XCTAssertFalse(store.bool("use_auto_conversion"))
@@ -176,6 +178,7 @@ extension InputPageParityTest {
         XCTAssertTrue(store.bool("use_direct_commit"))
         XCTAssertTrue(minLength.isEnabled)
         XCTAssertEqual(try element("show_candidate_window_on_initial_conversion").isAccessibilityEnabled?(), false)
+        XCTAssertEqual(try element("show_reading_only_panel").isAccessibilityEnabled?(), true)
         let unknown = try element("character_form.0.preedit_character_form")
         let selected = (unknown as? NSObject)?.perform(NSSelectorFromString("accessibilityValue"))
         XCTAssertEqual(selected?.takeUnretainedValue() as? String, "不明")

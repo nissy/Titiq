@@ -72,9 +72,9 @@ final class SettingsFileTest: XCTestCase {
         try audit.values("suggestions_size", [1, 9])
         #if MOZCOT_DEBUG_SETTINGS
         try audit.values("verbose_level", [0, 1, 2])
-        XCTAssertEqual(audit.fields.count, 132)
+        XCTAssertEqual(audit.fields.count, 133)
         #else
-        XCTAssertEqual(audit.fields.count, 131)
+        XCTAssertEqual(audit.fields.count, 132)
         #endif
         let summary = "Edited \(audit.fields.count) settings in \(audit.saves) file comparisons\n"
         FileHandle.standardError.write(Data(summary.utf8))
@@ -184,7 +184,7 @@ extension SettingsFileTest {
         try audit.values("shift_key_mode_switch", [0, 1, 2])
         try audit.switches([
             "use_japanese_layout", "auto_switch_composition_mode", "show_candidate_window_on_initial_conversion",
-            "show_live_conversion_ruby_window", "show_live_correction_window"
+            "show_live_conversion_ruby_window", "show_live_correction_window", "show_reading_only_panel"
         ])
         for (key, min, max) in [
             ("live_conversion_min_key_length", 1, 20),

@@ -65,7 +65,7 @@ class RubyWindow : public RendererBaseWindow {
   // keeps |trailing_reserve| points free at the end of the reading line (for
   // the conversion status) and makes the window at least |minimum_width|
   // wide. ClearPanel() returns to the plain ruby window.
-  void SetPanel(NSString* detail, CGFloat trailing_reserve, CGFloat minimum_width);
+  void SetPanel(NSAttributedString* detail, CGFloat trailing_reserve, CGFloat minimum_width);
   void ClearPanel();
   // Panel mode: puts |view| (the suggestions, |size| points) into this
   // window, below the reading or above it, and grows the window to hold it.
@@ -95,7 +95,7 @@ class RubyWindow : public RendererBaseWindow {
   int32_t composition_gap_ = 4;
   int32_t text_top_offset_ = 0;
   bool panel_ = false;
-  NSString* panel_detail_ = nil;
+  NSAttributedString* panel_detail_ = nil;
   CGFloat panel_trailing_reserve_ = 0;
   CGFloat panel_minimum_width_ = 0;
   NSView* attached_view_ = nil;

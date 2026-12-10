@@ -307,6 +307,7 @@ RendererWindowStyles ResolveRendererWindowStyles(
       settings.ruby_window_size_percent());
   ruby_style.enabled =
       settings.show_live_conversion_ruby_window();
+  ruby_style.reading_alone = settings.show_reading_only_panel();
   ruby_style.corner_radius = ruby_corner_radius;
   ruby_style.size_percent =
       ClampWindowSizePercent(settings.ruby_window_size_percent());
