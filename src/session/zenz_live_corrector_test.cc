@@ -12,6 +12,8 @@
 #include <utility>
 #include <vector>
 
+#include "absl/time/clock.h"
+#include "absl/time/time.h"
 #include "testing/gunit.h"
 
 namespace mozc {
@@ -277,6 +279,119 @@ TEST(ZenzLiveCorrectorTest, CancelBeforeTransportRegistrationIsNotLost) {
   auto second = WaitForResult(&corrector, 302);
   ASSERT_TRUE(second.has_value());
   EXPECT_TRUE(fake->WasNotified());
+}
+
+
+// WaitForResult(). Deadlines stay at or under 200 ms; where it must not wait,
+// the elapsed time is checked to be well under the deadline.
+constexpr absl::Duration kShortDeadline = absl::Milliseconds(200);
+constexpr absl::Duration kNoLongWait = absl::Milliseconds(100);
+
+TEST(ZenzLiveCorrectorWaitTest, SameGenerationResultReturnsTrue) {
+  auto client = std::make_unique<BlockingZenzClient>();
+  BlockingZenzClient* fake = client.get();
+  ZenzLiveCorrector corrector(std::move(client));
+  corrector.Submit(SyntheticRequest(7));
+  ASSERT_TRUE(fake->WaitForEntries(1));
+  fake->ReleaseFirst();
+  EXPECT_TRUE(corrector.WaitForResult(7, absl::Now() + absl::Seconds(5)));
+  // The result stays for TakeResult().
+  auto result = corrector.TakeResult(7);
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result->generation, 7);
+}
+
+TEST(ZenzLiveCorrectorWaitTest, OlderGenerationLeftOverReturnsAtOnce) {
+  auto client = std::make_unique<BlockingZenzClient>();
+  BlockingZenzClient* fake = client.get();
+  ZenzLiveCorrector corrector(std::move(client));
+  corrector.Submit(SyntheticRequest(1));
+  ASSERT_TRUE(fake->WaitForEntries(1));
+  fake->ReleaseFirst();
+  // Generation 1's result is there and nobody took it.
+  ASSERT_TRUE(corrector.WaitForResult(1, absl::Now() + absl::Seconds(5)));
+
+  const absl::Time start = absl::Now();
+  EXPECT_FALSE(corrector.WaitForResult(2, start + kShortDeadline));
+  EXPECT_LT(absl::Now() - start, kNoLongWait);
+}
+
+TEST(ZenzLiveCorrectorWaitTest, PastDeadlineDoesNotWait) {
+  auto client = std::make_unique<BlockingZenzClient>();
+  BlockingZenzClient* fake = client.get();
+  ZenzLiveCorrector corrector(std::move(client));
+  corrector.Submit(SyntheticRequest(3));
+  ASSERT_TRUE(fake->WaitForEntries(1));
+
+  // Nothing published yet.
+  absl::Time start = absl::Now();
+  EXPECT_FALSE(corrector.WaitForResult(3, start - absl::Seconds(1)));
+  EXPECT_FALSE(corrector.WaitForResult(3, start));
+  EXPECT_LT(absl::Now() - start, kNoLongWait);
+
+  // A result already there is still reported with a past deadline.
+  fake->ReleaseFirst();
+  ASSERT_TRUE(corrector.WaitForResult(3, absl::Now() + absl::Seconds(5)));
+  start = absl::Now();
+  EXPECT_TRUE(corrector.WaitForResult(3, start - absl::Seconds(1)));
+  EXPECT_LT(absl::Now() - start, kNoLongWait);
+}
+
+// Waits for generation 1 while `interrupt` runs on another thread a little
+// later; returns what WaitForResult() returned and how long it took.
+template <typename Interrupt>
+std::pair<bool, absl::Duration> WaitWhile(ZenzLiveCorrector* corrector,
+                                          Interrupt interrupt) {
+  std::thread other([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    interrupt();
+  });
+  const absl::Time start = absl::Now();
+  const bool got = corrector->WaitForResult(1, start + kShortDeadline);
+  const absl::Duration elapsed = absl::Now() - start;
+  other.join();
+  return {got, elapsed};
+}
+
+TEST(ZenzLiveCorrectorWaitTest, SubmitWakesTheWait) {
+  auto client = std::make_unique<BlockingZenzClient>();
+  BlockingZenzClient* fake = client.get();
+  ZenzLiveCorrector corrector(std::move(client));
+  corrector.Submit(SyntheticRequest(1));
+  ASSERT_TRUE(fake->WaitForEntries(1));
+
+  const auto [got, elapsed] =
+      WaitWhile(&corrector, [&] { corrector.Submit(SyntheticRequest(2)); });
+  EXPECT_FALSE(got);
+  EXPECT_LT(elapsed, absl::Milliseconds(150));
+}
+
+TEST(ZenzLiveCorrectorWaitTest, CancelPendingWakesTheWait) {
+  auto client = std::make_unique<BlockingZenzClient>();
+  BlockingZenzClient* fake = client.get();
+  ZenzLiveCorrector corrector(std::move(client));
+  corrector.Submit(SyntheticRequest(1));
+  ASSERT_TRUE(fake->WaitForEntries(1));
+
+  const auto [got, elapsed] =
+      WaitWhile(&corrector, [&] { corrector.CancelPending(); });
+  EXPECT_FALSE(got);
+  EXPECT_LT(elapsed, absl::Milliseconds(150));
+  // The cancelled conversion's result is not published afterwards either.
+  fake->ReleaseFirst();
+  EXPECT_FALSE(corrector.WaitForResult(1, absl::Now() + kShortDeadline));
+}
+
+TEST(ZenzLiveCorrectorWaitTest, StopWakesTheWait) {
+  auto client = std::make_unique<BlockingZenzClient>();
+  BlockingZenzClient* fake = client.get();
+  ZenzLiveCorrector corrector(std::move(client));
+  corrector.Submit(SyntheticRequest(1));
+  ASSERT_TRUE(fake->WaitForEntries(1));
+
+  const auto [got, elapsed] = WaitWhile(&corrector, [&] { corrector.Stop(); });
+  EXPECT_FALSE(got);
+  EXPECT_LT(elapsed, absl::Milliseconds(150));
 }
 
 }  // namespace

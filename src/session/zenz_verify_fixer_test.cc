@@ -256,5 +256,117 @@ TEST(ZenzVerifyFixerTest, KeepsMozcsSentenceWhenTheCheckFails) {
   EXPECT_EQ(fixer.sentence(), "雨");
 }
 
+
+// Zenz writes `next` after "2...". (Only the last entry is read.)
+std::vector<ZenzTokenInfo> WritesNext(const std::string& next) {
+  return {Token("2", -0.1f, {{"2", -0.1f}}), Token("", -0.1f, {{next, -0.1f}})};
+}
+
+TEST(ZenzVerifyFixerTest, ReadsAtMostTwelveMoreDigits) {
+  ZenzVerifyFixer fixer("二", 1.0f);
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{
+      Token("二", -6.0f, {{"2", -0.1f}, {"二", -6.0f}}), End()});
+  std::string text = "2";
+  for (int i = 0; i < ZenzVerifyFixer::kMaxNumberDigits; ++i) {
+    ZenzVerifyFixer::Step step = fixer.NextStep();
+    ASSERT_EQ(step.kind, Kind::kVerify) << i;
+    EXPECT_EQ(step.text, text);
+    fixer.OnVerified(WritesNext("0"));
+    text += "0";
+  }
+  // Zenz would write still more digits; the number is cut there.
+  ZenzVerifyFixer::Step step = fixer.NextStep();
+  ASSERT_EQ(step.kind, Kind::kVerify);
+  EXPECT_EQ(step.text, text);
+  fixer.OnVerified(WritesNext("0"));
+  step = fixer.NextStep();
+  ASSERT_EQ(step.kind, Kind::kConvert);
+  EXPECT_EQ(step.text, "2" + std::string(ZenzVerifyFixer::kMaxNumberDigits, '0'));
+  EXPECT_FALSE(fixer.done());
+}
+
+TEST(ZenzVerifyFixerTest, ReadingDigitsThatFailsConvertsWithWhatWasRead) {
+  ZenzVerifyFixer fixer("二", 1.0f);
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{
+      Token("二", -6.0f, {{"2", -0.1f}, {"二", -6.0f}}), End()});
+  fixer.OnVerified(WritesNext("0"));
+  fixer.OnVerified(std::nullopt);
+  ZenzVerifyFixer::Step step = fixer.NextStep();
+  ASSERT_EQ(step.kind, Kind::kConvert);
+  EXPECT_EQ(step.text, "20");
+}
+
+// The behaviour as it is: the check after a fix failing keeps the fixed
+// sentence, which Zenz has not checked yet (see Stop::kFailed, whose comment
+// says Mozc's sentence stays).
+TEST(ZenzVerifyFixerTest, KeepsTheFixedSentenceWhenTheCheckAfterItFails) {
+  ZenzVerifyFixer fixer("今日は飴", 1.0f);
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{
+      Token("今日", -0.1f, {{"今日", -0.1f}}),
+      Token("は", -0.1f, {{"は", -0.1f}}),
+      Token("飴", -2.5f, {{"雨", -0.1f}, {"飴", -2.5f}}),
+      End(),
+  });
+  fixer.OnConverted({"今日は雨", true, false});
+  ASSERT_EQ(fixer.NextStep().kind, Kind::kVerify);
+  fixer.OnVerified(std::nullopt);
+  EXPECT_EQ(fixer.stop(), Stop::kFailed);
+  EXPECT_EQ(fixer.sentence(), "今日は雨");
+  EXPECT_EQ(fixer.prefix(), "今日は雨");
+  EXPECT_EQ(fixer.fixes(), 1);
+  EXPECT_EQ(fixer.verifies(), 1);
+}
+
+// The check of 今日は天気 that disagrees at 天 (character 3).
+std::vector<ZenzTokenInfo> DisagreesAtTen() {
+  return {
+      Token("今日", -0.1f, {{"今日", -0.1f}}),
+      Token("は", -0.1f, {{"は", -0.1f}}),
+      Token("天", -3.0f, {{"電", -0.1f}, {"天", -3.0f}}),
+      Token("気", -0.1f, {{"気", -0.1f}}),
+      End(1.0f),
+  };
+}
+
+TEST(ZenzVerifyFixerTest, TheConversionsProtectedRangesGuardTheNextCheck) {
+  ZenzVerifyFixer fixer("今日は飴", 1.0f);
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{
+      Token("今日", -0.1f, {{"今日", -0.1f}}),
+      Token("は", -0.1f, {{"は", -0.1f}}),
+      Token("飴", -2.5f, {{"天", -0.1f}, {"飴", -2.5f}}),
+      End(),
+  });
+  // 天気 is the user's word in the fixed sentence.
+  ZenzVerifyFixer::ConversionResult converted{"今日は天気", true, false};
+  converted.protected_ranges = {{3, 5}};
+  fixer.OnConverted(converted);
+  fixer.OnVerified(DisagreesAtTen());
+  EXPECT_EQ(fixer.stop(), Stop::kPassed);
+  EXPECT_EQ(fixer.sentence(), "今日は天気");
+}
+
+TEST(ZenzVerifyFixerTest, TheConversionsRangesReplaceTheEarlierOnes) {
+  // Mozc's 京都は天気 protects 天気 (3..5); the fixed sentence protects
+  // nothing.
+  ZenzVerifyFixer fixer("京都は天気", 1.0f, {{3, 5}});
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{
+      Token("京", -2.5f, {{"今", -0.1f}, {"京", -2.5f}}),
+      Token("都", -0.1f, {{"都", -0.1f}}),
+      Token("は", -0.1f, {{"は", -0.1f}}),
+      Token("天", -0.1f, {{"天", -0.1f}}),
+      Token("気", -0.1f, {{"気", -0.1f}}),
+      End(),
+  });
+  ZenzVerifyFixer::Step step = fixer.NextStep();
+  ASSERT_EQ(step.kind, Kind::kConvert);
+  EXPECT_EQ(step.text, "今");
+  fixer.OnConverted({"今日は天気", true, false});
+  // 天 is again character 3, but no longer protected.
+  fixer.OnVerified(DisagreesAtTen());
+  step = fixer.NextStep();
+  ASSERT_EQ(step.kind, Kind::kConvert);
+  EXPECT_EQ(step.text, "今日は電");
+}
+
 }  // namespace
 }  // namespace mozc::session

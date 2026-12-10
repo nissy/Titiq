@@ -346,6 +346,7 @@ mozc_cc_test(
     deps = [
         ":session",
         "//testing:gunit_main",
+        "@com_google_absl//absl/time",
     ],
 )
 
