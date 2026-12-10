@@ -417,11 +417,9 @@ class Session {
   std::optional<ZenzRejectionCandidate> zenz_rejection_reverted_;
   // Fixes (`value`, Zenz's text) not made because they were turned down.
   std::vector<ZenzRejectionCandidate> zenz_rejection_withheld_;
-  // What the last commit did to the turned-down changes, for its Undo, and
-  // the store's generation then (a Clear() since leaves them as they are).
-  std::vector<engine::ZenzChange> zenz_rejections_added_;
-  std::vector<engine::ZenzChange> zenz_rejections_removed_;
-  uint64_t zenz_rejections_generation_ = 0;
+  // An Undo entry was pushed since the last UpdateZenzRejections(): the
+  // commit it makes keeps what it did to the turned-down changes there.
+  bool zenz_undo_entry_pushed_ = false;
   // The changes waiting for a commit, as they were just before a partial
   // commit: kept with its Undo entry (KeepZenzTurnDownBeforePartialCommit()),
   // whose Undo brings the whole conversion back.
@@ -550,6 +548,11 @@ class Session {
     bool revert_converter_on_undo = true;
     // What waited for the commit, for a partial commit; nothing otherwise.
     std::optional<ZenzTurnDownCandidates> zenz_turn_down;
+    // What the commit did to the turned-down changes, and the store's
+    // generation then (a Clear() since leaves them as they are).
+    std::vector<engine::ZenzChange> zenz_rejections_added;
+    std::vector<engine::ZenzChange> zenz_rejections_removed;
+    uint64_t zenz_rejections_generation = 0;
   };
 
   // Undo stack. *begin is the oldest, and *back is the newest.

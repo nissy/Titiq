@@ -20455,6 +20455,65 @@ TEST_F(SessionTest, ZenzFixTurnedDownAfterTwoUndos) {
   store.Clear();
 }
 
+// Each Undo takes back the turn-downs of its own commit: after a partial
+// commit and the commit of the rest, which turned down a change each.
+TEST_F(SessionTest, ZenzTurnDownsTakenBackUndoByUndo) {
+  engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
+  store.Clear();
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SetCustomKeymapForSession(kSegmentKeymap, &session);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config config = session.context().GetConfig();
+  config.set_use_live_conversion(false);
+  session.SetConfig(config);
+  commands::Capability capability;
+  capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+  session.set_client_capability(capability);
+
+  commands::Command command;
+  InsertCharacterChars("katagahasi", &session, &command);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(KatagaHasi()), Return(true)));
+  ExpectCommitsOfSegments(converter.get());
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  EXPECT_PREEDIT("肩が箸", command);
+  session_peer.zenz_rejection_reverted_().emplace();
+  session_peer.zenz_rejection_reverted_()->value = "方が橋";
+  session_peer.zenz_rejection_reverted_()->changes = KatagaHasiChanges();
+
+  // 方 is put back and committed alone, then 橋 in the rest.
+  command.Clear();
+  ASSERT_TRUE(SendKey("Space", &session, &command));
+  command.Clear();
+  ASSERT_TRUE(SendKey("Shift Down", &session, &command));
+  EXPECT_RESULT("方が", command);
+  EXPECT_TRUE(store.Contains(kKataChange));
+  command.Clear();
+  ASSERT_TRUE(SendKey("Space", &session, &command));
+  command.Clear();
+  ASSERT_TRUE(SendKey("Enter", &session, &command));
+  EXPECT_RESULT("橋", command);
+  EXPECT_TRUE(store.Contains(kHasiChange));
+
+  command.Clear();
+  SetSendCommandCommand(commands::SessionCommand::UNDO, &command);
+  ASSERT_TRUE(session.SendCommand(&command));
+  EXPECT_TRUE(command.output().has_deletion_range());
+  EXPECT_TRUE(store.Contains(kKataChange));
+  EXPECT_FALSE(store.Contains(kHasiChange));
+  command.Clear();
+  SetSendCommandCommand(commands::SessionCommand::UNDO, &command);
+  ASSERT_TRUE(session.SendCommand(&command));
+  EXPECT_TRUE(command.output().has_deletion_range());
+  EXPECT_FALSE(store.Contains(kKataChange));
+  EXPECT_FALSE(store.Contains(kHasiChange));
+  store.Clear();
+}
+
 // Zenz's fix in the second segment came while the first segment's commit
 // waited for the check: the rest shows it, so putting Mozc's word back there
 // and committing turns it down.
