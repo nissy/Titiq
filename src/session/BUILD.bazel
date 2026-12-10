@@ -844,7 +844,6 @@ mozc_cc_library(
     hdrs = ["key_info_util.h"],
     visibility = [
         "//client:__pkg__",
-        "//win32/base:__pkg__",
     ],
     deps = [
         ":keymap",

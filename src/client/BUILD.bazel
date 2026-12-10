@@ -45,7 +45,6 @@ mozc_cc_library(
         "//renderer:__subpackages__",
         "//session:__pkg__",
         "//visibility:public",
-        "//win32:__subpackages__",
     ],
     deps = [
         "//ipc",
@@ -96,7 +95,6 @@ mozc_cc_library(
         "//session:__pkg__",
         "//unix:__subpackages__",
         "//visibility:public",
-        "//win32:__subpackages__",
     ],
     deps = [
         ":character_renderability",

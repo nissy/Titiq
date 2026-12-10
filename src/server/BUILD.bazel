@@ -51,7 +51,6 @@ package(default_visibility = ["//visibility:private"])
 mozc_cc_binary(
     name = "mozc_server",
     visibility = [
-        "//unix:__pkg__",
     ],
     deps = [
         ":mozc_server_lib",
@@ -70,7 +69,6 @@ mozc_win32_cc_prod_binary(
     tags = MOZC_TAGS.WIN_ONLY,
     target_compatible_with = ["@platforms//os:windows"],
     visibility = [
-        "//win32:__subpackages__",
     ],
     deps = [
         ":mozc_server_lib",

@@ -7,7 +7,6 @@ dictionary data.
 
 Platform-specific notices for bundled Zenz runtime and model files are maintained at:
 
-- Windows: `src/win32/installer/zenz_runtime/licenses/THIRD_PARTY_NOTICES.md`
 - macOS: `src/mac/installer/zenz_runtime/licenses/THIRD_PARTY_NOTICES.md`
 
 These notices cover the bundled Zenz GGUF model, llama.cpp / ggml runtime

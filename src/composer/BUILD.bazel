@@ -202,7 +202,6 @@ mozc_cc_library(
         "//config:__pkg__",
         "//mac/settings:__pkg__",
         "//session:__pkg__",
-        "//win32/base:__pkg__",
     ],
     deps = [
         "//protocol:commands_cc_proto",

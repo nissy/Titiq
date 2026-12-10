@@ -119,12 +119,6 @@ ALLOWLIST: dict[str, set[str]] = {
     "src/base/update_util.h": {"Omaha"},
     "src/config/stats_config_util.cc": {"Omaha"},
     "src/config/stats_config_util_test.cc": {"Omaha"},
-    "src/win32/base/omaha_util.cc": {"Omaha"},
-    "src/win32/base/omaha_util.h": {"Omaha"},
-    "src/win32/base/omaha_util_test.cc": {"Omaha"},
-    "src/win32/custom_action/custom_action.cc": {"Omaha"},
-    "src/win32/custom_action/custom_action.h": {"Omaha"},
-    "src/win32/tip/tip_text_service.cc": {"Omaha"},
 }
 
 

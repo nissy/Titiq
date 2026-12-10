@@ -81,14 +81,8 @@ def main() -> int:
     print("")
     print("Next build commands:")
     print("  cd src")
-    if sys.platform == "win32":
-        print("  bazelisk build --config oss_windows --config release_build "
-              "package")
-        print("  python build_tools/open.py "
-              "bazel-bin/win32/installer/Mozc64.msi")
-    else:
-        print("  bazelisk build package --config release_build "
-              "--define=MOZCOT_INSTALLABLE=1")
+    print("  bazelisk build package --config release_build "
+          "--define=MOZCOT_INSTALLABLE=1")
     print("  cd ..")
     print("")
     print("The checked-in dictionary profile is daily.")

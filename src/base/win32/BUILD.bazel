@@ -72,8 +72,6 @@ mozc_cc_library(
         "//base:__subpackages__",
         # For //config:stats_config_util_test.
         "//config:__pkg__",
-        # For //win32/base:omaha_util_test
-        "//win32/base:__subpackages__",
     ],
     deps = [
         "//base:util",
@@ -174,10 +172,7 @@ mozc_cc_library(
     tags = MOZC_TAGS.WIN_ONLY,
     target_compatible_with = ["@platforms//os:windows"],
     visibility = [
-        "//renderer/win32:__subpackages__",
         "//server:__pkg__",
-        "//win32/broker:__subpackages__",
-        "//win32/cache_service:__subpackages__",
     ],
     deps = [
         ":wide_char",

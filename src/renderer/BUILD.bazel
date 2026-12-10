@@ -58,7 +58,6 @@ mozc_cc_library(
         "//renderer:__subpackages__",
         "//unix:__subpackages__",
         "//visibility:public",
-        "//win32:__subpackages__",
     ],
     deps = [
         ":renderer_interface",
@@ -139,7 +138,6 @@ mozc_cc_library(
         "//mac:__pkg__",
         "//mac/settings:__pkg__",
         "//renderer:__subpackages__",
-        "//win32/tip:__subpackages__",
     ],
     deps = [
         ":renderer_color_theme",
@@ -168,7 +166,6 @@ mozc_cc_library(
     hdrs = ["pin_callback_token.h"],
     visibility = [
         "//renderer:__pkg__",
-        "//win32/tip:__pkg__",
     ],
 )
 
@@ -290,7 +287,6 @@ mozc_cc_library(
     visibility = [
         "//mac:__pkg__",
         "//renderer:__subpackages__",
-        "//win32:__subpackages__",
     ],
     deps = [
         "//base:coordinates",

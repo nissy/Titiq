@@ -2,7 +2,6 @@
 """Canonical public Mozcot release filenames; independent of build output names.
 
 Only release-approved OS / architecture / format combinations are accepted.
-Linux targets can be added here when their package contracts are finalized.
 """
 from __future__ import annotations
 
@@ -19,8 +18,6 @@ class ReleaseTarget:
 
 
 SUPPORTED_TARGETS = {
-    ReleaseTarget("windows", "x64", "msi"): ".msi",
-    ReleaseTarget("windows", "arm64", "msi"): ".msi",
     ReleaseTarget("macos", "universal", "pkg"): ".pkg",
 }
 
