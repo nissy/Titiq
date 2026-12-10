@@ -5876,6 +5876,49 @@ TEST_F(EngineConverterTest, ConvertForCheckMarksTheUsersWords) {
   EXPECT_EQ(check->user_ranges[0].second, 4);
 }
 
+// Only the user's word in a segment is marked: the content word, not the
+// words after it, unless the content word cannot be placed in the segment.
+TEST_F(EngineConverterTest, ConvertForCheckMarksOnlyTheUsersWordInASegment) {
+  struct Case {
+    const char* value;
+    const char* content_value;
+    size_t from;
+    size_t to;
+  };
+  constexpr Case kCases[] = {
+      {"戻り値の方", "戻り値", 0, 3},   // The word, not の方.
+      {"お戻り値の方", "戻り値", 1, 4}, // A prefix before it.
+      {"戻り値", "戻り値", 0, 3},       // The whole segment is the word.
+      {"値の値", "値", 0, 3},           // Twice: the whole segment.
+      {"戻り値の方", "", 0, 5},         // No content word: the whole.
+  };
+  for (const Case& test_case : kCases) {
+    SCOPED_TRACE(test_case.value);
+    auto mock_converter = std::make_shared<MockConverter>();
+    EngineConverter converter(mock_converter, request_, config_);
+    composer_->Reset();
+    composer_->InsertCharacterPreedit("もどりちのかた");
+    Segments result;
+    Segment* segment = result.add_segment();
+    segment->set_key("もどりちのかた");
+    converter::Candidate* candidate = segment->add_candidate();
+    candidate->key = "もどりちのかた";
+    candidate->content_key = "もどりち";
+    candidate->value = test_case.value;
+    candidate->content_value = test_case.content_value;
+    candidate->attributes = converter::Attribute::USER_DICTIONARY;
+    EXPECT_CALL(*mock_converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(result), Return(true)));
+    const std::optional<ConversionForCheck> check = converter.ConvertForCheck(
+        *composer_, Context::default_instance(),
+        converter.conversion_preferences(), nullptr, nullptr);
+    ASSERT_TRUE(check.has_value());
+    ASSERT_EQ(check->user_ranges.size(), 1);
+    EXPECT_EQ(check->user_ranges[0].first, test_case.from);
+    EXPECT_EQ(check->user_ranges[0].second, test_case.to);
+  }
+}
+
 TEST_F(EngineConverterTest, ConvertForCheckReportsProperNouns) {
   auto mock_converter = std::make_shared<MockConverter>();
   EngineConverter converter(mock_converter, request_, config_);

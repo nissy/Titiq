@@ -720,6 +720,7 @@ mozc_objc_library(
         "//data_manager/oss:oss_data_manager",
         "//engine",
         "//protocol:renderer_cc_proto",
+        "//protocol:user_dictionary_storage_cc_proto",
         "//renderer:mac_live_reading",
         "//renderer:mozc_renderer_lib_macos",
         "//renderer:renderer_style_config",

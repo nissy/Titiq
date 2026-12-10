@@ -779,5 +779,33 @@
       {"key": "Escape"},
       {"check": {"text": "方がこる"}, "label": "the text as it was"}
     ]
+  },
+  {
+    "name": "zenz_fixes_beside_a_user_word",
+    "description": "A word in the user dictionary is the user's, but the rest of its segment is not: with 戻り値 registered, もどりちのかた is checked by Zenz and 戻り値の方 is fixed to 戻り値の型, while 戻り値 stays. Skipped when the runtime assets are not staged.",
+    "config": {"zenz": true, "live_conversion": true},
+    "user_words": [["もどりち", "戻り値"]],
+    "requires": ["zenz"],
+    "steps": [
+      {"type": "modorichinokata"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "text_suffix": "戻り値の型"}, "label": "fixed beside the user word"},
+      {"key": "Enter"},
+      {"check": {"text": "戻り値の型"}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_keeps_a_user_word",
+    "description": "Zenz does not change a word in the user dictionary, even when it would write it otherwise: with 田子の浦 registered for たごのうら, the user's spelling is committed. Skipped when the runtime assets are not staged.",
+    "config": {"zenz": true, "live_conversion": true},
+    "user_words": [["たごのうら", "田子の浦"]],
+    "requires": ["zenz"],
+    "steps": [
+      {"type": "tagonoura"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "text_suffix": "田子の浦"}, "label": "the user's word is kept"},
+      {"key": "Enter"},
+      {"check": {"text": "田子の浦"}, "label": "committed"}
+    ]
   }
 ]

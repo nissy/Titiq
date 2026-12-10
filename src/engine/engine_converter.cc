@@ -475,6 +475,33 @@ bool EngineConverter::FinishStartedConversion() {
   return true;
 }
 
+namespace {
+
+// The characters of a segment that are the user's word.  The user's word is
+// the segment's content word (戻り値 of 戻り値の方): the words after it in
+// the same segment are Mozc's and may be fixed.  A candidate the user pinned
+// is theirs as a whole, and so is a segment whose content word cannot be
+// placed in it.
+std::pair<size_t, size_t> UserWordRange(const converter::Candidate& top,
+                                        const size_t start,
+                                        const size_t length,
+                                        const bool pinned) {
+  if (pinned || top.content_value.empty() ||
+      top.content_value == top.value) {
+    return {start, start + length};
+  }
+  const size_t at = top.value.find(top.content_value);
+  if (at == std::string::npos ||
+      top.value.find(top.content_value, at + 1) != std::string::npos) {
+    return {start, start + length};
+  }
+  const size_t from =
+      start + Util::CharsLen(absl::string_view(top.value).substr(0, at));
+  return {from, from + Util::CharsLen(top.content_value)};
+}
+
+}  // namespace
+
 std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
     const composer::Composer& composer, const commands::Context& context,
     const ConversionPreferences& preferences,
@@ -517,14 +544,16 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
     const converter::Candidate& top = segment.candidate(0);
     const size_t length = Util::CharsLen(top.value);
     bool from_user = (top.attributes & kFromUser) != 0;
+    bool pinned = false;
     if (!from_user && !effective_config.incognito_mode() &&
         segments.conversion_segments_size() == 1) {
-      const auto pinned =
+      const auto pinned_value =
           PinnedCandidateStore::Instance().Lookup(segment.key());
-      from_user = pinned.has_value() && *pinned == top.value;
+      pinned = pinned_value.has_value() && *pinned_value == top.value;
+      from_user = pinned;
     }
     if (from_user && length > 0) {
-      result.user_ranges.emplace_back(chars, chars + length);
+      result.user_ranges.push_back(UserWordRange(top, chars, length, pinned));
     }
     for (const converter::ProperNounSpan& span : top.proper_noun_spans) {
       // As GetSelectedProperNounSpans: stale lexical metadata is not used.

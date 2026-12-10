@@ -20945,5 +20945,42 @@ TEST_F(SessionTest, ZenzSkipsUnalignedReadingCorrection) {
   EXPECT_FALSE(peer.MaybeScheduleZenzLiveCorrection(&command));
 }
 
+// The user's word is protected from Zenz, not the whole segment it is in: in
+// 戻り値の方 only 戻り値 is the user's, and 方 may still be fixed to 型.
+TEST_F(SessionTest, ZenzCheckProtectsOnlyTheUsersWordInItsSegment) {
+  auto engine = EngineFactory::Create().value();
+  ASSERT_TRUE(engine);
+  auto& dictionary = engine->GetModulesForTesting().GetUserDictionary();
+  dictionary.WaitForReloader();
+  user_dictionary::UserDictionaryStorage storage;
+  auto* registered = storage.add_dictionaries();
+  registered->set_id(1);
+  registered->set_name("Zenz protection");
+  auto* entry = registered->add_entries();
+  entry->set_key("もどりち");
+  entry->set_value("戻り値");
+  entry->set_pos(user_dictionary::UserDictionary::NOUN);
+  ASSERT_TRUE(dictionary.Load(storage));
+
+  Session session(*engine);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  const std::string reading = "もどりちのかた";
+  InsertCharacterString(reading, std::string(reading.size(), 'a'), &session,
+                        &command);
+  const std::optional<engine::ConversionForCheck> check =
+      session.context().converter().ConvertForCheck(
+          session.context().composer(), session.context().client_context(),
+          session.context().converter().conversion_preferences(), nullptr,
+          nullptr);
+  ASSERT_TRUE(check.has_value());
+  ASSERT_TRUE(absl::StartsWith(check->value, "戻り値"));
+  ASSERT_EQ(check->segments.size(), 1);
+  ASSERT_EQ(check->user_ranges.size(), 1);
+  EXPECT_EQ(check->user_ranges[0].first, 0);
+  EXPECT_EQ(check->user_ranges[0].second, 3);
+}
+
 }  // namespace session
 }  // namespace mozc
+

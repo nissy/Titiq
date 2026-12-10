@@ -43,6 +43,7 @@
 #include "renderer/mac/CandidateController.h"
 #include "renderer/mac/live_reading.h"
 #include "renderer/renderer_style_config.h"
+#include "protocol/user_dictionary_storage.pb.h"
 #include "session/session.h"
 #include "session/session_handler.h"
 #include "zenz/zenz_unix_socket_path.h"
@@ -1144,6 +1145,23 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
 
   auto engine =
       mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>()).value();
+  // "user_words": [[reading, word], ...] are in the user dictionary (nouns),
+  // in this temporary profile only.
+  if (NSArray *words = scenario[@"user_words"]) {
+    auto &dictionary = engine->GetModulesForTesting().GetUserDictionary();
+    dictionary.WaitForReloader();
+    mozc::user_dictionary::UserDictionaryStorage storage;
+    auto *registered = storage.add_dictionaries();
+    registered->set_id(1);
+    registered->set_name("LiveEditor");
+    for (NSArray *word in words) {
+      auto *entry = registered->add_entries();
+      entry->set_key(Str(word[0]));
+      entry->set_value(Str(word[1]));
+      entry->set_pos(mozc::user_dictionary::UserDictionary::NOUN);
+    }
+    Expect(dictionary.Load(storage), "user words are in the user dictionary");
+  }
   auto handler = std::make_unique<mozc::SessionHandler>(std::move(engine));
   auto session = handler->NewSession();
   auto table = std::make_shared<mozc::composer::Table>();
