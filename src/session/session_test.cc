@@ -21660,6 +21660,94 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceKeyWhileWaitingActsOnConversion) {
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
 }
 
+TEST_F(SessionTest, ZenzVerifyOnSpaceSubmitWhileWaitingEndsTheWait) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+
+  commands::Command command;
+  InsertCharacterChars("aiueo", &session, &command);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(
+          SetArgPointee<1>(OneSegment("あいうえお", "藍上尾")), Return(true)));
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  ASSERT_TRUE(command.output().has_callback());
+  const commands::SessionCommand waiting =
+      command.output().callback().session_command();
+  // A click elsewhere commits what is shown, the kana, and ends the wait.
+  command.Clear();
+  command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+  command.mutable_input()->mutable_command()->set_type(
+      commands::SessionCommand::SUBMIT);
+  ASSERT_TRUE(session.SendCommand(&command));
+  EXPECT_EQ(command.output().result().value(), "あいうえお");
+  EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+  // The late callback changes nothing and asks for no other.
+  command.Clear();
+  ASSERT_TRUE(SendZenzSessionCallback(&session, waiting, &command));
+  EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+  EXPECT_FALSE(command.output().has_result());
+  EXPECT_FALSE(command.output().has_callback());
+}
+
+TEST_F(SessionTest, ZenzVerifyOnSpaceOtherCommandWhileWaitingActsOnConversion) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+
+  commands::Command command;
+  InsertCharacterChars("aiueo", &session, &command);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(
+          SetArgPointee<1>(OneSegment("あいうえお", "藍上尾")), Return(true)));
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  ASSERT_TRUE(command.output().has_callback());
+  const commands::SessionCommand waiting =
+      command.output().callback().session_command();
+  // A command that acts on the conversion, as a key does, finds Mozc's.
+  command.Clear();
+  command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+  command.mutable_input()->mutable_command()->set_type(
+      commands::SessionCommand::CONVERT_NEXT_PAGE);
+  session.SendCommand(&command);
+  EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+  command.Clear();
+  ASSERT_TRUE(SendZenzSessionCallback(&session, waiting, &command));
+  EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+  EXPECT_FALSE(command.output().has_callback());
+  command.Clear();
+  command.mutable_input()->mutable_key()->set_special_key(
+      commands::KeyEvent::ENTER);
+  ASSERT_TRUE(session.SendKey(&command));
+  EXPECT_EQ(command.output().result().value(), "藍上尾");
+}
+
 TEST_F(SessionTest, ZenzVerifyOnSpaceIsNotUsedInPasswordFields) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);

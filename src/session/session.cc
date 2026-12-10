@@ -2090,6 +2090,34 @@ bool Session::SendCommand(commands::Command* command) {
       command_sequence_waits_for_reconversion_ = false;
       break;
   }
+  if (pending_zenz_live_.space) {
+    switch (session_command.type()) {
+      // Queries and the wait's own timer leave it waiting.
+      case commands::SessionCommand::NONE:
+      case commands::SessionCommand::GET_STATUS:
+      case commands::SessionCommand::APPLY_LIVE_CONVERSION:
+      case commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION:
+      case commands::SessionCommand::RESUME_COMMAND_SEQUENCE:
+        break;
+      // These end the composition as it is shown, in kana (a click
+      // elsewhere commits what is on the screen), and the wait with it.
+      case commands::SessionCommand::REVERT:
+      case commands::SessionCommand::SUBMIT:
+      case commands::SessionCommand::RESET_CONTEXT:
+      case commands::SessionCommand::COMMIT_RAW_TEXT:
+      case commands::SessionCommand::TURN_OFF_IME:
+        CancelPendingZenzLiveCorrection();
+        break;
+      // Anything else acts on Space's conversion, as a key does: Mozc's
+      // conversion comes first.
+      default: {
+        commands::Command converted;
+        FinishZenzVerifyOnSpace(&converted, "",
+                                "zenz_verify_space_interrupted");
+        break;
+      }
+    }
+  }
   HandlePendingDirectCommitLearningForSessionCommand(session_command.type());
 
   bool result = false;
