@@ -19,6 +19,7 @@
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -190,6 +191,51 @@ bool ConnectWithDeadline(int fd, const std::string& socket_path,
 
 bool IsColdStartConnectError(int error) {
   return error == ENOENT || error == ECONNREFUSED;
+}
+
+// The lock a serving scorer holds for its whole life, next to the socket
+// (PosixZenzScorerServer::Lock() in zenz_scorer/posix_server.cc).
+constexpr char kScorerLockFileName[] = "scorer.lock";
+
+// True when a scorer holds the lock next to |socket_path|. A refused
+// connection then means that scorer's queue of waiting connections is full,
+// not that no scorer is running: launching another would only end in
+// "lock_busy". False when the lock is free or cannot be checked, which keeps
+// the launch for a socket left behind by a scorer that crashed.
+bool IsScorerLockHeld(const std::string& socket_path) {
+  const size_t slash = socket_path.rfind('/');
+  if (slash == std::string::npos || slash == 0) {
+    return false;
+  }
+  const std::string lock_path =
+      socket_path.substr(0, slash + 1) + kScorerLockFileName;
+  // Never creates the file: that is the scorer's.
+  int flags = O_RDONLY;
+#ifdef O_CLOEXEC
+  flags |= O_CLOEXEC;
+#endif
+#ifdef O_NOFOLLOW
+  flags |= O_NOFOLLOW;
+#endif
+  int fd = -1;
+  do {
+    fd = ::open(lock_path.c_str(), flags);
+  } while (fd < 0 && errno == EINTR);
+  if (fd < 0) {
+    return false;
+  }
+  ScopedFd lock_fd(fd);
+  // Shared and released at once; a scorer taking the lock at this moment
+  // tries again for a little while (OpenPrivateLockFile in posix_server.cc).
+  int result = -1;
+  do {
+    result = ::flock(lock_fd.get(), LOCK_SH | LOCK_NB);
+  } while (result != 0 && errno == EINTR);
+  if (result == 0) {
+    ::flock(lock_fd.get(), LOCK_UN);
+    return false;
+  }
+  return errno == EWOULDBLOCK;
 }
 
 struct SocketConnectResult {
@@ -455,6 +501,11 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   if (connection.fd < 0 && !connection.timed_out &&
       (scorer_launcher_ || cancellable_scorer_launcher_) &&
       IsColdStartConnectError(connection.error)) {
+    if (connection.error == ECONNREFUSED && IsScorerLockHeld(socket_path_)) {
+      // A running scorer with a full queue: neither launch nor wait.
+      response.debug = "socket_scorer_busy";
+      return response;
+    }
     // Process startup and model readiness are not part of the configured
     // inference timeout. The session already polls its asynchronous worker for
     // a longer cold-start window, so wait for the scorer socket separately and

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <utility>
@@ -16,7 +17,9 @@
 #include "zenz/zenz_wire_protocol.h"
 
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <poll.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -55,12 +58,12 @@ class ScopedSocketDirectory {
     }
   }
 
+  // Everything in the directory goes with it: a fake scorer may leave its
+  // socket or lock behind after the test has stopped waiting for it.
   ~ScopedSocketDirectory() {
-    if (!socket_path_.empty()) {
-      ::unlink(socket_path_.c_str());
-    }
     if (!directory_.empty()) {
-      ::rmdir(directory_.c_str());
+      std::error_code error;
+      std::filesystem::remove_all(directory_, error);
     }
   }
 
@@ -87,10 +90,19 @@ bool ReadAll(int fd, void* data, size_t size) {
 }
 
 bool WriteAll(int fd, const void* data, size_t size) {
+  // A client that stops reading early (an older scorer's answer to a check)
+  // must fail this write, not end the test with SIGPIPE.
+#if defined(SO_NOSIGPIPE)
+  const int enabled = 1;
+  ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
+  constexpr int kSendFlags = 0;
+#else
+  constexpr int kSendFlags = MSG_NOSIGNAL;
+#endif
   const uint8_t* current = static_cast<const uint8_t*>(data);
   size_t remaining = size;
   while (remaining > 0) {
-    const ssize_t written = ::send(fd, current, remaining, 0);
+    const ssize_t written = ::send(fd, current, remaining, kSendFlags);
     if (written <= 0) {
       return false;
     }
@@ -193,18 +205,23 @@ bool ServeOneRequest(int server_fd, const ZenzLiveRequest& expected_request,
   response_header.debug_size = static_cast<uint32_t>(response_debug.size());
 
   ok = ok && WriteAll(client_fd, &response_header, sizeof(response_header));
+  // The client stops reading at an answer in another version, and may close
+  // before the rest is written.
+  const bool rest_may_go_unread = answer_version != expected_version;
+  const auto write_rest = [&](const void* data, size_t size) {
+    return WriteAll(client_fd, data, size) || rest_may_go_unread;
+  };
   const bool with_token_info =
       answer_version >= ::mozc::zenz::kZenzWireVersionTokenInfo;
   ::mozc::zenz::ZenzWireTokenInfoHeader token_info_header = {
       static_cast<uint32_t>(token_info.size())};
   if (with_token_info) {
-    ok = ok &&
-         WriteAll(client_fd, &token_info_header, sizeof(token_info_header));
+    ok = ok && write_rest(&token_info_header, sizeof(token_info_header));
   }
-  ok = ok && WriteAll(client_fd, response_value.data(), response_value.size());
-  ok = ok && WriteAll(client_fd, response_debug.data(), response_debug.size());
+  ok = ok && write_rest(response_value.data(), response_value.size());
+  ok = ok && write_rest(response_debug.data(), response_debug.size());
   if (with_token_info) {
-    ok = ok && WriteAll(client_fd, token_info.data(), token_info.size());
+    ok = ok && write_rest(token_info.data(), token_info.size());
   }
   ::close(client_fd);
   return ok;
@@ -528,6 +545,116 @@ TEST(ZenzUnixSocketClientTest, TimesOutWhenScorerNeverCreatesSocket) {
   EXPECT_FALSE(response.ok);
   EXPECT_TRUE(response.timeout);
   EXPECT_EQ(response.debug, "socket_startup_timeout");
+}
+
+// A socket file nobody listens on: connecting to it is refused, as when a
+// scorer crashed or, with the lock held, when its queue is full.
+bool CreateRefusingSocket(const std::string& socket_path) {
+  const int server_fd = CreateListeningSocket(socket_path);
+  if (server_fd < 0) {
+    return false;
+  }
+  ::close(server_fd);
+  return true;
+}
+
+// The scorer's lock next to the socket, held (LOCK_EX) or only present.
+class ScopedScorerLock {
+ public:
+  ScopedScorerLock(const std::string& directory, bool hold)
+      : path_(directory + "/scorer.lock"),
+        fd_(::open(path_.c_str(), O_CREAT | O_RDWR, 0600)) {
+    ok_ = fd_ >= 0 && (!hold || ::flock(fd_, LOCK_EX | LOCK_NB) == 0);
+  }
+  ~ScopedScorerLock() {
+    if (fd_ >= 0) {
+      ::close(fd_);
+    }
+    ::unlink(path_.c_str());
+  }
+  ScopedScorerLock(const ScopedScorerLock&) = delete;
+  ScopedScorerLock& operator=(const ScopedScorerLock&) = delete;
+
+  bool ok() const { return ok_; }
+
+ private:
+  const std::string path_;
+  const int fd_;
+  bool ok_ = false;
+};
+
+TEST(ZenzUnixSocketClientTest, RefusedByRunningScorerFailsWithoutLaunching) {
+  ScopedSocketDirectory socket_directory;
+  ASSERT_FALSE(socket_directory.directory().empty());
+  ASSERT_TRUE(CreateRefusingSocket(socket_directory.socket_path()));
+  const ScopedScorerLock lock(socket_directory.directory(), /*hold=*/true);
+  ASSERT_TRUE(lock.ok());
+
+  std::atomic<int> launch_count = 0;
+  ZenzUnixSocketClient client(
+      socket_directory.socket_path(),
+      [&] {
+        ++launch_count;
+        return true;
+      },
+      absl::Seconds(1));
+
+  const absl::Time started = absl::Now();
+  const ZenzLiveResponse response =
+      client.Convert(MakeRequest(44, "busy prompt", 1000));
+
+  // A held lock means a scorer is running with a full queue: no other
+  // scorer is launched and no time is spent waiting for one.
+  EXPECT_EQ(launch_count.load(), 0);
+  EXPECT_LT(absl::Now() - started, absl::Milliseconds(500));
+  EXPECT_FALSE(response.ok);
+  EXPECT_FALSE(response.timeout);
+  EXPECT_EQ(response.debug, "socket_scorer_busy");
+}
+
+TEST(ZenzUnixSocketClientTest, LaunchesScorerForSocketLeftByCrash) {
+  ScopedSocketDirectory socket_directory;
+  ASSERT_FALSE(socket_directory.directory().empty());
+  ASSERT_TRUE(CreateRefusingSocket(socket_directory.socket_path()));
+  // The lock file stays after a crash, but nobody holds it.
+  const ScopedScorerLock lock(socket_directory.directory(), /*hold=*/false);
+  ASSERT_TRUE(lock.ok());
+
+  std::atomic<int> launch_count = 0;
+  ZenzUnixSocketClient client(
+      socket_directory.socket_path(),
+      [&] {
+        ++launch_count;
+        return false;
+      },
+      absl::Seconds(1));
+
+  const ZenzLiveResponse response =
+      client.Convert(MakeRequest(45, "stale socket prompt", 1000));
+
+  EXPECT_EQ(launch_count.load(), 1);
+  EXPECT_EQ(response.debug, "scorer_launch_failed");
+}
+
+TEST(ZenzUnixSocketClientTest, LaunchesScorerForSocketWithoutLockFile) {
+  ScopedSocketDirectory socket_directory;
+  ASSERT_FALSE(socket_directory.directory().empty());
+  ASSERT_TRUE(CreateRefusingSocket(socket_directory.socket_path()));
+
+  std::atomic<int> launch_count = 0;
+  ZenzUnixSocketClient client(
+      socket_directory.socket_path(),
+      [&] {
+        ++launch_count;
+        return false;
+      },
+      absl::Seconds(1));
+
+  const ZenzLiveResponse response =
+      client.Convert(MakeRequest(46, "no lock prompt", 1000));
+
+  EXPECT_EQ(launch_count.load(), 1);
+  EXPECT_EQ(response.debug, "scorer_launch_failed");
 }
 
 #if defined(__APPLE__)
