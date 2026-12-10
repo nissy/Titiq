@@ -13,6 +13,9 @@
 #include <thread>
 
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -379,6 +382,130 @@ TEST(PosixZenzScorerServerTest, LockComesBeforeStartAndKeepsOthersOut) {
   EXPECT_TRUE(first.Start(&error)) << error;
   EXPECT_FALSE(first.Start(&error));
   EXPECT_EQ(error, "already_started");
+}
+
+// A client checks with a shared lock, held for a moment, whether a scorer
+// runs. A scorer starting at that moment must not give up.
+TEST(PosixZenzScorerServerTest, LockWaitsOutClientsBriefCheck) {
+  const ScopedTestDirectory test_directory;
+  const std::string& directory = test_directory.path();
+  ASSERT_EQ(::mkdir(directory.c_str(), 0700), 0);
+  const int check_fd =
+      ::open((directory + "/scorer.lock").c_str(), O_CREAT | O_RDWR, 0600);
+  ASSERT_GE(check_fd, 0);
+  ASSERT_EQ(::flock(check_fd, LOCK_SH | LOCK_NB), 0);
+  std::thread release([check_fd] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    ::flock(check_fd, LOCK_UN);
+  });
+
+  PosixZenzScorerServer server(directory + "/scorer.sock", {});
+  std::string error;
+  EXPECT_TRUE(server.Lock(&error)) << error;
+  release.join();
+  ::close(check_fd);
+}
+
+TEST(PosixZenzScorerServerTest, LockStaysBusyWhileAnotherHoldsIt) {
+  const ScopedTestDirectory test_directory;
+  const std::string& directory = test_directory.path();
+  ASSERT_EQ(::mkdir(directory.c_str(), 0700), 0);
+  const int holder_fd =
+      ::open((directory + "/scorer.lock").c_str(), O_CREAT | O_RDWR, 0600);
+  ASSERT_GE(holder_fd, 0);
+  ASSERT_EQ(::flock(holder_fd, LOCK_SH | LOCK_NB), 0);
+
+  PosixZenzScorerServer server(directory + "/scorer.sock", {});
+  std::string error;
+  EXPECT_FALSE(server.Lock(&error));
+  EXPECT_EQ(error, "lock_busy");
+  ::close(holder_fd);
+}
+
+int ConnectAndSendRequest(const std::string& socket_path,
+                          uint32_t generation, const std::string& prompt) {
+  const int fd = Connect(socket_path);
+  if (fd < 0) {
+    return -1;
+  }
+  ZenzWireRequestHeader header = {};
+  header.magic = kZenzWireMagic;
+  header.version = kZenzWireVersion;
+  header.kind = kZenzWireKindRequest;
+  header.generation = generation;
+  header.timeout_msec = 1000;
+  header.max_output_chars = 16;
+  header.prompt_size = static_cast<uint32_t>(prompt.size());
+  if (!WriteChunks(fd, &header, sizeof(header)) ||
+      !WriteChunks(fd, prompt.data(), prompt.size())) {
+    ::close(fd);
+    return -1;
+  }
+  return fd;
+}
+
+// Running out of descriptors fails accept() with EMFILE. The listener is
+// fine: the scorer goes on and serves the next client instead of stopping,
+// which would reload the model. (macOS drops the connection accept() failed
+// on; Linux keeps it waiting.)
+TEST(PosixZenzScorerServerTest, ContinuesWhenAcceptRunsOutOfDescriptors) {
+  const ScopedTestDirectory test_directory;
+  const std::string socket_path = test_directory.path() + "/scorer.sock";
+  PosixZenzScorerServer server(
+      socket_path, [](const PosixZenzRequest& request) {
+        PosixZenzResponse response;
+        response.status = kZenzWireStatusOk;
+        response.value = "after " + request.prompt;
+        return response;
+      });
+  std::string error;
+  ASSERT_TRUE(server.Start(&error)) << error;
+
+  const int first_fd = ConnectAndSendRequest(socket_path, 31, "first");
+  ASSERT_GE(first_fd, 0);
+
+  // The lowest free descriptor becomes the limit: accept() has none left.
+  const int probe_fd = ::open("/dev/null", O_RDONLY);
+  ASSERT_GE(probe_fd, 0);
+  ::close(probe_fd);
+  rlimit original = {};
+  ASSERT_EQ(::getrlimit(RLIMIT_NOFILE, &original), 0);
+  rlimit lowered = original;
+  lowered.rlim_cur = static_cast<rlim_t>(probe_fd);
+  ASSERT_EQ(::setrlimit(RLIMIT_NOFILE, &lowered), 0);
+  const bool continued = server.ServeOne(2000, &error);
+  const std::string transient_error = error;
+  ASSERT_EQ(::setrlimit(RLIMIT_NOFILE, &original), 0);
+  ::close(first_fd);
+
+  EXPECT_TRUE(continued) << transient_error;
+  EXPECT_EQ(transient_error,
+            "listener_transient_accept_errno_" + std::to_string(EMFILE));
+  EXPECT_TRUE(PosixZenzScorerServer::IsTransientListenerError(transient_error));
+
+  const int second_fd = ConnectAndSendRequest(socket_path, 32, "second");
+  ASSERT_GE(second_fd, 0);
+  // The first connection, where it is still waiting, is served first.
+  for (int i = 0; i < 2; ++i) {
+    pollfd descriptor = {};
+    descriptor.fd = second_fd;
+    descriptor.events = POLLIN;
+    if (::poll(&descriptor, 1, 0) > 0) {
+      break;
+    }
+    EXPECT_TRUE(server.ServeOne(2000, &error)) << error;
+    EXPECT_FALSE(PosixZenzScorerServer::IsTransientListenerError(error))
+        << error;
+  }
+  ZenzWireResponseHeader response = {};
+  ASSERT_TRUE(ReadAll(second_fd, &response, sizeof(response)));
+  EXPECT_EQ(response.kind, kZenzWireKindResponse);
+  EXPECT_EQ(response.generation, 32u);
+  EXPECT_EQ(response.status, kZenzWireStatusOk);
+  std::string value(response.value_size, '\0');
+  ASSERT_TRUE(ReadAll(second_fd, value.data(), value.size()));
+  EXPECT_EQ(value, "after second");
+  ::close(second_fd);
 }
 
 #if defined(__linux__)

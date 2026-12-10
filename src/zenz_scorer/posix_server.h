@@ -55,8 +55,16 @@ class PosixZenzScorerServer final {
   bool Start(std::string* error);
 
   // Waits for at most |timeout_msec| and serves one client when available.
-  // A timeout is a successful no-op.  False indicates a fatal listener error.
+  // A timeout is a successful no-op.  False indicates a fatal listener error:
+  // the listening socket itself is broken.  A failure that passes, such as a
+  // connection that went away or running out of descriptors, returns true
+  // with |error| set; IsTransientListenerError() tells it from a problem of
+  // one client's request.
   bool ServeOne(int timeout_msec, std::string* error);
+
+  // True for an |error| from ServeOne() that the listener got over, worth
+  // logging; false for a problem of one client's request or no error.
+  static bool IsTransientListenerError(const std::string& error);
 
  private:
   bool HandleClient(int client_fd, std::string* error);

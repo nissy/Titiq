@@ -122,10 +122,20 @@ int main() {
     std::cerr << "[mozc-zenz-scorer] start failed: " << error << '\n';
     return 1;
   }
+  // The last failure the listener got over, logged once per run of it.
+  std::string last_transient_error;
   while (g_shutdown_requested == 0) {
     if (!server.ServeOne(250, &error)) {
       std::cerr << "[mozc-zenz-scorer] serve failed: " << error << '\n';
       return 1;
+    }
+    if (!mozc::zenz_scorer::PosixZenzScorerServer::IsTransientListenerError(
+            error)) {
+      last_transient_error.clear();
+    } else if (error != last_transient_error) {
+      std::cerr << "[mozc-zenz-scorer] serve continues after: " << error
+                << '\n';
+      last_transient_error = error;
     }
   }
   return 0;
