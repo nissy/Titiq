@@ -1468,6 +1468,7 @@ void Session::EnsureIMEIsOn() {
 
 bool Session::SendCommand(commands::Command* command) {
   settled_zenz_check_output_.reset();
+  NoteZenzInputField(command->input());
   UpdateTime();
   UpdatePreferences(command);
   if (!command->input().has_command()) {
@@ -1476,6 +1477,19 @@ bool Session::SendCommand(commands::Command* command) {
   TransformInput(command->mutable_input());
 
   const commands::SessionCommand& session_command = command->input().command();
+  // The check's own timer shows the fix; any other command comes from the
+  // user, who may not have seen a fix that arrives while it waits.
+  bool zenz_fix_unseen = false;
+  switch (session_command.type()) {
+    case commands::SessionCommand::NONE:
+    case commands::SessionCommand::GET_STATUS:
+    case commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION:
+    case commands::SessionCommand::RESUME_COMMAND_SEQUENCE:
+      break;
+    default:
+      zenz_fix_unseen = IsZenzFixUnseen();
+      break;
+  }
   // SEND_COMMAND bypasses SendKey's generation invalidation. Candidate
   // selection/highlighting, cursor movement, and other client-side actions
   // must cancel a pending macro too, even when the reading stays unchanged.
@@ -1622,9 +1636,11 @@ bool Session::SendCommand(commands::Command* command) {
       result = CommitRawText(command);
       break;
     case commands::SessionCommand::CONVERT_PREV_PAGE:
+      PromoteLiveConversionForConversionCommand();
       result = ConvertPrevPage(command);
       break;
     case commands::SessionCommand::CONVERT_NEXT_PAGE:
+      PromoteLiveConversionForConversionCommand();
       result = ConvertNextPage(command);
       break;
     case commands::SessionCommand::TURN_ON_IME:
@@ -1680,6 +1696,7 @@ bool Session::SendCommand(commands::Command* command) {
       break;
   }
   UpdateZenzContinuation(command);
+  ForgetZenzTurnDownNotSeen(zenz_fix_unseen);
   UpdateZenzRejections(*command);
   if (context_->state() != ImeContext::CONVERSION) {
     live_conversion_active_ = false;
@@ -1690,6 +1707,18 @@ bool Session::SendCommand(commands::Command* command) {
     }
   }
 
+  switch (session_command.type()) {
+    // The list's commands: one that found no candidate in a list on screen
+    // leaves the live conversion as it is, and what is shown stays (not
+    // the converter's text, Mozc's, under Zenz's fix).
+    case commands::SessionCommand::SELECT_CANDIDATE:
+    case commands::SessionCommand::HIGHLIGHT_CANDIDATE:
+    case commands::SessionCommand::SUBMIT_CANDIDATE:
+      output_shown_while_checking = live_conversion_active_;
+      break;
+    default:
+      break;
+  }
   if (output_shown_while_checking) {
     OutputShownWhileZenzChecks(command);
   }
@@ -1837,6 +1866,8 @@ bool Session::TestSendKey(commands::Command* command) {
 bool Session::SendKey(commands::Command* command) {
   ZenzDebugOutput("[key]");
   settled_zenz_check_output_.reset();
+  NoteZenzInputField(command->input());
+  const bool zenz_fix_unseen = IsZenzFixUnseen();
   // A new physical key always invalidates a suspended macro, including a
   // reconversion continuation that has not reached the TSF callback yet.
   ++command_sequence_generation_;
@@ -1882,6 +1913,7 @@ bool Session::SendKey(commands::Command* command) {
   }
 
   UpdateZenzContinuation(command);
+  ForgetZenzTurnDownNotSeen(zenz_fix_unseen);
   UpdateZenzRejections(*command);
   if (context_->state() != ImeContext::CONVERSION) {
     live_conversion_active_ = false;
@@ -2798,10 +2830,27 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
     // restore the underlying Mozc conversion, but promote it to ordinary
     // conversion state so the next text input commits it instead of extending
     // the same live-conversion composition.
+    //
+    // Only a fix that was on screen when Space was pressed is put back (and
+    // may be turned down).  A fix that came while Space waited for the check
+    // was never seen: Space makes it the conversion, as the arrows do.
     if (key_command == keymap::ConversionState::CONVERT_NEXT &&
-        IsPureSpaceKey(input_key) &&
+        IsPureSpaceKey(input_key) && zenz_visible &&
         HasVisibleZenzLiveCorrection()) {
       return RevertZenzLiveCorrectionToNormalConversion(command);
+    }
+    if (key_command == keymap::ConversionState::CONVERT_NEXT &&
+        IsPureSpaceKey(input_key) && !zenz_visible &&
+        HasVisibleZenzLiveCorrection() && command_sequence.size() == 1 &&
+        PromoteVisibleZenzFixToConversion()) {
+      // The checked text is shown as the conversion, with its candidates:
+      // Space does not pass over a fix nobody has seen yet.
+      command->mutable_output()->set_consumed(true);
+      ClearZenzLiveCorrectionState();
+      live_conversion_active_ = false;
+      context_->mutable_converter()->SetCandidateListVisible(true);
+      Output(command);
+      return true;
     }
 
     // IME-off commits the current user-visible presentation before switching
@@ -2847,8 +2896,11 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
       if (key_command != keymap::ConversionState::COMMIT) {
         // Moving among the segments and candidates, or committing the first
         // segment, works on the checked text: the fix shown is kept.
-        if (ZenzCheckWaitsForKey(key_command, input_key)) {
-          PromoteVisibleZenzFixToConversion();
+        if (ZenzCheckWaitsForKey(key_command, input_key) &&
+            !PromoteVisibleZenzFixToConversion() &&
+            CommitShownZenzFixForKey(key_command, command_sequence,
+                                     command)) {
+          return true;
         }
         ClearZenzLiveCorrectionState();
       }
@@ -4835,7 +4887,7 @@ bool Session::MaybeScheduleZenzLiveCorrection(commands::Command* command) {
     return false;
   }
 
-  if (context_->composer().GetInputFieldType() == commands::Context::PASSWORD) {
+  if (!IsZenzAllowedForInput()) {
     return false;
   }
 
@@ -5282,7 +5334,7 @@ void Session::UpdateZenzRejections(const commands::Command& command) {
   zenz_rejections_added_.clear();
   zenz_rejections_removed_.clear();
   // Read in private input, but written only from input that may be recorded.
-  if (CanPersistZenzLearningFromInput(*context_)) {
+  if (CanWriteZenzMemory()) {
     engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
     if (zenz_rejection_reverted_.has_value()) {
       // The changes the user put back to Mozc's text.
@@ -5344,8 +5396,71 @@ void Session::UpdateZenzRejections(const commands::Command& command) {
   zenz_rejection_withheld_ = std::move(withheld_rest);
 }
 
+void Session::NoteZenzInputField(const commands::Input& input) {
+  if (!input.has_context()) {
+    return;
+  }
+  zenz_password_input_ =
+      input.context().input_field_type() == commands::Context::PASSWORD;
+  if (zenz_password_input_ && pending_zenz_live_.pending) {
+    // A check begun before the password field gives nothing in it.
+    CancelPendingZenzLiveCorrection();
+  }
+}
+
+bool Session::IsZenzFixUnseen() const {
+  return pending_zenz_live_.pending &&
+         (pending_zenz_live_.space || !HasVisibleZenzLiveCorrection());
+}
+
+void Session::ForgetZenzTurnDownNotSeen(const bool fix_unseen) {
+  if (!fix_unseen || !zenz_rejection_reverted_.has_value()) {
+    return;
+  }
+  // The fix came while the operation waited for the check.  It may be
+  // turned down only while it stays on screen, where the user sees it.
+  if (context_->state() == ImeContext::CONVERSION) {
+    std::vector<engine::ConversionForCheck::Segment> selected;
+    if (context_->converter().GetSelectedSegments(&selected)) {
+      std::vector<engine::ZenzSegment> segments;
+      for (engine::ConversionForCheck::Segment& segment : selected) {
+        segments.push_back(
+            {std::move(segment.key), std::move(segment.value),
+             std::move(segment.content_key), std::move(segment.content_value)});
+      }
+      const bool shown = std::all_of(
+          zenz_rejection_reverted_->changes.begin(),
+          zenz_rejection_reverted_->changes.end(),
+          [&](const engine::ZenzPlacedChange& placed) {
+            return engine::ZenzSegmentsShow(segments, placed,
+                                            placed.change.zenz,
+                                            placed.change.mozc);
+          });
+      if (shown) {
+        return;
+      }
+    }
+  }
+  zenz_rejection_reverted_.reset();
+}
+
+bool Session::IsZenzAllowedForInput() const {
+  return !zenz_password_input_ &&
+         context_->composer().GetInputFieldType() !=
+             commands::Context::PASSWORD;
+}
+
+bool Session::CanReadZenzMemory() const {
+  return IsZenzAllowedForInput() &&
+         IsZenzPersistentPersonalizationContextAllowed(*context_);
+}
+
+bool Session::CanWriteZenzMemory() const {
+  return IsZenzAllowedForInput() && CanPersistZenzLearningFromInput(*context_);
+}
+
 void Session::KeepZenzLiveFixForTurnDown() {
-  if (!CanPersistZenzLearningFromInput(*context_) ||
+  if (!CanWriteZenzMemory() ||
       zenz_live_mozc_value_.empty() || zenz_live_changes_.empty()) {
     return;
   }
@@ -5388,8 +5503,10 @@ void Session::UndoZenzRejections() {
 void Session::UpdateZenzContinuation(commands::Command* command) {
   const config::Config& config = context_->GetConfig();
   if (!config.use_zenz_continuation_prediction() ||
-      !config.use_zenz_live_correction()) {
+      !config.use_zenz_live_correction() || !IsZenzAllowedForInput()) {
     zenz_continuation_predictor_.reset();
+    zenz_offered_text_.clear();
+    zenz_offered_continuation_.clear();
     return;
   }
   commands::Output* output = command->mutable_output();
@@ -5416,8 +5533,6 @@ void Session::UpdateZenzContinuation(commands::Command* command) {
         (config.use_live_conversion()
              ? output->live_conversion() && !output->live_conversion_pending()
              : !output->zenz_live_correction_pending()) &&
-        context_->composer().GetInputFieldType() !=
-            commands::Context::PASSWORD &&
         EvaluateZenzLiveValuePrivacy(text).allow;
     if (!settled) {
       if (zenz_continuation_predictor_ != nullptr) {
@@ -5453,7 +5568,7 @@ void Session::UpdateZenzContinuation(commands::Command* command) {
   }
   std::string continuation = ChooseZenzContinuation(
       zenz_feedback_store_, text, predicted,
-      IsZenzPersistentPersonalizationContextAllowed(*context_));
+      CanReadZenzMemory());
   if (!continuation.empty()) {
     zenz_offered_text_ = text;
     zenz_offered_continuation_ = continuation;
@@ -5470,7 +5585,7 @@ bool Session::RecordZenzContinuationFeedback(commands::Command* command) {
   // Taking or declining is the user's own word about this continuation, so
   // it is kept whatever the switches for the corrections' statistics say.
   // Nothing is kept of private input.
-  if (!continuation.empty() && CanPersistZenzLearningFromInput(*context_)) {
+  if (!continuation.empty() && CanWriteZenzMemory()) {
     session::RecordZenzContinuationFeedback(
         &zenz_feedback_store_, text, continuation,
         command->input().command().zenz_continuation_accepted());
@@ -5701,7 +5816,7 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   const composer::Composer& composer = context_->composer();
   // In secret mode Zenz checks as in every other scene; only the turned-down
   // changes are neither read nor written.  Password fields are not checked.
-  if (composer.GetInputFieldType() == commands::Context::PASSWORD) {
+  if (!IsZenzAllowedForInput()) {
     return false;
   }
   if (composer.GetInputMode() == transliteration::HALF_ASCII ||
@@ -5826,7 +5941,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
         ZenzBool(outcome == SurfacePrefixOutcome::kApplied)));
     if (converted && outcome == SurfacePrefixOutcome::kApplied &&
         turn_down.has_value() && !turn_down->changes.empty() &&
-        IsZenzPersistentPersonalizationContextAllowed(*context_)) {
+        CanReadZenzMemory()) {
       zenz_rejection_reverted_ = std::move(turn_down);
     }
   } else {
@@ -5867,7 +5982,7 @@ bool Session::TakeZenzFixUnlessTurnedDown(
   }
   std::vector<engine::ZenzSegment> to = ZenzSegmentsOf(converted);
   if (from != nullptr &&
-      IsZenzPersistentPersonalizationContextAllowed(*context_)) {
+      CanReadZenzMemory()) {
     engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
     // A turn-down is of a change from Mozc's text to a fix made in one or
     // more steps: this step's changes, and the changes from Mozc's text.
@@ -6257,7 +6372,7 @@ bool Session::RevertZenzLiveCorrectionToNormalConversion(
   const std::string live_value = live_conversion_value_;
 
   // Committed as it is, Mozc's text turns Zenz's changes down.
-  if (IsZenzPersistentPersonalizationContextAllowed(*context_)) {
+  if (CanReadZenzMemory()) {
     zenz_rejection_reverted_ =
         ZenzRejectionCandidate{zenz_live_mozc_value_, zenz_live_changes_};
   }
@@ -7186,7 +7301,10 @@ void Session::OutputSettledZenzCheckIfNone(commands::Command* command) {
 }
 
 void Session::OutputShownWhileZenzChecks(commands::Command* command) {
-  if (!pending_zenz_live_.pending || !live_conversion_active_ ||
+  // While Zenz checks, or while its fix is shown (also when Mozc cannot
+  // write it, and nothing is checked): the converter's text is Mozc's.
+  if ((!pending_zenz_live_.pending && !HasVisibleZenzLiveCorrection()) ||
+      !live_conversion_active_ ||
       context_->state() != ImeContext::CONVERSION) {
     return;
   }
@@ -7195,7 +7313,9 @@ void Session::OutputShownWhileZenzChecks(commands::Command* command) {
   OutputShownLiveConversion(command);
   OutputMode(command);
   command->mutable_output()->set_consumed(consumed);
-  AttachZenzLiveCorrectionPollCallback(command);
+  if (pending_zenz_live_.pending) {
+    AttachZenzLiveCorrectionPollCallback(command);
+  }
 }
 
 bool Session::ZenzCheckWaitsForCommand(
@@ -7318,6 +7438,75 @@ bool Session::PromoteVisibleZenzFixToConversion() {
   // Mozc cannot write the fix: Mozc's live text, which Zenz checked, as
   // Space brings it back.
   return false;
+}
+
+void Session::PromoteLiveConversionForConversionCommand() {
+  if (!live_conversion_active_ ||
+      context_->state() != ImeContext::CONVERSION) {
+    return;
+  }
+  // As the page keys do (see SendKeyConversionState): the fix shown is kept
+  // when Mozc can write it, else Mozc's live text, which Zenz checked.
+  PromoteVisibleZenzFixToConversion();
+  ClearZenzLiveCorrectionState();
+  live_conversion_active_ = false;
+  context_->mutable_converter()->SetCandidateListVisible(true);
+}
+
+bool Session::CommitShownZenzFixForKey(
+    const keymap::ConversionState::Commands key_command,
+    const keymap::CommandSequence& sequence, commands::Command* command) {
+  bool space = false;
+  bool full_width = false;
+  switch (key_command) {
+    // Mozc's segments do not hold the fix: the first segment of the shown
+    // text cannot be committed alone, and Mozc's would be a text nobody
+    // sees.  The whole shown text is committed, as Enter does.
+    case keymap::ConversionState::COMMIT_SEGMENT:
+      break;
+    case keymap::ConversionState::INSERT_SPACE:
+      space = true;
+      full_width = IsFullWidthInsertSpace(command->input());
+      break;
+    case keymap::ConversionState::INSERT_ALTERNATE_SPACE:
+      space = true;
+      full_width = !IsFullWidthInsertSpace(command->input());
+      break;
+    case keymap::ConversionState::INSERT_HALF_SPACE:
+      space = true;
+      break;
+    case keymap::ConversionState::INSERT_FULL_SPACE:
+      space = true;
+      full_width = true;
+      break;
+    default:
+      return false;
+  }
+  if (!HasVisibleZenzLiveCorrection() ||
+      !CommitZenzLiveCorrectionResult(command)) {
+    return false;
+  }
+  if (space) {
+    // The space follows the text, as after a conversion's commit.
+    RefreshClientContextAfterCommitForNextInput(*command);
+    ClearUndoContext();
+    commands::KeyEvent key;
+    key.set_key_code(' ');
+    key.set_key_string(full_width ? "　" : " ");
+    key.set_input_style(commands::KeyEvent::DIRECT_INPUT);
+    if (command->input().key().has_mode()) {
+      key.set_mode(command->input().key().mode());
+    }
+    context_->mutable_composer()->InsertCharacterKeyEvent(key);
+    CommitCompositionDirectly(command);
+  }
+  if (sequence.size() == 1) {
+    return true;
+  }
+  const commands::Output commit_output = command->output();
+  keymap::CommandSequence remaining(sequence.begin() + 1, sequence.end());
+  return ExecuteCommandSequenceWithInitialOutput(remaining, &commit_output,
+                                                 command);
 }
 
 bool Session::Commit(commands::Command* command) {

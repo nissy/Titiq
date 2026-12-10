@@ -472,6 +472,9 @@ class Session {
   uint32_t zenz_live_generation_ = 0;
   // The scorer said it does not answer checks.
   bool zenz_verify_unsupported_ = false;
+  // The client said the input is a password's: the Mac does under Secure
+  // Event Input.  Taken from the last command that sent a context.
+  bool zenz_password_input_ = false;
   PendingZenzLiveCorrection pending_zenz_live_;
 
   // Whether a fix's conversion may be taken: not if it makes a change the
@@ -684,6 +687,32 @@ class Session {
   // segments and candidates works on the checked text.  False when Mozc
   // cannot write the fix (then Mozc's live text, which Zenz checked).
   bool PromoteVisibleZenzFixToConversion();
+  // A key that commits (a segment, or before a space) while Zenz's fix is
+  // shown that Mozc cannot write: the shown text is committed as Enter
+  // does, then the space.  False for the other keys.
+  bool CommitShownZenzFixForKey(keymap::ConversionState::Commands key_command,
+                                const keymap::CommandSequence& sequence,
+                                commands::Command* command);
+  // The live conversion becomes an ordinary conversion of the checked text,
+  // as the conversion keys make it.
+  void PromoteLiveConversionForConversionCommand();
+  // The one decision whether Zenz works on this input at all: not in a
+  // password field (the composer's type, or the client's context).  Neither
+  // checks, nor continuations, nor the text before, nor turn-downs read or
+  // written.  Mozc's own input is not changed by it.
+  bool IsZenzAllowedForInput() const;
+  // Zenz is checking and its fix is not on screen yet (live: no fix shown;
+  // Space: the conversion is being checked).
+  bool IsZenzFixUnseen() const;
+  // A turn-down is kept only of a fix the user saw: when the fix was not on
+  // screen before the operation (`fix_unseen`), only while it is now.
+  void ForgetZenzTurnDownNotSeen(bool fix_unseen);
+  // Takes the field's type from the context the client sent, if any.
+  void NoteZenzInputField(const commands::Input& input);
+  // The turned-down changes and the continuation feedback may be read /
+  // written here.
+  bool CanReadZenzMemory() const;
+  bool CanWriteZenzMemory() const;
   // Waits for the running check's answer until `wait_end`; true when it is
   // there.
   bool WaitForZenzCheckAnswer(absl::Time wait_end);
