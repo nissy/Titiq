@@ -150,6 +150,11 @@ class ZenzLiveCorrector {
   // Returns the latest result only if its generation matches.
   std::optional<ZenzLiveResponse> TakeResult(uint32_t generation);
 
+  // Waits until a result is there to take, or until `deadline`, or until the
+  // request is cancelled or superseded. True when there is a result for
+  // `generation` (TakeResult() then returns it).
+  bool WaitForResult(uint32_t generation, absl::Time deadline);
+
  private:
   void WorkerLoop();
 
@@ -157,6 +162,8 @@ class ZenzLiveCorrector {
 
   std::mutex mu_;
   std::condition_variable cv_;
+  // Signalled when a result is published or the request is dropped.
+  std::condition_variable result_cv_;
 
   bool started_ = false;
   bool stop_ = false;

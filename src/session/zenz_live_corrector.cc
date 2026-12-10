@@ -1,5 +1,7 @@
 #include "session/zenz_live_corrector.h"
 
+#include "absl/time/clock.h"
+
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -42,6 +44,7 @@ void ZenzLiveCorrector::Stop() {
     latest_result_.reset();
   }
   cv_.notify_all();
+  result_cv_.notify_all();
 
   if (worker_.joinable()) {
     worker_.join();
@@ -66,6 +69,7 @@ void ZenzLiveCorrector::Submit(ZenzLiveRequest request) {
     latest_result_.reset();
   }
   cv_.notify_one();
+  result_cv_.notify_all();
 }
 
 void ZenzLiveCorrector::CancelPending() {
@@ -76,6 +80,22 @@ void ZenzLiveCorrector::CancelPending() {
   }
   latest_request_.reset();
   latest_result_.reset();
+  result_cv_.notify_all();
+}
+
+bool ZenzLiveCorrector::WaitForResult(const uint32_t generation,
+                                      const absl::Time deadline) {
+  std::unique_lock<std::mutex> lock(mu_);
+  const uint64_t epoch = request_epoch_;
+  const auto ready = [&] {
+    return stop_ || request_epoch_ != epoch || latest_result_.has_value();
+  };
+  const absl::Duration left = deadline - absl::Now();
+  if (left > absl::ZeroDuration()) {
+    result_cv_.wait_for(lock, absl::ToChronoNanoseconds(left), ready);
+  }
+  return !stop_ && latest_result_.has_value() &&
+         latest_result_->generation == generation;
 }
 
 std::optional<ZenzLiveResponse> ZenzLiveCorrector::TakeResult(
@@ -144,6 +164,7 @@ void ZenzLiveCorrector::WorkerLoop() {
         latest_result_ = std::move(response);
       }
     }
+    result_cv_.notify_all();
   }
 }
 

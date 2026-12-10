@@ -678,6 +678,9 @@ class Session {
   // The held display stays: what it was built from becomes the live
   // conversion's again.
   void RestoreHeldLiveConversionDisplay();
+  // A commit while Zenz checks the live text waits for the check (at most
+  // until the held display would give way) and commits what it shows.
+  void SettleHeldZenzCheckBeforeCommit();
   bool MaybeScheduleLiveConversion(
       mozc::commands::Command* command,
       PassiveSuggestionSnapshot* held_suggestion = nullptr);

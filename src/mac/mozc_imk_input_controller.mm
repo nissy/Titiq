@@ -976,12 +976,16 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     DLOG(INFO) << "Nothing is committed.";
     return;
   }
-  [self commitText:[[composedString_ string] UTF8String] client:sender];
-
   SessionCommand command;
   Output output;
   command.set_type(SessionCommand::SUBMIT);
-  mozcClient_->SendCommand(command, &output);
+  // The converter commits what it would show: while Zenz checks the live
+  // text, the checked text, as Enter does. Without an answer, what is shown.
+  if (mozcClient_->SendCommand(command, &output) && output.has_result()) {
+    [self commitText:output.result().value().c_str() client:sender];
+  } else {
+    [self commitText:[[composedString_ string] UTF8String] client:sender];
+  }
   [self clearCandidates];
   [self updateComposedString:nullptr];
 }

@@ -51,6 +51,7 @@
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "base/clock.h"
 #include "base/util.h"
@@ -3351,6 +3352,11 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
         key_command == keymap::ConversionState::CANCEL &&
         !specialized_override) {
       return Backspace(command);
+    }
+
+    // Enter while Zenz checks the live text waits for the check first.
+    if (key_command == keymap::ConversionState::COMMIT) {
+      SettleHeldZenzCheckBeforeCommit();
     }
 
     // If a zenz correction is visible, Enter should commit the zenz value
@@ -7691,7 +7697,43 @@ bool Session::CommitInternal(commands::Command* command,
   return true;
 }
 
+void Session::SettleHeldZenzCheckBeforeCommit() {
+  if (!held_live_conversion_display_.has_value() ||
+      !pending_zenz_live_.pending) {
+    return;
+  }
+  // The commit waits for the check, as the display does: at most until the
+  // held display would give way to Mozc's text.
+  const absl::Duration left =
+      absl::Milliseconds(kZenzLiveHoldMaxMsec) -
+      (Clock::GetAbslTime() - held_live_conversion_display_->since);
+  const absl::Time deadline =
+      absl::Now() + std::max(left, absl::ZeroDuration());
+  ZenzDebugOutput("[zenz] commit waits for the check");
+  while (held_live_conversion_display_.has_value() &&
+         pending_zenz_live_.pending) {
+    if (zenz_live_corrector_ != nullptr && pending_zenz_live_.submitted) {
+      zenz_live_corrector_->WaitForResult(pending_zenz_live_.generation,
+                                          deadline);
+    }
+    commands::Command scratch;
+    AdvancePendingZenzLiveCorrection(&scratch,
+                                     /*refresh_output_on_submit=*/false);
+    if (held_live_conversion_display_.has_value() &&
+        pending_zenz_live_.pending && absl::Now() >= deadline) {
+      ZenzDebugOutput("[zenz] commit waited too long: Mozc's text");
+      CancelPendingZenzLiveCorrection();
+      commands::Command stopped;
+      OutputCurrentLiveConversionAfterZenzStop(&stopped,
+                                               "zenz_hold_timeout_on_commit");
+      break;
+    }
+  }
+  held_live_conversion_display_.reset();
+}
+
 bool Session::Commit(commands::Command* command) {
+  SettleHeldZenzCheckBeforeCommit();
   if (CommitZenzLiveCorrectionResult(command)) {
     return true;
   }

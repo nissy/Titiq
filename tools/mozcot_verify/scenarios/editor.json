@@ -571,6 +571,21 @@
     ]
   },
   {
+    "name": "zenz_enter_while_checking_commits_the_checked_text",
+    "description": "Enter while Zenz checks the live text (the previous display shown) waits for the check and commits the text it checked, not Mozc's text that was never shown; the keys typed right after Enter all arrive, after the commit. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"type": "katagakoru", "fast": true},
+      {"pause": 0.24},
+      {"key": "Enter", "fast": true},
+      {"type": "kyou", "fast": true},
+      {"wait_zenz": 15},
+      {"check": {"text": "肩がこる今日", "marked": "今日"}, "label": "committed the checked text, keys after it arrive"},
+      {"key": "Enter"}
+    ]
+  },
+  {
     "name": "zenz_verify_fixes_live_text",
     "description": "Zenz checks Mozc's live conversion and fixes it along Mozc's own paths: 方がこる becomes 肩がこる in the live text; Space brings back Mozc's text, as with Zenz's own text; Enter commits what is shown. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],
