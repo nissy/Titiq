@@ -87,14 +87,31 @@ class LlamaVerifier final {
                 std::string* text, LlamaVerifierStats* stats,
                 std::string* error);
 
-  // Drops the first `chars` characters of the text before the reading (the
-  // part after U+EE02 at the start of `prompt`, up to the next marker).
-  // Returns false when there is nothing left to drop.
-  static bool DropContextFront(size_t chars, std::string* prompt);
+  // A prompt too long for the window gives way, a level at a time, until
+  // it and the sentence fit. First the text before the reading (after U+EE02
+  // at the start, up to the next marker) drops its front, kContextDropStepChars
+  // characters a level, counted from the start of that text, so the front
+  // stays the same while the reading grows and the evaluated prompt is used
+  // again from key to key. Then the conditions are left out, whole, one a
+  // level: settings, style, profile, topic. The reading and the sentence
+  // never give way.
+  static constexpr size_t kContextDropStepChars = 64;
+  // The levels `prompt` has: the last leaves no context and no conditions.
+  static size_t PromptLevels(std::string_view prompt);
+  // `prompt` at `level` (0: as it is). False past PromptLevels().
+  static bool ShortenPrompt(std::string_view prompt, size_t level,
+                            std::string* shortened);
+  // Tokenizes `prompt` at the fewest levels that keep it to `budget` tokens.
+  // Fails with "verifier_too_long" when even the last level is over.
+  static bool FitPrompt(
+      std::string_view prompt, size_t budget,
+      const std::function<bool(std::string_view, std::vector<int32_t>*)>&
+          tokenize,
+      std::vector<int32_t>* tokens, std::string* error);
 
  private:
-  // Tokenizes `prompt`, dropping the front of its context while the prompt
-  // and `reserved` more tokens would not fit in the window.
+  // Tokenizes `prompt` shortened (FitPrompt()) so that it and `reserved`
+  // more tokens fit in the window.
   bool TokenizeToFit(std::string_view prompt, size_t reserved,
                      std::vector<int32_t>* tokens, std::string* error) const;
   bool LoadOn(bool gpu, std::string* error);

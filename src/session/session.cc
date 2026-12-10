@@ -606,10 +606,12 @@ bool StartsWithString(absl::string_view text, absl::string_view prefix) {
 // The longest reading and text Zenz checks, by characters (a token is about
 // one character).  The scorer answers for at most 255 tokens of sentence
 // (kMaxZenzTokenInfoTokens with the end), and fits the prompt and the
-// sentence in its 512-token window by shortening the text before the reading
-// (the context), counting real tokens; the conditions (profile, topic,
-// style) are at most 64 characters each.  248 characters of sentence leave
-// room for the 192-character reading and those.
+// sentence in its 512-token window, counting real tokens: first the text
+// before the reading (the context) gives way from its start, then the
+// conditions (at most 64 characters each) are left out, whole: settings,
+// style, profile, topic.  The reading and the sentence never give way: only
+// when they alone are over the window is the check skipped (192 + 248
+// characters and the markers fit in it).
 constexpr size_t kMaxZenzVerifyKeyChars = 192;
 constexpr size_t kMaxZenzVerifyValueChars = 248;
 // The longest committed text whose continuation Zenz is asked for.

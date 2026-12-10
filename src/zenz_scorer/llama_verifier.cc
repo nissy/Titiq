@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cerrno>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -395,37 +396,123 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
   return true;
 }
 
-bool LlamaVerifier::DropContextFront(const size_t chars, std::string* prompt) {
-  constexpr std::string_view kContextBegin = "\xEE\xB8\x82";  // U+EE02
-  if (chars == 0 || !std::string_view(*prompt).starts_with(kContextBegin)) {
-    return false;
+namespace {
+
+// Markers are U+EE00..U+EE0F: EE B8 80..8F in UTF-8.
+bool IsMarkerAt(std::string_view text, size_t i) {
+  return static_cast<unsigned char>(text[i]) == 0xEE && i + 2 < text.size() &&
+         static_cast<unsigned char>(text[i + 1]) == 0xB8 &&
+         (static_cast<unsigned char>(text[i + 2]) & 0xF0) == 0x80;
+}
+
+size_t NextMarker(std::string_view text, size_t from) {
+  for (size_t i = from; i < text.size(); ++i) {
+    if (IsMarkerAt(text, i)) {
+      return i;
+    }
   }
-  // Markers are U+EE00..U+EE0F: EE B8 80..8F in UTF-8.
-  size_t end = kContextBegin.size();
-  size_t cut = end;
-  size_t dropped = 0;
-  while (end < prompt->size()) {
-    const unsigned char lead = static_cast<unsigned char>((*prompt)[end]);
-    if (lead == 0xEE && end + 2 < prompt->size() &&
-        static_cast<unsigned char>((*prompt)[end + 1]) == 0xB8 &&
-        (static_cast<unsigned char>((*prompt)[end + 2]) & 0xF0) == 0x80) {
+  return text.size();
+}
+
+// The conditions, in the order they give way. The check judges the words of
+// a sentence for its reading: settings (notation) and style (how sentences
+// end) say least about that, the topic most (it picks among words of the
+// same reading), the profile in between.
+constexpr unsigned char kConditionDropOrder[] = {
+    0x86,  // U+EE06 settings
+    0x85,  // U+EE05 style
+    0x83,  // U+EE03 profile
+    0x84,  // U+EE04 topic
+};
+
+// The characters of the context (after U+EE02 at the start, to the next
+// marker), and the bytes where it starts and ends.
+size_t ContextChars(std::string_view prompt, size_t* begin, size_t* end) {
+  constexpr std::string_view kContextBegin = "\xEE\xB8\x82";  // U+EE02
+  *begin = *end = 0;
+  if (!prompt.starts_with(kContextBegin)) {
+    return 0;
+  }
+  *begin = kContextBegin.size();
+  *end = NextMarker(prompt, *begin);
+  return CountChars(prompt.substr(*begin, *end - *begin));
+}
+
+size_t ContextLevels(std::string_view prompt) {
+  size_t begin, end;
+  const size_t chars = ContextChars(prompt, &begin, &end);
+  return (chars + LlamaVerifier::kContextDropStepChars - 1) /
+         LlamaVerifier::kContextDropStepChars;
+}
+
+}  // namespace
+
+size_t LlamaVerifier::PromptLevels(std::string_view prompt) {
+  size_t conditions = 0;
+  for (size_t i = 0; i < prompt.size(); ++i) {
+    if (!IsMarkerAt(prompt, i)) {
+      continue;
+    }
+    const unsigned char mark = static_cast<unsigned char>(prompt[i + 2]);
+    if (mark == 0x80) {
       break;
     }
-    const size_t length = lead < 0x80   ? 1
-                          : lead < 0xE0 ? 2
-                          : lead < 0xF0 ? 3
-                                        : 4;
-    end = std::min(prompt->size(), end + length);
-    if (dropped < chars) {
-      ++dropped;
-      cut = end;
+    conditions += std::find(std::begin(kConditionDropOrder),
+                            std::end(kConditionDropOrder),
+                            mark) != std::end(kConditionDropOrder);
+  }
+  return ContextLevels(prompt) + conditions;
+}
+
+bool LlamaVerifier::ShortenPrompt(std::string_view prompt, size_t level,
+                                  std::string* shortened) {
+  *shortened = std::string(prompt);
+  if (level == 0) {
+    return true;
+  }
+  size_t context_begin, context_end;
+  ContextChars(prompt, &context_begin, &context_end);
+  // Levels 1..context_levels drop the context front a whole step at a time,
+  // counted from where the context starts; the last one drops all of it.
+  const size_t context_levels = ContextLevels(prompt);
+  const size_t drop_chars =
+      std::min(level, context_levels) * kContextDropStepChars;
+  size_t cut = context_begin, dropped = 0;
+  while (cut < context_end && dropped < drop_chars) {
+    const unsigned char lead = static_cast<unsigned char>(prompt[cut]);
+    cut += lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+    ++dropped;
+  }
+  cut = std::min(cut, context_end);
+  shortened->erase(context_begin, cut - context_begin);
+  if (level <= context_levels) {
+    return true;
+  }
+  // The levels after leave out the conditions, whole, one more each level,
+  // in kConditionDropOrder (those the prompt has).
+  size_t conditions = level - context_levels;
+  for (const unsigned char kind : kConditionDropOrder) {
+    if (conditions == 0) {
+      break;
+    }
+    // Conditions come before the reading (U+EE00).
+    for (size_t i = 0; i < shortened->size(); ++i) {
+      if (!IsMarkerAt(*shortened, i)) {
+        continue;
+      }
+      const unsigned char mark = static_cast<unsigned char>((*shortened)[i + 2]);
+      if (mark == 0x80) {
+        break;
+      }
+      if (mark == kind) {
+        const size_t end = NextMarker(*shortened, i + 3);
+        shortened->erase(i, end - i);
+        --conditions;
+        break;
+      }
     }
   }
-  if (cut == kContextBegin.size()) {
-    return false;
-  }
-  prompt->erase(kContextBegin.size(), cut - kContextBegin.size());
-  return true;
+  return conditions == 0;
 }
 
 bool LlamaVerifier::TokenizeToFit(std::string_view prompt,
@@ -433,21 +520,66 @@ bool LlamaVerifier::TokenizeToFit(std::string_view prompt,
                                   std::vector<int32_t>* tokens,
                                   std::string* error) const {
   const size_t window = static_cast<size_t>(options_.context_size);
-  std::string fitted(prompt);
-  while (true) {
-    if (!Tokenize(fitted, true, tokens) || tokens->empty()) {
-      *error = "verifier_tokenize_failed";
+  return FitPrompt(
+      prompt, reserved > window ? 0 : window - reserved,
+      [this](std::string_view text, std::vector<int32_t>* out) {
+        return Tokenize(text, true, out) && !out->empty();
+      },
+      tokens, error);
+}
+
+bool LlamaVerifier::FitPrompt(
+    std::string_view prompt, const size_t budget,
+    const std::function<bool(std::string_view, std::vector<int32_t>*)>&
+        tokenize,
+    std::vector<int32_t>* tokens, std::string* error) {
+  std::string shortened;
+  bool failed = false;
+  // Whether the prompt at `level` fits; its tokens in `out`.
+  const auto fits = [&](size_t level, std::vector<int32_t>* out) {
+    ShortenPrompt(prompt, level, &shortened);
+    if (!tokenize(shortened, out)) {
+      failed = true;
       return false;
     }
-    if (tokens->size() + reserved <= window) {
-      return true;
-    }
-    // About a character a token: drop as many as are over, at least one.
-    if (!DropContextFront(tokens->size() + reserved - window, &fitted)) {
-      *error = "verifier_too_long";
-      return false;
+    return out->size() <= budget;
+  };
+  // Most prompts fit as they are.
+  if (fits(0, tokens)) {
+    return true;
+  }
+  if (failed) {
+    *error = "verifier_tokenize_failed";
+    return false;
+  }
+  const size_t last = PromptLevels(prompt);
+  std::vector<int32_t> candidate;
+  if (last == 0 || !fits(last, &candidate)) {
+    // The reading and the sentence alone are over.
+    *error = "verifier_too_long";
+    return false;
+  }
+  // The fewest levels that fit (shorter at each level), searched in halves.
+  // The levels are fixed steps from the start of the context, so a prompt
+  // that grows at the reading keeps the same front from key to key, and what
+  // was evaluated is used again; a level more is needed only every step's
+  // worth of tokens.
+  *tokens = candidate;
+  size_t low = 0, high = last;  // `low` is over, `high` fits.
+  while (high - low > 1) {
+    const size_t middle = low + (high - low) / 2;
+    if (fits(middle, &candidate)) {
+      high = middle;
+      *tokens = candidate;
+    } else {
+      low = middle;
     }
   }
+  if (failed) {
+    *error = "verifier_tokenize_failed";
+    return false;
+  }
+  return true;
 }
 
 bool LlamaVerifier::Verify(std::string_view prompt, std::string_view target,
