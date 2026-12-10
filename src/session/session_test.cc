@@ -15693,6 +15693,56 @@ TEST_F(SessionTest, DirectCommitAfterCustomRomajiPunctuationRespectsConfig) {
   }
 }
 
+// The middle-dot direct-commit key follows the symbol method, with live
+// conversion shown at once (no delay): where / types ・, it commits the live
+// text with ・; where / types /, it is typed into the reading.
+TEST_F(SessionTest, LiveConversionMiddleDotSlashTriggerFollowsSymbolMethod) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Segments kyou;
+  Segment* kyou_segment = kyou.add_segment();
+  kyou_segment->set_key("きょうは");
+  converter::Candidate* kyou_candidate = kyou_segment->add_candidate();
+  kyou_candidate->key = kyou_candidate->content_key = "きょうは";
+  kyou_candidate->value = kyou_candidate->content_value = "今日は";
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(kyou), Return(true)));
+  for (const bool middle_dot : {true, false}) {
+    SCOPED_TRACE(middle_dot);
+    Session session(engine);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_live_conversion(true);
+    config.set_live_conversion_min_key_length(1);
+    config.set_use_direct_commit(true);
+    config.set_symbol_method(middle_dot
+                                 ? config::Config::CORNER_BRACKET_MIDDLE_DOT
+                                 : config::Config::SQUARE_BRACKET_SLASH);
+    config.set_direct_commit_key(config::Config::DIRECT_COMMIT_MIDDLE_DOT);
+    session.SetConfig(config);
+    auto table = std::make_shared<composer::Table>();
+    table->InitializeWithRequestAndConfig(
+        commands::Request::default_instance(), config);
+    session.SetTable(table);
+
+    commands::Command command;
+    InsertCharacterChars("kyouha", &session, &command);
+    // Shown at once, with no delay.
+    EXPECT_FALSE(command.output().has_callback());
+    command.Clear();
+    ASSERT_TRUE(SendKey("/", &session, &command));
+    if (middle_dot) {
+      EXPECT_RESULT("今日は・", command);
+      EXPECT_FALSE(command.output().has_preedit());
+      EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+    } else {
+      EXPECT_FALSE(command.output().has_result());
+      EXPECT_TRUE(command.output().has_preedit());
+    }
+  }
+}
+
 TEST_F(SessionTest, InputSpaceWithKatakanaMode) {
   // This is a unittest against http://b/3203944.
   // Input mode should not be changed when a space key is typed.
@@ -20361,6 +20411,7 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
   enum class Check { kNone, kLive, kSpace };
   enum class Op {
     kEnter,
+    kShiftLetter,       // Commits first, then types the letter.
     kImeOffKey,
     kRightArrow,
     kEscape,
@@ -20384,6 +20435,7 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
   const Case kCases[] = {
       // Live conversion on, while the live text is checked.
       {Check::kLive, Op::kEnter, {"愛うえお", ""}},
+      {Check::kLive, Op::kShiftLetter, {"愛うえお", ""}},
       {Check::kLive, Op::kImeOffKey, {"愛うえお", ""}},
       {Check::kLive, Op::kSubmitCommand, {"愛うえお", ""}},
       {Check::kLive, Op::kTurnOffCommand, {"愛うえお", ""}},
@@ -20392,6 +20444,7 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       {Check::kLive, Op::kLetter, {"", ""}},
       // Live conversion off, while Space's conversion is checked.
       {Check::kSpace, Op::kEnter, {"愛うえお", ""}},
+      {Check::kSpace, Op::kShiftLetter, {"愛うえお", ""}},
       {Check::kSpace, Op::kImeOffKey, {"愛うえお", ""}},
       {Check::kSpace, Op::kSubmitCommand, {"愛うえお", ""}},
       {Check::kSpace, Op::kTurnOffCommand, {"愛うえお", ""}},
@@ -20415,6 +20468,7 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
     const bool live = test_case.check == Check::kLive;
     config.set_use_live_conversion(live);
     config.set_use_zenz_live_correction(true);
+    config.set_shift_key_mode_switch(config::Config::ASCII_INPUT_MODE);
     session.SetConfig(config);
     Segments mozc;
     SetAiueo(&mozc);
@@ -20461,6 +20515,11 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
     switch (test_case.op) {
       case Op::kEnter:
         ASSERT_TRUE(send_key(commands::KeyEvent::ENTER));
+        break;
+      case Op::kShiftLetter:
+        command.mutable_input()->set_type(commands::Input::SEND_KEY);
+        command.mutable_input()->mutable_key()->set_key_code('A');
+        ASSERT_TRUE(session.SendKey(&command));
         break;
       case Op::kImeOffKey:
         ASSERT_TRUE(send_key(commands::KeyEvent::OFF));
