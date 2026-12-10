@@ -46,6 +46,7 @@
 #include "composer/composer.h"
 #include "composer/table.h"
 #include "engine/engine_interface.h"
+#include "engine/zenz_rejection_store.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "session/ime_context.h"
@@ -419,6 +420,37 @@ class Session {
   std::optional<PendingLiveConversionPresentation>
       pending_live_conversion_presentation_;
 
+  // Live conversion's new text waits for Zenz's check before it is shown;
+  // until then the display before it stays (typed keys still show at once).
+  // Set while that check runs.
+  struct HeldLiveConversionDisplay {
+    // What stays on the screen.
+    commands::Preedit preedit;
+    absl::Time since;
+    // What that display was built from, put back when the check is dropped
+    // before its text is shown.
+    std::optional<PendingLiveConversionPresentation> presentation;
+    std::string key;
+    std::string raw_preedit;
+    std::string value;
+    commands::Preedit preedit_output;
+  };
+  std::optional<HeldLiveConversionDisplay> held_live_conversion_display_;
+
+  // A text and Zenz's changes to Mozc's text that the next commit of exactly
+  // that text decides on.
+  struct ZenzRejectionCandidate {
+    std::string value;
+    std::vector<engine::ZenzChange> changes;
+  };
+  // Space brought back Mozc's text (`value`) from Zenz's fix.
+  std::optional<ZenzRejectionCandidate> zenz_rejection_reverted_;
+  // A fix (`value`, Zenz's text) not shown because it was turned down.
+  std::optional<ZenzRejectionCandidate> zenz_rejection_withheld_;
+  // What the last commit did to the turned-down changes, for its Undo.
+  std::vector<engine::ZenzChange> zenz_rejections_added_;
+  std::vector<engine::ZenzChange> zenz_rejections_removed_;
+
   // User-dictionary surfaces selected by the latest normal live conversion.
   // Zenz live correction may improve the surrounding sentence, but these
   // surfaces must be preserved or safely repaired before adoption.
@@ -637,9 +669,15 @@ class Session {
 
   // Live conversion.
   bool MaybeStartLiveConversion(mozc::commands::Command* command);
+  // hold_for_zenz: when Zenz checks the new text, keep the display that is
+  // on the screen until the check ends (the delayed live conversion, whose
+  // display before it is the pending one).
   bool MaybeStartLiveConversionInternal(
       mozc::commands::Command* command,
-      PassiveSuggestionSnapshot* held_suggestion);
+      PassiveSuggestionSnapshot* held_suggestion, bool hold_for_zenz = false);
+  // The held display stays: what it was built from becomes the live
+  // conversion's again.
+  void RestoreHeldLiveConversionDisplay();
   bool MaybeScheduleLiveConversion(
       mozc::commands::Command* command,
       PassiveSuggestionSnapshot* held_suggestion = nullptr);
@@ -719,6 +757,12 @@ class Session {
   // out with the commit of that text. Called with the output of every key
   // and command.
   void UpdateZenzContinuation(mozc::commands::Command* command);
+  // After a commit: turns down Zenz's changes when the user committed Mozc's
+  // text that Space brought back, and takes a turn-down back when the user
+  // committed Zenz's text that was not shown because of it.
+  void UpdateZenzRejections(const mozc::commands::Command& command);
+  // Undo of a commit takes back what it did to the turned-down changes.
+  void UndoZenzRejections();
   bool RecordZenzContinuationFeedback(mozc::commands::Command* command);
   bool ApplyZenzLiveCorrectionResult(
       const ZenzLiveResponse& response,

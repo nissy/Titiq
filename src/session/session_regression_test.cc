@@ -501,6 +501,8 @@ TEST_F(SessionRegressionTest,
   config::Config config = config::ConfigHandler::GetCopiedConfig();
   config.set_use_live_conversion(true);
   config.set_live_conversion_delay_msec(228);
+  // Live conversion alone: with Zenz, its text waits for the check.
+  config.set_use_zenz_live_correction(false);
   session_->SetConfig(config);
 
   commands::Command command;
@@ -615,6 +617,8 @@ TEST_F(SessionRegressionTest,
   config::Config config = config::ConfigHandler::GetCopiedConfig();
   config.set_use_live_conversion(true);
   config.set_live_conversion_delay_msec(228);
+  // Live conversion alone: with Zenz, its text waits for the check.
+  config.set_use_zenz_live_correction(false);
   session_->SetConfig(config);
 
   commands::Command command;

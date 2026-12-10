@@ -512,6 +512,65 @@
     ]
   },
   {
+    "name": "zenz_live_text_waits_for_the_check",
+    "description": "Live conversion shows only text Zenz has checked: Mozc's 方がこる is never shown on the way to 肩がこる, and a text Zenz agrees with (今日はいい天気) is shown as Mozc wrote it. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"type": "katagakoru"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "肩がこる", "never_marked": "方がこる"}, "label": "checked text only"},
+      {"key": "Enter"},
+      {"check": {"text_suffix": "肩がこる"}, "label": "committed"},
+      {"type": "kyouhaiitenki"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "今日はいい天気"}, "label": "Mozc's text when Zenz agrees"},
+      {"key": "Enter"}
+    ]
+  },
+  {
+    "name": "zenz_live_text_keys_while_checking",
+    "description": "Keys typed after a checked live text show at once on it and none is lost: かたが is checked as 方が, こる follows it as typed, and the whole is checked again into 肩がこる. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"type": "kataga", "fast": true},
+      {"pause": 0.19},
+      {"type": "koru", "fast": true},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "肩がこる", "marked_seen": "方がこ"}, "label": "after the keys"},
+      {"key": "Enter"},
+      {"check": {"text_suffix": "肩がこる"}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_turned_down_change_is_not_made_again",
+    "description": "Space brings back Mozc's 方がこる from Zenz's 肩がこる, and Enter commits it as it is: Zenz does not make that change again, in another sentence too (最近方がこる), with other text before it. Without the turn-down Zenz makes it there (最近肩がこる). Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"insert": "今日は朝から晴れていて、駅までの道を歩きながら次の旅行の計画を考えていた。\n"},
+      {"type": "saikinnkatagakoru"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "最近肩がこる"}, "label": "before the turn-down"},
+      {"key": "Escape"},
+      {"key": "Escape"},
+      {"type": "katagakoru"},
+      {"wait_zenz": 15},
+      {"check": {"marked": "肩がこる"}, "label": "Zenz's fix"},
+      {"key": "Space"},
+      {"check": {"marked": "方がこる"}, "label": "Space brings back Mozc"},
+      {"key": "Enter"},
+      {"check": {"text_suffix": "方がこる"}, "label": "committed as it is"},
+      {"key": "Enter"},
+      {"insert": "今日は朝から晴れていて、駅までの道を歩きながら次の旅行の計画を考えていた。\n"},
+      {"type": "saikinnkatagakoru"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "最近方がこる", "never_marked": "最近肩がこる"}, "label": "not made again in another sentence"},
+      {"key": "Enter"}
+    ]
+  },
+  {
     "name": "zenz_verify_fixes_live_text",
     "description": "Zenz checks Mozc's live conversion and fixes it along Mozc's own paths: 方がこる becomes 肩がこる in the live text; Space brings back Mozc's text, as with Zenz's own text; Enter commits what is shown. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],

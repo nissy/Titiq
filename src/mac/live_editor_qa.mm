@@ -187,6 +187,10 @@ static bool g_silent_client = false;
 // --manual: the editor takes the keys typed into it (see RunManual).
 static bool g_manual = false;
 
+// Every composition the app was given since the last check, to tell what
+// was shown on the way and not only at the end.
+std::vector<std::string> g_marked_seen;
+
 @interface QAView : NSTextView
 @end
 
@@ -223,6 +227,8 @@ static bool g_manual = false;
 }
 // The calls the input controller makes, as an app would receive them.
 - (void)setMarkedText:(id)text selectedRange:(NSRange)r replacementRange:(NSRange)replacement {
+  g_marked_seen.push_back(
+      Str([text isKindOfClass:NSAttributedString.class] ? [text string] : text));
   g_log << "  > setMarkedText \""
         << Str([text isKindOfClass:NSAttributedString.class] ? [text string] : text)
         << "\" replace=" << Str(NSStringFromRange(replacement))
@@ -558,6 +564,18 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       Expect(text.ends_with(Str(v)), at + "text ends with " + Str(v), text);
     } else if (k == "marked") {
       Expect(marked == Str(v), at + "composition shows " + Str(v), marked);
+    } else if (k == "never_marked") {
+      // No composition since the last check showed it.
+      std::string seen;
+      for (const std::string &s : g_marked_seen) {
+        if (s == Str(v)) seen = s;
+      }
+      Expect(seen.empty(), at + "composition never showed " + Str(v), seen);
+    } else if (k == "marked_seen") {
+      // Some composition since the last check showed it.
+      bool found = false;
+      for (const std::string &s : g_marked_seen) found = found || s == Str(v);
+      Expect(found, at + "composition showed " + Str(v), "");
     } else if (k == "focused") {
       Expect(FocusedCandidate() == Str(v), at + "focused candidate is " + Str(v),
              FocusedCandidate());
@@ -747,6 +765,7 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       Expect(false, at + "unknown check " + k);
     }
   }
+  g_marked_seen.clear();
 }
 
 // Draws this process's own windows (editor, ruby, candidates, status) into one

@@ -61,6 +61,7 @@
 #include "engine/engine_converter_interface.h"
 #include "engine/engine_interface.h"
 #include "engine/pinned_candidate_store.h"
+#include "engine/zenz_rejection_store.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "session/ime_context.h"
@@ -234,6 +235,10 @@ constexpr uint32_t kDefaultZenzLiveCorrectionTimeoutMsec = 180;
 // How often the session asks for Zenz's answer while it waits: often, as a
 // check answers in a few milliseconds and asking costs next to nothing.
 constexpr uint32_t kDefaultZenzLiveCorrectionPollMsec = 4;
+// Live conversion's text waits this long at most for Zenz's check; past it
+// the scorer is taken as not answering and Mozc's text is shown. About twice
+// the longest check measured on the CPU alone (144 ms).
+constexpr uint32_t kZenzLiveHoldMaxMsec = 300;
 // Space with live conversion off waits this long at most for Zenz's check
 // before it shows Mozc's conversion, asking again every few milliseconds.
 constexpr uint32_t kZenzVerifyOnSpaceWaitMsec = 80;
@@ -2249,6 +2254,7 @@ bool Session::SendCommand(commands::Command* command) {
       break;
   }
   UpdateZenzContinuation(command);
+  UpdateZenzRejections(*command);
   if (context_->state() != ImeContext::CONVERSION) {
     live_conversion_active_ = false;
     // Space with live conversion off waits for Zenz in the composition.
@@ -2446,6 +2452,7 @@ bool Session::SendKey(commands::Command* command) {
   }
 
   UpdateZenzContinuation(command);
+  UpdateZenzRejections(*command);
   if (context_->state() != ImeContext::CONVERSION) {
     live_conversion_active_ = false;
     // Space with live conversion off waits for Zenz in the composition.
@@ -3859,6 +3866,7 @@ bool Session::Undo(commands::Command* command) {
   // must not leave the committed text visible with its learning deleted.
   DiscardPendingDirectCommitLearning(
       "undo_command_after_direct_commit_learning");
+  UndoZenzRejections();
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
   // Roll back converter learning only for commit paths that actually used the
@@ -4313,6 +4321,7 @@ void Session::ClearLiveConversionState() {
 }
 
 void Session::CancelLiveConversionForEditing() {
+  RestoreHeldLiveConversionDisplay();
   pending_live_conversion_presentation_.reset();
   CancelPendingLiveConversion();
   ClearZenzLiveCorrectionState();
@@ -4455,10 +4464,12 @@ bool Session::MaybeStartLiveConversion(commands::Command* command) {
 }
 
 bool Session::MaybeStartLiveConversionInternal(
-    commands::Command* command, PassiveSuggestionSnapshot* held_suggestion) {
+    commands::Command* command, PassiveSuggestionSnapshot* held_suggestion,
+    const bool hold_for_zenz) {
   if (!context_->GetConfig().use_live_conversion()) {
     return false;
   }
+  held_live_conversion_display_.reset();
 
   if (context_->state() != ImeContext::COMPOSITION) {
     return false;
@@ -4490,6 +4501,21 @@ bool Session::MaybeStartLiveConversionInternal(
   // source for the next pending-suffix display.
   const std::string live_conversion_preedit =
       context_->composer().GetStringForPreedit();
+
+  // The display on the screen now, to keep while Zenz checks the new text.
+  std::optional<HeldLiveConversionDisplay> held;
+  if (hold_for_zenz && context_->GetConfig().use_zenz_live_correction()) {
+    commands::Command shown;
+    if (OutputPendingLiveConversion(&shown) && shown.output().has_preedit()) {
+      held.emplace();
+      held->preedit = shown.output().preedit();
+      held->presentation = pending_live_conversion_presentation_;
+      held->key = live_conversion_key_;
+      held->raw_preedit = live_conversion_preedit_;
+      held->value = live_conversion_value_;
+      held->preedit_output = live_conversion_preedit_output_;
+    }
+  }
 
   // Delayed live-conversion callbacks are SEND_COMMAND inputs and may not carry
   // the same request_suggestion/context data as the original SEND_KEY input.
@@ -4656,8 +4682,29 @@ bool Session::MaybeStartLiveConversionInternal(
         command->mutable_output());
   }
 
-  MaybeScheduleZenzLiveCorrection(command);
+  if (MaybeScheduleZenzLiveCorrection(command) && held.has_value()) {
+    // Mozc's text is not shown before Zenz has checked it.
+    commands::Output* output = command->mutable_output();
+    *output->mutable_preedit() = held->preedit;
+    output->set_live_conversion_pending(true);
+    held->since = Clock::GetAbslTime();
+    held_live_conversion_display_ = std::move(held);
+    ZenzDebugOutput("[zenz] live text held");
+  }
   return true;
+}
+
+void Session::RestoreHeldLiveConversionDisplay() {
+  if (!held_live_conversion_display_.has_value()) {
+    return;
+  }
+  HeldLiveConversionDisplay held = std::move(*held_live_conversion_display_);
+  held_live_conversion_display_.reset();
+  pending_live_conversion_presentation_ = std::move(held.presentation);
+  live_conversion_key_ = std::move(held.key);
+  live_conversion_preedit_ = std::move(held.raw_preedit);
+  live_conversion_value_ = std::move(held.value);
+  live_conversion_preedit_output_ = std::move(held.preedit_output);
 }
 
 bool Session::OutputPendingLiveConversion(commands::Command* command) const {
@@ -5292,7 +5339,8 @@ bool Session::ApplyDelayedLiveConversion(commands::Command* command) {
     return true;
   }
 
-  return MaybeStartLiveConversion(command);
+  return MaybeStartLiveConversionInternal(command, /*held_suggestion=*/nullptr,
+                                          /*hold_for_zenz=*/true);
 }
 
 bool Session::HasVisibleZenzLiveCorrection() const {
@@ -5842,6 +5890,18 @@ bool Session::OutputCurrentLiveConversionWithZenzPending(
     commands::Command* command) {
   command->mutable_output()->set_consumed(true);
 
+  if (held_live_conversion_display_.has_value() && live_conversion_active_ &&
+      context_->state() == ImeContext::CONVERSION) {
+    Output(command);
+    commands::Output* output = command->mutable_output();
+    *output->mutable_preedit() = held_live_conversion_display_->preedit;
+    output->set_live_conversion(true);
+    output->set_live_conversion_pending(true);
+    output->set_zenz_live_correction_pending(true);
+    AttachCachedLiveConversionSuggestionCandidateWindow(output);
+    return true;
+  }
+
   if (live_conversion_active_ && context_->state() == ImeContext::CONVERSION) {
     Output(command);
 
@@ -5869,6 +5929,8 @@ bool Session::OutputCurrentLiveConversionAfterZenzStop(
     commands::Command* command,
     absl::string_view debug) {
   command->mutable_output()->set_consumed(true);
+  // Mozc's text is shown now: it stands.
+  held_live_conversion_display_.reset();
 
   if (live_conversion_active_ && context_->state() == ImeContext::CONVERSION) {
     Output(command);
@@ -5906,6 +5968,50 @@ ZenzLiveCorrector* Session::EnsureZenzLiveCorrector() {
         std::make_unique<ZenzLiveCorrector>(CreateZenzClient());
   }
   return zenz_live_corrector_.get();
+}
+
+void Session::UpdateZenzRejections(const commands::Command& command) {
+  if (!command.output().has_result()) {
+    if (context_->state() == ImeContext::PRECOMPOSITION) {
+      // The text was dropped, not committed.
+      zenz_rejection_reverted_.reset();
+      zenz_rejection_withheld_.reset();
+    }
+    return;
+  }
+  const std::string& committed = command.output().result().value();
+  zenz_rejections_added_.clear();
+  zenz_rejections_removed_.clear();
+  if (IsZenzPersistentPersonalizationContextAllowed(*context_)) {
+    engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
+    if (zenz_rejection_reverted_.has_value() &&
+        zenz_rejection_reverted_->value == committed) {
+      zenz_rejections_added_ = store.Add(zenz_rejection_reverted_->changes);
+      ZenzDebugOutput(absl::StrCat("[zenz] turned down changes=",
+                                   zenz_rejections_added_.size()));
+    }
+    if (zenz_rejection_withheld_.has_value() &&
+        zenz_rejection_withheld_->value == committed) {
+      zenz_rejections_removed_ =
+          store.Remove(zenz_rejection_withheld_->changes);
+      ZenzDebugOutput(absl::StrCat("[zenz] turn-down taken back changes=",
+                                   zenz_rejections_removed_.size()));
+    }
+  }
+  zenz_rejection_reverted_.reset();
+  zenz_rejection_withheld_.reset();
+}
+
+void Session::UndoZenzRejections() {
+  engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
+  if (!zenz_rejections_added_.empty()) {
+    store.Remove(zenz_rejections_added_);
+  }
+  if (!zenz_rejections_removed_.empty()) {
+    store.Add(zenz_rejections_removed_);
+  }
+  zenz_rejections_added_.clear();
+  zenz_rejections_removed_.clear();
 }
 
 void Session::UpdateZenzContinuation(commands::Command* command) {
@@ -6113,6 +6219,14 @@ bool Session::AdvancePendingZenzLiveCorrection(
       1, async_wait_msec / kDefaultZenzLiveCorrectionPollMsec + 2);
   const bool timed_out = now - pending_zenz_live_.issued_at >=
                          absl::Milliseconds(async_wait_msec);
+  if (held_live_conversion_display_.has_value() &&
+      now - held_live_conversion_display_->since >=
+          absl::Milliseconds(kZenzLiveHoldMaxMsec)) {
+    ZenzDebugOutput("[zenz] live text held too long: Mozc's text is shown");
+    CancelPendingZenzLiveCorrection();
+    return OutputCurrentLiveConversionAfterZenzStop(command,
+                                                    "zenz_hold_timeout");
+  }
 
   if (timed_out || pending_zenz_live_.poll_count >= max_poll_count) {
     const std::string reason =
@@ -6359,20 +6473,32 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
     keeps_user_words =
         keeps_user_words && absl::StrContains(fixer.sentence(), word);
   }
-  const bool fixed =
+  bool fixed =
       fixer.sentence() != pending_zenz_live_.mozc_value && keeps_user_words;
+  // A change the user turned down is not made again.
+  bool turned_down = false;
+  if (fixed && IsZenzPersistentPersonalizationContextAllowed(*context_)) {
+    std::vector<engine::ZenzChange> changes =
+        engine::DiffZenzFix(pending_zenz_live_.mozc_value, fixer.sentence());
+    if (engine::ZenzRejectionStore::Instance().ContainsAny(changes)) {
+      turned_down = true;
+      fixed = false;
+      zenz_rejection_withheld_ =
+          ZenzRejectionCandidate{fixer.sentence(), std::move(changes)};
+    }
+  }
+  const absl::string_view stop_reason =
+      turned_down        ? "zenz_verify_turned_down"
+      : keeps_user_words ? "zenz_verify_mozc_stands"
+                         : "zenz_verify_user_word_changed";
   if (pending_zenz_live_.space) {
-    return FinishZenzVerifyOnSpace(
-        command, fixed ? fixer.prefix() : "",
-        fixed              ? "zenz_verify_space_fixed"
-        : keeps_user_words ? "zenz_verify_mozc_stands"
-                           : "zenz_verify_user_word_changed");
+    return FinishZenzVerifyOnSpace(command, fixed ? fixer.prefix() : "",
+                                   fixed ? "zenz_verify_space_fixed"
+                                         : stop_reason);
   }
   if (!fixed) {
     CancelPendingZenzLiveCorrection();
-    return OutputCurrentLiveConversionAfterZenzStop(
-        command, keeps_user_words ? "zenz_verify_mozc_stands"
-                                  : "zenz_verify_user_word_changed");
+    return OutputCurrentLiveConversionAfterZenzStop(command, stop_reason);
   }
   // The confidence check is already part of the fix.
   ZenzLiveResponse response;
@@ -6522,6 +6648,7 @@ bool Session::OutputZenzLiveCorrection(
     absl::string_view value,
     commands::Command* command) {
   command->mutable_output()->set_consumed(true);
+  held_live_conversion_display_.reset();
 
   commands::Output* output = command->mutable_output();
   output->clear_candidate_window();
@@ -6573,6 +6700,13 @@ bool Session::RevertZenzLiveCorrectionToNormalConversion(
 
   const commands::Preedit live_preedit = live_conversion_preedit_output_;
   const std::string live_value = live_conversion_value_;
+
+  // Committed as it is, Mozc's text turns Zenz's changes down.
+  if (IsZenzPersistentPersonalizationContextAllowed(*context_)) {
+    zenz_rejection_reverted_ = ZenzRejectionCandidate{
+        zenz_live_mozc_value_,
+        engine::DiffZenzFix(zenz_live_mozc_value_, zenz_live_value_)};
+  }
 
   // Reverting the Zenz presentation does not inherently terminate live
   // composition: the live Mozc snapshot is kept.
@@ -7133,6 +7267,8 @@ bool Session::InsertCharacter(commands::Command* command) {
   // state. This is especially important after an adopted Zenz result: pending
   // romaji such as a trailing consonant must extend the Zenz surface, not the
   // hidden Mozc baseline.
+  // A check still running: its text was never shown, the held display was.
+  RestoreHeldLiveConversionDisplay();
   std::optional<PendingLiveConversionPresentation> continued_presentation =
       CapturePendingLiveConversionPresentationForContinuedInput();
   CancelLiveConversionForEditing();
