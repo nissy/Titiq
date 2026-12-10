@@ -154,9 +154,6 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_VARIABLE(pending_zenz_live_);
   PEER_VARIABLE(zenz_verify_unsupported_);
   PEER_VARIABLE(settled_zenz_check_output_);
-  PEER_VARIABLE(zenz_continuation_predictor_);
-  PEER_VARIABLE(zenz_offered_text_);
-  PEER_VARIABLE(zenz_offered_continuation_);
   PEER_METHOD(SettleZenzCheck);
   PEER_METHOD(OutputSettledZenzCheckIfNone);
   PEER_VARIABLE(pending_direct_commit_learning_);
@@ -21353,7 +21350,7 @@ TEST_F(SessionTest, ZenzCheckSettledTextShownWhenOperationGivesNone) {
 // Under the Mac's Secure Event Input the client sends the context as a
 // password field's (Context.input_field_type), not SWITCH_INPUT_FIELD_TYPE.
 // Zenz does nothing there: no check with live conversion on or off or on
-// reconversion, no continuation, no turn-down read or written.  Mozc's own
+// reconversion, no turn-down read or written.  Mozc's own
 // input (the composer's field type, live conversion) is as before.
 TEST_F(SessionTest, ZenzDoesNothingInPasswordContext) {
   enum class Scene { kLive, kSpace, kReconversion };
@@ -21370,7 +21367,6 @@ TEST_F(SessionTest, ZenzDoesNothingInPasswordContext) {
     config::ConfigHandler::GetDefaultConfig(&config);
     config.set_use_live_conversion(scene == Scene::kLive);
     config.set_use_zenz_live_correction(true);
-    config.set_use_zenz_continuation_prediction(true);
     session.SetConfig(config);
     Segments mozc;
     SetAiueo(&mozc);
@@ -21441,40 +21437,9 @@ TEST_F(SessionTest, ZenzDoesNothingInPasswordContext) {
     ASSERT_TRUE(session.SendKey(&command));
     EXPECT_EQ(command.output().result().value(), "あいうえお");
     EXPECT_FALSE(engine::ZenzRejectionStore::Instance().Contains(change));
-    // No continuation is asked for or offered.
-    EXPECT_FALSE(command.output().has_zenz_continuation());
-    EXPECT_EQ(session_peer.zenz_continuation_predictor_(), nullptr);
     EXPECT_EQ(calls->load(), 0);
   }
   engine::ZenzRejectionStore::Instance().Clear();
-}
-
-// A continuation taken went in without Mozc: the undo of the last commit
-// would delete the end of the continuation instead, so it is dropped.  One
-// declined never entered the text: that undo stays.
-TEST_F(SessionTest, ZenzContinuationFeedbackDropsTheUndoOfTheLastCommit) {
-  for (const bool accepted : {true, false}) {
-    SCOPED_TRACE(accepted);
-    MockEngine engine;
-    std::shared_ptr<MockConverter> converter =
-        CreateEngineConverterMock(&engine);
-    Session session(engine);
-    SessionTestPeer session_peer(session);
-    InitSessionToPrecomposition(&session);
-    SetUndoContext(&session, converter.get());
-    ASSERT_FALSE(session_peer.undo_contexts_().empty());
-
-    commands::Command command;
-    SetSendCommandCommand(commands::SessionCommand::ZENZ_CONTINUATION_FEEDBACK,
-                          &command);
-    command.mutable_input()->mutable_command()->set_zenz_continuation_accepted(
-        accepted);
-    ASSERT_TRUE(session.SendCommand(&command));
-    EXPECT_EQ(session_peer.undo_contexts_().empty(), accepted);
-    if (accepted) {
-      EXPECT_TRUE(TryUndoAndAssertDoNothing(&session));
-    }
-  }
 }
 
 // A check begun before the client says the field is a password's is dropped.
@@ -21665,7 +21630,6 @@ TEST_F(SessionTest, ZenzCheckDroppedWhenTheSettingIsTurnedOff) {
     config::ConfigHandler::GetDefaultConfig(&config);
     config.set_use_live_conversion(true);
     config.set_use_zenz_live_correction(true);
-    config.set_use_zenz_continuation_prediction(true);
     session.SetConfig(config);
     Segments mozc;
     SetAiueo(&mozc);
@@ -21717,7 +21681,6 @@ TEST_F(SessionTest, ZenzCheckDroppedWhenTheSettingIsTurnedOff) {
     session.SetConfig(config);
     EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
     EXPECT_TRUE(session_peer.zenz_live_value_().empty());
-    EXPECT_EQ(session_peer.zenz_continuation_predictor_(), nullptr);
     if (turn == Turn::kZenzOffAfterTheFix) {
       EXPECT_FALSE(session_peer.zenz_rejection_reverted_().has_value());
       EXPECT_TRUE(session_peer.zenz_rejection_withheld_().empty());
@@ -21832,8 +21795,7 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceKeptWhenAnotherSettingIsSavedInSuppressedAp
   ASSERT_TRUE(session.Convert(&command));
   ASSERT_TRUE(session_peer.pending_zenz_live_().space);
 
-  config.set_use_zenz_continuation_prediction(
-      !config.use_zenz_continuation_prediction());
+  config.set_suggestions_size(config.suggestions_size() + 1);
   session.SetConfig(config);
   EXPECT_TRUE(session_peer.pending_zenz_live_().pending);
   EXPECT_TRUE(session_peer.pending_zenz_live_().space);
@@ -21902,9 +21864,6 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
     // Space's check is over and the fix is shown as the conversion (live
     // conversion off).
     kSpaceShown,
-    // The text was committed and Zenz's continuation is offered after it
-    // (the ghost text).
-    kContinuation,
     // The live text is being checked, and the operation says the field is a
     // password's.
     kPassword,
@@ -21921,10 +21880,10 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
     kConfigLiveOff,
   };
   constexpr Check kChecks[] = {
-      Check::kLive,           Check::kLiveFixed,     Check::kLiveFixedNoPath,
-      Check::kSpace,          Check::kLiveNoPath,    Check::kSpaceShown,
-      Check::kContinuation,   Check::kPassword,      Check::kPasswordFixed,
-      Check::kLiveNoFix,      Check::kConfigZenzOff, Check::kConfigLiveOff};
+      Check::kLive,          Check::kLiveFixed,     Check::kLiveFixedNoPath,
+      Check::kSpace,         Check::kLiveNoPath,    Check::kSpaceShown,
+      Check::kPassword,      Check::kPasswordFixed, Check::kLiveNoFix,
+      Check::kConfigZenzOff, Check::kConfigLiveOff};
   enum class Op {
     kEnter,
     kShiftLetter,       // Commits first, then types the letter.
@@ -21955,7 +21914,6 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
     kSelectCandidate,
     kNextPageCommand,   // CONVERT_NEXT_PAGE.
     kPinCandidate,
-    kContinuationFeedback,
     kSwitchFieldType,   // SWITCH_INPUT_FIELD_TYPE to a normal field.
     kUndo,
     kConvertReverse,
@@ -21974,21 +21932,6 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
     bool list = false;
   };
   // What every state does with an operation.
-  // The ghost text after a commit: nothing is composed, Zenz checks
-  // nothing, and the keys work as on an empty composition.
-  const auto continuation_want = [](const Op op) -> Want {
-    switch (op) {
-      case Op::kShiftLetter:
-        return {"", "A"};
-      case Op::kLetter:
-        return {"", "ｋ"};
-      // Space on nothing composed: a space (full-width, in hiragana).
-      case Op::kSpace:
-        return {"　", ""};
-      default:
-        return {};
-    }
-  };
   // Space's check is over and its fix is shown as the conversion: an
   // ordinary conversion, whose fix may be turned down.
   const auto space_shown_want = [](const Op op) -> Want {
@@ -22016,7 +21959,6 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       // Nothing shown by them; the conversion stays.
       case Op::kIndirectImeOff:
       case Op::kTurnOnCommand:
-      case Op::kContinuationFeedback:
         return {"", "", false, true};
       // The next candidate after the fix, which was seen.
       case Op::kDown:
@@ -22079,7 +22021,6 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
         return {"", mozc};
       // The client's own commands give no text.
       case Op::kTurnOnCommand:
-      case Op::kContinuationFeedback:
         return {"", ""};
       // The field is a normal one again: Zenz goes on as before.
       case Op::kSwitchFieldType:
@@ -22136,8 +22077,7 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
         case Op::kF10:
           return {"", "アイウエオ"};
         case Op::kTurnOnCommand:
-        case Op::kContinuationFeedback:
-          return {"", ""};
+            return {"", ""};
         default:
           return {"", mozc};
       }
@@ -22148,7 +22088,6 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       case Op::kEscape:
       case Op::kSubmitCandidate:
       case Op::kTurnOnCommand:
-      case Op::kContinuationFeedback:
         return {"", ""};
       // Space's check of the kana begins.
       case Op::kSpace:
@@ -22174,7 +22113,6 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
   // The general states.
   std::function<Want(Check, Op)> checked_want;
   const auto want_for = [&](const Check check, const Op op) -> Want {
-    if (check == Check::kContinuation) return continuation_want(op);
     if (check == Check::kSpaceShown) return space_shown_want(op);
     if (check == Check::kPassword) return password_want("あいうえお", op);
     if (check == Check::kPasswordFixed) return password_want("愛うえお", op);
@@ -22292,7 +22230,6 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
         return {"", on_screen, goes_on};
       // The client's own commands give no text while Space waits.
       case Op::kTurnOnCommand:
-      case Op::kContinuationFeedback:
         return {"", live ? on_screen : "", !no_path};
       // The rest leave the text as it is shown, and the check goes on.
       case Op::kModeCommand:
@@ -22324,8 +22261,6 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       const bool live = check != Check::kSpace && check != Check::kSpaceShown;
       config.set_use_live_conversion(live);
       config.set_use_zenz_live_correction(true);
-      config.set_use_zenz_continuation_prediction(check ==
-                                                  Check::kContinuation);
       config.set_shift_key_mode_switch(config::Config::ASCII_INPUT_MODE);
       // Keys: ↓ is the next candidate on the macOS keymap; Eisu, Ctrl+↓
       // (the first segment) and Ctrl+Space (a half-width space) on
@@ -22407,21 +22342,6 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
         ASSERT_FALSE(session_peer.pending_zenz_live_().pending);
         ASSERT_TRUE(session_peer.zenz_rejection_reverted_().has_value());
       }
-      if (check == Check::kContinuation) {
-        // A continuation predictor of its own, not the scorer's socket.
-        session_peer.zenz_continuation_predictor_() =
-            std::make_unique<ZenzContinuationPredictor>(
-                std::make_unique<ZenzVerifyAnswerClient>(calls));
-        command.Clear();
-        command.mutable_input()->set_type(commands::Input::SEND_KEY);
-        command.mutable_input()->mutable_key()->set_special_key(
-            commands::KeyEvent::ENTER);
-        ASSERT_TRUE(session.SendKey(&command));
-        ASSERT_EQ(command.output().result().value(), "愛うえお");
-        // The ghost text offered after it.
-        session_peer.zenz_offered_text_() = "愛うえお";
-        session_peer.zenz_offered_continuation_() = "です";
-      }
       const bool config_off =
           check == Check::kConfigZenzOff || check == Check::kConfigLiveOff;
       if (check == Check::kLiveFixed || check == Check::kLiveFixedNoPath ||
@@ -22441,8 +22361,7 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
           ASSERT_TRUE(session_peer.MaybeScheduleZenzLiveCorrection(&command));
         }
       }
-      if (check != Check::kLiveFixedNoPath && check != Check::kSpaceShown &&
-          check != Check::kContinuation) {
+      if (check != Check::kLiveFixedNoPath && check != Check::kSpaceShown) {
         ASSERT_TRUE(session_peer.pending_zenz_live_().pending);
       }
       if (config_off) {
@@ -22568,9 +22487,7 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
           ASSERT_TRUE(send_command(commands::SessionCommand::REVERT));
           break;
         case Op::kCommitRawText:
-          // Nothing composed (kContinuation): nothing to commit.
-          EXPECT_EQ(send_command(commands::SessionCommand::COMMIT_RAW_TEXT),
-                    check != Check::kContinuation);
+          EXPECT_TRUE(send_command(commands::SessionCommand::COMMIT_RAW_TEXT));
           break;
         case Op::kSubmitCandidate:
           command.mutable_input()->mutable_command()->set_id(0);
@@ -22589,12 +22506,6 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
           command.mutable_input()->mutable_command()->set_pin_reading(
               "あいうえお");
           send_command(commands::SessionCommand::PIN_CANDIDATE);
-          break;
-        case Op::kContinuationFeedback:
-          command.mutable_input()
-              ->mutable_command()
-              ->set_zenz_continuation_accepted(false);
-          send_command(commands::SessionCommand::ZENZ_CONTINUATION_FEEDBACK);
           break;
         case Op::kSwitchFieldType:
           command.mutable_input()->mutable_context()->set_input_field_type(
@@ -22621,12 +22532,6 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       EXPECT_EQ(session_peer.pending_zenz_live_().pending, want.checking);
       if (want.list) {
         EXPECT_TRUE(command.output().has_candidate_window());
-      }
-      if (check == Check::kContinuation) {
-        // A key ends the offer; the user's answer takes it.
-        const bool offered = !session_peer.zenz_offered_text_().empty();
-        EXPECT_EQ(offered, command.input().type() != commands::Input::SEND_KEY &&
-                               op != Op::kContinuationFeedback);
       }
       // The turn-down memory: a fix is kept to be turned down only where it
       // was seen, and nothing is written by these operations alone.

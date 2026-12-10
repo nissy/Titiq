@@ -15,9 +15,9 @@
 #
 # --manual opens the LiveEditor for typing by hand instead of running the
 # scenarios: the tree's input controller, engine, renderer and Zenz, with an
-# empty temporary profile and nothing installed. Zenz and the continuation
-# prediction are on; the names of a scenario's "config" turn things on or off
-# (--manual=continuation=0). Close the window or press Cmd-Q to finish.
+# empty temporary profile and nothing installed. Zenz is on; the names of a
+# scenario's "config" turn things on or off (--manual=zenz=0). Close the
+# window or press Cmd-Q to finish.
 #
 # --jobs=N (1 to 8, default 1) runs up to N LiveEditor scenarios side by side;
 # it is for long scenario files such as measurements. A scenario that fails

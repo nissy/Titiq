@@ -52,8 +52,6 @@
 #include "session/ime_context.h"
 #include "session/keymap.h"
 #include "session/zenz_context_assembler.h"
-#include "session/zenz_continuation_predictor.h"
-#include "session/zenz_feedback_store.h"
 #include "session/zenz_live_corrector.h"
 #include "session/zenz_reading_correction.h"
 #include "session/zenz_prompt_builder.h"
@@ -543,17 +541,7 @@ class Session {
   std::vector<StablePresentationSpan> zenz_live_stable_spans_;
 
   ZenzContextAssembler zenz_context_assembler_;
-  ZenzFeedbackStore zenz_feedback_store_;
   std::unique_ptr<ZenzLiveCorrector> zenz_live_corrector_;
-  std::unique_ptr<ZenzContinuationPredictor> zenz_continuation_predictor_;
-  // The left context last sent to Zenz, and the reading it was sent with.
-  // The continuation is asked with the same one.
-  std::string zenz_continuation_context_key_;
-  std::string zenz_continuation_context_;
-  // The continuation on offer and the committed text it follows, until the
-  // next key or the user's answer.
-  std::string zenz_offered_text_;
-  std::string zenz_offered_continuation_;
 
   struct UndoEntry {
     std::unique_ptr<ImeContext> context;
@@ -728,8 +716,7 @@ class Session {
   void PromoteLiveConversionForConversionCommand();
   // The one decision whether Zenz works on this input at all: not in a
   // password field (the composer's type, or the client's context).  Neither
-  // checks, nor continuations, nor the text before, nor turn-downs read or
-  // written.  Mozc's own input is not changed by it.
+  // checks, nor the text before, nor turn-downs read or written.  Mozc's own input is not changed by it.
   bool IsZenzAllowedForInput() const;
   // Zenz is checking and its fix is not on screen yet (live: no fix shown;
   // Space: the conversion is being checked).
@@ -755,8 +742,7 @@ class Session {
   // the top, as Space did, instead of passing over it unseen.
   bool ShowSettledSpaceConversionForKey(const commands::KeyEvent& key,
                                         commands::Command* command);
-  // The turned-down changes and the continuation feedback may be read /
-  // written here.
+  // The turned-down changes may be read / written here.
   bool CanReadZenzMemory() const;
   bool CanWriteZenzMemory() const;
   // Waits for the running check's answer until `wait_end`; true when it is
@@ -832,10 +818,6 @@ class Session {
       mozc::commands::Command* command,
       absl::string_view debug);
   ZenzLiveCorrector* EnsureZenzLiveCorrector();
-  // Asks Zenz how the visible live conversion goes on, and hands the answer
-  // out with the commit of that text. Called with the output of every key
-  // and command.
-  void UpdateZenzContinuation(mozc::commands::Command* command);
   // After a commit: turns down Zenz's changes when the user committed Mozc's
   // text that Space brought back, and takes a turn-down back when the user
   // committed Zenz's text that was not shown because of it.
@@ -852,7 +834,6 @@ class Session {
   // Zenz's visible live fix becomes the conversion: committing Mozc's words
   // back in its segments turns those changes down, as after Space's check.
   void KeepZenzLiveFixForTurnDown();
-  bool RecordZenzContinuationFeedback(mozc::commands::Command* command);
   // Whether the scorer is known not to answer checks. Asked again once it
   // is seen to be replaced.
   bool IsZenzVerifyUnsupported();

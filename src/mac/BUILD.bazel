@@ -156,7 +156,6 @@ mozc_objc_library(
     ],
     tags = ["manual"],
     deps = [
-        ":continuation_key_tap",
         ":mozc_imk_input_controller",
         ":renderer_receiver",
         "//base:const",
@@ -187,28 +186,6 @@ mozc_cc_test(
 )
 
 mozc_objc_library(
-    name = "continuation_key_tap",
-    srcs = ["continuation_key_tap.mm"],
-    hdrs = ["continuation_key_tap.h"],
-    sdk_frameworks = [
-        "ApplicationServices",
-        "Carbon",
-        "Foundation",
-    ],
-    tags = ["manual"],
-)
-
-mozc_objc_test(
-    name = "continuation_key_tap_test",
-    size = "small",
-    srcs = ["continuation_key_tap_test.mm"],
-    deps = [
-        ":continuation_key_tap",
-        "//testing:gunit_main_objc",
-    ],
-)
-
-mozc_objc_library(
     name = "mozc_imk_input_controller",
     srcs = ["mozc_imk_input_controller.mm"],
     hdrs = ["mozc_imk_input_controller.h"],
@@ -224,7 +201,6 @@ mozc_objc_library(
     tags = ["manual"],
     deps = [
         ":common",
-        ":continuation_key_tap",
         ":keycode_map",
         ":renderer_receiver",
         ":zenz_context_acquisition",

@@ -32,7 +32,6 @@
 #import <Foundation/Foundation.h>
 #import <InputMethodKit/InputMethodKit.h>
 
-#import "mac/continuation_key_tap.h"
 #import "mac/mozc_imk_input_controller.h"
 #import "mac/renderer_receiver.h"
 
@@ -129,7 +128,6 @@ int main(int argc, char *argv[]) {
     std::unique_ptr<mozc::client::Client> client(new mozc::client::Client);
     client->PingServer();
   }
-  [MozcContinuationKeyTap answerAccessRequests];
   NSApplicationMain(argc, (const char **)argv);
   return 0;
 }

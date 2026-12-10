@@ -161,52 +161,6 @@ bool CandidateController::Activate() {
 
 bool CandidateController::IsAvailable() const { return true; }
 
-// A continuation offered after a commit is shown in the ruby window, above
-// the caret. Nothing is being composed then, so |visible| does not matter and
-// every other window is hidden.
-bool CandidateController::ShowGhostText() {
-  const auto &ghost = command_.ghost_text();
-  const auto &box = ghost.caret_rectangle();
-  const RendererStyleHandler::RubyWindowStyle style =
-      RendererStyleHandler::GetContinuationWindowStyle();
-  if (ghost.text().empty() || !ghost.has_caret_rectangle() ||
-      box.bottom() <= box.top()) {
-    return false;
-  }
-  // The ruby goes where that of a composition starting at the caret would.
-  *command_.mutable_preedit_rectangle() = box;
-  command_.clear_ruby_preedit_rectangle();
-  mac::LiveReading reading;
-  reading.text = ghost.text();
-  ruby_window_->ClearPanel();
-  if (!ruby_window_->Update(reading, style)) {
-    return false;
-  }
-  if (IsVerticalWriting(writing_direction_)) {
-    if (!AlignRubyWindow(nullptr)) return false;
-  } else {
-    // Under the caret, where the panel of a composition would start.
-    const mozc::Rect caret(box.left(), box.top() - GetBaseScreenHeight(),
-                           box.right() - box.left(), box.bottom() - box.top());
-    mozc::Rect rect;
-    bool below = true;
-    if (!WindowUtil::GetPanelWindowRect(caret, ruby_window_->GetWindowSize(),
-                                        ruby_window_->GetCompositionGap(),
-                                        GetNearestDisplayRect(caret), &rect, &below)) {
-      return false;
-    }
-    ruby_window_->MoveWindow(OriginPointInCocoaCoord(rect));
-  }
-  candidate_window_->Hide();
-  cascading_window_->Hide();
-  infolist_window_->Hide();
-  conversion_status_window_->Hide();
-  if (correction_window_->IsVisible()) correction_window_->Hide();
-  has_candidate_rect_ = false;
-  ruby_window_->Show();
-  return true;
-}
-
 void CandidateController::SetSendCommandInterface(SendCommandInterface *send_command_interface) {
   candidate_window_->SetSendCommandInterface(send_command_interface);
   cascading_window_->SetSendCommandInterface(send_command_interface);
@@ -234,8 +188,6 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
   cascading_window_->SetWritingDirection(writing_direction_);
   infolist_window_->SetWritingDirection(writing_direction_);
   ruby_window_->SetWritingDirection(writing_direction_);
-
-  if (ShowGhostText()) return true;
 
   if ((!command_.visible() || !command_.output().live_conversion()) &&
       correction_window_->IsVisible()) {

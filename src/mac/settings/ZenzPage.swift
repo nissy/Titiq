@@ -8,39 +8,15 @@ struct ZenzPage: View {
     @ObservedObject var store: SettingsStore
     private var rows: InputRows { InputRows(store: store) }
     private var live: Bool { store.bool("use_live_conversion") }
-    private var continuation: Bool { store.bool("use_zenz_continuation_prediction") }
-
-    // The input method asks macOS for the permission itself: only then is it
-    // listed under Accessibility. The name is kMozcContinuationKeyAccessRequest
-    // of mac/continuation_key_tap.h.
-    private func requestContinuationKeyAccess() {
-        DistributedNotificationCenter.default().postNotificationName(
-            Notification.Name("org.mozc.inputmethod.Japanese.ContinuationKeyAccessRequest"),
-            object: nil, userInfo: nil, deliverImmediately: true)
-        if let url = URL(string:
-            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
-        }
-    }
 
     var body: some View {
         Card("Zenz 補正") {
             if live {
-                Note("入力しながら Zenz が文脈に合わせて確かめ、確かなところだけ直します。スペースで Mozc の変換に戻せます。オンの間、入力パネルの読みの右に変換の状態を出します。")
+                Note("入力しながら Zenz が文脈に合わせて確かめ、確かなところだけ直します。スペースで Mozc の変換に戻せます。入力パネルの読みの右に変換の状態を出します。")
             } else {
                 Note("スペースで変換すると、Zenz が文脈に合わせて確かめてから出します。直した変換を戻すには、候補から Mozc の変換を選びます。")
             }
             Details("zenz") { tuning }
-        }
-        Card("続きの予測") {
-            rows.toggle("確定後に文の続きを予測して出す（Tab か → で入力）", "use_zenz_continuation_prediction")
-            Group {
-                SettingRow("Tab を渡さないアプリ（Zed、ターミナルなど）でも Tab で入力する") {
-                    Button("許可を設定…", action: requestContinuationKeyAccess)
-                        .accessibilityIdentifier("continuation_key_access")
-                }
-                Note("Mozcot にアクセシビリティの許可が要ります。許可しなくても、→ ではどのアプリでも入力できます。")
-            }.disabled(!continuation)
         }
     }
 

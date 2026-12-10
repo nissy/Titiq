@@ -10,8 +10,7 @@ package(default_visibility = ["//visibility:private"])
 
 # On macOS the scorer runs the model in its own process (llama.cpp built by
 # Bazel, Metal and CPU, main_mac.cc): sentence checks
-# (zenz/zenz_wire_protocol.h, kZenzWireVersionVerify) and continuation
-# prediction. On Linux it starts a llama-server child behind a guard process
+# (zenz/zenz_wire_protocol.h, kZenzWireVersionVerify). On Linux it starts a llama-server child behind a guard process
 # and asks it over loopback HTTP (main_posix.cc, posix_runtime); those targets
 # are Linux only.
 

@@ -119,14 +119,6 @@ class RendererStyleHandler {
   // 150% display design baseline and are scaled by size_percent at rendering.
   static RubyWindowStyle GetRubyWindowStyle();
 
-  // The appearance of the window that offers a continuation after a commit:
-  // a ruby window with its own settings. Until one is set, it is the ruby
-  // window's, fainter.
-  static void SetContinuationWindowStyle(const RubyWindowStyle& style);
-  static RubyWindowStyle GetContinuationWindowStyle();
-  // |style| with its text and border halfway to its background.
-  static RubyWindowStyle FaintRubyWindowStyle(RubyWindowStyle style);
-
   // Applies candidate window theme options to the given style.
   static void ApplyCandidateWindowTheme(bool use_dark_mode,
                                         RendererStyle* style);

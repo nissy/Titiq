@@ -1,6 +1,6 @@
 // The Zenz scorer on macOS: serves the private Unix-domain socket and answers
 // every request with the model loaded in this process (llama_verifier.h):
-// sentence checks (kZenzWireVersionVerify) and continuation prediction.
+// sentence checks (kZenzWireVersionVerify).
 // It starts no other process and opens no network socket.
 
 #include <limits.h>
@@ -23,8 +23,6 @@
 namespace {
 
 constexpr int kThreads = 4;
-// The longest continuation, in tokens.
-constexpr int kNPredict = 64;
 constexpr char kModelPath[] = "models/zenz-v3.2-small-Q5_K_M.gguf";
 
 volatile std::sig_atomic_t g_shutdown_requested = 0;
@@ -105,7 +103,7 @@ int main() {
       LoadVerifierOptions(executable_directory));
   mozc::zenz_scorer::PosixZenzScorerServer server(
       socket_path,
-      mozc::zenz_scorer::CreateLlamaVerifyBackend(verifier, kNPredict));
+      mozc::zenz_scorer::CreateLlamaVerifyBackend(verifier));
   std::string error;
   // Only the scorer that holds the lock loads the model: a second one started
   // at the same time ends here without loading it.

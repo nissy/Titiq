@@ -72,24 +72,14 @@ class LlamaVerifier final {
   bool loaded() const { return model_ != nullptr; }
 
   // Asked now and then while the model computes, and before it starts: when
-  // it says to stop, the request is dropped (Verify() and Generate() fail
-  // with "verifier_stopped"). The work held for reuse stays good. Cleared
+  // it says to stop, the request is dropped (Verify() fails with
+  // "verifier_stopped"). The work held for reuse stays good. Cleared
   // with an empty function.
   void SetStop(std::function<bool()> stop) { stop_ = std::move(stop); }
 
   bool Verify(std::string_view prompt, std::string_view target,
               std::vector<::mozc::zenz::ZenzTokenInfo>* tokens,
               LlamaVerifierStats* stats, std::string* error);
-
-  // Writes what follows `prompt`, as llama-server does with temperature 0:
-  // the most likely token each time, at most `max_tokens` tokens and
-  // `max_chars` characters, up to the end of the text, a control token or a
-  // stop marker (U+EE00..U+EE0F, a line end). Fails past `deadline`, and
-  // when nothing was written.
-  bool Generate(std::string_view prompt, int max_tokens, size_t max_chars,
-                std::chrono::steady_clock::time_point deadline,
-                std::string* text, LlamaVerifierStats* stats,
-                std::string* error);
 
   // A prompt too long for the window gives way, a level at a time, until
   // it and the sentence fit. First the text before the reading (after U+EE02
@@ -157,13 +147,12 @@ class LlamaVerifier final {
 };
 
 // The scorer backend, in the scorer's own process: checks for
-// kZenzWireVersionVerify requests, and writes what follows the prompt for the
-// others (continuation prediction), at most `n_predict` tokens. A model not
+// kZenzWireVersionVerify requests; it answers no other request. A model not
 // loaded yet is loaded at a request; after a load fails, it is tried again
 // no sooner than `load_retry_interval` later, and requests until then get
 // that error at once (loading takes long and rarely succeeds right away).
 PosixZenzBackend CreateLlamaVerifyBackend(
-    std::shared_ptr<LlamaVerifier> verifier, int n_predict,
+    std::shared_ptr<LlamaVerifier> verifier,
     std::chrono::steady_clock::duration load_retry_interval =
         std::chrono::seconds(60));
 

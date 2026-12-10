@@ -51,8 +51,6 @@
  * For the detail of IMKInputController itself, see the ADC document
  * http://developer.apple.com/documentation/Cocoa/Reference/IMKInputController_Class/
  */
-@class MozcContinuationKeyTap;
-
 @interface MozcImkInputController : IMKInputController <ControllerCallback> {
  @private
   /** Instance variables are all strong references. */
@@ -117,24 +115,6 @@
   bool useZenzContextAcquisition_;
   /** How much text before a reconversion Zenz reads; 0 when Zenz is off. */
   uint32_t zenzReconversionPrecedingLength_;
-  /** True while the renderer has a ghost text to show, or one is about to be measured. */
-  bool ghostTextShown_;
-  /** The text to show once the caret has been measured in the next event loop. */
-  NSString *pendingGhostText_;
-  /** Where the composition |compositionEndText_| ends, in the renderer's coordinates. */
-  bool hasCompositionEnd_;
-  mozc::commands::RendererCommand::Rectangle compositionEnd_;
-  NSString *compositionEndText_;
-  /** The client's selection when the shown continuation was offered. */
-  NSRange ghostSelection_;
-  // The length of the text committed before the shown continuation, as long
-  // as the client's caret may still be before that text; 0 afterwards.
-  NSUInteger ghostCommittedLength_;
-  /** Runs while a continuation is shown, to take it away when the caret leaves. */
-  NSTimer *ghostCaretTimer_;
-  /** Takes Tab before the application while a continuation is shown, where macOS allows it. nil in
-   * unit tests. */
-  MozcContinuationKeyTap *continuationKeyTap_;
   /** -1 uses Carbon; 0/1 are deterministic test overrides. */
   int secureEventInputStateForTest_;
 
@@ -235,19 +215,6 @@
 
 /** Clears all candidate data in |candidates_|. */
 - (void)clearCandidates;
-/** Remembers where |composition|, the marked text, ends on the screen. NO when the client does not
- * tell. */
-- (BOOL)measureEndOfComposition:(NSString *)composition;
-/** Shows |text| in the ruby window above the caret, as a continuation the user may accept after
- * |committed|. It is placed where that composition was measured to end; without that measure nothing
- * is shown. Nor is it while there is a composition, in vertical writing, in a password field, or when
- * the client does not tell its selection. It goes away when the selection changes. */
-- (void)showGhostText:(NSString *)text after:(NSString *)committed;
-/** Hides the ghost text, if any. */
-- (void)hideGhostText;
-/** Puts the shown continuation into the document, as Tab does, when the caret is still where it was
- * offered. NO when nothing was taken. For a Tab that the application would keep for itself. */
-- (BOOL)takeOfferedContinuation;
 
 /** Opens a link specified by the URL.
  *

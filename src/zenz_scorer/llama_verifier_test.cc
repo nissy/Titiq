@@ -205,7 +205,7 @@ TEST(LlamaVerifyBackendTest, LoadIsRetriedOnlyAfterTheWait) {
     options.model_path = link;
     options.use_gpu = false;
     const PosixZenzBackend backend = CreateLlamaVerifyBackend(
-        std::make_shared<LlamaVerifier>(options), 64,
+        std::make_shared<LlamaVerifier>(options),
         wait ? std::chrono::steady_clock::duration(std::chrono::hours(1))
              : std::chrono::steady_clock::duration::zero());
     PosixZenzResponse response = backend(request);

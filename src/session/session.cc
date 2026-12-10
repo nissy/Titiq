@@ -242,8 +242,6 @@ constexpr uint32_t kZenzVerifyOnSpacePollMsec = 4;
 // before it answers: the answer is shown as soon as it is there, not at the
 // next ask. Keys typed meanwhile wait as long, and none is lost.
 constexpr uint32_t kZenzCheckAnswerWaitMsec = 10;
-// Continuation prediction's request: the writing of a few words.
-constexpr uint32_t kZenzContinuationTimeoutMsec = 180;
 constexpr uint32_t kDefaultZenzLiveCorrectionMinKeyLength = 2;
 
 
@@ -644,7 +642,7 @@ bool IsZenzPersistentPersonalizationContextAllowed(const ImeContext& context) {
 }
 
 // Private input is read-only, whereas incognito cannot even read what the user
-// did with earlier continuations. Password fields are never recorded.
+// turned down earlier. Password fields are never recorded.
 bool CanPersistZenzLearningFromInput(const ImeContext& context) {
   return IsZenzPersistentPersonalizationContextAllowed(context) &&
          !context.client_context().is_private_input() &&
@@ -667,8 +665,6 @@ bool StartsWithString(absl::string_view text, absl::string_view prefix) {
 // characters and the markers fit in it).
 constexpr size_t kMaxZenzVerifyKeyChars = 192;
 constexpr size_t kMaxZenzVerifyValueChars = 248;
-// The longest committed text whose continuation Zenz is asked for.
-constexpr size_t kMaxZenzContinuationValueChars = 128;
 
 struct ZenzTextPrivacyDecision {
   bool allow = false;
@@ -773,9 +769,8 @@ ZenzTextPrivacyDecision EvaluateZenzLiveKeyPrivacy(
 
   return {true, "allow"};
 }
-ZenzTextPrivacyDecision EvaluateZenzLiveValuePrivacy(
-    absl::string_view value,
-    const size_t max_chars = kMaxZenzContinuationValueChars) {
+ZenzTextPrivacyDecision EvaluateZenzLiveValuePrivacy(absl::string_view value,
+                                                     const size_t max_chars) {
   if (value.empty()) {
     return {false, "empty_value"};
   }
@@ -1635,9 +1630,6 @@ bool Session::SendCommand(commands::Command* command) {
     case commands::SessionCommand::PIN_CANDIDATE:
       result = UpdatePinnedCandidate(command, true);
       break;
-    case commands::SessionCommand::ZENZ_CONTINUATION_FEEDBACK:
-      result = RecordZenzContinuationFeedback(command);
-      break;
     case commands::SessionCommand::UNPIN_CANDIDATE:
       result = UpdatePinnedCandidate(command, false);
       break;
@@ -1725,7 +1717,6 @@ bool Session::SendCommand(commands::Command* command) {
       result = DoNothing(command);
       break;
   }
-  UpdateZenzContinuation(command);
   ForgetZenzTurnDownNotSeen(zenz_fix_unseen, *command);
   UpdateZenzRejections(*command);
   if (context_->state() != ImeContext::CONVERSION) {
@@ -1951,7 +1942,6 @@ bool Session::SendKey(commands::Command* command) {
     }
   }
 
-  UpdateZenzContinuation(command);
   ForgetZenzTurnDownNotSeen(zenz_fix_unseen, *command);
   UpdateZenzRejections(*command);
   if (context_->state() != ImeContext::CONVERSION) {
@@ -3254,9 +3244,6 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
     }
     CancelPendingZenzLiveCorrection();
     ClearZenzLiveCorrectionState();
-    zenz_continuation_predictor_.reset();
-    zenz_offered_text_.clear();
-    zenz_offered_continuation_.clear();
   }
   if (zenz_turned_off) {
     // Nothing Zenz offered is turned down while Zenz is off.  (The undo
@@ -5096,8 +5083,6 @@ bool Session::MaybeScheduleZenzLiveCorrection(commands::Command* command) {
   pending_zenz_live_.generation = zenz_live_generation_;
   pending_zenz_live_.key = live_conversion_key_;
   pending_zenz_live_.left_context = left_context_for_prompt;
-  zenz_continuation_context_key_ = live_conversion_key_;
-  zenz_continuation_context_ = left_context_for_prompt;
   pending_zenz_live_.context_class = assembled_context.context_class;
   pending_zenz_live_.mozc_value = live_conversion_value_;
   pending_zenz_live_.symbol_style_source =
@@ -5768,105 +5753,6 @@ void Session::KeepZenzTurnDownBeforePartialCommit() {
       ZenzTurnDownCandidates{zenz_rejection_reverted_, zenz_rejection_withheld_};
 }
 
-void Session::UpdateZenzContinuation(commands::Command* command) {
-  const config::Config& config = context_->GetConfig();
-  if (!config.use_zenz_continuation_prediction() ||
-      !config.use_zenz_live_correction() || !IsZenzAllowedForInput()) {
-    zenz_continuation_predictor_.reset();
-    zenz_offered_text_.clear();
-    zenz_offered_continuation_.clear();
-    return;
-  }
-  commands::Output* output = command->mutable_output();
-  if (command->input().type() == commands::Input::SEND_KEY) {
-    // A key came instead of an answer: the offer is over, and says nothing
-    // about what the user wants. People type on before they read it.
-    zenz_offered_text_.clear();
-    zenz_offered_continuation_.clear();
-  }
-  if (output->has_preedit()) {
-    // Asked for as soon as the live conversion is on screen, not after the
-    // Zenz correction: that one waits before it asks, and a commit that
-    // comes meanwhile would find no answer. A correction that changes the
-    // text makes this ask again for the new text.
-    std::string text;
-    for (const commands::Preedit::Segment& segment :
-         output->preedit().segment()) {
-      text += segment.value();
-    }
-    // The text is settled when live conversion shows it, or, with live
-    // conversion off, when Space's conversion is shown after its check.
-    const bool settled =
-        context_->state() == ImeContext::CONVERSION &&
-        (config.use_live_conversion()
-             ? output->live_conversion() && !output->live_conversion_pending()
-             : !output->zenz_live_correction_pending()) &&
-        EvaluateZenzLiveValuePrivacy(text).allow;
-    if (!settled) {
-      if (zenz_continuation_predictor_ != nullptr) {
-        zenz_continuation_predictor_->Cancel();
-      }
-      return;
-    }
-    if (zenz_continuation_predictor_ == nullptr) {
-      zenz_continuation_predictor_ =
-          std::make_unique<ZenzContinuationPredictor>(CreateZenzClient());
-    }
-    const std::string context_key =
-        config.use_live_conversion()
-            ? live_conversion_key_
-            : context_->composer().GetQueryForConversion();
-    zenz_continuation_predictor_->Request(
-        zenz_continuation_context_key_ == context_key
-            ? zenz_continuation_context_
-            : std::string(),
-        text, config.zenz_live_correction_pipe_name(),
-        kZenzContinuationTimeoutMsec);
-    return;
-  }
-  if (zenz_continuation_predictor_ == nullptr || !output->has_result()) {
-    return;
-  }
-  const std::string& text = output->result().value();
-  // Only a text that was asked about passed the checks for offering one.
-  const bool asked = zenz_continuation_predictor_->IsAskedAbout(text);
-  const std::string predicted = zenz_continuation_predictor_->Take(text);
-  if (!asked) {
-    return;
-  }
-  std::string continuation = ChooseZenzContinuation(
-      zenz_feedback_store_, text, predicted,
-      CanReadZenzMemory());
-  if (!continuation.empty()) {
-    zenz_offered_text_ = text;
-    zenz_offered_continuation_ = continuation;
-    output->set_zenz_continuation(std::move(continuation));
-  }
-}
-
-bool Session::RecordZenzContinuationFeedback(commands::Command* command) {
-  command->mutable_output()->set_consumed(true);
-  const std::string text = std::move(zenz_offered_text_);
-  const std::string continuation = std::move(zenz_offered_continuation_);
-  zenz_offered_text_.clear();
-  zenz_offered_continuation_.clear();
-  // A continuation taken went in without Mozc: the undo of the last commit
-  // would now delete the end of the continuation instead.  One declined
-  // never entered the text, and that undo stays.
-  if (command->input().command().zenz_continuation_accepted()) {
-    ClearUndoContext();
-  }
-  // Taking or declining is the user's own word about this continuation, so
-  // it is kept whatever the switches for the corrections' statistics say.
-  // Nothing is kept of private input.
-  if (!continuation.empty() && CanWriteZenzMemory()) {
-    session::RecordZenzContinuationFeedback(
-        &zenz_feedback_store_, text, continuation,
-        command->input().command().zenz_continuation_accepted());
-  }
-  return true;
-}
-
 bool Session::ApplyZenzLiveCorrection(commands::Command* command) {
   ZenzDebugOutput("[zenz] ApplyZenzLiveCorrection called");
   command->mutable_output()->set_consumed(true);
@@ -6145,8 +6031,6 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   pending.generation = zenz_live_generation_;
   pending.key = key;
   pending.left_context = prompt_options.left_context;
-  zenz_continuation_context_key_ = key;
-  zenz_continuation_context_ = prompt_options.left_context;
   pending.context_class = assembled_context.context_class;
   pending.mozc_value = mozc->value;
   pending.prompt = ZenzPromptBuilder().Build(corrected_key, prompt_options);
@@ -7637,7 +7521,6 @@ bool Session::ZenzCheckKeptByCommand(
     case commands::SessionCommand::UNDO:
     case commands::SessionCommand::PIN_CANDIDATE:
     case commands::SessionCommand::UNPIN_CANDIDATE:
-    case commands::SessionCommand::ZENZ_CONTINUATION_FEEDBACK:
     case commands::SessionCommand::RECONVERT_SELECTION_OR_INSERT_SPACE:
       return true;
     default:

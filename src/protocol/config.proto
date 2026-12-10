@@ -659,10 +659,10 @@ message Config {
   // Only that window: the correction itself and the ruby strikethrough stay.
   optional bool show_live_correction_window = 1078 [default = true];
 
-  // After a commit, offer how the sentence goes on (asked of Zenz while the
-  // text was composed) in the ruby window; Tab accepts it. Needs live
-  // conversion and Zenz live correction.
-  optional bool use_zenz_continuation_prediction = 1079 [default = false];
+  // Was the switch of the continuation Zenz offered after a commit, a feature
+  // that is gone.
+  reserved 1079;
+  reserved "use_zenz_continuation_prediction";
 
 
   // Window selected for editing in the appearance settings.
@@ -834,31 +834,21 @@ message Config {
   // Used by the Windows and macOS fixed-mode renderers.
   optional uint32 ruby_window_fixed_wrap_width_percent = 1056 [default = 90];
 
-  // Appearance of the window that offers a continuation after a commit
-  // (use_zenz_continuation_prediction). It is a ruby window with its own
-  // settings. FOLLOW_CANDIDATE means "as the ruby window" here. Unless the
-  // theme is CUSTOM, the text and the border are drawn fainter than the
-  // theme's, so that an offer does not look like a reading.
-  optional RendererWindowColorTheme continuation_window_color_theme = 1080
-      [default = RENDERER_WINDOW_COLOR_FOLLOW_CANDIDATE];
-  optional RubyWindowColorPalette continuation_window_custom_color_palette =
-      1081;
-  optional uint32 continuation_window_custom_corner_radius = 1082 [default = 9];
-  optional uint32 continuation_window_size_percent = 1083 [default = 100];
-  optional uint32 continuation_window_opacity_percent = 1084 [default = 90];
-  optional uint32 continuation_window_shadow_size = 1085 [default = 5];
-  optional uint32 continuation_window_shadow_opacity_percent = 1086
-      [default = 8];
-  optional uint32 continuation_window_shadow_angle_degrees = 1087
-      [default = 45];
-  optional uint32 continuation_window_shadow_distance = 1088 [default = 3];
-  optional uint32 continuation_window_horizontal_padding = 1089 [default = 14];
-  optional uint32 continuation_window_vertical_padding = 1090 [default = 6];
-  // Distance from the line of the caret.
-  optional uint32 continuation_window_composition_gap = 1091 [default = 4];
-  optional uint32 continuation_window_font_weight = 1092 [default = 400];
-  // Missing: the ruby window's font.
-  optional string continuation_window_font_name = 1093 [default = ""];
+  // Was the appearance of the window that offered a continuation after a
+  // commit, a feature that is gone.
+  reserved 1080 to 1093;
+  reserved "continuation_window_color_theme",
+      "continuation_window_custom_color_palette",
+      "continuation_window_custom_corner_radius",
+      "continuation_window_size_percent", "continuation_window_opacity_percent",
+      "continuation_window_shadow_size",
+      "continuation_window_shadow_opacity_percent",
+      "continuation_window_shadow_angle_degrees",
+      "continuation_window_shadow_distance",
+      "continuation_window_horizontal_padding",
+      "continuation_window_vertical_padding",
+      "continuation_window_composition_gap", "continuation_window_font_weight",
+      "continuation_window_font_name";
 
   enum WindowsImeIconStyle {
     WINDOWS_IME_ICON_DEFAULT = 0;
