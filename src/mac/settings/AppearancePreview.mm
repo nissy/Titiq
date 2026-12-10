@@ -17,7 +17,6 @@ namespace {
 namespace commands = mozc::commands;
 namespace config = mozc::config;
 using mozc::renderer::ComputeWindowShadowGeometry;
-using mozc::renderer::ConversionDisplayStatus;
 using mozc::renderer::RendererWindowStyles;
 using mozc::renderer::ApplyInputPanelDesign;
 using mozc::renderer::ResolveRendererWindowStyles;
@@ -26,13 +25,9 @@ using mozc::renderer::WindowShadowGeometry;
 using mozc::renderer::mac::CreateRubyView;
 using mozc::renderer::mac::AttachToRubyPanel;
 using mozc::renderer::mac::CreateShadowImage;
-using mozc::renderer::mac::CreateStatusView;
 using mozc::renderer::mac::DetachFromRubyPanel;
 using mozc::renderer::mac::LayoutRubyContent;
-using mozc::renderer::mac::LayoutStatusContent;
 using mozc::renderer::mac::PanelLeadingInset;
-using mozc::renderer::mac::RubyPanelFirstLineMiddle;
-using mozc::renderer::mac::RubyPanelHorizontalPadding;
 using mozc::renderer::mac::SetRubyPanel;
 using mozc::renderer::mac::SetRubyPanelJoinEdge;
 using Layout = mozc::renderer::mac::WindowContentLayout;
@@ -70,8 +65,6 @@ commands::CandidateWindow ExampleList(bool choosing, bool live,
   return list;
 }
 
-// The space the state tag keeps clear of the reading, as in the renderer.
-constexpr CGFloat kStatusSpacing = 8;
 constexpr CGFloat kMargin = 16;
 constexpr CGFloat kCaptionGap = 6;
 
@@ -131,7 +124,6 @@ constexpr CGFloat kCaptionGap = 6;
   NSTextField *_preedit;
   MKPreviewBody *_body;
   NSView *_ruby;
-  NSView *_tag;
   CandidateView *_list;
 }
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -142,17 +134,14 @@ constexpr CGFloat kCaptionGap = 6;
     _preedit = [NSTextField labelWithString:@""];
     _body = [[MKPreviewBody alloc] initWithFrame:NSZeroRect];
     _ruby = CreateRubyView();
-    _tag = CreateStatusView();
     _list = [[CandidateView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
     // The renderer's views clear their own corners, as in a window of their
     // own: each gets its own layer, so that this does not cut into the page.
     _ruby.wantsLayer = YES;
     _list.wantsLayer = YES;
-    _tag.wantsLayer = YES;
     [self addSubview:_caption];
     [self addSubview:_preedit];
     [self addSubview:_body];
-    [self addSubview:_tag];
   }
   return self;
 }
@@ -186,13 +175,6 @@ constexpr CGFloat kCaptionGap = 6;
   std::vector<NSRange> highlights;
   if (corrected) highlights.push_back(NSMakeRange(7, 2));
   const auto layout = LayoutRubyContent(_ruby, "かいじょうのふいんき", styles.ruby, false, 0, 0, highlights);
-  NSSize tag = NSZeroSize;
-  _tag.hidden = choosing || !config.show_conversion_status_indicator();
-  if (!_tag.hidden) {
-    tag = LayoutStatusContent(_tag, ConversionDisplayStatus::kZenz,
-                              config.conversion_status_indicator_style(), false, true,
-                              &styles.candidate).size;
-  }
   const auto list = ExampleList(choosing, live, config.selection_shortcut());
   const CGFloat inset = PanelLeadingInset(styles.ruby);
   const auto arrange = [&](CGFloat minimum) {
@@ -206,7 +188,7 @@ constexpr CGFloat kCaptionGap = 6;
   NSSize list_size = listed ? arrange(0) : NSZeroSize;
   const NSSize reading = SetRubyPanel(
       _ruby, styles.ruby, corrected ? @"もしかして　入力 いん　補正後 んい" : nil,
-      _tag.hidden ? 0 : tag.width + kStatusSpacing, list_size.width);
+      0, list_size.width);
   NSSize whole = reading;
   if (listed) {
     if (reading.width > list_size.width) list_size = arrange(reading.width);
@@ -225,13 +207,6 @@ constexpr CGFloat kCaptionGap = 6;
   _body.frame = NSMakeRect(0, 0, std::max<CGFloat>(whole.width, NSMaxX(_preedit.frame)) + 40,
                            top + whole.height + 40);
   [_body show:_ruby rect:panel layout:body scale:scale];
-  if (!_tag.hidden) {
-    const CGFloat padding = std::ceil(RubyPanelHorizontalPadding(_ruby));
-    const CGFloat middle = std::round(RubyPanelFirstLineMiddle(_ruby));
-    _tag.frame = NSMakeRect(reading.width - padding - tag.width,
-                            top + middle - std::floor(tag.height / 2), tag.width, tag.height);
-    _tag.needsDisplay = YES;
-  }
   self.frameSize = NSMakeSize(std::max({whole.width, NSMaxX(_preedit.frame), NSMaxX(_caption.frame)}),
                               top + whole.height);
 }

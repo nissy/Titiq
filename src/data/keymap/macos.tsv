@@ -145,5 +145,5 @@ Prediction	Ctrl Delete	DeleteSelectedCandidate
 Suggestion	Ctrl n	PredictAndConvert
 Suggestion	Down	PredictAndConvert
 Suggestion	Shift Enter	CommitFirstSuggestion
-ZenzConversion	Space	RevertZenzToMozc
+ZenzConversion	Ctrl Delete	RevertZenzToMozc
 LiveConversion	Backspace	Backspace

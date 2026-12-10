@@ -368,6 +368,8 @@ bool EngineConverter::ConvertInternal(
                                 effective_config, conversion_request,
                                 &fixed) &&
         MarkSurfacePrefixSegments(constraint->prefix, &fixed)) {
+      // After the ranking: the prefix's candidates stay first.
+      AddFreeCandidates(conversion_request, &fixed);
       segments_ = std::move(fixed);
       if (outcome != nullptr) {
         *outcome = SurfacePrefixOutcome::kApplied;
@@ -393,6 +395,55 @@ bool EngineConverter::ConvertInternal(
     return false;
   }
   return FinishStartedConversion();
+}
+
+void EngineConverter::AddFreeCandidates(const ConversionRequest& request,
+                                        Segments* segments) const {
+  // The user chooses among these as from any conversion: the word the fix
+  // replaced is there to be picked (and the fix turned down).
+  std::vector<uint8_t> sizes;
+  for (const Segment& segment : segments->conversion_segments()) {
+    const size_t length = Util::CharsLen(segment.key());
+    if (length == 0 || length > std::numeric_limits<uint8_t>::max()) {
+      return;
+    }
+    sizes.push_back(static_cast<uint8_t>(length));
+  }
+  Segments free = *segments;
+  if (sizes.empty() ||
+      !converter_->ResizeSegments(&free, request, 0, sizes) ||
+      free.conversion_segments_size() != segments->conversion_segments_size()) {
+    return;
+  }
+  for (size_t i = 0; i < sizes.size(); ++i) {
+    Segment* segment = segments->mutable_conversion_segment(i);
+    const Segment& added = free.conversion_segment(i);
+    if (segment->candidates_size() == 0 || segment->key() != added.key()) {
+      continue;
+    }
+    // The prefix's candidate, then the free conversion's in its order, then
+    // the rest of the path's.
+    std::vector<converter::Candidate> path;
+    for (size_t j = 1; j < segment->candidates_size(); ++j) {
+      path.push_back(segment->candidate(j));
+    }
+    segment->erase_candidates(1, segment->candidates_size() - 1);
+    std::vector<std::string> values = {segment->candidate(0).value};
+    const auto add = [&](const converter::Candidate& candidate) {
+      if (std::find(values.begin(), values.end(), candidate.value) !=
+          values.end()) {
+        return;
+      }
+      values.push_back(candidate.value);
+      *segment->push_back_candidate() = candidate;
+    };
+    for (size_t j = 0; j < added.candidates_size(); ++j) {
+      add(added.candidate(j));
+    }
+    for (const converter::Candidate& candidate : path) {
+      add(candidate);
+    }
+  }
 }
 
 bool EngineConverter::MarkSurfacePrefixSegments(absl::string_view prefix,

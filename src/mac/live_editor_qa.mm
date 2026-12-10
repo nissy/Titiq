@@ -344,7 +344,7 @@ const std::map<std::string, int> &KeyCodes() {
   static const auto *codes = new std::map<std::string, int>{
       {"Enter", 36}, {"Tab", 48},    {"Space", 49}, {"Backspace", 51}, {"Escape", 53},
       {"Left", 123}, {"Right", 124}, {"Down", 125}, {"Up", 126},
-      {"Eisu", 102}, {"Kana", 104},
+      {"Eisu", 102}, {"Kana", 104}, {"Delete", 117},  // The forward delete.
   };
   return *codes;
 }
@@ -913,9 +913,17 @@ void RunSteps(NSArray *steps) {
     if (step[@"key"]) {
       std::string name = Str(step[@"key"]);
       CGEventFlags flags = 0;
-      if (name.starts_with("Shift+")) {
-        flags = kCGEventFlagMaskShift;
-        name = name.substr(6);
+      for (bool modifier = true; modifier;) {
+        modifier = false;
+        if (name.starts_with("Shift+")) {
+          flags |= kCGEventFlagMaskShift;
+          name = name.substr(6);
+          modifier = true;
+        } else if (name.starts_with("Ctrl+")) {
+          flags |= kCGEventFlagMaskControl;
+          name = name.substr(5);
+          modifier = true;
+        }
       }
       const auto it = KeyCodes().find(name);
       // A single letter names its key, e.g. "Shift+t".

@@ -79,17 +79,14 @@ final class AppearancePreviewTest: XCTestCase {
 
     private func checkSizes() throws {
         var heights: [CGFloat] = []
-        var tags: [CGFloat] = []
         for (size, _) in PanelAppearance.sizes {
             store.set(PanelAppearance.size, size)
             update()
             heights.append(try XCTUnwrap(visible("RubyView").map(\.frame.height).max()))
-            tags.append(try XCTUnwrap(visible("MozcotStatusView").first).frame.height)
         }
-        // Everything grows together: the panels and the state tag.
+        // The panels grow together.
         XCTAssertEqual(heights, heights.sorted())
         XCTAssertEqual(Set(heights).count, 3)
-        XCTAssertEqual(tags, [14, 16, 20])
         store.set(PanelAppearance.size, 100)
         // The change is drawn at once, not only after a second layout.
         let first = try picture()
@@ -113,10 +110,9 @@ final class AppearancePreviewTest: XCTestCase {
         update()
         XCTAssertEqual(visible("RubyView").count, 2)
         XCTAssertEqual(visible("CandidateView").count, 2)
-        XCTAssertEqual(visible("MozcotStatusView").count, 1)
+        // No tag tells how the text was converted, with live conversion or without.
+        XCTAssertTrue(visible("MozcotStatusView").isEmpty)
         let all = try picture()
-
-        // The state tag is part of Zenz correction while typing: it needs live conversion.
         store.set("use_live_conversion", false)
         update()
         XCTAssertTrue(visible("MozcotStatusView").isEmpty)

@@ -103,7 +103,7 @@ extension SettingsFileTest {
         try audit.edit(["session_keymap": 1])
         let firstCustom = encodeTable(audit.store.client.keymap(1))
         try audit.edit(["session_keymap": 0, "custom_keymap_table": firstCustom],
-                       also: ["custom_keymap_migration_version": 1]) {
+                       also: ["custom_keymap_migration_version": 2]) {
             audit.store.selectKeymap(0)
             audit.store.set("custom_keymap_table", firstCustom)
         }

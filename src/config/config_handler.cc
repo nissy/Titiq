@@ -46,6 +46,7 @@
 #include "absl/log/log.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
@@ -80,7 +81,7 @@ constexpr uint32_t kMozcotDefaultDirectCommitKey =
     Config::DIRECT_COMMIT_OPEN_BRACKET |
     Config::DIRECT_COMMIT_CLOSE_BRACKET;
 
-constexpr uint32_t kCustomKeymapMigrationVersion = 1;
+constexpr uint32_t kCustomKeymapMigrationVersion = 2;
 
 // A default may be specialized for live/Zenz conversion only if the base
 // binding is unambiguous. Use the same key identities as the running IME.
@@ -105,63 +106,133 @@ struct LegacyBinding {
   }
 };
 
+// Space with Zenz's fix shown, bound to bring back Mozc's text: the row the
+// first migration added, and the presets had, before Space opened the
+// candidates of the text on screen as it does now.
+bool IsZenzSpaceRevertRow(absl::string_view line) {
+  const std::vector<absl::string_view> cells =
+      absl::StrSplit(absl::StripAsciiWhitespace(line), '\t');
+  if (cells.size() != 3 ||
+      absl::StripAsciiWhitespace(cells[0]) != "ZenzConversion" ||
+      absl::StripAsciiWhitespace(cells[2]) != "RevertZenzToMozc") {
+    return false;
+  }
+  commands::KeyEvent key;
+  if (!KeyParser::ParseKey(absl::StripAsciiWhitespace(cells[1]), &key)) {
+    return false;
+  }
+  const LegacyBinding space("Space");
+  return space.Overlaps(key) && KeyEventUtil::GetModifiers(space.pattern) ==
+                                    KeyEventUtil::GetModifiers(key);
+}
+
 bool MaybeMigrateMozcotCustomKeymap(Config* config) {
-  if (config->custom_keymap_migration_version() >= kCustomKeymapMigrationVersion ||
+  const uint32_t version = config->custom_keymap_migration_version();
+  if (version >= kCustomKeymapMigrationVersion ||
       config->session_keymap() != Config::CUSTOM ||
       config->custom_keymap_table().empty()) {
     return false;
   }
 
-  LegacyBinding ctrl_delete("Ctrl Delete");
-  LegacyBinding space("Space");
-  LegacyBinding backspace("Backspace");
-  bool has_hide_command = false;
-  bool has_specialized_space = false;
-  bool has_live_backspace = false;
-  std::istringstream stream(config->custom_keymap_table());
-  KeymapTableReader reader(stream);
-  std::string row;
-  while (reader.Read(row)) {
-    const absl::string_view line = absl::StripAsciiWhitespace(row);
-    const std::vector<absl::string_view> cells = absl::StrSplit(line, '\t');
-    if (cells.size() != 3) continue;
-    const auto state = absl::StripAsciiWhitespace(cells[0]);
-    if (state != "Conversion" && state != "LiveConversion" &&
-        state != "ZenzConversion") continue;
-    commands::KeyEvent key;
-    if (!KeyParser::ParseKey(absl::StripAsciiWhitespace(cells[1]), &key)) continue;
-    const auto command = absl::StripAsciiWhitespace(cells[2]);
-    if (state == "Conversion") {
-      for (absl::string_view step : absl::StrSplit(command, '|')) {
-        if (absl::StripAsciiWhitespace(step) == "DeleteSelectedCandidate") {
-          has_hide_command = true;
-        }
+  std::string table;
+  bool changed = false;
+  if (version < 2) {
+    // Version 2: Space opens the candidates whoever wrote the text (Ctrl
+    // Delete brings back Mozc's text, below).
+    std::vector<absl::string_view> kept;
+    for (absl::string_view line :
+         absl::StrSplit(config->custom_keymap_table(), '\n')) {
+      if (IsZenzSpaceRevertRow(line)) {
+        changed = true;
+      } else {
+        kept.push_back(line);
       }
-      ctrl_delete.Observe(key, command == "DeleteSelectedCandidate");
-      space.Observe(key, command == "ConvertNext");
-      backspace.Observe(key, command == "Cancel");
-    } else {
-      // A new Zenz binding takes precedence over both Zenz and live fallback.
-      has_specialized_space |= space.Overlaps(key);
-      if (state == "LiveConversion") has_live_backspace |= backspace.Overlaps(key);
+    }
+    table = absl::StrJoin(kept, "\n");
+  } else {
+    table = config->custom_keymap_table();
+  }
+
+  std::string additions;
+  if (version < 1) {
+    // Version 1: Ctrl Delete hides the candidate, Backspace edits the live
+    // reading.
+    LegacyBinding ctrl_delete("Ctrl Delete");
+    LegacyBinding backspace("Backspace");
+    bool has_hide_command = false;
+    bool has_live_backspace = false;
+    std::istringstream stream(table);
+    KeymapTableReader reader(stream);
+    std::string row;
+    while (reader.Read(row)) {
+      const absl::string_view line = absl::StripAsciiWhitespace(row);
+      const std::vector<absl::string_view> cells = absl::StrSplit(line, '\t');
+      if (cells.size() != 3) continue;
+      const auto state = absl::StripAsciiWhitespace(cells[0]);
+      if (state != "Conversion" && state != "LiveConversion") continue;
+      commands::KeyEvent key;
+      if (!KeyParser::ParseKey(absl::StripAsciiWhitespace(cells[1]), &key)) continue;
+      const auto command = absl::StripAsciiWhitespace(cells[2]);
+      if (state == "Conversion") {
+        for (absl::string_view step : absl::StrSplit(command, '|')) {
+          if (absl::StripAsciiWhitespace(step) == "DeleteSelectedCandidate") {
+            has_hide_command = true;
+          }
+        }
+        ctrl_delete.Observe(key, command == "DeleteSelectedCandidate");
+        backspace.Observe(key, command == "Cancel");
+      } else {
+        has_live_backspace |= backspace.Overlaps(key);
+      }
+    }
+    if (ctrl_delete.matches == 0 && !has_hide_command) {
+      additions += "Conversion\tCtrl Delete\tDeleteSelectedCandidate\n";
+    }
+    if (backspace.is_default && !has_live_backspace) {
+      additions += "LiveConversion\tBackspace\tBackspace\n";
     }
   }
 
-  const bool add_hide = ctrl_delete.matches == 0 && !has_hide_command;
-  std::string additions;
-  if (add_hide) additions += "Conversion\tCtrl Delete\tDeleteSelectedCandidate\n";
-  if (space.is_default && !has_specialized_space) {
-    additions += "ZenzConversion\tSpace\tRevertZenzToMozc\n";
-  }
-  if (backspace.is_default && !has_live_backspace) {
-    additions += "LiveConversion\tBackspace\tBackspace\n";
+  if (version < 2) {
+    // Version 2: Ctrl Delete on Zenz's fix brings back Mozc's text, where
+    // Ctrl Delete is the default's and Zenz's fix has no binding of its own.
+    std::string rows = table;
+    if (!rows.empty() && rows.back() != '\n') rows.push_back('\n');
+    rows.append(additions);
+    LegacyBinding ctrl_delete("Ctrl Delete");
+    bool has_zenz_ctrl_delete = false;
+    std::istringstream stream(rows);
+    KeymapTableReader reader(stream);
+    std::string row;
+    while (reader.Read(row)) {
+      const std::vector<absl::string_view> cells =
+          absl::StrSplit(absl::StripAsciiWhitespace(row), '\t');
+      if (cells.size() != 3) continue;
+      const auto state = absl::StripAsciiWhitespace(cells[0]);
+      if (state != "Conversion" && state != "ZenzConversion") continue;
+      commands::KeyEvent key;
+      if (!KeyParser::ParseKey(absl::StripAsciiWhitespace(cells[1]), &key)) {
+        continue;
+      }
+      if (state == "Conversion") {
+        ctrl_delete.Observe(key, absl::StripAsciiWhitespace(cells[2]) ==
+                                     "DeleteSelectedCandidate");
+      } else {
+        has_zenz_ctrl_delete |= ctrl_delete.Overlaps(key);
+      }
+    }
+    if (ctrl_delete.is_default && !has_zenz_ctrl_delete) {
+      additions += "ZenzConversion\tCtrl Delete\tRevertZenzToMozc\n";
+    }
   }
 
   config->set_custom_keymap_migration_version(kCustomKeymapMigrationVersion);
-  if (additions.empty()) return false;
-  auto* table = config->mutable_custom_keymap_table();
-  if (table->back() != '\n') table->push_back('\n');
-  table->append(additions);
+  if (!changed && additions.empty()) return false;
+  if (!additions.empty()) {
+    if (!table.empty() && table.back() != '\n') table.push_back('\n');
+    table.append(additions);
+  }
+  config->set_custom_keymap_table(std::move(table));
   return true;
 }
 
