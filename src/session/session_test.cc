@@ -138,6 +138,8 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_VARIABLE(zenz_live_key_);
   PEER_VARIABLE(zenz_live_value_);
   PEER_VARIABLE(zenz_rejection_reverted_);
+  PEER_VARIABLE(held_live_conversion_display_);
+  PEER_METHOD(ClearZenzLiveCorrectionState);
   PEER_VARIABLE(zenz_live_mozc_value_);
   PEER_VARIABLE(zenz_live_stable_spans_);
   PEER_VARIABLE(zenz_live_reading_corrections_);
@@ -19932,6 +19934,124 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceFixCanBeTurnedDown) {
   ASSERT_TRUE(session_peer.zenz_rejection_reverted_().has_value());
   EXPECT_EQ(session_peer.zenz_rejection_reverted_()->value, "あいうえお");
   EXPECT_FALSE(session_peer.zenz_rejection_reverted_()->changes.empty());
+}
+
+TEST_F(SessionTest, ZenzTurnDownIsForgottenBackInTheReading) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+
+  commands::Command command;
+  InsertCharacterChars("aiueo", &session, &command);
+  Segments mozc;
+  SetAiueo(&mozc);
+  mozc.mutable_conversion_segment(0)->mutable_candidate(0)->content_value =
+      "あいうえお";
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+  EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+      .WillRepeatedly([](const ConversionRequest&,
+                         const SurfacePrefixConstraint& constraint,
+                         Segments* segments, SurfacePrefixOutcome* outcome) {
+        segments->clear_conversion_segments();
+        Segment* segment = segments->add_segment();
+        segment->set_key("あいうえお");
+        converter::Candidate* candidate = segment->add_candidate();
+        candidate->key = candidate->content_key = "あいうえお";
+        candidate->value = candidate->content_value = "愛うえお";
+        *outcome = SurfacePrefixOutcome::kApplied;
+        return true;
+      });
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  for (int i = 0; i < 200 && session.context().state() != ImeContext::CONVERSION;
+       ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    ASSERT_TRUE(command.output().has_callback());
+    const commands::SessionCommand next =
+        command.output().callback().session_command();
+    ASSERT_TRUE(SendZenzSessionCallback(&session, next, &command));
+  }
+  ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
+  EXPECT_PREEDIT("愛うえお", command);
+  ASSERT_TRUE(session_peer.zenz_rejection_reverted_().has_value());
+  // Escape goes back to the reading: no text is shown that could turn the
+  // fix down, and committing the same text later is not a turn-down.
+  command.Clear();
+  ASSERT_TRUE(session.ConvertCancel(&command));
+  EXPECT_FALSE(session_peer.zenz_rejection_reverted_().has_value());
+}
+
+// A held display belongs to a check: when the check is gone, so is it.
+TEST_F(SessionTest, HeldLiveDisplayGoesWithTheCheck) {
+  MockEngine engine;
+  CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+  session_peer.pending_zenz_live_().pending = true;
+  session_peer.held_live_conversion_display_().emplace();
+  session_peer.ClearZenzLiveCorrectionState();
+  EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
+  EXPECT_FALSE(session_peer.held_live_conversion_display_().has_value());
+}
+
+// A reconversion that cannot convert leaves the selected text as it is, with
+// Zenz or without; both convert with the text before the selection.
+TEST_F(SessionTest, FailedReconversionLeavesTheSelection) {
+  for (const bool zenz : {false, true}) {
+    SCOPED_TRACE(zenz);
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter =
+        CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer session_peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_live_conversion(true);
+    config.set_use_zenz_live_correction(zenz);
+    session.SetConfig(config);
+
+    Segments reverse;
+    Segment* reverse_segment = reverse.add_segment();
+    reverse_segment->set_key("あいうえお");
+    converter::Candidate* reverse_candidate = reverse_segment->add_candidate();
+    reverse_candidate->key = "あいうえお";
+    reverse_candidate->value = "あいうえお";
+    EXPECT_CALL(*converter, StartReverseConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<0>(reverse), Return(true)));
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly([](const ConversionRequest& request, Segments*) {
+          EXPECT_EQ(request.context().preceding_text(), "前の文");
+          return false;
+        });
+    if (zenz) {
+      auto calls = std::make_shared<std::atomic<int>>(0);
+      session_peer.zenz_live_corrector_() =
+          std::make_unique<ZenzLiveCorrector>(
+              std::make_unique<ZenzVerifyAnswerClient>(calls));
+    }
+    commands::Command command;
+    SetupCommandForReverseConversion("あいうえお", command.mutable_input());
+    command.mutable_input()->mutable_context()->set_preceding_text("前の文");
+    session.SendCommand(&command);
+    EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+    EXPECT_FALSE(command.output().has_preedit());
+    EXPECT_TRUE(session.context().composer().Empty());
+  }
 }
 
 TEST_F(SessionTest, ZenzVerifyOnSpaceChecksInSecretModeWithoutTurnDowns) {

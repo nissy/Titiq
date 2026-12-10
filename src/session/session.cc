@@ -3125,6 +3125,12 @@ bool Session::ConvertReverse(commands::Command* command) {
     return DoNothing(command);
   }
 
+  state_before_reconversion_ = context_->state();
+  // The text around the selection, when the client sends it, is what the
+  // conversion reads before the selection.
+  if (command->input().has_context()) {
+    *context_->mutable_client_context() = command->input().context();
+  }
   composer::Composer* composer = context_->mutable_composer();
   composer->Reset();
   ClearUndoContext();
@@ -3160,10 +3166,12 @@ bool Session::ConvertReverse(commands::Command* command) {
     }
     return true;
   }
-  // start conversion here.
-  if (!context_->mutable_converter()->Convert(*composer)) {
+  // start conversion here, with the text before the selection as on Space.
+  if (!context_->mutable_converter()->Convert(
+          *composer, context_->client_context(),
+          context_->converter().conversion_preferences())) {
     LOG(ERROR) << "Failed to start conversion for reverse conversion";
-    return false;
+    return LeaveTheSelectionOnFailedReconversion(command);
   }
 
   command->mutable_output()->set_consumed(true);
@@ -3173,6 +3181,15 @@ bool Session::ConvertReverse(commands::Command* command) {
   Output(command);
   ResumeCommandSequenceAfterReconversion(command);
   return true;
+}
+
+// A reconversion that cannot convert leaves the selected text as it is:
+// nothing replaces it, with Zenz or without.
+bool Session::LeaveTheSelectionOnFailedReconversion(
+    commands::Command* command) {
+  context_->mutable_composer()->Reset();
+  SetSessionState(state_before_reconversion_, context_.get());
+  return DoNothing(command);
 }
 
 void Session::ResumeCommandSequenceAfterReconversion(
@@ -4732,6 +4749,8 @@ void Session::ClearZenzLiveCorrectionState() {
   zenz_live_reading_corrections_.clear();
   zenz_live_reading_correction_offsets_.clear();
   zenz_live_stable_spans_.clear();
+  // Nothing is held for a check that is gone.
+  held_live_conversion_display_.reset();
 }
 
 bool Session::MaybeScheduleZenzLiveCorrection(commands::Command* command) {
@@ -4849,6 +4868,8 @@ bool Session::MaybeScheduleZenzLiveCorrection(commands::Command* command) {
   pending_zenz_live_.issued_at = Clock::GetAbslTime();
   pending_zenz_live_.pending = true;
   pending_zenz_live_.submitted = false;
+  // A new text is being checked: what was turned down was another text.
+  zenz_rejection_reverted_.reset();
   pending_zenz_live_.poll_count = 0;
   pending_zenz_live_.keep_kanji_words =
       Util::CharsLen(live_conversion_key_) <= kZenzConfidenceShortKeyChars &&
@@ -5574,6 +5595,8 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   pending.issued_at = Clock::GetAbslTime();
   pending.pending = true;
   pending.submitted = true;
+  // A new text is being checked: what was turned down was another text.
+  zenz_rejection_reverted_.reset();
   ZenzDebugOutput("[zenz] verify on space started");
   return AdvanceZenzVerifyCorrection(command,
                                      /*refresh_output_on_submit=*/true);
@@ -5630,6 +5653,9 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   }
   if (!converted) {
     LOG(ERROR) << "Conversion failed for some reasons.";
+    if (reconversion) {
+      return LeaveTheSelectionOnFailedReconversion(command);
+    }
     OutputComposition(command);
     return true;
   }
@@ -8375,6 +8401,8 @@ bool Session::ConvertCancel(commands::Command* command) {
 
   MaybeSetPendingRerankedPreeditCommitAfterConvertCancel();
   ClearLiveConversionState();
+  // Back to the reading: no text is shown that could turn Zenz's fix down.
+  zenz_rejection_reverted_.reset();
 
   SetSessionState(ImeContext::COMPOSITION, context_.get());
   context_->mutable_converter()->Cancel();

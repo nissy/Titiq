@@ -750,6 +750,8 @@ class Session {
   // conversion with Zenz before showing it. Returns false when Zenz is not
   // used for it.
   // Lets a command sequence waiting for the reconversion go on.
+  bool LeaveTheSelectionOnFailedReconversion(commands::Command* command);
+  ImeContext::State state_before_reconversion_ = ImeContext::PRECOMPOSITION;
   void ResumeCommandSequenceAfterReconversion(
       mozc::commands::Command* command) const;
   bool MaybeStartZenzVerifyOnSpace(
