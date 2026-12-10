@@ -629,6 +629,20 @@
     ]
   },
   {
+    "name": "zenz_shift_letter_while_checking_commits_the_checked_text",
+    "description": "Shift+letter while Zenz checks the live text commits the text first, like Enter: it waits for the check and commits the text it checked, not Mozc's text that was never shown; the letter follows. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"type": "katagakoru", "fast": true},
+      {"pause": 0.24},
+      {"key": "Shift+t", "fast": true},
+      {"wait_zenz": 15},
+      {"check": {"text_suffix": "肩がこるT"}, "label": "committed the checked text, then the letter"},
+      {"key": "Enter"}
+    ]
+  },
+  {
     "name": "zenz_backspace_keeps_checked_words",
     "description": "Backspace with Zenz on: the words whose reading is left stay while the shorter text is checked, the rest shows as kana, and Mozc's unchecked text is never shown. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],

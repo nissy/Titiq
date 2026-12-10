@@ -920,13 +920,17 @@ void RunSteps(NSArray *steps) {
         name = name.substr(6);
       }
       const auto it = KeyCodes().find(name);
+      // A single letter names its key, e.g. "Shift+t".
+      const int code = it != KeyCodes().end() ? it->second
+                       : name.size() == 1     ? CharCode(name[0])
+                                              : -1;
       const int repeat = step[@"repeat"] ? [step[@"repeat"] intValue] : 1;
       for (int i = 0; i < repeat; ++i) {
-        if (it == KeyCodes().end()) {
+        if (code < 0) {
           Expect(false, "unknown key " + name);
           break;
         }
-        Post(it->second, flags);
+        Post(code, flags);
       }
       if (!fast) Settle();
     }

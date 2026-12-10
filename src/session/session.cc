@@ -7232,6 +7232,15 @@ bool Session::InsertCharacter(commands::Command* command) {
     return true;
   }
 
+  // Shift+letter commits the text first.  While Zenz checks it, wait for the
+  // check as Enter does, so that the text committed is the one that would be
+  // shown, not Mozc's text that has not been shown yet.
+  if (live_conversion_active_ && held_live_conversion_display_.has_value() &&
+      ShouldCommitLiveConversionBeforeShiftAsciiInput(
+          context_->GetConfig(), context_->composer(), key)) {
+    SettleHeldZenzCheckBeforeCommit();
+  }
+
   const bool was_live_conversion = live_conversion_active_;
   const bool was_pending_live_conversion = live_conversion_pending_;
 
