@@ -132,12 +132,36 @@ if [ -n "$_mozcot_console_user" ] && [ "$_mozcot_console_user" != 'root' ] && \
   _mozcot_console_uid=$(/usr/bin/id -u "$_mozcot_console_user" 2>/dev/null) || _mozcot_console_uid=''
   if [ -n "$_mozcot_console_uid" ]; then
     # macOS loads LaunchAgents at login. Load the converter and the renderer
-    # into the running session; this fails harmlessly when they are loaded
-    # already (an upgrade).
+    # into the running session. On an upgrade they are loaded already, and
+    # launchd keeps the definition it loaded (bootstrap fails): unload them
+    # first, so that the new definition (ProcessType and the like) applies
+    # without a new login. bootout also stops the job's process, which the
+    # preflight part above has stopped already.
     for _mozcot_agent in Converter Renderer; do
-      /bin/launchctl bootstrap "gui/$_mozcot_console_uid" \
-        "/Library/LaunchAgents/org.mozc.inputmethod.Japanese.$_mozcot_agent.plist" \
-        >/dev/null 2>&1 || true
+      _mozcot_label="org.mozc.inputmethod.Japanese.$_mozcot_agent"
+      _mozcot_target="gui/$_mozcot_console_uid/$_mozcot_label"
+      /bin/launchctl bootout "$_mozcot_target" >/dev/null 2>&1 || true
+      # The unload can still be finishing: wait until launchd no longer knows
+      # the job (at most 10 s), then load it, trying again for 5 s.
+      _mozcot_try=0
+      while /bin/launchctl print "$_mozcot_target" >/dev/null 2>&1 &&
+            [ "$_mozcot_try" -lt 20 ]; do
+        _mozcot_try=$((_mozcot_try + 1))
+        /bin/sleep 0.5
+      done
+      _mozcot_try=0
+      until /bin/launchctl bootstrap "gui/$_mozcot_console_uid" \
+          "/Library/LaunchAgents/$_mozcot_label.plist" >/dev/null 2>&1; do
+        _mozcot_try=$((_mozcot_try + 1))
+        if [ "$_mozcot_try" -ge 10 ]; then
+          # Not a failed installation: the files are in place and macOS loads
+          # the job at the next login. Until then Japanese input does not
+          # start, so say so in the installer log.
+          echo "Mozcot postinstall: could not load $_mozcot_label; log out and in again to use Mozcot" >&2
+          break
+        fi
+        /bin/sleep 0.5
+      done
     done
     # Do not prompt or switch input sources during CLI installs or upgrades
     # where Mozcot is already enabled (the executable checks this via TIS).
