@@ -105,8 +105,8 @@ tools/dictionary/append_general_vocab_rows.py
 
 Validate an evaluation TSV:
 
-```powershell
-python .\tools\dictionary\evaluate_general_vocab.py validate `
+```sh
+python3 tools/dictionary/evaluate_general_vocab.py validate \
   --input <input.tsv>
 ```
 
@@ -119,33 +119,29 @@ warnings: 0
 
 Build evaluation tools and `mozc.data`:
 
-```powershell
-cd C:\Users\Makoto\dev\mozc\src
-
-bazelisk --output_user_root=C:/bzl build `
-  --config oss_windows `
-  --config release_build `
-  //converter:quality_regression_main `
-  //data_manager/oss:mozc_dataset_for_oss `
+```sh
+cd src
+bazelisk build --config oss_macos --config release_build \
+  //converter:quality_regression_main \
+  //data_manager/oss:mozc_dataset_for_oss \
   --verbose_failures
+cd ..
 ```
 
 Run evaluation:
 
-```powershell
-cd C:\Users\Makoto\dev\mozc
-
-python .\tools\dictionary\evaluate_general_vocab.py prepare `
-  --input <input.tsv> `
+```sh
+python3 tools/dictionary/evaluate_general_vocab.py prepare \
+  --input <input.tsv> \
   --out-dir <out-dir>
 
-python .\tools\dictionary\evaluate_general_vocab.py run `
-  --quality-main .\src\bazel-bin\converter\quality_regression_main.exe `
-  --mozc-data .\src\bazel-bin\data_manager\oss\mozc.data `
+python3 tools/dictionary/evaluate_general_vocab.py run \
+  --quality-main src/bazel-bin/converter/quality_regression_main \
+  --mozc-data src/bazel-bin/data_manager/oss/mozc.data \
   --out-dir <out-dir>
 
-python .\tools\dictionary\evaluate_general_vocab.py summarize `
-  --input <input.tsv> `
+python3 tools/dictionary/evaluate_general_vocab.py summarize \
+  --input <input.tsv> \
   --out-dir <out-dir>
 ```
 
@@ -175,21 +171,16 @@ For normal vocabulary entries:
 
 Before packaging:
 
-```powershell
+```sh
 git diff --check
 git status --short
 ```
 
-CRLF warnings alone are not blocking.
-
 Build package:
 
-```powershell
-cd C:\Users\Makoto\dev\mozc\src
-
-bazelisk --output_user_root=C:/bzl build `
-  --config oss_windows `
-  --config release_build `
-  //:package `
+```sh
+cd src
+bazelisk build --config oss_macos --config release_build //:package \
   --verbose_failures
+cd ..
 ```

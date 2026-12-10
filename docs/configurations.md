@@ -41,7 +41,7 @@ Shortcut keys are configurable from the preferences dialog GUI.
 There are three predefined keymaps
 
 *   ATOK
-*   MS-IME (default for Windows)
+*   MS-IME
 *   Kotoeri (default for macOS)
 
 Full customization is also available.
@@ -64,9 +64,8 @@ Full customization is also available.
 
 ## Configuration path
 
-Mozc creates configuration files under `$XDG_CONFIG_HOME/mozc` (default:
-`~/.config/mozc`). If `~/.mozc` already exists, `~/.mozc` is used for backward
-compatibility.
+Mozcot creates configuration files under
+`~/Library/Application Support/Mozc`.
 
 ## Configuration files
 

@@ -6,7 +6,7 @@ Issue and/or discussion IDs related to this pull request.
 
 ## Steps to test new behaviors (if any)
 A clear and concise description about how to verify new behaviors (if any).
- - OS: [e.g. Windows 11, macOS 13.1, etc]
+ - OS: [e.g. macOS 15.1]
  - Steps:
    1. ...
    2. ...

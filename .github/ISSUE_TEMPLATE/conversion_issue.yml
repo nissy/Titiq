@@ -73,7 +73,7 @@ body:
     attributes:
       label: OS バージョン
       description: 不明な場合は "不明" と記載してください。
-      placeholder: '例: Windows 11 24H2、不明'
+      placeholder: '例: macOS 15.1、不明'
     validations:
       required: true
 

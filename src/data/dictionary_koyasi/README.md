@@ -67,27 +67,18 @@ Do not maintain a hand-written `src/data/dictionary_koyasi/koyasi-syntax-guard.t
 src/data/dictionary_koyasi/generated/profiled/koyasi-syntax-guard.txt
 ```
 
-## Notes for Windows PowerShell
-
-Generated dictionary files are UTF-8. Use `-Encoding UTF8` when inspecting them with PowerShell:
-
-```powershell
-Get-Content -Encoding UTF8 src/data/dictionary_koyasi/generated/mozcdic-ut-safe.txt -TotalCount 10
-Get-Content -Encoding UTF8 src/data/dictionary_koyasi/generated/profiled/koyasi-syntax-guard.txt -TotalCount 30
-```
-
 ## Daily dictionary preparation workflow
 
 The recommended way to prepare the enhanced daily dictionary is:
 
-```powershell
-python tools/dictionary/prepare_daily_dictionary.py
+```sh
+python3 tools/dictionary/prepare_daily_dictionary.py
 ```
 
 If external source dictionaries have already been downloaded, use:
 
-```powershell
-python tools/dictionary/prepare_daily_dictionary.py --skip-download
+```sh
+python3 tools/dictionary/prepare_daily_dictionary.py --skip-download
 ```
 
 This script performs the following steps:
@@ -123,13 +114,13 @@ cd ..
 
 Before committing unrelated work, preserve the checked-in `daily` profile. If you temporarily selected another profile, prepare the daily files if necessary and switch back:
 
-```powershell
-python tools/dictionary/use_merge_ut_profile.py --profile daily
+```sh
+python3 tools/dictionary/use_merge_ut_profile.py --profile daily
 ```
 
 Then confirm:
 
-```powershell
+```sh
 git status --short
 ```
 
@@ -143,14 +134,14 @@ git status --short
 
 Sample profile:
 
-```powershell
-python tools/dictionary/import_merge_ut.py --profile sample --sample-lines 5000
+```sh
+python3 tools/dictionary/import_merge_ut.py --profile sample --sample-lines 5000
 ```
 
 Rich profile:
 
-```powershell
-python tools/dictionary/import_merge_ut.py --profile rich --sample-lines 5000
+```sh
+python3 tools/dictionary/import_merge_ut.py --profile rich --sample-lines 5000
 ```
 
 Generated files are written under:
@@ -163,14 +154,14 @@ src/data/dictionary_koyasi/generated/
 
 Daily profile:
 
-```powershell
-python tools/dictionary/profile_merge_ut.py --profile daily
+```sh
+python3 tools/dictionary/profile_merge_ut.py --profile daily
 ```
 
 Rich profile:
 
-```powershell
-python tools/dictionary/profile_merge_ut.py --profile rich
+```sh
+python3 tools/dictionary/profile_merge_ut.py --profile rich
 ```
 
 Profiled files are written under:
@@ -183,8 +174,8 @@ src/data/dictionary_koyasi/generated/profiled/
 
 Daily profile check:
 
-```powershell
-python tools/dictionary/check_merge_ut_profile.py --profile daily
+```sh
+python3 tools/dictionary/check_merge_ut_profile.py --profile daily
 ```
 
 The positive checks must pass. Watch keys are informational and are used to inspect potentially risky readings.
@@ -193,14 +184,14 @@ The positive checks must pass. Watch keys are informational and are used to insp
 
 Use the tracked sample dictionary:
 
-```powershell
-python tools/dictionary/use_merge_ut_profile.py --profile sample
+```sh
+python3 tools/dictionary/use_merge_ut_profile.py --profile sample
 ```
 
 Use the locally generated daily dictionary:
 
-```powershell
-python tools/dictionary/use_merge_ut_profile.py --profile daily
+```sh
+python3 tools/dictionary/use_merge_ut_profile.py --profile daily
 ```
 
 The checked-in configuration selects `daily`, but its generated dictionary files are not committed. Prepare them with the daily workflow before building. Selecting `sample` is a local development choice, not the default committed configuration.
@@ -219,14 +210,14 @@ Entries whose values end with decorative symbols such as `☆`, `★`, `♡`, `�
 
 ### Download source dictionary
 
-```powershell
-python tools/dictionary/import_nico_pixiv.py
+```sh
+python3 tools/dictionary/import_nico_pixiv.py
 ```
 
 ### Convert to Mozc system dictionary delta
 
-```powershell
-python tools/dictionary/convert_nico_pixiv.py
+```sh
+python3 tools/dictionary/convert_nico_pixiv.py
 ```
 
 The generated file is:
@@ -241,14 +232,14 @@ This file is ignored by Git.
 
 The recommended daily workflow already includes nico/pixiv delta conversion:
 
-```powershell
-python tools/dictionary/prepare_daily_dictionary.py
+```sh
+python3 tools/dictionary/prepare_daily_dictionary.py
 ```
 
 If source dictionaries are already available locally:
 
-```powershell
-python tools/dictionary/prepare_daily_dictionary.py --skip-download
+```sh
+python3 tools/dictionary/prepare_daily_dictionary.py --skip-download
 ```
 
 ## Personal names dictionary workflow
@@ -267,20 +258,20 @@ The personal names profiler uses Mozc personal-name POS IDs. Full-name-like entr
 
 ### Download source dictionary
 
-```powershell
-python tools/dictionary/import_personal_names.py
+```sh
+python3 tools/dictionary/import_personal_names.py
 ```
 
 If the source archive already exists locally:
 
-```powershell
-python tools/dictionary/import_personal_names.py --skip-download
+```sh
+python3 tools/dictionary/import_personal_names.py --skip-download
 ```
 
 ### Profile personal names for daily use
 
-```powershell
-python tools/dictionary/profile_personal_names.py
+```sh
+python3 tools/dictionary/profile_personal_names.py
 ```
 
 The generated file is:
@@ -295,14 +286,14 @@ This file is ignored by Git.
 
 The recommended daily workflow already includes personal-name import and profiling:
 
-```powershell
-python tools/dictionary/prepare_daily_dictionary.py
+```sh
+python3 tools/dictionary/prepare_daily_dictionary.py
 ```
 
 If source dictionaries are already available locally:
 
-```powershell
-python tools/dictionary/prepare_daily_dictionary.py --skip-download
+```sh
+python3 tools/dictionary/prepare_daily_dictionary.py --skip-download
 ```
 
 ## Syntax guard dictionary
@@ -326,8 +317,8 @@ Examples of guarded paths:
 
 The syntax guard dictionary is generated by:
 
-```powershell
-python tools/dictionary/generate_syntax_guard_dictionary.py
+```sh
+python3 tools/dictionary/generate_syntax_guard_dictionary.py
 ```
 
 The output file is:
@@ -379,17 +370,17 @@ src/data/dictionary_koyasi/evaluation/general_vocab/README.md
 
 Use the following tool to inspect which dictionary contains a specific entry:
 
-```powershell
-python tools/dictionary/find_dictionary_entries.py --key とうちたい
-python tools/dictionary/find_dictionary_entries.py --value 統治体
-python tools/dictionary/find_dictionary_entries.py --key ままかつ
-python tools/dictionary/find_dictionary_entries.py --key にわける
+```sh
+python3 tools/dictionary/find_dictionary_entries.py --key とうちたい
+python3 tools/dictionary/find_dictionary_entries.py --value 統治体
+python3 tools/dictionary/find_dictionary_entries.py --key ままかつ
+python3 tools/dictionary/find_dictionary_entries.py --key にわける
 ```
 
 Use the following tool to scan possible suffix collision candidates:
 
-```powershell
-python tools/dictionary/scan_suffix_collision_candidates.py --max-cost 8500 --limit 120
+```sh
+python3 tools/dictionary/scan_suffix_collision_candidates.py --max-cost 8500 --limit 120
 ```
 
 The suffix collision scanner is diagnostic only. Its output should not be blindly demoted because many valid daily words can match the same suffix patterns.
@@ -402,8 +393,8 @@ Small tracked dictionary for lightweight local builds without generated external
 
 To select it temporarily:
 
-```powershell
-python tools/dictionary/use_merge_ut_profile.py --profile sample
+```sh
+python3 tools/dictionary/use_merge_ut_profile.py --profile sample
 ```
 
 ### `daily`
@@ -419,14 +410,14 @@ It currently combines:
 
 Prepare it with:
 
-```powershell
-python tools/dictionary/prepare_daily_dictionary.py
+```sh
+python3 tools/dictionary/prepare_daily_dictionary.py
 ```
 
 Or, when sources are already available:
 
-```powershell
-python tools/dictionary/prepare_daily_dictionary.py --skip-download
+```sh
+python3 tools/dictionary/prepare_daily_dictionary.py --skip-download
 ```
 
 ### `rich`
@@ -455,7 +446,7 @@ src/data/dictionary_koyasi/generated/profiled/koyasi-syntax-guard.txt
 
 Before committing unrelated work, preserve the checked-in `daily` profile. If a different profile was selected temporarily, switch back after preparing the required daily files. Verify that there are no unintended profile changes:
 
-```powershell
+```sh
 git diff HEAD -- src/data/dictionary_oss/BUILD.bazel
 git status --short
 ```
