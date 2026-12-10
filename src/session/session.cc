@@ -1485,6 +1485,14 @@ bool Session::SendCommand(commands::Command* command) {
       case commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION:
       case commands::SessionCommand::RESUME_COMMAND_SEQUENCE:
         break;
+      // The list's commands: one that finds its candidate leaves the live
+      // conversion itself; one that finds none leaves what is shown.
+      case commands::SessionCommand::SELECT_CANDIDATE:
+      case commands::SessionCommand::HIGHLIGHT_CANDIDATE:
+      case commands::SessionCommand::SUBMIT_CANDIDATE:
+      case commands::SessionCommand::DELETE_CANDIDATE_FROM_HISTORY:
+      case commands::SessionCommand::REQUEST_NWP:
+        break;
       case commands::SessionCommand::CONVERT_PREV_PAGE:
       case commands::SessionCommand::CONVERT_NEXT_PAGE:
         ReleaseLiveDisplayHeldForDeletion(/*check=*/true);

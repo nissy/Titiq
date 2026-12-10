@@ -22885,6 +22885,15 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
     kEscape,
     kSubmitCommand,
     kGetStatusCommand,
+    kBackspaceAll,       // Backspace until nothing is left.
+    kShiftLetter,        // Commits first, then types the letter.
+    kModeKey,            // Eisu: the input mode by a key.
+    kModeCommand,        // SWITCH_COMPOSITION_MODE.
+    kCommitFirstSegment,  // Ctrl+Down.
+    kImeOffKey,
+    kPasswordThenEnter,  // The field turns a password's, then Enter.
+    kStaleSelectCandidate,  // A list's candidate that is not there.
+    kStaleSubmitCandidate,
   };
   struct Want {
     std::string committed;
@@ -22913,6 +22922,22 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
       {Op::kSubmitCommand, "submit", {"会議し", "", ""}},
       // Gives no text: the screen keeps the display.
       {Op::kGetStatusCommand, "get status", {"", "", "", true}},
+      {Op::kBackspaceAll, "backspace all", {"", "", ""}},
+      {Op::kShiftLetter, "shift letter", {"会議し", "A", "A"}},
+      // The mode key makes the checked text an ordinary conversion.
+      {Op::kModeKey, "mode key", {"", "会議氏", "会議氏"}},
+      // The mode command leaves the live text as it is shown.
+      {Op::kModeCommand, "mode command", {"", "会議し", "会議し", true}},
+      // Mozc's segments do not hold the display: all of it is committed.
+      {Op::kCommitFirstSegment, "commit first segment", {"会議し", "", ""}},
+      {Op::kImeOffKey, "ime off key", {"会議し", "", ""}},
+      {Op::kPasswordThenEnter, "password then enter", {"会議し", "", ""}},
+      {Op::kStaleSelectCandidate,
+       "stale select candidate",
+       {"", "会議し", "会議し", true}},
+      {Op::kStaleSubmitCandidate,
+       "stale submit candidate",
+       {"", "会議し", "会議し", true}},
   };
   for (const Row& row : kRows) {
     SCOPED_TRACE(row.name);
@@ -22929,9 +22954,15 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
     config.set_live_conversion_min_key_length(1);
     config.set_use_zenz_live_correction(true);
     config.set_zenz_live_correction_min_key_length(2);
+    config.set_shift_key_mode_switch(config::Config::ASCII_INPUT_MODE);
     config.set_session_keymap(config::Config::CUSTOM);
     config.set_custom_keymap_table(
         "status\tkey\tcommand\n"
+        "Precomposition\tOFF\tIMEOff\n"
+        "Composition\tOFF\tIMEOff\n"
+        "Conversion\tOFF\tIMEOff\n"
+        "Conversion\tCtrl Down\tCommitOnlyFirstSegment\n"
+        "Conversion\tEisu\tToggleAlphanumericMode\n"
         "Composition\tEnter\tCommit\n"
         "Composition\tSpace\tConvert\n"
         "Composition\tTab\tPredictAndConvert\n"
@@ -23044,6 +23075,56 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
       case Op::kGetStatusCommand:
         SetSendCommandCommand(commands::SessionCommand::GET_STATUS, &command);
         ASSERT_TRUE(session.SendCommand(&command));
+        break;
+      case Op::kBackspaceAll:
+        for (int i = 0; i < 4; ++i) {
+          command.Clear();
+          ASSERT_TRUE(SendKey("Backspace", &session, &command));
+        }
+        EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+        break;
+      case Op::kShiftLetter:
+        ASSERT_TRUE(SendKey("A", &session, &command));
+        break;
+      case Op::kModeKey:
+        ASSERT_TRUE(SendKey("Eisu", &session, &command));
+        break;
+      case Op::kModeCommand:
+        SetSendCommandCommand(commands::SessionCommand::SWITCH_COMPOSITION_MODE,
+                              &command);
+        command.mutable_input()->mutable_command()->set_composition_mode(
+            commands::HALF_ASCII);
+        ASSERT_TRUE(session.SendCommand(&command));
+        break;
+      case Op::kCommitFirstSegment:
+        ASSERT_TRUE(SendKey("Ctrl Down", &session, &command));
+        break;
+      case Op::kImeOffKey:
+        ASSERT_TRUE(SendKey("OFF", &session, &command));
+        break;
+      case Op::kPasswordThenEnter:
+        SetSendCommandCommand(commands::SessionCommand::SWITCH_INPUT_FIELD_TYPE,
+                              &command);
+        command.mutable_input()->mutable_context()->set_input_field_type(
+            commands::Context::PASSWORD);
+        ASSERT_TRUE(session.SendCommand(&command));
+        EXPECT_TRUE(peer.held_live_conversion_display_().has_value());
+        command.Clear();
+        command.mutable_input()->mutable_context()->set_input_field_type(
+            commands::Context::PASSWORD);
+        ASSERT_TRUE(SendKey("Enter", &session, &command));
+        break;
+      case Op::kStaleSelectCandidate:
+        SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE,
+                              &command);
+        command.mutable_input()->mutable_command()->set_id(999);
+        session.SendCommand(&command);
+        break;
+      case Op::kStaleSubmitCandidate:
+        SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE,
+                              &command);
+        command.mutable_input()->mutable_command()->set_id(999);
+        session.SendCommand(&command);
         break;
     }
     EXPECT_EQ(command.output().result().value(), row.want.committed);
