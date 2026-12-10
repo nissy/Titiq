@@ -143,7 +143,10 @@ readonly EDITOR_BIN=$BIN/mac/live_editor_qa
 # One run of the checkers at a time, this script's and compare.zsh's: they
 # share the Zenz and dictionary cost sockets. Building above does not need it.
 source $HERE/run_lock.zsh
-take_checker_lock verify ${HERE:h:h} || exit 2
+# --manual takes it too: its Zenz uses the same socket.
+lock_name=verify
+(( manual )) && lock_name='verify --manual'
+take_checker_lock $lock_name ${HERE:h:h} || exit 2
 
 mkdir -p $OUT_ROOT
 readonly RUN=$OUT_ROOT/$(date +%Y%m%d-%H%M%S)

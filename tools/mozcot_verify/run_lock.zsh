@@ -15,7 +15,8 @@
 zmodload -F zsh/system b:zsystem
 
 # Takes the lock for the rest of the calling shell, printing who holds it
-# while waiting. $1 is the name to print (verify, compare), $2 the tree.
+# while waiting. $1 is the name to print (verify, verify --manual, compare),
+# $2 the tree.
 take_checker_lock() {
   local name=$1 tree=$2 temp
   temp=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR) && [[ -d $temp ]] ||
@@ -27,8 +28,19 @@ take_checker_lock() {
     local holder
     holder=$(<$CHECKER_LOCK_FILE.owner) 2>/dev/null || holder=
     print -u2 -- "$name: waiting for another run of the checkers to finish${holder:+ ($holder)}"
-    zsystem flock -f CHECKER_LOCK_FD $CHECKER_LOCK_FILE ||
-      { print -u2 -- "$name: could not take the run lock"; return 2 }
+    # There is no limit: a run can take an hour, and --manual stays until its
+    # window is closed. Every minute the wait says who still holds the lock,
+    # so a stuck run can be found and stopped.
+    local -i waited=0 rc
+    while true; do
+      zsystem flock -t 60 -i 1 -f CHECKER_LOCK_FD $CHECKER_LOCK_FILE 2>/dev/null && break
+      rc=$?
+      (( rc == 2 )) ||
+        { print -u2 -- "$name: could not take the run lock"; return 2 }
+      (( waited += 1 ))
+      holder=$(<$CHECKER_LOCK_FILE.owner) 2>/dev/null || holder=
+      print -u2 -- "$name: still waiting after $waited min${holder:+ ($holder)}"
+    done
     print -u2 -- "$name: the other run finished; starting"
   fi
   # Who holds it, for the message above. In a file of its own: opening and
