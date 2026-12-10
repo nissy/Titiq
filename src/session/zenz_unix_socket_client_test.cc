@@ -456,7 +456,7 @@ TEST(ZenzUnixSocketClientTest, LaunchesScorerAndUsesFreshRequestDeadline) {
   EXPECT_EQ(response.debug, expected_debug);
 }
 
-// A Linux launch callback may block waiting for the persistent process-owner
+// A launch callback may block waiting for a persistent process-owner
 // thread. Superseding the IME request must abort that wait independently of
 // the sticky Stop() lifecycle signal. No child/model is started by this test.
 TEST(ZenzUnixSocketClientTest, CancelInterruptsLauncherWait) {
