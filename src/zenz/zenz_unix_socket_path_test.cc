@@ -41,9 +41,9 @@ TEST(ZenzUnixSocketPathTest, ReturnsPlatformEndpoint) {
   const std::string directory = GetZenzUnixSocketDirectory();
   const std::string socket_path = GetZenzUnixSocketPath();
 
+#if defined(__APPLE__)
   EXPECT_FALSE(directory.empty());
   EXPECT_FALSE(socket_path.empty());
-#if defined(__APPLE__)
   char raw[PATH_MAX] = {};
   ASSERT_GT(::confstr(_CS_DARWIN_USER_TEMP_DIR, raw, sizeof(raw)), 0);
   char canonical[PATH_MAX] = {};
@@ -53,11 +53,13 @@ TEST(ZenzUnixSocketPathTest, ReturnsPlatformEndpoint) {
 #else   // MOZCOT_VERIFY_INSTANCE
   EXPECT_EQ(directory, std::string(canonical) + "/mozcot-zenz");
 #endif  // MOZCOT_VERIFY_INSTANCE
-#else
-  EXPECT_EQ(directory.find("/tmp/mozc_zenz_"), 0);
-#endif
   EXPECT_EQ(socket_path, directory + "/scorer.sock");
   EXPECT_TRUE(IsValidZenzUnixSocketPath(socket_path));
+#else   // __APPLE__
+  // No scorer elsewhere, and never a /tmp fallback.
+  EXPECT_TRUE(directory.empty());
+  EXPECT_TRUE(socket_path.empty());
+#endif  // __APPLE__
 }
 
 TEST(ZenzUnixSocketPathTest, DirectoryCanBeReplacedForTesting) {

@@ -19,3 +19,28 @@ Quality Assurance       | stable channel: Yes, dev channel: best-effort         
 Crash Reporting         | ChromeOS: Integrated into the OS settings, Others: Opt-in, dev channel: Yes | No
 User Metrics Reporting  | ChromeOS: Integrated into the OS settings, Others: Opt-in, dev channel: Yes | No
 Google Update           | Yes                                                                         | No
+
+## Mozcot branding
+
+Mozcot is based on Mozc. The user-facing product name is Mozcot.
+
+### Internal names kept as Mozc
+
+The following internal names stay Mozc. They are implementation details;
+keeping them stable avoids breaking existing installs and keeps upstream Mozc
+changes easy to take in.
+
+- App bundle and install path: `/Library/Input Methods/Mozc.app`
+- User profile directory: `~/Library/Application Support/Mozc`
+- Bundle identifier prefix: `org.mozc.inputmethod.Japanese`
+- Binary names, build targets, source namespaces, and other internal Mozc
+  identifiers
+
+### Copyright and attribution
+
+User-facing copyright text may name the Mozcot authors while preserving Google
+LLC attribution for Mozc-derived portions, for example:
+
+`Copyright 2026 koyasi777. Portions Copyright 2010-2026 Google LLC.`
+
+Credits and license files must continue to preserve upstream attribution.

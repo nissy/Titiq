@@ -1,6 +1,5 @@
 #include "zenz/zenz_unix_socket_path.h"
 
-#include <cstdint>
 #include <cstdlib>
 #include <string>
 
@@ -82,9 +81,9 @@ std::string GetZenzUnixSocketDirectory() {
   return absl::StrCat(root, "/mozcot-zenz");
 #endif  // MOZCOT_VERIFY_INSTANCE
 #else
-  return absl::StrCat("/tmp/mozc_zenz_",
-                      static_cast<uint64_t>(::geteuid()));
-#endif
+  // No scorer elsewhere. Never fall back to /tmp (see above).
+  return "";
+#endif  // __APPLE__
 }
 
 std::string GetZenzUnixSocketPath() {
