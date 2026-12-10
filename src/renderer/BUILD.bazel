@@ -56,7 +56,6 @@ mozc_cc_library(
         "//gui:__subpackages__",
         "//mac:__pkg__",
         "//renderer:__subpackages__",
-        "//unix:__subpackages__",
         "//visibility:public",
     ],
     deps = [
@@ -336,7 +335,6 @@ mozc_cc_library(
     visibility = [
         "//mac:__pkg__",
         "//renderer:__subpackages__",
-        "//unix:__subpackages__",
         "//visibility:public",
     ],
     deps = [
@@ -350,7 +348,6 @@ mozc_cc_library(
     testonly = True,
     hdrs = ["renderer_mock.h"],
     visibility = [
-        "//unix:__subpackages__",
         "//visibility:public",
     ],
     deps = [

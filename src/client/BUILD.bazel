@@ -89,7 +89,6 @@ mozc_cc_library(
         "//gui:__subpackages__",
         "//mac:__pkg__",
         "//session:__pkg__",
-        "//unix:__subpackages__",
         "//visibility:public",
     ],
     deps = [
@@ -171,7 +170,6 @@ mozc_cc_library(
     visibility = [
         "//mac:__pkg__",
         "//session:__pkg__",
-        "//unix:__subpackages__",
         "//visibility:public",
     ],
     deps = [
