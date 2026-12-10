@@ -282,7 +282,7 @@ Checks look at what the IME means, not at how it is drawn:
 | `wrapped` | | ✓ | The composition spans more than one line (`true`) or one line (`false`). |
 | `layout` | | ✓ | Every window is on screen, nothing covers the composition, and the ruby sits next to its first line. |
 | `reading` | ✓ | | The reading being composed (the segments' keys) is exactly this. |
-| `zenz_settled` | ✓ | ✓ | Zenz has answered: not pending, and either a correction applied or a reason that is not a transport failure such as `scorer_launch_failed`. |
+| `zenz_settled` | ✓ | ✓ | Zenz has answered: not pending, with a reason that is not a transport failure such as `scorer_launch_failed` (a fix shown is `zenz_live_fixed`). |
 
 The session checker skips the LiveEditor-only checks.
 
