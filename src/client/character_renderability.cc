@@ -34,15 +34,11 @@
 #include "base/port.h"
 #include "protocol/commands.pb.h"
 
-#if defined(_WIN32)
-#include <utility>
-
-#include "base/win32/win_util.h"
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <utility>
 
 #include "base/mac/mac_util.h"
-#endif  // _WIN32, __APPLE__
+#endif  // __APPLE__
 
 namespace mozc::client {
 
@@ -171,22 +167,19 @@ CharacterRenderability::GetSupportedGroupsForLinux() {
 
 std::vector<commands::Request::AdditionalRenderableCharacterGroup>
 CharacterRenderability::GetSupportedGroups() {
-#if defined(_WIN32)
-  const std::pair<int, int> os_version = WinUtil::GetOSVersion();
-  return GetSupportedGroupsForWindows(os_version.second);
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
   const std::pair<int, int> os_version = MacUtil::GetOSVersion();
   if constexpr (port::IsIos()) {
     return GetSupportedGroupsForIos(os_version.first, os_version.second);
   } else {
     return GetSupportedGroupsForMac(os_version.first, os_version.second);
   }
-#else   // _WIN32, __APPLE__
+#else   // __APPLE__
   if constexpr (port::IsLinux()) {
     return GetSupportedGroupsForLinux();
   }
   return {};
-#endif  // _WIN32, __APPLE__
+#endif  // __APPLE__
 }
 
 }  // namespace mozc::client

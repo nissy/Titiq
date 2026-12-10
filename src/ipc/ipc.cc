@@ -40,16 +40,9 @@
 #include "base/thread.h"
 #include "ipc/ipc_path_manager.h"
 
-#ifdef _WIN32
-#include <wil/resource.h>
-#include <windows.h>
-
-#include "base/vlog.h"
-#else  // _WIN32
 #include <errno.h>
 #include <signal.h>
 #include <sys/types.h>
-#endif  // _WIN32
 
 namespace mozc {
 
@@ -114,29 +107,11 @@ bool IPCClient::TerminateServer(absl::string_view name) {
     return false;
   }
 
-#ifdef _WIN32
-  wil::unique_process_handle handle(
-      ::OpenProcess(PROCESS_TERMINATE, false, static_cast<DWORD>(pid)));
-  if (!handle) {
-    LOG(ERROR) << "OpenProcess failed: " << ::GetLastError();
-    return false;
-  }
-
-  if (!::TerminateProcess(handle.get(), 0)) {
-    LOG(ERROR) << "TerminateProcess failed: " << ::GetLastError();
-    return false;
-  }
-
-  MOZC_VLOG(1) << "Success to terminate the server: " << name << " " << pid;
-
-  return true;
-#else   // _WIN32
   if (-1 == ::kill(static_cast<pid_t>(pid), 9)) {
     LOG(ERROR) << "kill failed: " << errno;
     return false;
   }
 
   return true;
-#endif  // _WIN32
 }
 }  // namespace mozc

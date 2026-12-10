@@ -190,11 +190,7 @@ std::string NormalizeTextForWindows(absl::string_view input) {
 std::string TextNormalizer::NormalizeTextWithFlag(absl::string_view input,
                                                   TextNormalizer::Flag flag) {
   if (flag == TextNormalizer::kDefault) {
-#ifdef _WIN32
-    flag = TextNormalizer::kAll;
-#else   // _WIN32
     flag = TextNormalizer::kNone;
-#endif  // _WIN32
   }
 
   if (flag != TextNormalizer::kAll) {

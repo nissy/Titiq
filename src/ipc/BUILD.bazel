@@ -48,7 +48,6 @@ mozc_cc_library(
         "ipc.cc",
         "mach_ipc.cc",
         "unix_ipc.cc",
-        "win32_ipc.cc",
     ],
     hdrs = ["ipc.h"],
     visibility = [
@@ -76,11 +75,6 @@ mozc_cc_library(
         "@com_google_absl//absl/time",
     ] + mozc_select(
         apple = ["//base/mac:mac_util"],
-        windows = [
-            "//base/win32:win_sandbox",
-            "//base/win32:wide_char",
-            "@com_microsoft_wil//:wil",
-        ],
     ),
 )
 
@@ -142,10 +136,6 @@ mozc_cc_library(
         "@com_google_absl//absl/synchronization",
     ] + mozc_select(
         apple = ["//base/mac:mac_util"],
-        windows = [
-            "//base/win32:wide_char",
-            "@com_microsoft_wil//:wil",
-        ],
     ),
 )
 
@@ -235,13 +225,7 @@ mozc_cc_library(
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/time",
-    ] + mozc_select(
-        windows = [
-            "//base/win32:win_sandbox",
-            "//base/win32:wide_char",
-            "@com_microsoft_wil//:wil",
-        ],
-    ),
+    ],
 )
 
 mozc_cc_test(
@@ -272,13 +256,7 @@ mozc_cc_library(
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/time",
-    ] + mozc_select(
-        windows = [
-            "//base:vlog",
-            "//base/win32:hresult",
-            "@com_microsoft_wil//:wil",
-        ],
-    ),
+    ],
 )
 
 # This header-only library was inserted because the target
@@ -294,12 +272,7 @@ mozc_cc_library(
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/time",
-    ] + mozc_select(
-        windows = [
-            "//base/win32:wide_char",
-            "@com_microsoft_wil//:wil",
-        ],
-    ),
+    ],
 )
 
 mozc_cc_test(
@@ -324,36 +297,4 @@ cc_proto_library(
     name = "window_info_cc_proto",
     visibility = ["//gui:__subpackages__"],
     deps = [":window_info_proto"],
-)
-
-# Linux-only regression tests for runtime namespacing against upstream Mozc.
-mozc_cc_test(
-    name = "linux_mozcot_namespace_test",
-    size = "small",
-    srcs = ["linux_mozcot_namespace_test.cc"],
-    target_compatible_with = ["@platforms//os:linux"],
-    deps = [
-        ":ipc_path_manager",
-        ":named_event",
-        "//base:const",
-        "//base:hash",
-        "//base:system_util",
-        "//testing:gunit_main",
-        "@com_google_absl//absl/strings",
-        "@com_google_absl//absl/strings:str_format",
-    ],
-)
-
-# P2-b4 test-only helper exercising the production IPCClient peer-path check.
-mozc_cc_binary(
-    name = "linux_mozcot_ipcclient_probe",
-    testonly = True,
-    srcs = ["linux_mozcot_ipcclient_probe.cc"],
-    target_compatible_with = ["@platforms//os:linux"],
-    deps = [
-        ":ipc",
-        "//base:system_util",
-        "//protocol:commands_cc_proto",
-        "@com_google_absl//absl/time",
-    ],
 )

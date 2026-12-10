@@ -70,9 +70,6 @@ mozc_cc_library(
         apple = [
             "//base/mac:mac_util",
         ],
-        windows = [
-            "//base:system_util",
-        ],
     ),
 )
 
@@ -86,14 +83,12 @@ mozc_cc_library(
         "client.h",
     ],
     local_defines = mozc_select(
-        linux = ["MOZC_USE_SVS_JAPANESE"],
         oss = ["MOZC_USE_SVS_JAPANESE"],
     ),
     visibility = [
         "//gui:__subpackages__",
         "//mac:__pkg__",
         "//session:__pkg__",
-        "//unix:__subpackages__",
         "//visibility:public",
     ],
     deps = [
@@ -125,10 +120,6 @@ mozc_cc_library(
         apple = [
             "//base/mac:mac_process",
             "//base/mac:mac_util",
-        ],
-        windows = [
-            "//base/win32:wide_char",
-            "//base/win32:win_sandbox",
         ],
     ),
 )
@@ -179,7 +170,6 @@ mozc_cc_library(
     visibility = [
         "//mac:__pkg__",
         "//session:__pkg__",
-        "//unix:__subpackages__",
         "//visibility:public",
     ],
     deps = [

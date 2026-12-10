@@ -52,7 +52,7 @@ release source commit. Generated outputs are not tracked in Git by default.
 - Source of upstream legal notice:
   https://github.com/WorksApplications/SudachiDict/blob/develop/LEGAL
 - Apache-2.0 license text is provided in the Zenz runtime license directory in
-  the v1.0.0 Zenz-bundled Windows and macOS builds. The SudachiDict notice is
+  the Zenz-bundled macOS builds. The SudachiDict notice is
   **not** an assertion that the independent `mozcdic-ut-neologd` UT dictionary
   is enabled; it is an upstream dependency notice for Sudachi-derived data.
 
@@ -110,12 +110,11 @@ release source commit. Generated outputs are not tracked in Git by default.
 ## Redistribution and other dependencies
 
 This file should be supplied **with the binary package**, not merely linked
-from a repository. For v1.0.0, the Windows MSI carries these two dictionary
-notices under `documents/`, and the macOS PKG carries them under the app's
-`Contents/Resources/` directory.
+from a repository. The macOS PKG carries these two dictionary notices under the
+app's `Contents/Resources/` directory.
 
-Additional Zenz model and runtime notices are distributed separately in each
-platform's `ZenzRuntime/licenses/` (macOS) or `licenses/` (Windows). The existing
+Additional Zenz model and runtime notices are distributed separately in
+`ZenzRuntime/licenses/`. The existing
 `credits_en.html` covers additional base software and dictionary material.
 
 Before publication, separately verify the terms applying to the final

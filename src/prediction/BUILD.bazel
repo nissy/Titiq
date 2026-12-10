@@ -104,9 +104,6 @@ mozc_cc_test(
     name = "user_history_storage_test",
     size = "small",
     srcs = ["user_history_storage_test.cc"],
-    tags = [
-        "nowin",
-    ],  # TODO(yuryu): depends on //base:encryptor
     deps = [
         ":user_history_storage",
         "//base:file_util",
@@ -169,9 +166,6 @@ mozc_cc_test(
     size = "small",
     timeout = "moderate",
     srcs = ["user_history_predictor_test.cc"],
-    tags = [
-        "nowin",
-    ],  # TODO(yuryu): depends on //base:encryptor
     deps = [
         ":realtime_decoder",
         ":result",

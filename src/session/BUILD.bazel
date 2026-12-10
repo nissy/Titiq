@@ -198,14 +198,12 @@ mozc_cc_library(
         "session.cc",
         "zenz_client_factory.cc",
         "zenz_live_corrector.cc",
-        "zenz_named_pipe_client.cc",
         "zenz_unix_socket_client.cc",
     ],
     hdrs = [
         "session.h",
         "zenz_client_factory.h",
         "zenz_live_corrector.h",
-        "zenz_named_pipe_client.h",
         "zenz_unix_socket_client.h",
     ],
     linkopts = mozc_select(
@@ -251,11 +249,6 @@ mozc_cc_library(
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/time",
     ] + mozc_select(
-        linux = [
-            ":zenz_linux_scorer_launch_manager",
-            "//base:file_util",
-            "//base:system_util",
-        ],
         macos = [
             "//base:file_util",
             "//base:process",
@@ -307,12 +300,6 @@ mozc_cc_test(
     ],
 )
 
-mozc_cc_binary(
-    name = "zenz_named_pipe_fake_server_test_helper",
-    srcs = ["zenz_named_pipe_fake_server_test_helper.cc"],
-    target_compatible_with = ["@platforms//os:windows"],
-)
-
 # Exercises the real POSIX scorer socket server against the real session
 # transport without launching a model or the installed IME.
 mozc_cc_test(
@@ -320,7 +307,6 @@ mozc_cc_test(
     size = "small",
     srcs = ["zenz_posix_server_client_integration_test.cc"],
     target_compatible_with = select({
-        "@platforms//os:linux": [],
         "@platforms//os:macos": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
@@ -331,21 +317,6 @@ mozc_cc_test(
         "//zenz:wire_protocol",
         "//zenz_scorer:posix_server",
         "@com_google_absl//absl/time",
-    ],
-)
-
-mozc_cc_test(
-    name = "zenz_named_pipe_client_test",
-    size = "small",
-    srcs = ["zenz_named_pipe_client_test.cc"],
-    data = select({
-        "@platforms//os:windows": [":zenz_named_pipe_fake_server_test_helper"],
-        "//conditions:default": [],
-    }),
-    deps = [
-        ":session",
-        "//testing:gunit_main",
-        "//zenz:wire_protocol",
     ],
 )
 
@@ -1208,16 +1179,6 @@ mozc_cc_test(
         "//protocol:config_cc_proto",
         "//testing:gunit_main",
     ],
-)
-
-# Linux-only long-lived spawning-thread manager for PR_SET_PDEATHSIG.
-# Used by the desktop Linux factory; packaging remains a separate gate.
-mozc_cc_library(
-    name = "zenz_linux_scorer_launch_manager",
-    srcs = ["zenz_linux_scorer_launch_manager.cc"],
-    hdrs = ["zenz_linux_scorer_launch_manager.h"],
-    target_compatible_with = ["@platforms//os:linux"],
-    visibility = ["//session:__pkg__"],
 )
 
 # SessionHandler-level external-dictionary integration tests (mock + OSS data).

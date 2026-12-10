@@ -13,8 +13,7 @@ config_setting(
 )
 
 # The tokenizer patch is applied to the llama.cpp that Bazel builds for the
-# scorer (MODULE.bazel: llama_cpp). The Windows and Linux llama-server builds
-# use it too.
+# scorer (MODULE.bazel: llama_cpp).
 exports_files(["patches/llama-vocab-gpt2-small-japanese-char.patch"])
 
 filegroup(

@@ -95,10 +95,6 @@
 #include "testing/test_peer.h"
 #include "transliteration/transliteration.h"
 
-#if defined(_WIN32)
-#include <windows.h>
-#endif
-
 namespace mozc {
 
 namespace session {
@@ -735,23 +731,11 @@ class SessionTest : public testing::TestWithTempUserProfile {
   // Though the method name asserts "ToPrecomposition",
   // this method doesn't change session's state.
   void InitSessionToPrecomposition(Session* session) {
-#ifdef _WIN32
-    // Session is created with direct mode on Windows
-    // Direct status
-    commands::Command command;
-    session->IMEOn(&command);
-#endif  // _WIN32
     InitSessionWithRequest(session, commands::Request::default_instance());
   }
 
   void InitSessionToPrecomposition(Session* session,
                                    const commands::Request& request) {
-#ifdef _WIN32
-    // Session is created with direct mode on Windows
-    // Direct status
-    commands::Command command;
-    session->IMEOn(&command);
-#endif  // _WIN32
     InitSessionWithRequest(session, request);
   }
 
@@ -1051,59 +1035,6 @@ TEST_F(SessionTest, KeymapCommandSequenceCommitAndImeOffFromConversion) {
   EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
   EXPECT_EQ(command.output().mode(), commands::DIRECT);
 }
-
-#if defined(_WIN32)
-
-
-TEST_F(SessionTest, KeymapImeOffCommitsVisibleZenzLiveCorrection) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-
-  Session session(engine);
-  SetCustomKeymapForSession(
-      "status\tkey\tcommand\n"
-      "Conversion\tCtrl Enter\tIMEOff\n",
-      &session);
-
-  // Enter a real converter-side CONVERSION state first.  This is important:
-  // Session::IMEOff() eventually falls back to CommitInternal() on the buggy
-  // path, so the EngineConverter must also be in CONVERSION state.
-  InitSessionToConversionWithAiueo(&session, converter.get());
-
-  SessionTestPeer session_peer(session);
-
-  // Overlay a visible Zenz presentation on the existing Mozc conversion.
-  // The underlying Mozc converter still holds "あいうえお", while the user-
-  // visible result is "愛上尾".
-  session_peer.live_conversion_active_() = true;
-  session_peer.live_conversion_key_() = "あいうえお";
-  session_peer.live_conversion_preedit_() = "あいうえお";
-  session_peer.live_conversion_value_() = "あいうえお";
-
-  session_peer.zenz_live_visible_generation_() = 1;
-  session_peer.zenz_live_key_() = "あいうえお";
-  session_peer.zenz_live_value_() = "愛上尾";
-  session_peer.zenz_live_mozc_value_() = "あいうえお";
-
-  commands::Command command;
-  EXPECT_TRUE(SendKey("Ctrl Enter", &session, &command));
-
-  EXPECT_TRUE(command.output().consumed());
-
-  // User-visible Zenz text must be committed before the IME transitions to
-  // DIRECT.  Current buggy code clears the Zenz state first and therefore
-  // commits the underlying Mozc conversion ("あいうえお") instead.
-  EXPECT_RESULT_AND_KEY("愛上尾", "あいうえお", command);
-
-  EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
-  EXPECT_EQ(command.output().mode(), commands::DIRECT);
-  EXPECT_FALSE(session_peer.live_conversion_active_());
-  EXPECT_TRUE(session_peer.zenz_live_key_().empty());
-  EXPECT_TRUE(session_peer.zenz_live_value_().empty());
-  EXPECT_TRUE(session_peer.zenz_live_mozc_value_().empty());
-}
-
-#endif  // defined(_WIN32)
 
 // Candidate-only must not suppress Japanese live conversion.  The backend
 // mock represents a normal Japanese result; the real rewriter and the
@@ -12063,106 +11994,6 @@ TEST_F(SessionTest,
   EXPECT_FALSE(command.output().has_command_sequence_resume_generation());
 }
 
-#if defined(_WIN32)
-TEST_F(SessionTest, ReconvertCommandSequenceResumesCancelAfterTsfAck) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-  Session session(engine);
-  SetCustomKeymapForSession(
-      "status\tkey\tcommand\n"
-      "Precomposition\tCtrl Space\tReconvert|Cancel\n",
-      &session);
-  InitSessionToPrecomposition(&session);
-  SessionTestPeer peer(session);
-
-  commands::Command command;
-  ASSERT_TRUE(SendKey("Ctrl Space", &session, &command));
-  ASSERT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
-  ASSERT_EQ(peer.pending_command_sequence_().size(), 1);
-  EXPECT_EQ(peer.pending_command_sequence_().front(), "Cancel");
-
-  // Reverse conversion is server-side; TSF has not applied the preedit yet.
-  SetupMockForReverseConversion("阿伊宇江於", "あいうえお", converter.get());
-  SetupCommandForReverseConversion("阿伊宇江於", command.mutable_input());
-  ASSERT_TRUE(session.SendCommand(&command));
-  ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
-  ASSERT_TRUE(command.output().has_command_sequence_resume_generation());
-  const uint32_t generation =
-      command.output().command_sequence_resume_generation();
-  EXPECT_EQ(peer.pending_command_sequence_().size(), 1);
-
-  // The acknowledgement must actually execute Cancel in CONVERSION.
-  command.Clear();
-  command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
-  auto* resume = command.mutable_input()->mutable_command();
-  resume->set_type(commands::SessionCommand::RESUME_COMMAND_SEQUENCE);
-  resume->set_command_sequence_generation(generation);
-  ASSERT_TRUE(session.SendCommand(&command));
-  EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
-  EXPECT_EQ(GetComposition(command), "あいうえお");
-  EXPECT_TRUE(peer.pending_command_sequence_().empty());
-}
-
-TEST_F(SessionTest, ReconvertCommandSequenceInvalidatedByPhysicalKey) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-  Session session(engine);
-  SetCustomKeymapForSession(
-      "status\tkey\tcommand\n"
-      "Precomposition\tCtrl Space\tReconvert|Cancel\n",
-      &session);
-  InitSessionToPrecomposition(&session);
-  SessionTestPeer peer(session);
-
-  commands::Command command;
-  ASSERT_TRUE(SendKey("Ctrl Space", &session, &command));
-  ASSERT_EQ(peer.pending_command_sequence_().size(), 1);
-  const uint32_t old_generation = peer.command_sequence_generation_();
-
-  ASSERT_TRUE(SendKey("a", &session, &command));
-  EXPECT_TRUE(peer.pending_command_sequence_().empty());
-  ASSERT_TRUE(command.output().has_preedit());
-  const commands::Preedit current = command.output().preedit();
-
-  command.Clear();
-  command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
-  commands::SessionCommand* resume = command.mutable_input()->mutable_command();
-  resume->set_type(commands::SessionCommand::RESUME_COMMAND_SEQUENCE);
-  resume->set_command_sequence_generation(old_generation);
-  ASSERT_TRUE(session.SendCommand(&command));
-  ASSERT_TRUE(command.output().has_preedit());
-  EXPECT_EQ(command.output().preedit().SerializeAsString(),
-            current.SerializeAsString());
-  EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
-}
-
-TEST_F(SessionTest, ReconvertCommandSequenceDoesNotResumeOnReverseFailure) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-  Session session(engine);
-  SetCustomKeymapForSession(
-      "status\tkey\tcommand\n"
-      "Precomposition\tCtrl Space\tReconvert|Cancel\n",
-      &session);
-  InitSessionToPrecomposition(&session);
-  SessionTestPeer peer(session);
-
-  commands::Command command;
-  ASSERT_TRUE(SendKey("Ctrl Space", &session, &command));
-  ASSERT_EQ(peer.pending_command_sequence_().size(), 1);
-
-  // A reverse-conversion failure must not issue a TSF continuation token.
-  SetupCommandForReverseConversion("改行\n禁止", command.mutable_input());
-  ASSERT_TRUE(session.SendCommand(&command));
-  EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
-  EXPECT_FALSE(command.output().has_command_sequence_resume_generation());
-
-  // The next real key invalidates the suspended sequence.
-  ASSERT_TRUE(SendKey("a", &session, &command));
-  EXPECT_TRUE(peer.pending_command_sequence_().empty());
-}
-#endif  // defined(_WIN32)
-
 TEST_F(SessionTest, ReconvertSelectionOrInsertSpaceCommitsFullWidthFallback) {
   config::Config config;
   constexpr absl::string_view kCustomKeymapTable =
@@ -12757,7 +12588,6 @@ TEST_F(SessionTest, ActualLiveInputZenzReplyRevertThenPhysicalBackspace) {
   EXPECT_PREEDIT("亜", command);
   EXPECT_FALSE(command.output().has_result());
 }
-
 
 // Cover continued physical typing after peeling the Zenz layer.  In live
 // conversion mode this must edit the existing reading instead of committing
@@ -14651,28 +14481,6 @@ TEST_F(SessionTest, CommitExistingPreeditWhenIMEIsTurnedOff) {
 TEST_F(SessionTest, SendKeyDirectInputStateTest) {
   // InputModeChange commands from direct mode are supported only for Windows
   // for now.
-#ifdef _WIN32
-  config::Config config;
-  constexpr absl::string_view kCustomKeymapTable =
-      "status\tkey\tcommand\n"
-      "DirectInput\tHiragana\tInputModeHiragana\n";
-  config.set_session_keymap(config::Config::CUSTOM);
-  config.set_custom_keymap_table(kCustomKeymapTable);
-
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-
-  Session session(engine);
-  auto key_map_manager = std::make_shared<keymap::KeyMapManager>(config);
-  session.SetConfig(config);
-  session.SetKeyMapManager(key_map_manager);
-  InitSessionToDirect(&session);
-  commands::Command command;
-
-  EXPECT_TRUE(SendKey("Hiragana", &session, &command));
-  EXPECT_TRUE(SendKey("a", &session, &command));
-  EXPECT_SINGLE_SEGMENT("あ", command);
-#endif  // _WIN32
 }
 
 TEST_F(SessionTest, HandlingDirectInputTableAttribute) {
@@ -14804,25 +14612,6 @@ TEST_F(SessionTest, CompositionModeConsumed) {
 TEST_F(SessionTest, InputModeConsumedForTestSendKey) {
   // This test is only for Windows, because InputModeHiragana bound
   // with Hiragana key is only supported on Windows yet.
-#ifdef _WIN32
-  config::Config config;
-  config.set_session_keymap(config::Config::MSIME);
-
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-
-  Session session(engine);
-  auto key_map_manager = std::make_shared<keymap::KeyMapManager>(config);
-  session.SetConfig(config);
-  session.SetKeyMapManager(key_map_manager);
-  InitSessionToPrecomposition(&session);
-  // In MSIME keymap, Hiragana is assigned for
-  // ImputModeHiragana in Precomposition.
-
-  commands::Command command;
-  EXPECT_TRUE(TestSendKey("Hiragana", &session, &command));
-  EXPECT_TRUE(command.output().consumed());
-#endif  // _WIN32
 }
 
 TEST_F(SessionTest, CompositionModeOutputHasComposition) {
@@ -16572,11 +16361,11 @@ TEST_F(SessionTest, CommitCandidateT13N) {
   SendKey("k", &session, &command);
   ASSERT_TRUE(command.output().has_candidate_window());
   int id = 0;
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
   // meta candidates are in cascading window
   EXPECT_FALSE(
       FindCandidateID(command.output().candidate_window(), "TOK", &id));
-#else   // _WIN32, __APPLE__
+#else   // __APPLE__
   EXPECT_TRUE(FindCandidateID(command.output().candidate_window(), "TOK", &id));
   EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
       .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
@@ -16589,7 +16378,7 @@ TEST_F(SessionTest, CommitCandidateT13N) {
   EXPECT_RESULT("TOK", command);
   EXPECT_FALSE(command.output().has_preedit());
   EXPECT_EQ(command.output().preedit().cursor(), 0);
-#endif  // _WIN32, __APPLE__
+#endif  // __APPLE__
 }
 
 TEST_F(SessionTest, RequestConvertReverse) {
@@ -19582,7 +19371,6 @@ TEST_F(SessionTest, MultiSegmentSelectionCancel) {
   EXPECT_EQ(command.output().preedit().segment(0).value(),
             "わたしのなまえはなかのです");
 }
-
 
 TEST_F(SessionTest, MultiSegmentSubmitCandidate) {
   MockEngine engine;

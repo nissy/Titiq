@@ -22,30 +22,6 @@ ROOTS = (
     "src/base/mac",
 )
 EXTENSIONS = {".c", ".cc", ".cpp", ".h", ".m", ".mm"}
-# These two Linux-only files (the scorer's llama-server child; not built on
-# macOS, where the scorer runs the model in its own process) use AF_INET only
-# for a random IPv4 loopback listener and its authenticated local HTTP client.
-# They stay scanned and their loopback contract below stays checked. No other
-# source may introduce IP socket creation without changing/reviewing this
-# policy.
-INET_ALLOWED = {
-    "src/zenz_scorer/llama_server_process.cc",
-    "src/zenz_scorer/llama_http_client.cc",
-}
-# main.cc is the Windows-only entry point. macOS uses main_mac.cc, Linux
-# main_posix.cc.
-# The Bazel source mapping below is checked fail-closed to prevent this explicit
-# exclusion from silently becoming unsafe after a platform mapping change.
-WINDOWS_ONLY_SOURCES = {"src/zenz_scorer/main.cc"}
-ENTRYPOINT_BUILD = "src/zenz_scorer/BUILD.bazel"
-ENTRYPOINT_CONTRACT = re.compile(
-    r'mozc_cc_binary\(\s*name\s*=\s*"mozc_zenz_scorer"\s*,\s*'
-    r'srcs\s*=\s*select\(\{\s*'
-    r'(?:"@platforms//os:linux"\s*:\s*\[\s*"main_posix\.cc"\s*\]\s*,\s*)?'
-    r'"@platforms//os:macos"\s*:\s*\[\s*"main_mac\.cc"\s*\]\s*,\s*'
-    r'"@platforms//os:windows"\s*:\s*\[\s*"main\.cc"\s*,',
-    re.MULTILINE,
-)
 # Disallow direct network client APIs. Core/renderer communication uses local
 # IPC. Generic NSURL / CFURL strings are NOT prohibited: apps may provide
 # user-clicked documentation/help URLs, which are not IME text exfiltration.
@@ -63,16 +39,6 @@ FORBIDDEN = {
     ),
 }
 REQUIRED = {
-    "src/zenz_scorer/llama_server_process.cc": (
-        ("loopback listener allocation", r"sin_addr\.s_addr\s*=\s*htonl\(INADDR_LOOPBACK\)"),
-        ("llama host option", r'arguments\.push_back\("--host"\);\s*arguments\.push_back\("127\.0\.0\.1"\);'),
-        ("fixed API key option", r'arguments\.push_back\("--api-key"\);'),
-        ("no host/port option overrides", r'network_endpoint_override_rejected'),
-    ),
-    "src/zenz_scorer/llama_http_client.cc": (
-        ("loopback client", r"sin_addr\.s_addr\s*=\s*htonl\(INADDR_LOOPBACK\)"),
-        ("HTTP request loopback host", r'Host: 127\.0\.0\.1:'),
-    ),
     "src/session/zenz_client_factory.cc": (
         ("mac Unix socket client", r'std::make_unique<ZenzUnixSocketClient>'),
         ("mac socket path", r'GetZenzUnixSocketPath\('),
@@ -113,27 +79,15 @@ def check_source(root: Path) -> tuple[list[str], int]:
             if not path.is_file() or not is_runtime_file(path):
                 continue
             rel = path.relative_to(root).as_posix()
-            if rel in WINDOWS_ONLY_SOURCES:
-                continue
             files += 1
             source = path.read_text(encoding="utf-8", errors="replace")
             for label, rule in FORBIDDEN.items():
                 for match in rule.finditer(source):
                     line = source.count("\n", 0, match.start()) + 1
                     violations.append(f"{rel}:{line}: forbidden {label}: {match.group(0)}")
-            if rel not in INET_ALLOWED:
-                for match in re.finditer(r"\b(?:AF_INET|sockaddr_in)\b", source):
-                    line = source.count("\n", 0, match.start()) + 1
-                    violations.append(f"{rel}:{line}: IP networking outside reviewed loopback boundary")
-    # Fail closed if Bazel ever changes which source implements the macOS
-    # scorer. This is tied to the one explicit Windows-only exclusion above.
-    build = root / ENTRYPOINT_BUILD
-    if not build.is_file() or ENTRYPOINT_CONTRACT.search(
-        build.read_text(encoding="utf-8", errors="replace")
-    ) is None:
-        violations.append(
-            f"{ENTRYPOINT_BUILD}: macOS/Windows scorer entrypoint contract missing"
-        )
+            for match in re.finditer(r"\b(?:AF_INET|sockaddr_in)\b", source):
+                line = source.count("\n", 0, match.start()) + 1
+                violations.append(f"{rel}:{line}: IP networking is not allowed")
     if files == 0:
         violations.append("no runtime sources inspected")
     for rel, checks in REQUIRED.items():

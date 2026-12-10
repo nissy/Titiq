@@ -42,10 +42,6 @@
 #include "absl/strings/string_view.h"
 #include "base/version_def.h"
 
-#ifdef _WIN32
-#include "base/win32/wide_char.h"
-#endif  // _WIN32
-
 namespace mozc {
 namespace {
 
@@ -60,12 +56,6 @@ std::string Version::GetMozcVersion() { return version::kMozcVersion; }
 std::string Version::GetMozcotReleaseVersion() {
   return version::kMozcotReleaseVersion;
 }
-
-#ifdef _WIN32
-std::wstring Version::GetMozcVersionW() {
-  return win32::Utf8ToWide(version::kMozcVersion);
-}
-#endif  // _WIN32
 
 int Version::GetMozcVersionMajor() { return version::kMozcVersionMajor; }
 

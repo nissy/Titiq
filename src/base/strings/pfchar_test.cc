@@ -36,11 +36,7 @@
 #include "testing/gmock.h"
 #include "testing/gunit.h"
 
-#ifdef _WIN32
-#include <windows.h>
-#else  // _WIN32
 #include <unistd.h>
-#endif  // !_WIN32
 
 namespace mozc {
 namespace {
@@ -51,19 +47,9 @@ using testing::Not;
 // Testing with an actual use case.
 pfstring GetHostName() {
   pfstring result;
-#ifdef _WIN32
-  DWORD size = 0;
-  EXPECT_FALSE(GetComputerNameExW(ComputerNameDnsHostname, nullptr, &size));
-  EXPECT_EQ(GetLastError(), ERROR_MORE_DATA);
-  result.resize(size);
-  EXPECT_TRUE(
-      GetComputerNameExW(ComputerNameDnsHostname, result.data(), &size));
-  result.resize(size);
-#else   // _WIN32
   char buf[_POSIX_HOST_NAME_MAX];
   EXPECT_EQ(gethostname(buf, sizeof(buf)), 0);
   result.assign(buf);
-#endif  // !_WIN32
   return result;
 }
 

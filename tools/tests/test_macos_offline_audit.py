@@ -41,70 +41,15 @@ class SourceGateTest(unittest.TestCase):
         self.assertFalse(source_gate.is_runtime_file(Path("src/zenz_scorer/foo_test_helper.cc")))
         self.assertTrue(source_gate.is_runtime_file(Path("src/mac/foo.mm")))
 
-    def test_windows_entrypoint_excluded_but_macos_entrypoint_scanned(self):
+    def test_scorer_entrypoint_scanned(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for folder in source_gate.ROOTS:
                 (root / folder).mkdir(parents=True, exist_ok=True)
-            windows = root / "src/zenz_scorer/main.cc"
             macos = root / "src/zenz_scorer/main_mac.cc"
-            windows.write_text("::socket(AF_INET, SOCK_STREAM, 0);\n", encoding="utf-8")
             macos.write_text("::socket(AF_INET, SOCK_STREAM, 0);\n", encoding="utf-8")
             violations, _ = source_gate.check_source(root)
-            self.assertFalse(any("src/zenz_scorer/main.cc:" in item for item in violations))
             self.assertTrue(any("src/zenz_scorer/main_mac.cc:" in item for item in violations))
-
-    def test_platform_mapping_change_fails_closed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            for folder in source_gate.ROOTS:
-                (root / folder).mkdir(parents=True, exist_ok=True)
-            build = root / source_gate.ENTRYPOINT_BUILD
-            build.write_text('''mozc_cc_binary(
-    name = "mozc_zenz_scorer",
-    srcs = select({
-        "@platforms//os:macos": ["main_mac.cc"],
-        "@platforms//os:windows": ["main.cc", "header.h"],
-    }),
-)
-''', encoding="utf-8")
-            violations, _ = source_gate.check_source(root)
-            self.assertFalse(any("entrypoint contract missing" in v for v in violations))
-            build.write_text(build.read_text(encoding="utf-8").replace(
-                '"@platforms//os:macos": ["main_mac.cc"]',
-                '"@platforms//os:macos": ["main.cc"]'), encoding="utf-8")
-            violations, _ = source_gate.check_source(root)
-            self.assertTrue(any("entrypoint contract missing" in v for v in violations))
-
-    def test_linux_scorer_entrypoint_contract(self):
-        valid = """mozc_cc_binary(
-    name = "mozc_zenz_scorer",
-    srcs = select({
-        "@platforms//os:linux": ["main_posix.cc"],
-        "@platforms//os:macos": ["main_mac.cc"],
-        "@platforms//os:windows": ["main.cc", "header.h"],
-    }),
-)
-"""
-        self.assertIsNotNone(
-            source_gate.ENTRYPOINT_CONTRACT.search(valid)
-        )
-
-        wrong_linux = valid.replace(
-            '"@platforms//os:linux": ["main_posix.cc"]',
-            '"@platforms//os:linux": ["main.cc"]',
-        )
-        self.assertIsNone(
-            source_gate.ENTRYPOINT_CONTRACT.search(wrong_linux)
-        )
-
-        wrong_macos = valid.replace(
-            '"@platforms//os:macos": ["main_mac.cc"]',
-            '"@platforms//os:macos": ["main.cc"]',
-        )
-        self.assertIsNone(
-            source_gate.ENTRYPOINT_CONTRACT.search(wrong_macos)
-        )
 
     def test_contract_breaks_fail_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -125,7 +70,7 @@ class SourceGateTest(unittest.TestCase):
             self.assertTrue(any("forbidden network session" in s for s in bad))
             extra.write_text("::socket(AF_INET, SOCK_STREAM, 0);\n", encoding="utf-8")
             bad, _ = source_gate.check_source(root)
-            self.assertTrue(any("outside reviewed loopback boundary" in s for s in bad))
+            self.assertTrue(any("IP networking is not allowed" in s for s in bad))
 
 
 if __name__ == "__main__":

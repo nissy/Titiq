@@ -24,8 +24,6 @@ requirements.
 *   [android/](android/)
     *   Android specific implementation.
     *   Note: Mozc does not contain the client UI implementation for Android.
-*   [unix/emacs/](unix/emacs/)
-    *   Emacs client (mozc.el and its helper).
 *   [mac/](mac/)
     *   macOS specific implementation.
 *   [ios/](ios/)

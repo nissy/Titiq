@@ -19,12 +19,7 @@ as a proof that a malicious or compromised process cannot access the Internet.
 
 1. `python3 tools/check_macos_offline_source.py`: scans selected macOS and
    shared-runtime C/C++/Objective-C sources for network client APIs and
-   unexpected IP socket use; checks critical Unix-socket/secure-input contracts.
-   The Windows-only `src/zenz_scorer/main.cc` is excluded **only** while
-   Bazel explicitly maps `main_mac.cc` to macOS and `main.cc` to Windows;
-   changing that platform mapping fails the source gate. The Linux-only
-   llama-server client sources stay scanned under their loopback contract.
-   Changes to the allowlisted networking source files require manual review.
+   any IP socket use; checks critical Unix-socket/secure-input contracts.
    This is intentionally not a full transitive dependency audit.
 2. `python3 -m unittest discover -s tools/tests -p 'test_macos_offline_audit.py' -v`:
    tests the gate and socket parser on representative safe and unsafe cases.

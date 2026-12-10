@@ -9,11 +9,8 @@ namespace mozc {
 namespace zenz {
 
 // Returns the per-user directory reserved for the local Zenz scorer socket.
-// On Linux, the endpoint is under a validated XDG_RUNTIME_DIR in a dedicated
-// mozcot-zenz directory.  An absent or invalid runtime root disables this
-// optional endpoint (no implicit /tmp fallback).  On macOS, it is a
-// mozcot-zenz directory under the per-user _CS_DARWIN_USER_TEMP_DIR, never
-// /tmp, which any local user can write to.  The scorer creates and validates the private child
+// It is a mozcot-zenz directory under the per-user
+// _CS_DARWIN_USER_TEMP_DIR, never /tmp, which any local user can write to.  The scorer creates and validates the private child
 // directory before binding; this function does not create any directories.
 std::string GetZenzUnixSocketDirectory();
 

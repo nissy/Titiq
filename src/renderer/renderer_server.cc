@@ -53,22 +53,11 @@
 #include "renderer/pin_callback_token.h"
 #include "renderer/renderer_style_config.h"
 
-#ifdef _WIN32
-#include <windows.h>
-
-#include "base/const.h"
-#include "base/win32/win_util.h"
-#endif  // _WIN32
-
 namespace mozc {
 namespace renderer {
 
 namespace {
-#ifdef _WIN32
-constexpr int kNumConnections = 1;
-#else   // _WIN32
 constexpr int kNumConnections = 10;
-#endif  // _WIN32
 constexpr absl::Duration kIPCServerTimeOut = absl::Milliseconds(1000);
 constexpr char kServiceName[] = "renderer";
 
@@ -84,7 +73,6 @@ std::string ConstructServiceName(bool for_testing) {
   return name;
 }
 
-
 }  // namespace
 
 class RendererServerSendCommand : public client::SendCommandInterface {
@@ -97,48 +85,6 @@ class RendererServerSendCommand : public client::SendCommandInterface {
 
   bool SendCommand(const mozc::commands::SessionCommand& command,
                    mozc::commands::Output* output) override {
-#ifdef _WIN32
-    const bool is_pin_command =
-        command.type() == commands::SessionCommand::PIN_CANDIDATE ||
-        command.type() == commands::SessionCommand::UNPIN_CANDIDATE;
-    if ((command.type() != commands::SessionCommand::SELECT_CANDIDATE) &&
-        (command.type() != commands::SessionCommand::HIGHLIGHT_CANDIDATE) &&
-        (command.type() != commands::SessionCommand::SUBMIT_CANDIDATE) &&
-        !is_pin_command) {
-      return false;
-    }
-    if (is_pin_command &&
-        (!command.has_id() || !command.has_text() || command.text().empty() ||
-         !command.has_pin_reading() || command.pin_reading().empty())) {
-      return false;
-    }
-
-    HWND target = WinUtil::DecodeWindowHandle(receiver_handle_);
-    if (target == nullptr) {
-      LOG(ERROR) << "target window is nullptr";
-      return false;
-    }
-    UINT mozc_msg = ::RegisterWindowMessageW(kMessageReceiverMessageName);
-    if (mozc_msg == 0) {
-      LOG(ERROR) << "RegisterWindowMessage failed: " << ::GetLastError();
-      return false;
-    }
-    WPARAM wparam = static_cast<WPARAM>(command.type());
-    LPARAM lparam = static_cast<LPARAM>(command.id());
-    if (is_pin_command) {
-      // Windows messages transport only integers. The TSF recipient will
-      // reconstruct user text from its last visible candidate snapshot and
-      // accept it only when the snapshot fingerprint matches this callback.
-      const PinCallbackMessage packed = PackPinCallback(
-          static_cast<uint32_t>(command.type()), command.id(),
-          command.pin_reading(), command.text());
-      wparam = static_cast<WPARAM>(packed.wparam);
-      lparam = static_cast<LPARAM>(packed.lparam);
-    }
-    if (!::PostMessageW(target, mozc_msg, wparam, lparam)) {
-      return false;
-    }
-#endif  // _WIN32
 
     // TODO(all): implementation for Mac/Linux
     return true;

@@ -11,4 +11,3 @@ IPC. The commands are defined in
 ## Locations of main function per platform
 
 *   macOS: [`mac/mac_renderer_main.cc`](mac/mac_renderer_main.cc)
-*   Windows: [`win32/win32_renderer_main.cc`](win32/win32_renderer_main.cc)

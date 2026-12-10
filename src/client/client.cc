@@ -61,14 +61,7 @@
 #include "protocol/config.pb.h"
 #include "session/key_info_util.h"
 
-#ifdef _WIN32
-#include <windows.h>
-
-#include "base/win32/wide_char.h"
-#include "base/win32/win_util.h"
-#else  // _WIN32
 #include <unistd.h>
-#endif  // _WIN32
 
 #ifdef __APPLE__
 #include "base/mac/mac_process.h"
@@ -463,28 +456,12 @@ bool Client::CreateSession() {
   input.set_type(commands::Input::CREATE_SESSION);
 
   *input.mutable_capability() = client_capability_;
-#ifdef _WIN32
-  // TIP runs inside the editing application. Check the native environment
-  // rather than the CRT environment, which can differ across DLLs.
-  wchar_t marker[16] = {};
-  const DWORD length = ::GetEnvironmentVariableW(
-      kSuppressLiveConversionProcessEnv, marker, 16);
-  if (length > 0 && length < 16 &&
-      std::to_wstring(::GetCurrentProcessId()) == marker) {
-    input.mutable_capability()->set_suppress_live_conversion(true);
-  }
-#endif  // _WIN32
 
   commands::ApplicationInfo *info = input.mutable_application_info();
   DCHECK(info);
 
-#ifdef _WIN32
-  info->set_process_id(static_cast<uint32_t>(::GetCurrentProcessId()));
-  info->set_thread_id(static_cast<uint32_t>(::GetCurrentThreadId()));
-#else   // _WIN32
   info->set_process_id(static_cast<uint32_t>(getpid()));
   info->set_thread_id(0);
-#endif  // _WIN32
 
   commands::Output output;
   if (!CheckVersionOrRestartServerInternal(input, &output)) {
@@ -975,27 +952,11 @@ bool Client::LaunchTool(absl::string_view mode,
   }
 
   if (mode == "administration_dialog") {
-#ifdef _WIN32
-    std::wstring wpath = L"\"";
-    wpath += win32::Utf8ToWide(mozc::SystemUtil::GetToolPath());
-    wpath += L"\"";
-    // Run administration dialog with UAC.
-    // AFAIK, ShellExecute is only the way to launch process with
-    // UAC protection.
-    // No COM operations are executed as ShellExecute is only
-    // used for launching an UAC-process.
-    //
-    // In Windows XP, cannot use "runas", instead, administration
-    // dialog is launched with normal process with "open"
-    // http://b/2415191
-    return WinUtil::ShellExecuteInSystemDir(L"runas", wpath.c_str(),
-                                            L"--mode=administration_dialog");
-#endif  // _WIN32
 
     return false;
   }
 
-#if defined(_WIN32) || defined(__linux__)
+#if defined(__linux__)
   std::string arg = absl::StrCat("--mode=", mode);
   if (!extra_arg.empty()) {
     absl::StrAppend(&arg, " ", extra_arg);
@@ -1004,7 +965,7 @@ bool Client::LaunchTool(absl::string_view mode,
     LOG(ERROR) << "Cannot execute: " << kMozcTool << " " << arg;
     return false;
   }
-#endif  // _WIN32 || __linux__
+#endif  // __linux__
 
   // TODO(taku): move MacProcess inside SpawnMozcProcess.
   // TODO(taku): support extra_arg.

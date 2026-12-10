@@ -67,23 +67,10 @@
 #include "base/mac/mac_util.h"
 #endif  // __APPLE__
 
-#ifdef _WIN32
-// clang-format off
-#include <windows.h>
-#include <psapi.h>  // GetModuleFileNameExW
-// clang-format on
-#include <wil/resource.h>
-
-#include "base/const.h"
-#include "base/unverified_sha1.h"
-#include "base/win32/wide_char.h"
-#include "base/win32/win_util.h"
-#else  // _WIN32
 // For stat system call
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
-#endif  // _WIN32
 
 namespace mozc {
 namespace {
@@ -121,14 +108,9 @@ bool IsValidKey(absl::string_view name) {
 
 std::string CreateIPCKey() {
   // key is 128 bit
-#ifdef _WIN32
-  const std::string sid = SystemUtil::GetUserSidAsString();
-  const std::string buf = internal::UnverifiedSHA1::MakeDigest(sid);
-#else   // _WIN32
   // get 128 bit key: Note that collision will happen.
   Random random;
   const std::string buf = random.ByteString(16);
-#endif  // _WIN32
 
   // escape
   std::string value;
@@ -205,13 +187,8 @@ bool IPCPathManager::SavePathName() {
   ipc_path_info_.set_protocol_version(IPC_PROTOCOL_VERSION);
   ipc_path_info_.set_product_version(Version::GetMozcVersion());
 
-#ifdef _WIN32
-  ipc_path_info_.set_process_id(static_cast<uint32_t>(::GetCurrentProcessId()));
-  ipc_path_info_.set_thread_id(static_cast<uint32_t>(::GetCurrentThreadId()));
-#else   // _WIN32
   ipc_path_info_.set_process_id(static_cast<uint32_t>(getpid()));
   ipc_path_info_.set_thread_id(0);
-#endif  // _WIN32
 
   std::string buf;
   if (!ipc_path_info_.SerializeToString(&buf)) {
@@ -271,11 +248,9 @@ bool IPCPathManager::GetPathName(std::string *ipc_name) const {
     return false;
   }
 
-#ifdef _WIN32
-  *ipc_name = mozc::kIPCPrefix;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
   ipc_name->assign(MacUtil::GetLabelForSuffix(""));
-#else   // not _WIN32 nor __APPLE__
+#else  // __APPLE__
   // On Linux the leading slash is replaced with NUL (abstract socket).
   // Use a distinct product namespace even when the profile key is unique.
 #if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
@@ -284,7 +259,7 @@ bool IPCPathManager::GetPathName(std::string *ipc_name) const {
   constexpr char kIPCPrefix[] = "/tmp/.mozc.";
 #endif  // Linux Mozcot
   *ipc_name = kIPCPrefix;
-#endif  // _WIN32
+#endif  // __APPLE__
 
 #ifdef __linux__
   // On Linux, use abstract namespace which is independent of the file system.
@@ -339,43 +314,6 @@ bool IPCPathManager::IsValidServer(uint32_t pid,
 
   server_pid_ = 0;
   server_path_.clear();
-
-#ifdef _WIN32
-  {
-    std::wstring expected_server_ntpath;
-    const auto it = expected_server_ntpath_cache_.find(server_path);
-    if (it != expected_server_ntpath_cache_.end()) {
-      expected_server_ntpath = it->second;
-    } else {
-      std::wstring wide_server_path = win32::Utf8ToWide(server_path);
-      if (WinUtil::GetNtPath(wide_server_path, &expected_server_ntpath)) {
-        // Caches the relationship from |server_path| to
-        // |expected_server_ntpath| in case |server_path| is renamed later.
-        // (This can happen during the updating).
-        expected_server_ntpath_cache_.emplace(server_path,
-                                              expected_server_ntpath);
-      }
-    }
-
-    if (expected_server_ntpath.empty()) {
-      return false;
-    }
-
-    std::wstring actual_server_ntpath;
-    if (!WinUtil::GetProcessInitialNtPath(pid, &actual_server_ntpath)) {
-      return false;
-    }
-
-    if (expected_server_ntpath != actual_server_ntpath) {
-      return false;
-    }
-
-    // Here we can safely assume that |server_path| (expected one) should be
-    // the same to |server_path_| (actual one).
-    server_path_ = std::string(server_path);
-    server_pid_ = pid;
-  }
-#endif  // _WIN32
 
 #ifdef __APPLE__
   int name[] = {CTL_KERN, KERN_PROCARGS, static_cast<int>(pid)};
@@ -451,11 +389,6 @@ bool IPCPathManager::ShouldReload() const {
 }
 
 time_t IPCPathManager::GetIPCFileTimeStamp() const {
-#ifdef _WIN32
-  // In windows, we don't need to get the exact file timestamp, so
-  // just returns -1 at this time.
-  return static_cast<time_t>(-1);
-#else   // _WIN32
   const std::string filename = GetIPCKeyFileName(name_);
   struct stat filestat;
   if (::stat(filename.c_str(), &filestat) == -1) {
@@ -463,7 +396,6 @@ time_t IPCPathManager::GetIPCFileTimeStamp() const {
     return static_cast<time_t>(-1);
   }
   return filestat.st_mtime;
-#endif  // _WIN32
 }
 
 bool IPCPathManager::LoadPathNameInternal() {
@@ -474,52 +406,6 @@ bool IPCPathManager::LoadPathNameInternal() {
 
   // Special code for Windows,
   // we want to pass FILE_SHRED_DELETE flag for CreateFile.
-#ifdef _WIN32
-  std::wstring wfilename = win32::Utf8ToWide(filename);
-
-  {
-    wil::unique_hfile handle(
-        ::CreateFileW(wfilename.c_str(), GENERIC_READ,
-                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                      nullptr, OPEN_EXISTING, 0, nullptr));
-
-    if (!handle) {
-      LOG(ERROR) << "cannot open: " << filename << " " << ::GetLastError();
-      return false;
-    }
-
-    const DWORD size = ::GetFileSize(handle.get(), nullptr);
-    if (static_cast<int>(size) == -1) {
-      LOG(ERROR) << "GetFileSize failed: " << ::GetLastError();
-      return false;
-    }
-
-    constexpr DWORD kMaxFileSize = 2096;
-    if (size == 0 || size >= kMaxFileSize) {
-      LOG(ERROR) << "Invalid file size: " << kMaxFileSize;
-      return false;
-    }
-
-    std::string buf;
-    buf.resize(size);
-    DWORD read_size = 0;
-    if (!::ReadFile(handle.get(), buf.data(), size, &read_size, nullptr)) {
-      LOG(ERROR) << "ReadFile failed: " << ::GetLastError();
-      return false;
-    }
-
-    if (read_size != size) {
-      LOG(ERROR) << "read_size != size";
-      return false;
-    }
-
-    if (!ipc_path_info_.ParseFromArray(buf.data(), static_cast<int>(size))) {
-      LOG(ERROR) << "ParseFromArray failed";
-      return false;
-    }
-  }
-
-#else   // _WIN32
 
   InputFileStream is(filename, std::ios::binary | std::ios::in);
   if (!is) {
@@ -531,7 +417,6 @@ bool IPCPathManager::LoadPathNameInternal() {
     LOG(ERROR) << "ParseFromStream failed";
     return false;
   }
-#endif  // _WIN32
 
   if (!IsValidKey(ipc_path_info_.key())) {
     LOG(ERROR) << "IPCServer::key is invalid";

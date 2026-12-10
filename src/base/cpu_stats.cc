@@ -34,10 +34,6 @@
 
 #include "absl/log/log.h"
 
-#ifdef _WIN32
-#include <windows.h>
-#endif  // _WIN32
-
 #ifdef __APPLE__
 #include <mach/host_info.h>
 #include <mach/mach_host.h>
@@ -48,13 +44,6 @@
 
 namespace mozc {
 namespace {
-
-#ifdef _WIN32
-uint64_t FileTimeToInt64(const FILETIME& file_time) {
-  return (static_cast<uint64_t>(file_time.dwHighDateTime) << 32) |
-         (static_cast<uint64_t>(file_time.dwLowDateTime));
-}
-#endif  // _WIN32
 
 #ifdef __APPLE__
 uint64_t TimeValueTToInt64(const time_value_t& time_value) {
@@ -83,21 +72,6 @@ float UpdateCPULoad(uint64_t current_total_times, uint64_t current_cpu_times,
 }  // namespace
 
 float CPUStats::GetSystemCPULoad() {
-#ifdef _WIN32
-  FILETIME idle_time, kernel_time, user_time;
-  // Note that GetSystemTimes is available in Windows XP SP1 or later.
-  // http://msdn.microsoft.com/en-us/library/ms724400.aspx
-  if (!::GetSystemTimes(&idle_time, &kernel_time, &user_time)) {
-    LOG(ERROR) << "::GetSystemTimes() failed: " << ::GetLastError();
-    return 0.0;
-  }
-
-  // kernel_time includes Kernel idle time, so no need to
-  // include cpu_time as total_times
-  const uint64_t total_times =
-      FileTimeToInt64(kernel_time) + FileTimeToInt64(user_time);
-  const uint64_t cpu_times = total_times - FileTimeToInt64(idle_time);
-#endif  // _WIN32
 
 #ifdef __APPLE__
   host_cpu_load_info_data_t cpu_info;
@@ -129,22 +103,6 @@ float CPUStats::GetSystemCPULoad() {
 }
 
 float CPUStats::GetCurrentProcessCPULoad() {
-#ifdef _WIN32
-  FILETIME current_file_time;
-  ::GetSystemTimeAsFileTime(&current_file_time);
-
-  FILETIME create_time, exit_time, kernel_time, user_time;
-  if (!::GetProcessTimes(::GetCurrentProcess(), &create_time, &exit_time,
-                         &kernel_time, &user_time)) {
-    LOG(ERROR) << "::GetProcessTimes() failed: " << ::GetLastError();
-    return 0.0;
-  }
-
-  const uint64_t total_times =
-      FileTimeToInt64(current_file_time) - FileTimeToInt64(create_time);
-  const uint64_t cpu_times =
-      FileTimeToInt64(kernel_time) + FileTimeToInt64(user_time);
-#endif  // _WIN32
 
 #ifdef __APPLE__
   task_thread_times_info task_times_info;
@@ -181,11 +139,6 @@ float CPUStats::GetCurrentProcessCPULoad() {
 }
 
 size_t CPUStats::GetNumberOfProcessors() const {
-#ifdef _WIN32
-  SYSTEM_INFO info;
-  ::GetSystemInfo(&info);
-  return static_cast<size_t>(info.dwNumberOfProcessors);
-#endif  // _WIN32
 
 #ifdef __APPLE__
   host_basic_info basic_info;

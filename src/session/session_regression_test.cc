@@ -74,12 +74,6 @@ std::string GetComposition(const commands::Command& command) {
 }
 
 void InitSessionToPrecomposition(session::Session* session) {
-#ifdef _WIN32
-  // Session is created with direct mode on Windows
-  // Direct status
-  commands::Command command;
-  session->IMEOn(&command);
-#endif  // _WIN32
 }
 
 }  // namespace

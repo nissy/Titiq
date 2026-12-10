@@ -51,15 +51,7 @@
 #include "base/mac/mac_util.h"
 #endif  // __APPLE__
 
-#ifdef _WIN32
-#include <sddl.h>
-#include <shlobj.h>
-#include <windows.h>
-
-#include "base/win32/win_sandbox.h"
-#else  // _WIN32
 #include <unistd.h>
-#endif  // _WIN32
 
 namespace mozc {
 namespace client {
@@ -125,28 +117,7 @@ bool ServerLauncher::StartServer(ClientInterface *client) {
   const bool listener_is_available = listener.IsAvailable();
 
   size_t pid = 0;
-#ifdef _WIN32
-  mozc::WinSandbox::SecurityInfo info;
-  // You cannot use WinSandbox::USER_INTERACTIVE here because restricted token
-  // seems to prevent WinHTTP from using SSL. b/5502343
-  info.primary_level = WinSandbox::USER_NON_ADMIN;
-  info.impersonation_level = WinSandbox::USER_RESTRICTED_SAME_ACCESS;
-  info.integrity_level = WinSandbox::INTEGRITY_LEVEL_LOW;
-  info.use_locked_down_job = true;
-  info.allow_ui_operation = false;
-  info.in_system_dir = true;  // use system dir not to lock current directory
-  info.creation_flags = CREATE_DEFAULT_ERROR_MODE | CREATE_NO_WINDOW;
-
-  DWORD tmp_pid = 0;
-  const bool result = mozc::WinSandbox::SpawnSandboxedProcess(
-      server_program(), arg, info, &tmp_pid);
-  pid = static_cast<size_t>(tmp_pid);
-
-  if (!result) {
-    LOG(ERROR) << "Can't start process: " << ::GetLastError();
-    return false;
-  }
-#elif defined(__APPLE__)  // _WIN32
+#if defined(__APPLE__)
   // Use launchd API instead of spawning process.  It doesn't use
   // server_program() at all.
   const bool result = MacUtil::StartLaunchdService(

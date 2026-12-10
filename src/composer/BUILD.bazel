@@ -234,7 +234,6 @@ mozc_cc_library(
         "//config:__pkg__",
         "//mac/settings:__pkg__",
         "//session:__pkg__",
-        "//unix/emacs:__pkg__",
     ],
     deps = [
         "//base:util",

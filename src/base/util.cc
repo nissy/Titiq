@@ -53,10 +53,6 @@
 #include "absl/strings/strip.h"
 #include "base/strings/unicode.h"
 
-#ifdef _WIN32
-#include "base/win32/wide_char.h"
-#endif  // _WIN32
-
 namespace mozc {
 
 ConstChar32Iterator::ConstChar32Iterator(absl::string_view utf8_string)

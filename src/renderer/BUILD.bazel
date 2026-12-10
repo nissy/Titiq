@@ -56,7 +56,6 @@ mozc_cc_library(
         "//gui:__subpackages__",
         "//mac:__pkg__",
         "//renderer:__subpackages__",
-        "//unix:__subpackages__",
         "//visibility:public",
     ],
     deps = [
@@ -79,9 +78,6 @@ mozc_cc_library(
         "@com_google_absl//absl/time",
     ] + mozc_select(
         apple = ["//base/mac:mac_util"],
-        windows = [
-            "//base/win32:win_sandbox",
-        ],
     ),
 )
 
@@ -115,7 +111,6 @@ mozc_cc_library(
         "//protocol:config_cc_proto",
     ] + mozc_select(
         macos = [":renderer_color_theme_macos"],
-        windows = ["//bazel/win32:advapi32"],
     ),
 )
 
@@ -183,8 +178,6 @@ mozc_cc_library(
     name = "renderer_server",
     srcs = ["renderer_server.cc"],
     hdrs = ["renderer_server.h"],
-    # TODO(b/180075250): IPC tests don't pass in forge
-    tags = ["nowin"],
     visibility = ["//renderer:__subpackages__"],
     deps = [
         ":pin_callback_token",
@@ -342,7 +335,6 @@ mozc_cc_library(
     visibility = [
         "//mac:__pkg__",
         "//renderer:__subpackages__",
-        "//unix:__subpackages__",
         "//visibility:public",
     ],
     deps = [
@@ -356,7 +348,6 @@ mozc_cc_library(
     testonly = True,
     hdrs = ["renderer_mock.h"],
     visibility = [
-        "//unix:__subpackages__",
         "//visibility:public",
     ],
     deps = [

@@ -45,20 +45,12 @@
 #include "base/system_util.h"
 #include "base/vlog.h"
 
-#ifdef _WIN32
-#include <wil/resource.h>
-#include <windows.h>
-
-#include "base/win32/wide_char.h"
-#include "base/win32/win_sandbox.h"
-#else  // _WIN32
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include "absl/container/flat_hash_map.h"
-#endif  // !_WIN32
 
 namespace mozc {
 namespace {
@@ -98,55 +90,6 @@ bool ProcessMutex::UnLock() {
   locked_ = false;
   return true;
 }
-
-#ifdef _WIN32
-
-bool ProcessMutex::LockAndWriteInternal(const absl::string_view message) {
-  const pfstring pf_filename = to_pfstring(filename_);
-  constexpr DWORD kAttribute =
-      FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_TEMPORARY |
-      FILE_ATTRIBUTE_NOT_CONTENT_INDEXED | FILE_FLAG_DELETE_ON_CLOSE;
-
-  wil::unique_hlocal_security_descriptor security_descriptor =
-      WinSandbox::MakeSecurityDescriptor(WinSandbox::kSharableFileForRead);
-  if (!security_descriptor) {
-    return false;
-  }
-  SECURITY_ATTRIBUTES security_attributes = {
-      .nLength = sizeof(SECURITY_ATTRIBUTES),
-      .lpSecurityDescriptor = security_descriptor.get(),
-      .bInheritHandle = FALSE,
-  };
-  handle_.reset(::CreateFileW(pf_filename.c_str(), GENERIC_WRITE,
-                              FILE_SHARE_READ, &security_attributes,
-                              CREATE_ALWAYS, kAttribute, nullptr));
-
-  if (!handle_.is_valid()) {
-    MOZC_VLOG(1) << "already locked";
-    return false;
-  }
-
-  if (!message.empty()) {
-    DWORD size = 0;
-    if (!::WriteFile(handle_.get(), message.data(), message.size(), &size,
-                     nullptr)) {
-      const int last_error = ::GetLastError();
-      LOG(ERROR) << "Cannot write message: " << message
-                 << ", last_error:" << last_error;
-      UnLockInternal();
-      return false;
-    }
-  }
-
-  return true;
-}
-
-void ProcessMutex::UnLockInternal() {
-  handle_.reset();
-  FileUtil::UnlinkOrLogError(filename_);
-}
-
-#else   // !_WIN32
 
 namespace {
 // Special workaround for the bad treatment of fcntl.
@@ -268,5 +211,4 @@ void ProcessMutex::UnLockInternal() {
     LOG(WARNING) << status;
   }
 }
-#endif  // !_WIN32
 }  // namespace mozc

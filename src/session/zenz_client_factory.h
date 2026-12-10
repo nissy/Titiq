@@ -19,20 +19,9 @@ class ZenzClient;
 // Creates the platform transport used by ZenzLiveCorrector.
 //
 // This factory keeps Session independent from concrete IPC transports.  The
-// Windows uses the existing named-pipe client. macOS uses a Unix-domain
-// socket client with a scorer launcher. Desktop Linux uses an XDG-runtime
-// Unix-domain socket client with a fixed-path, persistent-thread scorer
-// launcher. Other platforms retain the unavailable named-pipe fallback.
+// macOS uses a Unix-domain socket client with a scorer launcher. Other
+// platforms get a client that is never available.
 std::unique_ptr<ZenzClient> CreateZenzClient();
-
-#if defined(__linux__) && !defined(__ANDROID__)
-namespace internal {
-// Test-only explicit path seam. Production never calls this entry point and
-// never accepts an executable path supplied by a caller or environment var.
-std::unique_ptr<ZenzClient> CreateLinuxZenzClientForTest(
-    std::string socket_path, std::string launcher_path);
-}  // namespace internal
-#endif  // __linux__ && !__ANDROID__
 
 #if defined(__APPLE__) && TARGET_OS_OSX
 namespace internal {

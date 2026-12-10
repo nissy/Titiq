@@ -83,10 +83,6 @@
 #include <TargetConditionals.h>  // for TARGET_OS_IPHONE
 #endif                           // __APPLE__
 
-#if defined(_WIN32)
-#include <windows.h>
-#endif
-
 namespace mozc {
 namespace session {
 namespace {
@@ -94,55 +90,7 @@ namespace {
 using ::mozc::engine::ConversionPreferences;
 using ::mozc::engine::EngineConverterInterface;
 
-#if defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
-std::wstring Utf8ToWideForDebug(absl::string_view s) {
-  if (s.empty()) {
-    return std::wstring();
-  }
-
-  const int input_size = static_cast<int>(s.size());
-  const int wide_size =
-      ::MultiByteToWideChar(CP_UTF8, 0, s.data(), input_size, nullptr, 0);
-  if (wide_size <= 0) {
-    return L"<invalid utf8>";
-  }
-
-  std::wstring w(wide_size, L'\0');
-  ::MultiByteToWideChar(CP_UTF8, 0, s.data(), input_size, w.data(), wide_size);
-  return w;
-}
-
-void MozcLeftContextDebugOutput(absl::string_view message) {
-  std::wstring w = Utf8ToWideForDebug(message);
-  w.push_back(L'\n');
-  ::OutputDebugStringW(w.c_str());
-}
-#endif  // defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
-
-#if defined(_WIN32)
-std::wstring Utf8ToWideForZenzDebug(absl::string_view s) {
-  if (s.empty()) {
-    return std::wstring();
-  }
-
-  const int input_size = static_cast<int>(s.size());
-  const int wide_size =
-      ::MultiByteToWideChar(CP_UTF8, 0, s.data(), input_size, nullptr, 0);
-  if (wide_size <= 0) {
-    return L"<invalid utf8>";
-  }
-
-  std::wstring w(wide_size, L'\0');
-  ::MultiByteToWideChar(CP_UTF8, 0, s.data(), input_size, w.data(), wide_size);
-  return w;
-}
-
-void ZenzDebugOutput(absl::string_view message) {
-  std::wstring w = Utf8ToWideForZenzDebug(message);
-  w.push_back(L'\n');
-  ::OutputDebugStringW(w.c_str());
-}
-#elif defined(MOZCOT_VERIFY_INSTANCE)
+#if defined(MOZCOT_VERIFY_INSTANCE)
 // Checker builds only: the same lines, with the time in microseconds, go to
 // the file MOZCOT_VERIFY_ZENZ_TRACE names, for measuring when Zenz starts,
 // what it is asked and what is dropped. The lines never carry typed text.
@@ -214,7 +162,6 @@ std::optional<uint32_t> ParseKeymapDelay(absl::string_view command) {
   return delay;
 }
 
-
 // Default minimum composition length before live conversion is allowed.
 // Single-character input is often a particle such as 「に」「を」「が」,
 // and converting it to a kanji such as 「二」 too eagerly is noisy.
@@ -243,7 +190,6 @@ constexpr uint32_t kZenzVerifyOnSpacePollMsec = 4;
 // next ask. Keys typed meanwhile wait as long, and none is lost.
 constexpr uint32_t kZenzCheckAnswerWaitMsec = 10;
 constexpr uint32_t kDefaultZenzLiveCorrectionMinKeyLength = 2;
-
 
 bool IsLiveConversionTrailingDecorativeSymbol(char32_t c) {
   switch (c) {
@@ -1394,13 +1340,7 @@ std::unique_ptr<ImeContext> Session::CreateContext(
   auto context = std::make_unique<ImeContext>(engine.CreateEngineConverter());
   context->set_create_time(Clock::GetAbslTime());
 
-#ifdef _WIN32
-  // On Windows session is started with direct mode.
-  // FIXME(toshiyuki): Ditto for Mac after verifying on Mac.
-  context->set_state(ImeContext::DIRECT);
-#else   // _WIN32
   context->set_state(ImeContext::PRECOMPOSITION);
-#endif  // _WIN32
 
   // TODO(team): Remove #if based behavior change for cascading window.
   // Tests for session layer (session_handler_scenario_test, etc) can be
@@ -2102,14 +2042,7 @@ bool Session::ExecuteCommandSequenceWithInitialOutput(
         step_output.callback().has_session_command()) {
       const commands::SessionCommand::CommandType callback_type =
           step_output.callback().session_command().type();
-#if defined(_WIN32)
-      // Only Windows TSF currently acknowledges application reconversion.
-      const bool is_regular_reconversion =
-          command_name == "Reconvert" &&
-          callback_type == commands::SessionCommand::CONVERT_REVERSE;
-#else
       const bool is_regular_reconversion = false;
-#endif
       if (is_regular_reconversion ||
           (command_name == "ReconvertSelectionOrInsertSpace" &&
            callback_type ==
@@ -2659,24 +2592,9 @@ bool Session::SendKeyPrecompositionState(const commands::KeyEvent& binding_key,
   if (command->has_input() && command->input().has_context()) {
     *context_->mutable_client_context() = command->input().context();
 
-#if defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
-    const commands::Context& client_context = command->input().context();
-    if (client_context.has_preceding_text()) {
-      MozcLeftContextDebugOutput(absl::StrCat(
-          "[mozc-left-context] session preceding_text=[",
-          client_context.preceding_text(), "]"));
-    } else {
-      MozcLeftContextDebugOutput(
-          "[mozc-left-context] session context has no preceding_text");
-    }
-#endif  // defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
-
   } else {
     context_->mutable_client_context()->Clear();
 
-#if defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
-    MozcLeftContextDebugOutput("[mozc-left-context] session no context");
-#endif  // defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
   }
 
   return ExecuteCommandSequence(command_sequence, command);

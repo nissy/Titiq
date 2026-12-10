@@ -124,4 +124,4 @@ The release-candidate workflow is independent of any signing provider.
 Real installation, upgrade, Japanese input, Zenz operation, and uninstall
 testing remain separate release acceptance requirements.
 
-Policy reference: `docs/security/release_checklist.md`.
+Policy reference: `docs/security/offline_guarantee.md`.

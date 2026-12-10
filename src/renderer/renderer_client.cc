@@ -60,10 +60,6 @@
 #include "base/mac/mac_util.h"
 #endif  // __APPLE__
 
-#ifdef _WIN32
-#include "base/win32/win_sandbox.h"
-#endif  // _WIN32
-
 namespace mozc {
 namespace renderer {
 namespace {
@@ -228,30 +224,15 @@ class RendererLauncher : public RendererLauncherInterface {
     NamedEventListener listener(name_.c_str());
     const bool listener_is_available = listener.IsAvailable();
 
-#ifdef _WIN32
-    DWORD pid = 0;
-
-    WinSandbox::SecurityInfo info;
-    info.primary_level = WinSandbox::USER_INTERACTIVE;
-    info.impersonation_level = WinSandbox::USER_RESTRICTED_SAME_ACCESS;
-    info.integrity_level = WinSandbox::INTEGRITY_LEVEL_LOW;
-    info.use_locked_down_job = true;
-    info.allow_ui_operation = true;  // skip UI protection
-    info.in_system_dir = true;  // use system dir not to lock current directory
-    info.creation_flags = CREATE_DEFAULT_ERROR_MODE;
-
-    // start renderer process
-    const bool result =
-        WinSandbox::SpawnSandboxedProcess(path_, "", info, &pid);
-#elif defined(__APPLE__)  // _WIN32
+#if defined(__APPLE__)
     // Start renderer process by using launch_msg API.
     pid_t pid = 0;
     const bool result = MacUtil::StartLaunchdService("Renderer", &pid);
-#else                     // _WIN32, __APPLE__
+#else                     // __APPLE__
     size_t tmp = 0;
     const bool result = Process::SpawnProcess(path_, "", &tmp);
     uint32_t pid = static_cast<uint32_t>(tmp);
-#endif                    // _WIN32, __APPLE__
+#endif                    // __APPLE__
 
     if (!result) {
       LOG(ERROR) << "Can't start process";

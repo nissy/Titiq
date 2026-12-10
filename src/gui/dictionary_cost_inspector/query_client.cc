@@ -12,9 +12,7 @@
 #include <TargetConditionals.h>
 #endif
 
-#ifdef _WIN32
-#include "ipc/ipc.h"
-#elif defined(__APPLE__) && TARGET_OS_OSX
+#if defined(__APPLE__) && TARGET_OS_OSX
 #include <sys/un.h>
 
 #include <chrono>
@@ -99,28 +97,7 @@ QueryOutcome QueryDictionaryCosts(const QueryTarget& target,
     return outcome;
   }
 
-#ifdef _WIN32
-  // Unlike client::Client, IPCClient does not auto-start or restart servers.
-  // The nonempty absolute executable path pins the expected peer image.
-  IPCClient client(target.channel, target.server_path);
-  if (!client.Connected()) {
-    outcome.status = client.GetLastIPCError() == IPC_INVALID_SERVER
-                         ? QueryStatus::kPeerMismatch
-                         : QueryStatus::kServerUnavailable;
-    return outcome;
-  }
-  // Phase 3-B's Windows-only API uses the OS named-pipe handle, NOT the
-  // potentially zero/stale PID in the IPC metadata file.
-  const uint32_t peer_pid = client.GetConnectedServerProcessId();
-  if (peer_pid == 0 ||
-      (target.expected_pid != 0 && target.expected_pid != peer_pid)) {
-    outcome.status = QueryStatus::kPeerMismatch;
-    return outcome;  // Do not transmit the query to the wrong process.
-  }
-  outcome.connected_server_pid = peer_pid;
-#endif
-
-#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
+#if (defined(__APPLE__) && TARGET_OS_OSX)
   commands::Input input;
   input.set_type(commands::Input::LOOKUP_DICTIONARY_COST_ENTRIES);
   auto* req = input.mutable_dictionary_cost_lookup_request();
@@ -132,12 +109,6 @@ QueryOutcome QueryDictionaryCosts(const QueryTarget& target,
     return outcome;
   }
   std::string response;
-#ifdef _WIN32
-  if (!client.Call(request, &response, timeout)) {
-    outcome.status = QueryStatus::kTransportError;
-    return outcome;
-  }
-#else
   namespace cost = ipc::dictionary_cost;
   // Round positive sub-millisecond durations up to the transport resolution.
   int64_t milliseconds = absl::ToInt64Milliseconds(timeout);
@@ -172,7 +143,6 @@ QueryOutcome QueryDictionaryCosts(const QueryTarget& target,
     return outcome;
   }
   outcome.connected_server_pid = static_cast<uint32_t>(verified_pid);
-#endif
   if (response.size() > commands::kDictionaryCostMaxResponseBytes + 4096) {
     outcome.status = QueryStatus::kMalformedResponse;
     return outcome;

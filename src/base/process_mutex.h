@@ -37,10 +37,6 @@
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 
-#ifdef _WIN32
-#include <wil/resource.h>
-#endif  // _WIN32
-
 // Process-wide named mutex class:
 // Make a simple process-wide named mutex using file locking.
 // Useful to prevent a process from being instantiated twice or more.
@@ -88,9 +84,6 @@ class ProcessMutex {
   }
 
  private:
-#ifdef _WIN32
-  wil::unique_hfile handle_;
-#endif  // _WIN32
 
   bool LockAndWriteInternal(absl::string_view message);
   void UnLockInternal();

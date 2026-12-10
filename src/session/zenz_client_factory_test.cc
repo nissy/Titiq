@@ -64,12 +64,8 @@ TEST(ZenzClientFactoryTest, CreatesCurrentPlatformClient) {
   std::unique_ptr<ZenzClient> client = CreateZenzClient();
   ASSERT_NE(client, nullptr);
 
-#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
+#if (defined(__APPLE__) && TARGET_OS_OSX)
   EXPECT_TRUE(client->IsAvailable());
-#elif defined(__linux__) && !defined(__ANDROID__)
-  // IsAvailable checks endpoint path validity, not scorer readiness.
-  EXPECT_EQ(client->IsAvailable(),
-            !::mozc::zenz::GetZenzUnixSocketPath().empty());
 #else
   EXPECT_FALSE(client->IsAvailable());
 #endif

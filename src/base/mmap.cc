@@ -45,14 +45,6 @@
 #include <TargetConditionals.h>  // for TARGET_OS_IPHONE
 #endif                           // __APPLE__
 
-#ifdef _WIN32
-#include <wil/resource.h>
-#include <windows.h>
-
-#include <limits>
-
-#include "base/win32/wide_char.h"
-#else  // _WIN32
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -60,7 +52,6 @@
 #include <unistd.h>
 
 #include <cerrno>
-#endif  // _WIN32
 
 namespace mozc {
 namespace {
@@ -77,113 +68,6 @@ namespace {
 //      GetPageSize(): Gets the number satisfying mmap alignment.
 //          MapFile(): Performs mmap.
 //            Unmap(): Releases a mmap.
-#ifdef _WIN32
-
-struct SyscallParams {
-  DWORD desired_access;      // for CreateFileW()
-  DWORD share_mode;          // for CreateFileW()
-  DWORD protect;             // for CreateFileMapping()
-  DWORD map_desired_access;  // for MapViewOfFile()
-};
-
-using FileDescriptor = HANDLE;
-using FdCloser = wil::unique_hfile;
-
-absl::StatusOr<SyscallParams> GetSyscallParams(Mmap::Mode mode) {
-  SyscallParams params;
-  switch (mode) {
-    case Mmap::READ_ONLY:
-      params.desired_access = GENERIC_READ;
-      params.share_mode = FILE_SHARE_READ;
-      params.protect = PAGE_READONLY;
-      params.map_desired_access = FILE_MAP_READ;
-      break;
-    case Mmap::READ_WRITE:
-      params.desired_access = GENERIC_READ | GENERIC_WRITE;
-      params.share_mode = FILE_SHARE_READ | FILE_SHARE_WRITE;
-      params.protect = PAGE_READWRITE;
-      params.map_desired_access = FILE_MAP_ALL_ACCESS;
-      break;
-    default:
-      return absl::InvalidArgumentError(
-          absl::StrFormat("Invalid mode %d", mode));
-  }
-  return params;
-}
-
-absl::StatusOr<FileDescriptor> OpenFile(absl::string_view filename,
-                                        const SyscallParams& params) {
-  const pfstring pf_filename = to_pfstring(filename);
-  if (pf_filename.empty()) {
-    return absl::InvalidArgumentError(
-        absl::StrFormat("Invalid file name: %v", filename));
-  }
-  FileDescriptor fd = ::CreateFileW(pf_filename.c_str(), params.desired_access,
-                                    params.share_mode, 0, OPEN_EXISTING,
-                                    FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (fd == nullptr) {
-    return absl::UnknownError(absl::StrFormat(
-        "Error %d: CreateFileW failed for %v", GetLastError(), filename));
-  }
-  return fd;
-}
-
-absl::StatusOr<size_t> GetFileSize(FileDescriptor fd) {
-  const DWORD size = ::GetFileSize(fd, 0);
-  if (size == INVALID_FILE_SIZE) {
-    return absl::UnknownError(
-        absl::StrFormat("Error %d: GetFileSize failed", GetLastError()));
-  }
-  return size;
-}
-
-absl::StatusOr<size_t> GetPageSize() {
-  SYSTEM_INFO info;
-  GetSystemInfo(&info);
-  // We should use `dwAllocationGranularity` instead of `dwPageSize` because
-  // `MapViewOfFile()` requires the offset to be a multiple of the allocation
-  // granularity.
-  return info.dwAllocationGranularity;
-}
-
-constexpr std::pair<DWORD, DWORD> GetHiAndLo(size_t value) {
-  if constexpr (sizeof(size_t) <= sizeof(DWORD)) {
-    return {0, value};
-  } else {
-    static_assert(sizeof(size_t) <= 2 * sizeof(DWORD));
-    const DWORD hi = value >> (CHAR_BIT * sizeof(DWORD));
-    const DWORD lo = value & std::numeric_limits<DWORD>::max();
-    return {hi, lo};
-  }
-}
-
-absl::StatusOr<void*> MapFile(FileDescriptor fd, size_t offset, size_t size,
-                              const SyscallParams& params) {
-  const auto [max_size_hi, max_size_lo] = GetHiAndLo(size);
-  wil::unique_handle handle(::CreateFileMapping(
-      fd, 0, params.protect, max_size_hi, max_size_lo, nullptr));
-  if (!handle) {
-    return absl::UnknownError(
-        absl::StrFormat("Error %d: CreateFileMapping failed", GetLastError()));
-  }
-
-  const auto [offset_hi, offset_lo] = GetHiAndLo(offset);
-  const LPVOID ptr = ::MapViewOfFile(handle.get(), params.map_desired_access,
-                                     offset_hi, offset_lo, size);
-  if (ptr == nullptr) {
-    return absl::UnknownError(
-        absl::StrFormat("Error %d: MapViewOfFile failed", GetLastError()));
-  }
-  return ptr;
-}
-
-void Unmap(void* ptr, size_t /*unused_size*/) {
-  if (::UnmapViewOfFile(ptr) == 0) {
-    LOG(ERROR) << "Failed to unmap a view of file";
-  }
-}
-
-#else  // _WIN32
 
 struct SyscallParams {
   int flags;  // for open()
@@ -274,8 +158,6 @@ void Unmap(void* ptr, size_t size) {
   }
 }
 
-#endif  // _WIN32
-
 }  // namespace
 
 absl::StatusOr<Mmap> Mmap::Map(absl::string_view filename, size_t offset,
@@ -359,13 +241,11 @@ void Mmap::Close() {
 
 // Define a macro (MOZC_HAVE_MLOCK) to indicate mlock support.
 
-#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) || \
-    defined(_WIN32)
+#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 #define MOZC_HAVE_MLOCK 0
-#else  // __ANDROID__ || TARGET_OS_IPHONE || _WIN32
+#else  // __ANDROID__ || TARGET_OS_IPHONE
 #define MOZC_HAVE_MLOCK 1
-#endif  // __ANDROID__ || TARGET_OS_IPHONE || _WIN32
-
+#endif  // __ANDROID__ || TARGET_OS_IPHONE
 
 #ifndef MOZC_HAVE_MLOCK
 #error "MOZC_HAVE_MLOCK is not defined"

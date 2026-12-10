@@ -26,7 +26,7 @@ class ZenzUnixSocketClient final : public ZenzClient {
   // false only when launch definitively failed.
   using ScorerLauncher = std::function<bool()>;
   using CancelCheck = std::function<bool()>;
-  // Linux's process-owner launch manager may wait for another thread.
+  // A launcher may wait for another thread that owns the scorer process.
   // Allow the waiting worker to abandon a superseded launch request without
   // interrupting the shared manager's process ownership or reaping.
   using CancellableScorerLauncher =

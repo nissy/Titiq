@@ -63,9 +63,7 @@ body:
     attributes:
       label: 環境
       options:
-        - Windows
         - macOS
-        - Linux
         - Other
     validations:
       required: false
@@ -75,7 +73,7 @@ body:
     attributes:
       label: OS バージョン
       description: 不明な場合は "不明" と記載してください。
-      placeholder: '例: Windows 11 24H2, macOS 15.1, Ubuntu 24.04、不明'
+      placeholder: '例: macOS 15.1、不明'
     validations:
       required: true
 
@@ -84,7 +82,7 @@ body:
     attributes:
       label: 問題が発生するアプリケーション
       description: 問題が発生するアプリケーションを列挙してください。
-      placeholder: '例: Chrome, VS Code, メモ帳, Word, Slack'
+      placeholder: '例: Chrome, VS Code, テキストエディット, Word, Slack'
     validations:
       required: false
 

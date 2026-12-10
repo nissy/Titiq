@@ -27,11 +27,6 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-
-#ifdef _WIN32
-#include <crtdbg.h>
-#endif  // _WIN32
-
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #endif  // __APPLE__
@@ -94,11 +89,6 @@ int main(int argc, char** argv) {
 #endif  // __APPLE__ && TARGET_OS_OSX
   mozc::InitMozc(usage, &argc, &argv);
   testing::InitGoogleTest(&argc, argv);
-
-#ifdef _WIN32
-  _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
-  _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
-#endif  // _WIN32
 
   // Without this flag, ::RaiseException makes the job stuck.
   // See b/2805521 for details.

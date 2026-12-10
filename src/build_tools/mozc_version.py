@@ -59,7 +59,6 @@ import sys
 
 
 TARGET_PLATFORM_TO_DIGIT = {
-    'Windows': '0',
     'Mac': '1',
     'Linux': '2',
     'Android': '3',
@@ -152,9 +151,7 @@ def _ParseVersionTemplateFile(
   if version_override:
     nums = version_override.split('.')
     if len(nums) == 1:
-      # On Windows, BUILD number must be within 16-bit range.
-      if target_platform != 'Windows' or int(nums[0]) <= 0xffff:
-        template_dict['BUILD'] = nums[0]
+      template_dict['BUILD'] = nums[0]
     if len(nums) == 4:
       template_dict['MAJOR'] = nums[0]
       template_dict['MINOR'] = nums[1]
@@ -355,11 +352,7 @@ class MozcVersion(object):
     return self.GetVersionInFormat('@MAJOR@.@MINOR@.@BUILD@.@REVISION@')
 
   def GetMozcotReleaseVersionParts(self):
-    """Returns validated product version components (major, minor, patch).
-
-    The Windows technical version reserves major versions 100 through 255
-    to maintain upgrade ordering over publicly shipped 3.33.x MSI packages.
-    """
+    """Returns validated product version components (major, minor, patch)."""
     version_text = self.GetVersionInFormat(
         '@MOZCOT_RELEASE_VERSION_MAJOR@.'
         '@MOZCOT_RELEASE_VERSION_MINOR@.'
@@ -370,20 +363,11 @@ class MozcVersion(object):
     parts = tuple(int(f) for f in fields)
     if any(str(n) != f for n, f in zip(parts, fields)):
       raise ValueError('Noncanonical Mozcot release version: %r' % version_text)
-    major, minor, patch = parts
-    if major > 155 or minor > 255 or patch > 65535:
-      raise ValueError('Mozcot release version exceeds Windows MSI limits: %r'
-                       % version_text)
     return parts
 
   def GetMozcotReleaseVersion(self):
     """Returns the user-facing Mozcot release version (major.minor.patch)."""
     return '.'.join(str(v) for v in self.GetMozcotReleaseVersionParts())
-
-  def GetMozcotMsiVersion(self):
-    """Returns a monotonically increasing MSI version across the 3.x era."""
-    major, minor, patch = self.GetMozcotReleaseVersionParts()
-    return '%d.%d.%d' % (100 + major, minor, patch)
 
   def GetShortVersionString(self, use_build_oss=False):
     """Returns the short version info string.

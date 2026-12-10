@@ -36,18 +36,6 @@
 namespace mozc {
 namespace {
 
-#if defined(_WIN32)
-static_assert(port::IsWindows());
-static_assert(!port::IsLinux());
-static_assert(!port::IsLinuxBase());
-static_assert(!port::IsAndroid());
-static_assert(!port::IsAppleBase());
-static_assert(!port::IsMacos());
-static_assert(!port::IsIos());
-static_assert(!port::IsWasm());
-static_assert(!port::IsChromeos());
-#endif  // _WIN32
-
 #if defined(__APPLE__)
 static_assert(!port::IsWindows());
 static_assert(!port::IsLinux());

@@ -40,7 +40,6 @@
 namespace mozc {
 
 TEST(ProcessWatchDog, ProcessWatchDogTest) {
-#ifndef _WIN32
   absl::Time start = absl::Now();
   // revoke myself with different parameter
   pid_t pid = fork();
@@ -60,6 +59,5 @@ TEST(ProcessWatchDog, ProcessWatchDogTest) {
   } else {
     LOG(ERROR) << "cannot execute fork";
   }
-#endif  // !_WIN32
 }
 }  // namespace mozc

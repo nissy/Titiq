@@ -16,7 +16,6 @@
 #include "zenz/zenz_unix_socket_path.h"
 #include "zenz/zenz_wire_protocol.h"
 
-#if !defined(_WIN32)
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/file.h>
@@ -24,7 +23,6 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
-#endif  // !_WIN32
 
 #if defined(__APPLE__)
 #include <bsm/libbsm.h>
@@ -50,8 +48,6 @@ using ::mozc::zenz::ZenzWireVerifyHeader;
 using ::mozc::zenz::ZenzWireRequestHeader;
 using ::mozc::zenz::ZenzWireResponseHeader;
 using ::mozc::zenz::ZenzWireTokenInfoHeader;
-
-#if !defined(_WIN32)
 
 constexpr uint32_t kMaxResponseValueBytes = 1024 * 1024;
 constexpr uint32_t kMaxResponseDebugBytes = 64 * 1024;
@@ -417,8 +413,6 @@ bool IsTrustedScorerPeer(int fd, const std::string& expected_executable) {
 }
 #endif  // __APPLE__
 
-#endif  // !_WIN32
-
 }  // namespace
 
 ZenzUnixSocketClient::ZenzUnixSocketClient(std::string socket_path)
@@ -459,9 +453,6 @@ bool ZenzUnixSocketClient::RefusesVerify() {
   if (!verify_unsupported_.load()) {
     return false;
   }
-#if defined(_WIN32)
-  return true;
-#else
   std::lock_guard<std::mutex> lock(verify_unsupported_mutex_);
   if (ReadSocketIdentity(socket_path_) == refusing_socket_) {
     return true;
@@ -469,15 +460,10 @@ bool ZenzUnixSocketClient::RefusesVerify() {
   // Another scorer (or none, and the next one launched) is asked again.
   verify_unsupported_.store(false);
   return false;
-#endif  // _WIN32
 }
 
 bool ZenzUnixSocketClient::IsAvailable() const {
-#if defined(_WIN32)
-  return false;
-#else
   return ::mozc::zenz::IsValidZenzUnixSocketPath(socket_path_);
-#endif
 }
 
 ZenzLiveResponse ZenzUnixSocketClient::Convert(
@@ -486,10 +472,6 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   response.generation = request.generation;
   response.key = request.key;
 
-#if defined(_WIN32)
-  response.debug = "unix_socket_not_supported_on_windows";
-  return response;
-#else
   if (!::mozc::zenz::IsValidZenzUnixSocketPath(socket_path_)) {
     response.debug = "invalid_socket_path";
     return response;
@@ -747,7 +729,6 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     response.debug = "socket_verify_token_info_invalid";
   }
   return response;
-#endif  // _WIN32
 }
 
 }  // namespace session

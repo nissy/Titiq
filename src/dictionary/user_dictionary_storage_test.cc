@@ -403,13 +403,8 @@ TEST_F(UserDictionaryStorageTest, Export) {
 
   // Make sure the exported format, especially that the pos is exported in
   // Japanese.
-#ifdef _WIN32
-  EXPECT_EQ(std::string(mapped_data->begin(), mapped_data->size()),
-            "key\tvalue\t名詞\tcomment\r\n");
-#else   // _WIN32
   EXPECT_EQ(std::string(mapped_data->begin(), mapped_data->size()),
             "key\tvalue\t名詞\tcomment\n");
-#endif  // _WIN32
 }
 
 }  // namespace

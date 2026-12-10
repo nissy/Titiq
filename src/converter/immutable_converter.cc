@@ -4307,7 +4307,7 @@ namespace {
 // The lattice the conversions of this thread reuse.
 template <typename Fn>
 bool WithLattice(Fn fn) {
-#if defined(__ANDROID__) || defined(_WIN32) || defined(__APPLE__)
+#if defined(__ANDROID__) || defined(__APPLE__)
   // These platforms run the converter persistently on the same thread. Using
   // thread_local allows the Lattice to be reused, which improves the
   // performance. It's better not to use thread_local in general case as
@@ -4315,9 +4315,9 @@ bool WithLattice(Fn fn) {
   // TODO(all): Re-evaluate this implementation if we run converter on
   // multi-threaded environment.
   thread_local Lattice lattice;
-#else   // defined(__ANDROID__) || defined(_WIN32) || defined(__APPLE__)
+#else   // defined(__ANDROID__) || defined(__APPLE__)
   Lattice lattice;
-#endif  // defined(__ANDROID__) || defined(_WIN32) || defined(__APPLE__)
+#endif  // defined(__ANDROID__) || defined(__APPLE__)
   return fn(&lattice);
 }
 

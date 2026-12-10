@@ -70,10 +70,6 @@
 #include "request/conversion_request.h"
 #include "transliteration/transliteration.h"
 
-#if defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
-#include <windows.h>
-#endif  // defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
-
 namespace mozc {
 namespace engine {
 namespace {
@@ -143,31 +139,6 @@ void PreferStandalonePostalLiteral(const composer::Composer& composer,
     }
   }
 }
-
-#if defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
-std::wstring Utf8ToWideForDebug(absl::string_view s) {
-  if (s.empty()) {
-    return std::wstring();
-  }
-
-  const int input_size = static_cast<int>(s.size());
-  const int wide_size =
-      ::MultiByteToWideChar(CP_UTF8, 0, s.data(), input_size, nullptr, 0);
-  if (wide_size <= 0) {
-    return L"<invalid utf8>";
-  }
-
-  std::wstring w(wide_size, L'\0');
-  ::MultiByteToWideChar(CP_UTF8, 0, s.data(), input_size, w.data(), wide_size);
-  return w;
-}
-
-void MozcLeftContextDebugOutput(absl::string_view message) {
-  std::wstring w = Utf8ToWideForDebug(message);
-  w.push_back(L'\n');
-  ::OutputDebugStringW(w.c_str());
-}
-#endif  // defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
 
 absl::string_view GetCandidateShortcuts(
     config::Config::SelectionShortcut selection_shortcut) {
@@ -457,12 +428,6 @@ bool EngineConverter::MarkSurfacePrefixSegments(absl::string_view prefix,
 }
 
 bool EngineConverter::FinishStartedConversion() {
-
-#if defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
-  MozcLeftContextDebugOutput(absl::StrCat(
-      "[mozc-left-context] after contextual rerank segments=",
-      segments_.DebugString()));
-#endif  // defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
 
   segment_index_ = 0;
   state_ = CONVERSION;
@@ -2719,17 +2684,6 @@ void EngineConverter::OnStartComposition(const commands::Context& context) {
     client_revision_ = context.revision();
   }
 
-#if defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
-  if (context.has_preceding_text()) {
-    MozcLeftContextDebugOutput(absl::StrCat(
-        "[mozc-left-context] engine preceding_text=[",
-        context.preceding_text(), "]"));
-  } else {
-    MozcLeftContextDebugOutput(
-        "[mozc-left-context] engine context has no preceding_text");
-  }
-#endif  // defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
-
   if (!context.has_preceding_text()) {
     // In this case, reset history segments when the revision is mismatched.
     if (revision_changed) {
@@ -2743,11 +2697,6 @@ void EngineConverter::OnStartComposition(const commands::Context& context) {
   // calling ResetConversion.
   if (preceding_text.empty()) {
     converter_->ResetConversion(&segments_);
-
-#if defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
-    MozcLeftContextDebugOutput(
-        "[mozc-left-context] engine preceding_text is empty; reset history");
-#endif  // defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
 
     return;
   }
@@ -2773,21 +2722,11 @@ void EngineConverter::OnStartComposition(const commands::Context& context) {
     if (preceding_text.size() > history_text.size()) {
       if (preceding_text.ends_with(history_text)) {
         // History segments seem to be consistent with preceding text.
-#if defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
-        MozcLeftContextDebugOutput(absl::StrCat(
-            "[mozc-left-context] engine keep existing history=[",
-            history_text, "]"));
-#endif  // defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
         return;
       }
     } else {
       if (history_text.ends_with(preceding_text)) {
         // History segments seem to be consistent with preceding text.
-#if defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
-        MozcLeftContextDebugOutput(absl::StrCat(
-            "[mozc-left-context] engine keep existing history=[",
-            history_text, "]"));
-#endif  // defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
         return;
       }
     }
@@ -2800,30 +2739,9 @@ void EngineConverter::OnStartComposition(const commands::Context& context) {
     DLOG(WARNING) << "preceding_text: " << preceding_text
                   << ", segments: " << segments_.DebugString();
 
-#if defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
-    MozcLeftContextDebugOutput(absl::StrCat(
-        "[mozc-left-context] engine reconstruct failed preceding_text=[",
-        preceding_text, "]"));
-#endif  // defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
-
     return;
   }
 
-#if defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
-  std::string reconstructed_history;
-  for (const Segment& segment : segments_) {
-    if (segment.segment_type() != Segment::HISTORY) {
-      break;
-    }
-    if (segment.candidates_size() == 0) {
-      break;
-    }
-    reconstructed_history.append(segment.candidate(0).value);
-  }
-  MozcLeftContextDebugOutput(absl::StrCat(
-      "[mozc-left-context] engine reconstructed history=[",
-      reconstructed_history, "]"));
-#endif  // defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
 }
 
 void EngineConverter::UpdateSelectedCandidateIndex() {
