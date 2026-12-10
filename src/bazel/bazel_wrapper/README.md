@@ -9,7 +9,3 @@ but `bazelisk` allows us to customize it with `BAZELISK_WRAPPER_DIRECTORY` in
 [`src/.bazeliskrc`](../../.bazeliskrc) since bazelisk v1.21.0.
 
 *   [Allow overriding tools/bazel path with BAZELISK_WRAPPER_DIRECTORY](https://github.com/bazelbuild/bazelisk/pull/567)
-
-## Contents
-
-*   [bazel.bat](./bazel.bat)

@@ -179,8 +179,6 @@ mozc_cc_library(
     name = "renderer_server",
     srcs = ["renderer_server.cc"],
     hdrs = ["renderer_server.h"],
-    # TODO(b/180075250): IPC tests don't pass in forge
-    tags = ["nowin"],
     visibility = ["//renderer:__subpackages__"],
     deps = [
         ":pin_callback_token",

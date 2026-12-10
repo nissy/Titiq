@@ -115,17 +115,6 @@ bazel_dep(
     name = "rules_cc",
     version = "0.2.22",
 )
-single_version_override(
-    module_name = "rules_cc",
-    patches = [
-        # Enable to build x86 (32-bit) executables with clang-cl.
-        # https://github.com/bazelbuild/rules_cc/pull/360
-        "bazel/rules_cc_BUILD.windows.tpl.patch",
-        "bazel/rules_cc_windows_cc_configure.bzl.patch",
-        "bazel/rules_cc_windows_cc_toolchain_config.bzl.patch",
-    ],
-    version = "0.2.22",
-)
 
 cc_configure = use_extension(
     "@rules_cc//cc:extensions.bzl",
@@ -208,27 +197,6 @@ pkg_config_repository(
     ],
 )
 
-# Windows SDK
-windows_sdk_repository = use_repo_rule(
-    "@//bazel:windows_sdk_repository.bzl",
-    "windows_sdk_repository",
-)
-
-windows_sdk_repository(
-    name = "windows_sdk",
-)
-
-# dotnet tool repository (to load "wix")
-dotnet_tool_repository = use_repo_rule(
-    "@//bazel:dotnet_tool_repository.bzl",
-    "dotnet_tool_repository",
-)
-
-dotnet_tool_repository(
-    name = "wix",
-    version = "5.0.2",
-)
-
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 
 # Material icons
@@ -291,16 +259,6 @@ http_file(
 # Note also that 'git_override' isn't an option here because 'bazelisk fetch'
 # would fail. https://github.com/bazelbuild/bazel/issues/5116
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
-
-# Windows Implementation Library (WIL)
-# https://github.com/microsoft/wil/
-http_archive(
-    name = "com_microsoft_wil",
-    build_file = "@//bazel:BUILD.wil.bazel",
-    sha256 = "f116af6cd96b8404d5e3cd6ef18853f7baa9c7d96930e741591fea8b5a3ef919",
-    strip_prefix = "wil-1.0.230629.1",
-    url = "https://github.com/microsoft/wil/archive/refs/tags/v1.0.230629.1.zip",
-)
 
 # Google Toolbox for Mac
 # https://github.com/google/google-toolbox-for-mac

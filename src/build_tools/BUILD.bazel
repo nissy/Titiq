@@ -187,28 +187,6 @@ bzl_library(
     ],
 )
 
-exports_files([
-    "mozc_win32_resource_template.rc",
-])
-
-mozc_py_binary(
-    name = "gen_win32_resource_header",
-    srcs = ["gen_win32_resource_header.py"],
-    deps = [":mozc_version_lib"],
-)
-
-mozc_py_library(
-    name = "vs_util",
-    srcs = ["vs_util.py"],
-)
-
-py_test(
-    name = "vs_util_sdk_test",
-    size = "small",
-    srcs = ["vs_util_sdk_test.py"],
-    deps = [":vs_util"],
-)
-
 mozc_py_library(
     name = "create_bazel_vendor_lib",
     srcs = ["create_bazel_vendor.py"],

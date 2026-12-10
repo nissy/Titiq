@@ -107,24 +107,3 @@ config_setting(
         "define": "TARGET=wasm",
     },
 )
-
-config_setting(
-    name = "windows",
-    values = {
-        "define": "TARGET=windows",
-    },
-)
-
-config_setting(
-    name = "oss_windows",
-    values = {
-        "define": "TARGET=oss_windows",
-    },
-)
-
-config_setting(
-    name = "prod_windows",
-    values = {
-        "define": "TARGET=prod_windows",
-    },
-)
