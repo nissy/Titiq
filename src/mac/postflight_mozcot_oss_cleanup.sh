@@ -132,12 +132,24 @@ if [ -n "$_mozcot_console_user" ] && [ "$_mozcot_console_user" != 'root' ] && \
   _mozcot_console_uid=$(/usr/bin/id -u "$_mozcot_console_user" 2>/dev/null) || _mozcot_console_uid=''
   if [ -n "$_mozcot_console_uid" ]; then
     # macOS loads LaunchAgents at login. Load the converter and the renderer
-    # into the running session; this fails harmlessly when they are loaded
-    # already (an upgrade).
+    # into the running session. On an upgrade they are loaded already, and
+    # launchd keeps the definition it loaded (bootstrap fails): unload them
+    # first, so that the new definition (ProcessType and the like) applies
+    # without a new login. bootout also stops the job's process, which the
+    # preflight part above has stopped already.
     for _mozcot_agent in Converter Renderer; do
-      /bin/launchctl bootstrap "gui/$_mozcot_console_uid" \
-        "/Library/LaunchAgents/org.mozc.inputmethod.Japanese.$_mozcot_agent.plist" \
+      /bin/launchctl bootout \
+        "gui/$_mozcot_console_uid/org.mozc.inputmethod.Japanese.$_mozcot_agent" \
         >/dev/null 2>&1 || true
+      # The unload can still be finishing: try again for a few seconds.
+      _mozcot_try=0
+      until /bin/launchctl bootstrap "gui/$_mozcot_console_uid" \
+          "/Library/LaunchAgents/org.mozc.inputmethod.Japanese.$_mozcot_agent.plist" \
+          >/dev/null 2>&1; do
+        _mozcot_try=$((_mozcot_try + 1))
+        [ "$_mozcot_try" -ge 10 ] && break
+        /bin/sleep 0.5
+      done
     done
     # Do not prompt or switch input sources during CLI installs or upgrades
     # where Mozcot is already enabled (the executable checks this via TIS).
