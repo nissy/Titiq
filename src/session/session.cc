@@ -5230,6 +5230,9 @@ void Session::UpdateZenzRejections(const commands::Command& command) {
   const std::vector<engine::ZenzSegment> selected =
       std::move(zenz_commit_segments_);
   zenz_commit_segments_.clear();
+  std::optional<ZenzTurnDownCandidates> before_commit =
+      std::move(zenz_turn_down_before_commit_);
+  zenz_turn_down_before_commit_.reset();
   if (!command.output().has_result()) {
     if (context_->state() == ImeContext::PRECOMPOSITION) {
       // The text was dropped, not committed.
@@ -5281,6 +5284,7 @@ void Session::UpdateZenzRejections(const commands::Command& command) {
   };
   zenz_rejections_added_.clear();
   zenz_rejections_removed_.clear();
+  zenz_turn_down_for_undo_ = std::move(before_commit);
   // Read in private input, but written only from input that may be recorded.
   if (CanPersistZenzLearningFromInput(*context_)) {
     engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
@@ -5380,9 +5384,26 @@ void Session::UndoZenzRejections() {
   }
   zenz_rejections_added_.clear();
   zenz_rejections_removed_.clear();
-  // What waited for the rest of a partial commit is placed in that rest.
-  zenz_rejection_reverted_.reset();
-  zenz_rejection_withheld_.clear();
+  // Undo of a partial commit brings the whole conversion back, and with it
+  // what waited for its commit. After any other commit nothing waits.
+  if (zenz_turn_down_for_undo_.has_value()) {
+    zenz_rejection_reverted_ = std::move(zenz_turn_down_for_undo_->reverted);
+    zenz_rejection_withheld_ = std::move(zenz_turn_down_for_undo_->withheld);
+  } else {
+    zenz_rejection_reverted_.reset();
+    zenz_rejection_withheld_.clear();
+  }
+  zenz_turn_down_for_undo_.reset();
+}
+
+void Session::KeepZenzTurnDownBeforePartialCommit() {
+  zenz_turn_down_before_commit_.reset();
+  if (!zenz_rejection_reverted_.has_value() &&
+      zenz_rejection_withheld_.empty()) {
+    return;
+  }
+  zenz_turn_down_before_commit_ =
+      ZenzTurnDownCandidates{zenz_rejection_reverted_, zenz_rejection_withheld_};
 }
 
 void Session::UpdateZenzContinuation(commands::Command* command) {
@@ -7445,6 +7466,7 @@ bool Session::CommitSegment(commands::Command* command) {
 
   size_t size;
   KeepZenzCommitSegments();
+  KeepZenzTurnDownBeforePartialCommit();
   context_->mutable_converter()->CommitFirstSegment(
       context_->composer(), command->input().context(), &size);
   if (size > 0) {
@@ -7475,6 +7497,7 @@ void Session::CommitHeadToFocusedSegmentsInternal(
     const commands::Context& context) {
   size_t size;
   KeepZenzCommitSegments();
+  KeepZenzTurnDownBeforePartialCommit();
   context_->mutable_converter()->CommitHeadToFocusedSegments(
       context_->composer(), context, &size);
   if (size > 0) {
