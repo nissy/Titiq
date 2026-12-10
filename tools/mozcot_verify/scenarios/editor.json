@@ -122,6 +122,21 @@
     ]
   },
   {
+    "name": "reading_without_live_conversion",
+    "description": "Without live conversion, typing opens no panel for the reading by itself (the composition is the kana), even with the reading alone on; choosing candidates keeps it.",
+    "config": {"live_conversion": false, "reading_alone": true, "suggest": false},
+    "steps": [
+      {"type": "kyouha"},
+      {"check": {"marked": "きょうは", "ruby": null, "list": false}, "label": "typing"},
+      {"key": "Space"},
+      {"check": {"ruby": "きょうは"}, "label": "converting"},
+      {"key": "Space"},
+      {"check": {"ruby": "きょうは", "list": true}, "label": "choosing"},
+      {"capture": "choosing"},
+      {"key": "Escape", "repeat": 3}
+    ]
+  },
+  {
     "name": "reading_alone_off_with_suggestions",
     "description": "With the reading alone off, the reading stays above the suggestions.",
     "config": {"live_conversion": true, "reading_alone": false, "suggest": true},

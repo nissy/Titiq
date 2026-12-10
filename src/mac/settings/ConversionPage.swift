@@ -21,7 +21,11 @@ struct ConversionPage: View {
         Card("ライブ変換") {
             rows.toggle("ライブ変換を有効にする", "use_live_conversion")
             Note("入力しながら変換し、文字の下の入力パネルに読みを出します。")
-            rows.toggle("読みだけでも入力パネルを出す", "show_reading_only_panel").disabled(!live)
+            // Without live conversion the reading alone never opens the panel:
+            // the box shows off, and the stored choice is kept for live conversion.
+            Toggle("読みだけでも入力パネルを出す", isOn: live ? store.toggle("show_reading_only_panel") : .constant(false))
+                .accessibilityIdentifier("show_reading_only_panel")
+                .disabled(!live)
             Note(live ? "オフにすると、サジェストや「もしかして」が出るときだけ読みを出します。"
                       : "ライブ変換がオフの間は使いません。")
             rows.toggle("初回の変換操作で候補を開く", "show_candidate_window_on_initial_conversion").disabled(live)

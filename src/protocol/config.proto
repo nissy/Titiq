@@ -661,8 +661,9 @@ message Config {
 
   // While typing with live conversion (macOS), open the input panel for the
   // reading alone. When false, the reading is shown only together with what
-  // the panel shows anyway: suggestions or the correction line. Choosing
-  // candidates, and typing without live conversion, are not affected.
+  // the panel shows anyway: suggestions or the correction line. Without live
+  // conversion the reading alone never opens it, whatever this says. Choosing
+  // candidates is not affected.
   optional bool show_reading_only_panel = 1096 [default = true];
 
   // Was the switch of the continuation Zenz offered after a commit, a feature
