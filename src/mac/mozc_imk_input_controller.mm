@@ -973,6 +973,12 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   [[self client] setMarkedText:composedString_
                 selectionRange:[self selectionRange]
               replacementRange:replacementRange_];
+  // The marked text now stands where replacementRange_ was (a reconverted
+  // selection, a deletion range): later updates and the commit replace the
+  // marked text itself, whatever its length has become.
+  if ([composedString_ length] > 0) {
+    replacementRange_ = NSMakeRange(NSNotFound, 0);
+  }
 }
 
 - (void)commitComposition:(id)sender {

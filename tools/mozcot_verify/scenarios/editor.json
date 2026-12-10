@@ -762,5 +762,22 @@
       {"key": "Enter"},
       {"check": {"text": "肩がこる"}, "label": "committed"}
     ]
+  },
+  {
+    "name": "reconversion_escape_gives_the_text_back",
+    "description": "Escape after a reconversion goes back to the reading, and Escape again gives the selected text back as it was, though the reading is longer than the text (かたがこる for 方がこる): the reading replaces the text, not only as many characters as were selected.",
+    "variants": {"zenz_off": {"zenz": false}, "zenz_on": {"zenz": true}},
+    "config": {"live_conversion": true},
+    "steps": [
+      {"insert": "方がこる"},
+      {"select": 4},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"wait": 1},
+      {"key": "Escape"},
+      {"check": {"text": "かたがこる", "marked": "かたがこる"}, "label": "back to the reading"},
+      {"key": "Escape"},
+      {"check": {"text": "方がこる"}, "label": "the text as it was"}
+    ]
   }
 ]

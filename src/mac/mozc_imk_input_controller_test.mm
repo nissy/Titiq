@@ -1595,6 +1595,25 @@ TEST_F(MozcImkInputControllerTest, commitText) {
   EXPECT_EQ([controller_ replacementRange].location, NSNotFound);
 }
 
+TEST_F(MozcImkInputControllerTest, ReplacementRangeIsUsedOnceForTheMarkedText) {
+  // A reconverted selection of 4 characters is replaced by the marked text.
+  controller_.replacementRange = NSMakeRange(0, 4);
+  commands::Preedit preedit;
+  commands::Preedit::Segment *segment = preedit.add_segment();
+  segment->set_annotation(commands::Preedit::Segment::HIGHLIGHT);
+  segment->set_value("肩がこる");
+  segment->set_value_length(4);
+  [controller_ updateComposedString:&preedit];
+  // From now on the marked text itself is replaced, whatever its length
+  // becomes (かたがこる after Escape is 5 characters), and so is it by the
+  // commit.
+  EXPECT_EQ([controller_ replacementRange].location, NSNotFound);
+  preedit.mutable_segment(0)->set_value("かたがこる");
+  preedit.mutable_segment(0)->set_value_length(5);
+  [controller_ updateComposedString:&preedit];
+  EXPECT_EQ([controller_ replacementRange].location, NSNotFound);
+}
+
 TEST_F(MozcImkInputControllerTest, handleConfig) {
   // Does not support multiple-calculation
   config::Config config;
