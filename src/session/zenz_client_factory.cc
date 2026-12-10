@@ -42,6 +42,22 @@ namespace mozc {
 namespace session {
 
 #if defined(__APPLE__) && TARGET_OS_OSX
+namespace {
+
+constexpr char kZenzRuntimeDirectory[] = "ZenzRuntime";
+constexpr char kZenzScorerExecutable[] = "mozc_zenz_scorer";
+
+// The scorer bundled with the IME, in its server directory.
+std::string GetMacZenzScorerPath() {
+  return FileUtil::JoinPath({
+      SystemUtil::GetServerDirectory(),
+      kZenzRuntimeDirectory,
+      kZenzScorerExecutable,
+  });
+}
+
+}  // namespace
+
 // Testable implementation shared by the production scorer launcher and the
 // macOS regression test. Do not alter child ownership or SIGCHLD handling.
 namespace internal {
@@ -61,6 +77,18 @@ void ReapScorerAsync(pid_t pid) {
   }
 }
 
+std::string GetMacZenzScorerLaunchPath() {
+#if defined(MOZCOT_VERIFY_INSTANCE)
+  // The pre-install checkers start their own scorers before any text is sent
+  // and stop them afterwards. The server directory is still the installed
+  // IME's, so launching from it would start the installed scorer and load its
+  // model. When the checkers' scorer is not there, Zenz simply has no answer.
+  return "";
+#else   // MOZCOT_VERIFY_INSTANCE
+  return GetMacZenzScorerPath();
+#endif  // MOZCOT_VERIFY_INSTANCE
+}
+
 }  // namespace internal
 #endif  // __APPLE__ && TARGET_OS_OSX
 
@@ -68,18 +96,8 @@ namespace {
 
 #if defined(__APPLE__) && TARGET_OS_OSX
 
-constexpr char kZenzRuntimeDirectory[] = "ZenzRuntime";
-constexpr char kZenzScorerExecutable[] = "mozc_zenz_scorer";
 constexpr auto kScorerLaunchThrottle = std::chrono::seconds(2);
 constexpr absl::Duration kScorerStartupTimeout = absl::Milliseconds(1500);
-
-std::string GetMacZenzScorerPath() {
-  return FileUtil::JoinPath({
-      SystemUtil::GetServerDirectory(),
-      kZenzRuntimeDirectory,
-      kZenzScorerExecutable,
-  });
-}
 
 // The scorer that the converter sends text to: the bundled one, which is
 // also the one it launches.
@@ -87,10 +105,9 @@ std::string GetExpectedMacZenzScorerPath() {
 #if defined(MOZCOT_VERIFY_INSTANCE)
   // The pre-install checkers start a scorer staged in their own run folder
   // (live_editor_qa --zenz_runtime) and name it here, so the peer check still
-  // compares against the scorer actually serving the socket. The launch path
-  // stays the bundled one, which does not exist for these checkers, so they
-  // never start a scorer through the converter. Only this checker-only build
-  // reads the variable.
+  // compares against the scorer actually serving the socket. They never start
+  // a scorer through the converter (see GetMacZenzScorerLaunchPath). Only this
+  // checker-only build reads the variable.
   if (const char* const staged = std::getenv("MOZCOT_VERIFY_ZENZ_SCORER");
       staged != nullptr && staged[0] == '/') {
     return staged;
@@ -100,6 +117,11 @@ std::string GetExpectedMacZenzScorerPath() {
 }
 
 bool LaunchMacZenzScorer() {
+  const std::string scorer_path = internal::GetMacZenzScorerLaunchPath();
+  if (scorer_path.empty()) {
+    return false;
+  }
+
   // MozcConverter is normally a singleton, but several Zenz worker requests
   // can observe the same cold start. Serialize the short spawn operation and
   // treat a recent successful launch as one already in progress.
@@ -112,8 +134,6 @@ bool LaunchMacZenzScorer() {
   if (has_launched && now - last_launch < kScorerLaunchThrottle) {
     return true;
   }
-
-  const std::string scorer_path = GetMacZenzScorerPath();
 
   size_t pid = 0;
   // The converter may concurrently create IPC descriptors and set CLOEXEC

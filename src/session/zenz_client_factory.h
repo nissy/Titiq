@@ -40,6 +40,11 @@ namespace internal {
 // Exposed for the macOS process-lifecycle regression tests; callers must pass
 // only a positive PID returned by a successful child spawn.
 void ReapScorerAsync(pid_t pid);
+
+// The scorer the converter starts when nothing serves the socket: the bundled
+// one, or none in the pre-install checkers' build (MOZCOT_VERIFY_INSTANCE),
+// whose server directory still names the installed IME.
+std::string GetMacZenzScorerLaunchPath();
 }  // namespace internal
 #endif  // __APPLE__ && TARGET_OS_OSX
 
