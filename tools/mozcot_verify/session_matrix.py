@@ -19,7 +19,9 @@ skipped here. Each scenario runs with an empty temporary profile.
 the N slots starts its own scorer once and keeps it for the whole run, on the
 slot's own socket (MOZCOT_VERIFY_ZENZ_SLOT, as live_editor_qa --jobs does);
 without it, scenarios that require Zenz are skipped. Every scenario writes
-<out>/<name>/result.json with what each check saw.
+<out>/<name>/result.json with what each check saw; one that requires Zenz
+also writes the session's Zenz trace, <out>/<name>/zenz_trace.log, and each
+slot's scorer writes <out>/scorer-<slot>.log.
 
 --list prints every scenario name of the file, variants expanded, one per
 line. verify.zsh uses it to send each --only name to the file that has it;
@@ -199,6 +201,9 @@ def run(scenario, binary, out, slot=None):
   env = dict(os.environ)
   if slot is not None:
     env['MOZCOT_VERIFY_ZENZ_SLOT'] = str(slot)
+    # The session's Zenz trace (session/session.cc, checker builds only), as
+    # the LiveEditor keeps it.
+    env['MOZCOT_VERIFY_ZENZ_TRACE'] = str((case_dir / 'zenz_trace.log').resolve())
   profile = Path(tempfile.mkdtemp(prefix='profile-', dir=case_dir))
   try:
     p = subprocess.run([str(binary), '--test', '--dictionary=oss', f'--profile={profile}',
@@ -234,8 +239,11 @@ def zenz_socket(slot):
   return Path(os.path.realpath(temp)) / f'mozcot-verify-zenz-{slot}' / 'scorer.sock'
 
 
-def start_scorers(runtime, slots):
-  """One scorer per slot, kept for the whole run; returns the processes."""
+def start_scorers(runtime, slots, out):
+  """One scorer per slot, kept for the whole run; returns the processes.
+
+  Each slot's stderr goes to <out>/scorer-<slot>.log.
+  """
   scorer = Path(runtime) / 'mozc_zenz_scorer'
   if not scorer.exists():
     sys.exit(f'no scorer in {runtime}')
@@ -247,8 +255,9 @@ def start_scorers(runtime, slots):
   procs = []
   for slot in range(slots):
     env = {**os.environ, 'MOZCOT_VERIFY_ZENZ_SLOT': str(slot)}
-    procs.append(subprocess.Popen([str(scorer)], env=env, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL))
+    with open(out / f'scorer-{slot}.log', 'wb') as log:
+      procs.append(subprocess.Popen([str(scorer)], env=env, stdout=subprocess.DEVNULL,
+                                    stderr=log))
   # The scorer serves one request per connection and stops on a connection
   # that sends none, so readiness is read from its socket file.
   deadline = time.time() + 30
@@ -298,7 +307,9 @@ def main():
   if not scenarios:
     sys.exit(f'no scenario matches --only={args.only}')
   needs_zenz = args.zenz_runtime and any('zenz' in s.get('requires', []) for s in scenarios)
-  scorers = start_scorers(args.zenz_runtime, args.jobs) if needs_zenz else []
+  if needs_zenz:
+    out.mkdir(parents=True)
+  scorers = start_scorers(args.zenz_runtime, args.jobs, out) if needs_zenz else []
   # Each worker holds one slot (and so one scorer) at a time.
   slots = queue.Queue()
   for slot in range(args.jobs):

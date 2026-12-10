@@ -55,8 +55,23 @@ kept. Each run holds:
 - `session/<scenario>/`: `input.tsv` (the commands sent), `output.txt` (the
   session's raw output) and `result.log`.
 - `editor/<scenario>/`: `result.log` (each step, what the input controller
-  sent to the editor and every check), `result.json`, and one PNG per
-  `capture` step.
+  sent to the editor and every check), `result.json`, one PNG per
+  `capture` step, and `stderr.log` (what the scenario's process reported).
+- For a scenario that requires Zenz, also `zenz_trace.log` beside its result:
+  the session's Zenz trace (when each check starts, what it is asked, what
+  comes back and what is dropped, with times in microseconds and without the
+  typed text). In `editor/<scenario>/`, `scorer.log` is that scenario's
+  scorer's stderr; in `session/`, `scorer-<slot>.log` is each slot's.
+
+The records of failed and skipped cases outlive the last 5 runs: after each
+run, `tools/mozcot_verify/keep_failures.py` copies them to
+`tools/mozcot_verify/out/failures/<date-time>/`, with `summary.txt` and
+`kept.txt` (why each case was kept), and the command prints that folder. A
+case is kept when it failed, crashed, failed side by side before passing
+alone (`<name>.first_try`), or was skipped for any reason but a missing Zenz
+runtime; a failed Zenz scorer at rest keeps `scorer_rest.log`. The newest 20
+such runs are kept, within 1 GB; older ones are removed. Its tests:
+`python3 tools/mozcot_verify/keep_failures_test.py`.
 
 Look at the PNGs as well as the result line.
 
@@ -302,7 +317,8 @@ In the repository:
   `src/ipc/macos_dictionary_cost_socket.cc`)
 - the `//mac:__pkg__` visibility entries in `src/session/BUILD.bazel`,
   `src/renderer/BUILD.bazel` and `src/zenz/BUILD.bazel` that it needs
-- `tools/mozcot_verify/verify.zsh`, `tools/mozcot_verify/session_matrix.py`
+- `tools/mozcot_verify/verify.zsh`, `tools/mozcot_verify/session_matrix.py`,
+  `tools/mozcot_verify/keep_failures.py` and its test
 - `tools/mozcot_verify/scenarios/session.json`,
   `tools/mozcot_verify/scenarios/editor.json`: the standing scenarios and
   their expectations

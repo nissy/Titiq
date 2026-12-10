@@ -28,7 +28,10 @@
 # after building. See run_lock.zsh.
 #
 # Results: tools/mozcot_verify/out/<time>/ (git-ignored), also reachable as
-# tools/mozcot_verify/out/latest. The last 5 runs are kept.
+# tools/mozcot_verify/out/latest. The last 5 runs are kept. The records of
+# failed and skipped cases (Zenz trace, scorer log, screenshots) are also
+# copied to tools/mozcot_verify/out/failures/<time>/, which keeps the last 20
+# such runs within 1 GB; see keep_failures.py.
 #
 # --only names are matched against each scenario file; a checker runs only
 # when its file has one of them. A name that no file to run has is an error.
@@ -47,6 +50,7 @@ readonly HERE=${0:A:h}
 readonly SRC_DIR=${HERE:h:h}/src
 readonly OUT_ROOT=$HERE/out
 readonly KEEP_RUNS=5
+readonly FAILURES=$OUT_ROOT/failures KEEP_FAILED_RUNS=20 FAILURES_MAX_MB=1024
 
 die() { print -u2 -- "verify: $*"; exit 2; }
 
@@ -65,7 +69,7 @@ for arg in "$@"; do
     --jobs=*) jobs=${arg#--jobs=} ;;
     --manual) manual=1 ;;
     --manual=*) manual=1 manual_config=${arg#--manual=} ;;
-    -h|--help) sed -n '2,41p' $0; exit 0 ;;
+    -h|--help) sed -n '2,44p' $0; exit 0 ;;
     *) bazel_args+=$arg ;;
   esac
 done
@@ -254,6 +258,12 @@ other=$(grep -cE '^(KNOWN|FIXED|SKIP) ' $summary || true)
 print "RESULT $([[ $rc == 0 ]] && print PASS || print FAIL): $pass passed, $fail failed, $other known/fixed/skipped" \
   | tee -a $summary
 print "Results and screenshots: $RUN" | tee -a $summary
+
+# The failed and skipped cases' records outlive the run.
+kept=$($python -I $HERE/keep_failures.py --run=$RUN --to=$FAILURES \
+  --keep=$KEEP_FAILED_RUNS --max_mb=$FAILURES_MAX_MB) ||
+  { print -u2 "verify: could not keep the records of the failed cases"; kept= }
+[[ -n $kept ]] && print "Failed and skipped cases, kept apart: $kept" | tee -a $summary
 
 # Keep only the newest runs.
 runs=($OUT_ROOT/<->-<->(N/On))

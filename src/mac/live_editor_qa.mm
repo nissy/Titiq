@@ -10,8 +10,9 @@
 //   live_editor_qa --scenarios=<file.json> --out=<dir> [--only=a,b]
 //                  [--zenz_runtime=<dir with mozc_zenz_scorer>]
 //
-// Writes <dir>/<scenario>/{result.log,result.json,<capture>.png} and prints one
-// line per scenario. See docs/mozcot_verification.md for the scenario format.
+// Writes <dir>/<scenario>/{result.log,result.json,<capture>.png,stderr.log}
+// (and, for a scenario that requires Zenz, zenz_trace.log and scorer.log) and
+// prints one line per scenario. See docs/mozcot_verification.md for the scenario format.
 
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
@@ -20,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -961,7 +963,12 @@ std::string StartScorer() {
   g_scorer = [NSTask new];
   g_scorer.executableURL = [NSURL fileURLWithPath:NS(scorer.string())];
   g_scorer.standardOutput = [NSFileHandle fileHandleWithNullDevice];
-  g_scorer.standardError = [NSFileHandle fileHandleWithNullDevice];
+  // What the scorer reports (model load, Metal or CPU, failed requests) stays
+  // beside the scenario's result, so a rare failure can be told apart later.
+  const fs::path scorer_log = g_dir / "scorer.log";
+  [NSFileManager.defaultManager createFileAtPath:NS(scorer_log.string()) contents:nil attributes:nil];
+  g_scorer.standardError = [NSFileHandle fileHandleForWritingAtPath:NS(scorer_log.string())]
+                               ?: [NSFileHandle fileHandleWithNullDevice];
   if (![g_scorer launchAndReturnError:nil]) return "the scorer did not start";
   for (int i = 0; i < 300 && g_scorer.isRunning; ++i) {
     if (SocketReadySince(launched_at)) return "";
@@ -1072,10 +1079,17 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   }
   g_log.open(dir / "result.log");
   g_log << "scenario " << name << ": " << Str(scenario[@"description"]) << std::endl;
+  // A scenario's own process writes its errors beside its result (the parent
+  // starts it with no stderr). --manual's goes where verify.zsh sends it.
+  if (!g_manual) std::freopen((dir / "stderr.log").c_str(), "w", stderr);
 
   std::string no_zenz;
   for (const auto &need : Strings(scenario[@"requires"])) {
     if (need != "zenz") continue;
+    // The session's Zenz trace (session/session.cc, checker builds only): when
+    // each check starts, what it is asked, what comes back and what is
+    // dropped, with times and without the typed text. Read on the first line.
+    setenv("MOZCOT_VERIFY_ZENZ_TRACE", fs::absolute(dir / "zenz_trace.log").c_str(), 1);
     const std::string reason = StartScorer();
     if (!reason.empty()) {
       StopScorer();
