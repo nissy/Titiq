@@ -11,10 +11,6 @@
     "tokenizer": {
       "file": "src/mac/installer/zenz_runtime/patches/llama-vocab-gpt2-small-japanese-char.patch",
       "sha256": "6DB5C11B2DA8415D6B37200EC6AA4F3FDCDDE8EFB1E7A71375FE331A7B0E829A"
-    },
-    "dual_liveness": {
-      "file": "src/mac/installer/zenz_runtime/patches/llama-server-mozcot-dual-liveness.patch",
-      "sha256": "7E1D7447395CE2EFAE76A8837142E3FA6D47265F4F474F83F6C1C23C7B73CFDF"
     }
   },
   "macos": {

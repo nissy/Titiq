@@ -14,7 +14,7 @@ python3 tools/zenz_runtime/runtime_lock.py check
 python3 -m unittest discover -s tools/zenz_runtime -p 'test_*.py' -v
 ```
 
-The check verifies the tracked tokenizer and dual-liveness patches, and the
+The check verifies the tracked tokenizer patch and the
 current pinned versions/hashes in the macOS Bazel llama.cpp pin
 (`MODULE.bazel`), the macOS model staging and package verification scripts,
 and the macOS source README. It is **read-only**, runs on any Python 3.10+
@@ -59,7 +59,5 @@ lock and staged hashes match.
 
 - The model is not tracked in Git. `stage_model.zsh` and
   `verify_release_package.zsh` check it against the locked hash.
-- The dual-liveness patch is for llama-server, which macOS does not ship (the
-  macOS scorer runs llama.cpp in its own process).
 - macOS generated executables/PKGs are not tracked in this lock;
   `verify_release_package.zsh` audits each package.

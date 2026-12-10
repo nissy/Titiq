@@ -57,11 +57,6 @@ The patched `src/llama-vocab.cpp` identity is:
 The patch classifies the model tokenizer pre-tokenizer
 `gpt2-small-japanese-char` as the llama.cpp GPT-2 vocabulary pre-type.
 
-`patches/llama-server-mozcot-dual-liveness.patch` is not used on macOS. It
-stays here because the Linux overlay (`src/unix/zenz_runtime`) and the
-Windows x64 `llama-server.exe` provenance
-(`src/zenz_runtime/llama_runtime.lock.json`) refer to it.
-
 The pinned model source is:
 
 ```text
