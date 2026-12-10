@@ -9406,37 +9406,33 @@ bool Session::PredictAndConvertFromLiveConversion(commands::Command* command) {
     return true;
   }
 
-  CancelPendingLiveConversion();
-  command->mutable_output()->set_consumed(true);
-
   if (context_->state() != ImeContext::CONVERSION || !live_conversion_active_) {
+    CancelPendingLiveConversion();
+    command->mutable_output()->set_consumed(true);
     return PredictAndConvert(command);
   }
 
-  // Selecting prediction candidates is an explicit user override of the
-  // currently visible live conversion result.  If a zenz correction is visible,
-  // remember it as rejected before removing the speculative layer.
-  if (HasVisibleZenzLiveCorrection()) {
+  // Predict on a copy of the context, so that with nothing to predict Tab
+  // leaves the text as it is shown, with its running check.  Passive
+  // suggestions shown during live conversion come from another copy, so the
+  // fresh converter state also keeps stale previous suggestions from an older
+  // prefix, e.g. "ふ" before "ふる", out of the prediction.
+  auto prediction_context = std::make_unique<ImeContext>(*context_);
+  prediction_context->mutable_converter()->Cancel();
+  SetSessionState(ImeContext::COMPOSITION, prediction_context.get());
+  if (!prediction_context->mutable_converter()->Predict(
+          prediction_context->composer())) {
+    return IgnoreStaleDelayedLiveConversion(command);
   }
+
+  CancelPendingLiveConversion();
+  command->mutable_output()->set_consumed(true);
+  // Tab is not a commit: a visible Zenz fix is dropped, not turned down.
   ClearZenzLiveCorrectionState();
-
-  // Passive suggestions shown during live conversion are generated from a cloned
-  // context and are not the real converter's current suggestion state.  Reset the
-  // real converter before entering prediction selection so stale previous
-  // suggestions from an older prefix, e.g. "ふ" before "ふる", are not reused.
   ClearLiveConversionState();
-  SetSessionState(ImeContext::COMPOSITION, context_.get());
-  context_->mutable_converter()->Cancel();
-
-  if (context_->mutable_converter()->Predict(context_->composer())) {
-    SetSessionState(ImeContext::CONVERSION, context_.get());
-    Output(command);
-  } else {
-    // EngineConverter::Predict() resets its internal state on a first-prediction
-    // failure.  Keep Session and EngineConverter aligned and fall back to the
-    // same composition output that ordinary PredictAndConvert() uses on failure.
-    OutputComposition(command);
-  }
+  context_ = std::move(prediction_context);
+  SetSessionState(ImeContext::CONVERSION, context_.get());
+  Output(command);
   return true;
 }
 

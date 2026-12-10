@@ -3734,6 +3734,51 @@ TEST_F(SessionTest, TabDuringLiveConversionFocusesPredictionCandidates) {
   EXPECT_PREEDIT("ありがとう", command);
 }
 
+TEST_F(SessionTest, TabWithoutPredictionKeepsTheLiveConversionText) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(true);
+  config.set_live_conversion_min_key_length(1);
+  config.set_session_keymap(config::Config::MSIME);
+  session.SetConfig(config);
+
+  Segments live_segments;
+  Segment* live_segment = live_segments.add_segment();
+  live_segment->set_key("あ");
+  AddCandidate("あ", "亜", live_segment);
+  AddCandidate("あ", "阿", live_segment);
+
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .Times(1)
+      .WillOnce(DoAll(SetArgPointee<1>(live_segments), Return(true)));
+
+  commands::Command command;
+  InsertCharacterString("あ", "a", &session, &command);
+  ASSERT_TRUE(session_peer.live_conversion_active_());
+  ASSERT_TRUE(EnsurePreedit("亜", command));
+  Mock::VerifyAndClearExpectations(converter.get());
+
+  EXPECT_CALL(*converter, StartPrediction(_, _)).WillRepeatedly(Return(false));
+  EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
+      .WillRepeatedly(Return(false));
+
+  command.Clear();
+  EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::TAB, &session, &command));
+
+  EXPECT_TRUE(command.output().consumed());
+  EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+  EXPECT_TRUE(session_peer.live_conversion_active_());
+  EXPECT_TRUE(command.output().live_conversion());
+  EXPECT_PREEDIT("亜", command);
+}
+
 TEST_F(SessionTest,
        TabDuringLiveConversionClearsStalePreviousSuggestionsBeforePrediction) {
   MockEngine engine;
@@ -3941,56 +3986,6 @@ TEST_F(SessionTest, DownDuringLiveConversionFocusesPredictionCandidates) {
   ASSERT_TRUE(command.output().candidate_window().has_focused_index());
   EXPECT_EQ(command.output().candidate_window().focused_index(), 1);
   EXPECT_PREEDIT("ありがたい", command);
-}
-
-TEST_F(SessionTest,
-       TabDuringLiveConversionFallsBackToCompositionWhenPredictionFails) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-
-  Session session(engine);
-  SessionTestPeer session_peer(session);
-  InitSessionToPrecomposition(&session);
-
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_use_live_conversion(true);
-  config.set_live_conversion_min_key_length(1);
-  config.set_session_keymap(config::Config::MSIME);
-  session.SetConfig(config);
-
-  Segments live_segments;
-  Segment* live_segment = live_segments.add_segment();
-  live_segment->set_key("あ");
-  AddCandidate("あ", "亜", live_segment);
-  AddCandidate("あ", "阿", live_segment);
-
-  EXPECT_CALL(*converter, StartConversion(_, _))
-      .Times(1)
-      .WillOnce(DoAll(SetArgPointee<1>(live_segments), Return(true)));
-
-  commands::Command command;
-  InsertCharacterString("あ", "a", &session, &command);
-
-  ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
-  ASSERT_TRUE(session_peer.live_conversion_active_());
-  ASSERT_TRUE(command.output().live_conversion());
-  ASSERT_TRUE(EnsurePreedit("亜", command));
-  Mock::VerifyAndClearExpectations(converter.get());
-
-  EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
-      .Times(1)
-      .WillOnce(Return(false));
-
-  command.Clear();
-  EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::TAB, &session, &command));
-
-  EXPECT_TRUE(command.output().consumed());
-  EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
-  EXPECT_FALSE(session_peer.live_conversion_active_());
-  EXPECT_FALSE(command.output().live_conversion());
-  EXPECT_FALSE(command.output().has_candidate_window());
-  EXPECT_TRUE(EnsurePreedit("あ", command));
 }
 
 TEST_F(SessionTest, ZenzLiveCorrectionStartsAtOnce) {

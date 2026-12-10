@@ -684,5 +684,21 @@
       {"key": "Enter"},
       {"check": {"text_suffix": "肩がこる"}, "label": "committed"}
     ]
+  },
+  {
+    "name": "tab_without_prediction_keeps_the_text",
+    "description": "With nothing to predict, Tab leaves the checked text as it is shown; it does not turn it back into kana. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"type": "kaijounofuinki"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "会場の雰囲気"}, "label": "before Tab"},
+      {"key": "Tab"},
+      {"pause": 0.3},
+      {"check": {"marked": "会場の雰囲気"}, "label": "after Tab"},
+      {"key": "Escape"},
+      {"key": "Escape"}
+    ]
   }
 ]
