@@ -72,6 +72,9 @@ class ZenzFeedbackStore {
   [[nodiscard]] bool RecordManualBlock(absl::string_view key,
                                        absl::string_view context_class,
                                        absl::string_view value);
+
+  // Removes every record: the file is learning, cleared with the rest of it.
+  static void Clear();
 };
 
 }  // namespace session

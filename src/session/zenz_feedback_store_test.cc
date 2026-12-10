@@ -285,6 +285,19 @@ TEST(ZenzFeedbackStoreTest, WritesV2Rows) {
             "hard_reject\n");
 }
 
+TEST(ZenzFeedbackStoreTest, ClearRemovesEveryRecord) {
+  ScopedUserProfileForZenzFeedbackStoreTest profile;
+  ASSERT_TRUE(profile.ok());
+  ZenzFeedbackStore store;
+  ASSERT_TRUE(store.RecordAccepted("よろしく", kClass, "お願いします。"));
+  ASSERT_EQ(store.GetAcceptedCandidates("よろしく", kClass).size(), 1);
+  ZenzFeedbackStore::Clear();
+  EXPECT_FALSE(std::ifstream(profile.feedback_path()).good());
+  EXPECT_TRUE(store.GetAcceptedCandidates("よろしく", kClass).empty());
+  // And once more with nothing to remove.
+  ZenzFeedbackStore::Clear();
+}
+
 TEST(ZenzFeedbackStoreTest, GetAcceptedCandidatesAllowsSingleAcceptedAndSorts) {
   ScopedUserProfileForZenzFeedbackStoreTest profile;
   ASSERT_TRUE(profile.ok());

@@ -637,6 +637,7 @@ mozc_cc_library(
         ":keymap",
         ":session",
         ":zenz_context_request",
+        ":zenz_feedback_store",
         "//base:clock",
         "//base:stopwatch",
         "//base:util",

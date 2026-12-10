@@ -869,5 +869,21 @@ bool ZenzFeedbackStore::RecordManualBlock(
                       kHardRejectReason);
 }
 
+void ZenzFeedbackStore::Clear() {
+#if defined(_WIN32)
+  const std::wstring path_w = GetFeedbackPathWide();
+  if (!path_w.empty() && !::DeleteFileW(path_w.c_str()) &&
+      ::GetLastError() != ERROR_FILE_NOT_FOUND) {
+    StoreDebugOutput("clear failed");
+  }
+#elif defined(__APPLE__)
+  const std::string path = GetFeedbackPath();
+  if (!path.empty() && !FileUtil::UnlinkIfExists(path).ok()) {
+    StoreDebugOutput("clear failed");
+  }
+#endif
+  InvalidateFeedbackRecordsCache();
+}
+
 }  // namespace session
 }  // namespace mozc

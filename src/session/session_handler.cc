@@ -67,6 +67,7 @@
 #include "session/keymap.h"
 #include "session/session.h"
 #include "session/zenz_context_request.h"
+#include "session/zenz_feedback_store.h"
 
 #ifndef MOZC_DISABLE_SESSION_WATCHDOG
 #include "base/process.h"
@@ -309,6 +310,8 @@ bool SessionHandler::ReloadAndWait(commands::Command* command) {
 bool SessionHandler::ClearUserHistory(commands::Command* command) {
   MOZC_VLOG(1) << "Clearing user history";
   engine_->ClearUserHistory();
+  // What the user did with the continuations Zenz offered.
+  session::ZenzFeedbackStore::Clear();
   return true;
 }
 
