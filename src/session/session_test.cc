@@ -127,16 +127,11 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_VARIABLE(context_);
   PEER_VARIABLE(undo_contexts_);
   PEER_VARIABLE(live_conversion_active_);
-  PEER_VARIABLE(live_conversion_pending_);
-  PEER_VARIABLE(pending_live_conversion_key_);
-  PEER_VARIABLE(pending_live_conversion_input_);
   PEER_VARIABLE(live_conversion_key_);
   PEER_VARIABLE(live_conversion_preedit_);
   PEER_VARIABLE(live_conversion_value_);
   PEER_VARIABLE(live_conversion_preedit_output_);
   PEER_VARIABLE(pending_live_conversion_presentation_);
-  PEER_VARIABLE(pending_live_conversion_suggestion_candidate_window_);
-  PEER_VARIABLE(pending_live_conversion_suggestion_context_);
   PEER_VARIABLE(live_conversion_suggestion_candidate_window_);
   PEER_VARIABLE(live_conversion_suggestion_context_);
   PEER_VARIABLE(zenz_live_visible_generation_);
@@ -3420,131 +3415,6 @@ TEST_F(SessionTest,
   EXPECT_FALSE(session_peer.live_conversion_active_());
 }
 
-TEST_F(
-    SessionTest,
-    DelayedPassiveSuggestionFallbackKeepsExactSemanticContextAndSubmits) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-
-  Session session(engine);
-  SessionTestPeer session_peer(session);
-  InitSessionToPrecomposition(&session);
-
-  const std::string kA = "あ";
-  const std::string kLiveFirst = "亜";
-  const std::string kLiveSecond = "阿";
-  const std::string kSuggestionFirst = "ありがとう";
-  const std::string kSuggestionSecond = "ありがたい";
-
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_use_live_conversion(false);
-  config.set_use_dictionary_suggest(false);
-  config.set_session_keymap(config::Config::MSIME);
-  session.SetConfig(config);
-
-  commands::Command command;
-  InsertCharacterString(kA, "a", &session, &command);
-  ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
-
-  config.set_use_dictionary_suggest(true);
-  config.set_use_live_conversion(true);
-  config.set_live_conversion_min_key_length(1);
-  session.SetConfig(config);
-
-  Segments pending_suggestion_segments;
-  Segment* pending_suggestion =
-      pending_suggestion_segments.add_segment();
-  pending_suggestion->set_key(kA);
-  AddCandidate(kA, kSuggestionFirst, pending_suggestion);
-  AddCandidate(kA, kSuggestionSecond, pending_suggestion);
-
-  EXPECT_CALL(*converter, StartPrediction(_, _))
-      .Times(1)
-      .WillOnce(DoAll(
-          SetArgPointee<1>(pending_suggestion_segments), Return(true)));
-
-  commands::Input pending_input = command.input();
-  commands::Output pending_output;
-  ASSERT_TRUE(session_peer.AttachLiveConversionSuggestionCandidateWindow(
-      pending_input, &pending_output));
-  ASSERT_TRUE(pending_output.has_candidate_window());
-  ASSERT_EQ(pending_output.candidate_window().candidate_size(), 2);
-  ASSERT_NE(session_peer.live_conversion_suggestion_context_().get(), nullptr);
-
-  session_peer.live_conversion_pending_() = true;
-  session_peer.pending_live_conversion_key_() = kA;
-  session_peer.pending_live_conversion_input_() = pending_input;
-  session_peer.pending_live_conversion_suggestion_candidate_window_() =
-      std::move(session_peer.live_conversion_suggestion_candidate_window_());
-  session_peer.pending_live_conversion_suggestion_context_() =
-      std::move(session_peer.live_conversion_suggestion_context_());
-
-  ASSERT_NE(
-      session_peer.pending_live_conversion_suggestion_context_().get(),
-      nullptr);
-  EXPECT_EQ(
-      session_peer.live_conversion_suggestion_candidate_window_()
-          .candidate_size(),
-      0);
-  EXPECT_EQ(session_peer.live_conversion_suggestion_context_().get(), nullptr);
-
-  Segments live_segments;
-  Segment* live_segment = live_segments.add_segment();
-  live_segment->set_key(kA);
-  AddCandidate(kA, kLiveFirst, live_segment);
-  AddCandidate(kA, kLiveSecond, live_segment);
-
-  EXPECT_CALL(*converter, StartConversion(_, _))
-      .Times(1)
-      .WillOnce(DoAll(SetArgPointee<1>(live_segments), Return(true)));
-
-  EXPECT_CALL(*converter, StartPrediction(_, _))
-      .Times(1)
-      .WillOnce(Return(false));
-
-  command.mutable_output()->Clear();
-  ASSERT_TRUE(session_peer.MaybeStartLiveConversion(&command));
-
-  EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
-  EXPECT_TRUE(session_peer.live_conversion_active_());
-  EXPECT_FALSE(session_peer.live_conversion_pending_());
-  ASSERT_TRUE(command.output().has_candidate_window());
-  EXPECT_EQ(command.output().candidate_window().category(),
-            commands::SUGGESTION);
-  EXPECT_FALSE(command.output().candidate_window().has_focused_index());
-  ASSERT_EQ(command.output().candidate_window().candidate_size(), 2);
-  EXPECT_EQ(command.output().candidate_window().candidate(1).value(),
-            kSuggestionSecond);
-  ASSERT_NE(session_peer.live_conversion_suggestion_context_().get(), nullptr);
-  EXPECT_EQ(
-      session_peer.pending_live_conversion_suggestion_context_().get(),
-      nullptr);
-
-  const int suggestion_id =
-      command.output().candidate_window().candidate(1).id();
-
-  Mock::VerifyAndClearExpectations(converter.get());
-
-  EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
-      .WillOnce(Return(true));
-  Segments empty_segments;
-  EXPECT_CALL(*converter, FinishConversion(_, _))
-      .WillOnce(SetArgPointee<1>(empty_segments));
-
-  command.Clear();
-  SetSendCommandCommand(
-      commands::SessionCommand::SUBMIT_CANDIDATE, &command);
-  command.mutable_input()->mutable_command()->set_id(suggestion_id);
-
-  EXPECT_TRUE(session.SendCommand(&command));
-  EXPECT_TRUE(command.output().consumed());
-  EXPECT_RESULT(kSuggestionSecond, command);
-  EXPECT_FALSE(command.output().has_preedit());
-  EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
-  EXPECT_FALSE(session_peer.live_conversion_active_());
-  EXPECT_FALSE(session_peer.live_conversion_pending_());
-}
 TEST_F(SessionTest,
        ShiftedAsciiRevertSuppressesPassiveSuggestionWhenDictionarySuggestOff) {
   MockEngine engine;
@@ -3574,35 +3444,35 @@ TEST_F(SessionTest,
 
   EXPECT_CALL(*converter, StartPrediction(_, _)).Times(0);
 
-  session_peer.pending_live_conversion_suggestion_context_() =
+  session_peer.live_conversion_suggestion_context_() =
       std::make_unique<ImeContext>(*session_peer.context_());
   EXPECT_FALSE(session_peer.Suggest(input));
   EXPECT_FALSE(output.has_candidate_window());
   EXPECT_EQ(
-      session_peer.pending_live_conversion_suggestion_context_().get(),
+      session_peer.live_conversion_suggestion_context_().get(),
       nullptr);
 
-  session_peer.pending_live_conversion_suggestion_context_() =
+  session_peer.live_conversion_suggestion_context_() =
       std::make_unique<ImeContext>(*session_peer.context_());
   EXPECT_FALSE(session_peer.AttachLiveConversionSuggestionCandidateWindow(
       input, &output));
   EXPECT_FALSE(output.has_candidate_window());
   EXPECT_EQ(
-      session_peer.pending_live_conversion_suggestion_context_().get(),
+      session_peer.live_conversion_suggestion_context_().get(),
       nullptr);
 
   commands::CandidateWindow& cached_window =
       session_peer.live_conversion_suggestion_candidate_window_();
   cached_window.set_category(commands::SUGGESTION);
   cached_window.add_candidate()->set_value("AAa");
-  session_peer.pending_live_conversion_suggestion_context_() =
+  session_peer.live_conversion_suggestion_context_() =
       std::make_unique<ImeContext>(*session_peer.context_());
 
   EXPECT_FALSE(session_peer.AttachCachedLiveConversionSuggestionCandidateWindow(
       &output));
   EXPECT_FALSE(output.has_candidate_window());
   EXPECT_EQ(
-      session_peer.pending_live_conversion_suggestion_context_().get(),
+      session_peer.live_conversion_suggestion_context_().get(),
       nullptr);
   EXPECT_EQ(session_peer.live_conversion_suggestion_candidate_window_()
                 .candidate_size(),
@@ -3611,7 +3481,7 @@ TEST_F(SessionTest,
 
 TEST_F(
     SessionTest,
-    ShiftedAsciiRevertSuppressesPendingSuggestionRestoreInMaybeStartLiveConversion) {
+    ShiftedAsciiRevertSuppressesSuggestionInMaybeStartLiveConversion) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
 
@@ -3640,7 +3510,7 @@ TEST_F(
   ASSERT_NE(preedit, raw);
 
   // Re-applying the config clears the transient Composer latch.  This verifies
-  // that the raw/preedit shape guard also suppresses delayed pending restore,
+  // that the raw/preedit shape guard also suppresses a cached suggestion,
   // which covers cases such as AInara and editing/backspace paths where the
   // original input-path latch is no longer reliable.
   config.set_use_live_conversion(true);
@@ -3648,10 +3518,10 @@ TEST_F(
   ASSERT_FALSE(
       session.context().composer().is_in_shifted_ascii_revert_context());
 
-  commands::CandidateWindow& pending_window =
-      session_peer.pending_live_conversion_suggestion_candidate_window_();
-  pending_window.set_category(commands::SUGGESTION);
-  pending_window.add_candidate()->set_value(raw);
+  commands::CandidateWindow& cached_window =
+      session_peer.live_conversion_suggestion_candidate_window_();
+  cached_window.set_category(commands::SUGGESTION);
+  cached_window.add_candidate()->set_value(raw);
 
   Segments live_segments;
   Segment* live_segment = live_segments.add_segment();
@@ -3670,9 +3540,6 @@ TEST_F(
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_TRUE(command.output().live_conversion());
   EXPECT_FALSE(command.output().has_candidate_window());
-  EXPECT_EQ(session_peer.pending_live_conversion_suggestion_candidate_window_()
-                .candidate_size(),
-            0);
   EXPECT_EQ(session_peer.live_conversion_suggestion_candidate_window_()
                 .candidate_size(),
             0);
@@ -4539,7 +4406,6 @@ TEST_F(SessionTest,
   ASSERT_EQ(session.context().composer().GetStringForPreedit(), "きょうはｔ");
   ASSERT_EQ(session.context().composer().GetPendingRomanDisplayLength(), 1);
 
-  session_peer.live_conversion_pending_() = true;
   session_peer.live_conversion_key_() = "きょうは";
   session_peer.live_conversion_preedit_() = "きょうは";
   session_peer.live_conversion_value_() = "今日は";
@@ -5370,16 +5236,6 @@ TEST_F(SessionTest, LiveConversionPreservesPendingRomanBeforeCustomSymbol) {
       commands::Command command;
       for (const char key : test_case.input) {
         ASSERT_TRUE(SendKey(std::string(1, key), &session, &command));
-        if (command.output().has_callback() &&
-            command.output().callback().session_command().type() ==
-                commands::SessionCommand::APPLY_LIVE_CONVERSION) {
-          const commands::SessionCommand callback =
-              command.output().callback().session_command();
-          command.Clear();
-          command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
-          *command.mutable_input()->mutable_command() = callback;
-          ASSERT_TRUE(session.SendCommand(&command));
-        }
         if (command.output().live_conversion() &&
             !command.output().live_conversion_pending()) {
           EXPECT_FALSE(session.context().composer().is_new_input());
@@ -15832,93 +15688,6 @@ TEST_F(SessionTest, DirectCommitAfterCustomRomajiPunctuationRespectsConfig) {
 
     EXPECT_SINGLE_SEGMENT("てすと・", command);
     EXPECT_FALSE(command.output().has_result());
-    EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
-  }
-}
-
-TEST_F(SessionTest,
-       PendingLiveConversionMiddleDotSlashTriggerFollowsSymbolMethod) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-
-  auto setup_pending_live_conversion = [](SessionTestPeer* session_peer) {
-    session_peer->context_()->set_state(ImeContext::COMPOSITION);
-    session_peer->live_conversion_pending_() = true;
-    session_peer->live_conversion_key_() = "きょうは";
-    session_peer->live_conversion_preedit_() = "きょうは";
-    session_peer->live_conversion_value_() = "今日は";
-
-    commands::Preedit& live_preedit =
-        session_peer->live_conversion_preedit_output_();
-    live_preedit.Clear();
-
-    commands::Preedit::Segment* segment = live_preedit.add_segment();
-    segment->set_key("きょうは");
-    segment->set_value("今日は");
-    segment->set_value_length(Util::CharsLen("今日は"));
-  };
-
-  {
-    SCOPED_TRACE("symbol method uses middle dot");
-    Session session(engine);
-    SessionTestPeer session_peer(session);
-    InitSessionToPrecomposition(&session);
-
-    config::Config config;
-    config::ConfigHandler::GetDefaultConfig(&config);
-    config.set_use_live_conversion(true);
-    config.set_use_direct_commit(true);
-    config.set_symbol_method(config::Config::CORNER_BRACKET_MIDDLE_DOT);
-    config.set_direct_commit_key(config::Config::DIRECT_COMMIT_MIDDLE_DOT);
-    session.SetConfig(config);
-
-    auto table = std::make_shared<composer::Table>();
-    table->InitializeWithRequestAndConfig(
-        commands::Request::default_instance(), config);
-    session.SetTable(table);
-
-    commands::Command command;
-    InsertCharacterChars("kyouha", &session, &command);
-    ASSERT_EQ(session.context().composer().GetQueryForConversion(), "きょうは");
-    setup_pending_live_conversion(&session_peer);
-
-    command.Clear();
-    ASSERT_TRUE(SendKey("/", &session, &command));
-
-    EXPECT_RESULT("今日は・", command);
-    EXPECT_FALSE(command.output().has_preedit());
-    EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
-  }
-
-  {
-    SCOPED_TRACE("symbol method uses slash");
-    Session session(engine);
-    SessionTestPeer session_peer(session);
-    InitSessionToPrecomposition(&session);
-
-    config::Config config;
-    config::ConfigHandler::GetDefaultConfig(&config);
-    config.set_use_live_conversion(true);
-    config.set_use_direct_commit(true);
-    config.set_symbol_method(config::Config::SQUARE_BRACKET_SLASH);
-    config.set_direct_commit_key(config::Config::DIRECT_COMMIT_MIDDLE_DOT);
-    session.SetConfig(config);
-
-    auto table = std::make_shared<composer::Table>();
-    table->InitializeWithRequestAndConfig(
-        commands::Request::default_instance(), config);
-    session.SetTable(table);
-
-    commands::Command command;
-    InsertCharacterChars("kyouha", &session, &command);
-    ASSERT_EQ(session.context().composer().GetQueryForConversion(), "きょうは");
-    setup_pending_live_conversion(&session_peer);
-
-    command.Clear();
-    ASSERT_TRUE(SendKey("/", &session, &command));
-
-    EXPECT_FALSE(command.output().has_result());
-    EXPECT_TRUE(command.output().has_preedit());
     EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
   }
 }

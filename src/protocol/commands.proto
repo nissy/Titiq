@@ -454,9 +454,9 @@ message SessionCommand {
     // converter.
     REQUEST_NWP = 27;
 
-    // Applies a pending live conversion request. This command is normally sent
-    // from Output::Callback after a short debounce delay.
-    APPLY_LIVE_CONVERSION = 28;
+    // APPLY_LIVE_CONVERSION, the delayed live conversion, was removed.
+    reserved 28;
+    reserved "APPLY_LIVE_CONVERSION";
 
     // Polls or applies a pending asynchronous zenz live correction request.
     // This is used only after normal live conversion has already produced a
@@ -517,10 +517,10 @@ message SessionCommand {
   // The most probable event should be at the top.
   repeated CompositionEvent composition_events = 11;
 
-  // Used by APPLY_LIVE_CONVERSION to reject stale delayed callbacks.
+  // Used by APPLY_ZENZ_LIVE_CORRECTION to reject stale callbacks.
   optional uint32 live_conversion_generation = 12;
 
-  // Reading at the time when the delayed live conversion was scheduled.
+  // Reading at the time when the Zenz check was scheduled.
   optional string live_conversion_key = 13;
   optional uint32 command_sequence_generation = 14;
   // Exact reading captured by the renderer to reject stale candidate IDs.
