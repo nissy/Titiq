@@ -418,8 +418,6 @@ void DrawVerticalAttributedString(
 - (void)setReadingHidden:(BOOL)hidden;
 - (BOOL)readingHidden;
 // Distance from the top of the view to the middle of the reading line.
-- (CGFloat)firstLineMiddle;
-- (CGFloat)horizontalPadding;
 @end
 
 namespace {
@@ -697,14 +695,6 @@ NSBezierPath *PanelPath(NSRect r, CGFloat radius, int join, bool close) {
   return bounds;
 }
 
-- (CGFloat)firstLineMiddle {
-  return verticalPadding_ + horizontalTextSize_.height / 2.0;
-}
-
-- (CGFloat)horizontalPadding {
-  return horizontalPadding_;
-}
-
 - (CGFloat)verticalContentScale {
   if (!verticalWriting_) {
     return 1.0;
@@ -923,8 +913,6 @@ void DetachFromRubyPanel(NSView *view, NSView *list) {
 }
 
 void SetRubyPanelJoinEdge(NSView *view, int join_edge) { [(RubyView *)view setJoinEdge:join_edge]; }
-CGFloat RubyPanelFirstLineMiddle(NSView *view) { return [(RubyView *)view firstLineMiddle]; }
-CGFloat RubyPanelHorizontalPadding(NSView *view) { return [(RubyView *)view horizontalPadding]; }
 
 CGFloat PanelLeadingInset(const RendererStyleHandler::RubyWindowStyle &appearance) {
   return ScaleWindowsRubySpacingToCocoaPoints(appearance.horizontal_padding,
@@ -1124,14 +1112,6 @@ void RubyWindow::DetachView() {
 
 void RubyWindow::SetJoinEdge(int join_edge) {
   if (view_ != nil) [(RubyView *)view_ setJoinEdge:join_edge];
-}
-
-CGFloat RubyWindow::GetFirstLineMiddle() const {
-  return view_ != nil ? [(RubyView *)view_ firstLineMiddle] : 0;
-}
-
-CGFloat RubyWindow::GetHorizontalPadding() const {
-  return view_ != nil ? [(RubyView *)view_ horizontalPadding] : 0;
 }
 
 int32_t RubyWindow::GetCompositionGap() const {

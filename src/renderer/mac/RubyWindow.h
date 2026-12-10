@@ -79,10 +79,6 @@ class RubyWindow : public RendererBaseWindow {
                     const RendererStyleHandler::WindowShadowStyle& shadow);
   // The edge joined to the suggestions: 0 none, 1 bottom, 2 top.
   void SetJoinEdge(int join_edge);
-  // Distance from the window's top edge to the middle of the reading line.
-  CGFloat GetFirstLineMiddle() const;
-  // Space between the window's leading or trailing edge and the text.
-  CGFloat GetHorizontalPadding() const;
 
   // Returns the scaled distance between the composition text and ruby window.
   int32_t GetCompositionGap() const;

@@ -754,11 +754,6 @@ class Session {
   // Zenz is checking and its fix is not on screen yet (live: no fix shown;
   // Space: the conversion is being checked).
   bool IsZenzFixUnseen() const;
-  // A turn-down is kept only of a fix the user saw: when the fix was not on
-  // screen before the operation (`fix_unseen`), only while it is now, and
-  // after a partial commit (`command` has its result) only of the rest.
-  void ForgetZenzTurnDownNotSeen(bool fix_unseen,
-                                 const mozc::commands::Command& command);
   // Takes the field's type from the context the client sent, if any.
   void NoteZenzInputField(const commands::Input& input);
   // The text live conversion shows now, Zenz's while it is on screen (a

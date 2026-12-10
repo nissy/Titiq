@@ -37,7 +37,6 @@
 #include "protocol/commands.pb.h"
 #include "renderer/mac/CandidateController.h"
 #include "renderer/mac/CandidateWindow.h"
-#include "renderer/mac/ConversionStatusWindow.h"
 #include "renderer/mac/CorrectionWindow.h"
 #include "renderer/mac/InfolistWindow.h"
 #include "renderer/mac/RubyWindow.h"
@@ -132,8 +131,7 @@ CandidateController::CandidateController()
       cascading_window_(new mac::CandidateWindow),
       infolist_window_(new mac::InfolistWindow),
       ruby_window_(new mac::RubyWindow),
-      correction_window_(new mac::CorrectionWindow),
-      conversion_status_window_(new mac::ConversionStatusWindow) {
+      correction_window_(new mac::CorrectionWindow) {
   candidate_window_->SetWindowLevel(NSPopUpMenuWindowLevel);
   // Cascading window should be over the normal candidate window.
   cascading_window_->SetWindowLevel(NSPopUpMenuWindowLevel + 1);
@@ -142,7 +140,6 @@ CandidateController::CandidateController()
   correction_window_->SetWindowLevel(NSPopUpMenuWindowLevel + 2);
   // Under every other window: the candidates must stay readable.
   ruby_window_->SetWindowLevel(NSPopUpMenuWindowLevel + 2);
-  conversion_status_window_->SetWindowLevel(NSPopUpMenuWindowLevel + 3);
 }
 
 CandidateController::~CandidateController() {
@@ -151,7 +148,6 @@ CandidateController::~CandidateController() {
   delete infolist_window_;
   delete ruby_window_;
   delete correction_window_;
-  delete conversion_status_window_;
 }
 
 bool CandidateController::Activate() {
@@ -197,7 +193,6 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     cascading_window_->Hide();
     infolist_window_->Hide();
     ruby_window_->Hide();
-    conversion_status_window_->Hide();
     has_candidate_rect_ = false;
     return true;
   }
@@ -237,7 +232,6 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     } else {
       ruby_window_->Hide();
     }
-    UpdateConversionStatus();
     if (reading.detail && command_.has_correction_rectangle()) {
       const int screen_height = GetBaseScreenHeight();
       const auto screenRect = [screen_height](const RendererCommand::Rectangle &box) {
@@ -254,7 +248,7 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
       const bool correction_first = !IsVerticalWriting(writing_direction_);
       correction_window_->Update(
           reading.detail, ruby_style, word, GetNearestScreen(RectInMozcCoord(word)).visibleFrame,
-          {visibleFrame(ruby_window_), visibleFrame(conversion_status_window_),
+          {visibleFrame(ruby_window_),
            correction_first ? NSZeroRect : visibleFrame(candidate_window_),
            screenRect(command_.conversion_status_preedit_bounds())});
       if (correction_first && has_passive_suggestion && correction_window_->IsVisible() &&
@@ -286,7 +280,6 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     } else {
       ruby_window_->Hide();
     }
-    UpdateConversionStatus();
     return true;
   }
 
@@ -312,7 +305,6 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     cascading_window_->Hide();
     infolist_window_->Hide();
     has_candidate_rect_ = false;
-    UpdateConversionStatus();
     return true;
   }
 
@@ -364,14 +356,7 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     infolist_window_->Hide();
   }
 
-  UpdateConversionStatus();
   return true;
-}
-
-void CandidateController::UpdateConversionStatus() {
-  // The text on screen is the conversion, whoever wrote it: no tag tells
-  // how it was converted.
-  conversion_status_window_->Hide();
 }
 
 void CandidateController::AlignWindows(const mozc::Rect *keep_clear) {
@@ -604,8 +589,6 @@ bool CandidateController::ShowPanel(bool with_suggestions, bool conversion) {
       mozc::Rect(panel.Left(), panel.Top(), ruby_window_->GetWindowSize().width,
                  ruby_window_->GetWindowSize().height)));
   ruby_window_->Show();
-
-  conversion_status_window_->Hide();
   return true;
 }
 

@@ -77,11 +77,11 @@ void CheckRepeatedSettings(NSString* path, MKSettingsClient* editor) {
   AddUnknown(profile.mutable_external_dictionary_source_options(0), kMode, 91);
   AddUnknown(profile.mutable_external_dictionary_source_options(1), kMode, 92);
   constexpr int kWindow = Config::kAppearanceEditorWindowFieldNumber;
-  constexpr int kShape = Config::ConversionStatusIndicatorStyle::kShapeFieldNumber;
+  // A field this version does not know, in a nested message.
+  constexpr int kNestedExtra = 19000;
   profile.clear_appearance_editor_window();
   AddUnknown(&profile, kWindow, 93);
-  profile.mutable_conversion_status_indicator_style()->clear_shape();
-  AddUnknown(profile.mutable_conversion_status_indicator_style(), kShape, 94);
+  AddUnknown(profile.mutable_information_list_config(), kNestedExtra, 94);
   mozc::config::ConfigHandler::SetConfig(profile);
 
   NSDictionary* values = [editor load];
@@ -126,18 +126,21 @@ void CheckRepeatedSettings(NSString* path, MKSettingsClient* editor) {
   EXPECT_EQ(saved.english_input_exceptions(1).preferred(), "ROUNDTRIP");
   EXPECT_EQ(UnknownValue(saved.english_input_exceptions(1), kExtra), 8);
   EXPECT_EQ(UnknownValue(saved, kWindow), 93);
-  EXPECT_EQ(UnknownValue(saved.conversion_status_indicator_style(), kShape), 94);
+  EXPECT_EQ(UnknownValue(saved.information_list_config(), kNestedExtra), 94);
   mozc::config::ConfigHandler::Reload();
   ASSERT_NE([editor load], nil);
   ASSERT_EQ([editor save:@{@"appearance_editor_window": @2} reset:NO], nil);
   ASSERT_TRUE(ReadSettings(path, &saved));
   EXPECT_EQ(saved.appearance_editor_window(), 2);
   EXPECT_EQ(UnknownValue(saved, kWindow), -1);
-  EXPECT_EQ(UnknownValue(saved.conversion_status_indicator_style(), kShape), 94);
-  ASSERT_EQ([editor save:@{@"conversion_status_indicator_style.shape": @1} reset:NO], nil);
+  EXPECT_EQ(UnknownValue(saved.information_list_config(), kNestedExtra), 94);
+  // Editing the nested message keeps what it does not know.
+  ASSERT_EQ([editor save:@{@"information_list_config.use_local_usage_dictionary": @NO}
+                   reset:NO],
+            nil);
   ASSERT_TRUE(ReadSettings(path, &saved));
-  EXPECT_EQ(saved.conversion_status_indicator_style().shape(), 1);
-  EXPECT_EQ(UnknownValue(saved.conversion_status_indicator_style(), kShape), -1);
+  EXPECT_FALSE(saved.information_list_config().use_local_usage_dictionary());
+  EXPECT_EQ(UnknownValue(saved.information_list_config(), kNestedExtra), 94);
   EXPECT_EQ(UnknownValue(saved.external_dictionary_source_options(2), kMode), 91);
 }
 void CheckLegacyDictionaryRename(NSString* configPath, MKSettingsClient* editor) {
@@ -214,7 +217,7 @@ TEST(NativeSettings, PreservesProfileAndUpdatesRunningIme) {
   NSDictionary* nested = @{
     @"use_live_conversion": @NO, @"session_keymap": @0, @"custom_keymap_table": encoded,
     @"candidate_window_color_theme": @1, @"candidate_window_font_name": @"Menlo",
-    @"conversion_status_indicator_style.offset_x": @-18,
+    @"ruby_window_custom_color_palette.background_color": @0x123456,
     @"english_input_exceptions": @[@{@"input": @"swiftui", @"preferred": @"SwiftUI", @"behavior": @0, @"enabled": @YES}],
     @"external_dictionary_source_options": @[@{@"path": [path stringByAppendingPathComponent:@"dictionary.tsv"], @"match_mode": @1}],
     @"roman_table_preset_id": @"seoto", @"custom_roman_table": [[[editor romanTable:@"seoto"]

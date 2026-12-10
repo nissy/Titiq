@@ -1444,7 +1444,7 @@ bool Session::SendCommand(commands::Command* command) {
   const commands::SessionCommand& session_command = command->input().command();
   // The check's own timer shows the fix; any other command comes from the
   // user, who may not have seen a fix that arrives while it waits.
-  bool zenz_fix_unseen = false;
+  zenz_key_fix_unseen_ = false;
   switch (session_command.type()) {
     case commands::SessionCommand::NONE:
     case commands::SessionCommand::GET_STATUS:
@@ -1452,10 +1452,9 @@ bool Session::SendCommand(commands::Command* command) {
     case commands::SessionCommand::RESUME_COMMAND_SEQUENCE:
       break;
     default:
-      zenz_fix_unseen = IsZenzFixUnseen();
+      zenz_key_fix_unseen_ = IsZenzFixUnseen();
       break;
   }
-  zenz_key_fix_unseen_ = zenz_fix_unseen;
   // SEND_COMMAND bypasses SendKey's generation invalidation. Candidate
   // selection/highlighting, cursor movement, and other client-side actions
   // must cancel a pending macro too, even when the reading stays unchanged.
@@ -1686,7 +1685,6 @@ bool Session::SendCommand(commands::Command* command) {
       result = DoNothing(command);
       break;
   }
-  ForgetZenzTurnDownNotSeen(zenz_fix_unseen, *command);
   UpdateZenzRejections(*command);
   if (context_->state() == ImeContext::PRECOMPOSITION) {
     zenz_reverted_changes_.clear();
@@ -1863,8 +1861,7 @@ bool Session::SendKey(commands::Command* command) {
   settled_zenz_check_output_.reset();
   zenz_dropped_shown_ = std::exchange(zenz_dropped_shown_next_, std::nullopt);
   NoteZenzInputField(command->input());
-  const bool zenz_fix_unseen = IsZenzFixUnseen();
-  zenz_key_fix_unseen_ = zenz_fix_unseen;
+  zenz_key_fix_unseen_ = IsZenzFixUnseen();
   // A new physical key always invalidates a suspended macro, including a
   // reconversion continuation that has not reached the TSF callback yet.
   ++command_sequence_generation_;
@@ -1916,7 +1913,6 @@ bool Session::SendKey(commands::Command* command) {
     }
   }
 
-  ForgetZenzTurnDownNotSeen(zenz_fix_unseen, *command);
   UpdateZenzRejections(*command);
   if (context_->state() == ImeContext::PRECOMPOSITION) {
     zenz_reverted_changes_.clear();
@@ -5698,61 +5694,6 @@ bool Session::IsZenzFixUnseen() const {
          (pending_zenz_live_.space || !HasVisibleZenzLiveCorrection());
 }
 
-void Session::ForgetZenzTurnDownNotSeen(const bool fix_unseen,
-                                        const commands::Command& command) {
-  if (!fix_unseen || !zenz_rejection_reverted_.has_value()) {
-    return;
-  }
-  // The fix came while the operation waited for the check.  It may be
-  // turned down only while it stays on screen, where the user sees it.
-  if (context_->state() == ImeContext::CONVERSION) {
-    // After a partial commit the segments on screen are the rest's: only
-    // the changes there are compared, from where the rest begins.  Those in
-    // the committed segments were never seen and are not turned down.
-    size_t committed_key_size = 0;
-    if (command.output().has_result() &&
-        ZenzCommittedSegments(zenz_commit_segments_,
-                              command.output().result().value(),
-                              &committed_key_size)
-            .empty()) {
-      zenz_rejection_reverted_.reset();
-      return;
-    }
-    std::vector<engine::ZenzPlacedChange> rest;
-    for (const engine::ZenzPlacedChange& placed :
-         zenz_rejection_reverted_->changes) {
-      if (placed.begin >= committed_key_size) {
-        rest.push_back(placed);
-      }
-    }
-    std::vector<engine::ConversionForCheck::Segment> selected;
-    if (context_->converter().GetSelectedSegments(&selected)) {
-      std::vector<engine::ZenzSegment> segments;
-      for (engine::ConversionForCheck::Segment& segment : selected) {
-        segments.push_back(
-            {std::move(segment.key), std::move(segment.value),
-             std::move(segment.content_key), std::move(segment.content_value)});
-      }
-      const bool shown =
-          !rest.empty() &&
-          std::all_of(rest.begin(), rest.end(),
-                      [&](const engine::ZenzPlacedChange& placed) {
-                        const engine::ZenzPlacedChange in_rest{
-                            placed.change, placed.begin - committed_key_size,
-                            placed.end - committed_key_size};
-                        return engine::ZenzSegmentsShow(segments, in_rest,
-                                                        placed.change.zenz,
-                                                        placed.change.mozc);
-                      });
-      if (shown) {
-        zenz_rejection_reverted_->changes = std::move(rest);
-        return;
-      }
-    }
-  }
-  zenz_rejection_reverted_.reset();
-}
-
 bool Session::IsZenzAllowedForInput() const {
   return !zenz_password_input_ &&
          context_->composer().GetInputFieldType() !=
@@ -6568,7 +6509,11 @@ bool Session::OutputZenzLiveCorrection(
   output->set_live_conversion(true);
   output->set_live_conversion_pending(false);
   output->set_zenz_live_correction_pending(false);
-  output->set_zenz_live_correction_applied(true);
+  // Debug-only: Zenz's fix is shown (for a measurement, as the other
+  // outcomes are named).
+  if (!output->has_zenz_live_correction_debug()) {
+    output->set_zenz_live_correction_debug("zenz_live_fixed");
+  }
 
   commands::Preedit* preedit = output->mutable_preedit();
   preedit->Clear();
@@ -6718,7 +6663,6 @@ bool Session::RevertZenzLiveCorrectionToNormalConversion(
   output->set_live_conversion(keep_live_conversion);
   output->set_live_conversion_pending(false);
   output->set_zenz_live_correction_pending(false);
-  output->set_zenz_live_correction_applied(false);
 
   return true;
 }

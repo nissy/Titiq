@@ -275,33 +275,6 @@ mozc_objc_test(
 )
 
 mozc_cc_library(
-    name = "conversion_status_indicator",
-    hdrs = ["conversion_status_indicator.h"],
-    visibility = [
-        "//mac:__pkg__",
-        "//renderer:__subpackages__",
-    ],
-    deps = [
-        "//base:coordinates",
-        "//protocol:commands_cc_proto",
-        "//protocol:config_cc_proto",
-    ],
-)
-
-mozc_cc_test(
-    name = "conversion_status_indicator_test",
-    size = "small",
-    srcs = ["conversion_status_indicator_test.cc"],
-    deps = [
-        ":conversion_status_indicator",
-        "//base:coordinates",
-        "//protocol:commands_cc_proto",
-        "//protocol:config_cc_proto",
-        "//testing:gunit_main",
-    ],
-)
-
-mozc_cc_library(
     name = "window_util",
     srcs = ["window_util.cc"],
     hdrs = ["window_util.h"],
@@ -544,7 +517,6 @@ mozc_objc_library(
         "mac/CandidateController.mm",
         "mac/CandidateView.mm",
         "mac/CandidateWindow.mm",
-        "mac/ConversionStatusWindow.mm",
         "mac/CorrectionWindow.mm",
         "mac/InfolistView.mm",
         "mac/InfolistWindow.mm",
@@ -559,7 +531,6 @@ mozc_objc_library(
         "mac/CandidateController.h",
         "mac/CandidateView.h",
         "mac/CandidateWindow.h",
-        "mac/ConversionStatusWindow.h",
         "mac/CorrectionWindow.h",
         "mac/InfolistView.h",
         "mac/InfolistWindow.h",
@@ -582,7 +553,6 @@ mozc_objc_library(
         "//mac/settings:__pkg__",
     ],
     deps = [
-        ":conversion_status_indicator",
         ":mac_candidate_interaction",
         ":mac_live_reading",
         ":mac_vertical_candidate_layout",

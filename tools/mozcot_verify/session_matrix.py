@@ -141,7 +141,6 @@ def parse(raw):
   debug = re.search(r'^zenz_live_correction_debug: "([^"]*)"', raw, re.M)
   return {'marked': ''.join(marked), 'reading': ''.join(reading), 'correction': corrections,
           'zenz_pending': bool(re.search(r'^zenz_live_correction_pending: true', raw, re.M)),
-          'zenz_applied': bool(re.search(r'^zenz_live_correction_applied: true', raw, re.M)),
           'zenz_debug': debug[1] if debug else '',
           'committed': ''.join(re.findall(r'^  value: "([^"]*)"', result[1], re.M)) if result else '',
           'candidates': rows, 'focused': focused, 'focused_index': focused_index}
@@ -154,8 +153,7 @@ def judge(key, want, got):
   if key == 'reading':
     return got['reading'] == want, f'composition reads {want}', got['reading']
   if key == 'zenz_settled':
-    # An applied correction carries no debug text.
-    debug = 'applied' if got['zenz_applied'] else got['zenz_debug']
+    debug = got['zenz_debug']
     ok = (not got['zenz_pending'] and bool(debug) and not debug.startswith(ZENZ_TRANSPORT_FAILURES))
     return ok == want, 'Zenz answered', debug or 'no answer'
   if key == 'committed':

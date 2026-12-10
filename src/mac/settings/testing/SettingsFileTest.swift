@@ -72,9 +72,9 @@ final class SettingsFileTest: XCTestCase {
         try audit.values("suggestions_size", [1, 9])
         #if MOZCOT_DEBUG_SETTINGS
         try audit.values("verbose_level", [0, 1, 2])
-        XCTAssertEqual(audit.fields.count, 156)
+        XCTAssertEqual(audit.fields.count, 133)
         #else
-        XCTAssertEqual(audit.fields.count, 155)
+        XCTAssertEqual(audit.fields.count, 132)
         #endif
         let summary = "Edited \(audit.fields.count) settings in \(audit.saves) file comparisons\n"
         FileHandle.standardError.write(Data(summary.utf8))
@@ -335,21 +335,5 @@ extension SettingsFileTest {
 
     private func indicatorStyle(_ audit: FileAudit) throws {
         try audit.switches(["show_conversion_status_indicator"])
-        let status = "conversion_status_indicator_style."
-        try audit.values(status + "shape", [0, 1, 2])
-        try audit.values(status + "label", [0, 1, 2])
-        try audit.values(status + "placement", [0, 1, 2, 3, 4])
-        try audit.values(status + "font_family", ["Menlo", ""])
-        for color in ["mozc_color", "zenz_pending_color", "zenz_color", "reading_color", "text_color", "border_color"] {
-            try audit.values(status + color, [0x13579b, 0x2468ac])
-        }
-        for (key, min, max) in [
-            ("width", 12, 240), ("height", 12, 100), ("font_size", 8, 24), ("opacity_percent", 20, 100),
-            ("corner_radius", 0, 50), ("border_width", 0, 5), ("shadow_size", 0, 24),
-            ("shadow_opacity_percent", 0, 100), ("shadow_angle_degrees", 0, 359), ("shadow_distance", 0, 24),
-            ("offset_x", -100, 100), ("offset_y", -100, 100), ("gap", 0, 60)
-        ] {
-            try audit.values(status + key, [min, max])
-        }
     }
 }

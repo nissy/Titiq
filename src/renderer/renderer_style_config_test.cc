@@ -67,8 +67,6 @@ TEST_F(RendererStyleConfigTest, OlderChoicesBecomeTheNearestOnes) {
   stored.set_candidate_ruby_font_name("Inherited");
   stored.set_ruby_window_placement_mode(Config::RUBY_WINDOW_FIXED_SCREEN);
   stored.set_candidate_window_opacity_percent(40);
-  stored.mutable_conversion_status_indicator_style()->set_placement(
-      Config::CONVERSION_STATUS_PREEDIT_BELOW);
 
   const Config design = ApplyInputPanelDesign(stored);
   EXPECT_EQ(Config::RENDERER_WINDOW_COLOR_AUTO, design.candidate_window_color_theme());
@@ -76,7 +74,6 @@ TEST_F(RendererStyleConfigTest, OlderChoicesBecomeTheNearestOnes) {
   EXPECT_EQ("Inherited", design.candidate_window_font_name());
   EXPECT_NE(Config::RUBY_WINDOW_FIXED_SCREEN, design.ruby_window_placement_mode());
   EXPECT_EQ(100u, design.candidate_window_opacity_percent());
-  EXPECT_FALSE(design.has_conversion_status_indicator_style());
 }
 
 TEST_F(RendererStyleConfigTest, DisplaysFollowTheirFeatures) {
@@ -96,20 +93,6 @@ TEST_F(RendererStyleConfigTest, DisplaysFollowTheirFeatures) {
       }
     }
   }
-}
-
-TEST_F(RendererStyleConfigTest, TheTagOfVerticalWritingFollowsTheSize) {
-  Config stored = config::ConfigHandler::DefaultConfig();
-  const auto standard = Config::ConversionStatusIndicatorStyle::default_instance();
-  stored.set_candidate_window_size_percent(125);
-  const auto large = ApplyInputPanelDesign(stored).conversion_status_indicator_style();
-  EXPECT_EQ(70u, large.width());
-  EXPECT_EQ(28u, large.height());
-  EXPECT_EQ(14u, large.font_size());
-  stored.set_candidate_window_size_percent(85);
-  const auto small = ApplyInputPanelDesign(stored).conversion_status_indicator_style();
-  EXPECT_LT(small.height(), standard.height());
-  EXPECT_LT(small.font_size(), standard.font_size());
 }
 
 TEST_F(RendererStyleConfigTest, TheRendererSeesAChangedConfig) {

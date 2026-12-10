@@ -6,7 +6,6 @@
 #import <AppKit/AppKit.h>
 #include <string>
 #include <vector>
-#include "renderer/conversion_status_indicator.h"
 #include "renderer/renderer_style_handler.h"
 
 namespace mozc::renderer::mac {
@@ -47,19 +46,7 @@ NSSize AttachToRubyPanel(NSView *view, NSView *list, NSSize size, bool below);
 void DetachFromRubyPanel(NSView *view, NSView *list);
 // The edge of the reading that touches the list: 0 none, 1 bottom, 2 top.
 void SetRubyPanelJoinEdge(NSView *view, int join_edge);
-// The distance from the top of the panel to the middle of the reading, and
-// the space at the reading's ends: where the state tag goes.
-CGFloat RubyPanelFirstLineMiddle(NSView *view);
-CGFloat RubyPanelHorizontalPadding(NSView *view);
 // The space before the text of the panel's rows.
 CGFloat PanelLeadingInset(const RendererStyleHandler::RubyWindowStyle &appearance);
-
-NSView *CreateStatusView();
-// |in_panel|: drawn at the end of the reading row of the input panel, as a
-// small outlined tag like the number keys of the list, in the colors and the
-// display size of |panel_style| (null: the renderer's current style).
-WindowContentLayout LayoutStatusContent(NSView *view, ConversionDisplayStatus state,
-    const config::Config::ConversionStatusIndicatorStyle &style, bool vertical,
-    bool in_panel = false, const RendererStyle *panel_style = nullptr);
 }  // namespace mozc::renderer::mac
 #endif  // MOZC_RENDERER_MAC_WINDOW_CONTENT_H_

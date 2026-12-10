@@ -12163,7 +12163,6 @@ TEST_F(SessionTest, StaleKeymapResumeKeepsVisibleZenzSurface) {
   resume->set_command_sequence_generation(42);  // No such pending sequence.
   ASSERT_TRUE(session.SendCommand(&command));
   EXPECT_TRUE(command.output().consumed());
-  EXPECT_TRUE(command.output().zenz_live_correction_applied());
   EXPECT_PREEDIT("愛上尾", command);
 }
 
@@ -12197,7 +12196,6 @@ TEST_F(SessionTest, ZenzConversionCustomRevertPreservesMozcPreedit) {
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_FALSE(peer.live_conversion_active_());
   EXPECT_TRUE(peer.zenz_live_key_().empty());
-  EXPECT_FALSE(command.output().zenz_live_correction_applied());
   EXPECT_PREEDIT("あいうえお", command);
 }
 
@@ -12238,7 +12236,6 @@ TEST_F(SessionTest, ZenzRevertPreservesLiveStateWhenEnabled) {
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_TRUE(peer.live_conversion_active_());
   EXPECT_TRUE(command.output().live_conversion());
-  EXPECT_FALSE(command.output().zenz_live_correction_applied());
   EXPECT_TRUE(peer.zenz_live_key_().empty());
   EXPECT_EQ(peer.live_conversion_key_(), "あいうえお");
   EXPECT_PREEDIT("あいうえお", command);
@@ -12568,12 +12565,10 @@ TEST_F(SessionTest, ActualLiveInputZenzReplyRevertThenPhysicalBackspace) {
   response.value = "亜衣";
   command.Clear();
   ASSERT_TRUE(peer.ShowZenzLiveFix(response.value, std::vector<size_t>(), &command));
-  ASSERT_TRUE(command.output().zenz_live_correction_applied());
   EXPECT_PREEDIT("亜衣", command);
 
   ASSERT_TRUE(SendKey("Space", &session, &command));
   EXPECT_TRUE(command.output().consumed());
-  EXPECT_FALSE(command.output().zenz_live_correction_applied());
   EXPECT_TRUE(command.output().live_conversion());
   EXPECT_PREEDIT("愛", command);
   ASSERT_TRUE(peer.live_conversion_active_());
@@ -12646,7 +12641,6 @@ TEST_F(SessionTest, ActualLiveInputZenzRevertThenContinuedTyping) {
   response.value = "亜衣";
   command.Clear();
   ASSERT_TRUE(peer.ShowZenzLiveFix(response.value, std::vector<size_t>(), &command));
-  ASSERT_TRUE(command.output().zenz_live_correction_applied());
   EXPECT_PREEDIT("亜衣", command);
 
   ASSERT_TRUE(SendKey("Space", &session, &command));
@@ -12730,7 +12724,6 @@ TEST_F(SessionTest, ActualLiveZenzRevertThenEnterEscapeOrSecondSpace) {
     ASSERT_TRUE(SendKey(std::string(final_key), &session, &command));
     EXPECT_TRUE(command.output().consumed());
     EXPECT_FALSE(peer.live_conversion_active_());
-    EXPECT_FALSE(command.output().zenz_live_correction_applied());
     if (final_key == "Enter") {
       EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
       EXPECT_RESULT_AND_KEY("愛", "あい", command);
@@ -12796,7 +12789,6 @@ TEST_F(SessionTest, ActualLiveStaleZenzCallbackAfterVisibleReplyAndRevert) {
   response.value = "亜衣";
   command.Clear();
   ASSERT_TRUE(peer.ShowZenzLiveFix(response.value, std::vector<size_t>(), &command));
-  ASSERT_TRUE(command.output().zenz_live_correction_applied());
   EXPECT_PREEDIT("亜衣", command);
 
   // Old Zenz callback after result adoption: preserve the Zenz overlay.
@@ -12805,13 +12797,11 @@ TEST_F(SessionTest, ActualLiveStaleZenzCallbackAfterVisibleReplyAndRevert) {
   *command.mutable_input()->mutable_command() = stale_callback;
   ASSERT_TRUE(session.SendCommand(&command));
   EXPECT_TRUE(command.output().consumed());
-  EXPECT_TRUE(command.output().zenz_live_correction_applied());
   EXPECT_PREEDIT("亜衣", command);
 
   ASSERT_TRUE(SendKey("Space", &session, &command));
   ASSERT_TRUE(peer.live_conversion_active_());
   EXPECT_PREEDIT("愛", command);
-  EXPECT_FALSE(command.output().zenz_live_correction_applied());
 
   // The same callback is still stale after the user returned to Mozc.
   command.Clear();
@@ -12822,7 +12812,6 @@ TEST_F(SessionTest, ActualLiveStaleZenzCallbackAfterVisibleReplyAndRevert) {
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_TRUE(peer.live_conversion_active_());
   EXPECT_EQ(session.context().composer().GetQueryForConversion(), "あい");
-  EXPECT_FALSE(command.output().zenz_live_correction_applied());
   EXPECT_FALSE(command.output().has_result());
   EXPECT_PREEDIT("愛", command);
 
@@ -12836,7 +12825,6 @@ TEST_F(SessionTest, ActualLiveStaleZenzCallbackAfterVisibleReplyAndRevert) {
   *command.mutable_input()->mutable_command() = stale_callback;
   ASSERT_TRUE(session.SendCommand(&command));
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
-  EXPECT_FALSE(command.output().zenz_live_correction_applied());
   EXPECT_FALSE(command.output().has_preedit());
   EXPECT_FALSE(command.output().has_result());
 }
@@ -12910,7 +12898,6 @@ TEST_F(SessionTest, ActualLiveOldZenzCallbackAfterContinuedTyping) {
   EXPECT_TRUE(peer.pending_zenz_live_().pending);
   EXPECT_EQ(peer.pending_zenz_live_().generation, current_generation);
   EXPECT_EQ(peer.pending_zenz_live_().key, "あいう");
-  EXPECT_FALSE(command.output().zenz_live_correction_applied());
   EXPECT_FALSE(command.output().has_result());
 }
 
@@ -20791,7 +20778,6 @@ TEST_F(SessionTest, ZenzLiveSpaceOnTheFixOpensItsCandidates) {
   ASSERT_TRUE(SendKey("Space", &session, &command));
   EXPECT_FALSE(peer.live_conversion_active_());
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
-  EXPECT_FALSE(command.output().zenz_live_correction_applied());
   ASSERT_TRUE(command.output().has_candidate_window());
   EXPECT_TRUE(command.output().candidate_window().has_focused_index());
   EXPECT_PREEDIT("方が箸", command);
