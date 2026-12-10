@@ -20799,6 +20799,61 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceFixCanBeTurnedDown) {
   EXPECT_FALSE(session_peer.zenz_rejection_reverted_()->changes.empty());
 }
 
+TEST_F(SessionTest, ZenzVerifyOnSpaceChecksInSecretModeWithoutTurnDowns) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(true);
+  config.set_incognito_mode(true);
+  session.SetConfig(config);
+
+  commands::Command command;
+  InsertCharacterChars("aiueo", &session, &command);
+  Segments mozc;
+  SetAiueo(&mozc);
+  mozc.mutable_conversion_segment(0)->mutable_candidate(0)->content_value =
+      "あいうえお";
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+  EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+      .WillRepeatedly([](const ConversionRequest&,
+                         const SurfacePrefixConstraint& constraint,
+                         Segments* segments, SurfacePrefixOutcome* outcome) {
+        segments->clear_conversion_segments();
+        Segment* segment = segments->add_segment();
+        segment->set_key("あいうえお");
+        converter::Candidate* candidate = segment->add_candidate();
+        candidate->key = candidate->content_key = "あいうえお";
+        candidate->value = candidate->content_value = "愛うえお";
+        *outcome = SurfacePrefixOutcome::kApplied;
+        return true;
+      });
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  for (int i = 0; i < 200 && session.context().state() != ImeContext::CONVERSION;
+       ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    ASSERT_TRUE(command.output().has_callback());
+    const commands::SessionCommand next =
+        command.output().callback().session_command();
+    ASSERT_TRUE(SendZenzSessionCallback(&session, next, &command));
+  }
+  ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
+  EXPECT_PREEDIT("愛うえお", command);
+  // Secret mode neither writes nor reads the turned-down changes.
+  EXPECT_FALSE(session_peer.zenz_rejection_reverted_().has_value());
+}
+
 TEST_F(SessionTest, ZenzVerifyOnSpaceReadsTheReadingMozcFixed) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);

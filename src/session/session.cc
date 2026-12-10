@@ -5980,7 +5980,8 @@ void Session::UpdateZenzRejections(const commands::Command& command) {
   const std::string& committed = command.output().result().value();
   zenz_rejections_added_.clear();
   zenz_rejections_removed_.clear();
-  if (IsZenzPersistentPersonalizationContextAllowed(*context_)) {
+  // Read in private input, but written only from input that may be recorded.
+  if (CanPersistZenzLearningFromInput(*context_)) {
     engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
     if (zenz_rejection_reverted_.has_value() &&
         zenz_rejection_reverted_->value == committed) {
@@ -6329,8 +6330,9 @@ bool Session::MaybeStartZenzVerifyOnSpace(
     return false;
   }
   const composer::Composer& composer = context_->composer();
-  if (composer.GetInputFieldType() == commands::Context::PASSWORD ||
-      config.incognito_mode() || context_->GetRequest().is_incognito_mode()) {
+  // In secret mode Zenz checks as in every other scene; only the turned-down
+  // changes are neither read nor written.  Password fields are not checked.
+  if (composer.GetInputFieldType() == commands::Context::PASSWORD) {
     return false;
   }
   if (composer.GetInputMode() == transliteration::HALF_ASCII ||
