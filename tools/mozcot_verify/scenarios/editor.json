@@ -457,7 +457,7 @@
   },
   {
     "name": "zenz_backspace_keeps_checked_words",
-    "description": "Backspace with Zenz on: the words whose reading is left stay while the shorter text is checked, the rest shows as kana, and Mozc's unchecked text is never shown. Skipped when the runtime assets are not staged.",
+    "description": "Backspace with Zenz on: the words whose reading is left stay, the rest shows as kana, and the shorter text is neither converted on screen nor checked while the reading is cut. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
@@ -465,12 +465,51 @@
       {"wait_zenz": 15},
       {"check": {"zenz_settled": true, "marked": "今日は晴れがいい"}, "label": "typed"},
       {"key": "Backspace"},
+      {"wait": 1},
+      {"check": {"marked": "今日は晴れがい"}, "label": "after one Backspace"},
+      {"key": "Backspace"},
+      {"wait": 1},
+      {"key": "Backspace", "repeat": 3, "fast": true},
+      {"wait": 1},
+      {"check": {"marked": "今日は"}, "label": "after five Backspaces"},
+      {"key": "Escape"}, {"key": "Escape"}
+    ]
+  },
+  {
+    "name": "backspace_holds_live_text",
+    "description": "Live conversion stops while the reading is cut: Backspace keeps the words whose reading is left and shows the rest as kana, and nothing changes on screen after a while; typing converts again; Enter right after Backspace commits what is shown. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"type": "kyouhaharegaii"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "今日は晴れがいい"}, "label": "typed"},
+      {"key": "Backspace"},
+      {"wait": 1},
+      {"check": {"marked": "今日は晴れがい"}, "label": "the cut word is kana and stays"},
+      {"key": "Backspace", "repeat": 3, "fast": true},
+      {"wait": 1},
+      {"check": {"marked": "今日はは"}, "label": "cutting goes on: 晴れ is no longer whole"},
+      {"type": "regaii"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "今日は晴れがいい"}, "label": "typing converts again"},
+      {"key": "Backspace"},
+      {"key": "Enter"},
+      {"check": {"text": "今日は晴れがい"}, "label": "Enter commits what is shown"}
+    ]
+  },
+  {
+    "name": "backspace_then_space_converts",
+    "description": "Space after Backspace converts the reading left, with its candidates, as Space does on the live text. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"type": "kyouhaharegaii"},
       {"wait_zenz": 15},
       {"key": "Backspace"},
-      {"wait_zenz": 15},
-      {"key": "Backspace", "repeat": 3, "fast": true},
-      {"wait_zenz": 15},
-      {"check": {"zenz_settled": true, "marked": "今日は"}, "label": "after five Backspaces"},
+      {"check": {"marked": "今日は晴れがい"}, "label": "held"},
+      {"key": "Space"},
+      {"check": {"list": true}, "label": "Space opens the candidates"},
       {"key": "Escape"}, {"key": "Escape"}
     ]
   },
