@@ -23,6 +23,10 @@
 # it is for long scenario files such as measurements. A scenario that fails
 # side by side is run again alone before it counts as failed.
 #
+# Only one run of the checkers (this script's or compare.zsh's) uses the Zenz
+# scorer at a time: a run that finds another one says so and waits for it
+# after building. See run_lock.zsh.
+#
 # Results: tools/mozcot_verify/out/<time>/ (git-ignored), also reachable as
 # tools/mozcot_verify/out/latest. The last 5 runs are kept.
 #
@@ -61,7 +65,7 @@ for arg in "$@"; do
     --jobs=*) jobs=${arg#--jobs=} ;;
     --manual) manual=1 ;;
     --manual=*) manual=1 manual_config=${arg#--manual=} ;;
-    -h|--help) sed -n '2,37p' $0; exit 0 ;;
+    -h|--help) sed -n '2,41p' $0; exit 0 ;;
     *) bazel_args+=$arg ;;
   esac
 done
@@ -135,6 +139,14 @@ readonly SESSION_BIN=$BIN/session/session_handler_main
 readonly EDITOR_BIN=$BIN/mac/live_editor_qa
 [[ -x $SESSION_BIN && -x $EDITOR_BIN ]] ||
   die "checkers not built in $output_base; run without --no-build"
+
+# One run of the checkers at a time, this script's and compare.zsh's: they
+# share the Zenz and dictionary cost sockets. Building above does not need it.
+source $HERE/run_lock.zsh
+# --manual takes it too: its Zenz uses the same socket.
+lock_name=verify
+(( manual )) && lock_name='verify --manual'
+take_checker_lock $lock_name ${HERE:h:h} || exit 2
 
 mkdir -p $OUT_ROOT
 readonly RUN=$OUT_ROOT/$(date +%Y%m%d-%H%M%S)
