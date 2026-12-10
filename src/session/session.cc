@@ -7309,9 +7309,10 @@ bool Session::PromoteVisibleZenzFixToConversion() {
       "[zenz] fix kept for the conversion applied=",
       ZenzBool(converted && outcome == SurfacePrefixOutcome::kApplied)));
   if (converted && outcome == SurfacePrefixOutcome::kApplied) {
-    // The fix is now the conversion the user works on.
-    // TODO(turn-down): remember {zenz_live_mozc_value_, zenz_live_changes_}
-    // as the turn-down candidate here (wired with UpdateZenzRejections).
+    // The fix is now the conversion the user works on.  Putting Mozc's text
+    // back in a segment and committing turns that change down, as with live
+    // conversion off.
+    KeepZenzLiveFixForTurnDown();
     return true;
   }
   // Mozc cannot write the fix: Mozc's live text, which Zenz checked, as

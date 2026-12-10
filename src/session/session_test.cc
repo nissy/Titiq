@@ -21291,6 +21291,12 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
     EXPECT_EQ(command.output().result().value(), test_case.want.committed);
     EXPECT_EQ(session_peer.pending_zenz_live_().pending,
               test_case.want.checking);
+    if (test_case.op == Op::kRightArrow && test_case.check != Check::kSpace) {
+      // A fix made the conversion can be turned down, as after Space's
+      // check; Mozc's own text has nothing to turn down.
+      EXPECT_EQ(session_peer.zenz_rejection_reverted_().has_value(),
+                test_case.check != Check::kLiveFixedNoPath);
+    }
     if (test_case.want.shown != nullptr) {
       if (test_case.want.shown[0] == '\0') {
         EXPECT_FALSE(command.output().has_preedit()) << shown;
