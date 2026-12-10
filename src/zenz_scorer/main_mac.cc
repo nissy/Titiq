@@ -84,6 +84,12 @@ mozc::zenz_scorer::LlamaVerifierOptions LoadVerifierOptions(
 }  // namespace
 
 int main() {
+  // Without residency sets, llama.cpp's Metal backend starts no thread that
+  // wakes every 5 ms for as long as the scorer runs, idle included
+  // (ggml_metal_rsets_init). The model is small and in use while typing, so
+  // keeping its memory resident buys nothing measurable. Set before
+  // LlamaVerifier starts the backend, which reads it once.
+  ::setenv("GGML_METAL_NO_RESIDENCY", "1", 1);
   std::signal(SIGINT, HandleSignal);
   std::signal(SIGTERM, HandleSignal);
 

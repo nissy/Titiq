@@ -198,6 +198,34 @@ if (( run_editor )); then
   print | tee -a $summary
 fi
 
+# The Zenz scorer at rest, with the model loaded and no request: it should
+# hardly wake (residency sets off, see zenz_scorer/main_mac.cc). Slot 9 is
+# not one of live_editor_qa's (--jobs is at most 8). Only on a full run.
+if [[ -n $zenz_runtime && -z $only ]]; then
+  print "== Zenz scorer at rest" | tee -a $summary
+  rest_dir=$(getconf DARWIN_USER_TEMP_DIR)mozcot-verify-zenz-9
+  MOZCOT_VERIFY_ZENZ_SLOT=9 $zenz_runtime/mozc_zenz_scorer 2> $RUN/scorer_rest.log &
+  rest_pid=$!
+  for _ in {1..300}; do [[ -S $rest_dir/scorer.sock ]] && break; sleep 0.1; done
+  if [[ -S $rest_dir/scorer.sock ]]; then
+    sleep 2
+    # IDLEW counts from the start; the two samples are 10 seconds apart.
+    rest_counts=($(top -l 2 -s 10 -stats pid,idlew -pid $rest_pid | awk -v p=$rest_pid '$1 == p { gsub(/[^0-9]/, "", $2); print $2 }'))
+    rest_wakeups=$(( ${rest_counts[2]:-999999} - ${rest_counts[1]:-0} ))
+    if (( rest_wakeups <= 10 )); then
+      print "PASS zenz_scorer_rest: $rest_wakeups idle wakeups in 10 s" | tee -a $summary
+    else
+      print "FAIL zenz_scorer_rest: $rest_wakeups idle wakeups in 10 s (10 at most)" | tee -a $summary
+      rc=1
+    fi
+  else
+    print "FAIL zenz_scorer_rest: the scorer did not start (see $RUN/scorer_rest.log)" | tee -a $summary
+    rc=1
+  fi
+  kill $rest_pid 2>/dev/null || true; wait $rest_pid 2>/dev/null || true
+  print | tee -a $summary
+fi
+
 pass=$(grep -c '^PASS ' $summary || true)
 fail=$(grep -c '^FAIL ' $summary || true)
 other=$(grep -cE '^(KNOWN|FIXED|SKIP) ' $summary || true)
