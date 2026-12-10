@@ -90,9 +90,12 @@ tools/check.zsh
 
 It runs, in order: SwiftLint `--strict` and buildifier as CI does, the Bazel
 tests the change can affect (`-c opt --config=oss_macos`), `verify.zsh`, and
-`vm-e2e`. The change is everything since `git merge-base HEAD main` plus
-uncommitted and untracked files. It ends with one PASS, FAIL or SKIP line per
-stage and exits with status 1 if any stage failed.
+`vm-e2e`. Tests tagged `also_fastbuild` check parts that only the developer
+build has (the debug settings), so they run once more without `-c opt`, in
+their own output base. The change is everything since
+`git merge-base HEAD main` plus uncommitted and untracked files. It ends with
+one PASS, FAIL or SKIP line per stage and exits with status 1 if any stage
+failed.
 
 `vm-e2e` runs `tools/mozcot_vm/e2e_textedit.zsh`: it builds the installable
 package, installs it in a throwaway macOS VM, and types `nihon` and Return

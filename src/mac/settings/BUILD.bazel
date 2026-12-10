@@ -185,6 +185,8 @@ swift_test(
         ":optimized": [],
         "//conditions:default": ["MOZCOT_DEBUG_SETTINGS"],
     }),
+    # Checks parts that only the developer build has; tools/check.zsh runs it in that build too.
+    tags = ["also_fastbuild"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":bridge",
@@ -294,6 +296,8 @@ swift_test(
         ":optimized": [],
         "//conditions:default": ["MOZCOT_DEBUG_SETTINGS"],
     }),
+    # Checks parts that only the developer build has; tools/check.zsh runs it in that build too.
+    tags = ["also_fastbuild"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":appearance_preview",
