@@ -20198,6 +20198,102 @@ TEST_F(SessionTest, FailedReconversionLeavesTheSelection) {
   }
 }
 
+// A reconversion reads before the selection only the text sent with it, never
+// the context kept from where the user typed last.
+TEST_F(SessionTest, ReconversionReadsOnlyTheSentPrecedingText) {
+  for (const bool send_context : {false, true}) {
+    SCOPED_TRACE(send_context);
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter =
+        CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer session_peer(session);
+    InitSessionToPrecomposition(&session);
+    session_peer.context_()->mutable_client_context()->set_preceding_text(
+        "古い場所");
+
+    Segments reverse;
+    Segment* reverse_segment = reverse.add_segment();
+    reverse_segment->set_key("あいうえお");
+    converter::Candidate* reverse_candidate = reverse_segment->add_candidate();
+    reverse_candidate->key = "あいうえお";
+    reverse_candidate->value = "あいうえお";
+    EXPECT_CALL(*converter, StartReverseConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<0>(reverse), Return(true)));
+    std::string preceding_text = "not converted";
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce([&preceding_text](const ConversionRequest& request,
+                                    Segments*) {
+          preceding_text = request.context().preceding_text();
+          return false;
+        });
+
+    commands::Command command;
+    SetupCommandForReverseConversion("あいうえお", command.mutable_input());
+    if (send_context) {
+      command.mutable_input()->mutable_context()->set_preceding_text("前の文");
+    }
+    session.SendCommand(&command);
+    EXPECT_EQ(preceding_text, send_context ? "前の文" : "");
+  }
+}
+
+// Zenz reads before a reconversion only the text sent with it, not the last
+// committed text, which is often the selected text itself.
+TEST_F(SessionTest, ZenzReconversionDoesNotReadTheLastCommittedText) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  session.SetConfig(config);
+  commands::Command command;
+  InsertCharacterChars("kakiku", &session, &command);
+  // The committed text stays as history, as the converter keeps it.
+  EXPECT_CALL(*converter, FinishConversion(_, _))
+      .WillRepeatedly([](const ConversionRequest&, Segments* segments) {
+        for (Segment& segment : *segments) {
+          segment.set_segment_type(Segment::HISTORY);
+        }
+      });
+  command.Clear();
+  session.Commit(&command);
+  ASSERT_EQ(session.context().converter().GetHistoryValue(), "かきく");
+
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+  Segments reverse;
+  Segment* reverse_segment = reverse.add_segment();
+  reverse_segment->set_key("あいうえお");
+  converter::Candidate* reverse_candidate = reverse_segment->add_candidate();
+  reverse_candidate->key = "あいうえお";
+  reverse_candidate->value = "あいうえお";
+  EXPECT_CALL(*converter, StartReverseConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<0>(reverse), Return(true)));
+  Segments mozc;
+  SetAiueo(&mozc);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  auto prompts = std::make_shared<ZenzVerifyAnswerClient::Prompts>();
+  session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls, prompts));
+
+  command.Clear();
+  SetupCommandForReverseConversion("あいうえお", command.mutable_input());
+  ASSERT_TRUE(session.SendCommand(&command));
+  std::lock_guard<std::mutex> lock(prompts->mutex);
+  ASSERT_FALSE(prompts->prompts.empty());
+  for (const std::string& prompt : prompts->prompts) {
+    EXPECT_THAT(prompt, Not(::testing::HasSubstr("かきく")));
+  }
+}
+
 TEST_F(SessionTest, ZenzVerifyOnSpaceChecksInSecretModeWithoutTurnDowns) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);

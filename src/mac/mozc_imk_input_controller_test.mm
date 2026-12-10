@@ -1706,6 +1706,43 @@ TEST_F(MozcImkInputControllerTest, DoubleTapKanaReconvert) {
   EXPECT_THAT(actual_command, Text("bcd"));
 }
 
+TEST_F(MozcImkInputControllerTest, ReconvertSendsTheTextBeforeTheSelection) {
+  controller_.secureEventInputStateForTest = 0;
+  [mock_client_ setAttributedString:[[NSAttributedString alloc]
+                                        initWithString:@"前の文あいうえお"]];
+  mock_client_.expectedRange = NSMakeRange(3, 5);
+
+  commands::SessionCommand reconvert;
+  reconvert.set_type(commands::SessionCommand::CONVERT_REVERSE);
+  commands::SessionCommand sent_command;
+  commands::Context sent_context;
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SaveArg<0>(&sent_command), SaveArg<1>(&sent_context),
+                      Return(true)));
+  [controller_ invokeReconvert:&reconvert client:mock_client_];
+  EXPECT_THAT(sent_command, Text("あいうえお"));
+  EXPECT_EQ(sent_context.preceding_text(), "前の文");
+}
+
+TEST_F(MozcImkInputControllerTest, ReconvertDoesNotReadTextUnderSecureInput) {
+  controller_.secureEventInputStateForTest = 1;
+  [mock_client_ setAttributedString:[[NSAttributedString alloc]
+                                        initWithString:@"前の文あいうえお"]];
+  mock_client_.expectedRange = NSMakeRange(3, 5);
+
+  commands::SessionCommand reconvert;
+  reconvert.set_type(commands::SessionCommand::CONVERT_REVERSE);
+  commands::Context sent_context;
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SaveArg<1>(&sent_context), Return(true)));
+  [controller_ invokeReconvert:&reconvert client:mock_client_];
+  EXPECT_FALSE(sent_context.has_preceding_text());
+  EXPECT_FALSE(sent_context.has_zenz_preceding_text());
+  EXPECT_EQ(sent_context.input_field_type(), commands::Context::PASSWORD);
+  // Only the selection itself is read.
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 1);
+}
+
 TEST_F(MozcImkInputControllerTest, DoubleTapKanaUndo) {
   // tap (short) tap -> emit undo command
   controller_.mode = commands::HIRAGANA;
