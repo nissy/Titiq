@@ -58,7 +58,6 @@
 #include "absl/log/log.h"
 #include "absl/strings/string_view.h"
 #include "base/const.h"
-#include "session/zenz_context_request.h"
 #include "base/mac/mac_process.h"
 #include "base/mac/mac_util.h"
 #include "base/process.h"
@@ -70,6 +69,7 @@
 #include "protocol/config.pb.h"
 #include "renderer/mac/live_reading.h"
 #include "renderer/renderer_client.h"
+#include "session/zenz_context_request.h"
 
 using mozc::kProductNameInEnglish;
 using mozc::MacProcess;

@@ -5538,11 +5538,16 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   // Zenz reads the reading of Mozc's own text, as on the live path.
   const std::string corrected_key = ReadingOfConversion(*mozc);
 
-  // The text before the cursor, read as live conversion reads it.
+  // The text before the cursor, read as live conversion reads it.  A
+  // reconversion reads only the text sent with it: the last committed text is
+  // from elsewhere, often the selected text itself.
   const ZenzAssembledContext assembled_context =
       zenz_context_assembler_.Assemble(
-          GetZenzPrecedingText(context_->client_context(),
-                               context_->converter().GetHistoryValue()),
+          GetZenzPrecedingText(
+              context_->client_context(),
+              reconversion ? absl::string_view()
+                           : absl::string_view(
+                                 context_->converter().GetHistoryValue())),
           GetZenzLiveCorrectionLeftContextLength(config));
   ZenzPromptOptions prompt_options;
   prompt_options.left_context = assembled_context.prompt_context;
