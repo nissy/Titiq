@@ -41,6 +41,32 @@ TEST(ZenzChangesBetweenTest, ContentWord) {
             want);
 }
 
+TEST(ZenzPlacedChangesBetweenTest, PlacesEachChangeInTheReading) {
+  const std::vector<ZenzSegment> mozc = {Seg("かた|が", "方|が"),
+                                         Seg("こる", "こる"), Seg("はし", "橋")};
+  const std::vector<ZenzSegment> zenz = {Seg("かた|が", "肩|が"),
+                                         Seg("こる", "こる"), Seg("はし", "箸")};
+  const std::vector<ZenzPlacedChange> placed =
+      ZenzPlacedChangesBetween(mozc, zenz);
+  ASSERT_EQ(placed.size(), 2);
+  EXPECT_EQ(placed[0].begin, 0);
+  EXPECT_EQ(placed[0].end, std::string("かたが").size());
+  EXPECT_EQ(placed[1].begin, std::string("かたがこる").size());
+  EXPECT_EQ(placed[1].end, std::string("かたがこるはし").size());
+
+  // Mozc's word put back where the change is: the content word, whatever
+  // follows it; the other change by its whole text.
+  EXPECT_TRUE(ZenzSegmentsShow({Seg("かた|は", "方|は")}, placed[0], "方", "肩"));
+  EXPECT_FALSE(
+      ZenzSegmentsShow({Seg("かた|が", "肩|が")}, placed[0], "方", "肩"));
+  EXPECT_TRUE(ZenzSegmentsShow(mozc, placed[1], "橋", "箸"));
+  EXPECT_FALSE(ZenzSegmentsShow(zenz, placed[1], "橋", "箸"));
+  // Segments that end before the change, or split it differently.
+  EXPECT_FALSE(ZenzSegmentsShow({Seg("かたが", "方が")}, placed[1], "橋", "箸"));
+  EXPECT_FALSE(ZenzSegmentsShow({Seg("かたがこるは", "方がこるは"), Seg("し", "し")},
+                                placed[1], "橋", "箸"));
+}
+
 TEST(ZenzChangesBetweenTest, SplitOfOneSide) {
   // Mozc has 方が as one word, Zenz's conversion 肩 + が.
   EXPECT_EQ(ZenzChangesBetween({Seg("かたが", "方が")},

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace mozc::engine {
@@ -43,6 +44,32 @@ struct ZenzChange {
 std::vector<ZenzChange> ZenzChangesBetween(
     const std::vector<ZenzSegment>& mozc,
     const std::vector<ZenzSegment>& zenz);
+
+// A change with where it is: the reading [begin, end) (bytes) of the segments
+// it was found in. A content word's change has a shorter reading, at `begin`.
+struct ZenzPlacedChange {
+  ZenzChange change;
+  size_t begin = 0;
+  size_t end = 0;
+};
+
+// ZenzChangesBetween(), with where each change is.
+std::vector<ZenzPlacedChange> ZenzPlacedChangesBetween(
+    const std::vector<ZenzSegment>& mozc,
+    const std::vector<ZenzSegment>& zenz);
+
+// The changes of `placed`, without where they are.
+std::vector<ZenzChange> ZenzChangesOf(
+    const std::vector<ZenzPlacedChange>& placed);
+
+// Whether `segments`, from the start of the reading, show `surface` (one
+// side's text of `placed`) where `placed` is: the segments there cover its
+// reading exactly and read `surface`, or for a content word's change begin
+// with it. `other` is the other side's text. False where the segments end
+// before it or split its reading differently.
+bool ZenzSegmentsShow(const std::vector<ZenzSegment>& segments,
+                      const ZenzPlacedChange& placed,
+                      std::string_view surface, std::string_view other);
 
 // The changes of Zenz's that the user turned down: the user brought back
 // Mozc's text (Space with live conversion, the candidates without) and

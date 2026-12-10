@@ -328,6 +328,17 @@ class EngineConverterInterface {
     return false;
   }
 
+  // The selected candidate of each conversion segment, as
+  // ConversionForCheck's segments have the first: what a commit would commit.
+  // False when there is no conversion.
+  virtual bool GetSelectedSegments(
+      std::vector<ConversionForCheck::Segment>* segments) const {
+    if (segments != nullptr) {
+      segments->clear();
+    }
+    return false;
+  }
+
   // Check the exact visible regular candidate before persisting a pin. IDs
   // are ephemeral and may also refer to meta or command candidates.
   virtual bool CanPinCandidate(int candidate_id, absl::string_view reading,

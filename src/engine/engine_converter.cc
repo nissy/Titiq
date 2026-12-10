@@ -1990,6 +1990,33 @@ bool EngineConverter::GetConversionSegmentKeys(
   return !segment_keys->empty();
 }
 
+bool EngineConverter::GetSelectedSegments(
+    std::vector<ConversionForCheck::Segment>* segments) const {
+  if (segments == nullptr) {
+    return false;
+  }
+  segments->clear();
+  if (!CheckState(CONVERSION) || segments_.conversion_segments_size() == 0) {
+    return false;
+  }
+  for (size_t i = 0; i < segments_.conversion_segments_size();
+       i += GetSegmentSpan(i)) {
+    const converter::Candidate& candidate = GetSelectedCandidate(i);
+    ConversionForCheck::Segment segment;
+    const size_t end =
+        std::min(i + GetSegmentSpan(i), segments_.conversion_segments_size());
+    for (size_t k = i; k < end; ++k) {
+      segment.key.append(segments_.conversion_segment(k).key());
+    }
+    segment.value = candidate.value;
+    segment.content_key = candidate.content_key;
+    segment.content_value = candidate.content_value;
+    segment.reading = candidate.key;
+    segments->push_back(std::move(segment));
+  }
+  return !segments->empty();
+}
+
 bool EngineConverter::GetSelectedProperNounSpans(
     std::vector<converter::ProperNounSpan>* spans) const {
   if (spans == nullptr) {
