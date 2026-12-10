@@ -680,6 +680,23 @@ TEST_F(MozcImkInputControllerTest, TabTakesTheOfferedContinuation) {
   EXPECT_TRUE(feedback.zenz_continuation_accepted());
 }
 
+TEST_F(MozcImkInputControllerTest, TabDoesNotTakeTheContinuationUnderSecureInput) {
+  mock_client_.expectedRange = NSMakeRange(7, 0);
+  mock_client_.expectedCursor = NSMakeRect(100, 200, 0, 18);
+  OfferContinuation(@"なっております。");
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  ASSERT_TRUE(controller_.rendererCommand.has_ghost_text());
+
+  // A password field took the focus: Tab goes on as any other key, and
+  // nothing is inserted or told to the session.
+  controller_.secureEventInputStateForTest = 1;
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+  SendKeyEvent(kVK_Tab, controller_, mock_client_);
+  EXPECT_EQ(mock_client_.insertedText, nil);
+  EXPECT_FALSE(controller_.rendererCommand.has_ghost_text());
+  controller_.secureEventInputStateForTest = 0;
+}
+
 TEST_F(MozcImkInputControllerTest, TabSeenBeforeTheApplicationTakesTheOfferedContinuation) {
   // Zed and Terminal keep Tab for themselves; where macOS allows it, an
   // event tap sees the key first and asks for this.

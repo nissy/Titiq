@@ -1691,7 +1691,9 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
       // are the application's again.
       offered = [self isCaretWhereGhostTextWasOffered];
     }
-    if (offered && takes) {
+    // As with a key seen before the application, a password field never
+    // takes a continuation; the key goes on as any other.
+    if (offered && takes && ![self isSecureEventInputEnabledForContext]) {
       [self acceptGhostTextInto:sender];
       return YES;
     }
