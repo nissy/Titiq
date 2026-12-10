@@ -5,6 +5,7 @@
 #define MOZC_ENGINE_ZENZ_REJECTION_STORE_H_
 
 #include <cstddef>
+#include <cstdint>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -99,6 +100,9 @@ class ZenzRejectionStore final {
   // Removes; returns the changes that were there.
   std::vector<ZenzChange> Remove(const std::vector<ZenzChange>& changes);
   void Clear();
+  // Changes with each Clear(): what was taken out or added before it is not
+  // written back or taken out by an Undo after it.
+  uint64_t Generation();
 
  private:
   void LoadLocked();
@@ -107,6 +111,7 @@ class ZenzRejectionStore final {
   std::string path_;
   std::mutex mu_;
   bool loaded_ = false;
+  uint64_t generation_ = 0;
   // Least recently turned down first.
   std::vector<ZenzChange> entries_;
 };

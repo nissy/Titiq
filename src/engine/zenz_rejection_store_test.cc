@@ -4,6 +4,7 @@
 #include "engine/zenz_rejection_store.h"
 
 #include <atomic>
+#include <cstdint>
 #include <string>
 #include <thread>
 #include <vector>
@@ -147,6 +148,17 @@ TEST(ZenzRejectionStoreTest, AddRemoveAndKeepOnDisk) {
   }
   EXPECT_FALSE(ZenzRejectionStore(path).Contains(kata));
   EXPECT_FALSE(FileUtil::FileExists(path).ok());
+}
+
+// Only Clear() changes the generation.
+TEST(ZenzRejectionStoreTest, GenerationChangesWithClear) {
+  ZenzRejectionStore store("");
+  const uint64_t first = store.Generation();
+  store.Add({{"かた", "方", "肩"}});
+  store.Remove({{"かた", "方", "肩"}});
+  EXPECT_EQ(store.Generation(), first);
+  store.Clear();
+  EXPECT_NE(store.Generation(), first);
 }
 
 TEST(ZenzRejectionStoreTest, WritesOnlyWhenItChanges) {

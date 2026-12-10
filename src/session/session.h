@@ -417,18 +417,16 @@ class Session {
   std::optional<ZenzRejectionCandidate> zenz_rejection_reverted_;
   // Fixes (`value`, Zenz's text) not made because they were turned down.
   std::vector<ZenzRejectionCandidate> zenz_rejection_withheld_;
-  // What the last commit did to the turned-down changes, for its Undo.
-  std::vector<engine::ZenzChange> zenz_rejections_added_;
-  std::vector<engine::ZenzChange> zenz_rejections_removed_;
+  // An Undo entry was pushed since the last UpdateZenzRejections(): the
+  // commit it makes keeps what it did to the turned-down changes there.
+  bool zenz_undo_entry_pushed_ = false;
   // The changes waiting for a commit, as they were just before a partial
-  // commit (kept by KeepZenzTurnDownBeforePartialCommit()), and, once that
-  // commit is made, for its Undo, which brings the whole conversion back.
+  // commit: kept with its Undo entry (KeepZenzTurnDownBeforePartialCommit()),
+  // whose Undo brings the whole conversion back.
   struct ZenzTurnDownCandidates {
     std::optional<ZenzRejectionCandidate> reverted;
     std::vector<ZenzRejectionCandidate> withheld;
   };
-  std::optional<ZenzTurnDownCandidates> zenz_turn_down_before_commit_;
-  std::optional<ZenzTurnDownCandidates> zenz_turn_down_for_undo_;
   // The selected segments just before a commit from the conversion, while a
   // turn-down waits for the commit.
   std::vector<engine::ZenzSegment> zenz_commit_segments_;
@@ -553,6 +551,13 @@ class Session {
   struct UndoEntry {
     std::unique_ptr<ImeContext> context;
     bool revert_converter_on_undo = true;
+    // What waited for the commit, for a partial commit; nothing otherwise.
+    std::optional<ZenzTurnDownCandidates> zenz_turn_down;
+    // What the commit did to the turned-down changes, and the store's
+    // generation then (a Clear() since leaves them as they are).
+    std::vector<engine::ZenzChange> zenz_rejections_added;
+    std::vector<engine::ZenzChange> zenz_rejections_removed;
+    uint64_t zenz_rejections_generation = 0;
   };
 
   // Undo stack. *begin is the oldest, and *back is the newest.
@@ -723,8 +728,10 @@ class Session {
   // Space: the conversion is being checked).
   bool IsZenzFixUnseen() const;
   // A turn-down is kept only of a fix the user saw: when the fix was not on
-  // screen before the operation (`fix_unseen`), only while it is now.
-  void ForgetZenzTurnDownNotSeen(bool fix_unseen);
+  // screen before the operation (`fix_unseen`), only while it is now, and
+  // after a partial commit (`command` has its result) only of the rest.
+  void ForgetZenzTurnDownNotSeen(bool fix_unseen,
+                                 const mozc::commands::Command& command);
   // Takes the field's type from the context the client sent, if any.
   void NoteZenzInputField(const commands::Input& input);
   // Commits zenz_password_shown_, if any.
@@ -824,8 +831,9 @@ class Session {
   // Keeps the selected segments for UpdateZenzRejections() before a commit
   // from the conversion.
   void KeepZenzCommitSegments();
-  // Keeps the changes waiting for a commit before a partial commit, so that
-  // its Undo puts them back with the whole conversion.
+  // Keeps the changes waiting for a commit before a partial commit with its
+  // Undo entry (just pushed), so that its Undo puts them back with the whole
+  // conversion.
   void KeepZenzTurnDownBeforePartialCommit();
   // Zenz's visible live fix becomes the conversion: committing Mozc's words
   // back in its segments turns those changes down, as after Space's check.

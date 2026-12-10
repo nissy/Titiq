@@ -311,7 +311,13 @@ void ZenzRejectionStore::Clear() {
   std::lock_guard<std::mutex> lock(mu_);
   loaded_ = true;
   entries_.clear();
+  ++generation_;
   SaveLocked();
+}
+
+uint64_t ZenzRejectionStore::Generation() {
+  std::lock_guard<std::mutex> lock(mu_);
+  return generation_;
 }
 
 }  // namespace mozc::engine
