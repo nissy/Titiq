@@ -1441,31 +1441,22 @@ bool Session::SendCommand(commands::Command* command) {
       command_sequence_waits_for_reconversion_ = false;
       break;
   }
-  if (pending_zenz_live_.space) {
-    switch (session_command.type()) {
-      // Queries and the wait's own timer leave it waiting.
-      case commands::SessionCommand::NONE:
-      case commands::SessionCommand::GET_STATUS:
-      case commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION:
-      case commands::SessionCommand::RESUME_COMMAND_SEQUENCE:
-        break;
-      // These end the composition as it is shown, in kana (a click
-      // elsewhere commits what is on the screen), and the wait with it.
-      case commands::SessionCommand::REVERT:
-      case commands::SessionCommand::SUBMIT:
-      case commands::SessionCommand::RESET_CONTEXT:
-      case commands::SessionCommand::COMMIT_RAW_TEXT:
-      case commands::SessionCommand::TURN_OFF_IME:
-        CancelPendingZenzLiveCorrection();
-        break;
-      // Anything else acts on Space's conversion, as a key does: Mozc's
-      // conversion comes first.
-      default: {
-        commands::Command converted;
-        FinishZenzVerifyOnSpace(&converted, "",
-                                "zenz_verify_space_interrupted");
-        break;
-      }
+  // While Zenz checks, a command that acts on the conversion waits for the
+  // check (see SettleZenzCheck).  Space's check is dropped by the others: the
+  // kana shown is what they use.
+  if (pending_zenz_live_.pending &&
+      (live_conversion_active_ || pending_zenz_live_.space)) {
+    if (ZenzCheckWaitsForCommand(session_command.type())) {
+      SettleZenzCheck();
+    } else if (pending_zenz_live_.space &&
+               session_command.type() !=
+                   commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION &&
+               session_command.type() != commands::SessionCommand::NONE &&
+               session_command.type() !=
+                   commands::SessionCommand::GET_STATUS &&
+               session_command.type() !=
+                   commands::SessionCommand::RESUME_COMMAND_SEQUENCE) {
+      CancelPendingZenzLiveCorrection();
     }
   }
   HandlePendingDirectCommitLearningForSessionCommand(session_command.type());
@@ -1774,10 +1765,9 @@ bool Session::SendKey(commands::Command* command) {
   pending_command_sequence_key_.clear();
   command_sequence_waits_for_reconversion_ = false;
   if (pending_zenz_live_.space) {
-    // A key while Space waits for Zenz: Space's conversion comes first, as
-    // Mozc's, and the key acts on it as on any conversion.
-    commands::Command converted;
-    FinishZenzVerifyOnSpace(&converted, "", "zenz_verify_space_interrupted");
+    // A key while Space waits for Zenz acts on Space's conversion: it waits
+    // for the check (see SettleZenzCheck).
+    SettleZenzCheck();
   }
   UpdateTime();
   UpdatePreferences(command);
@@ -2638,6 +2628,13 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
 
   const commands::KeyEvent& input_key = command->input().key();
 
+  // While Zenz checks the live text, an operation on the conversion waits
+  // for the check first (see SettleZenzCheck).
+  if (live_conversion_active_ && pending_zenz_live_.pending &&
+      ZenzCheckWaitsForKey(key_command, input_key)) {
+    SettleZenzCheck();
+  }
+
   ZenzDebugOutput(absl::StrCat(
       "[zenz] SendKeyConversionState"
       " key_command=", static_cast<int>(key_command),
@@ -2692,11 +2689,6 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
         key_command == keymap::ConversionState::CANCEL &&
         !specialized_override) {
       return Backspace(command);
-    }
-
-    // Enter while Zenz checks the live text waits for the check first.
-    if (key_command == keymap::ConversionState::COMMIT) {
-      SettleHeldZenzCheckBeforeCommit();
     }
 
     // If a zenz correction is visible, Enter should commit the zenz value
@@ -2773,6 +2765,11 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
     // zenz layer exists, plain Space is consumed above to peel off that layer first.
     if (key_command != keymap::ConversionState::INSERT_CHARACTER) {
       if (key_command != keymap::ConversionState::COMMIT) {
+        // Moving among the segments and candidates, or committing the first
+        // segment, works on the checked text: the fix shown is kept.
+        if (ZenzCheckWaitsForKey(key_command, input_key)) {
+          PromoteVisibleZenzFixToConversion();
+        }
         ClearZenzLiveCorrectionState();
       }
       live_conversion_active_ = false;
@@ -3152,21 +3149,9 @@ bool Session::ConvertReverse(commands::Command* command) {
   if (MaybeStartZenzVerifyOnSpace(
           command, context_->converter().conversion_preferences(),
           /*show_candidate_window=*/true, /*reconversion=*/true)) {
-    const absl::Time deadline =
-        absl::Now() + absl::Milliseconds(kZenzVerifyOnSpaceWaitMsec);
-    while (pending_zenz_live_.pending) {
-      if (zenz_live_corrector_ != nullptr && pending_zenz_live_.submitted) {
-        zenz_live_corrector_->WaitForResult(pending_zenz_live_.generation,
-                                            deadline);
-      }
-      command->clear_output();
-      AdvancePendingZenzLiveCorrection(command,
-                                       /*refresh_output_on_submit=*/false);
-      if (pending_zenz_live_.pending && absl::Now() >= deadline) {
-        command->clear_output();
-        FinishZenzVerifyOnSpace(command, "", "zenz_verify_space_timeout");
-      }
-    }
+    // FinishZenzVerifyOnSpace() gives the output: the conversion, or the
+    // selection left as it is.
+    SettleZenzCheck(command);
     return true;
   }
   // start conversion here, with the text before the selection as on Space.
@@ -6311,15 +6296,6 @@ bool Session::InsertCharacter(commands::Command* command) {
 
   command->mutable_output()->set_consumed(true);
 
-  // Shift+letter commits the text first.  While Zenz checks it, wait for the
-  // check as Enter does, so that the text committed is the one that would be
-  // shown, not Mozc's text that has not been shown yet.
-  if (live_conversion_active_ && held_live_conversion_display_.has_value() &&
-      ShouldCommitLiveConversionBeforeShiftAsciiInput(
-          context_->GetConfig(), context_->composer(), key)) {
-    SettleHeldZenzCheckBeforeCommit();
-  }
-
   const bool was_live_conversion = live_conversion_active_;
 
   // Preserve the visible zenz correction before editing cancels the temporary
@@ -6902,43 +6878,137 @@ bool Session::CommitInternal(commands::Command* command,
   return true;
 }
 
-void Session::SettleHeldZenzCheckBeforeCommit() {
-  if (!held_live_conversion_display_.has_value() ||
-      !pending_zenz_live_.pending) {
+void Session::SettleZenzCheck(commands::Command* shown) {
+  if (!pending_zenz_live_.pending) {
     return;
   }
-  // The commit waits for the check, as the display does: at most until the
-  // held display would give way to Mozc's text.
-  const absl::Duration left =
-      absl::Milliseconds(kZenzLiveHoldMaxMsec) -
-      (Clock::GetAbslTime() - held_live_conversion_display_->since);
+  const bool space = pending_zenz_live_.space;
+  // At most until the check would give way anyway: Space's wait, or the
+  // held display's limit (from when the display was held).
+  const absl::Time from = !space && held_live_conversion_display_.has_value()
+                              ? held_live_conversion_display_->since
+                              : pending_zenz_live_.issued_at;
+  const absl::Duration limit = absl::Milliseconds(
+      space ? kZenzVerifyOnSpaceWaitMsec : kZenzLiveHoldMaxMsec);
   const absl::Time deadline =
-      absl::Now() + std::max(left, absl::ZeroDuration());
-  ZenzDebugOutput("[zenz] commit waits for the check");
-  while (held_live_conversion_display_.has_value() &&
-         pending_zenz_live_.pending) {
+      absl::Now() +
+      std::max(limit - (Clock::GetAbslTime() - from), absl::ZeroDuration());
+  ZenzDebugOutput("[zenz] the operation waits for the check");
+  while (pending_zenz_live_.pending) {
     if (zenz_live_corrector_ != nullptr && pending_zenz_live_.submitted) {
       zenz_live_corrector_->WaitForResult(pending_zenz_live_.generation,
                                           deadline);
     }
     commands::Command scratch;
-    AdvancePendingZenzLiveCorrection(&scratch,
+    commands::Command* const output = shown != nullptr ? shown : &scratch;
+    output->clear_output();
+    AdvancePendingZenzLiveCorrection(output,
                                      /*refresh_output_on_submit=*/false);
-    if (held_live_conversion_display_.has_value() &&
-        pending_zenz_live_.pending && absl::Now() >= deadline) {
-      ZenzDebugOutput("[zenz] commit waited too long: Mozc's text");
-      CancelPendingZenzLiveCorrection();
-      commands::Command stopped;
-      OutputCurrentLiveConversionAfterZenzStop(&stopped,
-                                               "zenz_hold_timeout_on_commit");
+    if (pending_zenz_live_.pending && absl::Now() >= deadline) {
+      ZenzDebugOutput("[zenz] waited too long: Mozc's text");
+      output->clear_output();
+      if (pending_zenz_live_.space) {
+        FinishZenzVerifyOnSpace(output, "", "zenz_verify_space_timeout");
+      } else {
+        CancelPendingZenzLiveCorrection();
+        OutputCurrentLiveConversionAfterZenzStop(output,
+                                                 "zenz_hold_timeout_on_commit");
+      }
       break;
     }
   }
   held_live_conversion_display_.reset();
 }
 
+bool Session::ZenzCheckWaitsForCommand(
+    const commands::SessionCommand::CommandType type) {
+  switch (type) {
+    // Queries and the check's own timer.
+    case commands::SessionCommand::NONE:
+    case commands::SessionCommand::GET_STATUS:
+    case commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION:
+    case commands::SessionCommand::RESUME_COMMAND_SEQUENCE:
+    // These drop the composition, or commit what was typed as it is: the
+    // conversion is not used.
+    case commands::SessionCommand::REVERT:
+    case commands::SessionCommand::RESET_CONTEXT:
+    case commands::SessionCommand::COMMIT_RAW_TEXT:
+    // The user picks from the list shown: that is what is used.
+    case commands::SessionCommand::SELECT_CANDIDATE:
+    case commands::SessionCommand::HIGHLIGHT_CANDIDATE:
+    case commands::SessionCommand::SUBMIT_CANDIDATE:
+      return false;
+    // Everything else acts on the conversion: commit (SUBMIT, also when the
+    // app loses focus), IME off, the cursor, and so on.
+    default:
+      return true;
+  }
+}
+
+bool Session::ZenzCheckWaitsForKey(
+    const keymap::ConversionState::Commands key_command,
+    const commands::KeyEvent& key) const {
+  switch (key_command) {
+    // Commits the conversion, all or its first segment.
+    case keymap::ConversionState::COMMIT:
+    case keymap::ConversionState::COMMIT_SEGMENT:
+    case keymap::ConversionState::IME_OFF:
+    case keymap::ConversionState::INSERT_SPACE:
+    case keymap::ConversionState::INSERT_ALTERNATE_SPACE:
+    case keymap::ConversionState::INSERT_HALF_SPACE:
+    case keymap::ConversionState::INSERT_FULL_SPACE:
+    // Moves among the segments and the candidates of the conversion.
+    case keymap::ConversionState::SEGMENT_FOCUS_LEFT:
+    case keymap::ConversionState::SEGMENT_FOCUS_RIGHT:
+    case keymap::ConversionState::SEGMENT_FOCUS_FIRST:
+    case keymap::ConversionState::SEGMENT_FOCUS_LAST:
+    case keymap::ConversionState::SEGMENT_WIDTH_EXPAND:
+    case keymap::ConversionState::SEGMENT_WIDTH_SHRINK:
+    case keymap::ConversionState::CONVERT_NEXT_PAGE:
+    case keymap::ConversionState::CONVERT_PREV_PAGE:
+    case keymap::ConversionState::CONVERT_PREV:
+      return true;
+    // Space brings back Mozc's conversion: the check is not waited for, as
+    // the fix it would give is not shown.  Other keys (arrows) move.
+    case keymap::ConversionState::CONVERT_NEXT:
+      return !IsPureSpaceKey(key);
+    // Shift+letter commits the text first (where it is set to).
+    case keymap::ConversionState::INSERT_CHARACTER:
+      return ShouldCommitLiveConversionBeforeShiftAsciiInput(
+          context_->GetConfig(), context_->composer(), key);
+    // The rest change the reading (letters, Backspace) or leave the
+    // conversion (Escape, Tab's prediction, the kana forms of the reading).
+    default:
+      return false;
+  }
+}
+
+bool Session::PromoteVisibleZenzFixToConversion() {
+  if (!HasVisibleZenzLiveCorrection() || zenz_live_value_.empty()) {
+    return false;
+  }
+  SurfacePrefixConstraint constraint;
+  constraint.prefix = zenz_live_value_;
+  SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
+  const bool converted =
+      context_->mutable_converter()->ConvertWithSurfacePrefix(
+          context_->composer(), context_->client_context(),
+          context_->converter().conversion_preferences(), constraint,
+          &outcome);
+  ZenzDebugOutput(absl::StrCat(
+      "[zenz] fix kept for the conversion applied=",
+      ZenzBool(converted && outcome == SurfacePrefixOutcome::kApplied)));
+  if (converted && outcome == SurfacePrefixOutcome::kApplied) {
+    return true;
+  }
+  // Mozc cannot write the fix: its own conversion, as before.
+  context_->mutable_converter()->Convert(
+      context_->composer(), context_->client_context(),
+      context_->converter().conversion_preferences());
+  return false;
+}
+
 bool Session::Commit(commands::Command* command) {
-  SettleHeldZenzCheckBeforeCommit();
   if (CommitZenzLiveCorrectionResult(command)) {
     return true;
   }

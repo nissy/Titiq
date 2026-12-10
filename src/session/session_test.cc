@@ -20250,7 +20250,7 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceKeyWhileWaitingActsOnConversion) {
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
 }
 
-TEST_F(SessionTest, ZenzVerifyOnSpaceSubmitWhileWaitingEndsTheWait) {
+TEST_F(SessionTest, ZenzVerifyOnSpaceSubmitWhileWaitingCommitsTheConversion) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
   Session session(engine);
@@ -20277,13 +20277,14 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceSubmitWhileWaitingEndsTheWait) {
   ASSERT_TRUE(command.output().has_callback());
   const commands::SessionCommand waiting =
       command.output().callback().session_command();
-  // A click elsewhere commits what is shown, the kana, and ends the wait.
+  // A click elsewhere commits Space's conversion, as with live conversion
+  // on: it waits for the check (Mozc's text stands here) and commits it.
   command.Clear();
   command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
   command.mutable_input()->mutable_command()->set_type(
       commands::SessionCommand::SUBMIT);
   ASSERT_TRUE(session.SendCommand(&command));
-  EXPECT_EQ(command.output().result().value(), "あいうえお");
+  EXPECT_EQ(command.output().result().value(), "藍上尾");
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
   // The late callback changes nothing and asks for no other.
   command.Clear();
@@ -20336,6 +20337,155 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceOtherCommandWhileWaitingActsOnConversion) {
       commands::KeyEvent::ENTER);
   ASSERT_TRUE(session.SendKey(&command));
   EXPECT_EQ(command.output().result().value(), "藍上尾");
+}
+
+// While Zenz checks, an operation that acts on the conversion waits for the
+// check; one that changes the reading or leaves the conversion acts on what
+// is shown.  The same rule with live conversion on (the live text is being
+// checked) and off (Space's conversion is being checked).  Mozc writes
+// あいうえお; Zenz fixes it to 愛うえお.
+TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
+  enum class Check { kNone, kLive, kSpace };
+  enum class Op {
+    kEnter,
+    kImeOffKey,
+    kRightArrow,
+    kEscape,
+    kBackspace,
+    kLetter,
+    kSubmitCommand,     // A click elsewhere, the app losing focus.
+    kTurnOffCommand,    // The IME turned off from the menu.
+    kRevertCommand,
+  };
+  struct Want {
+    // The text committed, or empty.
+    const char* committed;
+    // The text shown afterwards, or empty.
+    const char* shown;
+  };
+  struct Case {
+    Check check;
+    Op op;
+    Want want;
+  };
+  const Case kCases[] = {
+      // Live conversion on, while the live text is checked.
+      {Check::kLive, Op::kEnter, {"愛うえお", ""}},
+      {Check::kLive, Op::kImeOffKey, {"愛うえお", ""}},
+      {Check::kLive, Op::kSubmitCommand, {"愛うえお", ""}},
+      {Check::kLive, Op::kTurnOffCommand, {"愛うえお", ""}},
+      {Check::kLive, Op::kRightArrow, {"", "愛うえお"}},
+      {Check::kLive, Op::kEscape, {"", "あいうえお"}},
+      {Check::kLive, Op::kLetter, {"", ""}},
+      // Live conversion off, while Space's conversion is checked.
+      {Check::kSpace, Op::kEnter, {"愛うえお", ""}},
+      {Check::kSpace, Op::kImeOffKey, {"愛うえお", ""}},
+      {Check::kSpace, Op::kSubmitCommand, {"愛うえお", ""}},
+      {Check::kSpace, Op::kTurnOffCommand, {"愛うえお", ""}},
+      {Check::kSpace, Op::kRightArrow, {"", "愛うえお"}},
+      {Check::kSpace, Op::kEscape, {"", "あいうえお"}},
+      {Check::kSpace, Op::kBackspace, {"", "あいうえお"}},
+      {Check::kSpace, Op::kLetter, {"愛うえお", ""}},
+      {Check::kSpace, Op::kRevertCommand, {"", ""}},
+  };
+  for (const Case& test_case : kCases) {
+    SCOPED_TRACE(absl::StrCat("check=", static_cast<int>(test_case.check),
+                              " op=", static_cast<int>(test_case.op)));
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter =
+        CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer session_peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    const bool live = test_case.check == Check::kLive;
+    config.set_use_live_conversion(live);
+    config.set_use_zenz_live_correction(true);
+    session.SetConfig(config);
+    Segments mozc;
+    SetAiueo(&mozc);
+    mozc.mutable_conversion_segment(0)->mutable_candidate(0)->content_value =
+        "あいうえお";
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+    EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+        .WillRepeatedly([](const ConversionRequest&,
+                           const SurfacePrefixConstraint&, Segments* segments,
+                           SurfacePrefixOutcome* outcome) {
+          segments->clear_conversion_segments();
+          Segment* segment = segments->add_segment();
+          segment->set_key("あいうえお");
+          converter::Candidate* candidate = segment->add_candidate();
+          candidate->key = candidate->content_key = "あいうえお";
+          candidate->value = candidate->content_value = "愛うえお";
+          *outcome = SurfacePrefixOutcome::kApplied;
+          return true;
+        });
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+        std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+    commands::Command command;
+    InsertCharacterChars("aiueo", &session, &command);
+    if (test_case.check == Check::kSpace) {
+      command.Clear();
+      ASSERT_TRUE(session.Convert(&command));
+    }
+    ASSERT_TRUE(session_peer.pending_zenz_live_().pending);
+
+    command.Clear();
+    auto send_key = [&](commands::KeyEvent::SpecialKey key) {
+      command.mutable_input()->set_type(commands::Input::SEND_KEY);
+      command.mutable_input()->mutable_key()->set_special_key(key);
+      return session.SendKey(&command);
+    };
+    auto send_command = [&](commands::SessionCommand::CommandType type) {
+      command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+      command.mutable_input()->mutable_command()->set_type(type);
+      return session.SendCommand(&command);
+    };
+    switch (test_case.op) {
+      case Op::kEnter:
+        ASSERT_TRUE(send_key(commands::KeyEvent::ENTER));
+        break;
+      case Op::kImeOffKey:
+        ASSERT_TRUE(send_key(commands::KeyEvent::OFF));
+        break;
+      case Op::kRightArrow:
+        ASSERT_TRUE(send_key(commands::KeyEvent::RIGHT));
+        break;
+      case Op::kEscape:
+        ASSERT_TRUE(send_key(commands::KeyEvent::ESCAPE));
+        break;
+      case Op::kBackspace:
+        ASSERT_TRUE(send_key(commands::KeyEvent::BACKSPACE));
+        break;
+      case Op::kLetter:
+        command.mutable_input()->set_type(commands::Input::SEND_KEY);
+        command.mutable_input()->mutable_key()->set_key_code('k');
+        ASSERT_TRUE(session.SendKey(&command));
+        break;
+      case Op::kSubmitCommand:
+        ASSERT_TRUE(send_command(commands::SessionCommand::SUBMIT));
+        break;
+      case Op::kTurnOffCommand:
+        ASSERT_TRUE(send_command(commands::SessionCommand::TURN_OFF_IME));
+        break;
+      case Op::kRevertCommand:
+        ASSERT_TRUE(send_command(commands::SessionCommand::REVERT));
+        break;
+    }
+    EXPECT_EQ(command.output().result().value(), test_case.want.committed);
+    if (test_case.want.shown[0] != '\0') {
+      ASSERT_TRUE(command.output().has_preedit());
+      std::string shown;
+      for (const auto& segment : command.output().preedit().segment()) {
+        shown += segment.value();
+      }
+      EXPECT_EQ(shown, test_case.want.shown);
+    }
+  }
 }
 
 TEST_F(SessionTest, ZenzVerifyOnSpaceIsNotUsedInPasswordFields) {

@@ -645,9 +645,27 @@ class Session {
       absl::string_view value) const;
   static size_t SpansValueLength(
       const std::vector<StablePresentationSpan>& spans);
-  // A commit while Zenz checks the live text waits for the check (at most
-  // until the held display would give way) and commits what it shows.
-  void SettleHeldZenzCheckBeforeCommit();
+  // While Zenz checks, an operation that acts on the conversion waits for
+  // the check, and one that changes the reading acts on what is shown.  The
+  // same rule for live conversion on and off; decided where keys and
+  // commands come in, before they are handled:
+  //   SendCommand: ZenzCheckWaitsForCommand()
+  //   SendKey with Space's check (live conversion off): every key, since
+  //     every key acts on Space's conversion
+  //   SendKeyConversionState (live conversion on): ZenzCheckWaitsForKey()
+  // The wait is at most the check's own limit (Space's 80 ms, the held
+  // display's 300 ms); then what Zenz answered is shown, or Mozc's text.
+  // `shown`, when given, gets the output of the check's end (what is shown
+  // then); otherwise it is dropped, for the operation's own output.
+  void SettleZenzCheck(commands::Command* shown = nullptr);
+  static bool ZenzCheckWaitsForCommand(
+      commands::SessionCommand::CommandType type);
+  bool ZenzCheckWaitsForKey(keymap::ConversionState::Commands key_command,
+                            const commands::KeyEvent& key) const;
+  // Makes the converter hold Zenz's visible fix, so that moving among the
+  // segments and candidates works on the checked text.  False when Mozc
+  // cannot write the fix (then Mozc's conversion is used, as before).
+  bool PromoteVisibleZenzFixToConversion();
   // Waits for the running check's answer until `wait_end`; true when it is
   // there.
   bool WaitForZenzCheckAnswer(absl::Time wait_end);
