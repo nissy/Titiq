@@ -244,6 +244,9 @@ constexpr uint32_t kZenzVerifyOnSpacePollMsec = 4;
 constexpr uint32_t kZenzCheckAnswerWaitMsec = 10;
 // Continuation prediction's request: the writing of a few words.
 constexpr uint32_t kZenzContinuationTimeoutMsec = 180;
+// A scorer that does not answer checks is asked again after this long: it is
+// an old one still running, and it is replaced when the new one starts.
+constexpr absl::Duration kZenzVerifyUnsupportedRetry = absl::Minutes(1);
 constexpr uint32_t kDefaultZenzLiveCorrectionMinKeyLength = 2;
 
 
@@ -3155,6 +3158,35 @@ void Session::SetTable(std::shared_ptr<const composer::Table> table) {
 void Session::SetConfig(std::shared_ptr<const config::Config> config) {
   DCHECK(config);
   ClearUndoContext();
+  const config::Config& old_config = context_->GetConfig();
+  const bool zenz_turned_off =
+      old_config.use_zenz_live_correction() &&
+      !config->use_zenz_live_correction();
+  const bool zenz_switch_changed =
+      old_config.use_zenz_live_correction() !=
+          config->use_zenz_live_correction() ||
+      old_config.use_live_conversion() != config->use_live_conversion();
+  if (zenz_switch_changed) {
+    // A check asked under the old setting is not for the new one: its answer
+    // is dropped, and a fix on screen gives way to Mozc's text, shown from
+    // the next command. A check of Space's waits no more: the reading stays
+    // and the next Space converts it.
+    if (live_conversion_active_ && !config->use_live_conversion()) {
+      CancelLiveConversionForEditing();
+      ClearLiveConversionState();
+    }
+    CancelPendingZenzLiveCorrection();
+    ClearZenzLiveCorrectionState();
+    zenz_continuation_predictor_.reset();
+    zenz_offered_text_.clear();
+    zenz_offered_continuation_.clear();
+  }
+  if (zenz_turned_off) {
+    // Nothing Zenz offered is turned down while Zenz is off.
+    zenz_rejection_reverted_.reset();
+    zenz_rejection_withheld_.clear();
+    zenz_turn_down_before_commit_.reset();
+  }
   if (config->use_auto_conversion() || suppress_live_conversion_) {
     // Keep the shared user config unchanged. Also protect callers that
     // supply a Config directly instead of using ConfigHandler's normalization.
@@ -4895,7 +4927,7 @@ bool Session::MaybeScheduleZenzLiveCorrection(commands::Command* command) {
     return false;
   }
 
-  if (zenz_verify_unsupported_) {
+  if (IsZenzVerifyUnsupported()) {
     SetZenzNotSentReason("zenz_verify_unsupported", command);
     return false;
   }
@@ -5271,6 +5303,20 @@ bool Session::OutputCurrentLiveConversionAfterZenzStop(
   return true;
 }
 
+bool Session::IsZenzVerifyUnsupported() {
+  if (!zenz_verify_unsupported_) {
+    return false;
+  }
+  if (Clock::GetAbslTime() - zenz_verify_unsupported_since_ <
+      kZenzVerifyUnsupportedRetry) {
+    return true;
+  }
+  // Asked again with a new client: the old one remembers the old scorer.
+  zenz_verify_unsupported_ = false;
+  zenz_live_corrector_.reset();
+  return false;
+}
+
 ZenzLiveCorrector* Session::EnsureZenzLiveCorrector() {
   if (zenz_live_corrector_ == nullptr) {
     zenz_live_corrector_ =
@@ -5604,6 +5650,9 @@ bool Session::RecordZenzContinuationFeedback(commands::Command* command) {
   const std::string continuation = std::move(zenz_offered_continuation_);
   zenz_offered_text_.clear();
   zenz_offered_continuation_.clear();
+  // The continuation went in without Mozc: the undo of the last commit would
+  // now delete the end of the continuation instead.
+  ClearUndoContext();
   // Taking or declining is the user's own word about this continuation, so
   // it is kept whatever the switches for the corrections' statistics say.
   // Nothing is kept of private input.
@@ -5740,6 +5789,7 @@ bool Session::AdvancePendingZenzLiveCorrection(
 
     if (!response->ok && response->debug == "socket_verify_unsupported") {
       zenz_verify_unsupported_ = true;
+      zenz_verify_unsupported_since_ = Clock::GetAbslTime();
       if (pending_zenz_live_.space) {
         return FinishZenzVerifyOnSpace(command, "",
                                        "socket_verify_unsupported");
@@ -5833,7 +5883,7 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   const config::Config& config = context_->GetConfig();
   if (!config.use_zenz_live_correction() ||
       (config.use_live_conversion() && !reconversion) ||
-      zenz_verify_unsupported_) {
+      IsZenzVerifyUnsupported()) {
     return false;
   }
   if (context_->state() != ImeContext::COMPOSITION) {

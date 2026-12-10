@@ -483,8 +483,9 @@ class Session {
   };
 
   uint32_t zenz_live_generation_ = 0;
-  // The scorer said it does not answer checks.
+  // The scorer said it does not answer checks, and when.
   bool zenz_verify_unsupported_ = false;
+  absl::Time zenz_verify_unsupported_since_;
   // The client said the input is a password's: the Mac does under Secure
   // Event Input.  Taken from the last command that sent a context.
   bool zenz_password_input_ = false;
@@ -819,6 +820,9 @@ class Session {
   // back in its segments turns those changes down, as after Space's check.
   void KeepZenzLiveFixForTurnDown();
   bool RecordZenzContinuationFeedback(mozc::commands::Command* command);
+  // Whether the scorer is known not to answer checks. Asked again after a
+  // while, as the scorer may have been replaced.
+  bool IsZenzVerifyUnsupported();
   // Shows Zenz's fix `zenz_value` of the live text, which passed
   // CheckZenzFix(); `reading_correction_offsets` from it.
   bool ShowZenzLiveFix(std::string zenz_value,

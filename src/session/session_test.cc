@@ -151,6 +151,8 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_VARIABLE(zenz_live_corrector_);
   PEER_VARIABLE(pending_zenz_live_);
   PEER_VARIABLE(zenz_verify_unsupported_);
+  PEER_VARIABLE(zenz_verify_unsupported_since_);
+  PEER_VARIABLE(zenz_turn_down_before_commit_);
   PEER_VARIABLE(settled_zenz_check_output_);
   PEER_VARIABLE(zenz_continuation_predictor_);
   PEER_METHOD(SettleZenzCheck);
@@ -21201,6 +21203,31 @@ TEST_F(SessionTest, ZenzDoesNothingInPasswordContext) {
   engine::ZenzRejectionStore::Instance().Clear();
 }
 
+// A continuation taken or declined went in without Mozc: the undo of the last
+// commit would delete the end of the continuation instead, so it is dropped.
+TEST_F(SessionTest, ZenzContinuationFeedbackDropsTheUndoOfTheLastCommit) {
+  for (const bool accepted : {true, false}) {
+    SCOPED_TRACE(accepted);
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter =
+        CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer session_peer(session);
+    InitSessionToPrecomposition(&session);
+    SetUndoContext(&session, converter.get());
+    ASSERT_FALSE(session_peer.undo_contexts_().empty());
+
+    commands::Command command;
+    SetSendCommandCommand(commands::SessionCommand::ZENZ_CONTINUATION_FEEDBACK,
+                          &command);
+    command.mutable_input()->mutable_command()->set_zenz_continuation_accepted(
+        accepted);
+    ASSERT_TRUE(session.SendCommand(&command));
+    EXPECT_TRUE(session_peer.undo_contexts_().empty());
+    EXPECT_TRUE(TryUndoAndAssertDoNothing(&session));
+  }
+}
+
 // A check begun before the client says the field is a password's is dropped.
 TEST_F(SessionTest, ZenzCheckDroppedWhenContextBecomesPassword) {
   MockEngine engine;
@@ -21249,6 +21276,155 @@ TEST_F(SessionTest, ZenzCheckDroppedWhenContextBecomesPassword) {
       commands::Context::PASSWORD);
   ASSERT_TRUE(session.SendKey(&command));
   EXPECT_EQ(command.output().result().value(), "あいうえお");
+  EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
+}
+
+// Zenz or live conversion turned off while Zenz checks: the answer is not
+// shown, a fix on screen gives way to Mozc's text, and nothing Zenz offered
+// is turned down.
+TEST_F(SessionTest, ZenzCheckDroppedWhenTheSettingIsTurnedOff) {
+  enum class Turn { kZenzOffWhileChecking, kZenzOffAfterTheFix, kLiveOff };
+  for (const Turn turn : {Turn::kZenzOffWhileChecking,
+                          Turn::kZenzOffAfterTheFix, Turn::kLiveOff}) {
+    SCOPED_TRACE(static_cast<int>(turn));
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter =
+        CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer session_peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_live_conversion(true);
+    config.set_use_zenz_live_correction(true);
+    config.set_use_zenz_continuation_prediction(true);
+    session.SetConfig(config);
+    Segments mozc;
+    SetAiueo(&mozc);
+    mozc.mutable_conversion_segment(0)->mutable_candidate(0)->content_value =
+        "あいうえお";
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+    EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+        .WillRepeatedly([](const ConversionRequest&,
+                           const SurfacePrefixConstraint&, Segments* segments,
+                           SurfacePrefixOutcome* outcome) {
+          segments->clear_conversion_segments();
+          Segment* segment = segments->add_segment();
+          segment->set_key("あいうえお");
+          converter::Candidate* candidate = segment->add_candidate();
+          candidate->key = candidate->content_key = "あいうえお";
+          candidate->value = candidate->content_value = "愛うえお";
+          *outcome = SurfacePrefixOutcome::kApplied;
+          return true;
+        });
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+        std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+    commands::Command command;
+    InsertCharacterChars("aiueo", &session, &command);
+    ASSERT_TRUE(session_peer.pending_zenz_live_().pending);
+    if (turn == Turn::kZenzOffAfterTheFix) {
+      for (int i = 0; i < 100 && command.output().has_callback(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        const commands::SessionCommand next =
+            command.output().callback().session_command();
+        ASSERT_TRUE(SendZenzSessionCallback(&session, next, &command));
+      }
+      ASSERT_EQ(session_peer.zenz_live_value_(), "愛うえお");
+      session_peer.zenz_rejection_reverted_().emplace();
+      session_peer.zenz_rejection_withheld_().emplace_back();
+    }
+    ASSERT_TRUE(command.output().has_callback() ||
+                turn == Turn::kZenzOffAfterTheFix);
+    const commands::SessionCommand old_callback =
+        command.output().callback().session_command();
+
+    if (turn == Turn::kLiveOff) {
+      config.set_use_live_conversion(false);
+    } else {
+      config.set_use_zenz_live_correction(false);
+    }
+    session.SetConfig(config);
+    EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
+    EXPECT_TRUE(session_peer.zenz_live_value_().empty());
+    EXPECT_EQ(session_peer.zenz_continuation_predictor_(), nullptr);
+    if (turn == Turn::kZenzOffAfterTheFix) {
+      EXPECT_FALSE(session_peer.zenz_rejection_reverted_().has_value());
+      EXPECT_TRUE(session_peer.zenz_rejection_withheld_().empty());
+      EXPECT_FALSE(session_peer.zenz_turn_down_before_commit_().has_value());
+    }
+    if (turn == Turn::kLiveOff) {
+      EXPECT_FALSE(session_peer.live_conversion_active_());
+      EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
+      continue;
+    }
+
+    // The old check's answer, if it still comes, shows Mozc's text.
+    if (turn == Turn::kZenzOffWhileChecking) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      ASSERT_TRUE(SendZenzSessionCallback(&session, old_callback, &command));
+      EXPECT_FALSE(command.output().has_callback());
+    } else {
+      ASSERT_TRUE(SendCommand(commands::SessionCommand::GET_STATUS, &session,
+                              &command));
+    }
+    EXPECT_TRUE(session_peer.zenz_live_value_().empty());
+    command.Clear();
+    command.mutable_input()->set_type(commands::Input::SEND_KEY);
+    command.mutable_input()->mutable_key()->set_special_key(
+        commands::KeyEvent::ENTER);
+    ASSERT_TRUE(session.SendKey(&command));
+    EXPECT_EQ(command.output().result().value(), "あいうえお");
+  }
+}
+
+// Turned off while Space waits for Zenz's check, the check is dropped and the
+// reading stays for the next Space.
+TEST_F(SessionTest, ZenzVerifyOnSpaceDroppedWhenZenzIsTurnedOff) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+
+  commands::Command command;
+  InsertCharacterChars("aiueo", &session, &command);
+  Segments mozc;
+  SetAiueo(&mozc);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+  EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+      .Times(0);
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  ASSERT_TRUE(session_peer.pending_zenz_live_().space);
+  ASSERT_TRUE(command.output().has_callback());
+  const commands::SessionCommand old_callback =
+      command.output().callback().session_command();
+
+  config.set_use_zenz_live_correction(false);
+  session.SetConfig(config);
+  EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  ASSERT_TRUE(SendZenzSessionCallback(&session, old_callback, &command));
+  EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
+  EXPECT_FALSE(command.output().has_callback());
+
+  // The next Space converts with Mozc alone.
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
 }
 
@@ -21832,6 +22008,40 @@ TEST_F(SessionTest, ZenzCheckWaitEndsAtItsLimit) {
   EXPECT_LE(absl::Now() - began, absl::Milliseconds(1000));
   EXPECT_EQ(command.output().result().value(), "あいうえお");
   EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
+}
+
+// A scorer that did not answer checks is asked again after a while, with a
+// new client: the old scorer may have been replaced.
+TEST_F(SessionTest, ZenzVerifyUnsupportedIsAskedAgainLater) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+  SetLongLiveConversion(&session_peer, 1);
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+  // Just now: not asked.
+  session_peer.zenz_verify_unsupported_() = true;
+  session_peer.zenz_verify_unsupported_since_() = absl::Now();
+  commands::Command command;
+  EXPECT_FALSE(session_peer.MaybeScheduleZenzLiveCorrection(&command));
+  EXPECT_NE(session_peer.zenz_live_corrector_(), nullptr);
+
+  // A while ago: asked again, and the old client is let go.
+  session_peer.zenz_verify_unsupported_since_() =
+      absl::Now() - absl::Minutes(2);
+  command.Clear();
+  EXPECT_TRUE(session_peer.MaybeScheduleZenzLiveCorrection(&command));
+  EXPECT_FALSE(session_peer.zenz_verify_unsupported_());
+  EXPECT_TRUE(session_peer.pending_zenz_live_().pending);
 }
 
 TEST_F(SessionTest, ZenzVerifyOnSpaceIsNotUsedInPasswordFields) {
