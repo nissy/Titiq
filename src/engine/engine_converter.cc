@@ -541,6 +541,8 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
       selected.value_offset += result.value.size();
       result.proper_nouns.push_back(std::move(selected));
     }
+    result.segments.push_back({std::string(segment.key()), top.value,
+                               top.content_key, top.content_value});
     key_offset += top.key.size();
     absl::StrAppend(&result.value, top.value);
     chars += length;

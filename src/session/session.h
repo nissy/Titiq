@@ -445,8 +445,8 @@ class Session {
   };
   // Space brought back Mozc's text (`value`) from Zenz's fix.
   std::optional<ZenzRejectionCandidate> zenz_rejection_reverted_;
-  // A fix (`value`, Zenz's text) not shown because it was turned down.
-  std::optional<ZenzRejectionCandidate> zenz_rejection_withheld_;
+  // Fixes (`value`, Zenz's text) not made because they were turned down.
+  std::vector<ZenzRejectionCandidate> zenz_rejection_withheld_;
   // What the last commit did to the turned-down changes, for its Undo.
   std::vector<engine::ZenzChange> zenz_rejections_added_;
   std::vector<engine::ZenzChange> zenz_rejections_removed_;
@@ -492,12 +492,25 @@ class Session {
     // the check ends, then the conversion (fixed or Mozc's) is shown.
     bool space = false;
     bool space_show_candidate_window = false;
+    // The segments of each sentence the check went through, Mozc's first:
+    // a fix's changes are between them.
+    std::vector<std::pair<std::string, std::vector<engine::ZenzSegment>>>
+        sentence_segments;
+    // Fixes not made because the user turned them down.
+    std::vector<ZenzRejectionCandidate> withheld;
   };
 
   uint32_t zenz_live_generation_ = 0;
   // The scorer said it does not answer checks.
   bool zenz_verify_unsupported_ = false;
   PendingZenzLiveCorrection pending_zenz_live_;
+
+  // Whether a fix's conversion may be taken: not if it makes a change the
+  // user turned down (that is kept for the commit to decide on). Keeps its
+  // segments when it may.
+  bool TakeZenzFixUnlessTurnedDown(absl::string_view sentence,
+                                   const engine::ConversionForCheck& converted,
+                                   PendingZenzLiveCorrection* pending) const;
 
   struct PendingDirectCommitLearning {
     bool pending = false;
@@ -519,6 +532,8 @@ class Session {
   std::string zenz_live_display_key_;
   std::string zenz_live_value_;
   std::string zenz_live_mozc_value_;
+  // Zenz's changes to Mozc's text shown.
+  std::vector<engine::ZenzChange> zenz_live_changes_;
   commands::Preedit zenz_live_preedit_output_;
   // Corrections kept by the visible Zenz result, and their byte offsets in
   // zenz_live_value_.

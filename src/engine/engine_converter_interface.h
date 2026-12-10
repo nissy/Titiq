@@ -63,6 +63,15 @@ struct ConversionForCheck {
   // The system dictionary's proper nouns in the first candidates, with their
   // offsets (bytes) in the reading and in `value`.
   std::vector<converter::ProperNounSpan> proper_nouns;
+  // Each conversion segment's reading and first candidate, and of them the
+  // content word's.
+  struct Segment {
+    std::string key;
+    std::string value;
+    std::string content_key;
+    std::string content_value;
+  };
+  std::vector<Segment> segments;
 };
 
 struct ConversionPreferences {

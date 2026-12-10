@@ -1062,6 +1062,18 @@ std::vector<ProtectedConversionSpan> BuildZenzProtectedConversionSpans(
 // The character ranges of Mozc's conversion that Zenz's check must leave as
 // they are: the user's words, and the system dictionary's proper nouns that
 // live conversion protects (CollectProtectedSpans).
+std::vector<engine::ZenzSegment> ZenzSegmentsOf(
+    const engine::ConversionForCheck& conversion) {
+  std::vector<engine::ZenzSegment> segments;
+  segments.reserve(conversion.segments.size());
+  for (const engine::ConversionForCheck::Segment& segment :
+       conversion.segments) {
+    segments.push_back({segment.key, segment.value, segment.content_key,
+                        segment.content_value});
+  }
+  return segments;
+}
+
 std::vector<std::pair<size_t, size_t>> ZenzVerifyProtectedRanges(
     const engine::ConversionForCheck& conversion, absl::string_view key) {
   std::vector<std::pair<size_t, size_t>> ranges = conversion.user_ranges;
@@ -5589,6 +5601,7 @@ void Session::ClearZenzLiveCorrectionState() {
   zenz_live_display_key_.clear();
   zenz_live_value_.clear();
   zenz_live_mozc_value_.clear();
+  zenz_live_changes_.clear();
   zenz_live_preedit_output_.Clear();
   zenz_live_reading_corrections_.clear();
   zenz_live_reading_correction_offsets_.clear();
@@ -6008,7 +6021,7 @@ void Session::UpdateZenzRejections(const commands::Command& command) {
     if (context_->state() == ImeContext::PRECOMPOSITION) {
       // The text was dropped, not committed.
       zenz_rejection_reverted_.reset();
-      zenz_rejection_withheld_.reset();
+      zenz_rejection_withheld_.clear();
     }
     return;
   }
@@ -6023,16 +6036,20 @@ void Session::UpdateZenzRejections(const commands::Command& command) {
       ZenzDebugOutput(absl::StrCat("[zenz] turned down changes=",
                                    zenz_rejections_added_.size()));
     }
-    if (zenz_rejection_withheld_.has_value() &&
-        zenz_rejection_withheld_->value == committed) {
-      zenz_rejections_removed_ =
-          store.Remove(zenz_rejection_withheld_->changes);
+    for (const ZenzRejectionCandidate& withheld : zenz_rejection_withheld_) {
+      if (withheld.value != committed) {
+        continue;
+      }
+      // The user chose the text Zenz's fix would have shown.
+      for (engine::ZenzChange& change : store.Remove(withheld.changes)) {
+        zenz_rejections_removed_.push_back(std::move(change));
+      }
       ZenzDebugOutput(absl::StrCat("[zenz] turn-down taken back changes=",
                                    zenz_rejections_removed_.size()));
     }
   }
   zenz_rejection_reverted_.reset();
-  zenz_rejection_withheld_.reset();
+  zenz_rejection_withheld_.clear();
 }
 
 void Session::UndoZenzRejections() {
@@ -6174,6 +6191,8 @@ bool Session::AdvancePendingZenzLiveCorrection(
       pending_zenz_live_.user_words.emplace_back(
           Util::Utf8SubString(shown->value, first, second - first));
     }
+    pending_zenz_live_.sentence_segments.emplace_back(shown->value,
+                                                     ZenzSegmentsOf(*shown));
     pending_zenz_live_.verify_fixer.emplace(
         pending_zenz_live_.mozc_value,
         ZenzConfidenceMarginFor(pending_zenz_live_.key,
@@ -6371,6 +6390,7 @@ bool Session::MaybeStartZenzVerifyOnSpace(
     pending.user_words.emplace_back(
         Util::Utf8SubString(mozc->value, first, second - first));
   }
+  pending.sentence_segments.emplace_back(mozc->value, ZenzSegmentsOf(*mozc));
   pending.verify_fixer.emplace(
       mozc->value, ZenzConfidenceMarginFor(key, !pending.left_context.empty()),
       protected_ranges);
@@ -6423,6 +6443,41 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   return true;
 }
 
+bool Session::TakeZenzFixUnlessTurnedDown(
+    const absl::string_view sentence,
+    const engine::ConversionForCheck& converted,
+    PendingZenzLiveCorrection* pending) const {
+  const std::vector<engine::ZenzSegment>* from = nullptr;
+  for (const auto& [text, segments] : pending->sentence_segments) {
+    if (text == sentence) {
+      from = &segments;
+    }
+  }
+  std::vector<engine::ZenzSegment> to = ZenzSegmentsOf(converted);
+  if (from != nullptr &&
+      IsZenzPersistentPersonalizationContextAllowed(*context_)) {
+    engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
+    std::vector<engine::ZenzChange> turned_down;
+    for (engine::ZenzChange& change :
+         engine::ZenzChangesBetween(*from, to)) {
+      if (store.Contains(change)) {
+        turned_down.push_back(std::move(change));
+      }
+    }
+    if (!turned_down.empty()) {
+      // This fix is not made, as when Mozc has no path for it; the check
+      // goes on from the sentence before it.
+      ZenzDebugOutput(absl::StrCat("[zenz] fix turned down before, changes=",
+                                   turned_down.size()));
+      pending->withheld.push_back(
+          ZenzRejectionCandidate{converted.value, std::move(turned_down)});
+      return false;
+    }
+  }
+  pending->sentence_segments.emplace_back(converted.value, std::move(to));
+  return true;
+}
+
 bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
                                           const bool refresh_output_on_submit) {
   ZenzVerifyFixer& fixer = *pending_zenz_live_.verify_fixer;
@@ -6447,6 +6502,10 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
             ZenzVerifyProtectedRanges(*converted, pending_zenz_live_.key);
         result.applied = outcome == SurfacePrefixOutcome::kApplied;
         result.kept_word = outcome == SurfacePrefixOutcome::kKeptWord;
+        if (result.applied) {
+          result.applied = TakeZenzFixUnlessTurnedDown(
+              fixer.sentence(), *converted, &pending_zenz_live_);
+        }
       }
       fixer.OnConverted(result);
       continue;
@@ -6504,18 +6563,10 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
   }
   bool fixed =
       fixer.sentence() != pending_zenz_live_.mozc_value && keeps_user_words;
-  // A change the user turned down is not made again.
-  bool turned_down = false;
-  if (fixed && IsZenzPersistentPersonalizationContextAllowed(*context_)) {
-    std::vector<engine::ZenzChange> changes =
-        engine::DiffZenzFix(pending_zenz_live_.mozc_value, fixer.sentence());
-    if (engine::ZenzRejectionStore::Instance().ContainsAny(changes)) {
-      turned_down = true;
-      fixed = false;
-      zenz_rejection_withheld_ =
-          ZenzRejectionCandidate{fixer.sentence(), std::move(changes)};
-    }
-  }
+  // The fixes passed over because the user turned them down.
+  zenz_rejection_withheld_ = std::move(pending_zenz_live_.withheld);
+  pending_zenz_live_.withheld.clear();
+  const bool turned_down = !fixed && !zenz_rejection_withheld_.empty();
   const absl::string_view stop_reason =
       turned_down        ? "zenz_verify_turned_down"
       : keeps_user_words ? "zenz_verify_mozc_stands"
@@ -6655,6 +6706,17 @@ bool Session::ApplyZenzLiveCorrectionResult(
       pending_zenz_live_.key);
   zenz_live_value_ = zenz_value;
   zenz_live_mozc_value_ = pending_zenz_live_.mozc_value;
+  zenz_live_changes_.clear();
+  if (!pending_zenz_live_.sentence_segments.empty()) {
+    for (const auto& [sentence, segments] :
+         pending_zenz_live_.sentence_segments) {
+      if (sentence == zenz_value) {
+        zenz_live_changes_ = engine::ZenzChangesBetween(
+            pending_zenz_live_.sentence_segments.front().second, segments);
+        break;
+      }
+    }
+  }
   zenz_live_reading_corrections_ = pending_zenz_live_.reading_corrections;
   zenz_live_reading_correction_offsets_ = std::move(reading_correction_offsets);
   pending_zenz_live_.pending = false;
@@ -6732,9 +6794,8 @@ bool Session::RevertZenzLiveCorrectionToNormalConversion(
 
   // Committed as it is, Mozc's text turns Zenz's changes down.
   if (IsZenzPersistentPersonalizationContextAllowed(*context_)) {
-    zenz_rejection_reverted_ = ZenzRejectionCandidate{
-        zenz_live_mozc_value_,
-        engine::DiffZenzFix(zenz_live_mozc_value_, zenz_live_value_)};
+    zenz_rejection_reverted_ =
+        ZenzRejectionCandidate{zenz_live_mozc_value_, zenz_live_changes_};
   }
 
   // Reverting the Zenz presentation does not inherently terminate live

@@ -7,30 +7,42 @@
 #include <cstddef>
 #include <mutex>
 #include <string>
-#include <utility>
 #include <vector>
-
-#include "absl/strings/string_view.h"
 
 namespace mozc::engine {
 
-// One change Zenz made to Mozc's text: Mozc's words and Zenz's words in their
-// place (方 → 肩 in 方がこる → 肩がこる).
+// A segment of a conversion, as its first candidate has it: the reading and
+// the text, and of them the content word's (方 of 方が, read かた).
+struct ZenzSegment {
+  std::string key;
+  std::string value;
+  std::string content_key;
+  std::string content_value;
+};
+
+// One change Zenz made to Mozc's text: the reading, Mozc's words and Zenz's
+// words for it (かた: 方 → 肩 in 方がこる → 肩がこる).
 struct ZenzChange {
+  std::string reading;
   std::string mozc;
   std::string zenz;
 
   bool operator==(const ZenzChange& other) const {
-    return mozc == other.mozc && zenz == other.zenz;
+    return reading == other.reading && mozc == other.mozc &&
+           zenz == other.zenz;
   }
 };
 
-// The changes between Mozc's text and Zenz's fix of it, in order. Each runs
-// from one difference to the next unchanged character; a kanji or katakana
-// word cut by a difference is taken whole on both sides (追究 → 追求, not
-// 究 → 求), so that a change stands for words, not for single characters.
-std::vector<ZenzChange> DiffZenzFix(absl::string_view mozc_value,
-                                    absl::string_view zenz_value);
+// The changes between Mozc's conversion and Zenz's fix of it, in order. The
+// two are matched where their readings split alike. A segment changed in its
+// content word is the content word's change, whatever follows it (方が → 肩が
+// and 方は → 肩は are both かた: 方 → 肩); a segment changed only in what
+// follows the content word is the whole segment's (今日は → 今日が). Where
+// the two split the same reading differently, the change covers that reading
+// with all its segments on both sides.
+std::vector<ZenzChange> ZenzChangesBetween(
+    const std::vector<ZenzSegment>& mozc,
+    const std::vector<ZenzSegment>& zenz);
 
 // The changes of Zenz's that the user turned down: Space brought back Mozc's
 // text and the user committed it as it was. Zenz does not make them again.
@@ -52,7 +64,8 @@ class ZenzRejectionStore final {
   bool Contains(const ZenzChange& change);
   // Whether any of `changes` was turned down.
   bool ContainsAny(const std::vector<ZenzChange>& changes);
-  // Adds or refreshes; returns the changes that were not there before.
+  // Adds or refreshes; returns the changes that were not there before. The
+  // file is written only when this changes it.
   std::vector<ZenzChange> Add(const std::vector<ZenzChange>& changes);
   // Removes; returns the changes that were there.
   std::vector<ZenzChange> Remove(const std::vector<ZenzChange>& changes);
