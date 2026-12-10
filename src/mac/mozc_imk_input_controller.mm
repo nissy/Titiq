@@ -58,6 +58,7 @@
 #include "absl/log/log.h"
 #include "absl/strings/string_view.h"
 #include "base/const.h"
+#include "session/zenz_context_request.h"
 #include "base/mac/mac_process.h"
 #include "base/mac/mac_util.h"
 #include "base/process.h"
@@ -389,6 +390,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   useLiveConversion_ = false;
   useConversionStatusIndicator_ = false;
   useZenzContextAcquisition_ = false;
+  zenzReconversionPrecedingLength_ = 0;
   ghostTextShown_ = false;
   hasCompositionEnd_ = false;
   secureEventInputStateForTest_ = (server == nil) ? 0 : -1;
@@ -556,6 +558,10 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   // also checks on Space when live conversion is off, so only its own setting
   // decides.
   useZenzContextAcquisition_ = config.use_zenz_live_correction();
+  // A reconversion has no TEST_SEND_KEY round trip; the same rule as the
+  // server's request for a key decides the length.
+  zenzReconversionPrecedingLength_ = mozc::session::GetZenzPrecedingTextRequestLength(
+      config, mozc::commands::Context::NORMAL, /*may_snapshot_client_context=*/true);
 
   if (config.use_japanese_layout()) {
     // Apple does not have "Japanese" layout actually -- here sets
@@ -711,7 +717,22 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     sending_command.set_text([text UTF8String]);
   }
 
-  if (mozcClient_->SendCommand(sending_command, &output)) {
+  // The text before the selection goes with the reconversion, so neither
+  // Mozc nor Zenz reads the text from where the user typed last.  The same
+  // privacy rules and limits as for a key apply.
+  mozc::commands::Context context;
+  if ([self isSecureEventInputEnabledForContext]) {
+    context.set_input_field_type(mozc::commands::Context::PASSWORD);
+  } else if (CanSurroundingText(clientBundle_)) {
+    [self fillSurroundingContext:&context client:sender];
+    if (zenzReconversionPrecedingLength_ > 0) {
+      [self fillZenzPrecedingContext:&context
+                              client:sender
+                     precedingLength:zenzReconversionPrecedingLength_];
+    }
+  }
+
+  if (mozcClient_->SendCommandWithContext(sending_command, context, &output)) {
     replacementRange_ = selectedRange;
     [self processOutput:&output client:sender];
   }

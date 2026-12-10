@@ -20117,6 +20117,46 @@ TEST_F(SessionTest, FailedReconversionLeavesTheSelection) {
   }
 }
 
+// A reconversion reads before the selection only the text sent with it, never
+// the context kept from where the user typed last.
+TEST_F(SessionTest, ReconversionReadsOnlyTheSentPrecedingText) {
+  for (const bool send_context : {false, true}) {
+    SCOPED_TRACE(send_context);
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter =
+        CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer session_peer(session);
+    InitSessionToPrecomposition(&session);
+    session_peer.context_()->mutable_client_context()->set_preceding_text(
+        "古い場所");
+
+    Segments reverse;
+    Segment* reverse_segment = reverse.add_segment();
+    reverse_segment->set_key("あいうえお");
+    converter::Candidate* reverse_candidate = reverse_segment->add_candidate();
+    reverse_candidate->key = "あいうえお";
+    reverse_candidate->value = "あいうえお";
+    EXPECT_CALL(*converter, StartReverseConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<0>(reverse), Return(true)));
+    std::string preceding_text = "not converted";
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce([&preceding_text](const ConversionRequest& request,
+                                    Segments*) {
+          preceding_text = request.context().preceding_text();
+          return false;
+        });
+
+    commands::Command command;
+    SetupCommandForReverseConversion("あいうえお", command.mutable_input());
+    if (send_context) {
+      command.mutable_input()->mutable_context()->set_preceding_text("前の文");
+    }
+    session.SendCommand(&command);
+    EXPECT_EQ(preceding_text, send_context ? "前の文" : "");
+  }
+}
+
 TEST_F(SessionTest, ZenzVerifyOnSpaceChecksInSecretModeWithoutTurnDowns) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);

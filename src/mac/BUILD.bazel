@@ -243,6 +243,7 @@ mozc_objc_library(
         "//renderer:mac_live_reading",
         "//renderer:renderer_client",
         "//renderer:renderer_interface",
+        "//session:zenz_context_request",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/strings",
     ],

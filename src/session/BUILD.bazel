@@ -1208,6 +1208,9 @@ mozc_cc_library(
     name = "zenz_context_request",
     srcs = ["zenz_context_request.cc"],
     hdrs = ["zenz_context_request.h"],
+    # The Mac client asks for as much text before a reconversion as the
+    # server asks for before a key.
+    visibility = ["//mac:__pkg__"],
     deps = [
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",

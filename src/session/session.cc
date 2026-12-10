@@ -3126,11 +3126,10 @@ bool Session::ConvertReverse(commands::Command* command) {
   }
 
   state_before_reconversion_ = context_->state();
-  // The text around the selection, when the client sends it, is what the
-  // conversion reads before the selection.
-  if (command->input().has_context()) {
-    *context_->mutable_client_context() = command->input().context();
-  }
+  // Only the text the client sends with the reconversion is read before the
+  // selection.  The context kept from where the user typed last is about
+  // another place, so without one sent nothing is read before it.
+  *context_->mutable_client_context() = command->input().context();
   composer::Composer* composer = context_->mutable_composer();
   composer->Reset();
   ClearUndoContext();
