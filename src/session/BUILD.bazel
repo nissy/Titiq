@@ -48,12 +48,6 @@ mozc_cc_library(
     name = "zenz_feedback_store",
     srcs = ["zenz_feedback_store.cc"],
     hdrs = ["zenz_feedback_store.h"],
-    visibility = [
-        "//gui/config_dialog:__pkg__",
-        "//mac/settings:__pkg__",
-        "//rewriter:__pkg__",
-        "//session:__pkg__",
-    ],
     deps = [
         "//base:file_stream",
         "//base:file_util",
@@ -84,7 +78,6 @@ mozc_cc_library(
         "//rewriter:__pkg__",
     ],
     deps = [
-        "//base:util",
         "@com_google_absl//absl/strings",
     ],
 )
@@ -95,7 +88,6 @@ mozc_cc_library(
     hdrs = ["zenz_confidence_gate.h"],
     deps = [
         "//base:util",
-        "//zenz:token_info",
         "@com_google_absl//absl/strings",
     ],
 )
@@ -107,52 +99,38 @@ mozc_cc_test(
     deps = [
         ":zenz_confidence_gate",
         "//testing:gunit_main",
+    ],
+)
+
+mozc_cc_library(
+    name = "zenz_verify_fixer",
+    srcs = ["zenz_verify_fixer.cc"],
+    hdrs = ["zenz_verify_fixer.h"],
+    deps = [
+        "//base:util",
+        "//base/strings:japanese",
+        "//zenz:token_info",
+        "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_test(
+    name = "zenz_verify_fixer_test",
+    size = "small",
+    srcs = ["zenz_verify_fixer_test.cc"],
+    deps = [
+        ":zenz_verify_fixer",
+        "//testing:gunit_main",
         "//zenz:token_info",
     ],
 )
 
 mozc_cc_library(
-    name = "zenz_segment_projection",
-    srcs = ["zenz_segment_projection.cc"],
-    hdrs = ["zenz_segment_projection.h"],
+    name = "zenz_proper_noun_protection",
+    srcs = ["zenz_proper_noun_protection.cc"],
+    hdrs = ["zenz_proper_noun_protection.h"],
     deps = [
-        "//base:util",
-        "@com_google_absl//absl/strings",
-    ],
-)
-
-mozc_cc_library(
-    name = "zenz_chunk_planner",
-    srcs = ["zenz_chunk_planner.cc"],
-    hdrs = ["zenz_chunk_planner.h"],
-    deps = [
-        ":zenz_segment_projection",
-        "//base:util",
-        "@com_google_absl//absl/strings",
-    ],
-)
-
-mozc_cc_library(
-    name = "zenz_orthography_policy",
-    srcs = ["zenz_orthography_policy.cc"],
-    hdrs = ["zenz_orthography_policy.h"],
-    visibility = [
-        "//rewriter:__pkg__",
-    ],
-    deps = [
-        "//base:util",
-        "@com_google_absl//absl/strings",
-    ],
-)
-
-mozc_cc_library(
-    name = "zenz_adoption_policy",
-    srcs = ["zenz_adoption_policy.cc"],
-    hdrs = ["zenz_adoption_policy.h"],
-    deps = [
-        ":zenz_orthography_policy",
-        ":zenz_output_validator",
-        ":zenz_segment_projection",
         "@com_google_absl//absl/strings",
     ],
 )
@@ -270,18 +248,16 @@ mozc_cc_library(
         ":key_event_transformer",
         ":keymap",
         ":vertical_writing_key_transform",
-        ":zenz_adoption_policy",
-        ":zenz_chunk_planner",
         ":zenz_client_context",
         ":zenz_confidence_gate",
         ":zenz_context_assembler",
-        ":zenz_context_sanitizer",
         ":zenz_feedback_store",
         ":zenz_output_validator",
         ":zenz_prompt_builder",
+        ":zenz_proper_noun_protection",
         ":zenz_reading_correction",
-        ":zenz_segment_projection",
         ":zenz_text_privacy_analyzer",
+        ":zenz_verify_fixer",
         "//base:clock",
         "//base:util",
         "//composer",
@@ -292,6 +268,7 @@ mozc_cc_library(
         "//engine:engine_converter_interface",
         "//engine:engine_interface",
         "//engine:pinned_candidate_store",
+        "//engine:zenz_rejection_store",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "//transliteration",
@@ -334,7 +311,7 @@ mozc_cc_test(
     ),
 )
 
-# Worker-only lifetime tests; never start llama-server or the installed IME.
+# Worker-only lifetime tests; never start a model or the installed IME.
 mozc_cc_test(
     name = "zenz_live_corrector_test",
     size = "small",
@@ -342,6 +319,7 @@ mozc_cc_test(
     deps = [
         ":session",
         "//testing:gunit_main",
+        "@com_google_absl//absl/time",
     ],
 )
 
@@ -379,7 +357,7 @@ mozc_cc_binary(
 )
 
 # Exercises the real POSIX scorer socket server against the real session
-# transport without launching a model, guard, or installed IME.
+# transport without launching a model or the installed IME.
 mozc_cc_test(
     name = "zenz_posix_server_client_integration_test",
     size = "small",
@@ -415,43 +393,13 @@ mozc_cc_test(
 )
 
 mozc_cc_test(
-    name = "zenz_segment_projection_test",
+    name = "zenz_proper_noun_protection_test",
     size = "small",
-    srcs = ["zenz_segment_projection_test.cc"],
+    srcs = ["zenz_proper_noun_protection_test.cc"],
     deps = [
-        ":zenz_segment_projection",
+        ":zenz_proper_noun_protection",
         "//testing:gunit_main",
-    ],
-)
-
-mozc_cc_test(
-    name = "zenz_chunk_planner_test",
-    size = "small",
-    srcs = ["zenz_chunk_planner_test.cc"],
-    deps = [
-        ":zenz_chunk_planner",
-        ":zenz_segment_projection",
-        "//testing:gunit_main",
-    ],
-)
-
-mozc_cc_test(
-    name = "zenz_orthography_policy_test",
-    size = "small",
-    srcs = ["zenz_orthography_policy_test.cc"],
-    deps = [
-        ":zenz_orthography_policy",
-        "//testing:gunit_main",
-    ],
-)
-
-mozc_cc_test(
-    name = "zenz_adoption_policy_test",
-    size = "small",
-    srcs = ["zenz_adoption_policy_test.cc"],
-    deps = [
-        ":zenz_adoption_policy",
-        "//testing:gunit_main",
+        "@com_google_absl//absl/strings",
     ],
 )
 
@@ -578,6 +526,7 @@ mozc_cc_test(
         "//engine:engine_mock",
         "//engine:mock_data_engine_factory",
         "//engine:modules",
+        "//engine:zenz_rejection_store",
         "//prediction:user_history_storage",
         "//protocol:candidate_window_cc_proto",
         "//protocol:commands_cc_proto",
@@ -644,6 +593,7 @@ mozc_cc_library(
         ":keymap",
         ":session",
         ":zenz_context_request",
+        ":zenz_feedback_store",
         "//base:clock",
         "//base:stopwatch",
         "//base:util",
@@ -1259,6 +1209,9 @@ mozc_cc_library(
     name = "zenz_context_request",
     srcs = ["zenz_context_request.cc"],
     hdrs = ["zenz_context_request.h"],
+    # The Mac client asks for as much text before a reconversion as the
+    # server asks for before a key.
+    visibility = ["//mac:__pkg__"],
     deps = [
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
@@ -1309,5 +1262,37 @@ mozc_cc_test(
         "//protocol:config_cc_proto",
         "//testing:gunit_main",
         "//testing:mozctest",
+    ],
+)
+
+# Measures ZenzVerifyFixer with the product's converter and scorer client
+# (tools/zenz_verify_proto/run.py --product).
+mozc_cc_binary(
+    name = "zenz_verify_eval_main",
+    testonly = True,
+    srcs = ["zenz_verify_eval_main.cc"],
+    deps = [
+        ":session",
+        ":zenz_confidence_gate",
+        ":zenz_prompt_builder",
+        ":zenz_verify_fixer",
+        "//base:init_mozc",
+        "//base:system_util",
+        "//base:util",
+        "//base/file:temp_dir",
+        "//composer",
+        "//composer:table",
+        "//converter:converter_interface",
+        "//converter:segments",
+        "//converter:surface_prefix_constraint",
+        "//engine",
+        "//engine:eval_engine_factory",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//request:conversion_request",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
     ],
 )

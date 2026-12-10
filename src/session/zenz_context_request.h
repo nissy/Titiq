@@ -12,29 +12,25 @@
 namespace mozc {
 namespace session {
 
-// Acquisition budgets requested from a platform client. These are deliberately
-// capped independently from Session's semantic selector configuration so a
-// malformed/manual config cannot cause an unbounded synchronous platform read.
-struct ZenzContextRequest {
-  uint32_t preceding_length = 0;
-  uint32_t following_length = 0;
-};
-
-// Returns the bounded surrounding-text acquisition request for an upcoming
-// client-context snapshot.
+// Returns how many characters before the cursor a platform client should read
+// for Zenz for an upcoming client-context snapshot, or 0 for none.
+//
+// The length is capped independently from Session's semantic selector
+// configuration so a malformed/manual config cannot cause an unbounded
+// synchronous platform read.
 //
 // `may_snapshot_client_context` should be true only while the current session
 // can enter the precomposition path that snapshots client surrounding text.
 // PASSWORD fields never request extended surrounding text.
-ZenzContextRequest GetZenzContextRequest(
+uint32_t GetZenzPrecedingTextRequestLength(
     const config::Config& config,
     commands::Context::InputFieldType input_field_type,
     bool may_snapshot_client_context);
 
-// Attaches only nonzero request lengths. Existing request fields are cleared
-// first, making this safe for reused Output objects.
-void AttachZenzContextRequest(const ZenzContextRequest& request,
-                              commands::Output* output);
+// Sets Output::zenz_preceding_text_request_length only when |length| is
+// nonzero. The field is cleared first, making this safe for reused Output
+// objects.
+void AttachZenzPrecedingTextRequest(uint32_t length, commands::Output* output);
 
 }  // namespace session
 }  // namespace mozc

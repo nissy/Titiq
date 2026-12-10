@@ -22,9 +22,9 @@ struct InputRows {
         }
     }
     func number(_ label: String, _ key: String, _ range: ClosedRange<Int>,
-                _ unit: String, zeroText: String? = nil) -> some View {
+                _ unit: String) -> some View {
         SettingsNumberRow(label: label, value: store.boundedInteger(key, in: range),
-                          range: range, unit: unit, zeroText: zeroText)
+                          range: range, unit: unit)
     }
 }
 
@@ -84,13 +84,12 @@ struct SettingsNumberRow: View {
     let range: ClosedRange<Int>
     var unit = ""
     var step = 1
-    var zeroText: String?
 
     var body: some View {
         SettingRow(label) {
-            TextField(label, value: value, format: InputNumberFormat(range: range, zeroText: zeroText))
+            TextField(label, value: value, format: InputNumberFormat(range: range))
                 .labelsHidden().multilineTextAlignment(.trailing).frame(width: 66)
-            if !unit.isEmpty && (value.wrappedValue != 0 || zeroText == nil) {
+            if !unit.isEmpty {
                 Text(unit).foregroundStyle(.secondary)
             }
             Stepper(label, value: value, in: range, step: step).labelsHidden()
@@ -100,16 +99,13 @@ struct SettingsNumberRow: View {
 
 private struct InputNumberFormat: ParseableFormatStyle, ParseStrategy {
     let range: ClosedRange<Int>
-    let zeroText: String?
     var parseStrategy: Self { self }
 
     func format(_ value: Int) -> String {
-        if value == 0, let zeroText { return zeroText }
-        return value.formatted(.number.grouping(.never))
+        value.formatted(.number.grouping(.never))
     }
 
     func parse(_ text: String) throws -> Int {
-        if text == zeroText { return 0 }
         var digits = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if range.upperBound >= 1000, let separator = Locale.current.groupingSeparator,
            !digits.contains(separator + separator) {

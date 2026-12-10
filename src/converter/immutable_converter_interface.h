@@ -31,6 +31,7 @@
 #define MOZC_CONVERTER_IMMUTABLE_CONVERTER_INTERFACE_H_
 
 #include "converter/segments.h"
+#include "converter/surface_prefix_constraint.h"
 #include "request/options.h"
 
 namespace mozc {
@@ -43,6 +44,19 @@ class ImmutableConverterInterface {
 
   [[nodiscard]] virtual bool Convert(const ConversionOptions& options,
                                      Segments* segments) const = 0;
+
+  // Convert() with the surface starting with `constraint.prefix`. Where the
+  // constraint cannot be applied, converts as Convert() does; `outcome` (may
+  // be null) says which happened.
+  [[nodiscard]] virtual bool ConvertWithSurfacePrefix(
+      const ConversionOptions& options,
+      const SurfacePrefixConstraint& constraint, Segments* segments,
+      SurfacePrefixOutcome* outcome) const {
+    if (outcome != nullptr) {
+      *outcome = SurfacePrefixOutcome::kUnsupported;
+    }
+    return Convert(options, segments);
+  }
 
  protected:
   ImmutableConverterInterface() = default;

@@ -96,6 +96,28 @@ if [ -e "$_mozcot_old_file" ] || [ -L "$_mozcot_old_file" ]; then
   fi
 fi
 
+# Zenz files of earlier versions that this version no longer ships. The
+# Installer keeps files that the new payload lacks, and they break the app's
+# signature. Remove exactly these, only as regular files, never through a
+# symlink.
+_mozcot_zenz="$_mozcot_app/Contents/Resources/ZenzRuntime"
+if [ -d "$_mozcot_zenz" ] && [ ! -L "$_mozcot_zenz" ] && \
+   [ ! -L "$_mozcot_app" ] && [ ! -L "$_mozcot_app/Contents" ] && \
+   [ ! -L "$_mozcot_app/Contents/Resources" ]; then
+  for _mozcot_stale in llama-server mozc_zenz_guard BUILD-CONTRACT.txt; do
+    for _mozcot_stale_path in "$_mozcot_zenz/$_mozcot_stale" "$_mozcot_zenz/._$_mozcot_stale"; do
+      if [ -L "$_mozcot_stale_path" ]; then
+        echo "Mozcot postinstall: unexpected symlink: $_mozcot_stale_path" >&2
+        exit 1
+      fi
+      if [ -f "$_mozcot_stale_path" ]; then
+        /bin/rm "$_mozcot_stale_path" || exit 1
+        echo "Mozcot postinstall: removed $_mozcot_stale_path of an earlier version"
+      fi
+    done
+  done
+fi
+
 # Do not report a successful install if any other stale content breaks signing.
 if ! /usr/bin/codesign --verify --deep --strict "$_mozcot_app"; then
   echo 'Mozcot postinstall: installed Mozc.app failed codesign verification' >&2

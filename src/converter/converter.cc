@@ -50,6 +50,7 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
+#include "base/japanese_util.h"
 #include "base/strings/assign.h"
 #include "base/util.h"
 #include "base/vlog.h"
@@ -242,7 +243,22 @@ Converter::Converter(
 
 bool Converter::StartConversion(const ConversionRequest& request,
                                 Segments* segments) const {
+  return StartConversionInternal(request, nullptr, segments, nullptr);
+}
+
+bool Converter::StartConversionWithSurfacePrefix(
+    const ConversionRequest& request, const SurfacePrefixConstraint& constraint,
+    Segments* segments, SurfacePrefixOutcome* outcome) const {
+  return StartConversionInternal(request, &constraint, segments, outcome);
+}
+
+bool Converter::StartConversionInternal(
+    const ConversionRequest& request, const SurfacePrefixConstraint* constraint,
+    Segments* segments, SurfacePrefixOutcome* outcome) const {
   DCHECK_EQ(request.request_type(), ConversionRequest::CONVERSION);
+  if (outcome != nullptr) {
+    *outcome = SurfacePrefixOutcome::kNotAsked;
+  }
 
   absl::string_view key = request.key();
   if (key.empty()) {
@@ -250,7 +266,14 @@ bool Converter::StartConversion(const ConversionRequest& request,
   }
 
   segments->InitForConvert(key);
-  ApplyConversion(segments, request);
+  SurfacePrefixOutcome applied = SurfacePrefixOutcome::kNotAsked;
+  ApplyConversion(segments, request, constraint, &applied);
+  if (outcome != nullptr) {
+    *outcome = applied;
+  }
+  if (applied == SurfacePrefixOutcome::kApplied) {
+    PreferSurfacePrefixCandidates(constraint->prefix, segments);
+  }
   if (request.AllowsLearnedTypingCorrection() && !segments->resized() &&
       segments->conversion_segments_size() > 0) {
     const auto matches =
@@ -301,7 +324,9 @@ bool Converter::StartConversion(const ConversionRequest& request,
           guess.source, guess.reading, guess.value, 0, guess.segment_count,
           std::min(rank, first.candidates_size()), std::nullopt, *segments);
     }
-    RememberCorrectionSuggestion(request, *segments);
+    if (!request.options().without_side_effects) {
+      RememberCorrectionSuggestion(request, *segments);
+    }
   }
   return IsValidSegments(request, *segments);
 }
@@ -1091,10 +1116,10 @@ void Converter::FinishConversion(const ConversionRequest& request,
       // proven, the original whole-suggestion history is still committed.
 
       if (!suggestion_learning_segments.has_value()) {
-        // Zenz already uses this native reverse-reading resolver for text
-        // without segment boundaries. It requires an exact key/value round
-        // trip and a unique forward-verified segmentation. Failure is safe:
-        // retain the existing whole-suggestion learning behavior.
+        // Resolve the text into native segments by reverse reading. It
+        // requires an exact key/value round trip and a unique
+        // forward-verified segmentation. Failure is safe: retain the existing
+        // whole-suggestion learning behavior.
         std::vector<ExternalConversionSegment> resolved;
         if (ResolveExternalConversionSegments(request, selected.key,
                                               selected.value, &resolved) &&
@@ -1138,318 +1163,6 @@ void Converter::FinishConversion(const ConversionRequest& request,
   for (Segment& segment : *segments) {
     segment.set_segment_type(Segment::HISTORY);
   }
-}
-
-bool Converter::LearnExternalConversionResult(
-    const ConversionRequest& request,
-    absl::string_view key,
-    absl::string_view value) const {
-  return LearnExternalConversionResultReversibly(
-      request, key, value, /*revert_segments=*/nullptr);
-}
-
-bool Converter::LearnExternalConversionResultReversibly(
-    const ConversionRequest& request,
-    absl::string_view key,
-    absl::string_view value,
-    Segments* revert_segments) const {
-  key = absl::StripAsciiWhitespace(key);
-  value = absl::StripAsciiWhitespace(value);
-
-  constexpr size_t kMinKeyChars = 2;
-  constexpr size_t kMaxKeyChars = 128;
-  constexpr size_t kMaxValueChars = 128;
-  constexpr size_t kMaxValueBytes = 512;
-
-  if (key.empty() || value.empty()) {
-    return false;
-  }
-
-  if (!Util::IsValidUtf8(key) || !Util::IsValidUtf8(value)) {
-    return false;
-  }
-
-  if (Util::CharsLen(key) < kMinKeyChars ||
-      Util::CharsLen(key) > kMaxKeyChars ||
-      Util::CharsLen(value) > kMaxValueChars ||
-      value.size() > kMaxValueBytes) {
-    return false;
-  }
-
-  // Do not persist multi-line or TSV-breaking generated text.
-  if (key.find('\t') != absl::string_view::npos ||
-      key.find('\r') != absl::string_view::npos ||
-      key.find('\n') != absl::string_view::npos ||
-      value.find('\t') != absl::string_view::npos ||
-      value.find('\r') != absl::string_view::npos ||
-      value.find('\n') != absl::string_view::npos) {
-    return false;
-  }
-
-  if (request.request_type() != ConversionRequest::CONVERSION) {
-    return false;
-  }
-
-  if (request.incognito_mode()) {
-    return false;
-  }
-
-  if (!request.options().enable_user_history_for_conversion) {
-    return false;
-  }
-
-  if (request.config().history_learning_level() !=
-      config::Config::DEFAULT_HISTORY) {
-    return false;
-  }
-
-  // Learn the accepted external result as one complete committed conversion.
-  // Segment-local or lexical-unit extraction is intentionally not performed
-  // here; callers that need it must route it through a separate Mozc-history
-  // path with explicit safety rules.
-  Segments learning_segments;
-  learning_segments.InitForCommit(key, value);
-
-  if (learning_segments.conversion_segments_size() != 1) {
-    return false;
-  }
-
-  Segment* segment = learning_segments.mutable_conversion_segment(0);
-  if (segment->candidates_size() == 0) {
-    return false;
-  }
-
-  segment->set_segment_type(Segment::FIXED_VALUE);
-
-  Candidate* candidate = segment->mutable_candidate(0);
-  candidate->key.assign(key.data(), key.size());
-  candidate->content_key.assign(key.data(), key.size());
-  candidate->value.assign(value.data(), value.size());
-  candidate->content_value.assign(value.data(), value.size());
-
-  // Mark this as a user-selected non-default result.  UserSegmentHistoryRewriter
-  // uses RERANKED to force trigger-key insertion, which is important for
-  // recalling an externally generated candidate later.
-  candidate->attributes |= Attribute::RERANKED;
-
-  FinishConversion(request, &learning_segments);
-  if (revert_segments != nullptr) {
-    *revert_segments = learning_segments;
-  }
-  return true;
-}
-
-bool Converter::LearnExternalConversionSegments(
-    const ConversionRequest& request,
-    absl::Span<const ExternalConversionSegment> segments) const {
-  return LearnExternalConversionSegmentsReversibly(
-      request, segments, /*revert_segments=*/nullptr);
-}
-
-bool Converter::LearnExternalConversionSegmentsReversibly(
-    const ConversionRequest& request,
-    absl::Span<const ExternalConversionSegment> segments,
-    Segments* revert_segments) const {
-  constexpr size_t kMaxSegments = 16;
-  constexpr size_t kMaxSegmentKeyChars = 128;
-  constexpr size_t kMaxSegmentValueChars = 128;
-  constexpr size_t kMaxSegmentValueBytes = 512;
-  // UserBoundaryHistoryRewriter persists each target segment length in a
-  // 4-bit field. A boundary-resized external commit must not claim success
-  // when its target boundary cannot be represented by that downstream store.
-  constexpr size_t kMaxBoundaryHistorySegmentKeyChars = 15;
-  constexpr size_t kMinTotalKeyChars = 2;
-  constexpr size_t kMaxTotalKeyChars = 256;
-  constexpr size_t kMaxTotalValueChars = 256;
-  constexpr size_t kMaxTotalValueBytes = 1024;
-
-  if (segments.empty() || segments.size() > kMaxSegments) {
-    return false;
-  }
-
-  if (request.request_type() != ConversionRequest::CONVERSION) {
-    return false;
-  }
-
-  if (request.incognito_mode()) {
-    return false;
-  }
-
-  if (!request.options().enable_user_history_for_conversion) {
-    return false;
-  }
-
-  if (request.config().history_learning_level() !=
-      config::Config::DEFAULT_HISTORY) {
-    return false;
-  }
-
-  const bool boundary_resized = segments.front().boundary_resized;
-
-  std::vector<ExternalConversionSegment> normalized_segments;
-  normalized_segments.reserve(segments.size());
-  std::vector<uint8_t> key_sizes;
-  key_sizes.reserve(segments.size());
-
-  std::string total_key;
-  std::string total_value;
-  for (const ExternalConversionSegment& segment : segments) {
-    if (segment.boundary_resized != boundary_resized) {
-      return false;
-    }
-
-    const std::string key =
-        std::string(absl::StripAsciiWhitespace(segment.key));
-    const std::string value =
-        std::string(absl::StripAsciiWhitespace(segment.value));
-
-    if (key.empty() || value.empty()) {
-      return false;
-    }
-    if (!Util::IsValidUtf8(key) || !Util::IsValidUtf8(value)) {
-      return false;
-    }
-
-    const size_t key_chars = Util::CharsLen(key);
-    if (key_chars > kMaxSegmentKeyChars ||
-        Util::CharsLen(value) > kMaxSegmentValueChars ||
-        value.size() > kMaxSegmentValueBytes ||
-        key_chars > std::numeric_limits<uint8_t>::max()) {
-      return false;
-    }
-    if (boundary_resized &&
-        key_chars > kMaxBoundaryHistorySegmentKeyChars) {
-      return false;
-    }
-
-    // Do not persist multi-line or TSV-breaking generated text.
-    if (key.find('\t') != std::string::npos ||
-        key.find('\r') != std::string::npos ||
-        key.find('\n') != std::string::npos ||
-        value.find('\t') != std::string::npos ||
-        value.find('\r') != std::string::npos ||
-        value.find('\n') != std::string::npos) {
-      return false;
-    }
-
-    absl::StrAppend(&total_key, key);
-    absl::StrAppend(&total_value, value);
-    key_sizes.push_back(static_cast<uint8_t>(key_chars));
-    normalized_segments.push_back(
-        {key, value, segment.is_reranked, boundary_resized});
-  }
-
-  if (Util::CharsLen(total_key) < kMinTotalKeyChars ||
-      Util::CharsLen(total_key) > kMaxTotalKeyChars ||
-      Util::CharsLen(total_value) > kMaxTotalValueChars ||
-      total_value.size() > kMaxTotalValueBytes) {
-    return false;
-  }
-
-  // Probe the accepted sequence once with the caller-supplied boundaries and
-  // user history disabled.  This preserves intra-phrase context when copying
-  // native candidate metadata and avoids N independent StartConversion calls.
-  // For a caller-reported boundary change, every accepted surface must be
-  // reproduced exactly by this immutable fixed-boundary conversion.
-  std::vector<std::optional<Candidate>> fixed_boundary_candidates(
-      normalized_segments.size());
-  bool fixed_boundary_probe_valid = false;
-
-  Segments fixed_segments;
-  fixed_segments.InitForConvert(total_key);
-  if (fixed_segments.Resize(0, key_sizes)) {
-    ConversionRequest::Options fixed_options = request.options();
-    fixed_options.request_type = ConversionRequest::CONVERSION;
-    fixed_options.enable_user_history_for_conversion = false;
-    fixed_options.max_conversion_candidates_size =
-        std::max<int>(64, fixed_options.max_conversion_candidates_size);
-
-    if (immutable_converter_->Convert(fixed_options, &fixed_segments) &&
-        fixed_segments.conversion_segments_size() ==
-            normalized_segments.size()) {
-      fixed_boundary_probe_valid = true;
-      for (size_t i = 0; i < normalized_segments.size(); ++i) {
-        const Segment& fixed_segment = fixed_segments.conversion_segment(i);
-        if (fixed_segment.key() != normalized_segments[i].key) {
-          fixed_boundary_probe_valid = false;
-          break;
-        }
-
-        for (size_t j = 0; j < fixed_segment.candidates_size(); ++j) {
-          const Candidate& candidate = fixed_segment.candidate(j);
-          if (candidate.value == normalized_segments[i].value) {
-            fixed_boundary_candidates[i] = candidate;
-            break;
-          }
-        }
-      }
-    }
-  }
-
-  if (boundary_resized) {
-    if (!fixed_boundary_probe_valid) {
-      return false;
-    }
-    for (const std::optional<Candidate>& candidate :
-         fixed_boundary_candidates) {
-      if (!candidate.has_value()) {
-        return false;
-      }
-    }
-  }
-
-  // Learn the accepted external result as one committed sequence. Phrase
-  // boundaries are either the unchanged live Mozc boundaries or a
-  // converter-verified native resegmentation.
-  Segments learning_segments;
-  learning_segments.clear_conversion_segments();
-
-  for (size_t segment_index = 0;
-       segment_index < normalized_segments.size(); ++segment_index) {
-    const ExternalConversionSegment& segment =
-        normalized_segments[segment_index];
-
-    Segment* learning_segment = learning_segments.add_segment();
-    learning_segment->set_key(segment.key);
-    learning_segment->set_segment_type(Segment::FIXED_VALUE);
-
-    Candidate* candidate = learning_segment->add_candidate();
-    if (fixed_boundary_probe_valid &&
-        fixed_boundary_candidates[segment_index].has_value()) {
-      *candidate = *fixed_boundary_candidates[segment_index];
-    } else {
-      candidate->key = segment.key;
-      candidate->content_key = segment.key;
-      candidate->value = segment.value;
-      candidate->content_value = segment.value;
-    }
-
-    // The copied candidate may already contain ranking-related attributes.
-    // External learning controls only those ranking signals explicitly.
-    candidate->attributes &=
-        ~(Attribute::RERANKED |
-          Attribute::BEST_CANDIDATE |
-          Attribute::USER_SEGMENT_HISTORY_REWRITER);
-
-    // Treat only segments with explicit local evidence as user-selected
-    // non-default commits. Other context segments remain part of the committed
-    // sequence and are learned with ordinary Mozc commit semantics.
-    if (segment.is_reranked) {
-      candidate->attributes |= Attribute::RERANKED;
-    }
-  }
-
-  // A caller-proven and converter-verified resegmentation reproduces the same
-  // signal as a manual boundary edit.  A one-segment result is intentional:
-  // UserBoundaryHistoryRewriter uses it to learn joining several old segments
-  // into one.
-  learning_segments.set_resized(boundary_resized);
-
-  FinishConversion(request, &learning_segments);
-  if (revert_segments != nullptr) {
-    *revert_segments = learning_segments;
-  }
-  return true;
 }
 
 bool Converter::ResolveExternalConversionSegments(
@@ -1509,9 +1222,9 @@ bool Converter::ResolveExternalConversionSegments(
     }
 
     const std::string native_value(reverse_segment.key());
-    // LearnExternalConversionSegments strips ASCII whitespace at segment
-    // boundaries.  A reverse surface containing such whitespace cannot be
-    // represented by the downstream learning contract without mutation.
+    // Segment learning strips ASCII whitespace at segment boundaries.  A
+    // reverse surface containing such whitespace cannot be represented by the
+    // downstream learning contract without mutation.
     if (absl::StripAsciiWhitespace(native_value).size() !=
         native_value.size()) {
       return false;
@@ -1687,109 +1400,6 @@ bool Converter::ResolveExternalConversionSegments(
     return false;
   }
   *segments = std::move(unique_resolution);
-  return true;
-}
-
-bool Converter::EvaluateExternalConversionSegments(
-    const ConversionRequest& request,
-    absl::Span<const ExternalConversionSegment> segments,
-    std::vector<ExternalConversionSegment>* evaluated_segments) const {
-  if (evaluated_segments == nullptr) {
-    return false;
-  }
-  evaluated_segments->clear();
-
-  constexpr size_t kMaxSegments = 16;
-  constexpr size_t kMaxTotalKeyChars = 256;
-  constexpr size_t kMaxTotalValueChars = 256;
-  constexpr size_t kMaxTotalValueBytes = 1024;
-
-  if (segments.empty() || segments.size() > kMaxSegments ||
-      request.request_type() != ConversionRequest::CONVERSION) {
-    return false;
-  }
-
-  std::string total_key;
-  std::string total_value;
-  std::vector<uint8_t> key_sizes;
-  key_sizes.reserve(segments.size());
-
-  for (const ExternalConversionSegment& segment : segments) {
-    if (segment.key.empty() || segment.value.empty() ||
-        !Util::IsValidUtf8(segment.key) || !Util::IsValidUtf8(segment.value)) {
-      return false;
-    }
-
-    // Keep the exact boundary contract. Trimming here would make the probe
-    // evaluate a different segment sequence than the one observed by Session.
-    if (absl::StripAsciiWhitespace(segment.key).size() != segment.key.size() ||
-        absl::StripAsciiWhitespace(segment.value).size() !=
-            segment.value.size()) {
-      return false;
-    }
-
-    const size_t key_chars = Util::CharsLen(segment.key);
-    if (key_chars == 0 || key_chars > std::numeric_limits<uint8_t>::max()) {
-      return false;
-    }
-
-    total_key.append(segment.key);
-    total_value.append(segment.value);
-    key_sizes.push_back(static_cast<uint8_t>(key_chars));
-  }
-
-  if (Util::CharsLen(total_key) > kMaxTotalKeyChars ||
-      Util::CharsLen(total_value) > kMaxTotalValueChars ||
-      total_value.size() > kMaxTotalValueBytes) {
-    return false;
-  }
-
-  Segments probe_segments;
-  probe_segments.InitForConvert(total_key);
-  if (!probe_segments.Resize(0, key_sizes)) {
-    return false;
-  }
-
-  ConversionRequest::Options probe_options = request.options();
-  probe_options.request_type = ConversionRequest::CONVERSION;
-  probe_options.enable_user_history_for_conversion = false;
-  probe_options.max_conversion_candidates_size =
-      std::max<int>(64, probe_options.max_conversion_candidates_size);
-
-  // Use the immutable converter so this probe cannot invoke a history rewriter
-  // or a Finish() hook. The supplied Resize() boundaries are the only
-  // segmentation under evaluation.
-  if (!immutable_converter_->Convert(probe_options, &probe_segments) ||
-      probe_segments.conversion_segments_size() != segments.size()) {
-    return false;
-  }
-
-  std::vector<ExternalConversionSegment> evaluated;
-  evaluated.reserve(segments.size());
-  for (size_t i = 0; i < segments.size(); ++i) {
-    const Segment& probe_segment = probe_segments.conversion_segment(i);
-    const ExternalConversionSegment& expected = segments[i];
-
-    if (probe_segment.key() != expected.key) {
-      return false;
-    }
-
-    size_t matched_index = probe_segment.candidates_size();
-    for (size_t j = 0; j < probe_segment.candidates_size(); ++j) {
-      if (probe_segment.candidate(j).value == expected.value) {
-        matched_index = j;
-        break;
-      }
-    }
-    if (matched_index == probe_segment.candidates_size()) {
-      return false;
-    }
-
-    evaluated.push_back(
-        {expected.key, expected.value, matched_index != 0, false});
-  }
-
-  *evaluated_segments = std::move(evaluated);
   return true;
 }
 
@@ -2016,7 +1626,52 @@ void Converter::CommitContext(const ConversionRequest& request) const {
 
 void Converter::ApplyConversion(Segments* segments,
                                 const ConversionRequest& request) const {
-  if (!immutable_converter_->Convert(request.options(), segments)) {
+  ApplyConversion(segments, request, nullptr, nullptr);
+}
+
+void Converter::PreferSurfacePrefixCandidates(absl::string_view prefix,
+                                              Segments* segments) {
+  // The prefix may ask for a form the rewriters give as another candidate of
+  // the same segment (the Arabic digits NumberRewriter adds below the Kanji
+  // number): that candidate comes first, as the user would choose it. Full
+  // and half width ASCII count as the same.
+  const std::string folded = japanese_util::FullWidthAsciiToHalfWidthAscii(prefix);
+  size_t matched = 0;
+  for (Segment& segment : segments->conversion_segments()) {
+    if (matched >= folded.size() || segment.candidates_size() == 0) {
+      break;
+    }
+    const absl::string_view rest = absl::string_view(folded).substr(matched);
+    auto continues = [&](const Candidate& c) {
+      const std::string v = japanese_util::FullWidthAsciiToHalfWidthAscii(c.value);
+      return absl::StartsWith(rest, v) || absl::StartsWith(v, rest);
+    };
+    if (!continues(segment.candidate(0))) {
+      for (size_t i = 1; i < segment.candidates_size(); ++i) {
+        if (segment.candidate(i).effective_converted_segment_count() ==
+                segment.candidate(0).effective_converted_segment_count() &&
+            continues(segment.candidate(i))) {
+          segment.move_candidate(i, 0);
+          break;
+        }
+      }
+    }
+    matched += japanese_util::FullWidthAsciiToHalfWidthAscii(
+                   segment.candidate(0).value)
+                   .size();
+  }
+}
+
+void Converter::ApplyConversion(Segments* segments,
+                                const ConversionRequest& request,
+                                const SurfacePrefixConstraint* constraint,
+                                SurfacePrefixOutcome* outcome) const {
+  const bool converted =
+      constraint != nullptr && !constraint->prefix.empty()
+          ? immutable_converter_->ConvertWithSurfacePrefix(
+                request.options(), *constraint, segments, outcome)
+          : immutable_converter_->Convert(request.options(), segments);
+  if (!converted) {
     // Conversion can fail for keys like "12". Even in such cases, rewriters
     // (e.g., number and variant rewriters) can populate some candidates.
     // Therefore, this is not an error.

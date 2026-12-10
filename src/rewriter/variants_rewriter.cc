@@ -645,13 +645,6 @@ bool VariantsRewriter::GenerateAlternatives(
 
 void VariantsRewriter::Finish(const ConversionRequest& request,
                               const Segments& segments) {
-  if (request.options().reversible_external_learning) {
-    // Phase 2 external Zenz learning is a reversible user-history transaction.
-    // Character-form preference learning has no per-commit revert snapshot, so
-    // keep it outside this transaction.
-    return;
-  }
-
   // Match upstream: private/incognito commits must never persist form choices.
   if (request.incognito_mode()) {
     MOZC_VLOG(2) << "incognito mode";

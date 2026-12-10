@@ -32,6 +32,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "absl/strings/string_view.h"
@@ -53,6 +54,7 @@
 
 namespace mozc {
 
+
 class ImmutableConverter : public ImmutableConverterInterface {
  public:
   explicit ImmutableConverter(const engine::Modules& modules);
@@ -63,9 +65,18 @@ class ImmutableConverter : public ImmutableConverterInterface {
   // Accepts the internal lattice structure for debugging.
   [[nodiscard]] bool Convert(const ConversionOptions& options,
                              Segments* segments, Lattice* lattice) const;
+  [[nodiscard]] bool Convert(const ConversionOptions& options,
+                             const SurfacePrefixConstraint* constraint,
+                             Segments* segments, Lattice* lattice,
+                             SurfacePrefixOutcome* outcome) const;
 
   [[nodiscard]] bool Convert(const ConversionOptions& options,
                              Segments* segments) const override;
+
+  [[nodiscard]] bool ConvertWithSurfacePrefix(
+      const ConversionOptions& options,
+      const SurfacePrefixConstraint& constraint, Segments* segments,
+      SurfacePrefixOutcome* outcome) const override;
 
  private:
   friend class ImmutableConverterTestPeer;
@@ -191,6 +202,15 @@ class ImmutableConverter : public ImmutableConverterInterface {
 
   bool Viterbi(const ConversionOptions& options, const Segments& segments,
                Lattice* lattice) const;
+
+  // After Viterbi, fixes the nodes of the least-cost path whose surface
+  // starts with `constraint.prefix` up to where the prefix ends, and disables
+  // every other node there, so that running Viterbi again keeps the costs and
+  // links later stages use. Leaves the lattice as it is unless it returns
+  // kApplied.
+  SurfacePrefixOutcome FixPathForSurfacePrefix(
+      const SurfacePrefixConstraint& constraint, size_t history_key_size,
+      Lattice* lattice) const;
 
   bool PredictionViterbi(const ConversionOptions& options,
                          const Segments& segments, Lattice* lattice) const;

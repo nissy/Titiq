@@ -680,6 +680,23 @@ TEST_F(MozcImkInputControllerTest, TabTakesTheOfferedContinuation) {
   EXPECT_TRUE(feedback.zenz_continuation_accepted());
 }
 
+TEST_F(MozcImkInputControllerTest, TabDoesNotTakeTheContinuationUnderSecureInput) {
+  mock_client_.expectedRange = NSMakeRange(7, 0);
+  mock_client_.expectedCursor = NSMakeRect(100, 200, 0, 18);
+  OfferContinuation(@"なっております。");
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  ASSERT_TRUE(controller_.rendererCommand.has_ghost_text());
+
+  // A password field took the focus: Tab goes on as any other key, and
+  // nothing is inserted or told to the session.
+  controller_.secureEventInputStateForTest = 1;
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+  SendKeyEvent(kVK_Tab, controller_, mock_client_);
+  EXPECT_EQ(mock_client_.insertedText, nil);
+  EXPECT_FALSE(controller_.rendererCommand.has_ghost_text());
+  controller_.secureEventInputStateForTest = 0;
+}
+
 TEST_F(MozcImkInputControllerTest, TabSeenBeforeTheApplicationTakesTheOfferedContinuation) {
   // Zed and Terminal keep Tab for themselves; where macOS allows it, an
   // event tap sees the key first and asks for this.
@@ -1595,6 +1612,25 @@ TEST_F(MozcImkInputControllerTest, commitText) {
   EXPECT_EQ([controller_ replacementRange].location, NSNotFound);
 }
 
+TEST_F(MozcImkInputControllerTest, ReplacementRangeIsUsedOnceForTheMarkedText) {
+  // A reconverted selection of 4 characters is replaced by the marked text.
+  controller_.replacementRange = NSMakeRange(0, 4);
+  commands::Preedit preedit;
+  commands::Preedit::Segment *segment = preedit.add_segment();
+  segment->set_annotation(commands::Preedit::Segment::HIGHLIGHT);
+  segment->set_value("肩がこる");
+  segment->set_value_length(4);
+  [controller_ updateComposedString:&preedit];
+  // From now on the marked text itself is replaced, whatever its length
+  // becomes (かたがこる after Escape is 5 characters), and so is it by the
+  // commit.
+  EXPECT_EQ([controller_ replacementRange].location, NSNotFound);
+  preedit.mutable_segment(0)->set_value("かたがこる");
+  preedit.mutable_segment(0)->set_value_length(5);
+  [controller_ updateComposedString:&preedit];
+  EXPECT_EQ([controller_ replacementRange].location, NSNotFound);
+}
+
 TEST_F(MozcImkInputControllerTest, handleConfig) {
   // Does not support multiple-calculation
   config::Config config;
@@ -1654,8 +1690,8 @@ TEST_F(MozcImkInputControllerTest, SuppressLiveConversionForDictionaryTools) {
           .WillOnce(DoAll(SetArgPointee<0>(config), Return(true)));
       [controller_ handleConfig];
       EXPECT_EQ(controller_.useLiveConversionForTest, live && !test.suppress);
-      EXPECT_EQ(controller_.useZenzContextAcquisitionForTest,
-                live && !test.suppress);
+      // Zenz checks on Space too, so live conversion does not decide.
+      EXPECT_TRUE(controller_.useZenzContextAcquisitionForTest);
     }
   }
 }
@@ -1685,6 +1721,43 @@ TEST_F(MozcImkInputControllerTest, DoubleTapKanaReconvert) {
   // Check if it sent an undo command.
   EXPECT_THAT(actual_command, Type(commands::SessionCommand::CONVERT_REVERSE));
   EXPECT_THAT(actual_command, Text("bcd"));
+}
+
+TEST_F(MozcImkInputControllerTest, ReconvertSendsTheTextBeforeTheSelection) {
+  controller_.secureEventInputStateForTest = 0;
+  [mock_client_ setAttributedString:[[NSAttributedString alloc]
+                                        initWithString:@"前の文あいうえお"]];
+  mock_client_.expectedRange = NSMakeRange(3, 5);
+
+  commands::SessionCommand reconvert;
+  reconvert.set_type(commands::SessionCommand::CONVERT_REVERSE);
+  commands::SessionCommand sent_command;
+  commands::Context sent_context;
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SaveArg<0>(&sent_command), SaveArg<1>(&sent_context),
+                      Return(true)));
+  [controller_ invokeReconvert:&reconvert client:mock_client_];
+  EXPECT_THAT(sent_command, Text("あいうえお"));
+  EXPECT_EQ(sent_context.preceding_text(), "前の文");
+}
+
+TEST_F(MozcImkInputControllerTest, ReconvertDoesNotReadTextUnderSecureInput) {
+  controller_.secureEventInputStateForTest = 1;
+  [mock_client_ setAttributedString:[[NSAttributedString alloc]
+                                        initWithString:@"前の文あいうえお"]];
+  mock_client_.expectedRange = NSMakeRange(3, 5);
+
+  commands::SessionCommand reconvert;
+  reconvert.set_type(commands::SessionCommand::CONVERT_REVERSE);
+  commands::Context sent_context;
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SaveArg<1>(&sent_context), Return(true)));
+  [controller_ invokeReconvert:&reconvert client:mock_client_];
+  EXPECT_FALSE(sent_context.has_preceding_text());
+  EXPECT_FALSE(sent_context.has_zenz_preceding_text());
+  EXPECT_EQ(sent_context.input_field_type(), commands::Context::PASSWORD);
+  // Only the selection itself is read.
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 1);
 }
 
 TEST_F(MozcImkInputControllerTest, DoubleTapKanaUndo) {
@@ -1839,7 +1912,7 @@ TEST_F(MozcImkInputControllerTest, DoubleTapEisuCommitRawText) {
 }
 
 TEST_F(MozcImkInputControllerTest,
-       ZenzContextPreflightAttachesRequestedDirectionalContext) {
+       ZenzContextPreflightAttachesRequestedPrecedingContext) {
   controller_.mode = commands::HIRAGANA;
   controller_.useZenzContextAcquisitionForTest = true;
   [mock_client_ setAttributedString:[[NSAttributedString alloc]
@@ -1848,7 +1921,6 @@ TEST_F(MozcImkInputControllerTest,
 
   commands::Output testOutput;
   testOutput.set_zenz_preceding_text_request_length(24);
-  testOutput.set_zenz_following_text_request_length(3);
   commands::Output sendOutput;
   sendOutput.set_consumed(true);
   commands::Context testContext;
@@ -1871,20 +1943,17 @@ TEST_F(MozcImkInputControllerTest,
   EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
   EXPECT_EQ(testContext.preceding_text(), "ABCDEFGHIJKLMNOPQRST");
   EXPECT_FALSE(testContext.has_zenz_preceding_text());
-  EXPECT_FALSE(testContext.has_zenz_following_text());
 
   EXPECT_EQ(sendContext.preceding_text(), "ABCDEFGHIJKLMNOPQRST");
   EXPECT_EQ(sendContext.zenz_preceding_text(),
             "6789ABCDEFGHIJKLMNOPQRST");
-  EXPECT_EQ(sendContext.zenz_following_text(), "UVW");
-  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 3);
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 2);
   EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:10:20"], 1);
   EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:0:30"], 1);
-  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:30:7"], 1);
 }
 
 TEST_F(MozcImkInputControllerTest,
-       ZenzContextPreflightDoesNotReadZeroRequestDirection) {
+       ZenzContextPreflightDoesNotReadWithoutRequest) {
   controller_.mode = commands::HIRAGANA;
   controller_.useZenzContextAcquisitionForTest = true;
   [mock_client_ setAttributedString:[[NSAttributedString alloc]
@@ -1892,7 +1961,6 @@ TEST_F(MozcImkInputControllerTest,
   mock_client_.expectedRange = NSMakeRange(20, 0);
 
   commands::Output testOutput;
-  testOutput.set_zenz_following_text_request_length(3);
   commands::Output sendOutput;
   sendOutput.set_consumed(true);
   commands::Context sendContext;
@@ -1909,10 +1977,8 @@ TEST_F(MozcImkInputControllerTest,
 
   EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
   EXPECT_FALSE(sendContext.has_zenz_preceding_text());
-  EXPECT_EQ(sendContext.zenz_following_text(), "KLM");
-  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 2);
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 1);
   EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:0:20"], 1);
-  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:20:7"], 1);
 }
 
 TEST_F(MozcImkInputControllerTest,
@@ -1940,7 +2006,6 @@ TEST_F(MozcImkInputControllerTest,
   EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
   EXPECT_EQ(sendContext.preceding_text(), "abcde");
   EXPECT_FALSE(sendContext.has_zenz_preceding_text());
-  EXPECT_FALSE(sendContext.has_zenz_following_text());
   EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 1);
 }
 
@@ -1965,7 +2030,6 @@ TEST_F(MozcImkInputControllerTest,
 
   commands::Output testOutput;
   testOutput.set_zenz_preceding_text_request_length(4);
-  testOutput.set_zenz_following_text_request_length(5);
 
   commands::Output sendOutput;
   sendOutput.set_consumed(true);
@@ -1989,11 +2053,9 @@ TEST_F(MozcImkInputControllerTest,
   EXPECT_FALSE(sendContext.has_preceding_text());
 
   EXPECT_EQ(sendContext.zenz_preceding_text(), "LLLL");
-  EXPECT_EQ(sendContext.zenz_following_text(), "RRRRR");
 
-  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 2);
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 1);
   EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:1091:9"], 1);
-  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:1100:11"], 1);
 }
 
 TEST_F(MozcImkInputControllerTest,
@@ -2024,7 +2086,6 @@ TEST_F(MozcImkInputControllerTest,
   EXPECT_FALSE(sendContext.has_preceding_text());
   EXPECT_FALSE(sendContext.has_following_text());
   EXPECT_FALSE(sendContext.has_zenz_preceding_text());
-  EXPECT_FALSE(sendContext.has_zenz_following_text());
 
   EXPECT_EQ([mock_client_ getCounter:"selectedRange"], 0);
   EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 0);
@@ -2041,7 +2102,7 @@ TEST_F(MozcImkInputControllerTest,
   mock_client_.expectedRange = NSMakeRange(20, 0);
 
   commands::Output testOutput;
-  testOutput.set_zenz_following_text_request_length(3);
+  testOutput.set_zenz_preceding_text_request_length(3);
   commands::Output sendOutput;
   sendOutput.set_consumed(true);
   commands::Context sendContext;
@@ -2060,7 +2121,7 @@ TEST_F(MozcImkInputControllerTest,
 
   EXPECT_FALSE(sendContext.has_input_field_type());
   EXPECT_EQ(sendContext.preceding_text(), "0123456789ABCDEFGHIJ");
-  EXPECT_EQ(sendContext.zenz_following_text(), "KLM");
+  EXPECT_EQ(sendContext.zenz_preceding_text(), "HIJ");
 }
 
 TEST_F(MozcImkInputControllerTest,
@@ -2085,7 +2146,6 @@ TEST_F(MozcImkInputControllerTest,
   EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
   EXPECT_EQ(sendContext.preceding_text(), "abcde");
   EXPECT_FALSE(sendContext.has_zenz_preceding_text());
-  EXPECT_FALSE(sendContext.has_zenz_following_text());
   EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 1);
 }
 
@@ -2098,33 +2158,13 @@ TEST_F(MozcImkInputControllerTest,
   mock_client_.expectedRange = NSMakeRange(5, 0);
 
   commands::Context context;
-  EXPECT_TRUE([controller_ fillZenzSurroundingContext:&context
-                                               client:(id)mock_client_
-                                      precedingLength:1
-                                      followingLength:0]);
+  EXPECT_TRUE([controller_ fillZenzPrecedingContext:&context
+                                             client:(id)mock_client_
+                                    precedingLength:1]);
 
   ASSERT_TRUE(context.has_zenz_preceding_text());
   EXPECT_EQ(context.zenz_preceding_text(), "C");
   EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:2:3"], 1);
-}
-
-TEST_F(MozcImkInputControllerTest,
-       ZenzContextFollowingReadDropsTrailingHighSurrogate) {
-  const unichar characters[] = {'A', 'B', 0xD83D, 0xDE00, 'C'};
-  NSString *nativeText = [NSString stringWithCharacters:characters length:5];
-  [mock_client_ setAttributedString:[[NSAttributedString alloc]
-      initWithString:nativeText]];
-  mock_client_.expectedRange = NSMakeRange(0, 0);
-
-  commands::Context context;
-  EXPECT_TRUE([controller_ fillZenzSurroundingContext:&context
-                                               client:(id)mock_client_
-                                      precedingLength:0
-                                      followingLength:1]);
-
-  ASSERT_TRUE(context.has_zenz_following_text());
-  EXPECT_EQ(context.zenz_following_text(), "A");
-  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:0:3"], 1);
 }
 
 TEST_F(MozcImkInputControllerTest,
@@ -2134,14 +2174,25 @@ TEST_F(MozcImkInputControllerTest,
   mock_client_.expectedRange = NSMakeRange(0, 0);
 
   commands::Context context;
-  EXPECT_TRUE([controller_ fillZenzSurroundingContext:&context
-                                               client:(id)mock_client_
-                                      precedingLength:4
-                                      followingLength:0]);
+  EXPECT_TRUE([controller_ fillZenzPrecedingContext:&context
+                                             client:(id)mock_client_
+                                    precedingLength:4]);
   EXPECT_TRUE(context.has_zenz_preceding_text());
   EXPECT_TRUE(context.zenz_preceding_text().empty());
-  EXPECT_FALSE(context.has_zenz_following_text());
   EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 0);
+}
+
+// A client that throws while the text is read gives no context, as for the
+// Zenz reader, instead of the exception leaving the controller.
+TEST_F(MozcImkInputControllerTest, fillSurroundingContextCatchesClientException) {
+  [mock_client_ setAttributedString:[[NSAttributedString alloc] initWithString:@"abc"]];
+  // A selection past the text: reading before it raises NSRangeException.
+  mock_client_.expectedRange = NSMakeRange(10, 0);
+  commands::Context context;
+  context.set_preceding_text("stale");
+  EXPECT_FALSE([controller_ fillSurroundingContext:&context client:(id)mock_client_]);
+  EXPECT_FALSE(context.has_preceding_text());
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 1);
 }
 
 TEST_F(MozcImkInputControllerTest, fillSurroundingContext) {

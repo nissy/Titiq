@@ -1,0 +1,173 @@
+#ifndef MOZC_ZENZ_SCORER_LLAMA_VERIFIER_H_
+#define MOZC_ZENZ_SCORER_LLAMA_VERIFIER_H_
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "zenz/zenz_token_info.h"
+#include "zenz_scorer/posix_server.h"
+
+struct llama_context;
+struct llama_model;
+
+namespace mozc {
+namespace zenz_scorer {
+
+struct LlamaVerifierOptions {
+  std::string model_path;
+  int context_size = 512;
+  int threads = 4;
+  // Candidates reported at every position.
+  int top_k = 10;
+  // Keeps the evaluated tokens between requests and evaluates only what
+  // follows the part they share with the next request.
+  bool reuse_prefix = true;
+  // Evaluates on the GPU (Metal) where there is one, as llama-server does.
+  // Where there is none, or the GPU cannot load, warm up or evaluate, the
+  // verifier goes on with the CPU alone.
+  bool use_gpu = true;
+  // Checker builds only: the GPU fails to load, or to evaluate the first
+  // sentence, to test the change to the CPU.
+  bool fail_gpu_for_test = false;
+  bool fail_gpu_decode_for_test = false;
+};
+
+struct LlamaVerifierStats {
+  int prompt_tokens = 0;
+  int target_tokens = 0;
+  // Tokens taken from the previous request instead of evaluated again.
+  int reused_tokens = 0;
+  int64_t decode_usec = 0;
+  // Whether the GPU evaluated it.
+  bool gpu = false;
+  // How much of the prompt gave way to fit the window (FitPrompt()): steps
+  // of the text before the reading, and conditions left out whole.
+  int context_steps_dropped = 0;
+  int conditions_dropped = 0;
+};
+
+// Checks a sentence against the model in the scorer's own process: the
+// prompt and the sentence go through one llama_decode, and every position of
+// the sentence reports the sentence's own token and the model's most likely
+// tokens with their natural log probabilities (log-softmax of the raw
+// logits, as llama-server's n_probs). One more entry follows the sentence:
+// what the model would write after it, with the end of text's probability as
+// its logprob (the most likely end-of-generation token's). A token that ends
+// the text is reported with empty bytes.
+class LlamaVerifier final {
+ public:
+  explicit LlamaVerifier(LlamaVerifierOptions options);
+  ~LlamaVerifier();
+
+  LlamaVerifier(const LlamaVerifier&) = delete;
+  LlamaVerifier& operator=(const LlamaVerifier&) = delete;
+
+  bool Load(std::string* error);
+  bool loaded() const { return model_ != nullptr; }
+
+  // Asked now and then while the model computes, and before it starts: when
+  // it says to stop, the request is dropped (Verify() and Generate() fail
+  // with "verifier_stopped"). The work held for reuse stays good. Cleared
+  // with an empty function.
+  void SetStop(std::function<bool()> stop) { stop_ = std::move(stop); }
+
+  bool Verify(std::string_view prompt, std::string_view target,
+              std::vector<::mozc::zenz::ZenzTokenInfo>* tokens,
+              LlamaVerifierStats* stats, std::string* error);
+
+  // Writes what follows `prompt`, as llama-server does with temperature 0:
+  // the most likely token each time, at most `max_tokens` tokens and
+  // `max_chars` characters, up to the end of the text, a control token or a
+  // stop marker (U+EE00..U+EE0F, a line end). Fails past `deadline`, and
+  // when nothing was written.
+  bool Generate(std::string_view prompt, int max_tokens, size_t max_chars,
+                std::chrono::steady_clock::time_point deadline,
+                std::string* text, LlamaVerifierStats* stats,
+                std::string* error);
+
+  // A prompt too long for the window gives way, a level at a time, until
+  // it and the sentence fit. First the text before the reading (after U+EE02
+  // at the start, up to the next marker) drops its front, kContextDropStepChars
+  // characters a level, counted from the start of that text, so the front
+  // stays the same while the reading grows and the evaluated prompt is used
+  // again from key to key. Then the conditions are left out, whole, one a
+  // level: settings, style, profile, topic. The reading and the sentence
+  // never give way.
+  static constexpr size_t kContextDropStepChars = 64;
+  // The levels `prompt` has: the last leaves no context and no conditions.
+  static size_t PromptLevels(std::string_view prompt);
+  // `prompt` at `level` (0: as it is). False past PromptLevels().
+  static bool ShortenPrompt(std::string_view prompt, size_t level,
+                            std::string* shortened);
+  // What gave way at a level: steps of the context, and whole conditions.
+  struct PromptCut {
+    size_t context_steps = 0;
+    size_t conditions = 0;
+  };
+  static PromptCut CutAtLevel(std::string_view prompt, size_t level);
+  // Tokenizes `prompt` at the fewest levels that keep it to `budget` tokens.
+  // Fails with "verifier_too_long" when even the last level is over. `cut`,
+  // when given, says what gave way.
+  static bool FitPrompt(
+      std::string_view prompt, size_t budget,
+      const std::function<bool(std::string_view, std::vector<int32_t>*)>&
+          tokenize,
+      std::vector<int32_t>* tokens, std::string* error,
+      PromptCut* cut = nullptr);
+
+ private:
+  // Tokenizes `prompt` shortened (FitPrompt()) so that it and `reserved`
+  // more tokens fit in the window.
+  bool TokenizeToFit(std::string_view prompt, size_t reserved,
+                     std::vector<int32_t>* tokens, PromptCut* cut,
+                     std::string* error) const;
+  bool LoadOn(bool gpu, std::string* error);
+  void Unload();
+  bool Warmup();
+  // Makes the context hold `all`, evaluating what follows the part it shares
+  // with what it holds, with the log probabilities after every position from
+  // `first_row` in rows_. On a GPU failure, goes on with the CPU.
+  bool Extend(const std::vector<int32_t>& all, size_t first_row,
+              size_t* reused, std::string* error);
+  bool Tokenize(std::string_view text, bool is_prompt,
+                std::vector<int32_t>* tokens) const;
+  std::string Piece(int32_t token) const;
+  void Describe(const float* logits, int32_t own,
+                ::mozc::zenz::ZenzTokenInfo* info) const;
+
+  LlamaVerifierOptions options_;
+  llama_model* model_ = nullptr;
+  llama_context* context_ = nullptr;
+  bool on_gpu_ = false;
+  int n_vocab_ = 0;
+  std::function<bool()> stop_;
+  static bool Abort(void* verifier);
+  std::vector<int32_t> end_tokens_;
+  // The tokens whose keys and values the context holds, from position 0.
+  std::vector<int32_t> evaluated_;
+  // rows_[i]: the log probabilities after evaluated_[i], or empty where they
+  // were not asked for.
+  std::vector<std::vector<float>> rows_;
+};
+
+// The scorer backend, in the scorer's own process: checks for
+// kZenzWireVersionVerify requests, and writes what follows the prompt for the
+// others (continuation prediction), at most `n_predict` tokens. A model not
+// loaded yet is loaded at a request; after a load fails, it is tried again
+// no sooner than `load_retry_interval` later, and requests until then get
+// that error at once (loading takes long and rarely succeeds right away).
+PosixZenzBackend CreateLlamaVerifyBackend(
+    std::shared_ptr<LlamaVerifier> verifier, int n_predict,
+    std::chrono::steady_clock::duration load_retry_interval =
+        std::chrono::seconds(60));
+
+}  // namespace zenz_scorer
+}  // namespace mozc
+
+#endif  // MOZC_ZENZ_SCORER_LLAMA_VERIFIER_H_

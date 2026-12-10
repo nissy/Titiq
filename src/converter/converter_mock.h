@@ -50,6 +50,11 @@ class StrictMockConverter : public ConverterInterface {
   MOCK_METHOD(bool, StartConversion,
               (const ConversionRequest& request, Segments* segments),
               (const, override));
+  MOCK_METHOD(bool, StartConversionWithSurfacePrefix,
+              (const ConversionRequest& request,
+               const SurfacePrefixConstraint& constraint, Segments* segments,
+               SurfacePrefixOutcome* outcome),
+              (const, override));
   MOCK_METHOD(bool, StartReverseConversion,
               (Segments * segments, absl::string_view key), (const, override));
   MOCK_METHOD(bool, StartPrediction,
@@ -70,14 +75,6 @@ class StrictMockConverter : public ConverterInterface {
   MOCK_METHOD(void, ResetConversion, (Segments * segments), (const, override));
   MOCK_METHOD(void, RevertConversion, (Segments * segments), (const, override));
   MOCK_METHOD(void, DiscardConversionRevertState, (Segments * segments),
-              (const, override));
-  MOCK_METHOD(bool, LearnExternalConversionResultReversibly,
-              (const ConversionRequest&, absl::string_view, absl::string_view,
-               Segments*),
-              (const, override));
-  MOCK_METHOD(bool, LearnExternalConversionSegmentsReversibly,
-              (const ConversionRequest&,
-               absl::Span<const ExternalConversionSegment>, Segments*),
               (const, override));
   MOCK_METHOD(bool, DeleteCandidateFromHistory, (const Segments&, size_t, int),
               (const));

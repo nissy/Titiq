@@ -18,13 +18,11 @@ constexpr char kZenzProfileBegin[] = "\xEE\xB8\x83";       // U+EE03
 constexpr char kZenzTopicBegin[] = "\xEE\xB8\x84";         // U+EE04
 constexpr char kZenzStyleBegin[] = "\xEE\xB8\x85";         // U+EE05
 constexpr char kZenzSettingsBegin[] = "\xEE\xB8\x86";      // U+EE06
-constexpr char kZenzRightContextBegin[] = "\xEE\xB8\x87";  // U+EE07
 
 TEST(ZenzPromptBuilderCharacterizationTest,
      PreservesCurrentConditionFieldOrdering) {
   ZenzPromptOptions options;
   options.left_context = "left";
-  options.right_context = "right";
   options.profile = "profile";
   options.topic = "topic";
   options.style = "style";
@@ -34,7 +32,6 @@ TEST(ZenzPromptBuilderCharacterizationTest,
 
   EXPECT_EQ(
       std::string(kZenzContextBegin) + "left" +
-          kZenzRightContextBegin + "right" +
           kZenzProfileBegin + "profile" +
           kZenzTopicBegin + "topic" +
           kZenzStyleBegin + "style" +
@@ -63,16 +60,13 @@ TEST(ZenzPromptBuilderCharacterizationTest,
   ZenzPromptOptions options;
   options.left_context =
       std::string("a") + kZenzReadingBegin + "b";
-  options.right_context =
-      std::string("c") + kZenzOutputBegin + "d";
   options.profile =
-      std::string("e") + kZenzRightContextBegin + "f";
+      std::string("e") + kZenzOutputBegin + "f";
 
   const ZenzPromptBuilder builder;
 
   EXPECT_EQ(
       std::string(kZenzContextBegin) + "ab" +
-          kZenzRightContextBegin + "cd" +
           kZenzProfileBegin + "ef" +
           kZenzReadingBegin + "reading" +
           kZenzOutputBegin,
@@ -116,31 +110,14 @@ TEST(ZenzPromptBuilderCharacterizationTest,
 }
 
 TEST(ZenzPromptBuilderCharacterizationTest,
-     LeftAndRightContextAreNotLengthLimitedByPromptBuilder) {
+     LeftContextIsNotLengthLimitedByPromptBuilder) {
   ZenzPromptOptions options;
   options.left_context = std::string(80, 'l');
-  options.right_context = std::string(80, 'r');
 
   const ZenzPromptBuilder builder;
 
   EXPECT_EQ(
       std::string(kZenzContextBegin) + std::string(80, 'l') +
-          kZenzRightContextBegin + std::string(80, 'r') +
-          kZenzReadingBegin + "reading" +
-          kZenzOutputBegin,
-      builder.Build("reading", options));
-}
-
-TEST(ZenzPromptBuilderCharacterizationTest,
-     EmptyRightContextOmitsRightContextControlToken) {
-  ZenzPromptOptions options;
-  options.left_context = "left";
-  options.right_context = "";
-
-  const ZenzPromptBuilder builder;
-
-  EXPECT_EQ(
-      std::string(kZenzContextBegin) + "left" +
           kZenzReadingBegin + "reading" +
           kZenzOutputBegin,
       builder.Build("reading", options));

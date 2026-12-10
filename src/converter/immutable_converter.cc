@@ -39,6 +39,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -52,6 +53,7 @@
 #include "absl/types/span.h"
 #include "base/container/trie.h"
 #include "base/japanese_util.h"
+#include "base/number_util.h"
 #include "base/strings/unicode.h"
 #include "base/util.h"
 #include "base/vlog.h"
@@ -2472,8 +2474,12 @@ bool ImmutableConverter::Viterbi(const ConversionOptions& options,
         continue;
       }
 
-      // Ensure no constraint.
-      DCHECK(rnode->constrained_prev == nullptr);
+      // Only the prototype's prefix search (FixPathForSurfacePrefix) puts a
+      // constraint here, to disable the node.
+      if (rnode->constrained_prev != nullptr) {
+        rnode->prev = nullptr;
+        continue;
+      }
 
       rnode->prev = bos_node;
       rnode->cost = bos_node->cost +
@@ -2564,6 +2570,284 @@ bool ImmutableConverter::Viterbi(const ConversionOptions& options,
   }
 
   return true;
+}
+
+namespace {
+
+// How many bytes of `prefix` a path matches after `value`, given `matched`
+// before it; the whole prefix once it is passed. -1 when `value` departs
+// from it.
+int AdvanceSurfacePrefix(absl::string_view prefix, int matched,
+                         absl::string_view value) {
+  const int size = static_cast<int>(prefix.size());
+  if (matched == size) {
+    return size;
+  }
+  const absl::string_view rest = prefix.substr(matched);
+  if (rest.starts_with(value)) {
+    return matched + static_cast<int>(value.size());
+  }
+  if (value.starts_with(rest)) {
+    return size;
+  }
+  return -1;
+}
+
+struct SurfacePrefixState {
+  int matched = 0;
+  // The numerals read so far of a number the prefix writes in Arabic digits
+  // from `matched` on, while more number nodes may follow as part of it.
+  std::string number;
+  int cost = 0;
+  const Node* prev = nullptr;
+  int prev_matched = 0;
+  std::string prev_number;
+};
+
+bool HasAsciiDigit(absl::string_view value) {
+  const std::string half = japanese_util::FullWidthAsciiToHalfWidthAscii(value);
+  return absl::c_any_of(half, [](char c) { return '0' <= c && c <= '9'; });
+}
+
+constexpr size_t kMaxNumberRunChars = 16;
+
+bool IsAsciiDigit(char c) { return '0' <= c && c <= '9'; }
+
+}  // namespace
+
+SurfacePrefixOutcome ImmutableConverter::FixPathForSurfacePrefix(
+    const SurfacePrefixConstraint& constraint, size_t history_key_size,
+    Lattice* lattice) const {
+  // Full and half width ASCII count as the same: the rewriters set the width
+  // afterwards.
+  const std::string prefix =
+      japanese_util::FullWidthAsciiToHalfWidthAscii(constraint.prefix);
+  const size_t key_size = lattice->key().size();
+  const int prefix_size = static_cast<int>(prefix.size());
+  const Node* bos_node = lattice->bos_node();
+  // Arabic digits in the prefix are a number written as NumberRewriter
+  // writes it, while the lattice has it in numerals (三, 千|九百九十|一):
+  // a run of digits matches a run of number nodes whose numerals
+  // NumberUtil reads as those digits (or as digits that start with them at
+  // the end of the prefix), followed by what comes after the numerals in the
+  // last node. NumberRewriter then gives the Arabic form as a candidate.
+  auto number_parts = [&](const Node* node, absl::string_view* numerals,
+                          absl::string_view* suffix) {
+    std::string kanji, arabic, rest;
+    if (!NumberUtil::NormalizeNumbersWithSuffix(node->value, false, &kanji,
+                                                &arabic, &rest) ||
+        arabic.empty()) {
+      return false;
+    }
+    if (!pos_matcher_.IsNumber(node->lid) &&
+        !pos_matcher_.IsKanjiNumber(node->lid) &&
+        rest.size() == node->value.size()) {
+      return false;
+    }
+    const size_t numeral_size = node->value.size() - rest.size();
+    *numerals = absl::string_view(node->value).substr(0, numeral_size);
+    *suffix = absl::string_view(node->value).substr(numeral_size);
+    return true;
+  };
+  auto digits_at = [&](int matched) {
+    int end = matched;
+    while (end < prefix_size && IsAsciiDigit(prefix[end])) ++end;
+    return end;
+  };
+  // Where the digits from `matched` end if `numerals` read as them; -1 if not.
+  auto read_digits = [&](int matched, absl::string_view numerals) {
+    const int end = digits_at(matched);
+    std::string kanji, arabic;
+    if (end == matched ||
+        !NumberUtil::NormalizeNumbers(numerals, false, &kanji, &arabic)) {
+      return -1;
+    }
+    const absl::string_view digits =
+        absl::string_view(prefix).substr(matched, end - matched);
+    if (end == prefix_size ? !absl::string_view(arabic).starts_with(digits)
+                           : arabic != digits) {
+      return -1;
+    }
+    return end;
+  };
+  // A forward search over (node, bytes of the prefix matched at its end):
+  // the least cost of reaching the node with that much matched.
+  std::unordered_map<const Node*, std::vector<SurfacePrefixState>> states;
+  auto relax = [&](const Node* node, const SurfacePrefixState& state) {
+    std::vector<SurfacePrefixState>& list = states[node];
+    for (SurfacePrefixState& s : list) {
+      if (s.matched == state.matched && s.number == state.number) {
+        if (state.cost < s.cost) s = state;
+        return;
+      }
+    }
+    list.push_back(state);
+  };
+  for (size_t pos = history_key_size; pos < key_size; ++pos) {
+    for (const Node* rnode : lattice->begin_nodes(pos)) {
+      if (rnode->prev == nullptr) {
+        continue;  // Not reachable in Viterbi.
+      }
+      const std::string value =
+          japanese_util::FullWidthAsciiToHalfWidthAscii(rnode->value);
+      absl::string_view numerals, number_suffix;
+      const bool is_number = number_parts(rnode, &numerals, &number_suffix);
+      const bool arabic_node = is_number && HasAsciiDigit(numerals);
+      const std::string suffix =
+          japanese_util::FullWidthAsciiToHalfWidthAscii(number_suffix);
+      for (const Node* lnode : lattice->end_nodes(pos)) {
+        if (rnode->constrained_prev != nullptr &&
+            rnode->constrained_prev != lnode) {
+          continue;
+        }
+        const int transition =
+            connector_.GetTransitionCost(lnode->rid, rnode->lid) +
+            rnode->wcost;
+        auto step = [&](const SurfacePrefixState& s, int base_cost) {
+          const int cost = base_cost + transition;
+          auto add = [&](int next, std::string number) {
+            relax(rnode, {next, std::move(number), cost, lnode, s.matched,
+                          s.number});
+          };
+          if (s.number.empty()) {
+            // As written.
+            const int next = AdvanceSurfacePrefix(prefix, s.matched, value);
+            if (next >= 0) add(next, "");
+          }
+          if (!is_number || s.matched == prefix_size ||
+              !IsAsciiDigit(prefix[s.matched])) {
+            return;
+          }
+          // As a number in Arabic digits. A node already in Arabic digits
+          // is a number on its own, never part of a longer one.
+          if (arabic_node && !s.number.empty()) return;
+          const std::string run = absl::StrCat(s.number, numerals);
+          if (Util::CharsLen(run) > kMaxNumberRunChars) return;
+          const int end = read_digits(s.matched, run);
+          if (end >= 0) {
+            if (end == prefix_size) {
+              add(prefix_size, "");
+            } else if (suffix.empty()) {
+              add(end, "");
+            } else {
+              const int next = AdvanceSurfacePrefix(prefix, end, suffix);
+              if (next >= 0) add(next, "");
+            }
+          }
+          if (suffix.empty() && !arabic_node) {
+            add(s.matched, run);  // The number may go on.
+          }
+        };
+        if (pos == history_key_size) {
+          // The start: BOS, or the history, whose path is its own.
+          if (lnode == bos_node || lnode->prev != nullptr) {
+            step(SurfacePrefixState(), lnode->cost);
+          }
+          continue;
+        }
+        const auto it = states.find(lnode);
+        if (it == states.end()) continue;
+        for (const SurfacePrefixState& s : it->second) {
+          step(s, s.cost);
+        }
+      }
+    }
+  }
+
+  const Node* eos_node = lattice->eos_node();
+  const Node* best = nullptr;
+  int best_cost = kVeryBigCost;
+  for (const Node* lnode : lattice->end_nodes(key_size)) {
+    const auto it = states.find(lnode);
+    if (it == states.end()) continue;
+    for (const SurfacePrefixState& s : it->second) {
+      if (s.matched != prefix_size || !s.number.empty()) continue;
+      const int cost =
+          s.cost + connector_.GetTransitionCost(lnode->rid, eos_node->lid);
+      if (cost < best_cost) {
+        best_cost = cost;
+        best = lnode;
+      }
+    }
+  }
+  if (best == nullptr) {
+    return SurfacePrefixOutcome::kNoPath;
+  }
+
+  // Walk back: the path, with the bytes matched at the end of each node.
+  std::vector<std::pair<const Node*, int>> path;
+  const Node* node = best;
+  int matched = prefix_size;
+  std::string number;
+  while (node != nullptr) {
+    const auto it = states.find(node);
+    if (it == states.end()) break;
+    const SurfacePrefixState* found = nullptr;
+    for (const SurfacePrefixState& s : it->second) {
+      if (s.matched == matched && s.number == number) found = &s;
+    }
+    if (found == nullptr) break;
+    // A node inside a number has not matched its digits yet.
+    path.emplace_back(node, number.empty() ? matched : -1);
+    matched = found->prev_matched;
+    number = found->prev_number;
+    node = found->prev;
+  }
+  std::reverse(path.begin(), path.end());
+
+  if (constraint.keep_kanji_words) {
+    absl::string_view numerals, suffix;
+    auto is_kanji_word = [&](const Node* n) {
+      return Util::CharsLen(n->value) >= 2 &&
+             Util::GetScriptType(n->value) == Util::KANJI &&
+             !number_parts(n, &numerals, &suffix);
+    };
+    auto has_kana = [](absl::string_view value) {
+      for (const char32_t c : Utf8AsChars32(value)) {
+        if (0x3041 <= c && c <= 0x30FF) return true;
+      }
+      return false;
+    };
+    // Mozc's path, as the first Viterbi left it.
+    for (const Node* o = lattice->eos_node()->prev;
+         o != nullptr && o != bos_node && o->begin_pos >= history_key_size;
+         o = o->prev) {
+      if (!is_kanji_word(o)) continue;
+      for (const auto& [n, unused] : path) {
+        if (n->begin_pos >= o->begin_pos && n->end_pos <= o->end_pos &&
+            has_kana(n->value)) {
+          return SurfacePrefixOutcome::kKeptWord;
+        }
+      }
+    }
+  }
+
+  // Fix the nodes up to the one that completes the prefix.
+  absl::flat_hash_set<const Node*> fixed;
+  size_t fixed_end = history_key_size;
+  for (size_t i = 0; i < path.size(); ++i) {
+    fixed.insert(path[i].first);
+    fixed_end = path[i].first->end_pos;
+    if (path[i].second == prefix_size) break;
+  }
+  Node* disabled = lattice->NewNode();
+  disabled->prev = nullptr;
+  for (size_t pos = history_key_size; pos < fixed_end; ++pos) {
+    for (Node* rnode : lattice->begin_nodes(pos)) {
+      if (!fixed.contains(rnode)) {
+        rnode->constrained_prev = disabled;
+      }
+    }
+  }
+  // Chain the fixed nodes as Resegment chains the nodes it splits: the
+  // candidates made of them are then context sensitive, and CandidateFilter
+  // does not drop them for a shape it would not pick itself (a number in
+  // several number nodes, for one).
+  for (size_t i = 1; i < path.size() && fixed.contains(path[i].first); ++i) {
+    const_cast<Node*>(path[i].first)->constrained_prev =
+        const_cast<Node*>(path[i - 1].first);
+  }
+  return SurfacePrefixOutcome::kApplied;
 }
 
 // faster Viterbi algorithm for prediction
@@ -3959,6 +4243,16 @@ std::vector<uint16_t> ImmutableConverter::MakeGroup(
 
 bool ImmutableConverter::Convert(const ConversionOptions& options,
                                  Segments* segments, Lattice* lattice) const {
+  return Convert(options, nullptr, segments, lattice, nullptr);
+}
+
+bool ImmutableConverter::Convert(const ConversionOptions& options,
+                                 const SurfacePrefixConstraint* constraint,
+                                 Segments* segments, Lattice* lattice,
+                                 SurfacePrefixOutcome* outcome) const {
+  if (outcome != nullptr) {
+    *outcome = SurfacePrefixOutcome::kNotAsked;
+  }
   const bool is_prediction = (options.request_type == RequestType::PREDICTION ||
                               options.request_type == RequestType::SUGGESTION);
 
@@ -3977,6 +4271,26 @@ bool ImmutableConverter::Convert(const ConversionOptions& options,
       LOG(WARNING) << "viterbi failed";
       return false;
     }
+    if (constraint != nullptr && !constraint->prefix.empty()) {
+      const Segments::range conversion = segments->conversion_segments();
+      SurfacePrefixOutcome applied = SurfacePrefixOutcome::kUnsupported;
+      if (options.request_type == RequestType::CONVERSION &&
+          conversion.size() == 1 &&
+          conversion.front().segment_type() == Segment::FREE) {
+        const size_t history_key_size =
+            lattice->key().size() - conversion.front().key().size();
+        applied =
+            FixPathForSurfacePrefix(*constraint, history_key_size, lattice);
+        if (applied == SurfacePrefixOutcome::kApplied &&
+            !Viterbi(options, *segments, lattice)) {
+          LOG(WARNING) << "viterbi with the surface prefix failed";
+          return false;
+        }
+      }
+      if (outcome != nullptr) {
+        *outcome = applied;
+      }
+    }
   }
 
   MOZC_VLOG(2) << lattice->DebugString();
@@ -3988,8 +4302,11 @@ bool ImmutableConverter::Convert(const ConversionOptions& options,
   return true;
 }
 
-bool ImmutableConverter::Convert(const ConversionOptions& options,
-                                 Segments* segments) const {
+namespace {
+
+// The lattice the conversions of this thread reuse.
+template <typename Fn>
+bool WithLattice(Fn fn) {
 #if defined(__ANDROID__) || defined(_WIN32) || defined(__APPLE__)
   // These platforms run the converter persistently on the same thread. Using
   // thread_local allows the Lattice to be reused, which improves the
@@ -4001,8 +4318,23 @@ bool ImmutableConverter::Convert(const ConversionOptions& options,
 #else   // defined(__ANDROID__) || defined(_WIN32) || defined(__APPLE__)
   Lattice lattice;
 #endif  // defined(__ANDROID__) || defined(_WIN32) || defined(__APPLE__)
+  return fn(&lattice);
+}
 
-  return Convert(options, segments, &lattice);
+}  // namespace
+
+bool ImmutableConverter::Convert(const ConversionOptions& options,
+                                 Segments* segments) const {
+  return WithLattice(
+      [&](Lattice* lattice) { return Convert(options, segments, lattice); });
+}
+
+bool ImmutableConverter::ConvertWithSurfacePrefix(
+    const ConversionOptions& options, const SurfacePrefixConstraint& constraint,
+    Segments* segments, SurfacePrefixOutcome* outcome) const {
+  return WithLattice([&](Lattice* lattice) {
+    return Convert(options, &constraint, segments, lattice, outcome);
+  });
 }
 
 }  // namespace mozc

@@ -103,11 +103,6 @@ struct ConversionOptions {
   // Please refer to session/internal/keymap.h
   bool enable_user_history_for_conversion = true;
 
-  // Internal marker for an externally supplied conversion commit whose history
-  // learning must remain reversible until the caller closes its rollback
-  // window. Ordinary Mozc conversions leave this false.
-  bool reversible_external_learning = false;
-
   // The candidate was explicitly accepted from the full desktop suggestion
   // list. Only the legacy user-segment-history rewriter may use a separately
   // verified learning view. No other Finish hooks or result paths change.
@@ -117,6 +112,12 @@ struct ConversionOptions {
   // consume a pending undo's delayed history cleanup. Normal requests leave
   // this false, so their existing pending-revert semantics are unchanged.
   bool skip_pending_revert_for_suggestion_learning = false;
+
+  // A conversion made only to look at its result (Zenz's check of the
+  // conversion): it leaves the converter's and the rewriters' state as it
+  // was. It consumes no pending revert and remembers no correction
+  // suggestion.
+  bool without_side_effects = false;
 
   // The temporary full-reading conversion used for verified suggestion
   // learning keeps the user's original (prefix) ComposerData for input mode

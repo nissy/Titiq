@@ -10,7 +10,7 @@
 #               [--jobs=N] [--no-build] [bazel args...]
 #
 # The typed items are measured with Zenz off, and again with Zenz on when the
-# Zenz runtime assets are staged in src/mac/installer/zenz_runtime (see its
+# Zenz model is staged in src/mac/installer/zenz_runtime (see its
 # README). Zenz runs one scorer per --jobs slot, on the sockets verify.zsh's
 # checkers use: do not run verify.zsh at the same time.
 # --live-editor also runs verify.zsh's LiveEditor scenarios (editor.json),
@@ -73,11 +73,11 @@ bazel=${BAZEL:-$(command -v bazelisk || command -v bazel || true)}
 [[ -n $bazel ]] || die "set BAZEL to the bazel binary"
 [[ -d $ROOT/$GENERATED ]] || die "$GENERATED is missing: prepare the dictionary first"
 zenz=0
-if [[ -x $ASSETS/llama-server && -f $ASSETS/$MODEL ]]; then
+if [[ -f $ASSETS/$MODEL ]]; then
   zenz=1
 else
-  print "compare: no Zenz runtime assets in $ASSETS: measuring with Zenz off only"
-  (( live_editor )) && die "--live-editor needs the Zenz runtime assets (see $ASSETS/README.md)"
+  print "compare: no Zenz model in $ASSETS: measuring with Zenz off only"
+  (( live_editor )) && die "--live-editor needs the Zenz model (see $ASSETS/README.md)"
 fi
 
 shas=()
@@ -87,8 +87,15 @@ done
 
 targets=(//session:session_handler_main //converter:quality_regression_main
          //data_manager/oss:mozc_dataset_for_oss)
-(( zenz )) && targets+=(//zenz_scorer:mozc_zenz_scorer //zenz_scorer:mozc_zenz_guard)
+(( zenz )) && targets+=(//zenz_scorer:mozc_zenz_scorer)
 (( live_editor )) && targets+=(//mac:live_editor_qa)
+
+# Whether the revision in the worktree $1 has a macOS scorer that still starts
+# llama-server behind a guard (before the scorer ran the model in its own
+# process).
+needs_llama_server() {
+  grep -q mozc_zenz_guard_runtime $1/src/mac/installer/zenz_runtime/BUILD.bazel 2>/dev/null
+}
 
 # Checks out $2 in the worktree $1 and builds the checkers there.
 checkout_and_build() {
@@ -108,7 +115,9 @@ checkout_and_build() {
   for f in $HARNESS; do
     cmp -s $ROOT/$f $tree/$f || cp $ROOT/$f $tree/$f
   done
-  local stamp="$sha ${targets[*]} $(cat ${HARNESS/#/$ROOT/} | shasum | cut -c1-12)"
+  local -a tree_targets=($targets)
+  (( zenz )) && needs_llama_server $tree && tree_targets+=(//zenz_scorer:mozc_zenz_guard)
+  local stamp="$sha ${tree_targets[*]} $(cat ${HARNESS/#/$ROOT/} | shasum | cut -c1-12)"
   if (( ! build )); then
     [[ $(<$WORK/$1.built 2>/dev/null) == "$stamp" ]] ||
       die "$1 was last built for another revision or without these checkers; run without --no-build"
@@ -118,15 +127,21 @@ checkout_and_build() {
   print "== building $1 ($(git -C $tree log -1 --format='%h %s'))"
   (cd $tree/src && "$bazel" ${=BAZEL_STARTUP_ARGS:-} build \
     -c opt --config=oss_macos --define=MOZCOT_VERIFY_INSTANCE=1 \
-    --symlink_prefix=$WORK/$1- --output_filter=DONT_MATCH_ANYTHING $bazel_args $targets)
+    --symlink_prefix=$WORK/$1- --output_filter=DONT_MATCH_ANYTHING $bazel_args $tree_targets)
   print -r -- "$stamp" > $WORK/$1.built
 }
 
-# Copies the Zenz runtime for the binaries in $1 into the folder $2.
+# Copies the Zenz runtime for the binaries in $1, built in the worktree $3,
+# into the folder $2. An older revision also needs the guard and llama-server.
 stage_zenz() {
   mkdir -p $2/models
-  cp $1/zenz_scorer/{mozc_zenz_scorer,mozc_zenz_guard} $2/
-  cp -c $ASSETS/llama-server $2/ 2>/dev/null || cp $ASSETS/llama-server $2/
+  cp $1/zenz_scorer/mozc_zenz_scorer $2/
+  if needs_llama_server $3; then
+    [[ -x $ASSETS/llama-server ]] ||
+      die "this revision's scorer needs llama-server in $ASSETS"
+    cp $1/zenz_scorer/mozc_zenz_guard $2/
+    cp -c $ASSETS/llama-server $2/ 2>/dev/null || cp $ASSETS/llama-server $2/
+  fi
   cp -c $ASSETS/$MODEL $2/models/ 2>/dev/null || cp $ASSETS/$MODEL $2/models/
   chmod u+w $2/*(.)
 }
@@ -152,7 +167,7 @@ for side in base candidate; do
   [[ -x $bin/session/session_handler_main ]] || die "$side is not built; run without --no-build"
   extra=()
   if (( zenz )); then
-    stage_zenz $bin $RUN/$side/zenz_runtime
+    stage_zenz $bin $RUN/$side/zenz_runtime $WORK/$side
     extra=(--zenz-runtime=$RUN/$side/zenz_runtime)
     (( live_editor )) && extra+=(--live-editor)
   fi

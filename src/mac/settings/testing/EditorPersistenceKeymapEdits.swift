@@ -156,7 +156,7 @@ extension EditorPersistenceTest {
 
         let keys = "status\tkey\tcommand\r\n# bindings\r\nComposition\tCtrl F10\tCommit\r\n" +
             "Conversion\tCtrl Delete\tDeleteSelectedCandidate\n" +
-            "ZenzConversion\tCtrl Delete\tBlockVisibleZenzCorrection\n\n# last"
+            "ZenzConversion\tCtrl Delete\tRevertZenzToMozc\n\n# last"
         var keyDraft = KeymapTableDraft(keys)
         keyDraft.rows[0].cells[1] = "Ctrl F11"
         let exported = keys.replacingOccurrences(of: "F10", with: "F11")
@@ -214,7 +214,7 @@ extension EditorPersistenceTest {
         XCTAssertEqual(error("Direct\tCtrl F10\tReconvert | ReportBug\n" + alias) == nil,
                        !store.client.mode("Conversion", accepts: "ReportBug"))
         let bindings = [alias, second, "Conversion\tCtrl Delete\tDeleteSelectedCandidate",
-                        "ZenzConversion\tCtrl Delete\tBlockVisibleZenzCorrection"]
+                        "ZenzConversion\tCtrl Delete\tRevertZenzToMozc"]
         let table = "status\tkey\tcommand\n" + bindings.joined(separator: "\n") + "\n"
         store.set("custom_keymap_table", encodeTable(table))
         store.set("session_keymap", 0)

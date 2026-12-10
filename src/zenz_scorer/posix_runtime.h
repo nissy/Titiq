@@ -17,8 +17,9 @@ struct PosixScorerRuntimeOptions {
   int n_predict = 64;
 };
 
-// Owns the complete macOS scorer runtime: the private Unix-domain socket
+// Owns the complete Linux scorer runtime: the private Unix-domain socket
 // listener and one authenticated localhost llama-server child process.
+// (On macOS the scorer runs the model in its own process; see main_mac.cc.)
 class PosixScorerRuntime final {
  public:
   explicit PosixScorerRuntime(PosixScorerRuntimeOptions options);

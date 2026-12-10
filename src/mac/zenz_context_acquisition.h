@@ -19,26 +19,18 @@ struct ZenzContextNativeRange {
   size_t length = 0;
 };
 
-struct ZenzContextNativeRanges {
-  // Presence means the corresponding direction was requested. A present
-  // zero-length range is valid at a document boundary.
-  std::optional<ZenzContextNativeRange> preceding;
-  std::optional<ZenzContextNativeRange> following;
-};
-
-// Converts semantic Unicode-character budgets from the server into bounded
-// UTF-16 native ranges around the current selection.
+// Converts the semantic Unicode-character budget from the server into a
+// bounded UTF-16 native range before the current selection.
 //
-// The selected text itself is intentionally excluded. The preceding range ends
-// at selection_location, and the following range starts after selection_length.
-// Invalid selection coordinates return std::nullopt.
-std::optional<ZenzContextNativeRanges> GetZenzContextNativeRanges(
+// The selected text itself is intentionally excluded: the range ends at
+// selection_location. A zero-length range is valid at a document boundary or
+// for a zero request. Invalid selection coordinates return std::nullopt.
+std::optional<ZenzContextNativeRange> GetZenzPrecedingNativeRange(
     size_t document_length, size_t selection_location, size_t selection_length,
-    uint32_t preceding_length, uint32_t following_length);
+    uint32_t preceding_length);
 
-// Trims UTF-8 text by Unicode character count without splitting a character.
-std::string TakeLeadingZenzContextCharacters(std::string_view text,
-                                             size_t max_characters);
+// Trims UTF-8 text by Unicode character count without splitting a character,
+// keeping the end.
 std::string TakeTrailingZenzContextCharacters(std::string_view text,
                                               size_t max_characters);
 

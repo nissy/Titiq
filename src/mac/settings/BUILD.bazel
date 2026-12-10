@@ -30,7 +30,6 @@ mozc_objc_library(
         "//mac:keycode_map",
         "//protocol:commands_cc_proto",
         "//session:keymap",
-        "//session:zenz_feedback_store",
         "@com_google_protobuf//:field_mask_util",
         "@com_google_protobuf//:json",
         "@com_google_protobuf//:protobuf",
@@ -183,20 +182,6 @@ swift_test(
         "testing/InputPagesShim.swift",
         "testing/SettingsWindowTest.swift",
     ],
-    target_compatible_with = ["@platforms//os:macos"],
-    deps = [
-        ":appearance_preview",
-        ":bridge",
-        ":test_session",
-    ],
-)
-
-swift_test(
-    name = "feedback_page_parity_test",
-    srcs = glob(
-        ["*.swift"],
-        exclude = ["SettingsApp.swift"],
-    ) + ["testing/FeedbackPageParityTest.swift"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":appearance_preview",

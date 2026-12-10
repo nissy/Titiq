@@ -38,12 +38,16 @@ using ::mozc::zenz::kZenzWireStatusTimeout;
 using ::mozc::zenz::kZenzWireMaxTokenInfoBytes;
 using ::mozc::zenz::kZenzWireVersion;
 using ::mozc::zenz::kZenzWireVersionTokenInfo;
+using ::mozc::zenz::kZenzWireVersionVerify;
+using ::mozc::zenz::kZenzWireMaxVerifyTargetBytes;
+using ::mozc::zenz::ZenzWireVerifyHeader;
 using ::mozc::zenz::ZenzWireRequestHeader;
 using ::mozc::zenz::ZenzWireResponseHeader;
 using ::mozc::zenz::ZenzWireTokenInfoHeader;
 
 constexpr uint32_t kMaxPromptBytes = 8192;
 constexpr uint32_t kMaxOutputChars = 256;
+constexpr uint32_t kMaxVerifyTargetBytes = kZenzWireMaxVerifyTargetBytes;
 // Production live-conversion requests normally carry their own much shorter
 // deadline. This is only the defensive upper ceiling accepted by the local
 // scorer, and must also permit bounded package/runtime verification on slower
@@ -53,6 +57,18 @@ constexpr uint32_t kMaxResponseValueBytes = 1024 * 1024;
 constexpr uint32_t kMaxResponseDebugBytes = 64 * 1024;
 constexpr int kHeaderReadTimeoutMsec = 5000;
 constexpr int kResponseWriteTimeoutMsec = 1000;
+constexpr char kTransientListenerErrorPrefix[] = "listener_transient_";
+constexpr int kLockBusyRetries = 5;
+constexpr int kLockBusyRetryIntervalMsec = 2;
+// Connections waiting to be accepted. The scorer serves one at a time, and
+// a client that gives up closes its connection, which still waits here until
+// accepted; while one slow check runs, quick typing can leave several behind.
+// A full queue refuses new connections, so leave room for such a run.
+// The client's own deadline still bounds how long a waiting request matters.
+constexpr int kListenBacklog = 32;
+// How long to wait before accepting again after the process or system ran
+// out of a resource, so that the failure does not spin.
+constexpr int kAcceptRetryDelayMsec = 100;
 
 using Clock = std::chrono::steady_clock;
 using Deadline = Clock::time_point;
@@ -247,13 +263,24 @@ int OpenPrivateLockFile(const std::string& lock_path, std::string* error) {
     ::close(fd);
     return -1;
   }
-  if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
-    *error = errno == EWOULDBLOCK ? "lock_busy"
-                                 : ErrnoTag("lock_flock_failed");
-    ::close(fd);
-    return -1;
+  // A client checks with a shared lock, held for a moment, whether a scorer
+  // is running (zenz_unix_socket_client.cc). Wait that moment out; a scorer
+  // that holds the lock still ends this one within a few milliseconds.
+  for (int attempt = 0;; ++attempt) {
+    if (::flock(fd, LOCK_EX | LOCK_NB) == 0) {
+      return fd;
+    }
+    if (errno == EINTR) {
+      continue;
+    }
+    if (errno != EWOULDBLOCK || attempt >= kLockBusyRetries) {
+      *error = errno == EWOULDBLOCK ? "lock_busy"
+                                   : ErrnoTag("lock_flock_failed");
+      ::close(fd);
+      return -1;
+    }
+    ::poll(nullptr, 0, kLockBusyRetryIntervalMsec);
   }
-  return fd;
 }
 
 bool RemoveOwnedSocket(const std::string& socket_path, bool require_socket,
@@ -300,7 +327,8 @@ bool SendResponse(int fd, uint32_t generation,
   if (!WriteAll(fd, &header, sizeof(header), deadline, &timed_out)) {
     return false;
   }
-  const bool with_token_info = version == kZenzWireVersionTokenInfo;
+  const bool with_token_info = version == kZenzWireVersionTokenInfo ||
+                               version == kZenzWireVersionVerify;
   ZenzWireTokenInfoHeader token_info_header = {};
   if (with_token_info) {
     token_info_header.token_info_size =
@@ -340,11 +368,19 @@ PosixZenzScorerServer::PosixZenzScorerServer(
 
 PosixZenzScorerServer::~PosixZenzScorerServer() { Reset(); }
 
-bool PosixZenzScorerServer::Start(std::string* error) {
+bool PosixZenzScorerServer::IsTransientListenerError(
+    const std::string& error) {
+  return error.rfind(kTransientListenerErrorPrefix, 0) == 0;
+}
+
+bool PosixZenzScorerServer::Lock(std::string* error) {
   if (error == nullptr) {
     return false;
   }
   error->clear();
+  if (lock_fd_ >= 0) {
+    return true;
+  }
   Reset();
 
   if (!::mozc::zenz::IsValidZenzUnixSocketPath(socket_path_)) {
@@ -363,7 +399,18 @@ bool PosixZenzScorerServer::Start(std::string* error) {
     return false;
   }
   lock_fd_ = OpenPrivateLockFile(lock_path_, error);
-  if (lock_fd_ < 0) {
+  return lock_fd_ >= 0;
+}
+
+bool PosixZenzScorerServer::Start(std::string* error) {
+  if (error == nullptr) {
+    return false;
+  }
+  if (listen_fd_ >= 0) {
+    *error = "already_started";
+    return false;
+  }
+  if (!Lock(error)) {
     return false;
   }
   if (!RemoveOwnedSocket(socket_path_, true, error)) {
@@ -421,7 +468,7 @@ bool PosixZenzScorerServer::Start(std::string* error) {
     Reset();
     return false;
   }
-  if (::listen(listen_fd_, 8) != 0) {
+  if (::listen(listen_fd_, kListenBacklog) != 0) {
     *error = ErrnoTag("socket_listen_failed");
     Reset();
     return false;
@@ -447,11 +494,20 @@ bool PosixZenzScorerServer::ServeOne(int timeout_msec,
   if (poll_result == 0) {
     return true;
   }
-  if (poll_result < 0 ||
-      ((descriptor.revents & POLLIN) == 0 &&
-       (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)) {
-    *error = poll_result < 0 ? ErrnoTag("listener_poll_failed")
-                             : "listener_poll_invalid";
+  if (poll_result < 0) {
+    if (errno == EAGAIN || errno == ENOMEM) {
+      *error = std::string(kTransientListenerErrorPrefix) + "poll_errno_" +
+               std::to_string(errno);
+      ::poll(nullptr, 0, std::clamp(timeout_msec, 0, kAcceptRetryDelayMsec));
+      return true;
+    }
+    *error = ErrnoTag("listener_poll_failed");
+    return false;
+  }
+  if ((descriptor.revents & POLLIN) == 0 &&
+      (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+    // The listening socket itself is broken; only a restart can recover.
+    *error = "listener_poll_invalid";
     return false;
   }
 
@@ -460,16 +516,45 @@ bool PosixZenzScorerServer::ServeOne(int timeout_msec,
     client_fd = ::accept(listen_fd_, nullptr, nullptr);
   } while (client_fd < 0 && errno == EINTR);
   if (client_fd < 0) {
-    *error = ErrnoTag("socket_accept_failed");
-    return false;
+    const int accept_error = errno;
+    switch (accept_error) {
+      case EBADF:
+      case EINVAL:
+      case ENOTSOCK:
+      case EOPNOTSUPP:
+      case EFAULT:
+        // The listening socket itself is unusable.
+        *error = ErrnoTag("socket_accept_failed");
+        return false;
+      case ECONNABORTED:
+      case EAGAIN:
+#if EWOULDBLOCK != EAGAIN
+      case EWOULDBLOCK:
+#endif
+        // The waiting connection went away; the next one is served.
+        break;
+      default:
+        // EMFILE, ENFILE, ENOBUFS, ENOMEM and the like: the listener is fine
+        // but cannot take a connection now. Stopping would reload the model
+        // and leave Zenz unavailable for seconds. Wait a little so that a
+        // connection still waiting (Linux keeps it; macOS drops it) does not
+        // make the loop spin.
+        ::poll(nullptr, 0, std::clamp(timeout_msec, 0, kAcceptRetryDelayMsec));
+        break;
+    }
+    *error = std::string(kTransientListenerErrorPrefix) + "accept_errno_" +
+             std::to_string(accept_error);
+    return true;
   }
   // poll() deadlines are not enforceable with a blocking send() on an
   // accepted stream socket when the peer stops reading a large response.
   if (!SetNonBlockingAndCloseOnExec(client_fd) ||
       !DisableSigPipe(client_fd)) {
-    *error = ErrnoTag("client_configure_failed");
+    // Only this connection is lost.
+    *error = std::string(kTransientListenerErrorPrefix) +
+             "client_configure_errno_" + std::to_string(errno);
     ::close(client_fd);
-    return false;
+    return true;
   }
 
   const bool result = HandleClient(client_fd, error);
@@ -493,7 +578,8 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
 
   if (header.magic != kZenzWireMagic ||
       (header.version != kZenzWireVersion &&
-       header.version != kZenzWireVersionTokenInfo) ||
+       header.version != kZenzWireVersionTokenInfo &&
+       header.version != kZenzWireVersionVerify) ||
       header.kind != kZenzWireKindRequest) {
     SendResponse(client_fd, header.generation,
                  ErrorResponse("bad_request_header"));
@@ -520,12 +606,35 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
                                    : header.max_output_chars,
       1, kMaxOutputChars);
   request.prompt.resize(header.prompt_size);
-  request.want_token_info = version == kZenzWireVersionTokenInfo;
+  request.verify = version == kZenzWireVersionVerify;
+  request.want_token_info =
+      version == kZenzWireVersionTokenInfo || request.verify;
 
   const Deadline request_deadline =
       Clock::now() + std::chrono::milliseconds(request.timeout_msec);
+  ZenzWireVerifyHeader verify_header = {};
+  if (request.verify) {
+    if (!ReadAll(client_fd, &verify_header, sizeof(verify_header),
+                 request_deadline, &timed_out)) {
+      SendResponse(client_fd, request.generation,
+                   ErrorResponse(timed_out ? "verify_header_read_timeout"
+                                           : "verify_header_read_failed"),
+                   version);
+      return true;
+    }
+    // An empty sentence asks only what the model writes after the prompt.
+    if (verify_header.target_size > kMaxVerifyTargetBytes) {
+      SendResponse(client_fd, request.generation,
+                   ErrorResponse("verify_target_too_large"), version);
+      return true;
+    }
+    request.verify_target.resize(verify_header.target_size);
+  }
   if (!ReadAll(client_fd, request.prompt.data(), header.prompt_size,
-               request_deadline, &timed_out)) {
+               request_deadline, &timed_out) ||
+      (request.verify && verify_header.target_size > 0 &&
+       !ReadAll(client_fd, request.verify_target.data(),
+                verify_header.target_size, request_deadline, &timed_out))) {
     SendResponse(client_fd, request.generation,
                  ErrorResponse(timed_out ? "prompt_read_timeout"
                                          : "prompt_read_failed"),
@@ -534,7 +643,7 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
   }
 
   // The synchronous backend can monitor peer closure while it waits for
-  // llama-server. A disconnected client must not occupy the serial scorer.
+  // the model. A disconnected client must not occupy the serial scorer.
   request.peer_fd = client_fd;
   PosixZenzResponse response =
       backend_ ? backend_(request)

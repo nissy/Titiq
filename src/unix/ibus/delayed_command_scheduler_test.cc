@@ -33,7 +33,7 @@ void RunUntil(size_t target, const std::vector<int>* received) {
 
 commands::SessionCommand MakeCommand(uint32_t generation) {
   commands::SessionCommand command;
-  command.set_type(commands::SessionCommand::APPLY_LIVE_CONVERSION);
+  command.set_type(commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
   command.set_live_conversion_generation(generation);
   command.set_live_conversion_key("test-only-reading");
   return command;

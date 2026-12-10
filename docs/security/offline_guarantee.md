@@ -55,8 +55,9 @@ is launched and managed by `mozc_zenz_scorer.exe`.
 ## macOS offline verification
 
 For macOS Zenz-bundled builds, Mozc communicates with its scorer through a
-private, per-user Unix-domain socket. The scorer-to-`llama-server` connection
-is authenticated and bound to randomized localhost (`127.0.0.1`) transport.
+private, per-user Unix-domain socket. The scorer runs the model in its own
+process (llama.cpp linked in) and opens no network socket; it starts no
+`llama-server`.
 
 The macOS-specific checks include:
 
@@ -69,7 +70,7 @@ The macOS-specific checks include:
   `lsof` socket audit of the scorer and descendants.
 
 The sampled socket audit records no prompts or model outputs and rejects
-observed non-loopback IP endpoints. It is **not an OS-enforced egress block**,
+any observed IP socket. It is **not an OS-enforced egress block**,
 may miss short-lived connections, and does not cover every installed Mozcot
 process. Native Intel verification and installed full-IME audits are separate
 release requirements. Build-time dependency/model downloads are not treated

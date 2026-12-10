@@ -17,7 +17,6 @@
 
 #include <unistd.h>
 
-#include "absl/time/clock.h"
 #include "testing/gunit.h"
 #include "zenz/zenz_unix_socket_path.h"
 #include "zenz/zenz_wire_protocol.h"
@@ -133,7 +132,6 @@ ZenzLiveRequest SyntheticRequest(uint32_t generation,
   request.prompt = prompt;
   request.timeout_msec = 1000;
   request.max_output_chars = 64;
-  request.issued_at = absl::Now();
   return request;
 }
 

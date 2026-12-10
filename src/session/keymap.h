@@ -106,8 +106,6 @@ struct PrecompositionState {
 struct CompositionState {
   enum Commands {
     NONE = 0,
-    FORCE_ZENZ_LIVE_CORRECTION,
-    FORCE_ZENZ_LIVE_CORRECTION_WITHOUT_FEEDBACK,
     IME_OFF,
     IME_ON,
     INSERT_CHARACTER,
@@ -158,8 +156,6 @@ struct CompositionState {
 struct ConversionState {
   enum Commands {
     NONE = 0,
-    FORCE_ZENZ_LIVE_CORRECTION,
-    FORCE_ZENZ_LIVE_CORRECTION_WITHOUT_FEEDBACK,
     REVERT_ZENZ_TO_MOZC,  // Restore the underlying ordinary conversion.
     BACKSPACE,  // Edit the underlying reading, not the rendered surface.
     IME_OFF,
@@ -209,7 +205,6 @@ struct ConversionState {
     COMPOSITION_MODE_HALF_ALPHANUMERIC,
     DELETE_SELECTED_CANDIDATE,
     REPORT_BUG,
-    BLOCK_VISIBLE_ZENZ_CORRECTION,  // Manual full-sequence hard block.
     COMMIT_FIRST_SUGGESTION,  // Explicit live passive-suggestion action.
   };
 };

@@ -10,109 +10,75 @@
 namespace mozc::mac {
 namespace {
 
-TEST(ZenzContextAcquisitionTest, ZeroRequestsDoNotProduceNativeRanges) {
-  const std::optional<ZenzContextNativeRanges> ranges =
-      GetZenzContextNativeRanges(100, 50, 0, 0, 0);
+TEST(ZenzContextAcquisitionTest, ZeroRequestProducesEmptyNativeRange) {
+  const std::optional<ZenzContextNativeRange> range =
+      GetZenzPrecedingNativeRange(100, 50, 0, 0);
 
-  ASSERT_TRUE(ranges.has_value());
-  EXPECT_FALSE(ranges->preceding.has_value());
-  EXPECT_FALSE(ranges->following.has_value());
+  ASSERT_TRUE(range.has_value());
+  EXPECT_EQ(range->location, 50);
+  EXPECT_EQ(range->length, 0);
 }
 
-TEST(ZenzContextAcquisitionTest, UsesIndependentDirectionalUtf16Budgets) {
-  const std::optional<ZenzContextNativeRanges> ranges =
-      GetZenzContextNativeRanges(100, 50, 0, 24, 10);
+TEST(ZenzContextAcquisitionTest, UsesUtf16Budget) {
+  const std::optional<ZenzContextNativeRange> range =
+      GetZenzPrecedingNativeRange(100, 50, 0, 24);
 
-  ASSERT_TRUE(ranges.has_value());
-  ASSERT_TRUE(ranges->preceding.has_value());
-  ASSERT_TRUE(ranges->following.has_value());
-  EXPECT_EQ(ranges->preceding->location, 1);
-  EXPECT_EQ(ranges->preceding->length, 49);
-  EXPECT_EQ(ranges->following->location, 50);
-  EXPECT_EQ(ranges->following->length, 21);
+  ASSERT_TRUE(range.has_value());
+  EXPECT_EQ(range->location, 1);
+  EXPECT_EQ(range->length, 49);
 }
 
 TEST(ZenzContextAcquisitionTest, ExcludesSelectedText) {
-  const std::optional<ZenzContextNativeRanges> ranges =
-      GetZenzContextNativeRanges(30, 10, 4, 3, 4);
+  const std::optional<ZenzContextNativeRange> range =
+      GetZenzPrecedingNativeRange(30, 10, 4, 3);
 
-  ASSERT_TRUE(ranges.has_value());
-  ASSERT_TRUE(ranges->preceding.has_value());
-  ASSERT_TRUE(ranges->following.has_value());
-  EXPECT_EQ(ranges->preceding->location, 3);
-  EXPECT_EQ(ranges->preceding->length, 7);
-  EXPECT_EQ(ranges->following->location, 14);
-  EXPECT_EQ(ranges->following->length, 9);
+  ASSERT_TRUE(range.has_value());
+  EXPECT_EQ(range->location, 3);
+  EXPECT_EQ(range->length, 7);
 }
 
-TEST(ZenzContextAcquisitionTest, ClampsNativeRangesAtDocumentBoundaries) {
-  const std::optional<ZenzContextNativeRanges> ranges =
-      GetZenzContextNativeRanges(10, 3, 2, 24, 24);
+TEST(ZenzContextAcquisitionTest, ClampsNativeRangeAtDocumentStart) {
+  const std::optional<ZenzContextNativeRange> range =
+      GetZenzPrecedingNativeRange(10, 3, 2, 24);
 
-  ASSERT_TRUE(ranges.has_value());
-  ASSERT_TRUE(ranges->preceding.has_value());
-  ASSERT_TRUE(ranges->following.has_value());
-  EXPECT_EQ(ranges->preceding->location, 0);
-  EXPECT_EQ(ranges->preceding->length, 3);
-  EXPECT_EQ(ranges->following->location, 5);
-  EXPECT_EQ(ranges->following->length, 5);
+  ASSERT_TRUE(range.has_value());
+  EXPECT_EQ(range->location, 0);
+  EXPECT_EQ(range->length, 3);
 }
 
 TEST(ZenzContextAcquisitionTest, RequestedBoundaryProducesEmptyNativeRange) {
-  const std::optional<ZenzContextNativeRanges> ranges =
-      GetZenzContextNativeRanges(5, 0, 5, 1, 1);
+  const std::optional<ZenzContextNativeRange> range =
+      GetZenzPrecedingNativeRange(5, 0, 5, 1);
 
-  ASSERT_TRUE(ranges.has_value());
-  ASSERT_TRUE(ranges->preceding.has_value());
-  ASSERT_TRUE(ranges->following.has_value());
-  EXPECT_EQ(ranges->preceding->location, 0);
-  EXPECT_EQ(ranges->preceding->length, 0);
-  EXPECT_EQ(ranges->following->location, 5);
-  EXPECT_EQ(ranges->following->length, 0);
+  ASSERT_TRUE(range.has_value());
+  EXPECT_EQ(range->location, 0);
+  EXPECT_EQ(range->length, 0);
 }
 
 TEST(ZenzContextAcquisitionTest, RejectsInvalidSelectionLocation) {
-  EXPECT_FALSE(GetZenzContextNativeRanges(10, 11, 0, 1, 1).has_value());
+  EXPECT_FALSE(GetZenzPrecedingNativeRange(10, 11, 0, 1).has_value());
 }
 
 TEST(ZenzContextAcquisitionTest, RejectsSelectionPastDocumentEnd) {
-  EXPECT_FALSE(GetZenzContextNativeRanges(10, 8, 3, 1, 1).has_value());
+  EXPECT_FALSE(GetZenzPrecedingNativeRange(10, 8, 3, 1).has_value());
 }
 
-TEST(ZenzContextAcquisitionTest, DefensivelyClampsServerRequestLengths) {
-  const std::optional<ZenzContextNativeRanges> ranges =
-      GetZenzContextNativeRanges(1000, 500, 0, 4096, 4096);
+TEST(ZenzContextAcquisitionTest, DefensivelyClampsServerRequestLength) {
+  const std::optional<ZenzContextNativeRange> range =
+      GetZenzPrecedingNativeRange(1000, 500, 0, 4096);
 
-  ASSERT_TRUE(ranges.has_value());
-  ASSERT_TRUE(ranges->preceding.has_value());
-  ASSERT_TRUE(ranges->following.has_value());
-  EXPECT_EQ(ranges->preceding->location, 243);
-  EXPECT_EQ(ranges->preceding->length, 257);
-  EXPECT_EQ(ranges->following->location, 500);
-  EXPECT_EQ(ranges->following->length, 257);
+  ASSERT_TRUE(range.has_value());
+  EXPECT_EQ(range->location, 243);
+  EXPECT_EQ(range->length, 257);
 }
 
 TEST(ZenzContextAcquisitionTest, AddsOneUtf16UnitOfEdgePadding) {
-  const std::optional<ZenzContextNativeRanges> ranges =
-      GetZenzContextNativeRanges(100, 50, 0, 1, 1);
+  const std::optional<ZenzContextNativeRange> range =
+      GetZenzPrecedingNativeRange(100, 50, 0, 1);
 
-  ASSERT_TRUE(ranges.has_value());
-  ASSERT_TRUE(ranges->preceding.has_value());
-  ASSERT_TRUE(ranges->following.has_value());
-  EXPECT_EQ(ranges->preceding->location, 47);
-  EXPECT_EQ(ranges->preceding->length, 3);
-  EXPECT_EQ(ranges->following->location, 50);
-  EXPECT_EQ(ranges->following->length, 3);
-}
-
-TEST(ZenzContextAcquisitionTest, TakesLeadingUnicodeCharacters) {
-  constexpr char kText[] =
-      "\xE7\x94\xB2\xF0\xA0\xAE\x9F\xE4\xB9\x99\xE4\xB8\x99";
-  constexpr char kFirstTwo[] = "\xE7\x94\xB2\xF0\xA0\xAE\x9F";
-
-  EXPECT_EQ(TakeLeadingZenzContextCharacters(kText, 2), kFirstTwo);
-  EXPECT_EQ(TakeLeadingZenzContextCharacters(kText, 99), kText);
-  EXPECT_EQ(TakeLeadingZenzContextCharacters(kText, 0), "");
+  ASSERT_TRUE(range.has_value());
+  EXPECT_EQ(range->location, 47);
+  EXPECT_EQ(range->length, 3);
 }
 
 TEST(ZenzContextAcquisitionTest, TakesTrailingUnicodeCharacters) {

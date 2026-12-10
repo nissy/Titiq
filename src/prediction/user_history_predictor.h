@@ -431,10 +431,6 @@ class UserHistoryPredictor : public PredictorInterface {
     // The result committed.
     Result result;
 
-    // Zenz external learning is a single rollback transaction. Unlike normal
-    // Mozc Backspace undo, it must not partially redo a surviving prefix later.
-    bool reversible_external_learning = false;
-
     // History entry (previous context).
     // The chain link from history entry to the first entries are reverted.
     std::optional<Entry> history_entry;

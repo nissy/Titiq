@@ -143,13 +143,13 @@ refuses to build with it, so a shipped build cannot carry it. Each scenario runs
 profile under the run's output folder. Nothing needs to be installed.
 
 For scenarios marked `"requires": ["zenz"]`, `verify.zsh` builds the Zenz
-scorer and guard and stages them into the run folder (`zenz_runtime/`). It
-adds `llama-server` and the model from `src/mac/installer/zenz_runtime` (see
-its README for staging those). The LiveEditor starts that scorer for the
+scorer and stages it into the run folder (`zenz_runtime/`) with the model from
+`src/mac/installer/zenz_runtime` (see its README for staging it). The scorer
+runs the model in its own process. The LiveEditor starts that scorer for the
 scenario and stops it afterwards. The session checker
 (`session_matrix.py --jobs=N --zenz_runtime=<dir>`) starts one scorer per slot
 for the whole run, on the slot's own socket, and runs its scenarios through
-them. If the assets are not staged, those scenarios report `SKIP`. `zenz_settled` fails when Zenz never ran, for
+them. If the model is not staged, those scenarios report `SKIP`. `zenz_settled` fails when Zenz never ran, for
 example when the scorer could not be reached.
 
 ## Scenario format

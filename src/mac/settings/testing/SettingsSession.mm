@@ -39,7 +39,6 @@ class TestClients final : public client::ClientFactoryInterface {
   initial.set_use_live_conversion(false);
   initial.set_use_zenz_live_correction(false);
   initial.set_learn_typing_corrections(false);
-  initial.set_live_conversion_delay_msec(100);
   initial.set_live_conversion_min_key_length(2);
   initial.set_punctuation_method(mozc::config::Config::COMMA_PERIOD);
   initial.GetReflection()->MutableUnknownFields(&initial)->AddVarint(20000, 42);
@@ -75,7 +74,8 @@ class TestClients final : public client::ClientFactoryInterface {
   if (![self type:"ai"]) return NO;
   if (_output.has_callback()) {
     auto command = _output.callback().session_command();
-    if (command.type() != mozc::commands::SessionCommand::APPLY_LIVE_CONVERSION ||
+    // Live conversion runs at once; only a Zenz check may follow it.
+    if (command.type() != mozc::commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION ||
         !_ime->SendCommand(command, &_output)) return NO;
   }
   return _output.live_conversion() && [self key:"ESC"];

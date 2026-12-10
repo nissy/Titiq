@@ -35,8 +35,6 @@ void TipZenzContextRequestState::UpdateFromOutput(
     const commands::Output& output) {
   request_.preceding_length =
       ClampRequestLength(output.zenz_preceding_text_request_length());
-  request_.following_length =
-      ClampRequestLength(output.zenz_following_text_request_length());
   has_result_ = true;
 }
 
@@ -55,38 +53,16 @@ bool ShouldRunZenzContextRequestFallback(
 
 void SetZenzContextUnavailable(commands::Context* context) {
   context->set_zenz_preceding_text("");
-  context->set_zenz_following_text("");
 }
 
-TipZenzTsfNativeAcquisitionLengths GetZenzTsfNativeAcquisitionLengths(
-    const TipZenzContextRequest& request) {
-  TipZenzTsfNativeAcquisitionLengths lengths;
-  lengths.preceding =
-      static_cast<size_t>(request.preceding_length) *
-      kMaxUtf16CodeUnitsPerUnicodeCharacter;
-  lengths.following =
-      static_cast<size_t>(request.following_length) *
-      kMaxUtf16CodeUnitsPerUnicodeCharacter;
-  return lengths;
+size_t GetZenzTsfNativePrecedingLength(const TipZenzContextRequest& request) {
+  return static_cast<size_t>(request.preceding_length) *
+         kMaxUtf16CodeUnitsPerUnicodeCharacter;
 }
 
 bool HasAtLeastZenzContextCharacters(const std::string_view text,
                                      const size_t character_count) {
   return character_count == 0 || Util::CharsLen(text) >= character_count;
-}
-
-std::string TakeLeadingZenzContextCharacters(const std::string_view text,
-                                              const size_t max_characters) {
-  if (max_characters == 0 || text.empty()) {
-    return std::string();
-  }
-
-  const size_t length = Util::CharsLen(text);
-  if (length <= max_characters) {
-    return std::string(text);
-  }
-
-  return std::string(Util::Utf8SubString(text, 0, max_characters));
 }
 
 std::string TakeTrailingZenzContextCharacters(const std::string_view text,

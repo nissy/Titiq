@@ -1,4 +1,10 @@
 #!/bin/zsh
+# Verifies a final macOS package (Mozc.pkg) on the machine it runs on:
+# Distribution, payload, model and license identities, Universal executables,
+# code signatures, and one real request to the packaged scorer, which runs the
+# model in its own process, with a sampled socket audit.
+#
+#   verify_release_package.zsh /path/to/Mozc.pkg [/path/to/audit-output]
 
 set -eu
 setopt pipe_fail
@@ -6,23 +12,11 @@ setopt null_glob
 
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:${PATH:-}"
 
-EXPECTED_FORMAT="mozcot-macos-zenz-runtime-v1"
-EXPECTED_LLAMA_REPOSITORY="https://github.com/ggml-org/llama.cpp.git"
-EXPECTED_LLAMA_TAG="v0.7.0"
-EXPECTED_LLAMA_COMMIT="620d2225cc436ab0b001e3200e590e3b286ef9ab"
-EXPECTED_PATCH_SHA="6db5c11b2da8415d6b37200ec6aa4f3fdcdde8efb1e7a71375fe331a7b0e829a"
-EXPECTED_PATCHED_SOURCE_SHA="3a65249edbcaf4a21742e44f89a2be810a75e53c892bb5905e1a5dc71227184d"
-EXPECTED_DUAL_LIVENESS_PATCH_SHA="7e1d7447395ce2efae76a8837142e3fa6d47265f4f474f83f6c1c23c7b73cfdf"
-EXPECTED_PATCHED_LLAMA_MAIN_SHA="122244d876ff261153aba6e52c3cd984e5c933c2fdfdfe887c0ae0f225980b19"
-EXPECTED_MODEL_REPOSITORY="Miwa-Keita/zenz-v3.2-small-gguf"
-EXPECTED_MODEL_REVISION="c67e03e07d215c869f591b274c1631170d3e11fe"
 EXPECTED_MODEL_SHA="29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673"
 EXPECTED_MINIMUM_MACOS="12.0"
-EXPECTED_ARCHITECTURES="x86_64,arm64"
 
 script_dir="${0:A:h}"
 src_root="${script_dir:h:h:h}"
-builder="$script_dir/build_universal_runtime.zsh"
 
 pkg="${1:-}"
 output_root="${2:-}"
@@ -65,32 +59,6 @@ die() {
 sha256_file() {
   /usr/bin/shasum -a 256 "$1" |
     /usr/bin/awk '{print $1}'
-}
-
-contract_value() {
-  local contract="$1"
-  local key="$2"
-
-  local count
-  count="$(
-    /usr/bin/awk \
-      -F= \
-      -v key="$key" \
-      '$1 == key {count++} END {print count + 0}' \
-      "$contract"
-  )"
-
-  [[ "$count" == "1" ]] ||
-    die "BUILD-CONTRACT key must appear exactly once: $key"
-
-  /usr/bin/awk \
-    -F= \
-    -v key="$key" \
-    '$1 == key {
-      print substr($0, index($0, "=") + 1)
-      exit
-    }' \
-    "$contract"
 }
 
 extract_minos() {
@@ -205,11 +173,8 @@ app_candidates=(
 app="${app_candidates[1]%/}"
 app_exec="$app/Contents/MacOS/Mozc"
 runtime="$app/Contents/Resources/ZenzRuntime"
-llama="$runtime/llama-server"
 scorer="$runtime/mozc_zenz_scorer"
-guard="$runtime/mozc_zenz_guard"
 model="$runtime/models/zenz-v3.2-small-Q5_K_M.gguf"
-contract="$runtime/BUILD-CONTRACT.txt"
 license_dir="$runtime/licenses"
 
 echo "Distribution = $distribution"
@@ -271,15 +236,12 @@ print("hostArchitectures = arm64,x86_64")
 PY
 
 echo
-echo "===== VERIFY REQUIRED PAYLOAD ====="
+echo "===== VERIFY RUNTIME PAYLOAD ====="
 
 required_payload=(
   "$app_exec"
-  "$llama"
   "$scorer"
-  "$guard"
   "$model"
-  "$contract"
   "$app/Contents/Resources/DICTIONARY_NOTICES.md"
   "$app/Contents/Resources/SudachiDict-LEGAL.txt"
   "$license_dir/Apache-2.0.txt"
@@ -291,115 +253,24 @@ required_payload=(
 for payload_file in "${required_payload[@]}"; do
   [[ -f "$payload_file" ]] ||
     die "Required final payload missing: $payload_file"
-
   echo "$payload_file"
 done
 
-echo
-echo "===== VERIFY EMBEDDED BUILD CONTRACT ====="
+# The scorer runs the model in its own process: nothing else may be in the
+# runtime besides the model and the licenses.
+runtime_files=("${(@f)$(cd "$runtime" && /usr/bin/find . -type f -o -type l | /usr/bin/sort)}")
+expected_files=(
+  ./licenses/Apache-2.0.txt
+  ./licenses/THIRD_PARTY_NOTICES.md
+  ./licenses/llama.cpp-MIT.txt
+  ./licenses/zenz-v3.2-small-gguf.txt
+  ./models/zenz-v3.2-small-Q5_K_M.gguf
+  ./mozc_zenz_scorer
+)
+[[ "${runtime_files[*]}" == "${expected_files[*]}" ]] ||
+  die "Unexpected ZenzRuntime contents: ${runtime_files[*]}"
 
-[[ -f "$builder" ]] ||
-  die "Current tracked formal builder missing"
-
-builder_sha="$(sha256_file "$builder")"
-
-format="$(contract_value "$contract" format)"
-contract_builder_sha="$(
-  contract_value "$contract" builder_script_sha256
-)"
-llama_repository="$(
-  contract_value "$contract" llama_cpp_repository
-)"
-llama_tag="$(contract_value "$contract" llama_cpp_tag)"
-llama_commit="$(contract_value "$contract" llama_cpp_commit)"
-patch_sha="$(contract_value "$contract" zenz_patch_sha256)"
-patched_source_sha="$(
-  contract_value "$contract" patched_llama_vocab_sha256
-)"
-dual_liveness_patch_sha="$(
-  contract_value "$contract" mozcot_dual_liveness_patch_sha256
-)"
-patched_llama_main_sha="$(
-  contract_value "$contract" patched_llama_server_main_sha256
-)"
-model_repository="$(
-  contract_value "$contract" model_repository
-)"
-model_revision="$(contract_value "$contract" model_revision)"
-contract_model_sha="$(contract_value "$contract" model_sha256)"
-minimum_macos="$(contract_value "$contract" minimum_macos)"
-architectures="$(contract_value "$contract" architectures)"
-unsigned_universal_sha="$(
-  contract_value "$contract" universal_unsigned_sha256
-)"
-signing="$(contract_value "$contract" signing)"
-
-[[ "$format" == "$EXPECTED_FORMAT" ]] ||
-  die "Unexpected BUILD-CONTRACT format"
-
-[[ "$contract_builder_sha" == "$builder_sha" ]] ||
-  die "Embedded BUILD-CONTRACT was produced by a different builder"
-
-[[ "$llama_repository" == "$EXPECTED_LLAMA_REPOSITORY" ]] ||
-  die "Unexpected llama.cpp repository"
-
-[[ "$llama_tag" == "$EXPECTED_LLAMA_TAG" ]] ||
-  die "Unexpected llama.cpp tag"
-
-[[ "$llama_commit" == "$EXPECTED_LLAMA_COMMIT" ]] ||
-  die "Unexpected llama.cpp commit"
-
-[[ "$patch_sha" == "$EXPECTED_PATCH_SHA" ]] ||
-  die "Unexpected patch identity"
-
-[[ "$patched_source_sha" == "$EXPECTED_PATCHED_SOURCE_SHA" ]] ||
-  die "Unexpected patched source identity"
-
-[[ "$dual_liveness_patch_sha" == "$EXPECTED_DUAL_LIVENESS_PATCH_SHA" ]] ||
-  die "Unexpected dual-liveness patch identity"
-
-[[ "$patched_llama_main_sha" == "$EXPECTED_PATCHED_LLAMA_MAIN_SHA" ]] ||
-  die "Unexpected patched llama-server main.cpp identity"
-
-[[ -f "$script_dir/patches/llama-server-mozcot-dual-liveness.patch" ]] ||
-  die "Dual-liveness patch missing from verifier source tree"
-
-[[ "$(sha256_file "$script_dir/patches/llama-server-mozcot-dual-liveness.patch")" == "$dual_liveness_patch_sha" ]] ||
-  die "Current dual-liveness patch differs from embedded BUILD-CONTRACT"
-
-[[ "$model_repository" == "$EXPECTED_MODEL_REPOSITORY" ]] ||
-  die "Unexpected model repository"
-
-[[ "$model_revision" == "$EXPECTED_MODEL_REVISION" ]] ||
-  die "Unexpected model revision"
-
-[[ "$contract_model_sha" == "$EXPECTED_MODEL_SHA" ]] ||
-  die "Unexpected model SHA in contract"
-
-[[ "$minimum_macos" == "$EXPECTED_MINIMUM_MACOS" ]] ||
-  die "Unexpected minimum macOS contract"
-
-[[ "$architectures" == "$EXPECTED_ARCHITECTURES" ]] ||
-  die "Unexpected architecture contract"
-
-[[ "$signing" == "downstream_after_lipo" ]] ||
-  die "Unexpected signing contract"
-
-if [[ -n "${MOZCOT_ZENZ_EXPECTED_CONTRACT:-}" ]]; then
-  expected_contract="${MOZCOT_ZENZ_EXPECTED_CONTRACT:A}"
-
-  [[ -f "$expected_contract" ]] ||
-    die "Expected contract file missing: $expected_contract"
-
-  [[ "$(sha256_file "$expected_contract")" == "$(sha256_file "$contract")" ]] ||
-    die "Embedded BUILD-CONTRACT differs from expected build input"
-
-  echo "Expected BUILD-CONTRACT identity = EXACT"
-fi
-
-echo "Builder SHA256            = $builder_sha"
-echo "Unsigned runtime SHA256   = $unsigned_universal_sha"
-echo "Embedded contract SHA256  = $(sha256_file "$contract")"
+echo "ZenzRuntime contents = EXACT"
 
 echo
 echo "===== VERIFY MODEL / LICENSE IDENTITIES ====="
@@ -470,83 +341,29 @@ PYTOOLS
 
 verify_universal "$app_exec" "Mozc"
 verify_universal "$scorer" "mozc_zenz_scorer"
-verify_universal "$guard" "mozc_zenz_guard"
-verify_universal "$llama" "llama-server"
-
 verify_system_only "$scorer" "mozc_zenz_scorer"
-verify_system_only "$guard" "mozc_zenz_guard"
-verify_system_only "$llama" "llama-server"
 
-echo "Runtime dynamic libraries = SYSTEM ONLY"
+echo "Scorer dynamic libraries = SYSTEM ONLY"
 
 echo
 echo "===== VERIFY TOKENIZER MARKER ====="
 
-tmp_slices="$output_root/llama-slices"
-/bin/mkdir -p "$tmp_slices"
-
-/usr/bin/lipo \
-  "$llama" \
-  -thin arm64 \
-  -output "$tmp_slices/llama.arm64"
-
-/usr/bin/lipo \
-  "$llama" \
-  -thin x86_64 \
-  -output "$tmp_slices/llama.x86_64"
-
-for thin in \
-  "$tmp_slices/llama.arm64" \
-  "$tmp_slices/llama.x86_64"; do
-
-  /usr/bin/strings "$thin" |
-    /usr/bin/grep -F \
-      'gpt2-small-japanese-char' \
-      >/dev/null ||
-    die "Tokenizer marker missing: $thin"
+# The scorer's llama.cpp carries the Zenz tokenizer patch in both slices.
+for arch in arm64 x86_64; do
+  /usr/bin/lipo "$scorer" -thin "$arch" -output "$output_root/scorer.$arch"
+  /usr/bin/strings "$output_root/scorer.$arch" |
+    /usr/bin/grep -F 'gpt2-small-japanese-char' >/dev/null ||
+    die "Tokenizer marker missing: $arch"
+  /bin/rm -f "$output_root/scorer.$arch"
 done
 
 echo "Tokenizer marker = PRESENT BOTH SLICES"
 
-# The packaged worker must carry the opt-in protocol in both slices, not
-# merely declare a BUILD-CONTRACT that was produced by a matching script.
-for thin in \
-  "$tmp_slices/llama.arm64" \
-  "$tmp_slices/llama.x86_64"; do
-  /usr/bin/strings "$thin" | /usr/bin/grep -F -- \
-    '--mozcot-zenz-dual-liveness-v1' >/dev/null ||
-    die "Dual-liveness worker marker missing: $thin"
-done
-
-echo "Dual-liveness worker marker = PRESENT BOTH SLICES"
-
 echo
 echo "===== VERIFY NESTED CODESIGN ====="
 
-/usr/bin/codesign \
-  --verify \
-  --strict \
-  --verbose=4 \
-  "$llama"
-
-/usr/bin/codesign \
-  --verify \
-  --strict \
-  --verbose=4 \
-  "$scorer"
-
-/usr/bin/codesign \
-  --verify \
-  --strict \
-  --verbose=4 \
-  "$guard"
-
-/usr/bin/codesign \
-  --verify \
-  --deep \
-  --strict \
-  --verbose=4 \
-  "$app"
+/usr/bin/codesign --verify --strict --verbose=4 "$scorer"
+/usr/bin/codesign --verify --deep --strict --verbose=4 "$app"
 
 echo "Nested codesign = PASS"
 
@@ -647,33 +464,21 @@ echo "===== WRITE VERIFIER AUDIT ====="
   echo "Package SHA256 = $pkg_sha"
   echo "Package size = $pkg_size"
   echo "Native host = $host_arch"
-  echo "Embedded BUILD-CONTRACT SHA256 = $(sha256_file "$contract")"
-  echo "Embedded builder SHA256 = $contract_builder_sha"
-  echo "Embedded unsigned runtime SHA256 = $unsigned_universal_sha"
-  echo "Dual-liveness patch SHA256 = $dual_liveness_patch_sha"
-  echo "Patched llama main SHA256 = $patched_llama_main_sha"
-  echo "Final signed llama SHA256 = $(sha256_file "$llama")"
   echo "Final signed scorer SHA256 = $(sha256_file "$scorer")"
-  echo "Final signed guard SHA256 = $(sha256_file "$guard")"
   echo "Model SHA256 = $actual_model_sha"
   echo "Mozc architectures = $(/usr/bin/lipo -archs "$app_exec")"
   echo "Scorer architectures = $(/usr/bin/lipo -archs "$scorer")"
-  echo "Guard architectures = $(/usr/bin/lipo -archs "$guard")"
-  echo "llama architectures = $(/usr/bin/lipo -archs "$llama")"
   echo
   echo "===== RESULT ====="
   echo "PKG expansion                    = PASS"
   echo "Distribution                     = PASS"
-  echo "Embedded BUILD-CONTRACT          = PASS"
+  echo "ZenzRuntime contents             = EXACT"
   echo "Model / licenses                 = EXACT"
   echo "Mozc Universal                   = PASS"
   echo "mozc_zenz_scorer Universal       = PASS"
-  echo "mozc_zenz_guard Universal        = PASS"
-  echo "llama-server Universal           = PASS"
   echo "All deployment targets           = 12.0"
-  echo "Runtime dylibs                   = SYSTEM ONLY"
+  echo "Scorer dylibs                    = SYSTEM ONLY"
   echo "Tokenizer marker                 = PRESENT BOTH SLICES"
-  echo "Dual-liveness worker marker      = PRESENT BOTH SLICES"
   echo "Nested codesign                  = PASS"
   echo "Native packaged scorer E2E       = PASS"
 } > "$audit"
@@ -688,12 +493,9 @@ echo "Audit                      = $audit"
 echo "Audit SHA256               = $audit_sha"
 echo "Native host                = $host_arch"
 echo "Distribution               = PASS"
-echo "Embedded BUILD-CONTRACT    = PASS"
-echo "Dual-liveness runtime       = SOURCE CONTRACT + MARKER PASS"
+echo "ZenzRuntime contents       = EXACT"
 echo "Model / licenses           = EXACT"
 echo "Mozc arches                = $(/usr/bin/lipo -archs "$app_exec")"
 echo "Scorer arches              = $(/usr/bin/lipo -archs "$scorer")"
-echo "Guard arches               = $(/usr/bin/lipo -archs "$guard")"
-echo "llama arches               = $(/usr/bin/lipo -archs "$llama")"
 echo "Nested codesign            = PASS"
 echo "Native packaged scorer E2E = PASS"

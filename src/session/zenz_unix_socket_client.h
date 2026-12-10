@@ -2,7 +2,9 @@
 #define MOZC_SESSION_ZENZ_UNIX_SOCKET_CLIENT_H_
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 
 #include "absl/time/time.h"
@@ -49,6 +51,19 @@ class ZenzUnixSocketClient final : public ZenzClient {
 
   bool IsAvailable() const override;
   ZenzLiveResponse Convert(const ZenzLiveRequest& request) override;
+  // A refusal holds while the socket file is the one the refusing scorer
+  // served: every scorer binds a new one (posix_server.cc), so a new file,
+  // or none, means the scorer was replaced.
+  bool RefusesVerify() override;
+
+  // The socket file's identity; `exists` is false when there is none.
+  struct SocketIdentity {
+    bool exists = false;
+    uint64_t device = 0;
+    uint64_t inode = 0;
+    int64_t change_time_nsec = 0;
+    bool operator==(const SocketIdentity&) const = default;
+  };
 
  private:
   const std::string socket_path_;
@@ -56,10 +71,13 @@ class ZenzUnixSocketClient final : public ZenzClient {
   const CancellableScorerLauncher cancellable_scorer_launcher_;
   const absl::Duration startup_timeout_;
   const std::string expected_peer_executable_;
-  // Set once the scorer has refused kZenzWireVersionTokenInfo: a scorer of
-  // an older build is still running. Token information is not asked for
-  // again from this client.
-  std::atomic<bool> token_info_unsupported_{false};
+  // Set once the scorer has refused kZenzWireVersionVerify in an older
+  // version: it does not know the request.  Cleared when the scorer is
+  // replaced (RefusesVerify()).
+  std::atomic<bool> verify_unsupported_{false};
+  std::mutex verify_unsupported_mutex_;
+  // The socket file of the scorer that refused.
+  SocketIdentity refusing_socket_;
 };
 
 }  // namespace session

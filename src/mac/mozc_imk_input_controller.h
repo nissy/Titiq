@@ -115,6 +115,8 @@
   bool useConversionStatusIndicator_;
   /** True when a Zenz context-length preflight is useful for this config. */
   bool useZenzContextAcquisition_;
+  /** How much text before a reconversion Zenz reads; 0 when Zenz is off. */
+  uint32_t zenzReconversionPrecedingLength_;
   /** True while the renderer has a ghost text to show, or one is about to be measured. */
   bool ghostTextShown_;
   /** The text to show once the caret has been measured in the next event loop. */
@@ -320,11 +322,10 @@
  */
 - (BOOL)fillSurroundingContext:(mozc::commands::Context *)context client:(id<IMKTextInput>)client;
 
-/** Fills bounded Zenz-specific context requested by TEST_SEND_KEY. */
-- (BOOL)fillZenzSurroundingContext:(mozc::commands::Context *)context
-                            client:(id<IMKTextInput>)client
-                   precedingLength:(uint32_t)precedingLength
-                   followingLength:(uint32_t)followingLength;
+/** Fills the bounded text before the cursor requested by TEST_SEND_KEY for Zenz. */
+- (BOOL)fillZenzPrecedingContext:(mozc::commands::Context *)context
+                          client:(id<IMKTextInput>)client
+                 precedingLength:(uint32_t)precedingLength;
 
 @end
 

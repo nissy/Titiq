@@ -21,7 +21,6 @@
 #include <thread>
 #include <vector>
 
-#include "absl/time/clock.h"
 #include "base/file_util.h"
 #include "base/process.h"
 #include "base/system_util.h"
@@ -105,7 +104,6 @@ TEST(ZenzClientFactoryTest, TestsCannotReachInstalledScorer) {
   request.prompt = "test prompt";
   request.timeout_msec = 1000;
   request.max_output_chars = 16;
-  request.issued_at = absl::Now();
   const ZenzLiveResponse response = client->Convert(request);
   EXPECT_FALSE(response.ok);
   EXPECT_EQ(response.debug, "scorer_launch_failed");

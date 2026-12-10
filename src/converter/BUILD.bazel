@@ -493,6 +493,14 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "surface_prefix_constraint",
+    hdrs = ["surface_prefix_constraint.h"],
+    visibility = [
+        "//:__subpackages__",
+    ],
+)
+
+mozc_cc_library(
     name = "immutable_converter_interface",
     hdrs = ["immutable_converter_interface.h"],
     visibility = [
@@ -500,6 +508,7 @@ mozc_cc_library(
     ],
     deps = [
         ":segments",
+        ":surface_prefix_constraint",
         "//request:options",
     ],
 )
@@ -527,6 +536,7 @@ mozc_cc_library(
         ":segmenter",
         ":segments",
         "//base:japanese_util",
+        "//base:number_util",
         "//base:util",
         "//base:vlog",
         "//base/container:trie",
@@ -592,6 +602,7 @@ mozc_cc_library(
     ],
     deps = [
         ":segments",
+        ":surface_prefix_constraint",
         "//request:conversion_request",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/types:span",
@@ -624,6 +635,8 @@ mozc_cc_library(
         ":inner_segment",
         ":reverse_converter",
         ":segments",
+        ":surface_prefix_constraint",
+        "//base:japanese_util",
         "//base:util",
         "//base:vlog",
         "//base/strings:assign",
@@ -1114,5 +1127,33 @@ mozc_cc_test(
         ":lattice",
         ":node",
         "//testing:gunit_main",
+    ],
+)
+
+# PROTOTYPE (zenz verify, not for the product): see the file.
+mozc_cc_binary(
+    name = "zenz_verify_proto_main",
+    testonly = True,
+    srcs = ["zenz_verify_proto_main.cc"],
+    deps = [
+        ":converter_interface",
+        ":immutable_converter",
+        ":segments",
+        "//base:init_mozc",
+        "//base:japanese_util",
+        "//base:system_util",
+        "//base/file:temp_dir",
+        "//composer",
+        "//composer:table",
+        "//engine",
+        "//engine:eval_engine_factory",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//request:conversion_request",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
     ],
 )

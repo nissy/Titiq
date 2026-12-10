@@ -129,7 +129,7 @@ if (( build )); then
     --symlink_prefix=$output_base/verify- \
     --output_filter=DONT_MATCH_ANYTHING $bazel_args \
     //session:session_handler_main //mac:live_editor_qa \
-    //zenz_scorer:mozc_zenz_scorer //zenz_scorer:mozc_zenz_guard
+    //zenz_scorer:mozc_zenz_scorer
 fi
 readonly SESSION_BIN=$BIN/session/session_handler_main
 readonly EDITOR_BIN=$BIN/mac/live_editor_qa
@@ -150,18 +150,16 @@ summary=$RUN/summary.txt
 } > $summary
 
 # Zenz scenarios use a runtime staged here from the build output and the
-# runtime assets in src/mac/installer/zenz_runtime (see its README); nothing
-# installed is used. Without the assets they are skipped. cp -c clones the
-# large files instead of copying them.
+# model in src/mac/installer/zenz_runtime (see its README); nothing installed
+# is used. Without the model they are skipped. cp -c clones the large file
+# instead of copying it.
 zenz_runtime=
 readonly ASSETS=$SRC_DIR/mac/installer/zenz_runtime
 readonly MODEL=models/zenz-v3.2-small-Q5_K_M.gguf
-if [[ -x $BIN/zenz_scorer/mozc_zenz_scorer && -x $ASSETS/llama-server &&
-      -f $ASSETS/$MODEL ]]; then
+if [[ -x $BIN/zenz_scorer/mozc_zenz_scorer && -f $ASSETS/$MODEL ]]; then
   zenz_runtime=$RUN/zenz_runtime
   mkdir -p $zenz_runtime/models
-  cp $BIN/zenz_scorer/{mozc_zenz_scorer,mozc_zenz_guard} $zenz_runtime/
-  cp -c $ASSETS/llama-server $zenz_runtime/ 2>/dev/null || cp $ASSETS/llama-server $zenz_runtime/
+  cp $BIN/zenz_scorer/mozc_zenz_scorer $zenz_runtime/
   cp -c $ASSETS/$MODEL $zenz_runtime/models/ 2>/dev/null || cp $ASSETS/$MODEL $zenz_runtime/models/
   chmod u+w $zenz_runtime/*(.)
 fi

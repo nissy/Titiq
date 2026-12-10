@@ -37,6 +37,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/strings/string_view.h"
@@ -50,6 +51,31 @@
 
 namespace mozc {
 namespace engine {
+
+// What EngineConverterInterface::ConvertForCheck() gives.
+struct ConversionForCheck {
+  // The first candidates of the conversion segments.
+  std::string value;
+  // Character ranges [first, second) of `value` that come from the user:
+  // user dictionary words, what Mozc learned from the user's choices, and a
+  // pinned candidate.
+  std::vector<std::pair<size_t, size_t>> user_ranges;
+  // The system dictionary's proper nouns in the first candidates, with their
+  // offsets (bytes) in the reading and in `value`.
+  std::vector<converter::ProperNounSpan> proper_nouns;
+  // Each conversion segment's reading and first candidate, and of them the
+  // content word's.
+  struct Segment {
+    std::string key;
+    std::string value;
+    std::string content_key;
+    std::string content_value;
+    // The first candidate's reading: where Mozc fixed a typing or spelling
+    // mistake, the fixed reading (ふんいき for a typed ふいんき).
+    std::string reading;
+  };
+  std::vector<Segment> segments;
+};
 
 struct ConversionPreferences {
   bool use_history;
@@ -65,10 +91,6 @@ struct ConversionPreferences {
   // TODO(hidehiko,komatsu): Remove this flag, when the full EngineConverter
   //   refactoring is done and gets safer for future development/extensions.
   bool request_suggestion;
-
-  // Skip only Zenz feedback reuse on this conversion request. Ordinary
-  // Mozc user history and user dictionary remain available.
-  bool ignore_zenz_feedback = false;
 
   // Keep a postal-code numeric literal TOP1 during live conversion, as well
   // as explicit conversion in live mode; leave the ZIP dictionary enabled.
@@ -122,6 +144,34 @@ class EngineConverterInterface {
   virtual bool Convert(const composer::Composer& composer) {
     return Convert(composer, commands::Context::default_instance(),
                    conversion_preferences());
+  }
+
+  // Convert() with the surface starting with `constraint.prefix` (Zenz's
+  // fix), where Mozc has such a path and it stays first after the ranking;
+  // otherwise Convert(). `outcome` (may be null) is kApplied when the prefix
+  // was kept. The segments the prefix reaches are not learned on commit.
+  virtual bool ConvertWithSurfacePrefix(
+      const composer::Composer& composer, const commands::Context& context,
+      const ConversionPreferences& preferences,
+      const SurfacePrefixConstraint& constraint,
+      SurfacePrefixOutcome* outcome) {
+    if (outcome != nullptr) {
+      *outcome = SurfacePrefixOutcome::kUnsupported;
+    }
+    return Convert(composer, context, preferences);
+  }
+
+  // The first candidates of what Convert() would show now, without changing
+  // this converter, the converter's learning or the rewriters' state. With
+  // `constraint`, the surface starts with its prefix where Mozc has such a
+  // path (`outcome` says whether). Used by Zenz's check of the conversion.
+  // Returns nullopt where Convert() would fail.
+  virtual std::optional<ConversionForCheck> ConvertForCheck(
+      const composer::Composer& composer, const commands::Context& context,
+      const ConversionPreferences& preferences,
+      const SurfacePrefixConstraint* constraint,
+      SurfacePrefixOutcome* outcome) const {
+    return std::nullopt;
   }
 
   // Mozcot compatibility wrapper for fork-specific callers.
@@ -212,108 +262,6 @@ class EngineConverterInterface {
   virtual void CommitContext(const composer::Composer& composer,
                              const commands::Context& context) = 0;
 
-  // Learns an externally committed full-sequence conversion result without
-  // changing the current session-visible conversion state.  This is used for
-  // delayed confirmation of Zenz accepted feedback and does not create
-  // segment-local Zenz feedback records.
-  [[nodiscard]]
-  virtual bool LearnExternalConversionResult(
-      absl::string_view key,
-      absl::string_view value,
-      const commands::Context& context) {
-    return false;
-  }
-
-  // Learns an externally committed segmented conversion result without
-  // changing the current session-visible conversion state.  This is used when
-  // an accepted Zenz correction can be safely projected onto Mozc
-  // live-conversion phrase boundaries.
-  [[nodiscard]]
-  virtual bool LearnExternalConversionSegments(
-      absl::Span<const ExternalConversionSegment> segments,
-      const commands::Context& context) {
-    return false;
-  }
-
-  // Applies the same external learning as the APIs above while retaining an
-  // opaque rollback handle. Zero means that no reversible learning was applied.
-  [[nodiscard]]
-  virtual uint64_t LearnExternalConversionResultReversibly(
-      absl::string_view key,
-      absl::string_view value,
-      const commands::Context& context) {
-    return 0;
-  }
-
-  [[nodiscard]]
-  virtual uint64_t LearnExternalConversionSegmentsReversibly(
-      absl::Span<const ExternalConversionSegment> segments,
-      const commands::Context& context) {
-    return 0;
-  }
-
-  // Rolls back or confirms one reversible external-learning operation.
-  // Revert must be invoked in reverse application order when several handles
-  // belong to one higher-level user transaction.
-  virtual bool RevertExternalConversionLearning(uint64_t revert_id) {
-    return false;
-  }
-  virtual bool ConfirmExternalConversionLearning(uint64_t revert_id) {
-    return false;
-  }
-
-  // After a successfully completed detached re-conversion, move (never
-  // copy) any pending rollback handles to its successor. On failure the
-  // original converter must retain full ownership. Unsupported converter
-  // implementations fail closed.
-  [[nodiscard]]
-  virtual bool TransferExternalConversionLearningOwnershipTo(
-      EngineConverterInterface* successor) {
-    (void)successor;
-    return false;
-  }
-
-  // Internal half of the ownership handoff. Receivers must verify
-  // identical backing ConverterInterface identity and reject nonempty
-  // destination ownership before moving any handles.
-  virtual bool ReceiveExternalConversionLearningOwnership(
-      const ConverterInterface* source_backend,
-      std::vector<Segments>* handles) {
-    (void)source_backend;
-    (void)handles;
-    return false;
-  }
-
-  // Resolves an accepted external full-sequence result into Mozc-native
-  // phrase boundaries without changing session-visible converter state or
-  // writing history.  This is a conservative fallback for Zenz corrections
-  // whose accepted surface cannot be projected onto the current live
-  // conversion boundaries.
-  [[nodiscard]]
-  virtual bool ResolveExternalConversionSegments(
-      absl::string_view key, absl::string_view value,
-      const commands::Context& context,
-      std::vector<ExternalConversionSegment>* segments) {
-    if (segments != nullptr) {
-      segments->clear();
-    }
-    return false;
-  }
-
-  // Evaluates an already-known segment sequence with those exact boundaries,
-  // without mutating history. This is used for context-loss hardening when the
-  // live full-context Mozc segmentation is already trustworthy.
-  [[nodiscard]]
-  virtual bool EvaluateExternalConversionSegments(
-      absl::Span<const ExternalConversionSegment> segments,
-      const commands::Context& context,
-      std::vector<ExternalConversionSegment>* evaluated_segments) {
-    if (evaluated_segments != nullptr) {
-      evaluated_segments->clear();
-    }
-    return false;
-  }
-
   // Fix the suggestion candidate.  True is returned if the selected
   // candidate is successfully committed.
   virtual bool CommitSuggestionByIndex(size_t index,
@@ -376,6 +324,17 @@ class EngineConverterInterface {
       std::vector<std::string>* segment_keys) const {
     if (segment_keys != nullptr) {
       segment_keys->clear();
+    }
+    return false;
+  }
+
+  // The selected candidate of each conversion segment, as
+  // ConversionForCheck's segments have the first: what a commit would commit.
+  // False when there is no conversion.
+  virtual bool GetSelectedSegments(
+      std::vector<ConversionForCheck::Segment>* segments) const {
+    if (segments != nullptr) {
+      segments->clear();
     }
     return false;
   }

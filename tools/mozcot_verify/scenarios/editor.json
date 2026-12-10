@@ -200,6 +200,38 @@
     ]
   },
   {
+    "name": "continuation_with_live_conversion_off",
+    "description": "With live conversion off, Zenz is asked how the text Space converted goes on, and the answer is offered after the commit as with live conversion. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "continuation": true, "live_conversion": false},
+    "steps": [
+      {"type": "itumoosewani"},
+      {"key": "Space"},
+      {"wait_zenz": 15},
+      {"wait": 1},
+      {"check": {"marked": "いつもお世話に", "ghost_text": null}, "label": "converted"},
+      {"key": "Enter"},
+      {"check": {"text": "いつもお世話に", "ghost_text": "なっております。"}, "label": "committed"},
+      {"key": "Tab"},
+      {"check": {"text": "いつもお世話になっております。", "ghost_text": null}, "label": "accepted"}
+    ]
+  },
+  {
+    "name": "zenz_reads_the_text_before_with_live_conversion_off",
+    "description": "With live conversion off, Space's check reads the text before the caret in the document too: after 彼, はいしゃです converts to は医者です (Zenz alone answers 歯医者です). Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": false},
+    "steps": [
+      {"insert": "彼"},
+      {"type": "haisyadesu"},
+      {"key": "Space"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "は医者です"}, "label": "after Space"},
+      {"key": "Escape"},
+      {"key": "Escape"}
+    ]
+  },
+  {
     "name": "continuation_declined",
     "description": "The offered continuation is not part of the document. Escape takes it away and nothing else; a typed key takes it away and is typed.",
     "requires": ["zenz"],
@@ -509,6 +541,271 @@
       {"wait": 1},
       {"check": {"ruby": "にほな"}, "label": "n then a makes な"},
       {"capture": "nihona"}
+    ]
+  },
+  {
+    "name": "zenz_live_text_waits_for_the_check",
+    "description": "Live conversion shows only words Zenz has checked, and the kana typed after them: on the way to 肩がこる the text never goes back to kana (かたがこる), and a text Zenz agrees with (今日はいい天気) is shown as Mozc wrote it. 方 is shown on the way, as Zenz takes it for かた alone. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"type": "katagakoru"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "肩がこる", "never_marked": "かたがこる"}, "label": "checked text only"},
+      {"key": "Enter"},
+      {"check": {"text_suffix": "肩がこる"}, "label": "committed"},
+      {"type": "kyouhaiitenki"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "今日はいい天気"}, "label": "Mozc's text when Zenz agrees"},
+      {"key": "Enter"}
+    ]
+  },
+  {
+    "name": "zenz_live_text_does_not_go_back_to_kana",
+    "description": "While a longer reading is checked, the words shown before stay and the new kana follow them, also when what was shown ended in romaji not yet made kana (今日h + a shows 今日は, not きょうは) and when the words shown were Zenz's (肩がk + o shows 肩がこ, not かたがこ). Typed one key at a time. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"type": "k", "fast": true}, {"pause": 0.12},
+      {"type": "y", "fast": true}, {"pause": 0.12},
+      {"type": "o", "fast": true}, {"pause": 0.12},
+      {"type": "u", "fast": true}, {"pause": 0.12},
+      {"type": "h", "fast": true}, {"pause": 0.12},
+      {"type": "a", "fast": true}, {"pause": 0.12},
+      {"check": {"never_marked": "きょうは"}, "label": "今日h + a"},
+      {"type": "a", "fast": true}, {"pause": 0.12},
+      {"type": "s", "fast": true}, {"pause": 0.12},
+      {"type": "a", "fast": true}, {"pause": 0.12},
+      {"type": "k", "fast": true}, {"pause": 0.12},
+      {"type": "a", "fast": true}, {"pause": 0.12},
+      {"type": "r", "fast": true}, {"pause": 0.12},
+      {"type": "a", "fast": true}, {"pause": 0.12},
+      {"type": "h", "fast": true}, {"pause": 0.12},
+      {"type": "a", "fast": true}, {"pause": 0.12},
+      {"type": "r", "fast": true}, {"pause": 0.12},
+      {"type": "e", "fast": true}, {"pause": 0.12},
+      {"type": "t", "fast": true}, {"pause": 0.12},
+      {"type": "e", "fast": true}, {"pause": 0.12},
+      {"type": "i", "fast": true}, {"pause": 0.12},
+      {"type": "t", "fast": true}, {"pause": 0.12},
+      {"type": "e", "fast": true}, {"pause": 0.12},
+      {"type": "k", "fast": true}, {"pause": 0.12},
+      {"type": "a", "fast": true}, {"pause": 0.12},
+      {"type": "t", "fast": true}, {"pause": 0.12},
+      {"type": "a", "fast": true}, {"pause": 0.12},
+      {"type": "g", "fast": true}, {"pause": 0.12},
+      {"type": "a", "fast": true}, {"pause": 0.12},
+      {"type": "k", "fast": true}, {"pause": 0.12},
+      {"type": "o", "fast": true}, {"pause": 0.12},
+      {"check": {"never_marked": "今日は朝から晴れていてかたがこ"}, "label": "肩がk + o"},
+      {"type": "r", "fast": true}, {"pause": 0.12},
+      {"type": "u", "fast": true}, {"pause": 0.12},
+      {"wait_zenz": 15}, {"check": {"zenz_settled": true, "marked": "今日は朝から晴れていて肩がこる"}, "label": "end"}, {"key": "Escape"}, {"key": "Escape"}
+    ]
+  },
+  {
+    "name": "zenz_live_text_keys_while_checking",
+    "description": "Keys typed after a checked live text show at once on it and none is lost: かたが is checked as 方が, こる follows it as typed, and the whole is checked again into 肩がこる. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"type": "kataga", "fast": true},
+      {"pause": 0.19},
+      {"type": "koru", "fast": true},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "肩がこる", "marked_seen": "方がこ"}, "label": "after the keys"},
+      {"key": "Enter"},
+      {"check": {"text_suffix": "肩がこる"}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_turned_down_change_is_not_made_again",
+    "description": "Space brings back Mozc's 方がこる from Zenz's 肩がこる, and Enter commits it as it is: Zenz does not make that change again, in another sentence too (最近方がこる), with other text before it. Without the turn-down Zenz makes it there (最近肩がこる). Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"insert": "今日は朝から晴れていて、駅までの道を歩きながら次の旅行の計画を考えていた。\n"},
+      {"type": "saikinnkatagakoru"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "最近肩がこる"}, "label": "before the turn-down"},
+      {"key": "Escape"},
+      {"key": "Escape"},
+      {"type": "katagakoru"},
+      {"wait_zenz": 15},
+      {"check": {"marked": "肩がこる"}, "label": "Zenz's fix"},
+      {"key": "Space"},
+      {"check": {"marked": "方がこる"}, "label": "Space brings back Mozc"},
+      {"key": "Enter"},
+      {"check": {"text_suffix": "方がこる"}, "label": "committed as it is"},
+      {"key": "Enter"},
+      {"insert": "今日は朝から晴れていて、駅までの道を歩きながら次の旅行の計画を考えていた。\n"},
+      {"type": "saikinnkatagakoru"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "最近方がこる", "never_marked": "最近肩がこる"}, "label": "not made again in another sentence"},
+      {"key": "Enter"}
+    ]
+  },
+  {
+    "name": "zenz_enter_while_checking_commits_the_checked_text",
+    "description": "Enter while Zenz checks the live text (the previous display shown) waits for the check and commits the text it checked, not Mozc's text that was never shown; the keys typed right after Enter all arrive, after the commit. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"type": "katagakoru", "fast": true},
+      {"pause": 0.24},
+      {"key": "Enter", "fast": true},
+      {"type": "kyou", "fast": true},
+      {"wait_zenz": 15},
+      {"check": {"text": "肩がこる今日", "marked": "今日"}, "label": "committed the checked text, keys after it arrive"},
+      {"key": "Enter"}
+    ]
+  },
+  {
+    "name": "zenz_shift_letter_while_checking_commits_the_checked_text",
+    "description": "Shift+letter while Zenz checks the live text commits the text first, like Enter: it waits for the check and commits the text it checked, not Mozc's text that was never shown; the letter follows. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"type": "katagakoru", "fast": true},
+      {"pause": 0.24},
+      {"key": "Shift+t", "fast": true},
+      {"wait_zenz": 15},
+      {"check": {"text_suffix": "肩がこるT"}, "label": "committed the checked text, then the letter"},
+      {"key": "Enter"}
+    ]
+  },
+  {
+    "name": "zenz_backspace_keeps_checked_words",
+    "description": "Backspace with Zenz on: the words whose reading is left stay while the shorter text is checked, the rest shows as kana, and Mozc's unchecked text is never shown. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"type": "kyouhaharegaii"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "今日は晴れがいい"}, "label": "typed"},
+      {"key": "Backspace"},
+      {"wait_zenz": 15},
+      {"key": "Backspace"},
+      {"wait_zenz": 15},
+      {"key": "Backspace", "repeat": 3, "fast": true},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "今日は"}, "label": "after five Backspaces"},
+      {"key": "Escape"}, {"key": "Escape"}
+    ]
+  },
+  {
+    "name": "zenz_verify_fixes_live_text",
+    "description": "Zenz checks Mozc's live conversion and fixes it along Mozc's own paths: 方がこる becomes 肩がこる in the live text; Space brings back Mozc's text, as with Zenz's own text; Enter commits what is shown. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"type": "katagakoru"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "肩がこる", "layout": true}, "label": "after Zenz"},
+      {"capture": "after_zenz"},
+      {"key": "Space"},
+      {"check": {"marked": "方がこる"}, "label": "Space brings back Mozc"},
+      {"capture": "space"},
+      {"key": "Escape"},
+      {"key": "Escape"},
+      {"type": "katagakoru"},
+      {"wait_zenz": 15},
+      {"check": {"marked": "肩がこる"}, "label": "again"},
+      {"key": "Enter"},
+      {"check": {"text_suffix": "肩がこる"}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_verify_fixes_on_space",
+    "description": "With live conversion off, Space has Zenz check Mozc's conversion before it is shown: katagakoru converts to 肩がこる, not 方がこる; Enter commits it. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": false},
+    "steps": [
+      {"type": "katagakoru"},
+      {"check": {"marked": "かたがこる"}, "label": "composition"},
+      {"key": "Space"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "肩がこる", "layout": true}, "label": "after Space"},
+      {"capture": "space"},
+      {"key": "Enter"},
+      {"check": {"text_suffix": "肩がこる"}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "tab_without_prediction_keeps_the_text",
+    "description": "With nothing to predict, Tab leaves the checked text as it is shown; it does not turn it back into kana. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"type": "kaijounofuinki"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "会場の雰囲気"}, "label": "before Tab"},
+      {"key": "Tab"},
+      {"pause": 0.3},
+      {"check": {"marked": "会場の雰囲気"}, "label": "after Tab"},
+      {"key": "Escape"},
+      {"key": "Escape"}
+    ]
+  },
+  {
+    "name": "zenz_checks_the_reconversion",
+    "description": "Reconversion (the kana key twice on a selection) has Zenz check the conversion as Space does: 方がこる reconverts to 肩がこる, the candidates open as before, and Enter commits it in place of the selection. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"insert": "方がこる"},
+      {"select": 4},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "肩がこる"}, "label": "reconverted"},
+      {"key": "Enter"},
+      {"check": {"text": "肩がこる"}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "reconversion_escape_gives_the_text_back",
+    "description": "Escape after a reconversion goes back to the reading, and Escape again gives the selected text back as it was, though the reading is longer than the text (かたがこる for 方がこる): the reading replaces the text, not only as many characters as were selected.",
+    "variants": {"zenz_off": {"zenz": false}, "zenz_on": {"zenz": true}},
+    "config": {"live_conversion": true},
+    "steps": [
+      {"insert": "方がこる"},
+      {"select": 4},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"wait": 1},
+      {"key": "Escape"},
+      {"check": {"text": "かたがこる", "marked": "かたがこる"}, "label": "back to the reading"},
+      {"key": "Escape"},
+      {"check": {"text": "方がこる"}, "label": "the text as it was"}
+    ]
+  },
+  {
+    "name": "zenz_fixes_beside_a_user_word",
+    "description": "A word in the user dictionary is the user's, but the rest of its segment is not: with 戻り値 registered, もどりちのかた is checked by Zenz and 戻り値の方 is fixed to 戻り値の型, while 戻り値 stays. Skipped when the runtime assets are not staged.",
+    "config": {"zenz": true, "live_conversion": true},
+    "user_words": [["もどりち", "戻り値"]],
+    "requires": ["zenz"],
+    "steps": [
+      {"type": "modorichinokata"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "text_suffix": "戻り値の型"}, "label": "fixed beside the user word"},
+      {"key": "Enter"},
+      {"check": {"text": "戻り値の型"}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_keeps_a_user_word",
+    "description": "Zenz does not change a word in the user dictionary, even when it would write it otherwise: with 田子の浦 registered for たごのうら, the user's spelling is committed. Skipped when the runtime assets are not staged.",
+    "config": {"zenz": true, "live_conversion": true},
+    "user_words": [["たごのうら", "田子の浦"]],
+    "requires": ["zenz"],
+    "steps": [
+      {"type": "tagonoura"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "text_suffix": "田子の浦"}, "label": "the user's word is kept"},
+      {"key": "Enter"},
+      {"check": {"text": "田子の浦"}, "label": "committed"}
     ]
   }
 ]

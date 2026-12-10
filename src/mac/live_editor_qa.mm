@@ -43,6 +43,7 @@
 #include "renderer/mac/CandidateController.h"
 #include "renderer/mac/live_reading.h"
 #include "renderer/renderer_style_config.h"
+#include "protocol/user_dictionary_storage.pb.h"
 #include "session/session.h"
 #include "session/session_handler.h"
 #include "zenz/zenz_unix_socket_path.h"
@@ -187,6 +188,10 @@ static bool g_silent_client = false;
 // --manual: the editor takes the keys typed into it (see RunManual).
 static bool g_manual = false;
 
+// Every composition the app was given since the last check, to tell what
+// was shown on the way and not only at the end.
+std::vector<std::string> g_marked_seen;
+
 @interface QAView : NSTextView
 @end
 
@@ -223,6 +228,8 @@ static bool g_manual = false;
 }
 // The calls the input controller makes, as an app would receive them.
 - (void)setMarkedText:(id)text selectedRange:(NSRange)r replacementRange:(NSRange)replacement {
+  g_marked_seen.push_back(
+      Str([text isKindOfClass:NSAttributedString.class] ? [text string] : text));
   g_log << "  > setMarkedText \""
         << Str([text isKindOfClass:NSAttributedString.class] ? [text string] : text)
         << "\" replace=" << Str(NSStringFromRange(replacement))
@@ -558,6 +565,18 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       Expect(text.ends_with(Str(v)), at + "text ends with " + Str(v), text);
     } else if (k == "marked") {
       Expect(marked == Str(v), at + "composition shows " + Str(v), marked);
+    } else if (k == "never_marked") {
+      // No composition since the last check showed it.
+      std::string seen;
+      for (const std::string &s : g_marked_seen) {
+        if (s == Str(v)) seen = s;
+      }
+      Expect(seen.empty(), at + "composition never showed " + Str(v), seen);
+    } else if (k == "marked_seen") {
+      // Some composition since the last check showed it.
+      bool found = false;
+      for (const std::string &s : g_marked_seen) found = found || s == Str(v);
+      Expect(found, at + "composition showed " + Str(v), "");
     } else if (k == "focused") {
       Expect(FocusedCandidate() == Str(v), at + "focused candidate is " + Str(v),
              FocusedCandidate());
@@ -747,6 +766,7 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       Expect(false, at + "unknown check " + k);
     }
   }
+  g_marked_seen.clear();
 }
 
 // Draws this process's own windows (editor, ruby, candidates, status) into one
@@ -901,19 +921,31 @@ void RunSteps(NSArray *steps) {
         name = name.substr(6);
       }
       const auto it = KeyCodes().find(name);
+      // A single letter names its key, e.g. "Shift+t".
+      const int code = it != KeyCodes().end() ? it->second
+                       : name.size() == 1     ? CharCode(name[0])
+                                              : -1;
       const int repeat = step[@"repeat"] ? [step[@"repeat"] intValue] : 1;
       for (int i = 0; i < repeat; ++i) {
-        if (it == KeyCodes().end()) {
+        if (code < 0) {
           Expect(false, "unknown key " + name);
           break;
         }
-        Post(it->second, flags);
+        Post(code, flags);
       }
       if (!fast) Settle();
     }
     if (step[@"insert"]) {
       // Text already in the document, entered without the IME.
       [g_editor insertText:step[@"insert"] replacementRange:g_editor.selectedRange];
+      Settle();
+    }
+    if (step[@"select"]) {
+      // Selects that many characters before the caret, e.g. to reconvert.
+      const NSUInteger caret = g_editor.selectedRange.location;
+      const NSUInteger length =
+          MIN((NSUInteger)[step[@"select"] integerValue], caret);
+      g_editor.selectedRange = NSMakeRange(caret - length, length);
       Settle();
     }
     if (step[@"config"]) ApplyConfig(step[@"config"]);
@@ -935,8 +967,8 @@ void RunSteps(NSArray *steps) {
   }
 }
 
-// A Zenz runtime staged by verify.zsh from the build output (scorer, guard,
-// llama-server and model in one folder). Nothing installed is used.
+// A Zenz runtime staged by verify.zsh from the build output (the scorer and
+// the model in one folder). Nothing installed is used.
 std::string g_zenz_runtime;
 NSTask *g_scorer;
 
@@ -1093,7 +1125,6 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
                                       : NSApplicationActivationPolicyAccessory];
   mozc::config::ConfigHandler::GetDefaultConfig(&g_config);
   g_config.set_use_live_conversion(true);
-  g_config.set_live_conversion_delay_msec(180);
   g_config.set_use_zenz_live_correction(false);
   g_config.set_use_spelling_correction(true);
   g_config.set_learn_typing_corrections(true);
@@ -1114,6 +1145,23 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
 
   auto engine =
       mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>()).value();
+  // "user_words": [[reading, word], ...] are in the user dictionary (nouns),
+  // in this temporary profile only.
+  if (NSArray *words = scenario[@"user_words"]) {
+    auto &dictionary = engine->GetModulesForTesting().GetUserDictionary();
+    dictionary.WaitForReloader();
+    mozc::user_dictionary::UserDictionaryStorage storage;
+    auto *registered = storage.add_dictionaries();
+    registered->set_id(1);
+    registered->set_name("LiveEditor");
+    for (NSArray *word in words) {
+      auto *entry = registered->add_entries();
+      entry->set_key(Str(word[0]));
+      entry->set_value(Str(word[1]));
+      entry->set_pos(mozc::user_dictionary::UserDictionary::NOUN);
+    }
+    Expect(dictionary.Load(storage), "user words are in the user dictionary");
+  }
   auto handler = std::make_unique<mozc::SessionHandler>(std::move(engine));
   auto session = handler->NewSession();
   auto table = std::make_shared<mozc::composer::Table>();

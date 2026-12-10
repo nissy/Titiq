@@ -261,33 +261,19 @@ TEST_F(KeyMapTest, ExplicitCancelLastLearningIsPrecompositionOnly) {
   EXPECT_EQ(sequence.front(), "CancelLastLearning");
 }
 
-TEST_F(KeyMapTest, ZenzManualCommandAndDelayGrammar) {
+TEST_F(KeyMapTest, DelayGrammar) {
   KeyMapManager manager;
   KeyMapManagerTestPeer peer(manager);
 
-  EXPECT_TRUE(peer.AddCommand(
-      "Precomposition", "Ctrl Shift Space",
-      "ReconvertSelectionOrInsertSpace|Delay(700)|ForceZenzLiveCorrection"));
-  EXPECT_TRUE(peer.AddCommand(
-      "Composition", "Ctrl Shift Enter",
-      "ForceZenzLiveCorrection"));
-  EXPECT_TRUE(peer.AddCommand(
-      "Conversion", "Ctrl Shift Enter",
-      "ForceZenzLiveCorrection"));
-  EXPECT_TRUE(peer.AddCommand(
-      "Composition", "Ctrl Shift Space",
-      "ForceZenzLiveCorrectionWithoutFeedback"));
-  EXPECT_TRUE(peer.AddCommand(
-      "Conversion", "Ctrl Shift Space",
-      "ForceZenzLiveCorrectionWithoutFeedback"));
-
+  EXPECT_TRUE(peer.AddCommand("Composition", "Ctrl Shift F11",
+                              "Convert|Delay(700)|Commit"));
   commands::KeyEvent key;
-  ASSERT_TRUE(KeyParser::ParseKey("Ctrl Shift Space", &key));
+  ASSERT_TRUE(KeyParser::ParseKey("Ctrl Shift F11", &key));
   CommandSequence seq;
-  ASSERT_TRUE(manager.GetCommandSequencePrecomposition(key, &seq));
+  ASSERT_TRUE(manager.GetCommandSequenceComposition(key, &seq));
   ASSERT_EQ(seq.size(), 3);
   EXPECT_EQ(seq[1], "Delay(700)");
-  EXPECT_EQ(seq[2], "ForceZenzLiveCorrection");
+  EXPECT_EQ(seq[2], "Commit");
 
   EXPECT_FALSE(peer.AddCommand("Composition", "Ctrl Enter",
                                "Convert|Delay(-1)|Commit"));
@@ -299,15 +285,6 @@ TEST_F(KeyMapTest, ZenzManualCommandAndDelayGrammar) {
                               "Convert|Delay(0)|Commit"));
   EXPECT_TRUE(peer.AddCommand("Composition", "Ctrl Enter",
                               "Convert|Delay(5000)|Commit"));
-  EXPECT_FALSE(peer.AddCommand("Composition", "Ctrl Shift F11",
-                                "ForceZenzLiveCorrection|Delay(700)|Commit"));
-  EXPECT_FALSE(peer.AddCommand("Conversion", "Ctrl Shift F11",
-                                "ConvertNext|ForceZenzLiveCorrection|Commit"));
-  EXPECT_FALSE(peer.AddCommand(
-      "Conversion", "Ctrl Shift F11",
-      "ConvertNext|ForceZenzLiveCorrectionWithoutFeedback|Commit"));
-  EXPECT_TRUE(peer.AddCommand("Composition", "Ctrl Shift F11",
-                               "Convert|Delay(700)|ForceZenzLiveCorrection"));
   EXPECT_FALSE(peer.AddCommand("Composition", "Ctrl Enter",
                                "Delay(700)|Commit"));
 }
@@ -438,43 +415,14 @@ TEST_F(KeyMapTest, BuiltinKeymapsExplicitlyBindZenzSpaceRevert) {
   }
 }
 
-TEST_F(KeyMapTest, BuiltinKeymapsBindZenzCtrlDeleteSeparately) {
-  commands::KeyEvent key;
-  ASSERT_TRUE(KeyParser::ParseKey("Ctrl Delete", &key));
-  for (const config::Config::SessionKeymap kind :
-       {config::Config::ATOK, config::Config::MSIME, config::Config::KOTOERI,
-        config::Config::MOBILE, config::Config::CHROMEOS,
-        config::Config::MACOS}) {
-    SCOPED_TRACE(config::Config::SessionKeymap_Name(kind));
-    KeyMapManager manager(GetDefaultConfig(kind));
-    CommandSequence ordinary;
-    ASSERT_TRUE(manager.GetCommandSequenceConversion(key, &ordinary));
-    ASSERT_EQ(ordinary.size(), 1);
-    EXPECT_EQ(ordinary.front(), "DeleteSelectedCandidate");
-
-    CommandSequence zenz;
-    bool specialized = false;
-    ASSERT_TRUE(manager.GetCommandSequenceZenzConversion(
-        key, &zenz, &specialized));
-    EXPECT_TRUE(specialized);
-    ASSERT_EQ(zenz.size(), 1);
-    EXPECT_EQ(zenz.front(), "BlockVisibleZenzCorrection");
-    ASSERT_TRUE(manager.GetCommandSequenceZenzLiveConversion(
-        key, &zenz, &specialized));
-    EXPECT_TRUE(specialized);
-    EXPECT_EQ(zenz.front(), "BlockVisibleZenzCorrection");
-  }
-}
-
-TEST_F(KeyMapTest, ZenzBlockMustBeStandalone) {
+TEST_F(KeyMapTest, RevertZenzToMozcMustBeStandalone) {
   KeyMapManager manager;
   KeyMapManagerTestPeer peer(manager);
-  EXPECT_TRUE(peer.AddCommand("ZenzConversion", "Ctrl Delete",
-                              "BlockVisibleZenzCorrection"));
-  EXPECT_FALSE(peer.AddCommand("ZenzConversion", "Ctrl Shift Delete",
-                               "BlockVisibleZenzCorrection|Commit"));
-  EXPECT_FALSE(peer.AddCommand("Conversion", "Ctrl Alt Delete",
-                               "Commit|BlockVisibleZenzCorrection"));
+  EXPECT_TRUE(peer.AddCommand("ZenzConversion", "Space", "RevertZenzToMozc"));
+  EXPECT_FALSE(peer.AddCommand("ZenzConversion", "Shift Space",
+                               "RevertZenzToMozc|Commit"));
+  EXPECT_FALSE(peer.AddCommand("Conversion", "Ctrl Alt Space",
+                               "Commit|RevertZenzToMozc"));
 }
 
 TEST_F(KeyMapTest, BuiltinKeymapsInheritZenzBackspaceFromOrigin) {

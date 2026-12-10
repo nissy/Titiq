@@ -997,4 +997,117 @@ TEST(ImmutableConverterTest, FunctionalNiShikaDoesNotBiasLongNumericReading) {
   }
 }
 
+namespace {
+
+std::string ConversionValue(const Segments& segments) {
+  std::string value;
+  for (const Segment& segment : segments.conversion_segments()) {
+    if (segment.candidates_size() > 0) {
+      value += segment.candidate(0).value;
+    }
+  }
+  return value;
+}
+
+Segments SegmentsForKey(absl::string_view key) {
+  Segments segments;
+  segments.add_segment()->set_key(key);
+  return segments;
+}
+
+}  // namespace
+
+TEST(ImmutableConverterTest, ConvertsWithSurfacePrefix) {
+  MockDataAndImmutableConverter data_and_converter;
+  ImmutableConverter* converter = data_and_converter.GetConverter();
+  const ConversionRequest request =
+      ConversionRequestBuilder()
+          .SetOptions({.request_type = ConversionRequest::CONVERSION,
+                       .max_conversion_candidates_size = 20})
+          .Build();
+  constexpr absl::string_view kKey = "きょう";
+  Segments plain = SegmentsForKey(kKey);
+  ASSERT_TRUE(converter->Convert(request.options(), &plain));
+  const std::string top = ConversionValue(plain);
+  ASSERT_FALSE(top.empty());
+
+  // A candidate starting otherwise than the first.
+  std::string other;
+  const Segment& first = plain.conversion_segment(0);
+  for (size_t i = 1; i < first.candidates_size() && other.empty(); ++i) {
+    const std::string head(Util::Utf8SubString(first.candidate(i).value, 0, 1));
+    if (head != Util::Utf8SubString(top, 0, 1)) {
+      other = head;
+    }
+  }
+  ASSERT_FALSE(other.empty());
+
+  SurfacePrefixConstraint constraint;
+  constraint.prefix = other;
+  SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
+  Segments fixed = SegmentsForKey(kKey);
+  ASSERT_TRUE(converter->ConvertWithSurfacePrefix(request.options(), constraint,
+                                                  &fixed, &outcome));
+  EXPECT_EQ(outcome, SurfacePrefixOutcome::kApplied);
+  EXPECT_TRUE(ConversionValue(fixed).starts_with(other)) << ConversionValue(fixed);
+
+  // The prefix of Mozc's own path: the same conversion.
+  constraint.prefix = std::string(Util::Utf8SubString(top, 0, 1));
+  Segments same = SegmentsForKey(kKey);
+  ASSERT_TRUE(converter->ConvertWithSurfacePrefix(request.options(), constraint,
+                                                  &same, &outcome));
+  EXPECT_EQ(outcome, SurfacePrefixOutcome::kApplied);
+  EXPECT_EQ(ConversionValue(same), top);
+}
+
+TEST(ImmutableConverterTest, ConvertsAsWithoutPrefixWhenNoPathHasIt) {
+  MockDataAndImmutableConverter data_and_converter;
+  ImmutableConverter* converter = data_and_converter.GetConverter();
+  const ConversionRequest request =
+      ConversionRequestBuilder()
+          .SetOptions({.request_type = ConversionRequest::CONVERSION})
+          .Build();
+  Segments plain = SegmentsForKey("きょう");
+  ASSERT_TRUE(converter->Convert(request.options(), &plain));
+
+  SurfacePrefixConstraint constraint;
+  constraint.prefix = "＠";
+  SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
+  Segments segments = SegmentsForKey("きょう");
+  ASSERT_TRUE(converter->ConvertWithSurfacePrefix(request.options(), constraint,
+                                                  &segments, &outcome));
+  EXPECT_EQ(outcome, SurfacePrefixOutcome::kNoPath);
+  EXPECT_EQ(ConversionValue(segments), ConversionValue(plain));
+}
+
+TEST(ImmutableConverterTest, LeavesSegmentsTheUserFixedUnconstrained) {
+  MockDataAndImmutableConverter data_and_converter;
+  ImmutableConverter* converter = data_and_converter.GetConverter();
+  const ConversionRequest request =
+      ConversionRequestBuilder()
+          .SetOptions({.request_type = ConversionRequest::CONVERSION})
+          .Build();
+  auto make = [] {
+    Segments segments;
+    Segment* a = segments.add_segment();
+    a->set_key("きょう");
+    a->set_segment_type(Segment::FIXED_BOUNDARY);
+    Segment* b = segments.add_segment();
+    b->set_key("は");
+    b->set_segment_type(Segment::FIXED_BOUNDARY);
+    return segments;
+  };
+  Segments plain = make();
+  ASSERT_TRUE(converter->Convert(request.options(), &plain));
+
+  SurfacePrefixConstraint constraint;
+  constraint.prefix = "＠";
+  SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
+  Segments segments = make();
+  ASSERT_TRUE(converter->ConvertWithSurfacePrefix(request.options(), constraint,
+                                                  &segments, &outcome));
+  EXPECT_EQ(outcome, SurfacePrefixOutcome::kUnsupported);
+  EXPECT_EQ(ConversionValue(segments), ConversionValue(plain));
+}
+
 }  // namespace mozc

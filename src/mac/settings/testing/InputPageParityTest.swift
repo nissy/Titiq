@@ -19,24 +19,17 @@ final class InputPageParityTest: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("config1.db")
-        // Proto2 uint32 field 1028 (zenz_deferred_presentation_timeout_msec), value 10.
-        try Data([0xa0, 0x40, 0x0a]).write(to: file)
+        try Data().write(to: file)
         let session = try XCTUnwrap(MKTestSession(directory: directory.path))
         defer { session.shutdown() }
 
         let store = SettingsStore()
         store.set("use_live_conversion", true)
         store.set("use_zenz_live_correction", true)
-        store.set("defer_live_conversion_display_until_zenz_result", true)
-        store.set("use_zenz_live_correction_right_context", true)
-        store.set("use_zenz_feedback_reuse", true)
-        store.set("use_zenz_auto_block_rejected_correction", true)
-        store.set("use_zenz_feedback_min_key_length", true)
         store.set("use_direct_commit", false)
         store.set("auto_conversion_key", futureBit | 4)
         store.set("direct_commit_key", futureBit | 256)
-        store.set("live_conversion_delay_msec", 1200)
-        XCTAssertEqual(store.number("zenz_deferred_presentation_timeout_msec"), 10)
+        store.set("live_conversion_min_key_length", 25)
         store.set("zenz_live_correction_profile", longProfile)
         store.set("character_form_rules", [["group": "A", "preedit_character_form": 3], ["group": "ア"]])
         XCTAssertTrue(store.save(), store.error ?? "")
@@ -47,7 +40,6 @@ final class InputPageParityTest: XCTestCase {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         open(store)
-        try checkLegacyTimeout(store, file: file)
         try checkInputEdits(store, file: file)
         try checkSuggestionCount(file)
     }
@@ -63,7 +55,7 @@ extension InputPageParityTest {
         // Every input page at once, with the folded settings open: the checks
         // go from a control of one page to a control of another.
         shown = current
-        window.contentView = NSHostingView(rootView: VStack { InputPage(store: current) {} }
+        window.contentView = NSHostingView(rootView: VStack { InputPage(store: current) }
             .environment(\.accessibilityEnabled, true))
         window.setContentSize(NSSize(width: 900, height: 2600))
         window.orderBack(nil)
@@ -119,73 +111,33 @@ extension InputPageParityTest {
 }
 
 extension InputPageParityTest {
-    private func checkLegacyTimeout(_ store: SettingsStore, file: URL) throws {
-        let originalFile = try Data(contentsOf: file)
-        let waitLabel = "Zenz 補正開始後の最大待機時間"
-        let initialWait = try field(waitLabel)
-        XCTAssertEqual(initialWait.stringValue, "50")
-        try replace(initialWait, "10")
-        XCTAssertTrue(window.makeFirstResponder(nil))
-        XCTAssertEqual(initialWait.stringValue, "10")
-        XCTAssertFalse(store.dirty)
-        let strict = store.bool("use_zenz_strict_reading_preservation")
-        store.set("use_zenz_strict_reading_preservation", !strict)
-        XCTAssertFalse(store.save())
-        XCTAssertEqual(originalFile, try Data(contentsOf: file))
-        store.error = nil
-        try replace(initialWait, "50")
-        XCTAssertTrue(store.save(), store.error ?? "")
-        XCTAssertEqual(SettingsStore().number("zenz_deferred_presentation_timeout_msec"), 10)
-        try replace(initialWait, "10")
-        store.reset()
-        refresh()
-        XCTAssertEqual(try field(waitLabel).stringValue, "250")
-        store.reload()
-        refresh()
-        XCTAssertEqual(try field(waitLabel).stringValue, "50")
-        try replace(field(waitLabel), "250")
-        XCTAssertTrue(store.save())
-    }
-
     private func checkInputEdits(_ store: SettingsStore, file: URL) throws {
         let before = try Data(contentsOf: file)
         let visible = String(longProfile.prefix(128))
-        try checkDelayAndProfile(store, visible: visible)
+        try checkLengthAndProfile(store, visible: visible)
         XCTAssertEqual(try Data(contentsOf: file), before)
-        try checkWaitField(store, file: file, before: before)
         try checkDependentControls(store)
         open(store)
         try press("適用")
         let applied = try Data(contentsOf: file)
         XCTAssertNil(MKSettingsFileDifference(before, applied, [
-            "zenz_deferred_presentation_timeout_msec": 300, "use_direct_commit": true,
-            "auto_conversion_key": futureBit | 5, "direct_commit_key": futureBit,
-            "use_zenz_auto_block_rejected_correction": false, "use_zenz_live_correction_right_context": false
+            "use_direct_commit": true,
+            "auto_conversion_key": futureBit | 5, "direct_commit_key": futureBit
         ]))
-        try step("ライブ変換の遅延", by: -1)
+        try step("ライブ変換開始の最小文字数", by: -1)
         try press("キャンセル")
         open(SettingsStore())
-        XCTAssertEqual(try field("ライブ変換の遅延").stringValue, "1000")
+        XCTAssertEqual(try field("ライブ変換開始の最小文字数").stringValue, "20")
         XCTAssertEqual(try field("プロファイル").stringValue, visible)
-        XCTAssertEqual(try field("Zenz 補正開始後の最大待機時間").stringValue, "300")
         XCTAssertEqual(try Data(contentsOf: file), applied)
     }
 
-    private func checkDelayAndProfile(_ store: SettingsStore, visible: String) throws {
-        XCTAssertEqual(try field("ライブ変換の遅延").stringValue, "1000")
-        try step("ライブ変換の遅延", by: -1)
-        XCTAssertEqual(store.number("live_conversion_delay_msec"), 999)
-        try step("ライブ変換の遅延", by: 1)
-        XCTAssertFalse(store.dirty)
-        for (name, zeroLabel) in [("ライブ変換の遅延", "即時"), ("Zenz 補正開始の遅延", "即時"),
-                                  ("Zenz 右文脈長", "使わない")] {
-            let control = try field(name)
-            let previous = control.stringValue
-            try replace(control, "0")
-            XCTAssertTrue(window.makeFirstResponder(nil))
-            XCTAssertEqual(control.stringValue, zeroLabel)
-            try replace(control, previous)
-        }
+    private func checkLengthAndProfile(_ store: SettingsStore, visible: String) throws {
+        // A stored value past the range shows its end.
+        XCTAssertEqual(try field("ライブ変換開始の最小文字数").stringValue, "20")
+        try step("ライブ変換開始の最小文字数", by: -1)
+        XCTAssertEqual(store.number("live_conversion_min_key_length"), 19)
+        try step("ライブ変換開始の最小文字数", by: 1)
         XCTAssertFalse(store.dirty)
         let profile = try field("プロファイル")
         XCTAssertEqual(profile.stringValue, visible)
@@ -200,49 +152,20 @@ extension InputPageParityTest {
         XCTAssertFalse(store.dirty)
     }
 
-    private func checkWaitField(_ store: SettingsStore, file: URL, before: Data) throws {
-        try step("Zenz 補正開始後の最大待機時間", by: 1)
-        XCTAssertEqual(store.number("zenz_deferred_presentation_timeout_msec"), 300)
-        let waitField = try field("Zenz 補正開始後の最大待機時間")
-        for invalid in ["3001", "-1", "1.5", "40x"] {
-            try replace(waitField, invalid)
-            XCTAssertEqual(waitField.stringValue, "300", invalid)
-            XCTAssertTrue(window.makeFirstResponder(nil))
-            refresh()
-            XCTAssertEqual(waitField.stringValue, "300", invalid)
-            XCTAssertEqual(store.number("zenz_deferred_presentation_timeout_msec"), 300, invalid)
-        }
-        try replace(waitField, "2979")
-        try step("Zenz 補正開始後の最大待機時間", by: 1)
-        XCTAssertEqual(store.number("zenz_deferred_presentation_timeout_msec"), 3000)
-        try replace(waitField, "21")
-        try step("Zenz 補正開始後の最大待機時間", by: -1)
-        XCTAssertEqual(store.number("zenz_deferred_presentation_timeout_msec"), 0)
-        try replace(waitField, "49")
-        XCTAssertEqual(store.number("zenz_deferred_presentation_timeout_msec"), 49)
-        XCTAssertFalse(store.save())
-        XCTAssertNotNil(store.error)
-        XCTAssertEqual(try Data(contentsOf: file), before)
-        store.error = nil
-        try replace(waitField, "300")
-        XCTAssertTrue(window.makeFirstResponder(nil))
-    }
-
     private func checkDependentControls(_ store: SettingsStore) throws {
         // Host the complete page so its off-screen SwiftUI controls can be operated together.
         open(store)
-        let stagedWait = try field("Zenz 補正開始後の最大待機時間")
-        try press("defer_live_conversion_display_until_zenz_result")
-        XCTAssertFalse(stagedWait.isEnabled)
-        try press("defer_live_conversion_display_until_zenz_result")
+        let minLength = try field("Zenz 補正開始の最小文字数")
         try press("use_zenz_live_correction")
-        XCTAssertFalse(stagedWait.isEnabled)
+        XCTAssertFalse(minLength.isEnabled)
         // Everything of Zenz correction waits for it to be turned on.
         XCTAssertFalse(try field("プロファイル").isEnabled)
         try press("use_zenz_live_correction")
         try press("use_auto_conversion")
         XCTAssertFalse(store.bool("use_live_conversion"))
-        XCTAssertEqual(try element("use_zenz_live_correction").isAccessibilityEnabled?(), false)
+        // Zenz checks on Space when live conversion is off, so it stays usable.
+        XCTAssertEqual(try element("use_zenz_live_correction").isAccessibilityEnabled?(), true)
+        XCTAssertTrue(minLength.isEnabled)
         XCTAssertEqual(try element("show_candidate_window_on_initial_conversion").isAccessibilityEnabled?(), true)
         try press("auto_conversion_key.0")
         try press("use_direct_commit")
@@ -251,17 +174,8 @@ extension InputPageParityTest {
         try press("direct_commit_key.8")
         try press("use_live_conversion")
         XCTAssertTrue(store.bool("use_direct_commit"))
-        XCTAssertTrue(stagedWait.isEnabled)
+        XCTAssertTrue(minLength.isEnabled)
         XCTAssertEqual(try element("show_candidate_window_on_initial_conversion").isAccessibilityEnabled?(), false)
-        try press("use_zenz_feedback_reuse")
-        XCTAssertFalse(try field("フィードバックを適用する最小読み文字数").isEnabled)
-        XCTAssertEqual(try element("use_zenz_auto_block_rejected_correction").isAccessibilityEnabled?(), false)
-        try press("use_zenz_feedback_reuse")
-        XCTAssertTrue(try field("フィードバックを適用する最小読み文字数").isEnabled)
-        try press("use_zenz_auto_block_rejected_correction")
-        XCTAssertFalse(try field("自動ブロックの最低拒否回数").isEnabled)
-        try press("use_zenz_live_correction_right_context")
-        XCTAssertFalse(try field("Zenz 右文脈長").isEnabled)
         let unknown = try element("character_form.0.preedit_character_form")
         let selected = (unknown as? NSObject)?.perform(NSSelectorFromString("accessibilityValue"))
         XCTAssertEqual(selected?.takeUnretainedValue() as? String, "不明")

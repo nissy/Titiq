@@ -44,6 +44,7 @@
 
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "base/strings/japanese.h"
@@ -297,61 +298,47 @@ const ConversionPreferences& EngineConverter::conversion_preferences() const {
   return conversion_preferences_;
 }
 
-bool EngineConverter::Convert(const composer::Composer& composer,
-                              const commands::Context& context,
-                              const ConversionPreferences& preferences) {
-  DCHECK(CheckState(COMPOSITION | SUGGESTION | CONVERSION));
-  focused_suggestion_for_learning_ = false;
-
-  DCHECK(request_);
-  DCHECK(config_);
+ConversionRequest EngineConverter::MakeConversionRequest(
+    const composer::Composer& composer, const commands::Context& context,
+    const ConversionPreferences& preferences,
+    const config::Config& effective_config, bool without_side_effects) const {
   ConversionRequest::Options options;
   options.enable_user_history_for_conversion = preferences.use_history;
-  SetRequestType(ConversionRequest::CONVERSION, options);
-  // Keep this override request-local. Do not mutate the shared config or
-  // disable native Mozc user history while bypassing Zenz feedback.
-  config::Config request_config;
-  const config::Config* effective_config = config_.get();
-  if (preferences.ignore_zenz_feedback) {
-    request_config = *config_;
-    request_config.set_use_zenz_feedback_reuse(false);
-    effective_config = &request_config;
-  }
-  const ConversionRequest conversion_request =
-      ConversionRequestBuilder()
-          .SetComposer(composer)
-          .SetRequestView(*request_)
-          .SetContextView(context)
-          .SetConfigView(*effective_config)
-          .SetOptions(std::move(options))
-          .Build();
+  options.without_side_effects = without_side_effects;
+  options.request_type = ConversionRequest::CONVERSION;
+  return ConversionRequestBuilder()
+      .SetComposer(composer)
+      .SetRequestView(*request_)
+      .SetContextView(context)
+      .SetConfigView(effective_config)
+      .SetOptions(std::move(options))
+      .Build();
+}
 
-  if (!converter_->StartConversion(conversion_request, &segments_)) {
-    LOG(WARNING) << "StartConversion() failed";
-    ResetState();
-    return false;
-  }
-
+bool EngineConverter::FinishConversionRanking(
+    const composer::Composer& composer, const commands::Context& context,
+    const ConversionPreferences& preferences,
+    const config::Config& effective_config,
+    const ConversionRequest& conversion_request, Segments* segments) const {
   ContextualCandidateReranker contextual_candidate_reranker;
-  contextual_candidate_reranker.Rerank(&segments_, context.preceding_text());
+  contextual_candidate_reranker.Rerank(segments, context.preceding_text());
   if (preferences.prevent_candidate_only_english_auto_selection &&
-      !PreferJapaneseOverCandidateOnlyEnglish(
-          composer, *effective_config, *request_, &segments_)) {
-    ResetState();
+      !PreferJapaneseOverCandidateOnlyEnglish(composer, effective_config,
+                                              *request_, segments)) {
     return false;
   }
   // The numeric TOP1 override belongs to the ZIP feature. When that feature
   // is disabled, retain the converter's original ranking even in live mode.
   if (preferences.prefer_zipcode_literal_top &&
       conversion_request.options().use_zip_code_conversion) {
-    PreferStandalonePostalLiteral(composer, &segments_);
+    PreferStandalonePostalLiteral(composer, segments);
   }
 
   // Explicit user pin has higher priority than history, contextual reranking,
   // and the normal one-segment ranking. Do not alter partial phrases or Zenz.
-  if (!effective_config->incognito_mode() &&
-      segments_.conversion_segments_size() == 1) {
-    Segment* segment = segments_.mutable_conversion_segment(0);
+  if (!effective_config.incognito_mode() &&
+      segments->conversion_segments_size() == 1) {
+    Segment* segment = segments->mutable_conversion_segment(0);
     const auto pinned = PinnedCandidateStore::Instance().Lookup(segment->key());
     if (pinned.has_value()) {
       for (size_t i = 0; i < segment->candidates_size(); ++i) {
@@ -365,6 +352,111 @@ bool EngineConverter::Convert(const composer::Composer& composer,
       }
     }
   }
+  return true;
+}
+
+bool EngineConverter::Convert(const composer::Composer& composer,
+                              const commands::Context& context,
+                              const ConversionPreferences& preferences) {
+  return ConvertInternal(composer, context, preferences, nullptr, nullptr);
+}
+
+bool EngineConverter::ConvertWithSurfacePrefix(
+    const composer::Composer& composer, const commands::Context& context,
+    const ConversionPreferences& preferences,
+    const SurfacePrefixConstraint& constraint, SurfacePrefixOutcome* outcome) {
+  return ConvertInternal(composer, context, preferences, &constraint, outcome);
+}
+
+bool EngineConverter::ConvertInternal(
+    const composer::Composer& composer, const commands::Context& context,
+    const ConversionPreferences& preferences,
+    const SurfacePrefixConstraint* constraint, SurfacePrefixOutcome* outcome) {
+  DCHECK(CheckState(COMPOSITION | SUGGESTION | CONVERSION));
+  focused_suggestion_for_learning_ = false;
+  if (outcome != nullptr) {
+    *outcome = SurfacePrefixOutcome::kNotAsked;
+  }
+
+  DCHECK(request_);
+  DCHECK(config_);
+  request_type_ = ConversionRequest::CONVERSION;
+  const config::Config& effective_config = *config_;
+  const ConversionRequest conversion_request = MakeConversionRequest(
+      composer, context, preferences, effective_config, false);
+
+  if (constraint != nullptr) {
+    // Zenz's fix: the surface starts with the prefix, or Mozc's own
+    // conversion is shown.
+    Segments fixed = segments_;
+    SurfacePrefixOutcome applied = SurfacePrefixOutcome::kNotAsked;
+    if (converter_->StartConversionWithSurfacePrefix(
+            conversion_request, *constraint, &fixed, &applied) &&
+        applied == SurfacePrefixOutcome::kApplied &&
+        FinishConversionRanking(composer, context, preferences,
+                                effective_config, conversion_request,
+                                &fixed) &&
+        MarkSurfacePrefixSegments(constraint->prefix, &fixed)) {
+      segments_ = std::move(fixed);
+      if (outcome != nullptr) {
+        *outcome = SurfacePrefixOutcome::kApplied;
+      }
+      return FinishStartedConversion();
+    }
+    if (outcome != nullptr) {
+      *outcome = applied == SurfacePrefixOutcome::kApplied
+                     ? SurfacePrefixOutcome::kNoPath
+                     : applied;
+    }
+  }
+
+  if (!converter_->StartConversion(conversion_request, &segments_)) {
+    LOG(WARNING) << "StartConversion() failed";
+    ResetState();
+    return false;
+  }
+  if (!FinishConversionRanking(composer, context, preferences,
+                               effective_config, conversion_request,
+                               &segments_)) {
+    ResetState();
+    return false;
+  }
+  return FinishStartedConversion();
+}
+
+bool EngineConverter::MarkSurfacePrefixSegments(absl::string_view prefix,
+                                                Segments* segments) {
+  // The surface must still start with the prefix after the ranking; full and
+  // half width ASCII count as the same.
+  const std::string folded =
+      japanese::FullWidthAsciiToHalfWidthAscii(prefix);
+  std::string value;
+  for (const Segment& segment : segments->conversion_segments()) {
+    if (segment.candidates_size() == 0) {
+      return false;
+    }
+    absl::StrAppend(&value, japanese::FullWidthAsciiToHalfWidthAscii(
+                                segment.candidate(0).value));
+  }
+  if (!absl::StartsWith(value, folded)) {
+    return false;
+  }
+  // The segments the prefix reaches show Zenz's choice, not the user's:
+  // committing them teaches Mozc nothing.
+  size_t covered = 0;
+  for (Segment& segment : segments->conversion_segments()) {
+    if (covered >= folded.size()) {
+      break;
+    }
+    converter::Candidate* top = segment.mutable_candidate(0);
+    top->attributes |= converter::Attribute::NO_LEARNING;
+    covered +=
+        japanese::FullWidthAsciiToHalfWidthAscii(top->value).size();
+  }
+  return true;
+}
+
+bool EngineConverter::FinishStartedConversion() {
 
 #if defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
   MozcLeftContextDebugOutput(absl::StrCat(
@@ -381,6 +473,110 @@ bool EngineConverter::Convert(const composer::Composer& composer,
   UpdateCandidateList();
   InitializeSelectedCandidateIndices();
   return true;
+}
+
+namespace {
+
+// The characters of a segment that are the user's word.  The user's word is
+// the segment's content word (戻り値 of 戻り値の方): the words after it in
+// the same segment are Mozc's and may be fixed.  A candidate the user pinned
+// is theirs as a whole, and so is a segment whose content word cannot be
+// placed in it.
+std::pair<size_t, size_t> UserWordRange(const converter::Candidate& top,
+                                        const size_t start,
+                                        const size_t length,
+                                        const bool pinned) {
+  if (pinned || top.content_value.empty() ||
+      top.content_value == top.value) {
+    return {start, start + length};
+  }
+  const size_t at = top.value.find(top.content_value);
+  if (at == std::string::npos ||
+      top.value.find(top.content_value, at + 1) != std::string::npos) {
+    return {start, start + length};
+  }
+  const size_t from =
+      start + Util::CharsLen(absl::string_view(top.value).substr(0, at));
+  return {from, from + Util::CharsLen(top.content_value)};
+}
+
+}  // namespace
+
+std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
+    const composer::Composer& composer, const commands::Context& context,
+    const ConversionPreferences& preferences,
+    const SurfacePrefixConstraint* constraint,
+    SurfacePrefixOutcome* outcome) const {
+  if (outcome != nullptr) {
+    *outcome = SurfacePrefixOutcome::kNotAsked;
+  }
+  DCHECK(request_);
+  DCHECK(config_);
+  const config::Config& effective_config = *config_;
+  const ConversionRequest conversion_request = MakeConversionRequest(
+      composer, context, preferences, effective_config,
+      /*without_side_effects=*/true);
+  // The committed segments before the reading weigh on the conversion, as
+  // in Convert().
+  Segments segments = segments_;
+  const bool converted =
+      constraint == nullptr
+          ? converter_->StartConversion(conversion_request, &segments)
+          : converter_->StartConversionWithSurfacePrefix(
+                conversion_request, *constraint, &segments, outcome);
+  if (!converted ||
+      !FinishConversionRanking(composer, context, preferences,
+                               effective_config, conversion_request,
+                               &segments)) {
+    return std::nullopt;
+  }
+  constexpr uint32_t kFromUser =
+      converter::Attribute::USER_DICTIONARY |
+      converter::Attribute::USER_SEGMENT_HISTORY_REWRITER |
+      converter::Attribute::USER_HISTORY_PREDICTION;
+  ConversionForCheck result;
+  size_t chars = 0;
+  size_t key_offset = 0;
+  for (const Segment& segment : segments.conversion_segments()) {
+    if (segment.candidates_size() == 0) {
+      return std::nullopt;
+    }
+    const converter::Candidate& top = segment.candidate(0);
+    const size_t length = Util::CharsLen(top.value);
+    bool from_user = (top.attributes & kFromUser) != 0;
+    bool pinned = false;
+    if (!from_user && !effective_config.incognito_mode() &&
+        segments.conversion_segments_size() == 1) {
+      const auto pinned_value =
+          PinnedCandidateStore::Instance().Lookup(segment.key());
+      pinned = pinned_value.has_value() && *pinned_value == top.value;
+      from_user = pinned;
+    }
+    if (from_user && length > 0) {
+      result.user_ranges.push_back(UserWordRange(top, chars, length, pinned));
+    }
+    for (const converter::ProperNounSpan& span : top.proper_noun_spans) {
+      // As GetSelectedProperNounSpans: stale lexical metadata is not used.
+      if (span.key.empty() || span.value.empty() ||
+          span.key_offset > top.key.size() ||
+          span.value_offset > top.value.size() ||
+          top.key.compare(span.key_offset, span.key.size(), span.key) != 0 ||
+          top.value.compare(span.value_offset, span.value.size(),
+                            span.value) != 0) {
+        continue;
+      }
+      converter::ProperNounSpan selected = span;
+      selected.key_offset += key_offset;
+      selected.value_offset += result.value.size();
+      result.proper_nouns.push_back(std::move(selected));
+    }
+    result.segments.push_back({std::string(segment.key()), top.value,
+                               top.content_key, top.content_value, top.key});
+    key_offset += top.key.size();
+    absl::StrAppend(&result.value, top.value);
+    chars += length;
+  }
+  return result;
 }
 
 bool EngineConverter::GetReadingText(absl::string_view source_text,
@@ -1037,303 +1233,6 @@ void EngineConverter::CommitContext(const composer::Composer& composer,
                                                    .SetConfigView(*config_)
                                                    .Build();
   converter_->CommitContext(conversion_request);
-}
-
-bool EngineConverter::LearnExternalConversionResult(
-    absl::string_view key,
-    absl::string_view value,
-    const commands::Context& context) {
-  if (key.empty() || value.empty()) {
-    return false;
-  }
-
-  DCHECK(request_);
-  DCHECK(config_);
-
-  if (!conversion_preferences_.use_history) {
-    return false;
-  }
-
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = true;
-
-  // This path intentionally learns exactly one external full-sequence
-  // conversion result.  It must not write Zenz feedback TSV records or infer
-  // segment-local evidence.
-  const ConversionRequest conversion_request =
-      ConversionRequestBuilder()
-          .SetRequestView(*request_)
-          .SetContextView(context)
-          .SetConfigView(*config_)
-          .SetOptions(std::move(options))
-          .SetKey(key)
-          .Build();
-
-  return converter_->LearnExternalConversionResult(
-      conversion_request, key, value);
-}
-
-bool EngineConverter::LearnExternalConversionSegments(
-    absl::Span<const ExternalConversionSegment> segments,
-    const commands::Context& context) {
-  if (segments.empty()) {
-    return false;
-  }
-
-  DCHECK(request_);
-  DCHECK(config_);
-
-  if (!conversion_preferences_.use_history) {
-    return false;
-  }
-
-  std::string full_key;
-  for (const ExternalConversionSegment& segment : segments) {
-    if (segment.key.empty() || segment.value.empty()) {
-      return false;
-    }
-    absl::StrAppend(&full_key, segment.key);
-  }
-
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = true;
-
-  // Learn one externally committed segmented result.  The segment list is
-  // already projected by session code and represents a virtual normal
-  // conversion commit, not segment-local Zenz feedback-store records.
-  const ConversionRequest conversion_request =
-      ConversionRequestBuilder()
-          .SetRequestView(*request_)
-          .SetContextView(context)
-          .SetConfigView(*config_)
-          .SetOptions(std::move(options))
-          .SetKey(full_key)
-          .Build();
-
-  return converter_->LearnExternalConversionSegments(
-      conversion_request, segments);
-}
-
-uint64_t EngineConverter::LearnExternalConversionResultReversibly(
-    absl::string_view key,
-    absl::string_view value,
-    const commands::Context& context) {
-  if (key.empty() || value.empty() ||
-      external_learning_revert_segments_.size() >=
-          kMaxExternalLearningRevertEntries) {
-    return 0;
-  }
-
-  DCHECK(request_);
-  DCHECK(config_);
-  if (!conversion_preferences_.use_history) {
-    return 0;
-  }
-
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = true;
-  options.reversible_external_learning = true;
-  const ConversionRequest conversion_request =
-      ConversionRequestBuilder()
-          .SetRequestView(*request_)
-          .SetContextView(context)
-          .SetConfigView(*config_)
-          .SetOptions(std::move(options))
-          .SetKey(key)
-          .Build();
-
-  Segments revert_segments;
-  if (!converter_->LearnExternalConversionResultReversibly(
-          conversion_request, key, value, &revert_segments)) {
-    return 0;
-  }
-  const uint64_t revert_id = revert_segments.revert_id();
-  if (revert_id == 0) {
-    LOG(ERROR) << "Reversible external learning returned no revert_id";
-    return 0;
-  }
-  external_learning_revert_segments_.push_back(revert_segments);
-  return revert_id;
-}
-
-uint64_t EngineConverter::LearnExternalConversionSegmentsReversibly(
-    absl::Span<const ExternalConversionSegment> segments,
-    const commands::Context& context) {
-  if (segments.empty() ||
-      external_learning_revert_segments_.size() >=
-          kMaxExternalLearningRevertEntries) {
-    return 0;
-  }
-
-  DCHECK(request_);
-  DCHECK(config_);
-  if (!conversion_preferences_.use_history) {
-    return 0;
-  }
-
-  std::string full_key;
-  for (const ExternalConversionSegment& segment : segments) {
-    if (segment.key.empty() || segment.value.empty()) {
-      return 0;
-    }
-    absl::StrAppend(&full_key, segment.key);
-  }
-
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = true;
-  options.reversible_external_learning = true;
-  const ConversionRequest conversion_request =
-      ConversionRequestBuilder()
-          .SetRequestView(*request_)
-          .SetContextView(context)
-          .SetConfigView(*config_)
-          .SetOptions(std::move(options))
-          .SetKey(full_key)
-          .Build();
-
-  Segments revert_segments;
-  if (!converter_->LearnExternalConversionSegmentsReversibly(
-          conversion_request, segments, &revert_segments)) {
-    return 0;
-  }
-  const uint64_t revert_id = revert_segments.revert_id();
-  if (revert_id == 0) {
-    LOG(ERROR) << "Reversible external segment learning returned no revert_id";
-    return 0;
-  }
-  external_learning_revert_segments_.push_back(revert_segments);
-  return revert_id;
-}
-
-bool EngineConverter::RevertExternalConversionLearning(uint64_t revert_id) {
-  const auto it = std::find_if(
-      external_learning_revert_segments_.begin(),
-      external_learning_revert_segments_.end(),
-      [revert_id](const Segments& segments) {
-        return segments.revert_id() == revert_id;
-      });
-  if (it == external_learning_revert_segments_.end()) {
-    return false;
-  }
-
-  converter_->RevertConversion(&*it);
-  external_learning_revert_segments_.erase(it);
-  return true;
-}
-
-bool EngineConverter::ConfirmExternalConversionLearning(uint64_t revert_id) {
-  const auto it = std::find_if(
-      external_learning_revert_segments_.begin(),
-      external_learning_revert_segments_.end(),
-      [revert_id](const Segments& segments) {
-        return segments.revert_id() == revert_id;
-      });
-  if (it == external_learning_revert_segments_.end()) {
-    return false;
-  }
-
-  converter_->DiscardConversionRevertState(&*it);
-  external_learning_revert_segments_.erase(it);
-  return true;
-}
-
-// The successful successor and the old owner share the same backing
-// converter. Move opaque rollback tokens exactly once; Clone() must
-// continue to drop ownership in ordinary snapshots/Undo contexts.
-bool EngineConverter::TransferExternalConversionLearningOwnershipTo(
-    EngineConverterInterface* successor) {
-  if (successor == nullptr || successor == this) {
-    return false;
-  }
-  return successor->ReceiveExternalConversionLearningOwnership(
-      converter_.get(), &external_learning_revert_segments_);
-}
-
-bool EngineConverter::ReceiveExternalConversionLearningOwnership(
-    const ConverterInterface* source_backend,
-    std::vector<Segments>* handles) {
-  if (source_backend == nullptr || source_backend != converter_.get() ||
-      handles == nullptr || !external_learning_revert_segments_.empty()) {
-    return false;
-  }
-  external_learning_revert_segments_ = std::move(*handles);
-  return true;
-}
-
-bool EngineConverter::ResolveExternalConversionSegments(
-    absl::string_view key, absl::string_view value,
-    const commands::Context& context,
-    std::vector<ExternalConversionSegment>* segments) {
-  if (segments == nullptr) {
-    return false;
-  }
-  segments->clear();
-  if (key.empty() || value.empty()) {
-    return false;
-  }
-
-  DCHECK(request_);
-  DCHECK(config_);
-
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = false;
-
-  const ConversionRequest conversion_request =
-      ConversionRequestBuilder()
-          .SetRequestView(*request_)
-          .SetContextView(context)
-          .SetConfigView(*config_)
-          .SetOptions(std::move(options))
-          .SetKey(key)
-          .Build();
-
-  return converter_->ResolveExternalConversionSegments(
-      conversion_request, key, value, segments);
-}
-
-bool EngineConverter::EvaluateExternalConversionSegments(
-    absl::Span<const ExternalConversionSegment> segments,
-    const commands::Context& context,
-    std::vector<ExternalConversionSegment>* evaluated_segments) {
-  if (evaluated_segments == nullptr) {
-    return false;
-  }
-  evaluated_segments->clear();
-  if (segments.empty()) {
-    return false;
-  }
-
-  DCHECK(request_);
-  DCHECK(config_);
-
-  std::string full_key;
-  for (const ExternalConversionSegment& segment : segments) {
-    if (segment.key.empty() || segment.value.empty()) {
-      return false;
-    }
-    absl::StrAppend(&full_key, segment.key);
-  }
-
-  ConversionRequest::Options options;
-  options.request_type = ConversionRequest::CONVERSION;
-  options.enable_user_history_for_conversion = false;
-
-  const ConversionRequest conversion_request =
-      ConversionRequestBuilder()
-          .SetRequestView(*request_)
-          .SetContextView(context)
-          .SetConfigView(*config_)
-          .SetOptions(std::move(options))
-          .SetKey(full_key)
-          .Build();
-
-  return converter_->EvaluateExternalConversionSegments(
-      conversion_request, segments, evaluated_segments);
 }
 
 void EngineConverter::LookupUserDictionaryPrefixEntries(
@@ -2091,6 +1990,33 @@ bool EngineConverter::GetConversionSegmentKeys(
   return !segment_keys->empty();
 }
 
+bool EngineConverter::GetSelectedSegments(
+    std::vector<ConversionForCheck::Segment>* segments) const {
+  if (segments == nullptr) {
+    return false;
+  }
+  segments->clear();
+  if (!CheckState(CONVERSION) || segments_.conversion_segments_size() == 0) {
+    return false;
+  }
+  for (size_t i = 0; i < segments_.conversion_segments_size();
+       i += GetSegmentSpan(i)) {
+    const converter::Candidate& candidate = GetSelectedCandidate(i);
+    ConversionForCheck::Segment segment;
+    const size_t end =
+        std::min(i + GetSegmentSpan(i), segments_.conversion_segments_size());
+    for (size_t k = i; k < end; ++k) {
+      segment.key.append(segments_.conversion_segment(k).key());
+    }
+    segment.value = candidate.value;
+    segment.content_key = candidate.content_key;
+    segment.content_value = candidate.content_value;
+    segment.reading = candidate.key;
+    segments->push_back(std::move(segment));
+  }
+  return !segments->empty();
+}
+
 bool EngineConverter::GetSelectedProperNounSpans(
     std::vector<converter::ProperNounSpan>* spans) const {
   if (spans == nullptr) {
@@ -2240,10 +2166,6 @@ EngineConverter* EngineConverter::Clone() const {
   EngineConverter* engine_converter =
       new EngineConverter(converter_, request_, config_);
   *engine_converter = *this;
-
-  // Reversible external-learning handles are transaction ownership tokens, not
-  // ordinary converter state. Snapshot clones must never duplicate ownership.
-  engine_converter->external_learning_revert_segments_.clear();
 
   if (engine_converter->CheckState(SUGGESTION | PREDICTION | CONVERSION)) {
     // UpdateCandidateList() is not simple setter and it uses some members.

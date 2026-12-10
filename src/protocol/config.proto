@@ -392,9 +392,10 @@ message Config {
   // Mozcot enables this by default in ConfigHandler.
   optional bool use_live_conversion = 69 [default = false];
 
-  // Delay in milliseconds before applying live conversion after character input.
-  // If this value is 0, live conversion is applied immediately.
-  optional uint32 live_conversion_delay_msec = 70 [default = 228];
+  // Was the delay before live conversion after character input. Live
+  // conversion now runs at once; an old value is not read.
+  reserved 70;
+  reserved "live_conversion_delay_msec";
 
   // Minimum reading length in Unicode characters before live conversion is
   // allowed.  The default keeps single-character particles such as 「に」,
@@ -407,32 +408,21 @@ message Config {
   optional bool show_candidate_window_on_initial_conversion = 72
       [default = false];
 
-  // Use asynchronous zenz live correction after normal live conversion.
+  // Use Zenz's correction: Zenz checks Mozc's conversion and fixes it along
+  // Mozc's own paths (session/zenz_verify_fixer.h), in the live conversion
+  // text, or on Space when live conversion is off.
   // Mozcot enables this by default in ConfigHandler.
   optional bool use_zenz_live_correction = 1003 [default = false];
 
-  // Debounce in milliseconds before submitting a zenz live correction request
-  // after normal live conversion has been computed. Normally the Mozc result is
-  // already visible during this delay; deferred presentation can keep the
-  // previous preedit visible instead.
-  optional uint32 zenz_live_correction_delay_msec = 1004 [default = 700];
+  // use_zenz_verify_correction: a development switch for the check, now what
+  // use_zenz_live_correction does.
+  reserved 1094;
+  reserved "use_zenz_verify_correction";
 
-  // Keep the pre-Zenz preedit visible while Zenz live correction is pending.
-  // Mozc conversion still runs first and remains the validation baseline and
-  // fallback. If Zenz is not scheduled or its result is not adopted, the Mozc
-  // result is shown.
-  optional bool defer_live_conversion_display_until_zenz_result = 1026
-      [default = false];
-
-  // Maximum time to keep the normal Mozc live-conversion result hidden after a
-  // Zenz request has actually been submitted. This is used only by deferred
-  // presentation. If the deadline expires, the pending Zenz generation is
-  // abandoned and the already-computed Mozc result is revealed.
-  optional uint32 zenz_deferred_presentation_timeout_msec = 1028
-      [default = 250];
-
-  // Timeout in milliseconds for one zenz live correction request.
-  optional uint32 zenz_live_correction_timeout_msec = 1005 [default = 180];
+  // Was the time limit of one Zenz request. Each request now has its own,
+  // fixed in the session; an old value is not read.
+  reserved 1005;
+  reserved "zenz_live_correction_timeout_msec";
 
   // Minimum reading length in Unicode characters before zenz is allowed to run.
   optional uint32 zenz_live_correction_min_key_length = 1006 [default = 2];
@@ -441,73 +431,38 @@ message Config {
   // The runtime sanitizer may further drop this context when it looks sensitive.
   optional uint32 zenz_live_correction_left_context_length = 1007 [default = 24];
 
-  // Allow zenz output not found in Mozc candidates to be shown as a synthetic
-  // live preedit. v0 uses this only for live preedit display, not dictionary
-  // registration.
-  optional bool use_zenz_synthetic_candidate = 1008 [default = true];
-
   // Windows named pipe endpoint for zenz_scorer.exe.
   optional string zenz_live_correction_pipe_name = 1009
       [default = "\\\\.\\pipe\\mozc_zenz_scorer"];
 
-  // Debug logging for zenz live correction.
-  optional bool zenz_live_correction_debug = 1010 [default = false];
+  // Debug logging for zenz live correction: never read; the debug output
+  // (Output.zenz_live_correction_debug) is always filled.
+  reserved 1010;
+  reserved "zenz_live_correction_debug";
 
-  // Legacy combined Zenz feedback switch (recording, automatic reuse, and
-  // Zenz-to-Mozc history learning). Keep field 1011 for configuration backward
-  // compatibility. The three independent fields below inherit this value
-  // when absent; do not reuse or renumber this field.
-  // The legacy runtime and settings dialog continue to use 1011 in Phase 1.
-  optional bool use_zenz_feedback_learning = 1011 [default = false];
-
-  // Independent learning permissions. ConfigHandler applies the legacy setting
-  // to each missing field, or enables all three for a fresh Mozcot profile.
-  // Raw left context is never stored by the feedback TSV.
-  // Automatic recording of accepted and rejected Zenz observations.
-  optional bool use_zenz_feedback_recording = 1041 [default = false];
-
-  // Automatic use of saved feedback for ranking, fast reuse and auto-block.
-  // Explicit user hard blocks are outside this switch.
-  optional bool use_zenz_feedback_reuse = 1042 [default = false];
-
-  // Additional Mozc user-history learning from explicitly accepted Zenz
-  // corrections. The Mozc history and input-privacy policies still apply.
-  optional bool use_zenz_mozc_history_learning = 1043 [default = false];
-
-  // Experimental opt-in: reverse-check the final adopted Zenz surface against
-  // the complete typed reading. OFF by default, including existing profiles.
-  // Additional reverse-conversion work is performed only when enabled.
-  optional bool use_zenz_strict_reading_preservation = 1044 [default = false];
-
-  // Opt in to allowing Zenz to create, replace, or remove emoji. When off,
-  // only the user's existing emoji sequences may appear in adopted Zenz output.
-  // Independent of ordinary Mozc emoji conversion candidates (field 89).
-  optional bool allow_zenz_emoji_changes = 1050 [default = false];
-
-  // Exclude short full-sequence readings from automatic Zenz feedback
-  // promotion, fast reuse, and rejection. Explicit manual hard blocks
-  // remain effective. Recording and Mozc history are not affected.
-  optional bool use_zenz_feedback_min_key_length = 1039 [default = true];
-  optional uint32 zenz_feedback_min_key_length = 1040 [default = 7];
-
-  // When enabled, repeated divergent commits of the same full-sequence Zenz
-  // correction dynamically suppress that correction as an effective block.
-  // This does not write an irreversible hard-reject record; changing the
-  // settings re-evaluates existing feedback data.
-  optional bool use_zenz_auto_block_rejected_correction = 1018
-      [default = false];
-
-  // Minimum number of ordinary rejected observations required before the
-  // auto-block policy may suppress the same key/context/value correction.
-  // The field name is retained for config compatibility; this is a minimum
-  // reject count, not the complete auto-block condition.
-  optional uint32 zenz_auto_block_reject_threshold = 1019 [default = 1];
-
-  // Minimum percentage of ordinary rejects among accepted + ordinary rejected
-  // observations required for auto-block. The ratio is evaluated only within
-  // the exact key/context/value bucket used by the auto-block policy.
-  optional uint32 zenz_auto_block_minimum_reject_percentage = 1027
-      [default = 50];
+  // Removed with Zenz's own text generation (Zenz now checks and fixes
+  // Mozc's conversion) and the Zenz feedback learning that came with it:
+  // zenz_live_correction_delay_msec (a fixed wait in session.cc now),
+  // defer_live_conversion_display_until_zenz_result,
+  // zenz_deferred_presentation_timeout_msec, use_zenz_synthetic_candidate,
+  // use_zenz_feedback_learning, use_zenz_feedback_recording,
+  // use_zenz_feedback_reuse, use_zenz_mozc_history_learning,
+  // use_zenz_strict_reading_preservation, allow_zenz_emoji_changes,
+  // use_zenz_feedback_min_key_length, zenz_feedback_min_key_length,
+  // use_zenz_auto_block_rejected_correction, zenz_auto_block_reject_threshold,
+  // zenz_auto_block_minimum_reject_percentage.
+  reserved 1004, 1008, 1011, 1018, 1019, 1026, 1027, 1028, 1039, 1040, 1041,
+      1042, 1043, 1044, 1050;
+  reserved "zenz_live_correction_delay_msec",
+      "defer_live_conversion_display_until_zenz_result",
+      "zenz_deferred_presentation_timeout_msec", "use_zenz_synthetic_candidate",
+      "use_zenz_feedback_learning", "use_zenz_feedback_recording",
+      "use_zenz_feedback_reuse", "use_zenz_mozc_history_learning",
+      "use_zenz_strict_reading_preservation", "allow_zenz_emoji_changes",
+      "use_zenz_feedback_min_key_length", "zenz_feedback_min_key_length",
+      "use_zenz_auto_block_rejected_correction",
+      "zenz_auto_block_reject_threshold",
+      "zenz_auto_block_minimum_reject_percentage";
 
   // Zenzai v3/v3.2 condition fields. Empty values are omitted from the prompt.
   // These are not chat prompts; they are mapped to zenz special-token fields:
@@ -517,13 +472,12 @@ message Config {
   optional string zenz_live_correction_style = 1014 [default = ""];
   optional string zenz_live_correction_settings = 1015 [default = ""];
 
-  // Zenzai v3.2 right-context support. The actual text is taken from
-  // commands::Context::following_text when the client supplies it. Mozcot keeps
-  // this enabled in its product defaults.
-  optional bool use_zenz_live_correction_right_context = 1016
-      [default = true];
-  optional uint32 zenz_live_correction_right_context_length = 1017
-      [default = 6];
+  // use_zenz_live_correction_right_context and
+  // zenz_live_correction_right_context_length: the text after the cursor for
+  // Zenz. Measured, it did not raise the accuracy and made some changes worse.
+  reserved 1016, 1017;
+  reserved "use_zenz_live_correction_right_context",
+      "zenz_live_correction_right_context_length";
 
   //////////////////////////////////////////////////////////////
   //

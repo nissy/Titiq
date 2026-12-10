@@ -16,50 +16,26 @@ constexpr uint32_t kMaxAcquisitionLength = 128;
 
 }  // namespace
 
-ZenzContextRequest GetZenzContextRequest(
+uint32_t GetZenzPrecedingTextRequestLength(
     const config::Config& config,
     const commands::Context::InputFieldType input_field_type,
     const bool may_snapshot_client_context) {
-  ZenzContextRequest request;
-
-  if (!may_snapshot_client_context ||
-      !config.use_live_conversion() ||
-      !config.use_zenz_live_correction() ||
+  if (!may_snapshot_client_context || !config.use_zenz_live_correction() ||
       input_field_type == commands::Context::PASSWORD) {
-    return request;
+    return 0;
   }
-
-  const uint32_t configured_preceding_length =
-      config.zenz_live_correction_left_context_length();
-  request.preceding_length =
-      std::min(configured_preceding_length, kMaxAcquisitionLength);
-
-  if (!config.use_zenz_live_correction_right_context()) {
-    return request;
-  }
-
-  const uint32_t configured_following_length =
-      config.zenz_live_correction_right_context_length();
-  request.following_length =
-      std::min(configured_following_length, kMaxAcquisitionLength);
-
-  return request;
+  return std::min(config.zenz_live_correction_left_context_length(),
+                  kMaxAcquisitionLength);
 }
 
-void AttachZenzContextRequest(const ZenzContextRequest& request,
-                              commands::Output* output) {
+void AttachZenzPrecedingTextRequest(const uint32_t length,
+                                    commands::Output* output) {
   if (output == nullptr) {
     return;
   }
-
   output->clear_zenz_preceding_text_request_length();
-  output->clear_zenz_following_text_request_length();
-
-  if (request.preceding_length > 0) {
-    output->set_zenz_preceding_text_request_length(request.preceding_length);
-  }
-  if (request.following_length > 0) {
-    output->set_zenz_following_text_request_length(request.following_length);
+  if (length > 0) {
+    output->set_zenz_preceding_text_request_length(length);
   }
 }
 

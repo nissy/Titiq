@@ -22,9 +22,6 @@ final class SettingsStore: ObservableObject {
     private var externalMetadataChanged = false
 
     private var englishRuleMetadataChanged = false
-    private static let deferredTimeoutKey = "zenz_deferred_presentation_timeout_msec"
-    // A typed value below 50 can equal the raw legacy value, whose display on load is 50.
-    private var enteredShortTimeout: Int?
     private var appliedStartup = false
     private var resetPending = false
     @Published private(set) var loaded = false
@@ -43,7 +40,6 @@ final class SettingsStore: ObservableObject {
         accept(current)
     }
     private func clearStagedEditorState() {
-        enteredShortTimeout = nil
         pendingEnglishRuleSources.removeAll()
         englishRuleSourceInputs = nil
         pendingExternalUnknownFields = nil
@@ -75,13 +71,8 @@ final class SettingsStore: ObservableObject {
         }
     }
     var dirty: Bool { resetPending || !changes.isEmpty }
-    private var preparedChanges: [String: Any] {
-        var edits = changes
-        if let enteredShortTimeout { edits[Self.deferredTimeoutKey] = enteredShortTimeout }
-        return edits
-    }
     func projectedConfig() -> Data? {
-        client.projectedConfig(preparedChanges, reset: resetPending, englishRuleSources: englishRuleSourceInputs,
+        client.projectedConfig(changes, reset: resetPending, englishRuleSources: englishRuleSourceInputs,
                                externalSourceUnknownFields: pendingExternalUnknownFields)
     }
     @discardableResult func save() -> Bool {
@@ -90,7 +81,7 @@ final class SettingsStore: ObservableObject {
             pendingExternalUnknownFields = nil
             return true
         }
-        var edits = preparedChanges
+        var edits = changes
         edits.removeValue(forKey: "startup")
         if let failure = client.save(edits, reset: resetPending, englishRuleSources: englishRuleSourceInputs,
                                      externalSourceUnknownFields: pendingExternalUnknownFields) {
@@ -138,7 +129,6 @@ final class SettingsStore: ObservableObject {
             pendingExternalUnknownFields = nil
             externalMetadataChanged = false
         }
-        if key == Self.deferredTimeoutKey { enteredShortTimeout = nil }
         if key == "english_input_exceptions" {
             pendingEnglishRuleSources.removeAll()
             englishRuleSourceInputs = nil
@@ -202,18 +192,6 @@ final class SettingsStore: ObservableObject {
             return value == saved ? displayed : value
         }, set: { value in
             self.set(key, value == displayed ? saved : value)
-        })
-    }
-    var deferredTimeout: Binding<Int> {
-        let key = Self.deferredTimeoutKey
-        let valid = boundedInteger(key, in: 50...3000)
-        return Binding(get: { self.enteredShortTimeout ?? valid.wrappedValue }, set: { value in
-            if value < 50 {
-                self.enteredShortTimeout = value
-                self.values[key] = value
-            } else {
-                valid.wrappedValue = value
-            }
         })
     }
     func text(_ key: String) -> Binding<String> {

@@ -72,36 +72,26 @@ class RuntimeLockTests(unittest.TestCase):
         self.assertIn(f'- SHA256: `{asset["sha256"]}`', changed)
         self.assertIn(f'candidate SHA256: `{asset["build_sha256"]}`', changed)
 
-    def test_mac_generated_build_info_pin_is_checked_twice(self):
-        rule = next(r for r in rl.rules(self.data) if r.label == "macOS build-info short commit")
-        short = self.data["macos"]["upstream"]["commit"][:7]
-        one = f"'LLAMA_COMMIT = \"{short}\"'\n"
-        text = one * 2
-        _, issues = rl.apply_rules(text, [rule], write=False)
+    def test_mac_bazel_llama_cpp_pin(self):
+        rules = [r for r in rl.rules(self.data) if r.path == "src/MODULE.bazel"]
+        self.assertEqual(len(rules), 2)
+        commit = self.data["macos"]["upstream"]["commit"]
+        archive = self.data["macos"]["source_archive_sha256"]
+        text = (f'LLAMA_CPP_COMMIT = "{commit}"\n\n'
+                'http_archive(\n    name = "other",\n    sha256 = "' + "1" * 64 + '",\n)\n\n'
+                'http_archive(\n    name = "llama_cpp",\n    build_file = "x",\n'
+                f'    sha256 = "{archive}",\n)\n')
+        _, issues = rl.apply_rules(text, rules, write=False)
         self.assertEqual(issues, [])
-        invalid = "0000000" if short != "0000000" else "1111111"
-        stale = text.replace(short, invalid, 1)
-        _, issues = rl.apply_rules(stale, [rule], write=False)
+        stale = text.replace(archive, "0" * 64)
+        _, issues = rl.apply_rules(stale, rules, write=False)
         self.assertEqual(len(issues), 1)
         self.assertIn("stale", issues[0])
-        repaired, issues = rl.apply_rules(stale, [rule], write=True)
-        self.assertEqual(len(issues), 1)
-        self.assertEqual(repaired, text)
-
-    def test_missing_duplicate_consumer_fails_closed(self):
-        rule = next(r for r in rl.rules(self.data) if r.label == "macOS build-info short commit")
-        short = self.data["macos"]["upstream"]["commit"][:7]
-        text = f"'LLAMA_COMMIT = \"{short}\"'\n"
-        updated, issues = rl.apply_rules(text, [rule], write=True)
-        self.assertEqual(updated, text)
-        self.assertEqual(len(issues), 1)
-        self.assertIn("expected 2 matches", issues[0])
+        self.assertIn("1" * 64, rl.apply_rules(stale, rules, write=True)[0])
 
     def test_mac_hash_consumer_case_matches_existing_shasum_convention(self):
         """macOS shasum outputs lowercase: uppercase would break strict shell compares."""
-        for label in ("PATCH_SHA256", "DUAL_LIVENESS_PATCH_SHA256",
-                      "EXPECTED_PATCH_SHA256", "EXPECTED_PATCH_SHA",
-                      "EXPECTED_DUAL_LIVENESS_PATCH_SHA"):
+        for label in ("MODEL_SHA256", "EXPECTED_MODEL_SHA"):
             rule = next(r for r in rl.rules(self.data) if r.label == label)
             self.assertEqual(rule.value, rule.value.lower())
             sample = f'{label}="{rule.value}"\n'

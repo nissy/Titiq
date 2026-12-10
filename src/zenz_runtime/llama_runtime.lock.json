@@ -50,9 +50,6 @@
       "commit": "620d2225cc436ab0b001e3200e590e3b286ef9ab"
     },
     "source_archive_sha256": "1d4a987d9bd048f6e93107e838026438df70fbde237fc0c69c63d600512b4bd9",
-    "patched_vocab_sha256": "3a65249edbcaf4a21742e44f89a2be810a75e53c892bb5905e1a5dc71227184d",
-    "patched_main_sha256": "122244d876ff261153aba6e52c3cd984e5c933c2fdfdfe887c0ae0f225980b19",
-    "minimum_os": "12.0",
-    "architectures": "x86_64,arm64"
+    "patched_vocab_sha256": "3a65249edbcaf4a21742e44f89a2be810a75e53c892bb5905e1a5dc71227184d"
   }
 }

@@ -44,6 +44,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "absl/log/check.h"
@@ -160,11 +161,6 @@ class EngineConverterTest : public testing::TestWithTempUserProfile {
 
   static size_t GetSegmentIndex(const EngineConverter& converter) {
     return converter.segment_index_;
-  }
-
-  static size_t GetExternalLearningRevertHandleCount(
-      const EngineConverter& converter) {
-    return converter.external_learning_revert_segments_.size();
   }
 
   static bool IsCandidateListVisible(const EngineConverter& converter) {
@@ -434,41 +430,6 @@ class EngineConverterTest : public testing::TestWithTempUserProfile {
 
 #define EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, indices) \
   EXPECT_PRED_FORMAT2(ExpectSelectedCandidateIndices, converter, indices);
-
-TEST_F(EngineConverterTest,
-       ConfirmExternalLearningDiscardsRollbackStateAndCloneDoesNotOwnHandle) {
-  auto mock_converter = std::make_shared<MockConverter>();
-  EngineConverter converter(mock_converter, request_, config_);
-
-  EXPECT_CALL(*mock_converter,
-              LearnExternalConversionResultReversibly(_, "あめ", "雨", _))
-      .WillOnce([](const ConversionRequest&, absl::string_view,
-                   absl::string_view, Segments* revert_segments) {
-        revert_segments->set_revert_id(12345);
-        return true;
-      });
-
-  const uint64_t revert_id =
-      converter.LearnExternalConversionResultReversibly(
-          "あめ", "雨", Context::default_instance());
-  ASSERT_EQ(revert_id, 12345);
-  EXPECT_EQ(GetExternalLearningRevertHandleCount(converter), 1);
-
-  std::unique_ptr<EngineConverter> cloned(converter.Clone());
-  EXPECT_EQ(GetExternalLearningRevertHandleCount(*cloned), 0);
-  EXPECT_FALSE(cloned->ConfirmExternalConversionLearning(revert_id));
-
-  EXPECT_CALL(*mock_converter, DiscardConversionRevertState(_))
-      .WillOnce([](Segments* segments) {
-        ASSERT_NE(segments, nullptr);
-        EXPECT_EQ(segments->revert_id(), 12345);
-        segments->set_revert_id(0);
-      });
-
-  EXPECT_TRUE(converter.ConfirmExternalConversionLearning(revert_id));
-  EXPECT_EQ(GetExternalLearningRevertHandleCount(converter), 0);
-  EXPECT_FALSE(converter.ConfirmExternalConversionLearning(revert_id));
-}
 
 TEST_F(EngineConverterTest, DeleteOrSuppressCandidateKeepsMeaningsSeparate) {
   auto mock_converter = std::make_shared<MockConverter>();
@@ -5846,6 +5807,165 @@ TEST_F(EngineConverterTest, PredictWithContext) {
 
   composer_->InsertCharacterPreedit(kChars_Aiueo);
   EXPECT_TRUE(converter.Predict(*composer_, context));
+}
+
+TEST_F(EngineConverterTest, ConvertForCheckChangesNothing) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  composer_->InsertCharacterPreedit(kChars_Aiueo);
+
+  // The segments the user committed before stay in the check's conversion.
+  Segments history;
+  Segment* committed = history.add_segment();
+  committed->set_key("きょう");
+  committed->set_segment_type(Segment::HISTORY);
+  converter::Candidate* candidate = committed->add_candidate();
+  candidate->key = candidate->content_key = "きょう";
+  candidate->value = candidate->content_value = "今日";
+  SetSegments(history, &converter);
+
+  Segments result;
+  SetAiueo(&result);
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce([&result](const ConversionRequest& request,
+                          Segments* segments) {
+        EXPECT_TRUE(request.options().without_side_effects);
+        EXPECT_EQ(segments->history_segments_size(), 1);
+        *segments = result;
+        return true;
+      });
+  const std::optional<ConversionForCheck> value = converter.ConvertForCheck(
+      *composer_, Context::default_instance(),
+      converter.conversion_preferences(), nullptr, nullptr);
+  ASSERT_TRUE(value.has_value());
+  EXPECT_EQ(value->value, "あいうえお");
+  EXPECT_TRUE(value->user_ranges.empty());
+
+  // The converter's own state did not move.
+  EXPECT_FALSE(converter.IsActive());
+  const Segments& kept = GetSegments(converter);
+  EXPECT_EQ(kept.segments_size(), 1);
+  EXPECT_EQ(kept.segment(0).key(), "きょう");
+}
+
+TEST_F(EngineConverterTest, ConvertForCheckMarksTheUsersWords) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  composer_->InsertCharacterPreedit("きょうはあめ");
+  Segments result;
+  for (const auto& [key, value, attributes] :
+       std::vector<std::tuple<std::string, std::string, uint32_t>>{
+           {"きょうは", "今日は", 0},
+           {"あめ", "飴", converter::Attribute::USER_DICTIONARY}}) {
+    Segment* segment = result.add_segment();
+    segment->set_key(key);
+    converter::Candidate* candidate = segment->add_candidate();
+    candidate->key = candidate->content_key = key;
+    candidate->value = candidate->content_value = value;
+    candidate->attributes = attributes;
+  }
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(result), Return(true)));
+  const std::optional<ConversionForCheck> check = converter.ConvertForCheck(
+      *composer_, Context::default_instance(),
+      converter.conversion_preferences(), nullptr, nullptr);
+  ASSERT_TRUE(check.has_value());
+  EXPECT_EQ(check->value, "今日は飴");
+  ASSERT_EQ(check->user_ranges.size(), 1);
+  EXPECT_EQ(check->user_ranges[0].first, 3);
+  EXPECT_EQ(check->user_ranges[0].second, 4);
+}
+
+// Only the user's word in a segment is marked: the content word, not the
+// words after it, unless the content word cannot be placed in the segment.
+TEST_F(EngineConverterTest, ConvertForCheckMarksOnlyTheUsersWordInASegment) {
+  struct Case {
+    const char* value;
+    const char* content_value;
+    size_t from;
+    size_t to;
+  };
+  constexpr Case kCases[] = {
+      {"戻り値の方", "戻り値", 0, 3},   // The word, not の方.
+      {"お戻り値の方", "戻り値", 1, 4}, // A prefix before it.
+      {"戻り値", "戻り値", 0, 3},       // The whole segment is the word.
+      {"値の値", "値", 0, 3},           // Twice: the whole segment.
+      {"戻り値の方", "", 0, 5},         // No content word: the whole.
+  };
+  for (const Case& test_case : kCases) {
+    SCOPED_TRACE(test_case.value);
+    auto mock_converter = std::make_shared<MockConverter>();
+    EngineConverter converter(mock_converter, request_, config_);
+    composer_->Reset();
+    composer_->InsertCharacterPreedit("もどりちのかた");
+    Segments result;
+    Segment* segment = result.add_segment();
+    segment->set_key("もどりちのかた");
+    converter::Candidate* candidate = segment->add_candidate();
+    candidate->key = "もどりちのかた";
+    candidate->content_key = "もどりち";
+    candidate->value = test_case.value;
+    candidate->content_value = test_case.content_value;
+    candidate->attributes = converter::Attribute::USER_DICTIONARY;
+    EXPECT_CALL(*mock_converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(result), Return(true)));
+    const std::optional<ConversionForCheck> check = converter.ConvertForCheck(
+        *composer_, Context::default_instance(),
+        converter.conversion_preferences(), nullptr, nullptr);
+    ASSERT_TRUE(check.has_value());
+    ASSERT_EQ(check->user_ranges.size(), 1);
+    EXPECT_EQ(check->user_ranges[0].first, test_case.from);
+    EXPECT_EQ(check->user_ranges[0].second, test_case.to);
+  }
+}
+
+TEST_F(EngineConverterTest, ConvertForCheckReportsProperNouns) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  composer_->InsertCharacterPreedit("ぶたいはもくさじんじゃ");
+  Segments result;
+  Segment* segment = result.add_segment();
+  segment->set_key("ぶたいは");
+  converter::Candidate* candidate = segment->add_candidate();
+  candidate->key = candidate->content_key = "ぶたいは";
+  candidate->value = candidate->content_value = "舞台は";
+  segment = result.add_segment();
+  segment->set_key("もくさじんじゃ");
+  candidate = segment->add_candidate();
+  candidate->key = candidate->content_key = "もくさじんじゃ";
+  candidate->value = candidate->content_value = "儛草神社";
+  converter::ProperNounSpan name;
+  name.key = "もくさ";
+  name.value = "儛草";
+  candidate->proper_noun_spans.push_back(name);
+  converter::ProperNounSpan stale;
+  stale.key = "もくさ";
+  stale.value = "木佐";
+  candidate->proper_noun_spans.push_back(stale);
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(result), Return(true)));
+  const std::optional<ConversionForCheck> check = converter.ConvertForCheck(
+      *composer_, Context::default_instance(),
+      converter.conversion_preferences(), nullptr, nullptr);
+  ASSERT_TRUE(check.has_value());
+  // Offsets are in the whole reading and text; a span the candidate does not
+  // have is left out.
+  ASSERT_EQ(check->proper_nouns.size(), 1);
+  EXPECT_EQ(check->proper_nouns[0].value, "儛草");
+  EXPECT_EQ(check->proper_nouns[0].key_offset, std::string("ぶたいは").size());
+  EXPECT_EQ(check->proper_nouns[0].value_offset, std::string("舞台は").size());
+}
+
+TEST_F(EngineConverterTest, ConvertForCheckFailsWhereConvertWould) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  composer_->InsertCharacterPreedit(kChars_Aiueo);
+  EXPECT_CALL(*mock_converter, StartConversion(_, _)).WillOnce(Return(false));
+  EXPECT_FALSE(converter
+                   .ConvertForCheck(*composer_, Context::default_instance(),
+                                    converter.conversion_preferences(),
+                                    nullptr, nullptr)
+                   .has_value());
 }
 
 }  // namespace engine

@@ -12,7 +12,8 @@
 #include <utility>
 #include <vector>
 
-#include "session/zenz_prompt_builder.h"
+#include "absl/time/clock.h"
+#include "absl/time/time.h"
 #include "testing/gunit.h"
 
 namespace mozc {
@@ -280,141 +281,117 @@ TEST(ZenzLiveCorrectorTest, CancelBeforeTransportRegistrationIsNotLost) {
   EXPECT_TRUE(fake->WasNotified());
 }
 
-// Answers every chunk with its own reading in brackets and records what it
-// was asked. No model, process or system socket is used.
-class RecordingZenzClient final : public ZenzClient {
- public:
-  bool IsAvailable() const override { return true; }
 
-  ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
-    std::lock_guard<std::mutex> lock(mu_);
-    requests_.push_back(request);
-    ZenzLiveResponse response;
-    response.generation = request.generation;
-    response.key = request.key;
-    if (requests_.size() == fail_at_) {
-      response.debug = "synthetic_failure";
-      return response;
-    }
-    if (requests_.size() == cancel_at_) {
-      RequestCancel();
-    }
-    response.ok = true;
-    if (requests_.size() != empty_at_) {
-      response.value = "[" + request.key + "]";
-    }
-    response.latency = absl::Milliseconds(10);
-    return response;
-  }
+// WaitForResult(). Deadlines stay at or under 200 ms; where it must not wait,
+// the elapsed time is checked to be well under the deadline.
+constexpr absl::Duration kShortDeadline = absl::Milliseconds(200);
+constexpr absl::Duration kNoLongWait = absl::Milliseconds(100);
 
-  std::vector<ZenzLiveRequest> requests() {
-    std::lock_guard<std::mutex> lock(mu_);
-    return requests_;
-  }
-
-  // 1-based index of the Convert() call that fails, answers nothing, or
-  // cancels the request while it runs. 0 means never.
-  std::size_t fail_at_ = 0;
-  std::size_t empty_at_ = 0;
-  std::size_t cancel_at_ = 0;
-
- private:
-  std::mutex mu_;
-  std::vector<ZenzLiveRequest> requests_;
-};
-
-ZenzLiveRequest ChunkedRequest() {
-  ZenzLiveRequest request;
-  request.generation = 7;
-  request.key = "あいうえおかきくけ";
-  request.prompt = "whole-prompt-must-not-be-sent";
-  request.chunk_readings = {"あいう", "えおか", "きくけ"};
-  request.prompt_options.left_context = "前の文";
-  request.prompt_options.right_context = "後の文";
-  request.chunk_left_context_chars = 6;
-  request.timeout_msec = 123;
-  return request;
+TEST(ZenzLiveCorrectorWaitTest, SameGenerationResultReturnsTrue) {
+  auto client = std::make_unique<BlockingZenzClient>();
+  BlockingZenzClient* fake = client.get();
+  ZenzLiveCorrector corrector(std::move(client));
+  corrector.Submit(SyntheticRequest(7));
+  ASSERT_TRUE(fake->WaitForEntries(1));
+  fake->ReleaseFirst();
+  EXPECT_TRUE(corrector.WaitForResult(7, absl::Now() + absl::Seconds(5)));
+  // The result stays for TakeResult().
+  auto result = corrector.TakeResult(7);
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result->generation, 7);
 }
 
-TEST(ZenzLiveCorrectorTest, ChunksAreConvertedInOrderAndJoined) {
-  auto client = std::make_unique<RecordingZenzClient>();
-  RecordingZenzClient* fake = client.get();
+TEST(ZenzLiveCorrectorWaitTest, OlderGenerationLeftOverReturnsAtOnce) {
+  auto client = std::make_unique<BlockingZenzClient>();
+  BlockingZenzClient* fake = client.get();
   ZenzLiveCorrector corrector(std::move(client));
-  corrector.Submit(ChunkedRequest());
+  corrector.Submit(SyntheticRequest(1));
+  ASSERT_TRUE(fake->WaitForEntries(1));
+  fake->ReleaseFirst();
+  // Generation 1's result is there and nobody took it.
+  ASSERT_TRUE(corrector.WaitForResult(1, absl::Now() + absl::Seconds(5)));
 
-  auto result = WaitForResult(&corrector, 7);
-  ASSERT_TRUE(result.has_value());
-  EXPECT_TRUE(result->ok);
-  EXPECT_EQ(result->key, "あいうえおかきくけ");
-  EXPECT_EQ(result->value, "[あいう][えおか][きくけ]");
-  EXPECT_EQ(result->latency, absl::Milliseconds(30));
-
-  const std::vector<ZenzLiveRequest> requests = fake->requests();
-  ASSERT_EQ(requests.size(), 3);
-  EXPECT_EQ(requests[0].key, "あいう");
-  EXPECT_EQ(requests[1].key, "えおか");
-  EXPECT_EQ(requests[2].key, "きくけ");
-  // Each chunk reads the text before it: the context, then the answers so
-  // far, cut to the last six characters.
-  EXPECT_EQ(requests[0].left_context, "前の文");
-  EXPECT_EQ(requests[1].left_context, "文[あいう]");
-  EXPECT_EQ(requests[2].left_context, "][えおか]");
-
-  const ZenzPromptBuilder builder;
-  ZenzPromptOptions options;
-  options.left_context = "前の文";
-  EXPECT_EQ(requests[0].prompt, builder.Build("あいう", options));
-  options.left_context = "][えおか]";
-  options.right_context = "後の文";
-  // Only the last chunk is followed by the text after the cursor.
-  EXPECT_EQ(requests[2].prompt, builder.Build("きくけ", options));
-  for (const ZenzLiveRequest& request : requests) {
-    EXPECT_EQ(request.timeout_msec, 123);
-    EXPECT_TRUE(request.chunk_readings.empty());
-  }
+  const absl::Time start = absl::Now();
+  EXPECT_FALSE(corrector.WaitForResult(2, start + kShortDeadline));
+  EXPECT_LT(absl::Now() - start, kNoLongWait);
 }
 
-TEST(ZenzLiveCorrectorTest, FailedChunkFailsTheWholeRequest) {
-  auto client = std::make_unique<RecordingZenzClient>();
-  RecordingZenzClient* fake = client.get();
-  fake->fail_at_ = 2;
+TEST(ZenzLiveCorrectorWaitTest, PastDeadlineDoesNotWait) {
+  auto client = std::make_unique<BlockingZenzClient>();
+  BlockingZenzClient* fake = client.get();
   ZenzLiveCorrector corrector(std::move(client));
-  corrector.Submit(ChunkedRequest());
+  corrector.Submit(SyntheticRequest(3));
+  ASSERT_TRUE(fake->WaitForEntries(1));
 
-  auto result = WaitForResult(&corrector, 7);
-  ASSERT_TRUE(result.has_value());
-  EXPECT_FALSE(result->ok);
-  EXPECT_TRUE(result->value.empty());
-  EXPECT_EQ(result->debug, "synthetic_failure");
-  EXPECT_EQ(fake->requests().size(), 2);
+  // Nothing published yet.
+  absl::Time start = absl::Now();
+  EXPECT_FALSE(corrector.WaitForResult(3, start - absl::Seconds(1)));
+  EXPECT_FALSE(corrector.WaitForResult(3, start));
+  EXPECT_LT(absl::Now() - start, kNoLongWait);
+
+  // A result already there is still reported with a past deadline.
+  fake->ReleaseFirst();
+  ASSERT_TRUE(corrector.WaitForResult(3, absl::Now() + absl::Seconds(5)));
+  start = absl::Now();
+  EXPECT_TRUE(corrector.WaitForResult(3, start - absl::Seconds(1)));
+  EXPECT_LT(absl::Now() - start, kNoLongWait);
 }
 
-TEST(ZenzLiveCorrectorTest, EmptyChunkAnswerFailsTheWholeRequest) {
-  auto client = std::make_unique<RecordingZenzClient>();
-  RecordingZenzClient* fake = client.get();
-  fake->empty_at_ = 3;
-  ZenzLiveCorrector corrector(std::move(client));
-  corrector.Submit(ChunkedRequest());
-
-  auto result = WaitForResult(&corrector, 7);
-  ASSERT_TRUE(result.has_value());
-  EXPECT_FALSE(result->ok);
-  EXPECT_TRUE(result->value.empty());
-  EXPECT_EQ(result->debug, "zenz_chunk_empty");
+// Waits for generation 1 while `interrupt` runs on another thread a little
+// later; returns what WaitForResult() returned and how long it took.
+template <typename Interrupt>
+std::pair<bool, absl::Duration> WaitWhile(ZenzLiveCorrector* corrector,
+                                          Interrupt interrupt) {
+  std::thread other([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    interrupt();
+  });
+  const absl::Time start = absl::Now();
+  const bool got = corrector->WaitForResult(1, start + kShortDeadline);
+  const absl::Duration elapsed = absl::Now() - start;
+  other.join();
+  return {got, elapsed};
 }
 
-TEST(ZenzLiveCorrectorTest, CancelStopsTheRemainingChunks) {
-  auto client = std::make_unique<RecordingZenzClient>();
-  RecordingZenzClient* fake = client.get();
-  fake->cancel_at_ = 1;
+TEST(ZenzLiveCorrectorWaitTest, SubmitWakesTheWait) {
+  auto client = std::make_unique<BlockingZenzClient>();
+  BlockingZenzClient* fake = client.get();
   ZenzLiveCorrector corrector(std::move(client));
-  corrector.Submit(ChunkedRequest());
+  corrector.Submit(SyntheticRequest(1));
+  ASSERT_TRUE(fake->WaitForEntries(1));
 
-  auto result = WaitForResult(&corrector, 7);
-  ASSERT_TRUE(result.has_value());
-  EXPECT_FALSE(result->ok);
-  EXPECT_EQ(result->debug, "zenz_chunk_cancelled");
-  EXPECT_EQ(fake->requests().size(), 1);
+  const auto [got, elapsed] =
+      WaitWhile(&corrector, [&] { corrector.Submit(SyntheticRequest(2)); });
+  EXPECT_FALSE(got);
+  EXPECT_LT(elapsed, absl::Milliseconds(150));
+}
+
+TEST(ZenzLiveCorrectorWaitTest, CancelPendingWakesTheWait) {
+  auto client = std::make_unique<BlockingZenzClient>();
+  BlockingZenzClient* fake = client.get();
+  ZenzLiveCorrector corrector(std::move(client));
+  corrector.Submit(SyntheticRequest(1));
+  ASSERT_TRUE(fake->WaitForEntries(1));
+
+  const auto [got, elapsed] =
+      WaitWhile(&corrector, [&] { corrector.CancelPending(); });
+  EXPECT_FALSE(got);
+  EXPECT_LT(elapsed, absl::Milliseconds(150));
+  // The cancelled conversion's result is not published afterwards either.
+  fake->ReleaseFirst();
+  EXPECT_FALSE(corrector.WaitForResult(1, absl::Now() + kShortDeadline));
+}
+
+TEST(ZenzLiveCorrectorWaitTest, StopWakesTheWait) {
+  auto client = std::make_unique<BlockingZenzClient>();
+  BlockingZenzClient* fake = client.get();
+  ZenzLiveCorrector corrector(std::move(client));
+  corrector.Submit(SyntheticRequest(1));
+  ASSERT_TRUE(fake->WaitForEntries(1));
+
+  const auto [got, elapsed] = WaitWhile(&corrector, [&] { corrector.Stop(); });
+  EXPECT_FALSE(got);
+  EXPECT_LT(elapsed, absl::Milliseconds(150));
 }
 
 }  // namespace

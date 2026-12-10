@@ -27,7 +27,6 @@
 #include "google/protobuf/unknown_field_set.h"
 #include "google/protobuf/util/field_mask_util.h"
 #include "session/keymap.h"
-#include "session/zenz_feedback_store.h"
 
 namespace {
 using mozc::config::Config;
@@ -387,10 +386,6 @@ void MKInitialize() {
   Mask::MergeOptions options;
   options.set_replace_repeated_fields(true);
   Mask::MergeMessageTo(patch, mask, options, &next);
-  if (changes[@"zenz_deferred_presentation_timeout_msec"] &&
-      (next.zenz_deferred_presentation_timeout_msec() < 50 ||
-       next.zenz_deferred_presentation_timeout_msec() > 3000))
-    return @"Zenz 補正開始後の最大待機時間は50〜3000 msにしてください。";
   if (changes[@"candidate_window_color_theme"]) {
     next.set_use_dark_mode_candidate_window(next.candidate_window_color_theme() == Config::RENDERER_WINDOW_COLOR_DARK);
   }
@@ -615,32 +610,5 @@ void MKInitialize() {
   NSMutableArray* rows = [NSMutableArray array];
   for (const auto& entry : mozc::config::ConfigHandler::RecommendedEnglishInputExceptions()) [rows addObject:Object(entry)];
   return rows;
-}
-- (NSArray*)feedback:(NSDictionary*)values {
-  mozc::session::ZenzFeedbackStore store;
-  mozc::session::ZenzFeedbackReusePolicy policy;
-  policy.minimum_key_length_enabled = [values[@"use_zenz_feedback_min_key_length"] boolValue];
-  policy.minimum_key_length = [values[@"zenz_feedback_min_key_length"] intValue];
-  policy.auto_block_policy.enabled = [values[@"use_zenz_auto_block_rejected_correction"] boolValue];
-  policy.auto_block_policy.minimum_reject_count = [values[@"zenz_auto_block_reject_threshold"] intValue];
-  policy.auto_block_policy.minimum_reject_percentage = [values[@"zenz_auto_block_minimum_reject_percentage"] intValue];
-  NSMutableArray* rows = [NSMutableArray array];
-  for (const auto& r : store.ListEntries(policy)) {
-    [rows addObject:@{@"key":Text(r.key), @"value":Text(r.value), @"context":Text(r.context_class), @"accepted":@(r.accepted_count),
-      @"rejected":@(r.rejected_count), @"blocked":@(r.hard_rejected), @"automatic":@(r.auto_blocked), @"excluded":@(r.reuse_excluded),
-      @"reason":Text(r.reason), @"rejectCount":@(r.auto_block_reject_count), @"rejectPercent":@(r.auto_block_reject_percentage)}];
-  }
-  return rows;
-}
-- (BOOL)feedbackAction:(NSString*)action row:(NSDictionary*)row path:(NSString*)path {
-  mozc::session::ZenzFeedbackStore store;
-  if ([action isEqual:@"export"]) return store.ExportToFile(path.UTF8String);
-  if ([action isEqual:@"append"] || [action isEqual:@"replace"])
-    return store.ImportFromFile(path.UTF8String, [action isEqual:@"append"] ? mozc::session::ZenzFeedbackImportMode::kAppend : mozc::session::ZenzFeedbackImportMode::kReplace);
-  if ([action isEqual:@"clear"]) return store.ClearAll();
-  if (!row[@"key"] || !row[@"context"] || !row[@"value"]) return NO;
-  if ([action isEqual:@"block"]) return store.RecordManualBlock([row[@"key"] UTF8String], [row[@"context"] UTF8String], [row[@"value"] UTF8String]);
-  if ([action isEqual:@"delete"]) return store.DeleteEntry([row[@"key"] UTF8String], [row[@"context"] UTF8String], [row[@"value"] UTF8String]);
-  return NO;
 }
 @end

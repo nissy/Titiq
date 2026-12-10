@@ -83,6 +83,16 @@ class EngineConverter : public EngineConverterInterface {
   bool Convert(const composer::Composer& composer,
                const commands::Context& context,
                const ConversionPreferences& preferences) override;
+  bool ConvertWithSurfacePrefix(const composer::Composer& composer,
+                                const commands::Context& context,
+                                const ConversionPreferences& preferences,
+                                const SurfacePrefixConstraint& constraint,
+                                SurfacePrefixOutcome* outcome) override;
+  std::optional<ConversionForCheck> ConvertForCheck(
+      const composer::Composer& composer, const commands::Context& context,
+      const ConversionPreferences& preferences,
+      const SurfacePrefixConstraint* constraint,
+      SurfacePrefixOutcome* outcome) const override;
 
   // Gets reading text (e.g. from "猫" to "ねこ").
   bool GetReadingText(absl::string_view source_text,
@@ -128,49 +138,6 @@ class EngineConverter : public EngineConverterInterface {
   // Syncs user-modified context.
   void CommitContext(const composer::Composer& composer,
                      const commands::Context& context) override;
-
-  [[nodiscard]]
-  bool LearnExternalConversionResult(
-      absl::string_view key,
-      absl::string_view value,
-      const commands::Context& context) override;
-
-  [[nodiscard]]
-  bool LearnExternalConversionSegments(
-      absl::Span<const ExternalConversionSegment> segments,
-      const commands::Context& context) override;
-
-  [[nodiscard]]
-  uint64_t LearnExternalConversionResultReversibly(
-      absl::string_view key,
-      absl::string_view value,
-      const commands::Context& context) override;
-
-  [[nodiscard]]
-  uint64_t LearnExternalConversionSegmentsReversibly(
-      absl::Span<const ExternalConversionSegment> segments,
-      const commands::Context& context) override;
-
-  bool RevertExternalConversionLearning(uint64_t revert_id) override;
-  bool ConfirmExternalConversionLearning(uint64_t revert_id) override;
-
-  bool TransferExternalConversionLearningOwnershipTo(
-      EngineConverterInterface* successor) override;
-  bool ReceiveExternalConversionLearningOwnership(
-      const ConverterInterface* source_backend,
-      std::vector<Segments>* handles) override;
-
-  [[nodiscard]]
-  bool ResolveExternalConversionSegments(
-      absl::string_view key, absl::string_view value,
-      const commands::Context& context,
-      std::vector<ExternalConversionSegment>* segments) override;
-
-  [[nodiscard]]
-  bool EvaluateExternalConversionSegments(
-      absl::Span<const ExternalConversionSegment> segments,
-      const commands::Context& context,
-      std::vector<ExternalConversionSegment>* evaluated_segments) override;
 
   // Fixes the suggestion candidate. Stores the number of characters in the key
   // of the committed candidate to committed_key_size.
@@ -239,6 +206,8 @@ class EngineConverter : public EngineConverterInterface {
                      const std::vector<std::string>& segment_keys) override;
   bool GetConversionSegmentKeys(
       std::vector<std::string>* segment_keys) const override;
+  bool GetSelectedSegments(
+      std::vector<ConversionForCheck::Segment>* segments) const override;
   bool CanPinCandidate(int candidate_id, absl::string_view reading,
                        absl::string_view value) const override;
   bool PromotePinnedCandidate(int candidate_id, absl::string_view reading,
@@ -344,6 +313,29 @@ class EngineConverter : public EngineConverterInterface {
       std::vector<UserDictionaryLookupResult>* results) const override;
 
  private:
+  bool ConvertInternal(const composer::Composer& composer,
+                       const commands::Context& context,
+                       const ConversionPreferences& preferences,
+                       const SurfacePrefixConstraint* constraint,
+                       SurfacePrefixOutcome* outcome);
+  // The state after the segments of a conversion are made.
+  bool FinishStartedConversion();
+  // Checks that the surface starts with `prefix`, and keeps the segments it
+  // reaches from the learning.
+  static bool MarkSurfacePrefixSegments(absl::string_view prefix,
+                                        Segments* segments);
+  ConversionRequest MakeConversionRequest(
+      const composer::Composer& composer, const commands::Context& context,
+      const ConversionPreferences& preferences,
+      const config::Config& effective_config, bool without_side_effects) const;
+  // The ranking Convert() applies after the converter. Returns false where
+  // Convert() gives up.
+  bool FinishConversionRanking(const composer::Composer& composer,
+                               const commands::Context& context,
+                               const ConversionPreferences& preferences,
+                               const config::Config& effective_config,
+                               const ConversionRequest& conversion_request,
+                               Segments* segments) const;
   // Uses default copy operator to simply copy all members.
   EngineConverter& operator=(const EngineConverter&) = default;
 
@@ -458,17 +450,7 @@ class EngineConverter : public EngineConverterInterface {
   void SetRequestType(ConversionRequest::RequestType request_type,
                       ConversionRequest::Options& options);
 
-  // Keep exactly one reversible external FinishConversion open per session.
-  // UserSegmentHistoryRewriter intentionally has a single pending-revert slot;
-  // allowing several handles in one user rollback window would overwrite it.
-  static constexpr size_t kMaxExternalLearningRevertEntries = 1;
-
   std::shared_ptr<const ConverterInterface> converter_;
-
-  // Revert snapshots for external learning. These are deliberately separate
-  // from |segments_| so external history learning never changes visible
-  // conversion/session state.
-  std::vector<Segments> external_learning_revert_segments_;
 
   // Conversion stats used by converter_.
   Segments segments_;

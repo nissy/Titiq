@@ -1,0 +1,377 @@
+// Copyright 2026 Mozcot contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+#include "engine/zenz_rejection_store.h"
+
+#include <atomic>
+#include <cstdint>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "absl/status/statusor.h"
+#include "base/file/temp_dir.h"
+#include "base/file_util.h"
+#include "base/system_util.h"
+#include "testing/gunit.h"
+
+namespace mozc::engine {
+namespace {
+
+// key/value of a segment; the content word is what comes before '|' when
+// there is one (かた|が, 方|が).
+ZenzSegment Seg(const std::string& key, const std::string& value) {
+  ZenzSegment s;
+  const size_t k = key.find('|'), v = value.find('|');
+  s.key = key.substr(0, k) + (k == std::string::npos ? "" : key.substr(k + 1));
+  s.value =
+      value.substr(0, v) + (v == std::string::npos ? "" : value.substr(v + 1));
+  s.content_key = key.substr(0, k);
+  s.content_value = value.substr(0, v);
+  return s;
+}
+
+TEST(ZenzChangesBetweenTest, ContentWord) {
+  // 方がこる → 肩がこる and 方はこる → 肩はこる are the same change.
+  const std::vector<ZenzChange> want = {{"かた", "方", "肩"}};
+  EXPECT_EQ(ZenzChangesBetween({Seg("かた|が", "方|が"), Seg("こる", "こる")},
+                               {Seg("かた|が", "肩|が"), Seg("こる", "こる")}),
+            want);
+  EXPECT_EQ(ZenzChangesBetween({Seg("かた|は", "方|は"), Seg("こる", "こる")},
+                               {Seg("かた|は", "肩|は"), Seg("こる", "こる")}),
+            want);
+}
+
+TEST(ZenzPlacedChangesBetweenTest, PlacesEachChangeInTheReading) {
+  const std::vector<ZenzSegment> mozc = {Seg("かた|が", "方|が"),
+                                         Seg("こる", "こる"), Seg("はし", "橋")};
+  const std::vector<ZenzSegment> zenz = {Seg("かた|が", "肩|が"),
+                                         Seg("こる", "こる"), Seg("はし", "箸")};
+  const std::vector<ZenzPlacedChange> placed =
+      ZenzPlacedChangesBetween(mozc, zenz);
+  ASSERT_EQ(placed.size(), 2);
+  EXPECT_EQ(placed[0].begin, 0);
+  EXPECT_EQ(placed[0].end, std::string("かたが").size());
+  EXPECT_EQ(placed[1].begin, std::string("かたがこる").size());
+  EXPECT_EQ(placed[1].end, std::string("かたがこるはし").size());
+
+  // Mozc's word put back where the change is: the content word, whatever
+  // follows it; the other change by its whole text.
+  EXPECT_TRUE(ZenzSegmentsShow({Seg("かた|は", "方|は")}, placed[0], "方", "肩"));
+  EXPECT_FALSE(
+      ZenzSegmentsShow({Seg("かた|が", "肩|が")}, placed[0], "方", "肩"));
+  EXPECT_TRUE(ZenzSegmentsShow(mozc, placed[1], "橋", "箸"));
+  EXPECT_FALSE(ZenzSegmentsShow(zenz, placed[1], "橋", "箸"));
+  // Segments that end before the change, or split it differently.
+  EXPECT_FALSE(ZenzSegmentsShow({Seg("かたが", "方が")}, placed[1], "橋", "箸"));
+  EXPECT_FALSE(ZenzSegmentsShow({Seg("かたがこるは", "方がこるは"), Seg("し", "し")},
+                                placed[1], "橋", "箸"));
+}
+
+TEST(ZenzChangesBetweenTest, SplitOfOneSide) {
+  // Mozc has 方が as one word, Zenz's conversion 肩 + が.
+  EXPECT_EQ(ZenzChangesBetween({Seg("かたが", "方が")},
+                               {Seg("かた|が", "肩|が")}),
+            (std::vector<ZenzChange>{{"かた", "方", "肩"}}));
+  // Neither side splits: the whole segment.
+  EXPECT_EQ(ZenzChangesBetween({Seg("かたが", "方が")},
+                               {Seg("かたが", "肩が")}),
+            (std::vector<ZenzChange>{{"かたが", "方が", "肩が"}}));
+}
+
+TEST(ZenzChangesBetweenTest, OtherReadingIsAnotherChange) {
+  // 方 read ほう is not 方 read かた.
+  EXPECT_EQ(ZenzChangesBetween({Seg("ほう|が", "方|が")},
+                               {Seg("ほう|が", "法|が")}),
+            (std::vector<ZenzChange>{{"ほう", "方", "法"}}));
+}
+
+TEST(ZenzChangesBetweenTest, OnlyWhatFollowsTheContentWord) {
+  // The whole segment: 今日は → 今日が says nothing of other words' は.
+  EXPECT_EQ(ZenzChangesBetween({Seg("きょう|は", "今日|は")},
+                               {Seg("きょう|が", "今日|が")}),
+            (std::vector<ZenzChange>{{"きょうは", "今日は", "今日が"}}));
+}
+
+TEST(ZenzChangesBetweenTest, SplitDifferently) {
+  // One segment against two: the change covers their reading.
+  EXPECT_EQ(
+      ZenzChangesBetween({Seg("きしゃ|が", "記者|が"), Seg("きた", "来た")},
+                         {Seg("きしゃ", "汽車"), Seg("が", "が"),
+                          Seg("きた", "来た")}),
+      (std::vector<ZenzChange>{{"きしゃが", "記者が", "汽車が"}}));
+}
+
+TEST(ZenzChangesBetweenTest, SeveralAndNone) {
+  EXPECT_EQ(ZenzChangesBetween({Seg("はし|を", "橋|を"), Seg("わたる", "渡る"),
+                                Seg("かた|が", "方|が")},
+                               {Seg("はし|を", "箸|を"), Seg("わたる", "渡る"),
+                                Seg("かた|が", "肩|が")}),
+            (std::vector<ZenzChange>{{"はし", "橋", "箸"},
+                                     {"かた", "方", "肩"}}));
+  EXPECT_TRUE(ZenzChangesBetween({Seg("きょう|は", "今日|は")},
+                                 {Seg("きょう|は", "今日|は")})
+                  .empty());
+}
+
+std::string NewPath(const TempDirectory& dir) {
+  return FileUtil::JoinPath(dir.path(), "r.tsv");
+}
+
+TEST(ZenzRejectionStoreTest, AddRemoveAndKeepOnDisk) {
+  absl::StatusOr<TempDirectory> made =
+      TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(made.ok());
+  const std::string path = NewPath(*made);
+  const ZenzChange kata{"かた", "方", "肩"};
+  const ZenzChange hashi{"はし", "橋", "箸"};
+  {
+    ZenzRejectionStore store(path);
+    EXPECT_FALSE(store.Contains(kata));
+    EXPECT_EQ(store.Add({kata}), std::vector<ZenzChange>{kata});
+    EXPECT_TRUE(store.Add({kata}).empty());
+    EXPECT_TRUE(store.Contains(kata));
+    // Not another reading, nor another word in its place.
+    EXPECT_FALSE(store.Contains({"ほう", "方", "肩"}));
+    store.Add({hashi});
+    EXPECT_FALSE(store.Contains({"はし", "橋", "端"}));
+  }
+  {
+    // Taken back with the same key, from the file.
+    ZenzRejectionStore store(path);
+    EXPECT_TRUE(store.ContainsAny({{"x", "y", "z"}, hashi}));
+    EXPECT_EQ(store.Remove({hashi, {"x", "y", "z"}}),
+              std::vector<ZenzChange>{hashi});
+    EXPECT_FALSE(store.Contains(hashi));
+    store.Clear();
+    EXPECT_FALSE(store.Contains(kata));
+  }
+  EXPECT_FALSE(ZenzRejectionStore(path).Contains(kata));
+  EXPECT_FALSE(FileUtil::FileExists(path).ok());
+}
+
+// Only Clear() changes the generation.
+TEST(ZenzRejectionStoreTest, GenerationChangesWithClear) {
+  ZenzRejectionStore store("");
+  const uint64_t first = store.Generation();
+  store.Add({{"かた", "方", "肩"}});
+  store.Remove({{"かた", "方", "肩"}});
+  EXPECT_EQ(store.Generation(), first);
+  store.Clear();
+  EXPECT_NE(store.Generation(), first);
+}
+
+TEST(ZenzRejectionStoreTest, WritesOnlyWhenItChanges) {
+  absl::StatusOr<TempDirectory> made =
+      TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(made.ok());
+  const std::string path = NewPath(*made);
+  ZenzRejectionStore store(path);
+  store.Add({{"かた", "方", "肩"}});
+  ASSERT_TRUE(FileUtil::FileExists(path).ok());
+  // The same change again, already the newest: the file is not written.
+  ASSERT_TRUE(FileUtil::SetContents(path, "かた\t方\t肩\nmark\n").ok());
+  store.Add({{"かた", "方", "肩"}});
+  EXPECT_EQ(*FileUtil::GetContents(path), "かた\t方\t肩\nmark\n");
+  // A new one is.
+  store.Add({{"はし", "橋", "箸"}});
+  EXPECT_EQ(*FileUtil::GetContents(path), "かた\t方\t肩\nはし\t橋\t箸\n");
+}
+
+TEST(ZenzRejectionStoreTest, PassesOverRowsOfTheEarlierForm) {
+  absl::StatusOr<TempDirectory> made =
+      TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(made.ok());
+  const std::string path = NewPath(*made);
+  // Written by the build before readings were kept: Mozc's and Zenz's words.
+  ASSERT_TRUE(
+      FileUtil::SetContents(path, "方\t肩\n橋\t箸\nかた\t方\t肩\n").ok());
+  ZenzRejectionStore store(path);
+  EXPECT_FALSE(store.Contains({"方", "肩", ""}));
+  EXPECT_TRUE(store.Contains({"かた", "方", "肩"}));
+  store.Add({{"はし", "橋", "箸"}});
+  EXPECT_EQ(*FileUtil::GetContents(path), "かた\t方\t肩\nはし\t橋\t箸\n");
+}
+
+TEST(ZenzRejectionStoreTest, DropsTheOldestPastTheLimit) {
+  absl::StatusOr<TempDirectory> made =
+      TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(made.ok());
+  ZenzRejectionStore store(NewPath(*made));
+  for (size_t i = 0; i <= ZenzRejectionStore::kMaxEntries; ++i) {
+    store.Add({{"a" + std::to_string(i), "b", "c"}});
+  }
+  EXPECT_FALSE(store.Contains({"a0", "b", "c"}));
+  EXPECT_TRUE(store.Contains({"a1", "b", "c"}));
+  // Turning one down again makes it the newest.
+  store.Add({{"a1", "b", "c"}});
+  store.Add({{"new", "b", "c"}});
+  EXPECT_TRUE(store.Contains({"a1", "b", "c"}));
+  EXPECT_FALSE(store.Contains({"a2", "b", "c"}));
+}
+
+
+TEST(ZenzRejectionStoreTest, BrokenFileKeepsItsWholeRows) {
+  absl::StatusOr<TempDirectory> made =
+      TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(made.ok());
+  const std::string path = NewPath(*made);
+  // A whole row, binary junk, an empty field, too many fields, and a row cut
+  // off in the middle (no Zenz word, no newline).
+  std::string broken = "かた\t方\t肩\n";
+  broken += std::string("\0\xff\xfe\t\x01\n", 6);
+  broken += "\t方\t肩\n";
+  broken += "a\tb\tc\td\n";
+  broken += "はし\t橋";
+  ASSERT_TRUE(FileUtil::SetContents(path, broken).ok());
+  ZenzRejectionStore store(path);
+  EXPECT_TRUE(store.Contains({"かた", "方", "肩"}));
+  EXPECT_FALSE(store.Contains({"はし", "橋", ""}));
+  EXPECT_FALSE(store.Contains({"a", "b", "c"}));
+  // The next write keeps only the whole rows.
+  store.Add({{"はし", "橋", "箸"}});
+  EXPECT_EQ(*FileUtil::GetContents(path), "かた\t方\t肩\nはし\t橋\t箸\n");
+}
+
+TEST(ZenzRejectionStoreTest, TooLargeFileStartsEmpty) {
+  absl::StatusOr<TempDirectory> made =
+      TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(made.ok());
+  const std::string path = NewPath(*made);
+  std::string large = "かた\t方\t肩\n";
+  large.append(1024 * 1024, 'x');
+  ASSERT_TRUE(FileUtil::SetContents(path, large).ok());
+  ZenzRejectionStore store(path);
+  EXPECT_FALSE(store.Contains({"かた", "方", "肩"}));
+  EXPECT_EQ(store.Add({{"はし", "橋", "箸"}}).size(), 1);
+  EXPECT_EQ(*FileUtil::GetContents(path), "はし\t橋\t箸\n");
+}
+
+TEST(ZenzRejectionStoreTest, WriteFailureKeepsWhatIsInMemory) {
+  absl::StatusOr<TempDirectory> made =
+      TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(made.ok());
+  // The directory is not there, so neither the temporary file nor the file
+  // can be written.
+  const std::string path =
+      FileUtil::JoinPath({made->path(), "missing", "r.tsv"});
+  ZenzRejectionStore store(path);
+  const ZenzChange kata{"かた", "方", "肩"};
+  const ZenzChange hashi{"はし", "橋", "箸"};
+  EXPECT_EQ(store.Add({kata, hashi}).size(), 2);
+  EXPECT_TRUE(store.Contains(kata));
+  EXPECT_EQ(store.Remove({hashi}), std::vector<ZenzChange>{hashi});
+  EXPECT_TRUE(store.Contains(kata));
+  EXPECT_FALSE(store.Contains(hashi));
+  EXPECT_FALSE(FileUtil::FileExists(path).ok());
+  EXPECT_FALSE(FileUtil::FileExists(path + ".tmp").ok());
+  store.Clear();
+  EXPECT_FALSE(store.Contains(kata));
+}
+
+TEST(ZenzRejectionStoreTest, MatchesTheReadingAndTheWordsExactly) {
+  absl::StatusOr<TempDirectory> made =
+      TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(made.ok());
+  ZenzRejectionStore store(NewPath(*made));
+  // Turned down in 方がこる → 肩がこる: the content word's change.
+  const std::vector<ZenzChange> ga =
+      ZenzChangesBetween({Seg("かた|が", "方|が"), Seg("こる", "こる")},
+                         {Seg("かた|が", "肩|が"), Seg("こる", "こる")});
+  ASSERT_EQ(store.Add(ga).size(), 1);
+  // The same word with another particle is the same change.
+  EXPECT_TRUE(store.ContainsAny(
+      ZenzChangesBetween({Seg("かた|は", "方|は")}, {Seg("かた|は", "肩|は")})));
+  // A segment Mozc kept whole, and Zenz split, comes to the same.
+  EXPECT_TRUE(store.ContainsAny(
+      ZenzChangesBetween({Seg("かたを", "方を")}, {Seg("かた|を", "肩|を")})));
+  // Neither the other way round, nor another reading or word.
+  EXPECT_FALSE(store.Contains({"かた", "肩", "方"}));
+  EXPECT_FALSE(store.Contains({"かたが", "方が", "肩が"}));
+  EXPECT_FALSE(store.Contains({"ほう", "方", "肩"}));
+  EXPECT_FALSE(store.Contains({"かた", "方", "型"}));
+  // Nothing, or only others: not turned down.
+  EXPECT_FALSE(store.ContainsAny({}));
+  EXPECT_FALSE(store.ContainsAny({{"はし", "橋", "箸"}, {"ほう", "方", "法"}}));
+  // One of several is enough.
+  EXPECT_TRUE(store.ContainsAny({{"はし", "橋", "箸"}, {"かた", "方", "肩"}}));
+
+  // A change only after the content word is the whole segment's: 今日は →
+  // 今日が does not turn down 今日を → 今日が.
+  store.Add(ZenzChangesBetween({Seg("きょう|は", "今日|は")},
+                               {Seg("きょう|が", "今日|が")}));
+  EXPECT_TRUE(store.Contains({"きょうは", "今日は", "今日が"}));
+  EXPECT_FALSE(store.ContainsAny(ZenzChangesBetween(
+      {Seg("きょう|を", "今日|を")}, {Seg("きょう|が", "今日|が")})));
+}
+
+TEST(ZenzRejectionStoreTest, LeavesOutChangesItCannotKeep) {
+  absl::StatusOr<TempDirectory> made =
+      TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(made.ok());
+  ZenzRejectionStore store(NewPath(*made));
+  EXPECT_TRUE(store
+                  .Add({{"", "方", "肩"},
+                        {"かた", "方\t", "肩"},
+                        {"かた", "方", "肩\n"},
+                        {"かた", "方", std::string(257, 'x')}})
+                  .empty());
+  EXPECT_FALSE(store.Contains({"", "方", "肩"}));
+  EXPECT_FALSE(store.Contains({"かた", "方\t", "肩"}));
+}
+
+TEST(ZenzRejectionStoreTest, InstanceIsSafeFromSeveralThreads) {
+  absl::StatusOr<TempDirectory> made =
+      TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(made.ok());
+  // Instance() takes its file from the profile when first asked; no other
+  // test in this binary uses Instance().
+  SystemUtil::SetUserProfileDirectory(made->path());
+  constexpr int kThreads = 8;
+  constexpr int kChanges = 50;
+  std::atomic<int> wrong{0};
+  std::vector<std::thread> threads;
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([t, &wrong] {
+      ZenzRejectionStore& store = ZenzRejectionStore::Instance();
+      for (int i = 0; i < kChanges; ++i) {
+        const ZenzChange mine{"t" + std::to_string(t), std::to_string(i), "z"};
+        store.Add({mine});
+        if (!store.Contains(mine)) {
+          ++wrong;
+        }
+        // Another thread's, which may or may not be there yet.
+        store.ContainsAny({{"t" + std::to_string((t + 1) % kThreads),
+                            std::to_string(i), "z"}});
+        if (i % 10 == 9) {
+          store.Remove({{"t" + std::to_string(t), std::to_string(i - 1), "z"}});
+        }
+      }
+    });
+  }
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  EXPECT_EQ(wrong.load(), 0);
+  ZenzRejectionStore& store = ZenzRejectionStore::Instance();
+  for (int t = 0; t < kThreads; ++t) {
+    for (int i = 0; i < kChanges; ++i) {
+      const bool removed = i % 10 == 8;
+      EXPECT_EQ(store.Contains({"t" + std::to_string(t), std::to_string(i),
+                                "z"}),
+                !removed)
+          << t << " " << i;
+    }
+  }
+  // Everything that is in memory is on disk, whole.
+  const std::string path =
+      FileUtil::JoinPath(made->path(), "zenz_rejections.tsv");
+  ZenzRejectionStore from_disk(path);
+  EXPECT_TRUE(from_disk.Contains({"t0", "0", "z"}));
+  EXPECT_TRUE(from_disk.Contains({"t7", "49", "z"}));
+  EXPECT_FALSE(from_disk.Contains({"t3", "8", "z"}));
+  store.Clear();
+}
+
+}  // namespace
+}  // namespace mozc::engine

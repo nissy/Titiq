@@ -20,6 +20,10 @@ struct PosixZenzRequest {
   int peer_fd = -1;
   // Asked in kZenzWireVersionTokenInfo: also report the generated tokens.
   bool want_token_info = false;
+  // Asked in kZenzWireVersionVerify: check |verify_target| instead of
+  // generating. want_token_info is also set.
+  bool verify = false;
+  std::string verify_target;
 };
 
 struct PosixZenzResponse {
@@ -43,11 +47,24 @@ class PosixZenzScorerServer final {
   PosixZenzScorerServer(const PosixZenzScorerServer&) = delete;
   PosixZenzScorerServer& operator=(const PosixZenzScorerServer&) = delete;
 
+  // Takes the lock only one scorer holds ("lock_busy" when another has it).
+  // Start() takes it when it is not held yet; take it first to do nothing
+  // costly, such as loading the model, in a scorer that would not serve.
+  bool Lock(std::string* error);
+
   bool Start(std::string* error);
 
   // Waits for at most |timeout_msec| and serves one client when available.
-  // A timeout is a successful no-op.  False indicates a fatal listener error.
+  // A timeout is a successful no-op.  False indicates a fatal listener error:
+  // the listening socket itself is broken.  A failure that passes, such as a
+  // connection that went away or running out of descriptors, returns true
+  // with |error| set; IsTransientListenerError() tells it from a problem of
+  // one client's request.
   bool ServeOne(int timeout_msec, std::string* error);
+
+  // True for an |error| from ServeOne() that the listener got over, worth
+  // logging; false for a problem of one client's request or no error.
+  static bool IsTransientListenerError(const std::string& error);
 
  private:
   bool HandleClient(int client_fd, std::string* error);

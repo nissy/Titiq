@@ -19,7 +19,9 @@
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #endif  // !_WIN32
@@ -27,7 +29,6 @@
 #if defined(__APPLE__)
 #include <bsm/libbsm.h>
 #include <libproc.h>
-#include <sys/stat.h>
 
 #include <climits>
 #endif  // __APPLE__
@@ -43,7 +44,9 @@ using ::mozc::zenz::kZenzWireStatusOk;
 using ::mozc::zenz::kZenzWireStatusTimeout;
 using ::mozc::zenz::kZenzWireMaxTokenInfoBytes;
 using ::mozc::zenz::kZenzWireVersion;
-using ::mozc::zenz::kZenzWireVersionTokenInfo;
+using ::mozc::zenz::kZenzWireVersionVerify;
+using ::mozc::zenz::kZenzWireMaxVerifyTargetBytes;
+using ::mozc::zenz::ZenzWireVerifyHeader;
 using ::mozc::zenz::ZenzWireRequestHeader;
 using ::mozc::zenz::ZenzWireResponseHeader;
 using ::mozc::zenz::ZenzWireTokenInfoHeader;
@@ -188,6 +191,72 @@ bool ConnectWithDeadline(int fd, const std::string& socket_path,
 
 bool IsColdStartConnectError(int error) {
   return error == ENOENT || error == ECONNREFUSED;
+}
+
+// The lock a serving scorer holds for its whole life, next to the socket
+// (PosixZenzScorerServer::Lock() in zenz_scorer/posix_server.cc).
+constexpr char kScorerLockFileName[] = "scorer.lock";
+
+// True when a scorer holds the lock next to |socket_path|. A refused
+// connection then means that scorer's queue of waiting connections is full,
+// not that no scorer is running: launching another would only end in
+// "lock_busy". False when the lock is free or cannot be checked, which keeps
+// the launch for a socket left behind by a scorer that crashed.
+bool IsScorerLockHeld(const std::string& socket_path) {
+  const size_t slash = socket_path.rfind('/');
+  if (slash == std::string::npos || slash == 0) {
+    return false;
+  }
+  const std::string lock_path =
+      socket_path.substr(0, slash + 1) + kScorerLockFileName;
+  // Never creates the file: that is the scorer's.
+  int flags = O_RDONLY;
+#ifdef O_CLOEXEC
+  flags |= O_CLOEXEC;
+#endif
+#ifdef O_NOFOLLOW
+  flags |= O_NOFOLLOW;
+#endif
+  int fd = -1;
+  do {
+    fd = ::open(lock_path.c_str(), flags);
+  } while (fd < 0 && errno == EINTR);
+  if (fd < 0) {
+    return false;
+  }
+  ScopedFd lock_fd(fd);
+  // Shared and released at once; a scorer taking the lock at this moment
+  // tries again for a little while (OpenPrivateLockFile in posix_server.cc).
+  int result = -1;
+  do {
+    result = ::flock(lock_fd.get(), LOCK_SH | LOCK_NB);
+  } while (result != 0 && errno == EINTR);
+  if (result == 0) {
+    ::flock(lock_fd.get(), LOCK_UN);
+    return false;
+  }
+  return errno == EWOULDBLOCK;
+}
+
+ZenzUnixSocketClient::SocketIdentity ReadSocketIdentity(
+    const std::string& socket_path) {
+  ZenzUnixSocketClient::SocketIdentity identity;
+  struct stat status = {};
+  if (::lstat(socket_path.c_str(), &status) != 0) {
+    return identity;
+  }
+  identity.exists = true;
+  identity.device = static_cast<uint64_t>(status.st_dev);
+  identity.inode = static_cast<uint64_t>(status.st_ino);
+#if defined(__APPLE__)
+  const timespec& change_time = status.st_ctimespec;
+#else
+  const timespec& change_time = status.st_ctim;
+#endif
+  identity.change_time_nsec =
+      static_cast<int64_t>(change_time.tv_sec) * 1000000000 +
+      change_time.tv_nsec;
+  return identity;
 }
 
 struct SocketConnectResult {
@@ -386,6 +455,23 @@ ZenzUnixSocketClient::ZenzUnixSocketClient(
                            ? startup_timeout
                            : absl::Milliseconds(1)) {}
 
+bool ZenzUnixSocketClient::RefusesVerify() {
+  if (!verify_unsupported_.load()) {
+    return false;
+  }
+#if defined(_WIN32)
+  return true;
+#else
+  std::lock_guard<std::mutex> lock(verify_unsupported_mutex_);
+  if (ReadSocketIdentity(socket_path_) == refusing_socket_) {
+    return true;
+  }
+  // Another scorer (or none, and the next one launched) is asked again.
+  verify_unsupported_.store(false);
+  return false;
+#endif  // _WIN32
+}
+
 bool ZenzUnixSocketClient::IsAvailable() const {
 #if defined(_WIN32)
   return false;
@@ -412,6 +498,16 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     response.debug = "prompt_too_large";
     return response;
   }
+  if (request.verify) {
+    if (RefusesVerify()) {
+      response.debug = "socket_verify_unsupported";
+      return response;
+    }
+    if (request.verify_target.size() > kZenzWireMaxVerifyTargetBytes) {
+      response.debug = "verify_target_too_large";
+      return response;
+    }
+  }
 
   int cancellation_pipe[2];
   if (::pipe(cancellation_pipe) != 0) {
@@ -437,12 +533,20 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
       absl::Milliseconds(std::max<uint32_t>(1, request.timeout_msec));
   absl::Time request_deadline = start + request_timeout;
 
+  // The socket file of the scorer this request reaches, read before the
+  // connection: a scorer that replaces it later is asked again.
+  SocketIdentity socket_identity = ReadSocketIdentity(socket_path_);
   SocketConnectResult connection = OpenConnectedSocket(
       socket_path_, request_deadline, cancellation_read.get());
 
   if (connection.fd < 0 && !connection.timed_out &&
       (scorer_launcher_ || cancellable_scorer_launcher_) &&
       IsColdStartConnectError(connection.error)) {
+    if (connection.error == ECONNREFUSED && IsScorerLockHeld(socket_path_)) {
+      // A running scorer with a full queue: neither launch nor wait.
+      response.debug = "socket_scorer_busy";
+      return response;
+    }
     // Process startup and model readiness are not part of the configured
     // inference timeout. The session already polls its asynchronous worker for
     // a longer cold-start window, so wait for the scorer socket separately and
@@ -462,6 +566,7 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
 
     const absl::Time startup_deadline = absl::Now() + startup_timeout_;
     while (true) {
+      socket_identity = ReadSocketIdentity(socket_path_);
       connection = OpenConnectedSocket(socket_path_, startup_deadline,
                                        cancellation_read.get());
       if (connection.fd >= 0 || connection.timed_out ||
@@ -514,10 +619,10 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   bool timed_out = false;
 
   ZenzWireRequestHeader request_header = {};
-  const bool want_token_info =
-      request.want_token_info && !token_info_unsupported_.load();
+  // A check is answered with its tokens; text written for a continuation
+  // is answered with the text alone.
   const uint16_t version =
-      want_token_info ? kZenzWireVersionTokenInfo : kZenzWireVersion;
+      request.verify ? kZenzWireVersionVerify : kZenzWireVersion;
   request_header.magic = kZenzWireMagic;
   request_header.version = version;
   request_header.kind = kZenzWireKindRequest;
@@ -528,9 +633,21 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
 
   bool ok = WriteAll(socket_fd.get(), &request_header, sizeof(request_header),
                      request_deadline, &timed_out, cancellation_read.get());
+  if (ok && request.verify) {
+    ZenzWireVerifyHeader verify_header = {};
+    verify_header.target_size =
+        static_cast<uint32_t>(request.verify_target.size());
+    ok = WriteAll(socket_fd.get(), &verify_header, sizeof(verify_header),
+                  request_deadline, &timed_out, cancellation_read.get());
+  }
   if (ok && !request.prompt.empty()) {
     ok = WriteAll(socket_fd.get(), request.prompt.data(),
                   static_cast<uint32_t>(request.prompt.size()),
+                  request_deadline, &timed_out, cancellation_read.get());
+  }
+  if (ok && request.verify && !request.verify_target.empty()) {
+    ok = WriteAll(socket_fd.get(), request.verify_target.data(),
+                  static_cast<uint32_t>(request.verify_target.size()),
                   request_deadline, &timed_out, cancellation_read.get());
   }
   if (!ok) {
@@ -556,19 +673,21 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     return response;
   }
   if (response_header.version != version) {
-    // An older scorer answers a version 2 request with a version 1 error.
-    // This request is lost; the next ones are asked in version 1.
-    if (want_token_info && response_header.version == kZenzWireVersion &&
+    // An older scorer answers a check with an error in its own version.
+    // This request is lost; no more checks are asked of it.
+    if (request.verify && response_header.version < version &&
         response_header.status != kZenzWireStatusOk) {
-      token_info_unsupported_.store(true);
-      response.debug = "socket_token_info_unsupported";
+      std::lock_guard<std::mutex> lock(verify_unsupported_mutex_);
+      refusing_socket_ = socket_identity;
+      verify_unsupported_.store(true);
+      response.debug = "socket_verify_unsupported";
     } else {
       response.debug = "socket_response_header_invalid";
     }
     return response;
   }
   ZenzWireTokenInfoHeader token_info_header = {};
-  if (want_token_info) {
+  if (request.verify) {
     ok = ReadAll(socket_fd.get(), &token_info_header,
                  sizeof(token_info_header), request_deadline, &timed_out,
                  cancellation_read.get());
@@ -611,7 +730,7 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
         timed_out ? "socket_read_payload_timeout" : "socket_read_payload_failed";
     return response;
   }
-  // Unreadable token information only turns the confidence check off.
+  // Unreadable tokens fail the check below.
   if (!token_info.empty() &&
       !::mozc::zenz::DecodeZenzTokenInfo(token_info, &response.tokens)) {
     response.tokens.clear();
@@ -622,6 +741,11 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   response.value = std::move(value);
   response.debug = std::move(debug);
   response.latency = absl::Now() - start;
+  if (request.verify && response.ok && response.tokens.empty()) {
+    // A check is its tokens.
+    response.ok = false;
+    response.debug = "socket_verify_token_info_invalid";
+  }
   return response;
 #endif  // _WIN32
 }

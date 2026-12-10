@@ -8,6 +8,41 @@ load(
 
 package(default_visibility = ["//visibility:private"])
 
+# On macOS the scorer runs the model in its own process (llama.cpp built by
+# Bazel, Metal and CPU, main_mac.cc): sentence checks
+# (zenz/zenz_wire_protocol.h, kZenzWireVersionVerify) and continuation
+# prediction. On Linux it starts a llama-server child behind a guard process
+# and asks it over loopback HTTP (main_posix.cc, posix_runtime); those targets
+# are Linux only.
+
+mozc_cc_library(
+    name = "llama_verifier",
+    srcs = ["llama_verifier.cc"],
+    hdrs = ["llama_verifier.h"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":posix_server",
+        "//zenz:token_info",
+        "//zenz:wire_protocol",
+        "@llama_cpp//:llama",
+    ],
+)
+
+mozc_cc_test(
+    name = "llama_verifier_test",
+    size = "medium",
+    srcs = ["llama_verifier_test.cc"],
+    env_inherit = ["MOZCOT_ZENZ_TEST_MODEL"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":llama_verifier",
+        ":posix_server",
+        "//testing:gunit_main",
+        "//zenz:token_info",
+        "//zenz:wire_protocol",
+    ],
+)
+
 mozc_cc_test(
     name = "synchronous_io_deadline_test",
     size = "small",
@@ -23,22 +58,15 @@ mozc_cc_library(
     name = "llama_http_client",
     srcs = ["llama_http_client.cc"],
     hdrs = ["llama_http_client.h"],
-    target_compatible_with = select({
-        "@platforms//os:linux": [],
-        "@platforms//os:macos": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),    deps = ["//zenz:token_info"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = ["//zenz:token_info"],
 )
 
 mozc_cc_test(
     name = "llama_http_client_test",
     size = "small",
     srcs = ["llama_http_client_test.cc"],
-    target_compatible_with = select({
-        "@platforms//os:linux": [],
-        "@platforms//os:macos": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":llama_http_client",
         "//testing:gunit_main",
@@ -52,11 +80,7 @@ mozc_cc_library(
         "llama_server_guard_protocol.h",
         "llama_server_process.h",
     ],
-    target_compatible_with = select({
-        "@platforms//os:linux": [],
-        "@platforms//os:macos": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["@platforms//os:linux"],
     deps = [":llama_http_client"],
 )
 
@@ -66,22 +90,13 @@ mozc_cc_binary(
         "llama_server_guard.cc",
         "llama_server_guard_protocol.h",
     ],
-    target_compatible_with = select({
-        "@platforms//os:linux": [],
-        "@platforms//os:macos": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    visibility = ["//mac/installer/zenz_runtime:__pkg__"],
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 mozc_cc_binary(
     name = "llama_server_process_test_helper",
     srcs = ["llama_server_process_test_helper.cc"],
-    target_compatible_with = select({
-        "@platforms//os:linux": [],
-        "@platforms//os:macos": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 mozc_cc_test(
@@ -92,11 +107,7 @@ mozc_cc_test(
         ":llama_server_process_test_helper",
         ":mozc_zenz_guard",
     ],
-    target_compatible_with = select({
-        "@platforms//os:linux": [],
-        "@platforms//os:macos": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":llama_server_process",
         "//base/file:temp_dir",
@@ -109,11 +120,7 @@ mozc_cc_library(
     name = "llama_backend",
     srcs = ["llama_backend.cc"],
     hdrs = ["llama_backend.h"],
-    target_compatible_with = select({
-        "@platforms//os:linux": [],
-        "@platforms//os:macos": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":llama_http_client",
         ":posix_server",
@@ -126,11 +133,7 @@ mozc_cc_test(
     name = "llama_backend_integration_test",
     size = "small",
     srcs = ["llama_backend_integration_test.cc"],
-    target_compatible_with = select({
-        "@platforms//os:linux": [],
-        "@platforms//os:macos": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":llama_backend",
         ":posix_server",
@@ -143,11 +146,7 @@ mozc_cc_library(
     name = "posix_runtime",
     srcs = ["posix_runtime.cc"],
     hdrs = ["posix_runtime.h"],
-    target_compatible_with = select({
-        "@platforms//os:linux": [],
-        "@platforms//os:macos": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":llama_backend",
         ":llama_server_process",
@@ -164,11 +163,7 @@ mozc_cc_test(
         ":llama_server_process_test_helper",
         ":mozc_zenz_guard",
     ],
-    target_compatible_with = select({
-        "@platforms//os:linux": [],
-        "@platforms//os:macos": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":posix_runtime",
         "//base/file:temp_dir",
@@ -232,7 +227,7 @@ mozc_cc_binary(
     name = "mozc_zenz_scorer",
     srcs = select({
         "@platforms//os:linux": ["main_posix.cc"],
-        "@platforms//os:macos": ["main_posix.cc"],
+        "@platforms//os:macos": ["main_mac.cc"],
         "@platforms//os:windows": [
             "main.cc",
             "synchronous_io_deadline.h",
@@ -262,7 +257,8 @@ mozc_cc_binary(
             "//zenz:unix_socket_path",
         ],
         "@platforms//os:macos": [
-            ":posix_runtime",
+            ":llama_verifier",
+            ":posix_server",
             "//zenz:unix_socket_path",
         ],
         "@platforms//os:windows": [":mozc_zenz_scorer_resources"],

@@ -64,6 +64,14 @@ bool PosixScorerRuntime::Start(std::string* error) {
       options_.socket_path,
       [this, http_backend = std::move(http_backend)](
           const PosixZenzRequest& request) mutable -> PosixZenzResponse {
+        // Sentence checks need the model in the scorer's own process
+        // (macOS only).
+        if (request.verify) {
+          PosixZenzResponse response;
+          response.status = ::mozc::zenz::kZenzWireStatusError;
+          response.debug = "verify_unavailable";
+          return response;
+        }
         if (!llama_process_.running()) {
           return ChildUnavailableResponse();
         }

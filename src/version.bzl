@@ -43,8 +43,8 @@ REVISION = 100
 # User-facing Mozcot release version.  This is shown in the About dialog and
 # should match the GitHub release tag without the leading "v".
 MOZCOT_RELEASE_VERSION_MAJOR = 2
-MOZCOT_RELEASE_VERSION_MINOR = 0
-MOZCOT_RELEASE_VERSION_PATCH = 1
+MOZCOT_RELEASE_VERSION_MINOR = 1
+MOZCOT_RELEASE_VERSION_PATCH = 0
 
 # macOS bundle and installer versions must advance beyond existing Mozc builds
 # (such as 3.33.6153.101) while retaining the user-visible Mozcot version.

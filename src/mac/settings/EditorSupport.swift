@@ -14,7 +14,6 @@ struct EditorSheet: View {
             case .roman: RomanPage(store: store)
             case .english: EnglishPage(store: store)
             case .external: ExternalPage(store: store)
-            case .feedback: FeedbackPage(store: store)
             }
         }.padding(20).frame(minWidth: 740, idealWidth: 800, minHeight: 480, idealHeight: 520)
     }

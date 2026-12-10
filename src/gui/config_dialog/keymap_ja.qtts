@@ -276,24 +276,8 @@
         <translation>通常のMozc変換に戻す</translation>
     </message>
     <message>
-        <source>BlockVisibleZenzCorrection</source>
-        <translation>表示中のZenz補正をブロック</translation>
-    </message>
-    <message>
         <source>Return to Mozc conversion must be used alone.</source>
         <translation>通常のMozc変換に戻す操作は単独で指定してください。</translation>
-    </message>
-    <message>
-        <source>Return to Mozc conversion or blocking Zenz must be used alone.</source>
-        <translation>通常のMozc変換への復帰とZenzブロックは単独で指定してください。</translation>
-    </message>
-    <message>
-        <source>ForceZenzLiveCorrection</source>
-        <translation>Zenz補正を未確定文字に対し実行</translation>
-    </message>
-    <message>
-        <source>ForceZenzLiveCorrectionWithoutFeedback</source>
-        <translation>Zenz補正を未確定文字に対し実行（フィードバック学習を無視）</translation>
     </message>
     <message>
         <source>Delay</source>
@@ -312,8 +296,8 @@
         <translation>無効なコマンド列</translation>
     </message>
     <message>
-        <source>Delay cannot be first; manual Zenz correction must be last.</source>
-        <translation>遅延は先頭に置けません。手動Zenz補正は最後に配置してください。</translation>
+        <source>Delay cannot be first.</source>
+        <translation>遅延は先頭に置けません。</translation>
     </message>
 </context>
 </TS>

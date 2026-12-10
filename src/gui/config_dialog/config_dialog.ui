@@ -458,16 +458,6 @@
               </property>
              </widget>
             </item>
-            <item row="4" column="0" colspan="2">
-             <widget class="QLabel" name="zenzLearningIndependenceNoticeLabel">
-              <property name="text">
-               <string>Configure and manage Zenz learning under [Advanced] -&gt; [Zenz Learning].</string>
-              </property>
-              <property name="wordWrap">
-               <bool>true</bool>
-              </property>
-             </widget>
-            </item>
             <item row="5" column="0" colspan="2">
              <widget class="QLabel" name="hiddenCandidateNoticeLabel">
               <property name="text">
@@ -1260,7 +1250,7 @@
                    <item>
                     <widget class="QLabel" name="zenzConditionFieldsSectionLabel">
                      <property name="toolTip">
-                      <string>自動ライブ補正とコマンドによる未確定文字の手動 Zenz 補正で共通して使う設定です。Zenz ライブ補正がオフでも編集できます。</string>
+                      <string>ライブ変換中の Zenz 補正と、ライブ変換オフで Space を押したときの Zenz 補正で共通して使う設定です。Zenz ライブ補正がオフでも編集できます。</string>
                      </property>
                      <property name="text">
                       <string>Zenz 条件フィールド</string>
@@ -1269,47 +1259,6 @@
                    </item>
                    <item>
                     <widget class="Line" name="zenzConditionFieldsSectionLine">
-                     <property name="sizePolicy">
-                      <sizepolicy hsizetype="MinimumExpanding" vsizetype="Fixed">
-                       <horstretch>0</horstretch>
-                       <verstretch>0</verstretch>
-                      </sizepolicy>
-                     </property>
-                     <property name="orientation">
-                      <enum>Qt::Orientation::Horizontal</enum>
-                     </property>
-                    </widget>
-                   </item>
-                  </layout>
-                 </widget>
-                </item>
-                <item row="30" column="0" colspan="8">
-                 <widget class="QWidget" name="zenzFeedbackLearningSectionWidget">
-                  <layout class="QHBoxLayout" name="horizontalLayout_zenzFeedbackLearningSection">
-                   <property name="spacing">
-                    <number>6</number>
-                   </property>
-                   <property name="leftMargin">
-                    <number>0</number>
-                   </property>
-                   <property name="topMargin">
-                    <number>14</number>
-                   </property>
-                   <property name="rightMargin">
-                    <number>0</number>
-                   </property>
-                   <property name="bottomMargin">
-                    <number>6</number>
-                   </property>
-                   <item>
-                    <widget class="QLabel" name="zenzFeedbackLearningSectionLabel">
-                     <property name="text">
-                      <string>Zenz 学習（Mozc変換履歴）</string>
-                     </property>
-                    </widget>
-                   </item>
-                   <item>
-                    <widget class="Line" name="zenzFeedbackLearningSectionLine">
                      <property name="sizePolicy">
                       <sizepolicy hsizetype="MinimumExpanding" vsizetype="Fixed">
                        <horstretch>0</horstretch>
@@ -1348,41 +1297,6 @@
                   </property>
                   <property name="text">
                    <string>ライブ変換を有効にする</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="12" column="0" colspan="3">
-                 <widget class="QLabel" name="liveConversionDelayLabel">
-                  <property name="toolTip">
-                   <string>文字入力後、ライブ変換を開始するまでの待ち時間です。0 ms にすると即時変換します。</string>
-                  </property>
-                  <property name="text">
-                   <string>ライブ変換の遅延</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="12" column="3" colspan="5">
-                 <widget class="QSpinBox" name="liveConversionDelaySpinBox">
-                  <property name="toolTip">
-                   <string>文字入力後、ライブ変換を開始するまでの待ち時間です。0 ms にすると即時変換します。</string>
-                  </property>
-                  <property name="minimum">
-                   <number>0</number>
-                  </property>
-                  <property name="maximum">
-                   <number>1000</number>
-                  </property>
-                  <property name="singleStep">
-                   <number>1</number>
-                  </property>
-                  <property name="value">
-                   <number>228</number>
-                  </property>
-                  <property name="suffix">
-                   <string> ms</string>
-                  </property>
-                  <property name="specialValueText">
-                   <string>即時</string>
                   </property>
                  </widget>
                 </item>
@@ -1733,41 +1647,6 @@
                   </item>
                  </layout>
                 </item>
-                <item row="17" column="0" colspan="3">
-                 <widget class="QLabel" name="zenzLiveCorrectionDelayLabel">
-                  <property name="toolTip">
-                   <string>ライブ変換後、Zenz 補正を開始するまでの待ち時間です。</string>
-                  </property>
-                  <property name="text">
-                   <string>Zenz 補正開始の遅延</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="17" column="3" colspan="5">
-                 <widget class="QSpinBox" name="zenzLiveCorrectionDelaySpinBox">
-                  <property name="toolTip">
-                   <string>ライブ変換後、Zenz 補正を開始するまでの待ち時間です。0 ms にすると即時補正します。</string>
-                  </property>
-                  <property name="minimum">
-                   <number>0</number>
-                  </property>
-                  <property name="maximum">
-                   <number>5000</number>
-                  </property>
-                  <property name="singleStep">
-                   <number>1</number>
-                  </property>
-                  <property name="value">
-                   <number>700</number>
-                  </property>
-                  <property name="suffix">
-                   <string> ms</string>
-                  </property>
-                  <property name="specialValueText">
-                   <string>即時</string>
-                  </property>
-                 </widget>
-                </item>
                 <item row="18" column="0" colspan="3">
                  <widget class="QLabel" name="zenzLiveCorrectionMinKeyLengthLabel">
                   <property name="toolTip">
@@ -1799,116 +1678,6 @@
                    <string> 文字</string>
                   </property>
                  </widget>
-                </item>
-                <item row="19" column="0" colspan="8">
-                 <widget class="QCheckBox" name="zenzDeferLiveConversionDisplayCheckBox">
-                  <property name="toolTip">
-                   <string>Zenz 補正が実行される場合、補正結果が確定するまで通常の Mozc ライブ変換結果を表示しません。Zenz が採用されなかった場合は Mozc 結果を表示します。</string>
-                  </property>
-                  <property name="text">
-                   <string>Zenz 補正結果が返るまでライブ変換結果（Mozc）を表示しない</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="20" column="0" colspan="3">
-                 <widget class="QLabel" name="zenzDeferredPresentationTimeoutLabel">
-                  <property name="toolTip">
-                   <string>「通常のライブ変換結果を表示しない」が有効な場合、Zenz 補正要求の送信後、この時間以内に結果が返らなければ、その回の Zenz 補正を中止して通常の Mozc ライブ変換結果を表示します。</string>
-                  </property>
-                  <property name="text">
-                   <string>Zenz 補正開始後の最大待機時間</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="20" column="3" colspan="5">
-                 <widget class="QSpinBox" name="zenzDeferredPresentationTimeoutSpinBox">
-                  <property name="toolTip">
-                   <string>「通常のライブ変換結果を表示しない」が有効な場合、Zenz 補正要求の送信後、この時間以内に結果が返らなければ、その回の Zenz 補正を中止して通常の Mozc ライブ変換結果を表示します。</string>
-                  </property>
-                  <property name="minimum">
-                   <number>50</number>
-                  </property>
-                  <property name="maximum">
-                   <number>3000</number>
-                  </property>
-                  <property name="singleStep">
-                   <number>50</number>
-                  </property>
-                  <property name="value">
-                   <number>250</number>
-                  </property>
-                  <property name="suffix">
-                   <string> ms</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="21" column="0" colspan="8">
-                 <widget class="QWidget" name="zenzAdoptionCriteriaSectionWidget">
-                  <layout class="QHBoxLayout" name="horizontalLayout_zenzAdoptionCriteriaSection">
-                   <property name="spacing">
-                    <number>6</number>
-                   </property>
-                   <property name="leftMargin">
-                    <number>0</number>
-                   </property>
-                   <property name="topMargin">
-                    <number>14</number>
-                   </property>
-                   <property name="rightMargin">
-                    <number>0</number>
-                   </property>
-                   <property name="bottomMargin">
-                    <number>6</number>
-                   </property>
-                   <item>
-                    <widget class="QLabel" name="zenzAdoptionCriteriaSectionLabel">
-                     <property name="text">
-                      <string>Zenz 補正結果の採用条件</string>
-                     </property>
-                    </widget>
-                   </item>
-                   <item>
-                    <widget class="Line" name="zenzAdoptionCriteriaSectionLine">
-                     <property name="sizePolicy">
-                      <sizepolicy hsizetype="MinimumExpanding" vsizetype="Fixed">
-                       <horstretch>0</horstretch>
-                       <verstretch>0</verstretch>
-                      </sizepolicy>
-                     </property>
-                     <property name="orientation">
-                      <enum>Qt::Orientation::Horizontal</enum>
-                     </property>
-                    </widget>
-                   </item>
-                  </layout>
-                 </widget>
-                </item>
-                <item row="22" column="0" colspan="8">
-                 <layout class="QVBoxLayout" name="zenzAdoptionCriteriaLayout">
-                  <property name="spacing">
-                   <number>4</number>
-                  </property>
-                  <item>
-                   <widget class="QCheckBox" name="zenzStrictReadingPreservationCheckBox">
-                    <property name="toolTip">
-                     <string>Zenz の最終候補を逆変換し、入力した読み全体との一致を検証します。読みが一致しない場合や確認できない場合は、通常の Mozc 変換結果に戻します。正しい候補や保存済みフィードバックによる補正が採用されない場合があり、処理時間が増えることがあります。初期値はオフです。</string>
-                    </property>
-                    <property name="text">
-                     <string>厳密な読み保持（実験的）</string>
-                    </property>
-                   </widget>
-                  </item>
-                  <item>
-                   <widget class="QCheckBox" name="zenzSuppressEmojiChangesCheckBox">
-                    <property name="toolTip">
-                     <string>Zenz は入力した読みや文脈に応じて絵文字を生成することがあります。有効にすると、絵文字の追加・変更・削除を伴う Zenz の変換結果を採用せず、通常の Mozc 変換結果を使用します。通常の Mozc の絵文字候補の表示や手動選択には影響しません。初期値はオンです。</string>
-                    </property>
-                    <property name="text">
-                     <string>Zenz による絵文字変換を抑制する</string>
-                    </property>
-                   </widget>
-                  </item>
-                 </layout>
                 </item>
                 <item row="24" column="0" colspan="3">
                  <widget class="QLabel" name="zenzLiveCorrectionProfileLabel">
@@ -2003,214 +1772,12 @@
                  </widget>
                 </item>
                 <item row="28" column="0" colspan="8">
-                 <widget class="QCheckBox" name="zenzLiveCorrectionRightContextCheckBox">
-                  <property name="toolTip">
-                   <string>クライアントからカーソル右側テキストが渡された場合、U+EE07 right context として Zenzai v3.2 のプロンプトに含めます。</string>
-                  </property>
+                 <widget class="QLabel" name="zenzLiveCorrectionConditionNoteLabel">
                   <property name="text">
-                   <string>Zenz 右文脈を使用する</string>
+                   <string>入力する文に合わない内容を書くと、変換の精度が下がります。</string>
                   </property>
-                 </widget>
-                </item>
-                <item row="29" column="0" colspan="3">
-                 <widget class="QLabel" name="zenzLiveCorrectionRightContextLengthLabel">
-                  <property name="toolTip">
-                   <string>Zenz 右文脈として使う最大文字数です。</string>
-                  </property>
-                  <property name="text">
-                   <string>Zenz 右文脈長</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="29" column="3" colspan="5">
-                 <widget class="QSpinBox" name="zenzLiveCorrectionRightContextLengthSpinBox">
-                  <property name="toolTip">
-                   <string>カーソル右側テキストが取得できる場合だけ使われます。0 文字なら送信しません。</string>
-                  </property>
-                  <property name="minimum">
-                   <number>0</number>
-                  </property>
-                  <property name="maximum">
-                   <number>128</number>
-                  </property>
-                  <property name="singleStep">
-                   <number>1</number>
-                  </property>
-                  <property name="value">
-                   <number>6</number>
-                  </property>
-                  <property name="suffix">
-                   <string> 文字</string>
-                  </property>
-                  <property name="specialValueText">
-                   <string>使わない</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="31" column="0" colspan="8">
-                 <widget class="QCheckBox" name="zenzMozcHistoryLearningCheckBox">
-                  <property name="toolTip">
-                   <string>Zenz 補正を明示的に確定した場合、Mozc の通常変換履歴へ追加学習します。Zenz feedback の記録設定とは独立しています。Mozc 履歴学習が読み取り専用・無効の場合や、シークレット・保護入力では書き込みません。</string>
-                  </property>
-                  <property name="text">
-                   <string>確定した Zenz 補正を Mozc の変換履歴に追加学習する</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="32" column="0" colspan="8">
-                 <widget class="QWidget" name="zenzFeedbackLearningSubsectionWidget">
-                  <layout class="QHBoxLayout" name="horizontalLayout_zenzFeedbackLearningSubsection">
-                   <property name="spacing"><number>6</number></property>
-                   <property name="leftMargin"><number>0</number></property>
-                   <property name="topMargin"><number>12</number></property>
-                   <property name="rightMargin"><number>0</number></property>
-                   <property name="bottomMargin"><number>6</number></property>
-                   <item>
-                    <widget class="QLabel" name="zenzFeedbackLearningSubsectionLabel">
-                     <property name="text"><string>Zenz 学習（補正フィードバック）</string></property>
-                     <property name="toolTip"><string>Zenz 補正の採用・却下を記録し、保存済みの評価を候補順位や自動ブロックの判定に利用します。Mozc の通常変換履歴とは別に管理されます。</string></property>
-                    </widget>
-                   </item>
-                   <item>
-                    <widget class="Line" name="zenzFeedbackLearningSubsectionLine">
-                     <property name="sizePolicy">
-                      <sizepolicy hsizetype="MinimumExpanding" vsizetype="Fixed">
-                       <horstretch>0</horstretch><verstretch>0</verstretch>
-                      </sizepolicy>
-                     </property>
-                     <property name="orientation"><enum>Qt::Orientation::Horizontal</enum></property>
-                    </widget>
-                   </item>
-                  </layout>
-                 </widget>
-                </item>
-                <item row="33" column="0" colspan="8">
-                 <widget class="QCheckBox" name="zenzFeedbackRecordingCheckBox">
-                  <property name="toolTip">
-                   <string>Zenz 補正の採用・却下をローカルの feedback データに記録します。保存済みデータを変換へ自動適用するかどうか、および Mozc 履歴へ追加学習するかどうかとは独立しています。</string>
-                  </property>
-                  <property name="text">
-                   <string>Zenz 補正の採用・却下を記録する</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="34" column="0" colspan="8">
-                 <widget class="QCheckBox" name="zenzFeedbackReuseCheckBox">
-                  <property name="toolTip">
-                   <string>保存された採用・却下データに基づく候補順位の補正、保存済み補正の再利用、自動ブロックを有効にします。記録を停止しても既存データを利用できます。明示的な手動ブロックはこの設定がオフでも有効です。</string>
-                  </property>
-                  <property name="text">
-                   <string>記録したフィードバックを変換に自動利用する</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="35" column="0" colspan="8">
-                 <widget class="QCheckBox" name="zenzFeedbackAutoBlockCheckBox">
-                  <property name="toolTip">
-                   <string>同じ読み・同じ文脈クラス・同じ Zenz 補正について、拒否回数と拒否割合の両方が設定値以上になった場合に表示を抑制します。自動ブロック中も Zenz の内部生成と最終確定との比較を続け、一致が増えて拒否割合が下がれば自動解除します。通常の Mozc 候補から削除する機能ではありません。</string>
-                  </property>
-                  <property name="text">
-                   <string>Zenz 補正と異なる結果で確定した場合、その補正を自動ブロックする</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="36" column="0" colspan="3">
-                 <widget class="QLabel" name="zenzFeedbackAutoBlockRejectThresholdLabel">
-                  <property name="toolTip">
-                   <string>自動ブロック判定に必要な最低拒否回数です。拒否割合の条件も同時に満たした場合だけ自動ブロックします。設定変更は既存のフィードバック学習データにも動的に反映されます。</string>
-                  </property>
-                  <property name="text">
-                   <string>自動ブロックの最低拒否回数</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="36" column="3" colspan="5">
-                 <widget class="QSpinBox" name="zenzFeedbackAutoBlockRejectThresholdSpinBox">
-                  <property name="toolTip">
-                   <string>自動ブロック判定に必要な最低拒否回数です。</string>
-                  </property>
-                  <property name="minimum">
-                   <number>1</number>
-                  </property>
-                  <property name="maximum">
-                   <number>999</number>
-                  </property>
-                  <property name="singleStep">
-                   <number>1</number>
-                  </property>
-                  <property name="value">
-                   <number>1</number>
-                  </property>
-                  <property name="suffix">
-                   <string> 回</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="37" column="0" colspan="3">
-                 <widget class="QLabel" name="zenzFeedbackAutoBlockMinimumRejectPercentageLabel">
-                  <property name="toolTip">
-                   <string>採用回数と通常拒否回数の合計に占める拒否の最低割合です。最低拒否回数の条件も同時に満たした場合だけ自動ブロックします。</string>
-                  </property>
-                  <property name="text">
-                   <string>自動ブロックの最低拒否割合</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="37" column="3" colspan="5">
-                 <widget class="QSpinBox" name="zenzFeedbackAutoBlockMinimumRejectPercentageSpinBox">
-                  <property name="toolTip">
-                   <string>自動ブロック判定に必要な最低拒否割合です。拒否割合は「通常拒否 ÷ (採用 + 通常拒否)」で計算します。</string>
-                  </property>
-                  <property name="minimum">
-                   <number>1</number>
-                  </property>
-                  <property name="maximum">
-                   <number>100</number>
-                  </property>
-                  <property name="singleStep">
-                   <number>1</number>
-                  </property>
-                  <property name="value">
-                   <number>50</number>
-                  </property>
-                  <property name="suffix">
-                   <string> % 以上</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="38" column="0" colspan="8">
-                 <widget class="QCheckBox" name="zenzFeedbackMinKeyLengthCheckBox">
-                  <property name="text"><string>短い読みでは Zenz feedback を自動適用しない</string></property>
-                  <property name="toolTip"><string>読み全体が設定文字数未満の場合、採用・却下は記録しますが、候補順位の補正・保存済み補正の再利用・自動ブロックを行いません。明示的な手動ブロックは有効です。</string></property>
-                 </widget>
-                </item>
-                <item row="39" column="0" colspan="3">
-                 <widget class="QLabel" name="zenzFeedbackMinKeyLengthLabel">
-                  <property name="text"><string>フィードバックを適用する最小読み文字数</string></property>
-                 </widget>
-                </item>
-                <item row="39" column="3" colspan="5">
-                 <widget class="QSpinBox" name="zenzFeedbackMinKeyLengthSpinBox">
-                  <property name="minimum"><number>1</number></property>
-                  <property name="maximum"><number>20</number></property>
-                  <property name="value"><number>7</number></property>
-                  <property name="suffix"><string> 文字以上</string></property>
-                 </widget>
-                </item>
-                <item row="40" column="0" colspan="3">
-                 <widget class="QLabel" name="zenzFeedbackDataLabel">
-                  <property name="text">
-                   <string>フィードバック学習データ</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="40" column="3" colspan="5">
-                 <widget class="QPushButton" name="editZenzFeedbackButton">
-                  <property name="toolTip">
-                   <string>Zenz 補正の採用・却下・手動ブロックの履歴を確認、検索、インポート、エクスポート、削除します。Mozc の通常変換履歴に追加学習した内容は管理対象外です。</string>
-                  </property>
-                  <property name="text">
-                   <string>管理...</string>
+                  <property name="wordWrap">
+                   <bool>true</bool>
                   </property>
                  </widget>
                 </item>
@@ -3992,31 +3559,14 @@
   <tabstop>autoSwitchCompositionMode</tabstop>
   <tabstop>showCandidateWindowOnInitialConversionCheckBox</tabstop>
   <tabstop>liveConversionCheckBox</tabstop>
-  <tabstop>liveConversionDelaySpinBox</tabstop>
   <tabstop>liveConversionMinKeyLengthSpinBox</tabstop>
   <tabstop>showLiveConversionRubyWindow</tabstop>
   <tabstop>zenzLiveCorrectionCheckBox</tabstop>
-  <tabstop>zenzLiveCorrectionDelaySpinBox</tabstop>
   <tabstop>zenzLiveCorrectionMinKeyLengthSpinBox</tabstop>
-  <tabstop>zenzDeferLiveConversionDisplayCheckBox</tabstop>
-  <tabstop>zenzDeferredPresentationTimeoutSpinBox</tabstop>
-  <tabstop>zenzStrictReadingPreservationCheckBox</tabstop>
-  <tabstop>zenzSuppressEmojiChangesCheckBox</tabstop>
   <tabstop>zenzLiveCorrectionProfileLineEdit</tabstop>
   <tabstop>zenzLiveCorrectionTopicLineEdit</tabstop>
   <tabstop>zenzLiveCorrectionStyleLineEdit</tabstop>
   <tabstop>zenzLiveCorrectionSettingsLineEdit</tabstop>
-  <tabstop>zenzLiveCorrectionRightContextCheckBox</tabstop>
-  <tabstop>zenzLiveCorrectionRightContextLengthSpinBox</tabstop>
-  <tabstop>zenzMozcHistoryLearningCheckBox</tabstop>
-  <tabstop>zenzFeedbackRecordingCheckBox</tabstop>
-  <tabstop>zenzFeedbackReuseCheckBox</tabstop>
-  <tabstop>zenzFeedbackAutoBlockCheckBox</tabstop>
-  <tabstop>zenzFeedbackAutoBlockRejectThresholdSpinBox</tabstop>
-  <tabstop>zenzFeedbackAutoBlockMinimumRejectPercentageSpinBox</tabstop>
-  <tabstop>zenzFeedbackMinKeyLengthCheckBox</tabstop>
-  <tabstop>zenzFeedbackMinKeyLengthSpinBox</tabstop>
-  <tabstop>editZenzFeedbackButton</tabstop>
   <tabstop>characterFormEditor</tabstop>
   <tabstop>useModeIndicator</tabstop>
   <tabstop>useDarkModeCandidateWindow</tabstop>

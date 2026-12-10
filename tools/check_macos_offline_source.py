@@ -22,14 +22,18 @@ ROOTS = (
     "src/base/mac",
 )
 EXTENSIONS = {".c", ".cc", ".cpp", ".h", ".m", ".mm"}
-# These two files use AF_INET only for a random IPv4 loopback listener and its
-# authenticated local HTTP client. No other macOS Mozcot runtime source may
-# introduce IP socket creation without changing/reviewing this policy.
+# These two Linux-only files (the scorer's llama-server child; not built on
+# macOS, where the scorer runs the model in its own process) use AF_INET only
+# for a random IPv4 loopback listener and its authenticated local HTTP client.
+# They stay scanned and their loopback contract below stays checked. No other
+# source may introduce IP socket creation without changing/reviewing this
+# policy.
 INET_ALLOWED = {
     "src/zenz_scorer/llama_server_process.cc",
     "src/zenz_scorer/llama_http_client.cc",
 }
-# main.cc is the Windows-only entry point. macOS uses main_posix.cc.
+# main.cc is the Windows-only entry point. macOS uses main_mac.cc, Linux
+# main_posix.cc.
 # The Bazel source mapping below is checked fail-closed to prevent this explicit
 # exclusion from silently becoming unsafe after a platform mapping change.
 WINDOWS_ONLY_SOURCES = {"src/zenz_scorer/main.cc"}
@@ -38,7 +42,7 @@ ENTRYPOINT_CONTRACT = re.compile(
     r'mozc_cc_binary\(\s*name\s*=\s*"mozc_zenz_scorer"\s*,\s*'
     r'srcs\s*=\s*select\(\{\s*'
     r'(?:"@platforms//os:linux"\s*:\s*\[\s*"main_posix\.cc"\s*\]\s*,\s*)?'
-    r'"@platforms//os:macos"\s*:\s*\[\s*"main_posix\.cc"\s*\]\s*,\s*'
+    r'"@platforms//os:macos"\s*:\s*\[\s*"main_mac\.cc"\s*\]\s*,\s*'
     r'"@platforms//os:windows"\s*:\s*\[\s*"main\.cc"\s*,',
     re.MULTILINE,
 )

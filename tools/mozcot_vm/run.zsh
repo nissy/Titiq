@@ -84,7 +84,7 @@ main() {
   local rc pass boot
   for pass in 1 2 3 4; do
     rc=0
-    vm_ssh $VM "cd ~/mozcot_vm/in && MOZCOT_VM_OUT=~/mozcot_vm/out MOZCOT_VM_PASS=$pass zsh ./${(q)script:t} ${(j: :)${(q)args}}" ||
+    vm_ssh $VM "cd ~/mozcot_vm/in && MOZCOT_VM_OUT=~/mozcot_vm/out MOZCOT_VM_PASS=$pass zsh ./${(q)script:t} ${(j: :)${(@q)args}}" ||
       rc=$?
     (( rc == 100 && pass < 4 )) || break
     note "restarting the VM for a new login session"

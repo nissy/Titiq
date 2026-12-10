@@ -23,7 +23,7 @@ enum Category: Int, CaseIterable {
 
 enum Editor: String, Identifiable {
     case keys = "キー設定", roman = "ローマ字テーブル", english = "英字表記辞書"
-    case external = "外部辞書", feedback = "フィードバック学習データ"
+    case external = "外部辞書"
     var id: Self { self }
 }
 
@@ -60,10 +60,9 @@ struct SettingsView: View {
     private let confirmations: [String: (title: String, message: String?)] = [
         "reset": ("設定を初期値に戻しますか？ 個人辞書・学習データは保持されます。", nil),
         "clearHistory": ("Mozc の変換学習を削除しますか？", """
-            Zenz の結果から Mozc に反映された変換学習も削除します。入力履歴と Zenz の学習データは保持されます。
+            入力履歴は保持されます。
 
             入力履歴を削除するには、「変換」の「全入力履歴を削除…」を選んでください。
-            Zenz の学習データは、「Zenz 補正」の「フィードバック学習データ」にある「管理…」で確認できます。
             """),
         "clearPrediction": ("すべての入力履歴を削除しますか？", nil),
         "clearUnused": ("未使用の入力履歴を削除しますか？", nil)
@@ -130,7 +129,7 @@ struct SettingsView: View {
                         case .general: general
                         case .appearance: AppearancePage(store: store)
                         case .conversion: ConversionPage(store: store, confirm: confirm)
-                        case .zenz: ZenzPage(store: store) { editor = .feedback }
+                        case .zenz: ZenzPage(store: store)
                         case .dictionary: dictionary
                         case .privacy: privacy
                         }
@@ -163,7 +162,6 @@ struct SettingsView: View {
             ChoiceRow("学習機能", ["有効", "有効（新規学習はしない）", "無効"], store.integer("history_learning_level"))
             Button("学習履歴のクリア…") { confirm("clearHistory") }
             Toggle("変換確定直後の取り消しによる学習削除", isOn: store.toggle("preserve_learning_on_commit_undo", inverted: true))
-            Note("Zenz の学習は「Zenz 補正」の「学習」で設定・管理できます。")
             Note("非表示にした候補は、ユーザー辞書の「非表示候補」に登録されます。再表示するには、その辞書から該当する単語を削除してください。")
         }
         Card("ユーザー辞書") {

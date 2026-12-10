@@ -24,6 +24,25 @@ inline constexpr uint16_t kZenzWireVersion = 1;
 // not know version 2 answers it with a version 1 error.
 inline constexpr uint16_t kZenzWireVersionTokenInfo = 2;
 inline constexpr uint32_t kZenzWireMaxTokenInfoBytes = 256 * 1024;
+// A request of this version asks the scorer to check a sentence instead of
+// generating one: its request header is followed by a ZenzWireVerifyHeader,
+// then the prompt and the sentence. The response has version 2's layout; its
+// value is empty and its token information describes every token of the
+// sentence (the sentence's own token, with the model's most likely tokens at
+// that position), then one entry with empty bytes for the position after the
+// sentence, whose logprob is that of the end of text. An empty sentence asks
+// only for that last entry. Only a scorer that runs
+// the model in its own process answers it; others answer with an error.
+//
+// An answer's figures travel in its debug text, never the user's text, as
+// space-separated name=value pairs after a word naming the request
+// ("verify ..." or "generate ..."). A client ignores the names it does not
+// know, so figures are added without a version change. Among them:
+// context_steps_dropped and conditions_dropped, how much of the prompt gave
+// way to fit the model's window (steps of the text before the reading, and
+// conditions left out whole: settings, style, profile, topic in that order).
+inline constexpr uint16_t kZenzWireVersionVerify = 3;
+inline constexpr uint32_t kZenzWireMaxVerifyTargetBytes = 4096;
 inline constexpr uint16_t kZenzWireKindRequest = 1;
 inline constexpr uint16_t kZenzWireKindResponse = 2;
 
@@ -56,11 +75,16 @@ struct ZenzWireResponseHeader {
 struct ZenzWireTokenInfoHeader {
   uint32_t token_info_size;
 };
+
+struct ZenzWireVerifyHeader {
+  uint32_t target_size;
+};
 #pragma pack(pop)
 
 static_assert(sizeof(ZenzWireRequestHeader) == 24);
 static_assert(sizeof(ZenzWireResponseHeader) == 28);
 static_assert(sizeof(ZenzWireTokenInfoHeader) == 4);
+static_assert(sizeof(ZenzWireVerifyHeader) == 4);
 static_assert(std::is_trivially_copyable_v<ZenzWireRequestHeader>);
 static_assert(std::is_trivially_copyable_v<ZenzWireResponseHeader>);
 static_assert(std::is_standard_layout_v<ZenzWireRequestHeader>);

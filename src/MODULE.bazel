@@ -351,6 +351,20 @@ http_archive(
     ],
 )
 
+# llama.cpp for the Zenz scorer's in-process inference on macOS, with the Zenz tokenizer patch. Pinned in
+# zenz_runtime/llama_runtime.lock.json (macos), checked by tools/zenz_runtime/runtime_lock.py.
+LLAMA_CPP_COMMIT = "620d2225cc436ab0b001e3200e590e3b286ef9ab"
+
+http_archive(
+    name = "llama_cpp",
+    build_file = "@//bazel:BUILD.llama_cpp.bazel",
+    patch_args = ["-p1"],
+    patches = ["@//mac/installer/zenz_runtime:patches/llama-vocab-gpt2-small-japanese-char.patch"],
+    sha256 = "1d4a987d9bd048f6e93107e838026438df70fbde237fc0c69c63d600512b4bd9",
+    strip_prefix = "llama.cpp-%s" % LLAMA_CPP_COMMIT,
+    url = "https://github.com/ggml-org/llama.cpp/archive/%s.tar.gz" % LLAMA_CPP_COMMIT,
+)
+
 # Japanese Usage Dictionary (2025-01-25)
 JA_USAGE_DICT_TAG = "2025-01-25"
 
