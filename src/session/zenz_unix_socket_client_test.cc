@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <utility>
@@ -57,12 +58,12 @@ class ScopedSocketDirectory {
     }
   }
 
+  // Everything in the directory goes with it: a fake scorer may leave its
+  // socket or lock behind after the test has stopped waiting for it.
   ~ScopedSocketDirectory() {
-    if (!socket_path_.empty()) {
-      ::unlink(socket_path_.c_str());
-    }
     if (!directory_.empty()) {
-      ::rmdir(directory_.c_str());
+      std::error_code error;
+      std::filesystem::remove_all(directory_, error);
     }
   }
 
