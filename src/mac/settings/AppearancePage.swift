@@ -74,7 +74,7 @@ struct AppearancePage: View {
                     .accessibilityIdentifier(PanelAppearance.size)
             }
             fontRow(PanelAppearance.font, store)
-            Note("読み、訂正内容、候補のすべてに使います。番号キーは、OS 標準のフォントで出します。")
+            Note("ルビ、訂正内容、候補のすべてに使います。番号キーは、OS 標準のフォントで出します。")
         }
     }
 }
