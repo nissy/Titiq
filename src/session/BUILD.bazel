@@ -431,6 +431,7 @@ mozc_cc_test(
     srcs = ["session_test.cc"],
     shard_count = 8,
     deps = [
+        "//base:util",
         ":ime_context",
         ":keymap",
         ":session",
