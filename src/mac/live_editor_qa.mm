@@ -8,10 +8,11 @@
 // Each scenario runs in its own process with an empty temporary profile.
 //
 //   live_editor_qa --scenarios=<file.json> --out=<dir> [--only=a,b]
-//                  [--zenz_runtime=<dir with mozc_zenz_scorer>]
+//                  [--zenz_runtime=<dir with mozc_zenz_scorer>] [--trace=1]
 //
-// Writes <dir>/<scenario>/{result.log,result.json,<capture>.png} and prints one
-// line per scenario. See docs/mozcot_verification.md for the scenario format.
+// Writes <dir>/<scenario>/{result.log,result.json,<capture>.png,stderr.log}
+// (and, for a scenario that requires Zenz, scorer.log, and with --trace=1
+// zenz_trace.log) and prints one line per scenario. See docs/mozcot_verification.md for the scenario format.
 
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
@@ -20,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -96,7 +98,28 @@ std::vector<Check> g_checks;
 std::vector<std::string> g_pngs;
 
 // `what` states the expectation; `detail` is what was actually seen.
+// --trace=1: a scenario that requires Zenz writes the session's Zenz trace
+// (session/session.cc) to zenz_trace.log, and this process adds its own steps,
+// checks and editor calls to the same file, as "[qa] ..." lines on the same
+// clock, so the two can be read in one order. Like the session's lines, they
+// carry no text: a check is its number in result.json.
+bool g_trace = false;
+
+void QaTrace(const std::string &line) {
+  static FILE *const file = [] {
+    const char *const path = std::getenv("MOZCOT_VERIFY_ZENZ_TRACE");
+    return path != nullptr && path[0] == '/' ? std::fopen(path, "a") : nullptr;
+  }();
+  if (file == nullptr) return;
+  const long long usec = std::chrono::duration_cast<std::chrono::microseconds>(
+                             std::chrono::steady_clock::now().time_since_epoch())
+                             .count();
+  std::fprintf(file, "%lld [qa] %s\n", usec, line.c_str());
+  std::fflush(file);
+}
+
 void Expect(bool ok, const std::string &what, const std::string &detail = "") {
+  QaTrace("check #" + std::to_string(g_checks.size()) + (ok ? " ok" : " FAIL"));
   g_checks.push_back({what, ok, detail});
   g_log << (ok ? "ok   " : "FAIL ") << what;
   if (!detail.empty()) g_log << "  [got: " << detail << "]";
@@ -223,6 +246,7 @@ std::vector<std::string> g_marked_seen;
 - (void)setMarkedText:(id)text selectedRange:(NSRange)r replacementRange:(NSRange)replacement {
   g_marked_seen.push_back(
       Str([text isKindOfClass:NSAttributedString.class] ? [text string] : text));
+  QaTrace("setMarkedText chars=" + std::to_string([text length]));
   g_log << "  > setMarkedText \""
         << Str([text isKindOfClass:NSAttributedString.class] ? [text string] : text)
         << "\" replace=" << Str(NSStringFromRange(replacement))
@@ -242,6 +266,7 @@ std::vector<std::string> g_marked_seen;
   [super setMarkedText:text selectedRange:r replacementRange:replacement];
 }
 - (void)insertText:(id)text replacementRange:(NSRange)replacement {
+  QaTrace("insertText chars=" + std::to_string([text length]));
   g_log << "  > insertText \""
         << Str([text isKindOfClass:NSAttributedString.class] ? [text string] : text)
         << "\" replace=" << Str(NSStringFromRange(replacement))
@@ -490,6 +515,7 @@ std::vector<std::string> Strings(id value) {
 std::string RectText(NSRect r) { return Str(NSStringFromRect(r)); }
 
 void Describe(const std::string &label) {
+  QaTrace("--- " + label);
   g_log << "--- " << label << std::endl;
   g_log << "  text=" << Str(g_editor.string)
         << " marked=" << Str(NSStringFromRange(g_editor.markedRange)) << std::endl;
@@ -961,7 +987,12 @@ std::string StartScorer() {
   g_scorer = [NSTask new];
   g_scorer.executableURL = [NSURL fileURLWithPath:NS(scorer.string())];
   g_scorer.standardOutput = [NSFileHandle fileHandleWithNullDevice];
-  g_scorer.standardError = [NSFileHandle fileHandleWithNullDevice];
+  // What the scorer reports (model load, Metal or CPU, failed requests) stays
+  // beside the scenario's result, so a rare failure can be told apart later.
+  const fs::path scorer_log = g_dir / "scorer.log";
+  [NSFileManager.defaultManager createFileAtPath:NS(scorer_log.string()) contents:nil attributes:nil];
+  g_scorer.standardError = [NSFileHandle fileHandleForWritingAtPath:NS(scorer_log.string())]
+                               ?: [NSFileHandle fileHandleWithNullDevice];
   if (![g_scorer launchAndReturnError:nil]) return "the scorer did not start";
   for (int i = 0; i < 300 && g_scorer.isRunning; ++i) {
     if (SocketReadySince(launched_at)) return "";
@@ -1072,10 +1103,18 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   }
   g_log.open(dir / "result.log");
   g_log << "scenario " << name << ": " << Str(scenario[@"description"]) << std::endl;
+  // A scenario's own process writes its errors beside its result (the parent
+  // starts it with no stderr). --manual's goes where verify.zsh sends it.
+  if (!g_manual) std::freopen((dir / "stderr.log").c_str(), "w", stderr);
 
   std::string no_zenz;
   for (const auto &need : Strings(scenario[@"requires"])) {
     if (need != "zenz") continue;
+    // The session's Zenz trace (session/session.cc, checker builds only): when
+    // each check starts, what it is asked, what comes back and what is
+    // dropped, with times and without the typed text. Read on the first line.
+    if (g_trace)
+      setenv("MOZCOT_VERIFY_ZENZ_TRACE", fs::absolute(dir / "zenz_trace.log").c_str(), 1);
     const std::string reason = StartScorer();
     if (!reason.empty()) {
       StopScorer();
@@ -1231,6 +1270,7 @@ int main(int argc, char **argv) {
     const std::string only = Flag(argc, argv, "only");
     const bool child = !Flag(argc, argv, "child").empty();
     g_zenz_runtime = Flag(argc, argv, "zenz_runtime");
+    g_trace = !Flag(argc, argv, "trace").empty();
     if (!g_zenz_runtime.empty()) {
       // The converter sends text only to this scorer (see
       // session/zenz_client_factory.cc). Child processes inherit it.
@@ -1322,7 +1362,7 @@ int main(int argc, char **argv) {
       task.executableURL = [NSURL fileURLWithPath:NS(fs::absolute(argv[0]).string())];
       task.arguments = @[
         NS("--scenarios=" + scenarios_path), NS("--out=" + out), NS("--only=" + name), @"--child=1",
-        NS("--zenz_runtime=" + g_zenz_runtime)
+        NS("--zenz_runtime=" + g_zenz_runtime), NS(std::string("--trace=") + (g_trace ? "1" : ""))
       ];
       if (slot >= 0) {
         NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
