@@ -6551,22 +6551,25 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
       " verifies=", fixer.verifies(), " fixes=", fixer.fixes(),
       " generation=", pending_zenz_live_.generation, " ",
       ZenzRedactedTextStats("value", fixer.sentence())));
-  // A fix must keep every word of the user's that Mozc's text has.
-  bool keeps_user_words = true;
-  for (const std::string& word : pending_zenz_live_.user_words) {
-    keeps_user_words =
-        keeps_user_words && absl::StrContains(fixer.sentence(), word);
-  }
-  bool fixed =
-      fixer.sentence() != pending_zenz_live_.mozc_value && keeps_user_words;
+  const bool changed = fixer.sentence() != pending_zenz_live_.mozc_value;
+  std::vector<size_t> reading_correction_offsets;
+  const std::optional<std::string> failed =
+      changed ? CheckZenzFix(fixer.sentence(), &reading_correction_offsets)
+              : std::nullopt;
+  const bool fixed = changed && !failed.has_value();
   // The fixes passed over because the user turned them down.
   zenz_rejection_withheld_ = std::move(pending_zenz_live_.withheld);
   pending_zenz_live_.withheld.clear();
   const bool turned_down = !fixed && !zenz_rejection_withheld_.empty();
-  const absl::string_view stop_reason =
-      turned_down        ? "zenz_verify_turned_down"
-      : keeps_user_words ? "zenz_verify_mozc_stands"
-                         : "zenz_verify_user_word_changed";
+  const std::string stop_reason = turned_down          ? "zenz_verify_turned_down"
+                                  : failed.has_value() ? *failed
+                                                       : "zenz_verify_mozc_stands";
+  if (failed.has_value()) {
+    ZenzDebugOutput(absl::StrCat(
+        "[zenz] fix not taken reason=", *failed, " ",
+        ZenzRedactedTextStats("value", fixer.sentence()), " ",
+        ZenzRedactedTextStats("mozc_value", pending_zenz_live_.mozc_value)));
+  }
   if (pending_zenz_live_.space) {
     return FinishZenzVerifyOnSpace(command, fixed ? fixer.prefix() : "",
                                    fixed ? "zenz_verify_space_fixed"
@@ -6576,120 +6579,62 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
     CancelPendingZenzLiveCorrection();
     return OutputCurrentLiveConversionAfterZenzStop(command, stop_reason);
   }
-  // The confidence check is already part of the fix.
-  ZenzLiveResponse response;
-  response.generation = pending_zenz_live_.generation;
-  response.key = pending_zenz_live_.key;
-  response.value = fixer.sentence();
-  response.ok = true;
-  return ApplyZenzLiveCorrectionResult(response, command);
+  return ShowZenzLiveFix(fixer.sentence(),
+                         std::move(reading_correction_offsets), command);
 }
 
-bool Session::ApplyZenzLiveCorrectionResult(
-    const ZenzLiveResponse& response,
-    commands::Command* command) {
-  if (!response.ok || response.timeout) {
-    CancelPendingZenzLiveCorrection();
-    return OutputCurrentLiveConversionAfterZenzStop(command,
-                                                    "zenz_response_not_ok");
-  }
-
-  // Zenz's fix is a path of Mozc's own conversion. It still has to keep the
-  // words Mozc's text protects (user dictionary words, proper nouns, typed
-  // ASCII spellings and numbers) and the typing corrections shown, and pass
-  // the privacy checks before it is shown.
-  const std::string& context_class = pending_zenz_live_.context_class;
+std::optional<std::string> Session::CheckZenzFix(
+    absl::string_view fixed,
+    std::vector<size_t>* reading_correction_offsets) const {
+  reading_correction_offsets->clear();
   const ZenzTextPrivacyDecision key_privacy =
       EvaluateZenzLiveKeyPrivacy(pending_zenz_live_.key, kMaxZenzVerifyKeyChars);
   if (!key_privacy.allow) {
-    CancelPendingZenzLiveCorrection();
-    return OutputCurrentLiveConversionAfterZenzStop(
-        command, absl::StrCat("key_privacy_", key_privacy.reason));
+    return absl::StrCat("key_privacy_", key_privacy.reason);
   }
-
-  ZenzAdoptionInput adoption_input;
-  adoption_input.key = pending_zenz_live_.key;
-  adoption_input.mozc_value = pending_zenz_live_.mozc_value;
-  adoption_input.zenz_value = response.value;
-  adoption_input.protected_spans = pending_zenz_live_.protected_spans;
-  adoption_input.baseline_segments = pending_zenz_live_.baseline_segments;
-
-  const ZenzAdoptionResult adoption =
-      zenz_adoption_policy_.Decide(adoption_input);
-  if (adoption.action == ZenzAdoptionResult::Action::kReject) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz] adoption rejected reason=", adoption.reason,
-        " ", ZenzRedactedTextStats("value", response.value),
-        " ", ZenzRedactedTextStats("mozc_value",
-                                    pending_zenz_live_.mozc_value),
-        " context_class=", context_class));
-
-    CancelPendingZenzLiveCorrection();
-    return OutputCurrentLiveConversionAfterZenzStop(
-        command, adoption.reason);
+  // Every word of the user's that Mozc's text has stays.
+  for (const std::string& word : pending_zenz_live_.user_words) {
+    if (!absl::StrContains(fixed, word)) {
+      return "zenz_verify_user_word_changed";
+    }
   }
-  const std::string zenz_value = adoption.value;
-
-  // Every typing/spelling correction must keep its surface in place.
-  // Otherwise show the whole Mozc result instead of a partial Zenz rewrite.
-  std::vector<size_t> reading_correction_offsets;
+  // Every typing/spelling correction shown keeps its surface in place.
   if (!pending_zenz_live_.reading_corrections.empty()) {
     std::optional<std::vector<size_t>> located =
-        LocateReadingCorrections(pending_zenz_live_.mozc_value, zenz_value,
+        LocateReadingCorrections(pending_zenz_live_.mozc_value, fixed,
                                  pending_zenz_live_.reading_corrections);
     commands::Preedit corrected_preedit;
     if (!located.has_value() ||
         !BuildPreeditWithReadingCorrections(
-            pending_zenz_live_.key, zenz_value,
+            pending_zenz_live_.key, fixed,
             pending_zenz_live_.reading_corrections, *located,
             commands::Preedit::Segment::HIGHLIGHT, &corrected_preedit)) {
-      ZenzDebugOutput(absl::StrCat(
-          "[zenz] adoption rejected reason=reading_correction_not_preserved ",
-          ZenzRedactedTextStats("value", zenz_value), " ",
-          ZenzRedactedTextStats("mozc_value", pending_zenz_live_.mozc_value)));
-      CancelPendingZenzLiveCorrection();
-      return OutputCurrentLiveConversionAfterZenzStop(
-          command, "reading_correction_not_preserved");
+      return "reading_correction_not_preserved";
     }
-    reading_correction_offsets = std::move(*located);
+    *reading_correction_offsets = std::move(*located);
   }
-
-  // Adoption can repair the fix back to Mozc's own text: nothing to show.
-  if (zenz_value == pending_zenz_live_.mozc_value) {
-    CancelPendingZenzLiveCorrection();
-    return OutputCurrentLiveConversionAfterZenzStop(
-        command, "same_as_mozc_after_adoption");
-  }
-
   // Zenz may correct ordinary Japanese, but it must not turn a
   // CANDIDATE_ONLY spelling into an automatic English commit.
-  if (IsCandidateOnlyAutomaticEnglishValue(*context_, zenz_value)) {
-    CancelPendingZenzLiveCorrection();
-    return OutputCurrentLiveConversionAfterZenzStop(
-        command, "candidate_only_english_requires_explicit_selection");
+  if (IsCandidateOnlyAutomaticEnglishValue(*context_, fixed)) {
+    return "candidate_only_english_requires_explicit_selection";
   }
-
   const ZenzTextPrivacyDecision value_privacy =
-      EvaluateZenzLiveValuePrivacy(zenz_value, kMaxZenzVerifyValueChars);
+      EvaluateZenzLiveValuePrivacy(fixed, kMaxZenzVerifyValueChars);
   if (!value_privacy.allow) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz] adoption rejected reason=value_privacy_",
-        value_privacy.reason,
-        " ", ZenzRedactedTextStats("value", zenz_value),
-        " context_class=", context_class));
-
-    CancelPendingZenzLiveCorrection();
-    return OutputCurrentLiveConversionAfterZenzStop(
-        command, absl::StrCat("value_privacy_", value_privacy.reason));
+    return absl::StrCat("value_privacy_", value_privacy.reason);
   }
+  return std::nullopt;
+}
 
+bool Session::ShowZenzLiveFix(std::string zenz_value,
+                              std::vector<size_t> reading_correction_offsets,
+                              commands::Command* command) {
   ZenzDebugOutput(absl::StrCat(
       "[zenz] fix accepted ",
       ZenzRedactedTextStats("value", zenz_value),
       " ", ZenzRedactedTextStats("old_mozc_value",
                                   pending_zenz_live_.mozc_value),
-      " context_class=", context_class,
-      " adoption=", adoption.reason));
+      " context_class=", pending_zenz_live_.context_class));
 
   const absl::string_view symbol_style_source =
       pending_zenz_live_.symbol_style_source.empty()

@@ -109,7 +109,7 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_METHOD(MaybeUpdateCandidateActionFooter);
   PEER_METHOD(PushUndoContext);
   PEER_METHOD(MaybeScheduleZenzLiveCorrection);
-  PEER_METHOD(ApplyZenzLiveCorrectionResult);
+  PEER_METHOD(ShowZenzLiveFix);
   PEER_METHOD(SetPendingDirectCommitLearningFromCommittedResult);
   PEER_METHOD(ConfirmPendingDirectCommitLearning);
   PEER_METHOD(DiscardPendingDirectCommitLearning);
@@ -4351,51 +4351,6 @@ TEST_F(SessionTest,
   EXPECT_EQ(merged[1].value, "云う");
 }
 
-TEST_F(SessionTest, ZenzPostAdoptionSameAsMozcIsSuppressed) {
-  MockEngine engine;
-  CreateEngineConverterMock(&engine);
-
-  Session session(engine);
-  SessionTestPeer session_peer(session);
-  InitSessionToPrecomposition(&session);
-
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_use_zenz_live_correction(true);
-  config.set_zenz_live_correction_min_key_length(2);
-  session.SetConfig(config);
-
-  // Build only the state consumed by ApplyZenzLiveCorrectionResult(). This
-  // keeps the regression focused on the post-adoption no-op boundary rather
-  // than coupling it to live-conversion scheduling.
-  auto& pending = session_peer.pending_zenz_live_();
-  pending.pending = true;
-  pending.key = "とうきょうに";
-  pending.mozc_value = "東京に";
-  pending.baseline_segments = {
-      {"とうきょう", "東京"},
-      {"に", "に"},
-  };
-
-  // Raw Zenz is different, so the existing pre-adoption same_as_mozc check
-  // accepts it. Per-segment orthography adoption then repairs "Tokyo" back to
-  // the Mozc baseline "東京", making the final candidate an exact no-op.
-  ZenzLiveResponse response;
-  response.ok = true;
-  response.value = "Tokyoに";
-
-  commands::Command command;
-  ASSERT_TRUE(session_peer.ApplyZenzLiveCorrectionResult(response, &command));
-
-  EXPECT_FALSE(command.output().zenz_live_correction_applied());
-  EXPECT_FALSE(command.output().zenz_live_correction_pending());
-  EXPECT_EQ(command.output().zenz_live_correction_debug(),
-            "same_as_mozc_after_adoption");
-  EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
-  EXPECT_TRUE(session_peer.zenz_live_key_().empty());
-  EXPECT_TRUE(session_peer.zenz_live_value_().empty());
-  EXPECT_TRUE(session_peer.zenz_live_mozc_value_().empty());
-}
 TEST_F(SessionTest, LiveConversionHonorsRaisedMinKeyLength) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
@@ -12907,7 +12862,7 @@ TEST_F(SessionTest, ActualLiveInputZenzReplyRevertThenPhysicalBackspace) {
   response.ok = true;
   response.value = "亜衣";
   command.Clear();
-  ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &command));
+  ASSERT_TRUE(peer.ShowZenzLiveFix(response.value, std::vector<size_t>(), &command));
   ASSERT_TRUE(command.output().zenz_live_correction_applied());
   EXPECT_PREEDIT("亜衣", command);
 
@@ -12985,7 +12940,7 @@ TEST_F(SessionTest, ActualLiveInputZenzRevertThenContinuedTyping) {
   response.ok = true;
   response.value = "亜衣";
   command.Clear();
-  ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &command));
+  ASSERT_TRUE(peer.ShowZenzLiveFix(response.value, std::vector<size_t>(), &command));
   ASSERT_TRUE(command.output().zenz_live_correction_applied());
   EXPECT_PREEDIT("亜衣", command);
 
@@ -13060,7 +13015,7 @@ TEST_F(SessionTest, ActualLiveZenzRevertThenEnterEscapeOrSecondSpace) {
     response.ok = true;
     response.value = "亜衣";
     command.Clear();
-    ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &command));
+    ASSERT_TRUE(peer.ShowZenzLiveFix(response.value, std::vector<size_t>(), &command));
     EXPECT_PREEDIT("亜衣", command);
     ASSERT_TRUE(SendKey("Space", &session, &command));
     ASSERT_TRUE(peer.live_conversion_active_());
@@ -13135,7 +13090,7 @@ TEST_F(SessionTest, ActualLiveStaleZenzCallbackAfterVisibleReplyAndRevert) {
   response.ok = true;
   response.value = "亜衣";
   command.Clear();
-  ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &command));
+  ASSERT_TRUE(peer.ShowZenzLiveFix(response.value, std::vector<size_t>(), &command));
   ASSERT_TRUE(command.output().zenz_live_correction_applied());
   EXPECT_PREEDIT("亜衣", command);
 
@@ -13227,7 +13182,7 @@ TEST_F(SessionTest, ActualLiveOldZenzCallbackAfterContinuedTyping) {
   response.ok = true;
   response.value = "亜衣";
   command.Clear();
-  ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &command));
+  ASSERT_TRUE(peer.ShowZenzLiveFix(response.value, std::vector<size_t>(), &command));
   ASSERT_TRUE(SendKey("Space", &session, &command));
   ASSERT_TRUE(peer.live_conversion_active_());
   InsertCharacterString("う", "u", &session, &command);

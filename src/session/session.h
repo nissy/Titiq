@@ -794,9 +794,20 @@ class Session {
   // Undo of a commit takes back what it did to the turned-down changes.
   void UndoZenzRejections();
   bool RecordZenzContinuationFeedback(mozc::commands::Command* command);
-  bool ApplyZenzLiveCorrectionResult(
-      const ZenzLiveResponse& response,
-      mozc::commands::Command* command);
+  // Shows Zenz's fix `zenz_value` of the live text, which passed
+  // CheckZenzFix(); `reading_correction_offsets` from it.
+  bool ShowZenzLiveFix(std::string zenz_value,
+                       std::vector<size_t> reading_correction_offsets,
+                       mozc::commands::Command* command);
+  // What a fix of Zenz's must pass before it is shown, with live conversion
+  // and with Space alike: it keeps the user's words and the typing
+  // corrections shown, makes no CANDIDATE_ONLY English automatic, and passes
+  // the privacy checks.  Returns the reason it fails, or nullopt; fills
+  // `reading_correction_offsets` with where the typing corrections are in
+  // `fixed`.
+  std::optional<std::string> CheckZenzFix(
+      absl::string_view fixed,
+      std::vector<size_t>* reading_correction_offsets) const;
   // Space with live conversion off: checks Mozc's conversion with Zenz
   // before showing it. Returns false when Zenz is not used for it.
   bool MaybeStartZenzVerifyOnSpace(
