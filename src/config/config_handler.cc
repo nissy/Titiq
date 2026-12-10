@@ -237,9 +237,6 @@ void ApplyMozcotProductDefaults(Config* config) {
   if (!config->has_use_zenz_live_correction()) {
     config->set_use_zenz_live_correction(true);
   }
-  if (!config->has_use_zenz_live_correction_right_context()) {
-    config->set_use_zenz_live_correction_right_context(true);
-  }
   if (!config->has_use_realtime_conversion()) {
     config->set_use_realtime_conversion(false);
   }

@@ -15,7 +15,6 @@ constexpr char kZenzProfileBegin[] = "\xEE\xB8\x83";       // U+EE03
 constexpr char kZenzTopicBegin[] = "\xEE\xB8\x84";         // U+EE04
 constexpr char kZenzStyleBegin[] = "\xEE\xB8\x85";         // U+EE05
 constexpr char kZenzSettingsBegin[] = "\xEE\xB8\x86";      // U+EE06
-constexpr char kZenzRightContextBegin[] = "\xEE\xB8\x87";  // U+EE07
 
 constexpr size_t kMaxZenzConditionChars = 64;
 
@@ -192,8 +191,6 @@ std::string ZenzPromptBuilder::Build(
     const ZenzPromptOptions& options) const {
   const std::string left_context =
       SanitizeConditionText(options.left_context, 0);
-  const std::string right_context =
-      SanitizeConditionText(options.right_context, 0);
   const std::string profile =
       SanitizeConditionText(options.profile, kMaxZenzConditionChars);
   const std::string topic =
@@ -207,8 +204,6 @@ std::string ZenzPromptBuilder::Build(
   std::string prompt;
   prompt.reserve(sizeof(kZenzContextBegin) - 1 +
                  left_context.size() +
-                 sizeof(kZenzRightContextBegin) - 1 +
-                 right_context.size() +
                  sizeof(kZenzProfileBegin) - 1 +
                  profile.size() +
                  sizeof(kZenzTopicBegin) - 1 +
@@ -223,10 +218,6 @@ std::string ZenzPromptBuilder::Build(
 
   prompt.append(kZenzContextBegin);
   prompt.append(left_context);
-  if (!right_context.empty()) {
-    prompt.append(kZenzRightContextBegin);
-    prompt.append(right_context);
-  }
   if (!profile.empty()) {
     prompt.append(kZenzProfileBegin);
     prompt.append(profile);

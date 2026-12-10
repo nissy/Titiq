@@ -507,7 +507,6 @@ TEST(ZenzPromptBuilderTest, ExistingBuildFormatIsPreserved) {
 TEST(ZenzPromptBuilderTest, BuildsV32ConditionFieldsAsciiOnly) {
   ZenzPromptOptions options;
   options.left_context = "left";
-  options.right_context = "right";
   options.profile = "profile";
   options.topic = "topic";
   options.style = "style";
@@ -520,7 +519,6 @@ TEST(ZenzPromptBuilderTest, BuildsV32ConditionFieldsAsciiOnly) {
       "\xE3\x82\xB3\xE3\x82\xA6\xE3\x82\xBB\xE3\x82\xA4";
 
   EXPECT_EQ(std::string("\xEE\xB8\x82") + "left" +
-                std::string("\xEE\xB8\x87") + "right" +
                 std::string("\xEE\xB8\x83") + "profile" +
                 std::string("\xEE\xB8\x84") + "topic" +
                 std::string("\xEE\xB8\x85") + "style" +

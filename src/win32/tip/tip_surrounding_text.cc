@@ -321,8 +321,7 @@ bool TipSurroundingText::Get(TipTextService* text_service, ITfContext* context,
 
 bool TipSurroundingText::GetForZenzContext(
     TipTextService* text_service, ITfContext* context,
-    size_t max_preceding_length, size_t max_following_length,
-    TipSurroundingTextInfo* info) {
+    size_t max_preceding_length, TipSurroundingTextInfo* info) {
   if (info == nullptr) {
     return false;
   }
@@ -339,12 +338,8 @@ bool TipSurroundingText::GetForZenzContext(
       max_preceding_length > static_cast<size_t>(kMaxCharacterLength)
           ? kMaxCharacterLength
           : static_cast<int>(max_preceding_length);
-  const int following_limit =
-      max_following_length > static_cast<size_t>(kMaxCharacterLength)
-          ? kMaxCharacterLength
-          : static_cast<int>(max_following_length);
   auto updater = MakeComPtr<SurroudingTextUpdater>(
-      full_context, false, false, preceding_limit, following_limit);
+      full_context, false, false, preceding_limit, /*max_following_length=*/0);
 
   HRESULT edit_session_result = S_OK;
   const HRESULT hr = full_context->RequestEditSession(

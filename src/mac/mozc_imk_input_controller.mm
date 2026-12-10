@@ -1552,14 +1552,13 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   return true;
 }
 
-- (BOOL)fillZenzSurroundingContext:(mozc::commands::Context *)context
-                            client:(id<IMKTextInput>)client
-                   precedingLength:(uint32_t)precedingLength
-                   followingLength:(uint32_t)followingLength {
+- (BOOL)fillZenzPrecedingContext:(mozc::commands::Context *)context
+                          client:(id<IMKTextInput>)client
+                 precedingLength:(uint32_t)precedingLength {
   if (context == nullptr || client == nil) {
     return false;
   }
-  if (precedingLength == 0 && followingLength == 0) {
+  if (precedingLength == 0) {
     return true;
   }
 
@@ -1567,93 +1566,51 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   if (totalLength == NSNotFound) {
     return false;
   }
-
   const NSRange selectedRange = [client selectedRange];
   if (selectedRange.location == NSNotFound ||
       selectedRange.length == NSNotFound) {
     return false;
   }
 
-  const std::optional<mozc::mac::ZenzContextNativeRanges> ranges =
-      mozc::mac::GetZenzContextNativeRanges(
+  const std::optional<mozc::mac::ZenzContextNativeRange> range =
+      mozc::mac::GetZenzPrecedingNativeRange(
           static_cast<size_t>(totalLength),
           static_cast<size_t>(selectedRange.location),
-          static_cast<size_t>(selectedRange.length), precedingLength,
-          followingLength);
-  if (!ranges.has_value()) {
+          static_cast<size_t>(selectedRange.length), precedingLength);
+  if (!range.has_value()) {
     return false;
   }
-
-  bool succeeded = true;
-
-  if (precedingLength > 0 && ranges->preceding.has_value()) {
-    if (context->has_preceding_text() &&
-        mozc::Util::CharsLen(context->preceding_text()) >= precedingLength) {
-      context->set_zenz_preceding_text(
-          mozc::mac::TakeTrailingZenzContextCharacters(
-              context->preceding_text(), precedingLength));
-    } else {
-      const mozc::mac::ZenzContextNativeRange range = *ranges->preceding;
-      if (range.length == 0) {
-        context->set_zenz_preceding_text("");
-      } else {
-        @try {
-          NSString *nativeText =
-              [[client attributedSubstringFromRange:NSMakeRange(
-                           static_cast<NSUInteger>(range.location),
-                           static_cast<NSUInteger>(range.length))]
-                  string];
-          nativeText = TrimIncompleteZenzSurrogateEdges(nativeText);
-          const char *utf8 =
-              nativeText == nil ? nullptr : [nativeText UTF8String];
-          if (utf8 == nullptr) {
-            succeeded = false;
-          } else {
-            context->set_zenz_preceding_text(
-                mozc::mac::TakeTrailingZenzContextCharacters(
-                    utf8, precedingLength));
-          }
-        } @catch (NSException *exception) {
-          LOG(ERROR)
-              << "Exception while acquiring Zenz preceding context from ["
-              << clientBundle_ << "]: " << [[exception reason] UTF8String];
-          succeeded = false;
-        }
-      }
-    }
+  // The generic text already covers the request.
+  if (context->has_preceding_text() &&
+      mozc::Util::CharsLen(context->preceding_text()) >= precedingLength) {
+    context->set_zenz_preceding_text(mozc::mac::TakeTrailingZenzContextCharacters(
+        context->preceding_text(), precedingLength));
+    return true;
   }
 
-  if (followingLength > 0 && ranges->following.has_value()) {
-    const mozc::mac::ZenzContextNativeRange range = *ranges->following;
-    if (range.length == 0) {
-      context->set_zenz_following_text("");
-    } else {
-      @try {
-        NSString *nativeText =
-            [[client attributedSubstringFromRange:NSMakeRange(
-                         static_cast<NSUInteger>(range.location),
-                         static_cast<NSUInteger>(range.length))]
-                string];
-        nativeText = TrimIncompleteZenzSurrogateEdges(nativeText);
-        const char *utf8 =
-            nativeText == nil ? nullptr : [nativeText UTF8String];
-        if (utf8 == nullptr) {
-          succeeded = false;
-        } else {
-          context->set_zenz_following_text(
-              mozc::mac::TakeLeadingZenzContextCharacters(
-                  utf8, followingLength));
-        }
-      } @catch (NSException *exception) {
-        LOG(ERROR)
-            << "Exception while acquiring Zenz following context from ["
-            << clientBundle_ << "]: " << [[exception reason] UTF8String];
-        succeeded = false;
-      }
-    }
+  if (range->length == 0) {
+    context->set_zenz_preceding_text("");
+    return true;
   }
 
-  return succeeded;
+  @try {
+    NSString *nativeText =
+        [[client attributedSubstringFromRange:NSMakeRange(
+                     static_cast<NSUInteger>(range->location),
+                     static_cast<NSUInteger>(range->length))] string];
+    nativeText = TrimIncompleteZenzSurrogateEdges(nativeText);
+    const char *utf8 = nativeText == nil ? nullptr : [nativeText UTF8String];
+    if (utf8 == nullptr) {
+      return false;
+    }
+    context->set_zenz_preceding_text(
+        mozc::mac::TakeTrailingZenzContextCharacters(utf8, precedingLength));
+  } @catch (NSException *exception) {
+    LOG(ERROR) << "Exception while acquiring Zenz preceding context from ["
+               << clientBundle_ << "]: " << [[exception reason] UTF8String];
+    return false;
+  }
+  return true;
 }
 
 - (BOOL)isSecureEventInputEnabledForContext {
@@ -1815,13 +1772,10 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     if (mozcClient_->TestSendKeyWithContext(keyEvent, context, &testOutput)) {
       const uint32_t precedingLength =
           testOutput.zenz_preceding_text_request_length();
-      const uint32_t followingLength =
-          testOutput.zenz_following_text_request_length();
-      if (precedingLength > 0 || followingLength > 0) {
-        [self fillZenzSurroundingContext:&context
-                                  client:sender
-                         precedingLength:precedingLength
-                         followingLength:followingLength];
+      if (precedingLength > 0) {
+        [self fillZenzPrecedingContext:&context
+                                client:sender
+                       precedingLength:precedingLength];
       }
     }
   }

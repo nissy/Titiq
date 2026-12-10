@@ -439,52 +439,26 @@ void FillMozcContextForOnKey(
   }
 
   const bool needs_extended_acquisition =
-      (zenz_context_request.preceding_length > 0 &&
-       (!generic_info->has_preceding_text ||
-        !HasAtLeastZenzContextCharacters(
-            generic_preceding, zenz_context_request.preceding_length))) ||
-      (zenz_context_request.following_length > 0 &&
-       (!generic_info->has_following_text ||
-        !HasAtLeastZenzContextCharacters(
-            generic_following, zenz_context_request.following_length)));
+      !generic_info->has_preceding_text ||
+      !HasAtLeastZenzContextCharacters(generic_preceding,
+                                       zenz_context_request.preceding_length);
 
   TipSurroundingTextInfo extended_info;
-  const TipZenzTsfNativeAcquisitionLengths native_lengths =
-      GetZenzTsfNativeAcquisitionLengths(zenz_context_request);
   const bool has_extended_info =
       needs_extended_acquisition &&
       TipSurroundingText::GetForZenzContext(
-          text_service, context, native_lengths.preceding,
-          native_lengths.following, &extended_info);
-  const bool has_trusted_extended_info =
-      has_extended_info && !extended_info.used_legacy_imm32_fallback;
-
-  if (zenz_context_request.preceding_length > 0) {
-    const bool use_extended_preceding =
-        has_trusted_extended_info && extended_info.has_preceding_text;
-    if (use_extended_preceding || generic_info->has_preceding_text) {
-      const std::string source =
-          use_extended_preceding
-              ? WideToUtf8(extended_info.preceding_text)
-              : generic_preceding;
-      mozc_context->set_zenz_preceding_text(
-          TakeTrailingZenzContextCharacters(
-              source, zenz_context_request.preceding_length));
-    }
-  }
-
-  if (zenz_context_request.following_length > 0) {
-    const bool use_extended_following =
-        has_trusted_extended_info && extended_info.has_following_text;
-    if (use_extended_following || generic_info->has_following_text) {
-      const std::string source =
-          use_extended_following
-              ? WideToUtf8(extended_info.following_text)
-              : generic_following;
-      mozc_context->set_zenz_following_text(
-          TakeLeadingZenzContextCharacters(
-              source, zenz_context_request.following_length));
-    }
+          text_service, context,
+          GetZenzTsfNativePrecedingLength(zenz_context_request),
+          &extended_info);
+  const bool use_extended_preceding =
+      has_extended_info && !extended_info.used_legacy_imm32_fallback &&
+      extended_info.has_preceding_text;
+  if (use_extended_preceding || generic_info->has_preceding_text) {
+    const std::string source = use_extended_preceding
+                                   ? WideToUtf8(extended_info.preceding_text)
+                                   : generic_preceding;
+    mozc_context->set_zenz_preceding_text(TakeTrailingZenzContextCharacters(
+        source, zenz_context_request.preceding_length));
   }
 }
 

@@ -647,33 +647,8 @@
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
-        <source>クライアントからカーソル右側テキストが渡された場合、U+EE07 right context として Zenzai v3.2 のプロンプトに含めます。</source>
-        <translation>When the client supplies text on the right side of the caret, include it as U+EE07 right context in the Zenzai v3.2 prompt.</translation>
-    </message>
-    <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 右文脈を使用する</source>
-        <translation>Use Zenz right context</translation>
-    </message>
-    <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 右文脈として使う最大文字数です。</source>
-        <translation>Maximum number of characters to use as Zenz right context.</translation>
-    </message>
-    <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 右文脈長</source>
-        <translation>Zenz right context length</translation>
-    </message>
-    <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>カーソル右側テキストが取得できる場合だけ使われます。0 文字なら送信しません。</source>
-        <translation>Used only when text on the right side of the caret is available. 0 characters means it is not sent.</translation>
-    </message>
-    <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>使わない</source>
-        <translation>Do not use</translation>
+        <source>入力する文に合わない内容を書くと、変換の精度が下がります。</source>
+        <translation>Text that does not fit what you type lowers the conversion accuracy.</translation>
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>

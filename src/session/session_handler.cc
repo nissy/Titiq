@@ -607,11 +607,12 @@ bool SessionHandler::TestSendKey(commands::Command* command) {
       state == session::ImeContext::DIRECT ||
       state == session::ImeContext::PRECOMPOSITION;
 
-  const session::ZenzContextRequest request = session::GetZenzContextRequest(
-      (*session)->context().GetConfig(),
-      (*session)->context().composer().GetInputFieldType(),
-      may_snapshot_client_context);
-  session::AttachZenzContextRequest(request, command->mutable_output());
+  session::AttachZenzPrecedingTextRequest(
+      session::GetZenzPrecedingTextRequestLength(
+          (*session)->context().GetConfig(),
+          (*session)->context().composer().GetInputFieldType(),
+          may_snapshot_client_context),
+      command->mutable_output());
 
   return true;
 }

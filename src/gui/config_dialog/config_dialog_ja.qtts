@@ -657,33 +657,8 @@
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
-        <source>クライアントからカーソル右側テキストが渡された場合、U+EE07 right context として Zenzai v3.2 のプロンプトに含めます。</source>
-        <translation>クライアントからカーソル右側テキストが渡された場合、U+EE07 right context として Zenzai v3.2 のプロンプトに含めます。</translation>
-    </message>
-    <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 右文脈を使用する</source>
-        <translation>Zenz 右文脈を使用する</translation>
-    </message>
-    <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 右文脈として使う最大文字数です。</source>
-        <translation>Zenz 右文脈として使う最大文字数です。</translation>
-    </message>
-    <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 右文脈長</source>
-        <translation>Zenz 右文脈長</translation>
-    </message>
-    <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>カーソル右側テキストが取得できる場合だけ使われます。0 文字なら送信しません。</source>
-        <translation>カーソル右側テキストが取得できる場合だけ使われます。0 文字なら送信しません。</translation>
-    </message>
-    <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>使わない</source>
-        <translation>使わない</translation>
+        <source>入力する文に合わない内容を書くと、変換の精度が下がります。</source>
+        <translation>入力する文に合わない内容を書くと、変換の精度が下がります。</translation>
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>

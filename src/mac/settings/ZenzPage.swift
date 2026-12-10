@@ -57,8 +57,6 @@ struct ZenzPage: View {
                     .frame(maxWidth: 240)
             }
         }
-        rows.toggle("Zenz 右文脈を使用する", "use_zenz_live_correction_right_context")
-        rows.number("Zenz 右文脈長", "zenz_live_correction_right_context_length", 0...128, "文字", zeroText: "使わない")
-            .disabled(!store.bool("use_zenz_live_correction_right_context"))
+        Note("入力する文に合わない内容を書くと、変換の精度が下がります。")
     }
 }

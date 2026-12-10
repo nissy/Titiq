@@ -244,7 +244,6 @@ constexpr uint32_t kZenzLiveHoldMaxMsec = 300;
 constexpr uint32_t kZenzVerifyOnSpaceWaitMsec = 80;
 constexpr uint32_t kZenzVerifyOnSpacePollMsec = 4;
 constexpr uint32_t kDefaultZenzLiveCorrectionMinKeyLength = 2;
-constexpr uint32_t kMaxZenzLiveCorrectionRightContextLength = 128;
 constexpr uint32_t kMaxZenzLiveCorrectionTimeoutMsec = 1000;
 
 // This is not the model inference timeout.  It is the maximum time the session
@@ -1170,18 +1169,6 @@ uint32_t GetZenzLiveCorrectionMinKeyLength(const config::Config& config) {
 uint32_t GetZenzLiveCorrectionLeftContextLength(
     const config::Config& config) {
   return config.zenz_live_correction_left_context_length();
-}
-
-uint32_t GetZenzLiveCorrectionRightContextLength(
-    const config::Config& config) {
-  if (!config.use_zenz_live_correction_right_context()) {
-    return 0;
-  }
-
-  const uint32_t length =
-      config.zenz_live_correction_right_context_length();
-  return std::min<uint32_t>(length,
-                            kMaxZenzLiveCorrectionRightContextLength);
 }
 
 // Incognito prevents reading as well as writing persistent Zenz observations.
@@ -5627,28 +5614,19 @@ bool Session::MaybeScheduleZenzLiveCorrection(commands::Command* command) {
   const std::string corrected_key =
       ApplyReadingCorrections(live_conversion_key_, *reading_corrections);
 
-  const ZenzClientContextView zenz_client_context =
-      GetZenzClientContextView(context_->client_context());
   // Where the client does not say what precedes the cursor, Zenz reads what
   // Mozc itself committed there, as Mozc's own conversion does.
   const std::string committed_before = context_->converter().GetHistoryValue();
-  ZenzContextAssemblyInput context_input;
-  context_input.preceding_text = ResolveZenzPrecedingText(
-      zenz_client_context.preceding_text, committed_before);
-  context_input.following_text = zenz_client_context.following_text;
-  context_input.left_max_chars = GetZenzLiveCorrectionLeftContextLength(config);
-  context_input.right_max_chars =
-      GetZenzLiveCorrectionRightContextLength(config);
-
-  const ZenzContextAssemblyResult assembled_context =
-      zenz_context_assembler_.Assemble(context_input);
+  const ZenzAssembledContext assembled_context =
+      zenz_context_assembler_.Assemble(
+          GetZenzPrecedingText(context_->client_context(), committed_before),
+          GetZenzLiveCorrectionLeftContextLength(config));
 
   const std::string& left_context_for_prompt =
-      assembled_context.left.prompt_context;
+      assembled_context.prompt_context;
 
   ZenzPromptOptions prompt_options;
   prompt_options.left_context = left_context_for_prompt;
-  prompt_options.right_context = assembled_context.right.prompt_context;
   prompt_options.profile = config.zenz_live_correction_profile();
   prompt_options.topic = config.zenz_live_correction_topic();
   prompt_options.style = config.zenz_live_correction_style();
@@ -5661,7 +5639,7 @@ bool Session::MaybeScheduleZenzLiveCorrection(commands::Command* command) {
   pending_zenz_live_.left_context = left_context_for_prompt;
   zenz_continuation_context_key_ = live_conversion_key_;
   zenz_continuation_context_ = left_context_for_prompt;
-  pending_zenz_live_.context_class = assembled_context.left.context_class;
+  pending_zenz_live_.context_class = assembled_context.context_class;
   pending_zenz_live_.mozc_value = live_conversion_value_;
   pending_zenz_live_.symbol_style_source =
       live_conversion_preedit_.empty() ? live_conversion_key_
@@ -5690,13 +5668,9 @@ bool Session::MaybeScheduleZenzLiveCorrection(commands::Command* command) {
       "[zenz] scheduled ",
       ZenzRedactedTextStats("key", live_conversion_key_),
       " ", ZenzRedactedTextStats("mozc_value", live_conversion_value_),
-      " context_class=", assembled_context.left.context_class,
-      " context_allowed=",
-      ZenzBool(assembled_context.left.allowed_for_prompt),
-      " context_reason=", assembled_context.left.reason,
-      " right_context_allowed=",
-      ZenzBool(assembled_context.right.allowed_for_prompt),
-      " right_context_reason=", assembled_context.right.reason));
+      " context_class=", assembled_context.context_class,
+      " context_allowed=", ZenzBool(assembled_context.allowed_for_prompt),
+      " context_reason=", assembled_context.reason));
 
   AttachZenzLiveCorrectionStartCallback(command);
   command->mutable_output()->set_zenz_live_correction_pending(true);
@@ -6304,18 +6278,13 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   }
 
   // The text before the cursor, read as live conversion reads it.
-  const ZenzClientContextView zenz_client_context =
-      GetZenzClientContextView(context_->client_context());
-  ZenzContextAssemblyInput context_input;
-  context_input.preceding_text =
-      ResolveZenzPrecedingText(zenz_client_context.preceding_text,
-                               context_->converter().GetHistoryValue());
-  context_input.left_max_chars = GetZenzLiveCorrectionLeftContextLength(config);
-  context_input.right_max_chars = 0;
-  const ZenzContextAssemblyResult assembled_context =
-      zenz_context_assembler_.Assemble(context_input);
+  const ZenzAssembledContext assembled_context =
+      zenz_context_assembler_.Assemble(
+          GetZenzPrecedingText(context_->client_context(),
+                               context_->converter().GetHistoryValue()),
+          GetZenzLiveCorrectionLeftContextLength(config));
   ZenzPromptOptions prompt_options;
-  prompt_options.left_context = assembled_context.left.prompt_context;
+  prompt_options.left_context = assembled_context.prompt_context;
   prompt_options.profile = config.zenz_live_correction_profile();
   prompt_options.topic = config.zenz_live_correction_topic();
   prompt_options.style = config.zenz_live_correction_style();
@@ -6327,7 +6296,7 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   pending.generation = zenz_live_generation_;
   pending.key = key;
   pending.left_context = prompt_options.left_context;
-  pending.context_class = assembled_context.left.context_class;
+  pending.context_class = assembled_context.context_class;
   pending.mozc_value = mozc->value;
   pending.prompt = ZenzPromptBuilder().Build(key, prompt_options);
   pending.preferences = preferences;

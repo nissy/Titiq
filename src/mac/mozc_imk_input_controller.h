@@ -320,11 +320,10 @@
  */
 - (BOOL)fillSurroundingContext:(mozc::commands::Context *)context client:(id<IMKTextInput>)client;
 
-/** Fills bounded Zenz-specific context requested by TEST_SEND_KEY. */
-- (BOOL)fillZenzSurroundingContext:(mozc::commands::Context *)context
-                            client:(id<IMKTextInput>)client
-                   precedingLength:(uint32_t)precedingLength
-                   followingLength:(uint32_t)followingLength;
+/** Fills the bounded text before the cursor requested by TEST_SEND_KEY for Zenz. */
+- (BOOL)fillZenzPrecedingContext:(mozc::commands::Context *)context
+                          client:(id<IMKTextInput>)client
+                 precedingLength:(uint32_t)precedingLength;
 
 @end
 

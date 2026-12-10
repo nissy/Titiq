@@ -89,7 +89,6 @@ void SetMozcotProductDefaultsForTesting(Config* config) {
   config->set_use_direct_commit(false);
   config->set_direct_commit_key(kExpectedMozcotDirectCommitKey);
   config->set_use_zenz_live_correction(true);
-  config->set_use_zenz_live_correction_right_context(true);
   config->set_use_realtime_conversion(false);
 #ifdef _WIN32
   config->set_dim_pending_roman_input(false);
@@ -125,8 +124,6 @@ void ExpectMozcotProductDefaults(const Config& config) {
   EXPECT_EQ(config.zenz_live_correction_timeout_msec(), 180);
   EXPECT_EQ(config.zenz_live_correction_min_key_length(), 2);
   EXPECT_EQ(config.zenz_live_correction_left_context_length(), 24);
-  EXPECT_TRUE(config.use_zenz_live_correction_right_context());
-  EXPECT_EQ(config.zenz_live_correction_right_context_length(), 6);
 
   EXPECT_EQ(config.history_learning_level(), Config::DEFAULT_HISTORY);
   EXPECT_FALSE(config.preserve_learning_on_commit_undo());
@@ -1180,7 +1177,6 @@ TEST_F(ConfigHandlerTest, MozcotProductDefaultsPreserveExplicitSettings) {
   input.set_use_direct_commit(false);
   input.set_direct_commit_key(0);
   input.set_use_zenz_live_correction(false);
-  input.set_use_zenz_live_correction_right_context(false);
   input.set_use_realtime_conversion(true);
 #ifdef _WIN32
   // Use values opposite to the product defaults so this test proves that
@@ -1202,7 +1198,6 @@ TEST_F(ConfigHandlerTest, MozcotProductDefaultsPreserveExplicitSettings) {
   EXPECT_FALSE(output.use_direct_commit());
   EXPECT_EQ(output.direct_commit_key(), 0);
   EXPECT_FALSE(output.use_zenz_live_correction());
-  EXPECT_FALSE(output.use_zenz_live_correction_right_context());
   EXPECT_TRUE(output.use_realtime_conversion());
 #ifdef _WIN32
   EXPECT_TRUE(output.dim_pending_roman_input());
@@ -1503,7 +1498,6 @@ TEST_F(ConfigHandlerTest, GetDefaultConfig) {
   EXPECT_FALSE(output.has_use_direct_commit());
   EXPECT_FALSE(output.has_direct_commit_key());
   EXPECT_FALSE(output.has_use_zenz_live_correction());
-  EXPECT_FALSE(output.has_use_zenz_live_correction_right_context());
   EXPECT_FALSE(output.has_use_realtime_conversion());
   EXPECT_EQ(output.live_conversion_min_key_length(), 2);
   EXPECT_EQ(output.character_form_rules_size(), 13);

@@ -1807,47 +1807,12 @@
                  </widget>
                 </item>
                 <item row="28" column="0" colspan="8">
-                 <widget class="QCheckBox" name="zenzLiveCorrectionRightContextCheckBox">
-                  <property name="toolTip">
-                   <string>クライアントからカーソル右側テキストが渡された場合、U+EE07 right context として Zenzai v3.2 のプロンプトに含めます。</string>
-                  </property>
+                 <widget class="QLabel" name="zenzLiveCorrectionConditionNoteLabel">
                   <property name="text">
-                   <string>Zenz 右文脈を使用する</string>
+                   <string>入力する文に合わない内容を書くと、変換の精度が下がります。</string>
                   </property>
-                 </widget>
-                </item>
-                <item row="29" column="0" colspan="3">
-                 <widget class="QLabel" name="zenzLiveCorrectionRightContextLengthLabel">
-                  <property name="toolTip">
-                   <string>Zenz 右文脈として使う最大文字数です。</string>
-                  </property>
-                  <property name="text">
-                   <string>Zenz 右文脈長</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="29" column="3" colspan="5">
-                 <widget class="QSpinBox" name="zenzLiveCorrectionRightContextLengthSpinBox">
-                  <property name="toolTip">
-                   <string>カーソル右側テキストが取得できる場合だけ使われます。0 文字なら送信しません。</string>
-                  </property>
-                  <property name="minimum">
-                   <number>0</number>
-                  </property>
-                  <property name="maximum">
-                   <number>128</number>
-                  </property>
-                  <property name="singleStep">
-                   <number>1</number>
-                  </property>
-                  <property name="value">
-                   <number>6</number>
-                  </property>
-                  <property name="suffix">
-                   <string> 文字</string>
-                  </property>
-                  <property name="specialValueText">
-                   <string>使わない</string>
+                  <property name="wordWrap">
+                   <bool>true</bool>
                   </property>
                  </widget>
                 </item>
@@ -3638,8 +3603,6 @@
   <tabstop>zenzLiveCorrectionTopicLineEdit</tabstop>
   <tabstop>zenzLiveCorrectionStyleLineEdit</tabstop>
   <tabstop>zenzLiveCorrectionSettingsLineEdit</tabstop>
-  <tabstop>zenzLiveCorrectionRightContextCheckBox</tabstop>
-  <tabstop>zenzLiveCorrectionRightContextLengthSpinBox</tabstop>
   <tabstop>characterFormEditor</tabstop>
   <tabstop>useModeIndicator</tabstop>
   <tabstop>useDarkModeCandidateWindow</tabstop>

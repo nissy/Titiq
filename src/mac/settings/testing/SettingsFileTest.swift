@@ -72,9 +72,9 @@ final class SettingsFileTest: XCTestCase {
         try audit.values("suggestions_size", [1, 9])
         #if MOZCOT_DEBUG_SETTINGS
         try audit.values("verbose_level", [0, 1, 2])
-        XCTAssertEqual(audit.fields.count, 177)
+        XCTAssertEqual(audit.fields.count, 175)
         #else
-        XCTAssertEqual(audit.fields.count, 176)
+        XCTAssertEqual(audit.fields.count, 174)
         #endif
         let summary = "Edited \(audit.fields.count) settings in \(audit.saves) file comparisons\n"
         FileHandle.standardError.write(Data(summary.utf8))
@@ -185,11 +185,11 @@ extension SettingsFileTest {
         try audit.switches([
             "use_japanese_layout", "auto_switch_composition_mode", "show_candidate_window_on_initial_conversion",
             "show_live_conversion_ruby_window", "show_live_correction_window", "use_zenz_live_correction",
-            "use_zenz_continuation_prediction", "use_zenz_live_correction_right_context"
+            "use_zenz_continuation_prediction"
         ])
         for (key, min, max) in [
             ("live_conversion_delay_msec", 0, 1000), ("live_conversion_min_key_length", 1, 20),
-            ("zenz_live_correction_min_key_length", 2, 20), ("zenz_live_correction_right_context_length", 0, 128)
+            ("zenz_live_correction_min_key_length", 2, 20)
         ] {
             try audit.values(key, [min, max])
         }

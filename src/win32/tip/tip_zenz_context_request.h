@@ -21,20 +21,17 @@ namespace tsf {
 // TSF read.
 struct TipZenzContextRequest {
   uint32_t preceding_length = 0;
-  uint32_t following_length = 0;
 
-  bool empty() const {
-    return preceding_length == 0 && following_length == 0;
-  }
+  bool empty() const { return preceding_length == 0; }
 };
 
 // One-shot request state bridging an authoritative TestSendKey result to OnKey.
 //
 // OnTestKey must Reset() before any early return, then UpdateFromOutput() after
-// a successful TestSendKey path. A successful output with 0/0 request lengths
+// a successful TestSendKey path. A successful output with a zero request length
 // is still an authoritative result, so presence is tracked independently from
-// the request values. OnKey consumes the state at entry and can distinguish
-// "server returned 0/0" from "no TestSendKey result was available".
+// the request value. OnKey consumes the state at entry and can distinguish
+// "server returned 0" from "no TestSendKey result was available".
 class TipZenzContextRequestState {
  public:
   void Reset();
@@ -54,30 +51,21 @@ bool ShouldRunZenzContextRequestFallback(
     bool has_test_key_result, bool has_generic_surrounding_text,
     bool in_composition, bool used_legacy_imm32_fallback);
 
-// Marks both optional Zenz-specific surrounding-text fields present-but-empty.
+// Marks the optional Zenz-specific preceding-text field present-but-empty.
 // This prevents server-side Zenz context selection from falling back to the
-// generic Mozc surrounding-text fields when the platform deliberately withholds
-// text from Zenz. Generic preceding/following fields are left untouched.
+// generic Mozc preceding text when the platform deliberately withholds text
+// from Zenz. Generic preceding/following fields are left untouched.
 void SetZenzContextUnavailable(commands::Context* context);
 
-// Conservative per-direction TSF native range budgets. Windows text ranges
-// are backed by UTF-16 text, so one Unicode scalar may occupy two native code
-// units. Keeping the directions separate avoids reading text that Zenz did not
-// request.
-struct TipZenzTsfNativeAcquisitionLengths {
-  size_t preceding = 0;
-  size_t following = 0;
-};
-
-TipZenzTsfNativeAcquisitionLengths GetZenzTsfNativeAcquisitionLengths(
-    const TipZenzContextRequest& request);
+// Conservative TSF native range budget for the preceding text. Windows text
+// ranges are backed by UTF-16 text, so one Unicode scalar may occupy two native
+// code units.
+size_t GetZenzTsfNativePrecedingLength(const TipZenzContextRequest& request);
 
 // Helpers used after converting Windows surrounding text to UTF-8. They count
 // Unicode characters rather than bytes and never split a UTF-8 character.
 bool HasAtLeastZenzContextCharacters(std::string_view text,
                                      size_t character_count);
-std::string TakeLeadingZenzContextCharacters(std::string_view text,
-                                              size_t max_characters);
 std::string TakeTrailingZenzContextCharacters(std::string_view text,
                                                size_t max_characters);
 

@@ -467,13 +467,12 @@ message Config {
   optional string zenz_live_correction_style = 1014 [default = ""];
   optional string zenz_live_correction_settings = 1015 [default = ""];
 
-  // Zenzai v3.2 right-context support. The actual text is taken from
-  // commands::Context::following_text when the client supplies it. Mozcot keeps
-  // this enabled in its product defaults.
-  optional bool use_zenz_live_correction_right_context = 1016
-      [default = true];
-  optional uint32 zenz_live_correction_right_context_length = 1017
-      [default = 6];
+  // use_zenz_live_correction_right_context and
+  // zenz_live_correction_right_context_length: the text after the cursor for
+  // Zenz. Measured, it did not raise the accuracy and made some changes worse.
+  reserved 1016, 1017;
+  reserved "use_zenz_live_correction_right_context",
+      "zenz_live_correction_right_context_length";
 
   //////////////////////////////////////////////////////////////
   //

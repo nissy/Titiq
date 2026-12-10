@@ -1,51 +1,25 @@
 #include "session/zenz_context_assembler.h"
 
+#include <cstddef>
 #include <string>
+
+#include "absl/strings/string_view.h"
 
 namespace mozc {
 namespace session {
 
-ZenzContextAssemblySide ZenzContextAssembler::ToAssemblySide(
-    const ZenzContextSanitizationResult& result) {
-  ZenzContextAssemblySide side;
+ZenzAssembledContext ZenzContextAssembler::Assemble(
+    const absl::string_view preceding_text, const size_t max_chars) const {
+  const ZenzContextSanitizationResult sanitized = sanitizer_.SanitizeForZenz(
+      selector_.SelectLeft(preceding_text, max_chars), max_chars);
 
-  side.prompt_context =
-      result.allowed_for_prompt
-          ? result.sanitized_context
-          : std::string();
-
-  side.context_class = result.context_class;
-  side.allowed_for_prompt = result.allowed_for_prompt;
-  side.allowed_for_learning = result.allowed_for_learning;
-  side.reason = result.reason;
-
-  return side;
-}
-
-ZenzContextAssemblyResult ZenzContextAssembler::Assemble(
-    const ZenzContextAssemblyInput& input) const {
-  ZenzContextAssemblyResult result;
-
-  const std::string selected_left =
-      selector_.SelectLeft(
-          input.preceding_text,
-          input.left_max_chars);
-
-  result.left = ToAssemblySide(
-      sanitizer_.SanitizeForZenz(
-          selected_left,
-          input.left_max_chars));
-
-  const std::string selected_right =
-      selector_.SelectRight(
-          input.following_text,
-          input.right_max_chars);
-
-  result.right = ToAssemblySide(
-      sanitizer_.SanitizeForZenz(
-          selected_right,
-          input.right_max_chars));
-
+  ZenzAssembledContext result;
+  result.prompt_context =
+      sanitized.allowed_for_prompt ? sanitized.sanitized_context : std::string();
+  result.context_class = sanitized.context_class;
+  result.allowed_for_prompt = sanitized.allowed_for_prompt;
+  result.allowed_for_learning = sanitized.allowed_for_learning;
+  result.reason = sanitized.reason;
   return result;
 }
 

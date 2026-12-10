@@ -7,33 +7,23 @@
 namespace mozc {
 namespace session {
 
-// Non-owning raw context selected specifically for Zenz.
+// The text before the cursor that Zenz is given.
 //
-// Extended fields take precedence per side when present.  Presence, rather
-// than non-emptiness, is used so an explicitly empty extended value can
-// suppress generic fallback. This represents either a client-observed
-// structural boundary or a deliberate decision not to expose platform text
-// to Zenz.
-struct ZenzClientContextView {
-  absl::string_view preceding_text;
-  absl::string_view following_text;
-};
-
-ZenzClientContextView GetZenzClientContextView(
-    const commands::Context& context);
-
-// The text before the cursor that Zenz is given: what the client reports
-// (|client_preceding_text|), or, when it reports none, |committed_before|,
-// the text the converter keeps as committed just before.
+// The client's text comes first: Context::zenz_preceding_text when it is
+// present, otherwise the generic Context::preceding_text. Presence, rather
+// than non-emptiness, decides which one is used, so an explicitly empty
+// zenz_preceding_text suppresses the generic text. This represents either a
+// client-observed structural boundary or a deliberate decision not to expose
+// platform text to Zenz.
 //
-// Many applications do not tell an input method what precedes the cursor, or
-// say that nothing does. Mozc then still converts with what it committed
-// itself, and without this Zenz would read the same reading as the start of
-// a text: after a committed 彼, はいしゃです is は医者です for Mozc but
-// 歯医者です for Zenz.
-absl::string_view ResolveZenzPrecedingText(
-    absl::string_view client_preceding_text,
-    absl::string_view committed_before);
+// When the client reports no text, |committed_before|, the text the converter
+// keeps as committed just before, is used. Many applications do not tell an
+// input method what precedes the cursor, or say that nothing does. Mozc then
+// still converts with what it committed itself, and without this Zenz would
+// read the same reading as the start of a text: after a committed 彼,
+// はいしゃです is は医者です for Mozc but 歯医者です for Zenz.
+absl::string_view GetZenzPrecedingText(const commands::Context& context,
+                                       absl::string_view committed_before);
 
 }  // namespace session
 }  // namespace mozc

@@ -26,7 +26,6 @@ final class InputPageParityTest: XCTestCase {
         let store = SettingsStore()
         store.set("use_live_conversion", true)
         store.set("use_zenz_live_correction", true)
-        store.set("use_zenz_live_correction_right_context", true)
         store.set("use_direct_commit", false)
         store.set("auto_conversion_key", futureBit | 4)
         store.set("direct_commit_key", futureBit | 256)
@@ -123,8 +122,7 @@ extension InputPageParityTest {
         let applied = try Data(contentsOf: file)
         XCTAssertNil(MKSettingsFileDifference(before, applied, [
             "use_direct_commit": true,
-            "auto_conversion_key": futureBit | 5, "direct_commit_key": futureBit,
-            "use_zenz_live_correction_right_context": false
+            "auto_conversion_key": futureBit | 5, "direct_commit_key": futureBit
         ]))
         try step("ライブ変換の遅延", by: -1)
         try press("キャンセル")
@@ -140,14 +138,12 @@ extension InputPageParityTest {
         XCTAssertEqual(store.number("live_conversion_delay_msec"), 999)
         try step("ライブ変換の遅延", by: 1)
         XCTAssertFalse(store.dirty)
-        for (name, zeroLabel) in [("ライブ変換の遅延", "即時"), ("Zenz 右文脈長", "使わない")] {
-            let control = try field(name)
-            let previous = control.stringValue
-            try replace(control, "0")
-            XCTAssertTrue(window.makeFirstResponder(nil))
-            XCTAssertEqual(control.stringValue, zeroLabel)
-            try replace(control, previous)
-        }
+        let delay = try field("ライブ変換の遅延")
+        let previous = delay.stringValue
+        try replace(delay, "0")
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        XCTAssertEqual(delay.stringValue, "即時")
+        try replace(delay, previous)
         XCTAssertFalse(store.dirty)
         let profile = try field("プロファイル")
         XCTAssertEqual(profile.stringValue, visible)
@@ -184,8 +180,6 @@ extension InputPageParityTest {
         XCTAssertTrue(store.bool("use_direct_commit"))
         XCTAssertTrue(minLength.isEnabled)
         XCTAssertEqual(try element("show_candidate_window_on_initial_conversion").isAccessibilityEnabled?(), false)
-        try press("use_zenz_live_correction_right_context")
-        XCTAssertFalse(try field("Zenz 右文脈長").isEnabled)
         let unknown = try element("character_form.0.preedit_character_form")
         let selected = (unknown as? NSObject)?.perform(NSSelectorFromString("accessibilityValue"))
         XCTAssertEqual(selected?.takeUnretainedValue() as? String, "不明")

@@ -457,13 +457,6 @@ ConfigDialog::ConfigDialog()
   zenzLiveCorrectionStyleLineEdit->setMaxLength(128);
   zenzLiveCorrectionSettingsLineEdit->setMaxLength(128);
 
-  zenzLiveCorrectionRightContextLengthSpinBox->setRange(0, 128);
-  zenzLiveCorrectionRightContextLengthSpinBox->setSingleStep(1);
-  zenzLiveCorrectionRightContextLengthSpinBox->setSuffix(
-      QString::fromUtf8(" 文字"));
-  zenzLiveCorrectionRightContextLengthSpinBox->setSpecialValueText(
-      QString::fromUtf8("使わない"));
-
   punctuationsSettingComboBox->addItem(QString::fromUtf8("、。"));
   punctuationsSettingComboBox->addItem(QString::fromUtf8("，．"));
   punctuationsSettingComboBox->addItem(QString::fromUtf8("、．"));
@@ -681,9 +674,6 @@ ConfigDialog::ConfigDialog()
                    SLOT(SelectLiveConversionSetting(int)));
   QObject::connect(zenzLiveCorrectionCheckBox, SIGNAL(stateChanged(int)), this,
                    SLOT(SelectZenzLiveCorrectionSetting(int)));
-  QObject::connect(zenzLiveCorrectionRightContextCheckBox,
-                   SIGNAL(stateChanged(int)), this,
-                   SLOT(SelectZenzRightContextSetting(int)));
   QObject::connect(useAutoConversion, SIGNAL(stateChanged(int)), this,
                    SLOT(SelectAutoConversionSetting(int)));
   QObject::connect(useDirectCommit, SIGNAL(stateChanged(int)), this,
@@ -1243,7 +1233,6 @@ constexpr uint32_t kMaxLiveConversionMinKeyLength = 20;
 constexpr uint32_t kDefaultZenzLiveCorrectionMinKeyLength = 2;
 constexpr uint32_t kMinZenzLiveCorrectionMinKeyLength = 2;
 constexpr uint32_t kMaxZenzLiveCorrectionMinKeyLength = 20;
-constexpr uint32_t kMaxZenzLiveCorrectionRightContextLength = 128;
 
 constexpr uint32_t kDefaultInputPreeditTextColor = 0xff5000;
 constexpr uint32_t kDefaultInputPreeditBackgroundColor = 0xffffcc;
@@ -5631,16 +5620,6 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
   zenzLiveCorrectionSettingsLineEdit->setText(
       ToQString(config.zenz_live_correction_settings()));
 
-  SET_CHECKBOX(zenzLiveCorrectionRightContextCheckBox,
-               use_zenz_live_correction_right_context);
-  const uint32_t zenz_live_correction_right_context_length =
-      config.zenz_live_correction_right_context_length();
-  zenzLiveCorrectionRightContextLengthSpinBox->setValue(
-      static_cast<int>(
-          std::clamp(zenz_live_correction_right_context_length,
-                     0u,
-                     kMaxZenzLiveCorrectionRightContextLength)));
-
   SelectZenzLiveCorrectionSetting(
       static_cast<int>(zenzLiveCorrectionCheckBox->isChecked()));
 
@@ -6037,11 +6016,6 @@ void ConfigDialog::WriteControls(config::Config* config) const {
       zenzLiveCorrectionStyleLineEdit->text().toUtf8().constData());
   config->set_zenz_live_correction_settings(
       zenzLiveCorrectionSettingsLineEdit->text().toUtf8().constData());
-  GET_CHECKBOX(zenzLiveCorrectionRightContextCheckBox,
-               use_zenz_live_correction_right_context);
-  config->set_zenz_live_correction_right_context_length(
-      static_cast<uint32_t>(
-          zenzLiveCorrectionRightContextLengthSpinBox->value()));
 
   GET_CHECKBOX(useAutoConversion, use_auto_conversion);
   GET_CHECKBOX(useDirectCommit, use_direct_commit);
@@ -8462,17 +8436,8 @@ void ConfigDialog::SelectZenzLiveCorrectionSetting(int state) {
 
   zenzLiveCorrectionMinKeyLengthLabel->setEnabled(enabled);
   zenzLiveCorrectionMinKeyLengthSpinBox->setEnabled(enabled);
-  // Condition fields and right context also apply to the check on Space with
-  // live conversion off.  Keep them editable with live conversion off.
-  SelectZenzRightContextSetting(
-      static_cast<int>(zenzLiveCorrectionRightContextCheckBox->isChecked()));
-}
-
-void ConfigDialog::SelectZenzRightContextSetting(int state) {
-  const bool enabled = static_cast<bool>(state);
-
-  zenzLiveCorrectionRightContextLengthLabel->setEnabled(enabled);
-  zenzLiveCorrectionRightContextLengthSpinBox->setEnabled(enabled);
+  // Condition fields also apply to the check on Space with live conversion
+  // off.  Keep them editable with live conversion off.
 }
 
 void ConfigDialog::SelectAutoConversionSetting(int state) {

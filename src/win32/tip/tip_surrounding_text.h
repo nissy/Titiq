@@ -81,14 +81,14 @@ class TipSurroundingText {
   static bool Get(TipTextService* text_service, ITfContext* context,
                   TipSurroundingTextInfo* info);
 
-  // Retrieves only the TSF surrounding-text directions requested by Zenz.
-  // Unlike Get(), this method does not read selected text and does not fall
-  // back to the legacy IMM32 document-feed path. The two native UTF-16 range
-  // budgets are independent so an unrequested direction is not read.
-  static bool GetForZenzContext(
-      TipTextService* text_service, ITfContext* context,
-      size_t max_preceding_length, size_t max_following_length,
-      TipSurroundingTextInfo* info);
+  // Retrieves only the TSF text before the selection requested by Zenz.
+  // Unlike Get(), this method does not read selected or following text and
+  // does not fall back to the legacy IMM32 document-feed path.
+  // |max_preceding_length| is a native UTF-16 range budget.
+  static bool GetForZenzContext(TipTextService* text_service,
+                                ITfContext* context,
+                                size_t max_preceding_length,
+                                TipSurroundingTextInfo* info);
 
   // A variant of TipSurroundingText::Get. One difference is that this method
   // moves the anchor position of the selection at the end of the range.

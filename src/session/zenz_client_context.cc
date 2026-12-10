@@ -1,30 +1,19 @@
 #include "session/zenz_client_context.h"
 
+#include "absl/strings/string_view.h"
+#include "protocol/commands.pb.h"
+
 namespace mozc {
 namespace session {
 
-ZenzClientContextView GetZenzClientContextView(
-    const commands::Context& context) {
-  ZenzClientContextView result;
-
-  result.preceding_text =
+absl::string_view GetZenzPrecedingText(
+    const commands::Context& context,
+    const absl::string_view committed_before) {
+  const absl::string_view client_text =
       context.has_zenz_preceding_text()
           ? absl::string_view(context.zenz_preceding_text())
           : absl::string_view(context.preceding_text());
-
-  result.following_text =
-      context.has_zenz_following_text()
-          ? absl::string_view(context.zenz_following_text())
-          : absl::string_view(context.following_text());
-
-  return result;
-}
-
-absl::string_view ResolveZenzPrecedingText(
-    const absl::string_view client_preceding_text,
-    const absl::string_view committed_before) {
-  return client_preceding_text.empty() ? committed_before
-                                       : client_preceding_text;
+  return client_text.empty() ? committed_before : client_text;
 }
 
 }  // namespace session

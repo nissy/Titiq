@@ -11,7 +11,6 @@ namespace session {
 
 struct ZenzPromptOptions {
   std::string left_context;
-  std::string right_context;
   std::string profile;
   std::string topic;
   std::string style;
