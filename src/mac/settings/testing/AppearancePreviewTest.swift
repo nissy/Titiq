@@ -45,6 +45,7 @@ final class AppearancePreviewTest: XCTestCase {
         store = SettingsStore()
         XCTAssertTrue(store.loaded)
         store.set("use_live_conversion", true)
+        // The test session starts with Zenz off; the IME always has it on.
         store.set("use_zenz_live_correction", true)
         store.set("use_spelling_correction", true)
         store.set("selection_shortcut", 1)
@@ -115,11 +116,7 @@ final class AppearancePreviewTest: XCTestCase {
         XCTAssertEqual(visible("MozcotStatusView").count, 1)
         let all = try picture()
 
-        // The state tag is part of Zenz correction, which needs live conversion.
-        store.set("use_zenz_live_correction", false)
-        update()
-        XCTAssertTrue(visible("MozcotStatusView").isEmpty)
-        store.set("use_zenz_live_correction", true)
+        // The state tag is part of Zenz correction while typing: it needs live conversion.
         store.set("use_live_conversion", false)
         update()
         XCTAssertTrue(visible("MozcotStatusView").isEmpty)

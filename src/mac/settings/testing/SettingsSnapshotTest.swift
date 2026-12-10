@@ -81,9 +81,8 @@ final class SettingsSnapshotTest: XCTestCase {
         store.set(PanelAppearance.font, "Hiragino Mincho ProN")
         show(store, dark: true)
         try write("appearance_dark_window_mincho", to: outputs)
-        // Features off: no state tag, no correction, no number keys.
+        // Features off: no correction, no number keys.
         store.set(PanelAppearance.font, "")
-        store.set("use_zenz_live_correction", false)
         store.set("use_spelling_correction", false)
         store.set("selection_shortcut", 0)
         show(store, dark: false)

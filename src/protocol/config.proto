@@ -411,8 +411,12 @@ message Config {
   // Use Zenz's correction: Zenz checks Mozc's conversion and fixes it along
   // Mozc's own paths (session/zenz_verify_fixer.h), in the live conversion
   // text, or on Space when live conversion is off.
-  // Mozcot enables this by default in ConfigHandler.
-  optional bool use_zenz_live_correction = 1003 [default = false];
+  // It is always on for the user: Mozcot enables it in ConfigHandler, no
+  // setting shows it, and where Zenz cannot answer, Mozc's conversion stays.
+  // Only the tools that measure Mozc without Zenz turn it off. It was field
+  // 1003, which the settings could turn off: such a value is no longer read.
+  optional bool use_zenz_live_correction = 1095 [default = false];
+  reserved 1003;
 
   // use_zenz_verify_correction: a development switch for the check, now what
   // use_zenz_live_correction does.

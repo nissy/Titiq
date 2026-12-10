@@ -8,8 +8,7 @@ struct ZenzPage: View {
     @ObservedObject var store: SettingsStore
     private var rows: InputRows { InputRows(store: store) }
     private var live: Bool { store.bool("use_live_conversion") }
-    private var zenz: Bool { store.bool("use_zenz_live_correction") }
-    private var continuation: Bool { zenz && store.bool("use_zenz_continuation_prediction") }
+    private var continuation: Bool { store.bool("use_zenz_continuation_prediction") }
 
     // The input method asks macOS for the permission itself: only then is it
     // listed under Accessibility. The name is kMozcContinuationKeyAccessRequest
@@ -26,18 +25,15 @@ struct ZenzPage: View {
 
     var body: some View {
         Card("Zenz 補正") {
-            rows.toggle("Zenz 補正を有効にする", "use_zenz_live_correction")
             if live {
                 Note("入力しながら Zenz が文脈に合わせて確かめ、確かなところだけ直します。スペースで Mozc の変換に戻せます。オンの間、入力パネルの読みの右に変換の状態を出します。")
             } else {
                 Note("スペースで変換すると、Zenz が文脈に合わせて確かめてから出します。直した変換を戻すには、候補から Mozc の変換を選びます。")
             }
-            Details("zenz") { tuning.disabled(!zenz) }
+            Details("zenz") { tuning }
         }
         Card("続きの予測") {
             rows.toggle("確定後に文の続きを予測して出す（Tab か → で入力）", "use_zenz_continuation_prediction")
-                .disabled(!zenz)
-            if !zenz { Note("Zenz 補正がオフのため使えません。") }
             Group {
                 SettingRow("Tab を渡さないアプリ（Zed、ターミナルなど）でも Tab で入力する") {
                     Button("許可を設定…", action: requestContinuationKeyAccess)

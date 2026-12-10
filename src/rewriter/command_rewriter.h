@@ -62,9 +62,6 @@ class CommandRewriter : public RewriterInterface {
   void InsertLiveConversionToggleCommand(
       const config::Config& config, Segment* segment,
       const converter::Candidate& reference, size_t insert_pos) const;
-  void InsertZenzLiveCorrectionToggleCommand(
-      const config::Config& config, Segment* segment,
-      const converter::Candidate& reference, size_t insert_pos) const;
 };
 
 }  // namespace mozc
