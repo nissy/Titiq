@@ -515,9 +515,18 @@ bool LlamaVerifier::ShortenPrompt(std::string_view prompt, size_t level,
   return conditions == 0;
 }
 
+LlamaVerifier::PromptCut LlamaVerifier::CutAtLevel(std::string_view prompt,
+                                                   const size_t level) {
+  const size_t context_levels = ContextLevels(prompt);
+  PromptCut cut;
+  cut.context_steps = std::min(level, context_levels);
+  cut.conditions = level > context_levels ? level - context_levels : 0;
+  return cut;
+}
+
 bool LlamaVerifier::TokenizeToFit(std::string_view prompt,
                                   const size_t reserved,
-                                  std::vector<int32_t>* tokens,
+                                  std::vector<int32_t>* tokens, PromptCut* cut,
                                   std::string* error) const {
   const size_t window = static_cast<size_t>(options_.context_size);
   return FitPrompt(
@@ -525,14 +534,17 @@ bool LlamaVerifier::TokenizeToFit(std::string_view prompt,
       [this](std::string_view text, std::vector<int32_t>* out) {
         return Tokenize(text, true, out) && !out->empty();
       },
-      tokens, error);
+      tokens, error, cut);
 }
 
 bool LlamaVerifier::FitPrompt(
     std::string_view prompt, const size_t budget,
     const std::function<bool(std::string_view, std::vector<int32_t>*)>&
         tokenize,
-    std::vector<int32_t>* tokens, std::string* error) {
+    std::vector<int32_t>* tokens, std::string* error, PromptCut* cut) {
+  if (cut != nullptr) {
+    *cut = PromptCut();
+  }
   std::string shortened;
   bool failed = false;
   // Whether the prompt at `level` fits; its tokens in `out`.
@@ -579,6 +591,9 @@ bool LlamaVerifier::FitPrompt(
     *error = "verifier_tokenize_failed";
     return false;
   }
+  if (cut != nullptr) {
+    *cut = CutAtLevel(prompt, high);
+  }
   return true;
 }
 
@@ -602,7 +617,9 @@ bool LlamaVerifier::Verify(std::string_view prompt, std::string_view target,
   }
   // The text before the reading gives way to the sentence: it is shortened
   // from its start until the prompt and the sentence fit in the window.
-  if (!TokenizeToFit(prompt, target_tokens.size(), &prompt_tokens, error)) {
+  PromptCut cut;
+  if (!TokenizeToFit(prompt, target_tokens.size(), &prompt_tokens, &cut,
+                     error)) {
     return false;
   }
   std::vector<int32_t> all = prompt_tokens;
@@ -633,6 +650,8 @@ bool LlamaVerifier::Verify(std::string_view prompt, std::string_view target,
     stats->target_tokens = static_cast<int>(target_tokens.size());
     stats->reused_tokens = static_cast<int>(reused);
     stats->gpu = on_gpu_;
+    stats->context_steps_dropped = static_cast<int>(cut.context_steps);
+    stats->conditions_dropped = static_cast<int>(cut.conditions);
     stats->decode_usec =
         std::chrono::duration_cast<std::chrono::microseconds>(decoded - began)
             .count();
@@ -652,7 +671,8 @@ bool LlamaVerifier::Generate(std::string_view prompt, int max_tokens,
   }
   std::vector<int32_t> all;
   // Room is kept for at least one written token.
-  if (!TokenizeToFit(prompt, 1, &all, error)) {
+  PromptCut cut;
+  if (!TokenizeToFit(prompt, 1, &all, &cut, error)) {
     return false;
   }
   const size_t prompt_size = all.size();
@@ -697,6 +717,8 @@ bool LlamaVerifier::Generate(std::string_view prompt, int max_tokens,
     stats->prompt_tokens = static_cast<int>(prompt_size);
     stats->target_tokens = static_cast<int>(all.size() - prompt_size);
     stats->gpu = on_gpu_;
+    stats->context_steps_dropped = static_cast<int>(cut.context_steps);
+    stats->conditions_dropped = static_cast<int>(cut.conditions);
     stats->decode_usec = std::chrono::duration_cast<std::chrono::microseconds>(
                              std::chrono::steady_clock::now() - began)
                              .count();
@@ -709,6 +731,14 @@ bool LlamaVerifier::Generate(std::string_view prompt, int max_tokens,
 }
 
 namespace {
+
+// The answer's figures for what of the prompt gave way to fit the window
+// (zenz_wire_protocol.h): context steps trimmed, conditions left out.
+std::string PromptCutStats(const LlamaVerifierStats& stats) {
+  return " context_steps_dropped=" +
+         std::to_string(stats.context_steps_dropped) +
+         " conditions_dropped=" + std::to_string(stats.conditions_dropped);
+}
 
 // Whether the client closed the connection: it gave up on the request (a
 // newer check replaced it).
@@ -826,7 +856,8 @@ PosixZenzBackend CreateLlamaVerifyBackend(
                        std::to_string(stats.prompt_tokens) +
                        " tokens=" + std::to_string(stats.target_tokens) +
                        " decode_us=" + std::to_string(stats.decode_usec) +
-                       (stats.gpu ? " device=gpu" : " device=cpu");
+                       (stats.gpu ? " device=gpu" : " device=cpu") +
+                       PromptCutStats(stats);
       return response;
     }
     std::vector<::mozc::zenz::ZenzTokenInfo> tokens;
@@ -846,7 +877,8 @@ PosixZenzBackend CreateLlamaVerifyBackend(
                      " target_tokens=" + std::to_string(stats.target_tokens) +
                      " reused=" + std::to_string(stats.reused_tokens) +
                      " decode_us=" + std::to_string(stats.decode_usec) +
-                     (stats.gpu ? " device=gpu" : " device=cpu");
+                     (stats.gpu ? " device=gpu" : " device=cpu") +
+                     PromptCutStats(stats);
     return response;
   };
 }

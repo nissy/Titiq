@@ -116,10 +116,15 @@ TEST(LlamaVerifierFitTest, ConditionsGiveWayAfterTheContext) {
                              Repeat("カタガコル", 192) + kOutput;
   std::vector<int32_t> tokens;
   std::string error;
+  LlamaVerifier::PromptCut cut;
   // 248 tokens of sentence in a 512-token window.
   ASSERT_TRUE(LlamaVerifier::FitPrompt(prompt, 512 - 248, CharTokens, &tokens,
-                                       &error))
+                                       &error, &cut))
       << error;
+  // What gave way is told: the whole context (100 characters, 2 steps) and
+  // three conditions.
+  EXPECT_EQ(cut.context_steps, 2);
+  EXPECT_EQ(cut.conditions, 3);
   EXPECT_LE(tokens.size(), 512 - 248);
   // The fewest left out, in their order: settings, style and profile go,
   // the topic stays.
@@ -133,6 +138,12 @@ TEST(LlamaVerifierFitTest, ConditionsGiveWayAfterTheContext) {
   EXPECT_FALSE(LlamaVerifier::FitPrompt(prompt, 190, CharTokens, &tokens,
                                         &error));
   EXPECT_EQ(error, "verifier_too_long");
+
+  // A prompt that fits as it is: nothing gave way.
+  ASSERT_TRUE(LlamaVerifier::FitPrompt(prompt, 4096, CharTokens, &tokens,
+                                       &error, &cut));
+  EXPECT_EQ(cut.context_steps, 0);
+  EXPECT_EQ(cut.conditions, 0);
 }
 
 // As the reading grows a key at a time past the window, what is kept of the
@@ -307,6 +318,9 @@ TEST_P(LlamaVerifierTest, LongConditionsGiveWayToTheSentence) {
                               &got, &stats, &error))
       << error;
   EXPECT_EQ(stats.target_tokens, got.size() - 1);
+  // The answer tells that the context and conditions gave way.
+  EXPECT_GT(stats.context_steps_dropped, 0);
+  EXPECT_GT(stats.conditions_dropped, 0);
 }
 
 // Typing on past the window: the shortened context stays the same from key to

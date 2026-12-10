@@ -33,6 +33,14 @@ inline constexpr uint32_t kZenzWireMaxTokenInfoBytes = 256 * 1024;
 // sentence, whose logprob is that of the end of text. An empty sentence asks
 // only for that last entry. Only a scorer that runs
 // the model in its own process answers it; others answer with an error.
+//
+// An answer's figures travel in its debug text, never the user's text, as
+// space-separated name=value pairs after a word naming the request
+// ("verify ..." or "generate ..."). A client ignores the names it does not
+// know, so figures are added without a version change. Among them:
+// context_steps_dropped and conditions_dropped, how much of the prompt gave
+// way to fit the model's window (steps of the text before the reading, and
+// conditions left out whole: settings, style, profile, topic in that order).
 inline constexpr uint16_t kZenzWireVersionVerify = 3;
 inline constexpr uint32_t kZenzWireMaxVerifyTargetBytes = 4096;
 inline constexpr uint16_t kZenzWireKindRequest = 1;

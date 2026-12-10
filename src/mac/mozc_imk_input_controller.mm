@@ -1579,10 +1579,19 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     precedingRange =
         NSMakeRange(selectedRange.location - kMaxSurroundingLength, kMaxSurroundingLength);
   }
-  NSString *precedingString = [[client attributedSubstringFromRange:precedingRange] string];
-  if (precedingString) {
-    context->set_preceding_text([precedingString UTF8String]);
-    DLOG(INFO) << "preceding_text: \"" << context->preceding_text() << "\"";
+  // As the Zenz reader: a client that throws gives no context.
+  @try {
+    NSString *precedingString = [[client attributedSubstringFromRange:precedingRange] string];
+    const char *utf8 = precedingString == nil ? nullptr : [precedingString UTF8String];
+    if (utf8 != nullptr) {
+      context->set_preceding_text(utf8);
+      DLOG(INFO) << "preceding_text: \"" << context->preceding_text() << "\"";
+    }
+  } @catch (NSException *exception) {
+    LOG(ERROR) << "Exception while acquiring surrounding context from ["
+               << clientBundle_ << "]: " << [[exception reason] UTF8String];
+    context->clear_preceding_text();
+    return false;
   }
   return true;
 }
