@@ -50,7 +50,6 @@ load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_cc//cc:objc_library.bzl", "objc_library")
 load(
     "//:config.bzl",
-    "BAZEL_TOOLS_PREFIX",
     "BRANDING",
     "MACOS_BUNDLE_ID_PREFIX",
     "MACOS_MIN_OS_VER",
@@ -60,9 +59,8 @@ load("//bazel:stubs.bzl", "pytype_strict_binary", "pytype_strict_library", "regi
 
 # Tags aliases for build filtering.
 MOZC_TAGS = struct(
-    ANDROID_ONLY = ["nolinux", "nomac"],
-    LINUX_ONLY = ["noandroid", "nomac"],
-    MAC_ONLY = ["noandroid", "nolinux"],
+    ANDROID_ONLY = ["nomac"],
+    MAC_ONLY = ["noandroid"],
 )
 
 def _copts_unsigned_char():
@@ -232,7 +230,7 @@ def mozc_objc_library(
             "@platforms//os:ios": [],
             "//conditions:default": ["@platforms//:incompatible"],
         }),
-        tags = tags + ["noandroid", "nolinux"],
+        tags = tags + ["noandroid"],
         **kwargs
     )
 
@@ -397,38 +395,31 @@ def mozc_select(
         apple = None,
         ios = None,
         chromiumos = None,
-        linux = None,
         macos = None,
         oss_android = None,
-        oss_linux = None,
         oss_macos = None,
         prod = None,
-        prod_linux = None,
         prod_macos = None,
         wasm = None):
     """select wrapper for target os selection.
 
     The priority of value checking:
       android: android > client > default
-      ios,chromiumos,wasm,linux: same with android.
-      oss_linux: oss_linux > oss > linux > client > default
+      ios,chromiumos,wasm: same with android.
 
     Args:
       default: default fallback value.
-      client: default value for android, ios, chromiumos, wasm and oss_linux.
+      client: default value for android, ios, chromiumos and wasm.
         If client is not specified, default is used.
       oss: default value for OSS build.
         If oss or specific platform is not specified, client is used.
       android: value for Android build.
       ios: value for iOS build.
       chromiumos: value for ChromeOS build.
-      linux: value for Linux build.
       macos: value for macOS build.
       oss_android: value for OSS Android build.
-      oss_linux: value for OSS Linux build.
       oss_macos: value for OSS macOS build.
       prod: value for prod build.
-      prod_linux: value for prod Linux build.
       prod_macos: value for prod macOS build.
       wasm: value for wasm build.
 
@@ -440,12 +431,9 @@ def mozc_select(
         "//bazel/cc_target_os:apple": _get_value([ios, apple, client, default]),
         "//bazel/cc_target_os:chromiumos": _get_value([chromiumos, client, default]),
         "//bazel/cc_target_os:darwin": _get_value([macos, apple, client, default]),
-        "//bazel/cc_target_os:wasm": _get_value([wasm, linux, client, default]),
-        "//bazel/cc_target_os:linux": _get_value([linux, client, default]),
+        "//bazel/cc_target_os:wasm": _get_value([wasm, client, default]),
         "//bazel/cc_target_os:oss_android": _get_value([oss_android, oss, android, client, default]),
-        "//bazel/cc_target_os:oss_linux": _get_value([oss_linux, oss, linux, client, default]),
         "//bazel/cc_target_os:oss_macos": _get_value([oss_macos, oss, macos, apple, client, default]),
-        "//bazel/cc_target_os:prod_linux": _get_value([prod_linux, prod, oss_linux, oss, linux, client, default]),
         "//bazel/cc_target_os:prod_macos": _get_value([prod_macos, prod, oss_macos, oss, macos, apple, client, default]),
         "//conditions:default": default,
     })

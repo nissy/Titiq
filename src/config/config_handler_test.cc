@@ -1445,8 +1445,7 @@ TEST_F(ConfigHandlerTest, LoadTestConfig) {
   // TODO(yukawa): Generate test data automatically so that we can keep
   //     the compatibility among variety of config files.
   // TODO(yukawa): Enumerate test data in the directory automatically.
-  constexpr std::array<absl::string_view, 2> kDataFiles = {
-      "linux_config1.db",
+  constexpr std::array<absl::string_view, 1> kDataFiles = {
       "mac_config1.db",
   };
 

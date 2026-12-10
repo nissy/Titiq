@@ -37,12 +37,6 @@ load(
     "mozc_select",
     "mozc_select_release_channel",
 )
-load(
-    "//:config.bzl",
-    "LINUX_MOZC_BROWSER_COMMAND",
-    "LINUX_MOZC_DOCUMENT_DIR",
-    "LINUX_MOZC_SERVER_DIR",
-)
 load("//bazel:run_build_tool.bzl", "mozc_run_build_tool")
 load("//build_tools:embed_file.bzl", "mozc_embed_file")
 
@@ -67,7 +61,6 @@ mozc_cc_library(
             "@com_google_absl//absl/flags:parse",
         ],
         default = ["//base"],
-        linux = ["//base"],
         oss = [
             ":file_util",
             "@com_google_absl//absl/flags:parse",
@@ -491,12 +484,6 @@ mozc_cc_library(
     # Solve it and make them independent libraries.
     srcs = ["system_util.cc"],
     hdrs = ["system_util.h"],
-    local_defines = mozc_select(
-        linux = [
-            'MOZC_DOCUMENT_DIR=\\"' + LINUX_MOZC_DOCUMENT_DIR + '\\"',
-            'MOZC_SERVER_DIR=\\"' + LINUX_MOZC_SERVER_DIR + '\\"',
-        ],
-    ),
     deps = [
         ":const",
         ":environ",
@@ -563,9 +550,6 @@ mozc_cc_library(
     name = "process",
     srcs = ["process.cc"],
     hdrs = ["process.h"],
-    local_defines = [
-        'MOZC_BROWSER_COMMAND=\\"' + LINUX_MOZC_BROWSER_COMMAND + '\\"',
-    ],
     visibility = ["//:__subpackages__"],
     deps = [
         ":file_util",
@@ -702,7 +686,6 @@ mozc_run_build_tool(
                android = ["--target_platform=Android"],
                chromiumos = ["--target_platform=ChromeOS"],
                default = ["--target_platform="],
-               linux = ["--target_platform=Linux"],
                macos = ["--target_platform=Mac"],
                wasm = ["--target_platform=Wasm"],
            ) + mozc_select_release_channel(

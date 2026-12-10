@@ -1,13 +1,7 @@
-## If target platform is not specified, linux or macos will be used
-## considering the host platform.
+## If target platform is not specified, macos will be used on macOS hosts.
 common --enable_platform_specific_config
 
 ## Target platforms
-common:linux          --config=linux_env --define TARGET=oss_linux
-common:oss_linux      --noenable_platform_specific_config --config=linux_env --define TARGET=oss_linux
-common:prod_linux     --noenable_platform_specific_config --config=linux_env --define TARGET=prod_linux
-common:prod_linux_dev --noenable_platform_specific_config --config=linux_env --define TARGET=prod_linux --config=dev_channel
-
 common:macos          --config=macos_env --define TARGET=oss_macos
 common:oss_macos      --noenable_platform_specific_config --config=macos_env --define TARGET=oss_macos
 common:prod_macos     --noenable_platform_specific_config --config=macos_env --define TARGET=prod_macos
@@ -26,7 +20,6 @@ build:release_build --compilation_mode=opt
 build:release_build --copt=-DABSL_MIN_LOG_LEVEL=100
 
 ## Compiler options
-common:linux_env   --config=compiler_gcc_like
 common:android_env --config=compiler_gcc_like
 common:macos_env   --config=compiler_gcc_like
 
@@ -41,10 +34,6 @@ build:compiler_gcc_like  --per_file_copt="external/.*@-w" --host_per_file_copt="
 # Placeholder for non-build configurations (e.g. `bazel mod`).
 # `--announce_rc=false` practically works as no-op. Explicit command line flag can override it.
 common:compiler_gcc_like --announce_rc=false
-
-## Linux specific options
-build:linux_env --build_tag_filters=-nolinux --copt "-fPIC"
-test:linux_env   --test_tag_filters=-nolinux
 
 ## macOS specific options
 build:macos_env --build_tag_filters=-nomac --objccopt "-fsigned-char"

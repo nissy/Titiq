@@ -182,21 +182,6 @@ use_repo(android_ndk_repository_extension, "androidndk")
 
 register_toolchains("@androidndk//:all")
 
-pkg_config_repository = use_repo_rule(
-    "@//bazel:pkg_config_repository.bzl",
-    "pkg_config_repository",
-)
-
-# iBus
-pkg_config_repository(
-    name = "ibus",
-    packages = [
-        "glib-2.0",
-        "gobject-2.0",
-        "ibus-1.0",
-    ],
-)
-
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 
 # Material icons

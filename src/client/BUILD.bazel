@@ -83,7 +83,6 @@ mozc_cc_library(
         "client.h",
     ],
     local_defines = mozc_select(
-        linux = ["MOZC_USE_SVS_JAPANESE"],
         oss = ["MOZC_USE_SVS_JAPANESE"],
     ),
     visibility = [
