@@ -420,6 +420,15 @@ class Session {
   // What the last commit did to the turned-down changes, for its Undo.
   std::vector<engine::ZenzChange> zenz_rejections_added_;
   std::vector<engine::ZenzChange> zenz_rejections_removed_;
+  // The changes waiting for a commit, as they were just before a partial
+  // commit (kept by KeepZenzTurnDownBeforePartialCommit()), and, once that
+  // commit is made, for its Undo, which brings the whole conversion back.
+  struct ZenzTurnDownCandidates {
+    std::optional<ZenzRejectionCandidate> reverted;
+    std::vector<ZenzRejectionCandidate> withheld;
+  };
+  std::optional<ZenzTurnDownCandidates> zenz_turn_down_before_commit_;
+  std::optional<ZenzTurnDownCandidates> zenz_turn_down_for_undo_;
   // The selected segments just before a commit from the conversion, while a
   // turn-down waits for the commit.
   std::vector<engine::ZenzSegment> zenz_commit_segments_;
@@ -799,6 +808,9 @@ class Session {
   // Keeps the selected segments for UpdateZenzRejections() before a commit
   // from the conversion.
   void KeepZenzCommitSegments();
+  // Keeps the changes waiting for a commit before a partial commit, so that
+  // its Undo puts them back with the whole conversion.
+  void KeepZenzTurnDownBeforePartialCommit();
   // Zenz's visible live fix becomes the conversion: committing Mozc's words
   // back in its segments turns those changes down, as after Space's check.
   void KeepZenzLiveFixForTurnDown();

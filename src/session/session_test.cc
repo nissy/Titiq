@@ -20316,7 +20316,74 @@ TEST_F(SessionTest, ZenzFixTurnedDownBySegment) {
     EXPECT_TRUE(command.output().has_deletion_range());
     EXPECT_FALSE(store.Contains(kKataChange));
     EXPECT_FALSE(store.Contains(kHasiChange));
+    // Undo of a partial commit brings back the whole conversion and what
+    // waits for its commit; after a full commit nothing waits.
+    EXPECT_EQ(session_peer.zenz_rejection_reverted_().has_value(),
+              c.commit_first_segment_only);
   }
+  store.Clear();
+}
+
+// Undo of a partial commit brings Zenz's fix in the whole conversion back:
+// putting Mozc's word back and committing then turns that change down.
+TEST_F(SessionTest, ZenzFixTurnedDownAfterUndoOfAPartialCommit) {
+  engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
+  store.Clear();
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SetCustomKeymapForSession(kSegmentKeymap, &session);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config config = session.context().GetConfig();
+  config.set_use_live_conversion(false);
+  session.SetConfig(config);
+  commands::Capability capability;
+  capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+  session.set_client_capability(capability);
+
+  commands::Command command;
+  InsertCharacterChars("katagahasi", &session, &command);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(KatagaHasi()), Return(true)));
+  ExpectCommitsOfSegments(converter.get());
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  EXPECT_PREEDIT("肩が箸", command);
+  session_peer.zenz_rejection_reverted_().emplace();
+  session_peer.zenz_rejection_reverted_()->value = "方が橋";
+  session_peer.zenz_rejection_reverted_()->changes = KatagaHasiChanges();
+
+  command.Clear();
+  ASSERT_TRUE(SendKey("Shift Down", &session, &command));
+  EXPECT_RESULT("肩が", command);
+  command.Clear();
+  SetSendCommandCommand(commands::SessionCommand::UNDO, &command);
+  ASSERT_TRUE(session.SendCommand(&command));
+  EXPECT_TRUE(command.output().has_deletion_range());
+  ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
+  EXPECT_PREEDIT("肩が箸", command);
+  ASSERT_TRUE(session_peer.zenz_rejection_reverted_().has_value());
+  EXPECT_EQ(session_peer.zenz_rejection_reverted_()->value, "方が橋");
+
+  // 橋 is put back; 肩 stays.
+  command.Clear();
+  ASSERT_TRUE(SendKey("Right", &session, &command));
+  command.Clear();
+  ASSERT_TRUE(SendKey("Space", &session, &command));
+  command.Clear();
+  ASSERT_TRUE(SendKey("Enter", &session, &command));
+  EXPECT_RESULT("肩が橋", command);
+  EXPECT_FALSE(store.Contains(kKataChange));
+  EXPECT_TRUE(store.Contains(kHasiChange));
+
+  // Undo of that full commit takes the turn-down back and leaves nothing
+  // waiting, as before.
+  command.Clear();
+  SetSendCommandCommand(commands::SessionCommand::UNDO, &command);
+  ASSERT_TRUE(session.SendCommand(&command));
+  EXPECT_FALSE(store.Contains(kHasiChange));
+  EXPECT_FALSE(session_peer.zenz_rejection_reverted_().has_value());
   store.Clear();
 }
 
