@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cerrno>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -12,6 +13,10 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/types.h>
 
 #include "ggml-backend.h"
 #include "llama.h"
@@ -192,6 +197,7 @@ bool LlamaVerifier::LoadOn(bool gpu, std::string* error) {
     return false;
   }
   on_gpu_ = gpu;
+  llama_set_abort_callback(context_, &LlamaVerifier::Abort, this);
   const llama_vocab* vocab = llama_model_get_vocab(model_);
   n_vocab_ = llama_vocab_n_tokens(vocab);
   // The text can end with any end-of-generation token (this model's EOS is
@@ -297,8 +303,17 @@ void LlamaVerifier::Describe(const float* row, int32_t own,
   }
 }
 
+bool LlamaVerifier::Abort(void* verifier) {
+  const LlamaVerifier* self = static_cast<const LlamaVerifier*>(verifier);
+  return self->stop_ && self->stop_();
+}
+
 bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
                            size_t* reused, std::string* error) {
+  if (stop_ && stop_()) {
+    *error = "verifier_stopped";
+    return false;
+  }
   size_t start = 0;
   if (options_.reuse_prefix) {
     const size_t limit = std::min(evaluated_.size(), all.size());
@@ -337,6 +352,17 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
   const int32_t status = on_gpu_ && options_.fail_gpu_decode_for_test
                              ? -3
                              : llama_decode(context_, batch);
+  if (status == 2) {
+    // Stopped (Abort()): what was held before stays, the rest goes.
+    llama_batch_free(batch);
+    if (!llama_memory_seq_rm(memory, 0, static_cast<llama_pos>(start), -1)) {
+      llama_memory_clear(memory, true);
+      evaluated_.clear();
+      rows_.clear();
+    }
+    *error = "verifier_stopped";
+    return false;
+  }
   if (status != 0) {
     llama_batch_free(batch);
     llama_memory_clear(memory, true);
@@ -494,6 +520,67 @@ bool LlamaVerifier::Generate(std::string_view prompt, int max_tokens,
   return true;
 }
 
+namespace {
+
+// Whether the client closed the connection: it gave up on the request (a
+// newer check replaced it).
+bool PeerClosed(int fd) {
+  if (fd < 0) {
+    return false;
+  }
+  pollfd descriptor = {};
+  descriptor.fd = fd;
+  descriptor.events = POLLIN;
+  int result = 0;
+  do {
+    result = ::poll(&descriptor, 1, 0);
+  } while (result < 0 && errno == EINTR);
+  if (result <= 0) {
+    return false;
+  }
+  if ((descriptor.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) {
+    return true;
+  }
+  char byte = 0;
+  ssize_t read = 0;
+  do {
+    read = ::recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+  } while (read < 0 && errno == EINTR);
+  return read == 0;
+}
+
+// Stops the verifier's work while `fd`'s client is gone, asking at most
+// every kPeerCheckInterval.
+class ScopedStopOnPeerClose final {
+ public:
+  ScopedStopOnPeerClose(LlamaVerifier& verifier, int fd)
+      : verifier_(verifier) {
+    verifier_.SetStop([fd, next = std::chrono::steady_clock::time_point(),
+                       closed = false]() mutable {
+      if (closed) {
+        return true;
+      }
+      const auto now = std::chrono::steady_clock::now();
+      if (now < next) {
+        return false;
+      }
+      next = now + kPeerCheckInterval;
+      closed = PeerClosed(fd);
+      return closed;
+    });
+  }
+  ~ScopedStopOnPeerClose() { verifier_.SetStop(nullptr); }
+
+  ScopedStopOnPeerClose(const ScopedStopOnPeerClose&) = delete;
+  ScopedStopOnPeerClose& operator=(const ScopedStopOnPeerClose&) = delete;
+
+ private:
+  static constexpr std::chrono::microseconds kPeerCheckInterval{500};
+  LlamaVerifier& verifier_;
+};
+
+}  // namespace
+
 PosixZenzBackend CreateLlamaVerifyBackend(LlamaVerifierOptions options,
                                           int n_predict) {
   auto verifier = std::make_shared<LlamaVerifier>(std::move(options));
@@ -509,6 +596,8 @@ PosixZenzBackend CreateLlamaVerifyBackend(LlamaVerifierOptions options,
       response.debug = error;
       return response;
     }
+    // A client that gave up is not answered: a newer request waits.
+    ScopedStopOnPeerClose stop_on_close(*verifier, request.peer_fd);
     LlamaVerifierStats stats;
     if (!request.verify) {
       // Continuation prediction: what follows the prompt.

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -65,6 +66,12 @@ class LlamaVerifier final {
 
   bool Load(std::string* error);
 
+  // Asked now and then while the model computes, and before it starts: when
+  // it says to stop, the request is dropped (Verify() and Generate() fail
+  // with "verifier_stopped"). The work held for reuse stays good. Cleared
+  // with an empty function.
+  void SetStop(std::function<bool()> stop) { stop_ = std::move(stop); }
+
   bool Verify(std::string_view prompt, std::string_view target,
               std::vector<::mozc::zenz::ZenzTokenInfo>* tokens,
               LlamaVerifierStats* stats, std::string* error);
@@ -99,6 +106,8 @@ class LlamaVerifier final {
   llama_context* context_ = nullptr;
   bool on_gpu_ = false;
   int n_vocab_ = 0;
+  std::function<bool()> stop_;
+  static bool Abort(void* verifier);
   std::vector<int32_t> end_tokens_;
   // The tokens whose keys and values the context holds, from position 0.
   std::vector<int32_t> evaluated_;

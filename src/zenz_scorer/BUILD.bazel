@@ -29,6 +29,19 @@ mozc_cc_library(
 )
 
 mozc_cc_test(
+    name = "llama_verifier_test",
+    size = "medium",
+    srcs = ["llama_verifier_test.cc"],
+    env_inherit = ["MOZCOT_ZENZ_TEST_MODEL"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":llama_verifier",
+        "//testing:gunit_main",
+        "//zenz:token_info",
+    ],
+)
+
+mozc_cc_test(
     name = "synchronous_io_deadline_test",
     size = "small",
     srcs = [
