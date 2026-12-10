@@ -51,14 +51,12 @@
 #include "protocol/config.pb.h"
 #include "session/ime_context.h"
 #include "session/keymap.h"
-#include "session/zenz_adoption_policy.h"
 #include "session/zenz_context_assembler.h"
 #include "session/zenz_continuation_predictor.h"
 #include "session/zenz_feedback_store.h"
 #include "session/zenz_live_corrector.h"
 #include "session/zenz_reading_correction.h"
 #include "session/zenz_prompt_builder.h"
-#include "session/zenz_segment_projection.h"
 #include "session/zenz_verify_fixer.h"
 #include "transliteration/transliteration.h"
 
@@ -419,11 +417,6 @@ class Session {
   std::vector<engine::ZenzChange> zenz_rejections_added_;
   std::vector<engine::ZenzChange> zenz_rejections_removed_;
 
-  // User-dictionary surfaces selected by the latest normal live conversion.
-  // Zenz live correction may improve the surrounding sentence, but these
-  // surfaces must be preserved or safely repaired before adoption.
-  std::vector<ProtectedConversionSpan> live_conversion_protected_spans_;
-
   // Set only after an explicit conversion Cancel command, such as Esc or Ctrl+Z
   // in the default keymap.  If the user commits the unchanged hiragana preedit
   // immediately after that cancel, the raw preedit should be learned like an
@@ -441,8 +434,6 @@ class Session {
     std::string mozc_value;
     std::string symbol_style_source;
     std::string prompt;
-    std::vector<ProtectedConversionSpan> protected_spans;
-    std::vector<ZenzBaselineSegment> baseline_segments;
     // Typing/spelling corrections visible in the Mozc baseline. The prompt
     // uses their corrected reading, and the result must keep their surfaces.
     std::vector<ReadingCorrectionSpan> reading_corrections;
@@ -519,7 +510,6 @@ class Session {
   std::vector<StablePresentationSpan> zenz_live_stable_spans_;
 
   ZenzContextAssembler zenz_context_assembler_;
-  ZenzAdoptionPolicy zenz_adoption_policy_;
   ZenzFeedbackStore zenz_feedback_store_;
   std::unique_ptr<ZenzLiveCorrector> zenz_live_corrector_;
   std::unique_ptr<ZenzContinuationPredictor> zenz_continuation_predictor_;

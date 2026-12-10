@@ -27,33 +27,32 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#ifndef MOZC_SESSION_ZENZ_ORTHOGRAPHY_POLICY_H_
-#define MOZC_SESSION_ZENZ_ORTHOGRAPHY_POLICY_H_
+#ifndef MOZC_SESSION_ZENZ_PROPER_NOUN_PROTECTION_H_
+#define MOZC_SESSION_ZENZ_PROPER_NOUN_PROTECTION_H_
 
 #include <string>
+#include <vector>
 
 #include "absl/strings/string_view.h"
 
 namespace mozc::session {
 
-struct ZenzOrthographyDecision {
-  bool allow = true;
-  std::string reason = "accepted";
-};
+// Whether Zenz's check keeps the system dictionary's place names as Mozc
+// chose them. A verified personal full name is kept either way.
+inline constexpr bool kProtectSystemGeographicNames = false;
 
-// Preserves the orthographic regime already selected by normal Mozc.  Zenz is
-// allowed to change Japanese lexical interpretation, but the multiset of
-// alphabetic lexical runs selected by normal Mozc is treated as an
-// orthographic invariant.  ASCII technical tokens that contain alphabetic
-// material (for example C++, GPT-5, UTF-8, HTTP/2, and Windows11) are also
-// preserved exactly.  Numeric-only spans are deliberately outside this policy.
-// Zenz alone may neither introduce, remove, nor mutate the protected surfaces.
-class ZenzOrthographyPolicy {
- public:
-  ZenzOrthographyDecision Evaluate(absl::string_view mozc_value,
-                                   absl::string_view candidate_value) const;
-};
+// Whether a proper noun made of `token_readings` is kept: false when every
+// token is an ambiguous common reading.
+bool ShouldProtectSystemProperNounReadings(
+    const std::vector<std::string>& token_readings);
+
+// Whether Zenz's check keeps the system proper noun `surface` (`reading`)
+// that Mozc selected.
+bool ShouldProtectSelectedSystemProperNoun(
+    absl::string_view reading, absl::string_view surface,
+    const std::vector<std::string>& token_readings,
+    bool verified_personal_full_name);
 
 }  // namespace mozc::session
 
-#endif  // MOZC_SESSION_ZENZ_ORTHOGRAPHY_POLICY_H_
+#endif  // MOZC_SESSION_ZENZ_PROPER_NOUN_PROTECTION_H_

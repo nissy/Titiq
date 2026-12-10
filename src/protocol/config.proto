@@ -435,8 +435,10 @@ message Config {
   optional string zenz_live_correction_pipe_name = 1009
       [default = "\\\\.\\pipe\\mozc_zenz_scorer"];
 
-  // Debug logging for zenz live correction.
-  optional bool zenz_live_correction_debug = 1010 [default = false];
+  // Debug logging for zenz live correction: never read; the debug output
+  // (Output.zenz_live_correction_debug) is always filled.
+  reserved 1010;
+  reserved "zenz_live_correction_debug";
 
   // Removed with Zenz's own text generation (Zenz now checks and fixes
   // Mozc's conversion) and the Zenz feedback learning that came with it:

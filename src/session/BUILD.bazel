@@ -127,36 +127,10 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
-    name = "zenz_segment_projection",
-    srcs = ["zenz_segment_projection.cc"],
-    hdrs = ["zenz_segment_projection.h"],
+    name = "zenz_proper_noun_protection",
+    srcs = ["zenz_proper_noun_protection.cc"],
+    hdrs = ["zenz_proper_noun_protection.h"],
     deps = [
-        "//base:util",
-        "@com_google_absl//absl/strings",
-    ],
-)
-
-mozc_cc_library(
-    name = "zenz_orthography_policy",
-    srcs = ["zenz_orthography_policy.cc"],
-    hdrs = ["zenz_orthography_policy.h"],
-    visibility = [
-        "//rewriter:__pkg__",
-    ],
-    deps = [
-        "//base:util",
-        "@com_google_absl//absl/strings",
-    ],
-)
-
-mozc_cc_library(
-    name = "zenz_adoption_policy",
-    srcs = ["zenz_adoption_policy.cc"],
-    hdrs = ["zenz_adoption_policy.h"],
-    deps = [
-        ":zenz_orthography_policy",
-        ":zenz_output_validator",
-        ":zenz_segment_projection",
         "@com_google_absl//absl/strings",
     ],
 )
@@ -274,15 +248,14 @@ mozc_cc_library(
         ":key_event_transformer",
         ":keymap",
         ":vertical_writing_key_transform",
-        ":zenz_adoption_policy",
         ":zenz_client_context",
         ":zenz_confidence_gate",
         ":zenz_context_assembler",
         ":zenz_feedback_store",
         ":zenz_output_validator",
         ":zenz_prompt_builder",
+        ":zenz_proper_noun_protection",
         ":zenz_reading_correction",
-        ":zenz_segment_projection",
         ":zenz_text_privacy_analyzer",
         ":zenz_verify_fixer",
         "//base:clock",
@@ -420,32 +393,13 @@ mozc_cc_test(
 )
 
 mozc_cc_test(
-    name = "zenz_segment_projection_test",
+    name = "zenz_proper_noun_protection_test",
     size = "small",
-    srcs = ["zenz_segment_projection_test.cc"],
+    srcs = ["zenz_proper_noun_protection_test.cc"],
     deps = [
-        ":zenz_segment_projection",
+        ":zenz_proper_noun_protection",
         "//testing:gunit_main",
-    ],
-)
-
-mozc_cc_test(
-    name = "zenz_orthography_policy_test",
-    size = "small",
-    srcs = ["zenz_orthography_policy_test.cc"],
-    deps = [
-        ":zenz_orthography_policy",
-        "//testing:gunit_main",
-    ],
-)
-
-mozc_cc_test(
-    name = "zenz_adoption_policy_test",
-    size = "small",
-    srcs = ["zenz_adoption_policy_test.cc"],
-    deps = [
-        ":zenz_adoption_policy",
-        "//testing:gunit_main",
+        "@com_google_absl//absl/strings",
     ],
 )
 
