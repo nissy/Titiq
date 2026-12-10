@@ -12242,7 +12242,7 @@ TEST_F(SessionTest, ZenzRevertPreservesLiveStateWhenEnabled) {
   EXPECT_PREEDIT("あいうえお", command);
 }
 
-TEST_F(SessionTest, ZenzRevertPhysicalBackspaceWithLiveOnReconverts) {
+TEST_F(SessionTest, ZenzRevertPhysicalBackspaceWithLiveOnHoldsDisplay) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
   Session session(engine);
@@ -12290,7 +12290,9 @@ TEST_F(SessionTest, ZenzRevertPhysicalBackspaceWithLiveOnReconverts) {
   EXPECT_EQ(session.context().composer().GetQueryForConversion(), "あいうえ");
   EXPECT_TRUE(peer.live_conversion_active_());
   EXPECT_TRUE(command.output().live_conversion());
-  EXPECT_PREEDIT("愛上", command);
+  // Nothing is converted on screen while the reading is cut: no word shown
+  // (愛上尾) is left whole, so the reading left is kana, not Mozc's 愛上.
+  EXPECT_PREEDIT("あいうえ", command);
 }
 
 TEST_F(SessionTest, ExplicitLiveBackspaceCancelOverridesLegacyPhysicalKey) {
@@ -12508,7 +12510,9 @@ TEST_F(SessionTest, ZenzConversionVisibleLiveOriginBackspaceEditsReading) {
   EXPECT_EQ(session.context().composer().GetQueryForConversion(), "あいうえ");
   EXPECT_TRUE(peer.live_conversion_active_());
   EXPECT_TRUE(command.output().live_conversion());
-  EXPECT_PREEDIT("愛上", command);
+  // Nothing is converted on screen while the reading is cut: no word shown
+  // (愛上尾) is left whole, so the reading left is kana, not Mozc's 愛上.
+  EXPECT_PREEDIT("あいうえ", command);
 }
 
 // Exercise the public key dispatch and the normal live-conversion startup.
@@ -12585,7 +12589,8 @@ TEST_F(SessionTest, ActualLiveInputZenzReplyRevertThenPhysicalBackspace) {
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_TRUE(peer.live_conversion_active_());
   EXPECT_TRUE(command.output().live_conversion());
-  EXPECT_PREEDIT("亜", command);
+  // 愛 is no longer whole: the reading left is kana while it is cut.
+  EXPECT_PREEDIT("あ", command);
   EXPECT_FALSE(command.output().has_result());
 }
 
@@ -21802,9 +21807,11 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       case Op::kF9:
       case Op::kF10:
         return {"", "アイウエオ"};
+      // Backspace: nothing is converted on screen while the reading is cut.
+      case Op::kBackspace:
+        return {"", "あいうえ"};
       // Mozc's live text of the new reading (the mock converter gives
       // あいうえお for every reading).
-      case Op::kBackspace:
       case Op::kLetter:
         return {"", mozc};
       // The client's own commands give no text.
@@ -21866,6 +21873,9 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
           return {"", "アイウエオ"};
         case Op::kTurnOnCommand:
             return {"", ""};
+        // Nothing is converted on screen while the reading is cut.
+        case Op::kBackspace:
+          return {"", "あいうえ"};
         default:
           return {"", mozc};
       }
@@ -21997,11 +22007,12 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
         return {"", ""};
       case Op::kCommitRawText:
         return {"aiueo", ""};
-      // Edit the reading: the check goes on for the new live text.  With
+      // Cut the reading: the check is dropped, and nothing is converted or
+      // checked while the reading is cut (the kana left are shown).  With
       // live conversion off the key acts on Space's conversion.
       case Op::kBackspace:
         if (!live) return {"", "あいうえお"};
-        return {"", "あいうえ", true};
+        return {"", "あいうえ"};
       case Op::kLetter:
         if (!live) return {fixed, "ｋ"};
         return {"", on_screen + "ｋ", true};
@@ -22817,6 +22828,291 @@ TEST_F(SessionTest, ZenzCheckProtectsOnlyTheUsersWordInItsSegment) {
   ASSERT_EQ(check->user_ranges.size(), 1);
   EXPECT_EQ(check->user_ranges[0].first, 0);
   EXPECT_EQ(check->user_ranges[0].second, 3);
+}
+
+namespace {
+// Mozc's text by reading, a word for each segment.
+Segments WordsFor(absl::string_view key) {
+  std::vector<std::pair<std::string, std::string>> words;
+  if (key == "かいぎしつ") {
+    words = {{"かいぎ", "会議"}, {"しつ", "室"}};
+  } else if (key == "かいぎし") {
+    words = {{"かいぎ", "会議"}, {"し", "氏"}};
+  } else if (key == "かいぎしあ") {
+    words = {{"かいぎ", "会議"}, {"しあ", "試合"}};
+  } else if (key == "かいぎ") {
+    words = {{"かいぎ", "会議"}};
+  } else {
+    return OneSegment(key, key);
+  }
+  Segments segments;
+  for (const auto& [word_key, value] : words) {
+    Segment* segment = segments.add_segment();
+    segment->set_key(word_key);
+    converter::Candidate* candidate = segment->add_candidate();
+    candidate->key = candidate->content_key = word_key;
+    candidate->value = candidate->content_value = value;
+  }
+  return segments;
+}
+
+std::string PreeditText(const commands::Command& command) {
+  std::string text;
+  for (const auto& segment : command.output().preedit().segment()) {
+    text += segment.value();
+  }
+  return text;
+}
+}  // namespace
+
+// While the reading is cut by Backspace, live conversion stops: the words
+// shown whose reading is left stay, the rest of the reading is kana, and
+// nothing is converted on screen or checked.  The next operation decides:
+// cutting goes on, typing converts again, a commit commits what is shown,
+// and the other keys act on the text Zenz checks then (Space, the arrows)
+// or leave the conversion (Tab, Escape).  会議室 is typed and checked, then
+// Backspace shows 会議し (Mozc would write 会議氏).
+TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
+  enum class Op {
+    kBackspace,
+    kBackspaceWhileChecking,  // A letter, then Backspace while it is checked.
+    kLetter,
+    kSpace,
+    kEnter,
+    kTab,
+    kLeft,
+    kRight,
+    kEscape,
+    kSubmitCommand,
+    kGetStatusCommand,
+  };
+  struct Want {
+    std::string committed;
+    std::string shown;          // The operation's own output.
+    std::string shown_settled;  // After Zenz's check ends, if one runs.
+    bool held = false;          // The display stays held for deletion.
+    bool checking = false;      // A check runs after the operation.
+  };
+  struct Row {
+    Op op;
+    const char* name;
+    Want want;
+  };
+  const Row kRows[] = {
+      {Op::kBackspace, "backspace", {"", "会議", "会議", true}},
+      {Op::kBackspaceWhileChecking,
+       "backspace while checking",
+       {"", "会議し", "会議し", true}},
+      {Op::kLetter, "letter", {"", "会議しあ", "会議試合", false, true}},
+      {Op::kSpace, "space", {"", "会議氏", "会議氏"}},
+      {Op::kEnter, "enter", {"会議し", "", ""}},
+      {Op::kTab, "tab", {"", "会議資料", "会議資料"}},
+      {Op::kLeft, "left", {"", "会議氏", "会議氏"}},
+      {Op::kRight, "right", {"", "会議氏", "会議氏"}},
+      {Op::kEscape, "escape", {"", "かいぎし", "かいぎし"}},
+      {Op::kSubmitCommand, "submit", {"会議し", "", ""}},
+      // Gives no text: the screen keeps the display.
+      {Op::kGetStatusCommand, "get status", {"", "", "", true}},
+  };
+  for (const Row& row : kRows) {
+    SCOPED_TRACE(row.name);
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter =
+        CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_live_conversion(true);
+    config.set_live_conversion_min_key_length(1);
+    config.set_use_zenz_live_correction(true);
+    config.set_zenz_live_correction_min_key_length(2);
+    config.set_session_keymap(config::Config::CUSTOM);
+    config.set_custom_keymap_table(
+        "status\tkey\tcommand\n"
+        "Composition\tEnter\tCommit\n"
+        "Composition\tSpace\tConvert\n"
+        "Composition\tTab\tPredictAndConvert\n"
+        "Composition\tBackspace\tBackspace\n"
+        "Composition\tESC\tCancel\n"
+        "Conversion\tEnter\tCommit\n"
+        "Conversion\tSpace\tConvertNext\n"
+        "Conversion\tTab\tPredictAndConvert\n"
+        "Conversion\tLeft\tSegmentFocusLeft\n"
+        "Conversion\tRight\tSegmentFocusRight\n"
+        "Conversion\tBackspace\tCancel\n"
+        "Conversion\tESC\tCancel\n"
+        "LiveConversion\tBackspace\tBackspace\n"
+        "Prediction\tEnter\tCommit\n");
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(
+            [](const ConversionRequest& request, Segments* segments) {
+              *segments = WordsFor(request.key());
+              return true;
+            });
+    EXPECT_CALL(*converter, StartPrediction(_, _))
+        .WillRepeatedly(
+            [](const ConversionRequest& request, Segments* segments) {
+              *segments = OneSegment(request.key(), "会議資料");
+              return true;
+            });
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+        std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+    commands::Command command;
+    // Runs Zenz's check to its end, as the client does by the callbacks.
+    const auto settle = [&session](commands::Command* last) {
+      for (int i = 0; i < 200 && last->output().has_callback(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        const commands::SessionCommand next =
+            last->output().callback().session_command();
+        commands::Command callback;
+        SendZenzSessionCallback(&session, next, &callback);
+        if (callback.output().has_preedit()) {
+          *last = callback;
+        } else {
+          last->mutable_output()->clear_callback();
+          if (callback.output().has_callback()) {
+            *last->mutable_output()->mutable_callback() =
+                callback.output().callback();
+          }
+        }
+      }
+    };
+
+    InsertCharacterChars("kaigisitu", &session, &command);
+    settle(&command);
+    ASSERT_EQ(PreeditText(command), "会議室");
+    ASSERT_FALSE(peer.pending_zenz_live_().pending);
+
+    ASSERT_TRUE(SendKey("Backspace", &session, &command));
+    // The words left stay; し is kana.  Mozc's text is neither shown nor
+    // checked.
+    EXPECT_EQ(PreeditText(command), "会議し");
+    EXPECT_EQ(session.context().composer().GetQueryForConversion(),
+              "かいぎし");
+    EXPECT_FALSE(command.output().has_callback());
+    EXPECT_FALSE(command.output().zenz_live_correction_pending());
+    EXPECT_FALSE(peer.pending_zenz_live_().pending);
+    ASSERT_TRUE(peer.held_live_conversion_display_().has_value());
+    EXPECT_TRUE(peer.held_live_conversion_display_()->deleting);
+    const int checks_before = calls->load();
+
+    command.Clear();
+    switch (row.op) {
+      case Op::kBackspace:
+        ASSERT_TRUE(SendKey("Backspace", &session, &command));
+        break;
+      case Op::kBackspaceWhileChecking:
+        InsertCharacterChars("a", &session, &command);
+        ASSERT_TRUE(peer.pending_zenz_live_().pending);
+        EXPECT_EQ(PreeditText(command), "会議しあ");
+        command.Clear();
+        ASSERT_TRUE(SendKey("Backspace", &session, &command));
+        break;
+      case Op::kLetter:
+        InsertCharacterChars("a", &session, &command);
+        break;
+      case Op::kSpace:
+        ASSERT_TRUE(SendKey("Space", &session, &command));
+        break;
+      case Op::kEnter:
+        ASSERT_TRUE(SendKey("Enter", &session, &command));
+        break;
+      case Op::kTab:
+        ASSERT_TRUE(SendKey("Tab", &session, &command));
+        break;
+      case Op::kLeft:
+        ASSERT_TRUE(SendKey("Left", &session, &command));
+        break;
+      case Op::kRight:
+        ASSERT_TRUE(SendKey("Right", &session, &command));
+        break;
+      case Op::kEscape:
+        ASSERT_TRUE(SendKey("ESC", &session, &command));
+        break;
+      case Op::kSubmitCommand:
+        SetSendCommandCommand(commands::SessionCommand::SUBMIT, &command);
+        ASSERT_TRUE(session.SendCommand(&command));
+        break;
+      case Op::kGetStatusCommand:
+        SetSendCommandCommand(commands::SessionCommand::GET_STATUS, &command);
+        ASSERT_TRUE(session.SendCommand(&command));
+        break;
+    }
+    EXPECT_EQ(command.output().result().value(), row.want.committed);
+    EXPECT_EQ(PreeditText(command), row.want.shown);
+    EXPECT_EQ(peer.pending_zenz_live_().pending, row.want.checking);
+    settle(&command);
+    EXPECT_EQ(PreeditText(command), row.want.shown_settled);
+    EXPECT_EQ(peer.held_live_conversion_display_().has_value() &&
+                  peer.held_live_conversion_display_()->deleting,
+              row.want.held);
+    if (row.want.held) {
+      // Nothing was checked while the reading was cut.
+      EXPECT_EQ(calls->load(), checks_before);
+    }
+  }
+}
+
+// Live conversion off: Backspace edits the kana, as before.
+TEST_F(SessionTest, BackspaceWithLiveConversionOffKeepsKana) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+  EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
+
+  commands::Command command;
+  InsertCharacterChars("kaigisitu", &session, &command);
+  ASSERT_TRUE(SendKey("Backspace", &session, &command));
+  EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
+  EXPECT_EQ(PreeditText(command), "かいぎし");
+  EXPECT_FALSE(command.output().live_conversion());
+  EXPECT_FALSE(peer.held_live_conversion_display_().has_value());
+  ASSERT_TRUE(SendKey("Enter", &session, &command));
+  EXPECT_EQ(command.output().result().value(), "かいぎし");
+}
+
+// Without Zenz, the display held for deletion is the same.
+TEST_F(SessionTest, LiveDisplayHeldForDeletionWithoutZenz) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(true);
+  config.set_live_conversion_min_key_length(1);
+  config.set_use_zenz_live_correction(false);
+  session.SetConfig(config);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly([](const ConversionRequest& request, Segments* segments) {
+        *segments = WordsFor(request.key());
+        return true;
+      });
+
+  commands::Command command;
+  InsertCharacterChars("kaigisitu", &session, &command);
+  ASSERT_EQ(PreeditText(command), "会議室");
+  ASSERT_TRUE(SendKey("Backspace", &session, &command));
+  EXPECT_EQ(PreeditText(command), "会議し");
+  ASSERT_TRUE(SendKey("Enter", &session, &command));
+  EXPECT_EQ(command.output().result().value(), "会議し");
 }
 
 }  // namespace session

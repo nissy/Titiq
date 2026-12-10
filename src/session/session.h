@@ -398,6 +398,10 @@ class Session {
     std::string raw_preedit;
     std::string value;
     commands::Preedit preedit_output;
+    // Held by Backspace or Delete: nothing is converted or checked again
+    // while the reading is cut.  Typing goes on from the display; another
+    // operation lets it go (see ReleaseLiveDisplayHeldForDeletion()).
+    bool deleting = false;
   };
   std::optional<HeldLiveConversionDisplay> held_live_conversion_display_;
   // The check's end that SettleZenzCheck() dropped, for an operation that
@@ -662,7 +666,22 @@ class Session {
   // check ends: the converted words before it and the kana typed since.
   bool MaybeStartLiveConversionInternal(
       mozc::commands::Command* command,
-      PassiveSuggestionSnapshot* held_suggestion);
+      PassiveSuggestionSnapshot* held_suggestion, bool deleting = false);
+  // After Backspace or Delete: the words shown whose reading is left stay,
+  // the rest of the reading is shown as kana, and nothing is checked.
+  bool MaybeStartLiveConversionWhileDeleting(mozc::commands::Command* command);
+  bool IsLiveDisplayHeldForDeletion() const;
+  // An operation other than cutting or typing the reading acts on the live
+  // conversion: the display held for deletion is let go.  A commit by the
+  // operation commits that display (see zenz_dropped_shown_).  With `check`,
+  // Zenz checks the new text while the display stays, as after typing, and
+  // the operation waits for the check as usual (see SettleZenzCheck()).
+  void ReleaseLiveDisplayHeldForDeletion(bool check);
+  // What is on the screen, for Backspace, Delete and typing: the display held
+  // for deletion, or what CaptureShownLiveConversionPresentationForEditing()
+  // gives.  The held display is put back first.
+  std::optional<PendingLiveConversionPresentation>
+  TakeShownLiveConversionPresentationForEditing(bool without_zenz);
   // The held display stays: what it was built from becomes the live
   // conversion's again.
   void RestoreHeldLiveConversionDisplay();
@@ -797,7 +816,8 @@ class Session {
   CapturePendingLiveConversionPresentationForContinuedInput() const;
   // The same for Backspace and Delete, also when Mozc's own text is shown.
   std::optional<PendingLiveConversionPresentation>
-  CaptureShownLiveConversionPresentationForEditing() const;
+  CaptureShownLiveConversionPresentationForEditing(
+      bool without_zenz = false) const;
 
   // zenz live correction.
   bool MaybeScheduleZenzLiveCorrection(mozc::commands::Command* command);

@@ -1476,6 +1476,26 @@ bool Session::SendCommand(commands::Command* command) {
       command_sequence_waits_for_reconversion_ = false;
       break;
   }
+  // The display held for deletion stays for a command that leaves the live
+  // text as it is; another lets it go (see ReleaseLiveDisplayHeldForDeletion).
+  if (IsLiveDisplayHeldForDeletion()) {
+    switch (session_command.type()) {
+      case commands::SessionCommand::NONE:
+      case commands::SessionCommand::GET_STATUS:
+      case commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION:
+      case commands::SessionCommand::RESUME_COMMAND_SEQUENCE:
+        break;
+      case commands::SessionCommand::CONVERT_PREV_PAGE:
+      case commands::SessionCommand::CONVERT_NEXT_PAGE:
+        ReleaseLiveDisplayHeldForDeletion(/*check=*/true);
+        break;
+      default:
+        if (!ZenzCheckKeptByCommand(session_command.type())) {
+          ReleaseLiveDisplayHeldForDeletion(/*check=*/false);
+        }
+        break;
+    }
+  }
   // While Zenz checks, a command that acts on the conversion waits for the
   // check (see SettleZenzCheck).  Space's check is dropped by the others: the
   // kana shown is what they use.
@@ -2687,6 +2707,39 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
   }
 
   const commands::KeyEvent& input_key = command->input().key();
+
+  // The display held for deletion stays while the reading is cut or typed
+  // (Backspace, letters).  Another key acts on the live conversion:
+  // a commit commits the display, the other keys that wait for a check act
+  // on the text Zenz checks now, the rest leave the conversion.
+  if (IsLiveDisplayHeldForDeletion()) {
+    const bool edits_reading =
+        key_command == keymap::ConversionState::BACKSPACE ||
+        (key_command == keymap::ConversionState::CANCEL && live_keymap_active &&
+         IsPlainBackspaceKey(input_key) && !specialized_override) ||
+        (key_command == keymap::ConversionState::INSERT_CHARACTER &&
+         !ShouldCommitLiveConversionBeforeShiftAsciiInput(
+             context_->GetConfig(), context_->composer(), input_key));
+    if (!edits_reading) {
+      bool commits = false;
+      switch (key_command) {
+        case keymap::ConversionState::COMMIT:
+        case keymap::ConversionState::COMMIT_SEGMENT:
+        case keymap::ConversionState::IME_OFF:
+        case keymap::ConversionState::INSERT_SPACE:
+        case keymap::ConversionState::INSERT_ALTERNATE_SPACE:
+        case keymap::ConversionState::INSERT_HALF_SPACE:
+        case keymap::ConversionState::INSERT_FULL_SPACE:
+        case keymap::ConversionState::INSERT_CHARACTER:
+          commits = true;
+          break;
+        default:
+          break;
+      }
+      ReleaseLiveDisplayHeldForDeletion(
+          /*check=*/!commits && ZenzCheckWaitsForKey(key_command, input_key));
+    }
+  }
 
   // The display before the text being checked is on screen: that text was
   // never seen.
@@ -3956,8 +4009,63 @@ bool Session::MaybeStartLiveConversion(commands::Command* command) {
                                           /*held_suggestion=*/nullptr);
 }
 
+bool Session::MaybeStartLiveConversionWhileDeleting(
+    commands::Command* command) {
+  return MaybeStartLiveConversionInternal(command,
+                                          /*held_suggestion=*/nullptr,
+                                          /*deleting=*/true);
+}
+
+bool Session::IsLiveDisplayHeldForDeletion() const {
+  return held_live_conversion_display_.has_value() &&
+         held_live_conversion_display_->deleting && live_conversion_active_ &&
+         context_->state() == ImeContext::CONVERSION;
+}
+
+std::optional<Session::PendingLiveConversionPresentation>
+Session::TakeShownLiveConversionPresentationForEditing(
+    const bool without_zenz) {
+  if (held_live_conversion_display_.has_value() &&
+      held_live_conversion_display_->deleting) {
+    // The words shown before the kana: the next cut or the next letter goes
+    // on from them, not from the conversion nobody saw.
+    std::optional<PendingLiveConversionPresentation> shown =
+        held_live_conversion_display_->presentation;
+    RestoreHeldLiveConversionDisplay();
+    return shown;
+  }
+  RestoreHeldLiveConversionDisplay();
+  return CaptureShownLiveConversionPresentationForEditing(without_zenz);
+}
+
+void Session::ReleaseLiveDisplayHeldForDeletion(const bool check) {
+  if (!IsLiveDisplayHeldForDeletion()) {
+    return;
+  }
+  const std::string reading = context_->composer().GetQueryForConversion();
+  const std::string shown = ShownLiveConversionText();
+  std::optional<HeldLiveConversionDisplay> held =
+      std::move(held_live_conversion_display_);
+  held_live_conversion_display_.reset();
+  held->deleting = false;
+  commands::Command scratch;
+  if (check && MaybeScheduleZenzLiveCorrection(&scratch)) {
+    // As after typing: the display stays while Zenz checks the new text.
+    held->since = Clock::GetAbslTime();
+    held_live_conversion_display_ = std::move(held);
+    ZenzDebugOutput("[zenz] display held for deletion: checked now");
+    return;
+  }
+  // Mozc's text of the reading stands; a commit by this operation commits
+  // what was on the screen.
+  if (!shown.empty() && shown != ShownLiveConversionText()) {
+    zenz_dropped_shown_.emplace(reading, shown);
+  }
+}
+
 bool Session::MaybeStartLiveConversionInternal(
-    commands::Command* command, PassiveSuggestionSnapshot* held_suggestion) {
+    commands::Command* command, PassiveSuggestionSnapshot* held_suggestion,
+    const bool deleting) {
   if (!context_->GetConfig().use_live_conversion()) {
     return false;
   }
@@ -3996,7 +4104,42 @@ bool Session::MaybeStartLiveConversionInternal(
 
   // The display on the screen now, to keep while Zenz checks the new text.
   std::optional<HeldLiveConversionDisplay> held;
-  if (context_->GetConfig().use_zenz_live_correction()) {
+  if (deleting) {
+    // The words shown whose reading is left, and the rest of the reading as
+    // kana: it stays until the next operation (see HeldLiveConversionDisplay).
+    commands::Command shown;
+    PendingLiveConversionPresentation stable;
+    if (!OutputPendingLiveConversionWithPresentation(
+            &shown,
+            pending_live_conversion_presentation_.has_value()
+                ? &*pending_live_conversion_presentation_
+                : nullptr,
+            &stable) ||
+        !shown.output().has_preedit()) {
+      shown.Clear();
+      stable = PendingLiveConversionPresentation();
+      OutputComposition(&shown);
+      if (shown.output().has_preedit()) {
+        RestorePreeditSegmentKeysForSymbolStyle(
+            live_conversion_preedit, shown.mutable_output()->mutable_preedit());
+      }
+    }
+    if (shown.output().has_preedit()) {
+      held.emplace();
+      held->preedit = shown.output().preedit();
+      held->deleting = true;
+      // What the display was built from is what the next cut, the next
+      // letter or the check goes on from.
+      if (!stable.key.empty() && !stable.raw_preedit.empty() &&
+          !stable.value.empty() && stable.preedit_output.segment_size() > 0) {
+        held->key = stable.key;
+        held->raw_preedit = stable.raw_preedit;
+        held->value = stable.value;
+        held->preedit_output = stable.preedit_output;
+        held->presentation = std::move(stable);
+      }
+    }
+  } else if (context_->GetConfig().use_zenz_live_correction()) {
     commands::Command shown;
     if (!OutputPendingLiveConversion(&shown) ||
         !shown.output().has_preedit()) {
@@ -4132,6 +4275,18 @@ bool Session::MaybeStartLiveConversionInternal(
         live_conversion_suggestion_input, command->mutable_output());
   }
 
+  if (deleting) {
+    if (held.has_value()) {
+      // Mozc's text of the shorter reading is not shown, nor checked.
+      commands::Output* output = command->mutable_output();
+      *output->mutable_preedit() = held->preedit;
+      output->set_live_conversion_pending(true);
+      held->since = Clock::GetAbslTime();
+      held_live_conversion_display_ = std::move(held);
+      ZenzDebugOutput("[zenz] live text held for deletion");
+    }
+    return true;
+  }
   if (MaybeScheduleZenzLiveCorrection(command) && held.has_value()) {
     // Mozc's text is not shown before Zenz has checked it.
     commands::Output* output = command->mutable_output();
@@ -4591,8 +4746,9 @@ Session::CapturePendingLiveConversionPresentationForContinuedInput() const {
 }
 
 std::optional<Session::PendingLiveConversionPresentation>
-Session::CaptureShownLiveConversionPresentationForEditing() const {
-  if (!context_->GetConfig().use_zenz_live_correction()) {
+Session::CaptureShownLiveConversionPresentationForEditing(
+    const bool without_zenz) const {
+  if (!without_zenz && !context_->GetConfig().use_zenz_live_correction()) {
     return std::nullopt;
   }
   // Mozc's own text is shown (live conversion ran, Zenz changed nothing
@@ -4661,7 +4817,8 @@ bool Session::OutputShownLiveConversion(commands::Command* command) {
   if (HasVisibleZenzLiveCorrection()) {
     return OutputZenzLiveCorrection(zenz_live_value_, command);
   }
-  if (pending_zenz_live_.pending && live_conversion_active_ &&
+  if ((pending_zenz_live_.pending || IsLiveDisplayHeldForDeletion()) &&
+      live_conversion_active_ &&
       context_->state() == ImeContext::CONVERSION) {
     return OutputCurrentLiveConversionWithZenzPending(command);
   }
@@ -5232,7 +5389,8 @@ bool Session::OutputCurrentLiveConversionWithZenzPending(
     *output->mutable_preedit() = held_live_conversion_display_->preedit;
     output->set_live_conversion(true);
     output->set_live_conversion_pending(true);
-    output->set_zenz_live_correction_pending(true);
+    // Held for deletion, nothing is checked.
+    output->set_zenz_live_correction_pending(pending_zenz_live_.pending);
     AttachCachedLiveConversionSuggestionCandidateWindow(output);
     return true;
   }
@@ -6890,14 +7048,22 @@ bool Session::InsertCharacter(commands::Command* command) {
   // romaji such as a trailing consonant must extend the Zenz surface, not the
   // hidden Mozc baseline.
   // A check still running: its text was never shown, the held display was.
-  RestoreHeldLiveConversionDisplay();
   // With Zenz, the words shown stay while the new reading is checked, also
   // when what was shown ended in romaji not yet made kana (今日h + a shows
-  // 今日 + は, not きょうは), as for Backspace.
-  std::optional<PendingLiveConversionPresentation> continued_presentation =
-      context_->GetConfig().use_zenz_live_correction()
-          ? CaptureShownLiveConversionPresentationForEditing()
-          : CapturePendingLiveConversionPresentationForContinuedInput();
+  // 今日 + は, not きょうは), as for Backspace.  After Backspace, the display
+  // held for it is what was shown.
+  std::optional<PendingLiveConversionPresentation> continued_presentation;
+  if (held_live_conversion_display_.has_value() &&
+      held_live_conversion_display_->deleting) {
+    continued_presentation =
+        TakeShownLiveConversionPresentationForEditing(/*without_zenz=*/true);
+  } else {
+    RestoreHeldLiveConversionDisplay();
+    continued_presentation =
+        context_->GetConfig().use_zenz_live_correction()
+            ? CaptureShownLiveConversionPresentationForEditing()
+            : CapturePendingLiveConversionPresentationForContinuedInput();
+  }
   CancelLiveConversionForEditing();
   if (continued_presentation.has_value()) {
     pending_live_conversion_presentation_ =
@@ -7385,7 +7551,8 @@ void Session::OutputSettledZenzCheckIfNone(commands::Command* command) {
 void Session::OutputShownWhileZenzChecks(commands::Command* command) {
   // While Zenz checks, or while its fix is shown (also when Mozc cannot
   // write it, and nothing is checked): the converter's text is Mozc's.
-  if ((!pending_zenz_live_.pending && !HasVisibleZenzLiveCorrection()) ||
+  if ((!pending_zenz_live_.pending && !HasVisibleZenzLiveCorrection() &&
+       !IsLiveDisplayHeldForDeletion()) ||
       !live_conversion_active_ ||
       context_->state() != ImeContext::CONVERSION) {
     return;
@@ -8865,11 +9032,10 @@ bool Session::Delete(commands::Command* command) {
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
   command->mutable_output()->set_consumed(true);
-  // What is on the screen now: its words whose reading is left stay while
-  // Zenz checks the shorter text.
-  RestoreHeldLiveConversionDisplay();
+  // What is on the screen now: its words whose reading is left stay, and
+  // nothing is converted again while the reading is cut.
   std::optional<PendingLiveConversionPresentation> shown =
-      CaptureShownLiveConversionPresentationForEditing();
+      TakeShownLiveConversionPresentationForEditing(/*without_zenz=*/true);
   CancelLiveConversionForEditing();
   context_->mutable_composer()->Delete();
   if (shown.has_value()) {
@@ -8879,7 +9045,7 @@ bool Session::Delete(commands::Command* command) {
   if (context_->mutable_composer()->Empty()) {
     SetStateToPredompositionAndCancel(context_.get());
     Output(command);
-  } else if (MaybeStartLiveConversion(command)) {
+  } else if (MaybeStartLiveConversionWhileDeleting(command)) {
     return true;
   } else if (Suggest(command->input())) {
     Output(command);
@@ -8895,11 +9061,10 @@ bool Session::Backspace(commands::Command* command) {
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
   command->mutable_output()->set_consumed(true);
-  // What is on the screen now: its words whose reading is left stay while
-  // Zenz checks the shorter text.
-  RestoreHeldLiveConversionDisplay();
+  // What is on the screen now: its words whose reading is left stay, and
+  // nothing is converted again while the reading is cut.
   std::optional<PendingLiveConversionPresentation> shown =
-      CaptureShownLiveConversionPresentationForEditing();
+      TakeShownLiveConversionPresentationForEditing(/*without_zenz=*/true);
   CancelLiveConversionForEditing();
   context_->mutable_composer()->Backspace();
   if (shown.has_value()) {
@@ -8909,7 +9074,7 @@ bool Session::Backspace(commands::Command* command) {
   if (context_->mutable_composer()->Empty()) {
     SetStateToPredompositionAndCancel(context_.get());
     Output(command);
-  } else if (MaybeStartLiveConversion(command)) {
+  } else if (MaybeStartLiveConversionWhileDeleting(command)) {
     return true;
   } else if (Suggest(command->input())) {
     Output(command);
