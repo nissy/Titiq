@@ -74,6 +74,7 @@
 #include "engine/engine_mock.h"
 #include "engine/mock_data_engine_factory.h"
 #include "engine/modules.h"
+#include "engine/zenz_rejection_store.h"
 #include "prediction/user_history_storage.h"
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
@@ -138,8 +139,12 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_VARIABLE(zenz_live_key_);
   PEER_VARIABLE(zenz_live_value_);
   PEER_VARIABLE(zenz_rejection_reverted_);
+  PEER_VARIABLE(zenz_rejection_withheld_);
+  PEER_VARIABLE(zenz_live_changes_);
   PEER_VARIABLE(held_live_conversion_display_);
   PEER_METHOD(ClearZenzLiveCorrectionState);
+  PEER_METHOD(KeepZenzLiveFixForTurnDown);
+  PEER_METHOD(TakeZenzFixUnlessTurnedDown);
   PEER_VARIABLE(zenz_live_mozc_value_);
   PEER_VARIABLE(zenz_live_stable_spans_);
   PEER_VARIABLE(zenz_live_reading_corrections_);
@@ -20136,6 +20141,426 @@ TEST_F(SessionTest, ZenzTurnDownIsForgottenBackInTheReading) {
   command.Clear();
   ASSERT_TRUE(session.ConvertCancel(&command));
   EXPECT_FALSE(session_peer.zenz_rejection_reverted_().has_value());
+}
+
+namespace {
+
+// かたが|はし: Mozc's 方が|橋, Zenz's fix 肩が|箸 shown first.
+Segments KatagaHasi() {
+  Segments segments;
+  Segment* segment = segments.add_segment();
+  segment->set_key("かたが");
+  for (const auto& [value, content] :
+       {std::pair<std::string, std::string>{"肩が", "肩"}, {"方が", "方"}}) {
+    converter::Candidate* candidate = segment->add_candidate();
+    candidate->key = "かたが";
+    candidate->content_key = "かた";
+    candidate->value = value;
+    candidate->content_value = content;
+  }
+  segment = segments.add_segment();
+  segment->set_key("はし");
+  for (const char* value : {"箸", "橋"}) {
+    converter::Candidate* candidate = segment->add_candidate();
+    candidate->key = candidate->content_key = "はし";
+    candidate->value = candidate->content_value = value;
+  }
+  return segments;
+}
+
+std::vector<engine::ZenzPlacedChange> KatagaHasiChanges() {
+  return engine::ZenzPlacedChangesBetween(
+      {{"かたが", "方が", "かた", "方"}, {"はし", "橋", "はし", "橋"}},
+      {{"かたが", "肩が", "かた", "肩"}, {"はし", "箸", "はし", "箸"}});
+}
+
+constexpr char kSegmentKeymap[] =
+    "status\tkey\tcommand\n"
+    "Composition\tSpace\tConvert\n"
+    "Conversion\tSpace\tConvertNext\n"
+    "Conversion\tRight\tSegmentFocusRight\n"
+    "Conversion\tLeft\tSegmentFocusLeft\n"
+    "Conversion\tEnter\tCommit\n"
+    "Conversion\tShift Down\tCommitOnlyFirstSegment\n"
+    "Conversion\tEscape\tCancel\n"
+    "Composition\tEnter\tCommit\n";
+
+// The converter's commits, as the real one makes them.
+void ExpectCommitsOfSegments(MockConverter* converter) {
+  const auto commit = [](Segments* segments, size_t index, int candidate,
+                         Segment::SegmentType type) {
+    index += segments->history_segments_size();
+    if (index >= segments->segments_size()) {
+      return false;
+    }
+    Segment* segment = segments->mutable_segment(index);
+    if (candidate < 0 || candidate >= segment->candidates_size()) {
+      return false;
+    }
+    segment->set_segment_type(type);
+    segment->move_candidate(candidate, 0);
+    return true;
+  };
+  EXPECT_CALL(*converter, FocusSegmentValue(_, _, _))
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+      .WillRepeatedly([commit](Segments* segments, size_t index,
+                               int candidate) {
+        return commit(segments, index, candidate, Segment::FIXED_VALUE);
+      });
+  EXPECT_CALL(*converter, CommitSegments(_, _))
+      .WillRepeatedly([commit](Segments* segments,
+                               absl::Span<const size_t> candidates) {
+        for (const size_t candidate : candidates) {
+          if (!commit(segments, 0, static_cast<int>(candidate),
+                      Segment::SUBMITTED)) {
+            return false;
+          }
+        }
+        return true;
+      });
+}
+
+const engine::ZenzChange kKataChange{"かた", "方", "肩"};
+const engine::ZenzChange kHasiChange{"はし", "橋", "箸"};
+
+}  // namespace
+
+// Space showed Zenz's fix 肩が箸 of Mozc's 方が橋; the changes the user put
+// back to Mozc's words, segment by segment, are turned down.
+TEST_F(SessionTest, ZenzFixTurnedDownBySegment) {
+  struct Case {
+    const char* name;
+    // Mozc's candidate is picked in these segments.
+    bool put_back_kata;
+    bool put_back_hasi;
+    bool commit_first_segment_only;
+    std::vector<engine::ZenzChange> expected;
+  };
+  const Case kCases[] = {
+      {"put back one", false, true, false, {kHasiChange}},
+      {"put back both", true, true, false, {kKataChange, kHasiChange}},
+      {"keep both", false, false, false, {}},
+      {"first segment only", true, true, true, {kKataChange}},
+  };
+  engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.name);
+    store.Clear();
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter =
+        CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SetCustomKeymapForSession(kSegmentKeymap, &session);
+    SessionTestPeer session_peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config config = session.context().GetConfig();
+    config.set_use_live_conversion(false);
+    session.SetConfig(config);
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session.set_client_capability(capability);
+
+    commands::Command command;
+    InsertCharacterChars("katagahasi", &session, &command);
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(KatagaHasi()), Return(true)));
+    ExpectCommitsOfSegments(converter.get());
+    command.Clear();
+    ASSERT_TRUE(session.Convert(&command));
+    ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
+    EXPECT_PREEDIT("肩が箸", command);
+    session_peer.zenz_rejection_reverted_().emplace();
+    session_peer.zenz_rejection_reverted_()->value = "方が橋";
+    session_peer.zenz_rejection_reverted_()->changes = KatagaHasiChanges();
+
+    if (c.put_back_kata) {
+      command.Clear();
+      ASSERT_TRUE(SendKey("Space", &session, &command));
+    }
+    command.Clear();
+    ASSERT_TRUE(SendKey("Right", &session, &command));
+    if (c.put_back_hasi) {
+      command.Clear();
+      ASSERT_TRUE(SendKey("Space", &session, &command));
+    }
+    command.Clear();
+    if (c.commit_first_segment_only) {
+      ASSERT_TRUE(SendKey("Left", &session, &command));
+      command.Clear();
+      ASSERT_TRUE(SendKey("Shift Down", &session, &command));
+      EXPECT_RESULT("方が", command);
+      // The change in the rest waits for the commit of the rest.
+      ASSERT_TRUE(session_peer.zenz_rejection_reverted_().has_value());
+      EXPECT_EQ(
+          engine::ZenzChangesOf(session_peer.zenz_rejection_reverted_()->changes),
+          std::vector<engine::ZenzChange>{kHasiChange});
+    } else {
+      ASSERT_TRUE(SendKey("Enter", &session, &command));
+      EXPECT_FALSE(session_peer.zenz_rejection_reverted_().has_value());
+    }
+    for (const engine::ZenzChange& change : {kKataChange, kHasiChange}) {
+      EXPECT_EQ(store.Contains(change),
+                std::find(c.expected.begin(), c.expected.end(), change) !=
+                    c.expected.end())
+          << change.reading;
+    }
+    // Undo takes back exactly what the commit turned down.
+    command.Clear();
+    SetSendCommandCommand(commands::SessionCommand::UNDO, &command);
+    ASSERT_TRUE(session.SendCommand(&command));
+    EXPECT_TRUE(command.output().has_deletion_range());
+    EXPECT_FALSE(store.Contains(kKataChange));
+    EXPECT_FALSE(store.Contains(kHasiChange));
+  }
+  store.Clear();
+}
+
+// After the first segment, the commit of the rest decides on its changes.
+TEST_F(SessionTest, ZenzFixTurnedDownInTheRestAfterAPartialCommit) {
+  engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
+  store.Clear();
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SetCustomKeymapForSession(kSegmentKeymap, &session);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config config = session.context().GetConfig();
+  config.set_use_live_conversion(false);
+  session.SetConfig(config);
+
+  commands::Command command;
+  InsertCharacterChars("katagahasi", &session, &command);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(KatagaHasi()), Return(true)));
+    ExpectCommitsOfSegments(converter.get());
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  session_peer.zenz_rejection_reverted_().emplace();
+  session_peer.zenz_rejection_reverted_()->value = "方が橋";
+  session_peer.zenz_rejection_reverted_()->changes = KatagaHasiChanges();
+  command.Clear();
+  ASSERT_TRUE(SendKey("Right", &session, &command));
+  command.Clear();
+  ASSERT_TRUE(SendKey("Space", &session, &command));
+  command.Clear();
+  ASSERT_TRUE(SendKey("Left", &session, &command));
+  command.Clear();
+  ASSERT_TRUE(SendKey("Shift Down", &session, &command));
+  EXPECT_RESULT("肩が", command);
+  EXPECT_FALSE(store.Contains(kKataChange));
+  command.Clear();
+  ASSERT_TRUE(SendKey("Enter", &session, &command));
+  EXPECT_RESULT("橋", command);
+  EXPECT_FALSE(store.Contains(kKataChange));
+  EXPECT_TRUE(store.Contains(kHasiChange));
+  store.Clear();
+}
+
+// A turn-down is taken back for the segments where the user chose the text
+// Zenz's fix would have shown, and only for them.
+TEST_F(SessionTest, ZenzTurnDownTakenBackBySegment) {
+  engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
+  store.Clear();
+  store.Add({kKataChange, kHasiChange});
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SetCustomKeymapForSession(kSegmentKeymap, &session);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config config = session.context().GetConfig();
+  config.set_use_live_conversion(false);
+  session.SetConfig(config);
+
+  commands::Command command;
+  InsertCharacterChars("katagahasi", &session, &command);
+  // Mozc's 方が橋 is shown: the fix was withheld.
+  Segments mozc = KatagaHasi();
+  for (size_t i = 0; i < 2; ++i) {
+    Segment* segment = mozc.mutable_conversion_segment(i);
+    segment->move_candidate(1, 0);
+  }
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+  ExpectCommitsOfSegments(converter.get());
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  EXPECT_PREEDIT("方が橋", command);
+  session_peer.zenz_rejection_withheld_().resize(1);
+  session_peer.zenz_rejection_withheld_()[0].value = "肩が箸";
+  session_peer.zenz_rejection_withheld_()[0].changes = KatagaHasiChanges();
+  // 箸 is chosen; 方 stays.
+  command.Clear();
+  ASSERT_TRUE(SendKey("Right", &session, &command));
+  command.Clear();
+  ASSERT_TRUE(SendKey("Space", &session, &command));
+  command.Clear();
+  ASSERT_TRUE(SendKey("Enter", &session, &command));
+  EXPECT_RESULT("方が箸", command);
+  EXPECT_TRUE(store.Contains(kKataChange));
+  EXPECT_FALSE(store.Contains(kHasiChange));
+  store.Clear();
+}
+
+// Escape goes back to the reading: committing it is no turn-down.
+TEST_F(SessionTest, ZenzFixNotTurnedDownByTheReadingAfterEscape) {
+  engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
+  store.Clear();
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SetCustomKeymapForSession(kSegmentKeymap, &session);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config config = session.context().GetConfig();
+  config.set_use_live_conversion(false);
+  session.SetConfig(config);
+
+  commands::Command command;
+  InsertCharacterChars("aiueo", &session, &command);
+  Segments mozc;
+  SetAiueo(&mozc);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  session_peer.zenz_rejection_reverted_().emplace();
+  session_peer.zenz_rejection_reverted_()->value = "あいうえお";
+  session_peer.zenz_rejection_reverted_()->changes =
+      engine::ZenzPlacedChangesBetween(
+          {{"あいうえお", "あいうえお", "あいうえお", "あいうえお"}},
+          {{"あいうえお", "愛うえお", "あいうえお", "愛うえお"}});
+  command.Clear();
+  ASSERT_TRUE(SendKey("Escape", &session, &command));
+  ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
+  EXPECT_FALSE(session_peer.zenz_rejection_reverted_().has_value());
+  command.Clear();
+  ASSERT_TRUE(SendKey("Enter", &session, &command));
+  EXPECT_RESULT("あいうえお", command);
+  EXPECT_FALSE(
+      store.Contains(engine::ZenzChange{"あいうえお", "あいうえお", "愛うえお"}));
+  store.Clear();
+}
+
+// With live conversion, Zenz's fix made the conversion (KeepZenzLiveFixFor
+// TurnDown) is turned down segment by segment, as after Space's check.
+TEST_F(SessionTest, ZenzLiveFixInTheConversionTurnedDownBySegment) {
+  engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
+  store.Clear();
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SetCustomKeymapForSession(kSegmentKeymap, &session);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config config = session.context().GetConfig();
+  config.set_use_live_conversion(false);
+  session.SetConfig(config);
+
+  commands::Command command;
+  InsertCharacterChars("katagahasi", &session, &command);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(KatagaHasi()), Return(true)));
+  ExpectCommitsOfSegments(converter.get());
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  EXPECT_PREEDIT("肩が箸", command);
+  session_peer.zenz_live_mozc_value_() = "方が橋";
+  session_peer.zenz_live_changes_() = KatagaHasiChanges();
+  session_peer.KeepZenzLiveFixForTurnDown();
+  ASSERT_TRUE(session_peer.zenz_rejection_reverted_().has_value());
+  command.Clear();
+  ASSERT_TRUE(SendKey("Space", &session, &command));
+  command.Clear();
+  ASSERT_TRUE(SendKey("Enter", &session, &command));
+  EXPECT_RESULT("方が箸", command);
+  EXPECT_TRUE(store.Contains(kKataChange));
+  EXPECT_FALSE(store.Contains(kHasiChange));
+  store.Clear();
+}
+
+// A fix made in two steps (方 → 型 → 肩) was turned down as Mozc's 方 → 肩:
+// the second step is matched against Mozc's text too.
+TEST_F(SessionTest, ZenzTurnDownMatchesAFixOfSeveralSteps) {
+  engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
+  store.Clear();
+  store.Add({kKataChange});
+  MockEngine engine;
+  CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  const auto conversion = [](const char* kata, const char* kata_content) {
+    engine::ConversionForCheck converted;
+    converted.value = std::string(kata) + "橋";
+    converted.segments = {{"かたが", kata, "かた", kata_content, "かたが"},
+                          {"はし", "橋", "はし", "橋", "はし"}};
+    return converted;
+  };
+  auto& pending = session_peer.pending_zenz_live_();
+  pending.sentence_segments = {
+      {"方が橋",
+       {{"かたが", "方が", "かた", "方"}, {"はし", "橋", "はし", "橋"}}},
+      {"型が橋",
+       {{"かたが", "型が", "かた", "型"}, {"はし", "橋", "はし", "橋"}}}};
+  EXPECT_FALSE(session_peer.TakeZenzFixUnlessTurnedDown(
+      "型が橋", conversion("肩が", "肩"), &pending));
+  ASSERT_EQ(pending.withheld.size(), 1);
+  EXPECT_EQ(pending.withheld[0].value, "肩が橋");
+  EXPECT_EQ(engine::ZenzChangesOf(pending.withheld[0].changes),
+            std::vector<engine::ZenzChange>{kKataChange});
+  // A step not turned down is taken.
+  EXPECT_TRUE(session_peer.TakeZenzFixUnlessTurnedDown(
+      "方が橋", conversion("型が", "型"), &pending));
+  store.Clear();
+}
+
+// With live conversion, Space brings back all of Mozc's text, and its commit
+// turns all the changes down.
+TEST_F(SessionTest, ZenzLiveRevertTurnsDownTheWholeFix) {
+  engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
+  store.Clear();
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SetCustomKeymapForSession(
+      "status\tkey\tcommand\n"
+      "Conversion\tEnter\tCommit\n"
+      "ZenzConversion\tSpace\tRevertZenzToMozc\n",
+      &session);
+  config::Config config = session.context().GetConfig();
+  config.set_use_live_conversion(true);
+  config::Config setup_config = config;
+  setup_config.set_use_live_conversion(false);
+  session.SetConfig(setup_config);
+  InitSessionToConversionWithAiueo(&session, converter.get());
+  session.SetConfig(config);
+
+  SessionTestPeer peer(session);
+  peer.live_conversion_active_() = true;
+  peer.live_conversion_key_() = "あいうえお";
+  peer.live_conversion_preedit_() = "あいうえお";
+  peer.live_conversion_value_() = "あいうえお";
+  peer.zenz_live_visible_generation_() = 1;
+  peer.zenz_live_key_() = "あいうえお";
+  peer.zenz_live_value_() = "愛上尾";
+  peer.zenz_live_mozc_value_() = "あいうえお";
+  peer.zenz_live_changes_() = engine::ZenzPlacedChangesBetween(
+      {{"あいうえお", "あいうえお", "あいうえお", "あいうえお"}},
+      {{"あいうえお", "愛上尾", "あいうえお", "愛上尾"}});
+  const engine::ZenzChange change{"あいうえお", "あいうえお", "愛上尾"};
+
+  commands::Command command;
+  ASSERT_TRUE(SendKey("Space", &session, &command));
+  EXPECT_PREEDIT("あいうえお", command);
+  command.Clear();
+  ASSERT_TRUE(SendKey("Enter", &session, &command));
+  EXPECT_RESULT("あいうえお", command);
+  EXPECT_TRUE(store.Contains(change));
+  store.Clear();
 }
 
 // A held display belongs to a check: when the check is gone, so is it.

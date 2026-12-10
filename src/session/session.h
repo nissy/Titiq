@@ -406,11 +406,12 @@ class Session {
   // gives no text (see OutputSettledZenzCheckIfNone()).
   std::optional<commands::Output> settled_zenz_check_output_;
 
-  // A text and Zenz's changes to Mozc's text that the next commit of exactly
-  // that text decides on.
+  // A text and Zenz's changes to Mozc's text that the next commit decides on:
+  // a commit of exactly that text decides on all of them, otherwise each is
+  // decided by what the committed segments show where it is.
   struct ZenzRejectionCandidate {
     std::string value;
-    std::vector<engine::ZenzChange> changes;
+    std::vector<engine::ZenzPlacedChange> changes;
   };
   // Space brought back Mozc's text (`value`) from Zenz's fix.
   std::optional<ZenzRejectionCandidate> zenz_rejection_reverted_;
@@ -419,6 +420,9 @@ class Session {
   // What the last commit did to the turned-down changes, for its Undo.
   std::vector<engine::ZenzChange> zenz_rejections_added_;
   std::vector<engine::ZenzChange> zenz_rejections_removed_;
+  // The selected segments just before a commit from the conversion, while a
+  // turn-down waits for the commit.
+  std::vector<engine::ZenzSegment> zenz_commit_segments_;
 
   // Set only after an explicit conversion Cancel command, such as Esc or Ctrl+Z
   // in the default keymap.  If the user commits the unchanged hiragana preedit
@@ -498,7 +502,7 @@ class Session {
   std::string zenz_live_value_;
   std::string zenz_live_mozc_value_;
   // Zenz's changes to Mozc's text shown.
-  std::vector<engine::ZenzChange> zenz_live_changes_;
+  std::vector<engine::ZenzPlacedChange> zenz_live_changes_;
   commands::Preedit zenz_live_preedit_output_;
   // Corrections kept by the visible Zenz result, and their byte offsets in
   // zenz_live_value_.
@@ -763,6 +767,12 @@ class Session {
   void UpdateZenzRejections(const mozc::commands::Command& command);
   // Undo of a commit takes back what it did to the turned-down changes.
   void UndoZenzRejections();
+  // Keeps the selected segments for UpdateZenzRejections() before a commit
+  // from the conversion.
+  void KeepZenzCommitSegments();
+  // Zenz's visible live fix becomes the conversion: committing Mozc's words
+  // back in its segments turns those changes down, as after Space's check.
+  void KeepZenzLiveFixForTurnDown();
   bool RecordZenzContinuationFeedback(mozc::commands::Command* command);
   // Shows Zenz's fix `zenz_value` of the live text, which passed
   // CheckZenzFix(); `reading_correction_offsets` from it.

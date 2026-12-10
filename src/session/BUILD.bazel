@@ -526,6 +526,7 @@ mozc_cc_test(
         "//engine:engine_mock",
         "//engine:mock_data_engine_factory",
         "//engine:modules",
+        "//engine:zenz_rejection_store",
         "//prediction:user_history_storage",
         "//protocol:candidate_window_cc_proto",
         "//protocol:commands_cc_proto",

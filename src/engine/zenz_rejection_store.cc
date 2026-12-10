@@ -73,8 +73,25 @@ std::optional<ZenzChange> ContentWordChange(const ZenzSegment& mozc,
 std::vector<ZenzChange> ZenzChangesBetween(
     const std::vector<ZenzSegment>& mozc,
     const std::vector<ZenzSegment>& zenz) {
+  return ZenzChangesOf(ZenzPlacedChangesBetween(mozc, zenz));
+}
+
+std::vector<ZenzChange> ZenzChangesOf(
+    const std::vector<ZenzPlacedChange>& placed) {
   std::vector<ZenzChange> changes;
+  changes.reserve(placed.size());
+  for (const ZenzPlacedChange& change : placed) {
+    changes.push_back(change.change);
+  }
+  return changes;
+}
+
+std::vector<ZenzPlacedChange> ZenzPlacedChangesBetween(
+    const std::vector<ZenzSegment>& mozc,
+    const std::vector<ZenzSegment>& zenz) {
+  std::vector<ZenzPlacedChange> changes;
   size_t i = 0, j = 0;
+  size_t offset = 0;
   while (i < mozc.size() && j < zenz.size()) {
     // The shortest run of segments on each side that ends where the other
     // side's does, in the reading.
@@ -90,6 +107,8 @@ std::vector<ZenzChange> ZenzChangesBetween(
         b += zenz[j++].key.size();
       }
     }
+    const size_t begin = offset;
+    offset += a;
     ZenzChange change;
     std::string mozc_value, zenz_value;
     for (size_t k = i_begin; k < i; ++k) {
@@ -112,9 +131,41 @@ std::vector<ZenzChange> ZenzChangesBetween(
       change.mozc = std::move(mozc_value);
       change.zenz = std::move(zenz_value);
     }
-    changes.push_back(std::move(change));
+    changes.push_back({std::move(change), begin, offset});
   }
   return changes;
+}
+
+bool ZenzSegmentsShow(const std::vector<ZenzSegment>& segments,
+                      const ZenzPlacedChange& placed,
+                      const std::string_view surface,
+                      const std::string_view other) {
+  std::string shown;
+  size_t offset = 0;
+  for (const ZenzSegment& segment : segments) {
+    if (offset >= placed.end) {
+      break;
+    }
+    const size_t next = offset + segment.key.size();
+    if (offset < placed.begin) {
+      if (next > placed.begin) {
+        return false;  // Split differently.
+      }
+    } else {
+      shown += segment.value;
+    }
+    offset = next;
+  }
+  if (offset != placed.end || shown.empty()) {
+    return false;
+  }
+  if (placed.change.reading.size() == placed.end - placed.begin) {
+    return shown == surface;
+  }
+  // A content word's change: what follows the word may be anything.
+  return absl::string_view(shown).starts_with(surface) &&
+         !(other.size() > surface.size() &&
+           absl::string_view(shown).starts_with(other));
 }
 
 ZenzRejectionStore::ZenzRejectionStore(std::string path)

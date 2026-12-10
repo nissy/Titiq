@@ -5227,40 +5227,147 @@ ZenzLiveCorrector* Session::EnsureZenzLiveCorrector() {
 }
 
 void Session::UpdateZenzRejections(const commands::Command& command) {
+  const std::vector<engine::ZenzSegment> selected =
+      std::move(zenz_commit_segments_);
+  zenz_commit_segments_.clear();
   if (!command.output().has_result()) {
     if (context_->state() == ImeContext::PRECOMPOSITION) {
       // The text was dropped, not committed.
       zenz_rejection_reverted_.reset();
       zenz_rejection_withheld_.clear();
+    } else if (context_->state() == ImeContext::COMPOSITION) {
+      // Back to the reading (Escape): Mozc's text is no longer shown, and
+      // committing the reading does not turn the fix down.
+      zenz_rejection_reverted_.reset();
     }
     return;
   }
   const std::string& committed = command.output().result().value();
+  // The segments committed: the first of those selected that make up the
+  // committed text (all of them, or the first ones of a partial commit).
+  std::vector<engine::ZenzSegment> segments;
+  size_t committed_key_size = 0;
+  {
+    std::string value;
+    for (const engine::ZenzSegment& segment : selected) {
+      if (value.size() >= committed.size()) {
+        break;
+      }
+      value += segment.value;
+      committed_key_size += segment.key.size();
+      segments.push_back(segment);
+    }
+    if (value != committed) {
+      segments.clear();
+      committed_key_size = 0;
+    }
+  }
+  // Whether `candidate` is decided by this commit, and if so, of its changes
+  // those whose `mozc_side` (Mozc's text, or Zenz's) was committed.
+  const auto committed_changes = [&](const ZenzRejectionCandidate& candidate,
+                                     const bool mozc_side) {
+    std::vector<engine::ZenzChange> changes;
+    for (const engine::ZenzPlacedChange& placed : candidate.changes) {
+      const std::string& surface =
+          mozc_side ? placed.change.mozc : placed.change.zenz;
+      const std::string& other =
+          mozc_side ? placed.change.zenz : placed.change.mozc;
+      if (candidate.value == committed ||
+          engine::ZenzSegmentsShow(segments, placed, surface, other)) {
+        changes.push_back(placed.change);
+      }
+    }
+    return changes;
+  };
   zenz_rejections_added_.clear();
   zenz_rejections_removed_.clear();
   // Read in private input, but written only from input that may be recorded.
   if (CanPersistZenzLearningFromInput(*context_)) {
     engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
-    if (zenz_rejection_reverted_.has_value() &&
-        zenz_rejection_reverted_->value == committed) {
-      zenz_rejections_added_ = store.Add(zenz_rejection_reverted_->changes);
-      ZenzDebugOutput(absl::StrCat("[zenz] turned down changes=",
-                                   zenz_rejections_added_.size()));
+    if (zenz_rejection_reverted_.has_value()) {
+      // The changes the user put back to Mozc's text.
+      const std::vector<engine::ZenzChange> put_back =
+          committed_changes(*zenz_rejection_reverted_, /*mozc_side=*/true);
+      if (!put_back.empty()) {
+        zenz_rejections_added_ = store.Add(put_back);
+        ZenzDebugOutput(absl::StrCat("[zenz] turned down changes=",
+                                     zenz_rejections_added_.size()));
+      }
     }
     for (const ZenzRejectionCandidate& withheld : zenz_rejection_withheld_) {
-      if (withheld.value != committed) {
+      // The user chose the text Zenz's fix would have shown.
+      const std::vector<engine::ZenzChange> chosen =
+          committed_changes(withheld, /*mozc_side=*/false);
+      if (chosen.empty()) {
         continue;
       }
-      // The user chose the text Zenz's fix would have shown.
-      for (engine::ZenzChange& change : store.Remove(withheld.changes)) {
+      for (engine::ZenzChange& change : store.Remove(chosen)) {
         zenz_rejections_removed_.push_back(std::move(change));
       }
       ZenzDebugOutput(absl::StrCat("[zenz] turn-down taken back changes=",
                                    zenz_rejections_removed_.size()));
     }
   }
-  zenz_rejection_reverted_.reset();
-  zenz_rejection_withheld_.clear();
+  // After a partial commit, the changes in the rest of the conversion wait
+  // for its commit.
+  const auto rest_of = [&](const ZenzRejectionCandidate& candidate)
+      -> std::optional<ZenzRejectionCandidate> {
+    ZenzRejectionCandidate rest;
+    if (absl::string_view(candidate.value).starts_with(committed)) {
+      rest.value = candidate.value.substr(committed.size());
+    }
+    for (const engine::ZenzPlacedChange& placed : candidate.changes) {
+      if (placed.begin >= committed_key_size) {
+        rest.changes.push_back({placed.change,
+                                placed.begin - committed_key_size,
+                                placed.end - committed_key_size});
+      }
+    }
+    if (rest.changes.empty()) {
+      return std::nullopt;
+    }
+    return rest;
+  };
+  std::optional<ZenzRejectionCandidate> reverted_rest;
+  std::vector<ZenzRejectionCandidate> withheld_rest;
+  if (committed_key_size > 0 && context_->state() == ImeContext::CONVERSION) {
+    if (zenz_rejection_reverted_.has_value()) {
+      reverted_rest = rest_of(*zenz_rejection_reverted_);
+    }
+    for (const ZenzRejectionCandidate& withheld : zenz_rejection_withheld_) {
+      if (std::optional<ZenzRejectionCandidate> rest = rest_of(withheld)) {
+        withheld_rest.push_back(*std::move(rest));
+      }
+    }
+  }
+  zenz_rejection_reverted_ = std::move(reverted_rest);
+  zenz_rejection_withheld_ = std::move(withheld_rest);
+}
+
+void Session::KeepZenzLiveFixForTurnDown() {
+  if (!CanPersistZenzLearningFromInput(*context_) ||
+      zenz_live_mozc_value_.empty() || zenz_live_changes_.empty()) {
+    return;
+  }
+  zenz_rejection_reverted_ =
+      ZenzRejectionCandidate{zenz_live_mozc_value_, zenz_live_changes_};
+}
+
+void Session::KeepZenzCommitSegments() {
+  zenz_commit_segments_.clear();
+  if (!zenz_rejection_reverted_.has_value() &&
+      zenz_rejection_withheld_.empty()) {
+    return;
+  }
+  std::vector<engine::ConversionForCheck::Segment> selected;
+  if (!context_->converter().GetSelectedSegments(&selected)) {
+    return;
+  }
+  for (engine::ConversionForCheck::Segment& segment : selected) {
+    zenz_commit_segments_.push_back(
+        {std::move(segment.key), std::move(segment.value),
+         std::move(segment.content_key), std::move(segment.content_value)});
+  }
 }
 
 void Session::UndoZenzRejections() {
@@ -5273,6 +5380,9 @@ void Session::UndoZenzRejections() {
   }
   zenz_rejections_added_.clear();
   zenz_rejections_removed_.clear();
+  // What waited for the rest of a partial commit is placed in that rest.
+  zenz_rejection_reverted_.reset();
+  zenz_rejection_withheld_.clear();
 }
 
 void Session::UpdateZenzContinuation(commands::Command* command) {
@@ -5696,7 +5806,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
       if (sentence == fixed) {
         turn_down = ZenzRejectionCandidate{
             pending_zenz_live_.mozc_value,
-            engine::ZenzChangesBetween(
+            engine::ZenzPlacedChangesBetween(
                 pending_zenz_live_.sentence_segments.front().second,
                 segments)};
         break;
@@ -5759,10 +5869,28 @@ bool Session::TakeZenzFixUnlessTurnedDown(
   if (from != nullptr &&
       IsZenzPersistentPersonalizationContextAllowed(*context_)) {
     engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
-    std::vector<engine::ZenzChange> turned_down;
-    for (engine::ZenzChange& change :
-         engine::ZenzChangesBetween(*from, to)) {
-      if (store.Contains(change)) {
+    // A turn-down is of a change from Mozc's text to a fix made in one or
+    // more steps: this step's changes, and the changes from Mozc's text.
+    std::vector<engine::ZenzPlacedChange> changes =
+        engine::ZenzPlacedChangesBetween(*from, to);
+    if (from != &pending->sentence_segments.front().second) {
+      for (engine::ZenzPlacedChange& change : engine::ZenzPlacedChangesBetween(
+               pending->sentence_segments.front().second, to)) {
+        changes.push_back(std::move(change));
+      }
+    }
+    std::vector<engine::ZenzPlacedChange> turned_down;
+    for (engine::ZenzPlacedChange& change : changes) {
+      if (!store.Contains(change.change)) {
+        continue;
+      }
+      const bool seen = std::any_of(
+          turned_down.begin(), turned_down.end(),
+          [&](const engine::ZenzPlacedChange& other) {
+            return other.change == change.change &&
+                   other.begin == change.begin;
+          });
+      if (!seen) {
         turned_down.push_back(std::move(change));
       }
     }
@@ -5991,7 +6119,7 @@ bool Session::ShowZenzLiveFix(std::string zenz_value,
     for (const auto& [sentence, segments] :
          pending_zenz_live_.sentence_segments) {
       if (sentence == zenz_value) {
-        zenz_live_changes_ = engine::ZenzChangesBetween(
+        zenz_live_changes_ = engine::ZenzPlacedChangesBetween(
             pending_zenz_live_.sentence_segments.front().second, segments);
         zenz_segments = &segments;
         break;
@@ -6972,6 +7100,7 @@ bool Session::CommitInternal(commands::Command* command,
         mark_preedit_as_reranked, segment_keys);
   } else {  // ImeContext::CONVERSION
     ClearPendingRerankedPreeditCommitAfterConvertCancel();
+    KeepZenzCommitSegments();
     context_->mutable_converter()->Commit(context_->composer(),
                                           command->input().context());
   }
@@ -7314,6 +7443,7 @@ bool Session::CommitSegment(commands::Command* command) {
   PushUndoContext();
 
   size_t size;
+  KeepZenzCommitSegments();
   context_->mutable_converter()->CommitFirstSegment(
       context_->composer(), command->input().context(), &size);
   if (size > 0) {
@@ -7343,6 +7473,7 @@ bool Session::CommitSegment(commands::Command* command) {
 void Session::CommitHeadToFocusedSegmentsInternal(
     const commands::Context& context) {
   size_t size;
+  KeepZenzCommitSegments();
   context_->mutable_converter()->CommitHeadToFocusedSegments(
       context_->composer(), context, &size);
   if (size > 0) {
