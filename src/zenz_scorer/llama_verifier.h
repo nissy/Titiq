@@ -87,7 +87,16 @@ class LlamaVerifier final {
                 std::string* text, LlamaVerifierStats* stats,
                 std::string* error);
 
+  // Drops the first `chars` characters of the text before the reading (the
+  // part after U+EE02 at the start of `prompt`, up to the next marker).
+  // Returns false when there is nothing left to drop.
+  static bool DropContextFront(size_t chars, std::string* prompt);
+
  private:
+  // Tokenizes `prompt`, dropping the front of its context while the prompt
+  // and `reserved` more tokens would not fit in the window.
+  bool TokenizeToFit(std::string_view prompt, size_t reserved,
+                     std::vector<int32_t>* tokens, std::string* error) const;
   bool LoadOn(bool gpu, std::string* error);
   void Unload();
   bool Warmup();

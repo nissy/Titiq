@@ -395,6 +395,61 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
   return true;
 }
 
+bool LlamaVerifier::DropContextFront(const size_t chars, std::string* prompt) {
+  constexpr std::string_view kContextBegin = "\xEE\xB8\x82";  // U+EE02
+  if (chars == 0 || !std::string_view(*prompt).starts_with(kContextBegin)) {
+    return false;
+  }
+  // Markers are U+EE00..U+EE0F: EE B8 80..8F in UTF-8.
+  size_t end = kContextBegin.size();
+  size_t cut = end;
+  size_t dropped = 0;
+  while (end < prompt->size()) {
+    const unsigned char lead = static_cast<unsigned char>((*prompt)[end]);
+    if (lead == 0xEE && end + 2 < prompt->size() &&
+        static_cast<unsigned char>((*prompt)[end + 1]) == 0xB8 &&
+        (static_cast<unsigned char>((*prompt)[end + 2]) & 0xF0) == 0x80) {
+      break;
+    }
+    const size_t length = lead < 0x80   ? 1
+                          : lead < 0xE0 ? 2
+                          : lead < 0xF0 ? 3
+                                        : 4;
+    end = std::min(prompt->size(), end + length);
+    if (dropped < chars) {
+      ++dropped;
+      cut = end;
+    }
+  }
+  if (cut == kContextBegin.size()) {
+    return false;
+  }
+  prompt->erase(kContextBegin.size(), cut - kContextBegin.size());
+  return true;
+}
+
+bool LlamaVerifier::TokenizeToFit(std::string_view prompt,
+                                  const size_t reserved,
+                                  std::vector<int32_t>* tokens,
+                                  std::string* error) const {
+  const size_t window = static_cast<size_t>(options_.context_size);
+  std::string fitted(prompt);
+  while (true) {
+    if (!Tokenize(fitted, true, tokens) || tokens->empty()) {
+      *error = "verifier_tokenize_failed";
+      return false;
+    }
+    if (tokens->size() + reserved <= window) {
+      return true;
+    }
+    // About a character a token: drop as many as are over, at least one.
+    if (!DropContextFront(tokens->size() + reserved - window, &fitted)) {
+      *error = "verifier_too_long";
+      return false;
+    }
+  }
+}
+
 bool LlamaVerifier::Verify(std::string_view prompt, std::string_view target,
                            std::vector<::mozc::zenz::ZenzTokenInfo>* tokens,
                            LlamaVerifierStats* stats, std::string* error) {
@@ -404,18 +459,22 @@ bool LlamaVerifier::Verify(std::string_view prompt, std::string_view target,
     return false;
   }
   std::vector<int32_t> prompt_tokens, target_tokens;
-  if (!Tokenize(prompt, true, &prompt_tokens) ||
-      !Tokenize(target, false, &target_tokens) || prompt_tokens.empty()) {
+  if (!Tokenize(target, false, &target_tokens)) {
     *error = "verifier_tokenize_failed";
+    return false;
+  }
+  // The answer carries one row per sentence token and one for the end.
+  if (target_tokens.size() + 1 > ::mozc::zenz::kMaxZenzTokenInfoTokens) {
+    *error = "verifier_too_long";
+    return false;
+  }
+  // The text before the reading gives way to the sentence: it is shortened
+  // from its start until the prompt and the sentence fit in the window.
+  if (!TokenizeToFit(prompt, target_tokens.size(), &prompt_tokens, error)) {
     return false;
   }
   std::vector<int32_t> all = prompt_tokens;
   all.insert(all.end(), target_tokens.begin(), target_tokens.end());
-  if (all.size() > static_cast<size_t>(options_.context_size) ||
-      target_tokens.size() + 1 > ::mozc::zenz::kMaxZenzTokenInfoTokens) {
-    *error = "verifier_too_long";
-    return false;
-  }
   // Rows needed: the logits after the last prompt token and after every
   // sentence token.
   const size_t first_row = prompt_tokens.size() - 1;
@@ -460,15 +519,11 @@ bool LlamaVerifier::Generate(std::string_view prompt, int max_tokens,
     return false;
   }
   std::vector<int32_t> all;
-  if (!Tokenize(prompt, true, &all) || all.empty()) {
-    *error = "verifier_tokenize_failed";
+  // Room is kept for at least one written token.
+  if (!TokenizeToFit(prompt, 1, &all, error)) {
     return false;
   }
   const size_t prompt_size = all.size();
-  if (prompt_size + 1 > static_cast<size_t>(options_.context_size)) {
-    *error = "verifier_too_long";
-    return false;
-  }
   const llama_vocab* vocab = llama_model_get_vocab(model_);
   const auto began = std::chrono::steady_clock::now();
   size_t reused = 0;
