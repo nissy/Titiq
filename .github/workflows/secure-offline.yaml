@@ -117,18 +117,6 @@ jobs:
         run: |
           python build_tools/update_deps.py
 
-      - name: Build Qt
-        shell: cmd
-        working-directory: .\src
-        run: |
-          python build_tools/build_qt.py --release --confirm_license
-
-      - name: Delete Qt src to save disk space
-        shell: cmd
-        working-directory: .\src
-        run: |
-          rmdir /s /q third_party\qt_src
-
       - name: Prepare CRT redist directory expected by WiX
         shell: pwsh
         run: |

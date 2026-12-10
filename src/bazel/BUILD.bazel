@@ -32,19 +32,6 @@ load("//bazel:stubs.bzl", "bzl_library")
 package(default_visibility = ["//:__subpackages__"])
 
 bzl_library(
-    name = "qt_bzl",
-    srcs = ["qt.bzl"],
-    test_size = "small",
-    visibility = ["//visibility:private"],
-    deps = [
-        "//:build_defs_bzl",
-        "//:config_bzl",
-        "//devtools/build_cleaner/skylark:build_defs_lib",
-        "@build_bazel_rules_apple//apple:macos",
-    ],
-)
-
-bzl_library(
     name = "stubs_bzl",
     srcs = ["stubs.bzl"],
     test_size = "small",

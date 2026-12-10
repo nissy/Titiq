@@ -83,7 +83,6 @@ body:
         - Bazel / Bazelisk version:
         - Visual Studio / MSVC version:
         - Windows SDK version:
-        - Qt version:
         - Other relevant tools:
     validations:
       required: false

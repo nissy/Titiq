@@ -10,7 +10,7 @@ are outside this initial scope.
 ## Prepare online
 
 Use a dedicated Git checkout, not a checkout being used for another build.
-Install the normal Linux build prerequisites (including Qt 6, IBus,
+Install the normal Linux build prerequisites (including IBus,
 `pkg-config`, Git and Python 3.10+). Use the actual preinstalled Bazel
 executable, not a launcher that may download Bazel. Use the same executable
 and host architecture to consume the archive. Prepare the daily dictionary

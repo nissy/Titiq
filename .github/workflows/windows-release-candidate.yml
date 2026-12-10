@@ -179,23 +179,6 @@ jobs:
           python build_tools/update_deps.py
           if ($LASTEXITCODE -ne 0) { throw 'Pinned dependency retrieval failed.' }
 
-      - name: Build Qt for release target architecture
-        shell: pwsh
-        working-directory: src
-        run: |
-          $qtArgs = @('build_tools/build_qt.py', '--release', '--confirm_license')
-          if ($env:TARGET_ARCH -eq 'arm64') { $qtArgs += '--target_arch=arm64' }
-          python @qtArgs
-          if ($LASTEXITCODE -ne 0) { throw 'Qt release build failed.' }
-
-      - name: Free temporary Qt source space
-        shell: pwsh
-        run: |
-          $qtSrc = 'src/third_party/qt_src'
-          if (Test-Path -LiteralPath $qtSrc -PathType Container) {
-            Remove-Item -LiteralPath $qtSrc -Recurse -Force -ErrorAction Stop
-          }
-
       - name: Stage CRT required by existing WiX build
         shell: pwsh
         run: ./tools/release/Prepare-WindowsCrt.ps1

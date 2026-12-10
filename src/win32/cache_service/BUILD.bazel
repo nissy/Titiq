@@ -83,7 +83,6 @@ mozc_cc_library(
     tags = MOZC_TAGS.WIN_ONLY,
     target_compatible_with = ["@platforms//os:windows"],
     visibility = [
-        "//gui/administration_dialog:__pkg__",
         "//win32/custom_action:__pkg__",
     ],
     deps = [

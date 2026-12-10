@@ -76,11 +76,3 @@ MACOS_CODESIGN_IDENTITY_INSTALLER_RELEASE = "$(MOZCOT_INSTALLER_IDENTITY)"
 # keychain for installer codesign
 MACOS_KEYCHAIN_INSTALLER_TESTING = ""
 MACOS_KEYCHAIN_INSTALLER_RELEASE = "login.keychain-db"
-
-## Qt path for macOS
-# The paths are the default paths of Qt 6.5.2 installed by "make install".
-#
-# If MOZC_QT_PATH env var is specified, it is used for MACOS_QT_PATH instead.
-#
-# For Linux, Qt paths are managed by pkg_config_repository in WORKSPACE.bazel.
-MACOS_QT_PATH = "/usr/local/Qt-6.5.2"

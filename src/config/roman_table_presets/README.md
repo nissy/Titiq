@@ -21,6 +21,6 @@ The Seoto Plus preset extends Seoto with consecutive-consonant rules and rules u
 
 ## Reproducibility and review
 
-Keep all TSV and license files together. When changing a bundled TSV, regenerate `src/config/roman_table_presets.cc` with `src/config/generate_roman_table_presets_cc.py`, review the generated diff, and rerun the Bazel tests `//config:roman_table_presets_test`, `//gui/config_dialog:roman_table_rules_test`, and `//composer:table_test`. The normal Windows GUI and packaging checks are also required before releasing.
+Keep all TSV and license files together. When changing a bundled TSV, regenerate `src/config/roman_table_presets.cc` with `src/config/generate_roman_table_presets_cc.py`, review the generated diff, and rerun the Bazel tests `//config:roman_table_presets_test`, `//config:roman_table_rules_test`, and `//composer:table_test`. The macOS settings and packaging checks are also required before releasing.
 
 Historical development or worktree-recovery instructions are intentionally not stored in this data directory. They belong in a separate development note and must not be mistaken for current build requirements.

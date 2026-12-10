@@ -81,7 +81,6 @@ selects.config_setting_group(
 genrule(
     name = "installer",
     srcs = [
-        "//gui/tool:mozc_tool_win",
         "//renderer/win32:win32_renderer_main",
         "//server:mozc_server_win",
         "//win32/broker:mozc_broker_main",
@@ -98,7 +97,6 @@ genrule(
         "//data/installer:credits_en.html",
         "//data/installer:DICTIONARY_NOTICES.md",
         "//data/installer:SudachiDict-LEGAL.txt",
-        "@qt_win//:bin/Qt6Core.dll",
         "@wix//:wix.exe",
     ] + select({
         ":build_arm64_binaries": [
@@ -112,7 +110,6 @@ genrule(
         "$(location :build_msi)",
         "--output=$@",
         "--version_file=$(location //base:mozc_version_txt)",
-        "--mozc_tool=$(location //gui/tool:mozc_tool_win)",
         "--mozc_renderer=$(location //renderer/win32:win32_renderer_main)",
         "--mozc_server=$(location //server:mozc_server_win)",
         "--mozc_broker=$(location //win32/broker:mozc_broker_main)",
@@ -122,7 +119,6 @@ genrule(
         "--custom_action=$(location //win32/custom_action)",
         "--icon_path=$(location //data/images/win:product_icon.ico)",
         "--credit_file=$(location //data/installer:credits_en.html)",
-        "--qt_core_dll=$(location @qt_win//:bin/Qt6Core.dll)",
         "--zenz_scorer=$(location //zenz_scorer:mozc_zenz_scorer)",
         "--zenz_llama_server=$(location //win32/installer/zenz_runtime:llama-server.exe)",
         "--zenz_model=$(location //win32/installer/zenz_runtime:models/zenz-v3.2-small-Q5_K_M.gguf)",

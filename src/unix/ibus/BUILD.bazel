@@ -219,9 +219,6 @@ mozc_cc_library(
             "surrounding_text_util.h",
         ],
     ),
-    defines = [
-        "ENABLE_QT_RENDERER",
-    ],
     deps = [
         ":candidate_window_handler",
         ":delayed_command_scheduler",

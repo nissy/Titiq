@@ -40,7 +40,7 @@ RUN apt-get update && apt-get install -y \
     ## Common packages for linux build environment
     python3 pkg-config git curl unzip g++ gcc \
     ## Packages for linux desktop version
-    libibus-1.0-dev libglib2.0-dev qt6-base-dev libgl-dev \
+    libibus-1.0-dev libglib2.0-dev libgl-dev \
     ## Packages for misc tools
     nano \
   && rm -rf /var/lib/apt/lists/*

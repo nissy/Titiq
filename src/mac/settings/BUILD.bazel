@@ -1,7 +1,8 @@
-load("@rules_python//python:defs.bzl", "py_test")
+load("@build_bazel_rules_apple//apple:macos.bzl", "macos_application")
 load("@rules_swift//swift:swift_library.bzl", "swift_library")
 load("@rules_swift//swift:swift_test.bzl", "swift_test")
-load("//:build_defs.bzl", "mozc_cc_test", "mozc_objc_library", "mozc_py_binary")
+load("//:build_defs.bzl", "mozc_cc_test", "mozc_infoplist_strings", "mozc_objc_library")
+load("//:config.bzl", "MACOS_BUNDLE_ID_PREFIX", "MACOS_MIN_OS_VER")
 
 mozc_objc_library(
     name = "bridge",
@@ -64,35 +65,54 @@ swift_library(
         "//conditions:default": ["MOZCOT_DEBUG_SETTINGS"],
     }),
     target_compatible_with = ["@platforms//os:macos"],
-    visibility = ["//gui/config_dialog:__pkg__"],
     deps = [
         ":appearance_preview",
         ":bridge",
     ],
 )
 
-mozc_py_binary(
-    name = "keymap_labels",
-    srcs = ["keymap_labels.py"],
-    visibility = ["//gui/config_dialog:__pkg__"],
-)
-
-filegroup(
-    name = "editor_help",
-    srcs = ["EditorHelp.plist"],
-    visibility = ["//gui/config_dialog:__pkg__"],
-)
-
-py_test(
-    name = "editor_help_parity_test",
-    size = "small",
-    srcs = ["testing/editor_help_parity_test.py"],
-    data = [
-        ":editor_help",
-        "//gui/base:external_dictionary_settings_dialog.cc",
-        "//gui/config_dialog:config_dialog.cc",
+mozc_infoplist_strings(
+    name = "infolist_strings_en",
+    srcs = [
+        "//data/mac:ConfigDialog/English.lproj/InfoPlist.strings",
     ],
-    main = "testing/editor_help_parity_test.py",
+    outs = ["English.lproj/InfoPlist.strings"],
+)
+
+mozc_infoplist_strings(
+    name = "infolist_strings_ja",
+    srcs = [
+        "//data/mac:ConfigDialog/Japanese.lproj/InfoPlist.strings",
+    ],
+    outs = ["Japanese.lproj/InfoPlist.strings"],
+)
+
+macos_application(
+    name = "config_dialog_macos",
+    app_icons = ["//data/images/mac:product_icon.icns"],
+    bundle_id = MACOS_BUNDLE_ID_PREFIX + ".Tool.ConfigDialog",
+    bundle_name = "ConfigDialog",
+    infoplists = [
+        "//gui:mozc_tool_info_plist",
+        "SettingsURL.plist",
+    ],
+    minimum_os_version = MACOS_MIN_OS_VER,
+    resources = [
+        "EditorHelp.plist",
+        "KeymapLabels.plist",
+        "//config:roman_table_preset_licenses",
+    ],
+    strings = [
+        ":infolist_strings_en",
+        ":infolist_strings_ja",
+    ],
+    tags = [
+        "manual",
+        "notap",
+    ],
+    version = "//:version_macos",
+    visibility = ["//:__subpackages__"],
+    deps = [":app"],
 )
 
 mozc_objc_library(

@@ -49,8 +49,6 @@ class Packager:
         'ibus_mozc': args.ibus_mozc_path,
         'mozcot.xml': os.path.join(args.ibus_component_dir, 'mozcot.xml'),
         'mozc_server': os.path.join(args.mozc_dir, 'mozc_server'),
-        'mozc_tool': os.path.join(args.mozc_dir, 'mozc_tool'),
-        'mozc_renderer': os.path.join(args.mozc_dir, 'mozc_renderer'),
     }
 
   def PackageFiles(self, inputs: List[str], output: str) -> None:
@@ -108,7 +106,7 @@ def ParseArguments() -> argparse.Namespace:
   """Parse command line options."""
   parser = argparse.ArgumentParser()
   parser.add_argument('--inputs', nargs='+')
-  # For mozc_server, mozc_tool, mozc_renderer
+  # For mozc_server
   parser.add_argument('--mozc_dir', default='/usr/lib/mozcot')
   # For icons
   parser.add_argument('--mozc_icons_dir', default='/usr/share/icons/mozcot')

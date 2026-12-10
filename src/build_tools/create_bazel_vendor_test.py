@@ -50,7 +50,7 @@ class CreateBazelVendorTest(unittest.TestCase):
     subprocess.run(['git', 'init', '-q', str(self.root)], check=True)
     self.write('src/MODULE.bazel', 'module(name = "mozc")\n')
     self.write('src/.bazelrc', '# test\n')
-    self.write('src/bazel/BUILD.qt.bazel', '# overlay\n')
+    self.write('src/bazel/BUILD.wil.bazel', '# overlay\n')
     self.write('src/bazel/repo.bzl', '# rule\n')
     self.write('src/bazel/repo.patch', '# patch\n')
     self.write('src/data/dictionary_oss/BUILD.bazel',
@@ -103,7 +103,7 @@ class CreateBazelVendorTest(unittest.TestCase):
   def test_checksum_set_includes_new_build_files_and_repo_rules(self):
     baseline = vendor.input_checksums(self.src)
     for name in ('src/MODULE.bazel', 'src/.bazelrc', 'src/bazel/repo.bzl',
-                 'src/bazel/repo.patch', 'src/bazel/BUILD.qt.bazel'):
+                 'src/bazel/repo.patch', 'src/bazel/BUILD.wil.bazel'):
       self.assertIn(name + '\n', baseline)
     self.write('src/new/BUILD.bazel', '# new\n')
     self.assertNotEqual(baseline, vendor.input_checksums(self.src))
@@ -167,7 +167,7 @@ class CreateBazelVendorTest(unittest.TestCase):
 
   def test_host_repo_rejected(self):
     self.output.mkdir()
-    (self.output / '+pkg_config_repository+qt_linux').mkdir()
+    (self.output / '+pkg_config_repository+ibus').mkdir()
     with self.assertRaisesRegex(ValueError, 'Host-specific'):
       vendor.check_local_repos(self.output)
 

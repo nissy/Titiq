@@ -137,7 +137,6 @@ def run_wix4(args) -> None:
   version = mozc_version.MozcVersion(version_file)
   credit_file = pathlib.Path(args.credit_file).resolve()
   document_dir = credit_file.parent
-  qt_dir = pathlib.Path(args.qt_core_dll).parent.parent.resolve()
   icon_path = pathlib.Path(args.icon_path).resolve()
   mozc_tip32 = pathlib.Path(args.mozc_tip32).resolve()
   mozc_tip64 = pathlib.Path(args.mozc_tip64).resolve()
@@ -145,7 +144,6 @@ def run_wix4(args) -> None:
   mozc_server = pathlib.Path(args.mozc_server).resolve()
   mozc_cache_service = pathlib.Path(args.mozc_cache_service).resolve()
   mozc_renderer = pathlib.Path(args.mozc_renderer).resolve()
-  mozc_tool = pathlib.Path(args.mozc_tool).resolve()
   custom_action = pathlib.Path(args.custom_action).resolve()
 
   zenz_scorer = pathlib.Path(args.zenz_scorer).resolve()
@@ -196,14 +194,11 @@ def run_wix4(args) -> None:
       '-define', f'MozcServer64Path={mozc_server}',
       '-define', f'MozcCacheService64Path={mozc_cache_service}',
       '-define', f'MozcRenderer64Path={mozc_renderer}',
-      '-define', f'MozcToolPath={mozc_tool}',
       '-define', f'CustomActions64Path={custom_action}',
       '-define', f'ZenzScorerPath={zenz_scorer}',
       '-define', f'ZenzLlamaServerPath={zenz_llama_server}',
       '-define', f'ZenzModelPath={zenz_model}',
       '-define', f'DocumentsDir={document_dir}',
-      '-define', f'QtDir={qt_dir}',
-      '-define', 'QtVer=6',
       '-out', args.output,
       '-src', args.wxs_path,
   ]
@@ -223,7 +218,6 @@ def main():
   parser = argparse.ArgumentParser()
   parser.add_argument('--output', type=str)
   parser.add_argument('--version_file', type=str)
-  parser.add_argument('--mozc_tool', type=str)
   parser.add_argument('--mozc_renderer', type=str)
   parser.add_argument('--mozc_server', type=str)
   parser.add_argument('--mozc_broker', type=str)
@@ -238,7 +232,6 @@ def main():
   parser.add_argument('--zenz_model', type=str)
   parser.add_argument('--icon_path', type=str)
   parser.add_argument('--credit_file', type=str)
-  parser.add_argument('--qt_core_dll', type=str)
   parser.add_argument('--wxs_path', type=str)
   parser.add_argument('--wix_path', type=str)
   parser.add_argument('--branding', type=str)

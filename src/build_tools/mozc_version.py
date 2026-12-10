@@ -79,7 +79,6 @@ VERSION_PROPERTIES = [
     'MOZCOT_RELEASE_VERSION_PATCH',
     'TARGET_PLATFORM',
     'BUILD_OSS',
-    'QT_VERSION',
     'ENGINE_VERSION',
     'DATA_VERSION',
     ]
@@ -267,7 +266,6 @@ def GenerateVersionFile(version_template_path, version_path, target_platform,
       'MOZCOT_RELEASE_VERSION_PATCH=@MOZCOT_RELEASE_VERSION_PATCH@',
       'TARGET_PLATFORM=@TARGET_PLATFORM@',
       'BUILD_OSS=@BUILD_OSS@',
-      'QT_VERSION=@QT_VERSION@',
       'ENGINE_VERSION=@ENGINE_VERSION@',
       'DATA_VERSION=@DATA_VERSION@',
   ]) + '\n'

@@ -27,7 +27,7 @@ remains a normal CI test target, **not** a public release candidate.
   in one architecture does not cancel the other, but **both must pass** before
   the project can consider a future release candidate ready.
 - No `actions/cache` is used. `update_deps.py` verifies pinned external
-  archives. Qt uses `--target_arch=arm64` on ARM64, matching existing CI.
+  archives.
 - Native ARM64 Bazel command mirrors `.github/workflows/windows.yaml`:
   `bazelisk build package --config release_build` on `windows-11-arm`.
   x64 retains `--config oss_windows --config release_build package`.

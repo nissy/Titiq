@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Backspace</key>
+	<string>左の文字を削除</string>
+	<key>Cancel</key>
+	<string>キャンセル</string>
+	<key>CancelAndIMEOff</key>
+	<string>キャンセル後 IME を無効化</string>
+	<key>CancelLastLearning</key>
+	<string>直前の学習だけを取り消す（辞書タブの学習削除設定に関係なく）</string>
+	<key>Commit</key>
+	<string>確定</string>
+	<key>CommitFirstSuggestion</key>
+	<string>最初の予測候補を確定</string>
+	<key>CommitOnlyFirstSegment</key>
+	<string>最初の文節のみを確定</string>
+	<key>Composition</key>
+	<string>変換前入力中</string>
+	<key>CompositionModeFullAlphanumeric</key>
+	<string>全角英数に入力切替</string>
+	<key>CompositionModeFullKatakana</key>
+	<string>全角カタカナに入力切替</string>
+	<key>CompositionModeHalfAlphanumeric</key>
+	<string>半角英数に入力切替</string>
+	<key>CompositionModeHalfKatakana</key>
+	<string>半角カタカナに入力切替</string>
+	<key>CompositionModeHiragana</key>
+	<string>ひらがなに入力切替</string>
+	<key>CompositionModeSwitchKanaType</key>
+	<string>次のかな文字種に入力切替</string>
+	<key>Conversion</key>
+	<string>変換中</string>
+	<key>Convert</key>
+	<string>変換</string>
+	<key>ConvertNext</key>
+	<string>次候補を選択</string>
+	<key>ConvertNextPage</key>
+	<string>次候補ページを選択</string>
+	<key>ConvertPrev</key>
+	<string>前候補を選択</string>
+	<key>ConvertPrevPage</key>
+	<string>前候補ページを選択</string>
+	<key>ConvertToFullAlphanumeric</key>
+	<string>全角英数に変換</string>
+	<key>ConvertToFullKatakana</key>
+	<string>全角カタカナに変換</string>
+	<key>ConvertToHalfAlphanumeric</key>
+	<string>半角英数に変換</string>
+	<key>ConvertToHalfKatakana</key>
+	<string>半角カタカナに変換</string>
+	<key>ConvertToHalfWidth</key>
+	<string>半角に変換</string>
+	<key>ConvertToHiragana</key>
+	<string>ひらがなに変換</string>
+	<key>ConvertWithoutHistory</key>
+	<string>学習を使わずに変換</string>
+	<key>Delay</key>
+	<string>遅延</string>
+	<key>Delay %1 ms</key>
+	<string>遅延 %1ms</string>
+	<key>Delay (ms)</key>
+	<string>遅延時間（ミリ秒）</string>
+	<key>Delay cannot be first.</key>
+	<string>遅延は先頭に置けません。</string>
+	<key>Delete</key>
+	<string>右の文字を削除</string>
+	<key>DeleteSelectedCandidate</key>
+	<string>選択候補を履歴から削除／候補を非表示</string>
+	<key>DirectInput</key>
+	<string>直接入力</string>
+	<key>DisplayAsFullAlphanumeric</key>
+	<string>全角英数に表示切替</string>
+	<key>DisplayAsFullKatakana</key>
+	<string>全角カタカナに表示切替</string>
+	<key>DisplayAsHalfAlphanumeric</key>
+	<string>半角英数に表示切替</string>
+	<key>DisplayAsHalfKatakana</key>
+	<string>半角カタカナに表示切替</string>
+	<key>DisplayAsHalfWidth</key>
+	<string>半角に表示切替</string>
+	<key>DisplayAsHiragana</key>
+	<string>ひらがなに表示切替</string>
+	<key>IMEOff</key>
+	<string>IME を無効化</string>
+	<key>IMEOn</key>
+	<string>IME を有効化</string>
+	<key>InsertAlternateSpace</key>
+	<string>代替空白文字を入力</string>
+	<key>InsertFullSpace</key>
+	<string>全角空白を入力</string>
+	<key>InsertHalfSpace</key>
+	<string>半角空白を入力</string>
+	<key>InsertSpace</key>
+	<string>空白を入力</string>
+	<key>Invalid command sequence</key>
+	<string>無効なコマンド列</string>
+	<key>LaunchConfigDialog</key>
+	<string>プロパティを起動</string>
+	<key>LaunchDictionaryTool</key>
+	<string>辞書ツールを起動</string>
+	<key>LaunchWordRegisterDialog</key>
+	<string>単語登録を起動</string>
+	<key>LiveConversion</key>
+	<string>ライブ変換中</string>
+	<key>MoveCursorLeft</key>
+	<string>カーソルを左に移動</string>
+	<key>MoveCursorRight</key>
+	<string>カーソルを右に移動</string>
+	<key>MoveCursorToBeginning</key>
+	<string>カーソルを左端に移動</string>
+	<key>MoveCursorToEnd</key>
+	<string>カーソルを右端に移動</string>
+	<key>Precomposition</key>
+	<string>入力文字なし</string>
+	<key>PredictAndConvert</key>
+	<string>予測変換（候補内では次候補）</string>
+	<key>Prediction</key>
+	<string>サジェスト選択中</string>
+	<key>Reconvert</key>
+	<string>再変換</string>
+	<key>ReconvertSelectionOrInsertSpace</key>
+	<string>選択文字列を再変換（未選択時は空白）</string>
+	<key>Return to Mozc conversion must be used alone.</key>
+	<string>通常のMozc変換に戻す操作は単独で指定してください。</string>
+	<key>Revert</key>
+	<string>直前の学習を取り消す（「変換確定直後の取り消しによる学習削除」がオンの場合）</string>
+	<key>RevertZenzToMozc</key>
+	<string>通常のMozc変換に戻す</string>
+	<key>SegmentFocusFirst</key>
+	<string>文節を左端に移動</string>
+	<key>SegmentFocusLast</key>
+	<string>文節を右端に移動</string>
+	<key>SegmentFocusLeft</key>
+	<string>文節を左に移動</string>
+	<key>SegmentFocusRight</key>
+	<string>文節を右に移動</string>
+	<key>SegmentWidthExpand</key>
+	<string>文節を伸ばす</string>
+	<key>SegmentWidthShrink</key>
+	<string>文節を縮める</string>
+	<key>Suggestion</key>
+	<string>サジェスト表示中</string>
+	<key>SwitchKanaType</key>
+	<string>ひらがな・カタカナを切替</string>
+	<key>ToggleAlphanumericMode</key>
+	<string>英数入力切り替え</string>
+	<key>Undo</key>
+	<string>確定取り消し</string>
+	<key>ZenzConversion</key>
+	<string>Zenz補正中</string>
+</dict>
+</plist>

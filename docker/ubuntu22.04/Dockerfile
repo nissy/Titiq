@@ -42,7 +42,7 @@ RUN apt-get update && apt-get install -y \
     ## Common packages for linux build environment
     python3 pkg-config git curl bzip2 unzip make g++ gcc \
     ## Packages for linux desktop version
-    libibus-1.0-dev libglib2.0-dev qt6-base-dev libgl-dev \
+    libibus-1.0-dev libglib2.0-dev libgl-dev \
     ## Packages for misc tools
     nano \
   && rm -rf /var/lib/apt/lists/*
@@ -55,8 +55,6 @@ RUN mkdir -p /home/mozc_builder/bin
 ENV PATH "${PATH}:/home/mozc_builder/bin"
 RUN mkdir -p /home/mozc_builder/work
 WORKDIR /home/mozc_builder/work
-## Work around https://bugreports.qt.io/browse/QTBUG-86080 for Ubuntu 22.04
-ENV PKG_CONFIG_PATH="/home/mozc_builder/work/mozc/docker/ubuntu22.04/qt6-core-pkgconfig:${PKG_CONFIG_PATH}"
 
 ## Set up bazelisk as bazel
 RUN curl -LO https://github.com/bazelbuild/bazelisk/releases/download/v1.25.0/bazelisk-linux-amd64 \

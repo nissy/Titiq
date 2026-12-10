@@ -30,12 +30,6 @@
 -->
 
 
-<?define QtCoreFilename="Qt$(var.QtVer)Core.dll" ?>
-<?define QtCoredFilename="Qt$(var.QtVer)Cored.dll" ?>
-<?define QtGuiFilename="Qt$(var.QtVer)Gui.dll" ?>
-<?define QtGuidFilename="Qt$(var.QtVer)Guid.dll" ?>
-<?define QtWidgetsFilename="Qt$(var.QtVer)Widgets.dll" ?>
-<?define QtWidgetsdFilename="Qt$(var.QtVer)Widgetsd.dll" ?>
 
 <?ifndef MozcTIP64ArmPath ?>
   <?define MozcTIP64ArmPath="" ?>
@@ -166,25 +160,15 @@
       <ComponentRef Id="GIMEJaConverter" />
       <ComponentRef Id="GIMEJaCacheService" />
       <ComponentRef Id="GIMEJaRenderer" />
-      <ComponentRef Id="GIMEJaTool" />
       <?if $(var.VSConfigurationName) = "Release" ?>
         <ComponentRef Id="msvcp140" />
         <ComponentRef Id="msvcp140_1" />
         <ComponentRef Id="msvcp140_2" />
         <ComponentRef Id="vcruntime140" />
         <ComponentRef Id="vcruntime140_1" />
-        <ComponentRef Id="QtCoreDll" />
-        <ComponentRef Id="QtGuiDll" />
-        <ComponentRef Id="QtWidgetsDll" />
-        <ComponentRef Id="QWindowsDll" />
       <?else?>
-        <ComponentRef Id="QtCoredDll" />
-        <ComponentRef Id="QtGuidDll" />
-        <ComponentRef Id="QtWidgetsdDll" />
-        <ComponentRef Id="QWindowsdDll" />
       <?endif?>
       <ComponentRef Id="OmahaRegister" />
-      <ComponentRef Id="OmahaRegLaunchCmdLine" />
       <ComponentRef Id="SysProcs" />
       <ComponentRef Id="PrelaunchProcesses" />
       <ComponentRef Id="CreditsEn" />
@@ -315,9 +299,6 @@
           <Component Id="GIMEJaRenderer">
             <File Id="GoogleIMEJaRenderer.exe" Name="GoogleIMEJaRenderer.exe" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.MozcRenderer64Path)" />
           </Component>
-          <Component Id="GIMEJaTool">
-            <File Id="GoogleIMEJaTool.exe" Name="GoogleIMEJaTool.exe" DiskId="1" Checksum="yes" Source="$(var.MozcToolPath)" Vital="yes" />
-          </Component>
           <?if $(var.VSConfigurationName) = "Release" ?>
             <Component Id="msvcp140">
               <File Id="msvcp140.dll" Name="msvcp140.dll" DiskId="1" Checksum="yes" Source="$(var.ReleaseRedistCrt64Dir)/msvcp140.dll" />
@@ -334,57 +315,12 @@
             <Component Id="vcruntime140_1">
               <File Id="vcruntime140_1.dll" Name="vcruntime140_1.dll" DiskId="1" Checksum="yes" Source="$(var.ReleaseRedistCrt64Dir)/vcruntime140_1.dll" />
             </Component>
-            <Component Id="QtCoreDll">
-              <!-- Always overwrite: b/31845781 -->
-              <RemoveFile Id="$(var.QtCoreFilename)" Name="$(var.QtCoreFilename)" On="install" />
-              <File Id="$(var.QtCoreFilename)" Name="$(var.QtCoreFilename)" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.QtDir)/bin/$(var.QtCoreFilename)" />
-            </Component>
-            <Component Id="QtGuiDll">
-              <!-- Always overwrite: b/31845781 -->
-              <RemoveFile Id="$(var.QtGuiFilename)" Name="$(var.QtGuiFilename)" On="install" />
-              <File Id="$(var.QtGuiFilename)" Name="$(var.QtGuiFilename)" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.QtDir)/bin/$(var.QtGuiFilename)" />
-            </Component>
-            <Component Id="QtWidgetsDll">
-              <!-- Always overwrite: b/31845781 -->
-              <RemoveFile Id="$(var.QtWidgetsFilename)" Name="$(var.QtWidgetsFilename)" On="install" />
-              <File Id="$(var.QtWidgetsFilename)" Name="$(var.QtWidgetsFilename)" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.QtDir)/bin/$(var.QtWidgetsFilename)" />
-            </Component>
           <?else?>
-            <Component Id="QtCoredDll">
-              <!-- Always overwrite: b/31845781 -->
-              <RemoveFile Id="$(var.QtCoredFilename)" Name="$(var.QtCoredFilename)" On="install" />
-              <File Id="$(var.QtCoredFilename)" Name="$(var.QtCoredFilename)" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.QtDir)/bin/$(var.QtCoredFilename)" />
-            </Component>
-            <Component Id="QtGuidDll">
-              <!-- Always overwrite: b/31845781 -->
-              <RemoveFile Id="$(var.QtGuidFilename)" Name="$(var.QtGuidFilename)" On="install" />
-              <File Id="$(var.QtGuidFilename)" Name="$(var.QtGuidFilename)" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.QtDir)/bin/$(var.QtGuidFilename)" />
-            </Component>
-            <Component Id="QtWidgetsdDll">
-              <!-- Always overwrite: b/31845781 -->
-              <RemoveFile Id="$(var.QtWidgetsdFilename)" Name="$(var.QtWidgetsdFilename)" On="install" />
-              <File Id="$(var.QtWidgetsdFilename)" Name="$(var.QtWidgetsdFilename)" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.QtDir)/bin/$(var.QtWidgetsdFilename)" />
-            </Component>
           <?endif?>
           <Directory Id="DocumentsDir" Name="documents">
             <Component Id="CreditsEn">
               <File Id="credits_en.html" Name="credits_en.html" DiskId="1" Checksum="yes" Vital="yes" Source="$(var.DocumentsDir)/credits_en.html" />
             </Component>
-          </Directory>
-          <Directory Id="QtPlatformsPluginDir" Name="platforms">
-            <?if $(var.VSConfigurationName) = "Debug" ?>
-              <Component Id="QWindowsdDll">
-                <!-- Always overwrite: b/31845781 -->
-                <RemoveFile Id="qwindowsd.dll" Name="qwindowsd.dll" On="install" />
-                <File Id="qwindowsd.dll" Name="qwindowsd.dll" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.QtDir)/plugins/platforms/qwindowsd.dll" />
-              </Component>
-            <?else?>
-              <Component Id="QWindowsDll">
-                <!-- Always overwrite: b/31845781 -->
-                <RemoveFile Id="qwindows.dll" Name="qwindows.dll" On="install" />
-                <File Id="qwindows.dll" Name="qwindows.dll" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.QtDir)/plugins/platforms/qwindows.dll" />
-              </Component>
-            <?endif?>
           </Directory>
         </Directory>
       </Directory>
@@ -410,10 +346,6 @@
     <Component Id="SysProcs" Directory="TARGETDIR">
       <RegistryValue Id="SysProcsGIMEJaConverter" Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\Terminal Server\SysProcs" Name="GoogleIMEJaConverter.exe" Value="0" Action="write" Type="integer" />
       <RegistryValue Id="SysProcsGIMEJaRenderer" Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\Terminal Server\SysProcs" Name="GoogleIMEJaRenderer.exe" Value="0" Action="write" Type="integer" />
-    </Component>
-
-    <Component Id="OmahaRegLaunchCmdLine" Permanent="no" Directory="TARGETDIR" Condition="(NOT UPGRADING)" Bitness="always32">
-      <RegistryValue Id="OmahaLaunchCmdLineValue" Root="HKLM" Key="$(var.OmahaClientStateKey)" Name="InstallerSuccessLaunchCmdLine" Action="write" Type="string" Value="&quot;[GIMEJaDir]GoogleIMEJaTool.exe&quot; --mode=post_install_dialog" />
     </Component>
 
     <!--

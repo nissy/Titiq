@@ -82,12 +82,6 @@ class ArchiveInfo:
     return hash(self.sha256)
 
 
-QT6 = ArchiveInfo(
-    url='https://download.qt.io/archive/qt/6.9/6.9.1/submodules/qtbase-everywhere-src-6.9.1.tar.xz',
-    size=49755912,
-    sha256='40caedbf83cc9a1959610830563565889878bc95f115868bbf545d1914acf28e',
-)
-
 NDK_LINUX = ArchiveInfo(
     url='https://dl.google.com/android/repository/android-ndk-r29-linux.zip',
     size=783549481,
@@ -586,7 +580,6 @@ def main():
   parser = argparse.ArgumentParser()
   parser.add_argument('--dryrun', action='store_true', default=False)
   parser.add_argument('--noninja', action='store_true', default=False)
-  parser.add_argument('--noqt', action='store_true', default=False)
   parser.add_argument('--nollvm', action='store_true', default=False)
   parser.add_argument('--nomsys2', action='store_true', default=False)
   parser.add_argument('--nowix', action='store_true', default=False)
@@ -596,8 +589,6 @@ def main():
   args = parser.parse_args()
 
   archives = []
-  if not args.noqt and is_windows():
-    archives.append(QT6)
   if (not args.noninja):
     if is_mac():
       archives.append(NINJA_MAC)

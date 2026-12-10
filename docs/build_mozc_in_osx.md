@@ -55,7 +55,7 @@ as follows.
 brew install bazelisk swiftlint buildifier
 ```
 
-Qt is not needed, and `build_tools/update_deps.py` does not need to be run.
+`build_tools/update_deps.py` does not need to be run.
 
 ## Get the Code
 

@@ -10,6 +10,5 @@ IPC. The commands are defined in
 
 ## Locations of main function per platform
 
-*   Linux (Qt): [`qt/qt_renderer_main.cc`](qt/qt_renderer_main.cc)
 *   macOS: [`mac/mac_renderer_main.cc`](mac/mac_renderer_main.cc)
 *   Windows: [`win32/win32_renderer_main.cc`](win32/win32_renderer_main.cc)

@@ -76,19 +76,6 @@ jobs:
         run: |
           python build_tools/update_deps.py
 
-      - name: Build Qt
-        shell: cmd
-        working-directory: .\src
-        run: |
-          python build_tools/build_qt.py --release --confirm_license
-
-      # This is needed only for GitHub Actions where free disk space is quite limited.
-      - name: Delete Qt src to save disk space
-        shell: cmd
-        working-directory: .\src
-        run: |
-          rmdir third_party\qt_src /s /q
-
       - name: Prepare CRT redist directory expected by WiX
         shell: pwsh
         run: |
@@ -191,19 +178,6 @@ jobs:
         run: |
           python build_tools/update_deps.py
 
-      - name: Build Qt
-        shell: cmd
-        working-directory: .\src
-        run: |
-          python build_tools/build_qt.py --release --confirm_license
-
-      # This is needed only for GitHub Actions where free disk space is quite limited.
-      - name: Delete Qt src to save disk space
-        shell: cmd
-        working-directory: .\src
-        run: |
-          rmdir third_party\qt_src /s /q
-
       - name: Prepare CRT redist directory expected by WiX
         shell: pwsh
         run: |
@@ -305,19 +279,6 @@ jobs:
         # This command uses src/third_party_cache as the download cache.
         run: |
           python build_tools/update_deps.py
-
-      - name: Build Qt
-        shell: cmd
-        working-directory: .\src
-        run: |
-          python build_tools/build_qt.py --release --confirm_license
-
-      # This is needed only for GitHub Actions where free disk space is quite limited.
-      - name: Delete Qt src to save disk space
-        shell: cmd
-        working-directory: .\src
-        run: |
-          rmdir third_party\qt_src /s /q
 
       - name: Prepare CRT redist directory expected by WiX
         shell: pwsh
@@ -422,19 +383,6 @@ jobs:
         # This command uses src/third_party_cache as the download cache.
         run: |
           python build_tools/update_deps.py
-
-      - name: Build Qt (arm64)
-        shell: cmd
-        working-directory: .\src
-        run: |
-          python build_tools/build_qt.py --release --confirm_license --target_arch=arm64
-
-      # This is needed only for GitHub Actions where free disk space is quite limited.
-      - name: Delete Qt src to save disk space
-        shell: cmd
-        working-directory: .\src
-        run: |
-          rmdir third_party\qt_src /s /q
 
       - name: Prepare CRT redist directory expected by WiX
         shell: pwsh
@@ -600,19 +548,6 @@ jobs:
           "BAZEL_VC=$vc" | Out-File -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Clang: $($version[0])"
           Write-Host "BAZEL_VC: $vc"
-
-      - name: Build Qt (arm64)
-        shell: cmd
-        working-directory: .\src
-        run: |
-          python build_tools/build_qt.py --release --confirm_license --target_arch=arm64
-
-      # This is needed only for GitHub Actions where free disk space is quite limited.
-      - name: Delete Qt src to save disk space
-        shell: cmd
-        working-directory: .\src
-        run: |
-          rmdir third_party\qt_src /s /q
 
       - name: Build historical ARM64 MSI
         shell: cmd

@@ -193,11 +193,6 @@ use_repo(android_ndk_repository_extension, "androidndk")
 
 register_toolchains("@androidndk//:all")
 
-new_local_repository = use_repo_rule(
-    "@bazel_tools//tools/build_defs/repo:local.bzl",
-    "new_local_repository",
-)
-
 pkg_config_repository = use_repo_rule(
     "@//bazel:pkg_config_repository.bzl",
     "pkg_config_repository",
@@ -211,33 +206,6 @@ pkg_config_repository(
         "gobject-2.0",
         "ibus-1.0",
     ],
-)
-
-# Qt for Linux
-pkg_config_repository(
-    name = "qt_linux",
-    packages = [
-        "Qt6Core",
-        "Qt6Gui",
-        "Qt6Widgets",
-    ],
-)
-
-# Qt for macOS
-qt_mac_repository = use_repo_rule("@//bazel:qt_mac_repository.bzl", "qt_mac_repository")
-
-QT_PATH = "third_party/qt"
-
-qt_mac_repository(
-    name = "qt_mac",
-    default_path = QT_PATH,  # can be replaced with MOZC_QT_PATH envvar.
-)
-
-# Qt for Windows
-new_local_repository(
-    name = "qt_win",
-    build_file = "@//bazel:BUILD.qt_win.bazel",
-    path = QT_PATH,  # Windows build requires the Qt source code to be in QT_PATH.
 )
 
 # Windows SDK

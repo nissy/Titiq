@@ -88,11 +88,9 @@ genrule(
     name = "package",
     srcs = [
         ":icons",
-        "//gui/tool:mozc_tool",
         "//server:mozc_server",
         "//unix/ibus:gen_mozc_xml",
         "//unix/ibus:ibus_mozc",
-        "//renderer/qt:mozc_renderer",
     ],
     outs = ["mozc.zip"],
     cmd = " ".join([

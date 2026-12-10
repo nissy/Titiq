@@ -25,7 +25,6 @@
 # already (the most macOS allows).
 #
 # Environment: BAZEL (default: bazelisk or bazel on PATH), BAZEL_STARTUP_ARGS.
-# Qt is not needed.
 
 emulate -L zsh
 setopt err_exit no_unset pipe_fail extended_glob
@@ -45,17 +44,6 @@ readonly BUILDIFIER_VERSION=10.2.0
 # applies .bazelrc's `test:macos_env --test_tag_filters=-nomac`.
 readonly BAZEL_OPTS=(-c opt --config=oss_macos)
 
-# Tests that are left out of every run because they cannot be analysed
-# without Qt, which is no longer installed (and is to be removed):
-#   config_dialog_persistence_test  needs @qt_mac//:QtPrintSupport_mac.
-#   qt_build_test                   is Linux-only and builds the Qt renderer.
-# If another test starts to need Qt, the cquery below fails and names it; add
-# it here.
-readonly QT_TESTS=(
-  //gui/config_dialog:config_dialog_persistence_test
-  //renderer/qt:qt_build_test
-)
-
 die() { print -u2 -- "check: $*"; exit 2; }
 note() { print -- "check: $*"; }
 
@@ -67,7 +55,7 @@ for arg in "$@"; do
     --no-verify) run_verify=0 ;;
     --no-vm) run_vm=0 ;;
     --lint-only) lint_only=1 ;;
-    -h|--help) sed -n '2,29p' $0; exit 0 ;;
+    -h|--help) sed -n '2,27p' $0; exit 0 ;;
     *) die "unknown option: $arg (see --help)" ;;
   esac
 done
@@ -170,21 +158,20 @@ find_python() {
 # setup selects every test.
 select_tests() {
   # The universe is every macOS test: tests(//...) without those tagged
-  # nomac (as .bazelrc's test_tag_filters) or manual (as //... skips them),
-  # and without QT_TESTS. Why this set:
+  # nomac (as .bazelrc's test_tag_filters) or manual (as //... skips them).
+  # Why this set:
   # - `query` (not cquery) lists tests without analysing them, so //...
-  #   is safe here even though //gui/... has Qt targets.
+  #   is safe here even though some targets do not build on macOS.
   # - `query rdeps(...)` cannot be used: it is not configuration-aware, so it
   #   follows every select() branch into packages that are absent from this
-  #   tree (//data_manager/android, //supplemental_model, Qt).
+  #   tree (//data_manager/android, //supplemental_model).
   # - `cquery` resolves select() for macOS, but //... (or //gui/..., //mac/...)
-  #   as its universe analyses targets that fail without Qt or that are
-  #   broken on macOS (e.g. //mac:keystone_install). An explicit list of
-  #   tests analyses only what those tests use.
+  #   as its universe analyses targets that are broken on macOS (e.g.
+  #   //mac:keystone_install). An explicit list of tests analyses only what
+  #   those tests use.
   local -a universe
   universe=(${(f)"$(bz_query query --output=label \
     'tests(//...) except attr(tags, "\bnomac\b|\bmanual\b", tests(//...))')"}) || return 1
-  universe=(${universe:|QT_TESTS})
 
   if (( all )); then
     targets=($universe)
