@@ -42,6 +42,7 @@
 #include "base/run_level.h"
 #include "base/system_util.h"
 #include "base/vlog.h"
+#include "session/retired_profile_files.h"
 #include "session/session_server.h"
 
 #ifdef __APPLE__
@@ -102,6 +103,7 @@ int MozcServer::Run() {
     LOG(INFO) << "Mozc Server is already running";
     return -1;
   }
+  mozc::session::RemoveRetiredProfileFiles();
 
   {
     std::unique_ptr<mozc::SessionServer> session_server =

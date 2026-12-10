@@ -48,10 +48,8 @@
 #include "absl/time/time.h"
 #include "absl/types/span.h"
 #include "base/clock.h"
-#include "base/file_util.h"
 #include "base/port.h"
 #include "base/stopwatch.h"
-#include "base/system_util.h"
 #include "base/version.h"
 #include "base/vlog.h"
 #include "base/util.h"
@@ -183,13 +181,6 @@ SessionHandler::SessionHandler(std::unique_ptr<EngineInterface> engine)
   request_ = std::make_shared<commands::Request>();
   config_ = config::ConfigHandler::GetSharedConfig();
   key_map_manager_ = std::make_shared<keymap::KeyMapManager>(*config_);
-  // Earlier versions kept here what the user did with the continuations
-  // Zenz offered after a commit: committed text, of a feature that is gone.
-  if (const std::string profile = SystemUtil::GetUserProfileDirectory();
-      !profile.empty()) {
-    FileUtil::UnlinkIfExists(FileUtil::JoinPath(profile, "zenz_feedback.tsv"))
-        .IgnoreError();
-  }
   // Match upstream policy: desktop reload paths are denied by default.
   if constexpr (port::IsAndroid() || port::IsIos()) {
     SetAllowedEngineReloadPaths({kAllowAllEngineReloadPaths});

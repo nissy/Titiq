@@ -551,9 +551,7 @@ mozc_cc_library(
         ":session",
         ":zenz_context_request",
         "//base:clock",
-        "//base:file_util",
         "//base:stopwatch",
-        "//base:system_util",
         "//base:util",
         "//base:version",
         "//base:vlog",
@@ -694,6 +692,32 @@ mozc_cc_test(
     deps = [
         ":macos_dictionary_cost_service",
         "//ipc:macos_dictionary_cost_socket",
+    ],
+)
+
+mozc_cc_library(
+    name = "retired_profile_files",
+    srcs = ["retired_profile_files.cc"],
+    hdrs = ["retired_profile_files.h"],
+    visibility = ["//server:__pkg__"],
+    deps = [
+        "//base:file_util",
+        "//base:system_util",
+    ],
+)
+
+mozc_cc_test(
+    name = "retired_profile_files_test",
+    size = "small",
+    srcs = ["retired_profile_files_test.cc"],
+    deps = [
+        ":retired_profile_files",
+        ":session_handler",
+        "//base:file_util",
+        "//base:system_util",
+        "//engine",
+        "//testing:gunit_main",
+        "//testing:mozctest",
     ],
 )
 
