@@ -1300,41 +1300,6 @@
                   </property>
                  </widget>
                 </item>
-                <item row="12" column="0" colspan="3">
-                 <widget class="QLabel" name="liveConversionDelayLabel">
-                  <property name="toolTip">
-                   <string>文字入力後、ライブ変換を開始するまでの待ち時間です。0 ms にすると即時変換します。</string>
-                  </property>
-                  <property name="text">
-                   <string>ライブ変換の遅延</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="12" column="3" colspan="5">
-                 <widget class="QSpinBox" name="liveConversionDelaySpinBox">
-                  <property name="toolTip">
-                   <string>文字入力後、ライブ変換を開始するまでの待ち時間です。0 ms にすると即時変換します。</string>
-                  </property>
-                  <property name="minimum">
-                   <number>0</number>
-                  </property>
-                  <property name="maximum">
-                   <number>1000</number>
-                  </property>
-                  <property name="singleStep">
-                   <number>1</number>
-                  </property>
-                  <property name="value">
-                   <number>228</number>
-                  </property>
-                  <property name="suffix">
-                   <string> ms</string>
-                  </property>
-                  <property name="specialValueText">
-                   <string>即時</string>
-                  </property>
-                 </widget>
-                </item>
                 <item row="13" column="0" colspan="3">
                  <widget class="QLabel" name="liveConversionMinKeyLengthLabel">
                   <property name="toolTip">
@@ -3594,7 +3559,6 @@
   <tabstop>autoSwitchCompositionMode</tabstop>
   <tabstop>showCandidateWindowOnInitialConversionCheckBox</tabstop>
   <tabstop>liveConversionCheckBox</tabstop>
-  <tabstop>liveConversionDelaySpinBox</tabstop>
   <tabstop>liveConversionMinKeyLengthSpinBox</tabstop>
   <tabstop>showLiveConversionRubyWindow</tabstop>
   <tabstop>zenzLiveCorrectionCheckBox</tabstop>

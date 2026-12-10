@@ -439,11 +439,6 @@ ConfigDialog::ConfigDialog()
   pendingRomanDimnessSpinBox->setSingleStep(1);
   pendingRomanDimnessSpinBox->setSuffix(QString::fromUtf8(" %"));
 
-  liveConversionDelaySpinBox->setRange(0, 1000);
-  liveConversionDelaySpinBox->setSingleStep(1);
-  liveConversionDelaySpinBox->setSuffix(QString::fromUtf8(" ms"));
-  liveConversionDelaySpinBox->setSpecialValueText(QString::fromUtf8("即時"));
-
   liveConversionMinKeyLengthSpinBox->setRange(1, 20);
   liveConversionMinKeyLengthSpinBox->setSingleStep(1);
   liveConversionMinKeyLengthSpinBox->setSuffix(QString::fromUtf8(" 文字"));
@@ -1225,8 +1220,6 @@ constexpr uint32_t kDefaultPendingRomanDimnessPercent = 85;
 constexpr uint32_t kMinPendingRomanDimnessPercent = 0;
 constexpr uint32_t kMaxPendingRomanDimnessPercent = 100;
 
-constexpr uint32_t kDefaultLiveConversionDelayMsec = 228;
-constexpr uint32_t kMaxLiveConversionDelayMsec = 1000;
 constexpr uint32_t kDefaultLiveConversionMinKeyLength = 2;
 constexpr uint32_t kMinLiveConversionMinKeyLength = 1;
 constexpr uint32_t kMaxLiveConversionMinKeyLength = 20;
@@ -5577,16 +5570,6 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
   SET_CHECKBOX(showCandidateWindowOnInitialConversionCheckBox,
                show_candidate_window_on_initial_conversion);
 
-  const uint32_t live_conversion_delay_msec =
-      config.has_live_conversion_delay_msec()
-          ? config.live_conversion_delay_msec()
-          : kDefaultLiveConversionDelayMsec;
-  liveConversionDelaySpinBox->setValue(
-      static_cast<int>(
-          std::clamp(live_conversion_delay_msec,
-                     0u,
-                     kMaxLiveConversionDelayMsec)));
-
   const uint32_t live_conversion_min_key_length =
       config.has_live_conversion_min_key_length()
           ? config.live_conversion_min_key_length()
@@ -5997,8 +5980,6 @@ void ConfigDialog::WriteControls(config::Config* config) const {
   GET_CHECKBOX(liveConversionCheckBox, use_live_conversion);
   GET_CHECKBOX(showCandidateWindowOnInitialConversionCheckBox,
                show_candidate_window_on_initial_conversion);
-  config->set_live_conversion_delay_msec(
-      static_cast<uint32_t>(liveConversionDelaySpinBox->value()));
   config->set_live_conversion_min_key_length(
       static_cast<uint32_t>(liveConversionMinKeyLengthSpinBox->value()));
   GET_CHECKBOX(showLiveConversionRubyWindow,
@@ -8418,8 +8399,6 @@ void ConfigDialog::SelectLiveConversionSetting(int state) {
     useAutoConversion->setChecked(false);
   }
 
-  liveConversionDelayLabel->setEnabled(enabled);
-  liveConversionDelaySpinBox->setEnabled(enabled);
   liveConversionMinKeyLengthLabel->setEnabled(enabled);
   liveConversionMinKeyLengthSpinBox->setEnabled(enabled);
   showLiveConversionRubyWindow->setEnabled(enabled);
