@@ -491,11 +491,13 @@ class Session {
   // held while a check ran): the field turned into a password's, or
   // SetConfig() turned Zenz or live conversion off.  The text shown
   // (`second`, read `first`) is what a commit by the operation commits; any
-  // other operation shows Mozc's text.  Only for that operation.
+  // other operation shows Mozc's text.  Only for the operation that redraws
+  // the screen (see KeepZenzDroppedShownUntilRedrawn()).
   std::optional<std::pair<std::string, std::string>> zenz_dropped_shown_;
-  // Set by SetConfig() for the next operation (zenz_dropped_shown_), as
-  // SetConfig() gives no output: the screen keeps the text until then.
-  std::optional<std::pair<std::string, std::string>> zenz_config_shown_;
+  // zenz_dropped_shown_ for the next operation: set by SetConfig(), which
+  // gives no output, and kept over an operation that did not redraw the
+  // screen (GET_STATUS): the screen keeps the text until one does.
+  std::optional<std::pair<std::string, std::string>> zenz_dropped_shown_next_;
   PendingZenzLiveCorrection pending_zenz_live_;
 
   // Whether a fix's conversion may be taken: not if it makes a change the
@@ -744,6 +746,10 @@ class Session {
   std::string ShownLiveConversionText();
   // Commits zenz_dropped_shown_, if any.
   bool CommitZenzDroppedShown(commands::Command* command);
+  // At the end of an operation: zenz_dropped_shown_ is kept for the next
+  // one while the screen still shows it, i.e. the operation's output did not
+  // redraw the composition and the reading is the same.
+  void KeepZenzDroppedShownUntilRedrawn(const commands::Command& command);
   // Live conversion off: a key that moves to the next candidate, pressed
   // while Space's check ran, shows the checked conversion with its list at
   // the top, as Space did, instead of passing over it unseen.

@@ -1497,7 +1497,7 @@ void Session::EnsureIMEIsOn() {
 
 bool Session::SendCommand(commands::Command* command) {
   settled_zenz_check_output_.reset();
-  zenz_dropped_shown_ = std::exchange(zenz_config_shown_, std::nullopt);
+  zenz_dropped_shown_ = std::exchange(zenz_dropped_shown_next_, std::nullopt);
   NoteZenzInputField(command->input());
   UpdateTime();
   UpdatePreferences(command);
@@ -1754,7 +1754,7 @@ bool Session::SendCommand(commands::Command* command) {
   }
   OutputSettledZenzCheckIfNone(command);
   MaybeSetUndoStatus(command);
-  zenz_dropped_shown_.reset();
+  KeepZenzDroppedShownUntilRedrawn(*command);
   return result;
 }
 
@@ -1897,7 +1897,7 @@ bool Session::TestSendKey(commands::Command* command) {
 bool Session::SendKey(commands::Command* command) {
   ZenzDebugOutput("[key]");
   settled_zenz_check_output_.reset();
-  zenz_dropped_shown_ = std::exchange(zenz_config_shown_, std::nullopt);
+  zenz_dropped_shown_ = std::exchange(zenz_dropped_shown_next_, std::nullopt);
   NoteZenzInputField(command->input());
   const bool zenz_fix_unseen = IsZenzFixUnseen();
   // A new physical key always invalidates a suspended macro, including a
@@ -1965,7 +1965,7 @@ bool Session::SendKey(commands::Command* command) {
 
   OutputSettledZenzCheckIfNone(command);
   MaybeSetUndoStatus(command);
-  zenz_dropped_shown_.reset();
+  KeepZenzDroppedShownUntilRedrawn(*command);
   return result;
 }
 
@@ -2901,10 +2901,12 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
       return true;
     }
     // Nor over Mozc's text, when the check that held the display before it
-    // ended without a fix: it is shown as the conversion, with its list at
-    // its head.
+    // ended without a fix, or when Zenz was dropped with its text on screen
+    // (the field turned a password's, or Zenz was turned off): it is shown
+    // as the conversion, with its list at its head.
     if (key_command == keymap::ConversionState::CONVERT_NEXT &&
-        checked_text_unseen && !pending_zenz_live_.pending &&
+        ((checked_text_unseen && !pending_zenz_live_.pending) ||
+         zenz_dropped_shown_.has_value()) &&
         !HasVisibleZenzLiveCorrection() && command_sequence.size() == 1) {
       command->mutable_output()->set_consumed(true);
       ClearZenzLiveCorrectionState();
@@ -3220,10 +3222,19 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
   const bool zenz_turned_off =
       old_config.use_zenz_live_correction() &&
       !config->use_zenz_live_correction();
+  // Live conversion as it works, not as saved: it is off in apps that
+  // suppress it and with auto conversion (the old config is already
+  // normalized so below), and saving another setting there changes nothing.
+  const auto live_in_effect = [this](const config::Config& c) {
+    return c.use_live_conversion() && !c.use_auto_conversion() &&
+           !suppress_live_conversion_;
+  };
+  const bool live_turned_off =
+      live_in_effect(old_config) && !live_in_effect(*config);
   const bool zenz_switch_changed =
       old_config.use_zenz_live_correction() !=
           config->use_zenz_live_correction() ||
-      old_config.use_live_conversion() != config->use_live_conversion();
+      live_in_effect(old_config) != live_in_effect(*config);
   // Zenz's text on screen (a fix, or the display held while a check runs),
   // which stays there until the next command: dropped below.
   std::string zenz_shown_text;
@@ -3237,7 +3248,7 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
     // is dropped, and a fix on screen gives way to Mozc's text, shown from
     // the next command. A check of Space's waits no more: the reading stays
     // and the next Space converts it.
-    if (live_conversion_active_ && !config->use_live_conversion()) {
+    if (live_conversion_active_ && live_turned_off) {
       CancelLiveConversionForEditing();
       ClearLiveConversionState();
     }
@@ -3248,12 +3259,11 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
     zenz_offered_continuation_.clear();
   }
   if (zenz_turned_off) {
-    // Nothing Zenz offered is turned down while Zenz is off.
+    // Nothing Zenz offered is turned down while Zenz is off.  (The undo
+    // entries, with their turn-downs, went with ClearUndoContext() above, as
+    // on any SetConfig() in upstream Mozc.)
     zenz_rejection_reverted_.reset();
     zenz_rejection_withheld_.clear();
-    for (UndoEntry& entry : undo_contexts_) {
-      entry.zenz_turn_down.reset();
-    }
   }
   if (config->use_auto_conversion() || suppress_live_conversion_) {
     // Keep the shared user config unchanged. Also protect callers that
@@ -3280,7 +3290,7 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
             ? ShownLiveConversionText()
             : context_->composer().GetStringForPreedit();
     if (zenz_shown_text != mozc_text) {
-      zenz_config_shown_.emplace(context_->composer().GetQueryForConversion(),
+      zenz_dropped_shown_next_.emplace(context_->composer().GetQueryForConversion(),
                                  std::move(zenz_shown_text));
     }
   }
@@ -5583,6 +5593,18 @@ bool Session::CommitZenzDroppedShown(commands::Command* command) {
   return true;
 }
 
+void Session::KeepZenzDroppedShownUntilRedrawn(
+    const commands::Command& command) {
+  std::optional<std::pair<std::string, std::string>> shown =
+      std::exchange(zenz_dropped_shown_, std::nullopt);
+  if (shown.has_value() && !command.output().has_preedit() &&
+      !command.output().has_result() &&
+      context_->state() == ImeContext::CONVERSION &&
+      context_->composer().GetQueryForConversion() == shown->first) {
+    zenz_dropped_shown_next_ = std::move(shown);
+  }
+}
+
 bool Session::ShowSettledSpaceConversionForKey(const commands::KeyEvent& key,
                                                commands::Command* command) {
   if (context_->state() != ImeContext::CONVERSION || live_conversion_active_ ||
@@ -5828,9 +5850,12 @@ bool Session::RecordZenzContinuationFeedback(commands::Command* command) {
   const std::string continuation = std::move(zenz_offered_continuation_);
   zenz_offered_text_.clear();
   zenz_offered_continuation_.clear();
-  // The continuation went in without Mozc: the undo of the last commit would
-  // now delete the end of the continuation instead.
-  ClearUndoContext();
+  // A continuation taken went in without Mozc: the undo of the last commit
+  // would now delete the end of the continuation instead.  One declined
+  // never entered the text, and that undo stays.
+  if (command->input().command().zenz_continuation_accepted()) {
+    ClearUndoContext();
+  }
   // Taking or declining is the user's own word about this continuation, so
   // it is kept whatever the switches for the corrections' statistics say.
   // Nothing is kept of private input.

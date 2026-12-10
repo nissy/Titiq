@@ -21449,8 +21449,9 @@ TEST_F(SessionTest, ZenzDoesNothingInPasswordContext) {
   engine::ZenzRejectionStore::Instance().Clear();
 }
 
-// A continuation taken or declined went in without Mozc: the undo of the last
-// commit would delete the end of the continuation instead, so it is dropped.
+// A continuation taken went in without Mozc: the undo of the last commit
+// would delete the end of the continuation instead, so it is dropped.  One
+// declined never entered the text: that undo stays.
 TEST_F(SessionTest, ZenzContinuationFeedbackDropsTheUndoOfTheLastCommit) {
   for (const bool accepted : {true, false}) {
     SCOPED_TRACE(accepted);
@@ -21469,8 +21470,10 @@ TEST_F(SessionTest, ZenzContinuationFeedbackDropsTheUndoOfTheLastCommit) {
     command.mutable_input()->mutable_command()->set_zenz_continuation_accepted(
         accepted);
     ASSERT_TRUE(session.SendCommand(&command));
-    EXPECT_TRUE(session_peer.undo_contexts_().empty());
-    EXPECT_TRUE(TryUndoAndAssertDoNothing(&session));
+    EXPECT_EQ(session_peer.undo_contexts_().empty(), accepted);
+    if (accepted) {
+      EXPECT_TRUE(TryUndoAndAssertDoNothing(&session));
+    }
   }
 }
 
@@ -21731,8 +21734,10 @@ TEST_F(SessionTest, ZenzCheckDroppedWhenTheSettingIsTurnedOff) {
       ASSERT_TRUE(SendZenzSessionCallback(&session, old_callback, &command));
       EXPECT_FALSE(command.output().has_callback());
     } else {
+      // GET_STATUS redraws nothing: the fix stays on screen.
       ASSERT_TRUE(SendCommand(commands::SessionCommand::GET_STATUS, &session,
                               &command));
+      EXPECT_FALSE(command.output().has_preedit());
     }
     EXPECT_TRUE(session_peer.zenz_live_value_().empty());
     command.Clear();
@@ -21740,7 +21745,10 @@ TEST_F(SessionTest, ZenzCheckDroppedWhenTheSettingIsTurnedOff) {
     command.mutable_input()->mutable_key()->set_special_key(
         commands::KeyEvent::ENTER);
     ASSERT_TRUE(session.SendKey(&command));
-    EXPECT_EQ(command.output().result().value(), "あいうえお");
+    // Enter commits what is on screen: the fix while nothing redrew it,
+    // Mozc's text once the old answer's output showed it.
+    EXPECT_EQ(command.output().result().value(),
+              turn == Turn::kZenzOffAfterTheFix ? "愛うえお" : "あいうえお");
   }
 }
 
@@ -21790,6 +21798,45 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceDroppedWhenZenzIsTurnedOff) {
   ASSERT_TRUE(session.Convert(&command));
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
+}
+
+// In an app that suppresses live conversion, saving another setting does not
+// change live conversion as it works: Space's check goes on.
+TEST_F(SessionTest, ZenzVerifyOnSpaceKeptWhenAnotherSettingIsSavedInSuppressedApp) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+  commands::Capability capability;
+  capability.set_suppress_live_conversion(true);
+  session.set_client_capability(capability);
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_auto_conversion(false);
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+
+  commands::Command command;
+  InsertCharacterChars("aiueo", &session, &command);
+  Segments mozc;
+  SetAiueo(&mozc);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  ASSERT_TRUE(session_peer.pending_zenz_live_().space);
+
+  config.set_use_zenz_continuation_prediction(
+      !config.use_zenz_continuation_prediction());
+  session.SetConfig(config);
+  EXPECT_TRUE(session_peer.pending_zenz_live_().pending);
+  EXPECT_TRUE(session_peer.pending_zenz_live_().space);
 }
 
 TEST_F(SessionTest, ZenzVerifyOnSpaceOtherCommandWhileWaitingActsOnConversion) {
@@ -22013,8 +22060,12 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
         return {"", ""};
       case Op::kCommitRawText:
         return {"aiueo", ""};
+      // Space and ↓ do not pass over Mozc's text when the fix stood in its
+      // place (never seen): it is shown with its list at its head.
       case Op::kDown:
       case Op::kSpace:
+        if (on_screen != mozc) return {"", mozc, false, false, true};
+        return {"", "アイウエオ"};
       case Op::kF6:
       case Op::kF7:
       case Op::kF8:
@@ -22074,8 +22125,10 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       // Mozc's live text: the mock converter gives あいうえお for every
       // reading.
       switch (op) {
+        // Space and ↓: Mozc's text, never seen, with its list at its head.
         case Op::kDown:
         case Op::kSpace:
+          return {"", mozc, false, false, true};
         case Op::kF6:
         case Op::kF7:
         case Op::kF8:
