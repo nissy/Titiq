@@ -142,6 +142,7 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_VARIABLE(zenz_live_visible_generation_);
   PEER_VARIABLE(zenz_live_key_);
   PEER_VARIABLE(zenz_live_value_);
+  PEER_VARIABLE(zenz_rejection_reverted_);
   PEER_VARIABLE(zenz_live_mozc_value_);
   PEER_VARIABLE(zenz_live_stable_spans_);
   PEER_VARIABLE(zenz_live_reading_corrections_);
@@ -20740,6 +20741,62 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceShowsTheFixedConversion) {
   EXPECT_EQ(calls->load(), 2);
   EXPECT_EQ(command.output().zenz_live_correction_debug(),
             "zenz_verify_space_fixed");
+}
+
+TEST_F(SessionTest, ZenzVerifyOnSpaceFixCanBeTurnedDown) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer session_peer(session);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+
+  commands::Command command;
+  InsertCharacterChars("aiueo", &session, &command);
+  Segments mozc;
+  SetAiueo(&mozc);
+  mozc.mutable_conversion_segment(0)->mutable_candidate(0)->content_value =
+      "あいうえお";
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+  EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+      .WillRepeatedly([](const ConversionRequest&,
+                         const SurfacePrefixConstraint& constraint,
+                         Segments* segments, SurfacePrefixOutcome* outcome) {
+        segments->clear_conversion_segments();
+        Segment* segment = segments->add_segment();
+        segment->set_key("あいうえお");
+        converter::Candidate* candidate = segment->add_candidate();
+        candidate->key = candidate->content_key = "あいうえお";
+        candidate->value = candidate->content_value = "愛うえお";
+        *outcome = SurfacePrefixOutcome::kApplied;
+        return true;
+      });
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  for (int i = 0; i < 200 && session.context().state() != ImeContext::CONVERSION;
+       ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    ASSERT_TRUE(command.output().has_callback());
+    const commands::SessionCommand next =
+        command.output().callback().session_command();
+    ASSERT_TRUE(SendZenzSessionCallback(&session, next, &command));
+  }
+  ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
+  EXPECT_PREEDIT("愛うえお", command);
+  // Committing Mozc's text, picked from the candidates, turns the fix down.
+  ASSERT_TRUE(session_peer.zenz_rejection_reverted_().has_value());
+  EXPECT_EQ(session_peer.zenz_rejection_reverted_()->value, "あいうえお");
+  EXPECT_FALSE(session_peer.zenz_rejection_reverted_()->changes.empty());
 }
 
 TEST_F(SessionTest, ZenzVerifyOnSpaceReadsTheReadingMozcFixed) {

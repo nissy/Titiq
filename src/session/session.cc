@@ -6405,7 +6405,26 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   SurfacePrefixConstraint constraint;
   constraint.prefix = prefix;
   constraint.keep_kanji_words = pending_zenz_live_.keep_kanji_words;
+  // Zenz's changes to Mozc's text, turned down if the user commits Mozc's
+  // text after all (picked from the candidates), as with live conversion.
+  std::optional<ZenzRejectionCandidate> turn_down;
+  if (!prefix.empty() && pending_zenz_live_.verify_fixer.has_value() &&
+      !pending_zenz_live_.sentence_segments.empty()) {
+    const std::string& fixed = pending_zenz_live_.verify_fixer->sentence();
+    for (const auto& [sentence, segments] :
+         pending_zenz_live_.sentence_segments) {
+      if (sentence == fixed) {
+        turn_down = ZenzRejectionCandidate{
+            pending_zenz_live_.mozc_value,
+            engine::ZenzChangesBetween(
+                pending_zenz_live_.sentence_segments.front().second,
+                segments)};
+        break;
+      }
+    }
+  }
   CancelPendingZenzLiveCorrection();
+
 
   bool converted = false;
   if (!prefix.empty()) {
@@ -6416,6 +6435,11 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
     ZenzDebugOutput(absl::StrCat(
         "[zenz] verify on space applied=",
         ZenzBool(outcome == SurfacePrefixOutcome::kApplied)));
+    if (converted && outcome == SurfacePrefixOutcome::kApplied &&
+        turn_down.has_value() && !turn_down->changes.empty() &&
+        IsZenzPersistentPersonalizationContextAllowed(*context_)) {
+      zenz_rejection_reverted_ = std::move(turn_down);
+    }
   } else {
     converted = context_->mutable_converter()->Convert(
         context_->composer(), context_->client_context(), preferences);
