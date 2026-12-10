@@ -355,6 +355,62 @@ TEST(ZenzUnixSocketClientTest, StopsAskingForChecksAnOlderScorerRefuses) {
   EXPECT_EQ(response.debug, "socket_verify_unsupported");
 }
 
+TEST(ZenzUnixSocketClientTest, AsksForChecksAgainWhenTheScorerIsReplaced) {
+  ScopedSocketDirectory socket_directory;
+  ASSERT_FALSE(socket_directory.directory().empty());
+  int server_fd = CreateListeningSocket(socket_directory.socket_path());
+  ASSERT_GE(server_fd, 0);
+  ZenzUnixSocketClient client(socket_directory.socket_path());
+  EXPECT_FALSE(client.RefusesVerify());
+
+  ZenzLiveRequest request = MakeRequest(44, "prompt", 1000);
+  request.verify = true;
+  request.verify_target = "飴";
+  std::atomic<bool> server_ok = false;
+  std::thread refusing([&] {
+    server_ok.store(ServeOneRequest(
+        server_fd, request, "", "bad_request_header",
+        ::mozc::zenz::kZenzWireVersionVerify,
+        ::mozc::zenz::kZenzWireVersionTokenInfo));
+  });
+  ZenzLiveResponse response = client.Convert(request);
+  refusing.join();
+  EXPECT_TRUE(server_ok.load());
+  EXPECT_EQ(response.debug, "socket_verify_unsupported");
+  // The same scorer, still serving: refused without asking.
+  EXPECT_TRUE(client.RefusesVerify());
+  EXPECT_TRUE(client.RefusesVerify());
+
+  // Another scorer binds a new socket in its place: asked again.
+  ::close(server_fd);
+  ASSERT_EQ(::unlink(socket_directory.socket_path().c_str()), 0);
+  server_fd = CreateListeningSocket(socket_directory.socket_path());
+  ASSERT_GE(server_fd, 0);
+  EXPECT_FALSE(client.RefusesVerify());
+  ::mozc::zenz::ZenzTokenInfo own;
+  own.bytes = "飴";
+  own.logprob = -0.1f;
+  own.top = {{"飴", -0.1f}};
+  ::mozc::zenz::ZenzTokenInfo end;
+  end.logprob = -0.01f;
+  end.top = {{"", -0.01f}};
+  const std::string token_info =
+      ::mozc::zenz::EncodeZenzTokenInfo({own, end});
+  request.generation = 45;
+  server_ok.store(false);
+  std::thread answering([&] {
+    server_ok.store(ServeOneRequest(
+        server_fd, request, "", "verify", ::mozc::zenz::kZenzWireVersionVerify,
+        ::mozc::zenz::kZenzWireVersionVerify, token_info));
+  });
+  response = client.Convert(request);
+  answering.join();
+  ::close(server_fd);
+  EXPECT_TRUE(server_ok.load());
+  EXPECT_TRUE(response.ok);
+  EXPECT_FALSE(client.RefusesVerify());
+}
+
 TEST(ZenzUnixSocketClientTest, LaunchesScorerAndUsesFreshRequestDeadline) {
   ScopedSocketDirectory socket_directory;
   ASSERT_FALSE(socket_directory.directory().empty());

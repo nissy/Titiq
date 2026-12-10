@@ -33,6 +33,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <memory>
@@ -152,7 +153,6 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_VARIABLE(zenz_live_corrector_);
   PEER_VARIABLE(pending_zenz_live_);
   PEER_VARIABLE(zenz_verify_unsupported_);
-  PEER_VARIABLE(zenz_verify_unsupported_since_);
   PEER_VARIABLE(settled_zenz_check_output_);
   PEER_VARIABLE(zenz_continuation_predictor_);
   PEER_VARIABLE(zenz_offered_text_);
@@ -19761,8 +19761,13 @@ class ZenzVerifyAnswerClient final : public ZenzClient {
 
   explicit ZenzVerifyAnswerClient(std::shared_ptr<std::atomic<int>> calls,
                                   std::shared_ptr<Prompts> prompts = nullptr,
-                                  absl::Duration delay = absl::ZeroDuration())
-      : calls_(std::move(calls)), prompts_(std::move(prompts)), delay_(delay) {}
+                                  absl::Duration delay = absl::ZeroDuration(),
+                                  std::shared_ptr<std::atomic<bool>> agrees =
+                                      nullptr)
+      : calls_(std::move(calls)),
+        prompts_(std::move(prompts)),
+        delay_(delay),
+        agrees_(std::move(agrees)) {}
 
   bool IsAvailable() const override { return true; }
 
@@ -19776,7 +19781,7 @@ class ZenzVerifyAnswerClient final : public ZenzClient {
     for (size_t i = 0; i < target.size();) {
       const size_t n = strings::OneCharLen(target[i]);
       const std::string ch = target.substr(i, n);
-      if (i == 0 && ch == "あ") {
+      if (i == 0 && ch == "あ" && (agrees_ == nullptr || !agrees_->load())) {
         response.tokens.push_back(
             VerifyToken(ch, -4.0f, {{"愛", -0.1f}, {"あ", -4.0f}}));
       } else {
@@ -19797,6 +19802,8 @@ class ZenzVerifyAnswerClient final : public ZenzClient {
   std::shared_ptr<std::atomic<int>> calls_;
   std::shared_ptr<Prompts> prompts_;
   absl::Duration delay_;
+  // While it holds, the text checked is answered as it is (no fix).
+  std::shared_ptr<std::atomic<bool>> agrees_;
 };
 
 }  // namespace
@@ -21856,11 +21863,21 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
     kPassword,
     // Zenz's fix is shown, and the operation says the field is a password's.
     kPasswordFixed,
+    // The display before the live text is held while it is checked; the
+    // check ends with no fix while the operation waits (Mozc's text stands).
+    kLiveNoFix,
+    // Zenz's fix is shown, and SetConfig() turned Zenz off before the
+    // operation (the screen still shows the fix).
+    kConfigZenzOff,
+    // Zenz's fix is shown, and SetConfig() turned live conversion off before
+    // the operation (the screen still shows the fix).
+    kConfigLiveOff,
   };
   constexpr Check kChecks[] = {
-      Check::kLive,       Check::kLiveFixed,    Check::kLiveFixedNoPath,
-      Check::kSpace,      Check::kLiveNoPath,   Check::kSpaceShown,
-      Check::kContinuation, Check::kPassword,   Check::kPasswordFixed};
+      Check::kLive,           Check::kLiveFixed,     Check::kLiveFixedNoPath,
+      Check::kSpace,          Check::kLiveNoPath,    Check::kSpaceShown,
+      Check::kContinuation,   Check::kPassword,      Check::kPasswordFixed,
+      Check::kLiveNoFix,      Check::kConfigZenzOff, Check::kConfigLiveOff};
   enum class Op {
     kEnter,
     kShiftLetter,       // Commits first, then types the letter.
@@ -22020,11 +22037,116 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
         return {"", mozc};
     }
   };
+  // Zenz or live conversion was turned off while the fix was shown: as the
+  // password field, a commit by the next operation commits the fix still on
+  // screen; the others act on Mozc's text, and nothing is checked.
+  const auto config_want = [](const bool live, const Op op) -> Want {
+    const std::string fixed = "愛うえお";
+    const std::string mozc = "あいうえお";
+    switch (op) {
+      case Op::kEnter:
+      case Op::kImeOffKey:
+      case Op::kSubmitCommand:
+      case Op::kTurnOffCommand:
+        return {fixed, ""};
+      case Op::kCommitFirstSegment:
+        // With live conversion off, Ctrl+↓ in the composition commits
+        // nothing; the kana are shown.
+        if (!live) return {"", mozc};
+        return {fixed, ""};
+      case Op::kShiftLetter:
+        if (!live) return {"", mozc + "A"};
+        return {fixed, "A"};
+      // With live conversion off, Ctrl+Space puts a space in the
+      // composition.
+      case Op::kInsertSpaceKey:
+        if (!live) return {"", mozc + " "};
+        return {fixed + " ", ""};
+      case Op::kIndirectImeOff:
+      case Op::kRevertCommand:
+        return {"", ""};
+      case Op::kCommitRawText:
+        return {"aiueo", ""};
+      default:
+        break;
+    }
+    if (live) {
+      // Mozc's live text: the mock converter gives あいうえお for every
+      // reading.
+      switch (op) {
+        case Op::kDown:
+        case Op::kSpace:
+        case Op::kF6:
+        case Op::kF7:
+        case Op::kF8:
+        case Op::kF9:
+        case Op::kF10:
+          return {"", "アイウエオ"};
+        case Op::kTurnOnCommand:
+        case Op::kContinuationFeedback:
+          return {"", ""};
+        default:
+          return {"", mozc};
+      }
+    }
+    // The composition's kana, as typed.
+    switch (op) {
+      // A click on a list that is not on screen gives no text.
+      case Op::kEscape:
+      case Op::kSubmitCandidate:
+      case Op::kTurnOnCommand:
+      case Op::kContinuationFeedback:
+        return {"", ""};
+      // Space's check of the kana begins.
+      case Op::kSpace:
+        return {"", mozc, true};
+      case Op::kF6:
+        return {"", mozc};
+      case Op::kF7:
+        return {"", "アイウエオ"};
+      case Op::kF8:
+        return {"", "ｱｲｳｴｵ"};
+      case Op::kF9:
+        return {"", "ａｉｕｅｏ"};
+      case Op::kF10:
+        return {"", "aiueo"};
+      case Op::kBackspace:
+        return {"", "あいうえ"};
+      case Op::kLetter:
+        return {"", mozc + "ｋ"};
+      default:
+        return {"", mozc};
+    }
+  };
+  // The general states.
+  std::function<Want(Check, Op)> checked_want;
   const auto want_for = [&](const Check check, const Op op) -> Want {
     if (check == Check::kContinuation) return continuation_want(op);
     if (check == Check::kSpaceShown) return space_shown_want(op);
     if (check == Check::kPassword) return password_want("あいうえお", op);
     if (check == Check::kPasswordFixed) return password_want("愛うえお", op);
+    if (check == Check::kConfigZenzOff) return config_want(true, op);
+    if (check == Check::kConfigLiveOff) return config_want(false, op);
+    if (check == Check::kLiveNoFix) {
+      // As kLive, but the check ends with Mozc's text: it stands where the
+      // fix would, and nothing is kept to be turned down.  Space and ↓ show
+      // it, not seen yet, as the conversion with its list at its head.
+      Want want = checked_want(Check::kLive, op);
+      const auto mozc_text = [](std::string text) {
+        for (size_t at = text.find("愛"); at != std::string::npos;
+             at = text.find("愛")) {
+          text.replace(at, std::string("愛").size(), "あい");
+        }
+        return text;
+      };
+      want.committed = mozc_text(want.committed);
+      want.shown = mozc_text(want.shown);
+      want.turn_down = false;
+      return want;
+    }
+    return checked_want(check, op);
+  };
+  checked_want = [&](const Check check, const Op op) -> Want {
     const bool live = check != Check::kSpace;
     const bool no_path = check == Check::kLiveFixedNoPath;
     // Zenz's fix, which Zenz checked.
@@ -22200,12 +22322,19 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
             return true;
           });
       auto calls = std::make_shared<std::atomic<int>>(0);
+      auto agrees = std::make_shared<std::atomic<bool>>(false);
       session_peer.zenz_live_corrector_() =
           std::make_unique<ZenzLiveCorrector>(
-              std::make_unique<ZenzVerifyAnswerClient>(calls));
+              std::make_unique<ZenzVerifyAnswerClient>(
+                  calls, nullptr, absl::ZeroDuration(), agrees));
 
       commands::Command command;
       InsertCharacterChars("aiueo", &session, &command);
+      if (check == Check::kLiveNoFix) {
+        // The display before the live text is held while it is checked.
+        ASSERT_TRUE(session_peer.held_live_conversion_display_().has_value());
+        agrees->store(true);
+      }
       if (check == Check::kSpace || check == Check::kSpaceShown) {
         command.Clear();
         ASSERT_TRUE(session.Convert(&command));
@@ -22240,8 +22369,10 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
         session_peer.zenz_offered_text_() = "愛うえお";
         session_peer.zenz_offered_continuation_() = "です";
       }
+      const bool config_off =
+          check == Check::kConfigZenzOff || check == Check::kConfigLiveOff;
       if (check == Check::kLiveFixed || check == Check::kLiveFixedNoPath ||
-          check == Check::kPasswordFixed) {
+          check == Check::kPasswordFixed || config_off) {
         // The check's timer until the fix is shown.
         for (int i = 0; i < 100 && command.output().has_callback(); ++i) {
           std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -22251,7 +22382,8 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
         }
         ASSERT_EQ(session_peer.zenz_live_value_(), "愛うえお");
         *writes_fix = check != Check::kLiveFixedNoPath;
-        if (check == Check::kLiveFixed || check == Check::kPasswordFixed) {
+        if (check == Check::kLiveFixed || check == Check::kPasswordFixed ||
+            config_off) {
           command.Clear();
           ASSERT_TRUE(session_peer.MaybeScheduleZenzLiveCorrection(&command));
         }
@@ -22259,6 +22391,17 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       if (check != Check::kLiveFixedNoPath && check != Check::kSpaceShown &&
           check != Check::kContinuation) {
         ASSERT_TRUE(session_peer.pending_zenz_live_().pending);
+      }
+      if (config_off) {
+        // Its output is not shown: the screen keeps the fix.
+        config::Config changed = config;
+        if (check == Check::kConfigZenzOff) {
+          changed.set_use_zenz_live_correction(false);
+        } else {
+          changed.set_use_live_conversion(false);
+        }
+        session.SetConfig(changed);
+        ASSERT_FALSE(session_peer.pending_zenz_live_().pending);
       }
       if (check == Check::kLiveNoPath) {
         // The fix comes while the operation waits; Mozc cannot write it.
@@ -22565,9 +22708,27 @@ TEST_F(SessionTest, ZenzCheckWaitEndsAtItsLimit) {
   EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
 }
 
-// A scorer that did not answer checks is asked again after a while, with a
-// new client: the old scorer may have been replaced.
-TEST_F(SessionTest, ZenzVerifyUnsupportedIsAskedAgainLater) {
+// A client whose scorer refuses checks while `refuses` holds.
+class ZenzRefusingVerifyClient final : public ZenzClient {
+ public:
+  ZenzRefusingVerifyClient(std::shared_ptr<std::atomic<int>> calls,
+                           std::shared_ptr<std::atomic<bool>> refuses)
+      : answer_(std::move(calls)), refuses_(std::move(refuses)) {}
+
+  bool IsAvailable() const override { return true; }
+  bool RefusesVerify() override { return refuses_->load(); }
+  ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+    return answer_.Convert(request);
+  }
+
+ private:
+  ZenzVerifyAnswerClient answer_;
+  std::shared_ptr<std::atomic<bool>> refuses_;
+};
+
+// A scorer that did not answer checks is not asked while it serves, and is
+// asked again once the client sees it replaced.
+TEST_F(SessionTest, ZenzVerifyUnsupportedIsAskedAgainWhenScorerIsReplaced) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
   Session session(engine);
@@ -22580,23 +22741,26 @@ TEST_F(SessionTest, ZenzVerifyUnsupportedIsAskedAgainLater) {
   session.SetConfig(config);
   SetLongLiveConversion(&session_peer, 1);
   auto calls = std::make_shared<std::atomic<int>>(0);
+  auto refuses = std::make_shared<std::atomic<bool>>(true);
   session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
-      std::make_unique<ZenzVerifyAnswerClient>(calls));
+      std::make_unique<ZenzRefusingVerifyClient>(calls, refuses));
+  const ZenzLiveCorrector* corrector =
+      session_peer.zenz_live_corrector_().get();
 
-  // Just now: not asked.
+  // The refusing scorer still serves: not asked, however long ago.
   session_peer.zenz_verify_unsupported_() = true;
-  session_peer.zenz_verify_unsupported_since_() = absl::Now();
   commands::Command command;
   EXPECT_FALSE(session_peer.MaybeScheduleZenzLiveCorrection(&command));
-  EXPECT_NE(session_peer.zenz_live_corrector_(), nullptr);
+  EXPECT_TRUE(session_peer.zenz_verify_unsupported_());
+  EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
 
-  // A while ago: asked again, and the old client is let go.
-  session_peer.zenz_verify_unsupported_since_() =
-      absl::Now() - absl::Minutes(2);
+  // Replaced: asked again, with the same client.
+  refuses->store(false);
   command.Clear();
   EXPECT_TRUE(session_peer.MaybeScheduleZenzLiveCorrection(&command));
   EXPECT_FALSE(session_peer.zenz_verify_unsupported_());
   EXPECT_TRUE(session_peer.pending_zenz_live_().pending);
+  EXPECT_EQ(session_peer.zenz_live_corrector_().get(), corrector);
 }
 
 TEST_F(SessionTest, ZenzVerifyOnSpaceIsNotUsedInPasswordFields) {

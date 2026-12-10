@@ -481,17 +481,21 @@ class Session {
   };
 
   uint32_t zenz_live_generation_ = 0;
-  // The scorer said it does not answer checks, and when.
+  // The scorer said it does not answer checks.  Held until the client sees
+  // that scorer replaced (ZenzClient::RefusesVerify()).
   bool zenz_verify_unsupported_ = false;
-  absl::Time zenz_verify_unsupported_since_;
   // The client said the input is a password's: the Mac does under Secure
   // Event Input.  Taken from the last command that sent a context.
   bool zenz_password_input_ = false;
-  // The field turned into a password's while Zenz's text was on screen (a
-  // fix, or the display held while a check ran): Zenz is dropped, and the
-  // text shown (`second`, read `first`) is what a commit by the same
-  // operation commits.  Only for that operation.
-  std::optional<std::pair<std::string, std::string>> zenz_password_shown_;
+  // Zenz was dropped while its text was on screen (a fix, or the display
+  // held while a check ran): the field turned into a password's, or
+  // SetConfig() turned Zenz or live conversion off.  The text shown
+  // (`second`, read `first`) is what a commit by the operation commits; any
+  // other operation shows Mozc's text.  Only for that operation.
+  std::optional<std::pair<std::string, std::string>> zenz_dropped_shown_;
+  // Set by SetConfig() for the next operation (zenz_dropped_shown_), as
+  // SetConfig() gives no output: the screen keeps the text until then.
+  std::optional<std::pair<std::string, std::string>> zenz_config_shown_;
   PendingZenzLiveCorrection pending_zenz_live_;
 
   // Whether a fix's conversion may be taken: not if it makes a change the
@@ -735,8 +739,11 @@ class Session {
                                  const mozc::commands::Command& command);
   // Takes the field's type from the context the client sent, if any.
   void NoteZenzInputField(const commands::Input& input);
-  // Commits zenz_password_shown_, if any.
-  bool CommitZenzPasswordShown(commands::Command* command);
+  // The text live conversion shows now, Zenz's while it is on screen (a
+  // fix, or the display held while a check runs); empty with none.
+  std::string ShownLiveConversionText();
+  // Commits zenz_dropped_shown_, if any.
+  bool CommitZenzDroppedShown(commands::Command* command);
   // Live conversion off: a key that moves to the next candidate, pressed
   // while Space's check ran, shows the checked conversion with its list at
   // the top, as Space did, instead of passing over it unseen.
@@ -840,8 +847,8 @@ class Session {
   // back in its segments turns those changes down, as after Space's check.
   void KeepZenzLiveFixForTurnDown();
   bool RecordZenzContinuationFeedback(mozc::commands::Command* command);
-  // Whether the scorer is known not to answer checks. Asked again after a
-  // while, as the scorer may have been replaced.
+  // Whether the scorer is known not to answer checks. Asked again once it
+  // is seen to be replaced.
   bool IsZenzVerifyUnsupported();
   // Shows Zenz's fix `zenz_value` of the live text, which passed
   // CheckZenzFix(); `reading_correction_offsets` from it.

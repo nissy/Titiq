@@ -21,6 +21,7 @@
 #include <poll.h>
 #include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #endif  // !_WIN32
@@ -28,7 +29,6 @@
 #if defined(__APPLE__)
 #include <bsm/libbsm.h>
 #include <libproc.h>
-#include <sys/stat.h>
 
 #include <climits>
 #endif  // __APPLE__
@@ -238,6 +238,27 @@ bool IsScorerLockHeld(const std::string& socket_path) {
   return errno == EWOULDBLOCK;
 }
 
+ZenzUnixSocketClient::SocketIdentity ReadSocketIdentity(
+    const std::string& socket_path) {
+  ZenzUnixSocketClient::SocketIdentity identity;
+  struct stat status = {};
+  if (::lstat(socket_path.c_str(), &status) != 0) {
+    return identity;
+  }
+  identity.exists = true;
+  identity.device = static_cast<uint64_t>(status.st_dev);
+  identity.inode = static_cast<uint64_t>(status.st_ino);
+#if defined(__APPLE__)
+  const timespec& change_time = status.st_ctimespec;
+#else
+  const timespec& change_time = status.st_ctim;
+#endif
+  identity.change_time_nsec =
+      static_cast<int64_t>(change_time.tv_sec) * 1000000000 +
+      change_time.tv_nsec;
+  return identity;
+}
+
 struct SocketConnectResult {
   int fd = -1;
   int error = 0;
@@ -434,6 +455,23 @@ ZenzUnixSocketClient::ZenzUnixSocketClient(
                            ? startup_timeout
                            : absl::Milliseconds(1)) {}
 
+bool ZenzUnixSocketClient::RefusesVerify() {
+  if (!verify_unsupported_.load()) {
+    return false;
+  }
+#if defined(_WIN32)
+  return true;
+#else
+  std::lock_guard<std::mutex> lock(verify_unsupported_mutex_);
+  if (ReadSocketIdentity(socket_path_) == refusing_socket_) {
+    return true;
+  }
+  // Another scorer (or none, and the next one launched) is asked again.
+  verify_unsupported_.store(false);
+  return false;
+#endif  // _WIN32
+}
+
 bool ZenzUnixSocketClient::IsAvailable() const {
 #if defined(_WIN32)
   return false;
@@ -461,7 +499,7 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     return response;
   }
   if (request.verify) {
-    if (verify_unsupported_.load()) {
+    if (RefusesVerify()) {
       response.debug = "socket_verify_unsupported";
       return response;
     }
@@ -495,6 +533,9 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
       absl::Milliseconds(std::max<uint32_t>(1, request.timeout_msec));
   absl::Time request_deadline = start + request_timeout;
 
+  // The socket file of the scorer this request reaches, read before the
+  // connection: a scorer that replaces it later is asked again.
+  SocketIdentity socket_identity = ReadSocketIdentity(socket_path_);
   SocketConnectResult connection = OpenConnectedSocket(
       socket_path_, request_deadline, cancellation_read.get());
 
@@ -525,6 +566,7 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
 
     const absl::Time startup_deadline = absl::Now() + startup_timeout_;
     while (true) {
+      socket_identity = ReadSocketIdentity(socket_path_);
       connection = OpenConnectedSocket(socket_path_, startup_deadline,
                                        cancellation_read.get());
       if (connection.fd >= 0 || connection.timed_out ||
@@ -635,6 +677,8 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     // This request is lost; no more checks are asked of it.
     if (request.verify && response_header.version < version &&
         response_header.status != kZenzWireStatusOk) {
+      std::lock_guard<std::mutex> lock(verify_unsupported_mutex_);
+      refusing_socket_ = socket_identity;
       verify_unsupported_.store(true);
       response.debug = "socket_verify_unsupported";
     } else {

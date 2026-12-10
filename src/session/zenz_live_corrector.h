@@ -65,6 +65,12 @@ class ZenzClient {
 
   virtual ZenzLiveResponse Convert(const ZenzLiveRequest& request) = 0;
 
+  // True while the scorer that refused checks (an older scorer) still
+  // serves: checks are not asked of it.  False once it is seen to be
+  // replaced, and for a transport that never refuses them.  Cheap, and safe
+  // to call while Convert() runs on another thread.
+  virtual bool RefusesVerify() { return false; }
+
   // Sticky until Stop() has joined the worker.  A transport registers only a
   // wakeup callback; ownership of pipe/socket handles remains on the worker.
   void RequestStop() {
@@ -154,6 +160,9 @@ class ZenzLiveCorrector {
   // request is cancelled or superseded. True when there is a result for
   // `generation` (TakeResult() then returns it).
   bool WaitForResult(uint32_t generation, absl::Time deadline);
+
+  // See ZenzClient::RefusesVerify().
+  bool RefusesVerify() { return client_ != nullptr && client_->RefusesVerify(); }
 
  private:
   void WorkerLoop();

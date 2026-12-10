@@ -244,9 +244,6 @@ constexpr uint32_t kZenzVerifyOnSpacePollMsec = 4;
 constexpr uint32_t kZenzCheckAnswerWaitMsec = 10;
 // Continuation prediction's request: the writing of a few words.
 constexpr uint32_t kZenzContinuationTimeoutMsec = 180;
-// A scorer that does not answer checks is asked again after this long: it is
-// an old one still running, and it is replaced when the new one starts.
-constexpr absl::Duration kZenzVerifyUnsupportedRetry = absl::Minutes(1);
 constexpr uint32_t kDefaultZenzLiveCorrectionMinKeyLength = 2;
 
 
@@ -1500,7 +1497,7 @@ void Session::EnsureIMEIsOn() {
 
 bool Session::SendCommand(commands::Command* command) {
   settled_zenz_check_output_.reset();
-  zenz_password_shown_.reset();
+  zenz_dropped_shown_ = std::exchange(zenz_config_shown_, std::nullopt);
   NoteZenzInputField(command->input());
   UpdateTime();
   UpdatePreferences(command);
@@ -1757,7 +1754,7 @@ bool Session::SendCommand(commands::Command* command) {
   }
   OutputSettledZenzCheckIfNone(command);
   MaybeSetUndoStatus(command);
-  zenz_password_shown_.reset();
+  zenz_dropped_shown_.reset();
   return result;
 }
 
@@ -1900,7 +1897,7 @@ bool Session::TestSendKey(commands::Command* command) {
 bool Session::SendKey(commands::Command* command) {
   ZenzDebugOutput("[key]");
   settled_zenz_check_output_.reset();
-  zenz_password_shown_.reset();
+  zenz_dropped_shown_ = std::exchange(zenz_config_shown_, std::nullopt);
   NoteZenzInputField(command->input());
   const bool zenz_fix_unseen = IsZenzFixUnseen();
   // A new physical key always invalidates a suspended macro, including a
@@ -1968,7 +1965,7 @@ bool Session::SendKey(commands::Command* command) {
 
   OutputSettledZenzCheckIfNone(command);
   MaybeSetUndoStatus(command);
-  zenz_password_shown_.reset();
+  zenz_dropped_shown_.reset();
   return result;
 }
 
@@ -2783,6 +2780,11 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
 
   const commands::KeyEvent& input_key = command->input().key();
 
+  // The display before the text being checked is on screen: that text was
+  // never seen.
+  const bool checked_text_unseen = live_conversion_active_ &&
+                                   pending_zenz_live_.pending &&
+                                   held_live_conversion_display_.has_value();
   // While Zenz checks the live text, an operation on the conversion waits
   // for the check first (see SettleZenzCheck).
   if (live_conversion_active_ && pending_zenz_live_.pending &&
@@ -2891,6 +2893,19 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
       if (!PromoteVisibleZenzFixToConversion()) {
         return OutputShownLiveConversion(command);
       }
+      command->mutable_output()->set_consumed(true);
+      ClearZenzLiveCorrectionState();
+      live_conversion_active_ = false;
+      context_->mutable_converter()->SetCandidateListVisible(true);
+      Output(command);
+      return true;
+    }
+    // Nor over Mozc's text, when the check that held the display before it
+    // ended without a fix: it is shown as the conversion, with its list at
+    // its head.
+    if (key_command == keymap::ConversionState::CONVERT_NEXT &&
+        checked_text_unseen && !pending_zenz_live_.pending &&
+        !HasVisibleZenzLiveCorrection() && command_sequence.size() == 1) {
       command->mutable_output()->set_consumed(true);
       ClearZenzLiveCorrectionState();
       live_conversion_active_ = false;
@@ -3209,6 +3224,14 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
       old_config.use_zenz_live_correction() !=
           config->use_zenz_live_correction() ||
       old_config.use_live_conversion() != config->use_live_conversion();
+  // Zenz's text on screen (a fix, or the display held while a check runs),
+  // which stays there until the next command: dropped below.
+  std::string zenz_shown_text;
+  if (zenz_switch_changed && live_conversion_active_ &&
+      context_->state() == ImeContext::CONVERSION &&
+      (pending_zenz_live_.pending || HasVisibleZenzLiveCorrection())) {
+    zenz_shown_text = ShownLiveConversionText();
+  }
   if (zenz_switch_changed) {
     // A check asked under the old setting is not for the new one: its answer
     // is dropped, and a fix on screen gives way to Mozc's text, shown from
@@ -3248,6 +3271,19 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
     }
   }
   context_->SetConfig(std::move(config));
+  if (!zenz_shown_text.empty()) {
+    // The next command was pressed on the text still on screen: a commit by
+    // it commits that (see zenz_dropped_shown_), unless it is what Mozc
+    // shows now (the kana, when live conversion is off).
+    const std::string mozc_text =
+        context_->state() == ImeContext::CONVERSION
+            ? ShownLiveConversionText()
+            : context_->composer().GetStringForPreedit();
+    if (zenz_shown_text != mozc_text) {
+      zenz_config_shown_.emplace(context_->composer().GetQueryForConversion(),
+                                 std::move(zenz_shown_text));
+    }
+  }
 }
 
 void Session::SetRequest(std::shared_ptr<const commands::Request> request) {
@@ -5352,13 +5388,13 @@ bool Session::IsZenzVerifyUnsupported() {
   if (!zenz_verify_unsupported_) {
     return false;
   }
-  if (Clock::GetAbslTime() - zenz_verify_unsupported_since_ <
-      kZenzVerifyUnsupportedRetry) {
+  if (zenz_live_corrector_ != nullptr &&
+      zenz_live_corrector_->RefusesVerify()) {
     return true;
   }
-  // Asked again with a new client: the old one remembers the old scorer.
+  // The scorer that refused was replaced: the new one is asked (the client
+  // has forgotten the refusal too).
   zenz_verify_unsupported_ = false;
-  zenz_live_corrector_.reset();
   return false;
 }
 
@@ -5504,22 +5540,10 @@ void Session::NoteZenzInputField(const commands::Input& input) {
     // dropped, and a fix gives way to Mozc's text.  But the operation that
     // brought the field was pressed on what was shown then (the fix, or the
     // display held while the check ran): a commit by it commits that.
-    const auto text_of = [](const commands::Command& shown) {
-      std::string text;
-      for (const commands::Preedit::Segment& segment :
-           shown.output().preedit().segment()) {
-        text += segment.value();
-      }
-      return text;
-    };
-    commands::Command shown;
-    OutputShownLiveConversion(&shown);
-    const std::string shown_text = text_of(shown);
+    const std::string shown_text = ShownLiveConversionText();
     ClearZenzLiveCorrectionState();
-    commands::Command mozc;
-    OutputShownLiveConversion(&mozc);
-    if (!shown_text.empty() && shown_text != text_of(mozc)) {
-      zenz_password_shown_.emplace(
+    if (!shown_text.empty() && shown_text != ShownLiveConversionText()) {
+      zenz_dropped_shown_.emplace(
           context_->composer().GetQueryForConversion(), shown_text);
     }
     return;
@@ -5530,10 +5554,25 @@ void Session::NoteZenzInputField(const commands::Input& input) {
   }
 }
 
-bool Session::CommitZenzPasswordShown(commands::Command* command) {
+std::string Session::ShownLiveConversionText() {
+  if (!live_conversion_active_ ||
+      context_->state() != ImeContext::CONVERSION) {
+    return "";
+  }
+  commands::Command shown;
+  OutputShownLiveConversion(&shown);
+  std::string text;
+  for (const commands::Preedit::Segment& segment :
+       shown.output().preedit().segment()) {
+    text += segment.value();
+  }
+  return text;
+}
+
+bool Session::CommitZenzDroppedShown(commands::Command* command) {
   std::optional<std::pair<std::string, std::string>> shown =
-      std::move(zenz_password_shown_);
-  zenz_password_shown_.reset();
+      std::move(zenz_dropped_shown_);
+  zenz_dropped_shown_.reset();
   if (!shown.has_value() ||
       !(context_->state() &
         (ImeContext::COMPOSITION | ImeContext::CONVERSION))) {
@@ -5928,7 +5967,6 @@ bool Session::AdvancePendingZenzLiveCorrection(
 
     if (!response->ok && response->debug == "socket_verify_unsupported") {
       zenz_verify_unsupported_ = true;
-      zenz_verify_unsupported_since_ = Clock::GetAbslTime();
       if (pending_zenz_live_.space) {
         return FinishZenzVerifyOnSpace(command, "",
                                        "socket_verify_unsupported");
@@ -6878,7 +6916,7 @@ bool Session::InsertCharacter(commands::Command* command) {
       ShouldCommitLiveConversionBeforeShiftAsciiInput(
           context_->GetConfig(), context_->composer(), key)) {
     ClearPendingRerankedPreeditCommitAfterConvertCancel();
-    if (CommitZenzPasswordShown(command)) {
+    if (CommitZenzDroppedShown(command)) {
       // What was shown when the field turned a password's.
     } else if (had_visible_zenz_correction) {
       CommitZenzLiveCorrectionResult(command);
@@ -7699,7 +7737,7 @@ bool Session::CommitShownZenzFixForKey(
     default:
       return false;
   }
-  if (!CommitZenzPasswordShown(command) &&
+  if (!CommitZenzDroppedShown(command) &&
       !(HasVisibleZenzLiveCorrection() &&
         CommitZenzLiveCorrectionResult(command))) {
     return false;
@@ -7728,7 +7766,7 @@ bool Session::CommitShownZenzFixForKey(
 }
 
 bool Session::Commit(commands::Command* command) {
-  if (CommitZenzPasswordShown(command) ||
+  if (CommitZenzDroppedShown(command) ||
       CommitZenzLiveCorrectionResult(command)) {
     return true;
   }
