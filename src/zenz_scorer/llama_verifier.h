@@ -46,6 +46,10 @@ struct LlamaVerifierStats {
   int64_t decode_usec = 0;
   // Whether the GPU evaluated it.
   bool gpu = false;
+  // How much of the prompt gave way to fit the window (FitPrompt()): steps
+  // of the text before the reading, and conditions left out whole.
+  int context_steps_dropped = 0;
+  int conditions_dropped = 0;
 };
 
 // Checks a sentence against the model in the scorer's own process: the
@@ -101,19 +105,28 @@ class LlamaVerifier final {
   // `prompt` at `level` (0: as it is). False past PromptLevels().
   static bool ShortenPrompt(std::string_view prompt, size_t level,
                             std::string* shortened);
+  // What gave way at a level: steps of the context, and whole conditions.
+  struct PromptCut {
+    size_t context_steps = 0;
+    size_t conditions = 0;
+  };
+  static PromptCut CutAtLevel(std::string_view prompt, size_t level);
   // Tokenizes `prompt` at the fewest levels that keep it to `budget` tokens.
-  // Fails with "verifier_too_long" when even the last level is over.
+  // Fails with "verifier_too_long" when even the last level is over. `cut`,
+  // when given, says what gave way.
   static bool FitPrompt(
       std::string_view prompt, size_t budget,
       const std::function<bool(std::string_view, std::vector<int32_t>*)>&
           tokenize,
-      std::vector<int32_t>* tokens, std::string* error);
+      std::vector<int32_t>* tokens, std::string* error,
+      PromptCut* cut = nullptr);
 
  private:
   // Tokenizes `prompt` shortened (FitPrompt()) so that it and `reserved`
   // more tokens fit in the window.
   bool TokenizeToFit(std::string_view prompt, size_t reserved,
-                     std::vector<int32_t>* tokens, std::string* error) const;
+                     std::vector<int32_t>* tokens, PromptCut* cut,
+                     std::string* error) const;
   bool LoadOn(bool gpu, std::string* error);
   void Unload();
   bool Warmup();

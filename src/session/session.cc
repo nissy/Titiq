@@ -4944,6 +4944,7 @@ bool Session::MaybeScheduleZenzLiveCorrection(commands::Command* command) {
   pending_zenz_live_.verify_fixer.reset();
   pending_zenz_live_.preferences = LiveConversionPreferences();
   pending_zenz_live_.user_words.clear();
+  pending_zenz_live_.user_word_places.clear();
   pending_zenz_live_.space = false;
 
   ZenzDebugOutput(absl::StrCat(
@@ -5561,6 +5562,9 @@ bool Session::AdvancePendingZenzLiveCorrection(
       pending_zenz_live_.user_words.emplace_back(
           Util::Utf8SubString(shown->value, first, second - first));
     }
+    if (!protected_ranges.empty()) {
+      pending_zenz_live_.user_word_places = ZenzVerifyProtectedWords(*shown);
+    }
     pending_zenz_live_.sentence_segments.emplace_back(shown->value,
                                                      ZenzSegmentsOf(*shown));
     pending_zenz_live_.verify_fixer.emplace(
@@ -5591,7 +5595,8 @@ bool Session::AdvancePendingZenzLiveCorrection(
         " generation=", response->generation,
         " ", ZenzRedactedTextStats("debug", response->debug)));
 #if defined(MOZCOT_VERIFY_INSTANCE)
-    // The scorer's own figures (token counts and decode time), no text.
+    // The scorer's own figures (token counts, decode time, and how much of
+    // the prompt gave way to fit: context steps and conditions), no text.
     if (absl::StartsWith(response->debug, "verify ")) {
       ZenzDebugOutput(absl::StrCat("[zenz] scorer ", response->debug));
     }
@@ -5769,6 +5774,9 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   for (const auto& [first, second] : protected_ranges) {
     pending.user_words.emplace_back(
         Util::Utf8SubString(mozc->value, first, second - first));
+  }
+  if (!protected_ranges.empty()) {
+    pending.user_word_places = ZenzVerifyProtectedWords(*mozc);
   }
   pending.sentence_segments.emplace_back(mozc->value, ZenzSegmentsOf(*mozc));
   pending.verify_fixer.emplace(
@@ -6031,15 +6039,13 @@ std::optional<std::string> Session::CheckZenzFix(
   }
   // Every word of the user's that Mozc's text has stays, in its place: the
   // conversion that made the fix has it at the same place in the reading,
-  // not merely its characters somewhere in the text.
+  // not merely its characters somewhere in the text.  Mozc's places are
+  // those of the conversion the check started from (the text shown), so
+  // only the fix is converted here.
   if (!pending_zenz_live_.user_words.empty()) {
     if (!pending_zenz_live_.verify_fixer.has_value()) {
       return "zenz_verify_user_word_changed";
     }
-    const std::optional<engine::ConversionForCheck> mozc =
-        context_->converter().ConvertForCheck(
-            context_->composer(), context_->client_context(),
-            pending_zenz_live_.preferences, nullptr, nullptr);
     SurfacePrefixConstraint constraint;
     constraint.prefix = pending_zenz_live_.verify_fixer->prefix();
     constraint.keep_kanji_words = pending_zenz_live_.keep_kanji_words;
@@ -6050,14 +6056,13 @@ std::optional<std::string> Session::CheckZenzFix(
             : context_->converter().ConvertForCheck(
                   context_->composer(), context_->client_context(),
                   pending_zenz_live_.preferences, &constraint, &outcome);
-    if (!mozc.has_value() || mozc->value != pending_zenz_live_.mozc_value ||
-        !fix.has_value() || outcome != SurfacePrefixOutcome::kApplied ||
+    if (!fix.has_value() || outcome != SurfacePrefixOutcome::kApplied ||
         fix->value != fixed) {
       return "zenz_verify_user_word_changed";
     }
     const std::vector<std::pair<size_t, std::string>> kept =
         ZenzVerifyProtectedWords(*fix);
-    for (const auto& word : ZenzVerifyProtectedWords(*mozc)) {
+    for (const auto& word : pending_zenz_live_.user_word_places) {
       if (std::find(kept.begin(), kept.end(), word) == kept.end()) {
         return "zenz_verify_user_word_changed";
       }

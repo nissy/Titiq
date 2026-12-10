@@ -2165,6 +2165,19 @@ TEST_F(MozcImkInputControllerTest,
   EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 0);
 }
 
+// A client that throws while the text is read gives no context, as for the
+// Zenz reader, instead of the exception leaving the controller.
+TEST_F(MozcImkInputControllerTest, fillSurroundingContextCatchesClientException) {
+  [mock_client_ setAttributedString:[[NSAttributedString alloc] initWithString:@"abc"]];
+  // A selection past the text: reading before it raises NSRangeException.
+  mock_client_.expectedRange = NSMakeRange(10, 0);
+  commands::Context context;
+  context.set_preceding_text("stale");
+  EXPECT_FALSE([controller_ fillSurroundingContext:&context client:(id)mock_client_]);
+  EXPECT_FALSE(context.has_preceding_text());
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 1);
+}
+
 TEST_F(MozcImkInputControllerTest, fillSurroundingContext) {
   [mock_client_ setAttributedString:[[NSAttributedString alloc] initWithString:@"abcde"]];
   mock_client_.expectedRange = NSMakeRange(2, 1);
