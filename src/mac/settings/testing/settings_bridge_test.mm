@@ -77,7 +77,10 @@ void CheckRepeatedSettings(NSString* path, MKSettingsClient* editor) {
   AddUnknown(profile.mutable_external_dictionary_source_options(0), kMode, 91);
   AddUnknown(profile.mutable_external_dictionary_source_options(1), kMode, 92);
   constexpr int kWindow = Config::kAppearanceEditorWindowFieldNumber;
-  // A field this version does not know, in a nested message.
+  // A field this version does not know, in a nested message. (A value
+  // unknown under a known field number, replaced when the field is edited,
+  // is checked with kMode in the repeated nested messages above and kWindow
+  // at the top level: no singular nested message has an enum left.)
   constexpr int kNestedExtra = 19000;
   profile.clear_appearance_editor_window();
   AddUnknown(&profile, kWindow, 93);

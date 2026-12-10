@@ -641,18 +641,11 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       Expect(shown == [v boolValue], at + ([v boolValue] ? "a list is shown" : "no list is shown"),
              shown ? "shown" : "hidden");
     } else if (k == "status_tag") {
-      // The tag at the end of the reading row that tells how the text was
-      // converted. Shown, it has the height of the display size (16 points at
-      // the standard size).
+      // The tag that told how the text was converted is gone: none may be on
+      // screen (its view's class name, in case it ever comes back).
+      Expect(![v boolValue], at + "status_tag takes false only", "true");
       NSWindow *tag = VisibleWindow(look::kStatusView);
-      const std::string got = tag ? std::to_string(static_cast<int>(NSHeight(tag.frame))) : "none";
-      if ([v boolValue]) {
-        const long height = std::lround(16.0 * g_config.candidate_window_size_percent() / 100);
-        Expect(tag && NSHeight(tag.frame) == height,
-               at + "state tag shown, " + std::to_string(height) + " high", got);
-      } else {
-        Expect(tag == nil, at + "no state tag", got);
-      }
+      Expect(tag == nil, at + "no state tag", tag ? "shown" : "none");
     } else if (k == "correction_window") {
       // The line (or window) below the composition that names the correction.
       const std::string got = Str(CorrectionText());

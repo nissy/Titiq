@@ -6509,11 +6509,9 @@ bool Session::OutputZenzLiveCorrection(
   output->set_live_conversion(true);
   output->set_live_conversion_pending(false);
   output->set_zenz_live_correction_pending(false);
-  // Debug-only: Zenz's fix is shown (for a measurement, as the other
-  // outcomes are named).
-  if (!output->has_zenz_live_correction_debug()) {
-    output->set_zenz_live_correction_debug("zenz_live_fixed");
-  }
+  // The name of this outcome for the verification tools (the product does
+  // not read it): Zenz's fix is shown, whatever was said before.
+  output->set_zenz_live_correction_debug("zenz_live_fixed");
 
   commands::Preedit* preedit = output->mutable_preedit();
   preedit->Clear();
