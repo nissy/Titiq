@@ -429,6 +429,35 @@ constexpr CGFloat kDimmedReadingAlpha = 0.55;
 constexpr CGFloat kReadingFocusInset = 3.0;
 constexpr CGFloat kReadingFocusRadius = 5.0;
 
+// The bands behind the reading of the segment being converted
+// (kReadingFocusAttributeName) and behind the corrected kana
+// (kReadingCorrectionAttributeName). The reading is one line here; when it
+// wraps onto more lines, no band is drawn rather than one in the wrong place.
+void DrawBands(NSAttributedString *text, NSRect rect) {
+  const CGFloat line =
+      text.length ? [text attributedSubstringFromRange:NSMakeRange(0, 1)].size.height : 0;
+  if (line <= 0 || NSHeight(rect) > line * 1.5) return;
+  for (NSString *name : {mozc::renderer::mac::kReadingFocusAttributeName,
+                         mozc::renderer::mac::kReadingCorrectionAttributeName}) {
+    [text enumerateAttribute:name
+                     inRange:NSMakeRange(0, text.length)
+                     options:0
+                  usingBlock:^(id color, NSRange range, BOOL *) {
+                    if (![color isKindOfClass:NSColor.class]) return;
+                    const CGFloat start =
+                        [text attributedSubstringFromRange:NSMakeRange(0, range.location)].size.width;
+                    const CGFloat width = [text attributedSubstringFromRange:range].size.width;
+                    const NSRect band =
+                        NSMakeRect(NSMinX(rect) + start - kReadingFocusInset, NSMinY(rect),
+                                   width + 2 * kReadingFocusInset, NSHeight(rect));
+                    [(NSColor *)color setFill];
+                    [[NSBezierPath bezierPathWithRoundedRect:band
+                                                     xRadius:kReadingFocusRadius
+                                                     yRadius:kReadingFocusRadius] fill];
+                  }];
+  }
+}
+
 // A rounded rectangle whose |join| edge (1 bottom, 2 top) is square. With
 // |close| false the joined edge is left out, for drawing the border.
 NSBezierPath *PanelPath(NSRect r, CGFloat radius, int join, bool close) {
@@ -597,7 +626,8 @@ NSBezierPath *PanelPath(NSRect r, CGFloat radius, int join, bool close) {
                                                       effectiveRange:nullptr] mutableCopy];
       attributes[NSForegroundColorAttributeName] = normalColor;
       [attributes removeObjectsForKeys:@[
-        NSStrikethroughStyleAttributeName, NSStrikethroughColorAttributeName
+        mozc::renderer::mac::kReadingCorrectionAttributeName,
+        mozc::renderer::mac::kReadingFocusAttributeName
       ]];
       if (verticalWriting_) {
         NSColor *rgb = [normalColor colorUsingColorSpace:NSColorSpace.deviceRGBColorSpace];
@@ -794,27 +824,13 @@ NSBezierPath *PanelPath(NSRect r, CGFloat radius, int join, bool close) {
     const NSRect readingRect =
         NSMakeRect(horizontalPadding_, NSMaxY(readingBounds) - verticalPadding_ - textSize.height,
                    textSize.width, textSize.height);
-    [text_ enumerateAttribute:mozc::renderer::mac::kReadingFocusAttributeName
-                      inRange:NSMakeRange(0, text_.length)
-                      options:0
-                   usingBlock:^(id color, NSRange range, BOOL *) {
-                     if (![color isKindOfClass:NSColor.class]) return;
-                     const CGFloat start =
-                         [text_ attributedSubstringFromRange:NSMakeRange(0, range.location)]
-                             .size.width;
-                     const CGFloat width = [text_ attributedSubstringFromRange:range].size.width;
-                     const NSRect band = NSMakeRect(
-                         NSMinX(readingRect) + start - kReadingFocusInset, NSMinY(readingRect),
-                         width + 2 * kReadingFocusInset, NSHeight(readingRect));
-                     [(NSColor *)color setFill];
-                     [[NSBezierPath bezierPathWithRoundedRect:band
-                                                      xRadius:kReadingFocusRadius
-                                                      yRadius:kReadingFocusRadius] fill];
-                   }];
+    DrawBands(text_, readingRect);
     [text_ drawInRect:readingRect];
     if (detail_) {
-      [detail_ drawInRect:NSMakeRect(horizontalPadding_, NSMinY(readingBounds) + verticalPadding_,
-                                     detailSize_.width, detailSize_.height)];
+      const NSRect detailRect = NSMakeRect(horizontalPadding_, NSMinY(readingBounds) + verticalPadding_,
+                                           detailSize_.width, detailSize_.height);
+      DrawBands(detail_, detailRect);
+      [detail_ drawInRect:detailRect];
     }
     return;
   }
@@ -823,6 +839,7 @@ NSBezierPath *PanelPath(NSRect r, CGFloat radius, int join, bool close) {
                  (NSHeight(self.bounds) - textSize.height) / 2.0,
                  textSize.width,
                  textSize.height);
+  DrawBands(text_, textRect);
   if (maximumWidth_ > 0.0) {
     [text_ drawWithRect:textRect
                options:NSStringDrawingUsesLineFragmentOrigin |
@@ -878,14 +895,15 @@ bool RubyWindow::Update(const LiveReading &reading,
 }
 
 NSSize SetRubyPanel(NSView *view, const RendererStyleHandler::RubyWindowStyle &appearance,
-                    NSString *detail, CGFloat trailing_reserve, CGFloat minimum_width) {
+                    NSAttributedString *detail, CGFloat trailing_reserve,
+                    CGFloat minimum_width) {
   RubyView *ruby_view = (RubyView *)view;
   NSAttributedString *label = nil;
   if (detail.length) {
     NSColor *normal = ToNSColor(appearance.text_color);
     label = CorrectionDetailLabel(detail, RubyFont(appearance), normal,
                                   [normal colorWithAlphaComponent:0.65],
-                                  CorrectionTextColor(ToNSColor(appearance.background_color)));
+                                  CorrectedBandColor(ToNSColor(appearance.background_color)));
   }
   [ruby_view setPanel:YES detail:label trailingReserve:trailing_reserve minimumWidth:minimum_width];
   const NSSize size = [ruby_view preferredSize];
@@ -927,6 +945,45 @@ NSFont *RubyFont(const RendererStyleHandler::RubyWindowStyle &appearance) {
     text_style.set_font_name(appearance.font_name);
   }
   return MacViewUtil::ToNSFont(text_style);
+}
+
+void DrawReadingBands(NSAttributedString *text, NSRect rect) { DrawBands(text, rect); }
+
+NSColor *CorrectedBandColor(NSColor *background) {
+  NSColor *srgb = [background colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+  const auto linear = [](CGFloat component) {
+    return component <= 0.04045 ? component / 12.92 : std::pow((component + 0.055) / 1.055, 2.4);
+  };
+  const CGFloat luminance = 0.2126 * linear(srgb.redComponent) +
+                            0.7152 * linear(srgb.greenComponent) +
+                            0.0722 * linear(srgb.blueComponent);
+  // The blue of the selected candidate. On a dark panel that blue is too
+  // close to the panel for two kana, so a deeper one of the same hue.
+  if (luminance < 0.18) {
+    return [NSColor colorWithSRGBRed:0x2c / 255.0 green:0x4a / 255.0 blue:0x6e / 255.0 alpha:1];
+  }
+  RendererStyle style;
+  if (!RendererStyleHandler::GetRendererStyleForWindowType(
+          RendererStyleHandler::RendererStyleType::kCandidate, &style)) {
+    RendererStyleHandler::GetDefaultRendererStyle(&style);
+  }
+  return MacViewUtil::ToNSColor(style.focused_background_color());
+}
+
+NSColor *CorrectionBandColor(NSColor *background) {
+  NSColor *srgb = [background colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+  const auto linear = [](CGFloat component) {
+    return component <= 0.04045 ? component / 12.92 : std::pow((component + 0.055) / 1.055, 2.4);
+  };
+  const CGFloat luminance = 0.2126 * linear(srgb.redComponent) +
+                            0.7152 * linear(srgb.greenComponent) +
+                            0.0722 * linear(srgb.blueComponent);
+  // The light theme's pale red, or the dark theme's deep one: the kana keep
+  // the panel's ink on either.
+  const auto rgb = [](int r, int g, int b) {
+    return [NSColor colorWithSRGBRed:r / 255.0 green:g / 255.0 blue:b / 255.0 alpha:1];
+  };
+  return luminance < 0.18 ? rgb(0x6e, 0x2b, 0x32) : rgb(0xff, 0xd5, 0xd1);
 }
 
 NSColor *CorrectionTextColor(NSColor *background) {
@@ -1003,16 +1060,14 @@ RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
     for (NSRange range : highlights) {
       if (range.location <= marked.length && range.length <= marked.length - range.location) {
         if (vertical_writing) {
-          // Core Text draws vertical ruby and has no strikethrough.
+          // Core Text draws vertical ruby and has no band.
           [marked addAttribute:NSForegroundColorAttributeName value:accent range:range];
         } else {
-          // Strike out the mistyped characters so the correction does not
-          // depend on telling a color apart.
-          [marked addAttributes:@{
-            NSStrikethroughStyleAttributeName : @(NSUnderlineStyleThick),
-            NSStrikethroughColorAttributeName : normalColor
-          }
-                          range:range];
+          // A light red band behind the mistyped kana: a shape as well as a
+          // color, and the kana stay in the normal ink.
+          [marked addAttribute:kReadingCorrectionAttributeName
+                         value:CorrectionBandColor(background)
+                         range:range];
         }
       }
     }
@@ -1056,7 +1111,7 @@ RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
            appearance.shadow}, composition_gap, text_top_offset};
 }
 
-void RubyWindow::SetPanel(NSString *detail, CGFloat trailing_reserve,
+void RubyWindow::SetPanel(NSAttributedString *detail, CGFloat trailing_reserve,
                           CGFloat minimum_width) {
   panel_ = true;
   panel_detail_ = detail;

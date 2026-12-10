@@ -72,6 +72,9 @@ class RendererStyleHandler {
 
   struct RubyWindowStyle {
     bool enabled = true;
+    // While typing with live conversion: the panel may hold the reading alone
+    // (config show_reading_only_panel).
+    bool reading_alone = true;
     uint32_t background_color = 0xffffff;
     uint32_t text_color = 0x000000;
     uint32_t border_color = 0x969696;

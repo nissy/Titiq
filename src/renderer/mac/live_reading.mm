@@ -4,6 +4,8 @@
 
 namespace mozc::renderer::mac {
 NSString* const kReadingFocusAttributeName = @"MozcotReadingFocus";
+NSString* const kReadingCorrectionAttributeName = @"MozcotReadingCorrection";
+NSString* const kCorrectionChangeAttributeName = @"MozcotCorrectionChange";
 
 namespace {
 using Segment = commands::Preedit::Segment;
@@ -125,13 +127,21 @@ LiveReading BuildLiveReading(const commands::Output& output) {
         AddHighlights(input, a, corrected, b, counted_units, result.highlights);
       }
       if (&segment == active) {
+        // "もしかして ふんいき": the word as corrected, as the candidates name
+        // it without live conversion, with the changed kana marked.
         NSString* kind = segment.reading_correction_type() == commands::TYPING_CORRECTION
                              ? @"打ち間違い"
                              : @"もしかして";
-        result.detail =
-            [NSString stringWithFormat:@"%@　入力 %@　補正後 %@", kind,
-                                       a.length ? [input substringWithRange:a] : @"なし",
-                                       b.length ? [corrected substringWithRange:b] : @"なし"];
+        NSMutableAttributedString* detail = [[NSMutableAttributedString alloc]
+            initWithString:[NSString stringWithFormat:@"%@ %@", kind, corrected]];
+        if (b.length != 0) {
+          std::vector<NSRange> changes;
+          AddHighlights(corrected, b, input, a, kind.length + 1, changes);
+          for (const NSRange& change : changes) {
+            [detail addAttribute:kCorrectionChangeAttributeName value:@YES range:change];
+          }
+        }
+        result.detail = detail;
       }
     }
     result.text.append(key);

@@ -50,6 +50,7 @@ mozc_objc_library(
     module_name = "SettingsAppearancePreview",
     sdk_frameworks = ["AppKit"],
     deps = [
+        "//renderer:mac_live_reading",
         "//renderer:mozc_renderer_lib_macos",
         "//renderer:renderer_style_config",
         "//renderer:window_util",

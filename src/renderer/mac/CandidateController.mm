@@ -226,7 +226,11 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     const RendererStyleHandler::RubyWindowStyle ruby_style =
         RendererStyleHandler::GetRubyWindowStyle();
     const LiveReading reading = BuildLiveReading(command_.output());
-    if (ruby_window_->Update(reading, ruby_style) &&
+    // Without the reading alone, it comes only with a suggestion or a
+    // correction (see ShowPanel).
+    if ((ruby_style.reading_alone || has_passive_suggestion ||
+         (reading.detail && command_.has_correction_rectangle())) &&
+        ruby_window_->Update(reading, ruby_style) &&
         AlignRubyWindow(ruby_avoid_rect)) {
       ruby_window_->Show();
     } else {
@@ -274,7 +278,9 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     const RendererStyleHandler::RubyWindowStyle ruby_style =
         RendererStyleHandler::GetRubyWindowStyle();
     ruby_window_->ClearPanel();
-    if (ruby_window_->Update(BuildLiveReading(command_.output()), ruby_style) &&
+    // Nothing comes with the reading before live conversion starts.
+    if (ruby_style.reading_alone &&
+        ruby_window_->Update(BuildLiveReading(command_.output()), ruby_style) &&
         AlignRubyWindow(nullptr)) {
       ruby_window_->Show();
     } else {
@@ -507,7 +513,22 @@ bool CandidateController::ShowPanel(bool with_suggestions, bool conversion) {
       output.candidate_window().candidate_size() > 0 &&
       (conversion || IsPassiveSuggestionCandidateWindow(output.candidate_window()));
   // The correction line is shown when the correction window would be.
-  NSString *detail = reading.detail && command_.has_correction_rectangle() ? reading.detail : nil;
+  NSAttributedString *detail =
+      reading.detail && command_.has_correction_rectangle() ? reading.detail : nil;
+  // Typing with live conversion, the panel can be set not to open for the
+  // reading alone: then the reading comes only with the suggestions or the
+  // correction line. Choosing candidates keeps it, as without live conversion.
+  if (!conversion && (output.live_conversion() || output.pre_live_conversion_reading()) &&
+      !ruby_style.reading_alone && !has_passive_suggestion && detail == nil) {
+    ruby_window_->ClearPanel();
+    ruby_window_->Hide();
+    candidate_window_->Hide();
+    cascading_window_->Hide();
+    infolist_window_->Hide();
+    if (correction_window_->IsVisible()) correction_window_->Hide();
+    has_candidate_rect_ = false;
+    return true;
+  }
 
 
   const CGFloat inset = PanelLeadingInset(ruby_style);

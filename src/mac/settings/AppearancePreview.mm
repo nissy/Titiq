@@ -11,6 +11,7 @@
 #include "renderer/mac/CandidateView.h"
 #include "renderer/mac/RendererShadowWindow.h"
 #include "renderer/mac/WindowContent.h"
+#include "renderer/mac/live_reading.h"
 #include "renderer/renderer_style_config.h"
 
 namespace {
@@ -186,9 +187,14 @@ constexpr CGFloat kCaptionGap = 6;
     return [_list updateLayoutWithMinimumWidth:minimum];
   };
   NSSize list_size = listed ? arrange(0) : NSZeroSize;
-  const NSSize reading = SetRubyPanel(
-      _ruby, styles.ruby, corrected ? @"もしかして　入力 いん　補正後 んい" : nil,
-      0, list_size.width);
+  NSMutableAttributedString *detail = nil;
+  if (corrected) {
+    detail = [[NSMutableAttributedString alloc] initWithString:@"もしかして ふんいき"];
+    [detail addAttribute:mozc::renderer::mac::kCorrectionChangeAttributeName
+                   value:@YES
+                   range:NSMakeRange(7, 2)];
+  }
+  const NSSize reading = SetRubyPanel(_ruby, styles.ruby, detail, 0, list_size.width);
   NSSize whole = reading;
   if (listed) {
     if (reading.width > list_size.width) list_size = arrange(reading.width);

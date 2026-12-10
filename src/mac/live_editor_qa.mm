@@ -833,6 +833,8 @@ void ApplyConfig(NSDictionary *c) {
       g_config.set_use_zenz_live_correction(on);
     } else if (k == "live_conversion") {
       g_config.set_use_live_conversion(on);
+    } else if (k == "reading_alone") {
+      g_config.set_show_reading_only_panel(on);
     } else if (k == "spelling_correction") {
       g_config.set_use_spelling_correction(on);
     } else if (k == "learn_typing_corrections") {

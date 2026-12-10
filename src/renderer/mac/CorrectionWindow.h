@@ -10,19 +10,21 @@
 #include "renderer/mac/RendererBaseWindow.h"
 
 namespace mozc::renderer::mac {
-// "もしかして　入力 いん　補正後 んい": the label is |secondary| and only the
-// replacement is |accent|; text that does not have that form is |normal|.
-NSAttributedString* CorrectionDetailLabel(NSString* detail, NSFont* font, NSColor* normal,
-                                          NSColor* secondary, NSColor* accent);
+// "もしかして ふんいき" (LiveReading::detail): the kind is |secondary| and the
+// rest |normal|; the kana marked as changed get a |band| behind them
+// (kReadingFocusAttributeName, see DrawReadingBands).
+NSAttributedString* CorrectionDetailLabel(NSAttributedString* detail, NSFont* font,
+                                          NSColor* normal, NSColor* secondary, NSColor* band);
 
 class CorrectionWindow : public RendererBaseWindow {
  public:
   // All geometry is in Cocoa screen coordinates. Empty obstacles are ignored.
-  void Update(NSString* detail, const RendererStyleHandler::RubyWindowStyle& ruby_style,
+  void Update(NSAttributedString* detail, const RendererStyleHandler::RubyWindowStyle& ruby_style,
               NSRect word, NSRect work, const std::array<NSRect, 4>& obstacles);
 
  private:
   void ResetView() override;
+  NSAttributedString* detail_ = nil;
   std::string font_name_;
   uint32_t font_weight_ = 0;
   uint32_t size_percent_ = 0;

@@ -52,7 +52,7 @@
       ]},
       {"type": "arigatpu"},
       {"check": {"marked": "ありがとう", "correction": ["ありがtぷ>ありがとう:TYPING_CORRECTION"],
-                 "mistyped": ["tぷ"], "correction_window": "打ち間違い　入力 tぷ　補正後 とう", "layout": true}, "label": "first by itself"},
+                 "mistyped": ["tぷ"], "correction_window": "打ち間違い ありがとう", "layout": true}, "label": "first by itself"},
       {"capture": "learned"},
       {"key": "Enter"},
       {"check": {"text_suffix": "ありがとう", "ruby": null}, "label": "committed"}
@@ -83,11 +83,52 @@
     "steps": [
       {"type": "kaijounofuinki"},
       {"check": {"marked": "会場の雰囲気", "correction": ["ふいんき>ふんいき:SPELLING_CORRECTION"],
-                 "mistyped": ["いん"], "correction_window": "もしかして　入力 いん　補正後 んい",
+                 "mistyped": ["いん"], "correction_window": "もしかして ふんいき",
                  "layout": true}, "label": "composing"},
       {"capture": "composing"},
       {"key": "Enter"},
       {"check": {"text": "会場の雰囲気", "ruby": null, "correction_window": null}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "spelling_dark",
+    "description": "The band behind the misspelled kana in the dark panel.",
+    "config": {"theme": "dark"},
+    "steps": [
+      {"type": "kaijounofuinki"},
+      {"check": {"mistyped": ["いん"], "correction_window": "もしかして ふんいき", "layout": true},
+       "label": "composing"},
+      {"capture": "composing"}
+    ]
+  },
+  {
+    "name": "reading_alone_off",
+    "description": "With the reading alone off, typing with live conversion opens no panel for the reading by itself; it comes with suggestions or the correction line, and choosing candidates keeps it.",
+    "config": {"live_conversion": true, "reading_alone": false, "suggest": false},
+    "steps": [
+      {"type": "ki"},
+      {"check": {"ruby": null, "list": false}, "label": "before live conversion"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "kyouha"},
+      {"check": {"ruby": null, "list": false}, "label": "no suggestion"},
+      {"key": "Space"},
+      {"check": {"ruby": "きょうは", "list": true}, "label": "choosing"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "kaijounofuinki"},
+      {"check": {"ruby": "かいじょうのふいんき", "mistyped": ["いん"],
+                 "correction_window": "もしかして ふんいき"}, "label": "corrected"},
+      {"capture": "corrected"},
+      {"key": "Escape", "repeat": 3}
+    ]
+  },
+  {
+    "name": "reading_alone_off_with_suggestions",
+    "description": "With the reading alone off, the reading stays above the suggestions.",
+    "config": {"live_conversion": true, "reading_alone": false, "suggest": true},
+    "steps": [
+      {"type": "arigatou"},
+      {"check": {"ruby": "ありがとう", "list": true, "layout": true}, "label": "suggestions"},
+      {"capture": "suggestions"}
     ]
   },
   {
@@ -115,7 +156,7 @@
     "description": "Two changed kana in one word are marked separately (ばんかきょう -> まんげきょう).",
     "steps": [
       {"type": "bankakyou"},
-      {"check": {"marked": "万華鏡", "mistyped": ["ば", "か"], "correction_window": "もしかして　入力 ばんか　補正後 まんげ", "layout": true},
+      {"check": {"marked": "万華鏡", "mistyped": ["ば", "か"], "correction_window": "もしかして まんげきょう", "layout": true},
        "label": "composing"},
       {"capture": "composing"}
     ]
