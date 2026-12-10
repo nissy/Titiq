@@ -12,7 +12,8 @@
 # The typed items are measured with Zenz off, and again with Zenz on when the
 # Zenz model is staged in src/mac/installer/zenz_runtime (see its
 # README). Zenz runs one scorer per --jobs slot, on the sockets verify.zsh's
-# checkers use: do not run verify.zsh at the same time.
+# checkers use, so a run that finds verify.zsh or another compare.zsh measuring
+# says so and waits for it after building (tools/mozcot_verify/run_lock.zsh).
 # --live-editor also runs verify.zsh's LiveEditor scenarios (editor.json),
 #   which opens LiveEditor windows.
 # --no-ajimee leaves out AJIMEE-Bench, which is fetched (pinned, checked) the
@@ -56,7 +57,7 @@ for arg in "$@"; do
     --no-ajimee) ajimee=0 ;;
     --jobs=*) jobs=${arg#--jobs=} ;;
     --no-build) build=0 ;;
-    -h|--help) sed -n '2,32p' $0; exit 0 ;;
+    -h|--help) sed -n '2,33p' $0; exit 0 ;;
     -*) bazel_args+=$arg ;;
     *) refs+=$arg ;;
   esac
@@ -152,6 +153,11 @@ checkout_and_build candidate $shas[2] || die "the candidate did not build"
 for side in base candidate; do
   (cd $WORK/$side/src && "$bazel" ${=BAZEL_STARTUP_ARGS:-} shutdown) || true
 done
+
+# One run of the checkers at a time, this script's and verify.zsh's: they
+# share the Zenz and dictionary cost sockets.
+source $ROOT/tools/mozcot_verify/run_lock.zsh
+take_checker_lock compare $ROOT || exit 2
 
 mkdir -p $OUT_ROOT
 readonly RUN=$OUT_ROOT/$(date +%Y%m%d-%H%M%S)

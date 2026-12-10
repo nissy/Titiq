@@ -138,7 +138,13 @@ profile and log folders (`MozcVerify`), the Zenz scorer socket
 user's own temporary folder; the converter talks only to the scorer that
 live_editor_qa started, named by `MOZCOT_VERIFY_ZENZ_SCORER`) and the dictionary cost socket
 (`mozcot-verify-cost-v1`). The installed IME's folder is never used to start
-programs. The define is for the checkers only: the IME's own entry point
+programs. Because every run of the checkers shares these sockets, only one
+run of `verify.zsh` or `tools/mozcot_eval/compare.zsh` uses them at a time:
+after building, a run that finds another one prints `waiting for another run
+of the checkers to finish` and waits (`tools/mozcot_verify/run_lock.zsh`, a
+lock in the user's own temporary folder that goes away with the script, even
+when it is stopped). The slots of `--jobs` are inside one run and are not
+affected. The define is for the checkers only: the IME's own entry point
 refuses to build with it, so a shipped build cannot carry it. Each scenario runs in its own process with an empty temporary
 profile under the run's output folder. Nothing needs to be installed.
 
