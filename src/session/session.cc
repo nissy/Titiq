@@ -1468,6 +1468,7 @@ void Session::EnsureIMEIsOn() {
 
 bool Session::SendCommand(commands::Command* command) {
   settled_zenz_check_output_.reset();
+  zenz_password_shown_.reset();
   NoteZenzInputField(command->input());
   UpdateTime();
   UpdatePreferences(command);
@@ -1724,6 +1725,7 @@ bool Session::SendCommand(commands::Command* command) {
   }
   OutputSettledZenzCheckIfNone(command);
   MaybeSetUndoStatus(command);
+  zenz_password_shown_.reset();
   return result;
 }
 
@@ -1866,6 +1868,7 @@ bool Session::TestSendKey(commands::Command* command) {
 bool Session::SendKey(commands::Command* command) {
   ZenzDebugOutput("[key]");
   settled_zenz_check_output_.reset();
+  zenz_password_shown_.reset();
   NoteZenzInputField(command->input());
   const bool zenz_fix_unseen = IsZenzFixUnseen();
   // A new physical key always invalidates a suspended macro, including a
@@ -1874,10 +1877,12 @@ bool Session::SendKey(commands::Command* command) {
   pending_command_sequence_.clear();
   pending_command_sequence_key_.clear();
   command_sequence_waits_for_reconversion_ = false;
+  bool space_check_settled = false;
   if (pending_zenz_live_.space) {
     // A key while Space waits for Zenz acts on Space's conversion: it waits
     // for the check (see SettleZenzCheck).
     SettleZenzCheck();
+    space_check_settled = true;
   }
   UpdateTime();
   UpdatePreferences(command);
@@ -1890,26 +1895,31 @@ bool Session::SendKey(commands::Command* command) {
   HandleIndirectImeOnOff(command);
 
   bool result = false;
-  switch (context_->state()) {
-    case ImeContext::DIRECT:
-      result = SendKeyDirectInputState(binding_key, command);
-      break;
+  if (space_check_settled &&
+      ShowSettledSpaceConversionForKey(binding_key, command)) {
+    result = true;
+  } else {
+    switch (context_->state()) {
+      case ImeContext::DIRECT:
+        result = SendKeyDirectInputState(binding_key, command);
+        break;
 
-    case ImeContext::PRECOMPOSITION:
-      result = SendKeyPrecompositionState(binding_key, command);
-      break;
+      case ImeContext::PRECOMPOSITION:
+        result = SendKeyPrecompositionState(binding_key, command);
+        break;
 
-    case ImeContext::COMPOSITION:
-      result = SendKeyCompositionState(binding_key, command);
-      break;
+      case ImeContext::COMPOSITION:
+        result = SendKeyCompositionState(binding_key, command);
+        break;
 
-    case ImeContext::CONVERSION:
-      result = SendKeyConversionState(binding_key, command);
-      break;
+      case ImeContext::CONVERSION:
+        result = SendKeyConversionState(binding_key, command);
+        break;
 
-    case ImeContext::NONE:
-      result = false;
-      break;
+      case ImeContext::NONE:
+        result = false;
+        break;
+    }
   }
 
   UpdateZenzContinuation(command);
@@ -1926,6 +1936,7 @@ bool Session::SendKey(commands::Command* command) {
 
   OutputSettledZenzCheckIfNone(command);
   MaybeSetUndoStatus(command);
+  zenz_password_shown_.reset();
   return result;
 }
 
@@ -2839,12 +2850,15 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
         HasVisibleZenzLiveCorrection()) {
       return RevertZenzLiveCorrectionToNormalConversion(command);
     }
+    // Space or ↓ (the next candidate) that waited for a fix nobody has seen
+    // yet does not pass over it: the fix is shown as the conversion, with
+    // its candidates from it, or, when Mozc cannot write it, as it is.
     if (key_command == keymap::ConversionState::CONVERT_NEXT &&
-        IsPureSpaceKey(input_key) && !zenz_visible &&
-        HasVisibleZenzLiveCorrection() && command_sequence.size() == 1 &&
-        PromoteVisibleZenzFixToConversion()) {
-      // The checked text is shown as the conversion, with its candidates:
-      // Space does not pass over a fix nobody has seen yet.
+        !zenz_visible && HasVisibleZenzLiveCorrection() &&
+        command_sequence.size() == 1) {
+      if (!PromoteVisibleZenzFixToConversion()) {
+        return OutputShownLiveConversion(command);
+      }
       command->mutable_output()->set_consumed(true);
       ClearZenzLiveCorrectionState();
       live_conversion_active_ = false;
@@ -5407,10 +5421,75 @@ void Session::NoteZenzInputField(const commands::Input& input) {
   }
   zenz_password_input_ =
       input.context().input_field_type() == commands::Context::PASSWORD;
-  if (zenz_password_input_ && pending_zenz_live_.pending) {
-    // A check begun before the password field gives nothing in it.
+  if (!zenz_password_input_) {
+    return;
+  }
+  if (live_conversion_active_ &&
+      context_->state() == ImeContext::CONVERSION &&
+      (pending_zenz_live_.pending || HasVisibleZenzLiveCorrection())) {
+    // Zenz gives nothing in the password field: a check begun before it is
+    // dropped, and a fix gives way to Mozc's text.  But the operation that
+    // brought the field was pressed on what was shown then (the fix, or the
+    // display held while the check ran): a commit by it commits that.
+    const auto text_of = [](const commands::Command& shown) {
+      std::string text;
+      for (const commands::Preedit::Segment& segment :
+           shown.output().preedit().segment()) {
+        text += segment.value();
+      }
+      return text;
+    };
+    commands::Command shown;
+    OutputShownLiveConversion(&shown);
+    const std::string shown_text = text_of(shown);
+    ClearZenzLiveCorrectionState();
+    commands::Command mozc;
+    OutputShownLiveConversion(&mozc);
+    if (!shown_text.empty() && shown_text != text_of(mozc)) {
+      zenz_password_shown_.emplace(
+          context_->composer().GetQueryForConversion(), shown_text);
+    }
+    return;
+  }
+  if (pending_zenz_live_.pending) {
+    // Space's check (live conversion off): the kana stay shown.
     CancelPendingZenzLiveCorrection();
   }
+}
+
+bool Session::CommitZenzPasswordShown(commands::Command* command) {
+  std::optional<std::pair<std::string, std::string>> shown =
+      std::move(zenz_password_shown_);
+  zenz_password_shown_.reset();
+  if (!shown.has_value() ||
+      !(context_->state() &
+        (ImeContext::COMPOSITION | ImeContext::CONVERSION))) {
+    return false;
+  }
+  ClearLiveConversionState();
+  CommitStringDirectly(shown->first, shown->second, command);
+  return true;
+}
+
+bool Session::ShowSettledSpaceConversionForKey(const commands::KeyEvent& key,
+                                               commands::Command* command) {
+  if (context_->state() != ImeContext::CONVERSION || live_conversion_active_ ||
+      context_->converter().CheckState(EngineConverterInterface::PREDICTION)) {
+    return false;
+  }
+  const keymap::KeyMapManager& keymap = context_->GetKeyMapManager();
+  keymap::CommandSequence sequence;
+  keymap::ConversionState::Commands key_command;
+  if (!keymap.GetCommandSequenceConversion(key, &sequence) ||
+      sequence.size() != 1 ||
+      !keymap.ResolveConversionCommandName(sequence.front(), &key_command) ||
+      key_command != keymap::ConversionState::CONVERT_NEXT) {
+    return false;
+  }
+  command->mutable_output()->set_consumed(true);
+  context_->mutable_converter()->SetCandidateListVisible(true);
+  Output(command);
+  return true;
 }
 
 bool Session::IsZenzFixUnseen() const {
@@ -6689,7 +6768,9 @@ bool Session::InsertCharacter(commands::Command* command) {
       ShouldCommitLiveConversionBeforeShiftAsciiInput(
           context_->GetConfig(), context_->composer(), key)) {
     ClearPendingRerankedPreeditCommitAfterConvertCancel();
-    if (had_visible_zenz_correction) {
+    if (CommitZenzPasswordShown(command)) {
+      // What was shown when the field turned a password's.
+    } else if (had_visible_zenz_correction) {
       CommitZenzLiveCorrectionResult(command);
     } else if (live_conversion_active_) {
       const std::string live_key =
@@ -7508,8 +7589,9 @@ bool Session::CommitShownZenzFixForKey(
     default:
       return false;
   }
-  if (!HasVisibleZenzLiveCorrection() ||
-      !CommitZenzLiveCorrectionResult(command)) {
+  if (!CommitZenzPasswordShown(command) &&
+      !(HasVisibleZenzLiveCorrection() &&
+        CommitZenzLiveCorrectionResult(command))) {
     return false;
   }
   if (space) {
@@ -7536,7 +7618,8 @@ bool Session::CommitShownZenzFixForKey(
 }
 
 bool Session::Commit(commands::Command* command) {
-  if (CommitZenzLiveCorrectionResult(command)) {
+  if (CommitZenzPasswordShown(command) ||
+      CommitZenzLiveCorrectionResult(command)) {
     return true;
   }
 

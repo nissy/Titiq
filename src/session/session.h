@@ -488,6 +488,11 @@ class Session {
   // The client said the input is a password's: the Mac does under Secure
   // Event Input.  Taken from the last command that sent a context.
   bool zenz_password_input_ = false;
+  // The field turned into a password's while Zenz's text was on screen (a
+  // fix, or the display held while a check ran): Zenz is dropped, and the
+  // text shown (`second`, read `first`) is what a commit by the same
+  // operation commits.  Only for that operation.
+  std::optional<std::pair<std::string, std::string>> zenz_password_shown_;
   PendingZenzLiveCorrection pending_zenz_live_;
 
   // Whether a fix's conversion may be taken: not if it makes a change the
@@ -722,6 +727,13 @@ class Session {
   void ForgetZenzTurnDownNotSeen(bool fix_unseen);
   // Takes the field's type from the context the client sent, if any.
   void NoteZenzInputField(const commands::Input& input);
+  // Commits zenz_password_shown_, if any.
+  bool CommitZenzPasswordShown(commands::Command* command);
+  // Live conversion off: a key that moves to the next candidate, pressed
+  // while Space's check ran, shows the checked conversion with its list at
+  // the top, as Space did, instead of passing over it unseen.
+  bool ShowSettledSpaceConversionForKey(const commands::KeyEvent& key,
+                                        commands::Command* command);
   // The turned-down changes and the continuation feedback may be read /
   // written here.
   bool CanReadZenzMemory() const;
