@@ -18,7 +18,35 @@ extension NSHostingView: AccessibleHost {
 extension SettingsLifecycleTest {
     func settle() { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.12)) }
 
+    /// Finds a control by its title. A scrolling page shows only part of itself, so when the control
+    /// is not on screen this scrolls through the page from the top until it is.
     func element(_ title: String, in window: NSWindow) -> AnyObject? {
+        if let hit = visibleElement(title, in: window) { return hit }
+        guard let root = window.contentView else { return nil }
+        for scroll in scrollViews(in: root) {
+            guard let document = scroll.documentView else { continue }
+            let visible = scroll.contentView.bounds.height
+            let step = max(visible - 40, 40)
+            let range = max(document.bounds.height - visible, 0)
+            var offset: CGFloat = 0
+            while true {
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: document.isFlipped ? offset : range - offset))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                settle()
+                if let hit = visibleElement(title, in: window) { return hit }
+                if offset >= range { break }
+                offset = min(offset + step, range)
+            }
+        }
+        return nil
+    }
+
+    private func scrollViews(in view: NSView) -> [NSScrollView] {
+        if let scroll = view as? NSScrollView { return [scroll] }
+        return view.subviews.flatMap(scrollViews)
+    }
+
+    private func visibleElement(_ title: String, in window: NSWindow) -> AnyObject? {
         func matches(_ item: AnyObject) -> Bool {
             item.accessibilityLabel?() == title || item.accessibilityTitle?() == title ||
                 item.accessibilityIdentifier?() == title

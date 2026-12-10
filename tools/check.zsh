@@ -273,6 +273,27 @@ stage_test() {
   local rc=0
   bz test $BAZEL_OPTS --skip_incompatible_explicit_targets --test_output=errors \
     --output_filter=DONT_MATCH_ANYTHING -- $targets || rc=1
+  # Some tests check parts that only the developer build (fastbuild) has, such
+  # as the debug settings. They carry the also_fastbuild tag; run them in that
+  # build too, or those checks never run. As in verify.zsh, a separate output
+  # base keeps the analysis cache of the opt build above, and the symlinks go
+  # into it so that src/bazel-bin keeps pointing at the opt build.
+  local -a dev_targets
+  local dev_base
+  dev_targets=(${(f)"$(bz_query query --output=label \
+    "attr(tags, '\balso_fastbuild\b', set($targets))")"}) || rc=1
+  if (( ${#dev_targets} )); then
+    note "running ${#dev_targets} test(s) in the developer build as well"
+    if dev_base=$(bz info output_base 2>/dev/null); then
+      dev_base=$dev_base-fastbuild
+      bz --output_base=$dev_base test --config=oss_macos --symlink_prefix=$dev_base/fastbuild- \
+        --skip_incompatible_explicit_targets --test_output=errors \
+        --output_filter=DONT_MATCH_ANYTHING -- $dev_targets || rc=1
+    else
+      print -u2 -- "check: cannot get the Bazel output base"
+      rc=1
+    fi
+  fi
   logs_after=($MOZC_LOG_DIR/*_test.log(N))
   logs_after=(${logs_after:|logs_before})
   if (( ${#logs_after} )); then
