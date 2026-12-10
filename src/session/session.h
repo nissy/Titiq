@@ -669,12 +669,11 @@ class Session {
 
   // Live conversion.
   bool MaybeStartLiveConversion(mozc::commands::Command* command);
-  // hold_for_zenz: when Zenz checks the new text, keep the display that is
-  // on the screen until the check ends (the delayed live conversion, whose
-  // display before it is the pending one).
+  // When Zenz checks the new text, the display on the screen stays until the
+  // check ends: the converted words before it and the kana typed since.
   bool MaybeStartLiveConversionInternal(
       mozc::commands::Command* command,
-      PassiveSuggestionSnapshot* held_suggestion, bool hold_for_zenz = false);
+      PassiveSuggestionSnapshot* held_suggestion);
   // The held display stays: what it was built from becomes the live
   // conversion's again.
   void RestoreHeldLiveConversionDisplay();
@@ -734,6 +733,9 @@ class Session {
       const std::vector<StablePresentationSpan>& previous_spans) const;
   std::optional<PendingLiveConversionPresentation>
   CapturePendingLiveConversionPresentationForContinuedInput() const;
+  // The same for Backspace and Delete, also when Mozc's own text is shown.
+  std::optional<PendingLiveConversionPresentation>
+  CaptureShownLiveConversionPresentationForEditing() const;
   void AttachDelayedLiveConversionCallback(
       mozc::commands::Command* command) const;
 

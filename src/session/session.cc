@@ -247,12 +247,6 @@ constexpr uint32_t kZenzVerifyOnSpacePollMsec = 4;
 constexpr uint32_t kDefaultZenzLiveCorrectionMinKeyLength = 2;
 constexpr uint32_t kMaxZenzLiveCorrectionTimeoutMsec = 1000;
 
-// This is not the model inference timeout.  It is the maximum time the session
-// keeps polling the async worker after the request has been submitted.  Cold
-// start may include scorer process launch, pipe creation, model loading,
-// ready probing, and then the actual completion request.  Since this path is
-// async, a longer poll window does not block the IME thread.
-constexpr uint32_t kZenzLiveCorrectionAsyncWaitMsec = 3000;
 
 bool IsLiveConversionTrailingDecorativeSymbol(char32_t c) {
   switch (c) {
@@ -4485,8 +4479,7 @@ bool Session::MaybeStartLiveConversion(commands::Command* command) {
 }
 
 bool Session::MaybeStartLiveConversionInternal(
-    commands::Command* command, PassiveSuggestionSnapshot* held_suggestion,
-    const bool hold_for_zenz) {
+    commands::Command* command, PassiveSuggestionSnapshot* held_suggestion) {
   if (!context_->GetConfig().use_live_conversion()) {
     return false;
   }
@@ -4525,9 +4518,20 @@ bool Session::MaybeStartLiveConversionInternal(
 
   // The display on the screen now, to keep while Zenz checks the new text.
   std::optional<HeldLiveConversionDisplay> held;
-  if (hold_for_zenz && context_->GetConfig().use_zenz_live_correction()) {
+  if (context_->GetConfig().use_zenz_live_correction()) {
     commands::Command shown;
-    if (OutputPendingLiveConversion(&shown) && shown.output().has_preedit()) {
+    if (!OutputPendingLiveConversion(&shown) ||
+        !shown.output().has_preedit()) {
+      // No converted text before it can stay: the reading as typed stays
+      // until the check ends, as newly typed kana do.
+      shown.Clear();
+      OutputComposition(&shown);
+      if (shown.output().has_preedit()) {
+        RestorePreeditSegmentKeysForSymbolStyle(
+            live_conversion_preedit, shown.mutable_output()->mutable_preedit());
+      }
+    }
+    if (shown.output().has_preedit()) {
       held.emplace();
       held->preedit = shown.output().preedit();
       held->presentation = pending_live_conversion_presentation_;
@@ -5161,6 +5165,28 @@ Session::CapturePendingLiveConversionPresentationForContinuedInput() const {
   return std::nullopt;
 }
 
+std::optional<Session::PendingLiveConversionPresentation>
+Session::CaptureShownLiveConversionPresentationForEditing() const {
+  if (!context_->GetConfig().use_zenz_live_correction()) {
+    return std::nullopt;
+  }
+  std::optional<PendingLiveConversionPresentation> shown =
+      CapturePendingLiveConversionPresentationForContinuedInput();
+  if (shown.has_value() || !live_conversion_active_ ||
+      live_conversion_key_.empty() || live_conversion_value_.empty() ||
+      live_conversion_preedit_output_.segment_size() == 0) {
+    return shown;
+  }
+  // Mozc's text is shown: its segments are the words to keep.
+  shown.emplace();
+  shown->key = live_conversion_key_;
+  shown->raw_preedit = live_conversion_preedit_;
+  shown->value = live_conversion_value_;
+  shown->preedit_output = live_conversion_preedit_output_;
+  shown->stable_spans = BuildStablePresentationSpans(live_conversion_value_);
+  return shown;
+}
+
 void Session::AttachDelayedLiveConversionCallback(
     commands::Command* command) const {
   commands::Output::Callback* callback =
@@ -5360,8 +5386,7 @@ bool Session::ApplyDelayedLiveConversion(commands::Command* command) {
     return true;
   }
 
-  return MaybeStartLiveConversionInternal(command, /*held_suggestion=*/nullptr,
-                                          /*hold_for_zenz=*/true);
+  return MaybeStartLiveConversionInternal(command, /*held_suggestion=*/nullptr);
 }
 
 bool Session::HasVisibleZenzLiveCorrection() const {
@@ -6221,8 +6246,9 @@ bool Session::AdvancePendingZenzLiveCorrection(
 
   const uint32_t timeout_msec =
       GetZenzLiveCorrectionTimeoutMsec(context_->GetConfig());
-  const uint32_t async_wait_msec =
-      std::max<uint32_t>(timeout_msec, kZenzLiveCorrectionAsyncWaitMsec);
+  // An answer later than the held display's limit is not used, held or not:
+  // the text being typed does not change by itself afterwards.
+  const uint32_t async_wait_msec = kZenzLiveHoldMaxMsec;
   const uint32_t max_poll_count = std::max<uint32_t>(
       1, async_wait_msec / kDefaultZenzLiveCorrectionPollMsec + 2);
   const bool timed_out = now - pending_zenz_live_.issued_at >=
@@ -9061,8 +9087,16 @@ bool Session::Delete(commands::Command* command) {
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
   command->mutable_output()->set_consumed(true);
+  // What is on the screen now: its words whose reading is left stay while
+  // Zenz checks the shorter text.
+  RestoreHeldLiveConversionDisplay();
+  std::optional<PendingLiveConversionPresentation> shown =
+      CaptureShownLiveConversionPresentationForEditing();
   CancelLiveConversionForEditing();
   context_->mutable_composer()->Delete();
+  if (shown.has_value()) {
+    pending_live_conversion_presentation_ = std::move(*shown);
+  }
   ClearUndoContext();
   if (context_->mutable_composer()->Empty()) {
     SetStateToPredompositionAndCancel(context_.get());
@@ -9083,8 +9117,16 @@ bool Session::Backspace(commands::Command* command) {
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
   command->mutable_output()->set_consumed(true);
+  // What is on the screen now: its words whose reading is left stay while
+  // Zenz checks the shorter text.
+  RestoreHeldLiveConversionDisplay();
+  std::optional<PendingLiveConversionPresentation> shown =
+      CaptureShownLiveConversionPresentationForEditing();
   CancelLiveConversionForEditing();
   context_->mutable_composer()->Backspace();
+  if (shown.has_value()) {
+    pending_live_conversion_presentation_ = std::move(*shown);
+  }
   ClearUndoContext();
   if (context_->mutable_composer()->Empty()) {
     SetStateToPredompositionAndCancel(context_.get());

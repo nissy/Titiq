@@ -4374,9 +4374,11 @@ TEST_F(SessionTest, ZenzLiveCorrectionStartsAtOnce) {
 
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_TRUE(command.output().live_conversion());
-  EXPECT_FALSE(command.output().live_conversion_pending());
+  // Mozc's text is not shown before Zenz has checked it: the reading as
+  // typed stays meanwhile.
+  EXPECT_TRUE(command.output().live_conversion_pending());
   EXPECT_TRUE(command.output().zenz_live_correction_pending());
-  EXPECT_TRUE(EnsurePreedit("愛", command));
+  EXPECT_TRUE(EnsurePreedit("あい", command));
 
   ASSERT_TRUE(command.output().has_callback());
   ASSERT_TRUE(command.output().callback().has_session_command());
@@ -13849,7 +13851,8 @@ TEST_F(SessionTest, ActualLiveInputZenzRevertThenContinuedTyping) {
   EXPECT_TRUE(peer.live_conversion_active_());
   EXPECT_TRUE(command.output().live_conversion());
   EXPECT_FALSE(command.output().has_result());
-  EXPECT_PREEDIT("愛雨", command);
+  // Zenz checks 愛雨 first: the shown 愛 stays and う follows as typed.
+  EXPECT_PREEDIT("愛う", command);
 }
 
 // Verify user-visible key semantics after the Zenz overlay is removed.  All

@@ -586,6 +586,25 @@
     ]
   },
   {
+    "name": "zenz_backspace_keeps_checked_words",
+    "description": "Backspace with Zenz on: the words whose reading is left stay while the shorter text is checked, the rest shows as kana, and Mozc's unchecked text is never shown. Skipped when the runtime assets are not staged.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"type": "kyouhaharegaii"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "今日は晴れがいい"}, "label": "typed"},
+      {"key": "Backspace"},
+      {"wait_zenz": 15},
+      {"key": "Backspace"},
+      {"wait_zenz": 15},
+      {"key": "Backspace", "repeat": 3, "fast": true},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "今日は"}, "label": "after five Backspaces"},
+      {"key": "Escape"}, {"key": "Escape"}
+    ]
+  },
+  {
     "name": "zenz_verify_fixes_live_text",
     "description": "Zenz checks Mozc's live conversion and fixes it along Mozc's own paths: 方がこる becomes 肩がこる in the live text; Space brings back Mozc's text, as with Zenz's own text; Enter commits what is shown. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],
