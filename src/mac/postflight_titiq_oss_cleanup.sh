@@ -8,7 +8,7 @@
 # that list does not name. The app folder itself stays.
 
 _titiq_app='/Library/Input Methods/@@@MAC_PRODUCT_NAME@@@.app'
-_titiq_script_dir=$(cd "$(/usr/bin/dirname "$0")" && pwd -P) || exit 1
+_titiq_script_dir=$(CDPATH= cd -- "$(/usr/bin/dirname -- "$0")" && pwd -P) || exit 1
 _titiq_files="$_titiq_script_dir/@@@MAC_PRODUCT_NAME@@@_app_files.txt"
 
 if [ ! -f "$_titiq_files" ] || [ -L "$_titiq_files" ]; then
@@ -32,7 +32,8 @@ _titiq_tmp=$(/usr/bin/mktemp -d '/private/tmp/titiq-postinstall.XXXXXXXX') || ex
 trap '/bin/rm -rf "$_titiq_tmp"' EXIT
 # find does not follow symlinks: a symlink is listed, never entered.
 (cd "$_titiq_app" && /usr/bin/find . -mindepth 1 -print) > "$_titiq_tmp/found" || exit 1
-LC_ALL=C /usr/bin/sort "$_titiq_tmp/found" > "$_titiq_tmp/installed" || exit 1
+# -u: a name with a newline must not make a shipped path look stale.
+LC_ALL=C /usr/bin/sort -u "$_titiq_tmp/found" > "$_titiq_tmp/installed" || exit 1
 LC_ALL=C /usr/bin/sort "$_titiq_files" > "$_titiq_tmp/shipped" || exit 1
 # The payload was just laid down: every listed path must be there. If not,
 # the list does not describe this install, and nothing is removed.
