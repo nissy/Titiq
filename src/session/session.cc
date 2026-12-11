@@ -1434,6 +1434,13 @@ bool Session::SendCommand(commands::Command* command) {
   settled_zenz_check_output_.reset();
   zenz_dropped_shown_ = std::exchange(zenz_dropped_shown_next_, std::nullopt);
   NoteZenzInputField(command->input());
+  // A command may come with no context: the Mac commits on a click elsewhere,
+  // on a switch of apps or on a click on a candidate without one.  Text
+  // typed in a password field is still that field's: it is not learned.
+  if (!command->input().has_context() && zenz_password_input_) {
+    command->mutable_input()->mutable_context()->set_input_field_type(
+        commands::Context::PASSWORD);
+  }
   UpdateTime();
   UpdatePreferences(command);
   if (!command->input().has_command()) {
@@ -2915,6 +2922,19 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
           remaining_sequence, &prediction_output, command);
     }
 
+    // While typing with live conversion no candidate has been chosen: the
+    // text shown is what the conversion gives for now.  Ctrl+Delete takes no
+    // word out of the candidates then, unseen.  (On a fix of Zenz's it turns
+    // the fix down; that key is bound in the Zenz keymap, not here.)
+    // A check of Zenz's under way is dropped, as Mozc's Ctrl+Delete did: the
+    // text Mozc shows stays.
+    if (key_command == keymap::ConversionState::DELETE_SELECTED_CANDIDATE &&
+        !HasVisibleZenzLiveCorrection()) {
+      // The display and the list stay as they are.
+      CancelPendingZenzLiveCorrection();
+      return OutputShownLiveConversion(command);
+    }
+
     // Explicit conversion operations such as Space, candidate movement, or Cancel
     // promote live conversion back to normal conversion behavior.  When a visible
     // zenz layer exists, plain Space is consumed above to peel off that layer first.
@@ -3084,6 +3104,12 @@ bool Session::EchoBackAndClearUndoContext(commands::Command* command) {
 
 bool Session::DoNothing(commands::Command* command) {
   command->mutable_output()->set_consumed(true);
+  // With live conversion, what is shown may not be the converter's own
+  // output (a display held while the reading is cut, a fix of Zenz's, the
+  // list of suggestions): a key that does nothing shows it again as it is.
+  if (live_conversion_active_ && context_->state() == ImeContext::CONVERSION) {
+    return OutputShownLiveConversion(command);
+  }
   // Quick hack for zero query suggestion.
   // Caveats: Resetting converter causes b/8703702 on Windows.
   // Basically we should not *do* something in DoNothing.

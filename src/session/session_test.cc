@@ -50,6 +50,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/str_join.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/clock.h"
@@ -58,6 +59,7 @@
 #include "base/strings/assign.h"
 #include "base/strings/unicode.h"
 #include "base/system_util.h"
+#include "base/util.h"
 #include "base/vlog.h"
 #include "composer/composer.h"
 #include "composer/key_parser.h"
@@ -23460,3 +23462,413 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionWithoutZenz) {
 }  // namespace session
 }  // namespace mozc
 
+
+namespace mozc::session {
+
+// The history never joins the end of a sentence to what was typed after it,
+// and conversion (Space) never offers what the history predicts.
+class SentenceEndLearningTest : public TypingCorrectionRegressionTest {
+ protected:
+  void SetUp() override {
+    TypingCorrectionRegressionTest::SetUp();
+    config_.set_use_history_suggest(true);
+    config_.set_use_dictionary_suggest(true);
+  }
+
+  void Commit(absl::string_view raw) {
+    Session session(*engine_);
+    Start(session, raw);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+  }
+
+  // The values offered after typing `raw` and pressing `key`.
+  std::vector<std::string> Offered(absl::string_view raw,
+                                   absl::string_view key) {
+    Session session(*engine_);
+    Start(session, raw);
+    std::vector<std::string> values;
+    if (key.empty()) {
+      for (const auto& c : command_.output().candidate_window().candidate()) {
+        values.push_back(c.value());
+      }
+      return values;
+    }
+    EXPECT_TRUE(SendKey(key, &session, &command_));
+    values.push_back(GetComposition(command_));
+    for (const auto& w : command_.output().all_candidate_words().candidates()) {
+      values.push_back(w.value());
+    }
+    return values;
+  }
+
+  bool Learned(absl::string_view key, absl::string_view value) {
+    return static_cast<bool>(
+        engine_->GetModulesForTesting().GetUserHistoryStorage().Lookup(key,
+                                                                      value));
+  }
+};
+
+TEST_F(SentenceEndLearningTest, CommitPastSentenceEndIsLearnedPerSentence) {
+  Commit("yoroshikuonegaishimasu.shi");
+  ASSERT_EQ(command_.output().result().value(), "よろしくお願いします。し");
+  EXPECT_FALSE(
+      Learned("よろしくおねがいします。し", "よろしくお願いします。し"));
+  EXPECT_TRUE(Learned("よろしくおねがいします", "よろしくお願いします"));
+  // While typing, with Tab, and with Space: never the next sentence's start.
+  for (const absl::string_view key : {"", "Tab", "Space"}) {
+    SCOPED_TRACE(key);
+    for (const std::string& value : Offered("yoro", key)) {
+      EXPECT_FALSE(absl::StrContains(value, "。し")) << value;
+    }
+  }
+}
+
+// Live conversion on / off × the list shown while typing or not × the key.
+// Space and Enter give the conversion of what was typed, never a sentence
+// predicted from the input history.  (Tab is checked on the real input path
+// by verify's picked_prediction_not_joined, ↓ by history_prediction_down.)
+TEST_F(SentenceEndLearningTest, SpaceAndEnterNeverGiveHistoryPrediction) {
+  Commit("yoroshikuonegaishimasu");
+  constexpr absl::string_view kPredicted = "よろしくお願いします";
+  for (const bool live : {false, true}) {
+    for (const bool list : {false, true}) {
+      for (const absl::string_view key : {"Space", "Enter"}) {
+        SCOPED_TRACE(absl::StrCat("live=", live, " list=", list, " key=", key));
+        config_.set_use_live_conversion(live);
+        config_.set_use_history_suggest(list);
+        config_.set_use_dictionary_suggest(list);
+        config_.set_use_realtime_conversion(list);
+        Session session(*engine_);
+        Start(session, "yoroshiku");
+        EXPECT_EQ(command_.output().has_candidate_window(), list);
+        ASSERT_TRUE(SendKey(key, &session, &command_));
+        EXPECT_NE(key == "Enter" ? command_.output().result().value()
+                                 : GetComposition(command_),
+                  kPredicted);
+        for (const auto& w :
+             command_.output().all_candidate_words().candidates()) {
+          EXPECT_NE(w.value(), kPredicted);
+        }
+      }
+    }
+  }
+  config_.set_use_history_suggest(true);
+  config_.set_use_dictionary_suggest(true);
+}
+
+// A prediction picked after typing part of its reading, then more typed: the
+// reading stored is the prediction's own, never the part typed plus what was
+// typed next (よろ+しく for よろしくお願いします+しく).
+TEST_F(SentenceEndLearningTest, PickedPredictionKeepsItsOwnReading) {
+  {
+    Commit("yoroshikuonegaishimasu");
+    {
+      Session session(*engine_);
+      Start(session, "yoro");
+      ASSERT_TRUE(SendKey("Tab", &session, &command_));
+      const int id = CandidateId("よろしくお願いします");
+      ASSERT_GE(id, 0);
+      SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE,
+                            &command_);
+      command_.mutable_input()->mutable_command()->set_id(id);
+      ASSERT_TRUE(session.SendCommand(&command_));
+      InsertCharacterChars("shiku", &session, &command_);
+      ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    }
+    engine_->GetModulesForTesting().GetUserHistoryStorage().ForEach(
+        [](uint64_t, const prediction::UserHistoryStorage::Entry& e) {
+          // Every kana of the value comes from the reading.
+          size_t kana = 0;
+          for (size_t i = 0; i < Util::CharsLen(e.value()); ++i) {
+            if (Util::GetScriptType(Util::Utf8SubString(e.value(), i, 1)) ==
+                Util::HIRAGANA) {
+              ++kana;
+            }
+          }
+          EXPECT_LE(kana, Util::CharsLen(e.key()))
+              << e.key() << " -> " << e.value();
+          return true;
+        });
+    for (const std::string& value : Offered("yoroshiku", "Tab")) {
+      EXPECT_NE(value, "よろしくお願いしますしく");
+    }
+  }
+}
+
+// While typing with live conversion, Ctrl+Delete takes no word out of the
+// candidates: the text shown was not chosen.
+TEST_F(SentenceEndLearningTest, CtrlDeleteWhileTypingLiveKeepsTheWord) {
+  config_.set_use_live_conversion(true);
+  std::string top;
+  {
+    Session session(*engine_);
+    Start(session, "kaigi");
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    top = GetComposition(command_);
+  }
+  {
+    // Nothing changes: the text shown, the list, and what Esc does next.
+    Session session(*engine_);
+    Start(session, "kaigi");
+    const commands::Output before = command_.output();
+    const std::string typed = GetComposition(command_);
+    ASSERT_TRUE(SendKey("Ctrl Delete", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), typed);
+    EXPECT_EQ(command_.output().has_candidate_window(),
+              before.has_candidate_window());
+    if (before.has_candidate_window()) {
+      EXPECT_EQ(command_.output().candidate_window().category(),
+                before.candidate_window().category());
+    }
+    ASSERT_TRUE(SendKey("Escape", &session, &command_));
+    commands::Command escaped = command_;
+    Session other(*engine_);
+    Start(other, "kaigi");
+    ASSERT_TRUE(SendKey("Escape", &other, &command_));
+    EXPECT_EQ(GetComposition(escaped), GetComposition(command_));
+  }
+  Session session(*engine_);
+  Start(session, "kaigi");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  EXPECT_EQ(GetComposition(command_), top);
+  EXPECT_NE(CandidateId(top), -1);
+}
+
+// A prediction picked after typing part of its reading, then the rest of the
+// reading typed by habit and committed: the two commits are not learned as
+// one (おはよう+よう).  Nor is a word joined to itself typed again.
+TEST_F(SentenceEndLearningTest, PickedPredictionIsNotJoinedToNextCommit) {
+  {
+    Session session(*engine_);
+    Start(session, "ohayou");
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+  }
+  {
+    Session session(*engine_);
+    Start(session, "oha");
+    ASSERT_TRUE(SendKey("Tab", &session, &command_));
+    ASSERT_EQ(GetComposition(command_), "おはよう");
+    InsertCharacterChars("you", &session, &command_);
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+  }
+  for (const absl::string_view key : {"", "Tab"}) {
+    SCOPED_TRACE(key);
+    for (const std::string& value : Offered("ohayou", key)) {
+      EXPECT_NE(value, "おはようよう");
+    }
+  }
+}
+
+TEST_F(SentenceEndLearningTest, WordIsNotJoinedToItself) {
+  Commit("kaigi");
+  const std::string word = command_.output().result().value();
+  Commit("kaigi");
+  ASSERT_EQ(command_.output().result().value(), word);
+  for (const std::string& value : Offered("kai", "")) {
+    EXPECT_NE(value, word + word);
+  }
+}
+
+// ↓ as it works now (how it should is yet to be decided): it goes into the
+// list of predictions with the list shown while typing, and with live
+// conversion on even without the list; only with both off it does not.
+TEST_F(SentenceEndLearningTest, DownByLiveAndList) {
+  Commit("yoroshikuonegaishimasu");
+  for (const bool live : {false, true}) {
+    for (const bool list : {false, true}) {
+      SCOPED_TRACE(absl::StrCat("live=", live, " list=", list));
+      config_.set_use_live_conversion(live);
+      config_.set_use_history_suggest(list);
+      config_.set_use_dictionary_suggest(list);
+      config_.set_use_realtime_conversion(list);
+      Session session(*engine_);
+      Start(session, "yoroshiku");
+      ASSERT_TRUE(SendKey("Down", &session, &command_));
+      const bool prediction =
+          command_.output().has_candidate_window() &&
+          command_.output().candidate_window().category() ==
+              commands::PREDICTION;
+      EXPECT_EQ(prediction, list || live);
+    }
+  }
+  config_.set_use_history_suggest(true);
+  config_.set_use_dictionary_suggest(true);
+}
+
+// A text learned before sentences were learned one at a time, going on past
+// the end of one, is not offered.  The learned data is kept as it is.
+TEST_F(SentenceEndLearningTest, BrokenLearnedTextIsNotOffered) {
+  Commit("yoroshikuonegaishimasu");
+  auto& storage = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  const auto learned =
+      storage.Lookup("よろしくおねがいします", "よろしくお願いします");
+  ASSERT_TRUE(learned);
+  prediction::UserHistoryStorage::Entry broken = *learned;
+  broken.set_key("よろしくおねがいします。しく");
+  broken.set_value("よろしくお願いします。しく");
+  storage.Insert(broken);
+  ASSERT_TRUE(Learned("よろしくおねがいします。しく",
+                      "よろしくお願いします。しく"));
+  for (const absl::string_view key : {"", "Tab"}) {
+    SCOPED_TRACE(key);
+    for (const std::string& value : Offered("yoroshiku", key)) {
+      EXPECT_FALSE(absl::StrContains(value, "。し")) << value;
+    }
+  }
+  EXPECT_TRUE(Learned("よろしくおねがいします。しく",
+                      "よろしくお願いします。しく"));
+}
+
+// A prediction picked, then another word: the two are learned together
+// (おはよう, then 会議); only the rest of the reading typed on is not.
+TEST_F(SentenceEndLearningTest, PickedPredictionThenAnotherWordIsJoined) {
+  {
+    Session session(*engine_);
+    Start(session, "ohayou");
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+  }
+  {
+    Session session(*engine_);
+    Start(session, "oha");
+    ASSERT_TRUE(SendKey("Tab", &session, &command_));
+    ASSERT_EQ(GetComposition(command_), "おはよう");
+    InsertCharacterChars("kaigi", &session, &command_);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    ASSERT_EQ(command_.output().result().value(), "会議");
+  }
+  const std::vector<std::string> offered = Offered("ohayou", "Tab");
+  EXPECT_TRUE(absl::c_linear_search(offered, "おはよう会議"))
+      << absl::StrJoin(offered, " ");
+}
+
+// A word picked as typed (かい → 回), the next typed on (ぎ): that is learned
+// as typed.  But it does not grow by itself (ぎ回ぎ, 回ぎ回ぎ).
+TEST_F(SentenceEndLearningTest, LearnedPhraseDoesNotGrowByItself) {
+  config_.set_use_live_conversion(false);
+  for (int round = 0; round < 3; ++round) {
+    SCOPED_TRACE(round);
+    Session session(*engine_);
+    Start(session, "kai");
+    ASSERT_TRUE(SendKey("Tab", &session, &command_));
+    InsertCharacterChars("gi", &session, &command_);
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+  }
+  for (const absl::string_view key : {"", "Tab"}) {
+    SCOPED_TRACE(key);
+    const std::vector<std::string> offered = Offered("kai", key);
+    for (const std::string& value : offered) {
+      EXPECT_FALSE(absl::StrContains(value, "ぎ回") ||
+                   absl::StrContains(value, "回ぎ回"))
+          << absl::StrJoin(offered, " ");
+    }
+  }
+}
+
+// With live conversion and no list, Shift+Enter (bound to the list only)
+// does nothing: after Backspace the text shown stays (りょ), and Enter
+// commits what is shown.
+TEST_F(SentenceEndLearningTest, UnboundKeyKeepsLiveDisplay) {
+  config_.set_use_live_conversion(true);
+  config_.set_use_history_suggest(false);
+  config_.set_use_dictionary_suggest(false);
+  config_.set_use_realtime_conversion(false);
+  Session session(*engine_);
+  Start(session, "ryou");
+  ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+  const std::string shown = GetComposition(command_);
+  ASSERT_TRUE(SendKey("Shift Enter", &session, &command_));
+  const std::string after = GetComposition(command_);
+  EXPECT_EQ(after, shown);
+  ASSERT_TRUE(SendKey("Enter", &session, &command_));
+  EXPECT_EQ(command_.output().result().value(), after);
+  config_.set_use_history_suggest(true);
+  config_.set_use_dictionary_suggest(true);
+}
+
+// The Mac commits with no context on a click elsewhere, on a switch of apps
+// (SUBMIT) and on a click on a candidate (SUBMIT_CANDIDATE).  Text typed in a
+// password field is learned by neither.
+TEST_F(SentenceEndLearningTest, PasswordFieldCommitWithoutContextLearnsNothing) {
+  commands::Context password;
+  password.set_input_field_type(commands::Context::PASSWORD);
+  for (const auto type : {commands::SessionCommand::SUBMIT,
+                          commands::SessionCommand::SUBMIT_CANDIDATE}) {
+    SCOPED_TRACE(type);
+    engine_->GetModulesForTesting().GetUserHistoryStorage().Clear();
+    Session session(*engine_);
+    session.SetConfig(config_);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterCharsWithContext("kanji", password, &session, &command_);
+    for (int i = 0; i < 2; ++i) {
+      ASSERT_TRUE(SetSendKeyCommand("Space", &command_));
+      *command_.mutable_input()->mutable_context() = password;
+      ASSERT_TRUE(session.SendKey(&command_));
+    }
+    int id = 0;
+    if (command_.output().has_candidate_window() &&
+        command_.output().candidate_window().candidate_size() > 1) {
+      id = command_.output().candidate_window().candidate(1).id();
+    }
+    SetSendCommandCommand(type, &command_);
+    command_.mutable_input()->clear_context();
+    if (type == commands::SessionCommand::SUBMIT_CANDIDATE) {
+      command_.mutable_input()->mutable_command()->set_id(id);
+    }
+    ASSERT_TRUE(session.SendCommand(&command_));
+    ASSERT_TRUE(command_.output().has_result());
+    size_t entries = 0;
+    engine_->GetModulesForTesting().GetUserHistoryStorage().ForEach(
+        [&](uint64_t, const prediction::UserHistoryStorage::Entry&) {
+          ++entries;
+          return true;
+        });
+    EXPECT_EQ(entries, 0);
+  }
+}
+
+// A password field (macOS secure input) learns nothing: neither the input
+// history nor the order of conversion candidates.
+TEST_F(SentenceEndLearningTest, PasswordFieldLearnsNothing) {
+  commands::Context password;
+  password.set_input_field_type(commands::Context::PASSWORD);
+  auto send = [&](Session& session, absl::string_view key) {
+    ASSERT_TRUE(SetSendKeyCommand(key, &command_));
+    *command_.mutable_input()->mutable_context() = password;
+    ASSERT_TRUE(session.SendKey(&command_));
+  };
+  // The first and second conversion candidates of かんじ as normally typed.
+  std::string first, second;
+  {
+    Session session(*engine_);
+    Start(session, "kanji");
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    first = GetComposition(command_);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    second = GetComposition(command_);
+    ASSERT_NE(first, second);
+  }
+  {
+    Session session(*engine_);
+    session.SetConfig(config_);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterCharsWithContext("kanji", password, &session, &command_);
+    send(session, "Space");
+    send(session, "Space");
+    send(session, "Enter");
+  }
+  size_t entries = 0;
+  engine_->GetModulesForTesting().GetUserHistoryStorage().ForEach(
+      [&](uint64_t, const prediction::UserHistoryStorage::Entry&) {
+        ++entries;
+        return true;
+      });
+  EXPECT_EQ(entries, 0);
+  Session session(*engine_);
+  Start(session, "kanji");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  EXPECT_EQ(GetComposition(command_), first);
+}
+
+}  // namespace mozc::session

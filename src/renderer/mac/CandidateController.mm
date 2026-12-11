@@ -515,11 +515,13 @@ bool CandidateController::ShowPanel(bool with_suggestions, bool conversion) {
   // The correction line is shown when the correction window would be.
   NSAttributedString *detail =
       reading.detail && command_.has_correction_rectangle() ? reading.detail : nil;
-  // Typing with live conversion, the panel can be set not to open for the
-  // reading alone: then the reading comes only with the suggestions or the
-  // correction line. Choosing candidates keeps it, as without live conversion.
-  if (!conversion && (output.live_conversion() || output.pre_live_conversion_reading()) &&
-      !ruby_style.reading_alone && !has_passive_suggestion && detail == nil) {
+  // While typing, the reading alone does not open the panel without live
+  // conversion (the composition is the kana), nor with it when set so: the
+  // reading then comes only with the suggestions or the correction line.
+  // Choosing candidates keeps it.
+  const bool live = output.live_conversion() || output.pre_live_conversion_reading();
+  if (!conversion && !(live && ruby_style.reading_alone) && !has_passive_suggestion &&
+      detail == nil) {
     ruby_window_->ClearPanel();
     ruby_window_->Hide();
     candidate_window_->Hide();

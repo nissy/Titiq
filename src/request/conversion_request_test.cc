@@ -246,6 +246,24 @@ TEST(ConversionRequestTest, PrivateInputUsesReadOnlyMozcHistory) {
   EXPECT_FALSE(convreq.incognito_mode());
 }
 
+TEST(ConversionRequestTest, PasswordFieldUsesReadOnlyMozcHistory) {
+  config::Config config;
+  config.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+
+  commands::Context context;
+  context.set_input_field_type(commands::Context::PASSWORD);
+
+  const ConversionRequest convreq = ConversionRequestBuilder()
+                                        .SetConfigView(config)
+                                        .SetContextView(context)
+                                        .Build();
+
+  EXPECT_EQ(config::Config::READ_ONLY,
+            convreq.config().history_learning_level());
+  EXPECT_EQ(config::Config::DEFAULT_HISTORY,
+            config.history_learning_level());
+}
+
 TEST(ConversionRequestTest, PrivateInputPreservesReadOnlyPolicy) {
   config::Config config;
   config.set_history_learning_level(config::Config::READ_ONLY);

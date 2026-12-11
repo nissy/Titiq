@@ -211,6 +211,33 @@ bool EndsWithPunctuation(absl::string_view value) {
   });
 }
 
+// Marks that end a sentence. Learning and prediction do not join text across
+// them: what follows is the start of another sentence. Only the full-width
+// marks of Japanese text are taken: ASCII ".", "!" and "?" are also used in
+// numbers, URLs and names (Yahoo!ニュース).
+constexpr absl::string_view kSentenceEnds[] = {"。", "．", "！", "？"};
+
+bool EndsSentence(absl::string_view value) {
+  return absl::c_any_of(kSentenceEnds, [&value](absl::string_view x) {
+    return absl::EndsWith(value, x);
+  });
+}
+
+bool StartsWithValidLetter(absl::string_view value);
+
+// Returns true if a sentence ends inside `value` and the next one starts
+// after it: a word follows the mark. Marks among symbols, as in "+@#!,", are
+// not taken for ends of sentences.
+bool HasSentenceEndInside(absl::string_view value) {
+  for (const absl::string_view mark : kSentenceEnds) {
+    for (size_t pos = value.find(mark); pos != absl::string_view::npos;
+         pos = value.find(mark, pos + mark.size())) {
+      if (StartsWithValidLetter(value.substr(pos + mark.size()))) return true;
+    }
+  }
+  return false;
+}
+
 // Returns romanaized string.
 std::string ToRoman(absl::string_view str) {
   return japanese_util::HiraganaToRomanji(str);
@@ -844,6 +871,9 @@ bool UserHistoryPredictor::ZeroQueryLookupEntry(
     result->set_key(std::move(key));
     result->set_value(std::move(value));
     SetAttribute(*result, Attribute::BIGRAM_BOOST);
+    // See LookupEntry: a learned text that goes on past the end of a
+    // sentence is not offered.
+    if (HasSentenceEndInside(result->value())) return false;
     entry_queue.Push(result);
     return true;
   }
@@ -866,6 +896,7 @@ bool UserHistoryPredictor::RomanFuzzyLookupEntry(
   DCHECK(result);
   *result = entry;
   SetAttribute(*result, Attribute::SPELLING_CORRECTION);
+  if (HasSentenceEndInside(result->value())) return false;
   entry_queue.Push(result);
 
   return true;
@@ -923,6 +954,10 @@ bool UserHistoryPredictor::GetKeyValueForExactAndRightPrefixMatch(
   // Until target entry gets longer than request_key.
   while (key.size() <= request_key.size()) {
     if (prefer_exact_match && key.size() == request_key.size()) {
+      break;
+    }
+    // A sentence ends here: what was typed after it starts another one.
+    if (EndsSentence(current_entry->value())) {
       break;
     }
     const Entry* latest_entry = nullptr;
@@ -1368,6 +1403,13 @@ bool UserHistoryPredictor::LookupEntry(
   // result with zero frequency is generated via revert operation.
   // zero frequency entry is suggested and the frequency is incremented
   // in Finish method.
+  // A text learned before sentences were learned one at a time may go on
+  // past the end of one (よろしくお願い申し上げます。しく): it is not offered.
+  // The learned data itself is kept as it is.
+  if (HasSentenceEndInside(result->value())) {
+    return false;
+  }
+
   if (!result->removed() && result->suggestion_freq() > 0) {
     entry_queue.Push(result);
   }
@@ -1378,7 +1420,8 @@ bool UserHistoryPredictor::LookupEntry(
   }
 
   // Generates joined result using |last_entry|.
-  if (last_entry != nullptr && Util::CharsLen(result->key()) >= 1 &&
+  if (last_entry != nullptr && !EndsSentence(result->value()) &&
+      Util::CharsLen(result->key()) >= 1 &&
       2 * Util::CharsLen(request_key) >= Util::CharsLen(result->key())) {
     const Entry* latest_entry = nullptr;
     const Entry* left_same_timestamp_entry = nullptr;
@@ -1425,7 +1468,7 @@ bool UserHistoryPredictor::LookupEntry(
       Entry* result2 =
           AddEntryWithNewKeyValue(request, std::move(key), std::move(value),
                                   inner_segment_boundary, *result, entry_queue);
-      if (!result2->removed()) {
+      if (!result2->removed() && !HasSentenceEndInside(result2->value())) {
         entry_queue.Push(result2);
       }
     }
@@ -2179,6 +2222,13 @@ void UserHistoryPredictor::MaybeRemoveUnselectedHistory(
 void UserHistoryPredictor::Finish(const ConversionRequest& request,
                                   absl::Span<const Result> results,
                                   uint32_t revert_id) {
+  // What the last commit was is for this commit only: it is cleared even when
+  // nothing is learned.
+  previous_completion_.store(last_completion_.load());
+  previous_rest_.store(last_rest_.load());
+  last_completion_.store(nullptr);
+  last_rest_.store(nullptr);
+
   if (request.incognito_mode()) {
     MOZC_VLOG(2) << "incognito mode";
     return;
@@ -2286,6 +2336,14 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
   if (!revert_entries.entries.empty() || revert_entries.typing_correction) {
     revert_entries.result = selected;
     revert_cache_.Insert(revert_id, std::move(revert_entries));
+  }
+
+  const std::string typed = request.composer().GetQueryForPrediction();
+  if (!typed.empty() && selected.key.size() > typed.size() &&
+      selected.key.starts_with(typed)) {
+    last_completion_.store(std::make_shared<const UnlinkedCommit>(
+        UnlinkedCommit{selected.key, selected.value,
+                       selected.key.substr(typed.size())}));
   }
 }
 
@@ -2580,6 +2638,39 @@ void UserHistoryPredictor::InsertHistoryForHistorySegments(
     return;
   }
 
+  // The history may hold earlier commits before the last: its end is
+  // compared.
+  const Result& history = request.history_result();
+  const auto history_ends_with = [&history](const UnlinkedCommit* commit) {
+    return commit != nullptr && absl::EndsWith(history.key, commit->key) &&
+           absl::EndsWith(history.value, commit->value);
+  };
+  // The last commit completed a reading typed in part (おは → おはよう), and
+  // this one is the rest of that reading typed on by habit (よう): no phrase.
+  // Other words after it are (おはよう, ございます).
+  if (const auto completion = previous_completion_.load();
+      history_ends_with(completion.get())) {
+    const absl::string_view rest = completion->rest_key;
+    const absl::string_view key = conversion_segment.key;
+    if (!rest.empty() && !key.empty() &&
+        (rest.starts_with(key) || key.starts_with(rest))) {
+      last_rest_.store(std::make_shared<const UnlinkedCommit>(
+          UnlinkedCommit{std::string(conversion_segment.key),
+                         std::string(conversion_segment.value), ""}));
+      return;
+    }
+  }
+  // Nor is that rest a phrase with what follows it.
+  if (const auto rest = previous_rest_.load();
+      history_ends_with(rest.get())) {
+    return;
+  }
+
+  // A word typed again right after itself is no phrase (懐疑, 懐疑).
+  if (history_value == conversion_segment.value) {
+    return;
+  }
+
   const bool ends_with_punctuation = EndsWithPunctuation(history_value);
 
   // 1) Don't learn a link from a history which ends with punctuation.
@@ -2643,13 +2734,82 @@ void UserHistoryPredictor::InsertHistoryForHistorySegments(
   }
 }
 
+void UserHistoryPredictor::InsertSentencesOfConversionSegments(
+    const ConversionRequest& request, uint64_t last_access_time,
+    const SegmentsForLearning& learning_segments,
+    UserHistoryPredictor::RevertEntries& revert_entries) {
+  const auto& segments = learning_segments.conversion_segments;
+  size_t first = 0;
+  for (size_t i = 0; i < segments.size(); ++i) {
+    if (HasSentenceEndInside(segments[i].value)) {
+      // This segment holds the end of one sentence and the start of the
+      // next: the sentence before it is learned without it, and it is not.
+      if (i > first + 1) {
+        InsertSegmentRange(request, last_access_time, learning_segments, first,
+                           i - 1, revert_entries);
+      }
+      first = i + 1;
+      continue;
+    }
+    if (i + 1 < segments.size() && !EndsSentence(segments[i].value)) continue;
+    InsertSegmentRange(request, last_access_time, learning_segments, first, i,
+                       revert_entries);
+    first = i + 1;
+  }
+}
+
+void UserHistoryPredictor::InsertSegmentRange(
+    const ConversionRequest& request, uint64_t last_access_time,
+    const SegmentsForLearning& learning_segments, size_t begin, size_t last,
+    UserHistoryPredictor::RevertEntries& revert_entries) {
+  const auto& segments = learning_segments.conversion_segments;
+  const absl::string_view all_key = learning_segments.conversion_segments_key;
+  const absl::string_view all_value =
+      learning_segments.conversion_segments_value;
+  // Segments [begin, last] make one sentence; one segment is learned as such.
+  if (last <= begin) return;
+  if (std::any_of(segments.begin() + begin, segments.begin() + last + 1,
+                  [](const auto& s) { return s.skip_suggestion_learning; })) {
+    return;
+  }
+  const SegmentForLearning& head = segments[begin];
+  const SegmentForLearning& tail = segments[last];
+  const size_t key_end = tail.key_begin + tail.key.size();
+  const size_t value_end = tail.value_begin + tail.value.size();
+  if (key_end > all_key.size() || value_end > all_value.size()) return;
+  const absl::string_view key =
+      all_key.substr(head.key_begin, key_end - head.key_begin);
+  const absl::string_view value =
+      all_value.substr(head.value_begin, value_end - head.value_begin);
+  converter::InnerSegmentBoundaryBuilder builder;
+  for (size_t j = begin; j <= last; ++j) {
+    builder.Add(segments[j].key.size(), segments[j].value.size(),
+                segments[j].content_key.size(),
+                segments[j].content_value.size());
+  }
+  Insert(request, head.key_begin, head.value_begin, key, value, "",
+         builder.Build(key, value), {},
+         begin == 0 && learning_segments.allow_partial_match,
+         last_access_time, revert_entries);
+}
+
 void UserHistoryPredictor::InsertHistoryForConversionSegments(
     const ConversionRequest& request, uint64_t last_access_time,
     const SegmentsForLearning& learning_segments,
     UserHistoryPredictor::RevertEntries& revert_entries) {
+  // A commit that goes on past the end of a sentence is learned one sentence
+  // at a time: the start of the next sentence is not part of this one.
+  const bool crosses_sentence_end =
+      HasSentenceEndInside(learning_segments.conversion_segments_value);
+  if (crosses_sentence_end) {
+    InsertSentencesOfConversionSegments(request, last_access_time,
+                                        learning_segments, revert_entries);
+  }
+
   // Inserts all_key/all_value.
   // We don't insert it for mobile.
-  if (learning_segments.conversion_segments.size() > 1 &&
+  if (!crosses_sentence_end &&
+      learning_segments.conversion_segments.size() > 1 &&
       absl::c_none_of(learning_segments.conversion_segments,
                       [](const auto& segment) {
                         return segment.skip_suggestion_learning;
@@ -2670,14 +2830,22 @@ void UserHistoryPredictor::InsertHistoryForConversionSegments(
   for (size_t i = 0; i < learning_segments.conversion_segments.size(); ++i) {
     const SegmentForLearning& segment =
         learning_segments.conversion_segments[i];
-    if (segment.skip_suggestion_learning) {
+    // A segment holding the end of a sentence and the start of the next is
+    // not learned, nor linked to.
+    if (segment.skip_suggestion_learning ||
+        HasSentenceEndInside(segment.value)) {
       prev_value = {};
       seen.clear();
       this_was_seen = false;
       continue;
     }
     std::vector<uint64_t> next_fps;
+    // No link from the end of a sentence to the start of the next one, as
+    // between commits (see InsertHistoryForHistorySegments).
     if (i + 1 < learning_segments.conversion_segments.size() &&
+        !EndsSentence(segment.value) &&
+        !HasSentenceEndInside(
+            learning_segments.conversion_segments[i + 1].value) &&
         !learning_segments.conversion_segments[i + 1]
              .skip_suggestion_learning) {
       next_fps = LearningSegmentFingerprints(
@@ -2763,6 +2931,9 @@ void UserHistoryPredictor::Revert(uint32_t revert_id) {
     MOZC_VLOG(2) << "Syncer is running";
     return;
   }
+
+  last_completion_.store(nullptr);
+  last_rest_.store(nullptr);
 
   RevertEntries revert_entries;
   if (!revert_cache_.Lookup(revert_id, &revert_entries)) {

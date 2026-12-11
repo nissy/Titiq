@@ -20,9 +20,13 @@ struct ConversionPage: View {
     var body: some View {
         Card("ライブ変換") {
             rows.toggle("ライブ変換を有効にする", "use_live_conversion")
-            Note("入力しながら変換し、文字の下の入力パネルに読みを出します。")
-            rows.toggle("読みだけでも入力パネルを出す", "show_reading_only_panel").disabled(!live)
-            Note(live ? "オフにすると、サジェストや「もしかして」が出るときだけ読みを出します。"
+            Note("入力しながら変換し、文字の下の入力パネルにルビを出します。")
+            // Without live conversion the reading alone never opens the panel:
+            // the box shows off, and the stored choice is kept for live conversion.
+            Toggle("ルビだけでも入力パネルを出す", isOn: live ? store.toggle("show_reading_only_panel") : .constant(false))
+                .accessibilityIdentifier("show_reading_only_panel")
+                .disabled(!live)
+            Note(live ? "オフにすると、サジェストや「もしかして」が出るときだけルビを出します。"
                       : "ライブ変換がオフの間は使いません。")
             rows.toggle("初回の変換操作で候補を開く", "show_candidate_window_on_initial_conversion").disabled(live)
             if live { Note("ライブ変換がオンの間は使いません。") }
@@ -46,7 +50,7 @@ struct ConversionPage: View {
         Card("訂正") {
             rows.toggle("「もしかして」変換", "use_spelling_correction")
             rows.toggle("「打ち間違え」変換", "learn_typing_corrections")
-            Note("ライブ変換で直したときは、入力パネルの読みの直した文字に色を付け、その下に訂正内容を出します。")
+            Note("ライブ変換で直したときは、入力パネルのルビの直した文字に色を付け、その下に訂正内容を出します。")
         }
         Card("特殊変換") {
             let columns = Array(repeating: GridItem(.flexible(), alignment: .leading), count: 2)

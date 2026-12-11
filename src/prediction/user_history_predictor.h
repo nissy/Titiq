@@ -451,6 +451,18 @@ class UserHistoryPredictor : public PredictorInterface {
       const SegmentsForLearning& learning_segments,
       RevertEntries& revert_entries);
 
+  // Learns segments [begin, last] of a commit, one sentence, as one entry.
+  void InsertSegmentRange(const ConversionRequest& request,
+                          uint64_t last_access_time,
+                          const SegmentsForLearning& learning_segments,
+                          size_t begin, size_t last,
+                          RevertEntries& revert_entries);
+  // Learns each sentence of a commit that goes on past the end of one as an
+  // entry of its own.
+  void InsertSentencesOfConversionSegments(
+      const ConversionRequest& request, uint64_t last_access_time,
+      const SegmentsForLearning& learning_segments,
+      UserHistoryPredictor::RevertEntries& revert_entries);
   void InsertHistoryForConversionSegments(
       const ConversionRequest& request, uint64_t last_access_time,
       const SegmentsForLearning& learning_segments,
@@ -545,6 +557,25 @@ class UserHistoryPredictor : public PredictorInterface {
   // after Revert().  Note that `last_committed_entries_` is not associated with
   // revert_id and shared across different context (text view).
   mutable AtomicSharedPtr<const RevertEntries> last_committed_entries_;
+
+  // A commit that is not linked to what comes next or before it.
+  struct UnlinkedCommit {
+    std::string key;
+    std::string value;
+    // For a completion: the part of the reading not typed (よう of おはよう
+    // after おは).
+    std::string rest_key;
+  };
+  // The last commit when it completed a reading typed only in part (a
+  // prediction picked, as おはよう after おは); else null.  What is committed
+  // next is often the rest of that reading typed by habit (よう).
+  mutable AtomicSharedPtr<const UnlinkedCommit> last_completion_;
+  // The last commit when it was that rest of a reading; else null.  It is no
+  // phrase with what comes after it either (回ぎ, ぎ, 回ぎ grows ぎ回ぎ).
+  mutable AtomicSharedPtr<const UnlinkedCommit> last_rest_;
+  // The two above as they were before the commit being learned.
+  mutable AtomicSharedPtr<const UnlinkedCommit> previous_completion_;
+  mutable AtomicSharedPtr<const UnlinkedCommit> previous_rest_;
 
   const RealtimeDecoder& decoder_;
 };

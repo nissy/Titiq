@@ -167,7 +167,8 @@ extension InputPageParityTest {
         // Zenz checks on Space when live conversion is off, so it stays usable.
         XCTAssertTrue(minLength.isEnabled)
         XCTAssertEqual(try element("show_candidate_window_on_initial_conversion").isAccessibilityEnabled?(), true)
-        // The reading alone only matters while live conversion is on.
+        // Without live conversion the reading alone never opens the panel: the
+        // box is off and cannot be changed.
         XCTAssertEqual(try element("show_reading_only_panel").isAccessibilityEnabled?(), false)
         try press("auto_conversion_key.0")
         try press("use_direct_commit")

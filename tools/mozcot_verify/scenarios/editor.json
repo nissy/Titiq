@@ -122,6 +122,21 @@
     ]
   },
   {
+    "name": "reading_without_live_conversion",
+    "description": "Without live conversion, typing opens no panel for the reading by itself (the composition is the kana), even with the reading alone on; choosing candidates keeps it.",
+    "config": {"live_conversion": false, "reading_alone": true, "suggest": false},
+    "steps": [
+      {"type": "kyouha"},
+      {"check": {"marked": "きょうは", "ruby": null, "list": false}, "label": "typing"},
+      {"key": "Space"},
+      {"check": {"ruby": "きょうは"}, "label": "converting"},
+      {"key": "Space"},
+      {"check": {"ruby": "きょうは", "list": true}, "label": "choosing"},
+      {"capture": "choosing"},
+      {"key": "Escape", "repeat": 3}
+    ]
+  },
+  {
     "name": "reading_alone_off_with_suggestions",
     "description": "With the reading alone off, the reading stays above the suggestions.",
     "config": {"live_conversion": true, "reading_alone": false, "suggest": true},
@@ -667,6 +682,77 @@
       {"check": {"zenz_settled": true, "text_suffix": "田子の浦"}, "label": "the user's word is kept"},
       {"key": "Enter"},
       {"check": {"text": "田子の浦"}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "sentence_end_learning",
+    "description": "A commit that goes on past the end of a sentence (…ます。し) is learned one sentence at a time: typing the first words again never offers the start of the next sentence, not while typing, not with Tab, not with Space. Live conversion off.",
+    "config": {"suggest": true, "live_conversion": false},
+    "steps": [
+      {"type": "yoroshikuonegaimoushiagemasu.shi"}, {"key": "Space"}, {"wait": 1},
+      {"check": {"marked_seen": "よろしくお願い申し上げます。し"}, "label": "the sentence and the next one's start, in one commit"},
+      {"key": "Enter"}, {"key": "Enter"},
+      {"type": "yoroshiku"}, {"wait": 1}, {"capture": "typing"},
+      {"key": "Tab", "repeat": 4},
+      {"check": {"never_marked": "よろしくお願い申し上げます。し"}, "label": "Tab never offers the next sentence's start"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "yoroshiku"}, {"wait": 1}, {"key": "Space", "repeat": 4},
+      {"check": {"never_marked": "よろしくお願い申し上げます。し"}, "label": "Space never offers it"},
+      {"capture": "space"}, {"key": "Escape", "repeat": 3}
+    ]
+  },
+  {
+    "name": "sentence_end_learning_live_on",
+    "description": "As sentence_end_learning, with live conversion turned on after the commit.",
+    "config": {"suggest": true, "live_conversion": false},
+    "steps": [
+      {"type": "yoroshikuonegaimoushiagemasu.shi"}, {"key": "Space"}, {"wait": 1},
+      {"check": {"marked_seen": "よろしくお願い申し上げます。し"}, "label": "the sentence and the next one's start, in one commit"},
+      {"key": "Enter"}, {"key": "Enter"},
+      {"config": {"live_conversion": true}},
+      {"type": "yoroshiku"}, {"wait": 1}, {"capture": "typing"},
+      {"key": "Tab", "repeat": 4},
+      {"check": {"never_marked": "よろしくお願い申し上げます。し"}, "label": "Tab never offers the next sentence's start"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "yoroshiku"}, {"wait": 1}, {"key": "Space", "repeat": 4},
+      {"check": {"never_marked": "よろしくお願い申し上げます。し"}, "label": "Space never offers it"},
+      {"capture": "space"}, {"key": "Escape", "repeat": 3}
+    ]
+  },
+  {
+    "name": "picked_prediction_not_joined",
+    "description": "A prediction picked after typing part of its reading (おは → Tab → おはよう), then the rest of the reading typed and committed (よう): the two commits are not learned as one. おはようよう is never offered, while typing nor with Tab. Live conversion on and off.",
+    "config": {"suggest": true},
+    "variants": {"live_off": {"live_conversion": false}, "live_on": {"live_conversion": true}},
+    "steps": [
+      {"type": "ohayou"}, {"wait": 1}, {"key": "Enter"},
+      {"type": "oha"}, {"wait": 1}, {"key": "Tab"},
+      {"check": {"marked": "おはよう"}, "label": "Tab picks the prediction"},
+      {"type": "you"}, {"wait": 1}, {"key": "Enter"},
+      {"check": {"text": "おはようおはようよう"}, "label": "committed as typed"},
+      {"key": "Enter"},
+      {"type": "ohayou"}, {"wait": 1}, {"capture": "typing"},
+      {"key": "Tab", "repeat": 4},
+      {"check": {"never_marked": "おはようよう"}, "label": "never offered joined"},
+      {"key": "Escape", "repeat": 3}
+    ]
+  },
+  {
+    "name": "history_prediction_down",
+    "description": "↓ while typing, as it works now (how it should is yet to be decided). With the list shown while typing, ↓ goes into the list of predictions with the learned one first, live conversion off and on.",
+    "config": {"suggest": true, "live_conversion": false},
+    "steps": [
+      {"type": "yoroshikuonegaishimasu"}, {"wait": 1}, {"key": "Enter"},
+      {"key": "Enter"},
+      {"type": "yoroshiku"}, {"wait": 1}, {"capture": "typing_live_off"},
+      {"key": "Down"}, {"wait": 1}, {"capture": "down_live_off"},
+      {"check": {"marked": "よろしくおねがいします"}, "label": "live off: ↓ goes into the predictions"},
+      {"key": "Escape", "repeat": 3},
+      {"config": {"live_conversion": true}},
+      {"type": "yoroshiku"}, {"wait": 1}, {"capture": "typing_live_on"},
+      {"key": "Down"}, {"wait": 1}, {"capture": "down_live_on"},
+      {"check": {"marked": "よろしくおねがいします"}, "label": "live on: ↓ goes into the predictions"},
+      {"key": "Escape", "repeat": 3}
     ]
   }
 ]
