@@ -350,6 +350,101 @@ TEST(LiveReadingTest, ConversionReadingDividesItsSegments) {
   EXPECT_TRUE(reading.boundaries.empty());
 }
 
+TEST(LiveReadingTest, LiveReadingDividesTheSegmentsOfLiveConversion) {
+  // ことし|はじめての|こうかいは while typing: divided, with no segment
+  // focused and no line before the last segment, which is still being typed.
+  commands::Output output = Segments({"ことし", "はじめての", "こうかいは"}, -1);
+  output.set_live_conversion(true);
+  LiveReading reading = BuildLiveReading(output);
+  EXPECT_EQ(reading.text, "ことしはじめてのこうかいは");
+  EXPECT_EQ(reading.focus.location, NSNotFound);
+  EXPECT_EQ(reading.boundaries, (std::vector<NSUInteger>{3}));
+  // Counted in UTF-16 units; an empty segment adds no line.
+  output = Segments({"𠮷の", "", "ひと", "が"}, -1);
+  output.set_live_conversion(true);
+  EXPECT_EQ(BuildLiveReading(output).boundaries, (std::vector<NSUInteger>{3}));
+  // Two segments: the last one is being typed, so one piece.
+  output = Segments({"ことし", "はじめての"}, -1);
+  output.set_live_conversion(true);
+  EXPECT_TRUE(BuildLiveReading(output).boundaries.empty());
+  // Before live conversion starts the reading is one piece.
+  output = Segments({"ことし", "はじめての", "こうかいは"}, -1);
+  output.set_pre_live_conversion_reading(true);
+  reading = BuildLiveReading(output);
+  EXPECT_EQ(reading.text, "ことしはじめてのこうかいは");
+  EXPECT_TRUE(reading.boundaries.empty());
+}
+
+TEST(LiveReadingTest, LiveReadingKeepsPendingRomanWithTheLastSegment) {
+  // ことし|はじめての|こうかいはk: the "k" is split off only to be dimmed.
+  commands::Output output = Segments({"ことし", "はじめての", "こうかいは", "k"}, -1);
+  output.set_live_conversion(true);
+  output.mutable_preedit()->mutable_segment(3)->set_is_pending_roman(true);
+  const LiveReading reading = BuildLiveReading(output);
+  EXPECT_EQ(reading.text, "ことしはじめてのこうかいはk");
+  EXPECT_EQ(reading.boundaries, (std::vector<NSUInteger>{3}));
+}
+
+TEST(LiveReadingTest, LiveReadingKeepsTheTextNotYetConvertedWithTheLastSegment) {
+  // ことし|はじめての|こうかいは + ぶ typed since the last conversion.
+  commands::Output output = Segments({"ことし", "はじめての", "こうかいは", "ぶ"}, -1);
+  output.set_live_conversion(true);
+  output.set_live_conversion_pending(true);
+  EXPECT_EQ(BuildLiveReading(output).boundaries, (std::vector<NSUInteger>{3}));
+  // The same with the unresolved roman split off.
+  output.mutable_preedit()->add_segment()->set_key("j");
+  output.mutable_preedit()->mutable_segment(4)->set_is_pending_roman(true);
+  EXPECT_EQ(BuildLiveReading(output).boundaries, (std::vector<NSUInteger>{3}));
+  // Converted, ぶ a segment of its own: the line before こうかいは is drawn,
+  // as こうかいは is no longer the last segment.
+  output.set_live_conversion_pending(false);
+  EXPECT_EQ(BuildLiveReading(output).boundaries, (std::vector<NSUInteger>{3, 8}));
+}
+
+TEST(LiveReadingTest, LiveReadingDividesAlongWithACorrection) {
+  commands::Output output;
+  output.set_live_conversion(true);
+  auto* before = output.mutable_preedit()->add_segment();
+  before->set_key("いい");
+  before->set_value("良い");
+  auto* word = output.mutable_preedit()->add_segment();
+  word->set_key("ふいんき");
+  word->set_value("雰囲気");
+  word->set_corrected_reading("ふんいき");
+  word->set_reading_correction_type(commands::SPELLING_CORRECTION);
+  LiveReading reading = BuildLiveReading(output);
+  EXPECT_TRUE(reading.boundaries.empty());
+  ASSERT_EQ(reading.highlights.size(), 1);
+  EXPECT_TRUE(NSEqualRanges(reading.highlights[0], NSMakeRange(3, 2)));
+  EXPECT_TRUE([reading.detail.string isEqualToString:@"もしかして ふんいき"]);
+  word->set_reading_correction_type(commands::TYPING_CORRECTION);
+  output.mutable_preedit()->add_segment()->set_key("だ");
+  reading = BuildLiveReading(output);
+  EXPECT_EQ(reading.boundaries, (std::vector<NSUInteger>{2}));
+  EXPECT_EQ(reading.highlights.size(), 1);
+}
+
+TEST(LiveReadingTest, RubyDrawsLinesWithoutABand) {
+  [NSApplication sharedApplication];
+  NSView* ruby = CreateRubyView();
+  RendererStyleHandler::RubyWindowStyle style;
+  LayoutRubyContent(ruby, "ことしはじめてのこうかいは", style, false, 0, 0, {},
+                    NSMakeRange(NSNotFound, 0), {3, 8});
+  NSAttributedString* text = [ruby valueForKey:@"text_"];
+  __block std::vector<NSUInteger> lines;
+  [text enumerateAttribute:kReadingDividerAttributeName
+                   inRange:NSMakeRange(0, text.length)
+                   options:0
+                usingBlock:^(id color, NSRange range, BOOL*) {
+                  if (color) lines.push_back(range.location);
+                }];
+  EXPECT_EQ(lines, (std::vector<NSUInteger>{3, 8}));
+  [text enumerateAttribute:kReadingFocusAttributeName
+                   inRange:NSMakeRange(0, text.length)
+                   options:0
+                usingBlock:^(id value, NSRange, BOOL*) { EXPECT_EQ(value, nil); }];
+}
+
 TEST(LiveReadingTest, RubyLeavesAGapWithALineBeforeEachSegment) {
   [NSApplication sharedApplication];
   NSView* ruby = CreateRubyView();

@@ -811,13 +811,27 @@ void AddPreeditSegmentWithPendingRomanTail(
       ->set_is_pending_roman(true);
 }
 
+// |live|: the preedit is live conversion's. There a segment of its own made
+// of the unresolved roman alone ("b" after "こうかいは") is marked even
+// without the dimmed presentation, so that the reading over it can tell that
+// it is not a word yet. Nothing is split for that: the text and the segments
+// stay as the converter made them.
 void MarkPendingRomanTailOnPreedit(const composer::Composer& composer,
-                                   commands::Preedit* preedit) {
+                                   commands::Preedit* preedit,
+                                   bool live = false) {
   if (preedit == nullptr || preedit->segment_size() == 0) {
     return;
   }
 
-  const size_t pending_length = composer.GetPendingRomanDisplayLength();
+  size_t pending_length = composer.GetPendingRomanDisplayLength();
+  bool split = true;
+  if (pending_length == 0) {
+    if (!live || composer.HasTrailingDisplayedAmbiguousRomanResult()) {
+      return;
+    }
+    pending_length = composer.GetPendingRomanInputLength();
+    split = false;
+  }
   if (pending_length == 0) {
     return;
   }
@@ -868,6 +882,10 @@ void MarkPendingRomanTailOnPreedit(const composer::Composer& composer,
     last->set_is_pending_roman(true);
     last->clear_corrected_reading();
     last->clear_reading_correction_type();
+    return;
+  }
+
+  if (!split) {
     return;
   }
 
@@ -6572,7 +6590,7 @@ bool Session::OutputZenzLiveCorrection(
                       preedit);
   }
 
-  MarkPendingRomanTailOnPreedit(context_->composer(), preedit);
+  MarkPendingRomanTailOnPreedit(context_->composer(), preedit, /*live=*/true);
   preedit->set_cursor(Util::CharsLen(value));
 
   zenz_live_preedit_output_ = *preedit;
@@ -9383,7 +9401,8 @@ void Session::Output(commands::Command* command) {
   if (context_->state() == ImeContext::CONVERSION &&
       command->output().has_preedit()) {
     MarkPendingRomanTailOnPreedit(
-        context_->composer(), command->mutable_output()->mutable_preedit());
+        context_->composer(), command->mutable_output()->mutable_preedit(),
+        live_conversion_active_);
   }
 
   command->mutable_output()->set_pre_live_conversion_reading(

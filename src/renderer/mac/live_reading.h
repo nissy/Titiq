@@ -19,8 +19,9 @@ struct LiveReading {
   // the reading is one piece.
   NSRange focus = NSMakeRange(NSNotFound, 0);
   // Where one segment's reading ends and the next one's starts (UTF-16
-  // offsets, ascending), drawn as thin lines. Only with |focus|: the reading
-  // is split only while its segments are being converted.
+  // offsets, ascending), drawn as thin lines. Set while live conversion shows
+  // its segments and while they are being converted (with |focus|); not while
+  // typing without live conversion, where the composition is one piece.
   std::vector<NSUInteger> boundaries;
   // The line that names the correction: its kind, a space and the corrected
   // reading of the word ("もしかして ふんいき"); the kana the correction
@@ -47,6 +48,11 @@ extern NSString* const kReadingDividerAttributeName;
 // Native live conversion is materialized with the caret at the end. An
 // earlier corrected segment stays highlighted but no longer owns the popover.
 const commands::Preedit::Segment* ActiveLiveCorrection(const commands::Output& output);
+// The reading while typing. With live conversion, the boundaries between its
+// segments are set (no focus: no segment is being chosen), except before the
+// last one, which is still being typed; text typed since the last conversion
+// and unresolved roman belong to that last one.
+// Before live conversion starts, the reading is one piece.
 LiveReading BuildLiveReading(const commands::Output& output);
 // The reading of the whole composition, one segment after another. With more
 // than one segment and one being converted (HIGHLIGHT), it is the focus and

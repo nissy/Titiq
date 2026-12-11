@@ -4342,6 +4342,62 @@ TEST_F(SessionTest, ReadingCorrectionDoesNotOwnTheUnresolvedRomanTail) {
   }
 }
 
+TEST_F(SessionTest, LiveConversionMarksARomanSegmentWithoutDimming) {
+  // Without the dimmed presentation, live conversion still marks a last
+  // segment that is the unresolved roman alone, and splits nothing.
+  struct Case {
+    std::vector<std::pair<std::string, std::string>> segments;
+    bool marked;
+  };
+  const Case cases[] = {
+      // "b" of its own after "かい": marked.
+      {{{"かい", "貝"}, {"b", "b"}}, true},
+      // The roman inside the last word: left as it is, unsplit.
+      {{{"かいb", "貝ｂ"}}, false},
+  };
+  for (const Case& c : cases) {
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_preedit_method(config::Config::ROMAN);
+    config.set_use_live_conversion(false);
+    ASSERT_FALSE(config.dim_pending_roman_input());
+    session.SetConfig(config);
+    auto table = std::make_shared<composer::Table>();
+    ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+        commands::Request::default_instance(), config));
+    session.SetTable(table);
+
+    commands::Command command;
+    InsertCharacterChars("kaib", &session, &command);
+    Segments segments;
+    for (const auto& [key, value] : c.segments) {
+      auto* segment = segments.add_segment();
+      segment->set_key(key);
+      AddCandidate(key, value, segment);
+    }
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+
+    config.set_use_live_conversion(true);
+    session.SetConfig(config);
+    command.Clear();
+    ASSERT_TRUE(peer.MaybeStartLiveConversion(&command));
+    const auto& preedit = command.output().preedit();
+    ASSERT_EQ(preedit.segment_size(), c.segments.size());
+    for (int i = 0; i < preedit.segment_size(); ++i) {
+      EXPECT_EQ(preedit.segment(i).key(), c.segments[i].first);
+      EXPECT_EQ(preedit.segment(i).value(), c.segments[i].second);
+      EXPECT_EQ(preedit.segment(i).is_pending_roman(),
+                c.marked && i + 1 == preedit.segment_size());
+    }
+  }
+}
+
 TEST_F(SessionTest,
        PendingLiveConversionDimmingPreservesSuffixKeyAndValue) {
   MockEngine engine;
