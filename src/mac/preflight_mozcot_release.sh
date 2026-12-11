@@ -6,10 +6,10 @@ PATH='/usr/bin:/bin:/usr/sbin:/sbin'
 export PATH
 
 _mozcot_target='@@@MOZCOT_INSTALL_VERSION@@@'
-_mozcot_pkg_id='org.mozc.pkg.JapaneseInput'
-_mozcot_bundle_id='org.mozc.inputmethod.Japanese'
-_mozcot_app='/Library/Input Methods/Mozc.app'
-_mozcot_uninstaller='/Applications/Mozc/UninstallMozc.app'
+_mozcot_pkg_id='@@@MAC_PKG_ID@@@'
+_mozcot_bundle_id='@@@MAC_BUNDLE_ID_PREFIX@@@'
+_mozcot_app='/Library/Input Methods/@@@MAC_PRODUCT_NAME@@@.app'
+_mozcot_uninstaller='/Applications/@@@MAC_PRODUCT_NAME@@@/Uninstall@@@MAC_PRODUCT_NAME@@@.app'
 
 _mozcot_fail() {
   echo "Mozcot preinstall: BLOCKED: $*" >&2
@@ -50,7 +50,7 @@ _mozcot_valid_pkg_version "$_mozcot_target" || _mozcot_fail 'invalid embedded ta
 
 # Reject unexpected filesystem objects and symlink redirection, before even a
 # read of the installed app's plist as the root-running installer.
-for _mozcot_parent in '/Library' '/Library/Input Methods' '/Library/LaunchAgents' '/Applications' '/Applications/Mozc'; do
+for _mozcot_parent in '/Library' '/Library/Input Methods' '/Library/LaunchAgents' '/Applications' '/Applications/@@@MAC_PRODUCT_NAME@@@'; do
   if [ -L "$_mozcot_parent" ]; then
     _mozcot_fail "unexpected symlink: $_mozcot_parent"
   fi
@@ -95,10 +95,10 @@ if [ ! -d "$_mozcot_app" ]; then
   # leaves the package receipt.  A valid receipt alone must not make a fresh
   # installation impossible.  Fail closed if any installed payload remains.
   [ ! -e "$_mozcot_uninstaller" ] || _mozcot_fail 'uninstaller exists without the main app'
-  [ ! -e '/Applications/Mozc' ] || _mozcot_fail 'applications directory remains without the main app'
+  [ ! -e '/Applications/@@@MAC_PRODUCT_NAME@@@' ] || _mozcot_fail 'applications directory remains without the main app'
   for _mozcot_agent in \
-    '/Library/LaunchAgents/org.mozc.inputmethod.Japanese.Converter.plist' \
-    '/Library/LaunchAgents/org.mozc.inputmethod.Japanese.Renderer.plist'; do
+    '/Library/LaunchAgents/@@@MAC_BUNDLE_ID_PREFIX@@@.Converter.plist' \
+    '/Library/LaunchAgents/@@@MAC_BUNDLE_ID_PREFIX@@@.Renderer.plist'; do
     if [ -e "$_mozcot_agent" ] || [ -L "$_mozcot_agent" ]; then
       _mozcot_fail "launch agent remains without the main app: $_mozcot_agent"
     fi
@@ -108,7 +108,7 @@ if [ ! -d "$_mozcot_app" ]; then
     # version/downgrade policy above still applies.  Do not call --forget:
     # Installer will update the receipt after successful installation.
     printf '%s\n' "$_mozcot_receipt_info" | /usr/bin/awk '
-      /^package-id: / { ids++; if ($2 != "org.mozc.pkg.JapaneseInput" || NF != 2) bad=1 }
+      /^package-id: / { ids++; if ($2 != "@@@MAC_PKG_ID@@@" || NF != 2) bad=1 }
       /^volume: / { volumes++; if ($2 != "/" || NF != 2) bad=1 }
       /^location: / { locations++; if ($2 != "/" || NF != 2) bad=1 }
       END { if (ids != 1 || volumes != 1 || locations != 1 || bad) exit 1 }
@@ -125,7 +125,7 @@ _mozcot_plist="$_mozcot_app/Contents/Info.plist"
 _mozcot_current_id=$(_mozcot_read_plist "$_mozcot_plist" CFBundleIdentifier) || _mozcot_fail 'cannot read bundle ID'
 [ "$_mozcot_current_id" = "$_mozcot_bundle_id" ] || _mozcot_fail "unexpected bundle identifier: $_mozcot_current_id"
 _mozcot_current_executable=$(_mozcot_read_plist "$_mozcot_plist" CFBundleExecutable) || _mozcot_fail 'cannot read bundle executable'
-[ "$_mozcot_current_executable" = 'Mozc' ] || _mozcot_fail 'unexpected bundle executable name'
+[ "$_mozcot_current_executable" = '@@@MAC_PRODUCT_NAME@@@' ] || _mozcot_fail 'unexpected bundle executable name'
 _mozcot_current_short=$(_mozcot_read_plist "$_mozcot_plist" CFBundleShortVersionString) || _mozcot_fail 'cannot read current short version'
 _mozcot_current_build=$(_mozcot_read_plist "$_mozcot_plist" CFBundleVersion) || _mozcot_fail 'cannot read current build version'
 
@@ -135,11 +135,11 @@ if [ -d "$_mozcot_uninstaller" ]; then
     _mozcot_fail 'uninstaller Info.plist missing or a symlink'
   _mozcot_uninstaller_id=$(_mozcot_read_plist "$_mozcot_uninstaller_plist" CFBundleIdentifier) || \
     _mozcot_fail 'cannot read uninstaller bundle ID'
-  [ "$_mozcot_uninstaller_id" = 'org.mozc.inputmethod.Japanese.UninstallMozc' ] || \
+  [ "$_mozcot_uninstaller_id" = '@@@MAC_BUNDLE_ID_PREFIX@@@.Uninstall@@@MAC_PRODUCT_NAME@@@' ] || \
     _mozcot_fail 'unexpected uninstaller bundle ID'
   _mozcot_uninstaller_executable=$(_mozcot_read_plist "$_mozcot_uninstaller_plist" CFBundleExecutable) || \
     _mozcot_fail 'cannot read uninstaller executable'
-  [ "$_mozcot_uninstaller_executable" = 'UninstallMozc' ] || _mozcot_fail 'unexpected uninstaller executable name'
+  [ "$_mozcot_uninstaller_executable" = 'Uninstall@@@MAC_PRODUCT_NAME@@@' ] || _mozcot_fail 'unexpected uninstaller executable name'
 fi
 
 # The original Mozc -> Mozcot numbering transition has a known, audited

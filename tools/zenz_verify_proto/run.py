@@ -12,7 +12,7 @@ text up to there plus Zenz's character as a surface prefix. No IME involved.
          --data=<mozc.data> --port=<llama-server port> --out=<dir> [--limit=N]
   run.py ... --scorer-socket=<path>   (instead of --port)
 
---scorer-socket checks through mozc_zenz_scorer built with
+--scorer-socket checks through mozcot_zenz_scorer built with
 (macOS): one decode of the prompt and the sentence in
 the scorer's own process (zenz/zenz_wire_protocol.h, version 3).
 
@@ -156,7 +156,7 @@ def decode_token_info(data):
 
 
 class ScorerZenz:
-  """Zenz through mozc_zenz_scorer's sentence check (one decode)."""
+  """Zenz through mozcot_zenz_scorer's sentence check (one decode)."""
 
   def __init__(self, socket_path):
     self.path = socket_path

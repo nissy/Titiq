@@ -103,7 +103,7 @@ stay. Then run `finish`.
 ## Run the check
 
 ```sh
-tools/mozcot_vm/e2e_textedit.zsh          # or --pkg=<Mozc.pkg>
+tools/mozcot_vm/e2e_textedit.zsh          # or --pkg=<Mozcot.pkg>
 ```
 
 It builds the installable arm64 package (in its own Bazel output base, the
@@ -114,7 +114,7 @@ default one with `-vm` appended), then in a throwaway VM
    more as root, as the Installer app runs it (for a command-line install it
    does not register the input source). The postinstall
    loads the converter and renderer LaunchAgents into the running session,
-   registers the input source and starts `Mozc.app`;
+   registers the input source and starts `Mozcot.app`;
 2. answers macOS's confirmation "“Mozcot”が“Mozcot”を有効にすることを
    許可しますか?" (a sheet of System Settings) with 許可. The script clicks
    only when the sheet's question is exactly this one and its buttons are
@@ -129,7 +129,7 @@ default one with `-vm` appended), then in a throwaway VM
    conversion), so the composition already shows `日本`, and Space would move
    to the next candidate (`にほん`). Return commits what is shown;
 4. installs the package again while TextEdit stays open (an upgrade), types
-   into a new document the same way and checks that a new `Mozc` process
+   into a new document the same way and checks that a new `Mozcot` process
    answered.
 
 The VM is never restarted and nobody logs out: the installer must work
@@ -137,7 +137,7 @@ without a new login session, after a fresh install and after an upgrade.
 
 Results go to `tools/mozcot_vm/out/<time>/` (git-ignored): `result.txt`,
 screenshots of each step, the installer log, the input sources, and on a
-failure the Mozc processes, logs, signature and system log. A run takes
+failure the Mozcot processes, logs, signature and system log. A run takes
 about 80 seconds after the build.
 
 To run another script in a throwaway VM:

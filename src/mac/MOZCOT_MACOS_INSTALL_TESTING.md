@@ -48,16 +48,16 @@ installation. Only an explicit `--config=oss_macos` plus
 `src/mac/preflight_mozcot_release.sh`. Always inspect the **packaged**
 preinstall script and package receipt version before distributing a new PKG.
 
-The original compatibility IDs remain:
+Mozcot's own names (from `src/config.bzl`, see `docs/about_branding.md`):
 
-- App: `/Library/Input Methods/Mozc.app`
-- App bundle ID: `org.mozc.inputmethod.Japanese`
-- Package receipt: `org.mozc.pkg.JapaneseInput`
-- Uninstaller: `/Applications/Mozc/UninstallMozc.app`
+- App: `/Library/Input Methods/Mozcot.app`
+- App bundle ID: `io.github.nissy.inputmethod.Mozcot`
+- Package receipt: `io.github.nissy.pkg.Mozcot`
+- Uninstaller: `/Applications/Mozcot/UninstallMozcot.app`
 
 The installer does not ask for a logout. Its postinstall loads the converter
 and renderer LaunchAgents into the running session, registers the input
-source after a GUI install and starts `Mozc.app`: until the next login, macOS
+source after a GUI install and starts `Mozcot.app`: until the next login, macOS
 does not start an input method that was not installed at login, also not
 again after an upgrade stopped it. The VM check
 (`docs/mozcot_vm.md`) types after a fresh install and after an upgrade

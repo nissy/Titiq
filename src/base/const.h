@@ -30,20 +30,31 @@
 #ifndef MOZC_BASE_CONST_H_
 #define MOZC_BASE_CONST_H_
 
+#include "base/mac_branding.h"  // IWYU pragma: export
+
 namespace mozc {
 #ifdef GOOGLE_JAPANESE_INPUT_BUILD
 inline constexpr char kProductNameInEnglish[] = "Google Japanese Input";
 #define kProductPrefix "GoogleJapaneseInput"
 #else  // GOOGLE_JAPANESE_INPUT_BUILD
-inline constexpr char kProductNameInEnglish[] = "Mozc";
-#define kProductPrefix "Mozc"
+// Mozcot's name, from config.bzl (MACOS_PRODUCT_NAME). On macOS it names the
+// app, its helpers and the profile, log and cache folders, so that Mozcot
+// shares none of them with Mozc or Mozkey.
+inline constexpr char kProductNameInEnglish[] = MOZCOT_MAC_PRODUCT_NAME;
+#define kProductPrefix MOZCOT_MAC_PRODUCT_NAME
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
 
+#ifdef GOOGLE_JAPANESE_INPUT_BUILD
 inline constexpr char kVersionRewriterVersionPrefix[] = kProductPrefix "-";
+#else   // GOOGLE_JAPANESE_INPUT_BUILD
+// The version candidate of "ばーじょん" keeps its "Mozc-" for now: renaming
+// it is a change of what is shown, decided apart from the product names.
+inline constexpr char kVersionRewriterVersionPrefix[] = "Mozc-";
+#endif  // GOOGLE_JAPANESE_INPUT_BUILD
 
 // MOZCOT_VERIFY_INSTANCE (--define=MOZCOT_VERIFY_INSTANCE=1) is set only for
 // the pre-install checkers in tools/mozcot_verify.  On macOS the profile and
-// log folders take kMacInstanceName instead of "Mozc", and the Zenz and
+// log folders take kMacInstanceName instead of "Mozcot", and the Zenz and
 // dictionary cost sockets move too, so the checkers share nothing with the
 // installed IME.  See docs/mozcot_verification.md.
 #if defined(__APPLE__) && defined(MOZCOT_VERIFY_INSTANCE)
@@ -62,7 +73,7 @@ inline constexpr char kMozcTool[] = kProductPrefix "Tool.app";
 #ifdef GOOGLE_JAPANESE_INPUT_BUILD
 inline constexpr char kEventPathPrefix[] = "GoogleJapaneseInput.event.";
 #else   // GOOGLE_JAPANESE_INPUT_BUILD
-inline constexpr char kEventPathPrefix[] = "Mozc.event.";
+inline constexpr char kEventPathPrefix[] = MOZCOT_MAC_PRODUCT_NAME ".event.";
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
 #else   // __linux__ including __ANDROID__
 inline constexpr char kMozcServerName[] = "mozc_server";

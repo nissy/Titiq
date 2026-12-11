@@ -35,6 +35,7 @@
 
 #include <string>
 
+#include "base/const.h"
 #include "base/mac/mac_util.h"
 #include "base/url.h"
 #include "base/version.h"
@@ -80,11 +81,13 @@ bool DeleteFiles(const AuthorizationRef &auth) {
       "/Library/LaunchAgents/com.google.inputmethod.Japanese.Renderer.plist",
       "/Applications/GoogleJapaneseInput.localized", nullptr};
 #else   // GOOGLE_JAPANESE_INPUT_BUILD
+  // Mozcot's own files only (names from config.bzl). Mozc's and Mozkey's
+  // Mozc.app and their launch agents are not Mozcot's to remove.
   const char *kRemovePaths[] = {
-      "/Library/Input Methods/Mozc.app",
-      "/Library/LaunchAgents/org.mozc.inputmethod.Japanese.Converter.plist",
-      "/Library/LaunchAgents/org.mozc.inputmethod.Japanese.Renderer.plist", "/Applications/Mozc",
-      nullptr};
+      "/Library/Input Methods/" MOZCOT_MAC_PRODUCT_NAME ".app",
+      "/Library/LaunchAgents/" MOZCOT_MAC_BUNDLE_ID_PREFIX ".Converter.plist",
+      "/Library/LaunchAgents/" MOZCOT_MAC_BUNDLE_ID_PREFIX ".Renderer.plist",
+      "/Applications/" MOZCOT_MAC_PRODUCT_NAME, nullptr};
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
   for (int i = 0; kRemovePaths[i] != nullptr; ++i) {
     rmArgs[1] = kRemovePaths[i];

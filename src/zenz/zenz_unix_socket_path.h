@@ -15,7 +15,7 @@ namespace zenz {
 std::string GetZenzUnixSocketDirectory();
 
 // Returns the deterministic Unix-domain socket path shared by mozc_server and
-// mozc_zenz_scorer. Returns an empty string on unsupported platforms or when
+// mozcot_zenz_scorer. Returns an empty string on unsupported platforms or when
 // the generated path cannot fit in sockaddr_un::sun_path.
 std::string GetZenzUnixSocketPath();
 

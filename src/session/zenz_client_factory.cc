@@ -35,7 +35,7 @@ namespace session {
 namespace {
 
 constexpr char kZenzRuntimeDirectory[] = "ZenzRuntime";
-constexpr char kZenzScorerExecutable[] = "mozc_zenz_scorer";
+constexpr char kZenzScorerExecutable[] = "mozcot_zenz_scorer";
 
 // The scorer bundled with the IME, in its server directory.
 std::string GetMacZenzScorerPath() {

@@ -137,7 +137,7 @@ jobs:
           mkdir -p "$OUT"
           test -n "$RELEASE_FILE"
           test ! -e "$OUT/$RELEASE_FILE"
-          install -m 0644 src/bazel-bin/mac/Mozc.pkg \
+          install -m 0644 src/bazel-bin/mac/Mozcot.pkg \
             "$OUT/$RELEASE_FILE"
           PKG_SHA="$(/usr/bin/shasum -a 256 "$OUT/$RELEASE_FILE" | /usr/bin/awk '{print $1}')"
           {
@@ -198,14 +198,14 @@ jobs:
           assert source == packaged, 'Packaged preinstall differs from Bazel-generated preflight'
           text = packaged.decode('utf-8')
           assert f"_mozcot_target='{expected_version}'" in text, 'Unexpected resolved Mozcot installer version'
-          assert "_mozcot_pkg_id='org.mozc.pkg.JapaneseInput'" in text, 'Unexpected receipt identity'
+          assert "_mozcot_pkg_id='io.github.nissy.pkg.Mozcot'" in text, 'Unexpected receipt identity'
           assert '_mozcot_valid_pkg_version' in text, 'Release preflight checks missing'
           assert 'stage-1 PKG is NOT INSTALLABLE' not in text, 'Stage-1 guard unexpectedly packaged'
           assert '@@@MOZCOT_INSTALL_VERSION@@@' not in text, 'Version placeholder not resolved'
           package_infos = [p for p in unpacked.rglob('PackageInfo') if p.is_file()]
           assert len(package_infos) == 1, f'Expected one component PackageInfo, got {package_infos}'
           root = ET.parse(package_infos[0]).getroot()
-          assert root.attrib.get('identifier') == 'org.mozc.pkg.JapaneseInput', root.attrib
+          assert root.attrib.get('identifier') == 'io.github.nissy.pkg.Mozcot', root.attrib
           assert root.attrib.get('version') == expected_version, root.attrib
           sha = hashlib.sha256(packaged).hexdigest()
           report = out / 'PREINSTALL-AUDIT.txt'

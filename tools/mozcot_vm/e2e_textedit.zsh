@@ -7,9 +7,12 @@
 # into TextEdit and checks that "日本" is committed. Nothing is installed on
 # this Mac. See docs/mozcot_vm.md.
 #
-#   e2e_textedit.zsh [--pkg=<Mozc.pkg>] [run.zsh options]
+#   e2e_textedit.zsh [--pkg=<Mozcot.pkg>] [--with=<other.pkg>] [run.zsh options]
 #
-#   --pkg  Use this package instead of building one.
+#   --pkg   Use this package instead of building one.
+#   --with  Also check that Mozcot installs next to this package of Mozc or
+#           Mozkey (which install Mozc.app), and that neither installer
+#           removes or stops the other's files and processes.
 #
 # The package builds in its own Bazel output base (the default one with "-vm"
 # appended), so that its options do not throw away the analysis cache of
@@ -24,11 +27,12 @@ setopt err_exit no_unset pipe_fail
 source ${0:A:h}/common.zsh
 readonly SRC_DIR=${VM_DIR:h:h}/src
 
-pkg= run_args=()
+pkg= other= run_args=()
 for arg in "$@"; do
   case $arg in
     --pkg=*) pkg=${${arg#--pkg=}:A} ;;
-    -h|--help) sed -n '2,19p' $0; exit 0 ;;
+    --with=*) other=${${arg#--with=}:A} ;;
+    -h|--help) sed -n '2,22p' $0; exit 0 ;;
     *) run_args+=$arg ;;
   esac
 done
@@ -48,7 +52,7 @@ if [[ -z $pkg ]]; then
     --config oss_macos --config release_build \
     --define=MOZCOT_INSTALLABLE=1 --macos_cpus=arm64 \
     --symlink_prefix=$output_base/vm-)
-  pkg=$output_base/vm-bin/mac/Mozc.pkg
+  pkg=$output_base/vm-bin/mac/Mozcot.pkg
 fi
 [[ -f $pkg ]] || die "no package: $pkg"
 
@@ -56,8 +60,14 @@ tmp=$(mktemp -d -t mozcot_vm)
 trap 'rm -rf $tmp' EXIT
 note "compiling tis_tool"
 /usr/bin/xcrun swiftc -O -target arm64-apple-macos14 -o $tmp/tis_tool $VM_DIR/tis_tool.swift
-cp $pkg $tmp/Mozc.pkg
+cp $pkg $tmp/Mozcot.pkg
+puts=(--put=$tmp/Mozcot.pkg --put=$tmp/tis_tool)
+if [[ -n $other ]]; then
+  [[ -f $other ]] || die "no package: $other"
+  cp $other $tmp/other.pkg
+  puts+=(--put=$tmp/other.pkg)
+fi
 
 # Not exec: the trap above removes $tmp afterwards.
-$VM_DIR/run.zsh --put=$tmp/Mozc.pkg --put=$tmp/tis_tool $run_args \
+$VM_DIR/run.zsh $puts $run_args \
   $VM_DIR/guest/e2e_textedit.zsh

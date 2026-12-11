@@ -42,7 +42,7 @@ Then build the installer package in `src/`:
 bazelisk build package --config release_build --define=MOZCOT_INSTALLABLE=1
 ```
 
-The package is `src/bazel-bin/mac/Mozc.pkg`. It contains binaries for the CPU
+The package is `src/bazel-bin/mac/Mozcot.pkg`. It contains binaries for the CPU
 of the build machine. Add `--macos_cpus=x86_64,arm64` for a Universal package.
 See [docs/build_mozc_in_osx.md](docs/build_mozc_in_osx.md) for details,
 including a package with local Zenz inference.
@@ -88,7 +88,7 @@ locally.
 package and type in real apps:
 
 ```sh
-open src/bazel-bin/mac/Mozc.pkg
+open src/bazel-bin/mac/Mozcot.pkg
 ```
 
 After a fresh install, log out and back in if `Hiragana (Mozcot)` does not

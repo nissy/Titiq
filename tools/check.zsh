@@ -32,7 +32,7 @@ setopt err_exit no_unset pipe_fail extended_glob
 readonly HERE=${0:A:h}
 readonly ROOT=${HERE:h}
 readonly SRC_DIR=$ROOT/src
-readonly MOZC_LOG_DIR=$HOME/Library/Logs/Mozc
+readonly MOZC_LOG_DIR=$HOME/Library/Logs/Mozcot
 
 # Keep these in step with .github/workflows/lint.yaml.
 readonly SWIFTLINT_VERSION=0.61.0

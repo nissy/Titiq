@@ -88,7 +88,6 @@ done
 
 targets=(//session:session_handler_main //converter:quality_regression_main
          //data_manager/oss:mozc_dataset_for_oss)
-(( zenz )) && targets+=(//zenz_scorer:mozc_zenz_scorer)
 (( live_editor )) && targets+=(//mac:live_editor_qa)
 
 # Whether the revision in the worktree $1 has a macOS scorer that still starts
@@ -96,6 +95,16 @@ targets=(//session:session_handler_main //converter:quality_regression_main
 # process).
 needs_llama_server() {
   grep -q mozc_zenz_guard_runtime $1/src/mac/installer/zenz_runtime/BUILD.bazel 2>/dev/null
+}
+
+# The scorer's name in the revision in the worktree $1 (an older revision
+# calls it mozc_zenz_scorer).
+scorer_name() {
+  if grep -q '"mozcot_zenz_scorer"' $1/src/zenz_scorer/BUILD.bazel 2>/dev/null; then
+    print mozcot_zenz_scorer
+  else
+    print mozc_zenz_scorer
+  fi
 }
 
 # Checks out $2 in the worktree $1 and builds the checkers there.
@@ -117,6 +126,7 @@ checkout_and_build() {
     cmp -s $ROOT/$f $tree/$f || cp $ROOT/$f $tree/$f
   done
   local -a tree_targets=($targets)
+  (( zenz )) && tree_targets+=(//zenz_scorer:$(scorer_name $tree))
   (( zenz )) && needs_llama_server $tree && tree_targets+=(//zenz_scorer:mozc_zenz_guard)
   local stamp="$sha ${tree_targets[*]} $(cat ${HARNESS/#/$ROOT/} | shasum | cut -c1-12)"
   if (( ! build )); then
@@ -136,7 +146,7 @@ checkout_and_build() {
 # into the folder $2. An older revision also needs the guard and llama-server.
 stage_zenz() {
   mkdir -p $2/models
-  cp $1/zenz_scorer/mozc_zenz_scorer $2/
+  cp $1/zenz_scorer/$(scorer_name $3) $2/
   if needs_llama_server $3; then
     [[ -x $ASSETS/llama-server ]] ||
       die "this revision's scorer needs llama-server in $ASSETS"

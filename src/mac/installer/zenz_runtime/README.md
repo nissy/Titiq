@@ -1,17 +1,17 @@
 # macOS Zenz runtime assets
 
 The Zenz-enabled macOS package embeds the following runtime under
-`Mozc.app/Contents/Resources/ZenzRuntime`:
+`Mozcot.app/Contents/Resources/ZenzRuntime`:
 
 ```text
 ZenzRuntime/
-├── mozc_zenz_scorer
+├── mozcot_zenz_scorer
 ├── models/
 │   └── zenz-v3.2-small-Q5_K_M.gguf
 └── licenses/
 ```
 
-`mozc_zenz_scorer` is built by Bazel as one Universal Mach-O executable
+`mozcot_zenz_scorer` is built by Bazel as one Universal Mach-O executable
 (`arm64` and `x86_64`, macOS 12.0). It links llama.cpp statically
 (`MODULE.bazel`: `llama_cpp`, `bazel/BUILD.llama_cpp.bazel`) and runs the
 model in its own process, on the GPU (Metal) where it can and on the CPU
@@ -125,7 +125,7 @@ Bazel inputs:
 Distribution minimum macOS and architecture policy
 ZenzRuntime contents: exactly the scorer, the model and the licenses
 model and license identities
-Universal Mozc / mozc_zenz_scorer executables, macOS 12.0 on both slices
+Universal Mozc / mozcot_zenz_scorer executables, macOS 12.0 on both slices
 system-only scorer dependencies
 tokenizer compatibility marker on both scorer slices
 nested code signatures
@@ -135,7 +135,7 @@ wire protocol, with a sampled socket audit
 
 ```bash
 mac/installer/zenz_runtime/verify_release_package.zsh \
-  bazel-bin/mac/Mozc.pkg \
+  bazel-bin/mac/Mozcot.pkg \
   "$HOME/Downloads/mozcot-zenz-package-audit"
 ```
 

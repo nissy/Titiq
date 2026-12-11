@@ -49,6 +49,9 @@ def ParseArguments():
   parser.add_argument('--input')
   parser.add_argument('--output')
   parser.add_argument('--oss', action='store_true')
+  # Mozcot's names from config.bzl (MACOS_PRODUCT_NAME, MACOS_PKG_ID).
+  parser.add_argument('--product_name')
+  parser.add_argument('--pkg_id')
   parser.add_argument('--version_file')
   parser.add_argument(
       '--codesign_identity',
@@ -64,8 +67,10 @@ def main():
   args = ParseArguments()
 
   if args.oss:
-    identifier = 'org.mozc.pkg.JapaneseInput'
-    pkg_name = 'Mozc.pkg'
+    if not args.product_name or not args.pkg_id:
+      raise ValueError('--product_name and --pkg_id are required for Mozcot')
+    identifier = args.pkg_id
+    pkg_name = f'{args.product_name}.pkg'
     if not args.version_file:
       raise ValueError('--version_file is required for Mozcot OSS packages')
     installer_version = mozc_version.MozcVersion(
@@ -95,7 +100,7 @@ def main():
     )
     with open(component_plist, 'rb') as f:
       components = plistlib.load(f)
-    product = 'Mozc' if args.oss else 'GoogleJapaneseInput'
+    product = args.product_name if args.oss else 'GoogleJapaneseInput'
     resources = f'Library/Input Methods/{product}.app/Contents/Resources'
     native_tools = {
         'AboutDialog.app', 'ConfigDialog.app', 'DictionaryCostInspector.app',
@@ -106,7 +111,7 @@ def main():
       component['BundleOverwriteAction'] = ''
       if args.oss:
         # Keep Mozcot's OSS input method at its canonical installation path.
-        # Bundle-ID-based relocation can select another copy of Mozc.app.
+        # Bundle-ID-based relocation can select another copy of the app.
         component['BundleIsRelocatable'] = False
         # Mozc 3.x -> Mozcot 0.x is a version-number transition.
         # Otherwise PackageKit skips both app bundles even on a successful pkg.
@@ -136,6 +141,15 @@ def main():
     if args.oss:
       pkgbuild_commands[1:1] = ['--version', installer_version]
     util.RunOrDie(pkgbuild_commands)
+    if args.oss:
+      # distribution.xml names the package by Mozcot's identifier.
+      with open('distribution.xml', encoding='utf-8') as f:
+        distribution = f.read()
+      distribution = distribution.replace('@@@MAC_PKG_ID@@@', identifier)
+      distribution = distribution.replace('@@@MAC_PRODUCT_NAME@@@',
+                                          args.product_name)
+      with open('distribution.xml', 'w', encoding='utf-8') as f:
+        f.write(distribution)
     productbuild_commands = [
         '/usr/bin/productbuild',
         '--distribution',

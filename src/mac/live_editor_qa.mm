@@ -8,7 +8,7 @@
 // Each scenario runs in its own process with an empty temporary profile.
 //
 //   live_editor_qa --scenarios=<file.json> --out=<dir> [--only=a,b]
-//                  [--zenz_runtime=<dir with mozc_zenz_scorer>] [--trace=1]
+//                  [--zenz_runtime=<dir with mozcot_zenz_scorer>] [--trace=1]
 //
 // Writes <dir>/<scenario>/{result.log,result.json,<capture>.png,stderr.log}
 // (and, for a scenario that requires Zenz, scorer.log, and with --trace=1
@@ -999,7 +999,7 @@ bool SocketReadySince(fs::file_time_type since) {
 // the reason when Zenz cannot be used.
 std::string StartScorer() {
   if (g_zenz_runtime.empty()) return "no Zenz runtime given (--zenz_runtime)";
-  const fs::path scorer = fs::path(g_zenz_runtime) / "mozc_zenz_scorer";
+  const fs::path scorer = fs::path(g_zenz_runtime) / "mozcot_zenz_scorer";
   if (!fs::exists(scorer)) return "no scorer in " + g_zenz_runtime;
   const auto launched_at = fs::file_time_type::clock::now() - std::chrono::seconds(1);
   g_scorer = [NSTask new];
@@ -1293,7 +1293,7 @@ int main(int argc, char **argv) {
       // The converter sends text only to this scorer (see
       // session/zenz_client_factory.cc). Child processes inherit it.
       setenv("MOZCOT_VERIFY_ZENZ_SCORER",
-             fs::absolute(fs::path(g_zenz_runtime) / "mozc_zenz_scorer").c_str(), 1);
+             fs::absolute(fs::path(g_zenz_runtime) / "mozcot_zenz_scorer").c_str(), 1);
     }
     // --jobs=N runs up to N scenarios side by side (1 to 8, default 1).
     const std::string jobs_flag = Flag(argc, argv, "jobs");

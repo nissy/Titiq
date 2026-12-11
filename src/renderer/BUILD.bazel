@@ -38,8 +38,8 @@ load(
 )
 load(
     "//:config.bzl",
-    "BRANDING",
     "MACOS_BUNDLE_ID_PREFIX",
+    "MACOS_PRODUCT_NAME",
 )
 load(
     "//build_tools:embed_file.bzl",
@@ -492,7 +492,7 @@ mozc_macos_application(
     name = "mozc_renderer_macos",
     app_icons = ["//data/images/mac:product_icon.icns"],
     bundle_id = MACOS_BUNDLE_ID_PREFIX + ".Renderer",
-    bundle_name = BRANDING + "Renderer",
+    bundle_name = MACOS_PRODUCT_NAME + "Renderer",
     infoplists = ["mac/Info.plist"],
     resources = [
         "//data/images/mac:candidate_window_logo.tiff",

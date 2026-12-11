@@ -11,7 +11,7 @@ skipped here. Each scenario runs with an empty temporary profile.
 
   session_matrix.py --binary=<session_handler_main> --scenarios=<file.json>
                     --out=<dir> [--only=a,b] [--jobs=N]
-                    [--zenz_runtime=<dir with mozc_zenz_scorer>] [--trace]
+                    [--zenz_runtime=<dir with mozcot_zenz_scorer>] [--trace]
   session_matrix.py --list --scenarios=<file.json>
 
 --jobs=N (1 to 8, default 4) runs N scenarios side by side. With
@@ -244,7 +244,7 @@ def start_scorers(runtime, slots, out):
 
   Each slot's stderr goes to <out>/scorer-<slot>.log.
   """
-  scorer = Path(runtime) / 'mozc_zenz_scorer'
+  scorer = Path(runtime) / 'mozcot_zenz_scorer'
   if not scorer.exists():
     sys.exit(f'no scorer in {runtime}')
   # The converter sends text only to the scorer it expects

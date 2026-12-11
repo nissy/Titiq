@@ -1,10 +1,10 @@
 #!/bin/zsh
-# Verifies a final macOS package (Mozc.pkg) on the machine it runs on:
+# Verifies a final macOS package (Mozcot.pkg) on the machine it runs on:
 # Distribution, payload, model and license identities, Universal executables,
 # code signatures, and one real request to the packaged scorer, which runs the
 # model in its own process, with a sampled socket audit.
 #
-#   verify_release_package.zsh /path/to/Mozc.pkg [/path/to/audit-output]
+#   verify_release_package.zsh /path/to/Mozcot.pkg [/path/to/audit-output]
 
 set -eu
 setopt pipe_fail
@@ -23,7 +23,7 @@ output_root="${2:-}"
 
 if [[ -z "$pkg" ]]; then
   print -u2 -- "Usage:"
-  print -u2 -- "  $0 /path/to/Mozc.pkg [/path/to/audit-output]"
+  print -u2 -- "  $0 /path/to/Mozcot.pkg [/path/to/audit-output]"
   exit 2
 fi
 
@@ -164,22 +164,27 @@ distribution_candidates=(
 distribution="${distribution_candidates[1]}"
 
 app_candidates=(
-  "$expanded"/**/Mozc.app(N/)
+  "$expanded"/**/Mozcot.app(N/)
 )
 
 (( ${#app_candidates[@]} == 1 )) ||
-  die "Expected exactly one Mozc.app"
+  die "Expected exactly one Mozcot.app"
 
 app="${app_candidates[1]%/}"
-app_exec="$app/Contents/MacOS/Mozc"
+app_exec="$app/Contents/MacOS/Mozcot"
 runtime="$app/Contents/Resources/ZenzRuntime"
-scorer="$runtime/mozc_zenz_scorer"
+scorer="$runtime/mozcot_zenz_scorer"
 model="$runtime/models/zenz-v3.2-small-Q5_K_M.gguf"
 license_dir="$runtime/licenses"
 
 echo "Distribution = $distribution"
-echo "Mozc.app     = $app"
+echo "Mozcot.app   = $app"
 echo "ZenzRuntime  = $runtime"
+
+echo
+echo "===== VERIFY NAMES ====="
+# Only Mozcot's own names, none of Mozc's or Mozkey's (see the script).
+/usr/bin/python3 -I "$src_root/mac/check_package_names.py" "$pkg"
 
 echo
 echo "===== VERIFY DISTRIBUTION ====="
@@ -265,7 +270,7 @@ expected_files=(
   ./licenses/llama.cpp-MIT.txt
   ./licenses/zenz-v3.2-small-gguf.txt
   ./models/zenz-v3.2-small-Q5_K_M.gguf
-  ./mozc_zenz_scorer
+  ./mozcot_zenz_scorer
 )
 [[ "${runtime_files[*]}" == "${expected_files[*]}" ]] ||
   die "Unexpected ZenzRuntime contents: ${runtime_files[*]}"
@@ -339,9 +344,9 @@ if not count:
 print(f"Verified {count} Mach-O files without Qt")
 PYTOOLS
 
-verify_universal "$app_exec" "Mozc"
-verify_universal "$scorer" "mozc_zenz_scorer"
-verify_system_only "$scorer" "mozc_zenz_scorer"
+verify_universal "$app_exec" "Mozcot"
+verify_universal "$scorer" "mozcot_zenz_scorer"
+verify_system_only "$scorer" "mozcot_zenz_scorer"
 
 echo "Scorer dynamic libraries = SYSTEM ONLY"
 
@@ -466,7 +471,7 @@ echo "===== WRITE VERIFIER AUDIT ====="
   echo "Native host = $host_arch"
   echo "Final signed scorer SHA256 = $(sha256_file "$scorer")"
   echo "Model SHA256 = $actual_model_sha"
-  echo "Mozc architectures = $(/usr/bin/lipo -archs "$app_exec")"
+  echo "Mozcot architectures = $(/usr/bin/lipo -archs "$app_exec")"
   echo "Scorer architectures = $(/usr/bin/lipo -archs "$scorer")"
   echo
   echo "===== RESULT ====="
@@ -474,8 +479,8 @@ echo "===== WRITE VERIFIER AUDIT ====="
   echo "Distribution                     = PASS"
   echo "ZenzRuntime contents             = EXACT"
   echo "Model / licenses                 = EXACT"
-  echo "Mozc Universal                   = PASS"
-  echo "mozc_zenz_scorer Universal       = PASS"
+  echo "Mozcot Universal                 = PASS"
+  echo "mozcot_zenz_scorer Universal       = PASS"
   echo "All deployment targets           = 12.0"
   echo "Scorer dylibs                    = SYSTEM ONLY"
   echo "Tokenizer marker                 = PRESENT BOTH SLICES"
@@ -495,7 +500,7 @@ echo "Native host                = $host_arch"
 echo "Distribution               = PASS"
 echo "ZenzRuntime contents       = EXACT"
 echo "Model / licenses           = EXACT"
-echo "Mozc arches                = $(/usr/bin/lipo -archs "$app_exec")"
+echo "Mozcot arches              = $(/usr/bin/lipo -archs "$app_exec")"
 echo "Scorer arches              = $(/usr/bin/lipo -archs "$scorer")"
 echo "Nested codesign            = PASS"
 echo "Native packaged scorer E2E = PASS"

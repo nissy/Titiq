@@ -1,0 +1,165 @@
+# Copyright 2026 Mozcot contributors.
+# SPDX-License-Identifier: BSD-3-Clause
+"""Checks that a built Mozcot package uses only Mozcot's own names.
+
+Mozc, Mozkey and Mozcot come from the same source. Mozc and Mozkey install
+/Library/Input Methods/Mozc.app with the org.mozc.inputmethod.Japanese IDs,
+and their installers remove that app and /Applications/Mozc and stop
+processes by name (MozcConverter, mozc_zenz_scorer, ...). Mozcot can be
+installed next to them only while it uses none of those names. This check
+expands the package and looks in every file for the old names, so that a name
+missed in a rename is found before the package is handed out.
+
+  python3 -I src/mac/check_package_names.py path/to/Mozcot.pkg
+
+Mozcot's names are read from src/config.bzl.
+"""
+
+import os
+import pathlib
+import plistlib
+import re
+import subprocess
+import sys
+import tempfile
+
+_SRC = pathlib.Path(__file__).resolve().parents[1]
+
+# Names of Mozc and Mozkey (and of Mozcot before it got its own names). None
+# of them may appear in Mozcot's package as a name of its own: a name counts
+# only where no letter, digit or "_" goes on before or after it, so that
+# "UninstallMozcot" does not count as "UninstallMozc", and neither do source
+# names in the binaries' symbols, such as "InitMozcRenderer".
+_OLD_NAMES = (
+    'org.mozc.inputmethod',
+    'org.mozc.pkg',
+    'Mozc.app',
+    'Mozc.pkg',
+    '/Applications/Mozc/',
+    'MozcConverter',
+    'MozcRenderer',
+    'MozcTool',
+    'MozcPrelauncher',
+    'UninstallMozc',
+    'mozc_zenz_scorer',
+    'Mozc_1_Connection',
+    'Mozc_Renderer_Connection',
+    'Mozc.event.',
+)
+
+
+def _pattern(name: str) -> re.Pattern[bytes]:
+  # The boundary after a name is needed only where the name ends in a letter
+  # or digit: "/Applications/Mozc/" is old whatever follows it.
+  after = rb'(?![A-Za-z0-9_])' if name[-1].isalnum() else b''
+  return re.compile(rb'(?<![A-Za-z0-9_])' + re.escape(name.encode()) + after)
+
+
+_OLD_NAME_PATTERNS = tuple((name, _pattern(name)) for name in _OLD_NAMES) + (
+    # Placeholders of the installer scripts that were not filled in.
+    ('@@@...@@@', re.compile(rb'@@@[A-Z][A-Z_]*@@@')),
+)
+
+# Not a name of Mozcot's: the Windows pipe of the Zenz scorer, the default of
+# a field in protocol/config.proto, which every binary carries in its proto
+# descriptors. macOS does not use it.
+_ALLOWED = (b'\\\\.\\pipe\\mozc_zenz_scorer',)
+
+# Only the start of each file this large is read (the Zenz model).
+_MAX_BYTES = 64 * 1024 * 1024
+
+
+def _config() -> dict[str, str]:
+  text = (_SRC / 'config.bzl').read_text(encoding='utf-8')
+  names = {}
+  for key in ('MACOS_PRODUCT_NAME', 'MACOS_BUNDLE_ID_PREFIX', 'MACOS_PKG_ID'):
+    match = re.search(rf'^{key} = "([^"]+)"$', text, re.MULTILINE)
+    if not match:
+      raise SystemExit(f'{key} is not in src/config.bzl')
+    names[key] = match.group(1)
+  return names
+
+
+def _old_names_in(data: bytes) -> list[str]:
+  for allowed in _ALLOWED:
+    data = data.replace(allowed, b'')
+  return [name for name, pattern in _OLD_NAME_PATTERNS if pattern.search(data)]
+
+
+def main() -> int:
+  if len(sys.argv) != 2:
+    print(__doc__, file=sys.stderr)
+    return 2
+  pkg = pathlib.Path(sys.argv[1]).resolve()
+  names = _config()
+  product = names['MACOS_PRODUCT_NAME']
+  prefix = names['MACOS_BUNDLE_ID_PREFIX']
+  problems = []
+
+  with tempfile.TemporaryDirectory() as tmp:
+    expanded = pathlib.Path(tmp) / 'expanded'
+    subprocess.run(['/usr/sbin/pkgutil', '--expand-full', str(pkg),
+                    str(expanded)], check=True, stdout=subprocess.DEVNULL)
+
+    checked = 0
+    for path in sorted(expanded.rglob('*')):
+      relative = path.relative_to(expanded)
+      for name in _old_names_in(str(relative).encode()):
+        problems.append(f'path {relative} has "{name}"')
+      if path.is_symlink():
+        for name in _old_names_in(os.readlink(path).encode()):
+          problems.append(f'link {relative} points to "{name}"')
+      elif path.is_file():
+        checked += 1
+        with path.open('rb') as f:
+          data = f.read(_MAX_BYTES)
+        for name in _old_names_in(data):
+          problems.append(f'{relative} has "{name}"')
+
+    # The package must install exactly Mozcot's own things.
+    components = [p for p in expanded.iterdir() if p.suffix == '.pkg']
+    if [p.name for p in components] != [f'{product}.pkg']:
+      problems.append(f'components are {[p.name for p in components]},'
+                      f' expected {product}.pkg')
+    for component in components:
+      info = (component / 'PackageInfo').read_text(encoding='utf-8')
+      if f'identifier="{names["MACOS_PKG_ID"]}"' not in info:
+        problems.append(f'{component.name}: the receipt is not'
+                        f' {names["MACOS_PKG_ID"]}')
+      payload = component / 'Payload'
+      expected = {
+          f'Library/Input Methods/{product}.app',
+          f'Library/LaunchAgents/{prefix}.Converter.plist',
+          f'Library/LaunchAgents/{prefix}.Renderer.plist',
+          f'Applications/{product}',
+      }
+      for item in sorted(expected):
+        if not (payload / item).exists():
+          problems.append(f'{component.name}: {item} is missing')
+      for top in ('Library/Input Methods', 'Library/LaunchAgents',
+                  'Applications'):
+        for item in (payload / top).iterdir() if (payload / top).is_dir() else []:
+          if f'{top}/{item.name}' not in expected:
+            problems.append(f'{component.name}: unexpected {top}/{item.name}')
+      # Every bundle in the app has an ID under Mozcot's prefix.
+      for plist in (payload / f'Library/Input Methods/{product}.app').rglob(
+          'Info.plist'):
+        if plist.parent.name != 'Contents':
+          continue
+        with plist.open('rb') as f:
+          bundle_id = plistlib.load(f).get('CFBundleIdentifier', '')
+        if bundle_id != prefix and not bundle_id.startswith(prefix + '.'):
+          problems.append(f'{plist.relative_to(payload)}: bundle ID {bundle_id}')
+
+  for problem in problems:
+    print(f'NG: {problem}')
+  if problems:
+    print(f'FAIL: {len(problems)} problem(s) in {pkg.name}')
+    return 1
+  print(f'PASS: {checked} files in {pkg.name} use only Mozcot\'s names'
+        f' ({product}, {prefix}, {names["MACOS_PKG_ID"]})')
+  return 0
+
+
+if __name__ == '__main__':
+  sys.exit(main())

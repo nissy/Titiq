@@ -102,7 +102,7 @@ bool LlamaVerifier::Load(std::string* error) {
     if (LoadOn(/*gpu=*/true, error)) {
       return true;
     }
-    fprintf(stderr, "mozc_zenz_scorer: verifier uses the CPU (%s)\n",
+    fprintf(stderr, "mozcot_zenz_scorer: verifier uses the CPU (%s)\n",
             error->c_str());
     Unload();
   }
@@ -320,7 +320,7 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
     if (on_gpu_) {
       // The GPU failed (out of memory, a lost device): go on with the CPU
       // and evaluate these tokens again there.
-      fprintf(stderr, "mozc_zenz_scorer: verifier uses the CPU (%s)\n",
+      fprintf(stderr, "mozcot_zenz_scorer: verifier uses the CPU (%s)\n",
               error->c_str());
       Unload();
       if (!LoadOn(/*gpu=*/false, error)) {

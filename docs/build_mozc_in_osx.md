@@ -12,14 +12,14 @@ git clone https://github.com/nissy/mozcot.git
 cd mozcot/src
 python3 ../tools/dictionary/prepare_daily_dictionary.py
 bazelisk build package --config release_build --define=MOZCOT_INSTALLABLE=1
-open bazel-bin/mac/Mozc.pkg
+open bazel-bin/mac/Mozcot.pkg
 ```
 
 For a package that includes local Zenz inference, build and stage the runtime first and add `--define=macos_zenz_runtime=1 --macos_cpus=x86_64,arm64` to the package build. See the [runtime build instructions](../src/mac/installer/zenz_runtime/README.md).
 
 💡 With the above build steps, the target CPU architecture of the binaries in
-`Mozc.pkg` is the same as the CPU architecture of the build environment. That
-is, if you build Mozc on arm64 environment, `Mozc.pkg` contains arm64 binaries.
+`Mozcot.pkg` is the same as the CPU architecture of the build environment. That
+is, if you build Mozc on arm64 environment, `Mozcot.pkg` contains arm64 binaries.
 See the
 ["how to specify target CPU architectures"](#how-to-specify-target-cpu-architectures)
 section below about how to do cross build.
@@ -87,7 +87,7 @@ This step downloads the source dictionaries and generates the files.
 
 ```
 bazelisk build package --config release_build --define=MOZCOT_INSTALLABLE=1
-open bazel-bin/mac/Mozc.pkg
+open bazel-bin/mac/Mozcot.pkg
 ```
 
 #### How to specify target CPU architectures
@@ -96,14 +96,14 @@ To build an Intel64 macOS binary regardless of the host CPU architecture.
 
 ```
 bazelisk build package --config release_build --define=MOZCOT_INSTALLABLE=1 --macos_cpus=x86_64
-open bazel-bin/mac/Mozc.pkg
+open bazel-bin/mac/Mozcot.pkg
 ```
 
 To build a Universal macOS Binary both x86_64 and arm64.
 
 ```
 bazelisk build package --config release_build --define=MOZCOT_INSTALLABLE=1 --macos_cpus=x86_64,arm64
-open bazel-bin/mac/Mozc.pkg
+open bazel-bin/mac/Mozcot.pkg
 ```
 
 ### Personal Bazel settings

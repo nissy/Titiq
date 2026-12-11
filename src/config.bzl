@@ -37,7 +37,15 @@ BRANDING = "Mozc"
 
 BAZEL_TOOLS_PREFIX = "@bazel_tools"
 
-MACOS_BUNDLE_ID_PREFIX = "org.mozc.inputmethod.Japanese"
+# Mozcot's own macOS names. Everything that names the installed product (the
+# app and its helpers, bundle and input source IDs, launchd and Mach service
+# names, the profile and log folders, the package and its receipt, the
+# uninstaller) is made from these three, so that Mozcot never shares a name
+# with Mozc, Mozkey or Google Japanese Input. BRANDING above stays "Mozc": it
+# selects the OSS build, not the name of the product.
+MACOS_PRODUCT_NAME = "Mozcot"
+MACOS_BUNDLE_ID_PREFIX = "io.github.nissy.inputmethod.Mozcot"
+MACOS_PKG_ID = "io.github.nissy.pkg.Mozcot"
 MACOS_MIN_OS_VER = "12.0"
 
 # identity for codesign. The value passed to the --sign option of the codesign command.

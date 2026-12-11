@@ -21,8 +21,25 @@ import tempfile
 MAC_DIR = Path(__file__).resolve().parent
 SOURCE_PATH = MAC_DIR / "preflight_mozcot_release.sh"
 VERSION_PATH = MAC_DIR.parent / "version.bzl"
-PKG_ID = "org.mozc.pkg.JapaneseInput"
-APP_ID = "org.mozc.inputmethod.Japanese"
+CONFIG_PATH = MAC_DIR.parent / "config.bzl"
+
+
+def config_value(key: str) -> str:
+    """Mozcot's names, as mac/BUILD.bazel puts them into the preinstall."""
+    text = CONFIG_PATH.read_text(encoding="utf-8")
+    match = re.search(rf'(?m)^{key} = "([^"]+)"$', text)
+    if match is None:
+        raise AssertionError(f"Missing {key} in config.bzl")
+    return match.group(1)
+
+
+PRODUCT = config_value("MACOS_PRODUCT_NAME")
+APP_ID = config_value("MACOS_BUNDLE_ID_PREFIX")
+PKG_ID = config_value("MACOS_PKG_ID")
+APP = f"/Library/Input Methods/{PRODUCT}.app"
+APPLICATIONS = f"/Applications/{PRODUCT}"
+UNINSTALLER = f"{APPLICATIONS}/Uninstall{PRODUCT}.app"
+AGENT = "/Library/LaunchAgents/" + APP_ID + ".{}.plist"
 
 
 def release_version() -> tuple[int, int, int]:
@@ -60,7 +77,7 @@ case "$1" in
     /bin/cat "$MOCK_DATA/receipt.txt" ;;
   --pkgs)
     if [ "$MOCK_RECEIPT_MODE" = 'error' ]; then exit 1; fi
-    if [ "$MOCK_RECEIPT_MODE" = 'unreadable' ]; then printf '%s\n' 'org.mozc.pkg.JapaneseInput'; fi ;;
+    if [ "$MOCK_RECEIPT_MODE" = 'unreadable' ]; then printf '%s\n' '@PKG_ID@'; fi ;;
   *) exit 91 ;;
 esac
 '''
@@ -68,16 +85,18 @@ PLISTBUDDY = r'''#!/bin/sh
 case "$2" in
   'Print :CFBundleIdentifier')
     case "$3" in
-      */UninstallMozc.app/*) echo 'org.mozc.inputmethod.Japanese.UninstallMozc' ;;
-      *) echo "${MOCK_APP_BUNDLE_ID:-org.mozc.inputmethod.Japanese}" ;;
+      */Uninstall@PRODUCT@.app/*) echo '@APP_ID@.Uninstall@PRODUCT@' ;;
+      *) echo "${MOCK_APP_BUNDLE_ID:-@APP_ID@}" ;;
     esac ;;
   'Print :CFBundleExecutable')
-    case "$3" in */UninstallMozc.app/*) echo 'UninstallMozc';; *) echo 'Mozc';; esac ;;
+    case "$3" in */Uninstall@PRODUCT@.app/*) echo 'Uninstall@PRODUCT@';; *) echo '@PRODUCT@';; esac ;;
   'Print :CFBundleShortVersionString') echo "$MOCK_APP_SHORT" ;;
   'Print :CFBundleVersion') echo "$MOCK_APP_VERSION" ;;
   *) exit 1 ;;
 esac
 '''
+PKGUTIL = PKGUTIL.replace("@PKG_ID@", PKG_ID)
+PLISTBUDDY = PLISTBUDDY.replace("@PRODUCT@", PRODUCT).replace("@APP_ID@", APP_ID)
 
 
 def make_receipt(version: str, config: dict) -> str:
@@ -125,12 +144,15 @@ def test_cases(target: str, old: str, new: str) -> list[tuple[str, str, dict, bo
 
 def transform(source: str, fixture: Path, pkgutil: Path, plistbuddy: Path, target: str) -> str:
     script = source.replace("@@@MOZCOT_INSTALL_VERSION@@@", target)
+    # As mac/BUILD.bazel does when it builds the package.
+    script = (script.replace("@@@MAC_PRODUCT_NAME@@@", PRODUCT)
+              .replace("@@@MAC_BUNDLE_ID_PREFIX@@@", APP_ID)
+              .replace("@@@MAC_PKG_ID@@@", PKG_ID))
+    if "@@@" in script:
+        raise AssertionError("A placeholder was not replaced")
     paths = [
-        "/Library/Input Methods/Mozc.app",
-        "/Applications/Mozc/UninstallMozc.app",
-        "/Library/LaunchAgents/org.mozc.inputmethod.Japanese.Converter.plist",
-        "/Library/LaunchAgents/org.mozc.inputmethod.Japanese.Renderer.plist",
-        "/Library/Input Methods", "/Library/LaunchAgents", "/Applications/Mozc",
+        APP, UNINSTALLER, AGENT.format("Converter"), AGENT.format("Renderer"),
+        "/Library/Input Methods", "/Library/LaunchAgents", APPLICATIONS,
         "/Library", "/Applications",
     ]
     for path in paths:
@@ -145,8 +167,8 @@ def transform(source: str, fixture: Path, pkgutil: Path, plistbuddy: Path, targe
         if real not in script:
             raise AssertionError(f"Missing expected tool invocation: {real}")
         script = script.replace(real, mock)
-    for forbidden in ("_mozcot_app='/Library/Input Methods/Mozc.app'",
-                      "'/Applications/Mozc'", "/usr/sbin/pkgutil", "/usr/libexec/PlistBuddy"):
+    for forbidden in (f"_mozcot_app='{APP}'",
+                      f"'{APPLICATIONS}'", "/usr/sbin/pkgutil", "/usr/libexec/PlistBuddy"):
         if forbidden in script:
             raise AssertionError(f"Unsafe original fixture token remains: {forbidden}")
     if "@@@MOZCOT_INSTALL_VERSION@@@" in script:
@@ -170,21 +192,21 @@ def run_case(source: str, root: Path, name: str, mode: str, config: dict,
     data.mkdir()
     (data / "receipt.txt").write_text(make_receipt(config.get("receipt_version", target), config), encoding="utf-8")
     if config.get("app"):
-        app = case / "Library/Input Methods/Mozc.app/Contents"
+        app = case / APP.lstrip("/") / "Contents"
         app.mkdir(parents=True)
         (app / "Info.plist").write_text("fixture only", encoding="utf-8")
     if config.get("app_dir") or config.get("uninstaller"):
-        (case / "Applications/Mozc").mkdir()
+        (case / APPLICATIONS.lstrip("/")).mkdir()
     if config.get("uninstaller"):
-        uninstaller = case / "Applications/Mozc/UninstallMozc.app/Contents"
+        uninstaller = case / UNINSTALLER.lstrip("/") / "Contents"
         uninstaller.mkdir(parents=True)
         (uninstaller / "Info.plist").write_text("fixture only", encoding="utf-8")
     for key, suffix in (("converter", "Converter"), ("renderer", "Renderer")):
-        path = case / f"Library/LaunchAgents/org.mozc.inputmethod.Japanese.{suffix}.plist"
+        path = case / AGENT.format(suffix).lstrip("/")
         if config.get(key):
             path.write_text("fixture", encoding="utf-8")
     if config.get("converter_symlink"):
-        (case / "Library/LaunchAgents/org.mozc.inputmethod.Japanese.Converter.plist").symlink_to(case / "does-not-exist")
+        (case / AGENT.format("Converter").lstrip("/")).symlink_to(case / "does-not-exist")
     script = case / "preinstall_fixture.sh"
     script.write_text(transform(source, case, pkgutil, plistbuddy, config.get("pkg_target", target)), encoding="utf-8")
     script.chmod(0o700)
