@@ -164,7 +164,7 @@ OK:	ここからさきは	ここから先は	Conversion Expected	ここから先
 OK:	あさひがでてきたので	朝日が出てきたので	Conversion Expected	朝日が出てきたので	2.26.4520
 OK:	ここでおわるはずがないのに	ここで終わるはずがないのに	Conversion Expected	ここで終わるはずがないのに	2.26.4520
 OK:	ここでかうから	ここで買うから	Conversion Expected	ここで買うから	2.30.5432
-FAILED:	5まんえんごえのしょうひん	5万円超えの商品	Conversion Expected	５万円超えの商品	3.33.6153
+OK:	5まんえんごえのしょうひん	5万円超えの商品	Conversion Expected	5万円超えの商品	3.33.6153
 OK:	せんぱいごえをめざす	先輩超えを目指す	Conversion Expected	先輩超えを目指す	2.26.4596
 OK:	あしきたぐん	葦北郡	Conversion Expected	葦北郡	3.33.6133
 OK:	たごうら	田子浦	Conversion Expected	田子浦	2.26.4596
@@ -178,7 +178,7 @@ FAILED:	おかあさんといっしょなので	おかあさんといっしょ�
 FAILED:	そのしごとはあとにしよう	その仕事はあとに使用	Conversion Match	しよう	2.29.5185
 OK:	がいこくめーかーのものはからだにあわない	外国メーカーのものは体に合わない	Conversion Expected	外国メーカーのものは体に合わない	2.30.5432
 OK:	よかったりする	良かったりする	Conversion Expected 2	良かったりする	2.26.4596
-FAILED:	1つめのはなしは	1つ目の話は	Conversion Expected	１つ目の話は	3.33.6153
+OK:	1つめのはなしは	1つ目の話は	Conversion Expected	1つ目の話は	3.33.6153
 OK:	えいえいじてん	英英辞典	Conversion Expected	英英辞典	2.26.4596
 FAILED:	ぱーせんとにかんさんすると	％に換算すると	Conversion Expected	パーセントに換算すると	2.26.4596
 FAILED:	あらいながらもこんごにきたい	洗いながらも今後に期待	Conversion Expected	荒いながらも今後に期待	2.26.4596
