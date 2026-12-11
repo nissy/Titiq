@@ -952,5 +952,17 @@
       {"key": "Enter"},
       {"check": {"text": "Windows"}, "label": "committed"}
     ]
+  },
+  {
+    "name": "reading_kana_on_first_page",
+    "description": "Space's list shows the reading's hiragana last on its first page; the katakana already there stays where it is.",
+    "config": {"live_conversion": true},
+    "steps": [
+      {"type": "tamasinn"},
+      {"key": "Space"},
+      {"check": {"list": true, "focused": "他マシン", "candidates_start": ["他マシン", "多マシン", "他麻疹", "他麻しん", "タマシン", "多麻疹", "多麻しん", "玉神", "たましん"]}, "label": "たましん 9th on the first page, タマシン stays 5th"},
+      {"capture": "reading_kana_on_first_page"},
+      {"key": "Escape", "repeat": 2}
+    ]
   }
 ]

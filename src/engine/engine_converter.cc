@@ -68,6 +68,7 @@
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "request/conversion_request.h"
+#include "rewriter/kana_slot_rewriter.h"
 #include "transliteration/transliteration.h"
 
 namespace mozc {
@@ -478,8 +479,24 @@ bool EngineConverter::MarkSurfacePrefixSegments(absl::string_view prefix,
   return true;
 }
 
-bool EngineConverter::FinishStartedConversion() {
+void EngineConverter::PlaceKanaCandidates() {
+  // The rewriter placed the reading's kana; the steps after the rewriters
+  // (corrections, ranking, the pin, Zenz's fix) may have pushed them off
+  // the first page.
+  if (request_->mixed_conversion()) {
+    return;
+  }
+  const int page_size = request_->candidate_page_size();
+  if (page_size <= 0) {
+    return;
+  }
+  for (Segment& segment : segments_.conversion_segments()) {
+    KanaSlotRewriter::ApplyToSegment(static_cast<size_t>(page_size), &segment);
+  }
+}
 
+bool EngineConverter::FinishStartedConversion() {
+  PlaceKanaCandidates();
   segment_index_ = 0;
   state_ = CONVERSION;
   // If TalkBack is enabled, the candidate list should be always visible to
@@ -1636,6 +1653,9 @@ void EngineConverter::SegmentFocusInternal(size_t index) {
   }
 
   SegmentFix();
+  // The choice moved to the head of the segment left: the reading's kana
+  // stay on its first page.
+  PlaceKanaCandidates();
   segment_index_ = index;
   UpdateCandidateList();
 }
@@ -1654,8 +1674,14 @@ void EngineConverter::SegmentFocusRight() {
 }
 
 void EngineConverter::SegmentFocusLast() {
-  const size_t r_edge = segments_.conversion_segments_size() - 1;
-  SegmentFocusInternal(r_edge);
+  // The start of the last segment shown: a candidate may cover the last
+  // segments, as in SegmentFocusLeft.
+  const size_t size = segments_.conversion_segments_size();
+  size_t last = 0;
+  for (size_t i = 0; i < size; i += GetSegmentSpan(i)) {
+    last = i;
+  }
+  SegmentFocusInternal(last);
 }
 
 void EngineConverter::SegmentFocusLeft() {
@@ -1726,6 +1752,7 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
                                  offset_length)) {
     return;
   }
+  PlaceKanaCandidates();
 
   UpdateCandidateList();
   // Clears selected index of a focused segment and trailing segments.
@@ -1968,6 +1995,7 @@ bool EngineConverter::PromotePinnedCandidate(int candidate_id,
   if (!CanPinCandidate(candidate_id, reading, value)) return false;
   Segment* segment = segments_.mutable_conversion_segment(0);
   if (candidate_id != 0) segment->move_candidate(candidate_id, 0);
+  PlaceKanaCandidates();
   // Recreate integer IDs and highlight the newly pinned top row. No second
   // converter invocation, history update, or Zenz inference is necessary.
   UpdateCandidateList();

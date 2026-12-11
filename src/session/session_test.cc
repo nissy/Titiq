@@ -167,7 +167,9 @@ namespace {
 using ::mozc::commands::Request;
 using ::testing::_;
 using ::testing::AtLeast;
+using ::testing::Contains;
 using ::testing::DoAll;
+using ::testing::ElementsAre;
 using ::testing::Invoke;
 using ::testing::Mock;
 using ::testing::Return;
@@ -24434,6 +24436,243 @@ TEST_F(SentenceEndLearningTest, PasswordFieldLearnsNothing) {
   Start(session, "kanji");
   ASSERT_TRUE(SendKey("Space", &session, &command_));
   EXPECT_EQ(GetComposition(command_), first);
+}
+
+// The reading's kana on the first page of Space's list, the character-kind
+// keys while typing, and Space on a chosen prediction.  macOS keymap, Zenz
+// off, live conversion on and off.
+class KanaAndCharacterKindTest : public TypingCorrectionRegressionTest {
+ protected:
+  void SetUp() override {
+    TypingCorrectionRegressionTest::SetUp();
+    config_.set_session_keymap(config::Config::MACOS);
+    config_.set_use_zenz_live_correction(false);
+    config_.set_use_history_suggest(true);
+    config_.set_use_dictionary_suggest(true);
+  }
+
+  std::vector<std::string> Page() const {
+    std::vector<std::string> values;
+    for (const auto& c : command_.output().candidate_window().candidate()) {
+      values.push_back(c.value());
+    }
+    return values;
+  }
+
+  int Focused() const {
+    if (!command_.output().has_candidate_window() ||
+        !command_.output().candidate_window().has_focused_index()) {
+      return -1;
+    }
+    return command_.output().candidate_window().focused_index();
+  }
+};
+
+// State × key (Space's list; the predictions of Tab are not changed):
+//   reading         list longer than a page   first page
+//   たましん         yes                       タマシン stays 5th, たましん 9th
+//   とうきょう       yes                       トウキョウ stays 3rd, とうきょう 9th
+// Each the same with live conversion on (the first Space opens the list) and
+// off (the first Space converts; the list is the same).
+TEST_F(KanaAndCharacterKindTest, SpaceListHasReadingKanaOnFirstPage) {
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(absl::StrCat("live=", live));
+    config_.set_use_live_conversion(live);
+    {
+      Session session(*engine_);
+      Start(session, "tamasinn");
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      if (!live) {
+        // The list opens with the next Space, on the second candidate.
+        ASSERT_TRUE(SendKey("Space", &session, &command_));
+      }
+      EXPECT_THAT(Page(),
+                  ElementsAre("他マシン", "多マシン", "他麻疹", "他麻しん",
+                              "タマシン", "多麻疹", "多麻しん", "玉神",
+                              "たましん"));
+    }
+    {
+      Session session(*engine_);
+      Start(session, "toukyou");
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      if (!live) {
+        ASSERT_TRUE(SendKey("Space", &session, &command_));
+      }
+      const std::vector<std::string> page = Page();
+      ASSERT_EQ(page.size(), 9);
+      EXPECT_EQ(page[2], "トウキョウ");
+      EXPECT_EQ(page[8], "とうきょう");
+    }
+  }
+}
+
+// Shift+← → resizes a segment: its new list follows the same rule.
+TEST_F(KanaAndCharacterKindTest, ResizedSegmentKeepsReadingKanaOnFirstPage) {
+  config_.set_use_live_conversion(false);
+  Session session(*engine_);
+  Start(session, "kyouhatamasinn");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_TRUE(SendKey("Right", &session, &command_));
+  ASSERT_TRUE(SendKey("Shift Left", &session, &command_));
+  ASSERT_TRUE(SendKey("Shift Right", &session, &command_));
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  const std::vector<std::string> page = Page();
+  ASSERT_EQ(page.size(), 9);
+  EXPECT_THAT(page, Contains("たましん"));
+  EXPECT_THAT(page, Contains("タマシン"));
+}
+
+// State × key (the keys that change the kind of characters):
+//   state                       key            works on              then
+//   typing, live on             Ctrl+J, F6     the last segment      Enter commits all
+//   typing, live on             Ctrl+K, F7     the last segment
+//   typing, live on             Esc after it   -                     the reading
+//   typing, live off            Ctrl+J         the whole reading
+//   after Space (a segment)     F6             the segment chosen
+TEST_F(KanaAndCharacterKindTest, CharacterKindKeysWhileTypingLive) {
+  config_.set_use_live_conversion(true);
+  // F6 first: the commit with Ctrl+J below teaches たましん, which then
+  // shows while typing.
+  for (const absl::string_view key : {"F6", "Ctrl j"}) {
+    SCOPED_TRACE(key);
+    Session session(*engine_);
+    Start(session, "kyouhatamasinn");
+    ASSERT_EQ(GetComposition(command_), "今日は他マシン");
+    ASSERT_TRUE(SendKey(key, &session, &command_));
+    EXPECT_EQ(GetComposition(command_), "今日はたましん");
+    EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+    // No list opens, nothing is committed.
+    EXPECT_EQ(Focused(), -1);
+    EXPECT_FALSE(command_.output().has_result());
+    if (key == "Ctrl j") {
+      ASSERT_TRUE(SendKey("Enter", &session, &command_));
+      EXPECT_EQ(command_.output().result().value(), "今日はたましん");
+    }
+  }
+  for (const absl::string_view key : {"Ctrl k", "F7"}) {
+    SCOPED_TRACE(key);
+    Session session(*engine_);
+    Start(session, "kyouhatamasinn");
+    ASSERT_TRUE(SendKey(key, &session, &command_));
+    EXPECT_EQ(GetComposition(command_), "今日はタマシン");
+  }
+  {
+    // Esc after it: the whole text goes back to the reading.
+    Session session(*engine_);
+    Start(session, "kyouhatamasinn");
+    ASSERT_TRUE(SendKey("Ctrl j", &session, &command_));
+    ASSERT_TRUE(SendKey("Escape", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), "きょうはたましん");
+    EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
+  }
+  {
+    // One segment: the whole text.
+    Session session(*engine_);
+    Start(session, "tamasinn");
+    ASSERT_TRUE(SendKey("Ctrl j", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), "たましん");
+  }
+}
+
+TEST_F(KanaAndCharacterKindTest, CharacterKindKeysWhileTypingWithoutLive) {
+  config_.set_use_live_conversion(false);
+  Session session(*engine_);
+  Start(session, "kyouhatamasinn");
+  ASSERT_TRUE(SendKey("Ctrl k", &session, &command_));
+  EXPECT_EQ(GetComposition(command_), "キョウハタマシン");
+}
+
+TEST_F(KanaAndCharacterKindTest, CharacterKindKeysAfterSpaceOnChosenSegment) {
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(absl::StrCat("live=", live));
+    config_.set_use_live_conversion(live);
+    Session session(*engine_);
+    Start(session, "kyouhatamasinn");
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_EQ(GetComposition(command_), "今日は他マシン");
+    // The first segment is chosen.
+    ASSERT_TRUE(SendKey("F6", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), "きょうは他マシン");
+  }
+}
+
+// State × key (Space on a prediction chosen with Tab):
+//   key after Space     gives
+//   Esc                 what was typed, pending roman letters included
+//   Esc, Enter          commits what was typed
+//   Backspace           what was typed, its last letter removed
+//   Enter               commits the conversion (nothing kept)
+// Live conversion on and off; the list opens with the first candidate chosen.
+TEST_F(KanaAndCharacterKindTest, SpaceOnChosenPrediction) {
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(absl::StrCat("live=", live));
+    config_.set_use_live_conversion(live);
+    {
+      Session session(*engine_);
+      Start(session, "tamas");
+      const std::string typed = GetComposition(command_);
+      ASSERT_TRUE(SendKey("Tab", &session, &command_));
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
+      EXPECT_EQ(Focused(), 0);
+      EXPECT_EQ(command_.output().candidate_window().category(),
+                commands::CONVERSION);
+      ASSERT_TRUE(SendKey("Escape", &session, &command_));
+      EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
+      EXPECT_EQ(GetComposition(command_), typed);
+      ASSERT_TRUE(SendKey("Enter", &session, &command_));
+      EXPECT_EQ(command_.output().result().value(), typed);
+    }
+    {
+      // The reading kept is forgotten once Esc used it: the next conversion
+      // goes back to its own reading.
+      Session session(*engine_);
+      Start(session, "tamas");
+      ASSERT_TRUE(SendKey("Tab", &session, &command_));
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      ASSERT_TRUE(SendKey("Escape", &session, &command_));
+      InsertCharacterChars("u", &session, &command_);
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      ASSERT_TRUE(SendKey("Escape", &session, &command_));
+      EXPECT_EQ(session.context().composer().GetStringForPreedit(), "たます");
+    }
+    {
+      // Enter commits the conversion; then a new reading is its own.
+      Session session(*engine_);
+      Start(session, "tamas");
+      ASSERT_TRUE(SendKey("Tab", &session, &command_));
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      const std::string reading =
+          session.context().composer().GetQueryForConversion();
+      ASSERT_TRUE(SendKey("Enter", &session, &command_));
+      ASSERT_TRUE(command_.output().has_result());
+      InsertCharacterChars("tamago", &session, &command_);
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      ASSERT_TRUE(SendKey("Escape", &session, &command_));
+      EXPECT_EQ(session.context().composer().GetStringForPreedit(), "たまご");
+      (void)reading;
+    }
+  }
+}
+
+// Space after Esc is unchanged: the whole sentence back to its reading.
+// Without live conversion, Esc while typing clears it all.
+TEST_F(KanaAndCharacterKindTest, EscapeUnchanged) {
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(absl::StrCat("live=", live));
+    config_.set_use_live_conversion(live);
+    Session session(*engine_);
+    Start(session, "kyouhatamasinn");
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_TRUE(SendKey("Escape", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), "きょうはたましん");
+  }
+  config_.set_use_live_conversion(false);
+  Session session(*engine_);
+  Start(session, "kyouhatamasinn");
+  ASSERT_TRUE(SendKey("Escape", &session, &command_));
+  EXPECT_EQ(GetComposition(command_), "");
 }
 
 }  // namespace mozc::session
