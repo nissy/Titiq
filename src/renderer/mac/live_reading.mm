@@ -96,6 +96,7 @@ void AddHighlights(NSString* input, NSRange a, NSString* corrected, NSRange b, N
     location += length;
   }
 }
+
 }  // namespace
 
 const Segment* ActiveLiveCorrection(const commands::Output& output) {
@@ -112,8 +113,27 @@ LiveReading BuildLiveReading(const commands::Output& output) {
   const auto* active = ActiveLiveCorrection(output);
   size_t counted_bytes = 0;
   NSUInteger counted_units = 0;
+  // The segments of live conversion are divided as they are after Space,
+  // except the last one, which is still being typed: the next key may extend
+  // it or split it, so no line is drawn before it. Unresolved roman at the
+  // end ("k") and what was typed after the last conversion
+  // (live_conversion_pending: the last segment before that roman) are not
+  // segments yet: they belong to that last one. Lines are only added behind
+  // what is being typed.
+  const int count = output.preedit().segment_size();
+  int tail = count;
+  while (tail > 0 && output.preedit().segment(tail - 1).is_pending_roman()) --tail;
+  if (output.live_conversion_pending() && tail > 0) --tail;
+  const int last = tail - 1;
+  std::vector<NSUInteger> starts;
+  NSUInteger units = 0;
+  int index = 0;
   for (const auto& segment : output.preedit().segment()) {
     const auto& key = segment.key().empty() ? segment.value() : segment.key();
+    const NSUInteger length = ToNSString(key).length;
+    if (units != 0 && length != 0 && index < last) starts.push_back(units);
+    units += length;
+    ++index;
     if (show && IsCorrected(segment)) {
       NSString* input = ToNSString(key);
       NSString* corrected = ToNSString(segment.corrected_reading());
@@ -149,6 +169,7 @@ LiveReading BuildLiveReading(const commands::Output& output) {
     }
     result.text.append(key);
   }
+  if (output.live_conversion()) result.boundaries = std::move(starts);
   return result;
 }
 

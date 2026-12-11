@@ -823,7 +823,7 @@
   },
   {
     "name": "ruby_segment_dividers",
-    "description": "Choosing candidates with more than one segment: thin lines divide the segments of the reading, with live conversion and without, light and dark. The reading while typing and the predictions (Tab) stay one piece.",
+    "description": "Choosing candidates with more than one segment: thin lines divide the segments of the reading, with live conversion and without, light and dark. The predictions (Tab) stay one piece. The reading while typing is in ruby_typing_dividers and ruby_typing_one_piece.",
     "config": {"suggest": true},
     "variants": {
       "live_light": {"live_conversion": true, "dark": false},
@@ -833,7 +833,6 @@
     },
     "steps": [
       {"type": "kotoshihajimetenokoukaihabujiniseikoushitasoudesu"}, {"wait": 1},
-      {"check": {"reading_dividers": ""}, "label": "not divided while typing"},
       {"key": "Space"}, {"key": "Left", "repeat": 3},
       {"check": {"reading_dividers": "ことし|はじめての|こうかいは|ぶじに|せいこうしたそうです", "reading_focus": "こうかいは"}, "label": "long reading divided"},
       {"capture": "long"},
@@ -844,6 +843,48 @@
       {"key": "Escape", "repeat": 3},
       {"type": "kaijounofuinki"}, {"wait": 1}, {"key": "Tab"},
       {"check": {"reading_dividers": "", "reading_focus": ""}, "label": "predictions are one piece"}
+    ]
+  },
+  {
+    "name": "ruby_typing_dividers",
+    "description": "Typing with live conversion: thin lines divide the segments of the reading as the text grows, with no band, in the panel with the suggestions and in the reading alone, light and dark. No line before the last segment, which is still being typed; unresolved roman at the end belongs to it. After Space every segment is divided.",
+    "config": {"live_conversion": true},
+    "variants": {
+      "panel_light": {"suggest": true, "dark": false},
+      "panel_dark": {"suggest": true, "dark": true},
+      "alone_light": {"suggest": false, "reading_alone": true, "dark": false},
+      "alone_dark": {"suggest": false, "reading_alone": true, "dark": true}
+    },
+    "steps": [
+      {"type": "kotoshihajimete"}, {"wait": 1},
+      {"check": {"reading_dividers": "", "reading_focus": ""}, "label": "no line before the segment being typed"},
+      {"capture": "typing_1"},
+      {"type": "nokoukaiha"}, {"wait": 1},
+      {"check": {"reading_dividers": "ことし|はじめてのこうかいは", "reading_focus": ""}, "label": "divided behind the segment being typed"},
+      {"capture": "typing_2"},
+      {"type": "b"}, {"wait": 1},
+      {"check": {"reading_dividers": "ことし|はじめてのこうかいはb", "reading_focus": ""}, "label": "unresolved roman belongs to the last segment"},
+      {"capture": "typing_pending"},
+      {"type": "ujiniseikoushitasoudesu"}, {"wait": 1},
+      {"check": {"reading_dividers": "ことし|はじめての|こうかいは|ぶじにせいこうしたそうです", "reading_focus": ""}, "label": "divided up to the segment being typed"},
+      {"capture": "typing_3"},
+      {"key": "Space"},
+      {"check": {"reading_dividers": "ことし|はじめての|こうかいは|ぶじに|せいこうしたそうです"}, "label": "every segment divided after Space"},
+      {"capture": "converting"}
+    ]
+  },
+  {
+    "name": "ruby_typing_one_piece",
+    "description": "Typing without live conversion: the reading above the suggestions stays one piece, light and dark. Without suggestions there is no reading while typing (reading_without_live_conversion).",
+    "config": {"live_conversion": false, "suggest": true},
+    "variants": {
+      "light": {"dark": false},
+      "dark": {"dark": true}
+    },
+    "steps": [
+      {"type": "kotoshihajimetenokoukaiha"}, {"wait": 1},
+      {"check": {"reading_dividers": "", "reading_focus": ""}, "label": "not divided while typing"},
+      {"capture": "typing"}
     ]
   }
 ]
