@@ -1407,6 +1407,45 @@ std::string Flag(int argc, char **argv, const std::string &name) {
 
 }  // namespace
 
+// Puts the virtual display diagonally off a corner of the main display,
+// touching it at that point only, where no other display is, so the pointer
+// can hardly cross into it. Only for as long as this process runs
+// (kCGConfigureForAppOnly): the arrangement in System Settings is not
+// changed. macOS may move it to an edge instead; where it ends up is printed.
+void PlaceAtCorner(CGDirectDisplayID virtual_id, const CGDirectDisplayID *ids, uint32_t count) {
+  const CGRect main = CGDisplayBounds(CGMainDisplayID());
+  const CGRect own = CGDisplayBounds(virtual_id);
+  const CGPoint corners[] = {
+      {CGRectGetMaxX(main), CGRectGetMaxY(main)},                    // bottom right
+      {CGRectGetMinX(main) - own.size.width, CGRectGetMaxY(main)},   // bottom left
+      {CGRectGetMaxX(main), CGRectGetMinY(main) - own.size.height},  // top right
+      {CGRectGetMinX(main) - own.size.width, CGRectGetMinY(main) - own.size.height},
+  };
+  for (const CGPoint &origin : corners) {
+    const CGRect at = {origin, own.size};
+    bool free = true;
+    for (uint32_t i = 0; i < count; ++i) {
+      if (ids[i] != virtual_id && CGRectIntersectsRect(CGDisplayBounds(ids[i]), at)) free = false;
+    }
+    if (!free) continue;
+    CGDisplayConfigRef config;
+    if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess) return;
+    CGConfigureDisplayOrigin(config, virtual_id, static_cast<int32_t>(origin.x),
+                             static_cast<int32_t>(origin.y));
+    if (CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly) != kCGErrorSuccess) return;
+    break;
+  }
+  const CGRect placed = CGDisplayBounds(virtual_id);
+  // Off a corner: no shared stretch of edge with the main display, in either
+  // direction.
+  const bool corner =
+      (CGRectGetMinX(placed) >= CGRectGetMaxX(main) || CGRectGetMaxX(placed) <= CGRectGetMinX(main)) &&
+      (CGRectGetMinY(placed) >= CGRectGetMaxY(main) || CGRectGetMaxY(placed) <= CGRectGetMinY(main));
+  std::cout << "(virtual display at " << placed.origin.x << "," << placed.origin.y << ", "
+            << (corner ? "off a corner of the main display" : "beside the main display") << ")"
+            << std::endl;
+}
+
 // Makes a display that is not shown anywhere, for the scenarios' windows, and
 // returns it (nil if this macOS cannot). It lasts while the returned object
 // does; the window server also removes it when this process ends, crash
@@ -1452,15 +1491,20 @@ CGVirtualDisplay *MakeVirtualDisplay(std::string *why) {
     return nil;
   }
   // The window server lists it a moment later.
+  CGDirectDisplayID ids[32];
+  uint32_t count = 0;
   for (int i = 0; i < 40; ++i) {
-    CGDirectDisplayID ids[32];
-    uint32_t count = 0;
     CGGetActiveDisplayList(32, ids, &count);
-    if (std::find(ids, ids + count, display.displayID) != ids + count) return display;
+    if (std::find(ids, ids + count, display.displayID) != ids + count) break;
+    count = 0;
     usleep(50000);
   }
-  *why = "the virtual display did not appear";
-  return nil;
+  if (count == 0) {
+    *why = "the virtual display did not appear";
+    return nil;
+  }
+  PlaceAtCorner(display.displayID, ids, count);
+  return display;
 }
 
 int main(int argc, char **argv) {

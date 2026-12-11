@@ -145,7 +145,10 @@ on your screen ends up in them, whatever covers the editor.
 its own that no screen shows, and every window of the editor opens there, so
 nothing of the run appears on your screens. macOS adds the display to the
 arrangement while the run lasts (System Settings shows it) and removes it when
-the run ends, also when it crashes. The pointer can wander onto it meanwhile.
+the run ends, also when it crashes. It is put diagonally off a corner of the
+main display, for the run only, so the pointer can hardly reach it; if macOS
+moves it beside a display instead, the run says so and the pointer can wander
+onto it.
 Where macOS cannot make one, the run says so and uses the corner as above.
 
 ### Typing into the LiveEditor by hand
