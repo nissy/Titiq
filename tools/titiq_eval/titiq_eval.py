@@ -60,6 +60,9 @@ OLD_TABLE_NAMES = {'titiq': 'mozcot', 'titiq_heldout': 'mozcot_heldout'}
 # A reading of up to this many kana counts as a short phrase, the kind typed
 # and committed at once.
 SHORT = 8
+# The short phrases again, each typed after a sentence before it, as in use.
+CONTEXT_TABLE = Path('tools/titiq_eval/short_context.tsv')
+CONTEXT_SOURCE = 'short_context'
 
 # AJIMEE-Bench, pinned: https://github.com/azooKey/AJIMEE-Bench (data CC BY-SA
 # 3.0, so it is fetched when needed and never stored in this repository).
@@ -101,6 +104,16 @@ def parse_table_line(line):
   return key, expected, command, rank
 
 
+def parse_context_line(line):
+  """Returns (key, context, expected, command) of a short_context.tsv line, or None."""
+  if not line.strip() or line.startswith('#'):
+    return None
+  cols = line.rstrip('\r\n').split(T)
+  if len(cols) != 4 or not all(cols):
+    return None
+  return tuple(cols)
+
+
 def katakana_to_hiragana(text):
   return ''.join(chr(ord(c) - 0x60) if 'ァ' <= c <= 'ヶ' else c for c in text)
 
@@ -139,6 +152,20 @@ def table_items(tables_dir):
           'expected': [expected], 'command': command, 'context': '',
           'typed': rank == 0 and command in TYPED_COMMANDS,
           'short': len(key) <= SHORT})
+  return items
+
+
+def context_items(path):
+  items = []
+  for line in path.read_text(encoding='utf-8').splitlines() if path.exists() else []:
+    parsed = parse_context_line(line)
+    if not parsed:
+      continue
+    key, context, expected, command = parsed
+    items.append({
+        'id': f'{CONTEXT_SOURCE}|{key}|{command}|{expected}', 'source': CONTEXT_SOURCE,
+        'key': key, 'expected': [expected], 'command': command, 'context': context,
+        'typed': command in TYPED_COMMANDS, 'short': len(key) <= SHORT})
   return items
 
 
@@ -217,7 +244,21 @@ def prepare(args):
           lines.append(line)
     if lines:
       (out / 'tables' / f'{source}.tsv').write_text('\n'.join(lines) + '\n', encoding='utf-8')
-  items = table_items(out / 'tables')
+  # The same for the short phrases with a sentence before them; where both
+  # have a phrase with another sentence, the candidate's is measured.
+  by_item = {}
+  for tree in trees:
+    path = tree / CONTEXT_TABLE
+    for line in path.read_text(encoding='utf-8').splitlines() if path.exists() else []:
+      parsed = parse_context_line(line)
+      if parsed:
+        key, _, expected, command = parsed
+        by_item[(key, command, expected)] = line
+  lines = list(by_item.values())
+  if lines:
+    (out / 'tables' / f'{CONTEXT_SOURCE}.tsv').write_text('\n'.join(lines) + '\n',
+                                                          encoding='utf-8')
+  items = table_items(out / 'tables') + context_items(out / 'tables' / f'{CONTEXT_SOURCE}.tsv')
   if not args.no_ajimee:
     items += ajimee_items(fetch_ajimee())
   (out / 'items.json').write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding='utf-8')
@@ -421,6 +462,9 @@ def item_key(item_id):
     return item_id, '-'
   if parts[0] == 'ajimee':
     return item_id, '-'
+  if parts[0] == CONTEXT_SOURCE:
+    # Apart from the same phrase alone: accepting one does not accept the other.
+    return f'{CONTEXT_SOURCE}|{parts[1]}', parts[3]
   return parts[1], parts[3]
 
 
@@ -507,11 +551,20 @@ def report(args):
       ': the scenarios measured are the base\'s.')
   w('')
   w('Main measure: short phrases (up to %d kana) typed and committed with Return' % SHORT)
-  for suite in ('typed', 'typed_zenz'):
-    if suite not in base or suite not in cand:
-      continue
-    ids = [i for i, it in items.items() if it['short'] and it['source'] in ('oss', 'regression', 'titiq')]
-    w(f'  {SUITE_TITLES[suite]}: {pct(*rate(base[suite], ids))} -> {pct(*rate(cand[suite], ids))}')
+  # The sentence before reaches Zenz; Mozc takes it only as far as its
+  # history does (a sentence that ends in kana or punctuation not at all), so
+  # the phrases after it are shown with Zenz on.
+  for label, sources, suites in (
+      ('Alone', ('oss', 'regression', 'titiq'), ('typed', 'typed_zenz')),
+      ('After a sentence before them (short_context.tsv)', (CONTEXT_SOURCE,), ('typed_zenz',))):
+    ids = [i for i, it in items.items() if it['short'] and it['source'] in sources]
+    lines = [f'    {SUITE_TITLES[suite]}: {pct(*rate(base[suite], ids))} -> '
+             f'{pct(*rate(cand[suite], ids))}'
+             for suite in suites
+             if suite in base and suite in cand and any(i in base[suite] for i in ids)]
+    if lines:
+      w(f'  {label}')
+      out.extend(lines)
   w('')
   w('By suite and set (base -> candidate)')
   for suite, title in SUITE_TITLES.items():
@@ -522,7 +575,7 @@ def report(args):
       ids = list(base[suite])
       w(f'    {"scenarios":<16} {pct(*rate(base[suite], ids))} -> {pct(*rate(cand[suite], ids))}')
       continue
-    for source in TABLES + ['ajimee']:
+    for source in TABLES + [CONTEXT_SOURCE, 'ajimee']:
       ids = [i for i, it in items.items() if it['source'] == source]
       if not any(i in base[suite] for i in ids):
         continue
@@ -544,6 +597,11 @@ def report(args):
       w(f'  Zenz timed out on {unanswered} {"base" if side is base else "candidate"} item(s), '
         'left out: the machine was busy (try fewer --jobs).')
   w('')
+  in_context = [r for r in rows if r['source'] == CONTEXT_SOURCE]
+  if in_context:
+    w(f'After a sentence before them: {sum(r["kind"] == "fixed" for r in in_context)} fixed, '
+      f'{sum(r["kind"] == "broken" for r in in_context)} broken (listed below)')
+    w('')
   heldout = [r for r in rows if r['source'] == HELDOUT]
   if heldout:
     w(f'Held-out: {sum(r["kind"] == "fixed" for r in heldout)} fixed, '
@@ -599,6 +657,8 @@ def add(args):
   with path.open('a', encoding='utf-8') as f:
     f.write(f'titiq{T}{reading}{T}{expected}{T}Conversion Expected\n')
   print(f'added to {path.name}' + (' (held out: never tune on it)' if heldout else ''))
+  if not heldout and len(reading) <= SHORT:
+    print(f'a short phrase: also give it a sentence before it in {CONTEXT_TABLE}')
 
 
 def main():

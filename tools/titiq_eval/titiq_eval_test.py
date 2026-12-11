@@ -6,6 +6,7 @@
   python3 tools/titiq_eval/titiq_eval_test.py
 """
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -15,12 +16,74 @@ import titiq_eval as m  # noqa: E402  pylint: disable=wrong-import-position
 
 class ItemsTest(unittest.TestCase):
 
+  def setUp(self):
+    self.tmp = tempfile.TemporaryDirectory()
+    self.addCleanup(self.tmp.cleanup)
+
   def test_table_line(self):
     self.assertEqual(m.parse_table_line('regression\tこじんよう\t個人用\tConversion Expected'),
                      ('こじんよう', '個人用', 'Conversion Expected', 0))
     self.assertEqual(m.parse_table_line('oss\tらっぷ\t乱舞\tConversion Expected 9')[3], 9)
     self.assertIsNone(m.parse_table_line('# label\tkey\tvalue\tcommand'))
     self.assertIsNone(m.parse_table_line(''))
+
+  def test_context_line(self):
+    self.assertEqual(m.parse_context_line('かにかまれる\t夏の夜に、\t蚊に\tConversion Match'),
+                     ('かにかまれる', '夏の夜に、', '蚊に', 'Conversion Match'))
+    self.assertIsNone(m.parse_context_line('# reading\ttext before it\texpected\tcommand'))
+    self.assertIsNone(m.parse_context_line('かにかまれる\t\t蚊に\tConversion Match'))
+    self.assertIsNone(m.parse_context_line('かにかまれる\t蚊に\tConversion Match'))
+
+  def test_context_items(self):
+    path = Path(self.tmp.name) / 'short_context.tsv'
+    path.write_text('# comment\nかにかまれる\t夏の夜に、\t蚊に\tConversion Match\n', encoding='utf-8')
+    [it] = m.context_items(path)
+    self.assertEqual(it['id'], 'short_context|かにかまれる|Conversion Match|蚊に')
+    self.assertEqual(it['context'], '夏の夜に、')
+    self.assertTrue(it['typed'] and it['short'])
+    # Accepted apart from the same phrase alone.
+    self.assertEqual(m.item_key(it['id']), ('short_context|かにかまれる', '蚊に'))
+
+  def test_context_table(self):
+    # The repository's table: every line well formed, every reading typeable.
+    path = m.ROOT / m.CONTEXT_TABLE
+    lines = [l for l in path.read_text(encoding='utf-8').splitlines()
+             if l.strip() and not l.startswith('#')]
+    items = m.context_items(path)
+    self.assertEqual(len(items), len(lines))
+    ids = [it['id'] for it in items]
+    self.assertEqual(len(ids), len(set(ids)))
+    for it in items:
+      self.assertIsNotNone(m.romaji_for(it['key']), it['key'])
+      # Not one Kanji of the expected conversion in the sentence before it.
+      kanji = {c for c in it['expected'][0] if '\u4e00' <= c <= '\u9fff'}
+      self.assertFalse(kanji & set(it['context']), it['key'])
+
+  def test_context_table_covers_the_short_phrases(self):
+    # Every short phrase the tables type has its line, and no other.
+    def keys(items):
+      return {(i['key'], i['expected'][0], i['command']) for i in items}
+    short = [i for i in m.table_items(m.ROOT / m.TABLE_DIR)
+             if i['typed'] and i['short'] and i['source'] in ('oss', 'regression', 'titiq')
+             and m.romaji_for(i['key'])]
+    self.assertEqual(keys(m.context_items(m.ROOT / m.CONTEXT_TABLE)), keys(short))
+
+  def test_prepare_measures_the_candidates_sentence(self):
+    trees = []
+    for name, context in (('base', '前の文、'), ('candidate', '別の文、')):
+      tree = Path(self.tmp.name) / name
+      (tree / m.CONTEXT_TABLE).parent.mkdir(parents=True)
+      (tree / m.CONTEXT_TABLE).write_text(f'かにかまれる\t{context}\t蚊に\tConversion Match\n',
+                                          encoding='utf-8')
+      (tree / m.SCENARIOS).mkdir(parents=True)
+      for scenario in ('session.json', 'editor.json'):
+        (tree / m.SCENARIOS / scenario).write_text('[]')
+      trees.append(tree)
+    out = Path(self.tmp.name) / 'out'
+    m.prepare(type('Args', (), {'trees': f'{trees[0]},{trees[1]}', 'out': str(out),
+                                'no_ajimee': True}))
+    [it] = m.load_items(out)
+    self.assertEqual(it['context'], '別の文、')
 
   def test_romaji(self):
     self.assertEqual(m.romaji_for('にほん'), 'nihonn')
@@ -86,6 +149,18 @@ class VerdictTest(unittest.TestCase):
     rows = self.rows({'oss': False, 'regression': True, 'titiq_heldout': True},
                      {'oss': True, 'regression': True, 'titiq_heldout': True})
     self.assertEqual(m.verdict(rows)[0], 'ADOPT')
+
+  def test_break_after_a_sentence_is_reviewed(self):
+    item_id = 'short_context|よみ|Conversion Expected|読み'
+    items = {item_id: {**item('short_context'), 'id': item_id}}
+    rows = m.compare(items, {'typed_zenz': {item_id: {'ok': True, 'actual': '読み'}}},
+                     {'typed_zenz': {item_id: {'ok': False, 'actual': 'よみ'}}}, {})
+    self.assertEqual(m.verdict(rows)[0], 'REVIEW')
+    # Accepting the phrase alone does not accept it after a sentence.
+    rows = m.compare(items, {'typed_zenz': {item_id: {'ok': True, 'actual': '読み'}}},
+                     {'typed_zenz': {item_id: {'ok': False, 'actual': 'よみ'}}},
+                     {('よみ', '読み'): ('よみ', 'reason')})
+    self.assertEqual(rows[0]['kind'], 'broken')
 
   def test_scenario_break_holds(self):
     rows = m.compare({}, {'scenarios': {'session|x': {'ok': True, 'actual': 'PASS'}}},

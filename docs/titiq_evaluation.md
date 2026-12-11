@@ -43,7 +43,23 @@ on the LiveEditor's side.
 
 The main measure is the `typed` and `typed_zenz` pass rate on short phrases
 (up to 8 kana), because Titiq is mostly used by typing a short phrase and
-committing it at once.
+committing it at once. It is reported twice: the phrases alone, and the same
+phrases typed after a sentence before them (`short_context.tsv`), with Zenz
+on. A short reading alone often has more than one right conversion
+(かにかまれる: 蚊に or かに); in use the text before it settles which, and
+Zenz reads that text. Mozc takes the text before the cursor only as far as
+its history does (`converter/history_reconstructor.cc`: not when it ends in
+kana or punctuation), so with Zenz off the second set measures about what
+the first does.
+
+How to read them: the phrases after a sentence are closer to what a person
+meets; the phrases alone are the guard where nothing comes before the
+reading, and the tables they come from hold a break (HOLD) where the set
+after a sentence only asks for review. A change that does better after a
+sentence but breaks a phrase alone is held all the same. The sentences were
+written knowing the answer and lean toward it, so the set measures a change
+by the difference between two revisions, not by its rate, and it cannot show
+a change that trusts the text before too much.
 
 The items:
 
@@ -53,6 +69,16 @@ The items:
 - `titiq.tsv`: misconversions met while using Titiq.
 - `titiq_heldout.tsv`: the same, held out. The report shows only counts for
   them, so that no change is tuned on them.
+- `tools/titiq_eval/short_context.tsv`: every short phrase of `oss.tsv`,
+  `regression.tsv` and `titiq.tsv` that the romaji table can type, with a
+  sentence before it (reported as the text before the cursor). The sentence
+  is what a person might have typed just before; it holds no Kanji of the
+  expected conversion, no set phrase that only the answer completes, and no
+  definition of the answer. A short phrase added to those tables needs its
+  line here too (the tests check it). A break here is reviewed, not held;
+  the report gives the fixed and broken counts of the set. A line of
+  `accepted.tsv` for a phrase here is named `short_context|<reading>`, apart
+  from the same phrase alone.
 - AJIMEE-Bench (azooKey's benchmark, 200 sentences from the Japanese Wikipedia
   typo dataset, half of them with left context, which is reported as the text
   before the cursor; reported as Acc@1 and MinCER). Its data is CC BY-SA
@@ -86,7 +112,8 @@ tools/titiq_eval/titiq_eval.py add にほんばし 日本橋
 ```
 
 It goes to `titiq.tsv`, or, for one reading in five chosen by its hash, to
-`titiq_heldout.tsv`. Only the reading and the expected conversion are kept:
+`titiq_heldout.tsv`. A short phrase that goes to `titiq.tsv` also needs its
+line in `short_context.tsv`. Only the reading and the expected conversion are kept:
 nothing typed is recorded automatically. A misconversion that depends on
 what was committed before it or on the keys pressed belongs in a scenario
 instead (`docs/titiq_verification.md`).
