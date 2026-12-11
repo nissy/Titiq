@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "renderer/mac/live_reading.h"
 
+#include <utility>
+
 namespace mozc::renderer::mac {
 NSString* const kReadingFocusAttributeName = @"MozcotReadingFocus";
 NSString* const kReadingCorrectionAttributeName = @"MozcotReadingCorrection";
 NSString* const kCorrectionChangeAttributeName = @"MozcotCorrectionChange";
+NSString* const kReadingDividerAttributeName = @"MozcotReadingDivider";
 
 namespace {
 using Segment = commands::Preedit::Segment;
@@ -146,6 +149,25 @@ LiveReading BuildLiveReading(const commands::Output& output) {
     }
     result.text.append(key);
   }
+  return result;
+}
+
+LiveReading BuildConversionReading(const commands::Output& output) {
+  LiveReading result;
+  const bool segmented = output.preedit().segment_size() > 1;
+  std::vector<NSUInteger> starts;
+  NSUInteger units = 0;
+  for (const auto& segment : output.preedit().segment()) {
+    const auto& key = segment.key().empty() ? segment.value() : segment.key();
+    const NSUInteger length = ToNSString(key).length;
+    if (segmented && segment.annotation() == commands::Preedit::Segment::HIGHLIGHT) {
+      result.focus = NSMakeRange(units, length);
+    }
+    if (units != 0 && length != 0) starts.push_back(units);
+    units += length;
+    result.text.append(key);
+  }
+  if (result.focus.location != NSNotFound) result.boundaries = std::move(starts);
   return result;
 }
 }  // namespace mozc::renderer::mac

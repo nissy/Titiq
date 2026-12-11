@@ -635,6 +635,24 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       const std::string got = Str(focused);
       Expect(ruby && got == Str(v), at + "reading marks " + Str(v),
              ruby ? got : "no ruby window");
+    } else if (k == "reading_dividers") {
+      // The reading with "|" where a line divides two segments: "" when the
+      // reading is not divided.
+      NSMutableString *divided = [NSMutableString string];
+      __block NSUInteger lines = 0;
+      [ruby_text enumerateAttribute:mozc::renderer::mac::kReadingDividerAttributeName
+                            inRange:NSMakeRange(0, ruby_text.length)
+                            options:0
+                         usingBlock:^(id color, NSRange range, BOOL *) {
+                           if (color) {
+                             [divided appendString:@"|"];
+                             ++lines;
+                           }
+                           [divided appendString:[ruby_text.string substringWithRange:range]];
+                         }];
+      const std::string got = lines ? Str(divided) : "";
+      Expect(ruby && got == Str(v), at + "reading divided as " + Str(v),
+             ruby ? got : "no ruby window");
     } else if (k == "list") {
       // The list under the reading (suggestions, or candidates being chosen).
       const bool shown = ViewShown(look::kCandidateView);

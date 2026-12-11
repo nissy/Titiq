@@ -785,5 +785,30 @@
       {"key": "Shift+Enter"}, {"wait": 1},
       {"check": {"text_suffix": "会議"}, "label": "Shift+Enter commits 会議"}
     ]
+  },
+  {
+    "name": "ruby_segment_dividers",
+    "description": "Choosing candidates with more than one segment: thin lines divide the segments of the reading, with live conversion and without, light and dark. The reading while typing and the predictions (Tab) stay one piece.",
+    "config": {"suggest": true},
+    "variants": {
+      "live_light": {"live_conversion": true, "dark": false},
+      "live_dark": {"live_conversion": true, "dark": true},
+      "plain_light": {"live_conversion": false, "dark": false},
+      "plain_dark": {"live_conversion": false, "dark": true}
+    },
+    "steps": [
+      {"type": "kotoshihajimetenokoukaihabujiniseikoushitasoudesu"}, {"wait": 1},
+      {"check": {"reading_dividers": ""}, "label": "not divided while typing"},
+      {"key": "Space"}, {"key": "Left", "repeat": 3},
+      {"check": {"reading_dividers": "ことし|はじめての|こうかいは|ぶじに|せいこうしたそうです", "reading_focus": "こうかいは"}, "label": "long reading divided"},
+      {"capture": "long"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "kaijounofuinki"}, {"wait": 1}, {"key": "Space"},
+      {"check": {"reading_dividers": "かいじょうの|ふいんき", "reading_focus": "かいじょうの"}, "label": "short reading divided"},
+      {"capture": "short"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "kaijounofuinki"}, {"wait": 1}, {"key": "Tab"},
+      {"check": {"reading_dividers": "", "reading_focus": ""}, "label": "predictions are one piece"}
+    ]
   }
 ]

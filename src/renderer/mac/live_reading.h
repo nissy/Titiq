@@ -18,6 +18,10 @@ struct LiveReading {
   // selected candidate and the rest of the reading is dimmed. NSNotFound when
   // the reading is one piece.
   NSRange focus = NSMakeRange(NSNotFound, 0);
+  // Where one segment's reading ends and the next one's starts (UTF-16
+  // offsets, ascending), drawn as thin lines. Only with |focus|: the reading
+  // is split only while its segments are being converted.
+  std::vector<NSUInteger> boundaries;
   // The line that names the correction: its kind, a space and the corrected
   // reading of the word ("もしかして ふんいき"); the kana the correction
   // changed carry kCorrectionChangeAttributeName. nil without a correction.
@@ -36,9 +40,17 @@ extern NSString* const kReadingFocusAttributeName;
 // of the rounded band drawn behind them.
 extern NSString* const kReadingCorrectionAttributeName;
 
+// Marks the first character of a segment's reading that has a segment before
+// it: a thin line is drawn in the gap before it. The value is the line's color.
+extern NSString* const kReadingDividerAttributeName;
+
 // Native live conversion is materialized with the caret at the end. An
 // earlier corrected segment stays highlighted but no longer owns the popover.
 const commands::Preedit::Segment* ActiveLiveCorrection(const commands::Output& output);
 LiveReading BuildLiveReading(const commands::Output& output);
+// The reading of the whole composition, one segment after another. With more
+// than one segment and one being converted (HIGHLIGHT), it is the focus and
+// the boundaries between the segments are set.
+LiveReading BuildConversionReading(const commands::Output& output);
 }  // namespace mozc::renderer::mac
 #endif  // MOZC_RENDERER_MAC_LIVE_READING_H_
