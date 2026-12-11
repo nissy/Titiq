@@ -54,6 +54,11 @@ bool IsPassiveSuggestionEchoingComposition(const commands::Output& output) {
   return !composition.empty() && window.candidate(0).value() == composition;
 }
 
+bool ShowsPanelWhileTyping(bool live, bool reading_alone, bool has_suggestions,
+                           bool has_correction) {
+  return (live && reading_alone) || has_suggestions || has_correction;
+}
+
 std::optional<PassiveSuggestionCandidateIdentity>
 GetPassiveSuggestionCandidateIdentity(
     const commands::CandidateWindow& candidate_window,

@@ -30,9 +30,11 @@ struct PanelPreview: NSViewRepresentable {
     @Environment(\.colorScheme) private var scheme
 
     init(store: SettingsStore) {
+        // Every setting that changes what the panel shows in the examples.
         let keys = [PanelAppearance.theme, PanelAppearance.fontSize, PanelAppearance.font, "use_live_conversion",
-                    "use_zenz_live_correction", "use_spelling_correction", "selection_shortcut",
-                    "use_history_suggest", "use_dictionary_suggest", "use_realtime_conversion"]
+                    "show_reading_only_panel", "use_spelling_correction", "selection_shortcut",
+                    "use_history_suggest", "use_dictionary_suggest", "use_realtime_conversion",
+                    "suggestions_size"]
         values = store.values.filter { keys.contains($0.key) }
     }
 

@@ -53,6 +53,16 @@ bool IsPassiveSuggestionCandidateWindow(
 // the mouse pick them by.
 bool IsPassiveSuggestionEchoingComposition(const commands::Output& output);
 
+// Whether the input panel opens while typing (choosing candidates always
+// opens it). |live|: live conversion shows the text converted, so the
+// reading tells something; without it the composition is the kana and the
+// reading alone never opens the panel. |reading_alone|: the setting to open
+// it for the reading alone (config show_reading_only_panel). The suggestions
+// (a list worth showing) and the correction line open it either way. The
+// settings preview decides by this too, so that it shows what the IME does.
+bool ShowsPanelWhileTyping(bool live, bool reading_alone, bool has_suggestions,
+                           bool has_correction);
+
 std::optional<PassiveSuggestionCandidateIdentity>
 GetPassiveSuggestionCandidateIdentity(
     const commands::CandidateWindow& candidate_window,

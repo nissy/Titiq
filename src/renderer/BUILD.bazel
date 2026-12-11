@@ -404,6 +404,7 @@ mozc_cc_library(
     srcs = ["mac/mac_candidate_interaction.cc"],
     hdrs = ["mac/mac_candidate_interaction.h"],
     target_compatible_with = ["@platforms//os:macos"],
+    visibility = ["//mac/settings:__pkg__"],
     deps = [
         "//protocol:candidate_window_cc_proto",
         "//protocol:commands_cc_proto",

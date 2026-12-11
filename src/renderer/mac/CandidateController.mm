@@ -228,8 +228,8 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     const LiveReading reading = BuildLiveReading(command_.output());
     // Without the reading alone, it comes only with a suggestion or a
     // correction (see ShowPanel).
-    if ((ruby_style.reading_alone || has_passive_suggestion ||
-         (reading.detail && command_.has_correction_rectangle())) &&
+    if (ShowsPanelWhileTyping(/*live=*/true, ruby_style.reading_alone, has_passive_suggestion,
+                              reading.detail && command_.has_correction_rectangle()) &&
         ruby_window_->Update(reading, ruby_style) &&
         AlignRubyWindow(ruby_avoid_rect)) {
       ruby_window_->Show();
@@ -279,7 +279,7 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
         RendererStyleHandler::GetRubyWindowStyle();
     ruby_window_->ClearPanel();
     // Nothing comes with the reading before live conversion starts.
-    if (ruby_style.reading_alone &&
+    if (ShowsPanelWhileTyping(/*live=*/true, ruby_style.reading_alone, false, false) &&
         ruby_window_->Update(BuildLiveReading(command_.output()), ruby_style) &&
         AlignRubyWindow(nullptr)) {
       ruby_window_->Show();
@@ -508,8 +508,8 @@ bool CandidateController::ShowPanel(bool with_suggestions, bool conversion) {
   // reading then comes only with the suggestions or the correction line.
   // Choosing candidates keeps it.
   const bool live = output.live_conversion() || output.pre_live_conversion_reading();
-  if (!conversion && !(live && ruby_style.reading_alone) && !has_passive_suggestion &&
-      detail == nil) {
+  if (!conversion &&
+      !ShowsPanelWhileTyping(live, ruby_style.reading_alone, has_passive_suggestion, detail != nil)) {
     ruby_window_->ClearPanel();
     ruby_window_->Hide();
     candidate_window_->Hide();
