@@ -1724,6 +1724,8 @@ bool Session::SendCommand(commands::Command* command) {
   if (context_->state() != ImeContext::CONVERSION) {
     zenz_space_fix_.reset();
     live_conversion_active_ = false;
+    conversion_from_live_ = false;
+    convert_next_opens_shown_ = false;
     // Space with live conversion off waits for Zenz in the composition.
     if (!(pending_zenz_live_.space &&
           context_->state() == ImeContext::COMPOSITION)) {
@@ -1952,6 +1954,8 @@ bool Session::SendKey(commands::Command* command) {
   if (context_->state() != ImeContext::CONVERSION) {
     zenz_space_fix_.reset();
     live_conversion_active_ = false;
+    conversion_from_live_ = false;
+    convert_next_opens_shown_ = false;
     // Space with live conversion off waits for Zenz in the composition.
     if (!(pending_zenz_live_.space &&
           context_->state() == ImeContext::COMPOSITION)) {
@@ -2701,6 +2705,9 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
   const bool live_keymap_active = live_conversion_active_ &&
       context_->GetConfig().use_live_conversion();
   const bool zenz_visible = HasVisibleZenzLiveCorrection();
+  // Set by the last key only: any other key ends it (see below).
+  const bool convert_next_opens_shown = convert_next_opens_shown_;
+  convert_next_opens_shown_ = false;
   bool specialized_override = false;
   bool result = false;
   if (is_prediction) {
@@ -2839,6 +2846,22 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
       " mode=", input_key.has_mode() ? static_cast<int>(input_key.mode()) : -1,
       " input_style=", static_cast<int>(input_key.input_style())));
 
+  // A conversion that live conversion started, on a segment that a key such
+  // as ← or → moved to (or Shift+← → resized, or that is left after the
+  // first segment was committed): the text shown there was never chosen, as
+  // while typing.  Space or ↓ opens its candidates with that text chosen; the
+  // next ones go down the list (see the Space of live conversion below).
+  if (convert_next_opens_shown && !live_conversion_active_ &&
+      key_command == keymap::ConversionState::CONVERT_NEXT &&
+      command_sequence.size() == 1 && !is_prediction &&
+      context_->state() == ImeContext::CONVERSION &&
+      !context_->converter().IsCandidateListVisible()) {
+    command->mutable_output()->set_consumed(true);
+    context_->mutable_converter()->SetCandidateListVisible(true);
+    Output(command);
+    return true;
+  }
+
   // Explicit user-selected return to the baseline. Handle before the
   // generic live-conversion promotion clears the visible Zenz snapshot.
   // Ordinary Conversion is preserved if the command is not applicable.
@@ -2912,6 +2935,7 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
       command->mutable_output()->set_consumed(true);
       ClearZenzLiveCorrectionState();
       live_conversion_active_ = false;
+      conversion_from_live_ = true;
       context_->mutable_converter()->SetCandidateListVisible(true);
       Output(command);
       return true;
@@ -2982,11 +3006,38 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
         ClearZenzLiveCorrectionState();
       }
       live_conversion_active_ = false;
+      conversion_from_live_ = true;
       context_->mutable_converter()->SetCandidateListVisible(true);
     }
   }
 
-  return ExecuteCommandSequence(command_sequence, command);
+  const bool executed = ExecuteCommandSequence(command_sequence, command);
+  convert_next_opens_shown_ =
+      conversion_from_live_ && command_sequence.size() == 1 &&
+      KeepsShownForConvertNext(key_command) &&
+      context_->state() == ImeContext::CONVERSION &&
+      !context_->converter().IsCandidateListVisible();
+  return executed;
+}
+
+bool Session::KeepsShownForConvertNext(
+    const keymap::ConversionState::Commands key_command) {
+  switch (key_command) {
+    // Moving to another segment shows no other text.
+    case keymap::ConversionState::SEGMENT_FOCUS_LEFT:
+    case keymap::ConversionState::SEGMENT_FOCUS_RIGHT:
+    case keymap::ConversionState::SEGMENT_FOCUS_FIRST:
+    case keymap::ConversionState::SEGMENT_FOCUS_LAST:
+    // A segment made longer or shorter shows its first candidate, and the
+    // first segment committed leaves the rest as they were shown: nobody
+    // chose those either.
+    case keymap::ConversionState::SEGMENT_WIDTH_EXPAND:
+    case keymap::ConversionState::SEGMENT_WIDTH_SHRINK:
+    case keymap::ConversionState::COMMIT_SEGMENT:
+      return true;
+    default:
+      return false;
+  }
 }
 
 void Session::UpdatePreferences(commands::Command* command) {
@@ -4253,6 +4304,8 @@ bool Session::MaybeStartLiveConversionInternal(
   // Preserve the composer input mode and chunk continuity for further typing.
   context_->set_state(ImeContext::CONVERSION);
   live_conversion_active_ = true;
+  conversion_from_live_ = false;
+  convert_next_opens_shown_ = false;
 
   // Keep the candidate list visible internally so that the Windows renderer is
   // updated.
@@ -7758,6 +7811,7 @@ void Session::PromoteLiveConversionForConversionCommand() {
   PromoteVisibleZenzFixToConversion();
   ClearZenzLiveCorrectionState();
   live_conversion_active_ = false;
+  conversion_from_live_ = true;
   context_->mutable_converter()->SetCandidateListVisible(true);
 }
 

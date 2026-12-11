@@ -197,6 +197,48 @@
     ]
   },
   {
+    "name": "live_segment_move_space_keeps_shown",
+    "description": "Live conversion: after \u2192 (or \u2190, Home, End) moves to a segment, the first Space opens its list with the text on screen chosen; the next one moves to the second candidate.",
+    "variants": {"msime": {"keymap": "MSIME"}, "macos": {"keymap": "MACOS"}},
+    "steps": [
+      {"type": "toukyoutofutyuusikoremasa"},
+      {"check": {"marked": "東京都府中市是政"}, "label": "typing"},
+      {"key": "Right"},
+      {"check": {"marked": "東京都府中市是政"}, "label": "\u2192: the text unchanged"},
+      {"key": "Space"},
+      {"check": {"focused_index": 0, "marked": "東京都府中市是政"}, "label": "Space: the text on screen chosen"},
+      {"key": "Space"},
+      {"check": {"focused_index": 1}, "label": "Space again: the second"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "toukyoutofutyuusikoremasa"},
+      {"key": "Home"},
+      {"key": "Space"},
+      {"check": {"focused_index": 0, "marked": "東京都府中市是政"}, "label": "Home, Space: the text on screen chosen"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "toukyoutofutyuusikoremasa"},
+      {"key": "Shift+Left"},
+      {"check": {"marked": "東京と府中市是政"}, "label": "Shift+\u2190: the shorter segment's first candidate"},
+      {"key": "Space"},
+      {"check": {"focused_index": 0, "marked": "東京と府中市是政"}, "label": "Space after Shift+\u2190: the text on screen chosen"},
+      {"key": "Space"},
+      {"check": {"focused_index": 1}, "label": "Space again: the second"}
+    ]
+  },
+  {
+    "name": "live_commit_first_segment_space_keeps_shown",
+    "description": "Live conversion, MS-IME keymap: after Ctrl+\u2193 commits the first segment, the first Space opens the list of the rest with the text on screen chosen.",
+    "config": {"keymap": "MSIME"},
+    "steps": [
+      {"type": "toukyoutofutyuusikoremasa"},
+      {"key": "Ctrl+Down"},
+      {"check": {"committed": "東京都", "marked": "府中市是政"}, "label": "Ctrl+\u2193: the first segment committed"},
+      {"key": "Space"},
+      {"check": {"focused_index": 0, "marked": "府中市是政"}, "label": "Space: the text on screen chosen"},
+      {"key": "Space"},
+      {"check": {"focused_index": 1}, "label": "Space again: the second"}
+    ]
+  },
+  {
     "name": "kotoeri_keymap_unchanged",
     "description": "The Kotoeri keymap keeps its own Down (predictions) and Delete (back to the reading) during conversion.",
     "config": {"keymap": "KOTOERI", "live_conversion": false},

@@ -329,6 +329,14 @@ class Session {
   // composition instead of committing the conversion.
   bool live_conversion_active_ = false;
 
+  // True while the CONVERSION state is one that live conversion started and
+  // a key made an ordinary conversion (Space, the arrows).
+  bool conversion_from_live_ = false;
+  // Set by a key that moved to, resized or left a segment of such a
+  // conversion with its list closed (see KeepsShownForConvertNext): the next Space or ↓ opens the
+  // list with the text shown chosen.  Any other key ends it.
+  bool convert_next_opens_shown_ = false;
+
   // Passive suggestion window currently associated with live conversion output.
   // Zenz callbacks and other re-outputs of live conversion do not regenerate
   // suggestions; this cache keeps the passive suggestion window stable there.
@@ -744,6 +752,10 @@ class Session {
   // segments and candidates works on the checked text.  False when Mozc
   // cannot write the fix (then Mozc's live text, which Zenz checked).
   bool PromoteVisibleZenzFixToConversion();
+  // A conversion key after which the text shown on the focused segment is
+  // still one nobody chose (see convert_next_opens_shown_).
+  static bool KeepsShownForConvertNext(
+      keymap::ConversionState::Commands key_command);
   // A key that commits (a segment, or before a space) while Zenz's fix is
   // shown that Mozc cannot write: the shown text is committed as Enter
   // does, then the space.  False for the other keys.
