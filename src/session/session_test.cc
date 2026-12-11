@@ -1546,7 +1546,9 @@ TEST_F(SessionTest, LiveConversionRecoversAfterTransientSokuonPrefix) {
   EXPECT_PREEDIT("腐って", command);
 }
 
-TEST_F(SessionTest, ShiftEnterCommitsDisplayedSuggestionDuringLiveConversion) {
+// With live conversion, Shift+Enter (bound to commit the first suggestion)
+// commits the text shown, as Enter does: the shown text is the conversion.
+TEST_F(SessionTest, ShiftEnterCommitsShownTextDuringLiveConversion) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
   Session session(engine);
@@ -1593,19 +1595,20 @@ TEST_F(SessionTest, ShiftEnterCommitsDisplayedSuggestionDuringLiveConversion) {
   command.Clear();
   ASSERT_TRUE(SendKey("Shift Enter", &session, &command));
   EXPECT_TRUE(command.output().consumed());
-  EXPECT_RESULT("ありがとう", command);
+  EXPECT_RESULT("亜", command);
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
 }
 
 // A passive suggestion is a user-visible interaction target in both pending
 // and materialized live conversion.  Conversion's fallback Down behavior
 // differs by keymap; the visible suggestion's explicit Down rule must win.
+// The Mac keymaps (KOTOERI, MACOS) have a LiveConversion rule for Down,
+// which wins over both: Down opens the conversion candidates there (see
+// DownDuringLiveConversionOpensConversionCandidates).
 TEST_F(SessionTest, LiveSuggestionDownUsesSuggestionRuleAcrossKeymaps) {
   for (const auto keymap_type : {config::Config::ATOK,
                                  config::Config::MOBILE,
-                                 config::Config::CHROMEOS,
-                                 config::Config::KOTOERI,
-                                 config::Config::MACOS}) {
+                                 config::Config::CHROMEOS}) {
     SCOPED_TRACE(static_cast<int>(keymap_type));
     MockEngine engine;
     std::shared_ptr<MockConverter> converter =
@@ -1668,7 +1671,8 @@ TEST_F(SessionTest, LiveSuggestionDownUsesSuggestionRuleAcrossKeymaps) {
 }
 
 // A generic Conversion binding is a fallback, not an explicit override of
-// the displayed Suggestion interaction target.
+// the displayed Suggestion interaction target.  With live conversion that
+// target's CommitFirstSuggestion commits the text shown.
 TEST_F(SessionTest, VisibleSuggestionOverridesCustomConversionBinding) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
@@ -1714,7 +1718,7 @@ TEST_F(SessionTest, VisibleSuggestionOverridesCustomConversionBinding) {
   command.Clear();
   ASSERT_TRUE(SendKey("Shift Enter", &session, &command));
   EXPECT_TRUE(command.output().consumed());
-  EXPECT_RESULT("ありがとう", command);
+  EXPECT_RESULT("亜", command);
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
 }
 
@@ -1862,7 +1866,7 @@ TEST_F(SessionTest, StaleLiveSuggestionSnapshotCannotCommit) {
 
   EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _)).Times(0);
   command.Clear();
-  ASSERT_TRUE(SendKey("Shift Enter", &session, &command));
+  ASSERT_TRUE(session.CommitFirstSuggestion(&command));
   EXPECT_TRUE(command.output().consumed());
   EXPECT_FALSE(command.output().has_result());
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
@@ -1911,7 +1915,7 @@ TEST_F(SessionTest, UndoAfterLiveSuggestionCommitRestoresComposition) {
   EXPECT_CALL(*converter, FinishConversion(_, _))
       .WillOnce(SetArgPointee<1>(Segments()));
   command.Clear();
-  ASSERT_TRUE(SendKey("Shift Enter", &session, &command));
+  ASSERT_TRUE(session.CommitFirstSuggestion(&command));
   EXPECT_RESULT("ありがとう", command);
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
   Mock::VerifyAndClearExpectations(converter.get());
@@ -1928,7 +1932,8 @@ TEST_F(SessionTest, UndoAfterLiveSuggestionCommitRestoresComposition) {
 
 // The Zenz live-conversion fallback is not an override unless the actual
 // ZenzConversion table has a rule for this key.  The displayed suggestion
-// remains the Shift+Enter interaction target when Zenz is visible.
+// remains the Shift+Enter interaction target when Zenz is visible, which
+// with live conversion commits the text shown (Zenz's fix).
 TEST_F(SessionTest, VisibleZenzDoesNotEraseSuggestionBinding) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
@@ -1969,14 +1974,10 @@ TEST_F(SessionTest, VisibleZenzDoesNotEraseSuggestionBinding) {
   peer.live_conversion_key_() = "あ";
   peer.live_conversion_value_() = "亜";
 
-  EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
-      .WillOnce(Return(true));
-  EXPECT_CALL(*converter, FinishConversion(_, _))
-      .WillOnce(SetArgPointee<1>(Segments()));
   command.Clear();
   ASSERT_TRUE(SendKey("Shift Enter", &session, &command));
   EXPECT_TRUE(command.output().consumed());
-  EXPECT_RESULT("ありがとう", command);
+  EXPECT_RESULT("唖", command);
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
 }
 
@@ -2022,7 +2023,7 @@ TEST_F(SessionTest, FailedLiveSuggestionCommitIsAtomicAndRetryable) {
       .WillOnce(Return(false));
   EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
   command.Clear();
-  ASSERT_TRUE(SendKey("Shift Enter", &session, &command));
+  ASSERT_TRUE(session.CommitFirstSuggestion(&command));
   EXPECT_TRUE(command.output().consumed());
   EXPECT_FALSE(command.output().has_result());
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
@@ -2042,7 +2043,7 @@ TEST_F(SessionTest, FailedLiveSuggestionCommitIsAtomicAndRetryable) {
   EXPECT_CALL(*converter, FinishConversion(_, _))
       .WillOnce(SetArgPointee<1>(Segments()));
   command.Clear();
-  ASSERT_TRUE(SendKey("Shift Enter", &session, &command));
+  ASSERT_TRUE(session.CommitFirstSuggestion(&command));
   EXPECT_RESULT("ありがとう", command);
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
   EXPECT_EQ(peer.undo_contexts_().size(), undo_count + 1);
@@ -2145,7 +2146,7 @@ TEST_F(SessionTest, FailedLiveSuggestionCommitKeepsVisibleZenz) {
       .WillOnce(Return(false));
   EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
   command.Clear();
-  ASSERT_TRUE(SendKey("Shift Enter", &session, &command));
+  ASSERT_TRUE(session.CommitFirstSuggestion(&command));
   EXPECT_TRUE(command.output().consumed());
   EXPECT_FALSE(command.output().has_result());
   EXPECT_TRUE(peer.live_conversion_active_());
@@ -3180,7 +3181,7 @@ TEST_F(SessionTest,
 }
 
 TEST_F(SessionTest,
-       HeldPendingRomanDownFocusesDisplayedSuggestionWithoutPrediction) {
+       HeldPendingRomanTabFocusesDisplayedSuggestionWithoutPrediction) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
 
@@ -3260,8 +3261,10 @@ TEST_F(SessionTest,
       .Times(2)
       .WillRepeatedly(Return(true));
 
+  // Tab goes into the displayed suggestion with live conversion (↓ opens
+  // the conversion candidates); ↓ then moves in it.
   command.Clear();
-  EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::DOWN, &session, &command));
+  EXPECT_TRUE(SendKey("Tab", &session, &command));
 
   EXPECT_TRUE(command.output().consumed());
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
@@ -3734,7 +3737,7 @@ TEST_F(SessionTest, SpaceDuringLiveConversionKeepsNormalCandidateNavigation) {
   EXPECT_PREEDIT("阿", command);
 }
 
-TEST_F(SessionTest, DownDuringLiveConversionFocusesPredictionCandidates) {
+TEST_F(SessionTest, DownDuringLiveConversionOpensConversionCandidates) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
 
@@ -3768,38 +3771,22 @@ TEST_F(SessionTest, DownDuringLiveConversionFocusesPredictionCandidates) {
   ASSERT_TRUE(EnsurePreedit("亜", command));
   Mock::VerifyAndClearExpectations(converter.get());
 
-  Segments prediction_segments;
-  Segment* prediction_segment = prediction_segments.add_segment();
-  prediction_segment->set_key("あ");
-  AddCandidate("あ", "ありがとう", prediction_segment);
-  AddCandidate("あ", "ありがたい", prediction_segment);
-
+  // ↓ opens the conversion candidates, as Space does: predictions are
+  // entered with Tab only.
   EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
-      .Times(1)
-      .WillOnce(DoAll(SetArgPointee<2>(prediction_segments), Return(true)));
-
+      .Times(0);
   command.Clear();
   EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::DOWN, &session, &command));
 
   EXPECT_TRUE(command.output().consumed());
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_FALSE(session_peer.live_conversion_active_());
-  EXPECT_FALSE(command.output().live_conversion());
   ASSERT_TRUE(command.output().has_candidate_window());
-  ASSERT_TRUE(command.output().candidate_window().has_focused_index());
-  EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
-  EXPECT_PREEDIT("ありがとう", command);
-  Mock::VerifyAndClearExpectations(converter.get());
-
-  command.Clear();
-  EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::DOWN, &session, &command));
-
-  EXPECT_TRUE(command.output().consumed());
-  EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
-  ASSERT_TRUE(command.output().has_candidate_window());
+  EXPECT_EQ(command.output().candidate_window().category(),
+            commands::CONVERSION);
   ASSERT_TRUE(command.output().candidate_window().has_focused_index());
   EXPECT_EQ(command.output().candidate_window().focused_index(), 1);
-  EXPECT_PREEDIT("ありがたい", command);
+  EXPECT_PREEDIT("阿", command);
 }
 
 TEST_F(SessionTest, ZenzLiveCorrectionStartsAtOnce) {
@@ -5222,30 +5209,42 @@ TEST_F(SessionTest, ExplicitConversionStillStartsNewComposerInput) {
   EXPECT_TRUE(session.context().composer().is_new_input());
 }
 
+// Shift+letter commits the live conversion shown, as Enter does (and is
+// learned as Enter's is), then types the letter in ASCII.
 TEST_F(SessionTest,
        LiveConversionShiftAsciiCommitsVisibleResultBeforeAsciiInput) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
 
   Session session(engine);
-  SessionTestPeer session_peer(session);
   InitSessionToPrecomposition(&session);
 
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
+  config.set_live_conversion_min_key_length(1);
+  config.set_use_zenz_live_correction(false);
   config.set_shift_key_mode_switch(config::Config::ASCII_INPUT_MODE);
   session.SetConfig(config);
 
+  Segments live_segments;
+  Segment* live_segment = live_segments.add_segment();
+  live_segment->set_key("きょう");
+  AddCandidate("きょう", "今日", live_segment);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(live_segments), Return(true)));
+
   commands::Command command;
-  InsertCharacterChars("kyou", &session, &command);
+  InsertCharacterString("きょう", "kyou", &session, &command);
   ASSERT_EQ(session.context().composer().GetQueryForConversion(), "きょう");
+  ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
+  ASSERT_TRUE(EnsurePreedit("今日", command));
+  Mock::VerifyAndClearExpectations(converter.get());
 
-  session_peer.context_()->set_state(ImeContext::CONVERSION);
-  session_peer.live_conversion_active_() = true;
-  session_peer.live_conversion_key_() = "きょう";
-  session_peer.live_conversion_value_() = "今日";
-
+  EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
+      .WillOnce(Return(true));
+  EXPECT_CALL(*converter, FinishConversion(_, _))
+      .WillOnce(SetArgPointee<1>(Segments()));
   command.Clear();
   ASSERT_TRUE(SendKey("A", &session, &command));
 
@@ -10682,9 +10681,13 @@ TEST_F(SessionTest, DeletingSuggestedCorrectionHidesOnlyTheCorrection) {
     const auto& window = command.output().candidate_window();
     ASSERT_GT(window.candidate_size(), 1);
     ASSERT_EQ(window.candidate(1).value(), "ください");
-    ASSERT_TRUE(SendKey("Down", &session, &command));
-    ASSERT_TRUE(SendKey("Down", &session, &command));
-    ASSERT_EQ(command.output().candidate_window().focused_index(), 1);
+    // Tab goes into the predictions (↓ opens the conversion candidates while
+    // typing with live conversion); ↓ moves to ください there.
+    ASSERT_TRUE(SendKey("Tab", &session, &command));
+    for (int i = 0; i < 10 && GetComposition(command) != "ください"; ++i) {
+      ASSERT_TRUE(SendKey("Down", &session, &command));
+    }
+    ASSERT_EQ(GetComposition(command), "ください");
     ASSERT_TRUE(SendKey("Ctrl Delete", &session, &command));
   }
   Session session(*engine);
@@ -13543,7 +13546,9 @@ TEST_F(SessionTest, Issue1975771) {
   // After select candidate session.status_ should be
   // SessionStatus::CONVERSION.
 
-  SendSpecialKey(commands::KeyEvent::SPACE, &session, &command);
+  // ↓ moves among the predictions (Space would open the conversion
+  // candidates of the prediction chosen).
+  SendSpecialKey(commands::KeyEvent::DOWN, &session, &command);
   EXPECT_TRUE(command.output().has_candidate_window());
   // The second candidate should be selected.
   EXPECT_EQ(command.output().candidate_window().focused_index(), 1);
@@ -16122,6 +16127,8 @@ TEST_F(SessionTest, ExplicitDesktopSuggestionCommitKeepsLearningProvenance) {
 
 // Focusing an explicitly displayed suggestion must not prevent the
 // historical end-of-list transition into the expanded prediction list.
+// ↓ moves on in the list (Space there opens the conversion candidates of the
+// prediction chosen).
 // The transition is intentional: Predict() clears suggestion provenance.
 TEST_F(SessionTest, FocusedSuggestionCanExpandMatchingPrediction) {
   MockEngine engine;
@@ -16166,7 +16173,7 @@ TEST_F(SessionTest, FocusedSuggestionCanExpandMatchingPrediction) {
   EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
       .WillOnce(DoAll(SetArgPointee<2>(expanded), Return(true)));
   command.Clear();
-  ASSERT_TRUE(SendKey("Space", &session, &command));
+  ASSERT_TRUE(SendKey("Down", &session, &command));
   EXPECT_TRUE(command.output().consumed());
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
 }
@@ -16233,7 +16240,7 @@ TEST_F(SessionTest, FocusedSuggestionExpansionSurvivesReplacementEdgeCases) {
         .WillOnce(DoAll(SetArgPointee<2>(replacement),
                         Return(scenario != 3)));
     command.Clear();
-    ASSERT_TRUE(SendKey("Space", &session, &command));
+    ASSERT_TRUE(SendKey("Down", &session, &command));
     EXPECT_TRUE(command.output().consumed());
     EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
     EXPECT_PREEDIT(scenario == 1 ? "阿" : "亜", command);
@@ -23526,8 +23533,9 @@ TEST_F(SentenceEndLearningTest, CommitPastSentenceEndIsLearnedPerSentence) {
 
 // Live conversion on / off × the list shown while typing or not × the key.
 // Space and Enter give the conversion of what was typed, never a sentence
-// predicted from the input history.  (Tab is checked on the real input path
-// by verify's picked_prediction_not_joined, ↓ by history_prediction_down.)
+// predicted from the input history.  (Space, ↓ and Tab by state: see
+// SpaceDownTabByState; on the real input path, verify's
+// picked_prediction_not_joined and history_prediction_down.)
 TEST_F(SentenceEndLearningTest, SpaceAndEnterNeverGiveHistoryPrediction) {
   Commit("yoroshikuonegaishimasu");
   constexpr absl::string_view kPredicted = "よろしくお願いします";
@@ -23670,26 +23678,81 @@ TEST_F(SentenceEndLearningTest, WordIsNotJoinedToItself) {
   }
 }
 
-// ↓ as it works now (how it should is yet to be decided): it goes into the
-// list of predictions with the list shown while typing, and with live
-// conversion on even without the list; only with both off it does not.
-TEST_F(SentenceEndLearningTest, DownByLiveAndList) {
+// State × key: what Space, ↓ and Tab open, live conversion on and off, with
+// the list shown while typing or not.
+//
+//   state                 key    opens
+//   typing, live on       Space  conversion candidates
+//   typing, live on       ↓      conversion candidates (as Space)
+//   typing, live on       Tab    predictions
+//   typing, live off      Space  conversion candidates
+//   typing, live off      ↓      predictions with the list shown, else none
+//   typing, live off      Tab    predictions
+//   prediction chosen     Space  conversion candidates of its reading
+//   prediction chosen     ↓      the next prediction
+//   prediction chosen     Tab    the next prediction
+TEST_F(SentenceEndLearningTest, SpaceDownTabByState) {
   Commit("yoroshikuonegaishimasu");
+  const auto category = [&]() -> std::string {
+    if (!command_.output().has_candidate_window()) return "none";
+    return command_.output().candidate_window().category() ==
+                   commands::PREDICTION
+               ? "prediction"
+               : command_.output().candidate_window().category() ==
+                         commands::CONVERSION
+                     ? "conversion"
+                     : "suggestion";
+  };
   for (const bool live : {false, true}) {
     for (const bool list : {false, true}) {
-      SCOPED_TRACE(absl::StrCat("live=", live, " list=", list));
       config_.set_use_live_conversion(live);
       config_.set_use_history_suggest(list);
       config_.set_use_dictionary_suggest(list);
       config_.set_use_realtime_conversion(list);
-      Session session(*engine_);
-      Start(session, "yoroshiku");
-      ASSERT_TRUE(SendKey("Down", &session, &command_));
-      const bool prediction =
-          command_.output().has_candidate_window() &&
-          command_.output().candidate_window().category() ==
-              commands::PREDICTION;
-      EXPECT_EQ(prediction, list || live);
+      std::string space_shown;
+      for (const absl::string_view key : {"Space", "Down", "Tab"}) {
+        SCOPED_TRACE(absl::StrCat("typing live=", live, " list=", list,
+                                  " key=", key));
+        Session session(*engine_);
+        Start(session, "yoroshiku");
+        ASSERT_TRUE(SendKey(key, &session, &command_));
+        const std::string opened = category();
+        if (key == "Space") {
+          space_shown = GetComposition(command_);
+          EXPECT_NE(opened, "prediction");
+        } else if (key == "Down") {
+          if (live) {
+            EXPECT_NE(opened, "prediction");
+            EXPECT_EQ(GetComposition(command_), space_shown);
+          } else {
+            EXPECT_EQ(opened == "prediction", list);
+          }
+        } else {
+          EXPECT_EQ(opened, "prediction");
+        }
+      }
+      for (const absl::string_view key : {"Space", "Down", "Tab"}) {
+        SCOPED_TRACE(absl::StrCat("prediction live=", live, " list=", list,
+                                  " key=", key));
+        Session session(*engine_);
+        Start(session, "yoroshiku");
+        ASSERT_TRUE(SendKey("Tab", &session, &command_));
+        ASSERT_EQ(category(), "prediction");
+        const std::string chosen = GetComposition(command_);
+        ASSERT_TRUE(SendKey(key, &session, &command_));
+        if (key == "Space") {
+          // As Space on what was typed: the conversion, not a prediction.
+          EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+          EXPECT_NE(category(), "prediction");
+          EXPECT_TRUE(absl::StartsWith(
+              session.context().composer().GetQueryForConversion(),
+              "よろしく"))
+              << session.context().composer().GetQueryForConversion();
+          (void)chosen;
+        } else {
+          EXPECT_EQ(category(), "prediction");
+        }
+      }
     }
   }
   config_.set_use_history_suggest(true);
@@ -23785,6 +23848,123 @@ TEST_F(SentenceEndLearningTest, UnboundKeyKeepsLiveDisplay) {
   EXPECT_EQ(command_.output().result().value(), after);
   config_.set_use_history_suggest(true);
   config_.set_use_dictionary_suggest(true);
+}
+
+// With live conversion, the key that commits the first suggestion
+// (Shift+Enter) commits the text shown, as Enter does.  Without live
+// conversion it still commits the first suggestion.
+TEST_F(SentenceEndLearningTest, ShiftEnterWithLiveCommitsTextShown) {
+  {
+    config_.set_use_live_conversion(true);
+    Session session(*engine_);
+    Start(session, "kaigi");
+    ASSERT_TRUE(command_.output().has_candidate_window());
+    const std::string shown = GetComposition(command_);
+    ASSERT_TRUE(SendKey("Shift Enter", &session, &command_));
+    EXPECT_EQ(command_.output().result().value(), shown);
+  }
+  {
+    config_.set_use_live_conversion(false);
+    Session session(*engine_);
+    Start(session, "kaigi");
+    ASSERT_TRUE(command_.output().has_candidate_window());
+    ASSERT_GT(command_.output().candidate_window().candidate_size(), 0);
+    const std::string first =
+        command_.output().candidate_window().candidate(0).value();
+    ASSERT_TRUE(SendKey("Shift Enter", &session, &command_));
+    EXPECT_EQ(command_.output().result().value(), first);
+  }
+}
+
+// Learned links that lead back to the same text (回 → ぎ → 回ぎ) are not
+// joined into a text repeated (回ぎ回ぎ).
+TEST_F(SentenceEndLearningTest, TextIsNotJoinedToItself) {
+  Commit("kaigi");
+  auto& storage = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  const std::string word = command_.output().result().value();
+  const auto learned = storage.Lookup("かいぎ", word);
+  ASSERT_TRUE(learned);
+  using prediction::UserHistoryStorage;
+  const auto make = [&](absl::string_view key, absl::string_view value,
+                        absl::string_view next_key,
+                        absl::string_view next_value) {
+    UserHistoryStorage::Entry entry = *learned;
+    entry.set_key(std::string(key));
+    entry.set_value(std::string(value));
+    entry.clear_next_entry_fps();
+    if (!next_key.empty()) {
+      entry.add_next_entry_fps(
+          UserHistoryStorage::Fingerprint(next_key, next_value));
+    }
+    storage.Insert(entry);
+  };
+  make("かい", "回", "ぎ", "ぎ");
+  make("ぎ", "ぎ", "かいぎ", "回ぎ");
+  make("かいぎ", "回ぎ", "かいぎ", "回ぎ");
+  for (const absl::string_view key : {"", "Tab"}) {
+    SCOPED_TRACE(key);
+    const std::vector<std::string> offered = Offered("kai", key);
+    for (const std::string& value : offered) {
+      EXPECT_FALSE(absl::StrContains(value, "回ぎ回ぎ"))
+          << absl::StrJoin(offered, " ");
+    }
+  }
+}
+
+// A commit made by the loss of the focus (SUBMIT: a click elsewhere, a
+// switch of apps) is not learned, live conversion on or off.  The text is
+// still committed as shown.
+TEST_F(SentenceEndLearningTest, CommitOnFocusLossIsNotLearned) {
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    engine_->GetModulesForTesting().GetUserHistoryStorage().Clear();
+    config_.set_use_live_conversion(live);
+    Session session(*engine_);
+    Start(session, "kaigi");
+    const std::string shown = GetComposition(command_);
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT, &command_);
+    ASSERT_TRUE(session.SendCommand(&command_));
+    EXPECT_EQ(command_.output().result().value(), shown);
+    size_t entries = 0;
+    engine_->GetModulesForTesting().GetUserHistoryStorage().ForEach(
+        [&](uint64_t, const prediction::UserHistoryStorage::Entry&) {
+          ++entries;
+          return true;
+        });
+    EXPECT_EQ(entries, 0);
+  }
+}
+
+// Commits other than by Enter are learned as Enter's are (live conversion on
+// and off):
+//   Shift+letter, live on   the text shown (Enter's)
+//   "。" then Enter         the text before the punctuation, not with it
+TEST_F(SentenceEndLearningTest, OtherCommitsAreLearnedAsEnters) {
+  auto& storage = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  {
+    SCOPED_TRACE("Shift+letter, live on");
+    storage.Clear();
+    config_.set_use_live_conversion(true);
+    Session session(*engine_);
+    Start(session, "kaigi");
+    const std::string shown = GetComposition(command_);
+    ASSERT_TRUE(SendKey("A", &session, &command_));
+    ASSERT_EQ(command_.output().result().value(), shown);
+    EXPECT_TRUE(Learned("かいぎ", shown));
+  }
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(absl::StrCat("punctuation, live=", live));
+    storage.Clear();
+    config_.set_use_live_conversion(live);
+    Session session(*engine_);
+    Start(session, "kaigi.");
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    const std::string committed = command_.output().result().value();
+    ASSERT_TRUE(absl::EndsWith(committed, "。")) << committed;
+    const std::string word = committed.substr(0, committed.size() - 3);
+    EXPECT_TRUE(Learned("かいぎ", word)) << word;
+    EXPECT_FALSE(Learned("かいぎ。", committed));
+  }
 }
 
 // The Mac commits with no context on a click elsewhere, on a switch of apps

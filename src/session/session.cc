@@ -1441,6 +1441,13 @@ bool Session::SendCommand(commands::Command* command) {
     command->mutable_input()->mutable_context()->set_input_field_type(
         commands::Context::PASSWORD);
   }
+  // SUBMIT is the commit the Mac makes when the text loses the focus (a click
+  // elsewhere, a switch of apps): the user did not choose this text, so it is
+  // not learned, as in a private field.
+  if (command->input().has_command() &&
+      command->input().command().type() == commands::SessionCommand::SUBMIT) {
+    command->mutable_input()->mutable_context()->set_is_private_input(true);
+  }
   UpdateTime();
   UpdatePreferences(command);
   if (!command->input().has_command()) {
@@ -2711,6 +2718,12 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
         (suggestion_sequence.front() == "CommitFirstSuggestion" ||
          suggestion_sequence.front() == "PredictAndConvert")) {
       command_sequence = std::move(suggestion_sequence);
+      // With live conversion the text shown is the conversion, not the
+      // first suggestion: the key that commits the suggestion commits what
+      // is shown, as Enter does.
+      if (command_sequence.front() == "CommitFirstSuggestion") {
+        command_sequence = {"Commit"};
+      }
       result = true;
     }
   }
@@ -2726,6 +2739,17 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
   }
 
   const commands::KeyEvent& input_key = command->input().key();
+
+  // Space on a prediction chosen opens the conversion candidates of its
+  // reading, as Space does on what was typed.  ↓ and Tab still move among the
+  // predictions.
+  if (is_prediction && key_command == keymap::ConversionState::CONVERT_NEXT &&
+      input_key.has_special_key() &&
+      input_key.special_key() == commands::KeyEvent::SPACE &&
+      input_key.modifier_keys_size() == 0 &&
+      ConvertChosenPredictionReading(command)) {
+    return true;
+  }
 
   // The display held for deletion stays while the reading is cut or typed
   // (Backspace, letters).  Another key acts on the live conversion:
@@ -6944,17 +6968,9 @@ bool Session::InsertCharacter(commands::Command* command) {
     } else if (had_visible_zenz_correction) {
       CommitZenzLiveCorrectionResult(command);
     } else if (live_conversion_active_) {
-      const std::string live_key =
-          live_conversion_key_.empty()
-              ? context_->composer().GetQueryForConversion()
-              : live_conversion_key_;
-      const std::string live_value =
-          live_conversion_value_.empty()
-              ? context_->composer().GetStringForSubmission()
-              : live_conversion_value_;
-
-      ClearLiveConversionState();
-      CommitStringDirectly(live_key, live_value, command);
+      // The text shown is committed as Enter commits it, and learned as
+      // Enter's is.
+      Commit(command);
     }
 
     RefreshClientContextAfterCommitForNextInput(*command);
@@ -9253,6 +9269,26 @@ bool Session::ConvertPrevPage(commands::Command* command) {
   context_->mutable_converter()->CandidatePrevPage();
   Output(command);
   return true;
+}
+
+bool Session::ConvertChosenPredictionReading(commands::Command* command) {
+  // In English (ASCII) input, Space stays as it was.
+  const transliteration::TransliterationType input_mode =
+      context_->composer().GetInputMode();
+  if (input_mode == transliteration::HALF_ASCII ||
+      input_mode == transliteration::FULL_ASCII) {
+    return false;
+  }
+  const std::string key = context_->converter().GetSelectedPredictionKey();
+  if (key.empty()) {
+    return false;
+  }
+  ClearLiveConversionState();
+  context_->mutable_converter()->Cancel();
+  SetSessionState(ImeContext::COMPOSITION, context_.get());
+  context_->mutable_composer()->EditErase();
+  context_->mutable_composer()->InsertCharacterPreedit(key);
+  return Convert(command);
 }
 
 bool Session::ConvertCancel(commands::Command* command) {

@@ -739,7 +739,7 @@
   },
   {
     "name": "history_prediction_down",
-    "description": "↓ while typing, as it works now (how it should is yet to be decided). With the list shown while typing, ↓ goes into the list of predictions with the learned one first, live conversion off and on.",
+    "description": "↓ while typing. Live conversion off, with the list shown while typing: ↓ goes into the list of predictions with the learned one first. Live conversion on: ↓ opens the conversion candidates, as Space does; predictions are entered with Tab only.",
     "config": {"suggest": true, "live_conversion": false},
     "steps": [
       {"type": "yoroshikuonegaishimasu"}, {"wait": 1}, {"key": "Enter"},
@@ -751,8 +751,39 @@
       {"config": {"live_conversion": true}},
       {"type": "yoroshiku"}, {"wait": 1}, {"capture": "typing_live_on"},
       {"key": "Down"}, {"wait": 1}, {"capture": "down_live_on"},
-      {"check": {"marked": "よろしくおねがいします"}, "label": "live on: ↓ goes into the predictions"},
+      {"check": {"never_marked": "よろしくおねがいします"}, "label": "live on: ↓ opens the conversion candidates, not the predictions"},
       {"key": "Escape", "repeat": 3}
+    ]
+  },
+  {
+    "name": "space_on_prediction_chosen",
+    "description": "Space on a prediction chosen with Tab opens the conversion candidates of its reading (よろしくおねがいします → よろしくお願いします), not the next prediction. Live conversion off and on.",
+    "config": {"suggest": true, "live_conversion": false},
+    "steps": [
+      {"type": "yoroshikuonegaishimasu"}, {"wait": 1}, {"key": "Enter"},
+      {"key": "Enter"},
+      {"type": "yoro"}, {"wait": 1}, {"key": "Tab"},
+      {"check": {"marked": "よろしくおねがいします"}, "label": "live off: Tab chooses the prediction"},
+      {"key": "Space"}, {"wait": 1}, {"capture": "space_live_off"},
+      {"check": {"marked": "よろしくお願いします"}, "label": "live off: Space converts its reading"},
+      {"key": "Escape", "repeat": 3},
+      {"config": {"live_conversion": true}},
+      {"type": "yoro"}, {"wait": 1}, {"key": "Tab"},
+      {"check": {"marked": "よろしくおねがいします"}, "label": "live on: Tab chooses the prediction"},
+      {"key": "Space"}, {"wait": 1}, {"capture": "space_live_on"},
+      {"check": {"marked": "よろしくお願いします"}, "label": "live on: Space converts its reading"},
+      {"key": "Escape", "repeat": 3}
+    ]
+  },
+  {
+    "name": "shift_enter_live_commits_shown",
+    "description": "With live conversion and the list of suggestions shown, Shift+Enter commits the text shown, as Enter does, not the first suggestion.",
+    "config": {"suggest": true, "live_conversion": true},
+    "steps": [
+      {"type": "kaigi"}, {"wait": 1}, {"capture": "typing"},
+      {"check": {"marked": "会議"}, "label": "the live conversion shows 会議"},
+      {"key": "Shift+Enter"}, {"wait": 1},
+      {"check": {"text_suffix": "会議"}, "label": "Shift+Enter commits 会議"}
     ]
   }
 ]

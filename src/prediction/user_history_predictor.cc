@@ -951,6 +951,8 @@ bool UserHistoryPredictor::GetKeyValueForExactAndRightPrefixMatch(
   DCHECK(current_entry);
   absl::flat_hash_set<std::pair<absl::string_view, absl::string_view>> seen;
   seen.emplace(current_entry->key(), current_entry->value());
+  // The lengths of `value` where one entry ends and the next starts.
+  std::vector<size_t> boundaries = {value.size()};
   // Until target entry gets longer than request_key.
   while (key.size() <= request_key.size()) {
     if (prefer_exact_match && key.size() == request_key.size()) {
@@ -1018,8 +1020,17 @@ bool UserHistoryPredictor::GetKeyValueForExactAndRightPrefixMatch(
       break;
     }
 
+    // Text joined to itself is no phrase: 回 → ぎ → 回ぎ would give 回ぎ回ぎ.
+    if (const size_t joined = value.size() + next_entry->value().size();
+        joined % 2 == 0 && absl::c_linear_search(boundaries, joined / 2) &&
+        absl::string_view(value).substr(0, joined / 2) ==
+            absl::StrCat(value, next_entry->value()).substr(joined / 2)) {
+      break;
+    }
+
     absl::StrAppend(&key, next_entry->key());
     absl::StrAppend(&value, next_entry->value());
+    boundaries.push_back(value.size());
     AppendInnerBoundary(request, inner_segment_boundary_builder, *next_entry);
     current_entry = next_entry;
     result_last_entry = next_entry;
@@ -1457,7 +1468,9 @@ bool UserHistoryPredictor::LookupEntry(
         abs(static_cast<int32_t>(next_entry->last_access_time() -
                                  last_entry->last_access_time())) <= 10 &&
         !StartsWithPunctuation(next_entry->value()) &&
-        IsContentWord(next_entry->value())) {
+        IsContentWord(next_entry->value()) &&
+        // Text joined to itself is no phrase (回ぎ回ぎ).
+        result->value() != next_entry->value()) {
       converter::InnerSegmentBoundaryBuilder inner_segment_boundary_builder;
       AppendInnerBoundary(request, inner_segment_boundary_builder, *result);
       AppendInnerBoundary(request, inner_segment_boundary_builder, *next_entry);
@@ -2117,13 +2130,48 @@ void UserHistoryPredictor::Insert(
 
   // Do not remember text that ends with a punctuation.
   // This case happens when user type "よろしく。" or "hello," directly via
-  // composer.
+  // composer.  The text before the punctuation is remembered instead, as if
+  // committed by itself (かいぎ for かいぎ。), when the reading ends with the
+  // same punctuation.
   if (StartsWithValidLetter(value) && EndsWithPunctuation(value)) {
-    return;
+    bool stripped = true;
+    while (stripped && EndsWithPunctuation(value)) {
+      stripped = false;
+      for (const absl::string_view mark : kPunctuations) {
+        if (absl::EndsWith(value, mark) && absl::EndsWith(key, mark)) {
+          value.remove_suffix(mark.size());
+          key.remove_suffix(mark.size());
+          stripped = true;
+          break;
+        }
+      }
+    }
+    if (EndsWithPunctuation(value) || key.empty() || value.empty() ||
+        !StartsWithValidLetter(value)) {
+      return;
+    }
+    // The boundaries were of the text with the punctuation, and what follows
+    // a punctuation does not continue the text before it.
+    inner_segment_boundary = {};
+    next_fps = {};
   }
 
   // Okay ready to insert.
   const uint64_t fp = UserHistoryStorage::Fingerprint(key, value);
+
+  // One commit learns a text once (the text before a punctuation can also be
+  // a word of the same commit): the first record keeps what Revert restores.
+  for (const auto& [unused_key_begin, unused_value_begin, reverted] :
+       revert_entries.entries) {
+    if (reverted.key() == key && reverted.value() == value) {
+      if (EntrySnapshot entry = storage_.MutableLookup(key, value)) {
+        for (const auto next_fp : next_fps) {
+          InsertNextEntry(next_fp, *entry);
+        }
+      }
+      return;
+    }
+  }
 
   const bool has_fp = storage_.Contains(fp);
   EntrySnapshot entry = storage_.Insert(fp);

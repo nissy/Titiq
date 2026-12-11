@@ -89,16 +89,16 @@
   },
   {
     "name": "typo_offered_as_suggestion",
-    "description": "While typing, a guessed correction is the second suggestion. Picking it there twice makes it the conversion itself.",
+    "description": "While typing, a guessed correction is the second suggestion. Picking it there twice (Tab, then ↓) makes it the conversion itself.",
     "config": {"suggest": true},
     "steps": [
       {"type": "kudasia"},
       {"check": {"marked": "下しあ", "second_candidate": "ください", "correction": []}, "label": "offered as suggestion"},
-      {"key": "Down"}, {"key": "Down"},
+      {"key": "Tab"}, {"key": "Down"},
       {"check": {"focused": "ください"}, "label": "focused in suggestions"},
       {"key": "Enter"},
       {"check": {"committed": "ください"}, "label": "picked"},
-      {"type": "kudasia"}, {"key": "Down"}, {"key": "Down"}, {"key": "Enter"},
+      {"type": "kudasia"}, {"key": "Tab"}, {"key": "Down"}, {"key": "Enter"},
       {"type": "kudasia"},
       {"check": {"marked": "ください", "correction": ["TYPING_CORRECTION"]}, "label": "first by itself"}
     ]
@@ -109,7 +109,7 @@
     "config": {"suggest": true},
     "steps": [
       {"type": "kudasia"},
-      {"key": "Down"}, {"key": "Down"},
+      {"key": "Tab"}, {"key": "Down"},
       {"check": {"focused": "ください"}, "label": "focused in suggestions"},
       {"key": "Ctrl+Delete"},
       {"key": "Escape", "repeat": 3},
