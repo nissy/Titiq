@@ -4,11 +4,13 @@ import SwiftUI
 
 /// The key settings to choose from, with their Config.SessionKeymap numbers.
 /// モバイル (4) and ChromeOS (5) are for other devices: they are shown only
-/// while one of them is the saved choice, so that choice is still shown as it is.
-func keymapChoices(selected: Int) -> [(tag: Int, title: String)] {
+/// while one of them is the saved or the chosen one, so that choice is still
+/// shown as it is, and can be chosen again before saving.
+func keymapChoices(saved: Int, selected: Int) -> [(tag: Int, title: String)] {
     let choices = [(0, "カスタム"), (1, "ATOK"), (2, "MS-IME"), (3, "ことえり"), (4, "モバイル"),
                    (5, "ChromeOS"), (6, "macOS")]
-    return choices.filter { ![4, 5].contains($0.0) || $0.0 == selected }.map { (tag: $0.0, title: $0.1) }
+    return choices.filter { ![4, 5].contains($0.0) || $0.0 == saved || $0.0 == selected }
+        .map { (tag: $0.0, title: $0.1) }
 }
 
 /// How keys become characters.
@@ -21,10 +23,11 @@ extension SettingsView {
             Divider()
             SettingRow("キー設定の選択") {
                 let preset = store.number("session_keymap")
+                let choices = keymapChoices(saved: store.baselineNumber("session_keymap"), selected: preset)
                 Picker("キー設定の選択", selection: Binding<Int>(get: {
                     preset < 0 ? 3 : preset
                 }, set: store.selectKeymap)) {
-                    ForEach(keymapChoices(selected: preset), id: \.tag) { Text($0.title).tag($0.tag) }
+                    ForEach(choices, id: \.tag) { Text($0.title).tag($0.tag) }
                 }.labelsHidden().fixedSize()
                 Button("編集…") { editor = .keys }.accessibilityLabel("キー設定を編集")
             }

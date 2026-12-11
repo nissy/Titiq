@@ -62,12 +62,14 @@ extension SettingsDialogParityTest {
     }
 
     func testKeymapChoicesShowOtherDevicesOnlyWhenSaved() {
-        let titles = { (saved: Int) in keymapChoices(selected: saved).map(\.title) }
+        let titles = { (saved: Int) in keymapChoices(saved: saved, selected: saved).map(\.title) }
         XCTAssertEqual(titles(1), ["カスタム", "ATOK", "MS-IME", "ことえり", "macOS"])
         XCTAssertEqual(titles(-1), titles(1))
         XCTAssertEqual(titles(4), ["カスタム", "ATOK", "MS-IME", "ことえり", "モバイル", "macOS"])
         XCTAssertEqual(titles(5), ["カスタム", "ATOK", "MS-IME", "ことえり", "ChromeOS", "macOS"])
-        XCTAssertEqual(keymapChoices(selected: 6).map(\.tag), [0, 1, 2, 3, 6])
+        XCTAssertEqual(keymapChoices(saved: 6, selected: 6).map(\.tag), [0, 1, 2, 3, 6])
+        // A saved モバイル can be chosen again after choosing another before saving.
+        XCTAssertEqual(keymapChoices(saved: 4, selected: 1).map(\.tag), [0, 1, 2, 3, 4, 6])
     }
 
     func testQt18InvalidPersonalRomanPresetLeavesSelectionAndTableIntact() throws {
