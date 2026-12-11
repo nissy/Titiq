@@ -319,5 +319,76 @@
       {"key": "Enter"},
       {"check": {"committed": "２０２６年"}, "label": "full-width committed when chosen"}
     ]
+  },
+  {
+    "name": "reading_kana_on_first_page",
+    "description": "Space's list: the reading's hiragana and katakana are on the first page; one already there stays where it is, the other comes last on the page. Live conversion on, the first Space opens the list; off, the second.",
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "config": {"keymap": "MACOS"},
+    "steps": [
+      {"type": "tamasinn"},
+      {"key": "Space"},
+      {"key": "Space"},
+      {"check": {"candidates_start": ["他マシン", "多マシン", "他麻疹", "他麻しん", "タマシン", "多麻疹", "多麻しん", "玉神", "たましん"]}, "label": "たましん 9th, タマシン stays 5th"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "toukyou"},
+      {"key": "Space"},
+      {"key": "Space"},
+      {"check": {"candidate_at": {"2": "トウキョウ", "8": "とうきょう"}}, "label": "とうきょう 9th, トウキョウ stays 3rd"}
+    ]
+  },
+  {
+    "name": "character_kind_key_while_typing_live",
+    "description": "Live conversion, typing: Ctrl+J and F6 turn the last segment (the word just typed) to hiragana, F7 to katakana; the other segments keep the text shown. After Space, the segment chosen (the commit, last, teaches たましん). Nothing is committed: Enter commits all, Esc returns to the reading.",
+    "config": {"keymap": "MACOS", "live_conversion": true},
+    "steps": [
+      {"type": "kyouhatamasinn"},
+      {"check": {"marked": "今日は他マシン"}, "label": "typed"},
+      {"key": "Space"},
+      {"key": "F6"},
+      {"check": {"marked": "きょうは他マシン"}, "label": "after Space: the segment chosen"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "kyouhatamasinn"},
+      {"key": "F6"},
+      {"check": {"marked": "今日はたましん", "committed": ""}, "label": "F6: the last segment, nothing committed"},
+      {"key": "Escape"},
+      {"check": {"marked": "きょうはたましん"}, "label": "Esc: the reading"},
+      {"key": "Escape", "repeat": 2},
+      {"type": "kyouhatamasinn"},
+      {"key": "F7"},
+      {"check": {"marked": "今日はタマシン"}, "label": "F7: the last segment"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "kyouhatamasinn"},
+      {"key": "Ctrl+j"},
+      {"check": {"marked": "今日はたましん"}, "label": "Ctrl+J: the last segment"},
+      {"key": "Enter"},
+      {"check": {"committed": "今日はたましん"}, "label": "Enter commits all"}
+    ]
+  },
+  {
+    "name": "character_kind_key_while_typing_without_live",
+    "description": "Without live conversion, typing: Ctrl+K works on the whole reading, as before.",
+    "config": {"keymap": "MACOS", "live_conversion": false},
+    "steps": [
+      {"type": "kyouhatamasinn"},
+      {"key": "Ctrl+k"},
+      {"check": {"marked": "キョウハタマシン"}, "label": "Ctrl+K: the whole reading"}
+    ]
+  },
+  {
+    "name": "space_on_chosen_prediction",
+    "description": "tamas, Tab, Space: the list of the prediction's reading opens with the first candidate chosen, live conversion on too; Esc returns to what was typed, the pending letter included, and Enter commits it.",
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "config": {"keymap": "MACOS", "suggest": true},
+    "steps": [
+      {"type": "tamas"},
+      {"key": "Tab"},
+      {"key": "Space"},
+      {"check": {"focused_index": 0}, "label": "the list opens"},
+      {"key": "Escape"},
+      {"check": {"marked": "たまs", "reading": "たまs"}, "label": "what was typed"},
+      {"key": "Enter"},
+      {"check": {"committed": "たまs"}, "label": "committed as typed"}
+    ]
   }
 ]

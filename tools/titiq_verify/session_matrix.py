@@ -169,6 +169,12 @@ def judge(key, want, got):
   if key == 'candidates_start':
     head = got['candidates'][:len(want)]
     return head == want, 'candidate window starts with ' + '|'.join(want), '|'.join(got['candidates'][:6])
+  if key == 'candidate_at':
+    # {"8": "とうきょう"}: the candidate at that place of the page shown.
+    rows = got['candidates']
+    seen = {i: (rows[int(i)] if int(i) < len(rows) else '') for i in want}
+    return seen == want, 'candidates at ' + ', '.join(f'{i}={v}' for i, v in want.items()), \
+        ', '.join(f'{i}={v}' for i, v in seen.items())
   if key == 'correction':
     seen = got['correction']
     ok = (not seen) if not want else all(any(w in s for s in seen) for w in want)
