@@ -338,16 +338,16 @@
   },
   {
     "name": "panel_look",
-    "description": "The appearance settings reach the whole panel: the captures show the display size, the theme, the font and the number keys while typing and while choosing. The reading row has no tag that tells how the text was converted, while typing (after Zenz has checked) or choosing.",
+    "description": "The appearance settings reach the whole panel: the captures show the font size, the theme, the font and the number keys while typing and while choosing. The reading row has no tag that tells how the text was converted, while typing (after Zenz has checked) or choosing.",
     "requires": ["zenz"],
     "config": {"zenz": true, "suggest": true},
     "variants": {
-      "light_small": {"theme": "light", "size": "small"},
-      "light_large": {"theme": "light", "size": "large"},
-      "dark_standard": {"theme": "dark", "size": "standard"},
+      "light_12pt": {"theme": "light", "size": 12},
+      "light_18pt": {"theme": "light", "size": 18},
+      "dark_14pt": {"theme": "dark", "size": 14},
       "auto_in_dark_app": {"theme": "auto", "dark": true},
-      "mincho_large": {"font": "Hiragino Mincho ProN", "size": "large"},
-      "letters_large": {"number_keys": "letters", "size": "large"},
+      "mincho_24pt": {"font": "Hiragino Mincho ProN", "size": 24},
+      "letters_11pt": {"number_keys": "letters", "size": 11},
       "no_keys": {"number_keys": "none"}
     },
     "steps": [
