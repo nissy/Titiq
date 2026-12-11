@@ -339,6 +339,10 @@ class EngineConverterInterface {
     return false;
   }
 
+  // The reading of the prediction chosen now (おはよう for おはよう picked
+  // after おは); empty when no prediction is chosen.
+  virtual std::string GetSelectedPredictionKey() const { return ""; }
+
   // Check the exact visible regular candidate before persisting a pin. IDs
   // are ephemeral and may also refer to meta or command candidates.
   virtual bool CanPinCandidate(int candidate_id, absl::string_view reading,

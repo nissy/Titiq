@@ -2000,6 +2000,13 @@ bool EngineConverter::GetConversionSegmentKeys(
   return !segment_keys->empty();
 }
 
+std::string EngineConverter::GetSelectedPredictionKey() const {
+  if (!CheckState(PREDICTION) || segments_.conversion_segments_size() == 0) {
+    return "";
+  }
+  return GetSelectedCandidate(0).key;
+}
+
 bool EngineConverter::GetSelectedSegments(
     std::vector<ConversionForCheck::Segment>* segments) const {
   if (segments == nullptr) {

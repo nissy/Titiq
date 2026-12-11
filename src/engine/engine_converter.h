@@ -206,6 +206,7 @@ class EngineConverter : public EngineConverterInterface {
                      const std::vector<std::string>& segment_keys) override;
   bool GetConversionSegmentKeys(
       std::vector<std::string>* segment_keys) const override;
+  std::string GetSelectedPredictionKey() const override;
   bool GetSelectedSegments(
       std::vector<ConversionForCheck::Segment>* segments) const override;
   bool CanPinCandidate(int candidate_id, absl::string_view reading,

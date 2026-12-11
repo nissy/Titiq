@@ -177,6 +177,9 @@ class Session {
   // Shows the previous page of candidates.
   bool ConvertPrevPage(mozc::commands::Command* command);
   bool ConvertCancel(mozc::commands::Command* command);
+  // Space on a prediction chosen: the conversion candidates of its reading.
+  // False when no prediction is chosen.
+  bool ConvertChosenPredictionReading(mozc::commands::Command* command);
   bool PredictAndConvert(mozc::commands::Command* command);
   // Note: Commit() also triggers zero query suggestion.
   // TODO(team): Rename this method to CommitWithZeroQuerySuggest.

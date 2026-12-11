@@ -142,3 +142,4 @@ Suggestion	Down	PredictAndConvert
 Suggestion	Shift Enter	CommitFirstSuggestion
 ZenzConversion	Ctrl Delete	RevertZenzToMozc
 LiveConversion	Backspace	Backspace
+LiveConversion	Down	ConvertNext

@@ -1530,10 +1530,12 @@ TEST_F(UserHistoryPredictorTest, TrailingPunctuationMobile) {
   request_test_util::FillMobileRequest(&request_);
   SegmentsProxy segments_proxy;
 
-  // [query, whether the query is remembered]
+  // [query, whether the query is remembered]  A text ending with a
+  // punctuation is not remembered with it: the text before it is (です for
+  // です。), so its first two letters find it.
   const std::vector<std::pair<absl::string_view, bool>> kTestCase = {
-      {"です。", false}, {"です", true}, {"hello,", false},
-      {"hello", true},   {"123,", true}, {"+@#!,", true}};
+      {"です。", true}, {"です", true}, {"hello,", true},
+      {"hello", true},  {"123,", true}, {"+@#!,", true}};
 
   for (const auto& [query, expected] : kTestCase) {
     const ConversionRequest convreq1 =
@@ -1547,7 +1549,42 @@ TEST_F(UserHistoryPredictorTest, TrailingPunctuationMobile) {
         Util::Utf8SubString(query, 0, 2), &composer_, &segments_proxy);
     const std::vector<Result> results = predictor->Predict(convreq2);
     EXPECT_EQ(results.empty(), !expected);
+    // Never with the punctuation at its end.
+    if (query == "です。" || query == "hello,") {
+      for (const Result& result : results) {
+        EXPECT_FALSE(absl::EndsWith(result.value, "。") ||
+                     absl::EndsWith(result.value, ","))
+            << result.value;
+      }
+    }
   }
+}
+
+// The text before a punctuation can be the same as a word of the commit: it
+// is learned once, and Revert forgets it.
+TEST_F(UserHistoryPredictorTest, PunctuationStrippedTextIsRevertedWithCommit) {
+  UserHistoryPredictor* predictor = GetUserHistoryPredictorWithClearedHistory();
+  SegmentsProxy segments_proxy;
+  const ConversionRequest convreq1 =
+      SetUpInputForConversion("かいぎ", &composer_, &segments_proxy);
+  segments_proxy.AddCandidate(0, "会議");
+  segments_proxy.AddSegment("。");
+  segments_proxy.AddCandidate(1, "。");
+  predictor->Finish(convreq1, segments_proxy.MakeLearningResults(), kRevertId);
+
+  segments_proxy.Clear();
+  const ConversionRequest convreq2 =
+      SetUpInputForSuggestion("かいぎ", &composer_, &segments_proxy);
+  std::vector<Result> results = predictor->Predict(convreq2);
+  ASSERT_FALSE(results.empty());
+  EXPECT_EQ(results[0].value, "会議");
+
+  predictor->Revert(kRevertId);
+  segments_proxy.Clear();
+  const ConversionRequest convreq3 =
+      SetUpInputForSuggestion("かいぎ", &composer_, &segments_proxy);
+  results = predictor->Predict(convreq3);
+  EXPECT_TRUE(results.empty());
 }
 
 TEST_F(UserHistoryPredictorTest, HistoryToPunctuation) {
