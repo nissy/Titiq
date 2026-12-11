@@ -337,6 +337,13 @@ class Session {
   // list with the text shown chosen.  Any other key ends it.
   bool convert_next_opens_shown_ = false;
 
+  // The composition as typed before Space chose a prediction's reading
+  // (ConvertChosenPredictionReading), with that reading: Esc or the
+  // Backspace that cancels goes back to what was typed, not to the reading.
+  // Another edit, a commit or a new conversion forgets it.
+  std::optional<composer::Composer> typed_before_chosen_prediction_;
+  std::string chosen_prediction_reading_;
+
   // Passive suggestion window currently associated with live conversion output.
   // Zenz callbacks and other re-outputs of live conversion do not regenerate
   // suggestions; this cache keeps the passive suggestion window stable there.
@@ -903,6 +910,12 @@ class Session {
   ImeContext::State state_before_reconversion_ = ImeContext::PRECOMPOSITION;
   void ResumeCommandSequenceAfterReconversion(
       mozc::commands::Command* command) const;
+  // Convert(), with the candidate list open from the first conversion when
+  // `open_list` (Space on a chosen prediction).
+  bool ConvertComposition(mozc::commands::Command* command, bool open_list);
+  // Forgets typed_before_chosen_prediction_ once the conversion that Space
+  // on a chosen prediction started is no longer shown.
+  void ForgetTypedBeforeChosenPredictionIfLeft();
   bool MaybeStartZenzVerifyOnSpace(
       mozc::commands::Command* command,
       const engine::ConversionPreferences& preferences,

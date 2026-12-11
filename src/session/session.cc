@@ -1721,6 +1721,7 @@ bool Session::SendCommand(commands::Command* command) {
   if (context_->state() == ImeContext::PRECOMPOSITION) {
     zenz_reverted_changes_.clear();
   }
+  ForgetTypedBeforeChosenPredictionIfLeft();
   if (context_->state() != ImeContext::CONVERSION) {
     zenz_space_fix_.reset();
     live_conversion_active_ = false;
@@ -1951,6 +1952,7 @@ bool Session::SendKey(commands::Command* command) {
   if (context_->state() == ImeContext::PRECOMPOSITION) {
     zenz_reverted_changes_.clear();
   }
+  ForgetTypedBeforeChosenPredictionIfLeft();
   if (context_->state() != ImeContext::CONVERSION) {
     zenz_space_fix_.reset();
     live_conversion_active_ = false;
@@ -8929,12 +8931,21 @@ bool Session::DeleteSelectedCandidate(commands::Command* command) {
 }
 
 bool Session::Convert(commands::Command* command) {
+  return ConvertComposition(command, /*open_list=*/false);
+}
+
+bool Session::ConvertComposition(commands::Command* command,
+                                 const bool open_list) {
   CancelPendingZenzLiveCorrection();
+  // A new conversion: Esc goes back to its own reading.
+  typed_before_chosen_prediction_.reset();
+  chosen_prediction_reading_.clear();
   command->mutable_output()->set_consumed(true);
   const std::string composition = context_->composer().GetQueryForConversion();
   const bool should_show_candidate_window_on_initial_conversion =
       context_->state() == ImeContext::COMPOSITION &&
-      ((context_->GetConfig().show_candidate_window_on_initial_conversion() &&
+      (open_list ||
+       (context_->GetConfig().show_candidate_window_on_initial_conversion() &&
         !context_->GetConfig().use_live_conversion()) ||
        (context_->GetConfig().use_live_conversion() &&
         context_->GetConfig().use_zip_code_conversion() &&
@@ -9375,12 +9386,39 @@ bool Session::ConvertChosenPredictionReading(commands::Command* command) {
   if (key.empty()) {
     return false;
   }
+  // What was typed, pending roman letters included, for Esc.
+  composer::Composer typed = context_->composer();
   ClearLiveConversionState();
   context_->mutable_converter()->Cancel();
   SetSessionState(ImeContext::COMPOSITION, context_.get());
   context_->mutable_composer()->EditErase();
   context_->mutable_composer()->InsertCharacterPreedit(key);
-  return Convert(command);
+  // The list opens, as Space on what was typed opens it without live
+  // conversion: the prediction was a choice, the reading's words are next.
+  const bool converted = ConvertComposition(command, /*open_list=*/true);
+  if (context_->state() == ImeContext::CONVERSION ||
+      pending_zenz_live_.space) {
+    typed_before_chosen_prediction_ = std::move(typed);
+    chosen_prediction_reading_ = context_->composer().GetQueryForConversion();
+  }
+  return converted;
+}
+
+void Session::ForgetTypedBeforeChosenPredictionIfLeft() {
+  if (!typed_before_chosen_prediction_.has_value()) {
+    return;
+  }
+  // Space on the prediction may wait for Zenz in the composition.
+  const bool converting =
+      (context_->state() == ImeContext::CONVERSION &&
+       !live_conversion_active_) ||
+      (pending_zenz_live_.space &&
+       context_->state() == ImeContext::COMPOSITION);
+  if (!converting || context_->composer().GetQueryForConversion() !=
+                         chosen_prediction_reading_) {
+    typed_before_chosen_prediction_.reset();
+    chosen_prediction_reading_.clear();
+  }
 }
 
 bool Session::ConvertCancel(commands::Command* command) {
@@ -9394,8 +9432,17 @@ bool Session::ConvertCancel(commands::Command* command) {
   // Back to the reading: no text is shown that could turn Zenz's fix down.
   zenz_rejection_reverted_.reset();
 
+  // Space on a chosen prediction: back to what was typed before it.
+  ForgetTypedBeforeChosenPredictionIfLeft();
+  std::optional<composer::Composer> typed =
+      std::exchange(typed_before_chosen_prediction_, std::nullopt);
+  chosen_prediction_reading_.clear();
   SetSessionState(ImeContext::COMPOSITION, context_.get());
   context_->mutable_converter()->Cancel();
+  if (typed.has_value()) {
+    *context_->mutable_composer() = *std::move(typed);
+    ClearPendingRerankedPreeditCommitAfterConvertCancel();
+  }
   if (Suggest(command->input())) {
     Output(command);
   } else {
