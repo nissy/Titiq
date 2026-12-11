@@ -1137,12 +1137,12 @@ void WriteJson(const std::string &name, const std::string &status, const std::st
 }
 
 // The screen of --display, if it is there and draws at the main screen's
-// scale (the screenshots and the pixel checks assume that scale).
+// scale (the screenshots are drawn at that scale; see Capture).
 NSScreen *VirtualScreen() {
   if (!g_display) return nil;
   for (NSScreen *screen in NSScreen.screens) {
     if ([screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue] != g_display) continue;
-    if (screen.backingScaleFactor != NSScreen.screens.firstObject.backingScaleFactor) {
+    if (screen.backingScaleFactor != NSScreen.mainScreen.backingScaleFactor) {
       g_log << "the virtual display draws at another scale; using the main screen" << std::endl;
       return nil;
     }
