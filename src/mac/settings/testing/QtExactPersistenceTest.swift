@@ -27,7 +27,7 @@ private struct InactivePage: View {
         switch category {
         case .dictionary: view.dictionary
         case .general: view.startup
-        default: ConversionPage(store: store, confirm: { _ in })
+        default: ConversionPage(store: store)
         }
     }
 }
@@ -294,7 +294,7 @@ extension SettingsLifecycleTest {
             let store = SettingsStore(client: client)
             let page = pageWindow(InactivePage(store: store, category: .general))
             defer { page.close() }
-            let login = "ログイン時に変換エンジンプログラムを起動する"
+            let login = "ログイン時に準備しておく（最初の入力を速くする）"
             client.actual = true
             XCTAssertTrue(store.updateLoginItem(initial: false))
             settle()
@@ -317,7 +317,7 @@ extension SettingsLifecycleTest {
             let store = SettingsStore(client: client)
             let page = pageWindow(InactivePage(store: store, category: .general))
             defer { page.close() }
-            let login = "ログイン時に変換エンジンプログラムを起動する"
+            let login = "ログイン時に準備しておく（最初の入力を速くする）"
             if try checked(login, in: page) { try press(login, in: page) }
             store.markLoginItemApplied()
             client.actual = true

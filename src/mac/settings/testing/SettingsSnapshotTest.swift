@@ -87,7 +87,7 @@ final class SettingsSnapshotTest: XCTestCase {
         store.set("selection_shortcut", 0)
         show(store, dark: false)
         try write("appearance_features_off", to: outputs)
-        for category in [Category.conversion, .zenz, .privacy] {
+        for category in [Category.conversion, .dictionary, .privacy] {
             store.set("use_live_conversion", false)
             store.set("use_history_suggest", false)
             store.set("use_dictionary_suggest", false)

@@ -163,6 +163,6 @@ extension EditorPersistenceTest {
         XCTAssertEqual(PanelAppearance.theme(2), 4)
         // A page open before the update opens as the page that took it over.
         XCTAssertEqual((0...7).map { Category(stored: $0) },
-                       [.general, .dictionary, .zenz, .appearance, .conversion, .privacy, .general, .general])
+                       [.general, .dictionary, .conversion, .appearance, .conversion, .privacy, .general, .general])
     }
 }

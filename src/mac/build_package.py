@@ -103,8 +103,8 @@ def main():
     product = args.product_name if args.oss else 'GoogleJapaneseInput'
     resources = f'Library/Input Methods/{product}.app/Contents/Resources'
     native_tools = {
-        'AboutDialog.app', 'ConfigDialog.app', 'DictionaryCostInspector.app',
-        'DictionaryTool.app', 'ErrorMessageDialog.app', 'WordRegisterDialog.app',
+        'AboutDialog.app', 'ConfigDialog.app', 'DictionaryTool.app',
+        'ErrorMessageDialog.app', 'WordRegisterDialog.app',
         f'{product}Prelauncher.app',
     }
     for component in components:

@@ -254,29 +254,21 @@ extension SettingsLifecycleTest {
         try press("ユーザー辞書を編集…", in: window)
         XCTAssertEqual(client.actions, ["dictionary_tool"])
         XCTAssertNil(window.attachedSheet)
-        try press("詳細", in: window)
+        // The dictionary cost inspector is a developer's tool, not in the settings.
+        XCTAssertNil(element("辞書コスト検索（読み取り専用）…", in: window))
+        // Both kinds of history are cleared on 辞書と学習, next to each other.
         for (label, action, message) in [
             ("学習履歴のクリア…", "clearHistory", "変換サーバーが応答しません。設定を反映できませんでした。"),
-            ("辞書コスト検索（読み取り専用）…", "dictionary_cost_inspector", "辞書コスト検索を起動できませんでした。"),
             ("未使用の履歴を削除…", "clearUnused", "変換サーバーが応答しません。未使用の入力履歴を削除できませんでした。"),
             ("全入力履歴を削除…", "clearPrediction", "変換サーバーが応答しません。設定を反映できませんでした。")
         ] {
-            if action == "dictionary_cost_inspector" {
-                scrollToBottom(try XCTUnwrap(window.contentView))
-                settle()
-            }
-            if action == "clearUnused" { try press("変換", in: window) }
-            if action != "dictionary_cost_inspector" {
-                let previous = client.actions
-                try cancelWithKeys(label, in: window)
-                XCTAssertEqual(client.actions, previous)
-            }
+            let previous = client.actions
+            try cancelWithKeys(label, in: window)
+            XCTAssertEqual(client.actions, previous)
             try press(label, in: window)
-            if action != "dictionary_cost_inspector" {
-                let confirmation = try XCTUnwrap(window.attachedSheet)
-                XCTAssertEqual(confirmation.defaultButtonCell?.title, "キャンセル")
-                try dismiss("実行", sheet: confirmation)
-            }
+            let confirmation = try XCTUnwrap(window.attachedSheet)
+            XCTAssertEqual(confirmation.defaultButtonCell?.title, "キャンセル")
+            try dismiss("実行", sheet: confirmation)
             XCTAssertEqual(client.actions.last, action)
             let failure = try XCTUnwrap(window.attachedSheet, action)
             XCTAssertNotNil(element(message, in: failure), action)

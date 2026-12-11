@@ -61,6 +61,15 @@ extension SettingsDialogParityTest {
         }
     }
 
+    func testKeymapChoicesShowOtherDevicesOnlyWhenSaved() {
+        let titles = { (saved: Int) in keymapChoices(selected: saved).map(\.title) }
+        XCTAssertEqual(titles(1), ["カスタム", "ATOK", "MS-IME", "ことえり", "macOS"])
+        XCTAssertEqual(titles(-1), titles(1))
+        XCTAssertEqual(titles(4), ["カスタム", "ATOK", "MS-IME", "ことえり", "モバイル", "macOS"])
+        XCTAssertEqual(titles(5), ["カスタム", "ATOK", "MS-IME", "ことえり", "ChromeOS", "macOS"])
+        XCTAssertEqual(keymapChoices(selected: 6).map(\.tag), [0, 1, 2, 3, 6])
+    }
+
     func testQt18InvalidPersonalRomanPresetLeavesSelectionAndTableIntact() throws {
         try withQtProfile(18) { _ in
             let store = SettingsStore()

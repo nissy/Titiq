@@ -158,8 +158,9 @@ extension InputPageParityTest {
     private func checkDependentControls(_ store: SettingsStore) throws {
         // Host the complete page so its off-screen SwiftUI controls can be operated together.
         open(store)
-        let minLength = try field("Zenz 補正開始の最小文字数")
-        // Zenz is always on: nothing turns it off, and its settings are always there.
+        let minLength = try field("文脈で直し始める文字数")
+        // The correction by the context (Zenz) is always on: nothing turns it off,
+        // and its settings are always there.
         XCTAssertNil(search("use_zenz_live_correction"))
         XCTAssertTrue(try field("プロファイル").isEnabled)
         try press("use_auto_conversion")

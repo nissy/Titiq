@@ -207,7 +207,6 @@ final class SettingsStore: ObservableObject {
     func action(_ name: String) -> String? {
         guard !client.performAction(name) else { return nil }
         switch name {
-        case "dictionary_cost_inspector": return "辞書コスト検索を起動できませんでした。"
         case "clearHistory", "clearPrediction": return "変換サーバーが応答しません。設定を反映できませんでした。"
         case "clearUnused": return "変換サーバーが応答しません。未使用の入力履歴を削除できませんでした。"
         default: return nil

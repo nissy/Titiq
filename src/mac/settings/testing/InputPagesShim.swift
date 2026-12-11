@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 import SwiftUI
 
-/// The pages that hold the input settings (general, conversion and Zenz) in
-/// one view, with every "詳細" open: the tests operate controls of several
+/// The pages that hold the input settings (general and conversion) in one
+/// view, with every "詳細" open: the tests operate controls of several
 /// pages together, also the ones that are folded away or off the screen.
 struct InputPage: View {
     @ObservedObject var store: SettingsStore
@@ -15,8 +15,7 @@ struct InputPage: View {
     var body: some View {
         Group {
             SettingsView(store: store) {}.general
-            ConversionPage(store: store, confirm: { _ in })
-            ZenzPage(store: store)
+            ConversionPage(store: store)
         }.environment(\.detailsOpen, true)
     }
 }

@@ -491,7 +491,7 @@ void MKInitialize() {
   return enabled == [self isLoginItemEnabled];
 }
 - (BOOL)performAction:(NSString*)action {
-  if ([action isEqual:@"dictionary_tool"] || [action isEqual:@"dictionary_cost_inspector"])
+  if ([action isEqual:@"dictionary_tool"])
     return _client->LaunchTool(action.UTF8String, "");
   if ([action isEqual:@"clearHistory"]) {
     _client->CheckVersionOrRestartServer();

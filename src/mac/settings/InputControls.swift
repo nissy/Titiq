@@ -160,7 +160,7 @@ struct ConditionField: NSViewRepresentable {
     func makeNSView(context: Context) -> NSTextField {
         let field = NSTextField()
         field.placeholderString = label
-        field.setAccessibilityLabel("Zenz " + label)
+        field.setAccessibilityLabel(label)
         field.formatter = ConditionFormatter()
         field.delegate = context.coordinator
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)

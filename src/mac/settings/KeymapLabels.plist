@@ -125,7 +125,7 @@
 	<key>Reverting the Zenz correction must be used alone.</key>
 	<string>Zenz の直しを戻す操作は単独で指定してください。</string>
 	<key>Revert</key>
-	<string>直前の学習を取り消す（「変換確定直後の取り消しによる学習削除」がオンの場合）</string>
+	<string>直前の学習を取り消す（「確定してすぐ取り消した変換は覚えない」がオンの場合）</string>
 	<key>RevertZenzToMozc</key>
 	<string>Zenz の直しを戻す</string>
 	<key>SegmentFocusFirst</key>
