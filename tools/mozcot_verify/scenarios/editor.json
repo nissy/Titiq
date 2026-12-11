@@ -1,22 +1,34 @@
 [
   {
     "name": "space_converts_the_text",
-    "description": "Live conversion: Space moves to the next conversion candidate of the text, in the same panel, and never into the predictions listed while typing; \u2192 goes on to the next segment. Tab walks the predictions, and \u2192 from there turns to the segments of the reading. Light and dark.",
+    "description": "Live conversion: the first Space (or \u2193) opens the conversion candidates of the text, in the same panel, with the text on screen chosen; the next one moves to the next candidate, never into the predictions listed while typing; \u2192 goes on to the next segment. Tab walks the predictions, and \u2192 from there turns to the segments of the reading. Light and dark.",
     "config": {"live_conversion": true, "suggest": true},
     "variants": {"light": {"dark": false}, "dark": {"dark": true}},
     "steps": [
       {"type": "kaijounofuinki"},
       {"key": "Space"},
-      {"check": {"focused": "海上の", "marked": "海上の雰囲気", "reading_focus": "かいじょうの", "list": true}, "label": "next candidate of the first segment"},
+      {"check": {"focused": "会場の", "marked": "会場の雰囲気", "reading_focus": "かいじょうの", "list": true}, "label": "Space opens the list with the text on screen chosen"},
       {"capture": "converted"},
+      {"key": "Space"},
+      {"check": {"focused": "海上の", "marked": "海上の雰囲気"}, "label": "next candidate of the first segment"},
+      {"capture": "second_space"},
       {"key": "Space"},
       {"check": {"focused": "開場の", "marked": "開場の雰囲気"}, "label": "the one after"},
       {"key": "Right"},
       {"check": {"marked": "開場の雰囲気", "reading_focus": "ふいんき"}, "label": "next segment marked in the reading"},
       {"capture": "next_segment"},
       {"key": "Escape", "repeat": 3},
+      {"type": "kaijounofuinki"},
+      {"key": "Down"},
+      {"check": {"focused": "会場の", "marked": "会場の雰囲気", "list": true}, "label": "\u2193 opens the list as Space, the text on screen chosen"},
+      {"capture": "down_opens"},
+      {"key": "Down"},
+      {"check": {"focused": "海上の", "marked": "海上の雰囲気"}, "label": "the next \u2193 is the next candidate"},
+      {"key": "Escape", "repeat": 3},
       {"type": "honya"},
       {"wait": 1},
+      {"key": "Space"},
+      {"check": {"focused": "本屋", "marked": "本屋"}, "label": "the text on screen, chosen in its list"},
       {"key": "Space"},
       {"check": {"focused": "本谷", "marked": "本谷"}, "label": "a conversion of ほんや, not a predicted word"},
       {"key": "Escape", "repeat": 3},
@@ -40,13 +52,31 @@
     ]
   },
   {
+    "name": "space_with_live_conversion_off",
+    "description": "Live conversion off, as before: the first Space converts the kana (the first candidate), the second opens the list on the second; \u2193 then goes on to the next.",
+    "config": {"live_conversion": false, "suggest": false},
+    "steps": [
+      {"type": "kaijounofuinki"},
+      {"check": {"marked": "かいじょうのふいんき"}, "label": "the kana"},
+      {"key": "Space"},
+      {"check": {"marked": "会場の雰囲気"}, "label": "the first Space: the first candidate"},
+      {"capture": "first_space"},
+      {"key": "Space"},
+      {"check": {"focused": "海上の", "marked": "海上の雰囲気", "list": true}, "label": "the second Space: the second"},
+      {"capture": "second_space"},
+      {"key": "Down"},
+      {"check": {"focused": "開場の", "marked": "開場の雰囲気"}, "label": "\u2193: the next"}
+    ]
+  },
+  {
     "name": "typo_learning",
     "description": "A mistyped word is offered second; after two picks it comes first by itself, and the ruby marks the mistyped kana. Runs with suggestions off and on.",
     "variants": {"suggest_off": {"suggest": false}, "suggest_on": {"suggest": true}},
     "steps": [
       {"times": 2, "steps": [
         {"type": "arigatpu"},
-        {"key": "Space", "comment": "live conversion shows the first candidate; Space focuses the second"},
+        {"key": "Space", "comment": "live conversion shows the first candidate; the first Space opens its list with it chosen"},
+        {"key": "Space", "comment": "the second Space focuses the second"},
         {"check": {"focused": "ありがとう", "correction": ["TYPING_CORRECTION"]}, "label": "offered second"},
         {"key": "Enter", "repeat": 2}
       ]},
@@ -310,10 +340,10 @@
       {"check": {"layout": true, "status_tag": false}, "label": "composing"},
       {"capture": "composing"},
       {"key": "Space"},
-      {"check": {"layout": true, "focused": "海上の", "marked": "海上の雰囲気", "status_tag": false}, "label": "choosing"},
+      {"check": {"layout": true, "focused": "会場の", "marked": "会場の雰囲気", "status_tag": false}, "label": "choosing"},
       {"capture": "choosing"},
       {"key": "Enter"},
-      {"check": {"text_suffix": "海上の雰囲気"}, "label": "committed"}
+      {"check": {"text_suffix": "会場の雰囲気"}, "label": "committed"}
     ]
   },
   {
@@ -338,7 +368,7 @@
       {"check": {"marked": "会場の雰囲気", "list": false, "layout": true}, "label": "only the reading row"},
       {"capture": "alone"},
       {"key": "Space"},
-      {"check": {"focused": "海上の", "marked": "海上の雰囲気", "list": true}, "label": "Space opens the candidates of the text"},
+      {"check": {"focused": "会場の", "marked": "会場の雰囲気", "list": true}, "label": "Space opens the candidates of the text"},
       {"key": "Escape", "repeat": 3},
       {"type": "kaijounofuinki"},
       {"key": "Enter"},
@@ -364,7 +394,9 @@
       {"key": "Escape", "repeat": 3},
       {"type": "nihon"},
       {"key": "Space"},
-      {"check": {"focused": "にほん", "list": true}, "label": "Space is the next conversion of にほん"},
+      {"check": {"focused": "日本", "marked": "日本", "list": true}, "label": "Space opens the conversion of にほん, 日本 chosen"},
+      {"key": "Space"},
+      {"check": {"focused": "にほん"}, "label": "the next Space is the next conversion of にほん"},
       {"key": "Escape", "repeat": 3},
       {"type": "nihon"},
       {"wait": 1},
@@ -571,7 +603,7 @@
   },
   {
     "name": "zenz_verify_fixes_live_text",
-    "description": "Zenz checks Mozc's live conversion and fixes it along Mozc's own paths: 方がこる becomes 肩がこる in the live text; Space opens the candidates of the fix with Mozc's word next, as on any text; Enter commits it. Zenz keeps no turn-down of it; Mozc learns the word as from any pick, and Zenz leaves a word the user chose, so the next 方がこる stays. Skipped when the runtime assets are not staged.",
+    "description": "Zenz checks Mozc's live conversion and fixes it along Mozc's own paths: 方がこる becomes 肩がこる in the live text; Space opens the candidates of the fix with the fix chosen and Mozc's word next, as on any text; the next Space picks Mozc's word, and Enter commits it. Zenz keeps no turn-down of it; Mozc learns the word as from any pick, and Zenz leaves a word the user chose, so the next 方がこる stays. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
@@ -580,8 +612,11 @@
       {"check": {"zenz_settled": true, "marked": "肩がこる", "layout": true}, "label": "after Zenz"},
       {"capture": "after_zenz"},
       {"key": "Space"},
-      {"check": {"marked": "方がこる", "focused": "方が", "candidates_start": ["肩が", "方が"], "status_tag": false}, "label": "Space opens the candidates, Mozc's word next"},
+      {"check": {"marked": "肩がこる", "focused": "肩が", "candidates_start": ["肩が", "方が"], "status_tag": false}, "label": "Space opens the candidates of the fix, the fix chosen"},
       {"capture": "space"},
+      {"key": "Space"},
+      {"check": {"marked": "方がこる", "focused": "方が"}, "label": "the next Space: Mozc's word"},
+      {"capture": "second_space"},
       {"key": "Enter"},
       {"check": {"text_suffix": "方がこる"}, "label": "Mozc's word picked from the list"},
       {"type": "katagakoru"},

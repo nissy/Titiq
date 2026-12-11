@@ -41,9 +41,11 @@
     "steps": [
       {"type": "arigatpu"},
       {"key": "Space"},
+      {"check": {"focused_index": 0}, "label": "the text on screen chosen"},
+      {"key": "Space"},
       {"check": {"focused": "ありがとう", "correction": ["TYPING_CORRECTION"]}, "label": "offered second"},
       {"key": "Enter"},
-      {"type": "arigatpu"}, {"key": "Space"}, {"key": "Enter"},
+      {"type": "arigatpu"}, {"key": "Space"}, {"key": "Space"}, {"key": "Enter"},
       {"type": "arigatpu"},
       {"check": {"marked": "ありがとう", "correction": ["ありがtぷ>ありがとう:TYPING_CORRECTION"]}, "label": "first by itself"},
       {"key": "Enter"},
@@ -53,7 +55,7 @@
   {
     "name": "typo_one_pick_not_enough",
     "steps": [
-      {"type": "arigatpu"}, {"key": "Space"}, {"key": "Enter"},
+      {"type": "arigatpu"}, {"key": "Space"}, {"key": "Space"}, {"key": "Enter"},
       {"type": "arigatpu"},
       {"check": {"correction": []}, "label": "still not first"}
     ]
@@ -69,7 +71,7 @@
       {"config": {"live_conversion": true}},
       {"type": "kudasia"},
       {"check": {"correction": []}, "label": "not first"},
-      {"key": "Space"},
+      {"key": "Space"}, {"key": "Space"},
       {"check": {"focused": "ください"}, "label": "offered second"}
     ]
   },
@@ -167,6 +169,31 @@
       {"key": "Backspace"},
       {"key": "Escape"},
       {"check": {"marked": "かん"}, "label": "delete after space removes one kana"}
+    ]
+  },
+  {
+    "name": "live_space_keeps_shown",
+    "description": "Live conversion: the first Space opens the list with the text on screen chosen; the next one moves to the second candidate.",
+    "variants": {"msime": {"keymap": "MSIME"}, "macos": {"keymap": "MACOS"}},
+    "steps": [
+      {"type": "kaijounofuinki"},
+      {"check": {"marked": "会場の雰囲気"}, "label": "typing"},
+      {"key": "Space"},
+      {"check": {"focused_index": 0, "marked": "会場の雰囲気"}, "label": "Space: the text on screen chosen"},
+      {"key": "Space"},
+      {"check": {"focused_index": 1}, "label": "Space again: the second"}
+    ]
+  },
+  {
+    "name": "live_down_keeps_shown",
+    "description": "Live conversion, macOS keymap: Down (the next candidate) does as Space: the text on screen chosen, then the second.",
+    "config": {"keymap": "MACOS"},
+    "steps": [
+      {"type": "kaijounofuinki"},
+      {"key": "Down"},
+      {"check": {"focused_index": 0, "marked": "会場の雰囲気"}, "label": "Down: the text on screen chosen"},
+      {"key": "Down"},
+      {"check": {"focused_index": 1}, "label": "Down again: the second"}
     ]
   },
   {

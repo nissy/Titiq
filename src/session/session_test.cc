@@ -1176,7 +1176,7 @@ TEST_F(SessionTest, LiveConversionPreservesClientContext) {
   EXPECT_TRUE(command.output().live_conversion());
 }
 
-TEST_F(SessionTest, PostalLiveFirstSpaceSelectsExistingAddressCandidate) {
+TEST_F(SessionTest, PostalLiveFirstSpaceKeepsTheNumberThenTheAddress) {
   for (const char* key : {"1000001", "100-0001"}) {
     SCOPED_TRACE(key);
     MockEngine engine;
@@ -1225,6 +1225,12 @@ TEST_F(SessionTest, PostalLiveFirstSpaceSelectsExistingAddressCandidate) {
     EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
     ASSERT_TRUE(command.output().has_candidate_window());
     ASSERT_GE(command.output().candidate_window().candidate_size(), 2);
+    // The first Space keeps the number on screen chosen, the address just
+    // below it in the list; the next Space chooses the address.
+    EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
+    EXPECT_PREEDIT(key, command);
+    command.Clear();
+    ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
     EXPECT_EQ(command.output().candidate_window().focused_index(), 1);
     EXPECT_PREEDIT("東京都千代田区千代田", command);
   }
@@ -2299,8 +2305,8 @@ TEST_F(SessionTest, LiveConversionSpaceConvertsTheTextNotThePredictions) {
   EXPECT_EQ(command.output().candidate_window().candidate(1).value(),
             "ありがたい");
 
-  // Space is conversion: it moves to the next candidate of the text and
-  // never into the predictions listed under it.
+  // Space is conversion: it opens the candidates of the text, with the text
+  // on screen chosen, and never goes into the predictions listed under it.
   Mock::VerifyAndClearExpectations(converter.get());
   EXPECT_CALL(*converter, StartPrediction(_, _)).Times(0);
   EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
@@ -2309,11 +2315,20 @@ TEST_F(SessionTest, LiveConversionSpaceConvertsTheTextNotThePredictions) {
   command.Clear();
   EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
-  EXPECT_PREEDIT("阿", command);
+  EXPECT_PREEDIT("亜", command);
   ASSERT_TRUE(command.output().has_candidate_window());
   EXPECT_EQ(command.output().candidate_window().category(),
             commands::CONVERSION);
   EXPECT_EQ(command.output().candidate_window().candidate(0).value(), "亜");
+  EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
+
+  // The next Space goes to the next candidate of the text.
+  command.Clear();
+  EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
+  EXPECT_PREEDIT("阿", command);
+  EXPECT_EQ(command.output().candidate_window().category(),
+            commands::CONVERSION);
+  EXPECT_EQ(command.output().candidate_window().focused_index(), 1);
 }
 
 TEST_F(SessionTest,
@@ -3726,6 +3741,7 @@ TEST_F(SessionTest, SpaceDuringLiveConversionKeepsNormalCandidateNavigation) {
   EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
       .Times(0);
 
+  // The first Space opens the list with the text on screen chosen.
   command.Clear();
   EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
 
@@ -3734,6 +3750,15 @@ TEST_F(SessionTest, SpaceDuringLiveConversionKeepsNormalCandidateNavigation) {
   EXPECT_FALSE(session_peer.live_conversion_active_());
   EXPECT_FALSE(command.output().live_conversion());
   ASSERT_TRUE(command.output().has_candidate_window());
+  ASSERT_TRUE(command.output().candidate_window().has_focused_index());
+  EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
+  EXPECT_PREEDIT("亜", command);
+
+  // The next Space goes down the list.
+  command.Clear();
+  EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
+  ASSERT_TRUE(command.output().has_candidate_window());
+  EXPECT_EQ(command.output().candidate_window().focused_index(), 1);
   EXPECT_PREEDIT("阿", command);
 }
 
@@ -3771,8 +3796,8 @@ TEST_F(SessionTest, DownDuringLiveConversionOpensConversionCandidates) {
   ASSERT_TRUE(EnsurePreedit("亜", command));
   Mock::VerifyAndClearExpectations(converter.get());
 
-  // ↓ opens the conversion candidates, as Space does: predictions are
-  // entered with Tab only.
+  // ↓ opens the conversion candidates, as Space does, with the text on
+  // screen chosen: predictions are entered with Tab only.
   EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
       .Times(0);
   command.Clear();
@@ -3785,6 +3810,13 @@ TEST_F(SessionTest, DownDuringLiveConversionOpensConversionCandidates) {
   EXPECT_EQ(command.output().candidate_window().category(),
             commands::CONVERSION);
   ASSERT_TRUE(command.output().candidate_window().has_focused_index());
+  EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
+  EXPECT_PREEDIT("亜", command);
+
+  // The next ↓ goes down the list.
+  command.Clear();
+  EXPECT_TRUE(SendSpecialKey(commands::KeyEvent::DOWN, &session, &command));
+  ASSERT_TRUE(command.output().has_candidate_window());
   EXPECT_EQ(command.output().candidate_window().focused_index(), 1);
   EXPECT_PREEDIT("阿", command);
 }
@@ -20783,12 +20815,30 @@ TEST_F(SessionTest, ZenzLiveSpaceOnTheFixOpensItsCandidates) {
   peer.zenz_live_mozc_value_() = "方が橋";
   peer.zenz_live_changes_() = KatagaHasiChanges();
 
+  // Space opens the list of the fix, with the fix chosen: the text does not
+  // change.  Mozc's 方が is in the list.
   command.Clear();
   ASSERT_TRUE(SendKey("Space", &session, &command));
   EXPECT_FALSE(peer.live_conversion_active_());
+  EXPECT_FALSE(peer.HasVisibleZenzLiveCorrection());
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   ASSERT_TRUE(command.output().has_candidate_window());
-  EXPECT_TRUE(command.output().candidate_window().has_focused_index());
+  ASSERT_TRUE(command.output().candidate_window().has_focused_index());
+  EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
+  EXPECT_PREEDIT("肩が箸", command);
+  {
+    std::vector<std::string> listed;
+    for (const auto& c : command.output().candidate_window().candidate()) {
+      listed.push_back(c.value());
+    }
+    EXPECT_THAT(listed, ::testing::Contains("方が"));
+  }
+
+  // The next Space goes to the next candidate, Mozc's.
+  command.Clear();
+  ASSERT_TRUE(SendKey("Space", &session, &command));
+  ASSERT_TRUE(command.output().has_candidate_window());
+  EXPECT_EQ(command.output().candidate_window().focused_index(), 1);
   EXPECT_PREEDIT("方が箸", command);
 
   command.Clear();
@@ -20797,6 +20847,122 @@ TEST_F(SessionTest, ZenzLiveSpaceOnTheFixOpensItsCandidates) {
   EXPECT_FALSE(store.Contains(kKataChange));
   EXPECT_FALSE(store.Contains(kHasiChange));
   store.Clear();
+}
+
+// State × key, Zenz's fix on screen in the live text: Space and ↓ make it
+// the conversion and open its list with the fix chosen (the text does not
+// change; Mozc's text is in the list).  When Mozc cannot write the fix, the
+// fix stays shown as it is: no other text takes its place.
+//
+//   state                           key       result
+//   fix shown                       Space, ↓  the fix, 1st of its list
+//   fix shown, Mozc cannot write it Space, ↓  the fix stays, live goes on
+//   the same, pressed again         Space, ↓  Mozc's text, 1st of its list
+//   list opened by Space or ↓       Space, ↓  the 2nd
+TEST_F(SessionTest, ZenzLiveSpaceOrDownKeepsTheFixShown) {
+  for (const bool writable : {true, false}) {
+    for (const absl::string_view key : {"Space", "Down"}) {
+      SCOPED_TRACE(absl::StrCat("writable=", writable, " key=", key));
+      engine::ZenzRejectionStore& store =
+          engine::ZenzRejectionStore::Instance();
+      store.Clear();
+      MockEngine engine;
+      std::shared_ptr<MockConverter> converter =
+          CreateEngineConverterMock(&engine);
+      Session session(engine);
+      SessionTestPeer peer(session);
+      InitSessionToPrecomposition(&session);
+      config::Config config = session.context().GetConfig();
+      config.set_session_keymap(config::Config::MACOS);
+      config.set_use_live_conversion(false);
+      session.SetConfig(config);
+      session.SetKeyMapManager(
+          std::make_shared<keymap::KeyMapManager>(config));
+
+      // Mozc's conversion: 方が橋 first.
+      Segments mozc = KatagaHasi();
+      for (int i = 0; i < mozc.segments_size(); ++i) {
+        Segment* segment = mozc.mutable_segment(i);
+        const converter::Candidate first = segment->candidate(0);
+        *segment->mutable_candidate(0) = segment->candidate(1);
+        *segment->mutable_candidate(1) = first;
+      }
+      commands::Command command;
+      InsertCharacterChars("katagahasi", &session, &command);
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+      EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+          .WillRepeatedly([&](const ConversionRequest&,
+                              const SurfacePrefixConstraint& constraint,
+                              Segments* segments,
+                              SurfacePrefixOutcome* outcome) {
+            EXPECT_EQ(constraint.prefix, "肩が箸");
+            *segments = writable ? KatagaHasi() : mozc;
+            *outcome = writable ? SurfacePrefixOutcome::kApplied
+                                : SurfacePrefixOutcome::kNoPath;
+            return true;
+          });
+      ExpectCommitsOfSegments(converter.get());
+      command.Clear();
+      ASSERT_TRUE(session.Convert(&command));
+      config.set_use_live_conversion(true);
+      session.SetConfig(config);
+
+      peer.live_conversion_active_() = true;
+      peer.live_conversion_key_() = "かたがはし";
+      peer.live_conversion_preedit_() = "かたがはし";
+      peer.live_conversion_value_() = "方が橋";
+      peer.zenz_live_visible_generation_() = 1;
+      peer.zenz_live_key_() = "かたがはし";
+      peer.zenz_live_value_() = "肩が箸";
+      peer.zenz_live_mozc_value_() = "方が橋";
+      peer.zenz_live_changes_() = KatagaHasiChanges();
+
+      command.Clear();
+      ASSERT_TRUE(SendKey(key, &session, &command));
+      EXPECT_TRUE(command.output().consumed());
+      EXPECT_PREEDIT("肩が箸", command);
+      if (!writable) {
+        EXPECT_TRUE(peer.live_conversion_active_());
+        EXPECT_TRUE(peer.HasVisibleZenzLiveCorrection());
+        EXPECT_FALSE(command.output().has_candidate_window() &&
+                     command.output().candidate_window().category() ==
+                         commands::CONVERSION);
+        // Pressed again, Mozc's list opens at its head: Space and ↓ never
+        // stay without a list.
+        command.Clear();
+        ASSERT_TRUE(SendKey(key, &session, &command));
+        EXPECT_FALSE(peer.live_conversion_active_());
+        EXPECT_FALSE(peer.HasVisibleZenzLiveCorrection());
+        ASSERT_TRUE(command.output().has_candidate_window());
+        EXPECT_EQ(command.output().candidate_window().category(),
+                  commands::CONVERSION);
+        EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
+        EXPECT_PREEDIT("方が橋", command);
+        command.Clear();
+        ASSERT_TRUE(SendKey(key, &session, &command));
+        EXPECT_EQ(command.output().candidate_window().focused_index(), 1);
+        store.Clear();
+        continue;
+      }
+      EXPECT_FALSE(peer.live_conversion_active_());
+      ASSERT_TRUE(command.output().has_candidate_window());
+      EXPECT_EQ(command.output().candidate_window().category(),
+                commands::CONVERSION);
+      EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
+      std::vector<std::string> listed;
+      for (const auto& c : command.output().candidate_window().candidate()) {
+        listed.push_back(c.value());
+      }
+      EXPECT_THAT(listed, ::testing::Contains("方が"));
+
+      command.Clear();
+      ASSERT_TRUE(SendKey(key, &session, &command));
+      EXPECT_EQ(command.output().candidate_window().focused_index(), 1);
+      EXPECT_PREEDIT("方が箸", command);
+      store.Clear();
+    }
+  }
 }
 
 // Ctrl+Delete on Zenz's fix in the live text, in every preset, brings back
@@ -22032,12 +22198,11 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
         return {"", ""};
       case Op::kCommitRawText:
         return {"aiueo", ""};
-      // Space and ↓ do not pass over Mozc's text when the fix stood in its
-      // place (never seen): it is shown with its list at its head.
+      // Space and ↓: Mozc's text, with its list at its head (also when the
+      // fix stood in its place: Zenz gives nothing in the field).
       case Op::kDown:
       case Op::kSpace:
-        if (on_screen != mozc) return {"", mozc, false};
-        return {"", "アイウエオ"};
+        return {"", mozc, false};
       case Op::kF6:
       case Op::kF7:
       case Op::kF8:
@@ -22227,21 +22392,16 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       case Op::kNextPageCommand:
         if (no_path || check == Check::kLiveNoPath) return {"", "あいうえお"};
         return {"", fixed};
-      // Space and ↓ (the next candidate) do not pass over a text not yet
-      // seen (kLive, kSpace: the check's end): it is shown as the
-      // conversion, with its list from it, as Space's conversion is.  A fix
-      // Mozc cannot write (kLiveNoPath) is shown as it is.
+      // Space and ↓ (the next candidate) open the list of the text on
+      // screen with it chosen, and move no candidate.  After the check, the
+      // fix (seen: kLiveFixed, or the check's end not yet seen: kLive,
+      // kSpace) is the conversion, the first of its list.  A fix Mozc cannot
+      // write (kLiveFixedNoPath, kLiveNoPath) is shown as it is.  (Without
+      // a fix, or with Zenz dropped: see want_for.)
       case Op::kDown:
       case Op::kSpace:
-        if (check == Check::kLive || check == Check::kSpace) {
-          return {"", fixed, false};
-        }
-        if (check == Check::kLiveNoPath) return {"", fixed};
-        // Space and ↓ on a fix seen: the next candidate after it, which
-        // turns the fix down if committed.  With no path, the next one after
-        // Mozc's live text.
-        if (no_path) return {"", "アイウエオ"};
-        return {"", "あいうえお"};
+        if (no_path || check == Check::kLiveNoPath) return {"", fixed};
+        return {"", fixed, false};
       // The kana forms of the reading.  The mock converter gives one form
       // for all of them.
       case Op::kF6:
@@ -23752,6 +23912,76 @@ TEST_F(SentenceEndLearningTest, SpaceDownTabByState) {
         } else {
           EXPECT_EQ(category(), "prediction");
         }
+      }
+    }
+  }
+  config_.set_use_history_suggest(true);
+  config_.set_use_dictionary_suggest(true);
+}
+
+// State × key: which candidate Space and ↓ choose, live conversion on and
+// off.  Live conversion on, the text on screen is the conversion's first
+// candidate: the first Space or ↓ opens its list with it chosen, and moves
+// nothing.  (Zenz's fix on screen: see ZenzLiveSpaceOrDownKeepsTheFixShown.)
+//
+//   state                         key        chosen                 text
+//   typing, live on               Space      the 1st (on screen)    unchanged
+//   typing, live on               ↓          as Space               unchanged
+//   list opened by Space or ↓     Space, ↓   the 2nd                the 2nd
+//   typing, live off (kana)       Space      the 1st, no list yet   converted
+//   converted, live off           Space      the 2nd                the 2nd
+//   prediction chosen             Space      (SpaceDownTabByState)
+//   Shift+Space and the rest      -          unchanged by this
+TEST_F(SentenceEndLearningTest, SpaceAndDownChooseByState) {
+  const auto focused = [&]() -> int {
+    if (!command_.output().has_candidate_window() ||
+        !command_.output().candidate_window().has_focused_index()) {
+      return -1;
+    }
+    return command_.output().candidate_window().focused_index();
+  };
+  for (const absl::string_view raw : {"kaigi", "kyouhaiitenki"}) {
+    for (const bool list : {false, true}) {
+      config_.set_use_history_suggest(list);
+      config_.set_use_dictionary_suggest(list);
+      config_.set_use_realtime_conversion(list);
+      // Live conversion on.
+      config_.set_use_live_conversion(true);
+      for (const absl::string_view first : {"Space", "Down"}) {
+        for (const absl::string_view second : {"Space", "Down"}) {
+          SCOPED_TRACE(absl::StrCat("live raw=", raw, " list=", list,
+                                    " keys=", first, ",", second));
+          Session session(*engine_);
+          Start(session, raw);
+          ASSERT_TRUE(command_.output().live_conversion());
+          const std::string shown = GetComposition(command_);
+          ASSERT_TRUE(SendKey(first, &session, &command_));
+          EXPECT_FALSE(command_.output().live_conversion());
+          ASSERT_TRUE(command_.output().has_candidate_window());
+          EXPECT_EQ(command_.output().candidate_window().category(),
+                    commands::CONVERSION);
+          EXPECT_EQ(focused(), 0);
+          EXPECT_EQ(GetComposition(command_), shown);
+          ASSERT_TRUE(SendKey(second, &session, &command_));
+          EXPECT_EQ(focused(), 1);
+          EXPECT_NE(GetComposition(command_), shown);
+          ASSERT_TRUE(SendKey("Enter", &session, &command_));
+        }
+      }
+      // Live conversion off: the first Space converts, the second goes on.
+      config_.set_use_live_conversion(false);
+      {
+        SCOPED_TRACE(absl::StrCat("off raw=", raw, " list=", list));
+        Session session(*engine_);
+        Start(session, raw);
+        ASSERT_TRUE(SendKey("Space", &session, &command_));
+        // The 1st, with no list yet (as Mozc's first Space).
+        EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+        EXPECT_LE(focused(), 0);
+        const std::string converted = GetComposition(command_);
+        ASSERT_TRUE(SendKey("Space", &session, &command_));
+        EXPECT_EQ(focused(), 1);
+        EXPECT_NE(GetComposition(command_), converted);
       }
     }
   }

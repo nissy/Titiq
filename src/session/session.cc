@@ -2784,11 +2784,6 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
     }
   }
 
-  // The display before the text being checked is on screen: that text was
-  // never seen.
-  const bool checked_text_unseen = live_conversion_active_ &&
-                                   pending_zenz_live_.pending &&
-                                   held_live_conversion_display_.has_value();
   // While Zenz checks the live text, an operation on the conversion waits
   // for the check first (see SettleZenzCheck).
   if (live_conversion_active_ && pending_zenz_live_.pending &&
@@ -2872,36 +2867,30 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
           remaining_sequence, &zenz_commit_output, command);
     }
 
-    // Space opens the candidates of the text on screen, whoever wrote it.
-    // A fix that was on screen when Space was pressed is made the conversion
-    // below, as the arrows do, and Space goes to its next candidate: Mozc's
-    // text is among them.  Picking it corrects this text only; Ctrl+Delete
-    // on the fix is what turns it down.
+    // Space or ↓ (the next candidate) opens the candidates of the text on
+    // screen, whoever wrote it, with that text chosen: the first Space moves
+    // no candidate, the next ones go down the list.
     //
-    // Space or ↓ (the next candidate) that waited for a fix nobody has seen
-    // yet does not pass over it: the fix is shown as the conversion, with
-    // its candidates from it, or, when Mozc cannot write it, as it is.
+    // A fix of Zenz's on screen (or one the check that Space waited for
+    // gave) is made the conversion, as the arrows do: Mozc's text is among
+    // its candidates.  Picking it corrects this text only; Ctrl+Delete on the
+    // fix is what turns it down.  When Mozc cannot write the fix, the fix
+    // stays shown as it is: Space does not put another text in its place.
+    // Pressed again on that fix, Space opens Mozc's list, at its head, so
+    // that Space never stays without a list.
+    //
+    // Without a fix (none was found, the check ended without one, or Zenz
+    // was dropped with its text on screen: the field turned a password's, or
+    // Zenz was turned off), Mozc's text is shown as the conversion, with its
+    // list at its head.
     if (key_command == keymap::ConversionState::CONVERT_NEXT &&
-        !zenz_visible && HasVisibleZenzLiveCorrection() &&
         command_sequence.size() == 1) {
-      if (!PromoteVisibleZenzFixToConversion()) {
+      if (HasVisibleZenzLiveCorrection() &&
+          zenz_fix_kept_by_convert_next_ != zenz_live_visible_generation_ &&
+          !PromoteVisibleZenzFixToConversion()) {
+        zenz_fix_kept_by_convert_next_ = zenz_live_visible_generation_;
         return OutputShownLiveConversion(command);
       }
-      command->mutable_output()->set_consumed(true);
-      ClearZenzLiveCorrectionState();
-      live_conversion_active_ = false;
-      context_->mutable_converter()->SetCandidateListVisible(true);
-      Output(command);
-      return true;
-    }
-    // Nor over Mozc's text, when the check that held the display before it
-    // ended without a fix, or when Zenz was dropped with its text on screen
-    // (the field turned a password's, or Zenz was turned off): it is shown
-    // as the conversion, with its list at its head.
-    if (key_command == keymap::ConversionState::CONVERT_NEXT &&
-        ((checked_text_unseen && !pending_zenz_live_.pending) ||
-         zenz_dropped_shown_.has_value()) &&
-        !HasVisibleZenzLiveCorrection() && command_sequence.size() == 1) {
       command->mutable_output()->set_consumed(true);
       ClearZenzLiveCorrectionState();
       live_conversion_active_ = false;
@@ -5096,6 +5085,7 @@ void Session::ClearZenzLiveCorrectionState() {
   }
 
   zenz_live_visible_generation_ = 0;
+  zenz_fix_kept_by_convert_next_ = 0;
   zenz_live_key_.clear();
   zenz_live_display_key_.clear();
   zenz_live_value_.clear();
