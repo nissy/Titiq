@@ -132,10 +132,26 @@ process only, so:
 - no permission prompt appears;
 - the installed IME is not involved.
 
-The editor never makes itself the active app, so you can keep working while it
-runs. Keys you press meanwhile are ignored and counted in `result.log`.
-Screenshots draw only the editor's own windows, so nothing else on your screen
-ends up in them.
+The run keeps out of your way while you work on the Mac:
+
+- Its windows open on a display of its own that no screen shows, so nothing
+  of the run appears on your screens. macOS adds that display to the
+  arrangement while the run lasts (System Settings shows it) and removes it
+  when the run ends, also when it crashes. It sits diagonally off a corner of
+  the main display, for the run only, so the pointer cannot reach it; the run
+  prints where it went, and says so if macOS put it beside a display instead.
+  Your screens may blink when it comes and goes.
+- Where macOS cannot make that display, the run says so and the editor opens
+  in the top-right corner of the screen with the menu bar, behind the other
+  apps' windows; only the small candidate and ruby windows show above them.
+- The editor never becomes the active app and none of its windows takes the
+  keyboard, so you can keep typing in other apps. A scenario fails if either
+  happens ("the editor never became the active app", "no window took the
+  keyboard").
+
+Screenshots draw only the editor's own windows, wherever they are. The editor
+is never the key window, so they show it inactive: a grey title and no
+insertion point.
 
 ### Typing into the LiveEditor by hand
 

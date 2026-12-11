@@ -15,7 +15,8 @@
 # checkers use, so a run that finds verify.zsh or another compare.zsh measuring
 # says so and waits for it after building (tools/titiq_verify/run_lock.zsh).
 # --live-editor also runs verify.zsh's LiveEditor scenarios (editor.json),
-#   which opens LiveEditor windows.
+#   which opens LiveEditor windows: on a display no screen shows, for a ref
+#   whose LiveEditor has one (see docs/titiq_verification.md), else on yours.
 # --no-ajimee leaves out AJIMEE-Bench, which is fetched (pinned, checked) the
 #   first time and kept in ~/Library/Caches/titiq/eval.
 # --jobs=N (1 to 8, default 4) runs that many checkers side by side. With Zenz

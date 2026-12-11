@@ -17,6 +17,7 @@
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 
+#include <objc/runtime.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -56,6 +57,35 @@
 // --define=TITIQ_VERIFY_INSTANCE=1, as tools/titiq_verify/verify.zsh does.
 #error live_editor_qa must be built with --define=TITIQ_VERIFY_INSTANCE=1
 #endif  // TITIQ_VERIFY_INSTANCE
+
+// CoreGraphics' virtual displays (SPI: not in the SDK headers, used by
+// Electron's tests and by DeskPad). Only the parts used here. The classes are
+// looked up at run time, so a macOS without them leaves the editor on the
+// main screen.
+@interface CGVirtualDisplayDescriptor : NSObject
+@property(retain, nonatomic) dispatch_queue_t queue;
+@property(retain, nonatomic) NSString *name;
+@property(nonatomic) unsigned int maxPixelsWide;
+@property(nonatomic) unsigned int maxPixelsHigh;
+@property(nonatomic) CGSize sizeInMillimeters;
+@property(nonatomic) unsigned int serialNum;
+@property(nonatomic) unsigned int productID;
+@property(nonatomic) unsigned int vendorID;
+@end
+@interface CGVirtualDisplayMode : NSObject
+- (instancetype)initWithWidth:(NSUInteger)width
+                       height:(NSUInteger)height
+                  refreshRate:(CGFloat)rate;
+@end
+@interface CGVirtualDisplaySettings : NSObject
+@property(retain, nonatomic) NSArray *modes;
+@property(nonatomic) unsigned int hiDPI;
+@end
+@interface CGVirtualDisplay : NSObject
+@property(readonly, nonatomic) CGDirectDisplayID displayID;
+- (instancetype)initWithDescriptor:(CGVirtualDisplayDescriptor *)descriptor;
+- (BOOL)applySettings:(CGVirtualDisplaySettings *)settings;
+@end
 
 namespace {
 
@@ -104,6 +134,11 @@ std::vector<std::string> g_pngs;
 // clock, so the two can be read in one order. Like the session's lines, they
 // carry no text: a check is its number in result.json.
 bool g_trace = false;
+// --display=<id>: the virtual display the parent made for the editor's windows
+// (see MakeVirtualDisplay); 0 for none.
+CGDirectDisplayID g_display = 0;
+// Why this scenario's windows are not on that display (empty if they are).
+std::string g_off_display;
 
 void QaTrace(const std::string &line) {
   static FILE *const file = [] {
@@ -289,6 +324,17 @@ std::vector<std::string> g_marked_seen;
 }
 @end
 
+// The editor's window. In a scenario it never becomes key (see
+// KeepKeyboardAway); with --manual it is an ordinary window.
+@interface QAHostWindow : NSWindow
+@end
+
+@implementation QAHostWindow
+- (BOOL)canBecomeKeyWindow {
+  return g_manual && [super canBecomeKeyWindow];
+}
+@end
+
 @interface MozcImkInputController (LiveEditor)
 - (void)handleConfig;
 @end
@@ -300,10 +346,44 @@ namespace {
 // Marks the key events this process posts to itself.
 constexpr int64_t kOwnKeyTag = 0x4d6f7a63;  // "Mozc"
 
-// The editor never activates itself, so it does not take the keyboard from
-// whoever is using the Mac. Its own key events go straight to the editor;
-// anything else from the keyboard is dropped and counted.
+// The editor never activates itself and none of its windows becomes key, so
+// it does not take the keyboard from whoever is using the Mac (see
+// KeepKeyboardAway). Its own key events go straight to the editor, whichever
+// window is key; anything else from the keyboard is dropped and counted.
 int g_foreign_keys = 0;
+
+// Windows of this process that became key during a scenario, by class, and
+// the times it became the active app.
+std::vector<std::string> g_became_key;
+int g_became_active = 0;
+
+BOOL NeverKey(id, SEL) { return NO; }
+
+// The renderer's panels are nonactivating: one that becomes key takes the
+// keyboard from the active app without activating this process, and when it
+// is ordered out the key status moves to another of its windows (the editor).
+// In the product the renderer is a process of its own; here it would leave
+// every key the person types to this process, scenario after scenario. So no
+// panel of this process may become key, and any window that does is noted.
+// Only this test process is changed; the renderer's code is the product's.
+void KeepKeyboardAway() {
+  class_replaceMethod(NSPanel.class, @selector(canBecomeKeyWindow), (IMP)NeverKey, "B@:");
+  [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification
+                                                  object:nil
+                                                   queue:nil
+                                              usingBlock:^(NSNotification *n) {
+                                                NSWindow *w = n.object;
+                                                id shown = w.contentView ?: (id)w;
+                                                g_became_key.push_back(
+                                                    Str(NSStringFromClass([shown class])));
+                                              }];
+  [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification
+                                                  object:nil
+                                                   queue:nil
+                                              usingBlock:^(NSNotification *) {
+                                                ++g_became_active;
+                                              }];
+}
 void Dispatch(NSEvent *e) {
   if (e.type != NSEventTypeKeyDown && e.type != NSEventTypeKeyUp &&
       e.type != NSEventTypeFlagsChanged) {
@@ -312,6 +392,17 @@ void Dispatch(NSEvent *e) {
   }
   if (CGEventGetIntegerValueField(e.CGEvent, kCGEventSourceUserData) != kOwnKeyTag) {
     ++g_foreign_keys;
+    // Where it came from, to tell a person's typing from what the system
+    // makes of this process's own keys. Not which key: it may be someone's
+    // password.
+    CGEventRef c = e.CGEvent;
+    g_log << "  foreign key type=" << e.type
+          << " pid=" << CGEventGetIntegerValueField(c, kCGEventSourceUnixProcessID)
+          << " state=" << CGEventGetIntegerValueField(c, kCGEventSourceStateID)
+          << " repeat=" << CGEventGetIntegerValueField(c, kCGKeyboardEventAutorepeat)
+          << " window=" << e.windowNumber << " active=" << NSApp.isActive
+          << " key=" << (NSApp.keyWindow ? Str(NSStringFromClass(NSApp.keyWindow.class)) : "none")
+          << std::endl;
     return;
   }
   if (e.type == NSEventTypeKeyDown) [g_editor keyDown:e];
@@ -410,12 +501,6 @@ NSString *CorrectionText() {
   if (!window) return @"";
   NSAttributedString *label = [window.contentView valueForKey:@"label"];
   return label.string ?: @"";
-}
-
-NSRect ScreensFrame() {
-  NSRect all = NSZeroRect;
-  for (NSScreen *s in NSScreen.screens) all = NSUnionRect(all, s.frame);
-  return all;
 }
 
 // Screen rectangles of the marked text, one per line, asked the way an input
@@ -716,14 +801,17 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       // What a person would see: every window on screen, the ruby next to the
       // composition and nothing on top of the composition itself.
       const auto lines = MarkedLineRects();
-      const NSRect screens = ScreensFrame();
       Expect(!lines.empty(), at + "composition is on screen");
       for (NSWindow *w in NSApp.windows) {
         if (!w.isVisible || w == g_host || w.alphaValue == 0) continue;
         const std::string cls = Str(NSStringFromClass(w.contentView.class));
         if (NS(cls) == nil || [NS(cls) isEqualToString:look::kShadowView]) continue;
-        Expect(NSContainsRect(screens, w.frame), at + cls + " inside the screen",
-               RectText(w.frame));
+        // Within one screen: with more than one, the space between them is
+        // not on screen either.
+        bool inside = false;
+        for (NSScreen *screen in NSScreen.screens)
+          inside = inside || NSContainsRect(screen.frame, w.frame);
+        Expect(inside, at + cls + " inside the screen", RectText(w.frame));
         bool covers = false;
         for (const NSRect &r : lines)
           covers = covers || NSIntersectsRect(NSInsetRect(r, 1, 1), w.frame);
@@ -796,7 +884,9 @@ void Capture(const std::string &name) {
     return a.orderedIndex > b.orderedIndex;
   });
   box = NSInsetRect(box, -8, -8);
-  const CGFloat scale = NSScreen.mainScreen.backingScaleFactor ?: 2;
+  // At the scale of the screen the editor is on.
+  const CGFloat scale =
+      (g_host.screen ?: NSScreen.screens.firstObject).backingScaleFactor ?: 2;
   NSBitmapImageRep *canvas =
       [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr
                                               pixelsWide:(NSInteger)(NSWidth(box) * scale)
@@ -1040,6 +1130,7 @@ void WriteJson(const std::string &name, const std::string &status, const std::st
     @"reason" : NS(reason),
     @"keys_sent" : @(g_sent),
     @"keys_delivered" : @(g_delivered),
+    @"off_display" : NS(g_off_display),
     @"checks" : checks,
     @"pngs" : pngs,
   };
@@ -1048,6 +1139,26 @@ void WriteJson(const std::string &name, const std::string &status, const std::st
                                       options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys
                                         error:nil];
   [data writeToFile:NS((g_dir / "result.json").string()) atomically:YES];
+}
+
+// The screen of --display, if it is there and draws at the scale of the
+// screen with the menu bar (the one the parent copied). Otherwise nil, and
+// g_off_display says why; the parent reports it.
+NSScreen *VirtualScreen() {
+  if (!g_display) {
+    g_off_display = "no virtual display";
+    return nil;
+  }
+  for (NSScreen *screen in NSScreen.screens) {
+    if ([screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue] != g_display) continue;
+    if (screen.backingScaleFactor != NSScreen.screens.firstObject.backingScaleFactor) {
+      g_off_display = "the virtual display draws at another scale";
+      return nil;
+    }
+    return screen;
+  }
+  g_off_display = "the virtual display is gone";
+  return nil;
 }
 
 // --manual: the editor becomes an ordinary app window that takes the keys
@@ -1149,8 +1260,29 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   // Everything this process stores goes to the empty temporary profile.
   mozc::SystemUtil::SetUserProfileDirectory(profile.string());
   [NSApplication sharedApplication];
+  if (!g_manual) {
+    KeepKeyboardAway();
+    // Nobody sees the editor, so macOS could put it to sleep (App Nap) and
+    // stretch the waits the checks time. Held until the process ends.
+    static id<NSObject> awake = [NSProcessInfo.processInfo
+        beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical
+                          reason:@"LiveEditor scenario"];
+    (void)awake;
+    // Ends with the parent: without it the virtual display is gone and this
+    // scenario would go on on the person's screen.
+    static dispatch_source_t parent = dispatch_source_create(
+        DISPATCH_SOURCE_TYPE_PROC, getppid(), DISPATCH_PROC_EXIT, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(parent, ^{
+      _exit(3);
+    });
+    dispatch_resume(parent);
+    if (getppid() == 1) _exit(3);  // The parent was already gone.
+  }
+  // A scenario's process may never be the active app: macOS can activate a
+  // process it has just started, and then the keys typed in other apps come
+  // here. --manual's is an ordinary app.
   [NSApp setActivationPolicy:g_manual ? NSApplicationActivationPolicyRegular
-                                      : NSApplicationActivationPolicyAccessory];
+                                      : NSApplicationActivationPolicyProhibited];
   mozc::config::ConfigHandler::GetDefaultConfig(&g_config);
   g_config.set_use_live_conversion(true);
   g_config.set_use_zenz_live_correction(false);
@@ -1197,15 +1329,31 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   session->SetConfig(g_config);
 
   const double width = scenario[@"width"] ? [scenario[@"width"] doubleValue] : 660;
-  g_host = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width + 40, 300)
-                                       styleMask:g_manual ? NSWindowStyleMaskTitled |
-                                                                NSWindowStyleMaskClosable |
-                                                                NSWindowStyleMaskMiniaturizable |
-                                                                NSWindowStyleMaskResizable
-                                                          : NSWindowStyleMaskTitled
-                                         backing:NSBackingStoreBuffered
-                                           defer:NO];
-  [g_host center];
+  g_host = [[QAHostWindow alloc] initWithContentRect:NSMakeRect(0, 0, width + 40, 300)
+                                           styleMask:g_manual ? NSWindowStyleMaskTitled |
+                                                                    NSWindowStyleMaskClosable |
+                                                                    NSWindowStyleMaskMiniaturizable |
+                                                                    NSWindowStyleMaskResizable
+                                                              : NSWindowStyleMaskTitled
+                                             backing:NSBackingStoreBuffered
+                                               defer:NO];
+  if (g_manual) {
+    [g_host center];
+  } else if (NSScreen *screen = VirtualScreen()) {
+    // On the virtual display nobody looks at: the person's screens show
+    // nothing of the run.
+    const NSRect visible = screen.visibleFrame;
+    [g_host setFrameTopLeftPoint:NSMakePoint(NSMinX(visible) + 40, NSMaxY(visible) - 40)];
+    g_log << "on the virtual display " << g_display << " " << RectText(screen.frame) << std::endl;
+  } else {
+    g_log << g_off_display << "; on the screen with the menu bar" << std::endl;
+    // In the top-right corner of the screen with the menu bar, out of the
+    // way of the work on the Mac. The top leaves room under the composition
+    // for the panel.
+    const NSRect visible = NSScreen.screens.firstObject.visibleFrame;
+    [g_host setFrameTopLeftPoint:NSMakePoint(NSMaxX(visible) - NSWidth(g_host.frame),
+                                             NSMaxY(visible))];
+  }
   g_host.title = NS("LiveEditor: " + name);
   g_editor = [[QAView alloc] initWithFrame:NSMakeRect(20, 20, width, 260)];
   g_editor.font = [NSFont fontWithName:@"HiraginoSans-W3" size:20];
@@ -1227,9 +1375,11 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
     StopScorer();
     return 0;
   }
-  // Shown above other windows for the screenshots, without taking focus.
-  g_host.level = NSFloatingWindowLevel;
-  [g_host orderFrontRegardless];
+  // An ordinary window behind the other apps' windows: the screenshots draw
+  // the windows themselves, so nothing needs to be in front. A scenario
+  // reopens the editor each time, and bringing it forward would cover the
+  // corner again and again.
+  [g_host orderBack:nil];
   [g_host makeFirstResponder:g_editor];
   Settle(.4);
 
@@ -1240,6 +1390,9 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   }
   Expect(g_sent == g_delivered, "every posted key reached the editor",
          std::to_string(g_delivered) + "/" + std::to_string(g_sent));
+  Expect(g_became_key.empty(), "no window took the keyboard", Join(g_became_key));
+  Expect(g_became_active == 0, "the editor never became the active app",
+         std::to_string(g_became_active) + " times");
   if (g_foreign_keys)
     g_log << "ignored " << g_foreign_keys << " key events from the keyboard" << std::endl;
   [g_host orderOut:nil];
@@ -1279,6 +1432,115 @@ std::string Flag(int argc, char **argv, const std::string &name) {
   return "";
 }
 
+// Puts the virtual display diagonally off a corner of the main display,
+// touching it at that point only, where no other display is, so the pointer
+// can hardly cross into it. Only for as long as this process runs
+// (kCGConfigureForAppOnly): the arrangement in System Settings is not
+// changed. macOS may move it to an edge instead; where it ends up is printed.
+void PlaceAtCorner(CGDirectDisplayID virtual_id, const CGDirectDisplayID *ids, uint32_t count) {
+  const CGRect main = CGDisplayBounds(CGMainDisplayID());
+  const CGRect own = CGDisplayBounds(virtual_id);
+  const CGPoint corners[] = {
+      {CGRectGetMaxX(main), CGRectGetMaxY(main)},                    // bottom right
+      {CGRectGetMinX(main) - own.size.width, CGRectGetMaxY(main)},   // bottom left
+      {CGRectGetMaxX(main), CGRectGetMinY(main) - own.size.height},  // top right
+      {CGRectGetMinX(main) - own.size.width, CGRectGetMinY(main) - own.size.height},
+  };
+  // Shares a stretch of edge (or more) with another display: the pointer
+  // could cross between them.
+  const auto touches_another = [&](const CGRect &r) {
+    for (uint32_t i = 0; i < count; ++i) {
+      if (ids[i] == virtual_id) continue;
+      const CGRect other = CGDisplayBounds(ids[i]);
+      const CGRect wide = CGRectInset(r, -1, 0), tall = CGRectInset(r, 0, -1);
+      if (CGRectGetHeight(CGRectIntersection(wide, other)) > 0 ||
+          CGRectGetWidth(CGRectIntersection(tall, other)) > 0)
+        return true;
+    }
+    return false;
+  };
+  std::string note;
+  for (const CGPoint &origin : corners) {
+    if (touches_another({origin, own.size})) continue;
+    CGDisplayConfigRef config;
+    if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess) {
+      note = "; could not arrange the displays";
+    } else {
+      CGConfigureDisplayOrigin(config, virtual_id, static_cast<int32_t>(origin.x),
+                               static_cast<int32_t>(origin.y));
+      if (CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly) != kCGErrorSuccess)
+        note = "; could not arrange the displays";
+    }
+    break;
+  }
+  const CGRect placed = CGDisplayBounds(virtual_id);
+  std::cout << "(virtual display at " << placed.origin.x << "," << placed.origin.y << ", "
+            << (touches_another(placed) ? "beside another display: the pointer can reach it"
+                                        : "off a corner: the pointer cannot reach it")
+            << note << ")" << std::endl;
+}
+
+// Makes a display that is not shown anywhere, for the scenarios' windows, and
+// returns it (nil if this macOS cannot). It lasts while the returned object
+// does; the window server also removes it when this process ends, crash
+// included. Its size and scale are the main screen's, so the panel is placed
+// as on a real screen. Its place among the screens is left to macOS and is
+// not stored.
+CGVirtualDisplay *MakeVirtualDisplay(std::string *why) {
+  Class descriptor_class = NSClassFromString(@"CGVirtualDisplayDescriptor");
+  Class display_class = NSClassFromString(@"CGVirtualDisplay");
+  Class settings_class = NSClassFromString(@"CGVirtualDisplaySettings");
+  Class mode_class = NSClassFromString(@"CGVirtualDisplayMode");
+  if (!descriptor_class || !display_class || !settings_class || !mode_class) {
+    *why = "this macOS has no virtual displays";
+    return nil;
+  }
+  const CGDirectDisplayID main_display = CGMainDisplayID();
+  const size_t width = CGDisplayPixelsWide(main_display);    // points
+  const size_t height = CGDisplayPixelsHigh(main_display);
+  CGDisplayModeRef main_mode = CGDisplayCopyDisplayMode(main_display);
+  const bool hidpi = main_mode && CGDisplayModeGetPixelWidth(main_mode) > width;
+  if (main_mode) CGDisplayModeRelease(main_mode);
+  const unsigned scale = hidpi ? 2 : 1;
+
+  CGVirtualDisplayDescriptor *descriptor = [descriptor_class new];
+  descriptor.queue = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+  descriptor.name = @"Titiq LiveEditor";
+  descriptor.maxPixelsWide = static_cast<unsigned>(width * scale);
+  descriptor.maxPixelsHigh = static_cast<unsigned>(height * scale);
+  descriptor.sizeInMillimeters = CGDisplayScreenSize(main_display);
+  descriptor.serialNum = static_cast<unsigned>(getpid());
+  descriptor.productID = 0x7171;
+  descriptor.vendorID = 0xF0F0;
+  CGVirtualDisplay *display = [[display_class alloc] initWithDescriptor:descriptor];
+  if (!display) {
+    *why = "the virtual display was refused";
+    return nil;
+  }
+  CGVirtualDisplaySettings *settings = [settings_class new];
+  settings.hiDPI = hidpi ? 1 : 0;
+  settings.modes = @[ [[mode_class alloc] initWithWidth:width height:height refreshRate:60] ];
+  if (![display applySettings:settings]) {
+    *why = "the virtual display took no mode";
+    return nil;
+  }
+  // The window server lists it a moment later.
+  CGDirectDisplayID ids[32];
+  uint32_t count = 0;
+  for (int i = 0; i < 40; ++i) {
+    CGGetActiveDisplayList(32, ids, &count);
+    if (std::find(ids, ids + count, display.displayID) != ids + count) break;
+    count = 0;
+    usleep(50000);
+  }
+  if (count == 0) {
+    *why = "the virtual display did not appear";
+    return nil;
+  }
+  PlaceAtCorner(display.displayID, ids, count);
+  return display;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -1287,6 +1549,8 @@ int main(int argc, char **argv) {
     const std::string out = Flag(argc, argv, "out");
     const std::string only = Flag(argc, argv, "only");
     const bool child = !Flag(argc, argv, "child").empty();
+    g_display = static_cast<CGDirectDisplayID>(std::strtoul(Flag(argc, argv, "display").c_str(),
+                                                            nullptr, 10));
     g_zenz_runtime = Flag(argc, argv, "zenz_runtime");
     g_trace = !Flag(argc, argv, "trace").empty();
     if (!g_zenz_runtime.empty()) {
@@ -1372,6 +1636,30 @@ int main(int argc, char **argv) {
       return 2;
     }
 
+    std::vector<std::string> names;
+    for (NSDictionary *s in scenarios) {
+      if (wanted(s)) names.push_back(Str(s[@"name"]));
+    }
+    if (names.empty()) {
+      std::cerr << "no scenario matches --only=" << only << std::endl;
+      return 2;
+    }
+
+    // The scenarios' windows go to a display of their own, which no one
+    // sees, for as long as this process runs. Static, so it lasts until the
+    // process ends.
+    static CGVirtualDisplay *virtual_display = nil;
+    {
+      std::string why;
+      virtual_display = MakeVirtualDisplay(&why);
+      if (virtual_display) {
+        g_display = virtual_display.displayID;
+      } else {
+        std::cout << "(" << why << "; windows on the screen with the menu bar, behind other windows)"
+                  << std::endl;
+      }
+    }
+
     // One process per scenario: each gets a fresh engine and profile. With
     // --jobs, each slot also gets its own Zenz scorer (see
     // zenz/zenz_unix_socket_path.cc).
@@ -1380,7 +1668,8 @@ int main(int argc, char **argv) {
       task.executableURL = [NSURL fileURLWithPath:NS(fs::absolute(argv[0]).string())];
       task.arguments = @[
         NS("--scenarios=" + scenarios_path), NS("--out=" + out), NS("--only=" + name), @"--child=1",
-        NS("--zenz_runtime=" + g_zenz_runtime), NS(std::string("--trace=") + (g_trace ? "1" : ""))
+        NS("--zenz_runtime=" + g_zenz_runtime), NS(std::string("--trace=") + (g_trace ? "1" : "")),
+        NS("--display=" + std::to_string(g_display))
       ];
       if (slot >= 0) {
         NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
@@ -1396,9 +1685,10 @@ int main(int argc, char **argv) {
           [NSData dataWithContentsOfFile:NS((fs::path(out) / name / "result.json").string())];
       return json ? [NSJSONSerialization JSONObjectWithData:json options:0 error:nil] : nil;
     };
-    int failed = 0;
+    int failed = 0, off_display = 0;
     const auto report = [&](const std::string &name, NSTask *task, const std::string &note) {
       NSDictionary *result = read_result(name);
+      if ([result[@"off_display"] length]) ++off_display;
       const std::string status = result ? Str(result[@"status"]) : "FAIL";
       if (status == "FAIL") ++failed;
       std::cout << status << " " << name << note;
@@ -1413,10 +1703,6 @@ int main(int argc, char **argv) {
       std::cout << std::endl;
     };
 
-    std::vector<std::string> names;
-    for (NSDictionary *s in scenarios) {
-      if (wanted(s)) names.push_back(Str(s[@"name"]));
-    }
     const int count = static_cast<int>(names.size());
     if (jobs == 1) {
       for (const std::string &name : names) {
@@ -1463,10 +1749,9 @@ int main(int argc, char **argv) {
         report(name, task, "  (run again alone)");
       }
     }
-    if (count == 0) {
-      std::cerr << "no scenario matches --only=" << only << std::endl;
-      return 2;
-    }
+    if (g_display && off_display)
+      std::cout << "(" << off_display << " scenario(s) ran on the screen with the menu bar instead"
+                << " of the virtual display; see their result.log)" << std::endl;
     return failed ? 1 : 0;
   }
 }
