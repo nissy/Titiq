@@ -98,6 +98,37 @@ final class SettingsStore: ObservableObject {
         accept(client.values())
         return true
     }
+    /// Saves the edits of |keys| now, and only them: every other edit stays as
+    /// it is, to be saved or dropped with the rest. While a reset waits, the
+    /// saved values stay edits against the defaults, so applying the reset
+    /// keeps them.
+    @discardableResult func save(only keys: Set<String>) -> Bool {
+        guard loaded else { return false }
+        let saved = client.values()
+        let edits = values.filter { key, value in
+            keys.contains(key) && key != "startup" && !(saved[key] as? NSObject ?? NSNull()).isEqual(value)
+        }
+        guard !edits.isEmpty else { return true }
+        if let failure = client.save(edits, reset: false, englishRuleSources: nil,
+                                     externalSourceUnknownFields: nil) {
+            error = failure
+            return false
+        }
+        error = nil
+        let committed = client.values()
+        guard !resetPending else { return true }
+        // The saved keys, and what saving them changed with them, as the
+        // server keeps them; what has an edit keeps it.
+        var current = values
+        for key in Set(baseline.keys).union(committed.keys) {
+            let unedited = (baseline[key] as? NSObject ?? NSNull()).isEqual(values[key] ?? NSNull())
+            guard keys.contains(key) || unedited else { continue }
+            baseline[key] = committed[key]
+            current[key] = committed[key]
+        }
+        values = current
+        return true
+    }
     func markLoginItemApplied() { appliedStartup = bool("startup") }
     func updateLoginItem() -> Bool { updateLoginItem(initial: appliedStartup) }
 

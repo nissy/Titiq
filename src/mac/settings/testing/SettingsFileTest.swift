@@ -307,7 +307,7 @@ extension SettingsFileTest {
             try audit.edit([prefix + "font_name": ""], also: cleared)
             try audit.values(prefix + "font_weight", stride(from: 100, through: 900, by: 100).map { $0 })
             for (key, min, max) in [
-                ("size_percent", 80, 300), ("custom_corner_radius", 0, 24), ("opacity_percent", 20, 100),
+                ("custom_corner_radius", 0, 24), ("opacity_percent", 20, 100),
                 ("shadow_size", 0, 96), ("shadow_opacity_percent", 0, 100), ("shadow_angle_degrees", 0, 359),
                 ("shadow_distance", 0, 96)
             ] {
@@ -322,6 +322,7 @@ extension SettingsFileTest {
             }
             for color in colors { try audit.values(prefix + "custom_color_palette." + color, [0x123456, 0xabcdef]) }
         }
+        try audit.values("input_panel_font_size", [11, 24, 14])
         try audit.values("ruby_window_placement_mode", [1, 0])
         for (key, min, max) in [
             ("horizontal_padding", 0, 40), ("vertical_padding", 0, 24), ("composition_gap", 0, 32),

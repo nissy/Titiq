@@ -79,15 +79,15 @@ final class AppearancePreviewTest: XCTestCase {
 
     private func checkSizes() throws {
         var heights: [CGFloat] = []
-        for (size, _) in PanelAppearance.sizes {
-            store.set(PanelAppearance.size, size)
+        for size in PanelAppearance.fontSizes {
+            store.set(PanelAppearance.fontSize, size)
             update()
             heights.append(try XCTUnwrap(visible("RubyView").map(\.frame.height).max()))
         }
-        // The panels grow together.
+        // The panels grow with the text, each size a little more.
         XCTAssertEqual(heights, heights.sorted())
-        XCTAssertEqual(Set(heights).count, 3)
-        store.set(PanelAppearance.size, 100)
+        XCTAssertEqual(Set(heights).count, PanelAppearance.fontSizes.count)
+        store.set(PanelAppearance.fontSize, 14)
         // The change is drawn at once, not only after a second layout.
         let first = try picture()
         XCTAssertEqual(try picture(), first)
@@ -156,14 +156,19 @@ final class AppearancePreviewTest: XCTestCase {
     /// makes of the other settings of those versions: renderer_style_config_test).
     private func checkOlderProfiles() throws {
         let plain = try picture()
-        // A custom theme and an in-between size are shown as what the panel uses.
+        // A custom theme and a size of no choice are shown as what the panel uses.
         store.set(PanelAppearance.theme, 2)
-        store.set(PanelAppearance.size, 108)
-        XCTAssertEqual(try picture(), plain)
+        store.set(PanelAppearance.fontSize, 15)
+        let nearest = try picture()
+        store.set(PanelAppearance.theme, 4)
+        store.set(PanelAppearance.fontSize, 16)
+        XCTAssertEqual(try picture(), nearest)
         XCTAssertEqual(PanelAppearance.theme(2), 4)
-        XCTAssertEqual(PanelAppearance.size(108), 100)
-        XCTAssertEqual(PanelAppearance.size(113), 125)
-        XCTAssertEqual(PanelAppearance.size(300), 125)
-        XCTAssertEqual(PanelAppearance.size(0), 85)
+        XCTAssertEqual(PanelAppearance.fontSize(15), 16)
+        XCTAssertEqual(PanelAppearance.fontSize(17), 18)
+        XCTAssertEqual(PanelAppearance.fontSize(300), 24)
+        XCTAssertEqual(PanelAppearance.fontSize(0), 11)
+        store.set(PanelAppearance.fontSize, 14)
+        XCTAssertEqual(try picture(), plain)
     }
 }
