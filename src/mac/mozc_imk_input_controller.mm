@@ -49,6 +49,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #import "mac/KeyCodeMap.h"
 #import "mac/renderer_receiver.h"
@@ -109,12 +110,6 @@ RendererReceiver *gRendererReceiver = nil;
 //  DoubleClickInterval can be get from NSEvent (MacOSX ver >= 10.6)
 constexpr NSTimeInterval kDoubleTapInterval = 0.5;
 
-constexpr int kMaxSurroundingLength = 20;
-// Legacy generic surrounding-context acquisition keeps the historical client
-// length cap because some applications make attributedSubstringFromRange:
-// expensive on large documents. Zenz-specific acquisition is independently
-// bounded to a small native range and does not inherit this document-size cap.
-constexpr int kGenericSurroundingTextClientLengthLimit = 1000;
 
 constexpr absl::string_view kRomanModeId = "com.apple.inputmethod.Roman";
 constexpr absl::string_view kKatakanaModeId = "com.apple.inputmethod.Japanese.Katakana";
@@ -335,6 +330,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 @synthesize imkClientForTest = imkClientForTest_;
 @synthesize useLiveConversionForTest = useLiveConversion_;
 @synthesize useZenzContextAcquisitionForTest = useZenzContextAcquisition_;
+@synthesize contextRevision = contextRevision_;
 @synthesize secureEventInputStateForTest = secureEventInputStateForTest_;
 - (mozc::client::ClientInterface *)mozcClient {
   return mozcClient_.get();
@@ -382,6 +378,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   useLiveConversion_ = false;
   showPreeditPanel_ = false;
   useZenzContextAcquisition_ = false;
+  contextRevision_ = 0;
   zenzReconversionPrecedingLength_ = 0;
   secureEventInputStateForTest_ = (server == nil) ? 0 : -1;
   // Unit tests inject mock renderer/client objects immediately after
@@ -456,6 +453,9 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
   [super activateServer:sender];
   [self setupClientBundle:sender];
+  // Another input field, or the same one after another application: what Titiq
+  // committed before may not be before the cursor now.
+  [self advanceContextRevision];
   if (rendererCommand_.visible() && mozcRenderer_) {
     mozcRenderer_->ExecCommand(rendererCommand_);
   }
@@ -710,13 +710,11 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   if ([self isSecureEventInputEnabledForContext]) {
     context.set_input_field_type(mozc::commands::Context::PASSWORD);
   } else if (CanSurroundingText(clientBundle_)) {
-    [self fillSurroundingContext:&context client:sender];
-    if (zenzReconversionPrecedingLength_ > 0) {
-      [self fillZenzPrecedingContext:&context
-                              client:sender
-                     precedingLength:zenzReconversionPrecedingLength_];
-    }
+    [self fillPrecedingContext:&context
+                        client:sender
+                    zenzLength:zenzReconversionPrecedingLength_];
   }
+  context.set_revision(contextRevision_);
 
   if (mozcClient_->SendCommandWithContext(sending_command, context, &output)) {
     replacementRange_ = selectedRange;
@@ -1341,97 +1339,75 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
 }
 
-- (BOOL)fillSurroundingContext:(mozc::commands::Context *)context client:(id<IMKTextInput>)client {
-  NSInteger totalLength = [client length];
-  if (totalLength == 0 || totalLength == NSNotFound ||
-      totalLength > kGenericSurroundingTextClientLengthLimit) {
-    return false;
-  }
-  NSRange selectedRange = [client selectedRange];
-  if (selectedRange.location == NSNotFound || selectedRange.length == NSNotFound) {
-    return false;
-  }
-  NSRange precedingRange = NSMakeRange(0, selectedRange.location);
-  if (selectedRange.location > kMaxSurroundingLength) {
-    precedingRange =
-        NSMakeRange(selectedRange.location - kMaxSurroundingLength, kMaxSurroundingLength);
-  }
-  // As the Zenz reader: a client that throws gives no context.
-  @try {
-    NSString *precedingString = [[client attributedSubstringFromRange:precedingRange] string];
-    const char *utf8 = precedingString == nil ? nullptr : [precedingString UTF8String];
-    if (utf8 != nullptr) {
-      context->set_preceding_text(utf8);
-      DLOG(INFO) << "preceding_text: \"" << context->preceding_text() << "\"";
-    }
-  } @catch (NSException *exception) {
-    LOG(ERROR) << "Exception while acquiring surrounding context from ["
-               << clientBundle_ << "]: " << [[exception reason] UTF8String];
-    context->clear_preceding_text();
-    return false;
-  }
-  return true;
+- (void)advanceContextRevision {
+  contextRevision_ =
+      static_cast<int32_t>(static_cast<uint32_t>(contextRevision_) + 1);
 }
 
-- (BOOL)fillZenzPrecedingContext:(mozc::commands::Context *)context
-                          client:(id<IMKTextInput>)client
-                 precedingLength:(uint32_t)precedingLength {
-  if (context == nullptr || client == nil) {
-    return false;
+- (BOOL)fillPrecedingContext:(mozc::commands::Context *)context
+                      client:(id<IMKTextInput>)client
+                  zenzLength:(uint32_t)zenzLength {
+  if (context == nullptr) {
+    return NO;
   }
-  if (precedingLength == 0) {
-    return true;
-  }
-
-  const NSUInteger totalLength = [client length];
-  if (totalLength == NSNotFound) {
-    return false;
-  }
-  const NSRange selectedRange = [client selectedRange];
-  if (selectedRange.location == NSNotFound ||
-      selectedRange.length == NSNotFound) {
-    return false;
+  context->clear_preceding_text();
+  context->clear_zenz_preceding_text();
+  if (client == nil) {
+    return NO;
   }
 
-  const std::optional<mozc::mac::ZenzContextNativeRange> range =
-      mozc::mac::GetZenzPrecedingNativeRange(
-          static_cast<size_t>(totalLength),
-          static_cast<size_t>(selectedRange.location),
-          static_cast<size_t>(selectedRange.length), precedingLength);
-  if (!range.has_value()) {
-    return false;
-  }
-  // The generic text already covers the request.
-  if (context->has_preceding_text() &&
-      mozc::Util::CharsLen(context->preceding_text()) >= precedingLength) {
-    context->set_zenz_preceding_text(mozc::mac::TakeTrailingZenzContextCharacters(
-        context->preceding_text(), precedingLength));
-    return true;
-  }
-
-  if (range->length == 0) {
-    context->set_zenz_preceding_text("");
-    return true;
-  }
-
+  // Only the cursor position and the text actually read are trusted. The
+  // document length is not asked: web views answer 0 there.
+  NSString *text = nil;
   @try {
-    NSString *nativeText =
-        [[client attributedSubstringFromRange:NSMakeRange(
-                     static_cast<NSUInteger>(range->location),
-                     static_cast<NSUInteger>(range->length))] string];
-    nativeText = TrimIncompleteZenzSurrogateEdges(nativeText);
-    const char *utf8 = nativeText == nil ? nullptr : [nativeText UTF8String];
-    if (utf8 == nullptr) {
-      return false;
+    const NSRange selectedRange = [client selectedRange];
+    if (selectedRange.location == NSNotFound ||
+        selectedRange.length == NSNotFound) {
+      return NO;
     }
-    context->set_zenz_preceding_text(
-        mozc::mac::TakeTrailingZenzContextCharacters(utf8, precedingLength));
+    const std::vector<mozc::mac::ZenzContextNativeRange> reads =
+        mozc::mac::PlanPrecedingReads(
+            selectedRange.location,
+            mozc::mac::GetPrecedingReadUtf16Units(zenzLength));
+    if (reads.empty()) {
+      // Position 0: the application says nothing is before the cursor.
+      text = @"";
+    }
+    for (const mozc::mac::ZenzContextNativeRange &range : reads) {
+      NSString *readText = TrimIncompleteZenzSurrogateEdges(
+          [[client attributedSubstringFromRange:NSMakeRange(range.location, range.length)]
+              string]);
+      if ([readText length] > 0) {
+        text = readText;
+        break;
+      }
+    }
   } @catch (NSException *exception) {
-    LOG(ERROR) << "Exception while acquiring Zenz preceding context from ["
+    LOG(ERROR) << "Exception while reading the text before the cursor from ["
                << clientBundle_ << "]: " << [[exception reason] UTF8String];
-    return false;
+    return NO;
   }
-  return true;
+  if (text == nil) {
+    return NO;
+  }
+
+  // Mozc's own conversion reads the last few units.
+  NSString *mozcText = text;
+  if ([text length] > mozc::mac::kMozcPrecedingUtf16Units) {
+    mozcText = TrimIncompleteZenzSurrogateEdges([text
+        substringFromIndex:[text length] - mozc::mac::kMozcPrecedingUtf16Units]);
+  }
+  const char *mozcUtf8 = [mozcText UTF8String];
+  const char *zenzUtf8 = [text UTF8String];
+  if (mozcUtf8 == nullptr || zenzUtf8 == nullptr) {
+    return NO;
+  }
+  context->set_preceding_text(mozcUtf8);
+  if (zenzLength > 0) {
+    context->set_zenz_preceding_text(
+        mozc::mac::TakeTrailingZenzContextCharacters(zenzUtf8, zenzLength));
+  }
+  return YES;
 }
 
 - (BOOL)isSecureEventInputEnabledForContext {
@@ -1504,7 +1480,10 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   KeyEvent keyEvent;
   if (![keyCodeMap_ getMozcKeyCodeFromKeyEvent:event toMozcKeyEvent:&keyEvent]) {
     // Modifier flags change (not submitted to the server yet), or
-    // unsupported key pressed.
+    // unsupported key pressed. An unsupported key goes to the application.
+    if ([event type] == NSEventTypeKeyDown) {
+      [self advanceContextRevision];
+    }
     return NO;
   }
 
@@ -1517,7 +1496,12 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     if ([event keyCode] == kVK_JIS_Yen && [event modifierFlags] == 0 &&
         yenSignCharacter_ == mozc::config::Config::BACKSLASH) {
       [self commitText:"\\" client:sender];
+      [self advanceContextRevision];
       return YES;
+    }
+    // Typed straight into the application.
+    if ([event type] == NSEventTypeKeyDown) {
+      [self advanceContextRevision];
     }
     return NO;
   }
@@ -1552,29 +1536,31 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     // application surrounding text while macOS Secure Event Input is active.
     context.set_input_field_type(mozc::commands::Context::PASSWORD);
   } else if (canAcquireSurroundingContext) {
-    // Preserve the historical generic-context behavior as a best-effort path.
-    [self fillSurroundingContext:&context client:sender];
-  }
-
-  // Zenz-specific acquisition is independently bounded, so a legacy generic
-  // context failure (for example, a document longer than 1000 UTF-16 units)
-  // must not suppress the TEST_SEND_KEY preflight.
-  if (!secureEventInput && useZenzContextAcquisition_ &&
-      canAcquireSurroundingContext) {
-    Output testOutput;
-    if (mozcClient_->TestSendKeyWithContext(keyEvent, context, &testOutput)) {
-      const uint32_t precedingLength =
-          testOutput.zenz_preceding_text_request_length();
-      if (precedingLength > 0) {
-        [self fillZenzPrecedingContext:&context
-                                client:sender
-                       precedingLength:precedingLength];
+    // Zenz says how much it reads; the text is then read once for Mozc and
+    // Zenz together.
+    uint32_t zenzLength = 0;
+    if (useZenzContextAcquisition_) {
+      Output testOutput;
+      if (mozcClient_->TestSendKeyWithContext(keyEvent, context, &testOutput)) {
+        zenzLength = testOutput.zenz_preceding_text_request_length();
       }
     }
+    [self fillPrecedingContext:&context client:sender zenzLength:zenzLength];
   }
+  context.set_revision(contextRevision_);
 
   if (!mozcClient_->SendKeyWithContext(keyEvent, context, &output)) {
+    if ([event type] == NSEventTypeKeyDown) {
+      [self advanceContextRevision];
+    }
     return NO;
+  }
+
+  // A key that goes to the application moves the cursor or changes the text
+  // (a cursor key, a deletion, a click is not seen here): what Titiq
+  // committed before may not be right before the cursor any more.
+  if (!output.consumed() && [event type] == NSEventTypeKeyDown) {
+    [self advanceContextRevision];
   }
 
   [self processOutput:&output client:sender];

@@ -6993,7 +6993,10 @@ void Session::RefreshClientContextAfterCommitForNextInput(
     if (!committed.empty() &&
         (!next_context->has_preceding_text() ||
          !absl::EndsWith(next_context->preceding_text(), committed))) {
+      // The snapshot is from before the commit: treat it as no answer, so
+      // the text just committed is what precedes the next composition.
       next_context->clear_preceding_text();
+      next_context->clear_zenz_preceding_text();
       next_context->clear_revision();
     }
   }

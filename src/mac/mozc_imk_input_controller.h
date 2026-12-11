@@ -118,6 +118,10 @@
   uint32_t zenzReconversionPrecedingLength_;
   /** -1 uses Carbon; 0/1 are deterministic test overrides. */
   int secureEventInputStateForTest_;
+  /** Context::revision sent to the converter. It changes when the input field
+   *  changes or a key goes to the application, so that the converter forgets
+   *  what Titiq committed before: that text may no longer precede the cursor. */
+  int32_t contextRevision_;
 
   /** Latest delayed callback requested by Output::Callback. */
   std::unique_ptr<mozc::commands::SessionCommand> delayedSessionCommand_;
@@ -146,6 +150,7 @@
 @property(readwrite, assign) bool useLiveConversionForTest;
 @property(readwrite, assign) bool useZenzContextAcquisitionForTest;
 @property(readwrite, assign) int secureEventInputStateForTest;
+@property(readonly) int32_t contextRevision;
 
 /** Sets the RendererReceiver used by all instances of the controller.
  * the RendererReceiver is a singleton object used as a proxy to receive messages from
@@ -281,19 +286,25 @@
  */
 - (void)launchWordRegisterTool:(id)client;
 
-/** Fills the surrounding context (preceding_text and following_text). Returns false if fails to get
- * the surrounding context from the client.
+/** Reads the text before the cursor once, for Mozc's own conversion and for
+ * Zenz, from the cursor position alone (applications built on web views answer
+ * 0 for the document length).
  *
- * @param context The protobuf data used to be fill with the context information.
- * @param client The host application as the source of surrounding context.
- * @return YES if context was filled; NO otherwise.
+ * The application answered: preceding_text gets the last 20 UTF-16 units and,
+ * when zenzLength > 0, zenz_preceding_text the last zenzLength characters.
+ * At cursor position 0 both are set empty: there is nothing before it.
+ * The application could not answer (no position, nothing read, an exception):
+ * neither is set, and the server uses what Titiq itself committed.
+ *
+ * @return YES when the application answered.
  */
-- (BOOL)fillSurroundingContext:(mozc::commands::Context *)context client:(id<IMKTextInput>)client;
+/** Changes Context::revision: what Titiq committed before may no longer be
+ * right before the cursor. */
+- (void)advanceContextRevision;
 
-/** Fills the bounded text before the cursor requested by TEST_SEND_KEY for Zenz. */
-- (BOOL)fillZenzPrecedingContext:(mozc::commands::Context *)context
-                          client:(id<IMKTextInput>)client
-                 precedingLength:(uint32_t)precedingLength;
+- (BOOL)fillPrecedingContext:(mozc::commands::Context *)context
+                      client:(id<IMKTextInput>)client
+                  zenzLength:(uint32_t)zenzLength;
 
 @end
 
