@@ -9,6 +9,7 @@
 //
 //   live_editor_qa --scenarios=<file.json> --out=<dir> [--only=a,b]
 //                  [--zenz_runtime=<dir with titiq_zenz_scorer>] [--trace=1]
+//                  [--virtual_display=1]
 //
 // Writes <dir>/<scenario>/{result.log,result.json,<capture>.png,stderr.log}
 // (and, for a scenario that requires Zenz, scorer.log, and with --trace=1
@@ -58,6 +59,35 @@
 #error live_editor_qa must be built with --define=TITIQ_VERIFY_INSTANCE=1
 #endif  // TITIQ_VERIFY_INSTANCE
 
+// CoreGraphics' virtual displays (SPI: not in the SDK headers, used by
+// Electron's tests and by DeskPad). Only the parts used here. The classes are
+// looked up at run time, so a macOS without them leaves the editor on the
+// main screen.
+@interface CGVirtualDisplayDescriptor : NSObject
+@property(retain, nonatomic) dispatch_queue_t queue;
+@property(retain, nonatomic) NSString *name;
+@property(nonatomic) unsigned int maxPixelsWide;
+@property(nonatomic) unsigned int maxPixelsHigh;
+@property(nonatomic) CGSize sizeInMillimeters;
+@property(nonatomic) unsigned int serialNum;
+@property(nonatomic) unsigned int productID;
+@property(nonatomic) unsigned int vendorID;
+@end
+@interface CGVirtualDisplayMode : NSObject
+- (instancetype)initWithWidth:(NSUInteger)width
+                       height:(NSUInteger)height
+                  refreshRate:(CGFloat)rate;
+@end
+@interface CGVirtualDisplaySettings : NSObject
+@property(retain, nonatomic) NSArray *modes;
+@property(nonatomic) unsigned int hiDPI;
+@end
+@interface CGVirtualDisplay : NSObject
+@property(readonly, nonatomic) CGDirectDisplayID displayID;
+- (instancetype)initWithDescriptor:(CGVirtualDisplayDescriptor *)descriptor;
+- (BOOL)applySettings:(CGVirtualDisplaySettings *)settings;
+@end
+
 namespace {
 
 // Everything here that depends on how the renderer draws, in one place. The
@@ -105,6 +135,9 @@ std::vector<std::string> g_pngs;
 // clock, so the two can be read in one order. Like the session's lines, they
 // carry no text: a check is its number in result.json.
 bool g_trace = false;
+// --display=<id>: the virtual display the parent made for the editor's windows
+// (see MakeVirtualDisplay); 0 for none.
+CGDirectDisplayID g_display = 0;
 
 void QaTrace(const std::string &line) {
   static FILE *const file = [] {
@@ -468,12 +501,6 @@ NSString *CorrectionText() {
   return label.string ?: @"";
 }
 
-NSRect ScreensFrame() {
-  NSRect all = NSZeroRect;
-  for (NSScreen *s in NSScreen.screens) all = NSUnionRect(all, s.frame);
-  return all;
-}
-
 // Screen rectangles of the marked text, one per line, asked the way an input
 // method asks an app (firstRectForCharacterRange).
 std::vector<NSRect> MarkedLineRects() {
@@ -772,14 +799,17 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       // What a person would see: every window on screen, the ruby next to the
       // composition and nothing on top of the composition itself.
       const auto lines = MarkedLineRects();
-      const NSRect screens = ScreensFrame();
       Expect(!lines.empty(), at + "composition is on screen");
       for (NSWindow *w in NSApp.windows) {
         if (!w.isVisible || w == g_host || w.alphaValue == 0) continue;
         const std::string cls = Str(NSStringFromClass(w.contentView.class));
         if (NS(cls) == nil || [NS(cls) isEqualToString:look::kShadowView]) continue;
-        Expect(NSContainsRect(screens, w.frame), at + cls + " inside the screen",
-               RectText(w.frame));
+        // Within one screen: with more than one, the space between them is
+        // not on screen either.
+        bool inside = false;
+        for (NSScreen *screen in NSScreen.screens)
+          inside = inside || NSContainsRect(screen.frame, w.frame);
+        Expect(inside, at + cls + " inside the screen", RectText(w.frame));
         bool covers = false;
         for (const NSRect &r : lines)
           covers = covers || NSIntersectsRect(NSInsetRect(r, 1, 1), w.frame);
@@ -1106,6 +1136,22 @@ void WriteJson(const std::string &name, const std::string &status, const std::st
   [data writeToFile:NS((g_dir / "result.json").string()) atomically:YES];
 }
 
+// The screen of --display, if it is there and draws at the main screen's
+// scale (the screenshots and the pixel checks assume that scale).
+NSScreen *VirtualScreen() {
+  if (!g_display) return nil;
+  for (NSScreen *screen in NSScreen.screens) {
+    if ([screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue] != g_display) continue;
+    if (screen.backingScaleFactor != NSScreen.screens.firstObject.backingScaleFactor) {
+      g_log << "the virtual display draws at another scale; using the main screen" << std::endl;
+      return nil;
+    }
+    return screen;
+  }
+  g_log << "the virtual display " << g_display << " is gone; using the main screen" << std::endl;
+  return nil;
+}
+
 // --manual: the editor becomes an ordinary app window that takes the keys
 // typed into it, instead of running steps. Everything else is as in a
 // scenario: the same controller, engine and renderer, an empty temporary
@@ -1267,6 +1313,12 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
                                                defer:NO];
   if (g_manual) {
     [g_host center];
+  } else if (NSScreen *screen = VirtualScreen()) {
+    // On the virtual display nobody looks at: the person's screens show
+    // nothing of the run.
+    const NSRect visible = screen.visibleFrame;
+    [g_host setFrameTopLeftPoint:NSMakePoint(NSMinX(visible) + 40, NSMaxY(visible) - 40)];
+    g_log << "on the virtual display " << g_display << " " << RectText(screen.frame) << std::endl;
   } else {
     // In the top-right corner of the screen with the menu bar, out of the
     // way of the work on the Mac. The top leaves room under the composition
@@ -1355,12 +1407,70 @@ std::string Flag(int argc, char **argv, const std::string &name) {
 
 }  // namespace
 
+// Makes a display that is not shown anywhere, for the scenarios' windows, and
+// returns it (nil if this macOS cannot). It lasts while the returned object
+// does; the window server also removes it when this process ends, crash
+// included. Its size and scale are the main screen's, so the panel is placed
+// as on a real screen. Its place among the screens is left to macOS and is
+// not stored.
+CGVirtualDisplay *MakeVirtualDisplay(std::string *why) {
+  Class descriptor_class = NSClassFromString(@"CGVirtualDisplayDescriptor");
+  Class display_class = NSClassFromString(@"CGVirtualDisplay");
+  Class settings_class = NSClassFromString(@"CGVirtualDisplaySettings");
+  Class mode_class = NSClassFromString(@"CGVirtualDisplayMode");
+  if (!descriptor_class || !display_class || !settings_class || !mode_class) {
+    *why = "this macOS has no virtual displays";
+    return nil;
+  }
+  const CGDirectDisplayID main_display = CGMainDisplayID();
+  const size_t width = CGDisplayPixelsWide(main_display);    // points
+  const size_t height = CGDisplayPixelsHigh(main_display);
+  CGDisplayModeRef main_mode = CGDisplayCopyDisplayMode(main_display);
+  const bool hidpi = main_mode && CGDisplayModeGetPixelWidth(main_mode) > width;
+  if (main_mode) CGDisplayModeRelease(main_mode);
+  const unsigned scale = hidpi ? 2 : 1;
+
+  CGVirtualDisplayDescriptor *descriptor = [descriptor_class new];
+  descriptor.queue = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+  descriptor.name = @"Titiq LiveEditor";
+  descriptor.maxPixelsWide = static_cast<unsigned>(width * scale);
+  descriptor.maxPixelsHigh = static_cast<unsigned>(height * scale);
+  descriptor.sizeInMillimeters = CGDisplayScreenSize(main_display);
+  descriptor.serialNum = static_cast<unsigned>(getpid());
+  descriptor.productID = 0x7171;
+  descriptor.vendorID = 0xF0F0;
+  CGVirtualDisplay *display = [[display_class alloc] initWithDescriptor:descriptor];
+  if (!display) {
+    *why = "the virtual display was refused";
+    return nil;
+  }
+  CGVirtualDisplaySettings *settings = [settings_class new];
+  settings.hiDPI = hidpi ? 1 : 0;
+  settings.modes = @[ [[mode_class alloc] initWithWidth:width height:height refreshRate:60] ];
+  if (![display applySettings:settings]) {
+    *why = "the virtual display took no mode";
+    return nil;
+  }
+  // The window server lists it a moment later.
+  for (int i = 0; i < 40; ++i) {
+    CGDirectDisplayID ids[32];
+    uint32_t count = 0;
+    CGGetActiveDisplayList(32, ids, &count);
+    if (std::find(ids, ids + count, display.displayID) != ids + count) return display;
+    usleep(50000);
+  }
+  *why = "the virtual display did not appear";
+  return nil;
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     const std::string scenarios_path = Flag(argc, argv, "scenarios");
     const std::string out = Flag(argc, argv, "out");
     const std::string only = Flag(argc, argv, "only");
     const bool child = !Flag(argc, argv, "child").empty();
+    g_display = static_cast<CGDirectDisplayID>(std::strtoul(Flag(argc, argv, "display").c_str(),
+                                                            nullptr, 10));
     g_zenz_runtime = Flag(argc, argv, "zenz_runtime");
     g_trace = !Flag(argc, argv, "trace").empty();
     if (!g_zenz_runtime.empty()) {
@@ -1446,6 +1556,22 @@ int main(int argc, char **argv) {
       return 2;
     }
 
+    // --virtual_display=1: the scenarios' windows go to a display of their
+    // own, which no one sees, for as long as this process runs.
+    // Static, so it lasts until the process ends.
+    static CGVirtualDisplay *virtual_display = nil;
+    if (!Flag(argc, argv, "virtual_display").empty()) {
+      std::string why;
+      virtual_display = MakeVirtualDisplay(&why);
+      if (virtual_display) {
+        g_display = virtual_display.displayID;
+        std::cout << "(windows on the virtual display " << g_display << ")" << std::endl;
+      } else {
+        std::cout << "(" << why << "; windows on the main screen, behind other windows)"
+                  << std::endl;
+      }
+    }
+
     // One process per scenario: each gets a fresh engine and profile. With
     // --jobs, each slot also gets its own Zenz scorer (see
     // zenz/zenz_unix_socket_path.cc).
@@ -1454,7 +1580,8 @@ int main(int argc, char **argv) {
       task.executableURL = [NSURL fileURLWithPath:NS(fs::absolute(argv[0]).string())];
       task.arguments = @[
         NS("--scenarios=" + scenarios_path), NS("--out=" + out), NS("--only=" + name), @"--child=1",
-        NS("--zenz_runtime=" + g_zenz_runtime), NS(std::string("--trace=") + (g_trace ? "1" : ""))
+        NS("--zenz_runtime=" + g_zenz_runtime), NS(std::string("--trace=") + (g_trace ? "1" : "")),
+        NS("--display=" + std::to_string(g_display))
       ];
       if (slot >= 0) {
         NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];

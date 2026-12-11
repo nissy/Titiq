@@ -141,6 +141,13 @@ other apps; only the small candidate and ruby windows show above them, as they
 do in any app. Screenshots draw only the editor's own windows, so nothing else
 on your screen ends up in them, whatever covers the editor.
 
+`--virtual-display` (a trial) goes one step further: the run makes a display of
+its own that no screen shows, and every window of the editor opens there, so
+nothing of the run appears on your screens. macOS adds the display to the
+arrangement while the run lasts (System Settings shows it) and removes it when
+the run ends, also when it crashes. The pointer can wander onto it meanwhile.
+Where macOS cannot make one, the run says so and uses the corner as above.
+
 ### Typing into the LiveEditor by hand
 
 `tools/titiq_verify/verify.zsh --manual` builds the same editor and opens it

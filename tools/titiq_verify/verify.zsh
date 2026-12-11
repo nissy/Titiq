@@ -10,7 +10,7 @@
 #
 #   verify.zsh [--no-build] [--only=a,b] [--session-only | --editor-only]
 #              [--session=<file.json>] [--editor=<file.json>] [--jobs=N]
-#              [bazel args...]
+#              [--virtual-display] [bazel args...]
 #   verify.zsh --manual[=name=0,name=1] [--no-build]
 #
 # --manual opens the LiveEditor for typing by hand instead of running the
@@ -18,6 +18,11 @@
 # empty temporary profile and nothing installed. Zenz is on; the names of a
 # scenario's "config" turn things on or off (--manual=zenz=0). Close the
 # window or press Cmd-Q to finish.
+#
+# --virtual-display (trial) opens the LiveEditor's windows on a display of
+# their own that no screen shows, for the length of the run. macOS adds it to
+# the display arrangement meanwhile. Without it, or where macOS cannot make
+# one, the windows open behind the other apps' windows.
 #
 # --jobs=N (1 to 8, default 1) runs up to N LiveEditor scenarios side by side;
 # it is for long scenario files such as measurements. A scenario that fails
@@ -54,7 +59,7 @@ readonly FAILURES=$OUT_ROOT/failures KEEP_FAILED_RUNS=20 FAILURES_MAX_MB=1024
 
 die() { print -u2 -- "verify: $*"; exit 2; }
 
-build=1 only= run_session=1 run_editor=1 jobs=1 manual=0 manual_config=
+build=1 only= run_session=1 run_editor=1 jobs=1 manual=0 manual_config= virtual_display=
 session_file=$HERE/scenarios/session.json
 editor_file=$HERE/scenarios/editor.json
 bazel_args=()
@@ -67,9 +72,10 @@ for arg in "$@"; do
     --session=*) session_file=${arg#--session=} ;;
     --editor=*) editor_file=${arg#--editor=} ;;
     --jobs=*) jobs=${arg#--jobs=} ;;
+    --virtual-display) virtual_display=1 ;;
     --manual) manual=1 ;;
     --manual=*) manual=1 manual_config=${arg#--manual=} ;;
-    -h|--help) sed -n '2,44p' $0; exit 0 ;;
+    -h|--help) sed -n '2,49p' $0; exit 0 ;;
     *) bazel_args+=$arg ;;
   esac
 done
@@ -197,7 +203,7 @@ if (( run_editor )); then
   fi
   print "== LiveEditor scenarios (${editor_file:t})" | tee -a $summary
   $EDITOR_BIN --scenarios=$editor_file --out=$RUN/editor ${editor_only:+--only=$editor_only} \
-    --zenz_runtime=$zenz_runtime --jobs=$jobs --trace=1 2>&1 \
+    --zenz_runtime=$zenz_runtime --jobs=$jobs --trace=1 ${virtual_display:+--virtual_display=1} 2>&1 \
     | tee -a $summary || rc=1
   print | tee -a $summary
 fi
