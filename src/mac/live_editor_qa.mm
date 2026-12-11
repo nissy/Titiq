@@ -17,6 +17,7 @@
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 
+#include <objc/runtime.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -289,6 +290,17 @@ std::vector<std::string> g_marked_seen;
 }
 @end
 
+// The editor's window. In a scenario it never becomes key (see
+// KeepKeyboardAway); with --manual it is an ordinary window.
+@interface QAHostWindow : NSWindow
+@end
+
+@implementation QAHostWindow
+- (BOOL)canBecomeKeyWindow {
+  return g_manual && [super canBecomeKeyWindow];
+}
+@end
+
 @interface MozcImkInputController (LiveEditor)
 - (void)handleConfig;
 @end
@@ -300,10 +312,36 @@ namespace {
 // Marks the key events this process posts to itself.
 constexpr int64_t kOwnKeyTag = 0x4d6f7a63;  // "Mozc"
 
-// The editor never activates itself, so it does not take the keyboard from
-// whoever is using the Mac. Its own key events go straight to the editor;
-// anything else from the keyboard is dropped and counted.
+// The editor never activates itself and none of its windows becomes key, so
+// it does not take the keyboard from whoever is using the Mac (see
+// KeepKeyboardAway). Its own key events go straight to the editor, whichever
+// window is key; anything else from the keyboard is dropped and counted.
 int g_foreign_keys = 0;
+
+// Windows of this process that became key during a scenario, by class.
+std::vector<std::string> g_became_key;
+
+BOOL NeverKey(id, SEL) { return NO; }
+
+// The renderer's panels are nonactivating: one that becomes key takes the
+// keyboard from the active app without activating this process, and when it
+// is ordered out the key status moves to another of its windows (the editor).
+// In the product the renderer is a process of its own; here it would leave
+// every key the person types to this process, scenario after scenario. So no
+// panel of this process may become key, and any window that does is noted.
+// Only this test process is changed; the renderer's code is the product's.
+void KeepKeyboardAway() {
+  class_replaceMethod(NSPanel.class, @selector(canBecomeKeyWindow), (IMP)NeverKey, "c@:");
+  [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification
+                                                  object:nil
+                                                   queue:nil
+                                              usingBlock:^(NSNotification *n) {
+                                                NSWindow *w = n.object;
+                                                id shown = w.contentView ?: (id)w;
+                                                g_became_key.push_back(
+                                                    Str(NSStringFromClass([shown class])));
+                                              }];
+}
 void Dispatch(NSEvent *e) {
   if (e.type != NSEventTypeKeyDown && e.type != NSEventTypeKeyUp &&
       e.type != NSEventTypeFlagsChanged) {
@@ -1149,6 +1187,7 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   // Everything this process stores goes to the empty temporary profile.
   mozc::SystemUtil::SetUserProfileDirectory(profile.string());
   [NSApplication sharedApplication];
+  if (!g_manual) KeepKeyboardAway();
   [NSApp setActivationPolicy:g_manual ? NSApplicationActivationPolicyRegular
                                       : NSApplicationActivationPolicyAccessory];
   mozc::config::ConfigHandler::GetDefaultConfig(&g_config);
@@ -1197,15 +1236,23 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   session->SetConfig(g_config);
 
   const double width = scenario[@"width"] ? [scenario[@"width"] doubleValue] : 660;
-  g_host = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width + 40, 300)
-                                       styleMask:g_manual ? NSWindowStyleMaskTitled |
-                                                                NSWindowStyleMaskClosable |
-                                                                NSWindowStyleMaskMiniaturizable |
-                                                                NSWindowStyleMaskResizable
-                                                          : NSWindowStyleMaskTitled
-                                         backing:NSBackingStoreBuffered
-                                           defer:NO];
-  [g_host center];
+  g_host = [[QAHostWindow alloc] initWithContentRect:NSMakeRect(0, 0, width + 40, 300)
+                                           styleMask:g_manual ? NSWindowStyleMaskTitled |
+                                                                    NSWindowStyleMaskClosable |
+                                                                    NSWindowStyleMaskMiniaturizable |
+                                                                    NSWindowStyleMaskResizable
+                                                              : NSWindowStyleMaskTitled
+                                             backing:NSBackingStoreBuffered
+                                               defer:NO];
+  if (g_manual) {
+    [g_host center];
+  } else {
+    // In the top-right corner of the main screen, out of the way of the work
+    // on the Mac. The top leaves room under the composition for the panel.
+    const NSRect visible = NSScreen.mainScreen.visibleFrame;
+    [g_host setFrameTopLeftPoint:NSMakePoint(NSMaxX(visible) - NSWidth(g_host.frame),
+                                             NSMaxY(visible))];
+  }
   g_host.title = NS("LiveEditor: " + name);
   g_editor = [[QAView alloc] initWithFrame:NSMakeRect(20, 20, width, 260)];
   g_editor.font = [NSFont fontWithName:@"HiraginoSans-W3" size:20];
@@ -1227,9 +1274,11 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
     StopScorer();
     return 0;
   }
-  // Shown above other windows for the screenshots, without taking focus.
-  g_host.level = NSFloatingWindowLevel;
-  [g_host orderFrontRegardless];
+  // An ordinary window behind the other apps' windows: the screenshots draw
+  // the windows themselves, so nothing needs to be in front. A scenario
+  // reopens the editor each time, and bringing it forward would cover the
+  // corner again and again.
+  [g_host orderBack:nil];
   [g_host makeFirstResponder:g_editor];
   Settle(.4);
 
@@ -1240,6 +1289,7 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   }
   Expect(g_sent == g_delivered, "every posted key reached the editor",
          std::to_string(g_delivered) + "/" + std::to_string(g_sent));
+  Expect(g_became_key.empty(), "no window took the keyboard", Join(g_became_key));
   if (g_foreign_keys)
     g_log << "ignored " << g_foreign_keys << " key events from the keyboard" << std::endl;
   [g_host orderOut:nil];

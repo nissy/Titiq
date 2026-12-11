@@ -132,10 +132,14 @@ process only, so:
 - no permission prompt appears;
 - the installed IME is not involved.
 
-The editor never makes itself the active app, so you can keep working while it
-runs. Keys you press meanwhile are ignored and counted in `result.log`.
-Screenshots draw only the editor's own windows, so nothing else on your screen
-ends up in them.
+The editor never makes itself the active app, and none of its windows (the
+editor or the candidate and ruby windows) ever takes the keyboard, so you can
+keep typing in other apps while it runs. A scenario fails if one of its windows
+does take it ("no window took the keyboard"). The editor opens as an ordinary
+window in the top-right corner of the main screen, behind the windows of the
+other apps; only the small candidate and ruby windows show above them, as they
+do in any app. Screenshots draw only the editor's own windows, so nothing else
+on your screen ends up in them, whatever covers the editor.
 
 ### Typing into the LiveEditor by hand
 
