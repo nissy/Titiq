@@ -63,6 +63,27 @@ def ParseArguments():
   return parser.parse_args()
 
 
+def WriteAppFileList(app_dir: str, output: str) -> None:
+  """Lists every path in app_dir, relative to it as find(1) prints them.
+
+  Symbolic links are listed and not followed. Names with a newline cannot be
+  listed one per line, so they stop the build.
+  """
+  paths = []
+  for cur_dir, dirs, files in os.walk(app_dir):
+    for name in dirs + files:
+      path = os.path.join(cur_dir, name)
+      if '\n' in path:
+        raise ValueError(f'a newline in a file name: {path!r}')
+      paths.append('./' + os.path.relpath(path, app_dir))
+  if not paths:
+    raise ValueError(f'nothing in {app_dir}')
+  # Byte order, as the postinstall sorts with LC_ALL=C.
+  paths.sort(key=lambda p: p.encode('utf-8'))
+  with open(output, 'w', encoding='utf-8') as f:
+    f.write(''.join(p + '\n' for p in paths))
+
+
 def main():
   args = ParseArguments()
 
@@ -86,6 +107,14 @@ def main():
     # Use /usr/bin/ditto to extract symbolic links properly.
     util.RunOrDie(['/usr/bin/ditto', '-x', '-k', args.input, tmp_dir])
     os.chdir(os.path.join(tmp_dir, 'installer'))
+
+    if args.oss:
+      # The postinstall removes from the installed app what this list does
+      # not name: files of earlier versions that the in-place update keeps.
+      WriteAppFileList(
+          f'root/Library/Input Methods/{args.product_name}.app',
+          f'scripts/{args.product_name}_app_files.txt',
+      )
 
     # Generate a component property list from the root directory, then clear
     # BundleOverwriteAction to prevent atomic bundle replacement during
