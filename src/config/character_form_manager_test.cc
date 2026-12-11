@@ -33,6 +33,7 @@
 #include <string>
 
 #include "base/number_util.h"
+#include "config/character_form_test_util.h"
 #include "protocol/config.pb.h"
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
@@ -43,10 +44,14 @@ namespace {
 
 class CharacterFormManagerTest : public testing::TestWithTempUserProfile {
  protected:
+  // Most tests here check the width machinery (the last form, mixed runs,
+  // alternatives) against upstream Mozc's full-width default for the
+  // alphabet and digits. DefaultIsHalfWidthAlphanumeric checks the default.
   void SetUp() override {
     CharacterFormManager* manager =
         CharacterFormManager::GetCharacterFormManager();
     manager->SetDefaultRule();
+    SetFullWidthAlphanumericRules(manager);
   }
 
   void TearDown() override {
@@ -55,6 +60,42 @@ class CharacterFormManagerTest : public testing::TestWithTempUserProfile {
     manager->SetDefaultRule();
   }
 };
+
+TEST_F(CharacterFormManagerTest, DefaultIsHalfWidthAlphanumeric) {
+  CharacterFormManager* manager =
+      CharacterFormManager::GetCharacterFormManager();
+  manager->SetDefaultRule();
+  manager->ClearHistory();
+
+  EXPECT_EQ(manager->GetPreeditCharacterForm("ABC"),
+            config::Config::HALF_WIDTH);
+  EXPECT_EQ(manager->GetPreeditCharacterForm("012"),
+            config::Config::HALF_WIDTH);
+  EXPECT_EQ(manager->GetConversionCharacterForm("ABC"),
+            config::Config::HALF_WIDTH);
+  EXPECT_EQ(manager->GetConversionCharacterForm("012"),
+            config::Config::HALF_WIDTH);
+  // The other groups keep upstream Mozc's default.
+  EXPECT_EQ(manager->GetPreeditCharacterForm("カタカナ"),
+            config::Config::FULL_WIDTH);
+  EXPECT_EQ(manager->GetPreeditCharacterForm("["), config::Config::FULL_WIDTH);
+  EXPECT_EQ(manager->GetPreeditCharacterForm("。"), config::Config::FULL_WIDTH);
+
+  std::string output;
+  manager->ConvertPreeditString("京都ＡＢＣｲﾝﾀｰﾈｯﾄ０１２", &output);
+  EXPECT_EQ(output, "京都ABCインターネット012");
+  manager->ConvertConversionString("２０２６年", &output);
+  EXPECT_EQ(output, "2026年");
+
+  // Half width is fixed, not the last form: choosing full width once does
+  // not change it.
+  manager->SetCharacterForm("012", config::Config::FULL_WIDTH);
+  manager->SetCharacterForm("ABC", config::Config::FULL_WIDTH);
+  EXPECT_EQ(manager->GetConversionCharacterForm("012"),
+            config::Config::HALF_WIDTH);
+  EXPECT_EQ(manager->GetConversionCharacterForm("ABC"),
+            config::Config::HALF_WIDTH);
+}
 
 TEST_F(CharacterFormManagerTest, DefaultTest) {
   CharacterFormManager* manager =
@@ -406,6 +447,7 @@ TEST_F(CharacterFormManagerTest, ChunkNormalizationAndAlternativeTest) {
   // Test 1: "Tシャツ" / "Ｔシャツ"
   {
     manager->SetDefaultRule();
+    SetFullWidthAlphanumericRules(manager);
     manager->SetCharacterForm("A", config::Config::FULL_WIDTH);
     manager->SetCharacterForm("ア", config::Config::FULL_WIDTH);
 
@@ -425,6 +467,7 @@ TEST_F(CharacterFormManagerTest, ChunkNormalizationAndAlternativeTest) {
   // Test 2: "3時" / "３時"
   {
     manager->SetDefaultRule();
+    SetFullWidthAlphanumericRules(manager);
     manager->SetCharacterForm("0", config::Config::FULL_WIDTH);
 
     std::string primary, secondary;
@@ -443,6 +486,7 @@ TEST_F(CharacterFormManagerTest, ChunkNormalizationAndAlternativeTest) {
   // Test 3: "3.14" / "３．１４" and "1,234" / "１，２３４"
   {
     manager->SetDefaultRule();
+    SetFullWidthAlphanumericRules(manager);
     manager->SetCharacterForm("0", config::Config::FULL_WIDTH);
 
     std::string primary, secondary;
@@ -471,6 +515,7 @@ TEST_F(CharacterFormManagerTest, ChunkNormalizationAndAlternativeTest) {
   // Test 4: "2日です。"
   {
     manager->SetDefaultRule();
+    SetFullWidthAlphanumericRules(manager);
     manager->SetCharacterForm("0", config::Config::HALF_WIDTH);
 
     std::string primary, secondary;
@@ -488,6 +533,7 @@ TEST_F(CharacterFormManagerTest, ChunkNormalizationAndAlternativeTest) {
   // forms like "Wi－Fi", "C＋＋", "Yahoo！", or "12：30".
   {
     manager->SetDefaultRule();
+    SetFullWidthAlphanumericRules(manager);
     manager->ClearHistory();
     manager->SetCharacterForm("A", config::Config::HALF_WIDTH);
     manager->SetCharacterForm("0", config::Config::HALF_WIDTH);
@@ -533,6 +579,7 @@ TEST_F(CharacterFormManagerTest, ChunkNormalizationAndAlternativeTest) {
   // Test 6: Japanese brackets/punctuation and katakana as run delimiters.
   {
     manager->SetDefaultRule();
+    SetFullWidthAlphanumericRules(manager);
     manager->SetCharacterForm("A", config::Config::HALF_WIDTH);
     manager->SetCharacterForm("0", config::Config::HALF_WIDTH);
     manager->SetCharacterForm("ア", config::Config::FULL_WIDTH);
@@ -734,6 +781,7 @@ TEST_F(CharacterFormManagerTest, SynchronizeNumericWidthAndNumberStyle) {
   CharacterFormManager* manager =
       CharacterFormManager::GetCharacterFormManager();
   manager->SetDefaultRule();
+  SetFullWidthAlphanumericRules(manager);
   manager->ClearHistory();
 
   // Width-only learning must not initialize a nonexistent number style.

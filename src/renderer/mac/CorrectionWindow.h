@@ -27,7 +27,7 @@ class CorrectionWindow : public RendererBaseWindow {
   NSAttributedString* detail_ = nil;
   std::string font_name_;
   uint32_t font_weight_ = 0;
-  uint32_t size_percent_ = 0;
+  uint32_t font_size_ = 0;
 };
 }  // namespace mozc::renderer::mac
 #endif  // MOZC_RENDERER_MAC_CORRECTION_WINDOW_H_

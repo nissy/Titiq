@@ -45,8 +45,8 @@ final class AppearancePreviewTest: XCTestCase {
         store = SettingsStore()
         XCTAssertTrue(store.loaded)
         store.set("use_live_conversion", true)
-        // The test session starts with Zenz off; the IME always has it on.
-        store.set("use_zenz_live_correction", true)
+        store.set("show_reading_only_panel", true)
+        store.set("use_history_suggest", true)
         store.set("use_spelling_correction", true)
         store.set("selection_shortcut", 1)
         _ = NSApplication.shared
@@ -59,6 +59,7 @@ final class AppearancePreviewTest: XCTestCase {
         try checkSizes()
         try checkFont()
         try checkFeatures()
+        try checkTypingPanel()
         try checkOlderProfiles()
         // Nothing of this was saved.
         XCTAssertEqual(try Data(contentsOf: file), saved)
@@ -79,15 +80,15 @@ final class AppearancePreviewTest: XCTestCase {
 
     private func checkSizes() throws {
         var heights: [CGFloat] = []
-        for (size, _) in PanelAppearance.sizes {
-            store.set(PanelAppearance.size, size)
+        for size in PanelAppearance.fontSizes {
+            store.set(PanelAppearance.fontSize, size)
             update()
             heights.append(try XCTUnwrap(visible("RubyView").map(\.frame.height).max()))
         }
-        // The panels grow together.
+        // The panels grow with the text, each size a little more.
         XCTAssertEqual(heights, heights.sorted())
-        XCTAssertEqual(Set(heights).count, 3)
-        store.set(PanelAppearance.size, 100)
+        XCTAssertEqual(Set(heights).count, PanelAppearance.fontSizes.count)
+        store.set(PanelAppearance.fontSize, 14)
         // The change is drawn at once, not only after a second layout.
         let first = try picture()
         XCTAssertEqual(try picture(), first)
@@ -127,24 +128,6 @@ final class AppearancePreviewTest: XCTestCase {
         }
         XCTAssertEqual(try picture(), all)
 
-        // The list while typing follows the kinds of suggestion. With live
-        // conversion a result that only repeats the text is not shown.
-        let kinds = ["use_history_suggest", "use_dictionary_suggest", "use_realtime_conversion"]
-        let saved = kinds.map { store.bool($0) }
-        func lists(_ history: Bool, _ dictionary: Bool, _ result: Bool, live: Bool) -> Int {
-            zip(kinds, [history, dictionary, result]).forEach { store.set($0, $1) }
-            store.set("use_live_conversion", live)
-            update()
-            return visible("CandidateView").count
-        }
-        XCTAssertEqual(lists(false, false, false, live: true), 1)
-        XCTAssertEqual(lists(true, false, false, live: true), 2)
-        XCTAssertEqual(lists(false, true, true, live: true), 1)
-        XCTAssertEqual(lists(false, false, true, live: false), 1)
-        XCTAssertEqual(lists(false, true, false, live: false), 2)
-        XCTAssertEqual(lists(true, false, false, live: false), 2)
-        zip(kinds, saved).forEach { store.set($0, $1) }
-        store.set("use_live_conversion", true)
         // Without live conversion the text stays as typed.
         store.set("use_live_conversion", false)
         XCTAssertNotEqual(try picture(), all)
@@ -152,18 +135,104 @@ final class AppearancePreviewTest: XCTestCase {
         XCTAssertEqual(try picture(), all)
     }
 
+    /// While typing, the example shows what the IME shows with these settings
+    /// (CandidateController, ShowsPanelWhileTyping): the panel opens with the
+    /// reading alone only with live conversion and when set so; otherwise
+    /// only a list of suggestions or the correction line opens it, and a list
+    /// that only repeats the text is not shown. Choosing always shows it.
+    private func checkTypingPanel() throws {
+        let keys = ["use_live_conversion", "show_reading_only_panel", "use_history_suggest",
+                    "use_dictionary_suggest", "use_realtime_conversion", "use_spelling_correction",
+                    "suggestions_size"]
+        let saved = keys.map { store.values[$0] }
+        defer { zip(keys, saved).forEach { store.set($0, $1 as Any) } }
+        // Panels and lists seen while typing, beside the one while choosing.
+        func typing() -> (panel: Bool, list: Bool) {
+            update()
+            return (visible("RubyView").count == 2, visible("CandidateView").count == 2)
+        }
+        struct Row {
+            let live, alone, history, results, correction, panel, list: Bool
+        }
+        // results: the conversion result among the suggestions (the
+        // dictionary suggestions with the results included).
+        let table = [
+            Row(live: false, alone: false, history: false, results: false, correction: false, panel: false, list: false),
+            Row(live: false, alone: true, history: false, results: false, correction: false, panel: false, list: false),
+            Row(live: false, alone: true, history: false, results: false, correction: true, panel: false, list: false),
+            Row(live: false, alone: false, history: true, results: false, correction: false, panel: true, list: true),
+            Row(live: false, alone: false, history: false, results: true, correction: false, panel: true, list: true),
+            Row(live: true, alone: true, history: false, results: false, correction: false, panel: true, list: false),
+            Row(live: true, alone: false, history: false, results: false, correction: false, panel: false, list: false),
+            Row(live: true, alone: false, history: false, results: true, correction: false, panel: false, list: false),
+            Row(live: true, alone: false, history: true, results: false, correction: false, panel: true, list: true),
+            Row(live: true, alone: false, history: false, results: false, correction: true, panel: true, list: false),
+            Row(live: true, alone: false, history: true, results: true, correction: false, panel: true, list: true),
+        ]
+        for row in table {
+            store.set("use_live_conversion", row.live)
+            store.set("show_reading_only_panel", row.alone)
+            store.set("use_history_suggest", row.history)
+            store.set("use_dictionary_suggest", row.results)
+            store.set("use_realtime_conversion", row.results)
+            store.set("use_spelling_correction", row.correction)
+            let shown = typing()
+            XCTAssertEqual(shown.panel, row.panel, "panel: \(row)")
+            XCTAssertEqual(shown.list, row.list, "list: \(row)")
+        }
+
+        // The dictionary suggestions alone have no word for the whole phrase,
+        // and the results alone are not offered.
+        store.set("use_live_conversion", false)
+        store.set("use_history_suggest", false)
+        for (dictionary, results) in [(true, false), (false, true)] {
+            store.set("use_dictionary_suggest", dictionary)
+            store.set("use_realtime_conversion", results)
+            XCTAssertFalse(typing().panel, "dictionary \(dictionary), results \(results)")
+        }
+
+        // No more suggestions than the count set: the history comes first.
+        store.set("use_history_suggest", true)
+        store.set("use_dictionary_suggest", true)
+        store.set("use_realtime_conversion", true)
+        func height(_ count: Int) -> CGFloat {
+            store.set("suggestions_size", count)
+            update()
+            return visible("CandidateView").map(\.frame.height).min() ?? 0
+        }
+        XCTAssertLessThan(height(1), height(2))
+        XCTAssertEqual(height(2), height(9))
+
+        // Nothing while typing: the choosing example stays as it was.
+        store.set("use_live_conversion", true)
+        store.set("show_reading_only_panel", true)
+        store.set("use_history_suggest", false)
+        store.set("use_dictionary_suggest", false)
+        store.set("use_spelling_correction", false)
+        update()
+        let choosing = try XCTUnwrap(visible("CandidateView").first).frame
+        store.set("show_reading_only_panel", false)
+        XCTAssertFalse(typing().panel)
+        XCTAssertEqual(try XCTUnwrap(visible("CandidateView").first).frame.size, choosing.size)
+    }
+
     /// Choices of older versions are drawn as the nearest ones (what the renderer
     /// makes of the other settings of those versions: renderer_style_config_test).
     private func checkOlderProfiles() throws {
         let plain = try picture()
-        // A custom theme and an in-between size are shown as what the panel uses.
+        // A custom theme and a size of no choice are shown as what the panel uses.
         store.set(PanelAppearance.theme, 2)
-        store.set(PanelAppearance.size, 108)
-        XCTAssertEqual(try picture(), plain)
+        store.set(PanelAppearance.fontSize, 15)
+        let nearest = try picture()
+        store.set(PanelAppearance.theme, 4)
+        store.set(PanelAppearance.fontSize, 16)
+        XCTAssertEqual(try picture(), nearest)
         XCTAssertEqual(PanelAppearance.theme(2), 4)
-        XCTAssertEqual(PanelAppearance.size(108), 100)
-        XCTAssertEqual(PanelAppearance.size(113), 125)
-        XCTAssertEqual(PanelAppearance.size(300), 125)
-        XCTAssertEqual(PanelAppearance.size(0), 85)
+        XCTAssertEqual(PanelAppearance.fontSize(15), 16)
+        XCTAssertEqual(PanelAppearance.fontSize(17), 18)
+        XCTAssertEqual(PanelAppearance.fontSize(300), 24)
+        XCTAssertEqual(PanelAppearance.fontSize(0), 11)
+        store.set(PanelAppearance.fontSize, 14)
+        XCTAssertEqual(try picture(), plain)
     }
 }

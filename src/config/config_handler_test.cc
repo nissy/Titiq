@@ -1510,8 +1510,8 @@ TEST_F(ConfigHandlerTest, GetDefaultConfig) {
   constexpr std::array<TestCase, 13> kTestCases = {{
       // "ア"
       {"ア", Config::FULL_WIDTH, Config::FULL_WIDTH},
-      {"A", Config::FULL_WIDTH, Config::LAST_FORM},
-      {"0", Config::FULL_WIDTH, Config::LAST_FORM},
+      {"A", Config::HALF_WIDTH, Config::HALF_WIDTH},
+      {"0", Config::HALF_WIDTH, Config::HALF_WIDTH},
       {"(){}[]", Config::FULL_WIDTH, Config::LAST_FORM},
       {".,", Config::FULL_WIDTH, Config::LAST_FORM},
       // "。、",

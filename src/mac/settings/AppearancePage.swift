@@ -3,23 +3,24 @@
 import SwiftUI
 import SettingsAppearancePreview
 
-/// The input panel's three settings. The fields are the candidate window's:
-/// the renderer gives their values to everything it draws
-/// (renderer::ApplyInputPanelDesign).
+/// The input panel's three settings. The theme and the font are the candidate
+/// window's fields: the renderer gives their values, and the font size, to
+/// everything it draws (renderer::ApplyInputPanelDesign). They are saved as
+/// soon as they are chosen.
 enum PanelAppearance {
     static let theme = "candidate_window_color_theme"
-    static let size = "candidate_window_size_percent"
+    static let fontSize = "input_panel_font_size"
     static let font = "candidate_window_font_name"
     /// RendererWindowColorTheme: automatic, light, dark.
     static let themes = [(4, "自動（システムに合わせる）"), (0, "ライト"), (1, "ダーク")]
-    /// kInputPanelSizePercents of renderer/renderer_style_config.h.
-    static let sizes = [(85, "小"), (100, "標準"), (125, "大")]
+    /// Points: kInputPanelFontSizes of renderer/renderer_style_config.h.
+    static let fontSizes = [11, 12, 13, 14, 16, 18, 20, 24]
 
     /// The theme a stored value is shown as: a custom or inherited theme is automatic.
     static func theme(_ stored: Int) -> Int { stored == 0 || stored == 1 ? stored : 4 }
-    /// The nearest size, the larger one of two equally near: SnapInputPanelSizePercent.
-    static func size(_ stored: Int) -> Int {
-        sizes.map(\.0).reversed().min { abs($0 - stored) < abs($1 - stored) } ?? 100
+    /// The nearest size, the larger one of two equally near: SnapInputPanelFontSize.
+    static func fontSize(_ stored: Int) -> Int {
+        fontSizes.reversed().min { abs($0 - stored) < abs($1 - stored) } ?? 14
     }
 }
 
@@ -29,9 +30,11 @@ struct PanelPreview: NSViewRepresentable {
     @Environment(\.colorScheme) private var scheme
 
     init(store: SettingsStore) {
-        let keys = [PanelAppearance.theme, PanelAppearance.size, PanelAppearance.font, "use_live_conversion",
-                    "use_zenz_live_correction", "use_spelling_correction", "selection_shortcut",
-                    "use_history_suggest", "use_dictionary_suggest", "use_realtime_conversion"]
+        // Every setting that changes what the panel shows in the examples.
+        let keys = [PanelAppearance.theme, PanelAppearance.fontSize, PanelAppearance.font, "use_live_conversion",
+                    "show_reading_only_panel", "use_spelling_correction", "selection_shortcut",
+                    "use_history_suggest", "use_dictionary_suggest", "use_realtime_conversion",
+                    "suggestions_size"]
         values = store.values.filter { keys.contains($0.key) }
     }
 
@@ -43,20 +46,22 @@ struct PanelPreview: NSViewRepresentable {
 
 struct AppearancePage: View {
     @ObservedObject var store: SettingsStore
-    /// Shows a stored value as |display| makes it, and keeps the stored one
-    /// when the choice is the one it is shown as.
+    /// Shows a stored value as |display| makes it, keeps the stored one when
+    /// the choice is the one it is shown as, and saves the choice at once.
     private func control(_ key: String, display: @escaping (Int) -> Int) -> Binding<Int> {
         let saved = store.baselineNumber(key)
         return Binding(get: { display(store.number(key)) }, set: { value in
             store.set(key, value == display(saved) ? saved : value)
+            store.save(only: [key])
         })
     }
-    private var size: Binding<Int> { control(PanelAppearance.size, display: PanelAppearance.size) }
+    private var fontSize: Binding<Int> { control(PanelAppearance.fontSize, display: PanelAppearance.fontSize) }
 
     var body: some View {
         Card("プレビュー") {
             PanelPreview(store: store)
-                .frame(height: 50 + CGFloat(size.wrappedValue) * 1.5)
+                // Room for the examples, which grow with the text.
+                .frame(height: 50 + CGFloat(fontSize.wrappedValue) * 150 / 14)
                 .frame(maxWidth: .infinity)
                 .background(Color(nsColor: .textBackgroundColor))
                 .accessibilityLabel("入力パネルのプレビュー")
@@ -67,14 +72,12 @@ struct AppearancePage: View {
                     ForEach(PanelAppearance.themes, id: \.0) { Text($0.1).tag($0.0) }
                 }.labelsHidden().fixedSize().accessibilityIdentifier(PanelAppearance.theme)
             }
-            SettingRow("表示サイズ") {
-                Picker("表示サイズ", selection: size) {
-                    ForEach(PanelAppearance.sizes, id: \.0) { Text($0.1).tag($0.0) }
-                }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                    .accessibilityIdentifier(PanelAppearance.size)
-            }
-            fontRow(PanelAppearance.font, store)
-            Note("ルビ、訂正内容、候補のすべてに使います。番号キーは、OS 標準のフォントで出します。")
+            fontRow(PanelAppearance.font, store, chosen: { store.save(only: [PanelAppearance.font]) }, trailing: {
+                Picker("文字の大きさ", selection: fontSize) {
+                    ForEach(PanelAppearance.fontSizes, id: \.self) { Text("\($0) pt").tag($0) }
+                }.labelsHidden().fixedSize().accessibilityIdentifier(PanelAppearance.fontSize)
+            })
+            Note("ルビ、訂正内容、候補のすべてに使います。番号キーは、OS 標準のフォントで出します。選ぶとすぐ入力パネルに反映されます。")
         }
     }
 }

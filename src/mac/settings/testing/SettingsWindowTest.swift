@@ -50,20 +50,6 @@ final class SettingsWindow {
         XCTAssertEqual(element.accessibilityPerformPress?(), true, title)
         refresh()
     }
-
-    /// The display size of the input panel: small, standard, large.
-    func sizePicker() throws -> NSSegmentedControl {
-        try XCTUnwrap(controls(NSSegmentedControl.self).first {
-            $0.segmentCount == 3 && $0.label(forSegment: 1) == "標準"
-        })
-    }
-
-    func selectSize(_ index: Int) throws {
-        let control = try sizePicker()
-        control.selectedSegment = index
-        XCTAssertTrue(control.sendAction(control.action, to: control.target))
-        refresh()
-    }
 }
 
 extension EditorPersistenceTest {
@@ -102,67 +88,187 @@ extension EditorPersistenceTest {
                        ["alpha", "beta"])
     }
 
+    /// The theme, the font and the font size of the input panel are saved as
+    /// soon as they are chosen, and nothing else with them. The page shown is
+    /// an edit too (settings_dialog_category), saved with the others.
+    ///
+    /// | state / operation       | choose theme, font, size  | choose what is shown | 適用          | キャンセル     |
+    /// |-------------------------|---------------------------|----------------------|---------------|----------------|
+    /// | no edit of another page | that key saved at once    | nothing saved        | the page only | choice kept    |
+    /// | another page edited     | that key alone saved      | nothing saved        | the edit too  | edit dropped   |
+    /// | reset waiting           | saved, the reset waits    | nothing saved        | reset, kept   | reset dropped  |
+    /// | stored size not offered | shown as the nearest      | stored value kept    | —             | —              |
     @MainActor func checkSettingsWindow(_ file: URL) throws {
         try prepareAppearanceSettings()
-        let before = try Data(contentsOf: file)
+        try checkChoosingAlone(file)
+        try checkChoosingBesideOtherEdits(file)
+        try checkChoosingWhileResetWaits(file)
+    }
 
-        var settings = SettingsWindow()
+    /// No edit of another page.
+    @MainActor private func checkChoosingAlone(_ file: URL) throws {
+        let before = try Data(contentsOf: file)
+        let store = SettingsStore()
+        var settings = SettingsWindow(store: store)
         defer { settings.window.close() }
         try settings.press("入力外観")
-        // A size from an older version is shown as the nearest of the three.
-        XCTAssertEqual(try settings.sizePicker().selectedSegment, 2)
+        // A size of no choice is shown as the nearest one (15 → 16).
+        XCTAssertEqual(try shownFontSize(settings), "16 pt")
         // Choosing the size it is shown as keeps the stored value.
-        try settings.selectSize(1)
-        try settings.selectSize(2)
-        try settings.press("OK")
-        let kept = try Data(contentsOf: file)
-        XCTAssertNil(MKSettingsFileDifference(before, kept, [
-            "settings_dialog_category": Category.appearance.rawValue
-        ]))
-        XCTAssertEqual(SettingsStore().number("candidate_window_size_percent"), 211)
+        try selectFontSize(16, in: settings)
+        XCTAssertEqual(store.number(PanelAppearance.fontSize), 15)
+        XCTAssertEqual(try Data(contentsOf: file), before)
 
-        settings = SettingsWindow()
-        try settings.selectSize(0)
-        XCTAssertEqual(try Data(contentsOf: file), kept)
-        try settings.press("適用")
-        XCTAssertTrue(settings.window.isVisible)
+        // Each choice is saved at once, alone, and the window stays open.
+        try selectFontSize(11, in: settings)
         let small = try Data(contentsOf: file)
-        XCTAssertNil(MKSettingsFileDifference(kept, small, ["candidate_window_size_percent": 85]))
-        // A choice that is not applied is not saved.
-        try settings.selectSize(1)
-        settings.window.performClose(nil)
-        XCTAssertFalse(settings.window.isVisible)
-        XCTAssertEqual(try Data(contentsOf: file), small)
+        XCTAssertNil(MKSettingsFileDifference(before, small, [PanelAppearance.fontSize: 11]))
+        XCTAssertTrue(settings.window.isVisible)
+        try choose("配色", "ダーク", in: settings)
+        let dark = try Data(contentsOf: file)
+        XCTAssertNil(MKSettingsFileDifference(small, dark, [
+            PanelAppearance.theme: 1, "use_dark_mode_candidate_window": true
+        ]))
+        try choose("フォント", "OS 標準", in: settings)
+        let systemFont = try Data(contentsOf: file)
+        XCTAssertNil(MKSettingsFileDifference(dark, systemFont, [
+            PanelAppearance.font: "", "candidate_ruby_font_name": NSNull()
+        ]))
+        // The page shown is still an edit, applied with the others.
+        XCTAssertEqual(store.number("settings_dialog_category"), Category.appearance.rawValue)
+        XCTAssertTrue(store.dirty)
 
-        settings = SettingsWindow()
-        XCTAssertEqual(try settings.sizePicker().selectedSegment, 0)
-        try settings.selectSize(1)
-        try settings.press("OK")
-        XCTAssertFalse(settings.window.isVisible)
-        let standard = try Data(contentsOf: file)
-        XCTAssertNil(MKSettingsFileDifference(small, standard, ["candidate_window_size_percent": 100]))
-
-        settings = SettingsWindow()
-        XCTAssertEqual(try settings.sizePicker().selectedSegment, 1)
-        try settings.selectSize(2)
-        try settings.press("一般")
+        // キャンセル does not take a choice back.
+        try selectFontSize(24, in: settings)
+        let large = try Data(contentsOf: file)
+        XCTAssertNil(MKSettingsFileDifference(systemFont, large, [PanelAppearance.fontSize: 24]))
         try settings.press("キャンセル")
         XCTAssertFalse(settings.window.isVisible)
-        XCTAssertEqual(try Data(contentsOf: file), standard)
+        XCTAssertEqual(try Data(contentsOf: file), large)
+        settings = SettingsWindow()
+        try settings.press("入力外観")
+        XCTAssertEqual(try shownFontSize(settings), "24 pt")
+        // Choosing what is shown saves nothing.
+        try selectFontSize(24, in: settings)
+        try choose("配色", "ダーク", in: settings)
+        XCTAssertEqual(try Data(contentsOf: file), large)
+        // 適用 saves what is left: the page shown.
+        try settings.press("適用")
+        XCTAssertNil(MKSettingsFileDifference(large, try Data(contentsOf: file), [
+            "settings_dialog_category": Category.appearance.rawValue
+        ]))
+    }
+
+    /// Another page has an edit not yet applied.
+    @MainActor private func checkChoosingBesideOtherEdits(_ file: URL) throws {
+        let other = "use_history_suggest"
+        for apply in [true, false] {
+            let store = SettingsStore()
+            let edited = !store.bool(other)
+            store.set(other, edited)
+            let settings = SettingsWindow(store: store)
+            defer { settings.window.close() }
+            try settings.press("入力外観")
+            let before = try Data(contentsOf: file)
+            let size = store.number(PanelAppearance.fontSize) == 12 ? 13 : 12
+            try selectFontSize(size, in: settings)
+            let chosen = try Data(contentsOf: file)
+            // The size alone; the other edit waits.
+            XCTAssertNil(MKSettingsFileDifference(before, chosen, [PanelAppearance.fontSize: size]))
+            XCTAssertTrue(store.dirty)
+            XCTAssertEqual(store.bool(other), edited)
+            if apply {
+                try settings.press("適用")
+                XCTAssertNil(MKSettingsFileDifference(chosen, try Data(contentsOf: file), [other: edited]))
+                XCTAssertFalse(store.dirty)
+            } else {
+                try settings.press("キャンセル")
+                XCTAssertEqual(try Data(contentsOf: file), chosen)
+                let saved = SettingsStore()
+                XCTAssertEqual(saved.number(PanelAppearance.fontSize), size)
+                XCTAssertEqual(saved.bool(other), !edited)
+            }
+        }
+    }
+
+    /// 初期値に戻す was pressed and not yet applied. Only what is chosen is
+    /// saved: the other panel settings, shown as their defaults, wait with
+    /// the reset.
+    @MainActor private func checkChoosingWhileResetWaits(_ file: URL) throws {
+        let other = "use_history_suggest"
+        for apply in [true, false] {
+            let store = SettingsStore()
+            let defaults = store.client.defaults()
+            let initial = try XCTUnwrap(defaults[other] as? Bool)
+            let defaultTheme = try XCTUnwrap(defaults[PanelAppearance.theme] as? Int)
+            let theme = defaultTheme == 1 ? 0 : 1
+            store.set(other, !initial)
+            store.set(PanelAppearance.theme, theme)
+            XCTAssertTrue(store.save(), store.error ?? "")
+            let size = store.number(PanelAppearance.fontSize) == 18 ? 20 : 18
+            store.reset()
+            let settings = SettingsWindow(store: store)
+            defer { settings.window.close() }
+            try settings.press("入力外観")
+            let before = try Data(contentsOf: file)
+            try selectFontSize(size, in: settings)
+            // The panel takes the size at once, alone; the reset still waits.
+            XCTAssertNil(MKSettingsFileDifference(before, try Data(contentsOf: file), [
+                PanelAppearance.fontSize: size
+            ]))
+            XCTAssertTrue(store.dirty)
+            if apply {
+                try settings.press("適用")
+                let reset = SettingsStore()
+                XCTAssertEqual(reset.number(PanelAppearance.fontSize), size, "the reset keeps the choice")
+                XCTAssertEqual(reset.bool(other), initial)
+                XCTAssertEqual(reset.number(PanelAppearance.theme), defaultTheme)
+                XCTAssertFalse(store.dirty)
+            } else {
+                let saved = try Data(contentsOf: file)
+                try settings.press("キャンセル")
+                XCTAssertEqual(try Data(contentsOf: file), saved)
+                let kept = SettingsStore()
+                XCTAssertEqual(kept.number(PanelAppearance.fontSize), size)
+                XCTAssertEqual(kept.bool(other), !initial)
+                XCTAssertEqual(kept.number(PanelAppearance.theme), theme, "the reset was not applied")
+            }
+        }
+    }
+
+    /// Chooses |item| in the pop-up labeled |label|, as a user does. SwiftUI
+    /// draws these pop-ups without an AppKit view; they are found by
+    /// accessibility hit tests (DialogControls).
+    @MainActor private func choose(_ label: String, _ item: String, in settings: SettingsWindow) throws {
+        try DialogControls(window: settings.window).menu(label, item: item)
+        settings.refresh()
+    }
+
+    @MainActor private func selectFontSize(_ points: Int, in settings: SettingsWindow) throws {
+        try choose("文字の大きさ", "\(points) pt", in: settings)
+    }
+
+    /// What the font size pop-up shows.
+    @MainActor private func shownFontSize(_ settings: SettingsWindow) throws -> String {
+        let control = try DialogControls(window: settings.window).element("文字の大きさ", roles: [.popUpButton, .menuButton])
+        return accessibilityText(control, "accessibilityValue") ?? ""
     }
 
     @MainActor private func prepareAppearanceSettings() throws {
         let initial = SettingsStore()
         initial.set("settings_dialog_category", Category.general.rawValue)
-        initial.set("candidate_window_size_percent", 211)
+        initial.set(PanelAppearance.fontSize, 15)
+        initial.set(PanelAppearance.theme, 0)
+        initial.set(PanelAppearance.font, "Hiragino Mincho ProN")
         XCTAssertTrue(initial.save(), initial.error ?? "")
-        // Values of older versions are shown as the nearest choice.
-        XCTAssertEqual(PanelAppearance.size(211), 125)
-        XCTAssertEqual(PanelAppearance.size(92), 85)
-        XCTAssertEqual(PanelAppearance.size(93), 100)
+        // Values of no choice are shown as the nearest one, the larger of two equally near.
+        XCTAssertEqual(PanelAppearance.fontSize(15), 16)
+        XCTAssertEqual(PanelAppearance.fontSize(0), 11)
+        XCTAssertEqual(PanelAppearance.fontSize(22), 24)
+        XCTAssertEqual(PanelAppearance.fontSize(211), 24)
         XCTAssertEqual(PanelAppearance.theme(2), 4)
         // A page open before the update opens as the page that took it over.
         XCTAssertEqual((0...7).map { Category(stored: $0) },
-                       [.general, .dictionary, .zenz, .appearance, .conversion, .privacy, .general, .general])
+                       [.general, .dictionary, .conversion, .appearance, .conversion, .privacy, .general, .general])
     }
 }

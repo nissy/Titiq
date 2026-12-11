@@ -244,12 +244,25 @@ mozc_cc_library(
     ],
 )
 
+mozc_cc_library(
+    name = "character_form_test_util",
+    testonly = True,
+    srcs = ["character_form_test_util.cc"],
+    hdrs = ["character_form_test_util.h"],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        ":character_form_manager",
+        "//protocol:config_cc_proto",
+    ],
+)
+
 mozc_cc_test(
     name = "character_form_manager_test",
     size = "large",
     srcs = ["character_form_manager_test.cc"],
     deps = [
         ":character_form_manager",
+        ":character_form_test_util",
         "//base:number_util",
         "//protocol:config_cc_proto",
         "//testing:gunit_main",

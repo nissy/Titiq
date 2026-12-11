@@ -40,6 +40,7 @@
 #include "absl/strings/string_view.h"
 #include "composer/composer.h"
 #include "composer/table.h"
+#include "config/character_form_test_util.h"
 #include "config/config_handler.h"
 #include "converter/segments.h"
 #include "data_manager/testing/mock_data_manager.h"
@@ -186,6 +187,8 @@ TEST_F(TransliterationRewriterTest, T13nFromComposerTest) {
 }
 
 TEST_F(TransliterationRewriterTest, KeyOfT13nFromComposerTest) {
+  // Written against upstream Mozc's full-width default for the alphabet.
+  const config::ScopedFullWidthAlphanumericRules full_width_alphanumeric;
   std::unique_ptr<TransliterationRewriter> t13n_rewriter(
       CreateTransliterationRewriter());
 

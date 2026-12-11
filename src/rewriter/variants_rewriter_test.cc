@@ -41,6 +41,7 @@
 #include "base/number_util.h"
 #include "base/util.h"
 #include "config/character_form_manager.h"
+#include "config/character_form_test_util.h"
 #include "converter/attribute.h"
 #include "converter/candidate.h"
 #include "converter/inner_segment.h"
@@ -67,7 +68,13 @@ class VariantsRewriterTest : public testing::TestWithTempUserProfile {
   VariantsRewriterTest()
       : pos_matcher_(mock_data_manager_.GetPosMatcherData()) {}
 
-  void SetUp() override { Reset(); }
+  // The variants below are written against upstream Mozc's full-width
+  // default for the alphabet and digits, which keeps the last form chosen.
+  void SetUp() override {
+    Reset();
+    config::SetFullWidthAlphanumericRules(
+        CharacterFormManager::GetCharacterFormManager());
+  }
 
   void TearDown() override { Reset(); }
 
@@ -1199,6 +1206,7 @@ TEST_F(VariantsRewriterTest, RewriteMixedScriptWordTest) {
   // Prefer half-width alphabet, full-width katakana.
   {
     manager->SetDefaultRule();
+    config::SetFullWidthAlphanumericRules(manager);
     manager->SetCharacterForm("A", Config::HALF_WIDTH);
     manager->SetCharacterForm("ア", Config::FULL_WIDTH);
 
@@ -1240,6 +1248,7 @@ TEST_F(VariantsRewriterTest, RewriteMixedScriptWordTest) {
   // Prefer full-width alphabet, full-width katakana.
   {
     manager->SetDefaultRule();
+    config::SetFullWidthAlphanumericRules(manager);
     manager->SetCharacterForm("A", Config::FULL_WIDTH);
     manager->SetCharacterForm("ア", Config::FULL_WIDTH);
 

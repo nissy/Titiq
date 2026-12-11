@@ -2,6 +2,17 @@
 // SPDX-License-Identifier: BSD-3-Clause
 import SwiftUI
 
+/// The key settings to choose from, with their Config.SessionKeymap numbers.
+/// モバイル (4) and ChromeOS (5) are for other devices: they are shown only
+/// while one of them is the saved or the chosen one, so that choice is still
+/// shown as it is, and can be chosen again before saving.
+func keymapChoices(saved: Int, selected: Int) -> [(tag: Int, title: String)] {
+    let choices = [(0, "カスタム"), (1, "ATOK"), (2, "MS-IME"), (3, "ことえり"), (4, "モバイル"),
+                   (5, "ChromeOS"), (6, "macOS")]
+    return choices.filter { ![4, 5].contains($0.0) || $0.0 == saved || $0.0 == selected }
+        .map { (tag: $0.0, title: $0.1) }
+}
+
 /// How keys become characters.
 extension SettingsView {
     private var rows: InputRows { InputRows(store: store) }
@@ -11,12 +22,12 @@ extension SettingsView {
             ChoiceRow("ローマ字入力・かな入力", ["ローマ字入力", "かな入力"], store.integer("preedit_method"))
             Divider()
             SettingRow("キー設定の選択") {
+                let preset = store.number("session_keymap")
+                let choices = keymapChoices(saved: store.baselineNumber("session_keymap"), selected: preset)
                 Picker("キー設定の選択", selection: Binding<Int>(get: {
-                    let preset = store.number("session_keymap")
-                    return preset < 0 ? 3 : preset
+                    preset < 0 ? 3 : preset
                 }, set: store.selectKeymap)) {
-                    let presets = ["カスタム", "ATOK", "MS-IME", "ことえり", "モバイル", "ChromeOS", "macOS"]
-                    ForEach(Array(presets.enumerated()), id: \.offset) { Text($0.element).tag($0.offset) }
+                    ForEach(choices, id: \.tag) { Text($0.title).tag($0.tag) }
                 }.labelsHidden().fixedSize()
                 Button("編集…") { editor = .keys }.accessibilityLabel("キー設定を編集")
             }
@@ -67,7 +78,7 @@ extension SettingsView {
 
     @ViewBuilder var startup: some View {
         Card("起動") {
-            Toggle("ログイン時に変換エンジンプログラムを起動する", isOn: store.toggle("startup"))
+            Toggle("ログイン時に準備しておく（最初の入力を速くする）", isOn: store.toggle("startup"))
             #if TITIQ_DEBUG_SETTINGS
             ChoiceRow("ログレベル（デバッグ）", ["0", "1", "2"], store.integer("verbose_level"))
             #endif

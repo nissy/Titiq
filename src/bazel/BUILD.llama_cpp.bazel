@@ -17,9 +17,9 @@
 # as in CMake's x86_64 cross-build from an Apple Silicon host.
 # apple_universal_binary builds both slices from here.
 
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:objc_library.bzl", "objc_library")
-load("@bazel_skylib//rules:write_file.bzl", "write_file")
 
 package(default_visibility = ["//visibility:private"])
 
@@ -93,8 +93,8 @@ cc_library(
         "ggml/src/ggml-backend.cpp",
         "ggml/src/ggml-backend-meta.cpp",
         "ggml/src/ggml-opt.cpp",
-        "ggml/src/ggml-threading.cpp",
         "ggml/src/ggml-quants.c",
+        "ggml/src/ggml-threading.cpp",
         "ggml/src/gguf.cpp",
         ":ggml_version_h",
     ] + GGML_PRIVATE_HDRS,
@@ -104,8 +104,8 @@ cc_library(
         "-I$(GENDIR)/external/+http_archive+llama_cpp/generated",
     ],
     cxxopts = COMMON_CXXOPTS,
-    local_defines = GGML_LOCAL_DEFINES,
     linkstatic = True,
+    local_defines = GGML_LOCAL_DEFINES,
     deps = [":ggml_headers"],
 )
 
@@ -123,21 +123,21 @@ GGML_CPU_ARCH_SRCS = select({
 cc_library(
     name = "ggml_cpu",
     srcs = [
-        "ggml/src/ggml-cpu/ggml-cpu.c",
-        "ggml/src/ggml-cpu/ggml-cpu.cpp",
-        "ggml/src/ggml-cpu/repack.cpp",
-        "ggml/src/ggml-cpu/hbm.cpp",
-        "ggml/src/ggml-cpu/quants.c",
-        "ggml/src/ggml-cpu/traits.cpp",
         "ggml/src/ggml-cpu/amx/amx.cpp",
         "ggml/src/ggml-cpu/amx/mmq.cpp",
+        "ggml/src/ggml-cpu/binary-ops.cpp",
+        "ggml/src/ggml-cpu/ggml-cpu.c",
+        "ggml/src/ggml-cpu/ggml-cpu.cpp",
+        "ggml/src/ggml-cpu/hbm.cpp",
+        "ggml/src/ggml-cpu/llamafile/sgemm.cpp",
+        "ggml/src/ggml-cpu/ops.cpp",
+        "ggml/src/ggml-cpu/quants.c",
+        "ggml/src/ggml-cpu/repack.cpp",
         "ggml/src/ggml-cpu/tiled/tiled.cpp",
         "ggml/src/ggml-cpu/tiled/tiled-kernel.cpp",
-        "ggml/src/ggml-cpu/binary-ops.cpp",
+        "ggml/src/ggml-cpu/traits.cpp",
         "ggml/src/ggml-cpu/unary-ops.cpp",
         "ggml/src/ggml-cpu/vec.cpp",
-        "ggml/src/ggml-cpu/ops.cpp",
-        "ggml/src/ggml-cpu/llamafile/sgemm.cpp",
     ] + GGML_CPU_ARCH_SRCS + GGML_PRIVATE_HDRS,
     conlyopts = COMMON_CONLYOPTS,
     copts = COMMON_COPTS + [
@@ -243,7 +243,10 @@ cat $$headers $$src |
         "metal/ggml-metal-embed-%s.metal" % kind,
         "metal/ggml-metal-embed-%s.s" % kind,
     ],
-    cmd = METAL_EMBED_CMD.format(dir = METAL_DIR, kind = kind),
+    cmd = METAL_EMBED_CMD.format(
+        dir = METAL_DIR,
+        kind = kind,
+    ),
 ) for kind in METAL_KERNELS]
 
 METAL_COPTS = COMMON_COPTS + [
@@ -257,12 +260,12 @@ METAL_DEFINES = GGML_LOCAL_DEFINES + ["GGML_METAL_EMBED_LIBRARY"]
 # The Objective-C half, built without ARC as by CMake.
 objc_library(
     name = "ggml_metal_objc",
+    hdrs = glob([METAL_DIR + "/*.h"]) + GGML_PRIVATE_HDRS,
+    copts = METAL_COPTS + ["-D" + d for d in METAL_DEFINES],
     non_arc_srcs = [
         METAL_DIR + "/ggml-metal-context.m",
         METAL_DIR + "/ggml-metal-device.m",
     ],
-    hdrs = glob([METAL_DIR + "/*.h"]) + GGML_PRIVATE_HDRS,
-    copts = METAL_COPTS + ["-D" + d for d in METAL_DEFINES],
     sdk_frameworks = [
         "Foundation",
         "Metal",

@@ -216,7 +216,7 @@ extension SettingsLifecycleTest {
         settle()
         XCTAssertTrue(store.bool("startup"))
         XCTAssertEqual(client.writes, [])
-        let toggle = "ログイン時に変換エンジンプログラムを起動する"
+        let toggle = "ログイン時に準備しておく（最初の入力を速くする）"
         try press(toggle, in: window)
         try press("適用", in: window)
         try dismiss("閉じる", sheet: XCTUnwrap(window.attachedSheet))

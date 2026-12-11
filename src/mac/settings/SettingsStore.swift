@@ -22,6 +22,7 @@ final class SettingsStore: ObservableObject {
     private var externalMetadataChanged = false
 
     private var englishRuleMetadataChanged = false
+    private var partialSaveError: String?
     private var appliedStartup = false
     private var resetPending = false
     @Published private(set) var loaded = false
@@ -96,6 +97,40 @@ final class SettingsStore: ObservableObject {
             return false
         }
         accept(client.values())
+        return true
+    }
+    /// Saves |keys| now as they are shown, and only them: every other edit
+    /// stays as it is, to be saved or dropped with the rest. While a reset
+    /// waits, the saved values stay edits against the defaults, so applying
+    /// the reset keeps them.
+    @discardableResult func save(only keys: Set<String>) -> Bool {
+        guard loaded else { return false }
+        let saved = client.values()
+        let edits = values.filter { key, value in
+            keys.contains(key) && key != "startup" && !(saved[key] as? NSObject ?? NSNull()).isEqual(value)
+        }
+        guard !edits.isEmpty else { return true }
+        if let failure = client.save(edits, reset: false, englishRuleSources: nil,
+                                     externalSourceUnknownFields: nil) {
+            error = failure
+            partialSaveError = failure
+            return false
+        }
+        // Only an error of an earlier such save is over.
+        if let shown = partialSaveError, error == shown { error = nil }
+        partialSaveError = nil
+        let committed = client.values()
+        guard !resetPending else { return true }
+        // The saved keys, and what saving them changed with them, as the
+        // server keeps them; what has an edit keeps it.
+        var current = values
+        for key in Set(baseline.keys).union(committed.keys) {
+            let unedited = (baseline[key] as? NSObject ?? NSNull()).isEqual(values[key] ?? NSNull())
+            guard keys.contains(key) || unedited else { continue }
+            baseline[key] = committed[key]
+            current[key] = committed[key]
+        }
+        values = current
         return true
     }
     func markLoginItemApplied() { appliedStartup = bool("startup") }
@@ -207,7 +242,6 @@ final class SettingsStore: ObservableObject {
     func action(_ name: String) -> String? {
         guard !client.performAction(name) else { return nil }
         switch name {
-        case "dictionary_cost_inspector": return "辞書コスト検索を起動できませんでした。"
         case "clearHistory", "clearPrediction": return "変換サーバーが応答しません。設定を反映できませんでした。"
         case "clearUnused": return "変換サーバーが応答しません。未使用の入力履歴を削除できませんでした。"
         default: return nil

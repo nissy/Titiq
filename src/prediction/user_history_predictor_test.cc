@@ -3402,7 +3402,7 @@ TEST_F(UserHistoryPredictorTest, GetInputKeyFromSegmentsRoman) {
       InitSegmentsFromInputSequence("gu-g", &composer_, &segments_proxy);
   auto [request_key, base, expanded] =
       UserHistoryPredictorTestPeer::GetInputKeyFromRequest(convreq);
-  EXPECT_EQ(request_key, "ぐーｇ");
+  EXPECT_EQ(request_key, "ぐーg");
   EXPECT_EQ(base, "ぐー");
   ASSERT_NE(expanded, nullptr);
   std::string value;
@@ -3450,7 +3450,7 @@ TEST_F(UserHistoryPredictorTest, GetInputKeyFromSegmentsRomanN) {
         InitSegmentsFromInputSequence("n", &composer_, &segments_proxy);
     auto [request_key, base, expanded] =
         UserHistoryPredictorTestPeer::GetInputKeyFromRequest(convreq);
-    EXPECT_EQ(request_key, "ｎ");
+    EXPECT_EQ(request_key, "n");
     EXPECT_EQ(base, "");
     ASSERT_NE(expanded, nullptr);
     std::string value;
@@ -3492,7 +3492,7 @@ TEST_F(UserHistoryPredictorTest, GetInputKeyFromSegmentsRomanN) {
         InitSegmentsFromInputSequence("n'n", &composer_, &segments_proxy);
     auto [request_key, base, expanded] =
         UserHistoryPredictorTestPeer::GetInputKeyFromRequest(convreq);
-    EXPECT_EQ(request_key, "んｎ");
+    EXPECT_EQ(request_key, "んn");
     EXPECT_EQ(base, "ん");
     ASSERT_NE(expanded, nullptr);
     std::string value;

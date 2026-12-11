@@ -36,19 +36,25 @@ enum AppearanceFonts {
     }()
 }
 
-func fontRow(_ key: String, _ store: SettingsStore) -> some View {
+/// The font row: the family, and |trailing| beside it. |chosen| is called
+/// after a family is chosen.
+func fontRow<Trailing: View>(_ key: String, _ store: SettingsStore, chosen: @escaping () -> Void,
+                             @ViewBuilder trailing: () -> Trailing) -> some View {
     var families = AppearanceFonts.families
     for name in [store.baselineString(key), store.string(key)] where !name.isEmpty {
         if !families.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) { families.append(name) }
     }
     let selected = families.first { $0.caseInsensitiveCompare(store.string(key)) == .orderedSame } ?? ""
+    let beside = trailing()
     return SettingRow("フォント") {
         Picker("フォント", selection: Binding(get: { selected }, set: { name in
             let saved = store.baselineString(key)
             store.set(key, name.caseInsensitiveCompare(saved) == .orderedSame ? saved : name)
+            chosen()
         })) {
             Text("OS 標準").tag("")
             ForEach(families, id: \.self) { Text($0).tag($0) }
         }.labelsHidden().frame(maxWidth: 220).accessibilityIdentifier(key)
+        beside
     }
 }

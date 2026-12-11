@@ -960,12 +960,13 @@ void ApplyConfig(NSDictionary *c) {
       Expect(it != themes.end(), "unknown theme " + Str([c[name] description]));
       if (it != themes.end()) g_config.set_candidate_window_color_theme(it->second);
     } else if (k == "size") {
-      // small, standard or large: the panel's display size.
-      static const std::map<std::string, uint32_t> sizes = {
-          {"small", 85}, {"standard", 100}, {"large", 125}};
-      const auto it = sizes.find(Str([c[name] description]));
-      Expect(it != sizes.end(), "unknown size " + Str([c[name] description]));
-      if (it != sizes.end()) g_config.set_candidate_window_size_percent(it->second);
+      // The panel's font size in points, one of the sizes the settings offer.
+      const int points = [c[name] intValue];
+      const bool offered = std::find(std::begin(mozc::renderer::kInputPanelFontSizes),
+                                     std::end(mozc::renderer::kInputPanelFontSizes),
+                                     points) != std::end(mozc::renderer::kInputPanelFontSizes);
+      Expect(offered, "unknown size " + Str([c[name] description]));
+      if (offered) g_config.set_input_panel_font_size(points);
     } else if (k == "number_keys") {
       // none, digits (1-9) or letters (A-L): the keys that pick a candidate.
       static const std::map<std::string, mozc::config::Config::SelectionShortcut> keys = {

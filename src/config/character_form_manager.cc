@@ -175,8 +175,8 @@ class PreeditCharacterFormManagerImpl : public CharacterFormManagerImpl {
     Clear();
     // AddRule("ア", Config::FULL_WIDTH);
     AddRule("ア", Config::FULL_WIDTH);
-    AddRule("A", Config::FULL_WIDTH);
-    AddRule("0", Config::FULL_WIDTH);
+    AddRule("A", Config::HALF_WIDTH);
+    AddRule("0", Config::HALF_WIDTH);
     AddRule("(){}[]", Config::FULL_WIDTH);
     AddRule(".,", Config::FULL_WIDTH);
     // AddRule("。、", Config::FULL_WIDTH);  // don't like half-width
@@ -204,8 +204,8 @@ class ConversionCharacterFormManagerImpl : public CharacterFormManagerImpl {
     // AddRule("ア", Config::FULL_WIDTH);
     // don't like half-width
     AddRule("ア", Config::FULL_WIDTH);
-    AddRule("A", Config::LAST_FORM);
-    AddRule("0", Config::LAST_FORM);
+    AddRule("A", Config::HALF_WIDTH);
+    AddRule("0", Config::HALF_WIDTH);
     AddRule("(){}[]", Config::LAST_FORM);
     AddRule(".,", Config::LAST_FORM);
     // AddRule("。、", Config::FULL_WIDTH);  // don't like half-width

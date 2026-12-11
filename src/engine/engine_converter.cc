@@ -2493,9 +2493,20 @@ void EngineConverter::AppendCandidateList() {
   for (size_t i = 0; i < transliteration::NUM_T13N_TYPES; ++i) {
     const transliteration::TransliterationType type =
         transliteration::TransliterationTypeArray[i];
-    transliterations->AddCandidateWithAttributes(
-        GetT13nId(type), get_candidate_dedup_key(segment.meta_candidate(i)),
-        GetT13nAttributes(type));
+    const absl::string_view value =
+        get_candidate_dedup_key(segment.meta_candidate(i));
+    Attributes attributes = GetT13nAttributes(type);
+    // The kana transliterations of letters and digits are those characters
+    // in the width the preedit uses: with half-width alphanumerics, the
+    // katakana of "m" is "m". Such a candidate is not full width, and it is
+    // merged with the half-width ASCII one of the same value; marked full
+    // width, it would be taken for "ｍ" by F9.
+    if ((attributes & FULL_WIDTH) && !(attributes & ASCII) &&
+        Util::GetFormType(value) == Util::HALF_WIDTH) {
+      attributes = (attributes & ~FULL_WIDTH) | HALF_WIDTH;
+    }
+    transliterations->AddCandidateWithAttributes(GetT13nId(type), value,
+                                                 attributes);
   }
 }
 

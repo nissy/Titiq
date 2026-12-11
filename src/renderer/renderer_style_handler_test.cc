@@ -30,6 +30,7 @@
 #include "renderer/renderer_style_handler.h"
 
 #include <cstdint>
+#include <string>
 
 #include "protocol/candidate_window.pb.h"
 #include "protocol/renderer_style.pb.h"
@@ -156,11 +157,24 @@ TEST(RendererStyleHandlerTest, CandidateWindowCategorySelectsAppearanceBucket) {
                 candidate));
 }
 
-TEST(RendererStyleHandlerTest, ApplyCandidateWindowSize) {
+TEST(RendererStyleHandlerTest, TheStandardFontSizeIsTheCandidateText) {
+  RendererStyle style;
+  RendererStyleHandler::GetDefaultRendererStyle(&style);
+  EXPECT_DOUBLE_EQ(RendererStyleHandler::kStandardFontSize,
+                   style.candidate_style().font_size());
+  // The standard size changes nothing.
+  const std::string standard = style.SerializeAsString();
+  RendererStyleHandler::ApplyCandidateWindowFontSize(
+      RendererStyleHandler::kStandardFontSize, &style);
+  EXPECT_EQ(standard, style.SerializeAsString());
+}
+
+TEST(RendererStyleHandlerTest, ApplyCandidateWindowFontSize) {
   RendererStyle style;
   RendererStyleHandler::GetDefaultRendererStyle(&style);
 
-  RendererStyleHandler::ApplyCandidateWindowSize(150, &style);
+  // 21 points is one and a half times the standard 14.
+  RendererStyleHandler::ApplyCandidateWindowFontSize(21, &style);
 
   EXPECT_DOUBLE_EQ(21, style.candidate_style().font_size());
   EXPECT_DOUBLE_EQ(18, style.description_style().font_size());

@@ -284,5 +284,40 @@
       {"check": {"marked": "日本橋"}, "label": "日本橋 after 東京"},
       {"key": "Enter"}
     ]
+  },
+  {
+    "name": "halfwidth_digits_live_conversion",
+    "description": "Digits are half-width by default: with live conversion, 2026 shows as 2026 while typing and 2026ねん becomes 2026年.",
+    "config": {"live_conversion": true},
+    "steps": [
+      {"type": "2026"},
+      {"check": {"marked": "2026"}, "label": "the digits while typing"},
+      {"type": "nenn"},
+      {"check": {"marked": "2026年"}, "label": "2026年 with half-width digits"},
+      {"key": "Enter"},
+      {"check": {"committed": "2026年"}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "halfwidth_digits_live_conversion_off",
+    "description": "Without live conversion, 2026ねん shows half-width digits and a half-width pending letter while typing, Space gives 2026年, and the full-width ２０２６ stays in the list.",
+    "config": {"live_conversion": false, "suggest": false},
+    "steps": [
+      {"type": "2026nenn"},
+      {"check": {"marked": "2026ねん"}, "label": "the kana with half-width digits"},
+      {"key": "Space"},
+      {"check": {"marked": "2026年"}, "label": "Space: 2026年"},
+      {"key": "Enter"},
+      {"check": {"committed": "2026年"}, "label": "committed"},
+      {"type": "ak"},
+      {"check": {"marked": "あk"}, "label": "a pending letter is half-width"},
+      {"key": "Escape", "repeat": 2},
+      {"type": "2026nenn"},
+      {"key": "Space"},
+      {"key": "Space"},
+      {"check": {"focused": "２０２６", "marked": "２０２６年"}, "label": "the full-width digits in the list"},
+      {"key": "Enter"},
+      {"check": {"committed": "２０２６年"}, "label": "full-width committed when chosen"}
+    ]
   }
 ]

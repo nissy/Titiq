@@ -31,11 +31,29 @@
 
 #include <string>
 
+#include "config/character_form_manager.h"
+#include "config/character_form_test_util.h"
 #include "testing/gunit.h"
 
 namespace mozc {
 namespace composer {
 namespace {
+
+// The transliterations of pending romaji below are written against upstream
+// Mozc's full-width default for the alphabet.
+class CharacterFormManagerTestEnvironment : public ::testing::Environment {
+ public:
+  void SetUp() override {
+    config::CharacterFormManager* manager =
+        config::CharacterFormManager::GetCharacterFormManager();
+    manager->SetDefaultRule();
+    config::SetFullWidthAlphanumericRules(manager);
+  }
+};
+
+::testing::Environment* const kCharacterFormManagerTestEnvironment =
+    ::testing::AddGlobalTestEnvironment(
+        new CharacterFormManagerTestEnvironment);
 
 TEST(TransliteratorsTest, ConversionStringSelector) {
   const internal::TransliteratorInterface* t12r =

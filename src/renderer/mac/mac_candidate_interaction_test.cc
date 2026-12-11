@@ -159,5 +159,21 @@ TEST(MacCandidateInteractionTest, OneRowThatRepeatsTheCompositionIsAnEcho) {
   EXPECT_FALSE(IsPassiveSuggestionEchoingComposition(output));
 }
 
+// The panel while typing, by the settings: with live conversion the reading
+// alone opens it when set so; without it only a list or a correction does.
+TEST(MacCandidateInteractionTest, PanelWhileTypingFollowsTheSettings) {
+  // live, reading alone, suggestions, correction.
+  EXPECT_FALSE(ShowsPanelWhileTyping(false, false, false, false));
+  EXPECT_FALSE(ShowsPanelWhileTyping(false, true, false, false));
+  EXPECT_TRUE(ShowsPanelWhileTyping(false, false, true, false));
+  EXPECT_TRUE(ShowsPanelWhileTyping(false, true, true, false));
+  EXPECT_FALSE(ShowsPanelWhileTyping(true, false, false, false));
+  EXPECT_TRUE(ShowsPanelWhileTyping(true, true, false, false));
+  EXPECT_TRUE(ShowsPanelWhileTyping(true, false, true, false));
+  EXPECT_TRUE(ShowsPanelWhileTyping(true, false, false, true));
+  EXPECT_TRUE(ShowsPanelWhileTyping(true, false, true, true));
+}
+
 }  // namespace
+
 }  // namespace mozc::renderer::mac

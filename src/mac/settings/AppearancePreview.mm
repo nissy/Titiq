@@ -6,11 +6,13 @@
 #include <cmath>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "google/protobuf/json/json.h"
 #include "renderer/mac/CandidateView.h"
 #include "renderer/mac/RendererShadowWindow.h"
 #include "renderer/mac/WindowContent.h"
+#include "renderer/mac/mac_candidate_interaction.h"
 #include "renderer/mac/live_reading.h"
 #include "renderer/renderer_style_config.h"
 
@@ -27,28 +29,43 @@ using mozc::renderer::mac::CreateRubyView;
 using mozc::renderer::mac::AttachToRubyPanel;
 using mozc::renderer::mac::CreateShadowImage;
 using mozc::renderer::mac::DetachFromRubyPanel;
+using mozc::renderer::mac::IsPassiveSuggestionEchoingComposition;
 using mozc::renderer::mac::LayoutRubyContent;
 using mozc::renderer::mac::PanelLeadingInset;
 using mozc::renderer::mac::SetRubyPanel;
 using mozc::renderer::mac::SetRubyPanelJoinEdge;
+using mozc::renderer::mac::ShowsPanelWhileTyping;
 using Layout = mozc::renderer::mac::WindowContentLayout;
 
-// The list of an example panel: one suggestion while typing, or the
-// candidates being chosen, with their number keys.
-commands::CandidateWindow ExampleList(bool choosing, bool live,
-                                    config::Config::SelectionShortcut shortcuts) {
+// The suggestions for the example typed, かいじょうのふいんき, as the
+// predictor gives them: first a phrase typed before, from the history; then
+// the conversion result, which comes with the dictionary suggestions when
+// the results are included (no word of the dictionary reads as the whole
+// phrase). No more than the count set.
+commands::CandidateWindow TypingList(const config::Config &config) {
+  std::vector<const char *> values;
+  if (config.use_history_suggest()) values.push_back("会場の雰囲気がいい");
+  if (config.use_dictionary_suggest() && config.use_realtime_conversion()) {
+    values.push_back("会場の雰囲気");
+  }
+  values.resize(std::min<size_t>(values.size(), std::clamp<int>(config.suggestions_size(), 1, 9)));
   commands::CandidateWindow list;
   list.set_position(0);
-  if (!choosing) {
-    list.set_category(commands::SUGGESTION);
-    list.set_size(1);
+  list.set_category(commands::SUGGESTION);
+  list.set_size(values.size());
+  for (int i = 0; i < static_cast<int>(values.size()); ++i) {
     auto *row = list.add_candidate();
-    row->set_index(0);
-    row->set_id(0);
-    // With live conversion the text already reads 会場の雰囲気.
-    row->set_value(live ? "会場の雰囲気がいい" : "会場の雰囲気");
-    return list;
+    row->set_index(i);
+    row->set_id(i);
+    row->set_value(values[i]);
   }
+  return list;
+}
+
+// The candidates being chosen, with their number keys.
+commands::CandidateWindow ChoosingList(config::Config::SelectionShortcut shortcuts) {
+  commands::CandidateWindow list;
+  list.set_position(0);
   list.set_category(commands::CONVERSION);
   list.set_focused_index(1);
   const char *values[] = {"会場の雰囲気", "海上の雰囲気", "開場の雰囲気"};
@@ -151,17 +168,13 @@ constexpr CGFloat kCaptionGap = 6;
       styles:(const RendererWindowStyles &)styles scale:(CGFloat)scale {
   // Without live conversion the text stays as typed until it is converted.
   const bool live = config.use_live_conversion();
-  // While typing the list holds the suggestions. A conversion result comes
-  // with the dictionary suggestions. One that only repeats the text is not
-  // shown, so with live conversion the example is a phrase typed before.
-  const bool listed = choosing || config.use_history_suggest() ||
-                      (!live && config.use_dictionary_suggest());
+  NSString *text = choosing ? @"海上の雰囲気" : live ? @"会場の雰囲気" : @"かいじょうのふいんき";
   _caption.stringValue = choosing ? @"候補を選ぶとき" : @"入力中";
   [_caption sizeToFit];
   _caption.frameOrigin = NSMakePoint(0, 0);
   // The text in the application: converted, and underlined while composed.
   _preedit.attributedStringValue = [[NSAttributedString alloc]
-      initWithString:choosing ? @"海上の雰囲気" : live ? @"会場の雰囲気" : @"かいじょうのふいんき"
+      initWithString:text
           attributes:@{
             NSUnderlineStyleAttributeName : @(choosing ? NSUnderlineStyleThick : NSUnderlineStyleSingle),
             NSForegroundColorAttributeName : NSColor.textColor,
@@ -170,13 +183,33 @@ constexpr CGFloat kCaptionGap = 6;
   [_preedit sizeToFit];
   _preedit.frameOrigin = NSMakePoint(0, NSMaxY(_caption.frame) + kCaptionGap);
 
-  // The panel, put together as the renderer does (CandidateController::ShowPanel).
+  // What the renderer gets, and what it makes of it (CandidateController).
+  // While typing, a list that only repeats the text is not shown, and the
+  // panel opens only as ShowsPanelWhileTyping says.
+  commands::Output output;
+  output.mutable_preedit()->add_segment()->set_value(text.UTF8String);
+  *output.mutable_candidate_window() =
+      choosing ? ChoosingList(config.selection_shortcut()) : TypingList(config);
+  const auto &list = output.candidate_window();
+  const bool listed = list.candidate_size() > 0 &&
+                      (choosing || !IsPassiveSuggestionEchoingComposition(output));
+  // The correction line comes with live conversion while typing.
   const bool corrected = !choosing && live && config.use_spelling_correction();
+  if (!choosing && !ShowsPanelWhileTyping(live, styles.ruby.reading_alone, listed, corrected)) {
+    // Only the text, with no panel under it.
+    DetachFromRubyPanel(_ruby, _list);
+    _body.hidden = YES;
+    self.frameSize = NSMakeSize(std::max(NSMaxX(_preedit.frame), NSMaxX(_caption.frame)),
+                                NSMaxY(_preedit.frame));
+    return;
+  }
+  _body.hidden = NO;
+
+  // The panel, put together as the renderer does (CandidateController::ShowPanel).
   DetachFromRubyPanel(_ruby, _list);
   std::vector<NSRange> highlights;
   if (corrected) highlights.push_back(NSMakeRange(7, 2));
   const auto layout = LayoutRubyContent(_ruby, "かいじょうのふいんき", styles.ruby, false, 0, 0, highlights);
-  const auto list = ExampleList(choosing, live, config.selection_shortcut());
   const CGFloat inset = PanelLeadingInset(styles.ruby);
   const auto arrange = [&](CGFloat minimum) {
     [_list setCandidateWindow:&list

@@ -340,11 +340,12 @@ Config CreateDefaultConfig() {
   config.set_session_keymap(ConfigHandler::GetDefaultKeyMap());
 
   constexpr Config::CharacterForm kFullWidth = Config::FULL_WIDTH;
+  constexpr Config::CharacterForm kHalfWidth = Config::HALF_WIDTH;
   constexpr Config::CharacterForm kLastForm = Config::LAST_FORM;
   // "ア"
   AddCharacterFormRule("ア", kFullWidth, kFullWidth, &config);
-  AddCharacterFormRule("A", kFullWidth, kLastForm, &config);
-  AddCharacterFormRule("0", kFullWidth, kLastForm, &config);
+  AddCharacterFormRule("A", kHalfWidth, kHalfWidth, &config);
+  AddCharacterFormRule("0", kHalfWidth, kHalfWidth, &config);
   AddCharacterFormRule("(){}[]", kFullWidth, kLastForm, &config);
   AddCharacterFormRule(".,", kFullWidth, kLastForm, &config);
   // "。、",

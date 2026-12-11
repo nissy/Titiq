@@ -6,15 +6,15 @@ enum Category: Int, CaseIterable {
     // In the order of the sidebar. The numbers are those of the pages these
     // took over (Config.SettingsDialogCategory), so a page that was open before
     // an update opens as its successor.
-    case general = 0, appearance = 3, conversion = 4, zenz = 2, dictionary = 1, privacy = 5
-    /// The page for a stored number; the former "その他" (6) is part of 一般.
-    init(stored: Int) { self = Category(rawValue: stored) ?? .general }
+    case general = 0, appearance = 3, conversion = 4, dictionary = 1, privacy = 5
+    /// The page for a stored number; the former "Zenz 補正" (2) is part of 変換,
+    /// and the former "その他" (6) is part of 一般.
+    init(stored: Int) { self = stored == 2 ? .conversion : Category(rawValue: stored) ?? .general }
     var label: (title: String, symbol: String) {
         switch self {
         case .general: return ("一般", "gearshape")
         case .appearance: return ("入力外観", "textformat")
         case .conversion: return ("変換", "arrow.triangle.2.circlepath")
-        case .zenz: return ("Zenz 補正", "sparkles")
         case .dictionary: return ("辞書と学習", "book")
         case .privacy: return ("プライバシー", "hand.raised")
         }
@@ -52,7 +52,7 @@ struct SettingsView: View {
     private func runAction(_ name: String) {
         guard let message = store.action(name) else { return }
         let alert = NSAlert()
-        alert.alertStyle = name == "dictionary_cost_inspector" ? .warning : .critical
+        alert.alertStyle = .critical
         alert.messageText = message
         alert.addButton(withTitle: "閉じる")
         if let parentWindow { alert.beginSheetModal(for: parentWindow) }
@@ -62,7 +62,7 @@ struct SettingsView: View {
         "clearHistory": ("変換学習を削除しますか？", """
             入力履歴は保持されます。
 
-            入力履歴を削除するには、「変換」の「全入力履歴を削除…」を選んでください。
+            入力履歴を削除するには、「全入力履歴を削除…」を選んでください。
             """),
         "clearPrediction": ("すべての入力履歴を削除しますか？", nil),
         "clearUnused": ("未使用の入力履歴を削除しますか？", nil)
@@ -128,8 +128,7 @@ struct SettingsView: View {
                         switch selected {
                         case .general: general
                         case .appearance: AppearancePage(store: store)
-                        case .conversion: ConversionPage(store: store, confirm: confirm)
-                        case .zenz: ZenzPage(store: store)
+                        case .conversion: ConversionPage(store: store)
                         case .dictionary: dictionary
                         case .privacy: privacy
                         }
@@ -160,17 +159,22 @@ struct SettingsView: View {
     @ViewBuilder func dictionary(openEditor: @escaping (Editor) -> Void) -> some View {
         Card("学習") {
             ChoiceRow("学習機能", ["有効", "有効（新規学習はしない）", "無効"], store.integer("history_learning_level"))
-            Button("学習履歴のクリア…") { confirm("clearHistory") }
-            Toggle("変換確定直後の取り消しによる学習削除", isOn: store.toggle("preserve_learning_on_commit_undo", inverted: true))
+            Toggle("確定してすぐ取り消した変換は覚えない", isOn: store.toggle("preserve_learning_on_commit_undo", inverted: true))
+            Divider()
+            SettingRow("変換学習") {
+                Button("学習履歴のクリア…") { confirm("clearHistory") }
+            }
+            Note("変換で選んだ候補を覚えた記録です。次の変換で先に出すのに使います。")
+            SettingRow("入力履歴") {
+                Button("未使用の履歴を削除…") { confirm("clearUnused") }
+                Button("全入力履歴を削除…") { confirm("clearPrediction") }
+            }
+            Note("確定した文の記録です。入力履歴からのサジェストに使います。")
+            Divider()
             Note("非表示にした候補は、ユーザー辞書の「非表示候補」に登録されます。再表示するには、その辞書から該当する単語を削除してください。")
         }
         Card("ユーザー辞書") {
             Button("ユーザー辞書を編集…") { runAction("dictionary_tool") }
-            Details("dictionary") {
-                SettingRow("単語コストや文脈 ID を調べる") {
-                    Button("辞書コスト検索（読み取り専用）…") { runAction("dictionary_cost_inspector") }
-                }
-            }
         }
         Card("外部辞書") {
             HStack {
@@ -189,7 +193,7 @@ struct SettingsView: View {
     @ViewBuilder private var privacy: some View {
         Card("シークレットモード") {
             Toggle("シークレットモードを有効にする", isOn: store.toggle("incognito_mode"))
-            Text("一時的に学習機能（Zenz学習を含む）、入力履歴からのサジェスト機能、ユーザー辞書機能を無効にします。").foregroundStyle(.secondary)
+            Text("一時的に学習機能（文脈での直しの学習を含む）、入力履歴からのサジェスト機能、ユーザー辞書機能を無効にします。").foregroundStyle(.secondary)
         }
         Card("プレゼンテーションモード") {
             let suggestionKeys = ["use_history_suggest", "use_dictionary_suggest", "use_realtime_conversion"]

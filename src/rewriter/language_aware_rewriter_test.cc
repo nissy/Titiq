@@ -36,6 +36,7 @@
 #include "absl/strings/string_view.h"
 #include "composer/composer.h"
 #include "composer/table.h"
+#include "config/character_form_test_util.h"
 #include "converter/attribute.h"
 #include "converter/candidate.h"
 #include "converter/segments.h"
@@ -147,6 +148,8 @@ constexpr auto IsLangAwareCandidate =
 };
 
 TEST_F(LanguageAwareRewriterTest, LanguageAwareInput) {
+  // Written against upstream Mozc's full-width default for the alphabet.
+  const config::ScopedFullWidthAlphanumericRules full_width_alphanumeric;
   MockDictionary dictionary;
   LanguageAwareRewriter rewriter(PosMatcher(data_manager_.GetPosMatcherData()),
                                  dictionary);
@@ -716,6 +719,8 @@ TEST_F(LanguageAwareRewriterTest,
 }
 
 TEST_F(LanguageAwareRewriterTest, NotRewriteFullWidthAsciiToHalfWidthAscii) {
+  // Written against upstream Mozc's full-width default for the alphabet.
+  const config::ScopedFullWidthAlphanumericRules full_width_alphanumeric;
   MockDictionary dictionary;
   LanguageAwareRewriter rewriter(PosMatcher(data_manager_.GetPosMatcherData()),
                                  dictionary);

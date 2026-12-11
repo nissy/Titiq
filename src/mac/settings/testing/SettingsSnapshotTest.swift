@@ -69,15 +69,16 @@ final class SettingsSnapshotTest: XCTestCase {
         // The appearance page in each of its settings.
         store.set("settings_dialog_category", Category.appearance.rawValue)
         for (theme, themeName) in [(4, "auto"), (0, "light"), (1, "dark")] {
-            for (size, sizeName) in PanelAppearance.sizes {
+            // The ends of the sizes and the standard one.
+            for size in [11, 14, 24] {
                 store.set(PanelAppearance.theme, theme)
-                store.set(PanelAppearance.size, size)
+                store.set(PanelAppearance.fontSize, size)
                 show(store, dark: false)
-                try write("appearance_\(themeName)_\(sizeName)", to: outputs)
+                try write("appearance_\(themeName)_\(size)pt", to: outputs)
             }
         }
         store.set(PanelAppearance.theme, 4)
-        store.set(PanelAppearance.size, 100)
+        store.set(PanelAppearance.fontSize, 14)
         store.set(PanelAppearance.font, "Hiragino Mincho ProN")
         show(store, dark: true)
         try write("appearance_dark_window_mincho", to: outputs)
@@ -87,7 +88,7 @@ final class SettingsSnapshotTest: XCTestCase {
         store.set("selection_shortcut", 0)
         show(store, dark: false)
         try write("appearance_features_off", to: outputs)
-        for category in [Category.conversion, .zenz, .privacy] {
+        for category in [Category.conversion, .dictionary, .privacy] {
             store.set("use_live_conversion", false)
             store.set("use_history_suggest", false)
             store.set("use_dictionary_suggest", false)

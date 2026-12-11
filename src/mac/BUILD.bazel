@@ -97,7 +97,6 @@ mozc_macos_application(
         # prod_macos also refers to oss_macos settings.
         oss_macos = {
             "//gui/mac_tools:about_dialog_macos": "Resources",
-            "//gui/mac_tools:dictionary_cost_inspector_macos": "Resources",
             "//gui/mac_tools:dictionary_tool_macos": "Resources",
             "//gui/mac_tools:error_message_dialog_macos": "Resources",
             "//gui/mac_tools:mozc_prelauncher_macos": "Resources",

@@ -71,35 +71,26 @@ uint32_t ToRgb(const RendererStyle::RGBAColor& color, uint32_t fallback) {
          (static_cast<uint32_t>(color.b()) & 0xff);
 }
 
-int ScaleIntegerMetric(int value, uint32_t percent) {
+int ScaleIntegerMetric(int value, double scale) {
   if (value <= 0) {
     return 0;
   }
-  return std::max(1, static_cast<int>(std::lround(
-                         static_cast<double>(value) * percent / 100.0)));
+  return std::max(1, static_cast<int>(std::lround(value * scale)));
 }
 
-double ScaleFontSize(double value, uint32_t percent) {
-  if (value <= 0) {
-    return value;
-  }
-  return static_cast<double>(value) * percent / 100.0;
-}
-
-void ScaleTextStyle(RendererStyle::TextStyle* style, uint32_t percent) {
+void ScaleTextStyle(RendererStyle::TextStyle* style, double scale) {
   if (style == nullptr) {
     return;
   }
-  if (style->has_font_size()) {
-    style->set_font_size(ScaleFontSize(style->font_size(), percent));
+  if (style->has_font_size() && style->font_size() > 0) {
+    style->set_font_size(style->font_size() * scale);
   }
   if (style->has_left_padding()) {
-    style->set_left_padding(
-        ScaleIntegerMetric(style->left_padding(), percent));
+    style->set_left_padding(ScaleIntegerMetric(style->left_padding(), scale));
   }
   if (style->has_right_padding()) {
     style->set_right_padding(
-        ScaleIntegerMetric(style->right_padding(), percent));
+        ScaleIntegerMetric(style->right_padding(), scale));
   }
 }
 
@@ -518,36 +509,43 @@ void RendererStyleHandler::ApplyCandidateWindowCustomColors(
               selected_border_color);
 }
 
-void RendererStyleHandler::ApplyCandidateWindowSize(uint32_t size_percent,
-                                                    RendererStyle* style) {
-  if (style == nullptr || size_percent == 100) {
+void RendererStyleHandler::ApplyCandidateWindowFontSize(uint32_t font_size,
+                                                        RendererStyle* style) {
+  if (style == nullptr || font_size == 0 ||
+      style->candidate_style().font_size() <= 0) {
+    return;
+  }
+  // The candidate text gets exactly |font_size|; everything else keeps its
+  // proportion to it.
+  const double scale = font_size / style->candidate_style().font_size();
+  if (scale == 1.0) {
     return;
   }
 
-  ScaleTextStyle(style->mutable_shortcut_style(), size_percent);
-  ScaleTextStyle(style->mutable_gap1_style(), size_percent);
-  ScaleTextStyle(style->mutable_candidate_style(), size_percent);
-  ScaleTextStyle(style->mutable_description_style(), size_percent);
-  ScaleTextStyle(style->mutable_footer_style(), size_percent);
-  ScaleTextStyle(style->mutable_footer_sub_label_style(), size_percent);
+  ScaleTextStyle(style->mutable_shortcut_style(), scale);
+  ScaleTextStyle(style->mutable_gap1_style(), scale);
+  ScaleTextStyle(style->mutable_candidate_style(), scale);
+  ScaleTextStyle(style->mutable_description_style(), scale);
+  ScaleTextStyle(style->mutable_footer_style(), scale);
+  ScaleTextStyle(style->mutable_footer_sub_label_style(), scale);
 
   style->set_scrollbar_width(
-      ScaleIntegerMetric(style->scrollbar_width(), size_percent));
+      ScaleIntegerMetric(style->scrollbar_width(), scale));
   style->set_row_rect_padding(
-      ScaleIntegerMetric(style->row_rect_padding(), size_percent));
+      ScaleIntegerMetric(style->row_rect_padding(), scale));
 
   RendererStyle::InfolistStyle* infostyle = style->mutable_infolist_style();
   infostyle->set_caption_height(
-      ScaleIntegerMetric(infostyle->caption_height(), size_percent));
+      ScaleIntegerMetric(infostyle->caption_height(), scale));
   infostyle->set_caption_padding(
-      ScaleIntegerMetric(infostyle->caption_padding(), size_percent));
+      ScaleIntegerMetric(infostyle->caption_padding(), scale));
   infostyle->set_row_rect_padding(
-      ScaleIntegerMetric(infostyle->row_rect_padding(), size_percent));
+      ScaleIntegerMetric(infostyle->row_rect_padding(), scale));
   infostyle->set_window_width(
-      ScaleIntegerMetric(infostyle->window_width(), size_percent));
-  ScaleTextStyle(infostyle->mutable_caption_style(), size_percent);
-  ScaleTextStyle(infostyle->mutable_title_style(), size_percent);
-  ScaleTextStyle(infostyle->mutable_description_style(), size_percent);
+      ScaleIntegerMetric(infostyle->window_width(), scale));
+  ScaleTextStyle(infostyle->mutable_caption_style(), scale);
+  ScaleTextStyle(infostyle->mutable_title_style(), scale);
+  ScaleTextStyle(infostyle->mutable_description_style(), scale);
 }
 
 void RendererStyleHandler::ApplyCandidateRubyFont(
