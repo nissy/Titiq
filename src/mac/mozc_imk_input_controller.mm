@@ -379,6 +379,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   showPreeditPanel_ = false;
   useZenzContextAcquisition_ = false;
   contextRevision_ = 0;
+  committedSinceRevision_ = NO;
   zenzReconversionPrecedingLength_ = 0;
   secureEventInputStateForTest_ = (server == nil) ? 0 : -1;
   // Unit tests inject mock renderer/client objects immediately after
@@ -655,6 +656,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 
   [sender insertText:[NSString stringWithUTF8String:text] replacementRange:replacementRange_];
   replacementRange_ = NSMakeRange(NSNotFound, 0);
+  committedSinceRevision_ = YES;
 }
 
 - (void)launchWordRegisterTool:(id)client {
@@ -986,6 +988,9 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
   [self clearCandidates];
   [self updateComposedString:nullptr];
+  // The application ends the composition this way when the user clicks
+  // elsewhere or the focus moves: the cursor may leave the committed text.
+  [self advanceContextRevision];
 }
 
 - (id)composedString:(id)sender {
@@ -1342,6 +1347,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 - (void)advanceContextRevision {
   contextRevision_ =
       static_cast<int32_t>(static_cast<uint32_t>(contextRevision_) + 1);
+  committedSinceRevision_ = NO;
 }
 
 - (BOOL)fillPrecedingContext:(mozc::commands::Context *)context
@@ -1370,7 +1376,12 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
             selectedRange.location,
             mozc::mac::GetPrecedingReadUtf16Units(zenzLength));
     if (reads.empty()) {
-      // Position 0: the application says nothing is before the cursor.
+      // Position 0: the application says nothing is before the cursor. Right
+      // after Titiq committed there, that cannot be true: some applications
+      // answer 0 when they do not know, so it is no answer.
+      if (committedSinceRevision_) {
+        return NO;
+      }
       text = @"";
     }
     for (const mozc::mac::ZenzContextNativeRange &range : reads) {

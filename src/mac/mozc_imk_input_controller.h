@@ -122,6 +122,9 @@
    *  changes or a key goes to the application, so that the converter forgets
    *  what Titiq committed before: that text may no longer precede the cursor. */
   int32_t contextRevision_;
+  /** Titiq committed text since the revision last changed: the cursor is then
+   *  after that text, never at the start of the document. */
+  BOOL committedSinceRevision_;
 
   /** Latest delayed callback requested by Output::Callback. */
   std::unique_ptr<mozc::commands::SessionCommand> delayedSessionCommand_;

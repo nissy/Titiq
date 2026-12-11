@@ -1833,5 +1833,75 @@ TEST_F(MozcImkInputControllerTest, KeysThatGoToTheApplicationChangeTheRevision) 
   }
 }
 
+// Position 0 says nothing is before the cursor, except right after Titiq
+// committed text there: some applications answer 0 when they do not know.
+TEST_F(MozcImkInputControllerTest, PositionZeroRightAfterACommitIsNoAnswer) {
+  MockClient *client = [[MockClient alloc] init];
+  [client setAttributedString:[[NSAttributedString alloc] initWithString:@"abc"]];
+  client.expectedRange = NSMakeRange(0, 0);
+  struct Row {
+    const char *name;
+    bool commit;
+    bool advance;
+    BOOL answered;
+  };
+  const Row rows[] = {
+      {"nothing committed", false, false, YES},
+      {"right after a commit", true, false, NO},
+      {"a commit, then the cursor may have moved", true, true, YES},
+  };
+  for (const Row &row : rows) {
+    SCOPED_TRACE(row.name);
+    [controller_ advanceContextRevision];
+    if (row.commit) {
+      [controller_ commitText:"\xE6\x97\xA5" client:client];
+    }
+    if (row.advance) {
+      [controller_ advanceContextRevision];
+    }
+    commands::Context context;
+    EXPECT_EQ([controller_ fillPrecedingContext:&context client:(id)client zenzLength:24],
+              row.answered);
+    EXPECT_EQ(context.has_preceding_text(), row.answered);
+    EXPECT_EQ(context.has_zenz_preceding_text(), row.answered);
+  }
+}
+
+// The application ends a composition with commitComposition: when the user
+// clicks elsewhere or the focus moves: the cursor may leave the committed text.
+TEST_F(MozcImkInputControllerTest, CommitCompositionChangesTheRevision) {
+  struct Row {
+    const char *name;
+    bool composing;
+    bool changes;
+  };
+  const Row rows[] = {
+      {"composing", true, true},
+      {"nothing composed", false, false},
+  };
+  for (const Row &row : rows) {
+    SCOPED_TRACE(row.name);
+    if (row.composing) {
+      commands::Preedit preedit;
+      commands::Preedit::Segment *segment = preedit.add_segment();
+      segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+      segment->set_value("\xE3\x81\x82");
+      segment->set_value_length(1);
+      [controller_ updateComposedString:&preedit];
+      commands::Output output;
+      output.mutable_result()->set_type(commands::Result::STRING);
+      output.mutable_result()->set_value("\xE3\x81\x82");
+      EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(output), Return(true)));
+    } else {
+      [controller_ updateComposedString:nullptr];
+    }
+    const int32_t before = controller_.contextRevision;
+    [controller_ commitComposition:mock_client_];
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+    EXPECT_EQ(controller_.contextRevision != before, row.changes);
+  }
+}
+
 }  // namespace
 }  // namespace mozc
