@@ -4,17 +4,17 @@
 # Shared settings and helpers of the tools/titiq_vm scripts. Sourced, not
 # run. See docs/titiq_vm.md.
 #
-# Environment: TITIQ_VM_GOLDEN (the golden VM, default mozcot-golden),
-# TITIQ_VM_VANILLA (the downloaded image, default mozcot-vanilla),
-# TITIQ_VM_KEY (default ~/.ssh/mozcot_vm_ed25519).
+# Environment: TITIQ_VM_GOLDEN (the golden VM, default titiq-golden),
+# TITIQ_VM_VANILLA (the downloaded image, default titiq-vanilla),
+# TITIQ_VM_KEY (default ~/.ssh/titiq_vm_ed25519).
 
 readonly VM_DIR=${${(%):-%x}:A:h}
-readonly VM_GOLDEN=${TITIQ_VM_GOLDEN:-mozcot-golden}
-readonly VM_VANILLA=${TITIQ_VM_VANILLA:-mozcot-vanilla}
-readonly VM_KEY=${TITIQ_VM_KEY:-$HOME/.ssh/mozcot_vm_ed25519}
+readonly VM_GOLDEN=${TITIQ_VM_GOLDEN:-titiq-golden}
+readonly VM_VANILLA=${TITIQ_VM_VANILLA:-titiq-vanilla}
+readonly VM_KEY=${TITIQ_VM_KEY:-$HOME/.ssh/titiq_vm_ed25519}
 # Per-VM known_hosts files live here, outside the repository and outside
 # ~/.ssh/known_hosts.
-readonly VM_STATE=$HOME/Library/Application\ Support/mozcot-vm
+readonly VM_STATE=$HOME/Library/Application\ Support/titiq-vm
 readonly VM_USER=admin
 readonly VM_CPU=4
 readonly VM_MEMORY_MB=8192

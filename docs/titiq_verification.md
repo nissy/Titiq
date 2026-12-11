@@ -102,7 +102,7 @@ package, installs it in a throwaway macOS VM, and types `nihon` and Return
 into TextEdit there, expecting `日本` (see [titiq_vm.md](titiq_vm.md)). It
 runs when anything under `src/` or `tools/titiq_vm/` changed, and takes
 about 80 seconds plus the package build. It is skipped, with the reason on
-its line, when Tart or the golden VM `mozcot-golden` is missing, or when two
+its line, when Tart or the golden VM `titiq-golden` is missing, or when two
 macOS VMs run already (the most macOS allows).
 
 | Option | Effect |

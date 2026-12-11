@@ -15,7 +15,7 @@ fail() { print -u2 -- "golden: $*"; exit 1; }
 # SSH: keys only from now on. The image's password still works on the
 # login window and for screen sharing, which only this Mac can reach.
 step "turning off SSH password login"
-sudo tee /etc/ssh/sshd_config.d/100-mozcot-vm.conf >/dev/null <<'CONF'
+sudo tee /etc/ssh/sshd_config.d/100-titiq-vm.conf >/dev/null <<'CONF'
 # tools/titiq_vm: key login only.
 PasswordAuthentication no
 KbdInteractiveAuthentication no

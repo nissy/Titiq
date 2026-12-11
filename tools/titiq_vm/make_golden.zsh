@@ -12,17 +12,17 @@
 #   make_golden.zsh finish              checks them, saves the golden VM
 #   make_golden.zsh discard             deletes the unfinished VM
 #
-# The VM being made is mozcot-golden-build. prepare deletes it on failure;
+# The VM being made is titiq-golden-build. prepare deletes it on failure;
 # after grant it is kept until finish or discard, so that the permissions
 # given by hand are not lost. --force makes it again even when the golden VM
 # exists (finish then replaces the golden VM).
 #
 # Before the first run:
 #   brew install openai/tools/tart
-#   tart clone ghcr.io/cirruslabs/macos-golden-gate-vanilla:latest mozcot-vanilla
+#   tart clone ghcr.io/cirruslabs/macos-golden-gate-vanilla:latest titiq-vanilla
 #
 # prepare (guest/golden_setup.zsh):
-#   - SSH login with the key ~/.ssh/mozcot_vm_ed25519 (made here if missing;
+#   - SSH login with the key ~/.ssh/titiq_vm_ed25519 (made here if missing;
 #     no other key is used); SSH password login is then turned off. The first
 #     connection uses the image's password (admin) through expect(1).
 #   - Gatekeeper is turned back on (the vanilla image has it off).
@@ -156,7 +156,7 @@ case $action in
     if [[ ! -f $VM_KEY ]]; then
       note "making the key $VM_KEY"
       mkdir -p -m 700 ${VM_KEY:h}
-      ssh-keygen -q -t ed25519 -N '' -C mozcot-vm -f $VM_KEY
+      ssh-keygen -q -t ed25519 -N '' -C titiq-vm -f $VM_KEY
     fi
     vm_destroy $VM
     trap 'vm_destroy $VM' EXIT

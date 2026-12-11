@@ -316,7 +316,7 @@ stage_vm_e2e() {
     skip_reason="tart not found"
     return 0
   fi
-  local golden=${TITIQ_VM_GOLDEN:-mozcot-golden}
+  local golden=${TITIQ_VM_GOLDEN:-titiq-golden}
   if ! tart get $golden >/dev/null 2>&1; then
     note "no golden VM $golden; see docs/titiq_vm.md"
     skip_reason="no golden VM $golden"

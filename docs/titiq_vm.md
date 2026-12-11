@@ -31,7 +31,7 @@ clone. The clone is deleted also when the run fails or is interrupted.
   password `admin`, sudo without a password, Gatekeeper off, SIP on.
 
   ```sh
-  tart clone ghcr.io/cirruslabs/macos-golden-gate-vanilla:latest mozcot-vanilla
+  tart clone ghcr.io/cirruslabs/macos-golden-gate-vanilla:latest titiq-vanilla
   ```
 
 - Xcode's `swiftc` (for `tis_tool`, a small input source tool) and the Bazel
@@ -46,16 +46,16 @@ given by a person.
 tools/titiq_vm/make_golden.zsh prepare   # automatic, about 30 s
 tools/titiq_vm/make_golden.zsh grant     # opens the VM in a window
 # ... give the permissions by hand, see below ...
-tools/titiq_vm/make_golden.zsh finish    # checks them, saves mozcot-golden
+tools/titiq_vm/make_golden.zsh finish    # checks them, saves titiq-golden
 ```
 
 `make_golden.zsh discard` deletes an unfinished VM. `prepare --force` starts
-again when `mozcot-golden` exists; `finish` then replaces it. Titiq is not
+again when `titiq-golden` exists; `finish` then replaces it. Titiq is not
 installed in the golden VM.
 
-`prepare` clones `mozcot-vanilla` to `mozcot-golden-build` (4 CPUs, 8 GB) and:
+`prepare` clones `titiq-vanilla` to `titiq-golden-build` (4 CPUs, 8 GB) and:
 
-- puts the key `~/.ssh/mozcot_vm_ed25519` (made if missing; no other key is
+- puts the key `~/.ssh/titiq_vm_ed25519` (made if missing; no other key is
   used) into the VM, using the password once through `expect`, then turns
   SSH password login off;
 - turns Gatekeeper back on (`spctl --status`: `assessments enabled`).
@@ -163,7 +163,7 @@ already, or waits up to `--wait` seconds for one to stop.
   are on Tart's NAT network, which only this Mac reaches, and SSH in the
   golden VM accepts only the key.
 - Each VM gets its own `known_hosts` file in
-  `~/Library/Application Support/mozcot-vm/`, deleted with the VM;
+  `~/Library/Application Support/titiq-vm/`, deleted with the VM;
   `~/.ssh/known_hosts` is not used. The host key is taken on the first
   connection to a VM and checked on every later one.
 - SIP is on and Gatekeeper is on in the golden VM. The TCC permissions above
