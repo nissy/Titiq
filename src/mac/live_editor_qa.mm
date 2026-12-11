@@ -318,8 +318,10 @@ constexpr int64_t kOwnKeyTag = 0x4d6f7a63;  // "Mozc"
 // window is key; anything else from the keyboard is dropped and counted.
 int g_foreign_keys = 0;
 
-// Windows of this process that became key during a scenario, by class.
+// Windows of this process that became key during a scenario, by class, and
+// the times it became the active app.
 std::vector<std::string> g_became_key;
+int g_became_active = 0;
 
 BOOL NeverKey(id, SEL) { return NO; }
 
@@ -341,6 +343,12 @@ void KeepKeyboardAway() {
                                                 g_became_key.push_back(
                                                     Str(NSStringFromClass([shown class])));
                                               }];
+  [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification
+                                                  object:nil
+                                                   queue:nil
+                                              usingBlock:^(NSNotification *) {
+                                                ++g_became_active;
+                                              }];
 }
 void Dispatch(NSEvent *e) {
   if (e.type != NSEventTypeKeyDown && e.type != NSEventTypeKeyUp &&
@@ -350,6 +358,16 @@ void Dispatch(NSEvent *e) {
   }
   if (CGEventGetIntegerValueField(e.CGEvent, kCGEventSourceUserData) != kOwnKeyTag) {
     ++g_foreign_keys;
+    // Where it came from, to tell a person's typing from what the system
+    // makes of this process's own keys.
+    CGEventRef c = e.CGEvent;
+    g_log << "  foreign key type=" << e.type << " code=" << e.keyCode
+          << " pid=" << CGEventGetIntegerValueField(c, kCGEventSourceUnixProcessID)
+          << " state=" << CGEventGetIntegerValueField(c, kCGEventSourceStateID)
+          << " repeat=" << CGEventGetIntegerValueField(c, kCGKeyboardEventAutorepeat)
+          << " window=" << e.windowNumber << " active=" << NSApp.isActive
+          << " key=" << (NSApp.keyWindow ? Str(NSStringFromClass(NSApp.keyWindow.class)) : "none")
+          << std::endl;
     return;
   }
   if (e.type == NSEventTypeKeyDown) [g_editor keyDown:e];
@@ -1188,8 +1206,11 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   mozc::SystemUtil::SetUserProfileDirectory(profile.string());
   [NSApplication sharedApplication];
   if (!g_manual) KeepKeyboardAway();
+  // A scenario's process may never be the active app: macOS can activate a
+  // process it has just started, and then the keys typed in other apps come
+  // here. --manual's is an ordinary app.
   [NSApp setActivationPolicy:g_manual ? NSApplicationActivationPolicyRegular
-                                      : NSApplicationActivationPolicyAccessory];
+                                      : NSApplicationActivationPolicyProhibited];
   mozc::config::ConfigHandler::GetDefaultConfig(&g_config);
   g_config.set_use_live_conversion(true);
   g_config.set_use_zenz_live_correction(false);
@@ -1247,9 +1268,10 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   if (g_manual) {
     [g_host center];
   } else {
-    // In the top-right corner of the main screen, out of the way of the work
-    // on the Mac. The top leaves room under the composition for the panel.
-    const NSRect visible = NSScreen.mainScreen.visibleFrame;
+    // In the top-right corner of the screen with the menu bar, out of the
+    // way of the work on the Mac. The top leaves room under the composition
+    // for the panel.
+    const NSRect visible = NSScreen.screens.firstObject.visibleFrame;
     [g_host setFrameTopLeftPoint:NSMakePoint(NSMaxX(visible) - NSWidth(g_host.frame),
                                              NSMaxY(visible))];
   }
@@ -1290,6 +1312,8 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   Expect(g_sent == g_delivered, "every posted key reached the editor",
          std::to_string(g_delivered) + "/" + std::to_string(g_sent));
   Expect(g_became_key.empty(), "no window took the keyboard", Join(g_became_key));
+  Expect(g_became_active == 0, "the editor never became the active app",
+         std::to_string(g_became_active) + " times");
   if (g_foreign_keys)
     g_log << "ignored " << g_foreign_keys << " key events from the keyboard" << std::endl;
   [g_host orderOut:nil];
