@@ -149,8 +149,10 @@ mozc_cc_test(
     srcs = ["renderer_style_config_test.cc"],
     deps = [
         ":renderer_style_config",
+        ":renderer_style_handler",
         "//config:config_handler",
         "//protocol:config_cc_proto",
+        "//protocol:renderer_cc_proto",
         "//testing:gunit_main",
         "//testing:mozctest",
     ],

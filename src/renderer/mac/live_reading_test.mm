@@ -93,7 +93,7 @@ TEST(LiveReadingTest, PanelFollowsRubyFontEvenWhenTheCorrectionIsUnchanged) {
   NSFont* bold = update();
   EXPECT_FALSE([regular.fontName isEqualToString:bold.fontName]);
   const CGFloat width = NSWidth(panel.GetWindowFrame());
-  style.size_percent = 150;
+  style.font_size = 21;
   EXPECT_DOUBLE_EQ(update().pointSize, 21);
   EXPECT_GT(NSWidth(panel.GetWindowFrame()), width);
   NSAttributedString* cached = panel.label();

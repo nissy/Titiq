@@ -30,6 +30,7 @@
 #include "renderer/renderer_style_config.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -53,8 +54,6 @@ using CandidatePalette = config::Config::CandidateWindowColorPalette;
 using RubyPalette = config::Config::RubyWindowColorPalette;
 
 constexpr uint32_t kMaxCornerRadius = 24;
-constexpr uint32_t kMinWindowSizePercent = 80;
-constexpr uint32_t kMaxWindowSizePercent = 300;
 constexpr uint32_t kMinWindowOpacityPercent = 20;
 constexpr uint32_t kMaxWindowOpacityPercent = 100;
 constexpr uint32_t kMaxRubyHorizontalPadding = 40;
@@ -81,10 +80,6 @@ uint32_t ClampCornerRadius(uint32_t radius) {
   return std::clamp(radius, 0u, kMaxCornerRadius);
 }
 
-uint32_t ClampWindowSizePercent(uint32_t percent) {
-  return std::clamp(percent, kMinWindowSizePercent, kMaxWindowSizePercent);
-}
-
 uint32_t ClampWindowOpacityPercent(uint32_t percent) {
   return std::clamp(percent, kMinWindowOpacityPercent,
                     kMaxWindowOpacityPercent);
@@ -109,26 +104,38 @@ uint32_t NormalizeFontWeight(uint32_t weight) {
          kFontWeightStep;
 }
 
+// A length of the standard-size design at a font size of |font_size| points.
+uint32_t ScaleToFontSize(uint32_t value, uint32_t font_size) {
+  return static_cast<uint32_t>(std::lround(
+      static_cast<double>(value) * font_size /
+      RendererStyleHandler::kStandardFontSize));
+}
+
+// The shadow's size and distance grow with the text, as the panel does.
 RendererStyleHandler::WindowShadowStyle BuildShadowStyle(
     uint32_t size, uint32_t opacity_percent, uint32_t angle_degrees,
-    uint32_t distance) {
+    uint32_t distance, uint32_t font_size) {
   RendererStyleHandler::WindowShadowStyle style;
-  style.size = std::clamp(size, 0u, kMaxWindowShadowSize);
+  style.size = std::min(
+      ScaleToFontSize(std::min(size, kMaxWindowShadowSize), font_size),
+      kMaxWindowShadowSize);
   style.opacity_percent =
       std::clamp(opacity_percent, 0u, kMaxWindowShadowOpacityPercent);
   style.angle_degrees = angle_degrees % 360u;
-  style.distance = std::clamp(distance, 0u, kMaxWindowShadowDistance);
+  style.distance = std::min(
+      ScaleToFontSize(std::min(distance, kMaxWindowShadowDistance), font_size),
+      kMaxWindowShadowDistance);
   return style;
 }
 
 RendererStyleHandler::CandidateWindowEffectStyle BuildCandidateEffectStyle(
     uint32_t opacity_percent, uint32_t shadow_size,
     uint32_t shadow_opacity_percent, uint32_t shadow_angle_degrees,
-    uint32_t shadow_distance) {
+    uint32_t shadow_distance, uint32_t font_size) {
   RendererStyleHandler::CandidateWindowEffectStyle style;
   style.opacity_percent = ClampWindowOpacityPercent(opacity_percent);
   style.shadow = BuildShadowStyle(shadow_size, shadow_opacity_percent,
-                                  shadow_angle_degrees, shadow_distance);
+                                  shadow_angle_degrees, shadow_distance, font_size);
   return style;
 }
 
@@ -146,7 +153,7 @@ void ApplyPaletteToCandidateStyle(const CandidatePalette& palette,
 
 void BuildCandidateLikeStyle(ColorTheme theme, const CandidatePalette& palette,
                              const std::string& font_name,
-                             uint32_t font_weight, uint32_t size_percent,
+                             uint32_t font_weight, uint32_t font_size,
                              RendererStyle* style) {
   RendererStyleHandler::GetDefaultRendererStyle(style);
   RendererStyleHandler::ApplyCandidateWindowTheme(
@@ -157,8 +164,7 @@ void BuildCandidateLikeStyle(ColorTheme theme, const CandidatePalette& palette,
   RendererStyleHandler::ApplyCandidateRubyFont(font_name, style);
   style->mutable_candidate_style()->set_font_weight(
       static_cast<int32_t>(NormalizeFontWeight(font_weight)));
-  RendererStyleHandler::ApplyCandidateWindowSize(
-      ClampWindowSizePercent(size_percent), style);
+  RendererStyleHandler::ApplyCandidateWindowFontSize(font_size, style);
 }
 
 uint32_t RgbFromColor(const RendererStyle::RGBAColor& color,
@@ -172,10 +178,10 @@ uint32_t RgbFromColor(const RendererStyle::RGBAColor& color,
 }
 
 RendererStyleHandler::RubyWindowStyle RubyStyleFromCandidateStyle(
-    const RendererStyle& style, uint32_t corner_radius, uint32_t size_percent) {
+    const RendererStyle& style, uint32_t corner_radius, uint32_t font_size) {
   RendererStyleHandler::RubyWindowStyle ruby_style;
   ruby_style.corner_radius = corner_radius;
-  ruby_style.size_percent = ClampWindowSizePercent(size_percent);
+  ruby_style.font_size = font_size;
   if (style.has_border_color()) {
     ruby_style.border_color = RgbFromColor(style.border_color(),
                                            ruby_style.border_color);
@@ -193,11 +199,9 @@ RendererStyleHandler::RubyWindowStyle RubyStyleFromCandidateStyle(
 
 RendererStyleHandler::RubyWindowStyle BuildRubyStyle(
     ColorTheme theme, const RubyPalette& palette, const RendererStyle& candidate_style,
-    uint32_t corner_radius, uint32_t size_percent) {
-  const uint32_t clamped_size_percent = ClampWindowSizePercent(size_percent);
+    uint32_t corner_radius, uint32_t font_size) {
   if (theme == config::Config::RENDERER_WINDOW_COLOR_FOLLOW_CANDIDATE) {
-    return RubyStyleFromCandidateStyle(candidate_style, corner_radius,
-                                      clamped_size_percent);
+    return RubyStyleFromCandidateStyle(candidate_style, corner_radius, font_size);
   }
 
   if (theme == config::Config::RENDERER_WINDOW_COLOR_CUSTOM) {
@@ -206,7 +210,7 @@ RendererStyleHandler::RubyWindowStyle BuildRubyStyle(
     ruby_style.text_color = palette.text_color();
     ruby_style.border_color = palette.border_color();
     ruby_style.corner_radius = corner_radius;
-    ruby_style.size_percent = clamped_size_percent;
+    ruby_style.font_size = font_size;
     return ruby_style;
   }
 
@@ -214,8 +218,7 @@ RendererStyleHandler::RubyWindowStyle BuildRubyStyle(
   RendererStyleHandler::GetDefaultRendererStyle(&preset_style);
   RendererStyleHandler::ApplyCandidateWindowTheme(
       theme == config::Config::RENDERER_WINDOW_COLOR_DARK, &preset_style);
-  return RubyStyleFromCandidateStyle(preset_style, corner_radius,
-                                    clamped_size_percent);
+  return RubyStyleFromCandidateStyle(preset_style, corner_radius, font_size);
 }
 
 }  // namespace
@@ -273,13 +276,15 @@ RendererWindowStyles ResolveRendererWindowStyles(
           ? settings.ruby_window_font_name()
           : legacy_font;
 
+  // One text size for every window of the panel.
+  const uint32_t font_size = SnapInputPanelFontSize(settings.input_panel_font_size());
+
   RendererStyle candidate_style;
   BuildCandidateLikeStyle(candidate_color_theme,
                           settings.candidate_window_custom_color_palette(),
                           candidate_font,
                           settings.candidate_window_font_weight(),
-                          settings.candidate_window_size_percent(),
-                          &candidate_style);
+                          font_size, &candidate_style);
 
   const bool suggest_follows_candidate =
       settings.suggest_window_color_theme() ==
@@ -292,25 +297,26 @@ RendererWindowStyles ResolveRendererWindowStyles(
           : settings.suggest_window_custom_color_palette(),
       suggest_font,
       settings.suggest_window_font_weight(),
-      settings.suggest_window_size_percent(), &suggestion_style);
+      font_size, &suggestion_style);
 
-  const uint32_t candidate_corner_radius =
-      ClampCornerRadius(settings.candidate_window_custom_corner_radius());
-  const uint32_t suggestion_corner_radius =
-      ClampCornerRadius(settings.suggest_window_custom_corner_radius());
+  // The corners of the lists grow with the text here. The reading's corner
+  // and spacing stay design values: the ruby window scales them by font_size
+  // when it draws.
+  const uint32_t candidate_corner_radius = ScaleToFontSize(
+      ClampCornerRadius(settings.candidate_window_custom_corner_radius()), font_size);
+  const uint32_t suggestion_corner_radius = ScaleToFontSize(
+      ClampCornerRadius(settings.suggest_window_custom_corner_radius()), font_size);
   const uint32_t ruby_corner_radius =
       ClampCornerRadius(settings.ruby_window_custom_corner_radius());
 
   RendererStyleHandler::RubyWindowStyle ruby_style = BuildRubyStyle(
       ruby_color_theme, settings.ruby_window_custom_color_palette(),
-      candidate_style, ruby_corner_radius,
-      settings.ruby_window_size_percent());
+      candidate_style, ruby_corner_radius, font_size);
   ruby_style.enabled =
       settings.show_live_conversion_ruby_window();
   ruby_style.reading_alone = settings.show_reading_only_panel();
   ruby_style.corner_radius = ruby_corner_radius;
-  ruby_style.size_percent =
-      ClampWindowSizePercent(settings.ruby_window_size_percent());
+  ruby_style.font_size = font_size;
   ruby_style.font_weight =
       NormalizeFontWeight(settings.ruby_window_font_weight());
   ruby_style.font_name = ruby_font;
@@ -326,7 +332,7 @@ RendererWindowStyles ResolveRendererWindowStyles(
       settings.ruby_window_shadow_size(),
       settings.ruby_window_shadow_opacity_percent(),
       settings.ruby_window_shadow_angle_degrees(),
-      settings.ruby_window_shadow_distance());
+      settings.ruby_window_shadow_distance(), font_size);
 
   const RendererStyleHandler::CandidateWindowEffectStyle
       candidate_effect_style = BuildCandidateEffectStyle(
@@ -334,25 +340,25 @@ RendererWindowStyles ResolveRendererWindowStyles(
           settings.candidate_window_shadow_size(),
           settings.candidate_window_shadow_opacity_percent(),
           settings.candidate_window_shadow_angle_degrees(),
-          settings.candidate_window_shadow_distance());
+          settings.candidate_window_shadow_distance(), font_size);
   const RendererStyleHandler::CandidateWindowEffectStyle
       suggestion_effect_style = BuildCandidateEffectStyle(
           settings.suggest_window_opacity_percent(),
           settings.suggest_window_shadow_size(),
           settings.suggest_window_shadow_opacity_percent(),
           settings.suggest_window_shadow_angle_degrees(),
-          settings.suggest_window_shadow_distance());
+          settings.suggest_window_shadow_distance(), font_size);
 
   return {std::move(candidate_style), std::move(suggestion_style), std::move(ruby_style),
           candidate_corner_radius, suggestion_corner_radius, candidate_effect_style,
           suggestion_effect_style};
 }
 
-uint32_t SnapInputPanelSizePercent(uint32_t percent) {
-  uint32_t nearest = 100;
+uint32_t SnapInputPanelFontSize(uint32_t points) {
+  uint32_t nearest = RendererStyleHandler::kStandardFontSize;
   uint32_t distance = UINT32_MAX;
-  for (const uint32_t step : kInputPanelSizePercents) {
-    const uint32_t d = step > percent ? step - percent : percent - step;
+  for (const uint32_t step : kInputPanelFontSizes) {
+    const uint32_t d = step > points ? step - points : points - step;
     // A tie goes to the larger size.
     if (d <= distance) {
       distance = d;
@@ -370,7 +376,7 @@ config::Config ApplyInputPanelDesign(const config::Config& stored) {
       theme != config::Config::RENDERER_WINDOW_COLOR_DARK) {
     theme = config::Config::RENDERER_WINDOW_COLOR_AUTO;
   }
-  const uint32_t size = SnapInputPanelSizePercent(stored.candidate_window_size_percent());
+  const uint32_t font_size = SnapInputPanelFontSize(stored.input_panel_font_size());
   const std::string font = stored.has_candidate_window_font_name()
                                ? stored.candidate_window_font_name()
                                : stored.candidate_ruby_font_name();
@@ -382,9 +388,7 @@ config::Config ApplyInputPanelDesign(const config::Config& stored) {
   design.clear_suggest_window_custom_color_palette();
   design.clear_ruby_window_custom_color_palette();
 
-  design.set_candidate_window_size_percent(size);
-  design.set_suggest_window_size_percent(size);
-  design.set_ruby_window_size_percent(size);
+  design.set_input_panel_font_size(font_size);
 
   design.set_candidate_window_font_name(font);
   design.set_suggest_window_font_name(font);

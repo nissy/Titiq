@@ -771,10 +771,17 @@ message Config {
   optional uint32 suggest_window_custom_corner_radius = 143 [default = 6];
   optional uint32 ruby_window_custom_corner_radius = 144 [default = 9];
 
-  // Candidate-like and ruby window size. 100 means the current default size.
-  optional uint32 candidate_window_size_percent = 145 [default = 100];
-  optional uint32 suggest_window_size_percent = 146 [default = 100];
-  optional uint32 ruby_window_size_percent = 147 [default = 100];
+  // Were the candidate-like and ruby window sizes in percent. The input
+  // panel's size is now its font size, input_panel_font_size.
+  reserved 145, 146, 147;
+  reserved "candidate_window_size_percent", "suggest_window_size_percent",
+      "ruby_window_size_percent";
+
+  // The size of the input panel's text in points: the reading, the
+  // candidates and the suggestions. Spacing, corners and shadows follow it.
+  // The renderer uses the nearest of the sizes the settings offer
+  // (renderer::kInputPanelFontSizes).
+  optional uint32 input_panel_font_size = 1097 [default = 14];
 
   // Whole-window opacity. 100 is fully opaque. Values are clamped by the
   // renderer so that the UI cannot become accidentally invisible.
@@ -805,7 +812,7 @@ message Config {
 
   // Ruby window spacing. These are Titiq-specific logical design values at
   // the 150% (144 DPI) baseline and are additionally scaled by
-  // ruby_window_size_percent. Titiq-specific fields use the 1000+ range.
+  // input_panel_font_size. Titiq-specific fields use the 1000+ range.
   optional uint32 ruby_window_horizontal_padding = 1020 [default = 14];
   optional uint32 ruby_window_vertical_padding = 1021 [default = 6];
   optional uint32 ruby_window_composition_gap = 1022 [default = 4];

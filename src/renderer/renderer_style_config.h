@@ -54,17 +54,19 @@ RendererWindowStyles ResolveRendererWindowStyles(
     const config::Config& config, std::optional<SystemColorTheme> platform_theme);
 
 // macOS draws every input display as one panel with one fixed design. Of the
-// appearance settings only the color theme, the size and the font remain, and
-// they are the candidate window's: this returns |stored| with every other
+// appearance settings only the color theme, the font (the candidate window's
+// fields) and the font size (input_panel_font_size) remain: this returns
+// |stored| with every other window given those, and every other
 // appearance field put back to the design's value, so the renderer reads one
 // consistent set whatever an older profile holds. A display follows its
 // feature: the reading and the correction detail are always shown, and the
 // conversion status is shown while Zenz live correction is on.
 config::Config ApplyInputPanelDesign(const config::Config& stored);
 
-// The sizes the panel is offered in, and the one |percent| stands for.
-inline constexpr uint32_t kInputPanelSizePercents[] = {85, 100, 125};
-uint32_t SnapInputPanelSizePercent(uint32_t percent);
+// The font sizes, in points, the panel is offered in, and the one |points|
+// stands for: the nearest, the larger one of two equally near.
+inline constexpr uint32_t kInputPanelFontSizes[] = {11, 12, 13, 14, 16, 18, 20, 24};
+uint32_t SnapInputPanelFontSize(uint32_t points);
 
 // The shared config as the renderer of this platform reads it: on macOS
 // through ApplyInputPanelDesign, elsewhere as stored.

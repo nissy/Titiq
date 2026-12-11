@@ -93,7 +93,7 @@ void CorrectionWindow::Update(NSAttributedString* detail,
   }
   auto* view = (TitiqCorrectionView*)view_;
   if (![detail_ isEqualToAttributedString:detail] || font_name_ != ruby_style.font_name ||
-      font_weight_ != ruby_style.font_weight || size_percent_ != ruby_style.size_percent) {
+      font_weight_ != ruby_style.font_weight || font_size_ != ruby_style.font_size) {
     NSColor* band = [NSColor colorWithName:nil
                            dynamicProvider:^NSColor*(NSAppearance* appearance) {
                              __block NSColor* color;
@@ -112,7 +112,7 @@ void CorrectionWindow::Update(NSAttributedString* detail,
     detail_ = [detail copy];
     font_name_ = ruby_style.font_name;
     font_weight_ = ruby_style.font_weight;
-    size_percent_ = ruby_style.size_percent;
+    font_size_ = ruby_style.font_size;
     [view setNeedsDisplay:YES];
   }
   const CGFloat width = std::ceil(view.labelSize.width) + kInset * 2;

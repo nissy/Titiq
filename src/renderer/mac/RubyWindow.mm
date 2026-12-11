@@ -49,32 +49,19 @@
 
 namespace {
 
-// The size of the candidate rows (renderer_style.textproto), so the reading
-// and the list under it read as one panel.
-constexpr CGFloat kBaseFontSize = 14.0;
-
-CGFloat ScaleMetric(uint32_t value, uint32_t size_percent) {
-  return std::round(
-      static_cast<CGFloat>(value) *
-      static_cast<CGFloat>(size_percent) / 100.0);
+// A length of the standard-size design (text of the candidate rows' size,
+// RendererStyleHandler::kStandardFontSize) at a text size of |font_size|, so
+// the reading and the list under it grow as one panel.
+CGFloat ScaleMetric(uint32_t value, uint32_t font_size) {
+  return std::round(static_cast<CGFloat>(value) * static_cast<CGFloat>(font_size) /
+                    RendererStyleHandler::kStandardFontSize);
 }
 
 // Ruby spacing values are defined as physical pixels at the Windows
 // 144-DPI design baseline. Cocoa geometry is expressed in 72-DPI points.
 // Preserve the shared Windows value and convert only at the macOS boundary.
-CGFloat ScaleWindowsRubySpacingToCocoaPoints(
-    uint32_t value, uint32_t size_percent) {
-  const CGFloat windows_design_pixels =
-      std::round(
-          static_cast<CGFloat>(value) *
-          static_cast<CGFloat>(size_percent) / 100.0);
-  return windows_design_pixels * 72.0 / 144.0;
-}
-
-CGFloat ScaleFontSize(uint32_t size_percent) {
-  return std::max<CGFloat>(
-      1.0,
-      kBaseFontSize * static_cast<CGFloat>(size_percent) / 100.0);
+CGFloat ScaleWindowsRubySpacingToCocoaPoints(uint32_t value, uint32_t font_size) {
+  return ScaleMetric(value, font_size) * 72.0 / 144.0;
 }
 
 NSColor *ToNSColor(uint32_t rgb) {
@@ -986,12 +973,12 @@ void SetRubyPanelJoinEdge(NSView *view, int join_edge) { [(RubyView *)view setJo
 
 CGFloat PanelLeadingInset(const RendererStyleHandler::RubyWindowStyle &appearance) {
   return ScaleWindowsRubySpacingToCocoaPoints(appearance.horizontal_padding,
-                                              appearance.size_percent);
+                                              appearance.font_size);
 }
 
 NSFont *RubyFont(const RendererStyleHandler::RubyWindowStyle &appearance) {
   RendererStyle::TextStyle text_style;
-  text_style.set_font_size(ScaleFontSize(appearance.size_percent));
+  text_style.set_font_size(std::max<uint32_t>(1, appearance.font_size));
   text_style.set_font_weight(appearance.font_weight);
   if (!appearance.font_name.empty()) {
     text_style.set_font_name(appearance.font_name);
@@ -1076,21 +1063,21 @@ RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
       vertical_writing
           ? ScaleMetric(
                 appearance.vertical_padding,
-                appearance.size_percent)
+                appearance.font_size)
           : ScaleWindowsRubySpacingToCocoaPoints(
                 appearance.horizontal_padding,
-                appearance.size_percent);
+                appearance.font_size);
   const CGFloat vertical_padding =
       vertical_writing
           ? ScaleWindowsRubySpacingToCocoaPoints(
                 appearance.horizontal_padding,
-                appearance.size_percent)
+                appearance.font_size)
           : ScaleMetric(
                 appearance.vertical_padding,
-                appearance.size_percent);
+                appearance.font_size);
 
   const CGFloat corner_radius =
-      ScaleMetric(appearance.corner_radius, appearance.size_percent);
+      ScaleMetric(appearance.corner_radius, appearance.font_size);
   NSColor *background = ToNSColor(appearance.background_color);
   [ruby_view setBackgroundColor:background
                     borderColor:ToNSColor(appearance.border_color)
@@ -1173,7 +1160,7 @@ RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
   const int composition_gap = static_cast<int32_t>(
       ScaleMetric(
           appearance.composition_gap,
-          appearance.size_percent));
+          appearance.font_size));
 
   const NSSize size = [ruby_view preferredSize];
   return {{{ceil(size.width), ceil(size.height)}, corner_radius, appearance.opacity_percent,
@@ -1224,7 +1211,7 @@ void RubyWindow::ShowListOnly(const RendererStyleHandler::RubyWindowStyle &appea
   [ruby_view setJoinEdge:0];
   // The same distance from the composition as the panel with a reading.
   composition_gap_ =
-      static_cast<int32_t>(ScaleMetric(appearance.composition_gap, appearance.size_percent));
+      static_cast<int32_t>(ScaleMetric(appearance.composition_gap, appearance.font_size));
   SetWindowEffects(opacity_percent, corner_radius, shadow);
 }
 

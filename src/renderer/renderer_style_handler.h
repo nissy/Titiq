@@ -47,6 +47,11 @@ class RendererStyleHandler {
  public:
   RendererStyleHandler() = delete;
 
+  // The size of the candidate text in renderer_style.textproto, in points:
+  // the input panel's standard size. A panel of another font size is this
+  // design scaled by font_size / kStandardFontSize.
+  static constexpr uint32_t kStandardFontSize = 14;
+
   enum class RendererStyleType {
     kCandidate,
     kSuggestion,
@@ -79,7 +84,9 @@ class RendererStyleHandler {
     uint32_t text_color = 0x000000;
     uint32_t border_color = 0x969696;
     uint32_t corner_radius = 9;
-    uint32_t size_percent = 100;
+    // The text size in points. Spacing and the corner radius are scaled by
+    // font_size / kStandardFontSize when drawn.
+    uint32_t font_size = kStandardFontSize;
     uint32_t font_weight = 400;
     std::string font_name;
     uint32_t opacity_percent = 90;
@@ -119,7 +126,7 @@ class RendererStyleHandler {
 
   // Returns the ruby-window appearance. Colors are 0xRRGGBB. Corner radius is
   // a logical pixel radius at 100% DPI. Spacing values use the ruby window's
-  // 150% display design baseline and are scaled by size_percent at rendering.
+  // 150% display design baseline and are scaled by font_size at rendering.
   static RubyWindowStyle GetRubyWindowStyle();
 
   // Applies candidate window theme options to the given style.
@@ -137,10 +144,10 @@ class RendererStyleHandler {
       uint32_t footer_border_color, uint32_t scrollbar_background_color,
       uint32_t scrollbar_indicator_color, RendererStyle* style);
 
-  // Applies a candidate-like window size percentage to font sizes and layout
-  // metrics. 100 means the default size.
-  static void ApplyCandidateWindowSize(uint32_t size_percent,
-                                       RendererStyle* style);
+  // Makes the candidate text |font_size| points, and scales the other font
+  // sizes and the layout metrics with it.
+  static void ApplyCandidateWindowFontSize(uint32_t font_size,
+                                           RendererStyle* style);
 
   // Applies candidate/ruby font options to the given style.
   static void ApplyCandidateRubyFont(const std::string& font_name,
