@@ -193,7 +193,7 @@ struct SettingsView: View {
     @ViewBuilder private var privacy: some View {
         Card("シークレットモード") {
             Toggle("シークレットモードを有効にする", isOn: store.toggle("incognito_mode"))
-            Text("一時的に学習機能（Zenz学習を含む）、入力履歴からのサジェスト機能、ユーザー辞書機能を無効にします。").foregroundStyle(.secondary)
+            Text("一時的に学習機能（文脈での直しの学習を含む）、入力履歴からのサジェスト機能、ユーザー辞書機能を無効にします。").foregroundStyle(.secondary)
         }
         Card("プレゼンテーションモード") {
             let suggestionKeys = ["use_history_suggest", "use_dictionary_suggest", "use_realtime_conversion"]
