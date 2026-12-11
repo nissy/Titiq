@@ -542,6 +542,9 @@ class Session {
   PendingDirectCommitLearning pending_direct_commit_learning_;
 
   uint32_t zenz_live_visible_generation_ = 0;
+  // The generation of a fix that Space or ↓ kept shown because Mozc could
+  // not write it: the next Space or ↓ on it opens Mozc's list instead.
+  uint32_t zenz_fix_kept_by_convert_next_ = 0;
   std::string zenz_live_key_;
   std::string zenz_live_display_key_;
   std::string zenz_live_value_;

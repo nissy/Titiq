@@ -2876,6 +2876,8 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
     // its candidates.  Picking it corrects this text only; Ctrl+Delete on the
     // fix is what turns it down.  When Mozc cannot write the fix, the fix
     // stays shown as it is: Space does not put another text in its place.
+    // Pressed again on that fix, Space opens Mozc's list, at its head, so
+    // that Space never stays without a list.
     //
     // Without a fix (none was found, the check ended without one, or Zenz
     // was dropped with its text on screen: the field turned a password's, or
@@ -2884,7 +2886,9 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
     if (key_command == keymap::ConversionState::CONVERT_NEXT &&
         command_sequence.size() == 1) {
       if (HasVisibleZenzLiveCorrection() &&
+          zenz_fix_kept_by_convert_next_ != zenz_live_visible_generation_ &&
           !PromoteVisibleZenzFixToConversion()) {
+        zenz_fix_kept_by_convert_next_ = zenz_live_visible_generation_;
         return OutputShownLiveConversion(command);
       }
       command->mutable_output()->set_consumed(true);
@@ -5081,6 +5085,7 @@ void Session::ClearZenzLiveCorrectionState() {
   }
 
   zenz_live_visible_generation_ = 0;
+  zenz_fix_kept_by_convert_next_ = 0;
   zenz_live_key_.clear();
   zenz_live_display_key_.clear();
   zenz_live_value_.clear();

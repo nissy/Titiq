@@ -20857,6 +20857,7 @@ TEST_F(SessionTest, ZenzLiveSpaceOnTheFixOpensItsCandidates) {
 //   state                           key       result
 //   fix shown                       Space, ↓  the fix, 1st of its list
 //   fix shown, Mozc cannot write it Space, ↓  the fix stays, live goes on
+//   the same, pressed again         Space, ↓  Mozc's text, 1st of its list
 //   list opened by Space or ↓       Space, ↓  the 2nd
 TEST_F(SessionTest, ZenzLiveSpaceOrDownKeepsTheFixShown) {
   for (const bool writable : {true, false}) {
@@ -20924,9 +20925,23 @@ TEST_F(SessionTest, ZenzLiveSpaceOrDownKeepsTheFixShown) {
       if (!writable) {
         EXPECT_TRUE(peer.live_conversion_active_());
         EXPECT_TRUE(peer.HasVisibleZenzLiveCorrection());
+        EXPECT_FALSE(command.output().has_candidate_window() &&
+                     command.output().candidate_window().category() ==
+                         commands::CONVERSION);
+        // Pressed again, Mozc's list opens at its head: Space and ↓ never
+        // stay without a list.
         command.Clear();
-        ASSERT_TRUE(SendKey("Enter", &session, &command));
-        EXPECT_RESULT("肩が箸", command);
+        ASSERT_TRUE(SendKey(key, &session, &command));
+        EXPECT_FALSE(peer.live_conversion_active_());
+        EXPECT_FALSE(peer.HasVisibleZenzLiveCorrection());
+        ASSERT_TRUE(command.output().has_candidate_window());
+        EXPECT_EQ(command.output().candidate_window().category(),
+                  commands::CONVERSION);
+        EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
+        EXPECT_PREEDIT("方が橋", command);
+        command.Clear();
+        ASSERT_TRUE(SendKey(key, &session, &command));
+        EXPECT_EQ(command.output().candidate_window().focused_index(), 1);
         store.Clear();
         continue;
       }
