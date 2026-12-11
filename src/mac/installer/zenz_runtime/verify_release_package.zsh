@@ -1,10 +1,10 @@
 #!/bin/zsh
-# Verifies a final macOS package (Mozcot.pkg) on the machine it runs on:
+# Verifies a final macOS package (Titiq.pkg) on the machine it runs on:
 # Distribution, payload, model and license identities, Universal executables,
 # code signatures, and one real request to the packaged scorer, which runs the
 # model in its own process, with a sampled socket audit.
 #
-#   verify_release_package.zsh /path/to/Mozcot.pkg [/path/to/audit-output]
+#   verify_release_package.zsh /path/to/Titiq.pkg [/path/to/audit-output]
 
 set -eu
 setopt pipe_fail
@@ -23,7 +23,7 @@ output_root="${2:-}"
 
 if [[ -z "$pkg" ]]; then
   print -u2 -- "Usage:"
-  print -u2 -- "  $0 /path/to/Mozcot.pkg [/path/to/audit-output]"
+  print -u2 -- "  $0 /path/to/Titiq.pkg [/path/to/audit-output]"
   exit 2
 fi
 
@@ -164,26 +164,26 @@ distribution_candidates=(
 distribution="${distribution_candidates[1]}"
 
 app_candidates=(
-  "$expanded"/**/Mozcot.app(N/)
+  "$expanded"/**/Titiq.app(N/)
 )
 
 (( ${#app_candidates[@]} == 1 )) ||
-  die "Expected exactly one Mozcot.app"
+  die "Expected exactly one Titiq.app"
 
 app="${app_candidates[1]%/}"
-app_exec="$app/Contents/MacOS/Mozcot"
+app_exec="$app/Contents/MacOS/Titiq"
 runtime="$app/Contents/Resources/ZenzRuntime"
-scorer="$runtime/mozcot_zenz_scorer"
+scorer="$runtime/titiq_zenz_scorer"
 model="$runtime/models/zenz-v3.2-small-Q5_K_M.gguf"
 license_dir="$runtime/licenses"
 
 echo "Distribution = $distribution"
-echo "Mozcot.app   = $app"
+echo "Titiq.app   = $app"
 echo "ZenzRuntime  = $runtime"
 
 echo
 echo "===== VERIFY NAMES ====="
-# Only Mozcot's own names, none of Mozc's or Mozkey's (see the script).
+# Only Titiq's own names, none of Mozc's or Mozkey's (see the script).
 /usr/bin/python3 -I "$src_root/mac/check_package_names.py" "$pkg"
 
 echo
@@ -208,7 +208,7 @@ titles = [
     for node in root.findall("./title")
 ]
 
-if titles != ["Mozcot"]:
+if titles != ["Titiq"]:
     raise SystemExit(f"unexpected installer title: {titles}")
 
 host_architectures = [
@@ -236,7 +236,7 @@ if len(architectures) != 2 or set(architectures) != {"arm64", "x86_64"}:
     )
 
 print("Minimum macOS     = 12.0")
-print("Installer title   = Mozcot")
+print("Installer title   = Titiq")
 print("hostArchitectures = arm64,x86_64")
 PY
 
@@ -270,7 +270,7 @@ expected_files=(
   ./licenses/llama.cpp-MIT.txt
   ./licenses/zenz-v3.2-small-gguf.txt
   ./models/zenz-v3.2-small-Q5_K_M.gguf
-  ./mozcot_zenz_scorer
+  ./titiq_zenz_scorer
 )
 [[ "${runtime_files[*]}" == "${expected_files[*]}" ]] ||
   die "Unexpected ZenzRuntime contents: ${runtime_files[*]}"
@@ -344,9 +344,9 @@ if not count:
 print(f"Verified {count} Mach-O files without Qt")
 PYTOOLS
 
-verify_universal "$app_exec" "Mozcot"
-verify_universal "$scorer" "mozcot_zenz_scorer"
-verify_system_only "$scorer" "mozcot_zenz_scorer"
+verify_universal "$app_exec" "Titiq"
+verify_universal "$scorer" "titiq_zenz_scorer"
+verify_system_only "$scorer" "titiq_zenz_scorer"
 
 echo "Scorer dynamic libraries = SYSTEM ONLY"
 
@@ -378,7 +378,7 @@ echo "===== BUILD NATIVE PACKAGE PROBE ====="
 cd "$src_root"
 
 bazelisk \
-  --output_user_root="${MOZCOT_ZENZ_VERIFY_BAZEL_ROOT:-$HOME/.cache/bazel_mozcot_macos_zenz_pkg_verify}" \
+  --output_user_root="${TITIQ_ZENZ_VERIFY_BAZEL_ROOT:-$HOME/.cache/bazel_titiq_macos_zenz_pkg_verify}" \
   build \
   --config=oss_macos \
   --config=release_build \
@@ -463,7 +463,7 @@ echo
 echo "===== WRITE VERIFIER AUDIT ====="
 
 {
-  echo "===== MOZCOT macOS ZENZ FINAL PACKAGE VERIFICATION ====="
+  echo "===== TITIQ macOS ZENZ FINAL PACKAGE VERIFICATION ====="
   echo "Timestamp = $(date '+%Y-%m-%d %H:%M:%S %z')"
   echo "Package = $pkg"
   echo "Package SHA256 = $pkg_sha"
@@ -471,7 +471,7 @@ echo "===== WRITE VERIFIER AUDIT ====="
   echo "Native host = $host_arch"
   echo "Final signed scorer SHA256 = $(sha256_file "$scorer")"
   echo "Model SHA256 = $actual_model_sha"
-  echo "Mozcot architectures = $(/usr/bin/lipo -archs "$app_exec")"
+  echo "Titiq architectures = $(/usr/bin/lipo -archs "$app_exec")"
   echo "Scorer architectures = $(/usr/bin/lipo -archs "$scorer")"
   echo
   echo "===== RESULT ====="
@@ -479,8 +479,8 @@ echo "===== WRITE VERIFIER AUDIT ====="
   echo "Distribution                     = PASS"
   echo "ZenzRuntime contents             = EXACT"
   echo "Model / licenses                 = EXACT"
-  echo "Mozcot Universal                 = PASS"
-  echo "mozcot_zenz_scorer Universal       = PASS"
+  echo "Titiq Universal                 = PASS"
+  echo "titiq_zenz_scorer Universal       = PASS"
   echo "All deployment targets           = 12.0"
   echo "Scorer dylibs                    = SYSTEM ONLY"
   echo "Tokenizer marker                 = PRESENT BOTH SLICES"
@@ -500,7 +500,7 @@ echo "Native host                = $host_arch"
 echo "Distribution               = PASS"
 echo "ZenzRuntime contents       = EXACT"
 echo "Model / licenses           = EXACT"
-echo "Mozcot arches              = $(/usr/bin/lipo -archs "$app_exec")"
+echo "Titiq arches              = $(/usr/bin/lipo -archs "$app_exec")"
 echo "Scorer arches              = $(/usr/bin/lipo -archs "$scorer")"
 echo "Nested codesign            = PASS"
 echo "Native packaged scorer E2E = PASS"

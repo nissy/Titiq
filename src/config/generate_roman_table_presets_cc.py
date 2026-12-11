@@ -123,7 +123,7 @@ def main():
     if ns.check:
         if not dest.is_file() or dest.read_bytes() != content:
             raise SystemExit('Preset core data diverged: regenerate roman_table_presets.cc')
-        print('MOZCOT_ROMAJI_PRESET_CORE_DATA=PASS')
+        print('TITIQ_ROMAJI_PRESET_CORE_DATA=PASS')
     else:
         dest.write_bytes(content)
         print(f'Generated={dest} Bytes={len(content)}')

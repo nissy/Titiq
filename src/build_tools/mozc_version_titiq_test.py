@@ -1,0 +1,60 @@
+"""Independent regression tests for the Titiq release version."""
+
+import os
+import tempfile
+import unittest
+
+from build_tools import mozc_version
+
+
+class TitiqReleaseVersionTest(unittest.TestCase):
+
+  def _read_version(self, major, minor, patch):
+    values = {
+        'MAJOR': '3',
+        'MINOR': '33',
+        'BUILD': '6153',
+        'REVISION': '100',
+        'TITIQ_RELEASE_VERSION_MAJOR': str(major),
+        'TITIQ_RELEASE_VERSION_MINOR': str(minor),
+        'TITIQ_RELEASE_VERSION_PATCH': str(patch),
+        'TARGET_PLATFORM': 'Mac',
+        'BUILD_OSS': '6153',
+        'ENGINE_VERSION': '24',
+        'DATA_VERSION': '11',
+    }
+    with tempfile.TemporaryDirectory() as directory:
+      version_file = os.path.join(directory, 'mozc_version.txt')
+      with open(version_file, 'w', encoding='utf-8') as file:
+        for key, value in values.items():
+          file.write('%s=%s\n' % (key, value))
+      result = mozc_version.MozcVersion(version_file)
+    return result
+
+  def test_mapping_and_independence(self):
+    for major, minor, patch in [
+        (0, 7, 7),
+        (0, 8, 0),
+        (2, 1, 0),
+        (300, 1000, 70000),
+    ]:
+      with self.subTest(version=(major, minor, patch)):
+        version = self._read_version(major, minor, patch)
+        self.assertEqual(
+            version.GetTitiqReleaseVersion(), '%d.%d.%d' % (major, minor, patch))
+        self.assertEqual(version.GetVersionString(), '3.33.6153.100')
+
+  def test_out_of_range_and_invalid(self):
+    for major, minor, patch in [
+        (-1, 0, 0),
+        ('01', 0, 0),
+        ('x', 0, 0),
+    ]:
+      with self.subTest(version=(major, minor, patch)):
+        version = self._read_version(major, minor, patch)
+        with self.assertRaises(ValueError):
+          version.GetTitiqReleaseVersion()
+
+
+if __name__ == '__main__':
+  unittest.main()

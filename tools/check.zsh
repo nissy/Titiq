@@ -1,13 +1,13 @@
 #!/bin/zsh
-# Copyright 2026 Mozcot contributors.
+# Copyright 2026 Titiq contributors.
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # Runs every local check of a macOS change in one go: the lint that CI runs
 # (SwiftLint, buildifier), the Bazel tests that the change can affect, the
-# pre-install check (tools/mozcot_verify/verify.zsh) and the install-and-type
-# check in a throwaway VM (tools/mozcot_vm/e2e_textedit.zsh). It ends with one
+# pre-install check (tools/titiq_verify/verify.zsh) and the install-and-type
+# check in a throwaway VM (tools/titiq_vm/e2e_textedit.zsh). It ends with one
 # line per stage and exits with status 1 if any stage failed. See
-# docs/mozcot_verification.md.
+# docs/titiq_verification.md.
 #
 #   check.zsh [--all | --base=<ref>] [--no-verify] [--no-vm] [--lint-only]
 #
@@ -19,9 +19,9 @@
 #   --no-vm      Skip the VM check.
 #   --lint-only  Run only SwiftLint and buildifier.
 #
-# The VM check runs when something under src/ or tools/mozcot_vm/ changed.
+# The VM check runs when something under src/ or tools/titiq_vm/ changed.
 # It is skipped, with the reason, when Tart or the golden VM
-# (tools/mozcot_vm/make_golden.zsh) is missing, or when two macOS VMs run
+# (tools/titiq_vm/make_golden.zsh) is missing, or when two macOS VMs run
 # already (the most macOS allows).
 #
 # Environment: BAZEL (default: bazelisk or bazel on PATH), BAZEL_STARTUP_ARGS.
@@ -32,7 +32,7 @@ setopt err_exit no_unset pipe_fail extended_glob
 readonly HERE=${0:A:h}
 readonly ROOT=${HERE:h}
 readonly SRC_DIR=$ROOT/src
-readonly MOZC_LOG_DIR=$HOME/Library/Logs/Mozcot
+readonly MOZC_LOG_DIR=$HOME/Library/Logs/Titiq
 
 # Keep these in step with .github/workflows/lint.yaml.
 readonly SWIFTLINT_VERSION=0.61.0
@@ -60,7 +60,7 @@ for arg in "$@"; do
   esac
 done
 
-TMP=$(mktemp -d -t mozcot_check)
+TMP=$(mktemp -d -t titiq_check)
 trap 'rm -rf -- $TMP' EXIT
 
 # Prints how to install a missing tool and fails.
@@ -304,21 +304,21 @@ stage_test() {
 }
 
 stage_verify() {
-  $HERE/mozcot_verify/verify.zsh
+  $HERE/titiq_verify/verify.zsh
 }
 
 # Installs the package in a throwaway VM and types into TextEdit. A simple
 # rule decides whether to run: any change under src/ (most of it can reach
-# the package) or tools/mozcot_vm/.
+# the package) or tools/titiq_vm/.
 stage_vm_e2e() {
   if ! command -v tart >/dev/null; then
-    note "tart not found; see docs/mozcot_vm.md"
+    note "tart not found; see docs/titiq_vm.md"
     skip_reason="tart not found"
     return 0
   fi
-  local golden=${MOZCOT_VM_GOLDEN:-mozcot-golden}
+  local golden=${TITIQ_VM_GOLDEN:-mozcot-golden}
   if ! tart get $golden >/dev/null 2>&1; then
-    note "no golden VM $golden; see docs/mozcot_vm.md"
+    note "no golden VM $golden; see docs/titiq_vm.md"
     skip_reason="no golden VM $golden"
     return 0
   fi
@@ -326,14 +326,14 @@ stage_vm_e2e() {
     local merge_base out
     local -a changed
     merge_base=$(git -C $ROOT merge-base HEAD $base) || return 1
-    out=$(git -C $ROOT diff --name-only --no-renames -z $merge_base -- src tools/mozcot_vm) ||
+    out=$(git -C $ROOT diff --name-only --no-renames -z $merge_base -- src tools/titiq_vm) ||
       return 1
     changed=(${(0)out})
-    out=$(git -C $ROOT ls-files --others --exclude-standard -z -- src tools/mozcot_vm) ||
+    out=$(git -C $ROOT ls-files --others --exclude-standard -z -- src tools/titiq_vm) ||
       return 1
     changed+=(${(0)out})
     if (( ! ${#changed} )); then
-      note "nothing under src/ or tools/mozcot_vm/ changed"
+      note "nothing under src/ or tools/titiq_vm/ changed"
       skip_reason="nothing affected"
       return 0
     fi
@@ -346,7 +346,7 @@ stage_vm_e2e() {
     skip_reason="$running VMs running"
     return 0
   fi
-  $HERE/mozcot_vm/e2e_textedit.zsh
+  $HERE/titiq_vm/e2e_textedit.zsh
 }
 
 # Runs one stage and records its result.

@@ -99,7 +99,7 @@ std::string BuildDataSetImage(
       {"segmenter_rtable", PackUint16Values({0})},
       {"segmenter_bitarray", std::string(4, '\0')},
       {"counter_suffix", one_string_array},
-      // Mozcot keeps its suffix dictionary sections required.
+      // Titiq keeps its suffix dictionary sections required.
       {"suffix_key", one_string_array},
       {"suffix_value", one_string_array},
       {"suffix_token", PackUint32Values({0, 0, 0})},

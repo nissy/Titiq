@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Mozcot 固有の入力・変換まわりの問題はこちらから報告してください。
+        Titiq 固有の入力・変換まわりの問題はこちらから報告してください。
 
         例:
         - 変換結果がおかしい
@@ -32,7 +32,7 @@ body:
     id: actual
     attributes:
       label: 実際の結果
-      description: Mozcot はどのような結果を出しましたか？
+      description: Titiq はどのような結果を出しましたか？
     validations:
       required: true
 
@@ -62,9 +62,9 @@ body:
   - type: input
     id: version
     attributes:
-      label: Mozcot のバージョンまたは commit ID
+      label: Titiq のバージョンまたは commit ID
       description: 不明な場合は "不明" と記載してください。
-      placeholder: '例: Mozcot v0.7.1、commit hash、不明'
+      placeholder: '例: Titiq v0.7.1、commit hash、不明'
     validations:
       required: true
 
@@ -99,7 +99,7 @@ body:
           - yes / no / 未確認
         - Google 日本語入力でも発生しますか？
           - yes / no / 未確認
-        - 古い Mozcot バージョンでは正常に動いていましたか？
+        - 古い Titiq バージョンでは正常に動いていましたか？
           - yes / no / 不明
     validations:
       required: false

@@ -35,7 +35,7 @@ namespace session {
 namespace {
 
 constexpr char kZenzRuntimeDirectory[] = "ZenzRuntime";
-constexpr char kZenzScorerExecutable[] = "mozcot_zenz_scorer";
+constexpr char kZenzScorerExecutable[] = "titiq_zenz_scorer";
 
 // The scorer bundled with the IME, in its server directory.
 std::string GetMacZenzScorerPath() {
@@ -68,15 +68,15 @@ void ReapScorerAsync(pid_t pid) {
 }
 
 std::string GetMacZenzScorerLaunchPath() {
-#if defined(MOZCOT_VERIFY_INSTANCE)
+#if defined(TITIQ_VERIFY_INSTANCE)
   // The pre-install checkers start their own scorers before any text is sent
   // and stop them afterwards. The server directory is still the installed
   // IME's, so launching from it would start the installed scorer and load its
   // model. When the checkers' scorer is not there, Zenz simply has no answer.
   return "";
-#else   // MOZCOT_VERIFY_INSTANCE
+#else   // TITIQ_VERIFY_INSTANCE
   return GetMacZenzScorerPath();
-#endif  // MOZCOT_VERIFY_INSTANCE
+#endif  // TITIQ_VERIFY_INSTANCE
 }
 
 }  // namespace internal
@@ -92,17 +92,17 @@ constexpr absl::Duration kScorerStartupTimeout = absl::Milliseconds(1500);
 // The scorer that the converter sends text to: the bundled one, which is
 // also the one it launches.
 std::string GetExpectedMacZenzScorerPath() {
-#if defined(MOZCOT_VERIFY_INSTANCE)
+#if defined(TITIQ_VERIFY_INSTANCE)
   // The pre-install checkers start a scorer staged in their own run folder
   // (live_editor_qa --zenz_runtime) and name it here, so the peer check still
   // compares against the scorer actually serving the socket. They never start
   // a scorer through the converter (see GetMacZenzScorerLaunchPath). Only this
   // checker-only build reads the variable.
-  if (const char* const staged = std::getenv("MOZCOT_VERIFY_ZENZ_SCORER");
+  if (const char* const staged = std::getenv("TITIQ_VERIFY_ZENZ_SCORER");
       staged != nullptr && staged[0] == '/') {
     return staged;
   }
-#endif  // MOZCOT_VERIFY_INSTANCE
+#endif  // TITIQ_VERIFY_INSTANCE
   return GetMacZenzScorerPath();
 }
 

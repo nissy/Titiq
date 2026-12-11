@@ -54,7 +54,7 @@ The macOS-specific checks include:
 
 The sampled socket audit records no prompts or model outputs and rejects
 any observed IP socket. It is **not an OS-enforced egress block**,
-may miss short-lived connections, and does not cover every installed Mozcot
+may miss short-lived connections, and does not cover every installed Titiq
 process. Native Intel verification and installed full-IME audits are separate
 release requirements. Build-time dependency/model downloads are not treated
 as installed-IME runtime communications.

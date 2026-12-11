@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #ifndef MOZC_SESSION_MACOS_DICTIONARY_COST_SERVICE_H_
 #define MOZC_SESSION_MACOS_DICTIONARY_COST_SERVICE_H_

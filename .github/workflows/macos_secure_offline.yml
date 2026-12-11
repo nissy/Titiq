@@ -13,7 +13,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 15
     steps:
-      - name: Checkout Mozcot
+      - name: Checkout Titiq
         uses: actions/checkout@v6
         with:
           submodules: false

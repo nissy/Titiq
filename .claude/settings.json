@@ -3,7 +3,7 @@
   "permissions": {
     "allow": [
       "Bash(tools/check.zsh *)",
-      "Bash(tools/mozcot_verify/verify.zsh *)",
+      "Bash(tools/titiq_verify/verify.zsh *)",
       "Bash(swiftlint lint *)",
       "Bash(swiftlint version)",
       "Bash(buildifier --mode=diff *)",

@@ -116,15 +116,15 @@ def main() -> int:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         if args.verify_against is not None:
-            print("MOZCOT_DICTIONARY_INPUT_VERIFICATION=PASS")
+            print("TITIQ_DICTIONARY_INPUT_VERIFICATION=PASS")
             print(f"GeneratedFiles={result['generated_file_count']}")
         else:
-            print("MOZCOT_DICTIONARY_PROVENANCE_INVENTORY=PASS")
+            print("TITIQ_DICTIONARY_PROVENANCE_INVENTORY=PASS")
             print(f"GeneratedFiles={result['dictionary_file_count']}")
         print("UpstreamProvenanceVerified=NO (rehearsal only)")
         return 0
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
-        print(f"MOZCOT_DICTIONARY_PROVENANCE_INVENTORY=FAIL: {exc}", file=sys.stderr)
+        print(f"TITIQ_DICTIONARY_PROVENANCE_INVENTORY=FAIL: {exc}", file=sys.stderr)
         return 1
 
 

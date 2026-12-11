@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SessionHandler-level external-dictionary tests; no installed IME is touched.
 #include <cstdint>
 #include <memory>

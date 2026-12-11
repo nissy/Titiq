@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #include "ipc/macos_dictionary_cost_socket.h"
 
@@ -190,13 +190,13 @@ std::string EndpointPath(bool create_directory) {
   const size_t n = confstr(_CS_DARWIN_USER_TEMP_DIR, tmp, sizeof(tmp));
   if (n == 0 || n > sizeof(tmp) || realpath(tmp, canonical) == nullptr ||
       !PrivateDirectory(canonical)) return {};
-#ifdef MOZCOT_VERIFY_INSTANCE
+#ifdef TITIQ_VERIFY_INSTANCE
   // Keep the pre-install checkers away from the installed IME's endpoint.
   const std::string directory =
-      std::string(canonical) + "/mozcot-verify-cost-v1";
-#else   // MOZCOT_VERIFY_INSTANCE
-  const std::string directory = std::string(canonical) + "/mozcot-cost-v1";
-#endif  // MOZCOT_VERIFY_INSTANCE
+      std::string(canonical) + "/titiq-verify-cost-v1";
+#else   // TITIQ_VERIFY_INSTANCE
+  const std::string directory = std::string(canonical) + "/titiq-cost-v1";
+#endif  // TITIQ_VERIFY_INSTANCE
   const std::string path = directory + "/session.sock";
   sockaddr_un addr{};
   if (path.size() >= sizeof(addr.sun_path)) return {};

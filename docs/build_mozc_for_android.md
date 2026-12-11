@@ -2,7 +2,7 @@
 
 <!-- disableFinding(LINK_RELATIVE_G3DOC) -->
 
-[![Android lib](https://github.com/nissy/mozcot/actions/workflows/android.yaml/badge.svg)](https://github.com/nissy/mozcot/actions/workflows/android.yaml)
+[![Android lib](https://github.com/nissy/titiq/actions/workflows/android.yaml/badge.svg)](https://github.com/nissy/titiq/actions/workflows/android.yaml)
 
 ## Summary
 
@@ -10,8 +10,8 @@ If you are not sure what the following commands do, please check the
 descriptions below and make sure the operations before running them.
 
 ```
-git clone https://github.com/nissy/mozcot.git
-cd mozcot/src
+git clone https://github.com/nissy/titiq.git
+cd titiq/src
 
 python3 build_tools/update_deps.py
 
@@ -40,11 +40,11 @@ Building `libmozc.so` for Android requires the following software.
 
 ### Get the Code
 
-You can download the Mozcot source code as follows:
+You can download the Titiq source code as follows:
 
 ```
-git clone https://github.com/nissy/mozcot.git
-cd mozcot/src
+git clone https://github.com/nissy/titiq.git
+cd titiq/src
 ```
 
 Hereafter you can do all the operations without changing directory.

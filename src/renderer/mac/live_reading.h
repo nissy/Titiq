@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #ifndef MOZC_RENDERER_MAC_LIVE_READING_H_
 #define MOZC_RENDERER_MAC_LIVE_READING_H_

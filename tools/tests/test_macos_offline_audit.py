@@ -17,7 +17,7 @@ class SocketParsingTest(unittest.TestCase):
     def test_process_tree_only_descendants(self):
         sample = (
             "11 1 /Applications/Mozc.app/Mozc\n"
-            "80 11 /tmp/mozcot_zenz_scorer\n"
+            "80 11 /tmp/titiq_zenz_scorer\n"
             "81 80 /tmp/child\n"
             "83 1 /usr/bin/curl\n"
         )
@@ -26,7 +26,7 @@ class SocketParsingTest(unittest.TestCase):
 
     def test_lsof_parsing(self):
         sample = (
-            "p80\ncmozcot_zenz_scorer\nf3\nn127.0.0.1:50100\n"
+            "p80\nctitiq_zenz_scorer\nf3\nn127.0.0.1:50100\n"
             "p81\ncchild\nf9\nn127.0.0.1:50100->127.0.0.1:50102\n"
         )
         self.assertEqual(sockets.parse_lsof_names(sample), [

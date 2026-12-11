@@ -42,7 +42,7 @@ private struct CostView: View {
     @State private var sort: [KeyPathComparator<CostRow>] = []
     @State private var selection: Set<Int> = []
     @State private var busy = false
-    @State private var message = "実行中のMozcotサーバーを検索します。接続できなくてもサーバーの起動・再起動は行いません。"
+    @State private var message = "実行中のTitiqサーバーを検索します。接続できなくてもサーバーの起動・再起動は行いません。"
     private func search() {
         guard !busy else { return }
         rows = []
@@ -102,6 +102,6 @@ private struct CostView: View {
 }
 @main enum CostInspector {
     @MainActor static func main() {
-        runTool("Mozcot 辞書コスト検索（読み取り専用）", size: CGSize(width: 960, height: 510)) { CostView() }
+        runTool("Titiq 辞書コスト検索（読み取り専用）", size: CGSize(width: 960, height: 510)) { CostView() }
     }
 }

@@ -1,4 +1,4 @@
-// Copyright 2026, Mozcot contributors.
+// Copyright 2026, Titiq contributors.
 // Read-only dictionary cost response assembly. No conversion behavior changes.
 #ifndef MOZC_ENGINE_DICTIONARY_COST_RESPONSE_H_
 #define MOZC_ENGINE_DICTIONARY_COST_RESPONSE_H_

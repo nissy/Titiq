@@ -1189,7 +1189,7 @@ TEST_F(VariantsRewriterTest, FinishUpstreamStage2A) {
 }
 
 // Stage 2C: upstream mixed-script alternative generation (chunk-based
-// CharacterFormManager), retaining the existing Mozcot realtime safeguards.
+// CharacterFormManager), retaining the existing Titiq realtime safeguards.
 TEST_F(VariantsRewriterTest, RewriteMixedScriptWordTest) {
   std::unique_ptr<VariantsRewriter> rewriter(CreateVariantsRewriter());
   CharacterFormManager* manager =

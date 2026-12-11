@@ -54,13 +54,13 @@
 
 namespace mozc {
 namespace {
-#ifdef MOZCOT_VERIFY_INSTANCE
+#ifdef TITIQ_VERIFY_INSTANCE
 // The pre-install checkers must never start programs from the installed IME,
 // such as its Zenz scorer, so they get a folder that does not exist.
 const char kServerDirectory[] = "/var/empty/" kMacInstanceName;
-#else   // MOZCOT_VERIFY_INSTANCE
+#else   // TITIQ_VERIFY_INSTANCE
 const char kServerDirectory[] = "/Library/Input Methods/" kProductPrefix ".app/Contents/Resources";
-#endif  // MOZCOT_VERIFY_INSTANCE
+#endif  // TITIQ_VERIFY_INSTANCE
 #if TARGET_OS_OSX
 const unsigned char kPrelauncherPath[] =
     "/Library/Input Methods/" kProductPrefix ".app/Contents/Resources/" kProductPrefix
@@ -70,7 +70,7 @@ const unsigned char kPrelauncherPath[] =
 #ifdef GOOGLE_JAPANESE_INPUT_BUILD
 const char kProjectPrefix[] = "com.google.inputmethod.Japanese.";
 #elif defined(MOZC_BUILD)
-const char kProjectPrefix[] = MOZCOT_MAC_BUNDLE_ID_PREFIX ".";
+const char kProjectPrefix[] = TITIQ_MAC_BUNDLE_ID_PREFIX ".";
 #else  // GOOGLE_JAPANESE_INPUT_BUILD, MOZC_BUILD
 #error Unknown branding
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD, MOZC_BUILD

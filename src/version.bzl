@@ -40,24 +40,24 @@ BUILD = BUILD_OSS
 # Represent the platform and release channel.
 REVISION = 100
 
-# User-facing Mozcot release version.  This is shown in the About dialog and
+# User-facing Titiq release version.  This is shown in the About dialog and
 # should match the GitHub release tag without the leading "v".
-MOZCOT_RELEASE_VERSION_MAJOR = 2
-MOZCOT_RELEASE_VERSION_MINOR = 1
-MOZCOT_RELEASE_VERSION_PATCH = 0
+TITIQ_RELEASE_VERSION_MAJOR = 2
+TITIQ_RELEASE_VERSION_MINOR = 1
+TITIQ_RELEASE_VERSION_PATCH = 0
 
 # macOS bundle and installer versions must advance beyond existing Mozc builds
-# (such as 3.33.6153.101) while retaining the user-visible Mozcot version.
-# Keep this mapping aligned with MozcVersion.GetMozcotInstallerVersion().
-MOZCOT_RELEASE_VERSION = "%d.%d.%d" % (
-    MOZCOT_RELEASE_VERSION_MAJOR,
-    MOZCOT_RELEASE_VERSION_MINOR,
-    MOZCOT_RELEASE_VERSION_PATCH,
+# (such as 3.33.6153.101) while retaining the user-visible Titiq version.
+# Keep this mapping aligned with MozcVersion.GetTitiqInstallerVersion().
+TITIQ_RELEASE_VERSION = "%d.%d.%d" % (
+    TITIQ_RELEASE_VERSION_MAJOR,
+    TITIQ_RELEASE_VERSION_MINOR,
+    TITIQ_RELEASE_VERSION_PATCH,
 )
-MOZCOT_MACOS_INSTALL_VERSION = "%d.%d.%d" % (
-    100 + MOZCOT_RELEASE_VERSION_MAJOR,
-    MOZCOT_RELEASE_VERSION_MINOR,
-    MOZCOT_RELEASE_VERSION_PATCH,
+TITIQ_MACOS_INSTALL_VERSION = "%d.%d.%d" % (
+    100 + TITIQ_RELEASE_VERSION_MAJOR,
+    TITIQ_RELEASE_VERSION_MINOR,
+    TITIQ_RELEASE_VERSION_PATCH,
 )
 
 # LINT.IfChange

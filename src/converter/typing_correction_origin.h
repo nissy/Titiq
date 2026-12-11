@@ -1,4 +1,4 @@
-// Copyright 2026, Mozcot contributors.
+// Copyright 2026, Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #ifndef MOZC_CONVERTER_TYPING_CORRECTION_ORIGIN_H_
 #define MOZC_CONVERTER_TYPING_CORRECTION_ORIGIN_H_

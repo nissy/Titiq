@@ -1,9 +1,9 @@
 #!/bin/zsh
-# Copyright 2026 Mozcot contributors.
+# Copyright 2026 Titiq contributors.
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # Builds the macOS installer signed with Developer ID, has Apple notarize it
-# and staples the ticket to it. See docs/mozcot_macos_signing.md.
+# and staples the ticket to it. See docs/titiq_macos_signing.md.
 #
 #   macos_sign_notarize.zsh build [--name=<word>]
 #   macos_sign_notarize.zsh notarize [--wait] [<pkg>]
@@ -13,7 +13,7 @@
 #   build     Builds the Universal package with the apps signed by the
 #             "Developer ID Application" certificate and the package by the
 #             "Developer ID Installer" one, checks the signatures and copies
-#             it to dist/Mozcot_v<version>[_<word>]_<commit>_signed_macos_universal.pkg.
+#             it to dist/Titiq_v<version>[_<word>]_<commit>_signed_macos_universal.pkg.
 #             Nothing is sent anywhere.
 #   notarize  Sends the package to Apple's notary service. With --wait it
 #             waits for the answer (minutes); otherwise ask later with
@@ -31,8 +31,8 @@
 #   APPLE_ID, APPLE_PASSWORD   For notarize and status: the Apple ID and an
 #                              app-specific password (not the account's).
 #   DEVELOPMENT_TEAM           The team ID.
-#   MOZCOT_CODESIGN_IDENTITY   Default "Developer ID Application".
-#   MOZCOT_INSTALLER_IDENTITY  Default "Developer ID Installer".
+#   TITIQ_CODESIGN_IDENTITY   Default "Developer ID Application".
+#   TITIQ_INSTALLER_IDENTITY  Default "Developer ID Installer".
 #   BAZEL, BAZEL_STARTUP_ARGS  As in tools/check.zsh.
 
 emulate -L zsh
@@ -50,8 +50,8 @@ note() { print -- "${ZSH_ARGZERO:t:r}: $*"; }
 if [[ -z ${APPLE_ID:-} && -f $ROOT/.envrc ]]; then
   source $ROOT/.envrc
 fi
-readonly APP_IDENTITY=${MOZCOT_CODESIGN_IDENTITY:-Developer ID Application}
-readonly PKG_IDENTITY=${MOZCOT_INSTALLER_IDENTITY:-Developer ID Installer}
+readonly APP_IDENTITY=${TITIQ_CODESIGN_IDENTITY:-Developer ID Application}
+readonly PKG_IDENTITY=${TITIQ_INSTALLER_IDENTITY:-Developer ID Installer}
 
 state_get() {
   [[ -f $STATE ]] || return 0
@@ -83,7 +83,7 @@ check_signatures() {
   info=$(pkgutil --check-signature $pkg) || info=
   [[ $info == *'Developer ID Installer'* ]] ||
     die "the package is not signed by a Developer ID Installer certificate"
-  tmp=$(mktemp -d -t mozcot_release)
+  tmp=$(mktemp -d -t titiq_release)
   {
     pkgutil --expand-full $pkg $tmp/expanded
     while IFS= read -r -d '' file; do
@@ -124,23 +124,23 @@ cmd_build() {
   note "building the signed package"
   (cd $SRC_DIR && "$bazel" ${=BAZEL_STARTUP_ARGS:-} build package \
     --config oss_macos --config release_build \
-    --define=MOZCOT_INSTALLABLE=1 --define=macos_zenz_runtime=1 \
+    --define=TITIQ_INSTALLABLE=1 --define=macos_zenz_runtime=1 \
     --macos_cpus=x86_64,arm64 \
     --define=CODESIGN=release \
-    --define="MOZCOT_CODESIGN_IDENTITY=$APP_IDENTITY" \
-    --define="MOZCOT_INSTALLER_IDENTITY=$PKG_IDENTITY")
-  local built=$SRC_DIR/bazel-bin/mac/Mozcot.pkg
+    --define="TITIQ_CODESIGN_IDENTITY=$APP_IDENTITY" \
+    --define="TITIQ_INSTALLER_IDENTITY=$PKG_IDENTITY")
+  local built=$SRC_DIR/bazel-bin/mac/Titiq.pkg
   [[ -f $built ]] || die "no package: $built"
   # Not `| grep -q`: it would end the pipe early and fail it (pipe_fail).
   local payload
   payload=$(pkgutil --payload-files $built)
-  [[ $payload == *ZenzRuntime/mozcot_zenz_scorer* &&
+  [[ $payload == *ZenzRuntime/titiq_zenz_scorer* &&
      $payload == *ZenzRuntime/models/zenz-v3.2-small-Q5_K_M.gguf* ]] ||
     die "the package has no Zenz runtime"
   # The scorer runs the model in its own process.
   [[ $payload != *ZenzRuntime/llama-server* && $payload != *ZenzRuntime/mozc_zenz_guard* ]] ||
     die "the package still has llama-server or mozc_zenz_guard"
-  # Only Mozcot's own names, so that it installs next to Mozc and Mozkey.
+  # Only Titiq's own names, so that it installs next to Mozc and Mozkey.
   /usr/bin/python3 -I $SRC_DIR/mac/check_package_names.py $built ||
     die "the package has a name of Mozc or Mozkey"
   check_signatures $built
@@ -149,11 +149,11 @@ cmd_build() {
   version=$(python3 -c '
 import re, sys
 s = open(sys.argv[1]).read()
-print(".".join(re.search(r"^MOZCOT_RELEASE_VERSION_%s = (\d+)" % k, s, re.M).group(1)
+print(".".join(re.search(r"^TITIQ_RELEASE_VERSION_%s = (\d+)" % k, s, re.M).group(1)
                for k in ("MAJOR", "MINOR", "PATCH")))' $SRC_DIR/version.bzl)
   commit=$(git -C $ROOT rev-parse --short=9 HEAD)
   [[ -z $(git -C $ROOT status --porcelain --untracked-files=no) ]] || commit+=_dirty
-  out=$DIST/Mozcot_v${version}${word:+_$word}_${commit}_signed_macos_universal.pkg
+  out=$DIST/Titiq_v${version}${word:+_$word}_${commit}_signed_macos_universal.pkg
   mkdir -p $DIST
   [[ ! -e $out ]] || die "exists already: $out"
   cp $built $out

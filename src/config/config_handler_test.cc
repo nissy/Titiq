@@ -74,7 +74,7 @@ class ConfigHandlerTest : public testing::TestWithTempUserProfile {
   std::string default_config_filename_;
 };
 
-constexpr uint32_t kExpectedMozcotDirectCommitKey =
+constexpr uint32_t kExpectedTitiqDirectCommitKey =
     Config::DIRECT_COMMIT_KUTEN |
     Config::DIRECT_COMMIT_TOUTEN |
     Config::DIRECT_COMMIT_QUESTION_MARK |
@@ -82,12 +82,12 @@ constexpr uint32_t kExpectedMozcotDirectCommitKey =
     Config::DIRECT_COMMIT_OPEN_BRACKET |
     Config::DIRECT_COMMIT_CLOSE_BRACKET;
 
-void SetMozcotProductDefaultsForTesting(Config* config) {
+void SetTitiqProductDefaultsForTesting(Config* config) {
   config->set_use_live_conversion(true);
   config->set_show_live_conversion_ruby_window(true);
   config->set_show_candidate_window_on_initial_conversion(true);
   config->set_use_direct_commit(false);
-  config->set_direct_commit_key(kExpectedMozcotDirectCommitKey);
+  config->set_direct_commit_key(kExpectedTitiqDirectCommitKey);
   config->set_use_zenz_live_correction(true);
   config->set_use_realtime_conversion(false);
   // English preset values are product defaults resolved by normalization.
@@ -101,7 +101,7 @@ void SetMozcotProductDefaultsForTesting(Config* config) {
       english_defaults.english_input_exceptions());
 }
 
-void ExpectMozcotProductDefaults(const Config& config) {
+void ExpectTitiqProductDefaults(const Config& config) {
   EXPECT_TRUE(config.use_live_conversion());
   EXPECT_EQ(config.live_conversion_min_key_length(), 2);
   EXPECT_TRUE(config.show_live_conversion_ruby_window());
@@ -109,7 +109,7 @@ void ExpectMozcotProductDefaults(const Config& config) {
 
   EXPECT_TRUE(config.has_use_direct_commit());
   EXPECT_FALSE(config.use_direct_commit());
-  EXPECT_EQ(config.direct_commit_key(), kExpectedMozcotDirectCommitKey);
+  EXPECT_EQ(config.direct_commit_key(), kExpectedTitiqDirectCommitKey);
 
   EXPECT_TRUE(config.use_zenz_live_correction());
   EXPECT_EQ(config.zenz_live_correction_min_key_length(), 2);
@@ -361,7 +361,7 @@ TEST_F(ConfigHandlerTest, SetConfig) {
   input.set_verbose_level(2);
 #endif  // NDEBUG
   Config expected = input;
-  SetMozcotProductDefaultsForTesting(&expected);
+  SetTitiqProductDefaultsForTesting(&expected);
 
   ConfigHandler::SetConfig(input);
   output = ConfigHandler::GetCopiedConfig();
@@ -378,7 +378,7 @@ TEST_F(ConfigHandlerTest, SetConfig) {
   input.set_verbose_level(0);
 #endif  // NDEBUG
   expected = input;
-  SetMozcotProductDefaultsForTesting(&expected);
+  SetTitiqProductDefaultsForTesting(&expected);
 
   ConfigHandler::SetConfig(input);
   output = ConfigHandler::GetCopiedConfig();
@@ -1065,7 +1065,7 @@ TEST_F(ConfigHandlerTest, ReloadUpdatesDeduplicationHashes) {
   EXPECT_TRUE(persisted.incognito_mode());
 }
 
-TEST_F(ConfigHandlerTest, MissingConfigUsesMozcotProductDefaults) {
+TEST_F(ConfigHandlerTest, MissingConfigUsesTitiqProductDefaults) {
   TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
   const std::string config_file =
       FileUtil::JoinPath(temp_dir.path(), "mozc_config_test_tmp");
@@ -1073,7 +1073,7 @@ TEST_F(ConfigHandlerTest, MissingConfigUsesMozcotProductDefaults) {
   ConfigHandler::SetConfigFileNameForTesting(config_file);
   ConfigHandler::Reload();
 
-  ExpectMozcotProductDefaults(ConfigHandler::GetCopiedConfig());
+  ExpectTitiqProductDefaults(ConfigHandler::GetCopiedConfig());
 }
 
 TEST_F(ConfigHandlerTest, PunctuationConversionOverridesLiveConversion) {
@@ -1139,7 +1139,7 @@ TEST_F(ConfigHandlerTest, PunctuationConversionNormalizesLegacyConfigOnReload) {
   ASSERT_OK(FileUtil::UnlinkIfExists(config_file));
   ConfigHandler::SetConfigFileNameForTesting(config_file);
 
-  // A legacy config may omit the field that Mozcot now defaults to true.
+  // A legacy config may omit the field that Titiq now defaults to true.
   for (const bool explicit_live : {false, true}) {
     Config input;
     input.set_use_auto_conversion(true);
@@ -1181,7 +1181,7 @@ TEST_F(ConfigHandlerTest, DirectCommitExplicitPreferenceSurvivesReload) {
   }
 }
 
-TEST_F(ConfigHandlerTest, MozcotProductDefaultsPreserveExplicitSettings) {
+TEST_F(ConfigHandlerTest, TitiqProductDefaultsPreserveExplicitSettings) {
   TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
   const std::string config_file =
       FileUtil::JoinPath(temp_dir.path(), "mozc_config_test_tmp");
@@ -1536,7 +1536,7 @@ TEST_F(ConfigHandlerTest, GetDefaultConfig) {
 }
 
 TEST_F(ConfigHandlerTest, ProductDefaultConfig) {
-  ExpectMozcotProductDefaults(ConfigHandler::GetProductDefaultConfig());
+  ExpectTitiqProductDefaults(ConfigHandler::GetProductDefaultConfig());
 }
 
 TEST_F(ConfigHandlerTest, DefaultConfig) {

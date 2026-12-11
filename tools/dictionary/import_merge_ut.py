@@ -5,8 +5,8 @@
                        [--sample-lines N] [--bash-path PATH]
 
 Checks out the pinned merge-ut-dictionaries revision into a throwaway folder
-under dist/dictionary/merge-ut/, applies Mozcot's patch, runs its make.sh
-against Mozcot's own base dictionary and puts the result, a sample of its
+under dist/dictionary/merge-ut/, applies Titiq's patch, runs its make.sh
+against Titiq's own base dictionary and puts the result, a sample of its
 first lines and a manifest into src/data/dictionary_koyasi/generated/. A
 dictionary generated earlier is replaced only after the new one passed every
 check.
@@ -36,7 +36,7 @@ EXPECTED_MERGE_SCRIPT_BLOB = "778e4620117aa0eda85f7572a40413e2783cef9a"
 UPSTREAM_URL = "https://github.com/utuhiro78/merge-ut-dictionaries.git"
 
 WORK_ROOT = common.REPO_ROOT / "dist" / "dictionary" / "merge-ut"
-PATCH = common.DICTIONARY_TOOLS / "patches" / "merge_ut_mozcot_local.patch"
+PATCH = common.DICTIONARY_TOOLS / "patches" / "merge_ut_titiq_local.patch"
 CONTRACT_TEST = common.DICTIONARY_TOOLS / "tests" / "test_merge_ut_patch.py"
 DICTIONARY_OSS_DIR = common.REPO_ROOT / "src" / "data" / "dictionary_oss"
 MANIFEST = common.GENERATED_DIR / "merge-ut-source.json"
@@ -188,7 +188,7 @@ def set_make_flag(content: str, name: str, enabled: bool) -> str:
 
 def patch_make(content: str, profile: str) -> str:
     """Returns make.sh for `profile`: its dictionaries only, stopping at the
-    first failure and running the Python in $MOZCOT_PYTHON."""
+    first failure and running the Python in $TITIQ_PYTHON."""
     enabled = PROFILE_DICTIONARIES[profile]
     for name in MAKE_FLAGS:
         content = set_make_flag(content, name, name in enabled)
@@ -210,13 +210,13 @@ def patch_make(content: str, profile: str) -> str:
         raise common.DictionaryError(
             f"Expected one make.sh python command, found {found}. Upstream "
             "layout changed.")
-    return pattern.sub('"$MOZCOT_PYTHON" ', content)
+    return pattern.sub('"$TITIQ_PYTHON" ', content)
 
 
 # --- The throwaway checkout ------------------------------------------------
 
 def check_out_upstream(merge_repo: Path) -> Path:
-    """Checks out the pinned merge-ut revision with Mozcot's patch applied
+    """Checks out the pinned merge-ut revision with Titiq's patch applied
     and returns its merge_dictionaries.py."""
     merge_repo.parent.mkdir(parents=True, exist_ok=True)
     _git("-c", "core.autocrlf=false", "init", "-q", str(merge_repo))
@@ -245,7 +245,7 @@ def check_out_upstream(merge_repo: Path) -> Path:
                         str(merge_script)]) != 0:
         raise common.DictionaryError(
             "Patched merge_dictionaries.py contract test failed.")
-    print("Mozcot dictionary patch contract: PASS")
+    print("Titiq dictionary patch contract: PASS")
     return merge_script
 
 
@@ -398,26 +398,26 @@ def import_merge_ut(profile: str = "sample", sample_lines: int = 5000,
     # index instead of merge-ut's lookup of the latest Wikipedia dump.
     pins.patch_staged(make_path, merge_script, lock)
 
-    # The managed patch reads Mozcot's own dictionary, never google/mozc
+    # The managed patch reads Titiq's own dictionary, never google/mozc
     # master.
     id_def = DICTIONARY_OSS_DIR / "id.def"
     if not id_def.is_file():
         raise common.DictionaryError(
-            f"Mozcot id.def is missing: {DICTIONARY_OSS_DIR}")
+            f"Titiq id.def is missing: {DICTIONARY_OSS_DIR}")
     base_dictionaries = sorted(
         path for path in DICTIONARY_OSS_DIR.glob("dictionary0*.txt")
         if path.is_file())
     if not base_dictionaries:
         raise common.DictionaryError(
-            f"Mozcot base dictionaries not found: {DICTIONARY_OSS_DIR}")
+            f"Titiq base dictionaries not found: {DICTIONARY_OSS_DIR}")
 
-    print("Running make.sh with Mozcot base dictionary...")
+    print("Running make.sh with Titiq base dictionary...")
     environment = bash_environment(bash)
-    environment["MOZCOT_JAWIKI_INDEX_BZ2"] = str(wiki_index)
-    environment["MOZCOT_DICTIONARY_OSS_DIR"] = str(
+    environment["TITIQ_JAWIKI_INDEX_BZ2"] = str(wiki_index)
+    environment["TITIQ_DICTIONARY_OSS_DIR"] = str(
         DICTIONARY_OSS_DIR.resolve())
     # Forward slashes, so that MSYS and Git Bash on Windows can run it too.
-    environment["MOZCOT_PYTHON"] = sys.executable.replace("\\", "/")
+    environment["TITIQ_PYTHON"] = sys.executable.replace("\\", "/")
     # No login shell, which can replace the checked PATH, and no nested bare
     # `bash`, which could be the WSL launcher.
     status = subprocess.call(
@@ -458,7 +458,7 @@ def import_merge_ut(profile: str = "sample", sample_lines: int = 5000,
         "upstream_repository": UPSTREAM_URL,
         "upstream_revision": UPSTREAM_REVISION,
         "upstream_merge_script_blob": EXPECTED_MERGE_SCRIPT_BLOB,
-        "mozcot_patch_sha256": common.sha256_of(PATCH),
+        "titiq_patch_sha256": common.sha256_of(PATCH),
         "daily_input_lock_sha256": common.sha256_of(common.LOCK_FILE),
         "wikipedia_snapshot": lock["wikipedia"]["snapshot"],
         "wikipedia_sha256": common.sha256_of(wiki_index),

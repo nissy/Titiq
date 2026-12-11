@@ -63,7 +63,7 @@ swift_library(
     srcs = glob(["*.swift"]),
     defines = select({
         ":optimized": [],
-        "//conditions:default": ["MOZCOT_DEBUG_SETTINGS"],
+        "//conditions:default": ["TITIQ_DEBUG_SETTINGS"],
     }),
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
@@ -184,7 +184,7 @@ swift_test(
     ],
     defines = select({
         ":optimized": [],
-        "//conditions:default": ["MOZCOT_DEBUG_SETTINGS"],
+        "//conditions:default": ["TITIQ_DEBUG_SETTINGS"],
     }),
     # Checks parts that only the developer build has; tools/check.zsh runs it in that build too.
     tags = ["also_fastbuild"],
@@ -293,9 +293,9 @@ swift_test(
         "testing/SettingsLifecycleControls.swift",
         "testing/SettingsLifecycleTest.swift",
     ],
-    defines = ["MOZCOT_SETTINGS_TEST"] + select({
+    defines = ["TITIQ_SETTINGS_TEST"] + select({
         ":optimized": [],
-        "//conditions:default": ["MOZCOT_DEBUG_SETTINGS"],
+        "//conditions:default": ["TITIQ_DEBUG_SETTINGS"],
     }),
     # Checks parts that only the developer build has; tools/check.zsh runs it in that build too.
     tags = ["also_fastbuild"],

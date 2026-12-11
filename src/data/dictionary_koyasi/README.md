@@ -108,7 +108,7 @@ After preparing the daily dictionary, build Mozc from `src/`:
 cd src
 bazelisk build --config oss_macos --config release_build //data/dictionary_oss:dictionary_data
 bazelisk build --config oss_macos --config release_build package
-python3 build_tools/open.py bazel-bin/mac/Mozcot.pkg
+python3 build_tools/open.py bazel-bin/mac/Titiq.pkg
 cd ..
 ```
 

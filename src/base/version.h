@@ -44,8 +44,8 @@ class Version {
   // Get current mozc version (former called MOZC_VERSION)
   static std::string GetMozcVersion();
 
-  // Get the user-facing Mozcot release version, such as "v0.7.6".
-  static std::string GetMozcotReleaseVersion();
+  // Get the user-facing Titiq release version, such as "v0.7.6".
+  static std::string GetTitiqReleaseVersion();
 
   static int GetMozcVersionMajor();
   static int GetMozcVersionMinor();

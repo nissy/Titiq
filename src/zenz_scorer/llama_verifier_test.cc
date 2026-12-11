@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "zenz_scorer/llama_verifier.h"
@@ -21,10 +21,10 @@ namespace mozc::zenz_scorer {
 namespace {
 
 // The model is large and not in the repository: the test runs with
-// MOZCOT_ZENZ_TEST_MODEL set to it (tools/mozcot_verify stages it), and
+// TITIQ_ZENZ_TEST_MODEL set to it (tools/titiq_verify stages it), and
 // skips otherwise.
 std::string ModelPath() {
-  const char* path = std::getenv("MOZCOT_ZENZ_TEST_MODEL");
+  const char* path = std::getenv("TITIQ_ZENZ_TEST_MODEL");
   return path == nullptr ? std::string() : std::string(path);
 }
 
@@ -188,7 +188,7 @@ TEST(LlamaVerifierFitTest, TrimmedFrontIsStableAsTheReadingGrows) {
 TEST(LlamaVerifyBackendTest, LoadIsRetriedOnlyAfterTheWait) {
   const std::string model = ModelPath();
   if (model.empty()) {
-    GTEST_SKIP() << "MOZCOT_ZENZ_TEST_MODEL is not set";
+    GTEST_SKIP() << "TITIQ_ZENZ_TEST_MODEL is not set";
   }
   const std::string link =
       std::string(::testing::TempDir()) + "/zenz_backend_model.gguf";
@@ -227,7 +227,7 @@ TEST(LlamaVerifyBackendTest, LoadIsRetriedOnlyAfterTheWait) {
 TEST_P(LlamaVerifierTest, StoppedRequestLeavesTheReuseGood) {
   const std::string model = ModelPath();
   if (model.empty()) {
-    GTEST_SKIP() << "MOZCOT_ZENZ_TEST_MODEL is not set";
+    GTEST_SKIP() << "TITIQ_ZENZ_TEST_MODEL is not set";
   }
   LlamaVerifierOptions options;
   options.model_path = model;
@@ -268,7 +268,7 @@ TEST_P(LlamaVerifierTest, StoppedRequestLeavesTheReuseGood) {
 TEST_P(LlamaVerifierTest, LongContextGivesWayToTheSentence) {
   const std::string model = ModelPath();
   if (model.empty()) {
-    GTEST_SKIP() << "MOZCOT_ZENZ_TEST_MODEL is not set";
+    GTEST_SKIP() << "TITIQ_ZENZ_TEST_MODEL is not set";
   }
   LlamaVerifierOptions options;
   options.model_path = model;
@@ -296,7 +296,7 @@ TEST_P(LlamaVerifierTest, LongContextGivesWayToTheSentence) {
 TEST_P(LlamaVerifierTest, LongConditionsGiveWayToTheSentence) {
   const std::string model = ModelPath();
   if (model.empty()) {
-    GTEST_SKIP() << "MOZCOT_ZENZ_TEST_MODEL is not set";
+    GTEST_SKIP() << "TITIQ_ZENZ_TEST_MODEL is not set";
   }
   LlamaVerifierOptions options;
   options.model_path = model;
@@ -329,7 +329,7 @@ TEST_P(LlamaVerifierTest, LongConditionsGiveWayToTheSentence) {
 TEST_P(LlamaVerifierTest, LongContextIsReusedFromKeyToKey) {
   const std::string model = ModelPath();
   if (model.empty()) {
-    GTEST_SKIP() << "MOZCOT_ZENZ_TEST_MODEL is not set";
+    GTEST_SKIP() << "TITIQ_ZENZ_TEST_MODEL is not set";
   }
   LlamaVerifierOptions options;
   options.model_path = model;

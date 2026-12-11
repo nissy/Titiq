@@ -56,28 +56,28 @@ mozc::zenz_scorer::LlamaVerifierOptions LoadVerifierOptions(
   mozc::zenz_scorer::LlamaVerifierOptions options;
   options.model_path = std::string(executable_directory) + "/" + kModelPath;
   options.threads = kThreads;
-#if defined(MOZCOT_VERIFY_INSTANCE)
+#if defined(TITIQ_VERIFY_INSTANCE)
   // Checker builds only, for measuring: without the reuse of the shared
-  // beginning (MOZCOT_ZENZ_VERIFY_REUSE=0) and with another thread count.
-  if (const char* reuse = std::getenv("MOZCOT_ZENZ_VERIFY_REUSE");
+  // beginning (TITIQ_ZENZ_VERIFY_REUSE=0) and with another thread count.
+  if (const char* reuse = std::getenv("TITIQ_ZENZ_VERIFY_REUSE");
       reuse != nullptr && reuse[0] == '0') {
     options.reuse_prefix = false;
   }
-  if (const char* threads = std::getenv("MOZCOT_ZENZ_VERIFY_THREADS");
+  if (const char* threads = std::getenv("TITIQ_ZENZ_VERIFY_THREADS");
       threads != nullptr && threads[0] >= '1' && threads[0] <= '9' &&
       threads[1] == '\0') {
     options.threads = threads[0] - '0';
   }
-  // And on the CPU alone (MOZCOT_ZENZ_VERIFY_GPU=0), or with a GPU that
+  // And on the CPU alone (TITIQ_ZENZ_VERIFY_GPU=0), or with a GPU that
   // fails to load (=fail) or to evaluate (=fail-decode), to test the change
   // to the CPU.
-  if (const char* gpu = std::getenv("MOZCOT_ZENZ_VERIFY_GPU"); gpu != nullptr) {
+  if (const char* gpu = std::getenv("TITIQ_ZENZ_VERIFY_GPU"); gpu != nullptr) {
     const std::string_view value(gpu);
     options.use_gpu = value != "0";
     options.fail_gpu_for_test = value == "fail";
     options.fail_gpu_decode_for_test = value == "fail-decode";
   }
-#endif  // MOZCOT_VERIFY_INSTANCE
+#endif  // TITIQ_VERIFY_INSTANCE
   return options;
 }
 
@@ -95,13 +95,13 @@ int main() {
 
   const std::string executable_directory = GetExecutableDirectory();
   if (executable_directory.empty()) {
-    std::cerr << "[mozcot-zenz-scorer] executable_path_unavailable\n";
+    std::cerr << "[titiq-zenz-scorer] executable_path_unavailable\n";
     return 1;
   }
   const std::string socket_path = mozc::zenz::GetZenzUnixSocketPath();
   if (socket_path.empty()) {
     // Do not load the model when the user runtime root is invalid.
-    std::cerr << "[mozcot-zenz-scorer] socket_path_unavailable\n";
+    std::cerr << "[titiq-zenz-scorer] socket_path_unavailable\n";
     return 1;
   }
 
@@ -114,30 +114,30 @@ int main() {
   // Only the scorer that holds the lock loads the model: a second one started
   // at the same time ends here without loading it.
   if (!server.Lock(&error)) {
-    std::cerr << "[mozcot-zenz-scorer] start failed: " << error << '\n';
+    std::cerr << "[titiq-zenz-scorer] start failed: " << error << '\n';
     return 1;
   }
   // Loads the model before the socket appears. A model that cannot load is
   // tried again at a request (see CreateLlamaVerifyBackend).
   if (!verifier->Load(&error)) {
-    std::cerr << "[mozcot-zenz-scorer] model load failed: " << error << '\n';
+    std::cerr << "[titiq-zenz-scorer] model load failed: " << error << '\n';
   }
   if (!server.Start(&error)) {
-    std::cerr << "[mozcot-zenz-scorer] start failed: " << error << '\n';
+    std::cerr << "[titiq-zenz-scorer] start failed: " << error << '\n';
     return 1;
   }
   // The last failure the listener got over, logged once per run of it.
   std::string last_transient_error;
   while (g_shutdown_requested == 0) {
     if (!server.ServeOne(250, &error)) {
-      std::cerr << "[mozcot-zenz-scorer] serve failed: " << error << '\n';
+      std::cerr << "[titiq-zenz-scorer] serve failed: " << error << '\n';
       return 1;
     }
     if (!mozc::zenz_scorer::PosixZenzScorerServer::IsTransientListenerError(
             error)) {
       last_transient_error.clear();
     } else if (error != last_transient_error) {
-      std::cerr << "[mozcot-zenz-scorer] serve continues after: " << error
+      std::cerr << "[titiq-zenz-scorer] serve continues after: " << error
                 << '\n';
       last_transient_error = error;
     }

@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 import AppKit
 import SwiftUI
@@ -47,7 +47,7 @@ final class SettingsLifecycleTest: XCTestCase {
 extension SettingsLifecycleTest {
     private func checkStandaloneLaunch(_ delegate: SettingsDelegate, file: URL) throws {
         let before = try Data(contentsOf: file)
-        delegate.application(NSApp, open: [URL(string: "mozcot-settings://unknown")!])
+        delegate.application(NSApp, open: [URL(string: "titiq-settings://unknown")!])
         XCTAssertNil(delegate.externalWindow)
         let window = try external(delegate)
         XCTAssertNil(delegate.window)
@@ -187,7 +187,7 @@ extension SettingsLifecycleTest {
         XCTAssertTrue(seed.save())
         let window = try normal(delegate)
         let label = "ログレベル（デバッグ）"
-        #if MOZCOT_DEBUG_SETTINGS
+        #if TITIQ_DEBUG_SETTINGS
         func selected(in window: NSWindow) throws -> String? {
             let picker = try XCTUnwrap(element(label, in: window) as? NSObject)
             return picker.perform(NSSelectorFromString("accessibilityValue"))?.takeUnretainedValue() as? String

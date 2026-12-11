@@ -42,7 +42,7 @@ test:macos_env   --test_tag_filters=-nomac
 # verification) through a disk cache that survives reboots.
 # `~` is expanded to the home directory by Bazel.
 # https://bazel.build/remote/caching#disk-cache
-build:macos_env --disk_cache=~/Library/Caches/mozcot/bazel_disk_cache
+build:macos_env --disk_cache=~/Library/Caches/titiq/bazel_disk_cache
 # Garbage-collect the disk cache while the Bazel server is idle.
 # https://bazel.build/remote/caching#disk-cache-gc
 build:macos_env --experimental_disk_cache_gc_max_size=30G

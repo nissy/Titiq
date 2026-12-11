@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Offline contract checks for the patched upstream merge_dictionaries.py.
 
-Run after applying patches/merge_ut_mozcot_local.patch to the isolated
-upstream checkout. No downloads or changes to the Mozcot source tree.
+Run after applying patches/merge_ut_titiq_local.patch to the isolated
+upstream checkout. No downloads or changes to the Titiq source tree.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from unittest import mock
 
 
 def load_module(path: Path):
-    spec = importlib.util.spec_from_file_location("mozcot_test_merge_ut", path)
+    spec = importlib.util.spec_from_file_location("titiq_test_merge_ut", path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Cannot import staged merge script: {path}")
     module = importlib.util.module_from_spec(spec)
@@ -24,14 +24,14 @@ def load_module(path: Path):
     return module
 
 
-class MozcotDictionaryBaseContract(unittest.TestCase):
+class TitiqDictionaryBaseContract(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.script = load_module(Path(os.environ["MOZCOT_TEST_MERGE_SCRIPT"]))
+        cls.script = load_module(Path(os.environ["TITIQ_TEST_MERGE_SCRIPT"]))
 
-    def test_requires_explicit_mozcot_directory(self):
+    def test_requires_explicit_titiq_directory(self):
         with mock.patch.dict(os.environ, {}, clear=True):
-            with self.assertRaisesRegex(RuntimeError, "MOZCOT_DICTIONARY_OSS_DIR"):
+            with self.assertRaisesRegex(RuntimeError, "TITIQ_DICTIONARY_OSS_DIR"):
                 self.script.get_mozc_entry()
 
     def test_reads_local_dictionary_and_normalizes(self):
@@ -44,13 +44,13 @@ class MozcotDictionaryBaseContract(unittest.TestCase):
                 "こわれ\t9\n",  # matches the local patch's len < 5 skip
                 encoding="utf-8",
             )
-            with mock.patch.dict(os.environ, {"MOZCOT_DICTIONARY_OSS_DIR": str(base)}):
+            with mock.patch.dict(os.environ, {"TITIQ_DICTIONARY_OSS_DIR": str(base)}):
                 entries, noun_id = self.script.get_mozc_entry()
 
             self.assertEqual(noun_id, "123")
             self.assertEqual(entries, [["てすと", "10", "11", "7000", "Test"]])
 
-            # Base Mozcot candidates should suppress duplicate UT rows.
+            # Base Titiq candidates should suppress duplicate UT rows.
             filtered = self.script.remove_duplicate(
                 entries, [["てすと", "id_ut", "id_ut", "9000", "Test"],
                           ["ほか", "id_ut", "id_ut", "9000", "その他"]],
@@ -59,7 +59,7 @@ class MozcotDictionaryBaseContract(unittest.TestCase):
 
     def test_missing_input_is_failure_not_fallback_to_google(self):
         with tempfile.TemporaryDirectory() as directory:
-            with mock.patch.dict(os.environ, {"MOZCOT_DICTIONARY_OSS_DIR": directory}):
+            with mock.patch.dict(os.environ, {"TITIQ_DICTIONARY_OSS_DIR": directory}):
                 with self.assertRaises(FileNotFoundError):
                     self.script.get_mozc_entry()
 
@@ -70,8 +70,8 @@ def main() -> int:
     args = parser.parse_args()
     if not args.script.is_file():
         parser.error(f"not a file: {args.script}")
-    os.environ["MOZCOT_TEST_MERGE_SCRIPT"] = str(args.script.resolve())
-    suite = unittest.defaultTestLoader.loadTestsFromTestCase(MozcotDictionaryBaseContract)
+    os.environ["TITIQ_TEST_MERGE_SCRIPT"] = str(args.script.resolve())
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(TitiqDictionaryBaseContract)
     result = unittest.TextTestRunner(verbosity=1).run(suite)
     return 0 if result.wasSuccessful() else 1
 

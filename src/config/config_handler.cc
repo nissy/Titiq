@@ -73,7 +73,7 @@ namespace {
 
 constexpr absl::string_view kFileNamePrefix = "user://config";
 
-constexpr uint32_t kMozcotDefaultDirectCommitKey =
+constexpr uint32_t kTitiqDefaultDirectCommitKey =
     Config::DIRECT_COMMIT_KUTEN |
     Config::DIRECT_COMMIT_TOUTEN |
     Config::DIRECT_COMMIT_QUESTION_MARK |
@@ -126,7 +126,7 @@ bool IsZenzSpaceRevertRow(absl::string_view line) {
                                     KeyEventUtil::GetModifiers(key);
 }
 
-bool MaybeMigrateMozcotCustomKeymap(Config* config) {
+bool MaybeMigrateTitiqCustomKeymap(Config* config) {
   const uint32_t version = config->custom_keymap_migration_version();
   if (version >= kCustomKeymapMigrationVersion ||
       config->session_keymap() != Config::CUSTOM ||
@@ -236,7 +236,7 @@ bool MaybeMigrateMozcotCustomKeymap(Config* config) {
   return true;
 }
 
-// Applies Mozcot-specific product defaults only to fields that have not been
+// Applies Titiq-specific product defaults only to fields that have not been
 // explicitly stored.  Keep this shared by normalization and the user-facing
 // product-default accessor so that a fresh profile, an older profile missing
 // newer fields, and "Reset to defaults" all resolve to the same values without
@@ -284,7 +284,7 @@ void SyncEnglishPresetCatalog(Config* config) {
   }
 }
 
-void ApplyMozcotProductDefaults(Config* config) {
+void ApplyTitiqProductDefaults(Config* config) {
   if (!config->has_use_live_conversion()) {
     config->set_use_live_conversion(true);
   }
@@ -298,7 +298,7 @@ void ApplyMozcotProductDefaults(Config* config) {
     config->set_use_direct_commit(false);
   }
   if (!config->has_direct_commit_key()) {
-    config->set_direct_commit_key(kMozcotDefaultDirectCommitKey);
+    config->set_direct_commit_key(kTitiqDefaultDirectCommitKey);
   }
   if (!config->has_use_zenz_live_correction()) {
     config->set_use_zenz_live_correction(true);
@@ -410,7 +410,7 @@ void NormalizeConfig(Config* config) {
     config->set_use_emoji_conversion(true);
   }
 
-  ApplyMozcotProductDefaults(config);
+  ApplyTitiqProductDefaults(config);
 
   // Punctuation-triggered conversion is an alternative to automatic live
   // conversion. Prefer the explicit punctuation mode in legacy conflicts,
@@ -510,7 +510,7 @@ ConfigHandler::UpdateResult ConfigHandlerImpl::CompareAndSetConfig(
 
 bool ConfigHandlerImpl::SetConfigLocked(Config config,
                                         bool require_persistence) {
-  MaybeMigrateMozcotCustomKeymap(&config);
+  MaybeMigrateTitiqCustomKeymap(&config);
 
   const uint64_t config_hash = CityFingerprint(config.SerializeAsString());
 
@@ -597,7 +597,7 @@ void ConfigHandlerImpl::ReloadLocked() {
 
   // Persist only the CUSTOM-keymap migration before normalization so
   // unrelated product defaults remain represented by field absence.
-  if (MaybeMigrateMozcotCustomKeymap(input_config.get())) {
+  if (MaybeMigrateTitiqCustomKeymap(input_config.get())) {
     SetMetaData(input_config.get());
     if (!ConfigFileStream::AtomicUpdate(filename,
                                         input_config->SerializeAsString())) {
@@ -678,7 +678,7 @@ void ConfigHandler::GetDefaultConfig(Config* config) {
 
 Config ConfigHandler::GetProductDefaultConfig() {
   Config config = DefaultConfig();
-  ApplyMozcotProductDefaults(&config);
+  ApplyTitiqProductDefaults(&config);
   return config;
 }
 

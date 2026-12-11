@@ -53,8 +53,8 @@ bool StringAsIntegerComparator(absl::string_view lhs, absl::string_view rhs) {
 
 std::string Version::GetMozcVersion() { return version::kMozcVersion; }
 
-std::string Version::GetMozcotReleaseVersion() {
-  return version::kMozcotReleaseVersion;
+std::string Version::GetTitiqReleaseVersion() {
+  return version::kTitiqReleaseVersion;
 }
 
 int Version::GetMozcVersionMajor() { return version::kMozcVersionMajor; }

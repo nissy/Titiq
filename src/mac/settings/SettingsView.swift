@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 import SwiftUI
 
@@ -147,7 +147,7 @@ struct SettingsView: View {
             }
         }
         .sheet(item: $editor) { destination in EditorSheet(editor: destination, store: store) }
-        .alert("Mozcot 環境設定", isPresented: Binding(get: { store.error != nil }, set: {
+        .alert("Titiq 環境設定", isPresented: Binding(get: { store.error != nil }, set: {
             if !$0 { store.error = nil }
         })) {
             Button("再読み込み") { store.reload() }

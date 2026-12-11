@@ -539,7 +539,7 @@ TEST_F(SessionHandlerTest, LegacyConfigFailurePreservesRuntimeAndSession) {
   } restore{filename};
   // ConfigFileStream explicitly rejects writes to system:// resources.
   ConfigHandler::SetConfigFileNameForTesting(
-      "system://mozcot_config_save_failure_test.db");
+      "system://titiq_config_save_failure_test.db");
   SessionHandler handler(CreateMockDataEngine());
   commands::Command save;
   save.mutable_input()->set_type(commands::Input::SET_CONFIG);
@@ -1671,7 +1671,7 @@ struct PrivateCostEndpoint {
   std::string path;
 
   bool Create() {
-    char pattern[] = "/private/tmp/mozcot-cost-oss.XXXXXX";
+    char pattern[] = "/private/tmp/titiq-cost-oss.XXXXXX";
     const char* created = mkdtemp(pattern);
     if (created == nullptr) return false;
     directory = created;

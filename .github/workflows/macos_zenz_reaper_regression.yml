@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      - name: Check out Mozcot
+      - name: Check out Titiq
         uses: actions/checkout@v6
         with:
           submodules: false
@@ -48,7 +48,7 @@ jobs:
           path: src/third_party_cache
           key: zenz-reaper-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/build_tools/update_deps.py') }}
 
-      - name: Install Mozcot dependencies
+      - name: Install Titiq dependencies
         working-directory: ./src
         shell: bash
         run: |

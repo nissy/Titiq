@@ -123,7 +123,7 @@ message Config {
     optional string preferred = 2;
     optional Behavior behavior = 3 [default = AUTO_ASCII];
     optional bool enabled = 4 [default = true];
-    // Immutable catalog identifier for untouched Mozcot-managed entries.
+    // Immutable catalog identifier for untouched Titiq-managed entries.
     // UI edits strip this value and record a suppression tombstone.
     optional string system_preset_id = 5;
   }
@@ -335,7 +335,7 @@ message Config {
     DIRECT_COMMIT_CLOSE_BRACKET = 128;
     DIRECT_COMMIT_MIDDLE_DOT = 256;
   }
-  // Mozcot disables direct commit by default in ConfigHandler but initially
+  // Titiq disables direct commit by default in ConfigHandler but initially
   // selects `、。？！「」` for when the feature is enabled.
   optional bool use_direct_commit = 1001 [default = false];
 
@@ -389,7 +389,7 @@ message Config {
   // Use live conversion.
   // If this is true, the current composition is converted on every character
   // input without committing the previous live conversion result.
-  // Mozcot enables this by default in ConfigHandler.
+  // Titiq enables this by default in ConfigHandler.
   optional bool use_live_conversion = 69 [default = false];
 
   // Was the delay before live conversion after character input. Live
@@ -404,14 +404,14 @@ message Config {
 
   // When live conversion is disabled, the initial Convert command in
   // composition mode opens the conversion candidate window without advancing
-  // the focused candidate. Mozcot enables this by default in ConfigHandler.
+  // the focused candidate. Titiq enables this by default in ConfigHandler.
   optional bool show_candidate_window_on_initial_conversion = 72
       [default = false];
 
   // Use Zenz's correction: Zenz checks Mozc's conversion and fixes it along
   // Mozc's own paths (session/zenz_verify_fixer.h), in the live conversion
   // text, or on Space when live conversion is off.
-  // It is always on for the user: Mozcot enables it in ConfigHandler, no
+  // It is always on for the user: Titiq enables it in ConfigHandler, no
   // setting shows it, and where Zenz cannot answer, Mozc's conversion stays.
   // Only the tools that measure Mozc without Zenz turn it off. It was field
   // 1003, which the settings could turn off: such a value is no longer read.
@@ -803,9 +803,9 @@ message Config {
   // them and could reinterpret unknown fields preserved in existing configs.
   reserved 164, 165, 166;
 
-  // Ruby window spacing. These are Mozcot-specific logical design values at
+  // Ruby window spacing. These are Titiq-specific logical design values at
   // the 150% (144 DPI) baseline and are additionally scaled by
-  // ruby_window_size_percent. Mozcot-specific fields use the 1000+ range.
+  // ruby_window_size_percent. Titiq-specific fields use the 1000+ range.
   optional uint32 ruby_window_horizontal_padding = 1020 [default = 14];
   optional uint32 ruby_window_vertical_padding = 1021 [default = 6];
   optional uint32 ruby_window_composition_gap = 1022 [default = 4];
@@ -868,7 +868,7 @@ message Config {
 
   // The conversion status tag (removed): whether it was shown, and its
   // style, are no longer read.
-  // Field numbers are Mozcot-specific and must never be reused.
+  // Field numbers are Titiq-specific and must never be reused.
   reserved 1045;
   reserved "show_conversion_status_indicator";
   reserved 1046;

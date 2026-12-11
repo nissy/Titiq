@@ -9,13 +9,13 @@ namespace mozc {
 namespace zenz {
 
 // Returns the per-user directory reserved for the local Zenz scorer socket.
-// It is a mozcot-zenz directory under the per-user
+// It is a titiq-zenz directory under the per-user
 // _CS_DARWIN_USER_TEMP_DIR, never /tmp, which any local user can write to.  The scorer creates and validates the private child
 // directory before binding; this function does not create any directories.
 std::string GetZenzUnixSocketDirectory();
 
 // Returns the deterministic Unix-domain socket path shared by mozc_server and
-// mozcot_zenz_scorer. Returns an empty string on unsupported platforms or when
+// titiq_zenz_scorer. Returns an empty string on unsupported platforms or when
 // the generated path cannot fit in sockaddr_un::sun_path.
 std::string GetZenzUnixSocketPath();
 

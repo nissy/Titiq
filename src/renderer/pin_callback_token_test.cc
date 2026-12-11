@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 #include "renderer/pin_callback_token.h"
 
 #include <cstdint>

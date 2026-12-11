@@ -90,13 +90,13 @@ namespace {
 using ::mozc::engine::ConversionPreferences;
 using ::mozc::engine::EngineConverterInterface;
 
-#if defined(MOZCOT_VERIFY_INSTANCE)
+#if defined(TITIQ_VERIFY_INSTANCE)
 // Checker builds only: the same lines, with the time in microseconds, go to
-// the file MOZCOT_VERIFY_ZENZ_TRACE names, for measuring when Zenz starts,
+// the file TITIQ_VERIFY_ZENZ_TRACE names, for measuring when Zenz starts,
 // what it is asked and what is dropped. The lines never carry typed text.
 void ZenzDebugOutput(absl::string_view message) {
   static FILE* const file = [] {
-    const char* const path = std::getenv("MOZCOT_VERIFY_ZENZ_TRACE");
+    const char* const path = std::getenv("TITIQ_VERIFY_ZENZ_TRACE");
     return path != nullptr && path[0] == '/' ? std::fopen(path, "a") : nullptr;
   }();
   if (file == nullptr) {
@@ -3403,7 +3403,7 @@ bool Session::RequestReconvertSelectionOrInsertSpace(
   }
 
   // The TSF client applies this output only when reconversion is unavailable.
-  // A half-width fallback must be committed by Mozcot: once OnTestKey reserves
+  // A half-width fallback must be committed by Titiq: once OnTestKey reserves
   // the physical Space, some clients will not deliver a pass-through key.
   // Normal InsertSpaceHalfWidth behavior remains unchanged elsewhere.
   const bool inserted =
@@ -3703,7 +3703,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
       !action.has_pin_reading() || context_->GetConfig().incognito_mode() ||
       context_->composer().GetInputFieldType() == commands::Context::PASSWORD ||
       live_conversion_active_) {
-    LOG(WARNING) << "[mozcot-pin] rejected: unsupported session state";
+    LOG(WARNING) << "[titiq-pin] rejected: unsupported session state";
     return DoNothing(command);
   }
 
@@ -3713,7 +3713,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
   if (!context_->converter().GetConversionSegmentKeys(&keys) ||
       keys.size() != 1 || keys[0].empty() ||
       keys[0] != action.pin_reading()) {
-    LOG(WARNING) << "[mozcot-pin] rejected: reading or segmentation mismatch";
+    LOG(WARNING) << "[titiq-pin] rejected: reading or segmentation mismatch";
     return DoNothing(command);
   }
 
@@ -3721,7 +3721,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
   context_->converter().FillOutput(context_->composer(), &snapshot);
   if (!snapshot.has_candidate_window() ||
       snapshot.candidate_window().category() != commands::CONVERSION) {
-    LOG(WARNING) << "[mozcot-pin] rejected: no visible conversion list";
+    LOG(WARNING) << "[titiq-pin] rejected: no visible conversion list";
     return DoNothing(command);
   }
 
@@ -3734,7 +3734,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
     }
   }
   if (!matches_visible_candidate) {
-    LOG(WARNING) << "[mozcot-pin] rejected: stale candidate identity";
+    LOG(WARNING) << "[titiq-pin] rejected: stale candidate identity";
     return DoNothing(command);
   }
 
@@ -3743,7 +3743,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
   // persistent write; leave a previous valid pin for this reading intact.
   if (pin && !context_->converter().CanPinCandidate(
                  action.id(), keys[0], action.text())) {
-    LOG(WARNING) << "[mozcot-pin] rejected: candidate is not promotable";
+    LOG(WARNING) << "[titiq-pin] rejected: candidate is not promotable";
     return DoNothing(command);
   }
 
@@ -3752,7 +3752,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
   const bool saved = pin ? store.Pin(keys[0], action.text())
                          : store.Unpin(keys[0], action.text());
   if (!saved) {
-    LOG(WARNING) << "[mozcot-pin] rejected: store write or conditional unpin failed";
+    LOG(WARNING) << "[titiq-pin] rejected: store write or conditional unpin failed";
     return DoNothing(command);
   }
   // A successful pin should be visible immediately. Move the in-memory
@@ -3761,7 +3761,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
   // conversion compute ordinary ranking again.
   if (pin && !context_->mutable_converter()->PromotePinnedCandidate(
                  action.id(), keys[0], action.text())) {
-    LOG(WARNING) << "[mozcot-pin] persisted but in-place promotion unavailable";
+    LOG(WARNING) << "[titiq-pin] persisted but in-place promotion unavailable";
   }
   command->mutable_output()->set_consumed(true);
   Output(command);
@@ -5322,13 +5322,13 @@ void Session::AttachZenzLiveCorrectionStartCallback(
   session_command->set_live_conversion_key(pending_zenz_live_.key);
 
   uint32_t delay_msec = kZenzLiveCorrectionDelayMsec;
-#if defined(MOZCOT_VERIFY_INSTANCE)
+#if defined(TITIQ_VERIFY_INSTANCE)
   // Checker builds only: another wait, to measure it.
-  if (const char* const value = std::getenv("MOZCOT_VERIFY_ZENZ_DELAY_MSEC");
+  if (const char* const value = std::getenv("TITIQ_VERIFY_ZENZ_DELAY_MSEC");
       value != nullptr && value[0] >= '0' && value[0] <= '9') {
     delay_msec = static_cast<uint32_t>(std::strtoul(value, nullptr, 10));
   }
-#endif  // MOZCOT_VERIFY_INSTANCE
+#endif  // TITIQ_VERIFY_INSTANCE
   ZenzDebugOutput(absl::StrCat("[zenz] scheduled delay_msec=", delay_msec,
                                " generation=", pending_zenz_live_.generation));
   callback->set_delay_millisec(delay_msec);
@@ -5888,12 +5888,12 @@ bool Session::ApplyZenzLiveCorrection(commands::Command* command) {
   }
 
   uint32_t wait_msec = kZenzCheckAnswerWaitMsec;
-#if defined(MOZCOT_VERIFY_INSTANCE)
+#if defined(TITIQ_VERIFY_INSTANCE)
   // Checker builds: other waits, to compare them.
-  if (const char* env = std::getenv("MOZCOT_VERIFY_ZENZ_ANSWER_WAIT_MSEC")) {
+  if (const char* env = std::getenv("TITIQ_VERIFY_ZENZ_ANSWER_WAIT_MSEC")) {
     wait_msec = static_cast<uint32_t>(std::atoi(env));
   }
-#endif  // MOZCOT_VERIFY_INSTANCE
+#endif  // TITIQ_VERIFY_INSTANCE
   // The answers that come within the wait are taken in this call, the next
   // check's too (a fix is checked again).
   const absl::Time wait_end = absl::Now() + absl::Milliseconds(wait_msec);
@@ -5993,13 +5993,13 @@ bool Session::AdvancePendingZenzLiveCorrection(
         " timeout=", ZenzBool(response->timeout),
         " generation=", response->generation,
         " ", ZenzRedactedTextStats("debug", response->debug)));
-#if defined(MOZCOT_VERIFY_INSTANCE)
+#if defined(TITIQ_VERIFY_INSTANCE)
     // The scorer's own figures (token counts, decode time, and how much of
     // the prompt gave way to fit: context steps and conditions), no text.
     if (absl::StartsWith(response->debug, "verify ")) {
       ZenzDebugOutput(absl::StrCat("[zenz] scorer ", response->debug));
     }
-#endif  // MOZCOT_VERIFY_INSTANCE
+#endif  // TITIQ_VERIFY_INSTANCE
 
     if (!response->ok && response->debug == "socket_verify_unsupported") {
       zenz_verify_unsupported_ = true;

@@ -1,4 +1,4 @@
-// Mozcot built-in English spelling presets.
+// Titiq built-in English spelling presets.
 // Each row is {lowercase_romaji, preferred_ASCII, automatic_bool}.
 // true = AUTO_ASCII; false = CANDIDATE_ONLY.
 // This is a compile-time list, not a file loaded at runtime.
@@ -166,7 +166,6 @@
         {"mongodb", "MongoDB", true},
         {"mozc", "Mozc", true},
         {"mozilla", "Mozilla", true},
-        {"mozcot", "Mozcot", true},
         {"msime", "MS-IME", false},
         {"mysql", "MySQL", true},
         {"neon", "Neon", false},
@@ -251,6 +250,7 @@
         {"terraform", "Terraform", true},
         {"thunderbird", "Thunderbird", false},
         {"timescaledb", "TimescaleDB", false},
+        {"titiq", "Titiq", true},
         {"tls", "TLS", false},
         {"traefik", "Traefik", false},
         {"tsf", "TSF", false},

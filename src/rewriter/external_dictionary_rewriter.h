@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 #ifndef MOZC_REWRITER_EXTERNAL_DICTIONARY_REWRITER_H_
 #define MOZC_REWRITER_EXTERNAL_DICTIONARY_REWRITER_H_
 

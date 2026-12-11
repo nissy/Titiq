@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #include "ipc/macos_dictionary_cost_socket.h"
 
@@ -37,7 +37,7 @@ void Check(bool ok, const char* label) {
 // the std::exit() in Check() also removes it; a forked child leaves it alone.
 struct Fixture {
   Fixture() {
-    char pattern[] = "/private/tmp/mozcot-socket-test.XXXXXX";
+    char pattern[] = "/private/tmp/titiq-socket-test.XXXXXX";
     char* result = mkdtemp(pattern);
     Check(result != nullptr, "PrivateTestDirectory");
     dir = result;
@@ -183,7 +183,7 @@ int main() {
     Check(roundtrip(peer, peer, "synthetic", &server) == Status::kOk &&
               server == Status::kOk && response == "synthetic" && calls == 1,
           "VerifiedRoundTrip");
-    const cost::Peer wrong_path{"/nonexistent/mozcot-test", getpid()};
+    const cost::Peer wrong_path{"/nonexistent/titiq-test", getpid()};
     Check(roundtrip(wrong_path, peer, "secret", &server) == Status::kPeerMismatch &&
               calls == 1 && response.empty(), "WrongServerPathNoPayload");
     const cost::Peer wrong_pid{image, getpid() == 1 ? 2 : 1};

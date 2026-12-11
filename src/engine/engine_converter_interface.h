@@ -174,7 +174,7 @@ class EngineConverterInterface {
     return std::nullopt;
   }
 
-  // Mozcot compatibility wrapper for fork-specific callers.
+  // Titiq compatibility wrapper for fork-specific callers.
   virtual bool ConvertWithPreferences(
       const composer::Composer& composer,
       const ConversionPreferences& preferences) {
@@ -215,7 +215,7 @@ class EngineConverterInterface {
                    conversion_preferences());
   }
 
-  // Mozcot compatibility wrapper for fork-specific callers.
+  // Titiq compatibility wrapper for fork-specific callers.
   virtual bool SuggestWithPreferences(
       const composer::Composer& composer, const commands::Context& context,
       const ConversionPreferences& preferences) {
@@ -239,7 +239,7 @@ class EngineConverterInterface {
                    conversion_preferences());
   }
 
-  // Mozcot compatibility wrapper for fork-specific callers.
+  // Titiq compatibility wrapper for fork-specific callers.
   virtual bool PredictWithPreferences(
       const composer::Composer& composer,
       const ConversionPreferences& preferences) {

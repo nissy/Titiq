@@ -64,7 +64,7 @@ Full customization is also available.
 
 ## Configuration path
 
-Mozcot creates configuration files under
+Titiq creates configuration files under
 `~/Library/Application Support/Mozc`.
 
 ## Configuration files

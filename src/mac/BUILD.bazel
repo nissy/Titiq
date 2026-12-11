@@ -54,7 +54,7 @@ load(
     "MACOS_PKG_ID",
     "MACOS_PRODUCT_NAME",
 )
-load("//:version.bzl", "MOZCOT_MACOS_INSTALL_VERSION")
+load("//:version.bzl", "TITIQ_MACOS_INSTALL_VERSION")
 
 package(default_visibility = ["//visibility:private"])
 
@@ -110,7 +110,7 @@ mozc_macos_application(
             "//mac/installer/zenz_runtime:zenz_model_notice": "Resources/ZenzRuntime",
             "//renderer:mozc_renderer_macos": "Resources",
             "//server:mozc_server_macos": "Resources",
-            "//mac/installer/zenz_runtime:mozcot_zenz_scorer_runtime": "Resources/ZenzRuntime",
+            "//mac/installer/zenz_runtime:titiq_zenz_scorer_runtime": "Resources/ZenzRuntime",
         },
     ),
     app_icons = ["//data/images/mac:product_icon.icns"],
@@ -415,30 +415,30 @@ mozc_macos_application(
     deps = ["uninstaller_main_lib"],
 )
 
-# Mozcot's names (config.bzl) put into the installer scripts in place of
+# Titiq's names (config.bzl) put into the installer scripts in place of
 # @@@MAC_PRODUCT_NAME@@@, @@@MAC_BUNDLE_ID_PREFIX@@@ and @@@MAC_PKG_ID@@@.
-_MOZCOT_NAMES_SED = (
+_TITIQ_NAMES_SED = (
     " -e 's|@@@MAC_PRODUCT_NAME@@@|" + MACOS_PRODUCT_NAME + "|g'" +
     " -e 's|@@@MAC_BUNDLE_ID_PREFIX@@@|" + MACOS_BUNDLE_ID_PREFIX + "|g'" +
     " -e 's|@@@MAC_PKG_ID@@@|" + MACOS_PKG_ID + "|g'"
 )
 
 # The regular OSS package remains non-installable.  An installable package is
-# generated only with BOTH --config=oss_macos and --define=MOZCOT_INSTALLABLE=1.
+# generated only with BOTH --config=oss_macos and --define=TITIQ_INSTALLABLE=1.
 # Never make the release preflight the default for local development builds.
 config_setting(
-    name = "mozcot_macos_installable",
+    name = "titiq_macos_installable",
     define_values = {
         "TARGET": "oss_macos",
-        "MOZCOT_INSTALLABLE": "1",
+        "TITIQ_INSTALLABLE": "1",
     },
 )
 
 filegroup(
-    name = "mozcot_macos_preflight_source",
+    name = "titiq_macos_preflight_source",
     srcs = select({
-        ":mozcot_macos_installable": ["preflight_mozcot_release.sh"],
-        "//conditions:default": ["preflight_mozcot_stage1.sh"],
+        ":titiq_macos_installable": ["preflight_titiq_release.sh"],
+        "//conditions:default": ["preflight_titiq_stage1.sh"],
     }),
 )
 
@@ -446,7 +446,7 @@ genrule(
     name = "tweak_preflight",
     srcs = mozc_select(
         default = ["//mac/installer:preflight_template.sh"],
-        oss = [":mozcot_macos_preflight_source"],
+        oss = [":titiq_macos_preflight_source"],
     ),
     outs = ["preflight.sh"],
     cmd = " ".join([
@@ -456,8 +456,8 @@ genrule(
         " --input $<",
         " --build_type ",
     ]) + BUILD_TYPE_SELECT + (
-        " && /usr/bin/sed -e 's|@@@MOZCOT_INSTALL_VERSION@@@|" +
-        MOZCOT_MACOS_INSTALL_VERSION + "|g'" + _MOZCOT_NAMES_SED +
+        " && /usr/bin/sed -e 's|@@@TITIQ_INSTALL_VERSION@@@|" +
+        TITIQ_MACOS_INSTALL_VERSION + "|g'" + _TITIQ_NAMES_SED +
         " $@ > $@.versioned && /bin/mv $@.versioned $@"
     ),
     tools = ["//build_tools:tweak_macinstaller_script"],
@@ -488,19 +488,19 @@ genrule(
     ],
 )
 
-# The OSS build appends the Mozcot postinstall tail to the shared postflight.
+# The OSS build appends the Titiq postinstall tail to the shared postflight.
 genrule(
     name = "tweak_postflight",
     srcs = [":tweak_postflight_common"] + mozc_select(
         default = [],
-        oss = ["postflight_mozcot_oss_cleanup.sh"],
+        oss = ["postflight_titiq_oss_cleanup.sh"],
     ),
     outs = ["postflight.sh"],
     cmd = mozc_select(
         default = "/bin/cat $(location :tweak_postflight_common) > $@",
         oss = "/bin/cat $(location :tweak_postflight_common)" +
-              " $(location postflight_mozcot_oss_cleanup.sh) | /usr/bin/sed" +
-              _MOZCOT_NAMES_SED + " > $@",
+              " $(location postflight_titiq_oss_cleanup.sh) | /usr/bin/sed" +
+              _TITIQ_NAMES_SED + " > $@",
     ),
     tags = MOZC_TAGS.MAC_ONLY,
 )
@@ -691,8 +691,8 @@ genrule(
 
 # LiveEditor: an editor window driven by the input controller, a real engine
 # and the real renderer in one process, for checking what is shown on screen.
-# Built and run by tools/mozcot_verify/verify.zsh; needs
-# --define=MOZCOT_VERIFY_INSTANCE=1. See docs/mozcot_verification.md.
+# Built and run by tools/titiq_verify/verify.zsh; needs
+# --define=TITIQ_VERIFY_INSTANCE=1. See docs/titiq_verification.md.
 mozc_objc_library(
     name = "live_editor_qa_lib",
     srcs = ["live_editor_qa.mm"],

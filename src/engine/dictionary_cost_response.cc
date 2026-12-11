@@ -1,4 +1,4 @@
-// Copyright 2026, Mozcot contributors.
+// Copyright 2026, Titiq contributors.
 #include "engine/dictionary_cost_response.h"
 
 #include <cstddef>

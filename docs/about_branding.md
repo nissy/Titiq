@@ -20,25 +20,25 @@ Crash Reporting         | ChromeOS: Integrated into the OS settings, Others: Opt
 User Metrics Reporting  | ChromeOS: Integrated into the OS settings, Others: Opt-in, dev channel: Yes | No
 Google Update           | Yes                                                                         | No
 
-## Mozcot branding
+## Titiq branding
 
-Mozcot is based on Mozc. The user-facing product name is Mozcot.
+Titiq is based on Mozc. The user-facing product name is Titiq.
 
 ### Names on macOS
 
-On macOS Mozcot uses names of its own, so that it can be installed next to
+On macOS Titiq uses names of its own, so that it can be installed next to
 Mozc, Mozkey and Google Japanese Input. They are set in one place,
 `src/config.bzl`, and everything else is made from them:
 
-- `MACOS_PRODUCT_NAME` (`Mozcot`): `/Library/Input Methods/Mozcot.app`, its
-  helpers (`MozcotConverter`, `MozcotRenderer`, `MozcotTool`, ...),
-  `/Applications/Mozcot`, and the profile, log and cache folders
-  (`~/Library/Application Support/Mozcot` and so on).
-- `MACOS_BUNDLE_ID_PREFIX` (`io.github.nissy.inputmethod.Mozcot`): the bundle
+- `MACOS_PRODUCT_NAME` (`Titiq`): `/Library/Input Methods/Titiq.app`, its
+  helpers (`TitiqConverter`, `TitiqRenderer`, `TitiqTool`, ...),
+  `/Applications/Titiq`, and the profile, log and cache folders
+  (`~/Library/Application Support/Titiq` and so on).
+- `MACOS_BUNDLE_ID_PREFIX` (`io.github.nissy.inputmethod.Titiq`): the bundle
   and input source IDs, the launchd jobs and their Mach services.
-- `MACOS_PKG_ID` (`io.github.nissy.pkg.Mozcot`): the package receipt.
+- `MACOS_PKG_ID` (`io.github.nissy.pkg.Titiq`): the package receipt.
 
-The Zenz scorer is `mozcot_zenz_scorer`. `src/mac/check_package_names.py`
+The Zenz scorer is `titiq_zenz_scorer`. `src/mac/check_package_names.py`
 checks that a built package has none of Mozc's or Mozkey's names.
 
 ### Internal names kept as Mozc
@@ -49,9 +49,10 @@ upstream Mozc changes easy to take in.
 
 ### Copyright and attribution
 
-User-facing copyright text may name the Mozcot authors while preserving Google
-LLC attribution for Mozc-derived portions, for example:
+Titiq is based on Mozkey (koyasi777), which is based on Mozc. User-facing
+copyright text names the Titiq authors and keeps the attribution of Mozkey and
+of Google LLC for the Mozc-derived portions, for example:
 
-`Copyright 2026 koyasi777. Portions Copyright 2010-2026 Google LLC.`
+`© 2026 Titiq contributors. Based on Mozkey by koyasi777 and Mozc. Portions © 2010–2026 Google LLC.`
 
 Credits and license files must continue to preserve upstream attribution.

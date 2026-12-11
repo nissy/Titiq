@@ -1,4 +1,4 @@
-// Copyright 2026, Mozcot authors.
+// Copyright 2026, Titiq authors.
 // All rights reserved.
 
 #include "renderer/mac/mac_writing_direction.h"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 Mozcot contributors.
+# Copyright 2026 Titiq contributors.
 # SPDX-License-Identifier: BSD-3-Clause
 """PROTOTYPE (zenz verify, not for the product).
 
@@ -12,7 +12,7 @@ text up to there plus Zenz's character as a surface prefix. No IME involved.
          --data=<mozc.data> --port=<llama-server port> --out=<dir> [--limit=N]
   run.py ... --scorer-socket=<path>   (instead of --port)
 
---scorer-socket checks through mozcot_zenz_scorer built with
+--scorer-socket checks through titiq_zenz_scorer built with
 (macOS): one decode of the prompt and the sentence in
 the scorer's own process (zenz/zenz_wire_protocol.h, version 3).
 
@@ -33,8 +33,8 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parents[1] / 'tools/mozcot_eval'))
-import mozcot_eval  # noqa: E402  pylint: disable=wrong-import-position
+sys.path.insert(0, str(HERE.parents[1] / 'tools/titiq_eval'))
+import titiq_eval  # noqa: E402  pylint: disable=wrong-import-position
 
 LEFT_CONTEXT_CHARS = 24  # config zenz_live_correction_left_context_length
 N_PROBS = 10
@@ -156,7 +156,7 @@ def decode_token_info(data):
 
 
 class ScorerZenz:
-  """Zenz through mozcot_zenz_scorer's sentence check (one decode)."""
+  """Zenz through titiq_zenz_scorer's sentence check (one decode)."""
 
   def __init__(self, socket_path):
     self.path = socket_path
@@ -420,7 +420,7 @@ def main():
   zon, zoff = pr22['typed_zenz'], pr22['typed']
   groups = {
       'short': [i for i, it in items.items() if it['short'] and
-                it['source'] in ('oss', 'regression', 'mozcot') and 'ok' in zon.get(i, {})],
+                it['source'] in ('oss', 'regression', 'titiq') and 'ok' in zon.get(i, {})],
       'ajimee_noctx': [i for i, it in items.items() if it['source'] == 'ajimee' and
                        not it['context'] and 'ok' in zon.get(i, {})],
       'ajimee_ctx': [i for i, it in items.items() if it['source'] == 'ajimee' and
@@ -443,8 +443,8 @@ def main():
                     args.keep_kanji_words)
       log['item_wall_ms'].append((time.perf_counter() - started) * 1000)
       rec['group'] = group
-      rec['ok_mozc'] = mozcot_eval.judge(it['command'], it['expected'], rec['mozc'])
-      rec['ok_proto'] = mozcot_eval.judge(it['command'], it['expected'], rec['final'])
+      rec['ok_mozc'] = titiq_eval.judge(it['command'], it['expected'], rec['mozc'])
+      rec['ok_proto'] = titiq_eval.judge(it['command'], it['expected'], rec['final'])
       rec['ok_pr22_zenz'] = zon[item_id]['ok']
       rec['pr22_zenz'] = zon[item_id]['actual']
       rec['ok_pr22_off'] = zoff.get(item_id, {}).get('ok')

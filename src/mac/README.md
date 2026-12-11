@@ -10,7 +10,7 @@ It contains
 
 ## DevConfirmPane
 
-An installer plug-in of the dev channel. Mozcot's package has no installer
+An installer plug-in of the dev channel. Titiq's package has no installer
 plug-in: with one, the Installer app first asks whether the package may run a
 program.
 

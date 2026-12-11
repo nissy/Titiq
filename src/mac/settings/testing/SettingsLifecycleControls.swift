@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 import AppKit
 import SwiftUI
@@ -97,7 +97,7 @@ extension SettingsLifecycleTest {
 
     func external(_ delegate: SettingsDelegate) throws -> NSWindow {
         let fresh = delegate.externalWindow == nil
-        let externalURL = URL(string: "mozcot-settings://external-dictionary")!
+        let externalURL = URL(string: "titiq-settings://external-dictionary")!
         delegate.application(NSApp, open: [externalURL])
         if fresh { enableAccessibility(in: delegate.externalWindow) }
         settle()

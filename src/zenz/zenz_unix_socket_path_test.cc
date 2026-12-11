@@ -48,11 +48,11 @@ TEST(ZenzUnixSocketPathTest, ReturnsPlatformEndpoint) {
   ASSERT_GT(::confstr(_CS_DARWIN_USER_TEMP_DIR, raw, sizeof(raw)), 0);
   char canonical[PATH_MAX] = {};
   ASSERT_NE(::realpath(raw, canonical), nullptr);
-#if defined(MOZCOT_VERIFY_INSTANCE)
-  EXPECT_EQ(directory.find(std::string(canonical) + "/mozcot-verify-zenz"), 0);
-#else   // MOZCOT_VERIFY_INSTANCE
-  EXPECT_EQ(directory, std::string(canonical) + "/mozcot-zenz");
-#endif  // MOZCOT_VERIFY_INSTANCE
+#if defined(TITIQ_VERIFY_INSTANCE)
+  EXPECT_EQ(directory.find(std::string(canonical) + "/titiq-verify-zenz"), 0);
+#else   // TITIQ_VERIFY_INSTANCE
+  EXPECT_EQ(directory, std::string(canonical) + "/titiq-zenz");
+#endif  // TITIQ_VERIFY_INSTANCE
   EXPECT_EQ(socket_path, directory + "/scorer.sock");
   EXPECT_TRUE(IsValidZenzUnixSocketPath(socket_path));
 #else   // __APPLE__
@@ -66,9 +66,9 @@ TEST(ZenzUnixSocketPathTest, DirectoryCanBeReplacedForTesting) {
   const ScopedDefaultDirectory default_directory;
   const std::string production = GetZenzUnixSocketDirectory();
 
-  SetZenzUnixSocketDirectoryForTesting("/tmp/mozcot_test_endpoint");
-  EXPECT_EQ(GetZenzUnixSocketDirectory(), "/tmp/mozcot_test_endpoint");
-  EXPECT_EQ(GetZenzUnixSocketPath(), "/tmp/mozcot_test_endpoint/scorer.sock");
+  SetZenzUnixSocketDirectoryForTesting("/tmp/titiq_test_endpoint");
+  EXPECT_EQ(GetZenzUnixSocketDirectory(), "/tmp/titiq_test_endpoint");
+  EXPECT_EQ(GetZenzUnixSocketPath(), "/tmp/titiq_test_endpoint/scorer.sock");
 
   // A directory too long for sockaddr_un leaves no endpoint.
   SetZenzUnixSocketDirectoryForTesting("/" + std::string(200, 'a'));

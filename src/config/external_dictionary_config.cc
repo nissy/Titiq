@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 #include "config/external_dictionary_config.h"
 
 #include <algorithm>

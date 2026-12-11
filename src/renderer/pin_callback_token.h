@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 #ifndef MOZC_RENDERER_PIN_CALLBACK_TOKEN_H_
 #define MOZC_RENDERER_PIN_CALLBACK_TOKEN_H_
 

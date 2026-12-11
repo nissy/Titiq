@@ -1,3 +1,0 @@
-# label	key	value	command
-# Misconversions met while using Mozcot. A change that breaks one is held
-# back. Add with tools/mozcot_eval/mozcot_eval.py add <reading> <expected>.

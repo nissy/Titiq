@@ -1,4 +1,4 @@
-# How to build Mozcot on macOS
+# How to build Titiq on macOS
 
 <!-- disableFinding(LINK_RELATIVE_G3DOC) -->
 
@@ -8,18 +8,18 @@ If you are not sure what the following commands do, please check the
 descriptions below and make sure the operations before running them.
 
 ```
-git clone https://github.com/nissy/mozcot.git
-cd mozcot/src
+git clone https://github.com/nissy/titiq.git
+cd titiq/src
 python3 ../tools/dictionary/prepare_daily_dictionary.py
-bazelisk build package --config release_build --define=MOZCOT_INSTALLABLE=1
-open bazel-bin/mac/Mozcot.pkg
+bazelisk build package --config release_build --define=TITIQ_INSTALLABLE=1
+open bazel-bin/mac/Titiq.pkg
 ```
 
 For a package that includes local Zenz inference, build and stage the runtime first and add `--define=macos_zenz_runtime=1 --macos_cpus=x86_64,arm64` to the package build. See the [runtime build instructions](../src/mac/installer/zenz_runtime/README.md).
 
 💡 With the above build steps, the target CPU architecture of the binaries in
-`Mozcot.pkg` is the same as the CPU architecture of the build environment. That
-is, if you build Mozc on arm64 environment, `Mozcot.pkg` contains arm64 binaries.
+`Titiq.pkg` is the same as the CPU architecture of the build environment. That
+is, if you build Mozc on arm64 environment, `Titiq.pkg` contains arm64 binaries.
 See the
 ["how to specify target CPU architectures"](#how-to-specify-target-cpu-architectures)
 section below about how to do cross build.
@@ -59,11 +59,11 @@ brew install bazelisk swiftlint buildifier
 
 ## Get the Code
 
-You can download the Mozcot source code as follows:
+You can download the Titiq source code as follows:
 
 ```
-git clone https://github.com/nissy/mozcot.git
-cd mozcot/src
+git clone https://github.com/nissy/titiq.git
+cd titiq/src
 ```
 
 Hereafter you can do all the operations without changing directory.
@@ -86,8 +86,8 @@ This step downloads the source dictionaries and generates the files.
 ### Build installer
 
 ```
-bazelisk build package --config release_build --define=MOZCOT_INSTALLABLE=1
-open bazel-bin/mac/Mozcot.pkg
+bazelisk build package --config release_build --define=TITIQ_INSTALLABLE=1
+open bazel-bin/mac/Titiq.pkg
 ```
 
 #### How to specify target CPU architectures
@@ -95,15 +95,15 @@ open bazel-bin/mac/Mozcot.pkg
 To build an Intel64 macOS binary regardless of the host CPU architecture.
 
 ```
-bazelisk build package --config release_build --define=MOZCOT_INSTALLABLE=1 --macos_cpus=x86_64
-open bazel-bin/mac/Mozcot.pkg
+bazelisk build package --config release_build --define=TITIQ_INSTALLABLE=1 --macos_cpus=x86_64
+open bazel-bin/mac/Titiq.pkg
 ```
 
 To build a Universal macOS Binary both x86_64 and arm64.
 
 ```
-bazelisk build package --config release_build --define=MOZCOT_INSTALLABLE=1 --macos_cpus=x86_64,arm64
-open bazel-bin/mac/Mozcot.pkg
+bazelisk build package --config release_build --define=TITIQ_INSTALLABLE=1 --macos_cpus=x86_64,arm64
+open bazel-bin/mac/Titiq.pkg
 ```
 
 ### Personal Bazel settings
@@ -127,7 +127,7 @@ tools/check.zsh
 
 It runs SwiftLint, buildifier, the Bazel tests that the change can affect, and
 the pre-install check. Add `--all` to run every macOS test. See
-[docs/mozcot_verification.md](mozcot_verification.md) for details.
+[docs/titiq_verification.md](titiq_verification.md) for details.
 
 The GitHub Actions workflows run only when started by hand, so run the checks
 locally.

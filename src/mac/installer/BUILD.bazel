@@ -41,7 +41,7 @@ exports_files(
     ],
 )
 
-# The launchd jobs of the converter and the renderer, named after Mozcot's
+# The launchd jobs of the converter and the renderer, named after Titiq's
 # bundle ID prefix (config.bzl). The labels and the Mach service names must
 # match MacUtil::GetLabelForSuffix().
 genrule(

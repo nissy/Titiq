@@ -73,9 +73,9 @@ VERSION_PROPERTIES = [
     'MINOR',
     'BUILD',
     'REVISION',
-    'MOZCOT_RELEASE_VERSION_MAJOR',
-    'MOZCOT_RELEASE_VERSION_MINOR',
-    'MOZCOT_RELEASE_VERSION_PATCH',
+    'TITIQ_RELEASE_VERSION_MAJOR',
+    'TITIQ_RELEASE_VERSION_MINOR',
+    'TITIQ_RELEASE_VERSION_PATCH',
     'TARGET_PLATFORM',
     'BUILD_OSS',
     'ENGINE_VERSION',
@@ -258,9 +258,9 @@ def GenerateVersionFile(version_template_path, version_path, target_platform,
       'MINOR=@MINOR@',
       'BUILD=@BUILD@',
       'REVISION=@REVISION@',
-      'MOZCOT_RELEASE_VERSION_MAJOR=@MOZCOT_RELEASE_VERSION_MAJOR@',
-      'MOZCOT_RELEASE_VERSION_MINOR=@MOZCOT_RELEASE_VERSION_MINOR@',
-      'MOZCOT_RELEASE_VERSION_PATCH=@MOZCOT_RELEASE_VERSION_PATCH@',
+      'TITIQ_RELEASE_VERSION_MAJOR=@TITIQ_RELEASE_VERSION_MAJOR@',
+      'TITIQ_RELEASE_VERSION_MINOR=@TITIQ_RELEASE_VERSION_MINOR@',
+      'TITIQ_RELEASE_VERSION_PATCH=@TITIQ_RELEASE_VERSION_PATCH@',
       'TARGET_PLATFORM=@TARGET_PLATFORM@',
       'BUILD_OSS=@BUILD_OSS@',
       'ENGINE_VERSION=@ENGINE_VERSION@',
@@ -326,20 +326,20 @@ class MozcVersion(object):
     """
     return self._properties.get('TARGET_PLATFORM', None)
 
-  def GetMozcotReleaseVersionString(self):
-    """Returns the public Mozcot release version, e.g. 0.7.7."""
+  def GetTitiqReleaseVersionString(self):
+    """Returns the public Titiq release version, e.g. 0.7.7."""
     return self.GetVersionInFormat(
-        '@MOZCOT_RELEASE_VERSION_MAJOR@.@MOZCOT_RELEASE_VERSION_MINOR@.'
-        '@MOZCOT_RELEASE_VERSION_PATCH@'
+        '@TITIQ_RELEASE_VERSION_MAJOR@.@TITIQ_RELEASE_VERSION_MINOR@.'
+        '@TITIQ_RELEASE_VERSION_PATCH@'
     )
 
-  def GetMozcotInstallerVersion(self):
+  def GetTitiqInstallerVersion(self):
     """Returns the monotonically increasing 3-part installer version."""
     major, minor, patch = map(
-        int, self.GetMozcotReleaseVersionString().split('.')
+        int, self.GetTitiqReleaseVersionString().split('.')
     )
     if major < 0 or not (0 <= minor <= 99 and 0 <= patch <= 99):
-      raise ValueError('Unsupported Mozcot release version components')
+      raise ValueError('Unsupported Titiq release version components')
     # Corresponds to the 100+major mapping in src/version.bzl.
     return f'{100 + major}.{minor}.{patch}'
 
@@ -351,23 +351,23 @@ class MozcVersion(object):
     """
     return self.GetVersionInFormat('@MAJOR@.@MINOR@.@BUILD@.@REVISION@')
 
-  def GetMozcotReleaseVersionParts(self):
+  def GetTitiqReleaseVersionParts(self):
     """Returns validated product version components (major, minor, patch)."""
     version_text = self.GetVersionInFormat(
-        '@MOZCOT_RELEASE_VERSION_MAJOR@.'
-        '@MOZCOT_RELEASE_VERSION_MINOR@.'
-        '@MOZCOT_RELEASE_VERSION_PATCH@')
+        '@TITIQ_RELEASE_VERSION_MAJOR@.'
+        '@TITIQ_RELEASE_VERSION_MINOR@.'
+        '@TITIQ_RELEASE_VERSION_PATCH@')
     fields = version_text.split('.')
     if len(fields) != 3 or any(not re.fullmatch(r'[0-9]+', f) for f in fields):
-      raise ValueError('Invalid Mozcot release version: %r' % version_text)
+      raise ValueError('Invalid Titiq release version: %r' % version_text)
     parts = tuple(int(f) for f in fields)
     if any(str(n) != f for n, f in zip(parts, fields)):
-      raise ValueError('Noncanonical Mozcot release version: %r' % version_text)
+      raise ValueError('Noncanonical Titiq release version: %r' % version_text)
     return parts
 
-  def GetMozcotReleaseVersion(self):
-    """Returns the user-facing Mozcot release version (major.minor.patch)."""
-    return '.'.join(str(v) for v in self.GetMozcotReleaseVersionParts())
+  def GetTitiqReleaseVersion(self):
+    """Returns the user-facing Titiq release version (major.minor.patch)."""
+    return '.'.join(str(v) for v in self.GetTitiqReleaseVersionParts())
 
   def GetShortVersionString(self, use_build_oss=False):
     """Returns the short version info string.

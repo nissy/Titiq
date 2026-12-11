@@ -14,14 +14,14 @@ NSDictionary<NSString *, id> *MKLookupCosts(NSString *reading, NSInteger limit) 
   using namespace mozc::gui::cost_inspector;
   if (limit < 1 || limit > 256) return @{@"message":@"件数は1〜256で指定してください。"};
   NSData *bytes = [reading dataUsingEncoding:NSUTF8StringEncoding];
-  const auto outcome = QueryRunningMozcot(
+  const auto outcome = QueryRunningTitiq(
       absl::string_view(static_cast<const char *>(bytes.bytes),bytes.length), static_cast<uint32_t>(limit));
   if (!outcome.ok()) {
     NSString *message;
     switch (outcome.status) {
       case QueryStatus::kInvalidInput: message = @"読みまたは件数指定が無効です。"; break;
       case QueryStatus::kInvalidTarget: message = @"サーバーの実行ファイルパスを確認できません。"; break;
-      case QueryStatus::kServerUnavailable: message = @"Mozcotサーバーに接続できません。日本語入力が起動しているか確認してください（検索からサーバーは起動しません）。"; break;
+      case QueryStatus::kServerUnavailable: message = @"Titiqサーバーに接続できません。日本語入力が起動しているか確認してください（検索からサーバーは起動しません）。"; break;
       case QueryStatus::kPeerMismatch: message = @"接続先サーバーの実行ファイルまたはプロセスIDが一致しません。安全のため検索を中止しました。"; break;
       case QueryStatus::kTransportError: message = @"サーバーとの通信に失敗しました。検索内容は保存されていません。"; break;
       case QueryStatus::kMalformedResponse: message = @"サーバーからの応答を解釈できません。"; break;

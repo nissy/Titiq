@@ -84,7 +84,7 @@ def stage_wiki(repo: Path, lock: dict) -> Path:
     with tempfile.NamedTemporaryFile(dir=target.parent, suffix='.part', delete=False) as tf:
         tmp = Path(tf.name)
     try:
-        req = urllib.request.Request(spec['url'], headers={'User-Agent': 'Mozcot-dictionary-reproducibility/1.0'})
+        req = urllib.request.Request(spec['url'], headers={'User-Agent': 'Titiq-dictionary-reproducibility/1.0'})
         total = 0
         with urllib.request.urlopen(req, timeout=60) as response, tmp.open('wb') as output:
             while True:
@@ -121,8 +121,8 @@ def patch_merge_make(text: str, lock: dict) -> str:
 
 
 def patch_merge_python(text: str) -> str:
-    if 'import os\n' not in text or 'MOZCOT_DICTIONARY_OSS_DIR' not in text:
-        raise RuntimeError('Expected managed merge-ut/Mozcot base dictionary patch is missing')
+    if 'import os\n' not in text or 'TITIQ_DICTIONARY_OSS_DIR' not in text:
+        raise RuntimeError('Expected managed merge-ut/Titiq base dictionary patch is missing')
     header = 'def generate_jawiki_hit_dict():\n'
     begin = text.find(header)
     if begin < 0 or text.count(header) != 1:
@@ -134,10 +134,10 @@ def patch_merge_python(text: str) -> str:
     if 'jawiki-latest' not in original or 'jawiki_index_file' not in original:
         raise RuntimeError('Unexpected upstream Wikipedia fetch block; manual review required')
     replacement = (header +
-                   '    # Mozcot: never consult latest RSS; index is pinned and hash-verified.\n'
-                   '    index_path = os.environ.get("MOZCOT_JAWIKI_INDEX_BZ2")\n'
+                   '    # Titiq: never consult latest RSS; index is pinned and hash-verified.\n'
+                   '    index_path = os.environ.get("TITIQ_JAWIKI_INDEX_BZ2")\n'
                    '    if not index_path:\n'
-                   '        raise RuntimeError("MOZCOT_JAWIKI_INDEX_BZ2 is required")\n'
+                   '        raise RuntimeError("TITIQ_JAWIKI_INDEX_BZ2 is required")\n'
                    '    jawiki_index_file = Path(index_path)\n'
                    '    if not jawiki_index_file.is_file():\n'
                    '        raise FileNotFoundError(jawiki_index_file)\n\n')
@@ -182,5 +182,5 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except (RuntimeError, ValueError, OSError) as e:
-        print(f'MOZCOT_INPUT_LOCK_ERROR: {e}', file=sys.stderr)
+        print(f'TITIQ_INPUT_LOCK_ERROR: {e}', file=sys.stderr)
         raise SystemExit(1)

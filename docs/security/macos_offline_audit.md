@@ -1,4 +1,4 @@
-# macOS offline contract (Mozcot)
+# macOS offline contract (Titiq)
 
 This policy separates **offline behavior**, **regression detection**, and
 **OS-enforced network prohibition**. Passing this gate must never be described
@@ -46,7 +46,7 @@ as a proof that a malicious or compromised process cannot access the Internet.
   scan does not prove the absence of socket syscalls or dynamically loaded
   networking code. The source guard does not scan vendored `llama.cpp` or
   the full transitive Mozc build graph.
-* **Process coverage:** the package E2E focuses on the packaged Zenz scorer. Before a release, perform an installed `Mozcot.app` session test covering
+* **Process coverage:** the package E2E focuses on the packaged Zenz scorer. Before a release, perform an installed `Titiq.app` session test covering
   server, renderer, prelauncher, settings, dictionary tool, upgrade/uninstall,
   Zenz ON/OFF and macOS Secure Event Input; observe all associated processes.
 * **Runtime enforcement:** consider App Sandbox network-client entitlements

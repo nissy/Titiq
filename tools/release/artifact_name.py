@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Canonical public Mozcot release filenames; independent of build output names.
+"""Canonical public Titiq release filenames; independent of build output names.
 
 Only release-approved OS / architecture / format combinations are accepted.
 """
@@ -35,7 +35,7 @@ def artifact_name(version: str, target: ReleaseTarget) -> str:
         extension = SUPPORTED_TARGETS[target]
     except KeyError:
         raise ValueError(f"Unsupported release target: {target!r}") from None
-    return f"Mozcot_v{version}_{target.os}_{target.arch}{extension}"
+    return f"Titiq_v{version}_{target.os}_{target.arch}{extension}"
 
 
 def main() -> None:
