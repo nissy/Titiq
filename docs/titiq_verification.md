@@ -132,24 +132,26 @@ process only, so:
 - no permission prompt appears;
 - the installed IME is not involved.
 
-The editor never makes itself the active app, and none of its windows (the
-editor or the candidate and ruby windows) ever takes the keyboard, so you can
-keep typing in other apps while it runs. A scenario fails if one of its windows
-does take it ("no window took the keyboard"). The editor opens as an ordinary
-window in the top-right corner of the main screen, behind the windows of the
-other apps; only the small candidate and ruby windows show above them, as they
-do in any app. Screenshots draw only the editor's own windows, so nothing else
-on your screen ends up in them, whatever covers the editor.
+The run keeps out of your way while you work on the Mac:
 
-`--virtual-display` (a trial) goes one step further: the run makes a display of
-its own that no screen shows, and every window of the editor opens there, so
-nothing of the run appears on your screens. macOS adds the display to the
-arrangement while the run lasts (System Settings shows it) and removes it when
-the run ends, also when it crashes. It is put diagonally off a corner of the
-main display, for the run only, so the pointer can hardly reach it; if macOS
-moves it beside a display instead, the run says so and the pointer can wander
-onto it.
-Where macOS cannot make one, the run says so and uses the corner as above.
+- Its windows open on a display of its own that no screen shows, so nothing
+  of the run appears on your screens. macOS adds that display to the
+  arrangement while the run lasts (System Settings shows it) and removes it
+  when the run ends, also when it crashes. It sits diagonally off a corner of
+  the main display, for the run only, so the pointer cannot reach it; the run
+  prints where it went, and says so if macOS put it beside a display instead.
+  Your screens may blink when it comes and goes.
+- Where macOS cannot make that display, the run says so and the editor opens
+  in the top-right corner of the screen with the menu bar, behind the other
+  apps' windows; only the small candidate and ruby windows show above them.
+- The editor never becomes the active app and none of its windows takes the
+  keyboard, so you can keep typing in other apps. A scenario fails if either
+  happens ("the editor never became the active app", "no window took the
+  keyboard").
+
+Screenshots draw only the editor's own windows, wherever they are. The editor
+is never the key window, so they show it inactive: a grey title and no
+insertion point.
 
 ### Typing into the LiveEditor by hand
 

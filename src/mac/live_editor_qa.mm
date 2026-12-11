@@ -9,7 +9,6 @@
 //
 //   live_editor_qa --scenarios=<file.json> --out=<dir> [--only=a,b]
 //                  [--zenz_runtime=<dir with titiq_zenz_scorer>] [--trace=1]
-//                  [--virtual_display=1]
 //
 // Writes <dir>/<scenario>/{result.log,result.json,<capture>.png,stderr.log}
 // (and, for a scenario that requires Zenz, scorer.log, and with --trace=1
@@ -138,6 +137,8 @@ bool g_trace = false;
 // --display=<id>: the virtual display the parent made for the editor's windows
 // (see MakeVirtualDisplay); 0 for none.
 CGDirectDisplayID g_display = 0;
+// Why this scenario's windows are not on that display (empty if they are).
+std::string g_off_display;
 
 void QaTrace(const std::string &line) {
   static FILE *const file = [] {
@@ -366,7 +367,7 @@ BOOL NeverKey(id, SEL) { return NO; }
 // panel of this process may become key, and any window that does is noted.
 // Only this test process is changed; the renderer's code is the product's.
 void KeepKeyboardAway() {
-  class_replaceMethod(NSPanel.class, @selector(canBecomeKeyWindow), (IMP)NeverKey, "c@:");
+  class_replaceMethod(NSPanel.class, @selector(canBecomeKeyWindow), (IMP)NeverKey, "B@:");
   [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification
                                                   object:nil
                                                    queue:nil
@@ -392,9 +393,10 @@ void Dispatch(NSEvent *e) {
   if (CGEventGetIntegerValueField(e.CGEvent, kCGEventSourceUserData) != kOwnKeyTag) {
     ++g_foreign_keys;
     // Where it came from, to tell a person's typing from what the system
-    // makes of this process's own keys.
+    // makes of this process's own keys. Not which key: it may be someone's
+    // password.
     CGEventRef c = e.CGEvent;
-    g_log << "  foreign key type=" << e.type << " code=" << e.keyCode
+    g_log << "  foreign key type=" << e.type
           << " pid=" << CGEventGetIntegerValueField(c, kCGEventSourceUnixProcessID)
           << " state=" << CGEventGetIntegerValueField(c, kCGEventSourceStateID)
           << " repeat=" << CGEventGetIntegerValueField(c, kCGKeyboardEventAutorepeat)
@@ -882,7 +884,9 @@ void Capture(const std::string &name) {
     return a.orderedIndex > b.orderedIndex;
   });
   box = NSInsetRect(box, -8, -8);
-  const CGFloat scale = NSScreen.mainScreen.backingScaleFactor ?: 2;
+  // At the scale of the screen the editor is on.
+  const CGFloat scale =
+      (g_host.screen ?: NSScreen.screens.firstObject).backingScaleFactor ?: 2;
   NSBitmapImageRep *canvas =
       [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr
                                               pixelsWide:(NSInteger)(NSWidth(box) * scale)
@@ -1126,6 +1130,7 @@ void WriteJson(const std::string &name, const std::string &status, const std::st
     @"reason" : NS(reason),
     @"keys_sent" : @(g_sent),
     @"keys_delivered" : @(g_delivered),
+    @"off_display" : NS(g_off_display),
     @"checks" : checks,
     @"pngs" : pngs,
   };
@@ -1136,19 +1141,23 @@ void WriteJson(const std::string &name, const std::string &status, const std::st
   [data writeToFile:NS((g_dir / "result.json").string()) atomically:YES];
 }
 
-// The screen of --display, if it is there and draws at the main screen's
-// scale (the screenshots are drawn at that scale; see Capture).
+// The screen of --display, if it is there and draws at the scale of the
+// screen with the menu bar (the one the parent copied). Otherwise nil, and
+// g_off_display says why; the parent reports it.
 NSScreen *VirtualScreen() {
-  if (!g_display) return nil;
+  if (!g_display) {
+    g_off_display = "no virtual display";
+    return nil;
+  }
   for (NSScreen *screen in NSScreen.screens) {
     if ([screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue] != g_display) continue;
-    if (screen.backingScaleFactor != NSScreen.mainScreen.backingScaleFactor) {
-      g_log << "the virtual display draws at another scale; using the main screen" << std::endl;
+    if (screen.backingScaleFactor != NSScreen.screens.firstObject.backingScaleFactor) {
+      g_off_display = "the virtual display draws at another scale";
       return nil;
     }
     return screen;
   }
-  g_log << "the virtual display " << g_display << " is gone; using the main screen" << std::endl;
+  g_off_display = "the virtual display is gone";
   return nil;
 }
 
@@ -1251,7 +1260,24 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   // Everything this process stores goes to the empty temporary profile.
   mozc::SystemUtil::SetUserProfileDirectory(profile.string());
   [NSApplication sharedApplication];
-  if (!g_manual) KeepKeyboardAway();
+  if (!g_manual) {
+    KeepKeyboardAway();
+    // Nobody sees the editor, so macOS could put it to sleep (App Nap) and
+    // stretch the waits the checks time. Held until the process ends.
+    static id<NSObject> awake = [NSProcessInfo.processInfo
+        beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical
+                          reason:@"LiveEditor scenario"];
+    (void)awake;
+    // Ends with the parent: without it the virtual display is gone and this
+    // scenario would go on on the person's screen.
+    static dispatch_source_t parent = dispatch_source_create(
+        DISPATCH_SOURCE_TYPE_PROC, getppid(), DISPATCH_PROC_EXIT, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(parent, ^{
+      _exit(3);
+    });
+    dispatch_resume(parent);
+    if (getppid() == 1) _exit(3);  // The parent was already gone.
+  }
   // A scenario's process may never be the active app: macOS can activate a
   // process it has just started, and then the keys typed in other apps come
   // here. --manual's is an ordinary app.
@@ -1320,6 +1346,7 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
     [g_host setFrameTopLeftPoint:NSMakePoint(NSMinX(visible) + 40, NSMaxY(visible) - 40)];
     g_log << "on the virtual display " << g_display << " " << RectText(screen.frame) << std::endl;
   } else {
+    g_log << g_off_display << "; on the screen with the menu bar" << std::endl;
     // In the top-right corner of the screen with the menu bar, out of the
     // way of the work on the Mac. The top leaves room under the composition
     // for the panel.
@@ -1405,8 +1432,6 @@ std::string Flag(int argc, char **argv, const std::string &name) {
   return "";
 }
 
-}  // namespace
-
 // Puts the virtual display diagonally off a corner of the main display,
 // touching it at that point only, where no other display is, so the pointer
 // can hardly cross into it. Only for as long as this process runs
@@ -1421,29 +1446,38 @@ void PlaceAtCorner(CGDirectDisplayID virtual_id, const CGDirectDisplayID *ids, u
       {CGRectGetMaxX(main), CGRectGetMinY(main) - own.size.height},  // top right
       {CGRectGetMinX(main) - own.size.width, CGRectGetMinY(main) - own.size.height},
   };
-  for (const CGPoint &origin : corners) {
-    const CGRect at = {origin, own.size};
-    bool free = true;
+  // Shares a stretch of edge (or more) with another display: the pointer
+  // could cross between them.
+  const auto touches_another = [&](const CGRect &r) {
     for (uint32_t i = 0; i < count; ++i) {
-      if (ids[i] != virtual_id && CGRectIntersectsRect(CGDisplayBounds(ids[i]), at)) free = false;
+      if (ids[i] == virtual_id) continue;
+      const CGRect other = CGDisplayBounds(ids[i]);
+      const CGRect wide = CGRectInset(r, -1, 0), tall = CGRectInset(r, 0, -1);
+      if (CGRectGetHeight(CGRectIntersection(wide, other)) > 0 ||
+          CGRectGetWidth(CGRectIntersection(tall, other)) > 0)
+        return true;
     }
-    if (!free) continue;
+    return false;
+  };
+  std::string note;
+  for (const CGPoint &origin : corners) {
+    if (touches_another({origin, own.size})) continue;
     CGDisplayConfigRef config;
-    if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess) return;
-    CGConfigureDisplayOrigin(config, virtual_id, static_cast<int32_t>(origin.x),
-                             static_cast<int32_t>(origin.y));
-    if (CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly) != kCGErrorSuccess) return;
+    if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess) {
+      note = "; could not arrange the displays";
+    } else {
+      CGConfigureDisplayOrigin(config, virtual_id, static_cast<int32_t>(origin.x),
+                               static_cast<int32_t>(origin.y));
+      if (CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly) != kCGErrorSuccess)
+        note = "; could not arrange the displays";
+    }
     break;
   }
   const CGRect placed = CGDisplayBounds(virtual_id);
-  // Off a corner: no shared stretch of edge with the main display, in either
-  // direction.
-  const bool corner =
-      (CGRectGetMinX(placed) >= CGRectGetMaxX(main) || CGRectGetMaxX(placed) <= CGRectGetMinX(main)) &&
-      (CGRectGetMinY(placed) >= CGRectGetMaxY(main) || CGRectGetMaxY(placed) <= CGRectGetMinY(main));
   std::cout << "(virtual display at " << placed.origin.x << "," << placed.origin.y << ", "
-            << (corner ? "off a corner of the main display" : "beside the main display") << ")"
-            << std::endl;
+            << (touches_another(placed) ? "beside another display: the pointer can reach it"
+                                        : "off a corner: the pointer cannot reach it")
+            << note << ")" << std::endl;
 }
 
 // Makes a display that is not shown anywhere, for the scenarios' windows, and
@@ -1506,6 +1540,8 @@ CGVirtualDisplay *MakeVirtualDisplay(std::string *why) {
   PlaceAtCorner(display.displayID, ids, count);
   return display;
 }
+
+}  // namespace
 
 int main(int argc, char **argv) {
   @autoreleasepool {
@@ -1600,18 +1636,26 @@ int main(int argc, char **argv) {
       return 2;
     }
 
-    // --virtual_display=1: the scenarios' windows go to a display of their
-    // own, which no one sees, for as long as this process runs.
-    // Static, so it lasts until the process ends.
+    std::vector<std::string> names;
+    for (NSDictionary *s in scenarios) {
+      if (wanted(s)) names.push_back(Str(s[@"name"]));
+    }
+    if (names.empty()) {
+      std::cerr << "no scenario matches --only=" << only << std::endl;
+      return 2;
+    }
+
+    // The scenarios' windows go to a display of their own, which no one
+    // sees, for as long as this process runs. Static, so it lasts until the
+    // process ends.
     static CGVirtualDisplay *virtual_display = nil;
-    if (!Flag(argc, argv, "virtual_display").empty()) {
+    {
       std::string why;
       virtual_display = MakeVirtualDisplay(&why);
       if (virtual_display) {
         g_display = virtual_display.displayID;
-        std::cout << "(windows on the virtual display " << g_display << ")" << std::endl;
       } else {
-        std::cout << "(" << why << "; windows on the main screen, behind other windows)"
+        std::cout << "(" << why << "; windows on the screen with the menu bar, behind other windows)"
                   << std::endl;
       }
     }
@@ -1641,9 +1685,10 @@ int main(int argc, char **argv) {
           [NSData dataWithContentsOfFile:NS((fs::path(out) / name / "result.json").string())];
       return json ? [NSJSONSerialization JSONObjectWithData:json options:0 error:nil] : nil;
     };
-    int failed = 0;
+    int failed = 0, off_display = 0;
     const auto report = [&](const std::string &name, NSTask *task, const std::string &note) {
       NSDictionary *result = read_result(name);
+      if ([result[@"off_display"] length]) ++off_display;
       const std::string status = result ? Str(result[@"status"]) : "FAIL";
       if (status == "FAIL") ++failed;
       std::cout << status << " " << name << note;
@@ -1658,10 +1703,6 @@ int main(int argc, char **argv) {
       std::cout << std::endl;
     };
 
-    std::vector<std::string> names;
-    for (NSDictionary *s in scenarios) {
-      if (wanted(s)) names.push_back(Str(s[@"name"]));
-    }
     const int count = static_cast<int>(names.size());
     if (jobs == 1) {
       for (const std::string &name : names) {
@@ -1708,10 +1749,9 @@ int main(int argc, char **argv) {
         report(name, task, "  (run again alone)");
       }
     }
-    if (count == 0) {
-      std::cerr << "no scenario matches --only=" << only << std::endl;
-      return 2;
-    }
+    if (g_display && off_display)
+      std::cout << "(" << off_display << " scenario(s) ran on the screen with the menu bar instead"
+                << " of the virtual display; see their result.log)" << std::endl;
     return failed ? 1 : 0;
   }
 }
