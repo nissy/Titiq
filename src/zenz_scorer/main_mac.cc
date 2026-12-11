@@ -95,13 +95,13 @@ int main() {
 
   const std::string executable_directory = GetExecutableDirectory();
   if (executable_directory.empty()) {
-    std::cerr << "[mozc-zenz-scorer] executable_path_unavailable\n";
+    std::cerr << "[mozcot-zenz-scorer] executable_path_unavailable\n";
     return 1;
   }
   const std::string socket_path = mozc::zenz::GetZenzUnixSocketPath();
   if (socket_path.empty()) {
     // Do not load the model when the user runtime root is invalid.
-    std::cerr << "[mozc-zenz-scorer] socket_path_unavailable\n";
+    std::cerr << "[mozcot-zenz-scorer] socket_path_unavailable\n";
     return 1;
   }
 
@@ -114,30 +114,30 @@ int main() {
   // Only the scorer that holds the lock loads the model: a second one started
   // at the same time ends here without loading it.
   if (!server.Lock(&error)) {
-    std::cerr << "[mozc-zenz-scorer] start failed: " << error << '\n';
+    std::cerr << "[mozcot-zenz-scorer] start failed: " << error << '\n';
     return 1;
   }
   // Loads the model before the socket appears. A model that cannot load is
   // tried again at a request (see CreateLlamaVerifyBackend).
   if (!verifier->Load(&error)) {
-    std::cerr << "[mozc-zenz-scorer] model load failed: " << error << '\n';
+    std::cerr << "[mozcot-zenz-scorer] model load failed: " << error << '\n';
   }
   if (!server.Start(&error)) {
-    std::cerr << "[mozc-zenz-scorer] start failed: " << error << '\n';
+    std::cerr << "[mozcot-zenz-scorer] start failed: " << error << '\n';
     return 1;
   }
   // The last failure the listener got over, logged once per run of it.
   std::string last_transient_error;
   while (g_shutdown_requested == 0) {
     if (!server.ServeOne(250, &error)) {
-      std::cerr << "[mozc-zenz-scorer] serve failed: " << error << '\n';
+      std::cerr << "[mozcot-zenz-scorer] serve failed: " << error << '\n';
       return 1;
     }
     if (!mozc::zenz_scorer::PosixZenzScorerServer::IsTransientListenerError(
             error)) {
       last_transient_error.clear();
     } else if (error != last_transient_error) {
-      std::cerr << "[mozc-zenz-scorer] serve continues after: " << error
+      std::cerr << "[mozcot-zenz-scorer] serve continues after: " << error
                 << '\n';
       last_transient_error = error;
     }

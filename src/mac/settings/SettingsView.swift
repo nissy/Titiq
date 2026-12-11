@@ -59,7 +59,7 @@ struct SettingsView: View {
     }
     private let confirmations: [String: (title: String, message: String?)] = [
         "reset": ("設定を初期値に戻しますか？ 個人辞書・学習データは保持されます。", nil),
-        "clearHistory": ("Mozc の変換学習を削除しますか？", """
+        "clearHistory": ("変換学習を削除しますか？", """
             入力履歴は保持されます。
 
             入力履歴を削除するには、「変換」の「全入力履歴を削除…」を選んでください。

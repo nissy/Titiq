@@ -83,8 +83,15 @@ def main():
 
   version = mozc_version.MozcVersion(options.version_file)
 
-  copyright_message = u'© %d Google Inc.' % _COPYRIGHT_YEAR
 
+  # Mozcot names its own authors and keeps Google's notice for the Mozc code
+  # (docs/about_branding.md).
+  if options.branding == 'GoogleJapaneseInput':
+    copyright_message = '© %d Google Inc.' % _COPYRIGHT_YEAR
+  else:
+    copyright_message = ('© %d Mozcot contributors. '
+                         'Portions © 2010-%d Google LLC.' %
+                         (_COPYRIGHT_YEAR, _COPYRIGHT_YEAR))
   if options.branding == 'GoogleJapaneseInput':
     # Do not alter Google's existing metadata.
     long_version = version.GetVersionString()

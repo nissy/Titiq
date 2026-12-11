@@ -156,7 +156,7 @@ calls the editor received are written to `out/<time>/manual/result.log`.
 
 Both checkers are built with `--define=MOZCOT_VERIFY_INSTANCE=1`. On macOS this
 moves every name they could share at run time with the installed IME: the
-profile and log folders (`MozcVerify`), the Zenz scorer socket
+profile and log folders (`MozcotVerify`), the Zenz scorer socket
 (`mozcot-verify-zenz`, or `mozcot-verify-zenz-<slot>` under `--jobs`, in the
 user's own temporary folder; the converter talks only to the scorer that
 live_editor_qa started, named by `MOZCOT_VERIFY_ZENZ_SCORER`) and the dictionary cost socket

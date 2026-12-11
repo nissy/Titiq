@@ -67,9 +67,8 @@ for _mozcot_path in "$_mozcot_app" "$_mozcot_uninstaller"; do
   fi
 done
 
-# A receipt is package metadata, NOT proof that its bundle was actually updated.
-# This is important for the historical skipped-component incident, when the
-# receipt had advanced to 100.7.7 but the app was still Mozc 3.33.6153.
+# A receipt is package metadata, NOT proof that its bundle was actually updated:
+# an installer can skip a component and still advance the receipt.
 _mozcot_receipt=''
 if _mozcot_receipt_info=$(/usr/sbin/pkgutil --pkg-info "$_mozcot_pkg_id" 2>/dev/null); then
   _mozcot_receipt=$(printf '%s\n' "$_mozcot_receipt_info" | /usr/bin/awk '
@@ -140,16 +139,6 @@ if [ -d "$_mozcot_uninstaller" ]; then
   _mozcot_uninstaller_executable=$(_mozcot_read_plist "$_mozcot_uninstaller_plist" CFBundleExecutable) || \
     _mozcot_fail 'cannot read uninstaller executable'
   [ "$_mozcot_uninstaller_executable" = 'Uninstall@@@MAC_PRODUCT_NAME@@@' ] || _mozcot_fail 'unexpected uninstaller executable name'
-fi
-
-# The original Mozc -> Mozcot numbering transition has a known, audited
-# predecessor. Do not accept arbitrary 3.x builds as if they were older.
-if [ "$_mozcot_current_short" = '3.33.6153' ] && \
-   { [ "$_mozcot_current_build" = '3.33.6153.101' ] || \
-     [ "$_mozcot_current_build" = '3.33.6153' ]; }; then
-  [ -n "$_mozcot_receipt" ] || _mozcot_fail 'legacy app without a recognized package receipt'
-  echo "Mozcot preinstall: ALLOW audited legacy Mozc 3.33.6153 migration to $_mozcot_target"
-  exit 0
 fi
 
 _mozcot_valid_pkg_version "$_mozcot_current_build" || \

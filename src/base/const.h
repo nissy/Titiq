@@ -44,13 +44,7 @@ inline constexpr char kProductNameInEnglish[] = MOZCOT_MAC_PRODUCT_NAME;
 #define kProductPrefix MOZCOT_MAC_PRODUCT_NAME
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
 
-#ifdef GOOGLE_JAPANESE_INPUT_BUILD
 inline constexpr char kVersionRewriterVersionPrefix[] = kProductPrefix "-";
-#else   // GOOGLE_JAPANESE_INPUT_BUILD
-// The version candidate of "ばーじょん" keeps its "Mozc-" for now: renaming
-// it is a change of what is shown, decided apart from the product names.
-inline constexpr char kVersionRewriterVersionPrefix[] = "Mozc-";
-#endif  // GOOGLE_JAPANESE_INPUT_BUILD
 
 // MOZCOT_VERIFY_INSTANCE (--define=MOZCOT_VERIFY_INSTANCE=1) is set only for
 // the pre-install checkers in tools/mozcot_verify.  On macOS the profile and
@@ -61,7 +55,7 @@ inline constexpr char kVersionRewriterVersionPrefix[] = "Mozc-";
 #ifdef GOOGLE_JAPANESE_INPUT_BUILD
 #error MOZCOT_VERIFY_INSTANCE is only for the OSS Mozcot build.
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
-#define kMacInstanceName "MozcVerify"
+#define kMacInstanceName MOZCOT_MAC_PRODUCT_NAME "Verify"
 #else  // __APPLE__ && MOZCOT_VERIFY_INSTANCE
 #define kMacInstanceName kProductPrefix
 #endif  // __APPLE__ && MOZCOT_VERIFY_INSTANCE
