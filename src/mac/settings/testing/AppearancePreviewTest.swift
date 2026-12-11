@@ -135,6 +135,27 @@ final class AppearancePreviewTest: XCTestCase {
         XCTAssertEqual(try picture(), all)
     }
 
+    /// A setting of the typing panel and what it shows while typing.
+    private struct Row {
+        let live, alone, history, results, correction, panel, list: Bool
+    }
+
+    // results: the conversion result among the suggestions (the
+    // dictionary suggestions with the results included).
+    private static let typingTable = [
+        Row(live: false, alone: false, history: false, results: false, correction: false, panel: false, list: false),
+        Row(live: false, alone: true, history: false, results: false, correction: false, panel: false, list: false),
+        Row(live: false, alone: true, history: false, results: false, correction: true, panel: false, list: false),
+        Row(live: false, alone: false, history: true, results: false, correction: false, panel: true, list: true),
+        Row(live: false, alone: false, history: false, results: true, correction: false, panel: true, list: true),
+        Row(live: true, alone: true, history: false, results: false, correction: false, panel: true, list: false),
+        Row(live: true, alone: false, history: false, results: false, correction: false, panel: false, list: false),
+        Row(live: true, alone: false, history: false, results: true, correction: false, panel: false, list: false),
+        Row(live: true, alone: false, history: true, results: false, correction: false, panel: true, list: true),
+        Row(live: true, alone: false, history: false, results: false, correction: true, panel: true, list: false),
+        Row(live: true, alone: false, history: true, results: true, correction: false, panel: true, list: true)
+    ]
+
     /// While typing, the example shows what the IME shows with these settings
     /// (CandidateController, ShowsPanelWhileTyping): the panel opens with the
     /// reading alone only with live conversion and when set so; otherwise
@@ -146,30 +167,19 @@ final class AppearancePreviewTest: XCTestCase {
                     "suggestions_size"]
         let saved = keys.map { store.values[$0] }
         defer { zip(keys, saved).forEach { store.set($0, $1 as Any) } }
-        // Panels and lists seen while typing, beside the one while choosing.
-        func typing() -> (panel: Bool, list: Bool) {
-            update()
-            return (visible("RubyView").count == 2, visible("CandidateView").count == 2)
-        }
-        struct Row {
-            let live, alone, history, results, correction, panel, list: Bool
-        }
-        // results: the conversion result among the suggestions (the
-        // dictionary suggestions with the results included).
-        let table = [
-            Row(live: false, alone: false, history: false, results: false, correction: false, panel: false, list: false),
-            Row(live: false, alone: true, history: false, results: false, correction: false, panel: false, list: false),
-            Row(live: false, alone: true, history: false, results: false, correction: true, panel: false, list: false),
-            Row(live: false, alone: false, history: true, results: false, correction: false, panel: true, list: true),
-            Row(live: false, alone: false, history: false, results: true, correction: false, panel: true, list: true),
-            Row(live: true, alone: true, history: false, results: false, correction: false, panel: true, list: false),
-            Row(live: true, alone: false, history: false, results: false, correction: false, panel: false, list: false),
-            Row(live: true, alone: false, history: false, results: true, correction: false, panel: false, list: false),
-            Row(live: true, alone: false, history: true, results: false, correction: false, panel: true, list: true),
-            Row(live: true, alone: false, history: false, results: false, correction: true, panel: true, list: false),
-            Row(live: true, alone: false, history: true, results: true, correction: false, panel: true, list: true),
-        ]
-        for row in table {
+        checkTypingTable()
+        checkTypingSuggestions()
+        try checkTypingNothing()
+    }
+
+    /// Panels and lists seen while typing, beside the one while choosing.
+    private func typing() -> (panel: Bool, list: Bool) {
+        update()
+        return (visible("RubyView").count == 2, visible("CandidateView").count == 2)
+    }
+
+    private func checkTypingTable() {
+        for row in Self.typingTable {
             store.set("use_live_conversion", row.live)
             store.set("show_reading_only_panel", row.alone)
             store.set("use_history_suggest", row.history)
@@ -180,7 +190,9 @@ final class AppearancePreviewTest: XCTestCase {
             XCTAssertEqual(shown.panel, row.panel, "panel: \(row)")
             XCTAssertEqual(shown.list, row.list, "list: \(row)")
         }
+    }
 
+    private func checkTypingSuggestions() {
         // The dictionary suggestions alone have no word for the whole phrase,
         // and the results alone are not offered.
         store.set("use_live_conversion", false)
@@ -202,7 +214,9 @@ final class AppearancePreviewTest: XCTestCase {
         }
         XCTAssertLessThan(height(1), height(2))
         XCTAssertEqual(height(2), height(9))
+    }
 
+    private func checkTypingNothing() throws {
         // Nothing while typing: the choosing example stays as it was.
         store.set("use_live_conversion", true)
         store.set("show_reading_only_panel", true)
