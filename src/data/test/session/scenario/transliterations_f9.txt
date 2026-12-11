@@ -1,0 +1,52 @@
+SET_CONFIG	session_keymap	MSIME
+SET_CONFIG	use_cascading_window	false
+
+# Enable IME
+SEND_KEY	ON
+
+# Letters and digits are half-width while composing. F9 turns them full-width
+# at the first press, as before: the kana transliterations of these letters
+# have the same values as the half-width ones and must not be taken for
+# full-width ones.
+RESET_CONTEXT
+SEND_KEYS	2026
+EXPECT_PREEDIT	2026
+SEND_KEY	F9
+EXPECT_PREEDIT	２０２６
+
+# e.g. m → ｍ → Ｍ → ｍ
+RESET_CONTEXT
+SEND_KEYS	m
+EXPECT_PREEDIT	m
+SEND_KEY	F9
+EXPECT_PREEDIT	ｍ
+SEND_KEY	F9
+EXPECT_PREEDIT	Ｍ
+SEND_KEY	F9
+EXPECT_PREEDIT	ｍ
+
+# e.g. M → Ｍ → ｍ → Ｍ
+RESET_CONTEXT
+SEND_KEYS	M
+EXPECT_PREEDIT	M
+SEND_KEY	F9
+EXPECT_PREEDIT	Ｍ
+SEND_KEY	F9
+EXPECT_PREEDIT	ｍ
+SEND_KEY	F9
+EXPECT_PREEDIT	Ｍ
+
+# The same in the cascading window.
+SET_CONFIG	use_cascading_window	true
+
+RESET_CONTEXT
+SEND_KEYS	2026
+SEND_KEY	F9
+EXPECT_PREEDIT	２０２６
+
+RESET_CONTEXT
+SEND_KEYS	m
+SEND_KEY	F9
+EXPECT_PREEDIT	ｍ
+SEND_KEY	F9
+EXPECT_PREEDIT	Ｍ

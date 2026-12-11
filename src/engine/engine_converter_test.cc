@@ -53,6 +53,7 @@
 #include "base/util.h"
 #include "composer/composer.h"
 #include "composer/table.h"
+#include "config/character_form_test_util.h"
 #include "converter/attribute.h"
 #include "converter/candidate.h"
 #include "converter/converter_mock.h"
@@ -1436,6 +1437,8 @@ TEST_F(EngineConverterTest, ConvertToTransliterationWithMultipleSegments) {
 }
 
 TEST_F(EngineConverterTest, ConvertToTransliterationWithoutCascadigWindow) {
+  // Written against upstream Mozc's full-width default for the alphabet.
+  const config::ScopedFullWidthAlphanumericRules full_width_alphanumeric;
   auto mock_converter = std::make_shared<MockConverter>();
   EngineConverter converter(mock_converter, request_, config_);
   {
@@ -2044,6 +2047,8 @@ TEST_F(EngineConverterTest, ConvertToHalfWidth2) {
 }
 
 TEST_F(EngineConverterTest, SwitchKanaTypeFromCompositionMode) {
+  // Written against upstream Mozc's full-width default for the alphabet.
+  const config::ScopedFullWidthAlphanumericRules full_width_alphanumeric;
   auto mock_converter = std::make_shared<MockConverter>();
   EngineConverter converter(mock_converter, request_, config_);
   composer_->InsertCharacterKeyAndPreedit("a", "あ");

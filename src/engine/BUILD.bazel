@@ -631,6 +631,7 @@ mozc_cc_test(
         "//base:util",
         "//composer",
         "//composer:table",
+        "//config:character_form_test_util",
         "//converter:attribute",
         "//converter:converter_mock",
         "//converter:inner_segment",

@@ -164,7 +164,7 @@ OK:	ここからさきは	ここから先は	Conversion Expected	ここから先
 OK:	あさひがでてきたので	朝日が出てきたので	Conversion Expected	朝日が出てきたので	2.26.4520
 OK:	ここでおわるはずがないのに	ここで終わるはずがないのに	Conversion Expected	ここで終わるはずがないのに	2.26.4520
 OK:	ここでかうから	ここで買うから	Conversion Expected	ここで買うから	2.30.5432
-OK:	5まんえんごえのしょうひん	５万円超えの商品	Conversion Expected	５万円超えの商品	2.26.4596
+FAILED:	5まんえんごえのしょうひん	5万円超えの商品	Conversion Expected	５万円超えの商品	3.33.6153
 OK:	せんぱいごえをめざす	先輩超えを目指す	Conversion Expected	先輩超えを目指す	2.26.4596
 OK:	あしきたぐん	葦北郡	Conversion Expected	葦北郡	3.33.6133
 OK:	たごうら	田子浦	Conversion Expected	田子浦	2.26.4596
@@ -178,7 +178,7 @@ FAILED:	おかあさんといっしょなので	おかあさんといっしょ�
 FAILED:	そのしごとはあとにしよう	その仕事はあとに使用	Conversion Match	しよう	2.29.5185
 OK:	がいこくめーかーのものはからだにあわない	外国メーカーのものは体に合わない	Conversion Expected	外国メーカーのものは体に合わない	2.30.5432
 OK:	よかったりする	良かったりする	Conversion Expected 2	良かったりする	2.26.4596
-OK:	1つめのはなしは	１つ目の話は	Conversion Expected	１つ目の話は	2.26.4596
+FAILED:	1つめのはなしは	1つ目の話は	Conversion Expected	１つ目の話は	3.33.6153
 OK:	えいえいじてん	英英辞典	Conversion Expected	英英辞典	2.26.4596
 FAILED:	ぱーせんとにかんさんすると	％に換算すると	Conversion Expected	パーセントに換算すると	2.26.4596
 FAILED:	あらいながらもこんごにきたい	洗いながらも今後に期待	Conversion Expected	荒いながらも今後に期待	2.26.4596
@@ -199,7 +199,7 @@ OK:	むびゅう	無謬	Conversion Expected	無謬	2.26.4695
 OK:	むびゅうせい	無謬性	Conversion Expected	無謬性	2.26.4695
 OK:	ごびゅう	誤謬	Conversion Expected	誤謬	2.26.4680
 OK:	しんせん	新鮮	Conversion Expected 9	深圳	2.28.4702
-OK:	ふたつ	２つ	Conversion Expected 9	不達	2.28.4730
+OK:	ふたつ	2つ	Conversion Expected 9	不達	3.33.6153
 OK:	からだき	空焚き	Conversion Expected 2	空焚き	2.28.4730
 OK:	ししゅう	刺繍	Conversion Expected 9	歯周	2.28.4750
 OK:	そうけつ	総穴	Conversion Expected 9	倉頡	2.30.5490
@@ -237,7 +237,7 @@ OK:	うらめん	裏面	Conversion Match	裏面	2.28.4880
 OK:	にだんかいうせつ	二段階右折	Conversion Expected	二段階右折	2.28.4830
 OK:	にだんかいにんしょう	二段階認証	Conversion Expected	二段階認証	2.28.4830
 OK:	ひともうけ	一儲け	Conversion Expected	一儲け	2.28.4880
-FAILED:	ひゃっきん	１００均	Conversion Expected	百均	3.33.6153
+FAILED:	ひゃっきん	100均	Conversion Expected	百均	3.33.6153
 OK:	あわのくに	阿波国	Conversion Expected 2	阿波国	2.30.5618
 OK:	うぜん	羽前	Conversion Expected 9	羽前	2.30.5520
 OK:	おきのくに	隠岐国	Conversion Expected	隠岐国	3.33.6153
@@ -247,7 +247,7 @@ OK:	りくおう	陸奥	Conversion Expected 9	陸奥	3.33.6153
 OK:	すげかえれば	すげ替えれば	Conversion Expected 2	挿げ替えれば	2.29.5268
 OK:	こうじょ	控除	Conversion Expected 19	扣除	2.28.5000
 OK:	りゅうこうごたいしょう	流行語大賞	Conversion Expected	流行語大賞	2.28.5000
-OK:	たんろくでんち	単６電池	Conversion Expected 2	単6電池	2.29.5268
+OK:	たんろくでんち	単6電池	Conversion Expected 2	単6電池	3.33.6153
 OK:	もうご	もう五	Conversion Expected 9	妄語	2.28.5029
 OK:	おんじゅ	飲酒	Conversion Expected 9	飲酒	3.33.6153
 OK:	ふもうご	不妄語	Conversion Expected 9	不妄語	2.28.5000
@@ -326,8 +326,8 @@ OK:	じゅうごふん	十五分	Conversion Expected 9	十五分	3.33.6153
 OK:	にじゅうごびょう	二十五秒	Conversion Expected 9	二十五秒	3.33.6153
 OK:	ごじゅうにち	五十日	Conversion Expected 9	五十日	2.32.5981
 OK:	じゅうはちねん	十八年	Conversion Expected 9	十八年	3.33.6153
-OK:	さんがつはつか	３月二十日	Conversion Expected 9	三月二十日	3.33.6153
-FAILED:	さんがつはつか	３月二十日	Conversion Expected 9	三月二〇日	3.33.6153
+OK:	さんがつはつか	3月二十日	Conversion Expected 9	三月二十日	3.33.6153
+FAILED:	さんがつはつか	3月二十日	Conversion Expected 9	三月二〇日	3.33.6153
 OK:	とりそこなって	取り損なって	Conversion Expected	取り損なって	3.33.6153
 OK:	ごかい	誤解	Conversion Expected 9	誤解	3.33.6089
 OK:	ごかいする	誤解する	Conversion Expected 2	誤解する	2.30.5432
@@ -450,10 +450,10 @@ OK:	とかさくせん	渡河作戦	Conversion Expected	渡河作戦	2.30.5544
 OK:	すみけし	墨消し	Conversion Expected	墨消し	2.30.5544
 OK:	いりなかえき	いりなか駅	Conversion Expected	いりなか駅	2.30.5544
 OK:	ごかんかんじ	互換漢字	Conversion Expected	互換漢字	2.30.5544
-FAILED:	CJKごかんかんじ	ＣＪＫ互換漢字	Conversion Expected	CJK互換漢字	2.30.5544
+OK:	CJKごかんかんじ	CJK互換漢字	Conversion Expected	CJK互換漢字	3.33.6153
 FAILED:	とうごうかんじ	統合感じ	Conversion Expected	統合漢字	3.33.6089
-FAILED:	CJKとうごうかんじ	ＣＪＫ統合漢字	Conversion Expected	CJK統合漢字	2.30.5544
-FAILED:	CJKごかんようもじ	ＣＪＫ互換用文字	Conversion Expected	CJK互換用文字	2.30.5544
+OK:	CJKとうごうかんじ	CJK統合漢字	Conversion Expected	CJK統合漢字	3.33.6153
+OK:	CJKごかんようもじ	CJK互換用文字	Conversion Expected	CJK互換用文字	3.33.6153
 OK:	こうきぶしゅ	康煕部首	Conversion Expected	康煕部首	2.30.5544
 OK:	ちゅうおんじぼ	注音字母	Conversion Expected	注音字母	2.30.5544
 OK:	ちゅうおん	中音	Conversion Expected 9	注音	2.30.5544

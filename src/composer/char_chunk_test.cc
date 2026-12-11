@@ -38,9 +38,10 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "composer/composition_input.h"
-#include "config/character_form_manager.h"
 #include "composer/table.h"
 #include "composer/transliterators.h"
+#include "config/character_form_manager.h"
+#include "config/character_form_test_util.h"
 #include "testing/gmock.h"
 #include "testing/gunit.h"
 
@@ -51,8 +52,12 @@ namespace {
 class CharacterFormManagerTestEnvironment : public ::testing::Environment {
  public:
   void SetUp() override {
-    ::mozc::config::CharacterFormManager::GetCharacterFormManager()
-        ->SetDefaultRule();
+    // Written against upstream Mozc's full-width default for the alphabet
+    // and digits.
+    ::mozc::config::CharacterFormManager* manager =
+        ::mozc::config::CharacterFormManager::GetCharacterFormManager();
+    manager->SetDefaultRule();
+    ::mozc::config::SetFullWidthAlphanumericRules(manager);
   }
 };
 

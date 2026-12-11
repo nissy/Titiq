@@ -46,6 +46,7 @@
 #include "composer/key_parser.h"
 #include "composer/table.h"
 #include "config/character_form_manager.h"
+#include "config/character_form_test_util.h"
 #include "config/config_handler.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -125,6 +126,8 @@ class ComposerTest : public testing::TestWithTempUserProfile {
     request_ = std::make_shared<Request>();
     composer_ = std::make_unique<Composer>(table_, request_, config_);
     CharacterFormManager::GetCharacterFormManager()->SetDefaultRule();
+    ::mozc::config::SetFullWidthAlphanumericRules(
+        CharacterFormManager::GetCharacterFormManager());
   }
 
   void TearDown() override {
@@ -2222,6 +2225,7 @@ TEST_F(ComposerTest, PreeditFormAfterCharacterTransform) {
   {
     composer_->Reset();
     manager->SetDefaultRule();
+    ::mozc::config::SetFullWidthAlphanumericRules(manager);
     manager->AddPreeditRule("1", Config::HALF_WIDTH);
     manager->AddPreeditRule(".,", Config::HALF_WIDTH);
     composer_->InsertCharacter("3.14");
@@ -2231,6 +2235,7 @@ TEST_F(ComposerTest, PreeditFormAfterCharacterTransform) {
   {
     composer_->Reset();
     manager->SetDefaultRule();
+    ::mozc::config::SetFullWidthAlphanumericRules(manager);
     manager->AddPreeditRule("1", Config::FULL_WIDTH);
     manager->AddPreeditRule(".,", Config::HALF_WIDTH);
     composer_->InsertCharacter("3.14");
@@ -2240,6 +2245,7 @@ TEST_F(ComposerTest, PreeditFormAfterCharacterTransform) {
   {
     composer_->Reset();
     manager->SetDefaultRule();
+    ::mozc::config::SetFullWidthAlphanumericRules(manager);
     manager->AddPreeditRule("1", Config::HALF_WIDTH);
     manager->AddPreeditRule(".,", Config::FULL_WIDTH);
     composer_->InsertCharacter("3.14");
@@ -2249,6 +2255,7 @@ TEST_F(ComposerTest, PreeditFormAfterCharacterTransform) {
   {
     composer_->Reset();
     manager->SetDefaultRule();
+    ::mozc::config::SetFullWidthAlphanumericRules(manager);
     manager->AddPreeditRule("1", Config::FULL_WIDTH);
     manager->AddPreeditRule(".,", Config::FULL_WIDTH);
     composer_->InsertCharacter("3.14");
@@ -2258,6 +2265,7 @@ TEST_F(ComposerTest, PreeditFormAfterCharacterTransform) {
   {
     composer_->Reset();
     manager->SetDefaultRule();
+    ::mozc::config::SetFullWidthAlphanumericRules(manager);
     composer_->InsertCharacter("-123");
     EXPECT_EQ(composer_->GetStringForPreedit(), "−１２３");
     EXPECT_EQ(composer_->GetRawString(), "-123");

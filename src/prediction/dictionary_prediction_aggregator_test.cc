@@ -52,6 +52,7 @@
 #include "composer/query.h"
 #include "composer/table.h"
 #include "config/character_form_manager.h"
+#include "config/character_form_test_util.h"
 #include "config/config_handler.h"
 #include "converter/attribute.h"
 #include "converter/inner_segment.h"
@@ -1841,6 +1842,9 @@ TEST_F(DictionaryPredictionAggregatorTest,
 
 TEST_F(DictionaryPredictionAggregatorTest,
        AggregateTypingCorrectionUpdatesInnerSegmentBoundary) {
+  // Written against upstream Mozc's full-width default for the digits, which
+  // learns the last form chosen.
+  const config::ScopedFullWidthAlphanumericRules full_width_alphanumeric;
   auto* manager = config::CharacterFormManager::GetCharacterFormManager();
   manager->SetCharacterForm("0", config::Config::FULL_WIDTH);
   auto mock = std::make_unique<engine::MockSupplementalModel>();
@@ -1898,7 +1902,7 @@ TEST_F(DictionaryPredictionAggregatorTest,
   const std::vector<Result> results =
       aggregator.AggregateTypingCorrectedResultsForMixedConversion(convreq);
   EXPECT_EQ(results.size(), 2);
-  EXPECT_EQ(results[1].value, "２５");  // default is full width.
+  EXPECT_EQ(results[1].value, "25");  // default is half width.
 }
 
 TEST_F(DictionaryPredictionAggregatorTest, ZeroQuerySuggestionAfterNumbers) {

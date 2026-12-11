@@ -4243,13 +4243,13 @@ TEST_F(SessionTest,
 
   ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
   ASSERT_EQ(session.context().composer().GetQueryForConversion(), "きょうはt");
-  ASSERT_EQ(session.context().composer().GetStringForPreedit(), "きょうはｔ");
+  ASSERT_EQ(session.context().composer().GetStringForPreedit(), "きょうはt");
   ASSERT_EQ(session.context().composer().GetPendingRomanDisplayLength(), 1);
 
   Segments live_segments;
   Segment* live_segment = live_segments.add_segment();
   live_segment->set_key("きょうはt");
-  AddCandidate("きょうはt", "今日はｔ", live_segment);
+  AddCandidate("きょうはt", "今日はt", live_segment);
 
   EXPECT_CALL(*converter, StartConversion(_, _))
       .Times(1)
@@ -4276,7 +4276,7 @@ TEST_F(SessionTest,
   }
 
   EXPECT_EQ(joined_key, "きょうはt");
-  EXPECT_EQ(joined_value, "今日はｔ");
+  EXPECT_EQ(joined_value, "今日はt");
 
   for (int i = 0; i + 1 < preedit.segment_size(); ++i) {
     EXPECT_FALSE(preedit.segment(i).is_pending_roman());
@@ -4285,7 +4285,7 @@ TEST_F(SessionTest,
   const commands::Preedit::Segment& pending =
       preedit.segment(preedit.segment_size() - 1);
   EXPECT_EQ(pending.key(), "t");
-  EXPECT_EQ(pending.value(), "ｔ");
+  EXPECT_EQ(pending.value(), "t");
   EXPECT_EQ(pending.value_length(), 1);
   EXPECT_TRUE(pending.is_pending_roman());
 }
@@ -4312,7 +4312,7 @@ TEST_F(SessionTest, ReadingCorrectionDoesNotOwnTheUnresolvedRomanTail) {
     Segments segments;
     auto* segment = segments.add_segment();
     segment->set_key("ふいんきt");
-    AddCandidate("ふいんきt", "雰囲気ｔ", segment);
+    AddCandidate("ふいんきt", "雰囲気t", segment);
     auto* candidate = segment->mutable_candidate(0);
     candidate->attributes |= converter::Attribute::SPELLING_CORRECTION;
     candidate->reading_correction =
@@ -4424,7 +4424,7 @@ TEST_F(SessionTest,
 
   ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
   ASSERT_EQ(session.context().composer().GetQueryForConversion(), "きょうはt");
-  ASSERT_EQ(session.context().composer().GetStringForPreedit(), "きょうはｔ");
+  ASSERT_EQ(session.context().composer().GetStringForPreedit(), "きょうはt");
   ASSERT_EQ(session.context().composer().GetPendingRomanDisplayLength(), 1);
 
   session_peer.live_conversion_key_() = "きょうは";
@@ -4449,7 +4449,7 @@ TEST_F(SessionTest,
   EXPECT_EQ(preedit.segment(0).value(), "今日は");
   EXPECT_FALSE(preedit.segment(0).is_pending_roman());
   EXPECT_EQ(preedit.segment(1).key(), "t");
-  EXPECT_EQ(preedit.segment(1).value(), "ｔ");
+  EXPECT_EQ(preedit.segment(1).value(), "t");
   EXPECT_TRUE(preedit.segment(1).is_pending_roman());
 
   std::string joined_key;
@@ -4459,7 +4459,7 @@ TEST_F(SessionTest,
     joined_value.append(current.value());
   }
   EXPECT_EQ(joined_key, session.context().composer().GetQueryForConversion());
-  EXPECT_EQ(joined_value, "今日はｔ");
+  EXPECT_EQ(joined_value, "今日はt");
 }
 
 TEST_F(SessionTest,
@@ -5000,20 +5000,20 @@ TEST_F(SessionTest,
   };
 
   constexpr TestCase kTestCases[] = {
-      {"ふん", "l", "ふんl", "ふんｌ"},
-      {"ふん", "lt", "ふんlt", "ふんｌｔ"},
-      {"ふんっ", "l", "ふんっl", "ふんっｌ"},
-      {"ふんっ", "lt", "ふんっlt", "ふんっｌｔ"},
-      {"ふんっっ", "l", "ふんっっl", "ふんっっｌ"},
-      {"ふんっっ", "lt", "ふんっっlt", "ふんっっｌｔ"},
-      {"ふむ", "l", "ふむl", "ふむｌ"},
-      {"ふむっ", "lt", "ふむっlt", "ふむっｌｔ"},
-      {"ほう", "lt", "ほうlt", "ほうｌｔ"},
-      {"ほうっ", "lt", "ほうっlt", "ほうっｌｔ"},
-      {"はっ", "p", "はっp", "はっｐ"},
-      {"ほっ", "t", "ほっt", "ほっｔ"},
-      {"ちっ", "p", "ちっp", "ちっｐ"},
-      {"あっ", "p", "あっp", "あっｐ"},
+      {"ふん", "l", "ふんl", "ふんl"},
+      {"ふん", "lt", "ふんlt", "ふんlt"},
+      {"ふんっ", "l", "ふんっl", "ふんっl"},
+      {"ふんっ", "lt", "ふんっlt", "ふんっlt"},
+      {"ふんっっ", "l", "ふんっっl", "ふんっっl"},
+      {"ふんっっ", "lt", "ふんっっlt", "ふんっっlt"},
+      {"ふむ", "l", "ふむl", "ふむl"},
+      {"ふむっ", "lt", "ふむっlt", "ふむっlt"},
+      {"ほう", "lt", "ほうlt", "ほうlt"},
+      {"ほうっ", "lt", "ほうっlt", "ほうっlt"},
+      {"はっ", "p", "はっp", "はっp"},
+      {"ほっ", "t", "ほっt", "ほっt"},
+      {"ちっ", "p", "ちっp", "ちっp"},
+      {"あっ", "p", "あっp", "あっp"},
   };
 
   for (const TestCase& test_case : kTestCases) {
@@ -5145,9 +5145,9 @@ TEST_F(SessionTest,
   };
 
   constexpr TestCase kTestCases[] = {
-      {"これやっ", "b", "これやっb", "これやっｂ"},
-      {"まじでなっ", "g", "まじでなっg", "まじでなっｇ"},
-      {"しっ", "r", "しっr", "しっｒ"},
+      {"これやっ", "b", "これやっb", "これやっb"},
+      {"まじでなっ", "g", "まじでなっg", "まじでなっg"},
+      {"しっ", "r", "しっr", "しっr"},
   };
 
   for (const TestCase& test_case : kTestCases) {
@@ -5788,7 +5788,7 @@ TEST_F(SessionTest, SendCommand) {
   InsertCharacterChars("k", &session, &command);
   SendCommand(commands::SessionCommand::SUBMIT, &session, &command);
   EXPECT_TRUE(command.output().consumed());
-  EXPECT_RESULT("ｋ", command);
+  EXPECT_RESULT("k", command);
   EXPECT_FALSE(command.output().has_preedit());
   EXPECT_FALSE(command.output().has_candidate_window());
 
@@ -6755,8 +6755,8 @@ TEST_F(SessionTest, TransliterationOfNegativeNumber) {
   commands::Command command;
   InsertCharacterChars("-255", &session, &command);
   // "－" (U+FF0D) is used as a minus sign in Windows.
-  EXPECT_TRUE(EnsureSingleSegment("−２５５", command) ||  // "−" is U+2212
-              EnsureSingleSegment("－２５５", command));  // "－" is U+FF0D
+  EXPECT_TRUE(EnsureSingleSegment("−255", command) ||  // "−" is U+2212
+              EnsureSingleSegment("－255", command));  // "－" is U+FF0D
 
   command.Clear();
   session.TranslateHalfASCII(&command);
@@ -8061,7 +8061,7 @@ TEST_F(SessionTest, RomajiInput) {
   commands::Command command;
   InsertCharacterChars("pan", &session, &command);
 
-  EXPECT_EQ(command.output().preedit().segment(0).value(), "ぱｎ");
+  EXPECT_EQ(command.output().preedit().segment(0).value(), "ぱn");
 
   command.Clear();
 
@@ -9477,11 +9477,11 @@ TEST_F(SessionTest, DCHECKFailureAfterUndo) {
 
   InsertCharacterChars("s", &session, &command);
   EXPECT_FALSE(command.output().has_result());
-  EXPECT_PREEDIT("あべｓ", command);
+  EXPECT_PREEDIT("あべs", command);
 
   InsertCharacterChars("h", &session, &command);
   EXPECT_FALSE(command.output().has_result());
-  EXPECT_PREEDIT("あべｓｈ", command);
+  EXPECT_PREEDIT("あべsh", command);
 
   InsertCharacterChars("i", &session, &command);
   EXPECT_FALSE(command.output().has_result());
@@ -9976,7 +9976,7 @@ TEST_F(SessionTest, ShortcutFromVK) {
   EXPECT_TRUE(SendKey("1", &session, &command));
   EXPECT_TRUE(command.output().consumed());
   EXPECT_RESULT("アイウエオ", command);
-  EXPECT_EQ(GetComposition(command), "１");
+  EXPECT_EQ(GetComposition(command), "1");
 }
 
 TEST_F(SessionTest, ExplicitNumpadBindingPrecedesNormalizedKey) {
@@ -10069,46 +10069,46 @@ TEST_F(SessionTest, NumpadKey) {
 
   EXPECT_TRUE(GetComposition(command).empty());
 
-  // "0" should be treated as full-width "０".
+  // "0" follows the digit form, half width by default.
   EXPECT_TRUE(TestSendKey("0", &session, &command));
   EXPECT_TRUE(SendKey("0", &session, &command));
 
-  EXPECT_SINGLE_SEGMENT_AND_KEY("０", "０", command);
+  EXPECT_SINGLE_SEGMENT_AND_KEY("0", "0", command);
 
   // In the Composition state, DIVIDE on the pre-edit should be treated as "/".
   EXPECT_TRUE(TestSendKey("Divide", &session, &command));
   EXPECT_TRUE(SendKey("Divide", &session, &command));
 
-  EXPECT_SINGLE_SEGMENT_AND_KEY("０/", "０/", command);
+  EXPECT_SINGLE_SEGMENT_AND_KEY("0/", "0/", command);
 
   // In the Composition state, "Numpad0" should be treated as half-width "0".
   EXPECT_TRUE(SendKey("Numpad0", &session, &command));
 
-  EXPECT_SINGLE_SEGMENT_AND_KEY("０/0", "０/0", command);
+  EXPECT_SINGLE_SEGMENT_AND_KEY("0/0", "0/0", command);
 
   // Separator should be treated as Enter.
   EXPECT_TRUE(TestSendKey("Separator", &session, &command));
   EXPECT_TRUE(SendKey("Separator", &session, &command));
 
   EXPECT_FALSE(command.output().has_preedit());
-  EXPECT_RESULT("０/0", command);
+  EXPECT_RESULT("0/0", command);
 
   // http://b/2097087
   EXPECT_TRUE(SendKey("0", &session, &command));
 
-  EXPECT_SINGLE_SEGMENT_AND_KEY("０", "０", command);
+  EXPECT_SINGLE_SEGMENT_AND_KEY("0", "0", command);
 
   EXPECT_TRUE(SendKey("Divide", &session, &command));
-  EXPECT_SINGLE_SEGMENT_AND_KEY("０/", "０/", command);
+  EXPECT_SINGLE_SEGMENT_AND_KEY("0/", "0/", command);
 
   EXPECT_TRUE(SendKey("Divide", &session, &command));
-  EXPECT_SINGLE_SEGMENT_AND_KEY("０//", "０//", command);
+  EXPECT_SINGLE_SEGMENT_AND_KEY("0//", "0//", command);
 
   EXPECT_TRUE(SendKey("Subtract", &session, &command));
   EXPECT_TRUE(SendKey("Subtract", &session, &command));
   EXPECT_TRUE(SendKey("Decimal", &session, &command));
   EXPECT_TRUE(SendKey("Decimal", &session, &command));
-  EXPECT_SINGLE_SEGMENT_AND_KEY("０//--..", "０//--..", command);
+  EXPECT_SINGLE_SEGMENT_AND_KEY("0//--..", "0//--..", command);
 }
 
 TEST_F(SessionTest, KanaSymbols) {
@@ -11540,13 +11540,13 @@ TEST_F(SessionTest, ToggleAlphanumericMode) {
     session.ToggleAlphanumericMode(&command);
     EXPECT_EQ(command.output().mode(), commands::HIRAGANA);
     InsertCharacterChars("n", &session, &command);  // on Hiragana mode
-    EXPECT_EQ(GetComposition(command), "ｎ");
+    EXPECT_EQ(GetComposition(command), "n");
 
     command.Clear();
     session.ToggleAlphanumericMode(&command);
     EXPECT_EQ(command.output().mode(), commands::HALF_ASCII);
     InsertCharacterChars("a", &session, &command);  // on Half ascii mode.
-    EXPECT_EQ(GetComposition(command), "ｎa");
+    EXPECT_EQ(GetComposition(command), "na");
   }
 
   {
@@ -15292,7 +15292,7 @@ TEST_F(SessionTest, AutoConversion) {
     // The last "." is a triggering key for auto conversion
     InsertCharacterChars("123.", &session, &command);
 
-    EXPECT_SINGLE_SEGMENT_AND_KEY("１２３．", "１２３．", command);
+    EXPECT_SINGLE_SEGMENT_AND_KEY("123．", "123．", command);
   }
 
   // Don't trigger auto conversion for the ".."
@@ -15317,7 +15317,7 @@ TEST_F(SessionTest, AutoConversion) {
     // The last "." is a triggering key for auto conversion
     InsertCharacterString("１２３。", "123.", &session, &command);
 
-    EXPECT_SINGLE_SEGMENT_AND_KEY("１２３．", "１２３．", command);
+    EXPECT_SINGLE_SEGMENT_AND_KEY("123．", "123．", command);
   }
 
   // Don't trigger auto conversion for "." only.
@@ -15656,7 +15656,7 @@ TEST_F(SessionTest, InputSpaceWithKatakanaMode) {
 
 TEST_F(SessionTest, AlphanumericOfSSH) {
   // This is a unittest against http://b/3199626
-  // 'ssh' (っｓｈ) + F10 should be 'ssh'.
+  // 'ssh' (っsh) + F10 should be 'ssh'.
 
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
@@ -15666,7 +15666,7 @@ TEST_F(SessionTest, AlphanumericOfSSH) {
 
   commands::Command command;
   InsertCharacterChars("ssh", &session, &command);
-  EXPECT_EQ(GetComposition(command), "っｓｈ");
+  EXPECT_EQ(GetComposition(command), "っsh");
 
   Segments segments;
   // Set a dummy segments for ConvertToHalfASCII.
@@ -17719,12 +17719,12 @@ TEST_F(SessionTest, CommitHead) {
   commands::Command command;
 
   InsertCharacterChars("moz", &session, &command);
-  EXPECT_EQ(GetComposition(command), "もｚ");
+  EXPECT_EQ(GetComposition(command), "もz");
   command.Clear();
   session.CommitHead(1, &command);
   EXPECT_EQ(command.output().result().type(), commands::Result::STRING);
   EXPECT_EQ(command.output().result().value(), "も");
-  EXPECT_EQ(GetComposition(command), "ｚ");
+  EXPECT_EQ(GetComposition(command), "z");
   InsertCharacterChars("u", &session, &command);
   EXPECT_EQ(GetComposition(command), "ず");
 }
@@ -18615,12 +18615,12 @@ TEST_F(SessionTest, DeleteHistory) {
   EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
       .WillRepeatedly(DoAll(SetArgPointee<2>(segments), Return(true)));
 
-  // Type "del". Preedit = "でｌ".
+  // Type "del". Preedit = "でl".
   commands::Command command;
   EXPECT_TRUE(SendKey("d", &session, &command));
   EXPECT_TRUE(SendKey("e", &session, &command));
   EXPECT_TRUE(SendKey("l", &session, &command));
-  EXPECT_PREEDIT("でｌ", command);
+  EXPECT_PREEDIT("でl", command);
 
   // Start prediction. Preedit = "DeleteHistory".
   command.Clear();
@@ -18640,7 +18640,7 @@ TEST_F(SessionTest, DeleteHistory) {
   EXPECT_CALL(*converter, AddSuppressionEntry(_, _)).Times(0);
   EXPECT_TRUE(SendKey("Ctrl Delete", &session, &command));
   EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
-  EXPECT_PREEDIT("でｌ", command);
+  EXPECT_PREEDIT("でl", command);
 }
 
 TEST_F(SessionTest, SuppressLastPredictionCandidate) {
@@ -18665,7 +18665,7 @@ TEST_F(SessionTest, SuppressLastPredictionCandidate) {
   EXPECT_TRUE(SendKey("d", &session, &command));
   EXPECT_TRUE(SendKey("e", &session, &command));
   EXPECT_TRUE(SendKey("l", &session, &command));
-  EXPECT_PREEDIT("でｌ", command);
+  EXPECT_PREEDIT("でl", command);
 
   command.Clear();
   ASSERT_TRUE(session.PredictAndConvert(&command));
@@ -18687,7 +18687,7 @@ TEST_F(SessionTest, SuppressLastPredictionCandidate) {
   ASSERT_TRUE(SendKey("Ctrl Delete", &session, &command));
   EXPECT_TRUE(command.output().consumed());
   EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
-  EXPECT_PREEDIT("でｌ", command);
+  EXPECT_PREEDIT("でl", command);
   EXPECT_FALSE(command.output().has_candidate_window());
   EXPECT_FALSE(command.output().has_result());
 }
@@ -22200,7 +22200,7 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       case Op::kInsertSpaceKey:
         return {fixed + " ", ""};
       case Op::kLetter:
-        return {fixed, "ｋ"};
+        return {fixed, "k"};
       // The list's commit: the fix, the first candidate.
       case Op::kSubmitCandidate:
         return {fixed, ""};
@@ -22361,7 +22361,7 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       case Op::kBackspace:
         return {"", "あいうえ"};
       case Op::kLetter:
-        return {"", mozc + "ｋ"};
+        return {"", mozc + "k"};
       default:
         return {"", mozc};
     }
@@ -22480,8 +22480,8 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
         if (!live) return {"", "あいうえお"};
         return {"", "あいうえ"};
       case Op::kLetter:
-        if (!live) return {fixed, "ｋ"};
-        return {"", on_screen + "ｋ", true};
+        if (!live) return {fixed, "k"};
+        return {"", on_screen + "k", true};
       // A click on a list that is not on screen: nothing changes.  (Space's
       // check is dropped; the list's commit gives no text.)
       case Op::kSubmitCandidate:

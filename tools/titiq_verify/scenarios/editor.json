@@ -902,5 +902,55 @@
       {"check": {"reading_dividers": "", "reading_focus": ""}, "label": "not divided while typing"},
       {"capture": "typing"}
     ]
+  },
+  {
+    "name": "halfwidth_digits",
+    "description": "Digits are half-width by default, while typing and converted: 2026ねん gives 2026年, with live conversion on and off. Without live conversion the full-width ２０２６ stays in the list.",
+    "config": {"suggest": false},
+    "variants": {
+      "live_on": {"live_conversion": true},
+      "live_off": {"live_conversion": false}
+    },
+    "steps": [
+      {"type": "2026"},
+      {"check": {"marked": "2026"}, "label": "the digits while typing"},
+      {"type": "nenn"},
+      {"capture": "typing"},
+      {"key": "Space"},
+      {"check": {"marked": "2026年"}, "label": "2026年"},
+      {"capture": "converted"},
+      {"key": "Enter"},
+      {"check": {"text": "2026年"}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "fullwidth_digits_in_the_list",
+    "description": "The full-width ２０２６ is still offered: the second Space chooses it without live conversion.",
+    "config": {"live_conversion": false, "suggest": false},
+    "steps": [
+      {"type": "2026nenn"},
+      {"key": "Space"},
+      {"key": "Space"},
+      {"check": {"focused": "２０２６", "marked": "２０２６年", "list": true}, "label": "the second candidate is full-width"},
+      {"capture": "fullwidth"},
+      {"key": "Enter"},
+      {"check": {"text": "２０２６年"}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "halfwidth_shift_letters",
+    "description": "A word started with Shift is half-width: Shift+w then indows gives Windows, with live conversion on and off.",
+    "variants": {
+      "live_on": {"live_conversion": true},
+      "live_off": {"live_conversion": false}
+    },
+    "steps": [
+      {"key": "Shift+w"},
+      {"type": "indows"},
+      {"check": {"marked": "Windows"}, "label": "typed half-width"},
+      {"capture": "typing"},
+      {"key": "Enter"},
+      {"check": {"text": "Windows"}, "label": "committed"}
+    ]
   }
 ]

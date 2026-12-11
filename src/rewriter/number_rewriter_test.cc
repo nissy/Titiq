@@ -44,6 +44,8 @@
 #include "base/number_util.h"
 #include "base/strings/assign.h"
 #include "config/character_form_manager.h"
+#include "config/character_form_test_util.h"
+#include "config/config_handler.h"
 #include "converter/attribute.h"
 #include "converter/candidate.h"
 #include "converter/inner_segment.h"
@@ -1900,6 +1902,14 @@ TEST_F(NumberRewriterTest, RewriteMultipleTimes) {
   EXPECT_EQ(seg->candidate(10).value, "0b1100");
 }
 TEST_F(NumberRewriterTest, RememberNumberStyleForCompoundAndKanjiNumbers) {
+  // Written against upstream Mozc's full-width default for the digits, which
+  // learns the last form chosen.
+  const config::ScopedFullWidthAlphanumericRules full_width_alphanumeric;
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config::SetFullWidthAlphanumericRules(&config);
+  const ConversionRequest request =
+      ConversionRequestBuilder().SetConfig(config).Build();
   std::unique_ptr<NumberRewriter> rewriter(CreateNumberRewriter());
   auto* manager = config::CharacterFormManager::GetCharacterFormManager();
   manager->ClearHistory();
@@ -1918,7 +1928,7 @@ TEST_F(NumberRewriterTest, RememberNumberStyleForCompoundAndKanjiNumbers) {
   cand->rid = pos_matcher_.GetNumberId();
   cand->style = NumberUtil::NumberString::DEFAULT_STYLE;
 
-  rewriter->Finish(default_request_, segments);
+  rewriter->Finish(request, segments);
   {
     const auto stored = manager->GetLastNumberStyle();
     ASSERT_TRUE(stored.has_value());
@@ -1933,7 +1943,7 @@ TEST_F(NumberRewriterTest, RememberNumberStyleForCompoundAndKanjiNumbers) {
   cand->content_key = "2か";
   cand->value = "2日";
   cand->content_value = "2日";
-  rewriter->Finish(default_request_, segments);
+  rewriter->Finish(request, segments);
   {
     const auto stored = manager->GetLastNumberStyle();
     ASSERT_TRUE(stored.has_value());
@@ -1947,7 +1957,7 @@ TEST_F(NumberRewriterTest, RememberNumberStyleForCompoundAndKanjiNumbers) {
   cand->content_key = "に";
   cand->value = "二";
   cand->content_value = "二";
-  rewriter->Finish(default_request_, segments);
+  rewriter->Finish(request, segments);
   {
     const auto stored = manager->GetLastNumberStyle();
     ASSERT_TRUE(stored.has_value());
@@ -1963,7 +1973,7 @@ TEST_F(NumberRewriterTest, RememberNumberStyleForCompoundAndKanjiNumbers) {
   cand->value = "二";
   cand->content_value = "二";
   cand->style = NumberUtil::NumberString::NUMBER_KANJI;
-  rewriter->Finish(default_request_, segments);
+  rewriter->Finish(request, segments);
   {
     const auto stored = manager->GetLastNumberStyle();
     ASSERT_TRUE(stored.has_value());
@@ -1979,7 +1989,7 @@ TEST_F(NumberRewriterTest, RememberNumberStyleForCompoundAndKanjiNumbers) {
   cand->value = "1万";
   cand->content_value = "1万";
   cand->style = NumberUtil::NumberString::NUMBER_ARABIC_AND_KANJI_HALFWIDTH;
-  rewriter->Finish(default_request_, segments);
+  rewriter->Finish(request, segments);
   {
     const auto stored = manager->GetLastNumberStyle();
     ASSERT_TRUE(stored.has_value());
@@ -2003,7 +2013,7 @@ TEST_F(NumberRewriterTest, RememberNumberStyleForCompoundAndKanjiNumbers) {
   suffix_cand->content_value = "123";
   suffix_cand->lid = pos_matcher_.GetNumberId();
   suffix_cand->rid = pos_matcher_.GetNumberId();
-  EXPECT_TRUE(rewriter->Rewrite(default_request_, &suffix_segments));
+  EXPECT_TRUE(rewriter->Rewrite(request, &suffix_segments));
   EXPECT_EQ(suffix_seg->candidate(0).value, "１２３から");
 }
 
@@ -2037,6 +2047,13 @@ TEST_F(NumberRewriterTest, NonArabicNumberStylePreservesDigitWidth) {
 }
 
 TEST_F(NumberRewriterTest, RerankShortNumbersAfterSeparatedOrArabicKanjiStyle) {
+  // Written against upstream Mozc's full-width default for the digits.
+  const config::ScopedFullWidthAlphanumericRules full_width_alphanumeric;
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config::SetFullWidthAlphanumericRules(&config);
+  const ConversionRequest request =
+      ConversionRequestBuilder().SetConfig(config).Build();
   std::unique_ptr<NumberRewriter> rewriter(CreateNumberRewriter());
   auto* manager = config::CharacterFormManager::GetCharacterFormManager();
   manager->ClearHistory();
@@ -2055,14 +2072,14 @@ TEST_F(NumberRewriterTest, RerankShortNumbersAfterSeparatedOrArabicKanjiStyle) {
     cand->lid = pos_matcher_.GetNumberId();
     cand->rid = pos_matcher_.GetNumberId();
     cand->style = NumberUtil::NumberString::NUMBER_SEPARATED_ARABIC_FULLWIDTH;
-    rewriter->Finish(default_request_, segments);
+    rewriter->Finish(request, segments);
   }
 
   // Next 3-digit number ("123") has no comma-separated candidate; it should
   // fall back to full-width DEFAULT_STYLE ("１２３").
   {
     Segments segments = PrepareNumberSegments("123", "123", 0, pos_matcher_);
-    EXPECT_TRUE(rewriter->Rewrite(default_request_, &segments));
+    EXPECT_TRUE(rewriter->Rewrite(request, &segments));
     EXPECT_EQ(segments.conversion_segment(0).candidate(0).value, "１２３");
   }
 
@@ -2080,14 +2097,14 @@ TEST_F(NumberRewriterTest, RerankShortNumbersAfterSeparatedOrArabicKanjiStyle) {
     cand->lid = pos_matcher_.GetNumberId();
     cand->rid = pos_matcher_.GetNumberId();
     cand->style = NumberUtil::NumberString::NUMBER_SEPARATED_ARABIC_HALFWIDTH;
-    rewriter->Finish(default_request_, segments);
+    rewriter->Finish(request, segments);
   }
 
   // Next 3-digit number ("123") should fall back to half-width DEFAULT_STYLE
   // ("123").
   {
     Segments segments = PrepareNumberSegments("123", "123", 0, pos_matcher_);
-    EXPECT_TRUE(rewriter->Rewrite(default_request_, &segments));
+    EXPECT_TRUE(rewriter->Rewrite(request, &segments));
     EXPECT_EQ(segments.conversion_segment(0).candidate(0).value, "123");
   }
 
@@ -2105,14 +2122,14 @@ TEST_F(NumberRewriterTest, RerankShortNumbersAfterSeparatedOrArabicKanjiStyle) {
     cand->lid = pos_matcher_.GetNumberId();
     cand->rid = pos_matcher_.GetNumberId();
     cand->style = NumberUtil::NumberString::NUMBER_ARABIC_AND_KANJI_FULLWIDTH;
-    rewriter->Finish(default_request_, segments);
+    rewriter->Finish(request, segments);
   }
 
   // Next 3-digit number ("123") should fall back to full-width DEFAULT_STYLE
   // ("１２３").
   {
     Segments segments = PrepareNumberSegments("123", "123", 0, pos_matcher_);
-    EXPECT_TRUE(rewriter->Rewrite(default_request_, &segments));
+    EXPECT_TRUE(rewriter->Rewrite(request, &segments));
     EXPECT_EQ(segments.conversion_segment(0).candidate(0).value, "１２３");
   }
 
@@ -2130,14 +2147,14 @@ TEST_F(NumberRewriterTest, RerankShortNumbersAfterSeparatedOrArabicKanjiStyle) {
     cand->lid = pos_matcher_.GetNumberId();
     cand->rid = pos_matcher_.GetNumberId();
     cand->style = NumberUtil::NumberString::NUMBER_ARABIC_AND_KANJI_HALFWIDTH;
-    rewriter->Finish(default_request_, segments);
+    rewriter->Finish(request, segments);
   }
 
   // Next 3-digit number ("123") should fall back to half-width DEFAULT_STYLE
   // ("123").
   {
     Segments segments = PrepareNumberSegments("123", "123", 0, pos_matcher_);
-    EXPECT_TRUE(rewriter->Rewrite(default_request_, &segments));
+    EXPECT_TRUE(rewriter->Rewrite(request, &segments));
     EXPECT_EQ(segments.conversion_segment(0).candidate(0).value, "123");
   }
 
@@ -2155,7 +2172,7 @@ TEST_F(NumberRewriterTest, RerankShortNumbersAfterSeparatedOrArabicKanjiStyle) {
     cand->lid = pos_matcher_.GetNumberId();
     cand->rid = pos_matcher_.GetNumberId();
     cand->style = NumberUtil::NumberString::NUMBER_CIRCLED;
-    rewriter->Finish(default_request_, segments);
+    rewriter->Finish(request, segments);
   }
 
   // Next 3-digit number ("100") has no circled candidate; RerankCandidates
@@ -2163,7 +2180,7 @@ TEST_F(NumberRewriterTest, RerankShortNumbersAfterSeparatedOrArabicKanjiStyle) {
   // VariantsRewriter can normalize its character form.
   {
     Segments segments = PrepareNumberSegments("100", "100", 0, pos_matcher_);
-    EXPECT_TRUE(rewriter->Rewrite(default_request_, &segments));
+    EXPECT_TRUE(rewriter->Rewrite(request, &segments));
     EXPECT_FALSE(segments.conversion_segment(0).candidate(0).attributes &
                  converter::Attribute::NO_VARIANTS_EXPANSION);
   }
