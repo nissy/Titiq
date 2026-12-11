@@ -52,6 +52,22 @@
     ]
   },
   {
+    "name": "segment_move_then_space",
+    "description": "Live conversion: \u2192 moves to the next segment with the text unchanged and no list; the first Space opens that segment's list with the text on screen chosen, the next one moves to the second.",
+    "config": {"live_conversion": true, "suggest": true},
+    "steps": [
+      {"type": "toukyoutofutyuusikoremasa"},
+      {"key": "Right"},
+      {"check": {"marked": "東京都府中市是政", "reading_focus": "ふちゅうしこれまさ"}, "label": "\u2192: the next segment"},
+      {"key": "Space"},
+      {"check": {"focused": "府中市是政", "marked": "東京都府中市是政", "reading_focus": "ふちゅうしこれまさ", "list": true}, "label": "Space opens the list with the text on screen chosen"},
+      {"capture": "moved_then_space"},
+      {"key": "Space"},
+      {"check": {"focused": "ふちゅうしこれまさ", "marked": "東京都ふちゅうしこれまさ"}, "label": "next candidate of that segment"},
+      {"key": "Escape", "repeat": 3}
+    ]
+  },
+  {
     "name": "space_with_live_conversion_off",
     "description": "Live conversion off, as before: the first Space converts the kana (the first candidate), the second opens the list on the second; \u2193 then goes on to the next.",
     "config": {"live_conversion": false, "suggest": false},

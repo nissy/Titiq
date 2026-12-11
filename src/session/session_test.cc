@@ -24045,6 +24045,105 @@ TEST_F(SentenceEndLearningTest, SpaceAndDownChooseByState) {
   config_.set_use_dictionary_suggest(true);
 }
 
+// State × key: Space and ↓ on a segment that ← → (or Home, End) moved to,
+// Shift+← → resized, or that Ctrl+↓ (the first segment committed) left,
+// in a conversion that live conversion started.  The text shown there was
+// never chosen, as while typing: the first Space or ↓ opens its list with
+// it chosen, and moves nothing.
+//
+//   state                                 key        chosen        text
+//   live on, moved to a segment, no list  Space, ↓   the shown     unchanged
+//   same, after Space opened the list     ← →        (list closes)  unchanged
+//   then                                  Space, ↓   the shown     unchanged
+//   list opened there                     Space, ↓   the next      the next
+//   live on, Shift+← → resized a segment  Space, ↓   the shown     unchanged
+//   live on, Ctrl+↓ committed the first   Space      the shown     unchanged
+//   live off, converted, moved            Space      the next      the next
+//   ↑, Shift+Space, F6 to F10             -          unchanged by this
+TEST_F(SentenceEndLearningTest, SegmentMoveThenSpaceKeepsShown) {
+  const auto focused = [&]() -> int {
+    if (!command_.output().has_candidate_window() ||
+        !command_.output().candidate_window().has_focused_index()) {
+      return -1;
+    }
+    return command_.output().candidate_window().focused_index();
+  };
+  const auto start = [&](Session& session, const config::Config::SessionKeymap
+                                               keymap) {
+    config_.set_session_keymap(keymap);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config_));
+    Start(session, "toukyoutofutyuusikoremasa");
+  };
+  struct Keys {
+    config::Config::SessionKeymap keymap;
+    absl::string_view next;  // Space or ↓, the next candidate
+  };
+  for (const Keys keys : {Keys{config::Config::MSIME, "Space"},
+                          Keys{config::Config::MACOS, "Space"},
+                          Keys{config::Config::MACOS, "Down"}}) {
+    config_.set_use_live_conversion(true);
+    for (const absl::string_view move :
+         {"Right", "Left", "Home", "End", "Shift Right", "Shift Left",
+          "Ctrl Down"}) {
+      // Ctrl+↓ commits the first segment on MS-IME's keymap only.
+      if (move == "Ctrl Down" && keys.keymap != config::Config::MSIME) {
+        continue;
+      }
+      SCOPED_TRACE(absl::StrCat("live keymap=", keys.keymap, " move=", move,
+                                " next=", keys.next));
+      Session session(*engine_);
+      start(session, keys.keymap);
+      ASSERT_TRUE(command_.output().live_conversion());
+      ASSERT_TRUE(SendKey(move, &session, &command_));
+      ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
+      EXPECT_FALSE(command_.output().has_candidate_window() &&
+                   command_.output().candidate_window().has_focused_index());
+      // What the key showed: a resized segment shows its first candidate.
+      const std::string shown = GetComposition(command_);
+      ASSERT_TRUE(SendKey(keys.next, &session, &command_));
+      ASSERT_TRUE(command_.output().has_candidate_window());
+      EXPECT_EQ(command_.output().candidate_window().category(),
+                commands::CONVERSION);
+      EXPECT_EQ(focused(), 0);
+      EXPECT_EQ(GetComposition(command_), shown);
+      // The list open: the next one goes down it.
+      ASSERT_TRUE(SendKey(keys.next, &session, &command_));
+      EXPECT_EQ(focused(), 1);
+      EXPECT_NE(GetComposition(command_), shown);
+    }
+    {
+      // Space opened the list; → closes it on the next segment: as above.
+      SCOPED_TRACE(absl::StrCat("live keymap=", keys.keymap,
+                                " opened then moved next=", keys.next));
+      Session session(*engine_);
+      start(session, keys.keymap);
+      const std::string shown = GetComposition(command_);
+      ASSERT_TRUE(SendKey(keys.next, &session, &command_));
+      ASSERT_EQ(focused(), 0);
+      ASSERT_TRUE(SendKey("Right", &session, &command_));
+      ASSERT_EQ(GetComposition(command_), shown);
+      ASSERT_TRUE(SendKey(keys.next, &session, &command_));
+      EXPECT_EQ(focused(), 0);
+      EXPECT_EQ(GetComposition(command_), shown);
+      ASSERT_TRUE(SendKey(keys.next, &session, &command_));
+      EXPECT_EQ(focused(), 1);
+    }
+    if (keys.next == "Space") {
+      // Live conversion off: as Mozc, the Space after the move goes on.
+      SCOPED_TRACE(absl::StrCat("off keymap=", keys.keymap));
+      config_.set_use_live_conversion(false);
+      Session session(*engine_);
+      start(session, keys.keymap);
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      ASSERT_TRUE(SendKey("Right", &session, &command_));
+      const std::string converted = GetComposition(command_);
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      EXPECT_EQ(focused(), 1);
+      EXPECT_NE(GetComposition(command_), converted);
+    }
+  }
+}
+
 // A text learned before sentences were learned one at a time, going on past
 // the end of one, is not offered.  The learned data is kept as it is.
 TEST_F(SentenceEndLearningTest, BrokenLearnedTextIsNotOffered) {
