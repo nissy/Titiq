@@ -32,13 +32,15 @@ NSColor *CorrectionBandColor(NSColor *background);
 // |background|: the blue of the selected candidate.
 NSColor *CorrectedBandColor(NSColor *background);
 // Draws the rounded bands that kReadingFocusAttributeName and
-// kReadingCorrectionAttributeName ask for behind |text| drawn in |rect|.
+// kReadingCorrectionAttributeName ask for behind |text| drawn in |rect|, and
+// the lines kReadingDividerAttributeName asks for.
 void DrawReadingBands(NSAttributedString *text, NSRect rect);
 RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
                                     const RendererStyleHandler::RubyWindowStyle &appearance,
                                     bool vertical, int maximum_width, int maximum_height,
                                     const std::vector<NSRange> &highlights = {},
-                                    NSRange focus = NSMakeRange(NSNotFound, 0));
+                                    NSRange focus = NSMakeRange(NSNotFound, 0),
+                                    const std::vector<NSUInteger> &boundaries = {});
 
 // The input panel is a ruby view in panel mode. After LayoutRubyContent:
 // SetRubyPanel puts |detail| (the line that names a correction, may be nil)

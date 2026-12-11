@@ -317,5 +317,80 @@ TEST(LiveReadingTest, ShowsCorrectionKeptByZenz) {
   EXPECT_TRUE(NSEqualRanges(reading.highlights[0], NSMakeRange(3, 2)));
   EXPECT_EQ(ActiveLiveCorrection(output), word);
 }
+// A composition of segments, the one at |highlight| being converted (-1: none).
+commands::Output Segments(const std::vector<std::string>& keys, int highlight) {
+  commands::Output output;
+  for (size_t i = 0; i < keys.size(); ++i) {
+    auto* segment = output.mutable_preedit()->add_segment();
+    segment->set_key(keys[i]);
+    segment->set_value(keys[i]);
+    segment->set_annotation(static_cast<int>(i) == highlight
+                                ? commands::Preedit::Segment::HIGHLIGHT
+                                : commands::Preedit::Segment::UNDERLINE);
+  }
+  return output;
+}
+
+TEST(LiveReadingTest, ConversionReadingDividesItsSegments) {
+  // ことし|はじめての|こうかいは: the middle one is being converted.
+  LiveReading reading = BuildConversionReading(Segments({"ことし", "はじめての", "こうかいは"}, 1));
+  EXPECT_EQ(reading.text, "ことしはじめてのこうかいは");
+  EXPECT_TRUE(NSEqualRanges(reading.focus, NSMakeRange(3, 5)));
+  EXPECT_EQ(reading.boundaries, (std::vector<NSUInteger>{3, 8}));
+  // Counted in UTF-16 units, as the ruby text is.
+  reading = BuildConversionReading(Segments({"𠮷の", "ひと"}, 0));
+  EXPECT_TRUE(NSEqualRanges(reading.focus, NSMakeRange(0, 3)));
+  EXPECT_EQ(reading.boundaries, (std::vector<NSUInteger>{3}));
+  // One segment, or none being converted: one piece, as without the band.
+  reading = BuildConversionReading(Segments({"はじめての"}, 0));
+  EXPECT_EQ(reading.focus.location, NSNotFound);
+  EXPECT_TRUE(reading.boundaries.empty());
+  reading = BuildConversionReading(Segments({"ことし", "はじめての"}, -1));
+  EXPECT_EQ(reading.focus.location, NSNotFound);
+  EXPECT_TRUE(reading.boundaries.empty());
+}
+
+TEST(LiveReadingTest, RubyLeavesAGapWithALineBeforeEachSegment) {
+  [NSApplication sharedApplication];
+  NSView* ruby = CreateRubyView();
+  RendererStyleHandler::RubyWindowStyle style;
+  const std::string reading = "ことしはじめてのこうかいは";
+  LayoutRubyContent(ruby, reading, style, false, 0, 0);
+  const CGFloat plain = [[ruby valueForKey:@"text_"] size].width;
+  LayoutRubyContent(ruby, reading, style, false, 0, 0, {}, NSMakeRange(3, 5), {3, 8});
+  NSAttributedString* text = [ruby valueForKey:@"text_"];
+  __block std::vector<NSUInteger> lines;
+  [text enumerateAttribute:kReadingDividerAttributeName
+                   inRange:NSMakeRange(0, text.length)
+                   options:0
+                usingBlock:^(id color, NSRange range, BOOL*) {
+                  if (color) lines.push_back(range.location);
+                }];
+  EXPECT_EQ(lines, (std::vector<NSUInteger>{3, 8}));
+  // The gap is after the last kana of the segment before, and only there.
+  NSRange range;
+  NSNumber* gap = [text attribute:NSKernAttributeName atIndex:2 effectiveRange:&range];
+  ASSERT_NE(gap, nil);
+  EXPECT_TRUE(NSEqualRanges(range, NSMakeRange(2, 1)));
+  EXPECT_GT(gap.doubleValue, 0);
+  EXPECT_EQ([text attribute:NSKernAttributeName atIndex:3 effectiveRange:nullptr], nil);
+  EXPECT_NEAR([text size].width, plain + 2 * gap.doubleValue, 0.5);
+  // The band of the segment being converted keeps its place.
+  EXPECT_TRUE([text attribute:kReadingFocusAttributeName
+                       atIndex:3
+         longestEffectiveRange:&range
+                       inRange:NSMakeRange(0, text.length)]);
+  EXPECT_TRUE(NSEqualRanges(range, NSMakeRange(3, 5)));
+
+  // Vertical ruby is another window: no gap and no line.
+  LayoutRubyContent(ruby, reading, style, true, 0, 0, {}, NSMakeRange(3, 5), {3, 8});
+  text = [ruby valueForKey:@"text_"];
+  for (NSString* name in @[ kReadingDividerAttributeName, NSKernAttributeName ]) {
+    [text enumerateAttribute:name
+                     inRange:NSMakeRange(0, text.length)
+                     options:0
+                  usingBlock:^(id value, NSRange, BOOL*) { EXPECT_EQ(value, nil); }];
+  }
+}
 }  // namespace
 }  // namespace mozc::renderer::mac

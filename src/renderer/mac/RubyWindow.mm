@@ -428,15 +428,42 @@ constexpr CGFloat kDimmedReadingAlpha = 0.55;
 // rounded like the selected candidate. The text itself does not move.
 constexpr CGFloat kReadingFocusInset = 3.0;
 constexpr CGFloat kReadingFocusRadius = 5.0;
+// The lines between the segments of the reading being converted: the gap
+// before a segment (in ems of the reading), the line in it and its ink.
+constexpr CGFloat kReadingDividerGap = 0.75;
+constexpr CGFloat kReadingDividerWidth = 1.0;
+constexpr CGFloat kReadingDividerHeight = 0.6;
+constexpr CGFloat kReadingDividerAlpha = 0.3;
 
 // The bands behind the reading of the segment being converted
 // (kReadingFocusAttributeName) and behind the corrected kana
-// (kReadingCorrectionAttributeName). The reading is one line here; when it
-// wraps onto more lines, no band is drawn rather than one in the wrong place.
+// (kReadingCorrectionAttributeName), and the lines between the segments
+// (kReadingDividerAttributeName). The reading is one line here; when it wraps
+// onto more lines, none is drawn rather than one in the wrong place.
 void DrawBands(NSAttributedString *text, NSRect rect) {
-  const CGFloat line =
+  const CGFloat line_height =
       text.length ? [text attributedSubstringFromRange:NSMakeRange(0, 1)].size.height : 0;
-  if (line <= 0 || NSHeight(rect) > line * 1.5) return;
+  if (line_height <= 0 || NSHeight(rect) > line_height * 1.5) return;
+  // Measured as the text is drawn. The start of a character is counted with
+  // the character itself, so that the gap before it (kerning after the
+  // character before) is in whether or not a measure counts trailing kerning.
+  const auto width = [&](NSRange range) {
+    return [text attributedSubstringFromRange:range].size.width;
+  };
+  const auto x = [&](NSUInteger index) {
+    if (index == 0) return CGFloat(0);
+    if (index >= text.length) return width(NSMakeRange(0, text.length));
+    const NSRange next = [text.string rangeOfComposedCharacterSequenceAtIndex:index];
+    return width(NSMakeRange(0, NSMaxRange(next))) - width(next);
+  };
+  // The gap after a range belongs to the next segment, not to the band.
+  const auto end = [&](NSUInteger index) {
+    NSNumber *kern = index ? [text attribute:NSKernAttributeName
+                                     atIndex:index - 1
+                              effectiveRange:nullptr]
+                           : nil;
+    return x(index) - kern.doubleValue;
+  };
   for (NSString *name : {mozc::renderer::mac::kReadingFocusAttributeName,
                          mozc::renderer::mac::kReadingCorrectionAttributeName}) {
     [text enumerateAttribute:name
@@ -444,18 +471,42 @@ void DrawBands(NSAttributedString *text, NSRect rect) {
                      options:0
                   usingBlock:^(id color, NSRange range, BOOL *) {
                     if (![color isKindOfClass:NSColor.class]) return;
-                    const CGFloat start =
-                        [text attributedSubstringFromRange:NSMakeRange(0, range.location)].size.width;
-                    const CGFloat width = [text attributedSubstringFromRange:range].size.width;
+                    const CGFloat start = x(range.location);
+                    const CGFloat span = end(NSMaxRange(range)) - start;
                     const NSRect band =
                         NSMakeRect(NSMinX(rect) + start - kReadingFocusInset, NSMinY(rect),
-                                   width + 2 * kReadingFocusInset, NSHeight(rect));
+                                   span + 2 * kReadingFocusInset, NSHeight(rect));
                     [(NSColor *)color setFill];
                     [[NSBezierPath bezierPathWithRoundedRect:band
                                                      xRadius:kReadingFocusRadius
                                                      yRadius:kReadingFocusRadius] fill];
                   }];
   }
+  // A thin line in the middle of the gap before a segment, shorter than the
+  // kana so that it reads as a mark between them. Next to a band, in the
+  // middle of what the band leaves of the gap, so that the two do not touch.
+  const auto banded = [&](NSUInteger index) {
+    return [text attribute:mozc::renderer::mac::kReadingFocusAttributeName
+                   atIndex:index
+            effectiveRange:nullptr] != nil;
+  };
+  [text enumerateAttribute:mozc::renderer::mac::kReadingDividerAttributeName
+                   inRange:NSMakeRange(0, text.length)
+                   options:0
+                usingBlock:^(id color, NSRange range, BOOL *) {
+                  if (![color isKindOfClass:NSColor.class] || range.location == 0) return;
+                  const CGFloat left = end(range.location) +
+                                       (banded(range.location - 1) ? kReadingFocusInset : 0);
+                  const CGFloat right =
+                      x(range.location) - (banded(range.location) ? kReadingFocusInset : 0);
+                  const CGFloat middle = (left + right) / 2;
+                  const CGFloat height = std::round(NSHeight(rect) * kReadingDividerHeight);
+                  const NSRect mark = NSMakeRect(
+                      std::round(NSMinX(rect) + middle - kReadingDividerWidth / 2),
+                      std::round(NSMidY(rect) - height / 2), kReadingDividerWidth, height);
+                  [(NSColor *)color setFill];
+                  NSRectFillUsingOperation(mark, NSCompositingOperationSourceOver);
+                }];
 }
 
 // A rounded rectangle whose |join| edge (1 bottom, 2 top) is square. With
@@ -627,7 +678,8 @@ NSBezierPath *PanelPath(NSRect r, CGFloat radius, int join, bool close) {
       attributes[NSForegroundColorAttributeName] = normalColor;
       [attributes removeObjectsForKeys:@[
         mozc::renderer::mac::kReadingCorrectionAttributeName,
-        mozc::renderer::mac::kReadingFocusAttributeName
+        mozc::renderer::mac::kReadingFocusAttributeName,
+        mozc::renderer::mac::kReadingDividerAttributeName, NSKernAttributeName
       ]];
       if (verticalWriting_) {
         NSColor *rgb = [normalColor colorUsingColorSpace:NSColorSpace.deviceRGBColorSpace];
@@ -879,7 +931,7 @@ bool RubyWindow::Update(const LiveReading &reading,
   const auto layout =
       LayoutRubyContent(view_, reading.text, appearance, IsVerticalWriting(writing_direction_),
                         0, 0, reading.highlights,
-                        reading.focus);
+                        reading.focus, reading.boundaries);
   text_top_offset_ = layout.text_top_offset;
   composition_gap_ = layout.composition_gap;
   if (panel_) {
@@ -1015,7 +1067,8 @@ NSColor *CorrectionTextColor(NSColor *background) {
 RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
                                     const RendererStyleHandler::RubyWindowStyle &appearance,
                                     bool vertical_writing, int maximum_width, int maximum_height,
-                                    const std::vector<NSRange> &highlights, NSRange focus) {
+                                    const std::vector<NSRange> &highlights, NSRange focus,
+                                    const std::vector<NSUInteger> &boundaries) {
   RubyView *ruby_view = (RubyView *)view;
   [ruby_view setVerticalWriting:vertical_writing];
 
@@ -1093,6 +1146,22 @@ RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
     }
                      range:focus];
     text = focused;
+  }
+  if (!vertical_writing && !boundaries.empty()) {
+    // A gap before each segment with a thin line in it (see DrawBands). The
+    // gap is kerning after the last character of the segment before.
+    NSMutableAttributedString *divided = [text mutableCopy];
+    const CGFloat gap = std::round(RubyFont(appearance).pointSize * kReadingDividerGap);
+    NSColor *line = [normalColor colorWithAlphaComponent:kReadingDividerAlpha];
+    for (const NSUInteger boundary : boundaries) {
+      if (boundary == 0 || boundary >= divided.length) continue;
+      const NSRange before = [divided.string rangeOfComposedCharacterSequenceAtIndex:boundary - 1];
+      const NSRange after = [divided.string rangeOfComposedCharacterSequenceAtIndex:boundary];
+      if (NSMaxRange(before) != boundary || after.location != boundary) continue;
+      [divided addAttribute:NSKernAttributeName value:@(gap) range:before];
+      [divided addAttribute:kReadingDividerAttributeName value:line range:after];
+    }
+    text = divided;
   }
   [ruby_view setRubyText:text normalColor:normalColor];
 

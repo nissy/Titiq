@@ -487,20 +487,8 @@ bool CandidateController::ShowPanel(bool with_suggestions, bool conversion) {
   if (conversion || (!output.live_conversion() && !output.pre_live_conversion_reading())) {
     // The reading of the whole composition stays above the candidates. With
     // more than one segment, the reading of the one being converted is
-    // marked (see kReadingFocusAttributeName).
-    const bool segmented = output.preedit().segment_size() > 1;
-    NSUInteger units = 0;
-    for (const auto &segment : output.preedit().segment()) {
-      const std::string &key = segment.key().empty() ? segment.value() : segment.key();
-      const NSUInteger length =
-          [[NSString alloc] initWithBytes:key.data() length:key.size() encoding:NSUTF8StringEncoding]
-              .length;
-      if (segmented && segment.annotation() == commands::Preedit::Segment::HIGHLIGHT) {
-        reading.focus = NSMakeRange(units, length);
-      }
-      units += length;
-      reading.text.append(key);
-    }
+    // marked (see kReadingFocusAttributeName) and the segments are divided.
+    reading = BuildConversionReading(output);
   } else {
     reading = BuildLiveReading(output);
   }
