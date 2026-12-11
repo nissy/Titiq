@@ -54,7 +54,7 @@ namespace {
 // the reading and the list under it grow as one panel.
 CGFloat ScaleMetric(uint32_t value, uint32_t font_size) {
   return std::round(static_cast<CGFloat>(value) * static_cast<CGFloat>(font_size) /
-                    RendererStyleHandler::kStandardFontSize);
+                    mozc::renderer::RendererStyleHandler::kStandardFontSize);
 }
 
 // Ruby spacing values are defined as physical pixels at the Windows

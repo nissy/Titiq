@@ -50,22 +50,6 @@ final class SettingsWindow {
         XCTAssertEqual(element.accessibilityPerformPress?(), true, title)
         refresh()
     }
-
-    /// A pop-up of the appearance page, known by one of its items.
-    func popUp(with item: String) throws -> NSPopUpButton {
-        try XCTUnwrap(controls(NSPopUpButton.self).first { $0.itemTitles.contains(item) }, item)
-    }
-
-    func choose(_ item: String) throws {
-        let control = try popUp(with: item)
-        control.selectItem(withTitle: item)
-        XCTAssertTrue(control.sendAction(control.action, to: control.target), item)
-        refresh()
-    }
-
-    /// The font size of the input panel, in points.
-    func fontSizePopUp() throws -> NSPopUpButton { try popUp(with: "14 pt") }
-    func selectFontSize(_ points: Int) throws { try choose("\(points) pt") }
 }
 
 extension EditorPersistenceTest {
@@ -129,23 +113,23 @@ extension EditorPersistenceTest {
         defer { settings.window.close() }
         try settings.press("入力外観")
         // A size of no choice is shown as the nearest one (15 → 16).
-        XCTAssertEqual(try settings.fontSizePopUp().titleOfSelectedItem, "16 pt")
+        XCTAssertEqual(try shownFontSize(settings), "16 pt")
         // Choosing the size it is shown as keeps the stored value.
-        try settings.selectFontSize(16)
+        try selectFontSize(16, in: settings)
         XCTAssertEqual(store.number(PanelAppearance.fontSize), 15)
         XCTAssertEqual(try Data(contentsOf: file), before)
 
         // Each choice is saved at once, alone, and the window stays open.
-        try settings.selectFontSize(11)
+        try selectFontSize(11, in: settings)
         let small = try Data(contentsOf: file)
         XCTAssertNil(MKSettingsFileDifference(before, small, [PanelAppearance.fontSize: 11]))
         XCTAssertTrue(settings.window.isVisible)
-        try settings.choose("ダーク")
+        try choose("配色", "ダーク", in: settings)
         let dark = try Data(contentsOf: file)
         XCTAssertNil(MKSettingsFileDifference(small, dark, [
             PanelAppearance.theme: 1, "use_dark_mode_candidate_window": true
         ]))
-        try settings.choose("OS 標準")
+        try choose("フォント", "OS 標準", in: settings)
         let systemFont = try Data(contentsOf: file)
         XCTAssertNil(MKSettingsFileDifference(dark, systemFont, [
             PanelAppearance.font: "", "candidate_ruby_font_name": NSNull()
@@ -155,7 +139,7 @@ extension EditorPersistenceTest {
         XCTAssertTrue(store.dirty)
 
         // キャンセル does not take a choice back.
-        try settings.selectFontSize(24)
+        try selectFontSize(24, in: settings)
         let large = try Data(contentsOf: file)
         XCTAssertNil(MKSettingsFileDifference(systemFont, large, [PanelAppearance.fontSize: 24]))
         try settings.press("キャンセル")
@@ -163,10 +147,10 @@ extension EditorPersistenceTest {
         XCTAssertEqual(try Data(contentsOf: file), large)
         settings = SettingsWindow()
         try settings.press("入力外観")
-        XCTAssertEqual(try settings.fontSizePopUp().titleOfSelectedItem, "24 pt")
+        XCTAssertEqual(try shownFontSize(settings), "24 pt")
         // Choosing what is shown saves nothing.
-        try settings.selectFontSize(24)
-        try settings.choose("ダーク")
+        try selectFontSize(24, in: settings)
+        try choose("配色", "ダーク", in: settings)
         XCTAssertEqual(try Data(contentsOf: file), large)
         // 適用 saves what is left: the page shown.
         try settings.press("適用")
@@ -187,7 +171,7 @@ extension EditorPersistenceTest {
             try settings.press("入力外観")
             let before = try Data(contentsOf: file)
             let size = store.number(PanelAppearance.fontSize) == 12 ? 13 : 12
-            try settings.selectFontSize(size)
+            try selectFontSize(size, in: settings)
             let chosen = try Data(contentsOf: file)
             // The size alone; the other edit waits.
             XCTAssertNil(MKSettingsFileDifference(before, chosen, [PanelAppearance.fontSize: size]))
@@ -227,7 +211,7 @@ extension EditorPersistenceTest {
             defer { settings.window.close() }
             try settings.press("入力外観")
             let before = try Data(contentsOf: file)
-            try settings.selectFontSize(size)
+            try selectFontSize(size, in: settings)
             // The panel takes the size at once, alone; the reset still waits.
             XCTAssertNil(MKSettingsFileDifference(before, try Data(contentsOf: file), [
                 PanelAppearance.fontSize: size
@@ -250,6 +234,24 @@ extension EditorPersistenceTest {
                 XCTAssertEqual(kept.number(PanelAppearance.theme), theme, "the reset was not applied")
             }
         }
+    }
+
+    /// Chooses |item| in the pop-up labeled |label|, as a user does. SwiftUI
+    /// draws these pop-ups without an AppKit view; they are found by
+    /// accessibility hit tests (DialogControls).
+    @MainActor private func choose(_ label: String, _ item: String, in settings: SettingsWindow) throws {
+        try DialogControls(window: settings.window).menu(label, item: item)
+        settings.refresh()
+    }
+
+    @MainActor private func selectFontSize(_ points: Int, in settings: SettingsWindow) throws {
+        try choose("文字の大きさ", "\(points) pt", in: settings)
+    }
+
+    /// What the font size pop-up shows.
+    @MainActor private func shownFontSize(_ settings: SettingsWindow) throws -> String {
+        let control = try DialogControls(window: settings.window).element("文字の大きさ", roles: [.popUpButton, .menuButton])
+        return accessibilityText(control, "accessibilityValue") ?? ""
     }
 
     @MainActor private func prepareAppearanceSettings() throws {

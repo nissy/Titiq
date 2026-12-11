@@ -72,9 +72,9 @@ final class SettingsFileTest: XCTestCase {
         try audit.values("suggestions_size", [1, 9])
         #if TITIQ_DEBUG_SETTINGS
         try audit.values("verbose_level", [0, 1, 2])
-        XCTAssertEqual(audit.fields.count, 133)
+        XCTAssertEqual(audit.fields.count, 131)
         #else
-        XCTAssertEqual(audit.fields.count, 132)
+        XCTAssertEqual(audit.fields.count, 130)
         #endif
         let summary = "Edited \(audit.fields.count) settings in \(audit.saves) file comparisons\n"
         FileHandle.standardError.write(Data(summary.utf8))

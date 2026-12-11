@@ -70,11 +70,11 @@ struct AppearancePage: View {
                     ForEach(PanelAppearance.themes, id: \.0) { Text($0.1).tag($0.0) }
                 }.labelsHidden().fixedSize().accessibilityIdentifier(PanelAppearance.theme)
             }
-            fontRow(PanelAppearance.font, store, chosen: { store.save(only: [PanelAppearance.font]) }) {
+            fontRow(PanelAppearance.font, store, chosen: { store.save(only: [PanelAppearance.font]) }, trailing: {
                 Picker("文字の大きさ", selection: fontSize) {
                     ForEach(PanelAppearance.fontSizes, id: \.self) { Text("\($0) pt").tag($0) }
                 }.labelsHidden().fixedSize().accessibilityIdentifier(PanelAppearance.fontSize)
-            }
+            })
             Note("ルビ、訂正内容、候補のすべてに使います。番号キーは、OS 標準のフォントで出します。選ぶとすぐ入力パネルに反映されます。")
         }
     }
