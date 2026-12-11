@@ -143,6 +143,21 @@ cmd_build() {
   # Only Titiq's own names, so that it installs next to Mozc and Mozkey.
   /usr/bin/python3 -I $SRC_DIR/mac/check_package_names.py $built ||
     die "the package has a name of Mozc or Mozkey"
+  # The postinstall removes from Titiq.app what this list does not name: it
+  # must name exactly the app's files in the payload.
+  local app_prefix='./Library/Input Methods/Titiq.app/' expanded_dir
+  expanded_dir=$(mktemp -d -t titiq_pkg)
+  {
+    pkgutil --expand $built $expanded_dir/expanded
+    [[ -f $expanded_dir/expanded/Titiq.pkg/Scripts/Titiq_app_files.txt ]] ||
+      die "the package has no list of the app's files"
+    [[ $(LC_ALL=C sort $expanded_dir/expanded/Titiq.pkg/Scripts/Titiq_app_files.txt) == \
+       $(print -r -- $payload | sed -n "s|^${app_prefix}|./|p" | grep -v '/\._' |
+         LC_ALL=C sort) ]] ||
+      die "the list of the app's files does not match the payload"
+  } always {
+    rm -rf $expanded_dir
+  }
   check_signatures $built
 
   local version commit out
