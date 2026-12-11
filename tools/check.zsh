@@ -9,6 +9,11 @@
 # line per stage and exits with status 1 if any stage failed. See
 # docs/titiq_verification.md.
 #
+# The tests that open windows (tag shows_windows: the settings window's) run
+# in a throwaway VM (tools/titiq_vm/xctests.zsh), never on this Mac, so that
+# no window appears in front of the person working and no key typed here
+# reaches them.
+#
 #   check.zsh [--all | --base=<ref>] [--no-verify] [--no-vm] [--lint-only]
 #
 #   --all        Run every macOS test instead of the affected ones, and the
@@ -16,13 +21,13 @@
 #   --base=<ref> Compare with `git merge-base HEAD <ref>` (default: main).
 #                Uncommitted and untracked files always count as changed.
 #   --no-verify  Skip verify.zsh.
-#   --no-vm      Skip the VM check.
+#   --no-vm      Skip the VM check and the tests that run in a VM.
 #   --lint-only  Run only SwiftLint and buildifier.
 #
 # The VM check runs when something under src/ or tools/titiq_vm/ changed.
-# It is skipped, with the reason, when Tart or the golden VM
-# (tools/titiq_vm/make_golden.zsh) is missing, or when two macOS VMs run
-# already (the most macOS allows).
+# It and the tests that run in a VM are skipped, with the reason, when Tart or
+# the golden VM (tools/titiq_vm/make_golden.zsh) is missing, or when two
+# macOS VMs run already (the most macOS allows).
 #
 # Environment: BAZEL (default: bazelisk or bazel on PATH), BAZEL_STARTUP_ARGS.
 
@@ -55,7 +60,7 @@ for arg in "$@"; do
     --no-verify) run_verify=0 ;;
     --no-vm) run_vm=0 ;;
     --lint-only) lint_only=1 ;;
-    -h|--help) sed -n '2,27p' $0; exit 0 ;;
+    -h|--help) sed -n '2,32p' $0; exit 0 ;;
     *) die "unknown option: $arg (see --help)" ;;
   esac
 done
@@ -259,9 +264,27 @@ stage_test() {
 
   local -a targets
   select_tests || return 1
+  # The tests that open windows go to the VM (stage_window_tests), with the
+  # list of those that run in the developer build too.
+  if (( ${#targets} )); then
+    window_targets=(${(f)"$(bz_query query --output=label \
+      "attr(tags, '\bshows_windows\b', set($targets))")"}) || return 1
+    targets=(${targets:|window_targets})
+  fi
+  if (( ${#window_targets} )); then
+    window_dev_targets=(${(f)"$(bz_query query --output=label \
+      "attr(tags, '\balso_fastbuild\b', set($window_targets))")"}) || return 1
+    note "${#window_targets} test(s) that open windows are left to the VM stage"
+  fi
+  window_selected=1
   if (( ! ${#targets} )); then
-    note "no test is affected by the change"
-    skip_reason="nothing affected"
+    if (( ${#window_targets} )); then
+      note "no other test is affected by the change"
+      skip_reason="all in the VM stage"
+    else
+      note "no test is affected by the change"
+      skip_reason="nothing affected"
+    fi
     return 0
   fi
   note "running ${#targets} test(s)"
@@ -303,14 +326,9 @@ stage_test() {
   return $rc
 }
 
-stage_verify() {
-  $HERE/titiq_verify/verify.zsh
-}
-
-# Installs the package in a throwaway VM and types into TextEdit. A simple
-# rule decides whether to run: any change under src/ (most of it can reach
-# the package) or tools/titiq_vm/.
-stage_vm_e2e() {
+# Why a VM cannot be used now, into skip_reason; empty when one can.
+vm_unavailable() {
+  skip_reason=
   if ! command -v tart >/dev/null; then
     note "tart not found; see docs/titiq_vm.md"
     skip_reason="tart not found"
@@ -322,6 +340,49 @@ stage_vm_e2e() {
     skip_reason="no golden VM $golden"
     return 0
   fi
+  # macOS runs at most two macOS VMs at a time; not a failure of the change.
+  local running
+  running=$(tart list --source local | awk 'NR > 1 && $NF == "running" { n++ } END { print n + 0 }')
+  if (( running >= 2 )); then
+    note "$running macOS VMs are running already (macOS allows 2)"
+    skip_reason="$running VMs running"
+  fi
+  return 0
+}
+
+# Runs the tests that open windows, chosen by stage_test, in a throwaway VM.
+# Without a VM they are skipped, not run here: their windows would come up
+# in front of the person working.
+stage_window_tests() {
+  if (( ! window_selected )); then
+    note "bazel test stopped before choosing the tests"
+    skip_reason="tests not chosen"
+    return 0
+  fi
+  if (( ! ${#window_targets} )); then
+    note "no test that opens windows is affected by the change"
+    skip_reason="nothing affected"
+    return 0
+  fi
+  vm_unavailable
+  if [[ -n $skip_reason ]]; then
+    note "${#window_targets} test(s) that open windows not run: they run only in a VM"
+    return 0
+  fi
+  # Wait a little for a VM slot that another run took since the check above.
+  $HERE/titiq_vm/xctests.zsh --wait=60 ${window_dev_targets/#/--dev=} $window_targets
+}
+
+stage_verify() {
+  $HERE/titiq_verify/verify.zsh
+}
+
+# Installs the package in a throwaway VM and types into TextEdit. A simple
+# rule decides whether to run: any change under src/ (most of it can reach
+# the package) or tools/titiq_vm/.
+stage_vm_e2e() {
+  vm_unavailable
+  [[ -z $skip_reason ]] || return 0
   if (( ! all )); then
     local merge_base out
     local -a changed
@@ -338,19 +399,12 @@ stage_vm_e2e() {
       return 0
     fi
   fi
-  # macOS runs at most two macOS VMs at a time; not a failure of the change.
-  local running
-  running=$(tart list --source local | awk 'NR > 1 && $NF == "running" { n++ } END { print n + 0 }')
-  if (( running >= 2 )); then
-    note "$running macOS VMs are running already (macOS allows 2)"
-    skip_reason="$running VMs running"
-    return 0
-  fi
   $HERE/titiq_vm/e2e_textedit.zsh
 }
 
 # Runs one stage and records its result.
-typeset -a results
+typeset -a results window_targets window_dev_targets
+window_selected=0
 failed=0
 run() {
   local name=$1 fn=$2 start=$SECONDS
@@ -376,10 +430,16 @@ run swiftlint stage_swiftlint
 run buildifier stage_buildifier
 if (( lint_only )); then
   skip "bazel test" --lint-only
+  skip "window tests (VM)" --lint-only
   skip verify --lint-only
   skip vm-e2e --lint-only
 else
   run "bazel test" stage_test
+  if (( run_vm )); then
+    run "window tests (VM)" stage_window_tests
+  else
+    skip "window tests (VM)" --no-vm
+  fi
   if (( run_verify )); then
     run verify stage_verify
   else
