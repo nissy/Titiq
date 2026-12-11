@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #import "renderer/mac/CorrectionWindow.h"
 #import "renderer/mac/WindowContent.h"
@@ -13,14 +13,14 @@ constexpr CGFloat kInset = 8;
 constexpr CGFloat kGap = 2;
 }  // namespace
 
-@interface MozcotCorrectionView : NSView
+@interface TitiqCorrectionView : NSView
 @property(nonatomic, copy) NSAttributedString* label;
 @property(nonatomic) NSSize labelSize;
 @property(nonatomic) CGFloat tipX;
 @property(nonatomic) BOOL above;
 @end
 
-@implementation MozcotCorrectionView
+@implementation TitiqCorrectionView
 - (void)drawRect:(NSRect)dirtyRect {
   const NSRect rect = NSInsetRect(self.bounds, 0.5, 0.5);
   NSRect body = rect;
@@ -74,7 +74,7 @@ NSAttributedString* CorrectionDetailLabel(NSAttributedString* detail, NSFont* fo
 }
 
 void CorrectionWindow::ResetView() {
-  view_ = [[MozcotCorrectionView alloc] initWithFrame:NSZeroRect];
+  view_ = [[TitiqCorrectionView alloc] initWithFrame:NSZeroRect];
 }
 
 void CorrectionWindow::Update(NSAttributedString* detail,
@@ -91,7 +91,7 @@ void CorrectionWindow::Update(NSAttributedString* detail,
     [window_ setIgnoresMouseEvents:YES];
     [window_ setHasShadow:NO];
   }
-  auto* view = (MozcotCorrectionView*)view_;
+  auto* view = (TitiqCorrectionView*)view_;
   if (![detail_ isEqualToAttributedString:detail] || font_name_ != ruby_style.font_name ||
       font_weight_ != ruby_style.font_weight || size_percent_ != ruby_style.size_percent) {
     NSColor* band = [NSColor colorWithName:nil

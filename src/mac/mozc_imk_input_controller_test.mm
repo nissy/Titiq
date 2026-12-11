@@ -1313,15 +1313,15 @@ TEST_F(MozcImkInputControllerTest, SuppressLiveConversionForDictionaryTools) {
     bool suppress;
   };
   const TestCase cases[] = {
-      {@MOZCOT_MAC_BUNDLE_ID_PREFIX ".Tool.DictionaryCostInspector", true},
-      {@MOZCOT_MAC_BUNDLE_ID_PREFIX ".Tool.DictionaryCostInspector.Other", false},
+      {@TITIQ_MAC_BUNDLE_ID_PREFIX ".Tool.DictionaryCostInspector", true},
+      {@TITIQ_MAC_BUNDLE_ID_PREFIX ".Tool.DictionaryCostInspector.Other", false},
       {@"com.example.DictionaryCostInspector", false},
-      {@MOZCOT_MAC_BUNDLE_ID_PREFIX ".Tool.DictionaryTool", true},
-      {@MOZCOT_MAC_BUNDLE_ID_PREFIX ".Tool.WordRegisterDialog", true},
-      {@MOZCOT_MAC_BUNDLE_ID_PREFIX ".Tool.ConfigDialog", false},
-      {@MOZCOT_MAC_BUNDLE_ID_PREFIX ".Tool.DictionaryTool.Other", false},
+      {@TITIQ_MAC_BUNDLE_ID_PREFIX ".Tool.DictionaryTool", true},
+      {@TITIQ_MAC_BUNDLE_ID_PREFIX ".Tool.WordRegisterDialog", true},
+      {@TITIQ_MAC_BUNDLE_ID_PREFIX ".Tool.ConfigDialog", false},
+      {@TITIQ_MAC_BUNDLE_ID_PREFIX ".Tool.DictionaryTool.Other", false},
       {@"com.example.DictionaryTool", false},
-      // Mozc's and Mozkey's tools are not Mozcot's.
+      // Mozc's and Mozkey's tools are not Titiq's.
       {@"org.mozc.inputmethod.Japanese.Tool.DictionaryTool", false},
       {@"com.apple.TextEdit", false},
       {@"", false},

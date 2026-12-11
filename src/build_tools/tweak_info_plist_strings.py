@@ -73,12 +73,13 @@ def main():
     logging.error('--branding is not specified.')
     sys.exit(-1)
 
-  # Mozcot names its own authors and keeps Google's notice for the Mozc code
+  # Titiq names its own authors and keeps Google's notice for the Mozc code
   # (docs/about_branding.md).
   if options.branding == 'GoogleJapaneseInput':
     copyright_message = '© %d Google Inc.' % _COPYRIGHT_YEAR
   else:
-    copyright_message = ('© %d Mozcot contributors. '
+    copyright_message = ('© %d Titiq contributors. '
+                         'Based on Mozkey by koyasi777 and Mozc. '
                          'Portions © 2010-%d Google LLC.' %
                          (_COPYRIGHT_YEAR, _COPYRIGHT_YEAR))
   if options.branding == 'GoogleJapaneseInput':
@@ -90,10 +91,10 @@ def main():
         }
   else:
     variables = {
-        'CF_BUNDLE_NAME_EN': 'Mozcot',
-        'CF_BUNDLE_NAME_JA': 'Mozcot',
+        'CF_BUNDLE_NAME_EN': 'Titiq',
+        'CF_BUNDLE_NAME_JA': 'Titiq',
         'NS_HUMAN_READABLE_COPYRIGHT': copyright_message,
-        'INPUT_MODE_ANNOTATION': 'Mozcot',
+        'INPUT_MODE_ANNOTATION': 'Titiq',
         }
 
   codecs.open(options.output, 'w', encoding='utf-8').write(

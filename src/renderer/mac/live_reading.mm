@@ -1,14 +1,14 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #include "renderer/mac/live_reading.h"
 
 #include <utility>
 
 namespace mozc::renderer::mac {
-NSString* const kReadingFocusAttributeName = @"MozcotReadingFocus";
-NSString* const kReadingCorrectionAttributeName = @"MozcotReadingCorrection";
-NSString* const kCorrectionChangeAttributeName = @"MozcotCorrectionChange";
-NSString* const kReadingDividerAttributeName = @"MozcotReadingDivider";
+NSString* const kReadingFocusAttributeName = @"TitiqReadingFocus";
+NSString* const kReadingCorrectionAttributeName = @"TitiqReadingCorrection";
+NSString* const kCorrectionChangeAttributeName = @"TitiqCorrectionChange";
+NSString* const kReadingDividerAttributeName = @"TitiqReadingDivider";
 
 namespace {
 using Segment = commands::Preedit::Segment;

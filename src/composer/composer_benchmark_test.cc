@@ -1,6 +1,6 @@
 
 
-// Mozcot benchmark: fixed desktop Roman input, without dictionary conversion.
+// Titiq benchmark: fixed desktop Roman input, without dictionary conversion.
 
 #include <memory>
 #include <string>

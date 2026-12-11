@@ -32,8 +32,8 @@ filegroup(
 # macOS packaging layer is responsible for producing one same-path Universal
 # executable for the final app bundle.
 apple_universal_binary(
-    name = "mozcot_zenz_scorer_macos_universal",
-    binary = "//zenz_scorer:mozcot_zenz_scorer",
+    name = "titiq_zenz_scorer_macos_universal",
+    binary = "//zenz_scorer:titiq_zenz_scorer",
     forced_cpus = [
         "x86_64",
         "arm64",
@@ -46,9 +46,9 @@ apple_universal_binary(
 )
 
 genrule(
-    name = "mozcot_zenz_scorer_runtime",
-    srcs = [":mozcot_zenz_scorer_macos_universal"],
-    outs = ["mozcot_zenz_scorer"],
+    name = "titiq_zenz_scorer_runtime",
+    srcs = [":titiq_zenz_scorer_macos_universal"],
+    outs = ["titiq_zenz_scorer"],
     cmd = "/bin/cp $< $@ && /bin/chmod 0755 $@",
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:macos"],

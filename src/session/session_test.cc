@@ -12306,7 +12306,7 @@ TEST_F(SessionTest, ZenzRevertPreservesLiveStateWhenEnabled) {
   config::Config config = session.context().GetConfig();
   config.set_use_live_conversion(true);
   // Construct the deterministic ordinary-conversion fixture before enabling
-  // automatic live conversion; Mozcot product defaults enable live mode.
+  // automatic live conversion; Titiq product defaults enable live mode.
   config::Config setup_config = config;
   setup_config.set_use_live_conversion(false);
   session.SetConfig(setup_config);
@@ -12350,7 +12350,7 @@ TEST_F(SessionTest, ZenzRevertPhysicalBackspaceWithLiveOnHoldsDisplay) {
   config.set_use_zenz_live_correction(false);
   config.set_live_conversion_min_key_length(1);
   // Construct the deterministic ordinary-conversion fixture before enabling
-  // automatic live conversion; Mozcot product defaults enable live mode.
+  // automatic live conversion; Titiq product defaults enable live mode.
   config::Config setup_config = config;
   setup_config.set_use_live_conversion(false);
   session.SetConfig(setup_config);
@@ -12399,7 +12399,7 @@ TEST_F(SessionTest, ExplicitLiveBackspaceCancelOverridesLegacyPhysicalKey) {
   config::Config config = session.context().GetConfig();
   config.set_use_live_conversion(true);
   // Construct the deterministic ordinary-conversion fixture before enabling
-  // automatic live conversion; Mozcot product defaults enable live mode.
+  // automatic live conversion; Titiq product defaults enable live mode.
   config::Config setup_config = config;
   setup_config.set_use_live_conversion(false);
   session.SetConfig(setup_config);
@@ -23211,7 +23211,7 @@ TEST_F(SessionTest, SelectedDateNextKeyCommitPreservesParticleContext) {
       }
     }
   }
-  std::cout << "MOZCOT_DATE_NEXT_KEY_REGRESSION=PASS scenarios=10" << std::endl;
+  std::cout << "TITIQ_DATE_NEXT_KEY_REGRESSION=PASS scenarios=10" << std::endl;
 }
 
 // Typing/spelling corrections and Zenz live correction must work together.

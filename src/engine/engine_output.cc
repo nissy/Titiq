@@ -407,7 +407,7 @@ bool FillFooter(const commands::Category category,
   } else {
     // category is commands::PREDICTION or commands::CONVERSION.
     footer->set_index_visible(true);
-    // Mozcot keeps the footer compact. The candidate index remains visible,
+    // Titiq keeps the footer compact. The candidate index remains visible,
     // but the legacy product-logo area is intentionally omitted.
     footer->set_logo_visible(false);
 

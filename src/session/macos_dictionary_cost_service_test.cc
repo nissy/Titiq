@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #include "session/macos_dictionary_cost_service.h"
 
@@ -36,7 +36,7 @@ void Check(bool ok, const char* label) {
 // the std::exit() in Check() also removes it; a forked child leaves it alone.
 struct Fixture {
   Fixture() {
-    char pattern[] = "/private/tmp/mozcot-cost-service.XXXXXX";
+    char pattern[] = "/private/tmp/titiq-cost-service.XXXXXX";
     const char* dir = mkdtemp(pattern);
     Check(dir != nullptr, "PrivateServiceDirectory");
     directory = dir;

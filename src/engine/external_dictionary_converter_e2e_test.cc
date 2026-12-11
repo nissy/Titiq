@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // End-to-end converter regression tests without installing or launching an IME.
 #include <memory>
 #include <string>

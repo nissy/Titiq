@@ -1,18 +1,18 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 //
-// LiveEditor: an NSTextView driven by the real Mozcot input controller, a real
+// LiveEditor: an NSTextView driven by the real Titiq input controller, a real
 // engine and the real candidate/ruby renderer, all in this one process. Keys
 // are posted to this process only (CGEventPostToPid), so no input source is
 // selected, no permission is needed and the installed IME is never involved.
 // Each scenario runs in its own process with an empty temporary profile.
 //
 //   live_editor_qa --scenarios=<file.json> --out=<dir> [--only=a,b]
-//                  [--zenz_runtime=<dir with mozcot_zenz_scorer>] [--trace=1]
+//                  [--zenz_runtime=<dir with titiq_zenz_scorer>] [--trace=1]
 //
 // Writes <dir>/<scenario>/{result.log,result.json,<capture>.png,stderr.log}
 // (and, for a scenario that requires Zenz, scorer.log, and with --trace=1
-// zenz_trace.log) and prints one line per scenario. See docs/mozcot_verification.md for the scenario format.
+// zenz_trace.log) and prints one line per scenario. See docs/titiq_verification.md for the scenario format.
 
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
@@ -50,12 +50,12 @@
 #include "session/session_handler.h"
 #include "zenz/zenz_unix_socket_path.h"
 
-#ifndef MOZCOT_VERIFY_INSTANCE
+#ifndef TITIQ_VERIFY_INSTANCE
 // Without the switch this process would share names with the installed IME
 // (Zenz scorer socket and runtime, logs). Build it with
-// --define=MOZCOT_VERIFY_INSTANCE=1, as tools/mozcot_verify/verify.zsh does.
-#error live_editor_qa must be built with --define=MOZCOT_VERIFY_INSTANCE=1
-#endif  // MOZCOT_VERIFY_INSTANCE
+// --define=TITIQ_VERIFY_INSTANCE=1, as tools/titiq_verify/verify.zsh does.
+#error live_editor_qa must be built with --define=TITIQ_VERIFY_INSTANCE=1
+#endif  // TITIQ_VERIFY_INSTANCE
 
 namespace {
 
@@ -67,8 +67,8 @@ namespace look {
 // Content view classes of the renderer's windows.
 NSString *const kRubyView = @"RubyView";
 NSString *const kCandidateView = @"CandidateView";
-NSString *const kCorrectionView = @"MozcotCorrectionView";
-NSString *const kStatusView = @"MozcotStatusView";
+NSString *const kCorrectionView = @"TitiqCorrectionView";
+NSString *const kStatusView = @"TitiqStatusView";
 NSString *const kShadowView = @"MozcRendererShadowView";  // not content
 // A visible mark changes at least this many pixels of the ruby window.
 constexpr int kMinMarkPixels = 6;
@@ -107,7 +107,7 @@ bool g_trace = false;
 
 void QaTrace(const std::string &line) {
   static FILE *const file = [] {
-    const char *const path = std::getenv("MOZCOT_VERIFY_ZENZ_TRACE");
+    const char *const path = std::getenv("TITIQ_VERIFY_ZENZ_TRACE");
     return path != nullptr && path[0] == '/' ? std::fopen(path, "a") : nullptr;
   }();
   if (file == nullptr) return;
@@ -219,13 +219,13 @@ std::vector<std::string> g_marked_seen;
 }
 // The controller under test is this editor's only input method. Without
 // this, a key the controller passes on (as it does after 英数) would reach
-// the input source selected on the Mac, and the Mozcot installed there would
+// the input source selected on the Mac, and the Titiq installed there would
 // draw and learn from it.
 - (NSTextInputContext *)inputContext {
   return nil;
 }
 - (NSString *)bundleIdentifier {
-  return @"local.mozcot.LiveEditor";
+  return @"local.titiq.LiveEditor";
 }
 // In an app this switches the Mac's input source. The editor leaves the Mac's
 // input sources alone and only notes the call.
@@ -999,7 +999,7 @@ bool SocketReadySince(fs::file_time_type since) {
 // the reason when Zenz cannot be used.
 std::string StartScorer() {
   if (g_zenz_runtime.empty()) return "no Zenz runtime given (--zenz_runtime)";
-  const fs::path scorer = fs::path(g_zenz_runtime) / "mozcot_zenz_scorer";
+  const fs::path scorer = fs::path(g_zenz_runtime) / "titiq_zenz_scorer";
   if (!fs::exists(scorer)) return "no scorer in " + g_zenz_runtime;
   const auto launched_at = fs::file_time_type::clock::now() - std::chrono::seconds(1);
   g_scorer = [NSTask new];
@@ -1132,7 +1132,7 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
     // each check starts, what it is asked, what comes back and what is
     // dropped, with times and without the typed text. Read on the first line.
     if (g_trace)
-      setenv("MOZCOT_VERIFY_ZENZ_TRACE", fs::absolute(dir / "zenz_trace.log").c_str(), 1);
+      setenv("TITIQ_VERIFY_ZENZ_TRACE", fs::absolute(dir / "zenz_trace.log").c_str(), 1);
     const std::string reason = StartScorer();
     if (!reason.empty()) {
       StopScorer();
@@ -1292,8 +1292,8 @@ int main(int argc, char **argv) {
     if (!g_zenz_runtime.empty()) {
       // The converter sends text only to this scorer (see
       // session/zenz_client_factory.cc). Child processes inherit it.
-      setenv("MOZCOT_VERIFY_ZENZ_SCORER",
-             fs::absolute(fs::path(g_zenz_runtime) / "mozcot_zenz_scorer").c_str(), 1);
+      setenv("TITIQ_VERIFY_ZENZ_SCORER",
+             fs::absolute(fs::path(g_zenz_runtime) / "titiq_zenz_scorer").c_str(), 1);
     }
     // --jobs=N runs up to N scenarios side by side (1 to 8, default 1).
     const std::string jobs_flag = Flag(argc, argv, "jobs");
@@ -1384,7 +1384,7 @@ int main(int argc, char **argv) {
       ];
       if (slot >= 0) {
         NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
-        env[@"MOZCOT_VERIFY_ZENZ_SLOT"] = NS(std::to_string(slot));
+        env[@"TITIQ_VERIFY_ZENZ_SLOT"] = NS(std::to_string(slot));
         task.environment = env;
       }
       task.standardError = [NSFileHandle fileHandleWithNullDevice];

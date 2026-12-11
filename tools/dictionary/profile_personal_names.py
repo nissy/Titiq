@@ -590,7 +590,7 @@ def main() -> int:
     root = repo_root()
 
     parser = argparse.ArgumentParser(
-        description="Profile mozcdic-ut-personal-names for Mozcot daily dictionary trial."
+        description="Profile mozcdic-ut-personal-names for Titiq daily dictionary trial."
     )
     parser.add_argument(
         "--input",

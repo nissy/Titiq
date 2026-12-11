@@ -39,7 +39,7 @@ using ::mozc::zenz::ZenzWireResponseHeader;
 std::atomic<uint32_t> g_test_sequence{0};
 
 std::string MakeTestDirectory() {
-  return "/tmp/mozcot_zenz_scorer_test_" + std::to_string(::geteuid()) + "_" +
+  return "/tmp/titiq_zenz_scorer_test_" + std::to_string(::geteuid()) + "_" +
          std::to_string(::getpid()) + "_" +
          std::to_string(g_test_sequence.fetch_add(1));
 }

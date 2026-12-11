@@ -69,7 +69,7 @@ message RendererCommand {
   // Preedit rectangle used to position candidate and suggestion windows.
   optional Rectangle preedit_rectangle = 4;
 
-  // Mozcot macOS extension: composition-start rectangle used by the
+  // Titiq macOS extension: composition-start rectangle used by the
   // live-conversion ruby window. Keeping this separate prevents a suggestion's
   // CandidateWindow::position from shifting the full-reading ruby overlay.
   optional Rectangle ruby_preedit_rectangle = 1001;
@@ -103,9 +103,9 @@ message RendererCommand {
   // Visual information about mode indicator.
   message IndicatorInfo {
     optional Status status = 1;
-    // Mozcot Windows extension: true when the focused TSF context advertises
+    // Titiq Windows extension: true when the focused TSF context advertises
     // IS_PRIVATE. This is a privacy/learning signal and is intentionally
-    // independent from Mozcot strong Incognito mode.
+    // independent from Titiq strong Incognito mode.
     optional bool is_private_input = 1001 [default = false];
   }
 

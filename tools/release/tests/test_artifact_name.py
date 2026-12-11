@@ -13,7 +13,7 @@ from artifact_name import ReleaseTarget, artifact_name
 class ArtifactNamingTests(unittest.TestCase):
     def test_all_approved_targets(self):
         cases = (
-            ("macos", "universal", "pkg", "Mozcot_v1.0.0_macos_universal.pkg"),
+            ("macos", "universal", "pkg", "Titiq_v1.0.0_macos_universal.pkg"),
         )
         for os_name, arch, package_format, expected in cases:
             with self.subTest(target=expected):
@@ -31,8 +31,8 @@ class ArtifactNamingTests(unittest.TestCase):
         ):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 artifact_name(version, target)
-        self.assertEqual(artifact_name("0.0.0", target), "Mozcot_v0.0.0_macos_universal.pkg")
-        self.assertEqual(artifact_name("12.34.567", target), "Mozcot_v12.34.567_macos_universal.pkg")
+        self.assertEqual(artifact_name("0.0.0", target), "Titiq_v0.0.0_macos_universal.pkg")
+        self.assertEqual(artifact_name("12.34.567", target), "Titiq_v12.34.567_macos_universal.pkg")
 
     def test_unapproved_combinations_fail_closed(self):
         for target in (
@@ -54,7 +54,7 @@ class ArtifactNamingTests(unittest.TestCase):
                    "--arch", "universal", "--format", "pkg"]
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "Mozcot_v1.0.0_macos_universal.pkg\n")
+        self.assertEqual(result.stdout, "Titiq_v1.0.0_macos_universal.pkg\n")
         self.assertEqual(result.stderr, "")
         command[-1] = "msi"
         result = subprocess.run(command, capture_output=True, text=True, check=False)

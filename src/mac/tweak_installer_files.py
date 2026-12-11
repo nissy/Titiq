@@ -48,7 +48,7 @@ def ParseArguments() -> argparse.Namespace:
   parser.add_argument('--output')
   parser.add_argument('--productbuild', action='store_true')
   parser.add_argument('--oss', action='store_true')
-  # Mozcot's app name from config.bzl (MACOS_PRODUCT_NAME).
+  # Titiq's app name from config.bzl (MACOS_PRODUCT_NAME).
   parser.add_argument('--product_name')
   parser.add_argument('--channel', default='dev')
   parser.add_argument('--work_dir')
@@ -69,7 +69,7 @@ def TweakForProductbuild(
   if oss:
     is_dev_channel = False
     if not product_name:
-      raise ValueError('--product_name is required for Mozcot')
+      raise ValueError('--product_name is required for Titiq')
     name = product_name
     folder = product_name
   else:
@@ -148,7 +148,7 @@ def Codesign(top_dir: str, identity: str) -> None:
     args.append('--timestamp')
 
   # Codesign the raw Zenz Mach-O helper before signing its parent app.
-  zenz_helper_names = frozenset(['mozcot_zenz_scorer'])
+  zenz_helper_names = frozenset(['titiq_zenz_scorer'])
   for cur_dir, _, files in os.walk(top_dir):  # symbolic links are not followed.
     if os.path.basename(cur_dir) != 'ZenzRuntime':
       continue

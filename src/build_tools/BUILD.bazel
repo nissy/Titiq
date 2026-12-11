@@ -85,9 +85,9 @@ mozc_py_binary(
 )
 
 py_test(
-    name = "mozc_version_mozcot_test",
+    name = "mozc_version_titiq_test",
     size = "small",
-    srcs = ["mozc_version_mozcot_test.py"],
+    srcs = ["mozc_version_titiq_test.py"],
     deps = [":mozc_version_lib"],
 )
 

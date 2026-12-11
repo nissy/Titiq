@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 120
 
     steps:
-      - name: Checkout Mozcot
+      - name: Checkout Titiq
         uses: actions/checkout@v6
         with:
           submodules: false
@@ -63,7 +63,7 @@ jobs:
         working-directory: ./src
         run: |
           bazelisk \
-            --output_user_root="$HOME/.cache/bazel_mozcot_zenz_formal_pkg" \
+            --output_user_root="$HOME/.cache/bazel_titiq_zenz_formal_pkg" \
             build \
             --config=oss_macos \
             --config=release_build \
@@ -82,7 +82,7 @@ jobs:
 
           install \
             -m 0644 \
-            src/bazel-bin/mac/Mozcot.pkg \
+            src/bazel-bin/mac/Titiq.pkg \
             "$ARTIFACT/Mozc_Zenz_Universal_formal_dev.pkg"
 
           PACKAGE_SHA="$(
@@ -106,7 +106,7 @@ jobs:
 
           ARTIFACT="$GITHUB_WORKSPACE/formal-package"
 
-          MOZCOT_ZENZ_VERIFY_BAZEL_ROOT="$HOME/.cache/bazel_mozcot_zenz_formal_pkg" \
+          TITIQ_ZENZ_VERIFY_BAZEL_ROOT="$HOME/.cache/bazel_titiq_zenz_formal_pkg" \
             src/mac/installer/zenz_runtime/verify_release_package.zsh \
             "$ARTIFACT/Mozc_Zenz_Universal_formal_dev.pkg" \
             "$ARTIFACT/arm64-verify"
@@ -119,7 +119,7 @@ jobs:
       - name: Upload exact formal package
         uses: actions/upload-artifact@v6
         with:
-          name: mozcot-zenz-formal-universal-package
+          name: titiq-zenz-formal-universal-package
           path: |
             formal-package/Mozc_Zenz_Universal_formal_dev.pkg
             formal-package/ARTIFACT-CONTRACT.txt
@@ -150,7 +150,7 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      - name: Checkout identical Mozcot commit
+      - name: Checkout identical Titiq commit
         uses: actions/checkout@v6
         with:
           submodules: false
@@ -159,7 +159,7 @@ jobs:
       - name: Download exact formal package
         uses: actions/download-artifact@v6
         with:
-          name: mozcot-zenz-formal-universal-package
+          name: titiq-zenz-formal-universal-package
           path: formal-package
 
       - name: Verify Intel host and exact artifact identity
@@ -220,7 +220,7 @@ jobs:
 
           ARTIFACT="$GITHUB_WORKSPACE/formal-package"
 
-          MOZCOT_ZENZ_VERIFY_BAZEL_ROOT="$HOME/.cache/bazel_mozcot_zenz_intel_verify" \
+          TITIQ_ZENZ_VERIFY_BAZEL_ROOT="$HOME/.cache/bazel_titiq_zenz_intel_verify" \
             src/mac/installer/zenz_runtime/verify_release_package.zsh \
             "$ARTIFACT/Mozc_Zenz_Universal_formal_dev.pkg" \
             "$ARTIFACT/intel-verify"
@@ -234,7 +234,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: mozcot-zenz-formal-native-intel-audit
+          name: titiq-zenz-formal-native-intel-audit
           path: |
             formal-package/ARTIFACT-CONTRACT.txt
             formal-package/intel-audit.txt

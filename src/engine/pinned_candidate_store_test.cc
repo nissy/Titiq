@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 #include "engine/pinned_candidate_store.h"
 
 #include <atomic>

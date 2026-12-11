@@ -1,5 +1,8 @@
 Miwa-Keita/zenz-v3.2-small-gguf
 
+Author:
+  Keita Miwa (Miwa-Keita)
+
 Source:
   Hugging Face model repository: Miwa-Keita/zenz-v3.2-small-gguf
   https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf
@@ -11,13 +14,17 @@ Included as:
   models/zenz-v3.2-small-Q5_K_M.gguf
 
 License:
-  Apache License 2.0
+  Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+  https://creativecommons.org/licenses/by-sa/4.0/
+
+Changes:
+  None. The file is distributed unmodified except for file placement, file
+  naming, and packaging into the macOS PKG installer.
 
 Source commit observed:
   c67e03e
 
-Notes:
-  Distributed without modification except for file placement, file naming, and packaging into the macOS PKG installer.
-
-Required license file:
-  Apache-2.0.txt
+License history:
+  When the file was uploaded (commit c67e03e, 2026-05-06), the model card
+  stated the Apache License 2.0. On 2026-11-07 (commit ef3e66e) the author
+  changed the model card to CC BY-SA 4.0. Titiq follows the current license.

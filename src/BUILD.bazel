@@ -44,8 +44,8 @@ load("//:config.bzl", "BRANDING")
 load(
     "//:version.bzl",
     "DEFAULT_BUILD_LABEL_MACOS",
-    "MOZCOT_MACOS_INSTALL_VERSION",
-    "MOZCOT_RELEASE_VERSION",
+    "TITIQ_MACOS_INSTALL_VERSION",
+    "TITIQ_RELEASE_VERSION",
 )
 load("//bazel:stubs.bzl", "bzl_library")
 
@@ -84,14 +84,14 @@ config_setting(
     },
 )
 
-# MOZCOT_VERIFY_INSTANCE=1 is only for the pre-install checkers in
-# tools/mozcot_verify.  It moves the run-time names they could share with the
+# TITIQ_VERIFY_INSTANCE=1 is only for the pre-install checkers in
+# tools/titiq_verify.  It moves the run-time names they could share with the
 # installed IME (profile, logs, sockets) apart.  Never ship a build with it; see
-# docs/mozcot_verification.md.
+# docs/titiq_verification.md.
 config_setting(
-    name = "mozcot_verify_instance",
+    name = "titiq_verify_instance",
     define_values = {
-        "MOZCOT_VERIFY_INSTANCE": "1",
+        "TITIQ_VERIFY_INSTANCE": "1",
     },
 )
 
@@ -150,7 +150,7 @@ cc_library(
         ":dev_channel": ["CHANNEL_DEV=1"],
         "//conditions:default": [],
     }) + select({
-        ":mozcot_verify_instance": ["MOZCOT_VERIFY_INSTANCE=1"],
+        ":titiq_verify_instance": ["TITIQ_VERIFY_INSTANCE=1"],
         "//conditions:default": [],
     }),
 )
@@ -190,10 +190,10 @@ apple_bundle_version(
         }
     ),
     fallback_build_label = (
-        MOZCOT_MACOS_INSTALL_VERSION if BRANDING == "Mozc" else DEFAULT_BUILD_LABEL_MACOS
+        TITIQ_MACOS_INSTALL_VERSION if BRANDING == "Mozc" else DEFAULT_BUILD_LABEL_MACOS
     ),
     short_version_string = (
-        MOZCOT_RELEASE_VERSION if BRANDING == "Mozc" else "{version}"
+        TITIQ_RELEASE_VERSION if BRANDING == "Mozc" else "{version}"
     ),
     visibility = ["//:__subpackages__"],
 )

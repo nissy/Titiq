@@ -44,7 +44,7 @@ fi
         text='''import os
 from pathlib import Path
 import bz2
-# MOZCOT_DICTIONARY_OSS_DIR
+# TITIQ_DICTIONARY_OSS_DIR
 def generate_jawiki_hit_dict():
     # jawiki-latest-pages-articles-multistream-index.txt.bz2
     jawiki_index_file = 'latest.bz2'
@@ -56,10 +56,10 @@ def generate_jawiki_hit_dict():
 '''
         new=patch_merge_python(text)
         self.assertNotIn('jawiki-latest',new)
-        self.assertIn('MOZCOT_JAWIKI_INDEX_BZ2',new)
+        self.assertIn('TITIQ_JAWIKI_INDEX_BZ2',new)
         self.assertIn("with bz2.open(jawiki_index_file",new)
         with self.assertRaisesRegex(RuntimeError,'missing'):
-            patch_merge_python(text.replace('MOZCOT_DICTIONARY_OSS_DIR','UNPINNED'))
+            patch_merge_python(text.replace('TITIQ_DICTIONARY_OSS_DIR','UNPINNED'))
 
     def test_snapshot_cache_sha_verified(self):
         with tempfile.TemporaryDirectory() as td:

@@ -75,7 +75,7 @@ namespace dictionary {
 namespace {
 
 // The maximum encoded length supported by existing readers, including
-// Mozcot readers with ENGINE_VERSION 25. Keep this compatibility limit
+// Titiq readers with ENGINE_VERSION 25. Keep this compatibility limit
 // independent of future changes to LoudsTrie::kMaxDepth.
 constexpr size_t kMaxEncodedLengthForCompatibleReaders = 256;
 

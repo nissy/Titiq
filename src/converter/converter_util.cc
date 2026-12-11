@@ -106,7 +106,7 @@ std::optional<prediction::Result> ConversionSegmentsToResult(
     result.wcost += candidate.wcost;
     result.cost += candidate.cost;
     // A multi-segment candidate may itself contain several inner boundaries.
-    // Preserve Mozcot's ordering constraint at every resulting boundary.
+    // Preserve Titiq's ordering constraint at every resulting boundary.
     const bool blocked = candidate.attributes & Attribute::NO_SUGGEST_LEARNING;
     const bool correction =
         blocked && candidate.HasTypingCorrectionReading() &&

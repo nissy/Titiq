@@ -1,18 +1,18 @@
-# Copyright 2026 Mozcot contributors.
+# Copyright 2026 Titiq contributors.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Checks that a built Mozcot package uses only Mozcot's own names.
+"""Checks that a built Titiq package uses only Titiq's own names.
 
-Mozc, Mozkey and Mozcot come from the same source. Mozc and Mozkey install
+Mozc, Mozkey and Titiq come from the same source. Mozc and Mozkey install
 /Library/Input Methods/Mozc.app with the org.mozc.inputmethod.Japanese IDs,
 and their installers remove that app and /Applications/Mozc and stop
-processes by name (MozcConverter, mozc_zenz_scorer, ...). Mozcot can be
+processes by name (MozcConverter, mozc_zenz_scorer, ...). Titiq can be
 installed next to them only while it uses none of those names. This check
 expands the package and looks in every file for the old names, so that a name
 missed in a rename is found before the package is handed out.
 
-  python3 -I src/mac/check_package_names.py path/to/Mozcot.pkg
+  python3 -I src/mac/check_package_names.py path/to/Titiq.pkg
 
-Mozcot's names are read from src/config.bzl.
+Titiq's names are read from src/config.bzl.
 """
 
 import os
@@ -25,10 +25,10 @@ import tempfile
 
 _SRC = pathlib.Path(__file__).resolve().parents[1]
 
-# Names of Mozc and Mozkey (and of Mozcot before it got its own names). None
-# of them may appear in Mozcot's package as a name of its own: a name counts
+# Names of Mozc and Mozkey, which earlier Titiq builds also used, and the
+# names Titiq had as Mozcot. None of them may appear in Titiq's package as a name of its own: a name counts
 # only where no letter, digit or "_" goes on before or after it, so that
-# "UninstallMozcot" does not count as "UninstallMozc", and neither do source
+# "UninstallTitiq" does not count as "UninstallMozc", and neither do source
 # names in the binaries' symbols, such as "InitMozcRenderer".
 _OLD_NAMES = (
     'org.mozc.inputmethod',
@@ -45,6 +45,9 @@ _OLD_NAMES = (
     'Mozc_1_Connection',
     'Mozc_Renderer_Connection',
     'Mozc.event.',
+    'Mozcot',
+    'mozcot',
+    'MOZCOT',
 )
 
 
@@ -60,7 +63,7 @@ _OLD_NAME_PATTERNS = tuple((name, _pattern(name)) for name in _OLD_NAMES) + (
     ('@@@...@@@', re.compile(rb'@@@[A-Z][A-Z_]*@@@')),
 )
 
-# Not a name of Mozcot's: the Windows pipe of the Zenz scorer, the default of
+# Not a name of Titiq's: the Windows pipe of the Zenz scorer, the default of
 # a field in protocol/config.proto, which every binary carries in its proto
 # descriptors. macOS does not use it.
 _ALLOWED = (b'\\\\.\\pipe\\mozc_zenz_scorer',)
@@ -116,7 +119,7 @@ def main() -> int:
         for name in _old_names_in(data):
           problems.append(f'{relative} has "{name}"')
 
-    # The package must install exactly Mozcot's own things.
+    # The package must install exactly Titiq's own things.
     components = [p for p in expanded.iterdir() if p.suffix == '.pkg']
     if [p.name for p in components] != [f'{product}.pkg']:
       problems.append(f'components are {[p.name for p in components]},'
@@ -141,7 +144,7 @@ def main() -> int:
         for item in (payload / top).iterdir() if (payload / top).is_dir() else []:
           if f'{top}/{item.name}' not in expected:
             problems.append(f'{component.name}: unexpected {top}/{item.name}')
-      # Every bundle in the app has an ID under Mozcot's prefix.
+      # Every bundle in the app has an ID under Titiq's prefix.
       for plist in (payload / f'Library/Input Methods/{product}.app').rglob(
           'Info.plist'):
         if plist.parent.name != 'Contents':
@@ -156,7 +159,7 @@ def main() -> int:
   if problems:
     print(f'FAIL: {len(problems)} problem(s) in {pkg.name}')
     return 1
-  print(f'PASS: {checked} files in {pkg.name} use only Mozcot\'s names'
+  print(f'PASS: {checked} files in {pkg.name} use only Titiq\'s names'
         f' ({product}, {prefix}, {names["MACOS_PKG_ID"]})')
   return 0
 

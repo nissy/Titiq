@@ -67,19 +67,19 @@ std::string GetZenzUnixSocketDirectory() {
   if (root.empty()) {
     return "";
   }
-#if defined(MOZCOT_VERIFY_INSTANCE)
+#if defined(TITIQ_VERIFY_INSTANCE)
   // Keep the pre-install checkers away from the installed IME's scorer.
   // A checker that runs scenarios side by side (live_editor_qa --jobs) gives
-  // each slot its own scorer through MOZCOT_VERIFY_ZENZ_SLOT, a single digit.
+  // each slot its own scorer through TITIQ_VERIFY_ZENZ_SLOT, a single digit.
   // Only this checker-only build reads the variable.
-  if (const char* const slot = std::getenv("MOZCOT_VERIFY_ZENZ_SLOT");
+  if (const char* const slot = std::getenv("TITIQ_VERIFY_ZENZ_SLOT");
       slot != nullptr && slot[0] >= '0' && slot[0] <= '9' && slot[1] == '\0') {
-    return absl::StrCat(root, "/mozcot-verify-zenz-", slot);
+    return absl::StrCat(root, "/titiq-verify-zenz-", slot);
   }
-  return absl::StrCat(root, "/mozcot-verify-zenz");
-#else   // MOZCOT_VERIFY_INSTANCE
-  return absl::StrCat(root, "/mozcot-zenz");
-#endif  // MOZCOT_VERIFY_INSTANCE
+  return absl::StrCat(root, "/titiq-verify-zenz");
+#else   // TITIQ_VERIFY_INSTANCE
+  return absl::StrCat(root, "/titiq-zenz");
+#endif  // TITIQ_VERIFY_INSTANCE
 #else
   // No scorer elsewhere. Never fall back to /tmp (see above).
   return "";

@@ -50,9 +50,9 @@ class CommonTests(TemporaryFolderTest):
         self.assertEqual(common.read_head(path, 2), ["a", "b"])
 
     def test_sha256_is_lower_case_hex(self):
-        path = self.write("a.bin", b"mozcot")
+        path = self.write("a.bin", b"titiq")
         self.assertEqual(
-            common.sha256_of(path), hashlib.sha256(b"mozcot").hexdigest())
+            common.sha256_of(path), hashlib.sha256(b"titiq").hexdigest())
 
     def test_write_json_has_no_bom_and_ends_with_newline(self):
         path = self.folder / "m.json"
@@ -89,7 +89,7 @@ class MakeShTests(unittest.TestCase):
         patched = import_merge_ut.patch_make(MAKE_SH, "sample")
         self.assertTrue(patched.startswith("#!/bin/bash\nset -eo pipefail\n"))
         self.assertIn(
-            '\n"$MOZCOT_PYTHON" merge_dictionaries.py mozcdic-ut.txt\n',
+            '\n"$TITIQ_PYTHON" merge_dictionaries.py mozcdic-ut.txt\n',
             patched)
         self.assertNotIn("\npython ", patched)
 

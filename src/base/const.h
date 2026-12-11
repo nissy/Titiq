@@ -37,28 +37,28 @@ namespace mozc {
 inline constexpr char kProductNameInEnglish[] = "Google Japanese Input";
 #define kProductPrefix "GoogleJapaneseInput"
 #else  // GOOGLE_JAPANESE_INPUT_BUILD
-// Mozcot's name, from config.bzl (MACOS_PRODUCT_NAME). On macOS it names the
-// app, its helpers and the profile, log and cache folders, so that Mozcot
+// Titiq's name, from config.bzl (MACOS_PRODUCT_NAME). On macOS it names the
+// app, its helpers and the profile, log and cache folders, so that Titiq
 // shares none of them with Mozc or Mozkey.
-inline constexpr char kProductNameInEnglish[] = MOZCOT_MAC_PRODUCT_NAME;
-#define kProductPrefix MOZCOT_MAC_PRODUCT_NAME
+inline constexpr char kProductNameInEnglish[] = TITIQ_MAC_PRODUCT_NAME;
+#define kProductPrefix TITIQ_MAC_PRODUCT_NAME
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
 
 inline constexpr char kVersionRewriterVersionPrefix[] = kProductPrefix "-";
 
-// MOZCOT_VERIFY_INSTANCE (--define=MOZCOT_VERIFY_INSTANCE=1) is set only for
-// the pre-install checkers in tools/mozcot_verify.  On macOS the profile and
-// log folders take kMacInstanceName instead of "Mozcot", and the Zenz and
+// TITIQ_VERIFY_INSTANCE (--define=TITIQ_VERIFY_INSTANCE=1) is set only for
+// the pre-install checkers in tools/titiq_verify.  On macOS the profile and
+// log folders take kMacInstanceName instead of "Titiq", and the Zenz and
 // dictionary cost sockets move too, so the checkers share nothing with the
-// installed IME.  See docs/mozcot_verification.md.
-#if defined(__APPLE__) && defined(MOZCOT_VERIFY_INSTANCE)
+// installed IME.  See docs/titiq_verification.md.
+#if defined(__APPLE__) && defined(TITIQ_VERIFY_INSTANCE)
 #ifdef GOOGLE_JAPANESE_INPUT_BUILD
-#error MOZCOT_VERIFY_INSTANCE is only for the OSS Mozcot build.
+#error TITIQ_VERIFY_INSTANCE is only for the OSS Titiq build.
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
-#define kMacInstanceName MOZCOT_MAC_PRODUCT_NAME "Verify"
-#else  // __APPLE__ && MOZCOT_VERIFY_INSTANCE
+#define kMacInstanceName TITIQ_MAC_PRODUCT_NAME "Verify"
+#else  // __APPLE__ && TITIQ_VERIFY_INSTANCE
 #define kMacInstanceName kProductPrefix
-#endif  // __APPLE__ && MOZCOT_VERIFY_INSTANCE
+#endif  // __APPLE__ && TITIQ_VERIFY_INSTANCE
 
 #if defined(__APPLE__)
 inline constexpr char kMozcServerName[] = kProductPrefix "Converter.app";
@@ -67,17 +67,17 @@ inline constexpr char kMozcTool[] = kProductPrefix "Tool.app";
 #ifdef GOOGLE_JAPANESE_INPUT_BUILD
 inline constexpr char kEventPathPrefix[] = "GoogleJapaneseInput.event.";
 #else   // GOOGLE_JAPANESE_INPUT_BUILD
-inline constexpr char kEventPathPrefix[] = MOZCOT_MAC_PRODUCT_NAME ".event.";
+inline constexpr char kEventPathPrefix[] = TITIQ_MAC_PRODUCT_NAME ".event.";
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
 #else   // __linux__ including __ANDROID__
 inline constexpr char kMozcServerName[] = "mozc_server";
 inline constexpr char kMozcRenderer[] = "mozc_renderer";
 // Keep Android/ChromeOS and the other platforms' event names unchanged.
 #if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
-inline constexpr char kEventPathPrefix[] = "mozcot.event.";
+inline constexpr char kEventPathPrefix[] = "titiq.event.";
 #else
 inline constexpr char kEventPathPrefix[] = "mozc.event.";
-#endif  // Linux Mozcot
+#endif  // Linux Titiq
 inline constexpr char kMozcTool[] = "mozc_tool";
 #endif  // __APPLE__, or else
 

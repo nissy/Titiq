@@ -28,7 +28,7 @@ mozc_cc_test(
     name = "llama_verifier_test",
     size = "medium",
     srcs = ["llama_verifier_test.cc"],
-    env_inherit = ["MOZCOT_ZENZ_TEST_MODEL"],
+    env_inherit = ["TITIQ_ZENZ_TEST_MODEL"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":llama_verifier",
@@ -65,7 +65,7 @@ mozc_cc_test(
 )
 
 mozc_cc_binary(
-    name = "mozcot_zenz_scorer",
+    name = "titiq_zenz_scorer",
     srcs = ["main_mac.cc"],
     target_compatible_with = ["@platforms//os:macos"],
     visibility = ["//visibility:public"],

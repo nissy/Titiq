@@ -37,15 +37,15 @@ BRANDING = "Mozc"
 
 BAZEL_TOOLS_PREFIX = "@bazel_tools"
 
-# Mozcot's own macOS names. Everything that names the installed product (the
+# Titiq's own macOS names. Everything that names the installed product (the
 # app and its helpers, bundle and input source IDs, launchd and Mach service
 # names, the profile and log folders, the package and its receipt, the
-# uninstaller) is made from these three, so that Mozcot never shares a name
+# uninstaller) is made from these three, so that Titiq never shares a name
 # with Mozc, Mozkey or Google Japanese Input. BRANDING above stays "Mozc": it
 # selects the OSS build, not the name of the product.
-MACOS_PRODUCT_NAME = "Mozcot"
-MACOS_BUNDLE_ID_PREFIX = "io.github.nissy.inputmethod.Mozcot"
-MACOS_PKG_ID = "io.github.nissy.pkg.Mozcot"
+MACOS_PRODUCT_NAME = "Titiq"
+MACOS_BUNDLE_ID_PREFIX = "io.github.nissy.inputmethod.Titiq"
+MACOS_PKG_ID = "io.github.nissy.pkg.Titiq"
 MACOS_MIN_OS_VER = "12.0"
 
 # identity for codesign. The value passed to the --sign option of the codesign command.
@@ -60,15 +60,15 @@ MACOS_CODESIGN_IDENTITY_PSEUDO = "-"
 MACOS_CODESIGN_IDENTITY_TESTING = MACOS_CODESIGN_IDENTITY_PSEUDO
 
 # identity for external release build
-# Not written here: `--define MOZCOT_CODESIGN_IDENTITY=...` gives it, together
+# Not written here: `--define TITIQ_CODESIGN_IDENTITY=...` gives it, together
 # with `--define CODESIGN=release` (see tools/release/macos_sign_notarize.zsh).
-MACOS_CODESIGN_IDENTITY_RELEASE = "$(MOZCOT_CODESIGN_IDENTITY)"
+MACOS_CODESIGN_IDENTITY_RELEASE = "$(TITIQ_CODESIGN_IDENTITY)"
 
 # identity for installer codesign
 MACOS_CODESIGN_IDENTITY_INSTALLER_TESTING = MACOS_CODESIGN_IDENTITY_PSEUDO
 
-# `--define MOZCOT_INSTALLER_IDENTITY=...`, as above.
-MACOS_CODESIGN_IDENTITY_INSTALLER_RELEASE = "$(MOZCOT_INSTALLER_IDENTITY)"
+# `--define TITIQ_INSTALLER_IDENTITY=...`, as above.
+MACOS_CODESIGN_IDENTITY_INSTALLER_RELEASE = "$(TITIQ_INSTALLER_IDENTITY)"
 
 # keychain for installer codesign
 MACOS_KEYCHAIN_INSTALLER_TESTING = ""

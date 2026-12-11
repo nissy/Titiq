@@ -49,7 +49,7 @@ def ParseArguments():
   parser.add_argument('--input')
   parser.add_argument('--output')
   parser.add_argument('--oss', action='store_true')
-  # Mozcot's names from config.bzl (MACOS_PRODUCT_NAME, MACOS_PKG_ID).
+  # Titiq's names from config.bzl (MACOS_PRODUCT_NAME, MACOS_PKG_ID).
   parser.add_argument('--product_name')
   parser.add_argument('--pkg_id')
   parser.add_argument('--version_file')
@@ -68,14 +68,14 @@ def main():
 
   if args.oss:
     if not args.product_name or not args.pkg_id:
-      raise ValueError('--product_name and --pkg_id are required for Mozcot')
+      raise ValueError('--product_name and --pkg_id are required for Titiq')
     identifier = args.pkg_id
     pkg_name = f'{args.product_name}.pkg'
     if not args.version_file:
-      raise ValueError('--version_file is required for Mozcot OSS packages')
+      raise ValueError('--version_file is required for Titiq OSS packages')
     installer_version = mozc_version.MozcVersion(
         args.version_file
-    ).GetMozcotInstallerVersion()
+    ).GetTitiqInstallerVersion()
   else:
     identifier = 'com.google.pkg.GoogleJapaneseInput'
     pkg_name = 'GoogleJapaneseInput.pkg'
@@ -110,10 +110,10 @@ def main():
     for component in components:
       component['BundleOverwriteAction'] = ''
       if args.oss:
-        # Keep Mozcot's OSS input method at its canonical installation path.
+        # Keep Titiq's OSS input method at its canonical installation path.
         # Bundle-ID-based relocation can select another copy of the app.
         component['BundleIsRelocatable'] = False
-        # Mozc 3.x -> Mozcot 0.x is a version-number transition.
+        # Mozc 3.x -> Titiq 0.x is a version-number transition.
         # Otherwise PackageKit skips both app bundles even on a successful pkg.
         component['BundleIsVersionChecked'] = False
       # Replace the tool bundles as units so old Qt frameworks and plugins
@@ -142,7 +142,7 @@ def main():
       pkgbuild_commands[1:1] = ['--version', installer_version]
     util.RunOrDie(pkgbuild_commands)
     if args.oss:
-      # distribution.xml names the package by Mozcot's identifier.
+      # distribution.xml names the package by Titiq's identifier.
       with open('distribution.xml', encoding='utf-8') as f:
         distribution = f.read()
       distribution = distribution.replace('@@@MAC_PKG_ID@@@', identifier)

@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #include "gui/dictionary_cost_inspector/query_client.h"
 
@@ -171,7 +171,7 @@ QueryOutcome QueryDictionaryCosts(const QueryTarget& target,
   return outcome;
 }
 
-QueryOutcome QueryRunningMozcot(absl::string_view reading,
+QueryOutcome QueryRunningTitiq(absl::string_view reading,
                                uint32_t max_entries_per_source,
                                absl::Duration timeout) {
 #if defined(__APPLE__) && TARGET_OS_OSX

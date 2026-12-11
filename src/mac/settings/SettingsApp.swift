@@ -1,10 +1,10 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 import AppKit
 import SwiftUI
 import SettingsBridge
 
-#if !MOZCOT_SETTINGS_TEST
+#if !TITIQ_SETTINGS_TEST
 @main
 #endif
 enum SettingsApplication {
@@ -38,7 +38,7 @@ final class SettingsDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let editItem = NSMenuItem()
         bar.addItem(editItem)
         editItem.submenu = edit
-        appItem.submenu?.title = "Mozcot 環境設定"
+        appItem.submenu?.title = "Titiq 環境設定"
         NSApp.mainMenu = bar
     }
 
@@ -55,7 +55,7 @@ final class SettingsDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
     func application(_ sender: NSApplication, open urls: [URL]) {
         guard urls.contains(where: {
-            $0.scheme == "mozcot-settings" && $0.host == "external-dictionary"
+            $0.scheme == "titiq-settings" && $0.host == "external-dictionary"
         }) else { return }
         if let externalWindow {
             present(externalWindow)
@@ -85,7 +85,7 @@ final class SettingsDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             return
         }
         let size = NSSize(width: 900, height: 624)
-        let window = makeWindow("Mozcot 環境設定", size: size)
+        let window = makeWindow("Titiq 環境設定", size: size)
         self.window = window
         let settings = SettingsView(store: SettingsStore(), window: window, close: { [weak window] in
             window?.close()

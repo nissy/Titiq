@@ -1,4 +1,4 @@
-// Copyright 2026, Mozcot contributors.
+// Copyright 2026, Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "converter/romaji_typing_correction.h"

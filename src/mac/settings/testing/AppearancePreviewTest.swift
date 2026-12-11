@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 import AppKit
 import SwiftUI
@@ -101,7 +101,7 @@ final class AppearancePreviewTest: XCTestCase {
         store.set(PanelAppearance.font, "")
         XCTAssertEqual(try picture(), system, "back to the system font")
         // A font that is not installed falls back to the system font.
-        store.set(PanelAppearance.font, "No Such Font For Mozcot")
+        store.set(PanelAppearance.font, "No Such Font For Titiq")
         XCTAssertEqual(try picture(), system)
         store.set(PanelAppearance.font, "")
     }
@@ -111,11 +111,11 @@ final class AppearancePreviewTest: XCTestCase {
         XCTAssertEqual(visible("RubyView").count, 2)
         XCTAssertEqual(visible("CandidateView").count, 2)
         // No tag tells how the text was converted, with live conversion or without.
-        XCTAssertTrue(visible("MozcotStatusView").isEmpty)
+        XCTAssertTrue(visible("TitiqStatusView").isEmpty)
         let all = try picture()
         store.set("use_live_conversion", false)
         update()
-        XCTAssertTrue(visible("MozcotStatusView").isEmpty)
+        XCTAssertTrue(visible("TitiqStatusView").isEmpty)
         store.set("use_live_conversion", true)
 
         // The correction and the number keys are drawn only with their features.

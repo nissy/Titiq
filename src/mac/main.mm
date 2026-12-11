@@ -41,9 +41,9 @@
 #include "absl/log/log.h"
 #include "base/const.h"
 
-#ifdef MOZCOT_VERIFY_INSTANCE
-#error MOZCOT_VERIFY_INSTANCE is only for tools/mozcot_verify; never ship it.
-#endif  // MOZCOT_VERIFY_INSTANCE
+#ifdef TITIQ_VERIFY_INSTANCE
+#error TITIQ_VERIFY_INSTANCE is only for tools/titiq_verify; never ship it.
+#endif  // TITIQ_VERIFY_INSTANCE
 #include "base/init_mozc.h"
 #include "base/run_level.h"
 #include "client/client.h"

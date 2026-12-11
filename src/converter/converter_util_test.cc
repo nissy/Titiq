@@ -273,7 +273,7 @@ TEST(ConverterUtilTest, CandidateAndResultRoundTripWithEmptyBoundary) {
   EXPECT_EQ(new_cand.consumed_key_size, candidate.consumed_key_size);
   EXPECT_EQ(new_cand.inner_segment_boundary, result.inner_segment_boundary);
 
-  // The move-enabled path must preserve content, boundary and Mozcot-specific
+  // The move-enabled path must preserve content, boundary and Titiq-specific
   // ranking constraints, just as the const-lvalue call does.
   prediction::Result movable_result = result;
   Candidate moved_cand;

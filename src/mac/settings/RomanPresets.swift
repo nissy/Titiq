@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 import SwiftUI
 
@@ -163,7 +163,7 @@ struct PresetLicenses: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("プリセットの出典とライセンス").font(.title2.bold())
-            Text("各プリセットの出典とライセンスを確認できます。プリセットを編集しない限り、Mozcotの更新に合わせて定義も更新されます。")
+            Text("各プリセットの出典とライセンスを確認できます。プリセットを編集しない限り、Titiqの更新に合わせて定義も更新されます。")
             if expanded {
                 ScrollView {
                     Text(verbatim: notices.text).textSelection(.enabled)

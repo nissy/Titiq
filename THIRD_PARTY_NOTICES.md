@@ -63,7 +63,7 @@ notes.
 * Used for: personal names dictionary
 * License: Apache License, Version 2.0
 
-### Mozcot syntax guard dictionary
+### Titiq syntax guard dictionary
 
 * Source: this repository
 * Used for: small grammar-boundary guard dictionary

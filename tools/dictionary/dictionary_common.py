@@ -23,7 +23,7 @@ GENERATED_DIR = REPO_ROOT / "src" / "data" / "dictionary_koyasi" / "generated"
 
 MINIMUM_PYTHON = (3, 12)
 _PYTHON_NAMES = ("python3.12", "python3", "python")
-_USER_AGENT = "Mozcot-dictionary-reproducibility/1.0"
+_USER_AGENT = "Titiq-dictionary-reproducibility/1.0"
 
 
 class DictionaryError(RuntimeError):

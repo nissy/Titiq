@@ -1,0 +1,340 @@
+# Checking a macOS change before installing it
+
+This is the check to run before installing a build and using it. It catches
+wrong conversions and wrong displays quickly and the same way each time. It is
+not the final check: after it passes, install the IME itself and type in real
+apps. The final check is that hands-on use.
+
+What it does not cover:
+
+- Real settings and learning: every scenario starts from an empty profile.
+- Differences between apps, because the LiveEditor is not a real app.
+- How typing feels: delays and flicker.
+
+## Run it
+
+```bash
+tools/titiq_verify/verify.zsh
+```
+
+It builds the two checkers, runs every scenario and ends with one line, for
+example `RESULT PASS: 18 passed, 0 failed, 1 known/fixed/skipped`. It exits
+with status 1 if anything failed. It takes about 80 seconds when little has
+changed. `BAZEL` selects the Bazel binary and `BAZEL_STARTUP_ARGS` adds startup
+options. It runs `session_matrix.py` with `python3.12` if there is one
+(`~/.local/bin` first), otherwise `python3`.
+
+The checkers are built in their own Bazel output base: the default one (`bazel
+info output_base`) with `-verify` appended, or `TITIQ_VERIFY_OUTPUT_BASE` if
+set. Their `--define` (see below) would otherwise discard the analysis cache
+of ordinary builds and tests each time the two alternate. The first run builds
+everything there once. This keeps a second Bazel server running, which uses
+its own memory. `src/bazel-bin` is not changed.
+
+| Option | Effect |
+| :-- | :-- |
+| `--no-build` | Reuse the last build in the same output base. |
+| `--only=spelling,typo_learning` | Run only these scenarios. A base name includes all of its variants. Each checker gets the names its file has and is not run if it has none; a name that none of the files being run has is an error. |
+| `--jobs=4` | Run up to this many LiveEditor scenarios side by side (1 to 8, default 1). For long scenario files such as measurements. Each slot gets its own Zenz scorer. A scenario that fails side by side is run again alone before it counts as failed; its first try is kept as `<name>.first_try`. Results are printed as scenarios finish. |
+| `--session-only`, `--editor-only` | Run one of the two checkers. |
+| `--editor=<file.json>`, `--session=<file.json>` | Use another scenario file, for example one in `tools/titiq_verify/local/`. |
+
+A failure prints what was expected and what was seen:
+
+```text
+FAIL spelling
+    want: committed: text is 会場の雰囲気
+    got:  会場の雰囲気会場の雰囲気
+```
+
+Results go to `tools/titiq_verify/out/<date-time>/`, and
+`tools/titiq_verify/out/latest` points to the newest run. The last 5 runs are
+kept. Each run holds:
+
+- `summary.txt`: what the command printed.
+- `session/<scenario>/`: `input.tsv` (the commands sent), `output.txt` (the
+  session's raw output) and `result.log`.
+- `editor/<scenario>/`: `result.log` (each step, what the input controller
+  sent to the editor and every check), `result.json`, one PNG per
+  `capture` step, and `stderr.log` (what the scenario's process reported).
+- For a scenario that requires Zenz, also `zenz_trace.log` beside its result:
+  the session's Zenz trace (when each check starts, what it is asked, what
+  comes back and what is dropped, with times in microseconds and without the
+  typed text). In `editor/<scenario>/`, the LiveEditor adds its own steps
+  (`[qa] --- <label>`), checks (`[qa] check #<n> ok|FAIL`, numbered as in
+  `result.json`) and editor calls (`[qa] setMarkedText chars=<n>`) on the same
+  clock, so they read in one order with Zenz's lines. `scorer.log` is that
+  scenario's scorer's stderr; in `session/`, `scorer-<slot>.log` is each
+  slot's. Only verify.zsh turns the trace on (`--trace`); the measurements do
+  not.
+
+The records of failed and skipped cases outlive the last 5 runs: after each
+run, `tools/titiq_verify/keep_failures.py` copies them to
+`tools/titiq_verify/out/failures/<date-time>/`, with `summary.txt` and
+`kept.txt` (why each case was kept), and the command prints that folder. A
+case is kept when it failed, crashed, failed side by side before passing
+alone (`<name>.first_try`), or was skipped for any reason but a missing Zenz
+runtime; a failed Zenz scorer at rest keeps `scorer_rest.log`. The newest 20
+such runs are kept, within 1 GB; older ones are removed. Its tests:
+`python3 tools/titiq_verify/keep_failures_test.py`.
+
+Look at the PNGs as well as the result line.
+
+## Run every local check
+
+To run the lint, the tests and this check together before review:
+
+```bash
+tools/check.zsh
+```
+
+It runs, in order: SwiftLint `--strict` and buildifier as CI does, the Bazel
+tests the change can affect (`-c opt --config=oss_macos`), `verify.zsh`, and
+`vm-e2e`. Tests tagged `also_fastbuild` check parts that only the developer
+build has (the debug settings), so they run once more without `-c opt`, in
+their own output base. The change is everything since
+`git merge-base HEAD main` plus uncommitted and untracked files. It ends with
+one PASS, FAIL or SKIP line per stage and exits with status 1 if any stage
+failed.
+
+`vm-e2e` runs `tools/titiq_vm/e2e_textedit.zsh`: it builds the installable
+package, installs it in a throwaway macOS VM, and types `nihon` and Return
+into TextEdit there, expecting `日本` (see [titiq_vm.md](titiq_vm.md)). It
+runs when anything under `src/` or `tools/titiq_vm/` changed, and takes
+about 80 seconds plus the package build. It is skipped, with the reason on
+its line, when Tart or the golden VM `titiq-golden` is missing, or when two
+macOS VMs run already (the most macOS allows).
+
+| Option | Effect |
+| :-- | :-- |
+| `--all` | Run every macOS test, and `vm-e2e` whatever changed. |
+| `--base=<ref>` | Compare with `<ref>` instead of `main`. |
+| `--no-verify` | Skip `verify.zsh`. |
+| `--no-vm` | Skip `vm-e2e`. |
+| `--lint-only` | Run only SwiftLint and buildifier. |
+
+SwiftLint and buildifier come from Homebrew. The script warns when their
+versions differ from the ones CI pins (SwiftLint 0.61.0, buildifier 10.2.0).
+
+## The two checkers
+
+**Session scenarios** (`scenarios/session.json`) run through
+`//session:session_handler_main`. They cover conversion logic: the
+composition, the corrections the session reports, the focused and listed
+candidates, and the committed text. They take about one second in all.
+
+**LiveEditor scenarios** (`scenarios/editor.json`) run in `//mac:live_editor_qa`.
+It is an editor window driven by the real input controller, engine and
+candidate and ruby renderer, all in one process. Keys are posted to that
+process only, so:
+
+- no input source is switched;
+- no permission prompt appears;
+- the installed IME is not involved.
+
+The editor never makes itself the active app, so you can keep working while it
+runs. Keys you press meanwhile are ignored and counted in `result.log`.
+Screenshots draw only the editor's own windows, so nothing else on your screen
+ends up in them.
+
+### Typing into the LiveEditor by hand
+
+`tools/titiq_verify/verify.zsh --manual` builds the same editor and opens it
+as an ordinary window that takes the keys you type, so a change can be tried
+without installing anything. It starts in hiragana mode with live conversion
+and Zenz on. `--manual=name=0,name=1` sets the names of a scenario's `config`
+(for example `--manual=zenz=0`).
+Close the window, press Cmd-Q, or press Ctrl-C in the terminal to finish.
+
+It is the tree's input controller, engine, renderer and Zenz in one process,
+with an empty temporary profile: nothing is learned between runs, the
+installed IME is not involved, and no input source is registered or selected.
+It differs from an installed IME in that it is always this one editor (other
+apps answer an input method differently), and in that the 英数 and かな keys
+also switch the Mac's own input source, as they always do. The keys and the
+calls the editor received are written to `out/<time>/manual/result.log`.
+
+Both checkers are built with `--define=TITIQ_VERIFY_INSTANCE=1`. On macOS this
+moves every name they could share at run time with the installed IME: the
+profile and log folders (`TitiqVerify`), the Zenz scorer socket
+(`titiq-verify-zenz`, or `titiq-verify-zenz-<slot>` under `--jobs`, in the
+user's own temporary folder; the converter talks only to the scorer that
+live_editor_qa started, named by `TITIQ_VERIFY_ZENZ_SCORER`) and the dictionary cost socket
+(`titiq-verify-cost-v1`). The installed IME's folder is never used to start
+programs. Because every run of the checkers shares these sockets, only one
+run of `verify.zsh` or `tools/titiq_eval/compare.zsh` uses them at a time:
+after building, a run that finds another one prints `waiting for another run
+of the checkers to finish` and waits (`tools/titiq_verify/run_lock.zsh`, a
+lock in the user's own temporary folder that goes away with the script, even
+when it is stopped). While waiting it says every minute which run holds the
+lock; `--manual` holds it until its window is closed. The slots of `--jobs`
+are inside one run and are not affected. Two things the lock does not cover:
+the build comes before the lock, so a second run in the same work tree can
+replace the checkers the first one is running (run them from separate work
+trees); and `session_handler_main`, `live_editor_qa` or `session_matrix.py`
+called directly take no lock, so do not run them while another run of the
+checkers is going. The define is for the checkers only: the IME's own entry point
+refuses to build with it, so a shipped build cannot carry it. Each scenario runs in its own process with an empty temporary
+profile under the run's output folder. Nothing needs to be installed.
+
+For scenarios marked `"requires": ["zenz"]`, `verify.zsh` builds the Zenz
+scorer and stages it into the run folder (`zenz_runtime/`) with the model from
+`src/mac/installer/zenz_runtime` (see its README for staging it). The scorer
+runs the model in its own process. The LiveEditor starts that scorer for the
+scenario and stops it afterwards. The session checker
+(`session_matrix.py --jobs=N --zenz_runtime=<dir>`) starts one scorer per slot
+for the whole run, on the slot's own socket, and runs its scenarios through
+them. If the model is not staged, those scenarios report `SKIP`. `zenz_settled` fails when Zenz never ran, for
+example when the scorer could not be reached.
+
+## Scenario format
+
+A scenario file is a JSON list. Both checkers read the same format, so a
+scenario can move between the two files as it is.
+
+```json
+{
+  "name": "typo_learning",
+  "description": "What it shows, in one sentence.",
+  "variants": {"suggest_off": {"suggest": false}, "suggest_on": {"suggest": true}},
+  "config": {"live_conversion": true},
+  "requires": ["zenz"],
+  "width": 300,
+  "known_issue": {"why": "...", "checks": ["CandidateView does not cover the composition"]},
+  "steps": [
+    {"type": "arigatpu"},
+    {"key": "Space"},
+    {"key": "Enter", "repeat": 2},
+    {"times": 2, "steps": [ ... ]},
+    {"config": {"suggest": true}},
+    {"insert": "Text already in the document"},
+    {"wait_zenz": 15},
+    {"check": {"marked": "ありがとう", "mistyped": ["tぷ"]}, "label": "first by itself"},
+    {"capture": "learned"}
+  ]
+}
+```
+
+These fields are optional:
+
+- `variants` runs the same steps and checks once for each configuration,
+  named `<name>.<variant>`.
+- `width` sets the editor width, for wrapping.
+- `known_issue` applies to the LiveEditor only.
+- `requires` (`["zenz"]`), `insert` and `wait_zenz` apply to both. In the
+  session checker, `insert` sets the text the application reports before the
+  cursor (there is no document), and `wait_zenz` sends Zenz's callbacks after
+  their delay, as the input controller does, until Zenz has answered.
+- `"fast": true` on a `type` or `key` step (LiveEditor only) goes on to the
+  next step at once, as when the next key is already on its way; `pause`
+  then waits exactly that many seconds. Together they time a commit against
+  what is still being worked out.
+
+`type` accepts a–z, digits and `-,./;'[]\=`. `key` accepts these keys:
+
+- Space, Enter, Backspace, Escape, Tab
+- Left, Right, Up, Down
+- `Shift+<key>`
+- `Ctrl+Delete` and `Ctrl+<letter>` (session scenarios only)
+
+`config` names:
+
+- `suggest` (history, dictionary and realtime suggestions together)
+- `history_suggest`, `dictionary_suggest`, `realtime_conversion` (each kind of suggestion by itself; give all three)
+- `zenz`
+- `live_conversion`
+- `spelling_correction`
+- `learn_typing_corrections`
+- `silent_client` (LiveEditor scenarios only): the editor answers as an app
+  that tells an input method nothing about its text, neither its length nor
+  what precedes the cursor. Many apps are like this; without it the editor
+  always reports its text.
+- `theme` (`auto`, `light` or `dark`), `size` (`small`, `standard` or `large`)
+  and `font` (a family name): the input panel's three appearance settings;
+  `number_keys` (`none`, `digits` or `letters`): the keys that pick a candidate
+  (LiveEditor scenarios only)
+- `dark`: the app's appearance, which the `auto` theme follows (LiveEditor
+  scenarios only)
+- `keymap`: a `session_keymap` name such as `KOTOERI` or `MACOS` (session
+  scenarios only)
+
+### Checks
+
+Checks look at what the IME means, not at how it is drawn:
+
+- which kana the ruby marks as mistyped;
+- what the correction window below the composition says;
+- what kind of correction the session reported;
+- what was committed.
+
+| Check | Session | LiveEditor | Passes when |
+| :-- | :-: | :-: | :-- |
+| `marked` | ✓ | ✓ | The composition reads exactly this. |
+| `committed` | ✓ | | This text was committed by the step. |
+| `text`, `text_suffix` | | ✓ | The whole document is, or ends with, this. |
+| `correction` | ✓ | ✓ | Each entry is part of a reported correction `<typed reading>><corrected reading>:<type>`. `[]` means no correction. |
+| `focused` | ✓ | ✓ | The focused candidate is this. |
+| `focused_index` | ✓ | | The focused row of the candidate list, counting from 0. |
+| `candidates_start` | ✓ | ✓ | The candidate list starts with these rows. In the LiveEditor, the window must also be visible. |
+| `second_candidate` | ✓ | ✓ | The second row of the candidate list is this, where a guessed correction is offered. In the LiveEditor, the window must also be visible. |
+| `mistyped` | | ✓ | The ruby marks exactly these runs as mistyped, and the mark is visible: drawing them unmarked changes the ruby window's pixels. |
+| `correction_window` | | ✓ | The line of the panel that names the correction (in vertical writing, the window below the composition) shows exactly this text (`null`: none). |
+| `list` | | ✓ | `true`: a list (suggestions, or candidates being chosen) is on screen. `false`: none. |
+| `status_tag` | | ✓ | `false` only: no state tag is on screen (the input panel no longer has one). |
+| `ruby` | | ✓ | `null` means no ruby window is shown; a string means the ruby window shows exactly that text. |
+| `wrapped` | | ✓ | The composition spans more than one line (`true`) or one line (`false`). |
+| `layout` | | ✓ | Every window is on screen, nothing covers the composition, and the ruby sits next to its first line. |
+| `reading` | ✓ | | The reading being composed (the segments' keys) is exactly this. |
+| `zenz_settled` | ✓ | ✓ | Zenz has answered: not pending, with a reason that is not a transport failure such as `scorer_launch_failed` (a fix shown is `zenz_live_fixed`). |
+
+The session checker skips the LiveEditor-only checks.
+
+`known_issue` lists checks that are known to fail today. The scenario reports
+`KNOWN` instead of `FAIL`. Once those checks pass, it reports `FIXED` and the
+entry can be removed.
+
+## Keeping the checks up to date
+
+The scenarios describe behaviour: which kana count as mistyped, which word
+comes first, what is committed. They change only when the behaviour changes,
+and then in the same commit.
+
+Everything that depends on the drawing is in the `look` block at the top of
+`src/mac/live_editor_qa.mm`: renderer class names, the minimum pixel change
+for a visible mark, and how close the ruby must be to the composition.
+
+Example: if the strikethrough becomes a coloured underline, no scenario
+changes. `mistyped` still reads the marked runs from `BuildLiveReading`, and
+the pixel check still sees that the marked runs look different. If the ruby
+window class were renamed, only `look::kRubyView` changes.
+
+When the behaviour itself changes, the failure output names the scenario, the
+step label, the expectation and what was seen. Update that expectation by
+hand after checking that the new result is right. Nothing rewrites
+expectations automatically.
+
+## What is in the repository and what is not
+
+In the repository:
+
+- `src/mac/live_editor_qa.mm` and its targets in `src/mac/BUILD.bazel`
+  (`//mac:live_editor_qa`, tagged `manual`)
+- the `TITIQ_VERIFY_INSTANCE` define (`src/BUILD.bazel`) and the names it
+  moves (`src/base/const.h`, `src/base/mac/mac_util.mm`,
+  `src/base/system_util.cc`, `src/zenz/zenz_unix_socket_path.cc`,
+  `src/ipc/macos_dictionary_cost_socket.cc`)
+- the `//mac:__pkg__` visibility entries in `src/session/BUILD.bazel`,
+  `src/renderer/BUILD.bazel` and `src/zenz/BUILD.bazel` that it needs
+- `tools/titiq_verify/verify.zsh`, `tools/titiq_verify/session_matrix.py`,
+  `tools/titiq_verify/keep_failures.py` and its test
+- `tools/titiq_verify/scenarios/session.json`,
+  `tools/titiq_verify/scenarios/editor.json`: the standing scenarios and
+  their expectations
+- this document, and `tools/titiq_verify/.gitignore`
+
+Not in the repository (ignored by `tools/titiq_verify/.gitignore`):
+
+- `tools/titiq_verify/out/`: run results, screenshots, logs, the temporary
+  profiles and the staged Zenz runtime
+- `tools/titiq_verify/local/`: throwaway scenarios for a one-off check; run
+  them with `--editor=` or `--session=`

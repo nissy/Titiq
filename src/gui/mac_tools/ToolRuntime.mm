@@ -10,5 +10,5 @@ BOOL MKStartTool() {
   return mozc::RunLevel::IsValidClientRunLevel();
 }
 NSString *MKToolVersion() {
-  return [NSString stringWithUTF8String:mozc::Version::GetMozcotReleaseVersion().c_str()];
+  return [NSString stringWithUTF8String:mozc::Version::GetTitiqReleaseVersion().c_str()];
 }

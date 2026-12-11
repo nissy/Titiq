@@ -1,8 +1,8 @@
-# Mozcot Zenz llama.cpp runtime lock
+# Titiq Zenz llama.cpp runtime lock
 
 This is a **checked, explicit pin**, not a moving upstream dependency. It
 records the llama.cpp revision that the macOS scorer builds with Bazel, the
-Mozcot patches and the Zenz model. It does not update anything by itself.
+Titiq patches and the Zenz model. It does not update anything by itself.
 
 **Authoritative current release pin:**
 `src/zenz_runtime/llama_runtime.lock.json`.

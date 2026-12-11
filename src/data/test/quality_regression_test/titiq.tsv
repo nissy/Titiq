@@ -1,0 +1,3 @@
+# label	key	value	command
+# Misconversions met while using Titiq. A change that breaks one is held
+# back. Add with tools/titiq_eval/titiq_eval.py add <reading> <expected>.

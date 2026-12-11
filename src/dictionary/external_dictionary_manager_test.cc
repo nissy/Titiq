@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 #include "dictionary/external_dictionary_manager.h"
 
 #include <atomic>

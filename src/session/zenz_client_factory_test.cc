@@ -43,7 +43,7 @@ class ScopedShortSocketDirectory final {
  public:
   ScopedShortSocketDirectory() : saved_(zenz::GetZenzUnixSocketDirectory()) {
     zenz::SetZenzUnixSocketDirectoryForTesting(
-        "/tmp/mozcot_zenz_factory_test_" + std::to_string(::getpid()));
+        "/tmp/titiq_zenz_factory_test_" + std::to_string(::getpid()));
   }
   ~ScopedShortSocketDirectory() {
     zenz::SetZenzUnixSocketDirectoryForTesting(saved_);
@@ -77,13 +77,13 @@ TEST(ZenzClientFactoryTest, CreatesCurrentPlatformClient) {
 // pre-install checkers' build that directory is still the installed IME's, so
 // the converter starts none: the checkers start their own scorers.
 TEST(ZenzClientFactoryTest, LaunchesOnlyTheBundledScorer) {
-#if defined(MOZCOT_VERIFY_INSTANCE)
+#if defined(TITIQ_VERIFY_INSTANCE)
   EXPECT_EQ(internal::GetMacZenzScorerLaunchPath(), "");
-#else   // MOZCOT_VERIFY_INSTANCE
+#else   // TITIQ_VERIFY_INSTANCE
   EXPECT_EQ(internal::GetMacZenzScorerLaunchPath(),
             FileUtil::JoinPath({SystemUtil::GetServerDirectory(),
-                                "ZenzRuntime", "mozcot_zenz_scorer"}));
-#endif  // MOZCOT_VERIFY_INSTANCE
+                                "ZenzRuntime", "titiq_zenz_scorer"}));
+#endif  // TITIQ_VERIFY_INSTANCE
 }
 
 // The installed IME's scorer must be out of reach of every test. gtest_main
@@ -99,7 +99,7 @@ TEST(ZenzClientFactoryTest, TestsCannotReachInstalledScorer) {
   ASSERT_GT(::confstr(_CS_DARWIN_USER_TEMP_DIR, raw, sizeof(raw)), 0);
   char canonical[PATH_MAX] = {};
   ASSERT_NE(::realpath(raw, canonical), nullptr);
-  EXPECT_NE(directory.rfind(std::string(canonical) + "/mozcot-", 0), 0);
+  EXPECT_NE(directory.rfind(std::string(canonical) + "/titiq-", 0), 0);
   EXPECT_FALSE(
       FileUtil::DirectoryExists(SystemUtil::GetServerDirectory()).ok());
 

@@ -84,12 +84,13 @@ def main():
   version = mozc_version.MozcVersion(options.version_file)
 
 
-  # Mozcot names its own authors and keeps Google's notice for the Mozc code
+  # Titiq names its own authors and keeps Google's notice for the Mozc code
   # (docs/about_branding.md).
   if options.branding == 'GoogleJapaneseInput':
     copyright_message = '© %d Google Inc.' % _COPYRIGHT_YEAR
   else:
-    copyright_message = ('© %d Mozcot contributors. '
+    copyright_message = ('© %d Titiq contributors. '
+                         'Based on Mozkey by koyasi777 and Mozc. '
                          'Portions © 2010-%d Google LLC.' %
                          (_COPYRIGHT_YEAR, _COPYRIGHT_YEAR))
   if options.branding == 'GoogleJapaneseInput':
@@ -99,10 +100,10 @@ def main():
     domain_prefix = 'com.google'
     product_name = 'Google Japanese Input'
   else:
-    long_version = version.GetMozcotInstallerVersion()
-    short_version = version.GetMozcotReleaseVersionString()
+    long_version = version.GetTitiqInstallerVersion()
+    short_version = version.GetTitiqReleaseVersionString()
     domain_prefix = 'org.mozc'
-    product_name = 'Mozcot'
+    product_name = 'Titiq'
 
   finder_version = (long_version if options.branding == 'GoogleJapaneseInput'
                     else short_version)

@@ -82,7 +82,7 @@ def main() -> int:
     print("Next build commands:")
     print("  cd src")
     print("  bazelisk build package --config release_build "
-          "--define=MOZCOT_INSTALLABLE=1")
+          "--define=TITIQ_INSTALLABLE=1")
     print("  cd ..")
     print("")
     print("The checked-in dictionary profile is daily.")

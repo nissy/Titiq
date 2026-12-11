@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Conservative macOS runtime network-source gate for Mozcot.
+"""Conservative macOS runtime network-source gate for Titiq.
 
 This is a regression gate, not a proof that third-party / linked code cannot
 connect to the Internet. Build-time utilities are intentionally not scanned.

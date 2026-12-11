@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 import SwiftUI
 
@@ -68,7 +68,7 @@ extension SettingsView {
     @ViewBuilder var startup: some View {
         Card("起動") {
             Toggle("ログイン時に変換エンジンプログラムを起動する", isOn: store.toggle("startup"))
-            #if MOZCOT_DEBUG_SETTINGS
+            #if TITIQ_DEBUG_SETTINGS
             ChoiceRow("ログレベル（デバッグ）", ["0", "1", "2"], store.integer("verbose_level"))
             #endif
         }

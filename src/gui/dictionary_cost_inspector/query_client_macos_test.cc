@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #include "gui/dictionary_cost_inspector/query_client.h"
 
@@ -32,7 +32,7 @@ class MacQueryClientTest : public ::testing::Test {
     // The socket path has to fit in sockaddr_un::sun_path (104 bytes), and
     // Bazel's TEST_TMPDIR is longer than that, so the endpoint directory is
     // created directly under /tmp and removed by TearDown().
-    char pattern[] = "/private/tmp/mozcot-cost-client.XXXXXX";
+    char pattern[] = "/private/tmp/titiq-cost-client.XXXXXX";
     const char* directory = mkdtemp(pattern);
     ASSERT_NE(directory, nullptr);
     directory_ = directory;
@@ -143,7 +143,7 @@ TEST_F(MacQueryClientTest, AuthenticatedRequestAndResult) {
 TEST_F(MacQueryClientTest, WrongPeerRejectedBeforeRequest) {
   bool invoked = false;
   auto wrong = target_;
-  wrong.server_path = "/nonexistent/mozcot-cost-client";
+  wrong.server_path = "/nonexistent/titiq-cost-client";
   auto outcome = RoundTrip(wrong, "unused", &invoked);
   EXPECT_EQ(outcome.status, QueryStatus::kPeerMismatch);
   EXPECT_EQ(outcome.connected_server_pid, 0u);

@@ -1,7 +1,7 @@
 # General Vocabulary Evaluation
 
 This directory documents the evaluation strategy and reusable tooling for
-Mozcot-specific general vocabulary coverage.
+Titiq-specific general vocabulary coverage.
 
 The evaluation is separate from the generated external dictionary workflows
 under `src/data/dictionary_koyasi/generated/`.

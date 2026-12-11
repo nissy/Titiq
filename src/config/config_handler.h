@@ -92,8 +92,8 @@ class ConfigHandler {
   // These functions are also thread-safe.
   static void GetDefaultConfig(Config* config);
 
-  // Returns user-facing Mozcot product defaults.  Unlike DefaultConfig(), this
-  // includes Mozcot-specific settings used for a fresh profile and
+  // Returns user-facing Titiq product defaults.  Unlike DefaultConfig(), this
+  // includes Titiq-specific settings used for a fresh profile and
   // "Reset to defaults".
   static Config GetProductDefaultConfig();
 

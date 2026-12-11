@@ -39,16 +39,16 @@ namespace mozc {
 
 TEST(VersionTest, BasicTest) {
   EXPECT_EQ(Version::GetMozcVersion(), version::kMozcVersion);
-  EXPECT_EQ(Version::GetMozcotReleaseVersion(),
-            version::kMozcotReleaseVersion);
+  EXPECT_EQ(Version::GetTitiqReleaseVersion(),
+            version::kTitiqReleaseVersion);
 }
 
-TEST(VersionTest, MozcotReleaseVersionNumberTest) {
-  EXPECT_EQ(Version::GetMozcotReleaseVersion(),
+TEST(VersionTest, TitiqReleaseVersionNumberTest) {
+  EXPECT_EQ(Version::GetTitiqReleaseVersion(),
             absl::StrFormat("v%d.%d.%d",
-                            version::kMozcotReleaseVersionMajor,
-                            version::kMozcotReleaseVersionMinor,
-                            version::kMozcotReleaseVersionPatch));
+                            version::kTitiqReleaseVersionMajor,
+                            version::kTitiqReleaseVersionMinor,
+                            version::kTitiqReleaseVersionPatch));
 }
 
 TEST(VersionTest, VersionNumberTest) {

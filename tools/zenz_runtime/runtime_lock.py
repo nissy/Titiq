@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mozcot Zenz runtime pin synchronization and fail-closed integrity checks.
+"""Titiq Zenz runtime pin synchronization and fail-closed integrity checks.
 
 No network access, Git writes, installer changes, or execution of binaries.
 Only `sync --write` edits approved text consumers; binaries and historical
@@ -189,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
     require(not ns.write or ns.action == "sync", "--write valid only with sync")
     root = ns.repo.resolve()
     data = read_lock(root)
-    print("===== MOZCOT ZENZ RUNTIME LOCK =====")
+    print("===== TITIQ ZENZ RUNTIME LOCK =====")
     print(f"Action={ns.action} Write={ns.write} Schema={data['schema_version']}")
     print("macOSPin=" + data["macos"]["upstream"]["tag"] + "@" + data["macos"]["upstream"]["commit"])
     # Refuse writes unless all referenced assets match the *new* lock.
@@ -228,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
                 for path, original in reversed(applied):
                     path.write_bytes(original)
                 raise
-    print("MOZCOT_ZENZ_RUNTIME_LOCK=PASS")
+    print("TITIQ_ZENZ_RUNTIME_LOCK=PASS")
     print("HistoricBaselinePins=NOT_TOUCHED")
     print("InstallerAndRuntimeState=NOT_MODIFIED")
     return 0
@@ -238,5 +238,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (LockError, OSError, ValueError, KeyError, UnicodeError) as error:
-        print(f"MOZCOT_ZENZ_RUNTIME_LOCK=FAIL: {error}", file=sys.stderr)
+        print(f"TITIQ_ZENZ_RUNTIME_LOCK=FAIL: {error}", file=sys.stderr)
         sys.exit(1)

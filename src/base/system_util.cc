@@ -189,7 +189,7 @@ std::string UserProfileDirectoryImpl::GetUserProfileDirectory() const {
 #endif  //  GOOGLE_JAPANESE_INPUT_BUILD
 
 #elif defined(__linux__)
-    // Keep Mozcot's Linux profile separate from upstream Mozc.  In
+    // Keep Titiq's Linux profile separate from upstream Mozc.  In
     // particular, never adopt ~/.mozc even if it exists.  No automatic
     // migration of existing Mozc history or user dictionaries is performed.
     // https://specifications.freedesktop.org/basedir-spec/basedir-spec-latest.html
@@ -202,14 +202,14 @@ std::string UserProfileDirectoryImpl::GetUserProfileDirectory() const {
           << "Can't get passwd entry for uid " << uid << ".";
       CHECK_LT(0, strlen(pw.pw_dir))
           << "Home directory for uid " << uid << " is not set.";
-      return FileUtil::JoinPath(pw.pw_dir, ".mozcot");
+      return FileUtil::JoinPath(pw.pw_dir, ".titiq");
     }
 
     const std::string xdg_config_home = Environ::GetEnv("XDG_CONFIG_HOME");
     if (!xdg_config_home.empty()) {
-      return FileUtil::JoinPath(xdg_config_home, "mozcot");
+      return FileUtil::JoinPath(xdg_config_home, "titiq");
     }
-    return FileUtil::JoinPath(home, ".config/mozcot");
+    return FileUtil::JoinPath(home, ".config/titiq");
 
 #else  // Supported platforms
     LOG(ERROR) << "Undefined target platform.";

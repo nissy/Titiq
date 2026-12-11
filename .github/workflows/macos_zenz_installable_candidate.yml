@@ -37,7 +37,7 @@ jobs:
           set -euo pipefail
           test "$GITHUB_EVENT_NAME" = workflow_dispatch
           test "$GITHUB_REF" = refs/heads/main
-          test "$GITHUB_REPOSITORY" = nissy/mozcot
+          test "$GITHUB_REPOSITORY" = nissy/titiq
           test "$(/usr/bin/uname -m)" = arm64
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain --untracked-files=no)"
@@ -52,7 +52,7 @@ jobs:
           parts = []
           for part in ('MAJOR', 'MINOR', 'PATCH'):
               matches = re.findall(
-                  rf'(?m)^MOZCOT_RELEASE_VERSION_{part}[ \t]*=[ \t]*([0-9]+)[ \t]*$',
+                  rf'(?m)^TITIQ_RELEASE_VERSION_{part}[ \t]*=[ \t]*([0-9]+)[ \t]*$',
                   text,
               )
               assert len(matches) == 1 and str(int(matches[0])) == matches[0], part
@@ -84,7 +84,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 src/mac/preflight_mozcot_release_test.py
+          python3 src/mac/preflight_titiq_release_test.py
 
       - name: Prepare daily dictionary
         shell: bash
@@ -119,13 +119,13 @@ jobs:
         run: |
           set -euo pipefail
           bazelisk \
-            --output_user_root="$HOME/.cache/bazel_mozcot_zenz_installable_candidate" \
+            --output_user_root="$HOME/.cache/bazel_titiq_zenz_installable_candidate" \
             build \
             --config=oss_macos \
             --config=release_build \
             --macos_cpus=x86_64,arm64 \
             --define=macos_zenz_runtime=1 \
-            --define=MOZCOT_INSTALLABLE=1 \
+            --define=TITIQ_INSTALLABLE=1 \
             //mac:package \
             --verbose_failures
 
@@ -137,7 +137,7 @@ jobs:
           mkdir -p "$OUT"
           test -n "$RELEASE_FILE"
           test ! -e "$OUT/$RELEASE_FILE"
-          install -m 0644 src/bazel-bin/mac/Mozcot.pkg \
+          install -m 0644 src/bazel-bin/mac/Titiq.pkg \
             "$OUT/$RELEASE_FILE"
           PKG_SHA="$(/usr/bin/shasum -a 256 "$OUT/$RELEASE_FILE" | /usr/bin/awk '{print $1}')"
           {
@@ -156,7 +156,7 @@ jobs:
         run: |
           set -euo pipefail
           OUT="$GITHUB_WORKSPACE/installable-candidate"
-          MOZCOT_ZENZ_VERIFY_BAZEL_ROOT="$HOME/.cache/bazel_mozcot_zenz_installable_candidate" \
+          TITIQ_ZENZ_VERIFY_BAZEL_ROOT="$HOME/.cache/bazel_titiq_zenz_installable_candidate" \
             src/mac/installer/zenz_runtime/verify_release_package.zsh \
             "$OUT/$RELEASE_FILE" \
             "$OUT/arm64-verify"
@@ -176,7 +176,7 @@ jobs:
           source_version = Path('src/version.bzl').read_text(encoding='utf-8')
           parts = []
           for component in ('MAJOR', 'MINOR', 'PATCH'):
-              name = f'MOZCOT_RELEASE_VERSION_{component}'
+              name = f'TITIQ_RELEASE_VERSION_{component}'
               found = re.findall(
                   rf'(?m)^{name}[ \t]*=[ \t]*([0-9]+)[ \t]*$',
                   source_version)
@@ -197,15 +197,15 @@ jobs:
           packaged = preinstall[0].read_bytes()
           assert source == packaged, 'Packaged preinstall differs from Bazel-generated preflight'
           text = packaged.decode('utf-8')
-          assert f"_mozcot_target='{expected_version}'" in text, 'Unexpected resolved Mozcot installer version'
-          assert "_mozcot_pkg_id='io.github.nissy.pkg.Mozcot'" in text, 'Unexpected receipt identity'
-          assert '_mozcot_valid_pkg_version' in text, 'Release preflight checks missing'
+          assert f"_titiq_target='{expected_version}'" in text, 'Unexpected resolved Titiq installer version'
+          assert "_titiq_pkg_id='io.github.nissy.pkg.Titiq'" in text, 'Unexpected receipt identity'
+          assert '_titiq_valid_pkg_version' in text, 'Release preflight checks missing'
           assert 'stage-1 PKG is NOT INSTALLABLE' not in text, 'Stage-1 guard unexpectedly packaged'
-          assert '@@@MOZCOT_INSTALL_VERSION@@@' not in text, 'Version placeholder not resolved'
+          assert '@@@TITIQ_INSTALL_VERSION@@@' not in text, 'Version placeholder not resolved'
           package_infos = [p for p in unpacked.rglob('PackageInfo') if p.is_file()]
           assert len(package_infos) == 1, f'Expected one component PackageInfo, got {package_infos}'
           root = ET.parse(package_infos[0]).getroot()
-          assert root.attrib.get('identifier') == 'io.github.nissy.pkg.Mozcot', root.attrib
+          assert root.attrib.get('identifier') == 'io.github.nissy.pkg.Titiq', root.attrib
           assert root.attrib.get('version') == expected_version, root.attrib
           sha = hashlib.sha256(packaged).hexdigest()
           report = out / 'PREINSTALL-AUDIT.txt'
@@ -221,7 +221,7 @@ jobs:
       - name: Upload isolated installable candidate (not signed or notarized)
         uses: actions/upload-artifact@v6
         with:
-          name: mozcot-macos-universal-unsigned-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          name: titiq-macos-universal-unsigned-candidate-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             installable-candidate/${{ steps.resolve_artifact.outputs.filename }}
             installable-candidate/ARTIFACT-CONTRACT.txt
@@ -258,7 +258,7 @@ jobs:
       - name: Download exact candidate
         uses: actions/download-artifact@v6
         with:
-          name: mozcot-macos-universal-unsigned-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          name: titiq-macos-universal-unsigned-candidate-${{ github.run_id }}-${{ github.run_attempt }}
           path: installable-candidate
 
       - name: Verify x86_64 and artifact identity
@@ -298,7 +298,7 @@ jobs:
         run: |
           set -euo pipefail
           OUT="$GITHUB_WORKSPACE/installable-candidate"
-          MOZCOT_ZENZ_VERIFY_BAZEL_ROOT="$HOME/.cache/bazel_mozcot_zenz_installable_intel_verify" \
+          TITIQ_ZENZ_VERIFY_BAZEL_ROOT="$HOME/.cache/bazel_titiq_zenz_installable_intel_verify" \
             src/mac/installer/zenz_runtime/verify_release_package.zsh \
             "$OUT/$RELEASE_FILE" \
             "$OUT/intel-verify"
@@ -307,7 +307,7 @@ jobs:
       - name: Upload native Intel audit
         uses: actions/upload-artifact@v6
         with:
-          name: mozcot-macos-universal-intel-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          name: titiq-macos-universal-intel-audit-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             installable-candidate/ARTIFACT-CONTRACT.txt
             installable-candidate/PREINSTALL-AUDIT.txt

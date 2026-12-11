@@ -1,4 +1,4 @@
-// Copyright 2026 Mozcot contributors.
+// Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
 #ifndef MOZC_CONVERTER_SURFACE_PREFIX_CONSTRAINT_H_
