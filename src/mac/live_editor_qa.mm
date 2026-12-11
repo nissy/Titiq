@@ -201,7 +201,7 @@ class DirectClient : public mozc::client::Client {
     *c.mutable_input()->mutable_context() = context;
     const bool ok = session_->SendKey(&c);
     *output = c.output();
-    NoteZenz(*output, false);
+    if (ok) NoteZenz(*output, false);
     return ok;
   }
   // The controller asks this before each key when Zenz is on. Without it the
@@ -226,7 +226,7 @@ class DirectClient : public mozc::client::Client {
     *c.mutable_input()->mutable_context() = context;
     const bool ok = session_->SendCommand(&c);
     *output = c.output();
-    NoteZenz(*output, command.type() ==
+    if (ok) NoteZenz(*output, command.type() ==
                           mozc::commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
     return ok;
   }
@@ -234,7 +234,12 @@ class DirectClient : public mozc::client::Client {
     *config = g_config;
     return true;
   }
-  void Apply() { session_->SetConfig(g_config); }
+  // A new config ends any Zenz check in the session, and the session says so
+  // in no output: the next callback finds nothing pending.
+  void Apply() {
+    session_->SetConfig(g_config);
+    g_zenz = {};
+  }
 
  private:
   std::unique_ptr<mozc::session::Session> session_;
@@ -651,8 +656,8 @@ void Describe(const std::string &label) {
             << std::endl;
     }
   }
-  if (output.has_zenz_live_correction_debug())
-    g_log << "  zenz=" << output.zenz_live_correction_debug() << std::endl;
+  if (g_zenz.pending || !g_zenz.debug.empty())
+    g_log << "  zenz=" << (g_zenz.pending ? "pending " : "") << g_zenz.debug << std::endl;
   const auto &window = output.candidate_window();
   g_log << "  candidates(" << window.candidate_size() << ", focused="
         << (window.has_focused_index() ? std::to_string(window.focused_index()) : "-") << "):";
