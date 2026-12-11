@@ -167,6 +167,28 @@ NSString *NS(const std::string &s) { return [NSString stringWithUTF8String:s.c_s
 }  // namespace
 
 // The session is called directly: no IPC, no converter process.
+// What Zenz has said about the text shown now: still asked (pending) or its
+// answer (debug). Every key starts it anew from the session's output. A later
+// Zenz callback updates it only when it carries something about Zenz: the
+// session answers a callback that finds nothing pending (it came late, after
+// a newer key was answered) by showing the same text again, with no Zenz
+// fields, and that says nothing about whether Zenz answered.
+struct ZenzState {
+  bool pending = false;
+  std::string debug;
+};
+ZenzState g_zenz;
+
+void NoteZenz(const mozc::commands::Output &output, bool callback) {
+  if (callback && !output.zenz_live_correction_pending() &&
+      !output.has_zenz_live_correction_debug()) {
+    g_log << "  (a late Zenz callback shows the same text; Zenz's answer stays)" << std::endl;
+    return;
+  }
+  g_zenz.pending = output.zenz_live_correction_pending();
+  g_zenz.debug = output.zenz_live_correction_debug();
+}
+
 class DirectClient : public mozc::client::Client {
  public:
   explicit DirectClient(std::unique_ptr<mozc::session::Session> s) : session_(std::move(s)) {}
@@ -179,6 +201,7 @@ class DirectClient : public mozc::client::Client {
     *c.mutable_input()->mutable_context() = context;
     const bool ok = session_->SendKey(&c);
     *output = c.output();
+    NoteZenz(*output, false);
     return ok;
   }
   // The controller asks this before each key when Zenz is on. Without it the
@@ -203,6 +226,8 @@ class DirectClient : public mozc::client::Client {
     *c.mutable_input()->mutable_context() = context;
     const bool ok = session_->SendCommand(&c);
     *output = c.output();
+    NoteZenz(*output, command.type() ==
+                          mozc::commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
     return ok;
   }
   bool GetConfig(mozc::config::Config *config) override {
@@ -849,13 +874,13 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       }
     } else if (k == "zenz_settled") {
       // Transport outcomes (socket_*, scorer_*, ...) mean Zenz never ran.
-      const std::string debug = g_last.output().zenz_live_correction_debug();
+      const std::string debug = g_zenz.debug;
       bool transport_failure = debug.empty();
       for (const char *prefix :
            {"socket_", "pipe_", "scorer_", "invalid_", "zenz_client_", "prompt_too_large"}) {
         transport_failure = transport_failure || debug.starts_with(prefix);
       }
-      Expect(!g_last.output().zenz_live_correction_pending() && !transport_failure,
+      Expect(!g_zenz.pending && !transport_failure,
              at + "Zenz answered", debug.empty() ? "no answer" : debug);
     } else {
       Expect(false, at + "unknown check " + k);
@@ -1059,7 +1084,7 @@ void RunSteps(NSArray *steps) {
     if (step[@"wait_zenz"]) {
       NSDate *until = [NSDate dateWithTimeIntervalSinceNow:[step[@"wait_zenz"] doubleValue]];
       do Settle(.1, .1, .5);
-      while (g_last.output().zenz_live_correction_pending() && until.timeIntervalSinceNow > 0);
+      while (g_zenz.pending && until.timeIntervalSinceNow > 0);
       Settle();
     }
     if (step[@"times"]) {
