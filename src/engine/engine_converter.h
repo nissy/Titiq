@@ -324,6 +324,8 @@ class EngineConverter : public EngineConverterInterface {
                        SurfacePrefixOutcome* outcome);
   // The state after the segments of a conversion are made.
   bool FinishStartedConversion();
+  // The reading's hiragana and katakana on the first page of the list.
+  void PlaceKanaCandidates();
   // Checks that the surface starts with `prefix`, and keeps the segments it
   // reaches from the learning.
   // The segments of the conversion with a surface prefix list only the

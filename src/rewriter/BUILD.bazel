@@ -1352,6 +1352,39 @@ mozc_cc_test(
     ],
 )
 
+mozc_cc_library(
+    name = "kana_slot_rewriter",
+    srcs = ["kana_slot_rewriter.cc"],
+    hdrs = ["kana_slot_rewriter.h"],
+    visibility = ["//engine:__pkg__"],
+    deps = [
+        ":rewriter_interface",
+        "//base:util",
+        "//base/strings:japanese",
+        "//converter:segments",
+        "//protocol:commands_cc_proto",
+        "//request:conversion_request",
+        "//transliteration",
+        "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_test(
+    name = "kana_slot_rewriter_test",
+    size = "small",
+    srcs = ["kana_slot_rewriter_test.cc"],
+    deps = [
+        ":kana_slot_rewriter",
+        ":rewriter_interface",
+        "//converter:segments",
+        "//protocol:commands_cc_proto",
+        "//request:conversion_request",
+        "//testing:gunit_main",
+        "//transliteration",
+    ],
+)
+
 mozc_cc_binary(
     name = "gen_usage_rewriter_dictionary_main",
     srcs = ["gen_usage_rewriter_dictionary_main.cc"],
@@ -1587,6 +1620,7 @@ mozc_cc_library(
         ":focus_candidate_rewriter",
         ":fortune_rewriter",
         ":ivs_variants_rewriter",
+        ":kana_slot_rewriter",
         ":language_aware_rewriter",
         ":merger_rewriter",
         ":number_rewriter",
