@@ -2674,6 +2674,30 @@ bool IsPassiveLiveSuggestionCandidateWindow(
 bool HaveSamePassiveSuggestionCandidates(
     const commands::CandidateWindow& lhs,
     const commands::CandidateWindow& rhs);
+
+// The keys that change the kind of characters (F6 to F10, Ctrl+J and the
+// like).  While typing with live conversion they work on the last segment,
+// the word just typed; once a segment is chosen, on that segment.
+bool ChangesCharacterKind(keymap::ConversionState::Commands key_command) {
+  switch (key_command) {
+    case keymap::ConversionState::CONVERT_TO_HIRAGANA:
+    case keymap::ConversionState::DISPLAY_AS_HIRAGANA:
+    case keymap::ConversionState::CONVERT_TO_FULL_KATAKANA:
+    case keymap::ConversionState::DISPLAY_AS_FULL_KATAKANA:
+    case keymap::ConversionState::CONVERT_TO_HALF_KATAKANA:
+    case keymap::ConversionState::DISPLAY_AS_HALF_KATAKANA:
+    case keymap::ConversionState::CONVERT_TO_HALF_WIDTH:
+    case keymap::ConversionState::TRANSLATE_HALF_WIDTH:
+    case keymap::ConversionState::CONVERT_TO_FULL_ALPHANUMERIC:
+    case keymap::ConversionState::TRANSLATE_FULL_ASCII:
+    case keymap::ConversionState::CONVERT_TO_HALF_ALPHANUMERIC:
+    case keymap::ConversionState::TRANSLATE_HALF_ASCII:
+    case keymap::ConversionState::SWITCH_KANA_TYPE:
+      return true;
+    default:
+      return false;
+  }
+}
 }  // namespace
 
 bool Session::SendKeyCompositionState(const commands::KeyEvent& binding_key,
@@ -3008,6 +3032,12 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
       live_conversion_active_ = false;
       conversion_from_live_ = true;
       context_->mutable_converter()->SetCandidateListVisible(true);
+      // No segment was chosen while typing: a key that changes the kind of
+      // characters works on the word just typed, the last segment.  The
+      // other segments keep the text shown.
+      if (command_sequence.size() == 1 && ChangesCharacterKind(key_command)) {
+        context_->mutable_converter()->SegmentFocusLast();
+      }
     }
   }
 

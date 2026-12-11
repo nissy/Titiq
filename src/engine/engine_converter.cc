@@ -1674,8 +1674,14 @@ void EngineConverter::SegmentFocusRight() {
 }
 
 void EngineConverter::SegmentFocusLast() {
-  const size_t r_edge = segments_.conversion_segments_size() - 1;
-  SegmentFocusInternal(r_edge);
+  // The start of the last segment shown: a candidate may cover the last
+  // segments, as in SegmentFocusLeft.
+  const size_t size = segments_.conversion_segments_size();
+  size_t last = 0;
+  for (size_t i = 0; i < size; i += GetSegmentSpan(i)) {
+    last = i;
+  }
+  SegmentFocusInternal(last);
 }
 
 void EngineConverter::SegmentFocusLeft() {
