@@ -129,17 +129,20 @@ cmd_build() {
     --define=CODESIGN=release \
     --define="MOZCOT_CODESIGN_IDENTITY=$APP_IDENTITY" \
     --define="MOZCOT_INSTALLER_IDENTITY=$PKG_IDENTITY")
-  local built=$SRC_DIR/bazel-bin/mac/Mozc.pkg
+  local built=$SRC_DIR/bazel-bin/mac/Mozcot.pkg
   [[ -f $built ]] || die "no package: $built"
   # Not `| grep -q`: it would end the pipe early and fail it (pipe_fail).
   local payload
   payload=$(pkgutil --payload-files $built)
-  [[ $payload == *ZenzRuntime/mozc_zenz_scorer* &&
+  [[ $payload == *ZenzRuntime/mozcot_zenz_scorer* &&
      $payload == *ZenzRuntime/models/zenz-v3.2-small-Q5_K_M.gguf* ]] ||
     die "the package has no Zenz runtime"
   # The scorer runs the model in its own process.
   [[ $payload != *ZenzRuntime/llama-server* && $payload != *ZenzRuntime/mozc_zenz_guard* ]] ||
     die "the package still has llama-server or mozc_zenz_guard"
+  # Only Mozcot's own names, so that it installs next to Mozc and Mozkey.
+  /usr/bin/python3 -I $SRC_DIR/mac/check_package_names.py $built ||
+    die "the package has a name of Mozc or Mozkey"
   check_signatures $built
 
   local version commit out

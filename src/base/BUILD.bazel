@@ -37,6 +37,7 @@ load(
     "mozc_select",
     "mozc_select_release_channel",
 )
+load("//:config.bzl", "MACOS_BUNDLE_ID_PREFIX", "MACOS_PRODUCT_NAME")
 load("//bazel:run_build_tool.bzl", "mozc_run_build_tool")
 load("//build_tools:embed_file.bzl", "mozc_embed_file")
 
@@ -82,9 +83,28 @@ mozc_cc_test(
     ],
 )
 
+# Mozcot's macOS names from config.bzl, for C++ and Objective-C.
+genrule(
+    name = "mac_branding_h",
+    outs = ["mac_branding.h"],
+    cmd = "\n".join([
+        "cat > $@ <<'EOF'",
+        "// Generated from config.bzl by //base:mac_branding_h. Do not edit.",
+        "#ifndef MOZC_BASE_MAC_BRANDING_H_",
+        "#define MOZC_BASE_MAC_BRANDING_H_",
+        "#define MOZCOT_MAC_PRODUCT_NAME \"" + MACOS_PRODUCT_NAME + "\"",
+        "#define MOZCOT_MAC_BUNDLE_ID_PREFIX \"" + MACOS_BUNDLE_ID_PREFIX + "\"",
+        "#endif  // MOZC_BASE_MAC_BRANDING_H_",
+        "EOF",
+    ]),
+)
+
 mozc_cc_library(
     name = "const",
-    hdrs = ["const.h"],
+    hdrs = [
+        "const.h",
+        ":mac_branding_h",
+    ],
     visibility = [
         "//:__subpackages__",
     ],

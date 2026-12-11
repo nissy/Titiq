@@ -40,8 +40,8 @@ load(
 )
 load(
     "//:config.bzl",
-    "BRANDING",
     "MACOS_BUNDLE_ID_PREFIX",
+    "MACOS_PRODUCT_NAME",
 )
 
 package(default_visibility = ["//visibility:private"])
@@ -85,7 +85,7 @@ mozc_macos_application(
     name = "mozc_server_macos",
     app_icons = ["//data/images/mac:product_icon.icns"],
     bundle_id = MACOS_BUNDLE_ID_PREFIX + ".Converter",
-    bundle_name = BRANDING + "Converter",
+    bundle_name = MACOS_PRODUCT_NAME + "Converter",
     infoplists = ["Info.plist"],
     visibility = [
         "//mac:__pkg__",

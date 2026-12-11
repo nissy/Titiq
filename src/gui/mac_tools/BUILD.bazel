@@ -6,7 +6,7 @@ load(
     "mozc_objc_library",
     "mozc_select",
 )
-load("//:config.bzl", "BRANDING")
+load("//:config.bzl", "MACOS_PRODUCT_NAME")
 load(":application.bzl", "mac_swift_library", "native_tool")
 
 package(default_visibility = ["//gui:__subpackages__"])
@@ -119,9 +119,9 @@ mozc_cc_library(
     srcs = ["Prelauncher.cc"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
+        ":prelauncher_lib",
         "//base:init_mozc",
         "//base:run_level",
-        ":prelauncher_lib",
     ],
 )
 
@@ -220,7 +220,7 @@ native_tool(
 
 native_tool(
     name = "mozc_tool_macos",
-    bundle_name = "MozcTool",
+    bundle_name = MACOS_PRODUCT_NAME + "Tool",
     deps = [":launcher"],
 )
 
@@ -232,6 +232,6 @@ native_tool(
 
 native_tool(
     name = "mozc_prelauncher_macos",
-    bundle_name = BRANDING + "Prelauncher",
+    bundle_name = MACOS_PRODUCT_NAME + "Prelauncher",
     deps = [":prelauncher"],
 )

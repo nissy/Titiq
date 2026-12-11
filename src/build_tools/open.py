@@ -31,7 +31,7 @@
 """A cross-platform script to open file with resolving symlink.
 
 Usage:
-  % python3 build_tools/open.py bazel-bin/mac/Mozc.pkg
+  % python3 build_tools/open.py bazel-bin/mac/Mozcot.pkg
 """
 
 import argparse

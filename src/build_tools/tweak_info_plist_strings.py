@@ -73,7 +73,14 @@ def main():
     logging.error('--branding is not specified.')
     sys.exit(-1)
 
-  copyright_message = '© %d Google Inc.' % _COPYRIGHT_YEAR
+  # Mozcot names its own authors and keeps Google's notice for the Mozc code
+  # (docs/about_branding.md).
+  if options.branding == 'GoogleJapaneseInput':
+    copyright_message = '© %d Google Inc.' % _COPYRIGHT_YEAR
+  else:
+    copyright_message = ('© %d Mozcot contributors. '
+                         'Portions © 2010-%d Google LLC.' %
+                         (_COPYRIGHT_YEAR, _COPYRIGHT_YEAR))
   if options.branding == 'GoogleJapaneseInput':
     variables = {
         'CF_BUNDLE_NAME_EN': 'Google Japanese Input',

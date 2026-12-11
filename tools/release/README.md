@@ -16,7 +16,7 @@ is satisfied; unsigned/unnotarized status must be disclosed.
 - The package build must retain `--config=oss_macos`,
   `--define=macos_zenz_runtime=1`, and `--define=MOZCOT_INSTALLABLE=1`.
   **Ordinary guarded OSS PKGs reject installation; never promote them.**
-- Source Bazel output remains `src/bazel-bin/mac/Mozc.pkg`. The workflow copies
+- Source Bazel output remains `src/bazel-bin/mac/Mozcot.pkg`. The workflow copies
   the identical bytes to `Mozcot_vX.Y.Z_macos_universal.pkg`. This is a
   filename change **only**; it must not modify the installer payload, receipt
   identifier, `101.0.0` technical version for v1.0.0, or code signature.
@@ -61,7 +61,7 @@ approved release target is `macos/universal/pkg`. For example:
 Mozcot_vX.Y.Z_macos_universal.pkg
 ```
 
-The Bazel output name (`Mozc.pkg`) and the package-internal
+The Bazel output name (`Mozcot.pkg`) and the package-internal
 identities remain unchanged. The name is assigned only while staging verified
 release candidates; the staging copy must be byte-identical to the source.
 

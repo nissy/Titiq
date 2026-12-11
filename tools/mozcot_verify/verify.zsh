@@ -137,7 +137,7 @@ if (( build )); then
     --symlink_prefix=$output_base/verify- \
     --output_filter=DONT_MATCH_ANYTHING $bazel_args \
     //session:session_handler_main //mac:live_editor_qa \
-    //zenz_scorer:mozc_zenz_scorer
+    //zenz_scorer:mozcot_zenz_scorer
 fi
 readonly SESSION_BIN=$BIN/session/session_handler_main
 readonly EDITOR_BIN=$BIN/mac/live_editor_qa
@@ -172,10 +172,10 @@ summary=$RUN/summary.txt
 zenz_runtime=
 readonly ASSETS=$SRC_DIR/mac/installer/zenz_runtime
 readonly MODEL=models/zenz-v3.2-small-Q5_K_M.gguf
-if [[ -x $BIN/zenz_scorer/mozc_zenz_scorer && -f $ASSETS/$MODEL ]]; then
+if [[ -x $BIN/zenz_scorer/mozcot_zenz_scorer && -f $ASSETS/$MODEL ]]; then
   zenz_runtime=$RUN/zenz_runtime
   mkdir -p $zenz_runtime/models
-  cp $BIN/zenz_scorer/mozc_zenz_scorer $zenz_runtime/
+  cp $BIN/zenz_scorer/mozcot_zenz_scorer $zenz_runtime/
   cp -c $ASSETS/$MODEL $zenz_runtime/models/ 2>/dev/null || cp $ASSETS/$MODEL $zenz_runtime/models/
   chmod u+w $zenz_runtime/*(.)
 fi
@@ -224,7 +224,7 @@ if [[ -n $zenz_runtime && -z $only ]] && (( run_session && run_editor && !manual
   trap 'stop_rest_scorer' EXIT
   trap 'stop_rest_scorer; exit 130' INT
   trap 'stop_rest_scorer; exit 143' TERM
-  MOZCOT_VERIFY_ZENZ_SLOT=9 $zenz_runtime/mozc_zenz_scorer 2> $RUN/scorer_rest.log &
+  MOZCOT_VERIFY_ZENZ_SLOT=9 $zenz_runtime/mozcot_zenz_scorer 2> $RUN/scorer_rest.log &
   rest_pid=$!
   for _ in {1..300}; do [[ -S $rest_dir/scorer.sock ]] && break; sleep 0.1; done
   if [[ ! -S $rest_dir/scorer.sock ]]; then

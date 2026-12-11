@@ -1,6 +1,5 @@
 #!/bin/sh
-# Mozcot.app rename stage 1: build and inspect ONLY.
-# Block ALL installation until the old Mozc.app migration and IME registration
-# behavior are implemented and verified on macOS.
+# The default (non-installable) Mozcot package: build and inspect ONLY.
+# Only a build with --define=MOZCOT_INSTALLABLE=1 gets the release preflight.
 echo "Mozcot.app stage-1 PKG is NOT INSTALLABLE: migration gate." >&2
 exit 1

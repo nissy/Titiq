@@ -24,17 +24,28 @@ Google Update           | Yes                                                   
 
 Mozcot is based on Mozc. The user-facing product name is Mozcot.
 
+### Names on macOS
+
+On macOS Mozcot uses names of its own, so that it can be installed next to
+Mozc, Mozkey and Google Japanese Input. They are set in one place,
+`src/config.bzl`, and everything else is made from them:
+
+- `MACOS_PRODUCT_NAME` (`Mozcot`): `/Library/Input Methods/Mozcot.app`, its
+  helpers (`MozcotConverter`, `MozcotRenderer`, `MozcotTool`, ...),
+  `/Applications/Mozcot`, and the profile, log and cache folders
+  (`~/Library/Application Support/Mozcot` and so on).
+- `MACOS_BUNDLE_ID_PREFIX` (`io.github.nissy.inputmethod.Mozcot`): the bundle
+  and input source IDs, the launchd jobs and their Mach services.
+- `MACOS_PKG_ID` (`io.github.nissy.pkg.Mozcot`): the package receipt.
+
+The Zenz scorer is `mozcot_zenz_scorer`. `src/mac/check_package_names.py`
+checks that a built package has none of Mozc's or Mozkey's names.
+
 ### Internal names kept as Mozc
 
-The following internal names stay Mozc. They are implementation details;
-keeping them stable avoids breaking existing installs and keeps upstream Mozc
-changes easy to take in.
-
-- App bundle and install path: `/Library/Input Methods/Mozc.app`
-- User profile directory: `~/Library/Application Support/Mozc`
-- Bundle identifier prefix: `org.mozc.inputmethod.Japanese`
-- Binary names, build targets, source namespaces, and other internal Mozc
-  identifiers
+Build targets, source namespaces and other internal Mozc identifiers stay
+Mozc. They are not installed under these names, and keeping them keeps
+upstream Mozc changes easy to take in.
 
 ### Copyright and attribution
 

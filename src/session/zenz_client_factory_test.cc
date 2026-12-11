@@ -82,7 +82,7 @@ TEST(ZenzClientFactoryTest, LaunchesOnlyTheBundledScorer) {
 #else   // MOZCOT_VERIFY_INSTANCE
   EXPECT_EQ(internal::GetMacZenzScorerLaunchPath(),
             FileUtil::JoinPath({SystemUtil::GetServerDirectory(),
-                                "ZenzRuntime", "mozc_zenz_scorer"}));
+                                "ZenzRuntime", "mozcot_zenz_scorer"}));
 #endif  // MOZCOT_VERIFY_INSTANCE
 }
 

@@ -4,17 +4,22 @@
 #
 # Runs in the throwaway VM over SSH (see ../e2e_textedit.zsh), by run.zsh.
 # There is no new login session anywhere: the installer must not need one.
-#   1. Fresh install: installs Mozc.pkg, runs its postinstall as a GUI
+#   1. Fresh install: installs Mozcot.pkg, runs its postinstall as a GUI
 #      install does (it loads the LaunchAgents, registers the input source
-#      and starts Mozc.app) and allows the input source in macOS's
+#      and starts Mozcot.app) and allows the input source in macOS's
 #      confirmation. Selects Mozcot's Hiragana input source, types "nihon"
 #      and Return into a plain-text TextEdit document, saves it and checks
 #      that the file then holds "日本".
-#   2. Upgrade: installs Mozc.pkg again while TextEdit stays open, types
-#      again and checks that a new Mozc process answered.
+#   2. Upgrade: installs Mozcot.pkg again while TextEdit stays open, types
+#      again and checks that a new Mozcot process answered.
+#   With other.pkg (Mozc or Mozkey, which install Mozc.app): installs it
+#   first and starts its converter, checks after each Mozcot install that
+#   its files are there and its converter still runs, and at the end
+#   installs it again and checks that Mozcot's files are there, that
+#   Mozcot's processes still run and that Mozcot still types.
 # Screenshots, logs and result.txt go to $MOZCOT_VM_OUT.
 #
-#   e2e_textedit.zsh    (Mozc.pkg and tis_tool in the current folder)
+#   e2e_textedit.zsh    (Mozcot.pkg and tis_tool in the current folder)
 #
 # Keys go through System Events and screenshots through screencapture. Over
 # SSH both need the permissions that the golden VM gives
@@ -25,9 +30,18 @@ emulate -L zsh
 setopt err_exit no_unset pipe_fail
 
 readonly OUT=$MOZCOT_VM_OUT
-readonly APP='/Library/Input Methods/Mozc.app'
-readonly HIRAGANA=org.mozc.inputmethod.Japanese.base
+# Mozcot's names (src/config.bzl): MACOS_PRODUCT_NAME, MACOS_BUNDLE_ID_PREFIX
+# and MACOS_PKG_ID.
+readonly PRODUCT=Mozcot
+readonly BUNDLE_ID=io.github.nissy.inputmethod.Mozcot
+readonly PKG_ID=io.github.nissy.pkg.Mozcot
+readonly APP="/Library/Input Methods/$PRODUCT.app"
+readonly HIRAGANA=$BUNDLE_ID.base
 readonly EXPECTED=日本
+# The names of Mozc and Mozkey, for the check with other.pkg.
+readonly OTHER_APP='/Library/Input Methods/Mozc.app'
+readonly OTHER_ID=org.mozc.inputmethod.Japanese
+readonly OTHER_AGENT=/Library/LaunchAgents/$OTHER_ID.Converter.plist
 
 step() { print -- "e2e: $*"; }
 shot() { /usr/sbin/screencapture -x $OUT/$1.png || step "screenshot $1 failed"; }
@@ -35,7 +49,7 @@ keys() { /usr/bin/osascript -e "tell application \"System Events\" to $1"; }
 # Saves what helps to find out why a run failed.
 diagnose() {
   { pgrep -fl -i mozc || true; } > $OUT/processes.txt
-  [[ -d ~/Library/Logs/Mozc ]] && cp -R ~/Library/Logs/Mozc $OUT/mozc-logs || true
+  [[ -d ~/Library/Logs/$PRODUCT ]] && cp -R ~/Library/Logs/$PRODUCT $OUT/mozcot-logs || true
   codesign -dv --verbose=2 "$APP" > $OUT/codesign.txt 2>&1 || true
   spctl --assess -vv --type execute "$APP" >> $OUT/codesign.txt 2>&1 || true
   /usr/bin/log show --last 3m --style compact \
@@ -54,19 +68,19 @@ install_and_allow() {
   { sw_vers; uname -m; spctl --status || true; csrutil status || true; } > $OUT/system.txt 2>&1
   ./tis_tool list > $OUT/input_sources-before.txt
 
-  step "installing Mozc.pkg"
-  sudo installer -pkg ./Mozc.pkg -target / > $OUT/installer.log 2>&1 || fail "installer"
-  pkgutil --pkg-info org.mozc.pkg.JapaneseInput >> $OUT/installer.log 2>&1 || true
+  step "installing Mozcot.pkg"
+  sudo installer -pkg ./Mozcot.pkg -target / > $OUT/installer.log 2>&1 || fail "installer"
+  pkgutil --pkg-info $PKG_ID >> $OUT/installer.log 2>&1 || true
 
   # For a command-line install (COMMAND_LINE_INSTALL is 1 above) the
   # package's postinstall does not register the input source. Run the packaged postinstall again as the Installer app runs
   # it: as root, without that variable (sudo does not pass it on).
   step "running the package's postinstall as a GUI install does"
-  pkgutil --expand ./Mozc.pkg $HOME/mozcot_vm/expanded > $OUT/postinstall.log 2>&1 ||
+  pkgutil --expand ./Mozcot.pkg $HOME/mozcot_vm/expanded > $OUT/postinstall.log 2>&1 ||
     fail "cannot expand the package"
-  local postinstall=$HOME/mozcot_vm/expanded/Mozc.pkg/Scripts/postinstall
+  local postinstall=$HOME/mozcot_vm/expanded/$PRODUCT.pkg/Scripts/postinstall
   [[ -f $postinstall ]] || fail "no postinstall in the package"
-  sudo /bin/sh $postinstall ./Mozc.pkg / / >> $OUT/postinstall.log 2>&1 || fail "postinstall"
+  sudo /bin/sh $postinstall ./Mozcot.pkg / / >> $OUT/postinstall.log 2>&1 || fail "postinstall"
 
   # macOS asks before it enables a third-party input source, in a sheet of
   # System Settings. Click its Allow button only when the sheet is exactly
@@ -106,7 +120,7 @@ AS
   [[ $allow == allowed ]] || { shot 0-unexpected; fail "confirmation: $allow"; }
   sleep 2
   ./tis_tool list > $OUT/input_sources.txt
-  grep -q "^org.mozc.inputmethod.Japanese enabled=true" $OUT/input_sources.txt || {
+  grep -q "^$BUNDLE_ID enabled=true" $OUT/input_sources.txt || {
     shot 0-not-enabled
     fail "Mozcot is not enabled after the confirmation; see input_sources.txt"
   }
@@ -167,22 +181,73 @@ type_and_check() {
 }
 
 # Upgrade: install again while TextEdit stays open. The postinstall stops the
-# running Mozc and starts the new one.
+# running Mozcot and starts the new one.
 upgrade() {
   local before after
-  before=$(pgrep -x Mozc) || fail "no Mozc process before the upgrade"
-  step "installing Mozc.pkg again"
-  sudo installer -pkg ./Mozc.pkg -target / > $OUT/installer-upgrade.log 2>&1 ||
+  before=$(pgrep -x $PRODUCT) || fail "no $PRODUCT process before the upgrade"
+  step "installing Mozcot.pkg again"
+  sudo installer -pkg ./Mozcot.pkg -target / > $OUT/installer-upgrade.log 2>&1 ||
     fail "installer (upgrade)"
   type_and_check upgrade
-  after=$(pgrep -x Mozc) || fail "no Mozc process after the upgrade"
-  step "Mozc process: $before before, $after after"
-  [[ $before != $after ]] || fail "the upgrade did not restart Mozc (process $before)"
+  after=$(pgrep -x $PRODUCT) || fail "no $PRODUCT process after the upgrade"
+  step "$PRODUCT process: $before before, $after after"
+  [[ $before != $after ]] || fail "the upgrade did not restart $PRODUCT (process $before)"
+}
+
+# Installs other.pkg and starts its converter (launchd loads it only at the
+# next login otherwise).
+other_install() {
+  step "installing other.pkg ($1)"
+  sudo installer -pkg ./other.pkg -target / > $OUT/other-installer-$1.log 2>&1 ||
+    fail "installer of other.pkg ($1)"
+  /bin/launchctl bootstrap gui/$UID $OTHER_AGENT 2>/dev/null || true
+  /bin/launchctl kickstart gui/$UID/$OTHER_ID.Converter ||
+    fail "cannot start the converter of other.pkg"
+  sleep 2
+  other_pid=$(pgrep -x MozcConverter) || fail "the converter of other.pkg does not run"
+  step "other.pkg: MozcConverter $other_pid"
+}
+
+# Mozcot's installer must leave other.pkg's files and processes alone.
+other_check() {
+  [[ -d $OTHER_APP && -f $OTHER_AGENT && -d /Applications/Mozc ]] ||
+    fail "$1: files of other.pkg are gone"
+  local pid
+  pid=$(pgrep -x MozcConverter) || fail "$1: the converter of other.pkg was stopped"
+  [[ $pid == $other_pid ]] || fail "$1: the converter of other.pkg was restarted"
+  step "$1: other.pkg's files and converter ($pid) are untouched"
+}
+
+# other.pkg's installer must leave Mozcot's files and processes alone.
+mozcot_check_after_other() {
+  local before_app before_converter after_app after_converter
+  before_app=$(pgrep -x $PRODUCT) || fail "no $PRODUCT process before other.pkg"
+  before_converter=$(pgrep -x ${PRODUCT}Converter) ||
+    fail "no ${PRODUCT}Converter process before other.pkg"
+  other_install again
+  [[ -d $APP && -f /Library/LaunchAgents/$BUNDLE_ID.Converter.plist &&
+     -d /Applications/$PRODUCT ]] || fail "other.pkg removed Mozcot's files"
+  after_app=$(pgrep -x $PRODUCT) || fail "other.pkg stopped $PRODUCT"
+  after_converter=$(pgrep -x ${PRODUCT}Converter) ||
+    fail "other.pkg stopped ${PRODUCT}Converter"
+  [[ $before_app == $after_app && $before_converter == $after_converter ]] ||
+    fail "other.pkg restarted Mozcot's processes"
+  step "other.pkg left Mozcot's files and processes alone"
+  type_and_check after-other
 }
 
 chmod +x ./tis_tool
+other_pid=
+[[ -f ./other.pkg ]] && other_install first
 install_and_allow
+[[ -n $other_pid ]] && other_check "fresh install"
 type_and_check fresh
 upgrade
-print -- "PASS: \"$EXPECTED\" after a fresh install and after an upgrade, with no new login" > $OUT/result.txt
+if [[ -n $other_pid ]]; then
+  other_check "upgrade"
+  mozcot_check_after_other
+  print -- "PASS: \"$EXPECTED\" after a fresh install, an upgrade and other.pkg's install, next to other.pkg, with no new login" > $OUT/result.txt
+else
+  print -- "PASS: \"$EXPECTED\" after a fresh install and after an upgrade, with no new login" > $OUT/result.txt
+fi
 step "PASS"

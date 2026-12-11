@@ -48,6 +48,8 @@ def ParseArguments() -> argparse.Namespace:
   parser.add_argument('--output')
   parser.add_argument('--productbuild', action='store_true')
   parser.add_argument('--oss', action='store_true')
+  # Mozcot's app name from config.bzl (MACOS_PRODUCT_NAME).
+  parser.add_argument('--product_name')
   parser.add_argument('--channel', default='dev')
   parser.add_argument('--work_dir')
   # '-' means pseudo identity.
@@ -58,7 +60,7 @@ def ParseArguments() -> argparse.Namespace:
 
 
 def TweakForProductbuild(
-    top_dir: str, oss: bool, channel: str
+    top_dir: str, oss: bool, channel: str, product_name: str
 ) -> None:
   """Tweak file paths for the productbuild command."""
   orig_dir = os.getcwd()
@@ -66,8 +68,10 @@ def TweakForProductbuild(
 
   if oss:
     is_dev_channel = False
-    name = 'Mozc'
-    folder = 'Mozc'
+    if not product_name:
+      raise ValueError('--product_name is required for Mozcot')
+    name = product_name
+    folder = product_name
   else:
     is_dev_channel = channel == 'dev'
     name = 'GoogleJapaneseInput'
@@ -110,8 +114,8 @@ def TweakForProductbuild(
 
   if os.path.isdir(f'root/Library/Input Methods/{name}.app/Contents/Resources/ConfigDialog.app'):
     resources_dir = f'/Library/Input Methods/{name}.app/Contents/Resources/'
-    # /Applications/Mozc/ConfigDialog.app is a symlink to
-    # /Library/Input Method/Mozc.app/Contents/Resources/ConfigDialog.app
+    # /Applications/<name>/ConfigDialog.app is a symlink to
+    # /Library/Input Methods/<name>.app/Contents/Resources/ConfigDialog.app
     os.symlink(
         resources_dir + 'ConfigDialog.app/',
         f'root/Applications/{folder}/ConfigDialog.app',
@@ -144,7 +148,7 @@ def Codesign(top_dir: str, identity: str) -> None:
     args.append('--timestamp')
 
   # Codesign the raw Zenz Mach-O helper before signing its parent app.
-  zenz_helper_names = frozenset(['mozc_zenz_scorer'])
+  zenz_helper_names = frozenset(['mozcot_zenz_scorer'])
   for cur_dir, _, files in os.walk(top_dir):  # symbolic links are not followed.
     if os.path.basename(cur_dir) != 'ZenzRuntime':
       continue
@@ -179,7 +183,7 @@ def TweakInstallerFiles(args: argparse.Namespace, work_dir: str) -> None:
   util.RunOrDie(['/usr/bin/ditto', '-x', '-k', args.input, work_dir])
 
   if args.productbuild:
-    TweakForProductbuild(top_dir, args.oss, args.channel)
+    TweakForProductbuild(top_dir, args.oss, args.channel, args.product_name)
     Codesign(top_dir, args.codesign_identity)
 
   # Create a zip file with the zip command.

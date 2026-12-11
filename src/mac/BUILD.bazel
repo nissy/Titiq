@@ -43,7 +43,6 @@ load(
 )
 load(
     "//:config.bzl",
-    "BRANDING",
     "MACOS_BUNDLE_ID_PREFIX",
     "MACOS_CODESIGN_IDENTITY_INSTALLER_RELEASE",
     "MACOS_CODESIGN_IDENTITY_INSTALLER_TESTING",
@@ -52,6 +51,8 @@ load(
     "MACOS_CODESIGN_IDENTITY_TESTING",
     "MACOS_KEYCHAIN_INSTALLER_RELEASE",
     "MACOS_KEYCHAIN_INSTALLER_TESTING",
+    "MACOS_PKG_ID",
+    "MACOS_PRODUCT_NAME",
 )
 load("//:version.bzl", "MOZCOT_MACOS_INSTALL_VERSION")
 
@@ -109,12 +110,12 @@ mozc_macos_application(
             "//mac/installer/zenz_runtime:zenz_model_notice": "Resources/ZenzRuntime",
             "//renderer:mozc_renderer_macos": "Resources",
             "//server:mozc_server_macos": "Resources",
-            "//mac/installer/zenz_runtime:mozc_zenz_scorer_runtime": "Resources/ZenzRuntime",
+            "//mac/installer/zenz_runtime:mozcot_zenz_scorer_runtime": "Resources/ZenzRuntime",
         },
     ),
     app_icons = ["//data/images/mac:product_icon.icns"],
     bundle_id = MACOS_BUNDLE_ID_PREFIX,
-    bundle_name = BRANDING,
+    bundle_name = MACOS_PRODUCT_NAME,
     infoplists = ["Info.plist"],
     resources = [
         "//data/images/mac:direct.tiff",
@@ -232,6 +233,7 @@ mozc_objc_test(
     deps = [
         ":keycode_map",
         ":mozc_imk_input_controller",
+        "//base:const",
         "//base/mac:mac_util",
         "//client:client_mock",
         "//protocol:candidate_window_cc_proto",
@@ -388,6 +390,7 @@ mozc_objc_library(
     ],
     tags = ["manual"],
     deps = [
+        "//base:const",
         "//base:init_mozc",
         "//base:url",
         "//base:version",
@@ -401,7 +404,7 @@ mozc_macos_application(
     bundle_name = "Uninstall" +
                   mozc_select(
                       default = "GoogleJapaneseInput",
-                      oss = "Mozc",
+                      oss = MACOS_PRODUCT_NAME,
                       prod = "GoogleJapaneseInput",
                   ),
     infoplists = ["Uninstaller/Info.plist"],
@@ -410,6 +413,14 @@ mozc_macos_application(
         "Uninstaller/Japanese.lproj/InfoPlist.strings",
     ],
     deps = ["uninstaller_main_lib"],
+)
+
+# Mozcot's names (config.bzl) put into the installer scripts in place of
+# @@@MAC_PRODUCT_NAME@@@, @@@MAC_BUNDLE_ID_PREFIX@@@ and @@@MAC_PKG_ID@@@.
+_MOZCOT_NAMES_SED = (
+    " -e 's|@@@MAC_PRODUCT_NAME@@@|" + MACOS_PRODUCT_NAME + "|g'" +
+    " -e 's|@@@MAC_BUNDLE_ID_PREFIX@@@|" + MACOS_BUNDLE_ID_PREFIX + "|g'" +
+    " -e 's|@@@MAC_PKG_ID@@@|" + MACOS_PKG_ID + "|g'"
 )
 
 # The regular OSS package remains non-installable.  An installable package is
@@ -446,8 +457,8 @@ genrule(
         " --build_type ",
     ]) + BUILD_TYPE_SELECT + (
         " && /usr/bin/sed -e 's|@@@MOZCOT_INSTALL_VERSION@@@|" +
-        MOZCOT_MACOS_INSTALL_VERSION +
-        "|g' $@ > $@.versioned && /bin/mv $@.versioned $@"
+        MOZCOT_MACOS_INSTALL_VERSION + "|g'" + _MOZCOT_NAMES_SED +
+        " $@ > $@.versioned && /bin/mv $@.versioned $@"
     ),
     tools = ["//build_tools:tweak_macinstaller_script"],
 )
@@ -488,7 +499,8 @@ genrule(
     cmd = mozc_select(
         default = "/bin/cat $(location :tweak_postflight_common) > $@",
         oss = "/bin/cat $(location :tweak_postflight_common)" +
-              " $(location postflight_mozcot_oss_cleanup.sh) > $@",
+              " $(location postflight_mozcot_oss_cleanup.sh) | /usr/bin/sed" +
+              _MOZCOT_NAMES_SED + " > $@",
     ),
     tags = MOZC_TAGS.MAC_ONLY,
 )
@@ -559,7 +571,7 @@ genrule(
           " --output $@" +
           mozc_select(
               default = "",
-              oss_macos = " --oss",
+              oss_macos = " --oss --product_name " + MACOS_PRODUCT_NAME,
               prod_macos = "",
           ) +
           ' --codesign_identity "' + CODESIGN_IDENTITY_SELECT + '"' +
@@ -605,14 +617,16 @@ genrule(
     srcs = [":package_files"] + mozc_select(
         oss = ["//base:mozc_version_txt"],
     ),
-    outs = ["Mozc.pkg"],
+    outs = [MACOS_PRODUCT_NAME + ".pkg"],
     cmd = "$(location :build_package) --input $(location :package_files)" +
           " --output $@" +
           ' --codesign_identity "' + CODESIGN_IDENTITY_INSTALLER_SELECT + '"' +
           ' --keychain "' + KEYCHAIN_INSTALLER_SELECT + '"' +
           mozc_select(
               default = "",
-              oss = " --oss --version_file $(location //base:mozc_version_txt)",
+              oss = " --oss --version_file $(location //base:mozc_version_txt)" +
+                    " --product_name " + MACOS_PRODUCT_NAME +
+                    " --pkg_id " + MACOS_PKG_ID,
               prod = "",
           ),
     exec_compatible_with = ["@platforms//os:macos"],

@@ -1,10 +1,10 @@
 # Mozcot OSS-only postinstall tail. Appended after upstream postflight.sh.
 # Remove only the known non-packaged arm64 fastbuild renderer_style.inc left by
-# earlier development builds. Keep the Mozc.app path and its IME registration.
+# earlier development builds. Keep the app path and its IME registration.
 # Quarantine first; verify the actual installed app signature before committing.
 
-_mozcot_app='/Library/Input Methods/Mozc.app'
-_mozcot_renderer="$_mozcot_app/Contents/Resources/MozcRenderer.app"
+_mozcot_app='/Library/Input Methods/@@@MAC_PRODUCT_NAME@@@.app'
+_mozcot_renderer="$_mozcot_app/Contents/Resources/@@@MAC_PRODUCT_NAME@@@Renderer.app"
 _mozcot_res="$_mozcot_renderer/Contents/Resources"
 _mozcot_old_tag='darwin_arm64-fastbuild-macos-arm64-min12.0-ST-fea79f7fcfbc'
 _mozcot_old_dir="$_mozcot_res/bazel-out/$_mozcot_old_tag"
@@ -31,7 +31,7 @@ if [ -e "$_mozcot_old_file" ] || [ -L "$_mozcot_old_file" ]; then
   _mozcot_renderer_id=$(/usr/libexec/PlistBuddy \
     -c 'Print :CFBundleIdentifier' \
     "$_mozcot_renderer/Contents/Info.plist" 2>/dev/null) || exit 1
-  if [ "$_mozcot_renderer_id" != 'org.mozc.inputmethod.Japanese.Renderer' ]; then
+  if [ "$_mozcot_renderer_id" != '@@@MAC_BUNDLE_ID_PREFIX@@@.Renderer' ]; then
     echo 'Mozcot postinstall: renderer identifier mismatch' >&2
     exit 1
   fi
@@ -120,7 +120,7 @@ fi
 
 # Do not report a successful install if any other stale content breaks signing.
 if ! /usr/bin/codesign --verify --deep --strict "$_mozcot_app"; then
-  echo 'Mozcot postinstall: installed Mozc.app failed codesign verification' >&2
+  echo 'Mozcot postinstall: installed @@@MAC_PRODUCT_NAME@@@.app failed codesign verification' >&2
   exit 1
 fi
 
@@ -138,7 +138,7 @@ if [ -n "$_mozcot_console_user" ] && [ "$_mozcot_console_user" != 'root' ] && \
     # without a new login. bootout also stops the job's process, which the
     # preflight part above has stopped already.
     for _mozcot_agent in Converter Renderer; do
-      _mozcot_label="org.mozc.inputmethod.Japanese.$_mozcot_agent"
+      _mozcot_label="@@@MAC_BUNDLE_ID_PREFIX@@@.$_mozcot_agent"
       _mozcot_target="gui/$_mozcot_console_uid/$_mozcot_label"
       /bin/launchctl bootout "$_mozcot_target" >/dev/null 2>&1 || true
       # The unload can still be finishing: wait until launchd no longer knows
@@ -167,7 +167,7 @@ if [ -n "$_mozcot_console_user" ] && [ "$_mozcot_console_user" != 'root' ] && \
     # where Mozcot is already enabled (the executable checks this via TIS).
     if [ "${COMMAND_LINE_INSTALL:-}" != '1' ]; then
       /usr/bin/sudo -u "$_mozcot_console_user" \
-        "$_mozcot_app/Contents/MacOS/Mozc" --register_input_source >/dev/null 2>&1 || true
+        "$_mozcot_app/Contents/MacOS/@@@MAC_PRODUCT_NAME@@@" --register_input_source >/dev/null 2>&1 || true
     fi
     # Until the next login, macOS does not start an input method that was
     # not installed at login, also not again after the upgrade above stopped

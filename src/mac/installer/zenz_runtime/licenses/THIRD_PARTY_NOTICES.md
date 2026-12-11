@@ -20,7 +20,7 @@ This product includes third-party software and model files.
 - Source repository URL: https://github.com/ggml-org/llama.cpp
 - Source tag: v0.7.0
 - Source commit: 620d2225cc436ab0b001e3200e590e3b286ef9ab
-- Included in: mozc_zenz_scorer (macOS Universal, arm64 and x86_64), statically linked
+- Included in: mozcot_zenz_scorer (macOS Universal, arm64 and x86_64), statically linked
 - Modifications: the Mozcot tokenizer compatibility patch (patches/llama-vocab-gpt2-small-japanese-char.patch)
 - License: MIT License
 - Notes: Runs the bundled Zenz GGUF model inside the scorer process.

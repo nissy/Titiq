@@ -82,7 +82,7 @@ jobs:
 
           install \
             -m 0644 \
-            src/bazel-bin/mac/Mozc.pkg \
+            src/bazel-bin/mac/Mozcot.pkg \
             "$ARTIFACT/Mozc_Zenz_Universal_formal_dev.pkg"
 
           PACKAGE_SHA="$(

@@ -122,12 +122,12 @@
 	<string>再変換</string>
 	<key>ReconvertSelectionOrInsertSpace</key>
 	<string>選択文字列を再変換（未選択時は空白）</string>
-	<key>Return to Mozc conversion must be used alone.</key>
-	<string>通常のMozc変換に戻す操作は単独で指定してください。</string>
+	<key>Reverting the Zenz correction must be used alone.</key>
+	<string>Zenz の直しを戻す操作は単独で指定してください。</string>
 	<key>Revert</key>
 	<string>直前の学習を取り消す（「変換確定直後の取り消しによる学習削除」がオンの場合）</string>
 	<key>RevertZenzToMozc</key>
-	<string>通常のMozc変換に戻す</string>
+	<string>Zenz の直しを戻す</string>
 	<key>SegmentFocusFirst</key>
 	<string>文節を左端に移動</string>
 	<key>SegmentFocusLast</key>

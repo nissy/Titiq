@@ -35,17 +35,17 @@
     <allowed-os-versions>
         <os-version min="12.0"/>
     </allowed-os-versions>
-    <pkg-ref id="org.mozc.pkg.JapaneseInput"/>
+    <pkg-ref id="@@@MAC_PKG_ID@@@"/>
     <domains enable_localSystem="true"/>
     <options rootVolumeOnly="true" customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
     <choices-outline>
         <line choice="default">
-            <line choice="org.mozc.pkg.JapaneseInput"/>
+            <line choice="@@@MAC_PKG_ID@@@"/>
         </line>
     </choices-outline>
     <choice id="default"/>
-    <choice id="org.mozc.pkg.JapaneseInput" visible="false">
-        <pkg-ref id="org.mozc.pkg.JapaneseInput"/>
+    <choice id="@@@MAC_PKG_ID@@@" visible="false">
+        <pkg-ref id="@@@MAC_PKG_ID@@@"/>
     </choice>
-    <pkg-ref id="org.mozc.pkg.JapaneseInput" onConclusion="none">Mozc.pkg</pkg-ref>
+    <pkg-ref id="@@@MAC_PKG_ID@@@" onConclusion="none">@@@MAC_PRODUCT_NAME@@@.pkg</pkg-ref>
 </installer-gui-script>

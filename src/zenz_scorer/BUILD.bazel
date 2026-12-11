@@ -65,7 +65,7 @@ mozc_cc_test(
 )
 
 mozc_cc_binary(
-    name = "mozc_zenz_scorer",
+    name = "mozcot_zenz_scorer",
     srcs = ["main_mac.cc"],
     target_compatible_with = ["@platforms//os:macos"],
     visibility = ["//visibility:public"],

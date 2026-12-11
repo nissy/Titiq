@@ -7,7 +7,7 @@
 namespace mozc {
 namespace zenz {
 
-// Local scorer protocol shared by the Mozc client and mozc_zenz_scorer.
+// Local scorer protocol shared by the Mozc client and mozcot_zenz_scorer.
 //
 // The protocol is intentionally a packed, native-endian structure because both
 // endpoints are local processes built for the same platform and architecture.

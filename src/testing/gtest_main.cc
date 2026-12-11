@@ -65,7 +65,7 @@ int main(int argc, char** argv) {
   const bool run_benchmarks = !benchmark::GetBenchmarkFilter().empty();
 
   // Tests and benchmarks must not read the installed IME's user profile nor
-  // write to its default log directory (e.g. ~/Library/Logs/Mozc on macOS,
+  // write to its default log directory (e.g. ~/Library/Logs/Mozcot on macOS,
   // which does not follow $HOME). Both point to a temporary directory under
   // TEST_TMPDIR, which is removed when the tests finish. This has to happen
   // before InitMozc, which opens the log file. --log_dir on the command line

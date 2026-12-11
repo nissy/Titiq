@@ -44,6 +44,7 @@
 #include "absl/log/log.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
+#include "base/const.h"
 #include "base/mac/mac_util.h"
 #include "client/client_mock.h"
 #include "protocol/candidate_window.pb.h"
@@ -1312,14 +1313,16 @@ TEST_F(MozcImkInputControllerTest, SuppressLiveConversionForDictionaryTools) {
     bool suppress;
   };
   const TestCase cases[] = {
-      {@"org.mozc.inputmethod.Japanese.Tool.DictionaryCostInspector", true},
-      {@"org.mozc.inputmethod.Japanese.Tool.DictionaryCostInspector.Other", false},
+      {@MOZCOT_MAC_BUNDLE_ID_PREFIX ".Tool.DictionaryCostInspector", true},
+      {@MOZCOT_MAC_BUNDLE_ID_PREFIX ".Tool.DictionaryCostInspector.Other", false},
       {@"com.example.DictionaryCostInspector", false},
-      {@"org.mozc.inputmethod.Japanese.Tool.DictionaryTool", true},
-      {@"org.mozc.inputmethod.Japanese.Tool.WordRegisterDialog", true},
-      {@"org.mozc.inputmethod.Japanese.Tool.ConfigDialog", false},
-      {@"org.mozc.inputmethod.Japanese.Tool.DictionaryTool.Other", false},
+      {@MOZCOT_MAC_BUNDLE_ID_PREFIX ".Tool.DictionaryTool", true},
+      {@MOZCOT_MAC_BUNDLE_ID_PREFIX ".Tool.WordRegisterDialog", true},
+      {@MOZCOT_MAC_BUNDLE_ID_PREFIX ".Tool.ConfigDialog", false},
+      {@MOZCOT_MAC_BUNDLE_ID_PREFIX ".Tool.DictionaryTool.Other", false},
       {@"com.example.DictionaryTool", false},
+      // Mozc's and Mozkey's tools are not Mozcot's.
+      {@"org.mozc.inputmethod.Japanese.Tool.DictionaryTool", false},
       {@"com.apple.TextEdit", false},
       {@"", false},
   };

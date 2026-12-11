@@ -105,7 +105,7 @@ def run_audit(scorer_pid: int, command: list[str], interval: float, report: Path
             for pid, executable in tree.items():
                 basename = os.path.basename(executable)
                 seen_processes.add(basename)
-                if pid == scorer_pid and basename in ("mozc_zenz_scorer", "mozc_zenz_score"):
+                if pid == scorer_pid and basename in ("mozcot_zenz_scorer", "mozcot_zenz_scor", "mozcot_zenz_sco"):
                     saw_scorer = True
             seen_sockets.update(name for _, name in names)
             # Preserve all violations; no false success when lsof/ps fails.
