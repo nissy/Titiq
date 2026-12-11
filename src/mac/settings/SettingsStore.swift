@@ -22,6 +22,7 @@ final class SettingsStore: ObservableObject {
     private var externalMetadataChanged = false
 
     private var englishRuleMetadataChanged = false
+    private var partialSaveError: String?
     private var appliedStartup = false
     private var resetPending = false
     @Published private(set) var loaded = false
@@ -98,10 +99,10 @@ final class SettingsStore: ObservableObject {
         accept(client.values())
         return true
     }
-    /// Saves the edits of |keys| now, and only them: every other edit stays as
-    /// it is, to be saved or dropped with the rest. While a reset waits, the
-    /// saved values stay edits against the defaults, so applying the reset
-    /// keeps them.
+    /// Saves |keys| now as they are shown, and only them: every other edit
+    /// stays as it is, to be saved or dropped with the rest. While a reset
+    /// waits, the saved values stay edits against the defaults, so applying
+    /// the reset keeps them.
     @discardableResult func save(only keys: Set<String>) -> Bool {
         guard loaded else { return false }
         let saved = client.values()
@@ -112,9 +113,12 @@ final class SettingsStore: ObservableObject {
         if let failure = client.save(edits, reset: false, englishRuleSources: nil,
                                      externalSourceUnknownFields: nil) {
             error = failure
+            partialSaveError = failure
             return false
         }
-        error = nil
+        // Only an error of an earlier such save is over.
+        if let shown = partialSaveError, error == shown { error = nil }
+        partialSaveError = nil
         let committed = client.values()
         guard !resetPending else { return true }
         // The saved keys, and what saving them changed with them, as the

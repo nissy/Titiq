@@ -142,7 +142,9 @@ extension EditorPersistenceTest {
         XCTAssertTrue(settings.window.isVisible)
         try settings.choose("ダーク")
         let dark = try Data(contentsOf: file)
-        XCTAssertNil(MKSettingsFileDifference(small, dark, [PanelAppearance.theme: 1]))
+        XCTAssertNil(MKSettingsFileDifference(small, dark, [
+            PanelAppearance.theme: 1, "use_dark_mode_candidate_window": true
+        ]))
         try settings.choose("OS 標準")
         let systemFont = try Data(contentsOf: file)
         XCTAssertNil(MKSettingsFileDifference(dark, systemFont, [
@@ -205,36 +207,47 @@ extension EditorPersistenceTest {
         }
     }
 
-    /// 初期値に戻す was pressed and not yet applied.
+    /// 初期値に戻す was pressed and not yet applied. Only what is chosen is
+    /// saved: the other panel settings, shown as their defaults, wait with
+    /// the reset.
     @MainActor private func checkChoosingWhileResetWaits(_ file: URL) throws {
         let other = "use_history_suggest"
         for apply in [true, false] {
             let store = SettingsStore()
-            let initial = try XCTUnwrap(store.client.defaults()[other] as? Bool)
+            let defaults = store.client.defaults()
+            let initial = try XCTUnwrap(defaults[other] as? Bool)
+            let defaultTheme = try XCTUnwrap(defaults[PanelAppearance.theme] as? Int)
+            let theme = defaultTheme == 1 ? 0 : 1
             store.set(other, !initial)
+            store.set(PanelAppearance.theme, theme)
             XCTAssertTrue(store.save(), store.error ?? "")
+            let size = store.number(PanelAppearance.fontSize) == 18 ? 20 : 18
             store.reset()
             let settings = SettingsWindow(store: store)
             defer { settings.window.close() }
             try settings.press("入力外観")
             let before = try Data(contentsOf: file)
-            try settings.selectFontSize(18)
-            // The panel takes the size at once; the reset still waits.
-            XCTAssertNotEqual(try Data(contentsOf: file), before)
-            XCTAssertEqual(SettingsStore().number(PanelAppearance.fontSize), 18)
-            XCTAssertEqual(SettingsStore().bool(other), !initial)
+            try settings.selectFontSize(size)
+            // The panel takes the size at once, alone; the reset still waits.
+            XCTAssertNil(MKSettingsFileDifference(before, try Data(contentsOf: file), [
+                PanelAppearance.fontSize: size
+            ]))
             XCTAssertTrue(store.dirty)
             if apply {
                 try settings.press("適用")
                 let reset = SettingsStore()
-                XCTAssertEqual(reset.number(PanelAppearance.fontSize), 18, "the reset keeps the choice")
+                XCTAssertEqual(reset.number(PanelAppearance.fontSize), size, "the reset keeps the choice")
                 XCTAssertEqual(reset.bool(other), initial)
+                XCTAssertEqual(reset.number(PanelAppearance.theme), defaultTheme)
                 XCTAssertFalse(store.dirty)
             } else {
                 let saved = try Data(contentsOf: file)
                 try settings.press("キャンセル")
                 XCTAssertEqual(try Data(contentsOf: file), saved)
-                XCTAssertEqual(SettingsStore().bool(other), !initial)
+                let kept = SettingsStore()
+                XCTAssertEqual(kept.number(PanelAppearance.fontSize), size)
+                XCTAssertEqual(kept.bool(other), !initial)
+                XCTAssertEqual(kept.number(PanelAppearance.theme), theme, "the reset was not applied")
             }
         }
     }

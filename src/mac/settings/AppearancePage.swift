@@ -11,7 +11,6 @@ enum PanelAppearance {
     static let theme = "candidate_window_color_theme"
     static let fontSize = "input_panel_font_size"
     static let font = "candidate_window_font_name"
-    static let keys: Set<String> = [theme, fontSize, font]
     /// RendererWindowColorTheme: automatic, light, dark.
     static let themes = [(4, "自動（システムに合わせる）"), (0, "ライト"), (1, "ダーク")]
     /// Points: kInputPanelFontSizes of renderer/renderer_style_config.h.
@@ -51,7 +50,7 @@ struct AppearancePage: View {
         let saved = store.baselineNumber(key)
         return Binding(get: { display(store.number(key)) }, set: { value in
             store.set(key, value == display(saved) ? saved : value)
-            store.save(only: PanelAppearance.keys)
+            store.save(only: [key])
         })
     }
     private var fontSize: Binding<Int> { control(PanelAppearance.fontSize, display: PanelAppearance.fontSize) }
@@ -71,7 +70,7 @@ struct AppearancePage: View {
                     ForEach(PanelAppearance.themes, id: \.0) { Text($0.1).tag($0.0) }
                 }.labelsHidden().fixedSize().accessibilityIdentifier(PanelAppearance.theme)
             }
-            fontRow(PanelAppearance.font, store, chosen: { store.save(only: PanelAppearance.keys) }) {
+            fontRow(PanelAppearance.font, store, chosen: { store.save(only: [PanelAppearance.font]) }) {
                 Picker("文字の大きさ", selection: fontSize) {
                     ForEach(PanelAppearance.fontSizes, id: \.self) { Text("\($0) pt").tag($0) }
                 }.labelsHidden().fixedSize().accessibilityIdentifier(PanelAppearance.fontSize)
