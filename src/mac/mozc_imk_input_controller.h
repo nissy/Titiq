@@ -119,8 +119,10 @@
   /** -1 uses Carbon; 0/1 are deterministic test overrides. */
   int secureEventInputStateForTest_;
   /** Context::revision sent to the converter. It changes when the input field
-   *  changes or a key goes to the application, so that the converter forgets
-   *  what Titiq committed before: that text may no longer precede the cursor. */
+   *  changes, a key goes to the application, a click is seen or the
+   *  application ends the input (commitComposition:), so that the converter
+   *  forgets what Titiq committed before: that text may no longer precede the
+   *  cursor. */
   int32_t contextRevision_;
 
   /** Latest delayed callback requested by Output::Callback. */

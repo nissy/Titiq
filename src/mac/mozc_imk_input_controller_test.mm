@@ -1850,6 +1850,46 @@ TEST_F(MozcImkInputControllerTest, ClickChangesTheRevision) {
   EXPECT_NE(controller_.contextRevision, before);
 }
 
+// A click while composing goes to the application as it is: the composition
+// stays, and the converter is not asked anything.
+TEST_F(MozcImkInputControllerTest, ClickWhileComposingLeavesTheComposition) {
+  commands::Preedit preedit;
+  commands::Preedit::Segment *segment = preedit.add_segment();
+  segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+  segment->set_value("\xE3\x81\x82");
+  segment->set_value_length(1);
+  [controller_ updateComposedString:&preedit];
+  NSAttributedString *before = [[controller_ composedString:nil] copy];
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, _)).Times(0);
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+  NSEvent *click = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
+                                      location:NSZeroPoint
+                                 modifierFlags:0
+                                     timestamp:0
+                                  windowNumber:0
+                                       context:nil
+                                   eventNumber:0
+                                    clickCount:1
+                                      pressure:1];
+  EXPECT_FALSE([controller_ handleEvent:click client:mock_client_]);
+  EXPECT_TRUE([before isEqualToAttributedString:[controller_ composedString:nil]]);
+}
+
+// Right after a commit, the cursor at the start of another field is believed:
+// nothing is before it there, not what was committed in the first field.
+TEST_F(MozcImkInputControllerTest, PositionZeroAfterACommitIsNothingBefore) {
+  MockClient *client = [[MockClient alloc] init];
+  [client setAttributedString:[[NSAttributedString alloc] initWithString:@""]];
+  client.expectedRange = NSMakeRange(0, 0);
+  [controller_ commitText:"\xE6\x97\xA5\xE6\x9C\xAC" client:client];
+  commands::Context context;
+  EXPECT_TRUE([controller_ fillPrecedingContext:&context client:(id)client zenzLength:24]);
+  ASSERT_TRUE(context.has_preceding_text());
+  EXPECT_EQ(context.preceding_text(), "");
+  ASSERT_TRUE(context.has_zenz_preceding_text());
+  EXPECT_EQ(context.zenz_preceding_text(), "");
+}
+
 // The application calls commitComposition: when the user clicks elsewhere or
 // the focus moves, composing or not: the cursor may leave the committed text.
 TEST_F(MozcImkInputControllerTest, CommitCompositionChangesTheRevision) {
