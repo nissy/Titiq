@@ -89,13 +89,24 @@ tools/check.zsh
 ```
 
 It runs, in order: SwiftLint `--strict` and buildifier as CI does, the Bazel
-tests the change can affect (`-c opt --config=oss_macos`), `verify.zsh`, and
+tests the change can affect (`-c opt --config=oss_macos`), the ones of them
+that open windows in a VM (`window tests (VM)`), `verify.zsh`, and
 `vm-e2e`. Tests tagged `also_fastbuild` check parts that only the developer
 build has (the debug settings), so they run once more without `-c opt`, in
 their own output base. The change is everything since
 `git merge-base HEAD main` plus uncommitted and untracked files. It ends with
 one PASS, FAIL or SKIP line per stage and exits with status 1 if any stage
 failed.
+
+The tests that open windows (tag `shows_windows`: the settings window's
+tests) do not run on this Mac: their windows would come up in front of the
+person working, and keys typed meanwhile could reach them. `window tests
+(VM)` builds them here and runs them in a throwaway macOS VM with
+`tools/titiq_vm/xctests.zsh` (see [titiq_vm.md](titiq_vm.md)); the VM takes
+about 1 to 2 minutes on top of the tests. Without a VM (the same cases as
+`vm-e2e` below, or `--no-vm`) they are skipped, with the reason on the
+stage's line, and not run here. `bazel test` on its own still runs them on
+this Mac.
 
 `vm-e2e` runs `tools/titiq_vm/e2e_textedit.zsh`: it builds the installable
 package, installs it in a throwaway macOS VM, and types `nihon` and Return
@@ -110,7 +121,7 @@ macOS VMs run already (the most macOS allows).
 | `--all` | Run every macOS test, and `vm-e2e` whatever changed. |
 | `--base=<ref>` | Compare with `<ref>` instead of `main`. |
 | `--no-verify` | Skip `verify.zsh`. |
-| `--no-vm` | Skip `vm-e2e`. |
+| `--no-vm` | Skip `vm-e2e` and the tests that open windows. |
 | `--lint-only` | Run only SwiftLint and buildifier. |
 
 SwiftLint and buildifier come from Homebrew. The script warns when their

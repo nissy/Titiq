@@ -140,6 +140,26 @@ screenshots of each step, the installer log, the input sources, and on a
 failure the Titiq processes, logs, signature and system log. A run takes
 about 80 seconds after the build.
 
+## Run tests that open windows
+
+```sh
+tools/titiq_vm/xctests.zsh [--dev=<label>]... <label>...
+```
+
+runs Bazel `swift_test` targets that open windows (tag `shows_windows`, the
+settings window's tests) in a throwaway VM instead of on this Mac;
+`tools/check.zsh` calls it for the affected ones. It builds them here with
+the options and output bases of `check.zsh` (`-c opt`, and the developer
+build for each `--dev`), copies each test binary and Xcode's XCTest
+runtime (from `Platforms/MacOSX.platform/Developer`: the VM has no Xcode)
+into the VM, runs them one after the other as the logged-in user, over SSH,
+at most 300 seconds each as `bazel test` (`guest/xctests.zsh`), and copies
+back one folder per build (`opt`, `dev`) and test with its log and
+the files it wrote (`TEST_UNDECLARED_OUTPUTS_DIR`, such as the settings
+snapshots), and `summary.txt` with one PASS or FAIL line per test. The
+copy is about 45 MB per test and 70 MB of XCTest; the VM adds about 1 to 2
+minutes.
+
 To run another script in a throwaway VM:
 
 ```sh

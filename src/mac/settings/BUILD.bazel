@@ -196,6 +196,10 @@ swift_test(
     ],
 )
 
+# The tests tagged shows_windows open real windows of the settings app and
+# send them clicks and keys. tools/check.zsh runs them in a throwaway VM
+# (tools/titiq_vm/xctests.zsh), so that they never appear on the Mac of the
+# person working or take a key typed there. `bazel test` runs them here too.
 swift_test(
     name = "editor_persistence_test",
     srcs = glob(
@@ -209,6 +213,7 @@ swift_test(
         "testing/SettingsDialogControls.swift",
         "testing/SettingsWindowTest.swift",
     ],
+    tags = ["shows_windows"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":appearance_preview",
@@ -228,6 +233,7 @@ swift_test(
         "testing/SettingsDialogParityTest.swift",
         "testing/SettingsDialogPresetTests.swift",
     ],
+    tags = ["shows_windows"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":appearance_preview",
@@ -245,6 +251,7 @@ swift_test(
         "testing/InputPageParityTest.swift",
         "testing/InputPagesShim.swift",
     ],
+    tags = ["shows_windows"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":appearance_preview",
@@ -262,6 +269,7 @@ swift_test(
         "SettingsStore.swift",
         "testing/AppearancePreviewTest.swift",
     ],
+    tags = ["shows_windows"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":appearance_preview",
@@ -278,6 +286,7 @@ swift_test(
         ["*.swift"],
         exclude = ["SettingsApp.swift"],
     ) + ["testing/SettingsSnapshotTest.swift"],
+    tags = ["shows_windows"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":appearance_preview",
@@ -300,7 +309,10 @@ swift_test(
         "//conditions:default": ["TITIQ_DEBUG_SETTINGS"],
     }),
     # Checks parts that only the developer build has; tools/check.zsh runs it in that build too.
-    tags = ["also_fastbuild"],
+    tags = [
+        "also_fastbuild",
+        "shows_windows",
+    ],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":appearance_preview",
