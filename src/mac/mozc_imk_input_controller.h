@@ -85,8 +85,6 @@
    * with. */
   std::string clientBundle_;
 
-  NSRange replacementRange_;
-
   /** |lastKeyDownTime_| and |lastKeyCode_| are used to handle double tapping. */
   NSTimeInterval lastKeyDownTime_;
   uint16_t lastKeyCode_;
@@ -147,7 +145,6 @@
 @property(readonly) mozc::config::Config::YenSignCharacter yenSignCharacter;
 @property(readwrite, assign) mozc::commands::CompositionMode mode;
 @property(readonly) const mozc::commands::RendererCommand &rendererCommand;
-@property(readwrite, assign) NSRange replacementRange;
 @property(readwrite, retain) id imkClientForTest;
 @property(readwrite, assign) bool useLiveConversionForTest;
 @property(readwrite, assign) bool useZenzContextAcquisitionForTest;
