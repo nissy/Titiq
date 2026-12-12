@@ -1374,6 +1374,18 @@ TEST_F(MozcImkInputControllerTest, OnlyActiveCorrectionRequestsWordGeometry) {
   EXPECT_TRUE(controller_.rendererCommand.has_correction_rectangle());
   const int first_line = controller_.rendererCommand.correction_rectangle().top();
   mock_client_.wrapAt = 24;
+  // The host is relaying out the line. Only the list's anchor can be
+  // retained, never the previous word's bounds or reading.
+  mock_client_.onPositionRead = ^{
+    mock_client_.onPositionRead = nil;
+    [NSException raise:NSInternalInconsistencyException format:@"layout in progress"];
+  };
+  refresh();
+  EXPECT_TRUE(controller_.rendererCommand.visible());
+  EXPECT_EQ(controller_.rendererCommand.preedit_rectangle().left(), 60);
+  EXPECT_FALSE(controller_.rendererCommand.has_correction_rectangle());
+  EXPECT_FALSE(controller_.rendererCommand.has_ruby_preedit_rectangle());
+  EXPECT_FALSE(controller_.rendererCommand.has_conversion_status_preedit_bounds());
   refresh();
   EXPECT_EQ([mock_client_ getCounter:"rect:25:1"], 1);
   EXPECT_EQ(controller_.rendererCommand.correction_rectangle().top(), first_line + 20);

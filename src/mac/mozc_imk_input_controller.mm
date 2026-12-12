@@ -1775,31 +1775,31 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   };
   if (!current()) return;
 
-  const bool visible = ShouldDisplayRendererForOutput(rendererCommand_.output(), showPreeditPanel_);
-  // Keep an open list still while navigating it. Some hosts report a
-  // different cursor position at each selection.
-  if (visible && ShouldRecalculateRendererPosition(rendererCommand_, showPreeditPanel_)) {
-    // Any geometry query can reenter us. Publish the layout only if the
-    // same input session and update still own the windows.
-    RendererCommand layout;
-    layout.set_type(RendererCommand::UPDATE);
-    *layout.mutable_application_info() = rendererCommand_.application_info();
-    auto anchorLeft = liveConversionAnchorLeft_;
-    [self measureCandidatePosition:layout anchorLeft:anchorLeft];
-    if (!current()) return;
-    if (layout.has_preedit_rectangle()) {
-      layout.mutable_output()->Swap(rendererCommand_.mutable_output());
-      rendererCommand_ = std::move(layout);
-      liveConversionAnchorLeft_ = anchorLeft;
-    } else if (!rendererCommand_.visible()) {
-      // The previous session's position is not a fallback for a new one.
-      return;
+  // Start with a clean layout. Only the base anchor of an open list
+  // belongs to the whole session. Bounds for a word or line expire on
+  // every update, including when the app cannot answer a geometry query.
+  RendererCommand layout;
+  layout.set_type(RendererCommand::UPDATE);
+  *layout.mutable_application_info() = rendererCommand_.application_info();
+  layout.set_visible(ShouldDisplayRendererForOutput(rendererCommand_.output(), showPreeditPanel_));
+  auto anchorLeft = liveConversionAnchorLeft_;
+  if (!HasLiveConversionReading(rendererCommand_.output())) anchorLeft.reset();
+  if (layout.visible()) {
+    // Keep an open list still while navigating it. Some hosts report a
+    // different cursor position at each selection.
+    if (ShouldRecalculateRendererPosition(rendererCommand_, showPreeditPanel_)) {
+      [self measureCandidatePosition:layout anchorLeft:anchorLeft];
+      if (!current()) return;
     }
-  } else {
-    rendererCommand_.clear_correction_rectangle();
+    if (!layout.has_preedit_rectangle()) {
+      if (!rendererCommand_.visible()) return;
+      *layout.mutable_preedit_rectangle() = rendererCommand_.preedit_rectangle();
+    }
   }
-  if (!HasLiveConversionReading(rendererCommand_.output())) liveConversionAnchorLeft_.reset();
-  rendererCommand_.set_visible(visible);
+
+  layout.mutable_output()->Swap(rendererCommand_.mutable_output());
+  rendererCommand_ = std::move(layout);
+  liveConversionAnchorLeft_ = anchorLeft;
   mozcRenderer_->ExecCommand(rendererCommand_);
 }
 
