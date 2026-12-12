@@ -57,8 +57,8 @@ struct ConversionForCheck {
   // The first candidates of the conversion segments.
   std::string value;
   // Character ranges [first, second) of `value` that come from the user:
-  // user dictionary words, what Mozc learned from the user's choices, and a
-  // pinned candidate.
+  // user dictionary words, learned or pinned candidates, and explicit
+  // choices in the current live composition.
   std::vector<std::pair<size_t, size_t>> user_ranges;
   // The system dictionary's proper nouns in the first candidates, with their
   // offsets (bytes) in the reading and in `value`.
@@ -149,7 +149,7 @@ class EngineConverterInterface {
   // Convert() with the surface starting with `constraint.prefix` (Zenz's
   // fix), where Mozc has such a path and it stays first after the ranking;
   // otherwise Convert(). `outcome` (may be null) is kApplied when the prefix
-  // was kept. The segments the prefix reaches are not learned on commit.
+  // was kept. Automatic choices made by the prefix are not learned on commit.
   virtual bool ConvertWithSurfacePrefix(
       const composer::Composer& composer, const commands::Context& context,
       const ConversionPreferences& preferences,
@@ -248,6 +248,14 @@ class EngineConverterInterface {
   }
   // Clear conversion segments, but keep the context.
   virtual void Cancel() = 0;
+
+  // A selected command must be executed on commit before typing continues.
+  virtual bool CanResumeLiveEditing() const { return CheckState(CONVERSION); }
+
+  // Rebuild the same live composition after an edit. Keep only the
+  // candidates explicitly chosen by the user.
+  virtual void CancelForLiveEditing() { Cancel(); }
+  virtual bool HasLiveChoices() const { return false; }
 
   // Clear conversion segments and the context.
   virtual void Reset() = 0;

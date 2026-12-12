@@ -1096,6 +1096,7 @@ TEST_F(EngineConverterTest, PinEligibilityRejectsMetaAndCommandCandidates) {
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
   ASSERT_TRUE(converter.Convert(*composer_));
   ASSERT_TRUE(IsCandidateListVisible(converter));
+  EXPECT_TRUE(converter.CanResumeLiveEditing());
   EXPECT_TRUE(converter.CanPinCandidate(0, "こうしょう", "交渉"));
   EXPECT_TRUE(converter.CanPinCandidate(1, "こうしょう", "考証"));
   EXPECT_FALSE(converter.CanPinCandidate(2, "こうしょう", "設定変更"));
@@ -4219,6 +4220,7 @@ TEST_F(EngineConverterTest, CommandCandidateWithCommitCommands) {
     EXPECT_CALL(*mock_converter, StartConversion(_, _))
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
     converter.Convert(*composer_);
+    EXPECT_FALSE(converter.CanResumeLiveEditing());
 
     size_t committed_size = 0;
     converter.CommitFirstSegment(*composer_, Context::default_instance(),
@@ -4416,6 +4418,7 @@ TEST_F(EngineConverterTest, ExecuteLiveCommandCandidates) {
       composer_->Reset();
       composer_->InsertCharacterPreedit(kChars_Aiueo);
       ASSERT_TRUE(converter.Convert(*composer_));
+      EXPECT_FALSE(converter.CanResumeLiveEditing());
       commands::Output output;
       converter.FillOutput(*composer_, &output);
       EXPECT_FALSE(output.has_config());

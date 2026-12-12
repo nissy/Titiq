@@ -85,6 +85,79 @@
     ]
   },
   {
+    "name": "live_type_after_space",
+    "description": "Typing after opening the conversion list keeps the first candidate editable until Enter commits the whole phrase.",
+    "config": {"live_conversion": true},
+    "steps": [
+      {"type": "kyouha"},
+      {"key": "Space"},
+      {"check": {"marked": "今日は", "focused": "今日は", "list": true}, "label": "first candidate"},
+      {"type": "i"},
+      {"check": {"text": "今日はい", "marked": "今日はい"}, "label": "the first い extends the composition"},
+      {"type": "i"},
+      {"check": {"text": "今日はいい", "marked": "今日はいい"}, "label": "both parts remain editable"},
+      {"capture": "continued"},
+      {"key": "Enter"},
+      {"check": {"text": "今日はいい", "marked": ""}, "label": "committed once"}
+    ]
+  },
+  {
+    "name": "live_type_after_candidate",
+    "description": "Typing after choosing きょうは keeps that spelling in the same composition as いい.",
+    "config": {"live_conversion": true},
+    "steps": [
+      {"type": "kyouha"},
+      {"key": "Space", "repeat": 2},
+      {"check": {"marked": "きょうは", "focused": "きょうは", "list": true}, "label": "second candidate"},
+      {"type": "i"},
+      {"check": {"text": "きょうはい", "marked": "きょうはい"}, "label": "the first い keeps the choice editable"},
+      {"type": "i"},
+      {"check": {"text": "きょうはいい", "marked": "きょうはいい"}, "label": "the choice survives live conversion"},
+      {"capture": "continued"},
+      {"key": "Enter"},
+      {"check": {"text": "きょうはいい", "marked": ""}, "label": "committed once"}
+    ]
+  },
+  {
+    "name": "live_type_after_candidate_zenz",
+    "description": "With Zenz on, the chosen きょうは stays editable as the reading grows and keeps its spelling through Enter.",
+    "requires": ["zenz"],
+    "config": {"live_conversion": true, "zenz": true},
+    "steps": [
+      {"type": "kyouha"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "今日は"}, "label": "checked before choosing"},
+      {"key": "Space", "repeat": 2},
+      {"check": {"marked": "きょうは", "focused": "きょうは"}, "label": "second candidate"},
+      {"type": "i"},
+      {"wait_zenz": 15},
+      {"check": {"text": "きょうはい", "marked": "きょうはい"}, "label": "the first い keeps the choice editable"},
+      {"type": "i"},
+      {"wait_zenz": 15},
+      {"check": {"text": "きょうはいい", "marked": "きょうはいい"}, "label": "the choice survives the check"},
+      {"capture": "continued"},
+      {"key": "Enter"},
+      {"check": {"text": "きょうはいい", "marked": ""}, "label": "committed once"}
+    ]
+  },
+  {
+    "name": "type_after_candidate_live_off",
+    "description": "Without live conversion, typing after a choice commits the candidate and starts a new composition.",
+    "config": {"live_conversion": false},
+    "steps": [
+      {"type": "kyouha"},
+      {"key": "Space", "repeat": 2},
+      {"check": {"marked": "きょうは", "focused": "きょうは"}, "label": "second candidate"},
+      {"type": "i"},
+      {"check": {"text": "きょうはい", "marked": "い"}, "label": "the first い commits the choice"},
+      {"type": "i"},
+      {"check": {"text": "きょうはいい", "marked": "いい"}, "label": "only the new reading is editable"},
+      {"capture": "new_composition"},
+      {"key": "Enter"},
+      {"check": {"text": "きょうはいい", "marked": ""}, "label": "Enter commits the new reading"}
+    ]
+  },
+  {
     "name": "typo_learning",
     "description": "A mistyped word is offered second; after two picks it comes first by itself, and the ruby marks the mistyped kana. Runs with suggestions off and on.",
     "variants": {"suggest_off": {"suggest": false}, "suggest_on": {"suggest": true}},

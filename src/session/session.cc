@@ -484,7 +484,13 @@ std::vector<std::pair<size_t, std::string>> ZenzVerifyProtectedWords(
   return words;
 }
 
-size_t GetLiveConversionMinKeyLength(const config::Config& config) {
+size_t GetLiveConversionMinKeyLength(const ImeContext& context) {
+  // The minimum delays the start of conversion. Once a word has been
+  // chosen, even a short reading must carry that choice through the edit.
+  if (context.converter().HasLiveChoices()) {
+    return kMinLiveConversionMinKeyLength;
+  }
+  const config::Config& config = context.GetConfig();
   const uint32_t value = config.has_live_conversion_min_key_length()
                              ? config.live_conversion_min_key_length()
                              : kDefaultLiveConversionMinKeyLength;
@@ -519,7 +525,7 @@ bool ShouldExposePreLiveConversionReading(const ImeContext& context) {
 
   const std::string key = context.composer().GetQueryForConversion();
   const size_t configured_min_key_length =
-      GetLiveConversionMinKeyLength(config);
+      GetLiveConversionMinKeyLength(context);
 
   // This state exists only while the configured minimum length is the reason
   // live conversion is being skipped.  If the same composition would still be
@@ -2710,6 +2716,22 @@ bool Session::BackspaceInConversion(commands::Command* command) {
   return Backspace(command);
 }
 
+bool Session::CanContinueConversion(const commands::Input& input) const {
+  const composer::Composer& composer = context_->composer();
+  const auto mode = composer.GetInputMode();
+  return context_->conversion_started_live() &&
+         context_->GetConfig().use_live_conversion() &&
+         context_->converter().CanResumeLiveEditing() &&
+         composer.source_text().empty() && composer.EnableInsert() &&
+         composer.GetInputFieldType() == commands::Context::NORMAL &&
+         input.context().input_field_type() == commands::Context::NORMAL &&
+         mode != transliteration::HALF_ASCII &&
+         mode != transliteration::FULL_ASCII &&
+         input.key().input_style() == commands::KeyEvent::FOLLOW_MODE &&
+         !ShouldCommitLiveConversionBeforeShiftAsciiInput(
+             context_->GetConfig(), composer, input.key());
+}
+
 void Session::TakeConversionAsLiveText() {
   // What is shown, chosen candidates and kinds included, is the live text
   // that is edited on: the words whose reading is left stay, the word cut
@@ -3434,7 +3456,7 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
     // the next command. A check of Space's waits no more: the reading stays
     // and the next Space converts it.
     if (live_conversion_active_ && live_turned_off) {
-      CancelLiveConversionForEditing();
+      CancelLiveConversionForEditing(/*keep_choices=*/false);
       ClearLiveConversionState();
     }
     CancelPendingZenzLiveCorrection();
@@ -3458,7 +3480,7 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
     // A settings change must invalidate existing automatic live work, not
     // just prevent scheduling new work. Keep ordinary conversion.
     if (live_conversion_active_) {
-      CancelLiveConversionForEditing();
+      CancelLiveConversionForEditing(/*keep_choices=*/false);
       ClearLiveConversionState();
     }
   }
@@ -4090,7 +4112,7 @@ void Session::ClearLiveConversionState() {
   ClearZenzLiveCorrectionState();
 }
 
-void Session::CancelLiveConversionForEditing() {
+void Session::CancelLiveConversionForEditing(bool keep_choices) {
   RestoreHeldLiveConversionDisplay();
   pending_live_conversion_presentation_.reset();
   CancelPendingZenzLiveCorrection();
@@ -4103,7 +4125,11 @@ void Session::CancelLiveConversionForEditing() {
   live_conversion_active_ = false;
 
   SetSessionState(ImeContext::COMPOSITION, context_.get());
-  context_->mutable_converter()->Cancel();
+  if (keep_choices) {
+    context_->mutable_converter()->CancelForLiveEditing();
+  } else {
+    context_->mutable_converter()->Cancel();
+  }
 }
 
 namespace {
@@ -4135,16 +4161,14 @@ bool ShouldHoldSuggestionForPendingRoman(
   return pending_length > kMaxPendingRomanLengthForSuggestionRefresh;
 }
 
-// A reading that ends in one unresolved "n" after a fixed reading (にほ + n).
-// Live conversion converts it as ん (日本), so the suggestions must come from
-// the same reading; a list held from にほ would offer 二歩 under 日本, and
-// Space would walk into it. Returns the composer with that "n" resolved to
-// ん, to generate suggestions from; the composer being edited keeps its "n",
-// so a following vowel still makes な.
+// While typing, resolve a trailing "n" after a fixed reading (にほ + n)
+// for suggestions only. The composer being edited keeps its "n" so that a
+// following vowel still makes な. After explicit conversion even "n" by
+// itself is a complete reading and the next key starts a new syllable.
 std::optional<composer::Composer> ResolveLoneTrailingN(
-    const composer::Composer& composer) {
+    const composer::Composer& composer, bool after_conversion = false) {
   if (composer.GetPendingRomanInputLength() != 1 ||
-      composer.IsPendingRomanInputAtCompositionStart()) {
+      (!after_conversion && composer.IsPendingRomanInputAtCompositionStart())) {
     return std::nullopt;
   }
   const std::string raw = composer.GetRawString();
@@ -4152,7 +4176,12 @@ std::optional<composer::Composer> ResolveLoneTrailingN(
     return std::nullopt;
   }
   composer::Composer resolved = composer;
-  resolved.InsertCharacter("n");
+  if (after_conversion) {
+    // Apply the table's "nn" rule without adding a key to the raw input.
+    resolved.InsertCharacterKeyAndPreedit("", "n");
+  } else {
+    resolved.InsertCharacter("n");
+  }
   // Only when the table really turns "nn" into the ん the conversion uses.
   if (resolved.GetPendingRomanInputLength() != 0 ||
       resolved.GetQueryForPrediction() != composer.GetQueryForConversion()) {
@@ -4316,7 +4345,7 @@ bool Session::MaybeStartLiveConversionInternal(
 
   if (ShouldSkipLiveConversionForCompositionKey(
           live_conversion_key,
-          GetLiveConversionMinKeyLength(context_->GetConfig())) ||
+          GetLiveConversionMinKeyLength(*context_)) ||
       length != context_->composer().GetCursor()) {
     return false;
   }
@@ -5021,7 +5050,7 @@ bool Session::MaybeScheduleLiveConversion(
   const bool should_skip_live_conversion =
       ShouldSkipLiveConversionForCompositionKey(
           key,
-          GetLiveConversionMinKeyLength(context_->GetConfig()));
+          GetLiveConversionMinKeyLength(*context_));
   const bool cursor_at_end = length == context_->composer().GetCursor();
 
   if (should_skip_live_conversion || !cursor_at_end) {
@@ -6877,6 +6906,14 @@ bool Session::CommitZenzLiveCorrectionResult(commands::Command* command) {
     return false;
   }
 
+  // Keep the user's own choices learnable. The prefix conversion excludes
+  // Zenz's words from learning. Never commit a different spelling.
+  if (context_->converter().HasLiveChoices() &&
+      PromoteVisibleZenzFixToConversion() &&
+      SelectedConversionText() == zenz_live_value_) {
+    return CommitNotTriggeringZeroQuerySuggest(command);
+  }
+
   const std::string key = zenz_live_key_;
   const std::string value = zenz_live_value_;
   ClearLiveConversionState();
@@ -7106,6 +7143,24 @@ bool Session::InsertCharacter(commands::Command* command) {
 
   command->mutable_output()->set_consumed(true);
 
+  if (!live_conversion_active_ && context_->state() == ImeContext::CONVERSION) {
+    // Only the explicit list takes shortcuts. While typing, the converter's
+    // own list is hidden behind the live text and passive suggestions.
+    if (MaybeSelectCandidate(command)) {
+      ClearPendingRerankedPreeditCommitAfterConvertCancel();
+      Output(command);
+      return true;
+    }
+    if (CanContinueConversion(command->input())) {
+      TakeConversionAsLiveText();
+      if (auto resolved = ResolveLoneTrailingN(context_->composer(),
+                                               /*after_conversion=*/true)) {
+        live_conversion_preedit_ = resolved->GetStringForPreedit();
+        *context_->mutable_composer() = std::move(*resolved);
+      }
+    }
+  }
+
   const bool was_live_conversion = live_conversion_active_;
 
   // Preserve the visible zenz correction before editing cancels the temporary
@@ -7134,6 +7189,59 @@ bool Session::InsertCharacter(commands::Command* command) {
     SetSessionState(ImeContext::COMPOSITION, context_.get());
     OutputComposition(command);
     return true;
+  }
+
+  // Decide before canceling the conversion: a punctuation commit needs the
+  // actual selected candidates and their learning metadata. Let the composer
+  // resolve custom punctuation and numeric separators as for ordinary input.
+  if (was_live_conversion && context_->GetConfig().use_direct_commit() &&
+      context_->converter().HasLiveChoices()) {
+    composer::Composer after = context_->composer();
+    after.InsertCharacterKeyEvent(key);
+    if (CanDirectCommitAfterPunctuation(key, after)) {
+      std::string shown = had_visible_zenz_correction ? zenz_value_before_edit
+                                                      : live_conversion_value_;
+      if (held_live_conversion_display_.has_value()) {
+        std::string unused_key;
+        ExtractPreeditKeyAndValue(held_live_conversion_display_->preedit,
+                                  &unused_key, &shown);
+      }
+      // The punctuation can replace pending romaji instead of following
+      // them. Remove only a literal tail of the display, in either width.
+      const std::string before_key =
+          context_->composer().GetQueryForConversion();
+      const std::string after_key = after.GetQueryForConversion();
+      absl::string_view stem;
+      const bool has_stem = Util::SplitLastChar32(after_key, &stem, nullptr);
+      if (has_stem && stem != before_key && absl::StartsWith(before_key, stem)) {
+        const std::string raw = context_->composer().GetStringForPreedit();
+        const absl::string_view tail =
+            absl::string_view(before_key).substr(stem.size());
+        const absl::string_view displayed =
+            Util::Utf8SubString(raw, Util::CharsLen(stem));
+        if (absl::EndsWith(shown, tail)) {
+          shown.resize(shown.size() - tail.size());
+        } else if (absl::EndsWith(shown, displayed)) {
+          shown.resize(shown.size() - displayed.size());
+        }
+      }
+      // The converter still contains the old reading. Never learn a
+      // replaced suffix or a conversion that was not on screen.
+      if (has_stem && stem == before_key &&
+          (!had_visible_zenz_correction || PromoteVisibleZenzFixToConversion()) &&
+          SelectedConversionText() == shown) {
+        context_->mutable_converter()->Commit(context_->composer(),
+                                              command->input().context());
+        SetPendingDirectCommitLearning(before_key, shown,
+                                       "live_choice_direct_commit");
+      }
+      ClearPendingRerankedPreeditCommitAfterConvertCancel();
+      ClearUndoContext();
+      SetSessionState(ImeContext::COMPOSITION, context_.get());
+      *context_->mutable_composer() = std::move(after);
+      live_conversion_value_ = std::move(shown);
+      return CommitLiveConversionResult(command);
+    }
   }
 
   // Decide whether this key would extend the trailing unresolved Roman input
@@ -7279,13 +7387,6 @@ bool Session::InsertCharacter(commands::Command* command) {
         std::move(*continued_presentation);
   }
 
-  // Handle shortcut keys selecting a candidate from a list.
-  if (MaybeSelectCandidate(command)) {
-    ClearPendingRerankedPreeditCommitAfterConvertCancel();
-    Output(command);
-    return true;
-  }
-
   const std::string composition = context_->composer().GetQueryForConversion();
   bool should_commit = (context_->state() == ImeContext::CONVERSION);
 
@@ -7331,7 +7432,7 @@ bool Session::InsertCharacter(commands::Command* command) {
     ClearZenzLiveCorrectionState();
   }
 
-  if (CanDirectCommitAfterPunctuation(key)) {
+  if (CanDirectCommitAfterPunctuation(key, context_->composer())) {
     const auto [direct_commit_key, direct_commit_value] =
         GetDirectCommitStringsWithDirectCommitSuffixFallback(
             composer_before_insert, key);
@@ -9902,7 +10003,8 @@ bool Session::CanStartAutoConversion(
 }
 
 bool Session::CanDirectCommitAfterPunctuation(
-    const commands::KeyEvent& key_event) const {
+    const commands::KeyEvent& key_event,
+    const composer::Composer& composer) const {
   const config::Config& config = context_->GetConfig();
 
   if (!config.use_direct_commit()) {
@@ -9915,8 +10017,9 @@ bool Session::CanDirectCommitAfterPunctuation(
     return false;
   }
 
-  if (!(context_->state() &
-        (ImeContext::PRECOMPOSITION | ImeContext::COMPOSITION))) {
+  if (!live_conversion_active_ &&
+      !(context_->state() & (ImeContext::PRECOMPOSITION |
+                             ImeContext::COMPOSITION))) {
     return false;
   }
 
@@ -9931,12 +10034,12 @@ bool Session::CanDirectCommitAfterPunctuation(
     return false;
   }
 
-  const size_t length = context_->composer().GetLength();
-  if (length == 0 || length != context_->composer().GetCursor()) {
+  const size_t length = composer.GetLength();
+  if (length == 0 || length != composer.GetCursor()) {
     return false;
   }
 
-  const std::string preedit = context_->composer().GetStringForPreedit();
+  const std::string preedit = composer.GetStringForPreedit();
   const absl::string_view last_char =
       Util::Utf8SubString(preedit, length - 1, 1);
   if (last_char.empty() || !IsValidDirectCommitChar(config, last_char)) {

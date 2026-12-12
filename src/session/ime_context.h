@@ -87,7 +87,16 @@ class ImeContext final {
     CONVERSION = 8,
   };
   State state() const { return data_.state; }
-  void set_state(State state) { data_.state = state; }
+  void set_state(State state) {
+    if (state != data_.state) {
+      data_.conversion_started_live =
+          state == CONVERSION && GetConfig().use_live_conversion();
+      data_.state = state;
+    }
+  }
+  // Turning on live conversion does not change a conversion in progress.
+  // Remember its original setting across candidate changes and Undo.
+  bool conversion_started_live() const { return data_.conversion_started_live; }
 
   void SetRequest(std::shared_ptr<const commands::Request> request);
   const commands::Request& GetRequest() const;
@@ -145,6 +154,7 @@ class ImeContext final {
     KeyEventTransformer key_event_transformer;
 
     State state;
+    bool conversion_started_live = false;
     commands::Capability client_capability;
     commands::ApplicationInfo application_info;
     commands::Context client_context;
