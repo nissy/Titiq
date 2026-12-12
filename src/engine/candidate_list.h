@@ -74,6 +74,9 @@ class Candidate final {
   void Clear();
 
   bool HasSubcandidateList() const { return subcandidate_list_ != nullptr; }
+  // An entry whose list is kept for the keys that pick in it (F6 to F10),
+  // not shown or walked by the next and the previous candidate.
+  bool IsHidden() const;
 
   int id() const { return id_; }
   void set_id(int id) { id_ = id; }
@@ -131,6 +134,10 @@ class CandidateList final {
   CandidateList* AddSubCandidateList();
 
   void set_name(std::string name) { name_ = std::move(name); }
+  // Hidden: the entry that holds this list is not shown (see
+  // Candidate::IsHidden()).  Only the last entry of a list may be hidden.
+  void set_hidden(bool hidden) { hidden_ = hidden; }
+  bool hidden() const { return hidden_; }
   absl::string_view name() const { return name_; }
 
   void set_page_size(size_t page_size) { page_size_ = page_size; }
@@ -139,6 +146,8 @@ class CandidateList final {
   // Accessors
   size_t size() const { return candidates_.size(); }
   size_t last_index() const { return size() - 1; }
+  // The entries shown: all but a hidden last one.
+  size_t visible_size() const;
   const Candidate& candidate(size_t index) const { return candidates_[index]; }
   const Candidate& focused_candidate() const {
     return candidate(focused_index_);
@@ -147,9 +156,15 @@ class CandidateList final {
   size_t focused_index() const { return focused_index_; }
   int next_available_id() const;
   // Returns a pair of the page index as [begin, end).
+  // The page of `index`, of the entries shown: a hidden entry is on the
+  // page of the last one shown.
   std::pair<size_t, size_t> GetPageRange(size_t index) const {
+    const size_t shown = visible_size();
+    if (shown > 0 && index >= shown) {
+      index = shown - 1;
+    }
     const size_t begin = index - (index % page_size_);
-    return {begin, std::min(size(), begin + page_size_)};
+    return {begin, std::min(shown, begin + page_size_)};
   }
 
   bool focused() const { return focused_; }
@@ -168,7 +183,10 @@ class CandidateList final {
 
   // Operations
   void MoveFirst() { focused_index_ = 0; }
-  void MoveLast() { focused_index_ = last_index(); }
+  // To the last entry shown.
+  void MoveLast() {
+    focused_index_ = visible_size() > 0 ? visible_size() - 1 : last_index();
+  }
   bool MoveNext();
   bool MovePrev();
   // As MoveNext() and MovePrev(), on this list's own entries: an entry with
@@ -188,11 +206,15 @@ class CandidateList final {
   CandidateList* mutable_focused_subcandidate_list();
 
   static bool IsFirst(size_t index) { return index == 0; }
-  bool IsLast(size_t index) const { return index == size() - 1; }
+  // The last entry shown, or a hidden one after it.
+  bool IsLast(size_t index) const {
+    return visible_size() == 0 ? index == size() - 1
+                               : index >= visible_size() - 1;
+  }
   bool IsFirstPage(size_t index) const { return index < page_size_; }
   bool IsLastPage(size_t index) const {
     auto [begin, end] = GetPageRange(index);
-    return end == size();
+    return end == visible_size();
   }
 
   static constexpr size_t kDefaultPageSize = 9;
@@ -200,6 +222,7 @@ class CandidateList final {
   size_t page_size_;
   size_t focused_index_;
   std::string name_;
+  bool hidden_ = false;
   std::vector<Candidate> candidates_;
 
   // Map marking added candidate values.  The keys are fingerprints of

@@ -54,6 +54,7 @@ void CandidateList::Clear() {
   focused_index_ = 0;
   focused_ = false;
   next_available_id_ = 0;
+  hidden_ = false;
   added_candidates_.clear();
   alternative_ids_.clear();
 }
@@ -125,6 +126,17 @@ int CandidateList::next_available_id() const {
     }
   }
   return result;
+}
+
+bool Candidate::IsHidden() const {
+  return HasSubcandidateList() && subcandidate_list_->hidden();
+}
+
+size_t CandidateList::visible_size() const {
+  if (!candidates_.empty() && candidates_.back().IsHidden()) {
+    return candidates_.size() - 1;
+  }
+  return candidates_.size();
 }
 
 bool CandidateList::MoveNext() {

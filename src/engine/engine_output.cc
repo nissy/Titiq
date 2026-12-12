@@ -159,6 +159,8 @@ void FillAllCandidateWordsInternal(
     bool allow_last_candidate_suppression) {
   for (size_t i = 0; i < candidate_list.size(); ++i) {
     const Candidate& candidate = candidate_list.candidate(i);
+    // All the words, a hidden entry's too (the kinds F6 to F10 pick): the
+    // list for a client that lays out its own, not the window shown.
     if (candidate.HasSubcandidateList()) {
       FillAllCandidateWordsInternal(segment, candidate.subcandidate_list(),
                                     focused_id, candidate_list_proto,
@@ -230,10 +232,14 @@ void FillCandidateWindow(const Segment& segment,
                          const size_t position,
                          commands::CandidateWindow* candidate_window_proto,
                          bool allow_last_candidate_suppression) {
-  if (candidate_list.focused()) {
+  // A hidden entry (the kinds F6 to F10 pick) is not shown: with it
+  // focused, no row is.
+  const bool hidden_focused = candidate_list.size() > 0 &&
+                              candidate_list.focused_candidate().IsHidden();
+  if (candidate_list.focused() && !hidden_focused) {
     candidate_window_proto->set_focused_index(candidate_list.focused_index());
   }
-  candidate_window_proto->set_size(candidate_list.size());
+  candidate_window_proto->set_size(candidate_list.visible_size());
   candidate_window_proto->set_page_size(candidate_list.page_size());
   candidate_window_proto->set_position(position);
 
@@ -258,7 +264,8 @@ void FillCandidateWindow(const Segment& segment,
   }
 
   // Store sub_candidate_window.
-  if (candidate_list.focused_candidate().HasSubcandidateList()) {
+  if (candidate_list.focused_candidate().HasSubcandidateList() &&
+      !hidden_focused) {
     FillCandidateWindow(segment,
                         candidate_list.focused_candidate().subcandidate_list(),
                         candidate_list.focused_index(),

@@ -1810,9 +1810,8 @@ void EngineConverter::CandidateNext(const composer::Composer& composer) {
   ResetResult();
 
   MaybeExpandPrediction(composer);
-  // The other kinds of characters (そのほかの文字種) are one entry, the
-  // last: a kind shown there is left for the next entry of the list, its
-  // first after the last, as from any other entry.
+  // A kind of characters picked by F6 to F10 is in the hidden entry, the
+  // last: the next candidate is the first of the list, as after the last.
   if (candidate_list_.focused_candidate().HasSubcandidateList()) {
     candidate_list_.MoveNextOnThisLevel();
   } else {
@@ -1835,7 +1834,7 @@ void EngineConverter::CandidatePrev() {
   DCHECK(CheckState(PREDICTION | CONVERSION));
   ResetResult();
 
-  // As CandidateNext(): the other kinds of characters are one entry.
+  // As CandidateNext(): from the hidden entry, the last candidate shown.
   if (candidate_list_.focused_candidate().HasSubcandidateList()) {
     candidate_list_.MovePrevOnThisLevel();
   } else {
@@ -2519,12 +2518,14 @@ void EngineConverter::AppendCandidateList() {
   // Set transliteration candidates
   CandidateList* transliterations;
   if (use_cascading_window_) {
+    // Kept in a hidden entry, last, for the keys that pick a kind (F6 to
+    // F10): the list shows one row of candidates, where hiragana and
+    // katakana are already, and the next and the previous candidate walk
+    // only those.
     transliterations = candidate_list_.AddSubCandidateList();
     transliterations->set_rotate(false);
     transliterations->set_focused(true);
-
-    constexpr char kT13nLabel[] = "そのほかの文字種";
-    transliterations->set_name(kT13nLabel);
+    transliterations->set_hidden(true);
   } else {
     transliterations = &candidate_list_;
   }

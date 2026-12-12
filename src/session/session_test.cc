@@ -6385,10 +6385,11 @@ TEST_F(SessionTest, ResetFocusedSegmentAfterCommit) {
 
   command.Clear();
   session.ConvertNext(&command);
-  EXPECT_EQ(command.output().candidate_window().focused_index(), 2);
+  // The kinds of characters are not in the list: after the last, the first.
+  EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
   EXPECT_TRUE(command.output().has_preedit());
   EXPECT_FALSE(command.output().has_result());
-  // "私の名前は[なかのです]"
+  // "私の名前は[中野です]"
 
   command.Clear();
   session.Commit(&command);
