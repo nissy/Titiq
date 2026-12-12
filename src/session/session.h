@@ -391,7 +391,7 @@ class Session {
     commands::Preedit preedit_output;
     // Held by Backspace or Delete: nothing is converted or checked again
     // while the reading is cut.  Typing goes on from the display; another
-    // operation lets it go (see ReleaseLiveDisplayHeldForDeletion()).
+    // operation lets it go (see ReleaseUncheckedLiveDisplay()).
     bool deleting = false;
   };
   std::optional<HeldLiveConversionDisplay> held_live_conversion_display_;
@@ -463,7 +463,8 @@ class Session {
     uint32_t poll_count = 0;
     bool keep_kanji_words = false;
     // A scheduled live check has no fixer until its first callback.
-    // Space and reconversion already have the conversion to verify.
+    // Space and reconversion start with a fixer. If the privacy mode
+    // changes, they keep the conversion request and drop its verification.
     std::optional<ZenzVerifyFixer> verify_fixer;
     // The preferences of the conversion checked.
     engine::ConversionPreferences preferences;
@@ -500,6 +501,8 @@ class Session {
   // The client said the input is a password's: the Mac does under Secure
   // Event Input.  Taken from the last command that sent a context.
   bool zenz_password_input_ = false;
+  // The privacy mode under which the previous input's results were made.
+  bool last_input_incognito_ = false;
   struct LiveText {
     std::string reading;
     std::string value;
@@ -693,13 +696,13 @@ class Session {
                            const std::string& live_conversion_key,
                            PassiveSuggestionSnapshot* held_suggestion,
                            bool deleting);
-  bool IsLiveDisplayHeldForDeletion() const;
-  // An operation other than cutting or typing the reading acts on the live
-  // conversion: the display held for deletion is let go.  A commit by the
-  // operation commits that display (see live_text_until_redraw_).  With `check`,
-  // Zenz checks the new text while the display stays, as after typing, and
-  // the operation waits for the check as usual (see SettleZenzCheck()).
-  void ReleaseLiveDisplayHeldForDeletion(bool check);
+  bool ConvertLiveReading(commands::Command* command,
+                          const std::string& live_conversion_key,
+                          const std::string& live_conversion_preedit);
+  void RefreshPendingConversionForPrivacy();
+  // After deletion or cancellation of an obsolete check, edit and commit
+  // the held display. Navigation can start a fresh check on the new ranking.
+  void ReleaseUncheckedLiveDisplay(bool check);
   // What is on the screen, for Backspace, Delete and typing: the display held
   // for deletion, or what CaptureShownLiveConversionPresentationForEditing()
   // gives.  The held display is put back first.

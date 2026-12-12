@@ -273,7 +273,7 @@ const ConversionPreferences& EngineConverter::conversion_preferences() const {
 ConversionRequest EngineConverter::MakeConversionRequest(
     const composer::Composer& composer, const commands::Context& context,
     const ConversionPreferences& preferences,
-    const config::Config& effective_config, bool without_side_effects) const {
+    bool without_side_effects) const {
   ConversionRequest::Options options;
   options.enable_user_history_for_conversion = preferences.use_history;
   options.without_side_effects = without_side_effects;
@@ -282,7 +282,7 @@ ConversionRequest EngineConverter::MakeConversionRequest(
       .SetComposer(composer)
       .SetRequestView(*request_)
       .SetContextView(context)
-      .SetConfigView(effective_config)
+      .SetConfigView(*config_)
       .SetOptions(std::move(options))
       .Build();
 }
@@ -410,13 +410,13 @@ void EngineConverter::RestoreLiveEdits(const ConversionRequest& request,
 bool EngineConverter::FinishConversionRanking(
     const composer::Composer& composer, const commands::Context& context,
     const ConversionPreferences& preferences,
-    const config::Config& effective_config,
     const ConversionRequest& conversion_request, Segments* segments) const {
   ContextualCandidateReranker contextual_candidate_reranker;
   contextual_candidate_reranker.Rerank(segments, context.preceding_text());
   if (preferences.prevent_candidate_only_english_auto_selection &&
-      !PreferJapaneseOverCandidateOnlyEnglish(composer, effective_config,
-                                              *request_, segments)) {
+      !PreferJapaneseOverCandidateOnlyEnglish(
+          composer, conversion_request.config(), conversion_request.request(),
+          segments)) {
     return false;
   }
   // The numeric TOP1 override belongs to the ZIP feature. When that feature
@@ -428,7 +428,7 @@ bool EngineConverter::FinishConversionRanking(
 
   // Explicit user pin has higher priority than history, contextual reranking,
   // and the normal one-segment ranking. Do not alter partial phrases or Zenz.
-  if (!effective_config.incognito_mode() &&
+  if (!conversion_request.incognito_mode() &&
       segments->conversion_segments_size() == 1) {
     Segment* segment = segments->mutable_conversion_segment(0);
     const auto pinned = PinnedCandidateStore::Instance().Lookup(segment->key());
@@ -476,9 +476,8 @@ bool EngineConverter::ConvertInternal(
   DCHECK(request_);
   DCHECK(config_);
   request_type_ = ConversionRequest::CONVERSION;
-  const config::Config& effective_config = *config_;
   const ConversionRequest conversion_request = MakeConversionRequest(
-      composer, context, preferences, effective_config, false);
+      composer, context, preferences, /*without_side_effects=*/false);
 
   if (HasLiveEdits()) {
     // Changing the reading of an edited segment releases it permanently,
@@ -497,8 +496,7 @@ bool EngineConverter::ConvertInternal(
             conversion_request, *constraint, &fixed, &applied) &&
         applied == SurfacePrefixOutcome::kApplied &&
         FinishConversionRanking(composer, context, preferences,
-                                effective_config, conversion_request,
-                                &fixed) &&
+                                conversion_request, &fixed) &&
         MarkSurfacePrefixSegments(constraint->prefix, &fixed)) {
       // After the ranking: the prefix's candidates stay first.
       AddFreeCandidates(conversion_request, &fixed);
@@ -521,8 +519,7 @@ bool EngineConverter::ConvertInternal(
     return false;
   }
   if (!FinishConversionRanking(composer, context, preferences,
-                               effective_config, conversion_request,
-                               &segments_)) {
+                               conversion_request, &segments_)) {
     ResetState(/*keep_live_edits=*/true);
     return false;
   }
@@ -677,10 +674,8 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
   }
   DCHECK(request_);
   DCHECK(config_);
-  const config::Config& effective_config = *config_;
   const ConversionRequest conversion_request = MakeConversionRequest(
-      composer, context, preferences, effective_config,
-      /*without_side_effects=*/true);
+      composer, context, preferences, /*without_side_effects=*/true);
   // The committed segments before the reading weigh on the conversion, as
   // in Convert().
   Segments segments = segments_;
@@ -691,8 +686,7 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
                 conversion_request, *constraint, &segments, outcome);
   if (!converted ||
       !FinishConversionRanking(composer, context, preferences,
-                               effective_config, conversion_request,
-                               &segments)) {
+                               conversion_request, &segments)) {
     return std::nullopt;
   }
   // As on screen, a user edit wins over a conflicting Zenz prefix.
@@ -718,7 +712,7 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
                         segment.segment_type() == Segment::FIXED_VALUE;
     bool from_user = chosen || (top.attributes & kFromUser) != 0;
     bool pinned = false;
-    if (!from_user && !effective_config.incognito_mode() &&
+    if (!from_user && !conversion_request.incognito_mode() &&
         segments.conversion_segments_size() == 1) {
       const auto pinned_value =
           PinnedCandidateStore::Instance().Lookup(segment.key());
@@ -2153,15 +2147,19 @@ void EngineConverter::FillPreedit(const composer::Composer& composer,
   output::FillPreedit(composer, preedit);
 }
 
+bool EngineConverter::CanUseCandidatePins() const {
+  return CheckState(CONVERSION) &&
+         request_type_ == ConversionRequest::CONVERSION &&
+         segments_.conversion_segments_size() == 1 &&
+         !ConversionRequest::IsIncognitoMode(*config_, *request_);
+}
+
 bool EngineConverter::CanPinCandidate(int candidate_id,
                                       absl::string_view reading,
                                       absl::string_view value) const {
   // This predicate is shared by the renderer annotation and the Session
   // write guard. Do not persist an entry the converter cannot promote.
-  if (!CheckState(CONVERSION) ||
-      request_type_ != ConversionRequest::CONVERSION ||
-      config_->incognito_mode() ||
-      segments_.conversion_segments_size() != 1 || segment_index_ != 0 ||
+  if (!CanUseCandidatePins() || segment_index_ != 0 ||
       !candidate_list_visible_ || candidate_id < 0) {
     return false;
   }
@@ -2886,8 +2884,7 @@ void EngineConverter::FillCandidateWindow(
                               AllowsLastCandidateSuppression());
   // The renderer owns only presentation. The server annotates which visible
   // candidate matches the persisted pin for the exact single-segment reading.
-  if (CheckState(CONVERSION) && request_type_ == ConversionRequest::CONVERSION &&
-      segments_.conversion_segments_size() == 1 && !config_->incognito_mode()) {
+  if (CanUseCandidatePins()) {
     candidate_window->set_pin_reading(std::string(segment.key()));
     const auto pinned = PinnedCandidateStore::Instance().Lookup(segment.key());
     for (auto& c : *candidate_window->mutable_candidate()) {

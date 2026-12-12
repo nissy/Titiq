@@ -655,6 +655,28 @@ mozc_cc_test(
 )
 
 mozc_cc_test(
+    name = "pin_privacy_test",
+    size = "small",
+    srcs = ["pin_privacy_test.cc"],
+    deps = [
+        ":engine_converter",
+        ":pinned_candidate_store",
+        "//base:file_util",
+        "//base:system_util",
+        "//base/file:temp_dir",
+        "//composer",
+        "//composer:table",
+        "//converter:converter_mock",
+        "//converter:segments",
+        "//protocol:candidate_window_cc_proto",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+    ],
+)
+
+mozc_cc_test(
     name = "engine_converter_stress_test",
     size = "small",
     timeout = "long",

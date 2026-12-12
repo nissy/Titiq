@@ -241,6 +241,7 @@ mozc_cc_library(
         "//engine:zenz_rejection_store",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
+        "//request:conversion_request",
         "//transliteration",
         "//zenz:token_info",
         "//zenz:unix_socket_path",
@@ -474,6 +475,33 @@ mozc_cc_test(
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:str_format",
+        "@com_google_absl//absl/time",
+    ],
+)
+
+# The process-wide pin store must stay bound to one temporary profile.
+mozc_cc_test(
+    name = "pin_privacy_test",
+    size = "small",
+    srcs = ["pin_privacy_test.cc"],
+    deps = [
+        ":session",
+        "//base:file_util",
+        "//base:system_util",
+        "//base/file:temp_dir",
+        "//composer:table",
+        "//engine",
+        "//engine:engine_factory",
+        "//engine:modules",
+        "//engine:pinned_candidate_store",
+        "//prediction:user_history_storage",
+        "//protocol:candidate_window_cc_proto",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+        "@com_google_absl//absl/cleanup",
+        "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/time",
     ],
 )
