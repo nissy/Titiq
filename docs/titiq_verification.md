@@ -151,7 +151,7 @@ The run keeps out of your way while you work on the Mac:
   screen. Nothing of the Mac's display arrangement changes: no display is
   added or removed, and your screens do not blink. A scenario fails if any
   of its windows still lands on a display ("no window showed on the person's
-  screens"); its windows are then hidden at once.
+  screens"); its windows are then hidden at once and the scenario stops.
 - The editor never becomes the active app and none of its windows takes the
   keyboard, so you can keep typing in other apps. A scenario fails if either
   happens ("the editor never became the active app", "no window took the

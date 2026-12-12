@@ -429,12 +429,15 @@ void PlaceOffDisplays() {
 }
 
 // This process's windows that a display shows, as the window server has them
-// (window number and bounds); the first time there is one, every window is
-// ordered out at once and the scenario fails. Bounds and owners need no
-// screen recording permission.
+// (window number and bounds). When there is one, every window is ordered out
+// at once and the scenario stops there and fails. Checked every 100 ms while
+// the event loop runs; bounds and owners need no screen recording permission.
 std::vector<std::string> g_shown;
 void HideIfShown() {
-  if (g_manual || !g_shown.empty()) return;
+  if (g_manual) return;
+  static NSDate *last = nil;
+  if (last && -last.timeIntervalSinceNow < .1) return;
+  last = [NSDate date];
   CGDirectDisplayID ids[32];
   uint32_t count = 0;
   if (CGGetActiveDisplayList(32, ids, &count) != kCGErrorSuccess) return;
@@ -462,6 +465,10 @@ void HideIfShown() {
   g_log << "shown on a display, all windows hidden:";
   for (const auto &w : g_shown) g_log << " " << w;
   g_log << std::endl;
+  // Caught around the steps: no further key may bring a window back.
+  @throw [NSException exceptionWithName:@"LiveEditorShown"
+                                 reason:@"a window showed on the person's screens"
+                               userInfo:nil];
 }
 
 // Runs the event loop until the renderer has been quiet for `quiet` seconds
@@ -482,10 +489,10 @@ void Settle(double min = .15, double quiet = .3, double max = 4) {
       renders = g_renders;
       changed = [NSDate date];
     }
+    HideIfShown();
     const double elapsed = -start.timeIntervalSinceNow;
-    if (elapsed >= max || (elapsed >= min && -changed.timeIntervalSinceNow >= quiet)) break;
+    if (elapsed >= max || (elapsed >= min && -changed.timeIntervalSinceNow >= quiet)) return;
   }
-  HideIfShown();
 }
 
 const std::map<std::string, int> &KeyCodes() {
@@ -1407,9 +1414,9 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   // apps' windows. The screenshots draw the windows themselves.
   [g_host orderBack:nil];
   [g_host makeFirstResponder:g_editor];
-  Settle(.4);
 
   @try {
+    Settle(.4);
     RunSteps(scenario[@"steps"]);
   } @catch (NSException *e) {
     Expect(false, "exception " + Str(e.description));
