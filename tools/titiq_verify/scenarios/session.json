@@ -438,5 +438,28 @@
       {"kana_twice": 1},
       {"check": {"marked": "キョウハ他マシン"}, "label": "2nd: katakana"}
     ]
+  },
+  {
+    "name": "space_after_kana_switch",
+    "description": "The first Space after the kind of characters changed (the Kana key pressed twice, Ctrl+J/K) opens the list of the reading on its first page with the text shown chosen; the next Space goes down. Typing and after Space, live conversion on and off.",
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "config": {"keymap": "MACOS"},
+    "steps": [
+      {"type": "yamada"},
+      {"kana_twice": 1},
+      {"key": "Space"},
+      {"check": {"candidates_start": ["山田"], "focused": "やまだ"}, "label": "typing, Kana twice: page 1, やまだ chosen"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "yamada"},
+      {"key": "Ctrl+k"},
+      {"key": "Space"},
+      {"check": {"candidates_start": ["山田"], "focused": "ヤマダ"}, "label": "typing, Ctrl+K: page 1, ヤマダ chosen"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "yamada"},
+      {"key": "Space"},
+      {"kana_twice": 2},
+      {"key": "Space"},
+      {"check": {"candidates_start": ["山田"], "focused": "ヤマダ"}, "label": "after Space, Kana twice twice: page 1, ヤマダ chosen"}
+    ]
   }
 ]

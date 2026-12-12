@@ -227,43 +227,6 @@ bool ContainsStringView(std::initializer_list<absl::string_view> values,
   return false;
 }
 
-// Identify a standalone postal-code token when deciding whether to expose
-// the initial candidate window. ZIP-enabled live conversion already retains
-// the same converter candidate set, so no Space-triggered rebuild is needed.
-// ASCII-alphanumeric boundaries prevent matches inside longer IDs.
-bool HasExplicitPostalCodeToken(absl::string_view key) {
-  const auto ascii_digit = [](char c) { return c >= '0' && c <= '9'; };
-  const auto ascii_alnum = [&](char c) {
-    return ascii_digit(c) || (c >= 'A' && c <= 'Z') ||
-           (c >= 'a' && c <= 'z');
-  };
-  for (size_t i = 0; i < key.size(); ++i) {
-    if (!ascii_digit(key[i]) || (i > 0 && ascii_alnum(key[i - 1]))) {
-      continue;
-    }
-    const auto valid_end = [&](size_t n) {
-      return i + n == key.size() || !ascii_alnum(key[i + n]);
-    };
-    if (key.size() - i >= 7 && valid_end(7) &&
-        std::all_of(key.begin() + i, key.begin() + i + 7, ascii_digit)) {
-      return true;
-    }
-    if (key.size() - i >= 8 && key[i + 3] == '-' && valid_end(8)) {
-      bool formatted = true;
-      for (size_t j = 0; j < 8; ++j) {
-        if (j != 3 && !ascii_digit(key[i + j])) {
-          formatted = false;
-          break;
-        }
-      }
-      if (formatted) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
 // A CANDIDATE_ONLY English surface is an explicit choice, even if Zenz's
 // fix proposes it.
 // Unlike the former guard, this does not prevent Japanese live conversion.
@@ -1458,6 +1421,13 @@ bool Session::SendCommand(commands::Command* command) {
   }
   settled_zenz_check_output_.reset();
   zenz_dropped_shown_ = std::exchange(zenz_dropped_shown_next_, std::nullopt);
+  // A command that uses or changes the conversion (a candidate clicked, and
+  // the like): the text shown is chosen, or another one.
+  if (!command->input().has_command() ||
+      !ZenzCheckKeptByCommand(command->input().command().type())) {
+    shown_not_chosen_ = false;
+    character_kind_chosen_ = false;
+  }
   NoteZenzInputField(command->input());
   // A command may come with no context: the Mac commits on a click elsewhere,
   // on a switch of apps or on a click on a candidate without one.  Text
@@ -1729,11 +1699,13 @@ bool Session::SendCommand(commands::Command* command) {
     zenz_reverted_changes_.clear();
   }
   ForgetTypedBeforeChosenPredictionIfLeft();
+  if (context_->state() != ImeContext::COMPOSITION) {
+    character_kind_chosen_ = false;
+  }
   if (context_->state() != ImeContext::CONVERSION) {
     zenz_space_fix_.reset();
     live_conversion_active_ = false;
-    conversion_from_live_ = false;
-    convert_next_opens_shown_ = false;
+    shown_not_chosen_ = false;
     // Space with live conversion off waits for Zenz in the composition.
     if (!(pending_zenz_live_.space &&
           context_->state() == ImeContext::COMPOSITION)) {
@@ -1932,11 +1904,15 @@ bool Session::SendKeyInternal(commands::Command* command,
   // state instead of directly using context_->state().
   HandleIndirectImeOnOff(command);
 
+  // Live conversion off: the key waited for Space's check, whose conversion
+  // was not shown yet.  Nobody saw it, let alone chose it.
+  if (space_check_settled && context_->state() == ImeContext::CONVERSION &&
+      !live_conversion_active_) {
+    shown_not_chosen_ = true;
+  }
+
   bool result = false;
-  if (space_check_settled && !toggle_hiragana_katakana &&
-      ShowSettledSpaceConversionForKey(binding_key, command)) {
-    result = true;
-  } else if (toggle_hiragana_katakana &&
+  if (toggle_hiragana_katakana &&
              context_->state() != ImeContext::COMPOSITION &&
              context_->state() != ImeContext::CONVERSION) {
     // Nothing is composed: there is nothing to turn.
@@ -1972,11 +1948,13 @@ bool Session::SendKeyInternal(commands::Command* command,
     zenz_reverted_changes_.clear();
   }
   ForgetTypedBeforeChosenPredictionIfLeft();
+  if (context_->state() != ImeContext::COMPOSITION) {
+    character_kind_chosen_ = false;
+  }
   if (context_->state() != ImeContext::CONVERSION) {
     zenz_space_fix_.reset();
     live_conversion_active_ = false;
-    conversion_from_live_ = false;
-    convert_next_opens_shown_ = false;
+    shown_not_chosen_ = false;
     // Space with live conversion off waits for Zenz in the composition.
     if (!(pending_zenz_live_.space &&
           context_->state() == ImeContext::COMPOSITION)) {
@@ -2742,7 +2720,37 @@ bool Session::SendKeyCompositionState(const commands::KeyEvent& binding_key,
     return DoNothing(command);
   }
 
+  // An edit of the composition: the text shown is no longer the kind of
+  // characters chosen alone (see character_kind_chosen_).
+  keymap::CompositionState::Commands key_command;
+  if (!command_sequence.empty() &&
+      keymap->ResolveCompositionCommandName(command_sequence.front(),
+                                            &key_command) &&
+      EditsComposition(key_command)) {
+    character_kind_chosen_ = false;
+  }
   return ExecuteCommandSequence(command_sequence, command);
+}
+
+bool Session::EditsComposition(
+    const keymap::CompositionState::Commands key_command) {
+  switch (key_command) {
+    case keymap::CompositionState::INSERT_CHARACTER:
+    case keymap::CompositionState::DEL:
+    case keymap::CompositionState::BACKSPACE:
+    case keymap::CompositionState::INSERT_SPACE:
+    case keymap::CompositionState::INSERT_ALTERNATE_SPACE:
+    case keymap::CompositionState::INSERT_HALF_SPACE:
+    case keymap::CompositionState::INSERT_FULL_SPACE:
+    case keymap::CompositionState::UNDO:
+    case keymap::CompositionState::MOVE_CURSOR_LEFT:
+    case keymap::CompositionState::MOVE_CURSOR_RIGHT:
+    case keymap::CompositionState::MOVE_CURSOR_TO_BEGINNING:
+    case keymap::CompositionState::MOVE_MOVE_CURSOR_TO_END:
+      return true;
+    default:
+      return false;
+  }
 }
 
 bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
@@ -2756,8 +2764,7 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
       context_->GetConfig().use_live_conversion();
   const bool zenz_visible = HasVisibleZenzLiveCorrection();
   // Set by the last key only: any other key ends it (see below).
-  const bool convert_next_opens_shown = convert_next_opens_shown_;
-  convert_next_opens_shown_ = false;
+  const bool shown_not_chosen = std::exchange(shown_not_chosen_, false);
   bool specialized_override = false;
   bool result = false;
   if (toggle_hiragana_katakana) {
@@ -2902,22 +2909,6 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
       " mode=", input_key.has_mode() ? static_cast<int>(input_key.mode()) : -1,
       " input_style=", static_cast<int>(input_key.input_style())));
 
-  // A conversion that live conversion started, on a segment that a key such
-  // as ← or → moved to (or Shift+← → resized, or that is left after the
-  // first segment was committed): the text shown there was never chosen, as
-  // while typing.  Space or ↓ opens its candidates with that text chosen; the
-  // next ones go down the list (see the Space of live conversion below).
-  if (convert_next_opens_shown && !live_conversion_active_ &&
-      key_command == keymap::ConversionState::CONVERT_NEXT &&
-      command_sequence.size() == 1 && !is_prediction &&
-      context_->state() == ImeContext::CONVERSION &&
-      !context_->converter().IsCandidateListVisible()) {
-    command->mutable_output()->set_consumed(true);
-    context_->mutable_converter()->SetCandidateListVisible(true);
-    Output(command);
-    return true;
-  }
-
   // Explicit user-selected return to the baseline. Handle before the
   // generic live-conversion promotion clears the visible Zenz snapshot.
   // Ordinary Conversion is preserved if the command is not applicable.
@@ -2930,6 +2921,13 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
   // This must precede generic live-conversion promotion.
   if (key_command == keymap::ConversionState::BACKSPACE) {
     return ExecuteCommandSequence(command_sequence, command);
+  }
+
+  // The first Space, ↓, Shift+Space or ↑ on a text nobody chose opens its
+  // list with it chosen.
+  if (OpensListOnShownText(key_command, command_sequence, is_prediction,
+                           shown_not_chosen)) {
+    return OpenListOnShownText(command);
   }
 
   if (live_conversion_active_) {
@@ -2962,39 +2960,6 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
           command_sequence.begin() + 1, command_sequence.end());
       return ExecuteCommandSequenceWithInitialOutput(
           remaining_sequence, &zenz_commit_output, command);
-    }
-
-    // Space or ↓ (the next candidate) opens the candidates of the text on
-    // screen, whoever wrote it, with that text chosen: the first Space moves
-    // no candidate, the next ones go down the list.
-    //
-    // A fix of Zenz's on screen (or one the check that Space waited for
-    // gave) is made the conversion, as the arrows do: Mozc's text is among
-    // its candidates.  Picking it corrects this text only; Ctrl+Delete on the
-    // fix is what turns it down.  When Mozc cannot write the fix, the fix
-    // stays shown as it is: Space does not put another text in its place.
-    // Pressed again on that fix, Space opens Mozc's list, at its head, so
-    // that Space never stays without a list.
-    //
-    // Without a fix (none was found, the check ended without one, or Zenz
-    // was dropped with its text on screen: the field turned a password's, or
-    // Zenz was turned off), Mozc's text is shown as the conversion, with its
-    // list at its head.
-    if (key_command == keymap::ConversionState::CONVERT_NEXT &&
-        command_sequence.size() == 1) {
-      if (HasVisibleZenzLiveCorrection() &&
-          zenz_fix_kept_by_convert_next_ != zenz_live_visible_generation_ &&
-          !PromoteVisibleZenzFixToConversion()) {
-        zenz_fix_kept_by_convert_next_ = zenz_live_visible_generation_;
-        return OutputShownLiveConversion(command);
-      }
-      command->mutable_output()->set_consumed(true);
-      ClearZenzLiveCorrectionState();
-      live_conversion_active_ = false;
-      conversion_from_live_ = true;
-      context_->mutable_converter()->SetCandidateListVisible(true);
-      Output(command);
-      return true;
     }
 
     // IME-off commits the current user-visible presentation before switching
@@ -3062,7 +3027,6 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
         ClearZenzLiveCorrectionState();
       }
       live_conversion_active_ = false;
-      conversion_from_live_ = true;
       context_->mutable_converter()->SetCandidateListVisible(true);
       // No segment was chosen while typing: a key that changes the kind of
       // characters works on the word just typed, the last segment.  The
@@ -3077,12 +3041,61 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
     command_sequence = {HiraganaKatakanaToggleCommand()};
   }
   const bool executed = ExecuteCommandSequence(command_sequence, command);
-  convert_next_opens_shown_ =
-      conversion_from_live_ && command_sequence.size() == 1 &&
-      KeepsShownForConvertNext(key_command) &&
+  // Live conversion on or off.
+  shown_not_chosen_ =
+      command_sequence.size() == 1 &&
+      (KeepsShownForConvertNext(key_command) ||
+       ChangesCharacterKind(key_command)) &&
       context_->state() == ImeContext::CONVERSION &&
       !context_->converter().IsCandidateListVisible();
   return executed;
+}
+
+bool Session::OpensListOnShownText(
+    const keymap::ConversionState::Commands key_command,
+    const keymap::CommandSequence& sequence, const bool is_prediction,
+    const bool shown_not_chosen) const {
+  if ((key_command != keymap::ConversionState::CONVERT_NEXT &&
+       key_command != keymap::ConversionState::CONVERT_PREV) ||
+      sequence.size() != 1 || is_prediction ||
+      context_->state() != ImeContext::CONVERSION) {
+    return false;
+  }
+  // While typing with live conversion, the text shown is what the
+  // conversion gives for now, or Zenz's fix of it.
+  return live_conversion_active_ || shown_not_chosen;
+}
+
+bool Session::OpenListOnShownText(commands::Command* command) {
+  if (live_conversion_active_) {
+    // A fix of Zenz's on screen (or one the check that the key waited for
+    // gave) is made the conversion, as the arrows do: Mozc's text is among
+    // its candidates.  Picking it corrects this text only; Ctrl+Delete on
+    // the fix is what turns it down.  When Mozc cannot write the fix, the
+    // fix stays shown as it is: the key does not put another text in its
+    // place.  Pressed again on that fix, the key opens Mozc's list, at its
+    // head, so that it never stays without a list.
+    //
+    // Without a fix (none was found, the check ended without one, or Zenz
+    // was dropped with its text on screen: the field turned a password's, or
+    // Zenz was turned off), Mozc's text is shown as the conversion.
+    if (HasVisibleZenzLiveCorrection() &&
+        zenz_fix_kept_by_convert_next_ != zenz_live_visible_generation_ &&
+        !PromoteVisibleZenzFixToConversion()) {
+      zenz_fix_kept_by_convert_next_ = zenz_live_visible_generation_;
+      return OutputShownLiveConversion(command);
+    }
+    ClearZenzLiveCorrectionState();
+    live_conversion_active_ = false;
+  }
+  command->mutable_output()->set_consumed(true);
+  // A kind of characters chosen is in the list's last entry, the other
+  // kinds: the list opens on the same text among the candidates when it is
+  // there (hiragana, katakana), else on that entry, as it is.
+  context_->mutable_converter()->FocusShownCandidateOnTopLevel();
+  context_->mutable_converter()->SetCandidateListVisible(true);
+  Output(command);
+  return true;
 }
 
 namespace {
@@ -4420,8 +4433,7 @@ bool Session::MaybeStartLiveConversionInternal(
   // Preserve the composer input mode and chunk continuity for further typing.
   context_->set_state(ImeContext::CONVERSION);
   live_conversion_active_ = true;
-  conversion_from_live_ = false;
-  convert_next_opens_shown_ = false;
+  shown_not_chosen_ = false;
 
   // Keep the candidate list visible internally so that the Windows renderer is
   // updated.
@@ -5893,27 +5905,6 @@ void Session::KeepZenzDroppedShownUntilRedrawn(
       context_->composer().GetQueryForConversion() == shown->first) {
     zenz_dropped_shown_next_ = std::move(shown);
   }
-}
-
-bool Session::ShowSettledSpaceConversionForKey(const commands::KeyEvent& key,
-                                               commands::Command* command) {
-  if (context_->state() != ImeContext::CONVERSION || live_conversion_active_ ||
-      context_->converter().CheckState(EngineConverterInterface::PREDICTION)) {
-    return false;
-  }
-  const keymap::KeyMapManager& keymap = context_->GetKeyMapManager();
-  keymap::CommandSequence sequence;
-  keymap::ConversionState::Commands key_command;
-  if (!keymap.GetCommandSequenceConversion(key, &sequence) ||
-      sequence.size() != 1 ||
-      !keymap.ResolveConversionCommandName(sequence.front(), &key_command) ||
-      key_command != keymap::ConversionState::CONVERT_NEXT) {
-    return false;
-  }
-  command->mutable_output()->set_consumed(true);
-  context_->mutable_converter()->SetCandidateListVisible(true);
-  Output(command);
-  return true;
 }
 
 bool Session::IsZenzFixUnseen() const {
@@ -7930,7 +7921,6 @@ void Session::PromoteLiveConversionForConversionCommand() {
   PromoteVisibleZenzFixToConversion();
   ClearZenzLiveCorrectionState();
   live_conversion_active_ = false;
-  conversion_from_live_ = true;
   context_->mutable_converter()->SetCandidateListVisible(true);
 }
 
@@ -8704,6 +8694,7 @@ bool Session::DisplayAsHiragana(commands::Command* command) {
   } else {  // context_->state() == ImeContext::COMPOSITION
     CancelPendingZenzLiveCorrection();
     context_->mutable_composer()->SetOutputMode(transliteration::HIRAGANA);
+    character_kind_chosen_ = true;
     OutputComposition(command);
     return true;
   }
@@ -8716,6 +8707,7 @@ bool Session::DisplayAsFullKatakana(commands::Command* command) {
   } else {  // context_->state() == ImeContext::COMPOSITION
     CancelPendingZenzLiveCorrection();
     context_->mutable_composer()->SetOutputMode(transliteration::FULL_KATAKANA);
+    character_kind_chosen_ = true;
     OutputComposition(command);
     return true;
   }
@@ -8728,6 +8720,7 @@ bool Session::DisplayAsHalfKatakana(commands::Command* command) {
   } else {  // context_->state() == ImeContext::COMPOSITION
     CancelPendingZenzLiveCorrection();
     context_->mutable_composer()->SetOutputMode(transliteration::HALF_KATAKANA);
+    character_kind_chosen_ = true;
     OutputComposition(command);
     return true;
   }
@@ -8742,6 +8735,7 @@ bool Session::TranslateFullASCII(commands::Command* command) {
     context_->mutable_composer()->SetOutputMode(
         transliteration::T13n::ToggleFullAsciiTypes(
             context_->composer().GetOutputMode()));
+    character_kind_chosen_ = true;
     OutputComposition(command);
     return true;
   }
@@ -8756,6 +8750,7 @@ bool Session::TranslateHalfASCII(commands::Command* command) {
     context_->mutable_composer()->SetOutputMode(
         transliteration::T13n::ToggleHalfAsciiTypes(
             context_->composer().GetOutputMode()));
+    character_kind_chosen_ = true;
     OutputComposition(command);
     return true;
   }
@@ -8918,6 +8913,7 @@ bool Session::TranslateHalfWidth(commands::Command* command) {
       return TranslateHalfASCII(command);
     }
     CancelPendingZenzLiveCorrection();
+    character_kind_chosen_ = true;
     OutputComposition(command);
     return true;
   }
@@ -9029,15 +9025,13 @@ bool Session::ConvertComposition(commands::Command* command,
   chosen_prediction_reading_.clear();
   command->mutable_output()->set_consumed(true);
   const std::string composition = context_->composer().GetQueryForConversion();
+  // With live conversion, the reading shown (after Esc, digits alone, and
+  // the like) was not chosen either: Space opens the list on its
+  // conversion, as on what live conversion shows.
   const bool should_show_candidate_window_on_initial_conversion =
       context_->state() == ImeContext::COMPOSITION &&
-      (open_list ||
-       (context_->GetConfig().show_candidate_window_on_initial_conversion() &&
-        !context_->GetConfig().use_live_conversion()) ||
-       (context_->GetConfig().use_live_conversion() &&
-        context_->GetConfig().use_zip_code_conversion() &&
-        (composition.size() == 7 || composition.size() == 8) &&
-        HasExplicitPostalCodeToken(composition)));
+      (open_list || context_->GetConfig().use_live_conversion() ||
+       context_->GetConfig().show_candidate_window_on_initial_conversion());
 
   // TODO(komatsu): Make a function like ConvertOrSpace.
   // Handle a space key on the ASCII composition mode.
@@ -9073,6 +9067,34 @@ bool Session::ConvertComposition(commands::Command* command,
       context_->mutable_composer()->Backspace();
       ClearUndoContext();
     }
+  }
+
+  // A key changed the kind of characters while composing (Ctrl+K, F7 and
+  // the like): the reading is in that kind, and what was typed after it in
+  // hiragana.  The reading is converted in hiragana, whatever is shown.
+  const transliteration::TransliterationType shown =
+      context_->composer().GetOutputMode();
+  if (context_->state() == ImeContext::COMPOSITION &&
+      shown != transliteration::HIRAGANA) {
+    context_->mutable_composer()->SetOutputMode(transliteration::HIRAGANA);
+  }
+
+  // The kind of characters was chosen while composing, and the text is not
+  // edited since: the reading is converted as one segment, the text shown
+  // stays chosen, and the list opens on it, as after the key in a
+  // conversion.
+  if (character_kind_chosen_ &&
+      context_->state() == ImeContext::COMPOSITION) {
+    if (!context_->mutable_converter()->ConvertToTransliteration(
+            context_->composer(), shown)) {
+      LOG(ERROR) << "Conversion failed for some reasons.";
+      OutputComposition(command);
+      return true;
+    }
+    character_kind_chosen_ = false;
+    ClearPendingRerankedPreeditCommitAfterConvertCancel();
+    SetSessionState(ImeContext::CONVERSION, context_.get());
+    return OpenListOnShownText(command);
   }
 
   ConversionPreferences explicit_preferences =

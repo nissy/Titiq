@@ -1684,6 +1684,31 @@ void EngineConverter::SegmentFocusLast() {
   SegmentFocusInternal(last);
 }
 
+bool EngineConverter::FocusShownCandidateOnTopLevel() {
+  if (!CheckState(CONVERSION)) {
+    return false;
+  }
+  if (!candidate_list_.focused_candidate().HasSubcandidateList()) {
+    return true;
+  }
+  const Segment& segment = segments_.conversion_segment(segment_index_);
+  const std::string shown = GetSelectedCandidate(segment_index_).value;
+  for (size_t i = 0; i < candidate_list_.size(); ++i) {
+    const Candidate& candidate = candidate_list_.candidate(i);
+    if (candidate.HasSubcandidateList() ||
+        !segment.is_valid_index(candidate.id()) ||
+        segment.candidate(candidate.id()).value != shown) {
+      continue;
+    }
+    if (!candidate_list_.MoveToId(candidate.id())) {
+      return false;
+    }
+    FocusSelectedCandidate();
+    return true;
+  }
+  return false;
+}
+
 void EngineConverter::SegmentFocusLeft() {
   if (segment_index_ <= 0) {
     // If |segment_index_| is at the head of the segments,

@@ -1021,5 +1021,20 @@
       {"capture": "kana_twice_after_space"},
       {"key": "Escape", "repeat": 3}
     ]
+  },
+  {
+    "name": "space_after_kana_switch",
+    "description": "After the Kana key pressed twice, Space opens the list of the reading on its first page with the kana shown chosen.",
+    "config": {"live_conversion": true},
+    "steps": [
+      {"type": "yamada"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "やまだ"}, "label": "hiragana"},
+      {"key": "Space"},
+      {"check": {"list": true, "focused": "やまだ", "candidates_start": ["山田"]}, "label": "page 1, やまだ chosen"},
+      {"capture": "space_after_kana_switch"},
+      {"key": "Escape", "repeat": 3}
+    ]
   }
 ]

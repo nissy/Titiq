@@ -329,13 +329,19 @@ class Session {
   // composition instead of committing the conversion.
   bool live_conversion_active_ = false;
 
-  // True while the CONVERSION state is one that live conversion started and
-  // a key made an ordinary conversion (Space, the arrows).
-  bool conversion_from_live_ = false;
-  // Set by a key that moved to, resized or left a segment of such a
-  // conversion with its list closed (see KeepsShownForConvertNext): the next Space or ↓ opens the
-  // list with the text shown chosen.  Any other key ends it.
-  bool convert_next_opens_shown_ = false;
+  // The text shown on the focused segment of the conversion was not chosen
+  // from its list, and the list is closed: a key moved to, resized or left a
+  // segment (see KeepsShownForConvertNext), changed the kind of characters,
+  // or waited for Space's check of Zenz's, which had not shown the
+  // conversion yet.  The next Space, ↓, Shift+Space or ↑ opens the list with
+  // that text chosen (see OpensListOnShownText).  Set by the last key only:
+  // any other key or command ends it.
+  bool shown_not_chosen_ = false;
+  // Set by a key that changed the kind of characters of the composition
+  // (Ctrl+J, F7 and the like): Space converts the reading with that text
+  // shown, and opens the list on it.  Ends with the composition, and with
+  // an edit of it (see EditsComposition) or a command on it.
+  bool character_kind_chosen_ = false;
 
   // The composition as typed before Space chose a prediction's reading
   // (ConvertChosenPredictionReading), with that reading: Esc or the
@@ -760,9 +766,22 @@ class Session {
   // cannot write the fix (then Mozc's live text, which Zenz checked).
   bool PromoteVisibleZenzFixToConversion();
   // A conversion key after which the text shown on the focused segment is
-  // still one nobody chose (see convert_next_opens_shown_).
+  // still one nobody chose (see shown_not_chosen_).
   static bool KeepsShownForConvertNext(
       keymap::ConversionState::Commands key_command);
+  // The one decision for the first Space, ↓, Shift+Space or ↑ (the next or
+  // the previous candidate): when the text shown was not chosen from the
+  // list (live conversion shows it, or shown_not_chosen_), the key opens the
+  // list on the first page with that text chosen, and moves nothing.  The
+  // next one goes down or up the list.
+  bool OpensListOnShownText(keymap::ConversionState::Commands key_command,
+                            const keymap::CommandSequence& sequence,
+                            bool is_prediction, bool shown_not_chosen) const;
+  // Opens the list with the text shown chosen: live conversion becomes an
+  // ordinary conversion of it (Zenz's fix kept when Mozc can write it); a
+  // kind of characters shown, in the list's last entry, is chosen among the
+  // candidates themselves when it is there.
+  bool OpenListOnShownText(commands::Command* command);
   // A key that commits (a segment, or before a space) while Zenz's fix is
   // shown that Mozc cannot write: the shown text is committed as Enter
   // does, then the space.  False for the other keys.
@@ -790,11 +809,6 @@ class Session {
   // one while the screen still shows it, i.e. the operation's output did not
   // redraw the composition and the reading is the same.
   void KeepZenzDroppedShownUntilRedrawn(const commands::Command& command);
-  // Live conversion off: a key that moves to the next candidate, pressed
-  // while Space's check ran, shows the checked conversion with its list at
-  // the top, as Space did, instead of passing over it unseen.
-  bool ShowSettledSpaceConversionForKey(const commands::KeyEvent& key,
-                                        commands::Command* command);
   // The turned-down changes may be read / written here.
   bool CanReadZenzMemory() const;
   bool CanWriteZenzMemory() const;
@@ -1026,6 +1040,8 @@ class Session {
   bool SendKeyConversionState(const commands::KeyEvent& binding_key,
                               commands::Command* command,
                               bool toggle_hiragana_katakana);
+  // A key that edits the composition, or moves its cursor.
+  static bool EditsComposition(keymap::CompositionState::Commands key_command);
   // The command of the Kana key pressed twice, for the target shown now (the
   // segment chosen; while composing, the whole text): DisplayAsFullKatakana
   // when it is hiragana, DisplayAsHiragana otherwise.

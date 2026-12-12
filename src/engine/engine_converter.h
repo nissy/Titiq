@@ -245,6 +245,7 @@ class EngineConverter : public EngineConverterInterface {
   // Moves the focus of segments.
   void SegmentFocusRight() override;
   void SegmentFocusLast() override;
+  bool FocusShownCandidateOnTopLevel() override;
   void SegmentFocusLeft() override;
   void SegmentFocusLeftEdge() override;
 
