@@ -611,7 +611,7 @@ bool EngineConverter::MarkSurfacePrefixSegments(absl::string_view prefix,
   return true;
 }
 
-void EngineConverter::PlaceKanaCandidates() {
+void EngineConverter::PlaceKanaCandidates(Segments::range segments) {
   // The rewriter placed the reading's kana; the steps after the rewriters
   // (corrections, ranking, the pin, Zenz's fix) may have pushed them off
   // the first page.
@@ -622,13 +622,13 @@ void EngineConverter::PlaceKanaCandidates() {
   if (page_size <= 0) {
     return;
   }
-  for (Segment& segment : segments_.conversion_segments()) {
+  for (Segment& segment : segments) {
     KanaSlotRewriter::ApplyToSegment(static_cast<size_t>(page_size), &segment);
   }
 }
 
 bool EngineConverter::FinishStartedConversion() {
-  PlaceKanaCandidates();
+  PlaceKanaCandidates(segments_.conversion_segments());
   segment_index_ = 0;
   state_ = CONVERSION;
   // If TalkBack is enabled, the candidate list should be always visible to
@@ -1380,12 +1380,15 @@ void EngineConverter::Commit(const composer::Composer& composer,
     return;
   }
 
-  for (size_t i = 0; i < segments_.conversion_segments_size();
-       i += GetSegmentSpan(i)) {
+  for (size_t i = 0; i < segments_.conversion_segments_size();) {
+    // CommitSegmentValue moves the choice to the front. Its old ID can
+    // then refer to a candidate covering a different number of segments.
+    const size_t span = GetSegmentSpan(i);
     const int cand_idx = GetCandidateIndexForConverter(i);
     if (!converter_->CommitSegmentValue(&segments_, i, cand_idx)) {
       LOG(WARNING) << "Failed to commit segment " << i;
     }
+    i += span;
   }
   CommitSegmentsSize(state_, context);
   DCHECK(request_);
@@ -1603,13 +1606,17 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
   // Commit the [0, segments_to_commit - 1] conversion segment.
   CommitSegmentsSize(segments_to_commit);
 
-  // Adjust the segment_index, since the [0, segment_to_commit - 1] segments
-  // disappeared.
-  // Note that segment_index_ is unsigned.
-  segment_index_ = segment_index_ > segments_to_commit
-                       ? segment_index_ - segments_to_commit
-                       : 0;
-  UpdateCandidateList();
+  if (!promotions_.empty()) {
+    promotions_.erase(promotions_.begin(),
+                      promotions_.begin() + segments_to_commit);
+  }
+  if (segment_index_ >= segments_to_commit) {
+    // A partial commit rebuilds the current segment's list from the top.
+    segment_index_ -= segments_to_commit;
+    UpdateCandidateList();
+  } else {
+    RestoreSegmentFocus(0);
+  }
 }
 
 namespace {
@@ -1749,8 +1756,7 @@ bool EngineConverter::DeleteCandidateFromHistory(std::optional<int> id) {
     if (!candidate_list_.focused()) {
       return false;
     }
-    const Candidate& cand = candidate_list_.focused_candidate();
-    id = cand.id();
+    id = candidate_list_.focused_id();
   } else {
     if (segment_index_ >= segments_.conversion_segments_size()) {
       return false;
@@ -1774,7 +1780,7 @@ bool EngineConverter::DeleteOrSuppressCandidate(std::optional<int> id) {
     if (!candidate_list_.focused()) {
       return false;
     }
-    id = candidate_list_.focused_candidate().id();
+    id = candidate_list_.focused_id();
   }
 
   const Segment& segment = segments_.conversion_segment(segment_index_);
@@ -1815,11 +1821,7 @@ void EngineConverter::SegmentFocusInternal(size_t index) {
   }
 
   SegmentFix();
-  // The choice moved to the head of the segment left: the reading's kana
-  // stay on its first page.
-  PlaceKanaCandidates();
-  segment_index_ = index;
-  UpdateCandidateList();
+  RestoreSegmentFocus(index);
 }
 
 void EngineConverter::SegmentFocusRight() {
@@ -1944,7 +1946,7 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
       restore_focus();
     }
   }
-  PlaceKanaCandidates();
+  PlaceKanaCandidates(segments_.conversion_segments());
 
   UpdateCandidateList();
   // Old indices may refer to different segments. Earlier choices are now
@@ -2196,7 +2198,7 @@ bool EngineConverter::PromotePinnedCandidate(int candidate_id,
   if (!CanPinCandidate(candidate_id, reading, value)) return false;
   Segment* segment = segments_.mutable_conversion_segment(0);
   if (candidate_id != 0) segment->move_candidate(candidate_id, 0);
-  PlaceKanaCandidates();
+  PlaceKanaCandidates(segments_.conversion_segments());
   // Recreate integer IDs and highlight the newly pinned top row. No second
   // converter invocation, history update, or Zenz inference is necessary.
   UpdateCandidateList();
@@ -2437,6 +2439,7 @@ void EngineConverter::ResetState(bool keep_live_edits) {
   candidate_list_visible_ = false;
   candidate_list_.Clear();
   selected_candidate_indices_.clear();
+  promotions_.clear();
   incognito_segments_.Clear();
 }
 
@@ -2466,16 +2469,55 @@ void EngineConverter::SegmentFocus() {
 
 void EngineConverter::SegmentFix() {
   DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
-  if (!converter_->CommitSegmentValue(
-          &segments_, segment_index_,
-          GetCandidateIndexForConverter(segment_index_))) {
+  const int id = GetCandidateIndexForConverter(segment_index_);
+  Promotion promotion;
+  if (id != 0) {
+    promotion = {id, GetSelectedCandidate(segment_index_).value};
+  }
+  if (!converter_->CommitSegmentValue(&segments_, segment_index_, id)) {
     LOG(WARNING) << "CommitSegmentValue failed";
     return;
+  }
+  if (id != 0) {
+    promotions_.resize(segments_.conversion_segments_size());
+    promotions_[segment_index_] = std::move(promotion);
   }
   // CommitSegmentValue moves the selected candidate to candidate(0),
   // so reset the selected index for this segment to 0.
   if (segment_index_ < selected_candidate_indices_.size()) {
     selected_candidate_indices_[segment_index_] = 0;
+  }
+}
+
+void EngineConverter::RestoreSegmentFocus(size_t index) {
+  segment_index_ = index;
+  int id = 0;
+  if (index < promotions_.size()) {
+    const Promotion saved = std::exchange(promotions_[index], {});
+    Segment* segment = segments_.mutable_conversion_segment(index);
+    // Choosing a paired bracket or a number elsewhere can change this
+    // segment's first candidate. Keep that change if it superseded the choice.
+    if (saved.id != 0 && segment->is_valid_index(saved.id) &&
+        segment->candidates_size() > 1 &&
+        segment->candidate(0).value == saved.value) {
+      id = saved.id;
+      if (id < 0) {
+        // A transliteration was copied to the front, not moved out of its
+        // separate list.
+        segment->pop_front_candidate();
+      } else {
+        segment->move_candidate(0, id);
+      }
+    }
+  }
+  if (id == 0) {
+    // A linked choice can push kana off the first page. Leave restored
+    // candidate orders and other segments' temporary promotions alone.
+    PlaceKanaCandidates(segments_.conversion_segments().subrange(index, 1));
+  }
+  UpdateCandidateList();
+  if (id != 0 && candidate_list_.MoveToId(id)) {
+    UpdateSelectedCandidateIndex();
   }
 }
 
@@ -3074,6 +3116,7 @@ void EngineConverter::UpdateSelectedCandidateIndex() {
 }
 
 void EngineConverter::InitializeSelectedCandidateIndices() {
+  promotions_.clear();
   selected_candidate_indices_.clear();
   selected_candidate_indices_.resize(segments_.conversion_segments_size());
 }

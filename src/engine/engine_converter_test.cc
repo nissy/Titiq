@@ -96,6 +96,18 @@ constexpr char kChars_Mo[] = "も";
 constexpr char kChars_Mozuku[] = "もずく";
 constexpr char kChars_Mozukusu[] = "もずくす";
 constexpr char kChars_Momonga[] = "ももんが";
+
+// Mirror CommitSegmentValue's promotion, including the copy made for a
+// transliteration, so moving the focus really changes the underlying segment.
+bool FixSegmentValue(Segments* segments, size_t index, int id) {
+  Segment* segment = segments->mutable_conversion_segment(index);
+  segment->set_segment_type(Segment::FIXED_VALUE);
+  segment->move_candidate(id, 0);
+  if (id != 0) {
+    segment->mutable_candidate(0)->attributes |= converter::Attribute::RERANKED;
+  }
+  return true;
+}
 }  // namespace
 
 void AddSegmentWithSingleCandidate(Segments* segments, absl::string_view key,
@@ -1717,27 +1729,21 @@ TEST_F(EngineConverterTest, MultiSegmentsConversion) {
     EXPECT_EQ(conversion.segment(1).value(), "印房");
   }
 
-  // Test for segment motion again [SegmentFocusLeftEdge] [SegmentFocusLast]
-  // The positions of "陰謀" and "印房" should be swapped.
-  {
-    Segments fixed_segments;
-    SetKamaboko(&fixed_segments);
-    EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
-
-    ASSERT_EQ(fixed_segments.segment(1).candidate(0).value, "陰謀");
-    ASSERT_EQ(fixed_segments.segment(1).candidate(1).value, "印房");
-    // swap the values.
-    fixed_segments.mutable_segment(1)->mutable_candidate(0)->value.swap(
-        fixed_segments.mutable_segment(1)->mutable_candidate(1)->value);
-    ASSERT_EQ(fixed_segments.segment(1).candidate(0).value, "印房");
-    ASSERT_EQ(fixed_segments.segment(1).candidate(1).value, "陰謀");
-    EXPECT_CALL(*mock_converter, CommitSegmentValue(_, _, _))
-        .WillRepeatedly(DoAll(SetArgPointee<0>(fixed_segments), Return(true)));
-  }
+  // Leaving the segment promotes 印房 internally. Returning restores its
+  // original row, so committing immediately still selects ID 1.
+  EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
+  EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 1, 1))
+      .Times(2)
+      .WillRepeatedly(FixSegmentValue);
+  EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 0))
+      .Times(2)
+      .WillRepeatedly(FixSegmentValue);
   converter.SegmentFocusLeftEdge();
   {
     EXPECT_EQ(GetSegmentIndex(converter), 0);
     EXPECT_FALSE(IsCandidateListVisible(converter));
+    EXPECT_EQ(GetSegments(converter).conversion_segment(1).candidate(0).value,
+              "印房");
     converter.SegmentFocusLast();
     EXPECT_EQ(GetSegmentIndex(converter), 1);
     EXPECT_FALSE(IsCandidateListVisible(converter));
@@ -1751,14 +1757,14 @@ TEST_F(EngineConverterTest, MultiSegmentsConversion) {
 
     const commands::CandidateWindow& candidate_window =
         output.candidate_window();
-    EXPECT_EQ(candidate_window.focused_index(), 0);
+    EXPECT_EQ(candidate_window.focused_index(), 1);
     ASSERT_EQ(candidate_window.size(), 2);  // the t13n list is hidden.
     EXPECT_EQ(candidate_window.position(), 5);
-    EXPECT_EQ(candidate_window.candidate(0).value(), "印房");
-
-    EXPECT_EQ(candidate_window.candidate(1).value(), "陰謀");
-
-    EXPECT_EQ(candidate_window.candidate_size(), 2);
+    ASSERT_EQ(candidate_window.candidate_size(), 2);
+    EXPECT_EQ(candidate_window.candidate(0).value(), "陰謀");
+    EXPECT_EQ(candidate_window.candidate(1).value(), "印房");
+    EXPECT_EQ(GetCandidateList(converter).focused_id(), 1);
+    EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
 
     const commands::Preedit& conversion = output.preedit();
     EXPECT_EQ(conversion.segment(0).value(), kKamabokono);
@@ -1783,6 +1789,176 @@ TEST_F(EngineConverterTest, MultiSegmentsConversion) {
     EXPECT_EQ(result.key(), "かまぼこのいんぼう");
     EXPECT_FALSE(converter.IsActive());
   }
+}
+
+TEST_F(EngineConverterTest, RestoreDeduplicatedSelectionAfterPartialCommit) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  Segments segments;
+  AddSegmentWithSingleCandidate(&segments, "この", "この");
+  AddSegmentWithSingleCandidate(&segments, "はし", "橋");
+  Segment* second = segments.mutable_conversion_segment(1);
+  for (const char* value : {"橋", "箸", "端"}) {
+    auto* candidate = second->add_candidate();
+    candidate->key = candidate->content_key = "はし";
+    candidate->value = candidate->content_value = value;
+  }
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  composer_->InsertCharacterPreedit("このはし");
+  ASSERT_TRUE(converter.Convert(*composer_));
+
+  // The duplicate 橋 is hidden, so the second row (箸) has ID 2.
+  EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 0))
+      .WillOnce(FixSegmentValue);
+  converter.SegmentFocusRight();
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 1, 2))
+      .WillOnce(Return(true));
+  converter.CandidateNext(*composer_);
+  EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 1, 2))
+      .WillOnce(FixSegmentValue);
+  converter.SegmentFocusLeft();
+
+  // Committing この brings the focus back to はし at a new segment index.
+  EXPECT_CALL(*mock_converter, CommitSegments(_, ::testing::ElementsAre(0)))
+      .WillOnce([](Segments* segments, absl::Span<const size_t>) {
+        segments->mutable_conversion_segment(0)->set_segment_type(
+            Segment::SUBMITTED);
+        return true;
+      });
+  size_t consumed = 0;
+  converter.CommitFirstSegment(*composer_, Context::default_instance(),
+                               &consumed);
+  EXPECT_EQ(consumed, 2);
+  EXPECT_EQ(GetSegmentIndex(converter), 0);
+  EXPECT_FALSE(IsCandidateListVisible(converter));
+  EXPECT_EQ(GetCandidateList(converter).focused_id(), 2);
+  converter.SetCandidateListVisible(true);
+  commands::Output output;
+  converter.FillOutput(*composer_, &output);
+  EXPECT_EQ(output.result().value(), "この");
+  ASSERT_EQ(output.preedit().segment_size(), 1);
+  EXPECT_EQ(output.preedit().segment(0).value(), "箸");
+  const auto& window = output.candidate_window();
+  ASSERT_EQ(window.candidate_size(), 3);
+  EXPECT_EQ(window.focused_index(), 1);
+  EXPECT_EQ(window.candidate(0).value(), "橋");
+  EXPECT_EQ(window.candidate(1).value(), "箸");
+  EXPECT_EQ(window.candidate(1).id(), 2);
+  EXPECT_EQ(window.candidate(2).value(), "端");
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 3))
+      .WillOnce(Return(true));
+  converter.CandidateNext(*composer_);
+  EXPECT_EQ(GetCandidateList(converter).focused_index(), 2);
+}
+
+TEST_F(EngineConverterTest, KeepLinkedNumberAndKanaOnFirstPageAfterFocusChange) {
+  request_->set_candidate_page_size(3);
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  Segments segments;
+  AddSegmentWithSingleCandidate(&segments, "いち", "一");
+  segments.mutable_conversion_segment(0)->add_candidate()->value = "１";
+  AddSegmentWithSingleCandidate(&segments, "に", "二");
+  for (const char* value : {"に", "ニ", "2", "２"}) {
+    segments.mutable_conversion_segment(1)->add_candidate()->value = value;
+  }
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  composer_->InsertCharacterPreedit("いちに");
+  ASSERT_TRUE(converter.Convert(*composer_));
+
+  EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 0))
+      .WillOnce(FixSegmentValue);
+  converter.SegmentFocusRight();
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 1, 3))
+      .WillOnce(Return(true));
+  converter.CandidateMoveToId(3, *composer_);  // 2
+  EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 1, 3))
+      .WillOnce(FixSegmentValue);
+  converter.SegmentFocusLeft();
+
+  // Choosing １ also promotes ２, pushing the kana onto the second page.
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
+      .WillOnce([](Segments* segments, size_t, int) {
+        segments->mutable_conversion_segment(1)->move_candidate(4, 0);
+        return true;
+      });
+  converter.CandidateNext(*composer_);
+  EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 1))
+      .WillOnce(FixSegmentValue);
+  converter.SegmentFocusRight();
+  converter.SetCandidateListVisible(true);
+  commands::Output output;
+  converter.FillOutput(*composer_, &output);
+  ASSERT_EQ(output.preedit().segment_size(), 2);
+  EXPECT_EQ(output.preedit().segment(0).value(), "１");
+  EXPECT_EQ(output.preedit().segment(1).value(), "２");
+  const auto& window = output.candidate_window();
+  ASSERT_EQ(window.candidate_size(), 3);
+  EXPECT_EQ(window.focused_index(), 0);
+  EXPECT_EQ(window.candidate(0).value(), "２");
+  EXPECT_EQ(window.candidate(1).value(), "に");
+  EXPECT_EQ(window.candidate(2).value(), "ニ");
+}
+
+TEST_F(EngineConverterTest, RestoreHiddenTransliterationAfterFocusChange) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  Segments segments;
+  SetKamaboko(&segments);
+  InsertASCIISequence("kamabokonoinbou", composer_.get());
+  FillT13Ns(&segments, composer_.get());
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  ASSERT_TRUE(converter.Convert(*composer_));
+  constexpr int kRomanId = -1 - transliteration::HALF_ASCII;
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, kRomanId))
+      .WillOnce(Return(true));
+  ASSERT_TRUE(converter.ConvertToTransliteration(
+      *composer_, transliteration::HALF_ASCII));
+  EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, kRomanId))
+      .WillOnce(FixSegmentValue);
+  converter.SegmentFocusRight();
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 1, 1))
+      .WillOnce(Return(true));
+  converter.CandidateNext(*composer_);
+  EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 1, 1))
+      .WillOnce(FixSegmentValue);
+  converter.SegmentFocusLeft();
+
+  // F10 stays selected without introducing an extra row in the visible list.
+  EXPECT_EQ(GetCandidateList(converter).focused_id(), kRomanId);
+  ASSERT_FALSE(IsCandidateListVisible(converter));
+  EXPECT_CALL(*mock_converter, AddSuppressionEntry(_, _)).Times(0);
+  EXPECT_CALL(*mock_converter, DeleteCandidateFromHistory(_, _, _)).Times(0);
+  EXPECT_FALSE(converter.DeleteOrSuppressCandidate(std::nullopt));
+  EXPECT_CALL(*mock_converter, DeleteCandidateFromHistory(_, 0, kRomanId))
+      .WillOnce(Return(false));
+  EXPECT_FALSE(converter.DeleteCandidateFromHistory(std::nullopt));
+
+  converter.SetCandidateListVisible(true);
+  commands::Output output;
+  converter.FillOutput(*composer_, &output);
+  ASSERT_EQ(output.preedit().segment_size(), 2);
+  EXPECT_EQ(output.preedit().segment(0).value(), "kamabokono");
+  EXPECT_EQ(output.preedit().segment(1).value(), "印房");
+  const auto& window = output.candidate_window();
+  EXPECT_FALSE(window.has_focused_index());
+  ASSERT_EQ(window.candidate_size(), 2);
+  EXPECT_EQ(window.candidate(0).value(), "かまぼこの");
+  EXPECT_EQ(window.candidate(1).value(), "カマボコの");
+
+  // Previous selects the last visible row. The other segment keeps 印房.
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
+      .WillOnce(Return(true));
+  converter.CandidatePrev();
+  EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 1))
+      .WillOnce(FixSegmentValue);
+  EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 1, 0))
+      .WillOnce(FixSegmentValue);
+  converter.Commit(*composer_, Context::default_instance());
+  EXPECT_EQ(GetResult(converter).value(), "カマボコの印房");
 }
 
 TEST_F(EngineConverterTest, Transliterations) {
@@ -5131,12 +5307,7 @@ TEST_F(EngineConverterTest, KeepResizeFocusAfterRestoringMultiSegmentChoice) {
       .WillOnce(Return(true));
   converter.CandidateNext(*composer_);
   EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 1))
-      .WillOnce([](Segments* segments, size_t index, int id) {
-        Segment* segment = segments->mutable_conversion_segment(index);
-        segment->move_candidate(id, 0);
-        segment->set_segment_type(Segment::FIXED_VALUE);
-        return true;
-      });
+      .WillOnce(FixSegmentValue);
   converter.SegmentFocusRight();
   ASSERT_EQ(GetSegmentIndex(converter), 2);
 
@@ -5217,12 +5388,7 @@ TEST_F(EngineConverterTest, FocusLeftAfterMultiSegmentCandidateSelection) {
   // Focus right -> moves to "中野です" (index 2).
   // CommitSegmentValue moves candidate to position 0 without erasing segments.
   EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 1))
-      .WillOnce([](Segments* segs, size_t seg_idx, int cand_idx) {
-        segs->mutable_conversion_segment(0)->set_segment_type(
-            Segment::FIXED_VALUE);
-        segs->mutable_conversion_segment(0)->move_candidate(cand_idx, 0);
-        return true;
-      });
+      .WillOnce(FixSegmentValue);
   converter.SegmentFocusRight();
   EXPECT_EQ(GetSegmentIndex(converter), 2);
 
@@ -5243,9 +5409,21 @@ TEST_F(EngineConverterTest, FocusLeftAfterMultiSegmentCandidateSelection) {
     EXPECT_EQ(output.preedit().segment(1).value(), "中野です");
   }
 
-  // Change candidate on segment 0 back to single-segment candidate "私の"
-  // (index 1 after move).
-  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
+  // Enter must skip 名前は even though promoting ID 1 makes that ID refer
+  // to the shorter 私の. Keep the original converter for the next-key case.
+  {
+    std::unique_ptr<EngineConverter> to_commit(converter.Clone());
+    EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 1))
+        .WillOnce(FixSegmentValue);
+    EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 1, _)).Times(0);
+    EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 2, 0))
+        .WillOnce(FixSegmentValue);
+    to_commit->Commit(*composer_, Context::default_instance());
+    EXPECT_EQ(GetResult(*to_commit).value(), "私の名前は中野です");
+  }
+
+  // Wrap to the original first candidate "私の".
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 0))
       .WillOnce(Return(true));
   converter.CandidateNext(*composer_);
 
@@ -5311,12 +5489,7 @@ TEST_F(EngineConverterTest, FocusNavigationWithSpan3Candidate) {
 
   // Focus right -> moves to "に" (index 3).
   EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 1))
-      .WillOnce([](Segments* segs, size_t seg_idx, int cand_idx) {
-        segs->mutable_conversion_segment(0)->set_segment_type(
-            Segment::FIXED_VALUE);
-        segs->mutable_conversion_segment(0)->move_candidate(cand_idx, 0);
-        return true;
-      });
+      .WillOnce(FixSegmentValue);
   converter.SegmentFocusRight();
   EXPECT_EQ(GetSegmentIndex(converter), 3);
 
@@ -5337,8 +5510,8 @@ TEST_F(EngineConverterTest, FocusNavigationWithSpan3Candidate) {
     EXPECT_EQ(output.preedit().segment(1).value(), "に");
   }
 
-  // Change back to single-segment candidate "東京" (index 1 after move).
-  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
+  // Wrap to the original first candidate "東京".
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 0))
       .WillOnce(Return(true));
   converter.CandidateNext(*composer_);
 
@@ -5411,12 +5584,7 @@ TEST_F(EngineConverterTest,
 
   // Focus right -> moves to "ですね" (index 3).
   EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 1, 1))
-      .WillOnce([](Segments* segs, size_t seg_idx, int cand_idx) {
-        segs->mutable_conversion_segment(1)->set_segment_type(
-            Segment::FIXED_VALUE);
-        segs->mutable_conversion_segment(1)->move_candidate(cand_idx, 0);
-        return true;
-      });
+      .WillOnce(FixSegmentValue);
   converter.SegmentFocusRight();
   EXPECT_EQ(GetSegmentIndex(converter), 3);
 
@@ -5438,8 +5606,8 @@ TEST_F(EngineConverterTest,
     EXPECT_EQ(output.preedit().segment(2).value(), "ですね");
   }
 
-  // Change back to single-segment candidate "良い" (index 1 after move).
-  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 1, 1))
+  // Wrap to the original first candidate "良い".
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 1, 0))
       .WillOnce(Return(true));
   converter.CandidateNext(*composer_);
 

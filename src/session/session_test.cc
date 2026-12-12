@@ -24768,17 +24768,16 @@ TEST_F(KanaDoubleTapTest, NothingTyped) {
 }
 
 
-// State × key: the first Space, ↓, Shift+Space or ↑ (the next or the
-// previous candidate) on a text that was not chosen from the list opens the
-// list on its first page with that text chosen, and moves nothing; the next
-// one goes down (Space, ↓) or up (Shift+Space, ↑) the list.  Live conversion
-// on and off alike.  Learning is not changed by it.
+// State × key: Space and ↓ move forward, Shift+Space and ↑ move backward.
+// The first such key on live text opens the list on the text shown. In a
+// conversion, moving between segments hides the list but keeps its order
+// and each segment's choice. Enter commits the text shown.
 //
 //   #  state                                       first key       then
 //   1  live on, typing                             page 1, shown   moves
-//   2  live on or off, ← → Home End, Shift+← →,    page 1, shown   moves
-//      the first segment committed, after a list
-//      or not
+//   2  live on or off, ← → Home End, including     moves from the choice
+//      a return to a segment                       in the original order
+//      Shift+← → or the first segment committed   moves           moves
 //   3  Zenz's fix, or its check under way          page 1, shown   moves
 //      (ZenzLiveSpaceOrDownKeepsTheFixShown,
 //      ZenzCheckStateByOperationTable)
@@ -24885,8 +24884,7 @@ class FirstConvertKeyTest : public KanaDoubleTapTest {
     session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config_));
   }
 
-  // macOS's keymap, where ↓ is the next candidate, or Kotoeri's (the
-  // default on the Mac), where it is PredictAndConvert.
+  // Both Mac keymaps bind ↓ to the next candidate during conversion.
   void Start(Session& session, absl::string_view raw) {
     UseKeymap(session, keymap_);
     InitSessionToPrecomposition(&session);
@@ -25312,6 +25310,90 @@ TEST_F(FirstConvertKeyTest, SegmentMovedResizedOrLeft) {
   config_.set_session_keymap(config::Config::MACOS);
 }
 
+// Row 2: the same key must reach the same neighbor with or without → ←.
+TEST_F(FirstConvertKeyTest, ReturningToSegmentKeepsCandidateOrder) {
+  for (const auto keymap : kKeymaps) {
+    keymap_ = keymap;
+    for (const bool live : {false, true}) {
+      config_.set_use_live_conversion(live);
+      for (const int index : {1, 2}) {
+        for (const auto key : kKeys) {
+          SCOPED_TRACE(absl::StrCat("keymap=", keymap, " live=", live,
+                                    " index=", index, " key=", key));
+          Session direct(*engine_);
+          Session returned(*engine_);
+          for (Session* session : {&direct, &returned}) {
+            Start(*session, "kyouhaiitenki");
+            for (int i = 0; i <= index; ++i) {
+              ASSERT_TRUE(SendKey("Space", session, &command_));
+            }
+            ASSERT_EQ(Focused(), index);
+          }
+          const auto page = Page();
+          const std::string chosen = FocusedValue();
+          const std::string shown = GetComposition(command_);
+          ASSERT_TRUE(SendKey("Right", &returned, &command_));
+          EXPECT_EQ(GetComposition(command_), shown);
+          EXPECT_EQ(Highlighted(), "いい天気");
+          ASSERT_TRUE(SendKey("Left", &returned, &command_));
+          EXPECT_EQ(GetComposition(command_), shown);
+          EXPECT_EQ(Highlighted(), chosen);
+          EXPECT_EQ(Focused(), -1);
+
+          const int neighbor = index + (IsNext(key) ? 1 : -1);
+          ExpectGoesOn(direct, key, shown);
+          EXPECT_EQ(Focused(), neighbor);
+          EXPECT_EQ(Page(), page);
+          const std::string expected = GetComposition(command_);
+          ExpectGoesOn(returned, key, shown);
+          EXPECT_EQ(Focused(), neighbor);
+          EXPECT_EQ(Page(), page);
+          EXPECT_EQ(GetComposition(command_), expected);
+        }
+      }
+    }
+  }
+}
+
+TEST_F(FirstConvertKeyTest, EnterAfterReturningCommitsBothChoices) {
+  config_.set_history_learning_level(config::Config::READ_ONLY);
+  for (const bool live : {false, true}) {
+    config_.set_use_live_conversion(live);
+    for (const bool change_second : {false, true}) {
+      SCOPED_TRACE(absl::StrCat("live=", live,
+                                " change_second=", change_second));
+      Session session(*engine_);
+      Start(session, "kyouhaiitenki");
+      for (const auto key : {"Space", "Space", "Right"}) {
+        ASSERT_TRUE(SendKey(key, &session, &command_));
+      }
+      ASSERT_EQ(GetComposition(command_), "きょうはいい天気");
+      if (change_second) {
+        ASSERT_TRUE(SendKey("Space", &session, &command_));
+        ASSERT_EQ(GetComposition(command_), "きょうは良い天気");
+        const auto page = Page();
+        for (const auto key : {"Left", "Right", "Home", "End"}) {
+          ASSERT_TRUE(SendKey(key, &session, &command_));
+          EXPECT_EQ(GetComposition(command_), "きょうは良い天気");
+        }
+        ASSERT_TRUE(SendKey("Up", &session, &command_));
+        EXPECT_EQ(Page(), page);
+        EXPECT_EQ(GetComposition(command_), "きょうはいい天気");
+        ASSERT_TRUE(SendKey("Down", &session, &command_));
+      }
+      const std::string chosen =
+          change_second ? "きょうは良い天気" : "きょうはいい天気";
+      ASSERT_TRUE(SendKey("Left", &session, &command_));
+      EXPECT_EQ(Highlighted(), "きょうは");
+      EXPECT_EQ(GetComposition(command_), chosen);
+      EXPECT_FALSE(command_.output().has_result());
+      ASSERT_TRUE(SendKey("Enter", &session, &command_));
+      EXPECT_EQ(command_.output().result().value(), chosen);
+      EXPECT_FALSE(command_.output().has_preedit());
+    }
+  }
+}
+
 // Row 4: Space on a prediction chosen goes to the next prediction, as ↓.
 TEST_F(FirstConvertKeyTest, ChosenPredictionThenSpace) {
   for (const bool live : {false, true}) {
@@ -25684,8 +25766,7 @@ TEST_F(FirstConvertKeyTest, SpaceAfterEscapeWithLive) {
   }
 }
 
-// Row 9: a candidate clicked is chosen: the next key goes on from it, also
-// where the first key would have opened the list.
+// Row 9: a click selects the same candidate before and after → ←.
 TEST_F(FirstConvertKeyTest, CandidateClicked) {
   for (const bool live : {false, true}) {
     for (const bool moved : {false, true}) {
@@ -25701,7 +25782,7 @@ TEST_F(FirstConvertKeyTest, CandidateClicked) {
       const commands::CandidateWindow::Candidate third =
           command_.output().candidate_window().candidate(2);
       if (moved) {
-        // The list closes: the first key would open it.
+        // Moving between segments closes the list.
         ASSERT_TRUE(SendKey("Right", &session, &command_));
         ASSERT_TRUE(SendKey("Left", &session, &command_));
         ASSERT_EQ(Focused(), -1);

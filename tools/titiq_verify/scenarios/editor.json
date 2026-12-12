@@ -68,6 +68,31 @@
     ]
   },
   {
+    "name": "candidate_order_after_segment_round_trip",
+    "description": "Leaving a segment and returning keeps the chosen row and the order of its neighbors, in either direction.",
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "steps": [
+      {"type": "kyouhaiitenki"},
+      {"key": "Space", "repeat": 2},
+      {"check": {"focused": "きょうは", "candidates_start": ["今日は", "きょうは", "経は"]}, "label": "second row before moving"},
+      {"capture": "chosen"},
+      {"key": "Right"},
+      {"key": "Left"},
+      {"check": {"marked": "きょうはいい天気", "reading_focus": "きょうは", "list": false}, "label": "returning keeps the spelling"},
+      {"key": "Space"},
+      {"check": {"focused": "経は", "candidates_start": ["今日は", "きょうは", "経は"]}, "label": "Space advances from the second row to the third"},
+      {"capture": "next"},
+      {"key": "Right"},
+      {"key": "Left"},
+      {"key": "Shift+Space"},
+      {"check": {"focused": "きょうは", "candidates_start": ["今日は", "きょうは", "経は"]}, "label": "Shift+Space goes back from the third row to the second"},
+      {"key": "Right"},
+      {"key": "Left"},
+      {"key": "Enter"},
+      {"check": {"text": "きょうはいい天気", "marked": ""}, "label": "Enter commits the chosen spelling after another round trip"}
+    ]
+  },
+  {
     "name": "space_with_live_conversion_off",
     "description": "Live conversion off, as before: the first Space converts the kana (the first candidate), the second opens the list on the second; \u2193 then goes on to the next.",
     "config": {"live_conversion": false, "suggest": false},
