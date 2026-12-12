@@ -133,5 +133,8 @@ Start in [session.cc](../src/session/session.cc).
   `PrepareLiveChoiceForLearning` to distinguish a manual choice from a fix.
   `FinishCommit` updates the session and output for full, prefix and direct
   commits. On Mac, `invokeUndo` reads a snapshot with `PREPARE_UNDO`.
+  Use the verified document range for reading and replacement. A mark
+  expanded at the old caret can still identify the new edit in TextEdit
+  (`UndoWithMarkAtOldCaretKeepsTextOnNextKey`).
   Only an accepted edit sends `UNDO` with the same ID. Abandoning the
   preview needs no reset. Other clients can still send `UNDO` directly.

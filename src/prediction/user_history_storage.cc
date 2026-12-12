@@ -95,27 +95,40 @@ UserHistoryStorage::~UserHistoryStorage() {
   Save();
 }
 
-void UserHistoryStorage::Wait() const { task_manager_.Wait(); }
+bool UserHistoryStorage::Wait() const {
+  task_manager_.Wait();
+  // Clear and destruction handle the final contents themselves.
+  return canceled_ || !save_requested_ || Save();
+}
 
 bool UserHistoryStorage::IsSyncerRunning() const {
   return task_manager_.IsRunning();
 }
 
-bool UserHistoryStorage::IsSyncerInCriticalSection() const {
-  // syncer is running, and mutex is owned by syncer thread.
-  return !mutex_.owns_lock() && task_manager_.IsRunning();
+UserHistoryStorage::UniqueLock UserHistoryStorage::AcquireLearningLock() const {
+  if (IsLoading()) return {};
+  // Save releases this lock before serialization, encryption and disk I/O.
+  return AcquireUniqueLock();
 }
 
 void UserHistoryStorage::AsyncSave() {
-  if (needs_sync_ && !IsSyncerRunning()) {
+  {
+    auto lock = AcquireLearningLock();
+    if (!lock || !needs_sync_) return;
+    // Coalesce requests until the next snapshot includes their changes.
+    save_requested_ = true;
+  }
+  if (!IsSyncerRunning()) {
     task_manager_.Schedule([this] { Save(); });
   }
 }
 
 void UserHistoryStorage::AsyncLoad() {
-  if (!IsSyncerRunning()) {
-    task_manager_.Schedule([this] { Load(); });
-  }
+  if (IsSyncerRunning() || loading_.exchange(true)) return;
+  task_manager_.Schedule([this] {
+    Load();
+    loading_ = false;
+  });
 }
 
 void UserHistoryStorage::Clear() {
@@ -226,17 +239,14 @@ bool UserHistoryStorage::Load(user_history_predictor::UserHistory&& proto) {
   return true;
 }
 
-bool UserHistoryStorage::Save() {
-  if (!needs_sync_) {
-    return true;
-  }
-
+bool UserHistoryStorage::Save() const {
   user_history_predictor::UserHistory proto;
   {
     // Enters syncer's critical section.
     auto lock = AcquireUniqueLock();
 
     // Preserve changes made after this snapshot for the next save.
+    save_requested_ = false;
     if (!needs_sync_.exchange(false)) return true;
     for (const auto& item : typing_corrections_) {
       auto* saved = proto.add_typing_corrections();
@@ -270,26 +280,28 @@ bool UserHistoryStorage::Save() {
   // Reverse the contents to keep the LRU order when loading.
   absl::c_reverse(*proto.mutable_entries());
 
+  const auto failed = [this] {
+    needs_sync_ = true;
+    save_requested_ = true;
+    return false;
+  };
   std::string output;
   if (!proto.AppendToString(&output)) {
-    needs_sync_ = true;
     LOG(ERROR) << "AppendToString failed";
-    return false;
+    return failed();
   }
 
   // Remove the storage file when proto is empty because
   // storing empty file causes an error.
   if (output.empty()) {
     if (FileUtil::UnlinkIfExists(filename()).ok()) return true;
-    needs_sync_ = true;
-    return false;
+    return failed();
   }
 
   storage::EncryptedStringStorage storage(filename());
   if (!storage.Save(output)) {
-    needs_sync_ = true;
     LOG(ERROR) << "Can't save user history data.";
-    return false;
+    return failed();
   }
 
   return true;

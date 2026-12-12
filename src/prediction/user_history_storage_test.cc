@@ -791,6 +791,29 @@ TEST_F(UserHistoryStorageTest, ClearWhileAsyncLoadAndSaveTest) {
   EXPECT_FALSE(FileUtil::FileExists(file.path()).ok());
 }
 
+TEST_F(UserHistoryStorageTest, WaitDoesNotOverwriteExternalChangesWithoutAnotherSaveRequest) {
+  const TempFile file = testing::MakeTempFileOrDie();
+  UserHistoryStorage local(file.path());
+  ASSERT_TRUE(local.Wait());
+  local.Insert(MakeEntry(1));
+  local.AsyncSave();
+  ASSERT_TRUE(local.Wait());
+
+  local.Insert(MakeEntry(2));  // No save requested for this edit.
+  UserHistoryStorage external(file.path());
+  ASSERT_TRUE(external.Wait());
+  ASSERT_TRUE(external.Contains(MakeEntry(1)));
+  external.Insert(MakeEntry(3));
+  ASSERT_TRUE(external.Save());
+
+  ASSERT_TRUE(local.Wait());
+  local.AsyncLoad();
+  ASSERT_TRUE(local.Wait());
+  EXPECT_TRUE(local.Contains(MakeEntry(1)));
+  EXPECT_FALSE(local.Contains(MakeEntry(2)));
+  EXPECT_TRUE(local.Contains(MakeEntry(3)));
+}
+
 TEST_F(UserHistoryStorageTest, LoadClearsMemoryWhenFileRemovedTest) {
   const TempFile file = testing::MakeTempFileOrDie();
   UserHistoryStorage storage1(file.path());

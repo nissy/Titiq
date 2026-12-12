@@ -392,15 +392,25 @@ struct UndoMark {
 
 template <class IsCurrent>
 UndoMark CheckUndoMark(id<IMKTextInput> client, const ClientText &committed,
-                       NSString *text, int cursor, const IsCurrent &current) {
+                       NSRange previousMark, NSString *text, int cursor,
+                       const IsCurrent &current) {
   const NSRange range = NSMakeRange(committed.range.location, text.length);
   if (!current() || range.length >= NSNotFound - range.location) return {};
   const NSRange mark = ReadClientRange(client, true);
   if (!current()) return {};
-  const bool marked = mark.location != NSNotFound;
+  const bool marked = mark.length != 0;
   const NSRange anchor = marked ? mark : ReadClientRange(client);
   if (marked) {
-    if (!NSEqualRanges(mark, range)) return {};
+    // TextEdit can keep the old insertion point as the location of a
+    // newly expanded mark. Use it only to verify that the mark is stable.
+    // Read and replace at the original, verified document position.
+    const bool expandedAtCaret =
+        NSEqualRanges(previousMark, committed.selection) &&
+        (mark.location == previousMark.location ||
+         (mark.location == NSMaxRange(range) &&
+          NSEqualRanges(ReadClientRange(client), NSMakeRange(mark.location, 0))));
+    if (mark.length != range.length ||
+        (mark.location != range.location && !expandedAtCaret)) return {};
   } else {
     // Some clients report only the selection, at the requested caret or
     // the end of the inserted text.
@@ -1016,8 +1026,11 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   command.set_undo_id(target.undo_id);
   Output preview;
   if (!mozcClient_->SendCommand(command, &preview) || !target.Matches(preview) ||
-      ![self canCheckUndoInClient:sender] || ReadClientRange(sender, true).length != 0 ||
-      !undoTarget_ || undoTarget_->undo_id != target.undo_id ||
+      ![self canCheckUndoInClient:sender]) {
+    return;
+  }
+  const NSRange previousMark = ReadClientRange(sender, true);
+  if (previousMark.length != 0 || !undoTarget_ || undoTarget_->undo_id != target.undo_id ||
       ![self canReplaceLastCommit:sender]) {
     return;
   }
@@ -1033,7 +1046,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   NSString *text = [composedString_.string copy];
   const int cursor = cursorPosition_;
   const auto checkMark = [&] {
-    return CheckUndoMark(sender, target.committed, text, cursor, current);
+    return CheckUndoMark(sender, target.committed, previousMark, text, cursor, current);
   };
   UndoMark state = checkMark();
   bool disconnected = false;

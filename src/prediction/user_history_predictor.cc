@@ -410,10 +410,7 @@ UserHistoryPredictor::UserHistoryPredictor(const engine::Modules& modules,
 
 UserHistoryPredictor::~UserHistoryPredictor() = default;
 
-bool UserHistoryPredictor::Wait() {
-  storage_.Wait();
-  return true;
-}
+bool UserHistoryPredictor::Wait() { return storage_.Wait(); }
 
 bool UserHistoryPredictor::Sync() {
   storage_.AsyncSave();
@@ -421,7 +418,8 @@ bool UserHistoryPredictor::Sync() {
 }
 
 bool UserHistoryPredictor::Reload() {
-  storage_.Wait();
+  // Don't replace unsaved changes with an older snapshot after a failed sync.
+  if (!storage_.Wait()) return false;
   storage_.AsyncLoad();
   return true;
 }
@@ -1567,8 +1565,8 @@ std::vector<Result> UserHistoryPredictor::Convert(
 
 bool UserHistoryPredictor::ShouldPredict(
     const ConversionRequest& request) const {
-  if (storage_.IsSyncerInCriticalSection()) {
-    MOZC_VLOG(2) << "Syncer is running";
+  if (storage_.IsLoading()) {
+    MOZC_VLOG(2) << "History is loading";
     return false;
   }
 
@@ -2297,10 +2295,8 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
     return;
   }
 
-  if (storage_.IsSyncerInCriticalSection()) {
-    MOZC_VLOG(2) << "Syncer is running";
-    return;
-  }
+  const auto lock = storage_.AcquireLearningLock();
+  if (!lock) return;
 
   last_committed_entries_.store(nullptr);
 
@@ -2975,10 +2971,8 @@ void UserHistoryPredictor::InsertHistoryForConversionSegments(
 }
 
 void UserHistoryPredictor::Revert(uint32_t revert_id) {
-  if (storage_.IsSyncerInCriticalSection()) {
-    MOZC_VLOG(2) << "Syncer is running";
-    return;
-  }
+  const auto lock = storage_.AcquireLearningLock();
+  if (!lock) return;
 
   last_completion_.store(nullptr);
   last_rest_.store(nullptr);
@@ -3304,6 +3298,9 @@ void UserHistoryPredictor::MaybeProcessPartialRevertEntry(
   if (actual_value_end == 0) {
     return;
   }
+
+  const auto lock = storage_.AcquireLearningLock();
+  if (!lock) return;
 
   // Update chain link from prev_entry to `new_entry`.
   // prev_entry ends at `new_entry_key_begin`.

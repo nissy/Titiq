@@ -128,6 +128,7 @@
 @property(nonatomic) BOOL readsNil;
 @property(nonatomic) BOOL refuseMark;
 @property(nonatomic) BOOL hideMarkedRange;
+@property(nonatomic) BOOL markAtCaret;
 // IMK can reenter the controller while it waits for the application to reply.
 @property(nonatomic, weak) MozcImkInputController *deactivateOnRead;
 @property(nonatomic, copy) void (^onMarkedRange)(void);
@@ -207,6 +208,7 @@
 - (NSRange)markedRange {
   counters_["markedRange"]++;
   if (self.onMarkedRange) self.onMarkedRange();
+  if (self.markAtCaret) return NSMakeRange(expectedRange.location, self.documentMarkedRange.length);
   if (self.hideMarkedRange) return NSMakeRange(NSNotFound, NSNotFound);
   if (self.document != nil) {
     return self.documentMarkedRange;
@@ -578,7 +580,8 @@ NSTimeInterval GetDoubleTapInterval() {
   return kDoubleTapInterval;
 }
 
-BOOL SendKeyEvent(unsigned short keyCode, MozcImkInputController *controller, MockClient *client) {
+BOOL SendKeyEvent(unsigned short keyCode, MozcImkInputController *controller, MockClient *client,
+                  NSString *characters = @" ") {
   // tap Kana-key
   NSEvent *kanaKeyEvent = [NSEvent keyEventWithType:NSEventTypeKeyDown
                                            location:NSZeroPoint
@@ -586,8 +589,8 @@ BOOL SendKeyEvent(unsigned short keyCode, MozcImkInputController *controller, Mo
                                           timestamp:0
                                        windowNumber:0
                                             context:nil
-                                         characters:@" "
-                        charactersIgnoringModifiers:@" "
+                                         characters:characters
+                        charactersIgnoringModifiers:characters
                                           isARepeat:NO
                                             keyCode:keyCode];
   return [controller handleEvent:kanaKeyEvent client:client];
@@ -2066,6 +2069,35 @@ TEST_F(MozcImkInputControllerTest, UndoRejectsDeletionOutsideTheLastCommit) {
   }
 }
 
+TEST_F(MozcImkInputControllerTest, UndoWithMarkAtOldCaretKeepsTextOnNextKey) {
+  controller_.mode = commands::HIRAGANA;
+  for (const bool live : {true, false}) {
+    SCOPED_TRACE(live);
+    controller_.useLiveConversionForTest = live;
+    NSString *text = live ? @"きょうはい" : @"い";
+    CommitForUndo(text, live ? @"" : @"きょうは");
+    const int length = static_cast<int>(text.length);
+    auto preview = UndoOutput(-length, length);
+    *preview.mutable_preedit() = PreeditOutput(text.UTF8String, length).preedit();
+    mock_client_.markAtCaret = YES;
+    InSequence ordered;
+    ExpectSuccessfulUndo(preview);
+    [controller_ invokeUndo:mock_client_];
+    // TextEdit reports the previous caret as the start of its mark.
+    EXPECT_TRUE(NSEqualRanges([mock_client_ markedRange], NSMakeRange(5, text.length)));
+    EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(5 - text.length, text.length)));
+    NSString *next = [text stringByAppendingString:@"い"];
+    EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+        .WillOnce(DoAll(SetArgPointee<2>(PreeditOutput(next.UTF8String, length + 1)),
+                        Return(true)));
+    EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+    EXPECT_TRUE([mock_client_.document isEqualToString:@"きょうはいい"]);
+    EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:next]);
+    [controller_ updateComposedString:nullptr];
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+  }
+}
+
 TEST_F(MozcImkInputControllerTest, UndoRequiresTheApplicationToAcceptTheMark) {
   for (const bool refuses : {true, false}) {
     SCOPED_TRACE(refuses);
@@ -2127,6 +2159,19 @@ TEST_F(MozcImkInputControllerTest, UndoChecksALongerReadingInASizeLimitedClient)
   EXPECT_TRUE([mock_client_.document isEqualToString:@"前にほん後"]);
   [controller_ commitText:"ニホン" client:mock_client_];
   ExpectNextCommitAtEnd(@"前ニホン後");
+}
+
+TEST_F(MozcImkInputControllerTest, UndoWithCaretMarkAndLongerReadingLeavesSuffixAlone) {
+  CommitForUndo(@"日本", @"前", @"後段");
+  mock_client_.markAtCaret = YES;
+  auto preview = UndoOutput(-2, 2);
+  *preview.mutable_preedit() = PreeditOutput("にほん", 3).preedit();
+  ExpectSuccessfulUndo(preview);
+  [controller_ invokeUndo:mock_client_];
+  EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"にほん"]);
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"前にほん後段"]);
+  [controller_ commitText:"ニホン" client:mock_client_];
+  ExpectNextCommitAtEnd(@"前ニホン後段");
 }
 
 TEST_F(MozcImkInputControllerTest, UndoWithoutMarkedRangeDoesNotLeaveAnAmbiguousMark) {
