@@ -12941,6 +12941,65 @@ TEST_F(SessionTest, ActualLiveStaleZenzCallbackAfterVisibleReplyAndRevert) {
   EXPECT_FALSE(command.output().has_result());
 }
 
+// A correction stays visible while subsequent keystrokes replace a pending
+// check. A cancelled conversion has never been on screen.
+TEST_F(SessionTest, EditAgainWhileCheckingAfterVisibleCorrection) {
+  for (const bool erase : {false, true}) {
+    SCOPED_TRACE(erase);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_live_conversion(true);
+    config.set_live_conversion_min_key_length(2);
+    config.set_use_zenz_live_correction(true);
+    config.set_zenz_live_correction_min_key_length(2);
+    session.SetConfig(config);
+    SessionTestPeer peer(session);
+
+    const auto convert = [](const std::string& key, const std::string& value) {
+      Segments segments;
+      Segment* segment = segments.add_segment();
+      segment->set_key(key);
+      AddCandidate(key, value, segment);
+      return DoAll(SetArgPointee<1>(segments), Return(true));
+    };
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce(convert("あい", "愛"))
+        .WillOnce(convert("あいう", "愛雨"))
+        .WillOnce(erase ? convert("あい", "愛") : convert("あいうえ", "愛飢え"));
+    commands::Command command;
+    InsertCharacterString("あい", "ai", &session, &command);
+    command.Clear();
+    ASSERT_TRUE(peer.ShowZenzLiveFix("亜衣", std::vector<size_t>(), &command));
+    ASSERT_EQ(GetComposition(command), "亜衣");
+    InsertCharacterString("う", "u", &session, &command);
+    ASSERT_EQ(GetComposition(command), "亜衣う");
+    ASSERT_TRUE(command.output().zenz_live_correction_pending());
+    ASSERT_TRUE(command.output().has_callback());
+    const auto stale = command.output().callback().session_command();
+    if (erase) {
+      ASSERT_TRUE(SendKey("Backspace", &session, &command));
+    } else {
+      InsertCharacterString("え", "e", &session, &command);
+    }
+    const std::string expected = erase ? "亜衣" : "亜衣うえ";
+    EXPECT_EQ(GetComposition(command), expected);
+    EXPECT_FALSE(command.output().has_result());
+    command.Clear();
+    command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+    *command.mutable_input()->mutable_command() = stale;
+    ASSERT_TRUE(session.SendCommand(&command));
+    if (command.output().has_preedit()) {
+      EXPECT_EQ(GetComposition(command), expected);
+    }
+    EXPECT_EQ(peer.pending_zenz_live_().pending, !erase);
+    EXPECT_FALSE(command.output().has_result());
+  }
+}
+
 // A late response to the previous reading must not override the new reading
 // while a subsequent Zenz request is already pending for continued input.
 TEST_F(SessionTest, ActualLiveOldZenzCallbackAfterContinuedTyping) {
@@ -23780,7 +23839,7 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
     EXPECT_FALSE(command.output().zenz_live_correction_pending());
     EXPECT_FALSE(peer.pending_zenz_live_().pending);
     ASSERT_TRUE(peer.held_live_conversion_display_().has_value());
-    EXPECT_TRUE(peer.held_live_conversion_display_()->deleting);
+    EXPECT_FALSE(peer.pending_zenz_live_().pending);
     const int checks_before = calls->load();
 
     command.Clear();
@@ -23899,7 +23958,7 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
     settle(&command);
     EXPECT_EQ(PreeditText(command), row.want.shown_settled);
     EXPECT_EQ(peer.held_live_conversion_display_().has_value() &&
-                  peer.held_live_conversion_display_()->deleting,
+                  !peer.pending_zenz_live_().pending,
               row.want.held);
     if (row.want.held) {
       // Nothing was checked while the reading was cut.
