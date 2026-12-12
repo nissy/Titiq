@@ -36,14 +36,18 @@
 
 #include <objc/objc-class.h>
 
+#include <array>
+#include <cstdlib>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/log.h"
 #include "base/const.h"
+#include "base/mac/mac_process.h"
 #include "base/mac/mac_util.h"
 #include "client/client_mock.h"
 #include "protocol/candidate_window.pb.h"
@@ -1689,6 +1693,221 @@ TEST_F(MozcImkInputControllerTest, OpenLink) {
   [controller_ openLink:[NSURL URLWithString:@"http://www.example.com/"]];
   // openURL is not invoked
   EXPECT_EQ(gOpenURLCount, 1);
+}
+
+// Only touch the three registration keys in this test process. Never print
+// their values, even on a failed assertion.
+constexpr std::array<const char *, 3> kRegistrationKeys = {
+    kWordRegisterEnvironmentName, kWordRegisterEnvironmentReadingName, "TITIQ_REGISTER_WORD"};
+using RegistrationValues = std::array<std::optional<std::string>, kRegistrationKeys.size()>;
+
+RegistrationValues RegistrationEnvironment() {
+  RegistrationValues values;
+  for (size_t i = 0; i < values.size(); ++i) {
+    if (const char *value = std::getenv(kRegistrationKeys[i])) values[i] = value;
+  }
+  return values;
+}
+
+bool SetRegistrationEnvironment(const RegistrationValues &values) {
+  bool ok = true;
+  for (size_t i = 0; i < values.size(); ++i) {
+    const char *name = kRegistrationKeys[i];
+    if ((values[i] ? ::setenv(name, values[i]->c_str(), 1) : ::unsetenv(name)) != 0) ok = false;
+  }
+  return ok;
+}
+
+// Intercept the actual launch boundary. Do not run a tool or let any
+// change to the process environment escape the test, even on failure.
+class WordRegistrationTest : public MozcImkInputControllerTest {
+ protected:
+  enum Route { Menu, Key, Generic, Settings };
+
+  void WithLauncher(void (^test)()) {
+    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+    const SEL launch = @selector(launchApplicationAtURL:options:configuration:error:);
+    Method method = class_getInstanceMethod(object_getClass(workspace), launch);
+    ASSERT_TRUE(method != nullptr);
+    const IMP original = method_getImplementation(method);
+    ASSERT_TRUE(original != nullptr);
+
+    const RegistrationValues saved = RegistrationEnvironment();
+    const IMP stub = imp_implementationWithBlock(^NSRunningApplication *(
+        id, NSURL *url, NSWorkspaceLaunchOptions, NSDictionary *configuration, NSError **) {
+      ++calls_;
+      EXPECT_TRUE(RegistrationEnvironment() == parent_);
+      NSDictionary *environment = configuration[NSWorkspaceLaunchConfigurationEnvironment];
+      EXPECT_TRUE([url.lastPathComponent isEqualToString:expected_app_]);
+      EXPECT_EQ(environment.count, expected_word_ ? 1 : 0);
+      if (expected_word_) {
+        EXPECT_TRUE([environment[@"TITIQ_REGISTER_WORD"] isEqualToString:expected_word_]);
+      }
+      return succeed_ ? NSRunningApplication.currentApplication : nil;
+    });
+    ASSERT_TRUE(stub != nullptr);
+    @try {
+      ASSERT_TRUE(method_setImplementation(method, stub) == original);
+      ASSERT_TRUE([workspace methodForSelector:launch] == stub);
+      controller_.secureEventInputStateForTest = 0;
+      ASSERT_TRUE(SetRegistrationEnvironment(parent_));
+      test();
+    } @finally {
+      method_setImplementation(method, original);
+      const bool removed = imp_removeBlock(stub);
+      const bool restored = SetRegistrationEnvironment(saved);
+      EXPECT_TRUE([workspace methodForSelector:launch] == original);
+      EXPECT_TRUE(removed);
+      EXPECT_TRUE(restored);
+    }
+  }
+
+  void Check(Route route, NSString *expected) {
+    SCOPED_TRACE(route);
+    expected_word_ = expected;
+    expected_app_ = route == Settings ? @"ConfigDialog.app" : @"WordRegisterDialog.app";
+    const int before = calls_;
+    @try {
+      if (route == Menu) {
+        [controller_ registerWordClicked:nil];
+      } else if (route == Generic) {
+        EXPECT_EQ(MacProcess::LaunchMozcTool("word_register_dialog"), succeed_);
+      } else {
+        commands::Output output;
+        output.set_consumed(true);
+        output.set_launch_tool_mode(route == Key ? commands::Output::WORD_REGISTER_DIALOG
+                                                : commands::Output::CONFIG_DIALOG);
+        [controller_ processOutput:&output client:mock_client_];
+      }
+    } @catch (NSException *) {
+      ADD_FAILURE() << "A rejected client read interrupted registration";
+    }
+    EXPECT_EQ(calls_, before + 1);
+    EXPECT_TRUE(RegistrationEnvironment() == parent_);
+  }
+
+  RegistrationValues parent_{"fake-word", "fake-reading", "fake-initial"};
+  bool succeed_ = true;
+
+ private:
+  int calls_ = 0;
+  NSString *expected_app_ = nil;
+  NSString *expected_word_ = nil;
+};
+
+TEST_F(WordRegistrationTest, WordRegisterScopesTheSelectionToOneLaunch) {
+  WithLauncher(^{
+    for (bool seeded : {true, false}) {
+      SCOPED_TRACE(seeded);
+      if (!seeded) {
+        parent_ = {};
+        ASSERT_TRUE(SetRegistrationEnvironment(parent_));
+      }
+      for (bool success : {true, false}) {
+        SCOPED_TRACE(success);
+        succeed_ = success;
+        for (Route route : {Menu, Key}) {
+          SetDocument(@"前　単\r語\n例 \t後", NSMakeRange(1, 8));
+          Check(route, @"単語例");
+          mock_client_.expectedRange = NSMakeRange(1, 0);
+          Check(route, @"");
+        }
+        Check(Generic, nil);
+        Check(Settings, nil);
+      }
+    }
+  });
+}
+
+TEST_F(WordRegistrationTest, OnlyTheDisplayedPrefixIsSent) {
+  WithLauncher(^{
+    NSString *prefix = [@"語" stringByPaddingToLength:98 withString:@"語" startingAtIndex:0];
+    for (NSString *last in @[@"👩‍💻", @" "]) {
+      NSString *text = [NSString stringWithFormat:@"　%@\rか\u3099\n%@後", prefix, last];
+      SetDocument(text, NSMakeRange(0, text.length));
+      Check(Menu, [NSString stringWithFormat:@"%@か\u3099%@", prefix, last]);
+    }
+  });
+}
+
+TEST_F(WordRegistrationTest, UnavailableTextOpensEmpty) {
+  WithLauncher(^{
+    SetDocument(@"仮の選択", NSMakeRange(0, 2));
+    mock_client_.readsNil = YES;
+    Check(Menu, @"");
+    mock_client_.readsNil = NO;
+    mock_client_.throwsOnRead = YES;
+    Check(Key, @"");
+    mock_client_.throwsOnRead = NO;
+  });
+}
+
+TEST_F(WordRegistrationTest, ProtectionStopsFurtherQueries) {
+  WithLauncher(^{
+    SetDocument(@"仮の選択", NSMakeRange(0, 2));
+    // Protection can start inside either client query. Stop at that query,
+    // including when there is a mark and its position could be requested.
+    enum Protection { kAlreadySecure, kDuringTextRead, kDuringSelectionRead };
+    for (Protection stage : {kAlreadySecure, kDuringTextRead, kDuringSelectionRead}) {
+      SCOPED_TRACE(stage);
+      auto protect = ^{
+        mock_client_.onSelectionRead = nil;
+        mock_client_.onTextRead = nil;
+        controller_.secureEventInputStateForTest = 1;
+      };
+      if (stage == kDuringSelectionRead) {
+        const auto mark = PreeditOutput("仮", 1);
+        [controller_ updateComposedString:&mark.preedit()];
+        mock_client_.expectedRange = NSMakeRange(0, 1);
+        mock_client_.onSelectionRead = protect;
+      } else if (stage == kDuringTextRead) {
+        mock_client_.onTextRead = protect;
+      } else {
+        protect();
+      }
+      const int ranges = [mock_client_ getCounter:"selectedRange"];
+      const int reads = [mock_client_ getCounter:"attributedSubstringFromRange:"];
+      Check(stage == kDuringTextRead ? Key : Menu, @"");
+      ASSERT_EQ(controller_.secureEventInputStateForTest, 1);
+      EXPECT_EQ([mock_client_ getCounter:"selectedRange"] - ranges, stage == kAlreadySecure ? 0 : 1);
+      EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"] - reads,
+                stage == kDuringTextRead ? 1 : 0);
+      controller_.secureEventInputStateForTest = 0;
+      if (stage == kDuringSelectionRead) [controller_ updateComposedString:nullptr];
+    }
+  });
+}
+
+TEST_F(WordRegistrationTest, InactiveOrChangedFieldsCannotSupplyAWord) {
+  WithLauncher(^{
+    // A delayed command can still name the previous field. Its client
+    // reference remains valid even though another controller has focus.
+    SetDocument(@"仮の選択", NSMakeRange(0, 2));
+    MockClient *next = [[MockClient alloc] init];
+    MozcImkInputController *second =
+        [[MozcImkInputController alloc] initWithServer:nil delegate:nil client:next];
+    [second activateServer:next];
+    const int before = [mock_client_ getCounter:"selectedRange"];
+    Check(Key, @"");
+    Check(Menu, @"");
+    EXPECT_EQ([mock_client_ getCounter:"selectedRange"], before);
+    [controller_ activateServer:mock_client_];
+
+    mock_client_.onTextRead = ^{
+      mock_client_.onTextRead = nil;
+      mock_client_.expectedRange = NSMakeRange(2, 2);
+    };
+    Check(Key, @"");
+    ASSERT_TRUE(mock_client_.onTextRead == nil);
+    mock_client_.onTextRead = ^{
+      mock_client_.onTextRead = nil;
+      MockClient *other = [[MockClient alloc] init];
+      controller_.imkClientForTest = other;
+      [controller_ activateServer:other];
+    };
+    Check(Menu, @"");
+    EXPECT_TRUE(mock_client_.onTextRead == nil);
+  });
 }
 
 TEST_F(MozcImkInputControllerTest, SwitchModeToDirect) {
