@@ -225,9 +225,16 @@ void DictionaryDecoder::AggregateUnigram(const ConversionRequest& request,
       AggregateUnigramForMixedConversion(request, results);
     }
   } else {
-    // Use the standard dictionary-based prediction by default.
-    min_key_len =
-        (request.request_type() == ConversionRequest::PREDICTION) ? 1 : 3;
+    // Tab starts with the suggestions already on screen. At two kana a
+    // realtime conversion would otherwise be the only dictionary choice.
+    // Let completions compete for that same list, without triggering a new
+    // list when there is no realtime candidate.
+    if (request.request_type() == ConversionRequest::SUGGESTION) {
+      const bool has_realtime = absl::c_any_of(*results, [](const Result& r) {
+        return (r.attributes & REALTIME) != 0;
+      });
+      min_key_len = has_realtime ? 2 : 3;
+    }
     *min_unigram_key_len = min_key_len;
     if (key_len >= min_key_len) {
       AggregateUnigramForDesktop(request, results);

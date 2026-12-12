@@ -1054,6 +1054,24 @@
     ]
   },
   {
+    "name": "short_reading_prediction",
+    "description": "A frequent completion competes with a short conversion. Space alone still converts the typed reading.",
+    "variants": {
+      "live_off": {"live_conversion": false, "suggest": true},
+      "live_on": {"live_conversion": true, "suggest": true},
+      "manual_off": {"live_conversion": false, "suggest": false},
+      "manual_on": {"live_conversion": true, "suggest": false}
+    },
+    "steps": [
+      {"type": "yoro"}, {"wait": 1}, {"key": "Tab"},
+      {"check": {"marked": "よろしく", "focused": "よろしく"}, "label": "Tab chooses a common completion"},
+      {"capture": "prediction"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "yoro"}, {"key": "Space"},
+      {"check": {"marked": "丁"}, "label": "ordinary conversion retains the name"}
+    ]
+  },
+  {
     "name": "space_on_prediction_chosen",
     "description": "Space on a prediction chosen with Tab goes to the next prediction, as ↓ and Tab. Live conversion off and on.",
     "config": {"suggest": true, "live_conversion": false},
@@ -1069,7 +1087,8 @@
       {"key": "Space"},
       {"wait": 1},
       {"capture": "space_live_off"},
-      {"check": {"marked": "丁", "list": true}, "label": "live off: Space, the next prediction"},
+      {"check": {"focused_index": 1, "list": true}, "label": "live off, Space selects the second row"},
+      {"check": {"focused": "よろしく"}, "label": "the completion follows the learned phrase"},
       {"key": "Escape", "repeat": 3},
       {"config": {"live_conversion": true}},
       {"type": "yoro"},
@@ -1079,7 +1098,8 @@
       {"key": "Space"},
       {"wait": 1},
       {"capture": "space_live_on"},
-      {"check": {"marked": "丁", "list": true}, "label": "live on: Space, the next prediction"},
+      {"check": {"focused_index": 1, "list": true}, "label": "live on, Space selects the second row"},
+      {"check": {"focused": "よろしく"}, "label": "the completion follows the learned phrase"},
       {"key": "Escape", "repeat": 3}
     ]
   },

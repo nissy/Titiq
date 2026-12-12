@@ -1,5 +1,22 @@
 [
   {
+    "name": "two_kana_completion",
+    "config": {"suggest": true},
+    "variants": {"live_off": {"live_conversion": false}, "live_on": {"live_conversion": true}},
+    "steps": [
+      {"type": "yoro"}, {"key": "Tab"},
+      {"check": {"marked": "よろしく", "focused_index": 0}, "label": "complete the reading"},
+      {"key": "Space"},
+      {"check": {"focused_index": 1}, "label": "advance within predictions"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "omo"}, {"key": "Tab"},
+      {"check": {"marked": "思う"}, "label": "another common completion"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "neko"}, {"key": "Tab"},
+      {"check": {"marked": "猫"}, "label": "a common whole word can still win"}
+    ]
+  },
+  {
     "name": "spelling",
     "description": "もしかして in a sentence: the session reports the corrected reading and commits the corrected word.",
     "steps": [
