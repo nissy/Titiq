@@ -1000,6 +1000,10 @@ void ApplyConfig(NSDictionary *c) {
       g_config.set_use_zenz_live_correction(on);
     } else if (k == "live_conversion") {
       g_config.set_use_live_conversion(on);
+    } else if (k == "direct_commit") {
+      g_config.set_use_direct_commit(on);
+      g_config.set_direct_commit_key(
+          mozc::config::ConfigHandler::GetProductDefaultConfig().direct_commit_key());
     } else if (k == "reading_alone") {
       g_config.set_show_reading_only_panel(on);
     } else if (k == "spelling_correction") {

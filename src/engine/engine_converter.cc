@@ -1516,19 +1516,18 @@ bool EngineConverter::CommitSuggestionByIndex(
   return CommitSuggestionInternal(composer, context, consumed_key_size);
 }
 
-bool EngineConverter::CommitSuggestionById(const int id,
-                                           const composer::Composer& composer,
-                                           const commands::Context& context,
-                                           size_t* consumed_key_size) {
+EngineConverter::SuggestionCommit EngineConverter::CommitSuggestionById(
+    const int id, const composer::Composer& composer,
+    const commands::Context& context, size_t* consumed_key_size) {
   DCHECK(CheckState(SUGGESTION));
+  // CandidateMoveToId would overwrite candidates used by EXPAND_SUGGESTION.
   if (!candidate_list_.MoveToId(id)) {
-    // Don't use CandidateMoveToId() method, which overwrites candidates.
-    // This is harmful for EXPAND_SUGGESTION session command.
-    LOG(ERROR) << "No id found";
-    return false;
+    return SuggestionCommit::kUnknownId;
   }
   UpdateSelectedCandidateIndex();
-  return CommitSuggestionInternal(composer, context, consumed_key_size);
+  return CommitSuggestionInternal(composer, context, consumed_key_size)
+             ? SuggestionCommit::kCommitted
+             : SuggestionCommit::kNoText;
 }
 
 void EngineConverter::CommitHeadToFocusedSegments(
@@ -1964,15 +1963,12 @@ void EngineConverter::SegmentWidthShrink(const composer::Composer& composer) {
 }
 
 bool EngineConverter::FocusSuggestionCandidateWithoutPrediction(const int id) {
-  if (!CheckState(SUGGESTION) ||
-      segments_.conversion_segments_size() == 0) {
+  if (!CheckState(SUGGESTION) || segments_.conversion_segments_size() == 0 ||
+      !candidate_list_.MoveToId(id)) {
     return false;
   }
 
   ResetResult();
-  if (!candidate_list_.MoveToId(id)) {
-    return false;
-  }
 
   // Keep the exact displayed suggestion segments/candidate IDs.  Transition
   // only the state needed for focused candidate navigation.
@@ -2045,24 +2041,24 @@ void EngineConverter::CandidatePrevPage() {
   FocusSelectedCandidate();
 }
 
-void EngineConverter::CandidateMoveToId(const int id,
+bool EngineConverter::CandidateMoveToId(const int id,
                                         const composer::Composer& composer) {
   DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
-  ResetResult();
 
   if (CheckState(SUGGESTION)) {
     // The candidate ID belongs to the displayed suggestion list, not to a
     // regenerated prediction list. Preserve the exact selected candidate and
     // its provenance across Session's later CONVERSION-state commit.
     // Invalid/stale IDs fail closed instead of being reinterpreted.
-    (void)FocusSuggestionCandidateWithoutPrediction(id);
-    return;
+    return FocusSuggestionCandidateWithoutPrediction(id);
   }
   DCHECK(CheckState(PREDICTION | CONVERSION));
 
-  if (!candidate_list_.MoveToId(id)) return;
+  if (!candidate_list_.MoveToId(id)) return false;
+  ResetResult();
   candidate_list_visible_ = false;
   FocusSelectedCandidate();
+  return true;
 }
 
 void EngineConverter::CandidateMoveToPageIndex(const size_t index) {

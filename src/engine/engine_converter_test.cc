@@ -1791,6 +1791,33 @@ TEST_F(EngineConverterTest, MultiSegmentsConversion) {
   }
 }
 
+TEST_F(EngineConverterTest, MissingCandidateIdPreservesSuggestionAndPrediction) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  Segments segments;
+  AddSegmentWithSingleCandidate(&segments, "あい", "愛");
+  composer_->InsertCharacterPreedit("あい");
+  EXPECT_CALL(*mock_converter, StartPrediction(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  ASSERT_TRUE(converter.Suggest(*composer_, Context::default_instance()));
+
+  const auto check_missing = [&] {
+    commands::Output before, after;
+    converter.FillOutput(*composer_, &before);
+    EXPECT_FALSE(converter.CandidateMoveToId(99, *composer_));
+    converter.FillOutput(*composer_, &after);
+    // EXPECT_PROTO_EQ recurses into unset CandidateWindow.sub_candidate_window.
+    EXPECT_EQ(before.SerializeAsString(), after.SerializeAsString());
+  };
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 0))
+      .WillOnce(Return(true));
+  check_missing();
+  ASSERT_TRUE(converter.CheckState(EngineConverterInterface::SUGGESTION));
+  ASSERT_TRUE(converter.CandidateMoveToId(0, *composer_));
+  ASSERT_TRUE(converter.CheckState(EngineConverterInterface::PREDICTION));
+  check_missing();
+}
+
 TEST_F(EngineConverterTest, RestoreDeduplicatedSelectionAfterPartialCommit) {
   auto mock_converter = std::make_shared<MockConverter>();
   EngineConverter converter(mock_converter, request_, config_);
@@ -1834,6 +1861,8 @@ TEST_F(EngineConverterTest, RestoreDeduplicatedSelectionAfterPartialCommit) {
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_EQ(GetCandidateList(converter).focused_id(), 2);
   converter.SetCandidateListVisible(true);
+  // A missing ID must preserve the pending result and the remaining choice.
+  EXPECT_FALSE(converter.CandidateMoveToId(99, *composer_));
   commands::Output output;
   converter.FillOutput(*composer_, &output);
   EXPECT_EQ(output.result().value(), "この");
@@ -1850,6 +1879,13 @@ TEST_F(EngineConverterTest, RestoreDeduplicatedSelectionAfterPartialCommit) {
       .WillOnce(Return(true));
   converter.CandidateNext(*composer_);
   EXPECT_EQ(GetCandidateList(converter).focused_index(), 2);
+
+  // The duplicate 橋 still resolves to its original row.
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 0))
+      .WillOnce(Return(true));
+  EXPECT_TRUE(converter.CandidateMoveToId(1, *composer_));
+  EXPECT_EQ(GetCandidateList(converter).focused_id(), 0);
+  EXPECT_FALSE(IsCandidateListVisible(converter));
 }
 
 TEST_F(EngineConverterTest, KeepLinkedNumberAndKanaOnFirstPageAfterFocusChange) {
@@ -1873,7 +1909,7 @@ TEST_F(EngineConverterTest, KeepLinkedNumberAndKanaOnFirstPageAfterFocusChange) 
   converter.SegmentFocusRight();
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 1, 3))
       .WillOnce(Return(true));
-  converter.CandidateMoveToId(3, *composer_);  // 2
+  ASSERT_TRUE(converter.CandidateMoveToId(3, *composer_));  // 2
   EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 1, 3))
       .WillOnce(FixSegmentValue);
   converter.SegmentFocusLeft();
@@ -1948,6 +1984,13 @@ TEST_F(EngineConverterTest, RestoreHiddenTransliterationAfterFocusChange) {
   ASSERT_EQ(window.candidate_size(), 2);
   EXPECT_EQ(window.candidate(0).value(), "かまぼこの");
   EXPECT_EQ(window.candidate(1).value(), "カマボコの");
+
+  // A hidden transliteration still has a valid negative ID.
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, kRomanId))
+      .WillOnce(Return(true));
+  ASSERT_TRUE(converter.CandidateMoveToId(kRomanId, *composer_));
+  EXPECT_EQ(GetCandidateList(converter).focused_id(), kRomanId);
+  converter.SetCandidateListVisible(true);
 
   // Previous selects the last visible row. The other segment keeps 印房.
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
@@ -2871,16 +2914,29 @@ TEST_F(EngineConverterTest, CommitSuggestionById) {
   EXPECT_TRUE(converter.IsActive());
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
 
+  size_t committed_key_size = 0;
+  commands::Output before;
+  converter.FillOutput(*composer_, &before);
+  EXPECT_EQ(converter.CommitSuggestionById(99, *composer_,
+                                           Context::default_instance(),
+                                           &committed_key_size),
+            EngineConverter::SuggestionCommit::kUnknownId);
+  EXPECT_EQ(committed_key_size, 0);
+  commands::Output after;
+  converter.FillOutput(*composer_, &after);
+  EXPECT_EQ(before.SerializeAsString(), after.SerializeAsString());
+  EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
+
   // FinishConversion is expected to return empty Segments.
   constexpr int kCandidateIndex = 1;
   EXPECT_CALL(*mock_converter, FinishConversion(_, _))
       .WillOnce(SetArgPointee<1>(Segments()));
   EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, kCandidateIndex))
       .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
-  size_t committed_key_size = 0;
-  converter.CommitSuggestionById(kCandidateIndex, *composer_,
-                                 Context::default_instance(),
-                                 &committed_key_size);
+  EXPECT_EQ(converter.CommitSuggestionById(kCandidateIndex, *composer_,
+                                           Context::default_instance(),
+                                           &committed_key_size),
+            EngineConverter::SuggestionCommit::kCommitted);
   Mock::VerifyAndClearExpectations(&mock_converter);
   expected_indices.clear();
   composer_->Reset();
@@ -2989,8 +3045,10 @@ TEST_F(EngineConverterTest, PartialPrediction) {
   EXPECT_CALL(*mock_converter,
               CommitPartialSuggestionSegmentValue(_, _, _, _, _))
       .WillOnce(DoAll(SetArgPointee<0>(segments2), Return(true)));
-  converter.CommitSuggestionById(0, *composer_, Context::default_instance(),
-                                 &committed_key_size);
+  EXPECT_EQ(converter.CommitSuggestionById(0, *composer_,
+                                           Context::default_instance(),
+                                           &committed_key_size),
+            EngineConverter::SuggestionCommit::kCommitted);
   Mock::VerifyAndClearExpectations(&mock_converter);
   EXPECT_EQ(committed_key_size, Util::CharsLen(kChars_Kokode));
   // Indices should be {0} since there is another segment.
@@ -4421,8 +4479,9 @@ TEST_F(EngineConverterTest, CommandCandidateWithCommitCommands) {
     converter.Suggest(*composer_, Context::default_instance());
 
     size_t committed_size = 0;
-    EXPECT_FALSE(converter.CommitSuggestionById(
-        0, *composer_, Context::default_instance(), &committed_size));
+    EXPECT_EQ(converter.CommitSuggestionById(
+                  0, *composer_, Context::default_instance(), &committed_size),
+              EngineConverter::SuggestionCommit::kNoText);
     EXPECT_EQ(committed_size, 0);
   }
 
@@ -6021,7 +6080,7 @@ TEST_F(EngineConverterTest, CommitHeadToFocusedSegmentsMultiSegmentCandidate) {
 
   composer_->InsertCharacterPreedit("ここではきものをぬぐ");
   EXPECT_TRUE(converter.Convert(*composer_));
-  converter.CandidateMoveToId(1, *composer_);
+  ASSERT_TRUE(converter.CandidateMoveToId(1, *composer_));
 
   EXPECT_CALL(*mock_converter, CommitSegments(_, ::testing::ElementsAre(1)))
       .WillOnce([](Segments* segs, absl::Span<const size_t> ids) {

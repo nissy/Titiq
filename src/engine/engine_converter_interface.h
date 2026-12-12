@@ -278,11 +278,12 @@ class EngineConverterInterface {
                                        const commands::Context& context,
                                        size_t* committed_key_size) = 0;
 
-  // Select a candidate and commit the selected candidate.  True is
-  // returned if the selected candidate is successfully committed.
-  virtual bool CommitSuggestionById(int id, const composer::Composer& composer,
-                                    const commands::Context& context,
-                                    size_t* committed_key_size) = 0;
+  // An unknown ID leaves the suggestion untouched. A valid candidate can
+  // perform a command without committing text.
+  enum class SuggestionCommit { kUnknownId, kNoText, kCommitted };
+  virtual SuggestionCommit CommitSuggestionById(
+      int id, const composer::Composer& composer,
+      const commands::Context& context, size_t* committed_key_size) = 0;
 
   // Fix only the conversion of the first segment, and keep the rest.
   // The caller should delete characters from composer based on returned
@@ -453,8 +454,9 @@ class EngineConverterInterface {
     return false;
   }
 
-  // Move the focus to the candidate represented by the id.
-  virtual void CandidateMoveToId(int id,
+  // Move the focus to the candidate represented by the id. Return false
+  // without changing the conversion or its result if the id is missing.
+  virtual bool CandidateMoveToId(int id,
                                  const composer::Composer& composer) = 0;
   // Move the focus to the index from the beginning of the current page.
   virtual void CandidateMoveToPageIndex(size_t index) = 0;

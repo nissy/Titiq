@@ -129,6 +129,9 @@ versions differ from the ones CI pins (SwiftLint 0.61.0, buildifier 10.2.0).
 
 ## The two checkers
 
+For key handling, find the corresponding tests in the
+[input state and key table](titiq_input.md).
+
 **Session scenarios** (`scenarios/session.json`) run through
 `//session:session_handler_main`. They cover conversion logic: the
 composition, the corrections the session reports, the focused and listed
@@ -267,6 +270,7 @@ These fields are optional:
 - `history_suggest`, `dictionary_suggest`, `realtime_conversion` (each kind of suggestion by itself; give all three)
 - `zenz`
 - `live_conversion`
+- `direct_commit` (commit on the configured punctuation marks)
 - `spelling_correction`
 - `learn_typing_corrections`
 - `silent_client` (LiveEditor scenarios only): the editor answers as an app

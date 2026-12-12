@@ -495,7 +495,7 @@ message SessionCommand {
   // This is used with SWITCH_COMPOSITION_MODE, TURN_ON_IME and TURN_OFF_IME.
   optional CompositionMode composition_mode = 3;
 
-  // Text argument.  This is used by CONVERT_REVERSE at this moment.
+  // Text argument. For a candidate click, the value shown in the clicked row.
   optional string text = 4;
 
   // New cursor position in preedit. Used with MOVE_CURSOR.
@@ -534,6 +534,11 @@ message SessionCommand {
   // Was for ZENZ_CONTINUATION_FEEDBACK.
   reserved 16;
   reserved "zenz_continuation_accepted";
+
+  // A renderer click identifies the list and displayed value as well as the
+  // ID. IDs alone are local to one list and can be reused after a key press.
+  // Clients sending an ID only continue to address the current list.
+  optional Category candidate_category = 17;
 }
 
 message Context {

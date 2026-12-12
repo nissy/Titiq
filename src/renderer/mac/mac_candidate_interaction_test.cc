@@ -75,46 +75,76 @@ TEST(MacCandidateInteractionTest, EmptySuggestionIsNotPassive) {
 
 TEST(MacCandidateInteractionTest, CapturesCandidateIdentityByIndex) {
   const auto candidate_window = MakePassiveSuggestionWindow();
-  const auto identity =
-      GetPassiveSuggestionCandidateIdentity(candidate_window, 1);
-  ASSERT_TRUE(identity.has_value());
-  EXPECT_EQ(identity->id, 20);
-  EXPECT_EQ(identity->value, "candidate-b");
-  EXPECT_FALSE(
-      GetPassiveSuggestionCandidateIdentity(candidate_window, -1).has_value());
-  EXPECT_FALSE(
-      GetPassiveSuggestionCandidateIdentity(candidate_window, 2).has_value());
+  const auto click = CandidateClickCommand(candidate_window, 1);
+  ASSERT_TRUE(click);
+  EXPECT_EQ(click->type(), commands::SessionCommand::SUBMIT_CANDIDATE);
+  EXPECT_EQ(click->candidate_category(), commands::SUGGESTION);
+  EXPECT_EQ(click->id(), 20);
+  EXPECT_EQ(click->text(), "candidate-b");
+  EXPECT_FALSE(CandidateClickCommand(candidate_window, -1));
+  EXPECT_FALSE(CandidateClickCommand(candidate_window, 2));
 }
 
-TEST(MacCandidateInteractionTest, RejectsCandidateWithoutId) {
-  commands::CandidateWindow candidate_window;
-  candidate_window.set_category(commands::SUGGESTION);
-  candidate_window.add_candidate()->set_value("candidate");
-  EXPECT_FALSE(
-      GetPassiveSuggestionCandidateIdentity(candidate_window, 0).has_value());
+TEST(MacCandidateInteractionTest, SelectionCarriesTheOriginalRow) {
+  auto window = MakePassiveSuggestionWindow();
+  window.set_focused_index(0);
+  for (const auto category : {commands::CONVERSION, commands::PREDICTION,
+                              commands::TRANSLITERATION, commands::SUGGESTION}) {
+    SCOPED_TRACE(category);
+    window.set_category(category);
+    const int id = category == commands::TRANSLITERATION ? -3 : 0;
+    window.mutable_candidate(1)->set_id(id);
+    window.mutable_candidate(1)->set_value("キョウ");
+    const auto click = CandidateClickCommand(window, 1);
+    ASSERT_TRUE(click);
+    EXPECT_EQ(click->type(), commands::SessionCommand::SELECT_CANDIDATE);
+    EXPECT_TRUE(click->has_candidate_category());
+    EXPECT_EQ(click->candidate_category(), category);
+    EXPECT_TRUE(click->has_id());
+    EXPECT_EQ(click->id(), id);
+    EXPECT_EQ(click->text(), "キョウ");
+    EXPECT_TRUE(MatchesCandidateClick(window, *click, 1));
+    EXPECT_FALSE(MatchesCandidateClick(window, *click, 0));
+    EXPECT_FALSE(MatchesCandidateClick(window, *click, -1));
+    window.mutable_candidate(1)->set_value("今日");
+    EXPECT_FALSE(MatchesCandidateClick(window, *click));
+  }
+}
+
+TEST(MacCandidateInteractionTest, RejectsIncompleteRows) {
+  auto window = MakePassiveSuggestionWindow();
+  window.mutable_candidate(0)->clear_id();
+  EXPECT_FALSE(CandidateClickCommand(window, 0));
+  window.mutable_candidate(1)->clear_value();
+  EXPECT_FALSE(CandidateClickCommand(window, 1));
+  window.clear_category();
+  window.mutable_candidate(0)->set_id(0);
+  EXPECT_FALSE(CandidateClickCommand(window, 0));
 }
 
 TEST(MacCandidateInteractionTest, IdentityMustKeepBothIdAndValue) {
-  auto candidate_window = MakePassiveSuggestionWindow();
-  const PassiveSuggestionCandidateIdentity original{
-      .id = 10,
-      .value = "candidate-a",
-  };
-  EXPECT_TRUE(
-      ContainsPassiveSuggestionCandidateIdentity(candidate_window, original));
+  auto window = MakePassiveSuggestionWindow();
+  const auto click = CandidateClickCommand(window, 0);
+  ASSERT_TRUE(click);
+  window.mutable_candidate()->SwapElements(0, 1);
+  EXPECT_TRUE(MatchesCandidateClick(window, *click));
+  window.mutable_candidate(1)->set_value("replacement");
+  EXPECT_FALSE(MatchesCandidateClick(window, *click));
+  window.mutable_candidate(1)->set_value("candidate-a");
+  window.mutable_candidate(1)->set_id(99);
+  EXPECT_FALSE(MatchesCandidateClick(window, *click));
+  window.mutable_candidate(1)->set_id(10);
+  window.set_focused_index(0);
+  EXPECT_FALSE(MatchesCandidateClick(window, *click));
+}
 
-  candidate_window.mutable_candidate(0)->set_value("replacement");
-  EXPECT_FALSE(
-      ContainsPassiveSuggestionCandidateIdentity(candidate_window, original));
-
-  candidate_window.mutable_candidate(0)->set_value("candidate-a");
-  candidate_window.mutable_candidate(0)->set_id(99);
-  EXPECT_FALSE(
-      ContainsPassiveSuggestionCandidateIdentity(candidate_window, original));
-
-  candidate_window.set_focused_index(0);
-  EXPECT_FALSE(
-      ContainsPassiveSuggestionCandidateIdentity(candidate_window, original));
+TEST(MacCandidateInteractionTest, SameRowInAnotherCategoryIsNotTheSameClick) {
+  auto window = MakePassiveSuggestionWindow();
+  window.set_category(commands::PREDICTION);
+  const auto click = CandidateClickCommand(window, 0);
+  ASSERT_TRUE(click);
+  window.set_category(commands::CONVERSION);
+  EXPECT_FALSE(MatchesCandidateClick(window, *click, 0));
 }
 
 TEST(MacCandidateInteractionTest, OneRowThatRepeatsTheCompositionIsAnEcho) {
