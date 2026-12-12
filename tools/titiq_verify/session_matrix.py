@@ -46,6 +46,7 @@ CONFIG_FIELDS = {
     'suggest': ['use_history_suggest', 'use_dictionary_suggest', 'use_realtime_conversion'],
     'zenz': ['use_zenz_live_correction'],
     'live_conversion': ['use_live_conversion'],
+    'direct_commit': ['use_direct_commit'],
     'spelling_correction': ['use_spelling_correction'],
     'learn_typing_corrections': ['learn_typing_corrections'],
 }

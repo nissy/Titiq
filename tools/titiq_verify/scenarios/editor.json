@@ -740,6 +740,21 @@
     ]
   },
   {
+    "name": "punctuation_after_live_deletion",
+    "description": "Direct commit keeps the kana after the last complete word, even while live conversion is held after Backspace.",
+    "config": {"live_conversion": true, "zenz": false, "direct_commit": true},
+    "steps": [
+      {"type": "kyouhaii"},
+      {"check": {"marked": "今日はいい"}, "label": "live text"},
+      {"key": "Backspace"},
+      {"check": {"marked": "今日はい"}, "label": "the final kana remains visible"},
+      {"capture": "after_deletion"},
+      {"type": "."},
+      {"check": {"text": "今日はい。", "marked": ""}, "label": "all visible text committed once"},
+      {"capture": "committed"}
+    ]
+  },
+  {
     "name": "backspace_holds_live_text",
     "description": "Live conversion stops while the reading is cut: Backspace keeps the words whose reading is left and shows the rest as kana, and nothing changes on screen after a while; typing converts again; Enter right after Backspace commits what is shown. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],

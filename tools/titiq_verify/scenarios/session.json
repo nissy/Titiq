@@ -239,8 +239,21 @@
     ]
   },
   {
+    "name": "direct_comma_after_deletion",
+    "description": "The last kana shown while deleting is part of the committed text, even when the complete word has changed.",
+    "config": {"live_conversion": true, "zenz": false, "direct_commit": true},
+    "variants": {"macos": {"keymap": "MACOS"}, "kotoeri": {"keymap": "KOTOERI"}},
+    "steps": [
+      {"type": "kyouhaii"},
+      {"key": "Backspace"},
+      {"check": {"marked": "今日はい"}, "label": "visible before comma"},
+      {"type": ","},
+      {"check": {"committed": "今日はい、", "marked": ""}, "label": "keep the trailing kana"}
+    ]
+  },
+  {
     "name": "kotoeri_keymap_unchanged",
-    "description": "The Kotoeri keymap keeps its own Down (predictions) during conversion; Delete cuts the last character of the reading, as the Mac's own input does (Esc goes back to the reading).",
+    "description": "With Kotoeri and live conversion off, Backspace during conversion removes the last character of the reading.",
     "config": {"keymap": "KOTOERI", "live_conversion": false},
     "steps": [
       {"type": "kanji"},
