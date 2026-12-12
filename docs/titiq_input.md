@@ -73,6 +73,7 @@ even if the previous key changed the script or moved a segment.
 | Undo restored an edit | Restore the input preceding that commit and clear live conversion as Undo did. Keep private text out of the undo backup. | `UndoRestoresTheChoiceWithoutReplayingTheCommit`, `SpaceAfterUndoContinuesTheRestoredConversion` |
 | Settings or candidate rows changed | Reject changed settings before interpreting a key. Do not repeat a commit, deletion or pin. Compare spelling, reading, segmentation and cursor before continuing. | `ChangedLiveSettingCannotCommitDuringReplay`, `ReplayCannotHideTheNextCandidate`, `PlaybackCannotCommitWhenAKeyChangesMeaning` |
 | Reconstruction failed | Discard the partial session. Mac finishes the existing mark in the same field and can retry a new character once. A changed selection, input protection or a newer edit takes precedence. | `LostSessionDuringPlaybackStopsBeforeRetry`, Mac `FailedReplay*` |
+| The app edited the mark during recovery | Read the current text at the recorded start of the edit. A reported mark may point at the caret. Verify the selection and mark again after reading. | Mac `FailedReplayKeepsTextChangedInsideTheApplicationsMark` |
 
 The client holds a bounded list of inputs in memory. Only the session knows
 whether the key started a new composition. The application owns the document

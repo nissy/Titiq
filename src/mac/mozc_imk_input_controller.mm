@@ -373,6 +373,49 @@ struct ActiveEdit {
   NSRange selection;
 };
 
+struct CompositionToFinish {
+  NSString *text = nil;
+  NSRange replacement = kImplicitReplacement;
+};
+
+// TextEdit can report the caret as the start of a mark, even when it
+// ignored our requested cursor. Read at the original edit, never past it.
+template <class IsCurrent>
+CompositionToFinish ResolveComposition(id<IMKTextInput> client, const ActiveEdit &edit,
+                                       NSUInteger start, NSString *displayed,
+                                       const IsCurrent &current) {
+  const NSRange mark = ReadClientRange(client, true);
+  const auto stable = [&] {
+    return current() && NSEqualRanges(ReadClientRange(client), edit.selection) && current() &&
+           NSEqualRanges(ReadClientRange(client, true), mark) && current();
+  };
+  if (!stable()) return {};
+  const NSRange caret = edit.selection;
+  if (!mark.length && caret.length) return {};  // Never replace a new selection.
+  // An app can expose the mark even if it hid the initial selection. A
+  // position at the caret alone is ambiguous and cannot be used for reads.
+  if (start == NSNotFound && mark.length && mark.location != caret.location) {
+    start = mark.location;
+  }
+  if (start == NSNotFound) return {displayed};
+  const NSUInteger length = mark.length ?: displayed.length;
+  if (length >= NSNotFound - start) return {};
+  const NSRange range = NSMakeRange(start, length);
+  const auto within = [&](NSUInteger index) {
+    return start <= index && index <= NSMaxRange(range);
+  };
+  if (mark.length && !within(mark.location)) return {};
+  if (caret.location != NSNotFound &&
+      (!within(caret.location) || !within(NSMaxRange(caret)))) return {};
+  NSString *actual = ReadClientText(client, range);
+  if (!stable()) return {};
+  if (!actual) return length == displayed.length ? CompositionToFinish{displayed}
+                                                 : CompositionToFinish{};
+  // Finish exactly what the app contains. With only a caret, replacing
+  // the same verified span with itself also releases a hidden mark.
+  return {actual, mark.length ? kImplicitReplacement : range};
+}
+
 // Session::Undo describes the entire last commit in code points relative to
 // its requested caret. Keep the exact inserted span in the client's UTF-16
 // coordinates, since a client may leave the caret at the end instead.
@@ -483,6 +526,9 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 
 @implementation MozcImkInputController {
   std::optional<UndoTarget> undoTarget_;
+  // The start of this edit, before setMarkedText moves the caret. A client
+  // may ignore the requested cursor or report the caret as its mark.
+  std::optional<NSUInteger> compositionStart_;
   // IMK can reenter during an Undo. A new edit supersedes the response,
   // whereas a focus change alone still requires discarding the server's
   // restored composition if it can no longer be displayed.
@@ -819,7 +865,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   undoTarget_.reset();
 }
 
-- (BOOL)canCheckUndoInClient:(id)sender {
+- (BOOL)canCheckDocumentInClient:(id)sender {
   return sender != nil && sender == [self client] && CanSelectedRange(clientBundle_) &&
          ![self isSecureEventInputEnabledForContext];
 }
@@ -860,7 +906,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   // insertText replaces, in order, an explicit range, the marked text or
   // the selection. Only ask for this anchor, never the surrounding text.
   NSRange insertion = NSMakeRange(NSNotFound, 0);
-  if (result && text.length != 0 && [self canCheckUndoInClient:sender]) {
+  if (result && text.length != 0 && [self canCheckDocumentInClient:sender]) {
     insertion = replacement.location != NSNotFound
                     ? replacement
                     : ReadClientRange(sender, composedString_.length != 0);
@@ -868,6 +914,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   if (!current()) {
     return NO;
   }
+  compositionStart_.reset();
   [sender insertText:text replacementRange:replacement];
   if (!current() || !result || insertion.location >= NSNotFound ||
       text.length >= NSNotFound - insertion.location) {
@@ -1007,46 +1054,14 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
            sender == [self client] && edit.secure == [self isSecureEventInputEnabledForContext];
   };
   if (!current() || !composedString_.length) return NO;
-  // Use the application's active mark just as on focus loss. Its reported
-  // location can point into the following text after an explicit replacement.
-  // Never copy text from that location into the document.
-  NSString *text = [composedString_.string copy];
-  NSRange replacement = kImplicitReplacement;
+  CompositionToFinish target{[composedString_.string copy]};
   if (!edit.secure && CanSelectedRange(clientBundle_)) {
-    const NSRange mark = ReadClientRange(sender, true);
-    if (!current()) return NO;
-    if (!mark.length) {
-      // A client may expose only the caret. Prefer a verified range, even
-      // with an internal cursor. Never insert over a new selection.
-      const NSRange caret = ReadClientRange(sender);
-      if (caret.length || !NSEqualRanges(edit.selection, caret)) {
-        text = nil;
-      } else if (caret.location != NSNotFound) {
-        const NSUInteger cursor = cursorPosition_ < 0 ? text.length : cursorPosition_;
-        bool readable = false;
-        for (NSUInteger offset : {cursor, text.length}) {
-          if (caret.location >= offset && caret.location - offset < NSNotFound - text.length &&
-              current()) {
-            const NSRange range = NSMakeRange(caret.location - offset, text.length);
-            const ClientText before{text, range, caret};
-            NSString *actual = before.ReadAtAnchor(sender, current);
-            readable |= actual != nil;
-            if ([actual isEqualToString:text]) {
-              replacement = range;
-              break;
-            }
-          }
-          if (cursor == text.length) break;
-        }
-        if (!current() || !NSEqualRanges(ReadClientRange(sender), caret)) return NO;
-        if (readable && replacement.location == NSNotFound) text = nil;
-      }
-    } else if (mark.length != text.length) {
-      text = nil;
-    }
+    target = ResolveComposition(sender, edit, compositionStart_.value_or(NSNotFound), target.text,
+                                current);
   }
   if (!current()) return NO;
-  if (text && ![self insertString:text result:nullptr client:sender replacing:replacement]) {
+  if (target.text &&
+      ![self insertString:target.text result:nullptr client:sender replacing:target.replacement]) {
     return NO;
   }
   [self clearComposedString];
@@ -1054,7 +1069,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   [self resetWritingDirection];
   [self clearCandidates];
   [self advanceContextRevision];
-  return text != nil;
+  return target.text != nil;
 }
 
 - (void)sendEditingCommand:(const SessionCommand &)command
@@ -1084,7 +1099,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 
 - (BOOL)canReplaceLastCommit:(id)sender {
   const auto target = undoTarget_;
-  return target && [self canCheckUndoInClient:sender] &&
+  return target && [self canCheckDocumentInClient:sender] &&
          [self client:sender stillMatches:target->committed] &&
          undoTarget_ && target->undo_id == undoTarget_->undo_id;
 }
@@ -1101,7 +1116,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   command.set_undo_id(target.undo_id);
   Output preview;
   if (!mozcClient_->SendCommand(command, &preview) || !target.Matches(preview) ||
-      ![self canCheckUndoInClient:sender]) {
+      ![self canCheckDocumentInClient:sender]) {
     return;
   }
   const NSRange previousMark = ReadClientRange(sender, true);
@@ -1116,7 +1131,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
                                         replacing:target.committed.range];
   const auto current = [&] {
     return edit == editRevision_ && context == contextRevision_ &&
-           [self canCheckUndoInClient:sender];
+           [self canCheckDocumentInClient:sender];
   };
   NSString *text = [composedString_.string copy];
   const int cursor = cursorPosition_;
@@ -1305,6 +1320,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 
 - (void)clearComposedString {
   [composedString_ deleteCharactersInRange:NSMakeRange(0, composedString_.length)];
+  compositionStart_.reset();
   cursorPosition_ = -1;
   useUnspecifiedSelectionRange_ = false;
 }
@@ -1322,6 +1338,16 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     return editRevision_;
   }
 
+  NSUInteger start = replacement.location;
+  if (start == NSNotFound && compositionStart_) {
+    start = *compositionStart_;
+  } else if (start == NSNotFound && preedit && HasPreeditText(*preedit) &&
+             [self canCheckDocumentInClient:[self client]]) {
+    const uint64_t edit = editRevision_;
+    const int32_t revision = contextRevision_;
+    start = ReadClientRange([self client]).location;
+    if (editRevision_ != edit || revision != contextRevision_) return edit;
+  }
   [self clearComposedString];
   if (preedit != nullptr) {
     // The thick line has the color of the text, the thin one a lighter gray.
@@ -1362,6 +1388,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     [originalString_ setString:@""];
     [self resetWritingDirection];
   } else {
+    compositionStart_ = start;
     [self beginClientEdit];
   }
   // The client may reenter during setMarkedText. Return the edit we sent.
