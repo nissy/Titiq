@@ -58,9 +58,24 @@ def _pattern(name: str) -> re.Pattern[bytes]:
   return re.compile(rb'(?<![A-Za-z0-9_])' + re.escape(name.encode()) + after)
 
 
-_OLD_NAME_PATTERNS = tuple((name, _pattern(name)) for name in _OLD_NAMES) + (
-    # Placeholders of the installer scripts that were not filled in.
-    ('@@@...@@@', re.compile(rb'@@@[A-Z][A-Z_]*@@@')),
+_OLD_NAME_PATTERNS = tuple((name, _pattern(name)) for name in _OLD_NAMES)
+
+# In Mach-O files function offsets can spell short placeholder-like byte
+# sequences. Only look for actual installer tokens there. Check all names
+# and all other file formats for unknown tokens too.
+_PLACEHOLDER = re.compile(rb'@@@[A-Z][A-Z_]*@@@')
+# 32- and 64-bit Mach-O and universal containers, in either byte order.
+_MACH_O_MAGIC = frozenset(
+    magic.to_bytes(4, order)
+    for magic in (0xFEEDFACE, 0xFEEDFACF, 0xCAFEBABE, 0xCAFEBABF)
+    for order in ('big', 'little')
+)
+_INSTALLER_PLACEHOLDERS = frozenset(
+    token
+    for rule in ('mac/BUILD.bazel', 'mac/installer/BUILD.bazel',
+                 'mac/build_package.py',
+                 'build_tools/tweak_macinstaller_script.py')
+    for token in _PLACEHOLDER.findall((_SRC / rule).read_bytes())
 )
 
 # Not a name of Titiq's: the Windows pipe of the Zenz scorer, the default of
@@ -83,10 +98,16 @@ def _config() -> dict[str, str]:
   return names
 
 
-def _old_names_in(data: bytes) -> list[str]:
+def _old_names_in(data: bytes, *, is_path: bool = False) -> list[str]:
   for allowed in _ALLOWED:
     data = data.replace(allowed, b'')
-  return [name for name, pattern in _OLD_NAME_PATTERNS if pattern.search(data)]
+  names = [name for name, pattern in _OLD_NAME_PATTERNS if pattern.search(data)]
+  if _PLACEHOLDER.search(data) and (
+      is_path or data[:4] not in _MACH_O_MAGIC
+      or any(token in data for token in _INSTALLER_PLACEHOLDERS)
+  ):
+    names.append('@@@...@@@')
+  return names
 
 
 def main() -> int:
@@ -107,10 +128,10 @@ def main() -> int:
     checked = 0
     for path in sorted(expanded.rglob('*')):
       relative = path.relative_to(expanded)
-      for name in _old_names_in(str(relative).encode()):
+      for name in _old_names_in(str(relative).encode(), is_path=True):
         problems.append(f'path {relative} has "{name}"')
       if path.is_symlink():
-        for name in _old_names_in(os.readlink(path).encode()):
+        for name in _old_names_in(os.readlink(path).encode(), is_path=True):
           problems.append(f'link {relative} points to "{name}"')
       elif path.is_file():
         checked += 1
