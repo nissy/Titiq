@@ -30,6 +30,10 @@
 #ifndef MOZC_RENDERER_MAC_CANDIDATE_CONTROLLER_H_
 #define MOZC_RENDERER_MAC_CANDIDATE_CONTROLLER_H_
 
+#include <CoreGraphics/CGGeometry.h>
+
+#include <vector>
+
 #include "base/coordinates.h"
 #include "protocol/renderer_command.pb.h"
 #include "renderer/mac/mac_writing_direction.h"
@@ -43,6 +47,21 @@ class SendCommandInterface;
 namespace renderer {
 namespace mac {
 class CandidateWindow;
+
+// Where the renderer may put its windows: a screen's frame and visible frame,
+// in Cocoa coordinates.
+struct ScreenArea {
+  CGRect frame;
+  CGRect visible;
+};
+
+// Has the renderer place its windows on these screens instead of the real
+// ones. Only for the LiveEditor checker (mac/live_editor_qa.mm), which keeps
+// its windows where no display is, so that nothing of a run shows on the
+// person's screens. Empty gives the real screens back. The base of the
+// coordinates (the height of the screen with the menu bar) stays the real one.
+void SetScreensForTesting(std::vector<ScreenArea> screens);
+
 class CorrectionWindow;
 class InfolistWindow;
 class RubyWindow;

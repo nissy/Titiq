@@ -32,6 +32,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <utility>
+#include <vector>
 
 #include "base/coordinates.h"
 #include "protocol/commands.pb.h"
@@ -72,15 +74,30 @@ mozc::Rect RectInMozcCoord(const NSRect &rect) {
                     rect.size.height);
 }
 
+std::vector<ScreenArea> &TestScreens() {
+  static auto *screens = new std::vector<ScreenArea>;
+  return *screens;
+}
+
+// The screens to place windows on: the real ones, or SetScreensForTesting's.
+std::vector<ScreenArea> Screens() {
+  if (!TestScreens().empty()) return TestScreens();
+  std::vector<ScreenArea> screens;
+  for (NSScreen *screen in [NSScreen screens]) {
+    screens.push_back({screen.frame, screen.visibleFrame});
+  }
+  return screens;
+}
+
 // Find the display including the specified point and if it fails to
 // find it, pick up the nearest display.  Returns the geometry of the
-// found display.
-NSScreen *GetNearestScreen(const mozc::Rect &rect) {
+// found display (all zero when there is none).
+ScreenArea GetNearestScreen(const mozc::Rect &rect) {
   NSPoint point = OriginPointInCocoaCoord(rect);
   float nearest_distance = FLT_MAX;
-  NSRect result_rect = NSMakeRect(0, 0, 0, 0);
-  for (NSScreen *screen in [NSScreen screens]) {
-    NSRect rect = [screen frame];
+  ScreenArea result = {NSZeroRect, NSZeroRect};
+  for (const ScreenArea &screen : Screens()) {
+    const NSRect rect = screen.frame;
     CGFloat distance = 0;
     if (point.x < rect.origin.x) {
       distance += rect.origin.x - point.x;
@@ -95,21 +112,15 @@ NSScreen *GetNearestScreen(const mozc::Rect &rect) {
 
     if (distance < nearest_distance) {
       nearest_distance = distance;
-      result_rect = rect;
+      result = screen;
     }
   }
-  for (NSScreen *screen in [NSScreen screens]) {
-    if (NSEqualRects([screen frame], result_rect)) {
-      return screen;
-    }
-  }
-  return [NSScreen mainScreen];
+  return result;
 }
 
 mozc::Rect GetNearestDisplayRect(const mozc::Rect &rect) {
-  NSScreen *screen = GetNearestScreen(rect);
-  return screen != nil ? RectInMozcCoord([screen frame])
-                       : mozc::Rect(0, 0, 0, 0);
+  const ScreenArea screen = GetNearestScreen(rect);
+  return NSIsEmptyRect(screen.frame) ? mozc::Rect(0, 0, 0, 0) : RectInMozcCoord(screen.frame);
 }
 
 // Returns the height of the base screen.
@@ -125,6 +136,8 @@ int GetBaseScreenHeight() {
 }
 
 }  // namespace
+
+void SetScreensForTesting(std::vector<ScreenArea> screens) { TestScreens() = std::move(screens); }
 
 CandidateController::CandidateController()
     : candidate_window_(new mac::CandidateWindow),
@@ -251,7 +264,7 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
       // it. Vertical writing keeps the suggestion window where it is.
       const bool correction_first = !IsVerticalWriting(writing_direction_);
       correction_window_->Update(
-          reading.detail, ruby_style, word, GetNearestScreen(RectInMozcCoord(word)).visibleFrame,
+          reading.detail, ruby_style, word, GetNearestScreen(RectInMozcCoord(word)).visible,
           {visibleFrame(ruby_window_),
            correction_first ? NSZeroRect : visibleFrame(candidate_window_),
            screenRect(command_.conversion_status_preedit_bounds())});
