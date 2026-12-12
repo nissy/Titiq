@@ -88,7 +88,15 @@ final class DialogControls {
                 }
             }
         }
-        return try XCTUnwrap(find(), title)
+        return try XCTUnwrap(find(), "\(title), available controls \(controlNames())")
+    }
+    private func controlNames() -> [String] {
+        guard let root = active.contentView else { return [] }
+        return items(in: root).compactMap { node in
+            guard let role = node.accessibilityRole?(),
+                  [NSAccessibility.Role.button, .menuButton, .popUpButton].contains(role) else { return nil }
+            return "\(role.rawValue) \(Self.strings(node))"
+        }
     }
     func press(_ title: String) throws {
         let button = try element(title, roles: [.button])

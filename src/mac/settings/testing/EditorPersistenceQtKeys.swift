@@ -214,7 +214,8 @@ extension EditorPersistenceTest {
         try chooseMenu("挿入", item: "選択行の後", in: harness)
         let assignment = try editorSheet(of: harness.window, harness: harness)
         try setEditorText(harness, in: assignment, from: "", to: "F3", placeholder: "例：Ctrl j")
-        try pressEditor("コマンド列を編集…", in: assignment, harness: harness)
+        let assignmentControls = DialogControls(window: assignment)
+        try assignmentControls.press("コマンド列を編集…")
         let sequence = try editorSheet(of: assignment, harness: harness)
         try setEditorText(harness, in: sequence, from: "", to: "Commit", placeholder: "操作名を検索")
         func tables(_ view: NSView) -> [NSTableView] {
@@ -228,10 +229,11 @@ extension EditorPersistenceTest {
         })
         available.selectRowIndexes(IndexSet(integer: commit), byExtendingSelection: false)
         harness.refresh()
-        try pressEditor("追加 →", in: sequence, harness: harness)
-        try pressEditor("決定", in: sequence, harness: harness)
+        let sequenceControls = DialogControls(window: sequence)
+        try sequenceControls.press("追加 →")
+        try sequenceControls.press("決定")
         waitForEditor(harness) { assignment.attachedSheet == nil }
-        try pressEditor("決定", in: assignment, harness: harness)
+        try assignmentControls.press("決定")
         waitForEditor(harness) { harness.window.attachedSheet == nil }
         try harness.press("書き出し…")
         XCTAssertEqual(try Data(contentsOf: exported), Data((bindings + "Composition\tF3\tCommit\n").utf8))

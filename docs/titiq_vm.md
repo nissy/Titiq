@@ -160,6 +160,13 @@ snapshots), and `summary.txt` with one PASS or FAIL line per test. The
 copy is about 45 MB per test and 70 MB of XCTest; the VM adds about 1 to 2
 minutes.
 
+A PASS requires a zero exit status and a complete, successful XCTest
+suite with at least one test. If a Swift Testing run follows, it must
+also finish successfully. Its zero-test summary alone cannot prove that
+XCTest passed. Check each bundle's `test.log` for the failing step.
+`tools/check.zsh` also runs `tools/titiq_vm/xctests_test.zsh` locally
+with sample results, even with `--no-vm`.
+
 To run another script in a throwaway VM:
 
 ```sh
