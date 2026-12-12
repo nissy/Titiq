@@ -441,14 +441,14 @@
   },
   {
     "name": "space_after_kana_switch",
-    "description": "The first Space after the kind of characters changed (the Kana key pressed twice, Ctrl+J/K) opens the list of the reading on its first page with the text shown chosen; the next Space goes down. Typing and after Space, live conversion on and off.",
+    "description": "The first Space after the kind of characters changed (Ctrl+J/K, the Kana key pressed twice) opens the list of the reading on its first page with the text shown chosen; the next Space goes down. Typing and after Space, live conversion on and off.",
     "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
     "config": {"keymap": "MACOS"},
     "steps": [
       {"type": "yamada"},
-      {"kana_twice": 1},
+      {"key": "Ctrl+j"},
       {"key": "Space"},
-      {"check": {"candidates_start": ["山田"], "focused": "やまだ"}, "label": "typing, Kana twice: page 1, やまだ chosen"},
+      {"check": {"candidates_start": ["山田"], "focused": "やまだ"}, "label": "typing, Ctrl+J: page 1, やまだ chosen"},
       {"key": "Escape", "repeat": 3},
       {"type": "yamada"},
       {"key": "Ctrl+k"},
@@ -460,6 +460,173 @@
       {"kana_twice": 2},
       {"key": "Space"},
       {"check": {"candidates_start": ["山田"], "focused": "ヤマダ"}, "label": "after Space, Kana twice twice: page 1, ヤマダ chosen"}
+    ]
+  },
+  {
+    "name": "first_prev_key_opens_on_shown",
+    "description": "Live conversion: the first Shift+Space or ↑ opens the list with the text on screen chosen, as Space and ↓ do; the next one goes up the list.",
+    "config": {
+      "keymap": "MACOS",
+      "live_conversion": true
+    },
+    "steps": [
+      {
+        "type": "kaijounofuinki"
+      },
+      {
+        "key": "Shift+Space"
+      },
+      {
+        "check": {
+          "focused_index": 0,
+          "marked": "会場の雰囲気"
+        },
+        "label": "Shift+Space: the text on screen chosen"
+      },
+      {
+        "key": "Escape",
+        "repeat": 3
+      },
+      {
+        "type": "kaijounofuinki"
+      },
+      {
+        "key": "Up"
+      },
+      {
+        "check": {
+          "focused_index": 0,
+          "marked": "会場の雰囲気"
+        },
+        "label": "↑: the text on screen chosen"
+      }
+    ]
+  },
+  {
+    "name": "live_off_segment_move_then_space",
+    "description": "Without live conversion: after Space converts and → moves to the next segment, the first Space opens that segment's list with the text shown chosen; the next one moves to the second.",
+    "config": {
+      "keymap": "MACOS",
+      "live_conversion": false
+    },
+    "steps": [
+      {
+        "type": "toukyoutofutyuusikoremasa"
+      },
+      {
+        "key": "Space"
+      },
+      {
+        "key": "Right"
+      },
+      {
+        "key": "Space"
+      },
+      {
+        "check": {
+          "focused_index": 0
+        },
+        "label": "Space after →: the text shown chosen"
+      },
+      {
+        "key": "Space"
+      },
+      {
+        "check": {
+          "focused_index": 1
+        },
+        "label": "Space again: the second"
+      }
+    ]
+  },
+  {
+    "name": "live_reading_space_opens_list",
+    "description": "Live conversion: Space on the reading (after Esc, digits alone) converts it with the list open, the first chosen.",
+    "config": {
+      "keymap": "MACOS",
+      "live_conversion": true
+    },
+    "steps": [
+      {
+        "type": "kyouhatamasinn"
+      },
+      {
+        "key": "Escape"
+      },
+      {
+        "check": {
+          "marked": "きょうはたましん"
+        },
+        "label": "Esc: the reading"
+      },
+      {
+        "key": "Space"
+      },
+      {
+        "check": {
+          "focused_index": 0
+        },
+        "label": "Space: the list, the first chosen"
+      },
+      {
+        "key": "Space"
+      },
+      {
+        "check": {
+          "focused_index": 1
+        },
+        "label": "Space again: the second"
+      },
+      {
+        "key": "Escape",
+        "repeat": 3
+      },
+      {
+        "type": "2026"
+      },
+      {
+        "key": "Space"
+      },
+      {
+        "check": {
+          "focused_index": 0
+        },
+        "label": "digits: the list, the first chosen"
+      }
+    ]
+  },
+  {
+    "name": "kind_switch_then_edit_without_live",
+    "description": "Without live conversion: Ctrl+K, then more typed, then Space converts the reading in hiragana as an ordinary Space, not the katakana made whole.",
+    "config": {
+      "keymap": "MACOS",
+      "live_conversion": false
+    },
+    "steps": [
+      {
+        "type": "yamada"
+      },
+      {
+        "key": "Ctrl+k"
+      },
+      {
+        "check": {
+          "marked": "ヤマダ"
+        },
+        "label": "Ctrl+K: katakana"
+      },
+      {
+        "type": "ta"
+      },
+      {
+        "key": "Space"
+      },
+      {
+        "check": {
+          "reading": "やまだた"
+        },
+        "label": "converted from やまだた, as an ordinary Space"
+      }
     ]
   }
 ]

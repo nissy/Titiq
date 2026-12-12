@@ -1036,5 +1036,108 @@
       {"capture": "space_after_kana_switch"},
       {"key": "Escape", "repeat": 3}
     ]
+  },
+  {
+    "name": "first_prev_key_opens_on_shown",
+    "description": "Live conversion: the first ↑ opens the list with the text on screen chosen, as Space does.",
+    "config": {
+      "live_conversion": true
+    },
+    "steps": [
+      {
+        "type": "kaijounofuinki"
+      },
+      {
+        "wait": 1
+      },
+      {
+        "key": "Up"
+      },
+      {
+        "check": {
+          "focused": "会場の",
+          "marked": "会場の雰囲気",
+          "list": true
+        },
+        "label": "↑ opens the list with the text on screen chosen"
+      },
+      {
+        "capture": "up_opens_on_shown"
+      },
+      {
+        "key": "Escape",
+        "repeat": 3
+      }
+    ]
+  },
+  {
+    "name": "live_off_segment_move_then_space",
+    "description": "Without live conversion: Space, →, then Space opens the segment's list with the text shown chosen.",
+    "config": {
+      "live_conversion": false
+    },
+    "steps": [
+      {
+        "type": "toukyoutofutyuusikoremasa"
+      },
+      {
+        "key": "Space"
+      },
+      {
+        "key": "Right"
+      },
+      {
+        "key": "Space"
+      },
+      {
+        "check": {
+          "focused": "府中市是政",
+          "list": true
+        },
+        "label": "Space after → opens the list on the text shown"
+      },
+      {
+        "capture": "live_off_moved_then_space"
+      },
+      {
+        "key": "Escape",
+        "repeat": 3
+      }
+    ]
+  },
+  {
+    "name": "live_reading_space_opens_list",
+    "description": "Live conversion: Esc back to the reading, then Space opens the list with the first chosen.",
+    "config": {
+      "live_conversion": true
+    },
+    "steps": [
+      {
+        "type": "kaijounofuinki"
+      },
+      {
+        "wait": 1
+      },
+      {
+        "key": "Escape"
+      },
+      {
+        "key": "Space"
+      },
+      {
+        "check": {
+          "focused": "会場の",
+          "list": true
+        },
+        "label": "Space on the reading opens the list"
+      },
+      {
+        "capture": "reading_space_opens_list"
+      },
+      {
+        "key": "Escape",
+        "repeat": 3
+      }
+    ]
   }
 ]
