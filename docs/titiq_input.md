@@ -44,6 +44,24 @@ B and C. Physical right Command remapping ([#58](https://github.com/nissy/Titiq/
 and prediction ranking ([#59](https://github.com/nissy/Titiq/issues/59)) need
 separate checks.
 
+### Consecutive Kana presses on Mac
+
+Use the same pairs with live conversion on and off. Consecutive key-down
+events less than 0.5 seconds apart can form a pair. Another key, a click,
+a focus change or an interval of 0.5 seconds or longer starts a new sequence.
+
+| State before the first press | Second press | Third press | Fourth press |
+| --- | --- | --- | --- |
+| Editing text | Change the script | Start a new pair | Change the script again |
+| Selected text available for reconversion | Reconvert the selection | Keep the restored text | Change its script once |
+| No selection, last commit can be undone | Restore that commit | Keep the restored text | Change its script once |
+| No edit occurred and the context stayed the same | Attempt restoration | Retry if still eligible | Retry only if the previous attempt also made no edit |
+
+See `DoubleTapKanaStartsANewPairAfterRestoringText` and the other Kana tests
+in [the Mac controller tests](../src/mac/mozc_imk_input_controller_test.mm).
+LiveEditor checks the marked text and final document in
+`kana_pairs_after_reconversion` and `kana_pairs_after_undo`.
+
 ## Commands, visible text and late corrections
 
 Use the state above together with the operation below. A status query and a

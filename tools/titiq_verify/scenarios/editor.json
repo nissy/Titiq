@@ -1274,6 +1274,45 @@
     ]
   },
   {
+    "name": "kana_pairs_after_reconversion",
+    "description": "The first two Kana presses reconvert the selection. The third keeps the selected word editable and the fourth changes its script.",
+    "config": {"zenz": false},
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "steps": [
+      {"insert": "前山田後"},
+      {"key": "Left"},
+      {"select": 2},
+      {"key": "Kana", "repeat": 2, "fast": true},
+      {"check": {"text": "前山田後", "marked": "山田"}, "label": "second press reconverts just the selection"},
+      {"key": "Kana", "fast": true},
+      {"check": {"text": "前山田後", "marked": "山田"}, "label": "third press starts a new pair"},
+      {"key": "Kana", "fast": true},
+      {"check": {"text": "前やまだ後", "marked": "やまだ"}, "label": "fourth press changes the word to hiragana"},
+      {"key": "Enter"},
+      {"check": {"text": "前やまだ後", "marked": ""}, "label": "commit in place of the selection"}
+    ]
+  },
+  {
+    "name": "kana_pairs_after_undo",
+    "description": "Without a selection the first two Kana presses undo the last commit. Only the next complete pair changes its script.",
+    "config": {"zenz": false},
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "steps": [
+      {"type": "yamada"},
+      {"key": "Space"},
+      {"key": "Enter"},
+      {"check": {"text": "山田", "marked": ""}, "label": "commit the conversion"},
+      {"key": "Kana", "repeat": 2, "fast": true},
+      {"check": {"text": "山田", "marked": "山田"}, "label": "second press restores the conversion"},
+      {"key": "Kana", "fast": true},
+      {"check": {"text": "山田", "marked": "山田"}, "label": "third press starts a new pair"},
+      {"key": "Kana", "fast": true},
+      {"check": {"text": "やまだ", "marked": "やまだ"}, "label": "fourth press changes the word to hiragana"},
+      {"key": "Enter"},
+      {"check": {"text": "やまだ", "marked": ""}, "label": "commit the restored word"}
+    ]
+  },
+  {
     "name": "kana_twice_while_typing_live",
     "description": "Live conversion, typing: the Kana key pressed twice turns the last segment to hiragana, then katakana. Four quick presses turn twice. Enter commits what is shown.",
     "config": {"live_conversion": true},
