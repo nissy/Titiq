@@ -50,6 +50,7 @@
 #include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/strip.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
@@ -3413,7 +3414,7 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
       live_in_effect(old_config) != live_in_effect(*config);
   // Settings changes do not redraw the client. Keep the text it still
   // shows, including the kana held after deletion, until it is replaced.
-  std::string zenz_shown_text;
+  LiveText zenz_shown_text;
   if (zenz_switch_changed && live_conversion_active_ &&
       context_->state() == ImeContext::CONVERSION &&
       (held_live_conversion_display_ || pending_zenz_live_.pending ||
@@ -3454,17 +3455,16 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
     }
   }
   context_->SetConfig(std::move(config));
-  if (!zenz_shown_text.empty()) {
+  if (!zenz_shown_text.value.empty()) {
     // The next command was pressed on the text still on screen: a commit by
     // it commits that (see zenz_dropped_shown_), unless it is what Mozc
     // shows now (the kana, when live conversion is off).
     const std::string mozc_text =
         context_->state() == ImeContext::CONVERSION
-            ? ShownLiveConversionText()
+            ? ShownLiveConversionText().value
             : context_->composer().GetStringForPreedit();
-    if (zenz_shown_text != mozc_text) {
-      zenz_dropped_shown_next_.emplace(context_->composer().GetQueryForConversion(),
-                                 std::move(zenz_shown_text));
+    if (zenz_shown_text.value != mozc_text) {
+      zenz_dropped_shown_next_ = std::move(zenz_shown_text);
     }
   }
 }
@@ -4242,8 +4242,7 @@ void Session::ReleaseLiveDisplayHeldForDeletion(const bool check) {
   if (!IsLiveDisplayHeldForDeletion()) {
     return;
   }
-  const std::string reading = context_->composer().GetQueryForConversion();
-  const std::string shown = ShownLiveConversionText();
+  LiveText shown = ShownLiveConversionText();
   std::optional<HeldLiveConversionDisplay> held =
       std::move(held_live_conversion_display_);
   held_live_conversion_display_.reset();
@@ -4258,8 +4257,8 @@ void Session::ReleaseLiveDisplayHeldForDeletion(const bool check) {
   }
   // Mozc's text of the reading stands; a commit by this operation commits
   // what was on the screen.
-  if (!shown.empty() && shown != ShownLiveConversionText()) {
-    zenz_dropped_shown_.emplace(reading, shown);
+  if (!shown.value.empty() && shown.value != ShownLiveConversionText().value) {
+    zenz_dropped_shown_ = std::move(shown);
   }
 }
 
@@ -5609,11 +5608,10 @@ void Session::NoteZenzInputField(const commands::Input& input) {
     // dropped, and a fix gives way to Mozc's text.  But the operation that
     // brought the field was pressed on what was shown then (the fix, or the
     // display held while the check ran): a commit by it commits that.
-    const std::string shown_text = ShownLiveConversionText();
+    LiveText shown = ShownLiveConversionText();
     ClearZenzLiveCorrectionState();
-    if (!shown_text.empty() && shown_text != ShownLiveConversionText()) {
-      zenz_dropped_shown_.emplace(
-          context_->composer().GetQueryForConversion(), shown_text);
+    if (!shown.value.empty() && shown.value != ShownLiveConversionText().value) {
+      zenz_dropped_shown_ = std::move(shown);
     }
     return;
   }
@@ -5623,27 +5621,32 @@ void Session::NoteZenzInputField(const commands::Input& input) {
   }
 }
 
-std::string Session::ShownLiveConversionText() {
-  if (!live_conversion_active_ ||
-      context_->state() != ImeContext::CONVERSION) {
-    return "";
+Session::LiveText Session::ShownLiveConversionText() const {
+  if (!live_conversion_active_ || context_->state() != ImeContext::CONVERSION) {
+    return {};
   }
-  commands::Command shown;
-  OutputShownLiveConversion(&shown);
-  std::string text;
-  for (const commands::Preedit::Segment& segment :
-       shown.output().preedit().segment()) {
-    text += segment.value();
+  // A held display ends in the typed input after the stable prefix.
+  // A conversion, in contrast, may already have consumed that input
+  // (e.g. the final n in Amazon, read あまぞん).
+  LiveText shown;
+  shown.reading = context_->composer().GetQueryForConversion();
+  if (held_live_conversion_display_) {
+    for (const auto& segment : held_live_conversion_display_->preedit.segment()) {
+      shown.value += segment.value();
+    }
+    shown.held = true;
+  } else {
+    shown.value = HasVisibleZenzLiveCorrection() ? zenz_live_value_
+                                                 : live_conversion_value_;
   }
-  return text;
+  return shown;
 }
 
-std::optional<std::pair<std::string, std::string>>
-Session::TakeDroppedLiveText() {
+std::optional<Session::LiveText> Session::TakeDroppedLiveText() {
   auto shown = std::exchange(zenz_dropped_shown_, std::nullopt);
   if (!shown || !(context_->state() &
                   (ImeContext::COMPOSITION | ImeContext::CONVERSION)) ||
-      shown->first != context_->composer().GetQueryForConversion()) {
+      shown->reading != context_->composer().GetQueryForConversion()) {
     return std::nullopt;
   }
   return shown;
@@ -6646,7 +6649,7 @@ bool Session::PrepareLiveChoiceForLearning(absl::string_view shown) {
 bool Session::CommitDisplayedCorrection(commands::Command* command) {
   if (auto shown = TakeDroppedLiveText()) {
     ClearLiveConversionState();
-    CommitStringDirectly(shown->first, shown->second, command);
+    CommitStringDirectly(shown->reading, shown->value, command);
     return true;
   }
   if (!HasVisibleZenzLiveCorrection()) {
@@ -6662,6 +6665,37 @@ bool Session::CommitDisplayedCorrection(commands::Command* command) {
   ClearLiveConversionState();
   CommitStringDirectly(key, value, command);
   return true;
+}
+
+// Let the input table finish a syllable (n. -> ん。) or consume it (z/ -> ・).
+std::string Session::LiveText::WithPunctuation(
+    const composer::Composer& before, const composer::Composer& after,
+    bool reading_unchanged) const {
+  const std::string submitted = after.GetStringForSubmission();
+  if (value.empty()) {
+    return submitted;
+  }
+  // The converter already resolved the reading. Only raw input or a
+  // change to the reading itself can require replacing its final letters.
+  const size_t pending_roman = before.GetPendingRomanInputLength();
+  if ((held || !reading_unchanged) && pending_roman > 0 &&
+      pending_roman <= before.GetLength()) {
+    const size_t start = before.GetLength() - pending_roman;
+    const std::string display = before.GetStringForPreedit();
+    const auto prefix = Util::Utf8SubString(display, 0, start);
+    const auto tail = Util::Utf8SubString(display, start);
+    if (absl::StartsWith(submitted, prefix) && !tail.empty()) {
+      absl::string_view stem = value;
+      const std::string raw = before.GetRawSubString(start, pending_roman);
+      if (absl::ConsumeSuffix(&stem, tail) ||
+          (!raw.empty() && absl::ConsumeSuffix(&stem, raw))) {
+        return absl::StrCat(stem,
+                            absl::string_view(submitted).substr(prefix.size()));
+      }
+    }
+  }
+  return absl::StrCat(value,
+                      Util::Utf8SubString(submitted, after.GetLength() - 1));
 }
 
 // Commit before cancelling the conversion. After a deletion or during a
@@ -6683,55 +6717,26 @@ bool Session::MaybeCommitLivePunctuation(commands::Command* command) {
   if (!live_conversion_active_ && !dropped) {
     return false;
   }
-  std::string shown;
-  if (dropped) {
-    shown = dropped->second;
-  } else if (held_live_conversion_display_) {
-    std::string unused_key;
-    ExtractPreeditKeyAndValue(held_live_conversion_display_->preedit,
-                              &unused_key, &shown);
-  } else {
-    shown = HasVisibleZenzLiveCorrection() ? zenz_live_value_
-                                           : live_conversion_value_;
-  }
-  // The punctuation can replace pending romaji instead of following
-  // them. Remove only a literal tail of the display, in either width.
-  const std::string before_key = context_->composer().GetQueryForConversion();
+  const LiveText shown = dropped ? *dropped : ShownLiveConversionText();
   const std::string after_key = after.GetQueryForConversion();
   absl::string_view stem;
-  const bool has_stem = Util::SplitLastChar32(after_key, &stem, nullptr);
-  if (has_stem && stem != before_key && absl::StartsWith(before_key, stem)) {
-    const std::string raw = context_->composer().GetStringForPreedit();
-    const absl::string_view tail =
-        absl::string_view(before_key).substr(stem.size());
-    const absl::string_view displayed =
-        Util::Utf8SubString(raw, Util::CharsLen(stem));
-    if (absl::EndsWith(shown, tail)) {
-      shown.resize(shown.size() - tail.size());
-    } else if (absl::EndsWith(shown, displayed)) {
-      shown.resize(shown.size() - displayed.size());
-    }
-  }
   // The converter still contains the old reading. Never learn a
   // replaced suffix or a conversion that was not on screen.
-  if (!dropped && has_stem && stem == before_key &&
-      PrepareLiveChoiceForLearning(shown)) {
+  const bool reading_unchanged =
+      Util::SplitLastChar32(after_key, &stem, nullptr) && stem == shown.reading;
+  if (!dropped && reading_unchanged &&
+      PrepareLiveChoiceForLearning(shown.value)) {
     context_->mutable_converter()->Commit(context_->composer(),
                                           command->input().context());
-    SetPendingDirectCommitLearning(before_key, shown,
+    SetPendingDirectCommitLearning(shown.reading, shown.value,
                                    "live_choice_direct_commit");
   }
-  // CanDirectCommitAfterPunctuation checked the final character.
-  if (shown.empty()) {
-    shown = after.GetStringForSubmission();
-  } else {
-    const std::string preedit = after.GetStringForPreedit();
-    shown.append(Util::Utf8SubString(preedit, after.GetLength() - 1, 1));
-  }
+  const std::string value =
+      shown.WithPunctuation(context_->composer(), after, reading_unchanged);
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
   ClearUndoContext();
   ClearLiveConversionState();
-  CommitStringDirectly(after_key, shown, command);
+  CommitStringDirectly(after_key, value, command);
   return true;
 }
 

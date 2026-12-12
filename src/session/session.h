@@ -502,17 +502,22 @@ class Session {
   // The client said the input is a password's: the Mac does under Secure
   // Event Input.  Taken from the last command that sent a context.
   bool zenz_password_input_ = false;
-  // Zenz was dropped while its text was on screen (a fix, or the display
-  // held while a check ran): the field turned into a password's, or
-  // SetConfig() turned Zenz or live conversion off.  The text shown
-  // (`second`, read `first`) is what a commit by the operation commits; any
-  // other operation shows Mozc's text.  Only for the operation that redraws
-  // the screen (see KeepZenzDroppedShownUntilRedrawn()).
-  std::optional<std::pair<std::string, std::string>> zenz_dropped_shown_;
+  struct LiveText {
+    std::string reading;
+    std::string value;
+    // While holding a display, the suffix is still the raw input.
+    bool held = false;
+    std::string WithPunctuation(const composer::Composer& before,
+                                const composer::Composer& after,
+                                bool reading_unchanged) const;
+  };
+  // A settings or field change may drop a correction before the client
+  // redraws. Until then, a commit still acts on the displayed text.
+  std::optional<LiveText> zenz_dropped_shown_;
   // zenz_dropped_shown_ for the next operation: set by SetConfig(), which
   // gives no output, and kept over an operation that did not redraw the
   // screen (GET_STATUS): the screen keeps the text until one does.
-  std::optional<std::pair<std::string, std::string>> zenz_dropped_shown_next_;
+  std::optional<LiveText> zenz_dropped_shown_next_;
   PendingZenzLiveCorrection pending_zenz_live_;
 
   // Whether a fix's conversion may be taken: not if it makes a change the
@@ -763,9 +768,9 @@ class Session {
   void NoteZenzInputField(const commands::Input& input);
   // The text live conversion shows now, Zenz's while it is on screen (a
   // fix, or the display held while a check runs); empty with none.
-  std::string ShownLiveConversionText();
+  LiveText ShownLiveConversionText() const;
   // The reading and display that survived a settings or input field change.
-  std::optional<std::pair<std::string, std::string>> TakeDroppedLiveText();
+  std::optional<LiveText> TakeDroppedLiveText();
   // At the end of an operation: zenz_dropped_shown_ is kept for the next
   // one while the screen still shows it, i.e. the operation's output did not
   // redraw the composition and the reading is the same.

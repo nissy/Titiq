@@ -15059,6 +15059,42 @@ TEST_F(SessionTest, TestSendKeyCancelKeyIsReadOnlyUntilSendKey) {
   EXPECT_FALSE(command.output().consumed());
 }
 
+TEST_F(SessionTest, DirectPeriodKeepsFinalNInsideConvertedWord) {
+  for (const bool dim : {false, true}) {
+    SCOPED_TRACE(dim);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_live_conversion(true);
+    config.set_live_conversion_min_key_length(4);
+    config.set_use_zenz_live_correction(false);
+    config.set_use_auto_conversion(false);
+    config.set_use_direct_commit(true);
+    config.set_direct_commit_key(config::Config::DIRECT_COMMIT_KUTEN);
+    config.set_dim_pending_roman_input(dim);
+    session.SetConfig(config);
+
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce([](const ConversionRequest& request, Segments* segments) {
+          EXPECT_EQ(request.key(), "あまぞん");
+          segments->InitForConvert(request.key());
+          AddCandidate(request.key(), "Amazon",
+                       segments->mutable_conversion_segment(0));
+          return true;
+        });
+    commands::Command command;
+    InsertCharacterChars("amazon", &session, &command);
+    ASSERT_TRUE(command.output().live_conversion());
+    ASSERT_EQ(GetComposition(command), "Amazon");
+    ASSERT_TRUE(SendKey(".", &session, &command));
+    EXPECT_RESULT_AND_KEY("Amazon。", "あまぞん。", command);
+    EXPECT_FALSE(command.output().has_preedit());
+  }
+}
+
 // A choice is learned once at commit, including when another segment was
 // corrected on screen. Punctuation keeps its own learning rollback window.
 TEST_F(SessionTest, LiveChoiceLearningAtDirectCommit) {
@@ -26137,6 +26173,53 @@ TEST_F(FirstConvertKeyTest, Reconversion) {
     ASSERT_TRUE(command_.output().has_candidate_window());
     ASSERT_EQ(Focused(), 0);
     ExpectMoves(session, "Space");
+  }
+}
+
+// Type the period before running the check's callback. It completes an
+// ambiguous n, but keeps an ordinary kana, a literal consonant and a choice.
+TEST_F(FirstConvertKeyTest, DirectPeriodWhileLiveCheckIsPending) {
+  config_.set_use_live_conversion(true);
+  config_.set_live_conversion_min_key_length(2);
+  config_.set_use_zenz_live_correction(true);
+  config_.set_zenz_live_correction_min_key_length(2);
+  config_.set_use_auto_conversion(false);
+  config_.set_use_direct_commit(true);
+  config_.set_direct_commit_key(config::Config::DIRECT_COMMIT_KUTEN);
+  struct Case {
+    bool choose_katakana;
+    const char* last;
+    const char* value;
+    const char* reading;
+  };
+  constexpr Case kCases[] = {
+      {false, "n", "あん。", "あん。"},
+      {false, "i", "あい。", "あい。"},
+      // A Latin letter takes a full-width period and an ASCII reading.
+      {false, "k", "あk．", "あk."},
+      {true, "n", "キョウハん。", "きょうはん。"},
+  };
+  for (const auto& c : kCases) {
+    SCOPED_TRACE(c.value);
+    Session session(*engine_);
+    SessionTestPeer peer(session);
+    peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+        std::make_unique<ZenzVerifyAnswerClient>(
+            std::make_shared<std::atomic<int>>(0)));
+    Start(session, c.choose_katakana ? "kyouha" : "a");
+    if (c.choose_katakana) {
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      ASSERT_TRUE(SendKey("F7", &session, &command_));
+      ASSERT_EQ(GetComposition(command_), "キョウハ");
+    }
+    ASSERT_TRUE(SendKey(c.last, &session, &command_));
+    ASSERT_TRUE(peer.pending_zenz_live_().pending);
+    ASSERT_TRUE(peer.held_live_conversion_display_().has_value());
+    ASSERT_TRUE(SendKey(".", &session, &command_));
+    EXPECT_RESULT_AND_KEY(c.value, c.reading, command_);
+    EXPECT_FALSE(command_.output().has_preedit());
+    EXPECT_FALSE(peer.pending_zenz_live_().pending);
+    EXPECT_FALSE(peer.held_live_conversion_display_().has_value());
   }
 }
 
