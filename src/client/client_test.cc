@@ -1147,13 +1147,27 @@ class SessionPlaybackTest : public testing::TestWithTempUserProfile {
 
   ClientTestPeer client_peer() { return ClientTestPeer(*client_); }
 
+  static commands::Output Reading(uint64_t id) {
+    commands::Output output;
+    output.set_id(id);
+    output.set_consumed(true);
+    auto* preedit = output.mutable_preedit();
+    preedit->set_cursor(1);
+    auto* segment = preedit->add_segment();
+    segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+    segment->set_value_length(1);
+    segment->set_key("い");
+    segment->set_value("い");
+    return output;
+  }
+
   std::unique_ptr<IPCClientFactoryMock> ipc_client_factory_;
   std::unique_ptr<IPCClientInterface> ipc_client_;
   std::unique_ptr<Client> client_;
   SessionPlaybackTestServerLauncher* server_launcher_;
 };
 
-TEST_F(SessionPlaybackTest, UndoPreviewDoesNotEnterPlaybackHistory) {
+TEST_F(SessionPlaybackTest, UndoPreviewAndDeclinedUndoAreNotReplayed) {
   ASSERT_TRUE(SetupConnection(123));
   commands::Output reply;
   reply.set_id(123);
@@ -1169,8 +1183,194 @@ TEST_F(SessionPlaybackTest, UndoPreviewDoesNotEnterPlaybackHistory) {
   }
   std::vector<commands::Input> history;
   client_peer().GetHistoryInputs(&history);
-  ASSERT_EQ(history.size(), 1);
-  EXPECT_EQ(history.front().command().type(), commands::SessionCommand::UNDO);
+  EXPECT_TRUE(history.empty());
+}
+
+TEST_F(SessionPlaybackTest, ReplayOnlyTheKeyThatStartedTheNewComposition) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::KeyEvent key;
+  key.set_key_code('i');
+  commands::Output output;
+  for (const bool starts_new : {false, true}) {
+    auto reply = Reading(123);
+    reply.set_replay_settings(73);
+    reply.mutable_result()->set_type(commands::Result::STRING);
+    reply.mutable_result()->set_value("きょうは");
+    if (starts_new) reply.set_replay_key_after_commit(true);
+    SetMockOutput(reply);
+    ASSERT_TRUE(client_->SendKey(key, &output));
+    std::vector<commands::Input> history;
+    client_peer().GetHistoryInputs(&history);
+    if (starts_new) {
+      ASSERT_EQ(history.size(), 1);
+      EXPECT_EQ(history.front().key().key_code(), 'i');
+      EXPECT_EQ(history.front().expected_replay_settings(), 73);
+    } else {
+      // The remaining text after a partial commit predates this key.
+      EXPECT_TRUE(history.empty());
+    }
+  }
+}
+
+TEST_F(SessionPlaybackTest, UndoRestoresTheInputsBeforeACandidateCommit) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::KeyEvent key;
+  key.set_key_code('i');
+  commands::Output output;
+  auto original = Reading(123);
+  original.set_replay_settings(41);
+  SetMockOutput(original);
+  ASSERT_TRUE(client_->SendKey(key, &output));
+  key.set_special_key(commands::KeyEvent::SPACE);
+  key.clear_key_code();
+  ASSERT_TRUE(client_->SendKey(key, &output));
+
+  commands::Output commit;
+  commit.set_id(123);
+  commit.set_consumed(true);
+  commit.mutable_result()->set_type(commands::Result::STRING);
+  commit.mutable_result()->set_value("胃");
+  commit.mutable_result()->set_undo_id(42);
+  SetMockOutput(commit);
+  commands::SessionCommand command;
+  command.set_type(commands::SessionCommand::SUBMIT_CANDIDATE);
+  ASSERT_TRUE(client_->SendCommand(command, &output));
+  std::vector<commands::Input> history;
+  client_peer().GetHistoryInputs(&history);
+  EXPECT_TRUE(history.empty());
+
+  auto undo = Reading(123);
+  undo.mutable_deletion_range()->set_offset(-1);
+  undo.mutable_deletion_range()->set_length(1);
+  SetMockOutput(undo);
+  command.set_undo_id(42);
+  command.set_type(commands::SessionCommand::PREPARE_UNDO);
+  ASSERT_TRUE(client_->SendCommand(command, &output));
+  client_peer().GetHistoryInputs(&history);
+  EXPECT_TRUE(history.empty());
+  command.set_type(commands::SessionCommand::UNDO);
+  ASSERT_TRUE(client_->SendCommand(command, &output));
+  client_peer().GetHistoryInputs(&history);
+  ASSERT_EQ(history.size(), 2);
+  EXPECT_EQ(history.front().key().key_code(), 'i');
+  EXPECT_FALSE(history.front().replay_after_undo());
+  EXPECT_EQ(history.back().key().special_key(), commands::KeyEvent::SPACE);
+  EXPECT_TRUE(history.back().replay_after_undo());
+  EXPECT_EQ(history.back().expected_replay_settings(), 41);
+}
+
+TEST_F(SessionPlaybackTest, ReplayMismatchProtectsTheMarkAndAllowsNewInput) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::KeyEvent key;
+  key.set_key_code('i');
+  commands::Output output;
+  uint64_t id = 123;
+  enum Difference { kText, kReading, kCursor, kMissing, kSettings };
+  for (const auto difference : {kText, kReading, kCursor, kMissing, kSettings}) {
+    SCOPED_TRACE(difference);
+    auto original = Reading(id);
+    original.set_replay_settings(41);
+    SetMockOutput(original);
+    ASSERT_TRUE(client_->SendKey(key, &output));
+    ASSERT_EQ(output.preedit().segment(0).value(), "い");
+    auto changed = Reading(++id);
+    changed.set_replay_settings(41);
+    auto* preedit = changed.mutable_preedit();
+    switch (difference) {
+      case kText:
+        preedit->mutable_segment(0)->set_value("胃");
+        break;
+      case kReading:
+        preedit->mutable_segment(0)->set_key("いち");
+        break;
+      case kCursor:
+        preedit->set_cursor(0);
+        break;
+      case kMissing:
+        changed.clear_preedit();
+        break;
+      case kSettings:
+        changed.set_replay_settings(42);
+        break;
+    }
+    SetMockOutput(changed);
+    EXPECT_FALSE(client_->SendKey(key, &output));
+    EXPECT_EQ(output.error_code(), commands::Output::RESTORE_FAILED);
+    EXPECT_FALSE(output.has_preedit());
+    EXPECT_FALSE(output.has_result());
+    commands::Input last;
+    ASSERT_TRUE(last.ParseFromString(ipc_client_factory_->GetGeneratedRequest()));
+    EXPECT_EQ(last.type(), commands::Input::DELETE_SESSION);
+  }
+}
+
+TEST_F(SessionPlaybackTest, PassThroughCommitEndsPasswordPlayback) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::Context password;
+  password.set_input_field_type(commands::Context::PASSWORD);
+  commands::KeyEvent key;
+  key.set_key_code('i');
+  commands::Output output;
+  SetMockOutput(Reading(123));
+  ASSERT_TRUE(client_->SendKeyWithContext(key, password, &output));
+
+  commands::Output commit;
+  commit.set_id(123);
+  commit.set_consumed(false);
+  commit.mutable_result()->set_type(commands::Result::STRING);
+  commit.mutable_result()->set_value("い");
+  SetMockOutput(commit);
+  commands::KeyEvent escape;
+  escape.set_special_key(commands::KeyEvent::ESCAPE);
+  ASSERT_TRUE(client_->SendKeyWithContext(escape, password, &output));
+  std::vector<commands::Input> history;
+  client_peer().GetHistoryInputs(&history);
+  EXPECT_TRUE(history.empty());
+
+  // A new session no longer needs to reproduce the password's preedit.
+  SetMockOutput(Reading(124));
+  ASSERT_TRUE(client_->SendKey(key, &output));
+  EXPECT_EQ(output.id(), 124);
+}
+
+TEST_F(SessionPlaybackTest, ProtectedInputIsNotKeptAfterCommit) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::KeyEvent key;
+  key.set_key_code('i');
+  commands::Output output;
+  commands::Output commit;
+  commit.set_id(123);
+  commit.set_consumed(true);
+  commit.mutable_result()->set_type(commands::Result::STRING);
+  commit.mutable_result()->set_value("い");
+  commit.mutable_result()->set_undo_id(42);
+  auto undo = Reading(123);
+  undo.mutable_deletion_range()->set_offset(-1);
+  undo.mutable_deletion_range()->set_length(1);
+  for (const bool incognito : {false, true}) {
+    SCOPED_TRACE(incognito);
+    auto original = Reading(123);
+    commands::Context context;
+    if (incognito) {
+      original.set_private_input(true);
+    } else {
+      context.set_input_field_type(commands::Context::PASSWORD);
+    }
+    SetMockOutput(original);
+    ASSERT_TRUE(client_->SendKeyWithContext(key, context, &output));
+    // The setting can change or the context be omitted before commit.
+    SetMockOutput(commit);
+    commands::SessionCommand command;
+    command.set_type(commands::SessionCommand::SUBMIT_CANDIDATE);
+    ASSERT_TRUE(client_->SendCommand(command, &output));
+    SetMockOutput(undo);
+    command.set_type(commands::SessionCommand::UNDO);
+    command.set_undo_id(42);
+    ASSERT_TRUE(client_->SendCommand(command, &output));
+    std::vector<commands::Input> history;
+    client_peer().GetHistoryInputs(&history);
+    EXPECT_TRUE(history.empty());
+  }
 }
 
 // b/2797557
@@ -1250,14 +1450,11 @@ TEST_F(SessionPlaybackTest, PushAndResetHistoryWithModeTest) {
   EXPECT_EQ(output.consumed(), mock_output.consumed());
   client_peer().GetHistoryInputs(&history);
 #ifdef __APPLE__
-  // history is reset, but initializer should be added because the last mode
-  // is not DIRECT.
-  // TODO(team): fix b/10250883 to remove this special treatment.
-  EXPECT_EQ(history.size(), 1);
-  // Implicit IMEOn key must be added. See b/2797557 and b/>10250883.
-  EXPECT_EQ(history[0].type(), commands::Input::SEND_KEY);
-  EXPECT_EQ(history[0].key().special_key(), commands::KeyEvent::ON);
-  EXPECT_EQ(history[0].key().mode(), commands::HIRAGANA);
+  // Restore the mode without interpreting a key using the new keymap.
+  ASSERT_EQ(history.size(), 1);
+  EXPECT_EQ(history[0].type(), commands::Input::SEND_COMMAND);
+  EXPECT_EQ(history[0].command().type(), commands::SessionCommand::TURN_ON_IME);
+  EXPECT_EQ(history[0].command().composition_mode(), commands::HIRAGANA);
 #else   // __APPLE__
   // history is reset, but initializer is not required.
   EXPECT_EQ(history.size(), 0);
@@ -1338,15 +1535,9 @@ TEST_F(SessionPlaybackTest, PlaybackHistoryTest) {
   SetMockOutput(mock_output);
   EXPECT_TRUE(client_->SendKey(key_event, &output));
 
-#ifndef DEBUG
-  // PlaybackHistory and push history
+  // Diagnostics in debug builds must also leave a second recovery possible.
   client_peer().GetHistoryInputs(&history);
   EXPECT_EQ(history.size(), 3);
-#else   // DEBUG
-  // PlaybackHistory, dump history(including reset), and add last input
-  client_peer().GetHistoryInputs(&history);
-  EXPECT_EQ(history.size(), 1);
-#endif  // DEBUG
 }
 
 namespace {
@@ -1522,12 +1713,10 @@ TEST_F(SessionPlaybackTest, SetModeInitializerTest) {
   EXPECT_EQ(output.consumed(), mock_output.consumed());
   client_peer().GetHistoryInputs(&history);
 #ifdef __APPLE__
-  // history is reset, but initializer should be added.
-  // TODO(team): fix b/10250883 to remove this special treatment.
-  EXPECT_EQ(history.size(), 1);
-  EXPECT_EQ(history[0].type(), commands::Input::SEND_KEY);
-  EXPECT_EQ(history[0].key().special_key(), commands::KeyEvent::ON);
-  EXPECT_EQ(history[0].key().mode(), commands::FULL_KATAKANA);
+  ASSERT_EQ(history.size(), 1);
+  EXPECT_EQ(history[0].type(), commands::Input::SEND_COMMAND);
+  EXPECT_EQ(history[0].command().type(), commands::SessionCommand::TURN_ON_IME);
+  EXPECT_EQ(history[0].command().composition_mode(), commands::FULL_KATAKANA);
 #else   // __APPLE__
   // history is reset, but initializer is not required.
   EXPECT_EQ(history.size(), 0);

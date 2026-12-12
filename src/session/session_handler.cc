@@ -48,6 +48,7 @@
 #include "absl/time/time.h"
 #include "absl/types/span.h"
 #include "base/clock.h"
+#include "base/hash.h"
 #include "base/port.h"
 #include "base/stopwatch.h"
 #include "base/version.h"
@@ -63,6 +64,7 @@
 #include "protocol/config.pb.h"
 #include "protocol/engine_builder.pb.h"
 #include "protocol/user_dictionary_storage.pb.h"
+#include "request/conversion_request.h"
 #include "session/common.h"
 #include "session/keymap.h"
 #include "session/session.h"
@@ -107,6 +109,14 @@ ABSL_FLAG(bool, restricted, false, "Launch server with restricted setting");
 
 namespace mozc {
 namespace {
+
+// A replay may run in a different process. Fingerprint the settings when
+// installed, never the text being edited or individual keystrokes.
+uint64_t ReplaySettings(const config::Config& config,
+                        const commands::Request& request) {
+  return CityFingerprintWithSeed(request.SerializeAsString(),
+                                 CityFingerprint(config.SerializeAsString()));
+}
 
 bool IsApplicationAlive(const session::Session* session) {
 #ifndef MOZC_DISABLE_SESSION_WATCHDOG
@@ -174,6 +184,7 @@ SessionHandler::SessionHandler(std::unique_ptr<EngineInterface> engine)
   table_manager_ = std::make_unique<composer::TableManager>();
   request_ = std::make_shared<commands::Request>();
   config_ = config::ConfigHandler::GetSharedConfig();
+  replay_settings_ = ReplaySettings(*config_, *request_);
   key_map_manager_ = std::make_shared<keymap::KeyMapManager>(*config_);
   // Match upstream policy: desktop reload paths are denied by default.
   if constexpr (port::IsAndroid() || port::IsIos()) {
@@ -244,8 +255,12 @@ void SessionHandler::UpdateSessions(
     config_ = current_config;
   }
 
+  const bool settings_changed = is_config_updated || request;
   if (request) {
     request_ = std::move(request);
+  }
+  if (settings_changed) {
+    replay_settings_ = ReplaySettings(*config_, *request_);
   }
 
   if (is_key_manager_updated) {
@@ -458,13 +473,11 @@ bool SessionHandler::EvalCommand(commands::Command* command) {
       eval_succeeded = DeleteSession(command);
       break;
     case commands::Input::SEND_KEY:
-      eval_succeeded = SendKey(command);
+    case commands::Input::SEND_COMMAND:
+      eval_succeeded = SendInput(command);
       break;
     case commands::Input::TEST_SEND_KEY:
       eval_succeeded = TestSendKey(command);
-      break;
-    case commands::Input::SEND_COMMAND:
-      eval_succeeded = SendCommand(command);
       break;
     case commands::Input::SYNC_DATA:
       eval_succeeded = SyncData(command);
@@ -566,14 +579,34 @@ void SessionHandler::MaybeUpdateConfig(commands::Command* command) {
   // A persistence failure is not a session failure; the key is not replayed.
 }
 
-bool SessionHandler::SendKey(commands::Command* command) {
+bool SessionHandler::SendInput(commands::Command* command) {
   const SessionID id = command->input().id();
   std::unique_ptr<session::Session>* session = session_map_->MutableLookup(id);
   if (session == nullptr || !*session) {
     LOG(WARNING) << "SessionID " << id << " is not available";
     return false;
   }
-  (*session)->SendKey(command);
+  // Check before interpreting the key. A new keymap could turn a harmless
+  // edit into a commit, a history deletion, or a persistent setting change.
+  const bool replay = command->input().has_expected_replay_settings();
+  if (replay &&
+      command->input().expected_replay_settings() != replay_settings_) {
+    return false;
+  }
+  if (command->input().type() == commands::Input::SEND_KEY) {
+    (*session)->SendKey(command);
+  } else {
+    (*session)->SendCommand(command);
+  }
+  auto* output = command->mutable_output();
+  if (replay && output->has_config()) {
+    output->Clear();
+    return false;
+  }
+  output->set_replay_settings(replay_settings_);
+  if (ConversionRequest::IsIncognitoMode(*config_, *request_)) {
+    output->set_private_input(true);
+  }
   MaybeUpdateConfig(command);
   return true;
 }
@@ -608,18 +641,6 @@ bool SessionHandler::TestSendKey(commands::Command* command) {
           may_snapshot_client_context),
       command->mutable_output());
 
-  return true;
-}
-
-bool SessionHandler::SendCommand(commands::Command* command) {
-  const SessionID id = command->input().id();
-  std::unique_ptr<session::Session>* session = session_map_->MutableLookup(id);
-  if (session == nullptr || !*session) {
-    LOG(WARNING) << "SessionID " << id << " is not available";
-    return false;
-  }
-  (*session)->SendCommand(command);
-  MaybeUpdateConfig(command);
   return true;
 }
 

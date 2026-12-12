@@ -365,6 +365,14 @@ struct ClientText {
   }
 };
 
+// A reply from a lost session belongs only to the edit that sent it.
+struct ActiveEdit {
+  uint64_t edit;
+  int32_t revision;
+  BOOL secure;
+  NSRange selection;
+};
+
 // Session::Undo describes the entire last commit in code points relative to
 // its requested caret. Keep the exact inserted span in the client's UTF-16
 // coordinates, since a client may leave the caret at the end instead.
@@ -739,21 +747,13 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   mozcClient_->set_client_capability(capability);
 }
 
-// Mode changes to direct and clean up the status.
-- (void)switchModeToDirect:(id)sender {
-  mode_ = mozc::commands::DIRECT;
-  DLOG(INFO) << "Mode switch: HIRAGANA, KATAKANA, etc. -> DIRECT";
-  KeyEvent keyEvent;
-  Output output;
-  keyEvent.set_special_key(mozc::commands::KeyEvent::OFF);
-  mozcClient_->SendKey(keyEvent, &output);
-  if (output.has_result()) {
-    [self commitText:output.result().value().c_str() client:sender];
+- (ActiveEdit)activeEdit {
+  ActiveEdit edit{editRevision_, contextRevision_, [self isSecureEventInputEnabledForContext],
+                  NSMakeRange(NSNotFound, 0)};
+  if (composedString_.length && !edit.secure && CanSelectedRange(clientBundle_)) {
+    edit.selection = ReadClientRange([self client]);
   }
-  if ([composedString_ length] > 0) {
-    [self updateComposedString:nullptr];
-    [self clearCandidates];
-  }
+  return edit;
 }
 
 - (void)switchMode:(CompositionMode)new_mode client:(id)sender {
@@ -761,13 +761,18 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     return;
   }
 
+  const ActiveEdit edit = [self activeEdit];
   if (new_mode == mozc::commands::DIRECT) {
     // Turn off the IME and commit the composing text.
     DLOG(INFO) << "Mode switch: HIRAGANA, KATAKANA, etc. -> DIRECT";
     KeyEvent keyEvent;
     Output output;
     keyEvent.set_special_key(mozc::commands::KeyEvent::OFF);
-    mozcClient_->SendKey(keyEvent, &output);
+    if (!mozcClient_->SendKey(keyEvent, &output) && output.error_code() == Output::RESTORE_FAILED) {
+      [self finishUnrestoredComposition:sender edit:edit];
+      mode_ = new_mode;
+      return;
+    }
     if (output.has_result()) {
       [self commitText:output.result().value().c_str() client:sender];
     }
@@ -794,7 +799,9 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   command.set_type(mozc::commands::SessionCommand::SWITCH_COMPOSITION_MODE);
   command.set_composition_mode(new_mode);
   Output output;
-  mozcClient_->SendCommand(command, &output);
+  if (!mozcClient_->SendCommand(command, &output) && output.error_code() == Output::RESTORE_FAILED) {
+    [self finishUnrestoredComposition:sender edit:edit];
+  }
   mode_ = new_mode;
 }
 
@@ -991,6 +998,77 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   [self processOutput:&output client:sender replacing:selectedRange];
 }
 
+// A replacement session must not replace an edit it could not reconstruct.
+// Finish the text actually marked by the application, without asking the
+// server to submit or learn the previous composition a second time.
+- (BOOL)finishUnrestoredComposition:(id)sender edit:(ActiveEdit)edit {
+  const auto current = [&] {
+    return edit.edit == editRevision_ && edit.revision == contextRevision_ &&
+           sender == [self client] && edit.secure == [self isSecureEventInputEnabledForContext];
+  };
+  if (!current() || !composedString_.length) return NO;
+  // Use the application's active mark just as on focus loss. Its reported
+  // location can point into the following text after an explicit replacement.
+  // Never copy text from that location into the document.
+  NSString *text = [composedString_.string copy];
+  NSRange replacement = kImplicitReplacement;
+  if (!edit.secure && CanSelectedRange(clientBundle_)) {
+    const NSRange mark = ReadClientRange(sender, true);
+    if (!current()) return NO;
+    if (!mark.length) {
+      // A client may expose only the caret. Prefer a verified range, even
+      // with an internal cursor. Never insert over a new selection.
+      const NSRange caret = ReadClientRange(sender);
+      if (caret.length || !NSEqualRanges(edit.selection, caret)) {
+        text = nil;
+      } else if (caret.location != NSNotFound) {
+        const NSUInteger cursor = cursorPosition_ < 0 ? text.length : cursorPosition_;
+        bool readable = false;
+        for (NSUInteger offset : {cursor, text.length}) {
+          if (caret.location >= offset && caret.location - offset < NSNotFound - text.length &&
+              current()) {
+            const NSRange range = NSMakeRange(caret.location - offset, text.length);
+            const ClientText before{text, range, caret};
+            NSString *actual = before.ReadAtAnchor(sender, current);
+            readable |= actual != nil;
+            if ([actual isEqualToString:text]) {
+              replacement = range;
+              break;
+            }
+          }
+          if (cursor == text.length) break;
+        }
+        if (!current() || !NSEqualRanges(ReadClientRange(sender), caret)) return NO;
+        if (readable && replacement.location == NSNotFound) text = nil;
+      }
+    } else if (mark.length != text.length) {
+      text = nil;
+    }
+  }
+  if (!current()) return NO;
+  if (text && ![self insertString:text result:nullptr client:sender replacing:replacement]) {
+    return NO;
+  }
+  [self clearComposedString];
+  [originalString_ setString:@""];
+  [self resetWritingDirection];
+  [self clearCandidates];
+  [self advanceContextRevision];
+  return text != nil;
+}
+
+- (void)sendEditingCommand:(const SessionCommand &)command
+                   context:(const mozc::commands::Context &)context
+                    client:(id)sender {
+  const ActiveEdit edit = [self activeEdit];
+  Output output;
+  if (mozcClient_->SendCommandWithContext(command, context, &output)) {
+    [self processOutput:&output client:sender];
+  } else if (output.error_code() == Output::RESTORE_FAILED) {
+    [self finishUnrestoredComposition:sender edit:edit];
+  }
+}
+
 - (void)toggleHiraganaKatakana:(id)sender {
   SessionCommand command;
   command.set_type(SessionCommand::TOGGLE_HIRAGANA_KATAKANA);
@@ -1001,10 +1079,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     context.set_input_field_type(mozc::commands::Context::PASSWORD);
   }
   context.set_revision(contextRevision_);
-  Output output;
-  if (mozcClient_->SendCommandWithContext(command, context, &output)) {
-    [self processOutput:&output client:sender];
-  }
+  [self sendEditingCommand:command context:context client:sender];
 }
 
 - (BOOL)canReplaceLastCommit:(id)sender {
@@ -1196,10 +1271,9 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   } else if (command->type() == SessionCommand::UNDO) {
     [self invokeUndo:sender];
   } else {
-    Output output_for_callback;
-    if (mozcClient_->SendCommand(*command, &output_for_callback)) {
-      [self processOutput:&output_for_callback client:sender];
-    }
+    [self sendEditingCommand:*command
+                     context:mozc::commands::Context::default_instance()
+                      client:sender];
   }
 }
 
@@ -1309,10 +1383,14 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   SessionCommand command;
   Output output;
   command.set_type(SessionCommand::SUBMIT);
+  const ActiveEdit edit = [self activeEdit];
   // The converter commits what it would show: while Zenz checks the live
   // text, the checked text, as Enter does. Without an answer, what is shown.
   if (mozcClient_->SendCommand(command, &output) && output.has_result()) {
     [self commitText:output.result().value().c_str() client:sender];
+  } else if (output.error_code() == Output::RESTORE_FAILED) {
+    [self finishUnrestoredComposition:sender edit:edit];
+    return;
   } else {
     [self commitText:[[composedString_ string] UTF8String] client:sender];
   }
@@ -1900,7 +1978,21 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
   context.set_revision(contextRevision_);
 
-  if (!mozcClient_->SendKeyWithContext(keyEvent, context, &output)) {
+  const ActiveEdit edit = [self activeEdit];
+  bool sent = mozcClient_->SendKeyWithContext(keyEvent, context, &output);
+  if (!sent && output.error_code() == Output::RESTORE_FAILED) {
+    // The previous composition is no longer editable. Only a fresh
+    // character can begin a new one. Never repeat an editing action.
+    if (![self finishUnrestoredComposition:sender edit:edit] ||
+        !keyEvent.has_key_code() || keyEvent.has_special_key() ||
+        ([event modifierFlags] & (NSEventModifierFlagControl | NSEventModifierFlagCommand))) {
+      return YES;
+    }
+    context.set_revision(contextRevision_);
+    output.Clear();
+    sent = mozcClient_->SendKeyWithContext(keyEvent, context, &output);
+  }
+  if (!sent) {
     if ([event type] == NSEventTypeKeyDown) {
       [self advanceContextRevision];
     }
