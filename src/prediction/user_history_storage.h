@@ -175,8 +175,9 @@ class UserHistoryStorage {
   // Non-blocking version of Load.
   void AsyncLoad();
 
-  // Waits until the syncer finishes.
-  void Wait() const;
+  // Waits for the active task and completes any save requested after its
+  // snapshot. Returns false if that save failed.
+  bool Wait() const;
 
   // Clears the storage and internal data.
   // This method is blocking.
@@ -185,12 +186,12 @@ class UserHistoryStorage {
   // Returns true if the syncer is running.
   bool IsSyncerRunning() const;
 
-  // Returns true if the syncer is in the critical section.
-  // The Syncer handles both file IO and memory IO. The latter memory IO is the
-  // actual critical section, where exclusive operation is necessary. If a
-  // thread is inside the critical section, all other methods are blocked. This
-  // method allows to prevent unintentional blocking.
-  bool IsSyncerInCriticalSection() const;
+  // An asynchronous load replaces the in-memory history.
+  bool IsLoading() const { return loading_.load(); }
+
+  // Keep each learning update together when Save takes its snapshot.
+  // Returns an empty lock during a load, when entries would be overwritten.
+  UniqueLock AcquireLearningLock() const;
 
   // Returns a unique lock object for RAII-based locking.
   // Example:
@@ -208,7 +209,7 @@ class UserHistoryStorage {
   bool Load();
 
   // Saves the user history to the local disk. This method is blocking.
-  bool Save();
+  bool Save() const;
 
   // Iterates the all entries in LRU order.
   // `func` is the callback. When `func` returns false, stops the iteration.
@@ -302,9 +303,13 @@ class UserHistoryStorage {
   // Sets true if the internal data must be synced.
   mutable std::atomic<bool> needs_sync_ = false;
 
+  // A change alone must not force a write before an explicit reload.
+  mutable std::atomic<bool> save_requested_ = false;
+
   // Sets true to cancel the syncer threads.
   std::atomic<bool> canceled_ = false;
 
+  std::atomic<bool> loading_ = false;
   mutable TaskManager task_manager_;
 
   mutable RecursiveMutex mutex_;
