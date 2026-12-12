@@ -217,10 +217,11 @@
 
 /** Switches to a new mode and sync the current mode with the converter.
  *
+ * @return NO if a newer edit or input session superseded this change.
  * @param new_mode The protobuf enum of the new input mode.
  * @param sender The sender of this request.
  */
-- (void)switchMode:(mozc::commands::CompositionMode)new_mode client:(id)sender;
+- (BOOL)switchMode:(mozc::commands::CompositionMode)new_mode client:(id)sender;
 
 /** Switches the mode icon in the task bar according to |mode_|. */
 - (void)switchDisplayMode;
