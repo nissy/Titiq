@@ -779,7 +779,8 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   if (result->cursor_offset() != 0) {
     // A bracket pair, for example, can put the caret between the brackets.
     const NSRange selection = ReadClientRange(sender);
-    const NSUInteger requested = range.location + CodePointOffsetToUtf16Offset(text, before);
+    const NSUInteger requested =
+        range.location + CodePointOffsetToUtf16Offset(text, static_cast<uint32_t>(before));
     if (!current() || selection.length != 0 ||
         (selection.location != requested && selection.location != caret)) {
       return current();
