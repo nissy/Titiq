@@ -29,6 +29,10 @@
 
 #include <TargetConditionals.h>
 
+#include <cerrno>
+#include <cstdint>
+#include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -52,6 +56,24 @@ TEST(MacUtil, GetOSVersion) {
 }
 
 #if TARGET_OS_OSX
+TEST(MacUtil, LaunchdJobCanBeStartingBeforeItHasAPid) {
+  using Start = MacUtil::LaunchdStart;
+  EXPECT_EQ(Start::FromJob(0, std::nullopt).status, Start::kPending);
+  EXPECT_EQ(Start::FromJob(EALREADY, std::nullopt).status, Start::kPending);
+  EXPECT_EQ(Start::FromJob(EINPROGRESS, std::nullopt).status, Start::kPending);
+  EXPECT_EQ(Start::FromJob(ESRCH, std::nullopt).status, Start::kFailed);
+  EXPECT_EQ(Start::FromJob(EPERM, std::nullopt).status, Start::kFailed);
+
+  // A concurrent launcher may have started the process already.
+  const auto running = Start::FromJob(EALREADY, 42);
+  EXPECT_EQ(running.status, Start::kRunning);
+  EXPECT_EQ(running.pid, 42);
+  EXPECT_EQ(Start::FromJob(0, 0).status, Start::kFailed);
+  EXPECT_EQ(Start::FromJob(0, -1).status, Start::kFailed);
+  EXPECT_EQ(Start::FromJob(0, std::numeric_limits<int64_t>::max()).status,
+            Start::kFailed);
+}
+
 TEST(MacUtil, IsSuppressSuggestionWindow) {
   EXPECT_FALSE(MacUtil::IsSuppressSuggestionWindow("", ""));
   EXPECT_FALSE(MacUtil::IsSuppressSuggestionWindow("", "Test"));

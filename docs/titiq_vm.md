@@ -118,7 +118,7 @@ default one with `-vm` appended), then in a throwaway VM
 2. answers macOS's confirmation "“Titiq”が“Titiq”を有効にすることを
    許可しますか?" (a sheet of System Settings) with 許可. The script clicks
    only when the sheet's question is exactly this one and its buttons are
-   許可しない and 許可; any other sheet fails the run with a screenshot. It
+   許可しない and 許可. Any other sheet fails the run. The script
    does this only in the throwaway VM, never in the golden VM or on the Mac
    that runs it;
 3. opens a plain-text file in TextEdit, selects Hiragana (Titiq) with
@@ -135,10 +135,21 @@ default one with `-vm` appended), then in a throwaway VM
 The VM is never restarted and nobody logs out: the installer must work
 without a new login session, after a fresh install and after an upgrade.
 
-Results go to `tools/titiq_vm/out/<time>/` (git-ignored): `result.txt`,
-screenshots of each step, the installer log, the input sources, and on a
-failure the Titiq processes, logs, signature and system log. A run takes
-about 80 seconds after the build.
+Results in `tools/titiq_vm/out/<time>/` (git-ignored) include `result.txt`,
+screenshots of the fixed example, the installer log and the input sources.
+The guest compares every byte of the saved document locally, including
+any trailing newline. It does not copy the document or include its contents
+in failure messages. An unexpected confirmation sheet fails the check
+without capturing its text or taking a screenshot of the sheet.
+
+`processes.txt` records the Titiq and TitiqConverter PIDs after postinstall,
+before typing, and on failure. A `pgrep` status of 1 means no process matched.
+For the converter's GUI LaunchAgent, the file records the launch state, PID,
+run count and last exit code or signal when available. A nonzero
+`launchctl print` status means the service could not be queried. The script
+does not export process arguments, the launchd dump, application logs or the
+system log. On failure it also checks the app signature in `codesign.txt`.
+A run takes about 80 seconds after the build.
 
 ## Run tests that open windows
 

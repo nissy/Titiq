@@ -38,6 +38,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/functional/function_ref.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
 #include "base/run_level.h"
@@ -82,6 +83,11 @@ class ServerLauncher : public ServerLauncherInterface {
   }
 
  private:
+  friend class ClientTestPeer;
+  static bool WaitForPendingConverter(
+      const ClientInterface& client,
+      absl::FunctionRef<void(absl::Duration)> wait);
+
   bool suppress_error_dialog_;
 };
 
@@ -147,6 +153,7 @@ class Client : public ClientInterface {
 
   bool NoOperation() override;
   bool PingServer() const override;
+  bool PingServerUntil(absl::Time deadline) const override;
 
   void Reset() override;
 
