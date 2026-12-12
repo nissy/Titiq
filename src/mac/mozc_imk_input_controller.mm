@@ -976,8 +976,15 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
   // insertText consumes the old mark. Retire it before the call so a
   // nested commit cannot submit it twice or carry it to another field.
+  // Direct insertions have no follow-up presentation. A normal response
+  // has already withdrawn its old candidates in applyEdit.
+  if (rendererCommand_.has_output()) {
+    [self clearCandidates];
+    if (!current()) return NO;
+  }
   const uint64_t presentation = candidateRevision_;
   [self clearComposedString];
+  [self resetWritingDirection];
   const auto previous = std::exchange(insertingEdit_, edit);
   @try {
     [sender insertText:text replacementRange:replacement];
@@ -1129,13 +1136,15 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
                                 current);
   }
   if (!current()) return NO;
-  if (target.text &&
-      ![self insertString:target.text result:nullptr client:sender replacing:target.replacement]) {
-    return NO;
+  if (target.text) {
+    if (![self insertString:target.text result:nullptr client:sender replacing:target.replacement]) {
+      return NO;
+    }
+  } else {
+    [self clearComposedString];
+    [self resetWritingDirection];
+    [self clearCandidates];
   }
-  [self clearComposedString];
-  [self resetWritingDirection];
-  [self clearCandidates];
   [self advanceContextRevision];
   return target.text != nil;
 }
@@ -1285,7 +1294,6 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   // insertion replaces the old selection; the rest belongs at the new caret.
   if (output.has_result() &&
       (replacement.location == NSNotFound || !output.result().value().empty())) {
-    if (!HasPreeditText(output.preedit())) [self resetWritingDirection];
     if (![self commitResult:output.result() client:sender replacing:replacement]) return NO;
     replacement = kImplicitReplacement;
   }

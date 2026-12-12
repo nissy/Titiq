@@ -1790,6 +1790,41 @@ TEST_F(MozcImkInputControllerTest, NewPreeditDuringCommitSurvivesTheOldResponse)
   }
 }
 
+TEST_F(MozcImkInputControllerTest, DirectInsertRetiresThePreviousMarkAndLayout) {
+  for (bool from_renderer : {false, true}) {
+    SCOPED_TRACE(from_renderer);
+    SetDocument(@"", NSMakeRange(0, 0));
+    SetCandidatePosition(mock_client_, 50);
+    mock_client_.expectedAttributes = @{
+      @"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(50, 718)],
+      IMKTextOrientationName : @(NO),
+    };
+    auto reading = PreeditOutput("にほん", 3);
+    *reading.mutable_candidate_window() = FocusedCandidate("日本").candidate_window();
+    [controller_ processOutput:&reading client:mock_client_];
+    RunCandidateUpdates();
+    ASSERT_TRUE(controller_.rendererCommand.application_info()
+                    .composition_target()
+                    .vertical_writing());
+    if (from_renderer) {
+      commands::Output commit;
+      commit.mutable_result()->set_type(commands::Result::STRING);
+      commit.mutable_result()->set_value("日本");
+      [controller_ outputResult:commit];
+    } else {
+      [controller_ commitText:"日本" client:mock_client_];
+    }
+    RunCandidateUpdates();
+    EXPECT_TRUE([mock_client_.document isEqualToString:@"日本"]);
+    EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+    EXPECT_FALSE(controller_.rendererCommand.has_output());
+    EXPECT_FALSE(mock_renderer_->CalledCommand().visible());
+    EXPECT_FALSE(controller_.rendererCommand.application_info()
+                     .composition_target()
+                     .has_vertical_writing());
+  }
+}
+
 TEST_F(MozcImkInputControllerTest, CommitOnlyFinishesTheEditThatRequestedIt) {
   enum Route { kReturnKey, kSubmit, kUseDisplayedText, kSwitchToDirect };
   SetCandidatePosition(mock_client_, 50);
