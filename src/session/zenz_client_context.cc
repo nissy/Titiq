@@ -9,11 +9,13 @@ namespace session {
 absl::string_view GetZenzPrecedingText(
     const commands::Context& context,
     const absl::string_view committed_before) {
-  const absl::string_view client_text =
-      context.has_zenz_preceding_text()
-          ? absl::string_view(context.zenz_preceding_text())
-          : absl::string_view(context.preceding_text());
-  return client_text.empty() ? committed_before : client_text;
+  if (context.has_zenz_preceding_text()) {
+    return context.zenz_preceding_text();
+  }
+  if (context.has_preceding_text()) {
+    return context.preceding_text();
+  }
+  return committed_before;
 }
 
 }  // namespace session

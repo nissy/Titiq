@@ -7,21 +7,24 @@
 namespace mozc {
 namespace session {
 
-// The text before the cursor that Zenz is given.
+// The text before the cursor that Zenz is given. Live conversion, Space and
+// reconversion all decide it here.
 //
-// The client's text comes first: Context::zenz_preceding_text when it is
-// present, otherwise the generic Context::preceding_text. Presence, rather
-// than non-emptiness, decides which one is used, so an explicitly empty
-// zenz_preceding_text suppresses the generic text. This represents either a
-// client-observed structural boundary or a deliberate decision not to expose
-// platform text to Zenz.
+// When the application answered, its text is used: Context::zenz_preceding_text
+// when present, otherwise Context::preceding_text. Presence, not
+// non-emptiness, decides: an answer that there is nothing before the cursor
+// (the client sends both empty, as at the start of a text) gives Zenz nothing,
+// and the text committed somewhere else is not put in its place.
 //
-// When the client reports no text, |committed_before|, the text the converter
-// keeps as committed just before, is used. Many applications do not tell an
-// input method what precedes the cursor, or say that nothing does. Mozc then
-// still converts with what it committed itself, and without this Zenz would
-// read the same reading as the start of a text: after a committed 彼,
-// はいしゃです is は医者です for Mozc but 歯医者です for Zenz.
+// When the application could not answer (no cursor position, nothing read, an
+// exception, or an application the client does not ask), the client sends
+// neither, and |committed_before|, what the converter keeps as committed just
+// before, is used: after a committed 彼, はいしゃです is は医者です for Mozc,
+// and Zenz should read the same. The converter keeps that text only while it
+// is still right before the cursor: the client changes Context::revision when
+// the input field changes or a key goes to the application (a cursor key, a
+// deletion), and the converter then forgets it (EngineConverter::
+// OnStartComposition).
 absl::string_view GetZenzPrecedingText(const commands::Context& context,
                                        absl::string_view committed_before);
 

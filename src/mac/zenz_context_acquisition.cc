@@ -6,9 +6,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "base/util.h"
 
@@ -29,23 +29,28 @@ size_t GetNativeUtf16Budget(uint32_t requested_characters) {
 
 }  // namespace
 
-std::optional<ZenzContextNativeRange> GetZenzPrecedingNativeRange(
-    size_t document_length, size_t selection_location, size_t selection_length,
-    uint32_t preceding_length) {
-  if (selection_location > document_length ||
-      selection_length > document_length - selection_location) {
-    return std::nullopt;
+size_t GetPrecedingReadUtf16Units(const uint32_t zenz_characters) {
+  if (zenz_characters == 0) {
+    return kMozcPrecedingUtf16Units;
   }
-  if (preceding_length == 0) {
-    return ZenzContextNativeRange{.location = selection_location, .length = 0};
-  }
+  return std::max(kMozcPrecedingUtf16Units,
+                  GetNativeUtf16Budget(zenz_characters));
+}
 
-  const size_t native_budget = GetNativeUtf16Budget(preceding_length);
-  const size_t native_length = std::min(selection_location, native_budget);
-  return ZenzContextNativeRange{
-      .location = selection_location - native_length,
-      .length = native_length,
-  };
+std::vector<ZenzContextNativeRange> PlanPrecedingReads(
+    const size_t selection_location, const size_t units) {
+  std::vector<ZenzContextNativeRange> reads;
+  if (selection_location == 0 || units == 0) {
+    return reads;
+  }
+  const size_t first = std::min(selection_location, units);
+  reads.push_back({.location = selection_location - first, .length = first});
+  if (first > kWebViewPrecedingUtf16Units) {
+    reads.push_back(
+        {.location = selection_location - kWebViewPrecedingUtf16Units,
+         .length = kWebViewPrecedingUtf16Units});
+  }
+  return reads;
 }
 
 std::string TakeTrailingZenzContextCharacters(

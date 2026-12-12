@@ -3,82 +3,63 @@
 
 #include "mac/zenz_context_acquisition.h"
 
-#include <optional>
+#include <utility>
+#include <vector>
 
 #include "testing/gunit.h"
 
 namespace mozc::mac {
 namespace {
 
-TEST(ZenzContextAcquisitionTest, ZeroRequestProducesEmptyNativeRange) {
-  const std::optional<ZenzContextNativeRange> range =
-      GetZenzPrecedingNativeRange(100, 50, 0, 0);
+// The rows of the read plan: cursor position x units -> ranges read in order.
+struct PlanRow {
+  size_t location;
+  size_t units;
+  std::vector<std::pair<size_t, size_t>> reads;  // {location, length}
+};
 
-  ASSERT_TRUE(range.has_value());
-  EXPECT_EQ(range->location, 50);
-  EXPECT_EQ(range->length, 0);
+std::vector<std::pair<size_t, size_t>> Plan(size_t location, size_t units) {
+  std::vector<std::pair<size_t, size_t>> out;
+  for (const ZenzContextNativeRange& r : PlanPrecedingReads(location, units)) {
+    out.emplace_back(r.location, r.length);
+  }
+  return out;
 }
 
-TEST(ZenzContextAcquisitionTest, UsesUtf16Budget) {
-  const std::optional<ZenzContextNativeRange> range =
-      GetZenzPrecedingNativeRange(100, 50, 0, 24);
-
-  ASSERT_TRUE(range.has_value());
-  EXPECT_EQ(range->location, 1);
-  EXPECT_EQ(range->length, 49);
+TEST(ZenzContextAcquisitionTest, PlansReadsFromTheCursorOnly) {
+  const PlanRow rows[] = {
+      // At position 0 the application says there is nothing before.
+      {0, 49, {}},
+      // Fewer units than asked at the start of the text.
+      {10, 49, {{0, 10}}},
+      // The usual read: 24 characters for Zenz.
+      {2679, 49, {{2630, 49}}},
+      // Mozc's own 20 units when Zenz asks for nothing.
+      {30, 20, {{10, 20}}},
+      // Exactly the web-view limit: one read.
+      {500, 100, {{400, 100}}},
+      // Longer than a web view keeps: read again with 100 units.
+      {500, 257, {{243, 257}, {400, 100}}},
+      {150, 257, {{0, 150}, {50, 100}}},
+      // Short text before the cursor needs no second read.
+      {80, 257, {{0, 80}}},
+      {100, 257, {{0, 100}}},
+  };
+  for (const PlanRow& row : rows) {
+    EXPECT_EQ(Plan(row.location, row.units), row.reads)
+        << "location=" << row.location << " units=" << row.units;
+  }
 }
 
-TEST(ZenzContextAcquisitionTest, ExcludesSelectedText) {
-  const std::optional<ZenzContextNativeRange> range =
-      GetZenzPrecedingNativeRange(30, 10, 4, 3);
-
-  ASSERT_TRUE(range.has_value());
-  EXPECT_EQ(range->location, 3);
-  EXPECT_EQ(range->length, 7);
-}
-
-TEST(ZenzContextAcquisitionTest, ClampsNativeRangeAtDocumentStart) {
-  const std::optional<ZenzContextNativeRange> range =
-      GetZenzPrecedingNativeRange(10, 3, 2, 24);
-
-  ASSERT_TRUE(range.has_value());
-  EXPECT_EQ(range->location, 0);
-  EXPECT_EQ(range->length, 3);
-}
-
-TEST(ZenzContextAcquisitionTest, RequestedBoundaryProducesEmptyNativeRange) {
-  const std::optional<ZenzContextNativeRange> range =
-      GetZenzPrecedingNativeRange(5, 0, 5, 1);
-
-  ASSERT_TRUE(range.has_value());
-  EXPECT_EQ(range->location, 0);
-  EXPECT_EQ(range->length, 0);
-}
-
-TEST(ZenzContextAcquisitionTest, RejectsInvalidSelectionLocation) {
-  EXPECT_FALSE(GetZenzPrecedingNativeRange(10, 11, 0, 1).has_value());
-}
-
-TEST(ZenzContextAcquisitionTest, RejectsSelectionPastDocumentEnd) {
-  EXPECT_FALSE(GetZenzPrecedingNativeRange(10, 8, 3, 1).has_value());
-}
-
-TEST(ZenzContextAcquisitionTest, DefensivelyClampsServerRequestLength) {
-  const std::optional<ZenzContextNativeRange> range =
-      GetZenzPrecedingNativeRange(1000, 500, 0, 4096);
-
-  ASSERT_TRUE(range.has_value());
-  EXPECT_EQ(range->location, 243);
-  EXPECT_EQ(range->length, 257);
-}
-
-TEST(ZenzContextAcquisitionTest, AddsOneUtf16UnitOfEdgePadding) {
-  const std::optional<ZenzContextNativeRange> range =
-      GetZenzPrecedingNativeRange(100, 50, 0, 1);
-
-  ASSERT_TRUE(range.has_value());
-  EXPECT_EQ(range->location, 47);
-  EXPECT_EQ(range->length, 3);
+TEST(ZenzContextAcquisitionTest, ReadUnitsCoverMozcAndZenz) {
+  // Mozc alone.
+  EXPECT_EQ(GetPrecedingReadUtf16Units(0), 20u);
+  // Each character may take two UTF-16 units, plus one unit of padding.
+  EXPECT_EQ(GetPrecedingReadUtf16Units(1), 20u);
+  EXPECT_EQ(GetPrecedingReadUtf16Units(24), 49u);
+  EXPECT_EQ(GetPrecedingReadUtf16Units(128), 257u);
+  // The server request is clamped.
+  EXPECT_EQ(GetPrecedingReadUtf16Units(4096), 257u);
 }
 
 TEST(ZenzContextAcquisitionTest, TakesTrailingUnicodeCharacters) {

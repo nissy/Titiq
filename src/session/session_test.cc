@@ -23150,6 +23150,8 @@ TEST_F(SessionTest, SelectedDateNextKeyCommitPreservesParticleContext) {
         } else if (next_context_mode == 2) {
           command.mutable_input()->mutable_context()->set_preceding_text(
               "前文。");
+          command.mutable_input()->mutable_context()->set_zenz_preceding_text(
+              "前文。");
           command.mutable_input()->mutable_context()->set_revision(42);
         }
         ASSERT_TRUE(session.SendKey(&command));
@@ -23196,6 +23198,8 @@ TEST_F(SessionTest, SelectedDateNextKeyCommitPreservesParticleContext) {
                   next_context_mode == 1 ? selected_date : "<unset>");
         if (next_context_mode == 2) {
           EXPECT_FALSE(left.has_revision());
+          // Zenz reads the text just committed too, not the stale snapshot.
+          EXPECT_FALSE(left.has_zenz_preceding_text());
         }
         // Boundary tuning may group the leading particle with the next
         // content word.  Both splits preserve the selected date and
