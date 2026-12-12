@@ -51,6 +51,7 @@
 #include "protocol/config.pb.h"
 #include "session/ime_context.h"
 #include "session/keymap.h"
+#include "session/live_conversion_presentation.h"
 #include "session/zenz_context_assembler.h"
 #include "session/zenz_live_corrector.h"
 #include "session/zenz_reading_correction.h"
@@ -353,46 +354,17 @@ class Session {
   // the Mozc baseline for Zenz validation/fallback; this state exists only so
   // pending preedit output extends what the user actually saw rather than
   // leaking the hidden Mozc surface.
-  struct StablePresentationSpan {
-    std::string key;
-    std::string raw_preedit;
-    std::string value;
-    commands::Preedit::Segment preedit_segment;
-  };
-
-  struct PendingLiveConversionPresentation {
-    std::string key;
-    std::string raw_preedit;
-    std::string value;
-    commands::Preedit preedit_output;
-
-    // Leading reading/value spans whose correspondence was already proven by
-    // the Mozc result that existed when this presentation was visible.  These
-    // spans may survive a later converter re-segmentation as long as their
-    // reading still matches the current composition at the same position.
-    std::vector<StablePresentationSpan> stable_spans;
-  };
+  using StablePresentationSpan = live_conversion::StableSpan;
+  using PendingLiveConversionPresentation = live_conversion::Presentation;
   std::optional<PendingLiveConversionPresentation>
       pending_live_conversion_presentation_;
 
-  // Live conversion's new text waits for Zenz's check before it is shown;
-  // until then the display before it stays (typed keys still show at once).
-  // Set while that check runs.
+  // The screen includes an unfinished suffix. Only whole visible segments
+  // may be carried into the next edit, whether checking or after deletion.
   struct HeldLiveConversionDisplay {
-    // What stays on the screen.
     commands::Preedit preedit;
     absl::Time since;
-    // What that display was built from, put back when the check is dropped
-    // before its text is shown.
-    std::optional<PendingLiveConversionPresentation> presentation;
-    std::string key;
-    std::string raw_preedit;
-    std::string value;
-    commands::Preedit preedit_output;
-    // Held by Backspace or Delete: nothing is converted or checked again
-    // while the reading is cut.  Typing goes on from the display; another
-    // operation lets it go (see ReleaseUncheckedLiveDisplay()).
-    bool deleting = false;
+    std::optional<PendingLiveConversionPresentation> prefix;
   };
   std::optional<HeldLiveConversionDisplay> held_live_conversion_display_;
   // The check's end that SettleZenzCheck() dropped, for an operation that
@@ -649,10 +621,10 @@ class Session {
 
   // Commits without EngineConverter.
   void CommitCompositionDirectly(commands::Command* command);
-  std::pair<std::string, std::string>
-  GetDirectCommitStringsWithDirectCommitSuffixFallback(
-      const composer::Composer& composer_before_insert,
-      const commands::KeyEvent& key) const;
+  bool InsertAndCommitDirectly(commands::Command* command);
+  void CommitReadingWithPunctuation(const composer::Composer& before,
+                                    bool committed_before_insert,
+                                    commands::Command* command);
   void CommitSourceTextDirectly(commands::Command* command);
   void CommitRawTextDirectly(commands::Command* command);
   void CommitStringDirectly(absl::string_view key, absl::string_view preedit,
@@ -687,14 +659,15 @@ class Session {
   void AdoptCandidateOwner(ImeContext* owner);
   bool SelectCandidateInternal(mozc::commands::Command* command);
 
-  // While typing, keep the previous suggestions for pending romaji.
-  bool MaybeStartLiveConversionWhileTyping(
-      mozc::commands::Command* command,
-      PassiveSuggestionSnapshot* held_suggestion);
-  // After Backspace or Delete, keep the words whose reading is left and
-  // show the rest as kana without starting a check.
-  bool MaybeStartLiveConversion(mozc::commands::Command* command,
-                                bool deleting = false);
+  // The composer edits the reading between these two steps. A deletion
+  // keeps the surviving words without scheduling another correction.
+  enum class ReadingEdit { kInsert, kDelete };
+  void PrepareReadingEdit(ReadingEdit edit);
+  void OutputEditedReading(commands::Command* command, ReadingEdit edit,
+                           PassiveSuggestionSnapshot* held_suggestion = nullptr);
+  bool MaybeStartLiveConversion(
+      commands::Command* command, ReadingEdit edit = ReadingEdit::kInsert,
+      PassiveSuggestionSnapshot* held_suggestion = nullptr);
   // When Zenz checks the new text, the display on the screen stays until the
   // check ends: the converted words before it and the kana typed since.
   bool StartLiveConversion(mozc::commands::Command* command,
@@ -708,14 +681,7 @@ class Session {
   // After deletion or cancellation of an obsolete check, edit and commit
   // the held display. Navigation can start a fresh check on the new ranking.
   void ReleaseUncheckedLiveDisplay(bool check);
-  // What is on the screen, for Backspace, Delete and typing: the display held
-  // for deletion, or what CaptureShownLiveConversionPresentationForEditing()
-  // gives.  The held display is put back first.
-  std::optional<PendingLiveConversionPresentation>
-  TakeShownLiveConversionPresentationForEditing(bool without_zenz);
-  // The held display stays: what it was built from becomes the live
-  // conversion's again.
-  void RestoreHeldLiveConversionDisplay();
+  void ClearLiveConversionText();
   // The spans of `value` made by `segments` (a conversion's words), as far as
   // their readings are the reading typed now.
   std::vector<StablePresentationSpan> StablePresentationSpansOf(
@@ -784,10 +750,11 @@ class Session {
   // composition), consuming the command.
   bool OutputShownLiveConversion(mozc::commands::Command* command);
   void ClearLiveConversionState();
+  void InsertKeyAndClearUndo(const commands::KeyEvent& key);
+  bool InsertReadingCharacter(commands::Command* command);
   enum class DeleteDirection { kForward, kBackward };
   bool DeleteReadingCharacter(commands::Command* command,
                               DeleteDirection direction);
-  void CancelLiveConversionForEditing();
   // Starts prediction candidate selection from a live-conversion-backed
   // CONVERSION state.  Other conversion keys keep following their existing
   // keymap-defined conversion path, while Tab-style prediction keys focus
@@ -797,9 +764,9 @@ class Session {
   // it for the ordinary conversion of the same reading, segment by segment.
   bool LeavePredictionForSegments(mozc::commands::Command* command,
                                   bool focus_last);
-  bool ShouldHoldSuggestionsForKey(const commands::KeyEvent& key) const;
-  // An unresolved Roman suffix can keep only the last visible suggestion.
-  PassiveSuggestionSnapshot CaptureVisiblePassiveSuggestionSnapshot() const;
+  // nullopt refreshes predictions. An empty snapshot keeps the list hidden.
+  std::optional<PassiveSuggestionSnapshot> SuggestionsToHoldForKey(
+      const commands::KeyEvent& key) const;
   bool AttachPassiveSuggestionSnapshot(
       const mozc::commands::Input& input,
       PassiveSuggestionSnapshot* snapshot,
@@ -812,6 +779,7 @@ class Session {
   bool AttachCachedLiveConversionSuggestionCandidateWindow(
       mozc::commands::Output* output);
   bool MaybeCommitLivePunctuation(commands::Command* command);
+  live_conversion::ConversionView LiveConversionBaseline() const;
   bool OutputPendingLiveConversion(
       mozc::commands::Command* command,
       PendingLiveConversionPresentation* stable_presentation = nullptr) const;
@@ -824,8 +792,7 @@ class Session {
   CapturePendingLiveConversionPresentationForContinuedInput() const;
   // The same for Backspace and Delete, also when Mozc's own text is shown.
   std::optional<PendingLiveConversionPresentation>
-  CaptureShownLiveConversionPresentationForEditing(
-      bool without_zenz = false) const;
+  CaptureShownLiveConversionPresentationForEditing() const;
 
   // zenz live correction.
   bool MaybeScheduleZenzLiveCorrection(mozc::commands::Command* command);
@@ -1019,6 +986,7 @@ class Session {
                               bool toggle_hiragana_katakana);
   // Plain Backspace on a conversion: cuts the last character of the reading.
   bool BackspaceInConversion(commands::Command* command);
+  bool TryCandidateShortcut(commands::Command* command);
   bool CanContinueConversion(const commands::Input& input) const;
   void ResumeConversionForTyping();
   // With live conversion: the conversion shown becomes the live text, to be

@@ -26,6 +26,8 @@ for the named tests. The two tests marked Mac are in
 | E | Type after Space, then Enter | Keep · Live on keeps the choice editable and commits the whole text once. Live off commits the conversion as typing resumes. | `TypingAfterConversionByState`, `EarlierChoiceRemainsEditableAfterTyping` |
 | E | Shift+←/→, type, Backspace, retype | Keep · In live mode preserve untouched choices and boundaries. Editing into a segment releases its boundary. | `KeepResizedSegmentWhenTyping`, `LiveMinimumDoesNotDelayResumingEditedSegments`, `EditingInsideResizedSegmentReleasesBoundary` |
 | D / E | Backspace | Current · Delete from the end of the reading. Live on preserves unaffected text. Live off shows the reading. | `LiveDisplayHeldForDeletionByOperationTable`, `BackspaceInConversion` |
+| D · Deletion leaves only kana | Type the deleted kana again | Keep · When conversion failed or the reading became too short, keep the kana until a fresh result arrives. | `RetypingAfterDeletionKeepsTheReadingWhileChecking` |
+| D · A correction is visible | Type a kana, then type again or press Backspace before the reply | Keep · Extend the displayed correction or remove the new kana. Ignore the cancelled reply. | `EditAgainWhileCheckingAfterVisibleCorrection`, `ActualLiveOldZenzCallbackAfterContinuedTyping` |
 | D · After Backspace or while checking | Type a direct-commit punctuation mark | Keep · Commit all visible text, including the trailing kana, then the punctuation. | `LiveDisplayHeldForDeletionByOperationTable`, LiveEditor `punctuation_after_live_deletion` |
 | D · Pending roman input | Type a direct-commit punctuation mark | Keep · Let the input table finish the pending syllable. Preserve the last letter of an already converted word. | `DirectPeriodWhileLiveCheckIsPending`, `DirectPeriodKeepsFinalNInsideConvertedWord`, `MiddleDotReplacesPendingZAfterChoice` |
 | B–F · Candidate list | Click a row | Keep · Select the displayed row or commit a passive suggestion. Ignore a missing or replaced row without changing the selection, learning or undo. | `UnknownCandidateIdDoesNotCommitFocusedRow`, `SubmitCandidateChecksCategoryAndText`, [Mac interaction tests](../src/renderer/mac/mac_candidate_interaction_test.cc) |
@@ -133,10 +135,28 @@ Start in [session.cc](../src/session/session.cc).
   `SendKeyCompositionState` handles B/C. In D–F, `ResolveConversionBinding`
   resolves the binding before waiting for a live correction. `SendKeyConversionState` calls
   `ConversionBinding::LiveAction` on the live text after the wait.
-- **Editing.** `InsertCharacter` tries a candidate shortcut before
-  `CanContinueConversion`. The composer owns the reading and cursor.
-  [EngineConverter](../src/engine/engine_converter.cc) records choices and
-  boundaries in `RememberLiveEdit` and reapplies them in `RestoreLiveEdits`.
+- **Typing.** `InsertCharacter` gives `TryCandidateShortcut` the first
+  chance to use a number in a conversion list. `CanContinueConversion`
+  decides whether to resume the choice. Shifted letters can start a new
+  word. Direct punctuation commits the visible spelling with its suffix.
+  See `TabAndNumberInConversionList` and `TypingAfterConversionByState`.
+- **Editing.** `InsertReadingCharacter` and `DeleteReadingCharacter`
+  call `PrepareReadingEdit` before changing the reading. It takes the
+  prefix the client saw and cancels the old check. `OutputEditedReading`
+  starts a new conversion or shows the reading and drops the old prefix.
+  With live conversion off, a completed conversion commits before the
+  next word. [EngineConverter](../src/engine/engine_converter.cc) owns
+  manual choices and boundaries in `RememberLiveEdit` and `RestoreLiveEdits`.
+- **Waiting for a reply.** `StartLiveConversion` retains the preedit for
+  redraw and the whole segments that can be reused on the next edit.
+  [ResolvePendingPrefix](../src/session/live_conversion_presentation.cc)
+  first tries the visible text, then its proven segments. It can recover
+  boundaries from the converter only when none survive. A query, raw input
+  and spelling can have different lengths, and typing a vowel can replace
+  a trailing consonant. [Boundary tests](../src/session/live_conversion_presentation_test.cc)
+  cover this distinction and the annotations. The session still owns the
+  cursor, the transient suffix and when to start a check. Deletion holds
+  the display without starting one.
 - **Clicks.** `ResolveCandidateOwner` checks the list, ID and displayed text
   before either selection or submission. The converter resolves IDs within
   its own list. Only a successful click can replace the live conversion.

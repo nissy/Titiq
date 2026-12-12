@@ -193,6 +193,17 @@ mozc_cc_library(
 )
 
 mozc_cc_library(
+    name = "live_conversion_presentation",
+    srcs = ["live_conversion_presentation.cc"],
+    hdrs = ["live_conversion_presentation.h"],
+    deps = [
+        "//base:util",
+        "//protocol:commands_cc_proto",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_library(
     name = "session",
     srcs = [
         "session.cc",
@@ -217,6 +228,7 @@ mozc_cc_library(
         ":ime_context",
         ":key_event_transformer",
         ":keymap",
+        ":live_conversion_presentation",
         ":vertical_writing_key_transform",
         ":zenz_client_context",
         ":zenz_confidence_gate",
@@ -401,6 +413,18 @@ mozc_cc_test(
     srcs = ["zenz_context_selector_test.cc"],
     deps = [
         ":zenz_context_selector",
+        "//testing:gunit_main",
+    ],
+)
+
+mozc_cc_test(
+    name = "live_conversion_presentation_test",
+    size = "small",
+    srcs = ["live_conversion_presentation_test.cc"],
+    deps = [
+        ":live_conversion_presentation",
+        "//base:util",
+        "//protocol:commands_cc_proto",
         "//testing:gunit_main",
     ],
 )
