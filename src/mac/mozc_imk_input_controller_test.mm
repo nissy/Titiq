@@ -848,6 +848,44 @@ void ExpectCandidate(const MockRenderer *renderer, const char *value, int left) 
   EXPECT_EQ(shown.output().candidate_window().candidate(0).value(), value);
 }
 
+TEST_F(MozcImkInputControllerTest, CandidateFocusKeepsTheNewCallbackDuringModeChange) {
+  using Command = commands::SessionCommand;
+  const auto correction = [](const char *key, uint32_t generation) {
+    auto output = PreeditOutput(key, 1);
+    output.set_live_conversion(true);
+    auto *callback = output.mutable_callback();
+    callback->set_delay_millisec(1);
+    auto *command = callback->mutable_session_command();
+    command->set_type(Command::APPLY_ZENZ_LIVE_CORRECTION);
+    command->set_live_conversion_key(key);
+    command->set_live_conversion_generation(generation);
+    return output;
+  };
+  MockClient *other = [[MockClient alloc] init];
+  SetCandidatePosition(other, 100);
+  controller_.mode = commands::DIRECT;
+  auto first = correction("あ", 1);
+  first.set_mode(commands::HIRAGANA);
+  mock_client_.onSelectMode = ^{
+    mock_client_.onSelectMode = nil;
+    controller_.imkClientForTest = other;
+    [controller_ activateServer:other];
+    const auto next = correction("い", 2);
+    [controller_ processOutput:&next client:other];
+  };
+  // A's older response resumes after B has already scheduled its callback.
+  EXPECT_CALL(*mock_mozc_client_,
+              SendCommandWithContext(Type(Command::APPLY_ZENZ_LIVE_CORRECTION), _, NotNull()))
+      .WillOnce([](const auto &command, const auto &, commands::Output *) {
+        EXPECT_EQ(command.live_conversion_generation(), 2);
+        EXPECT_EQ(command.live_conversion_key(), "い");
+        return true;
+      });
+  [controller_ processOutput:&first client:mock_client_];
+  RunCandidateUpdates();
+  EXPECT_EQ(controller_.imkClientForTest, other);
+}
+
 TEST_F(MozcImkInputControllerTest, CandidateFocusLeavesTheOtherFieldVisible) {
   MockClient *other = [[MockClient alloc] init];
   MozcImkInputController *second =
@@ -940,6 +978,17 @@ TEST_F(MozcImkInputControllerTest, CandidateFocusDoesNotReusePositionAfterFailed
   [controller_ updateCandidates:&output];
   RunCandidateUpdates();
   ExpectCandidate(mock_renderer_, "候補", 80);
+}
+
+TEST_F(MozcImkInputControllerTest, CandidateFocusUsesHostLineWhenBaselineIsMissing) {
+  const auto output = FocusedCandidate("候補");
+  mock_client_.expectedCursor = NSMakeRect(46, 30, 1, 12);
+  mock_client_.expectedAttributes = @{};
+  [controller_ updateCandidates:&output];
+  RunCandidateUpdates();
+  ExpectCandidate(mock_renderer_, "候補", 46);
+  const int screenHeight = NSMaxY(NSScreen.screens.firstObject.frame);
+  EXPECT_EQ(mock_renderer_->CalledCommand().preedit_rectangle().bottom(), screenHeight - 30);
 }
 
 TEST_F(MozcImkInputControllerTest, CandidateFocusReusesControllerForAnotherClient) {

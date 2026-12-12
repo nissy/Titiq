@@ -303,6 +303,28 @@ int32_t GetRendererAnchorPosition(const Output &output) {
   return 0;
 }
 
+// Some clients provide the line rect without IMKBaseline. Its origin is
+// in Cocoa screen coordinates, while the renderer measures from the top.
+std::optional<NSPoint> RendererBaseline(NSDictionary *attributes, NSRect line) {
+  NSPoint point;
+  if (NSValue *baseline = attributes[@"IMKBaseline"]) {
+    point = baseline.pointValue;
+  } else {
+    NSScreen *primary = NSScreen.screens.firstObject;
+    if (!primary || NSIsEmptyRect(line)) return std::nullopt;
+    point = NSMakePoint(NSMinX(line), NSMaxY(primary.frame) - NSMinY(line));
+  }
+  if (!std::isfinite(point.x) || !std::isfinite(point.y) ||
+      !std::isfinite(NSWidth(line)) || !std::isfinite(NSHeight(line)) ||
+      NSWidth(line) < 0 || NSHeight(line) < 0 ||
+      NSWidth(line) > INT32_MAX || NSHeight(line) > INT32_MAX ||
+      point.x < INT32_MIN || point.x + NSWidth(line) > INT32_MAX ||
+      point.y - NSHeight(line) < INT32_MIN || point.y > INT32_MAX) {
+    return std::nullopt;
+  }
+  return point;
+}
+
 void SetRendererRectangle(
     const NSRect &line_rect, const NSPoint &baseline,
     RendererCommand::Rectangle *rectangle) {
@@ -1243,6 +1265,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 
 - (void)updatePresentation:(const Output *)output client:(id)sender {
   [self updateCandidates:output];
+  const uint64_t revision = candidateRevision_;
 
   if (output->has_mode()) {
     CompositionMode new_mode = output->mode();
@@ -1276,9 +1299,10 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     }
   }
 
-  // Handle callbacks.
-  if (gRendererReceiver.currentController == self && output->has_callback() &&
-      output->callback().has_session_command()) {
+  // Selecting a mode can synchronously switch fields and install another
+  // correction timer. The older response must never replace that timer.
+  if (revision != candidateRevision_ || gRendererReceiver.currentController != self) return;
+  if (output->has_callback() && output->callback().has_session_command()) {
     const Output::Callback &callback = output->callback();
     const SessionCommand &callback_command = callback.session_command();
     if (callback.has_delay_millisec() && callback.delay_millisec() > 0) {
@@ -1575,15 +1599,9 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     NSDictionary *attributes =
         [client attributesForCharacterIndex:static_cast<int>(start + last.location)
                         lineHeightRectangle:&line];
-    NSValue *baseline = attributes[@"IMKBaseline"];
-    if (!baseline || NSIsEmptyRect(line)) return;
-    const NSPoint point = baseline.pointValue;
-    if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(NSWidth(line)) ||
-        !std::isfinite(NSHeight(line)) || point.x < INT32_MIN ||
-        point.x + NSWidth(line) > INT32_MAX || point.y - NSHeight(line) < INT32_MIN ||
-        point.y > INT32_MAX)
-      return;
-    SetRendererRectangle(line, point, command.mutable_correction_rectangle());
+    if (const auto point = RendererBaseline(attributes, line); point && !NSIsEmptyRect(line)) {
+      SetRendererRectangle(line, *point, command.mutable_correction_rectangle());
+    }
   } @catch (NSException *exception) {
     DLOG(WARNING) << "Cannot obtain the correction's IMK geometry";
   }
@@ -1626,11 +1644,11 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   @try {
     NSDictionary *clientData =
         [client attributesForCharacterIndex:position lineHeightRectangle:&preeditRect];
-    if (!clientData[@"IMKBaseline"]) return;
+    const auto point = RendererBaseline(clientData, preeditRect);
+    if (!point) return;
     [self updateWritingDirectionFromAttributes:clientData command:command];
 
-    // IMKBaseline is the left-bottom coordinate of the requested character.
-    const NSPoint baseline = [clientData[@"IMKBaseline"] pointValue];
+    const NSPoint baseline = *point;
 
     int candidate_left = baseline.x;
     if (hasReading) {
@@ -1735,14 +1753,11 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
         NSRect rubyPreeditRect = NSZeroRect;
         NSDictionary *rubyClientData =
             [client attributesForCharacterIndex:0 lineHeightRectangle:&rubyPreeditRect];
-        if (!rubyClientData[@"IMKBaseline"]) return;
+        const auto rubyBaseline = RendererBaseline(rubyClientData, rubyPreeditRect);
+        if (!rubyBaseline) return;
         [self updateWritingDirectionFromAttributes:rubyClientData command:command];
-        const NSPoint rubyBaseline =
-            [rubyClientData[@"IMKBaseline"] pointValue];
-
-        SetRendererRectangle(
-            rubyPreeditRect, rubyBaseline,
-            command.mutable_ruby_preedit_rectangle());
+        SetRendererRectangle(rubyPreeditRect, *rubyBaseline,
+                             command.mutable_ruby_preedit_rectangle());
       }
     }
 
