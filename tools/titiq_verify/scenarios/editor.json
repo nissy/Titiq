@@ -141,6 +141,68 @@
     ]
   },
   {
+    "name": "live_type_after_segment_shrink",
+    "description": "Shift+Left separates は from 今日. Typing です keeps both boundaries around は, visible again when Space opens the list.",
+    "config": {"live_conversion": true},
+    "steps": [
+      {"type": "kyouhaiitenki"},
+      {"key": "Space"},
+      {"check": {"reading_focus": "きょうは"}, "label": "the original first segment"},
+      {"key": "Shift+Left"},
+      {"check": {"reading_focus": "きょう", "reading_dividers": "きょう|は|いいてんき"}, "label": "shortened by one kana"},
+      {"capture": "shortened"},
+      {"type": "desu"},
+      {"check": {"marked": "今日はいい天気です"}, "label": "the whole sentence remains editable"},
+      {"capture": "continued"},
+      {"key": "Space"},
+      {"check": {"reading_focus": "きょう", "reading_dividers": "きょう|は|いいてんきです"}, "label": "Space shows the manual boundary and the longer ending"},
+      {"capture": "reopened"},
+      {"key": "Right"},
+      {"check": {"reading_focus": "は"}, "label": "は can still be edited separately"},
+      {"key": "Enter"},
+      {"check": {"text": "今日はいい天気です", "marked": ""}, "label": "the whole sentence commits once"}
+    ]
+  },
+  {
+    "name": "live_type_after_segment_expand",
+    "description": "Shift+Right moves the first い into the first segment. Space after more typing still focuses the longer reading.",
+    "config": {"live_conversion": true},
+    "steps": [
+      {"type": "kyouhaiitenki"},
+      {"key": "Space"},
+      {"check": {"reading_focus": "きょうは"}, "label": "the original first segment"},
+      {"key": "Shift+Right"},
+      {"check": {"reading_focus": "きょうはい"}, "label": "extended by one kana"},
+      {"capture": "extended"},
+      {"type": "desu"},
+      {"key": "Space"},
+      {"check": {"ruby": "きょうはいいてんきです", "reading_focus": "きょうはい"}, "label": "the first い stays in the longer segment"},
+      {"capture": "reopened"}
+    ]
+  },
+  {
+    "name": "live_type_after_segment_shrink_zenz",
+    "description": "With Zenz on, the manually shortened 今日 stays separate from は when です is added.",
+    "requires": ["zenz"],
+    "config": {"live_conversion": true, "zenz": true},
+    "steps": [
+      {"type": "kyouhaiitenki"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "今日はいい天気"}, "label": "checked before changing the boundary"},
+      {"key": "Space"},
+      {"check": {"reading_focus": "きょうは"}, "label": "the original first segment"},
+      {"key": "Shift+Left"},
+      {"check": {"reading_focus": "きょう", "reading_dividers": "きょう|は|いいてんき"}, "label": "shortened by one kana"},
+      {"capture": "shortened"},
+      {"type": "desu"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "今日はいい天気です"}, "label": "the checked sentence remains editable"},
+      {"key": "Space"},
+      {"check": {"reading_focus": "きょう", "reading_dividers": "きょう|は|いいてんきです"}, "label": "the checked conversion keeps the manual boundary"},
+      {"capture": "reopened"}
+    ]
+  },
+  {
     "name": "type_after_candidate_live_off",
     "description": "Without live conversion, typing after a choice commits the candidate and starts a new composition.",
     "config": {"live_conversion": false},

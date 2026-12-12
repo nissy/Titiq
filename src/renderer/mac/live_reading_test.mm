@@ -445,6 +445,26 @@ TEST(LiveReadingTest, RubyDrawsLinesWithoutABand) {
                 usingBlock:^(id value, NSRange, BOOL*) { EXPECT_EQ(value, nil); }];
 }
 
+TEST(LiveReadingTest, RubyDividesBothSidesOfASingleCharacterSegment) {
+  [NSApplication sharedApplication];
+  NSView* ruby = CreateRubyView();
+  const auto dividers = [&](const std::vector<std::string>& keys) {
+    const LiveReading reading = BuildConversionReading(Segments(keys, 0));
+    LayoutRubyContent(ruby, reading.text, {}, false, 0, 0, {}, reading.focus,
+                      reading.boundaries);
+    NSAttributedString* text = [ruby valueForKey:@"text_"];
+    __block std::vector<NSUInteger> lines;
+    EnumerateReadingDividers(text, ^(id color, NSUInteger offset) {
+      EXPECT_TRUE([color isKindOfClass:NSColor.class]);
+      lines.push_back(offset);
+    });
+    return lines;
+  };
+  EXPECT_EQ(dividers({"きょう", "は", "いいてんきです"}), (std::vector<NSUInteger>{3, 4}));
+  // The combining dakuten and the second half of a surrogate pair add no lines.
+  EXPECT_EQ(dividers({"あ", "は\u3099", "𠮷", "い"}), (std::vector<NSUInteger>{1, 3, 5}));
+}
+
 TEST(LiveReadingTest, RubyLeavesAGapWithALineBeforeEachSegment) {
   [NSApplication sharedApplication];
   NSView* ruby = CreateRubyView();

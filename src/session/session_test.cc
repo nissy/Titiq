@@ -25108,6 +25108,110 @@ TEST_F(FirstConvertKeyTest, KeepBothChoicesWhileTyping) {
             "きょうはいいてんきです");
 }
 
+// Resizing fixes the reading span, not the spelling. The rest of the text
+// can still be segmented and converted as more letters arrive.
+TEST_F(FirstConvertKeyTest, KeepResizedSegmentWhenTyping) {
+  config_.set_use_live_conversion(true);
+  struct Case {
+    std::vector<absl::string_view> keys;
+    absl::string_view resized;
+    int index;
+  };
+  const Case cases[] = {
+      {{"Shift Left"}, "きょう", 0},
+      {{"Shift Right"}, "きょうはい", 0},
+      {{"Shift Right", "Shift Right", "Shift Left"}, "きょうはい", 0},
+      {{"Space", "Right", "Shift Left"}, "いいてん", 1},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(absl::StrJoin(c.keys, ", "));
+    Session session(*engine_);
+    Start(session, "kyouhaiitenki");
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    for (const auto key : c.keys) {
+      ASSERT_TRUE(SendKey(key, &session, &command_));
+    }
+    const auto check = [&] {
+      const auto& preedit = command_.output().preedit();
+      ASSERT_GT(preedit.segment_size(), c.index + 1);
+      EXPECT_EQ(preedit.segment(c.index).key(), c.resized);
+      if (c.index == 1) {
+        EXPECT_EQ(preedit.segment(0).key(), "きょうは");
+        EXPECT_EQ(preedit.segment(0).value(), "きょうは");
+      }
+    };
+    check();
+    for (const auto key : {"d", "e", "s", "u"}) {
+      SCOPED_TRACE(key);
+      ASSERT_TRUE(SendKey(key, &session, &command_));
+      EXPECT_FALSE(command_.output().has_result());
+      check();
+    }
+    EXPECT_EQ(session.context().composer().GetQueryForConversion(),
+              "きょうはいいてんきです");
+  }
+}
+
+TEST_F(FirstConvertKeyTest, ResizeAgainAndChooseAfterTyping) {
+  config_.set_use_live_conversion(true);
+  Session session(*engine_);
+  Start(session, "kyouhaiitenki");
+  for (const auto key : {"Space", "Shift Right", "d", "e"}) {
+    ASSERT_TRUE(SendKey(key, &session, &command_));
+    ASSERT_FALSE(command_.output().has_result());
+  }
+  ASSERT_GT(command_.output().preedit().segment_size(), 1);
+  ASSERT_EQ(command_.output().preedit().segment(0).key(), "きょうはい");
+  // Shorten the same segment and select a spelling for its new reading.
+  for (const auto key : {"Space", "Shift Left", "Shift Left", "Space"}) {
+    ASSERT_TRUE(SendKey(key, &session, &command_));
+  }
+  const std::string chosen = FocusedValue();
+  ASSERT_FALSE(chosen.empty());
+  InsertCharacterChars("su", &session, &command_);
+  ASSERT_GT(command_.output().preedit().segment_size(), 1);
+  EXPECT_EQ(command_.output().preedit().segment(0).key(), "きょう");
+  EXPECT_EQ(command_.output().preedit().segment(0).value(), chosen);
+  EXPECT_EQ(session.context().composer().GetQueryForConversion(),
+            "きょうはいいてんきです");
+}
+
+TEST_F(FirstConvertKeyTest, EditingInsideResizedSegmentReleasesBoundary) {
+  config_.set_use_live_conversion(true);
+  Session session(*engine_);
+  Start(session, "kyouha");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_TRUE(SendKey("Shift Left", &session, &command_));
+  ASSERT_EQ(command_.output().preedit().segment_size(), 2);
+  ASSERT_EQ(command_.output().preedit().segment(0).key(), "きょう");
+  // Deleting only は leaves the resized segment intact.
+  ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+  InsertCharacterChars("ha", &session, &command_);
+  ASSERT_EQ(command_.output().preedit().segment_size(), 2);
+  ASSERT_EQ(command_.output().preedit().segment(0).key(), "きょう");
+  // Delete into きょう, then retype the same reading.
+  ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+  ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+  ASSERT_EQ(session.context().composer().GetQueryForConversion(), "きょ");
+  InsertCharacterChars("uha", &session, &command_);
+  ASSERT_EQ(command_.output().preedit().segment_size(), 1);
+  EXPECT_EQ(command_.output().preedit().segment(0).key(), "きょうは");
+}
+
+TEST_F(FirstConvertKeyTest, TypingAfterResizeWithoutLiveCommitsConversion) {
+  config_.set_use_live_conversion(false);
+  Session session(*engine_);
+  Start(session, "kyouhaiitenki");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_TRUE(SendKey("Shift Left", &session, &command_));
+  ASSERT_GT(command_.output().preedit().segment_size(), 1);
+  ASSERT_EQ(command_.output().preedit().segment(0).key(), "きょう");
+  const std::string shown = GetComposition(command_);
+  ASSERT_TRUE(SendKey("d", &session, &command_));
+  EXPECT_EQ(command_.output().result().value(), shown);
+  EXPECT_EQ(session.context().composer().GetQueryForConversion(), "d");
+}
+
 TEST_F(FirstConvertKeyTest, EditingChosenReadingDropsChoice) {
   config_.set_use_live_conversion(true);
   Session session(*engine_);

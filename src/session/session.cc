@@ -485,9 +485,9 @@ std::vector<std::pair<size_t, std::string>> ZenzVerifyProtectedWords(
 }
 
 size_t GetLiveConversionMinKeyLength(const ImeContext& context) {
-  // The minimum delays the start of conversion. Once a word has been
-  // chosen, even a short reading must carry that choice through the edit.
-  if (context.converter().HasLiveChoices()) {
+  // The minimum delays the start of conversion. Keep manual boundaries
+  // and choices even on shorter readings once the user has edited them.
+  if (context.converter().HasLiveEdits()) {
     return kMinLiveConversionMinKeyLength;
   }
   const config::Config& config = context.GetConfig();

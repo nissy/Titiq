@@ -787,18 +787,12 @@ void RunChecks(NSDictionary *want, const std::string &label) {
     } else if (k == "reading_dividers") {
       // The reading with "|" where a line divides two segments: "" when the
       // reading is not divided.
-      NSMutableString *divided = [NSMutableString string];
+      NSMutableString *divided = [ruby_text.string mutableCopy];
       __block NSUInteger lines = 0;
-      [ruby_text enumerateAttribute:mozc::renderer::mac::kReadingDividerAttributeName
-                            inRange:NSMakeRange(0, ruby_text.length)
-                            options:0
-                         usingBlock:^(id color, NSRange range, BOOL *) {
-                           if (color) {
-                             [divided appendString:@"|"];
-                             ++lines;
-                           }
-                           [divided appendString:[ruby_text.string substringWithRange:range]];
-                         }];
+      mozc::renderer::mac::EnumerateReadingDividers(ruby_text, ^(id, NSUInteger offset) {
+        [divided insertString:@"|" atIndex:offset + lines];
+        ++lines;
+      });
       const std::string got = lines ? Str(divided) : "";
       Expect(ruby && got == Str(v), at + "reading divided as " + Str(v),
              ruby ? got : "no ruby window");

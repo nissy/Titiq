@@ -129,7 +129,8 @@ class EngineConverter : public EngineConverterInterface {
   void Cancel() override;
   bool CanResumeLiveEditing() const override;
   void CancelForLiveEditing() override;
-  bool HasLiveChoices() const override { return !live_choices_.empty(); }
+  bool HasLiveChoices() const override;
+  bool HasLiveEdits() const override { return !live_edits_.empty(); }
 
   // Clears conversion segments and the context.
   void Reset() override;
@@ -322,17 +323,20 @@ class EngineConverter : public EngineConverterInterface {
  private:
   // Offsets in the composer's reading (characters). A correction can have
   // a different candidate.key, and a choice can span several raw segments.
-  struct LiveChoice {
+  struct LiveEdit {
     size_t begin;
     size_t end;
     std::string key;
-    converter::Candidate candidate;
+    // Resizing a segment fixes its extent only, not its spelling.
+    std::optional<converter::Candidate> candidate;
 
     bool Matches(absl::string_view reading) const;
   };
   void RememberLiveChoice();
-  void RestoreLiveChoices(const ConversionRequest& request,
-                          Segments* segments) const;
+  void RememberLiveEdit(size_t span,
+                        std::optional<converter::Candidate> candidate);
+  void RestoreLiveEdits(const ConversionRequest& request,
+                        Segments* segments) const;
 
   bool ConvertInternal(const composer::Composer& composer,
                        const commands::Context& context,
@@ -373,7 +377,7 @@ class EngineConverter : public EngineConverterInterface {
   void ResetResult();
 
   // Resets the session state variables.
-  void ResetState(bool keep_live_choices = false);
+  void ResetState(bool keep_live_edits = false);
 
   // Notifies the converter that the current segment is focused.
   void FocusSelectedCandidate();
@@ -450,6 +454,7 @@ class EngineConverter : public EngineConverterInterface {
                                 size_t* consumed_key_size);
 
   void SegmentFocusInternal(size_t segment_index);
+  size_t FocusedSegmentStart() const;
   void ResizeSegmentWidth(const composer::Composer& composer, int delta);
 
   void FillConversion(commands::Preedit* preedit) const;
@@ -524,9 +529,9 @@ class EngineConverter : public EngineConverterInterface {
   // Selected index data of each segments for usage stats.
   std::vector<int> selected_candidate_indices_;
 
-  // Disjoint explicit choices. Merely navigating across a segment does
-  // not make it a choice, even though SegmentFix() fixes its value.
-  std::vector<LiveChoice> live_choices_;
+  // Disjoint edits. Merely navigating across a segment does not make it
+  // an edit, even though SegmentFix() fixes its value.
+  std::vector<LiveEdit> live_edits_;
 
   // Indicates whether config_ will be updated by the command candidate.
   converter::Candidate::Command updated_command_;

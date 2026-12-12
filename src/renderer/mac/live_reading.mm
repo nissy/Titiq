@@ -10,6 +10,23 @@ NSString* const kReadingCorrectionAttributeName = @"TitiqReadingCorrection";
 NSString* const kCorrectionChangeAttributeName = @"TitiqCorrectionChange";
 NSString* const kReadingDividerAttributeName = @"TitiqReadingDivider";
 
+void EnumerateReadingDividers(NSAttributedString* text,
+                              void (^visit)(id color, NSUInteger offset)) {
+  // Foundation groups adjacent marks of the same color. Each composed
+  // character in that run starts a segment, even when it spans several units.
+  [text enumerateAttribute:kReadingDividerAttributeName
+                   inRange:NSMakeRange(0, text.length)
+                   options:0
+                usingBlock:^(id color, NSRange range, BOOL*) {
+                  if (!color) return;
+                  for (NSUInteger i = range.location; i < NSMaxRange(range);) {
+                    const NSRange unit = [text.string rangeOfComposedCharacterSequenceAtIndex:i];
+                    if (unit.location == i && i > 0) visit(color, i);
+                    i = NSMaxRange(unit);
+                  }
+                }];
+}
+
 namespace {
 using Segment = commands::Preedit::Segment;
 

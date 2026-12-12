@@ -252,10 +252,11 @@ class EngineConverterInterface {
   // A selected command must be executed on commit before typing continues.
   virtual bool CanResumeLiveEditing() const { return CheckState(CONVERSION); }
 
-  // Rebuild the same live composition after an edit. Keep only the
-  // candidates explicitly chosen by the user.
+  // Rebuild the same live composition after an edit. Keep the user's
+  // segment boundaries and any candidates they explicitly chose.
   virtual void CancelForLiveEditing() { Cancel(); }
   virtual bool HasLiveChoices() const { return false; }
+  virtual bool HasLiveEdits() const { return HasLiveChoices(); }
 
   // Clear conversion segments and the context.
   virtual void Reset() = 0;

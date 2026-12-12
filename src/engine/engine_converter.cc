@@ -287,7 +287,12 @@ ConversionRequest EngineConverter::MakeConversionRequest(
       .Build();
 }
 
-bool EngineConverter::LiveChoice::Matches(absl::string_view reading) const {
+bool EngineConverter::HasLiveChoices() const {
+  return std::any_of(live_edits_.begin(), live_edits_.end(),
+                     [](const LiveEdit& edit) { return edit.candidate.has_value(); });
+}
+
+bool EngineConverter::LiveEdit::Matches(absl::string_view reading) const {
   return Util::Utf8SubString(reading, begin, end - begin) == key;
 }
 
@@ -295,53 +300,57 @@ void EngineConverter::RememberLiveChoice() {
   if (!CheckState(CONVERSION) || !config_->use_live_conversion()) {
     return;
   }
-  size_t begin = 0;
-  for (size_t i = 0; i < segment_index_; ++i) {
-    begin += segments_.conversion_segment(i).key_len();
-  }
-  const size_t limit = std::min(segment_index_ + GetSegmentSpan(segment_index_),
-                                segments_.conversion_segments_size());
-  LiveChoice choice{begin, begin, {}, GetSelectedCandidate(segment_index_)};
-  for (size_t i = segment_index_; i < limit; ++i) {
-    const Segment& segment = segments_.conversion_segment(i);
-    choice.key.append(segment.key());
-    choice.end += segment.key_len();
-  }
-  std::erase_if(live_choices_, [&](const LiveChoice& old) {
-    return old.begin < choice.end && choice.begin < old.end;
-  });
-  if (choice.key.empty() ||
-      (choice.candidate.attributes & converter::Attribute::COMMAND_CANDIDATE)) {
-    return;
-  }
-  // Restored as one editable segment. Preserve the learning signal normally
+  // Restore as one editable segment. Preserve the learning signal normally
   // supplied by CommitSegmentValue when promoting a non-first candidate.
-  choice.candidate.converted_segment_count = 1;
+  converter::Candidate candidate = GetSelectedCandidate(segment_index_);
+  candidate.converted_segment_count = 1;
   if (GetCandidateIndexForConverter(segment_index_) != 0) {
-    choice.candidate.attributes |= converter::Attribute::RERANKED;
+    candidate.attributes |= converter::Attribute::RERANKED;
   }
-  live_choices_.push_back(std::move(choice));
+  RememberLiveEdit(GetSegmentSpan(segment_index_), std::move(candidate));
 }
 
-void EngineConverter::RestoreLiveChoices(const ConversionRequest& request,
-                                         Segments* segments) const {
-  // New text can join a chosen word to a neighbor or split it. Keep every
-  // automatic boundary outside the choices. Only ask for another conversion
+void EngineConverter::RememberLiveEdit(
+    size_t span, std::optional<converter::Candidate> candidate) {
+  const size_t begin = FocusedSegmentStart();
+  const size_t limit = std::min(segment_index_ + span,
+                                segments_.conversion_segments_size());
+  LiveEdit edit{begin, begin, {}, std::move(candidate)};
+  for (size_t i = segment_index_; i < limit; ++i) {
+    const Segment& segment = segments_.conversion_segment(i);
+    edit.key.append(segment.key());
+    edit.end += segment.key_len();
+  }
+  std::erase_if(live_edits_, [&](const LiveEdit& old) {
+    return old.begin < edit.end && edit.begin < old.end;
+  });
+  if (edit.key.empty() ||
+      (edit.candidate &&
+       (edit.candidate->attributes & converter::Attribute::COMMAND_CANDIDATE))) {
+    return;
+  }
+  live_edits_.push_back(std::move(edit));
+}
+
+void EngineConverter::RestoreLiveEdits(const ConversionRequest& request,
+                                      Segments* segments) const {
+  // New text can join an edited word to a neighbor or split it. Keep every
+  // automatic boundary outside the edits. Only ask for another conversion
   // when a boundary actually changed.
   std::vector<size_t> original = {0};
   for (const Segment& segment : segments->conversion_segments()) {
     original.push_back(original.back() + segment.key_len());
   }
   std::vector<size_t> boundaries = original;
-  for (const LiveChoice& choice : live_choices_) {
-    if (!choice.Matches(request.key())) {
+  for (const LiveEdit& edit : live_edits_) {
+    if (!edit.Matches(request.key())) {
       continue;
     }
     std::erase_if(boundaries, [&](size_t pos) {
-      return choice.begin < pos && pos < choice.end;
+      return edit.begin < pos && pos < edit.end;
     });
-    boundaries.push_back(choice.begin);
-    boundaries.push_back(choice.end);
+    boundaries.push_back(edit.begin);
+    boundaries.push_back(edit.end);
   }
   std::sort(boundaries.begin(), boundaries.end());
   boundaries.erase(std::unique(boundaries.begin(), boundaries.end()),
@@ -359,39 +368,41 @@ void EngineConverter::RestoreLiveChoices(const ConversionRequest& request,
     if (!converter_->ResizeSegments(segments, request, 0, sizes)) {
       return;
     }
-    // Restoring a selection is not a user edit to the segmentation.
+    // Restoration itself is not a new boundary edit.
     segments->set_resized(resized);
   }
 
   // Work backwards so that a multi-segment automatic candidate cannot
-  // swallow a later choice. It remains selectable in the list.
+  // hide a manual boundary. It remains selectable in the list.
   size_t offset = original.back();
-  size_t next_choice = segments->conversion_segments_size();
-  for (size_t i = next_choice; i-- > 0;) {
+  size_t next_edit = segments->conversion_segments_size();
+  for (size_t i = next_edit; i-- > 0;) {
     Segment* segment = segments->mutable_conversion_segment(i);
     offset -= segment->key_len();
-    const auto choice = std::find_if(
-        live_choices_.begin(), live_choices_.end(), [&](const LiveChoice& c) {
-          return c.begin == offset && c.key == segment->key();
+    const auto edit = std::find_if(
+        live_edits_.begin(), live_edits_.end(), [&](const LiveEdit& e) {
+          return e.begin == offset && e.key == segment->key();
         });
-    if (choice == live_choices_.end()) {
+    const bool edited = edit != live_edits_.end();
+    const size_t max_span = edited ? 1 : next_edit - i;
+    if (edited) next_edit = i;
+    if (!edited || !edit->candidate) {
       for (size_t j = 0; j < segment->candidates_size(); ++j) {
         if (segment->candidate(j).effective_converted_segment_count() <=
-            next_choice - i) {
+            max_span) {
           if (j != 0) segment->move_candidate(j, 0);
           break;
         }
       }
       continue;
     }
-    next_choice = i;
     for (size_t j = 0; j < segment->candidates_size(); ++j) {
-      if (segment->candidate(j).value == choice->candidate.value) {
+      if (segment->candidate(j).value == edit->candidate->value) {
         segment->erase_candidate(j);
         break;
       }
     }
-    *segment->push_front_candidate() = choice->candidate;
+    *segment->push_front_candidate() = *edit->candidate;
     segment->set_segment_type(Segment::FIXED_VALUE);
   }
 }
@@ -433,8 +444,8 @@ bool EngineConverter::FinishConversionRanking(
       }
     }
   }
-  if (HasLiveChoices()) {
-    RestoreLiveChoices(conversion_request, segments);
+  if (HasLiveEdits()) {
+    RestoreLiveEdits(conversion_request, segments);
   }
   return true;
 }
@@ -469,11 +480,11 @@ bool EngineConverter::ConvertInternal(
   const ConversionRequest conversion_request = MakeConversionRequest(
       composer, context, preferences, effective_config, false);
 
-  if (HasLiveChoices()) {
-    // An edit into a choice releases it permanently, even if the same
-    // characters are later typed again. ConvertForCheck is read-only.
-    std::erase_if(live_choices_, [&](const LiveChoice& choice) {
-      return !choice.Matches(conversion_request.key());
+  if (HasLiveEdits()) {
+    // Changing the reading of an edited segment releases it permanently,
+    // even if the same characters are later typed again.
+    std::erase_if(live_edits_, [&](const LiveEdit& edit) {
+      return !edit.Matches(conversion_request.key());
     });
   }
 
@@ -506,13 +517,13 @@ bool EngineConverter::ConvertInternal(
 
   if (!converter_->StartConversion(conversion_request, &segments_)) {
     LOG(WARNING) << "StartConversion() failed";
-    ResetState(/*keep_live_choices=*/true);
+    ResetState(/*keep_live_edits=*/true);
     return false;
   }
   if (!FinishConversionRanking(composer, context, preferences,
                                effective_config, conversion_request,
                                &segments_)) {
-    ResetState(/*keep_live_choices=*/true);
+    ResetState(/*keep_live_edits=*/true);
     return false;
   }
   return FinishStartedConversion();
@@ -684,8 +695,8 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
                                &segments)) {
     return std::nullopt;
   }
-  // As on screen, a restored choice wins over a conflicting Zenz prefix.
-  if (HasLiveChoices() && constraint != nullptr && outcome != nullptr &&
+  // As on screen, a user edit wins over a conflicting Zenz prefix.
+  if (HasLiveEdits() && constraint != nullptr && outcome != nullptr &&
       *outcome == SurfacePrefixOutcome::kApplied &&
       !MarkSurfacePrefixSegments(constraint->prefix, &segments)) {
     *outcome = SurfacePrefixOutcome::kNoPath;
@@ -1056,7 +1067,7 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
 
   // A passive suggestion can interrupt conversion while the same
   // composition is still being edited.
-  ResetState(/*keep_live_choices=*/true);
+  ResetState(/*keep_live_edits=*/true);
 
   // If we are on a password field, suppress suggestion.
   if (!preferences.request_suggestion ||
@@ -1317,7 +1328,7 @@ void EngineConverter::MaybeExpandPrediction(
 }
 
 void EngineConverter::Cancel() {
-  live_choices_.clear();
+  live_edits_.clear();
   CancelForLiveEditing();
 }
 
@@ -1332,12 +1343,12 @@ void EngineConverter::CancelForLiveEditing() {
 
   // Clear segments and keep the context
   converter_->CancelConversion(&segments_);
-  ResetState(/*keep_live_choices=*/true);
+  ResetState(/*keep_live_edits=*/true);
 }
 
 void EngineConverter::Reset() {
   DCHECK(CheckState(COMPOSITION | SUGGESTION | PREDICTION | CONVERSION));
-  live_choices_.clear();
+  live_edits_.clear();
 
   // Even if composition mode, call ResetConversion
   // in order to clear history segments.
@@ -1570,13 +1581,13 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
     // composer consumes the entire reading of multi-segment candidates.
     *consumed_key_size += segments_.conversion_segment(i).key_len();
   }
-  if (HasLiveChoices()) {
-    std::erase_if(live_choices_, [&](const LiveChoice& choice) {
-      return choice.begin < *consumed_key_size;
+  if (HasLiveEdits()) {
+    std::erase_if(live_edits_, [&](const LiveEdit& edit) {
+      return edit.begin < *consumed_key_size;
     });
-    for (LiveChoice& choice : live_choices_) {
-      choice.begin -= *consumed_key_size;
-      choice.end -= *consumed_key_size;
+    for (LiveEdit& edit : live_edits_) {
+      edit.begin -= *consumed_key_size;
+      edit.end -= *consumed_key_size;
     }
   }
 
@@ -1855,6 +1866,14 @@ void EngineConverter::SegmentFocusLeft() {
 
 void EngineConverter::SegmentFocusLeftEdge() { SegmentFocusInternal(0); }
 
+size_t EngineConverter::FocusedSegmentStart() const {
+  size_t start = 0;
+  for (size_t i = 0; i < segment_index_; ++i) {
+    start += segments_.conversion_segment(i).key_len();
+  }
+  return start;
+}
+
 void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
                                          int delta) {
   DCHECK(CheckState(PREDICTION | CONVERSION));
@@ -1899,27 +1918,38 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
     return;
   }
 
+  // A choice spanning several raw segments before the focus can become
+  // one segment when the conversion is rebuilt. Its reading stays the same.
+  const size_t focus_start = FocusedSegmentStart();
+  const auto restore_focus = [&] {
+    size_t start = 0;
+    segment_index_ = 0;
+    while (segment_index_ + 1 < segments_.conversion_segments_size()) {
+      start += segments_.conversion_segment(segment_index_).key_len();
+      if (start > focus_start) break;
+      ++segment_index_;
+    }
+  };
   if (!converter_->ResizeSegment(&segments_, conversion_request, segment_index_,
                                  offset_length)) {
     return;
   }
-  if (HasLiveChoices()) {
-    size_t begin = 0;
-    for (size_t i = 0; i < segment_index_; ++i) {
-      begin += segments_.conversion_segment(i).key_len();
+  restore_focus();
+  if (config_->use_live_conversion()) {
+    RememberLiveEdit(/*span=*/1, std::nullopt);
+    // Resizing can recompute the remaining segments. Preserve independent
+    // edits there as well as during subsequent typing.
+    if (live_edits_.size() > 1) {
+      RestoreLiveEdits(conversion_request, &segments_);
+      restore_focus();
     }
-    std::erase_if(live_choices_, [&](const LiveChoice& choice) {
-      return choice.begin < begin + target_len && begin < choice.end;
-    });
   }
   PlaceKanaCandidates();
 
   UpdateCandidateList();
-  // Clears selected index of a focused segment and trailing segments.
-  // TODO(hsumita): Keep the indices if the segment type is FIXED_VALUE.
-  selected_candidate_indices_.resize(segments_.conversion_segments_size());
-  std::fill(selected_candidate_indices_.begin() + segment_index_ + 1,
-            selected_candidate_indices_.end(), 0);
+  // Old indices may refer to different segments. Earlier choices are now
+  // first in their lists, as they are after SegmentFix().
+  InitializeSelectedCandidateIndices();
   UpdateSelectedCandidateIndex();
 }
 
@@ -2396,9 +2426,9 @@ EngineConverter* EngineConverter::Clone() const {
 
 void EngineConverter::ResetResult() { result_.Clear(); }
 
-void EngineConverter::ResetState(bool keep_live_choices) {
-  if (!keep_live_choices) {
-    live_choices_.clear();
+void EngineConverter::ResetState(bool keep_live_edits) {
+  if (!keep_live_edits) {
+    live_edits_.clear();
   }
   focused_suggestion_for_learning_ = false;
   state_ = COMPOSITION;
@@ -2954,7 +2984,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
   DCHECK(config);
   config_ = std::move(config);
   if (!config_->use_live_conversion()) {
-    live_choices_.clear();
+    live_edits_.clear();
   }
   updated_command_ = converter::Candidate::DEFAULT_COMMAND;
   selection_shortcut_ = config_->selection_shortcut();
@@ -2962,7 +2992,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
 }
 
 void EngineConverter::OnStartComposition(const commands::Context& context) {
-  live_choices_.clear();
+  live_edits_.clear();
   bool revision_changed = false;
   if (context.has_revision()) {
     revision_changed = (context.revision() != client_revision_);

@@ -45,6 +45,10 @@ extern NSString* const kReadingCorrectionAttributeName;
 // it: a thin line is drawn in the gap before it. The value is the line's color.
 extern NSString* const kReadingDividerAttributeName;
 
+// Visits each marked character once, in order, with its color and UTF-16 offset.
+void EnumerateReadingDividers(NSAttributedString* text,
+                              void (^visit)(id color, NSUInteger offset));
+
 // Native live conversion is materialized with the caret at the end. An
 // earlier corrected segment stays highlighted but no longer owns the popover.
 const commands::Preedit::Segment* ActiveLiveCorrection(const commands::Output& output);
