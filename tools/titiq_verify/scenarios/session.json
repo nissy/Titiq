@@ -240,13 +240,13 @@
   },
   {
     "name": "kotoeri_keymap_unchanged",
-    "description": "The Kotoeri keymap keeps its own Down (predictions) and Delete (back to the reading) during conversion.",
+    "description": "The Kotoeri keymap keeps its own Down (predictions) during conversion; Delete cuts the last character of the reading, as the Mac's own input does (Esc goes back to the reading).",
     "config": {"keymap": "KOTOERI", "live_conversion": false},
     "steps": [
       {"type": "kanji"},
       {"key": "Space"},
       {"key": "Backspace"},
-      {"check": {"marked": "かんじ"}, "label": "delete returns to the reading"}
+      {"check": {"marked": "かん"}, "label": "delete cuts a character"}
     ]
   },
   {

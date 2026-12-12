@@ -2135,5 +2135,115 @@
         "label": "committed"
       }
     ]
-  }
+  },
+    {
+      "name": "backspace_in_conversion_live_on",
+      "description": "Live conversion on: after Space opens the list, Backspace cuts the last character of the reading, as the Mac's own input does; the words shown stay, the one cut shows its reading. Esc still goes back to the whole reading.",
+      "config": {
+        "live_conversion": true
+      },
+      "steps": [
+        {
+          "type": "kyouhagohannwotaberu"
+        },
+        {
+          "wait": 1
+        },
+        {
+          "check": {
+            "marked": "今日はご飯を食べる"
+          },
+          "label": "typed"
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "list": true
+          },
+          "label": "list open"
+        },
+        {
+          "key": "Backspace"
+        },
+        {
+          "check": {
+            "marked": "今日はご飯をたべ"
+          },
+          "label": "one character cut"
+        },
+        {
+          "capture": "bs_after_space_live_on"
+        },
+        {
+          "type": "ru"
+        },
+        {
+          "wait": 1
+        },
+        {
+          "check": {
+            "marked": "今日はご飯を食べる"
+          },
+          "label": "typed on"
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "key": "Escape"
+        },
+        {
+          "check": {
+            "marked": "きょうはごはんをたべる"
+          },
+          "label": "Esc: the reading"
+        },
+        {
+          "key": "Escape",
+          "repeat": 4
+        }
+      ]
+    },
+    {
+      "name": "backspace_in_conversion_live_off",
+      "description": "Live conversion off: after Space (and the list), Backspace cuts the last character of the reading, shown in kana.",
+      "config": {
+        "live_conversion": false
+      },
+      "steps": [
+        {
+          "type": "kyouhagohannwotaberu"
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "list": true
+          },
+          "label": "list open"
+        },
+        {
+          "key": "Backspace"
+        },
+        {
+          "check": {
+            "marked": "きょうはごはんをたべ"
+          },
+          "label": "one character cut"
+        },
+        {
+          "capture": "bs_after_space_live_off"
+        },
+        {
+          "key": "Escape",
+          "repeat": 4
+        }
+      ]
+    }
 ]

@@ -337,11 +337,6 @@ class Session {
   // that text chosen (see OpensListOnShownText).  Set by the last key only:
   // any other key or command ends it.
   bool shown_not_chosen_ = false;
-  // With shown_not_chosen_: the conversion is what live conversion showed
-  // while typing, with only kinds of characters changed since (the Kana key
-  // twice, Ctrl+J and the like).  Backspace cuts a character, as while
-  // typing.  Set by the last key only.
-  bool kind_changed_while_typing_ = false;
   // Set by a key that changed the kind of characters of the composition
   // (Ctrl+J, F7 and the like): Space, ↓, Shift+Space and ↑ convert the
   // reading with that text shown, and open the list on it.  Ends with the composition, and with
@@ -1049,8 +1044,11 @@ class Session {
                               bool toggle_hiragana_katakana);
   // A key that edits the composition, or moves its cursor.
   static bool EditsComposition(keymap::CompositionState::Commands key_command);
-  // Backspace on a conversion that kind_changed_while_typing_ marks.
-  bool BackspaceAfterKindChangedWhileTyping(commands::Command* command);
+  // Plain Backspace on a conversion: cuts the last character of the reading.
+  bool BackspaceInConversion(commands::Command* command);
+  // With live conversion: the words shown stay, the word cut shows its
+  // reading.
+  bool BackspaceKeepingShown(commands::Command* command);
   // The Kana key pressed twice on a prediction chosen (Tab): the reading
   // of the prediction becomes the composition, shown in the other kana.
   // False when there is no prediction to turn.

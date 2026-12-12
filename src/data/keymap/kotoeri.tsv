@@ -53,7 +53,7 @@ Composition	Tab	PredictAndConvert
 Composition	VirtualLeft	MoveCursorLeft
 Composition	VirtualRight	MoveCursorRight
 Composition	VirtualEnter	Commit
-Conversion	Backspace	Cancel
+Conversion	Backspace	Backspace
 Conversion	Ctrl ;	DisplayAsHalfWidth
 Conversion	Ctrl :	DisplayAsHalfAlphanumeric
 Conversion	Ctrl '	DisplayAsHalfAlphanumeric
@@ -62,7 +62,7 @@ Conversion	Ctrl b	SegmentFocusLeft
 Conversion	Ctrl d	SegmentFocusRight
 Conversion	Ctrl e	ConvertPrev
 Conversion	Ctrl f	SegmentFocusRight
-Conversion	Ctrl h	Cancel
+Conversion	Ctrl h	Backspace
 Conversion	Ctrl i	SegmentWidthShrink
 Conversion	Ctrl j	DisplayAsHiragana
 Conversion	Ctrl k	DisplayAsFullKatakana

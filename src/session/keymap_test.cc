@@ -462,7 +462,10 @@ TEST_F(KeyMapTest, BuiltinKeymapsInheritZenzBackspaceFromOrigin) {
     KeyMapManager manager(GetDefaultConfig(kind));
     CommandSequence ordinary;
     ASSERT_TRUE(manager.GetCommandSequenceConversion(backspace, &ordinary));
-    EXPECT_EQ(ordinary.front(), "Cancel");
+    // Kotoeri, as the Mac's own input: Backspace cuts a character.
+    const std::string ordinary_backspace =
+        kind == config::Config::KOTOERI ? "Backspace" : "Cancel";
+    EXPECT_EQ(ordinary.front(), ordinary_backspace);
     CommandSequence live;
     ASSERT_TRUE(manager.GetCommandSequenceLiveConversion(backspace, &live));
     EXPECT_EQ(live.front(), "Backspace");
@@ -471,7 +474,7 @@ TEST_F(KeyMapTest, BuiltinKeymapsInheritZenzBackspaceFromOrigin) {
     ASSERT_TRUE(manager.GetCommandSequenceZenzConversion(
         backspace, &zenz, &specialized));
     EXPECT_FALSE(specialized);
-    EXPECT_EQ(zenz.front(), "Cancel");
+    EXPECT_EQ(zenz.front(), ordinary_backspace);
     ASSERT_TRUE(manager.GetCommandSequenceZenzLiveConversion(
         backspace, &zenz, &specialized));
     EXPECT_TRUE(specialized);
@@ -1435,7 +1438,7 @@ TEST_F(KeyMapTest, KotoeriKeymapStaysIndependentOfMacOs) {
   KeyMapManager manager(GetDefaultConfig(config::Config::KOTOERI));
   for (const auto& [key, expected] :
        std::vector<std::pair<std::string, std::string>>{
-           {"Down", "PredictAndConvert"}, {"Backspace", "Cancel"}}) {
+           {"Down", "PredictAndConvert"}, {"Backspace", "Backspace"}}) {
     commands::KeyEvent key_event;
     ASSERT_TRUE(KeyParser::ParseKey(key, &key_event));
     CommandSequence sequence;

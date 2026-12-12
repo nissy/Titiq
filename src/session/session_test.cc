@@ -22272,8 +22272,10 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       case Op::kF10:
         return {"", "あいうえお"};
       case Op::kEscape:
-      case Op::kBackspace:
         return {"", "あいうえお"};
+      // The last character of the reading goes.
+      case Op::kBackspace:
+        return {"", "あいうえ"};
       default:
         return {"", fixed};
     }
@@ -22525,9 +22527,8 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
         return {"aiueo", ""};
       // Cut the reading: the check is dropped, and nothing is converted or
       // checked while the reading is cut (the kana left are shown).  With
-      // live conversion off the key acts on Space's conversion.
+      // live conversion off the key cuts Space's conversion the same way.
       case Op::kBackspace:
-        if (!live) return {"", "あいうえお"};
         return {"", "あいうえ"};
       case Op::kLetter:
         if (!live) return {fixed, "k"};
@@ -25077,21 +25078,84 @@ TEST_F(FirstConvertKeyTest, BackspaceAfterKindChangedWhileTyping) {
       ASSERT_TRUE(SendKey("Backspace", &session, &command_));
       EXPECT_EQ(GetComposition(command_), "今日はたまし");
     }
+  }
+}
+
+// Backspace in a conversion cuts the last character of the reading, as the
+// Mac's own input does; Esc goes back to the whole reading.  With live
+// conversion the words shown stay, the chosen one included; without it the
+// reading is shown in kana.
+TEST_F(FirstConvertKeyTest, BackspaceInConversion) {
+  for (const config::Config::SessionKeymap keymap : kKeymaps) {
+    keymap_ = keymap;
     {
-      SCOPED_TRACE(absl::StrCat("keymap=", keymap, " after Space"));
+      SCOPED_TRACE(absl::StrCat("keymap=", keymap, " live, list open"));
+      config_.set_use_live_conversion(true);
+      Session session(*engine_);
+      Start(session, "kyouhatamasinn");
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+      EXPECT_EQ(GetComposition(command_), "今日はたまし");
+      EXPECT_FALSE(command_.output().has_result());
+      ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+      EXPECT_EQ(GetComposition(command_), "今日はたま");
+    }
+    {
+      SCOPED_TRACE(absl::StrCat("keymap=", keymap, " live, first segment"));
+      config_.set_use_live_conversion(true);
+      Session session(*engine_);
+      Start(session, "kyouhatamasinn");
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      ASSERT_TRUE(SendKey("Left", &session, &command_));
+      ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+      EXPECT_EQ(GetComposition(command_), "今日はたまし");
+    }
+    {
+      SCOPED_TRACE(absl::StrCat("keymap=", keymap, " live, kind changed"));
+      config_.set_use_live_conversion(true);
+      Session session(*engine_);
+      Start(session, "kyouhatamasinn");
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      ASSERT_TRUE(SendKey("Right", &session, &command_));
+      ASSERT_TRUE(Toggle(session));
+      ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+      EXPECT_EQ(GetComposition(command_), "今日はたまし");
+    }
+    {
+      SCOPED_TRACE(absl::StrCat("keymap=", keymap, " live off"));
+      config_.set_use_live_conversion(false);
+      Session session(*engine_);
+      Start(session, "kyouhatamasinn");
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+      EXPECT_EQ(GetComposition(command_), "きょうはたまし");
+      EXPECT_FALSE(command_.output().has_result());
+    }
+    {
+      SCOPED_TRACE(absl::StrCat("keymap=", keymap, " Esc"));
+      config_.set_use_live_conversion(true);
       Session session(*engine_);
       Start(session, "kyouhatamasinn");
       ASSERT_TRUE(SendKey("Space", &session, &command_));
       ASSERT_TRUE(SendKey("Escape", &session, &command_));
+      EXPECT_EQ(GetComposition(command_), "きょうはたましん");
+    }
+    for (const bool live : {true, false}) {
+      SCOPED_TRACE(absl::StrCat("keymap=", keymap, " prediction live=", live));
+      config_.set_use_live_conversion(live);
+      Session session(*engine_);
+      Start(session, "arigatou");
+      ASSERT_TRUE(SendKey("Tab", &session, &command_));
+      const std::string predicted = GetComposition(command_);
+      ASSERT_TRUE(absl::StartsWith(predicted, "ありがとう"));
+      ASSERT_NE(predicted, "ありがとう");
       ASSERT_TRUE(SendKey("Space", &session, &command_));
-      ASSERT_TRUE(SendKey("Escape", &session, &command_));
-      Session after_space(*engine_);
-      Start(after_space, "kyouhatamasinn");
-      ASSERT_TRUE(SendKey("Space", &after_space, &command_));
-      ASSERT_TRUE(SendKey("Right", &after_space, &command_));
-      ASSERT_TRUE(Toggle(after_space));
-      ASSERT_TRUE(SendKey("Backspace", &after_space, &command_));
-      EXPECT_NE(GetComposition(command_), "今日はたまし");
+      ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+      // The chosen prediction loses its last character; what was typed
+      // before it is not what is cut.
+      EXPECT_GT(GetComposition(command_).size(), std::string("ありがとう").size())
+          << GetComposition(command_);
     }
   }
 }

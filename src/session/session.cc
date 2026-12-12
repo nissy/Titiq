@@ -1426,7 +1426,6 @@ bool Session::SendCommand(commands::Command* command) {
   if (!command->input().has_command() ||
       !ZenzCheckKeptByCommand(command->input().command().type())) {
     shown_not_chosen_ = false;
-    kind_changed_while_typing_ = false;
     character_kind_chosen_ = false;
   }
   NoteZenzInputField(command->input());
@@ -1707,7 +1706,6 @@ bool Session::SendCommand(commands::Command* command) {
     zenz_space_fix_.reset();
     live_conversion_active_ = false;
     shown_not_chosen_ = false;
-    kind_changed_while_typing_ = false;
     // Space with live conversion off waits for Zenz in the composition.
     if (!(pending_zenz_live_.space &&
           context_->state() == ImeContext::COMPOSITION)) {
@@ -1957,7 +1955,6 @@ bool Session::SendKeyInternal(commands::Command* command,
     zenz_space_fix_.reset();
     live_conversion_active_ = false;
     shown_not_chosen_ = false;
-    kind_changed_while_typing_ = false;
     // Space with live conversion off waits for Zenz in the composition.
     if (!(pending_zenz_live_.space &&
           context_->state() == ImeContext::COMPOSITION)) {
@@ -2747,10 +2744,26 @@ bool Session::SendKeyCompositionState(const commands::KeyEvent& binding_key,
   return ExecuteCommandSequence(command_sequence, command);
 }
 
-bool Session::BackspaceAfterKindChangedWhileTyping(
-    commands::Command* command) {
-  // What is shown, the kind changed included, is the live text that
-  // Backspace cuts: the words whose reading is left stay, the word cut
+bool Session::BackspaceInConversion(commands::Command* command) {
+  // The text chosen by Space on a prediction is what is cut, not what was
+  // typed before it (Esc goes back to that).
+  typed_before_chosen_prediction_.reset();
+  chosen_prediction_reading_.clear();
+  if (context_->GetConfig().use_live_conversion()) {
+    return BackspaceKeepingShown(command);
+  }
+  if (!ConvertCancel(command)) {
+    return false;
+  }
+  // Only the edited reading is reported.
+  command->mutable_output()->Clear();
+  context_->mutable_composer()->MoveCursorToEnd();
+  return Backspace(command);
+}
+
+bool Session::BackspaceKeepingShown(commands::Command* command) {
+  // What is shown, chosen candidates and kinds included, is the live text
+  // that Backspace cuts: the words whose reading is left stay, the word cut
   // shows its reading in kana, as Backspace while typing does.
   commands::Output shown;
   context_->converter().FillOutput(context_->composer(), &shown);
@@ -2761,6 +2774,7 @@ bool Session::BackspaceAfterKindChangedWhileTyping(
   ExtractPreeditKeyAndValue(shown.preedit(), &unused_key,
                             &live_conversion_value_);
   live_conversion_active_ = true;
+  context_->mutable_composer()->MoveCursorToEnd();
   return Backspace(command);
 }
 
@@ -2874,10 +2888,6 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
   const bool zenz_visible = HasVisibleZenzLiveCorrection();
   // Set by the last key only: any other key ends it (see below).
   const bool shown_not_chosen = std::exchange(shown_not_chosen_, false);
-  // Typing with live conversion, or only kinds changed since.
-  const bool typing_live = live_conversion_active_;
-  const bool kind_changed_while_typing =
-      std::exchange(kind_changed_while_typing_, false);
   bool specialized_override = false;
   bool result = false;
   if (toggle_hiragana_katakana && is_prediction &&
@@ -3033,15 +3043,18 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
     return RevertShownZenzFix(command);
   }
 
-  // Backspace after the kind of characters changed while typing with live
-  // conversion: still typing, one character goes (see
-  // BackspaceAfterKindChangedWhileTyping).
-  if (kind_changed_while_typing && shown_not_chosen &&
-      context_->GetConfig().use_live_conversion() &&
-      command_sequence.size() == 1 && IsPlainBackspaceKey(input_key) &&
-      (key_command == keymap::ConversionState::CANCEL ||
-       key_command == keymap::ConversionState::BACKSPACE)) {
-    return BackspaceAfterKindChangedWhileTyping(command);
+  // Backspace in a conversion, where the key map says so (the Mac's maps):
+  // the last character of the reading goes, as in the Mac's own input; Esc
+  // goes back to the whole reading.  Live conversion keeps the words shown
+  // (see BackspaceKeepingShown); off, the reading is shown in kana.  A
+  // reconversion of a selected text is left as it was: its reading comes
+  // from the text replaced.
+  if (key_command == keymap::ConversionState::BACKSPACE && !is_prediction &&
+      !live_conversion_active_ &&
+      context_->state() == ImeContext::CONVERSION &&
+      context_->composer().source_text().empty() &&
+      command_sequence.size() == 1) {
+    return BackspaceInConversion(command);
   }
 
   // Honor an explicit editing command on any bound key. Keep the command
@@ -3177,9 +3190,6 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
        ChangesCharacterKind(key_command)) &&
       context_->state() == ImeContext::CONVERSION &&
       !context_->converter().IsCandidateListVisible();
-  kind_changed_while_typing_ =
-      shown_not_chosen_ && ChangesCharacterKind(key_command) &&
-      (typing_live || kind_changed_while_typing);
   return executed;
 }
 
@@ -4571,7 +4581,6 @@ bool Session::MaybeStartLiveConversionInternal(
   context_->set_state(ImeContext::CONVERSION);
   live_conversion_active_ = true;
   shown_not_chosen_ = false;
-  kind_changed_while_typing_ = false;
 
   // Keep the candidate list visible internally so that the Windows renderer is
   // updated.
