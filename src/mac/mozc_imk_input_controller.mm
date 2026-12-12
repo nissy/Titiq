@@ -392,12 +392,26 @@ CompositionToFinish ResolveComposition(id<IMKTextInput> client, const ActiveEdit
   if (!stable()) return {};
   const NSRange caret = edit.selection;
   if (!mark.length && caret.length) return {};  // Never replace a new selection.
-  // An app can expose the mark even if it hid the initial selection. A
-  // position at the caret alone is ambiguous and cannot be used for reads.
-  if (start == NSNotFound && mark.length && mark.location != caret.location) {
+  // The app can move the mark while a request is in flight. Only an
+  // independently reported selection inside it identifies a new origin.
+  // TextEdit can instead return the insertion point as the mark location.
+  const bool located = mark.length && caret.location != NSNotFound &&
+                       mark.location < caret.location && NSMaxRange(caret) <= NSMaxRange(mark);
+  if (located && start != mark.location) {
+    // An explicit replacement (Undo) can leave the old insertion point
+    // inside the word. Keep the original span if it still holds our text.
+    if (start < NSNotFound - displayed.length && mark.length == displayed.length &&
+        start < mark.location && mark.location < start + displayed.length) {
+      NSString *original = ReadClientText(client, NSMakeRange(start, displayed.length));
+      if (!stable()) return {};
+      if ([original isEqualToString:displayed]) return {displayed};
+    }
     start = mark.location;
   }
-  if (start == NSNotFound) return {displayed};
+  if (start == NSNotFound) {
+    return mark.length && mark.length != displayed.length ? CompositionToFinish{}
+                                                        : CompositionToFinish{displayed};
+  }
   const NSUInteger length = mark.length ?: displayed.length;
   if (length >= NSNotFound - start) return {};
   const NSRange range = NSMakeRange(start, length);

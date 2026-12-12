@@ -2608,6 +2608,44 @@ TEST_F(MozcImkInputControllerTest, FailedReplayKeepsTextChangedInsideTheApplicat
   }
 }
 
+TEST_F(MozcImkInputControllerTest, FailedReplayFollowsAMarkMovedByTheApplication) {
+  controller_.mode = commands::HIRAGANA;
+  controller_.secureEventInputStateForTest = 0;
+  SetDocument(@"前後段", NSMakeRange(1, 0));
+  const auto visible = PreeditOutput("日本", 2);
+  [controller_ updateComposedString:&visible.preedit()];
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+      .WillOnce([&](const auto &, const auto &, commands::Output *output) {
+        mock_client_.document = @"前追東京後段";
+        mock_client_.documentMarkedRange = NSMakeRange(2, 2);
+        output->set_error_code(commands::Output::RESTORE_FAILED);
+        return false;
+      });
+  EXPECT_TRUE(SendKeyEvent(kVK_Return, controller_, mock_client_));
+  EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+  ExpectNextCommitAtEnd(@"前追東京後段");
+}
+
+TEST_F(MozcImkInputControllerTest, FailedReplayDoesNotReadPastAnUnknownCaret) {
+  controller_.mode = commands::HIRAGANA;
+  controller_.secureEventInputStateForTest = 0;
+  SetDocument(@"前後段", NSMakeRange(1, 0));
+  mock_client_.hideSelection = YES;
+  mock_client_.markAtCaret = YES;
+  const auto visible = PreeditOutput("日本", 2);
+  [controller_ updateComposedString:&visible.preedit()];
+  commands::Output failed;
+  failed.set_error_code(commands::Output::RESTORE_FAILED);
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SetArgPointee<2>(failed), Return(false)));
+  EXPECT_TRUE(SendKeyEvent(kVK_Return, controller_, mock_client_));
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:3:2"], 0);
+  EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+  mock_client_.hideSelection = NO;
+  mock_client_.markAtCaret = NO;
+  ExpectNextCommitAtEnd(@"前日本後段");
+}
+
 TEST_F(MozcImkInputControllerTest, FailedReplayRetriesOnlyTheNewCharacter) {
   controller_.mode = commands::HIRAGANA;
   SetDocument(@"前後", NSMakeRange(1, 0));
