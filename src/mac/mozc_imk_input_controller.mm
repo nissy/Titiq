@@ -569,6 +569,61 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   return [text substringWithRange:NSMakeRange(begin, end - begin)];
 }
 
+// IMK queries can reenter the controller. Check the original request before
+// each read (including a shorter retry) and before using an answer.
+template <class CanRead>
+bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> client,
+                          uint32_t zenzLength, const CanRead &canRead,
+                          NSUInteger position = NSNotFound) {
+  if (!context) return false;
+  context->clear_preceding_text();
+  context->clear_zenz_preceding_text();
+  if (!client || !canRead()) return false;
+
+  // Some web views report a document length of zero. Trust only the cursor
+  // position and the text actually read.
+  if (position == NSNotFound) {
+    position = ReadClientRange(client).location;
+    if (position == NSNotFound || !canRead()) return false;
+  }
+  const auto reads = mozc::mac::PlanPrecedingReads(
+      position, mozc::mac::GetPrecedingReadUtf16Units(zenzLength));
+  // At position zero the application says nothing precedes the cursor.
+  NSString *text = reads.empty() ? @"" : nil;
+  @try {
+    for (const auto &range : reads) {
+      if (!canRead()) return false;
+      NSAttributedString *answer =
+          [client attributedSubstringFromRange:NSMakeRange(range.location, range.length)];
+      if (!canRead()) return false;
+      text = TrimIncompleteZenzSurrogateEdges(answer.string);
+      if (text.length) break;
+      text = nil;
+    }
+  } @catch (NSException *) {
+    return false;
+  }
+  if (!text || !canRead()) return false;
+
+  // Mozc's own conversion reads the last few units.
+  NSString *mozcText = text;
+  if ([text length] > mozc::mac::kMozcPrecedingUtf16Units) {
+    mozcText = TrimIncompleteZenzSurrogateEdges([text
+        substringFromIndex:[text length] - mozc::mac::kMozcPrecedingUtf16Units]);
+  }
+  const char *mozcUtf8 = [mozcText UTF8String];
+  const char *zenzUtf8 = [text UTF8String];
+  if (mozcUtf8 == nullptr || zenzUtf8 == nullptr) {
+    return false;
+  }
+  context->set_preceding_text(mozcUtf8);
+  if (zenzLength > 0) {
+    context->set_zenz_preceding_text(
+        mozc::mac::TakeTrailingZenzContextCharacters(zenzUtf8, zenzLength));
+  }
+  return true;
+}
+
 }  // namespace
 
 @implementation MozcImkInputController {
@@ -868,9 +923,21 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   return edit;
 }
 
+- (BOOL)isActiveInput:(id)sender {
+  return sender && gRendererReceiver.currentController == self && rendererClient_ == sender;
+}
+
+- (BOOL)sameEdit:(const ActiveEdit &)edit client:(id)sender {
+  return edit.edit == editRevision_ && edit.revision == contextRevision_ && sender == [self client];
+}
+
 - (BOOL)ownsEdit:(const ActiveEdit &)edit client:(id)sender {
-  return edit.edit == editRevision_ && edit.revision == contextRevision_ &&
-         sender == [self client] && edit.secure == [self isSecureEventInputEnabledForContext];
+  return [self sameEdit:edit client:sender] &&
+         edit.secure == [self isSecureEventInputEnabledForContext];
+}
+
+- (BOOL)ownsActiveEdit:(const ActiveEdit &)edit client:(id)sender {
+  return [self isActiveInput:sender] && [self ownsEdit:edit client:sender];
 }
 
 - (BOOL)switchMode:(CompositionMode)new_mode client:(id)sender {
@@ -1030,10 +1097,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   const ActiveEdit edit = [self activeEdit];
   // A delayed menu or key request can still name an inactive client.
   // Each range or text query can also switch fields or enable protection.
-  const auto current = [&] {
-    return gRendererReceiver.currentController == self && rendererClient_ == client &&
-           [self ownsEdit:edit client:client];
-  };
+  const auto current = [&] { return [self ownsActiveEdit:edit client:client]; };
   if (!client || edit.secure || !CanSelectedRange(clientBundle_) || !current()) return nil;
   const NSRange selection = ReadClientRange(client);
   if (selection.length == 0 || !current()) return nil;
@@ -1073,17 +1137,10 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 }
 
 - (void)invokeReconvert:(const SessionCommand *)command client:(id)sender {
-  if (!CanSelectedRange(clientBundle_) || sender != [self client] ||
-      composedString_.length != 0) {
-    return;
-  }
-  const uint64_t edit = editRevision_;
-  const int32_t revision = contextRevision_;
-  const BOOL secure = [self isSecureEventInputEnabledForContext];
-  const auto current = [&] {
-    return edit == editRevision_ && revision == contextRevision_ &&
-           secure == [self isSecureEventInputEnabledForContext];
-  };
+  if (!CanSelectedRange(clientBundle_) || composedString_.length) return;
+  const ActiveEdit edit = [self activeEdit];
+  const auto current = [&] { return [self ownsActiveEdit:edit client:sender]; };
+  if (!current()) return;
   const NSRange selectedRange = ReadClientRange(sender);
   if (selectedRange.location == NSNotFound || !current()) {
     return;
@@ -1109,26 +1166,32 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   // Mozc nor Zenz reads the text from where the user typed last.  The same
   // privacy rules and limits as for a key apply.
   mozc::commands::Context context;
-  if (secure) {
+  if (edit.secure) {
     context.set_input_field_type(mozc::commands::Context::PASSWORD);
   } else if (CanSurroundingText(clientBundle_)) {
-    [self fillPrecedingContext:&context
-                        client:sender
-                    zenzLength:zenzReconversionPrecedingLength_];
+    // The caret can move in the same field without another key reaching
+    // the IME. The selection must still match on both sides of the read.
+    const auto sameSelection = [&] {
+      return current() && NSEqualRanges(ReadClientRange(sender), selectedRange);
+    };
+    if (!sameSelection()) return;
+    FillPrecedingContext(&context, sender, zenzReconversionPrecedingLength_, current,
+                         selectedRange.location);
+    if (!sameSelection()) return;
   }
   if (!current()) {
     return;
   }
-  context.set_revision(revision);
+  context.set_revision(edit.revision);
   Output output;
   if (!mozcClient_->SendCommandWithContext(sending_command, context, &output) ||
-      !output.consumed() || edit != editRevision_ ||
+      !output.consumed() || edit.edit != editRevision_ ||
       (output.result().value().empty() && !HasPreeditText(output.preedit()))) {
     return;
   }
-  const ClientText selection{text, selectedRange, selectedRange, secure};
+  const ClientText selection{text, selectedRange, selectedRange, edit.secure};
   if (!current() || ![self client:sender stillMatches:selection]) {
-    [self discardRestoredCompositionForEdit:edit];
+    [self discardRestoredCompositionForEdit:edit.edit];
     return;
   }
   [self processOutput:&output client:sender replacing:selectedRange originalKeys:@""];
@@ -1826,10 +1889,9 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
             }
           }
         }
-      } @catch (NSException *exception) {
+      } @catch (NSException *) {
         // The main renderer command and its anchor remain usable.
-        DLOG(WARNING) << "Cannot obtain complete IMK preedit bounds: "
-                      << [[exception name] UTF8String];
+        DLOG(WARNING) << "Cannot obtain complete IMK preedit bounds";
       }
     }
 
@@ -1856,9 +1918,8 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
       }
     }
 
-  } @catch (NSException *exception) {
-    LOG(ERROR) << "Exception from [" << clientBundle_ << "] " << [[exception name] UTF8String]
-               << "," << [[exception reason] UTF8String];
+  } @catch (NSException *) {
+    LOG(ERROR) << "Cannot obtain IMK candidate geometry";
   }
 }
 
@@ -1949,67 +2010,10 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 - (BOOL)fillPrecedingContext:(mozc::commands::Context *)context
                       client:(id<IMKTextInput>)client
                   zenzLength:(uint32_t)zenzLength {
-  if (context == nullptr) {
-    return NO;
-  }
-  context->clear_preceding_text();
-  context->clear_zenz_preceding_text();
-  if (client == nil) {
-    return NO;
-  }
-
-  // Only the cursor position and the text actually read are trusted. The
-  // document length is not asked: web views answer 0 there.
-  NSString *text = nil;
-  @try {
-    const NSRange selectedRange = [client selectedRange];
-    if (selectedRange.location == NSNotFound ||
-        selectedRange.length == NSNotFound) {
-      return NO;
-    }
-    const std::vector<mozc::mac::ZenzContextNativeRange> reads =
-        mozc::mac::PlanPrecedingReads(
-            selectedRange.location,
-            mozc::mac::GetPrecedingReadUtf16Units(zenzLength));
-    if (reads.empty()) {
-      // Position 0: the application says nothing is before the cursor.
-      text = @"";
-    }
-    for (const mozc::mac::ZenzContextNativeRange &range : reads) {
-      NSString *readText = TrimIncompleteZenzSurrogateEdges(
-          [[client attributedSubstringFromRange:NSMakeRange(range.location, range.length)]
-              string]);
-      if ([readText length] > 0) {
-        text = readText;
-        break;
-      }
-    }
-  } @catch (NSException *exception) {
-    LOG(ERROR) << "Exception while reading the text before the cursor from ["
-               << clientBundle_ << "]: " << [[exception reason] UTF8String];
-    return NO;
-  }
-  if (text == nil) {
-    return NO;
-  }
-
-  // Mozc's own conversion reads the last few units.
-  NSString *mozcText = text;
-  if ([text length] > mozc::mac::kMozcPrecedingUtf16Units) {
-    mozcText = TrimIncompleteZenzSurrogateEdges([text
-        substringFromIndex:[text length] - mozc::mac::kMozcPrecedingUtf16Units]);
-  }
-  const char *mozcUtf8 = [mozcText UTF8String];
-  const char *zenzUtf8 = [text UTF8String];
-  if (mozcUtf8 == nullptr || zenzUtf8 == nullptr) {
-    return NO;
-  }
-  context->set_preceding_text(mozcUtf8);
-  if (zenzLength > 0) {
-    context->set_zenz_preceding_text(
-        mozc::mac::TakeTrailingZenzContextCharacters(zenzUtf8, zenzLength));
-  }
-  return YES;
+  const ActiveEdit edit = [self activeEdit];
+  return FillPrecedingContext(context, client, zenzLength, [&] {
+    return !edit.secure && [self ownsActiveEdit:edit client:client];
+  });
 }
 
 - (void)fillKeyContext:(mozc::commands::Context *)context {
@@ -2140,28 +2144,24 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     return NO;
   }
 
-  // Send the key event to the server actually
-  Output output;
+  // A field change or a newer edit supersedes the key. Protection in the
+  // same field still permits the key, but never its surrounding text.
+  if (![self isActiveInput:sender] || sender != [self client]) return YES;
+  ActiveEdit edit = [self activeEditForRecovery];
+  const auto current = [&] {
+    return [self isActiveInput:sender] && [self sameEdit:edit client:sender];
+  };
+  const auto canRead = [&] {
+    if (!current()) return false;
+    edit.secure = edit.secure || [self isSecureEventInputEnabledForContext];
+    return !edit.secure;
+  };
 
+  keyEvent.set_mode(mode_);
   mozc::commands::Context context;
   [self fillKeyContext:&context];
-  keyEvent.set_mode(mode_);
-
-  const bool secureEventInput =
-      [self isSecureEventInputEnabledForContext];
-
-  const bool canAcquireSurroundingContext =
-      [composedString_ length] == 0 &&
-      CanSelectedRange(clientBundle_) &&
-      CanSurroundingText(clientBundle_);
-
-  if (secureEventInput) {
-    // Match the Windows password-scope privacy boundary. Do not inspect
-    // application surrounding text while macOS Secure Event Input is active.
-    context.set_input_field_type(mozc::commands::Context::PASSWORD);
-  } else if (canAcquireSurroundingContext) {
-    // Zenz says how much it reads; the text is then read once for Mozc and
-    // Zenz together.
+  if (!composedString_.length && CanSelectedRange(clientBundle_) &&
+      CanSurroundingText(clientBundle_) && canRead()) {
     uint32_t zenzLength = 0;
     if (useZenzContextAcquisition_) {
       Output testOutput;
@@ -2169,12 +2169,21 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
         zenzLength = testOutput.zenz_preceding_text_request_length();
       }
     }
-    [self fillPrecedingContext:&context client:sender zenzLength:zenzLength];
+    FillPrecedingContext(&context, sender, zenzLength, canRead);
   }
-  context.set_revision(contextRevision_);
 
-  const ActiveEdit edit = [self activeEditForRecovery];
-  bool sent = mozcClient_->SendKeyWithContext(keyEvent, context, &output);
+  Output output;
+  const auto send = [&] {
+    if (!canRead()) {
+      if (!current()) return false;
+      context.clear_preceding_text();
+      context.clear_zenz_preceding_text();
+      context.set_input_field_type(mozc::commands::Context::PASSWORD);
+    }
+    context.set_revision(edit.revision);
+    return mozcClient_->SendKeyWithContext(keyEvent, context, &output);
+  };
+  bool sent = send();
   if (!sent && output.error_code() == Output::RESTORE_FAILED) {
     // The previous composition is no longer editable. Only a fresh
     // character can begin a new one. Never repeat an editing action.
@@ -2183,22 +2192,22 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
         ([event modifierFlags] & (NSEventModifierFlagControl | NSEventModifierFlagCommand))) {
       return YES;
     }
-    context.set_revision(contextRevision_);
+    // Finishing the mark changes the edit and can enable protection.
+    edit = [self activeEdit];
+    context.Clear();
+    [self fillKeyContext:&context];
     output.Clear();
-    sent = mozcClient_->SendKeyWithContext(keyEvent, context, &output);
+    sent = send();
   }
-  if (!sent) {
-    if ([event type] == NSEventTypeKeyDown) {
-      [self advanceContextRevision];
-    }
-    return NO;
-  }
+  // The server has already processed this key. Keep its edit in sync with
+  // the application, checking protection again for each new document read.
+  if (!current()) return YES;
 
-  // A key that goes to the application moves the cursor or changes the text
-  // (a cursor key, a deletion, a click is not seen here): what Titiq
-  // committed before may not be right before the cursor any more.
-  if (!output.consumed() && [event type] == NSEventTypeKeyDown) {
-    [self advanceContextRevision];
+  // A key that goes to the application can move the cursor or change the
+  // text, so what Titiq committed may no longer be right before the cursor.
+  if (!sent || !output.consumed()) {
+    if ([event type] == NSEventTypeKeyDown) [self advanceContextRevision];
+    return NO;
   }
 
   // A result and a new composition can share a response. As in client
@@ -2209,7 +2218,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     keys = [keys stringByAppendingFormat:@"%c", keyEvent.key_code()];
   }
   [self processOutput:&output client:sender replacing:kImplicitReplacement originalKeys:keys];
-  return output.consumed();
+  return YES;
 }
 
 #pragma mark ControllerCallback
