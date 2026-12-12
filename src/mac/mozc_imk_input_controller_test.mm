@@ -1886,6 +1886,44 @@ TEST_F(MozcImkInputControllerTest, UndoDoesNotMatchAnotherClientWithTheSameTextA
   EXPECT_EQ([mock_client_ getCounter:"setMarkedText:selectionRange:replacementRange:"], 0);
 }
 
+TEST_F(MozcImkInputControllerTest, UndoChecksTheCaretAndPrivacyAfterReadingText) {
+  for (int read : {1, 2}) {
+    for (bool secure : {true, false}) {
+      SCOPED_TRACE(testing::Message() << "read " << read << ", secure " << secure);
+      controller_.secureEventInputStateForTest = 0;
+      CommitForUndo(@"日本", @"", @"日本");
+      __block int reads = 0;
+      mock_client_.onTextRead = ^{
+        if (++reads == read) {
+          if (secure) {
+            controller_.secureEventInputStateForTest = 1;
+          } else {
+            mock_client_.expectedRange = NSMakeRange(4, 0);
+          }
+        }
+      };
+      if (read == 1) {
+        EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+      } else {
+        InSequence ordered;
+        EXPECT_CALL(*mock_mozc_client_,
+                    SendCommandWithContext(Type(commands::SessionCommand::UNDO), _, NotNull()))
+            .WillOnce(DoAll(SetArgPointee<2>(UndoOutput(-2, 2)), Return(true)));
+        EXPECT_CALL(*mock_mozc_client_,
+                    SendCommandWithContext(Type(commands::SessionCommand::RESET_CONTEXT), _,
+                                           NotNull()))
+            .WillOnce(Return(true));
+      }
+      [controller_ invokeUndo:mock_client_];
+      mock_client_.onTextRead = nil;
+      EXPECT_EQ(reads, read);
+      EXPECT_EQ([mock_client_ getCounter:"setMarkedText:selectionRange:replacementRange:"], 0);
+      EXPECT_TRUE([mock_client_.document isEqualToString:@"日本日本"]);
+      Mock::VerifyAndClearExpectations(mock_mozc_client_);
+    }
+  }
+}
+
 TEST_F(MozcImkInputControllerTest, UndoStopsIfTheClientDeactivatesDuringTheRead) {
   CommitForUndo(@"日本");
   mock_client_.deactivateOnRead = controller_;

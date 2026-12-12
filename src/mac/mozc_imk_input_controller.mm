@@ -327,6 +327,7 @@ struct ClientText {
   NSString *text;
   NSRange range;
   NSRange selection;
+  BOOL secure = NO;
 };
 
 // Session::Undo describes the entire last commit in code points relative to
@@ -806,17 +807,21 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 }
 
 - (BOOL)client:(id)sender stillMatches:(const ClientText &)target {
-  if (sender != [self client] || composedString_.length != 0) {
-    return NO;
-  }
   const uint64_t edit = editRevision_;
   const int32_t context = contextRevision_;
-  if (!NSEqualRanges(ReadClientRange(sender), target.selection) ||
-      edit != editRevision_ || context != contextRevision_) {
-    return NO;
-  }
-  return [ReadClientText(sender, target.range) isEqualToString:target.text] &&
-         edit == editRevision_ && context == contextRevision_;
+  const auto current = [&] {
+    return sender == [self client] && composedString_.length == 0 &&
+           edit == editRevision_ && context == contextRevision_ &&
+           target.secure == [self isSecureEventInputEnabledForContext];
+  };
+  // Reading text can run application code. Both sides of the read must
+  // identify the same selection, including in clients that send no events.
+  const auto sameSelection = [&] {
+    return current() && NSEqualRanges(ReadClientRange(sender), target.selection) && current();
+  };
+  return sameSelection() &&
+         [ReadClientText(sender, target.range) isEqualToString:target.text] &&
+         sameSelection();
 }
 
 // A stale preedit must not surface on the next key. Never reset an edit
@@ -886,8 +891,8 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
       (output.result().value().empty() && !HasPreeditText(output.preedit()))) {
     return;
   }
-  const ClientText selection{text, selectedRange, selectedRange};
-  if (!current() || ![self client:sender stillMatches:selection] || !current()) {
+  const ClientText selection{text, selectedRange, selectedRange, secure};
+  if (!current() || ![self client:sender stillMatches:selection]) {
     [self discardRestoredCompositionForEdit:edit];
     return;
   }
