@@ -177,9 +177,6 @@ class Session {
   // Shows the previous page of candidates.
   bool ConvertPrevPage(mozc::commands::Command* command);
   bool ConvertCancel(mozc::commands::Command* command);
-  // Space on a prediction chosen: the conversion candidates of its reading.
-  // False when no prediction is chosen.
-  bool ConvertChosenPredictionReading(mozc::commands::Command* command);
   bool PredictAndConvert(mozc::commands::Command* command);
   // Note: Commit() also triggers zero query suggestion.
   // TODO(team): Rename this method to CommitWithZeroQuerySuggest.
@@ -329,26 +326,6 @@ class Session {
   // composition instead of committing the conversion.
   bool live_conversion_active_ = false;
 
-  // The text shown on the focused segment of the conversion was not chosen
-  // from its list, and the list is closed: a key moved to, resized or left a
-  // segment (see KeepsShownForConvertNext), changed the kind of characters,
-  // or waited for Space's check of Zenz's, which had not shown the
-  // conversion yet.  The next Space, ↓, Shift+Space or ↑ opens the list with
-  // that text chosen (see OpensListOnShownText).  Set by the last key only:
-  // any other key or command ends it.
-  bool shown_not_chosen_ = false;
-  // Set by a key that changed the kind of characters of the composition
-  // (Ctrl+J, F7 and the like): Space, ↓, Shift+Space and ↑ convert the
-  // reading with that text shown, and open the list on it.  Ends with the composition, and with
-  // an edit of it (see EditsComposition) or a command on it.
-  bool character_kind_chosen_ = false;
-
-  // The composition as typed before Space chose a prediction's reading
-  // (ConvertChosenPredictionReading), with that reading: Esc or the
-  // Backspace that cancels goes back to what was typed, not to the reading.
-  // Another edit, a commit or a new conversion forgets it.
-  std::optional<composer::Composer> typed_before_chosen_prediction_;
-  std::string chosen_prediction_reading_;
 
   // Passive suggestion window currently associated with live conversion output.
   // Zenz callbacks and other re-outputs of live conversion do not regenerate
@@ -765,24 +742,15 @@ class Session {
   // segments and candidates works on the checked text.  False when Mozc
   // cannot write the fix (then Mozc's live text, which Zenz checked).
   bool PromoteVisibleZenzFixToConversion();
-  // A conversion key after which the text shown on the focused segment is
-  // still one nobody chose (see shown_not_chosen_).
-  static bool KeepsShownForConvertNext(
-      keymap::ConversionState::Commands key_command);
-  // The one decision for the first Space, ↓, Shift+Space or ↑ (the next or
-  // the previous candidate): when the text shown was not chosen from the
-  // list (live conversion shows it, or shown_not_chosen_), the key opens the
-  // list on the first page with that text chosen, and moves nothing.  The
-  // next one goes down or up the list.
-  bool OpensListOnShownText(const keymap::KeyMapManager& keymap,
-                            const commands::KeyEvent& binding_key,
-                            keymap::ConversionState::Commands key_command,
+  // The first Space, ↓, Shift+Space or ↑ on the live text (the next or the
+  // previous candidate): it is the conversion of the first Space, the list
+  // opens on it, on the first page with that text chosen, and nothing
+  // moves.  The next one goes down or up the list.
+  bool OpensListOnShownText(keymap::ConversionState::Commands key_command,
                             const keymap::CommandSequence& sequence,
-                            bool is_prediction, bool shown_not_chosen) const;
+                            bool is_prediction) const;
   // Opens the list with the text shown chosen: live conversion becomes an
-  // ordinary conversion of it (Zenz's fix kept when Mozc can write it); a
-  // kind of characters shown, in the list's last entry, is chosen among the
-  // candidates themselves when it is there.
+  // ordinary conversion of it (Zenz's fix kept when Mozc can write it).
   bool OpenListOnShownText(commands::Command* command);
   // A key that commits (a segment, or before a space) while Zenz's fix is
   // shown that Mozc cannot write: the shown text is committed as Enter
@@ -926,12 +894,6 @@ class Session {
   ImeContext::State state_before_reconversion_ = ImeContext::PRECOMPOSITION;
   void ResumeCommandSequenceAfterReconversion(
       mozc::commands::Command* command) const;
-  // Convert(), with the candidate list open from the first conversion when
-  // `open_list` (Space on a chosen prediction).
-  bool ConvertComposition(mozc::commands::Command* command, bool open_list);
-  // Forgets typed_before_chosen_prediction_ once the conversion that Space
-  // on a chosen prediction started is no longer shown.
-  void ForgetTypedBeforeChosenPredictionIfLeft();
   bool MaybeStartZenzVerifyOnSpace(
       mozc::commands::Command* command,
       const engine::ConversionPreferences& preferences,
@@ -1042,27 +1004,17 @@ class Session {
   bool SendKeyConversionState(const commands::KeyEvent& binding_key,
                               commands::Command* command,
                               bool toggle_hiragana_katakana);
-  // A key that edits the composition, or moves its cursor.
-  static bool EditsComposition(keymap::CompositionState::Commands key_command);
   // Plain Backspace on a conversion: cuts the last character of the reading.
   bool BackspaceInConversion(commands::Command* command);
-  // With live conversion: the words shown stay, the word cut shows its
-  // reading.
-  bool BackspaceKeepingShown(commands::Command* command);
-  // The Kana key pressed twice on a prediction chosen (Tab): the reading
-  // of the prediction becomes the composition, shown in the other kana.
-  // False when there is no prediction to turn.
-  bool ToggleKindOfChosenPrediction(commands::Command* command);
-  // A command to the next or the previous candidate: ConvertNext, ConvertPrev,
-  // and PredictAndConvert on a key that does not predict while composing
-  // (↓ in a conversion in some key maps; not Tab).
-  static bool IsNextOrPrevCandidate(
-      const keymap::KeyMapManager& keymap,
-      const commands::KeyEvent& binding_key,
-      keymap::ConversionState::Commands key_command);
-  // The key goes to the next or the previous candidate in a conversion.
-  static bool MovesToAnotherCandidate(const keymap::KeyMapManager& keymap,
-                                      const commands::KeyEvent& binding_key);
+  // With live conversion: the conversion shown becomes the live text, to be
+  // edited on as while typing (Backspace, letters): the words shown stay.
+  void TakeConversionAsLiveText();
+  // A key that changes the kind of characters on a prediction chosen (Tab):
+  // the prediction's reading becomes the composition, converted as one
+  // segment, for the key to turn what is shown.  False, with nothing
+  // changed, when there is no prediction to take (English input, nothing
+  // chosen).  When the conversion fails, the key acts on what was typed.
+  bool AdoptChosenPrediction(commands::Command* command);
   // The command of the Kana key pressed twice, for the target shown now (the
   // segment chosen; while composing, the whole text): DisplayAsFullKatakana
   // when it is hiragana, DisplayAsHiragana otherwise.

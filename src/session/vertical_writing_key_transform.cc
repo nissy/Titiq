@@ -54,7 +54,8 @@ bool HasConventionalVerticalCandidateContract(
   keymap::ConversionState::Commands right = keymap::ConversionState::NONE;
 
   return GetConversionCommand(keymap, commands::KeyEvent::DOWN, &down) &&
-         down == keymap::ConversionState::PREDICT_AND_CONVERT &&
+         (down == keymap::ConversionState::PREDICT_AND_CONVERT ||
+          down == keymap::ConversionState::CONVERT_NEXT) &&
          GetConversionCommand(keymap, commands::KeyEvent::UP, &up) &&
          up == keymap::ConversionState::CONVERT_PREV &&
          GetConversionCommand(keymap, commands::KeyEvent::LEFT, &left) &&

@@ -53,17 +53,17 @@
   },
   {
     "name": "segment_move_then_space",
-    "description": "Live conversion: \u2192 moves to the next segment with the text unchanged and no list; the first Space opens that segment's list with the text on screen chosen, the next one moves to the second.",
+    "description": "Live conversion: → moves to the next segment with the text unchanged and no list; Space goes to that segment's next candidate at once, the next one goes on.",
     "config": {"live_conversion": true, "suggest": true},
     "steps": [
       {"type": "toukyoutofutyuusikoremasa"},
       {"key": "Right"},
-      {"check": {"marked": "東京都府中市是政", "reading_focus": "ふちゅうしこれまさ"}, "label": "\u2192: the next segment"},
+      {"check": {"marked": "東京都府中市是政", "reading_focus": "ふちゅうしこれまさ"}, "label": "→: the next segment"},
       {"key": "Space"},
-      {"check": {"focused": "府中市是政", "marked": "東京都府中市是政", "reading_focus": "ふちゅうしこれまさ", "list": true}, "label": "Space opens the list with the text on screen chosen"},
+      {"check": {"focused": "ふちゅうしこれまさ", "marked": "東京都ふちゅうしこれまさ", "reading_focus": "ふちゅうしこれまさ", "list": true}, "label": "Space: the next candidate"},
       {"capture": "moved_then_space"},
       {"key": "Space"},
-      {"check": {"focused": "ふちゅうしこれまさ", "marked": "東京都ふちゅうしこれまさ"}, "label": "next candidate of that segment"},
+      {"check": {"focused": "フチュウシコレマサ", "marked": "東京都フチュウシコレマサ"}, "label": "Space again: the one after"},
       {"key": "Escape", "repeat": 3}
     ]
   },
@@ -808,21 +808,31 @@
   },
   {
     "name": "space_on_prediction_chosen",
-    "description": "Space on a prediction chosen with Tab opens the conversion candidates of its reading (よろしくおねがいします → よろしくお願いします), not the next prediction. Live conversion off and on.",
+    "description": "Space on a prediction chosen with Tab goes to the next prediction, as ↓ and Tab. Live conversion off and on.",
     "config": {"suggest": true, "live_conversion": false},
     "steps": [
-      {"type": "yoroshikuonegaishimasu"}, {"wait": 1}, {"key": "Enter"},
+      {"type": "yoroshikuonegaishimasu"},
+      {"wait": 1},
       {"key": "Enter"},
-      {"type": "yoro"}, {"wait": 1}, {"key": "Tab"},
+      {"key": "Enter"},
+      {"type": "yoro"},
+      {"wait": 1},
+      {"key": "Tab"},
       {"check": {"marked": "よろしくおねがいします"}, "label": "live off: Tab chooses the prediction"},
-      {"key": "Space"}, {"wait": 1}, {"capture": "space_live_off"},
-      {"check": {"marked": "よろしくお願いします"}, "label": "live off: Space converts its reading"},
+      {"key": "Space"},
+      {"wait": 1},
+      {"capture": "space_live_off"},
+      {"check": {"marked": "丁", "list": true}, "label": "live off: Space, the next prediction"},
       {"key": "Escape", "repeat": 3},
       {"config": {"live_conversion": true}},
-      {"type": "yoro"}, {"wait": 1}, {"key": "Tab"},
+      {"type": "yoro"},
+      {"wait": 1},
+      {"key": "Tab"},
       {"check": {"marked": "よろしくおねがいします"}, "label": "live on: Tab chooses the prediction"},
-      {"key": "Space"}, {"wait": 1}, {"capture": "space_live_on"},
-      {"check": {"marked": "よろしくお願いします"}, "label": "live on: Space converts its reading"},
+      {"key": "Space"},
+      {"wait": 1},
+      {"capture": "space_live_on"},
+      {"check": {"marked": "丁", "list": true}, "label": "live on: Space, the next prediction"},
       {"key": "Escape", "repeat": 3}
     ]
   },
@@ -1024,7 +1034,7 @@
   },
   {
     "name": "space_after_kana_switch",
-    "description": "After the Kana key pressed twice, Space opens the list of the reading on its first page with the kana shown chosen.",
+    "description": "After the Kana key pressed twice, Space converts as anywhere: 山田, the first of the list.",
     "config": {"live_conversion": true},
     "steps": [
       {"type": "yamada"},
@@ -1032,7 +1042,7 @@
       {"key": "Kana"},
       {"check": {"marked": "やまだ"}, "label": "hiragana"},
       {"key": "Space"},
-      {"check": {"list": true, "focused": "やまだ", "candidates_start": ["山田"]}, "label": "page 1, やまだ chosen"},
+      {"check": {"list": true, "focused": "山田", "candidates_start": ["山田"]}, "label": "Space: 山田"},
       {"capture": "space_after_kana_switch"},
       {"key": "Escape", "repeat": 3}
     ]
@@ -1072,37 +1082,16 @@
   },
   {
     "name": "live_off_segment_move_then_space",
-    "description": "Without live conversion: Space, →, then Space opens the segment's list with the text shown chosen.",
-    "config": {
-      "live_conversion": false
-    },
+    "description": "Without live conversion: Space, →, then Space goes to the segment's next candidate at once.",
+    "config": {"live_conversion": false},
     "steps": [
-      {
-        "type": "toukyoutofutyuusikoremasa"
-      },
-      {
-        "key": "Space"
-      },
-      {
-        "key": "Right"
-      },
-      {
-        "key": "Space"
-      },
-      {
-        "check": {
-          "focused": "府中市是政",
-          "list": true
-        },
-        "label": "Space after → opens the list on the text shown"
-      },
-      {
-        "capture": "live_off_moved_then_space"
-      },
-      {
-        "key": "Escape",
-        "repeat": 3
-      }
+      {"type": "toukyoutofutyuusikoremasa"},
+      {"key": "Space"},
+      {"key": "Right"},
+      {"key": "Space"},
+      {"check": {"focused": "ふちゅうしこれまさ", "list": true}, "label": "Space after →: the next candidate"},
+      {"capture": "live_off_moved_then_space"},
+      {"key": "Escape", "repeat": 3}
     ]
   },
   {
@@ -1360,530 +1349,152 @@
   },
   {
     "name": "kana_twice_then_candidate_keys_live_on",
-    "description": "Live conversion on: after the Kana key pressed twice while typing (たべる), each of Space, ↓, Shift+Space and ↑ first opens the list with the text shown chosen, on the default key map too (where ↓ is PredictAndConvert); the same key again moves.",
-    "config": {
-      "live_conversion": true
-    },
+    "description": "Live conversion on: after the Kana key pressed twice while typing (たべる), Space and ↓ go to the next candidate at once (食べる, the first of the list after the other kinds), Shift+Space and ↑ to the previous one; the same key again goes on. Kotoeri's key map too.",
+    "config": {"live_conversion": true},
     "steps": [
-      {
-        "type": "taberu"
-      },
-      {
-        "wait": 1
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "key": "Space"
-      },
-      {
-        "check": {
-          "focused": "たべる",
-          "marked": "たべる",
-          "list": true
-        },
-        "label": "Space first"
-      },
-      {
-        "capture": "space_first"
-      },
-      {
-        "key": "Space"
-      },
-      {
-        "check": {
-          "focused": "他ベル"
-        },
-        "label": "Space again"
-      },
-      {
-        "key": "Escape",
-        "repeat": 4
-      },
-      {
-        "type": "taberu"
-      },
-      {
-        "wait": 1
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "key": "Down"
-      },
-      {
-        "check": {
-          "focused": "たべる",
-          "marked": "たべる",
-          "list": true
-        },
-        "label": "↓ first"
-      },
-      {
-        "capture": "down_first"
-      },
-      {
-        "key": "Down"
-      },
-      {
-        "check": {
-          "focused": "他ベル"
-        },
-        "label": "↓ again"
-      },
-      {
-        "key": "Escape",
-        "repeat": 4
-      },
-      {
-        "type": "taberu"
-      },
-      {
-        "wait": 1
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "key": "Shift+Space"
-      },
-      {
-        "check": {
-          "focused": "たべる",
-          "marked": "たべる",
-          "list": true
-        },
-        "label": "Shift+Space first"
-      },
-      {
-        "key": "Shift+Space"
-      },
-      {
-        "check": {
-          "focused": "食べる"
-        },
-        "label": "Shift+Space again"
-      },
-      {
-        "key": "Escape",
-        "repeat": 4
-      },
-      {
-        "type": "taberu"
-      },
-      {
-        "wait": 1
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "key": "Up"
-      },
-      {
-        "check": {
-          "focused": "たべる",
-          "marked": "たべる",
-          "list": true
-        },
-        "label": "↑ first"
-      },
-      {
-        "capture": "up_first"
-      },
-      {
-        "key": "Up"
-      },
-      {
-        "check": {
-          "focused": "食べる"
-        },
-        "label": "↑ again"
-      },
-      {
-        "key": "Escape",
-        "repeat": 4
-      }
+      {"type": "taberu"},
+      {"wait": 1},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"key": "Space"},
+      {"check": {"focused": "食べる", "marked": "食べる", "list": true}, "label": "Space first"},
+      {"capture": "space_first"},
+      {"key": "Space"},
+      {"check": {"focused": "たべる"}, "label": "Space again"},
+      {"key": "Escape", "repeat": 4},
+      {"type": "taberu"},
+      {"wait": 1},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"key": "Down"},
+      {"check": {"focused": "食べる", "marked": "食べる", "list": true}, "label": "↓ first"},
+      {"capture": "down_first"},
+      {"key": "Down"},
+      {"check": {"focused": "たべる"}, "label": "↓ again"},
+      {"key": "Escape", "repeat": 4},
+      {"type": "taberu"},
+      {"wait": 1},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"key": "Shift+Space"},
+      {"check": {"focused": "タベル", "marked": "タベル", "list": true}, "label": "Shift+Space first"},
+      {"key": "Shift+Space"},
+      {"check": {"focused": "多ベル"}, "label": "Shift+Space again"},
+      {"key": "Escape", "repeat": 4},
+      {"type": "taberu"},
+      {"wait": 1},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"key": "Up"},
+      {"check": {"focused": "タベル", "marked": "タベル", "list": true}, "label": "↑ first"},
+      {"capture": "up_first"},
+      {"key": "Up"},
+      {"check": {"focused": "多ベル"}, "label": "↑ again"},
+      {"key": "Escape", "repeat": 4}
     ]
   },
   {
     "name": "kana_twice_then_candidate_keys_live_off",
-    "description": "Live conversion off: after the Kana key pressed twice while typing (タベル), each of Space, ↓, Shift+Space and ↑ converts the reading and opens the list with タベル chosen; the same key again moves.",
-    "config": {
-      "live_conversion": false
-    },
+    "description": "Live conversion off: after the Kana key pressed twice while typing (タベル), the keys are as while typing: Space converts the reading (食べる, no list), ↓ shows the predictions, Shift+Space and ↑ choose no candidate; the same key again goes on.",
+    "config": {"live_conversion": false},
     "steps": [
-      {
-        "type": "taberu"
-      },
-      {
-        "wait": 1
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "key": "Space"
-      },
-      {
-        "check": {
-          "focused": "タベル",
-          "marked": "タベル",
-          "list": true
-        },
-        "label": "Space first"
-      },
-      {
-        "capture": "space_first"
-      },
-      {
-        "key": "Space"
-      },
-      {
-        "check": {
-          "focused": "そのほかの文字種"
-        },
-        "label": "Space again"
-      },
-      {
-        "key": "Escape",
-        "repeat": 4
-      },
-      {
-        "type": "taberu"
-      },
-      {
-        "wait": 1
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "key": "Down"
-      },
-      {
-        "check": {
-          "focused": "タベル",
-          "marked": "タベル",
-          "list": true
-        },
-        "label": "↓ first"
-      },
-      {
-        "capture": "down_first"
-      },
-      {
-        "key": "Down"
-      },
-      {
-        "check": {
-          "focused": "そのほかの文字種"
-        },
-        "label": "↓ again"
-      },
-      {
-        "key": "Escape",
-        "repeat": 4
-      },
-      {
-        "type": "taberu"
-      },
-      {
-        "wait": 1
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "key": "Shift+Space"
-      },
-      {
-        "check": {
-          "focused": "タベル",
-          "marked": "タベル",
-          "list": true
-        },
-        "label": "Shift+Space first"
-      },
-      {
-        "key": "Shift+Space"
-      },
-      {
-        "check": {
-          "focused": "多ベル"
-        },
-        "label": "Shift+Space again"
-      },
-      {
-        "key": "Escape",
-        "repeat": 4
-      },
-      {
-        "type": "taberu"
-      },
-      {
-        "wait": 1
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "key": "Up"
-      },
-      {
-        "check": {
-          "focused": "タベル",
-          "marked": "タベル",
-          "list": true
-        },
-        "label": "↑ first"
-      },
-      {
-        "capture": "up_first"
-      },
-      {
-        "key": "Up"
-      },
-      {
-        "check": {
-          "focused": "多ベル"
-        },
-        "label": "↑ again"
-      },
-      {
-        "key": "Escape",
-        "repeat": 4
-      }
+      {"type": "taberu"},
+      {"wait": 1},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"key": "Space"},
+      {"check": {"marked": "食べる", "list": false}, "label": "Space first"},
+      {"capture": "space_first"},
+      {"key": "Space"},
+      {"check": {"focused": "たべる"}, "label": "Space again"},
+      {"key": "Escape", "repeat": 4},
+      {"type": "taberu"},
+      {"wait": 1},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"key": "Down"},
+      {"check": {"focused": "食べる", "marked": "食べる", "list": true}, "label": "↓ first"},
+      {"capture": "down_first"},
+      {"key": "Down"},
+      {"check": {"focused": "食べるな"}, "label": "↓ again"},
+      {"key": "Escape", "repeat": 4},
+      {"type": "taberu"},
+      {"wait": 1},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"key": "Shift+Space"},
+      {"check": {"marked": "タベル", "focused": ""}, "label": "Shift+Space first"},
+      {"key": "Shift+Space"},
+      {"check": {"focused": ""}, "label": "Shift+Space again"},
+      {"key": "Escape", "repeat": 4},
+      {"type": "taberu"},
+      {"wait": 1},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"key": "Up"},
+      {"check": {"marked": "タベル", "focused": ""}, "label": "↑ first"},
+      {"capture": "up_first"},
+      {"key": "Up"},
+      {"check": {"focused": ""}, "label": "↑ again"},
+      {"key": "Escape", "repeat": 4}
     ]
   },
   {
     "name": "kana_twice_back_to_hiragana_live_off",
-    "description": "Live conversion off, a long sentence: the Kana key pressed twice, twice (katakana, then hiragana). Space opens the list with the text shown chosen, as after any change of the kind of characters; Esc goes back to the reading, and Space then converts it by segments, with no list.",
-    "config": {
-      "live_conversion": false
-    },
+    "description": "Live conversion off, a long sentence: the Kana key pressed twice, twice (katakana, then hiragana). Space converts the reading by segments, with no list, as anywhere; Esc goes back to the reading, and Space converts it the same way.",
+    "config": {"live_conversion": false},
     "steps": [
-      {
-        "type": "watasihaasitatoukyounikaerimasu"
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "check": {
-          "marked": "わたしはあしたとうきょうにかえります"
-        },
-        "label": "back to hiragana"
-      },
-      {
-        "key": "Space"
-      },
-      {
-        "check": {
-          "focused": "わたしはあしたとうきょうにかえります",
-          "list": true
-        },
-        "label": "Space opens on the text shown"
-      },
-      {
-        "capture": "space_on_shown"
-      },
-      {
-        "key": "Escape"
-      },
-      {
-        "check": {
-          "marked": "わたしはあしたとうきょうにかえります"
-        },
-        "label": "Esc: the reading"
-      },
-      {
-        "key": "Space"
-      },
-      {
-        "check": {
-          "marked": "私は明日東京に帰ります",
-          "list": false
-        },
-        "label": "Space converts by segments"
-      },
-      {
-        "capture": "after_escape_space"
-      },
-      {
-        "key": "Escape",
-        "repeat": 4
-      }
+      {"type": "watasihaasitatoukyounikaerimasu"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "わたしはあしたとうきょうにかえります"}, "label": "back to hiragana"},
+      {"key": "Space"},
+      {"check": {"marked": "私は明日東京に帰ります", "list": false}, "label": "Space converts by segments"},
+      {"capture": "space_on_shown"},
+      {"key": "Escape"},
+      {"check": {"marked": "わたしはあしたとうきょうにかえります"}, "label": "Esc: the reading"},
+      {"key": "Space"},
+      {"check": {"marked": "私は明日東京に帰ります", "list": false}, "label": "Space converts by segments"},
+      {"capture": "after_escape_space"},
+      {"key": "Escape", "repeat": 4}
     ]
   },
   {
     "name": "kana_twice_on_chosen_prediction",
-    "description": "The Kana key pressed twice on a prediction chosen by Tab turns all of it (アリガトウゴザイマス), not only what was typed; Space opens the list on it; Esc goes back to what was typed. Live conversion on and off.",
-    "variants": {
-      "live_on": {
-        "live_conversion": true
-      },
-      "live_off": {
-        "live_conversion": false
-      }
-    },
+    "description": "The Kana key pressed twice on a prediction chosen by Tab turns what is shown, all of it (アリガトウゴザイマス), as on any conversion; then Space goes to the next candidate (the first of the list after the other kinds) and Esc goes back to the reading, the prediction's. Live conversion on and off.",
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
     "steps": [
-      {
-        "type": "arigatou"
-      },
-      {
-        "wait": 1
-      },
-      {
-        "key": "Tab"
-      },
-      {
-        "check": {
-          "marked": "ありがとうございます"
-        },
-        "label": "prediction"
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "check": {
-          "marked": "アリガトウゴザイマス",
-          "list": false
-        },
-        "label": "all of it in katakana"
-      },
-      {
-        "capture": "prediction_katakana"
-      },
-      {
-        "key": "Space"
-      },
-      {
-        "check": {
-          "focused": "アリガトウゴザイマス",
-          "list": true
-        },
-        "label": "Space opens on it"
-      },
-      {
-        "key": "Escape"
-      },
-      {
-        "check": {
-          "marked": "ありがとう"
-        },
-        "label": "Esc: what was typed"
-      },
-      {
-        "key": "Escape",
-        "repeat": 4
-      }
+      {"type": "arigatou"},
+      {"wait": 1},
+      {"key": "Tab"},
+      {"check": {"marked": "ありがとうございます"}, "label": "prediction"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "アリガトウゴザイマス", "list": false}, "label": "all of it in katakana"},
+      {"capture": "prediction_katakana"},
+      {"key": "Space"},
+      {"check": {"focused": "ありがとうございます", "list": true}, "label": "Space: the next candidate"},
+      {"key": "Escape"},
+      {"check": {"marked": "ありがとうございます"}, "label": "Esc: the reading"},
+      {"key": "Escape", "repeat": 4}
     ]
   },
   {
@@ -1948,192 +1559,61 @@
   },
   {
     "name": "down_after_segment_move",
-    "description": "On the default key map (↓ is PredictAndConvert), the first ↓ after → opens the segment's list with the text shown chosen, as Space does; the next goes down. Typing with live conversion, and after Space with it on and off.",
-    "variants": {
-      "live_on": {
-        "live_conversion": true
-      },
-      "live_off": {
-        "live_conversion": false
-      }
-    },
+    "description": "On the default key map, ↓ after → goes to the segment's next candidate at once, as Space does; the next goes on. After Space, live conversion on and off.",
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
     "steps": [
-      {
-        "type": "kyouhakaisyadegohannwotaberu"
-      },
-      {
-        "wait": 1
-      },
-      {
-        "key": "Space"
-      },
-      {
-        "key": "Right"
-      },
-      {
-        "key": "Down"
-      },
-      {
-        "check": {
-          "focused": "会社で",
-          "marked": "今日は会社でご飯を食べる",
-          "list": true
-        },
-        "label": "↓ after →"
-      },
-      {
-        "capture": "down_after_right"
-      },
-      {
-        "key": "Down"
-      },
-      {
-        "check": {
-          "focused": "カイシャで"
-        },
-        "label": "↓ again"
-      },
-      {
-        "key": "Escape",
-        "repeat": 4
-      }
+      {"type": "kyouhakaisyadegohannwotaberu"},
+      {"wait": 1},
+      {"key": "Space"},
+      {"key": "Right"},
+      {"key": "Down"},
+      {"check": {"focused": "カイシャで", "marked": "今日はカイシャでご飯を食べる", "list": true}, "label": "↓ after →"},
+      {"capture": "down_after_right"},
+      {"key": "Down"},
+      {"check": {"focused": "かいしゃで"}, "label": "↓ again"},
+      {"key": "Escape", "repeat": 4}
     ]
   },
   {
     "name": "down_after_segment_move_typing",
-    "description": "Live conversion, typing: → then the first ↓ opens that segment's list with the text shown chosen.",
-    "config": {
-      "live_conversion": true
-    },
+    "description": "Live conversion, typing: → then ↓ goes to that segment's next candidate at once.",
+    "config": {"live_conversion": true},
     "steps": [
-      {
-        "type": "kyouhakaisyadegohannwotaberu"
-      },
-      {
-        "wait": 1
-      },
-      {
-        "key": "Right"
-      },
-      {
-        "key": "Down"
-      },
-      {
-        "check": {
-          "focused": "会社で",
-          "marked": "今日は会社でご飯を食べる",
-          "list": true
-        },
-        "label": "↓ after →"
-      },
-      {
-        "key": "Escape",
-        "repeat": 4
-      }
+      {"type": "kyouhakaisyadegohannwotaberu"},
+      {"wait": 1},
+      {"key": "Right"},
+      {"key": "Down"},
+      {"check": {"focused": "カイシャで", "marked": "今日はカイシャでご飯を食べる", "list": true}, "label": "↓ after →"},
+      {"key": "Escape", "repeat": 4}
     ]
   },
   {
     "name": "kana_twice_segment_moved",
-    "description": "After Space and → → , the Kana key pressed twice turns the segment chosen; ← and the Kana key twice turn the one before; Space opens its list on the text shown, the next goes down, and Enter commits what is shown. Live conversion on and off.",
-    "variants": {
-      "live_on": {
-        "live_conversion": true
-      },
-      "live_off": {
-        "live_conversion": false
-      }
-    },
+    "description": "After Space and → → , the Kana key pressed twice turns the segment chosen; ← and the Kana key twice turn the one before; Space then goes to the next candidate (the first of the list after the other kinds), the next goes on, and Enter commits what is shown. Live conversion on and off.",
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
     "steps": [
-      {
-        "type": "kyouhakaisyadegohannwotaberu"
-      },
-      {
-        "wait": 1
-      },
-      {
-        "key": "Space"
-      },
-      {
-        "key": "Right"
-      },
-      {
-        "key": "Right"
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "check": {
-          "marked": "今日は会社でごはんを食べる",
-          "list": false
-        },
-        "label": "the third segment in hiragana"
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "check": {
-          "marked": "今日は会社でゴハンヲ食べる"
-        },
-        "label": "then katakana"
-      },
-      {
-        "key": "Left"
-      },
-      {
-        "key": "Kana",
-        "fast": true
-      },
-      {
-        "key": "Kana"
-      },
-      {
-        "check": {
-          "marked": "今日はかいしゃでゴハンヲ食べる"
-        },
-        "label": "the segment before"
-      },
-      {
-        "capture": "segments_turned"
-      },
-      {
-        "key": "Space"
-      },
-      {
-        "check": {
-          "focused": "かいしゃで",
-          "list": true
-        },
-        "label": "Space first"
-      },
-      {
-        "key": "Space"
-      },
-      {
-        "check": {
-          "focused": "會社で"
-        },
-        "label": "Space again"
-      },
-      {
-        "key": "Enter"
-      },
-      {
-        "check": {
-          "text": "今日は會社でゴハンヲ食べる",
-          "marked": ""
-        },
-        "label": "committed"
-      }
+      {"type": "kyouhakaisyadegohannwotaberu"},
+      {"wait": 1},
+      {"key": "Space"},
+      {"key": "Right"},
+      {"key": "Right"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "今日は会社でごはんを食べる", "list": false}, "label": "the third segment in hiragana"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "今日は会社でゴハンヲ食べる"}, "label": "then katakana"},
+      {"key": "Left"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "今日はかいしゃでゴハンヲ食べる"}, "label": "the segment before"},
+      {"capture": "segments_turned"},
+      {"key": "Space"},
+      {"check": {"focused": "会社で", "list": true}, "label": "Space first"},
+      {"key": "Space"},
+      {"check": {"focused": "カイシャで"}, "label": "Space again"},
+      {"key": "Enter"},
+      {"check": {"text": "今日はカイシャでゴハンヲ食べる", "marked": ""}, "label": "committed"}
     ]
   },
     {

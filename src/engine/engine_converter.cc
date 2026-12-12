@@ -1684,31 +1684,6 @@ void EngineConverter::SegmentFocusLast() {
   SegmentFocusInternal(last);
 }
 
-bool EngineConverter::FocusShownCandidateOnTopLevel() {
-  if (!CheckState(CONVERSION)) {
-    return false;
-  }
-  if (!candidate_list_.focused_candidate().HasSubcandidateList()) {
-    return true;
-  }
-  const Segment& segment = segments_.conversion_segment(segment_index_);
-  const std::string shown = GetSelectedCandidate(segment_index_).value;
-  for (size_t i = 0; i < candidate_list_.size(); ++i) {
-    const Candidate& candidate = candidate_list_.candidate(i);
-    if (candidate.HasSubcandidateList() ||
-        !segment.is_valid_index(candidate.id()) ||
-        segment.candidate(candidate.id()).value != shown) {
-      continue;
-    }
-    if (!candidate_list_.MoveToId(candidate.id())) {
-      return false;
-    }
-    FocusSelectedCandidate();
-    return true;
-  }
-  return false;
-}
-
 void EngineConverter::SegmentFocusLeft() {
   if (segment_index_ <= 0) {
     // If |segment_index_| is at the head of the segments,
@@ -1835,7 +1810,14 @@ void EngineConverter::CandidateNext(const composer::Composer& composer) {
   ResetResult();
 
   MaybeExpandPrediction(composer);
-  candidate_list_.MoveNext();
+  // The other kinds of characters (そのほかの文字種) are one entry, the
+  // last: a kind shown there is left for the next entry of the list, its
+  // first after the last, as from any other entry.
+  if (candidate_list_.focused_candidate().HasSubcandidateList()) {
+    candidate_list_.MoveNextOnThisLevel();
+  } else {
+    candidate_list_.MoveNext();
+  }
   candidate_list_visible_ = true;
   FocusSelectedCandidate();
 }
@@ -1853,7 +1835,12 @@ void EngineConverter::CandidatePrev() {
   DCHECK(CheckState(PREDICTION | CONVERSION));
   ResetResult();
 
-  candidate_list_.MovePrev();
+  // As CandidateNext(): the other kinds of characters are one entry.
+  if (candidate_list_.focused_candidate().HasSubcandidateList()) {
+    candidate_list_.MovePrevOnThisLevel();
+  } else {
+    candidate_list_.MovePrev();
+  }
   candidate_list_visible_ = true;
   FocusSelectedCandidate();
 }

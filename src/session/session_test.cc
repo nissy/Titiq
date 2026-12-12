@@ -20265,9 +20265,7 @@ TEST_F(SessionTest, ZenzFixTurnedDownBySegment) {
     ASSERT_TRUE(SendKey("Right", &session, &command));
     if (c.put_back_hasi) {
       command.Clear();
-      // The first Space opens the list on the text shown; the next picks.
-      ASSERT_TRUE(SendKey("Space", &session, &command));
-      command.Clear();
+      // Space goes to the next candidate.
       ASSERT_TRUE(SendKey("Space", &session, &command));
     }
     command.Clear();
@@ -20352,9 +20350,7 @@ TEST_F(SessionTest, ZenzFixTurnedDownAfterUndoOfAPartialCommit) {
   command.Clear();
   ASSERT_TRUE(SendKey("Right", &session, &command));
   command.Clear();
-  // The first Space opens the list on the text shown; the next picks.
-  ASSERT_TRUE(SendKey("Space", &session, &command));
-  command.Clear();
+  // Space goes to the next candidate.
   ASSERT_TRUE(SendKey("Space", &session, &command));
   command.Clear();
   ASSERT_TRUE(SendKey("Enter", &session, &command));
@@ -20431,9 +20427,7 @@ TEST_F(SessionTest, ZenzFixTurnedDownAfterTwoUndos) {
   command.Clear();
   ASSERT_TRUE(SendKey("Right", &session, &command));
   command.Clear();
-  // The first Space opens the list on the text shown; the next picks.
-  ASSERT_TRUE(SendKey("Space", &session, &command));
-  command.Clear();
+  // Space goes to the next candidate.
   ASSERT_TRUE(SendKey("Space", &session, &command));
   command.Clear();
   ASSERT_TRUE(SendKey("Enter", &session, &command));
@@ -20481,9 +20475,7 @@ TEST_F(SessionTest, ZenzTurnDownsTakenBackUndoByUndo) {
   EXPECT_RESULT("方が", command);
   EXPECT_TRUE(store.Contains(kKataChange));
   command.Clear();
-  // The first Space opens the list on the text shown; the next picks.
-  ASSERT_TRUE(SendKey("Space", &session, &command));
-  command.Clear();
+  // Space goes to the next candidate.
   ASSERT_TRUE(SendKey("Space", &session, &command));
   command.Clear();
   ASSERT_TRUE(SendKey("Enter", &session, &command));
@@ -20551,9 +20543,7 @@ TEST_F(SessionTest, ZenzFixNotSeenBeforeAPartialCommitWaitsInTheRest) {
   session_peer.pending_zenz_live_().pending = false;
 
   command.Clear();
-  // The first Space opens the list on the text shown; the next picks.
-  ASSERT_TRUE(SendKey("Space", &session, &command));
-  command.Clear();
+  // Space goes to the next candidate.
   ASSERT_TRUE(SendKey("Space", &session, &command));
   command.Clear();
   ASSERT_TRUE(SendKey("Enter", &session, &command));
@@ -20599,9 +20589,7 @@ TEST_F(SessionTest, ZenzTurnDownNotBroughtBackByUndoAfterClear) {
   command.Clear();
   ASSERT_TRUE(SendKey("Right", &session, &command));
   command.Clear();
-  // The first Space opens the list on the text shown; the next picks.
-  ASSERT_TRUE(SendKey("Space", &session, &command));
-  command.Clear();
+  // Space goes to the next candidate.
   ASSERT_TRUE(SendKey("Space", &session, &command));
   command.Clear();
   ASSERT_TRUE(SendKey("Enter", &session, &command));
@@ -20645,9 +20633,7 @@ TEST_F(SessionTest, ZenzFixTurnedDownInTheRestAfterAPartialCommit) {
   command.Clear();
   ASSERT_TRUE(SendKey("Right", &session, &command));
   command.Clear();
-  // The first Space opens the list on the text shown; the next picks.
-  ASSERT_TRUE(SendKey("Space", &session, &command));
-  command.Clear();
+  // Space goes to the next candidate.
   ASSERT_TRUE(SendKey("Space", &session, &command));
   command.Clear();
   ASSERT_TRUE(SendKey("Left", &session, &command));
@@ -20700,9 +20686,7 @@ TEST_F(SessionTest, ZenzTurnDownTakenBackBySegment) {
   command.Clear();
   ASSERT_TRUE(SendKey("Right", &session, &command));
   command.Clear();
-  // The first Space opens the list on the text shown; the next picks.
-  ASSERT_TRUE(SendKey("Space", &session, &command));
-  command.Clear();
+  // Space goes to the next candidate.
   ASSERT_TRUE(SendKey("Space", &session, &command));
   command.Clear();
   ASSERT_TRUE(SendKey("Enter", &session, &command));
@@ -22499,16 +22483,20 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       case Op::kNextPageCommand:
         if (no_path || check == Check::kLiveNoPath) return {"", "あいうえお"};
         return {"", fixed};
-      // Space, ↓ and ↑ (the next or the previous candidate) open the list
-      // of the text on screen with it chosen, and move no candidate.  After the check, the
-      // fix (seen: kLiveFixed, or the check's end not yet seen: kLive,
-      // kSpace) is the conversion, the first of its list.  A fix Mozc cannot
-      // write (kLiveFixedNoPath, kLiveNoPath) is shown as it is.  (Without
-      // a fix, or with Zenz dropped: see want_for.)
+      // Space, ↓ and ↑ (the next or the previous candidate) on the live
+      // text open its list with it chosen, and move no candidate: it is the
+      // first Space's conversion.  After the check, the fix (seen:
+      // kLiveFixed, or the check's end not yet seen: kLive) is the
+      // conversion, the first of its list.  A fix Mozc cannot write
+      // (kLiveFixedNoPath, kLiveNoPath) is shown as it is.  On Space's
+      // conversion (kSpace) the key is a second one: it goes on in the
+      // list, to Mozc's text.  (Without a fix, or with Zenz dropped: see
+      // want_for.)
       case Op::kDown:
       case Op::kUp:
       case Op::kSpace:
         if (no_path || check == Check::kLiveNoPath) return {"", fixed};
+        if (check == Check::kSpace) return {"", "あいうえお", false};
         return {"", fixed, false};
       // The kana forms of the reading.  The mock converter gives one form
       // for all of them.
@@ -22881,18 +22869,12 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       EXPECT_FALSE(
           engine::ZenzRejectionStore::Instance().ContainsAny(changes));
 
-      // A kind of characters chosen, also while the check ran: the first
-      // Space opens the list on the text shown, and moves nothing.
+      // A kind of characters chosen, also while the check ran: Space goes
+      // on in the list, as anywhere.
       if ((op == Op::kF6 || op == Op::kF7) &&
           session.context().state() == ImeContext::CONVERSION) {
-        const std::string kind_shown = shown;
         command.Clear();
         ASSERT_TRUE(SendKey("Space", &session, &command));
-        std::string after;
-        for (const auto& segment : command.output().preedit().segment()) {
-          after += segment.value();
-        }
-        EXPECT_EQ(after, kind_shown);
         EXPECT_TRUE(command.output().has_candidate_window());
       }
     }
@@ -23978,7 +23960,7 @@ TEST_F(SentenceEndLearningTest, WordIsNotJoinedToItself) {
 //   typing, live off      Space  conversion candidates
 //   typing, live off      ↓      predictions with the list shown, else none
 //   typing, live off      Tab    predictions
-//   prediction chosen     Space  conversion candidates of its reading
+//   prediction chosen     Space  the next prediction
 //   prediction chosen     ↓      the next prediction
 //   prediction chosen     Tab    the next prediction
 TEST_F(SentenceEndLearningTest, SpaceDownTabByState) {
@@ -24030,18 +24012,9 @@ TEST_F(SentenceEndLearningTest, SpaceDownTabByState) {
         ASSERT_EQ(category(), "prediction");
         const std::string chosen = GetComposition(command_);
         ASSERT_TRUE(SendKey(key, &session, &command_));
-        if (key == "Space") {
-          // As Space on what was typed: the conversion, not a prediction.
-          EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
-          EXPECT_NE(category(), "prediction");
-          EXPECT_TRUE(absl::StartsWith(
-              session.context().composer().GetQueryForConversion(),
-              "よろしく"))
-              << session.context().composer().GetQueryForConversion();
-          (void)chosen;
-        } else {
-          EXPECT_EQ(category(), "prediction");
-        }
+        // Space, ↓ and Tab alike: the next prediction.
+        EXPECT_EQ(category(), "prediction");
+        (void)chosen;
       }
     }
   }
@@ -24500,13 +24473,13 @@ TEST_F(KanaAndCharacterKindTest, CharacterKindKeysAfterSpaceOnChosenSegment) {
   }
 }
 
-// State × key (Space on a prediction chosen with Tab):
-//   key after Space     gives
-//   Esc                 what was typed, pending roman letters included
-//   Esc, Enter          commits what was typed
-//   Backspace           what was typed, its last letter removed
-//   Enter               commits the conversion (nothing kept)
-// Live conversion on and off; the list opens with the first candidate chosen.
+// State × key (a prediction chosen with Tab):
+//   key           gives
+//   Space         the next prediction, as ↓ and Tab
+//   Esc           what was typed, pending roman letters included
+//   Esc, Enter    commits what was typed
+//   Enter         commits the prediction
+// Live conversion on and off.
 TEST_F(KanaAndCharacterKindTest, SpaceOnChosenPrediction) {
   for (const bool live : {false, true}) {
     SCOPED_TRACE(absl::StrCat("live=", live));
@@ -24516,11 +24489,11 @@ TEST_F(KanaAndCharacterKindTest, SpaceOnChosenPrediction) {
       Start(session, "tamas");
       const std::string typed = GetComposition(command_);
       ASSERT_TRUE(SendKey("Tab", &session, &command_));
+      const int first = Focused();
       ASSERT_TRUE(SendKey("Space", &session, &command_));
-      ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
-      EXPECT_EQ(Focused(), 0);
-      EXPECT_EQ(command_.output().candidate_window().category(),
-                commands::CONVERSION);
+      ASSERT_EQ(command_.output().candidate_window().category(),
+                commands::PREDICTION);
+      EXPECT_EQ(Focused(), first + 1);
       ASSERT_TRUE(SendKey("Escape", &session, &command_));
       EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
       EXPECT_EQ(GetComposition(command_), typed);
@@ -24528,33 +24501,13 @@ TEST_F(KanaAndCharacterKindTest, SpaceOnChosenPrediction) {
       EXPECT_EQ(command_.output().result().value(), typed);
     }
     {
-      // The reading kept is forgotten once Esc used it: the next conversion
-      // goes back to its own reading.
       Session session(*engine_);
       Start(session, "tamas");
       ASSERT_TRUE(SendKey("Tab", &session, &command_));
       ASSERT_TRUE(SendKey("Space", &session, &command_));
-      ASSERT_TRUE(SendKey("Escape", &session, &command_));
-      InsertCharacterChars("u", &session, &command_);
-      ASSERT_TRUE(SendKey("Space", &session, &command_));
-      ASSERT_TRUE(SendKey("Escape", &session, &command_));
-      EXPECT_EQ(session.context().composer().GetStringForPreedit(), "たます");
-    }
-    {
-      // Enter commits the conversion; then a new reading is its own.
-      Session session(*engine_);
-      Start(session, "tamas");
-      ASSERT_TRUE(SendKey("Tab", &session, &command_));
-      ASSERT_TRUE(SendKey("Space", &session, &command_));
-      const std::string reading =
-          session.context().composer().GetQueryForConversion();
+      const std::string shown = GetComposition(command_);
       ASSERT_TRUE(SendKey("Enter", &session, &command_));
-      ASSERT_TRUE(command_.output().has_result());
-      InsertCharacterChars("tamago", &session, &command_);
-      ASSERT_TRUE(SendKey("Space", &session, &command_));
-      ASSERT_TRUE(SendKey("Escape", &session, &command_));
-      EXPECT_EQ(session.context().composer().GetStringForPreedit(), "たまご");
-      (void)reading;
+      EXPECT_EQ(command_.output().result().value(), shown);
     }
   }
 }
@@ -24808,6 +24761,18 @@ class FirstConvertKeyTest : public KanaDoubleTapTest {
     EXPECT_EQ(FocusedValue(), Highlighted());
   }
 
+  // A key after a conversion goes on in the list at once: the next or the
+  // previous candidate, with the list open.
+  void ExpectGoesOn(Session& session, absl::string_view key,
+                    const std::string& shown) {
+    ASSERT_TRUE(SendKey(key, &session, &command_));
+    EXPECT_TRUE(command_.output().consumed());
+    EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+    ASSERT_TRUE(command_.output().has_candidate_window());
+    EXPECT_EQ(FocusedValue(), Highlighted());
+    EXPECT_NE(GetComposition(command_), shown);
+  }
+
   // The same key again goes down or up the list.
   void ExpectMoves(Session& session, absl::string_view key) {
     const int before = Focused();
@@ -24881,8 +24846,8 @@ TEST_F(FirstConvertKeyTest, Typing) {
   }
 }
 
-// Row 2: the text shown on a segment moved to, resized, or left by the
-// first segment's commit was never chosen.
+// Row 2: a segment moved to, resized, or left by the first segment's
+// commit is converted already: the key goes on in its list at once.
 TEST_F(FirstConvertKeyTest, SegmentMovedResizedOrLeft) {
   struct Move {
     config::Config::SessionKeymap keymap;
@@ -24895,7 +24860,7 @@ TEST_F(FirstConvertKeyTest, SegmentMovedResizedOrLeft) {
       {config::Config::MACOS, "End"},
       {config::Config::MACOS, "Shift Right"},
       {config::Config::MACOS, "Shift Left"},
-      // Kotoeri's, the default on the Mac: ↓ is PredictAndConvert there.
+      // Kotoeri's, the default on the Mac.
       {config::Config::KOTOERI, "Right"},
       {config::Config::KOTOERI, "Left"},
       {config::Config::KOTOERI, "Home"},
@@ -24934,9 +24899,10 @@ TEST_F(FirstConvertKeyTest, SegmentMovedResizedOrLeft) {
           ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
           ASSERT_EQ(Focused(), -1);
           const std::string shown = GetComposition(command_);
-          ExpectOpensOnShown(session, key, shown);
-          ExpectMoves(session, key);
-          EXPECT_NE(GetComposition(command_), shown);
+          ExpectGoesOn(session, key, shown);
+          if (IsNext(key)) {
+            EXPECT_GE(Focused(), 1);
+          }
         }
       }
     }
@@ -24944,7 +24910,7 @@ TEST_F(FirstConvertKeyTest, SegmentMovedResizedOrLeft) {
   config_.set_session_keymap(config::Config::MACOS);
 }
 
-// Row 4.
+// Row 4: Space on a prediction chosen goes to the next prediction, as ↓.
 TEST_F(FirstConvertKeyTest, ChosenPredictionThenSpace) {
   for (const bool live : {false, true}) {
     SCOPED_TRACE(absl::StrCat("4 live=", live));
@@ -24954,67 +24920,64 @@ TEST_F(FirstConvertKeyTest, ChosenPredictionThenSpace) {
     ASSERT_TRUE(SendKey("Tab", &session, &command_));
     ASSERT_EQ(command_.output().candidate_window().category(),
               commands::PREDICTION);
+    const int first = Focused();
     ASSERT_TRUE(SendKey("Space", &session, &command_));
     ASSERT_TRUE(command_.output().has_candidate_window());
     EXPECT_EQ(command_.output().candidate_window().category(),
-              commands::CONVERSION);
-    EXPECT_EQ(Focused(), 0);
-    EXPECT_TRUE(absl::StartsWith(
-        session.context().composer().GetQueryForConversion(), "よろしく"));
+              commands::PREDICTION);
+    EXPECT_EQ(Focused(), first + 1);
   }
 }
 
-// Rows 5 and 6: the kind of characters changed.
+// Rows 5 and 6: the kind of characters changed only shows the text in that
+// kind.  Without live conversion, typing, Space converts the reading as
+// anywhere.  On a conversion, Space and ↓ go to the next candidate: from the
+// other kinds, the last entry of the list, that is the first, the
+// conversion's own.
 TEST_F(FirstConvertKeyTest, KindOfCharactersChanged) {
-  struct Switch {
-    absl::string_view name;  // "kana" is the Kana key pressed twice.
-    bool on_first_page;      // Hiragana and katakana are.
-  };
-  const Switch kSwitches[] = {
-      {"kana", true},   {"kana2", true}, {"Ctrl j", true}, {"Ctrl k", true},
-      {"F6", true},     {"F7", true},    {"F8", false},    {"F9", false},
-      {"F10", false},
-  };
+  const absl::string_view kSwitches[] = {"kana", "kana2", "Ctrl j", "Ctrl k",
+                                         "F6",   "F7",    "F8",     "F9",
+                                         "F10"};
   for (const config::Config::SessionKeymap keymap : kKeymaps) {
   keymap_ = keymap;
   for (const bool live : {false, true}) {
     for (const bool after_space : {false, true}) {
-      for (const Switch& sw : kSwitches) {
-        // Live conversion off, typing: the keys convert the reading as
-        // Space does.
+      for (const absl::string_view sw : kSwitches) {
         for (const absl::string_view key : kKeys) {
+          const bool typing = !live && !after_space;
+          if (typing && key != "Space") {
+            continue;
+          }
           SCOPED_TRACE(absl::StrCat("5 keymap=", keymap, " live=", live,
                                     " after_space=", after_space,
-                                    " switch=", sw.name, " key=", key));
+                                    " switch=", sw, " key=", key));
           config_.set_use_live_conversion(live);
           Session session(*engine_);
           Start(session, "yamada");
           if (after_space) {
             ASSERT_TRUE(SendKey("Space", &session, &command_));
           }
-          if (sw.name == "kana" || sw.name == "kana2") {
+          if (sw == "kana" || sw == "kana2") {
             ASSERT_TRUE(Toggle(session));
-            if (sw.name == "kana2") {
+            if (sw == "kana2") {
               ASSERT_TRUE(Toggle(session));
             }
           } else {
-            ASSERT_TRUE(SendKey(sw.name, &session, &command_));
+            ASSERT_TRUE(SendKey(sw, &session, &command_));
           }
           const std::string shown = GetComposition(command_);
-          ASSERT_EQ(Focused(), -1);
-          if (sw.on_first_page) {
-            ASSERT_THAT(shown, ::testing::AnyOf("やまだ", "ヤマダ"));
-            ExpectOpensOnShown(session, key, shown);
-            EXPECT_THAT(Page(), Contains("山田"));
-            ExpectMoves(session, key);
+          if (typing) {
+            ASSERT_TRUE(SendKey(key, &session, &command_));
+            EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+            EXPECT_EQ(GetComposition(command_), "山田");
+            EXPECT_LE(Focused(), 0);
             continue;
           }
-          // Not on the first page: the list of the other kinds opens with
-          // it chosen, and the key moves nothing.
-          ASSERT_TRUE(SendKey(key, &session, &command_));
-          EXPECT_EQ(GetComposition(command_), shown);
-          ASSERT_TRUE(command_.output().has_candidate_window());
-          EXPECT_EQ(FocusedValue(), shown);
+          ExpectGoesOn(session, key, shown);
+          if (IsNext(key)) {
+            EXPECT_EQ(Focused(), 0);
+            EXPECT_EQ(GetComposition(command_), "山田");
+          }
         }
       }
     }
@@ -25022,9 +24985,10 @@ TEST_F(FirstConvertKeyTest, KindOfCharactersChanged) {
   }
 }
 
-// The Kana key twice on a prediction chosen by Tab turns all of it, not only
-// what was typed; Esc goes back to what was typed, and Space opens the list
-// on the text shown.  Ctrl+K keeps Mozc's way (the reading typed).
+// The Kana key twice on a prediction chosen by Tab turns what is shown, as
+// on any conversion: all of the prediction, not only what was typed.  Then
+// the keys are as anywhere: Space goes to the next candidate, the kanji of
+// the list's top, and Esc goes back to the reading, the prediction's.
 TEST_F(FirstConvertKeyTest, KanaTwiceOnChosenPrediction) {
   for (const config::Config::SessionKeymap keymap : kKeymaps) {
     keymap_ = keymap;
@@ -25045,9 +25009,10 @@ TEST_F(FirstConvertKeyTest, KanaTwiceOnChosenPrediction) {
       ASSERT_TRUE(Toggle(session));
       EXPECT_EQ(GetComposition(command_), predicted);
       ASSERT_TRUE(Toggle(session));
-      ExpectOpensOnShown(session, "Space", katakana);
+      ExpectGoesOn(session, "Space", katakana);
+      EXPECT_EQ(Focused(), 0);
       ASSERT_TRUE(SendKey("Escape", &session, &command_));
-      EXPECT_EQ(GetComposition(command_), "ありがとう");
+      EXPECT_EQ(GetComposition(command_), predicted);
     }
   }
 }
@@ -25151,11 +25116,10 @@ TEST_F(FirstConvertKeyTest, BackspaceInConversion) {
       ASSERT_TRUE(absl::StartsWith(predicted, "ありがとう"));
       ASSERT_NE(predicted, "ありがとう");
       ASSERT_TRUE(SendKey("Space", &session, &command_));
+      // Space went on among the predictions; Backspace is as on any
+      // prediction: what was typed, its last letter cut.
       ASSERT_TRUE(SendKey("Backspace", &session, &command_));
-      // The chosen prediction loses its last character; what was typed
-      // before it is not what is cut.
-      EXPECT_GT(GetComposition(command_).size(), std::string("ありがとう").size())
-          << GetComposition(command_);
+      EXPECT_EQ(GetComposition(command_), "ありがと");
     }
   }
 }
@@ -25196,11 +25160,10 @@ TEST_F(FirstConvertKeyTest, KindSwitchedWhileTypingWithoutLive) {
       ASSERT_TRUE(SendKey(sw, &session, &command_));
     }
     ASSERT_EQ(GetComposition(command_), "キョウハタマシン");
-    ExpectOpensOnShown(session, "Space", "キョウハタマシン");
-    // The hiragana reading is converted, not the katakana shown.
-    EXPECT_EQ(session.context().composer().GetQueryForConversion(),
-              "きょうはたましん");
-    EXPECT_THAT(Page(), Contains("今日は他マシン"));
+    // Space converts the reading, as anywhere.
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), "今日は他マシン");
+    EXPECT_LE(Focused(), 0);
     ASSERT_TRUE(SendKey("Escape", &session, &command_));
     EXPECT_EQ(GetComposition(command_), "きょうはたましん");
     ASSERT_TRUE(SendKey("Space", &session, &command_));
@@ -25280,14 +25243,16 @@ TEST_F(FirstConvertKeyTest, SpaceOnTheReadingWithLive) {
     ExpectMoves(session, "Space");
   }
   {
-    // Esc, then F7 on the reading: the list opens on the katakana.
+    // Esc, then F7 on the reading: Space converts it, as on the reading.
     SCOPED_TRACE("7 escape then F7");
     Session session(*engine_);
     Start(session, "kyouhatamasinn");
     ASSERT_TRUE(SendKey("Escape", &session, &command_));
     ASSERT_TRUE(SendKey("F7", &session, &command_));
     ASSERT_EQ(GetComposition(command_), "キョウハタマシン");
-    ExpectOpensOnShown(session, "Space", "キョウハタマシン");
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(GetComposition(command_), "今日は他マシン");
+    EXPECT_EQ(Focused(), 0);
     ExpectMoves(session, "Space");
   }
 }

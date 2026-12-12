@@ -134,7 +134,10 @@ bool CandidateList::MoveNext() {
       mutable_focused_subcandidate_list()->MoveNext()) {
     return true;
   }
+  return MoveNextOnThisLevel();
+}
 
+bool CandidateList::MoveNextOnThisLevel() {
   if (IsLast(focused_index_)) {
     MoveFirst();
     if (!rotate_) {
@@ -162,7 +165,10 @@ bool CandidateList::MovePrev() {
       mutable_focused_subcandidate_list()->MovePrev()) {
     return true;
   }
+  return MovePrevOnThisLevel();
+}
 
+bool CandidateList::MovePrevOnThisLevel() {
   if (IsFirst(focused_index_)) {
     MoveLast();
     if (!rotate_) {

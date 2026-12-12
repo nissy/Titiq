@@ -171,6 +171,10 @@ class CandidateList final {
   void MoveLast() { focused_index_ = last_index(); }
   bool MoveNext();
   bool MovePrev();
+  // As MoveNext() and MovePrev(), on this list's own entries: an entry with
+  // a subcandidate list is passed as one, whatever is focused in it.
+  bool MoveNextOnThisLevel();
+  bool MovePrevOnThisLevel();
   bool MoveNextPage();
   bool MovePrevPage();
   bool MoveNextAttributes(Attributes attributes);

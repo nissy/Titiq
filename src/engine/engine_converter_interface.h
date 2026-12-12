@@ -421,11 +421,6 @@ class EngineConverterInterface {
   // Move the focus of segments.
   virtual void SegmentFocusRight() = 0;
   virtual void SegmentFocusLast() = 0;
-  // A transliteration chosen (F6, Ctrl+J and the like) is in the sub-list at
-  // the end of the candidates: moves to the same text among the candidates
-  // themselves, so that the list opens where it is.  False when it is not
-  // there; the text shown is the same either way.
-  virtual bool FocusShownCandidateOnTopLevel() { return false; }
   virtual void SegmentFocusLeft() = 0;
   virtual void SegmentFocusLeftEdge() = 0;
 

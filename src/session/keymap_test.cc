@@ -1372,10 +1372,10 @@ TEST_F(KeyMapTest, ConversionDownBindings) {
     EXPECT_EQ(command, ConversionState::PREDICT_AND_CONVERT);
   }
 
-  {  // Kotoeri
+  {  // Kotoeri: the next candidate, as Space (the Mac's own input).
     KeyMapManager manager(GetDefaultConfig(config::Config::KOTOERI));
     EXPECT_TRUE(manager.GetCommandConversion(key_event, &command));
-    EXPECT_EQ(command, ConversionState::PREDICT_AND_CONVERT);
+    EXPECT_EQ(command, ConversionState::CONVERT_NEXT);
   }
 
   {  // ATOK keeps its native Down behavior.
@@ -1438,7 +1438,7 @@ TEST_F(KeyMapTest, KotoeriKeymapStaysIndependentOfMacOs) {
   KeyMapManager manager(GetDefaultConfig(config::Config::KOTOERI));
   for (const auto& [key, expected] :
        std::vector<std::pair<std::string, std::string>>{
-           {"Down", "PredictAndConvert"}, {"Backspace", "Backspace"}}) {
+           {"Down", "ConvertNext"}, {"Backspace", "Backspace"}}) {
     commands::KeyEvent key_event;
     ASSERT_TRUE(KeyParser::ParseKey(key, &key_event));
     CommandSequence sequence;
