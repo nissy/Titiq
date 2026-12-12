@@ -1579,12 +1579,11 @@ TEST_F(EngineConverterTest, MultiSegmentsConversion) {
 
     const commands::CandidateWindow& candidate_window =
         output.candidate_window();
-    ASSERT_EQ(candidate_window.size(),
-              3);  // two candidates + one t13n sub list.
+    ASSERT_EQ(candidate_window.size(), 2);  // the t13n list is hidden.
     EXPECT_EQ(candidate_window.position(), 0);
     EXPECT_EQ(candidate_window.candidate(0).value(), kKamabokono);
     EXPECT_EQ(candidate_window.candidate(1).value(), "カマボコの");
-    EXPECT_EQ(candidate_window.candidate(2).value(), "そのほかの文字種");
+    EXPECT_EQ(candidate_window.candidate_size(), 2);
   }
 
   // Test for segment motion. [SegmentFocusRight]
@@ -1604,12 +1603,11 @@ TEST_F(EngineConverterTest, MultiSegmentsConversion) {
     const commands::CandidateWindow& candidate_window =
         output.candidate_window();
     EXPECT_EQ(candidate_window.focused_index(), 0);
-    ASSERT_EQ(candidate_window.size(),
-              3);  // two candidates + one t13n sub list.
+    ASSERT_EQ(candidate_window.size(), 2);  // the t13n list is hidden.
     EXPECT_EQ(candidate_window.position(), 5);
     EXPECT_EQ(candidate_window.candidate(0).value(), "陰謀");
     EXPECT_EQ(candidate_window.candidate(1).value(), "印房");
-    EXPECT_EQ(candidate_window.candidate(2).value(), "そのほかの文字種");
+    EXPECT_EQ(candidate_window.candidate_size(), 2);
   }
 
   // Test for segment motion. [SegmentFocusLeft]
@@ -1629,12 +1627,11 @@ TEST_F(EngineConverterTest, MultiSegmentsConversion) {
     const commands::CandidateWindow& candidate_window =
         output.candidate_window();
     EXPECT_EQ(candidate_window.focused_index(), 0);
-    ASSERT_EQ(candidate_window.size(),
-              3);  // two candidates + one t13n sub list.
+    ASSERT_EQ(candidate_window.size(), 2);  // the t13n list is hidden.
     EXPECT_EQ(candidate_window.position(), 0);
     EXPECT_EQ(candidate_window.candidate(0).value(), kKamabokono);
     EXPECT_EQ(candidate_window.candidate(1).value(), "カマボコの");
-    EXPECT_EQ(candidate_window.candidate(2).value(), "そのほかの文字種");
+    EXPECT_EQ(candidate_window.candidate_size(), 2);
   }
 
   // Test for segment motion. [SegmentFocusLeft] at the head of segments.
@@ -1657,12 +1654,11 @@ TEST_F(EngineConverterTest, MultiSegmentsConversion) {
     const commands::CandidateWindow& candidate_window =
         output.candidate_window();
     EXPECT_EQ(candidate_window.focused_index(), 0);
-    ASSERT_EQ(candidate_window.size(),
-              3);  // two candidates + one t13n sub list.
+    ASSERT_EQ(candidate_window.size(), 2);  // the t13n list is hidden.
     EXPECT_EQ(candidate_window.position(), 5);
     EXPECT_EQ(candidate_window.candidate(0).value(), "陰謀");
     EXPECT_EQ(candidate_window.candidate(1).value(), "印房");
-    EXPECT_EQ(candidate_window.candidate(2).value(), "そのほかの文字種");
+    EXPECT_EQ(candidate_window.candidate_size(), 2);
   }
 
   // Test for segment motion. [SegmentFocusRight] at the tail of segments.
@@ -1685,12 +1681,11 @@ TEST_F(EngineConverterTest, MultiSegmentsConversion) {
     const commands::CandidateWindow& candidate_window =
         output.candidate_window();
     EXPECT_EQ(candidate_window.focused_index(), 0);
-    ASSERT_EQ(candidate_window.size(),
-              3);  // two candidates + one t13n sub list.
+    ASSERT_EQ(candidate_window.size(), 2);  // the t13n list is hidden.
     EXPECT_EQ(candidate_window.position(), 0);
     EXPECT_EQ(candidate_window.candidate(0).value(), kKamabokono);
     EXPECT_EQ(candidate_window.candidate(1).value(), "カマボコの");
-    EXPECT_EQ(candidate_window.candidate(2).value(), "そのほかの文字種");
+    EXPECT_EQ(candidate_window.candidate_size(), 2);
   }
 
   // Test for candidate motion. [CandidateNext]
@@ -1710,12 +1705,11 @@ TEST_F(EngineConverterTest, MultiSegmentsConversion) {
     const commands::CandidateWindow& candidate_window =
         output.candidate_window();
     EXPECT_EQ(candidate_window.focused_index(), 1);
-    ASSERT_EQ(candidate_window.size(),
-              3);  // two candidates + one t13n sub list.
+    ASSERT_EQ(candidate_window.size(), 2);  // the t13n list is hidden.
     EXPECT_EQ(candidate_window.position(), 5);
     EXPECT_EQ(candidate_window.candidate(0).value(), "陰謀");
     EXPECT_EQ(candidate_window.candidate(1).value(), "印房");
-    EXPECT_EQ(candidate_window.candidate(2).value(), "そのほかの文字種");
+    EXPECT_EQ(candidate_window.candidate_size(), 2);
 
     const commands::Preedit& conversion = output.preedit();
     EXPECT_EQ(conversion.segment(0).value(), kKamabokono);
@@ -1757,14 +1751,13 @@ TEST_F(EngineConverterTest, MultiSegmentsConversion) {
     const commands::CandidateWindow& candidate_window =
         output.candidate_window();
     EXPECT_EQ(candidate_window.focused_index(), 0);
-    ASSERT_EQ(candidate_window.size(),
-              3);  // two candidates + one t13n sub list.
+    ASSERT_EQ(candidate_window.size(), 2);  // the t13n list is hidden.
     EXPECT_EQ(candidate_window.position(), 5);
     EXPECT_EQ(candidate_window.candidate(0).value(), "印房");
 
     EXPECT_EQ(candidate_window.candidate(1).value(), "陰謀");
 
-    EXPECT_EQ(candidate_window.candidate(2).value(), "そのほかの文字種");
+    EXPECT_EQ(candidate_window.candidate_size(), 2);
 
     const commands::Preedit& conversion = output.preedit();
     EXPECT_EQ(conversion.segment(0).value(), kKamabokono);
@@ -1813,35 +1806,51 @@ TEST_F(EngineConverterTest, Transliterations) {
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
 
-  // Move to the t13n list.
+  // The t13n list is hidden: the next candidate after the only one is that
+  // one again, and the window shows it alone.
   converter.CandidateNext(*composer_);
-  expected_indices[0] = -1;
   EXPECT_TRUE(IsCandidateListVisible(converter));
+  EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
+  converter.CandidatePrev();
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
 
   commands::Output output;
   converter.FillOutput(*composer_, &output);
   EXPECT_FALSE(output.has_result());
   EXPECT_TRUE(output.has_preedit());
-  EXPECT_TRUE(output.has_candidate_window());
-
-  const commands::CandidateWindow& candidate_window = output.candidate_window();
-  EXPECT_EQ(candidate_window.size(), 2);  // one candidate + one t13n sub list.
-  EXPECT_EQ(candidate_window.focused_index(), 1);
-  EXPECT_EQ(candidate_window.candidate(1).value(), "そのほかの文字種");
-
-  std::vector<std::string> t13ns;
-  composer_->GetTransliterations(&t13ns);
-
-  EXPECT_TRUE(candidate_window.has_sub_candidate_window());
-  EXPECT_EQ(candidate_window.sub_candidate_window().size(), t13ns.size());
-  EXPECT_EQ(candidate_window.sub_candidate_window().candidate_size(), 9);
-
-  for (size_t i = 0;
-       i < candidate_window.sub_candidate_window().candidate_size(); ++i) {
-    EXPECT_EQ(candidate_window.sub_candidate_window().candidate(i).value(),
-              t13ns[i]);
+  ASSERT_TRUE(output.has_candidate_window());
+  {
+    const commands::CandidateWindow& candidate_window =
+        output.candidate_window();
+    EXPECT_EQ(candidate_window.size(), 1);
+    ASSERT_EQ(candidate_window.candidate_size(), 1);
+    EXPECT_EQ(candidate_window.focused_index(), 0);
+    EXPECT_EQ(candidate_window.candidate(0).value(), "クマー");
+    EXPECT_FALSE(candidate_window.has_sub_candidate_window());
   }
+
+  // F7 still picks a kind there: it is shown, with no row focused.
+  EXPECT_TRUE(converter.ConvertToTransliteration(
+      *composer_, transliteration::FULL_KATAKANA));
+  output.Clear();
+  converter.FillOutput(*composer_, &output);
+  EXPECT_EQ(output.preedit().segment(0).value(), "クマ");
+  converter.SetCandidateListVisible(true);
+  output.Clear();
+  converter.FillOutput(*composer_, &output);
+  ASSERT_TRUE(output.has_candidate_window());
+  EXPECT_EQ(output.candidate_window().size(), 1);
+  EXPECT_FALSE(output.candidate_window().has_focused_index());
+  EXPECT_FALSE(output.candidate_window().has_sub_candidate_window());
+
+  // From there, the next candidate is the first of the list, and so is the
+  // previous one, the last.
+  converter.CandidateNext(*composer_);
+  EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
+  EXPECT_TRUE(converter.ConvertToTransliteration(
+      *composer_, transliteration::FULL_KATAKANA));
+  converter.CandidatePrev();
+  EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
 }
 
 TEST_F(EngineConverterTest, T13NWithResegmentation) {

@@ -197,56 +197,56 @@
     ]
   },
   {
-    "name": "live_segment_move_space_keeps_shown",
-    "description": "Live conversion: after \u2192 (or \u2190, Home, End) moves to a segment, the first Space opens its list with the text on screen chosen; the next one moves to the second candidate.",
+    "name": "live_segment_move_then_space",
+    "description": "Live conversion: after → (or Home, Shift+←) moves to a segment or resizes it, Space goes to that segment's next candidate at once, as Space anywhere; the next Space goes on.",
     "variants": {"msime": {"keymap": "MSIME"}, "macos": {"keymap": "MACOS"}},
     "steps": [
       {"type": "toukyoutofutyuusikoremasa"},
       {"check": {"marked": "東京都府中市是政"}, "label": "typing"},
       {"key": "Right"},
-      {"check": {"marked": "東京都府中市是政"}, "label": "\u2192: the text unchanged"},
+      {"check": {"marked": "東京都府中市是政"}, "label": "→: the text unchanged"},
       {"key": "Space"},
-      {"check": {"focused_index": 0, "marked": "東京都府中市是政"}, "label": "Space: the text on screen chosen"},
+      {"check": {"focused_index": 1, "marked": "東京都ふちゅうしこれまさ"}, "label": "Space: the next candidate"},
       {"key": "Space"},
-      {"check": {"focused_index": 1}, "label": "Space again: the second"},
+      {"check": {"focused_index": 2}, "label": "Space again: the one after"},
       {"key": "Escape", "repeat": 3},
       {"type": "toukyoutofutyuusikoremasa"},
       {"key": "Home"},
       {"key": "Space"},
-      {"check": {"focused_index": 0, "marked": "東京都府中市是政"}, "label": "Home, Space: the text on screen chosen"},
+      {"check": {"focused_index": 1, "marked": "東京と府中市是政"}, "label": "Home, Space: the next candidate"},
       {"key": "Escape", "repeat": 3},
       {"type": "toukyoutofutyuusikoremasa"},
       {"key": "Shift+Left"},
-      {"check": {"marked": "東京と府中市是政"}, "label": "Shift+\u2190: the shorter segment's first candidate"},
+      {"check": {"marked": "東京と府中市是政"}, "label": "Shift+←: the shorter segment's first candidate"},
       {"key": "Space"},
-      {"check": {"focused_index": 0, "marked": "東京と府中市是政"}, "label": "Space after Shift+\u2190: the text on screen chosen"},
+      {"check": {"focused_index": 1, "marked": "TOKYOと府中市是政"}, "label": "Space after Shift+←: the next candidate"},
       {"key": "Space"},
-      {"check": {"focused_index": 1}, "label": "Space again: the second"}
+      {"check": {"focused_index": 2}, "label": "Space again: the one after"}
     ]
   },
   {
-    "name": "live_commit_first_segment_space_keeps_shown",
-    "description": "Live conversion, MS-IME keymap: after Ctrl+\u2193 commits the first segment, the first Space opens the list of the rest with the text on screen chosen.",
+    "name": "live_commit_first_segment_then_space",
+    "description": "Live conversion, MS-IME keymap: after Ctrl+↓ commits the first segment, Space goes to the next candidate of the rest at once.",
     "config": {"keymap": "MSIME"},
     "steps": [
       {"type": "toukyoutofutyuusikoremasa"},
       {"key": "Ctrl+Down"},
-      {"check": {"committed": "東京都", "marked": "府中市是政"}, "label": "Ctrl+\u2193: the first segment committed"},
+      {"check": {"committed": "東京都", "marked": "府中市是政"}, "label": "Ctrl+↓: the first segment committed"},
       {"key": "Space"},
-      {"check": {"focused_index": 0, "marked": "府中市是政"}, "label": "Space: the text on screen chosen"},
+      {"check": {"focused_index": 1, "marked": "ふちゅうしこれまさ"}, "label": "Space: the next candidate"},
       {"key": "Space"},
-      {"check": {"focused_index": 1}, "label": "Space again: the second"}
+      {"check": {"focused_index": 2}, "label": "Space again: the one after"}
     ]
   },
   {
     "name": "kotoeri_keymap_unchanged",
-    "description": "The Kotoeri keymap keeps its own Down (predictions) and Delete (back to the reading) during conversion.",
+    "description": "The Kotoeri keymap keeps its own Down (predictions) during conversion; Delete cuts the last character of the reading, as the Mac's own input does (Esc goes back to the reading).",
     "config": {"keymap": "KOTOERI", "live_conversion": false},
     "steps": [
       {"type": "kanji"},
       {"key": "Space"},
       {"key": "Backspace"},
-      {"check": {"marked": "かんじ"}, "label": "delete returns to the reading"}
+      {"check": {"marked": "かん"}, "label": "delete cuts a character"}
     ]
   },
   {
@@ -377,14 +377,14 @@
   },
   {
     "name": "space_on_chosen_prediction",
-    "description": "tamas, Tab, Space: the list of the prediction's reading opens with the first candidate chosen, live conversion on too; Esc returns to what was typed, the pending letter included, and Enter commits it.",
+    "description": "tamas, Tab, Space: Space goes to the next prediction, as ↓ and Tab, live conversion on too; Esc returns to what was typed, the pending letter included, and Enter commits it.",
     "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
     "config": {"keymap": "MACOS", "suggest": true},
     "steps": [
       {"type": "tamas"},
       {"key": "Tab"},
       {"key": "Space"},
-      {"check": {"focused_index": 0}, "label": "the list opens"},
+      {"check": {"focused_index": 1}, "label": "Space: the next prediction"},
       {"key": "Escape"},
       {"check": {"marked": "たまs", "reading": "たまs"}, "label": "what was typed"},
       {"key": "Enter"},
@@ -441,49 +441,49 @@
   },
   {
     "name": "space_after_kana_switch",
-    "description": "The first Space after the kind of characters changed (Ctrl+J/K, the Kana key pressed twice) opens the list of the reading on its first page with the text shown chosen; the next Space goes down. Typing and after Space, live conversion on and off.",
+    "description": "Space after the kind of characters changed (Ctrl+J/K, the Kana key pressed twice) converts as anywhere: the kanji, the first of the list. Typing and after Space, live conversion on and off.",
     "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
     "config": {"keymap": "MACOS"},
     "steps": [
       {"type": "yamada"},
       {"key": "Ctrl+j"},
       {"key": "Space"},
-      {"check": {"candidates_start": ["山田"], "focused": "やまだ"}, "label": "typing, Ctrl+J: page 1, やまだ chosen"},
+      {"check": {"candidates_start": ["山田"], "focused": "山田"}, "label": "typing, Ctrl+J, Space: 山田"},
       {"key": "Escape", "repeat": 3},
       {"type": "yamada"},
       {"key": "Ctrl+k"},
       {"key": "Space"},
-      {"check": {"candidates_start": ["山田"], "focused": "ヤマダ"}, "label": "typing, Ctrl+K: page 1, ヤマダ chosen"},
+      {"check": {"candidates_start": ["山田"], "focused": "山田"}, "label": "typing, Ctrl+K, Space: 山田"},
       {"key": "Escape", "repeat": 3},
       {"type": "yamada"},
       {"key": "Space"},
       {"kana_twice": 2},
       {"key": "Space"},
-      {"check": {"candidates_start": ["山田"], "focused": "ヤマダ"}, "label": "after Space, Kana twice twice: page 1, ヤマダ chosen"}
+      {"check": {"candidates_start": ["山田"], "focused": "山田"}, "label": "after Space, Kana twice twice, Space: 山田"}
     ]
   },
   {
     "name": "space_after_kana_twice_typing_live_on",
-    "description": "Live conversion on: while typing, the Kana key pressed twice shows the reading in hiragana; the first Space opens the list of the reading on its first page with やまだ chosen.",
+    "description": "Live conversion on: while typing, the Kana key pressed twice shows the reading in hiragana; Space then converts as anywhere: 山田, the first of the list.",
     "config": {"keymap": "MACOS", "live_conversion": true},
     "steps": [
       {"type": "yamada"},
       {"kana_twice": 1},
       {"check": {"marked": "やまだ"}, "label": "hiragana"},
       {"key": "Space"},
-      {"check": {"candidates_start": ["山田"], "focused": "やまだ"}, "label": "page 1, やまだ chosen"}
+      {"check": {"candidates_start": ["山田"], "focused": "山田"}, "label": "Space: 山田"}
     ]
   },
   {
     "name": "space_after_kana_twice_typing_live_off",
-    "description": "Live conversion off: while typing, the Kana key pressed twice shows the reading in katakana; the first Space opens the list of the reading on its first page with ヤマダ chosen.",
+    "description": "Live conversion off: while typing, the Kana key pressed twice shows the reading in katakana; Space then converts as anywhere: 山田, the first of the list.",
     "config": {"keymap": "MACOS", "live_conversion": false},
     "steps": [
       {"type": "yamada"},
       {"kana_twice": 1},
       {"check": {"marked": "ヤマダ"}, "label": "katakana"},
       {"key": "Space"},
-      {"check": {"candidates_start": ["山田"], "focused": "ヤマダ"}, "label": "page 1, ヤマダ chosen"}
+      {"check": {"candidates_start": ["山田"], "focused": "山田"}, "label": "Space: 山田"}
     ]
   },
   {
@@ -528,39 +528,16 @@
   },
   {
     "name": "live_off_segment_move_then_space",
-    "description": "Without live conversion: after Space converts and → moves to the next segment, the first Space opens that segment's list with the text shown chosen; the next one moves to the second.",
-    "config": {
-      "keymap": "MACOS",
-      "live_conversion": false
-    },
+    "description": "Without live conversion: after Space converts and → moves to the next segment, Space goes to that segment's next candidate at once; the next one goes on.",
+    "config": {"keymap": "MACOS", "live_conversion": false},
     "steps": [
-      {
-        "type": "toukyoutofutyuusikoremasa"
-      },
-      {
-        "key": "Space"
-      },
-      {
-        "key": "Right"
-      },
-      {
-        "key": "Space"
-      },
-      {
-        "check": {
-          "focused_index": 0
-        },
-        "label": "Space after →: the text shown chosen"
-      },
-      {
-        "key": "Space"
-      },
-      {
-        "check": {
-          "focused_index": 1
-        },
-        "label": "Space again: the second"
-      }
+      {"type": "toukyoutofutyuusikoremasa"},
+      {"key": "Space"},
+      {"key": "Right"},
+      {"key": "Space"},
+      {"check": {"focused_index": 1}, "label": "Space after →: the next candidate"},
+      {"key": "Space"},
+      {"check": {"focused_index": 2}, "label": "Space again: the one after"}
     ]
   },
   {
@@ -651,6 +628,140 @@
         },
         "label": "converted from やまだた, as an ordinary Space"
       }
+    ]
+  },
+  {
+    "name": "first_key_after_kana_twice_live_on.down",
+    "description": "Live conversion on: after the Kana key pressed twice 3 times while typing (たべる shown), Down goes to the next candidate at once, as anywhere; the next goes on. Kotoeri's key map (the default on the Mac) and macOS's.",
+    "config": {"live_conversion": true},
+    "variants": {"kotoeri": {"keymap": "KOTOERI"}, "macos": {"keymap": "MACOS"}},
+    "steps": [
+      {"type": "taberu"},
+      {"kana_twice": 3},
+      {"check": {"marked": "たべる"}, "label": "たべる shown"},
+      {"key": "Down"},
+      {"check": {"focused": "食べる", "marked": "食べる"}, "label": "first: the next candidate"},
+      {"key": "Down"},
+      {"check": {"focused": "たべる"}, "label": "again: moves"}
+    ]
+  },
+  {
+    "name": "first_key_after_kana_twice_live_on.up",
+    "description": "Live conversion on: after the Kana key pressed twice 3 times while typing (たべる shown), Up goes to the previous candidate at once, as anywhere; the next goes on. Kotoeri's key map (the default on the Mac) and macOS's.",
+    "config": {"live_conversion": true},
+    "variants": {"kotoeri": {"keymap": "KOTOERI"}, "macos": {"keymap": "MACOS"}},
+    "steps": [
+      {"type": "taberu"},
+      {"kana_twice": 3},
+      {"check": {"marked": "たべる"}, "label": "たべる shown"},
+      {"key": "Up"},
+      {"check": {"focused": "タベル", "marked": "タベル"}, "label": "first: the previous candidate"},
+      {"key": "Up"},
+      {"check": {"focused": "多ベル"}, "label": "again: moves"}
+    ]
+  },
+  {
+    "name": "first_key_after_kana_twice_live_on.shift_space",
+    "description": "Live conversion on: after the Kana key pressed twice 3 times while typing (たべる shown), Shift+Space goes to the previous candidate at once, as anywhere; the next goes on. Kotoeri's key map (the default on the Mac) and macOS's.",
+    "config": {"live_conversion": true},
+    "variants": {"kotoeri": {"keymap": "KOTOERI"}, "macos": {"keymap": "MACOS"}},
+    "steps": [
+      {"type": "taberu"},
+      {"kana_twice": 3},
+      {"check": {"marked": "たべる"}, "label": "たべる shown"},
+      {"key": "Shift+Space"},
+      {"check": {"focused": "タベル", "marked": "タベル"}, "label": "first: the previous candidate"},
+      {"key": "Shift+Space"},
+      {"check": {"focused": "多ベル"}, "label": "again: moves"}
+    ]
+  },
+  {
+    "name": "first_key_after_kana_twice_live_on.space",
+    "description": "Live conversion on: after the Kana key pressed twice 3 times while typing (たべる shown), Space goes to the next candidate at once, as anywhere; the next goes on. Kotoeri's key map (the default on the Mac) and macOS's.",
+    "config": {"live_conversion": true},
+    "variants": {"kotoeri": {"keymap": "KOTOERI"}, "macos": {"keymap": "MACOS"}},
+    "steps": [
+      {"type": "taberu"},
+      {"kana_twice": 3},
+      {"check": {"marked": "たべる"}, "label": "たべる shown"},
+      {"key": "Space"},
+      {"check": {"focused": "食べる", "marked": "食べる"}, "label": "first: the next candidate"},
+      {"key": "Space"},
+      {"check": {"focused": "たべる"}, "label": "again: moves"}
+    ]
+  },
+  {
+    "name": "first_key_after_kana_twice_live_off.down",
+    "description": "Live conversion off: after the Kana key pressed twice while typing (タベル shown), ↓ is as while typing: the predictions; the next goes on. Kotoeri's key map (the default on the Mac) and macOS's.",
+    "config": {"live_conversion": false},
+    "variants": {"kotoeri": {"keymap": "KOTOERI"}, "macos": {"keymap": "MACOS"}},
+    "steps": [
+      {"type": "taberu"},
+      {"kana_twice": 1},
+      {"check": {"marked": "タベル"}, "label": "タベル shown"},
+      {"key": "Down"},
+      {"check": {"focused": "食べる", "marked": "食べる"}, "label": "first: the predictions"},
+      {"key": "Down"},
+      {"check": {"focused": "食べるな"}, "label": "again: moves"}
+    ]
+  },
+  {
+    "name": "first_key_after_kana_twice_live_off.up",
+    "description": "Live conversion off: after the Kana key pressed twice while typing (タベル shown), Up is as while typing: no candidate is chosen. Kotoeri's key map (the default on the Mac) and macOS's.",
+    "config": {"live_conversion": false},
+    "variants": {"kotoeri": {"keymap": "KOTOERI"}, "macos": {"keymap": "MACOS"}},
+    "steps": [
+      {"type": "taberu"},
+      {"kana_twice": 1},
+      {"check": {"marked": "タベル"}, "label": "タベル shown"},
+      {"key": "Up"},
+      {"check": {"marked": "タベル", "focused": ""}, "label": "first: as while typing"},
+      {"key": "Up"},
+      {"check": {"focused": ""}, "label": "again: as while typing"}
+    ]
+  },
+  {
+    "name": "first_key_after_kana_twice_live_off.shift_space",
+    "description": "Live conversion off: after the Kana key pressed twice while typing (タベル shown), Shift+Space is as while typing: no candidate is chosen. Kotoeri's key map (the default on the Mac) and macOS's.",
+    "config": {"live_conversion": false},
+    "variants": {"kotoeri": {"keymap": "KOTOERI"}, "macos": {"keymap": "MACOS"}},
+    "steps": [
+      {"type": "taberu"},
+      {"kana_twice": 1},
+      {"check": {"marked": "タベル"}, "label": "タベル shown"},
+      {"key": "Shift+Space"},
+      {"check": {"marked": "タベル", "focused": ""}, "label": "first: as while typing"},
+      {"key": "Shift+Space"},
+      {"check": {"focused": ""}, "label": "again: as while typing"}
+    ]
+  },
+  {
+    "name": "first_key_after_kana_twice_live_off.space",
+    "description": "Live conversion off: after the Kana key pressed twice while typing (タベル shown), Space converts the reading as anywhere (食べる); the next goes on. Kotoeri's key map (the default on the Mac) and macOS's.",
+    "config": {"live_conversion": false},
+    "variants": {"kotoeri": {"keymap": "KOTOERI"}, "macos": {"keymap": "MACOS"}},
+    "steps": [
+      {"type": "taberu"},
+      {"kana_twice": 1},
+      {"check": {"marked": "タベル"}, "label": "タベル shown"},
+      {"key": "Space"},
+      {"check": {"focused": "食べる", "marked": "食べる"}, "label": "first: converts"},
+      {"key": "Space"},
+      {"check": {"focused": "たべる"}, "label": "again: moves"}
+    ]
+  },
+  {
+    "name": "first_down_after_segment_move",
+    "description": "After Space and →, ↓ goes to the segment's next candidate at once, as Space; the next goes on. Both key maps, live conversion on and off.",
+    "variants": {"kotoeri_live_on": {"keymap": "KOTOERI", "live_conversion": true}, "kotoeri_live_off": {"keymap": "KOTOERI", "live_conversion": false}, "macos_live_on": {"keymap": "MACOS", "live_conversion": true}, "macos_live_off": {"keymap": "MACOS", "live_conversion": false}},
+    "steps": [
+      {"type": "kyouhakaisyadegohannwotaberu"},
+      {"key": "Space"},
+      {"key": "Right"},
+      {"key": "Down"},
+      {"check": {"focused": "カイシャで", "marked": "今日はカイシャでご飯を食べる"}, "label": "first ↓: the next candidate"},
+      {"key": "Down"},
+      {"check": {"focused": "かいしゃで"}, "label": "again: moves"}
     ]
   }
 ]

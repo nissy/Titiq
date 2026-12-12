@@ -1684,31 +1684,6 @@ void EngineConverter::SegmentFocusLast() {
   SegmentFocusInternal(last);
 }
 
-bool EngineConverter::FocusShownCandidateOnTopLevel() {
-  if (!CheckState(CONVERSION)) {
-    return false;
-  }
-  if (!candidate_list_.focused_candidate().HasSubcandidateList()) {
-    return true;
-  }
-  const Segment& segment = segments_.conversion_segment(segment_index_);
-  const std::string shown = GetSelectedCandidate(segment_index_).value;
-  for (size_t i = 0; i < candidate_list_.size(); ++i) {
-    const Candidate& candidate = candidate_list_.candidate(i);
-    if (candidate.HasSubcandidateList() ||
-        !segment.is_valid_index(candidate.id()) ||
-        segment.candidate(candidate.id()).value != shown) {
-      continue;
-    }
-    if (!candidate_list_.MoveToId(candidate.id())) {
-      return false;
-    }
-    FocusSelectedCandidate();
-    return true;
-  }
-  return false;
-}
-
 void EngineConverter::SegmentFocusLeft() {
   if (segment_index_ <= 0) {
     // If |segment_index_| is at the head of the segments,
@@ -1835,7 +1810,13 @@ void EngineConverter::CandidateNext(const composer::Composer& composer) {
   ResetResult();
 
   MaybeExpandPrediction(composer);
-  candidate_list_.MoveNext();
+  // A kind of characters picked by F6 to F10 is in the hidden entry, the
+  // last: the next candidate is the first of the list, as after the last.
+  if (candidate_list_.focused_candidate().HasSubcandidateList()) {
+    candidate_list_.MoveNextOnThisLevel();
+  } else {
+    candidate_list_.MoveNext();
+  }
   candidate_list_visible_ = true;
   FocusSelectedCandidate();
 }
@@ -1853,7 +1834,12 @@ void EngineConverter::CandidatePrev() {
   DCHECK(CheckState(PREDICTION | CONVERSION));
   ResetResult();
 
-  candidate_list_.MovePrev();
+  // As CandidateNext(): from the hidden entry, the last candidate shown.
+  if (candidate_list_.focused_candidate().HasSubcandidateList()) {
+    candidate_list_.MovePrevOnThisLevel();
+  } else {
+    candidate_list_.MovePrev();
+  }
   candidate_list_visible_ = true;
   FocusSelectedCandidate();
 }
@@ -2532,12 +2518,14 @@ void EngineConverter::AppendCandidateList() {
   // Set transliteration candidates
   CandidateList* transliterations;
   if (use_cascading_window_) {
+    // Kept in a hidden entry, last, for the keys that pick a kind (F6 to
+    // F10): the list shows one row of candidates, where hiragana and
+    // katakana are already, and the next and the previous candidate walk
+    // only those.
     transliterations = candidate_list_.AddSubCandidateList();
     transliterations->set_rotate(false);
     transliterations->set_focused(true);
-
-    constexpr char kT13nLabel[] = "そのほかの文字種";
-    transliterations->set_name(kT13nLabel);
+    transliterations->set_hidden(true);
   } else {
     transliterations = &candidate_list_;
   }

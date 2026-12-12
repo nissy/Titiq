@@ -20,8 +20,7 @@ SEND_KEYS	ippatsu
 SEND_KEY	SPACE
 EXPECT_PREEDIT	一髪
 
-# Clear "一髪" by hitting backspaces
-SEND_KEY	BACKSPACE
+# Clear "一髪" by hitting backspaces (each cuts a character of the reading)
 SEND_KEY	BACKSPACE
 SEND_KEY	BACKSPACE
 SEND_KEY	BACKSPACE

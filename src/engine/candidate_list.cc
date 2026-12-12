@@ -54,6 +54,7 @@ void CandidateList::Clear() {
   focused_index_ = 0;
   focused_ = false;
   next_available_id_ = 0;
+  hidden_ = false;
   added_candidates_.clear();
   alternative_ids_.clear();
 }
@@ -127,6 +128,17 @@ int CandidateList::next_available_id() const {
   return result;
 }
 
+bool Candidate::IsHidden() const {
+  return HasSubcandidateList() && subcandidate_list_->hidden();
+}
+
+size_t CandidateList::visible_size() const {
+  if (!candidates_.empty() && candidates_.back().IsHidden()) {
+    return candidates_.size() - 1;
+  }
+  return candidates_.size();
+}
+
 bool CandidateList::MoveNext() {
   // If the current candidate points to subcandidate list, the focused
   // candidate in the subcandidate list will be operated.
@@ -134,7 +146,10 @@ bool CandidateList::MoveNext() {
       mutable_focused_subcandidate_list()->MoveNext()) {
     return true;
   }
+  return MoveNextOnThisLevel();
+}
 
+bool CandidateList::MoveNextOnThisLevel() {
   if (IsLast(focused_index_)) {
     MoveFirst();
     if (!rotate_) {
@@ -162,7 +177,10 @@ bool CandidateList::MovePrev() {
       mutable_focused_subcandidate_list()->MovePrev()) {
     return true;
   }
+  return MovePrevOnThisLevel();
+}
 
+bool CandidateList::MovePrevOnThisLevel() {
   if (IsFirst(focused_index_)) {
     MoveLast();
     if (!rotate_) {
