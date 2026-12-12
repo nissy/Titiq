@@ -2161,6 +2161,19 @@ TEST_F(MozcImkInputControllerTest, UndoChecksALongerReadingInASizeLimitedClient)
   ExpectNextCommitAtEnd(@"前ニホン後");
 }
 
+TEST_F(MozcImkInputControllerTest, UndoWithCaretMarkAndLongerReadingLeavesSuffixAlone) {
+  CommitForUndo(@"日本", @"前", @"後段");
+  mock_client_.markAtCaret = YES;
+  auto preview = UndoOutput(-2, 2);
+  *preview.mutable_preedit() = PreeditOutput("にほん", 3).preedit();
+  ExpectSuccessfulUndo(preview);
+  [controller_ invokeUndo:mock_client_];
+  EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"にほん"]);
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"前にほん後段"]);
+  [controller_ commitText:"ニホン" client:mock_client_];
+  ExpectNextCommitAtEnd(@"前ニホン後段");
+}
+
 TEST_F(MozcImkInputControllerTest, UndoWithoutMarkedRangeDoesNotLeaveAnAmbiguousMark) {
   mock_client_.hideMarkedRange = YES;
   for (const bool refuses : {false, true}) {

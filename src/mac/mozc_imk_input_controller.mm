@@ -404,8 +404,11 @@ UndoMark CheckUndoMark(id<IMKTextInput> client, const ClientText &committed,
     // TextEdit can keep the old insertion point as the location of a
     // newly expanded mark. Use it only to verify that the mark is stable.
     // Read and replace at the original, verified document position.
-    const bool expandedAtCaret = NSEqualRanges(previousMark, committed.selection) &&
-                                 mark.location == previousMark.location;
+    const bool expandedAtCaret =
+        NSEqualRanges(previousMark, committed.selection) &&
+        (mark.location == previousMark.location ||
+         (mark.location == NSMaxRange(range) &&
+          NSEqualRanges(ReadClientRange(client), NSMakeRange(mark.location, 0))));
     if (mark.length != range.length ||
         (mark.location != range.location && !expandedAtCaret)) return {};
   } else {
