@@ -6,7 +6,7 @@ The letters match the [observations in #60](https://github.com/nissy/Titiq/issue
 for Japanese romaji input with the macOS and Kotoeri keymaps.
 
 **Keep** marks an agreed expectation. **Current** describes observed behaviour.
-**Open** marks a decision still pending. Search [session_test.cc](../src/session/session_test.cc)
+Search [session_test.cc](../src/session/session_test.cc)
 for the named tests. The two tests marked Mac are in
 [mozc_imk_input_controller_test.mm](../src/mac/mozc_imk_input_controller_test.mm).
 
@@ -16,13 +16,14 @@ for the named tests. The two tests marked Mac are in
 | A | Kana twice | Current · Reconvert a selection or request undo when possible. | Mac `DoubleTapKanaReconvert`, `DoubleTapKanaUndo` |
 | B · Live off / C · Live on, reading shown | Type, ←/→, Backspace, Delete | Current · Edit the reading. Live conversion can start at the end when the reading qualifies. | `CrossingLiveMinimumWhileEditing`, `LiveMinimumIgnoresTrailingSymbols` |
 | B / C | Space, also after switching kana | Current · Select the first conversion. B respects the initial list setting. C opens the list. | `KindSwitchedWhileTypingWithoutLive`, `InitialConversionOptionCanBeDisabled`, `SpaceOnTheReadingWithLive` |
-| B / C | ↓, ↑, Shift+Space, Tab | Open · ↓ enters visible suggestions. ↑ and Shift+Space select nothing. Tab can miss predictions after switching kana (#57). | `SpaceDownTabByState`, `TabStillPredicts`, [LiveEditor](../tools/titiq_verify/scenarios/editor.json) `kana_twice_then_candidate_keys_live_off` |
+| B / C | ↓, ↑, Shift+Space | Current · ↓ enters available suggestions. ↑ and Shift+Space select nothing. | `ReadingKeysAfterKindSwitch`, [LiveEditor](../tools/titiq_verify/scenarios/editor.json) `kana_twice_then_candidate_keys_live_off` |
+| B / C | Tab | Keep · Select a prediction for the reading, even after changing character kind and with automatic suggestions off. | `ReadingKeysAfterKindSwitch`, LiveEditor `tab_after_kind_switch` |
 | D · Live text shown | Space, ↓, Shift+Space, ↑ | Keep · The first key opens the list on the displayed text. The next key moves. | `FirstConvertKeyTest.Typing`, `LiveConversionSpaceConvertsTheTextNotThePredictions` |
 | D | Tab | Current · Request predictions. Keep the text if none are available. | `TabDuringLiveConversionFocusesPredictionCandidates`, `TabWithoutPredictionKeepsTheLiveConversionText` |
 | B–E | Kana twice, Ctrl+K, F7 | Current · Change the whole reading in B/C, the last segment in D, the focused segment in E. | `SameAsCtrlKThenCtrlJ`, `KindOfCharactersChanged` |
 | B–E | Esc | Current · Clear the reading in B/C. Return to the reading in D/E. | `EscapeUnchanged`, `SpaceAfterEscapeWithLive` |
 | E · Conversion selected | ←/→ then Space/↓, Shift+Space/↑ or Enter | Keep · Returning preserves order and selection. Move next, previous or commit the choices shown. | `ReturningToSegmentKeepsCandidateOrder`, `EnterAfterReturningCommitsBothChoices` |
-| E | Tab or a candidate number | Open · Tab advances in the conversion list (#57). Current · A number shortcut selects its row. | `TabAndNumberInConversionList` |
+| E | Tab or a candidate number | Current · Tab advances in the conversion list. A number shortcut selects its row. | `TabAndNumberInConversionList` |
 | E | Type after Space, then Enter | Keep · Live on keeps the choice editable and commits the whole text once. Live off commits the conversion as typing resumes. | `TypingAfterConversionByState`, `EarlierChoiceRemainsEditableAfterTyping` |
 | E | Shift+←/→, type, Backspace, retype | Keep · In live mode preserve untouched choices and boundaries. Editing into a segment releases its boundary. | `KeepResizedSegmentWhenTyping`, `LiveMinimumDoesNotDelayResumingEditedSegments`, `EditingInsideResizedSegmentReleasesBoundary` |
 | D / E | Backspace | Current · Delete from the end of the reading. Live on preserves unaffected text. Live off shows the reading. | `LiveDisplayHeldForDeletionByOperationTable`, `BackspaceInConversion` |
@@ -36,11 +37,39 @@ for the named tests. The two tests marked Mac are in
 | Correction still visible after disabling it | Enter or direct punctuation | Keep · Commit the visible spelling until the app receives a new display. | `ZenzCheckDroppedWhenTheSettingIsTurnedOff` |
 | Partial or direct commit | Commit a segment or type configured punctuation | Keep · Undo restores a segment. Direct commits can roll back learning separately. | `UndoForMultipleSegments`, `LiveChoiceLearningAtDirectCommit`, `ExplicitLearningCancelRollsBackPendingDirectCommit` |
 
-[`TabStillPredicts`](../src/session/session_test.cc) covers a working configuration.
-See [#57](https://github.com/nissy/Titiq/issues/57) for the failing settings in
-B and C. Physical right Command remapping ([#58](https://github.com/nissy/Titiq/issues/58))
-and prediction ranking ([#59](https://github.com/nissy/Titiq/issues/59)) need
-separate checks.
+### Candidate keys by state
+
+These are the horizontal macOS and Kotoeri bindings in Titiq. Use the
+same row for ordinary input, Kana twice, Ctrl+K and F7. Changing the
+kind of a segment in D selects it, so the next key uses E.
+
+| State before the key | Space | ↓ | ↑ or Shift+Space | Tab |
+| --- | --- | --- | --- | --- |
+| B / C · Reading, suggestions available | Convert the reading | Select a suggestion | No selection | Select a prediction |
+| B / C · Reading, no suggestions | Convert the reading | No selection | No selection | Request predictions for the reading |
+| D · Live text | Open on the displayed text | Same as Space | Same as Space | Request predictions |
+| E / F · Conversion or prediction selected | Next | Next | Previous | Next |
+
+For [#57](https://github.com/nissy/Titiq/issues/57), both full-width and
+half-width katakana use the reading in a copy of the input. Displaying タベル
+still lets Tab find 食べる for たべる. The lookup cursor follows input chunks,
+so `ﾀﾍﾞ|ﾙ` maps to `たべ|る`. A failed lookup leaves the displayed
+spelling and cursor intact. English spellings remain literal lookup keys.
+Automatic suggestions keep their own settings.
+See `PredictUsesReadingWithoutEditingTheDisplay` in
+[engine_converter_test.cc](../src/engine/engine_converter_test.cc).
+
+[Apple's shortcuts](https://support.apple.com/ja-jp/guide/japanese-input-method/jpim10263/6.3/mac/26)
+document Space for conversion and the same next and previous keys in
+candidate selection. They do not specify Tab after a character kind change.
+[azooKey's input states](https://github.com/azooKey/azooKey-Desktop/blob/dbadddf651565ed8389f9eec5e550352e7fa06a2/Core/Sources/Core/InputUtils/InputState.swift#L124-L335)
+use Tab to accept a prediction while typing. Space previews the first
+candidate with live conversion off and opens selection with it on.
+During selection the same four keys move between candidates and Tab
+is consumed without movement. Titiq retains its existing list navigation.
+The comparison uses documentation and source code. Physical right Command
+remapping ([#58](https://github.com/nissy/Titiq/issues/58)) and prediction
+ranking ([#59](https://github.com/nissy/Titiq/issues/59)) have separate checks.
 
 ## Commands, visible text and late corrections
 

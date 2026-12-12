@@ -26259,11 +26259,9 @@ TEST_F(FirstConvertKeyTest, ChosenPredictionThenSpace) {
   }
 }
 
-// Rows 5 and 6: the kind of characters changed only shows the text in that
-// kind.  Without live conversion, typing, Space converts the reading as
-// anywhere.  On a conversion, Space and ↓ go to the next candidate: from the
-// other kinds, the last entry of the list, that is the first, the
-// conversion's own.
+// While typing, Space converts the reading. A changed segment already
+// counts as a selection. Its character forms are the last list entry, so
+// Space, Down and Tab wrap to the first conversion.
 TEST_F(FirstConvertKeyTest, KindOfCharactersChanged) {
   const absl::string_view kSwitches[] = {"kana", "kana2", "Ctrl j", "Ctrl k",
                                          "F6",   "F7",    "F8",     "F9",
@@ -26273,7 +26271,8 @@ TEST_F(FirstConvertKeyTest, KindOfCharactersChanged) {
   for (const bool live : {false, true}) {
     for (const bool after_space : {false, true}) {
       for (const absl::string_view sw : kSwitches) {
-        for (const absl::string_view key : kKeys) {
+        for (const absl::string_view key :
+             {"Space", "Down", "Shift Space", "Up", "Tab"}) {
           const bool typing = !live && !after_space;
           if (typing && key != "Space") {
             continue;
@@ -26304,7 +26303,11 @@ TEST_F(FirstConvertKeyTest, KindOfCharactersChanged) {
             continue;
           }
           ExpectGoesOn(session, key, shown);
-          if (IsNext(key)) {
+          // The changed segment is a conversion choice. Tab must advance
+          // in this list even when a prediction would have the same text.
+          EXPECT_EQ(command_.output().candidate_window().category(),
+                    commands::CONVERSION);
+          if (IsNext(key) || key == "Tab") {
             EXPECT_EQ(Focused(), 0);
             EXPECT_EQ(GetComposition(command_), "山田");
           }
@@ -26484,6 +26487,65 @@ TEST_F(FirstConvertKeyTest, BackspaceInConversion) {
       // prediction: what was typed, its last letter cut.
       ASSERT_TRUE(SendKey("Backspace", &session, &command_));
       EXPECT_EQ(GetComposition(command_), "ありがと");
+    }
+  }
+}
+
+// B and C in docs/titiq_input.md. Changing the displayed kind does not
+// change the reading that Tab requests or turn arrows into conversion keys.
+TEST_F(FirstConvertKeyTest, ReadingKeysAfterKindSwitch) {
+  struct Suggestions {
+    bool history;
+    bool dictionary;
+    bool realtime;
+  };
+  // No learned entries. The history-only setting reproduces #57.
+  const Suggestions settings[] = {
+      {true, true, true}, {true, false, false}, {false, false, false}};
+  config_.set_live_conversion_min_key_length(8);
+  config_.set_show_candidate_window_on_initial_conversion(false);
+  for (const auto keymap : kKeymaps) {
+    keymap_ = keymap;
+    for (const bool live : {false, true}) {
+      config_.set_use_live_conversion(live);
+      for (const auto& [history, dictionary, realtime] : settings) {
+        config_.set_use_history_suggest(history);
+        config_.set_use_dictionary_suggest(dictionary);
+        config_.set_use_realtime_conversion(realtime);
+        for (const absl::string_view kind : {"", "kana", "Ctrl k", "F7"}) {
+          for (const absl::string_view key :
+               {"Space", "Down", "Up", "Shift Space", "Tab"}) {
+            SCOPED_TRACE(absl::StrCat("keymap=", keymap, " live=", live,
+                                      " history=", history, " dict=", dictionary,
+                                      " kind=", kind, " key=", key));
+            Session session(*engine_);
+            Start(session, "taberu");
+            if (kind == "kana") {
+              ASSERT_TRUE(Toggle(session));
+            } else if (!kind.empty()) {
+              ASSERT_TRUE(SendKey(kind, &session, &command_));
+            }
+            ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
+            const std::string shown = GetComposition(command_);
+            ASSERT_EQ(shown, kind.empty() ? "たべる" : "タベル");
+            ASSERT_TRUE(SendKey(key, &session, &command_));
+            EXPECT_FALSE(command_.output().has_result());
+            if (key == "Space") {
+              EXPECT_EQ(GetComposition(command_), "食べる");
+              EXPECT_EQ(command_.output().has_candidate_window(), live);
+            } else if (key == "Tab" || (key == "Down" && dictionary)) {
+              ASSERT_TRUE(command_.output().has_candidate_window());
+              EXPECT_EQ(command_.output().candidate_window().category(),
+                        commands::PREDICTION);
+              EXPECT_EQ(Focused(), 0);
+              EXPECT_EQ(GetComposition(command_), "食べる");
+            } else {
+              EXPECT_EQ(Focused(), -1);
+              EXPECT_EQ(GetComposition(command_), shown);
+            }
+          }
+        }
+      }
     }
   }
 }

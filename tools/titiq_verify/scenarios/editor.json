@@ -1703,6 +1703,37 @@
     ]
   },
   {
+    "name": "tab_after_kind_switch",
+    "description": "Tab predicts the same reading before and after switching to katakana.",
+    "config": {"live_conversion": false},
+    "variants": {
+      "history_only": {"history_suggest": true, "dictionary_suggest": false, "realtime_conversion": false},
+      "suggest_off": {"suggest": false},
+      "suggest_on": {"suggest": true}
+    },
+    "steps": [
+      {"type": "taberu"},
+      {"key": "Tab"},
+      {"check": {"marked": "食べる", "focused": "食べる", "list": true}, "label": "plain"},
+      {"key": "Escape", "repeat": 4},
+      {"type": "taberu"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "タベル", "focused": ""}, "label": "kana twice"},
+      {"key": "Tab"},
+      {"check": {"marked": "食べる", "focused": "食べる", "list": true}, "label": "prediction after kana twice"},
+      {"capture": "tab_after_kana_twice"},
+      {"key": "Escape", "repeat": 4},
+      {"type": "taberu"},
+      {"key": "Ctrl+k"},
+      {"check": {"marked": "タベル", "focused": ""}, "label": "Ctrl+K"},
+      {"key": "Tab"},
+      {"check": {"marked": "食べる", "focused": "食べる", "list": true}, "label": "prediction after Ctrl+K"},
+      {"key": "Enter"},
+      {"check": {"text": "食べる", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
     "name": "kana_twice_back_to_hiragana_live_off",
     "description": "Live conversion off, a long sentence: the Kana key pressed twice, twice (katakana, then hiragana). Space converts the reading by segments, with no list, as anywhere; Esc goes back to the reading, and Space converts it the same way.",
     "config": {"live_conversion": false},
