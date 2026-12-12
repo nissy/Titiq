@@ -93,7 +93,9 @@ using SetOfString = std::set<std::string, std::less<>>;
                   liveConversion:(bool)live_conversion
                        replacing:(NSRange)replacement;
 - (void)resetWritingDirection;
-- (void)updateWritingDirectionFromAttributes:(NSDictionary *)attributes;
+- (void)suspendRenderer;
+- (void)cancelCandidateUpdate;
+- (void)scheduleCandidateUpdate;
 @end
 
 namespace {
@@ -545,6 +547,11 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 }  // namespace
 
 @implementation MozcImkInputController {
+  // IMK can switch input sessions or deliver a newer output while the client
+  // is answering a geometry query. Only the latest request may publish it.
+  uint64_t candidateRevision_;
+  __weak id rendererClient_;
+  std::optional<int> liveConversionAnchorLeft_;
   std::optional<KeyPress> pendingTap_;
   std::optional<UndoTarget> undoTarget_;
   // The start of this edit, before setMarkedText moves the caret. A client
@@ -587,6 +594,8 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   if (server == nil) {
     self = [super init];
     imkClientForTest_ = inputClient;
+    // Unit tests and LiveEditor share the same ownership rules without IPC.
+    if (!gRendererReceiver) gRendererReceiver = [[RendererReceiver alloc] init];
   } else {
     self = [super initWithServer:server delegate:delegate client:inputClient];
     imkClientForTest_ = nil;
@@ -602,10 +611,6 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   mode_ = mozc::commands::DIRECT;
   suppressSuggestion_ = false;
   yenSignCharacter_ = mozc::config::Config::YEN_SIGN;
-  hasWritingDirection_ = false;
-  verticalWriting_ = false;
-  liveConversionAnchorLeft_ = 0;
-  hasLiveConversionAnchorLeft_ = false;
   suppressLiveConversion_ = false;
   useLiveConversion_ = false;
   showPreeditPanel_ = false;
@@ -677,21 +682,23 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 // https://developer.apple.com/documentation/inputmethodkit/imkstatesetting?language=objc
 
 - (void)activateServer:(id)sender {
-  if (imkClientForTest_) {
-    return;
+  // A new client can activate before the old client's deactivation arrives.
+  MozcImkInputController *previous = (MozcImkInputController *)gRendererReceiver.currentController;
+  if (previous != self || rendererClient_ != sender) [previous suspendRenderer];
+  if (rendererClient_ != sender) {
+    rendererCommand_.clear_output();
   }
-  [super activateServer:sender];
-  [self setupClientBundle:sender];
-  // Another input field, or the same one after another application: what Titiq
-  // committed before may not be before the cursor now.
-  [self advanceContextRevision];
-  if (rendererCommand_.visible() && mozcRenderer_) {
-    mozcRenderer_->ExecCommand(rendererCommand_);
-  }
-  [self handleConfig];
+  rendererClient_ = sender;
+  gRendererReceiver.currentController = self;
 
-  // Sets this controller as the active controller to receive messages from the renderer process.
-  [gRendererReceiver setCurrentController:self];
+  [self advanceContextRevision];
+  if (!imkClientForTest_) {
+    [super activateServer:sender];
+    [self setupClientBundle:sender];
+    [self handleConfig];
+  }
+  if (rendererCommand_.has_output()) [self scheduleCandidateUpdate];
+  if (imkClientForTest_) return;
 
   std::string window_name, window_owner;
   if (mozc::MacUtil::GetFrontmostWindowNameAndOwner(&window_name, &window_owner)) {
@@ -704,24 +711,29 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   DLOG(INFO) << "sender bundleID: " << clientBundle_;
 }
 
-- (void)deactivateServer:(id)sender {
+- (void)suspendRenderer {
   [self advanceContextRevision];
-  if (imkClientForTest_) {
-    return;
-  }
-
+  [self cancelCandidateUpdate];
   [self cancelDelayedSessionCommand];
-
-  RendererCommand clearCommand;
-  clearCommand.set_type(RendererCommand::UPDATE);
-  clearCommand.set_visible(false);
-  clearCommand.clear_output();
+  // Keep the latest content for this input session, never its old position.
+  rendererCommand_.set_visible(false);
+  liveConversionAnchorLeft_.reset();
+  [self resetWritingDirection];
+  gRendererReceiver.currentController = nil;
   if (mozcRenderer_) {
-    mozcRenderer_->ExecCommand(clearCommand);
+    RendererCommand hide;
+    hide.set_type(RendererCommand::UPDATE);
+    hide.set_visible(false);
+    mozcRenderer_->ExecCommand(hide);
   }
+}
+
+- (void)deactivateServer:(id)sender {
+  if (rendererClient_ != sender) return;
+  if (gRendererReceiver.currentController == self) [self suspendRenderer];
   DLOG(INFO) << kProductNameInEnglish << " client (" << self << "): deactivated";
   DLOG(INFO) << "sender bundleID: " << clientBundle_;
-  [super deactivateServer:sender];
+  if (!imkClientForTest_) [super deactivateServer:sender];
 }
 
 - (NSUInteger)recognizedEvents:(id)sender {
@@ -1204,6 +1216,12 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     [self openLink:[NSURL URLWithString:url]];
   }
 
+  // Once the host starts replacing the text it may switch clients or send a
+  // newer update. The previous text's candidates must no longer be restorable.
+  [self cancelCandidateUpdate];
+  rendererCommand_.clear_output();
+  const uint64_t revision = candidateRevision_;
+
   // A result and the next preedit can share one response. Only the first
   // insertion replaces the old selection; the rest belongs at the new caret.
   if (output->has_result() &&
@@ -1214,10 +1232,13 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     replacement = kImplicitReplacement;
   }
 
-  [self updateComposedString:&(output->preedit())
-               liveConversion:output->live_conversion()
-                    replacing:replacement];
-  [self updatePresentation:output client:sender];
+  const int32_t context = contextRevision_;
+  const uint64_t edit = [self updateComposedString:&output->preedit()
+                                   liveConversion:output->live_conversion()
+                                        replacing:replacement];
+  if (edit == editRevision_ && context == contextRevision_ && revision == candidateRevision_) {
+    [self updatePresentation:output client:sender];
+  }
 }
 
 - (void)updatePresentation:(const Output *)output client:(id)sender {
@@ -1256,7 +1277,8 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
 
   // Handle callbacks.
-  if (output->has_callback() && output->callback().has_session_command()) {
+  if (gRendererReceiver.currentController == self && output->has_callback() &&
+      output->callback().has_session_command()) {
     const Output::Callback &callback = output->callback();
     const SessionCommand &callback_command = callback.session_command();
     if (callback.has_delay_millisec() && callback.delay_millisec() > 0) {
@@ -1449,11 +1471,12 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 
 
 - (void)clearCandidates {
-  hasLiveConversionAnchorLeft_ = false;
+  [self cancelCandidateUpdate];
+  liveConversionAnchorLeft_.reset();
   rendererCommand_.set_type(RendererCommand::UPDATE);
   rendererCommand_.set_visible(false);
   rendererCommand_.clear_output();
-  if (mozcRenderer_) {
+  if (gRendererReceiver.currentController == self && mozcRenderer_) {
     mozcRenderer_->ExecCommand(rendererCommand_);
   }
 }
@@ -1474,9 +1497,6 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 }
 
 - (void)resetWritingDirection {
-  hasWritingDirection_ = false;
-  verticalWriting_ = false;
-
   if (rendererCommand_.has_application_info() &&
       rendererCommand_.application_info().has_composition_target()) {
     rendererCommand_.mutable_application_info()
@@ -1485,11 +1505,12 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
 }
 
-- (void)updateWritingDirectionFromAttributes:(NSDictionary *)attributes {
+- (void)updateWritingDirectionFromAttributes:(NSDictionary *)attributes
+                                    command:(RendererCommand &)command {
   // IMKTextOrientationName is returned by
   // attributesForCharacterIndex:lineHeightRectangle:.  Its NSNumber value is
   // YES for horizontal layout and NO for vertical layout.
-  if (hasWritingDirection_ || attributes == nil) {
+  if (command.application_info().composition_target().has_vertical_writing()) {
     return;
   }
 
@@ -1498,19 +1519,16 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     return;
   }
 
-  hasWritingDirection_ = true;
-  verticalWriting_ = ![orientation boolValue];
-  rendererCommand_.mutable_application_info()
-      ->mutable_composition_target()
-      ->set_vertical_writing(verticalWriting_);
+  command.mutable_application_info()->mutable_composition_target()->set_vertical_writing(
+      ![orientation boolValue]);
 }
 
 // Use the actual host line fragment for the selected surface. The candidate
 // anchor is frequently at the start of another line in a long composition.
-- (void)updateCorrectionRectangleForValue:(const std::string &)value {
-  id client = [self client];
-  NSString *word = [NSString stringWithUTF8String:value.c_str()];
-  NSString *composing = [composedString_ string];
+- (void)updateCorrectionRectangleForWord:(NSString *)word
+                              composing:(NSString *)composing
+                                 client:(id)client
+                                command:(RendererCommand &)command {
   if (!word.length || ![composing hasSuffix:word]) return;
 
   const NSUInteger start = composing.length - word.length;
@@ -1537,7 +1555,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
           const double right = NSMaxX(rect), bottom = screen_top - NSMinY(rect);
           if (x >= INT32_MIN && y >= INT32_MIN && right <= INT32_MAX && bottom <= INT32_MAX &&
               x < right && y < bottom) {
-            auto *box = rendererCommand_.mutable_correction_rectangle();
+            auto *box = command.mutable_correction_rectangle();
             box->set_left(std::floor(x));
             box->set_top(std::floor(y));
             box->set_right(std::ceil(right));
@@ -1565,88 +1583,73 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
         point.x + NSWidth(line) > INT32_MAX || point.y - NSHeight(line) < INT32_MIN ||
         point.y > INT32_MAX)
       return;
-    SetRendererRectangle(line, point, rendererCommand_.mutable_correction_rectangle());
+    SetRendererRectangle(line, point, command.mutable_correction_rectangle());
   } @catch (NSException *exception) {
     DLOG(WARNING) << "Cannot obtain the correction's IMK geometry";
   }
 }
 
-- (void)delayedUpdateCandidates {
-  if (!mozcRenderer_) {
-    return;
-  }
+- (void)cancelCandidateUpdate {
+  [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                          selector:@selector(delayedUpdateCandidates:)
+                                            object:@(candidateRevision_)];
+  ++candidateRevision_;
+}
 
-  rendererCommand_.clear_correction_rectangle();
-  if (!rendererCommand_.has_output() ||
-      !ShouldDisplayRendererForOutput(rendererCommand_.output(),
-                                      showPreeditPanel_)) {
-    hasLiveConversionAnchorLeft_ = false;
-    rendererCommand_.set_visible(false);
-    mozcRenderer_->ExecCommand(rendererCommand_);
-    return;
-  }
+- (void)scheduleCandidateUpdate {
+  [self cancelCandidateUpdate];
+  if (gRendererReceiver.currentController != self || !mozcRenderer_) return;
 
-  if (!HasLiveConversionReading(rendererCommand_.output())) {
-    hasLiveConversionAnchorLeft_ = false;
-  }
+  // Chrome and other clients may give an incorrect cursor position until
+  // the next run-loop turn. Keep the request identity through the query.
+  [self performSelector:@selector(delayedUpdateCandidates:)
+             withObject:@(candidateRevision_)
+             afterDelay:0];
+}
 
-  // The candidate window position is not recalculated if the
-  // candidate already appears on the screen.  Therefore, if a user
-  // moves client application window by mouse, candidate window won't
-  // follow the move of window.  This is done because:
-  //  - some applications like Emacs or Google Chrome don't return the
-  //    cursor position correctly.  The candidate window moves
-  //    frequently with those application, which irritates users.
-  //  - Kotoeri does this too.
-  if (!ShouldRecalculateRendererPosition(rendererCommand_,
-                                         showPreeditPanel_)) {
-    // Call ExecCommand anyway to update other information like candidate words.
-    mozcRenderer_->ExecCommand(rendererCommand_);
-    return;
-  }
-
-  rendererCommand_.set_visible(true);
-  rendererCommand_.clear_conversion_status_preedit_bounds();
-
+- (void)measureCandidatePosition:(RendererCommand &)command
+                     anchorLeft:(std::optional<int> &)anchorLeft {
+  // Snapshot only what layout needs before calling the host. Copying the
+  // entire output here would duplicate every candidate on each keystroke.
+  const int32_t position = GetRendererAnchorPosition(rendererCommand_.output());
+  const bool hasReading = HasLiveConversionReading(rendererCommand_.output());
+  const bool showPanel = showPreeditPanel_ && rendererCommand_.output().has_preedit();
+  const auto *correction = mozc::renderer::mac::ActiveLiveCorrection(rendererCommand_.output());
+  NSString *word = correction ? [NSString stringWithUTF8String:correction->value().c_str()] : nil;
+  NSString *composing = [composedString_.string copy];
+  id client = rendererClient_;
   NSRect preeditRect = NSZeroRect;
-  const Output &output = rendererCommand_.output();
-  const int32_t position = GetRendererAnchorPosition(output);
 
   // Some applications throw an exception from
   // attributesForCharacterIndex:lineHeightRectangle:.
   DLOG(INFO) << "attributesForCharacterIndex: " << position;
   @try {
     NSDictionary *clientData =
-        [[self client] attributesForCharacterIndex:position
-                              lineHeightRectangle:&preeditRect];
-    [self updateWritingDirectionFromAttributes:clientData];
+        [client attributesForCharacterIndex:position lineHeightRectangle:&preeditRect];
+    if (!clientData[@"IMKBaseline"]) return;
+    [self updateWritingDirectionFromAttributes:clientData command:command];
 
     // IMKBaseline is the left-bottom coordinate of the requested character.
     const NSPoint baseline = [clientData[@"IMKBaseline"] pointValue];
 
     int candidate_left = baseline.x;
-    if (HasLiveConversionReading(output)) {
-      if (!hasLiveConversionAnchorLeft_) {
-        liveConversionAnchorLeft_ = baseline.x;
-        hasLiveConversionAnchorLeft_ = true;
-      }
-      candidate_left = liveConversionAnchorLeft_;
+    if (hasReading) {
+      if (!anchorLeft) anchorLeft = baseline.x;
+      candidate_left = *anchorLeft;
     }
 
     SetRendererRectangle(
         preeditRect, NSMakePoint(candidate_left, baseline.y),
-        rendererCommand_.mutable_preedit_rectangle());
+        command.mutable_preedit_rectangle());
 
-    rendererCommand_.clear_conversion_status_preedit_bounds();
     // A character-specific line-height rectangle is NOT the entire preedit.
     // Ask for line fragments of the marked range, keeping the established
     // candidate anchor untouched. Some IMK hosts do not implement reliable
     // full-range geometry, so failure is an optional-data path.
-    if (showPreeditPanel_ && output.has_preedit() &&
-        [composedString_ length] > 0) {
+    if (showPanel && composing.length > 0) {
       @try {
-        const NSRange marked = [[self client] markedRange];
-        const NSUInteger length = [composedString_ length];
+        const NSRange marked = [client markedRange];
+        const NSUInteger length = composing.length;
         if (marked.location != NSNotFound && marked.length == length &&
             marked.location <= NSUIntegerMax - marked.length &&
             length <= 1024 && position >= 0 &&
@@ -1654,7 +1657,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
           const NSUInteger end = NSMaxRange(marked);
           const NSRange anchor_range = NSMakeRange(
               marked.location + static_cast<NSUInteger>(position), 1);
-          NSRect reference = [[self client]
+          NSRect reference = [client
               firstRectForCharacterRange:anchor_range actualRange:nullptr];
           reference = NSRectFromCGRect(
               CGRectStandardize(NSRectToCGRect(reference)));
@@ -1666,7 +1669,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
             for (int fragment = 0; fragment < 64 && cursor < end;
                  ++fragment) {
               NSRange actual = NSMakeRange(NSNotFound, 0);
-              NSRect part = [[self client]
+              NSRect part = [client
                   firstRectForCharacterRange:NSMakeRange(cursor, end - cursor)
                   actualRange:&actual];
               part = NSRectFromCGRect(
@@ -1688,7 +1691,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
                 std::isfinite(NSMaxY(reference))) {
               // Use the anchor to translate and invert the Cocoa Y-axis into
               // the same legacy host coordinates as preedit_rectangle.
-              const auto& anchor = rendererCommand_.preedit_rectangle();
+              const auto& anchor = command.preedit_rectangle();
               const double x0 = baseline.x - NSMinX(reference);
               const double y0 = anchor.top() + NSMaxY(reference);
               const double left = x0 + NSMinX(total);
@@ -1700,7 +1703,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
                   right <= std::numeric_limits<int32_t>::max() &&
                   top >= std::numeric_limits<int32_t>::min() &&
                   bottom <= std::numeric_limits<int32_t>::max()) {
-                auto* box = rendererCommand_
+                auto* box = command
                     .mutable_conversion_status_preedit_bounds();
                 box->set_left(static_cast<int32_t>(std::floor(left)));
                 box->set_top(static_cast<int32_t>(std::floor(top)));
@@ -1717,31 +1720,29 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
       }
     }
 
-    if (const auto *correction = mozc::renderer::mac::ActiveLiveCorrection(output)) {
-      [self updateCorrectionRectangleForValue:correction->value()];
+    if (word) {
+      [self updateCorrectionRectangleForWord:word composing:composing client:client command:command];
     }
 
-    rendererCommand_.clear_ruby_preedit_rectangle();
-
-    if (HasLiveConversionReading(output)) {
+    if (hasReading) {
       if (position == 0) {
-        rendererCommand_.mutable_ruby_preedit_rectangle()->CopyFrom(
-            rendererCommand_.preedit_rectangle());
+        command.mutable_ruby_preedit_rectangle()->CopyFrom(
+            command.preedit_rectangle());
       } else {
         // A passive suggestion may be anchored partway through the
         // composition. Ruby represents the reading of the entire preedit and
         // therefore needs the geometry of character index zero.
         NSRect rubyPreeditRect = NSZeroRect;
         NSDictionary *rubyClientData =
-            [[self client] attributesForCharacterIndex:0
-                                  lineHeightRectangle:&rubyPreeditRect];
-        [self updateWritingDirectionFromAttributes:rubyClientData];
+            [client attributesForCharacterIndex:0 lineHeightRectangle:&rubyPreeditRect];
+        if (!rubyClientData[@"IMKBaseline"]) return;
+        [self updateWritingDirectionFromAttributes:rubyClientData command:command];
         const NSPoint rubyBaseline =
             [rubyClientData[@"IMKBaseline"] pointValue];
 
         SetRendererRectangle(
             rubyPreeditRect, rubyBaseline,
-            rendererCommand_.mutable_ruby_preedit_rectangle());
+            command.mutable_ruby_preedit_rectangle());
       }
     }
 
@@ -1749,12 +1750,46 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     LOG(ERROR) << "Exception from [" << clientBundle_ << "] " << [[exception name] UTF8String]
                << "," << [[exception reason] UTF8String];
   }
+}
 
+- (void)delayedUpdateCandidates:(NSNumber *)request {
+  const uint64_t revision = request.unsignedLongLongValue;
+  const auto current = [&] {
+    return candidateRevision_ == revision && gRendererReceiver.currentController == self &&
+           mozcRenderer_;
+  };
+  if (!current()) return;
+
+  const bool visible = ShouldDisplayRendererForOutput(rendererCommand_.output(), showPreeditPanel_);
+  // Keep an open list still while navigating it. Some hosts report a
+  // different cursor position at each selection.
+  if (visible && ShouldRecalculateRendererPosition(rendererCommand_, showPreeditPanel_)) {
+    // Any geometry query can reenter us. Publish the layout only if the
+    // same input session and update still own the windows.
+    RendererCommand layout;
+    layout.set_type(RendererCommand::UPDATE);
+    *layout.mutable_application_info() = rendererCommand_.application_info();
+    auto anchorLeft = liveConversionAnchorLeft_;
+    [self measureCandidatePosition:layout anchorLeft:anchorLeft];
+    if (!current()) return;
+    if (layout.has_preedit_rectangle()) {
+      layout.mutable_output()->Swap(rendererCommand_.mutable_output());
+      rendererCommand_ = std::move(layout);
+      liveConversionAnchorLeft_ = anchorLeft;
+    } else if (!rendererCommand_.visible()) {
+      // The previous session's position is not a fallback for a new one.
+      return;
+    }
+  } else {
+    rendererCommand_.clear_correction_rectangle();
+  }
+  if (!HasLiveConversionReading(rendererCommand_.output())) liveConversionAnchorLeft_.reset();
+  rendererCommand_.set_visible(visible);
   mozcRenderer_->ExecCommand(rendererCommand_);
 }
 
 - (void)updateCandidates:(const Output *)output {
-  if (output == nullptr) {
+  if (!output || gRendererReceiver.currentController != self) {
     [self clearCandidates];
     return;
   }
@@ -1777,10 +1812,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     rendererCommand_.mutable_output()->clear_candidate_window();
   }
 
-  // Runs delayedUpdateCandidates in the next event loop.
-  // This is because some applications like Google Docs with Chrome returns
-  // incorrect cursor position if we call attributesForCharacterIndex here.
-  [self performSelector:@selector(delayedUpdateCandidates) withObject:nil afterDelay:0];
+  [self scheduleCandidateUpdate];
 }
 
 - (void)openLink:(NSURL *)url {
@@ -1872,7 +1904,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     // TODO(komatsu, horo): Support Google Omnibox too.
     context->add_experimental_features("google_search_box");
   }
-  if (hasWritingDirection_ && verticalWriting_) {
+  if (rendererCommand_.application_info().composition_target().vertical_writing()) {
     context->set_vertical_writing(true);
   }
 }

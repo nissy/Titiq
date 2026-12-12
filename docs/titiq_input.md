@@ -62,6 +62,19 @@ in [the Mac controller tests](../src/mac/mozc_imk_input_controller_test.mm).
 LiveEditor checks the marked text and final document in
 `kana_pairs_after_reconversion` and `kana_pairs_after_undo`.
 
+### Candidate windows when switching input fields on Mac
+
+The input session that receives candidate clicks also owns the candidate,
+reading and correction windows. The same rules apply with live conversion
+on and off. Only the latest update can publish a position from the host.
+
+| Event | Expected behavior | Mac controller test |
+| --- | --- | --- |
+| Leave a field before its first display or while an update is pending | Hide its windows once. Late updates and clears cannot affect another field. | `CandidateFocusLeavesTheOtherFieldVisible` |
+| Return to the same edit | Measure the latest list again on the next event. Never fall back to the old field’s position. | `CandidateFocusReturnsAtTheNewPosition`, `CandidateFocusDoesNotReusePositionAfterFailedQuery` |
+| Change fields or replace the list during a position query | Discard the old position and content together. A late deactivation cannot clear the new field. | `CandidateFocusChangesDuringPositionRead`, `CandidateFocusReusesControllerForAnotherClient` |
+| Update the marked text while the app changes focus or sends a new list | Keep the newer update. Never restore candidates for text that has already been replaced. | `CandidateFocusNewerUpdateDuringSetMarkedTextWins`, `CandidateFocusCannotRestoreReplacedText` |
+
 ## Commands, visible text and late corrections
 
 Use the state above together with the operation below. A status query and a

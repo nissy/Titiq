@@ -32,9 +32,6 @@
 #include "protocol/commands.pb.h"
 
 @implementation RendererReceiver {
-  /** The current active controller that handles events from the renderer process. */
-  id<ControllerCallback> _currentController;
-
   /** NSConnection to communicate with the renderer process. */
   NSConnection *_rendererConnection;
 }
@@ -77,10 +74,5 @@
   }
 
   [_currentController outputResult:output];
-}
-
-// setCurrentController is a method of the ServerCallback protocol.
-- (void)setCurrentController:(id<ControllerCallback>)controller {
-  _currentController = controller;
 }
 @end

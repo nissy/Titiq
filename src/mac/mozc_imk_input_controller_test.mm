@@ -131,6 +131,7 @@
 @property(nonatomic) BOOL markAtCaret;
 // IMK can reenter the controller while it waits for the application to reply.
 @property(nonatomic, weak) MozcImkInputController *deactivateOnRead;
+@property(nonatomic, copy) void (^onPositionRead)(void);
 @property(nonatomic, copy) void (^onMarkedRange)(void);
 @property(nonatomic, copy) void (^afterMark)(void);
 @property(nonatomic, copy) void (^afterInsert)(void);
@@ -175,6 +176,11 @@
             std::to_string(index)]++;
   lastCharacterIndex_ = index;
   *rect = expectedCursor;
+  if (self.onPositionRead) {
+    NSDictionary *attributes = expectedAttributes;
+    self.onPositionRead();
+    return attributes;
+  }
   if (self.characterAdvance != 0) {
     const NSPoint first = [expectedAttributes[@"IMKBaseline"] pointValue];
     const int per_line = self.charactersPerLine;
@@ -393,6 +399,7 @@ class MozcImkInputControllerTest : public testing::Test {
     auto mock_renderer = std::make_unique<MockRenderer>();
     mock_renderer_ = mock_renderer.get();
     [controller_ setRenderer:std::move(mock_renderer)];
+    [controller_ activateServer:mock_client_];
   }
 
   void ResetClientBundleIdentifier(NSString *new_bundle_id) {
@@ -812,6 +819,233 @@ TEST_F(MozcImkInputControllerTest, ExplicitCompositionRestoresSpecifiedSelection
   EXPECT_TRUE(NSEqualRanges(mock_client_.lastMarkedSelectionRange, NSMakeRange(1, 0)));
 }
 
+commands::Output FocusedCandidate(const char *value) {
+  commands::Output output;
+  auto *window = output.mutable_candidate_window();
+  window->set_category(commands::CONVERSION);
+  window->set_focused_index(0);
+  window->set_size(1);
+  auto *candidate = window->add_candidate();
+  candidate->set_index(0);
+  candidate->set_value(value);
+  return output;
+}
+
+void SetCandidatePosition(MockClient *client, int left) {
+  client.expectedCursor = NSMakeRect(left, 50, 1, 10);
+  client.expectedAttributes = @{@"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(left, 718)]};
+}
+
+void RunCandidateUpdates() {
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+}
+
+void ExpectCandidate(const MockRenderer *renderer, const char *value, int left) {
+  const auto &shown = renderer->CalledCommand();
+  EXPECT_TRUE(shown.visible());
+  EXPECT_EQ(shown.preedit_rectangle().left(), left);
+  ASSERT_EQ(shown.output().candidate_window().candidate_size(), 1);
+  EXPECT_EQ(shown.output().candidate_window().candidate(0).value(), value);
+}
+
+TEST_F(MozcImkInputControllerTest, CandidateFocusLeavesTheOtherFieldVisible) {
+  MockClient *other = [[MockClient alloc] init];
+  MozcImkInputController *second =
+      [[MozcImkInputController alloc] initWithServer:nil delegate:nil client:other];
+  [second setMozcClient:std::make_unique<client::ClientMock>()];
+  auto renderer = std::make_unique<MockRenderer>();
+  const MockRenderer *second_renderer = renderer.get();
+  [second setRenderer:std::move(renderer)];
+  SetCandidatePosition(mock_client_, 50);
+  SetCandidatePosition(other, 100);
+  const auto first = FocusedCandidate("最初");
+  const auto next = FocusedCandidate("次");
+  const auto other_output = FocusedCandidate("別の欄");
+  auto reading = PreeditOutput("愛", 1);
+  reading.set_live_conversion(true);
+  reading.mutable_preedit()->mutable_segment(0)->set_key("あい");
+
+  enum Phase { kFirst, kVisible, kReading, kLateLeave };
+  for (const auto phase : {kFirst, kVisible, kReading, kLateLeave}) {
+    SCOPED_TRACE(phase);
+    controller_.useLiveConversionForTest = phase != kFirst;
+    if (phase == kVisible || phase == kLateLeave) {
+      [controller_ updateCandidates:&first];
+      RunCandidateUpdates();
+      EXPECT_TRUE(mock_renderer_->CalledCommand().visible());
+    }
+    const int before = mock_renderer_->counter_ExecCommand();
+    [controller_ updateCandidates:(phase == kReading ? &reading : &next)];
+    EXPECT_EQ(mock_renderer_->counter_ExecCommand(), before);
+    if (phase != kLateLeave) {
+      [controller_ deactivateServer:mock_client_];
+      EXPECT_EQ(mock_renderer_->counter_ExecCommand(), before + 1);
+      EXPECT_FALSE(mock_renderer_->CalledCommand().visible());
+    }
+
+    [second activateServer:other];
+    [second updateCandidates:&other_output];
+    const int left = mock_renderer_->counter_ExecCommand();
+    RunCandidateUpdates();
+    if (phase == kLateLeave) [controller_ deactivateServer:mock_client_];
+    EXPECT_EQ(mock_renderer_->counter_ExecCommand(), left);
+    ExpectCandidate(second_renderer, "別の欄", 100);
+
+    // A late result or clear from the inactive field must not hide B.
+    [controller_ updateCandidates:&next];
+    RunCandidateUpdates();
+    [controller_ clearCandidates];
+    EXPECT_EQ(mock_renderer_->counter_ExecCommand(), left);
+    [second deactivateServer:other];
+    [controller_ activateServer:mock_client_];
+    RunCandidateUpdates();
+    EXPECT_EQ(mock_renderer_->counter_ExecCommand(), left);
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, CandidateFocusReturnsAtTheNewPosition) {
+  SetCandidatePosition(mock_client_, 50);
+  // Leave before the first display, then again while updating an open list.
+  int left = 50;
+  for (const char *value : {"最初", "次"}) {
+    const auto next = FocusedCandidate(value);
+    [controller_ updateCandidates:&next];
+    [controller_ deactivateServer:mock_client_];
+    const int hidden = mock_renderer_->counter_ExecCommand();
+    [controller_ activateServer:mock_client_];
+    EXPECT_EQ(mock_renderer_->counter_ExecCommand(), hidden);
+    left += 20;
+    SetCandidatePosition(mock_client_, left);
+    RunCandidateUpdates();
+    EXPECT_EQ(mock_renderer_->counter_ExecCommand(), hidden + 1);
+    ExpectCandidate(mock_renderer_, value, left);
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, CandidateFocusDoesNotReusePositionAfterFailedQuery) {
+  SetCandidatePosition(mock_client_, 50);
+  const auto output = FocusedCandidate("候補");
+  [controller_ updateCandidates:&output];
+  RunCandidateUpdates();
+  ExpectCandidate(mock_renderer_, "候補", 50);
+  [controller_ deactivateServer:mock_client_];
+  mock_client_.onPositionRead = ^{
+    mock_client_.onPositionRead = nil;
+    [NSException raise:NSInternalInconsistencyException format:@"no cursor position"];
+  };
+  [controller_ activateServer:mock_client_];
+  RunCandidateUpdates();
+  EXPECT_FALSE(mock_renderer_->CalledCommand().visible());
+  SetCandidatePosition(mock_client_, 80);
+  [controller_ updateCandidates:&output];
+  RunCandidateUpdates();
+  ExpectCandidate(mock_renderer_, "候補", 80);
+}
+
+TEST_F(MozcImkInputControllerTest, CandidateFocusReusesControllerForAnotherClient) {
+  MockClient *other = [[MockClient alloc] init];
+  SetCandidatePosition(mock_client_, 50);
+  SetCandidatePosition(other, 100);
+  const auto first = FocusedCandidate("最初");
+  [controller_ updateCandidates:&first];
+  RunCandidateUpdates();
+  ExpectCandidate(mock_renderer_, "最初", 50);
+
+  __block int activated = -1;
+  mock_client_.onPositionRead = ^{
+    mock_client_.onPositionRead = nil;
+    controller_.imkClientForTest = other;
+    [controller_ activateServer:other];
+    activated = mock_renderer_->counter_ExecCommand();
+    const int revision = controller_.contextRevision;
+    [controller_ deactivateServer:mock_client_];
+    EXPECT_EQ(controller_.contextRevision, revision);
+  };
+  auto reading = PreeditOutput("愛", 1);
+  reading.set_live_conversion(true);
+  reading.mutable_preedit()->mutable_segment(0)->set_key("あい");
+  [controller_ updateCandidates:&reading];
+  RunCandidateUpdates();
+  ASSERT_GE(activated, 0);
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), activated);
+  const auto next = FocusedCandidate("別の欄");
+  [controller_ updateCandidates:&next];
+  RunCandidateUpdates();
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), activated + 1);
+  ExpectCandidate(mock_renderer_, "別の欄", 100);
+}
+
+TEST_F(MozcImkInputControllerTest, CandidateFocusNewerUpdateDuringSetMarkedTextWins) {
+  SetDocument(@"前後", NSMakeRange(1, 0));
+  SetCandidatePosition(mock_client_, 50);
+  auto outer = PreeditOutput("あい", 2);
+  *outer.mutable_candidate_window() = FocusedCandidate("外側").candidate_window();
+  mock_client_.afterMark = ^{
+    mock_client_.afterMark = nil;
+    const auto newer = FocusedCandidate("新規");
+    [controller_ updateCandidates:&newer];
+  };
+  [controller_ processOutput:&outer client:mock_client_];
+  RunCandidateUpdates();
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"前あい後"]);
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 1);
+  ExpectCandidate(mock_renderer_, "新規", 50);
+}
+
+TEST_F(MozcImkInputControllerTest, CandidateFocusCannotRestoreReplacedText) {
+  SetDocument(@"", NSMakeRange(0, 0));
+  SetCandidatePosition(mock_client_, 50);
+  const auto first = FocusedCandidate("最初");
+  [controller_ updateCandidates:&first];
+  RunCandidateUpdates();
+  ExpectCandidate(mock_renderer_, "最初", 50);
+
+  mock_client_.afterMark = ^{
+    mock_client_.afterMark = nil;
+    [controller_ deactivateServer:mock_client_];
+  };
+  auto next = PreeditOutput("次", 1);
+  *next.mutable_candidate_window() = FocusedCandidate("次").candidate_window();
+  [controller_ processOutput:&next client:mock_client_];
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"次"]);
+  const int hidden = mock_renderer_->counter_ExecCommand();
+  [controller_ activateServer:mock_client_];
+  RunCandidateUpdates();
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), hidden);
+  EXPECT_FALSE(mock_renderer_->CalledCommand().visible());
+}
+
+TEST_F(MozcImkInputControllerTest, CandidateFocusChangesDuringPositionRead) {
+  enum Action { kLeave, kReplace, kHide };
+  for (const auto action : {kLeave, kReplace, kHide}) {
+    SCOPED_TRACE(action);
+    [controller_ activateServer:mock_client_];
+    [controller_ clearCandidates];
+    SetCandidatePosition(mock_client_, 50);
+    const auto first = FocusedCandidate("最初");
+    mock_client_.onPositionRead = ^{
+      mock_client_.onPositionRead = nil;
+      if (action == kLeave) {
+        [controller_ deactivateServer:mock_client_];
+      } else {
+        SetCandidatePosition(mock_client_, 80);
+        const auto newer = action == kReplace ? FocusedCandidate("新規") : commands::Output();
+        [controller_ updateCandidates:&newer];
+      }
+    };
+    const int before = mock_renderer_->counter_ExecCommand();
+    [controller_ updateCandidates:&first];
+    RunCandidateUpdates();
+    EXPECT_TRUE(mock_client_.onPositionRead == nil);
+    EXPECT_EQ(mock_renderer_->counter_ExecCommand(), before + 1);
+    if (action == kReplace) {
+      ExpectCandidate(mock_renderer_, "新規", 80);
+    } else {
+      EXPECT_FALSE(mock_renderer_->CalledCommand().visible());
+    }
+  }
+}
+
 TEST_F(MozcImkInputControllerTest, ClearCandidates) {
   [controller_ clearCandidates];
   EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 1);
@@ -849,7 +1083,7 @@ TEST_F(MozcImkInputControllerTest, UpdateCandidates) {
   const commands::RendererCommand &rendererCommand = controller_.rendererCommand;
   EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 2);
   EXPECT_TRUE(rendererCommand.visible());
-  const commands::RendererCommand::Rectangle &preedit_rectangle =
+  const commands::RendererCommand::Rectangle preedit_rectangle =
       rendererCommand.preedit_rectangle();
   EXPECT_EQ(preedit_rectangle.left(), 50);
   EXPECT_EQ(preedit_rectangle.top(), 708);

@@ -1406,6 +1406,7 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   // the same text replacement support that Undo uses in a real editor.
   [g_controller setupCapability];
   [g_controller setRenderer:std::make_unique<ObservedRenderer>()];
+  [g_controller activateServer:g_editor];
   g_controller.mode = mozc::commands::HIRAGANA;
   [g_controller handleConfig];
   [NSApp finishLaunching];
