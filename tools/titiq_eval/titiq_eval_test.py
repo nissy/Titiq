@@ -85,6 +85,28 @@ class ItemsTest(unittest.TestCase):
     [it] = m.load_items(out)
     self.assertEqual(it['context'], '別の文、')
 
+  def test_alternatives(self):
+    items = [{'source': 'oss', 'key': 'ひゃっきん', 'expected': ['百均'],
+              'command': 'Conversion Expected'},
+             {'source': 'oss', 'key': 'ひゃっきん', 'expected': ['百均'],
+              'command': 'Conversion Expected 9'},
+             {'source': m.CONTEXT_SOURCE, 'key': 'ひゃっきん', 'expected': ['百均'],
+              'command': 'Conversion Expected'}]
+    m.add_alternatives(items, {('ひゃっきん', '百均'): ['100均']})
+    self.assertEqual([it['expected'] for it in items],
+                     [['百均', '100均'], ['百均'], ['百均', '100均']])
+    self.assertTrue(m.judge('Conversion Expected', items[0]['expected'], '100均'))
+
+  def test_alternatives_name_a_table_line(self):
+    # Each line of alternatives.tsv names a reading and an expected conversion
+    # that a table has, so that none is left over by a typo.
+    lines = {(i['key'], i['expected'][0]) for i in m.table_items(m.ROOT / m.TABLE_DIR)
+             if i['command'] == 'Conversion Expected'}
+    alternatives = m.load_alternatives(m.ALTERNATIVES)
+    self.assertTrue(alternatives)
+    for key in alternatives:
+      self.assertIn(key, lines)
+
   def test_romaji(self):
     self.assertEqual(m.romaji_for('にほん'), 'nihonn')
     self.assertEqual(m.romaji_for('かけいを、たすける。'), 'kakeiwo,tasukeru.')

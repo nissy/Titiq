@@ -1,0 +1,13 @@
+# Other answers taken as right for a table line that expects one spelling
+# where another is as usual (Conversion Expected lines only; a line with a
+# rank is left as it is). Each one goes into every suite and into the same
+# phrase after a sentence. Keep each one narrow, with its reason.
+#
+# reading	expected (as in the table)	another right answer	why
+ひゃっきん	百均	100均	「100均」は店名・一般の表記としてふつう（2026-12-12）
+さんじゅっぷん	三十分	30分	時間は算用数字で書くのがふつう。漢数字の好みは評価で決めない（2026-12-12）
+こともなげに	事もなげに	こともなげに	副詞的な言い回しで、かな書きが一般的（2026-12-12）
+ことここにいたる	事ここに至る	ことここに至る	「こと」をかなで書くのもふつう（2026-12-12）
+もがく	踠く	もがく	「踠」は常用漢字表外で、辞書にもない。かな書きがふつう（2026-12-12）
+もがいて	踠いて	もがいて	同上（2026-12-12）
+ゆうどかんすう	尤度函数	尤度関数	「函数」は古い表記で、いまは「関数」がふつう（2026-12-12）

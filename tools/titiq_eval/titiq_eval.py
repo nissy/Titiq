@@ -63,6 +63,8 @@ SHORT = 8
 # The short phrases again, each typed after a sentence before it, as in use.
 CONTEXT_TABLE = Path('tools/titiq_eval/short_context.tsv')
 CONTEXT_SOURCE = 'short_context'
+# Other answers taken as right where a table expects one spelling of several.
+ALTERNATIVES = HERE / 'alternatives.tsv'
 
 # AJIMEE-Bench, pinned: https://github.com/azooKey/AJIMEE-Bench (data CC BY-SA
 # 3.0, so it is fetched when needed and never stored in this repository).
@@ -112,6 +114,26 @@ def parse_context_line(line):
   if len(cols) != 4 or not all(cols):
     return None
   return tuple(cols)
+
+
+def load_alternatives(path):
+  """(reading, expected) -> [other right answers] from alternatives.tsv."""
+  alternatives = {}
+  for line in path.read_text(encoding='utf-8').splitlines() if path.exists() else []:
+    if line.strip() and not line.startswith('#'):
+      cols = line.split(T)
+      if len(cols) >= 3 and all(cols[:3]):
+        alternatives.setdefault((cols[0], cols[1]), []).append(cols[2])
+  return alternatives
+
+
+def add_alternatives(items, alternatives):
+  """Takes the other right answers into the items that expect one spelling."""
+  for item in items:
+    if item['command'] == 'Conversion Expected' and item['source'] != 'ajimee':
+      item['expected'] += [a for a in alternatives.get((item['key'], item['expected'][0]), [])
+                           if a not in item['expected']]
+  return items
 
 
 def katakana_to_hiragana(text):
@@ -259,6 +281,7 @@ def prepare(args):
     (out / 'tables' / f'{CONTEXT_SOURCE}.tsv').write_text('\n'.join(lines) + '\n',
                                                           encoding='utf-8')
   items = table_items(out / 'tables') + context_items(out / 'tables' / f'{CONTEXT_SOURCE}.tsv')
+  add_alternatives(items, load_alternatives(ALTERNATIVES))
   if not args.no_ajimee:
     items += ajimee_items(fetch_ajimee())
   (out / 'items.json').write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding='utf-8')
@@ -303,7 +326,10 @@ def run_table(inputs, bin_dir, out):
       cols = line.split(T)
       if cols[1] != item['key']:
         sys.exit(f'quality_regression_main answered {cols[1]} for {item["key"]}')
-      results[item['id']] = {'ok': cols[0] == 'OK:', 'actual': cols[2]}
+      # Another right answer (alternatives.tsv) counts as Mozc's own OK does.
+      ok = cols[0] == 'OK:' or (item['command'] == 'Conversion Expected' and
+                                cols[2] in item['expected'])
+      results[item['id']] = {'ok': ok, 'actual': cols[2]}
   return results
 
 

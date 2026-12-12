@@ -105,6 +105,15 @@ narrowly: the reading, the expected conversion, the exact output accepted
 and why. The comparison then lists it as accepted. A scenario is named as
 `session|<name>` or `editor|<name>`, with `-` as the expected value.
 
+Where a table expects one spelling and another is as usual (百均 and 100均,
+尤度函数 and 尤度関数), the other goes into `tools/titiq_eval/alternatives.tsv`:
+the reading, the expected conversion as the table has it, the other right
+answer and why. Only `Conversion Expected` lines without a rank take one. It
+counts as right in every suite, Mozc's own included, and for the same phrase
+after a sentence; the tables themselves stay as upstream has them. An
+alternative is for a spelling as usual as the expected one, not for a
+misconversion that a change cannot fix: that one goes into `accepted.tsv`.
+
 ## Recording a misconversion
 
 ```sh
