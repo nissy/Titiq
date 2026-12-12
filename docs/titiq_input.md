@@ -94,11 +94,14 @@ can run another input event before they return.
 If the selection moves while reading the preceding text, cancel reconversion.
 A change in protection after sending a normal key does not invalidate the
 reply for the same edit. Check protection again before any new read.
-After a failed reconnection, recheck the field and protection before retrying
-a new character. The retry starts with no preceding text.
+After a failed reconnection, match the original edit and its original
+protection before finishing the mark. Recheck the field before retrying a
+new character. The retry carries no preceding text and keeps any protection
+already observed for that key.
 
 See `KeyContextStopsReadingWhenProtectionOrFocusChanges`,
 `KeyContextKeepsTheReplyWhenProtectionChangesDuringSend`,
+`FailedReplayStopsWhenProtectionStartsDuringCaretRead`,
 `ReconvertStopsWhenTheCaretMovesInTheSameField`,
 `ReconvertStopsWhenItsSurroundingReadIsInterrupted`,
 `PrecedingContextRejectsAnInactiveFieldBeforeReading` and

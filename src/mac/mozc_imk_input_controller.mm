@@ -2148,13 +2148,16 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // same field still permits the key, but never its surrounding text.
   if (![self isActiveInput:sender] || sender != [self client]) return YES;
   ActiveEdit edit = [self activeEditForRecovery];
+  // Recovery must compare with the original edit. The key, including its
+  // retry, stays protected once protection has been observed.
+  bool protectedKey = edit.secure;
   const auto current = [&] {
     return [self isActiveInput:sender] && [self sameEdit:edit client:sender];
   };
   const auto canRead = [&] {
     if (!current()) return false;
-    edit.secure = edit.secure || [self isSecureEventInputEnabledForContext];
-    return !edit.secure;
+    protectedKey = protectedKey || [self isSecureEventInputEnabledForContext];
+    return !protectedKey;
   };
 
   keyEvent.set_mode(mode_);
@@ -2187,13 +2190,14 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   if (!sent && output.error_code() == Output::RESTORE_FAILED) {
     // The previous composition is no longer editable. Only a fresh
     // character can begin a new one. Never repeat an editing action.
-    if (![self finishUnrestoredComposition:sender edit:edit] ||
+    if (protectedKey != edit.secure || ![self finishUnrestoredComposition:sender edit:edit] ||
         !keyEvent.has_key_code() || keyEvent.has_special_key() ||
         ([event modifierFlags] & (NSEventModifierFlagControl | NSEventModifierFlagCommand))) {
       return YES;
     }
     // Finishing the mark changes the edit and can enable protection.
     edit = [self activeEdit];
+    protectedKey = protectedKey || edit.secure;
     context.Clear();
     [self fillKeyContext:&context];
     output.Clear();
