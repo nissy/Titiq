@@ -67,6 +67,7 @@
 #include "engine/zenz_rejection_store.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
+#include "request/conversion_request.h"
 #include "session/ime_context.h"
 #include "session/key_event_transformer.h"
 #include "session/keymap.h"
@@ -554,17 +555,16 @@ uint32_t GetZenzLiveCorrectionLeftContextLength(
   return config.zenz_live_correction_left_context_length();
 }
 
-// Incognito prevents reading as well as writing persistent Zenz observations.
-// Keep this independent from the three user-facing learning switches.
-bool IsZenzPersistentPersonalizationContextAllowed(const ImeContext& context) {
-  return !context.GetConfig().incognito_mode() &&
-         !context.GetRequest().is_incognito_mode();
+// Incognito excludes both reads and writes, independently of learning settings.
+bool IsIncognito(const ImeContext& context) {
+  return ConversionRequest::IsIncognitoMode(context.GetConfig(),
+                                            context.GetRequest());
 }
 
 // Private input is read-only, whereas incognito cannot even read what the user
 // turned down earlier. Password fields are never recorded.
 bool CanPersistZenzLearningFromInput(const ImeContext& context) {
-  return IsZenzPersistentPersonalizationContextAllowed(context) &&
+  return !IsIncognito(context) &&
          !context.client_context().is_private_input() &&
          context.composer().GetInputFieldType() != commands::Context::PASSWORD;
 }
@@ -1364,7 +1364,16 @@ void Session::PushUndoContext(std::unique_ptr<ImeContext> before) {
 }
 
 void Session::PushDirectCommitUndoContext() {
-  PushUndoContext();
+  // The client saw a held spelling, not the converter's hidden selection.
+  // Restore the editable reading and any explicit edits that still match.
+  auto before = std::make_unique<ImeContext>(*context_);
+  if (before->state() == ImeContext::CONVERSION) {
+    SetSessionState(ImeContext::COMPOSITION, before.get());
+    if (before->converter().IsActive()) {
+      before->mutable_converter()->CancelForLiveEditing();
+    }
+  }
+  PushUndoContext(std::move(before));
   DCHECK(!undo_contexts_.empty());
   undo_contexts_.back().revert_converter_on_undo = false;
 }
@@ -1492,6 +1501,12 @@ struct Session::CommandPolicy {
 
 void Session::BeginInput(const commands::Input& input) {
   settled_zenz_check_output_.reset();
+  // Config and Request arrive separately. Only the effective mode at the
+  // next key, command or callback can affect an unseen conversion.
+  const bool incognito = IsIncognito(*context_);
+  if (std::exchange(last_input_incognito_, incognito) != incognito) {
+    RefreshPendingConversionForPrivacy();
+  }
   NoteZenzInputField(input);
 }
 
@@ -1502,13 +1517,13 @@ void Session::CancelCommandSequence() {
   command_sequence_waits_for_reconversion_ = false;
 }
 
-// Only navigation starts a fresh check after deletion. A commit can wait
-// for a check already in progress, but uses the held text after deletion.
+// Only navigation starts a new check on a held display. A commit waits
+// for an existing check or uses what the user saw.
 bool Session::PrepareLiveText(LiveTextUse use) {
   const bool navigate = use == LiveTextUse::kUseConversion;
   const bool wait = navigate || use == LiveTextUse::kCommit;
   if (wait || use == LiveTextUse::kLeave) {
-    ReleaseLiveDisplayHeldForDeletion(/*check=*/navigate);
+    ReleaseUncheckedLiveDisplay(/*check=*/navigate);
   }
   if (pending_zenz_live_.pending) {
     if (wait && (live_conversion_active_ || pending_zenz_live_.space)) {
@@ -2757,7 +2772,7 @@ struct Session::ConversionBinding {
     kOpenList,
     kCommit,
     kPredict,
-    kKeepShown,
+    kEndCheck,
     kPromote,
   };
 
@@ -2777,7 +2792,7 @@ struct Session::ConversionBinding {
         return Action::kPredict;
       case keymap::ConversionState::DELETE_SELECTED_CANDIDATE:
         // While typing, there is no chosen candidate to delete.
-        if (!has_fix) return Action::kKeepShown;
+        if (!has_fix) return Action::kEndCheck;
         break;
       case keymap::ConversionState::COMMIT_FIRST_SUGGESTION:
       case keymap::ConversionState::BACKSPACE:
@@ -2976,9 +2991,8 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
       case Action::kPredict:
         return PredictAndConvertFromLiveConversion(command) &&
                ExecuteRemainingCommands(sequence, command);
-      case Action::kKeepShown:
-        CancelPendingZenzLiveCorrection();
-        return OutputShownLiveConversion(command);
+      case Action::kEndCheck:
+        return FinishZenzCheckWithoutFix(command, "");
       case Action::kExecute:
         return ExecuteCommandSequence(sequence, command);
       case Action::kPromote:
@@ -3375,6 +3389,42 @@ void Session::SetRequest(std::shared_ptr<const commands::Request> request) {
   context_->SetRequest(std::move(request));
 }
 
+void Session::RefreshPendingConversionForPrivacy() {
+  // Keep the user's Space or reconversion request. Its next callback or key
+  // will convert under the new settings without waiting for the old answer.
+  if (pending_zenz_live_.space) {
+    pending_zenz_live_.verify_fixer.reset();
+    if (zenz_live_corrector_) {
+      zenz_live_corrector_->CancelPending();
+    }
+    return;
+  }
+  if (pending_zenz_live_.pending) {
+    CancelPendingZenzLiveCorrection();
+  }
+  // Only an unseen conversion can be re-ranked. Leave a visible spelling,
+  // the user's selection and the candidate IDs in an open window alone.
+  const bool unseen = held_live_conversion_display_.has_value() ||
+                      (HasLiveTextUntilRedraw() && live_text_until_redraw_->held);
+  if (!live_conversion_active_ || !unseen) {
+    return;
+  }
+  LiveText shown = ShownLiveConversionText();
+  commands::Command refreshed;
+  if (ConvertLiveReading(&refreshed, context_->composer().GetQueryForConversion(),
+                         context_->composer().GetStringForPreedit())) {
+    // Continue typing from the held display. Navigation can use the new
+    // conversion, just as it does after deletion.
+    return;
+  }
+  SetSessionState(ImeContext::COMPOSITION, context_.get());
+  if (context_->converter().IsActive()) {
+    context_->mutable_converter()->Cancel();
+  }
+  ClearLiveConversionState();
+  RememberLiveTextUntilRedraw(std::move(shown));
+}
+
 void Session::SetKeyMapManager(
     std::shared_ptr<const mozc::keymap::KeyMapManager> key_map_manager) {
   DCHECK(key_map_manager);
@@ -3713,7 +3763,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
   if (context_->state() != ImeContext::CONVERSION ||
       !context_->converter().CheckState(EngineConverterInterface::CONVERSION) ||
       !action.has_id() || !action.has_text() || action.text().empty() ||
-      !action.has_pin_reading() || context_->GetConfig().incognito_mode() ||
+      !action.has_pin_reading() || IsIncognito(*context_) ||
       context_->composer().GetInputFieldType() == commands::Context::PASSWORD ||
       live_conversion_active_) {
     LOG(WARNING) << "[titiq-pin] rejected: unsupported session state";
@@ -4024,12 +4074,6 @@ bool Session::MaybeStartLiveConversion(commands::Command* command,
                              deleting);
 }
 
-bool Session::IsLiveDisplayHeldForDeletion() const {
-  return held_live_conversion_display_.has_value() &&
-         held_live_conversion_display_->deleting && live_conversion_active_ &&
-         context_->state() == ImeContext::CONVERSION;
-}
-
 std::optional<Session::PendingLiveConversionPresentation>
 Session::TakeShownLiveConversionPresentationForEditing(
     const bool without_zenz) {
@@ -4046,8 +4090,9 @@ Session::TakeShownLiveConversionPresentationForEditing(
   return CaptureShownLiveConversionPresentationForEditing(without_zenz);
 }
 
-void Session::ReleaseLiveDisplayHeldForDeletion(const bool check) {
-  if (!IsLiveDisplayHeldForDeletion()) {
+void Session::ReleaseUncheckedLiveDisplay(const bool check) {
+  if (!held_live_conversion_display_ || pending_zenz_live_.pending ||
+      !live_conversion_active_ || context_->state() != ImeContext::CONVERSION) {
     return;
   }
   LiveText shown = ShownLiveConversionText();
@@ -4058,12 +4103,70 @@ void Session::ReleaseLiveDisplayHeldForDeletion(const bool check) {
     // As after typing: the display stays while Zenz checks the new text.
     held->since = Clock::GetAbslTime();
     held_live_conversion_display_ = std::move(held);
-    ZenzDebugOutput("[zenz] display held for deletion: checked now");
+    ZenzDebugOutput("[zenz] held display checked now");
     return;
   }
   // Mozc's text of the reading stands; a commit by this operation commits
   // what was on the screen.
   RememberLiveTextUntilRedraw(std::move(shown));
+}
+
+// Both the initial conversion and a refresh of an unseen result must
+// preserve the same segment keys, symbol style and pending roman suffix.
+bool Session::ConvertLiveReading(commands::Command* command,
+                                 const std::string& live_conversion_key,
+                                 const std::string& live_conversion_preedit) {
+  // Keep ZIP lookup enabled during live conversion, while keeping the
+  // numeric literal first. Space can then navigate the SAME candidate set.
+  const ConversionPreferences live_preferences = LiveConversionPreferences();
+  // Use the same client context as ordinary conversion.  The compatibility
+  // ConvertWithPreferences wrapper supplies an empty Context, which discards
+  // preceding_text needed by the contextual particle reranker in live mode.
+  if (!context_->mutable_converter()->Convert(
+          context_->composer(), context_->client_context(),
+          live_preferences)) {
+    return false;
+  }
+
+  // Live conversion is a temporary view of the same ongoing composition.
+  // SetSessionState(CONVERSION) also calls Composer::ResetInputMode(), which
+  // marks the next key as a new input. That separates a pending roman suffix
+  // from a following symbol without its own table rule (e.g. n + ')'), even
+  // when the custom table contains a combined rule such as n) -> ん）.
+  // Preserve the composer input mode and chunk continuity for further typing.
+  context_->set_state(ImeContext::CONVERSION);
+  live_conversion_active_ = true;
+
+  // Keep the candidate list visible internally so that the Windows renderer is
+  // updated.
+  context_->mutable_converter()->SetCandidateListVisible(true);
+
+  Output(command);
+
+  if (command->output().has_preedit()) {
+    RestorePreeditSegmentKeysForSymbolStyle(
+        live_conversion_preedit,
+        command->mutable_output()->mutable_preedit());
+  }
+
+  command->mutable_output()->set_live_conversion(true);
+  command->mutable_output()->set_live_conversion_pending(false);
+
+  live_conversion_key_ = live_conversion_key;
+  live_conversion_preedit_ = live_conversion_preedit;
+
+  if (command->output().has_preedit()) {
+    live_conversion_preedit_output_ = command->output().preedit();
+
+    std::string unused_key;
+    ExtractPreeditKeyAndValue(command->output().preedit(),
+                              &unused_key,
+                              &live_conversion_value_);
+  } else {
+    live_conversion_preedit_output_.Clear();
+    live_conversion_value_ = context_->composer().GetStringForSubmission();
+  }
+  return true;
 }
 
 bool Session::StartLiveConversion(
@@ -4116,15 +4219,8 @@ bool Session::StartLiveConversion(
 
   const commands::Input live_conversion_suggestion_input = command->input();
 
-  // Keep ZIP lookup enabled during live conversion, while keeping the
-  // numeric literal first. Space can then navigate the SAME candidate set.
-  const ConversionPreferences live_preferences = LiveConversionPreferences();
-  // Use the same client context as ordinary conversion.  The compatibility
-  // ConvertWithPreferences wrapper supplies an empty Context, which discards
-  // preceding_text needed by the contextual particle reranker in live mode.
-  if (!context_->mutable_converter()->Convert(
-          context_->composer(), context_->client_context(),
-          live_preferences)) {
+  if (!ConvertLiveReading(command, live_conversion_key,
+                          live_conversion_preedit)) {
     if (ShouldKeepPendingLiveConversionForTransientSokuon(live_conversion_key) &&
         OutputPendingLiveConversion(command)) {
       ClearZenzLiveCorrectionState();
@@ -4134,45 +4230,6 @@ bool Session::StartLiveConversion(
     pending_live_conversion_presentation_.reset();
     OutputComposition(command);
     return true;
-  }
-
-  // Live conversion is a temporary view of the same ongoing composition.
-  // SetSessionState(CONVERSION) also calls Composer::ResetInputMode(), which
-  // marks the next key as a new input. That separates a pending roman suffix
-  // from a following symbol without its own table rule (e.g. n + ')'), even
-  // when the custom table contains a combined rule such as n) -> ん）.
-  // Preserve the composer input mode and chunk continuity for further typing.
-  context_->set_state(ImeContext::CONVERSION);
-  live_conversion_active_ = true;
-
-  // Keep the candidate list visible internally so that the Windows renderer is
-  // updated.
-  context_->mutable_converter()->SetCandidateListVisible(true);
-
-  Output(command);
-
-  if (command->output().has_preedit()) {
-    RestorePreeditSegmentKeysForSymbolStyle(
-        live_conversion_preedit,
-        command->mutable_output()->mutable_preedit());
-  }
-
-  command->mutable_output()->set_live_conversion(true);
-  command->mutable_output()->set_live_conversion_pending(false);
-
-  live_conversion_key_ = live_conversion_key;
-  live_conversion_preedit_ = live_conversion_preedit;
-
-  if (command->output().has_preedit()) {
-    live_conversion_preedit_output_ = command->output().preedit();
-
-    std::string unused_key;
-    ExtractPreeditKeyAndValue(command->output().preedit(),
-                              &unused_key,
-                              &live_conversion_value_);
-  } else {
-    live_conversion_preedit_output_.Clear();
-    live_conversion_value_ = context_->composer().GetStringForSubmission();
   }
 
   pending_live_conversion_presentation_.reset();
@@ -4685,7 +4742,7 @@ bool Session::OutputShownLiveConversion(commands::Command* command) {
   if (HasVisibleZenzLiveCorrection()) {
     return OutputZenzLiveCorrection(zenz_live_value_, command);
   }
-  if ((pending_zenz_live_.pending || IsLiveDisplayHeldForDeletion()) &&
+  if ((pending_zenz_live_.pending || held_live_conversion_display_) &&
       live_conversion_active_ &&
       context_->state() == ImeContext::CONVERSION) {
     return OutputCurrentLiveConversionWithZenzPending(command);
@@ -5145,7 +5202,7 @@ bool Session::OutputCurrentLiveConversionWithZenzPending(
     *output->mutable_preedit() = held_live_conversion_display_->preedit;
     output->set_live_conversion(true);
     output->set_live_conversion_pending(true);
-    // Held for deletion, nothing is checked.
+    // The display can outlive a cancelled check or be held after deletion.
     output->set_zenz_live_correction_pending(pending_zenz_live_.pending);
     AttachCachedLiveConversionSuggestionCandidateWindow(output);
     return true;
@@ -5448,8 +5505,7 @@ bool Session::IsZenzAllowedForInput() const {
 }
 
 bool Session::CanReadZenzMemory() const {
-  return IsZenzAllowedForInput() &&
-         IsZenzPersistentPersonalizationContextAllowed(*context_);
+  return IsZenzAllowedForInput() && !IsIncognito(*context_);
 }
 
 bool Session::CanWriteZenzMemory() const {
@@ -5577,6 +5633,9 @@ bool Session::AdvancePendingZenzLiveCorrection(
   const absl::Time now = Clock::GetAbslTime();
   PendingZenzLiveCorrection& pending = pending_zenz_live_;
   if (!pending.verify_fixer) {
+    if (pending.space) {
+      return FinishZenzVerifyOnSpace(command, "", "zenz_privacy_changed");
+    }
     // The user's words in the shown text, from the same conversion.
     const std::optional<engine::ConversionForCheck> shown =
         context_->converter().ConvertForCheck(
@@ -6320,17 +6379,12 @@ bool Session::PrepareLiveChoiceForLearning(absl::string_view shown) {
 
 bool Session::CommitDisplayedCorrection(commands::Command* command) {
   if (auto shown = TakeLiveTextUntilRedraw()) {
-    // If settings returned us to the reading, keep it editable on Undo.
-    // No converter committed the visible spelling, so it must not unlearn.
-    const bool restore_reading = context_->state() == ImeContext::COMPOSITION;
-    if (restore_reading) {
-      PushDirectCommitUndoContext();
-    }
+    PushDirectCommitUndoContext();
     ClearLiveConversionState();
     CommitStringDirectly(shown->reading, shown->value, command);
-    if (restore_reading) {
-      *context_->mutable_output() = command->output();
-    }
+    // Undo removes exactly the committed spelling, which can be shorter
+    // than its reading. There is no converter learning to revert.
+    *context_->mutable_output() = command->output();
     return true;
   }
   if (!HasVisibleZenzLiveCorrection()) {
@@ -7066,7 +7120,7 @@ bool Session::CommitInternal(commands::Command* command,
 // The caller chooses the text and learning target before the composition
 // changes. Converter commits save the result for Undo. A direct commit
 // normally has no text to restore. CommitDisplayedCorrection can keep the
-// reading for Undo after live conversion is turned off.
+// reading for Undo if it committed the text held until redraw.
 bool Session::FinishCommit(commands::Command* command, CommitScope scope,
                            bool trigger_zero_query_suggest) {
   if (scope != CommitScope::kPrefix || !context_->converter().IsActive()) {
@@ -7140,7 +7194,7 @@ void Session::OutputShownWhileZenzChecks(commands::Command* command) {
   // While Zenz checks, or while its fix is shown (also when Mozc cannot
   // write it, and nothing is checked): the converter's text is Mozc's.
   if ((!pending_zenz_live_.pending && !HasVisibleZenzLiveCorrection() &&
-       !IsLiveDisplayHeldForDeletion()) ||
+       !held_live_conversion_display_) ||
       !live_conversion_active_ ||
       context_->state() != ImeContext::CONVERSION) {
     return;

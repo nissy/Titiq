@@ -57,7 +57,27 @@ even if the previous key changed the script or moved a segment.
 | Enter or submit | Commit once. Focus loss does not teach a choice. | Wait for a running check. After deletion, commit the visible text without starting another check. | `ZenzCheckStateByOperationTable`, `ZenzCheckWaitEndsAtItsLimit` |
 | Change live or correction settings | Disabling live conversion returns automatic conversion to the reading. Explicit conversion stays selected. | Discard checks made under the old setting. Until redraw, a commit still uses the visible spelling. A Mac mode notification only updates the menu. | `DisableLiveBeforeRedrawWithoutCorrection`, `ZenzCheckDroppedWhenTheSettingIsTurnedOff` |
 | Receive a callback | Match the generation and reading. A live check also requires the original conversion. | Ignore an old callback even for identical input. A valid answer can update the display. On timeout keep the ordinary conversion. | `OldCheckAfterRetypingSameReading`, `ZenzCheckWaitEndsAtItsLimit` |
+| Undo after committing held text | Restore the editable reading and remove exactly the committed characters. For example, remove the three characters of 会議し and restore かいぎし. | Discard unseen results and leave earlier learning alone. | `LiveDisplayHeldForDeletionWithoutZenz`, `UndoRestoresEditableReadingAfterPrivacySwitch`, LiveEditor `undo_after_held_deletion` |
 | Undo and edit | A directly submitted suggestion returns to the reading. Enter after selection restores the selected spelling. | Replace only the committed range. Invalidate earlier callbacks. | `UndoAfterHeldLiveSuggestionCommitRestoresComposition`, `KeepChoiceWhenTypingAfterUndo`, LiveEditor `undo_after_candidate_edit` |
+
+### Candidate pins and incognito mode
+
+A pin belongs to a single reading. Either the setting or the input source
+can turn on incognito mode. `ConversionRequest::IsIncognitoMode` combines
+them. A conversion also respects its per-call override via `incognito_mode()`.
+The Mac settings panel changes Config. The tests also set Request directly.
+
+| State and operation | Expected result in both input modes | Regression tests |
+| --- | --- | --- |
+| Start a conversion | Normally the pinned word leads and is protected from automatic correction. In incognito mode ignore the pin, even if that word happens to lead. Hide the marker and pin actions. | [IgnoresStoredPinsWhenEitherPrivacyFlagIsSet](../src/engine/pin_privacy_test.cc) |
+| Pin or unpin from an open list | Check privacy again when handling the command. In incognito mode leave the file and visible selection alone. Refresh markers on the next output. Normal pinning moves the word to the top, unpinning lets the next conversion determine the order. | [PinAndUnpinUsePrivacyAtCommandTime](../src/session/pin_privacy_test.cc) |
+| Change privacy during a live check or after deletion | Evaluate the final settings at the next input. Recompute only the unseen conversion. Continue typing or commit from the visible text. Navigation can use the new ranking. | `EnterKeepsShownTextAndPendingPinsStayHidden`, `PendingConsonantExtendsTheDisplayBeforeTheSwitch`, `PrivacyMovesBetweenSourcesBeforeRedraw` |
+| Change privacy while Space waits with live conversion off | Keep the conversion request. Finish it under the new settings without waiting for the earlier correction. | `PendingSpaceSurvivesPrivacyChangeWithoutLiveConversion` |
+
+When incognito mode ends, an unseen conversion can use the pin again
+(\`ReturningToNormalRestoresPinsOnUnseenConversion\`). Ctrl+Delete during a
+live check ends it and shows the current conversion. Enter commits that
+same text (\`CancelCheckUsesCurrentRankingThenCommitsThatText\`).
 
 ### Following one operation
 

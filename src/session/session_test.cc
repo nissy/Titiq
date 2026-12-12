@@ -24034,12 +24034,16 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionWithoutZenz) {
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
   Session session(engine);
   InitSessionToPrecomposition(&session);
+  commands::Capability capability;
+  capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+  session.set_client_capability(capability);
 
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion(true);
   config.set_live_conversion_min_key_length(1);
   config.set_use_zenz_live_correction(false);
+  config.set_preserve_learning_on_commit_undo(false);
   session.SetConfig(config);
   EXPECT_CALL(*converter, StartConversion(_, _))
       .WillRepeatedly([](const ConversionRequest& request, Segments* segments) {
@@ -24053,7 +24057,17 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionWithoutZenz) {
   ASSERT_TRUE(SendKey("Backspace", &session, &command));
   EXPECT_EQ(PreeditText(command), "会議し");
   ASSERT_TRUE(SendKey("Enter", &session, &command));
-  EXPECT_EQ(command.output().result().value(), "会議し");
+  ASSERT_EQ(command.output().result().value(), "会議し");
+
+  // The held spelling was committed directly. Delete its three characters
+  // and restore the four kana without reverting an earlier conversion.
+  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  ASSERT_TRUE(SendCommand(commands::SessionCommand::UNDO, &session, &command));
+  EXPECT_EQ(command.output().deletion_range().offset(), -3);
+  EXPECT_EQ(command.output().deletion_range().length(), 3);
+  EXPECT_FALSE(command.output().has_result());
+  EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
+  EXPECT_EQ(PreeditText(command), "かいぎし");
 }
 
 }  // namespace session

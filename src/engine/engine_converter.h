@@ -356,15 +356,17 @@ class EngineConverter : public EngineConverterInterface {
   ConversionRequest MakeConversionRequest(
       const composer::Composer& composer, const commands::Context& context,
       const ConversionPreferences& preferences,
-      const config::Config& effective_config, bool without_side_effects) const;
+      bool without_side_effects) const;
   // The ranking Convert() applies after the converter. Returns false where
   // Convert() gives up.
   bool FinishConversionRanking(const composer::Composer& composer,
                                const commands::Context& context,
                                const ConversionPreferences& preferences,
-                               const config::Config& effective_config,
                                const ConversionRequest& conversion_request,
                                Segments* segments) const;
+  // Fixed candidates are available only for a single conversion segment.
+  bool CanUseCandidatePins() const;
+
   // Uses default copy operator to simply copy all members.
   EngineConverter& operator=(const EngineConverter&) = default;
 

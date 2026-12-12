@@ -245,6 +245,24 @@
     ]
   },
   {
+    "name": "undo_after_held_deletion",
+    "description": "Undo the displayed reading after deletion, then edit it.",
+    "config": {"live_conversion": true, "zenz": false},
+    "steps": [
+      {"type": "kanjiru"},
+      {"key": "Backspace"},
+      {"check": {"text": "かんじ", "marked": "かんじ"}, "label": "held text"},
+      {"key": "Enter"},
+      {"check": {"text": "かんじ", "marked": ""}, "label": "commit held text"},
+      {"key": "Ctrl+Backspace"},
+      {"check": {"text": "かんじ", "marked": "かんじ"}, "label": "restore reading"},
+      {"key": "Space"},
+      {"check": {"text": "感じ", "marked": "感じ"}, "label": "conversion on restored reading"},
+      {"key": "Enter"},
+      {"check": {"text": "感じ", "marked": ""}, "label": "commit new choice"}
+    ]
+  },
+  {
     "name": "undo_after_candidate_edit.live_on",
     "description": "The chosen spelling remains editable through Backspace, commit, Undo and retyping.",
     "config": {"live_conversion": true, "zenz": false},
