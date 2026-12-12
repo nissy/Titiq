@@ -82,6 +82,19 @@ ImeContext::ImeContext(const ImeContext& src) : data_(src.data_) {
   }
 }
 
+void ImeContext::RefreshSuggestionInput(const ImeContext& input) {
+  // A suggestion can outlive a settings change. CommitSuggestionById may
+  // learn immediately, so update its converter before the selection.
+  if (data_.config != input.data_.config) {
+    converter_->SetConfig(input.data_.config);
+  }
+  if (data_.request != input.data_.request) {
+    converter_->SetRequest(input.data_.request);
+  }
+  data_ = input.data_;
+  set_state(COMPOSITION);
+}
+
 void ImeContext::SetRequest(std::shared_ptr<const commands::Request> request) {
   DCHECK(request);
   data_.request = std::move(request);
