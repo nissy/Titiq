@@ -1426,6 +1426,7 @@ bool Session::SendCommand(commands::Command* command) {
   if (!command->input().has_command() ||
       !ZenzCheckKeptByCommand(command->input().command().type())) {
     shown_not_chosen_ = false;
+    kind_changed_while_typing_ = false;
     character_kind_chosen_ = false;
   }
   NoteZenzInputField(command->input());
@@ -1706,6 +1707,7 @@ bool Session::SendCommand(commands::Command* command) {
     zenz_space_fix_.reset();
     live_conversion_active_ = false;
     shown_not_chosen_ = false;
+    kind_changed_while_typing_ = false;
     // Space with live conversion off waits for Zenz in the composition.
     if (!(pending_zenz_live_.space &&
           context_->state() == ImeContext::COMPOSITION)) {
@@ -1955,6 +1957,7 @@ bool Session::SendKeyInternal(commands::Command* command,
     zenz_space_fix_.reset();
     live_conversion_active_ = false;
     shown_not_chosen_ = false;
+    kind_changed_while_typing_ = false;
     // Space with live conversion off waits for Zenz in the composition.
     if (!(pending_zenz_live_.space &&
           context_->state() == ImeContext::COMPOSITION)) {
@@ -2716,6 +2719,18 @@ bool Session::SendKeyCompositionState(const commands::KeyEvent& binding_key,
           : keymap->GetCommandSequenceComposition(binding_key,
                                                   &command_sequence);
 
+  // The kind of characters was chosen while composing: the keys that go to
+  // the next or the previous candidate once converted (↓, ↑, Shift+Space)
+  // convert as Space does, and open the list on the text shown.  Keys bound
+  // while composing (Tab and the like) keep their own command.
+  keymap::CommandSequence composition_sequence;
+  if (character_kind_chosen_ &&
+      !keymap->GetCommandSequenceComposition(binding_key,
+                                             &composition_sequence) &&
+      MovesToAnotherCandidate(*keymap, binding_key)) {
+    return Convert(command);
+  }
+
   if (!result) {
     return DoNothing(command);
   }
@@ -2730,6 +2745,100 @@ bool Session::SendKeyCompositionState(const commands::KeyEvent& binding_key,
     character_kind_chosen_ = false;
   }
   return ExecuteCommandSequence(command_sequence, command);
+}
+
+bool Session::BackspaceAfterKindChangedWhileTyping(
+    commands::Command* command) {
+  // What is shown, the kind changed included, is the live text that
+  // Backspace cuts: the words whose reading is left stay, the word cut
+  // shows its reading in kana, as Backspace while typing does.
+  commands::Output shown;
+  context_->converter().FillOutput(context_->composer(), &shown);
+  live_conversion_key_ = context_->composer().GetQueryForConversion();
+  live_conversion_preedit_ = context_->composer().GetStringForPreedit();
+  live_conversion_preedit_output_ = shown.preedit();
+  std::string unused_key;
+  ExtractPreeditKeyAndValue(shown.preedit(), &unused_key,
+                            &live_conversion_value_);
+  live_conversion_active_ = true;
+  return Backspace(command);
+}
+
+bool Session::ToggleKindOfChosenPrediction(commands::Command* command) {
+  // In English (ASCII) input, the prediction is left as it is.
+  const transliteration::TransliterationType input_mode =
+      context_->composer().GetInputMode();
+  if (input_mode == transliteration::HALF_ASCII ||
+      input_mode == transliteration::FULL_ASCII) {
+    return false;
+  }
+  const std::string key = context_->converter().GetSelectedPredictionKey();
+  if (key.empty()) {
+    return false;
+  }
+  // Which way to turn is decided on the prediction shown; the whole of it
+  // is turned, not only what was typed: its reading becomes the text, one
+  // segment shown in that kana, as after the key on a segment.  Esc goes
+  // back to what was typed, as after Space on a chosen prediction.
+  const transliteration::TransliterationType kind =
+      HiraganaKatakanaToggleCommand() == "DisplayAsFullKatakana"
+          ? transliteration::FULL_KATAKANA
+          : transliteration::HIRAGANA;
+  composer::Composer typed = context_->composer();
+  ClearLiveConversionState();
+  context_->mutable_converter()->Cancel();
+  SetSessionState(ImeContext::COMPOSITION, context_.get());
+  context_->mutable_composer()->EditErase();
+  context_->mutable_composer()->InsertCharacterPreedit(key);
+  command->mutable_output()->set_consumed(true);
+  if (!context_->mutable_converter()->ConvertToTransliteration(
+          context_->composer(), kind)) {
+    LOG(ERROR) << "Transliteration of the prediction failed.";
+    *context_->mutable_composer() = std::move(typed);
+    OutputComposition(command);
+    return true;
+  }
+  SetSessionState(ImeContext::CONVERSION, context_.get());
+  context_->mutable_converter()->SetCandidateListVisible(false);
+  typed_before_chosen_prediction_ = std::move(typed);
+  chosen_prediction_reading_ = context_->composer().GetQueryForConversion();
+  Output(command);
+  // Nobody chose it from a list: the next Space opens the list on it.
+  shown_not_chosen_ = true;
+  return true;
+}
+
+bool Session::MovesToAnotherCandidate(const keymap::KeyMapManager& keymap,
+                                      const commands::KeyEvent& binding_key) {
+  keymap::CommandSequence sequence;
+  keymap::ConversionState::Commands key_command;
+  if (!keymap.GetCommandSequenceConversion(binding_key, &sequence) ||
+      sequence.size() != 1 ||
+      !keymap.ResolveConversionCommandName(sequence.front(), &key_command)) {
+    return false;
+  }
+  return IsNextOrPrevCandidate(keymap, binding_key, key_command);
+}
+
+bool Session::IsNextOrPrevCandidate(
+    const keymap::KeyMapManager& keymap,
+    const commands::KeyEvent& binding_key,
+    const keymap::ConversionState::Commands key_command) {
+  switch (key_command) {
+    case keymap::ConversionState::CONVERT_NEXT:
+    case keymap::ConversionState::CONVERT_PREV:
+      return true;
+    // ↓ in some key maps (Kotoeri, the default on the Mac): in a conversion
+    // it goes to the next candidate.  A key that predicts while composing
+    // (Tab) is a prediction key, not a candidate key.
+    case keymap::ConversionState::PREDICT_AND_CONVERT: {
+      keymap::CommandSequence composition_sequence;
+      return !keymap.GetCommandSequenceComposition(binding_key,
+                                                   &composition_sequence);
+    }
+    default:
+      return false;
+  }
 }
 
 bool Session::EditsComposition(
@@ -2765,8 +2874,16 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
   const bool zenz_visible = HasVisibleZenzLiveCorrection();
   // Set by the last key only: any other key ends it (see below).
   const bool shown_not_chosen = std::exchange(shown_not_chosen_, false);
+  // Typing with live conversion, or only kinds changed since.
+  const bool typing_live = live_conversion_active_;
+  const bool kind_changed_while_typing =
+      std::exchange(kind_changed_while_typing_, false);
   bool specialized_override = false;
   bool result = false;
+  if (toggle_hiragana_katakana && is_prediction &&
+      ToggleKindOfChosenPrediction(command)) {
+    return true;
+  }
   if (toggle_hiragana_katakana) {
     // Both kana commands take the same path up to the command itself, which
     // is chosen at the end, on the segment that path chooses.
@@ -2916,6 +3033,17 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
     return RevertShownZenzFix(command);
   }
 
+  // Backspace after the kind of characters changed while typing with live
+  // conversion: still typing, one character goes (see
+  // BackspaceAfterKindChangedWhileTyping).
+  if (kind_changed_while_typing && shown_not_chosen &&
+      context_->GetConfig().use_live_conversion() &&
+      command_sequence.size() == 1 && IsPlainBackspaceKey(input_key) &&
+      (key_command == keymap::ConversionState::CANCEL ||
+       key_command == keymap::ConversionState::BACKSPACE)) {
+    return BackspaceAfterKindChangedWhileTyping(command);
+  }
+
   // Honor an explicit editing command on any bound key. Keep the command
   // sequence dispatcher responsible for executing macro continuations.
   // This must precede generic live-conversion promotion.
@@ -2925,7 +3053,8 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
 
   // The first Space, ↓, Shift+Space or ↑ on a text nobody chose opens its
   // list with it chosen.
-  if (OpensListOnShownText(key_command, command_sequence, is_prediction,
+  if (OpensListOnShownText(*keymap, binding_key, key_command,
+                           command_sequence, is_prediction,
                            shown_not_chosen)) {
     return OpenListOnShownText(command);
   }
@@ -3048,22 +3177,30 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
        ChangesCharacterKind(key_command)) &&
       context_->state() == ImeContext::CONVERSION &&
       !context_->converter().IsCandidateListVisible();
+  kind_changed_while_typing_ =
+      shown_not_chosen_ && ChangesCharacterKind(key_command) &&
+      (typing_live || kind_changed_while_typing);
   return executed;
 }
 
 bool Session::OpensListOnShownText(
+    const keymap::KeyMapManager& keymap, const commands::KeyEvent& binding_key,
     const keymap::ConversionState::Commands key_command,
     const keymap::CommandSequence& sequence, const bool is_prediction,
     const bool shown_not_chosen) const {
-  if ((key_command != keymap::ConversionState::CONVERT_NEXT &&
-       key_command != keymap::ConversionState::CONVERT_PREV) ||
+  if (!IsNextOrPrevCandidate(keymap, binding_key, key_command) ||
       sequence.size() != 1 || is_prediction ||
       context_->state() != ImeContext::CONVERSION) {
     return false;
   }
   // While typing with live conversion, the text shown is what the
-  // conversion gives for now, or Zenz's fix of it.
-  return live_conversion_active_ || shown_not_chosen;
+  // conversion gives for now, or Zenz's fix of it.  There ↓ is the next
+  // candidate by its own row, and PredictAndConvert picks a suggestion
+  // (Ctrl+N on a list of suggestions).
+  if (live_conversion_active_) {
+    return key_command != keymap::ConversionState::PREDICT_AND_CONVERT;
+  }
+  return shown_not_chosen;
 }
 
 bool Session::OpenListOnShownText(commands::Command* command) {
@@ -4434,6 +4571,7 @@ bool Session::MaybeStartLiveConversionInternal(
   context_->set_state(ImeContext::CONVERSION);
   live_conversion_active_ = true;
   shown_not_chosen_ = false;
+  kind_changed_while_typing_ = false;
 
   // Keep the candidate list visible internally so that the Windows renderer is
   // updated.
@@ -9083,15 +9221,16 @@ bool Session::ConvertComposition(commands::Command* command,
   // edited since: the reading is converted as one segment, the text shown
   // stays chosen, and the list opens on it, as after the key in a
   // conversion.
-  if (character_kind_chosen_ &&
-      context_->state() == ImeContext::COMPOSITION) {
+  const bool kind_chosen = character_kind_chosen_ &&
+                           context_->state() == ImeContext::COMPOSITION;
+  character_kind_chosen_ = false;
+  if (kind_chosen) {
     if (!context_->mutable_converter()->ConvertToTransliteration(
             context_->composer(), shown)) {
       LOG(ERROR) << "Conversion failed for some reasons.";
       OutputComposition(command);
       return true;
     }
-    character_kind_chosen_ = false;
     ClearPendingRerankedPreeditCommitAfterConvertCancel();
     SetSessionState(ImeContext::CONVERSION, context_.get());
     return OpenListOnShownText(command);

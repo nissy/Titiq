@@ -24826,19 +24826,25 @@ class FirstConvertKeyTest : public KanaDoubleTapTest {
     session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config_));
   }
 
-  // macOS's keymap, where ↓ is the next candidate.
+  // macOS's keymap, where ↓ is the next candidate, or Kotoeri's (the
+  // default on the Mac), where it is PredictAndConvert.
   void Start(Session& session, absl::string_view raw) {
-    UseKeymap(session, config::Config::MACOS);
+    UseKeymap(session, keymap_);
     InitSessionToPrecomposition(&session);
     InsertCharacterChars(raw, &session, &command_);
   }
 
   static constexpr absl::string_view kKeys[] = {"Space", "Down", "Shift Space",
                                                 "Up"};
+  static constexpr config::Config::SessionKeymap kKeymaps[] = {
+      config::Config::MACOS, config::Config::KOTOERI};
+  config::Config::SessionKeymap keymap_ = config::Config::MACOS;
 };
 
 // Rows 1 and 8.
 TEST_F(FirstConvertKeyTest, Typing) {
+  for (const config::Config::SessionKeymap keymap : kKeymaps) {
+  keymap_ = keymap;
   for (const absl::string_view raw : {"kaigi", "kyouhaiitenki"}) {
     for (const bool list : {false, true}) {
       config_.set_use_history_suggest(list);
@@ -24871,6 +24877,7 @@ TEST_F(FirstConvertKeyTest, Typing) {
       }
     }
   }
+  }
 }
 
 // Row 2: the text shown on a segment moved to, resized, or left by the
@@ -24887,6 +24894,13 @@ TEST_F(FirstConvertKeyTest, SegmentMovedResizedOrLeft) {
       {config::Config::MACOS, "End"},
       {config::Config::MACOS, "Shift Right"},
       {config::Config::MACOS, "Shift Left"},
+      // Kotoeri's, the default on the Mac: ↓ is PredictAndConvert there.
+      {config::Config::KOTOERI, "Right"},
+      {config::Config::KOTOERI, "Left"},
+      {config::Config::KOTOERI, "Home"},
+      {config::Config::KOTOERI, "End"},
+      {config::Config::KOTOERI, "Shift Right"},
+      {config::Config::KOTOERI, "Shift Left"},
       // The first segment committed: Ctrl+↓ on MS-IME's keymap.
       {config::Config::MSIME, "Ctrl Down"},
   };
@@ -24960,18 +24974,17 @@ TEST_F(FirstConvertKeyTest, KindOfCharactersChanged) {
       {"F6", true},     {"F7", true},    {"F8", false},    {"F9", false},
       {"F10", false},
   };
+  for (const config::Config::SessionKeymap keymap : kKeymaps) {
+  keymap_ = keymap;
   for (const bool live : {false, true}) {
     for (const bool after_space : {false, true}) {
       for (const Switch& sw : kSwitches) {
+        // Live conversion off, typing: the keys convert the reading as
+        // Space does.
         for (const absl::string_view key : kKeys) {
-          // Live conversion off, typing: Space converts; the other keys
-          // are not candidate keys while composing.
-          if (!live && !after_space && key != "Space") {
-            continue;
-          }
-          SCOPED_TRACE(absl::StrCat("5 live=", live, " after_space=",
-                                    after_space, " switch=", sw.name,
-                                    " key=", key));
+          SCOPED_TRACE(absl::StrCat("5 keymap=", keymap, " live=", live,
+                                    " after_space=", after_space,
+                                    " switch=", sw.name, " key=", key));
           config_.set_use_live_conversion(live);
           Session session(*engine_);
           Start(session, "yamada");
@@ -25003,6 +25016,103 @@ TEST_F(FirstConvertKeyTest, KindOfCharactersChanged) {
           EXPECT_EQ(FocusedValue(), shown);
         }
       }
+    }
+  }
+  }
+}
+
+// The Kana key twice on a prediction chosen by Tab turns all of it, not only
+// what was typed; Esc goes back to what was typed, and Space opens the list
+// on the text shown.  Ctrl+K keeps Mozc's way (the reading typed).
+TEST_F(FirstConvertKeyTest, KanaTwiceOnChosenPrediction) {
+  for (const config::Config::SessionKeymap keymap : kKeymaps) {
+    keymap_ = keymap;
+    for (const bool live : {true, false}) {
+      SCOPED_TRACE(absl::StrCat("keymap=", keymap, " live=", live));
+      config_.set_use_live_conversion(live);
+      Session session(*engine_);
+      Start(session, "arigatou");
+      ASSERT_TRUE(SendKey("Tab", &session, &command_));
+      const std::string predicted = GetComposition(command_);
+      ASSERT_NE(predicted, "ありがとう");
+      ASSERT_TRUE(absl::StartsWith(predicted, "ありがとう"));
+      ASSERT_TRUE(Toggle(session));
+      const std::string katakana = japanese::HiraganaToKatakana(predicted);
+      EXPECT_EQ(GetComposition(command_), katakana);
+      EXPECT_FALSE(command_.output().has_result());
+      EXPECT_EQ(Focused(), -1);
+      ASSERT_TRUE(Toggle(session));
+      EXPECT_EQ(GetComposition(command_), predicted);
+      ASSERT_TRUE(Toggle(session));
+      ExpectOpensOnShown(session, "Space", katakana);
+      ASSERT_TRUE(SendKey("Escape", &session, &command_));
+      EXPECT_EQ(GetComposition(command_), "ありがとう");
+    }
+  }
+}
+
+// Live conversion on, typing: after the Kana key twice (or Ctrl+J/K),
+// Backspace cuts one character, as while typing: the word cut shows its
+// reading.  After Space it still goes back to the reading.
+TEST_F(FirstConvertKeyTest, BackspaceAfterKindChangedWhileTyping) {
+  config_.set_use_live_conversion(true);
+  for (const config::Config::SessionKeymap keymap : kKeymaps) {
+    keymap_ = keymap;
+    for (const int turns : {1, 2, 3}) {
+      SCOPED_TRACE(absl::StrCat("keymap=", keymap, " turns=", turns));
+      Session session(*engine_);
+      Start(session, "kyouhatamasinn");
+      for (int i = 0; i < turns; ++i) {
+        ASSERT_TRUE(Toggle(session));
+      }
+      ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+      EXPECT_EQ(GetComposition(command_), "今日はたまし");
+      EXPECT_FALSE(command_.output().has_result());
+    }
+    {
+      SCOPED_TRACE(absl::StrCat("keymap=", keymap, " Ctrl k"));
+      Session session(*engine_);
+      Start(session, "kyouhatamasinn");
+      ASSERT_TRUE(SendKey("Ctrl k", &session, &command_));
+      ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+      EXPECT_EQ(GetComposition(command_), "今日はたまし");
+    }
+    {
+      SCOPED_TRACE(absl::StrCat("keymap=", keymap, " after Space"));
+      Session session(*engine_);
+      Start(session, "kyouhatamasinn");
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      ASSERT_TRUE(SendKey("Escape", &session, &command_));
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      ASSERT_TRUE(SendKey("Escape", &session, &command_));
+      Session after_space(*engine_);
+      Start(after_space, "kyouhatamasinn");
+      ASSERT_TRUE(SendKey("Space", &after_space, &command_));
+      ASSERT_TRUE(SendKey("Right", &after_space, &command_));
+      ASSERT_TRUE(Toggle(after_space));
+      ASSERT_TRUE(SendKey("Backspace", &after_space, &command_));
+      EXPECT_NE(GetComposition(command_), "今日はたまし");
+    }
+  }
+}
+
+// Tab is no candidate key: while typing with live conversion it predicts,
+// and after a kind switched while typing without it, it predicts as before.
+TEST_F(FirstConvertKeyTest, TabStillPredicts) {
+  for (const config::Config::SessionKeymap keymap : kKeymaps) {
+    keymap_ = keymap;
+    for (const bool live : {true, false}) {
+      SCOPED_TRACE(absl::StrCat("keymap=", keymap, " live=", live));
+      config_.set_use_live_conversion(live);
+      Session session(*engine_);
+      Start(session, "yoroshiku");
+      if (!live) {
+        ASSERT_TRUE(SendKey("Ctrl k", &session, &command_));
+      }
+      ASSERT_TRUE(SendKey("Tab", &session, &command_));
+      ASSERT_TRUE(command_.output().has_candidate_window());
+      EXPECT_EQ(command_.output().candidate_window().category(),
+                commands::PREDICTION);
     }
   }
 }

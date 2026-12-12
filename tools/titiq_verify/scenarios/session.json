@@ -652,5 +652,441 @@
         "label": "converted from やまだた, as an ordinary Space"
       }
     ]
+  },
+  {
+    "name": "first_key_after_kana_twice_live_on.down",
+    "description": "Live conversion on: after the Kana key pressed twice 3 times while typing (たべる shown), the first Down opens the list with たべる chosen; the next moves. Kotoeri's key map (the default on the Mac, where ↓ is PredictAndConvert) and macOS's.",
+    "config": {
+      "live_conversion": true
+    },
+    "variants": {
+      "kotoeri": {
+        "keymap": "KOTOERI"
+      },
+      "macos": {
+        "keymap": "MACOS"
+      }
+    },
+    "steps": [
+      {
+        "type": "taberu"
+      },
+      {
+        "kana_twice": 3
+      },
+      {
+        "check": {
+          "marked": "たべる"
+        },
+        "label": "たべる shown"
+      },
+      {
+        "key": "Down"
+      },
+      {
+        "check": {
+          "focused": "たべる",
+          "marked": "たべる"
+        },
+        "label": "first: たべる chosen"
+      },
+      {
+        "key": "Down"
+      },
+      {
+        "check": {
+          "focused": "他ベル"
+        },
+        "label": "again: moves"
+      }
+    ]
+  },
+  {
+    "name": "first_key_after_kana_twice_live_on.up",
+    "description": "Live conversion on: after the Kana key pressed twice 3 times while typing (たべる shown), the first Up opens the list with たべる chosen; the next moves. Kotoeri's key map (the default on the Mac, where ↓ is PredictAndConvert) and macOS's.",
+    "config": {
+      "live_conversion": true
+    },
+    "variants": {
+      "kotoeri": {
+        "keymap": "KOTOERI"
+      },
+      "macos": {
+        "keymap": "MACOS"
+      }
+    },
+    "steps": [
+      {
+        "type": "taberu"
+      },
+      {
+        "kana_twice": 3
+      },
+      {
+        "check": {
+          "marked": "たべる"
+        },
+        "label": "たべる shown"
+      },
+      {
+        "key": "Up"
+      },
+      {
+        "check": {
+          "focused": "たべる",
+          "marked": "たべる"
+        },
+        "label": "first: たべる chosen"
+      },
+      {
+        "key": "Up"
+      },
+      {
+        "check": {
+          "focused": "食べる"
+        },
+        "label": "again: moves"
+      }
+    ]
+  },
+  {
+    "name": "first_key_after_kana_twice_live_on.shift_space",
+    "description": "Live conversion on: after the Kana key pressed twice 3 times while typing (たべる shown), the first Shift+Space opens the list with たべる chosen; the next moves. Kotoeri's key map (the default on the Mac, where ↓ is PredictAndConvert) and macOS's.",
+    "config": {
+      "live_conversion": true
+    },
+    "variants": {
+      "kotoeri": {
+        "keymap": "KOTOERI"
+      },
+      "macos": {
+        "keymap": "MACOS"
+      }
+    },
+    "steps": [
+      {
+        "type": "taberu"
+      },
+      {
+        "kana_twice": 3
+      },
+      {
+        "check": {
+          "marked": "たべる"
+        },
+        "label": "たべる shown"
+      },
+      {
+        "key": "Shift+Space"
+      },
+      {
+        "check": {
+          "focused": "たべる",
+          "marked": "たべる"
+        },
+        "label": "first: たべる chosen"
+      },
+      {
+        "key": "Shift+Space"
+      },
+      {
+        "check": {
+          "focused": "食べる"
+        },
+        "label": "again: moves"
+      }
+    ]
+  },
+  {
+    "name": "first_key_after_kana_twice_live_on.space",
+    "description": "Live conversion on: after the Kana key pressed twice 3 times while typing (たべる shown), the first Space opens the list with たべる chosen; the next moves. Kotoeri's key map (the default on the Mac, where ↓ is PredictAndConvert) and macOS's.",
+    "config": {
+      "live_conversion": true
+    },
+    "variants": {
+      "kotoeri": {
+        "keymap": "KOTOERI"
+      },
+      "macos": {
+        "keymap": "MACOS"
+      }
+    },
+    "steps": [
+      {
+        "type": "taberu"
+      },
+      {
+        "kana_twice": 3
+      },
+      {
+        "check": {
+          "marked": "たべる"
+        },
+        "label": "たべる shown"
+      },
+      {
+        "key": "Space"
+      },
+      {
+        "check": {
+          "focused": "たべる",
+          "marked": "たべる"
+        },
+        "label": "first: たべる chosen"
+      },
+      {
+        "key": "Space"
+      },
+      {
+        "check": {
+          "focused": "他ベル"
+        },
+        "label": "again: moves"
+      }
+    ]
+  },
+  {
+    "name": "first_key_after_kana_twice_live_off.down",
+    "description": "Live conversion off: after the Kana key pressed twice once while typing (タベル shown), the first Down opens the list with タベル chosen; the next moves. Kotoeri's key map (the default on the Mac, where ↓ is PredictAndConvert) and macOS's.",
+    "config": {
+      "live_conversion": false
+    },
+    "variants": {
+      "kotoeri": {
+        "keymap": "KOTOERI"
+      },
+      "macos": {
+        "keymap": "MACOS"
+      }
+    },
+    "steps": [
+      {
+        "type": "taberu"
+      },
+      {
+        "kana_twice": 1
+      },
+      {
+        "check": {
+          "marked": "タベル"
+        },
+        "label": "タベル shown"
+      },
+      {
+        "key": "Down"
+      },
+      {
+        "check": {
+          "focused": "タベル",
+          "marked": "タベル"
+        },
+        "label": "first: タベル chosen"
+      },
+      {
+        "key": "Down"
+      },
+      {
+        "check": {
+          "focused": "そのほかの文字種"
+        },
+        "label": "again: moves"
+      }
+    ]
+  },
+  {
+    "name": "first_key_after_kana_twice_live_off.up",
+    "description": "Live conversion off: after the Kana key pressed twice once while typing (タベル shown), the first Up opens the list with タベル chosen; the next moves. Kotoeri's key map (the default on the Mac, where ↓ is PredictAndConvert) and macOS's.",
+    "config": {
+      "live_conversion": false
+    },
+    "variants": {
+      "kotoeri": {
+        "keymap": "KOTOERI"
+      },
+      "macos": {
+        "keymap": "MACOS"
+      }
+    },
+    "steps": [
+      {
+        "type": "taberu"
+      },
+      {
+        "kana_twice": 1
+      },
+      {
+        "check": {
+          "marked": "タベル"
+        },
+        "label": "タベル shown"
+      },
+      {
+        "key": "Up"
+      },
+      {
+        "check": {
+          "focused": "タベル",
+          "marked": "タベル"
+        },
+        "label": "first: タベル chosen"
+      },
+      {
+        "key": "Up"
+      },
+      {
+        "check": {
+          "focused": "多ベル"
+        },
+        "label": "again: moves"
+      }
+    ]
+  },
+  {
+    "name": "first_key_after_kana_twice_live_off.shift_space",
+    "description": "Live conversion off: after the Kana key pressed twice once while typing (タベル shown), the first Shift+Space opens the list with タベル chosen; the next moves. Kotoeri's key map (the default on the Mac, where ↓ is PredictAndConvert) and macOS's.",
+    "config": {
+      "live_conversion": false
+    },
+    "variants": {
+      "kotoeri": {
+        "keymap": "KOTOERI"
+      },
+      "macos": {
+        "keymap": "MACOS"
+      }
+    },
+    "steps": [
+      {
+        "type": "taberu"
+      },
+      {
+        "kana_twice": 1
+      },
+      {
+        "check": {
+          "marked": "タベル"
+        },
+        "label": "タベル shown"
+      },
+      {
+        "key": "Shift+Space"
+      },
+      {
+        "check": {
+          "focused": "タベル",
+          "marked": "タベル"
+        },
+        "label": "first: タベル chosen"
+      },
+      {
+        "key": "Shift+Space"
+      },
+      {
+        "check": {
+          "focused": "多ベル"
+        },
+        "label": "again: moves"
+      }
+    ]
+  },
+  {
+    "name": "first_key_after_kana_twice_live_off.space",
+    "description": "Live conversion off: after the Kana key pressed twice once while typing (タベル shown), the first Space opens the list with タベル chosen; the next moves. Kotoeri's key map (the default on the Mac, where ↓ is PredictAndConvert) and macOS's.",
+    "config": {
+      "live_conversion": false
+    },
+    "variants": {
+      "kotoeri": {
+        "keymap": "KOTOERI"
+      },
+      "macos": {
+        "keymap": "MACOS"
+      }
+    },
+    "steps": [
+      {
+        "type": "taberu"
+      },
+      {
+        "kana_twice": 1
+      },
+      {
+        "check": {
+          "marked": "タベル"
+        },
+        "label": "タベル shown"
+      },
+      {
+        "key": "Space"
+      },
+      {
+        "check": {
+          "focused": "タベル",
+          "marked": "タベル"
+        },
+        "label": "first: タベル chosen"
+      },
+      {
+        "key": "Space"
+      },
+      {
+        "check": {
+          "focused": "そのほかの文字種"
+        },
+        "label": "again: moves"
+      }
+    ]
+  },
+  {
+    "name": "first_down_after_segment_move",
+    "description": "After Space and →, the first ↓ opens the segment's list with the text shown chosen; the next moves. Both key maps, live conversion on and off.",
+    "variants": {
+      "kotoeri_live_on": {
+        "keymap": "KOTOERI",
+        "live_conversion": true
+      },
+      "kotoeri_live_off": {
+        "keymap": "KOTOERI",
+        "live_conversion": false
+      },
+      "macos_live_on": {
+        "keymap": "MACOS",
+        "live_conversion": true
+      },
+      "macos_live_off": {
+        "keymap": "MACOS",
+        "live_conversion": false
+      }
+    },
+    "steps": [
+      {
+        "type": "kyouhakaisyadegohannwotaberu"
+      },
+      {
+        "key": "Space"
+      },
+      {
+        "key": "Right"
+      },
+      {
+        "key": "Down"
+      },
+      {
+        "check": {
+          "focused": "会社で",
+          "marked": "今日は会社でご飯を食べる"
+        },
+        "label": "first ↓: 会社で chosen"
+      },
+      {
+        "key": "Down"
+      },
+      {
+        "check": {
+          "focused": "カイシャで"
+        },
+        "label": "again: moves"
+      }
+    ]
   }
 ]
