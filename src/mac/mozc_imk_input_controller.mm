@@ -95,6 +95,7 @@ using SetOfString = std::set<std::string, std::less<>>;
 - (void)resetWritingDirection;
 - (void)suspendRenderer;
 - (void)cancelCandidateUpdate;
+- (void)prepareCandidates:(const Output *)output;
 - (void)scheduleCandidateUpdate;
 @end
 
@@ -719,7 +720,10 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     [self setupClientBundle:sender];
     [self handleConfig];
   }
-  if (rendererCommand_.has_output()) [self scheduleCandidateUpdate];
+  if (rendererCommand_.has_output() &&
+      ShouldDisplayRendererForOutput(rendererCommand_.output(), showPreeditPanel_)) {
+    [self scheduleCandidateUpdate];
+  }
   if (imkClientForTest_) return;
 
   std::string window_name, window_owner;
@@ -1198,7 +1202,10 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     Output output;
     disconnected = !mozcClient_->SendCommand(command, &output);
     if (!disconnected && target.Matches(output)) {
-      if (current()) [self updatePresentation:&output client:sender];
+      if (current()) {
+        [self prepareCandidates:&output];
+        [self updatePresentation:&output client:sender];
+      }
       return;
     }
     state = checkMark();
@@ -1254,6 +1261,11 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     replacement = kImplicitReplacement;
   }
 
+  if (revision != candidateRevision_) return;
+  // setMarkedText can hand focus to another field after it accepts the
+  // edit. Keep the matching content for reactivation, but do not display
+  // anything until the app returns and we know this update is still current.
+  [self prepareCandidates:output];
   const int32_t context = contextRevision_;
   const uint64_t edit = [self updateComposedString:&output->preedit()
                                    liveConversion:output->live_conversion()
@@ -1264,7 +1276,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 }
 
 - (void)updatePresentation:(const Output *)output client:(id)sender {
-  [self updateCandidates:output];
+  [self scheduleCandidateUpdate];
   const uint64_t revision = candidateRevision_;
 
   if (output->has_mode()) {
@@ -1615,6 +1627,10 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 }
 
 - (void)scheduleCandidateUpdate {
+  if (!rendererCommand_.has_output()) {
+    [self clearCandidates];
+    return;
+  }
   [self cancelCandidateUpdate];
   if (gRendererReceiver.currentController != self || !mozcRenderer_) return;
 
@@ -1804,17 +1820,22 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 }
 
 - (void)updateCandidates:(const Output *)output {
-  if (!output || gRendererReceiver.currentController != self) {
-    [self clearCandidates];
+  if (gRendererReceiver.currentController != self) return;
+  [self prepareCandidates:output];
+  [self scheduleCandidateUpdate];
+}
+
+- (void)prepareCandidates:(const Output *)output {
+  if (!output) {
+    rendererCommand_.clear_output();
     return;
   }
-
   const bool suppress_candidate_window =
       ShouldSuppressCandidateWindowForLiveConversion(
           *output, useLiveConversion_);
   if (suppress_candidate_window &&
       !output->pre_live_conversion_reading()) {
-    [self clearCandidates];
+    rendererCommand_.clear_output();
     return;
   }
 
@@ -1826,8 +1847,6 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     // enabled.
     rendererCommand_.mutable_output()->clear_candidate_window();
   }
-
-  [self scheduleCandidateUpdate];
 }
 
 - (void)openLink:(NSURL *)url {

@@ -1060,8 +1060,8 @@ TEST_F(MozcImkInputControllerTest, CandidateFocusCannotRestoreReplacedText) {
   const int hidden = mock_renderer_->counter_ExecCommand();
   [controller_ activateServer:mock_client_];
   RunCandidateUpdates();
-  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), hidden);
-  EXPECT_FALSE(mock_renderer_->CalledCommand().visible());
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), hidden + 1);
+  ExpectCandidate(mock_renderer_, "次", 50);
 }
 
 TEST_F(MozcImkInputControllerTest, CandidateFocusChangesDuringPositionRead) {
