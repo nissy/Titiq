@@ -16,6 +16,14 @@
 #include <utility>
 #include <vector>
 
+#if defined(TITIQ_VERIFY_INSTANCE)
+#include <unistd.h>
+
+#include <atomic>
+
+#include "base/mac/verify_parent.h"
+#endif
+
 #include "zenz/zenz_unix_socket_path.h"
 #include "zenz_scorer/llama_verifier.h"
 #include "zenz_scorer/posix_server.h"
@@ -25,9 +33,24 @@ namespace {
 constexpr int kThreads = 4;
 constexpr char kModelPath[] = "models/zenz-v3.2-small-Q5_K_M.gguf";
 
-volatile std::sig_atomic_t g_shutdown_requested = 0;
+#if defined(TITIQ_VERIFY_INSTANCE)
+// The parent watch runs on a worker queue. Signal handlers also use this
+// flag, so the atomic operations must be lock-free.
+std::atomic<std::sig_atomic_t> g_shutdown_requested{0};
+static_assert(decltype(g_shutdown_requested)::is_always_lock_free);
 
+void StopChecker() {
+  // Normally the 250 ms accept loop returns and the server destructor
+  // removes its socket and unlocks. Bound even a stalled load or request
+  // when the parent exits or asks us to stop. alarm is async-signal-safe.
+  if (!g_shutdown_requested.exchange(1)) ::alarm(1);
+}
+
+void HandleSignal(int) { StopChecker(); }
+#else
+volatile std::sig_atomic_t g_shutdown_requested = 0;
 void HandleSignal(int) { g_shutdown_requested = 1; }
+#endif
 
 // The directory of this executable, symlinks resolved; empty if unknown.
 std::string GetExecutableDirectory() {
@@ -90,8 +113,16 @@ int main() {
   // keeping its memory resident buys nothing measurable. Set before
   // LlamaVerifier starts the backend, which reads it once.
   ::setenv("GGML_METAL_NO_RESIDENCY", "1", 1);
+#if defined(TITIQ_VERIFY_INSTANCE)
+  std::signal(SIGALRM, [](int) { std::_Exit(3); });
+#endif
   std::signal(SIGINT, HandleSignal);
   std::signal(SIGTERM, HandleSignal);
+
+#if defined(TITIQ_VERIFY_INSTANCE)
+  mozc::mac::WatchCheckerParent(StopChecker);
+  if (g_shutdown_requested) return 3;
+#endif
 
   const std::string executable_directory = GetExecutableDirectory();
   if (executable_directory.empty()) {
@@ -122,6 +153,9 @@ int main() {
   if (!verifier->Load(&error)) {
     std::cerr << "[titiq-zenz-scorer] model load failed: " << error << '\n';
   }
+#if defined(TITIQ_VERIFY_INSTANCE)
+  if (g_shutdown_requested) return 3;
+#endif
   if (!server.Start(&error)) {
     std::cerr << "[titiq-zenz-scorer] start failed: " << error << '\n';
     return 1;

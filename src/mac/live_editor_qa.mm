@@ -18,9 +18,11 @@
 #import <Cocoa/Cocoa.h>
 
 #include <objc/runtime.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
@@ -37,6 +39,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/mac/verify_parent.h"
 #include "base/system_util.h"
 #include "client/client.h"
 #include "composer/table.h"
@@ -1276,21 +1279,19 @@ class ScriptedScorer final : public mozc::session::ZenzClient {
 std::string g_zenz_runtime;
 NSTask *g_scorer;
 
-// The scorer serves one request per connection and stops on a connection that
-// sends none, so readiness is read from its socket file, not by connecting.
-bool SocketReadySince(fs::file_time_type since) {
-  const std::string path = mozc::zenz::GetZenzUnixSocketPath();
-  std::error_code ec;
-  return !path.empty() && fs::is_socket(path, ec) && fs::last_write_time(path, ec) >= since;
-}
-
 // Starts the staged scorer and waits until it accepts connections. Returns
 // the reason when Zenz cannot be used.
 std::string StartScorer() {
   if (g_zenz_runtime.empty()) return "no Zenz runtime given (--zenz_runtime)";
   const fs::path scorer = fs::path(g_zenz_runtime) / "titiq_zenz_scorer";
-  if (!fs::exists(scorer)) return "no scorer in " + g_zenz_runtime;
-  const auto launched_at = fs::file_time_type::clock::now() - std::chrono::seconds(1);
+  std::error_code ec;
+  if (!fs::is_regular_file(scorer, ec)) return "no scorer in " + g_zenz_runtime;
+  // A probe connection would send an empty request. Instead watch for a
+  // newly bound socket, never the one left by a previous run, however recent.
+  const std::string path = mozc::zenz::GetZenzUnixSocketPath();
+  struct stat previous = {};
+  if (path.empty() || (::lstat(path.c_str(), &previous) != 0 && errno != ENOENT))
+    return "cannot check the scorer socket";
   g_scorer = [NSTask new];
   g_scorer.executableURL = [NSURL fileURLWithPath:NS(scorer.string())];
   g_scorer.standardOutput = [NSFileHandle fileHandleWithNullDevice];
@@ -1300,21 +1301,44 @@ std::string StartScorer() {
   [NSFileManager.defaultManager createFileAtPath:NS(scorer_log.string()) contents:nil attributes:nil];
   g_scorer.standardError = [NSFileHandle fileHandleForWritingAtPath:NS(scorer_log.string())]
                                ?: [NSFileHandle fileHandleWithNullDevice];
-  if (![g_scorer launchAndReturnError:nil]) return "the scorer did not start";
+  NSError *error = nil;
+  if (![g_scorer launchAndReturnError:&error]) {
+    g_scorer = nil;  // Never send terminate to a task that did not launch.
+    return "the scorer did not start: " + Str(error.localizedDescription);
+  }
   for (int i = 0; i < 300 && g_scorer.isRunning; ++i) {
     if (!g_manual && SafetyStopRequested()) return "window safety stop";
-    if (SocketReadySince(launched_at)) return "";
+    struct stat current = {};
+    if (::lstat(path.c_str(), &current) == 0 && S_ISSOCK(current.st_mode) &&
+        (current.st_dev != previous.st_dev || current.st_ino != previous.st_ino))
+      return "";
     usleep(100 * 1000);
   }
-  return g_scorer.isRunning ? "the scorer did not open its socket within 30 s"
-                            : "the scorer exited (another checker's scorer may hold its lock)";
+  if (g_scorer.isRunning) return "the scorer did not open its socket within 30 s";
+  std::ifstream errors(scorer_log);
+  for (std::string line; std::getline(errors, line);) {
+    if (line.starts_with("[titiq-zenz-scorer] start failed: ")) return line;
+  }
+  return "the scorer exited before opening its socket (see scorer.log)";
 }
 
-void StopScorer() {
-  if (!g_scorer) return;
-  [g_scorer terminate];
-  [g_scorer waitUntilExit];
+constexpr char kScorerStopTimeout[] = "the scorer did not stop within 2 s";
+
+bool StopScorer() {
+  NSTask *task = g_scorer;
   g_scorer = nil;
+  if (!task.isRunning) return true;
+
+  // NSTask owns and reaps the child. Never signal a possibly reused PID.
+  // Allow the checker scorer's own one-second shutdown deadline to fire.
+  [task terminate];
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (task.isRunning && std::chrono::steady_clock::now() < deadline) {
+    usleep(10 * 1000);
+  }
+  if (!task.isRunning) return true;
+  g_log << "FAIL " << kScorerStopTimeout << std::endl;
+  return false;
 }
 
 void WriteJson(const std::string &name, const std::string &status, const std::string &reason) {
@@ -1369,7 +1393,7 @@ void RunManual() {
                       object:nil
                        queue:nil
                   usingBlock:^(NSNotification *) {
-                    StopScorer();
+                    if (!StopScorer()) _exit(2);
                   }];
   // Ctrl-C in the terminal, or a kill, also ends through terminate:, so the
   // scorer never outlives the editor.
@@ -1434,13 +1458,17 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   if (real) {
     const std::string reason = StartScorer();
     if (!reason.empty()) {
-      StopScorer();
+      const bool stopped = StopScorer();
       if (g_manual) {
+        if (!stopped) return 2;
         no_zenz = reason;
       } else {
-        g_log << "SKIP " << reason << std::endl;
-        WriteJson(name, "SKIP", reason);
-        return 0;
+        const bool skip = g_zenz_runtime.empty() || SafetyStopRequested();
+        const char *status = skip ? "SKIP" : "FAIL";
+        g_log << status << " " << reason << std::endl;
+        WriteJson(name, status, reason);
+        // A startup failure cannot be retried as a timing check.
+        return skip ? 0 : 2;
       }
     }
   }
@@ -1456,14 +1484,6 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
         beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical
                           reason:@"LiveEditor scenario"];
     (void)awake;
-    // Ends with the parent, so a stopped run leaves no scenario behind.
-    static dispatch_source_t parent = dispatch_source_create(
-        DISPATCH_SOURCE_TYPE_PROC, getppid(), DISPATCH_PROC_EXIT, dispatch_get_main_queue());
-    dispatch_source_set_event_handler(parent, ^{
-      _exit(3);
-    });
-    dispatch_resume(parent);
-    if (getppid() == 1) _exit(3);  // The parent was already gone.
   }
   // A scenario's process may never be the active app: macOS can activate a
   // process it has just started, and then the keys typed in other apps come
@@ -1569,8 +1589,7 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   [NSApp finishLaunching];
   if (g_manual) {
     RunManual();
-    StopScorer();
-    return 0;
+    return StopScorer() ? 0 : 2;
   }
   @try {
     GuardWindows(/*force=*/true);
@@ -1633,7 +1652,10 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
                              : known_failed ? "KNOWN"
                              : known_seen   ? "FIXED"
                                             : "PASS";
-  StopScorer();
+  if (!StopScorer() && !g_unsafe) {
+    WriteJson(name, "FAIL", kScorerStopTimeout);
+    return 2;
+  }
   g_log << "RESULT " << status << " keys=" << g_sent << std::endl;
   WriteJson(name, status, g_unsafe ? "window safety stop" : Str(scenario[@"known_issue"][@"why"]));
   return g_unsafe ? kSafetyStop : (failed ? 1 : 0);
@@ -1672,6 +1694,8 @@ int main(int argc, char **argv) {
     // sets the same names as a scenario's "config"; Zenz is on unless turned
     // off there.
     g_manual = !Flag(argc, argv, "manual").empty();
+    // Cover both the runner and its children before any scorer is launched.
+    if (!g_manual) mozc::mac::WatchCheckerParent([] { _exit(3); });
     if (g_manual && !out.empty()) {
       NSMutableDictionary *config =
           [@{@"zenz" : @YES} mutableCopy];
@@ -1789,7 +1813,7 @@ int main(int argc, char **argv) {
         if (![c[@"ok"] boolValue] && status != "KNOWN")
           std::cout << "\n    want: " << Str(c[@"what"]) << "\n    got:  " << Str(c[@"detail"]);
       }
-      if (status == "SKIP" || status == "KNOWN")
+      if (status == "SKIP" || status == "KNOWN" || (code == 2 && result[@"reason"]))
         std::cout << "  (" << Str(result[@"reason"]) << ")";
       if (status == "FIXED") std::cout << "  (the known issue no longer shows; remove known_issue)";
       std::cout << std::endl;

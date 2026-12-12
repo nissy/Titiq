@@ -34,6 +34,7 @@ import os
 import queue
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -255,6 +256,14 @@ def zenz_socket(slot):
   return Path(os.path.realpath(temp)) / f'titiq-verify-zenz-{slot}' / 'scorer.sock'
 
 
+def socket_identity(path):
+  try:
+    info = path.lstat()
+  except FileNotFoundError:
+    return None
+  return (info.st_dev, info.st_ino) if stat.S_ISSOCK(info.st_mode) else None
+
+
 def start_scorers(runtime, slots, out):
   """One scorer per slot, kept for the whole run; returns the processes.
 
@@ -267,24 +276,30 @@ def start_scorers(runtime, slots, out):
   # (zenz_client_factory.cc); the checkers name the staged one, as
   # live_editor_qa does. The cases' processes inherit it.
   os.environ['TITIQ_VERIFY_ZENZ_SCORER'] = os.path.realpath(scorer)
-  started = time.time() - 1
+  sockets = [zenz_socket(slot) for slot in range(slots)]
+  previous = [socket_identity(sock) for sock in sockets]
   procs = []
-  for slot in range(slots):
-    env = {**os.environ, 'TITIQ_VERIFY_ZENZ_SLOT': str(slot)}
-    with open(out / f'scorer-{slot}.log', 'wb') as log:
-      procs.append(subprocess.Popen([str(scorer)], env=env, stdout=subprocess.DEVNULL,
-                                    stderr=log))
-  # The scorer serves one request per connection and stops on a connection
-  # that sends none, so readiness is read from its socket file.
-  deadline = time.time() + 30
-  for slot, proc in enumerate(procs):
-    sock = zenz_socket(slot)
-    while not (sock.is_socket() and sock.stat().st_mtime >= started):
-      if proc.poll() is not None or time.time() > deadline:
-        stop_scorers(procs)
-        sys.exit(f'the scorer of slot {slot} did not open {sock} '
-                 '(another checker\'s scorer may hold its lock)')
-      time.sleep(0.1)
+  try:
+    for slot in range(slots):
+      env = {**os.environ, 'TITIQ_VERIFY_ZENZ_SLOT': str(slot)}
+      with open(out / f'scorer-{slot}.log', 'wb') as log:
+        procs.append(subprocess.Popen([str(scorer)], env=env, stdout=subprocess.DEVNULL,
+                                      stderr=log))
+    # A probe connection would send an empty request. As in LiveEditor, wait
+    # for a new socket, even when an earlier run just left one behind.
+    deadline = time.monotonic() + 30
+    for slot, proc in enumerate(procs):
+      while proc.poll() is None and time.monotonic() < deadline:
+        current = socket_identity(sockets[slot])
+        if current and current != previous[slot]:
+          break
+        time.sleep(0.1)
+      else:
+        sys.exit(f'the scorer of slot {slot} did not open its socket '
+                 f'(see scorer-{slot}.log)')
+  except BaseException:
+    stop_scorers(procs)
+    raise
   return procs
 
 
@@ -296,6 +311,7 @@ def stop_scorers(procs):
       proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
       proc.kill()
+      proc.wait()
 
 
 def main():

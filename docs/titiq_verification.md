@@ -214,8 +214,20 @@ runs the model in its own process. The LiveEditor starts that scorer for the
 scenario and stops it afterwards. The session checker
 (`session_matrix.py --jobs=N --zenz_runtime=<dir>`) starts one scorer per slot
 for the whole run, on the slot's own socket, and runs its scenarios through
-them. If the model is not staged, those scenarios report `SKIP`. `zenz_settled` fails when Zenz never ran, for
-example when the scorer could not be reached.
+them. If the model is not staged, those scenarios report `SKIP`. With a
+runtime supplied, a missing executable, a slot already in use or a startup
+timeout fails the check. LiveEditor reports the startup failure immediately
+and keeps its `scorer.log`. It never retries startup on a different slot.
+`zenz_settled` fails when Zenz never ran, for example when the scorer could
+not be reached.
+
+The automatic LiveEditor runner, its scenario processes and the checker
+scorer watch their respective parents. A scorer normally releases its socket
+and lock on shutdown. If it stalls for a second during shutdown it exits,
+leaving the next lock owner to reclaim the socket. A full run tests parent
+loss while idle and during a request, then reuses slot 8. This check uses a
+temporary copy of the checker scorer without a model. The installed scorer
+does not use this parent watch.
 
 ### Separating late replies from editor behaviour
 

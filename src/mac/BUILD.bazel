@@ -720,6 +720,7 @@ mozc_objc_library(
         ":live_editor_run",
         ":mozc_imk_input_controller",
         "//base:system_util",
+        "//base/mac:verify_parent",
         "//client",
         "//composer:table",
         "//config:config_handler",

@@ -46,6 +46,15 @@ TEST(LiveEditorRunTest, StopDuringRetryEndsRun) {
   EXPECT_FALSE(queue.CanLaunch(0));
 }
 
+TEST(LiveEditorRunTest, ScorerStartupFailureIsFinalEvenInParallel) {
+  ScenarioQueue queue({"unavailable", "not_configured", "next"}, 2);
+  EXPECT_TRUE(queue.Finish(queue.Take(), 2, "FAIL"));
+  EXPECT_TRUE(queue.Finish(queue.Take(), 0, "SKIP"));
+  ASSERT_TRUE(queue.CanLaunch(0));
+  EXPECT_EQ(queue.Take().name, "next");
+  EXPECT_FALSE(queue.CanLaunch(0));
+}
+
 TEST(LiveEditorRunTest, OnlyOrdinaryParallelFailuresGetOneRetry) {
   ScenarioQueue queue({"check", "crash", "missing", "known"}, 4);
   EXPECT_FALSE(queue.Finish(queue.Take(), 1, "FAIL"));

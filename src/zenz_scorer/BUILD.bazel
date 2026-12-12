@@ -72,6 +72,7 @@ mozc_cc_binary(
     deps = [
         ":llama_verifier",
         ":posix_server",
+        "//base/mac:verify_parent",
         "//zenz:unix_socket_path",
         "//zenz:wire_protocol",
     ],
