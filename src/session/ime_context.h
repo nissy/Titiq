@@ -55,6 +55,10 @@ class ImeContext final {
 
   ImeContext& operator=(const ImeContext&) = delete;
 
+  // Keep the displayed suggestion IDs, but use the current input and settings
+  // when the user selects one of them.
+  void RefreshSuggestionInput(const ImeContext& input);
+
   absl::Time create_time() const { return data_.create_time; }
   void set_create_time(absl::Time create_time) {
     data_.create_time = create_time;

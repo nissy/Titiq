@@ -158,6 +158,9 @@ void NoteZenz(const mozc::commands::Output &output, bool callback) {
 class DirectClient : public mozc::client::Client {
  public:
   explicit DirectClient(std::unique_ptr<mozc::session::Session> s) : session_(std::move(s)) {}
+  void set_client_capability(const mozc::commands::Capability &capability) override {
+    session_->set_client_capability(capability);
+  }
   bool SendKeyWithContext(const mozc::commands::KeyEvent &key,
                           const mozc::commands::Context &context,
                           mozc::commands::Output *output) override {
@@ -1399,6 +1402,9 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   auto client = std::make_unique<DirectClient>(std::move(session));
   g_client = client.get();
   [g_controller setMozcClient:std::move(client)];
+  // This client was installed after controller initialization. Advertise
+  // the same text replacement support that Undo uses in a real editor.
+  [g_controller setupCapability];
   [g_controller setRenderer:std::make_unique<ObservedRenderer>()];
   g_controller.mode = mozc::commands::HIRAGANA;
   [g_controller handleConfig];

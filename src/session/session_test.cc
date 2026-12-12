@@ -115,7 +115,6 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_METHOD(ConfirmPendingDirectCommitLearning);
   PEER_METHOD(DiscardPendingDirectCommitLearning);
   PEER_METHOD(HandlePendingDirectCommitLearningForKeyEvent);
-  PEER_METHOD(HandlePendingDirectCommitLearningForSessionCommand);
   PEER_METHOD(Suggest);
   PEER_METHOD(MaybeStartLiveConversion);
   PEER_METHOD(OutputPendingLiveConversion);
@@ -133,8 +132,12 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_VARIABLE(live_conversion_value_);
   PEER_VARIABLE(live_conversion_preedit_output_);
   PEER_VARIABLE(pending_live_conversion_presentation_);
-  PEER_VARIABLE(live_conversion_suggestion_candidate_window_);
-  PEER_VARIABLE(live_conversion_suggestion_context_);
+  auto& live_conversion_suggestion_candidate_window_() {
+    return value_.live_suggestion_.candidate_window;
+  }
+  auto& live_conversion_suggestion_context_() {
+    return value_.live_suggestion_.context;
+  }
   PEER_VARIABLE(zenz_live_visible_generation_);
   PEER_VARIABLE(zenz_live_key_);
   PEER_VARIABLE(zenz_live_value_);
@@ -5591,8 +5594,9 @@ TEST_F(SessionTest, PendingDirectCommitLearningIsDiscardedBySessionCommand) {
 
   ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
 
-  session_peer.HandlePendingDirectCommitLearningForSessionCommand(
-      commands::SessionCommand::REVERT);
+  commands::Command command;
+  ASSERT_TRUE(SendCommand(commands::SessionCommand::REVERT, &session,
+                          &command));
 
   EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
 }
@@ -5615,14 +5619,15 @@ TEST_F(SessionTest,
   ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
 
   EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
-  session_peer.HandlePendingDirectCommitLearningForSessionCommand(
-      commands::SessionCommand::RESET_CONTEXT);
+  commands::Command command;
+  ASSERT_TRUE(SendCommand(commands::SessionCommand::RESET_CONTEXT, &session,
+                          &command));
 
   EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
 }
 
 TEST_F(SessionTest,
-       PendingDirectCommitLearningSurvivesTurnOffImeSessionCommandHandler) {
+       PendingDirectCommitLearningIsConfirmedByTurnOffImeCommand) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
 
@@ -5640,10 +5645,12 @@ TEST_F(SessionTest,
   ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
 
   EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
-  session_peer.HandlePendingDirectCommitLearningForSessionCommand(
-      commands::SessionCommand::TURN_OFF_IME);
+  commands::Command command;
+  ASSERT_TRUE(SendCommand(commands::SessionCommand::TURN_OFF_IME, &session,
+                          &command));
 
-  EXPECT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
 }
 
 TEST_F(SessionTest, PendingDirectCommitLearningIsConfirmedByIMEOff) {
@@ -22039,7 +22046,7 @@ TEST_F(SessionTest, ZenzReconversionCheckIsWaitedForWithinTheCommand) {
 // Until a redraw, Enter and direct punctuation still commit the text shown.
 TEST_F(SessionTest, ZenzCheckDroppedWhenTheSettingIsTurnedOff) {
   enum class Setting { kZenz, kLive };
-  enum class Action { kEnter, kPunctuation };
+  enum class Action { kEnter, kPunctuation, kRetype };
   struct Case {
     Setting disable;
     bool fix_shown;
@@ -22052,6 +22059,7 @@ TEST_F(SessionTest, ZenzCheckDroppedWhenTheSettingIsTurnedOff) {
       {Setting::kLive, false, Action::kEnter},
       {Setting::kLive, true, Action::kEnter},
       {Setting::kLive, true, Action::kPunctuation},
+      {Setting::kLive, true, Action::kRetype},
   };
   for (const auto& [disable, fix_shown, action] : cases) {
     SCOPED_TRACE(absl::StrCat("disable=", static_cast<int>(disable),
@@ -22139,12 +22147,27 @@ TEST_F(SessionTest, ZenzCheckDroppedWhenTheSettingIsTurnedOff) {
       ASSERT_TRUE(SendZenzSessionCallback(&session, old_callback, &command));
       EXPECT_FALSE(command.output().has_callback());
     } else if (disable == Setting::kLive || action == Action::kEnter) {
-      // GET_STATUS redraws nothing: the fix stays on screen.
-      ASSERT_TRUE(SendCommand(commands::SessionCommand::GET_STATUS, &session,
-                              &command));
-      EXPECT_FALSE(command.output().has_preedit());
+      // Repeated status queries do not replace the text on screen.
+      for (int i = 0; i < 2; ++i) {
+        ASSERT_TRUE(SendCommand(commands::SessionCommand::GET_STATUS, &session,
+                                &command));
+        EXPECT_FALSE(command.output().has_preedit());
+        EXPECT_FALSE(command.output().has_result());
+      }
     }
     EXPECT_TRUE(session_peer.zenz_live_value_().empty());
+    if (action == Action::kRetype) {
+      // Returning to the very same reading after a redraw must not bring
+      // back the old correction.
+      InsertCharacterChars("a", &session, &command);
+      ASSERT_EQ(GetComposition(command), "あいうえおあ");
+      ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::BACKSPACE, &session,
+                                 &command));
+      ASSERT_EQ(GetComposition(command), "あいうえお");
+      ASSERT_TRUE(SendKey("Enter", &session, &command));
+      EXPECT_EQ(command.output().result().value(), "あいうえお");
+      continue;
+    }
     command.Clear();
     if (action == Action::kPunctuation) {
       EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
@@ -23911,6 +23934,100 @@ TEST_F(SessionTest, BackspaceWithLiveConversionOffKeepsKana) {
   EXPECT_EQ(command.output().result().value(), "かいぎし");
 }
 
+// A passive suggestion belongs to the composer, even when live conversion
+// holds the screen for deletion or a pending check. Undo of the same row
+// must restore the same reading by click as by CommitFirstSuggestion.
+TEST_F(SessionTest, UndoAfterHeldLiveSuggestionCommitRestoresComposition) {
+  for (const bool waiting : {false, true}) {
+    SCOPED_TRACE(waiting ? "pending check" : "after deletion");
+    for (const bool click : {false, true}) {
+      SCOPED_TRACE(click ? "click" : "first suggestion key");
+      MockEngine engine;
+      const auto converter = CreateEngineConverterMock(&engine);
+      Session session(engine);
+      SessionTestPeer peer(session);
+      InitSessionToPrecomposition(&session);
+      config::Config config;
+      config::ConfigHandler::GetDefaultConfig(&config);
+      config.set_use_live_conversion(true);
+      config.set_live_conversion_min_key_length(1);
+      config.set_use_zenz_live_correction(waiting);
+      config.set_zenz_live_correction_min_key_length(2);
+      config.set_session_keymap(config::Config::CUSTOM);
+      config.set_custom_keymap_table(
+          "status\tkey\tcommand\n"
+          "LiveConversion\tBackspace\tBackspace\n"
+          "LiveConversion\tShift Enter\tCommitFirstSuggestion\n");
+      session.SetConfig(config);
+      session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+      commands::Capability capability;
+      capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+      session.set_client_capability(capability);
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillRepeatedly([](const ConversionRequest& request, Segments* segments) {
+            *segments = WordsFor(request.key());
+            return true;
+          });
+      EXPECT_CALL(*converter, StartPrediction(_, _))
+          .WillRepeatedly([](const ConversionRequest& request, Segments* segments) {
+            *segments = OneSegment(request.key(), "会議資料");
+            return true;
+          });
+      commands::Command command;
+      if (waiting) {
+        // Do not deliver the callback until after Undo.
+        InsertCharacterChars("kaigisi", &session, &command);
+        ASSERT_TRUE(command.output().has_callback());
+      } else {
+        InsertCharacterChars("kaigisitu", &session, &command);
+        ASSERT_EQ(PreeditText(command), "会議室");
+        ASSERT_TRUE(SendKey("Backspace", &session, &command));
+        ASSERT_EQ(PreeditText(command), "会議し");
+      }
+      const auto callback = command.output().callback().session_command();
+      ASSERT_EQ(peer.pending_zenz_live_().pending, waiting);
+      ASSERT_EQ(peer.live_conversion_value_(), "会議氏");
+      ASSERT_NE(PreeditText(command), "会議氏");
+      const auto& window = command.output().candidate_window();
+      ASSERT_EQ(window.category(), commands::SUGGESTION);
+      ASSERT_GT(window.candidate_size(), 0);
+      const auto row = window.candidate(0);
+      ASSERT_EQ(row.value(), "会議資料");
+      EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _)).WillOnce(Return(true));
+      EXPECT_CALL(*converter, FinishConversion(_, _))
+          .WillOnce(SetArgPointee<1>(Segments()));
+      if (click) {
+        SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE,
+                              &command);
+        auto* action = command.mutable_input()->mutable_command();
+        action->set_candidate_category(commands::SUGGESTION);
+        action->set_id(row.id());
+        action->set_text(row.value());
+        ASSERT_TRUE(session.SendCommand(&command));
+      } else {
+        ASSERT_TRUE(SendKey("Shift Enter", &session, &command));
+      }
+      ASSERT_EQ(command.output().result().value(), row.value());
+      ASSERT_EQ(peer.undo_contexts_().size(), 1);
+      ASSERT_FALSE(peer.pending_zenz_live_().pending);
+
+      ASSERT_TRUE(SendCommand(commands::SessionCommand::UNDO, &session, &command));
+      EXPECT_EQ(command.output().deletion_range().offset(), -4);
+      EXPECT_EQ(command.output().deletion_range().length(), 4);
+      EXPECT_FALSE(command.output().has_result());
+      EXPECT_TRUE(peer.undo_contexts_().empty());
+      EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
+      EXPECT_EQ(PreeditText(command), "かいぎし");
+      if (waiting) {
+        ASSERT_TRUE(SendZenzSessionCallback(&session, callback, &command));
+        EXPECT_EQ(PreeditText(command), "かいぎし");
+        EXPECT_FALSE(command.output().has_result());
+        EXPECT_FALSE(command.output().has_callback());
+      }
+    }
+  }
+}
+
 // Without Zenz, the display held for deletion is the same.
 TEST_F(SessionTest, LiveDisplayHeldForDeletionWithoutZenz) {
   MockEngine engine;
@@ -24534,6 +24651,295 @@ TEST_F(SentenceEndLearningTest, SubmitCandidateChecksCategoryAndText) {
       EXPECT_EQ(command_.output().result().value(), current);
       EXPECT_EQ(peer.undo_contexts_().size(), 1);
     }
+  }
+}
+
+// SetConfig and a status query do not redraw the text the user will commit.
+// This also applies to an ordinary live conversion with no correction.
+TEST_F(SentenceEndLearningTest, DisableLiveBeforeRedrawWithoutCorrection) {
+  config_.set_use_zenz_live_correction(false);
+  using C = commands::SessionCommand;
+  enum class Action { kEnter, kSubmit, kModeThenEnter };
+  for (const auto action : {Action::kEnter, Action::kSubmit,
+                            Action::kModeThenEnter}) {
+    SCOPED_TRACE(static_cast<int>(action));
+    config_.set_use_live_conversion(true);
+    Session session(*engine_);
+    Start(session, "kyouha");
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session.set_client_capability(capability);
+    ASSERT_TRUE(command_.output().live_conversion());
+    ASSERT_EQ(GetComposition(command_), "今日は");
+
+    config_.set_use_live_conversion(false);
+    session.SetConfig(config_);
+    ASSERT_TRUE(SendCommand(commands::SessionCommand::GET_STATUS, &session,
+                            &command_));
+    ASSERT_FALSE(command_.output().has_preedit());
+    ASSERT_FALSE(command_.output().has_result());
+    if (action == Action::kModeThenEnter) {
+      SetSendCommandCommand(C::SWITCH_COMPOSITION_MODE, &command_);
+      command_.mutable_input()->mutable_command()->set_composition_mode(
+          commands::HIRAGANA);
+      ASSERT_TRUE(session.SendCommand(&command_));
+    }
+    if (action == Action::kSubmit) {
+      ASSERT_TRUE(SendCommand(commands::SessionCommand::SUBMIT, &session,
+                              &command_));
+    } else {
+      ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    }
+    EXPECT_RESULT_AND_KEY("今日は", "きょうは", command_);
+    EXPECT_FALSE(command_.output().has_preedit());
+    EXPECT_FALSE(Learned("きょうは", "きょうは"));
+    ASSERT_TRUE(SendCommand(C::UNDO, &session, &command_));
+    EXPECT_EQ(command_.output().deletion_range().length(), 3);
+    EXPECT_EQ(GetComposition(command_), "きょうは");
+  }
+}
+
+// A settings change does not redraw the suggestions. They must still be
+// selectable, using the privacy setting in effect at commit time.
+TEST_F(SentenceEndLearningTest, LiveSuggestionUsesCurrentPrivacySetting) {
+  enum class Pick { kSubmit, kSelect, kTab, kFirst };
+  enum class Change { kOff, kEnable, kDisable, kRequestOnly };
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  config_.set_use_live_conversion(true);
+  config_.set_use_realtime_conversion(false);
+  config_.set_use_zenz_live_correction(false);
+  for (const auto pick : {Pick::kSubmit, Pick::kSelect, Pick::kTab,
+                          Pick::kFirst}) {
+    SCOPED_TRACE(static_cast<int>(pick));
+    for (const auto change : {Change::kOff, Change::kEnable, Change::kDisable,
+                              Change::kRequestOnly}) {
+      SCOPED_TRACE(static_cast<int>(change));
+      config_.set_incognito_mode(change == Change::kDisable);
+      history.Clear();
+      Session session(*engine_);
+      if (pick == Pick::kFirst) {
+        // The default Shift+Enter commits the live text. An explicit
+        // binding can commit the first suggestion instead.
+        SetCustomKeymapForSession(
+            "status\tkey\tcommand\n"
+            "LiveConversion\tShift Enter\tCommitFirstSuggestion\n", &session);
+      }
+      Start(session, "arigatou");
+      ASSERT_TRUE(command_.output().live_conversion());
+      const auto& window = command_.output().candidate_window();
+      ASSERT_EQ(window.category(), commands::SUGGESTION);
+      ASSERT_GT(window.candidate_size(), 0);
+      const auto row = window.candidate(0);
+
+      const bool in_config = change == Change::kEnable;
+      const bool in_request = change == Change::kRequestOnly;
+      const bool remap = change == Change::kOff && pick == Pick::kSelect;
+      if (in_request) {
+        auto request = session.context().GetRequest();
+        request.set_is_incognito_mode(true);
+        session.SetRequest(request);
+      } else {
+        config::Config updated = config_;
+        updated.set_incognito_mode(in_config);
+        if (remap) {
+          // A click must not restore the old F7 (katakana) binding.
+          updated.set_session_keymap(config::Config::CUSTOM);
+          updated.set_custom_keymap_table(
+              "status\tkey\tcommand\nConversion\tF7\tCommit\n");
+        }
+        session.SetConfig(updated);
+        if (remap) {
+          session.SetKeyMapManager(
+              std::make_shared<keymap::KeyMapManager>(updated));
+        }
+      }
+      if (pick == Pick::kSubmit || pick == Pick::kSelect) {
+        using C = commands::SessionCommand;
+        SetSendCommandCommand(pick == Pick::kSubmit ? C::SUBMIT_CANDIDATE
+                                                   : C::SELECT_CANDIDATE,
+                              &command_);
+        auto* click = command_.mutable_input()->mutable_command();
+        click->set_candidate_category(commands::SUGGESTION);
+        click->set_id(row.id());
+        click->set_text(row.value());
+        ASSERT_TRUE(session.SendCommand(&command_));
+      } else {
+        ASSERT_TRUE(SendKey(pick == Pick::kTab ? "Tab" : "Shift Enter",
+                            &session, &command_));
+      }
+      if (pick == Pick::kSelect || pick == Pick::kTab) {
+        ASSERT_EQ(GetComposition(command_), row.value());
+        ASSERT_TRUE(SendKey(remap ? "F7" : "Enter", &session, &command_));
+      }
+      EXPECT_EQ(command_.output().result().value(), row.value());
+      EXPECT_EQ(session.context().GetConfig().incognito_mode(), in_config);
+      EXPECT_EQ(session.context().GetRequest().is_incognito_mode(), in_request);
+      EXPECT_EQ(history.IsEmpty(), in_config || in_request);
+    }
+  }
+}
+
+// A pending consonant holds the last visible suggestions. If Backspace
+// removed the list, a list from before the deletion cannot be held.
+TEST_F(SentenceEndLearningTest, PendingRomanDoesNotReviveDeletedSuggestion) {
+  config_.set_use_live_conversion(true);
+  config_.set_live_conversion_min_key_length(4);
+  config_.set_use_realtime_conversion(false);
+  config_.set_use_zenz_live_correction(false);
+  Session session(*engine_);
+  Start(session, "kyouha");
+  ASSERT_TRUE(command_.output().live_conversion());
+  const auto& window = command_.output().candidate_window();
+  ASSERT_EQ(window.category(), commands::SUGGESTION);
+  ASSERT_GT(window.candidate_size(), 0);
+  const auto old = window.candidate(0);
+
+  // Below the live threshold, with no suggestions for the shorter reading.
+  ASSERT_TRUE(SetSendKeyCommand("Backspace", &command_));
+  command_.mutable_input()->mutable_context()->set_suppress_suggestion(true);
+  ASSERT_TRUE(session.SendKey(&command_));
+  ASSERT_EQ(GetComposition(command_), "きょう");
+  ASSERT_FALSE(command_.output().has_candidate_window());
+
+  ASSERT_TRUE(SendKey("k", &session, &command_));
+  ASSERT_EQ(session.context().composer().GetPendingRomanInputLength(), 1);
+  ASSERT_TRUE(command_.output().live_conversion());
+  EXPECT_FALSE(command_.output().has_candidate_window());
+  const std::string shown = GetComposition(command_);
+
+  SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command_);
+  auto* click = command_.mutable_input()->mutable_command();
+  click->set_candidate_category(commands::SUGGESTION);
+  click->set_id(old.id());
+  click->set_text(old.value());
+  ASSERT_TRUE(session.SendCommand(&command_));
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_EQ(GetComposition(command_), shown);
+  EXPECT_TRUE(engine_->GetModulesForTesting().GetUserHistoryStorage().IsEmpty());
+}
+
+// Deliver the timer after the click, regardless of how quickly a scorer
+// could answer. A status query and a stale row leave the check alone. A
+// matching row takes ownership of the choice and cancels that check.
+TEST_F(SentenceEndLearningTest, CandidateClickWhileLiveCheckIsPending) {
+  using Action = commands::SessionCommand;
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  config_.set_use_live_conversion(true);
+  config_.set_use_realtime_conversion(false);
+  config_.set_use_zenz_live_correction(true);
+  config_.set_zenz_live_correction_min_key_length(2);
+  for (const auto type : {Action::SELECT_CANDIDATE,
+                          Action::HIGHLIGHT_CANDIDATE,
+                          Action::SUBMIT_CANDIDATE}) {
+    SCOPED_TRACE(type);
+    history.Clear();
+    Session session(*engine_);
+    SessionTestPeer peer(session);
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+        std::make_unique<ZenzVerifyAnswerClient>(calls));
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session.set_client_capability(capability);
+    Start(session, "arigatou");
+    ASSERT_TRUE(command_.output().has_callback());
+    const auto waiting = command_.output().callback().session_command();
+    const auto& window = command_.output().candidate_window();
+    ASSERT_EQ(window.category(), commands::SUGGESTION);
+    ASSERT_GE(window.candidate_size(), 2);
+    const auto row = window.candidate(1);
+    const std::string shown = GetComposition(command_);
+    ASSERT_NE(row.value(), shown);
+    const auto click = [&](const std::string& text) {
+      SetSendCommandCommand(type, &command_);
+      auto* command = command_.mutable_input()->mutable_command();
+      command->set_candidate_category(commands::SUGGESTION);
+      command->set_id(row.id());
+      command->set_text(text);
+      return session.SendCommand(&command_);
+    };
+
+    ASSERT_TRUE(SendCommand(Action::GET_STATUS, &session, &command_));
+    // Right ID, wrong spelling. Highlight reports failure, but like the
+    // other operations it must leave the visible choice and check intact.
+    EXPECT_EQ(click(shown), type != Action::HIGHLIGHT_CANDIDATE);
+    EXPECT_FALSE(command_.output().has_result());
+    EXPECT_EQ(GetComposition(command_), shown);
+    EXPECT_TRUE(command_.output().zenz_live_correction_pending());
+    EXPECT_TRUE(history.IsEmpty());
+    EXPECT_TRUE(peer.undo_contexts_().empty());
+
+    ASSERT_TRUE(click(row.value()));
+    ASSERT_FALSE(peer.pending_zenz_live_().pending);
+    const bool submit = type == Action::SUBMIT_CANDIDATE;
+    EXPECT_EQ(command_.output().has_result(), submit);
+    if (submit) {
+      EXPECT_EQ(command_.output().result().value(), row.value());
+    } else {
+      EXPECT_EQ(GetComposition(command_), row.value());
+      EXPECT_TRUE(history.IsEmpty());
+    }
+    ASSERT_TRUE(SendZenzSessionCallback(&session, waiting, &command_));
+    EXPECT_FALSE(command_.output().has_result());
+    EXPECT_FALSE(command_.output().has_callback());
+    if (submit) {
+      EXPECT_FALSE(command_.output().has_preedit());
+    } else {
+      EXPECT_EQ(GetComposition(command_), row.value());
+      ASSERT_TRUE(SendKey("Enter", &session, &command_));
+      EXPECT_EQ(command_.output().result().value(), row.value());
+    }
+    EXPECT_EQ(calls->load(), 0);
+    ASSERT_EQ(peer.undo_contexts_().size(), 1);
+    ASSERT_TRUE(SendCommand(Action::UNDO, &session, &command_));
+    // Direct submission returns to typing. Enter after a visible choice
+    // returns to that choice.
+    EXPECT_EQ(GetComposition(command_), submit ? "ありがとう" : row.value());
+    EXPECT_EQ(session.context().state(),
+              submit ? ImeContext::COMPOSITION : ImeContext::CONVERSION);
+    EXPECT_TRUE(peer.undo_contexts_().empty());
+  }
+}
+
+// The same reading can be typed again after cancellation. Its old callback
+// must not consume the new check, including when Space started the check.
+TEST_F(SentenceEndLearningTest, OldCheckAfterRetypingSameReading) {
+  config_.set_use_zenz_live_correction(true);
+  config_.set_zenz_live_correction_min_key_length(2);
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    config_.set_use_live_conversion(live);
+    Session session(*engine_);
+    SessionTestPeer peer(session);
+    peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+        std::make_unique<ZenzVerifyAnswerClient>(
+            std::make_shared<std::atomic<int>>(0)));
+    Start(session, "kyouha");
+    if (!live) {
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+    }
+    ASSERT_TRUE(command_.output().has_callback());
+    const auto old = command_.output().callback().session_command();
+    ASSERT_TRUE(SendCommand(commands::SessionCommand::REVERT, &session,
+                            &command_));
+    ASSERT_FALSE(peer.pending_zenz_live_().pending);
+
+    InsertCharacterChars("kyouha", &session, &command_);
+    if (!live) {
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+    }
+    ASSERT_TRUE(command_.output().has_callback());
+    const auto current = command_.output().callback().session_command();
+    ASSERT_EQ(old.live_conversion_key(), current.live_conversion_key());
+    ASSERT_NE(old.live_conversion_generation(),
+              current.live_conversion_generation());
+    const std::string shown = GetComposition(command_);
+    ASSERT_TRUE(SendZenzSessionCallback(&session, old, &command_));
+    EXPECT_FALSE(command_.output().has_result());
+    EXPECT_EQ(GetComposition(command_), shown);
+    EXPECT_TRUE(peer.pending_zenz_live_().pending);
+    EXPECT_EQ(peer.pending_zenz_live_().generation,
+              current.live_conversion_generation());
   }
 }
 

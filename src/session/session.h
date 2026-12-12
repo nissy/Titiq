@@ -302,6 +302,8 @@ class Session {
   struct PassiveSuggestionSnapshot {
     commands::CandidateWindow candidate_window;
     std::unique_ptr<ImeContext> context;
+
+    bool Matches(const ImeContext& input) const;
   };
 
   // One continuation per IME session. Invalidated on every physical key.
@@ -325,19 +327,9 @@ class Session {
   // (choosing a candidate, moving among segments, changing the script).
   bool live_conversion_active_ = false;
 
-  // Passive suggestion window currently associated with live conversion output.
-  // Zenz callbacks and other re-outputs of live conversion do not regenerate
-  // suggestions; this cache keeps the passive suggestion window stable there.
-  commands::CandidateWindow live_conversion_suggestion_candidate_window_;
-
-  // Exact cloned context that produced the passive suggestion window above.
-  // Candidate IDs in that window belong to this converter state, not to the
-  // real live-conversion converter which intentionally remains in CONVERSION.
-  std::unique_ptr<ImeContext> live_conversion_suggestion_context_;
-
-  // True only when the active live-conversion passive suggestion is an exact
-  // held snapshot from before the current unresolved Roman suffix.
-  bool live_conversion_holds_passive_suggestion_ = false;
+  // The IDs in a visible suggestion list belong to its own converter.
+  // Keep them together across pending romaji and asynchronous redraws.
+  PassiveSuggestionSnapshot live_suggestion_;
 
   // The reading used for the latest successful live conversion.
   std::string live_conversion_key_;
@@ -458,7 +450,7 @@ class Session {
   struct PendingZenzLiveCorrection {
     uint32_t generation = 0;
     std::string key;
-    std::string left_context;
+    float confidence_margin = 0.0f;
     std::string context_class;
     std::string mozc_value;
     std::string symbol_style_source;
@@ -468,9 +460,10 @@ class Session {
     std::vector<ReadingCorrectionSpan> reading_corrections;
     absl::Time issued_at;
     bool pending = false;
-    bool submitted = false;
     uint32_t poll_count = 0;
     bool keep_kanji_words = false;
+    // A scheduled live check has no fixer until its first callback.
+    // Space and reconversion already have the conversion to verify.
     std::optional<ZenzVerifyFixer> verify_fixer;
     // The preferences of the conversion checked.
     engine::ConversionPreferences preferences;
@@ -493,6 +486,11 @@ class Session {
         sentence_segments;
     // Fixes not made because the user turned them down.
     std::vector<ZenzRejectionCandidate> withheld;
+
+    void BeginVerification(const engine::ConversionForCheck& conversion);
+    uint32_t WaitMsec() const;
+    absl::Time WaitDeadline(absl::Time since) const;
+    void AttachCallback(commands::Command* command, uint32_t delay_msec) const;
   };
 
   uint32_t zenz_live_generation_ = 0;
@@ -511,13 +509,10 @@ class Session {
                                 const composer::Composer& after,
                                 bool reading_unchanged) const;
   };
-  // A settings or field change may drop a correction before the client
-  // redraws. Until then, a commit still acts on the displayed text.
-  std::optional<LiveText> zenz_dropped_shown_;
-  // zenz_dropped_shown_ for the next operation: set by SetConfig(), which
-  // gives no output, and kept over an operation that did not redraw the
-  // screen (GET_STATUS): the screen keeps the text until one does.
-  std::optional<LiveText> zenz_dropped_shown_next_;
+  // Settings, password fields and the end of a deletion can change the
+  // conversion without redrawing the client. Keep its text for a commit
+  // until the reading changes or the client receives a preedit or result.
+  std::optional<LiveText> live_text_until_redraw_;
   PendingZenzLiveCorrection pending_zenz_live_;
 
   // Whether a fix's conversion may be taken: not if it makes a change the
@@ -677,6 +672,8 @@ class Session {
   // window.
   bool HighlightCandidate(mozc::commands::Command* command);
 
+  ImeContext* LiveSuggestionForAction();
+
   // The internal implementation of both SelectCandidate and HighlightCandidate.
   ImeContext* ResolveCandidateOwner(const commands::SessionCommand& action);
   void AdoptCandidateOwner(ImeContext* owner);
@@ -699,7 +696,7 @@ class Session {
   bool IsLiveDisplayHeldForDeletion() const;
   // An operation other than cutting or typing the reading acts on the live
   // conversion: the display held for deletion is let go.  A commit by the
-  // operation commits that display (see zenz_dropped_shown_).  With `check`,
+  // operation commits that display (see live_text_until_redraw_).  With `check`,
   // Zenz checks the new text while the display stays, as after typing, and
   // the operation waits for the check as usual (see SettleZenzCheck()).
   void ReleaseLiveDisplayHeldForDeletion(bool check);
@@ -722,7 +719,7 @@ class Session {
   // the check, and one that changes the reading acts on what is shown.  The
   // same rule for live conversion on and off; decided where keys and
   // commands come in, before they are handled:
-  //   SendCommand: ZenzCheckWaitsForCommand()
+  //   SendCommand: CommandPolicy::For()
   //   SendKey with Space's check (live conversion off): every key, since
   //     every key acts on Space's conversion
   //   SendKeyConversionState (live conversion on): GetLiveTextUse()
@@ -737,13 +734,6 @@ class Session {
   // While the live text is checked, gives what is shown (the held display,
   // the fix, or the live text), not the converter's text.
   void OutputShownWhileZenzChecks(commands::Command* command);
-  // Commands that commit the conversion or move in it.
-  static bool ZenzCheckWaitsForCommand(
-      commands::SessionCommand::CommandType type);
-  // Commands that neither use nor change the conversion: Space's check goes
-  // on (the others drop it, and act on the kana shown).
-  static bool ZenzCheckKeptByCommand(
-      commands::SessionCommand::CommandType type);
   // Makes the converter hold Zenz's visible fix, so that moving among the
   // segments and candidates works on the checked text.  False when Mozc
   // cannot write the fix (then Mozc's live text, which Zenz checked).
@@ -772,12 +762,10 @@ class Session {
   // The text live conversion shows now, Zenz's while it is on screen (a
   // fix, or the display held while a check runs); empty with none.
   LiveText ShownLiveConversionText() const;
-  // The reading and display that survived a settings or input field change.
-  std::optional<LiveText> TakeDroppedLiveText();
-  // At the end of an operation: zenz_dropped_shown_ is kept for the next
-  // one while the screen still shows it, i.e. the operation's output did not
-  // redraw the composition and the reading is the same.
-  void KeepZenzDroppedShownUntilRedrawn(const commands::Command& command);
+  void RememberLiveTextUntilRedraw(LiveText shown);
+  bool HasLiveTextUntilRedraw() const;
+  std::optional<LiveText> TakeLiveTextUntilRedraw();
+  void UpdateLiveTextAfterOutput(const commands::Output& output);
   // The turned-down changes may be read / written here.
   bool CanReadZenzMemory() const;
   bool CanWriteZenzMemory() const;
@@ -791,7 +779,7 @@ class Session {
   enum class DeleteDirection { kForward, kBackward };
   bool DeleteReadingCharacter(commands::Command* command,
                               DeleteDirection direction);
-  void CancelLiveConversionForEditing(bool keep_choices = true);
+  void CancelLiveConversionForEditing();
   // Starts prediction candidate selection from a live-conversion-backed
   // CONVERSION state.  Other conversion keys keep following their existing
   // keymap-defined conversion path, while Tab-style prediction keys focus
@@ -802,12 +790,8 @@ class Session {
   bool LeavePredictionForSegments(mozc::commands::Command* command,
                                   bool focus_last);
   bool ShouldHoldSuggestionsForKey(const commands::KeyEvent& key) const;
-  // Adds a non-focused suggestion candidate window to live-conversion output
-  // without mutating the real converter state.  This keeps live conversion as a
-  // CONVERSION state for normal conversion keys while still showing passive
-  // suggestions.
-  bool CaptureVisiblePassiveSuggestionSnapshot(
-      PassiveSuggestionSnapshot* snapshot) const;
+  // An unresolved Roman suffix can keep only the last visible suggestion.
+  PassiveSuggestionSnapshot CaptureVisiblePassiveSuggestionSnapshot() const;
   bool AttachPassiveSuggestionSnapshot(
       const mozc::commands::Input& input,
       PassiveSuggestionSnapshot* snapshot,
@@ -838,10 +822,10 @@ class Session {
   // zenz live correction.
   bool MaybeScheduleZenzLiveCorrection(mozc::commands::Command* command);
   bool ResumeCommandSequence(mozc::commands::Command* command);
-  void AttachZenzLiveCorrectionStartCallback(
-      mozc::commands::Command* command) const;
-  void AttachZenzLiveCorrectionPollCallback(
-      mozc::commands::Command* command) const;
+  void BeginZenzCheck(PendingZenzLiveCorrection pending,
+                      absl::string_view corrected_key,
+                      const engine::ConversionForCheck* space_conversion);
+  bool OutputPendingZenzCheck(commands::Command* command, bool refresh_output);
   bool ApplyZenzLiveCorrection(mozc::commands::Command* command);
   bool AdvancePendingZenzLiveCorrection(
       mozc::commands::Command* command,
@@ -850,9 +834,8 @@ class Session {
       const mozc::commands::Command& command) const;
   bool OutputCurrentLiveConversionWithZenzPending(
       mozc::commands::Command* command);
-  bool OutputCurrentLiveConversionAfterZenzStop(
-      mozc::commands::Command* command,
-      absl::string_view debug);
+  bool FinishZenzCheckWithoutFix(commands::Command* command,
+                                absl::string_view reason);
   ZenzLiveCorrector* EnsureZenzLiveCorrector();
   // After a commit: turns down Zenz's changes when the user committed Mozc's
   // text that Space brought back, and takes a turn-down back when the user
@@ -900,7 +883,7 @@ class Session {
   // is not empty, otherwise Mozc's.
   // `reason` says how the check ended, in the output's Zenz debug text.
   bool FinishZenzVerifyOnSpace(mozc::commands::Command* command,
-                               const std::string& prefix,
+                               std::string prefix,
                                absl::string_view reason);
   // Runs the check and fix of pending_zenz_live_ until it needs Zenz (then
   // asks and waits) or ends (then shows the result).
@@ -941,8 +924,6 @@ class Session {
       absl::string_view reason, bool force_rollback = false);
   void HandlePendingDirectCommitLearningForKeyEvent(
       const mozc::commands::KeyEvent& key);
-  void HandlePendingDirectCommitLearningForSessionCommand(
-      mozc::commands::SessionCommand::CommandType type);
 
   bool HasVisibleZenzLiveCorrection() const;
   void CancelPendingZenzLiveCorrection();
@@ -991,6 +972,21 @@ class Session {
 
   bool ExecuteCommandName(const std::string& command_name,
                           mozc::commands::Command* command);
+
+  // A key resolves its binding first. A session command specifies its
+  // live text use and output handling together in CommandPolicy::For.
+  enum class LiveTextUse;
+  enum class InputHandling;
+  struct CommandPolicy;
+  void BeginInput(const commands::Input& input);
+  void CancelCommandSequence();
+  LiveTextUse GetLiveTextUse(keymap::ConversionState::Commands command,
+                             const commands::KeyEvent& key) const;
+  // Returns whether the operation uses the result of a pending check.
+  bool PrepareLiveText(LiveTextUse use);
+  void FinishInput(commands::Command* command, InputHandling handling);
+  bool SwitchCompositionMode(commands::Command* command);
+  bool ExecuteSessionCommand(commands::Command* command);
 
   // SendKey, or the Kana key pressed twice (TOGGLE_HIRAGANA_KATAKANA) with
   // toggle_hiragana_katakana: the path of the key bound to DisplayAsHiragana

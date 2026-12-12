@@ -42,6 +42,51 @@ B and C. Physical right Command remapping ([#58](https://github.com/nissy/Titiq/
 and prediction ranking ([#59](https://github.com/nissy/Titiq/issues/59)) need
 separate checks.
 
+## Commands, visible text and late corrections
+
+Use the state above together with the operation below. A status query and a
+candidate click can both arrive between two physical keys. The row applies
+even if the previous key changed the script or moved a segment.
+
+| Operation | Reading and choice | Display and correction | Regression tests |
+| --- | --- | --- | --- |
+| Query status | Leave the reading, segments and selection alone. | No redraw. Keep the displayed text and any check in progress. | `ZenzCheckStateByOperationTable`, `ZenzCheckDroppedWhenTheSettingIsTurnedOff` |
+| Select, highlight or submit a displayed suggestion | Check the reading, list, row ID and any supplied category and spelling. Use current input settings for the choice and learning. | A live check cannot change the row under the pointer. A matching click takes over immediately. A stale click leaves the live display and check intact. | `CandidateClickWhileLiveCheckIsPending`, `SubmitCandidateChecksCategoryAndText`, `LiveSuggestionUsesCurrentPrivacySetting` |
+| Navigate the conversion by key or change page | Work on the resulting conversion and its segments. | Wait for the applicable check. Navigation can start a check on the shortened reading after deletion. | `ZenzCheckStateByOperationTable`, `LiveDisplayHeldForDeletionByOperationTable` |
+| Type or delete during live conversion | Keep only unaffected choices and boundaries. An unfinished roman syllable can retain the last visible list. | Cancel the old check. Deletion holds the surviving text and kana. Further input can start another check. | `PendingRomanDoesNotReviveDeletedSuggestion`, `LiveDisplayHeldForDeletionByOperationTable` |
+| Enter or submit | Commit once. Focus loss does not teach a choice. | Wait for a running check. After deletion, commit the visible text without starting another check. | `ZenzCheckStateByOperationTable`, `ZenzCheckWaitEndsAtItsLimit` |
+| Change live or correction settings | Disabling live conversion returns automatic conversion to the reading. Explicit conversion stays selected. | Discard checks made under the old setting. Until redraw, a commit still uses the visible spelling. A Mac mode notification only updates the menu. | `DisableLiveBeforeRedrawWithoutCorrection`, `ZenzCheckDroppedWhenTheSettingIsTurnedOff` |
+| Receive a callback | Match the generation and reading. A live check also requires the original conversion. | Ignore an old callback even for identical input. A valid answer can update the display. On timeout keep the ordinary conversion. | `OldCheckAfterRetypingSameReading`, `ZenzCheckWaitEndsAtItsLimit` |
+| Undo and edit | A directly submitted suggestion returns to the reading. Enter after selection restores the selected spelling. | Replace only the committed range. Invalidate earlier callbacks. | `UndoAfterHeldLiveSuggestionCommitRestoresComposition`, `KeepChoiceWhenTypingAfterUndo`, LiveEditor `undo_after_candidate_edit` |
+
+### Following one operation
+
+- **Choose the policy.** In [session.cc](../src/session/session.cc),
+  `CommandPolicy::For` groups the three candidate actions. To change how a
+  click treats a pending check, edit that group. `ExecuteSessionCommand`
+  dispatches each action. `GetLiveTextUse` classifies conversion keys.
+  `PrepareLiveText` applies the shared rules. A click identifies a row
+  already visible, while navigation needs the conversion to be ready.
+  With live conversion off, a physical key after Space resolves the pending
+  conversion before key lookup. A click addresses the list still on screen.
+- **Validate the choice.** The composer owns the reading. The converter owns
+  selected spellings and boundaries. `PassiveSuggestionSnapshot` keeps the
+  displayed list with its converter. `LiveSuggestionForAction` validates it
+  before `RefreshSuggestionInput` brings in current settings, including
+  privacy and key bindings. Only success can replace the active conversion.
+- **Resolve the check.** `BeginZenzCheck` assigns a generation. A live check
+  starts verification on its first callback. Space and reconversion supply
+  a conversion immediately. `AdvancePendingZenzLiveCorrection` consumes a
+  ready answer before checking for timeout. A callback waits up to 10 ms.
+  `SettleZenzCheck` uses the remaining budget of 80 ms for Space or 300 ms
+  for live text, measured from the hold when there is one.
+  `CancelPendingZenzLiveCorrection` invalidates the generation.
+- **Publish once.** `FinishInput` preserves a held display when needed and
+  supplies a settled result only when the operation supplied no text or list.
+  `RememberLiveTextUntilRedraw` keeps one copy of the text still on screen
+  after an internal change. A commit consumes it. `UpdateLiveTextAfterOutput`
+  releases it on replacement, an edited reading or the end of composition.
+
 ## Where to change behaviour
 
 Start in [session.cc](../src/session/session.cc).
