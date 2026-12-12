@@ -57,7 +57,7 @@ kept. Each run holds:
 - `editor/<scenario>/`: `result.log` (each step, what the input controller
   sent to the editor and every check), `result.json`, one PNG per
   `capture` step, and `stderr.log` (what the scenario's process reported).
-- For a scenario that requires Zenz, also `zenz_trace.log` beside its result:
+- For real and scripted Zenz checks, also `zenz_trace.log` beside the result:
   the session's Zenz trace (when each check starts, what it is asked, what
   comes back and what is dropped, with times in microseconds and without the
   typed text). In `editor/<scenario>/`, the LiveEditor adds its own steps
@@ -65,8 +65,7 @@ kept. Each run holds:
   `result.json`) and editor calls (`[qa] setMarkedText chars=<n>`) on the same
   clock, so they read in one order with Zenz's lines. `scorer.log` is that
   scenario's scorer's stderr; in `session/`, `scorer-<slot>.log` is each
-  slot's. Only verify.zsh turns the trace on (`--trace`); the measurements do
-  not.
+  slot's. Both `verify.zsh` and the timing comparison enable tracing.
 
 The records of failed and skipped cases outlive the last 5 runs: after each
 run, `tools/titiq_verify/keep_failures.py` copies them to
@@ -214,6 +213,42 @@ for the whole run, on the slot's own socket, and runs its scenarios through
 them. If the model is not staged, those scenarios report `SKIP`. `zenz_settled` fails when Zenz never ran, for
 example when the scorer could not be reached.
 
+### Separating late replies from editor behaviour
+
+The six `zenz_timing_*` cases in `editor.json` run without a model. The
+checker supplies scores to the normal worker for a specific verification
+target or holds its reply until cancellation. The session and input
+controller retain their normal deadlines and callbacks. Each case checks the
+exact decision, the marked text, the window layout and what Enter commits.
+
+| Operation on かたがこる | Immediate reply | No reply before the deadline |
+| --- | --- | --- |
+| Live on, finish typing | 肩がこる | 方がこる |
+| Live off, press Space | 肩がこる | 方がこる |
+| Select 方がこる and press Kana twice | 肩がこる | 方がこる |
+
+The existing `requires` cases still test the real model. To compare it on
+the host and a fresh VM, run these commands from the checkout root. Each
+uses the same checker and staged runtime. Run them consecutively with a
+new output directory for each measurement.
+
+```sh
+tools/titiq_verify/verify.zsh --session-only
+bin="$(cd src && bazelisk info output_base)-verify/verify-bin"
+tools/titiq_verify/zenz_timing.zsh --host "$bin" tools/titiq_vm/out/timing-host
+tools/titiq_verify/zenz_timing.zsh --vm "$bin" tools/titiq_vm/out/timing-vm
+```
+
+The timing script exercises both Space and live typing without opening
+windows. It starts with a fresh scorer per mode, repeats after the first
+request, then runs two warmed scorers concurrently. Every attempt starts a
+new profile. In `summary.txt`, `decode_ms` sums reported model work and
+`elapsed_ms` measures the session from the first request through the final
+decision, including any recheck. A dash indicates no measurement.
+`timing` and `text` are separate. A timeout, missing response or wrong
+displayed or committed text makes the script exit nonzero. Each attempt
+keeps its trace and command output, even after a later success.
+
 ## Scenario format
 
 A scenario file is a JSON list. Both checkers read the same format, so a
@@ -248,6 +283,11 @@ These fields are optional:
   named `<name>.<variant>`.
 - `width` sets the editor width, for wrapping.
 - `known_issue` applies to the LiveEditor only.
+- In LiveEditor, `"zenz_response": {"target": "方がこる", "prefer": "肩"}`
+  scores the given leading alternative higher when checking that exact
+  conversion. Other targets get agreement. Replace `"prefer": "肩"` with
+  `"wait_for_cancel": true` to exercise the real deadline. Set `zenz` in
+  `config` and omit `"requires": ["zenz"]` for a scripted response.
 - `requires` (`["zenz"]`), `insert` and `wait_zenz` apply to both. In the
   session checker, `insert` sets the text the application reports before the
   cursor (there is no document), and `wait_zenz` sends Zenz's callbacks after
@@ -313,7 +353,8 @@ Checks look at what the IME means, not at how it is drawn:
 | `wrapped` | | ✓ | The composition spans more than one line (`true`) or one line (`false`). |
 | `layout` | | ✓ | Every window is on screen, nothing covers the composition, and the ruby sits next to its first line. |
 | `reading` | ✓ | | The reading being composed (the segments' keys) is exactly this. |
-| `zenz_settled` | ✓ | ✓ | Zenz has answered: not pending, with a reason that is not a transport failure such as `scorer_launch_failed` (a fix shown is `zenz_live_fixed`). |
+| `zenz_reason` | | ✓ | The check has finished with exactly this reason, such as `zenz_verify_space_timeout`. |
+| `zenz_settled` | ✓ | ✓ | No check is pending. `true` requires a known decision after a reply. `false` expects no confirmed answer, including skips, cancellation and timeouts. |
 
 The session checker skips the LiveEditor-only checks.
 

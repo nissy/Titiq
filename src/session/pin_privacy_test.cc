@@ -21,19 +21,11 @@
 #include "protocol/config.pb.h"
 #include "session/session.h"
 #include "session/zenz_live_corrector.h"
+#include "session/zenz_test_peer.h"
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
 
 namespace mozc::session {
-
-class SessionTestPeer {
- public:
-  // Exercise the real timer and fallback without contacting a local scorer.
-  static void SetScorer(Session& session, std::unique_ptr<ZenzClient> client) {
-    session.zenz_live_corrector_ =
-        std::make_unique<ZenzLiveCorrector>(std::move(client));
-  }
-};
 
 namespace {
 

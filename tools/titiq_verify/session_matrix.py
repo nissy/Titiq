@@ -50,11 +50,15 @@ CONFIG_FIELDS = {
     'spelling_correction': ['use_spelling_correction'],
     'learn_typing_corrections': ['learn_typing_corrections'],
 }
-DISPLAY_ONLY = {'mistyped', 'correction_window', 'ruby', 'layout', 'wrapped', 'text', 'text_suffix'}
-# zenz_live_correction_debug values that mean Zenz never ran (as the LiveEditor
-# reads them).
-ZENZ_TRANSPORT_FAILURES = ('socket_', 'pipe_', 'scorer_', 'invalid_', 'zenz_client_',
-                           'prompt_too_large')
+DISPLAY_ONLY = {'mistyped', 'correction_window', 'ruby', 'layout', 'wrapped',
+                'text', 'text_suffix', 'zenz_reason'}
+# Only decisions reached after verification prove that there was an answer.
+# See ZenzState::Answered in the LiveEditor.
+ZENZ_ANSWERS = {
+    'zenz_live_fixed', 'zenz_verify_space_fixed', 'zenz_verify_mozc_stands',
+    'zenz_verify_turned_down', 'zenz_verify_user_word_changed',
+    'reading_correction_not_preserved', 'candidate_only_english_requires_explicit_selection',
+}
 DEFAULTS = {'live_conversion': True, 'zenz': False, 'spelling_correction': True,
             'learn_typing_corrections': True}
 
@@ -158,8 +162,10 @@ def judge(key, want, got):
     return got['reading'] == want, f'composition reads {want}', got['reading']
   if key == 'zenz_settled':
     debug = got['zenz_debug']
-    ok = (not got['zenz_pending'] and bool(debug) and not debug.startswith(ZENZ_TRANSPORT_FAILURES))
-    return ok == want, 'Zenz answered', debug or 'no answer'
+    answered = debug in ZENZ_ANSWERS or debug.startswith(('key_privacy_', 'value_privacy_'))
+    expected = 'Zenz answered' if want else 'Zenz gave no answer'
+    return (not got['zenz_pending'] and answered == want, expected,
+            'pending' if got['zenz_pending'] else debug or 'no answer')
   if key == 'committed':
     return got['committed'] == want, f'commits {want}', got['committed']
   if key == 'focused':

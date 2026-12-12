@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <chrono>
 #include <cstdlib>
@@ -31,6 +32,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -49,6 +51,7 @@
 #include "protocol/user_dictionary_storage.pb.h"
 #include "session/session.h"
 #include "session/session_handler.h"
+#include "session/zenz_test_peer.h"
 #include "zenz/zenz_unix_socket_path.h"
 
 #ifndef TITIQ_VERIFY_INSTANCE
@@ -142,6 +145,16 @@ NSString *NS(const std::string &s) { return [NSString stringWithUTF8String:s.c_s
 struct ZenzState {
   bool pending = false;
   std::string debug;
+
+  // Only decisions reached after verification prove that there was an answer.
+  // A new skip or failure must fail closed. See also session_matrix.py.
+  bool Answered() const {
+    return debug == "zenz_live_fixed" || debug == "zenz_verify_space_fixed" ||
+           debug == "zenz_verify_mozc_stands" || debug == "zenz_verify_turned_down" ||
+           debug == "zenz_verify_user_word_changed" || debug == "reading_correction_not_preserved" ||
+           debug == "candidate_only_english_requires_explicit_selection" ||
+           debug.starts_with("key_privacy_") || debug.starts_with("value_privacy_");
+  }
 };
 ZenzState g_zenz;
 
@@ -909,16 +922,16 @@ void RunChecks(NSDictionary *want, const std::string &label) {
                  RectText(w.frame) + " text=" + RectText(last));
         }
       }
+    } else if (k == "zenz_reason") {
+      const std::string expected = Str(v);
+      Expect(!g_zenz.pending && g_zenz.debug == expected, at + "Zenz reason " + expected,
+             g_zenz.pending ? "pending" : g_zenz.debug);
     } else if (k == "zenz_settled") {
-      // Transport outcomes (socket_*, scorer_*, ...) mean Zenz never ran.
-      const std::string debug = g_zenz.debug;
-      bool transport_failure = debug.empty();
-      for (const char *prefix :
-           {"socket_", "pipe_", "scorer_", "invalid_", "zenz_client_", "prompt_too_large"}) {
-        transport_failure = transport_failure || debug.starts_with(prefix);
-      }
-      Expect(!g_zenz.pending && !transport_failure,
-             at + "Zenz answered", debug.empty() ? "no answer" : debug);
+      const std::string &debug = g_zenz.debug;
+      const bool expected = [v boolValue];
+      Expect(!g_zenz.pending && g_zenz.Answered() == expected,
+             at + (expected ? "Zenz answered" : "Zenz gave no answer"),
+             g_zenz.pending ? "pending" : debug.empty() ? "no answer" : debug);
     } else {
       Expect(false, at + "unknown check " + k);
     }
@@ -1139,6 +1152,63 @@ void RunSteps(NSArray *steps) {
   }
 }
 
+// Exercise the normal worker, deadlines and candidate selection, independently
+// of model speed. Supply token scores only for the requested conversion. Every
+// other verification (partial input and rechecks) agrees with its target.
+class ScriptedScorer final : public mozc::session::ZenzClient {
+ public:
+  static bool Valid(NSDictionary *script) {
+    if (![script isKindOfClass:NSDictionary.class] || script.count != 2 ||
+        ![script[@"target"] isKindOfClass:NSString.class] || ![script[@"target"] length]) {
+      return false;
+    }
+    if (id prefer = script[@"prefer"]) {
+      return [prefer isKindOfClass:NSString.class] && [prefer length] > 0;
+    }
+    return [script[@"wait_for_cancel"] isEqual:@YES];
+  }
+
+  ScriptedScorer(std::string target, std::string prefer)
+      : target_(std::move(target)), prefer_(std::move(prefer)) {}
+
+  bool IsAvailable() const override { return true; }
+
+  mozc::session::ZenzLiveResponse Convert(const mozc::session::ZenzLiveRequest &request) override {
+    mozc::session::ZenzLiveResponse result;
+    result.generation = request.generation;
+    result.key = request.key;
+    if (!request.verify) return result;
+
+    const std::string &text = request.verify_target;
+    if (text == target_ && prefer_.empty()) {
+      // Let the session reach its own deadline, even on a very slow machine.
+      // A replacement key or a closed editor must wake the worker too.
+      std::mutex mutex;
+      std::condition_variable wake;
+      ScopedInterrupt interrupt(*this, [&] {
+        std::lock_guard lock(mutex);
+        wake.notify_one();
+      });
+      std::unique_lock lock(mutex);
+      wake.wait(lock, [&] { return IsCancelRequested() || IsStopRequested(); });
+      return result;
+    }
+
+    result.ok = true;
+    if (text == target_) {
+      result.tokens.push_back({text, -4.0f, {{prefer_, -0.1f}, {text, -4.0f}}});
+    } else {
+      result.tokens.push_back({text, -0.1f, {{text, -0.1f}}});
+    }
+    result.tokens.push_back({"", -0.01f, {{"", -0.01f}}});
+    return result;
+  }
+
+ private:
+  const std::string target_;
+  const std::string prefer_;
+};
+
 // A Zenz runtime staged by verify.zsh from the build output (the scorer and
 // the model in one folder). Nothing installed is used.
 std::string g_zenz_runtime;
@@ -1282,24 +1352,28 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   // starts it with no stderr). --manual's goes where verify.zsh sends it.
   if (!g_manual) std::freopen((dir / "stderr.log").c_str(), "w", stderr);
 
+  NSDictionary *script = scenario[@"zenz_response"];
+  const auto needs = Strings(scenario[@"requires"]);
+  const bool real = std::find(needs.begin(), needs.end(), "zenz") != needs.end();
+  if (script && (real || g_manual || !ScriptedScorer::Valid(script))) {
+    WriteJson(name, "FAIL", "zenz_response needs a target and either prefer or wait_for_cancel, "
+                            "without a real scorer");
+    return 1;
+  }
+  if (g_trace && (script || real))
+    setenv("TITIQ_VERIFY_ZENZ_TRACE", fs::absolute(dir / "zenz_trace.log").c_str(), 1);
   std::string no_zenz;
-  for (const auto &need : Strings(scenario[@"requires"])) {
-    if (need != "zenz") continue;
-    // The session's Zenz trace (session/session.cc, checker builds only): when
-    // each check starts, what it is asked, what comes back and what is
-    // dropped, with times and without the typed text. Read on the first line.
-    if (g_trace)
-      setenv("TITIQ_VERIFY_ZENZ_TRACE", fs::absolute(dir / "zenz_trace.log").c_str(), 1);
+  if (real) {
     const std::string reason = StartScorer();
     if (!reason.empty()) {
       StopScorer();
       if (g_manual) {
         no_zenz = reason;
-        continue;
+      } else {
+        g_log << "SKIP " << reason << std::endl;
+        WriteJson(name, "SKIP", reason);
+        return 0;
       }
-      g_log << "SKIP " << reason << std::endl;
-      WriteJson(name, "SKIP", reason);
-      return 0;
     }
   }
 
@@ -1368,6 +1442,11 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   }
   auto handler = std::make_unique<mozc::SessionHandler>(std::move(engine));
   auto session = handler->NewSession();
+  if (script) {
+    g_log << "scripted Zenz response" << std::endl;
+    mozc::session::SessionTestPeer::SetScorer(
+        *session, std::make_unique<ScriptedScorer>(Str(script[@"target"]), Str(script[@"prefer"])));
+  }
   auto table = std::make_shared<mozc::composer::Table>();
   table->InitializeWithRequestAndConfig({}, g_config);
   session->SetTable(table);
