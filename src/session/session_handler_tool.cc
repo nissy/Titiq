@@ -213,6 +213,14 @@ bool SessionHandlerTool::UndoOrRewind(commands::Output* output) {
   return EvalCommand(&input, output);
 }
 
+bool SessionHandlerTool::ToggleHiraganaKatakana(commands::Output* output) {
+  commands::Input input;
+  input.set_type(commands::Input::SEND_COMMAND);
+  input.mutable_command()->set_type(
+      commands::SessionCommand::TOGGLE_HIRAGANA_KATAKANA);
+  return EvalCommand(&input, output);
+}
+
 bool SessionHandlerTool::DeleteCandidateFromHistory(std::optional<int> id,
                                                     commands::Output* output) {
   commands::Input input;
@@ -721,6 +729,8 @@ absl::Status SessionHandlerInterpreter::Eval(
     MOZC_ASSERT_TRUE(client_->SubmitCandidate(id, last_output_.get()));
   } else if (command == "UNDO_OR_REWIND") {
     MOZC_ASSERT_TRUE(client_->UndoOrRewind(last_output_.get()));
+  } else if (command == "TOGGLE_HIRAGANA_KATAKANA") {
+    MOZC_ASSERT_TRUE(client_->ToggleHiraganaKatakana(last_output_.get()));
   } else if (command == "DELETE_CANDIDATE_FROM_HISTORY") {
     MOZC_ASSERT_TRUE(args.size() == 1 || args.size() == 2);
     std::optional<int> id = std::nullopt;

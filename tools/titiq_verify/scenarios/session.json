@@ -390,5 +390,53 @@
       {"key": "Enter"},
       {"check": {"committed": "たまs"}, "label": "committed as typed"}
     ]
+  },
+  {
+    "name": "kana_twice_while_typing_live",
+    "description": "Live conversion, typing: the Kana key pressed twice turns the last segment (the word just typed) to hiragana, then katakana, then hiragana, as Ctrl+J and Ctrl+K. Nothing is committed: Enter commits all.",
+    "config": {"keymap": "MACOS", "live_conversion": true},
+    "steps": [
+      {"type": "kyouhatamasinn"},
+      {"check": {"marked": "今日は他マシン"}, "label": "typed"},
+      {"kana_twice": 1},
+      {"check": {"marked": "今日はたましん", "committed": ""}, "label": "1st: hiragana, nothing committed"},
+      {"kana_twice": 1},
+      {"check": {"marked": "今日はタマシン"}, "label": "2nd: katakana"},
+      {"kana_twice": 1},
+      {"check": {"marked": "今日はたましん"}, "label": "3rd: hiragana"},
+      {"key": "Enter"},
+      {"check": {"committed": "今日はたましん"}, "label": "Enter commits all"}
+    ]
+  },
+  {
+    "name": "kana_twice_while_typing_without_live",
+    "description": "Without live conversion, typing: the Kana key pressed twice turns the whole reading to katakana, then hiragana, as Ctrl+K and Ctrl+J.",
+    "config": {"keymap": "MACOS", "live_conversion": false},
+    "steps": [
+      {"type": "kyouhatamasinn"},
+      {"kana_twice": 1},
+      {"check": {"marked": "キョウハタマシン", "committed": ""}, "label": "1st: katakana"},
+      {"kana_twice": 1},
+      {"check": {"marked": "きょうはたましん"}, "label": "2nd: hiragana"},
+      {"kana_twice": 1},
+      {"check": {"marked": "キョウハタマシン"}, "label": "3rd: katakana"},
+      {"key": "Enter"},
+      {"check": {"committed": "キョウハタマシン"}, "label": "Enter commits it"}
+    ]
+  },
+  {
+    "name": "kana_twice_after_space",
+    "description": "After Space: the Kana key pressed twice turns the segment chosen, hiragana then katakana. Live conversion on and off.",
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "config": {"keymap": "MACOS"},
+    "steps": [
+      {"type": "kyouhatamasinn"},
+      {"key": "Space"},
+      {"check": {"marked": "今日は他マシン"}, "label": "converted"},
+      {"kana_twice": 1},
+      {"check": {"marked": "きょうは他マシン"}, "label": "1st: the segment chosen in hiragana"},
+      {"kana_twice": 1},
+      {"check": {"marked": "キョウハ他マシン"}, "label": "2nd: katakana"}
+    ]
   }
 ]

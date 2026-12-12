@@ -54,6 +54,7 @@
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "base/clock.h"
+#include "base/strings/unicode.h"
 #include "base/util.h"
 #include "composer/composer.h"
 #include "composer/english_input_exceptions.h"
@@ -1449,6 +1450,12 @@ void Session::EnsureIMEIsOn() {
 }
 
 bool Session::SendCommand(commands::Command* command) {
+  // The Kana key pressed twice acts as a key: the path of Ctrl+J and Ctrl+K.
+  if (command->input().has_command() &&
+      command->input().command().type() ==
+          commands::SessionCommand::TOGGLE_HIRAGANA_KATAKANA) {
+    return SendKeyInternal(command, /*toggle_hiragana_katakana=*/true);
+  }
   settled_zenz_check_output_.reset();
   zenz_dropped_shown_ = std::exchange(zenz_dropped_shown_next_, std::nullopt);
   NoteZenzInputField(command->input());
@@ -1892,6 +1899,11 @@ bool Session::TestSendKey(commands::Command* command) {
 }
 
 bool Session::SendKey(commands::Command* command) {
+  return SendKeyInternal(command, /*toggle_hiragana_katakana=*/false);
+}
+
+bool Session::SendKeyInternal(commands::Command* command,
+                              const bool toggle_hiragana_katakana) {
   ZenzDebugOutput("[key]");
   settled_zenz_check_output_.reset();
   zenz_dropped_shown_ = std::exchange(zenz_dropped_shown_next_, std::nullopt);
@@ -1921,9 +1933,14 @@ bool Session::SendKey(commands::Command* command) {
   HandleIndirectImeOnOff(command);
 
   bool result = false;
-  if (space_check_settled &&
+  if (space_check_settled && !toggle_hiragana_katakana &&
       ShowSettledSpaceConversionForKey(binding_key, command)) {
     result = true;
+  } else if (toggle_hiragana_katakana &&
+             context_->state() != ImeContext::COMPOSITION &&
+             context_->state() != ImeContext::CONVERSION) {
+    // Nothing is composed: there is nothing to turn.
+    result = DoNothing(command);
   } else {
     switch (context_->state()) {
       case ImeContext::DIRECT:
@@ -1935,11 +1952,13 @@ bool Session::SendKey(commands::Command* command) {
         break;
 
       case ImeContext::COMPOSITION:
-        result = SendKeyCompositionState(binding_key, command);
+        result = SendKeyCompositionState(binding_key, command,
+                                         toggle_hiragana_katakana);
         break;
 
       case ImeContext::CONVERSION:
-        result = SendKeyConversionState(binding_key, command);
+        result = SendKeyConversionState(binding_key, command,
+                                        toggle_hiragana_katakana);
         break;
 
       case ImeContext::NONE:
@@ -2703,7 +2722,11 @@ bool ChangesCharacterKind(keymap::ConversionState::Commands key_command) {
 }  // namespace
 
 bool Session::SendKeyCompositionState(const commands::KeyEvent& binding_key,
-                                      commands::Command* command) {
+                                      commands::Command* command,
+                                      const bool toggle_hiragana_katakana) {
+  if (toggle_hiragana_katakana) {
+    return ExecuteCommandSequence({HiraganaKatakanaToggleCommand()}, command);
+  }
   keymap::CommandSequence command_sequence;
   const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
   const bool has_visible_suggestion =
@@ -2723,7 +2746,8 @@ bool Session::SendKeyCompositionState(const commands::KeyEvent& binding_key,
 }
 
 bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
-                                     commands::Command* command) {
+                                     commands::Command* command,
+                                     const bool toggle_hiragana_katakana) {
   keymap::CommandSequence command_sequence;
   const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
   const bool is_prediction =
@@ -2736,7 +2760,12 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
   convert_next_opens_shown_ = false;
   bool specialized_override = false;
   bool result = false;
-  if (is_prediction) {
+  if (toggle_hiragana_katakana) {
+    // Both kana commands take the same path up to the command itself, which
+    // is chosen at the end, on the segment that path chooses.
+    command_sequence = {"DisplayAsHiragana"};
+    result = true;
+  } else if (is_prediction) {
     result = keymap->GetCommandSequencePrediction(binding_key, &command_sequence);
   } else if (zenz_visible && live_keymap_active) {
     result = keymap->GetCommandSequenceZenzLiveConversion(
@@ -2760,6 +2789,7 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
   // Other keys (including Space and Backspace), and custom multi-step macros,
   // keep their ordinary conversion semantics.
   if (live_keymap_active && !is_prediction && !specialized_override &&
+      !toggle_hiragana_katakana &&
       IsPassiveLiveSuggestionCandidateWindow(
           live_conversion_suggestion_candidate_window_)) {
     keymap::CommandSequence suggestion_sequence;
@@ -3043,6 +3073,9 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
     }
   }
 
+  if (toggle_hiragana_katakana) {
+    command_sequence = {HiraganaKatakanaToggleCommand()};
+  }
   const bool executed = ExecuteCommandSequence(command_sequence, command);
   convert_next_opens_shown_ =
       conversion_from_live_ && command_sequence.size() == 1 &&
@@ -3050,6 +3083,57 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
       context_->state() == ImeContext::CONVERSION &&
       !context_->converter().IsCandidateListVisible();
   return executed;
+}
+
+namespace {
+
+// Hiragana, with no katakana or kanji: letters, digits and symbols go with
+// either kana.  ー and ・ are in the katakana block but used in both.
+bool IsHiraganaTarget(absl::string_view text) {
+  bool has_hiragana = false;
+  for (const char32_t c : Utf8AsChars32(text)) {
+    if (c == 0x30FC || c == 0x30FB) {
+      continue;
+    }
+    switch (Util::GetScriptType(c)) {
+      case Util::HIRAGANA:
+        has_hiragana = true;
+        break;
+      case Util::KATAKANA:
+      case Util::KANJI:
+        return false;
+      default:
+        break;
+    }
+  }
+  return has_hiragana;
+}
+
+}  // namespace
+
+std::string Session::HiraganaKatakanaToggleCommand() const {
+  commands::Preedit preedit;
+  if (context_->state() == ImeContext::CONVERSION) {
+    commands::Output output;
+    context_->converter().FillOutput(context_->composer(), &output);
+    preedit = output.preedit();
+  } else {
+    context_->converter().FillPreedit(context_->composer(), &preedit);
+  }
+  std::string target;
+  for (const commands::Preedit::Segment& segment : preedit.segment()) {
+    if (segment.annotation() == commands::Preedit::Segment::HIGHLIGHT) {
+      target = segment.value();
+      break;
+    }
+  }
+  if (target.empty()) {
+    for (const commands::Preedit::Segment& segment : preedit.segment()) {
+      target += segment.value();
+    }
+  }
+  return IsHiraganaTarget(target) ? "DisplayAsFullKatakana"
+                                  : "DisplayAsHiragana";
 }
 
 bool Session::KeepsShownForConvertNext(

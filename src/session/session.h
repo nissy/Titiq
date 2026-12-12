@@ -1011,14 +1011,25 @@ class Session {
   bool ExecuteCommandName(const std::string& command_name,
                           mozc::commands::Command* command);
 
+  // SendKey, or the Kana key pressed twice (TOGGLE_HIRAGANA_KATAKANA) with
+  // toggle_hiragana_katakana: the path of the key bound to DisplayAsHiragana
+  // or DisplayAsFullKatakana, whatever the keys are bound to.
+  bool SendKeyInternal(commands::Command* command,
+                       bool toggle_hiragana_katakana);
   bool SendKeyDirectInputState(const commands::KeyEvent& binding_key,
                                commands::Command* command);
   bool SendKeyPrecompositionState(const commands::KeyEvent& binding_key,
                                   commands::Command* command);
   bool SendKeyCompositionState(const commands::KeyEvent& binding_key,
-                               commands::Command* command);
+                               commands::Command* command,
+                               bool toggle_hiragana_katakana);
   bool SendKeyConversionState(const commands::KeyEvent& binding_key,
-                              commands::Command* command);
+                              commands::Command* command,
+                              bool toggle_hiragana_katakana);
+  // The command of the Kana key pressed twice, for the target shown now (the
+  // segment chosen; while composing, the whole text): DisplayAsFullKatakana
+  // when it is hiragana, DisplayAsHiragana otherwise.
+  std::string HiraganaKatakanaToggleCommand() const;
 
   bool MoveCursorToEndInternal(mozc::commands::Command* command,
                                bool clear_undo);

@@ -24679,4 +24679,147 @@ TEST_F(KanaAndCharacterKindTest, EscapeUnchanged) {
   EXPECT_EQ(GetComposition(command_), "");
 }
 
+// The Kana key pressed twice while composing (TOGGLE_HIRAGANA_KATAKANA):
+// Ctrl+J (DisplayAsHiragana) or Ctrl+K (DisplayAsFullKatakana) on the same
+// target, whatever the keys are bound to.  The target in hiragana turns to
+// katakana; any other (kanji, katakana, letters) to hiragana.
+//   state                       target               1st        2nd        3rd
+//   typing, live on             the last segment     たましん   タマシン   たましん
+//   typing, live off            the whole reading    katakana   hiragana   katakana
+//   after Space (a segment)     the segment chosen   きょうは   キョウハ   きょうは
+//   typing, Shift letters mixed as Ctrl+K, then as Ctrl+J
+//   nothing typed               nothing
+// Nothing is committed and no list opens; Enter commits what is shown, Esc
+// is as after Ctrl+J/K.
+class KanaDoubleTapTest : public KanaAndCharacterKindTest {
+ protected:
+  bool Toggle(Session& session) {
+    command_.Clear();
+    command_.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+    command_.mutable_input()->mutable_command()->set_type(
+        commands::SessionCommand::TOGGLE_HIRAGANA_KATAKANA);
+    return session.SendCommand(&command_);
+  }
+};
+
+TEST_F(KanaDoubleTapTest, TypingWithLiveConversionTurnsTheLastSegment) {
+  config_.set_use_live_conversion(true);
+  Session session(*engine_);
+  Start(session, "kyouhatamasinn");
+  ASSERT_EQ(GetComposition(command_), "今日は他マシン");
+  for (const absl::string_view want :
+       {"今日はたましん", "今日はタマシン", "今日はたましん", "今日はタマシン"}) {
+    SCOPED_TRACE(want);
+    ASSERT_TRUE(Toggle(session));
+    EXPECT_TRUE(command_.output().consumed());
+    EXPECT_EQ(GetComposition(command_), want);
+    EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+    EXPECT_EQ(Focused(), -1);
+    EXPECT_FALSE(command_.output().has_result());
+  }
+  ASSERT_TRUE(SendKey("Enter", &session, &command_));
+  EXPECT_EQ(command_.output().result().value(), "今日はタマシン");
+}
+
+TEST_F(KanaDoubleTapTest, TypingWithLiveConversionThenEscape) {
+  config_.set_use_live_conversion(true);
+  Session session(*engine_);
+  Start(session, "kyouhatamasinn");
+  ASSERT_TRUE(Toggle(session));
+  ASSERT_TRUE(SendKey("Escape", &session, &command_));
+  EXPECT_EQ(GetComposition(command_), "きょうはたましん");
+  EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
+}
+
+TEST_F(KanaDoubleTapTest, TypingWithoutLiveConversionTurnsTheWholeReading) {
+  config_.set_use_live_conversion(false);
+  Session session(*engine_);
+  Start(session, "kyouhatamasinn");
+  ASSERT_EQ(GetComposition(command_), "きょうはたましん");
+  for (const absl::string_view want :
+       {"キョウハタマシン", "きょうはたましん", "キョウハタマシン"}) {
+    SCOPED_TRACE(want);
+    ASSERT_TRUE(Toggle(session));
+    EXPECT_TRUE(command_.output().consumed());
+    EXPECT_EQ(GetComposition(command_), want);
+    EXPECT_FALSE(command_.output().has_result());
+  }
+  ASSERT_TRUE(SendKey("Enter", &session, &command_));
+  EXPECT_EQ(command_.output().result().value(), "キョウハタマシン");
+}
+
+TEST_F(KanaDoubleTapTest, AfterSpaceTurnsTheSegmentChosen) {
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(absl::StrCat("live=", live));
+    config_.set_use_live_conversion(live);
+    Session session(*engine_);
+    Start(session, "kyouhatamasinn");
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_EQ(GetComposition(command_), "今日は他マシン");
+    for (const absl::string_view want :
+         {"きょうは他マシン", "キョウハ他マシン", "きょうは他マシン"}) {
+      SCOPED_TRACE(want);
+      ASSERT_TRUE(Toggle(session));
+      EXPECT_EQ(GetComposition(command_), want);
+      EXPECT_FALSE(command_.output().has_result());
+    }
+    // The next segment, as Ctrl+J/K would.
+    ASSERT_TRUE(SendKey("Right", &session, &command_));
+    ASSERT_TRUE(Toggle(session));
+    EXPECT_EQ(GetComposition(command_), "きょうはたましん");
+  }
+}
+
+// Each press gives what Ctrl+K, then Ctrl+J, gives on the same text: with
+// letters typed with Shift in the kana mode too.
+TEST_F(KanaDoubleTapTest, SameAsCtrlKThenCtrlJ) {
+  struct Case {
+    bool live;
+    absl::string_view typed;
+    absl::string_view key;  // The key that gives the same.
+  };
+  for (const Case& c : std::vector<Case>{
+           {false, "kyouhatamasinn", "Ctrl k"},
+           {false, "aiAbc", "Ctrl k"},
+           {false, "tamaSinn", "Ctrl k"},
+           {true, "kyouhatamasinn", "Ctrl j"},
+           {true, "aiAbc", "Ctrl j"},
+           {true, "tamaSinn", "Ctrl j"},
+       }) {
+    SCOPED_TRACE(absl::StrCat("live=", c.live, " typed=", c.typed));
+    config_.set_use_live_conversion(c.live);
+    Session by_keys(*engine_);
+    Start(by_keys, c.typed);
+    const std::string typed_shown = GetComposition(command_);
+    ASSERT_TRUE(SendKey(c.key, &by_keys, &command_));
+    const std::string first = GetComposition(command_);
+    Session by_kana(*engine_);
+    Start(by_kana, c.typed);
+    ASSERT_TRUE(Toggle(by_kana));
+    EXPECT_EQ(GetComposition(command_), first) << "shown: " << typed_shown;
+  }
+  // Shift letters, live conversion off: katakana, then hiragana.
+  config_.set_use_live_conversion(false);
+  Session by_keys(*engine_);
+  Start(by_keys, "aiAbc");
+  ASSERT_TRUE(SendKey("Ctrl k", &by_keys, &command_));
+  ASSERT_TRUE(SendKey("Ctrl j", &by_keys, &command_));
+  const std::string second = GetComposition(command_);
+  Session by_kana(*engine_);
+  Start(by_kana, "aiAbc");
+  ASSERT_TRUE(Toggle(by_kana));
+  ASSERT_TRUE(Toggle(by_kana));
+  EXPECT_EQ(GetComposition(command_), second);
+}
+
+TEST_F(KanaDoubleTapTest, NothingTyped) {
+  Session session(*engine_);
+  session.SetConfig(config_);
+  InitSessionToPrecomposition(&session);
+  ASSERT_TRUE(Toggle(session));
+  EXPECT_FALSE(command_.output().has_preedit());
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+}
+
 }  // namespace mozc::session

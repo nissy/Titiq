@@ -964,5 +964,62 @@
       {"capture": "reading_kana_on_first_page"},
       {"key": "Escape", "repeat": 2}
     ]
+  },
+  {
+    "name": "kana_twice_while_typing_live",
+    "description": "Live conversion, typing: the Kana key pressed twice turns the last segment to hiragana, then katakana. Four quick presses turn twice. Enter commits what is shown.",
+    "config": {"live_conversion": true},
+    "steps": [
+      {"type": "kyouhatamasinn"},
+      {"check": {"marked": "今日は他マシン"}, "label": "typed"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "今日はたましん", "text": "今日はたましん"}, "label": "1st: hiragana, nothing committed"},
+      {"capture": "kana_twice_live_hiragana"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "今日はタマシン"}, "label": "2nd: katakana"},
+      {"capture": "kana_twice_live_katakana"},
+      {"key": "Enter"},
+      {"check": {"text": "今日はタマシン", "marked": ""}, "label": "Enter commits it"},
+      {"type": "kyouhatamasinn"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "今日はタマシン"}, "label": "four quick presses: two turns"},
+      {"key": "Escape", "repeat": 3}
+    ]
+  },
+  {
+    "name": "kana_twice_while_typing_without_live",
+    "description": "Without live conversion, typing: the Kana key pressed twice turns the whole reading to katakana, then back to hiragana.",
+    "config": {"live_conversion": false},
+    "steps": [
+      {"type": "kyouhatamasinn"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "キョウハタマシン", "text": "キョウハタマシン"}, "label": "1st: katakana"},
+      {"capture": "kana_twice_no_live_katakana"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "きょうはたましん"}, "label": "2nd: hiragana"},
+      {"key": "Enter"},
+      {"check": {"text": "きょうはたましん", "marked": ""}, "label": "Enter commits it"}
+    ]
+  },
+  {
+    "name": "kana_twice_after_space",
+    "description": "After Space: the Kana key pressed twice turns the segment chosen to hiragana.",
+    "config": {"live_conversion": true},
+    "steps": [
+      {"type": "kyouhatamasinn"},
+      {"key": "Space"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "きょうは他マシン"}, "label": "the segment chosen in hiragana"},
+      {"capture": "kana_twice_after_space"},
+      {"key": "Escape", "repeat": 3}
+    ]
   }
 ]
