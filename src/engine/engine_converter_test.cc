@@ -1096,6 +1096,7 @@ TEST_F(EngineConverterTest, PinEligibilityRejectsMetaAndCommandCandidates) {
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
   ASSERT_TRUE(converter.Convert(*composer_));
   ASSERT_TRUE(IsCandidateListVisible(converter));
+  EXPECT_TRUE(converter.CanResumeLiveEditing());
   EXPECT_TRUE(converter.CanPinCandidate(0, "こうしょう", "交渉"));
   EXPECT_TRUE(converter.CanPinCandidate(1, "こうしょう", "考証"));
   EXPECT_FALSE(converter.CanPinCandidate(2, "こうしょう", "設定変更"));
@@ -4219,6 +4220,7 @@ TEST_F(EngineConverterTest, CommandCandidateWithCommitCommands) {
     EXPECT_CALL(*mock_converter, StartConversion(_, _))
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
     converter.Convert(*composer_);
+    EXPECT_FALSE(converter.CanResumeLiveEditing());
 
     size_t committed_size = 0;
     converter.CommitFirstSegment(*composer_, Context::default_instance(),
@@ -4416,6 +4418,7 @@ TEST_F(EngineConverterTest, ExecuteLiveCommandCandidates) {
       composer_->Reset();
       composer_->InsertCharacterPreedit(kChars_Aiueo);
       ASSERT_TRUE(converter.Convert(*composer_));
+      EXPECT_FALSE(converter.CanResumeLiveEditing());
       commands::Output output;
       converter.FillOutput(*composer_, &output);
       EXPECT_FALSE(output.has_config());
@@ -5106,6 +5109,64 @@ TEST_F(EngineConverterTest, FocusRightAfterMultiSegmentCandidateSelection) {
   EXPECT_CALL(*mock_converter, ResizeSegment(_, _, 2, -1))
       .WillOnce(Return(true));
   converter.SegmentWidthShrink(*composer_);
+}
+
+TEST_F(EngineConverterTest, KeepResizeFocusAfterRestoringMultiSegmentChoice) {
+  config_->set_use_live_conversion(true);
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  Segments initial;
+  AddSegmentWithSingleCandidate(&initial, "わたしの", "私の");
+  auto* joined = initial.mutable_conversion_segment(0)->add_candidate();
+  joined->key = joined->content_key = "わたしのなまえは";
+  joined->value = joined->content_value = "私の名前は";
+  joined->converted_segment_count = 2;
+  AddSegmentWithSingleCandidate(&initial, "なまえは", "名前は");
+  AddSegmentWithSingleCandidate(&initial, "なかのです", "中野です");
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(initial), Return(true)));
+  composer_->InsertCharacterPreedit("わたしのなまえはなかのです");
+  ASSERT_TRUE(converter.Convert(*composer_));
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
+      .WillOnce(Return(true));
+  converter.CandidateNext(*composer_);
+  EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 1))
+      .WillOnce([](Segments* segments, size_t index, int id) {
+        Segment* segment = segments->mutable_conversion_segment(index);
+        segment->move_candidate(id, 0);
+        segment->set_segment_type(Segment::FIXED_VALUE);
+        return true;
+      });
+  converter.SegmentFocusRight();
+  ASSERT_EQ(GetSegmentIndex(converter), 2);
+
+  // Shrinking なかのです creates a fourth segment. Restoring the earlier
+  // choice joins the first two, shifting なかので from index 2 to index 1.
+  Segments shrunk;
+  AddSegmentWithSingleCandidate(&shrunk, "わたしの", "私の");
+  AddSegmentWithSingleCandidate(&shrunk, "なまえは", "名前は");
+  AddSegmentWithSingleCandidate(&shrunk, "なかので", "中野で");
+  AddSegmentWithSingleCandidate(&shrunk, "す", "す");
+  EXPECT_CALL(*mock_converter, ResizeSegment(_, _, 2, -1))
+      .WillOnce(DoAll(SetArgPointee<0>(shrunk), Return(true)));
+  Segments restored;
+  AddSegmentWithSingleCandidate(&restored, "わたしのなまえは", "わたしのなまえは");
+  AddSegmentWithSingleCandidate(&restored, "なかので", "中野で");
+  AddSegmentWithSingleCandidate(&restored, "す", "す");
+  EXPECT_CALL(*mock_converter,
+              ResizeSegments(_, _, 0, ::testing::ElementsAre(8, 4, 1)))
+      .WillOnce(DoAll(SetArgPointee<0>(restored), Return(true)));
+  converter.SegmentWidthShrink(*composer_);
+
+  commands::Output output;
+  converter.FillOutput(*composer_, &output);
+  ASSERT_EQ(output.preedit().segment_size(), 3);
+  EXPECT_EQ(output.preedit().segment(0).value(), "私の名前は");
+  EXPECT_EQ(output.preedit().segment(1).key(), "なかので");
+  EXPECT_EQ(output.preedit().segment(1).annotation(),
+            commands::Preedit::Segment::HIGHLIGHT);
+  EXPECT_EQ(output.preedit().segment(2).key(), "す");
+  EXPECT_EQ(GetSegmentIndex(converter), 1);
 }
 
 TEST_F(EngineConverterTest, FocusLeftAfterMultiSegmentCandidateSelection) {

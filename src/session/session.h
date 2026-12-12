@@ -321,11 +321,9 @@ class Session {
   // that was intentionally held across unresolved trailing Roman input.
   bool composition_holds_passive_suggestion_ = false;
 
-  // True while the current CONVERSION state was started by live conversion.
-  // In this mode, ordinary character input should keep editing the underlying
-  // composition instead of committing the conversion.
+  // True while typing, false once the user works on the conversion itself
+  // (choosing a candidate, moving among segments, changing the script).
   bool live_conversion_active_ = false;
-
 
   // Passive suggestion window currently associated with live conversion output.
   // Zenz callbacks and other re-outputs of live conversion do not regenerate
@@ -792,7 +790,7 @@ class Session {
   // composition), consuming the command.
   bool OutputShownLiveConversion(mozc::commands::Command* command);
   void ClearLiveConversionState();
-  void CancelLiveConversionForEditing();
+  void CancelLiveConversionForEditing(bool keep_choices = true);
   // Starts prediction candidate selection from a live-conversion-backed
   // CONVERSION state.  Other conversion keys keep following their existing
   // keymap-defined conversion path, while Tab-style prediction keys focus
@@ -1006,6 +1004,7 @@ class Session {
                               bool toggle_hiragana_katakana);
   // Plain Backspace on a conversion: cuts the last character of the reading.
   bool BackspaceInConversion(commands::Command* command);
+  bool CanContinueConversion(const commands::Input& input) const;
   // With live conversion: the conversion shown becomes the live text, to be
   // edited on as while typing (Backspace, letters): the words shown stay.
   void TakeConversionAsLiveText();
@@ -1043,7 +1042,8 @@ class Session {
   // return true if the current composition should be committed directly
   // after typing the configured punctuation/symbol key.
   bool CanDirectCommitAfterPunctuation(
-      const mozc::commands::KeyEvent& key_event) const;
+      const mozc::commands::KeyEvent& key_event,
+      const composer::Composer& composer) const;
 
   // Handles KeyEvent::activated to support indirect IME on/off.
   bool HandleIndirectImeOnOff(mozc::commands::Command* command);

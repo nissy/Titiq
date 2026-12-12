@@ -477,23 +477,18 @@ void DrawBands(NSAttributedString *text, NSRect rect) {
                    atIndex:index
             effectiveRange:nullptr] != nil;
   };
-  [text enumerateAttribute:mozc::renderer::mac::kReadingDividerAttributeName
-                   inRange:NSMakeRange(0, text.length)
-                   options:0
-                usingBlock:^(id color, NSRange range, BOOL *) {
-                  if (![color isKindOfClass:NSColor.class] || range.location == 0) return;
-                  const CGFloat left = end(range.location) +
-                                       (banded(range.location - 1) ? kReadingFocusInset : 0);
-                  const CGFloat right =
-                      x(range.location) - (banded(range.location) ? kReadingFocusInset : 0);
-                  const CGFloat middle = (left + right) / 2;
-                  const CGFloat height = std::round(NSHeight(rect) * kReadingDividerHeight);
-                  const NSRect mark = NSMakeRect(
-                      std::round(NSMinX(rect) + middle - kReadingDividerWidth / 2),
-                      std::round(NSMidY(rect) - height / 2), kReadingDividerWidth, height);
-                  [(NSColor *)color setFill];
-                  NSRectFillUsingOperation(mark, NSCompositingOperationSourceOver);
-                }];
+  mozc::renderer::mac::EnumerateReadingDividers(text, ^(id color, NSUInteger offset) {
+    if (![color isKindOfClass:NSColor.class]) return;
+    const CGFloat left = end(offset) + (banded(offset - 1) ? kReadingFocusInset : 0);
+    const CGFloat right = x(offset) - (banded(offset) ? kReadingFocusInset : 0);
+    const CGFloat middle = (left + right) / 2;
+    const CGFloat height = std::round(NSHeight(rect) * kReadingDividerHeight);
+    const NSRect mark = NSMakeRect(
+        std::round(NSMinX(rect) + middle - kReadingDividerWidth / 2),
+        std::round(NSMidY(rect) - height / 2), kReadingDividerWidth, height);
+    [(NSColor *)color setFill];
+    NSRectFillUsingOperation(mark, NSCompositingOperationSourceOver);
+  });
 }
 
 // A rounded rectangle whose |join| edge (1 bottom, 2 top) is square. With

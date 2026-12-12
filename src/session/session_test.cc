@@ -15059,6 +15059,98 @@ TEST_F(SessionTest, TestSendKeyCancelKeyIsReadOnlyUntilSendKey) {
   EXPECT_FALSE(command.output().consumed());
 }
 
+// A choice is learned once at commit, including when another segment was
+// corrected on screen. Punctuation keeps its own learning rollback window.
+TEST_F(SessionTest, LiveChoiceLearningAtDirectCommit) {
+  struct Case {
+    bool corrected;
+    bool punctuation;
+    const char* value;
+  };
+  for (const Case& c : {Case{false, true, "阿。"}, Case{true, true, "阿伊。"},
+                        Case{true, false, "阿伊"}}) {
+    SCOPED_TRACE(c.value);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    InitSessionToPrecomposition(&session);
+    SessionTestPeer peer(session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_live_conversion(true);
+    config.set_live_conversion_min_key_length(1);
+    config.set_use_zenz_live_correction(false);
+    config.set_use_auto_conversion(false);
+    config.set_use_direct_commit(true);
+    config.set_direct_commit_key(config::Config::DIRECT_COMMIT_KUTEN);
+    session.SetConfig(config);
+
+    Segments text;
+    Segment* first = text.add_segment();
+    first->set_key("あ");
+    AddCandidate("あ", "亜", first);
+    AddCandidate("あ", "阿", first);
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(text), Return(true)));
+    EXPECT_CALL(*converter, FocusSegmentValue(_, 0, 1)).WillOnce(Return(true));
+    commands::Command command;
+    InsertCharacterString("あ", "a", &session, &command);
+    ASSERT_TRUE(SendKey("Space", &session, &command));
+    ASSERT_TRUE(SendKey("Space", &session, &command));
+    ASSERT_EQ(GetComposition(command), "阿");
+    ASSERT_TRUE(session.context().converter().HasLiveChoices());
+    if (c.corrected) {
+      Segment* second = text.add_segment();
+      second->set_key("い");
+      AddCandidate("い", "居", second);
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillOnce(DoAll(SetArgPointee<1>(text), Return(true)));
+      InsertCharacterString("い", "i", &session, &command);
+      ASSERT_EQ(GetComposition(command), "阿居");
+      peer.zenz_live_visible_generation_() = 1;
+      peer.zenz_live_key_() = "あい";
+      peer.zenz_live_mozc_value_() = "阿居";
+      peer.zenz_live_value_() = "阿伊";
+      ASSERT_TRUE(peer.HasVisibleZenzLiveCorrection());
+      second->mutable_candidate(0)->value = "伊";
+      EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+          .WillOnce(DoAll(SetArgPointee<2>(text),
+                          SetArgPointee<3>(SurfacePrefixOutcome::kApplied),
+                          Return(true)));
+      EXPECT_CALL(*converter, CommitSegmentValue(_, 1, 0))
+          .WillOnce(Return(true));
+    }
+    EXPECT_CALL(*converter, CommitSegmentValue(_, 0, c.corrected ? 0 : 1))
+        .WillOnce(Return(true));
+    EXPECT_CALL(*converter, FinishConversion(_, _))
+        .WillOnce([&](const ConversionRequest& request, Segments* segments) {
+          EXPECT_EQ(request.key(), c.corrected ? "あい" : "あ");
+          if (c.corrected) {
+            ASSERT_EQ(segments->conversion_segments_size(), 2);
+            const auto& chosen = segments->conversion_segment(0).candidate(0);
+            EXPECT_EQ(chosen.value, "阿");
+            EXPECT_NE(chosen.attributes & converter::Attribute::RERANKED, 0);
+            EXPECT_EQ(chosen.attributes & converter::Attribute::NO_LEARNING, 0);
+            const auto& fix = segments->conversion_segment(1).candidate(0);
+            EXPECT_EQ(fix.value, "伊");
+            EXPECT_NE(fix.attributes & converter::Attribute::NO_LEARNING, 0);
+          }
+        });
+    if (c.punctuation) {
+      InsertCharacterString("。", ".", &session, &command);
+    } else {
+      ASSERT_TRUE(SendKey("Enter", &session, &command));
+    }
+    EXPECT_RESULT(c.value, command);
+    EXPECT_FALSE(command.output().has_preedit());
+    EXPECT_EQ(peer.pending_direct_commit_learning_().pending, c.punctuation);
+    if (c.punctuation) {
+      EXPECT_EQ(peer.pending_direct_commit_learning_().value,
+                c.corrected ? "阿伊" : "阿");
+    }
+  }
+}
+
 TEST_F(SessionTest, PendingDirectCommitLearningIsDiscardedByCancelKeyEchoBack) {
   config::Config config;
   config.set_session_keymap(config::Config::MSIME);
@@ -24847,6 +24939,315 @@ TEST_F(FirstConvertKeyTest, Typing) {
   }
 }
 
+// State × key: after opening the list or choosing another conversion of
+// きょうは, typing the first い already distinguishes the two modes.
+//   live   Space    first i                   second i       Enter
+//   on     once     keep 今日は uncommitted   keep typing    commit all
+//   on     twice    keep きょうは uncommitted keep typing    commit all
+//   off    either   commit the chosen word    compose いい   commit いい
+TEST_F(FirstConvertKeyTest, TypingAfterConversionByState) {
+  // Each row starts with the same candidates, independent of earlier commits.
+  config_.set_history_learning_level(config::Config::READ_ONLY);
+  for (const auto keymap : kKeymaps) {
+    keymap_ = keymap;
+    for (const bool live : {true, false}) {
+      config_.set_use_live_conversion(live);
+      for (const int spaces : {1, 2}) {
+        SCOPED_TRACE(absl::StrCat("keymap=", keymap, " live=", live,
+                                  " spaces=", spaces));
+        Session session(*engine_);
+        Start(session, "kyouha");
+        for (int i = 0; i < spaces; ++i) {
+          ASSERT_TRUE(SendKey("Space", &session, &command_));
+          ASSERT_FALSE(command_.output().has_result());
+        }
+        const std::string chosen = spaces == 1 ? "今日は" : "きょうは";
+        ASSERT_EQ(GetComposition(command_), chosen);
+
+        ASSERT_TRUE(SendKey("i", &session, &command_));
+        if (live) {
+          EXPECT_FALSE(command_.output().has_result());
+          EXPECT_TRUE(absl::StartsWith(GetComposition(command_), chosen));
+        } else {
+          EXPECT_EQ(command_.output().result().value(), chosen);
+          EXPECT_EQ(GetComposition(command_), "い");
+        }
+        EXPECT_EQ(session.context().composer().GetQueryForConversion(),
+                  live ? "きょうはい" : "い");
+
+        ASSERT_TRUE(SendKey("i", &session, &command_));
+        EXPECT_FALSE(command_.output().has_result());
+        EXPECT_EQ(session.context().composer().GetQueryForConversion(),
+                  live ? "きょうはいい" : "いい");
+        const std::string shown = GetComposition(command_);
+        if (live) {
+          EXPECT_TRUE(absl::StartsWith(shown, chosen));
+          EXPECT_GT(shown.size(), chosen.size());
+        } else {
+          EXPECT_EQ(shown, "いい");
+        }
+        ASSERT_TRUE(SendKey("Enter", &session, &command_));
+        EXPECT_EQ(command_.output().result().value(), shown);
+        EXPECT_FALSE(command_.output().has_preedit());
+      }
+    }
+  }
+}
+
+// After typing on, the original choice can still be edited as a segment.
+TEST_F(FirstConvertKeyTest, EarlierChoiceRemainsEditableAfterTyping) {
+  config_.set_use_live_conversion(true);
+  Session session(*engine_);
+  Start(session, "kyouha");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_EQ(GetComposition(command_), "きょうは");
+  InsertCharacterChars("ii", &session, &command_);
+  const std::string shown = GetComposition(command_);
+  ASSERT_TRUE(absl::StartsWith(shown, "きょうは"));
+  const std::string suffix = shown.substr(std::string("きょうは").size());
+  ASSERT_FALSE(suffix.empty());
+
+  ASSERT_TRUE(SendKey("End", &session, &command_));
+  EXPECT_EQ(Highlighted(), suffix);
+  ASSERT_TRUE(SendKey("Left", &session, &command_));
+  EXPECT_EQ(Highlighted(), "きょうは");
+  ASSERT_TRUE(SendKey("F7", &session, &command_));
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_EQ(GetComposition(command_), "キョウハ" + suffix);
+  ASSERT_TRUE(SendKey("Enter", &session, &command_));
+  EXPECT_EQ(command_.output().result().value(), "キョウハ" + suffix);
+}
+
+// An explicit conversion ends a syllable. A live preview alone still lets
+// the next vowel or y combine with the unfinished n.
+TEST_F(FirstConvertKeyTest, TrailingNWhenTypingAfterConversion) {
+  config_.set_use_live_conversion(true);
+  struct Case {
+    absl::string_view raw;
+    int spaces;
+    absl::string_view tail;
+    absl::string_view reading;
+  };
+  const Case cases[] = {
+      {"nihon", 0, "a", "にほな"},   {"nihon", 0, "ya", "にほにゃ"},
+      {"nihon", 1, "no", "にほんの"}, {"nihon", 2, "no", "にほんの"},
+      {"nihon", 2, "ya", "にほんや"}, {"nihon", 2, "a", "にほんあ"},
+      {"n", 0, "a", "な"},           {"n", 1, "a", "んあ"},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(absl::StrCat(c.raw, " spaces=", c.spaces, " + ", c.tail));
+    Session session(*engine_);
+    Start(session, c.raw);
+    for (int i = 0; i < c.spaces; ++i) {
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+    }
+    for (const char key : c.tail) {
+      ASSERT_TRUE(SendKey(std::string(1, key), &session, &command_));
+      EXPECT_FALSE(command_.output().has_result());
+      if (c.spaces == 2) {
+        EXPECT_TRUE(absl::StartsWith(GetComposition(command_), "にほん"));
+      }
+    }
+    EXPECT_EQ(session.context().composer().GetQueryForConversion(), c.reading);
+    EXPECT_EQ(session.context().composer().GetRawString(),
+              absl::StrCat(c.raw, c.tail));
+  }
+}
+
+TEST_F(FirstConvertKeyTest, FullCompositionKeepsNextKeystroke) {
+  config_.set_use_live_conversion(true);
+  Session session(*engine_);
+  Start(session, "kyouha");
+  SessionTestPeer(session).context_()->mutable_composer()->set_max_length(4);
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_EQ(GetComposition(command_), "きょうは");
+  ASSERT_TRUE(SendKey("i", &session, &command_));
+  EXPECT_EQ(command_.output().result().value(), "きょうは");
+  EXPECT_EQ(GetComposition(command_), "い");
+}
+
+// Adding は normally joins 今日 and は. A chosen きょう stays its own
+// segment, even below the length at which live conversion normally starts.
+TEST_F(FirstConvertKeyTest, KeepChoiceAcrossNewSegmentBoundary) {
+  config_.set_use_live_conversion(true);
+  for (const int minimum : {2, 20}) {
+    SCOPED_TRACE(minimum);
+    config_.set_live_conversion_min_key_length(minimum);
+    Session session(*engine_);
+    Start(session, "kyou");
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_EQ(GetComposition(command_), "きょう");
+    for (const auto tail : {"ha", "ii"}) {
+      InsertCharacterChars(tail, &session, &command_);
+      EXPECT_FALSE(command_.output().has_result());
+      ASSERT_GE(command_.output().preedit().segment_size(), 2);
+      EXPECT_EQ(command_.output().preedit().segment(0).value(), "きょう");
+    }
+    EXPECT_EQ(session.context().composer().GetQueryForConversion(),
+              "きょうはいい");
+  }
+}
+
+TEST_F(FirstConvertKeyTest, KeepBothChoicesWhileTyping) {
+  config_.set_use_live_conversion(true);
+  Session session(*engine_);
+  Start(session, "kyouhaiitenki");
+  for (const auto key : {"Space", "Space", "Right", "Space"}) {
+    ASSERT_TRUE(SendKey(key, &session, &command_));
+  }
+  ASSERT_EQ(GetComposition(command_), "きょうは良い天気");
+  for (const auto key : {"d", "e", "s", "u"}) {
+    ASSERT_TRUE(SendKey(key, &session, &command_));
+    EXPECT_FALSE(command_.output().has_result());
+  }
+  EXPECT_TRUE(absl::StartsWith(GetComposition(command_), "きょうは良い"));
+  EXPECT_EQ(session.context().composer().GetQueryForConversion(),
+            "きょうはいいてんきです");
+}
+
+// Resizing fixes the reading span, not the spelling. The rest of the text
+// can still be segmented and converted as more letters arrive.
+TEST_F(FirstConvertKeyTest, KeepResizedSegmentWhenTyping) {
+  config_.set_use_live_conversion(true);
+  struct Case {
+    std::vector<absl::string_view> keys;
+    absl::string_view resized;
+    int index;
+  };
+  const Case cases[] = {
+      {{"Shift Left"}, "きょう", 0},
+      {{"Shift Right"}, "きょうはい", 0},
+      {{"Shift Right", "Shift Right", "Shift Left"}, "きょうはい", 0},
+      {{"Space", "Right", "Shift Left"}, "いいてん", 1},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(absl::StrJoin(c.keys, ", "));
+    Session session(*engine_);
+    Start(session, "kyouhaiitenki");
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    for (const auto key : c.keys) {
+      ASSERT_TRUE(SendKey(key, &session, &command_));
+    }
+    const auto check = [&] {
+      const auto& preedit = command_.output().preedit();
+      ASSERT_GT(preedit.segment_size(), c.index + 1);
+      EXPECT_EQ(preedit.segment(c.index).key(), c.resized);
+      if (c.index == 1) {
+        EXPECT_EQ(preedit.segment(0).key(), "きょうは");
+        EXPECT_EQ(preedit.segment(0).value(), "きょうは");
+      }
+    };
+    check();
+    for (const auto key : {"d", "e", "s", "u"}) {
+      SCOPED_TRACE(key);
+      ASSERT_TRUE(SendKey(key, &session, &command_));
+      EXPECT_FALSE(command_.output().has_result());
+      check();
+    }
+    EXPECT_EQ(session.context().composer().GetQueryForConversion(),
+              "きょうはいいてんきです");
+  }
+}
+
+TEST_F(FirstConvertKeyTest, ResizeAgainAndChooseAfterTyping) {
+  config_.set_use_live_conversion(true);
+  Session session(*engine_);
+  Start(session, "kyouhaiitenki");
+  for (const auto key : {"Space", "Shift Right", "d", "e"}) {
+    ASSERT_TRUE(SendKey(key, &session, &command_));
+    ASSERT_FALSE(command_.output().has_result());
+  }
+  ASSERT_GT(command_.output().preedit().segment_size(), 1);
+  ASSERT_EQ(command_.output().preedit().segment(0).key(), "きょうはい");
+  // Shorten the same segment and select a spelling for its new reading.
+  for (const auto key : {"Space", "Shift Left", "Shift Left", "Space"}) {
+    ASSERT_TRUE(SendKey(key, &session, &command_));
+  }
+  const std::string chosen = FocusedValue();
+  ASSERT_FALSE(chosen.empty());
+  InsertCharacterChars("su", &session, &command_);
+  ASSERT_GT(command_.output().preedit().segment_size(), 1);
+  EXPECT_EQ(command_.output().preedit().segment(0).key(), "きょう");
+  EXPECT_EQ(command_.output().preedit().segment(0).value(), chosen);
+  EXPECT_EQ(session.context().composer().GetQueryForConversion(),
+            "きょうはいいてんきです");
+}
+
+TEST_F(FirstConvertKeyTest, EditingInsideResizedSegmentReleasesBoundary) {
+  config_.set_use_live_conversion(true);
+  Session session(*engine_);
+  Start(session, "kyouha");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_TRUE(SendKey("Shift Left", &session, &command_));
+  ASSERT_EQ(command_.output().preedit().segment_size(), 2);
+  ASSERT_EQ(command_.output().preedit().segment(0).key(), "きょう");
+  // Deleting only は leaves the resized segment intact.
+  ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+  InsertCharacterChars("ha", &session, &command_);
+  ASSERT_EQ(command_.output().preedit().segment_size(), 2);
+  ASSERT_EQ(command_.output().preedit().segment(0).key(), "きょう");
+  // Delete into きょう, then retype the same reading.
+  ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+  ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+  ASSERT_EQ(session.context().composer().GetQueryForConversion(), "きょ");
+  InsertCharacterChars("uha", &session, &command_);
+  ASSERT_EQ(command_.output().preedit().segment_size(), 1);
+  EXPECT_EQ(command_.output().preedit().segment(0).key(), "きょうは");
+}
+
+TEST_F(FirstConvertKeyTest, TypingAfterResizeWithoutLiveCommitsConversion) {
+  config_.set_use_live_conversion(false);
+  Session session(*engine_);
+  Start(session, "kyouhaiitenki");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_TRUE(SendKey("Shift Left", &session, &command_));
+  ASSERT_GT(command_.output().preedit().segment_size(), 1);
+  ASSERT_EQ(command_.output().preedit().segment(0).key(), "きょう");
+  const std::string shown = GetComposition(command_);
+  ASSERT_TRUE(SendKey("d", &session, &command_));
+  EXPECT_EQ(command_.output().result().value(), shown);
+  EXPECT_EQ(session.context().composer().GetQueryForConversion(), "d");
+}
+
+TEST_F(FirstConvertKeyTest, EditingChosenReadingDropsChoice) {
+  config_.set_use_live_conversion(true);
+  Session session(*engine_);
+  Start(session, "kyouha");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_EQ(GetComposition(command_), "きょうは");
+  for (const auto key : {"i", "Backspace", "Backspace"}) {
+    ASSERT_TRUE(SendKey(key, &session, &command_));
+    EXPECT_FALSE(command_.output().has_result());
+  }
+  ASSERT_EQ(session.context().composer().GetQueryForConversion(), "きょう");
+  InsertCharacterChars("ha", &session, &command_);
+  EXPECT_EQ(GetComposition(command_), "今日は");
+}
+
+TEST_F(FirstConvertKeyTest, KeepChoiceWhenTypingAfterUndo) {
+  config_.set_use_live_conversion(true);
+  Session session(*engine_);
+  Start(session, "kyouha");
+  commands::Capability capability;
+  capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+  session.set_client_capability(capability);
+  for (const auto key : {"Space", "Space", "Enter"}) {
+    ASSERT_TRUE(SendKey(key, &session, &command_));
+  }
+  ASSERT_EQ(command_.output().result().value(), "きょうは");
+  command_.Clear();
+  ASSERT_TRUE(session.Undo(&command_));
+  ASSERT_EQ(GetComposition(command_), "きょうは");
+  ASSERT_TRUE(SendKey("i", &session, &command_));
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_TRUE(absl::StartsWith(GetComposition(command_), "きょうは"));
+  EXPECT_EQ(session.context().composer().GetQueryForConversion(), "きょうはい");
+}
+
 // Row 2: a segment moved to, resized, or left by the first segment's
 // commit is converted already: the key goes on in its list at once.
 TEST_F(FirstConvertKeyTest, SegmentMovedResizedOrLeft) {
@@ -25333,6 +25734,23 @@ TEST_F(FirstConvertKeyTest, Reconversion) {
     ASSERT_EQ(Focused(), 0);
     ExpectMoves(session, "Space");
   }
+}
+
+TEST_F(FirstConvertKeyTest, MiddleDotReplacesPendingZAfterChoice) {
+  config_.set_use_live_conversion(true);
+  config_.set_use_auto_conversion(false);
+  config_.set_use_direct_commit(true);
+  config_.set_direct_commit_key(config::Config::DIRECT_COMMIT_MIDDLE_DOT);
+  Session session(*engine_);
+  Start(session, "kyouha");
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_TRUE(SendKey("Space", &session, &command_));
+  ASSERT_EQ(GetComposition(command_), "きょうは");
+  ASSERT_TRUE(SendKey("z", &session, &command_));
+  ASSERT_FALSE(command_.output().has_result());
+  ASSERT_TRUE(SendKey("/", &session, &command_));
+  EXPECT_EQ(command_.output().result().value(), "きょうは・");
+  EXPECT_FALSE(command_.output().has_preedit());
 }
 
 }  // namespace mozc::session

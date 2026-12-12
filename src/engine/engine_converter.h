@@ -127,6 +127,10 @@ class EngineConverter : public EngineConverterInterface {
 
   // Clears conversion segments, but keep the context.
   void Cancel() override;
+  bool CanResumeLiveEditing() const override;
+  void CancelForLiveEditing() override;
+  bool HasLiveChoices() const override;
+  bool HasLiveEdits() const override { return !live_edits_.empty(); }
 
   // Clears conversion segments and the context.
   void Reset() override;
@@ -317,6 +321,23 @@ class EngineConverter : public EngineConverterInterface {
       std::vector<UserDictionaryLookupResult>* results) const override;
 
  private:
+  // Offsets in the composer's reading (characters). A correction can have
+  // a different candidate.key, and a choice can span several raw segments.
+  struct LiveEdit {
+    size_t begin;
+    size_t end;
+    std::string key;
+    // Resizing a segment fixes its extent only, not its spelling.
+    std::optional<converter::Candidate> candidate;
+
+    bool Matches(absl::string_view reading) const;
+  };
+  void RememberLiveChoice();
+  void RememberLiveEdit(size_t span,
+                        std::optional<converter::Candidate> candidate);
+  void RestoreLiveEdits(const ConversionRequest& request,
+                        Segments* segments) const;
+
   bool ConvertInternal(const composer::Composer& composer,
                        const commands::Context& context,
                        const ConversionPreferences& preferences,
@@ -326,15 +347,15 @@ class EngineConverter : public EngineConverterInterface {
   bool FinishStartedConversion();
   // The reading's hiragana and katakana on the first page of the list.
   void PlaceKanaCandidates();
-  // Checks that the surface starts with `prefix`, and keeps the segments it
-  // reaches from the learning.
   // The segments of the conversion with a surface prefix list only the
   // candidates on the prefix's path: adds those of the same segments
   // converted freely (Mozc's own word first) after the prefix's candidate.
   void AddFreeCandidates(const ConversionRequest& request,
                          Segments* segments) const;
-  static bool MarkSurfacePrefixSegments(absl::string_view prefix,
-                                        Segments* segments);
+  // Check the prefix after ranking and exclude its automatic choices
+  // from learning.
+  bool MarkSurfacePrefixSegments(absl::string_view prefix,
+                                 Segments* segments) const;
   ConversionRequest MakeConversionRequest(
       const composer::Composer& composer, const commands::Context& context,
       const ConversionPreferences& preferences,
@@ -356,7 +377,7 @@ class EngineConverter : public EngineConverterInterface {
   void ResetResult();
 
   // Resets the session state variables.
-  void ResetState();
+  void ResetState(bool keep_live_edits = false);
 
   // Notifies the converter that the current segment is focused.
   void FocusSelectedCandidate();
@@ -384,6 +405,8 @@ class EngineConverter : public EngineConverterInterface {
   // c.f. CommitSuggestionInternal
   size_t GetConsumedPreeditSize(size_t index, size_t size) const;
 
+  std::optional<converter::Candidate::Command> GetSelectedCommand(
+      size_t index, size_t size) const;
   // Performs the command if the command candidate is selected.  True
   // is returned if a command is performed.
   bool MaybePerformCommandCandidate(size_t index, size_t size);
@@ -431,6 +454,7 @@ class EngineConverter : public EngineConverterInterface {
                                 size_t* consumed_key_size);
 
   void SegmentFocusInternal(size_t segment_index);
+  size_t FocusedSegmentStart() const;
   void ResizeSegmentWidth(const composer::Composer& composer, int delta);
 
   void FillConversion(commands::Preedit* preedit) const;
@@ -504,6 +528,10 @@ class EngineConverter : public EngineConverterInterface {
 
   // Selected index data of each segments for usage stats.
   std::vector<int> selected_candidate_indices_;
+
+  // Disjoint edits. Merely navigating across a segment does not make it
+  // an edit, even though SegmentFix() fixes its value.
+  std::vector<LiveEdit> live_edits_;
 
   // Indicates whether config_ will be updated by the command candidate.
   converter::Candidate::Command updated_command_;
