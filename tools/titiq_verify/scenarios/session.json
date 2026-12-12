@@ -463,6 +463,30 @@
     ]
   },
   {
+    "name": "space_after_kana_twice_typing_live_on",
+    "description": "Live conversion on: while typing, the Kana key pressed twice shows the reading in hiragana; the first Space opens the list of the reading on its first page with やまだ chosen.",
+    "config": {"keymap": "MACOS", "live_conversion": true},
+    "steps": [
+      {"type": "yamada"},
+      {"kana_twice": 1},
+      {"check": {"marked": "やまだ"}, "label": "hiragana"},
+      {"key": "Space"},
+      {"check": {"candidates_start": ["山田"], "focused": "やまだ"}, "label": "page 1, やまだ chosen"}
+    ]
+  },
+  {
+    "name": "space_after_kana_twice_typing_live_off",
+    "description": "Live conversion off: while typing, the Kana key pressed twice shows the reading in katakana; the first Space opens the list of the reading on its first page with ヤマダ chosen.",
+    "config": {"keymap": "MACOS", "live_conversion": false},
+    "steps": [
+      {"type": "yamada"},
+      {"kana_twice": 1},
+      {"check": {"marked": "ヤマダ"}, "label": "katakana"},
+      {"key": "Space"},
+      {"check": {"candidates_start": ["山田"], "focused": "ヤマダ"}, "label": "page 1, ヤマダ chosen"}
+    ]
+  },
+  {
     "name": "first_prev_key_opens_on_shown",
     "description": "Live conversion: the first Shift+Space or ↑ opens the list with the text on screen chosen, as Space and ↓ do; the next one goes up the list.",
     "config": {
