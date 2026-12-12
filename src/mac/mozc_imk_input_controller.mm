@@ -88,6 +88,10 @@ using SetOfString = std::set<std::string, std::less<>>;
 - (void)cancelDelayedSessionCommand;
 - (void)delayedInvokeSessionCommandFromTimer:(NSTimer *)timer;
 - (void)dispatchSessionCommand:(const SessionCommand *)command client:(id)sender;
+- (void)updatePresentation:(const Output *)output client:(id)sender;
+- (uint64_t)updateComposedString:(const Preedit *)preedit
+                  liveConversion:(bool)live_conversion
+                       replacing:(NSRange)replacement;
 - (void)resetWritingDirection;
 - (void)updateWritingDirectionFromAttributes:(NSDictionary *)attributes;
 @end
@@ -328,6 +332,37 @@ struct ClientText {
   NSRange range;
   NSRange selection;
   BOOL secure = NO;
+
+  // Reading the text can run application code. Recheck the same anchor
+  // (selection or marked range) even in clients that send no change event.
+  template <class IsCurrent>
+  NSString *ReadAtAnchor(id<IMKTextInput> client, const IsCurrent &current,
+                         bool marked = false, NSUInteger knownLength = 0) const {
+    if (!current()) return nil;
+    const auto stable = [&] {
+      return current() && NSEqualRanges(ReadClientRange(client, marked), selection) && current();
+    };
+    NSString *value = ReadClientText(client, range);
+    if (!stable()) return nil;
+    if (value || !knownLength || range.length <= knownLength) return value;
+
+    // A reading can exceed the client's per-read limit even when the
+    // committed spelling fitted. Reuse the length it already returned.
+    NSMutableString *parts = [NSMutableString string];
+    while (parts.length < range.length) {
+      const NSUInteger start = parts.length;
+      NSUInteger count = std::min(knownLength, range.length - start);
+      if (start + count < range.length &&
+          CFStringIsSurrogateHighCharacter([text characterAtIndex:start + count - 1])) {
+        --count;
+      }
+      if (count == 0) return nil;
+      NSString *part = ReadClientText(client, NSMakeRange(range.location + start, count));
+      if (!part || !stable()) return nil;
+      [parts appendString:part];
+    }
+    return parts;
+  }
 };
 
 // Session::Undo describes the entire last commit in code points relative to
@@ -339,11 +374,63 @@ struct UndoTarget {
   int32_t code_points;
   int32_t before_caret;
 
-  bool Matches(const mozc::commands::DeletionRange &deletion) const {
-    return deletion.has_offset() && deletion.offset() == -before_caret &&
+  bool Matches(const Output &output) const {
+    const auto &deletion = output.deletion_range();
+    return output.consumed() && !output.has_result() && HasPreeditText(output.preedit()) &&
+           deletion.has_offset() && deletion.offset() == -before_caret &&
            deletion.length() == code_points;
   }
 };
+
+// setMarkedText has no return value. An unchanged spelling without a
+// reported mark cannot distinguish an accepted edit from a refused edit.
+struct UndoMark {
+  bool accepted = false;
+  // A verified mark must be finalized on failure, or the next key replaces it.
+  NSString *on_failure = nil;
+};
+
+template <class IsCurrent>
+UndoMark CheckUndoMark(id<IMKTextInput> client, const ClientText &committed,
+                       NSString *text, int cursor, const IsCurrent &current) {
+  const NSRange range = NSMakeRange(committed.range.location, text.length);
+  if (!current() || range.length >= NSNotFound - range.location) return {};
+  const NSRange mark = ReadClientRange(client, true);
+  if (!current()) return {};
+  const bool marked = mark.location != NSNotFound;
+  const NSRange anchor = marked ? mark : ReadClientRange(client);
+  if (marked) {
+    if (!NSEqualRanges(mark, range)) return {};
+  } else {
+    // Some clients report only the selection, at the requested caret or
+    // the end of the inserted text.
+    const NSUInteger offset = cursor < 0 ? range.length : static_cast<NSUInteger>(cursor);
+    if (anchor.length != 0 || offset > range.length ||
+        (anchor.location != NSMaxRange(range) && anchor.location != range.location + offset)) {
+      return {};
+    }
+  }
+  const ClientText expected{text, range, anchor};
+  NSString *actual = expected.ReadAtAnchor(client, current, marked, committed.range.length);
+  if (!actual) {
+    // Some clients hide the marked substring. A newly reported, stable
+    // mark still acknowledges the edit. Never write back unreadable text.
+    return {.accepted = marked && current() &&
+                        NSEqualRanges(ReadClientRange(client, true), mark) && current()};
+  }
+  if (![actual isEqualToString:text]) {
+    // The app may have edited our mark itself. Keep its current contents.
+    return {.on_failure = marked ? actual : nil};
+  }
+  if (!marked && NSEqualRanges(anchor, committed.selection)) {
+    if ([text isEqualToString:committed.text]) return {.on_failure = actual};
+    // A matching prefix could have been in the document before the edit.
+    if ([text hasPrefix:committed.text] || [committed.text hasPrefix:text]) {
+      return {};
+    }
+  }
+  return {.accepted = true, .on_failure = committed.text};
+}
 
 bool IsHighSurrogate(unichar value) {
   return value >= 0xD800 && value <= 0xDBFF;
@@ -815,14 +902,8 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
            edit == editRevision_ && context == contextRevision_ &&
            target.secure == [self isSecureEventInputEnabledForContext];
   };
-  // Reading text can run application code. Both sides of the read must
-  // identify the same selection, including in clients that send no events.
-  const auto sameSelection = [&] {
-    return current() && NSEqualRanges(ReadClientRange(sender), target.selection) && current();
-  };
-  return sameSelection() &&
-         [ReadClientText(sender, target.range) isEqualToString:target.text] &&
-         sameSelection();
+  return current() && NSEqualRanges(ReadClientRange(sender), target.selection) &&
+         [target.ReadAtAnchor(sender, current) isEqualToString:target.text];
 }
 
 // A stale preedit must not surface on the next key. Never reset an edit
@@ -924,17 +1005,59 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 }
 
 - (void)invokeUndo:(id)sender {
-  // The server reverts learning on receipt of UNDO, not on displaying it.
   if (![self canReplaceLastCommit:sender]) {
     return;
   }
+  // A preview is read-only. Abandon it without resetting a session that
+  // might already have moved on to another commit.
+  const UndoTarget target = *undoTarget_;
   SessionCommand command;
-  Output output;
-  command.set_type(SessionCommand::UNDO);
-  command.set_undo_id(undoTarget_->undo_id);
-  const uint64_t edit = editRevision_;
-  if (mozcClient_->SendCommand(command, &output) && edit == editRevision_) {
-    [self processOutput:&output client:sender];
+  command.set_type(SessionCommand::PREPARE_UNDO);
+  command.set_undo_id(target.undo_id);
+  Output preview;
+  if (!mozcClient_->SendCommand(command, &preview) || !target.Matches(preview) ||
+      ![self canCheckUndoInClient:sender] || ReadClientRange(sender, true).length != 0 ||
+      !undoTarget_ || undoTarget_->undo_id != target.undo_id ||
+      ![self canReplaceLastCommit:sender]) {
+    return;
+  }
+
+  const int32_t context = contextRevision_;
+  const uint64_t edit = [self updateComposedString:&preview.preedit()
+                                   liveConversion:preview.live_conversion()
+                                        replacing:target.committed.range];
+  const auto current = [&] {
+    return edit == editRevision_ && context == contextRevision_ &&
+           [self canCheckUndoInClient:sender];
+  };
+  NSString *text = [composedString_.string copy];
+  const int cursor = cursorPosition_;
+  const auto checkMark = [&] {
+    return CheckUndoMark(sender, target.committed, text, cursor, current);
+  };
+  UndoMark state = checkMark();
+  bool disconnected = false;
+  if (state.accepted) {
+    // Only this command can reverse learning. Its preedit is already marked.
+    command.set_type(SessionCommand::UNDO);
+    Output output;
+    disconnected = !mozcClient_->SendCommand(command, &output);
+    if (!disconnected && target.Matches(output)) {
+      if (current()) [self updatePresentation:&output client:sender];
+      return;
+    }
+    state = checkMark();
+  }
+  // Recommit an ambiguous, unchanged spelling so the next key cannot
+  // overwrite it. The same check protects rollback after a failed request.
+  if (edit != editRevision_) return;
+  [self clearComposedString];
+  if (state.on_failure) {
+    const NSRange mark = NSMakeRange(target.committed.range.location, text.length);
+    [sender insertText:state.on_failure replacementRange:mark];
+  }
+  if (disconnected && current()) {
+    [self discardRestoredCompositionForEdit:edit];
   }
 }
 
@@ -946,7 +1069,8 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   if (output == nullptr) {
     return;
   }
-  if (!output->consumed()) {
+  // Only invokeUndo can apply a deletion, once and for the matching commit.
+  if (!output->consumed() || output->has_deletion_range()) {
     return;
   }
 
@@ -954,20 +1078,6 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
              << " preedit=" << output->has_preedit()
              << " deletion=" << output->has_deletion_range()
              << " error=" << output->error_code();
-  if (output->has_deletion_range()) {
-    // Recheck after the round trip. A rejected Undo must not insert the
-    // restored preedit here, or let it surface on the next key.
-    const uint64_t edit = editRevision_;
-    if (replacement.location != NSNotFound || !undoTarget_ ||
-        !undoTarget_->Matches(output->deletion_range()) ||
-        output->has_result() || !HasPreeditText(output->preedit()) ||
-        ![self canReplaceLastCommit:sender]) {
-      [self discardRestoredCompositionForEdit:edit];
-      return;
-    }
-    replacement = undoTarget_->committed.range;
-    undoTarget_.reset();
-  }
   if (output->has_url()) {
     NSString *url = [NSString stringWithUTF8String:output->url().c_str()];
     [self openLink:[NSURL URLWithString:url]];
@@ -986,8 +1096,11 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   [self updateComposedString:&(output->preedit())
                liveConversion:output->live_conversion()
                     replacing:replacement];
-  [self updateCandidates:output];
+  [self updatePresentation:output client:sender];
+}
 
+- (void)updatePresentation:(const Output *)output client:(id)sender {
+  [self updateCandidates:output];
 
   if (output->has_mode()) {
     CompositionMode new_mode = output->mode();
@@ -1103,9 +1216,15 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   [self updateComposedString:preedit liveConversion:live_conversion replacing:kImplicitReplacement];
 }
 
-- (void)updateComposedString:(const Preedit *)preedit
-              liveConversion:(bool)live_conversion
-                   replacing:(NSRange)replacement {
+- (void)clearComposedString {
+  [composedString_ deleteCharactersInRange:NSMakeRange(0, composedString_.length)];
+  cursorPosition_ = -1;
+  useUnspecifiedSelectionRange_ = false;
+}
+
+- (uint64_t)updateComposedString:(const Preedit *)preedit
+                  liveConversion:(bool)live_conversion
+                       replacing:(NSRange)replacement {
   // If the last and the current composed string length is 0,
   // we don't update the composition.
   if (([composedString_ length] == 0) &&
@@ -1113,12 +1232,10 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     // No composition owns the cached writing direction at this point.  Clear
     // it even though there is no marked-text update to send to the client.
     [self resetWritingDirection];
-    return;
+    return editRevision_;
   }
 
-  [composedString_ deleteCharactersInRange:NSMakeRange(0, [composedString_ length])];
-  cursorPosition_ = -1;
-  useUnspecifiedSelectionRange_ = false;
+  [self clearComposedString];
   if (preedit != nullptr) {
     // The thick line has the color of the text, the thin one a lighter gray.
     NSDictionary *highlightAttributes = WithUnderlineColor(
@@ -1160,10 +1277,12 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   } else {
     [self beginClientEdit];
   }
-  // Update the composed string of the client applications.
+  // The client may reenter during setMarkedText. Return the edit we sent.
+  const uint64_t edit = editRevision_;
   [[self client] setMarkedText:composedString_
                 selectionRange:[self selectionRange]
               replacementRange:replacement];
+  return edit;
 }
 
 - (void)commitComposition:(id)sender {

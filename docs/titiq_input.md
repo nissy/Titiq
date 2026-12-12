@@ -60,6 +60,7 @@ even if the previous key changed the script or moved a segment.
 | Undo after committing held text | Restore the editable reading and remove exactly the committed characters. For example, remove the three characters of 会議し and restore かいぎし. | Discard unseen results and leave earlier learning alone. | `LiveDisplayHeldForDeletionWithoutZenz`, `UndoRestoresEditableReadingAfterPrivacySwitch`, LiveEditor `undo_after_held_deletion` |
 | Reconvert a selection on Mac | Verify the selected text and its position again when the response arrives. | A successful replacement uses the selected range once. A declined multiline selection must not affect typing after moving the caret. | Mac `ReconvertWithoutTextNeverReplacesAnEarlierSelection`, `ReplacementRangeIsUsedOnceForTheMarkedText`, LiveEditor `reconversion_declined_then_typing` |
 | Undo on Mac by Ctrl+Backspace or Kana twice with no selection | Check the caret, the committed span and its text before requesting undo. The session checks the commit ID before reversing learning. | Replace that same span only if still valid on reply. For 前😀後 the emoji occupies two UTF-16 units starting at index 1, even though the session counts it as one character. | Mac `UndoReplacesOnlyTheCommittedUtf16Range`, `UndoChecksSelectionAgainWhenTheResponseArrives`, `UndoChecksCommitIdBeforeRevertingLearning` in SessionTest, LiveEditor `undo_supplementary_characters` |
+| Undo interrupted on Mac | Preview the editable text without changing learning. Stop if the caret, text, input field or privacy setting changes during verification. | Keep the original learning if the app declines the replacement. Once the app accepts it, apply the undo preference once for that commit ID. | Mac `UndoChecksTheCaretAndPrivacyAfterReadingText`, `UndoRequiresTheApplicationToAcceptTheMark`, Session `UndoLearnsAccordingToTheAppliedReplacement`, `ZenzTurnDownsTakenBackUndoByUndo` |
 | Undo and edit | A directly submitted suggestion returns to the reading. Enter after selection restores the selected spelling. | Replace only the committed range. Invalidate earlier callbacks. | `UndoAfterHeldLiveSuggestionCommitRestoresComposition`, `KeepChoiceWhenTypingAfterUndo`, LiveEditor `undo_after_candidate_edit` |
 
 ### Candidate pins and incognito mode
@@ -131,4 +132,6 @@ Start in [session.cc](../src/session/session.cc).
   `CommitDisplayedCorrection` and `MaybeCommitLivePunctuation` use
   `PrepareLiveChoiceForLearning` to distinguish a manual choice from a fix.
   `FinishCommit` updates the session and output for full, prefix and direct
-  commits. Check `RequestUndo` and `Undo` for client acknowledgement.
+  commits. On Mac, `invokeUndo` reads a snapshot with `PREPARE_UNDO`.
+  Only an accepted edit sends `UNDO` with the same ID. Abandoning the
+  preview needs no reset. Other clients can still send `UNDO` directly.

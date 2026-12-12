@@ -142,6 +142,11 @@ void SetZenzNotSentReason(absl::string_view reason,
 // Maximum size of multiple undo stack.
 const size_t kMultipleUndoMaxSize = 10;
 
+bool SupportsUndo(ImeContext::State state) {
+  return state == ImeContext::PRECOMPOSITION ||
+         state == ImeContext::COMPOSITION || state == ImeContext::CONVERSION;
+}
+
 // Avoid teaching one-character particles or accidental raw commits as strong
 // user segment history when the user cancels a conversion and immediately
 // commits the restored hiragana preedit.
@@ -908,6 +913,17 @@ void MarkPendingRomanTailOnPreedit(const composer::Composer& composer,
   pending_segment.set_is_pending_roman(true);
   *preedit->add_segment() = std::move(pending_segment);
 }
+
+// Conversion builds segments directly, bypassing output::FillPreedit.
+// Use the same presentation metadata for previews and actual edits.
+void AnnotateConversionPreedit(const ImeContext& context, bool live,
+                               commands::Output* output) {
+  if (context.state() == ImeContext::CONVERSION && output->has_preedit()) {
+    MarkPendingRomanTailOnPreedit(context.composer(), output->mutable_preedit(),
+                                  live);
+  }
+}
+
 void RestorePreeditSegmentKeysForSymbolStyle(
     absl::string_view symbol_style_source,
     commands::Preedit* preedit) {
@@ -1587,6 +1603,12 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
 }
 
 bool Session::SendCommand(commands::Command* command) {
+  // An abandoned preview must leave the committed state intact. In
+  // particular, do not run the normal input or learning transitions.
+  if (command->input().command().type() ==
+      commands::SessionCommand::PREPARE_UNDO) {
+    return PrepareUndo(command);
+  }
   // The Kana key pressed twice acts as a key: the path of Ctrl+J and Ctrl+K.
   if (command->input().has_command() &&
       command->input().command().type() ==
@@ -3590,9 +3612,7 @@ bool Session::RequestUndo(commands::Command* command) {
   // This only requests a platform callback.  The platform may decline or be
   // unable to delete committed text, so reversible learning is left intact
   // until Undo() actually accepts the request.
-  if (!(context_->state() &
-        (ImeContext::PRECOMPOSITION | ImeContext::CONVERSION |
-         ImeContext::COMPOSITION))) {
+  if (!SupportsUndo(context_->state())) {
     return DoNothing(command);
   }
 
@@ -3612,10 +3632,56 @@ bool Session::RequestUndo(commands::Command* command) {
   return true;
 }
 
+std::optional<commands::DeletionRange> Session::UndoRange(
+    const commands::Input& input) const {
+  const auto& request = input.command();
+  const auto& capability =
+      input.has_capability() ? input.capability() : context_->client_capability();
+  if (!HasUndoContext() || !context_->output().has_result() ||
+      (request.has_undo_id() && request.undo_id() != undo_contexts_.back().id) ||
+      !(capability.text_deletion() &
+        commands::Capability::DELETE_PRECEDING_TEXT)) {
+    return std::nullopt;
+  }
+  const commands::Result& result = context_->output().result();
+  const int64_t length = Util::CharsLen(result.value());
+  const int64_t offset = -(length + result.cursor_offset());
+  if (length > INT32_MAX || offset < INT32_MIN || offset > INT32_MAX) {
+    return std::nullopt;
+  }
+  commands::DeletionRange range;
+  range.set_length(static_cast<int32_t>(length));
+  range.set_offset(static_cast<int32_t>(offset));
+  return range;
+}
+
+bool Session::PrepareUndo(commands::Command* command) const {
+  const commands::Input& input = command->input();
+  if (!input.command().has_undo_id() || !SupportsUndo(context_->state())) {
+    return true;
+  }
+  const auto range = UndoRange(input);
+  if (!range || range->length() == 0) {
+    return true;
+  }
+  // Read the same snapshot that Undo will pop. Do not consume the
+  // converter's output or expose an actionable candidate list yet.
+  const ImeContext& before = *undo_contexts_.back().context;
+  commands::Output preview;
+  before.converter().FillOutput(before.composer(), &preview);
+  if (preview.has_result() || !preview.has_preedit()) {
+    return true;
+  }
+  AnnotateConversionPreedit(before, /*live=*/false, &preview);
+  commands::Output* output = command->mutable_output();
+  output->set_consumed(true);
+  *output->mutable_deletion_range() = *range;
+  *output->mutable_preedit() = std::move(*preview.mutable_preedit());
+  return true;
+}
+
 bool Session::Undo(commands::Command* command) {
-  if (!(context_->state() &
-        (ImeContext::PRECOMPOSITION | ImeContext::CONVERSION |
-         ImeContext::COMPOSITION))) {
+  if (!SupportsUndo(context_->state())) {
     return DoNothing(command);
   }
   command->mutable_output()->set_consumed(true);
@@ -3635,28 +3701,13 @@ bool Session::Undo(commands::Command* command) {
     return true;
   }
 
-  // A stale client must not consume another commit or revert its learning.
-  const auto& request = command->input().command();
-  if (request.has_undo_id() &&
-      (request.undo_id() != undo_contexts_.back().id ||
-       !context_->output().has_result())) {
+  // Check the ID again after the client applied the preview. An untagged
+  // legacy Undo may also restore a snapshot with no committed text.
+  const auto range = UndoRange(command->input());
+  if (!range && (command->input().command().has_undo_id() ||
+                 context_->output().has_result())) {
     OutputMode(command);
     return true;
-  }
-
-  size_t result_size = 0;
-  int32_t cursor_offset = 0;
-  if (context_->output().has_result()) {
-    // Check the client's capability
-    if (!(context_->client_capability().text_deletion() &
-          commands::Capability::DELETE_PRECEDING_TEXT)) {
-      // DoNothing() may reset an active zero-query converter; do not touch
-      // reversible learning when the client cannot delete the committed text.
-      OutputMode(command);
-      return true;
-    }
-    result_size = Util::CharsLen(context_->output().result().value());
-    cursor_offset = context_->output().result().cursor_offset();
   }
 
   // Validate before mutating any of the learning ledgers or undo snapshots.
@@ -3680,11 +3731,8 @@ bool Session::Undo(commands::Command* command) {
 
   PopUndoContext();
 
-  if (result_size > 0) {
-    commands::DeletionRange* range =
-        command->mutable_output()->mutable_deletion_range();
-    range->set_offset(-(static_cast<int32_t>(result_size) + cursor_offset));
-    range->set_length(result_size);
+  if (range && range->length() > 0) {
+    *command->mutable_output()->mutable_deletion_range() = *range;
   }
 
   Output(command);
@@ -8713,17 +8761,8 @@ void Session::Output(commands::Command* command) {
                                            command->mutable_output());
   MaybeUpdateCandidateActionFooter(command->mutable_output());
 
-  // Once live conversion materializes, EngineConverter::FillConversion()
-  // rebuilds the preedit from converter segments and therefore no longer passes
-  // through output::FillPreedit(), where pending roman metadata is normally
-  // attached. Restore only the presentation metadata here; key/value text and
-  // converter state remain unchanged.
-  if (context_->state() == ImeContext::CONVERSION &&
-      command->output().has_preedit()) {
-    MarkPendingRomanTailOnPreedit(
-        context_->composer(), command->mutable_output()->mutable_preedit(),
-        live_conversion_active_);
-  }
+  AnnotateConversionPreedit(*context_, live_conversion_active_,
+                            command->mutable_output());
 
   command->mutable_output()->set_pre_live_conversion_reading(
       command->output().has_preedit() &&
