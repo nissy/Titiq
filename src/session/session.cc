@@ -1364,7 +1364,16 @@ void Session::PushUndoContext(std::unique_ptr<ImeContext> before) {
 }
 
 void Session::PushDirectCommitUndoContext() {
-  PushUndoContext();
+  // The client saw a held spelling, not the converter's hidden selection.
+  // Restore the editable reading and any explicit edits that still match.
+  auto before = std::make_unique<ImeContext>(*context_);
+  if (before->state() == ImeContext::CONVERSION) {
+    SetSessionState(ImeContext::COMPOSITION, before.get());
+    if (before->converter().IsActive()) {
+      before->mutable_converter()->CancelForLiveEditing();
+    }
+  }
+  PushUndoContext(std::move(before));
   DCHECK(!undo_contexts_.empty());
   undo_contexts_.back().revert_converter_on_undo = false;
 }
@@ -3409,7 +3418,9 @@ void Session::RefreshPendingConversionForPrivacy() {
     return;
   }
   SetSessionState(ImeContext::COMPOSITION, context_.get());
-  context_->mutable_converter()->Cancel();
+  if (context_->converter().IsActive()) {
+    context_->mutable_converter()->Cancel();
+  }
   ClearLiveConversionState();
   RememberLiveTextUntilRedraw(std::move(shown));
 }
@@ -6368,17 +6379,12 @@ bool Session::PrepareLiveChoiceForLearning(absl::string_view shown) {
 
 bool Session::CommitDisplayedCorrection(commands::Command* command) {
   if (auto shown = TakeLiveTextUntilRedraw()) {
-    // If settings returned us to the reading, keep it editable on Undo.
-    // No converter committed the visible spelling, so it must not unlearn.
-    const bool restore_reading = context_->state() == ImeContext::COMPOSITION;
-    if (restore_reading) {
-      PushDirectCommitUndoContext();
-    }
+    PushDirectCommitUndoContext();
     ClearLiveConversionState();
     CommitStringDirectly(shown->reading, shown->value, command);
-    if (restore_reading) {
-      *context_->mutable_output() = command->output();
-    }
+    // Undo removes exactly the committed spelling, which can be shorter
+    // than its reading. There is no converter learning to revert.
+    *context_->mutable_output() = command->output();
     return true;
   }
   if (!HasVisibleZenzLiveCorrection()) {
@@ -7114,7 +7120,7 @@ bool Session::CommitInternal(commands::Command* command,
 // The caller chooses the text and learning target before the composition
 // changes. Converter commits save the result for Undo. A direct commit
 // normally has no text to restore. CommitDisplayedCorrection can keep the
-// reading for Undo after live conversion is turned off.
+// reading for Undo if it committed the text held until redraw.
 bool Session::FinishCommit(commands::Command* command, CommitScope scope,
                            bool trigger_zero_query_suggest) {
   if (scope != CommitScope::kPrefix || !context_->converter().IsActive()) {

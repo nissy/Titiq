@@ -336,6 +336,83 @@ TEST_F(PinPrivacyTest, CancelCheckUsesCurrentRankingThenCommitsThatText) {
   }
 }
 
+struct HeldInput {
+  const char* phase;
+  bool deleting;
+  bool checking;
+  const char* with_consonant;
+};
+
+// Without a check the new reading is converted immediately after deletion.
+constexpr HeldInput kHeldInputs[] = {
+    {"waiting for a check", false, true, "かんじk"},
+    {"after deletion with checks", true, true, "かんじk"},
+    {"after deletion without checks", true, false, "感じk"},
+};
+
+void CheckPendingConsonant(Session& session, const char* expected) {
+  commands::Command command;
+  command.mutable_input()->set_type(commands::Input::SEND_KEY);
+  command.mutable_input()->mutable_key()->set_key_code('k');
+  ASSERT_TRUE(session.SendKey(&command));
+  EXPECT_FALSE(command.output().has_result());
+  EXPECT_EQ(Preedit(command), expected);
+}
+
+TEST_F(PinPrivacyTest, UndoRestoresEditableReadingAfterPrivacySwitch) {
+  ASSERT_TRUE(PinnedCandidateStore::Instance().Pin(kReading, kValue));
+  for (const auto& [phase, deleting, checking, expected] : kHeldInputs) {
+    SCOPED_TRACE(phase);
+    const auto config = MakeConfig(/*live=*/true, checking);
+    for (Privacy current : kModes) {
+      if (current.allow_pin) continue;
+      SCOPED_TRACE(current.name);
+      Session session(*engine_);
+      SessionTestPeer::SetScorer(session, nullptr);
+      commands::Capability capability;
+      capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+      session.set_client_capability(capability);
+
+      commands::Command typed;
+      ASSERT_NO_FATAL_FAILURE(
+          Type(session, config, {}, deleting ? "kanjiru" : "kanji", typed));
+      ASSERT_EQ(typed.output().has_callback(), checking);
+      commands::Command command;
+      if (deleting) {
+        ASSERT_TRUE(Press(session, KeyEvent::BACKSPACE, command));
+      }
+      const auto& held = deleting ? command : typed;
+      ASSERT_TRUE(held.output().live_conversion_pending());
+      ASSERT_EQ(Preedit(held), kReading);
+      SwitchMode(session, config, {}, current);
+      ASSERT_TRUE(Press(session, KeyEvent::ENTER, command));
+      ASSERT_EQ(command.output().result().value(), kReading);
+
+      command.Clear();
+      command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+      command.mutable_input()->mutable_command()->set_type(
+          SessionCommand::UNDO);
+      ASSERT_TRUE(session.SendCommand(&command));
+      EXPECT_EQ(command.output().deletion_range().offset(), -3);
+      EXPECT_EQ(command.output().deletion_range().length(), 3);
+      EXPECT_FALSE(command.output().has_result());
+      EXPECT_EQ(Preedit(command), kReading);
+      if (checking) {
+        ASSERT_TRUE(SendCallback(session, typed));
+        EXPECT_EQ(Preedit(typed), kReading);
+        EXPECT_FALSE(typed.output().has_result());
+        EXPECT_FALSE(typed.output().has_callback());
+      }
+
+      // Edit the restored reading and convert it again under the current mode.
+      ASSERT_NO_FATAL_FAILURE(CheckPendingConsonant(session, expected));
+      ASSERT_TRUE(Press(session, KeyEvent::BACKSPACE, command));
+      ASSERT_TRUE(Press(session, KeyEvent::SPACE, command));
+      CheckPrivateConversion(command);
+    }
+  }
+}
+
 TEST_F(PinPrivacyTest, ReturningToNormalRestoresPinsOnUnseenConversion) {
   ASSERT_TRUE(PinnedCandidateStore::Instance().Pin(kReading, kValue));
   for (Privacy initial : kModes) {
@@ -362,19 +439,7 @@ TEST_F(PinPrivacyTest, ReturningToNormalRestoresPinsOnUnseenConversion) {
 
 TEST_F(PinPrivacyTest, PendingConsonantExtendsTheDisplayBeforeTheSwitch) {
   ASSERT_TRUE(PinnedCandidateStore::Instance().Pin(kReading, kValue));
-  struct Case {
-    const char* phase;
-    bool deleting;
-    bool checking;
-    const char* expected;
-  };
-  // Without a check the new reading is converted immediately after deletion.
-  const Case cases[] = {
-      {"waiting for a check", false, true, "かんじk"},
-      {"after deletion with checks", true, true, "かんじk"},
-      {"after deletion without checks", true, false, "感じk"},
-  };
-  for (const auto& [phase, deleting, checking, expected] : cases) {
+  for (const auto& [phase, deleting, checking, expected] : kHeldInputs) {
     SCOPED_TRACE(phase);
     const auto config = MakeConfig(/*live=*/true, checking);
     // The normal row is the same edit without an intervening mode switch.
@@ -393,12 +458,7 @@ TEST_F(PinPrivacyTest, PendingConsonantExtendsTheDisplayBeforeTheSwitch) {
       ASSERT_EQ(Preedit(command), kReading);
 
       SwitchMode(session, config, {}, current);
-      command.Clear();
-      command.mutable_input()->set_type(commands::Input::SEND_KEY);
-      command.mutable_input()->mutable_key()->set_key_code('k');
-      ASSERT_TRUE(session.SendKey(&command));
-      EXPECT_FALSE(command.output().has_result());
-      EXPECT_EQ(Preedit(command), expected);
+      CheckPendingConsonant(session, expected);
     }
   }
 }
