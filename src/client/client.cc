@@ -89,6 +89,20 @@ constexpr absl::Duration kDefaultTimeout = absl::Seconds(30);  // 30 sec for opt
 // called from Destructor. When an application calls DeleteSession
 // explicitly, the default timeout is used.
 constexpr absl::Duration kDeleteSessionOnDestructorTimeout = absl::Seconds(1);
+
+// The replay buffer can contain keystrokes, surrounding text and settings.
+// Keep the diagnostic writer independent of the actual requests and responses.
+void RecordSessionRetry(commands::Input::CommandType type,
+                        size_t history_count) {
+  const std::string path = FileUtil::JoinPath(
+      SystemUtil::GetUserProfileDirectory(), "query_of_death.log");
+  OutputFileStream output(path, std::ios::app);
+  output << "---- Session retry ----\n"
+         << "Version: " << Version::GetMozcVersion() << '\n'
+         << "History count: " << history_count << '\n'
+         << "Command type: " << commands::Input::CommandType_Name(type) << '\n'
+         << "---- End session retry ----\n";
+}
 }  // namespace
 
 Client::Client()
@@ -227,29 +241,6 @@ bool Client::EnsureSession() {
   return true;
 }
 
-void Client::DumpQueryOfDeath() {
-  LOG(ERROR) << "The playback history looks like a query of death";
-  constexpr char kFilename[] = "query_of_death.log";
-  constexpr char kLabel[] = "Query of Death";
-  DumpHistorySnapshot(kFilename, kLabel);
-  ResetHistory();
-}
-
-void Client::DumpHistorySnapshot(const absl::string_view filename,
-                                 const absl::string_view label) const {
-  const std::string snapshot_file =
-      FileUtil::JoinPath(SystemUtil::GetUserProfileDirectory(), filename);
-  // open with append mode
-  OutputFileStream output(snapshot_file, std::ios::app);
-
-  output << "---- Start history snapshot for " << label << std::endl;
-  output << "Version " << Version::GetMozcVersion() << std::endl;
-  for (size_t i = 0; i < history_inputs_.size(); ++i) {
-    output << absl::StrCat(history_inputs_[i]);
-  }
-  output << "---- End history snapshot for " << label << std::endl;
-}
-
 void Client::PlaybackHistory() {
   if (history_inputs_.size() >= kMaxPlayBackSize) {
     ResetHistory();
@@ -261,7 +252,10 @@ void Client::PlaybackHistory() {
   for (size_t i = 0; i < history_inputs_.size(); ++i) {
     history_inputs_[i].set_id(id_);
     if (!Call(history_inputs_[i], &output)) {
-      LOG(ERROR) << "playback history failed: " << history_inputs_[i];
+      const auto type = history_inputs_[i].type();
+      LOG(ERROR) << "Playback failed at " << i + 1 << " of "
+                 << history_inputs_.size() << ", command type: "
+                 << commands::Input::CommandType_Name(type);
       break;
     }
   }
@@ -411,20 +405,15 @@ bool Client::EnsureCallCommand(commands::Input *input,
       PlaybackHistory();
       InitInput(input);
 #ifdef DEBUG
-      // The debug binary dumps query of death at the first trial.
-      history_inputs_.push_back(*input);
-      DumpQueryOfDeath();
+      // Debug builds record the first failure, before retrying.
+      RecordSessionRetry(input->type(), history_inputs_.size());
+      ResetHistory();
 #endif  // DEBUG
-      // second trial
       if (!CallAndCheckVersion(*input, output)) {
 #ifndef DEBUG
-        // if second trial failed, record the input
-        history_inputs_.push_back(*input);
-        // Opt or release binaries refrain from dumping query of death
-        // at the first trial, but dumps it at the second trial.
-        //
-        // TODO(komatsu, taku): Should release binary dump query of death?
-        DumpQueryOfDeath();
+        // Release builds record only unsuccessful retries.
+        RecordSessionRetry(input->type(), history_inputs_.size());
+        ResetHistory();
 #endif  // DEBUG
         return false;
       }
@@ -705,12 +694,8 @@ bool Client::CallAndCheckVersion(const commands::Input &input,
 }
 
 bool Client::Call(const commands::Input &input, commands::Output *output) {
-  const bool has_config = input.has_config() || input.has_expected_config();
-  if (has_config) {
-    MOZC_VLOG(2) << "Config command: " << input.type();
-  } else {
-    MOZC_VLOG(2) << "commands::Input: " << std::endl << input;
-  }
+  MOZC_VLOG(2) << "Command type: "
+               << commands::Input::CommandType_Name(input.type());
 
   // don't repeat Call() if the status is either
   // SERVER_FATAL, SERVER_TIMEOUT, or SERVER_BROKEN_MESSAGE
@@ -793,12 +778,9 @@ bool Client::Call(const commands::Input &input, commands::Output *output) {
          server_status_ == SERVER_UNKNOWN /* during StartServer() */)
       << " " << server_status_;
 
-  if (has_config || output->has_config()) {
-    MOZC_VLOG(2) << "Config response, command type: " << input.type()
-                 << ", error: " << output->error_code();
-  } else {
-    MOZC_VLOG(2) << "commands::Output: " << std::endl << *output;
-  }
+  MOZC_VLOG(2) << "Response, command type: "
+               << commands::Input::CommandType_Name(input.type())
+               << ", error: " << output->error_code();
 
   return true;
 }

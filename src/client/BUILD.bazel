@@ -133,7 +133,9 @@ mozc_cc_test(
         ":client",
         ":client_interface",
         "//base:const",
+        "//base:file_util",
         "//base:number_util",
+        "//base:system_util",
         "//base:version",
         "//base/strings:assign",
         "//composer:key_parser",
@@ -148,6 +150,7 @@ mozc_cc_test(
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/time",
     ],
 )
 
