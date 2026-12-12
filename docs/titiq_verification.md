@@ -145,16 +145,13 @@ process only, so:
 
 The run keeps out of your way while you work on the Mac:
 
-- Its windows open on a display of its own that no screen shows, so nothing
-  of the run appears on your screens. macOS adds that display to the
-  arrangement while the run lasts (System Settings shows it) and removes it
-  when the run ends, also when it crashes. It sits diagonally off a corner of
-  the main display, for the run only, so the pointer cannot reach it; the run
-  prints where it went, and says so if macOS put it beside a display instead.
-  Your screens may blink when it comes and goes.
-- Where macOS cannot make that display, the run says so and the editor opens
-  in the top-right corner of the screen with the menu bar, behind the other
-  apps' windows; only the small candidate and ruby windows show above them.
+- Its windows are put to the right of every display, where no screen shows
+  them and the pointer cannot go. Only the editor process is told that a
+  screen is there, so the candidate and ruby windows are placed as on a real
+  screen. Nothing of the Mac's display arrangement changes: no display is
+  added or removed, and your screens do not blink. A scenario fails if any
+  of its windows still lands on a display ("no window showed on the person's
+  screens"); its windows are then hidden at once.
 - The editor never becomes the active app and none of its windows takes the
   keyboard, so you can keep typing in other apps. A scenario fails if either
   happens ("the editor never became the active app", "no window took the
