@@ -29,7 +29,13 @@
 
 #include "storage/encrypted_string_storage.h"
 
+#if defined(__APPLE__) || defined(__linux__)
+#include <sys/resource.h>
+#endif
+
+#include <csignal>
 #include <cstddef>
+#include <cstdlib>
 #include <ios>
 #include <iostream>
 #include <memory>
@@ -102,7 +108,48 @@ TEST_F(EncryptedStringStorageTest, SaveAndLoad) {
   EXPECT_EQ(output, kData);
 }
 
+TEST_F(EncryptedStringStorageTest, FailedRenameRemovesOnlyTemporaryFile) {
+  ASSERT_TRUE(FileUtil::CreateDirectory(filename_).ok());
+  EXPECT_FALSE(storage_->Save(std::string(17, 'a')));
+  EXPECT_TRUE(FileUtil::DirectoryExists(filename_).ok());
+  EXPECT_FALSE(FileUtil::FileExists(filename_ + ".tmp").ok());
+}
+
 #ifndef __ANDROID__
+#if GTEST_HAS_DEATH_TEST && (defined(__APPLE__) || defined(__linux__))
+TEST_F(EncryptedStringStorageTest, FailedWriteKeepsPreviousHistory) {
+  const std::string original(17, 'a');
+  ASSERT_TRUE(storage_->Save(original));
+
+  // Limit only the child process. The salt alone is 32 bytes, so both a
+  // buffered final flush and a large direct write must report failure.
+  const rlimit limit = {12, 12};
+  for (const int size : {8, 64 * 1024}) {
+    SCOPED_TRACE(size);
+    const std::string replacement(size, 'b');
+    ASSERT_EXIT(
+        {
+          if (std::signal(SIGXFSZ, SIG_IGN) == SIG_ERR ||
+              setrlimit(RLIMIT_FSIZE, &limit) != 0) {
+            std::_Exit(2);
+          }
+          std::_Exit(storage_->Save(replacement) ? 1 : 0);
+        },
+        ::testing::ExitedWithCode(0), "");
+    EXPECT_FALSE(FileUtil::FileExists(filename_ + ".tmp").ok());
+    std::string restored;
+    ASSERT_TRUE(storage_->Load(&restored));
+    EXPECT_TRUE(restored == original);
+  }
+
+  const std::string retry(19, 'c');
+  ASSERT_TRUE(storage_->Save(retry));
+  std::string restored;
+  ASSERT_TRUE(storage_->Load(&restored));
+  EXPECT_TRUE(restored == retry);
+}
+#endif
+
 // Note: On Android, we cannot check the behavior of Encryption because
 // it depends on the JVM's behavior, which cannot be launched from native test.
 TEST_F(EncryptedStringStorageTest, Encrypt) {

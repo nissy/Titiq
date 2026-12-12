@@ -181,12 +181,23 @@ class TestServerLauncher : public ServerLauncherInterface {
 
 class ClientTest : public testing::TestWithTempUserProfile {
  protected:
+  class CountingFactory : public IPCClientFactoryMock {
+   public:
+    using IPCClientFactoryMock::NewClient;
+    std::unique_ptr<IPCClientInterface> NewClient(
+        absl::string_view name, absl::string_view path) override {
+      ++calls;
+      return IPCClientFactoryMock::NewClient(name, path);
+    }
+    int calls = 0;
+  };
+
   ClientTest() : version_diff_(0) {}
   ClientTest(const ClientTest&) = delete;
   ClientTest& operator=(const ClientTest&) = delete;
 
   void SetUp() override {
-    client_factory_ = std::make_unique<IPCClientFactoryMock>();
+    client_factory_ = std::make_unique<CountingFactory>();
     client_ = std::make_unique<Client>();
     client_->SetIPCClientFactory(client_factory_.get());
 
@@ -235,7 +246,7 @@ class ClientTest : public testing::TestWithTempUserProfile {
     return client_->EnsureConnection();
   }
 
-  std::unique_ptr<IPCClientFactoryMock> client_factory_;
+  std::unique_ptr<CountingFactory> client_factory_;
   std::unique_ptr<Client> client_;
   TestServerLauncher* server_launcher_;
   int version_diff_;
@@ -616,6 +627,41 @@ TEST_F(ClientTest, IsDirectModeCommandCustomTest) {
     KeyParser::ParseKey("ctrl m", &key);
     EXPECT_FALSE(client_->IsDirectModeCommand(key));
   }
+}
+
+TEST_F(ClientTest, SyncDataReportsServerFailureWithoutReplayingInput) {
+  constexpr int kId = 123;
+  ASSERT_TRUE(SetupConnection(kId));
+  commands::Output reply;
+  reply.set_id(kId);
+  reply.set_consumed(true);
+  reply.mutable_preedit()->set_cursor(1);
+  SetMockOutput(reply);
+  commands::KeyEvent key;
+  key.set_key_code('a');
+  commands::Output output;
+  ASSERT_TRUE(client_->SendKey(key, &output));
+
+  const int before = client_factory_->calls;
+  reply.Clear();
+  reply.set_id(0);
+  reply.set_error_code(commands::Output::SESSION_FAILURE);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->SyncData());
+  EXPECT_EQ(client_factory_->calls, before + 1);
+  commands::Input input;
+  GetGeneratedInput(&input);
+  EXPECT_EQ(input.type(), commands::Input::SYNC_DATA);
+
+  // Only a new, explicit request retries the save in the same session.
+  reply.Clear();
+  reply.set_id(kId);
+  SetMockOutput(reply);
+  EXPECT_TRUE(client_->SyncData());
+  EXPECT_EQ(client_factory_->calls, before + 2);
+  GetGeneratedInput(&input);
+  EXPECT_EQ(input.type(), commands::Input::SYNC_DATA);
+  EXPECT_EQ(input.id(), kId);
 }
 
 TEST_F(ClientTest, SetConfig) {

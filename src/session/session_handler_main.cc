@@ -56,6 +56,7 @@ SHOW_LOG_BY_VALUE       ございました
 
 #include <cstdint>
 #include <iostream>
+#include <istream>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -116,8 +117,10 @@ void ShowLog(const commands::Output& output, const int cand_id) {
   }
 }
 
-bool ParseLine(session::SessionHandlerInterpreter& handler, std::string line,
-               int line_number) {
+// A failed expectation can be collected. A failed sync stops the run before
+// the next input and must never print the line that was about to run.
+absl::StatusOr<bool> ParseLine(session::SessionHandlerInterpreter& handler,
+                               const std::string& line, int line_number) {
   std::vector<std::string> args = handler.Parse(line);
   if (args.empty()) {
     return true;
@@ -180,6 +183,7 @@ bool ParseLine(session::SessionHandlerInterpreter& handler, std::string line,
   }
 
   const absl::Status status = handler.Eval(args);
+  if (absl::IsUnavailable(status)) return status;
   if (!status.ok()) {
     std::cout << "#" << line_number << ": " << line << std::endl;
     std::cout << "ERROR: " << status.message() << std::endl;
@@ -238,29 +242,36 @@ int main(int argc, char** argv) {
   }
   mozc::session::SessionHandlerInterpreter handler(*std::move(engine));
 
-  std::string line;
   int line_number = 1;
-  if (const std::string filepath = absl::GetFlag(FLAGS_input);
-      !filepath.empty()) {
-    mozc::InputFileStream input(filepath);
-    bool is_passed = true;
+  bool is_passed = true;
+  const auto run = [&](std::istream& input) -> absl::Status {
+    std::string line;
     while (std::getline(input, line)) {
-      is_passed &= mozc::ParseLine(handler, line, line_number++);
+      const auto result = mozc::ParseLine(handler, line, line_number++);
+      if (!result.ok()) return result.status();
+      is_passed &= *result;
     }
+    return absl::OkStatus();
+  };
 
-    if (is_test) {
-      if (is_passed) {
-        std::cout << "[ PASSED ] " << filepath << std::endl;
-        return 0;
-      } else {
-        std::cout << "[ FAILED ] " << filepath << std::endl;
-        return 1;
-      }
-    }
+  const std::string filepath = absl::GetFlag(FLAGS_input);
+  const bool test_file = is_test && !filepath.empty();
+  absl::Status status;
+  if (!filepath.empty()) {
+    mozc::InputFileStream input(filepath);
+    status = run(input);
   }
-
-  while (std::getline(std::cin, line)) {
-    mozc::ParseLine(handler, line, line_number++);
+  if (status.ok() && !test_file) status = run(std::cin);
+  // The last edit has no following input to trigger the usual sync.
+  if (status.ok()) status = handler.SyncDataToStorage();
+  if (!status.ok()) {
+    std::cout << "ERROR: " << status.message() << std::endl;
+    return 1;
+  }
+  if (test_file) {
+    std::cout << (is_passed ? "[ PASSED ] " : "[ FAILED ] ") << filepath
+              << std::endl;
+    return is_passed ? 0 : 1;
   }
   return 0;
 }
