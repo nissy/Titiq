@@ -6005,9 +6005,16 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
   zenz_rejection_withheld_ = std::move(pending_zenz_live_.withheld);
   pending_zenz_live_.withheld.clear();
   const bool turned_down = !fixed && !zenz_rejection_withheld_.empty();
-  const std::string stop_reason = turned_down          ? "zenz_verify_turned_down"
-                                  : failed.has_value() ? *failed
-                                                       : "zenz_verify_mozc_stands";
+  std::string stop_reason = turned_down          ? "zenz_verify_turned_down"
+                            : failed.has_value() ? *failed
+                                                 : "zenz_verify_mozc_stands";
+#if defined(TITIQ_VERIFY_INSTANCE)
+  // A failed transport and an agreeing scorer both leave the same text.
+  // Only a real answer satisfies the checkers' zenz_settled assertion.
+  if (fixer.verifies() == 0 || fixer.stop() == ZenzVerifyFixer::Stop::kFailed) {
+    stop_reason = "zenz_verify_failed";
+  }
+#endif
   if (failed.has_value()) {
     ZenzDebugOutput(absl::StrCat(
         "[zenz] fix not taken reason=", *failed, " ",
