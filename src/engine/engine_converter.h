@@ -346,7 +346,7 @@ class EngineConverter : public EngineConverterInterface {
   // The state after the segments of a conversion are made.
   bool FinishStartedConversion();
   // The reading's hiragana and katakana on the first page of the list.
-  void PlaceKanaCandidates();
+  void PlaceKanaCandidates(Segments::range segments);
   // The segments of the conversion with a surface prefix list only the
   // candidates on the prefix's path: adds those of the same segments
   // converted freely (Mozc's own word first) after the prefix's candidate.
@@ -387,6 +387,8 @@ class EngineConverter : public EngineConverterInterface {
   // Sets the segment type to FIXED_VALUE and moves the selected candidate to
   // candidate(0).
   void SegmentFix();
+  // Undo the temporary promotion when the segment gets focus again.
+  void RestoreSegmentFocus(size_t index);
 
   // Fixes the conversion of the [0, segments_to_commit -1 ] segments,
   // and keep the rest.
@@ -528,6 +530,14 @@ class EngineConverter : public EngineConverterInterface {
 
   // Selected index data of each segments for usage stats.
   std::vector<int> selected_candidate_indices_;
+
+  // While a segment is unfocused its selected candidate must be first.
+  // Remember its original converter ID, not the deduplicated row number.
+  struct Promotion {
+    int id = 0;
+    std::string value;
+  };
+  std::vector<Promotion> promotions_;
 
   // Disjoint edits. Merely navigating across a segment does not make it
   // an edit, even though SegmentFix() fixes its value.
