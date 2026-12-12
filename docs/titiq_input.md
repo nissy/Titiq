@@ -73,7 +73,7 @@ on and off. Only the latest update can publish a position from the host.
 | Leave a field before its first display or while an update is pending | Hide its windows once. Late updates and clears cannot affect another field. | `CandidateFocusLeavesTheOtherFieldVisible` |
 | Return to the same edit | Measure the latest list again on the next event. Use the current line rectangle if the baseline is missing. Never reuse an old field’s position. | `CandidateFocusReturnsAtTheNewPosition`, `CandidateFocusDoesNotReusePositionAfterFailedQuery`, `CandidateFocusUsesHostLineWhenBaselineIsMissing` |
 | Change fields or replace the list during a position query | Discard the old position and content together. A late deactivation cannot clear the new field. | `CandidateFocusChangesDuringPositionRead`, `CandidateFocusReusesControllerForAnotherClient` |
-| Update the marked text while the app changes focus or sends a new list | Keep the newer update. Never restore candidates for text that has already been replaced. | `CandidateFocusNewerUpdateDuringSetMarkedTextWins`, `CandidateFocusCannotRestoreReplacedText` |
+| Update the marked text while the app changes focus or sends a new list | Keep the newer update. Restore candidates only for the text sent to the client. | `CandidateFocusNewerUpdateDuringSetMarkedTextWins`, `CandidateFocusCannotRestoreAnUnsentEdit`, `CandidateFocusCannotRestoreReplacedText` |
 | Change fields while the host switches input mode | Only the new field may schedule its correction. | `CandidateFocusKeepsTheNewCallbackDuringModeChange` |
 
 ## Commands, visible text and late corrections

@@ -132,6 +132,7 @@
 // IMK can reenter the controller while it waits for the application to reply.
 @property(nonatomic, weak) MozcImkInputController *deactivateOnRead;
 @property(nonatomic, copy) void (^onPositionRead)(void);
+@property(nonatomic, copy) void (^onSelectionRead)(void);
 @property(nonatomic, copy) void (^onMarkedRange)(void);
 @property(nonatomic, copy) void (^afterMark)(void);
 @property(nonatomic, copy) void (^afterInsert)(void);
@@ -196,6 +197,7 @@
 
 - (NSRange)selectedRange {
   counters_["selectedRange"]++;
+  if (self.onSelectionRead) self.onSelectionRead();
   if (self.hideSelection) return NSMakeRange(NSNotFound, NSNotFound);
   return expectedRange;
 }
@@ -1039,6 +1041,23 @@ TEST_F(MozcImkInputControllerTest, CandidateFocusNewerUpdateDuringSetMarkedTextW
   EXPECT_TRUE([mock_client_.document isEqualToString:@"前あい後"]);
   EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 1);
   ExpectCandidate(mock_renderer_, "新規", 50);
+}
+
+TEST_F(MozcImkInputControllerTest, CandidateFocusCannotRestoreAnUnsentEdit) {
+  SetDocument(@"", NSMakeRange(0, 0));
+  SetCandidatePosition(mock_client_, 50);
+  mock_client_.onSelectionRead = ^{
+    mock_client_.onSelectionRead = nil;
+    [controller_ deactivateServer:mock_client_];
+  };
+  auto output = PreeditOutput("未", 1);
+  *output.mutable_candidate_window() = FocusedCandidate("未").candidate_window();
+  [controller_ processOutput:&output client:mock_client_];
+  ASSERT_TRUE(mock_client_.onSelectionRead == nil);
+  EXPECT_EQ(mock_client_.document.length, 0);
+  [controller_ activateServer:mock_client_];
+  RunCandidateUpdates();
+  EXPECT_FALSE(mock_renderer_->CalledCommand().visible());
 }
 
 TEST_F(MozcImkInputControllerTest, CandidateFocusCannotRestoreReplacedText) {

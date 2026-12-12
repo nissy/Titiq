@@ -91,7 +91,8 @@ using SetOfString = std::set<std::string, std::less<>>;
 - (void)updatePresentation:(const Output *)output client:(id)sender;
 - (uint64_t)updateComposedString:(const Preedit *)preedit
                   liveConversion:(bool)live_conversion
-                       replacing:(NSRange)replacement;
+                       replacing:(NSRange)replacement
+                      candidates:(const Output *)output;
 - (void)resetWritingDirection;
 - (void)suspendRenderer;
 - (void)cancelCandidateUpdate;
@@ -1184,7 +1185,8 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   const int32_t context = contextRevision_;
   const uint64_t edit = [self updateComposedString:&preview.preedit()
                                    liveConversion:preview.live_conversion()
-                                        replacing:target.committed.range];
+                                        replacing:target.committed.range
+                                       candidates:nullptr];
   const auto current = [&] {
     return edit == editRevision_ && context == contextRevision_ &&
            [self canCheckDocumentInClient:sender];
@@ -1262,14 +1264,11 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
 
   if (revision != candidateRevision_) return;
-  // setMarkedText can hand focus to another field after it accepts the
-  // edit. Keep the matching content for reactivation, but do not display
-  // anything until the app returns and we know this update is still current.
-  [self prepareCandidates:output];
   const int32_t context = contextRevision_;
   const uint64_t edit = [self updateComposedString:&output->preedit()
                                    liveConversion:output->live_conversion()
-                                        replacing:replacement];
+                                        replacing:replacement
+                                       candidates:output];
   if (edit == editRevision_ && context == contextRevision_ && revision == candidateRevision_) {
     [self updatePresentation:output client:sender];
   }
@@ -1391,7 +1390,10 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 
 - (void)updateComposedString:(const Preedit *)preedit
               liveConversion:(bool)live_conversion {
-  [self updateComposedString:preedit liveConversion:live_conversion replacing:kImplicitReplacement];
+  [self updateComposedString:preedit
+              liveConversion:live_conversion
+                   replacing:kImplicitReplacement
+                  candidates:nullptr];
 }
 
 - (void)clearComposedString {
@@ -1403,7 +1405,25 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 
 - (uint64_t)updateComposedString:(const Preedit *)preedit
                   liveConversion:(bool)live_conversion
-                       replacing:(NSRange)replacement {
+                       replacing:(NSRange)replacement
+                      candidates:(const Output *)output {
+  NSUInteger start = replacement.location;
+  if (start == NSNotFound && compositionStart_) {
+    start = *compositionStart_;
+  } else if (start == NSNotFound && preedit && HasPreeditText(*preedit) &&
+             [self canCheckDocumentInClient:[self client]]) {
+    const uint64_t edit = editRevision_;
+    const int32_t revision = contextRevision_;
+    const uint64_t update = candidateRevision_;
+    start = ReadClientRange([self client]).location;
+    if (editRevision_ != edit || revision != contextRevision_ || update != candidateRevision_) {
+      return edit;
+    }
+  }
+
+  // An interrupted range query must not make unsent text restorable.
+  // Once setMarkedText starts, focus can change after the app accepts it.
+  if (output) [self prepareCandidates:output];
   // If the last and the current composed string length is 0,
   // we don't update the composition.
   if (([composedString_ length] == 0) &&
@@ -1414,16 +1434,6 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     return editRevision_;
   }
 
-  NSUInteger start = replacement.location;
-  if (start == NSNotFound && compositionStart_) {
-    start = *compositionStart_;
-  } else if (start == NSNotFound && preedit && HasPreeditText(*preedit) &&
-             [self canCheckDocumentInClient:[self client]]) {
-    const uint64_t edit = editRevision_;
-    const int32_t revision = contextRevision_;
-    start = ReadClientRange([self client]).location;
-    if (editRevision_ != edit || revision != contextRevision_) return edit;
-  }
   [self clearComposedString];
   if (preedit != nullptr) {
     // The thick line has the color of the text, the thin one a lighter gray.
