@@ -262,6 +262,12 @@
  */
 - (void)invokeUndo:(id)sender;
 
+/** Turns the text composed to hiragana or katakana in turn, as the Kana key pressed twice does.
+ *
+ * @param sender The sender of this request.
+ */
+- (void)toggleHiraganaKatakana:(id)sender;
+
 /** Processes output fields such as preedit, output text, candidates, and modes and calls methods
  * above.
  *

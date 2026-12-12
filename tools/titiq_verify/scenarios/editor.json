@@ -964,5 +964,180 @@
       {"capture": "reading_kana_on_first_page"},
       {"key": "Escape", "repeat": 2}
     ]
+  },
+  {
+    "name": "kana_twice_while_typing_live",
+    "description": "Live conversion, typing: the Kana key pressed twice turns the last segment to hiragana, then katakana. Four quick presses turn twice. Enter commits what is shown.",
+    "config": {"live_conversion": true},
+    "steps": [
+      {"type": "kyouhatamasinn"},
+      {"check": {"marked": "今日は他マシン"}, "label": "typed"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "今日はたましん", "text": "今日はたましん"}, "label": "1st: hiragana, nothing committed"},
+      {"capture": "kana_twice_live_hiragana"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "今日はタマシン"}, "label": "2nd: katakana"},
+      {"capture": "kana_twice_live_katakana"},
+      {"key": "Enter"},
+      {"check": {"text": "今日はタマシン", "marked": ""}, "label": "Enter commits it"},
+      {"type": "kyouhatamasinn"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "今日はタマシン"}, "label": "four quick presses: two turns"},
+      {"key": "Escape", "repeat": 3}
+    ]
+  },
+  {
+    "name": "kana_twice_while_typing_without_live",
+    "description": "Without live conversion, typing: the Kana key pressed twice turns the whole reading to katakana, then back to hiragana.",
+    "config": {"live_conversion": false},
+    "steps": [
+      {"type": "kyouhatamasinn"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "キョウハタマシン", "text": "キョウハタマシン"}, "label": "1st: katakana"},
+      {"capture": "kana_twice_no_live_katakana"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "きょうはたましん"}, "label": "2nd: hiragana"},
+      {"key": "Enter"},
+      {"check": {"text": "きょうはたましん", "marked": ""}, "label": "Enter commits it"}
+    ]
+  },
+  {
+    "name": "kana_twice_after_space",
+    "description": "After Space: the Kana key pressed twice turns the segment chosen to hiragana.",
+    "config": {"live_conversion": true},
+    "steps": [
+      {"type": "kyouhatamasinn"},
+      {"key": "Space"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "きょうは他マシン"}, "label": "the segment chosen in hiragana"},
+      {"capture": "kana_twice_after_space"},
+      {"key": "Escape", "repeat": 3}
+    ]
+  },
+  {
+    "name": "space_after_kana_switch",
+    "description": "After the Kana key pressed twice, Space opens the list of the reading on its first page with the kana shown chosen.",
+    "config": {"live_conversion": true},
+    "steps": [
+      {"type": "yamada"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "やまだ"}, "label": "hiragana"},
+      {"key": "Space"},
+      {"check": {"list": true, "focused": "やまだ", "candidates_start": ["山田"]}, "label": "page 1, やまだ chosen"},
+      {"capture": "space_after_kana_switch"},
+      {"key": "Escape", "repeat": 3}
+    ]
+  },
+  {
+    "name": "first_prev_key_opens_on_shown",
+    "description": "Live conversion: the first ↑ opens the list with the text on screen chosen, as Space does.",
+    "config": {
+      "live_conversion": true
+    },
+    "steps": [
+      {
+        "type": "kaijounofuinki"
+      },
+      {
+        "wait": 1
+      },
+      {
+        "key": "Up"
+      },
+      {
+        "check": {
+          "focused": "会場の",
+          "marked": "会場の雰囲気",
+          "list": true
+        },
+        "label": "↑ opens the list with the text on screen chosen"
+      },
+      {
+        "capture": "up_opens_on_shown"
+      },
+      {
+        "key": "Escape",
+        "repeat": 3
+      }
+    ]
+  },
+  {
+    "name": "live_off_segment_move_then_space",
+    "description": "Without live conversion: Space, →, then Space opens the segment's list with the text shown chosen.",
+    "config": {
+      "live_conversion": false
+    },
+    "steps": [
+      {
+        "type": "toukyoutofutyuusikoremasa"
+      },
+      {
+        "key": "Space"
+      },
+      {
+        "key": "Right"
+      },
+      {
+        "key": "Space"
+      },
+      {
+        "check": {
+          "focused": "府中市是政",
+          "list": true
+        },
+        "label": "Space after → opens the list on the text shown"
+      },
+      {
+        "capture": "live_off_moved_then_space"
+      },
+      {
+        "key": "Escape",
+        "repeat": 3
+      }
+    ]
+  },
+  {
+    "name": "live_reading_space_opens_list",
+    "description": "Live conversion: Esc back to the reading, then Space opens the list with the first chosen.",
+    "config": {
+      "live_conversion": true
+    },
+    "steps": [
+      {
+        "type": "kaijounofuinki"
+      },
+      {
+        "wait": 1
+      },
+      {
+        "key": "Escape"
+      },
+      {
+        "key": "Space"
+      },
+      {
+        "check": {
+          "focused": "会場の",
+          "list": true
+        },
+        "label": "Space on the reading opens the list"
+      },
+      {
+        "capture": "reading_space_opens_list"
+      },
+      {
+        "key": "Escape",
+        "repeat": 3
+      }
+    ]
   }
 ]

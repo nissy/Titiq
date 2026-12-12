@@ -723,6 +723,22 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
 }
 
+- (void)toggleHiraganaKatakana:(id)sender {
+  SessionCommand command;
+  command.set_type(SessionCommand::TOGGLE_HIRAGANA_KATAKANA);
+  // The context of a key while composing: the text around is not read.
+  mozc::commands::Context context;
+  [self fillKeyContext:&context];
+  if ([self isSecureEventInputEnabledForContext]) {
+    context.set_input_field_type(mozc::commands::Context::PASSWORD);
+  }
+  context.set_revision(contextRevision_);
+  Output output;
+  if (mozcClient_->SendCommandWithContext(command, context, &output)) {
+    [self processOutput:&output client:sender];
+  }
+}
+
 - (void)invokeUndo:(id)sender {
   if (!CanSelectedRange(clientBundle_)) {
     return;
@@ -1414,6 +1430,16 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   return YES;
 }
 
+- (void)fillKeyContext:(mozc::commands::Context *)context {
+  if (suppressSuggestion_) {
+    // TODO(komatsu, horo): Support Google Omnibox too.
+    context->add_experimental_features("google_search_box");
+  }
+  if (hasWritingDirection_ && verticalWriting_) {
+    context->set_vertical_writing(true);
+  }
+}
+
 - (BOOL)isSecureEventInputEnabledForContext {
   if (secureEventInputStateForTest_ >= 0) {
     return secureEventInputStateForTest_ != 0;
@@ -1461,7 +1487,13 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     if ([event keyCode] == kVK_JIS_Kana) {
       [self switchMode:mozc::commands::HIRAGANA client:sender];
       [self switchDisplayMode];
-      if (isDoubleTap) {
+      if (isDoubleTap && [composedString_ length] > 0) {
+        // While composing: hiragana and katakana in turn, as Ctrl+J and
+        // Ctrl+K.  The next press starts a new pair, so that four quick
+        // presses turn twice.
+        [self toggleHiraganaKatakana:sender];
+        lastKeyDownTime_ = 0;
+      } else if (isDoubleTap) {
         SessionCommand command;
         command.set_type(SessionCommand::CONVERT_REVERSE);
         [self invokeReconvert:&command client:sender];
@@ -1524,13 +1556,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
 
   mozc::commands::Context context;
-  if (suppressSuggestion_) {
-    // TODO(komatsu, horo): Support Google Omnibox too.
-    context.add_experimental_features("google_search_box");
-  }
-  if (hasWritingDirection_ && verticalWriting_) {
-    context.set_vertical_writing(true);
-  }
+  [self fillKeyContext:&context];
   keyEvent.set_mode(mode_);
 
   const bool secureEventInput =

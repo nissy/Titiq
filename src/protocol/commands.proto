@@ -478,6 +478,12 @@ message SessionCommand {
     // commit, a feature that is gone.
     reserved 34;
     reserved "ZENZ_CONTINUATION_FEEDBACK";
+
+    // The Kana key pressed twice while composing: works as the key bound to
+    // DisplayAsHiragana or DisplayAsFullKatakana would (Ctrl+J or Ctrl+K in
+    // the macOS keymap), on the same target, whatever the keys are bound to.
+    // The target in hiragana turns to katakana; any other to hiragana.
+    TOGGLE_HIRAGANA_KATAKANA = 35;
   }
   required CommandType type = 1;
 

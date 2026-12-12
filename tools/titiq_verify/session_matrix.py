@@ -103,6 +103,9 @@ def compile_steps(steps, lines, checks):
     if 'key' in step:
       key = step['key'].replace('Shift+', 'Shift ').replace('Ctrl+', 'Ctrl ')
       lines += [f'SEND_KEY{T}{key}'] * step.get('repeat', 1)
+    if 'kana_twice' in step:
+      # The Kana key pressed twice while composing, as the Mac sends it.
+      lines += ['TOGGLE_HIRAGANA_KATAKANA'] * step['kana_twice']
     if 'config' in step:
       lines += config_lines(step['config'])
     if 'wait_zenz' in step:

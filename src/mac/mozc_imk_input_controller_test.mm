@@ -1396,6 +1396,68 @@ TEST_F(MozcImkInputControllerTest, DoubleTapKanaReconvert) {
   EXPECT_THAT(actual_command, Text("bcd"));
 }
 
+// State × the Kana key pressed twice:
+//   nothing composed, text selected     reconversion (above)
+//   nothing composed, nothing selected  undo of the last commit (below)
+//   composing                           hiragana and katakana in turn
+// While composing, a third quick press starts a new pair: four quick presses
+// turn twice, with no reconversion or undo.
+TEST_F(MozcImkInputControllerTest, DoubleTapKanaWhileComposingToggles) {
+  controller_.mode = commands::HIRAGANA;
+  controller_.secureEventInputStateForTest = 0;
+  commands::Output composing;
+  commands::Preedit::Segment *segment = composing.mutable_preedit()->add_segment();
+  segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+  segment->set_value("あいう");
+  segment->set_value_length(3);
+  composing.mutable_preedit()->set_cursor(3);
+  composing.set_consumed(true);
+  [controller_ updateComposedString:&composing.preedit()];
+  commands::Output turned = composing;
+  turned.mutable_preedit()->mutable_segment(0)->set_value("アイウ");
+  mock_client_.expectedRange = NSMakeRange(1, 0);
+
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, NotNull())).Times(0);
+  commands::Context sent_context;
+  EXPECT_CALL(*mock_mozc_client_,
+              SendCommandWithContext(Type(commands::SessionCommand::TOGGLE_HIRAGANA_KATAKANA), _,
+                                     NotNull()))
+      .Times(2)
+      .WillRepeatedly(DoAll(SaveArg<1>(&sent_context), SetArgPointee<2>(turned), Return(true)));
+  for (int i = 0; i < 4; ++i) {
+    if (i > 0) {
+      absl::SleepFor(absl::Seconds(GetDoubleTapInterval()) / 4);
+    }
+    EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
+  }
+  // What the server turned it to is shown.
+  EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"アイウ"]);
+  // A key's context: the text around is not read while composing.
+  EXPECT_FALSE(sent_context.has_preceding_text());
+  EXPECT_TRUE(sent_context.has_revision());
+}
+
+TEST_F(MozcImkInputControllerTest, DoubleTapKanaWhileComposingUnderSecureInput) {
+  controller_.mode = commands::HIRAGANA;
+  controller_.secureEventInputStateForTest = 1;
+  commands::Output composing;
+  commands::Preedit::Segment *segment = composing.mutable_preedit()->add_segment();
+  segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+  segment->set_value("あ");
+  segment->set_value_length(1);
+  [controller_ updateComposedString:&composing.preedit()];
+
+  commands::Context sent_context;
+  EXPECT_CALL(*mock_mozc_client_,
+              SendCommandWithContext(Type(commands::SessionCommand::TOGGLE_HIRAGANA_KATAKANA), _,
+                                     NotNull()))
+      .WillOnce(DoAll(SaveArg<1>(&sent_context), SetArgPointee<2>(composing), Return(true)));
+  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
+  absl::SleepFor(absl::Seconds(GetDoubleTapInterval()) / 4);
+  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
+  EXPECT_EQ(sent_context.input_field_type(), commands::Context::PASSWORD);
+}
+
 TEST_F(MozcImkInputControllerTest, ReconvertSendsTheTextBeforeTheSelection) {
   controller_.secureEventInputStateForTest = 0;
   [mock_client_ setAttributedString:[[NSAttributedString alloc]
