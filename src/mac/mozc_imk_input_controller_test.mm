@@ -1918,10 +1918,10 @@ TEST_F(MozcImkInputControllerTest, SwitchToDirectDistinguishesCancelFromMissingR
 }
 
 TEST_F(MozcImkInputControllerTest, OriginalKeysBelongOnlyToTheCurrentComposition) {
-  enum Route { kEnter, kNextKey, kFailedReplay, kSwitchField };
+  enum Route { kEnter, kNextKey, kFailedReplay };
   controller_.mode = commands::HIRAGANA;
   SetCandidatePosition(mock_client_, 50);
-  for (Route route : {kEnter, kNextKey, kFailedReplay, kSwitchField}) {
+  for (Route route : {kEnter, kNextKey, kFailedReplay}) {
     SCOPED_TRACE(route);
     SetDocument(@"", NSMakeRange(0, 0));
     auto first = PreeditOutput("あ", 1);
@@ -1938,15 +1938,7 @@ TEST_F(MozcImkInputControllerTest, OriginalKeysBelongOnlyToTheCurrentComposition
     commit.mutable_result()->set_type(commands::Result::STRING);
     commit.mutable_result()->set_value("あ");
     auto next = PreeditOutput("い", 1);
-    if (route == kSwitchField) {
-      mock_client_.afterInsert = ^{
-        mock_client_.afterInsert = nil;
-        MockClient *other = [[MockClient alloc] init];
-        controller_.imkClientForTest = other;
-        [controller_ activateServer:other];
-      };
-    }
-    if (route == kNextKey || route == kSwitchField) {
+    if (route == kNextKey) {
       *next.mutable_result() = commit.result();
       next.set_replay_key_after_commit(true);
     } else {
@@ -1970,15 +1962,61 @@ TEST_F(MozcImkInputControllerTest, OriginalKeysBelongOnlyToTheCurrentComposition
     EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
         .WillOnce(DoAll(SetArgPointee<2>(next), Return(true)));
     EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
-    if (route == kSwitchField) {
-      EXPECT_TRUE([mock_client_.document isEqualToString:@"あ"]);
-      EXPECT_EQ([controller_ originalString:nil].length, 0);
-      break;
-    }
     EXPECT_TRUE([mock_client_.document isEqualToString:@"あい"]);
     EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(1, 1)));
     EXPECT_TRUE([[controller_ originalString:nil].string isEqualToString:@"i"]);
+    // Updating an existing mark without a printable key keeps its keystrokes.
+    const auto converted = PreeditOutput("井", 1);
+    [controller_ processOutput:&converted client:mock_client_];
+    EXPECT_TRUE([[controller_ originalString:nil].string isEqualToString:@"i"]);
     [controller_ updateComposedString:nullptr];
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, OriginalKeysDoNotFollowFocusBeforeMarkingText) {
+  enum Route { kSwitchField, kNextPosition, kFirstPosition };
+  for (Route route : {kSwitchField, kNextPosition, kFirstPosition}) {
+    SCOPED_TRACE(route);
+    if (controller_.imkClientForTest != mock_client_) SetUpController();
+    controller_.mode = commands::HIRAGANA;
+    SetDocument(@"", NSMakeRange(0, 0));
+    MockClient *other = [[MockClient alloc] init];
+    other.document = @"別の欄";
+    auto switch_field = ^{
+      mock_client_.onSelectionRead = nil;
+      controller_.imkClientForTest = other;
+      [controller_ activateServer:other];
+    };
+    EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+        .WillOnce([&](const auto &, const auto &, commands::Output *output) {
+          // Arm after the preceding-context query, just before setting the mark.
+          if (route == kFirstPosition) mock_client_.onSelectionRead = switch_field;
+          *output = PreeditOutput("あ", 1);
+          return true;
+        });
+    EXPECT_TRUE(SendKeyEvent(kVK_ANSI_A, controller_, mock_client_, @"a"));
+    if (route != kFirstPosition) {
+      mock_client_.afterInsert = ^{
+        mock_client_.afterInsert = nil;
+        if (route == kSwitchField) {
+          switch_field();
+        } else {
+          mock_client_.onSelectionRead = switch_field;
+        }
+      };
+      auto next = PreeditOutput("い", 1);
+      next.mutable_result()->set_type(commands::Result::STRING);
+      next.mutable_result()->set_value("あ");
+      next.set_replay_key_after_commit(true);
+      EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(next), Return(true)));
+      EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+    }
+    ASSERT_EQ(controller_.imkClientForTest, other);
+    EXPECT_TRUE([mock_client_.document isEqualToString:(route == kFirstPosition ? @"" : @"あ")]);
+    EXPECT_TRUE([other.document isEqualToString:@"別の欄"]);
+    EXPECT_EQ([controller_ originalString:nil].length, 0);
+    EXPECT_EQ([[controller_ composedString:nil] length], 0);
   }
 }
 

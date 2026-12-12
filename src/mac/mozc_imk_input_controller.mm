@@ -92,7 +92,8 @@ using SetOfString = std::set<std::string, std::less<>>;
 - (uint64_t)updateComposedString:(const Preedit *)preedit
                   liveConversion:(bool)live_conversion
                        replacing:(NSRange)replacement
-                      candidates:(const Output *)output;
+                      candidates:(const Output *)output
+                    originalKeys:(NSString *)keys;
 - (void)resetWritingDirection;
 - (void)suspendRenderer;
 - (void)cancelCandidateUpdate;
@@ -631,7 +632,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     return self;
   }
   keyCodeMap_ = [[KeyCodeMap alloc] init];
-  originalString_ = [[NSMutableString alloc] init];
+  originalString_ = @"";
   composedString_ = [[NSMutableAttributedString alloc] init];
   cursorPosition_ = -1;
   useUnspecifiedSelectionRange_ = false;
@@ -656,7 +657,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   [[NSBundle mainBundle] loadNibNamed:@"Config" owner:self topLevelObjects:nil];
   const bool hasRuntimeDependencies =
       server == nil || (mozcRenderer_ != nullptr && mozcClient_ != nullptr);
-  if (!originalString_ || !composedString_ || !hasRuntimeDependencies) {
+  if (!composedString_ || !hasRuntimeDependencies) {
     self = nil;
   } else {
     DLOG(INFO) << [[NSString
@@ -932,24 +933,28 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 - (void)commitText:(const char *)text client:(id)sender {
   if (text != nullptr) {
     [self insertString:[NSString stringWithUTF8String:text]
-                output:nullptr
+                result:nullptr
                 client:sender
              replacing:kImplicitReplacement];
   }
 }
 
-- (BOOL)commitResult:(const Output &)output client:(id)sender replacing:(NSRange)replacement {
-  const auto &result = output.result();
+- (BOOL)commitResult:(const mozc::commands::Result &)result
+              client:(id)sender
+           replacing:(NSRange)replacement {
   NSString *text = [[NSString alloc] initWithBytes:result.value().data()
                                           length:result.value().size()
                                         encoding:NSUTF8StringEncoding];
-  return [self insertString:text output:&output client:sender replacing:replacement];
+  return [self insertString:text
+                     result:(result.has_undo_id() ? &result : nullptr)
+                     client:sender
+                  replacing:replacement];
 }
 
 // IMK can reenter while reading a range or inserting text. Return NO if the
 // caller must stop applying the older response, including its next preedit.
 - (BOOL)insertString:(NSString *)text
-              output:(const Output *)output
+              result:(const mozc::commands::Result *)result
               client:(id)sender
            replacing:(NSRange)replacement {
   [self beginClientEdit];
@@ -960,7 +965,6 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   };
   // insertText replaces, in order, an explicit range, the marked text or
   // the selection. Only ask for this anchor, never the surrounding text.
-  const auto *result = output && output->result().has_undo_id() ? &output->result() : nullptr;
   NSRange insertion = NSMakeRange(NSNotFound, 0);
   if (result && text.length != 0 && [self canCheckDocumentInClient:sender]) {
     insertion = replacement.location != NSNotFound
@@ -974,11 +978,6 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   // nested commit cannot submit it twice or carry it to another field.
   const uint64_t presentation = candidateRevision_;
   [self clearComposedString];
-  NSString *remainingKeys =
-      output && HasPreeditText(output->preedit()) ? [originalString_ copy] : nil;
-  [originalString_ setString:@""];
-  if (!remainingKeys) [self resetWritingDirection];
-
   const auto previous = std::exchange(insertingEdit_, edit);
   @try {
     [sender insertText:text replacementRange:replacement];
@@ -989,7 +988,6 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     if (presentation == candidateRevision_) [self clearCandidates];
     return NO;
   }
-  if (remainingKeys) [originalString_ setString:remainingKeys];
   if (!result || insertion.location >= NSNotFound ||
       text.length >= NSNotFound - insertion.location) {
     return YES;
@@ -1116,7 +1114,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     [self discardRestoredCompositionForEdit:edit];
     return;
   }
-  [self processOutput:&output client:sender replacing:selectedRange];
+  [self processOutput:&output client:sender replacing:selectedRange originalKeys:@""];
 }
 
 // A replacement session must not replace an edit it could not reconstruct.
@@ -1132,11 +1130,10 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
   if (!current()) return NO;
   if (target.text &&
-      ![self insertString:target.text output:nullptr client:sender replacing:target.replacement]) {
+      ![self insertString:target.text result:nullptr client:sender replacing:target.replacement]) {
     return NO;
   }
   [self clearComposedString];
-  [originalString_ setString:@""];
   [self resetWritingDirection];
   [self clearCandidates];
   [self advanceContextRevision];
@@ -1200,7 +1197,8 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   const uint64_t edit = [self updateComposedString:&preview.preedit()
                                    liveConversion:preview.live_conversion()
                                         replacing:target.committed.range
-                                       candidates:nullptr];
+                                       candidates:nullptr
+                                     originalKeys:@""];
   const auto current = [&] {
     return edit == editRevision_ && context == contextRevision_ &&
            [self canCheckDocumentInClient:sender];
@@ -1240,10 +1238,16 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 }
 
 - (void)processOutput:(const mozc::commands::Output *)output client:(id)sender {
-  [self processOutput:output client:sender replacing:kImplicitReplacement];
+  [self processOutput:output
+               client:sender
+            replacing:kImplicitReplacement
+         originalKeys:originalString_];
 }
 
-- (void)processOutput:(const Output *)output client:(id)sender replacing:(NSRange)replacement {
+- (void)processOutput:(const Output *)output
+               client:(id)sender
+            replacing:(NSRange)replacement
+         originalKeys:(NSString *)keys {
   if (output == nullptr) {
     return;
   }
@@ -1261,14 +1265,17 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     [self openLink:[NSURL URLWithString:url]];
   }
 
-  if ([self applyEdit:*output client:sender replacing:replacement]) {
+  if ([self applyEdit:*output client:sender replacing:replacement originalKeys:keys]) {
     [self updatePresentation:output client:sender];
   }
 }
 
 // Text insertion and marked-text updates can both call back into the IME.
 // Only the edit that survives both operations may finish the response.
-- (BOOL)applyEdit:(const Output &)output client:(id)sender replacing:(NSRange)replacement {
+- (BOOL)applyEdit:(const Output &)output
+           client:(id)sender
+        replacing:(NSRange)replacement
+     originalKeys:(NSString *)keys {
   if (sender != [self client]) return NO;
   [self cancelCandidateUpdate];
   rendererCommand_.clear_output();
@@ -1278,7 +1285,8 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   // insertion replaces the old selection; the rest belongs at the new caret.
   if (output.has_result() &&
       (replacement.location == NSNotFound || !output.result().value().empty())) {
-    if (![self commitResult:output client:sender replacing:replacement]) return NO;
+    if (!HasPreeditText(output.preedit())) [self resetWritingDirection];
+    if (![self commitResult:output.result() client:sender replacing:replacement]) return NO;
     replacement = kImplicitReplacement;
   }
 
@@ -1287,7 +1295,8 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   const uint64_t edit = [self updateComposedString:&output.preedit()
                                    liveConversion:output.live_conversion()
                                         replacing:replacement
-                                       candidates:&output];
+                                       candidates:&output
+                                     originalKeys:keys];
   return edit == editRevision_ && context == contextRevision_ && revision == candidateRevision_;
 }
 
@@ -1410,10 +1419,12 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   [self updateComposedString:preedit
               liveConversion:live_conversion
                    replacing:kImplicitReplacement
-                  candidates:nullptr];
+                  candidates:nullptr
+                originalKeys:originalString_];
 }
 
 - (void)clearComposedString {
+  originalString_ = @"";
   [composedString_ deleteCharactersInRange:NSMakeRange(0, composedString_.length)];
   compositionStart_.reset();
   cursorPosition_ = -1;
@@ -1423,7 +1434,8 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 - (uint64_t)updateComposedString:(const Preedit *)preedit
                   liveConversion:(bool)live_conversion
                        replacing:(NSRange)replacement
-                      candidates:(const Output *)output {
+                      candidates:(const Output *)output
+                    originalKeys:(NSString *)keys {
   NSUInteger start = replacement.location;
   if (start == NSNotFound && compositionStart_) {
     start = *compositionStart_;
@@ -1488,9 +1500,10 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     }
   }
   if ([composedString_ length] == 0) {
-    [originalString_ setString:@""];
     [self resetWritingDirection];
   } else {
+    // Publish the keystrokes with their mark, after all range checks.
+    originalString_ = keys;
     compositionStart_ = start;
     [self beginClientEdit];
   }
@@ -1519,7 +1532,9 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   if (!output.has_result() && !composedString_.length) return YES;
   output.clear_preedit();
   if (output.has_result()) output.mutable_result()->clear_undo_id();
-  if (![self applyEdit:output client:sender replacing:kImplicitReplacement]) return NO;
+  if (![self applyEdit:output client:sender replacing:kImplicitReplacement originalKeys:@""]) {
+    return NO;
+  }
   [self clearCandidates];
   return YES;
 }
@@ -2170,11 +2185,12 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 
   // A result and a new composition can share a response. As in client
   // replay, the key starting the new composition belongs to it alone.
-  if (output.replay_key_after_commit()) [originalString_ setString:@""];
-  if (output.consumed() && keyEvent.key_code() >= 0x20 && keyEvent.key_code() <= 0x7e) {
-    [originalString_ appendFormat:@"%c", keyEvent.key_code()];
+  NSString *keys = output.replay_key_after_commit() ? @"" : originalString_;
+  if (keyEvent.key_code() >= 0x20 && keyEvent.key_code() <= 0x7e &&
+      HasPreeditText(output.preedit())) {
+    keys = [keys stringByAppendingFormat:@"%c", keyEvent.key_code()];
   }
-  [self processOutput:&output client:sender];
+  [self processOutput:&output client:sender replacing:kImplicitReplacement originalKeys:keys];
   return output.consumed();
 }
 
@@ -2187,7 +2203,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   if (!output.has_result()) {
     return;
   }
-  [self commitResult:output client:[self client] replacing:kImplicitReplacement];
+  [self commitResult:output.result() client:[self client] replacing:kImplicitReplacement];
 }
 
 #pragma mark callbacks

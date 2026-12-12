@@ -59,7 +59,7 @@
   NSMutableAttributedString *composedString_;
 
   /** |originalString_| stores original key strokes. */
-  NSMutableString *originalString_;
+  NSString *originalString_;
 
   /** |cursorPosition_| is the position of cursor in the preedit.  If no cursor is found, its value
    * should be -1. */

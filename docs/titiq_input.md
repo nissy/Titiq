@@ -114,7 +114,9 @@ The [Mac controller tests](../src/mac/mozc_imk_input_controller_test.mm)
 check these transitions through the next key and final commit in
 `CommitOnlyFinishesTheEditThatRequestedIt`. `OriginalKeysBelongOnlyToTheCurrentComposition`
 checks the original keystrokes after a commit, a combined commit and new
-preedit, and an interrupted reconnect.
+preedit, and an interrupted reconnect. `OriginalKeysDoNotFollowFocusBeforeMarkingText`
+checks a change of field during insertion or a caret query. Keep the keys
+and the marked text together. Neither belongs to the new field.
 
 ### Reconnecting during input
 
