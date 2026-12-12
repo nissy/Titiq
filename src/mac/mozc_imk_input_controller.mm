@@ -933,28 +933,24 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 - (void)commitText:(const char *)text client:(id)sender {
   if (text != nullptr) {
     [self insertString:[NSString stringWithUTF8String:text]
-                result:nullptr
+                output:nullptr
                 client:sender
              replacing:kImplicitReplacement];
   }
 }
 
-- (BOOL)commitResult:(const mozc::commands::Result &)result
-              client:(id)sender
-           replacing:(NSRange)replacement {
+- (BOOL)commitResult:(const Output &)output client:(id)sender replacing:(NSRange)replacement {
+  const auto &result = output.result();
   NSString *text = [[NSString alloc] initWithBytes:result.value().data()
                                           length:result.value().size()
                                         encoding:NSUTF8StringEncoding];
-  return [self insertString:text
-                     result:(result.has_undo_id() ? &result : nullptr)
-                     client:sender
-                  replacing:replacement];
+  return [self insertString:text output:&output client:sender replacing:replacement];
 }
 
 // IMK can reenter while reading a range or inserting text. Return NO if the
 // caller must stop applying the older response, including its next preedit.
 - (BOOL)insertString:(NSString *)text
-              result:(const mozc::commands::Result *)result
+              output:(const Output *)output
               client:(id)sender
            replacing:(NSRange)replacement {
   [self beginClientEdit];
@@ -965,6 +961,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   };
   // insertText replaces, in order, an explicit range, the marked text or
   // the selection. Only ask for this anchor, never the surrounding text.
+  const auto *result = output && output->result().has_undo_id() ? &output->result() : nullptr;
   NSRange insertion = NSMakeRange(NSNotFound, 0);
   if (result && text.length != 0 && [self canCheckDocumentInClient:sender]) {
     insertion = replacement.location != NSNotFound
@@ -984,7 +981,9 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
   const uint64_t presentation = candidateRevision_;
   [self clearComposedString];
-  [self resetWritingDirection];
+  // A partial commit keeps the orientation of the remaining mark. The
+  // next key can arrive before a new layout measurement is available.
+  if (!output || !HasPreeditText(output->preedit())) [self resetWritingDirection];
   const auto previous = std::exchange(insertingEdit_, edit);
   @try {
     [sender insertText:text replacementRange:replacement];
@@ -1137,7 +1136,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
   if (!current()) return NO;
   if (target.text) {
-    if (![self insertString:target.text result:nullptr client:sender replacing:target.replacement]) {
+    if (![self insertString:target.text output:nullptr client:sender replacing:target.replacement]) {
       return NO;
     }
   } else {
@@ -1294,7 +1293,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   // insertion replaces the old selection; the rest belongs at the new caret.
   if (output.has_result() &&
       (replacement.location == NSNotFound || !output.result().value().empty())) {
-    if (![self commitResult:output.result() client:sender replacing:replacement]) return NO;
+    if (![self commitResult:output client:sender replacing:replacement]) return NO;
     replacement = kImplicitReplacement;
   }
 
@@ -2211,7 +2210,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   if (!output.has_result()) {
     return;
   }
-  [self commitResult:output.result() client:[self client] replacing:kImplicitReplacement];
+  [self commitResult:output client:[self client] replacing:kImplicitReplacement];
 }
 
 #pragma mark callbacks

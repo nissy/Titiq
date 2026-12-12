@@ -117,8 +117,9 @@ checks the original keystrokes after a commit, a combined commit and new
 preedit, and an interrupted reconnect. `OriginalKeysDoNotFollowFocusBeforeMarkingText`
 checks a change of field during insertion or a caret query. Keep the keys
 and the marked text together. Neither belongs to the new field.
-`DirectInsertRetiresThePreviousMarkAndLayout` checks that a direct insertion
-also ends the candidate list and clears the previous writing direction.
+`WritingDirectionFollowsTheRemainingMark` checks that direct insertion ends
+the candidate list and clears the previous writing direction. A partial
+commit keeps the direction for the next arrow key on the remaining text.
 
 ### Reconnecting during input
 

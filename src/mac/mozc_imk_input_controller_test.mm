@@ -1790,26 +1790,44 @@ TEST_F(MozcImkInputControllerTest, NewPreeditDuringCommitSurvivesTheOldResponse)
   }
 }
 
-TEST_F(MozcImkInputControllerTest, DirectInsertRetiresThePreviousMarkAndLayout) {
-  for (bool from_renderer : {false, true}) {
-    SCOPED_TRACE(from_renderer);
+TEST_F(MozcImkInputControllerTest, WritingDirectionFollowsTheRemainingMark) {
+  enum Route { kDirectText, kToolResult, kPartial };
+  controller_.mode = commands::HIRAGANA;
+  for (Route route : {kDirectText, kToolResult, kPartial}) {
+    SCOPED_TRACE(route);
     SetDocument(@"", NSMakeRange(0, 0));
     SetCandidatePosition(mock_client_, 50);
     mock_client_.expectedAttributes = @{
       @"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(50, 718)],
       IMKTextOrientationName : @(NO),
     };
-    auto reading = PreeditOutput("にほん", 3);
+    auto reading = route == kPartial ? PreeditOutput("にほんご", 4) : PreeditOutput("にほん", 3);
     *reading.mutable_candidate_window() = FocusedCandidate("日本").candidate_window();
     [controller_ processOutput:&reading client:mock_client_];
     RunCandidateUpdates();
     ASSERT_TRUE(controller_.rendererCommand.application_info()
                     .composition_target()
                     .vertical_writing());
-    if (from_renderer) {
-      commands::Output commit;
-      commit.mutable_result()->set_type(commands::Result::STRING);
-      commit.mutable_result()->set_value("日本");
+
+    auto commit = route == kPartial ? PreeditOutput("ご", 1) : commands::Output();
+    commit.mutable_result()->set_type(commands::Result::STRING);
+    commit.mutable_result()->set_value("日本");
+    if (route == kPartial) {
+      *commit.mutable_candidate_window() = FocusedCandidate("語").candidate_window();
+      [controller_ processOutput:&commit client:mock_client_];
+      ASSERT_TRUE([mock_client_.document isEqualToString:@"日本ご"]);
+      ASSERT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(2, 1)));
+      // Send the next key before the renderer measures the new position.
+      commands::Context context;
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendKeyWithContext(HasSpecialKey(commands::KeyEvent::LEFT), _, NotNull()))
+          .WillOnce(DoAll(SaveArg<1>(&context), Return(true)));
+      SendKeyEvent(kVK_LeftArrow, controller_, mock_client_);
+      EXPECT_TRUE(context.vertical_writing());
+      continue;
+    }
+
+    if (route == kToolResult) {
       [controller_ outputResult:commit];
     } else {
       [controller_ commitText:"日本" client:mock_client_];
