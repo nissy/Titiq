@@ -23839,7 +23839,6 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
     EXPECT_FALSE(command.output().zenz_live_correction_pending());
     EXPECT_FALSE(peer.pending_zenz_live_().pending);
     ASSERT_TRUE(peer.held_live_conversion_display_().has_value());
-    EXPECT_FALSE(peer.pending_zenz_live_().pending);
     const int checks_before = calls->load();
 
     command.Clear();
@@ -23964,6 +23963,51 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
       // Nothing was checked while the reading was cut.
       EXPECT_EQ(calls->load(), checks_before);
     }
+  }
+}
+
+// Once a deletion shows just the reading, typing the same kana again must
+// extend that reading until a new check finishes, even if conversion failed.
+TEST_F(SessionTest, RetypingAfterDeletionKeepsTheReadingWhileChecking) {
+  for (const int minimum : {2, 3}) {
+    SCOPED_TRACE(minimum);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_live_conversion(true);
+    config.set_live_conversion_min_key_length(3);
+    config.set_use_zenz_live_correction(false);
+    session.SetConfig(config);
+
+    const auto converted =
+        DoAll(SetArgPointee<1>(OneSegment("あいう", "愛雨")), Return(true));
+    const ::testing::InSequence sequence;
+    EXPECT_CALL(*converter, StartConversion(_, _)).WillOnce(converted);
+    // A minimum of three skips this conversion altogether.
+    if (minimum == 2) {
+      EXPECT_CALL(*converter, StartConversion(_, _)).WillOnce(Return(false));
+    }
+    EXPECT_CALL(*converter, StartConversion(_, _)).WillOnce(converted);
+
+    commands::Command command;
+    InsertCharacterString("あいう", "aiu", &session, &command);
+    ASSERT_EQ(PreeditText(command), "愛雨");
+    config.set_live_conversion_min_key_length(minimum);
+    config.set_use_zenz_live_correction(true);
+    config.set_zenz_live_correction_min_key_length(2);
+    session.SetConfig(config);
+    ASSERT_TRUE(SendKey("Backspace", &session, &command));
+    ASSERT_EQ(PreeditText(command), "あい");
+    ASSERT_FALSE(command.output().has_callback());
+    ASSERT_FALSE(command.output().has_result());
+
+    InsertCharacterString("う", "u", &session, &command);
+    ASSERT_TRUE(command.output().zenz_live_correction_pending());
+    EXPECT_EQ(PreeditText(command), "あいう");
+    EXPECT_FALSE(command.output().has_result());
   }
 }
 

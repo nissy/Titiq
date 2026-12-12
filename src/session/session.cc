@@ -4216,7 +4216,7 @@ bool Session::StartLiveConversion(
       return true;
     }
 
-    pending_live_conversion_presentation_.reset();
+    ClearLiveConversionText();
     OutputComposition(command);
     return true;
   }
