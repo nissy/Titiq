@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "absl/log/log.h"
+#include "renderer/mac/PanelOrder.h"
 #include "renderer/window_effect_util.h"
 
 @interface MozcRendererShadowView : NSView
@@ -167,7 +168,7 @@ RendererShadowWindow::RendererShadowWindow()
 
 RendererShadowWindow::~RendererShadowWindow() {
   if (window_ != nil) {
-    [window_ orderOut:nil];
+    PanelOrder::Hide(window_, nil);
     [window_ close];
   }
 }
@@ -195,12 +196,12 @@ void RendererShadowWindow::EnsureWindow() {
   [window_ setReleasedWhenClosed:NO];
   [window_ setDisplaysWhenScreenProfileChanges:YES];
   [window_ setLevel:kRendererShadowWindowLevel];
-  [window_ orderOut:nil];
+  PanelOrder::Hide(window_, nil);
 }
 
 void RendererShadowWindow::Hide() {
   if (window_ != nil) {
-    [window_ orderOut:nil];
+    PanelOrder::Hide(window_, nil);
   }
 }
 
@@ -288,12 +289,12 @@ bool RendererShadowWindow::Update(
   [view_ setFrame:NSMakeRect(0, 0, NSWidth(shadow_frame),
                             NSHeight(shadow_frame))];
 
-  if ([owner_window isVisible]) {
+  if (PanelOrder::IsShown(owner_window)) {
     // Levels dominate same-level ordering, so this can come to the front of
     // the shadow level without covering any renderer body.
-    [window_ orderFront:nil];
+    PanelOrder::Show(window_, nil);
   } else {
-    [window_ orderOut:nil];
+    PanelOrder::Hide(window_, nil);
   }
   return true;
 }

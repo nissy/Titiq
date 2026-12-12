@@ -424,6 +424,10 @@ def run_scenarios(inputs, bin_dir, out, editor, zenz_runtime, jobs):
   for kind, command in runs:
     p = subprocess.run(command, capture_output=True, text=True, timeout=6 * 3600, check=False)
     (out / f'scenarios_{kind}.txt').write_text(p.stdout + p.stderr)
+    # A window safety stop is fatal even after valid scenario results.
+    # Do not start another editor for the other revision.
+    if kind == 'editor' and p.returncode == 4:
+      sys.exit(f'LiveEditor window safety stop; see {out}/scenarios_editor.txt')
     found = re.findall(r'^(PASS|FAIL|KNOWN|FIXED|SKIP) (\S+)', p.stdout, re.M)
     if not found:
       sys.exit(f'no scenario results from {kind}; see {out}/scenarios_{kind}.txt')

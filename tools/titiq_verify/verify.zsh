@@ -20,8 +20,8 @@
 # window or press Cmd-Q to finish.
 #
 # --jobs=N (1 to 8, default 1) runs up to N LiveEditor scenarios side by side;
-# it is for long scenario files such as measurements. A scenario that fails
-# side by side is run again alone before it counts as failed.
+# an ordinary failed check gets one retry alone. A window safety failure
+# stops the whole LiveEditor run, including retries.
 #
 # Only one run of the checkers (this script's or compare.zsh's) uses the Zenz
 # scorer at a time: a run that finds another one says so and waits for it

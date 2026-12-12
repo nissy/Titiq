@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import titiq_eval as m  # noqa: E402  pylint: disable=wrong-import-position
@@ -19,6 +20,15 @@ class ItemsTest(unittest.TestCase):
   def setUp(self):
     self.tmp = tempfile.TemporaryDirectory()
     self.addCleanup(self.tmp.cleanup)
+
+  def test_window_safety_stop_aborts_comparison_with_partial_results(self):
+    output = Path(self.tmp.name)
+    session = m.subprocess.CompletedProcess([], 0, 'PASS session\n', '')
+    editor = m.subprocess.CompletedProcess([], 4, 'PASS first\nFAIL unsafe\nSKIP last\n', '')
+    with mock.patch.object(m.subprocess, 'run', side_effect=[session, editor]):
+      with self.assertRaisesRegex(SystemExit, 'window safety stop'):
+        m.run_scenarios(output, output, output, True, 'zenz', 4)
+    self.assertEqual((output / 'scenarios_editor.txt').read_text(), editor.stdout)
 
   def test_table_line(self):
     self.assertEqual(m.parse_table_line('regression\tこじんよう\t個人用\tConversion Expected'),
