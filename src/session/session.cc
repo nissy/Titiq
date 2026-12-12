@@ -1348,8 +1348,12 @@ std::unique_ptr<ImeContext> Session::CreateContext(
 }
 
 void Session::PushUndoContext() {
+  PushUndoContext(std::make_unique<ImeContext>(*context_));
+}
+
+void Session::PushUndoContext(std::unique_ptr<ImeContext> before) {
   UndoEntry entry;
-  entry.context = std::make_unique<ImeContext>(*context_);
+  entry.context = std::move(before);
 
   undo_contexts_.push_back(std::move(entry));
   zenz_undo_entry_pushed_ = true;
@@ -3712,91 +3716,83 @@ bool Session::Undo(commands::Command* command) {
   return true;
 }
 
-bool Session::SelectCandidateInternal(commands::Command* command) {
-  // If the current state is not conversion, composition or
-  // precomposition, the candidate window should not be shown.  (On
-  // composition or precomposition, the window is able to be shown as
-  // a suggestion window).
-  if (!(context_->state() & (ImeContext::CONVERSION | ImeContext::COMPOSITION |
-                             ImeContext::PRECOMPOSITION))) {
-    return false;
+namespace {
+
+// IDs are scoped to a list. A renderer click also identifies the category
+// and spelling, including for a transliteration in a cascading window.
+bool MatchesCandidateRow(const commands::CandidateWindow& window,
+                         const commands::SessionCommand& action) {
+  if (action.has_candidate_category() &&
+      action.candidate_category() != window.category()) {
+    return window.has_sub_candidate_window() &&
+           MatchesCandidateRow(window.sub_candidate_window(), action);
   }
-  if (!command->input().has_command() || !command->input().command().has_id()) {
-    LOG(WARNING) << "input.command or input.command.id did not exist.";
-    return false;
+  for (const auto& row : window.candidate()) {
+    if (row.has_id() && row.id() == action.id() &&
+        (!action.has_text() || row.value() == action.text())) {
+      return true;
+    }
   }
-  // Passive live suggestions belong to a cloned ImeContext, not the real
-  // converter.  Candidate IDs are local to their owning candidate list.  Never
-  // resolve a displayed suggestion ID against the hidden real converter.
-  if (live_conversion_active_) {
-    const commands::CandidateWindow& window =
-        live_conversion_suggestion_candidate_window_;
-    const ImeContext* suggestion_context =
-        live_conversion_suggestion_context_.get();
+  return false;
+}
 
-    if (!IsPassiveLiveSuggestionCandidateWindow(window) ||
-        suggestion_context == nullptr ||
-        suggestion_context->composer().GetQueryForConversion() !=
-            context_->composer().GetQueryForConversion()) {
-      return false;
-    }
+}  // namespace
 
-    commands::Output snapshot_output;
-    suggestion_context->converter().FillOutput(
-        suggestion_context->composer(), &snapshot_output);
-    if (!snapshot_output.has_candidate_window() ||
-        !HaveSamePassiveSuggestionCandidates(
-            window, snapshot_output.candidate_window())) {
-      return false;
-    }
+ImeContext* Session::ResolveCandidateOwner(
+    const commands::SessionCommand& action) {
+  if (!action.has_id() || action.has_candidate_category() != action.has_text() ||
+      !(context_->state() & (ImeContext::CONVERSION | ImeContext::COMPOSITION |
+                              ImeContext::PRECOMPOSITION))) {
+    return nullptr;
+  }
+  // While typing, the visible suggestions belong to a separate converter.
+  // The underlying live conversion can have a different word at the same ID.
+  ImeContext* owner = live_conversion_active_
+                          ? live_conversion_suggestion_context_.get()
+                          : context_.get();
+  if (!owner || !owner->converter().IsActive()) {
+    return nullptr;
+  }
+  if (!live_conversion_active_ && !action.has_candidate_category()) {
+    // ID-only clients can also address off-page rows and aliases. The
+    // converter resolves those against the full candidate list.
+    return owner;
+  }
+  commands::Output output;
+  owner->converter().FillOutput(owner->composer(), &output);
+  if (!output.has_candidate_window() ||
+      !MatchesCandidateRow(output.candidate_window(), action)) {
+    return nullptr;
+  }
+  if (live_conversion_active_ &&
+      (owner->composer().GetQueryForConversion() !=
+           context_->composer().GetQueryForConversion() ||
+       !HaveSamePassiveSuggestionCandidates(
+           live_conversion_suggestion_candidate_window_,
+           output.candidate_window()))) {
+    return nullptr;
+  }
+  return owner;
+}
 
-    bool id_is_visible = false;
-    for (const auto& candidate : window.candidate()) {
-      if (candidate.has_id() &&
-          candidate.id() == command->input().command().id()) {
-        id_is_visible = true;
-        break;
-      }
-    }
-    if (!id_is_visible) {
-      return false;
-    }
-
-    auto focused_context = std::make_unique<ImeContext>(*suggestion_context);
-    if (!focused_context->mutable_converter()
-             ->FocusSuggestionCandidateWithoutPrediction(
-                 command->input().command().id())) {
-      return false;
-    }
+void Session::AdoptCandidateOwner(ImeContext* owner) {
+  if (owner != context_.get()) {
+    DCHECK_EQ(owner, live_conversion_suggestion_context_.get());
+    context_ = std::move(live_conversion_suggestion_context_);
     ClearLiveConversionState();
-    context_ = std::move(focused_context);
-    command->mutable_output()->set_consumed(true);
-    SetSessionState(ImeContext::CONVERSION, context_.get());
-    return true;
   }
+}
 
-  if (!context_->converter().IsActive()) {
-    LOG(WARNING) << "converter is not active. (no candidates)";
+bool Session::SelectCandidateInternal(commands::Command* command) {
+  const auto& action = command->input().command();
+  ImeContext* owner = ResolveCandidateOwner(action);
+  if (!owner || !owner->mutable_converter()->CandidateMoveToId(
+                    action.id(), owner->composer())) {
     return false;
   }
-
-  // A candidate ID from the visible SUGGESTION list must be resolved
-  // against that very list, not against a newly generated PREDICTION list.
-  // FocusSuggestionCandidateWithoutPrediction also retains the provenance
-  // needed when the later commit uses EngineConverter::Commit().
-  if (context_->converter().CheckState(EngineConverterInterface::SUGGESTION)) {
-    if (!context_->mutable_converter()
-             ->FocusSuggestionCandidateWithoutPrediction(
-                 command->input().command().id())) {
-      return false;
-    }
-  } else {
-    context_->mutable_converter()->CandidateMoveToId(
-        command->input().command().id(), context_->composer());
-  }
+  AdoptCandidateOwner(owner);
   command->mutable_output()->set_consumed(true);
   SetSessionState(ImeContext::CONVERSION, context_.get());
-
   return true;
 }
 
@@ -3875,145 +3871,51 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
 
 bool Session::SelectCandidate(commands::Command* command) {
   if (!SelectCandidateInternal(command)) {
-    return DoNothing(command);
+    return OutputShownLiveConversion(command);
   }
   Output(command);
   return true;
 }
 
 bool Session::CommitCandidate(commands::Command* command) {
-  if (!(context_->state() & (ImeContext::COMPOSITION | ImeContext::CONVERSION |
-                             ImeContext::PRECOMPOSITION))) {
-    return false;
+  const auto& action = command->input().command();
+  ImeContext* owner = ResolveCandidateOwner(action);
+  if (!owner) {
+    return OutputShownLiveConversion(command);
   }
-  const commands::Input& input = command->input();
-  if (!input.has_command() || !input.command().has_id()) {
-    LOG(WARNING) << "input.command or input.command.id did not exist.";
-    return false;
-  }
-
-  // Live conversion deliberately keeps the real converter in CONVERSION while
-  // rendering a passive SUGGESTION list generated from a cloned ImeContext.
-  // Therefore an ID from the visible suggestion window must never be resolved
-  // against the real converter: the same integer can identify an unrelated
-  // normal-conversion candidate.
-  const commands::CandidateWindow* passive_suggestion_window = nullptr;
-  std::unique_ptr<ImeContext>* passive_suggestion_context_owner = nullptr;
-
-  if (live_conversion_active_ &&
-      live_conversion_suggestion_candidate_window_.has_category() &&
-      live_conversion_suggestion_candidate_window_.category() ==
-          commands::SUGGESTION &&
-      live_conversion_suggestion_candidate_window_.candidate_size() > 0 &&
-      !live_conversion_suggestion_candidate_window_.has_focused_index()) {
-    passive_suggestion_window = &live_conversion_suggestion_candidate_window_;
-    passive_suggestion_context_owner =
-        &live_conversion_suggestion_context_;
-  }
-
-  const commands::CandidateWindow::Candidate* passive_suggestion = nullptr;
-  if (passive_suggestion_window != nullptr) {
-    for (const auto& candidate : passive_suggestion_window->candidate()) {
-      if (candidate.has_id() && candidate.id() == input.command().id()) {
-        passive_suggestion = &candidate;
-        break;
-      }
+  // Undo must restore the selection *before* the click. Only a successful
+  // selection may add an entry or evict the oldest one from a full stack.
+  auto before = std::make_unique<ImeContext>(*context_);
+  const bool conversion = owner->state() == ImeContext::CONVERSION;
+  size_t consumed = 0;
+  bool partial_suggestion = false;
+  if (conversion) {
+    if (!owner->mutable_converter()->CandidateMoveToId(action.id(),
+                                                       owner->composer())) {
+      return OutputShownLiveConversion(command);
     }
-  }
-
-  // Even if an integer ID exists in the hidden converter, it must not be
-  // treated as a match for an absent/stale passive live suggestion.
-  if (live_conversion_active_ && passive_suggestion == nullptr) {
-    return DoNothing(command);
-  }
-
-  bool submit_passive_live_suggestion = false;
-  if (passive_suggestion != nullptr) {
-    if (passive_suggestion_context_owner == nullptr ||
-        *passive_suggestion_context_owner == nullptr) {
-      LOG(ERROR) << "passive suggestion context is missing";
-      return DoNothing(command);
-    }
-
-    ImeContext& passive_suggestion_context =
-        **passive_suggestion_context_owner;
-
-    // Verify that the stored semantic context still owns exactly the candidate
-    // the renderer displayed. If it does not, failing closed is safer than
-    // aliasing the ID into another converter state.
-    commands::Output suggestion_snapshot;
-    passive_suggestion_context.converter().FillOutput(
-        passive_suggestion_context.composer(), &suggestion_snapshot);
-
-    const commands::CandidateWindow::Candidate* snapshot_candidate = nullptr;
-    if (suggestion_snapshot.has_candidate_window() &&
-        suggestion_snapshot.candidate_window().category() ==
-            commands::SUGGESTION &&
-        !suggestion_snapshot.candidate_window().has_focused_index()) {
-      for (const auto& candidate :
-           suggestion_snapshot.candidate_window().candidate()) {
-        if (candidate.has_id() && candidate.id() == input.command().id()) {
-          snapshot_candidate = &candidate;
-          break;
-        }
-      }
-    }
-
-    if (snapshot_candidate == nullptr ||
-        snapshot_candidate->value() != passive_suggestion->value() ||
-        passive_suggestion_context.composer().GetQueryForConversion() !=
-            context_->composer().GetQueryForConversion()) {
-      LOG(ERROR) << "passive suggestion semantic snapshot mismatch";
-      return DoNothing(command);
-    }
-
-    submit_passive_live_suggestion = true;
-  }
-
-  if (!submit_passive_live_suggestion &&
-      !context_->converter().IsActive()) {
-    LOG(WARNING) << "converter is not active. (no candidates)";
-    return false;
-  }
-  command->mutable_output()->set_consumed(true);
-
-  PushUndoContext();
-
-  if (submit_passive_live_suggestion) {
-    // Clicking a passive suggestion is an explicit override of the speculative
-    // live-conversion/Zenz presentation.  Switch to the exact cloned suggestion
-    // context that produced the displayed ID, then reuse the ordinary
-    // CommitSuggestionById path below.
-    std::unique_ptr<ImeContext> suggestion_context =
-        std::move(*passive_suggestion_context_owner);
-    ClearLiveConversionState();
-    context_ = std::move(suggestion_context);
-  }
-
-  if (context_->state() & ImeContext::CONVERSION) {
-    // There is a focused candidate so just select a candidate based on
-    // input message and commit first segment.
-    context_->mutable_converter()->CandidateMoveToId(input.command().id(),
-                                                     context_->composer());
-    CommitSegmentPrefix(input.context(), /*through_focus=*/true);
   } else {
-    // No candidate is focused.
-    size_t consumed_key_size = 0;
-    if (context_->mutable_converter()->CommitSuggestionById(
-            input.command().id(), context_->composer(),
-            command->input().context(), &consumed_key_size)) {
-      if (consumed_key_size < context_->composer().GetLength()) {
-        // partial suggestion was committed.
-        context_->mutable_composer()->DeleteRange(0, consumed_key_size);
-        // Don't clear the undo context, which we've just updated.
-        MoveCursorToEndInternal(command, false);
-        // Copy the previous output for Undo.
-        *context_->mutable_output() = command->output();
-        return true;
-      }
+    using Result = EngineConverterInterface::SuggestionCommit;
+    const auto result = owner->mutable_converter()->CommitSuggestionById(
+        action.id(), owner->composer(), command->input().context(), &consumed);
+    if (result == Result::kUnknownId) {
+      return OutputShownLiveConversion(command);
     }
+    partial_suggestion = result == Result::kCommitted &&
+                         consumed < owner->composer().GetLength();
   }
 
+  command->mutable_output()->set_consumed(true);
+  PushUndoContext(std::move(before));
+  AdoptCandidateOwner(owner);
+  if (conversion) {
+    CommitSegmentPrefix(command->input().context(), /*through_focus=*/true);
+  } else if (partial_suggestion) {
+    context_->mutable_composer()->DeleteRange(0, consumed);
+    MoveCursorToEndInternal(command, /*clear_undo_context=*/false);
+    *context_->mutable_output() = command->output();
+    return true;
+  }
   return FinishCommit(command, CommitScope::kPrefix,
                       context_->GetRequest().zero_query_suggestion());
 }

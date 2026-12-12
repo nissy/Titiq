@@ -38,6 +38,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/log/log.h"
@@ -63,15 +64,19 @@ using mozc::renderer::kColumnCandidate;
 using mozc::renderer::kColumnDescription;
 using mozc::renderer::kNumberOfColumns;
 using mozc::renderer::TableLayout;
-using mozc::renderer::mac::ContainsPassiveSuggestionCandidateIdentity;
-using mozc::renderer::mac::GetPassiveSuggestionCandidateIdentity;
-using mozc::renderer::mac::IsPassiveSuggestionCandidateWindow;
+using mozc::renderer::mac::CandidateClickCommand;
 using mozc::renderer::mac::MacVerticalCandidateLayout;
-using mozc::renderer::mac::PassiveSuggestionCandidateIdentity;
 using mozc::renderer::mac::MacViewUtil;
+using mozc::renderer::mac::MatchesCandidateClick;
 using mozc::renderer::mac::WritingDirection;
 
 namespace {
+
+int FocusedRow(const CandidateWindow &window) {
+  if (!window.has_focused_index() || window.candidate_size() == 0) return -1;
+  return static_cast<int>(window.focused_index()) -
+         static_cast<int>(window.candidate(0).index());
+}
 
 // A reading correction offered among the candidates comes as the prefix
 // "→ " and the description "<もしかして: ふんいき>" (or "<もしかして>").
@@ -488,12 +493,8 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   // |command_sender_| holds a callback for mouse clicks.
   mozc::client::SendCommandInterface *command_sender_;
 
-  // Passive suggestions are generated from a cloned Session context. Keep the
-  // exact ID selected during the mouse gesture so an asynchronous renderer
-  // refresh cannot reinterpret mouse-up against an unrelated candidate list.
-  bool suggestionMouseGestureActive_;
-  std::optional<PassiveSuggestionCandidateIdentity>
-      pressedSuggestionCandidate_;
+  // Keep the clicked row's identity across asynchronous list refreshes.
+  std::optional<SessionCommand> pressedCandidate_;
 
   // Captured identity for the synchronous native context menu.
   int32_t pinMenuCandidateId_;
@@ -511,7 +512,6 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
     focusedRow_ = -1;
     verticalFooterLogoVisible_ = false;
     writingDirection_ = WritingDirection::kHorizontal;
-    suggestionMouseGestureActive_ = false;
     panelColumnsWidth_ = 0;
     joinEdge_ = 0;
     panelLook_ = NO;
@@ -572,11 +572,11 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 - (void)setCandidateWindow:(const CandidateWindow *)candidate_window
                      style:(const mozc::renderer::RendererStyle &)style
               cornerRadius:(CGFloat)cornerRadius {
-  if (suggestionMouseGestureActive_ &&
-      pressedSuggestionCandidate_.has_value() &&
-      !ContainsPassiveSuggestionCandidateIdentity(
-          *candidate_window, *pressedSuggestionCandidate_)) {
-    pressedSuggestionCandidate_.reset();
+  // Once the pressed candidate disappears, a drag cannot start a new click.
+  if (pressedCandidate_ &&
+      !MatchesCandidateClick(*candidate_window, *pressedCandidate_)) {
+    pressedCandidate_.reset();
+    focusedRow_ = FocusedRow(*candidate_window);
   }
 
   candidate_window_ = *candidate_window;
@@ -656,13 +656,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   tableLayout_.Initialize(candidate_window_.candidate_size(), kNumberOfColumns);
   tableLayout_.SetWindowBorder(style_.window_border());
 
-  // calculating focusedRow_
-  if (candidate_window_.has_focused_index() && candidate_window_.candidate_size() > 0) {
-    const int focusedIndex = candidate_window_.focused_index();
-    focusedRow_ = focusedIndex - candidate_window_.candidate(0).index();
-  } else {
-    focusedRow_ = -1;
-  }
+  focusedRow_ = FocusedRow(candidate_window_);
 
   // Reserve footer space. The panel has no footer: its lists look alike
   // whether they are suggestions or conversion candidates.
@@ -984,13 +978,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   verticalValueFrameWidths_.reserve(candidate_window_.candidate_size());
   verticalDescriptionFrameWidths_.reserve(candidate_window_.candidate_size());
 
-  if (candidate_window_.has_focused_index() &&
-      candidate_window_.candidate_size() > 0) {
-    const int focusedIndex = candidate_window_.focused_index();
-    focusedRow_ = focusedIndex - candidate_window_.candidate(0).index();
-  } else {
-    focusedRow_ = -1;
-  }
+  focusedRow_ = FocusedRow(candidate_window_);
 
   std::vector<MacVerticalCandidateLayout::CandidateMetrics> metrics;
   metrics.reserve(candidate_window_.candidate_size());
@@ -1664,85 +1652,46 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 #endif
 }
 
-- (void)mouseDown:(NSEvent *)event {
+- (int)candidateRowForEvent:(NSEvent *)event {
   const mozc::Point localPos =
       MacViewUtil::ToPoint([self convertPoint:[event locationInWindow]
                                      fromView:nil]);
-  const int clickedRow = [self candidateRowAtPoint:localPos];
+  return [self candidateRowAtPoint:localPos];
+}
 
-  if (IsPassiveSuggestionCandidateWindow(candidate_window_)) {
-    suggestionMouseGestureActive_ = true;
-    pressedSuggestionCandidate_ =
-        GetPassiveSuggestionCandidateIdentity(candidate_window_, clickedRow);
-  } else {
-    suggestionMouseGestureActive_ = false;
-    pressedSuggestionCandidate_.reset();
-  }
-
-  if (clickedRow >= 0 && clickedRow != focusedRow_) {
-    focusedRow_ = clickedRow;
+- (void)pressCandidateAtRow:(int)row {
+  pressedCandidate_ = CandidateClickCommand(candidate_window_, row);
+  if (pressedCandidate_ && row != focusedRow_) {
+    focusedRow_ = row;
     [self setNeedsDisplay:YES];
   }
 }
 
-- (void)mouseUp:(NSEvent *)event {
-  if (suggestionMouseGestureActive_) {
-    suggestionMouseGestureActive_ = false;
-    const std::optional<PassiveSuggestionCandidateIdentity> candidate =
-        pressedSuggestionCandidate_;
-    pressedSuggestionCandidate_.reset();
-
-    if (command_sender_ != nullptr && candidate.has_value()) {
-      SessionCommand command;
-      command.set_type(SessionCommand::SUBMIT_CANDIDATE);
-      command.set_id(candidate->id);
-      Output dummy_output;
-      command_sender_->SendCommand(command, &dummy_output);
-    }
-    return;
-  }
-
-  if (command_sender_ == nullptr) {
-    return;
-  }
-
-  const mozc::Point localPos =
-      MacViewUtil::ToPoint([self convertPoint:[event locationInWindow]
-                                     fromView:nil]);
-  const int clickedRow = [self candidateRowAtPoint:localPos];
-  if (clickedRow < 0) {
-    return;
-  }
-
-  SessionCommand command;
-  command.set_type(SessionCommand::SELECT_CANDIDATE);
-  command.set_id(candidate_window_.candidate(clickedRow).id());
-  Output dummy_output;
-  command_sender_->SendCommand(command, &dummy_output);
+- (void)mouseDown:(NSEvent *)event {
+  [self pressCandidateAtRow:[self candidateRowForEvent:event]];
 }
 
 - (void)mouseDragged:(NSEvent *)event {
-  if (!suggestionMouseGestureActive_) {
-    [self mouseDown:event];
-    return;
-  }
+  if (!pressedCandidate_) return;
+  // Keep tracking the last valid row while the pointer is outside the list.
+  const int row = [self candidateRowForEvent:event];
+  if (row >= 0) [self pressCandidateAtRow:row];
+}
 
-  const mozc::Point localPos =
-      MacViewUtil::ToPoint([self convertPoint:[event locationInWindow]
-                                     fromView:nil]);
-
-  if (!IsPassiveSuggestionCandidateWindow(candidate_window_)) {
-    pressedSuggestionCandidate_.reset();
-    return;
-  }
-
-  const int clickedRow = [self candidateRowAtPoint:localPos];
-  pressedSuggestionCandidate_ =
-      GetPassiveSuggestionCandidateIdentity(candidate_window_, clickedRow);
-  if (pressedSuggestionCandidate_.has_value() &&
-      clickedRow != focusedRow_) {
-    focusedRow_ = clickedRow;
+- (void)mouseUp:(NSEvent *)event {
+  const auto click = std::exchange(pressedCandidate_, std::nullopt);
+  const int row = [self candidateRowForEvent:event];
+  // Passive suggestions follow the last drag even if a refresh moved them.
+  // For a selection, releasing on a different row cancels the click.
+  if (!click || !command_sender_ || row < 0 ||
+      (click->type() == SessionCommand::SELECT_CANDIDATE &&
+       !MatchesCandidateClick(candidate_window_, *click, row))) {
+    focusedRow_ = FocusedRow(candidate_window_);
     [self setNeedsDisplay:YES];
+    return;
   }
+
+  Output dummy_output;
+  command_sender_->SendCommand(*click, &dummy_output);
 }
 @end

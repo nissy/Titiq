@@ -27,6 +27,8 @@ for the named tests. The two tests marked Mac are in
 | E | Shift+←/→, type, Backspace, retype | Keep · In live mode preserve untouched choices and boundaries. Editing into a segment releases its boundary. | `KeepResizedSegmentWhenTyping`, `LiveMinimumDoesNotDelayResumingEditedSegments`, `EditingInsideResizedSegmentReleasesBoundary` |
 | D / E | Backspace | Current · Delete from the end of the reading. Live on preserves unaffected text. Live off shows the reading. | `LiveDisplayHeldForDeletionByOperationTable`, `BackspaceInConversion` |
 | D · After Backspace or while checking | Type a direct-commit punctuation mark | Keep · Commit all visible text, including the trailing kana, then the punctuation. | `LiveDisplayHeldForDeletionByOperationTable`, LiveEditor `punctuation_after_live_deletion` |
+| D · Pending roman input | Type a direct-commit punctuation mark | Keep · Let the input table finish the pending syllable. Preserve the last letter of an already converted word. | `DirectPeriodWhileLiveCheckIsPending`, `DirectPeriodKeepsFinalNInsideConvertedWord`, `MiddleDotReplacesPendingZAfterChoice` |
+| B–F · Candidate list | Click a row | Keep · Select the displayed row or commit a passive suggestion. Ignore a missing or replaced row without changing the selection, learning or undo. | `UnknownCandidateIdDoesNotCommitFocusedRow`, `SubmitCandidateChecksCategoryAndText`, [Mac interaction tests](../src/renderer/mac/mac_candidate_interaction_test.cc) |
 | F · Prediction selected | Space, ↓, Tab, Esc or Enter | Current · Advance within predictions, cancel to the typed input or commit the prediction. | `ChosenPredictionThenSpace`, `SpaceOnChosenPrediction`, `SpaceDownTabByState` |
 | F | ←/→ or Kana twice | Current · Arrows return to conversion of the typed reading with live on and hide the list with live off. Kana twice adopts the entire prediction's reading. | `ArrowsOnChosenPrediction`, `KanaTwiceOnChosenPrediction` |
 | G · Conversion restored by undo | Type, revise, Enter | Keep · Resume editing the restored choice in live mode. Learn the revised text once. | `KeepChoiceWhenTypingAfterUndo` |
@@ -54,7 +56,11 @@ Start in [session.cc](../src/session/session.cc).
   `CanContinueConversion`. The composer owns the reading and cursor.
   [EngineConverter](../src/engine/engine_converter.cc) records choices and
   boundaries in `RememberLiveEdit` and reapplies them in `RestoreLiveEdits`.
+- **Clicks.** `ResolveCandidateOwner` checks the list, ID and displayed text
+  before either selection or submission. The converter resolves IDs within
+  its own list. Only a successful click can replace the live conversion.
 - **Commit.** Callers choose the text, learning target and undo record.
+  `ShownLiveConversionText` captures the displayed spelling and reading.
   `CommitDisplayedCorrection` and `MaybeCommitLivePunctuation` use
   `PrepareLiveChoiceForLearning` to distinguish a manual choice from a fix.
   `FinishCommit` updates the session and output for full, prefix and direct

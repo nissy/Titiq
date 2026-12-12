@@ -8787,9 +8787,12 @@ TEST_F(SessionTest, UndoForCommittedBracketPairIssue284235847) {
     EXPECT_CALL(*converter, CommitSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
     command.Clear();
-    command.mutable_input()->mutable_command()->set_id(1);
+    // The first segment has only 「あ」. ID 1 belongs to the next segment.
+    command.mutable_input()->mutable_command()->set_id(0);
     session.CommitCandidate(&command);
     // -> preedit: "かっこ", result: "あ", state: CONVERSION
+    ASSERT_EQ(command.output().result().value(), "あ");
+    EXPECT_PREEDIT("かっこ", command);
 
     // Move to second segment and do the same thing.
     command.Clear();
@@ -22547,9 +22550,7 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
     }
     // The composition's kana, as typed.
     switch (op) {
-      // A click on a list that is not on screen gives no text.
       case Op::kEscape:
-      case Op::kSubmitCandidate:
       case Op::kTurnOnCommand:
         return {"", ""};
       // Space's check of the kana begins.
@@ -22693,11 +22694,9 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       case Op::kLetter:
         if (!live) return {fixed, "k"};
         return {"", on_screen + "k", true};
-      // A click on a list that is not on screen: nothing changes.  (Space's
-      // check is dropped; the list's commit gives no text.)
+      // A stale click leaves the preedit visible, including the kana while
+      // Space is checking. Neither selection nor submission commits text.
       case Op::kSubmitCandidate:
-        if (!live) return {"", ""};
-        return {"", on_screen, goes_on};
       case Op::kSelectCandidate:
         return {"", on_screen, goes_on};
       // Prediction and reconversion leave the live text shown.
@@ -24433,6 +24432,108 @@ TEST_F(SentenceEndLearningTest, OtherCommitsAreLearnedAsEnters) {
     const std::string word = committed.substr(0, committed.size() - 3);
     EXPECT_TRUE(Learned("かいぎ", word)) << word;
     EXPECT_FALSE(Learned("かいぎ。", committed));
+  }
+}
+
+// A stale click must not submit the focused row. The same list still accepts
+// a click on another row, with its original ID.
+TEST_F(SentenceEndLearningTest, UnknownCandidateIdDoesNotCommitFocusedRow) {
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  config_.set_show_candidate_window_on_initial_conversion(true);
+  for (const bool live : {false, true}) {
+    config_.set_use_live_conversion(live);
+    for (const absl::string_view key : {"Space", "Tab"}) {
+      SCOPED_TRACE(absl::StrCat("live=", live, " key=", key));
+      history.Clear();
+      Session session(*engine_);
+      SessionTestPeer peer(session);
+      Start(session, "arigatou");
+      ASSERT_TRUE(SendKey(key, &session, &command_));
+      const auto& window = command_.output().candidate_window();
+      ASSERT_EQ(window.category(), key == "Space" ? commands::CONVERSION
+                                                  : commands::PREDICTION);
+      ASSERT_TRUE(window.has_focused_index());
+      ASSERT_GE(window.candidate_size(), 2);
+      const auto other = window.candidate(1);
+      const std::string shown = GetComposition(command_);
+      ASSERT_NE(other.value(), shown);
+      const auto submit = [&](int id) {
+        SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE,
+                              &command_);
+        command_.mutable_input()->mutable_command()->set_id(id);
+        return session.SendCommand(&command_);
+      };
+      submit(999);
+      EXPECT_FALSE(command_.output().has_result());
+      EXPECT_EQ(GetComposition(command_), shown);
+      EXPECT_TRUE(history.IsEmpty());
+      EXPECT_TRUE(peer.undo_contexts_().empty());
+
+      ASSERT_TRUE(submit(other.id()));
+      EXPECT_EQ(command_.output().result().value(), other.value());
+      EXPECT_EQ(peer.undo_contexts_().size(), 1);
+    }
+  }
+}
+
+// A suggestion click can arrive after Space has reused its ID for a
+// different conversion. Check the list and the text independently.
+TEST_F(SentenceEndLearningTest, SubmitCandidateChecksCategoryAndText) {
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  config_.set_use_realtime_conversion(false);
+  config_.set_show_candidate_window_on_initial_conversion(true);
+  for (const bool live : {false, true}) {
+    config_.set_use_live_conversion(live);
+    for (const bool convert : {false, true}) {
+      SCOPED_TRACE(absl::StrCat("live=", live, " convert=", convert));
+      history.Clear();
+      Session session(*engine_);
+      SessionTestPeer peer(session);
+      Start(session, "arigatou");
+      const auto& suggestions = command_.output().candidate_window();
+      ASSERT_EQ(suggestions.category(), commands::SUGGESTION);
+      ASSERT_GE(suggestions.candidate_size(), 2);
+      const auto clicked = suggestions.candidate(1);
+      if (convert) {
+        ASSERT_TRUE(SendKey("Space", &session, &command_));
+      }
+      const auto& window = command_.output().candidate_window();
+      const auto category =
+          convert ? commands::CONVERSION : commands::SUGGESTION;
+      ASSERT_EQ(window.category(), category);
+      ASSERT_GE(window.candidate_size(), 2);
+      ASSERT_EQ(window.candidate(1).id(), clicked.id());
+      const std::string current = window.candidate(1).value();
+      const std::string other =
+          convert ? clicked.value() : window.candidate(0).value();
+      ASSERT_NE(current, other);
+      const std::string shown = GetComposition(command_);
+      auto submit = [&](commands::Category list, const std::string& text) {
+        SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE,
+                              &command_);
+        auto* click = command_.mutable_input()->mutable_command();
+        click->set_id(clicked.id());
+        click->set_candidate_category(list);
+        click->set_text(text);
+        return session.SendCommand(&command_);
+      };
+      auto reject = [&](commands::Category list, const std::string& text) {
+        SCOPED_TRACE(absl::StrCat("list=", list, " text=", text));
+        submit(list, text);
+        EXPECT_FALSE(command_.output().has_result());
+        EXPECT_EQ(GetComposition(command_), shown);
+        EXPECT_TRUE(history.IsEmpty());
+        EXPECT_TRUE(peer.undo_contexts_().empty());
+      };
+      if (convert) {
+        reject(commands::SUGGESTION, clicked.value());
+      }
+      reject(convert ? commands::SUGGESTION : commands::CONVERSION, current);
+      reject(category, other);
+      ASSERT_TRUE(submit(category, current));
+      EXPECT_EQ(command_.output().result().value(), current);
+      EXPECT_EQ(peer.undo_contexts_().size(), 1);
+    }
   }
 }
 

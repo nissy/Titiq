@@ -28,6 +28,10 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "renderer/mac/mac_candidate_interaction.h"
 
+#include <optional>
+#include <string>
+
+#include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 
 namespace mozc::renderer::mac {
@@ -59,37 +63,49 @@ bool ShowsPanelWhileTyping(bool live, bool reading_alone, bool has_suggestions,
   return (live && reading_alone) || has_suggestions || has_correction;
 }
 
-std::optional<PassiveSuggestionCandidateIdentity>
-GetPassiveSuggestionCandidateIdentity(
-    const commands::CandidateWindow& candidate_window,
-    int candidate_index) {
-  if (!IsPassiveSuggestionCandidateWindow(candidate_window) ||
-      candidate_index < 0 ||
-      candidate_index >= candidate_window.candidate_size()) {
-    return std::nullopt;
-  }
-  const auto& candidate = candidate_window.candidate(candidate_index);
-  if (!candidate.has_id()) {
-    return std::nullopt;
-  }
-  return PassiveSuggestionCandidateIdentity{
-      .id = candidate.id(),
-      .value = candidate.value(),
-  };
+namespace {
+
+commands::SessionCommand::CommandType ClickType(
+    const commands::CandidateWindow& window) {
+  return IsPassiveSuggestionCandidateWindow(window)
+             ? commands::SessionCommand::SUBMIT_CANDIDATE
+             : commands::SessionCommand::SELECT_CANDIDATE;
 }
 
-bool ContainsPassiveSuggestionCandidateIdentity(
-    const commands::CandidateWindow& candidate_window,
-    const PassiveSuggestionCandidateIdentity& identity) {
-  if (!IsPassiveSuggestionCandidateWindow(candidate_window)) {
+}  // namespace
+
+std::optional<commands::SessionCommand> CandidateClickCommand(
+    const commands::CandidateWindow& window, int row) {
+  if (!window.has_category() || row < 0 || row >= window.candidate_size()) {
+    return std::nullopt;
+  }
+  const auto& candidate = window.candidate(row);
+  if (!candidate.has_id() || candidate.value().empty()) return std::nullopt;
+  commands::SessionCommand click;
+  click.set_type(ClickType(window));
+  click.set_candidate_category(window.category());
+  click.set_id(candidate.id());
+  click.set_text(candidate.value());
+  return click;
+}
+
+bool MatchesCandidateClick(const commands::CandidateWindow& window,
+                           const commands::SessionCommand& click,
+                           std::optional<int> row) {
+  if (!window.has_category() || window.category() != click.candidate_category() ||
+      ClickType(window) != click.type()) {
     return false;
   }
-  for (const auto& candidate : candidate_window.candidate()) {
-    if (candidate.has_id() &&
-        candidate.id() == identity.id &&
-        candidate.value() == identity.value) {
-      return true;
-    }
+  const auto matches = [&](const auto& candidate) {
+    return candidate.has_id() && candidate.id() == click.id() &&
+           candidate.value() == click.text();
+  };
+  if (row) {
+    return *row >= 0 && *row < window.candidate_size() &&
+           matches(window.candidate(*row));
+  }
+  for (const auto& candidate : window.candidate()) {
+    if (matches(candidate)) return true;
   }
   return false;
 }

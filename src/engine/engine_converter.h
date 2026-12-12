@@ -174,12 +174,9 @@ class EngineConverter : public EngineConverterInterface {
                                const commands::Context& context,
                                size_t* consumed_key_size) override;
 
-  // Selects a candidate and commit the selected candidate.  True is
-  // returned if the suggestion is successfully committed.
-  // c.f. CommitSuggestionInternal
-  bool CommitSuggestionById(int id, const composer::Composer& composer,
-                            const commands::Context& context,
-                            size_t* consumed_key_size) override;
+  SuggestionCommit CommitSuggestionById(
+      int id, const composer::Composer& composer,
+      const commands::Context& context, size_t* consumed_key_size) override;
 
   // Fixes only the conversion of the first segment, and keep the rest.
   // The caller should delete characters from composer based on returned
@@ -265,7 +262,7 @@ class EngineConverter : public EngineConverterInterface {
   bool FocusSuggestionCandidateWithoutPrediction(int id) override;
 
   // Moves the focus to the candidate represented by the id.
-  void CandidateMoveToId(int id, const composer::Composer& composer) override;
+  bool CandidateMoveToId(int id, const composer::Composer& composer) override;
   // Moves the focus to the index from the beginning of the current page.
   void CandidateMoveToPageIndex(size_t index) override;
   // Moves the focus to the candidate represented by the shortcut.  If

@@ -587,6 +587,7 @@ class Session {
       const EngineInterface& engine) const;
 
   void PushUndoContext();
+  void PushUndoContext(std::unique_ptr<ImeContext> before);
   void PushDirectCommitUndoContext();
   void PopUndoContext();
   bool ShouldRevertConverterOnUndo() const;
@@ -677,6 +678,8 @@ class Session {
   bool HighlightCandidate(mozc::commands::Command* command);
 
   // The internal implementation of both SelectCandidate and HighlightCandidate.
+  ImeContext* ResolveCandidateOwner(const commands::SessionCommand& action);
+  void AdoptCandidateOwner(ImeContext* owner);
   bool SelectCandidateInternal(mozc::commands::Command* command);
 
   // While typing, keep the previous suggestions for pending romaji.

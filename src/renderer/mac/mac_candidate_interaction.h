@@ -29,19 +29,12 @@
 #ifndef MOZC_RENDERER_MAC_MAC_CANDIDATE_INTERACTION_H_
 #define MOZC_RENDERER_MAC_MAC_CANDIDATE_INTERACTION_H_
 
-#include <cstdint>
 #include <optional>
-#include <string>
 
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 
 namespace mozc::renderer::mac {
-
-struct PassiveSuggestionCandidateIdentity {
-  int32_t id = 0;
-  std::string value;
-};
 
 bool IsPassiveSuggestionCandidateWindow(
     const commands::CandidateWindow& candidate_window);
@@ -63,14 +56,16 @@ bool IsPassiveSuggestionEchoingComposition(const commands::Output& output);
 bool ShowsPanelWhileTyping(bool live, bool reading_alone, bool has_suggestions,
                            bool has_correction);
 
-std::optional<PassiveSuggestionCandidateIdentity>
-GetPassiveSuggestionCandidateIdentity(
-    const commands::CandidateWindow& candidate_window,
-    int candidate_index);
+// Capture what was clicked while that row is still on screen. Candidate IDs
+// can be reused even before the renderer's command reaches the session.
+std::optional<commands::SessionCommand> CandidateClickCommand(
+    const commands::CandidateWindow& window, int row);
 
-bool ContainsPassiveSuggestionCandidateIdentity(
-    const commands::CandidateWindow& candidate_window,
-    const PassiveSuggestionCandidateIdentity& identity);
+// A refresh may move a suggestion. A selection on mouse-up also needs to
+// match the row under the pointer.
+bool MatchesCandidateClick(const commands::CandidateWindow& window,
+                           const commands::SessionCommand& click,
+                           std::optional<int> row = std::nullopt);
 
 }  // namespace mozc::renderer::mac
 
