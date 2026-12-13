@@ -8377,6 +8377,47 @@ TEST_F(SessionTest, FailedUndoDoesNotRevertLearningOrConsumeUndoContext) {
   EXPECT_TRUE(peer.pending_direct_commit_learning_().pending);
 }
 
+TEST_F(SessionTest, UndoChecksCommitIdBeforeRevertingLearning) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+  commands::Capability capability;
+  capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+  session.set_client_capability(capability);
+  SetUndoContext(&session, converter.get());
+  SessionTestPeer peer(session);
+  const size_t count = peer.undo_contexts_().size();
+  ASSERT_GT(count, 0);
+  ASSERT_EQ(session.context().output().result().value(), "あいうえお");
+  commands::Command committed;
+  committed.mutable_output()->mutable_result()->set_key("あいうえお");
+  committed.mutable_output()->mutable_result()->set_value("あいうえお");
+  ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
+      committed, "test_checked_undo"));
+
+  // A delayed undo must leave even an identically spelled commit intact.
+  const uint64_t id = peer.undo_contexts_().back().id;
+  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  commands::Command command;
+  SetSendCommandCommand(commands::SessionCommand::UNDO, &command);
+  command.mutable_input()->mutable_command()->set_undo_id(id + 1);
+  ASSERT_TRUE(session.SendCommand(&command));
+  EXPECT_FALSE(command.output().has_deletion_range());
+  EXPECT_FALSE(command.output().has_preedit());
+  EXPECT_EQ(peer.undo_contexts_().size(), count);
+  EXPECT_TRUE(peer.pending_direct_commit_learning_().pending);
+  Mock::VerifyAndClearExpectations(converter.get());
+
+  SetSendCommandCommand(commands::SessionCommand::UNDO, &command);
+  command.mutable_input()->mutable_command()->set_undo_id(id);
+  ASSERT_TRUE(session.SendCommand(&command));
+  ASSERT_TRUE(command.output().has_deletion_range());
+  EXPECT_EQ(command.output().deletion_range().length(), 5);
+  EXPECT_EQ(peer.undo_contexts_().size(), count - 1);
+  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending);
+}
+
 TEST_F(SessionTest, RequestUndoDoesNotRollbackBeforeClientAcknowledgement) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
@@ -8576,6 +8617,48 @@ TEST_F(SessionTest, ClearUndoContextByKeyEventIssue5529702) {
       config::Config::MSIME);
   session.TestSendKey(&command);
   EXPECT_FALSE(command.output().consumed());
+}
+
+TEST_F(SessionTest, RawCommitDoesNotReuseIdenticalPartialCommitUndoId) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+  commands::Capability capability;
+  capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+  session.set_client_capability(capability);
+
+  commands::Command command;
+  InsertCharacterChars("ii", &session, &command);
+  Segments segments;
+  Segment* first = segments.add_segment();
+  first->set_key("い");
+  first->add_candidate()->value = "i";
+  Segment* second = segments.add_segment();
+  second->set_key("い");
+  second->add_candidate()->value = "伊";
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  EXPECT_PREEDIT("i伊", command);
+
+  segments.mutable_segment(0)->set_segment_type(Segment::SUBMITTED);
+  EXPECT_CALL(*converter, CommitSegments(_, _))
+      .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
+  SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
+  command.mutable_input()->mutable_command()->set_id(0);
+  ASSERT_TRUE(session.SendCommand(&command));
+  EXPECT_RESULT("i", command);
+  EXPECT_PREEDIT("伊", command);
+  ASSERT_TRUE(command.output().result().has_undo_id());
+
+  // The remaining raw input is also "i", but committing it directly did
+  // not create an undo entry. Reusing the first ID would undo both segments.
+  SetSendCommandCommand(commands::SessionCommand::COMMIT_RAW_TEXT, &command);
+  ASSERT_TRUE(session.SendCommand(&command));
+  EXPECT_RESULT("i", command);
+  EXPECT_FALSE(command.output().result().has_undo_id());
 }
 
 TEST_F(SessionTest, UndoForMultipleSegments) {
@@ -26075,6 +26158,38 @@ TEST_F(FirstConvertKeyTest, EditingChosenReadingDropsChoice) {
   ASSERT_EQ(session.context().composer().GetQueryForConversion(), "きょう");
   InsertCharacterChars("ha", &session, &command_);
   EXPECT_EQ(GetComposition(command_), "今日は");
+}
+
+TEST_F(FirstConvertKeyTest, UndoIdDistinguishesIdenticalCommits) {
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    config_.set_use_live_conversion(live);
+    Session session(*engine_);
+    Start(session, "nihonn");
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session.set_client_capability(capability);
+
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    const commands::Result first = command_.output().result();
+    ASSERT_TRUE(first.has_undo_id());
+    for (const auto key : {"n", "i", "h", "o", "n", "n", "Space", "Enter"}) {
+      ASSERT_TRUE(SendKey(key, &session, &command_));
+    }
+    const commands::Result second = command_.output().result();
+    ASSERT_TRUE(second.has_undo_id());
+    ASSERT_EQ(first.value(), second.value());
+    EXPECT_NE(first.undo_id(), second.undo_id());
+
+    for (const auto& target : {first, second}) {
+      SetSendCommandCommand(commands::SessionCommand::UNDO, &command_);
+      command_.mutable_input()->mutable_command()->set_undo_id(target.undo_id());
+      ASSERT_TRUE(session.SendCommand(&command_));
+      EXPECT_EQ(command_.output().has_deletion_range(),
+                target.undo_id() == second.undo_id());
+    }
+  }
 }
 
 TEST_F(FirstConvertKeyTest, KeepChoiceWhenTypingAfterUndo) {

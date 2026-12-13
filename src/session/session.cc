@@ -46,6 +46,7 @@
 
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/random/random.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
@@ -1347,11 +1348,15 @@ void Session::PushUndoContext() {
 }
 
 void Session::PushUndoContext(std::unique_ptr<ImeContext> before) {
+  // Bind the client's verification to this commit, even if the same text
+  // is committed again or a client reconnects to a different session.
+  static thread_local absl::BitGen bitgen;
   UndoEntry entry;
+  entry.id = bitgen();
   entry.context = std::move(before);
 
   undo_contexts_.push_back(std::move(entry));
-  zenz_undo_entry_pushed_ = true;
+  undo_entry_pushed_ = true;
 
   // If the stack size exceeds the limitation, purge the oldest entries.
   while (undo_contexts_.size() > kMultipleUndoMaxSize) {
@@ -1382,7 +1387,7 @@ void Session::PopUndoContext() {
 
   UndoEntry entry = std::move(undo_contexts_.back());
   undo_contexts_.pop_back();
-  zenz_undo_entry_pushed_ = false;
+  undo_entry_pushed_ = false;
   context_ = std::move(entry.context);
 
   // Invalidate every callback issued before Undo.
@@ -1396,7 +1401,7 @@ bool Session::ShouldRevertConverterOnUndo() const {
 
 void Session::ClearUndoContext() {
   undo_contexts_.clear();
-  zenz_undo_entry_pushed_ = false;
+  undo_entry_pushed_ = false;
 }
 
 bool Session::HasUndoContext() const { return !undo_contexts_.empty(); }
@@ -1420,9 +1425,20 @@ bool Session::IsCancelKeyForCompositionOrConversion(
   return false;
 }
 
-void Session::MaybeSetUndoStatus(commands::Command* command) const {
+void Session::MaybeSetUndoStatus(commands::Command* command,
+                                 const UndoEntry* committed) const {
   if (HasUndoContext()) {
     command->mutable_output()->mutable_status()->set_undo_available(true);
+  }
+  // A direct or combined result may not represent the reversible commit.
+  // Never reuse a previous commit's ID, even for an identical spelling.
+  if (committed != nullptr && command->output().has_result()) {
+    const commands::Result& result = command->output().result();
+    const commands::Result& saved = context_->output().result();
+    if (!result.value().empty() && result.value() == saved.value() &&
+        result.cursor_offset() == saved.cursor_offset()) {
+      command->mutable_output()->mutable_result()->set_undo_id(committed->id);
+    }
   }
 }
 
@@ -1535,8 +1551,12 @@ bool Session::PrepareLiveText(LiveTextUse use) {
 }
 
 void Session::FinishInput(commands::Command* command, InputHandling handling) {
+  UndoEntry* const committed =
+      std::exchange(undo_entry_pushed_, false) && HasUndoContext()
+          ? &undo_contexts_.back()
+          : nullptr;
   if (handling != InputHandling::kSwitchMode) {
-    UpdateZenzRejections(*command);
+    UpdateZenzRejections(*command, committed);
     if (context_->state() == ImeContext::PRECOMPOSITION) {
       zenz_reverted_changes_.clear();
     }
@@ -1555,7 +1575,7 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
     OutputShownWhileZenzChecks(command);
   }
   OutputSettledZenzCheckIfNone(command);
-  MaybeSetUndoStatus(command);
+  MaybeSetUndoStatus(command, committed);
   // A composition-mode notification updates the menu. The Mac does not
   // apply its preedit to the editor.
   if (handling != InputHandling::kSwitchMode) {
@@ -3612,6 +3632,15 @@ bool Session::Undo(commands::Command* command) {
     return true;
   }
 
+  // A stale client must not consume another commit or revert its learning.
+  const auto& request = command->input().command();
+  if (request.has_undo_id() &&
+      (request.undo_id() != undo_contexts_.back().id ||
+       !context_->output().has_result())) {
+    OutputMode(command);
+    return true;
+  }
+
   size_t result_size = 0;
   int32_t cursor_offset = 0;
   if (context_->output().has_result()) {
@@ -4914,15 +4943,11 @@ ZenzLiveCorrector* Session::EnsureZenzLiveCorrector() {
   return zenz_live_corrector_.get();
 }
 
-void Session::UpdateZenzRejections(const commands::Command& command) {
+void Session::UpdateZenzRejections(const commands::Command& command,
+                                   UndoEntry* undo_entry) {
   const std::vector<engine::ZenzSegment> selected =
       std::move(zenz_commit_segments_);
   zenz_commit_segments_.clear();
-  // The Undo entry of this operation's commit, if it pushed one.
-  UndoEntry* const undo_entry =
-      zenz_undo_entry_pushed_ && HasUndoContext() ? &undo_contexts_.back()
-                                                  : nullptr;
-  zenz_undo_entry_pushed_ = false;
   if (!command.output().has_result()) {
     if (context_->state() == ImeContext::PRECOMPOSITION) {
       // The text was dropped, not committed.

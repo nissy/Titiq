@@ -396,9 +396,6 @@ class Session {
   bool zenz_key_fix_unseen_ = false;
   // Fixes (`value`, Zenz's text) not made because they were turned down.
   std::vector<ZenzRejectionCandidate> zenz_rejection_withheld_;
-  // An Undo entry was pushed since the last UpdateZenzRejections(): the
-  // commit it makes keeps what it did to the turned-down changes there.
-  bool zenz_undo_entry_pushed_ = false;
   // The changes waiting for a commit, as they were just before a partial
   // commit: kept with its Undo entry (KeepZenzTurnDownBeforePartialCommit()),
   // whose Undo brings the whole conversion back.
@@ -539,6 +536,7 @@ class Session {
   std::unique_ptr<ZenzLiveCorrector> zenz_live_corrector_;
 
   struct UndoEntry {
+    uint64_t id = 0;
     std::unique_ptr<ImeContext> context;
     bool revert_converter_on_undo = true;
     // What waited for the commit, for a partial commit; nothing otherwise.
@@ -552,6 +550,9 @@ class Session {
 
   // Undo stack. *begin is the oldest, and *back is the newest.
   std::deque<UndoEntry> undo_contexts_;
+  // Only a commit made by this operation can identify itself to the client
+  // and record the corrections it turned down.
+  bool undo_entry_pushed_ = false;
 
   std::unique_ptr<ImeContext> CreateContext(
       const EngineInterface& engine) const;
@@ -577,7 +578,8 @@ class Session {
   // Otherwise no-op.
   // Some code treats empty Status and default Status differently so
   // we don't want to create a new Status instance if not required.
-  void MaybeSetUndoStatus(commands::Command* command) const;
+  void MaybeSetUndoStatus(commands::Command* command,
+                          const UndoEntry* committed) const;
 
   // Return true if full width space is preferred in the given new input
   // state than half width space. When |input| does not have new input mode,
@@ -810,7 +812,8 @@ class Session {
   // After a commit: turns down Zenz's changes when the user committed Mozc's
   // text that Space brought back, and takes a turn-down back when the user
   // committed Zenz's text that was not shown because of it.
-  void UpdateZenzRejections(const mozc::commands::Command& command);
+  void UpdateZenzRejections(const mozc::commands::Command& command,
+                            UndoEntry* undo_entry);
   // Undo of a commit takes back what it did to the turned-down changes.
   void UndoZenzRejections();
   // Keeps the selected segments for UpdateZenzRejections() before a commit

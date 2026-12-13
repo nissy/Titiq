@@ -206,6 +206,37 @@ bool CanSurroundingText(absl::string_view bundle_id) {
   return bundle_id != "com.evernote.Evernote";
 }
 
+// AppKit replaces the current marked text or selection unless a particular
+// response explicitly names the text it is replacing.
+constexpr NSRange kImplicitReplacement = {NSNotFound, 0};
+
+// A client can decline a range request, return either NSNotFound field or
+// raise while the document is changing. Never add untrusted native offsets.
+NSRange ReadClientRange(id<IMKTextInput> client, bool marked = false) {
+  @try {
+    const NSRange range = marked ? [client markedRange] : [client selectedRange];
+    if (range.location < NSNotFound && range.length < NSNotFound - range.location) {
+      return range;
+    }
+  } @catch (NSException *) {
+  }
+  return NSMakeRange(NSNotFound, 0);
+}
+
+NSString *ReadClientText(id<IMKTextInput> client, NSRange range) {
+  @try {
+    NSString *text = [[client attributedSubstringFromRange:range] string];
+    return text.length == range.length ? [text copy] : nil;
+  } @catch (NSException *) {
+    return nil;
+  }
+}
+
+bool HasPreeditText(const Preedit &preedit) {
+  return std::any_of(preedit.segment().begin(), preedit.segment().end(),
+                     [](const Preedit::Segment &segment) { return !segment.value().empty(); });
+}
+
 bool HasLiveConversionReading(const Output &output) {
   return output.has_preedit() &&
          (output.live_conversion() || output.pre_live_conversion_reading());
@@ -289,6 +320,31 @@ NSUInteger CodePointOffsetToUtf16Offset(NSString *text, uint32_t code_point_offs
   }
   return utf16_offset;
 }
+
+// For reconversion, the text span is selected. For Undo, the selection is a
+// caret inside or at the end of the committed span.
+struct ClientText {
+  NSString *text;
+  NSRange range;
+  NSRange selection;
+  BOOL secure = NO;
+};
+
+// Session::Undo describes the entire last commit in code points relative to
+// its requested caret. Keep the exact inserted span in the client's UTF-16
+// coordinates, since a client may leave the caret at the end instead.
+struct UndoTarget {
+  uint64_t undo_id;
+  ClientText committed;
+  int32_t code_points;
+  int32_t before_caret;
+
+  bool Matches(const mozc::commands::DeletionRange &deletion) const {
+    return deletion.has_offset() && deletion.offset() == -before_caret &&
+           deletion.length() == code_points;
+  }
+};
+
 bool IsHighSurrogate(unichar value) {
   return value >= 0xD800 && value <= 0xDBFF;
 }
@@ -320,13 +376,18 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 
 }  // namespace
 
-@implementation MozcImkInputController
+@implementation MozcImkInputController {
+  std::optional<UndoTarget> undoTarget_;
+  // IMK can reenter during an Undo. A new edit supersedes the response,
+  // whereas a focus change alone still requires discarding the server's
+  // restored composition if it can no longer be displayed.
+  uint64_t editRevision_;
+}
 #pragma mark accessors for testing
 @synthesize keyCodeMap = keyCodeMap_;
 @synthesize yenSignCharacter = yenSignCharacter_;
 @synthesize mode = mode_;
 @synthesize rendererCommand = rendererCommand_;
-@synthesize replacementRange = replacementRange_;
 @synthesize imkClientForTest = imkClientForTest_;
 @synthesize useLiveConversionForTest = useLiveConversion_;
 @synthesize useZenzContextAcquisitionForTest = useZenzContextAcquisition_;
@@ -362,7 +423,6 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     return self;
   }
   keyCodeMap_ = [[KeyCodeMap alloc] init];
-  replacementRange_ = NSMakeRange(NSNotFound, 0);
   originalString_ = [[NSMutableString alloc] init];
   composedString_ = [[NSMutableAttributedString alloc] init];
   cursorPosition_ = -1;
@@ -476,6 +536,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 }
 
 - (void)deactivateServer:(id)sender {
+  [self advanceContextRevision];
   if (imkClientForTest_) {
     return;
   }
@@ -649,13 +710,86 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   [[self client] selectInputMode:[NSString stringWithUTF8String:mode_id.data()]];
 }
 
-- (void)commitText:(const char *)text client:(id)sender {
-  if (text == nullptr) {
-    return;
-  }
+- (void)beginClientEdit {
+  ++editRevision_;
+  undoTarget_.reset();
+}
 
-  [sender insertText:[NSString stringWithUTF8String:text] replacementRange:replacementRange_];
-  replacementRange_ = NSMakeRange(NSNotFound, 0);
+- (BOOL)canCheckUndoInClient:(id)sender {
+  return sender != nil && sender == [self client] && CanSelectedRange(clientBundle_) &&
+         ![self isSecureEventInputEnabledForContext];
+}
+
+- (void)commitText:(const char *)text client:(id)sender {
+  if (text != nullptr) {
+    [self insertString:[NSString stringWithUTF8String:text]
+                result:nullptr
+                client:sender
+             replacing:kImplicitReplacement];
+  }
+}
+
+- (BOOL)commitResult:(const mozc::commands::Result &)result
+              client:(id)sender
+           replacing:(NSRange)replacement {
+  NSString *text = [[NSString alloc] initWithBytes:result.value().data()
+                                          length:result.value().size()
+                                        encoding:NSUTF8StringEncoding];
+  return [self insertString:text
+                     result:(result.has_undo_id() ? &result : nullptr)
+                     client:sender
+                  replacing:replacement];
+}
+
+// IMK can reenter while reading a range or inserting text. Return NO if the
+// caller must stop applying the older response, including its next preedit.
+- (BOOL)insertString:(NSString *)text
+              result:(const mozc::commands::Result *)result
+              client:(id)sender
+           replacing:(NSRange)replacement {
+  [self beginClientEdit];
+  const uint64_t edit = editRevision_;
+  const int32_t context = contextRevision_;
+  const auto current = [&] {
+    return edit == editRevision_ && context == contextRevision_;
+  };
+  // insertText replaces, in order, an explicit range, the marked text or
+  // the selection. Only ask for this anchor, never the surrounding text.
+  NSRange insertion = NSMakeRange(NSNotFound, 0);
+  if (result && text.length != 0 && [self canCheckUndoInClient:sender]) {
+    insertion = replacement.location != NSNotFound
+                    ? replacement
+                    : ReadClientRange(sender, composedString_.length != 0);
+  }
+  if (!current()) {
+    return NO;
+  }
+  [sender insertText:text replacementRange:replacement];
+  if (!current() || !result || insertion.location >= NSNotFound ||
+      text.length >= NSNotFound - insertion.location) {
+    return current();
+  }
+  const int64_t count = mozc::Util::CharsLen(result->value());
+  const int64_t before = count + result->cursor_offset();
+  if (count > INT32_MAX || before < 0 || before > count) {
+    return YES;
+  }
+  const NSRange range = NSMakeRange(insertion.location, text.length);
+  NSUInteger caret = NSMaxRange(range);
+  if (result->cursor_offset() != 0) {
+    // A bracket pair, for example, can put the caret between the brackets.
+    const NSRange selection = ReadClientRange(sender);
+    const NSUInteger requested =
+        range.location + CodePointOffsetToUtf16Offset(text, static_cast<uint32_t>(before));
+    if (!current() || selection.length != 0 ||
+        (selection.location != requested && selection.location != caret)) {
+      return current();
+    }
+    caret = selection.location;
+  }
+  undoTarget_ = UndoTarget{result->undo_id(), {text, range, NSMakeRange(caret, 0)},
+                           static_cast<int32_t>(count), static_cast<int32_t>(before)};
+  return YES;
 }
 
 - (void)launchWordRegisterTool:(id)client {
@@ -673,22 +807,53 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   MacProcess::LaunchMozcTool("word_register_dialog");
 }
 
+- (BOOL)client:(id)sender stillMatches:(const ClientText &)target {
+  const uint64_t edit = editRevision_;
+  const int32_t context = contextRevision_;
+  const auto current = [&] {
+    return sender == [self client] && composedString_.length == 0 &&
+           edit == editRevision_ && context == contextRevision_ &&
+           target.secure == [self isSecureEventInputEnabledForContext];
+  };
+  // Reading text can run application code. Both sides of the read must
+  // identify the same selection, including in clients that send no events.
+  const auto sameSelection = [&] {
+    return current() && NSEqualRanges(ReadClientRange(sender), target.selection) && current();
+  };
+  return sameSelection() &&
+         [ReadClientText(sender, target.range) isEqualToString:target.text] &&
+         sameSelection();
+}
+
+// A stale preedit must not surface on the next key. Never reset an edit
+// made while the client or server was answering the original request.
+- (void)discardRestoredCompositionForEdit:(uint64_t)edit {
+  if (edit != editRevision_ || composedString_.length != 0) {
+    return;
+  }
+  undoTarget_.reset();
+  SessionCommand reset;
+  reset.set_type(SessionCommand::RESET_CONTEXT);
+  Output ignored;
+  mozcClient_->SendCommand(reset, &ignored);
+}
+
 - (void)invokeReconvert:(const SessionCommand *)command client:(id)sender {
-  if (!CanSelectedRange(clientBundle_)) {
+  if (!CanSelectedRange(clientBundle_) || sender != [self client] ||
+      composedString_.length != 0) {
     return;
   }
-
-  NSRange selectedRange = [sender selectedRange];
-  if (selectedRange.location == NSNotFound || selectedRange.length == NSNotFound) {
-    // the application does not support reconversion.
+  const uint64_t edit = editRevision_;
+  const int32_t revision = contextRevision_;
+  const BOOL secure = [self isSecureEventInputEnabledForContext];
+  const auto current = [&] {
+    return edit == editRevision_ && revision == contextRevision_ &&
+           secure == [self isSecureEventInputEnabledForContext];
+  };
+  const NSRange selectedRange = ReadClientRange(sender);
+  if (selectedRange.location == NSNotFound || !current()) {
     return;
   }
-
-  DLOG(INFO) << selectedRange.location << ", " << selectedRange.length;
-  SessionCommand sending_command;
-  Output output;
-  sending_command = *command;
-
   if (selectedRange.length == 0) {
     // Currently no range is selected for reconversion.  Tries to
     // invoke UNDO instead.
@@ -696,31 +861,43 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     return;
   }
 
-  if (!sending_command.has_text()) {
-    NSString *text = [[sender attributedSubstringFromRange:selectedRange] string];
-    if (!text) {
-      return;
-    }
-    sending_command.set_text([text UTF8String]);
+  NSString *text = ReadClientText(sender, selectedRange);
+  if (!text.UTF8String || !current()) {
+    return;
+  }
+  SessionCommand sending_command = *command;
+  sending_command.set_text(text.UTF8String, [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+  if (command->has_text() && command->text() != sending_command.text()) {
+    return;
   }
 
   // The text before the selection goes with the reconversion, so neither
   // Mozc nor Zenz reads the text from where the user typed last.  The same
   // privacy rules and limits as for a key apply.
   mozc::commands::Context context;
-  if ([self isSecureEventInputEnabledForContext]) {
+  if (secure) {
     context.set_input_field_type(mozc::commands::Context::PASSWORD);
   } else if (CanSurroundingText(clientBundle_)) {
     [self fillPrecedingContext:&context
                         client:sender
                     zenzLength:zenzReconversionPrecedingLength_];
   }
-  context.set_revision(contextRevision_);
-
-  if (mozcClient_->SendCommandWithContext(sending_command, context, &output)) {
-    replacementRange_ = selectedRange;
-    [self processOutput:&output client:sender];
+  if (!current()) {
+    return;
   }
+  context.set_revision(revision);
+  Output output;
+  if (!mozcClient_->SendCommandWithContext(sending_command, context, &output) ||
+      !output.consumed() || edit != editRevision_ ||
+      (output.result().value().empty() && !HasPreeditText(output.preedit()))) {
+    return;
+  }
+  const ClientText selection{text, selectedRange, selectedRange, secure};
+  if (!current() || ![self client:sender stillMatches:selection]) {
+    [self discardRestoredCompositionForEdit:edit];
+    return;
+  }
+  [self processOutput:&output client:sender replacing:selectedRange];
 }
 
 - (void)toggleHiraganaKatakana:(id)sender {
@@ -739,30 +916,33 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
 }
 
+- (BOOL)canReplaceLastCommit:(id)sender {
+  const auto target = undoTarget_;
+  return target && [self canCheckUndoInClient:sender] &&
+         [self client:sender stillMatches:target->committed] &&
+         undoTarget_ && target->undo_id == undoTarget_->undo_id;
+}
+
 - (void)invokeUndo:(id)sender {
-  if (!CanSelectedRange(clientBundle_)) {
+  // The server reverts learning on receipt of UNDO, not on displaying it.
+  if (![self canReplaceLastCommit:sender]) {
     return;
   }
-
-  NSRange selectedRange = [sender selectedRange];
-  if (selectedRange.location == NSNotFound || selectedRange.length == NSNotFound ||
-      // Some applications such like iTunes does not return NSNotFound
-      // range but (0, 0).  However, the range starting with negative
-      // location has to be invalid, then we can reject such apps.
-      selectedRange.location == 0) {
-    return;
-  }
-
-  DLOG(INFO) << selectedRange.location << ", " << selectedRange.length;
   SessionCommand command;
   Output output;
   command.set_type(SessionCommand::UNDO);
-  if (mozcClient_->SendCommand(command, &output)) {
+  command.set_undo_id(undoTarget_->undo_id);
+  const uint64_t edit = editRevision_;
+  if (mozcClient_->SendCommand(command, &output) && edit == editRevision_) {
     [self processOutput:&output client:sender];
   }
 }
 
 - (void)processOutput:(const mozc::commands::Output *)output client:(id)sender {
+  [self processOutput:output client:sender replacing:kImplicitReplacement];
+}
+
+- (void)processOutput:(const Output *)output client:(id)sender replacing:(NSRange)replacement {
   if (output == nullptr) {
     return;
   }
@@ -770,42 +950,42 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     return;
   }
 
-  DLOG(INFO) << output->Utf8DebugString();
+  DLOG(INFO) << "IME output result=" << output->has_result()
+             << " preedit=" << output->has_preedit()
+             << " deletion=" << output->has_deletion_range()
+             << " error=" << output->error_code();
+  if (output->has_deletion_range()) {
+    // Recheck after the round trip. A rejected Undo must not insert the
+    // restored preedit here, or let it surface on the next key.
+    const uint64_t edit = editRevision_;
+    if (replacement.location != NSNotFound || !undoTarget_ ||
+        !undoTarget_->Matches(output->deletion_range()) ||
+        output->has_result() || !HasPreeditText(output->preedit()) ||
+        ![self canReplaceLastCommit:sender]) {
+      [self discardRestoredCompositionForEdit:edit];
+      return;
+    }
+    replacement = undoTarget_->committed.range;
+    undoTarget_.reset();
+  }
   if (output->has_url()) {
     NSString *url = [NSString stringWithUTF8String:output->url().c_str()];
     [self openLink:[NSURL URLWithString:url]];
   }
 
-  if (output->has_result()) {
-    [self commitText:output->result().value().c_str() client:sender];
-  }
-
-  // Handles deletion range.  We do not even handle it for some
-  // applications to prevent application crashes.
-  if (output->has_deletion_range() && CanSelectedRange(clientBundle_)) {
-    if ([composedString_ length] == 0 && replacementRange_.location == NSNotFound) {
-      NSRange selectedRange = [sender selectedRange];
-      const mozc::commands::DeletionRange &deletion_range = output->deletion_range();
-      if (selectedRange.location != NSNotFound || selectedRange.length != NSNotFound ||
-          selectedRange.location + deletion_range.offset() > 0) {
-        // The offset is a negative value.  See protocol/commands.proto for
-        // the details.
-        selectedRange.location += deletion_range.offset();
-        selectedRange.length += deletion_range.length();
-        replacementRange_ = selectedRange;
-      }
-    } else {
-      // We have to consider the case that there is already
-      // composition and/or we already set the position of the
-      // composition by replacementRange_.  We do nothing here at this
-      // time because we already found that it will involve several
-      // buggy behaviors with Carbon apps and MS Office.
-      // TODO(mukai): find the right behavior.
+  // A result and the next preedit can share one response. Only the first
+  // insertion replaces the old selection; the rest belongs at the new caret.
+  if (output->has_result() &&
+      (replacement.location == NSNotFound || !output->result().value().empty())) {
+    if (![self commitResult:output->result() client:sender replacing:replacement]) {
+      return;
     }
+    replacement = kImplicitReplacement;
   }
 
   [self updateComposedString:&(output->preedit())
-                liveConversion:output->live_conversion()];
+               liveConversion:output->live_conversion()
+                    replacing:replacement];
   [self updateCandidates:output];
 
 
@@ -920,6 +1100,12 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 
 - (void)updateComposedString:(const Preedit *)preedit
               liveConversion:(bool)live_conversion {
+  [self updateComposedString:preedit liveConversion:live_conversion replacing:kImplicitReplacement];
+}
+
+- (void)updateComposedString:(const Preedit *)preedit
+              liveConversion:(bool)live_conversion
+                   replacing:(NSRange)replacement {
   // If the last and the current composed string length is 0,
   // we don't update the composition.
   if (([composedString_ length] == 0) &&
@@ -970,20 +1156,14 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
   if ([composedString_ length] == 0) {
     [originalString_ setString:@""];
-    replacementRange_ = NSMakeRange(NSNotFound, 0);
     [self resetWritingDirection];
+  } else {
+    [self beginClientEdit];
   }
-
   // Update the composed string of the client applications.
   [[self client] setMarkedText:composedString_
                 selectionRange:[self selectionRange]
-              replacementRange:replacementRange_];
-  // The marked text now stands where replacementRange_ was (a reconverted
-  // selection, a deletion range): later updates and the commit replace the
-  // marked text itself, whatever its length has become.
-  if ([composedString_ length] > 0) {
-    replacementRange_ = NSMakeRange(NSNotFound, 0);
-  }
+              replacementRange:replacement];
 }
 
 - (void)commitComposition:(id)sender {
@@ -1360,6 +1540,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 }
 
 - (void)advanceContextRevision {
+  undoTarget_.reset();
   contextRevision_ =
       static_cast<int32_t>(static_cast<uint32_t>(contextRevision_) + 1);
 }
@@ -1452,9 +1633,11 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     return NO;
   }
   if ([event type] == NSEventTypeCursorUpdate) {
-    [[self client] setMarkedText:composedString_
-                  selectionRange:[self selectionRange]
-                replacementRange:replacementRange_];
+    if (composedString_.length != 0) {
+      [[self client] setMarkedText:composedString_
+                    selectionRange:[self selectionRange]
+                  replacementRange:kImplicitReplacement];
+    }
     return NO;
   }
   if ([event type] == NSEventTypeLeftMouseDown) {
@@ -1605,19 +1788,14 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 
 #pragma mark ControllerCallback
 - (void)sendCommand:(const SessionCommand &)command {
-  Output output;
-  if (!mozcClient_->SendCommand(command, &output)) {
-    return;
-  }
-
-  [self processOutput:&output client:[self client]];
+  [self dispatchSessionCommand:&command client:[self client]];
 }
 
 - (void)outputResult:(const mozc::commands::Output &)output {
   if (!output.has_result()) {
     return;
   }
-  [self commitText:output.result().value().c_str() client:[self client]];
+  [self commitResult:output.result() client:[self client] replacing:kImplicitReplacement];
 }
 
 #pragma mark callbacks

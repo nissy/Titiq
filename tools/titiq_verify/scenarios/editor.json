@@ -317,6 +317,37 @@
     ]
   },
   {
+    "name": "undo_supplementary_characters",
+    "description": "Undo and recommit an emoji, then a supplementary kanji next to it. Only the last conversion becomes editable and the text on both sides stays intact.",
+    "config": {"zenz": false},
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "user_words": [["てすとえがお", "😀"], ["てすとよし", "𠮷"]],
+    "steps": [
+      {"insert": "前後"},
+      {"key": "Left"},
+      {"type": "tesutoegao"},
+      {"key": "Space"},
+      {"check": {"text": "前😀後", "marked": "😀"}, "label": "convert the emoji between the two characters"},
+      {"key": "Enter"},
+      {"check": {"text": "前😀後", "marked": ""}, "label": "commit the emoji"},
+      {"key": "Ctrl+Backspace"},
+      {"check": {"text": "前😀後", "marked": "😀"}, "label": "restore both UTF-16 units of the emoji"},
+      {"capture": "undo_emoji"},
+      {"key": "Enter"},
+      {"check": {"text": "前😀後", "marked": ""}, "label": "recommit the emoji"},
+      {"type": "tesutoyoshi"},
+      {"key": "Space"},
+      {"check": {"text": "前😀𠮷後", "marked": "𠮷"}, "label": "convert the kanji after the emoji"},
+      {"key": "Enter"},
+      {"check": {"text": "前😀𠮷後", "marked": ""}, "label": "commit the kanji"},
+      {"key": "Ctrl+Backspace"},
+      {"check": {"text": "前😀𠮷後", "marked": "𠮷"}, "label": "restore the kanji alone"},
+      {"capture": "undo_kanji"},
+      {"key": "Enter"},
+      {"check": {"text": "前😀𠮷後", "marked": ""}, "label": "recommit the kanji"}
+    ]
+  },
+  {
     "name": "typo_learning",
     "description": "A mistyped word is offered second; after two picks it comes first by itself, and the ruby marks the mistyped kana. Runs with suggestions off and on.",
     "variants": {"suggest_off": {"suggest": false}, "suggest_on": {"suggest": true}},
@@ -1027,6 +1058,26 @@
       {"check": {"zenz_settled": true, "marked": "肩がこる"}, "label": "reconverted"},
       {"key": "Enter"},
       {"check": {"text": "肩がこる"}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "reconversion_declined_then_typing",
+    "description": "A selection containing a line break cannot be reconverted. Move to the end and type without replacing the previous selection.",
+    "config": {"zenz": false},
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "steps": [
+      {"insert": "前あ\nい後"},
+      {"key": "Left"},
+      {"select": 3},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"text": "前あ\nい後", "marked": ""}, "label": "decline the multiline selection"},
+      {"key": "Right"},
+      {"key": "Right"},
+      {"type": "u"},
+      {"check": {"text": "前あ\nい後う", "marked": "う"}, "label": "type at the new caret"},
+      {"key": "Enter"},
+      {"check": {"text": "前あ\nい後う", "marked": ""}, "label": "commit after the original text"}
     ]
   },
   {
