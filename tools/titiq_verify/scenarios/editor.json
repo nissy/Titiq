@@ -865,6 +865,98 @@
     ]
   },
   {
+    "name": "zenz_timing_live_reply",
+    "description": "An immediate score changes the text during live typing. Enter commits the displayed text.",
+    "config": {"zenz": true, "live_conversion": true},
+    "zenz_response": {"target": "方がこる", "prefer": "肩"},
+    "steps": [
+      {"type": "katagakoru"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_live_fixed", "marked": "肩がこる", "layout": true}, "label": "displayed"},
+      {"capture": "displayed"},
+      {"key": "Enter"},
+      {"check": {"text": "肩がこる", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_timing_live_timeout",
+    "description": "The normal deadline restores the initial conversion during live typing. Enter commits the displayed text.",
+    "config": {"zenz": true, "live_conversion": true},
+    "zenz_response": {"target": "方がこる", "wait_for_cancel": true},
+    "steps": [
+      {"type": "katagakoru"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": false, "zenz_reason": "zenz_hold_timeout", "marked": "方がこる", "layout": true}, "label": "displayed"},
+      {"capture": "displayed"},
+      {"key": "Enter"},
+      {"check": {"text": "方がこる", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_timing_space_reply",
+    "description": "An immediate score changes the text during Space with live conversion off. Enter commits the displayed text.",
+    "config": {"zenz": true, "live_conversion": false},
+    "zenz_response": {"target": "方がこる", "prefer": "肩"},
+    "steps": [
+      {"type": "katagakoru"},
+      {"key": "Space"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_space_fixed", "marked": "肩がこる", "layout": true}, "label": "displayed"},
+      {"capture": "displayed"},
+      {"key": "Enter"},
+      {"check": {"text": "肩がこる", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_timing_space_timeout",
+    "description": "The normal deadline restores the initial conversion during Space with live conversion off. Enter commits the displayed text.",
+    "config": {"zenz": true, "live_conversion": false},
+    "zenz_response": {"target": "方がこる", "wait_for_cancel": true},
+    "steps": [
+      {"type": "katagakoru"},
+      {"key": "Space"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": false, "zenz_reason": "zenz_verify_space_timeout", "marked": "方がこる", "layout": true}, "label": "displayed"},
+      {"capture": "displayed"},
+      {"key": "Enter"},
+      {"check": {"text": "方がこる", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_timing_reconversion_reply",
+    "description": "An immediate score changes the text during reconversion. Enter commits the displayed text.",
+    "config": {"zenz": true, "live_conversion": true},
+    "zenz_response": {"target": "方がこる", "prefer": "肩"},
+    "steps": [
+      {"insert": "方がこる"},
+      {"select": 4},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_space_fixed", "marked": "肩がこる", "layout": true}, "label": "displayed"},
+      {"capture": "displayed"},
+      {"key": "Enter"},
+      {"check": {"text": "肩がこる", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_timing_reconversion_timeout",
+    "description": "The normal deadline restores the initial conversion during reconversion. Enter commits the displayed text.",
+    "config": {"zenz": true, "live_conversion": true},
+    "zenz_response": {"target": "方がこる", "wait_for_cancel": true},
+    "steps": [
+      {"insert": "方がこる"},
+      {"select": 4},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": false, "zenz_reason": "zenz_verify_space_timeout", "marked": "方がこる", "layout": true}, "label": "displayed"},
+      {"capture": "displayed"},
+      {"key": "Enter"},
+      {"check": {"text": "方がこる", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
     "name": "zenz_verify_fixes_live_text",
     "description": "Zenz checks Mozc's live conversion and fixes it along Mozc's own paths: 方がこる becomes 肩がこる in the live text; Space opens the candidates of the fix with the fix chosen and Mozc's word next, as on any text; the next Space picks Mozc's word, and Enter commits it. Zenz keeps no turn-down of it; Mozc learns the word as from any pick, and Zenz leaves a word the user chose, so the next 方がこる stays. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],

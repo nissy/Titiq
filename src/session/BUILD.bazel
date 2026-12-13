@@ -479,6 +479,14 @@ mozc_cc_test(
     ],
 )
 
+# Used only in the checker and unit tests. No production scorer override.
+mozc_cc_library(
+    name = "zenz_test_peer",
+    hdrs = ["zenz_test_peer.h"],
+    visibility = ["//mac:__pkg__"],
+    deps = [":session"],
+)
+
 # The process-wide pin store must stay bound to one temporary profile.
 mozc_cc_test(
     name = "pin_privacy_test",
@@ -486,6 +494,7 @@ mozc_cc_test(
     srcs = ["pin_privacy_test.cc"],
     deps = [
         ":session",
+        ":zenz_test_peer",
         "//base:file_util",
         "//base:system_util",
         "//base/file:temp_dir",

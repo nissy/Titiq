@@ -732,6 +732,7 @@ mozc_objc_library(
         "//renderer:renderer_style_config",
         "//session",
         "//session:session_handler",
+        "//session:zenz_test_peer",
         "//zenz:unix_socket_path",
     ],
 )
