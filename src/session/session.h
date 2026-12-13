@@ -654,9 +654,10 @@ class Session {
 
   ImeContext* LiveSuggestionForAction();
 
-  // The internal implementation of both SelectCandidate and HighlightCandidate.
+  // Select, highlight and submit share the same row ownership and rejection.
   ImeContext* ResolveCandidateOwner(const commands::SessionCommand& action);
   void AdoptCandidateOwner(ImeContext* owner);
+  bool IgnoreCandidateAction(mozc::commands::Command* command) const;
   bool SelectCandidateInternal(mozc::commands::Command* command);
 
   // The composer edits the reading between these two steps. A deletion
@@ -776,6 +777,8 @@ class Session {
   bool AttachLiveConversionSuggestionCandidateWindow(
       const mozc::commands::Input& input,
       mozc::commands::Output* output);
+  bool ApplyHeldLiveDisplay(mozc::commands::Output* output) const;
+  bool CopyCachedLiveSuggestion(mozc::commands::Output* output) const;
   bool AttachCachedLiveConversionSuggestionCandidateWindow(
       mozc::commands::Output* output);
   bool MaybeCommitLivePunctuation(commands::Command* command);
