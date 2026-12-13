@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # Runs every local check of a macOS change in one go: the lint that CI runs
-# (SwiftLint, buildifier), the Bazel tests that the change can affect, the
+# (SwiftLint, buildifier), the VM result checks, affected Bazel tests, the
 # pre-install check (tools/titiq_verify/verify.zsh) and the install-and-type
 # check in a throwaway VM (tools/titiq_vm/e2e_textedit.zsh). It ends with one
 # line per stage and exits with status 1 if any stage failed. See
@@ -429,11 +429,13 @@ cd $ROOT
 run swiftlint stage_swiftlint
 run buildifier stage_buildifier
 if (( lint_only )); then
+  skip "XCTest result checks" --lint-only
   skip "bazel test" --lint-only
   skip "window tests (VM)" --lint-only
   skip verify --lint-only
   skip vm-e2e --lint-only
 else
+  run "XCTest result checks" "$HERE/titiq_vm/xctests_test.zsh"
   run "bazel test" stage_test
   if (( run_vm )); then
     run "window tests (VM)" stage_window_tests

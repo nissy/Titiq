@@ -91,79 +91,53 @@ extension EditorPersistenceTest {
     }
 
     @MainActor func checkQtRomanScope(_ session: MKTestSession, file: URL) throws {
+        for position in [CGFloat(0), 0.5, 1] {
+            try checkQtRomanScope(session, file: file, position: position)
+        }
+    }
+
+    @MainActor private func checkQtRomanScope(_ session: MKTestSession, file: URL, position: CGFloat) throws {
         XCTAssertTrue(session.installRomanSearchScopeProfile())
         let store = SettingsStore()
         let before = try Data(contentsOf: file)
         let harness = SettingsWindow(store: store)
         defer { harness.window.close() }
+        let dialog = DialogControls(window: harness.window)
+        // SwiftUI draws a picker with a hidden label. Address the pop-up
+        // by its visible selection in the active sheet, as the user does.
+        func checkScope(_ selected: String) throws {
+            let picker = try dialog.element(selected, roles: [.popUpButton, .menuButton])
+            XCTAssertEqual(accessibilityText(picker, "accessibilityValue"), selected)
+        }
         for accept in [false, true] {
-            for scroll in harness.controls(NSScrollView.self) {
-                if let doc = scroll.documentView {
-                    doc.scrollToVisible(NSRect(x: 0, y: doc.isFlipped ? doc.bounds.maxY - 2 : 0, width: 1,
-                                               height: 2))
-                }
-            }
+            // Vary only the starting viewport. DialogControls must find the
+            // same button even when SwiftUI has scrolled it out of view.
+            let scroll = try XCTUnwrap(dialog.views(NSScrollView.self).first)
+            let clip = scroll.contentView
+            let extent = try XCTUnwrap(scroll.documentView).bounds.height - clip.bounds.height
+            XCTAssertGreaterThan(extent, 0)
+            clip.scroll(to: NSPoint(x: 0, y: position * extent))
+            scroll.reflectScrolledClipView(clip)
             harness.refresh()
-            try pressEditor("ローマ字テーブルを編集", in: harness.window, harness: harness)
+            XCTAssertEqual(clip.bounds.minY, position * extent, accuracy: 1)
+            try dialog.press("ローマ字テーブルを編集")
             let sheet = try editorSheet(of: harness.window, harness: harness)
-            let root = try XCTUnwrap(sheet.contentView)
-
-            XCTAssertEqual(accessibilityText(try scopePicker(in: root, sheet: sheet), "accessibilityValue"), "出力のみ")
-            let observer = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
-                                                                  object: nil, queue: nil) { note in
-                guard let menu = note.object as? NSMenu else { return }
-                RunLoop.main.perform(inModes: [.common, .eventTracking]) {
-                    let index = menu.indexOfItem(withTitle: "入力のみ")
-                    XCTAssertGreaterThanOrEqual(index, 0)
-                    if index >= 0 { menu.performActionForItem(at: index) }
-                    menu.cancelTracking()
-                }
-            }
-            XCTAssertEqual((try scopePicker(in: root, sheet: sheet) as AnyObject).accessibilityPerformPress?(),
-                           true)
-            harness.refresh()
-            NotificationCenter.default.removeObserver(observer)
-            XCTAssertEqual(accessibilityText(try scopePicker(in: root, sheet: sheet), "accessibilityValue"), "入力のみ")
-            try pressEditor(accept ? "決定" : "キャンセル", in: sheet, harness: harness)
+            XCTAssertTrue(dialog.active === sheet)
+            try checkScope("出力のみ")
+            try dialog.menu("出力のみ", item: "入力のみ")
+            try checkScope("入力のみ")
+            try dialog.press(accept ? "決定" : "キャンセル")
             waitForEditor(harness) { harness.window.attachedSheet == nil }
+            XCTAssertNil(harness.window.attachedSheet)
             XCTAssertEqual(store.number("roman_editor_search_scope"), accept ? 1 : 2)
             XCTAssertEqual(SettingsStore().number("roman_editor_search_scope"), 2)
             XCTAssertEqual(try Data(contentsOf: file), before)
         }
-        try harness.press("適用")
+        try dialog.press("適用")
         session.reloadProfile()
         let reopened = SettingsStore()
         XCTAssertEqual(reopened.number("roman_editor_search_scope"), 1)
         XCTAssertEqual(reopened.string("custom_roman_table"), encodeTable("ka\tか"))
-    }
-
-    @MainActor private func scopePicker(in root: NSView, sheet: NSWindow) throws -> NSObject {
-        func match(_ item: AnyObject) -> NSObject? {
-            guard let object = item as? NSObject,
-                  object.responds(to: NSSelectorFromString("accessibilityPerformPress")) else { return nil }
-            for key in ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"] {
-                if let text = accessibilityText(object, key), ["検索対象", "入力のみ", "出力のみ"].contains(text) {
-                    return object
-                }
-            }
-            return nil
-        }
-        func search(_ item: AnyObject) -> NSObject? {
-            if let control = match(item) { return control }
-            for child in item.accessibilityChildren?() ?? [] {
-                if let control = search(child as AnyObject) { return control }
-            }
-            return nil
-        }
-        if let control = search(root) { return control }
-        for vertical in stride(from: root.bounds.maxY - 6, through: 0, by: -12) {
-            for horizontal in stride(from: 8, to: root.bounds.maxX, by: 16) {
-                let point = sheet.convertPoint(toScreen: root.convert(NSPoint(x: horizontal, y: vertical), to: nil))
-                if let hit = root.accessibilityHitTest(point) as AnyObject?,
-                   let control = match(hit) { return control }
-            }
-        }
-        throw EditorInputError("検索対象の選択欄を取得できませんでした。")
     }
 
     @MainActor func checkRomanSearch(_ file: URL) throws {

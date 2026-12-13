@@ -71,34 +71,6 @@ extension EditorPersistenceTest {
         return try XCTUnwrap(window.attachedSheet, file: file, line: line)
     }
 
-    @MainActor func pressEditor(_ title: String, in window: NSWindow, harness: SettingsWindow) throws {
-        let root = try XCTUnwrap(window.contentView)
-        var control = accessibilityControl(title, in: root)
-        if control == nil {
-            search: for vertical in stride(from: root.bounds.maxY - 4, through: 0, by: -8) {
-                for horizontal in stride(from: 4, to: root.bounds.maxX, by: 12) {
-                    let point = window.convertPoint(toScreen: root.convert(
-                        NSPoint(x: horizontal, y: vertical),
-                        to: nil
-                    ))
-                    guard let hit = root.accessibilityHitTest(point) as AnyObject?,
-                          hit.accessibilityRole?() == .button else { continue }
-                    if accessibilityText(hit, "accessibilityLabel") == title || accessibilityText(
-                        hit,
-                        "accessibilityTitle"
-                    ) == title {
-                        control = hit
-                        break search
-                    }
-                }
-            }
-        }
-        let button = try XCTUnwrap(control, title)
-        XCTAssertEqual(button.isAccessibilityEnabled?(), true, title)
-        XCTAssertEqual(button.accessibilityPerformPress?(), true, title)
-        harness.refresh()
-    }
-
     @MainActor func editFirstRow(
         _ harness: SettingsWindow,
         from old: String,
@@ -113,7 +85,7 @@ extension EditorPersistenceTest {
         try harness.press("編集…")
         let sheet = try editorSheet(of: harness.window, harness: harness, file: file, line: line)
         try setEditorText(harness, in: sheet, from: old, to: new)
-        try pressEditor("決定", in: sheet, harness: harness)
+        try DialogControls(window: sheet).press("決定")
         waitForEditor(harness) { harness.window.attachedSheet == nil }
         XCTAssertNil(harness.window.attachedSheet)
     }
