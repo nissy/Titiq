@@ -142,7 +142,7 @@ Client::Client()
       server_status_(SERVER_UNKNOWN),
       server_protocol_version_(0),
       server_process_id_(0),
-      last_mode_(commands::DIRECT) {
+      mode_after_composition_(commands::DIRECT) {
   response_.reserve(kResultBufferSize);
   client_factory_ = IPCClientFactory::GetIPCClientFactory();
 
@@ -299,15 +299,19 @@ bool Client::PlaybackHistory() {
   return SamePreedit(expected_preedit_, output.preedit());
 }
 
-bool Client::RestoreFailed(commands::Output* output) {
-  // A partial replay must never own the application's marked text. Start
-  // the next edit in a fresh session and let the application guard its mark.
-  const bool marked = expected_preedit_.segment_size() > 0;
+void Client::DiscardSession() {
   ResetHistory();
   if (server_status_ == SERVER_OK) {
     DeleteSession();
     server_status_ = SERVER_INVALID_SESSION;
   }
+}
+
+bool Client::RestoreFailed(commands::Output* output) {
+  // A partial replay must never own the application's marked text. Start
+  // the next edit in a fresh session and let the application guard its mark.
+  const bool marked = expected_preedit_.segment_size() > 0;
+  DiscardSession();
   output->Clear();
   output->set_error_code(marked ? commands::Output::RESTORE_FAILED
                                 : commands::Output::SESSION_FAILURE);
@@ -318,10 +322,6 @@ void Client::PushHistory(const commands::Input &input,
                          const commands::Output &output) {
   using C = commands::SessionCommand;
   const auto& command = input.command();
-  if (command.type() == C::RESET_CONTEXT) {
-    ResetHistory();
-    return;
-  }
   if (input.type() == commands::Input::TEST_SEND_KEY ||
       command.type() == C::GET_STATUS || command.type() == C::PREPARE_UNDO) {
     return;
@@ -334,7 +334,7 @@ void Client::PushHistory(const commands::Input &input,
   }
 
   if (output.has_mode()) {
-    last_mode_ = output.mode();
+    mode_after_composition_ = ModeAfterComposition(output);
   }
 
   const bool private_input = output.private_input() || IsPrivate(input) ||
@@ -406,11 +406,11 @@ void Client::ResetHistory() {
 #if defined(__APPLE__)
   // Restore the Mac's input mode explicitly. A synthetic ON key would run
   // through a possibly different keymap before the first recorded edit.
-  if (last_mode_ != commands::DIRECT) {
+  if (mode_after_composition_ != commands::DIRECT) {
     commands::Input input;
     input.set_type(commands::Input::SEND_COMMAND);
     input.mutable_command()->set_type(commands::SessionCommand::TURN_ON_IME);
-    input.mutable_command()->set_composition_mode(last_mode_);
+    input.mutable_command()->set_composition_mode(mode_after_composition_);
     history_inputs_.push_back(std::move(input));
   }
 #endif  // __APPLE__
@@ -479,6 +479,13 @@ bool Client::CheckVersionOrRestartServer() {
 
 bool Client::EnsureCallCommand(commands::Input *input,
                                commands::Output *output) {
+  // The old edit stops belonging to the client when it requests a reset.
+  // A reconnect during this call must restore only the input mode.
+  const bool reset =
+      input->command().type() == commands::SessionCommand::RESET_CONTEXT;
+  if (reset) {
+    ResetHistory();
+  }
   // A new session must reproduce the edit before processing the next key,
   // whether we reconnected here or lost the old session on the first send.
   const auto ready = [&] {
@@ -514,7 +521,9 @@ bool Client::EnsureCallCommand(commands::Input *input,
     }
   }
 
-  PushHistory(*input, *output);
+  if (!reset) {
+    PushHistory(*input, *output);
+  }
   return true;
 }
 
@@ -532,7 +541,16 @@ void Client::set_suppress_error_dialog(bool suppress) {
 }
 
 void Client::set_client_capability(const commands::Capability &capability) {
+  // Capabilities are sent only on CREATE_SESSION. A controller reused by
+  // a different kind of client must not keep editing under the old policy.
+  const bool changed =
+      client_capability_.text_deletion() != capability.text_deletion() ||
+      client_capability_.suppress_live_conversion() !=
+          capability.suppress_live_conversion();
   client_capability_ = capability;
+  if (changed && id_ != 0) {
+    DiscardSession();
+  }
 }
 
 bool Client::CreateSession() {

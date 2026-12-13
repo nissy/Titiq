@@ -141,11 +141,12 @@ class ClientReconnectTest : public session::testing::SessionHandlerTestBase,
     SessionHandlerTestBase::TearDown();
   }
 
-  void Key(absl::string_view name) {
+  void Key(absl::string_view name,
+           commands::CompositionMode mode = commands::HIRAGANA) {
     SCOPED_TRACE(name);
     commands::KeyEvent event;
     ASSERT_TRUE(KeyParser::ParseKey(name, &event));
-    event.set_mode(commands::HIRAGANA);
+    event.set_mode(mode);
     ASSERT_TRUE(client_->SendKey(event, &out_));
     ASSERT_EQ(out_.error_code(), Output::SESSION_SUCCESS);
     if (out_.has_result()) {
@@ -156,12 +157,13 @@ class ClientReconnectTest : public session::testing::SessionHandlerTestBase,
     EXPECT_EQ(server_->commits, visible_commits_);
   }
 
-  void ReconnectOn(absl::string_view key) {
-    if (!GetParam().reconnect) return Key(key);
+  void ReconnectOn(absl::string_view key,
+                   commands::CompositionMode mode = commands::HIRAGANA) {
+    if (!GetParam().reconnect) return Key(key, mode);
     const uint64_t old = out_.id();
     ASSERT_NE(old, 0);
     ASSERT_TRUE(session::testing::DeleteSession(&server_->handler, old));
-    Key(key);
+    Key(key, mode);
     EXPECT_NE(out_.id(), 0);
     EXPECT_NE(out_.id(), old);
   }
@@ -249,6 +251,118 @@ TEST_P(ClientReconnectTest, TypingAfterChoiceKeepsOnlyTheEditableText) {
   EXPECT_FALSE(out_.has_preedit());
   EXPECT_EQ(committed_, "きょうはいい");
   EXPECT_EQ(Frequency("きょうは", "きょうは"), 1);
+}
+
+TEST_P(ClientReconnectTest, ChangingFieldsDiscardsThePreviousEditBeforeReplay) {
+  ChooseHiragana();
+  if (GetParam().reconnect) {
+    ASSERT_TRUE(session::testing::DeleteSession(&server_->handler, out_.id()));
+  }
+  // Switching fields is the end of this edit, even if the first command
+  // that discovers a lost connection is the reset itself.
+  server_->letters.clear();
+  SessionCommand reset;
+  reset.set_type(SessionCommand::RESET_CONTEXT);
+  ASSERT_TRUE(client_->SendCommand(reset, &out_));
+  EXPECT_TRUE(server_->letters.empty());
+  EXPECT_FALSE(out_.has_preedit());
+  EXPECT_FALSE(out_.has_result());
+
+  ReconnectOn("i");
+  EXPECT_EQ(Reading(), "い");
+  EXPECT_EQ(server_->commits, 0);
+  Key("Enter");
+  EXPECT_EQ(committed_, "い");
+  EXPECT_EQ(Frequency("きょうは", "きょうは"), 0);
+}
+
+TEST(ModeAfterCompositionTest, DirectAndLegacyOutputsKeepTheirMode) {
+  Output output;
+  output.set_mode(commands::FULL_KATAKANA);
+  EXPECT_EQ(client::ModeAfterComposition(output), commands::FULL_KATAKANA);
+  output.set_mode(commands::DIRECT);
+  output.mutable_status()->set_comeback_mode(commands::HIRAGANA);
+  EXPECT_EQ(client::ModeAfterComposition(output), commands::DIRECT);
+}
+
+TEST_P(ClientReconnectTest, ChangingFieldsEndsTemporaryAscii) {
+  for (const auto mode : {commands::HIRAGANA, commands::FULL_KATAKANA}) {
+    SCOPED_TRACE(mode);
+    SessionCommand change;
+    change.set_type(SessionCommand::SWITCH_COMPOSITION_MODE);
+    change.set_composition_mode(mode);
+    ASSERT_TRUE(client_->SendCommand(change, &out_));
+    Key("A", mode);
+    ASSERT_EQ(Marked(), "A");
+    ASSERT_EQ(out_.mode(), commands::HALF_ASCII);
+    const auto next = client::ModeAfterComposition(out_);
+    EXPECT_EQ(next, mode);
+    if (GetParam().reconnect) {
+      ASSERT_TRUE(session::testing::DeleteSession(&server_->handler, out_.id()));
+    }
+    SessionCommand reset;
+    reset.set_type(SessionCommand::RESET_CONTEXT);
+    ASSERT_TRUE(client_->SendCommand(reset, &out_));
+    EXPECT_EQ(out_.mode(), mode);
+    Key("i", next);
+    const char* expected = mode == commands::HIRAGANA ? "い" : "イ";
+    EXPECT_EQ(Marked(), expected);
+    EXPECT_EQ(out_.status().comeback_mode(), mode);
+    Key("Enter", out_.mode());
+    EXPECT_EQ(committed_, expected);
+    committed_.clear();
+  }
+}
+
+TEST_P(ClientReconnectTest, ReconnectingWithinAnEditKeepsTemporaryAscii) {
+  Key("A");
+  ASSERT_EQ(out_.mode(), commands::HALF_ASCII);
+  ReconnectOn("i", out_.mode());
+  EXPECT_EQ(Marked(), "Ai");
+  EXPECT_EQ(out_.mode(), commands::HALF_ASCII);
+  EXPECT_EQ(out_.status().comeback_mode(), commands::HIRAGANA);
+  Key("Enter", out_.mode());
+  EXPECT_EQ(committed_, "Ai");
+  Key("i", out_.mode());
+  EXPECT_EQ(Marked(), "い");
+}
+
+TEST_P(ClientReconnectTest, ReplayingShiftAfterACommitPreservesTheReturnMode) {
+  ChooseHiragana();
+  Key("A", out_.mode());
+  ASSERT_EQ(committed_, "きょうは");
+  ASSERT_EQ(Marked(), "A");
+  ASSERT_EQ(out_.mode(), commands::HALF_ASCII);
+  const int frequency = Frequency("きょうは", "きょうは");
+  ReconnectOn("i", out_.mode());
+  EXPECT_EQ(Marked(), "Ai");
+  EXPECT_EQ(out_.status().comeback_mode(), commands::HIRAGANA);
+  Key("Enter", out_.mode());
+  EXPECT_EQ(committed_, "きょうはAi");
+  EXPECT_EQ(out_.mode(), commands::HIRAGANA);
+  EXPECT_EQ(Frequency("きょうは", "きょうは"), frequency);
+}
+
+TEST_P(ClientReconnectTest, ANewFieldsCapabilitiesApplyBeforeItsFirstKey) {
+  commands::Capability capability;
+  capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+  for (const bool dictionary_tool : {true, false}) {
+    SessionCommand reset;
+    reset.set_type(SessionCommand::RESET_CONTEXT);
+    ASSERT_TRUE(client_->SendCommand(reset, &out_));
+    capability.set_suppress_live_conversion(dictionary_tool);
+    client_->set_client_capability(capability);
+    Key("k");
+    const auto id = out_.id();
+    client_->set_client_capability(capability);
+    Key("y");
+    EXPECT_EQ(out_.id(), id);
+    for (const char* key : {"o", "u", "h", "a"}) Key(key);
+    EXPECT_EQ(Marked(), (live() && !dictionary_tool) ? "今日は" : "きょうは");
+    ReconnectOn("Enter");
+    EXPECT_EQ(committed_, (live() && !dictionary_tool) ? "今日は" : "きょうは");
+    committed_.clear();
+  }
 }
 
 TEST_P(ClientReconnectTest, UndoRestoresTheChoiceWithoutReplayingTheCommit) {

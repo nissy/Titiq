@@ -59,6 +59,17 @@
 namespace mozc {
 namespace client {
 
+// The mode that survives the current edit. Shift can temporarily switch
+// to ASCII. In DIRECT, the status instead describes the next activation.
+inline commands::CompositionMode ModeAfterComposition(
+    const commands::Output& output) {
+  if (output.mode() == commands::DIRECT ||
+      !output.status().has_comeback_mode()) {
+    return output.mode();
+  }
+  return output.status().comeback_mode();
+}
+
 // default ServerLauncher implementation.
 // This class uses fork&exec (linux/mac) and CreateProcess() (Windows)
 // to launch server process
@@ -226,6 +237,7 @@ class Client : public ClientInterface {
 
   // Keep request contents in memory only, to recover after a server restart.
   bool PlaybackHistory();
+  void DiscardSession();
   bool RestoreFailed(commands::Output* output);
   void PushHistory(const commands::Input& input,
                    const commands::Output& output);
@@ -270,8 +282,9 @@ class Client : public ClientInterface {
   commands::Preedit expected_preedit_;
   // List of key combinations used in the direct input mode.
   std::vector<KeyInformation> direct_mode_keys_;
-  // Remember the composition mode of input session for playback.
-  commands::CompositionMode last_mode_;
+  // A fresh edit starts in this mode. Replaying its actual keys restores
+  // any temporary mode that belongs to the in-progress composition.
+  commands::CompositionMode mode_after_composition_;
   commands::Capability client_capability_;
 };
 
