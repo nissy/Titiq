@@ -1476,6 +1476,7 @@ enum class Session::LiveTextUse {
 
 enum class Session::InputHandling {
   kQueryOrCallback,  // No new user action, produces its own output.
+  kCandidate,        // Only an accepted row starts a new user action.
   kSwitchMode,       // Update the mode without ending the conversion.
   kKeepShown,        // Keep the live display if the operation left it active.
   kOwnOutput,        // Use the operation's output.
@@ -1494,12 +1495,14 @@ struct Session::CommandPolicy {
       case C::RESUME_COMMAND_SEQUENCE:
         return {LiveTextUse::kPreserve, InputHandling::kQueryOrCallback};
 
-      // A click uses the visible list. Success ends live conversion. A
-      // stale click leaves it active, so the held text must stay visible.
+      // The converter must accept the displayed row before a click can
+      // interrupt an existing check or command sequence.
       case C::SELECT_CANDIDATE:
       case C::HIGHLIGHT_CANDIDATE:
       case C::SUBMIT_CANDIDATE:
-        return {LiveTextUse::kUseShown, InputHandling::kKeepShown};
+      case C::PIN_CANDIDATE:
+      case C::UNPIN_CANDIDATE:
+        return {LiveTextUse::kPreserve, InputHandling::kCandidate};
       case C::DELETE_CANDIDATE_FROM_HISTORY:
       case C::REQUEST_NWP:
         return {LiveTextUse::kUseShown, InputHandling::kOwnOutput};
@@ -1517,8 +1520,6 @@ struct Session::CommandPolicy {
       case C::TURN_ON_IME:
       case C::STOP_KEY_TOGGLING:
       case C::UNDO:
-      case C::PIN_CANDIDATE:
-      case C::UNPIN_CANDIDATE:
       case C::RECONVERT_SELECTION_OR_INSERT_SPACE:
         return {LiveTextUse::kPreserve, InputHandling::kKeepShown};
 
@@ -1647,8 +1648,9 @@ bool Session::SendCommand(commands::Command* command) {
   const bool user_action = policy.handling != InputHandling::kQueryOrCallback;
   zenz_key_fix_unseen_ = user_action && IsZenzFixUnseen();
   // Reconversion can be the expected acknowledgement of a suspended macro.
-  if (user_action && !(type == commands::SessionCommand::CONVERT_REVERSE &&
-                       command_sequence_waits_for_reconversion_)) {
+  if (user_action && policy.handling != InputHandling::kCandidate &&
+      !(type == commands::SessionCommand::CONVERT_REVERSE &&
+        command_sequence_waits_for_reconversion_)) {
     CancelCommandSequence();
   }
   PrepareLiveText(policy.text);
@@ -1658,6 +1660,10 @@ bool Session::SendCommand(commands::Command* command) {
   }
 
   const bool result = ExecuteSessionCommand(command);
+  if (policy.handling == InputHandling::kCandidate) {
+    if (!command->output().consumed()) return result;
+    CancelCommandSequence();
+  }
   FinishInput(command, policy.handling);
   return result;
 }
@@ -3826,11 +3832,41 @@ void Session::AdoptCandidateOwner(ImeContext* owner) {
   }
 }
 
+// A stale notification isn't an edit. Don't replay it, redraw on Mac or
+// replace the timer. Report the display without popping a result, publishing
+// a command or touching the suggestion snapshot.
+bool Session::IgnoreCandidateAction(commands::Command* command) const {
+  commands::Output* output = command->mutable_output();
+  output->Clear();
+  output->set_consumed(false);
+  OutputMode(command);
+  if (live_conversion_active_ && context_->state() == ImeContext::CONVERSION) {
+    if (!ApplyHeldLiveDisplay(output)) {
+      *output->mutable_preedit() =
+          HasVisibleZenzLiveCorrection() ? zenz_live_preedit_output_
+                                         : live_conversion_preedit_output_;
+    }
+    CopyCachedLiveSuggestion(output);
+    return true;
+  }
+  output->set_zenz_live_correction_pending(pending_zenz_live_.pending);
+  commands::Output shown;
+  context_->converter().FillOutput(context_->composer(), &shown);
+  if (shown.has_preedit()) {
+    output->mutable_preedit()->Swap(shown.mutable_preedit());
+  }
+  if (shown.has_candidate_window()) {
+    output->mutable_candidate_window()->Swap(shown.mutable_candidate_window());
+  }
+  return true;
+}
+
 bool Session::SelectCandidateInternal(commands::Command* command) {
   const auto& action = command->input().command();
   ImeContext* owner = ResolveCandidateOwner(action);
   if (!owner || !owner->mutable_converter()->CandidateMoveToId(
                     action.id(), owner->composer())) {
+    IgnoreCandidateAction(command);
     return false;
   }
   AdoptCandidateOwner(owner);
@@ -3841,17 +3877,19 @@ bool Session::SelectCandidateInternal(commands::Command* command) {
 
 bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
   if (command->input().has_expected_replay_settings()) {
-    return DoNothing(command);
+    return IgnoreCandidateAction(command);
   }
   const commands::SessionCommand& action = command->input().command();
   if (context_->state() != ImeContext::CONVERSION ||
       !context_->converter().CheckState(EngineConverterInterface::CONVERSION) ||
       !action.has_id() || !action.has_text() || action.text().empty() ||
+      (action.has_candidate_category() &&
+       action.candidate_category() != commands::CONVERSION) ||
       !action.has_pin_reading() || IsIncognito(*context_) ||
       context_->composer().GetInputFieldType() == commands::Context::PASSWORD ||
       live_conversion_active_) {
     LOG(WARNING) << "[titiq-pin] rejected: unsupported session state";
-    return DoNothing(command);
+    return IgnoreCandidateAction(command);
   }
 
   // Do not infer the reading from a candidate ID. IDs are transient and
@@ -3861,7 +3899,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
       keys.size() != 1 || keys[0].empty() ||
       keys[0] != action.pin_reading()) {
     LOG(WARNING) << "[titiq-pin] rejected: reading or segmentation mismatch";
-    return DoNothing(command);
+    return IgnoreCandidateAction(command);
   }
 
   commands::Output snapshot;
@@ -3869,20 +3907,12 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
   if (!snapshot.has_candidate_window() ||
       snapshot.candidate_window().category() != commands::CONVERSION) {
     LOG(WARNING) << "[titiq-pin] rejected: no visible conversion list";
-    return DoNothing(command);
+    return IgnoreCandidateAction(command);
   }
 
-  bool matches_visible_candidate = false;
-  for (const auto& candidate : snapshot.candidate_window().candidate()) {
-    if (candidate.has_id() && candidate.id() == action.id() &&
-        candidate.value() == action.text()) {
-      matches_visible_candidate = true;
-      break;
-    }
-  }
-  if (!matches_visible_candidate) {
+  if (!MatchesCandidateRow(snapshot.candidate_window(), action)) {
     LOG(WARNING) << "[titiq-pin] rejected: stale candidate identity";
-    return DoNothing(command);
+    return IgnoreCandidateAction(command);
   }
 
   // The renderer's identity match alone cannot distinguish normal, meta,
@@ -3891,7 +3921,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
   if (pin && !context_->converter().CanPinCandidate(
                  action.id(), keys[0], action.text())) {
     LOG(WARNING) << "[titiq-pin] rejected: candidate is not promotable";
-    return DoNothing(command);
+    return IgnoreCandidateAction(command);
   }
 
   engine::PinnedCandidateStore& store =
@@ -3900,7 +3930,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
                          : store.Unpin(keys[0], action.text());
   if (!saved) {
     LOG(WARNING) << "[titiq-pin] rejected: store write or conditional unpin failed";
-    return DoNothing(command);
+    return IgnoreCandidateAction(command);
   }
   // A successful pin should be visible immediately. Move the in-memory
   // candidate to the top without issuing a new conversion (or changing the
@@ -3916,10 +3946,9 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
 }
 
 bool Session::SelectCandidate(commands::Command* command) {
-  if (!SelectCandidateInternal(command)) {
-    return OutputShownLiveConversion(command);
+  if (SelectCandidateInternal(command)) {
+    Output(command);
   }
-  Output(command);
   return true;
 }
 
@@ -3927,7 +3956,7 @@ bool Session::CommitCandidate(commands::Command* command) {
   const auto& action = command->input().command();
   ImeContext* owner = ResolveCandidateOwner(action);
   if (!owner) {
-    return OutputShownLiveConversion(command);
+    return IgnoreCandidateAction(command);
   }
   // Undo restores the owner of the displayed list. A passive suggestion
   // belongs to the reading, even when a conversion is running behind it.
@@ -3938,14 +3967,14 @@ bool Session::CommitCandidate(commands::Command* command) {
   if (conversion) {
     if (!owner->mutable_converter()->CandidateMoveToId(action.id(),
                                                        owner->composer())) {
-      return OutputShownLiveConversion(command);
+      return IgnoreCandidateAction(command);
     }
   } else {
     using Result = EngineConverterInterface::SuggestionCommit;
     const auto result = owner->mutable_converter()->CommitSuggestionById(
         action.id(), owner->composer(), command->input().context(), &consumed);
     if (result == Result::kUnknownId) {
-      return OutputShownLiveConversion(command);
+      return IgnoreCandidateAction(command);
     }
     partial_suggestion = result == Result::kCommitted &&
                          consumed < owner->composer().GetLength();
@@ -4899,38 +4928,29 @@ bool Session::IsCurrentZenzLiveCorrectionCallback(
   return true;
 }
 
+bool Session::ApplyHeldLiveDisplay(commands::Output* output) const {
+  // A display can outlive a cancelled check or be held after deletion.
+  output->set_live_conversion(true);
+  output->set_live_conversion_pending(held_live_conversion_display_.has_value());
+  output->set_zenz_live_correction_pending(pending_zenz_live_.pending);
+  if (!held_live_conversion_display_) return false;
+  *output->mutable_preedit() = held_live_conversion_display_->preedit;
+  return true;
+}
+
 bool Session::OutputCurrentLiveConversionWithZenzPending(
     commands::Command* command) {
   command->mutable_output()->set_consumed(true);
-
-  if (held_live_conversion_display_.has_value() && live_conversion_active_ &&
-      context_->state() == ImeContext::CONVERSION) {
-    Output(command);
-    commands::Output* output = command->mutable_output();
-    *output->mutable_preedit() = held_live_conversion_display_->preedit;
-    output->set_live_conversion(true);
-    output->set_live_conversion_pending(true);
-    // The display can outlive a cancelled check or be held after deletion.
-    output->set_zenz_live_correction_pending(pending_zenz_live_.pending);
-    AttachCachedLiveConversionSuggestionCandidateWindow(output);
-    return true;
-  }
-
   if (live_conversion_active_ && context_->state() == ImeContext::CONVERSION) {
     Output(command);
-
-    if (command->output().has_preedit()) {
+    commands::Output* output = command->mutable_output();
+    if (!ApplyHeldLiveDisplay(output) && output->has_preedit()) {
       RestorePreeditSegmentKeysForSymbolStyle(
           live_conversion_preedit_.empty()
               ? live_conversion_key_
               : live_conversion_preedit_,
-          command->mutable_output()->mutable_preedit());
+          output->mutable_preedit());
     }
-
-    commands::Output* output = command->mutable_output();
-    output->set_live_conversion(true);
-    output->set_live_conversion_pending(false);
-    output->set_zenz_live_correction_pending(true);
     AttachCachedLiveConversionSuggestionCandidateWindow(output);
     return true;
   }
@@ -5503,6 +5523,12 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   pending.preferences = preferences;
   pending.space_show_candidate_window = show_candidate_window;
   pending.reconversion = reconversion;
+  // Only the reading is shown until conversion completes. Retire the old
+  // suggestions now, keeping history and manual edits even if the check is
+  // later cancelled (for example by a settings change).
+  if (context_->converter().CheckState(EngineConverterInterface::SUGGESTION)) {
+    context_->mutable_converter()->CancelForLiveEditing();
+  }
   BeginZenzCheck(std::move(pending), ReadingOfConversion(*mozc), &*mozc);
   ZenzDebugOutput("[zenz] verify on space started");
   return AdvanceZenzVerifyCorrection(command,
@@ -7409,8 +7435,7 @@ bool Session::AttachLiveConversionSuggestionCandidateWindow(
   return true;
 }
 
-bool Session::AttachCachedLiveConversionSuggestionCandidateWindow(
-    commands::Output* output) {
+bool Session::CopyCachedLiveSuggestion(commands::Output* output) const {
   DCHECK(output);
 
   output->clear_candidate_window();
@@ -7419,11 +7444,17 @@ bool Session::AttachCachedLiveConversionSuggestionCandidateWindow(
       ShouldSuppressShiftedAsciiAutoSuggestion(context_->GetConfig(),
                                                context_->composer()) ||
       !live_suggestion_.Matches(*context_)) {
-    live_suggestion_ = {};
     return false;
   }
   *output->mutable_candidate_window() = live_suggestion_.candidate_window;
   return true;
+}
+
+bool Session::AttachCachedLiveConversionSuggestionCandidateWindow(
+    commands::Output* output) {
+  if (CopyCachedLiveSuggestion(output)) return true;
+  live_suggestion_ = {};
+  return false;
 }
 
 bool Session::ConvertToTransliteration(
