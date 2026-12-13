@@ -138,6 +138,13 @@ For key handling, find the corresponding tests in the
 composition, the corrections the session reports, the focused and listed
 candidates, and the committed text. They take about one second in all.
 
+Session and the typing correction measurement read the same `SHOW_OUTPUT` format,
+including older binaries used for comparisons. They restore quoted text and
+escaped UTF-8 bytes before comparing. A missing composition is empty. An
+unreadable value, incomplete output or inconsistent segment length fails the
+run. Session records the cause in `result.json` and `result.log`, and both
+tools keep the raw output in `output.txt` on a failure.
+
 **LiveEditor scenarios** (`scenarios/editor.json`) run in `//mac:live_editor_qa`.
 It is an editor window driven by the real input controller, engine and
 candidate and ruby renderer, all in one process. Keys are posted to that

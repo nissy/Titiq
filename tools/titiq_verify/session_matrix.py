@@ -30,7 +30,6 @@ import argparse
 import json
 import os
 import queue
-import re
 import shutil
 import stat
 import subprocess
@@ -40,6 +39,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from session_output import parse, parse_outputs  # noqa: E402
 
 T = '\t'
 CONFIG_FIELDS = {
@@ -160,35 +162,6 @@ def compile_steps(steps, case):
         case.checks.append((label, wanted))
 
 
-def parse(raw):
-  pre = re.search(r'^preedit \{\n(.*?)^\}', raw, re.M | re.S)
-  marked, corrections, reading = [], [], []
-  for seg in re.findall(r'^  Segment \{\n(.*?)^  \}', pre[1], re.M | re.S) if pre else []:
-    field = lambda f: (re.search(rf'^    {f}: "?([^"\n]*)"?$', seg, re.M) or [None, ''])[1]
-    marked.append(field('value'))
-    reading.append(field('key') or field('value'))
-    if field('corrected_reading'):
-      corrections.append(f"{field('key')}>{field('corrected_reading')}:{field('reading_correction_type')}")
-  result = re.search(r'^result \{\n(.*?)^\}', raw, re.M | re.S)
-  window = re.search(r'^candidate_window \{\n(.*?)^\}', raw, re.M | re.S)
-  rows, focused, focused_index = [], '', None
-  if window:
-    focus = re.search(r'^  focused_index: (\d+)', window[1], re.M)
-    focused_index = int(focus[1]) if focus else None
-    for c in re.findall(r'^  Candidate \{\n(.*?)^  \}', window[1], re.M | re.S):
-      value = re.search(r'^    value: "([^"]*)"', c, re.M)[1]
-      rows.append(value)
-      index = re.search(r'^    index: (\d+)', c, re.M)
-      if focus and index and index[1] == focus[1]:
-        focused = value
-  debug = re.search(r'^zenz_live_correction_debug: "([^"]*)"', raw, re.M)
-  return {'marked': ''.join(marked), 'reading': ''.join(reading), 'correction': corrections,
-          'zenz_pending': bool(re.search(r'^zenz_live_correction_pending: true', raw, re.M)),
-          'zenz_debug': debug[1] if debug else '',
-          'committed': ''.join(re.findall(r'^  value: "([^"]*)"', result[1], re.M)) if result else '',
-          'candidates': rows, 'focused': focused, 'focused_index': focused_index}
-
-
 def judge(key, want, got):
   """Returns (ok, expectation, what was seen)."""
   if key == 'marked':
@@ -232,15 +205,21 @@ def judge(key, want, got):
 
 
 def report_lines(result, verbose=False):
+  # verify.zsh counts lines starting with a verdict. Keep embedded newlines in
+  # a value (including a failed expectation) within the same report line.
+  def display(value):
+    return value.replace('\r', r'\r').replace('\n', r'\n')
+
   reason = result['reason']
-  yield f"{result['status']} {result['name']}" + (f'  ({reason})' if reason else '')
+  yield display(f"{result['status']} {result['name']}" + (f'  ({reason})' if reason else ''))
   for item in result['omitted']:
-    yield f"    omitted (LiveEditor only): {item['label']}: {item['check']}"
+    yield display(f"    omitted (LiveEditor only): {item['label']}: {item['check']}")
   for check in result['checks']:
     if verbose:
-      yield f"{'ok  ' if check['ok'] else 'FAIL'} {check['what']}  [got: {check['detail']}]"
+      yield display(f"{'ok  ' if check['ok'] else 'FAIL'} {check['what']}  [got: {check['detail']}]")
     elif not check['ok']:
-      yield f"    want: {check['what']}\n    got:  {check['detail']}"
+      yield display(f"    want: {check['what']}")
+      yield display(f"    got:  {check['detail']}")
 
 
 def write_result(case_dir, case, checks=(), reason='', skip=False):
@@ -276,18 +255,16 @@ def run(case, binary, out, slot=None, trace=False):
   profile = Path(tempfile.mkdtemp(prefix='profile-', dir=case_dir))
   try:
     p = subprocess.run([str(binary), '--test', '--dictionary=oss', f'--profile={profile}',
-                        f'--input={tsv}'], capture_output=True, text=True, timeout=300, env=env)
+                        f'--input={tsv}'], capture_output=True, timeout=300, env=env)
   finally:
     shutil.rmtree(profile, ignore_errors=True)
-  (case_dir / 'output.txt').write_text(p.stdout)
-  parts = re.split(r'goo\.gle/[a-z]+[ \t]*\n', p.stdout)[1:]
-  if p.returncode or len(parts) != len(case.checks):
-    reason = (f'exit {p.returncode}, {len(parts)} of {len(case.checks)} outputs'
-              f'; see {case_dir}/output.txt')
-    return write_result(case_dir, case, reason=reason)
+  (case_dir / 'output.txt').write_bytes(p.stdout)
+  try:
+    outputs = parse_outputs(p, len(case.checks))
+  except ValueError as error:
+    return write_result(case_dir, case, reason=f'{error} (see {case_dir}/output.txt)')
   checks = []
-  for (label, wanted), part in zip(case.checks, parts):
-    got = parse(part.partition('[ PASSED ]')[0])
+  for (label, wanted), got in zip(case.checks, outputs):
     for key, want in wanted.items():
       ok, what, seen = judge(key, want, got)
       checks.append({'what': f'{label}: {what}', 'ok': ok, 'detail': seen})
