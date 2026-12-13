@@ -81,6 +81,7 @@ mac_swift_library(
     deps = [
         ":lexicon_ui",
         ":tool_ui",
+        "//mac:word_register_initial",
     ],
 )
 

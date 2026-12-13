@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
+import Darwin
 import SwiftUI
 import ToolUI
 import LexiconUI
+import WordRegisterInitial
 
 private struct Registration: View {
     @StateObject private var model = Lexicon(showWords: false)
@@ -49,13 +51,12 @@ private struct Registration: View {
             if model.selected == nil { Button("辞書を再読み込み") { model.open() } }
         }.padding(18).frame(minWidth: 440)
         .onAppear {
-            let env = ProcessInfo.processInfo.environment
-            func initial(_ key: String) -> String {
-                String((env[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    .replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "").prefix(100))
+            let initial = WordRegisterInitialValues.values { key in
+                guard let value = getenv(key) else { return nil }
+                return String(cString: value)
             }
-            entry.word = initial("default_entry_of_word_register")
-            entry.reading = initial("default_reading_entry_of_word_register")
+            entry.word = initial.word
+            entry.reading = initial.reading
             if !entry.word.isEmpty { completeReading() }
         }
     }

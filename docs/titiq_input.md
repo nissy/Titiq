@@ -91,6 +91,22 @@ in [the Mac controller tests](../src/mac/mozc_imk_input_controller_test.mm).
 LiveEditor checks the marked text and final document in
 `kana_pairs_after_reconversion` and `kana_pairs_after_undo`.
 
+### Opening word registration on Mac
+
+The menu and the key binding share one launch path in both live modes.
+Read the selection only while its input field, edit and protection are unchanged.
+The input method never writes a selected word into its own environment.
+
+| Selection at launch | Initial word and reading |
+| --- | --- |
+| Stable, readable selection | Trim surrounding whitespace, remove CR and LF, then take the first 100 Swift Characters. Pass just this word to the registration app and let it complete the reading. |
+| None, protected, changed or unavailable | Open with empty fields, including after cancellation or a failed launch. |
+| Standalone launch with explicit word and reading | Use the original two parameters when the input method supplied no selection parameter. |
+
+`WordRegisterScopesTheSelectionToOneLaunch` intercepts the application launch
+and checks the parent and child settings. `WordRegisterInitialTest` covers
+standalone launches and the truncation boundary.
+
 ### Candidate windows when switching input fields on Mac
 
 The input session that receives candidate clicks also owns the candidate,

@@ -37,7 +37,6 @@
 #include "absl/strings/string_view.h"
 #include "base/const.h"
 #include "base/mac/mac_util.h"
-#include "base/util.h"
 
 namespace mozc {
 namespace {
@@ -77,7 +76,7 @@ bool MacProcess::OpenApplication(const absl::string_view path) {
 }
 
 namespace {
-bool LaunchMozcToolInternal(absl::string_view tool_name, absl::string_view error_type) {
+bool LaunchMozcToolInternal(absl::string_view tool_name, NSDictionary *environment) {
   // If normal expected tool_name is specified, we invoke specific application.
   NSString *appName = nil;
   if (tool_name == "about_dialog") {
@@ -101,21 +100,11 @@ bool LaunchMozcToolInternal(absl::string_view tool_name, absl::string_view error
   // The Mozc Tool apps reside in the same directory where the mozc server does.
   NSString *toolAppPath = [NSString stringWithUTF8String:MacUtil::GetServerDirectory().c_str()];
 
-  NSMutableDictionary *environment = [NSMutableDictionary dictionary];
   if (appName != nil) {
     toolAppPath = [toolAppPath stringByAppendingPathComponent:appName];
   } else {
-    environment[@"FLAGS_mode"] = @(std::string(tool_name).c_str());
+    environment = @{@"FLAGS_mode" : @(std::string(tool_name).c_str())};
     toolAppPath = [toolAppPath stringByAppendingPathComponent:@kProductPrefix "Tool.app"];
-  }
-  if (tool_name == "error_message_dialog") {
-    environment[@"FLAGS_error_type"] = @(std::string(error_type).c_str());
-  } else if (tool_name == "word_register_dialog") {
-    // Launch Services creates the child, so explicitly pass the selected text.
-    for (NSString *key in @[@(kWordRegisterEnvironmentName), @(kWordRegisterEnvironmentReadingName)]) {
-      const char *value = getenv(key.UTF8String);
-      if (value) environment[key] = @(value);
-    }
   }
   NSURL *url = [NSURL fileURLWithPath:toolAppPath isDirectory:YES];
   NSDictionary *configuration = @{NSWorkspaceLaunchConfigurationEnvironment:environment};
@@ -125,11 +114,16 @@ bool LaunchMozcToolInternal(absl::string_view tool_name, absl::string_view error
 }  // namespace
 
 bool MacProcess::LaunchMozcTool(absl::string_view tool_name) {
-  return LaunchMozcToolInternal(tool_name, "");
+  return LaunchMozcToolInternal(tool_name, @{});
 }
 
 bool MacProcess::LaunchErrorMessageDialog(absl::string_view error_type) {
-  return LaunchMozcToolInternal("error_message_dialog", error_type);
+  return LaunchMozcToolInternal("error_message_dialog",
+                                @{@"FLAGS_error_type" : @(std::string(error_type).c_str())});
+}
+
+bool LaunchWordRegisterDialog(NSDictionary *environment) {
+  return LaunchMozcToolInternal("word_register_dialog", environment);
 }
 
 }  // namespace mozc

@@ -35,7 +35,16 @@
 #include "absl/strings/string_view.h"
 
 #ifdef __APPLE__
+#ifdef __OBJC__
+@class NSDictionary;
+#endif
+
 namespace mozc {
+#ifdef __OBJC__
+// Launch Services receives the initial selection only for this invocation.
+bool LaunchWordRegisterDialog(NSDictionary *environment);
+#endif
+
 class MacProcess {
  public:
   // Open a browser in mac way using NSFoundation framework.

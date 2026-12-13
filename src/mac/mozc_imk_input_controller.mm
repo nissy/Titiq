@@ -40,7 +40,6 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <cstdlib>
 #include <functional>
 #include <map>
 #include <memory>
@@ -53,6 +52,7 @@
 
 #import "mac/KeyCodeMap.h"
 #import "mac/renderer_receiver.h"
+#import "mac/word_register_initial-Swift.h"
 #include "mac/zenz_context_acquisition.h"
 
 #include "absl/log/log.h"
@@ -855,8 +855,13 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 }
 
 - (ActiveEdit)activeEdit {
-  ActiveEdit edit{editRevision_, contextRevision_, [self isSecureEventInputEnabledForContext],
-                  NSMakeRange(NSNotFound, 0)};
+  return {editRevision_, contextRevision_, [self isSecureEventInputEnabledForContext],
+          kImplicitReplacement};
+}
+
+// Only reconnection needs the caret of a composition that may be lost.
+- (ActiveEdit)activeEditForRecovery {
+  ActiveEdit edit = [self activeEdit];
   if (composedString_.length && !edit.secure && CanSelectedRange(clientBundle_)) {
     edit.selection = ReadClientRange([self client]);
   }
@@ -871,7 +876,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 - (BOOL)switchMode:(CompositionMode)new_mode client:(id)sender {
   if (mode_ == new_mode) return YES;
 
-  const ActiveEdit edit = [self activeEdit];
+  const ActiveEdit edit = [self activeEditForRecovery];
   if (![self ownsEdit:edit client:sender]) return NO;
   if (new_mode == mozc::commands::DIRECT) {
     // Turn off the IME and commit the composing text.
@@ -1021,19 +1026,25 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   return YES;
 }
 
+- (NSString *)selectedWordForRegistration:(id)client {
+  const ActiveEdit edit = [self activeEdit];
+  // A delayed menu or key request can still name an inactive client.
+  // Each range or text query can also switch fields or enable protection.
+  const auto current = [&] {
+    return gRendererReceiver.currentController == self && rendererClient_ == client &&
+           [self ownsEdit:edit client:client];
+  };
+  if (!client || edit.secure || !CanSelectedRange(clientBundle_) || !current()) return nil;
+  const NSRange selection = ReadClientRange(client);
+  if (selection.length == 0 || !current()) return nil;
+  NSString *text = ReadClientText(client, selection);
+  if (!text || !current()) return nil;
+  return NSEqualRanges(selection, ReadClientRange(client)) && current() ? text : nil;
+}
+
 - (void)launchWordRegisterTool:(id)client {
-  ::setenv(mozc::kWordRegisterEnvironmentName, "", 1);
-  if (CanSelectedRange(clientBundle_)) {
-    NSRange selectedRange = [client selectedRange];
-    if (selectedRange.location != NSNotFound && selectedRange.length != NSNotFound &&
-        selectedRange.length > 0) {
-      NSString *text = [[client attributedSubstringFromRange:selectedRange] string];
-      if (text != nil) {
-        ::setenv(mozc::kWordRegisterEnvironmentName, [text UTF8String], 1);
-      }
-    }
-  }
-  MacProcess::LaunchMozcTool("word_register_dialog");
+  NSString *text = [self selectedWordForRegistration:client];
+  mozc::LaunchWordRegisterDialog([TQWordRegisterInitial environmentForSelection:text]);
 }
 
 - (BOOL)client:(id)sender stillMatches:(const ClientText &)target {
@@ -1151,7 +1162,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 - (void)sendEditingCommand:(const SessionCommand &)command
                    context:(const mozc::commands::Context &)context
                     client:(id)sender {
-  const ActiveEdit edit = [self activeEdit];
+  const ActiveEdit edit = [self activeEditForRecovery];
   Output output;
   if (mozcClient_->SendCommandWithContext(command, context, &output)) {
     [self processOutput:&output client:sender];
@@ -1558,7 +1569,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   SessionCommand command;
   Output output;
   command.set_type(SessionCommand::SUBMIT);
-  const ActiveEdit edit = [self activeEdit];
+  const ActiveEdit edit = [self activeEditForRecovery];
   // The converter commits what it would show: while Zenz checks the live
   // text, the checked text, as Enter does. Without an answer, what is shown.
   if (![self ownsEdit:edit client:sender]) return;
@@ -2162,7 +2173,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
   context.set_revision(contextRevision_);
 
-  const ActiveEdit edit = [self activeEdit];
+  const ActiveEdit edit = [self activeEditForRecovery];
   bool sent = mozcClient_->SendKeyWithContext(keyEvent, context, &output);
   if (!sent && output.error_code() == Output::RESTORE_FAILED) {
     // The previous composition is no longer editable. Only a fresh

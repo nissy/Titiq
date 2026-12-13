@@ -27,6 +27,8 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+load("@rules_swift//swift:swift_library.bzl", "swift_library")
+load("@rules_swift//swift:swift_test.bzl", "swift_test")
 load(
     "//:build_defs.bzl",
     "MOZC_TAGS",
@@ -185,6 +187,22 @@ mozc_cc_test(
     ],
 )
 
+swift_library(
+    name = "word_register_initial",
+    srcs = ["WordRegisterInitial.swift"],
+    generates_header = True,
+    module_name = "WordRegisterInitial",
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = ["//gui/mac_tools:__pkg__"],
+)
+
+swift_test(
+    name = "word_register_initial_test",
+    srcs = ["WordRegisterInitialTest.swift"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [":word_register_initial"],
+)
+
 mozc_objc_library(
     name = "mozc_imk_input_controller",
     srcs = ["mozc_imk_input_controller.mm"],
@@ -203,6 +221,7 @@ mozc_objc_library(
         ":common",
         ":keycode_map",
         ":renderer_receiver",
+        ":word_register_initial",
         ":zenz_context_acquisition",
         "//base:const",
         "//base:process",
@@ -233,6 +252,7 @@ mozc_objc_test(
         ":keycode_map",
         ":mozc_imk_input_controller",
         "//base:const",
+        "//base/mac:mac_process",
         "//base/mac:mac_util",
         "//client:client_mock",
         "//protocol:candidate_window_cc_proto",
