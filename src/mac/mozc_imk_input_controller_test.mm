@@ -1118,11 +1118,11 @@ TEST_F(MozcImkInputControllerTest, CorrectionResumesOnlyForTheSameUnfinishedMark
   using Command = commands::SessionCommand;
   enum Route { kUninterrupted, kSameField, kCaretMark, kOtherField, kAlreadyCommitted, kChanged,
                kMoved, kProtected, kNewEdit, kChangedDuringPoll, kReactivate, kReactivateChanged,
-               kSuspendAgain };
+               kSuspendAgain, kSuspendAfterPoll };
   for (bool live : {false, true}) {
     for (auto route : {kUninterrupted, kSameField, kCaretMark, kOtherField, kAlreadyCommitted,
                        kChanged, kMoved, kProtected, kNewEdit, kChangedDuringPoll, kReactivate,
-                       kReactivateChanged, kSuspendAgain}) {
+                       kReactivateChanged, kSuspendAgain, kSuspendAfterPoll}) {
       SCOPED_TRACE(testing::Message() << "live=" << live << " route=" << route);
       mock_client_ = [[MockClient alloc] init];
       SetUpController();
@@ -1151,6 +1151,12 @@ TEST_F(MozcImkInputControllerTest, CorrectionResumesOnlyForTheSameUnfinishedMark
             EXPECT_EQ(request.live_conversion_generation(), 7);
             EXPECT_EQ(request.live_conversion_key(), "かいぎ");
             if (route == kChangedDuringPoll) mock_client_.document = @"前あした後";
+            if (route == kSuspendAfterPoll) {
+              mock_client_.onTextRead = ^{
+                mock_client_.onTextRead = nil;
+                [controller_ deactivateServer:mock_client_];
+              };
+            }
             *reply = PreeditOutput("会議", 2);
             reply->set_live_conversion(live);
             return true;
@@ -1215,10 +1221,17 @@ TEST_F(MozcImkInputControllerTest, CorrectionResumesOnlyForTheSameUnfinishedMark
         if (route == kSuspendAgain) {
           EXPECT_EQ(polls, 0);
           [controller_ activateServer:mock_client_];
+        } else if (route == kSuspendAfterPoll) {
+          EXPECT_EQ(polls, 1);
+          mock_client_.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+          mock_client_.expectedRange = NSMakeRange(mock_client_.document.length, 0);
+          [controller_ activateServer:mock_client_];
+          EXPECT_EQ([[controller_ composedString:nil] length], 0);
         }
       }
       RunCandidateUpdates();
-      EXPECT_EQ(polls, corrected || route == kChangedDuringPoll ? 1 : 0);
+      const bool polled = corrected || route == kChangedDuringPoll || route == kSuspendAfterPoll;
+      EXPECT_EQ(polls, polled ? 1 : 0);
       NSString *shown = corrected ? @"会議" : replaced ? @"あした" : @"かいぎ";
       NSString *prefix = route == kMoved ? @"前追" : @"前";
       NSString *before = [prefix stringByAppendingString:shown];
@@ -1232,9 +1245,11 @@ TEST_F(MozcImkInputControllerTest, CorrectionResumesOnlyForTheSameUnfinishedMark
       EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
           .WillOnce(DoAll(SetArgPointee<2>(typing), Return(true)));
       EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
-      EXPECT_TRUE([mock_client_.document isEqualToString:[before stringByAppendingString:@"い後"]]);
+      NSString *expected =
+          [before stringByAppendingString:route == kSuspendAfterPoll ? @"後い" : @"い後"];
+      EXPECT_TRUE([mock_client_.document isEqualToString:expected]);
       EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange,
-                               NSMakeRange(before.length + 1 - next.length, next.length)));
+                               [expected rangeOfString:next options:NSBackwardsSearch]));
       if (route == kProtected) {
         EXPECT_EQ([mock_client_ getCounter:"selectedRange"], ranges);
         EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], reads);

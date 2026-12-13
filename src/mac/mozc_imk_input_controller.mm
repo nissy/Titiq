@@ -1690,14 +1690,15 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   const NSRange range =
       NSMakeRange(compositionStart_.value_or(NSNotFound), composedString_.length);
   NSString *shown = [composedString_.string copy];
-  const auto current = [&] {
-    // Repeated activation during a text query advances the context, but
-    // the same active client can still own this exact edit. A field change
-    // or new edit advances editRevision_ even if the old client returns.
-    return edit.edit == editRevision_ && [self isActiveInput:sender];
+  const auto ownsCheck = [&] {
+    // Activation changes the context, but only a new edit, client or
+    // command supersedes this check. Ownership survives a loss of focus.
+    return inputClient_ == sender && edit.edit == editRevision_ &&
+           composedString_.length && !delayedSessionCommand_;
   };
   const auto canRead = [&] {
-    return !edit.secure && current() && [self canCheckDocumentInClient:sender];
+    return !edit.secure && ownsCheck() && [self isActiveInput:sender] &&
+           [self canCheckDocumentInClient:sender];
   };
   const auto matches = [&] {
     if (!range.length || range.length >= NSNotFound - range.location || !canRead()) return false;
@@ -1716,27 +1717,24 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
             NSEqualRanges(observed.selection, NSMakeRange(mark.location, 0)));
   };
   const bool ready = matches();
-  if (!current()) {
-    // Focus left during the query. Keep only an unsent check for the
-    // still-owned edit, without displacing a newer command.
-    if (gRendererReceiver.currentController != self && inputClient_ == sender &&
-        edit.edit == editRevision_ && composedString_.length && !delayedSessionCommand_) {
-      delayedSessionCommand_ = std::move(command);
-      delayedSessionCommandClient_ = sender;
-    }
-    return;
-  }
   Output output;
   if (ready && mozcClient_->SendCommand(*command, &output) && matches()) {
     [self processOutput:&output client:sender];
-  } else if (current()) {
-    // As after a field change, the next input must use the application's
-    // actual mark (if any) without re-submitting or learning the old text.
-    [self detachCompositionFrom:sender start:range.location];
-    [self cancelCandidateUpdate];
-    rendererCommand_.clear_output();
-    [self resetConversionContext];
+    return;
   }
+  if (!ownsCheck()) return;
+  if (!ready && gRendererReceiver.currentController != self) {
+    // Focus left before sending. Retry only this unsent check.
+    delayedSessionCommand_ = std::move(command);
+    delayedSessionCommandClient_ = sender;
+    return;
+  }
+  // Once sent, the server may have changed the composition. Reconcile the
+  // application's actual mark on its next input, even if focus left again.
+  [self detachCompositionFrom:sender start:range.location];
+  [self cancelCandidateUpdate];
+  rendererCommand_.clear_output();
+  [self resetConversionContext];
 }
 
 - (void)cancelDelayedSessionCommand {
