@@ -2116,6 +2116,11 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   }
 
   layout.mutable_output()->Swap(rendererCommand_.mutable_output());
+  // A previously open list can be shown again after returning to this
+  // field. Its next clicks belong to the new activation.
+  if (layout.output().has_candidate_window()) {
+    [gRendererReceiver bindCandidateWindow:layout.mutable_output()->mutable_candidate_window()];
+  }
   rendererCommand_ = std::move(layout);
   liveConversionAnchorLeft_ = anchorLeft;
   mozcRenderer_->ExecCommand(rendererCommand_);

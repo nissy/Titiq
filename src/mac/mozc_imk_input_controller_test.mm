@@ -858,6 +858,142 @@ void ExpectCandidate(const MockRenderer *renderer, const char *value, int left) 
   EXPECT_EQ(shown.output().candidate_window().candidate(0).value(), value);
 }
 
+TEST_F(MozcImkInputControllerTest, CandidateFocusRejectsDelayedRendererActions) {
+  using Command = commands::SessionCommand;
+  enum Route { kOtherController, kReturnToFirst, kReusedController };
+  RendererReceiver *receiver = [[RendererReceiver alloc] init];  // No IPC connection.
+  [MozcImkInputController setGlobalRendererReceiver:receiver];
+  const auto deliver = [&](const Command &command) {
+    const std::string bytes = command.SerializeAsString();
+    [receiver sendData:[NSData dataWithBytes:bytes.data() length:bytes.size()]];
+  };
+  const auto check = [&](Command::CommandType type, Route route, bool live) {
+    SCOPED_TRACE(testing::Message() << type << "/" << route << "/" << live);
+    const bool submit = type == Command::SUBMIT_CANDIDATE;
+    const bool pin = type == Command::PIN_CANDIDATE || type == Command::UNPIN_CANDIDATE;
+    auto output = PreeditOutput("きょう", 3);
+    output.set_live_conversion(live);
+    auto *window = output.mutable_candidate_window();
+    *window = FocusedCandidate("今日").candidate_window();
+    window->set_position(0);
+    window->mutable_candidate(0)->set_id(7);
+    if (submit) {
+      window->set_category(commands::SUGGESTION);
+      window->clear_focused_index();
+    } else if (pin) {
+      window->set_pin_reading("きょう");
+      window->mutable_candidate(0)->set_pin_eligible(true);
+      window->mutable_candidate(0)->set_pinned(type == Command::UNPIN_CANDIDATE);
+    }
+    const auto show = [&](MozcImkInputController *owner, MockClient *field) {
+      owner.useLiveConversionForTest = live;
+      field.document = @"前後";
+      field.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+      field.expectedRange = NSMakeRange(1, 0);
+      SetCandidatePosition(field, 50);
+      [owner processOutput:&output client:field];
+      RunCandidateUpdates();
+    };
+    // Copy the ID from what the renderer received, never from the receiver.
+    const auto capture = [&](MozcImkInputController *owner) {
+      const auto *renderer = static_cast<const MockRenderer *>(owner.renderer);
+      ExpectCandidate(renderer, "今日", 50);
+      const auto &shown = renderer->CalledCommand().output().candidate_window();
+      Command command;
+      command.set_type(type);
+      if (!shown.candidate_size()) return command;
+      command.set_id(shown.candidate(0).id());
+      command.set_text(shown.candidate(0).value());
+      if (pin) {
+        command.set_pin_reading(shown.pin_reading());
+      } else {
+        command.set_candidate_category(shown.category());
+      }
+      EXPECT_FALSE(shown.mac_input_session_id().empty());
+      command.set_mac_input_session_id(shown.mac_input_session_id());
+      return command;
+    };
+
+    mock_client_ = [[MockClient alloc] init];
+    SetUpController();
+    show(controller_, mock_client_);
+    const Command delayed = capture(controller_);
+    MockClient *other = [[MockClient alloc] init];
+    MozcImkInputController *second = controller_;
+    if (route == kReusedController) {
+      second.imkClientForTest = other;
+    } else {
+      second = [[MozcImkInputController alloc] initWithServer:nil delegate:nil client:other];
+      [second setMozcClient:std::make_unique<client::ClientMock>()];
+      [second setRenderer:std::make_unique<MockRenderer>()];
+    }
+    [second activateServer:other];
+    [controller_ deactivateServer:mock_client_];  // A late notification from A.
+    show(second, other);
+    Command current = capture(second);
+    if (route == kReturnToFirst) {
+      [controller_ activateServer:mock_client_];
+      RunCandidateUpdates();  // Restore A's existing list, without new conversion output.
+      current = capture(controller_);
+    }
+    EXPECT_TRUE(delayed.mac_input_session_id() != current.mac_input_session_id());
+    MozcImkInputController *active = route == kReturnToFirst ? controller_ : second;
+    if (route == kOtherController) {
+      // Repainting an unchanged list in B must preserve a click already in flight.
+      [active updateCandidates:&output];
+      RunCandidateUpdates();
+      EXPECT_TRUE(capture(active).mac_input_session_id() == current.mac_input_session_id());
+    }
+
+    int sends = 0;
+    const auto observe = [&](client::ClientMock *converter) {
+      EXPECT_CALL(*converter, SendCommandWithContext(_, _, _))
+          .WillRepeatedly([&, converter](const Command &sent, const auto &, commands::Output *reply) {
+            ++sends;
+            EXPECT_EQ(converter, active.mozcClient);
+            EXPECT_FALSE(sent.has_mac_input_session_id());
+            Command expected = current;
+            expected.clear_mac_input_session_id();
+            EXPECT_TRUE(sent.SerializeAsString() == expected.SerializeAsString());
+            if (submit) {
+              reply->set_consumed(true);
+              reply->mutable_result()->set_type(commands::Result::STRING);
+              reply->mutable_result()->set_value("今日");
+            } else {
+              *reply = PreeditOutput(pin ? "きょう" : "今日", pin ? 3 : 2);
+            }
+            return true;
+          });
+    };
+    observe(mock_mozc_client_);
+    auto *other_converter = static_cast<client::ClientMock *>(second.mozcClient);
+    if (second != controller_) observe(other_converter);
+    deliver(delayed);
+    EXPECT_EQ(sends, 0);
+    for (MockClient *field in @[mock_client_, other]) {
+      EXPECT_TRUE([field.document isEqualToString:@"前きょう後"]);
+      EXPECT_TRUE(NSEqualRanges(field.documentMarkedRange, NSMakeRange(1, 3)));
+      EXPECT_EQ([field getCounter:"insertText:replacementRange:"], 0);
+    }
+    deliver(current);
+    EXPECT_EQ(sends, 1);
+    MockClient *target = route == kReturnToFirst ? mock_client_ : other;
+    EXPECT_TRUE([target.document isEqualToString:(pin ? @"前きょう後" : @"前今日後")]);
+    EXPECT_EQ([target getCounter:"insertText:replacementRange:"], submit ? 1 : 0);
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+    if (second != controller_) Mock::VerifyAndClearExpectations(other_converter);
+    [second deactivateServer:other];
+  };
+  for (bool live : {false, true}) {
+    for (auto type : {Command::SELECT_CANDIDATE, Command::SUBMIT_CANDIDATE,
+                      Command::PIN_CANDIDATE, Command::UNPIN_CANDIDATE}) {
+      for (auto route : {kOtherController, kReturnToFirst, kReusedController}) {
+        check(type, route, live);
+      }
+    }
+  }
+}
+
 TEST_F(MozcImkInputControllerTest, CandidateFocusKeepsTheNewCallbackDuringModeChange) {
   using Command = commands::SessionCommand;
   const auto correction = [](const char *key, uint32_t generation) {

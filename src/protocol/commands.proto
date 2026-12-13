@@ -546,6 +546,10 @@ message SessionCommand {
   // Required for PREPARE_UNDO, optional for UNDO from older clients.
   // A stale ID must not affect history or learning.
   optional uint64 undo_id = 18 [jstype = JS_STRING];
+
+  // Echo the Mac candidate window's activation on a renderer action.
+  // The Mac receiver checks and removes this before calling the session.
+  optional bytes mac_input_session_id = 19;
 }
 
 message Context {

@@ -28,6 +28,8 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "renderer/mac/mac_candidate_interaction.h"
 
+#include <string>
+
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 #include "testing/gunit.h"
@@ -38,6 +40,7 @@ namespace {
 commands::CandidateWindow MakePassiveSuggestionWindow() {
   commands::CandidateWindow candidate_window;
   candidate_window.set_category(commands::SUGGESTION);
+  candidate_window.set_mac_input_session_id(std::string(16, 'A'));
   auto* first = candidate_window.add_candidate();
   first->set_id(10);
   first->set_value("candidate-a");
@@ -109,6 +112,158 @@ TEST(MacCandidateInteractionTest, SelectionCarriesTheOriginalRow) {
     window.mutable_candidate(1)->set_value("今日");
     EXPECT_FALSE(MatchesCandidateClick(window, *click));
   }
+}
+
+TEST(MacCandidateInteractionTest, PressBelongsToTheDisplayedInputSession) {
+  for (const auto category : {commands::SUGGESTION, commands::PREDICTION,
+                              commands::CONVERSION, commands::TRANSLITERATION}) {
+    SCOPED_TRACE(category);
+    auto window = MakePassiveSuggestionWindow();
+    window.set_category(category);
+    // IDs are opaque bytes. All three activations share a prefix with NULs.
+    std::string session(16, '\0');
+    session.back() = 'A';
+    window.set_mac_input_session_id(session);
+    const auto pressed = CandidateClickCommand(window, 0);
+    ASSERT_TRUE(pressed);
+    EXPECT_EQ(pressed->mac_input_session_id(), session);
+    EXPECT_TRUE(MatchesCandidateClick(window, *pressed, 0));
+    // Same candidate and row in B, then in a fresh activation of A.
+    for (const char activation : {'B', 'C'}) {
+      session.back() = activation;
+      window.set_mac_input_session_id(session);
+      EXPECT_FALSE(MatchesCandidateClick(window, *pressed));
+      EXPECT_FALSE(MatchesCandidateClick(window, *pressed, 0));
+      const auto fresh = CandidateClickCommand(window, 0);
+      ASSERT_TRUE(fresh);
+      EXPECT_EQ(fresh->mac_input_session_id(), session);
+      EXPECT_TRUE(MatchesCandidateClick(window, *fresh, 0));
+    }
+  }
+}
+
+TEST(MacCandidateInteractionTest, RejectsUntaggedCandidateActions) {
+  auto window = MakePassiveSuggestionWindow();
+  auto pressed = CandidateClickCommand(window, 0);
+  ASSERT_TRUE(pressed);
+  pressed->clear_mac_input_session_id();
+  EXPECT_FALSE(MatchesCandidateClick(window, *pressed));
+  window.clear_mac_input_session_id();
+  EXPECT_FALSE(CandidateClickCommand(window, 0));
+  EXPECT_FALSE(MatchesCandidateClick(window, *pressed));
+  window.set_mac_input_session_id("");
+  EXPECT_FALSE(CandidateClickCommand(window, 0));
+}
+
+TEST(MacCandidateInteractionTest, DragCannotReviveAnotherFieldsPress) {
+  for (const auto category : {commands::SUGGESTION, commands::CONVERSION}) {
+    SCOPED_TRACE(category);
+    auto first = MakePassiveSuggestionWindow();
+    first.set_category(category);
+    auto second = first;
+    second.set_mac_input_session_id(std::string(16, 'B'));
+
+    CandidatePress press;
+    ASSERT_TRUE(press.Begin(first, 0));
+    EXPECT_TRUE(press.CancelIfStale(second));
+    EXPECT_FALSE(press.Drag(second, 1));
+    EXPECT_FALSE(press.Release(second, 1));
+    EXPECT_FALSE(press.Release(first, 0));
+
+    // Both event paths also check the owner without a separate refresh.
+    ASSERT_TRUE(press.Begin(first, 0));
+    EXPECT_FALSE(press.Drag(second, 1));
+    EXPECT_FALSE(press.Release(second, 1));
+    ASSERT_TRUE(press.Begin(first, 0));
+    EXPECT_FALSE(press.Release(second, 0));
+
+    ASSERT_TRUE(press.Begin(second, 0));
+    ASSERT_TRUE(press.Drag(second, 1));
+    const auto fresh = press.Release(second, 1);
+    ASSERT_TRUE(fresh);
+    EXPECT_EQ(fresh->mac_input_session_id(), second.mac_input_session_id());
+    EXPECT_EQ(fresh->id(), 20);
+    EXPECT_FALSE(press.Release(second, 1));
+  }
+}
+
+TEST(MacCandidateInteractionTest, RefreshPreservesTheLastDraggedRowInOneField) {
+  for (const auto category : {commands::SUGGESTION, commands::CONVERSION}) {
+    SCOPED_TRACE(category);
+    auto window = MakePassiveSuggestionWindow();
+    window.set_category(category);
+    CandidatePress press;
+    ASSERT_TRUE(press.Begin(window, 0));
+    ASSERT_TRUE(press.Drag(window, 1));
+    EXPECT_FALSE(press.Drag(window, -1));
+    window.mutable_candidate()->SwapElements(0, 1);
+    EXPECT_FALSE(press.CancelIfStale(window));
+    const auto moved = press.Release(window, 1);
+    if (category == commands::SUGGESTION) {
+      ASSERT_TRUE(moved);
+      EXPECT_EQ(moved->id(), 20);
+    } else {
+      EXPECT_FALSE(moved);
+    }
+
+    ASSERT_TRUE(press.Begin(window, 0));
+    window.mutable_candidate(0)->set_value("changed");
+    EXPECT_TRUE(press.CancelIfStale(window));
+    EXPECT_FALSE(press.Drag(window, 1));
+    EXPECT_FALSE(press.Release(window, 1));
+  }
+}
+
+TEST(MacCandidateInteractionTest, PinMenuCapturesItsOwnActionAndInputSession) {
+  for (bool pinned : {false, true}) {
+    SCOPED_TRACE(pinned);
+    auto window = MakePassiveSuggestionWindow();
+    window.set_category(commands::CONVERSION);
+    window.set_pin_reading("よみ");
+    window.mutable_candidate(0)->set_pinned(pinned);
+    window.mutable_candidate(0)->set_pin_eligible(!pinned);
+    const auto first = CandidatePinCommand(window, 0);
+    ASSERT_TRUE(first);
+    EXPECT_EQ(first->type(), pinned ? commands::SessionCommand::UNPIN_CANDIDATE
+                                    : commands::SessionCommand::PIN_CANDIDATE);
+    EXPECT_FALSE(first->has_candidate_category());
+    EXPECT_EQ(first->pin_reading(), "よみ");
+    EXPECT_EQ(first->id(), 10);
+    EXPECT_EQ(first->text(), "candidate-a");
+    EXPECT_TRUE(MatchesCandidateClick(window, *first));
+
+    window.set_mac_input_session_id(std::string(16, 'B'));
+    const auto second = CandidatePinCommand(window, 0);
+    ASSERT_TRUE(second);
+    EXPECT_EQ(first->mac_input_session_id(), std::string(16, 'A'));
+    EXPECT_FALSE(MatchesCandidateClick(window, *first));
+    EXPECT_TRUE(MatchesCandidateClick(window, *second));
+    window.mutable_candidate()->SwapElements(0, 1);
+    EXPECT_TRUE(MatchesCandidateClick(window, *second));
+    window.set_pin_reading("別の読み");
+    EXPECT_FALSE(MatchesCandidateClick(window, *second));
+    window.set_pin_reading("よみ");
+    window.mutable_candidate(1)->set_pinned(!pinned);
+    EXPECT_FALSE(MatchesCandidateClick(window, *second));
+  }
+}
+
+TEST(MacCandidateInteractionTest, PinMenuRejectsIneligibleOrIncompleteRows) {
+  auto window = MakePassiveSuggestionWindow();
+  window.set_category(commands::CONVERSION);
+  window.set_pin_reading("よみ");
+  EXPECT_FALSE(CandidatePinCommand(window, 0));
+  window.mutable_candidate(0)->set_pin_eligible(true);
+  EXPECT_FALSE(CandidatePinCommand(window, -1));
+  EXPECT_FALSE(CandidatePinCommand(window, 2));
+  window.set_category(commands::PREDICTION);
+  EXPECT_FALSE(CandidatePinCommand(window, 0));
+  window.set_category(commands::CONVERSION);
+  window.clear_pin_reading();
+  EXPECT_FALSE(CandidatePinCommand(window, 0));
+  window.set_pin_reading("よみ");
+  window.clear_mac_input_session_id();
+  EXPECT_FALSE(CandidatePinCommand(window, 0));
 }
 
 TEST(MacCandidateInteractionTest, RejectsIncompleteRows) {

@@ -150,6 +150,18 @@ on and off. Only the latest update can publish a position from the host.
 | Change fields or replace the list during a position query | Discard the old position and content together. A late deactivation cannot clear the new field. | `CandidateFocusChangesDuringPositionRead`, `CandidateFocusReusesControllerForAnotherClient` |
 | Update the marked text while the app changes focus or sends a new list | Keep the newer update. Restore candidates only for the text sent to the client. | `CandidateFocusNewerUpdateDuringSetMarkedTextWins`, `CandidateFocusCannotRestoreAnUnsentEdit`, `CandidateFocusCannotRestoreReplacedText` |
 | Change fields while the host switches input mode | Only the new field may schedule its correction. | `CandidateFocusKeepsTheNewCallbackDuringModeChange` |
+| Switch fields before a click or a pin menu action arrives, including a return to the original field or reuse of its controller | Ignore the old action even if both fields show identical rows. Only a new action may select, commit, pin or unpin. | `CandidateFocusRejectsDelayedRendererActions` |
+
+Each uninterrupted activation owns one random ID. The Mac receiver adds it
+to the copy of the list sent to the renderer, including nested lists, and
+removes it before forwarding a valid action to the converter. The ID never
+enters the conversion history.
+
+| Pointer operation | Expected behavior | Renderer or receiver test |
+| --- | --- | --- |
+| Redraw or drag within the same field | Keep a valid press. A suggestion follows the last dragged candidate. A selection must also match the release row. | `RefreshPreservesTheLastDraggedRowInOneField` |
+| Leave while holding a button or using a context menu | Further dragging cannot revive the press. The menu acts only on its original row, reading and pin state. | `DragCannotReviveAnotherFieldsPress`, `PinMenuCapturesItsOwnActionAndInputSession` |
+| Deliver an untagged or expired action | Drop it before it can change the text, learning or undo history. | `OnlyMatchingClicksReachTheControllerWithoutTheirSessionID`, `ClicksExpireOnLeavingEvenWhenReturningToTheSameController` |
 
 ## Commands, visible text and late corrections
 
