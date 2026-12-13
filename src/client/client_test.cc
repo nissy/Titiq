@@ -1153,6 +1153,26 @@ class SessionPlaybackTest : public testing::TestWithTempUserProfile {
   SessionPlaybackTestServerLauncher* server_launcher_;
 };
 
+TEST_F(SessionPlaybackTest, UndoPreviewDoesNotEnterPlaybackHistory) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::Output reply;
+  reply.set_id(123);
+  reply.set_consumed(true);
+  commands::SessionCommand command;
+  command.set_undo_id(42);
+  commands::Output output;
+  for (auto type : {commands::SessionCommand::PREPARE_UNDO,
+                    commands::SessionCommand::UNDO}) {
+    command.set_type(type);
+    SetMockOutput(reply);
+    ASSERT_TRUE(client_->SendCommand(command, &output));
+  }
+  std::vector<commands::Input> history;
+  client_peer().GetHistoryInputs(&history);
+  ASSERT_EQ(history.size(), 1);
+  EXPECT_EQ(history.front().command().type(), commands::SessionCommand::UNDO);
+}
+
 // b/2797557
 TEST_F(SessionPlaybackTest, PushAndResetHistoryWithNoModeTest) {
   const int mock_id = 123;

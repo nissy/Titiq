@@ -274,6 +274,13 @@ bool SendCommand(commands::SessionCommand::CommandType type, Session* session,
   return session->SendCommand(command);
 }
 
+bool SendUndoWithId(commands::SessionCommand::CommandType type, uint64_t id,
+                    Session* session, commands::Command* command) {
+  SetSendCommandCommand(type, command);
+  command->mutable_input()->mutable_command()->set_undo_id(id);
+  return session->SendCommand(command);
+}
+
 bool InsertCharacterCodeAndString(const char key_code,
                                   const absl::string_view key_string,
                                   Session* session,
@@ -8370,6 +8377,10 @@ TEST_F(SessionTest, FailedUndoDoesNotRevertLearningOrConsumeUndoContext) {
 
   EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
   commands::Command command;
+  ASSERT_TRUE(SendUndoWithId(commands::SessionCommand::PREPARE_UNDO,
+                             peer.undo_contexts_().back().id, &session, &command));
+  EXPECT_FALSE(command.output().has_deletion_range());
+  EXPECT_FALSE(command.output().has_preedit());
   SetSendCommandCommand(commands::SessionCommand::UNDO, &command);
   EXPECT_TRUE(session.SendCommand(&command));
   EXPECT_FALSE(command.output().has_deletion_range());
@@ -8400,18 +8411,28 @@ TEST_F(SessionTest, UndoChecksCommitIdBeforeRevertingLearning) {
   const uint64_t id = peer.undo_contexts_().back().id;
   EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
   commands::Command command;
-  SetSendCommandCommand(commands::SessionCommand::UNDO, &command);
-  command.mutable_input()->mutable_command()->set_undo_id(id + 1);
-  ASSERT_TRUE(session.SendCommand(&command));
+  using C = commands::SessionCommand;
+  ASSERT_TRUE(SendCommand(C::PREPARE_UNDO, &session, &command));
   EXPECT_FALSE(command.output().has_deletion_range());
   EXPECT_FALSE(command.output().has_preedit());
+  for (auto type : {C::PREPARE_UNDO, C::UNDO}) {
+    ASSERT_TRUE(SendUndoWithId(type, id + 1, &session, &command));
+    EXPECT_FALSE(command.output().has_deletion_range());
+    EXPECT_FALSE(command.output().has_preedit());
+  }
+  // A client may abandon the replacement after inspecting this response.
+  ASSERT_TRUE(SendUndoWithId(C::PREPARE_UNDO, id, &session, &command));
+  EXPECT_TRUE(command.output().consumed());
+  EXPECT_EQ(command.output().deletion_range().length(), 5);
+  EXPECT_PREEDIT("あいうえお", command);
+  EXPECT_FALSE(command.output().has_result());
+  EXPECT_FALSE(command.output().has_candidate_window());
+  EXPECT_FALSE(command.output().has_config());
   EXPECT_EQ(peer.undo_contexts_().size(), count);
   EXPECT_TRUE(peer.pending_direct_commit_learning_().pending);
   Mock::VerifyAndClearExpectations(converter.get());
 
-  SetSendCommandCommand(commands::SessionCommand::UNDO, &command);
-  command.mutable_input()->mutable_command()->set_undo_id(id);
-  ASSERT_TRUE(session.SendCommand(&command));
+  ASSERT_TRUE(SendUndoWithId(C::UNDO, id, &session, &command));
   ASSERT_TRUE(command.output().has_deletion_range());
   EXPECT_EQ(command.output().deletion_range().length(), 5);
   EXPECT_EQ(peer.undo_contexts_().size(), count - 1);
@@ -20763,12 +20784,22 @@ TEST_F(SessionTest, ZenzTurnDownsTakenBackUndoByUndo) {
   EXPECT_RESULT("橋", command);
   EXPECT_TRUE(store.Contains(kHasiChange));
 
-  command.Clear();
-  SetSendCommandCommand(commands::SessionCommand::UNDO, &command);
-  ASSERT_TRUE(session.SendCommand(&command));
+  // Inspecting the replacement must leave both rejections intact. Applying
+  // it twice must not undo the earlier segment's rejection.
+  using C = commands::SessionCommand;
+  ASSERT_TRUE(command.output().result().has_undo_id());
+  const uint64_t id = command.output().result().undo_id();
+  ASSERT_TRUE(SendUndoWithId(C::PREPARE_UNDO, id, &session, &command));
+  EXPECT_TRUE(command.output().has_deletion_range());
+  EXPECT_TRUE(store.Contains(kKataChange));
+  EXPECT_TRUE(store.Contains(kHasiChange));
+  ASSERT_TRUE(SendUndoWithId(C::UNDO, id, &session, &command));
   EXPECT_TRUE(command.output().has_deletion_range());
   EXPECT_TRUE(store.Contains(kKataChange));
   EXPECT_FALSE(store.Contains(kHasiChange));
+  ASSERT_TRUE(SendUndoWithId(C::UNDO, id, &session, &command));
+  EXPECT_FALSE(command.output().has_deletion_range());
+  EXPECT_TRUE(store.Contains(kKataChange));
   command.Clear();
   SetSendCommandCommand(commands::SessionCommand::UNDO, &command);
   ASSERT_TRUE(session.SendCommand(&command));
@@ -24248,7 +24279,16 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionWithoutZenz) {
   // The held spelling was committed directly. Delete its three characters
   // and restore the four kana without reverting an earlier conversion.
   EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
-  ASSERT_TRUE(SendCommand(commands::SessionCommand::UNDO, &session, &command));
+  ASSERT_TRUE(command.output().result().has_undo_id());
+  const uint64_t id = command.output().result().undo_id();
+  ASSERT_TRUE(SendUndoWithId(commands::SessionCommand::PREPARE_UNDO, id,
+                             &session, &command));
+  EXPECT_EQ(command.output().deletion_range().offset(), -3);
+  EXPECT_EQ(command.output().deletion_range().length(), 3);
+  EXPECT_EQ(PreeditText(command), "かいぎし");
+  EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+  ASSERT_TRUE(SendUndoWithId(commands::SessionCommand::UNDO, id, &session,
+                             &command));
   EXPECT_EQ(command.output().deletion_range().offset(), -3);
   EXPECT_EQ(command.output().deletion_range().length(), 3);
   EXPECT_FALSE(command.output().has_result());
@@ -26174,6 +26214,10 @@ TEST_F(FirstConvertKeyTest, UndoIdDistinguishesIdenticalCommits) {
     ASSERT_TRUE(SendKey("Enter", &session, &command_));
     const commands::Result first = command_.output().result();
     ASSERT_TRUE(first.has_undo_id());
+    ASSERT_TRUE(SendUndoWithId(commands::SessionCommand::PREPARE_UNDO,
+                               first.undo_id(), &session, &command_));
+    ASSERT_TRUE(command_.output().has_deletion_range());
+    // The client abandoned the replacement and committed the same text.
     for (const auto key : {"n", "i", "h", "o", "n", "n", "Space", "Enter"}) {
       ASSERT_TRUE(SendKey(key, &session, &command_));
     }
@@ -26183,11 +26227,63 @@ TEST_F(FirstConvertKeyTest, UndoIdDistinguishesIdenticalCommits) {
     EXPECT_NE(first.undo_id(), second.undo_id());
 
     for (const auto& target : {first, second}) {
-      SetSendCommandCommand(commands::SessionCommand::UNDO, &command_);
-      command_.mutable_input()->mutable_command()->set_undo_id(target.undo_id());
-      ASSERT_TRUE(session.SendCommand(&command_));
+      ASSERT_TRUE(SendUndoWithId(commands::SessionCommand::UNDO,
+                                 target.undo_id(), &session, &command_));
       EXPECT_EQ(command_.output().has_deletion_range(),
                 target.undo_id() == second.undo_id());
+    }
+  }
+}
+
+TEST_F(FirstConvertKeyTest, UndoLearnsAccordingToTheAppliedReplacement) {
+  using C = commands::SessionCommand;
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  struct Case {
+    bool apply;
+    bool preserve;
+  };
+  constexpr Case kCases[] = {
+      {false, false}, {false, true}, {true, false}, {true, true}};
+  for (const bool live : {false, true}) {
+    for (const Case c : kCases) {
+      SCOPED_TRACE(absl::StrCat("live=", live, " apply=", c.apply,
+                                " preserve=", c.preserve));
+      history.Clear();
+      config_.set_use_live_conversion(live);
+      config_.set_preserve_learning_on_commit_undo(c.preserve);
+      Session session(*engine_);
+      Start(session, "kyouha");
+      commands::Capability capability;
+      capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+      session.set_client_capability(capability);
+      for (const auto key : {"Space", "Space", "Enter"}) {
+        ASSERT_TRUE(SendKey(key, &session, &command_));
+      }
+      const auto result = command_.output().result();
+      ASSERT_TRUE(result.has_undo_id());
+      const auto frequency = [&] {
+        const auto entry = history.Lookup("きょうは", result.value());
+        return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+      };
+      ASSERT_EQ(frequency(), 1);
+      const uint64_t id = result.undo_id();
+      ASSERT_TRUE(SendUndoWithId(C::PREPARE_UNDO, id, &session, &command_));
+      ASSERT_TRUE(command_.output().has_deletion_range());
+      EXPECT_EQ(GetComposition(command_), result.value());
+      EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+      EXPECT_EQ(frequency(), 1);
+      if (!c.apply) {
+        // After a caret or privacy change the client sends no acknowledgement.
+        ASSERT_TRUE(SendKey("a", &session, &command_));
+        EXPECT_EQ(session.context().composer().GetQueryForConversion(), "あ");
+        EXPECT_FALSE(command_.output().has_deletion_range());
+        EXPECT_EQ(frequency(), 1);
+        continue;
+      }
+      ASSERT_TRUE(SendUndoWithId(C::UNDO, id, &session, &command_));
+      EXPECT_TRUE(command_.output().has_deletion_range());
+      EXPECT_EQ(GetComposition(command_), result.value());
+      EXPECT_EQ(frequency(), c.preserve ? 1 : 0);
     }
   }
 }

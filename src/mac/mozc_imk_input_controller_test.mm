@@ -126,6 +126,9 @@
 @property(nonatomic) BOOL throwsOnRead;
 // Reading text gives nil.
 @property(nonatomic) BOOL readsNil;
+@property(nonatomic) BOOL refuseMark;
+@property(nonatomic) BOOL hideMarkedRange;
+@property(nonatomic) BOOL markAtCaret;
 // IMK can reenter the controller while it waits for the application to reply.
 @property(nonatomic, weak) MozcImkInputController *deactivateOnRead;
 @property(nonatomic, copy) void (^onMarkedRange)(void);
@@ -205,6 +208,8 @@
 - (NSRange)markedRange {
   counters_["markedRange"]++;
   if (self.onMarkedRange) self.onMarkedRange();
+  if (self.markAtCaret) return NSMakeRange(expectedRange.location, self.documentMarkedRange.length);
+  if (self.hideMarkedRange) return NSMakeRange(NSNotFound, NSNotFound);
   if (self.document != nil) {
     return self.documentMarkedRange;
   }
@@ -273,7 +278,7 @@
   counters_["setMarkedText:selectionRange:replacementRange:"]++;
   lastMarkedSelectionRange_ = selectionRange;
   _lastMarkedReplacementRange = replacementRange;
-  if (self.document != nil) {
+  if (self.document != nil && !self.refuseMark) {
     [self replaceText:[string string] range:replacementRange marked:YES];
   }
 }
@@ -437,6 +442,26 @@ class MozcImkInputControllerTest : public testing::Test {
     EXPECT_FALSE(request.has_text());
   }
 
+  void ExpectSuccessfulUndo(const commands::Output &undo) {
+    InSequence ordered;
+    EXPECT_CALL(*mock_mozc_client_,
+                SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
+        .WillOnce([this, undo](const auto &request, const auto &, commands::Output *output) {
+          ExpectUndoRequest(request);
+          EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+          *output = undo;
+          return true;
+        });
+    EXPECT_CALL(*mock_mozc_client_,
+                SendCommandWithContext(Type(commands::SessionCommand::UNDO), _, NotNull()))
+        .WillOnce([this, undo](const auto &request, const auto &, commands::Output *output) {
+          ExpectUndoRequest(request);
+          EXPECT_NE(mock_client_.documentMarkedRange.location, NSNotFound);
+          *output = undo;
+          return true;
+        });
+  }
+
   static commands::Output PreeditOutput(const char *text, int length) {
     commands::Output output;
     output.set_consumed(true);
@@ -555,7 +580,8 @@ NSTimeInterval GetDoubleTapInterval() {
   return kDoubleTapInterval;
 }
 
-BOOL SendKeyEvent(unsigned short keyCode, MozcImkInputController *controller, MockClient *client) {
+BOOL SendKeyEvent(unsigned short keyCode, MozcImkInputController *controller, MockClient *client,
+                  NSString *characters = @" ") {
   // tap Kana-key
   NSEvent *kanaKeyEvent = [NSEvent keyEventWithType:NSEventTypeKeyDown
                                            location:NSZeroPoint
@@ -563,8 +589,8 @@ BOOL SendKeyEvent(unsigned short keyCode, MozcImkInputController *controller, Mo
                                           timestamp:0
                                        windowNumber:0
                                             context:nil
-                                         characters:@" "
-                        charactersIgnoringModifiers:@" "
+                                         characters:characters
+                        charactersIgnoringModifiers:characters
                                           isARepeat:NO
                                             keyCode:keyCode];
   return [controller handleEvent:kanaKeyEvent client:client];
@@ -1790,12 +1816,11 @@ TEST_F(MozcImkInputControllerTest, UndoReplacesOnlyTheCommittedUtf16Range) {
         UndoOutput(-(row.code_points + row.cursor_offset), row.code_points);
     CommitForUndo(row.text, row.prefix, suffix, row.cursor_offset, row.move_back_utf16,
                   &undo.preedit());
-    commands::SessionCommand request;
-    EXPECT_CALL(*mock_mozc_client_,
-                SendCommandWithContext(Type(commands::SessionCommand::UNDO), _, NotNull()))
-        .WillOnce(DoAll(SaveArg<0>(&request), SetArgPointee<2>(undo), Return(true)));
+    ExpectSuccessfulUndo(undo);
+    const char *set_marked = "setMarkedText:selectionRange:replacementRange:";
+    const int before = [mock_client_ getCounter:set_marked];
     [controller_ invokeUndo:mock_client_];
-    ExpectUndoRequest(request);
+    EXPECT_EQ([mock_client_ getCounter:set_marked], before + 1);
     const NSRange range = mock_client_.lastMarkedReplacementRange;
     EXPECT_EQ(range.location, row.prefix.length);
     EXPECT_EQ(NSMaxRange(range), row.prefix.length + row.text.length);
@@ -1815,7 +1840,7 @@ TEST_F(MozcImkInputControllerTest, UndoReplacesOnlyTheCommittedUtf16Range) {
 }
 
 TEST_F(MozcImkInputControllerTest, UndoRejectsInvalidSelectionBeforeRevertingLearning) {
-  // UNDO reverts learning on the server. An unsafe request must not be sent.
+  // Reject an invalid selection even before requesting a preview.
   EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
   for (NSRange selection : {NSMakeRange(1, 0), NSMakeRange(NSNotFound, 0),
                             NSMakeRange(2, NSNotFound), NSMakeRange(2, 1),
@@ -1905,14 +1930,15 @@ TEST_F(MozcImkInputControllerTest, UndoChecksTheCaretAndPrivacyAfterReadingText)
       if (read == 1) {
         EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
       } else {
-        InSequence ordered;
-        EXPECT_CALL(*mock_mozc_client_,
-                    SendCommandWithContext(Type(commands::SessionCommand::UNDO), _, NotNull()))
-            .WillOnce(DoAll(SetArgPointee<2>(UndoOutput(-2, 2)), Return(true)));
-        EXPECT_CALL(*mock_mozc_client_,
-                    SendCommandWithContext(Type(commands::SessionCommand::RESET_CONTEXT), _,
-                                           NotNull()))
-            .WillOnce(Return(true));
+        // A preview is read-only. Even after the reply, no UNDO or RESET
+        // may change the learning for the commit left in the document.
+        EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, NotNull()))
+            .WillOnce([this](const auto &request, const auto &, commands::Output *output) {
+              EXPECT_EQ(request.type(), commands::SessionCommand::PREPARE_UNDO);
+              ExpectUndoRequest(request);
+              *output = UndoOutput(-2, 2);
+              return true;
+            });
       }
       [controller_ invokeUndo:mock_client_];
       mock_client_.onTextRead = nil;
@@ -1941,7 +1967,7 @@ TEST_F(MozcImkInputControllerTest, UndoResponseCannotReplaceOrResetANewerCommit)
               SendCommandWithContext(Type(commands::SessionCommand::RESET_CONTEXT), _, _))
       .Times(0);
   EXPECT_CALL(*mock_mozc_client_,
-              SendCommandWithContext(Type(commands::SessionCommand::UNDO), _, NotNull()))
+              SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
       .WillOnce([this](const auto &request, const auto &, commands::Output *output) {
         ExpectUndoRequest(request);
         // Both commits have the same range, caret and deletion description.
@@ -1955,12 +1981,8 @@ TEST_F(MozcImkInputControllerTest, UndoResponseCannotReplaceOrResetANewerCommit)
   EXPECT_EQ([[controller_ composedString:nil] length], 0);
 
   // Only a new request for the latest commit may restore its reading.
-  commands::SessionCommand request;
-  EXPECT_CALL(*mock_mozc_client_,
-              SendCommandWithContext(Type(commands::SessionCommand::UNDO), _, NotNull()))
-      .WillOnce(DoAll(SaveArg<0>(&request), SetArgPointee<2>(UndoOutput(-2, 2)), Return(true)));
+  ExpectSuccessfulUndo(UndoOutput(-2, 2));
   [controller_ invokeUndo:mock_client_];
-  ExpectUndoRequest(request);
   EXPECT_TRUE(NSEqualRanges(mock_client_.lastMarkedReplacementRange, NSMakeRange(0, 2)));
   EXPECT_TRUE([mock_client_.document isEqualToString:@"よみ"]);
 }
@@ -1971,7 +1993,7 @@ TEST_F(MozcImkInputControllerTest, UndoResponseCannotReplaceOrResetANewerComposi
               SendCommandWithContext(Type(commands::SessionCommand::RESET_CONTEXT), _, _))
       .Times(0);
   EXPECT_CALL(*mock_mozc_client_,
-              SendCommandWithContext(Type(commands::SessionCommand::UNDO), _, NotNull()))
+              SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
       .WillOnce([this](const auto &request, const auto &, commands::Output *output) {
         ExpectUndoRequest(request);
         const commands::Output next = PreeditOutput("あ", 1);
@@ -1989,9 +2011,8 @@ TEST_F(MozcImkInputControllerTest, UndoDiscardsTheResponseIfOnlyTheInputFieldCha
   for (bool deactivate : {false, true}) {
     SCOPED_TRACE(deactivate ? "deactivate" : "click");
     CommitForUndo(@"日本");
-    InSequence ordered;
     EXPECT_CALL(*mock_mozc_client_,
-                SendCommandWithContext(Type(commands::SessionCommand::UNDO), _, NotNull()))
+                SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
         .WillOnce([this, deactivate](const auto &request, const auto &, commands::Output *output) {
           ExpectUndoRequest(request);
           if (deactivate) {
@@ -2002,9 +2023,6 @@ TEST_F(MozcImkInputControllerTest, UndoDiscardsTheResponseIfOnlyTheInputFieldCha
           *output = UndoOutput(-2, 2);
           return true;
         });
-    EXPECT_CALL(*mock_mozc_client_,
-                SendCommandWithContext(Type(commands::SessionCommand::RESET_CONTEXT), _, NotNull()))
-        .WillOnce(Return(true));
     [controller_ invokeUndo:mock_client_];
     EXPECT_TRUE([mock_client_.document isEqualToString:@"日本"]);
     EXPECT_EQ([mock_client_ getCounter:"setMarkedText:selectionRange:replacementRange:"], 0);
@@ -2018,17 +2036,13 @@ TEST_F(MozcImkInputControllerTest, UndoChecksSelectionAgainWhenTheResponseArrive
                             NSMakeRange(1, 0), NSMakeRange(4, 0)}) {
     SCOPED_TRACE(NSStringFromRange(selection).UTF8String);
     CommitForUndo(@"日本", @"", @"日本");
-    InSequence ordered;
     EXPECT_CALL(*mock_mozc_client_,
-                SendCommandWithContext(Type(commands::SessionCommand::UNDO), _, NotNull()))
+                SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
         .WillOnce([this, selection](const auto &, const auto &, commands::Output *output) {
           mock_client_.expectedRange = selection;
           *output = UndoOutput(-2, 2);
           return true;
         });
-    EXPECT_CALL(*mock_mozc_client_,
-                SendCommandWithContext(Type(commands::SessionCommand::RESET_CONTEXT), _, NotNull()))
-        .WillOnce(Return(true));
     [controller_ invokeUndo:mock_client_];
     EXPECT_TRUE([mock_client_.document isEqualToString:@"日本日本"]);
     EXPECT_EQ([mock_client_ getCounter:"setMarkedText:selectionRange:replacementRange:"], 0);
@@ -2045,13 +2059,219 @@ TEST_F(MozcImkInputControllerTest, UndoRejectsDeletionOutsideTheLastCommit) {
     SCOPED_TRACE(undo.ShortDebugString());
     CommitForUndo(@"日本", @"", @"後");
     EXPECT_CALL(*mock_mozc_client_,
-                SendCommandWithContext(Type(commands::SessionCommand::RESET_CONTEXT), _, NotNull()))
-        .WillOnce(Return(true));
-    [controller_ processOutput:&undo client:mock_client_];
+                SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
+        .WillOnce(DoAll(SetArgPointee<2>(undo), Return(true)));
+    [controller_ invokeUndo:mock_client_];
     EXPECT_TRUE([mock_client_.document isEqualToString:@"日本後"]);
     EXPECT_EQ([mock_client_ getCounter:"setMarkedText:selectionRange:replacementRange:"], 0);
     EXPECT_EQ([[controller_ composedString:nil] length], 0);
     ExpectNextCommitAtEnd(@"日本後");
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, UndoWithMarkAtOldCaretKeepsTextOnNextKey) {
+  controller_.mode = commands::HIRAGANA;
+  for (const bool live : {true, false}) {
+    SCOPED_TRACE(live);
+    controller_.useLiveConversionForTest = live;
+    NSString *text = live ? @"きょうはい" : @"い";
+    CommitForUndo(text, live ? @"" : @"きょうは");
+    const int length = static_cast<int>(text.length);
+    auto preview = UndoOutput(-length, length);
+    *preview.mutable_preedit() = PreeditOutput(text.UTF8String, length).preedit();
+    mock_client_.markAtCaret = YES;
+    InSequence ordered;
+    ExpectSuccessfulUndo(preview);
+    [controller_ invokeUndo:mock_client_];
+    // TextEdit reports the previous caret as the start of its mark.
+    EXPECT_TRUE(NSEqualRanges([mock_client_ markedRange], NSMakeRange(5, text.length)));
+    EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(5 - text.length, text.length)));
+    NSString *next = [text stringByAppendingString:@"い"];
+    EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+        .WillOnce(DoAll(SetArgPointee<2>(PreeditOutput(next.UTF8String, length + 1)),
+                        Return(true)));
+    EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+    EXPECT_TRUE([mock_client_.document isEqualToString:@"きょうはいい"]);
+    EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:next]);
+    [controller_ updateComposedString:nullptr];
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, UndoRequiresTheApplicationToAcceptTheMark) {
+  for (const bool refuses : {true, false}) {
+    SCOPED_TRACE(refuses);
+    CommitForUndo(@"日本", @"前", @"後");
+    mock_client_.refuseMark = refuses;
+    mock_client_.hideMarkedRange = YES;
+    if (refuses) {
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(UndoOutput(-2, 2)), Return(true)));
+    } else {
+      ExpectSuccessfulUndo(UndoOutput(-2, 2));
+    }
+    [controller_ invokeUndo:mock_client_];
+    EXPECT_TRUE([mock_client_.document isEqualToString:(refuses ? @"前日本後" : @"前よみ後")]);
+    EXPECT_EQ([[controller_ composedString:nil] length], refuses ? 0 : 2);
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, UndoRequiresTheSameTextInsideTheMark) {
+  CommitForUndo(@"日本", @"前", @"後");
+  mock_client_.onMarkedRange = ^{
+    if (mock_client_.documentMarkedRange.length) mock_client_.document = @"前東京後";
+  };
+  EXPECT_CALL(*mock_mozc_client_,
+              SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
+      .WillOnce(DoAll(SetArgPointee<2>(UndoOutput(-2, 2)), Return(true)));
+  [controller_ invokeUndo:mock_client_];
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"前東京後"]);
+  EXPECT_EQ([[controller_ composedString:nil] length], 0);
+  mock_client_.onMarkedRange = nil;
+  EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+  ExpectNextCommitAtEnd(@"前東京後");
+}
+
+TEST_F(MozcImkInputControllerTest, UndoWithAReportedMarkButNoMarkedSubstring) {
+  CommitForUndo(@"日本", @"前", @"後");
+  mock_client_.onMarkedRange = ^{
+    mock_client_.readsNil = mock_client_.documentMarkedRange.length != 0;
+  };
+  ExpectSuccessfulUndo(UndoOutput(-2, 2));
+  [controller_ invokeUndo:mock_client_];
+  EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"よみ"]);
+  mock_client_.onMarkedRange = nil;
+  mock_client_.readsNil = NO;
+  [controller_ commitText:"ヨミ" client:mock_client_];
+  ExpectNextCommitAtEnd(@"前ヨミ後");
+}
+
+TEST_F(MozcImkInputControllerTest, UndoChecksALongerReadingInASizeLimitedClient) {
+  CommitForUndo(@"日本", @"前", @"後");
+  mock_client_.readLimit = 2;
+  auto preview = UndoOutput(-2, 2);
+  *preview.mutable_preedit() = PreeditOutput("にほん", 3).preedit();
+  ExpectSuccessfulUndo(preview);
+  [controller_ invokeUndo:mock_client_];
+  EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"にほん"]);
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"前にほん後"]);
+  [controller_ commitText:"ニホン" client:mock_client_];
+  ExpectNextCommitAtEnd(@"前ニホン後");
+}
+
+TEST_F(MozcImkInputControllerTest, UndoWithCaretMarkAndLongerReadingLeavesSuffixAlone) {
+  CommitForUndo(@"日本", @"前", @"後段");
+  mock_client_.markAtCaret = YES;
+  auto preview = UndoOutput(-2, 2);
+  *preview.mutable_preedit() = PreeditOutput("にほん", 3).preedit();
+  ExpectSuccessfulUndo(preview);
+  [controller_ invokeUndo:mock_client_];
+  EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"にほん"]);
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"前にほん後段"]);
+  [controller_ commitText:"ニホン" client:mock_client_];
+  ExpectNextCommitAtEnd(@"前ニホン後段");
+}
+
+TEST_F(MozcImkInputControllerTest, UndoWithoutMarkedRangeDoesNotLeaveAnAmbiguousMark) {
+  mock_client_.hideMarkedRange = YES;
+  for (const bool refuses : {false, true}) {
+    SCOPED_TRACE(refuses);
+    CommitForUndo(@"日本", @"前", @"後");
+    mock_client_.refuseMark = refuses;
+    auto preview = UndoOutput(-2, 2);
+    *preview.mutable_preedit() = PreeditOutput("日本", 2).preedit();
+    EXPECT_CALL(*mock_mozc_client_,
+                SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
+        .WillOnce(DoAll(SetArgPointee<2>(preview), Return(true)));
+    [controller_ invokeUndo:mock_client_];
+    EXPECT_EQ([[controller_ composedString:nil] length], 0);
+    EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+    ExpectNextCommitAtEnd(@"前日本後");
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, UndoWithoutMarkedRangeChecksTheCaretForOverlappingText) {
+  mock_client_.hideMarkedRange = YES;
+  for (const bool refuses : {true, false}) {
+    SCOPED_TRACE(refuses);
+    CommitForUndo(@"日本", @"前", @"語後");
+    mock_client_.refuseMark = refuses;
+    // The restored spelling already occurs here even if marking was refused.
+    auto preview = UndoOutput(-2, 2);
+    *preview.mutable_preedit() = PreeditOutput("日本語", 3).preedit();
+    if (refuses) {
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(preview), Return(true)));
+    } else {
+      ExpectSuccessfulUndo(preview);
+    }
+    [controller_ invokeUndo:mock_client_];
+    EXPECT_EQ([[controller_ composedString:nil] length], refuses ? 0 : 3);
+    EXPECT_TRUE([mock_client_.document isEqualToString:(refuses ? @"前日本語後" : @"前日本語語後")]);
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, UndoRestoresOnlyItsOwnMarkOnFailure) {
+  for (const bool disconnected : {false, true}) {
+    SCOPED_TRACE(disconnected);
+    CommitForUndo(@"𠮷山", @"前", @"後");
+    InSequence ordered;
+    EXPECT_CALL(*mock_mozc_client_,
+                SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
+        .WillOnce(DoAll(SetArgPointee<2>(UndoOutput(-2, 2)), Return(true)));
+    EXPECT_CALL(*mock_mozc_client_,
+                SendCommandWithContext(Type(commands::SessionCommand::UNDO), _, NotNull()))
+        .WillOnce([this, disconnected](const auto &request, const auto &, commands::Output *output) {
+          ExpectUndoRequest(request);
+          EXPECT_TRUE([mock_client_.document isEqualToString:@"前よみ後"]);
+          // An expired ID returns the mode but no deletion.
+          output->set_consumed(true);
+          return !disconnected;
+        });
+    if (disconnected) {
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendCommandWithContext(Type(commands::SessionCommand::RESET_CONTEXT), _, NotNull()))
+          .WillOnce(Return(true));
+    }
+    [controller_ invokeUndo:mock_client_];
+    EXPECT_EQ([[controller_ composedString:nil] length], 0);
+    EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+    ExpectNextCommitAtEnd(@"前𠮷山後");
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, UndoCannotConfirmOrReplaceANewerEdit) {
+  for (const bool confirming : {false, true}) {
+    SCOPED_TRACE(confirming);
+    CommitForUndo(@"日本");
+    auto new_input = ^{
+      mock_client_.onMarkedRange = nil;
+      const auto next = PreeditOutput("東京", 2);
+      [controller_ processOutput:&next client:mock_client_];
+    };
+    InSequence ordered;
+    EXPECT_CALL(*mock_mozc_client_,
+                SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
+        .WillOnce(DoAll(SetArgPointee<2>(UndoOutput(-2, 2)), Return(true)));
+    if (confirming) {
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendCommandWithContext(Type(commands::SessionCommand::UNDO), _, NotNull()))
+          .WillOnce([new_input](const auto &, const auto &, commands::Output *) {
+            new_input();
+            return false;
+          });
+    } else {
+      mock_client_.onMarkedRange = ^{
+        if (mock_client_.documentMarkedRange.length) new_input();
+      };
+    }
+    [controller_ invokeUndo:mock_client_];
+    EXPECT_TRUE([mock_client_.document isEqualToString:@"東京"]);
+    EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"東京"]);
+    [controller_ updateComposedString:nullptr];
   }
 }
 
@@ -2072,7 +2292,7 @@ TEST_F(MozcImkInputControllerTest, DoubleTapKanaUndo) {
 
   // Send Kana-key.
   EXPECT_CALL(*mock_mozc_client_,
-              SendCommandWithContext(Type(commands::SessionCommand::UNDO), _, NotNull()))
+              SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
       .WillOnce(Return(true));
   EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
 }
@@ -2117,7 +2337,7 @@ TEST_F(MozcImkInputControllerTest, SingleAndDoubleTapKanaUndo) {
 
   // Send Kana-key.
   EXPECT_CALL(*mock_mozc_client_,
-              SendCommandWithContext(Type(commands::SessionCommand::UNDO), _, NotNull()))
+              SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
       .WillOnce(Return(true));
   EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
 }
@@ -2139,7 +2359,7 @@ TEST_F(MozcImkInputControllerTest, TripleTapKanaUndo) {
 
   // Send Kana-key.
   EXPECT_CALL(*mock_mozc_client_,
-              SendCommandWithContext(Type(commands::SessionCommand::UNDO), _, NotNull()))
+              SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
       .Times(2)
       .WillRepeatedly(Return(true));
   EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
@@ -2167,7 +2387,7 @@ TEST_F(MozcImkInputControllerTest, QuadrupleTapKanaUndo) {
 
   // Send Kana-key.
   EXPECT_CALL(*mock_mozc_client_,
-              SendCommandWithContext(Type(commands::SessionCommand::UNDO), _, NotNull()))
+              SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
       .Times(3)
       .WillRepeatedly(Return(true));
   EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);

@@ -560,6 +560,9 @@ class Session {
   void PushUndoContext();
   void PushUndoContext(std::unique_ptr<ImeContext> before);
   void PushDirectCommitUndoContext();
+  bool PrepareUndo(mozc::commands::Command* command) const;
+  std::optional<commands::DeletionRange> UndoRange(
+      const commands::Input& input) const;
   void PopUndoContext();
   bool ShouldRevertConverterOnUndo() const;
   // Clear the undo context.

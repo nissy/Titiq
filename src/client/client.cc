@@ -267,6 +267,11 @@ void Client::PushHistory(const commands::Input &input,
     // Do not remember unconsumed input.
     return;
   }
+  // A preview never changes the session, even if the application accepts it.
+  // Only the subsequent UNDO belongs in the playback history.
+  if (input.command().type() == commands::SessionCommand::PREPARE_UNDO) {
+    return;
+  }
 
   // Update mode
   if (output.has_mode()) {
