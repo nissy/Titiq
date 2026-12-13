@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # Runs every local check of a macOS change in one go: the lint that CI runs
-# (SwiftLint, buildifier), the VM result checks, affected Bazel tests, the
+# (SwiftLint, buildifier), the result checks, affected Bazel tests, the
 # pre-install check (tools/titiq_verify/verify.zsh) and the install-and-type
 # check in a throwaway VM (tools/titiq_vm/e2e_textedit.zsh). It ends with one
 # line per stage and exits with status 1 if any stage failed. See
@@ -373,6 +373,12 @@ stage_window_tests() {
   $HERE/titiq_vm/xctests.zsh --wait=60 ${window_dev_targets/#/--dev=} $window_targets
 }
 
+stage_session_results() {
+  local python
+  python=$(find_python) || return 1
+  "$python" -I "$HERE/titiq_verify/session_matrix_test.py"
+}
+
 stage_verify() {
   $HERE/titiq_verify/verify.zsh
 }
@@ -430,12 +436,14 @@ run swiftlint stage_swiftlint
 run buildifier stage_buildifier
 if (( lint_only )); then
   skip "XCTest result checks" --lint-only
+  skip "Session result checks" --lint-only
   skip "bazel test" --lint-only
   skip "window tests (VM)" --lint-only
   skip verify --lint-only
   skip vm-e2e --lint-only
 else
   run "XCTest result checks" "$HERE/titiq_vm/xctests_test.zsh"
+  run "Session result checks" stage_session_results
   run "bazel test" stage_test
   if (( run_vm )); then
     run "window tests (VM)" stage_window_tests

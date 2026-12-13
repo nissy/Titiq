@@ -3,11 +3,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Runs key-sequence scenarios through //session:session_handler_main.
 
-Same scenario format as the LiveEditor (see docs/titiq_verification.md), for
-what the session decides: the composition, the corrections it reports, the
-focused and listed candidates and the committed text. Display checks
-(mistyped, correction_window, ruby, layout, wrapped) belong to the LiveEditor and are
-skipped here. Each scenario runs with an empty temporary profile.
+Checks composition, corrections, candidates and committed text in an empty
+temporary profile. Reports LiveEditor-only expectations separately. A scenario
+with no Session checks fails. See docs/titiq_verification.md for the format.
 
   session_matrix.py --binary=<session_handler_main> --scenarios=<file.json>
                     --out=<dir> [--only=a,b] [--jobs=N]
@@ -40,6 +38,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
 
 T = '\t'
@@ -51,8 +50,10 @@ CONFIG_FIELDS = {
     'spelling_correction': ['use_spelling_correction'],
     'learn_typing_corrections': ['learn_typing_corrections'],
 }
-DISPLAY_ONLY = {'mistyped', 'correction_window', 'ruby', 'layout', 'wrapped',
-                'text', 'text_suffix', 'zenz_reason'}
+# Only these known LiveEditor checks may be omitted. Typos still fail in judge().
+EDITOR_ONLY = {'below', 'correction_window', 'layout', 'list', 'marked_seen',
+               'mistyped', 'never_marked', 'reading_dividers', 'reading_focus',
+               'ruby', 'status_tag', 'text', 'text_suffix', 'wrapped', 'zenz_reason'}
 # Only decisions reached after verification prove that there was an answer.
 # See ZenzState::Answered in the LiveEditor.
 ZENZ_ANSWERS = {
@@ -98,8 +99,33 @@ def config_lines(config):
   return lines
 
 
-def compile_steps(steps, lines, checks):
+@dataclass
+class SessionCase:
+  name: str
+  needs_zenz: bool
+  lines: list = field(default_factory=list)
+  checks: list = field(default_factory=list)
+  omitted: list = field(default_factory=list)
+  error: str = ''
+
+
+def compile_case(scenario):
+  """Resolve checks before allocating a scorer or starting a session."""
+  case = SessionCase(scenario['name'], 'zenz' in scenario.get('requires', []))
+  try:
+    case.lines = config_lines({**DEFAULTS, **scenario.get('config', {})})
+    case.lines.append(f'SEND_KEY{T}ON')
+    compile_steps(scenario.get('steps', []), case)
+    if not case.checks:
+      case.error = 'no Session checks to run'
+  except ValueError as error:
+    case.error = str(error)
+  return case
+
+
+def compile_steps(steps, case):
   """Turns steps into session_handler_main commands; one SHOW_OUTPUT per check."""
+  lines = case.lines
   for step in steps:
     if 'insert' in step:
       # The text before the cursor, as the application reports it.
@@ -118,12 +144,20 @@ def compile_steps(steps, lines, checks):
       lines.append(f"WAIT_ZENZ{T}{step['wait_zenz']}")
     if 'times' in step:
       for _ in range(step['times']):
-        compile_steps(step['steps'], lines, checks)
+        compile_steps(step['steps'], case)
     if 'check' in step:
-      wanted = {k: v for k, v in step['check'].items() if k not in DISPLAY_ONLY}
+      label = step.get('label', 'check')
+      if not isinstance(step['check'], dict) or not step['check']:
+        raise ValueError(f'{label}: expected a nonempty check object')
+      wanted = {}
+      for key, value in step['check'].items():
+        if key in EDITOR_ONLY:
+          case.omitted.append({'label': label, 'check': key})
+        else:
+          wanted[key] = value
       if wanted:
         lines.append('SHOW_OUTPUT')
-        checks.append((step.get('label', 'check'), wanted))
+        case.checks.append((label, wanted))
 
 
 def parse(raw):
@@ -178,10 +212,14 @@ def judge(key, want, got):
     second = rows[1] if len(rows) > 1 else ''
     return second == want, f'second candidate is {want}', second
   if key == 'candidates_start':
+    if not want:
+      return False, 'candidates_start needs at least one row', ''
     head = got['candidates'][:len(want)]
     return head == want, 'candidate window starts with ' + '|'.join(want), '|'.join(got['candidates'][:6])
   if key == 'candidate_at':
     # {"8": "とうきょう"}: the candidate at that place of the page shown.
+    if not want:
+      return False, 'candidate_at needs at least one row', ''
     rows = got['candidates']
     seen = {i: (rows[int(i)] if int(i) < len(rows) else '') for i in want}
     return seen == want, 'candidates at ' + ', '.join(f'{i}={v}' for i, v in want.items()), \
@@ -193,27 +231,41 @@ def judge(key, want, got):
   return False, f'unknown check {key}', ''
 
 
-def write_result(case_dir, name, status, checks, reason=''):
-  (case_dir / 'result.json').write_text(json.dumps(
-      {'name': name, 'status': status, 'reason': reason,
-       'checks': [{'what': f'{label}: {what}', 'ok': ok, 'detail': seen}
-                  for label, what, ok, seen in checks]},
-      ensure_ascii=False, indent=1))
+def report_lines(result, verbose=False):
+  reason = result['reason']
+  yield f"{result['status']} {result['name']}" + (f'  ({reason})' if reason else '')
+  for item in result['omitted']:
+    yield f"    omitted (LiveEditor only): {item['label']}: {item['check']}"
+  for check in result['checks']:
+    if verbose:
+      yield f"{'ok  ' if check['ok'] else 'FAIL'} {check['what']}  [got: {check['detail']}]"
+    elif not check['ok']:
+      yield f"    want: {check['what']}\n    got:  {check['detail']}"
 
 
-def run(scenario, binary, out, slot=None, trace=False):
-  name = scenario['name']
-  case_dir = out / name
+def write_result(case_dir, case, checks=(), reason='', skip=False):
+  if skip:
+    status = 'SKIP'
+  elif reason or not checks or not all(check['ok'] for check in checks):
+    status = 'FAIL'
+  else:
+    status = 'PASS'
+  result = {'name': case.name, 'status': status, 'reason': reason,
+            'checks': checks, 'omitted': case.omitted}
+  (case_dir / 'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=1))
+  (case_dir / 'result.log').write_text('\n'.join(report_lines(result, verbose=True)) + '\n')
+  return result
+
+
+def run(case, binary, out, slot=None, trace=False):
+  case_dir = out / case.name
   case_dir.mkdir(parents=True)
-  if 'zenz' in scenario.get('requires', []) and slot is None:
-    write_result(case_dir, name, 'SKIP', [], 'no Zenz runtime given (--zenz_runtime)')
-    return name, 'SKIP', []
-  lines, checks = [], []
-  lines += config_lines({**DEFAULTS, **scenario.get('config', {})})
-  lines.append(f'SEND_KEY{T}ON')
-  compile_steps(scenario.get('steps', []), lines, checks)
+  if case.error:
+    return write_result(case_dir, case, reason=case.error)
+  if case.needs_zenz and slot is None:
+    return write_result(case_dir, case, reason='no Zenz runtime given (--zenz_runtime)', skip=True)
   tsv = case_dir / 'input.tsv'
-  tsv.write_text('\n'.join(lines) + '\n')
+  tsv.write_text('\n'.join(case.lines) + '\n')
   env = dict(os.environ)
   if slot is not None:
     env['TITIQ_VERIFY_ZENZ_SLOT'] = str(slot)
@@ -229,23 +281,17 @@ def run(scenario, binary, out, slot=None, trace=False):
     shutil.rmtree(profile, ignore_errors=True)
   (case_dir / 'output.txt').write_text(p.stdout)
   parts = re.split(r'goo\.gle/[a-z]+[ \t]*\n', p.stdout)[1:]
-  if p.returncode or len(parts) != len(checks):
-    reason = f'exit {p.returncode}, {len(parts)} outputs; see {case_dir}/output.txt'
-    write_result(case_dir, name, 'FAIL', [], reason)
-    return name, 'FAIL', [('', f'session_handler_main ran ({len(checks)} outputs)', reason)]
-  log, failures, seen_checks = [], [], []
-  for (label, wanted), part in zip(checks, parts):
+  if p.returncode or len(parts) != len(case.checks):
+    reason = (f'exit {p.returncode}, {len(parts)} of {len(case.checks)} outputs'
+              f'; see {case_dir}/output.txt')
+    return write_result(case_dir, case, reason=reason)
+  checks = []
+  for (label, wanted), part in zip(case.checks, parts):
     got = parse(part.partition('[ PASSED ]')[0])
     for key, want in wanted.items():
       ok, what, seen = judge(key, want, got)
-      log.append(f"{'ok  ' if ok else 'FAIL'} {label}: {what}  [got: {seen}]")
-      seen_checks.append((label, what, ok, seen))
-      if not ok:
-        failures.append((label, what, seen))
-  (case_dir / 'result.log').write_text('\n'.join(log) + '\n')
-  status = 'FAIL' if failures else 'PASS'
-  write_result(case_dir, name, status, seen_checks)
-  return name, status, failures
+      checks.append({'what': f'{label}: {what}', 'ok': ok, 'detail': seen})
+  return write_result(case_dir, case, checks)
 
 
 def zenz_socket(slot):
@@ -335,11 +381,11 @@ def main():
   if out.exists():
     sys.exit(f'refusing to reuse {out}')
   only = [n for n in args.only.split(',') if n]
-  scenarios = [s for s in expand_variants(json.loads(Path(args.scenarios).read_text()))
-               if not only or any(s['name'] == n or s['name'].startswith(n + '.') for n in only)]
-  if not scenarios:
+  cases = [compile_case(s) for s in expand_variants(json.loads(Path(args.scenarios).read_text()))
+           if not only or any(s['name'] == n or s['name'].startswith(n + '.') for n in only)]
+  if not cases:
     sys.exit(f'no scenario matches --only={args.only}')
-  needs_zenz = args.zenz_runtime and any('zenz' in s.get('requires', []) for s in scenarios)
+  needs_zenz = args.zenz_runtime and any(c.needs_zenz and not c.error for c in cases)
   if needs_zenz:
     out.mkdir(parents=True)
   scorers = start_scorers(args.zenz_runtime, args.jobs, out) if needs_zenz else []
@@ -348,25 +394,21 @@ def main():
   for slot in range(args.jobs):
     slots.put(slot)
 
-  def run_in_slot(scenario):
+  def run_in_slot(case):
     slot = slots.get()
     try:
-      return run(scenario, args.binary, out, slot if scorers else None, args.trace)
+      return run(case, args.binary, out, slot if scorers else None, args.trace)
     finally:
       slots.put(slot)
 
   try:
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-      results = list(pool.map(run_in_slot, scenarios))
+      results = list(pool.map(run_in_slot, cases))
   finally:
     stop_scorers(scorers)
-  failed = 0
-  for name, status, failures in results:
-    print(f'{status} {name}')
-    for label, what, seen in failures:
-      print(f'    want: {label}: {what}\n    got:  {seen}')
-    failed += status == 'FAIL'
-  sys.exit(1 if failed else 0)
+  for result in results:
+    print('\n'.join(report_lines(result)))
+  sys.exit(1 if any(r['status'] == 'FAIL' for r in results) else 0)
 
 
 if __name__ == '__main__':
