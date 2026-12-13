@@ -376,6 +376,7 @@ stage_window_tests() {
 stage_session_results() {
   local python
   python=$(find_python) || return 1
+  zsh -f "$HERE/titiq_verify/run_lock_test.zsh" || return 1
   "$python" -I "$HERE/titiq_verify/session_matrix_test.py"
 }
 

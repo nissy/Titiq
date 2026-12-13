@@ -47,3 +47,25 @@ take_checker_lock() {
   # closing the locked file again would drop the fcntl lock.
   print -r -- "$name, pid $$, $tree" >| $CHECKER_LOCK_FILE.owner
 }
+
+# Call under the checker lock. Keep YYYYMMDD-HHMMSS for the first run,
+# then append four digits so ordinary and failed runs still sort by name.
+# Either archive may already have pruned the first run of this second.
+create_checker_run() {
+  local root=$1 stamp name previous
+  mkdir -p -- "$root" || return 2
+  # ln would create a link inside a real directory or overwrite a file.
+  [[ ! -e "$root/latest" || -L "$root/latest" ]] ||
+    { print -u2 -- "not a symlink: $root/latest"; return 2 }
+  stamp=$(date +%Y%m%d-%H%M%S) || return 2
+  name=$stamp
+  for previous in "$root"/{,failures/}"$stamp"(|[0-9][0-9][0-9][0-9])(N:t); do
+    [[ $previous < $name ]] && continue
+    [[ $previous != ${stamp}9999 ]] ||
+      { print -u2 -- "too many checker runs for $stamp"; return 2 }
+    printf -v name '%s%04d' "$stamp" $(( ${previous#$stamp} + 1 )) || return 2
+  done
+  mkdir -- "$root/$name" || return 2
+  ln -sfn "$name" "$root/latest" || return 2
+  print -r -- "$root/$name"
+}

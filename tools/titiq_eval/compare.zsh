@@ -184,10 +184,8 @@ done
 source $ROOT/tools/titiq_verify/run_lock.zsh
 take_checker_lock compare $ROOT || exit 2
 
-mkdir -p $OUT_ROOT
-readonly RUN=$OUT_ROOT/$(date +%Y%m%d-%H%M%S)
-mkdir $RUN
-ln -sfn ${RUN:t} $OUT_ROOT/latest
+RUN=$(create_checker_run "$OUT_ROOT") || exit 2
+readonly RUN
 
 prepare_args=()
 (( ajimee )) || prepare_args=(--no-ajimee)
