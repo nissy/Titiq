@@ -365,6 +365,23 @@ TEST_P(ClientReconnectTest, ANewFieldsCapabilitiesApplyBeforeItsFirstKey) {
   }
 }
 
+TEST_P(ClientReconnectTest, SelectionWaitsForSpaceAcrossReconnect) {
+  SessionCommand start;
+  start.set_type(SessionCommand::CONVERT_REVERSE);
+  start.set_defer_reconversion(true);
+  start.set_text("nihon");
+  ASSERT_TRUE(client_->SendCommand(start, &out_));
+  ASSERT_EQ(Marked(), "nihon");
+  EXPECT_FALSE(out_.has_candidate_window());
+  ReconnectOn("Space");
+  EXPECT_EQ(Marked(), "日本");
+  EXPECT_FALSE(out_.live_conversion());
+  EXPECT_TRUE(out_.candidate_window().has_focused_index());
+  ReconnectOn("Enter");
+  EXPECT_EQ(committed_, "日本");
+  EXPECT_EQ(visible_commits_, 1);
+}
+
 TEST_P(ClientReconnectTest, UndoRestoresTheChoiceWithoutReplayingTheCommit) {
   ChooseHiragana();
   Key("Enter");

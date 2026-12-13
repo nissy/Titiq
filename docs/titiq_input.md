@@ -82,7 +82,7 @@ a focus change or an interval of 0.5 seconds or longer starts a new sequence.
 | State before the first press | Second press | Third press | Fourth press |
 | --- | --- | --- | --- |
 | Editing text | Change the script | Start a new pair | Change the script again |
-| Selected text available for reconversion | Reconvert the selection | Keep the restored text | Change its script once |
+| Selected text available for reconversion | Mark the selection unchanged | Keep the restored text | Change its script once |
 | No selection, last commit can be undone | Restore that commit | Keep the restored text | Change its script once |
 | No edit occurred and the context stayed the same | Attempt restoration | Retry if still eligible | Retry only if the previous attempt also made no edit |
 
@@ -90,6 +90,27 @@ See `DoubleTapKanaStartsANewPairAfterRestoringText` and the other Kana tests
 in [the Mac controller tests](../src/mac/mozc_imk_input_controller_test.mm).
 LiveEditor checks the marked text and final document in
 `kana_pairs_after_reconversion` and `kana_pairs_after_undo`.
+
+### Editing a selection on Mac
+
+The menu and two Kana presses request `CONVERT_REVERSE` with
+`defer_reconversion`. Right Command works here only when mapped to Kana.
+Without a selection, the existing undo path still applies. Other clients
+can request immediate reverse conversion as before.
+
+| State | Operation | Both live settings | Regression coverage |
+| --- | --- | --- | --- |
+| Selected text | Start editing | Mark the exact spelling without opening candidates or requesting a correction. | `reconversion_keep_original` |
+| Editing the selection | Type or delete | Edit in place without live conversion. The next ordinary composition uses the user's setting. | `reconversion_edit_live_on`, `reconversion_edit_live_off` |
+| Editing the selection | Space | Look up the current text and open conversion on its reading. Keep the edit if lookup fails. | `reconversion_romaji_on_space`, `DeferredReconversionTest` |
+| Editing the selection | Enter or Esc | Enter accepts the displayed spelling. Esc restores the original, including its width. | `reconversion_keep_original` |
+| Candidate selected | Enter or Esc | Accept the chosen candidate, or return to the reading. A second Esc restores the original selection. | `reconversion_commits_explicit_prediction`, `reconversion_escape_gives_the_text_back` |
+
+`Composer::SetSelectionForReconversion` keeps the editable text separate
+from `source_text()`, the original for Esc. `Session::PrepareSelectionReading`
+derives a reading only for an explicit conversion or kana script operation.
+`ImeContext::use_live_conversion()` applies the per-composition rule without
+changing the shared configuration.
 
 ### Opening word registration on Mac
 
@@ -309,8 +330,8 @@ same text (\`CancelCheckUsesCurrentRankingThenCommitsThatText\`).
   before `RefreshSuggestionInput` brings in current settings, including
   privacy and key bindings. Only success can replace the active conversion.
 - **Resolve the check.** `BeginZenzCheck` assigns a generation. A live check
-  starts verification on its first callback. Space and reconversion supply
-  a conversion immediately. `AdvancePendingZenzLiveCorrection` consumes a
+  starts verification on its first callback. Explicit conversion supplies
+  a conversion immediately, including Space during a selection edit. `AdvancePendingZenzLiveCorrection` consumes a
   ready answer before checking for timeout. A callback waits up to 10 ms.
   `SettleZenzCheck` uses the remaining budget of 80 ms for Space or 300 ms
   for live text, measured from the hold when there is one.

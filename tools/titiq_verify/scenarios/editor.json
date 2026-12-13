@@ -955,16 +955,19 @@
   },
   {
     "name": "zenz_timing_reconversion_reply",
-    "description": "An immediate score changes the text during reconversion. Enter commits the displayed text.",
-    "config": {"zenz": true, "live_conversion": true},
+    "description": "The selection stays unchanged until Space starts verification. An immediate reply corrects the conversion and Enter commits it.",
+    "config": {"zenz": true},
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
     "zenz_response": {"target": "方がこる", "prefer": "肩"},
     "steps": [
       {"insert": "方がこる"},
       {"select": 4},
       {"key": "Kana", "fast": true},
       {"key": "Kana"},
+      {"check": {"text": "方がこる", "marked": "方がこる", "never_marked": "肩がこる", "list": false, "zenz_reason": ""}, "label": "no verification before Space"},
+      {"key": "Space"},
       {"wait_zenz": 2},
-      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_space_fixed", "marked": "肩がこる", "layout": true}, "label": "displayed"},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_space_fixed", "marked": "肩がこる", "list": true, "layout": true}, "label": "Space shows the corrected conversion and candidates"},
       {"capture": "displayed"},
       {"key": "Enter"},
       {"check": {"text": "肩がこる", "marked": ""}, "label": "committed"}
@@ -972,16 +975,19 @@
   },
   {
     "name": "zenz_timing_reconversion_timeout",
-    "description": "The normal deadline restores the initial conversion during reconversion. Enter commits the displayed text.",
-    "config": {"zenz": true, "live_conversion": true},
+    "description": "Verification starts on Space. At the deadline the initial conversion and candidates appear and Enter commits the displayed text.",
+    "config": {"zenz": true},
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
     "zenz_response": {"target": "方がこる", "wait_for_cancel": true},
     "steps": [
       {"insert": "方がこる"},
       {"select": 4},
       {"key": "Kana", "fast": true},
       {"key": "Kana"},
+      {"check": {"text": "方がこる", "marked": "方がこる", "list": false, "zenz_reason": ""}, "label": "no verification or timeout before Space"},
+      {"key": "Space"},
       {"wait_zenz": 2},
-      {"check": {"zenz_settled": false, "zenz_reason": "zenz_verify_space_timeout", "marked": "方がこる", "layout": true}, "label": "displayed"},
+      {"check": {"zenz_settled": false, "zenz_reason": "zenz_verify_space_timeout", "marked": "方がこる", "list": true, "layout": true}, "label": "Space shows the initial conversion and candidates after timeout"},
       {"capture": "displayed"},
       {"key": "Enter"},
       {"check": {"text": "方がこる", "marked": ""}, "label": "committed"}
@@ -1046,7 +1052,7 @@
   },
   {
     "name": "zenz_checks_the_reconversion",
-    "description": "Reconversion (the kana key twice on a selection) has Zenz check the conversion as Space does: 方がこる reconverts to 肩がこる, the candidates open as before, and Enter commits it in place of the selection. Skipped when the runtime assets are not staged.",
+    "description": "Two Kana presses mark 方がこる as selected. Space starts the Zenz check, opens the candidates with 肩がこる and Enter commits it in place. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
@@ -1054,10 +1060,12 @@
       {"select": 4},
       {"key": "Kana", "fast": true},
       {"key": "Kana"},
+      {"check": {"text": "方がこる", "marked": "方がこる", "never_marked": "肩がこる", "list": false, "zenz_reason": ""}, "label": "only the original text is marked"},
+      {"key": "Space"},
       {"wait_zenz": 15},
-      {"check": {"zenz_settled": true, "marked": "肩がこる"}, "label": "reconverted"},
+      {"check": {"zenz_settled": true, "marked": "肩がこる", "list": true}, "label": "reconverted"},
       {"key": "Enter"},
-      {"check": {"text": "肩がこる"}, "label": "committed"}
+      {"check": {"text": "肩がこる", "marked": ""}, "label": "committed"}
     ]
   },
   {
@@ -1081,20 +1089,127 @@
     ]
   },
   {
+    "name": "reconversion_keep_original",
+    "description": "Kana twice marks the selected letters and digits in place. Enter and Escape each end editing without changing the document.",
+    "config": {"suggest": true, "zenz": false},
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "steps": [
+      {"insert": "前abc123後"},
+      {"key": "Left"},
+      {"select": 6},
+      {"key": "Kana", "repeat": 2},
+      {"check": {"text": "前abc123後", "marked": "abc123", "focused": "", "list": false}, "label": "letters and digits keep their width and spelling"},
+      {"capture": "original"},
+      {"key": "Enter"},
+      {"check": {"text": "前abc123後", "marked": "", "list": false}, "label": "Enter commits only the original text"},
+      {"select": 6},
+      {"key": "Kana", "repeat": 2},
+      {"check": {"text": "前abc123後", "marked": "abc123", "list": false}, "label": "reopen the same selection"},
+      {"key": "Escape"},
+      {"check": {"text": "前abc123後", "marked": "", "list": false}, "label": "Escape restores the selection in one press"},
+      {"type": "u"},
+      {"check": {"text": "前abc123う後", "marked": "う"}, "label": "the next key inserts after the original text"}
+    ]
+  },
+  {
+    "name": "reconversion_romaji_on_space",
+    "description": "Kana twice preserves the selected romaji. The first Space converts nihon to 日本 and opens the list. Enter replaces just the five selected letters.",
+    "config": {"suggest": true, "zenz": false},
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "steps": [
+      {"insert": "前nihon後"},
+      {"key": "Left"},
+      {"select": 5},
+      {"key": "Kana", "repeat": 2},
+      {"check": {"text": "前nihon後", "marked": "nihon", "never_marked": "日本", "list": false}, "label": "the romaji remain editable as written"},
+      {"capture": "romaji"},
+      {"key": "Space"},
+      {"check": {"text": "前日本後", "marked": "日本", "focused": "日本", "list": true}, "label": "the first Space opens the list on 日本"},
+      {"capture": "converted"},
+      {"key": "Enter"},
+      {"check": {"text": "前日本後", "marked": "", "list": false}, "label": "commit between the same neighbors"}
+    ]
+  },
+  {
+    "name": "reconversion_commits_explicit_prediction",
+    "description": "After Tab has selected a prediction, Enter accepts that choice even when the underlying selection has not been edited.",
+    "config": {"zenz": false},
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "steps": [
+      {"insert": "たべる"},
+      {"select": 3},
+      {"key": "Kana", "repeat": 2},
+      {"check": {"marked": "たべる", "list": false}, "label": "original"},
+      {"key": "Tab"},
+      {"check": {"marked": "食べる", "focused": "食べる"}, "label": "chosen prediction"},
+      {"key": "Enter"},
+      {"check": {"text": "食べる", "marked": ""}, "label": "commit what was shown"}
+    ]
+  },
+  {
+    "name": "reconversion_edit_live_on",
+    "description": "Live conversion stays suspended while editing a selection. It resumes on the next ordinary composition after Enter.",
+    "config": {"live_conversion": true, "suggest": false, "zenz": false},
+    "steps": [
+      {"insert": "前たべ後"},
+      {"key": "Left"},
+      {"select": 2},
+      {"key": "Kana", "repeat": 2},
+      {"check": {"text": "前たべ後", "marked": "たべ", "list": false}, "label": "the original kana"},
+      {"type": "ru"},
+      {"check": {"text": "前たべる後", "marked": "たべる", "never_marked": "食べる", "list": false}, "label": "append without live conversion"},
+      {"key": "Backspace"},
+      {"check": {"text": "前たべ後", "marked": "たべ", "never_marked": "食べ", "list": false}, "label": "delete without live conversion"},
+      {"type": "ta"},
+      {"check": {"text": "前たべた後", "marked": "たべた", "never_marked": "食べた", "list": false}, "label": "continue editing in kana"},
+      {"key": "Enter"},
+      {"check": {"text": "前たべた後", "marked": ""}, "label": "commit the edited text"},
+      {"type": "yamada"},
+      {"check": {"text": "前たべた山田後", "marked": "山田"}, "label": "ordinary typing converts again"}
+    ]
+  },
+  {
+    "name": "reconversion_edit_live_off",
+    "description": "With live conversion off, editing a selection and typing after Escape both keep kana until conversion is requested.",
+    "config": {"live_conversion": false, "suggest": false, "zenz": false},
+    "steps": [
+      {"insert": "前たべる後"},
+      {"key": "Left"},
+      {"select": 3},
+      {"key": "Kana", "repeat": 2},
+      {"check": {"text": "前たべる後", "marked": "たべる", "list": false}, "label": "the original kana"},
+      {"key": "Backspace"},
+      {"check": {"text": "前たべ後", "marked": "たべ", "list": false}, "label": "delete the final kana"},
+      {"type": "ta"},
+      {"check": {"text": "前たべた後", "marked": "たべた", "list": false}, "label": "append a different ending"},
+      {"key": "Escape"},
+      {"check": {"text": "前たべる後", "marked": "", "list": false}, "label": "discard the edits and restore the original"},
+      {"type": "yamada"},
+      {"check": {"text": "前たべるやまだ後", "marked": "やまだ"}, "label": "ordinary typing still shows kana"}
+    ]
+  },
+  {
     "name": "reconversion_escape_gives_the_text_back",
-    "description": "Escape after a reconversion goes back to the reading, and Escape again gives the selected text back as it was, though the reading is longer than the text (かたがこる for 方がこる): the reading replaces the text, not only as many characters as were selected.",
-    "variants": {"zenz_off": {"zenz": false}, "zenz_on": {"zenz": true}},
-    "config": {"live_conversion": true},
+    "description": "After Space, Escape shows the longer reading かたがこる in place of 方がこる. A second Escape restores the original selection and ends editing.",
+    "variants": {
+      "zenz_off": {"live_conversion": true, "zenz": false},
+      "zenz_on": {"live_conversion": true, "zenz": true},
+      "live_off_zenz_off": {"live_conversion": false, "zenz": false},
+      "live_off_zenz_on": {"live_conversion": false, "zenz": true}
+    },
     "steps": [
       {"insert": "方がこる"},
       {"select": 4},
       {"key": "Kana", "fast": true},
       {"key": "Kana"},
+      {"check": {"text": "方がこる", "marked": "方がこる", "list": false, "zenz_reason": ""}, "label": "the original before conversion"},
+      {"key": "Space"},
       {"wait": 1},
+      {"check": {"list": true}, "label": "Space opens the candidates"},
       {"key": "Escape"},
-      {"check": {"text": "かたがこる", "marked": "かたがこる"}, "label": "back to the reading"},
+      {"check": {"text": "かたがこる", "marked": "かたがこる", "focused_index": -1}, "label": "back to the reading without a selected candidate"},
       {"key": "Escape"},
-      {"check": {"text": "方がこる"}, "label": "the text as it was"}
+      {"check": {"text": "方がこる", "marked": "", "list": false}, "label": "the text as it was"}
     ]
   },
   {
@@ -1387,7 +1502,7 @@
   },
   {
     "name": "kana_pairs_after_reconversion",
-    "description": "The first two Kana presses reconvert the selection. The third keeps the selected word editable and the fourth changes its script.",
+    "description": "The first two Kana presses reopen the selected word as written. The third keeps it editable and the fourth changes its script.",
     "config": {"zenz": false},
     "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
     "steps": [
@@ -1395,9 +1510,9 @@
       {"key": "Left"},
       {"select": 2},
       {"key": "Kana", "repeat": 2, "fast": true},
-      {"check": {"text": "前山田後", "marked": "山田"}, "label": "second press reconverts just the selection"},
+      {"check": {"text": "前山田後", "marked": "山田", "list": false}, "label": "second press marks just the selection"},
       {"key": "Kana", "fast": true},
-      {"check": {"text": "前山田後", "marked": "山田"}, "label": "third press starts a new pair"},
+      {"check": {"text": "前山田後", "marked": "山田", "list": false}, "label": "third press starts a new pair"},
       {"key": "Kana", "fast": true},
       {"check": {"text": "前やまだ後", "marked": "やまだ"}, "label": "fourth press changes the word to hiragana"},
       {"key": "Enter"},

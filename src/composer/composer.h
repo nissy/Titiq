@@ -326,6 +326,11 @@ class Composer final {
   // and you will not be able to get right candidates.
   void InsertCharacterPreedit(absl::string_view input);
 
+  // Start with editable, literal characters, not keystrokes or a reading.
+  // Never accept a truncated or normalized replacement for selected text.
+  bool SetSelectionForReconversion(absl::string_view text);
+  bool editing_selection() const { return editing_selection_; }
+
   // TEST ONLY: Set preedit text to composer.
   //
   // The |input| will be used in as-is form for GetStringForPreedit()
@@ -487,6 +492,7 @@ class Composer final {
   // The original text for the composition.  The value is usually
   // empty, and used for reverse conversion.
   std::string source_text_;
+  bool editing_selection_ = false;
 
   size_t max_length_;
 

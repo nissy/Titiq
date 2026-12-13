@@ -1420,6 +1420,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   }
   SessionCommand sending_command = *command;
   sending_command.set_text(text.UTF8String, [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+  sending_command.set_defer_reconversion(true);
   if (command->has_text() && command->text() != sending_command.text()) {
     return;
   }
@@ -1592,8 +1593,16 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   const ActiveEdit edit = *request;
   // The position query and the command can each start another edit.
   if (![self ownsActiveEdit:edit client:sender]) return;
+  // Clicks may have no context. Supply the current protection state without
+  // turning an absent context into an explicit normal one.
+  mozc::commands::Context protectedContext;
+  if (edit.secure) {
+    protectedContext = context;
+    protectedContext.set_input_field_type(mozc::commands::Context::PASSWORD);
+  }
   Output output;
-  if (mozcClient_->SendCommandWithContext(command, context, &output)) {
+  if (mozcClient_->SendCommandWithContext(
+          command, edit.secure ? protectedContext : context, &output)) {
     if (![self isActiveInput:sender] || ![self sameEdit:edit client:sender]) return;
     [self processOutput:&output client:sender];
   } else if (output.error_code() == Output::RESTORE_FAILED) {
@@ -1607,9 +1616,6 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // The context of a key while composing: the text around is not read.
   mozc::commands::Context context;
   [self fillKeyContext:&context];
-  if ([self isSecureEventInputEnabledForContext]) {
-    context.set_input_field_type(mozc::commands::Context::PASSWORD);
-  }
   context.set_revision(contextRevision_);
   [self sendEditingCommand:command context:context client:sender];
 }

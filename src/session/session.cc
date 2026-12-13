@@ -517,7 +517,7 @@ struct LiveConversionStart {
 // Leave the display and any pending correction untouched here.
 LiveConversionStart CheckLiveConversionStart(const ImeContext& context) {
   const composer::Composer& composer = context.composer();
-  if (!context.GetConfig().use_live_conversion() ||
+  if (!context.use_live_conversion() ||
       context.state() != ImeContext::COMPOSITION ||
       composer.GetInputFieldType() == commands::Context::PASSWORD ||
       composer.GetInputMode() == transliteration::HALF_ASCII ||
@@ -1529,7 +1529,21 @@ struct Session::CommandPolicy {
   }
 };
 
-void Session::BeginInput(const commands::Input& input) {
+void Session::BeginInput(commands::Command* command) {
+  const auto& input = command->input();
+  // A selection may outlive a change in input protection. Keep it private
+  // for conversion and learning once either endpoint requires protection.
+  if (!context_->composer().source_text().empty() &&
+      (context_->client_context().input_field_type() == commands::Context::PASSWORD ||
+       input.context().input_field_type() == commands::Context::PASSWORD)) {
+    auto* selection = context_->mutable_client_context();
+    selection->clear_preceding_text();
+    selection->clear_zenz_preceding_text();
+    selection->clear_following_text();
+    selection->set_input_field_type(commands::Context::PASSWORD);
+    command->mutable_input()->mutable_context()->set_input_field_type(
+        commands::Context::PASSWORD);
+  }
   settled_zenz_check_output_.reset();
   // Config and Request arrive separately. Only the effective mode at the
   // next key, command or callback can affect an unseen conversion.
@@ -1620,7 +1634,7 @@ bool Session::SendCommand(commands::Command* command) {
           commands::SessionCommand::TOGGLE_HIRAGANA_KATAKANA) {
     return SendKeyInternal(command, /*toggle_hiragana_katakana=*/true);
   }
-  BeginInput(command->input());
+  BeginInput(command);
   // A command may come with no context: the Mac commits on a click elsewhere,
   // on a switch of apps or on a click on a candidate without one.  Text
   // typed in a password field is still that field's: it is not learned.
@@ -1920,7 +1934,7 @@ bool Session::SendKey(commands::Command* command) {
 bool Session::SendKeyInternal(commands::Command* command,
                               const bool toggle_hiragana_katakana) {
   ZenzDebugOutput("[key]");
-  BeginInput(command->input());
+  BeginInput(command);
   zenz_key_fix_unseen_ = IsZenzFixUnseen();
   // A physical key always invalidates a suspended macro.
   CancelCommandSequence();
@@ -2328,6 +2342,14 @@ bool Session::ExecutePrecompositionCommand(
 bool Session::ExecuteCompositionCommand(
     keymap::CompositionState::Commands key_command,
     commands::Command* command) {
+  // Explicit kana changes and conversion operate on the reading. Other
+  // editing commands act on the selection exactly as it is displayed.
+  const auto on_reading = [&](auto action) {
+    if (PrepareSelectionReading()) return (this->*action)(command);
+    command->mutable_output()->set_consumed(true);
+    OutputComposition(command);
+    return true;
+  };
   switch (key_command) {
     case keymap::CompositionState::INSERT_CHARACTER:
       return InsertCharacter(command);
@@ -2393,13 +2415,13 @@ bool Session::ExecuteCompositionCommand(
       return IMEOnWhenAlreadyOn(command);
 
     case keymap::CompositionState::CONVERT_TO_HIRAGANA:
-      return ConvertToHiragana(command);
+      return on_reading(&Session::ConvertToHiragana);
 
     case keymap::CompositionState::CONVERT_TO_FULL_KATAKANA:
-      return ConvertToFullKatakana(command);
+      return on_reading(&Session::ConvertToFullKatakana);
 
     case keymap::CompositionState::CONVERT_TO_HALF_KATAKANA:
-      return ConvertToHalfKatakana(command);
+      return on_reading(&Session::ConvertToHalfKatakana);
 
     case keymap::CompositionState::CONVERT_TO_HALF_WIDTH:
       return ConvertToHalfWidth(command);
@@ -2411,19 +2433,25 @@ bool Session::ExecuteCompositionCommand(
       return ConvertToHalfASCII(command);
 
     case keymap::CompositionState::SWITCH_KANA_TYPE:
-      return SwitchKanaType(command);
+      return on_reading(&Session::SwitchKanaType);
 
     case keymap::CompositionState::DISPLAY_AS_HIRAGANA:
-      return DisplayAsHiragana(command);
+      return on_reading(&Session::DisplayAsHiragana);
 
     case keymap::CompositionState::DISPLAY_AS_FULL_KATAKANA:
-      return DisplayAsFullKatakana(command);
+      return on_reading(&Session::DisplayAsFullKatakana);
 
     case keymap::CompositionState::DISPLAY_AS_HALF_KATAKANA:
-      return DisplayAsHalfKatakana(command);
+      return on_reading(&Session::DisplayAsHalfKatakana);
 
     case keymap::CompositionState::TRANSLATE_HALF_WIDTH:
-      return TranslateHalfWidth(command);
+      // Half-width numbers and letters use their spelling, not a reading
+      // of the number or a phonetic transcription of the letters.
+      if (context_->composer().editing_selection() &&
+          Util::IsAscii(context_->composer().GetQueryForConversion())) {
+        return TranslateHalfASCII(command);
+      }
+      return on_reading(&Session::TranslateHalfWidth);
 
     case keymap::CompositionState::TRANSLATE_FULL_ASCII:
       return TranslateFullASCII(command);
@@ -2730,7 +2758,7 @@ bool Session::SendKeyCompositionState(const commands::KeyEvent& binding_key,
 }
 
 bool Session::BackspaceInConversion(commands::Command* command) {
-  if (context_->GetConfig().use_live_conversion()) {
+  if (context_->use_live_conversion()) {
     TakeConversionAsLiveText();
     return Backspace(command);
   }
@@ -2747,9 +2775,9 @@ bool Session::CanContinueConversion(const commands::Input& input) const {
   const composer::Composer& composer = context_->composer();
   const auto mode = composer.GetInputMode();
   return context_->conversion_started_live() &&
-         context_->GetConfig().use_live_conversion() &&
+         context_->use_live_conversion() &&
          context_->converter().CanResumeLiveEditing() &&
-         composer.source_text().empty() && composer.EnableInsert() &&
+         composer.EnableInsert() &&
          composer.GetInputFieldType() == commands::Context::NORMAL &&
          input.context().input_field_type() == commands::Context::NORMAL &&
          mode != transliteration::HALF_ASCII &&
@@ -2868,7 +2896,7 @@ Session::ConversionBinding Session::ResolveConversionBinding(
       context_->converter().CheckState(EngineConverterInterface::PREDICTION);
   const auto& manager = context_->GetKeyMapManager();
   const bool live = live_conversion_active_ &&
-                    context_->GetConfig().use_live_conversion();
+                    context_->use_live_conversion();
   const bool fix = HasVisibleZenzLiveCorrection();
   bool specialized = false;
   auto& sequence = binding.sequence;
@@ -3549,20 +3577,38 @@ bool Session::ConvertReverse(commands::Command* command) {
     }
   }
 
-  std::string reading;
-  if (!context_->mutable_converter()->GetReadingText(composition, &reading)) {
-    LOG(ERROR) << "Failed to get reading text";
+  const bool defer = command->input().command().defer_reconversion();
+  auto* composer = context_->mutable_composer();
+  const bool ready = defer
+                         ? composer->SetSelectionForReconversion(composition)
+                         : LoadReconversionReading(composition, composition);
+  if (!ready) {
     return DoNothing(command);
   }
 
   state_before_reconversion_ = context_->state();
-  // Only the text the client sends with the reconversion is read before the
-  // selection.  The context kept from where the user typed last is about
-  // another place, so without one sent nothing is read before it.
+  // Use the context of the selection, never the previous input field's.
   *context_->mutable_client_context() = command->input().context();
-  composer::Composer* composer = context_->mutable_composer();
-  composer->Reset();
   ClearUndoContext();
+  SetSessionState(ImeContext::COMPOSITION, context_.get());
+  if (defer) {
+    command->mutable_output()->set_consumed(true);
+    OutputComposition(command);
+    ResumeCommandSequenceAfterReconversion(command);
+    return true;
+  }
+  return StartReconversion(command);
+}
+
+bool Session::LoadReconversionReading(absl::string_view text,
+                                      std::string original) {
+  std::string reading;
+  auto* composer = context_->mutable_composer();
+  if (!context_->mutable_converter()->GetReadingText(text, &reading) ||
+      reading.empty() || Util::CharsLen(reading) > composer->max_length()) {
+    return false;
+  }
+  composer->Reset();
   if (IsRomajiReadingForReverseConversion(*context_, reading)) {
     for (const char c : reading) {
       composer->InsertCharacter(std::string(1, c));
@@ -3570,11 +3616,22 @@ bool Session::ConvertReverse(commands::Command* command) {
   } else {
     composer->InsertCharacterPreedit(reading);
   }
-  composer->set_source_text(composition);
-  // Zenz checks the conversion as on Space, before it is shown.  The
-  // selected text is replaced by the conversion in one step, so the check is
-  // waited for here (at most as long as Space waits), not shown in kana.
-  SetSessionState(ImeContext::COMPOSITION, context_.get());
+  composer->set_source_text(original);
+  return true;
+}
+
+// Materialize the reading of the current text, not a stale copy taken
+// before the user edited the selection. Esc still restores the original.
+bool Session::PrepareSelectionReading() {
+  const auto& composer = context_->composer();
+  if (!composer.editing_selection()) return true;
+  return LoadReconversionReading(composer.GetStringForPreedit(),
+                                 std::string(composer.source_text()));
+}
+
+bool Session::StartReconversion(commands::Command* command) {
+  // Resolve Space synchronously so a failed lookup cannot replace an
+  // existing marked selection or show a transient reading.
   if (MaybeStartZenzVerifyOnSpace(
           command, context_->converter().conversion_preferences(),
           /*show_candidate_window=*/true, /*reconversion=*/true)) {
@@ -3585,7 +3642,7 @@ bool Session::ConvertReverse(commands::Command* command) {
   }
   // start conversion here, with the text before the selection as on Space.
   if (!context_->mutable_converter()->Convert(
-          *composer, context_->client_context(),
+          context_->composer(), context_->client_context(),
           context_->converter().conversion_preferences())) {
     LOG(ERROR) << "Failed to start conversion for reverse conversion";
     return LeaveTheSelectionOnFailedReconversion(command);
@@ -3886,6 +3943,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
       (action.has_candidate_category() &&
        action.candidate_category() != commands::CONVERSION) ||
       !action.has_pin_reading() || IsIncognito(*context_) ||
+      command->input().context().input_field_type() == commands::Context::PASSWORD ||
       context_->composer().GetInputFieldType() == commands::Context::PASSWORD ||
       live_conversion_active_) {
     LOG(WARNING) << "[titiq-pin] rejected: unsupported session state";
@@ -4694,7 +4752,7 @@ void Session::ClearZenzLiveCorrectionState() {
 bool Session::MaybeScheduleZenzLiveCorrection(commands::Command* command) {
   const config::Config& config = context_->GetConfig();
 
-  if (!config.use_zenz_live_correction() || !config.use_live_conversion()) {
+  if (!config.use_zenz_live_correction() || !context_->use_live_conversion()) {
     return false;
   }
 
@@ -5482,7 +5540,7 @@ bool Session::MaybeStartZenzVerifyOnSpace(
     const bool show_candidate_window, const bool reconversion) {
   const config::Config& config = context_->GetConfig();
   if (!config.use_zenz_live_correction() ||
-      (config.use_live_conversion() && !reconversion) ||
+      (context_->use_live_conversion() && !reconversion) ||
       IsZenzVerifyUnsupported()) {
     return false;
   }
@@ -6063,7 +6121,7 @@ bool Session::RevertZenzLiveCorrectionToNormalConversion(
   // Reverting the Zenz presentation does not inherently terminate live
   // composition: the live Mozc snapshot is kept.
   const bool keep_live_conversion =
-      context_->GetConfig().use_live_conversion() &&
+      context_->use_live_conversion() &&
       live_conversion_active_;
   if (keep_live_conversion) {
     // Cancel stale asynchronous results but retain live Mozc key/value/preedit
@@ -6740,6 +6798,15 @@ bool Session::CommitInternal(commands::Command* command,
   }
   command->mutable_output()->set_consumed(true);
 
+  const auto& composer = context_->composer();
+  if (context_->state() == ImeContext::COMPOSITION &&
+      composer.editing_selection() &&
+      composer.GetStringForPreedit() == composer.source_text()) {
+    // Accepting the untouched selection is not a new dictionary choice.
+    CommitSourceTextDirectly(command);
+    return true;
+  }
+
   PushUndoContext();
 
   if (context_->state() == ImeContext::COMPOSITION) {
@@ -6991,7 +7058,7 @@ bool Session::CommitHead(size_t count, commands::Command* command) {
 bool Session::CommitFirstSuggestion(commands::Command* command) {
   const bool active_live_suggestion =
       context_->state() == ImeContext::CONVERSION && live_conversion_active_ &&
-      context_->GetConfig().use_live_conversion();
+      context_->use_live_conversion();
   if (!(context_->state() == ImeContext::COMPOSITION ||
         context_->state() == ImeContext::PRECOMPOSITION ||
         active_live_suggestion)) {
@@ -7251,7 +7318,7 @@ Session::SuggestionsToHoldForKey(const commands::KeyEvent& key) const {
   // n -> ん), or when an exact English spelling becomes available.
   if ((after.HasTrailingDisplayedAmbiguousRomanResult() &&
        before.GetQueryForPrediction() != after.GetQueryForPrediction()) ||
-      (context_->GetConfig().use_live_conversion() &&
+      (context_->use_live_conversion() &&
        ResolveLoneTrailingN(after).has_value()) ||
       CandidateOnlyEnglishRule(*context_, after) != nullptr) {
     return std::nullopt;
@@ -7844,6 +7911,9 @@ bool Session::Convert(commands::Command* command) {
   command->mutable_output()->set_consumed(true);
   const bool composing = context_->state() == ImeContext::COMPOSITION;
   const auto& composer = context_->composer();
+  if (composing && composer.editing_selection()) {
+    return ConvertSelection(command, /*use_history=*/true);
+  }
   const auto& key = command->input().key();
 
   // Only a physical Space in ASCII mode can insert a space here. At the
@@ -7874,7 +7944,7 @@ bool Session::Convert(commands::Command* command) {
   // candidate even when the reading is shown (e.g. after Esc).
   const bool should_show_candidate_window_on_initial_conversion =
       composing &&
-      (context_->GetConfig().use_live_conversion() ||
+      (context_->use_live_conversion() ||
        context_->GetConfig().show_candidate_window_on_initial_conversion());
   if (composing && composer.GetOutputMode() != transliteration::HIRAGANA) {
     // Convert the reading regardless of the character kind displayed.
@@ -7884,7 +7954,7 @@ bool Session::Convert(commands::Command* command) {
   ConversionPreferences explicit_preferences =
       context_->converter().conversion_preferences();
   explicit_preferences.prefer_zipcode_literal_top =
-      context_->GetConfig().use_live_conversion();
+      context_->use_live_conversion();
   if (MaybeStartZenzVerifyOnSpace(
           command, explicit_preferences,
           should_show_candidate_window_on_initial_conversion)) {
@@ -7908,7 +7978,34 @@ bool Session::Convert(commands::Command* command) {
   return true;
 }
 
+bool Session::ConvertSelection(commands::Command* command, bool use_history) {
+  // The app already marked the selection. Commit a change of representation
+  // only once conversion has succeeded, preserving the cursor on failure.
+  composer::Composer selection = context_->composer();
+  if (PrepareSelectionReading()) {
+    if (use_history) {
+      StartReconversion(command);
+    } else {
+      StartConversionWithoutHistory(command);
+    }
+    if (context_->state() == ImeContext::CONVERSION) return true;
+    *context_->mutable_composer() = std::move(selection);
+    SetSessionState(ImeContext::COMPOSITION, context_.get());
+    command->clear_output();
+  }
+  command->mutable_output()->set_consumed(true);
+  OutputComposition(command);
+  return true;
+}
+
 bool Session::ConvertWithoutHistory(commands::Command* command) {
+  if (context_->composer().editing_selection()) {
+    return ConvertSelection(command, /*use_history=*/false);
+  }
+  return StartConversionWithoutHistory(command);
+}
+
+bool Session::StartConversionWithoutHistory(commands::Command* command) {
   CancelPendingZenzLiveCorrection();
   command->mutable_output()->set_consumed(true);
 
@@ -7916,7 +8013,7 @@ bool Session::ConvertWithoutHistory(commands::Command* command) {
       context_->converter().conversion_preferences();
   preferences.use_history = false;
   preferences.prefer_zipcode_literal_top =
-      context_->GetConfig().use_live_conversion();
+      context_->use_live_conversion();
   if (!context_->mutable_converter()->Convert(
           context_->composer(), context_->client_context(), preferences)) {
     LOG(ERROR) << "Conversion failed for some reasons.";
@@ -8111,7 +8208,7 @@ bool Session::DeleteReadingCharacter(commands::Command* command,
 bool Session::LeavePredictionForSegments(commands::Command* command,
                                          bool focus_last) {
   if (!(context_->state() & ImeContext::CONVERSION) ||
-      !context_->GetConfig().use_live_conversion() ||
+      !context_->use_live_conversion() ||
       !context_->converter().CheckState(EngineConverterInterface::PREDICTION)) {
     return false;
   }

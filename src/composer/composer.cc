@@ -718,6 +718,7 @@ void Composer::Reset() {
   ResetInputMode();
   SetOutputMode(transliteration::HIRAGANA);
   source_text_.clear();
+  editing_selection_ = false;
   timeout_threshold_msec_ = config_->composing_timeout_threshold_msec();
   compositions_for_handwriting_.clear();
 }
@@ -952,6 +953,35 @@ void Composer::InsertCharacterPreedit(const absl::string_view input) {
     begin += mblen;
   }
   DCHECK_EQ(begin, end);
+}
+
+bool Composer::SetSelectionForReconversion(absl::string_view text) {
+  if (text.empty() || Util::CharsLen(text) > max_length_) {
+    return false;
+  }
+  Reset();
+  // Separate chunks allow editing within the selection. Use AS_IS so a
+  // following keystroke cannot combine with the final letter as romaji.
+  commands::KeyEvent key;
+  key.set_input_style(commands::KeyEvent::AS_IS);
+  composition_.SetInputMode(Transliterators::CONVERSION_STRING);
+  for (const absl::string_view c : Utf8AsChars(text)) {
+    key.set_key_string(std::string(c));
+    CompositionInput input;
+    if (!input.Init(*table_, key, is_new_input_) ||
+        !ProcessCompositionInput(std::move(input))) {
+      Reset();
+      return false;
+    }
+  }
+  ResetInputMode();
+  if (composition_.GetString() != text) {
+    Reset();
+    return false;
+  }
+  set_source_text(text);
+  editing_selection_ = true;
+  return true;
 }
 
 // Note: This method is only for test.
@@ -1204,7 +1234,7 @@ void Composer::GetPreedit(std::string* left, std::string* focused,
 
   // TODO(komatsu): This function can be obsolete.
   std::string preedit = absl::StrCat(*left, *focused, *right);
-  if (TransformCharactersForNumbers(&preedit)) {
+  if (!editing_selection_ && TransformCharactersForNumbers(&preedit)) {
     const size_t left_size = Util::CharsLen(*left);
     const size_t focused_size = Util::CharsLen(*focused);
     Util::Utf8SubString(preedit, 0, left_size, left);
@@ -1215,6 +1245,8 @@ void Composer::GetPreedit(std::string* left, std::string* focused,
 }
 
 std::string Composer::GetStringForPreedit() const {
+  // Ordinary numeric punctuation rules would rewrite e.g. a selected 1ー.
+  if (editing_selection_) return composition_.GetString();
   return common::GetStringForPreedit(composition_, input_field_type_);
 }
 

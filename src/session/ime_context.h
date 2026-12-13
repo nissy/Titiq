@@ -90,11 +90,16 @@ class ImeContext final {
     COMPOSITION = 4,
     CONVERSION = 8,
   };
+  // A reconversion owns its original spelling until commit or cancellation.
+  // Keep the user's setting intact for the next composition.
+  bool use_live_conversion() const {
+    return GetConfig().use_live_conversion() && composer().source_text().empty();
+  }
   State state() const { return data_.state; }
   void set_state(State state) {
     if (state != data_.state) {
       data_.conversion_started_live =
-          state == CONVERSION && GetConfig().use_live_conversion();
+          state == CONVERSION && use_live_conversion();
       data_.state = state;
     }
   }
