@@ -85,10 +85,6 @@
    * with. */
   std::string clientBundle_;
 
-  /** |lastKeyDownTime_| and |lastKeyCode_| are used to handle double tapping. */
-  NSTimeInterval lastKeyDownTime_;
-  uint16_t lastKeyCode_;
-
   /** |mozcRenderer_| controls the candidate windows. */
   std::unique_ptr<mozc::renderer::RendererInterface> mozcRenderer_;
 

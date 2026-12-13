@@ -36,14 +36,13 @@
 
 #include <objc/objc-class.h>
 
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <utility>
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/log.h"
-#include "absl/time/clock.h"
-#include "absl/time/time.h"
 #include "base/const.h"
 #include "base/mac/mac_util.h"
 #include "client/client_mock.h"
@@ -133,8 +132,10 @@
 // IMK can reenter the controller while it waits for the application to reply.
 @property(nonatomic, weak) MozcImkInputController *deactivateOnRead;
 @property(nonatomic, copy) void (^onMarkedRange)(void);
+@property(nonatomic, copy) void (^afterMark)(void);
 @property(nonatomic, copy) void (^afterInsert)(void);
 @property(nonatomic, copy) void (^onTextRead)(void);
+@property(nonatomic, copy) void (^onSelectMode)(void);
 @end
 
 @implementation MockClient
@@ -221,6 +222,7 @@
 - (void)selectInputMode:(NSString *)mode {
   counters_["selectInputMode:"]++;
   selectedMode_.assign([mode UTF8String]);
+  if (self.onSelectMode) self.onSelectMode();
 }
 
 - (void)setAttributedString:(NSAttributedString *)newString {
@@ -282,6 +284,7 @@
   _lastMarkedReplacementRange = replacementRange;
   if (self.document != nil && !self.refuseMark) {
     [self replaceText:[string string] range:replacementRange marked:YES];
+    if (self.afterMark) self.afterMark();
   }
 }
 
@@ -316,7 +319,6 @@ MATCHER_P(Type, type, "") { return arg.type() == type; }
 MATCHER_P(CompositionMode, mode, "") { return arg.composition_mode() == mode; }
 MATCHER_P(Text, text, "") { return arg.text() == text; }
 
-constexpr NSTimeInterval kDoubleTapInterval = 0.5;
 int gOpenURLCount = 0;
 BOOL openURL_test(id self, SEL selector, NSURL *url) {
   gOpenURLCount++;
@@ -404,6 +406,9 @@ class MozcImkInputControllerTest : public testing::Test {
     mock_client_.documentMarkedRange = NSMakeRange(NSNotFound, 0);
     mock_client_.expectedRange = selection;
   }
+
+  void PressKana(NSTimeInterval time);
+  void CheckDeclinedUndo(std::initializer_list<NSTimeInterval> times, int attempts);
 
   void ReconvertSelection() {
     commands::SessionCommand command;
@@ -577,25 +582,42 @@ bool ComparePreedit(NSAttributedString *expected, NSAttributedString *actual) {
   return true;
 }
 
-NSTimeInterval GetDoubleTapInterval() {
-  // TODO(horo): This value should be get from system configuration.
-  return kDoubleTapInterval;
+BOOL SendKeyEvent(unsigned short keyCode, MozcImkInputController *controller, MockClient *client,
+                  NSString *characters = @" ",
+                  NSTimeInterval timestamp = NSProcessInfo.processInfo.systemUptime) {
+  NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                    location:NSZeroPoint
+                               modifierFlags:0
+                                   timestamp:timestamp
+                                windowNumber:0
+                                     context:nil
+                                  characters:characters
+                 charactersIgnoringModifiers:characters
+                                   isARepeat:NO
+                                     keyCode:keyCode];
+  return [controller handleEvent:event client:client];
 }
 
-BOOL SendKeyEvent(unsigned short keyCode, MozcImkInputController *controller, MockClient *client,
-                  NSString *characters = @" ") {
-  // tap Kana-key
-  NSEvent *kanaKeyEvent = [NSEvent keyEventWithType:NSEventTypeKeyDown
-                                           location:NSZeroPoint
-                                      modifierFlags:0
-                                          timestamp:0
-                                       windowNumber:0
-                                            context:nil
-                                         characters:characters
-                        charactersIgnoringModifiers:characters
-                                          isARepeat:NO
-                                            keyCode:keyCode];
-  return [controller handleEvent:kanaKeyEvent client:client];
+void MozcImkInputControllerTest::PressKana(NSTimeInterval time) {
+  EXPECT_TRUE(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_, @" ", time));
+}
+
+void MozcImkInputControllerTest::CheckDeclinedUndo(std::initializer_list<NSTimeInterval> times,
+                                                 int attempts) {
+  controller_.mode = commands::HIRAGANA;
+  CommitForUndo(@"日");
+  // Without a usable preview, no pair was consumed. Each further quick
+  // press can try again while the same commit is still eligible.
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+  if (attempts > 0) {
+    EXPECT_CALL(*mock_mozc_client_,
+                SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
+        .Times(attempts)
+        .WillRepeatedly(Return(true));
+  }
+  for (NSTimeInterval time : times) PressKana(time);
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"日"]);
+  EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
 }
 
 NSEvent *LeftClick() {
@@ -1664,30 +1686,112 @@ TEST_F(MozcImkInputControllerTest, SuppressLiveConversionForDictionaryTools) {
 }
 
 TEST_F(MozcImkInputControllerTest, DoubleTapKanaReconvert) {
-  // tap (short) tap -> emit undo command
   controller_.mode = commands::HIRAGANA;
-
-  // set attributedString for Reconvert
-  [mock_client_ setAttributedString:[[NSAttributedString alloc] initWithString:@"abcde"]];
+  SetDocument(@"abcde", NSMakeRange(0, 1));
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+  PressKana(1);
+  // The first press after a click cannot reconvert the new selection.
+  EXPECT_FALSE([controller_ handleEvent:LeftClick() client:mock_client_]);
   mock_client_.expectedRange = NSMakeRange(1, 3);
-
-  // Send Kana-key.
-  // Because of special hack for Eisu/Kana keys, it returns YES.
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
-  // Check if it did not send keys or commands.
-  Mock::VerifyAndClearExpectations(mock_mozc_client_);
-
-  // Sleep less than DoubleTapInterval (sec)
-  absl::SleepFor(absl::Seconds(GetDoubleTapInterval()) / 2);
-
-  // Send Kana-key.
+  PressKana(1.125);
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"abcde"]);
+  EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
   commands::SessionCommand actual_command;
   EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, NotNull()))
       .WillOnce(DoAll(SaveArg<0>(&actual_command), Return(true)));
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
-  // Check if it sent an undo command.
+  PressKana(1.25);
   EXPECT_THAT(actual_command, Type(commands::SessionCommand::CONVERT_REVERSE));
   EXPECT_THAT(actual_command, Text("bcd"));
+}
+
+TEST_F(MozcImkInputControllerTest, KanaPairCannotReconvertANewSelectionDuringModeSwitch) {
+  controller_.mode = commands::HIRAGANA;
+  SetDocument(@"日本語", NSMakeRange(0, 2));
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+  PressKana(1);
+  mock_client_.onSelectMode = ^{
+    mock_client_.onSelectMode = nil;
+    EXPECT_FALSE([controller_ handleEvent:LeftClick() client:mock_client_]);
+    mock_client_.expectedRange = NSMakeRange(2, 1);
+  };
+  PressKana(1.125);
+  EXPECT_TRUE(NSEqualRanges(mock_client_.expectedRange, NSMakeRange(2, 1)));
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"日本語"]);
+}
+
+TEST_F(MozcImkInputControllerTest, DoubleTapKanaStartsANewPairAfterRestoringText) {
+  using Command = commands::SessionCommand;
+  controller_.mode = commands::HIRAGANA;
+  controller_.secureEventInputStateForTest = 0;
+  const NSRange span = NSMakeRange(1, 2);
+  struct Row {
+    bool selected;
+    NSTimeInterval gap;
+    bool toggle;
+    bool reenter = false;
+  };
+  const Row rows[] = {{true, 0.499, true}, {false, 0.125, true}, {true, 0.5, false},
+                      {false, 0.501, false}, {true, 0.125, true, true}};
+  NSTimeInterval start = 1;
+  for (const Row &row : rows) {
+    SCOPED_TRACE(row.selected ? "reconversion" : "undo");
+    SCOPED_TRACE(row.gap);
+    if (row.selected) {
+      SetDocument(@"前読み後", span);
+    } else {
+      CommitForUndo(@"読み", @"前", @"後");
+    }
+    EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+    EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, _)).Times(0);
+    PressKana(start);
+    if (row.selected) {
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendCommandWithContext(Type(Command::CONVERT_REVERSE), _, NotNull()))
+          .WillOnce([](const auto &command, const auto &, commands::Output *output) {
+            EXPECT_THAT(command, Text("読み"));
+            *output = PreeditOutput("よみ", 2);
+            return true;
+          });
+    } else {
+      ExpectSuccessfulUndo(UndoOutput(-2, 2));
+    }
+    // The application can deliver the third key during setMarkedText.
+    const NSTimeInterval third = start + 0.25;
+    if (row.reenter) {
+      mock_client_.afterMark = ^{
+        mock_client_.afterMark = nil;
+        PressKana(third);
+      };
+    }
+    PressKana(start + 0.125);
+    EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, span));
+    if (!row.reenter) PressKana(third);
+    EXPECT_TRUE([mock_client_.document isEqualToString:@"前よみ後"]);
+    EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, span));
+    if (row.toggle) {
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendCommandWithContext(Type(Command::TOGGLE_HIRAGANA_KATAKANA), _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(PreeditOutput("ヨミ", 2)), Return(true)));
+    }
+    PressKana(third + row.gap);
+    NSString *expected = row.toggle ? @"前ヨミ後" : @"前よみ後";
+    EXPECT_TRUE([mock_client_.document isEqualToString:expected]);
+    EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, span));
+
+    commands::Output commit;
+    commit.set_consumed(true);
+    commit.mutable_result()->set_type(commands::Result::STRING);
+    commit.mutable_result()->set_value(row.toggle ? "ヨミ" : "よみ");
+    EXPECT_CALL(*mock_mozc_client_,
+                SendKeyWithContext(HasSpecialKey(commands::KeyEvent::ENTER), _, NotNull()))
+        .WillOnce(DoAll(SetArgPointee<2>(commit), Return(true)));
+    EXPECT_TRUE(SendKeyEvent(kVK_Return, controller_, mock_client_, @"\r", start + 1));
+    EXPECT_TRUE([mock_client_.document isEqualToString:expected]);
+    EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+    EXPECT_EQ([[controller_ composedString:nil] length], 0);
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+    start += 2;
+  }
 }
 
 // State × the Kana key pressed twice:
@@ -1718,12 +1822,7 @@ TEST_F(MozcImkInputControllerTest, DoubleTapKanaWhileComposingToggles) {
                                      NotNull()))
       .Times(2)
       .WillRepeatedly(DoAll(SaveArg<1>(&sent_context), SetArgPointee<2>(turned), Return(true)));
-  for (int i = 0; i < 4; ++i) {
-    if (i > 0) {
-      absl::SleepFor(absl::Seconds(GetDoubleTapInterval()) / 4);
-    }
-    EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
-  }
+  for (int i = 0; i < 4; ++i) PressKana(1 + 0.125 * i);
   // What the server turned it to is shown.
   EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"アイウ"]);
   // A key's context: the text around is not read while composing.
@@ -1746,9 +1845,8 @@ TEST_F(MozcImkInputControllerTest, DoubleTapKanaWhileComposingUnderSecureInput) 
               SendCommandWithContext(Type(commands::SessionCommand::TOGGLE_HIRAGANA_KATAKANA), _,
                                      NotNull()))
       .WillOnce(DoAll(SaveArg<1>(&sent_context), SetArgPointee<2>(composing), Return(true)));
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
-  absl::SleepFor(absl::Seconds(GetDoubleTapInterval()) / 4);
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
+  PressKana(1);
+  PressKana(1.125);
   EXPECT_EQ(sent_context.input_field_type(), commands::Context::PASSWORD);
 }
 
@@ -2278,149 +2376,31 @@ TEST_F(MozcImkInputControllerTest, UndoCannotConfirmOrReplaceANewerEdit) {
 }
 
 TEST_F(MozcImkInputControllerTest, DoubleTapKanaUndo) {
-  // tap (short) tap -> emit undo command
-  controller_.mode = commands::HIRAGANA;
-
-  CommitForUndo(@"日");
-
-  // Send Kana-key.
-  // Because of special hack for Eisu/Kana keys, it returns YES.
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
-  // Check if it did not send keys or commands.
-  Mock::VerifyAndClearExpectations(mock_mozc_client_);
-
-  // Sleep less than DoubleTapInterval (sec)
-  absl::SleepFor(absl::Seconds(GetDoubleTapInterval()) / 2);
-
-  // Send Kana-key.
-  EXPECT_CALL(*mock_mozc_client_,
-              SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
-      .WillOnce(Return(true));
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
+  CheckDeclinedUndo({1, 1.499}, 1);
 }
 
 TEST_F(MozcImkInputControllerTest, DoubleTapKanaUndoTimeOver) {
-  // tap (long) tap -> don't emit undo command
-  controller_.mode = commands::HIRAGANA;
-
-  CommitForUndo(@"日");
-
-  // Send Kana-key.
-  // Because of special hack for Eisu/Kana keys, it returns YES.
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
-
-  // Sleep more than DoubleTapInterval (sec)
-  absl::SleepFor(absl::Seconds(GetDoubleTapInterval()) * 2);
-
-  // Send Kana-key.
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
+  CheckDeclinedUndo({1, 1.5, 2.001}, 0);
 }
 
 TEST_F(MozcImkInputControllerTest, SingleAndDoubleTapKanaUndo) {
-  // tap (long) tap (short) tap -> emit once
-  controller_.mode = commands::HIRAGANA;
-
-  CommitForUndo(@"日");
-
-  // Send Kana-key.
-  // Because of special hack for Eisu/Kana keys, it returns YES.
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
-
-  // Sleep more than DoubleTapInterval (sec)
-  absl::SleepFor(absl::Seconds(GetDoubleTapInterval()) * 2);
-
-  // Send Kana-key.
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
-  // Check if it did not send keys or commands.
-  Mock::VerifyAndClearExpectations(mock_mozc_client_);
-
-  // Sleep less than DoubleTapInterval (sec)
-  absl::SleepFor(absl::Seconds(GetDoubleTapInterval()) / 2);
-
-  // Send Kana-key.
-  EXPECT_CALL(*mock_mozc_client_,
-              SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
-      .WillOnce(Return(true));
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
+  CheckDeclinedUndo({1, 2, 2.25}, 1);
 }
 
 TEST_F(MozcImkInputControllerTest, TripleTapKanaUndo) {
-  // tap (short) tap (short) tap -> emit twice
-  controller_.mode = commands::HIRAGANA;
-
-  CommitForUndo(@"日");
-
-  // Send Kana-key.
-  // Because of special hack for Eisu/Kana keys, it returns YES.
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
-  // Check if it did not send keys or commands.
-  Mock::VerifyAndClearExpectations(mock_mozc_client_);
-
-  // Sleep less than DoubleTapInterval (sec)
-  absl::SleepFor(absl::Seconds(GetDoubleTapInterval()) / 2);
-
-  // Send Kana-key.
-  EXPECT_CALL(*mock_mozc_client_,
-              SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
-      .Times(2)
-      .WillRepeatedly(Return(true));
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
-
-  // Sleep less than DoubleTapInterval (sec)
-  absl::SleepFor(absl::Seconds(GetDoubleTapInterval()) / 2);
-
-  // Send Kana-key.
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
+  CheckDeclinedUndo({1, 1.125, 1.25}, 2);
 }
 
 TEST_F(MozcImkInputControllerTest, QuadrupleTapKanaUndo) {
-  // tap (short) tap (short) tap (short) tap -> emit thrice
-  controller_.mode = commands::HIRAGANA;
-
-  CommitForUndo(@"日");
-
-  // Send Kana-key.
-  // Because of special hack for Eisu/Kana keys, it returns YES.
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
-  Mock::VerifyAndClearExpectations(mock_mozc_client_);
-
-  // Sleep less than DoubleTapInterval (sec)
-  absl::SleepFor(absl::Seconds(GetDoubleTapInterval()) / 2);
-
-  // Send Kana-key.
-  EXPECT_CALL(*mock_mozc_client_,
-              SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
-      .Times(3)
-      .WillRepeatedly(Return(true));
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
-
-  // Sleep less than DoubleTapInterval (sec)
-  absl::SleepFor(absl::Seconds(GetDoubleTapInterval()) / 2);
-
-  // Send Kana-key.
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
-
-  // Sleep less than DoubleTapInterval (sec)
-  absl::SleepFor(absl::Seconds(GetDoubleTapInterval()) / 2);
-
-  // Send Kana-key.
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
+  CheckDeclinedUndo({1, 1.125, 1.25, 1.375}, 3);
 }
 
 TEST_F(MozcImkInputControllerTest, DoubleTapEisuCommitRawText) {
-  // Send Eisu-key.
-  // Because of special hack for Eisu/Kana keys, it returns YES.
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Eisu, controller_, mock_client_), YES);
-  Mock::VerifyAndClearExpectations(mock_mozc_client_);
-
-  // Sleep less than DoubleTapInterval (sec)
-  absl::SleepFor(absl::Seconds(GetDoubleTapInterval()) / 2);
-
-  // Send Eisu-key.
+  EXPECT_TRUE(SendKeyEvent(kVK_JIS_Eisu, controller_, mock_client_, @" ", 1));
   EXPECT_CALL(*mock_mozc_client_,
               SendCommandWithContext(Type(commands::SessionCommand::COMMIT_RAW_TEXT), _, NotNull()))
       .WillOnce(Return(true));
-  EXPECT_EQ(SendKeyEvent(kVK_JIS_Eisu, controller_, mock_client_), YES);
+  EXPECT_TRUE(SendKeyEvent(kVK_JIS_Eisu, controller_, mock_client_, @" ", 1.25));
 }
 
 // What the application answers x what Zenz asks -> what the converter is

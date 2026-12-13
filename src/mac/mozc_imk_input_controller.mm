@@ -110,10 +110,16 @@ NSDictionary *WithUnderlineColor(NSDictionary *attributes, NSColor *color) {
 // the renderer process.
 RendererReceiver *gRendererReceiver = nil;
 
-// TODO(horo): This value should be get from system configuration.
-//  DoubleClickInterval can be get from NSEvent (MacOSX ver >= 10.6)
-constexpr NSTimeInterval kDoubleTapInterval = 0.5;
+struct KeyPress {
+  uint16_t code;
+  NSTimeInterval timestamp;
 
+  bool Follows(const KeyPress &first) const {
+    constexpr NSTimeInterval kDoubleTapInterval = 0.5;
+    const NSTimeInterval elapsed = timestamp - first.timestamp;
+    return code == first.code && elapsed >= 0 && elapsed < kDoubleTapInterval;
+  }
+};
 
 constexpr absl::string_view kRomanModeId = "com.apple.inputmethod.Roman";
 constexpr absl::string_view kKatakanaModeId = "com.apple.inputmethod.Japanese.Katakana";
@@ -539,6 +545,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 }  // namespace
 
 @implementation MozcImkInputController {
+  std::optional<KeyPress> pendingTap_;
   std::optional<UndoTarget> undoTarget_;
   // The start of this edit, before setMarkedText moves the caret. A client
   // may ignore the requested cursor or report the caret as its mark.
@@ -613,9 +620,6 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     mozcRenderer_ = mozc::renderer::RendererClient::Create();
     mozcClient_ = mozc::client::ClientFactory::NewClient();
   }
-  lastKeyDownTime_ = 0;
-  lastKeyCode_ = 0;
-
   // We don't check the return value of NSBundle because it fails during tests.
   [[NSBundle mainBundle] loadNibNamed:@"Config" owner:self topLevelObjects:nil];
   const bool hasRuntimeDependencies =
@@ -1792,6 +1796,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 
 - (void)advanceContextRevision {
   undoTarget_.reset();
+  if (pendingTap_ && pendingTap_->code == kVK_JIS_Kana) pendingTap_.reset();
   contextRevision_ =
       static_cast<int32_t>(static_cast<uint32_t>(contextRevision_) + 1);
 }
@@ -1879,6 +1884,27 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   return IsSecureEventInputEnabled();
 }
 
+- (void)handleKanaPress:(KeyPress)press doubleTap:(bool)pair client:(id)sender {
+  // Consume a pair before calling the client, which can deliver the next
+  // press while the text is being restored.
+  if (pair) pendingTap_.reset();
+  const uint64_t edit = editRevision_;
+  const int32_t context = contextRevision_;
+  const auto unchanged = [&] { return edit == editRevision_ && context == contextRevision_; };
+  [self switchMode:mozc::commands::HIRAGANA client:sender];
+  [self switchDisplayMode];
+  if (!pair || !unchanged()) return;
+  if (composedString_.length) {
+    [self toggleHiraganaKatakana:sender];
+    return;
+  }
+  SessionCommand command;
+  command.set_type(SessionCommand::CONVERT_REVERSE);
+  [self invokeReconvert:&command client:sender];
+  // Only a declined restoration with no newer key can start a retry.
+  if (!pendingTap_ && unchanged()) pendingTap_ = press;
+}
+
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
   if (event == nullptr || [event isEqual:[NSNull null]]) {
     return NO;
@@ -1906,33 +1932,21 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   // see:
   // http://www.google.com/support/forum/p/ime/thread?tid=3aafb74ff71a1a69&hl=ja&fid=3aafb74ff71a1a690004aa3383bc9f5d
   if ([event type] == NSEventTypeKeyDown) {
-    NSTimeInterval currentTime = [[NSDate date] timeIntervalSince1970];
-    const NSTimeInterval elapsedTime = currentTime - lastKeyDownTime_;
-    const bool isDoubleTap =
-        ([event keyCode] == lastKeyCode_) && (elapsedTime < kDoubleTapInterval);
-    lastKeyDownTime_ = currentTime;
-    lastKeyCode_ = [event keyCode];
+    // Measure the presses themselves, even if IMK delivered them late.
+    const NSTimeInterval time = event.timestamp > 0 ? event.timestamp
+                                                    : NSProcessInfo.processInfo.systemUptime;
+    const KeyPress press{event.keyCode, time};
+    const bool isDoubleTap = pendingTap_ && press.Follows(*pendingTap_);
+    pendingTap_ = press;
 
     // these calling of switchMode: can be duplicated if the
     // application sends the setValue:forTag:client: and handleEvent:
     // at the same key event, but that's okay because switchMode:
     // method does nothing if the new mode is same as the current
     // mode.
-    if ([event keyCode] == kVK_JIS_Kana) {
-      [self switchMode:mozc::commands::HIRAGANA client:sender];
-      [self switchDisplayMode];
-      if (isDoubleTap && [composedString_ length] > 0) {
-        // While composing: hiragana and katakana in turn, as Ctrl+J and
-        // Ctrl+K.  The next press starts a new pair, so that four quick
-        // presses turn twice.
-        [self toggleHiraganaKatakana:sender];
-        lastKeyDownTime_ = 0;
-      } else if (isDoubleTap) {
-        SessionCommand command;
-        command.set_type(SessionCommand::CONVERT_REVERSE);
-        [self invokeReconvert:&command client:sender];
-      }
-    } else if ([event keyCode] == kVK_JIS_Eisu) {
+    if (press.code == kVK_JIS_Kana) {
+      [self handleKanaPress:press doubleTap:isDoubleTap client:sender];
+    } else if (press.code == kVK_JIS_Eisu) {
       if (isDoubleTap) {
         SessionCommand command;
         command.set_type(SessionCommand::COMMIT_RAW_TEXT);
