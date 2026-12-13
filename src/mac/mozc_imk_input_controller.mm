@@ -419,6 +419,8 @@ struct ActiveEdit {
 struct RestoredSpan {
   NSRange committed;
   NSRange reported;
+  // Only a preview declined before UNDO can be rolled back on a later read.
+  NSString *declinedSpelling = nil;
 };
 
 // A controller can serve several clients. Each can still have one mark
@@ -473,7 +475,13 @@ MarkStatus CheckRestoredSpan(id<IMKTextInput> client, RestoredSpan span, NSStrin
   }
   const auto selection = QueryClientRange(client, false);
   if (!selection || !readable()) return MarkStatus::kUnavailable;
-  if (!SelectsRestoredSpan(*selection, range, span.reported.location)) return MarkStatus::kChanged;
+  // The client may have caught up and now report the actual range and
+  // its end instead of the old insertion point inside a longer reading.
+  const bool settled = NSEqualRanges(*mark, range) &&
+                       NSEqualRanges(*selection, NSMakeRange(NSMaxRange(range), 0));
+  if (!settled && !SelectsRestoredSpan(*selection, range, span.reported.location)) {
+    return MarkStatus::kChanged;
+  }
   const ClientText expected{text, range, *selection};
   NSString *actual = expected.ReadAtAnchor(client, readable, /*marked=*/false, span.committed.length);
   if (!actual || !NSEqualRanges(ReadClientRange(client, true), *mark) || !readable()) {
@@ -1081,7 +1089,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   auto active = [self activeEdit];
   const uint64_t revision = candidateRevision_;
   const auto current = [&] {
-    return [self sameEdit:active client:sender] && revision == candidateRevision_;
+    return restoredSpan_ && revision == candidateRevision_ && [self sameEdit:active client:sender];
   };
   const auto readable = [&] {
     return current() && !active.secure && [self canCheckDocumentInClient:sender];
@@ -1522,7 +1530,10 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
       const auto status = CheckRestoredSpan(sender, span, displayed, verified, current);
       if (!current() || status == MarkStatus::kUnavailable) return NO;
       if (status == MarkStatus::kCurrent) {
-        target = {displayed, NSMakeRange(span.committed.location, displayed.length)};
+        // Roll back only the original, unchanged preview. If the application
+        // has edited it, the ordinary recovery below preserves its own text.
+        target = {span.declinedSpelling ?: displayed,
+                  NSMakeRange(span.committed.location, displayed.length)};
         return [self finishClientMark:target client:sender];
       }
     }
@@ -1651,6 +1662,9 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // The span belongs to the mark, even if the client deactivates or
   // enables input protection while the undo command is in flight.
   restoredSpan_ = state.inferred;
+  if (!state.accepted && restoredSpan_) {
+    restoredSpan_->declinedSpelling = target.committed.text;
+  }
   bool disconnected = false;
   if (state.accepted) {
     // Only this command can reverse learning. Its preedit is already marked.
@@ -2540,14 +2554,20 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   const bool mapped =
       !modeKey && [keyCodeMap_ getMozcKeyCodeFromKeyEvent:event toMozcKeyEvent:&keyEvent];
   bool protectedKey = false;
-  // A newly protected field must not wait for a text read that is now
-  // forbidden. Resolve any remaining mark using the protected path.
-  if ((modeKey || mapped) && restoredSpan_ && [self isSecureEventInputEnabledForContext]) {
-    protectedKey = true;
+  // Resolve an ended mark before routing the key. An unreadable mark
+  // does not mean the application has ended it. A protected field may
+  // only resolve a remaining mark through the protected recovery path.
+  if ((modeKey || mapped) && restoredSpan_) {
     const ActiveEdit before = [self activeEdit];
-    [self detachCompositionFrom:sender start:restoredSpan_->committed.location];
-    [self resetConversionContext];
-    if (![self ownsActiveEdit:before client:sender]) return YES;
+    protectedKey = before.secure;
+    const auto mark = before.secure ? std::nullopt : QueryClientRange(sender, true);
+    // A reentrant cancellation can end this mark without starting a new edit.
+    if (!restoredSpan_ || ![self ownsActiveEdit:before client:sender]) return YES;
+    if (before.secure || (mark && !mark->length)) {
+      [self detachCompositionFrom:sender start:restoredSpan_->committed.location];
+      [self resetConversionContext];
+      if (![self ownsActiveEdit:before client:sender]) return YES;
+    }
   }
   if ((modeKey || mapped) && [self hasInterruptedMark:sender]) {
     const ActiveEdit before = [self activeEdit];
