@@ -196,6 +196,7 @@ even if the previous key changed the script or moved a segment.
 | Receive a callback | Match the generation and reading. A live check also requires the original conversion. | Ignore an old callback even for identical input. A valid answer can update the display. On timeout keep the ordinary conversion. | `OldCheckAfterRetypingSameReading`, `ZenzCheckWaitEndsAtItsLimit` |
 | Undo after committing held text | Restore the editable reading and remove exactly the committed characters. For example, remove the three characters of 会議し and restore かいぎし. | Discard unseen results and leave earlier learning alone. | `LiveDisplayHeldForDeletionWithoutZenz`, `UndoRestoresEditableReadingAfterPrivacySwitch`, LiveEditor `undo_after_held_deletion` |
 | Reconvert a selection on Mac | Verify the selected text and its position again when the response arrives. | A successful replacement uses the selected range once. A declined multiline selection must not affect typing after moving the caret. | Mac `ReconvertWithoutTextNeverReplacesAnEarlierSelection`, `ReplacementRangeIsUsedOnceForTheMarkedText`, LiveEditor `reconversion_declined_then_typing` |
+| Commit or undo when the app reports the caret as the mark location | Keep the original UTF-16 span. Verify the text and caret there before using an end-caret report. | After undo, Ctrl+K can change 日本 to ニホン, even if the app had no marked range before undo. Leave a different mark on the next word alone. | Mac `DoubleKanaUsesTheSameSpanBeforeAndAfterRecommit`, `UndoWithCaretReportedOnlyAfterMarkSupportsCtrlKAndEnter`, `UndoDoesNotClaimAnIdenticalAdjacentMark` |
 | Undo on Mac by Ctrl+Backspace or Kana twice with no selection | Check the caret, the committed span and its text before requesting undo. The session checks the commit ID before reversing learning. | Replace that same span only if still valid on reply. For 前😀後 the emoji occupies two UTF-16 units starting at index 1, even though the session counts it as one character. | Mac `UndoReplacesOnlyTheCommittedUtf16Range`, `UndoChecksSelectionAgainWhenTheResponseArrives`, `UndoChecksCommitIdBeforeRevertingLearning` in SessionTest, LiveEditor `undo_supplementary_characters` |
 | Undo interrupted on Mac | Preview the editable text without changing learning. Stop if the caret, text, input field or privacy setting changes during verification. | Keep the original learning if the app declines the replacement. Once the app accepts it, apply the undo preference once for that commit ID. | Mac `UndoChecksTheCaretAndPrivacyAfterReadingText`, `UndoRequiresTheApplicationToAcceptTheMark`, Session `UndoLearnsAccordingToTheAppliedReplacement`, `ZenzTurnDownsTakenBackUndoByUndo` |
 | Undo and edit | A directly submitted suggestion returns to the reading. Enter after selection restores the selected spelling. | Replace only the committed range. Invalidate earlier callbacks. | `UndoAfterHeldLiveSuggestionCommitRestoresComposition`, `KeepChoiceWhenTypingAfterUndo`, LiveEditor `undo_after_candidate_edit` |
@@ -358,7 +359,11 @@ Start in [session.cc](../src/session/session.cc).
   `CommitDisplayedCorrection` and `MaybeCommitLivePunctuation` use
   `PrepareLiveChoiceForLearning` to distinguish a manual choice from a fix.
   `FinishCommit` updates the session and output for full, prefix and direct
-  commits. On Mac, `invokeUndo` reads a snapshot with `PREPARE_UNDO`.
+  commits. On Mac, `ReportsMarkAtEnd` identifies a possible caret report
+  at commit and undo. A mark that moves to another span cannot authorize
+  undo. An ambiguous location inside the word at recommit disables undo
+  for that commit (`RecommitDoesNotGuessAtAnInteriorCaret`).
+  `invokeUndo` reads a snapshot with `PREPARE_UNDO`.
   Use the verified document range for reading and replacement. A mark
   expanded at the old caret can still identify the new edit in TextEdit
   (`UndoWithMarkAtOldCaretKeepsTextOnNextKey`).

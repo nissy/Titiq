@@ -437,6 +437,27 @@ std::optional<CompositionToFinish> ResolveProtectedMark(std::optional<NSRange> m
   return CompositionToFinish{shown, *mark};
 }
 
+// A client can report the caret as the location of a nonempty mark.
+// This identifies a possible end caret only. The caller must verify the
+// original span and actual selection before using it.
+bool ReportsMarkAtEnd(NSRange mark, NSUInteger start, NSUInteger length) {
+  return mark.location < NSNotFound && mark.location > start && mark.length == length &&
+         mark.location - start == length;
+}
+
+template <class IsCurrent>
+bool CheckRestoredSpan(id<IMKTextInput> client, const ClientText &expected,
+                       const IsCurrent &readable) {
+  if (!readable()) return false;
+  const NSRange mark = ReadClientRange(client, true);
+  const auto range = expected.range;
+  if (!readable() || (!NSEqualRanges(mark, range) &&
+                      !ReportsMarkAtEnd(mark, range.location, range.length))) return false;
+  return NSEqualRanges(ReadClientRange(client), expected.selection) &&
+         [expected.ReadAtAnchor(client, readable) isEqualToString:expected.text] &&
+         NSEqualRanges(ReadClientRange(client, true), mark) && readable();
+}
+
 // TextEdit can report the caret as the start of a mark, even when it
 // ignored our requested cursor. Read at the original edit, never past it.
 template <class IsCurrent>
@@ -532,6 +553,7 @@ struct UndoMark {
   bool accepted = false;
   // A verified mark must be finalized on failure, or the next key replaces it.
   NSString *on_failure = nil;
+  bool inferred = false;
 };
 
 template <class IsCurrent>
@@ -544,17 +566,22 @@ UndoMark CheckUndoMark(id<IMKTextInput> client, const ClientText &committed,
   if (!current()) return {};
   const bool marked = mark.length != 0;
   const NSRange anchor = marked ? mark : ReadClientRange(client);
+  const bool offsetMark = marked && mark.location != range.location;
+  const auto sameCaret = [&] {
+    return current() && NSEqualRanges(ReadClientRange(client), NSMakeRange(mark.location, 0)) &&
+           current();
+  };
   if (marked) {
-    // TextEdit can keep the old insertion point as the location of a
-    // newly expanded mark. Use it only to verify that the mark is stable.
-    // Read and replace at the original, verified document position.
-    const bool expandedAtCaret =
-        NSEqualRanges(previousMark, committed.selection) &&
-        (mark.location == previousMark.location ||
-         (mark.location == NSMaxRange(range) &&
-          NSEqualRanges(ReadClientRange(client), NSMakeRange(mark.location, 0))));
-    if (mark.length != range.length ||
-        (mark.location != range.location && !expandedAtCaret)) return {};
+    if (mark.length != range.length) return {};
+    // Some clients report no range at all before the first mark. After
+    // setMarkedText the caret must identify either the old insertion
+    // point or the end of the new mark, even when the spelling changed.
+    if (offsetMark) {
+      const bool oldCaret = NSEqualRanges(previousMark, committed.selection) &&
+                            mark.location == previousMark.location;
+      if ((!oldCaret && !ReportsMarkAtEnd(mark, range.location, range.length)) ||
+          !sameCaret()) return {};
+    }
   } else {
     // Some clients report only the selection, at the requested caret or
     // the end of the inserted text.
@@ -566,6 +593,12 @@ UndoMark CheckUndoMark(id<IMKTextInput> client, const ClientText &committed,
   }
   const ClientText expected{text, range, anchor};
   NSString *actual = expected.ReadAtAnchor(client, current, marked, committed.range.length);
+  // A caret and the start of the following word can coincide. A stable
+  // caret report alone cannot acknowledge the requested replacement.
+  if (offsetMark && (!actual || !sameCaret() ||
+                     !NSEqualRanges(ReadClientRange(client, true), mark) || !current())) {
+    return {.inferred = true};
+  }
   if (!actual) {
     // Some clients hide the marked substring. A newly reported, stable
     // mark still acknowledges the edit. Never write back unreadable text.
@@ -583,7 +616,8 @@ UndoMark CheckUndoMark(id<IMKTextInput> client, const ClientText &committed,
       return {};
     }
   }
-  return {.accepted = true, .on_failure = committed.text};
+  return {.accepted = true, .on_failure = committed.text,
+          .inferred = offsetMark && ReportsMarkAtEnd(mark, range.location, range.length)};
 }
 
 bool IsHighSurrogate(unichar value) {
@@ -687,6 +721,9 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // The start of this edit, before setMarkedText moves the caret. A client
   // may ignore the requested cursor or report the caret as its mark.
   std::optional<NSUInteger> compositionStart_;
+  // The first edit after an inferred restoration must replace the original
+  // span explicitly. An implicit mark might refer to the following word.
+  bool verifyRestoredMark_;
   std::vector<InterruptedMark> interruptedMarks_;
   // IMK can reenter during an Undo. A new edit supersedes the response,
   // whereas a focus change alone still requires discarding the server's
@@ -1168,13 +1205,26 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     return edit == editRevision_ && context == contextRevision_;
   };
   // insertText replaces, in order, an explicit range, the marked text or
-  // the selection. Only ask for this anchor, never the surrounding text.
+  // the selection. A reported mark does not always start where we put it.
   const auto *result = output && output->result().has_undo_id() ? &output->result() : nullptr;
   NSRange insertion = NSMakeRange(NSNotFound, 0);
+  bool verifyCommit = false;
   if (result && text.length != 0 && [self canCheckDocumentInClient:sender]) {
+    const bool marked = replacement.location == NSNotFound && composedString_.length;
     insertion = replacement.location != NSNotFound
                     ? replacement
-                    : ReadClientRange(sender, composedString_.length != 0);
+                    : ReadClientRange(sender, marked);
+    const NSUInteger start = compositionStart_.value_or(NSNotFound);
+    if (replacement.location == NSNotFound && [self isSecureEventInputEnabledForContext]) {
+      // Protection may already be off again when insertText returns.
+      insertion = kImplicitReplacement;
+    } else if (marked && insertion.location != start) {
+      // TextEdit can report the end caret as the mark's origin. An offset
+      // inside the span cannot distinguish an old caret from a moved mark.
+      verifyCommit = CanSurroundingText(clientBundle_) &&
+                     ReportsMarkAtEnd(insertion, start, composedString_.length);
+      insertion.location = verifyCommit ? start : NSNotFound;
+    }
   }
   if (!current()) {
     return NO;
@@ -1203,7 +1253,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     return NO;
   }
   if (!result || insertion.location >= NSNotFound ||
-      text.length >= NSNotFound - insertion.location) {
+      text.length >= NSNotFound - insertion.location || ![self canCheckDocumentInClient:sender]) {
     return YES;
   }
   const int64_t count = mozc::Util::CharsLen(result->value());
@@ -1218,13 +1268,17 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     const NSRange selection = ReadClientRange(sender);
     const NSUInteger requested =
         range.location + CodePointOffsetToUtf16Offset(text, static_cast<uint32_t>(before));
-    if (!current() || selection.length != 0 ||
-        (selection.location != requested && selection.location != caret)) {
+    if (!current() || selection.length != 0 || ![self canCheckDocumentInClient:sender] ||
+        (selection.location != requested && (verifyCommit || selection.location != caret))) {
       return current();
     }
     caret = selection.location;
   }
-  undoTarget_ = UndoTarget{result->undo_id(), {text, range, NSMakeRange(caret, 0)},
+  // A moved mark can coincide with the old caret and even cover identical
+  // text. Validate the new caret and committed text now, before either moves.
+  const ClientText committed{text, range, NSMakeRange(caret, 0)};
+  if (verifyCommit && ![self client:sender stillMatches:committed]) return current();
+  undoTarget_ = UndoTarget{result->undo_id(), committed,
                            static_cast<int32_t>(count), static_cast<int32_t>(before)};
   return YES;
 }
@@ -1526,6 +1580,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     disconnected = !mozcClient_->SendCommand(command, &output);
     if (!disconnected && target.Matches(output)) {
       if (current()) {
+        verifyRestoredMark_ = state.inferred;
         [self prepareCandidates:&output];
         [self updatePresentation:&output client:sender];
       }
@@ -1536,6 +1591,10 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // Recommit an ambiguous, unchanged spelling so the next key cannot
   // overwrite it. The same check protects rollback after a failed request.
   if (edit != editRevision_) return;
+  if (state.inferred && !state.on_failure) {
+    [self detachCompositionFrom:sender start:target.committed.range.location];
+    return;
+  }
   [self clearComposedString];
   if (state.on_failure) {
     const NSRange mark = NSMakeRange(target.committed.range.location, text.length);
@@ -1589,6 +1648,28 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   [self cancelCandidateUpdate];
   rendererCommand_.clear_output();
   const uint64_t revision = candidateRevision_;
+
+  if (verifyRestoredMark_ && replacement.location == NSNotFound) {
+    const auto active = [self activeEdit];
+    const auto current = [&] {
+      return [self sameEdit:active client:sender] && revision == candidateRevision_;
+    };
+    const auto readable = [&] {
+      return current() && !active.secure && [self canCheckDocumentInClient:sender];
+    };
+    // Reuse the exact range verified at restoration. Resolving a different
+    // mark here could redirect the next key into an adjacent word.
+    const NSRange range = NSMakeRange(*compositionStart_, composedString_.length);
+    const ClientText expected{composedString_.string, range, NSMakeRange(NSMaxRange(range), 0)};
+    const bool matches = CheckRestoredSpan(sender, expected, readable);
+    if (!current()) return NO;
+    if (!matches) {
+      [self detachCompositionFrom:sender start:range.location];
+      [self resetConversionContext];
+      return NO;
+    }
+    replacement = range;
+  }
 
   // A result and the next preedit can share one response. Only the first
   // insertion replaces the old selection; the rest belongs at the new caret.
@@ -1806,6 +1887,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   originalString_ = @"";
   [composedString_ deleteCharactersInRange:NSMakeRange(0, composedString_.length)];
   compositionStart_.reset();
+  verifyRestoredMark_ = false;
   cursorPosition_ = -1;
   useUnspecifiedSelectionRange_ = false;
 }
@@ -2369,7 +2451,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // Before activation (or after focus left), the host still owns this key.
   if (![self isActiveInput:sender]) return NO;
   if ([event type] == NSEventTypeCursorUpdate) {
-    if (composedString_.length != 0) {
+    if (composedString_.length != 0 && !verifyRestoredMark_) {
       [[self client] setMarkedText:composedString_
                     selectionRange:[self selectionRange]
                   replacementRange:kImplicitReplacement];
