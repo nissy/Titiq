@@ -185,9 +185,10 @@ and its marked range. Diagnostics contain no replay data.
 
 If protection changes before the Mac can finish the old mark, stop the
 current operation. The application may still show text that the new session
-cannot restore. The controller remembers only the most recent interrupted
-mark and its original client. Check that mark before applying a new edit
-in either live mode, including after a round trip to another field.
+cannot restore. Each input field owns its interrupted mark. Check that mark
+before applying a new edit in either live mode, including after another
+field has also lost its connection. If protection was already on before
+the failed request, check the mark before attempting to finish it.
 
 | State at the next operation | Expected behavior |
 | --- | --- |
@@ -199,7 +200,9 @@ in either live mode, including after a round trip to another field.
 
 While protection is on, the range alone cannot reveal a change of text
 with the same start and length. A client reporting the cursor as the start
-of the mark may also prevent a match. See `FailedReplayKeepsOrphanedMarkThroughTheNextKey`,
+of the mark may also prevent a match. See `FailedReplayDoesNotReinsertAnAlreadyProtectedMark`,
+`FailedReplayKeepsOrphanedMarkThroughTheNextKey`,
+`FailedReplayKeepsInterruptedMarksInTwoFields`,
 `FailedReplayDoesNotMoveAnUnreportedCaretBackToTheMark`,
 `FailedReplayLeavesANewerEditDuringMarkLookupAlone` and
 `FailedReplayFinishesTheMarkOnceBeforeOtherActions` in the
