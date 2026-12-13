@@ -18,10 +18,13 @@
 #import <Cocoa/Cocoa.h>
 
 #include <objc/runtime.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <chrono>
 #include <cstdlib>
@@ -31,24 +34,29 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "base/mac/verify_parent.h"
 #include "base/system_util.h"
 #include "client/client.h"
 #include "composer/table.h"
 #include "config/config_handler.h"
 #include "data_manager/oss/oss_data_manager.h"
 #include "engine/engine.h"
+#include "mac/live_editor_run.h"
 #include "mac/mozc_imk_input_controller.h"
 #include "protocol/renderer_command.pb.h"
 #include "renderer/mac/CandidateController.h"
+#include "renderer/mac/PanelOrder.h"
 #include "renderer/mac/live_reading.h"
 #include "renderer/renderer_style_config.h"
 #include "protocol/user_dictionary_storage.pb.h"
 #include "session/session.h"
 #include "session/session_handler.h"
+#include "session/zenz_test_peer.h"
 #include "zenz/zenz_unix_socket_path.h"
 
 #ifndef TITIQ_VERIFY_INSTANCE
@@ -81,10 +89,15 @@ constexpr double kRubySlack = 40;
 
 using ::mozc::commands::RendererCommand;
 namespace fs = std::filesystem;
+using mozc::mac::live_editor::Attempt;
+using mozc::mac::live_editor::kSafetyStop;
+using mozc::mac::live_editor::ScenarioQueue;
 
 std::ofstream g_log;
 fs::path g_dir;
 NSWindow *g_host;
+// Back to front within a level. Only automatic, detached runs use this set.
+NSMutableOrderedSet<NSWindow *> *g_drawn_windows;
 int g_sent = 0, g_delivered = 0, g_renders = 0;
 MozcImkInputController *g_controller;
 RendererCommand g_last;
@@ -142,6 +155,16 @@ NSString *NS(const std::string &s) { return [NSString stringWithUTF8String:s.c_s
 struct ZenzState {
   bool pending = false;
   std::string debug;
+
+  // Only decisions reached after verification prove that there was an answer.
+  // A new skip or failure must fail closed. See also session_matrix.py.
+  bool Answered() const {
+    return debug == "zenz_live_fixed" || debug == "zenz_verify_space_fixed" ||
+           debug == "zenz_verify_mozc_stands" || debug == "zenz_verify_turned_down" ||
+           debug == "zenz_verify_user_word_changed" || debug == "reading_correction_not_preserved" ||
+           debug == "candidate_only_english_requires_explicit_selection" ||
+           debug.starts_with("key_privacy_") || debug.starts_with("value_privacy_");
+  }
 };
 ZenzState g_zenz;
 
@@ -431,22 +454,32 @@ void PlaceOffDisplays() {
   mozc::renderer::mac::SetScreensForTesting({g_off_displays});
 }
 
-// This process's windows that a display shows, as the window server has them
-// (window number and bounds). When there is one, every window is ordered out
-// at once and the scenario stops there and fails. Checked every 100 ms while
-// the event loop runs; bounds and owners need no screen recording permission.
+// A child publishes the stop before the scorer shuts down or result.json
+// is written. The marker belongs to one run, alongside its scenario folders.
+fs::path g_stop_marker;
+bool SafetyStopRequested() {
+  std::error_code ec;
+  return fs::exists(g_stop_marker, ec) || ec;
+}
+
+bool g_unsafe = false;
+bool g_cancelled = false;
 std::vector<std::string> g_shown;
-void HideIfShown() {
-  if (g_manual) return;
-  static NSDate *last = nil;
-  if (last && -last.timeIntervalSinceNow < .1) return;
-  last = [NSDate date];
+
+// Window numbers and bounds need no screen recording permission.
+void CheckWindowServer() {
   CGDirectDisplayID ids[32];
   uint32_t count = 0;
-  if (CGGetActiveDisplayList(32, ids, &count) != kCGErrorSuccess) return;
+  if (CGGetActiveDisplayList(32, ids, &count) != kCGErrorSuccess || !count) {
+    g_shown.push_back("cannot check active displays");
+    return;
+  }
   CFArrayRef list =
       CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
-  if (!list) return;
+  if (!list) {
+    g_shown.push_back("cannot check window list");
+    return;
+  }
   for (NSDictionary *w in (__bridge NSArray *)list) {
     if ([w[(id)kCGWindowOwnerPID] intValue] != getpid()) continue;
     CGRect bounds;
@@ -463,14 +496,58 @@ void HideIfShown() {
     }
   }
   CFRelease(list);
-  if (g_shown.empty()) return;
+}
+
+// Every check and screenshot uses the same order that the renderer requested.
+// The safety check separately inspects real windows, including unexpected ones.
+NSArray<NSWindow *> *DrawnWindows() {
+  if (g_drawn_windows) return g_drawn_windows.array;
+  NSMutableArray<NSWindow *> *visible = [NSMutableArray array];
+  for (NSWindow *window in NSApp.windows) {
+    if (window.isVisible) [visible addObject:window];
+  }
+  return visible;
+}
+
+void GuardWindows(bool force = false) {
+  if (g_manual) return;
+  static NSDate *last = nil;
+  if (!force && last && -last.timeIntervalSinceNow < .1 &&
+      g_became_key.empty() && g_became_active == 0)
+    return;
+  last = [NSDate date];
+
+  // Check real windows independently of the renderer. Catch any new window
+  // that bypasses detached ordering, even if it is still off all displays.
+  if (g_drawn_windows) {
+    for (NSWindow *w in NSApp.windows) {
+      if (w.isVisible)
+        g_shown.push_back("unexpected ordered window " + Str(NSStringFromClass(w.class)));
+    }
+  }
+  for (NSWindow *w in DrawnWindows()) {
+    for (NSScreen *screen in NSScreen.screens) {
+      if (NSIntersectsRect(w.frame, screen.frame))
+        g_shown.push_back("frame on a display " + Str(NSStringFromRect(w.frame)));
+    }
+  }
+  CheckWindowServer();
+  g_unsafe = !g_shown.empty() || !g_became_key.empty() || g_became_active != 0;
+  if (!g_unsafe && !SafetyStopRequested()) return;
+
   for (NSWindow *w in NSApp.windows) [w orderOut:nil];
-  g_log << "shown on a display, all windows hidden:";
-  for (const auto &w : g_shown) g_log << " " << w;
-  g_log << std::endl;
-  // Caught around the steps: no further key may bring a window back.
-  @throw [NSException exceptionWithName:@"LiveEditorShown"
-                                 reason:@"a window showed on the person's screens"
+  if (g_unsafe) {
+    std::error_code ec;
+    fs::create_directory(g_stop_marker, ec);
+    g_log << "safety stop, all windows hidden:";
+    for (const auto &w : g_shown) g_log << " " << w;
+    if (ec) g_log << " could not notify other processes: " << ec.message();
+    g_log << std::endl;
+  } else {
+    g_cancelled = true;
+  }
+  @throw [NSException exceptionWithName:@"LiveEditorStopped"
+                                 reason:@"LiveEditor window safety stop"
                                userInfo:nil];
 }
 
@@ -492,7 +569,7 @@ void Settle(double min = .15, double quiet = .3, double max = 4) {
       renders = g_renders;
       changed = [NSDate date];
     }
-    HideIfShown();
+    GuardWindows();
     const double elapsed = -start.timeIntervalSinceNow;
     if (elapsed >= max || (elapsed >= min && -changed.timeIntervalSinceNow >= quiet)) return;
   }
@@ -515,6 +592,7 @@ int CharCode(char c) {
 }
 
 void Post(int code, CGEventFlags flags = 0) {
+  GuardWindows(/*force=*/SafetyStopRequested());
   for (bool down : {true, false}) {
     CGEventRef e = CGEventCreateKeyboardEvent(nullptr, code, down);
     CGEventSetFlags(e, flags);
@@ -527,8 +605,8 @@ void Post(int code, CGEventFlags flags = 0) {
 }
 
 NSWindow *VisibleWindow(NSString *view_class) {
-  for (NSWindow *w in NSApp.windows) {
-    if (w.isVisible && w.alphaValue > 0 &&
+  for (NSWindow *w in DrawnWindows()) {
+    if (w.alphaValue > 0 &&
         [NSStringFromClass(w.contentView.class) isEqual:view_class]) {
       // The panel's window holding only candidates shows no ruby.
       if ([view_class isEqual:look::kRubyView] &&
@@ -543,8 +621,8 @@ NSWindow *VisibleWindow(NSString *view_class) {
 // Whether a view of |view_class| is on screen: a window's own view, or one
 // held inside another window (the suggestions in the panel).
 bool ViewShown(NSString *view_class) {
-  for (NSWindow *w in NSApp.windows) {
-    if (!w.isVisible || w.alphaValue == 0) continue;
+  for (NSWindow *w in DrawnWindows()) {
+    if (w.alphaValue == 0) continue;
     NSMutableArray<NSView *> *views = [NSMutableArray arrayWithObject:w.contentView ?: [NSView new]];
     while (views.count) {
       NSView *view = views.lastObject;
@@ -701,8 +779,8 @@ void Describe(const std::string &label) {
   for (int i = 0; i < window.candidate_size() && i < 6; ++i)
     g_log << " " << window.candidate(i).value();
   g_log << std::endl << "  windows:";
-  for (NSWindow *w in NSApp.windows) {
-    if (w.isVisible && w != g_host)
+  for (NSWindow *w in DrawnWindows()) {
+    if (w != g_host)
       g_log << " " << Str(NSStringFromClass(w.contentView.class)) << RectText(w.frame);
   }
   g_log << std::endl;
@@ -751,6 +829,11 @@ void RunChecks(NSDictionary *want, const std::string &label) {
     } else if (k == "focused") {
       Expect(FocusedCandidate() == Str(v), at + "focused candidate is " + Str(v),
              FocusedCandidate());
+    } else if (k == "focused_index") {
+      const auto &window = g_last.output().candidate_window();
+      const int index = window.has_focused_index() ? static_cast<int>(window.focused_index()) : -1;
+      Expect(index == [v intValue], at + "focused index is " + std::to_string([v intValue]),
+             std::to_string(index));
     } else if (k == "candidates_start") {
       const auto rows = Strings(v);
       const auto &w = g_last.output().candidate_window();
@@ -863,8 +946,8 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       // composition and nothing on top of the composition itself.
       const auto lines = MarkedLineRects();
       Expect(!lines.empty(), at + "composition is on screen");
-      for (NSWindow *w in NSApp.windows) {
-        if (!w.isVisible || w == g_host || w.alphaValue == 0) continue;
+      for (NSWindow *w in DrawnWindows()) {
+        if (w == g_host || w.alphaValue == 0) continue;
         const std::string cls = Str(NSStringFromClass(w.contentView.class));
         if (NS(cls) == nil || [NS(cls) isEqualToString:look::kShadowView]) continue;
         // Within the screen the renderer was given (see PlaceOffDisplays);
@@ -901,24 +984,24 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       const auto lines = MarkedLineRects();
       if (!lines.empty()) {
         const NSRect last = lines.back();
-        for (NSWindow *w in NSApp.windows) {
-          if (!w.isVisible || w == g_host || w.alphaValue == 0) continue;
+        for (NSWindow *w in DrawnWindows()) {
+          if (w == g_host || w.alphaValue == 0) continue;
           const std::string cls = Str(NSStringFromClass(w.contentView.class));
           if (NS(cls) == nil || [NS(cls) isEqualToString:look::kShadowView]) continue;
           Expect(NSMaxY(w.frame) <= NSMinY(last) + 1, at + cls + " is under the composition",
                  RectText(w.frame) + " text=" + RectText(last));
         }
       }
+    } else if (k == "zenz_reason") {
+      const std::string expected = Str(v);
+      Expect(!g_zenz.pending && g_zenz.debug == expected, at + "Zenz reason " + expected,
+             g_zenz.pending ? "pending" : g_zenz.debug);
     } else if (k == "zenz_settled") {
-      // Transport outcomes (socket_*, scorer_*, ...) mean Zenz never ran.
-      const std::string debug = g_zenz.debug;
-      bool transport_failure = debug.empty();
-      for (const char *prefix :
-           {"socket_", "pipe_", "scorer_", "invalid_", "zenz_client_", "prompt_too_large"}) {
-        transport_failure = transport_failure || debug.starts_with(prefix);
-      }
-      Expect(!g_zenz.pending && !transport_failure,
-             at + "Zenz answered", debug.empty() ? "no answer" : debug);
+      const std::string &debug = g_zenz.debug;
+      const bool expected = [v boolValue];
+      Expect(!g_zenz.pending && g_zenz.Answered() == expected,
+             at + (expected ? "Zenz answered" : "Zenz gave no answer"),
+             g_zenz.pending ? "pending" : debug.empty() ? "no answer" : debug);
     } else {
       Expect(false, at + "unknown check " + k);
     }
@@ -933,17 +1016,17 @@ void Capture(const std::string &name) {
   Settle();
   std::vector<NSWindow *> windows;
   NSRect box = NSZeroRect;
-  for (NSWindow *w in NSApp.windows) {
-    if (!w.isVisible || w.alphaValue == 0 ||
+  for (NSWindow *w in DrawnWindows()) {
+    if (w.alphaValue == 0 ||
         [NSStringFromClass(w.contentView.class) isEqualToString:look::kShadowView])
       continue;
     windows.push_back(w);
     box = NSUnionRect(box, w.frame);
   }
   // Back to front: lower level first, then by stacking order.
-  std::sort(windows.begin(), windows.end(), [](NSWindow *a, NSWindow *b) {
+  std::stable_sort(windows.begin(), windows.end(), [](NSWindow *a, NSWindow *b) {
     if (a.level != b.level) return a.level < b.level;
-    return a.orderedIndex > b.orderedIndex;
+    return !g_drawn_windows && a.orderedIndex > b.orderedIndex;
   });
   box = NSInsetRect(box, -8, -8);
   // At the scale of the screen the editor is on.
@@ -1139,26 +1222,81 @@ void RunSteps(NSArray *steps) {
   }
 }
 
+// Exercise the normal worker, deadlines and candidate selection, independently
+// of model speed. Supply token scores only for the requested conversion. Every
+// other verification (partial input and rechecks) agrees with its target.
+class ScriptedScorer final : public mozc::session::ZenzClient {
+ public:
+  static bool Valid(NSDictionary *script) {
+    if (![script isKindOfClass:NSDictionary.class] || script.count != 2 ||
+        ![script[@"target"] isKindOfClass:NSString.class] || ![script[@"target"] length]) {
+      return false;
+    }
+    if (id prefer = script[@"prefer"]) {
+      return [prefer isKindOfClass:NSString.class] && [prefer length] > 0;
+    }
+    return [script[@"wait_for_cancel"] isEqual:@YES];
+  }
+
+  ScriptedScorer(std::string target, std::string prefer)
+      : target_(std::move(target)), prefer_(std::move(prefer)) {}
+
+  bool IsAvailable() const override { return true; }
+
+  mozc::session::ZenzLiveResponse Convert(const mozc::session::ZenzLiveRequest &request) override {
+    mozc::session::ZenzLiveResponse result;
+    result.generation = request.generation;
+    result.key = request.key;
+    if (!request.verify) return result;
+
+    const std::string &text = request.verify_target;
+    if (text == target_ && prefer_.empty()) {
+      // Let the session reach its own deadline, even on a very slow machine.
+      // A replacement key or a closed editor must wake the worker too.
+      std::mutex mutex;
+      std::condition_variable wake;
+      ScopedInterrupt interrupt(*this, [&] {
+        std::lock_guard lock(mutex);
+        wake.notify_one();
+      });
+      std::unique_lock lock(mutex);
+      wake.wait(lock, [&] { return IsCancelRequested() || IsStopRequested(); });
+      return result;
+    }
+
+    result.ok = true;
+    if (text == target_) {
+      result.tokens.push_back({text, -4.0f, {{prefer_, -0.1f}, {text, -4.0f}}});
+    } else {
+      result.tokens.push_back({text, -0.1f, {{text, -0.1f}}});
+    }
+    result.tokens.push_back({"", -0.01f, {{"", -0.01f}}});
+    return result;
+  }
+
+ private:
+  const std::string target_;
+  const std::string prefer_;
+};
+
 // A Zenz runtime staged by verify.zsh from the build output (the scorer and
 // the model in one folder). Nothing installed is used.
 std::string g_zenz_runtime;
 NSTask *g_scorer;
-
-// The scorer serves one request per connection and stops on a connection that
-// sends none, so readiness is read from its socket file, not by connecting.
-bool SocketReadySince(fs::file_time_type since) {
-  const std::string path = mozc::zenz::GetZenzUnixSocketPath();
-  std::error_code ec;
-  return !path.empty() && fs::is_socket(path, ec) && fs::last_write_time(path, ec) >= since;
-}
 
 // Starts the staged scorer and waits until it accepts connections. Returns
 // the reason when Zenz cannot be used.
 std::string StartScorer() {
   if (g_zenz_runtime.empty()) return "no Zenz runtime given (--zenz_runtime)";
   const fs::path scorer = fs::path(g_zenz_runtime) / "titiq_zenz_scorer";
-  if (!fs::exists(scorer)) return "no scorer in " + g_zenz_runtime;
-  const auto launched_at = fs::file_time_type::clock::now() - std::chrono::seconds(1);
+  std::error_code ec;
+  if (!fs::is_regular_file(scorer, ec)) return "no scorer in " + g_zenz_runtime;
+  // A probe connection would send an empty request. Instead watch for a
+  // newly bound socket, never the one left by a previous run, however recent.
+  const std::string path = mozc::zenz::GetZenzUnixSocketPath();
+  struct stat previous = {};
+  if (path.empty() || (::lstat(path.c_str(), &previous) != 0 && errno != ENOENT))
+    return "cannot check the scorer socket";
   g_scorer = [NSTask new];
   g_scorer.executableURL = [NSURL fileURLWithPath:NS(scorer.string())];
   g_scorer.standardOutput = [NSFileHandle fileHandleWithNullDevice];
@@ -1168,20 +1306,44 @@ std::string StartScorer() {
   [NSFileManager.defaultManager createFileAtPath:NS(scorer_log.string()) contents:nil attributes:nil];
   g_scorer.standardError = [NSFileHandle fileHandleForWritingAtPath:NS(scorer_log.string())]
                                ?: [NSFileHandle fileHandleWithNullDevice];
-  if (![g_scorer launchAndReturnError:nil]) return "the scorer did not start";
+  NSError *error = nil;
+  if (![g_scorer launchAndReturnError:&error]) {
+    g_scorer = nil;  // Never send terminate to a task that did not launch.
+    return "the scorer did not start: " + Str(error.localizedDescription);
+  }
   for (int i = 0; i < 300 && g_scorer.isRunning; ++i) {
-    if (SocketReadySince(launched_at)) return "";
+    if (!g_manual && SafetyStopRequested()) return "window safety stop";
+    struct stat current = {};
+    if (::lstat(path.c_str(), &current) == 0 && S_ISSOCK(current.st_mode) &&
+        (current.st_dev != previous.st_dev || current.st_ino != previous.st_ino))
+      return "";
     usleep(100 * 1000);
   }
-  return g_scorer.isRunning ? "the scorer did not open its socket within 30 s"
-                            : "the scorer exited (another checker's scorer may hold its lock)";
+  if (g_scorer.isRunning) return "the scorer did not open its socket within 30 s";
+  std::ifstream errors(scorer_log);
+  for (std::string line; std::getline(errors, line);) {
+    if (line.starts_with("[titiq-zenz-scorer] start failed: ")) return line;
+  }
+  return "the scorer exited before opening its socket (see scorer.log)";
 }
 
-void StopScorer() {
-  if (!g_scorer) return;
-  [g_scorer terminate];
-  [g_scorer waitUntilExit];
+constexpr char kScorerStopTimeout[] = "the scorer did not stop within 2 s";
+
+bool StopScorer() {
+  NSTask *task = g_scorer;
   g_scorer = nil;
+  if (!task.isRunning) return true;
+
+  // NSTask owns and reaps the child. Never signal a possibly reused PID.
+  // Allow the checker scorer's own one-second shutdown deadline to fire.
+  [task terminate];
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (task.isRunning && std::chrono::steady_clock::now() < deadline) {
+    usleep(10 * 1000);
+  }
+  if (!task.isRunning) return true;
+  g_log << "FAIL " << kScorerStopTimeout << std::endl;
+  return false;
 }
 
 void WriteJson(const std::string &name, const std::string &status, const std::string &reason) {
@@ -1195,6 +1357,7 @@ void WriteJson(const std::string &name, const std::string &status, const std::st
     @"name" : NS(name),
     @"status" : NS(status),
     @"reason" : NS(reason),
+    @"safety_stop" : @(g_unsafe),
     @"keys_sent" : @(g_sent),
     @"keys_delivered" : @(g_delivered),
     @"checks" : checks,
@@ -1235,7 +1398,7 @@ void RunManual() {
                       object:nil
                        queue:nil
                   usingBlock:^(NSNotification *) {
-                    StopScorer();
+                    if (!StopScorer()) _exit(2);
                   }];
   // Ctrl-C in the terminal, or a kill, also ends through terminate:, so the
   // scorer never outlives the editor.
@@ -1278,28 +1441,40 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   }
   g_log.open(dir / "result.log");
   g_log << "scenario " << name << ": " << Str(scenario[@"description"]) << std::endl;
+  if (!g_manual && SafetyStopRequested()) {
+    WriteJson(name, "SKIP", "window safety stop");
+    return 0;
+  }
   // A scenario's own process writes its errors beside its result (the parent
   // starts it with no stderr). --manual's goes where verify.zsh sends it.
   if (!g_manual) std::freopen((dir / "stderr.log").c_str(), "w", stderr);
 
+  NSDictionary *script = scenario[@"zenz_response"];
+  const auto needs = Strings(scenario[@"requires"]);
+  const bool real = std::find(needs.begin(), needs.end(), "zenz") != needs.end();
+  if (script && (real || g_manual || !ScriptedScorer::Valid(script))) {
+    WriteJson(name, "FAIL", "zenz_response needs a target and either prefer or wait_for_cancel, "
+                            "without a real scorer");
+    return 1;
+  }
+  if (g_trace && (script || real))
+    setenv("TITIQ_VERIFY_ZENZ_TRACE", fs::absolute(dir / "zenz_trace.log").c_str(), 1);
   std::string no_zenz;
-  for (const auto &need : Strings(scenario[@"requires"])) {
-    if (need != "zenz") continue;
-    // The session's Zenz trace (session/session.cc, checker builds only): when
-    // each check starts, what it is asked, what comes back and what is
-    // dropped, with times and without the typed text. Read on the first line.
-    if (g_trace)
-      setenv("TITIQ_VERIFY_ZENZ_TRACE", fs::absolute(dir / "zenz_trace.log").c_str(), 1);
+  if (real) {
     const std::string reason = StartScorer();
     if (!reason.empty()) {
-      StopScorer();
+      const bool stopped = StopScorer();
       if (g_manual) {
+        if (!stopped) return 2;
         no_zenz = reason;
-        continue;
+      } else {
+        const bool skip = g_zenz_runtime.empty() || SafetyStopRequested();
+        const char *status = skip ? "SKIP" : "FAIL";
+        g_log << status << " " << reason << std::endl;
+        WriteJson(name, status, reason);
+        // A startup failure cannot be retried as a timing check.
+        return skip ? 0 : 2;
       }
-      g_log << "SKIP " << reason << std::endl;
-      WriteJson(name, "SKIP", reason);
-      return 0;
     }
   }
 
@@ -1314,14 +1489,6 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
         beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical
                           reason:@"LiveEditor scenario"];
     (void)awake;
-    // Ends with the parent, so a stopped run leaves no scenario behind.
-    static dispatch_source_t parent = dispatch_source_create(
-        DISPATCH_SOURCE_TYPE_PROC, getppid(), DISPATCH_PROC_EXIT, dispatch_get_main_queue());
-    dispatch_source_set_event_handler(parent, ^{
-      _exit(3);
-    });
-    dispatch_resume(parent);
-    if (getppid() == 1) _exit(3);  // The parent was already gone.
   }
   // A scenario's process may never be the active app: macOS can activate a
   // process it has just started, and then the keys typed in other apps come
@@ -1368,6 +1535,11 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   }
   auto handler = std::make_unique<mozc::SessionHandler>(std::move(engine));
   auto session = handler->NewSession();
+  if (script) {
+    g_log << "scripted Zenz response" << std::endl;
+    mozc::session::SessionTestPeer::SetScorer(
+        *session, std::make_unique<ScriptedScorer>(Str(script[@"target"]), Str(script[@"prefer"])));
+  }
   auto table = std::make_shared<mozc::composer::Table>();
   table->InitializeWithRequestAndConfig({}, g_config);
   session->SetTable(table);
@@ -1385,6 +1557,17 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   if (g_manual) {
     [g_host center];
   } else {
+    // Even a window ordered behind other apps and outside all displays can
+    // move onto a screen. Never order it in during normal automation. The
+    // disposable VM also exercises AppKit ordering with the same scenarios.
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    const bool vm_windows = env[@"TITIQ_VM_PASS"] && env[@"TITIQ_VM_OUT"] &&
+                            [env[@"TITIQ_VERIFY_VM_WINDOWS"] isEqualToString:@"1"];
+    if (!vm_windows) {
+      g_drawn_windows = [NSMutableOrderedSet orderedSetWithObject:g_host];
+      mozc::renderer::mac::PanelOrder::RecordIn(g_drawn_windows);
+    }
+    g_log << "window order: " << (vm_windows ? "AppKit (VM)" : "detached") << std::endl;
     PlaceOffDisplays();
     const NSRect visible = g_off_displays.visible;
     [g_host setFrameTopLeftPoint:NSMakePoint(NSMinX(visible) + 40, NSMaxY(visible) - 40)];
@@ -1411,19 +1594,37 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   [NSApp finishLaunching];
   if (g_manual) {
     RunManual();
-    StopScorer();
-    return 0;
+    return StopScorer() ? 0 : 2;
   }
-  // Ordered in where no display is (see PlaceOffDisplays), behind the other
-  // apps' windows. The screenshots draw the windows themselves.
-  [g_host orderBack:nil];
-  [g_host makeFirstResponder:g_editor];
-
   @try {
+    GuardWindows(/*force=*/true);
+    if (g_drawn_windows) {
+      [g_host.contentView layoutSubtreeIfNeeded];
+    } else {
+      [g_host orderBack:nil];
+    }
+    [g_host makeFirstResponder:g_editor];
     Settle(.4);
     RunSteps(scenario[@"steps"]);
   } @catch (NSException *e) {
-    Expect(false, "exception " + Str(e.description));
+    if (!g_cancelled && !g_unsafe) Expect(false, "exception " + Str(e.description));
+  }
+  // A scenario can throw after a focus notification but before the next
+  // guard. Inspect even that exit, before considering any retry.
+  if (!g_cancelled && !g_unsafe) {
+    @try {
+      GuardWindows(/*force=*/true);
+    } @catch (NSException *e) {
+      if (!g_cancelled && !g_unsafe) {
+        g_unsafe = true;
+        Expect(false, "window safety check failed " + Str(e.description));
+      }
+    }
+  }
+  if (g_cancelled) {
+    StopScorer();
+    WriteJson(name, "SKIP", "window safety stop in another scenario");
+    return 0;
   }
   Expect(g_sent == g_delivered, "every posted key reached the editor",
          std::to_string(g_delivered) + "/" + std::to_string(g_sent));
@@ -1442,7 +1643,8 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
     return std::any_of(known.begin(), known.end(),
                        [&](const std::string &k) { return c.what.find(k) != std::string::npos; });
   };
-  bool failed = false, known_failed = false, known_seen = false;
+  // No known_issue entry may suppress a window, keyboard or activation failure.
+  bool failed = g_unsafe, known_failed = false, known_seen = false;
   for (const auto &c : g_checks) {
     if (is_known(c)) {
       known_seen = true;
@@ -1455,10 +1657,13 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
                              : known_failed ? "KNOWN"
                              : known_seen   ? "FIXED"
                                             : "PASS";
-  StopScorer();
+  if (!StopScorer() && !g_unsafe) {
+    WriteJson(name, "FAIL", kScorerStopTimeout);
+    return 2;
+  }
   g_log << "RESULT " << status << " keys=" << g_sent << std::endl;
-  WriteJson(name, status, Str(scenario[@"known_issue"][@"why"]));
-  return failed ? 1 : 0;
+  WriteJson(name, status, g_unsafe ? "window safety stop" : Str(scenario[@"known_issue"][@"why"]));
+  return g_unsafe ? kSafetyStop : (failed ? 1 : 0);
 }
 
 std::string Flag(int argc, char **argv, const std::string &name) {
@@ -1478,6 +1683,7 @@ int main(int argc, char **argv) {
     const std::string out = Flag(argc, argv, "out");
     const std::string only = Flag(argc, argv, "only");
     const bool child = !Flag(argc, argv, "child").empty();
+    g_stop_marker = fs::path(out) / ".safety-stop";
     g_zenz_runtime = Flag(argc, argv, "zenz_runtime");
     g_trace = !Flag(argc, argv, "trace").empty();
     if (!g_zenz_runtime.empty()) {
@@ -1493,6 +1699,8 @@ int main(int argc, char **argv) {
     // sets the same names as a scenario's "config"; Zenz is on unless turned
     // off there.
     g_manual = !Flag(argc, argv, "manual").empty();
+    // Cover both the runner and its children before any scorer is launched.
+    if (!g_manual) mozc::mac::WatchCheckerParent([] { _exit(3); });
     if (g_manual && !out.empty()) {
       NSMutableDictionary *config =
           [@{@"zenz" : @YES} mutableCopy];
@@ -1575,7 +1783,7 @@ int main(int argc, char **argv) {
     // One process per scenario: each gets a fresh engine and profile. With
     // --jobs, each slot also gets its own Zenz scorer (see
     // zenz/zenz_unix_socket_path.cc).
-    const auto launch = [&](const std::string &name, int slot) {
+    const auto launch = [&](const std::string &name, int slot) -> NSTask * {
       NSTask *task = [NSTask new];
       task.executableURL = [NSURL fileURLWithPath:NS(fs::absolute(argv[0]).string())];
       task.arguments = @[
@@ -1588,8 +1796,7 @@ int main(int argc, char **argv) {
         task.environment = env;
       }
       task.standardError = [NSFileHandle fileHandleWithNullDevice];
-      [task launchAndReturnError:nil];
-      return task;
+      return [task launchAndReturnError:nil] ? task : nil;
     };
     const auto read_result = [&](const std::string &name) -> NSDictionary * {
       NSData *json =
@@ -1597,67 +1804,85 @@ int main(int argc, char **argv) {
       return json ? [NSJSONSerialization JSONObjectWithData:json options:0 error:nil] : nil;
     };
     int failed = 0;
-    const auto report = [&](const std::string &name, NSTask *task, const std::string &note) {
-      NSDictionary *result = read_result(name);
-      const std::string status = result ? Str(result[@"status"]) : "FAIL";
-      if (status == "FAIL") ++failed;
-      std::cout << status << " " << name << note;
-      if (!result) std::cout << "  (crashed, exit " << task.terminationStatus << ")";
+    const auto report = [&](const Attempt &attempt, NSDictionary *result, int code) {
+      std::string status = Str(result[@"status"]);
+      if (code || (status != "PASS" && status != "FIXED" && status != "SKIP" && status != "KNOWN")) {
+        status = "FAIL";
+        ++failed;
+      }
+      std::cout << status << " " << attempt.name;
+      if (attempt.retry) std::cout << "  (run again alone)";
+      if (!result) std::cout << "  (no result, exit " << code << ")";
+      if (code == kSafetyStop) std::cout << "  (window safety stop)";
       for (NSDictionary *c in result[@"checks"]) {
         if (![c[@"ok"] boolValue] && status != "KNOWN")
           std::cout << "\n    want: " << Str(c[@"what"]) << "\n    got:  " << Str(c[@"detail"]);
       }
-      if (status == "SKIP" || status == "KNOWN")
+      if (status == "SKIP" || status == "KNOWN" || (code == 2 && result[@"reason"]))
         std::cout << "  (" << Str(result[@"reason"]) << ")";
       if (status == "FIXED") std::cout << "  (the known issue no longer shows; remove known_issue)";
       std::cout << std::endl;
     };
 
-    const int count = static_cast<int>(names.size());
-    if (jobs == 1) {
-      for (const std::string &name : names) {
-        NSTask *task = launch(name, -1);
-        [task waitUntilExit];
-        report(name, task, "");
+    ScenarioQueue queue(names, jobs);
+    std::vector<NSTask *> running(jobs, nil);
+    std::vector<Attempt> attempts(jobs);
+    int active = 0;
+    while (active || queue.CanLaunch(active)) {
+      // Collect every completed child before filling any slot. A child that
+      // already reported an unsafe window may still be stopping its scorer.
+      for (int slot = 0; slot < jobs; ++slot) {
+        NSTask *task = running[slot];
+        if (!task || task.isRunning) continue;
+        const Attempt &attempt = attempts[slot];
+        NSDictionary *result = read_result(attempt.name);
+        const int code = [result[@"safety_stop"] boolValue] ? kSafetyStop
+                         : task.terminationReason == NSTaskTerminationReasonExit
+                             ? task.terminationStatus
+                             : -1;
+        if (queue.Finish(attempt, code, Str(result[@"status"]))) {
+          report(attempt, result, code);
+        }
+        running[slot] = nil;
+        --active;
       }
-    } else {
-      // Results are printed as scenarios finish, so the order varies.
-      std::vector<NSTask *> running(jobs, nil);
-      std::vector<std::string> running_name(jobs);
-      // Side-by-side runs share the CPU, which can make a timing check fail
-      // that passes alone. Such scenarios run again, one at a time.
-      std::vector<std::string> again;
-      size_t next = 0;
-      int active = 0;
-      while (next < names.size() || active > 0) {
-        for (int slot = 0; slot < jobs; ++slot) {
-          if (running[slot] && !running[slot].isRunning) {
-            const std::string name = running_name[slot];
-            NSDictionary *result = read_result(name);
-            if (!result || Str(result[@"status"]) == "FAIL") {
-              again.push_back(name);
-            } else {
-              report(name, running[slot], "");
-            }
-            running[slot] = nil;
-            --active;
-          }
-          if (!running[slot] && next < names.size()) {
-            running_name[slot] = names[next++];
-            running[slot] = launch(running_name[slot], slot);
-            ++active;
+      for (int slot = 0; slot < jobs && queue.CanLaunch(active); ++slot) {
+        if (running[slot]) continue;
+        if (SafetyStopRequested()) {
+          queue.Stop();
+          break;
+        }
+        attempts[slot] = queue.Take();
+        const Attempt &attempt = attempts[slot];
+        if (attempt.retry) {
+          // A second attempt must never reuse a directory or its result.
+          std::error_code ec;
+          fs::rename(fs::path(out) / attempt.name,
+                     fs::path(out) / (attempt.name + ".first_try"), ec);
+          if (ec) {
+            std::cout << "FAIL " << attempt.name << "  (cannot keep first try)" << std::endl;
+            ++failed;
+            continue;
           }
         }
-        usleep(20 * 1000);
+        running[slot] = launch(attempt.name, jobs == 1 || attempt.retry ? -1 : slot);
+        if (running[slot]) {
+          ++active;
+        } else {
+          std::cout << "FAIL " << attempt.name << "  (could not launch)" << std::endl;
+          ++failed;
+        }
       }
-      for (const std::string &name : again) {
-        // RunScenario refuses to reuse a folder; keep the first try beside it.
-        std::error_code ec;
-        fs::rename(fs::path(out) / name, fs::path(out) / (name + ".first_try"), ec);
-        NSTask *task = launch(name, -1);
-        [task waitUntilExit];
-        report(name, task, "  (run again alone)");
+      if (active) usleep(20 * 1000);
+    }
+    if (queue.stopped() || SafetyStopRequested()) {
+      for (const Attempt &attempt : queue.pending()) {
+        // Pending retries already failed. Their original reports stay put.
+        std::cout << (attempt.retry ? "FAIL " : "SKIP ") << attempt.name
+                  << "  (window safety stop)" << std::endl;
       }
+      std::cerr << "LiveEditor stopped for window safety" << std::endl;
+      return kSafetyStop;
     }
     return failed ? 1 : 0;
   }

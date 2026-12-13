@@ -40,6 +40,10 @@ Mozc, Mozkey and Google Japanese Input. They are set in one place,
 
 The Zenz scorer is `titiq_zenz_scorer`. `src/mac/check_package_names.py`
 checks that a built package has none of Mozc's or Mozkey's names.
+It also checks paths, links and file contents for unexpanded installer
+placeholders. Mach-O function offsets can spell short tokens by chance,
+so the executable check matches the tokens used in the installer rules.
+Run `python3 -I src/mac/check_package_names_test.py` to test both checks.
 
 ### Internal names kept as Mozc
 

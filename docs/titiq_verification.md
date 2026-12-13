@@ -35,7 +35,7 @@ its own memory. `src/bazel-bin` is not changed.
 | :-- | :-- |
 | `--no-build` | Reuse the last build in the same output base. |
 | `--only=spelling,typo_learning` | Run only these scenarios. A base name includes all of its variants. Each checker gets the names its file has and is not run if it has none; a name that none of the files being run has is an error. |
-| `--jobs=4` | Run up to this many LiveEditor scenarios side by side (1 to 8, default 1). For long scenario files such as measurements. Each slot gets its own Zenz scorer. A scenario that fails side by side is run again alone before it counts as failed; its first try is kept as `<name>.first_try`. Results are printed as scenarios finish. |
+| `--jobs=4` | Run up to this many LiveEditor scenarios side by side (1 to 8, default 1). For long scenario files such as measurements. Each slot gets its own Zenz scorer. An ordinary failed check gets one retry alone. Its first result stays in `<name>.first_try`. Crashes, missing reports and window safety stops never qualify for retries. Results are printed as scenarios finish. |
 | `--session-only`, `--editor-only` | Run one of the two checkers. |
 | `--editor=<file.json>`, `--session=<file.json>` | Use another scenario file, for example one in `tools/titiq_verify/local/`. |
 
@@ -57,7 +57,7 @@ kept. Each run holds:
 - `editor/<scenario>/`: `result.log` (each step, what the input controller
   sent to the editor and every check), `result.json`, one PNG per
   `capture` step, and `stderr.log` (what the scenario's process reported).
-- For a scenario that requires Zenz, also `zenz_trace.log` beside its result:
+- For real and scripted Zenz checks, also `zenz_trace.log` beside the result:
   the session's Zenz trace (when each check starts, what it is asked, what
   comes back and what is dropped, with times in microseconds and without the
   typed text). In `editor/<scenario>/`, the LiveEditor adds its own steps
@@ -65,8 +65,7 @@ kept. Each run holds:
   `result.json`) and editor calls (`[qa] setMarkedText chars=<n>`) on the same
   clock, so they read in one order with Zenz's lines. `scorer.log` is that
   scenario's scorer's stderr; in `session/`, `scorer-<slot>.log` is each
-  slot's. Only verify.zsh turns the trace on (`--trace`); the measurements do
-  not.
+  slot's. Both `verify.zsh` and the timing comparison enable tracing.
 
 The records of failed and skipped cases outlive the last 5 runs: after each
 run, `tools/titiq_verify/keep_failures.py` copies them to
@@ -148,21 +147,25 @@ process only, so:
 
 The run keeps out of your way while you work on the Mac:
 
-- Its windows are put to the right of every display, where no screen shows
-  them and the pointer cannot go. Only the editor process is told that a
-  screen is there, so the candidate and ruby windows are placed as on a real
-  screen. Nothing of the Mac's display arrangement changes: no display is
-  added or removed, and your screens do not blink. A scenario fails if any
-  of its windows still lands on a display ("no window showed on the person's
-  screens"); its windows are then hidden at once and the scenario stops.
-- The editor never becomes the active app and none of its windows takes the
-  keyboard, so you can keep typing in other apps. A scenario fails if either
-  happens ("the editor never became the active app", "no window took the
-  keyboard").
+- The input controller and renderer use AppKit views and lay them out to
+  the right of all displays. The checker records window stacking and
+  visibility in memory. No window is ordered onto the desktop, even
+  briefly, and the Mac's screen arrangement stays unchanged.
+- The checker independently inspects the real window list and screen
+  positions, including any window that bypasses recorded ordering. If a
+  window appears, takes the keyboard or activates the app, the checker
+  hides its windows and fails the run. Running siblings stop and pending
+  scenarios are skipped. The offending result keeps its FAIL, including
+  when a known issue would otherwise match. Earlier failures awaiting a
+  retry stay failed. The run folder keeps a `.safety-stop` marker.
 
-Screenshots draw only the editor's own windows, wherever they are. The editor
-is never the key window, so they show it inactive: a grey title and no
-insertion point.
+Screenshots draw the editor's own views into a bitmap in stacking order.
+The editor is inactive, with a grey title and no insertion point. An
+automatic run checks requested visibility, placement, contents and pixels.
+To compare actual AppKit ordering, run the same binary and scenarios in a
+disposable VM via `tools/titiq_vm/run.zsh` with `TITIQ_VERIFY_VM_WINDOWS=1`
+in the guest script. The window safety checks also apply there. The first
+lines of each `result.log` identify detached or AppKit (VM) ordering.
 
 ### Typing into the LiveEditor by hand
 
@@ -211,8 +214,56 @@ runs the model in its own process. The LiveEditor starts that scorer for the
 scenario and stops it afterwards. The session checker
 (`session_matrix.py --jobs=N --zenz_runtime=<dir>`) starts one scorer per slot
 for the whole run, on the slot's own socket, and runs its scenarios through
-them. If the model is not staged, those scenarios report `SKIP`. `zenz_settled` fails when Zenz never ran, for
-example when the scorer could not be reached.
+them. If the model is not staged, those scenarios report `SKIP`. With a
+runtime supplied, a missing executable, a slot already in use or a startup
+timeout fails the check. LiveEditor reports the startup failure immediately
+and keeps its `scorer.log`. It never retries startup on a different slot.
+`zenz_settled` fails when Zenz never ran, for example when the scorer could
+not be reached.
+
+The automatic LiveEditor runner, its scenario processes and the checker
+scorer watch their respective parents. A scorer normally releases its socket
+and lock on shutdown. If it stalls for a second during shutdown it exits,
+leaving the next lock owner to reclaim the socket. A full run tests parent
+loss while idle and during a request, then reuses slot 8. This check uses a
+temporary copy of the checker scorer without a model. The installed scorer
+does not use this parent watch.
+
+### Separating late replies from editor behaviour
+
+The six `zenz_timing_*` cases in `editor.json` run without a model. The
+checker supplies scores to the normal worker for a specific verification
+target or holds its reply until cancellation. The session and input
+controller retain their normal deadlines and callbacks. Each case checks the
+exact decision, the marked text, the window layout and what Enter commits.
+
+| Operation on かたがこる | Immediate reply | No reply before the deadline |
+| --- | --- | --- |
+| Live on, finish typing | 肩がこる | 方がこる |
+| Live off, press Space | 肩がこる | 方がこる |
+| Select 方がこる and press Kana twice | 肩がこる | 方がこる |
+
+The existing `requires` cases still test the real model. To compare it on
+the host and a fresh VM, run these commands from the checkout root. Each
+uses the same checker and staged runtime. Run them consecutively with a
+new output directory for each measurement.
+
+```sh
+tools/titiq_verify/verify.zsh --session-only
+bin="$(cd src && bazelisk info output_base)-verify/verify-bin"
+tools/titiq_verify/zenz_timing.zsh --host "$bin" tools/titiq_vm/out/timing-host
+tools/titiq_verify/zenz_timing.zsh --vm "$bin" tools/titiq_vm/out/timing-vm
+```
+
+The timing script exercises both Space and live typing without opening
+windows. It starts with a fresh scorer per mode, repeats after the first
+request, then runs two warmed scorers concurrently. Every attempt starts a
+new profile. In `summary.txt`, `decode_ms` sums reported model work and
+`elapsed_ms` measures the session from the first request through the final
+decision, including any recheck. A dash indicates no measurement.
+`timing` and `text` are separate. A timeout, missing response or wrong
+displayed or committed text makes the script exit nonzero. Each attempt
+keeps its trace and command output, even after a later success.
 
 ## Scenario format
 
@@ -248,6 +299,11 @@ These fields are optional:
   named `<name>.<variant>`.
 - `width` sets the editor width, for wrapping.
 - `known_issue` applies to the LiveEditor only.
+- In LiveEditor, `"zenz_response": {"target": "方がこる", "prefer": "肩"}`
+  scores the given leading alternative higher when checking that exact
+  conversion. Other targets get agreement. Replace `"prefer": "肩"` with
+  `"wait_for_cancel": true` to exercise the real deadline. Set `zenz` in
+  `config` and omit `"requires": ["zenz"]` for a scripted response.
 - `requires` (`["zenz"]`), `insert` and `wait_zenz` apply to both. In the
   session checker, `insert` sets the text the application reports before the
   cursor (there is no document), and `wait_zenz` sends Zenz's callbacks after
@@ -313,7 +369,8 @@ Checks look at what the IME means, not at how it is drawn:
 | `wrapped` | | ✓ | The composition spans more than one line (`true`) or one line (`false`). |
 | `layout` | | ✓ | Every window is on screen, nothing covers the composition, and the ruby sits next to its first line. |
 | `reading` | ✓ | | The reading being composed (the segments' keys) is exactly this. |
-| `zenz_settled` | ✓ | ✓ | Zenz has answered: not pending, with a reason that is not a transport failure such as `scorer_launch_failed` (a fix shown is `zenz_live_fixed`). |
+| `zenz_reason` | | ✓ | The check has finished with exactly this reason, such as `zenz_verify_space_timeout`. |
+| `zenz_settled` | ✓ | ✓ | No check is pending. `true` requires a known decision after a reply. `false` expects no confirmed answer, including skips, cancellation and timeouts. |
 
 The session checker skips the LiveEditor-only checks.
 

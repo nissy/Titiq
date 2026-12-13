@@ -6123,6 +6123,46 @@ TEST_F(EngineConverterTest, ConvertWithContext) {
   EXPECT_TRUE(converter.Convert(*composer_, context));
 }
 
+TEST_F(EngineConverterTest, PredictUsesReadingWithoutEditingTheDisplay) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  for (char c : std::string("taberu")) {
+    composer_->InsertCharacter(std::string(1, c));
+  }
+  struct Case {
+    transliteration::TransliterationType mode;
+    absl::string_view displayed;
+    absl::string_view key;
+    uint32_t display_cursor;
+    size_t query_cursor;
+  };
+  constexpr Case cases[] = {
+      {transliteration::FULL_KATAKANA, "タベル", "たべる", 1, 1},
+      {transliteration::HALF_KATAKANA, "ﾀﾍﾞﾙ", "たべる", 3, 2},
+      {transliteration::HALF_KATAKANA, "ﾀﾍﾞﾙ", "たべる", 4, 3},
+      {transliteration::HALF_ASCII, "taberu", "taberu", 1, 1},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.displayed);
+    SCOPED_TRACE(c.display_cursor);
+    composer_->SetOutputMode(c.mode);
+    composer_->MoveCursorTo(c.display_cursor);
+    ASSERT_EQ(composer_->GetStringForPreedit(), c.displayed);
+    EXPECT_CALL(*mock_converter, StartPredictionWithPreviousSuggestion(_, _, _))
+        .WillOnce([&](const ConversionRequest& request, const Segment&,
+                      Segments*) {
+          EXPECT_EQ(request.key(), c.key);
+          EXPECT_EQ(request.composer().GetQueryForPrediction(), c.key);
+          EXPECT_EQ(request.composer().GetCursor(), c.query_cursor);
+          EXPECT_EQ(request.composer().GetInputMode(), composer_->GetInputMode());
+          return false;
+        });
+    EXPECT_FALSE(converter.Predict(*composer_));
+    EXPECT_EQ(composer_->GetStringForPreedit(), c.displayed);
+    EXPECT_EQ(composer_->GetCursor(), c.display_cursor);
+  }
+}
+
 TEST_F(EngineConverterTest, PredictWithContext) {
   auto mock_converter = std::make_shared<MockConverter>();
   EngineConverter converter(mock_converter, request_, config_);

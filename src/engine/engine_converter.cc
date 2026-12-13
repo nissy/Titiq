@@ -1201,7 +1201,7 @@ bool EngineConverter::Predict(const composer::Composer& composer,
   options.use_actual_converter_for_realtime_conversion = true;
   const ConversionRequest conversion_request =
       ConversionRequestBuilder()
-          .SetComposer(composer)
+          .SetComposerData(composer.CreateComposerDataForExplicitPrediction())
           .SetRequestView(*request_)
           .SetContextView(context)
           .SetConfigView(*config_)

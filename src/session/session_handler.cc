@@ -289,9 +289,11 @@ void SessionHandler::UpdateSessions(
 
 bool SessionHandler::SyncData(commands::Command* command) {
   MOZC_VLOG(1) << "Syncing user data";
-  engine_->Sync();
-  engine_->Wait();
-  return true;
+  command->clear_output();
+  // Some stores may already have started saving even if another failed.
+  const bool started = engine_->Sync();
+  const bool completed = engine_->Wait();
+  return started && completed;
 }
 
 bool SessionHandler::Shutdown(commands::Command* command) {

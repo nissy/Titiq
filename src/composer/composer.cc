@@ -696,6 +696,23 @@ ComposerData Composer::CreateComposerData() const {
                       shifted_ascii_rescue_prefix_length_ != 0, typing_edit_);
 }
 
+ComposerData Composer::CreateComposerDataForExplicitPrediction() const {
+  // An ASCII spelling (including a configured English word) is a lookup key
+  // in its own right. Only katakana display needs the underlying reading.
+  if (output_mode_ != transliteration::FULL_KATAKANA &&
+      output_mode_ != transliteration::HALF_KATAKANA) {
+    return CreateComposerData();
+  }
+  Composer reading = *this;
+  reading.SetOutputMode(transliteration::HIRAGANA);
+  // SetOutputMode moves the cursor to the end. Map the original cursor by
+  // input chunk, since e.g. ﾀﾍﾞ|ﾙ becomes たべ|る. This is a snapshot, so the
+  // cursor change must not switch the input mode as MoveCursorTo can do.
+  reading.position_ = composition_.ConvertPosition(
+      position_, Transliterators::LOCAL, Transliterators::HIRAGANA);
+  return reading.CreateComposerData();
+}
+
 void Composer::Reset() {
   EditErase();
   ResetInputMode();

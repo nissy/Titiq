@@ -33,6 +33,8 @@
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -72,6 +74,19 @@ class MacUtil {
   static std::string GetSerialNumber();
 
 #if !TARGET_OS_IPHONE
+  struct LaunchdStart {
+    enum Status { kFailed, kPending, kRunning };
+    Status status;
+    pid_t pid = 0;
+
+    // Called only for a valid launchd job dictionary.
+    static LaunchdStart FromJob(int start_error,
+                                std::optional<int64_t> reported_pid);
+  };
+
+  // The job may be accepted before launchd publishes its process ID.
+  static LaunchdStart RequestLaunchdService(absl::string_view service_name);
+
   // Starts the specified service by using launchd.  "service_name" is
   // a suffix for the service label (like "Converter" or "Renderer").
   // If "pid" is non-null, it will store the pid of the launched

@@ -32,12 +32,23 @@
 load(
     "//:build_defs.bzl",
     "mozc_cc_binary",
+    "mozc_cc_library",
     "mozc_objc_library",
     "mozc_objc_test",
     "mozc_select",
 )
 
 package(default_visibility = ["//:__subpackages__"])
+
+mozc_cc_library(
+    name = "verify_parent",
+    hdrs = ["verify_parent.h"],
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = [
+        "//mac:__pkg__",
+        "//zenz_scorer:__pkg__",
+    ],
+)
 
 mozc_objc_library(
     name = "mac_process",

@@ -47,6 +47,8 @@
 #include "absl/time/time.h"
 #include "base/clock.h"
 #include "base/clock_mock.h"
+#include "base/config_file_stream.h"
+#include "base/file_util.h"
 #include "base/port.h"
 #include "config/config_handler.h"
 #include "data_manager/data_manager.h"
@@ -55,6 +57,7 @@
 #include "engine/engine_interface.h"
 #include "engine/engine_mock.h"
 #include "engine/mock_data_engine_factory.h"
+#include "prediction/user_history_storage.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "protocol/engine_builder.pb.h"
@@ -942,17 +945,57 @@ TEST_F(SessionHandlerTest, VerifySyncIsCalledTest) {
 }
 
 TEST_F(SessionHandlerTest, SyncDataTest) {
-  auto engine = std::make_unique<MockEngine>();
-  EXPECT_CALL(*engine, Sync()).WillOnce(Return(true));
-  EXPECT_CALL(*engine, Wait()).WillOnce(Return(true));
+  for (const bool started : {true, false}) {
+    SCOPED_TRACE(started);
+    for (const bool finished : {true, false}) {
+      SCOPED_TRACE(finished);
+      auto engine = std::make_unique<MockEngine>();
+      ::testing::InSequence ordered;
+      EXPECT_CALL(*engine, Sync()).WillOnce(Return(started));
+      // Even a failed start can leave other work in progress.
+      EXPECT_CALL(*engine, Wait()).WillOnce(Return(finished));
+      SessionHandler handler(std::move(engine));
+      commands::Command command;
+      command.mutable_input()->set_type(commands::Input::SYNC_DATA);
+      // EvalCommand reports server availability, not the operation's result.
+      ASSERT_TRUE(handler.EvalCommand(&command));
+      EXPECT_EQ(command.output().error_code(),
+                started && finished ? commands::Output::SESSION_SUCCESS
+                                    : commands::Output::SESSION_FAILURE);
+    }
+  }
+}
 
-  // Set up a session handler and a input command.
+TEST_F(SessionHandlerTest, SyncDataCanRetryAFailedWriteWithoutLearningTwice) {
+  auto engine = CreateMockDataEngine();
+  ASSERT_TRUE(engine->Wait());
   SessionHandler handler(std::move(engine));
-  commands::Command command;
-  command.mutable_input()->set_id(0);
-  command.mutable_input()->set_type(commands::Input::SYNC_DATA);
+  commands::Command add;
+  add.mutable_input()->set_type(commands::Input::ADD_USER_HISTORY);
+  auto* entry = add.mutable_input()->mutable_user_history_data();
+  entry->set_key("とうきょう");
+  entry->set_value("東京");
+  ASSERT_TRUE(handler.EvalCommand(&add));
+  ASSERT_EQ(add.output().error_code(), commands::Output::SESSION_SUCCESS);
 
-  handler.EvalCommand(&command);
+  // A directory blocks the encrypted history's temporary file even when the
+  // test runner can bypass ordinary file permissions. Only the test profile
+  // is affected.
+  const std::string tmp = ConfigFileStream::GetFileName("user://.history.db.tmp");
+  ASSERT_OK(FileUtil::CreateDirectory(tmp));
+  commands::Command sync;
+  sync.mutable_input()->set_type(commands::Input::SYNC_DATA);
+  EXPECT_TRUE(handler.EvalCommand(&sync));
+  EXPECT_EQ(sync.output().error_code(), commands::Output::SESSION_FAILURE);
+  ASSERT_OK(FileUtil::RemoveDirectory(tmp));
+  ASSERT_TRUE(handler.EvalCommand(&sync));
+  ASSERT_EQ(sync.output().error_code(), commands::Output::SESSION_SUCCESS);
+
+  prediction::UserHistoryStorage reopened;
+  ASSERT_TRUE(reopened.Wait());
+  const auto learned = reopened.Lookup("とうきょう", "東京");
+  ASSERT_TRUE(learned);
+  EXPECT_EQ(learned->suggestion_freq(), 1);
 }
 
 // Tests the interaction with DataLoader for successful Engine reload event.

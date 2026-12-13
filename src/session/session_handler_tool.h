@@ -111,7 +111,6 @@ class SessionHandlerTool {
                            bool allow_callback);
 
   uint64_t id_;  // Session ID
-  EngineInterface* engine_ = nullptr;
   std::unique_ptr<SessionHandler> handler_;
   std::string callback_text_;
   std::optional<commands::Context> context_;
@@ -125,10 +124,10 @@ class SessionHandlerInterpreter final {
   ~SessionHandlerInterpreter();
 
   void ClearState();
-  void ClearAll();
+  absl::Status ClearAll();
   void ResetContext();
-  void SyncDataToStorage();
-  void ClearUserPrediction();
+  absl::Status SyncDataToStorage();
+  absl::Status ClearUserPrediction();
   void ClearUsageStats();
   const commands::Output& LastOutput() const;
   const commands::CandidateWord& GetCandidateByValue(

@@ -136,7 +136,7 @@ int NamedEventListener::WaitEventOrProcess(absl::Duration msec, size_t pid) {
   constexpr absl::Duration kWait = absl::Milliseconds(200);
 
   while (infinite || msec > absl::ZeroDuration()) {
-    absl::SleepFor(kWait);
+    absl::SleepFor(infinite ? kWait : std::min(msec, kWait));
 
     if (!IsProcessAlive(pid)) {
       return NamedEventListener::PROCESS_SIGNALED;

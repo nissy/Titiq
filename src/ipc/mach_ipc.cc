@@ -332,8 +332,7 @@ bool IPCClient::Call(absl::string_view request, std::string* response,
   mach_msg_header_t* receive_header;
   // try to receive multiple messages because more than one processes
   // send responses.
-  const int trial = 2;
-  for (int i = 0; i < trial; ++i) {
+  for (int i = 0; i < kReceiveAttempts; ++i) {
     receive_header = &(receive_message.header);
     receive_header->msgh_remote_port = server_port;
     receive_header->msgh_local_port = client_port;

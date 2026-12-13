@@ -220,6 +220,10 @@ class Composer final {
   // Return a ComposerData with the current state of the composer.
   ComposerData CreateComposerData() const;
 
+  // Use the reading and its cursor for explicit predictions, including
+  // when the composition is displayed in full-width or half-width katakana.
+  ComposerData CreateComposerDataForExplicitPrediction() const;
+
   // Reset all composing data except table.
   void Reset();
 

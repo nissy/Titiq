@@ -896,6 +896,98 @@
     ]
   },
   {
+    "name": "zenz_timing_live_reply",
+    "description": "An immediate score changes the text during live typing. Enter commits the displayed text.",
+    "config": {"zenz": true, "live_conversion": true},
+    "zenz_response": {"target": "方がこる", "prefer": "肩"},
+    "steps": [
+      {"type": "katagakoru"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_live_fixed", "marked": "肩がこる", "layout": true}, "label": "displayed"},
+      {"capture": "displayed"},
+      {"key": "Enter"},
+      {"check": {"text": "肩がこる", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_timing_live_timeout",
+    "description": "The normal deadline restores the initial conversion during live typing. Enter commits the displayed text.",
+    "config": {"zenz": true, "live_conversion": true},
+    "zenz_response": {"target": "方がこる", "wait_for_cancel": true},
+    "steps": [
+      {"type": "katagakoru"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": false, "zenz_reason": "zenz_hold_timeout", "marked": "方がこる", "layout": true}, "label": "displayed"},
+      {"capture": "displayed"},
+      {"key": "Enter"},
+      {"check": {"text": "方がこる", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_timing_space_reply",
+    "description": "An immediate score changes the text during Space with live conversion off. Enter commits the displayed text.",
+    "config": {"zenz": true, "live_conversion": false},
+    "zenz_response": {"target": "方がこる", "prefer": "肩"},
+    "steps": [
+      {"type": "katagakoru"},
+      {"key": "Space"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_space_fixed", "marked": "肩がこる", "layout": true}, "label": "displayed"},
+      {"capture": "displayed"},
+      {"key": "Enter"},
+      {"check": {"text": "肩がこる", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_timing_space_timeout",
+    "description": "The normal deadline restores the initial conversion during Space with live conversion off. Enter commits the displayed text.",
+    "config": {"zenz": true, "live_conversion": false},
+    "zenz_response": {"target": "方がこる", "wait_for_cancel": true},
+    "steps": [
+      {"type": "katagakoru"},
+      {"key": "Space"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": false, "zenz_reason": "zenz_verify_space_timeout", "marked": "方がこる", "layout": true}, "label": "displayed"},
+      {"capture": "displayed"},
+      {"key": "Enter"},
+      {"check": {"text": "方がこる", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_timing_reconversion_reply",
+    "description": "An immediate score changes the text during reconversion. Enter commits the displayed text.",
+    "config": {"zenz": true, "live_conversion": true},
+    "zenz_response": {"target": "方がこる", "prefer": "肩"},
+    "steps": [
+      {"insert": "方がこる"},
+      {"select": 4},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_space_fixed", "marked": "肩がこる", "layout": true}, "label": "displayed"},
+      {"capture": "displayed"},
+      {"key": "Enter"},
+      {"check": {"text": "肩がこる", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_timing_reconversion_timeout",
+    "description": "The normal deadline restores the initial conversion during reconversion. Enter commits the displayed text.",
+    "config": {"zenz": true, "live_conversion": true},
+    "zenz_response": {"target": "方がこる", "wait_for_cancel": true},
+    "steps": [
+      {"insert": "方がこる"},
+      {"select": 4},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": false, "zenz_reason": "zenz_verify_space_timeout", "marked": "方がこる", "layout": true}, "label": "displayed"},
+      {"capture": "displayed"},
+      {"key": "Enter"},
+      {"check": {"text": "方がこる", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
     "name": "zenz_verify_fixes_live_text",
     "description": "Zenz checks Mozc's live conversion and fixes it along Mozc's own paths: 方がこる becomes 肩がこる in the live text; Space opens the candidates of the fix with the fix chosen and Mozc's word next, as on any text; the next Space picks Mozc's word, and Enter commits it. Zenz keeps no turn-down of it; Mozc learns the word as from any pick, and Zenz leaves a word the user chose, so the next 方がこる stays. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],
@@ -1105,6 +1197,24 @@
     ]
   },
   {
+    "name": "short_reading_prediction",
+    "description": "A frequent completion competes with a short conversion. Space alone still converts the typed reading.",
+    "variants": {
+      "live_off": {"live_conversion": false, "suggest": true},
+      "live_on": {"live_conversion": true, "suggest": true},
+      "manual_off": {"live_conversion": false, "suggest": false},
+      "manual_on": {"live_conversion": true, "suggest": false}
+    },
+    "steps": [
+      {"type": "yoro"}, {"wait": 1}, {"key": "Tab"},
+      {"check": {"marked": "よろしく", "focused": "よろしく"}, "label": "Tab chooses a common completion"},
+      {"capture": "prediction"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "yoro"}, {"key": "Space"},
+      {"check": {"marked": "丁"}, "label": "ordinary conversion retains the name"}
+    ]
+  },
+  {
     "name": "space_on_prediction_chosen",
     "description": "Space on a prediction chosen with Tab goes to the next prediction, as ↓ and Tab. Live conversion off and on.",
     "config": {"suggest": true, "live_conversion": false},
@@ -1120,7 +1230,8 @@
       {"key": "Space"},
       {"wait": 1},
       {"capture": "space_live_off"},
-      {"check": {"marked": "丁", "list": true}, "label": "live off: Space, the next prediction"},
+      {"check": {"focused_index": 1, "list": true}, "label": "live off, Space selects the second row"},
+      {"check": {"focused": "よろしく"}, "label": "the completion follows the learned phrase"},
       {"key": "Escape", "repeat": 3},
       {"config": {"live_conversion": true}},
       {"type": "yoro"},
@@ -1130,7 +1241,8 @@
       {"key": "Space"},
       {"wait": 1},
       {"capture": "space_live_on"},
-      {"check": {"marked": "丁", "list": true}, "label": "live on: Space, the next prediction"},
+      {"check": {"focused_index": 1, "list": true}, "label": "live on, Space selects the second row"},
+      {"check": {"focused": "よろしく"}, "label": "the completion follows the learned phrase"},
       {"key": "Escape", "repeat": 3}
     ]
   },
@@ -1751,6 +1863,37 @@
       {"key": "Up"},
       {"check": {"focused": ""}, "label": "↑ again"},
       {"key": "Escape", "repeat": 4}
+    ]
+  },
+  {
+    "name": "tab_after_kind_switch",
+    "description": "Tab predicts the same reading before and after switching to katakana.",
+    "config": {"live_conversion": false},
+    "variants": {
+      "history_only": {"history_suggest": true, "dictionary_suggest": false, "realtime_conversion": false},
+      "suggest_off": {"suggest": false},
+      "suggest_on": {"suggest": true}
+    },
+    "steps": [
+      {"type": "taberu"},
+      {"key": "Tab"},
+      {"check": {"marked": "食べる", "focused": "食べる", "list": true}, "label": "plain"},
+      {"key": "Escape", "repeat": 4},
+      {"type": "taberu"},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"marked": "タベル", "focused": ""}, "label": "kana twice"},
+      {"key": "Tab"},
+      {"check": {"marked": "食べる", "focused": "食べる", "list": true}, "label": "prediction after kana twice"},
+      {"capture": "tab_after_kana_twice"},
+      {"key": "Escape", "repeat": 4},
+      {"type": "taberu"},
+      {"key": "Ctrl+k"},
+      {"check": {"marked": "タベル", "focused": ""}, "label": "Ctrl+K"},
+      {"key": "Tab"},
+      {"check": {"marked": "食べる", "focused": "食べる", "list": true}, "label": "prediction after Ctrl+K"},
+      {"key": "Enter"},
+      {"check": {"text": "食べる", "marked": ""}, "label": "committed"}
     ]
   },
   {

@@ -185,6 +185,9 @@ class ClientInterface {
   // This method will never change the internal state.
   virtual bool PingServer() const = 0;
 
+  // Limit a startup probe to the time left for the entire launch.
+  virtual bool PingServerUntil(absl::Time deadline) const = 0;
+
   // This method is similar to PingServer(), but the internal
   // state may change. In almost all cases, you don't need to
   // call this method.

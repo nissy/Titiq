@@ -38,6 +38,7 @@
 #include "base/coordinates.h"
 #include "base/mac/mac_util.h"
 #include "protocol/commands.pb.h"
+#include "renderer/mac/PanelOrder.h"
 #include "renderer/mac/RendererBaseWindow.h"
 #include "renderer/renderer_style_handler.h"
 
@@ -69,13 +70,13 @@ void RendererBaseWindow::InitPanel(bool make_key) {
   ResetView();
   [window_ setContentView:view_];
   [window_ setDisplaysWhenScreenProfileChanges:YES];
-  if (make_key) [window_ makeKeyAndOrderFront:nil];
+  if (make_key) PanelOrder::Show(window_, nil, /*make_key=*/true);
   [window_ setFloatingPanel:YES];
   [window_ setWorksWhenModal:YES];
   [window_ setBackgroundColor:NSColor.whiteColor];
   [window_ setReleasedWhenClosed:NO];
   [window_ setLevel:window_level_];
-  [window_ orderOut:window_];
+  PanelOrder::Hide(window_, window_);
 }
 
 RendererBaseWindow::~RendererBaseWindow() {
@@ -100,7 +101,7 @@ Size RendererBaseWindow::GetWindowSize() const {
 void RendererBaseWindow::Hide() {
   shadow_window_.Hide();
   if (window_) {
-    [window_ orderOut:window_];
+    PanelOrder::Hide(window_, window_);
   }
 }
 
@@ -108,7 +109,7 @@ void RendererBaseWindow::Show() {
   if (!window_) {
     InitWindow();
   }
-  [window_ orderFront:window_];
+  PanelOrder::Show(window_, window_);
   UpdateShadowWindow();
 }
 
@@ -116,7 +117,7 @@ bool RendererBaseWindow::IsVisible() {
   if (!window_) {
     return false;
   }
-  return ([window_ isVisible] == YES);
+  return PanelOrder::IsShown(window_);
 }
 
 void RendererBaseWindow::ResetView() {

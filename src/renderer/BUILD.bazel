@@ -540,6 +540,7 @@ mozc_objc_library(
         "mac/CorrectionWindow.h",
         "mac/InfolistView.h",
         "mac/InfolistWindow.h",
+        "mac/PanelOrder.h",
         "mac/RendererBaseWindow.h",
         "mac/RendererShadowWindow.h",
         "mac/RubyWindow.h",
