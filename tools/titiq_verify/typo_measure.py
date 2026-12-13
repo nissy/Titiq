@@ -33,6 +33,9 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from session_output import parse_outputs  # noqa: E402
+
 T = '\t'
 ROOT = Path(__file__).resolve().parents[2]
 CORPORA = {
@@ -158,27 +161,6 @@ def phrases(corpora, count, seed):
   return found[:count]
 
 
-def parse(raw):
-  pre = re.search(r'^preedit \{\n(.*?)^\}', raw, re.M | re.S)
-  keys, fixed = [], False
-  for seg in re.findall(r'^  Segment \{\n(.*?)^  \}', pre[1], re.M | re.S) if pre else []:
-    key = re.search(r'^    key: "([^"]*)"', seg, re.M)
-    value = re.search(r'^    value: "([^"]*)"', seg, re.M)
-    keys.append((key or value)[1] if (key or value) else '')
-    fixed |= 'reading_correction_type: TYPING_CORRECTION' in seg
-  # Only the suggestion window: the conversion candidates (all_candidate_words)
-  # are shown after Space, where a guess has always been listed.
-  window = re.search(r'^candidate_window \{\n(.*?)^\}', raw, re.M | re.S)
-  offered = re.findall(r'description: "<打ち間違え: ([^>"]*)>"', window[1]) if window else []
-  return {'reading': ''.join(keys), 'fixed': fixed, 'offered': offered}
-
-
-def decode(text):
-  return re.sub(r'((?:\\[0-7]{3})+)',
-                lambda m: bytes(int(o, 8) for o in m[1].split('\\')[1:]).decode('utf-8', 'replace'),
-                text)
-
-
 def run_batch(batch, binary, work):
   """Types each (romaji) in a fresh context and returns parsed outputs."""
   lines = [f'SET_CONFIG{T}{k}{T}{v}' for k, v in CONFIG] + [f'SEND_KEY{T}ON']
@@ -190,15 +172,14 @@ def run_batch(batch, binary, work):
   profile = Path(tempfile.mkdtemp(prefix='profile-', dir=work))
   try:
     p = subprocess.run([str(binary), '--test', '--dictionary=oss', f'--profile={profile}',
-                        f'--input={tsv}'], capture_output=True, text=True, timeout=3600)
+                        f'--input={tsv}'], capture_output=True, timeout=3600)
   finally:
     shutil.rmtree(profile, ignore_errors=True)
-  parts = re.split(r'goo\.gle/[a-z]+[ \t]*\n', p.stdout)[1:]
-  if p.returncode or len(parts) != len(batch):
-    (work / 'output.txt').write_text(p.stdout + p.stderr)
-    sys.exit(f'session_handler_main failed (exit {p.returncode}, {len(parts)} of '
-             f'{len(batch)} outputs); see {work}/output.txt')
-  return [parse(decode(part)) for part in parts]
+  try:
+    return parse_outputs(p, len(batch))
+  except ValueError as error:
+    (work / 'output.txt').write_bytes(p.stdout + p.stderr)
+    sys.exit(f'{error} (see {work}/output.txt)')
 
 
 def upper95(k, n):

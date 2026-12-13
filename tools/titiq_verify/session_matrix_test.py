@@ -11,36 +11,75 @@ import unittest
 from pathlib import Path
 
 CHECKER = Path(__file__).with_name('session_matrix.py')
+TYPOS = CHECKER.with_name('typo_measure.py')
+TYPED = '''preedit {
+  Segment {
+    value: "あ"
+  }
+}'''
+ESCAPED = r'''preedit {
+  Segment {
+    value: "日\"\\本"
+    value_length: 4
+    key: "\343\201\202\"\\い"
+    corrected_reading: "う\\え"
+    reading_correction_type: TYPING_CORRECTION
+  }
+}
+result {
+  value: "前[ PASSED ]\"\\後"
+  tokens {
+    value: "前"
+  }
+}
+candidate_window {
+  focused_index: 9
+  Candidate {
+    index: 9
+    value: "候\"\\補"
+    annotation {
+      description: "<打ち間違え: あ\"\\い>"
+    }
+  }
+  Candidate {
+    index: 10
+    value: "\\343\t\nPASS extra"
+  }
+}'''
 
 
 def scenario(name, **checks):
   return {'name': name, 'steps': [{'type': 'a'}, {'check': checks, 'label': 'typed'}]}
 
 
-class SessionMatrixTest(unittest.TestCase):
-
-  def run_cases(self, cases, expected):
-    tmp = tempfile.TemporaryDirectory()
-    self.addCleanup(tmp.cleanup)
-    root = Path(tmp.name)
-    # One response per SHOW_OUTPUT, just like session_handler_main --test.
-    binary = root / 'session'
-    binary.write_text("""#!/bin/sh
+def fake_session(root, response):
+  # One response per SHOW_OUTPUT, just like session_handler_main --test.
+  binary = root / 'session'
+  (root / 'response').write_bytes(response if isinstance(response, bytes) else response.encode())
+  binary.write_text("""#!/bin/sh
 for arg; do
   case $arg in --input=*) input=${arg#--input=} ;; esac
 done
 while read -r command; do
   if [ "$command" = SHOW_OUTPUT ]; then
-    echo 'goo.gle/debugstr'
-    echo 'preedit {
-  Segment {
-    value: "あ"
-  }
-}'
+    echo 'goo.gle/debugstr   '
+    cat "$(dirname "$0")/response"
+    echo
   fi
 done < "$input"
+echo '[ PASSED ] test.tsv'
 """)
-    binary.chmod(0o700)
+  binary.chmod(0o700)
+  return binary
+
+
+class SessionMatrixTest(unittest.TestCase):
+
+  def run_cases(self, cases, expected, response=TYPED):
+    tmp = tempfile.TemporaryDirectory()
+    self.addCleanup(tmp.cleanup)
+    root = Path(tmp.name)
+    binary = fake_session(root, response)
     file = root / 'cases.json'
     file.write_text(json.dumps(cases))
     out = root / 'results'
@@ -106,6 +145,64 @@ done < "$input"
     cases = [scenario('prefix', candidates_start=[]), scenario('rows', candidate_at={}),
              scenario('no_correction', correction=[])]
     self.run_cases(cases, {'prefix': 'FAIL', 'rows': 'FAIL', 'no_correction': 'PASS'})
+
+  def test_strings_are_decoded_once_before_comparing(self):
+    exact = scenario('exact', marked='日"\\本', reading='あ"\\い', committed='前[ PASSED ]"\\後',
+                     focused_index=9, focused='候"\\補', candidates_start=['候"\\補', '\\343\t\nPASS extra'],
+                     correction=['あ"\\い>う\\え:TYPING_CORRECTION'])
+    cases = [exact, scenario('absent', marked=''), scenario('cut', focused='候\\'),
+             scenario('mismatch', second_candidate='wrong')]
+    self.run_cases(cases, {'exact': 'PASS', 'absent': 'FAIL', 'cut': 'FAIL',
+                           'mismatch': 'FAIL'}, ESCAPED)
+    for empty in ('consumed: true', TYPED.replace('あ', '')):
+      self.run_cases([scenario('empty', marked='')], {'empty': 'PASS'}, empty)
+
+  def test_bad_output_cannot_pass_as_empty_composition(self):
+    for bad in ('', TYPED[:-1], TYPED.replace('  }', ' }'), TYPED.replace('value:', 'key:'),
+                TYPED.replace('あ"', 'あ'), TYPED.replace('あ', r'\q'),
+                TYPED.replace('あ', r'\400'), TYPED.replace('あ', r'\343'),
+                ESCAPED.replace('value_length: 4', 'value_length: 5'),
+                ESCAPED.replace('index: 9', 'index: invalid'), b'\xff'):
+      with self.subTest(bad=bad):
+        reports, summary, out = self.run_cases([scenario('bad', marked='')], {'bad': 'FAIL'}, bad)
+        reason = reports['bad']['reason']
+        self.assertIn('SHOW_OUTPUT', reason)
+        self.assertIn(reason, summary)
+        self.assertIn(reason, (out / 'bad' / 'result.log').read_text())
+
+  def test_checked_fields_cannot_change_shape_or_overwrite_a_value(self):
+    empty = scenario('empty', marked='')
+    for bad in ('preedit: "oops"', 'preedit {\n  Segment: oops\n}',
+                TYPED.replace('あ"', 'あ"\n    value: ""'),
+                'result {\n  value: "確定"\n}\nresult {\n  value: ""\n}',
+                'candidate_window {\n  Candidate: 1\n}'):
+      with self.subTest(bad=bad):
+        reports, _, _ = self.run_cases([empty], {'empty': 'FAIL'}, bad)
+        self.assertIn('SHOW_OUTPUT', reports['empty']['reason'])
+    # Newer or older binaries may print other repeated fields.
+    self.run_cases([empty], {'empty': 'PASS'},
+                   'consumed: true\nother {\n  value: 1\n  value: 2\n  Segment: 3\n}')
+
+  def test_typo_measure_uses_the_same_reader(self):
+    for valid in (True, False):
+      with self.subTest(valid=valid), tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        response = ESCAPED.replace(r'\"\\い"', 'いうえ"', 1) if valid else TYPED[:-1]
+        binary = fake_session(root, response)
+        corpus, out = root / 'corpus', root / 'results'
+        corpus.write_text('あいうえ\n')
+        proc = subprocess.run([sys.executable, '-I', str(TYPOS), f'--binary={binary}',
+                               f'--corpus={corpus}', f'--out={out}', '--jobs=1'],
+                              text=True, capture_output=True, timeout=15)
+        self.assertEqual(proc.returncode, 0 if valid else 1, proc.stderr)
+        if valid:
+          correct = json.loads((out / 'summary.json').read_text())['correct']
+          self.assertEqual(correct['offered'][0]['offered'], ['あ"\\い'])
+          self.assertEqual(len(correct['fixed']), 1)
+        else:
+          self.assertIn('SHOW_OUTPUT', proc.stderr)
+          self.assertTrue((out / 'batch0' / 'output.txt').exists())
+          self.assertFalse((out / 'summary.json').exists())
 
 
 if __name__ == '__main__':
