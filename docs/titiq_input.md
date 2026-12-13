@@ -137,6 +137,21 @@ See `KeyContextStopsReadingWhenProtectionOrFocusChanges`,
 `ReconvertDoesNotReadTextUnderSecureInput` in the
 [Mac controller tests](../src/mac/mozc_imk_input_controller_test.mm).
 
+### Editing across input fields on Mac
+
+The input client owns its marked text, original keys and conversion, in
+both live modes. A controller can outlive the client that began the edit.
+
+| Event | Effect on the edit | Regression tests |
+| --- | --- | --- |
+| Reactivate the same client | Keep the reading, original keys and candidates. Refresh the position. | `CandidateFocusReturnsAtTheNewPosition`, `NewClientCannotCommitThePreviousClientsComposition` |
+| Reuse the controller for B before A finishes | Detach A's edit without reading or committing in either field. A late deactivation cannot clear B. A commit requested in B before typing does nothing. | `NewClientCannotCommitThePreviousClientsComposition` |
+| Lose the connection during or after the switch | Discard the old replay and undo history before reconnecting. Restore only the input mode. B's first key starts a new reading. | `ChangingFieldsDiscardsThePreviousEditBeforeReplay` in [client_reconnect_test.cc](../src/session/client_reconnect_test.cc) |
+| The new client has a different live conversion or text deletion policy | Apply the new client's capabilities before its first key. A late activation cannot overwrite a newer policy. | `ActivationCannotOverwriteTheNextFieldsInputPolicy`, `FirstKeyWaitsForTheNewClientsCapabilities`, `ANewFieldsCapabilitiesApplyBeforeItsFirstKey` |
+| Leave temporary Latin input started with Shift | Keep it during the same edit, even after a reconnect. At a change of client, return to the selected input mode. | `FieldSwitchDoesNotKeepTemporaryAscii`, `ChangingFieldsEndsTemporaryAscii`, `ReconnectingWithinAnEditKeepsTemporaryAscii` |
+| Reactivate while waiting for a correction | Only resume the original correction for the same verified mark. Leave changes made by the app or a new edit alone. Never repeat a user action. | `CorrectionResumesOnlyForTheSameUnfinishedMark` |
+| Return to A after editing in B | Check any interrupted mark in A before editing. Finish it locally once if still present. If the app already finished it, keep its current caret and text. | `NewClientCannotCommitThePreviousClientsComposition`, `FailedReplayKeepsInterruptedMarksInTwoFields` |
+
 ### Candidate windows when switching input fields on Mac
 
 The input session that receives candidate clicks also owns the candidate,

@@ -676,7 +676,11 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // IMK can switch input sessions or deliver a newer output while the client
   // is answering a geometry query. Only the latest request may publish it.
   uint64_t candidateRevision_;
-  __weak id rendererClient_;
+  // The client owns both the composition and the candidates. IMK can
+  // reassign this controller before the old client finishes its mark.
+  __weak id inputClient_;
+  bool clientPolicyPending_;
+  std::optional<CompositionMode> modeAfterComposition_;
   std::optional<int> liveConversionAnchorLeft_;
   std::optional<KeyPress> pendingTap_;
   std::optional<UndoTarget> undoTarget_;
@@ -733,6 +737,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   if (!self) {
     return self;
   }
+  inputClient_ = inputClient;
   keyCodeMap_ = [[KeyCodeMap alloc] init];
   originalString_ = @"";
   composedString_ = [[NSMutableAttributedString alloc] init];
@@ -815,19 +820,55 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   [self discardInterruptedMark:nil];
   // A new client can activate before the old client's deactivation arrives.
   MozcImkInputController *previous = (MozcImkInputController *)gRendererReceiver.currentController;
-  if (previous != self || rendererClient_ != sender) [previous suspendRenderer];
-  if (rendererClient_ != sender) {
-    rendererCommand_.clear_output();
+  const bool changed = inputClient_ != sender;
+  if (previous != self || changed) {
+    [previous suspendRenderer];
+    if (gRendererReceiver.currentController) return;  // A newer activation won.
   }
-  rendererClient_ = sender;
+  if (changed) {
+    // Do not read or commit in the old application. It may have already
+    // finished the mark, or may leave it for us when it returns.
+    clientPolicyPending_ = true;
+    mode_ = modeAfterComposition_.value_or(mode_);
+    modeAfterComposition_.reset();
+    [self detachCompositionFrom:inputClient_ start:compositionStart_.value_or(NSNotFound)];
+    ++editRevision_;
+    pendingTap_.reset();
+    rendererCommand_.clear_output();
+    inputClient_ = sender;
+  }
   gRendererReceiver.currentController = self;
 
   [self advanceContextRevision];
+  const int32_t revision = contextRevision_;
+  const auto current = [&] {
+    return revision == contextRevision_ && gRendererReceiver.currentController == self &&
+           sender == [self client];
+  };
+  if (changed) {
+    [self resetConversionContext];
+    // IMK may still name the old client until super finishes activation.
+    if (revision != contextRevision_) return;
+  }
   if (!imkClientForTest_) {
     [super activateServer:sender];
-    [self setupClientBundle:sender];
-    [self handleConfig];
+    if (!current()) return;
   }
+  [self setupClientBundle:sender];
+  if (!current()) return;
+  // A second activation can arrive from inside bundleIdentifier. Only
+  // the surviving activation may let this client start reading text.
+  if (clientPolicyPending_ && mozcClient_) {
+    [self setupCapability];
+    if (!current()) return;
+  }
+  clientPolicyPending_ = false;
+  if (!imkClientForTest_) {
+    [self handleConfig];
+    if (!current()) return;
+  }
+  [self resumeCorrection:sender];
+  if (!current()) return;
   if (rendererCommand_.has_output() &&
       ShouldDisplayRendererForOutput(rendererCommand_.output(), showPreeditPanel_)) {
     [self scheduleCandidateUpdate];
@@ -835,7 +876,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   if (imkClientForTest_) return;
 
   std::string window_name, window_owner;
-  if (mozc::MacUtil::GetFrontmostWindowNameAndOwner(&window_name, &window_owner)) {
+  if (mozc::MacUtil::GetFrontmostWindowNameAndOwner(&window_name, &window_owner) && current()) {
     DLOG(INFO) << "frontmost window name: \"" << window_name << "\" " << "owner: \"" << window_owner
                << "\"";
     suppressSuggestion_ = mozc::MacUtil::IsSuppressSuggestionWindow(window_name, window_owner);
@@ -848,7 +889,14 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 - (void)suspendRenderer {
   [self advanceContextRevision];
   [self cancelCandidateUpdate];
-  [self cancelDelayedSessionCommand];
+  // Stop the timer, but keep a correction tied to this mark. A change of
+  // client or composition discards it. Never resume a delayed user action.
+  if ([self hasDelayedCorrection] && composedString_.length) {
+    [delayedSessionCommandTimer_ invalidate];
+    delayedSessionCommandTimer_ = nil;
+  } else {
+    [self cancelDelayedSessionCommand];
+  }
   // Keep the latest content for this input session, never its old position.
   rendererCommand_.set_visible(false);
   liveConversionAnchorLeft_.reset();
@@ -863,7 +911,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 
 - (void)deactivateServer:(id)sender {
-  if (rendererClient_ != sender) return;
+  if (inputClient_ != sender) return;
   if (gRendererReceiver.currentController == self) [self suspendRenderer];
   DLOG(INFO) << kProductNameInEnglish << " client (" << self << "): deactivated";
   DLOG(INFO) << "sender bundleID: " << clientBundle_;
@@ -899,12 +947,14 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 
 - (void)handleConfig {
   // Get the config and set client-side behaviors
+  const int32_t revision = contextRevision_;
   Config config;
   if (!mozcClient_->GetConfig(&config)) {
     LOG(ERROR) << "Cannot obtain the current config";
     return;
   }
 
+  if (revision != contextRevision_) return;
   InputMode input_mode = ASCII;
   if (config.preedit_method() == Config::KANA) {
     input_mode = KANA;
@@ -935,16 +985,14 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 
 - (void)setupClientBundle:(id)sender {
-  NSString *bundleIdentifier = [sender bundleIdentifier];
-  if (bundleIdentifier != nil && [bundleIdentifier length] > 0) {
-    clientBundle_.assign([bundleIdentifier UTF8String]);
-  }
+  const int32_t revision = contextRevision_;
+  std::string identifier = [[sender bundleIdentifier] UTF8String] ?: "";
+  if (sender == inputClient_ && revision == contextRevision_) clientBundle_ = std::move(identifier);
 }
 
 - (void)setupCapability {
   Capability capability;
-  // InputMethodKit creates one controller per client input session. Bind
-  // this policy at capability setup, before the client creates its session.
+  // Bind the conversion policy to the application that owns this edit.
   suppressLiveConversion_ = ShouldSuppressLiveConversion(clientBundle_);
   capability.set_suppress_live_conversion(suppressLiveConversion_);
 
@@ -979,12 +1027,18 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   return edit;
 }
 
+// A host can finish its own edit after deactivation. Only the active client
+// may initiate a key, read surrounding text or act on the shared renderer.
+- (BOOL)isInputClient:(id)sender {
+  return !clientPolicyPending_ && sender && sender == inputClient_ && sender == [self client];
+}
+
 - (BOOL)isActiveInput:(id)sender {
-  return sender && gRendererReceiver.currentController == self && rendererClient_ == sender;
+  return gRendererReceiver.currentController == self && [self isInputClient:sender];
 }
 
 - (BOOL)sameEdit:(const ActiveEdit &)edit client:(id)sender {
-  return edit.edit == editRevision_ && edit.revision == contextRevision_ && sender == [self client];
+  return edit.edit == editRevision_ && edit.revision == contextRevision_ && [self isInputClient:sender];
 }
 
 - (BOOL)ownsEdit:(const ActiveEdit &)edit client:(id)sender {
@@ -993,7 +1047,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 
 - (BOOL)ownsActiveEdit:(const ActiveEdit &)edit client:(id)sender {
-  return [self isActiveInput:sender] && [self ownsEdit:edit client:sender];
+  return gRendererReceiver.currentController == self && [self ownsEdit:edit client:sender];
 }
 
 // A nil client only releases records whose weak owner has gone away.
@@ -1018,6 +1072,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 
 - (BOOL)switchMode:(CompositionMode)new_mode client:(id)sender {
+  if (![self isInputClient:sender]) return NO;
   if ([self hasInterruptedMark:sender] && ![self finishInterruptedMark:sender]) return NO;
   if (mode_ == new_mode) return YES;
 
@@ -1032,6 +1087,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     // Only a successful OFF without a result can mean CancelAndIMEOff.
     const bool sent = mozcClient_->SendKey(keyEvent, &output);
     if (![self finishComposition:output useDisplayedText:!sent client:sender edit:edit]) return NO;
+    modeAfterComposition_.reset();
     mode_ = new_mode;
     return YES;
   }
@@ -1057,6 +1113,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   } else if (![self ownsEdit:edit client:sender]) {
     return NO;
   }
+  modeAfterComposition_.reset();
   mode_ = new_mode;
   return YES;
 }
@@ -1077,7 +1134,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 
 - (BOOL)canCheckDocumentInClient:(id)sender {
-  return sender != nil && sender == [self client] && CanSelectedRange(clientBundle_) &&
+  return [self isInputClient:sender] && CanSelectedRange(clientBundle_) &&
          ![self isSecureEventInputEnabledForContext];
 }
 
@@ -1194,7 +1251,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   const uint64_t edit = editRevision_;
   const int32_t context = contextRevision_;
   const auto current = [&] {
-    return sender == [self client] && composedString_.length == 0 &&
+    return [self isInputClient:sender] && composedString_.length == 0 &&
            edit == editRevision_ && context == contextRevision_ &&
            target.secure == [self isSecureEventInputEnabledForContext];
   };
@@ -1209,6 +1266,11 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     return;
   }
   undoTarget_.reset();
+  [self resetConversionContext];
+}
+
+- (void)resetConversionContext {
+  if (!mozcClient_) return;
   SessionCommand reset;
   reset.set_type(SessionCommand::RESET_CONTEXT);
   Output ignored;
@@ -1277,17 +1339,23 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   [self processOutput:&output client:sender replacing:selectedRange originalKeys:@""];
 }
 
-// Stop at the first change of protection. The application can keep its
-// mark, commit it itself, or move elsewhere before the next operation.
-- (void)interruptRecovery:(id)sender edit:(const ActiveEdit &)edit {
-  if (edit.edit != editRevision_ || !composedString_.length) return;
-  [self discardInterruptedMark:sender];
-  const NSUInteger start =
-      edit.secure ? edit.protectedMarkStart : compositionStart_.value_or(NSNotFound);
-  interruptedMarks_.push_back({sender, start, [composedString_.string copy]});
+// The server no longer owns this composition. Retain only what we need to
+// reconcile the application's mark before its next operation.
+- (void)detachCompositionFrom:(id)sender start:(NSUInteger)start {
+  if (sender && composedString_.length) {
+    [self discardInterruptedMark:sender];
+    interruptedMarks_.push_back({sender, start, [composedString_.string copy]});
+  }
   [self clearComposedString];
   [self cancelDelayedSessionCommand];
   [self resetWritingDirection];
+}
+
+- (void)interruptRecovery:(id)sender edit:(const ActiveEdit &)edit {
+  if (edit.edit != editRevision_ || !composedString_.length) return;
+  const NSUInteger start =
+      edit.secure ? edit.protectedMarkStart : compositionStart_.value_or(NSNotFound);
+  [self detachCompositionFrom:sender start:start];
   [self clearCandidates];
 }
 
@@ -1376,6 +1444,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 - (void)sendEditingCommand:(const SessionCommand &)command
                    context:(const mozc::commands::Context &)context
                     client:(id)sender {
+  if (![self isActiveInput:sender]) return;
   if ([self hasInterruptedMark:sender]) {
     [self finishInterruptedMark:sender];
     return;
@@ -1516,7 +1585,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
            client:(id)sender
         replacing:(NSRange)replacement
      originalKeys:(NSString *)keys {
-  if (sender != [self client]) return NO;
+  if (![self isInputClient:sender]) return NO;
   [self cancelCandidateUpdate];
   rendererCommand_.clear_output();
   const uint64_t revision = candidateRevision_;
@@ -1545,6 +1614,9 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 
   if (output->has_mode()) {
     CompositionMode new_mode = output->mode();
+    // Replacing a mark may reenter activation before the next mode reaches
+    // us. Keep the return mode for as long as the temporary mode itself.
+    modeAfterComposition_ = mozc::client::ModeAfterComposition(*output);
     // Do not allow HALF_ASCII with empty composition.  This should be
     // handled in the converter, but just in case.
     if (new_mode == mozc::commands::HALF_ASCII &&
@@ -1599,6 +1671,72 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   }
 }
 
+- (BOOL)hasDelayedCorrection {
+  return delayedSessionCommand_ &&
+         delayedSessionCommand_->type() == SessionCommand::APPLY_ZENZ_LIVE_CORRECTION;
+}
+
+- (void)resumeCorrection:(id)sender {
+  if (delayedSessionCommandTimer_ || ![self hasDelayedCorrection] ||
+      delayedSessionCommandClient_ != sender) return;
+  // Only this activation can send the suspended command, even if reading
+  // the mark below calls activateServer again.
+  auto command = std::move(delayedSessionCommand_);
+  delayedSessionCommandClient_ = nil;
+
+  // A check already issued by the server keeps its generation and deadline.
+  // Either the application or a nested edit can have changed the mark.
+  const ActiveEdit edit = [self activeEdit];
+  const NSRange range =
+      NSMakeRange(compositionStart_.value_or(NSNotFound), composedString_.length);
+  NSString *shown = [composedString_.string copy];
+  const auto ownsCheck = [&] {
+    // Activation changes the context, but only a new edit, client or
+    // command supersedes this check. Ownership survives a loss of focus.
+    return inputClient_ == sender && edit.edit == editRevision_ &&
+           composedString_.length && !delayedSessionCommand_;
+  };
+  const auto canRead = [&] {
+    return !edit.secure && ownsCheck() && [self isActiveInput:sender] &&
+           [self canCheckDocumentInClient:sender];
+  };
+  const auto matches = [&] {
+    if (!range.length || range.length >= NSNotFound - range.location || !canRead()) return false;
+    ActiveEdit observed = edit;
+    observed.selection = ReadClientRange(sender);
+    if (!canRead()) return false;
+    const auto actual = ResolveComposition(sender, observed, range.location, shown, canRead,
+                                           /*requireText=*/true);
+    if (![actual.text isEqualToString:shown] || !canRead()) return false;
+    const NSRange mark = ReadClientRange(sender, true);
+    if (!canRead() || mark.length != range.length) return false;
+    // TextEdit reports the end caret. ResolveComposition must have verified
+    // our original text there, not found the same spelling at a new location.
+    return mark.location == range.location ||
+           (mark.location == NSMaxRange(range) && NSEqualRanges(actual.replacement, range) &&
+            NSEqualRanges(observed.selection, NSMakeRange(mark.location, 0)));
+  };
+  const bool ready = matches();
+  Output output;
+  if (ready && mozcClient_->SendCommand(*command, &output) && matches()) {
+    [self processOutput:&output client:sender];
+    return;
+  }
+  if (!ownsCheck()) return;
+  if (!ready && gRendererReceiver.currentController != self) {
+    // Focus left before sending. Retry only this unsent check.
+    delayedSessionCommand_ = std::move(command);
+    delayedSessionCommandClient_ = sender;
+    return;
+  }
+  // Once sent, the server may have changed the composition. Reconcile the
+  // application's actual mark on its next input, even if focus left again.
+  [self detachCompositionFrom:sender start:range.location];
+  [self cancelCandidateUpdate];
+  rendererCommand_.clear_output();
+  [self resetConversionContext];
+}
+
 - (void)cancelDelayedSessionCommand {
   [delayedSessionCommandTimer_ invalidate];
   delayedSessionCommandTimer_ = nil;
@@ -1646,6 +1784,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 // https://developer.apple.com/documentation/inputmethodkit/imkserverinput?language=objc
 
 - (NSAttributedString *)originalString:(id)sender {
+  if (sender && ![self isInputClient:sender]) return nil;
   return [[NSAttributedString alloc] initWithString:originalString_];
 }
 
@@ -1663,6 +1802,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 
 - (void)clearComposedString {
+  if ([self hasDelayedCorrection]) [self cancelDelayedSessionCommand];
   originalString_ = @"";
   [composedString_ deleteCharactersInRange:NSMakeRange(0, composedString_.length)];
   compositionStart_.reset();
@@ -1779,7 +1919,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 
 - (void)commitComposition:(id)sender {
-  if (sender != [self client] || insertingEdit_ == editRevision_) return;
+  if (![self isInputClient:sender] || insertingEdit_ == editRevision_) return;
   // The application ends the input here when the user clicks elsewhere or the
   // focus moves: the cursor may leave what Titiq committed.
   [self advanceContextRevision];
@@ -1806,6 +1946,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 
 - (id)composedString:(id)sender {
+  if (sender && ![self isInputClient:sender]) return nil;
   return composedString_;
 }
 
@@ -1955,7 +2096,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   const auto *correction = mozc::renderer::mac::ActiveLiveCorrection(rendererCommand_.output());
   NSString *word = correction ? [NSString stringWithUTF8String:correction->value().c_str()] : nil;
   NSString *composing = [composedString_.string copy];
-  id client = rendererClient_;
+  id client = inputClient_;
   NSRect preeditRect = NSZeroRect;
 
   // Some applications throw an exception from
@@ -2225,6 +2366,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   if (event == nullptr || [event isEqual:[NSNull null]]) {
     return NO;
   }
+  // Before activation (or after focus left), the host still owns this key.
+  if (![self isActiveInput:sender]) return NO;
   if ([event type] == NSEventTypeCursorUpdate) {
     if (composedString_.length != 0) {
       [[self client] setMarkedText:composedString_
@@ -2330,7 +2473,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 
   // A field change or a newer edit supersedes the key. Protection in the
   // same field still permits the key, but never its surrounding text.
-  if (![self isActiveInput:sender] || sender != [self client]) return YES;
+  if (![self isActiveInput:sender]) return YES;
   ActiveEdit edit = [self activeEditForRecovery];
   // Recovery must compare with the original edit. The key, including its
   // retry, stays protected once protection has been observed.
