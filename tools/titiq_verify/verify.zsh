@@ -172,7 +172,9 @@ summary=$RUN/summary.txt
 zenz_runtime=
 readonly ASSETS=$SRC_DIR/mac/installer/zenz_runtime
 readonly MODEL=models/zenz-v3.2-small-Q5_K_M.gguf
-if [[ -x $BIN/zenz_scorer/titiq_zenz_scorer && -f $ASSETS/$MODEL ]]; then
+if [[ -f $ASSETS/$MODEL ]]; then
+  [[ -x $BIN/zenz_scorer/titiq_zenz_scorer ]] ||
+    die "model staged but checker scorer missing in $BIN; run without --no-build"
   zenz_runtime=$RUN/zenz_runtime
   mkdir -p $zenz_runtime/models
   cp $BIN/zenz_scorer/titiq_zenz_scorer $zenz_runtime/
@@ -202,6 +204,13 @@ if (( run_editor )); then
   print | tee -a $summary
 fi
 
+if [[ -z $only ]] && (( run_session && run_editor && !manual )); then
+  print "== Zenz scorer after interruption" | tee -a $summary
+  $python -I $HERE/scorer_lifecycle_test.py --editor=$EDITOR_BIN \
+    --scorer=$BIN/zenz_scorer/titiq_zenz_scorer \
+    2>&1 | tee -a $summary || rc=1
+fi
+
 # The Zenz scorer at rest, with the model loaded and no request: it should
 # hardly run. With Metal residency sets on (see zenz_scorer/main_mac.cc), a
 # thread of llama.cpp wakes every 5 ms, about 1,600 context switches in 10 s;
@@ -224,10 +233,21 @@ if [[ -n $zenz_runtime && -z $only ]] && (( run_session && run_editor && !manual
   trap 'stop_rest_scorer' EXIT
   trap 'stop_rest_scorer; exit 130' INT
   trap 'stop_rest_scorer; exit 143' TERM
+  previous_socket=$(stat -f '%d:%i' $rest_dir/scorer.sock 2>/dev/null || true)
+  ready=0
   TITIQ_VERIFY_ZENZ_SLOT=9 $zenz_runtime/titiq_zenz_scorer 2> $RUN/scorer_rest.log &
   rest_pid=$!
-  for _ in {1..300}; do [[ -S $rest_dir/scorer.sock ]] && break; sleep 0.1; done
-  if [[ ! -S $rest_dir/scorer.sock ]]; then
+  for _ in {1..300}; do
+    kill -0 $rest_pid 2>/dev/null || break
+    if [[ -S $rest_dir/scorer.sock ]] &&
+       current_socket=$(stat -f '%d:%i' $rest_dir/scorer.sock 2>/dev/null) &&
+       [[ $current_socket != $previous_socket ]]; then
+      ready=1
+      break
+    fi
+    sleep 0.1
+  done
+  if (( !ready )) || ! kill -0 $rest_pid 2>/dev/null; then
     print "FAIL zenz_scorer_rest: the scorer did not start (see $RUN/scorer_rest.log)" | tee -a $summary
     rc=1
   elif grep -q 'model load failed' $RUN/scorer_rest.log; then
