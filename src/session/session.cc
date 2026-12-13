@@ -71,6 +71,7 @@
 #include "session/ime_context.h"
 #include "session/key_event_transformer.h"
 #include "session/keymap.h"
+#include "session/live_conversion_presentation.h"
 #include "session/vertical_writing_key_transform.h"
 #include "session/zenz_client_context.h"
 #include "session/zenz_confidence_gate.h"
@@ -501,7 +502,7 @@ size_t GetLiveConversionMinKeyLength(const ImeContext& context) {
 }
 
 struct LiveConversionStart {
-  enum Status { kDisabled, kInapplicable, kSkipped, kBelowMinimum, kReady };
+  enum Status { kSkipped, kBelowMinimum, kReady };
   Status status;
   std::string key;
 };
@@ -509,17 +510,13 @@ struct LiveConversionStart {
 // Output also checks this while building the display to hold during conversion.
 // Leave the display and any pending correction untouched here.
 LiveConversionStart CheckLiveConversionStart(const ImeContext& context) {
-  if (!context.GetConfig().use_live_conversion()) {
-    return {LiveConversionStart::kDisabled, {}};
-  }
   const composer::Composer& composer = context.composer();
-  if (context.state() != ImeContext::COMPOSITION ||
+  if (!context.GetConfig().use_live_conversion() ||
+      context.state() != ImeContext::COMPOSITION ||
       composer.GetInputFieldType() == commands::Context::PASSWORD ||
       composer.GetInputMode() == transliteration::HALF_ASCII ||
-      composer.GetInputMode() == transliteration::FULL_ASCII) {
-    return {LiveConversionStart::kInapplicable, {}};
-  }
-  if (composer.GetCursor() != composer.GetLength()) {
+      composer.GetInputMode() == transliteration::FULL_ASCII ||
+      composer.GetCursor() != composer.GetLength()) {
     return {LiveConversionStart::kSkipped, {}};
   }
 
@@ -3895,18 +3892,33 @@ void Session::ClearLiveConversionState() {
   live_conversion_active_ = false;
 
   live_suggestion_ = {};
+  ClearLiveConversionText();
+  ClearZenzLiveCorrectionState();
+}
 
+void Session::ClearLiveConversionText() {
   live_conversion_key_.clear();
   live_conversion_preedit_.clear();
   live_conversion_value_.clear();
   live_conversion_preedit_output_.Clear();
   pending_live_conversion_presentation_.reset();
-  ClearZenzLiveCorrectionState();
 }
 
-void Session::CancelLiveConversionForEditing() {
-  RestoreHeldLiveConversionDisplay();
-  pending_live_conversion_presentation_.reset();
+void Session::PrepareReadingEdit(ReadingEdit edit) {
+  if (held_live_conversion_display_) {
+    // The converter has already advanced to a result that was never shown.
+    // Only the visible prefix can survive, including when it was empty.
+    ClearLiveConversionText();
+    pending_live_conversion_presentation_ =
+        std::move(held_live_conversion_display_->prefix);
+  } else if (edit == ReadingEdit::kDelete ||
+             context_->GetConfig().use_zenz_live_correction()) {
+    pending_live_conversion_presentation_ =
+        CaptureShownLiveConversionPresentationForEditing();
+  } else {
+    pending_live_conversion_presentation_ =
+        CapturePendingLiveConversionPresentationForContinuedInput();
+  }
   ClearZenzLiveCorrectionState();
 
   if (!live_conversion_active_) {
@@ -4044,50 +4056,43 @@ bool ShouldSuppressShiftedAsciiAutoSuggestion(
     const composer::Composer& composer);
 }  // namespace
 
-bool Session::MaybeStartLiveConversionWhileTyping(
-    commands::Command* command, PassiveSuggestionSnapshot* held_suggestion) {
-  const LiveConversionStart start = CheckLiveConversionStart(*context_);
-  if (start.status == LiveConversionStart::kSkipped ||
-      start.status == LiveConversionStart::kBelowMinimum) {
-    CancelPendingZenzLiveCorrection();
+void Session::OutputEditedReading(
+    commands::Command* command, ReadingEdit edit,
+    PassiveSuggestionSnapshot* held_suggestion) {
+  if (edit == ReadingEdit::kInsert) {
+    composition_holds_passive_suggestion_ = false;
   }
+  if (MaybeStartLiveConversion(command, edit, held_suggestion)) {
+    return;
+  }
+
+  // The client now sees the reading alone, even if it was shortened below
+  // the live minimum. Retyping must not resurrect a discarded spelling.
+  ClearLiveConversionText();
+  if (held_suggestion != nullptr) {
+    // Even an empty snapshot means the last list must stay as it was.
+    // Output refreshes the reading without requesting a new prediction.
+    composition_holds_passive_suggestion_ =
+        context_->converter().CheckState(EngineConverterInterface::SUGGESTION);
+    Output(command);
+  } else if (Suggest(command->input())) {
+    Output(command);
+  } else {
+    OutputComposition(command);
+  }
+}
+
+bool Session::MaybeStartLiveConversion(
+    commands::Command* command, ReadingEdit edit,
+    PassiveSuggestionSnapshot* held_suggestion) {
+  // PrepareReadingEdit already retired the old check, even if the new
+  // reading is below the minimum or the cursor is in the middle.
+  const LiveConversionStart start = CheckLiveConversionStart(*context_);
   if (start.status != LiveConversionStart::kReady) {
     return false;
   }
-  held_live_conversion_display_.reset();
   return StartLiveConversion(command, start.key, held_suggestion,
-                             /*deleting=*/false);
-}
-
-bool Session::MaybeStartLiveConversion(commands::Command* command,
-                                       bool deleting) {
-  const LiveConversionStart start = CheckLiveConversionStart(*context_);
-  if (start.status == LiveConversionStart::kDisabled) {
-    return false;
-  }
-  // Deletion already cancelled the check and saved the display before the cut.
-  held_live_conversion_display_.reset();
-  if (start.status != LiveConversionStart::kReady) {
-    return false;
-  }
-  return StartLiveConversion(command, start.key, /*held_suggestion=*/nullptr,
-                             deleting);
-}
-
-std::optional<Session::PendingLiveConversionPresentation>
-Session::TakeShownLiveConversionPresentationForEditing(
-    const bool without_zenz) {
-  if (held_live_conversion_display_.has_value() &&
-      held_live_conversion_display_->deleting) {
-    // The words shown before the kana: the next cut or the next letter goes
-    // on from them, not from the conversion nobody saw.
-    std::optional<PendingLiveConversionPresentation> shown =
-        held_live_conversion_display_->presentation;
-    RestoreHeldLiveConversionDisplay();
-    return shown;
-  }
-  RestoreHeldLiveConversionDisplay();
-  return CaptureShownLiveConversionPresentationForEditing(without_zenz);
+                             edit == ReadingEdit::kDelete);
 }
 
 void Session::ReleaseUncheckedLiveDisplay(const bool check) {
@@ -4097,7 +4102,6 @@ void Session::ReleaseUncheckedLiveDisplay(const bool check) {
   }
   LiveText shown = ShownLiveConversionText();
   auto held = std::exchange(held_live_conversion_display_, std::nullopt);
-  held->deleting = false;
   commands::Command scratch;
   if (check && MaybeScheduleZenzLiveCorrection(&scratch)) {
     // As after typing: the display stays while Zenz checks the new text.
@@ -4183,7 +4187,7 @@ bool Session::StartLiveConversion(
     commands::Command shown;
     PendingLiveConversionPresentation stable;
     const bool kept =
-        OutputPendingLiveConversion(&shown, deleting ? &stable : nullptr) &&
+        OutputPendingLiveConversion(&shown, &stable) &&
         shown.output().has_preedit();
     if (!kept) {
       shown.Clear();
@@ -4196,23 +4200,8 @@ bool Session::StartLiveConversion(
     if (shown.output().has_preedit()) {
       held.emplace();
       held->preedit = shown.output().preedit();
-      held->deleting = deleting;
-      if (!deleting) {
-        // A cancelled check restores the display from before this key.
-        held->presentation = pending_live_conversion_presentation_;
-        held->key = live_conversion_key_;
-        held->raw_preedit = live_conversion_preedit_;
-        held->value = live_conversion_value_;
-        held->preedit_output = live_conversion_preedit_output_;
-      } else if (kept && !stable.key.empty() && !stable.raw_preedit.empty() &&
-                 !stable.value.empty() &&
-                 stable.preedit_output.segment_size() > 0) {
-        // After deletion only the surviving prefix can be reused.
-        held->key = stable.key;
-        held->raw_preedit = stable.raw_preedit;
-        held->value = stable.value;
-        held->preedit_output = stable.preedit_output;
-        held->presentation = std::move(stable);
+      if (stable.view().IsComplete()) {
+        held->prefix = std::move(stable);
       }
     }
   }
@@ -4227,7 +4216,7 @@ bool Session::StartLiveConversion(
       return true;
     }
 
-    pending_live_conversion_presentation_.reset();
+    ClearLiveConversionText();
     OutputComposition(command);
     return true;
   }
@@ -4270,260 +4259,48 @@ bool Session::StartLiveConversion(
   return true;
 }
 
-void Session::RestoreHeldLiveConversionDisplay() {
-  if (!held_live_conversion_display_.has_value()) {
-    return;
-  }
-  HeldLiveConversionDisplay held = std::move(*held_live_conversion_display_);
-  held_live_conversion_display_.reset();
-  pending_live_conversion_presentation_ = std::move(held.presentation);
-  live_conversion_key_ = std::move(held.key);
-  live_conversion_preedit_ = std::move(held.raw_preedit);
-  live_conversion_value_ = std::move(held.value);
-  live_conversion_preedit_output_ = std::move(held.preedit_output);
+live_conversion::ConversionView Session::LiveConversionBaseline() const {
+  return {live_conversion_key_, live_conversion_preedit_, live_conversion_value_,
+          live_conversion_preedit_output_};
 }
 
 bool Session::OutputPendingLiveConversion(
     commands::Command* command,
     PendingLiveConversionPresentation* stable_presentation) const {
-  const PendingLiveConversionPresentation* presentation =
-      pending_live_conversion_presentation_.has_value()
-          ? &*pending_live_conversion_presentation_
-          : nullptr;
-  if (stable_presentation != nullptr) {
-    *stable_presentation = PendingLiveConversionPresentation();
-  }
-
-  const std::string current_key = context_->composer().GetQueryForConversion();
+  using Action = live_conversion::PendingPrefix::Action;
+  const std::string key = context_->composer().GetQueryForConversion();
   const std::string raw_preedit = context_->composer().GetStringForPreedit();
-
-  const std::string* stable_key = &live_conversion_key_;
-  const std::string* stable_raw_preedit = &live_conversion_preedit_;
-  const std::string* stable_value = &live_conversion_value_;
-  const commands::Preedit* stable_preedit_output =
-      &live_conversion_preedit_output_;
-  const std::vector<StablePresentationSpan>* stable_spans = nullptr;
-  bool selected_visible_presentation = false;
-
-  // A visible Zenz presentation is synthetic and may later cease to be a
-  // textual prefix when the trailing romaji chunk is rewritten in place.  Do
-  // not ask the *new* Mozc segmentation to rediscover the old display
-  // boundary.  First reuse the leading key/value spans that were already
-  // proven by the Mozc result that existed when the visible presentation was
-  // captured.  Each span is indivisible: a character-level common prefix is
-  // never treated as a reading/value correspondence.
-  std::optional<PendingLiveConversionPresentation>
-      safe_common_prefix_presentation;
-
-  if (presentation != nullptr) {
-    if (StartsWithString(current_key, presentation->key) &&
-        StartsWithString(raw_preedit, presentation->raw_preedit)) {
-      stable_key = &presentation->key;
-      stable_raw_preedit = &presentation->raw_preedit;
-      stable_value = &presentation->value;
-      stable_preedit_output = &presentation->preedit_output;
-      stable_spans = &presentation->stable_spans;
-      selected_visible_presentation = true;
-    } else if (!presentation->stable_spans.empty()) {
-      PendingLiveConversionPresentation prefix;
-      std::string prefix_key;
-      std::string prefix_raw_preedit;
-      std::string prefix_value;
-
-      for (const StablePresentationSpan& span : presentation->stable_spans) {
-        const std::string next_key = absl::StrCat(prefix_key, span.key);
-        const std::string next_raw_preedit =
-            absl::StrCat(prefix_raw_preedit, span.raw_preedit);
-        const std::string next_value = absl::StrCat(prefix_value, span.value);
-
-        if (!StartsWithString(presentation->key, next_key) ||
-            !StartsWithString(presentation->raw_preedit, next_raw_preedit) ||
-            !StartsWithString(presentation->value, next_value) ||
-            !StartsWithString(current_key, next_key) ||
-            !StartsWithString(raw_preedit, next_raw_preedit)) {
-          break;
-        }
-
-        prefix_key = next_key;
-        prefix_raw_preedit = next_raw_preedit;
-        prefix_value = next_value;
-        prefix.key = prefix_key;
-        prefix.raw_preedit = prefix_raw_preedit;
-        prefix.value = prefix_value;
-        *prefix.preedit_output.add_segment() = span.preedit_segment;
-        prefix.stable_spans.push_back(span);
-      }
-
-      if (!prefix.key.empty() && !prefix.raw_preedit.empty() &&
-          !prefix.value.empty() && prefix.preedit_output.segment_size() > 0) {
-        prefix.preedit_output.set_cursor(Util::CharsLen(prefix.value));
-        safe_common_prefix_presentation = std::move(prefix);
-
-        stable_key = &safe_common_prefix_presentation->key;
-        stable_raw_preedit =
-            &safe_common_prefix_presentation->raw_preedit;
-        stable_value = &safe_common_prefix_presentation->value;
-        stable_preedit_output =
-            &safe_common_prefix_presentation->preedit_output;
-        stable_spans = &safe_common_prefix_presentation->stable_spans;
-        selected_visible_presentation = true;
-      }
-    }
-
-    // Older presentations do not necessarily have stable spans yet.  Keep the
-    // post-Convert outer-segment salvage as a conservative fallback, but only
-    // when no previously proven span survived.  This fallback never splits a
-    // converter segment and therefore cannot invent a key/value boundary.
-    if (!selected_visible_presentation && !presentation->value.empty() &&
-        !live_conversion_key_.empty() && !live_conversion_preedit_.empty() &&
-        live_conversion_preedit_output_.segment_size() > 0) {
-      PendingLiveConversionPresentation prefix;
-      std::string prefix_value;
-      std::string prefix_raw_preedit;
-      size_t prefix_key_chars = 0;
-
-      const size_t live_key_chars = Util::CharsLen(live_conversion_key_);
-      for (int i = 0; i < live_conversion_preedit_output_.segment_size(); ++i) {
-        const commands::Preedit::Segment& segment =
-            live_conversion_preedit_output_.segment(i);
-        if (!segment.has_key() || segment.key().empty() ||
-            segment.value().empty()) {
-          break;
-        }
-
-        const std::string next_value =
-            absl::StrCat(prefix_value, segment.value());
-        if (!StartsWithString(presentation->value, next_value)) {
-          break;
-        }
-
-        const std::string next_raw_preedit =
-            absl::StrCat(prefix_raw_preedit, segment.key());
-        const size_t segment_key_chars = Util::CharsLen(segment.key());
-        const size_t next_key_chars = prefix_key_chars + segment_key_chars;
-        if (next_key_chars > live_key_chars) {
-          break;
-        }
-
-        const std::string next_key = std::string(
-            Util::Utf8SubString(live_conversion_key_, 0, next_key_chars));
-
-        if (!StartsWithString(live_conversion_preedit_, next_raw_preedit) ||
-            !StartsWithString(presentation->key, next_key) ||
-            !StartsWithString(presentation->raw_preedit, next_raw_preedit) ||
-            !StartsWithString(current_key, next_key) ||
-            !StartsWithString(raw_preedit, next_raw_preedit)) {
-          break;
-        }
-
-        StablePresentationSpan span;
-        span.key = std::string(Util::Utf8SubString(
-            live_conversion_key_, prefix_key_chars, segment_key_chars));
-        span.raw_preedit = segment.key();
-        span.value = segment.value();
-        span.preedit_segment = segment;
-
-        prefix.key = next_key;
-        prefix.raw_preedit = next_raw_preedit;
-        prefix.value = next_value;
-        *prefix.preedit_output.add_segment() = segment;
-        prefix.stable_spans.push_back(std::move(span));
-
-        prefix_value = next_value;
-        prefix_raw_preedit = next_raw_preedit;
-        prefix_key_chars = next_key_chars;
-      }
-
-      if (!prefix.key.empty() && !prefix.raw_preedit.empty() &&
-          !prefix.value.empty() && prefix.preedit_output.segment_size() > 0) {
-        prefix.preedit_output.set_cursor(Util::CharsLen(prefix.value));
-        safe_common_prefix_presentation = std::move(prefix);
-
-        stable_key = &safe_common_prefix_presentation->key;
-        stable_raw_preedit =
-            &safe_common_prefix_presentation->raw_preedit;
-        stable_value = &safe_common_prefix_presentation->value;
-        stable_preedit_output =
-            &safe_common_prefix_presentation->preedit_output;
-        stable_spans = &safe_common_prefix_presentation->stable_spans;
-        selected_visible_presentation = true;
-      }
-    }
-  }
-
-  const bool has_stable_live_conversion =
-      !stable_key->empty() && !stable_raw_preedit->empty() &&
-      !stable_value->empty() && stable_preedit_output->segment_size() > 0;
-
-  // First composition after starting IME has no stable converted prefix yet.
-  // In that case, the raw composition is shown.
-  if (!has_stable_live_conversion) {
-    OutputComposition(command);
-
-    if (command->output().has_preedit()) {
-      RestorePreeditSegmentKeysForSymbolStyle(
-          raw_preedit, command->mutable_output()->mutable_preedit());
-    }
-
-    commands::Output* output = command->mutable_output();
-    output->clear_candidate_window();
-    output->set_live_conversion(true);
-    output->set_live_conversion_pending(true);
-    return true;
-  }
-
-  // If stable-prefix composition cannot be built safely, do not fall back to
-  // raw hiragana. The caller should immediately run live conversion instead.
-  if (!StartsWithString(current_key, *stable_key) ||
-      !StartsWithString(raw_preedit, *stable_raw_preedit)) {
+  auto prefix = live_conversion::ResolvePendingPrefix(
+      key, raw_preedit, LiveConversionBaseline(),
+      pending_live_conversion_presentation_, stable_presentation);
+  if (prefix.action == Action::kReconvert) {
+    // Let the caller convert immediately without flashing raw hiragana.
     return false;
   }
 
-  const std::string suffix_key = current_key.substr(stable_key->size());
-  const std::string suffix_value =
-      raw_preedit.substr(stable_raw_preedit->size());
-
   OutputComposition(command);
-
   commands::Output* output = command->mutable_output();
   output->clear_candidate_window();
   output->set_live_conversion(true);
   output->set_live_conversion_pending(true);
 
-  commands::Preedit* preedit = output->mutable_preedit();
-  preedit->Clear();
-
-  // Reuse the exact segment structure and annotations from the presentation
-  // that proved this prefix. This avoids flickering between UNDERLINE and
-  // HIGHLIGHT display attributes.
-  for (int i = 0; i < stable_preedit_output->segment_size(); ++i) {
-    *preedit->add_segment() = stable_preedit_output->segment(i);
-  }
-
-  if (!suffix_value.empty()) {
-    AddPreeditSegmentWithPendingRomanTail(
-        suffix_key.empty() ? suffix_value : suffix_key, suffix_value,
-        context_->composer().GetPendingRomanDisplayLength(), preedit);
-  }
-
-  RestorePreeditSegmentKeysForSymbolStyle(raw_preedit, preedit);
-
-  preedit->set_cursor(Util::CharsLen(*stable_value) +
-                      Util::CharsLen(suffix_value));
-
-  if (stable_presentation != nullptr) {
-    stable_presentation->key = *stable_key;
-    stable_presentation->raw_preedit = *stable_raw_preedit;
-    stable_presentation->value = *stable_value;
-    stable_presentation->preedit_output = *stable_preedit_output;
-    if (stable_spans != nullptr) {
-      stable_presentation->stable_spans = *stable_spans;
-    } else {
-      stable_presentation->stable_spans =
-          BuildStablePresentationSpans(*stable_value);
+  if (prefix.action == Action::kExtend) {
+    const auto suffix_key = absl::string_view(key).substr(prefix.key_bytes);
+    const auto suffix = absl::string_view(raw_preedit).substr(prefix.raw_bytes);
+    commands::Preedit* preedit = output->mutable_preedit();
+    *preedit = std::move(prefix.preedit);
+    if (!suffix.empty()) {
+      const size_t cursor = preedit->cursor() + Util::CharsLen(suffix);
+      AddPreeditSegmentWithPendingRomanTail(
+          suffix_key.empty() ? suffix : suffix_key, suffix,
+          context_->composer().GetPendingRomanDisplayLength(), preedit);
+      preedit->set_cursor(cursor);
     }
   }
-
+  if (output->has_preedit()) {
+    RestorePreeditSegmentKeysForSymbolStyle(raw_preedit,
+                                           output->mutable_preedit());
+  }
   return true;
 }
 
@@ -4536,202 +4313,46 @@ std::vector<Session::StablePresentationSpan>
 Session::MergeStablePresentationSpans(
     absl::string_view visible_value,
     const std::vector<StablePresentationSpan>& previous_spans) const {
-  std::vector<StablePresentationSpan> spans;
-  if (visible_value.empty() || live_conversion_key_.empty() ||
-      live_conversion_preedit_.empty() ||
-      live_conversion_preedit_output_.segment_size() == 0) {
-    return spans;
-  }
-
-  std::string prefix_key;
-  std::string prefix_raw_preedit;
-  std::string prefix_value;
-  size_t prefix_key_chars = 0;
-
-  // Keep the longest leading sequence of previously proven spans that still
-  // matches both the current reading and the newly visible Zenz value.  The
-  // spans are indivisible: if a span changes anywhere, discard that span and
-  // everything after it instead of taking a character-level common prefix.
-  for (const StablePresentationSpan& span : previous_spans) {
-    if (span.key.empty() || span.raw_preedit.empty() || span.value.empty() ||
-        !span.preedit_segment.has_key() ||
-        span.preedit_segment.key() != span.raw_preedit ||
-        span.preedit_segment.value() != span.value) {
-      break;
-    }
-
-    const std::string next_key = absl::StrCat(prefix_key, span.key);
-    const std::string next_raw_preedit =
-        absl::StrCat(prefix_raw_preedit, span.raw_preedit);
-    const std::string next_value = absl::StrCat(prefix_value, span.value);
-    if (!StartsWithString(live_conversion_key_, next_key) ||
-        !StartsWithString(live_conversion_preedit_, next_raw_preedit) ||
-        !StartsWithString(visible_value, next_value)) {
-      break;
-    }
-
-    spans.push_back(span);
-    prefix_key = next_key;
-    prefix_raw_preedit = next_raw_preedit;
-    prefix_value = next_value;
-    prefix_key_chars += Util::CharsLen(span.key);
-  }
-
-  // The latest Mozc result may be more coarsely segmented than the retained
-  // spans.  It must never coarsen or replace a still-valid old span.  New Mozc
-  // segments are therefore used only to extend the proven prefix when one of
-  // their boundaries lands exactly at the end of the retained prefix.
-  int extension_begin = 0;
-  if (!spans.empty()) {
-    std::string mozc_raw_preedit;
-    size_t mozc_key_chars = 0;
-    bool found_exact_boundary = false;
-
-    for (int i = 0; i < live_conversion_preedit_output_.segment_size(); ++i) {
-      const commands::Preedit::Segment& segment =
-          live_conversion_preedit_output_.segment(i);
-      if (!segment.has_key() || segment.key().empty()) {
-        return spans;
-      }
-
-      mozc_raw_preedit.append(segment.key());
-      mozc_key_chars += Util::CharsLen(segment.key());
-      if (mozc_key_chars > prefix_key_chars ||
-          mozc_raw_preedit.size() > prefix_raw_preedit.size()) {
-        return spans;
-      }
-
-      if (mozc_key_chars == prefix_key_chars &&
-          mozc_raw_preedit == prefix_raw_preedit) {
-        const std::string mozc_key = std::string(
-            Util::Utf8SubString(live_conversion_key_, 0, mozc_key_chars));
-        if (mozc_key != prefix_key) {
-          return spans;
-        }
-        extension_begin = i + 1;
-        found_exact_boundary = true;
-        break;
-      }
-    }
-
-    if (!found_exact_boundary) {
-      return spans;
-    }
-  }
-
-  const size_t live_key_chars = Util::CharsLen(live_conversion_key_);
-  for (int i = extension_begin;
-       i < live_conversion_preedit_output_.segment_size(); ++i) {
-    const commands::Preedit::Segment& segment =
-        live_conversion_preedit_output_.segment(i);
-    if (!segment.has_key() || segment.key().empty() ||
-        segment.value().empty()) {
-      break;
-    }
-
-    const size_t segment_key_chars = Util::CharsLen(segment.key());
-    const size_t next_key_chars = prefix_key_chars + segment_key_chars;
-    const std::string next_raw_preedit =
-        absl::StrCat(prefix_raw_preedit, segment.key());
-    const std::string next_value =
-        absl::StrCat(prefix_value, segment.value());
-    if (next_key_chars > live_key_chars ||
-        !StartsWithString(live_conversion_preedit_, next_raw_preedit) ||
-        !StartsWithString(visible_value, next_value)) {
-      break;
-    }
-
-    const std::string next_key = std::string(
-        Util::Utf8SubString(live_conversion_key_, 0, next_key_chars));
-    if (!StartsWithString(live_conversion_key_, next_key)) {
-      break;
-    }
-
-    StablePresentationSpan span;
-    span.key = std::string(Util::Utf8SubString(
-        live_conversion_key_, prefix_key_chars, segment_key_chars));
-    span.raw_preedit = segment.key();
-    span.value = segment.value();
-    span.preedit_segment = segment;
-    spans.push_back(std::move(span));
-
-    prefix_key = next_key;
-    prefix_raw_preedit = next_raw_preedit;
-    prefix_value = next_value;
-    prefix_key_chars = next_key_chars;
-  }
-
-  return spans;
+  return live_conversion::MergeStableSpans(LiveConversionBaseline(),
+                                           visible_value, previous_spans);
 }
 
 std::optional<Session::PendingLiveConversionPresentation>
 Session::CapturePendingLiveConversionPresentationForContinuedInput() const {
-  PendingLiveConversionPresentation presentation;
+  const std::string key = context_->composer().GetQueryForConversion();
+  const std::string raw_preedit = context_->composer().GetStringForPreedit();
 
-  // GetQueryForPrediction() trims trailing alphabet characters.  If it differs
-  // from the conversion query, the tail is still a transient romaji fragment
-  // such as the "s" in "さすがでs".  Do not promote that transient display to
-  // a new stable basis: the next key may rewrite it in place ("s" + "u" ->
-  // "す").
-  const std::string current_key = context_->composer().GetQueryForConversion();
-  const std::string current_raw_preedit =
-      context_->composer().GetStringForPreedit();
-  const bool has_transient_trailing_alphabet =
-      context_->composer().GetQueryForPrediction() != current_key;
-
-  if (has_transient_trailing_alphabet &&
-      pending_live_conversion_presentation_.has_value()) {
-    const PendingLiveConversionPresentation& stable =
-        *pending_live_conversion_presentation_;
-    if (StartsWithString(current_key, stable.key) &&
-        StartsWithString(current_raw_preedit, stable.raw_preedit)) {
-      return stable;
-    }
+  // Prediction trims a trailing romaji fragment. Don't promote it to a new
+  // stable display: e.g. "s" will be rewritten in place by "u" to "す".
+  const auto& pending = pending_live_conversion_presentation_;
+  if (pending && context_->composer().GetQueryForPrediction() != key &&
+      pending->view().MatchesReading(key, raw_preedit)) {
+    return pending;
   }
 
   if (HasVisibleZenzLiveCorrection()) {
-    presentation.key = context_->composer().GetQueryForConversion();
-    presentation.raw_preedit = context_->composer().GetStringForPreedit();
-    presentation.value = zenz_live_value_;
-    presentation.preedit_output = zenz_live_preedit_output_;
-    presentation.stable_spans = MergeStablePresentationSpans(
-        presentation.value, zenz_live_stable_spans_);
-    if (!presentation.key.empty() && !presentation.raw_preedit.empty() &&
-        !presentation.value.empty() &&
-        presentation.preedit_output.segment_size() > 0) {
-      return presentation;
+    const live_conversion::ConversionView shown{
+        key, raw_preedit, zenz_live_value_, zenz_live_preedit_output_};
+    if (shown.IsComplete()) {
+      return PendingLiveConversionPresentation{
+          key, raw_preedit, zenz_live_value_, zenz_live_preedit_output_,
+          MergeStablePresentationSpans(zenz_live_value_,
+                                       zenz_live_stable_spans_)};
     }
   }
-
-  if (pending_live_conversion_presentation_.has_value()) {
-    return pending_live_conversion_presentation_;
-  }
-
-  return std::nullopt;
+  return pending;
 }
 
 std::optional<Session::PendingLiveConversionPresentation>
-Session::CaptureShownLiveConversionPresentationForEditing(
-    const bool without_zenz) const {
-  if (!without_zenz && !context_->GetConfig().use_zenz_live_correction()) {
-    return std::nullopt;
-  }
-  // Mozc's own text is shown (live conversion ran, Zenz changed nothing
-  // shown): its segments are the words to keep. An earlier presentation kept
-  // for pending romaji is not what is on the screen then.
+Session::CaptureShownLiveConversionPresentationForEditing() const {
+  // When the ordinary live result is on screen its boundaries take priority
+  // over a presentation retained for an earlier pending romaji fragment.
   if (!live_conversion_active_ || HasVisibleZenzLiveCorrection() ||
       live_conversion_key_.empty() || live_conversion_value_.empty() ||
       live_conversion_preedit_output_.segment_size() == 0) {
     return CapturePendingLiveConversionPresentationForContinuedInput();
   }
-  std::optional<PendingLiveConversionPresentation> shown;
-  shown.emplace();
-  shown->key = live_conversion_key_;
-  shown->raw_preedit = live_conversion_preedit_;
-  shown->value = live_conversion_value_;
-  shown->preedit_output = live_conversion_preedit_output_;
-  shown->stable_spans = BuildStablePresentationSpans(live_conversion_value_);
-  return shown;
+  return live_conversion::CaptureConversion(LiveConversionBaseline());
 }
 
 bool Session::OutputShownLiveConversion(commands::Command* command) {
@@ -6180,18 +5801,11 @@ std::vector<Session::StablePresentationSpan> Session::StablePresentationSpansOf(
   std::vector<StablePresentationSpan> spans;
   const std::string current_key = context_->composer().GetQueryForConversion();
   const std::string raw_preedit = context_->composer().GetStringForPreedit();
-  std::string key, shown;
+  live_conversion::RemainingText rest{current_key, raw_preedit, value};
   for (const engine::ZenzSegment& segment : segments) {
-    if (segment.key.empty() || segment.value.empty()) {
-      break;
-    }
     // The reading as typed: only where it is the segment's reading itself
     // (not a corrected reading, nor romaji not yet made kana).
-    const std::string next_key = absl::StrCat(key, segment.key);
-    const std::string next_value = absl::StrCat(shown, segment.value);
-    if (!StartsWithString(current_key, next_key) ||
-        !StartsWithString(raw_preedit, next_key) ||
-        !StartsWithString(value, next_value)) {
+    if (!rest.Consume(segment.key, segment.key, segment.value)) {
       break;
     }
     StablePresentationSpan span;
@@ -6203,8 +5817,6 @@ std::vector<Session::StablePresentationSpan> Session::StablePresentationSpansOf(
     span.preedit_segment.set_value_length(Util::CharsLen(segment.value));
     span.preedit_segment.set_annotation(commands::Preedit::Segment::HIGHLIGHT);
     spans.push_back(std::move(span));
-    key = next_key;
-    shown = next_value;
   }
   return spans;
 }
@@ -6629,21 +6241,23 @@ void Session::RefreshClientContextAfterCommitForNextInput(
   }
 }
 
-namespace {
-
-// A virtual keyboard uses the key code for its own input table. On a
-// physical keyboard, normalize Caps Lock for ASDFGHJKL shortcuts (b/5655743).
-std::optional<char> CandidateShortcut(const commands::Request& request,
-                                      const commands::KeyEvent& key) {
-  if (request.special_romanji_table() != commands::Request::DEFAULT_TABLE) {
-    return std::nullopt;
+bool Session::TryCandidateShortcut(commands::Command* command) {
+  // A virtual keyboard uses the key code for its own input table. On a
+  // physical keyboard, normalize Caps Lock for ASDFGHJKL (b/5655743).
+  if (context_->GetRequest().special_romanji_table() !=
+      commands::Request::DEFAULT_TABLE) {
+    return false;
   }
   commands::KeyEvent normalized;
-  KeyEventUtil::NormalizeModifiers(key, &normalized);
-  return static_cast<char>(normalized.key_code());
+  KeyEventUtil::NormalizeModifiers(command->input().key(), &normalized);
+  if (!context_->mutable_converter()->CandidateMoveToShortcut(
+          static_cast<char>(normalized.key_code()))) {
+    return false;
+  }
+  ClearPendingRerankedPreeditCommitAfterConvertCancel();
+  Output(command);
+  return true;
 }
-
-}  // namespace
 
 void Session::ResumeConversionForTyping() {
   TakeConversionAsLiveText();
@@ -6656,6 +6270,18 @@ void Session::ResumeConversionForTyping() {
   }
 }
 
+void Session::InsertKeyAndClearUndo(const commands::KeyEvent& key) {
+  context_->mutable_composer()->InsertCharacterKeyEvent(key);
+  ClearUndoContext();
+}
+
+bool Session::InsertAndCommitDirectly(commands::Command* command) {
+  ClearPendingRerankedPreeditCommitAfterConvertCancel();
+  InsertKeyAndClearUndo(command->input().key());
+  CommitCompositionDirectly(command);
+  return true;
+}
+
 bool Session::InsertCharacter(commands::Command* command) {
   if (!command->input().has_key()) {
     LOG(ERROR) << "No key event: " << command->input();
@@ -6664,39 +6290,18 @@ bool Session::InsertCharacter(commands::Command* command) {
 
   const commands::KeyEvent& key = command->input().key();
 
-  // A pending direct-commit learning entry is finalized only when the next real
-  // text input starts. If the next key is Backspace/Escape, it is discarded.
+  // Dispatch has chosen insertion, even if a custom keymap used Backspace.
   HandlePendingDirectCommitLearningForKeyEvent(key);
 
   if (key.input_style() == commands::KeyEvent::DIRECT_INPUT &&
       context_->state() == ImeContext::PRECOMPOSITION) {
-    // If the key event represents a half width ascii character (ie.
-    // key_code is equal to key_string), that key event is not
-    // consumed and done echo back.
-    // We must not call |EchoBackAndClearUndoContext| for a half-width space
-    // here because it should be done in Session::TestSendKey or
-    // Session::InsertSpaceHalfWidth. Note that the |key| comes from
-    // Session::InsertSpaceHalfWidth and Session::InsertSpaceFullWidth is
-    // different from the original key event.
-    // For example, when the client sends a key command like
-    //   {key.special_key(): HENKAN, key.modifier_keys(): [SHIFT]},
-    // Session::InsertSpaceHalfWidth replaces it with
-    //   {key.key_string(): " ", key.key_code(): ' '}
-    // when you assign [Shift+HENKAN] to [InsertSpaceHalfWidth].
-    // So |key.key_code() == ' '| does not always mean that the original key is
-    // a space key w/o any modifier.
-    // This is why we cannot call |EchoBackAndClearUndoContext| when
-    // |key.key_code() == ' '|. This issue was found in b/5872031.
+    // Echo plain ASCII. A space can come from a remapped key such as
+    // Shift+Henkan, so InsertSpaceHalfWidth handles its echo (b/5872031).
     if (key.key_string().size() == 1 && key.key_code() == key.key_string()[0] &&
         key.key_code() != ' ') {
       return EchoBackAndClearUndoContext(command);
     }
-
-    ClearPendingRerankedPreeditCommitAfterConvertCancel();
-    context_->mutable_composer()->InsertCharacterKeyEvent(key);
-    CommitCompositionDirectly(command);
-    ClearUndoContext();  // UndoContext must be invalidated.
-    return true;
+    return InsertAndCommitDirectly(command);
   }
 
   command->mutable_output()->set_consumed(true);
@@ -6704,11 +6309,7 @@ bool Session::InsertCharacter(commands::Command* command) {
   if (!live_conversion_active_ && context_->state() == ImeContext::CONVERSION) {
     // Only an explicit list takes shortcuts. If the row is absent, the
     // same key is ordinary input, including when live editing can resume.
-    const auto shortcut = CandidateShortcut(context_->GetRequest(), key);
-    if (shortcut &&
-        context_->mutable_converter()->CandidateMoveToShortcut(*shortcut)) {
-      ClearPendingRerankedPreeditCommitAfterConvertCancel();
-      Output(command);
+    if (TryCandidateShortcut(command)) {
       return true;
     }
     if (CanContinueConversion(command->input())) {
@@ -6721,10 +6322,8 @@ bool Session::InsertCharacter(commands::Command* command) {
           context_->GetConfig(), context_->composer(), key)) {
     ClearPendingRerankedPreeditCommitAfterConvertCancel();
     Commit(command);
-
     RefreshClientContextAfterCommitForNextInput(*command);
-    context_->mutable_composer()->InsertCharacterKeyEvent(key);
-    ClearUndoContext();
+    InsertKeyAndClearUndo(key);
     SetSessionState(ImeContext::COMPOSITION, context_.get());
     OutputComposition(command);
     return true;
@@ -6734,109 +6333,53 @@ bool Session::InsertCharacter(commands::Command* command) {
     return true;
   }
 
+  return InsertReadingCharacter(command);
+}
+
+bool Session::InsertReadingCharacter(commands::Command* command) {
+  const commands::KeyEvent& key = command->input().key();
+  auto held_suggestion = SuggestionsToHoldForKey(key);
   const bool was_live_conversion = live_conversion_active_;
+  PrepareReadingEdit(ReadingEdit::kInsert);
 
-  std::optional<PassiveSuggestionSnapshot> held_suggestion;
-  if (ShouldHoldSuggestionsForKey(key)) {
-    held_suggestion = CaptureVisiblePassiveSuggestionSnapshot();
-  }
-
-  // If the current conversion was started by live conversion, ordinary
-  // character input should continue editing the composition. Preserve the
-  // exact presentation the user saw before canceling the temporary converter
-  // state. This is especially important after an adopted Zenz result: pending
-  // romaji such as a trailing consonant must extend the Zenz surface, not the
-  // hidden Mozc baseline.
-  // A check still running: its text was never shown, the held display was.
-  // With Zenz, the words shown stay while the new reading is checked, also
-  // when what was shown ended in romaji not yet made kana (今日h + a shows
-  // 今日 + は, not きょうは), as for Backspace.  After Backspace, the display
-  // held for it is what was shown.
-  std::optional<PendingLiveConversionPresentation> continued_presentation;
-  if (held_live_conversion_display_.has_value() &&
-      held_live_conversion_display_->deleting) {
-    continued_presentation =
-        TakeShownLiveConversionPresentationForEditing(/*without_zenz=*/true);
-  } else {
-    RestoreHeldLiveConversionDisplay();
-    continued_presentation =
-        context_->GetConfig().use_zenz_live_correction()
-            ? CaptureShownLiveConversionPresentationForEditing()
-            : CapturePendingLiveConversionPresentationForContinuedInput();
-  }
-  CancelLiveConversionForEditing();
-  if (continued_presentation.has_value()) {
-    pending_live_conversion_presentation_ =
-        std::move(*continued_presentation);
-  }
-
-  const std::string composition = context_->composer().GetQueryForConversion();
-  bool should_commit = (context_->state() == ImeContext::CONVERSION);
-
-  if (context_->GetRequest().space_on_alphanumeric() ==
-          commands::Request::SPACE_OR_CONVERT_COMMITTING_COMPOSITION &&
-      context_->state() == ImeContext::COMPOSITION &&
-      // TODO(komatsu): Support FullWidthSpace
-      composition.ends_with(' ')) {
-    should_commit = true;
-  }
-
-  bool committed_conversion_before_insert = false;
-
-  if (should_commit) {
+  // A conversion still active here could not resume editing. An ASCII
+  // composition can also request a commit at the space between words.
+  const bool commit_before_insert =
+      context_->state() == ImeContext::CONVERSION ||
+      (context_->state() == ImeContext::COMPOSITION &&
+       context_->GetRequest().space_on_alphanumeric() ==
+           commands::Request::SPACE_OR_CONVERT_COMMITTING_COMPOSITION &&
+       context_->composer().GetQueryForConversion().ends_with(' '));
+  if (commit_before_insert) {
     CommitNotTriggeringZeroQuerySuggest(command);
-    committed_conversion_before_insert = true;
-
-    // Apply the same left-context freshness rule to every conversion commit
-    // that begins a new composition on this keypress.
     RefreshClientContextAfterCommitForNextInput(*command);
-
     if (key.input_style() == commands::KeyEvent::DIRECT_INPUT) {
-      // Do ClearUndoContext() because it is a direct input.
-      ClearPendingRerankedPreeditCommitAfterConvertCancel();
-      ClearUndoContext();
-      context_->mutable_composer()->InsertCharacterKeyEvent(key);
-      CommitCompositionDirectly(command);
-      return true;
+      return InsertAndCommitDirectly(command);
     }
   }
 
-  const composer::Composer composer_before_insert = context_->composer();
-  context_->mutable_composer()->InsertCharacterKeyEvent(key);
-  ClearUndoContext();
+  // Only punctuation outside live conversion can learn the original reading.
+  std::optional<composer::Composer> before_punctuation;
+  if (!was_live_conversion && context_->GetConfig().use_direct_commit()) {
+    before_punctuation.emplace(context_->composer());
+  }
+  InsertKeyAndClearUndo(key);
 
   if (!was_live_conversion && context_->composer().GetLength() == 1) {
-    // A new composition must not reuse the stable prefix from a previous
-    // live conversion.
-    live_conversion_key_.clear();
-    live_conversion_preedit_.clear();
-    live_conversion_value_.clear();
-    live_conversion_preedit_output_.Clear();
-    ClearZenzLiveCorrectionState();
+    // A new composition cannot reuse a previous conversion's stable prefix.
+    ClearLiveConversionText();
   }
 
-  if (!was_live_conversion &&
+  if (before_punctuation &&
       CanDirectCommitAfterPunctuation(key, context_->composer())) {
-    const auto [direct_commit_key, direct_commit_value] =
-        GetDirectCommitStringsWithDirectCommitSuffixFallback(
-            composer_before_insert, key);
-
-    if (CommitPendingRerankedPreeditAfterConvertCancelForDirectCommit(
-            composer_before_insert, command->input().context(),
-            "convert_cancel_direct_commit_punctuation")) {
-      ClearLiveConversionState();
-    } else if (committed_conversion_before_insert) {
-      SetPendingDirectCommitLearningFromCommittedResult(
-          *command, "normal_conversion_direct_commit_punctuation");
-    }
-
-    CommitStringDirectly(direct_commit_key, direct_commit_value, command);
+    CommitReadingWithPunctuation(*before_punctuation, commit_before_insert,
+                                 command);
     return true;
   }
 
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
-  if (context_->mutable_composer()->ShouldCommit()) {
+  if (context_->composer().ShouldCommit()) {
     CommitCompositionDirectly(command);
     return true;
   }
@@ -6847,32 +6390,11 @@ bool Session::InsertCharacter(commands::Command* command) {
 
   SetSessionState(ImeContext::COMPOSITION, context_.get());
   if (CanStartAutoConversion(key)) {
-    CancelPendingZenzLiveCorrection();
     return Convert(command);
   }
 
-  composition_holds_passive_suggestion_ = false;
-
-  if (MaybeStartLiveConversionWhileTyping(
-          command, held_suggestion ? &*held_suggestion : nullptr)) {
-    return true;
-  }
-
-  if (held_suggestion) {
-    // Keep the converter's existing suggestion state. Output() refreshes the
-    // preedit from the current Composer while avoiding StartPrediction().
-    composition_holds_passive_suggestion_ =
-        context_->converter().CheckState(EngineConverterInterface::SUGGESTION);
-    Output(command);
-    return true;
-  }
-
-  if (Suggest(command->input())) {
-    Output(command);
-    return true;
-  }
-
-  OutputComposition(command);
+  OutputEditedReading(command, ReadingEdit::kInsert,
+                      held_suggestion ? &*held_suggestion : nullptr);
   return true;
 }
 
@@ -7586,13 +7108,14 @@ bool Session::Suggest(const commands::Input& input) {
 // Decide before the edit discards the list. A physical romaji key can
 // extend a pending syllable without changing which words to suggest.
 // Special tables use key codes for their own keyboard commands.
-bool Session::ShouldHoldSuggestionsForKey(const commands::KeyEvent& key) const {
+std::optional<Session::PassiveSuggestionSnapshot>
+Session::SuggestionsToHoldForKey(const commands::KeyEvent& key) const {
   if ((context_->state() != ImeContext::COMPOSITION &&
        !live_conversion_active_) ||
       context_->GetRequest().special_romanji_table() !=
           commands::Request::DEFAULT_TABLE ||
       !IsPendingRomanSuggestionHoldKey(key)) {
-    return false;
+    return std::nullopt;
   }
 
   const composer::Composer& before = context_->composer();
@@ -7602,7 +7125,7 @@ bool Session::ShouldHoldSuggestionsForKey(const commands::KeyEvent& key) const {
   if (after.GetInputMode() == transliteration::HALF_ASCII ||
       after.GetInputMode() == transliteration::FULL_ASCII ||
       !ShouldHoldSuggestionForPendingRoman(after)) {
-    return false;
+    return std::nullopt;
   }
 
   // Refresh when the reading changes (e.g. am -> ams or a live trailing
@@ -7612,38 +7135,31 @@ bool Session::ShouldHoldSuggestionsForKey(const commands::KeyEvent& key) const {
       (context_->GetConfig().use_live_conversion() &&
        ResolveLoneTrailingN(after).has_value()) ||
       CandidateOnlyEnglishRule(*context_, after) != nullptr) {
-    return false;
+    return std::nullopt;
   }
 
-  // Never retain an obsolete raw spelling or its candidate ID.
+  // Check the raw spelling against the list currently shown. A stale raw
+  // spelling needs a new prediction, even while romaji is unfinished.
   const auto& live_window = live_suggestion_.candidate_window;
-  if (live_conversion_active_ &&
-      IsPassiveLiveSuggestionCandidateWindow(live_window)) {
-    return !HasStaleRawInputRescue(before, after, live_window);
-  }
+  const bool has_live_window =
+      live_conversion_active_ && IsPassiveLiveSuggestionCandidateWindow(live_window);
   commands::Output output;
-  context_->converter().FillOutput(before, &output);
-  return !output.has_candidate_window() ||
-         !HasStaleRawInputRescue(before, after, output.candidate_window());
-}
-
-Session::PassiveSuggestionSnapshot
-Session::CaptureVisiblePassiveSuggestionSnapshot() const {
-  if (live_conversion_active_) {
-    if (!live_suggestion_.Matches(*context_)) {
-      return {};
-    }
-    return {live_suggestion_.candidate_window,
-            std::make_unique<ImeContext>(*live_suggestion_.context)};
+  if (!has_live_window) {
+    context_->converter().FillOutput(before, &output);
+  }
+  const auto& window = has_live_window ? live_window : output.candidate_window();
+  if (HasStaleRawInputRescue(before, after, window)) {
+    return std::nullopt;
   }
 
-  commands::Output output;
-  context_->converter().FillOutput(context_->composer(), &output);
-  if (!output.has_candidate_window() ||
-      !IsPassiveLiveSuggestionCandidateWindow(output.candidate_window())) {
-    return {};
+  // A live list is usable only with its own matching conversion context.
+  if (!IsPassiveLiveSuggestionCandidateWindow(window) ||
+      (live_conversion_active_ && !live_suggestion_.Matches(*context_))) {
+    return PassiveSuggestionSnapshot{};
   }
-  return {output.candidate_window(), std::make_unique<ImeContext>(*context_)};
+  const auto& owner =
+      live_conversion_active_ ? live_suggestion_.context : context_;
+  return PassiveSuggestionSnapshot{window, std::make_unique<ImeContext>(*owner)};
 }
 
 bool Session::AttachPassiveSuggestionSnapshot(
@@ -8443,27 +7959,19 @@ bool Session::DeleteReadingCharacter(commands::Command* command,
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
   command->mutable_output()->set_consumed(true);
 
-  // Save the visible words before invalidating the old correction. The
-  // composer edits the reading, the converter keeps matching manual edits.
-  auto shown = TakeShownLiveConversionPresentationForEditing(
-      /*without_zenz=*/true);
-  CancelLiveConversionForEditing();
+  PrepareReadingEdit(ReadingEdit::kDelete);
   if (backward) {
     context_->mutable_composer()->Backspace();
   } else {
     context_->mutable_composer()->Delete();
   }
-  pending_live_conversion_presentation_ = std::move(shown);
   ClearUndoContext();
-  if (context_->mutable_composer()->Empty()) {
+  if (context_->composer().Empty()) {
+    ClearLiveConversionText();
     SetStateToPredompositionAndCancel(context_.get());
     Output(command);
-  } else if (MaybeStartLiveConversion(command, /*deleting=*/true)) {
-    return true;
-  } else if (Suggest(command->input())) {
-    Output(command);
   } else {
-    OutputComposition(command);
+    OutputEditedReading(command, ReadingEdit::kDelete);
   }
   return true;
 }
@@ -8984,34 +8492,32 @@ bool IsValidDirectCommitChar(const config::Config& config,
 
 }  // namespace
 
-std::pair<std::string, std::string>
-Session::GetDirectCommitStringsWithDirectCommitSuffixFallback(
-    const composer::Composer& composer_before_insert,
-    const commands::KeyEvent& key) const {
-  const std::string key_before_insert =
-      composer_before_insert.GetQueryForConversion();
-  const std::string value_before_insert =
-      composer_before_insert.GetStringForSubmission();
+void Session::CommitReadingWithPunctuation(const composer::Composer& before,
+                                            bool committed_before_insert,
+                                            commands::Command* command) {
+  std::string key = context_->composer().GetQueryForConversion();
+  std::string value = context_->composer().GetStringForSubmission();
 
-  std::string key_to_commit = context_->composer().GetQueryForConversion();
-  std::string value_to_commit = context_->composer().GetStringForSubmission();
-
-  const std::string suffix = DirectCommitFallbackSuffixFromKeyEvent(
-      context_->GetConfig(), key);
-
-  // Some test and client paths provide the direct-commit trigger as the key
-  // event itself while leaving the restored preedit unchanged in Composer.
-  // In that case, explicitly append the trigger suffix so that the visible
-  // commit remains `きょう。`, while the strong learning target remains the
-  // suffix-free `きょう` captured before insertion.
-  if (value_to_commit == value_before_insert) {
+  // Some clients send the punctuation without changing the restored reading.
+  // Include it in the result, but learn only the text before the keypress.
+  if (value == before.GetStringForSubmission()) {
+    const std::string suffix = DirectCommitFallbackSuffixFromKeyEvent(
+        context_->GetConfig(), command->input().key());
     if (!suffix.empty()) {
-      key_to_commit = absl::StrCat(key_before_insert, suffix);
-      value_to_commit = absl::StrCat(value_before_insert, suffix);
+      key = absl::StrCat(before.GetQueryForConversion(), suffix);
+      value.append(suffix);
     }
   }
 
-  return {key_to_commit, value_to_commit};
+  if (CommitPendingRerankedPreeditAfterConvertCancelForDirectCommit(
+          before, command->input().context(),
+          "convert_cancel_direct_commit_punctuation")) {
+    ClearLiveConversionState();
+  } else if (committed_before_insert) {
+    SetPendingDirectCommitLearningFromCommittedResult(
+        *command, "normal_conversion_direct_commit_punctuation");
+  }
+  CommitStringDirectly(key, value, command);
 }
 
 bool Session::CanStartAutoConversion(
