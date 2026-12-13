@@ -688,6 +688,21 @@ genrule(
     tags = ["manual"],
 )
 
+mozc_cc_library(
+    name = "live_editor_run",
+    hdrs = ["live_editor_run.h"],
+)
+
+mozc_cc_test(
+    name = "live_editor_run_test",
+    size = "small",
+    srcs = ["live_editor_run_test.cc"],
+    deps = [
+        ":live_editor_run",
+        "//testing:gunit_main",
+    ],
+)
+
 # LiveEditor: an editor window driven by the input controller, a real engine
 # and the real renderer in one process, for checking what is shown on screen.
 # Built and run by tools/titiq_verify/verify.zsh; needs
@@ -702,6 +717,7 @@ mozc_objc_library(
     ],
     tags = ["manual"],
     deps = [
+        ":live_editor_run",
         ":mozc_imk_input_controller",
         "//base:system_util",
         "//client",

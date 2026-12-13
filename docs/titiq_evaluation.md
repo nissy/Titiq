@@ -17,6 +17,12 @@ temporary profile. Both sides use the dictionary files generated in this tree
 (`src/data/dictionary_koyasi/generated`), copied in. The report is
 `tools/titiq_eval/out/<time>/report.txt`; `out/latest` points to the newest.
 
+The optional LiveEditor comparison uses each revision's own checker.
+Revisions from before [window isolation](https://github.com/nissy/Titiq/issues/64)
+can still order real windows. Use a disposable Mac VM for those comparisons.
+The comparison stops if either revision reports a window safety stop
+(exit code 4). Older revisions may only report an ordinary failure.
+
 ## What is measured
 
 | Suite | How | Items |

@@ -35,7 +35,7 @@ its own memory. `src/bazel-bin` is not changed.
 | :-- | :-- |
 | `--no-build` | Reuse the last build in the same output base. |
 | `--only=spelling,typo_learning` | Run only these scenarios. A base name includes all of its variants. Each checker gets the names its file has and is not run if it has none; a name that none of the files being run has is an error. |
-| `--jobs=4` | Run up to this many LiveEditor scenarios side by side (1 to 8, default 1). For long scenario files such as measurements. Each slot gets its own Zenz scorer. A scenario that fails side by side is run again alone before it counts as failed; its first try is kept as `<name>.first_try`. Results are printed as scenarios finish. |
+| `--jobs=4` | Run up to this many LiveEditor scenarios side by side (1 to 8, default 1). For long scenario files such as measurements. Each slot gets its own Zenz scorer. An ordinary failed check gets one retry alone. Its first result stays in `<name>.first_try`. Crashes, missing reports and window safety stops never qualify for retries. Results are printed as scenarios finish. |
 | `--session-only`, `--editor-only` | Run one of the two checkers. |
 | `--editor=<file.json>`, `--session=<file.json>` | Use another scenario file, for example one in `tools/titiq_verify/local/`. |
 
@@ -148,21 +148,25 @@ process only, so:
 
 The run keeps out of your way while you work on the Mac:
 
-- Its windows are put to the right of every display, where no screen shows
-  them and the pointer cannot go. Only the editor process is told that a
-  screen is there, so the candidate and ruby windows are placed as on a real
-  screen. Nothing of the Mac's display arrangement changes: no display is
-  added or removed, and your screens do not blink. A scenario fails if any
-  of its windows still lands on a display ("no window showed on the person's
-  screens"); its windows are then hidden at once and the scenario stops.
-- The editor never becomes the active app and none of its windows takes the
-  keyboard, so you can keep typing in other apps. A scenario fails if either
-  happens ("the editor never became the active app", "no window took the
-  keyboard").
+- The input controller and renderer use AppKit views and lay them out to
+  the right of all displays. The checker records window stacking and
+  visibility in memory. No window is ordered onto the desktop, even
+  briefly, and the Mac's screen arrangement stays unchanged.
+- The checker independently inspects the real window list and screen
+  positions, including any window that bypasses recorded ordering. If a
+  window appears, takes the keyboard or activates the app, the checker
+  hides its windows and fails the run. Running siblings stop and pending
+  scenarios are skipped. The offending result keeps its FAIL, including
+  when a known issue would otherwise match. Earlier failures awaiting a
+  retry stay failed. The run folder keeps a `.safety-stop` marker.
 
-Screenshots draw only the editor's own windows, wherever they are. The editor
-is never the key window, so they show it inactive: a grey title and no
-insertion point.
+Screenshots draw the editor's own views into a bitmap in stacking order.
+The editor is inactive, with a grey title and no insertion point. An
+automatic run checks requested visibility, placement, contents and pixels.
+To compare actual AppKit ordering, run the same binary and scenarios in a
+disposable VM via `tools/titiq_vm/run.zsh` with `TITIQ_VERIFY_VM_WINDOWS=1`
+in the guest script. The window safety checks also apply there. The first
+lines of each `result.log` identify detached or AppKit (VM) ordering.
 
 ### Typing into the LiveEditor by hand
 
