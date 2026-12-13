@@ -126,6 +126,30 @@ even if the previous key changed the script or moved a segment.
 | Undo interrupted on Mac | Preview the editable text without changing learning. Stop if the caret, text, input field or privacy setting changes during verification. | Keep the original learning if the app declines the replacement. Once the app accepts it, apply the undo preference once for that commit ID. | Mac `UndoChecksTheCaretAndPrivacyAfterReadingText`, `UndoRequiresTheApplicationToAcceptTheMark`, Session `UndoLearnsAccordingToTheAppliedReplacement`, `ZenzTurnDownsTakenBackUndoByUndo` |
 | Undo and edit | A directly submitted suggestion returns to the reading. Enter after selection restores the selected spelling. | Replace only the committed range. Invalidate earlier callbacks. | `UndoAfterHeldLiveSuggestionCommitRestoresComposition`, `KeepChoiceWhenTypingAfterUndo`, LiveEditor `undo_after_candidate_edit` |
 
+### Finishing a composition on Mac
+
+In both live modes, the app can start an edit or change fields while accepting
+a commit. Finish only the edit that requested it. Once the app takes its text,
+a second commit cannot consume the same mark. Do not clear a new mark, its
+candidate list or its input mode when the older call returns.
+
+| Request | Normal completion | During insertion of 日本 the client starts あ |
+| --- | --- | --- |
+| Enter | Commit the result once. A response may also start a new preedit. | Keep 日本あ with only あ marked. |
+| Application requests a commit | Commit the result once, or the displayed spelling if the result is unavailable. | Keep 日本あ and the new list. |
+| Switch to direct input | Commit the result or the displayed text on connection failure. A successful cancellation discards the mark. | Keep 日本あ and the mode of the new input. |
+
+The [Mac controller tests](../src/mac/mozc_imk_input_controller_test.mm)
+check these transitions through the next key and final commit in
+`CommitOnlyFinishesTheEditThatRequestedIt`. `OriginalKeysBelongOnlyToTheCurrentComposition`
+checks the original keystrokes after a commit, a combined commit and new
+preedit, and an interrupted reconnect. `OriginalKeysDoNotFollowFocusBeforeMarkingText`
+checks a change of field during insertion or a caret query. Keep the keys
+and the marked text together. Neither belongs to the new field.
+`WritingDirectionFollowsTheRemainingMark` checks that direct insertion ends
+the candidate list and clears the previous writing direction. A partial
+commit keeps the direction for the next arrow key on the remaining text.
+
 ### Reconnecting during input
 
 | Before disconnection | Recovery before handling the next key | Regression tests |

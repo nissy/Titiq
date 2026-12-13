@@ -1790,6 +1790,289 @@ TEST_F(MozcImkInputControllerTest, NewPreeditDuringCommitSurvivesTheOldResponse)
   }
 }
 
+TEST_F(MozcImkInputControllerTest, WritingDirectionFollowsTheRemainingMark) {
+  enum Route { kDirectText, kToolResult, kPartial };
+  controller_.mode = commands::HIRAGANA;
+  for (Route route : {kDirectText, kToolResult, kPartial}) {
+    SCOPED_TRACE(route);
+    SetDocument(@"", NSMakeRange(0, 0));
+    SetCandidatePosition(mock_client_, 50);
+    mock_client_.expectedAttributes = @{
+      @"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(50, 718)],
+      IMKTextOrientationName : @(NO),
+    };
+    auto reading = route == kPartial ? PreeditOutput("にほんご", 4) : PreeditOutput("にほん", 3);
+    *reading.mutable_candidate_window() = FocusedCandidate("日本").candidate_window();
+    [controller_ processOutput:&reading client:mock_client_];
+    RunCandidateUpdates();
+    ASSERT_TRUE(controller_.rendererCommand.application_info()
+                    .composition_target()
+                    .vertical_writing());
+
+    auto commit = route == kPartial ? PreeditOutput("ご", 1) : commands::Output();
+    commit.mutable_result()->set_type(commands::Result::STRING);
+    commit.mutable_result()->set_value("日本");
+    if (route == kPartial) {
+      *commit.mutable_candidate_window() = FocusedCandidate("語").candidate_window();
+      [controller_ processOutput:&commit client:mock_client_];
+      ASSERT_TRUE([mock_client_.document isEqualToString:@"日本ご"]);
+      ASSERT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(2, 1)));
+      // Send the next key before the renderer measures the new position.
+      commands::Context context;
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendKeyWithContext(HasSpecialKey(commands::KeyEvent::LEFT), _, NotNull()))
+          .WillOnce(DoAll(SaveArg<1>(&context), Return(true)));
+      SendKeyEvent(kVK_LeftArrow, controller_, mock_client_);
+      EXPECT_TRUE(context.vertical_writing());
+      continue;
+    }
+
+    if (route == kToolResult) {
+      [controller_ outputResult:commit];
+    } else {
+      [controller_ commitText:"日本" client:mock_client_];
+    }
+    RunCandidateUpdates();
+    EXPECT_TRUE([mock_client_.document isEqualToString:@"日本"]);
+    EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+    EXPECT_FALSE(controller_.rendererCommand.has_output());
+    EXPECT_FALSE(mock_renderer_->CalledCommand().visible());
+    EXPECT_FALSE(controller_.rendererCommand.application_info()
+                     .composition_target()
+                     .has_vertical_writing());
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, CommitOnlyFinishesTheEditThatRequestedIt) {
+  enum Route { kReturnKey, kSubmit, kUseDisplayedText, kSwitchToDirect };
+  SetCandidatePosition(mock_client_, 50);
+  const auto check = [&](Route route, bool live, bool type_more, void (^after_insert)() = nil) {
+    SCOPED_TRACE(route);
+    SCOPED_TRACE(live);
+    SCOPED_TRACE(type_more);
+    controller_.mode = commands::HIRAGANA;
+    controller_.useLiveConversionForTest = live;
+    SetDocument(@"", NSMakeRange(0, 0));
+    auto reading = route == kUseDisplayedText ? PreeditOutput("日本", 2) : PreeditOutput("にほん", 3);
+    reading.set_live_conversion(live);
+    *reading.mutable_candidate_window() = FocusedCandidate("日本").candidate_window();
+    [controller_ processOutput:&reading client:mock_client_];
+    RunCandidateUpdates();
+    ExpectCandidate(mock_renderer_, "日本", 50);
+
+    mock_client_.afterInsert = after_insert;
+    if (type_more) {
+      mock_client_.afterInsert = ^{
+        mock_client_.afterInsert = nil;
+        auto next = PreeditOutput("あ", 1);
+        next.set_live_conversion(live);
+        next.set_mode(commands::HIRAGANA);
+        *next.mutable_candidate_window() = FocusedCandidate("亜").candidate_window();
+        [controller_ processOutput:&next client:mock_client_];
+      };
+    }
+    const int before = [mock_client_ getCounter:"insertText:replacementRange:"];
+    commands::Output commit;
+    commit.set_consumed(true);
+    commit.mutable_result()->set_type(commands::Result::STRING);
+    commit.mutable_result()->set_value("日本");
+    if (route == kSubmit || route == kUseDisplayedText) {
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendCommandWithContext(Type(commands::SessionCommand::SUBMIT), _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(route == kSubmit ? commit : commands::Output()),
+                          Return(route == kSubmit)));
+      [controller_ commitComposition:mock_client_];
+    } else {
+      const auto key = route == kReturnKey ? commands::KeyEvent::ENTER : commands::KeyEvent::OFF;
+      EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(HasSpecialKey(key), _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(commit), Return(true)));
+      if (route == kReturnKey) {
+        EXPECT_TRUE(SendKeyEvent(kVK_Return, controller_, mock_client_));
+      } else {
+        [controller_ switchMode:commands::DIRECT client:mock_client_];
+      }
+    }
+    RunCandidateUpdates();
+    EXPECT_EQ([mock_client_ getCounter:"insertText:replacementRange:"], before + 1);
+    EXPECT_EQ(controller_.mode, route == kSwitchToDirect && !type_more ? commands::DIRECT
+                                                                     : commands::HIRAGANA);
+    if (type_more) {
+      EXPECT_TRUE([mock_client_.document isEqualToString:@"日本あ"]);
+      EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(2, 1)));
+      EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"あ"]);
+      ExpectCandidate(mock_renderer_, "亜", 50);
+      auto more = PreeditOutput("あい", 2);
+      more.set_live_conversion(live);
+      EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(more), Return(true)));
+      EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+      EXPECT_TRUE([mock_client_.document isEqualToString:@"日本あい"]);
+      EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(2, 2)));
+      commit.mutable_result()->set_value("あい");
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendKeyWithContext(HasSpecialKey(commands::KeyEvent::ENTER), _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(commit), Return(true)));
+      EXPECT_TRUE(SendKeyEvent(kVK_Return, controller_, mock_client_));
+      RunCandidateUpdates();
+      EXPECT_EQ([mock_client_ getCounter:"insertText:replacementRange:"], before + 2);
+    }
+    EXPECT_TRUE([mock_client_.document isEqualToString:(type_more ? @"日本あい" : @"日本")]);
+    EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+    EXPECT_EQ([[controller_ composedString:nil] length], 0);
+    EXPECT_FALSE(mock_renderer_->CalledCommand().visible());
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+  };
+  for (Route route : {kReturnKey, kSubmit, kUseDisplayedText, kSwitchToDirect}) {
+    for (bool live : {false, true}) {
+      for (bool type_more : {false, true}) check(route, live, type_more);
+    }
+  }
+
+  // A nested commit must neither send another SUBMIT nor insert the text twice.
+  for (Route route : {kSubmit, kSwitchToDirect}) {
+    check(route, false, false, ^{
+      mock_client_.afterInsert = nil;
+      [controller_ commitComposition:mock_client_];
+    });
+  }
+
+  // Focus can move before the first new character arrives in the other field.
+  MockClient *other = [[MockClient alloc] init];
+  other.document = @"別の欄";
+  other.expectedRange = NSMakeRange(1, 0);
+  other.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+  check(kReturnKey, true, false, ^{
+    mock_client_.afterInsert = nil;
+    controller_.imkClientForTest = other;
+    [controller_ activateServer:other];
+  });
+  EXPECT_EQ(controller_.imkClientForTest, other);
+  EXPECT_TRUE([other.document isEqualToString:@"別の欄"]);
+  EXPECT_EQ(other.documentMarkedRange.location, NSNotFound);
+  EXPECT_EQ([other getCounter:"setMarkedText:selectionRange:replacementRange:"], 0);
+  EXPECT_FALSE(controller_.rendererCommand.has_output());
+}
+
+TEST_F(MozcImkInputControllerTest, SwitchToDirectDistinguishesCancelFromMissingResponse) {
+  for (bool cancelled : {false, true}) {
+    SCOPED_TRACE(cancelled);
+    controller_.mode = commands::HIRAGANA;
+    SetDocument(@"前後", NSMakeRange(1, 0));
+    const auto reading = PreeditOutput("日本", 2);
+    [controller_ processOutput:&reading client:mock_client_];
+    EXPECT_CALL(*mock_mozc_client_,
+                SendKeyWithContext(HasSpecialKey(commands::KeyEvent::OFF), _, NotNull()))
+        .WillOnce(Return(cancelled));
+    [controller_ switchMode:commands::DIRECT client:mock_client_];
+    EXPECT_TRUE([mock_client_.document isEqualToString:(cancelled ? @"前後" : @"前日本後")]);
+    EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+    EXPECT_EQ(controller_.mode, commands::DIRECT);
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, OriginalKeysBelongOnlyToTheCurrentComposition) {
+  enum Route { kEnter, kNextKey, kFailedReplay };
+  controller_.mode = commands::HIRAGANA;
+  SetCandidatePosition(mock_client_, 50);
+  for (Route route : {kEnter, kNextKey, kFailedReplay}) {
+    SCOPED_TRACE(route);
+    SetDocument(@"", NSMakeRange(0, 0));
+    auto first = PreeditOutput("あ", 1);
+    *first.mutable_candidate_window() = FocusedCandidate("亜").candidate_window();
+    EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+        .WillOnce(DoAll(SetArgPointee<2>(first), Return(true)));
+    EXPECT_TRUE(SendKeyEvent(kVK_ANSI_A, controller_, mock_client_, @"a"));
+    EXPECT_TRUE([[controller_ originalString:nil].string isEqualToString:@"a"]);
+    RunCandidateUpdates();
+    ExpectCandidate(mock_renderer_, "亜", 50);
+
+    commands::Output commit;
+    commit.set_consumed(true);
+    commit.mutable_result()->set_type(commands::Result::STRING);
+    commit.mutable_result()->set_value("あ");
+    auto next = PreeditOutput("い", 1);
+    if (route == kNextKey) {
+      *next.mutable_result() = commit.result();
+      next.set_replay_key_after_commit(true);
+    } else {
+      if (route == kFailedReplay) {
+        commit.Clear();
+        commit.set_error_code(commands::Output::RESTORE_FAILED);
+        mock_client_.afterInsert = ^{
+          mock_client_.afterInsert = nil;
+          [controller_ commitComposition:mock_client_];
+        };
+      }
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendKeyWithContext(HasSpecialKey(commands::KeyEvent::ENTER), _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(commit), Return(route == kEnter)));
+      EXPECT_TRUE(SendKeyEvent(kVK_Return, controller_, mock_client_, @"\r"));
+      RunCandidateUpdates();
+      EXPECT_EQ([[controller_ originalString:nil] length], 0);
+      EXPECT_FALSE(mock_renderer_->CalledCommand().visible());
+      EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+    }
+    EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+        .WillOnce(DoAll(SetArgPointee<2>(next), Return(true)));
+    EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+    EXPECT_TRUE([mock_client_.document isEqualToString:@"あい"]);
+    EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(1, 1)));
+    EXPECT_TRUE([[controller_ originalString:nil].string isEqualToString:@"i"]);
+    // Updating an existing mark without a printable key keeps its keystrokes.
+    const auto converted = PreeditOutput("井", 1);
+    [controller_ processOutput:&converted client:mock_client_];
+    EXPECT_TRUE([[controller_ originalString:nil].string isEqualToString:@"i"]);
+    [controller_ updateComposedString:nullptr];
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, OriginalKeysDoNotFollowFocusBeforeMarkingText) {
+  enum Route { kSwitchField, kNextPosition, kFirstPosition };
+  for (Route route : {kSwitchField, kNextPosition, kFirstPosition}) {
+    SCOPED_TRACE(route);
+    if (controller_.imkClientForTest != mock_client_) SetUpController();
+    controller_.mode = commands::HIRAGANA;
+    SetDocument(@"", NSMakeRange(0, 0));
+    MockClient *other = [[MockClient alloc] init];
+    other.document = @"別の欄";
+    auto switch_field = ^{
+      mock_client_.onSelectionRead = nil;
+      controller_.imkClientForTest = other;
+      [controller_ activateServer:other];
+    };
+    EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+        .WillOnce([&](const auto &, const auto &, commands::Output *output) {
+          // Arm after the preceding-context query, just before setting the mark.
+          if (route == kFirstPosition) mock_client_.onSelectionRead = switch_field;
+          *output = PreeditOutput("あ", 1);
+          return true;
+        });
+    EXPECT_TRUE(SendKeyEvent(kVK_ANSI_A, controller_, mock_client_, @"a"));
+    if (route != kFirstPosition) {
+      mock_client_.afterInsert = ^{
+        mock_client_.afterInsert = nil;
+        if (route == kSwitchField) {
+          switch_field();
+        } else {
+          mock_client_.onSelectionRead = switch_field;
+        }
+      };
+      auto next = PreeditOutput("い", 1);
+      next.mutable_result()->set_type(commands::Result::STRING);
+      next.mutable_result()->set_value("あ");
+      next.set_replay_key_after_commit(true);
+      EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(next), Return(true)));
+      EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+    }
+    ASSERT_EQ(controller_.imkClientForTest, other);
+    EXPECT_TRUE([mock_client_.document isEqualToString:(route == kFirstPosition ? @"" : @"あ")]);
+    EXPECT_TRUE([other.document isEqualToString:@"別の欄"]);
+    EXPECT_EQ([controller_ originalString:nil].length, 0);
+    EXPECT_EQ([[controller_ composedString:nil] length], 0);
+  }
+}
+
 TEST_F(MozcImkInputControllerTest, ReconvertRejectsPrivacyChangeDuringSelectionRead) {
   SetDocument(@"前あ後", NSMakeRange(1, 1));
   EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
