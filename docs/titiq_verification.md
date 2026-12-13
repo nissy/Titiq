@@ -52,8 +52,9 @@ Results go to `tools/titiq_verify/out/<date-time>/`, and
 kept. Each run holds:
 
 - `summary.txt`: what the command printed.
-- `session/<scenario>/`: `input.tsv` (the commands sent), `output.txt` (the
-  session's raw output) and `result.log`.
+- `session/<scenario>/` holds `result.log` and `result.json` with the outcome,
+  comparisons and omitted LiveEditor checks. When the session ran, it also
+  holds `input.tsv` (the commands sent) and `output.txt` (the raw output).
 - `editor/<scenario>/`: `result.log` (each step, what the input controller
   sent to the editor and every check), `result.json`, one PNG per
   `capture` step, and `stderr.log` (what the scenario's process reported).
@@ -87,8 +88,9 @@ To run the lint, the tests and this check together before review:
 tools/check.zsh
 ```
 
-It runs, in order: SwiftLint `--strict` and buildifier as CI does, the Bazel
-tests the change can affect (`-c opt --config=oss_macos`), the ones of them
+It runs SwiftLint `--strict` and buildifier as CI does, then tests how the
+XCTest and Session runners report results. It then runs the Bazel tests
+the change can affect (`-c opt --config=oss_macos`), the ones of them
 that open windows in a VM (`window tests (VM)`), `verify.zsh`, and
 `vm-e2e`. Tests tagged `also_fastbuild` check parts that only the developer
 build has (the debug settings), so they run once more without `-c opt`, in
@@ -267,8 +269,10 @@ keeps its trace and command output, even after a later success.
 
 ## Scenario format
 
-A scenario file is a JSON list. Both checkers read the same format, so a
-scenario can move between the two files as it is.
+A scenario file is a JSON list. Both checkers share the structure below.
+Before moving a scenario, check the supported steps, settings and
+[expectations](#checks). Session sees converter output. LiveEditor can
+also check the document and the windows the input method draws.
 
 ```json
 {
@@ -297,7 +301,8 @@ These fields are optional:
 
 - `variants` runs the same steps and checks once for each configuration,
   named `<name>.<variant>`.
-- `width` sets the editor width, for wrapping.
+- In LiveEditor, `width` sets the editor width for wrapping and `user_words`
+  supplies temporary dictionary entries as `[reading, word]` pairs.
 - `known_issue` applies to the LiveEditor only.
 - In LiveEditor, `"zenz_response": {"target": "方がこる", "prefer": "肩"}`
   scores the given leading alternative higher when checking that exact
@@ -312,18 +317,25 @@ These fields are optional:
   next step at once, as when the next key is already on its way; `pause`
   then waits exactly that many seconds. Together they time a commit against
   what is still being worked out.
+- LiveEditor also supports `wait` to let the display settle, `capture` to
+  save an image and `select` to select the preceding UTF-16 units.
+- In Session, `{"kana_twice": 1}` sends the script switch command once.
+  In LiveEditor, send the actual `Kana` key twice to exercise the controller.
 
 `type` accepts a–z, digits and `-,./;'[]\=`. `key` accepts these keys:
 
 - Space, Enter, Backspace, Escape, Tab
 - Left, Right, Up, Down
 - `Shift+<key>`
-- `Ctrl+Delete` and `Ctrl+<letter>` (session scenarios only)
+- `Ctrl+Delete`, `Ctrl+Backspace` and `Ctrl+<letter>`
+- LiveEditor also accepts `Kana`, `Eisu` and `Delete`.
 
 `config` names:
 
 - `suggest` (history, dictionary and realtime suggestions together)
-- `history_suggest`, `dictionary_suggest`, `realtime_conversion` (each kind of suggestion by itself; give all three)
+- `history_suggest`, `dictionary_suggest`, `realtime_conversion` (LiveEditor
+  only, give all three to control each kind of suggestion separately)
+- `reading_alone` (LiveEditor only, open the panel for the reading alone)
 - `zenz`
 - `live_conversion`
 - `direct_commit` (commit on the configured punctuation marks)
@@ -344,21 +356,28 @@ These fields are optional:
 
 ### Checks
 
-Checks look at what the IME means, not at how it is drawn:
+Each Session scenario, after expanding variants and repeated steps, must
+contain at least one Session check. An empty `check` object or a scenario
+with only LiveEditor checks fails before the session starts. A missing
+optional Zenz runtime can skip a valid scenario. An unknown check fails.
 
-- which kana the ruby marks as mistyped;
-- what the correction window below the composition says;
-- what kind of correction the session reported;
-- what was committed.
+With a mixed check such as `{"check":{"marked":"あ","text":"あ"}}`, Session
+compares `marked` and reports `text` as omitted in the summary and
+`result.log`. In `result.json`, `checks` contains only the comparisons
+performed. Each entry in `omitted` names the step label and the check.
+Run the scenario in LiveEditor to verify the document text as well.
+LiveEditor rejects checks it does not support.
 
 | Check | Session | LiveEditor | Passes when |
 | :-- | :-: | :-: | :-- |
 | `marked` | ✓ | ✓ | The composition reads exactly this. |
+| `marked_seen`, `never_marked` | | ✓ | The composition showed or never showed this spelling since the previous check. |
 | `committed` | ✓ | | This text was committed by the step. |
 | `text`, `text_suffix` | | ✓ | The whole document is, or ends with, this. |
 | `correction` | ✓ | ✓ | Each entry is part of a reported correction `<typed reading>><corrected reading>:<type>`. `[]` means no correction. |
 | `focused` | ✓ | ✓ | The focused candidate is this. |
-| `focused_index` | ✓ | | The focused row of the candidate list, counting from 0. |
+| `focused_index` | ✓ | ✓ | The focused candidate index, counting from 0. With no focus, Session reports `null` and LiveEditor reports `-1`. |
+| `candidate_at` | ✓ | | The listed page has the given rows at zero-based positions, for example `{"2":"トウキョウ"}`. |
 | `candidates_start` | ✓ | ✓ | The candidate list starts with these rows. In the LiveEditor, the window must also be visible. |
 | `second_candidate` | ✓ | ✓ | The second row of the candidate list is this, where a guessed correction is offered. In the LiveEditor, the window must also be visible. |
 | `mistyped` | | ✓ | The ruby marks exactly these runs as mistyped, and the mark is visible: drawing them unmarked changes the ruby window's pixels. |
@@ -366,15 +385,16 @@ Checks look at what the IME means, not at how it is drawn:
 | `list` | | ✓ | `true`: a list (suggestions, or candidates being chosen) is on screen. `false`: none. |
 | `status_tag` | | ✓ | `false` only: no state tag is on screen (the input panel no longer has one). |
 | `ruby` | | ✓ | `null` means no ruby window is shown; a string means the ruby window shows exactly that text. |
+| `reading_focus` | | ✓ | The highlighted part of the visible reading is exactly this text. |
+| `reading_dividers` | | ✓ | The reading has a vertical bar at each segment boundary. An empty string means there are no dividers. |
 | `wrapped` | | ✓ | The composition spans more than one line (`true`) or one line (`false`). |
-| `layout` | | ✓ | Every window is on screen, nothing covers the composition, and the ruby sits next to its first line. |
+| `layout` | | ✓ | Every window is on screen, nothing covers the composition, and the ruby sits beside the first or last line. |
+| `below` | | ✓ | While composing, any visible panels sit below the last line. |
 | `reading` | ✓ | | The reading being composed (the segments' keys) is exactly this. |
 | `zenz_reason` | | ✓ | The check has finished with exactly this reason, such as `zenz_verify_space_timeout`. |
 | `zenz_settled` | ✓ | ✓ | No check is pending. `true` requires a known decision after a reply. `false` expects no confirmed answer, including skips, cancellation and timeouts. |
 
-The session checker skips the LiveEditor-only checks.
-
-`known_issue` lists checks that are known to fail today. The scenario reports
+In LiveEditor, `known_issue` lists checks that are known to fail today. The scenario reports
 `KNOWN` instead of `FAIL`. Once those checks pass, it reports `FIXED` and the
 entry can be removed.
 
@@ -411,7 +431,7 @@ In the repository:
 - the `//mac:__pkg__` visibility entries in `src/session/BUILD.bazel`,
   `src/renderer/BUILD.bazel` and `src/zenz/BUILD.bazel` that it needs
 - `tools/titiq_verify/verify.zsh`, `tools/titiq_verify/session_matrix.py`,
-  `tools/titiq_verify/keep_failures.py` and its test
+  `tools/titiq_verify/keep_failures.py` and their Python tests
 - `tools/titiq_verify/scenarios/session.json`,
   `tools/titiq_verify/scenarios/editor.json`: the standing scenarios and
   their expectations
