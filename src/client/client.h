@@ -34,6 +34,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -224,7 +225,8 @@ class Client : public ClientInterface {
                            commands::Output* output);
 
   // Keep request contents in memory only, to recover after a server restart.
-  void PlaybackHistory();
+  bool PlaybackHistory();
+  bool RestoreFailed(commands::Output* output);
   void PushHistory(const commands::Input& input,
                    const commands::Output& output);
   void ResetHistory();
@@ -256,6 +258,16 @@ class Client : public ClientInterface {
   uint32_t server_process_id_;
   std::string server_product_version_;
   std::vector<commands::Input> history_inputs_;
+  // The field or incognito setting may change before the commit arrives.
+  bool history_private_ = false;
+  // A commit may start a new composition on the same key. Keep its
+  // predecessor separately, only for a successful Undo of that exact ID.
+  struct UndoHistory {
+    uint64_t id;
+    std::vector<commands::Input> inputs;
+  };
+  std::optional<UndoHistory> undo_history_;
+  commands::Preedit expected_preedit_;
   // List of key combinations used in the direct input mode.
   std::vector<KeyInformation> direct_mode_keys_;
   // Remember the composition mode of input session for playback.

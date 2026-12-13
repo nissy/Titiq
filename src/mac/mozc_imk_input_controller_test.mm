@@ -128,6 +128,7 @@
 @property(nonatomic) BOOL readsNil;
 @property(nonatomic) BOOL refuseMark;
 @property(nonatomic) BOOL hideMarkedRange;
+@property(nonatomic) BOOL hideSelection;
 @property(nonatomic) BOOL markAtCaret;
 // IMK can reenter the controller while it waits for the application to reply.
 @property(nonatomic, weak) MozcImkInputController *deactivateOnRead;
@@ -188,6 +189,7 @@
 
 - (NSRange)selectedRange {
   counters_["selectedRange"]++;
+  if (self.hideSelection) return NSMakeRange(NSNotFound, NSNotFound);
   return expectedRange;
 }
 
@@ -2524,6 +2526,294 @@ TEST_F(MozcImkInputControllerTest, PrecedingContextDropsAHalfCharacterAtTheStart
                                      zenzLength:0]);
   EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:2:20"], 1);
   EXPECT_EQ(context.preceding_text(), std::string(19, 'B'));
+}
+
+TEST_F(MozcImkInputControllerTest, FailedReplayPreservesTheMarkBeforeTheNextKey) {
+  controller_.mode = commands::HIRAGANA;
+  for (bool changed : {false, true}) {
+    SCOPED_TRACE(changed);
+    SetDocument(@"前後", NSMakeRange(1, 0));
+    const auto visible = PreeditOutput("きょうは", 4);
+    [controller_ updateComposedString:&visible.preedit()];
+    EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+        .WillOnce([&](const auto &, const auto &, commands::Output *output) {
+          if (changed) {
+            const auto newer = PreeditOutput("東京", 2);
+            [controller_ processOutput:&newer client:mock_client_];
+          }
+          output->set_error_code(commands::Output::RESTORE_FAILED);
+          return false;
+        });
+    EXPECT_TRUE(SendKeyEvent(kVK_Return, controller_, mock_client_));
+    if (changed) {
+      EXPECT_TRUE([mock_client_.document isEqualToString:@"前東京後"]);
+      EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"東京"]);
+      [controller_ updateComposedString:nullptr];
+    } else {
+      EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+      EXPECT_EQ([[controller_ composedString:nil] length], 0);
+      ExpectNextCommitAtEnd(@"前きょうは後");
+    }
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, FailedReplayKeepsTextChangedInsideTheApplicationsMark) {
+  controller_.mode = commands::HIRAGANA;
+  controller_.secureEventInputStateForTest = 0;
+  struct Row {
+    bool at_caret;
+    uint32_t requested;
+    NSUInteger actual;
+    bool hidden = false;
+    bool extended = false;
+    bool missing_start = false;
+  };
+  // A client may ignore a request to put the caret inside the word.
+  const Row rows[] = {{false, 2, 2}, {true, 2, 2}, {true, 1, 2}, {true, 1, 1},
+                      {false, 0, 0}, {false, 2, 2, true}, {false, 2, 2, false, true},
+                      {false, 2, 2, false, false, true}};
+  for (const auto [at_caret, requested, actual, hidden, extended, missing_start] : rows) {
+    SCOPED_TRACE(requested);
+    SCOPED_TRACE(actual);
+    SetDocument(@"前後段", NSMakeRange(1, 0));
+    auto visible = PreeditOutput("日本", 2);
+    visible.mutable_preedit()->set_cursor(requested);
+    mock_client_.hideSelection = missing_start;
+    [controller_ updateComposedString:&visible.preedit()];
+    mock_client_.hideSelection = NO;
+    mock_client_.expectedRange = NSMakeRange(1 + actual, 0);
+    // TextEdit can report a range covering the following two characters.
+    mock_client_.markAtCaret = at_caret;
+    mock_client_.hideMarkedRange = hidden;
+    EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+        .WillOnce([&](const auto &, const auto &, commands::Output *output) {
+          // Only the application changes. The caret and start stay in place.
+          mock_client_.document = extended ? @"前東京駅後段" : @"前東京後段";
+          mock_client_.documentMarkedRange = NSMakeRange(1, extended ? 3 : 2);
+          output->set_error_code(commands::Output::RESTORE_FAILED);
+          return false;
+        });
+    EXPECT_TRUE(SendKeyEvent(kVK_Return, controller_, mock_client_));
+    mock_client_.hideMarkedRange = NO;
+    EXPECT_TRUE([mock_client_.document isEqualToString:(extended ? @"前東京駅後段" : @"前東京後段")]);
+    EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+    EXPECT_EQ([[controller_ composedString:nil] length], 0);
+    EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+        .WillOnce(DoAll(SetArgPointee<2>(PreeditOutput("う", 1)), Return(true)));
+    EXPECT_TRUE(SendKeyEvent(kVK_ANSI_U, controller_, mock_client_, @"u"));
+    EXPECT_TRUE([mock_client_.document isEqualToString:(extended ? @"前東京駅う後段" : @"前東京う後段")]);
+    EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(extended ? 4 : 3, 1)));
+    [controller_ updateComposedString:nullptr];
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, FailedReplayFollowsAMarkMovedByTheApplication) {
+  controller_.mode = commands::HIRAGANA;
+  controller_.secureEventInputStateForTest = 0;
+  SetDocument(@"前後段", NSMakeRange(1, 0));
+  const auto visible = PreeditOutput("日本", 2);
+  [controller_ updateComposedString:&visible.preedit()];
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+      .WillOnce([&](const auto &, const auto &, commands::Output *output) {
+        mock_client_.document = @"前追東京後段";
+        mock_client_.documentMarkedRange = NSMakeRange(2, 2);
+        output->set_error_code(commands::Output::RESTORE_FAILED);
+        return false;
+      });
+  EXPECT_TRUE(SendKeyEvent(kVK_Return, controller_, mock_client_));
+  EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+  ExpectNextCommitAtEnd(@"前追東京後段");
+}
+
+TEST_F(MozcImkInputControllerTest, FailedReplayDoesNotReadPastAnUnknownCaret) {
+  controller_.mode = commands::HIRAGANA;
+  controller_.secureEventInputStateForTest = 0;
+  SetDocument(@"前後段", NSMakeRange(1, 0));
+  mock_client_.hideSelection = YES;
+  mock_client_.markAtCaret = YES;
+  const auto visible = PreeditOutput("日本", 2);
+  [controller_ updateComposedString:&visible.preedit()];
+  commands::Output failed;
+  failed.set_error_code(commands::Output::RESTORE_FAILED);
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SetArgPointee<2>(failed), Return(false)));
+  EXPECT_TRUE(SendKeyEvent(kVK_Return, controller_, mock_client_));
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:3:2"], 0);
+  EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+  mock_client_.hideSelection = NO;
+  mock_client_.markAtCaret = NO;
+  ExpectNextCommitAtEnd(@"前日本後段");
+}
+
+TEST_F(MozcImkInputControllerTest, FailedReplayRetriesOnlyTheNewCharacter) {
+  controller_.mode = commands::HIRAGANA;
+  SetDocument(@"前後", NSMakeRange(1, 0));
+  const auto visible = PreeditOutput("きょうは", 4);
+  [controller_ updateComposedString:&visible.preedit()];
+  commands::Output failed;
+  failed.set_error_code(commands::Output::RESTORE_FAILED);
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SetArgPointee<2>(failed), Return(false)))
+      .WillOnce(DoAll(SetArgPointee<2>(PreeditOutput("い", 1)), Return(true)));
+  EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"前きょうはい後"]);
+  EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(5, 1)));
+}
+
+TEST_F(MozcImkInputControllerTest, FailedReplayDuringModeSwitchPreservesTheDisplayedText) {
+  commands::Output failed;
+  failed.set_error_code(commands::Output::RESTORE_FAILED);
+  for (const auto mode : {commands::DIRECT, commands::FULL_KATAKANA}) {
+    SCOPED_TRACE(mode);
+    controller_.mode = commands::HIRAGANA;
+    SetDocument(@"前後", NSMakeRange(1, 0));
+    const auto visible = PreeditOutput("きょうは", 4);
+    [controller_ updateComposedString:&visible.preedit()];
+    if (mode == commands::DIRECT) {
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendKeyWithContext(HasSpecialKey(commands::KeyEvent::OFF), _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(failed), Return(false)));
+    } else {
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendCommandWithContext(Type(commands::SessionCommand::SWITCH_COMPOSITION_MODE),
+                                         _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(failed), Return(false)));
+    }
+    [controller_ switchMode:mode client:mock_client_];
+    EXPECT_EQ(controller_.mode, mode);
+    EXPECT_TRUE([mock_client_.document isEqualToString:@"前きょうは後"]);
+    EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+    EXPECT_EQ([[controller_ composedString:nil] length], 0);
+    EXPECT_FALSE(controller_.rendererCommand.visible());
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, FailedReplayLeavesAChangedSelectionOrCaretAlone) {
+  controller_.mode = commands::HIRAGANA;
+  controller_.secureEventInputStateForTest = 0;
+  const auto visible = PreeditOutput("きょうは", 4);
+  struct Row {
+    NSRange selection;
+    bool hidden;
+  };
+  const Row rows[] = {{{5, 2}, false}, {{5, 2}, true}, {{7, 0}, false}, {{7, 0}, true}};
+  for (const bool submit : {false, true}) {
+    SCOPED_TRACE(submit);
+    for (const auto [selection, hidden] : rows) {
+      SCOPED_TRACE(hidden);
+      SCOPED_TRACE(selection.location);
+      SetDocument(@"前後段", NSMakeRange(1, 0));
+      [controller_ updateComposedString:&visible.preedit()];
+      const auto unmark = [&](const auto &, const auto &, commands::Output *output) {
+        // The application committed the mark, then selected or moved past 後段.
+        mock_client_.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+        mock_client_.expectedRange = selection;
+        mock_client_.hideMarkedRange = hidden;
+        mock_client_.readsNil = hidden;
+        output->set_error_code(commands::Output::RESTORE_FAILED);
+        return false;
+      };
+      if (submit) {
+        EXPECT_CALL(*mock_mozc_client_,
+                    SendCommandWithContext(Type(commands::SessionCommand::SUBMIT), _, NotNull()))
+            .WillOnce(unmark);
+        [controller_ commitComposition:mock_client_];
+      } else {
+        EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull())).WillOnce(unmark);
+        EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+      }
+      EXPECT_EQ([mock_client_ getCounter:"insertText:replacementRange:"], 0);
+      EXPECT_TRUE([mock_client_.document isEqualToString:@"前きょうは後段"]);
+      EXPECT_TRUE(NSEqualRanges(mock_client_.expectedRange, selection));
+      EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+      EXPECT_EQ([[controller_ composedString:nil] length], 0);
+      Mock::VerifyAndClearExpectations(mock_mozc_client_);
+    }
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, FailedReplayDoesNotReadOrEditAfterSecureInputStarts) {
+  controller_.mode = commands::HIRAGANA;
+  controller_.secureEventInputStateForTest = 0;
+  SetDocument(@"前後", NSMakeRange(1, 0));
+  const auto visible = PreeditOutput("きょうは", 4);
+  [controller_ updateComposedString:&visible.preedit()];
+  const int reads = [mock_client_ getCounter:"attributedSubstringFromRange:"];
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+      .WillOnce([&](const auto &, const auto &, commands::Output *output) {
+        controller_.secureEventInputStateForTest = 1;
+        output->set_error_code(commands::Output::RESTORE_FAILED);
+        return false;
+      });
+  EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], reads);
+  EXPECT_EQ([mock_client_ getCounter:"insertText:replacementRange:"], 0);
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"前きょうは後"]);
+  EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(1, 4)));
+}
+
+TEST_F(MozcImkInputControllerTest, FailedReplayKeepsTextWhenTheApplicationCannotReportItsMark) {
+  controller_.mode = commands::HIRAGANA;
+  controller_.secureEventInputStateForTest = 0;
+  commands::Output failed;
+  failed.set_error_code(commands::Output::RESTORE_FAILED);
+  using Command = commands::SessionCommand;
+  enum Report { kNormal, kMissingRange, kMissingText, kMissingBoth, kRangeAtCaret };
+  struct Row {
+    Report report;
+    uint32_t cursor;
+  };
+  const Row rows[] = {{kNormal, 4},      {kMissingRange, 4}, {kMissingText, 4},
+                      {kRangeAtCaret, 4}, {kMissingBoth, 4},  {kMissingRange, 2},
+                      {kMissingBoth, 2}};
+  for (const auto [report, cursor] : rows) {
+    SCOPED_TRACE(report);
+    SCOPED_TRACE(cursor);
+    for (const auto action : {Command::NONE, Command::SELECT_CANDIDATE,
+                              Command::TOGGLE_HIRAGANA_KATAKANA, Command::SUBMIT}) {
+      SCOPED_TRACE(action);
+      SetDocument(@"前後", NSMakeRange(1, 0));
+      auto visible = PreeditOutput("きょうは", 4);
+      visible.mutable_preedit()->set_cursor(cursor);
+      [controller_ updateComposedString:&visible.preedit()];
+      mock_client_.expectedRange = NSMakeRange(1 + cursor, 0);
+      mock_client_.hideMarkedRange = report == kMissingRange || report == kMissingBoth;
+      mock_client_.readsNil = report == kMissingText || report == kMissingBoth;
+      // TextEdit reports the caret as the start of the marked text.
+      mock_client_.markAtCaret = report == kRangeAtCaret;
+      if (action == Command::NONE) {
+        EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+            .WillOnce(DoAll(SetArgPointee<2>(failed), Return(false)));
+        EXPECT_TRUE(SendKeyEvent(kVK_Return, controller_, mock_client_));
+      } else {
+        EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(action), _, NotNull()))
+            .WillOnce(DoAll(SetArgPointee<2>(failed), Return(false)));
+        if (action == Command::TOGGLE_HIRAGANA_KATAKANA) {
+          [controller_ toggleHiraganaKatakana:mock_client_];
+        } else if (action == Command::SUBMIT) {
+          [controller_ commitComposition:mock_client_];
+        } else {
+          Command click;
+          click.set_type(action);
+          click.set_id(1);
+          [controller_ sendCommand:click];
+        }
+      }
+      EXPECT_TRUE([mock_client_.document isEqualToString:@"前きょうは後"]);
+      mock_client_.hideMarkedRange = NO;
+      mock_client_.readsNil = NO;
+      EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(PreeditOutput("う", 1)), Return(true)));
+      EXPECT_TRUE(SendKeyEvent(kVK_ANSI_U, controller_, mock_client_, @"u"));
+      EXPECT_TRUE([mock_client_.document isEqualToString:@"前きょうはう後"]);
+      EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(5, 1)));
+      mock_client_.markAtCaret = NO;
+      [controller_ updateComposedString:nullptr];
+      Mock::VerifyAndClearExpectations(mock_mozc_client_);
+    }
+  }
 }
 
 // A key at the start of a composition: Zenz says how much it reads, then the

@@ -587,6 +587,7 @@ mozc_cc_library(
         ":session",
         ":zenz_context_request",
         "//base:clock",
+        "//base:hash",
         "//base:stopwatch",
         "//base:util",
         "//base:version",
@@ -605,6 +606,7 @@ mozc_cc_library(
         "//protocol:dictionary_cost_limits",
         "//protocol:engine_builder_cc_proto",
         "//protocol:user_dictionary_storage_cc_proto",
+        "//request:conversion_request",
         "//storage:lru_cache",
         "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/flags:flag",
@@ -637,6 +639,31 @@ mozc_cc_library(
         "//protocol:config_cc_proto",
         "//testing:mozctest",
         "@com_google_absl//absl/flags:flag",
+    ],
+)
+
+mozc_cc_test(
+    name = "client_reconnect_test",
+    size = "small",
+    srcs = ["client_reconnect_test.cc"],
+    deps = [
+        ":session_handler",
+        ":session_handler_test_util",
+        "//base:version",
+        "//client",
+        "//client:client_interface",
+        "//composer:key_parser",
+        "//config:config_handler",
+        "//engine",
+        "//engine:engine_factory",
+        "//engine:modules",
+        "//ipc",
+        "//prediction:user_history_storage",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//testing:gunit_main",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/time",
     ],
 )
 

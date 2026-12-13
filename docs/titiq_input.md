@@ -94,6 +94,20 @@ even if the previous key changed the script or moved a segment.
 | Undo interrupted on Mac | Preview the editable text without changing learning. Stop if the caret, text, input field or privacy setting changes during verification. | Keep the original learning if the app declines the replacement. Once the app accepts it, apply the undo preference once for that commit ID. | Mac `UndoChecksTheCaretAndPrivacyAfterReadingText`, `UndoRequiresTheApplicationToAcceptTheMark`, Session `UndoLearnsAccordingToTheAppliedReplacement`, `ZenzTurnDownsTakenBackUndoByUndo` |
 | Undo and edit | A directly submitted suggestion returns to the reading. Enter after selection restores the selected spelling. | Replace only the committed range. Invalidate earlier callbacks. | `UndoAfterHeldLiveSuggestionCommitRestoresComposition`, `KeepChoiceWhenTypingAfterUndo`, LiveEditor `undo_after_candidate_edit` |
 
+### Reconnecting during input
+
+| Before disconnection | Recovery before handling the next key | Regression tests |
+| --- | --- | --- |
+| A key committed the previous choice and started another word | Replay only the key starting the new word. A partial commit within a word does not start a new word. | `TypingAfterChoiceKeepsOnlyTheEditableText`, `PendingRomanJoinsTheNextVowel` |
+| Undo restored an edit | Restore the input preceding that commit and clear live conversion as Undo did. Keep private text out of the undo backup. | `UndoRestoresTheChoiceWithoutReplayingTheCommit`, `SpaceAfterUndoContinuesTheRestoredConversion` |
+| Settings or candidate rows changed | Reject changed settings before interpreting a key. Do not repeat a commit, deletion or pin. Compare spelling, reading, segmentation and cursor before continuing. | `ChangedLiveSettingCannotCommitDuringReplay`, `ReplayCannotHideTheNextCandidate`, `PlaybackCannotCommitWhenAKeyChangesMeaning` |
+| Reconstruction failed | Discard the partial session. Mac finishes the existing mark in the same field and can retry a new character once. A changed selection, input protection or a newer edit takes precedence. | `LostSessionDuringPlaybackStopsBeforeRetry`, Mac `FailedReplay*` |
+| The app edited the mark during recovery | Read the current text at the recorded start of the edit. A reported mark may point at the caret. Verify the selection and mark again after reading. | Mac `FailedReplayKeepsTextChangedInsideTheApplicationsMark` |
+
+The client holds a bounded list of inputs in memory. Only the session knows
+whether the key started a new composition. The application owns the document
+and its marked range. Diagnostics contain no replay data.
+
 ### Candidate pins and incognito mode
 
 A pin belongs to a single reading. Either the setting or the input source

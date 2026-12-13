@@ -155,7 +155,7 @@ class Session {
   bool InsertSpaceFullWidth(mozc::commands::Command* command);
   bool InsertCharacter(mozc::commands::Command* command);
   void RefreshClientContextAfterCommitForNextInput(
-      const mozc::commands::Command& command);
+      mozc::commands::Command& command);
   bool UpdateComposition(mozc::commands::Command* command);
   bool UpdateCompositionInternal(mozc::commands::Command* command);
   bool Delete(mozc::commands::Command* command);

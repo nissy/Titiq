@@ -38,6 +38,7 @@
 #include <memory>
 #include <ostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/log/check.h"
@@ -91,6 +92,33 @@ constexpr absl::Duration kDefaultTimeout = absl::Seconds(30);  // 30 sec for opt
 // called from Destructor. When an application calls DeleteSession
 // explicitly, the default timeout is used.
 constexpr absl::Duration kDeleteSessionOnDestructorTimeout = absl::Seconds(1);
+
+// Undo and a live conversion can show the same edit with different
+// annotations. Require the same text, reading, segment boundaries and caret.
+bool SamePreedit(const commands::Preedit& expected,
+                 const commands::Preedit& actual) {
+  if (expected.cursor() != actual.cursor() ||
+      expected.segment_size() != actual.segment_size()) {
+    return false;
+  }
+  for (int i = 0; i < expected.segment_size(); ++i) {
+    const auto& a = expected.segment(i);
+    const auto& b = actual.segment(i);
+    if (a.key() != b.key() || a.value() != b.value() ||
+        a.is_pending_roman() != b.is_pending_roman()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsPrivate(const commands::Input& input) {
+  // The Mac's focus-loss SUBMIT is also treated as private by the session.
+  return input.context().is_private_input() ||
+         input.context().input_field_type() == commands::Context::PASSWORD ||
+         input.config().incognito_mode() ||
+         input.command().type() == commands::SessionCommand::SUBMIT;
+}
 
 // The replay buffer can contain keystrokes, surrounding text and settings.
 // Keep the diagnostic writer independent of the actual requests and responses.
@@ -236,83 +264,154 @@ bool Client::EnsureSession() {
     input.set_type(commands::Input::SET_REQUEST);
     *input.mutable_request() = *request_;
     commands::Output output;
-    Call(input, &output);
+    if (!CallAndCheckVersion(input, &output) || output.id() != id_ ||
+        output.error_code() != commands::Output::SESSION_SUCCESS) {
+      return false;
+    }
   }
 
   server_status_ = SERVER_OK;
   return true;
 }
 
-void Client::PlaybackHistory() {
+bool Client::PlaybackHistory() {
   if (history_inputs_.size() >= kMaxPlayBackSize) {
-    ResetHistory();
-    return;
+    return false;
   }
 
   commands::Output output;
   MOZC_VLOG(1) << "Playback history: size=" << history_inputs_.size();
   for (size_t i = 0; i < history_inputs_.size(); ++i) {
-    history_inputs_[i].set_id(id_);
-    if (!Call(history_inputs_[i], &output)) {
-      const auto type = history_inputs_[i].type();
+    auto& input = history_inputs_[i];
+    input.set_id(id_);
+    if (!CallAndCheckVersion(input, &output) || output.id() != id_ ||
+        output.error_code() != commands::Output::SESSION_SUCCESS ||
+        (input.has_expected_replay_settings() &&
+         (!output.has_replay_settings() ||
+          output.replay_settings() != input.expected_replay_settings())) ||
+        output.has_result() || output.has_deletion_range()) {
       LOG(ERROR) << "Playback failed at " << i + 1 << " of "
                  << history_inputs_.size() << ", command type: "
-                 << commands::Input::CommandType_Name(type);
-      break;
+                 << commands::Input::CommandType_Name(input.type());
+      return false;
     }
   }
+  return SamePreedit(expected_preedit_, output.preedit());
+}
+
+bool Client::RestoreFailed(commands::Output* output) {
+  // A partial replay must never own the application's marked text. Start
+  // the next edit in a fresh session and let the application guard its mark.
+  const bool marked = expected_preedit_.segment_size() > 0;
+  ResetHistory();
+  if (server_status_ == SERVER_OK) {
+    DeleteSession();
+    server_status_ = SERVER_INVALID_SESSION;
+  }
+  output->Clear();
+  output->set_error_code(marked ? commands::Output::RESTORE_FAILED
+                                : commands::Output::SESSION_FAILURE);
+  return false;
 }
 
 void Client::PushHistory(const commands::Input &input,
                          const commands::Output &output) {
-  if (!output.has_consumed() || !output.consumed()) {
-    // Do not remember unconsumed input.
+  using C = commands::SessionCommand;
+  const auto& command = input.command();
+  if (command.type() == C::RESET_CONTEXT) {
+    ResetHistory();
     return;
   }
-  // A preview never changes the session, even if the application accepts it.
-  // Only the subsequent UNDO belongs in the playback history.
-  if (input.command().type() == commands::SessionCommand::PREPARE_UNDO) {
+  if (input.type() == commands::Input::TEST_SEND_KEY ||
+      command.type() == C::GET_STATUS || command.type() == C::PREPARE_UNDO) {
+    return;
+  }
+  if (!output.consumed()) {
+    // Password cancellation and moving past a composition boundary can
+    // commit the text while passing the key through to the application.
+    if (output.has_result()) ResetHistory();
     return;
   }
 
-  // Update mode
   if (output.has_mode()) {
     last_mode_ = output.mode();
   }
 
-  // don't insert a new input when history_inputs_.size()
-  // reaches to the maximum size. This prevents DOS attack.
-  if (history_inputs_.size() < kMaxPlayBackSize) {
-    history_inputs_.push_back(input);
+  const bool private_input = output.private_input() || IsPrivate(input) ||
+                             (request_ && request_->is_incognito_mode());
+  if (command.type() == C::UNDO && command.has_undo_id()) {
+    // A fresh session has no undo stack. Recreate the edit that preceded
+    // this commit instead. A rejected or duplicate Undo changes nothing.
+    if (output.has_deletion_range() && output.has_preedit()) {
+      if (undo_history_ && undo_history_->id == command.undo_id()) {
+        history_inputs_ = std::move(undo_history_->inputs);
+        undo_history_.reset();
+        if (!history_inputs_.empty()) {
+          history_inputs_.back().set_replay_after_undo(true);
+        }
+      } else {
+        ResetHistory();
+      }
+      history_private_ = private_input;
+      expected_preedit_ = output.preedit();
+    }
+    return;
   }
 
-  // found context boundary.
-  // don't regard the empty output (output without preedit) as the context
-  // boundary, as the IMEOn command make the empty output.
-  if (input.type() == commands::Input::SEND_KEY && output.has_result()) {
+  if (output.has_result()) {
+    // Both keys and commands can commit text. Never replay the commit.
+    const bool keep = output.result().has_undo_id() && !private_input &&
+                      !history_private_;
+    auto previous = std::move(history_inputs_);
     ResetHistory();
+    if (keep) {
+      undo_history_ = UndoHistory{output.result().undo_id(), std::move(previous)};
+    }
+    expected_preedit_ = output.preedit();
+    if (!output.replay_key_after_commit() || !output.has_preedit() ||
+        input.type() != commands::Input::SEND_KEY) {
+      return;
+    }
+  } else {
+    if (command.type() != C::SWITCH_COMPOSITION_MODE) {
+      expected_preedit_ = output.preedit();
+    }
+    if (output.has_preedit()) {
+      undo_history_.reset();
+    }
+  }
+
+  history_private_ |= private_input;
+  // Persistent actions have already taken effect. The new session will
+  // consult that state itself when it recreates the conversion.
+  if (output.has_config() || command.type() == C::PIN_CANDIDATE ||
+      command.type() == C::UNPIN_CANDIDATE ||
+      command.type() == C::DELETE_CANDIDATE_FROM_HISTORY) {
+    return;
+  }
+  if (history_inputs_.size() < kMaxPlayBackSize) {
+    history_inputs_.push_back(input);
+    if (output.has_replay_settings()) {
+      history_inputs_.back().set_expected_replay_settings(
+          output.replay_settings());
+    }
   }
 }
 
-// Clear the history and push IMEOn command for initialize session.
 void Client::ResetHistory() {
   history_inputs_.clear();
+  history_private_ = false;
+  undo_history_.reset();
+  expected_preedit_.Clear();
 #if defined(__APPLE__)
-  // On Mac, we should send ON key at the first of each input session
-  // excepting the very first session, because when the session is restored,
-  // its state is direct. On the first session, users should send ON key
-  // by themselves.
-  // On Windows, this is not required because now we can send IME On/Off
-  // state with the key event. See b/8601275
-  // Note that we are assuming that ResetHistory is called only when the
-  // client is ON.
-  // TODO(toshiyuki): Make sure that this assuming is reasonable or not.
+  // Restore the Mac's input mode explicitly. A synthetic ON key would run
+  // through a possibly different keymap before the first recorded edit.
   if (last_mode_ != commands::DIRECT) {
     commands::Input input;
-    input.set_type(commands::Input::SEND_KEY);
-    input.mutable_key()->set_special_key(commands::KeyEvent::ON);
-    input.mutable_key()->set_mode(last_mode_);
-    history_inputs_.push_back(input);
+    input.set_type(commands::Input::SEND_COMMAND);
+    input.mutable_command()->set_type(commands::SessionCommand::TURN_ON_IME);
+    input.mutable_command()->set_composition_mode(last_mode_);
+    history_inputs_.push_back(std::move(input));
   }
 #endif  // __APPLE__
 }
@@ -380,48 +479,38 @@ bool Client::CheckVersionOrRestartServer() {
 
 bool Client::EnsureCallCommand(commands::Input *input,
                                commands::Output *output) {
-  if (!EnsureSession()) {
-    LOG(ERROR) << "EnsureSession failed";
-    return false;
-  }
-
-  InitInput(input);
-  output->set_id(0);
-
-  if (!CallAndCheckVersion(*input, output)) {  // server is not running
-    LOG(ERROR) << "Call command failed";
-  } else if (output->id() != input->id()) {  // invalid ID
-    LOG(ERROR) << "Session id is void. re-issue session id";
-    server_status_ = SERVER_INVALID_SESSION;
-  }
-
-  // see the result of Call
-  if (server_status_ >= SERVER_TIMEOUT) {
-    return false;
-  }
-
-  if (server_status_ == SERVER_SHUTDOWN ||
-      server_status_ == SERVER_INVALID_SESSION) {
-    if (EnsureSession()) {
-      // playback the history to restore the previous state.
-      PlaybackHistory();
-      InitInput(input);
-#ifdef DEBUG
-      // Debug builds record the first failure, before retrying.
-      RecordSessionRetry(input->type(), history_inputs_.size());
-      ResetHistory();
-#endif  // DEBUG
-      if (!CallAndCheckVersion(*input, output)) {
-#ifndef DEBUG
-        // Release builds record only unsuccessful retries.
-        RecordSessionRetry(input->type(), history_inputs_.size());
-        ResetHistory();
-#endif  // DEBUG
-        return false;
-      }
-    } else {
-      LOG(ERROR) << "EnsureSession failed: " << server_status_;
+  // A new session must reproduce the edit before processing the next key,
+  // whether we reconnected here or lost the old session on the first send.
+  const auto ready = [&] {
+    return server_status_ == SERVER_OK || (EnsureSession() && PlaybackHistory());
+  };
+  const auto send = [&] {
+    InitInput(input);
+    if (!CallAndCheckVersion(*input, output)) {
       return false;
+    }
+    if (output->id() != id_) {
+      server_status_ = SERVER_INVALID_SESSION;
+      return false;
+    }
+    return output->error_code() == commands::Output::SESSION_SUCCESS;
+  };
+  if (!ready()) {
+    return RestoreFailed(output);
+  }
+  if (!send()) {
+    if (server_status_ != SERVER_SHUTDOWN &&
+        server_status_ != SERVER_INVALID_SESSION) {
+      return RestoreFailed(output);
+    }
+#ifdef DEBUG
+    RecordSessionRetry(input->type(), history_inputs_.size());
+#endif  // DEBUG
+    if (!ready() || !send()) {
+#ifndef DEBUG
+      RecordSessionRetry(input->type(), history_inputs_.size());
+#endif  // DEBUG
+      return RestoreFailed(output);
     }
   }
 

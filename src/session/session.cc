@@ -1591,6 +1591,13 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
     OutputShownWhileZenzChecks(command);
   }
   OutputSettledZenzCheckIfNone(command);
+  if (command->input().replay_after_undo() &&
+      command->input().has_expected_replay_settings()) {
+    // PopUndoContext leaves the selected conversion editable, even if the
+    // same spelling was first shown as an automatic live conversion.
+    ClearLiveConversionState();
+    command->mutable_output()->clear_live_conversion();
+  }
   MaybeSetUndoStatus(command, committed);
   // A composition-mode notification updates the menu. The Mac does not
   // apply its preedit to the editor.
@@ -3833,6 +3840,9 @@ bool Session::SelectCandidateInternal(commands::Command* command) {
 }
 
 bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
+  if (command->input().has_expected_replay_settings()) {
+    return DoNothing(command);
+  }
   const commands::SessionCommand& action = command->input().command();
   if (context_->state() != ImeContext::CONVERSION ||
       !context_->converter().CheckState(EngineConverterInterface::CONVERSION) ||
@@ -6290,7 +6300,7 @@ bool Session::CommitPendingRerankedPreeditAfterConvertCancelForDirectCommit(
 }
 
 void Session::RefreshClientContextAfterCommitForNextInput(
-    const commands::Command& command) {
+    commands::Command& command) {
   // The physical key initiating the next composition may carry the document
   // context from before the result committed on this same keypress.
   if (command.input().has_context()) {
@@ -6301,6 +6311,9 @@ void Session::RefreshClientContextAfterCommitForNextInput(
 
   commands::Context* next_context = context_->mutable_client_context();
   if (command.output().has_result()) {
+    // Only this transition starts over with the current key. A partial
+    // commit can also return a preedit, but its remaining text is older.
+    command.mutable_output()->set_replay_key_after_commit(true);
     const std::string& committed = command.output().result().value();
     if (!committed.empty() &&
         (!next_context->has_preceding_text() ||
@@ -6424,7 +6437,7 @@ bool Session::InsertReadingCharacter(commands::Command* command) {
            commands::Request::SPACE_OR_CONVERT_COMMITTING_COMPOSITION &&
        context_->composer().GetQueryForConversion().ends_with(' '));
   if (commit_before_insert) {
-    CommitNotTriggeringZeroQuerySuggest(command);
+    if (!CommitNotTriggeringZeroQuerySuggest(command)) return false;
     RefreshClientContextAfterCommitForNextInput(*command);
     if (key.input_style() == commands::KeyEvent::DIRECT_INPUT) {
       return InsertAndCommitDirectly(command);
@@ -6688,6 +6701,13 @@ bool Session::EditCancelAndIMEOff(commands::Command* command) {
 
 bool Session::CommitInternal(commands::Command* command,
                              bool trigger_zero_query_suggest) {
+  // Candidate rows may have changed even with identical settings. A key
+  // that once selected a row can now trigger a commit before insertion.
+  // Reject that transition before recording undo or updating history.
+  if (command->input().has_expected_replay_settings()) {
+    command->mutable_output()->set_error_code(commands::Output::SESSION_FAILURE);
+    return false;
+  }
   if (!(context_->state() &
         (ImeContext::COMPOSITION | ImeContext::CONVERSION))) {
     return DoNothing(command);
@@ -7759,6 +7779,9 @@ bool Session::ToggleAlphanumericMode(commands::Command* command) {
 }
 
 bool Session::DeleteCandidateFromHistory(commands::Command* command) {
+  if (command->input().has_expected_replay_settings()) {
+    return DoNothing(command);
+  }
   std::optional<int> id = std::nullopt;
   if (command->input().has_command() && command->input().command().has_id()) {
     id = command->input().command().id();
@@ -7770,6 +7793,11 @@ bool Session::DeleteCandidateFromHistory(commands::Command* command) {
 }
 
 bool Session::DeleteSelectedCandidate(commands::Command* command) {
+  // A key map can bind this operation to any key. During replay do not
+  // delete the candidate that took the place of the one already removed.
+  if (command->input().has_expected_replay_settings()) {
+    return ConvertCancel(command);
+  }
   std::optional<int> id = std::nullopt;
   if (command->input().has_command() && command->input().command().has_id()) {
     id = command->input().command().id();

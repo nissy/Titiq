@@ -106,8 +106,7 @@ class SessionHandler {
   bool CreateSession(commands::Command* command);
   bool DeleteSession(commands::Command* command);
   bool TestSendKey(commands::Command* command);
-  bool SendKey(commands::Command* command);
-  bool SendCommand(commands::Command* command);
+  bool SendInput(commands::Command* command);
   // Syncs internal data to local file system and wait for finish.
   bool SyncData(commands::Command* command);
   bool ClearUserHistory(commands::Command* command);
@@ -175,6 +174,7 @@ class SessionHandler {
   // std::shared_ptr when implementing shared objects.
   std::shared_ptr<const commands::Request> request_;
   std::shared_ptr<const config::Config> config_;
+  uint64_t replay_settings_;
   std::shared_ptr<keymap::KeyMapManager> key_map_manager_;
 
   absl::BitGen bitgen_;
