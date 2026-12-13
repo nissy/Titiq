@@ -35,7 +35,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -64,7 +63,8 @@ using mozc::renderer::kColumnCandidate;
 using mozc::renderer::kColumnDescription;
 using mozc::renderer::kNumberOfColumns;
 using mozc::renderer::TableLayout;
-using mozc::renderer::mac::CandidateClickCommand;
+using mozc::renderer::mac::CandidatePinCommand;
+using mozc::renderer::mac::CandidatePress;
 using mozc::renderer::mac::MacVerticalCandidateLayout;
 using mozc::renderer::mac::MacViewUtil;
 using mozc::renderer::mac::MatchesCandidateClick;
@@ -427,6 +427,17 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 
 }  // namespace
 
+// Native menus can run a nested event loop. Each item owns the exact
+// command captured when that menu opened, even if another menu opens.
+@interface TQCandidatePinMenuItem : NSMenuItem {
+ @public
+  SessionCommand command;
+}
+@end
+
+@implementation TQCandidatePinMenuItem
+@end
+
 // Those constants and most rendering logic is as same as Windows
 // native candidate window.
 // TODO(mukai): integrate and share the code among Win and Mac.
@@ -494,13 +505,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   mozc::client::SendCommandInterface *command_sender_;
 
   // Keep the clicked row's identity across asynchronous list refreshes.
-  std::optional<SessionCommand> pressedCandidate_;
-
-  // Captured identity for the synchronous native context menu.
-  int32_t pinMenuCandidateId_;
-  std::string pinMenuCandidateValue_;
-  std::string pinMenuReading_;
-  bool pinMenuWasPinned_;
+  CandidatePress press_;
 }
 
 #pragma mark initialization
@@ -573,9 +578,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
                      style:(const mozc::renderer::RendererStyle &)style
               cornerRadius:(CGFloat)cornerRadius {
   // Once the pressed candidate disappears, a drag cannot start a new click.
-  if (pressedCandidate_ &&
-      !MatchesCandidateClick(*candidate_window, *pressedCandidate_)) {
-    pressedCandidate_.reset();
+  if (press_.CancelIfStale(*candidate_window)) {
     focusedRow_ = FocusedRow(*candidate_window);
   }
 
@@ -1612,42 +1615,31 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 
 #pragma mark event handling callbacks
 
-- (void)togglePinFromContextMenu:(id)sender {
-  if (command_sender_ == nullptr || pinMenuCandidateValue_.empty()) return;
-  SessionCommand command;
-  command.set_type(pinMenuWasPinned_ ? SessionCommand::UNPIN_CANDIDATE
-                                   : SessionCommand::PIN_CANDIDATE);
-  command.set_id(pinMenuCandidateId_);
-  command.set_text(pinMenuCandidateValue_);
-  command.set_pin_reading(pinMenuReading_);
+- (void)togglePinFromContextMenu:(TQCandidatePinMenuItem *)item {
+  if (!command_sender_ || ![item isKindOfClass:[TQCandidatePinMenuItem class]] ||
+      !MatchesCandidateClick(candidate_window_, item->command)) return;
   Output output;
-  command_sender_->SendCommand(command, &output);
+  command_sender_->SendCommand(item->command, &output);
 }
 
 - (void)rightMouseDown:(NSEvent *)event {
-  if (command_sender_ == nullptr ||
-      candidate_window_.category() != mozc::commands::CONVERSION) return;
-  const NSPoint location = [self convertPoint:[event locationInWindow]
-                                   fromView:nil];
-  const int clicked = [self candidateRowAtPoint:MacViewUtil::ToPoint(location)];
-  if (clicked < 0) return;
-  const auto& candidate = candidate_window_.candidate(clicked);
-  if (!candidate.has_id() || candidate.value().empty() ||
-      (!candidate.pinned() && !candidate.pin_eligible())) return;
+  if (!command_sender_) return;
+  const NSPoint location = [self convertPoint:[event locationInWindow] fromView:nil];
+  const int row = [self candidateRowAtPoint:MacViewUtil::ToPoint(location)];
+  auto action = CandidatePinCommand(candidate_window_, row);
+  if (!action) return;
 
-  pinMenuCandidateId_ = candidate.id();
-  pinMenuCandidateValue_ = candidate.value();
-  pinMenuReading_ = candidate_window_.pin_reading();
-  if (pinMenuReading_.empty()) return;
-  pinMenuWasPinned_ = candidate.pinned();
-  NSMenu* menu = [[NSMenu alloc] initWithTitle:@""];
-  NSMenuItem* item = [menu addItemWithTitle:(pinMenuWasPinned_
-                       ? @"固定を解除" : @"先頭に固定")
-                                      action:@selector(togglePinFromContextMenu:)
-                               keyEquivalent:@""];
+  NSString *title = action->type() == SessionCommand::UNPIN_CANDIDATE
+                        ? @"固定を解除" : @"先頭に固定";
+  TQCandidatePinMenuItem *item = [[TQCandidatePinMenuItem alloc]
+      initWithTitle:title action:@selector(togglePinFromContextMenu:) keyEquivalent:@""];
+  item->command = std::move(*action);
   [item setTarget:self];
+  NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
+  [menu addItem:item];
   [menu popUpMenuPositioningItem:nil atLocation:location inView:self];
 #if !__has_feature(objc_arc)
+  [item release];
   [menu release];
 #endif
 }
@@ -1659,33 +1651,26 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   return [self candidateRowAtPoint:localPos];
 }
 
-- (void)pressCandidateAtRow:(int)row {
-  pressedCandidate_ = CandidateClickCommand(candidate_window_, row);
-  if (pressedCandidate_ && row != focusedRow_) {
+- (void)highlightPressedRow:(int)row {
+  if (row != focusedRow_) {
     focusedRow_ = row;
     [self setNeedsDisplay:YES];
   }
 }
 
 - (void)mouseDown:(NSEvent *)event {
-  [self pressCandidateAtRow:[self candidateRowForEvent:event]];
+  const int row = [self candidateRowForEvent:event];
+  if (press_.Begin(candidate_window_, row)) [self highlightPressedRow:row];
 }
 
 - (void)mouseDragged:(NSEvent *)event {
-  if (!pressedCandidate_) return;
-  // Keep tracking the last valid row while the pointer is outside the list.
   const int row = [self candidateRowForEvent:event];
-  if (row >= 0) [self pressCandidateAtRow:row];
+  if (press_.Drag(candidate_window_, row)) [self highlightPressedRow:row];
 }
 
 - (void)mouseUp:(NSEvent *)event {
-  const auto click = std::exchange(pressedCandidate_, std::nullopt);
-  const int row = [self candidateRowForEvent:event];
-  // Passive suggestions follow the last drag even if a refresh moved them.
-  // For a selection, releasing on a different row cancels the click.
-  if (!click || !command_sender_ || row < 0 ||
-      (click->type() == SessionCommand::SELECT_CANDIDATE &&
-       !MatchesCandidateClick(candidate_window_, *click, row))) {
+  const auto click = press_.Release(candidate_window_, [self candidateRowForEvent:event]);
+  if (!click || !command_sender_) {
     focusedRow_ = FocusedRow(candidate_window_);
     [self setNeedsDisplay:YES];
     return;

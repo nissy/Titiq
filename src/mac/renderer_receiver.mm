@@ -29,11 +29,38 @@
 
 #import "mac/renderer_receiver.h"
 
+#include <string>
+
+#include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 
 @implementation RendererReceiver {
   /** NSConnection to communicate with the renderer process. */
   NSConnection *_rendererConnection;
+  std::string _inputSessionID;
+}
+
+@synthesize currentController = _currentController;
+
+- (void)setCurrentController:(id<ControllerCallback>)controller {
+  // Repeated activation of the same client can accompany a redraw. Leaving
+  // an input field always clears the receiver, even when IMK reuses its
+  // controller. A new UUID also invalidates callbacks across an IME restart.
+  if (controller && controller == _currentController) return;
+  _currentController = controller;
+  _inputSessionID.clear();
+  if (controller) {
+    uuid_t bytes;
+    [[NSUUID UUID] getUUIDBytes:bytes];
+    _inputSessionID.assign(reinterpret_cast<const char *>(bytes), sizeof(bytes));
+  }
+}
+
+- (void)bindCandidateWindow:(mozc::commands::CandidateWindow *)window {
+  while (window) {
+    window->set_mac_input_session_id(_inputSessionID);
+    window = window->has_sub_candidate_window() ? window->mutable_sub_candidate_window() : nullptr;
+  }
 }
 
 - (id)initWithName:(NSString *)name {
@@ -53,15 +80,15 @@
 
 // sendData is a method of the ServerCallback protocol.
 - (void)sendData:(NSData *)data {
-  if (!_currentController) {
-    return;
-  }
-
   mozc::commands::SessionCommand command;
   const int32_t length = static_cast<int32_t>([data length]);
-  if (!command.ParseFromArray([data bytes], length)) {
+  if (!command.ParseFromArray([data bytes], length) ||
+      command.mac_input_session_id().empty() || command.mac_input_session_id() != _inputSessionID) {
     return;
   }
+  // This identifies the renderer's destination only. Never put it in
+  // session replay, learning or undo history.
+  command.clear_mac_input_session_id();
   [_currentController sendCommand:command];
 }
 

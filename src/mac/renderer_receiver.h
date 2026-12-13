@@ -34,11 +34,18 @@
 
 #import "mac/common.h"
 
+namespace mozc::commands {
+class CandidateWindow;
+}
+
 /** RendererReceiver is a class to receive messages from the renderer process. */
 @interface RendererReceiver : NSObject <ServerCallback>
 
 /** The input session that both receives clicks and owns the shared windows. */
 @property(nonatomic, weak) id<ControllerCallback> currentController;
+
+/** Stamp the renderer copy, including any nested list, just before display. */
+- (void)bindCandidateWindow:(mozc::commands::CandidateWindow *)window;
 
 /** Initializes the receiver with the given connection name.
  *

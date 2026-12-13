@@ -30,6 +30,7 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
@@ -72,33 +73,73 @@ commands::SessionCommand::CommandType ClickType(
              : commands::SessionCommand::SELECT_CANDIDATE;
 }
 
-}  // namespace
+std::optional<commands::SessionCommand::CommandType> PinType(
+    const commands::CandidateWindow& window,
+    const commands::CandidateWindow::Candidate& candidate) {
+  if (window.category() != commands::CONVERSION || window.pin_reading().empty()) {
+    return std::nullopt;
+  }
+  if (candidate.pinned()) return commands::SessionCommand::UNPIN_CANDIDATE;
+  if (candidate.pin_eligible()) return commands::SessionCommand::PIN_CANDIDATE;
+  return std::nullopt;
+}
 
-std::optional<commands::SessionCommand> CandidateClickCommand(
+std::optional<commands::SessionCommand> CaptureRow(
     const commands::CandidateWindow& window, int row) {
-  if (!window.has_category() || row < 0 || row >= window.candidate_size()) {
+  if (window.mac_input_session_id().empty() || !window.has_category() ||
+      row < 0 || row >= window.candidate_size()) {
     return std::nullopt;
   }
   const auto& candidate = window.candidate(row);
   if (!candidate.has_id() || candidate.value().empty()) return std::nullopt;
-  commands::SessionCommand click;
-  click.set_type(ClickType(window));
-  click.set_candidate_category(window.category());
-  click.set_id(candidate.id());
-  click.set_text(candidate.value());
-  return click;
+  commands::SessionCommand action;
+  action.set_mac_input_session_id(window.mac_input_session_id());
+  action.set_id(candidate.id());
+  action.set_text(candidate.value());
+  return action;
+}
+
+}  // namespace
+
+std::optional<commands::SessionCommand> CandidateClickCommand(
+    const commands::CandidateWindow& window, int row) {
+  auto action = CaptureRow(window, row);
+  if (!action) return std::nullopt;
+  action->set_type(ClickType(window));
+  action->set_candidate_category(window.category());
+  return action;
+}
+
+std::optional<commands::SessionCommand> CandidatePinCommand(
+    const commands::CandidateWindow& window, int row) {
+  auto action = CaptureRow(window, row);
+  if (!action) return std::nullopt;
+  const auto type = PinType(window, window.candidate(row));
+  if (!type) return std::nullopt;
+  action->set_type(*type);
+  action->set_pin_reading(window.pin_reading());
+  return action;
 }
 
 bool MatchesCandidateClick(const commands::CandidateWindow& window,
                            const commands::SessionCommand& click,
                            std::optional<int> row) {
-  if (!window.has_category() || window.category() != click.candidate_category() ||
-      ClickType(window) != click.type()) {
+  if (click.mac_input_session_id().empty() ||
+      window.mac_input_session_id() != click.mac_input_session_id() ||
+      !window.has_category() || !click.has_id() || click.text().empty()) {
+    return false;
+  }
+  if (click.has_pin_reading()) {
+    if (window.pin_reading() != click.pin_reading()) return false;
+  } else if (!click.has_candidate_category() ||
+             window.category() != click.candidate_category() ||
+             ClickType(window) != click.type()) {
     return false;
   }
   const auto matches = [&](const auto& candidate) {
     return candidate.has_id() && candidate.id() == click.id() &&
-           candidate.value() == click.text();
+           candidate.value() == click.text() &&
+           (!click.has_pin_reading() || PinType(window, candidate) == click.type());
   };
   if (row) {
     return *row >= 0 && *row < window.candidate_size() &&
@@ -108,6 +149,37 @@ bool MatchesCandidateClick(const commands::CandidateWindow& window,
     if (matches(candidate)) return true;
   }
   return false;
+}
+
+bool CandidatePress::Begin(const commands::CandidateWindow& window, int row) {
+  pressed_ = CandidateClickCommand(window, row);
+  return pressed_.has_value();
+}
+
+bool CandidatePress::CancelIfStale(const commands::CandidateWindow& window) {
+  if (!pressed_ || MatchesCandidateClick(window, *pressed_)) return false;
+  pressed_.reset();
+  return true;
+}
+
+bool CandidatePress::Drag(const commands::CandidateWindow& window, int row) {
+  // Outside the list, keep the last valid row.
+  if (!pressed_ || CancelIfStale(window) || row < 0) return false;
+  return Begin(window, row);
+}
+
+std::optional<commands::SessionCommand> CandidatePress::Release(
+    const commands::CandidateWindow& window, int row) {
+  auto click = std::exchange(pressed_, std::nullopt);
+  if (!click || row < 0) return std::nullopt;
+  // A passive suggestion follows the last drag even if it moved. Other
+  // candidates must also match the row at which the mouse was released.
+  std::optional<int> required_row;
+  if (click->type() == commands::SessionCommand::SELECT_CANDIDATE) {
+    required_row = row;
+  }
+  if (!MatchesCandidateClick(window, *click, required_row)) return std::nullopt;
+  return click;
 }
 
 }  // namespace mozc::renderer::mac

@@ -283,4 +283,8 @@ message CandidateWindow {
   optional uint32 page_size = 18 [default = 9];
   // Full reading for the normal, single-segment candidate context menu.
   optional string pin_reading = 19;
+
+  // Set on the Mac renderer copy only. Identifies one uninterrupted
+  // activation of an input field, including its nested candidate windows.
+  optional bytes mac_input_session_id = 20;
 }

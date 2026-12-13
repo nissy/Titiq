@@ -61,11 +61,29 @@ bool ShowsPanelWhileTyping(bool live, bool reading_alone, bool has_suggestions,
 std::optional<commands::SessionCommand> CandidateClickCommand(
     const commands::CandidateWindow& window, int row);
 
+// Capture the action at menu creation, before the list can change.
+std::optional<commands::SessionCommand> CandidatePinCommand(
+    const commands::CandidateWindow& window, int row);
+
 // A refresh may move a suggestion. A selection on mouse-up also needs to
 // match the row under the pointer.
 bool MatchesCandidateClick(const commands::CandidateWindow& window,
                            const commands::SessionCommand& click,
                            std::optional<int> row = std::nullopt);
+
+// Only a new mouse-down can start a press. In particular, a drag cannot
+// resume a press canceled by a refresh or an input session change.
+class CandidatePress {
+ public:
+  bool Begin(const commands::CandidateWindow& window, int row);
+  bool CancelIfStale(const commands::CandidateWindow& window);
+  bool Drag(const commands::CandidateWindow& window, int row);
+  std::optional<commands::SessionCommand> Release(
+      const commands::CandidateWindow& window, int row);
+
+ private:
+  std::optional<commands::SessionCommand> pressed_;
+};
 
 }  // namespace mozc::renderer::mac
 
