@@ -32,10 +32,12 @@
 #include <cstring>
 #include <string>
 
+#include "absl/functional/function_ref.h"
 #include "absl/log/log.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
+#include "base/clock.h"
 #include "base/const.h"
 #include "base/file_stream.h"  // IWYU pragma: keep, for debug build
 #include "base/file_util.h"  // IWYU pragma: keep, for debug build
@@ -91,6 +93,25 @@ ServerLauncher::ServerLauncher()
 
 ServerLauncher::~ServerLauncher() = default;
 
+bool ServerLauncher::WaitForPendingConverter(
+    const ClientInterface& client,
+    absl::FunctionRef<void(absl::Duration)> wait) {
+  // A launchd job without a PID cannot be monitored for process exit.
+  // All probes and waits share the same deadline.
+  const absl::Time deadline = Clock::GetAbslTime() + kServerWaitTimeout;
+  // Allow extra probes in the last interval. Retain a hard bound in case
+  // the wall clock moves backwards.
+  for (uint32_t trial = 0; trial < 2 * kTrial; ++trial) {
+    if (client.PingServerUntil(deadline)) return true;
+    const absl::Duration remaining = deadline - Clock::GetAbslTime();
+    if (remaining < absl::Milliseconds(1)) return false;
+    // Leave time for another probe even when the event is unavailable.
+    wait(remaining > kRetryIntervalForServer ? kRetryIntervalForServer
+                                            : remaining / 2);
+  }
+  return false;
+}
+
 bool ServerLauncher::StartServer(ClientInterface *client) {
   if (server_program().empty()) {
     LOG(ERROR) << "Server path is empty";
@@ -120,12 +141,22 @@ bool ServerLauncher::StartServer(ClientInterface *client) {
 #if defined(__APPLE__)
   // Use launchd API instead of spawning process.  It doesn't use
   // server_program() at all.
-  const bool result = MacUtil::StartLaunchdService(
-      "Converter", reinterpret_cast<pid_t *>(&pid));
-  if (!result) {
+  const auto start = MacUtil::RequestLaunchdService("Converter");
+  if (start.status == MacUtil::LaunchdStart::kFailed) {
     LOG(ERROR) << "Can't start process";
     return false;
   }
+  if (start.status == MacUtil::LaunchdStart::kPending) {
+    bool notified = false;
+    return WaitForPendingConverter(*client, [&](absl::Duration interval) {
+      if (listener_is_available && !notified) {
+        notified = listener.Wait(interval);
+      } else {
+        absl::SleepFor(interval);
+      }
+    });
+  }
+  pid = start.pid;
 #else                     // defined(__APPLE__)
   const bool result = mozc::Process::SpawnProcess(server_program(), arg, &pid);
   if (!result) {

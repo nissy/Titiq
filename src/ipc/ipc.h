@@ -152,6 +152,11 @@ class IPCClient : public IPCClientInterface {
   static bool TerminateServer(absl::string_view name);
 
 #ifdef __APPLE__
+  // Mach applies the timeout separately to one send and each receive.
+  static absl::Duration TimeoutPerOperation(absl::Duration budget) {
+    return budget / (1 + kReceiveAttempts);
+  }
+
   void SetMachPortManager(MachPortManagerInterface* manager) {
     mach_port_manager_ = manager;
   }
@@ -161,6 +166,7 @@ class IPCClient : public IPCClientInterface {
   void Init(absl::string_view name, absl::string_view server_path);
 
 #if defined(__APPLE__)
+  static constexpr int kReceiveAttempts = 2;
   std::string name_;
   MachPortManagerInterface* mach_port_manager_;
 #else  // __APPLE__

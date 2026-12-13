@@ -46,15 +46,40 @@ readonly OTHER_AGENT=/Library/LaunchAgents/$OTHER_ID.Converter.plist
 step() { print -- "e2e: $*"; }
 shot() { /usr/sbin/screencapture -x $OUT/$1.png || step "screenshot $1 failed"; }
 keys() { /usr/bin/osascript -e "tell application \"System Events\" to $1"; }
+
+# The service can be registered before launchd assigns a PID. Observe the
+# GUI domain used by postinstall without starting or restarting anything.
+record_startup() {
+  local name pid pids target=gui/$UID/$BUNDLE_ID.Converter
+  print -r -- "[$1]"
+  for name in $PRODUCT ${PRODUCT}Converter; do
+    if pids=$(pgrep -xu "$UID" "$name" 2>/dev/null); then
+      for pid in ${(f)pids}; do
+        [[ $pid == <-> ]] && print -r -- "$name pid = $pid"
+      done
+    else
+      print -r -- "$name pgrep status = $?"
+    fi
+  done
+  print -r -- "service = $target"
+  # Never save a launchctl dump. Arguments and environment variables are
+  # nested under the top-level fields and may contain private information.
+  /bin/launchctl print "$target" 2>/dev/null | /usr/bin/awk '
+    sub(/^\t/, "") {
+      if (/^state = (running|not running|waiting|spawn scheduled|spawning|exited|suspended)$/ ||
+          /^(pid|runs|active count|last exit code) = -?[0-9]+$/ ||
+          /^last exit code = \(never exited\)$/) print
+      if (/^last terminating signal = .*: [0-9]+$/)
+        print "last terminating signal = " $NF
+    }
+  ' || print -r -- "launchctl print status = $?"
+} >> $OUT/processes.txt
+
 # Saves what helps to find out why a run failed.
 diagnose() {
-  { pgrep -fl -i mozc || true; } > $OUT/processes.txt
-  [[ -d ~/Library/Logs/$PRODUCT ]] && cp -R ~/Library/Logs/$PRODUCT $OUT/titiq-logs || true
+  record_startup failure || true
   codesign -dv --verbose=2 "$APP" > $OUT/codesign.txt 2>&1 || true
   spctl --assess -vv --type execute "$APP" >> $OUT/codesign.txt 2>&1 || true
-  /usr/bin/log show --last 3m --style compact \
-    --predicate 'process CONTAINS[c] "mozc" OR eventMessage CONTAINS[c] "mozc"' \
-    > $OUT/system-log.txt 2>&1 || true
 }
 fail() {
   print -- "FAIL: $*" > $OUT/result.txt
@@ -81,6 +106,7 @@ install_and_allow() {
   local postinstall=$HOME/titiq_vm/expanded/$PRODUCT.pkg/Scripts/postinstall
   [[ -f $postinstall ]] || fail "no postinstall in the package"
   sudo /bin/sh $postinstall ./Titiq.pkg / / >> $OUT/postinstall.log 2>&1 || fail "postinstall"
+  record_startup postinstall
 
   # macOS asks before it enables a third-party input source, in a sheet of
   # System Settings. Click its Allow button only when the sheet is exactly
@@ -88,7 +114,6 @@ install_and_allow() {
   # only here, in the throwaway VM, never in the golden VM or on the host.
   step "allowing Titiq in the confirmation"
   sleep 2
-  shot 0-confirmation
   local allow
   allow=$(/usr/bin/osascript <<'AS'
 tell application "System Events"
@@ -102,7 +127,7 @@ tell application "System Events"
             set labels to description of buttons of sh
             if (count of texts) is 0 then return "no text in the sheet"
             set question to item 1 of texts as text
-            if question is not "“Titiq”が“Titiq”を有効にすることを許可しますか?" then return "unexpected sheet: " & question
+            if question is not "“Titiq”が“Titiq”を有効にすることを許可しますか?" then return "unexpected sheet"
             if labels is not {"許可しない", "許可"} then return "unexpected buttons"
             click (first button of sh whose description is "許可")
             return "allowed"
@@ -117,7 +142,7 @@ end tell
 AS
   )
   step "confirmation: $allow"
-  [[ $allow == allowed ]] || { shot 0-unexpected; fail "confirmation: $allow"; }
+  [[ $allow == allowed ]] || fail "confirmation: $allow"
   sleep 2
   ./tis_tool list > $OUT/input_sources.txt
   grep -q "^$BUNDLE_ID enabled=true" $OUT/input_sources.txt || {
@@ -151,6 +176,7 @@ type_and_check() {
   /usr/bin/open -a TextEdit
   # Let the input method and its converter start.
   sleep 3
+  record_startup "$label-before-input"
   local current
   current=$(./tis_tool current)
   step "$label: selected input source: $current"
@@ -172,12 +198,11 @@ type_and_check() {
   sleep 2
   shot $label-4-saved
 
-  local text
-  text=$(<$doc)
-  cp $doc $OUT/$label.txt
-  [[ $text == $EXPECTED ]] ||
-    fail "$label: the saved document holds \"$text\", expected \"$EXPECTED\""
-  step "$label: the saved document holds \"$text\""
+  # Command substitution strips trailing newlines, including an accidental
+  # Return passed through by the IME. Compare the complete file in the guest.
+  printf '%s' "$EXPECTED" | /usr/bin/cmp -s - "$doc" 2>/dev/null ||
+    fail "$label: saved text did not match"
+  step "$label: saved text matched"
 }
 
 # Upgrade: install again while TextEdit stays open. The postinstall stops the

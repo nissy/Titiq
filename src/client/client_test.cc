@@ -36,12 +36,14 @@
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
+#include "absl/functional/function_ref.h"
 #include "absl/log/log.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
+#include "base/clock_mock.h"
 #include "base/const.h"
 #include "base/file_util.h"
 #include "base/number_util.h"
@@ -69,6 +71,12 @@ class ClientTestPeer : public testing::TestPeer<Client> {
 
   PEER_METHOD(GetHistoryInputs);
   PEER_METHOD(CreateSession);
+
+  static bool WaitForPendingConverter(
+      const ClientInterface& client,
+      absl::FunctionRef<void(absl::Duration)> wait) {
+    return ServerLauncher::WaitForPendingConverter(client, wait);
+  }
 };
 
 namespace {
@@ -255,6 +263,111 @@ class ClientTest : public testing::TestWithTempUserProfile {
   int version_diff_;
 };
 
+TEST_F(ClientTest, PendingConverterOnlyReceivesReadinessProbes) {
+  ScopedClockMock clock(absl::UnixEpoch());
+  client_factory_->SetConnection(true);
+  for (const int ready_after : {0, 2, 19}) {
+    SCOPED_TRACE(ready_after);
+    client_factory_->SetResult(ready_after == 0);
+    int waits = 0;
+    const bool connected = ClientTestPeer::WaitForPendingConverter(
+        *client_, [&](absl::Duration interval) {
+          EXPECT_EQ(interval, absl::Seconds(1));
+          commands::Input probe;
+          GetGeneratedInput(&probe);
+          EXPECT_EQ(probe.type(), commands::Input::NO_OPERATION);
+          EXPECT_FALSE(probe.has_key());
+          clock->Advance(interval);
+          client_factory_->SetResult(++waits == ready_after);
+        });
+    EXPECT_TRUE(connected);
+    EXPECT_EQ(waits, ready_after);
+  }
+}
+
+TEST_F(ClientTest, PendingConverterUsesTheLastFractionOfASecond) {
+  client_factory_->SetConnection(true);
+  const absl::Time deadline = absl::UnixEpoch() + absl::Seconds(20);
+  const absl::Time ready = absl::UnixEpoch() + absl::Milliseconds(19250);
+  for (const bool notified : {false, true}) {
+    SCOPED_TRACE(notified);
+    ScopedClockMock clock(absl::UnixEpoch());
+    client_factory_->SetResult(false);
+    EXPECT_TRUE(ClientTestPeer::WaitForPendingConverter(
+        *client_, [&](absl::Duration interval) {
+          // Include scheduling overhead so the last wait is not a full second.
+          if (clock->GetAbslTime() == absl::UnixEpoch()) {
+            clock->Advance(absl::Milliseconds(50));
+          }
+          if (notified && clock->GetAbslTime() + interval >= ready) {
+            interval = ready - clock->GetAbslTime();
+          }
+          clock->Advance(interval);
+          client_factory_->SetResult(clock->GetAbslTime() >= ready);
+        }));
+    EXPECT_LT(clock->GetAbslTime(), deadline);
+    if (notified) EXPECT_EQ(clock->GetAbslTime(), ready);
+  }
+
+  ScopedClockMock clock(absl::UnixEpoch());
+  client_factory_->SetResult(false);
+  EXPECT_FALSE(ClientTestPeer::WaitForPendingConverter(
+      *client_, [&](absl::Duration interval) {
+        clock->Advance(interval);
+        client_factory_->SetResult(clock->GetAbslTime() >= deadline);
+      }));
+  EXPECT_LE(clock->GetAbslTime(), deadline);
+}
+
+TEST_F(ClientTest, ConverterProbeUsesOnlyTheRemainingStartupTime) {
+  class ProbeFactory : public IPCClientFactoryMock {
+   public:
+    using IPCClientFactoryMock::NewClient;
+    std::unique_ptr<IPCClientInterface> NewClient(
+        absl::string_view, absl::string_view) override {
+      clock->Advance(absl::Milliseconds(70));
+      return std::make_unique<Channel>(this);
+    }
+    ScopedClockMock clock{absl::UnixEpoch()};
+    absl::Duration call_time = absl::ZeroDuration();
+    std::vector<absl::Duration> timeouts;
+
+   private:
+    class Channel : public IPCClientMock {
+     public:
+      explicit Channel(ProbeFactory* factory)
+          : IPCClientMock(factory), factory_(factory) {}
+      bool Connected() const override { return true; }
+      bool Call(absl::string_view, std::string*, absl::Duration timeout) override {
+        factory_->timeouts.push_back(timeout);
+        factory_->clock->Advance(factory_->call_time);
+        return true;
+      }
+
+     private:
+      ProbeFactory* factory_;
+    };
+  } factory;
+  client_->SetIPCClientFactory(&factory);
+  const absl::Time deadline = absl::UnixEpoch() + absl::Milliseconds(100);
+  EXPECT_TRUE(client_->PingServerUntil(deadline));
+  EXPECT_FALSE(client_->PingServerUntil(deadline));  // Connection took too long.
+  // A blocking port lookup inside Call can return too late even on success.
+  factory.call_time = absl::Milliseconds(31);
+  EXPECT_FALSE(client_->PingServerUntil(factory.clock->GetAbslTime() +
+                                        absl::Milliseconds(100)));
+  client_->set_timeout(absl::Seconds(5));
+  EXPECT_TRUE(client_->PingServer());  // Other probes retain their timeout.
+  client_->SetIPCClientFactory(client_factory_.get());
+  ASSERT_EQ(factory.timeouts.size(), 3);
+#ifdef __APPLE__
+  EXPECT_EQ(factory.timeouts[0], absl::Milliseconds(10));
+#else
+  EXPECT_EQ(factory.timeouts[0], absl::Milliseconds(30));
+#endif
+  EXPECT_EQ(factory.timeouts.back(), absl::Seconds(5));
+}
+
 TEST_F(ClientTest, ConnectionError) {
   client_factory_->SetConnection(false);
   server_launcher_->set_start_server_result(false);
@@ -271,6 +384,8 @@ TEST_F(ClientTest, ConnectionError) {
   commands::SessionCommand command;
   output.Clear();
   EXPECT_FALSE(client_->SendCommand(command, &output));
+  EXPECT_EQ(server_launcher_->error_count(ServerLauncherInterface::SERVER_FATAL),
+            1);
 }
 
 TEST_F(ClientTest, SendKey) {

@@ -31,6 +31,7 @@
 
 #include "client/client.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <ios>
@@ -44,6 +45,7 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
+#include "base/clock.h"
 #include "base/const.h"
 #include "base/file_stream.h"
 #include "base/file_util.h"
@@ -640,7 +642,14 @@ bool Client::NoOperation() {
 
 // PingServer ignores all server status
 bool Client::PingServer() const {
-  if (client_factory_ == nullptr) {
+  return PingServerUntil(absl::InfiniteFuture());
+}
+
+bool Client::PingServerUntil(absl::Time deadline) const {
+  const auto in_time = [deadline] {
+    return deadline == absl::InfiniteFuture() || Clock::GetAbslTime() < deadline;
+  };
+  if (client_factory_ == nullptr || !in_time()) {
     return false;
   }
 
@@ -671,12 +680,24 @@ bool Client::PingServer() const {
     return false;
   }
 
-  if (!client->Call(request, &response, timeout_)) {
+  absl::Duration timeout = timeout_;
+  if (deadline != absl::InfiniteFuture()) {
+    // Looking up the launchd job can itself consume part of the budget.
+    absl::Duration remaining = deadline - Clock::GetAbslTime();
+#ifdef __APPLE__
+    remaining = IPCClient::TimeoutPerOperation(remaining);
+#endif
+    if (remaining < absl::Milliseconds(1)) return false;
+    timeout = timeout < absl::ZeroDuration() ? remaining
+                                            : std::min(timeout, remaining);
+  }
+  if (!client->Call(request, &response, timeout)) {
     LOG(ERROR) << "IPCClient::Call failed: " << client->GetLastIPCError();
     return false;
   }
 
-  return true;
+  // Synchronous port lookup in Call has no send/receive timeout.
+  return in_time();
 }
 
 bool Client::CallCommand(commands::Input::CommandType type) {

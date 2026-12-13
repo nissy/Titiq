@@ -32,6 +32,9 @@
 #import <Foundation/Foundation.h>
 #include <TargetConditionals.h>
 
+#include <cerrno>
+#include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -229,44 +232,66 @@ std::string MacUtil::GetSerialNumber() {
   return result;
 }
 
-bool MacUtil::StartLaunchdService(const std::string &service_name, pid_t *pid) {
-  int dummy_pid = 0;
-  if (pid == nullptr) {
-    pid = &dummy_pid;
+MacUtil::LaunchdStart MacUtil::LaunchdStart::FromJob(
+    int start_error, std::optional<int64_t> reported_pid) {
+  if (!reported_pid) {
+    // A registered job can be starting, including on another client's behalf.
+    return {start_error == 0 || start_error == EALREADY || start_error == EINPROGRESS
+                ? kPending
+                : kFailed};
   }
+  if (*reported_pid <= 0 || *reported_pid > std::numeric_limits<pid_t>::max()) {
+    return {kFailed};
+  }
+  return {kRunning, static_cast<pid_t>(*reported_pid)};
+}
+
+bool MacUtil::StartLaunchdService(const std::string &service_name, pid_t *pid) {
+  const LaunchdStart start = RequestLaunchdService(service_name);
+  if (pid) *pid = start.pid;
+  return start.status == LaunchdStart::kRunning;
+}
+
+MacUtil::LaunchdStart MacUtil::RequestLaunchdService(absl::string_view service_name) {
   const std::string label = GetLabelForSuffix(service_name);
 
-  launch_data_t start_renderer_command = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
-  launch_data_dict_insert(start_renderer_command, launch_data_new_string(label.c_str()),
-                          LAUNCH_KEY_STARTJOB);
-  launch_data_t result_data = launch_msg(start_renderer_command);
-  launch_data_free(start_renderer_command);
+  const auto request = [&](const char *key) {
+    launch_data_t command = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
+    launch_data_dict_insert(command, launch_data_new_string(label.c_str()), key);
+    launch_data_t response = launch_msg(command);
+    launch_data_free(command);
+    return response;
+  };
+  launch_data_t result_data = request(LAUNCH_KEY_STARTJOB);
   if (result_data == nullptr) {
     LOG(ERROR) << "Failed to launch the specified service";
-    return false;
+    return {LaunchdStart::kFailed};
   }
+  const int start_error = launch_data_get_type(result_data) == LAUNCH_DATA_ERRNO
+                              ? launch_data_get_errno(result_data)
+                              : EINVAL;
   launch_data_free(result_data);
 
-  // Getting PID by using launch_msg API.
-  launch_data_t get_renderer_info = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
-  launch_data_dict_insert(get_renderer_info, launch_data_new_string(label.c_str()),
-                          LAUNCH_KEY_GETJOB);
-  launch_data_t renderer_info = launch_msg(get_renderer_info);
-  launch_data_free(get_renderer_info);
-  if (renderer_info == nullptr) {
+  launch_data_t job = request(LAUNCH_KEY_GETJOB);
+  if (job == nullptr) {
     LOG(ERROR) << "Unexpected error: launchd doesn't return the data for the service.";
-    return false;
+    return {LaunchdStart::kFailed};
   }
 
-  launch_data_t pid_data = launch_data_dict_lookup(renderer_info, LAUNCH_JOBKEY_PID);
-  if (pid_data == nullptr) {
-    LOG(ERROR) << "Unexpected error: launchd response doesn't have PID";
-    launch_data_free(renderer_info);
-    return false;
+  LaunchdStart start{LaunchdStart::kFailed};
+  if (launch_data_get_type(job) == LAUNCH_DATA_DICTIONARY) {
+    launch_data_t pid_data = launch_data_dict_lookup(job, LAUNCH_JOBKEY_PID);
+    if (!pid_data) {
+      start = LaunchdStart::FromJob(start_error, std::nullopt);
+    } else if (launch_data_get_type(pid_data) == LAUNCH_DATA_INTEGER) {
+      start = LaunchdStart::FromJob(start_error, launch_data_get_integer(pid_data));
+    }
   }
-  *pid = launch_data_get_integer(pid_data);
-  launch_data_free(renderer_info);
-  return true;
+  launch_data_free(job);
+  if (start.status == LaunchdStart::kFailed) {
+    LOG(ERROR) << "Cannot start " << label << ", launchd error: " << start_error;
+  }
+  return start;
 }
 
 bool MacUtil::CheckPrelauncherLoginItemStatus() {
