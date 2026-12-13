@@ -738,12 +738,26 @@ TEST_P(TriggerConditionsTest, TriggerConditions) {
           aggregator.AggregateResultsForTesting(prediction_convreq);
       EXPECT_EQ(GetMergedTypes(results2), (UNIGRAM | REALTIME | PREFIX));
     } else {
-      // Unigram is not triggered for SUGGESTION if key length is short.
+      // Without a realtime candidate, two kana alone do not open a list.
       composer_->SetInputMode(transliteration::HIRAGANA);
       const ConversionRequest suggestion_convreq =
           CreateSuggestionConversionRequest("てす");
       EXPECT_TRUE(
           aggregator.AggregateResultsForTesting(suggestion_convreq).empty());
+      // When a conversion is already offered, Tab must also have access
+      // to completions for the same two-character reading.
+      config_->set_use_realtime_conversion(true);
+      const auto suggested = aggregator.AggregateResultsForTesting(
+          CreateSuggestionConversionRequest("てす"));
+      EXPECT_EQ(GetMergedTypes(suggested), (UNIGRAM | REALTIME));
+      // Enabling realtime conversion without getting a result is insufficient.
+      EXPECT_CALL(*data_and_aggregator->mutable_realtime_decoder(), Decode(_))
+          .WillOnce(Return(std::vector<Result>()))
+          .RetiresOnSaturation();
+      const auto without_realtime = aggregator.AggregateResultsForTesting(
+          CreateSuggestionConversionRequest("てす"));
+      EXPECT_TRUE(without_realtime.empty());
+      config_->set_use_realtime_conversion(false);
       const ConversionRequest prediction_convreq =
           CreatePredictionConversionRequest("てす");
       const std::vector<Result> results =

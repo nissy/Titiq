@@ -829,6 +829,11 @@ void RunChecks(NSDictionary *want, const std::string &label) {
     } else if (k == "focused") {
       Expect(FocusedCandidate() == Str(v), at + "focused candidate is " + Str(v),
              FocusedCandidate());
+    } else if (k == "focused_index") {
+      const auto &window = g_last.output().candidate_window();
+      const int index = window.has_focused_index() ? static_cast<int>(window.focused_index()) : -1;
+      Expect(index == [v intValue], at + "focused index is " + std::to_string([v intValue]),
+             std::to_string(index));
     } else if (k == "candidates_start") {
       const auto rows = Strings(v);
       const auto &w = g_last.output().candidate_window();
