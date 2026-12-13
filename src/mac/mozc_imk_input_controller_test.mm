@@ -133,6 +133,7 @@
 @property(nonatomic) BOOL hideMarkedRange;
 @property(nonatomic) BOOL hideSelection;
 @property(nonatomic) BOOL markAtCaret;
+@property(nonatomic) BOOL reportMarkAtEnd;
 // IMK can reenter the controller while it waits for the application to reply.
 @property(nonatomic, weak) MozcImkInputController *deactivateOnRead;
 @property(nonatomic, copy) void (^onPositionRead)(void);
@@ -229,6 +230,9 @@
 - (NSRange)markedRange {
   counters_["markedRange"]++;
   if (self.onMarkedRange) self.onMarkedRange();
+  if (self.reportMarkAtEnd && self.documentMarkedRange.length) {
+    return NSMakeRange(NSMaxRange(self.documentMarkedRange), self.documentMarkedRange.length);
+  }
   if (self.markAtCaret) return NSMakeRange(expectedRange.location, self.documentMarkedRange.length);
   if (self.hideMarkedRange) return NSMakeRange(NSNotFound, NSNotFound);
   if (self.document != nil) {
@@ -3580,7 +3584,7 @@ TEST_F(MozcImkInputControllerTest, DoubleKanaUsesTheSameSpanBeforeAndAfterRecomm
   }
 }
 
-TEST_F(MozcImkInputControllerTest, RecommitDoesNotGuessAtAnInteriorCaret) {
+TEST_F(MozcImkInputControllerTest, RecommitUsesTheVerifiedSpanAtAnInteriorCaret) {
   CommitForUndo(@"日本");
   mock_client_.markAtCaret = YES;
   mock_client_.afterMark = ^{ mock_client_.expectedRange = NSMakeRange(2, 0); };
@@ -3592,9 +3596,10 @@ TEST_F(MozcImkInputControllerTest, RecommitDoesNotGuessAtAnInteriorCaret) {
   Mock::VerifyAndClearExpectations(mock_mozc_client_);
   const auto commit = CommitWithUndoId(@"日本");
   [controller_ processOutput:&commit client:mock_client_];
-  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+  EXPECT_TRUE(NSEqualRanges(mock_client_.lastInsertedReplacementRange, NSMakeRange(0, 3)));
+  ExpectSuccessfulUndo(undo);
   [controller_ invokeUndo:mock_client_];
-  ExpectNextCommitAtEnd(@"日本");
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"にほん"]);
 }
 
 TEST_F(MozcImkInputControllerTest, UndoNeverGuessesBetweenIdenticalSpans) {
@@ -3680,16 +3685,22 @@ TEST_F(MozcImkInputControllerTest, UndoWithCaretReportedOnlyAfterMarkSupportsCtr
   for (const bool live : {true, false}) {
     SCOPED_TRACE(live);
     controller_.useLiveConversionForTest = live;
-    for (NSString *restored in @[@"日本", @"にほん"]) {
-      SCOPED_TRACE(restored.UTF8String);
+    enum Selection { kCaret, kWholeWord };
+    for (const auto selection : {kCaret, kWholeWord}) {
+      SCOPED_TRACE(selection);
+      NSString *restored = selection == kCaret ? @"にほん" : @"日本";
       NSString *suffix = restored.length == 2 ? @"" : @"日本";
       CommitForUndo(@"日本", @"", suffix);
+      // Both the original check and the following edit must respect the
+      // limit when the restored reading is longer than the committed word.
+      mock_client_.readLimit = 2;
       ASSERT_TRUE(NSEqualRanges([mock_client_ markedRange], NSMakeRange(NSNotFound, 0)));
       ASSERT_TRUE(NSEqualRanges([mock_client_ selectedRange], NSMakeRange(2, 0)));
       // Some clients report the insertion point only while text is marked.
       mock_client_.afterMark = ^{
         mock_client_.afterMark = nil;
-        mock_client_.markAtCaret = YES;
+        mock_client_.reportMarkAtEnd = YES;
+        if (selection == kWholeWord) mock_client_.expectedRange = mock_client_.documentMarkedRange;
       };
       auto preview = UndoOutput(-2, 2);
       *preview.mutable_preedit() = PreeditOutput(restored.UTF8String, restored.length).preedit();
@@ -3734,54 +3745,203 @@ TEST_F(MozcImkInputControllerTest, UndoWithCaretReportedOnlyAfterMarkSupportsCtr
       EXPECT_TRUE([mock_client_.document isEqualToString:expected]);
       EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
       EXPECT_EQ([[controller_ composedString:nil] length], 0);
-      mock_client_.markAtCaret = NO;
+      mock_client_.reportMarkAtEnd = NO;
       Mock::VerifyAndClearExpectations(mock_mozc_client_);
     }
   }
 }
 
 TEST_F(MozcImkInputControllerTest, UndoChangesOnlyTheVerifiedWordWhenTheNextMarkLooksIdentical) {
+  enum Route { kNormal, kSuspend, kProtect };
+  for (const auto route : {kNormal, kSuspend, kProtect}) {
+    SCOPED_TRACE(route);
+    mock_client_ = [[MockClient alloc] init];
+    SetUpController();
+    controller_.secureEventInputStateForTest = 0;
+    CommitForUndo(@"日本", @"", @"日本");
+    mock_client_.afterMark = ^{
+      mock_client_.afterMark = nil;
+      // With the caret at the join, the start of the next word and the end
+      // of the requested mark have exactly the same reported coordinates.
+      mock_client_.documentMarkedRange = NSMakeRange(2, 2);
+      mock_client_.expectedRange = NSMakeRange(2, 0);
+    };
+    auto preview = UndoOutput(-2, 2);
+    *preview.mutable_preedit() = PreeditOutput("日本", 2).preedit();
+    if (route != kNormal) {
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(preview), Return(true)));
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendCommandWithContext(Type(commands::SessionCommand::UNDO), _, NotNull()))
+          .WillOnce([this, preview, route](const auto &, const auto &, commands::Output *output) {
+            if (route == kSuspend) [controller_ deactivateServer:mock_client_];
+            if (route == kProtect) controller_.secureEventInputStateForTest = 1;
+            *output = preview;
+            return true;
+          });
+    } else {
+      ExpectSuccessfulUndo(preview);
+    }
+    [controller_ invokeUndo:mock_client_];
+    if (route == kSuspend) [controller_ activateServer:mock_client_];
+    if (route == kProtect) controller_.secureEventInputStateForTest = 0;
+    const auto katakana = PreeditOutput("ニホン", 3);
+    [controller_ processOutput:&katakana client:mock_client_];
+    EXPECT_TRUE([mock_client_.document isEqualToString:@"ニホン日本"]);
+    EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(0, 3)));
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, ReturningToSelectedRestoredWordKeepsTheFirstKey) {
+  controller_.mode = commands::HIRAGANA;
   CommitForUndo(@"日本", @"", @"日本");
   mock_client_.afterMark = ^{
     mock_client_.afterMark = nil;
-    // With the caret at the join, the start of the next word and the end
-    // of the requested mark have exactly the same reported coordinates.
-    mock_client_.documentMarkedRange = NSMakeRange(2, 2);
-    mock_client_.expectedRange = NSMakeRange(2, 0);
+    mock_client_.reportMarkAtEnd = YES;
+    mock_client_.expectedRange = mock_client_.documentMarkedRange;
   };
   auto preview = UndoOutput(-2, 2);
   *preview.mutable_preedit() = PreeditOutput("日本", 2).preedit();
   ExpectSuccessfulUndo(preview);
   [controller_ invokeUndo:mock_client_];
-  const auto katakana = PreeditOutput("ニホン", 3);
-  [controller_ processOutput:&katakana client:mock_client_];
-  EXPECT_TRUE([mock_client_.document isEqualToString:@"ニホン日本"]);
-  EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(0, 3)));
-}
-
-TEST_F(MozcImkInputControllerTest, UndoNeedsTextToVerifyAnInferredMark) {
-  controller_.mode = commands::HIRAGANA;
-  CommitForUndo(@"日本", @"前", @"後");
-  mock_client_.afterMark = ^{
-    mock_client_.afterMark = nil;
-    mock_client_.markAtCaret = YES;
-    mock_client_.readsNil = YES;
-  };
-  auto preview = UndoOutput(-2, 2);
-  *preview.mutable_preedit() = PreeditOutput("日本", 2).preedit();
-  EXPECT_CALL(*mock_mozc_client_,
-              SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
-      .WillOnce(DoAll(SetArgPointee<2>(preview), Return(true)));
-  EXPECT_CALL(*mock_mozc_client_,
-              SendCommandWithContext(Type(commands::SessionCommand::UNDO), _, _)).Times(0);
-  [controller_ invokeUndo:mock_client_];
-  EXPECT_EQ([[controller_ composedString:nil] length], 0);
-  EXPECT_TRUE([mock_client_.document isEqualToString:@"前日本後"]);
-  mock_client_.readsNil = NO;
+  Mock::VerifyAndClearExpectations(mock_mozc_client_);
+  MockClient *other = [[MockClient alloc] init];
+  controller_.imkClientForTest = other;
+  [controller_ activateServer:other];
+  controller_.imkClientForTest = mock_client_;
+  [controller_ activateServer:mock_client_];
   EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
       .WillOnce(DoAll(SetArgPointee<2>(PreeditOutput("い", 1)), Return(true)));
   EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
-  EXPECT_TRUE([mock_client_.document isEqualToString:@"前日本い後"]);
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"日本い日本"]);
+  EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(2, 1)));
+}
+
+TEST_F(MozcImkInputControllerTest, UndoNeedsTextAndCaretToVerifyAnInferredMark) {
+  for (const bool hide_caret : {false, true}) {
+    SCOPED_TRACE(hide_caret);
+    mock_client_ = [[MockClient alloc] init];
+    SetUpController();
+    controller_.mode = commands::HIRAGANA;
+    CommitForUndo(@"日本", @"前", @"後");
+    mock_client_.readLimit = 2;
+    mock_client_.afterMark = ^{
+      mock_client_.readLimit = 2;
+    mock_client_.afterMark = nil;
+      mock_client_.markAtCaret = YES;
+      mock_client_.readsNil = !hide_caret;
+      mock_client_.hideSelection = hide_caret;
+    };
+    auto preview = UndoOutput(-2, 2);
+    *preview.mutable_preedit() = PreeditOutput("にほん", 3).preedit();
+    EXPECT_CALL(*mock_mozc_client_,
+                SendCommandWithContext(Type(commands::SessionCommand::PREPARE_UNDO), _, NotNull()))
+        .WillOnce(DoAll(SetArgPointee<2>(preview), Return(true)));
+    EXPECT_CALL(*mock_mozc_client_,
+                SendCommandWithContext(Type(commands::SessionCommand::UNDO), _, _)).Times(0);
+    [controller_ invokeUndo:mock_client_];
+    EXPECT_EQ([[controller_ composedString:nil] length], 0);
+    EXPECT_TRUE([mock_client_.document isEqualToString:@"前にほん後"]);
+    mock_client_.readsNil = NO;
+    mock_client_.hideSelection = NO;
+    EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+        .WillOnce(DoAll(SetArgPointee<2>(PreeditOutput("い", 1)), Return(true)));
+    EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+    EXPECT_TRUE([mock_client_.document isEqualToString:@"前にほんい後"]);
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, UnverifiedRestorationDoesNotCommitOrLearn) {
+  controller_.mode = commands::HIRAGANA;
+  CommitForUndo(@"日本");
+  mock_client_.afterMark = ^{
+    mock_client_.afterMark = nil;
+    mock_client_.markAtCaret = YES;
+  };
+  auto preview = UndoOutput(-2, 2);
+  *preview.mutable_preedit() = PreeditOutput("日本", 2).preedit();
+  ExpectSuccessfulUndo(preview);
+  [controller_ invokeUndo:mock_client_];
+  Mock::VerifyAndClearExpectations(mock_mozc_client_);
+
+  mock_client_.readsNil = YES;
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, _)).Times(0);
+  EXPECT_TRUE(SendKeyEvent(kVK_Return, controller_, mock_client_, @"\r"));
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"日本"]);
+  EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"日本"]);
+  Mock::VerifyAndClearExpectations(mock_mozc_client_);
+
+  mock_client_.readsNil = NO;
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SetArgPointee<2>(PreeditOutput("日本い", 3)), Return(true)));
+  EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"日本い"]);
+}
+
+TEST_F(MozcImkInputControllerTest, SecureInputAfterUndoStartsWithTheFirstKeyWhenTheMarkIsGone) {
+  controller_.mode = commands::HIRAGANA;
+  controller_.secureEventInputStateForTest = 0;
+  CommitForUndo(@"日本");
+  mock_client_.markAtCaret = YES;
+  auto preview = UndoOutput(-2, 2);
+  *preview.mutable_preedit() = PreeditOutput("日本", 2).preedit();
+  ExpectSuccessfulUndo(preview);
+  [controller_ invokeUndo:mock_client_];
+  Mock::VerifyAndClearExpectations(mock_mozc_client_);
+
+  controller_.secureEventInputStateForTest = 1;
+  mock_client_.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+  const auto reads = [mock_client_ getCounter:"attributedSubstringFromRange:"];
+  const auto selections = [mock_client_ getCounter:"selectedRange"];
+  EXPECT_CALL(*mock_mozc_client_,
+              SendCommandWithContext(Type(commands::SessionCommand::RESET_CONTEXT), _, NotNull()))
+      .WillOnce(Return(true));
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SetArgPointee<2>(PreeditOutput("い", 1)), Return(true)));
+  EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"日本い"]);
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], reads);
+  EXPECT_EQ([mock_client_ getCounter:"selectedRange"], selections);
+}
+
+TEST_F(MozcImkInputControllerTest, UndoAtPreviousCaretNeverRedirectsTheNextKeyIntoTheSuffix) {
+  for (const bool reconnect : {false, true}) {
+    SCOPED_TRACE(reconnect);
+    mock_client_ = [[MockClient alloc] init];
+    SetUpController();
+    controller_.mode = commands::HIRAGANA;
+    mock_client_.readLimit = 2;
+    CommitForUndo(@"日本", @"", @"日本");
+    mock_client_.markAtCaret = YES;
+    mock_client_.afterMark = ^{
+      mock_client_.afterMark = nil;
+      mock_client_.markAtCaret = NO;
+      mock_client_.documentMarkedRange = NSMakeRange(2, 3);
+      mock_client_.expectedRange = NSMakeRange(2, 0);
+    };
+    auto preview = UndoOutput(-2, 2);
+    *preview.mutable_preedit() = PreeditOutput("にほん", 3).preedit();
+    ExpectSuccessfulUndo(preview);
+    [controller_ invokeUndo:mock_client_];
+    if (reconnect) {
+      commands::Output failure;
+      failure.set_error_code(commands::Output::RESTORE_FAILED);
+      EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(failure), Return(false)))
+          .WillOnce(DoAll(SetArgPointee<2>(PreeditOutput("い", 1)), Return(true)));
+      EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+      EXPECT_TRUE([mock_client_.document isEqualToString:@"にほんい日本"]);
+      EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(3, 1)));
+    } else {
+      const auto katakana = PreeditOutput("ニホン", 3);
+      [controller_ processOutput:&katakana client:mock_client_];
+      EXPECT_TRUE([mock_client_.document isEqualToString:@"ニホン日本"]);
+    }
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+  }
 }
 
 TEST_F(MozcImkInputControllerTest, UndoDoesNotClaimAnIdenticalAdjacentMark) {
@@ -3802,6 +3962,12 @@ TEST_F(MozcImkInputControllerTest, UndoDoesNotClaimAnIdenticalAdjacentMark) {
   EXPECT_TRUE([mock_client_.document isEqualToString:@"日本日本"]);
   EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(2, 2)));
   EXPECT_TRUE(NSEqualRanges([mock_client_ selectedRange], NSMakeRange(4, 0)));
+  controller_.mode = commands::HIRAGANA;
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SetArgPointee<2>(PreeditOutput("い", 1)), Return(true)));
+  EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"日本日本い"]);
+  EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(4, 1)));
 }
 
 TEST_F(MozcImkInputControllerTest, UndoRequiresTheApplicationToAcceptTheMark) {
@@ -3875,7 +4041,9 @@ TEST_F(MozcImkInputControllerTest, UndoChecksALongerReadingInASizeLimitedClient)
 }
 
 TEST_F(MozcImkInputControllerTest, UndoWithCaretMarkAndLongerReadingLeavesSuffixAlone) {
+  controller_.mode = commands::HIRAGANA;
   CommitForUndo(@"日本", @"前", @"後段");
+  mock_client_.readLimit = 2;
   mock_client_.markAtCaret = YES;
   auto preview = UndoOutput(-2, 2);
   *preview.mutable_preedit() = PreeditOutput("にほん", 3).preedit();
@@ -3883,8 +4051,13 @@ TEST_F(MozcImkInputControllerTest, UndoWithCaretMarkAndLongerReadingLeavesSuffix
   [controller_ invokeUndo:mock_client_];
   EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"にほん"]);
   EXPECT_TRUE([mock_client_.document isEqualToString:@"前にほん後段"]);
-  [controller_ commitText:"ニホン" client:mock_client_];
-  ExpectNextCommitAtEnd(@"前ニホン後段");
+  Mock::VerifyAndClearExpectations(mock_mozc_client_);
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SetArgPointee<2>(PreeditOutput("にほんい", 4)), Return(true)));
+  EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+  EXPECT_TRUE([mock_client_.document isEqualToString:@"前にほんい後段"]);
+  EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(1, 4)));
+  EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"にほんい"]);
 }
 
 TEST_F(MozcImkInputControllerTest, UndoWithoutMarkedRangeDoesNotLeaveAnAmbiguousMark) {
