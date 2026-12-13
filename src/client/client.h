@@ -180,11 +180,6 @@ class Client : public ClientInterface {
     SERVER_FATAL              // cannot start server (binary is broken/missing)
   };
 
-  // Dump the recent user inputs to specified file with label
-  // This is used for debugging
-  void DumpHistorySnapshot(absl::string_view filename,
-                           absl::string_view label) const;
-
   // Start server:
   // * Return true if server is launched successfully or server is already
   //   running.
@@ -221,17 +216,11 @@ class Client : public ClientInterface {
   bool CallAndCheckVersion(const commands::Input& input,
                            commands::Output* output);
 
-  // Making a journal inputs to restore
-  // the current state even when mozc_server crashes
+  // Keep request contents in memory only, to recover after a server restart.
   void PlaybackHistory();
   void PushHistory(const commands::Input& input,
                    const commands::Output& output);
   void ResetHistory();
-
-  // The alias of
-  // DumpHistorySnapshot("query_of_death.log", "QUERY OF DEATH");
-  // and history_inputs_.clear();
-  void DumpQueryOfDeath();
 
   // Execute |input| and check the version by seeing the
   // initial response. If a new version is available, automatically

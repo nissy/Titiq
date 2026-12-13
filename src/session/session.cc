@@ -1717,7 +1717,7 @@ bool Session::ExecuteSessionCommand(commands::Command* command) {
       return result;
     }
     default:
-      LOG(WARNING) << "Unknown command" << *command;
+      LOG(WARNING) << "Unknown command type: " << command->input().command().type();
       return DoNothing(command);
   }
 }
@@ -6284,7 +6284,7 @@ bool Session::InsertAndCommitDirectly(commands::Command* command) {
 
 bool Session::InsertCharacter(commands::Command* command) {
   if (!command->input().has_key()) {
-    LOG(ERROR) << "No key event: " << command->input();
+    LOG(ERROR) << "No key event for input type: " << command->input().type();
     return false;
   }
 

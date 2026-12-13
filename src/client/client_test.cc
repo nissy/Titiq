@@ -41,9 +41,12 @@
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
+#include "absl/time/time.h"
 #include "base/const.h"
+#include "base/file_util.h"
 #include "base/number_util.h"
 #include "base/strings/assign.h"
+#include "base/system_util.h"
 #include "base/version.h"
 #include "client/character_renderability.h"
 #include "client/client_interface.h"
@@ -1103,7 +1106,7 @@ class SessionPlaybackTestServerLauncher : public ServerLauncherInterface {
   absl::flat_hash_map<int, int> error_map_;
 };
 
-class SessionPlaybackTest : public ::testing::Test {
+class SessionPlaybackTest : public testing::TestWithTempUserProfile {
  protected:
   void SetUp() override {
     ipc_client_factory_ = std::make_unique<IPCClientFactoryMock>();
@@ -1324,6 +1327,131 @@ TEST_F(SessionPlaybackTest, PlaybackHistoryTest) {
   client_peer().GetHistoryInputs(&history);
   EXPECT_EQ(history.size(), 1);
 #endif  // DEBUG
+}
+
+namespace {
+
+// The first send gets a different session ID. Accept session creation and all
+// replayed inputs, failing only the original key retried on the new session.
+class RetryFailureFactory : public IPCClientFactoryMock {
+ public:
+  static constexpr uint64_t kNewId = 456;
+  static constexpr char kRetryKey[] = "RetryKeyMarker";
+
+  using IPCClientFactoryMock::NewClient;
+  std::unique_ptr<IPCClientInterface> NewClient(absl::string_view,
+                                                absl::string_view) override {
+    return std::make_unique<Connection>(this);
+  }
+
+  std::vector<commands::Input> received;
+
+ private:
+  class Connection : public IPCClientMock {
+   public:
+    explicit Connection(RetryFailureFactory* factory)
+        : IPCClientMock(factory), factory_(factory) {
+      set_connection(true);
+      set_server_protocol_version(IPC_PROTOCOL_VERSION);
+    }
+
+    bool Call(absl::string_view request, std::string* response,
+              absl::Duration) override {
+      commands::Input& input = factory_->received.emplace_back();
+      if (!input.ParseFromString(request)) {
+        return false;
+      }
+      if (input.id() == kNewId && input.key().key_string() == kRetryKey) {
+        return false;
+      }
+      commands::Output output;
+      output.set_id(kNewId);
+      output.set_consumed(true);
+      return output.SerializeToString(response);
+    }
+
+   private:
+    RetryFailureFactory* factory_;
+  };
+};
+
+}  // namespace
+
+TEST_F(SessionPlaybackTest, FailedRetryLogsDiagnosticsWithoutInputHistory) {
+  constexpr uint64_t kOldId = 123;
+  ASSERT_TRUE(SetupConnection(kOldId));
+  commands::Output success;
+  success.set_id(kOldId);
+  success.set_consumed(true);
+  SetMockOutput(success);
+
+  commands::Output output;
+  commands::Context context;
+  context.set_preceding_text("BeforeMarker");
+  context.set_following_text("AfterMarker");
+  context.set_zenz_preceding_text("LongContextMarker");
+  commands::KeyEvent key;
+  key.set_key_string("OrdinaryKeyMarker");
+  ASSERT_TRUE(client_->SendKeyWithContext(key, context, &output));
+  commands::Context secure;
+  secure.set_input_field_type(commands::Context::PASSWORD);
+  key.set_key_string("ProtectedKeyMarker");
+  ASSERT_TRUE(client_->SendKeyWithContext(key, secure, &output));
+  commands::SessionCommand candidate;
+  candidate.set_type(commands::SessionCommand::SELECT_CANDIDATE);
+  candidate.set_text("CandidateMarker");
+  candidate.set_pin_reading("ReadingMarker");
+  ASSERT_TRUE(client_->SendCommand(candidate, &output));
+  commands::SessionCommand composition;
+  composition.set_type(commands::SessionCommand::UPDATE_COMPOSITION);
+  composition.add_composition_events()->set_composition_string("CompositionMarker");
+  ASSERT_TRUE(client_->SendCommand(composition, &output));
+
+  std::vector<commands::Input> history;
+  client_peer().GetHistoryInputs(&history);
+  ASSERT_EQ(history.size(), 4);
+  EXPECT_EQ(history[0].key().key_string(), "OrdinaryKeyMarker");
+  EXPECT_EQ(history[0].context().SerializeAsString(), context.SerializeAsString());
+  EXPECT_EQ(history[1].key().key_string(), "ProtectedKeyMarker");
+  EXPECT_EQ(history[1].context().input_field_type(), commands::Context::PASSWORD);
+  EXPECT_EQ(history[2].command().SerializeAsString(), candidate.SerializeAsString());
+  EXPECT_EQ(history[3].command().SerializeAsString(), composition.SerializeAsString());
+  RetryFailureFactory retry;
+  key.set_key_string(RetryFailureFactory::kRetryKey);
+  client_->SetIPCClientFactory(&retry);
+  const bool sent = client_->SendKey(key, &output);
+  client_->SetIPCClientFactory(ipc_client_factory_.get());
+  ASSERT_FALSE(sent);
+
+  // The original request, session creation, request setup, replay, then retry.
+  const auto& calls = retry.received;
+  ASSERT_EQ(calls.size(), history.size() + 4);
+  EXPECT_EQ(calls.front().id(), kOldId);
+  EXPECT_EQ(calls.front().key().key_string(), RetryFailureFactory::kRetryKey);
+  EXPECT_EQ(calls[1].type(), commands::Input::CREATE_SESSION);
+  EXPECT_EQ(calls[2].type(), commands::Input::SET_REQUEST);
+  for (size_t i = 0; i < history.size(); ++i) {
+    history[i].set_id(RetryFailureFactory::kNewId);
+    EXPECT_EQ(calls[i + 3].SerializeAsString(), history[i].SerializeAsString());
+  }
+  EXPECT_EQ(calls.back().id(), RetryFailureFactory::kNewId);
+  EXPECT_EQ(calls.back().key().key_string(), RetryFailureFactory::kRetryKey);
+  client_peer().GetHistoryInputs(&history);
+  EXPECT_TRUE(history.empty());
+
+  const auto log = FileUtil::GetContents(FileUtil::JoinPath(
+      SystemUtil::GetUserProfileDirectory(), "query_of_death.log"));
+  ASSERT_TRUE(log.ok()) << log.status();
+  EXPECT_NE(log->find(absl::StrCat("Version: ", Version::GetMozcVersion())),
+            std::string::npos);
+  EXPECT_NE(log->find("History count: 4"), std::string::npos);
+  EXPECT_NE(log->find("Command type: SEND_KEY"), std::string::npos);
+  for (const char* marker : {"OrdinaryKeyMarker", "ProtectedKeyMarker",
+                             "BeforeMarker", "AfterMarker", "LongContextMarker",
+                             "CandidateMarker", "ReadingMarker", "CompositionMarker",
+                             RetryFailureFactory::kRetryKey}) {
+    EXPECT_EQ(log->find(marker), std::string::npos) << marker;
+  }
 }
 
 // b/2797557
