@@ -152,10 +152,8 @@ lock_name=verify
 (( manual )) && lock_name='verify --manual'
 take_checker_lock $lock_name ${HERE:h:h} || exit 2
 
-mkdir -p $OUT_ROOT
-readonly RUN=$OUT_ROOT/$(date +%Y%m%d-%H%M%S)
-mkdir $RUN
-ln -sfn ${RUN:t} $OUT_ROOT/latest
+RUN=$(create_checker_run "$OUT_ROOT") || exit 2
+readonly RUN
 
 rc=0
 summary=$RUN/summary.txt
