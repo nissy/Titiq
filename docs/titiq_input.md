@@ -181,6 +181,30 @@ The client holds a bounded list of inputs in memory. Only the session knows
 whether the key started a new composition. The application owns the document
 and its marked range. Diagnostics contain no replay data.
 
+#### When protection interrupts recovery on Mac
+
+If protection changes before the Mac can finish the old mark, stop the
+current operation. The application may still show text that the new session
+cannot restore. The controller remembers only the most recent interrupted
+mark and its original client. Check that mark before applying a new edit
+in either live mode, including after a round trip to another field.
+
+| State at the next operation | Expected behavior |
+| --- | --- |
+| The app has already finished the mark | Keep its current selection and process the new key there. Never insert the old word again. |
+| Protection has ended and the mark is readable | Check the selection and range around the read. Finish what the app now contains once, including edits made in the app. |
+| Protection remains on | Ask only for the marked range. Finish the displayed text only if the start and length still match. Never query the selection or document text. |
+| There is too little information to identify the mark | Let the app handle the key. Do not guess a replacement range or apply a new conversion to the old mark. |
+| The input field changes or a new edit takes over | Keep the newer edit. Do not send a second commit to the converter. |
+
+While protection is on, the range alone cannot reveal a change of text
+with the same start and length. A client reporting the cursor as the start
+of the mark may also prevent a match. See `FailedReplayKeepsOrphanedMarkThroughTheNextKey`,
+`FailedReplayDoesNotMoveAnUnreportedCaretBackToTheMark`,
+`FailedReplayLeavesANewerEditDuringMarkLookupAlone` and
+`FailedReplayFinishesTheMarkOnceBeforeOtherActions` in the
+[Mac controller tests](../src/mac/mozc_imk_input_controller_test.mm).
+
 ### Candidate pins and incognito mode
 
 A pin belongs to a single reading. Either the setting or the input source
