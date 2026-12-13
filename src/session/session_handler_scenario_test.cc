@@ -27,7 +27,9 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include <istream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -45,12 +47,15 @@
 #include "base/file_stream.h"
 #include "base/file_util.h"
 #include "config/config_handler.h"
+#include "engine/engine.h"
 #include "engine/engine_interface.h"
+#include "engine/engine_mock.h"
 #include "engine/mock_data_engine_factory.h"
 #include "protocol/commands.pb.h"
 #include "request/request_test_util.h"
 #include "session/session_handler_test_util.h"
 #include "session/session_handler_tool.h"
+#include "testing/gmock.h"
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
 
@@ -83,6 +88,45 @@ using ::mozc::session::SessionHandlerInterpreter;
 using ::mozc::session::testing::SessionHandlerTestBase;
 using ::testing::TestParamInfo;
 using ::testing::WithParamInterface;
+
+TEST_F(SessionHandlerTestBase, SyncToolReportsStartAndCompletionFailures) {
+  using ::testing::Return;
+  auto engine = std::make_unique<MockEngine>();
+  ::testing::InSequence ordered;
+  EXPECT_CALL(*engine, Sync()).WillOnce(Return(false));
+  EXPECT_CALL(*engine, Wait()).WillOnce(Return(true));
+  EXPECT_CALL(*engine, Sync()).WillOnce(Return(true));
+  EXPECT_CALL(*engine, Wait()).WillOnce(Return(false));
+  EXPECT_CALL(*engine, Sync()).WillOnce(Return(true));
+  EXPECT_CALL(*engine, Wait()).WillOnce(Return(true));
+  session::SessionHandlerTool tool(std::move(engine));
+  EXPECT_FALSE(tool.SyncData());
+  EXPECT_FALSE(tool.SyncData());
+  EXPECT_TRUE(tool.SyncData());
+}
+
+TEST_F(SessionHandlerTestBase, SyncFailureStopsScenarioBeforeInput) {
+  using ::testing::Return;
+  auto delegate = MockDataEngineFactory::Create().value();
+  auto engine = std::make_unique<::testing::NiceMock<MockEngine>>();
+  EXPECT_CALL(*engine, CreateEngineConverter())
+      .WillOnce([&] { return delegate->CreateEngineConverter(); });
+  EXPECT_CALL(*engine, Sync()).WillRepeatedly(Return(true));
+  EXPECT_CALL(*engine, Wait())
+      .WillOnce(Return(false))  // Before the input.
+      .WillOnce(Return(true))   // Before clearing history.
+      .WillOnce(Return(false))  // Saving the cleared history.
+      .WillOnce(Return(true));
+  SessionHandlerInterpreter handler(std::move(engine));
+  const std::vector<std::string> input = {"SEND_KEYS", "kana"};
+  const absl::Status status = handler.Eval(input);
+  EXPECT_TRUE(absl::IsUnavailable(status));
+  EXPECT_EQ(status.message().find(input[1]), std::string::npos);
+  EXPECT_FALSE(handler.LastOutput().has_preedit());
+  EXPECT_TRUE(absl::IsUnavailable(handler.Eval({"CLEAR_USER_PREDICTION"})));
+  EXPECT_TRUE(handler.Eval(input).ok());
+  EXPECT_TRUE(handler.LastOutput().has_preedit());
+}
 
 class SessionHandlerScenarioTestBase : public SessionHandlerTestBase {
  protected:
@@ -212,36 +256,40 @@ INSTANTIATE_TEST_SUITE_P(SessionHandlerScenarioParameters,
                          ::testing::ValuesIn(kScenarioFileList),
                          SessionHandlerScenarioTest::GetTestName);
 
-void ParseLine(SessionHandlerInterpreter& handler, const std::string& line) {
-  std::vector<std::string> args = handler.Parse(line);
-  if (args.empty()) {
-    return;
+absl::Status RunScenario(SessionHandlerInterpreter& handler, std::istream& input,
+                         const commands::Request* request) {
+  if (auto status = handler.ClearAll(); !status.ok()) return status;
+  if (request) handler.SetRequest(*request);
+  std::string line;
+  int line_number = 0;
+  while (std::getline(input, line)) {
+    ++line_number;
+    const auto args = handler.Parse(line);
+    if (args.empty()) continue;
+    const absl::Status status = handler.Eval(args);
+    if (status.ok()) continue;
+    // Stop before the next command and keep input text out of sync errors.
+    if (absl::IsUnavailable(status)) return status;
+    SCOPED_TRACE(absl::StrFormat("Line %d", line_number));
+    ADD_FAILURE() << line << "\n" << status.message();
   }
+  // There is no next command to flush the last edit.
+  return handler.SyncDataToStorage();
+}
 
-  const absl::Status status = handler.Eval(args);
-  if (status.ok()) {
-    return;
-  }
-  FAIL() << line << "\n" << status.message();
+void RunScenarioFile(SessionHandlerInterpreter& handler, const char* file,
+                     const commands::Request* request = nullptr) {
+  ASSERT_OK_AND_ASSIGN(const std::string path,
+                       mozc::testing::GetSourceFile({"data", file}));
+  SCOPED_TRACE(path);
+  LOG(INFO) << "Testing " << FileUtil::Basename(path);
+  InputFileStream input(path);
+  ASSERT_TRUE(input.is_open());
+  ASSERT_OK(RunScenario(handler, input, request));
 }
 
 TEST_P(SessionHandlerScenarioTest, TestImplBase) {
-  // Open the scenario file.
-  const absl::StatusOr<std::string> scenario_path =
-      mozc::testing::GetSourceFile({"data", GetParam()});
-  ASSERT_TRUE(scenario_path.ok()) << scenario_path.status();
-  handler_->ClearAll();
-  LOG(INFO) << "Testing " << FileUtil::Basename(*scenario_path);
-  InputFileStream input_stream(*scenario_path);
-
-  std::string line_text;
-  int line_number = 0;
-  while (std::getline(input_stream, line_text)) {
-    ++line_number;
-    SCOPED_TRACE(absl::StrFormat("Scenario: %s [%s:%d]", line_text,
-                                 *scenario_path, line_number));
-    ParseLine(*handler_, line_text);
-  }
+  RunScenarioFile(*handler_, GetParam());
 }
 
 class SessionHandlerScenarioTestForRequest
@@ -286,22 +334,34 @@ INSTANTIATE_TEST_SUITE_P(
     SessionHandlerScenarioTestForRequest::GetTestName);
 
 TEST_P(SessionHandlerScenarioTestForRequest, TestImplBase) {
-  // Open the scenario file.
-  const absl::StatusOr<std::string> scenario_path =
-      mozc::testing::GetSourceFile({"data", std::get<0>(GetParam())});
-  ASSERT_TRUE(scenario_path.ok()) << scenario_path.status();
-  handler_->ClearAll();
-  handler_->SetRequest(std::get<1>(GetParam()));
+  RunScenarioFile(*handler_, std::get<0>(GetParam()), &std::get<1>(GetParam()));
+}
 
-  LOG(INFO) << "Testing " << FileUtil::Basename(*scenario_path);
-  InputFileStream input_stream(*scenario_path);
-  std::string line_text;
-  int line_number = 0;
-  while (std::getline(input_stream, line_text)) {
-    ++line_number;
-    SCOPED_TRACE(absl::StrFormat("Scenario: %s [%s:%d]", line_text,
-                                 *scenario_path, line_number));
-    ParseLine(*handler_, line_text);
+TEST_F(SessionHandlerTestBase, SyncFailureStopsMidScenarioAndAfterLastInput) {
+  using ::testing::Return;
+  const auto request = GetMobileRequest();
+  for (const bool last : {false, true}) {
+    SCOPED_TRACE(last);
+    SetLegacyInputDefaultsForScenarioTest();
+    auto delegate = MockDataEngineFactory::Create().value();
+    auto engine = std::make_unique<::testing::NiceMock<MockEngine>>();
+    EXPECT_CALL(*engine, CreateEngineConverter())
+        .WillOnce([&] { return delegate->CreateEngineConverter(); });
+    EXPECT_CALL(*engine, Sync()).WillRepeatedly(Return(true));
+    EXPECT_CALL(*engine, Wait())
+        .WillOnce(Return(true))    // Initial clear.
+        .WillOnce(Return(true))    // Before the first command.
+        .WillOnce(Return(false));  // Before the next command or at EOF.
+    SessionHandlerInterpreter handler(std::move(engine));
+    std::istringstream input(
+        last ? "SEND_KEYS\tkana\n# trailing comment\n"
+             : "SEND_KEYS\tkana\nSEND_KEYS\tunrun\nRESET_CONTEXT\n");
+    const auto status = RunScenario(handler, input, last ? &request : nullptr);
+    EXPECT_TRUE(absl::IsUnavailable(status));
+    EXPECT_EQ(status.message().find("kana"), std::string::npos);
+    EXPECT_EQ(status.message().find("unrun"), std::string::npos);
+    EXPECT_EQ(handler.LastOutput().preedit().cursor(), 2);
+    EXPECT_EQ(input.eof(), last);
   }
 }
 }  // namespace mozc

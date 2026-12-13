@@ -129,8 +129,6 @@ bool EncryptedStringStorage::Save(absl::string_view input) const {
     return false;
   }
 
-  // Even if histoy is empty, save to them into a file to
-  // make the file empty
   const std::string tmp_filename = filename_ + ".tmp";
   {
     OutputFileStream ofs(tmp_filename, std::ios::out | std::ios::binary);
@@ -142,12 +140,21 @@ bool EncryptedStringStorage::Save(absl::string_view input) const {
     MOZC_VLOG(1) << "Syncing user history to: " << filename_;
     ofs.write(salt.data(), salt.size());
     ofs.write(output.data(), output.size());
+    // A buffered write may first report an error on close. Never replace
+    // the previous history with a partial salt or ciphertext.
+    ofs.close();
+    if (ofs.fail()) {
+      LOG(ERROR) << "Failed to finish writing encrypted history";
+      FileUtil::UnlinkOrLogError(tmp_filename);
+      return false;
+    }
   }
 
   if (absl::Status s = FileUtil::AtomicRename(tmp_filename, filename_);
       !s.ok()) {
     LOG(ERROR) << "AtomicRename failed: " << s << "; from: " << tmp_filename
                << ", to: " << filename_;
+    FileUtil::UnlinkOrLogError(tmp_filename);
     return false;
   }
 

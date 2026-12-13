@@ -434,6 +434,8 @@ class MockPredictor : public mozc::prediction::PredictorInterface {
   MockPredictor() = default;
   ~MockPredictor() override = default;
 
+  MOCK_METHOD(bool, Sync, (), (override));
+  MOCK_METHOD(bool, Wait, (), (override));
   MOCK_METHOD(std::vector<Result>, Predict, (const ConversionRequest&),
               (const, override));
   MOCK_METHOD(std::vector<Result>, Convert, (const ConversionRequest&),
@@ -451,6 +453,7 @@ class MockRewriter : public RewriterInterface {
   MockRewriter() = default;
   ~MockRewriter() override = default;
 
+  MOCK_METHOD(bool, Sync, (), (override));
   MOCK_METHOD(bool, Rewrite, (const ConversionRequest&, Segments*),
               (const, override));
   MOCK_METHOD(void, Revert, (const Segments&), (override));
@@ -2671,6 +2674,33 @@ TEST_F(ConverterTest, DoNotAddOverlappingNodesForPrediction) {
 
   EXPECT_TRUE(converter->StartPrediction(conversion_request, &segments));
   EXPECT_FALSE(FindCandidateByValue("て廃", segments.conversion_segment(0)));
+}
+
+TEST_F(ConverterTest, SyncStartsBothSavesAndReportsEachFailure) {
+  auto predictor = std::make_unique<MockPredictor>();
+  auto rewriter = std::make_unique<MockRewriter>();
+  EXPECT_CALL(*rewriter, Sync())
+      .WillOnce(Return(false))
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(*predictor, Sync())
+      .WillOnce(Return(true))
+      .WillOnce(Return(false))
+      .WillOnce(Return(true));
+  EXPECT_CALL(*predictor, Wait()).WillOnce(Return(false));
+  ASSERT_OK_AND_ASSIGN(
+      auto modules,
+      engine::Modules::Create(std::make_unique<testing::MockDataManager>()));
+  Converter converter(
+      std::move(modules),
+      [](const auto& modules) {
+        return std::make_unique<ImmutableConverter>(modules);
+      },
+      [&](const auto&, const auto&, const auto&) { return std::move(predictor); },
+      [&](const auto&) { return std::move(rewriter); });
+  EXPECT_FALSE(converter.Sync());  // Rewriter failure must not skip history.
+  EXPECT_FALSE(converter.Sync());  // History failed to start.
+  EXPECT_TRUE(converter.Sync());
+  EXPECT_FALSE(converter.Wait());
 }
 
 TEST_F(ConverterTest, RevertConversion) {

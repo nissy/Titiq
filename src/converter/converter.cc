@@ -2093,7 +2093,12 @@ bool Converter::Reload() {
   return rewriter().Reload() && predictor().Reload();
 }
 
-bool Converter::Sync() { return rewriter().Sync() && predictor().Sync(); }
+bool Converter::Sync() {
+  // These stores are independent. A failure in one must not skip the other.
+  const bool rewriter_synced = rewriter().Sync();
+  const bool predictor_synced = predictor().Sync();
+  return rewriter_synced && predictor_synced;
+}
 
 bool Converter::Wait() {
   modules().GetUserDictionary().WaitForReloader();

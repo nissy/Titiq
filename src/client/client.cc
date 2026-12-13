@@ -620,7 +620,15 @@ bool Client::Shutdown() {
   return true;
 }
 
-bool Client::SyncData() { return CallCommand(commands::Input::SYNC_DATA); }
+bool Client::SyncData() {
+  // A failed save is a command result. Do not reconnect or replay input.
+  commands::Input input;
+  InitInput(&input);
+  input.set_type(commands::Input::SYNC_DATA);
+  commands::Output output;
+  return Call(input, &output) &&
+         output.error_code() == commands::Output::SESSION_SUCCESS;
+}
 
 bool Client::Reload() { return CallCommand(commands::Input::RELOAD); }
 

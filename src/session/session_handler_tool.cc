@@ -95,7 +95,6 @@ std::string ToTextFormat(const Message& proto) {
 
 SessionHandlerTool::SessionHandlerTool(std::unique_ptr<EngineInterface> engine)
     : id_(0),
-      engine_(engine.get()),
       handler_(std::make_unique<SessionHandler>(std::move(engine))) {}
 
 bool SessionHandlerTool::CreateSession() {
@@ -260,9 +259,13 @@ bool SessionHandlerTool::SetConfig(const config::Config& config,
 }
 
 bool SessionHandlerTool::SyncData() {
-  engine_->Sync();
-  engine_->Wait();
-  return true;
+  // This runs between scenario steps. Leave the pending selection and
+  // callbacks for the next input, and check the same result as the client.
+  Command command;
+  command.mutable_input()->set_id(id_);
+  command.mutable_input()->set_type(Input::SYNC_DATA);
+  return handler_->EvalCommand(&command) &&
+         command.output().error_code() == Output::SESSION_SUCCESS;
 }
 
 void SessionHandlerTool::SetCallbackText(const absl::string_view text) {
@@ -398,9 +401,9 @@ void SessionHandlerInterpreter::ClearState() {
       ConfigFileStream::GetFileName("user://segment.db"));
 }
 
-void SessionHandlerInterpreter::ClearAll() {
+absl::Status SessionHandlerInterpreter::ClearAll() {
   ResetContext();
-  ClearUserPrediction();
+  return ClearUserPrediction();
 }
 
 void SessionHandlerInterpreter::ResetContext() {
@@ -408,14 +411,17 @@ void SessionHandlerInterpreter::ResetContext() {
   last_output_->Clear();
 }
 
-void SessionHandlerInterpreter::SyncDataToStorage() {
-  CHECK(client_->SyncData());
+absl::Status SessionHandlerInterpreter::SyncDataToStorage() {
+  if (!client_->SyncData()) {
+    return absl::UnavailableError("Failed to synchronize user data");
+  }
+  return absl::OkStatus();
 }
 
-void SessionHandlerInterpreter::ClearUserPrediction() {
+absl::Status SessionHandlerInterpreter::ClearUserPrediction() {
   CHECK(client_->ClearUserPrediction());
   CHECK(client_->ClearUserHistory());
-  SyncDataToStorage();
+  return SyncDataToStorage();
 }
 
 const Output& SessionHandlerInterpreter::LastOutput() const {
@@ -638,7 +644,7 @@ absl::Status SessionHandlerInterpreter::Eval(
     return absl::Status();
   }
 
-  SyncDataToStorage();
+  if (const auto status = SyncDataToStorage(); !status.ok()) return status;
 
   const std::string& command = args[0];
   // TODO(hidehiko): Refactor out about each command when the number of
@@ -813,10 +819,10 @@ absl::Status SessionHandlerInterpreter::Eval(
                                        last_output_.get()));
   } else if (command == "CLEAR_ALL") {
     MOZC_ASSERT_EQ(1, args.size());
-    ClearAll();
+    return ClearAll();
   } else if (command == "CLEAR_USER_PREDICTION") {
     MOZC_ASSERT_EQ(1, args.size());
-    ClearUserPrediction();
+    return ClearUserPrediction();
   } else if (command == "EXPECT_CONSUMED") {
     MOZC_ASSERT_EQ(args.size(), 2);
     MOZC_ASSERT_TRUE(last_output_->has_consumed());
