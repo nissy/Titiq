@@ -52,6 +52,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
+#include "absl/synchronization/notification.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "absl/types/span.h"
@@ -121,6 +122,22 @@ class MockRealtimeDecoder : public RealtimeDecoder {
 };
 
 }  // namespace
+
+class UserHistoryStorageTestPeer {
+ public:
+  // Hold the save task open after it has written its snapshot and released
+  // the history lock. The timeout only guards against a blocking regression.
+  static void PauseAfterSnapshot(UserHistoryStorage& storage,
+                                 absl::Notification& release) {
+    absl::Notification saved;
+    storage.task_manager_.Schedule([&] {
+      EXPECT_TRUE(storage.Save());
+      saved.Notify();
+      EXPECT_TRUE(release.WaitForNotificationWithTimeout(absl::Seconds(5)));
+    });
+    saved.WaitForNotification();
+  }
+};
 
 class UserHistoryPredictorTestPeer
     : public testing::TestPeer<UserHistoryPredictor> {
@@ -1446,6 +1463,75 @@ TEST_F(UserHistoryPredictorTest, UserHistoryPredictorRevertFreqTest) {
 
   predictor->Revert(1);
   freq_eq(0);
+}
+
+TEST_F(UserHistoryPredictorTest, UndoAndNewChoiceSurviveAnOngoingSave) {
+  auto* predictor = GetUserHistoryPredictorWithClearedHistory();
+  auto& storage = UserHistoryPredictorTestPeer(*predictor).storage_();
+  SegmentsProxy segments;
+  const auto request = SetUpInputForConversion("きょうは", &composer_, &segments);
+  segments.AddCandidate(0, "今日は");
+  const auto frequency = [&](absl::string_view value) {
+    const auto entry = storage.Lookup("きょうは", value);
+    return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+  };
+  predictor->Finish(request, segments.MakeLearningResults(), 1);
+  ASSERT_EQ(frequency("今日は"), 1);
+  ASSERT_TRUE(FindCandidateByValue("今日は", predictor->Convert(request)));
+
+  absl::Notification release;
+  UserHistoryStorageTestPeer::PauseAfterSnapshot(storage, release);
+  EXPECT_TRUE(storage.IsSyncerRunning());
+  EXPECT_TRUE(FindCandidateByValue("今日は", predictor->Convert(request)));
+  predictor->Revert(1);
+  EXPECT_EQ(frequency("今日は"), 0);
+  segments.SetCandidate(0, 0, "きょうは");
+  predictor->Finish(request, segments.MakeLearningResults(), 2);
+  EXPECT_EQ(frequency("きょうは"), 1);
+
+  // A protected field must not record another use of the same word.
+  context_.set_input_field_type(commands::Context::PASSWORD);
+  const auto password = CreateConversionRequestWithOptions(
+      composer_, {.request_type = ConversionRequest::CONVERSION}, segments);
+  predictor->Finish(password, segments.MakeLearningResults(), 3);
+  EXPECT_EQ(frequency("きょうは"), 1);
+
+  // A second save request must cover the edits after the first snapshot.
+  EXPECT_TRUE(predictor->Sync());
+  release.Notify();
+  ASSERT_TRUE(predictor->Wait());
+  ASSERT_TRUE(predictor->Reload());
+  ASSERT_TRUE(predictor->Wait());
+  EXPECT_EQ(frequency("今日は"), 0);
+  EXPECT_EQ(frequency("きょうは"), 1);
+}
+
+TEST_F(UserHistoryPredictorTest, LoadingHistoryDefersReadsAndLearning) {
+  auto* predictor = GetUserHistoryPredictorWithClearedHistory();
+  auto& storage = UserHistoryPredictorTestPeer(*predictor).storage_();
+  SegmentsProxy segments;
+  const auto request = SetUpInputForConversion("きょうは", &composer_, &segments);
+  segments.AddCandidate(0, "今日は");
+  predictor->Finish(request, segments.MakeLearningResults(), 1);
+  ASSERT_TRUE(storage.Save());
+  {
+    // Keep the loader from replacing the history until after these calls.
+    const auto lock = storage.AcquireUniqueLock();
+    storage.AsyncLoad();
+    ASSERT_TRUE(storage.IsSyncerRunning());
+    EXPECT_TRUE(predictor->Convert(request).empty());
+    predictor->Revert(1);
+    const auto entry = storage.Lookup("きょうは", "今日は");
+    ASSERT_TRUE(entry);
+    EXPECT_EQ(entry->suggestion_freq(), 1);
+    segments.SetCandidate(0, 0, "きょうは");
+    predictor->Finish(request, segments.MakeLearningResults(), 2);
+    EXPECT_FALSE(storage.Contains("きょうは", "きょうは"));
+  }
+  storage.Wait();
+  EXPECT_TRUE(FindCandidateByValue("今日は", predictor->Convert(request)));
+  predictor->Finish(request, segments.MakeLearningResults(), 3);
+  EXPECT_TRUE(storage.Contains("きょうは", "きょうは"));
 }
 
 TEST_F(UserHistoryPredictorTest, UserHistoryPredictorClearTest) {
