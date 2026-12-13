@@ -1381,8 +1381,11 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     return;
   }
   const ActiveEdit edit = [self activeEditForRecovery];
+  // The position query and the command can each start another edit.
+  if (![self ownsActiveEdit:edit client:sender]) return;
   Output output;
   if (mozcClient_->SendCommandWithContext(command, context, &output)) {
+    if (![self isActiveInput:sender] || ![self sameEdit:edit client:sender]) return;
     [self processOutput:&output client:sender];
   } else if (output.error_code() == Output::RESTORE_FAILED) {
     [self finishUnrestoredComposition:sender edit:edit];

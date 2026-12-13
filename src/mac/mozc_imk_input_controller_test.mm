@@ -3887,6 +3887,47 @@ TEST_F(MozcImkInputControllerTest, FailedReplayDoesNotMoveAnUnreportedCaretBackT
   }
 }
 
+TEST_F(MozcImkInputControllerTest, ScriptSwitchCannotReplaceANewerEdit) {
+  for (bool live : {false, true}) {
+    for (bool secure : {false, true}) {
+      for (bool during_query : {false, true}) {
+        SCOPED_TRACE(testing::Message() << live << "/" << secure << "/" << during_query);
+        mock_client_ = [[MockClient alloc] init];
+        SetUpController();
+        controller_.mode = commands::HIRAGANA;
+        controller_.useLiveConversionForTest = live;
+        controller_.secureEventInputStateForTest = secure;
+        SetDocument(@"前後", NSMakeRange(1, 0));
+        const auto original = PreeditOutput("あ", 1);
+        [controller_ updateComposedString:&original.preedit() liveConversion:live];
+        const auto replace = ^{
+          mock_client_.onMarkedRange = nil;
+          mock_client_.onSelectionRead = nil;
+          const auto newer = PreeditOutput("い", 1);
+          [controller_ processOutput:&newer client:mock_client_];
+        };
+        if (during_query) {
+          if (secure) mock_client_.onMarkedRange = replace;
+          else mock_client_.onSelectionRead = replace;
+        }
+        int sends = 0;
+        EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _))
+            .WillRepeatedly([&](const auto &, const auto &, commands::Output *output) {
+              ++sends;
+              if (!during_query) replace();
+              *output = PreeditOutput("ア", 1);
+              return true;
+            });
+        [controller_ toggleHiraganaKatakana:mock_client_];
+        EXPECT_EQ(sends, during_query ? 0 : 1);
+        EXPECT_TRUE([mock_client_.document isEqualToString:@"前い後"]);
+        EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(1, 1)));
+        Mock::VerifyAndClearExpectations(mock_mozc_client_);
+      }
+    }
+  }
+}
+
 TEST_F(MozcImkInputControllerTest, FailedReplayLeavesANewerEditDuringMarkLookupAlone) {
   for (bool live : {false, true}) {
     SCOPED_TRACE(live);

@@ -198,6 +198,10 @@ the failed request, check the mark before attempting to finish it.
 | There is too little information to identify the mark | Let the app handle the key. Do not guess a replacement range or apply a new conversion to the old mark. |
 | The input field changes or a new edit takes over | Keep the newer edit. Do not send a second commit to the converter. |
 
+A script switch can also be interrupted while checking the mark or waiting
+for the reply. Only send and apply it to the original edit. See
+`ScriptSwitchCannotReplaceANewerEdit`.
+
 While protection is on, the range alone cannot reveal a change of text
 with the same start and length. A client reporting the cursor as the start
 of the mark may also prevent a match. See `FailedReplayDoesNotReinsertAnAlreadyProtectedMark`,
