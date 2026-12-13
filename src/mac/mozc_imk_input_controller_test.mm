@@ -3058,6 +3058,7 @@ TEST_F(MozcImkInputControllerTest, DoubleTapKanaReconvert) {
       .WillOnce(DoAll(SaveArg<0>(&actual_command), Return(true)));
   PressKana(1.25);
   EXPECT_THAT(actual_command, Type(commands::SessionCommand::CONVERT_REVERSE));
+  EXPECT_TRUE(actual_command.defer_reconversion());
   EXPECT_THAT(actual_command, Text("bcd"));
 }
 
@@ -3185,6 +3186,21 @@ TEST_F(MozcImkInputControllerTest, DoubleTapKanaWhileComposingToggles) {
   // A key's context: the text around is not read while composing.
   EXPECT_FALSE(sent_context.has_preceding_text());
   EXPECT_TRUE(sent_context.has_revision());
+}
+
+TEST_F(MozcImkInputControllerTest, CandidateClickUsesCurrentInputProtection) {
+  controller_.mode = commands::HIRAGANA;
+  controller_.secureEventInputStateForTest = 1;
+  commands::SessionCommand click;
+  click.set_type(commands::SessionCommand::SUBMIT_CANDIDATE);
+  click.set_id(1);
+  commands::Context sent;
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(click.type()), _, NotNull()))
+      .WillOnce(DoAll(SaveArg<1>(&sent), Return(true)));
+  [controller_ sendCommand:click];
+  EXPECT_EQ(sent.input_field_type(), commands::Context::PASSWORD);
+  EXPECT_FALSE(sent.has_preceding_text());
+  EXPECT_FALSE(sent.has_zenz_preceding_text());
 }
 
 TEST_F(MozcImkInputControllerTest, DoubleTapKanaWhileComposingUnderSecureInput) {

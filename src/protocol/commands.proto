@@ -550,6 +550,10 @@ message SessionCommand {
   // Echo the Mac candidate window's activation on a renderer action.
   // The Mac receiver checks and removes this before calling the session.
   optional bytes mac_input_session_id = 19;
+
+  // CONVERT_REVERSE: edit the selection literally until the user asks to
+  // convert it. Other clients still expect candidates in the first reply.
+  optional bool defer_reconversion = 20;
 }
 
 message Context {

@@ -16835,6 +16835,208 @@ TEST_F(SessionTest, ConvertReverse) {
   EXPECT_GT(command.output().candidate_window().candidate_size(), 0);
 }
 
+// A Mac selection starts as editable text. Space asks for its reading
+// and conversion, whether or not ordinary typing converts live.
+class DeferredReconversionTest : public SessionTest,
+                                 public ::testing::WithParamInterface<bool> {
+ protected:
+  void SetUp() override {
+    SessionTest::SetUp();
+    converter_ = CreateEngineConverterMock(&engine_);
+    session_ = std::make_unique<Session>(engine_);
+    InitSessionToPrecomposition(session_.get());
+    config::Config config = config::ConfigHandler::DefaultConfig();
+    config.set_session_keymap(config::Config::MACOS);
+    config.set_use_live_conversion(GetParam());
+    config.set_live_conversion_min_key_length(1);
+    config.set_use_zenz_live_correction(false);
+    config.set_show_candidate_window_on_initial_conversion(true);
+    session_->SetConfig(config);
+    session_->SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    EXPECT_CALL(*converter_, StartReverseConversion(_, _)).Times(0);
+    EXPECT_CALL(*converter_, StartConversion(_, _)).Times(0);
+  }
+
+  void Open(absl::string_view text) {
+    command_.Clear();
+    SetupCommandForReverseConversion(text, command_.mutable_input());
+    command_.mutable_input()->mutable_command()->set_defer_reconversion(true);
+    // Mac sends a fresh context even for a normal, empty input field.
+    command_.mutable_input()->mutable_context()->set_revision(1);
+    ASSERT_TRUE(session_->SendCommand(&command_));
+    EXPECT_TRUE(command_.output().consumed());
+    EXPECT_FALSE(command_.output().has_result());
+    EXPECT_FALSE(command_.output().has_candidate_window());
+    EXPECT_FALSE(command_.output().live_conversion());
+  }
+
+  MockEngine engine_;
+  std::shared_ptr<MockConverter> converter_;
+  std::unique_ptr<Session> session_;
+  commands::Command command_;
+};
+
+INSTANTIATE_TEST_SUITE_P(LiveConversion, DeferredReconversionTest,
+                         ::testing::Bool());
+
+TEST_P(DeferredReconversionTest, EnterAndEscapeKeepTheOriginalSpelling) {
+  EXPECT_CALL(*converter_, FinishConversion(_, _)).Times(0);
+  for (const absl::string_view text :
+       {"abc123", "1ー", "ＡｂＣ１２３", "nihon", "日本語"}) {
+    SCOPED_TRACE(text);
+    for (const char* key : {"Enter", "Esc"}) {
+      SCOPED_TRACE(key);
+      Open(text);
+      EXPECT_EQ(session_->context().state(), ImeContext::COMPOSITION);
+      EXPECT_PREEDIT(text, command_);
+      ASSERT_TRUE(SendKey(key, session_.get(), &command_));
+      EXPECT_RESULT(text, command_);
+      EXPECT_FALSE(command_.output().has_preedit());
+    }
+  }
+}
+
+TEST_P(DeferredReconversionTest, SpaceConvertsTheReadingAndOpensTheList) {
+  for (const auto& [text, reading, query, value] :
+       {std::tuple{"nihon", "nihon", "にほん", "日本"},
+        std::tuple{"日本語", "にほんご", "にほんご", "ニホンゴ"}}) {
+    SCOPED_TRACE(text);
+    Open(text);
+    EXPECT_PREEDIT(text, command_);
+    {
+      ::testing::InSequence sequence;
+      ExpectZenzReverseReading(converter_.get(), text, reading);
+      EXPECT_CALL(*converter_, StartConversion(_, _))
+          .WillOnce([query, value](const ConversionRequest& request,
+                                    Segments* segments) {
+            EXPECT_EQ(request.key(), query);
+            segments->InitForConvert(query);
+            Segment* segment = segments->mutable_conversion_segment(0);
+            AddCandidate(query, value, segment);
+            AddCandidate(query, query, segment);
+            return true;
+          });
+    }
+    ASSERT_TRUE(SendKey("Space", session_.get(), &command_));
+    EXPECT_EQ(session_->context().state(), ImeContext::CONVERSION);
+    EXPECT_PREEDIT(value, command_);
+    const auto& window = command_.output().candidate_window();
+    ASSERT_GT(window.candidate_size(), 0);
+    EXPECT_EQ(window.category(), commands::CONVERSION);
+    ASSERT_TRUE(window.has_focused_index());
+    EXPECT_EQ(window.focused_index(), 0);
+    EXPECT_EQ(window.candidate(0).value(), value);
+    ASSERT_TRUE(SendKey("Esc", session_.get(), &command_));
+    EXPECT_EQ(session_->context().state(), ImeContext::COMPOSITION);
+    ASSERT_TRUE(SendKey("Esc", session_.get(), &command_));
+    EXPECT_RESULT(text, command_);
+  }
+}
+
+TEST_P(DeferredReconversionTest, HalfWidthUsesTheAppropriateSpelling) {
+  Open("山田");
+  ExpectZenzReverseReading(converter_.get(), "山田", "やまだ");
+  ASSERT_TRUE(SendKey("F8", session_.get(), &command_));
+  EXPECT_PREEDIT("ﾔﾏﾀﾞ", command_);
+  ASSERT_TRUE(SendKey("Esc", session_.get(), &command_));
+  EXPECT_RESULT("山田", command_);
+
+  Open("ＡＢＣ１２３");
+  ASSERT_TRUE(SendKey("F8", session_.get(), &command_));
+  EXPECT_PREEDIT("ABC123", command_);
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &command_));
+  EXPECT_RESULT("ABC123", command_);
+}
+
+TEST_P(DeferredReconversionTest, EditingSuspendsLiveConversionUntilCommit) {
+  Open("たべる");
+  ASSERT_TRUE(SendKey("Backspace", session_.get(), &command_));
+  EXPECT_PREEDIT("たべ", command_);
+  InsertCharacterChars("ta", session_.get(), &command_);
+  EXPECT_PREEDIT("たべた", command_);
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &command_));
+  EXPECT_RESULT("たべた", command_);
+
+  if (GetParam()) {
+    Segments segments;
+    segments.InitForConvert("あ");
+    AddCandidate("あ", "亜", segments.mutable_conversion_segment(0));
+    EXPECT_CALL(*converter_, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  }
+  ASSERT_TRUE(SendKey("a", session_.get(), &command_));
+  EXPECT_EQ(command_.output().live_conversion(), GetParam());
+  EXPECT_PREEDIT(GetParam() ? "亜" : "あ", command_);
+}
+
+TEST_P(DeferredReconversionTest, ProtectionStaysWithTheSelectionOnly) {
+  Open("日本語");
+  ASSERT_TRUE(SetSendKeyCommand("Left", &command_));
+  command_.mutable_input()->mutable_context()->set_input_field_type(
+      commands::Context::PASSWORD);
+  ASSERT_TRUE(session_->SendKey(&command_));
+  EXPECT_EQ(session_->context().client_context().input_field_type(),
+            commands::Context::PASSWORD);
+  ASSERT_TRUE(SetSendKeyCommand("Enter", &command_));
+  command_.mutable_input()->mutable_context()->set_input_field_type(
+      commands::Context::NORMAL);
+  ASSERT_TRUE(session_->SendKey(&command_));
+  EXPECT_RESULT("日本語", command_);
+  EXPECT_EQ(command_.input().context().input_field_type(),
+            commands::Context::PASSWORD);
+  Open("ひらがな");
+  EXPECT_EQ(session_->context().client_context().input_field_type(),
+            commands::Context::NORMAL);
+}
+
+TEST_P(DeferredReconversionTest, UnavailableOrOverlongReadingKeepsAllText) {
+  constexpr absl::string_view kText = "日本語";
+  for (const bool overlong : {false, true}) {
+    SCOPED_TRACE(overlong);
+    Open(kText);
+    if (overlong) {
+      ExpectZenzReverseReading(converter_.get(), kText, std::string(257, '1'));
+    } else {
+      EXPECT_CALL(*converter_, StartReverseConversion(_, kText))
+          .WillOnce(Return(false));
+    }
+    ASSERT_TRUE(SendKey("Space", session_.get(), &command_));
+    EXPECT_PREEDIT(kText, command_);
+    EXPECT_FALSE(command_.output().has_result());
+    ASSERT_TRUE(SendKey("Enter", session_.get(), &command_));
+    EXPECT_RESULT(kText, command_);
+  }
+}
+
+TEST_P(DeferredReconversionTest, FailedConversionKeepsEditAndOriginalForEscape) {
+  for (const char* key : {"Space", "F2"}) {
+    SCOPED_TRACE(key);
+    Open("日本の語");
+    ASSERT_TRUE(SendKey("Left", session_.get(), &command_));
+    ASSERT_TRUE(SendKey("Backspace", session_.get(), &command_));
+    EXPECT_PREEDIT("日本語", command_);
+    ExpectZenzReverseReading(converter_.get(), "日本語", "にほんご");
+    EXPECT_CALL(*converter_, StartConversion(_, _)).WillOnce(Return(false));
+    ASSERT_TRUE(SendKey(key, session_.get(), &command_));
+    EXPECT_PREEDIT("日本語", command_);
+    EXPECT_EQ(command_.output().preedit().cursor(), 2);
+    EXPECT_FALSE(command_.output().has_result());
+    ASSERT_TRUE(SendKey("Esc", session_.get(), &command_));
+    EXPECT_RESULT("日本の語", command_);
+  }
+}
+
+TEST_P(DeferredReconversionTest, RefusesAnOversizedSelectionWithoutTruncating) {
+  const std::string limit = std::string(255, '1') + "字";
+  Open(limit + "余");
+  EXPECT_FALSE(command_.output().has_preedit());
+  EXPECT_EQ(session_->context().state(), ImeContext::PRECOMPOSITION);
+  Open(limit);
+  EXPECT_PREEDIT(limit, command_);
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &command_));
+  EXPECT_RESULT(limit, command_);
+}
+
 TEST_F(SessionTest, ConvertReverseTypesRomajiReadingAsKeys) {
   // Letters typed in the alphabet mode have no reading in the dictionary and
   // come back from the reverse conversion as they are. They are read as

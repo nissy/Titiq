@@ -846,14 +846,17 @@ class Session {
   std::optional<std::string> CheckZenzFix(
       absl::string_view fixed,
       std::vector<size_t>* reading_correction_offsets) const;
-  // Space with live conversion off, and reconversion: checks Mozc's
-  // conversion with Zenz before showing it. Returns false when Zenz is not
-  // used for it.
-  // Lets a command sequence waiting for the reconversion go on.
+  // Selection text and the lookup reading have distinct lifetimes.
+  bool LoadReconversionReading(absl::string_view text, std::string original);
+  bool PrepareSelectionReading();
+  bool StartReconversion(commands::Command* command);
+  bool ConvertSelection(commands::Command* command, bool use_history);
+  bool StartConversionWithoutHistory(commands::Command* command);
   bool LeaveTheSelectionOnFailedReconversion(commands::Command* command);
   ImeContext::State state_before_reconversion_ = ImeContext::PRECOMPOSITION;
   void ResumeCommandSequenceAfterReconversion(
       mozc::commands::Command* command) const;
+  // Check an explicit conversion before showing the candidate list.
   bool MaybeStartZenzVerifyOnSpace(
       mozc::commands::Command* command,
       const engine::ConversionPreferences& preferences,
@@ -957,7 +960,7 @@ class Session {
   enum class LiveTextUse;
   enum class InputHandling;
   struct CommandPolicy;
-  void BeginInput(const commands::Input& input);
+  void BeginInput(commands::Command* command);
   void CancelCommandSequence();
   LiveTextUse GetLiveTextUse(keymap::ConversionState::Commands command,
                              const commands::KeyEvent& key) const;
