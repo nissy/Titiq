@@ -280,6 +280,10 @@
  */
 - (void)launchWordRegisterTool:(id)client;
 
+/** Changes Context::revision: what Titiq committed before may no longer be
+ * right before the cursor. */
+- (void)advanceContextRevision;
+
 /** Reads the text before the cursor once, for Mozc's own conversion and for
  * Zenz, from the cursor position alone (applications built on web views answer
  * 0 for the document length).
@@ -290,12 +294,11 @@
  * The application could not answer (no position, nothing read, an exception):
  * neither is set, and the server uses what Titiq itself committed.
  *
- * @return YES when the application answered.
+ * The client must own the active edit. Protection or interruption at any
+ * point during a read leaves both fields unset.
+ *
+ * @return YES when the application answered for that edit.
  */
-/** Changes Context::revision: what Titiq committed before may no longer be
- * right before the cursor. */
-- (void)advanceContextRevision;
-
 - (BOOL)fillPrecedingContext:(mozc::commands::Context *)context
                       client:(id<IMKTextInput>)client
                   zenzLength:(uint32_t)zenzLength;

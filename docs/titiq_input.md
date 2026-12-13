@@ -107,6 +107,36 @@ The input method never writes a selected word into its own environment.
 and checks the parent and child settings. `WordRegisterInitialTest` covers
 standalone launches and the truncation boundary.
 
+### Reading text before the cursor on Mac
+
+In both live modes, check the active field, the edit and Secure Event Input
+before and after asking the application for a position or text. These calls
+can run another input event before they return.
+
+| State during the operation | Normal key | Reconvert selection |
+| --- | --- | --- |
+| Same unprotected edit | Read the preceding text once. Retry a rejected long range with a shorter one. Keep complete Unicode characters at each boundary. | Use the same rules for the text before the selection. |
+| Protected from the start | Send the key as password input without reading the document. | Only the explicitly selected text can be read. Send it as password input without surrounding text. |
+| Protection starts during a query | Stop reading, discard both copies of the preceding text and send the key as password input. | Stop reading and cancel the request. |
+| Focus changes or another edit takes over | Stop the old key, including any retry after reconnection. | Abandon the old selection. |
+
+If the selection moves while reading the preceding text, cancel reconversion.
+A change in protection after sending a normal key does not invalidate the
+reply for the same edit. Check protection again before any new read.
+After a failed reconnection, match the original edit and its original
+protection before finishing the mark. Recheck the field before retrying a
+new character. The retry carries no preceding text and keeps any protection
+already observed for that key.
+
+See `KeyContextStopsReadingWhenProtectionOrFocusChanges`,
+`KeyContextKeepsTheReplyWhenProtectionChangesDuringSend`,
+`FailedReplayStopsWhenProtectionStartsDuringCaretRead`,
+`ReconvertStopsWhenTheCaretMovesInTheSameField`,
+`ReconvertStopsWhenItsSurroundingReadIsInterrupted`,
+`PrecedingContextRejectsAnInactiveFieldBeforeReading` and
+`ReconvertDoesNotReadTextUnderSecureInput` in the
+[Mac controller tests](../src/mac/mozc_imk_input_controller_test.mm).
+
 ### Candidate windows when switching input fields on Mac
 
 The input session that receives candidate clicks also owns the candidate,
