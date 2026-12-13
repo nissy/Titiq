@@ -55,8 +55,11 @@ SHOW_LOG_BY_VALUE       ございました
 */
 
 #include <cstdint>
+#include <cstdio>
+#ifdef _WIN32
+#include <filesystem>
+#endif
 #include <iostream>
-#include <istream>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -68,7 +71,6 @@ SHOW_LOG_BY_VALUE       ございました
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/numbers.h"
-#include "base/file_stream.h"
 #include "base/file_util.h"
 #include "base/init_mozc.h"
 #include "base/protobuf/message.h"
@@ -117,14 +119,9 @@ void ShowLog(const commands::Output& output, const int cand_id) {
   }
 }
 
-// A failed expectation can be collected. A failed sync stops the run before
-// the next input and must never print the line that was about to run.
-absl::StatusOr<bool> ParseLine(session::SessionHandlerInterpreter& handler,
-                               const std::string& line, int line_number) {
-  std::vector<std::string> args = handler.Parse(line);
-  if (args.empty()) {
-    return true;
-  }
+// The CLI adds display commands to the common scenario language.
+bool ShowOutput(session::SessionHandlerInterpreter& handler,
+                const std::vector<std::string>& args) {
   const std::string& command = args[0];
 
   if (command == "SHOW_ALL") {
@@ -161,18 +158,12 @@ absl::StatusOr<bool> ParseLine(session::SessionHandlerInterpreter& handler,
     uint32_t id;
     if (args.size() == 2 && absl::SimpleAtoi(args[1], &id)) {
       ShowLog(handler.LastOutput(), id);
-    } else {
-      std::cout << "#" << line_number << ": " << line << std::endl;
-      std::cout << "ERROR: syntax error" << std::endl;
+      return true;
     }
     return false;
   }
   if (command == "SHOW_LOG_BY_VALUE") {
-    if (args.size() != 2) {
-      std::cout << "#" << line_number << ": " << line << std::endl;
-      std::cout << "ERROR: syntax error" << std::endl;
-      return false;
-    }
+    if (args.size() != 2) return false;
     for (const uint32_t id : handler.GetCandidateIdsByValue(args[1])) {
       ShowLog(handler.LastOutput(), id);
     }
@@ -182,14 +173,42 @@ absl::StatusOr<bool> ParseLine(session::SessionHandlerInterpreter& handler,
     return true;
   }
 
-  const absl::Status status = handler.Eval(args);
+  return false;
+}
+
+// Eval synchronizes the previous edit before dispatch. Even a local display
+// command must stop on a failed save, without printing its arguments.
+absl::StatusOr<bool> RunCommand(session::SessionHandlerInterpreter& handler,
+                                const std::vector<std::string>& args,
+                                const std::string& line, int line_number) {
+  const auto status = handler.Eval(args);
+  if (status.ok()) return true;
   if (absl::IsUnavailable(status)) return status;
-  if (!status.ok()) {
-    std::cout << "#" << line_number << ": " << line << std::endl;
-    std::cout << "ERROR: " << status.message() << std::endl;
-    return false;
+  if (absl::IsUnimplemented(status) && ShowOutput(handler, args)) return true;
+  std::cout << "#" << line_number << ": " << line << std::endl;
+  std::cout << "ERROR: " << (absl::IsUnimplemented(status) ? "syntax error"
+                                                           : status.message())
+            << std::endl;
+  return false;
+}
+
+// libc++ file streams can report a read error as EOF. Check the underlying
+// stream before executing an unterminated line, including on standard input.
+std::FILE* OpenInput(const std::string& path) {
+#ifdef _WIN32
+  return _wfopen(std::filesystem::u8path(path).c_str(), L"r");
+#else
+  return std::fopen(path.c_str(), "r");
+#endif
+}
+
+bool ReadLine(std::FILE* input, std::string& line) {
+  line.clear();
+  int c;
+  while ((c = std::getc(input)) != EOF && c != '\n') {
+    line.push_back(static_cast<char>(c));
   }
-  return true;
+  return c != EOF || (!line.empty() && !std::ferror(input));
 }
 
 std::unique_ptr<const DataManager> CreateDataManager(
@@ -242,35 +261,47 @@ int main(int argc, char** argv) {
   }
   mozc::session::SessionHandlerInterpreter handler(*std::move(engine));
 
-  int line_number = 1;
+  int line_number = 0;
+  bool ran_command = false;
   bool is_passed = true;
-  const auto run = [&](std::istream& input) -> absl::Status {
+  const auto run = [&](std::FILE* input) -> absl::Status {
+    if (!input) return absl::NotFoundError("Failed to open scenario input");
     std::string line;
-    while (std::getline(input, line)) {
-      const auto result = mozc::ParseLine(handler, line, line_number++);
+    while (mozc::ReadLine(input, line)) {
+      ++line_number;
+      const auto args = handler.Parse(line);
+      if (args.empty()) continue;
+      ran_command = true;
+      const auto result = mozc::RunCommand(handler, args, line, line_number);
       if (!result.ok()) return result.status();
       is_passed &= *result;
+    }
+    if (std::ferror(input) || !std::feof(input)) {
+      return absl::DataLossError("Failed to read scenario input");
     }
     return absl::OkStatus();
   };
 
   const std::string filepath = absl::GetFlag(FLAGS_input);
-  const bool test_file = is_test && !filepath.empty();
   absl::Status status;
   if (!filepath.empty()) {
-    mozc::InputFileStream input(filepath);
-    status = run(input);
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> input(
+        mozc::OpenInput(filepath), &std::fclose);
+    status = run(input.get());
   }
-  if (status.ok() && !test_file) status = run(std::cin);
+  if (status.ok() && (filepath.empty() || !is_test)) status = run(stdin);
+  if (status.ok() && is_test && !ran_command) {
+    status = absl::InvalidArgumentError("No scenario commands to test");
+  }
   // The last edit has no following input to trigger the usual sync.
   if (status.ok()) status = handler.SyncDataToStorage();
   if (!status.ok()) {
     std::cout << "ERROR: " << status.message() << std::endl;
     return 1;
   }
-  if (test_file) {
-    std::cout << (is_passed ? "[ PASSED ] " : "[ FAILED ] ") << filepath
-              << std::endl;
+  if (is_test) {
+    std::cout << (is_passed ? "[ PASSED ] " : "[ FAILED ] ")
+              << (filepath.empty() ? "(stdin)" : filepath) << std::endl;
     return is_passed ? 0 : 1;
   }
   return 0;

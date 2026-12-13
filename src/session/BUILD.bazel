@@ -30,6 +30,7 @@
 # Visibility:  please choose a more appropriate default for the package,
 # and update any rules that should be different.
 
+load("@rules_python//python:defs.bzl", "py_test")
 load(
     "//:build_defs.bzl",
     "mozc_cc_binary",
@@ -1012,7 +1013,6 @@ mozc_cc_binary(
     tags = ["noandroid"],  # TODO(b/73698251): disabled due to errors
     deps = [
         ":session_handler_tool",
-        "//base:file_stream",
         "//base:file_util",
         "//base:init_mozc",
         "//base:system_util",
@@ -1034,6 +1034,15 @@ mozc_cc_binary(
         ],
         oss = [],
     ),
+)
+
+py_test(
+    name = "session_handler_main_test",
+    size = "small",
+    srcs = ["session_handler_main_test.py"],
+    args = ["$(rootpath :session_handler_main)"],
+    data = [":session_handler_main"],
+    tags = ["noandroid"],
 )
 
 mozc_cc_test(
