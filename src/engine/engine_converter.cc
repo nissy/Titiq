@@ -39,6 +39,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -79,6 +80,81 @@ using ::mozc::commands::Request;
 using ::mozc::config::Config;
 
 bool IsAsciiDigit(char c) { return c >= '0' && c <= '9'; }
+
+bool SameCandidateScope(const converter::Candidate& a,
+                        const converter::Candidate& b) {
+  return a.key == b.key && a.value == b.value &&
+         a.effective_converted_segment_count() ==
+             b.effective_converted_segment_count();
+}
+
+// A single choice from the unchanged suffix, not a candidate list or a
+// conversion snapshot. IDs can move or be aliases when the list is rebuilt.
+struct RemainingFocus {
+  size_t begin;
+  size_t end;
+  int id;
+  std::vector<std::string> raw_keys;
+  converter::Candidate candidate;
+
+  bool MatchesCandidate(const Segment& segment, int index) const {
+    if (!segment.is_valid_index(index) || (id < 0) != (index < 0)) return false;
+    const auto& other = segment.candidate(index);
+    // Do not substitute a candidate with the same display but a different
+    // reading, origin or learning policy. Scores and labels are not choices.
+    const auto origin = [](const converter::Candidate& item) {
+      const auto& value = item.typing_correction_origin;
+      return value ? std::make_optional(std::tuple(
+                         value->source, value->revision, value->compound))
+                   : std::nullopt;
+    };
+    const auto correction_scope = [](const converter::Candidate& item) {
+      const auto& scope = item.typing_correction_scope;
+      return scope ? std::make_optional(std::tuple(scope->key_bytes,
+                                                   scope->reading_bytes,
+                                                   scope->value_bytes))
+                   : std::nullopt;
+    };
+    return SameCandidateScope(candidate, other) &&
+           candidate.content_key == other.content_key &&
+           candidate.content_value == other.content_value &&
+           candidate.lid == other.lid && candidate.rid == other.rid &&
+           candidate.attributes == other.attributes &&
+           candidate.ranking_constraints == other.ranking_constraints &&
+           candidate.style == other.style &&
+           candidate.category == other.category &&
+           candidate.reading_correction == other.reading_correction &&
+           candidate.corrected_reading == other.corrected_reading &&
+           candidate.inner_segment_boundary == other.inner_segment_boundary &&
+           origin(candidate) == origin(other) &&
+           correction_scope(candidate) == correction_scope(other);
+  }
+
+  std::optional<int> Find(const Segments& segments, size_t index,
+                          size_t reading_start) const {
+    if (begin != reading_start || index > segments.conversion_segments_size() ||
+        raw_keys.size() > segments.conversion_segments_size() - index) {
+      return std::nullopt;
+    }
+    for (size_t i = 0; i < raw_keys.size(); ++i) {
+      if (segments.conversion_segment(index + i).key() != raw_keys[i]) {
+        return std::nullopt;
+      }
+    }
+    const Segment& segment = segments.conversion_segment(index);
+    if (MatchesCandidate(segment, id)) return id;
+    std::optional<int> match;
+    const int from =
+        id < 0 ? -static_cast<int>(segment.meta_candidates_size()) : 0;
+    const int to = id < 0 ? 0 : segment.candidates_size();
+    for (int i = from; i < to; ++i) {
+      if (!MatchesCandidate(segment, i)) continue;
+      if (match) return std::nullopt;
+      match = i;
+    }
+    return match;
+  }
+};
 
 std::optional<std::string> DecimalDigits(absl::string_view text) {
   char32_t first;
@@ -413,9 +489,7 @@ bool EngineConverter::IsExplicitLiveChoice(const Segment& segment,
   if (!edit || !edit->IsExplicitChoice()) return false;
   const auto& shown = segment.candidate(0);
   const auto& chosen = edit->choice->candidate;
-  return shown.value == chosen.value && shown.key == chosen.key &&
-         shown.effective_converted_segment_count() ==
-             chosen.effective_converted_segment_count();
+  return SameCandidateScope(shown, chosen);
 }
 
 void EngineConverter::RestoreLiveEdits(const ConversionRequest& request,
@@ -1679,6 +1753,26 @@ EngineConverter::ConversionCommit EngineConverter::CommitSegmentsInternal(
     // composer consumes the entire reading of multi-segment candidates.
     key_size += segments_.conversion_segment(i).key_len();
   }
+  std::optional<RemainingFocus> remaining_focus;
+  if (segment_index_ >= segments_to_commit) {
+    const int focused_id = GetCandidateIndexForConverter(segment_index_);
+    const Segment& active = segments_.conversion_segment(segment_index_);
+    if (active.is_valid_index(focused_id)) {
+      const auto& selected = active.candidate(focused_id);
+      const size_t coverage = selected.effective_converted_segment_count();
+      if (coverage <= size - segment_index_ &&
+          !(selected.attributes & converter::Attribute::COMMAND_CANDIDATE)) {
+        const size_t start = SegmentStart(segment_index_) - key_size;
+        remaining_focus =
+            RemainingFocus{start, start, focused_id, {}, selected};
+        for (size_t i = segment_index_; i < segment_index_ + coverage; ++i) {
+          const auto& segment = segments_.conversion_segment(i);
+          remaining_focus->raw_keys.emplace_back(segment.key());
+          remaining_focus->end += segment.key_len();
+        }
+      }
+    }
+  }
   if (!converter_->CommitSegments(&segments_, *candidate_ids)) {
     ResetResult();
     return ConversionCommit::kRejected;
@@ -1693,6 +1787,13 @@ EngineConverter::ConversionCommit EngineConverter::CommitSegmentsInternal(
       edit.begin -= *consumed_key_size;
       edit.end -= *consumed_key_size;
     }
+    std::string suffix_reading;
+    for (const Segment& segment : segments_.conversion_segments()) {
+      absl::StrAppend(&suffix_reading, segment.key());
+    }
+    std::erase_if(live_edits_, [&](const LiveEdit& edit) {
+      return !edit.Matches(suffix_reading);
+    });
   }
 
   // Commit the [0, segments_to_commit - 1] conversion segment.
@@ -1703,9 +1804,36 @@ EngineConverter::ConversionCommit EngineConverter::CommitSegmentsInternal(
                       promotions_.begin() + segments_to_commit);
   }
   if (segment_index_ >= segments_to_commit) {
-    // A partial commit rebuilds the current segment's list from the top.
     segment_index_ -= segments_to_commit;
     UpdateCandidateList();
+    if (remaining_focus) {
+      const auto found = remaining_focus->Find(segments_, segment_index_,
+                                               SegmentStart(segment_index_));
+      // Moving within the rebuilt list is not another selection operation.
+      // It must not call the lower focus rewriter or generate learning intent.
+      const int fallback = candidate_list_.focused_id();
+      if (!found || !candidate_list_.MoveToId(*found) ||
+          !remaining_focus->MatchesCandidate(
+              segments_.conversion_segment(segment_index_),
+              candidate_list_.focused_id())) {
+        candidate_list_.MoveToId(fallback);
+        // A changed/lost candidate must not reappear after the next char.
+        // A manually edited boundary and independent live edits still stand.
+        const auto lost_edit = std::find_if(
+            live_edits_.begin(), live_edits_.end(), [&](const LiveEdit& edit) {
+              return edit.begin == remaining_focus->begin &&
+                     edit.end == remaining_focus->end;
+            });
+        if (lost_edit != live_edits_.end()) {
+          if (lost_edit->manual_boundary) {
+            lost_edit->choice.reset();
+          } else {
+            live_edits_.erase(lost_edit);
+          }
+        }
+      }
+      UpdateSelectedCandidateIndex();
+    }
   } else {
     RestoreSegmentFocus(0);
   }

@@ -1889,6 +1889,176 @@ TEST_F(EngineConverterTest, RestoreDeduplicatedSelectionAfterPartialCommit) {
   EXPECT_FALSE(IsCandidateListVisible(converter));
 }
 
+TEST_F(EngineConverterTest, PrefixCommitReidentifiesTheRemainingChoice) {
+  enum class Suffix {
+    kUnchanged,
+    kReordered,
+    kLost,
+    kChangedReading,
+    kAliased,
+    kChangedLearningBoundary,
+  };
+  using Commit = EngineConverterInterface::ConversionCommit;
+  for (bool live : {false, true}) {
+    for (Suffix suffix : {Suffix::kUnchanged, Suffix::kReordered, Suffix::kLost,
+                          Suffix::kChangedReading, Suffix::kAliased,
+                          Suffix::kChangedLearningBoundary}) {
+      SCOPED_TRACE(::testing::Message()
+                   << live << '/' << static_cast<int>(suffix));
+      config_->set_use_live_conversion(live);
+      auto mock_converter = std::make_shared<MockConverter>();
+      EngineConverter converter(mock_converter, request_, config_);
+      Segments before;
+      AddSegmentWithSingleCandidate(&before, "こ", "この");
+      auto* prefix = before.mutable_conversion_segment(0)->mutable_candidate(0);
+      prefix->key = prefix->content_key = "この";
+      prefix->converted_segment_count = 2;
+      AddSegmentWithSingleCandidate(&before, "の", "の");
+      AddSegmentWithSingleCandidate(&before, "はし", "橋");
+      auto* right = before.mutable_conversion_segment(2);
+      auto* single = right->add_candidate();
+      single->key = single->content_key = "はし";
+      single->value = single->content_value = "箸";
+      auto* span = right->add_candidate();
+      span->key = span->content_key = "はしを";
+      span->value = span->content_value = "箸";
+      span->converted_segment_count = 2;
+      auto* alternative = right->push_back_candidate();
+      *alternative = *span;
+      alternative->attributes |= converter::Attribute::USER_DICTIONARY;
+      AddSegmentWithSingleCandidate(&before, "を", "を");
+      before.set_resized(true);
+
+      EXPECT_CALL(*mock_converter, StartConversion(_, _))
+          .WillOnce(DoAll(SetArgPointee<1>(before), Return(true)));
+      composer_->Reset();
+      composer_->InsertCharacterPreedit("このはしを");
+      ASSERT_TRUE(converter.Convert(*composer_));
+      EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 0))
+          .WillOnce(FixSegmentValue);
+      converter.SegmentFocusRight();
+      ASSERT_EQ(GetSegmentIndex(converter), 2);
+      EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 2, 2))
+          .WillOnce(Return(true));
+      ASSERT_TRUE(converter.CandidateMoveToId(2, *composer_));
+      ASSERT_EQ(GetSegmentSpan(converter, 2), 2);
+
+      EXPECT_CALL(*mock_converter, CommitSegments(_, ::testing::ElementsAre(0)))
+          .WillOnce([&](Segments* segments, absl::Span<const int>) {
+            auto* committed = segments->mutable_conversion_segment(0);
+            committed->set_segment_type(Segment::SUBMITTED);
+            committed->set_key("この");
+            segments->erase_segment(1);
+            auto* remaining = segments->mutable_conversion_segment(0);
+            switch (suffix) {
+              case Suffix::kUnchanged:
+                break;
+              case Suffix::kReordered:
+                remaining->move_candidate(2, 1);
+                break;
+              case Suffix::kLost:
+                remaining->erase_candidate(2);
+                break;
+              case Suffix::kChangedReading:
+                segments->mutable_conversion_segment(1)->set_key("が");
+                break;
+              case Suffix::kAliased:
+                remaining->move_candidate(3, 2);
+                break;
+              case Suffix::kChangedLearningBoundary:
+                remaining->mutable_candidate(2)->inner_segment_boundary = {
+                    *converter::EncodeLengths(9, 3, 9, 3)};
+                break;
+            }
+            return true;
+          });
+      size_t consumed = 0;
+      ASSERT_EQ(converter.CommitFirstSegment(
+                    *composer_, Context::default_instance(), &consumed),
+                Commit::kCommitted);
+      EXPECT_EQ(consumed, 2);
+      EXPECT_EQ(GetSegmentIndex(converter), 0);
+      const bool retained =
+          suffix == Suffix::kUnchanged || suffix == Suffix::kReordered;
+      EXPECT_EQ(GetSegmentSpan(converter, 0), retained ? 2 : 1);
+      converter.SetCandidateListVisible(true);
+      commands::Output output;
+      converter.FillOutput(*composer_, &output);
+      EXPECT_EQ(output.result().value(), "この");
+      ASSERT_EQ(output.preedit().segment_size(), retained ? 1 : 2);
+      EXPECT_EQ(output.preedit().segment(0).value(), retained ? "箸" : "橋");
+      if (retained || !live) continue;
+
+      // The lost selection must not reappear when a later conversion again
+      // offers a same-looking candidate.
+      Segments next = before;
+      next.erase_segments(0, 2);
+      AddSegmentWithSingleCandidate(&next, "い", "い");
+      composer_->DeleteRange(0, consumed);
+      composer_->InsertCharacterPreedit("い");
+      EXPECT_CALL(*mock_converter, StartConversion(_, _))
+          .WillOnce(DoAll(SetArgPointee<1>(next), Return(true)));
+      converter.CancelForLiveEditing();
+      ASSERT_TRUE(converter.Convert(*composer_));
+      EXPECT_EQ(GetSegments(converter).conversion_segment(0).candidate(0).value,
+                "橋");
+    }
+  }
+}
+
+TEST_F(EngineConverterTest,
+       PrefixCommitsKeepTheSameTransliterationOnTheSameReading) {
+  using Commit = EngineConverterInterface::ConversionCommit;
+  for (bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    config_->set_use_live_conversion(live);
+    auto mock_converter = std::make_shared<MockConverter>();
+    EngineConverter converter(mock_converter, request_, config_);
+    Segments before;
+    AddSegmentWithSingleCandidate(&before, "あ", "亜");
+    AddSegmentWithSingleCandidate(&before, "はし", "橋");
+    AddSegmentWithSingleCandidate(&before, "はし", "端");
+    composer_->Reset();
+    composer_->InsertCharacterPreedit("あはしはし");
+    FillT13Ns(&before, composer_.get());
+    EXPECT_CALL(*mock_converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(before), Return(true)));
+    ASSERT_TRUE(converter.Convert(*composer_));
+    EXPECT_CALL(*mock_converter, CommitSegmentValue(_, _, 0))
+        .WillRepeatedly(FixSegmentValue);
+    converter.SegmentFocusRight();
+    converter.SegmentFocusRight();
+    const int katakana = -1 - transliteration::FULL_KATAKANA;
+    EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 2, katakana))
+        .WillOnce(Return(true));
+    ASSERT_TRUE(converter.CandidateMoveToId(katakana, *composer_));
+    EXPECT_CALL(*mock_converter, CommitSegments(_, ::testing::ElementsAre(0)))
+        .Times(2)
+        .WillRepeatedly([](Segments* segments, absl::Span<const int>) {
+          segments->mutable_conversion_segment(0)->set_segment_type(
+              Segment::SUBMITTED);
+          return true;
+        });
+
+    for (int expected_focus : {1, 0}) {
+      size_t consumed = 0;
+      ASSERT_EQ(converter.CommitFirstSegment(
+                    *composer_, Context::default_instance(), &consumed),
+                Commit::kCommitted);
+      EXPECT_EQ(consumed, expected_focus == 1 ? 1 : 2);
+      composer_->DeleteRange(0, consumed);
+      EXPECT_EQ(GetSegmentIndex(converter), expected_focus);
+      EXPECT_EQ(GetCandidateList(converter).focused_id(), katakana);
+      commands::Output output;
+      converter.FillOutput(*composer_, &output);
+      EXPECT_EQ(output.result().value(), expected_focus == 1 ? "亜" : "橋");
+      ASSERT_EQ(output.preedit().segment_size(), expected_focus + 1);
+      EXPECT_EQ(output.preedit().segment(expected_focus).key(), "はし");
+      EXPECT_EQ(output.preedit().segment(expected_focus).value(), "ハシ");
+    }
+  }
+}
+
 TEST_F(EngineConverterTest, KeepLinkedNumberAndKanaOnFirstPageAfterFocusChange) {
   request_->set_candidate_page_size(3);
   auto mock_converter = std::make_shared<MockConverter>();

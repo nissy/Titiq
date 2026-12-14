@@ -34,6 +34,7 @@ for the named tests. The two tests marked Mac are in
 | E · Live off or on | Resize the next segment, then commit all, the first segment or through the focus | Keep · Respect the edited boundary. For `amd`, splitting `あ` + `md` into `あ` + `m` + `d` leaves `あmd` intact. Each commit consumes just the reading it displays. | `ResizeEnglishSuffixPreservesReadingAndSelection`, `ResizeEnglishSuffixCommitsOnlyCoveredSegments` |
 | E · Live off or on | Return to the first segment and explicitly select the whole word | Keep · Choosing `AMD` covers the entire reading once. Enter commits and learns that choice when learning is enabled. | `ResizeEnglishSuffixAllowsExplicitWholeCandidate` |
 | E · Live off or on | Commit the first segment or submit the focused candidate, but the conversion rejects the request | Keep · Do not consume the reading, insert text, learn, or replace the last Undo. A row selected before submission failed can still be the current choice. | `RejectedCandidateCommitKeepsEarlierUndo`; [commit outcomes and lower-layer tests](titiq_architecture.md#変換の一部を確定できない場合) |
+| E · Live off or on | Commit only the first segment while the focus stays farther right | Keep · Commit just the first segment. Keep the same visible choice on the unchanged reading to the right. If that candidate is no longer available on the same range, leave the current conversion editable instead of restoring the old choice. | [PreserveAChoiceOutsideTheCommittedPrefix](../src/session/session_test.cc) |
 | D / E | Backspace | Current · Delete from the end of the reading. Live on preserves unaffected text. Live off shows the reading. | `LiveDisplayHeldForDeletionByOperationTable`, `BackspaceInConversion` |
 | D · Deletion leaves only kana | Type the deleted kana again | Keep · When conversion failed or the reading became too short, keep the kana until a fresh result arrives. | `RetypingAfterDeletionKeepsTheReadingWhileChecking` |
 | D · A correction is visible | Type a kana, then type again or press Backspace before the reply | Keep · Extend the displayed correction or remove the new kana. Ignore the cancelled reply. | `EditAgainWhileCheckingAfterVisibleCorrection`, `ActualLiveOldZenzCallbackAfterContinuedTyping` |
@@ -59,6 +60,14 @@ width still holds. Selecting `1️⃣` directly need not link the right side.
 The real-dictionary test uses keyboard navigation and visible row IDs;
 the [provenance and coverage test](../src/engine/engine_converter_test.cc)
 also checks an unchanged number and a multi-segment alternative.
+
+For example, after choosing `箸` in `この｜箸`, committing just `この`
+leaves `箸` selected. Return can then commit `箸`. Typing another character
+keeps `箸` editable with live conversion on; with it off, `箸` commits
+before the new reading. This is the first-segment command, such as
+Ctrl+Down in the MS-IME keymap: Return in the default macOS keymap commits
+the whole conversion. Submitting a candidate through the focused segment
+similarly leaves any uncommitted later choices alone.
 
 ### Candidate keys by state
 
