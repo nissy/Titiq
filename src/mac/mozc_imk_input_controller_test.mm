@@ -1274,19 +1274,23 @@ TEST_F(MozcImkInputControllerTest, ReturningWithAMarkResumesOnlyTheSameReading) 
   }
 }
 
-TEST_F(MozcImkInputControllerTest, ReturningWithAnUnknownMarkUsesOnlyAVerifiedSelection) {
+TEST_F(MozcImkInputControllerTest, ReturningToASeparateSelectionRequiresAnExplicitTarget) {
   enum Host { kSelect, kEnd, kInside, kProtected, kNoSelection, kNoText, kUnsupported,
               kMoved, kRewritten, kNewMark, kChangeDuringCheck, kLostSupport,
-              kReactivate, kVisibleAtOldPosition };
+              kReactivate, kOldMark, kOldMarkAtEnd, kOldMarkMoves, kMarkEnded,
+              kOtherMark, kEndReport };
   const auto check = [&](bool live, Host host, bool still_marked) {
     SCOPED_TRACE(testing::Message() << live << "/" << host << "/" << still_marked);
     StartReadingBeforeFocusChange(live, false);
-    // An unavailable range cannot tell whether the application ended the
-    // mark or still has one that would absorb an implicit replacement.
-    mock_client_.hideMarkedRange = host != kVisibleAtOldPosition;
+    // The IMK proxy can still report a mark after the application ended
+    // it. Neither a missing range nor that report authorizes a commit.
+    const bool reportsOld = host == kOldMark || host == kOldMarkAtEnd || host == kOldMarkMoves;
+    mock_client_.hideMarkedRange = !reportsOld && host != kOtherMark && host != kEndReport;
+    if (host == kOtherMark) mock_client_.documentMarkedRange = NSMakeRange(4, 1);
+    mock_client_.reportMarkAtEnd = host == kEndReport;
     if (!still_marked) mock_client_.documentMarkedRange = NSMakeRange(NSNotFound, 0);
     const NSRange mark = mock_client_.documentMarkedRange;
-    const bool atEnd = host == kEnd || host == kVisibleAtOldPosition;
+    const bool atEnd = host == kEnd || host == kOldMarkAtEnd;
     const NSRange selection = host == kInside ? NSMakeRange(2, 0) :
                               atEnd ? NSMakeRange(5, 0) : NSMakeRange(4, 1);
     mock_client_.expectedRange = selection;
@@ -1296,9 +1300,11 @@ TEST_F(MozcImkInputControllerTest, ReturningWithAnUnknownMarkUsesOnlyAVerifiedSe
     controller_.secureEventInputStateForTest = host == kProtected;
     const int selections = [mock_client_ getCounter:"selectedRange"];
     const int reads = [mock_client_ getCounter:"attributedSubstringFromRange:"];
-    const bool apply = host == kSelect || host == kEnd;
+    const bool apply = host == kSelect || host == kEnd || host == kOldMark ||
+                       host == kOldMarkAtEnd || host == kEndReport;
     const bool stale = host == kMoved || host == kRewritten || host == kNewMark ||
-                       host == kChangeDuringCheck || host == kLostSupport || host == kReactivate;
+                       host == kChangeDuringCheck || host == kLostSupport || host == kReactivate ||
+                       host == kOldMarkMoves || host == kMarkEnded;
     EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(
         Type(commands::SessionCommand::RESET_CONTEXT), _, NotNull()))
         .Times(stale ? 2 : 1).WillRepeatedly(Return(true));
@@ -1311,6 +1317,10 @@ TEST_F(MozcImkInputControllerTest, ReturningWithAnUnknownMarkUsesOnlyAVerifiedSe
             if (host == kRewritten) mock_client_.document = @"前きょう新";
             if (host == kLostSupport) mock_client_.ignoresReplacementRange = YES;
             if (host == kReactivate) [controller_ activateServer:mock_client_];
+            if (host == kMarkEnded) {
+              mock_client_.hideMarkedRange = NO;
+              mock_client_.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+            }
             if (host == kChangeDuringCheck) {
               mock_client_.onMarkedRange = ^{
                 mock_client_.onMarkedRange = nil;
@@ -1318,7 +1328,7 @@ TEST_F(MozcImkInputControllerTest, ReturningWithAnUnknownMarkUsesOnlyAVerifiedSe
                 mock_client_.expectedRange = NSMakeRange(5, 0);
               };
             }
-            if (host == kNewMark) {
+            if (host == kNewMark || host == kOldMarkMoves) {
               mock_client_.hideMarkedRange = NO;
               mock_client_.documentMarkedRange = selection;
             }
@@ -1334,7 +1344,7 @@ TEST_F(MozcImkInputControllerTest, ReturningWithAnUnknownMarkUsesOnlyAVerifiedSe
     EXPECT_EQ([mock_client_ getCounter:"setMarkedText:selectionRange:replacementRange:"],
               apply ? 2 : 1);
     if (apply) {
-      NSString *expected = host == kSelect ? @"前きょうい" : @"前きょう後い";
+      NSString *expected = atEnd ? @"前きょう後い" : @"前きょうい";
       EXPECT_TRUE([mock_client_.document isEqualToString:expected]);
       EXPECT_TRUE(NSEqualRanges(mock_client_.lastMarkedReplacementRange, selection));
       EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(selection.location, 1)));
@@ -1342,7 +1352,8 @@ TEST_F(MozcImkInputControllerTest, ReturningWithAnUnknownMarkUsesOnlyAVerifiedSe
     } else {
       NSString *expected = host == kRewritten || host == kChangeDuringCheck ? @"前きょう新" : @"前きょう後";
       EXPECT_TRUE([mock_client_.document isEqualToString:expected]);
-      EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, host == kNewMark ? selection : mark));
+      const bool newMark = host == kNewMark || host == kOldMarkMoves;
+      EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, newMark ? selection : mark));
       const bool moved = host == kMoved || host == kChangeDuringCheck;
       EXPECT_TRUE(NSEqualRanges(mock_client_.expectedRange, moved ? NSMakeRange(5, 0) : selection));
       EXPECT_EQ([[controller_ composedString:nil] length], 0);
@@ -1358,9 +1369,10 @@ TEST_F(MozcImkInputControllerTest, ReturningWithAnUnknownMarkUsesOnlyAVerifiedSe
       check(live, host, false);
       check(live, host, true);
     }
+    check(live, kMarkEnded, false);
     for (auto host : {kInside, kProtected, kNoSelection, kNoText, kUnsupported,
                       kMoved, kRewritten, kNewMark, kChangeDuringCheck, kLostSupport,
-                      kReactivate, kVisibleAtOldPosition}) {
+                      kReactivate, kOldMark, kOldMarkAtEnd, kOldMarkMoves, kOtherMark, kEndReport}) {
       check(live, host, true);
     }
   }
