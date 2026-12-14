@@ -159,7 +159,7 @@ v2.1.0 では、同じシナリオ群の停止と検証全体の停止は範囲�
 `changed` になり得る。`NO CHANGE` でも出力一致を保証しない。
 
 1. 比較の前に、設定違いを展開した予定のシナリオ ID と実行対象を控える。`prepare` は基準版のシナリオを両版に使う。正式版との比較を行い、変更・追加したシナリオは変更版の手順でも別に実行する。
-2. [#160](https://github.com/nissy/Titiq/issues/160) 対応版は両版の `results/scenarios_session.json` と、指定時の `results/scenarios_editor.json` に設定展開後の予定・実績・終了状態・不備を残す。必須の欠測、重複、想定外のスキップや異常終了は判定せず停止する。通常の不一致と対象外の区別は[評価手順](titiq_evaluation.md#the-verdict)を参照し、初回ログも確認する。
+2. [#160](https://github.com/nissy/Titiq/issues/160) 対応版は両版の `results/scenarios_session.json` と、指定時の `results/scenarios_editor.json` に設定展開後の予定・実績・終了状態・不備を残す。必須の欠測、重複、想定外のスキップや異常終了は判定せず停止する。保存結果からの再集計でも、表と打鍵の対象 ID、打鍵の完走記録と設定、画面検査の停止印を確認する。表の実行時の終了状態と行数は再集計だけでは証明できない。通常の不一致と対象外の区別は[評価手順](titiq_evaluation.md#the-verdict)を参照し、初回ログも確認する。
 3. v2.1.0 の評価器は全件出力後の異常終了や両版で同じ項目が欠けた場合にも `NO CHANGE` になり得る。旧結果に完走の証拠がなければ、同じ版とシナリオで再測定し、確認まで判定を保留する。
 4. [判定の読み方](titiq_evaluation.md#the-verdict)に沿って `HOLD` の原因を調べ、`REVIEW` の悪化を個別に確認する。過去の仕様差を含めて根拠を記録し、未解決の回帰を残さない。
 

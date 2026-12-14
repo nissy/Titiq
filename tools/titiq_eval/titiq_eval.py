@@ -304,6 +304,14 @@ def scenarios_of(tree):
 
 # --- run ---------------------------------------------------------------------
 
+def record_measurement(results, item_id, result, suite):
+  # Upstream labels can differ for the same test. Count it once, but never
+  # let a later reading silently overwrite contrary evidence.
+  if item_id in results and results[item_id] != result:
+    sys.exit(f'{suite}: inconsistent duplicate result in {item_id.split("|")[0]}')
+  results[item_id] = result
+
+
 def run_table(inputs, bin_dir, out):
   """Mozc's own measure: the converter's first candidate, no typing involved."""
   binary = bin_dir / 'converter/quality_regression_main'
@@ -330,7 +338,7 @@ def run_table(inputs, bin_dir, out):
       # Another right answer (alternatives.tsv) counts as Mozc's own OK does.
       ok = cols[0] == 'OK:' or (item['command'] == 'Conversion Expected' and
                                 cols[2] in item['expected'])
-      results[item['id']] = {'ok': ok, 'actual': cols[2]}
+      record_measurement(results, item['id'], {'ok': ok, 'actual': cols[2]}, 'table')
   return results
 
 
@@ -352,24 +360,33 @@ def typed_scenario(item, romaji, zenz, zenz_config=None):
   return {'requires': ['zenz'] if zenz else [], 'config': config, 'steps': steps}
 
 
+def typed_cases(items):
+  cases, excluded = {}, {}
+  for item in items:
+    if not item['typed']:
+      continue
+    romaji = romaji_for(item['key'])
+    if romaji is None:
+      excluded[item['id']] = {'skip': 'cannot be typed with the default romaji table'}
+    else:
+      cases[f't{len(cases):04d}'] = (item, romaji)
+  return cases, excluded
+
+
+def typed_plan(inputs, names):
+  return {'sha256': hashlib.sha256((inputs / 'items.json').read_bytes()).hexdigest(),
+          'required': dict.fromkeys(names, True)}
+
+
 def run_typed(inputs, bin_dir, out, jobs, zenz_runtime, zenz_config=None):
   """Types each reading as romaji with live conversion on, presses Return and
   compares the commit, through verify.zsh's session checker. With a Zenz
   runtime, Zenz is on (its correction is made in the session; the input
   controller only reports the context and sends the callbacks that the
   checker sends here)."""
-  results, scenarios, names = {}, [], {}
-  for item in load_items(inputs):
-    if not item['typed']:
-      continue
-    romaji = romaji_for(item['key'])
-    if romaji is None:
-      results[item['id']] = {'skip': 'cannot be typed with the default romaji table'}
-      continue
-    name = f't{len(names):04d}'
-    names[name] = item
-    scenarios.append({'name': name,
-                      **typed_scenario(item, romaji, bool(zenz_runtime), zenz_config)})
+  names, results = typed_cases(load_items(inputs))
+  scenarios = [{'name': name, **typed_scenario(item, romaji, bool(zenz_runtime), zenz_config)}
+               for name, (item, romaji) in names.items()]
   work = out / ('typed_zenz' if zenz_runtime else 'typed')
   work.mkdir(parents=True)
   (work / 'scenarios.json').write_text(json.dumps(scenarios, ensure_ascii=False), encoding='utf-8')
@@ -378,9 +395,9 @@ def run_typed(inputs, bin_dir, out, jobs, zenz_runtime, zenz_config=None):
              f'--scenarios={work / "scenarios.json"}', f'--out={work / "out"}', f'--jobs={jobs}']
   if zenz_runtime:
     command.append(f'--zenz_runtime={zenz_runtime}')
-  checked_run(work.name, command, work / 'stdout.txt', {'required': dict.fromkeys(names, True)},
+  checked_run(work.name, command, work / 'stdout.txt', typed_plan(inputs, names),
               {'jobs': jobs, 'zenz_config': zenz_config})
-  for name, item in names.items():
+  for name, (item, romaji) in names.items():
     path = work / 'out' / name / 'result.json'
     if not path.exists():
       sys.exit(f'no result for {name} ({item["key"]}); see {work}/stdout.txt')
@@ -391,20 +408,18 @@ def run_typed(inputs, bin_dir, out, jobs, zenz_runtime, zenz_config=None):
     if 'commit' not in checks:
       sys.exit(f'{name} ({item["key"]}) did not run: {result["reason"]}')
     reading = checks['typed']['detail']
+    actual = checks['commit']['detail']
     # Digits and punctuation are composed full width.
     if unicodedata.normalize('NFKC', reading) != unicodedata.normalize('NFKC', item['key']):
-      results[item['id']] = {'skip': f'typing {romaji_for(item["key"])} composed {reading}'}
-      continue
-    actual = checks['commit']['detail']
-    if zenz_runtime and not checks['zenz']['ok']:
+      measurement = {'skip': f'typing {romaji} composed {reading}'}
+    elif zenz_runtime and not checks['zenz']['ok']:
       # Zenz timed out (the machine was busy): this is not a measure of Zenz.
-      results[item['id']] = {'skip': f'Zenz did not answer: {checks["zenz"]["detail"]}',
-                             'actual': actual}
-      continue
-    results[item['id']] = {'ok': judge(item['command'], item['expected'], actual), 'actual': actual}
-    if zenz_runtime:
-      # What Zenz did: applied, or why the Mozc text stayed.
-      results[item['id']]['zenz'] = checks['zenz']['detail']
+      measurement = {'skip': f'Zenz did not answer: {checks["zenz"]["detail"]}', 'actual': actual}
+    else:
+      measurement = {'ok': judge(item['command'], item['expected'], actual), 'actual': actual}
+      if zenz_runtime:
+        measurement['zenz'] = checks['zenz']['detail']
+    record_measurement(results, item['id'], measurement, work.name)
   return results
 
 
@@ -422,10 +437,10 @@ def scenario_plan(inputs, kind, zenz):
   return {'sha256': hashlib.sha256(data).hexdigest(), 'required': required}
 
 
-def coverage_errors(kind, required, rows, code):
+def coverage_errors(kind, required, rows, code, directory):
   """The checkers return 1 for completed runs with FAIL, 0 otherwise."""
   errors = []
-  if kind == 'editor' and code == 4:
+  if kind == 'editor' and (code == 4 or (directory / 'scenarios_editor/.safety-stop').exists()):
     errors.append('LiveEditor window safety stop')
   expected_exit = 1 if any(status == 'FAIL' for status, _ in rows) else 0
   if code != expected_exit:
@@ -458,7 +473,7 @@ def checked_run(kind, command, log, plan, options):
     output, code = (e.stdout or b'').decode(errors='replace'), 'timeout'
     log.write_text(output + (e.stderr or b'').decode(errors='replace'))
   rows = re.findall(r'^(PASS|FAIL|KNOWN|FIXED|SKIP) (\S+)', output, re.M)
-  errors = coverage_errors(kind, plan['required'], rows, code)
+  errors = coverage_errors(kind, plan['required'], rows, code, log.parent)
   evidence = {'options': options, 'plan': plan, 'rows': rows, 'exit': code, 'errors': errors}
   path = log.with_suffix('.json')
   path.write_text(json.dumps(evidence, ensure_ascii=False, indent=1))
@@ -473,29 +488,101 @@ def scenario_results(kind, rows):
           for status, name in rows}
 
 
-def check_saved_scenarios(inputs, side, results):
-  """Check both saved runs against the inputs, not just against each other."""
-  expected, options = {}, None
+def unique_fields(pairs):
+  result = {}
+  for key, value in pairs:
+    if key in result:
+      raise ValueError('duplicate JSON field')
+    result[key] = value
+  return result
+
+
+def saved_object(path):
+  try:
+    data = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_fields)
+    if not isinstance(data, dict):
+      raise ValueError('expected a JSON object')
+    return data
+  except (OSError, ValueError) as error:
+    sys.exit(f'{path}: unreadable comparison data: {error}')
+
+
+def checked_evidence(kind, path, evidence, plan):
+  if plan != evidence.get('plan'):
+    sys.exit(f'{path}: scenario plan changed')
+  rows = evidence.get('rows')
+  if not isinstance(rows, list) or not all(
+      isinstance(row, list) and len(row) == 2 and all(isinstance(v, str) for v in row)
+      for row in rows):
+    sys.exit(f'{path}: invalid result rows')
+  errors = coverage_errors(kind, plan['required'], rows, evidence.get('exit'), path.parent)
+  if errors or evidence.get('errors') != []:
+    sys.exit(f'{path}: {"; ".join(errors) or "incomplete evidence"}')
+  return rows
+
+
+def check_measurements(side, suite, results, ids):
+  if not isinstance(results, dict) or set(results) != ids:
+    sys.exit(f'{side}: missing or unexpected {suite} results')
+  for result in results.values():
+    if isinstance(result, dict):
+      if isinstance(result.get('ok'), bool) and isinstance(result.get('actual'), str):
+        continue
+      if suite != 'table' and isinstance(result.get('skip'), str) and 'ok' not in result:
+        continue
+    sys.exit(f'{side}: invalid {suite} result')
+
+
+def load_revision(inputs, side, items):
+  """Check each revision against the common inputs before comparing the pair."""
+  suites = saved_object(side / 'results.json')
+  session = saved_object(side / 'scenarios_session.json')
+  options = session.get('options')
+  if (not isinstance(options, dict) or not isinstance(options.get('editor'), bool)
+      or not isinstance(options.get('zenz'), bool) or options.get('jobs') not in range(1, 9)):
+    sys.exit(f'{side}: invalid scenario options')
+  expected = {}
   for kind in ('session', 'editor'):
     if kind == 'editor' and not options['editor']:
       continue
-    path = side / f'scenarios_{kind}.json'
-    if not path.is_file():
-      sys.exit(f'missing {path}; rerun the comparison with coverage checks')
-    evidence = json.loads(path.read_text())
-    if options is None:
-      options = evidence['options']
     plan = scenario_plan(inputs, kind, options['zenz'])
-    if evidence['options'] != options or plan != evidence['plan']:
-      sys.exit(f'{path}: scenario plan changed')
-    errors = coverage_errors(kind, plan['required'], evidence['rows'], evidence['exit'])
-    if errors:
-      sys.exit(f'{path}: {"; ".join(errors)}')
-    expected.update(scenario_results(kind, evidence['rows']))
+    path = side / f'scenarios_{kind}.json'
+    evidence = session if kind == 'session' else saved_object(path)
+    if evidence.get('options') != options:
+      sys.exit(f'{path}: inconsistent scenario scope')
+    rows = checked_evidence(kind, path, evidence, plan)
+    expected.update(scenario_results(kind, rows))
+  results = suites.get('scenarios')
+  if not isinstance(results, dict):
+    sys.exit(f'{side}: invalid scenarios')
   for name in sorted(set(results) | set(expected)):
-    if results.get(name) != expected.get(name):
+    if name not in expected or results.get(name) != expected[name]:
       sys.exit(f'{side}: missing or inconsistent scenario {name}')
-  return options
+
+  table_ids = {it['id'] for it in items if it['source'] in TABLES}
+  if table_ids or 'table' in suites:
+    check_measurements(side, 'table', suites.get('table'), table_ids)
+  typed_ids = {it['id'] for it in items if it['typed']}
+  names, _ = typed_cases(items)
+  plan = typed_plan(inputs, names)
+  scope = dict(options)
+  for kind in ('typed', 'typed_zenz'):
+    if kind == 'typed_zenz' and not options['zenz']:
+      if kind in suites:
+        sys.exit(f'{side}: unexpected {kind} suite')
+      continue
+    if not typed_ids and kind not in suites:
+      continue
+    check_measurements(side, kind, suites.get(kind), typed_ids)
+    path = side / kind / 'stdout.json'
+    evidence = saved_object(path)
+    settings = evidence.get('options')
+    if (not isinstance(settings, dict) or settings.get('jobs') != options['jobs']
+        or 'zenz_config' not in settings):
+      sys.exit(f'{path}: invalid scope')
+    checked_evidence(kind, path, evidence, plan)
+    scope[kind] = settings['zenz_config']
+  return suites, scope
 
 
 def run_scenarios(inputs, bin_dir, out, editor, zenz_runtime, jobs):
@@ -648,13 +735,13 @@ def verdict(rows):
 
 def report(args):
   inputs = Path(args.inputs)
-  items = {i['id']: i for i in load_items(inputs)}
-  base = json.loads((Path(args.base) / 'results.json').read_text(encoding='utf-8'))
-  cand = json.loads((Path(args.candidate) / 'results.json').read_text(encoding='utf-8'))
-  meta = json.loads((inputs / 'meta.json').read_text())
-  scope = check_saved_scenarios(inputs, Path(args.base), base.get('scenarios', {}))
-  if scope != check_saved_scenarios(inputs, Path(args.candidate), cand.get('scenarios', {})):
+  all_items = load_items(inputs)
+  base, scope = load_revision(inputs, Path(args.base), all_items)
+  cand, candidate_scope = load_revision(inputs, Path(args.candidate), all_items)
+  if scope != candidate_scope:
     sys.exit('scenario scope differs between base and candidate')
+  items = {i['id']: i for i in all_items}
+  meta = saved_object(inputs / 'meta.json')
   rows = compare(items, base, cand, load_accepted(args.accepted))
   decision, reasons = verdict(rows)
   out = []
@@ -815,6 +902,10 @@ def main():
     ap.error('--jobs must be 1 to 8')
   try:
     return {'prepare': prepare, 'run': run, 'report': report, 'add': add}[args.command](args)
+  except (OSError, ValueError) as error:
+    if args.command not in ('run', 'report'):
+      raise
+    ap.error(str(error))
   except SystemExit as error:
     # Exit 1 is reserved for a completed comparison (HOLD or REVIEW).
     if args.command not in ('run', 'report') or not isinstance(error.code, str):

@@ -111,16 +111,20 @@ and, when enabled, `typed_zenz/stdout.json` under `results/`.
   must report SKIP when no runtime is provided. Other SKIPs, missing or
   unexpected IDs, duplicates, timeouts and inconsistent exits stop the run.
   LiveEditor is excluded unless requested. A window safety stop aborts
-  immediately, even after the last result.
+  immediately, even after the last result. Either exit 4 or the
+  `scenarios_editor/.safety-stop` marker is sufficient.
 - The checker exits with 1 for ordinary FAIL rows and 0 otherwise. LiveEditor
   KNOWN and FIXED are measured as failing and passing respectively. These
   are completed measurements. Exclusions from the typed accuracy measures
   (including a Zenz reply timing out) remain distinct from a checker that
   failed to complete.
-- The report checks the saved scenario evidence against the common inputs
-  and results on both sides, and requires the same Zenz availability,
-  LiveEditor selection and job count. Re-measure older results that lack
-  this evidence. In v2.1.0 even an interrupted run could yield NO CHANGE.
+- Re-running the report checks the table and typed result IDs against
+  `items.json`, and the typed and scenario evidence against the common
+  inputs. Both sides must use the same Zenz availability, typed Zenz
+  configuration, LiveEditor selection and job count. The table checker's
+  exit and raw row count are checked at measurement time. The report
+  cannot recover those from a saved table or verify the model files.
+  Re-measure older results that lack the required evidence. In v2.1.0 even an interrupted run could yield NO CHANGE.
   See [conversion quality](titiq_quality.md#変換品質).
 
 - **HOLD** means an unaccepted regression in `regression.tsv`,

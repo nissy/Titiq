@@ -82,12 +82,107 @@ class ScenarioCoverageTest(unittest.TestCase):
     self.measure(self.args.base)
     self.measure(self.args.candidate)
     (self.args.candidate / 'scenarios_session.json').unlink()
+    self.assertIn('scenarios_session.json', self.report_cli())
+
+  def test_editor_stop_marker_survives_both_normal_exit_codes(self):
+    marker = self.args.base / 'scenarios_editor' / '.safety-stop'
+    marker.mkdir(parents=True)
+    for code, status in ((0, 'PASS'), (1, 'FAIL')):
+      with self.subTest(code=code):
+        runs = [m.subprocess.CompletedProcess([], 0, 'PASS a\nPASS b\n', ''),
+                m.subprocess.CompletedProcess([], code, f'{status} a\n', '')]
+        with mock.patch.object(m.subprocess, 'run', side_effect=runs):
+          with self.assertRaisesRegex(SystemExit, 'window safety stop'):
+            m.run_scenarios(self.root, self.root, self.args.base, True, 'runtime', 2)
+        evidence = json.loads((self.args.base / 'scenarios_editor.json').read_text())
+        self.assertIn('LiveEditor window safety stop', evidence['errors'])
+
+  def report_cli(self):
     argv = ['titiq_eval.py', 'report', f'--inputs={self.root}', f'--base={self.args.base}',
             f'--candidate={self.args.candidate}', f'--out={self.args.out}']
     with mock.patch.object(sys, 'argv', argv), mock.patch.object(sys, 'stderr') as stderr:
       self.assertEqual(m.main(), 2)
-    self.assertIn('scenarios_session.json', str(stderr.write.call_args_list))
     self.assertFalse(self.args.out.exists())
+    return str(stderr.write.call_args_list)
+
+  def test_cli_rejects_corrupt_saved_evidence(self):
+    self.measure(self.args.base)
+    self.measure(self.args.candidate)
+    for name in ('results.json', 'scenarios_session.json'):
+      path = self.args.candidate / name
+      valid = path.read_text()
+      for broken in ('{', 'null', '{}', '{"plan":1,"plan":2}'):
+        with self.subTest(name=name, broken=broken):
+          path.write_text(broken)
+          self.assertIn('candidate', self.report_cli())
+      path.write_text(valid)
+
+  def test_saved_editor_stop_marker_fails_report_too(self):
+    for side in (self.args.base, self.args.candidate):
+      self.measure(side, editor='PASS a\n', zenz='runtime')
+    (self.args.candidate / 'scenarios_editor' / '.safety-stop').mkdir(parents=True)
+    self.assertIn('window safety stop', self.report_cli())
+
+  def test_duplicate_table_labels_are_not_double_weighted_or_last_wins(self):
+    item = {'id': 'oss|あ|Conversion Expected|亜', 'key': 'あ', 'source': 'oss',
+            'expected': ['亜'], 'command': 'Conversion Expected'}
+    (self.root / 'items.json').write_text(json.dumps([item, item]))
+    row = 'OK:\tあ\t亜\n'
+    process = m.subprocess.CompletedProcess([], 0, row * 2, '')
+    with mock.patch.object(m.subprocess, 'run', return_value=process):
+      results = m.run_table(self.root, self.root, self.root)
+      self.assertEqual(len(results), 1)
+      process.stdout = row + 'FAILED:\tあ\t阿\n'
+      with self.assertRaisesRegex(SystemExit, 'inconsistent duplicate'):
+        m.run_table(self.root, self.root, self.root)
+
+  def test_saved_table_and_typed_coverage(self):
+    item = {'id': 'oss|あ|Conversion Expected|亜', 'typed': True, 'key': 'あ',
+            'command': 'Conversion Expected', 'expected': ['亜'], 'context': '',
+            'short': True, 'source': 'oss'}
+    (self.root / 'items.json').write_text(json.dumps([item]))
+
+    def checker(command, **kwargs):
+      if '--test_files' in str(command):
+        return m.subprocess.CompletedProcess([], 0, 'OK:\tあ\t亜\n', '')
+      out = Path(next(x[6:] for x in command if x.startswith('--out=')))
+      if out.name == 'scenarios_session':
+        return m.subprocess.CompletedProcess([], 0, 'PASS a\nPASS b\n', '')
+      case = out / 't0000'
+      case.mkdir(parents=True)
+      checks = [{'what': what, 'ok': True, 'detail': value}
+                for what, value in [('typed', 'あ'), ('commit', '亜'), ('zenz', 'OK')]]
+      (case / 'result.json').write_text(json.dumps({'status': 'PASS', 'checks': checks}))
+      return m.subprocess.CompletedProcess([], 0, 'PASS t0000\n', '')
+
+    with mock.patch.object(m.subprocess, 'run', side_effect=checker):
+      for side in (self.args.base, self.args.candidate):
+        m.run(SimpleNamespace(inputs=self.root, out=side, bin=self.root, jobs=2,
+                              zenz_runtime='runtime', zenz_config='', live_editor=False))
+    for suite in ('table', 'typed', 'typed_zenz'):
+      path = self.args.candidate / 'results.json'
+      valid = path.read_text()
+      data = json.loads(valid)
+      del data[suite][item['id']]
+      path.write_text(json.dumps(data))
+      self.assertIn(suite, self.report_cli())
+      path.write_text(valid)
+    for suite in ('typed', 'typed_zenz'):
+      path = self.args.candidate / suite / 'stdout.json'
+      valid = path.read_text()
+      data = json.loads(valid)
+      data['exit'] = -9
+      path.write_text(json.dumps(data))
+      self.assertIn('exit -9', self.report_cli())
+      data = json.loads(valid)
+      data['options']['zenz_config'] = {'live_conversion': False}
+      path.write_text(json.dumps(data))
+      self.assertIn('scope', self.report_cli())
+      path.write_text(valid)
+      path.unlink()
+      self.assertIn(suite, self.report_cli())
+      path.write_text(valid)
+    self.assertEqual(m.report(self.args), 0)
 
   def test_same_ids_but_changed_config_in_saved_run(self):
     self.measure(self.args.base)
