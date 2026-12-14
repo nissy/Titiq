@@ -165,4 +165,4 @@ Session の `UndoLearnsAccordingToTheAppliedReplacement` を参照する。
 例外が必要なときは、通常の規則を適用できない根拠、対象範囲、担当、解除条件と反例のテストを Issue または PR に記録し、独立レビューで確認する。
 ユーザーの合意が必要な仕様変更や本文・プライバシーの保護を、例外の記載だけで省略しない。
 
-[実装箇所の探し方](titiq_input.md#where-to-change-behaviour) · [品質の判定方法](titiq_quality.md) · [各 PR の確認項目](https://github.com/nissy/Titiq/issues/138)
+[責任分担](titiq_architecture.md) · [実装箇所の探し方](titiq_input.md#where-to-change-behaviour) · [品質の判定方法](titiq_quality.md) · [各 PR の確認項目](https://github.com/nissy/Titiq/issues/138)
