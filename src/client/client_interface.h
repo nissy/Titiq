@@ -83,6 +83,9 @@ class ClientInterface {
  public:
   virtual ~ClientInterface() = default;
 
+  // An identified new input owner is not an ordinary composition reset.
+  virtual void NotifyInputOwnerChanged() {}
+
   // NOTE: Client class does NOT take the ownership of client_factory
   virtual void SetIPCClientFactory(
       IPCClientFactoryInterface* client_factory) = 0;

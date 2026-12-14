@@ -3282,6 +3282,9 @@ bool UserHistoryPredictor::ShouldAllowPartialMatch(
 //    In this case, creates a new entry and insert it to dic_.
 void UserHistoryPredictor::MaybeProcessPartialRevertEntry(
     const ConversionRequest& request) const {
+  if (request.options().without_side_effects || request.incognito_mode()) {
+    return;
+  }
   auto last_committed_entries = last_committed_entries_.load();
   if (!last_committed_entries) {
     return;

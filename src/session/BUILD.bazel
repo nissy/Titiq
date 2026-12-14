@@ -254,6 +254,7 @@ mozc_cc_library(
         "//engine:zenz_rejection_store",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
+        "//protocol:input_privacy",
         "//request:conversion_request",
         "//transliteration",
         "//zenz:token_info",
@@ -511,6 +512,30 @@ mozc_cc_library(
     hdrs = ["zenz_test_peer.h"],
     visibility = ["//mac:__pkg__"],
     deps = [":session"],
+)
+
+# An isolated process for the per-profile correction and prediction stores.
+mozc_cc_test(
+    name = "external_persistence_test",
+    size = "small",
+    srcs = ["external_persistence_test.cc"],
+    deps = [
+        ":session",
+        ":zenz_test_peer",
+        "//base:file_util",
+        "//base:system_util",
+        "//base/file:temp_dir",
+        "//composer:table",
+        "//engine",
+        "//engine:engine_factory",
+        "//engine:modules",
+        "//engine:zenz_rejection_store",
+        "//prediction:user_history_storage",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+    ],
 )
 
 # The process-wide pin store must stay bound to one temporary profile.

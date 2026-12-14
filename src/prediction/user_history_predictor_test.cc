@@ -5858,6 +5858,16 @@ TEST_F(UserHistoryPredictorTest, PartialRevert) {
   {
     init_predictor();
 
+    // A private suggestion can inspect existing history, but cannot apply
+    // the pending write from a previous, ordinary rollback.
+    context_.set_is_private_input(true);
+    for (int lookup = 0; lookup < 2; ++lookup) {
+      suggest_with_context("さとう", "佐藤さんは京都大学を");
+      EXPECT_FALSE(has_entry("さとうさんは", "佐藤さんは"));
+      EXPECT_FALSE(has_entry("きょうとだいがくを", "京都大学を"));
+    }
+    context_.clear_is_private_input();
+
     results = suggest_with_context("さとう", "佐藤さんは京都大学を");
     EXPECT_FALSE(results.empty());
     EXPECT_TRUE(absl::StartsWith(results[0].value, "佐藤さん"));

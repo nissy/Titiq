@@ -19,6 +19,18 @@ class SessionTestPeer {
     session.zenz_live_corrector_ =
         std::make_unique<ZenzLiveCorrector>(std::move(client));
   }
+
+  static void SetPendingZenzChoice(Session& session, std::string value,
+                                   engine::ZenzPlacedChange change,
+                                   bool withheld) {
+    Session::ZenzRejectionCandidate choice{std::move(value),
+                                           {std::move(change)}};
+    if (withheld) {
+      session.zenz_rejection_withheld_.push_back(std::move(choice));
+    } else {
+      session.zenz_rejection_reverted_ = std::move(choice);
+    }
+  }
 };
 
 }  // namespace mozc::session

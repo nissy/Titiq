@@ -371,6 +371,38 @@ When incognito mode ends, an unseen conversion can use the pin again
 live check ends it and shows the current conversion. Enter commits that
 same text (\`CancelCheckUsesCurrentRankingThenCommitsThatText\`).
 
+### When an input source says not to save
+
+`Context.is_private_input` is separate from the user's learning preference
+and incognito mode. An explicit `true` from the host allows normal conversion
+and reads existing personalization, but neither adds nor removes learning.
+An omitted value does not lift the last declaration in the session. An
+explicit `false` applies to the next new edit; the already marked text,
+including the remainder after a partial commit, keeps its restriction.
+A delayed callback or status query does not change the declaration.
+The Client can resend the last explicit host restriction when the IPC
+session is replaced, without replaying a commit. A context reset ends the
+edit, not the declaration. An identified owner change retires the old
+declaration. The host must declare policy for the new owner; the Client
+does not infer an external declaration from incognito or a reply. If a
+non-replayable operation restricted the old edit and its protection cannot
+be reproduced, matching marked text alone is not enough to restore it.
+
+| State and operation | Expected result in both live modes | Regression tests |
+| --- | --- | --- |
+| Ordinary Enter / focus loss without a host restriction | Enter follows the learning preference. Ordinary focus-loss `SUBMIT` suppresses prediction learning only and still saves an explicit rejection or withdrawal ([#167](https://github.com/nissy/Titiq/issues/167)). | [ExternalNoLearningGovernsEachStoreAtCommitTime](../src/session/session_test.cc) |
+| Host restricts learning at the start, during selection, or on Enter / `SUBMIT` | Commit what the user saw. Do not change prediction or segment learning, or save or remove a correction rejection. The same applies when the commit callback omits the declaration. | [ExternalNoLearningGovernsEachStoreAtCommitTime](../src/session/session_test.cc), [PrivateCommitKeepsBothStoresUnchangedOnReload](../src/session/external_persistence_test.cc) |
+| The flag is omitted or a delayed callback carries an older value | The restriction stays in effect. An explicit release permits learning from the next new edit, not from either part of the previous one. Do not learn a prediction link from that previous private text. | [ExternalNoLearningFollowsTheUncommittedRemainder](../src/session/session_test.cc), [MissingAndStaleDeclarationsDoNotReopenLearning](../src/session/external_persistence_test.cc), [ANewPublicWordDoesNotLinkToAPrecedingPrivateWord](../src/session/external_persistence_test.cc) |
+| Undo while saving is restricted | Restore the editable text if it is still eligible for Undo. Do not change either learning store, including records from an earlier ordinary commit. | [PrivateUndoChangesTextWithoutRevertingPublicLearning](../src/session/external_persistence_test.cc) |
+| Reconnect after a commit or reset for the same owner | Pass the last explicit declaration to the new session. Do not replay the commit, use a private result as the next public edit's preceding text, or assume a server reply is a declaration. A known change of owner drops the old declaration. | [ReconnectRestoresTheHostDeclarationWithoutReplayingACommit](../src/client/client_test.cc), [SameOwnerResetKeepsPrivatePolicyUntilTheOwnerChanges](../src/session/client_reconnect_test.cc), [ReplayingACompletePrivateEditKeepsItsPolicy](../src/session/client_reconnect_test.cc) |
+| Reconnect to a marked edit whose restriction was not captured by the replay | Decline the restoration without sending the next commit. Do not start using the old reading as new public input. | [ReplayWithoutTheEditsPrivatePolicyCannotCommit](../src/session/client_reconnect_test.cc) |
+| Predict or convert while an earlier ordinary Undo has delayed learning changes | Read the existing candidates. Do not run the deferred predictor or segment-history writes from the protected input. | [PartialRevert](../src/prediction/user_history_predictor_test.cc), [CheckConversionKeepsPendingRevert](../src/rewriter/user_segment_history_rewriter_test.cc) |
+| Password field, or incognito from the request or settings | Password input still does not acquire surrounding text or use Zenz. Incognito also suppresses reads of personalization. Neither is treated as an ordinary field exit. | [ExternalNoLearningGovernsEachStoreAtCommitTime](../src/session/session_test.cc), [PinAndUnpinUsePrivacyAtCommandTime](../src/session/pin_privacy_test.cc) |
+
+The regression tests supply the declaration through the session protocol.
+The standard macOS input path has not been observed supplying this flag;
+Secure Event Input is covered by its separate password-field mechanism.
+
 ### Following one operation
 
 - **Choose the policy.** In [session.cc](../src/session/session.cc),
