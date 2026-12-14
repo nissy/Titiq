@@ -9037,11 +9037,9 @@ TEST_F(SessionTest, UndoForMultipleSegments) {
     segments.mutable_segment(2)->set_segment_type(Segment::FREE);
     EXPECT_CALL(*converter, CommitSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
-    // "cand3-2" is focused, but once CommitSegment() runs, which commits
-    // the first segment (Ctrl + N on MS-IME),
-    // the last segment goes back to the initial candidate ("cand3-1").
+    // The first-segment commit does not consume the last segment's choice.
     session.CommitSegment(&command);
-    EXPECT_PREEDIT("cand2-1cand3-1", command);
+    EXPECT_PREEDIT("cand2-1cand3-2", command);
     EXPECT_RESULT("cand1-1", command);
     EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
 
@@ -11411,6 +11409,127 @@ TEST_F(SessionTest, LinkedNumberWidthFollowsTheVisibleChoiceWhenEditing) {
               absl::StrCat(
                   left, did_link ? "2" : "２",
                   operation == Operation::kDeleteTheAppend ? "" : "位")));
+        }
+      }
+    }
+  }
+}
+
+TEST_F(SessionTest, PreserveAChoiceOutsideTheCommittedPrefix) {
+  enum class Operation { kFirst, kThroughFocus, kAll };
+  auto engine = EngineFactory::Create().value();
+  for (bool live : {false, true}) {
+    for (bool click : {false, true}) {
+      for (bool far_focus : {false, true}) {
+        for (Operation op :
+             {Operation::kFirst, Operation::kThroughFocus, Operation::kAll}) {
+          for (bool append : {false, true}) {
+            SCOPED_TRACE(::testing::Message()
+                         << live << '/' << click << '/' << far_focus << '/'
+                         << static_cast<int>(op) << '/' << append);
+            engine->ClearUserHistory();
+            engine->ClearUserPrediction();
+            engine->Wait();
+            Session session(*engine);
+            InitSessionToPrecomposition(&session);
+            config::Config config;
+            config::ConfigHandler::GetDefaultConfig(&config);
+            config.set_session_keymap(config::Config::MSIME);
+            config.set_use_live_conversion(live);
+            config.set_use_zenz_live_correction(false);
+            config.set_use_auto_conversion(false);
+            config.set_use_direct_commit(false);
+            config.set_show_candidate_window_on_initial_conversion(true);
+            session.SetConfig(config);
+            session.SetKeyMapManager(
+                std::make_shared<keymap::KeyMapManager>(config));
+            commands::Command command;
+            InsertCharacterChars("konohashi", &session, &command);
+            ASSERT_TRUE(SendKey("Space", &session, &command));
+            ASSERT_EQ(command.output().preedit().segment_size(), 2);
+            ASSERT_EQ(command.output().preedit().segment(0).key(), "この");
+            ASSERT_EQ(command.output().preedit().segment(1).key(), "はし");
+            ASSERT_EQ(GetComposition(command), "この橋");
+            ASSERT_TRUE(SendKey("Right", &session, &command));
+            const auto select_by_id =
+                [&](commands::SessionCommand::CommandType type,
+                    absl::string_view spelling) {
+                  std::optional<int> id;
+                  for (const auto& candidate :
+                       command.output().all_candidate_words().candidates()) {
+                    if (candidate.value() == spelling) {
+                      id = candidate.id();
+                      break;
+                    }
+                  }
+                  ASSERT_TRUE(id.has_value()) << spelling;
+                  SetSendCommandCommand(type, &command);
+                  command.mutable_input()->mutable_command()->set_id(*id);
+                  ASSERT_TRUE(session.SendCommand(&command));
+                };
+            if (click) {
+              ASSERT_NO_FATAL_FAILURE(select_by_id(
+                  commands::SessionCommand::SELECT_CANDIDATE, "箸"));
+            } else {
+              for (int i = 0; i < 12 && GetComposition(command) != "この箸";
+                   ++i) {
+                ASSERT_TRUE(SendKey("Down", &session, &command));
+              }
+            }
+            ASSERT_EQ(GetComposition(command), "この箸");
+            if (!far_focus) ASSERT_TRUE(SendKey("Left", &session, &command));
+
+            const auto& history =
+                engine->GetModulesForTesting().GetUserHistoryStorage();
+            const bool partial = op == Operation::kFirst ||
+                                 (op == Operation::kThroughFocus && !far_focus);
+            switch (op) {
+              case Operation::kFirst:
+                ASSERT_TRUE(SendKey("Ctrl Down", &session, &command));
+                break;
+              case Operation::kThroughFocus:
+                ASSERT_NO_FATAL_FAILURE(
+                    select_by_id(commands::SessionCommand::SUBMIT_CANDIDATE,
+                                 far_focus ? "箸" : "この"));
+                break;
+              case Operation::kAll:
+                ASSERT_TRUE(SendKey("Enter", &session, &command));
+                break;
+            }
+            EXPECT_RESULT(partial ? "この" : "この箸", command);
+            if (partial) {
+              EXPECT_FALSE(history.Lookup("この", "この"));
+              EXPECT_EQ(session.context().composer().GetQueryForConversion(),
+                        "はし");
+              ASSERT_EQ(command.output().preedit().segment_size(), 1);
+              EXPECT_EQ(command.output().preedit().segment(0).key(), "はし");
+              EXPECT_EQ(GetComposition(command), "箸");
+            } else {
+              EXPECT_FALSE(command.output().has_preedit());
+            }
+
+            if (append) {
+              ASSERT_TRUE(SendKey("i", &session, &command));
+              if (partial && live) {
+                EXPECT_FALSE(command.output().has_result());
+                EXPECT_EQ(GetComposition(command), "箸医");
+              } else {
+                if (partial) EXPECT_RESULT("箸", command);
+                EXPECT_EQ(GetComposition(command), "い");
+              }
+            }
+            if (partial || append) {
+              ASSERT_TRUE(SendKey("Enter", &session, &command));
+              EXPECT_RESULT(append ? (partial && live ? "箸医" : "い") : "箸",
+                            command);
+            }
+            const bool merged_tail = append && partial && live;
+            const auto learned =
+                history.Lookup(merged_tail ? "このはしい" : "このはし",
+                               merged_tail ? "この箸医" : "この箸");
+            EXPECT_TRUE(learned && learned->suggestion_freq() > 0);
+            EXPECT_FALSE(history.Lookup("このはし", "この橋"));
+          }
         }
       }
     }

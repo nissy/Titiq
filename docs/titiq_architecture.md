@@ -108,6 +108,12 @@ flowchart TD
 （[`RejectedPrefixStopsTheCommandSequence`](../src/session/session_test.cc)）。
 結果を受け取ったアプリが本文に反映できたか、遅い補正をいつ失効させるか、すでに成立した学習の取消は、ここでは扱わない。
 
+### 先頭確定後に残る候補
+
+[#169](https://github.com/nissy/Titiq/issues/169) では、先頭だけが確定して右の注目文節が残る場合、実際に消費した読みで位置をずらし、同じ読み範囲・候補・由来が新しい一覧にあるときだけ注目し直す。一覧番号は候補の手がかりで、同じ表記でも覆う文節や由来が違えば代用しない。右へ移る前に固定した候補の並びと、#165 の数字連動の由来は変えない。再表示から候補選択の処理を再実行せず、連動や学習を増やさない。候補が消失・変化した場合は現在の候補に戻り、後の追記で旧表記を再生させない。
+
+[両モードの実辞書検査 `PreserveAChoiceOutsideTheCommittedPrefix`](../src/session/session_test.cc) は MS-IME の Ctrl+Down、注目までの確定、全確定を比較する。[下位の模擬検査](../src/engine/engine_converter_test.cc) では一覧の番号変更・候補の消失・範囲と由来の相違・同音の区間での連続確定・文字種の候補も照合する。macOS の既定 Enter が先頭だけを確定する、という意味ではない。
+
 ### 同じ入力先で下線が終了した場合
 
 [#173](https://github.com/nissy/Titiq/issues/173) の境界は、入力欄が同じかではなく、元の未確定編集が続いているか。
