@@ -1,5 +1,7 @@
 # Titiq input states and keys
 
+See [the architecture and ownership of each state](titiq_architecture.md) for the implementation boundaries.
+
 Use the state **before** the key. A suggestion shown automatically still
 counts as typing. The prediction rows start when the user chooses a prediction.
 The letters match the [observations in #60](https://github.com/nissy/Titiq/issues/60#issuecomment-7654780937)
