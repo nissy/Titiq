@@ -24968,6 +24968,44 @@ TEST_F(SentenceEndLearningTest, CommitOnFocusLossIsNotLearned) {
   }
 }
 
+// When the app ends its mark, the Mac client resets the conversion before
+// forwarding Enter. The same Enter in an intact edit learns the word once.
+TEST_F(SentenceEndLearningTest, EnterAfterResetDoesNotLearnTheAbandonedConversion) {
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  config_.set_use_zenz_live_correction(false);
+  for (const bool live : {false, true}) {
+    config_.set_use_live_conversion(live);
+    for (const bool reset : {false, true}) {
+      SCOPED_TRACE(absl::StrCat("live=", live, " reset=", reset));
+      history.Clear();
+      Session session(*engine_);
+      Start(session, "kyou");
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      const std::string shown = GetComposition(command_);
+      ASSERT_FALSE(shown.empty());
+      ASSERT_TRUE(history.IsEmpty());
+      if (reset) {
+        ASSERT_TRUE(SendCommand(commands::SessionCommand::RESET_CONTEXT,
+                                &session, &command_));
+        EXPECT_FALSE(command_.output().has_result());
+        EXPECT_FALSE(command_.output().has_preedit());
+      }
+      ASSERT_TRUE(SendKey("Enter", &session, &command_));
+      EXPECT_EQ(command_.output().consumed(), !reset);
+      EXPECT_EQ(command_.output().has_result(), !reset);
+      EXPECT_FALSE(command_.output().has_preedit());
+      if (reset) {
+        EXPECT_TRUE(history.IsEmpty());
+      } else {
+        EXPECT_EQ(command_.output().result().value(), shown);
+        const auto entry = history.Lookup("きょう", shown);
+        ASSERT_TRUE(entry && !entry->removed());
+        EXPECT_EQ(entry->suggestion_freq(), 1);
+      }
+    }
+  }
+}
+
 // Commits other than by Enter are learned as Enter's are (live conversion on
 // and off):
 //   Shift+letter, live on   the text shown (Enter's)
