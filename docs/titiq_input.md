@@ -276,7 +276,7 @@ even if the previous key changed the script or moved a segment.
 | Type or delete during live conversion | Keep only unaffected choices and boundaries. An unfinished roman syllable can retain the last visible list. | Cancel the old check. Deletion holds the surviving text and kana. Further input can start another check. | `PendingRomanDoesNotReviveDeletedSuggestion`, `LiveDisplayHeldForDeletionByOperationTable` |
 | Enter or submit | Commit once. Focus loss does not teach a choice. | Wait for a running check. After deletion, commit the visible text without starting another check. | `ZenzCheckStateByOperationTable`, `ZenzCheckWaitEndsAtItsLimit` |
 | Change live or correction settings | Disabling live conversion returns automatic conversion to the reading. Explicit conversion stays selected. | Discard checks made under the old setting. Until redraw, a commit still uses the visible spelling. A Mac mode notification only updates the menu. | `DisableLiveBeforeRedrawWithoutCorrection`, `ZenzCheckDroppedWhenTheSettingIsTurnedOff` |
-| Receive a callback | Match the generation and reading. A live check also requires the original conversion. | Ignore an old callback even for identical input. A valid answer can update the display. On timeout keep the ordinary conversion. | `OldCheckAfterRetypingSameReading`, `ZenzCheckWaitEndsAtItsLimit` |
+| Receive a callback | Match the generation and reading. A live check also requires the original conversion. | An old callback does not request a redraw or take over the new timer. A ready valid answer is considered first; expiration prevents a new check. | `OldCheckAfterRetypingSameReading`, `HeldLiveDeadlineRejectsLateFirstVerification`, `ReadyCorrectionWinsAtTheExistingDeadline`, `ReadyButUnconfirmedCorrectionDoesNotStartAnotherCheckLate`, Mac `IgnoredCorrectionDoesNotRedrawOrReplaceTheTimer` |
 | Undo after committing held text | Restore the editable reading and remove exactly the committed characters. For example, remove the three characters of 会議し and restore かいぎし. | Discard unseen results and leave earlier learning alone. | `LiveDisplayHeldForDeletionWithoutZenz`, `UndoRestoresEditableReadingAfterPrivacySwitch`, LiveEditor `undo_after_held_deletion` |
 | Reconvert a selection on Mac | Verify the selected text and its position again when the response arrives. | A successful replacement uses the selected range once. A declined multiline selection must not affect typing after moving the caret. | Mac `ReconvertWithoutTextNeverReplacesAnEarlierSelection`, `ReplacementRangeIsUsedOnceForTheMarkedText`, LiveEditor `reconversion_declined_then_typing` |
 | Commit or undo when the app reports the caret as the mark location | Keep the original UTF-16 span. Verify the text and caret there before using an end-caret report. | After undo, Ctrl+K can change 日本 to ニホン, even if the app had no marked range before undo. Leave a different mark on the next word alone. | Mac `DoubleKanaUsesTheSameSpanBeforeAndAfterRecommit`, `UndoWithCaretReportedOnlyAfterMarkSupportsCtrlKAndEnter`, `UndoDoesNotClaimAnIdenticalAdjacentMark` |
@@ -434,27 +434,35 @@ Secure Event Input is covered by its separate password-field mechanism.
   `CommandPolicy::For` sends candidate notifications to
   `ExecuteCandidateCommand`. It uses the action's outcome, not the protocol's
   `consumed` flag. Only an accepted action interrupts a pending operation.
-  `IgnoreCandidateAction` returns the visible state without consuming an
-  edit or replacing a callback. `GetLiveTextUse` classifies conversion keys.
+  `OutputUnappliedAction` returns the visible state for rejected candidate
+  actions or stale callbacks without publishing an edit or replacing a
+  callback. `GetLiveTextUse` classifies conversion keys.
   `PrepareLiveText` applies the shared rules. A click identifies a row
   already visible, while navigation needs the conversion to be ready.
   With live conversion off, a physical key after Space resolves the pending
   conversion before key lookup. A click addresses the list still on screen.
 - **Validate the choice.** The composer owns the reading. The converter owns
   selected spellings and boundaries. `PassiveSuggestionSnapshot` keeps the
-  displayed list with its converter. `LiveSuggestionForAction` validates it
+  displayed list with its converter. `HasUsableLiveSuggestion` applies the
+  same eligibility rule to drawing, acting and carrying a list into an edit.
+  A setting transition that hides the list retires it; redraw does not
+  change its ownership. `LiveSuggestionForAction` validates the list
   before `RefreshSuggestionInput` brings in current settings, including
   privacy and key bindings. `SubmitSuggestion` evaluates a single attempt and
   replaces the active edit only on success. `AcceptCandidateSelection` ends the
   old check after the selection or suggestion submission is established.
 - **Resolve the check.** `BeginZenzCheck` assigns a generation. A live check
-  starts verification on its first callback. Explicit conversion supplies
+  can start verification on its first callback or on a forcing key before its
+  display budget expires. Explicit conversion supplies
   a conversion immediately, including Space during a selection edit. `AdvancePendingZenzLiveCorrection` consumes a
   ready answer before checking for timeout. A callback waits up to 10 ms.
-  `SettleZenzCheck` uses the remaining budget of 80 ms for Space or 300 ms
-  for live text, measured from the hold when there is one.
+  `CurrentZenzCheckDeadline` is shared by callback and key. It uses 80 ms for
+  Space and, for a live check, the earlier 300 ms limit of the held display
+  and running request. A delete-only hold has no active deadline.
   `CancelPendingZenzLiveCorrection` invalidates the generation.
-- **Publish once.** `FinishInput` preserves a held display when needed and
+- **Publish once.** `FillLiveDisplay` displays the adopted view and its
+  validated suggestion list without moving the selection, taking a one-shot
+  commit/config result, or scheduling work. `FinishInput` preserves a held display when needed and
   supplies a settled result only when the operation supplied no text or list.
   `RememberLiveTextUntilRedraw` keeps one copy of the text still on screen
   after an internal change. A commit consumes it. `UpdateLiveTextAfterOutput`

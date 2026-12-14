@@ -458,7 +458,7 @@ class Session {
 
     void BeginVerification(const engine::ConversionForCheck& conversion);
     uint32_t WaitMsec() const;
-    absl::Time WaitDeadline(absl::Time since) const;
+    absl::Time Deadline() const;
     void AttachCallback(commands::Command* command, uint32_t delay_msec) const;
   };
 
@@ -524,7 +524,6 @@ class Session {
   std::string zenz_live_mozc_value_;
   // Zenz's changes to Mozc's text shown.
   std::vector<engine::ZenzPlacedChange> zenz_live_changes_;
-  commands::Preedit zenz_live_preedit_output_;
   // Corrections kept by the visible Zenz result, and their byte offsets in
   // zenz_live_value_.
   std::vector<ReadingCorrectionSpan> zenz_live_reading_corrections_;
@@ -646,12 +645,13 @@ class Session {
   bool TryCancelConvertReverse(mozc::commands::Command* command);
 
   ImeContext* LiveSuggestionForAction();
+  bool HasUsableLiveSuggestion() const;
 
   // Select, highlight and submit share the same row ownership and rejection.
   enum class CandidateCommandOutcome { kIgnored, kApplied, kSelectedOnly };
   CandidateCommandOutcome ExecuteCandidateCommand(commands::Command* command);
   ImeContext* ResolveCandidateOwner(const commands::SessionCommand& action);
-  void IgnoreCandidateAction(commands::Command* command) const;
+  void OutputUnappliedAction(commands::Command* command) const;
   void AcceptCandidateSelection(commands::Command* command);
   bool SubmitSuggestion(commands::Command* command, ImeContext* owner,
                         std::optional<int> row_id);
@@ -745,7 +745,7 @@ class Session {
   bool WaitForZenzCheckAnswer(absl::Time wait_end);
   // Outputs again what is shown now (the live conversion, a Zenz fix, or the
   // composition), consuming the command.
-  bool OutputShownLiveConversion(mozc::commands::Command* command);
+  bool OutputShownLiveConversion(mozc::commands::Command* command) const;
   void ClearLiveConversionState();
   void InsertKeyAndClearUndo(const commands::KeyEvent& key);
   bool InsertReadingCharacter(commands::Command* command);
@@ -772,10 +772,9 @@ class Session {
   bool AttachLiveConversionSuggestionCandidateWindow(
       const mozc::commands::Input& input,
       mozc::commands::Output* output);
-  bool ApplyHeldLiveDisplay(mozc::commands::Output* output) const;
+  void FillLiveDisplay(mozc::commands::Output* output) const;
+  void FillCurrentEdit(commands::Command* command) const;
   bool CopyCachedLiveSuggestion(mozc::commands::Output* output) const;
-  bool AttachCachedLiveConversionSuggestionCandidateWindow(
-      mozc::commands::Output* output);
   bool MaybeCommitLivePunctuation(commands::Command* command);
   live_conversion::ConversionView LiveConversionBaseline() const;
   bool OutputPendingLiveConversion(
@@ -798,15 +797,14 @@ class Session {
   void BeginZenzCheck(PendingZenzLiveCorrection pending,
                       absl::string_view corrected_key,
                       const engine::ConversionForCheck* space_conversion);
-  bool OutputPendingZenzCheck(commands::Command* command, bool refresh_output);
+  bool OutputPendingZenzCheck(commands::Command* command) const;
   bool ApplyZenzLiveCorrection(mozc::commands::Command* command);
-  bool AdvancePendingZenzLiveCorrection(
-      mozc::commands::Command* command,
-      bool refresh_output_on_submit);
+  bool AdvancePendingZenzLiveCorrection(commands::Command* command);
+  std::optional<absl::Time> HeldZenzCheckDeadline() const;
+  absl::Time CurrentZenzCheckDeadline() const;
+  absl::string_view ExpiredZenzCheckReason(absl::Time now) const;
   bool IsCurrentZenzLiveCorrectionCallback(
       const mozc::commands::Command& command) const;
-  bool OutputCurrentLiveConversionWithZenzPending(
-      mozc::commands::Command* command);
   bool FinishZenzCheckWithoutFix(commands::Command* command,
                                 absl::string_view reason);
   ZenzLiveCorrector* EnsureZenzLiveCorrector();
@@ -864,13 +862,10 @@ class Session {
                                absl::string_view reason);
   // Runs the check and fix of pending_zenz_live_ until it needs Zenz (then
   // asks and waits) or ends (then shows the result).
-  bool AdvanceZenzVerifyCorrection(mozc::commands::Command* command,
-                                   bool refresh_output_on_submit);
+  bool AdvanceZenzVerifyCorrection(mozc::commands::Command* command);
   // The preferences live conversion converts with.
   engine::ConversionPreferences LiveConversionPreferences() const;
-  bool OutputZenzLiveCorrection(
-      absl::string_view value,
-      mozc::commands::Command* command);
+  commands::Preedit BuildZenzLivePreedit() const;
   bool RevertZenzLiveCorrectionToNormalConversion(
       mozc::commands::Command* command);
   // Keeps the changes Ctrl+Delete put back, for the rest of the composition.

@@ -31,6 +31,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -50,12 +51,13 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
-#include "absl/strings/str_join.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "absl/types/span.h"
+#include "base/clock_mock.h"
 #include "base/strings/assign.h"
 #include "base/strings/unicode.h"
 #include "base/system_util.h"
@@ -121,8 +123,8 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_METHOD(BuildStablePresentationSpans);
   PEER_METHOD(MergeStablePresentationSpans);
   PEER_METHOD(AttachLiveConversionSuggestionCandidateWindow);
-  PEER_METHOD(AttachCachedLiveConversionSuggestionCandidateWindow);
-  PEER_METHOD(OutputCurrentLiveConversionWithZenzPending);
+  PEER_METHOD(CopyCachedLiveSuggestion);
+  PEER_METHOD(OutputShownLiveConversion);
 
   PEER_VARIABLE(context_);
   PEER_VARIABLE(undo_contexts_);
@@ -158,6 +160,7 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_VARIABLE(zenz_verify_unsupported_);
   PEER_VARIABLE(settled_zenz_check_output_);
   PEER_METHOD(SettleZenzCheck);
+  PEER_METHOD(AdvancePendingZenzLiveCorrection);
   PEER_METHOD(OutputSettledZenzCheckIfNone);
   PEER_VARIABLE(pending_direct_commit_learning_);
   PEER_VARIABLE(pending_reranked_preedit_commit_after_convert_cancel_);
@@ -3768,15 +3771,14 @@ TEST_F(SessionTest,
   session_peer.live_conversion_suggestion_context_() =
       std::make_unique<ImeContext>(*session_peer.context_());
 
-  EXPECT_FALSE(session_peer.AttachCachedLiveConversionSuggestionCandidateWindow(
-      &output));
+  EXPECT_FALSE(session_peer.CopyCachedLiveSuggestion(&output));
   EXPECT_FALSE(output.has_candidate_window());
-  EXPECT_EQ(
-      session_peer.live_conversion_suggestion_context_().get(),
-      nullptr);
+  // Suppression is a view of current settings. Redraw does not adopt or
+  // invalidate the cached list; editing updates its owner.
+  EXPECT_NE(session_peer.live_conversion_suggestion_context_(), nullptr);
   EXPECT_EQ(session_peer.live_conversion_suggestion_candidate_window_()
                 .candidate_size(),
-            0);
+            1);
 }
 
 TEST_F(
@@ -3843,6 +3845,64 @@ TEST_F(
   EXPECT_EQ(session_peer.live_conversion_suggestion_candidate_window_()
                 .candidate_size(),
             0);
+}
+
+TEST_F(SessionTest, SuppressedLiveSuggestionDoesNotReturnWithTheSetting) {
+  MockEngine engine;
+  const auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  auto config = session.context().GetConfig();
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(false);
+  config.set_use_dictionary_suggest(true);
+  config.set_shift_key_mode_switch(config::Config::ASCII_INPUT_MODE);
+  session.SetConfig(config);
+  commands::Command command;
+  for (const std::string_view key : {"A", "I", "d", "e"}) {
+    ASSERT_TRUE(SendKey(key, &session, &command));
+  }
+  ASSERT_EQ(session.context().composer().GetRawString(), "AIde");
+  const std::string reading =
+      session.context().composer().GetQueryForConversion();
+  const std::string preedit =
+      session.context().composer().GetStringForPreedit();
+  ASSERT_NE(preedit, "AIde");
+  config.set_use_live_conversion(true);
+  session.SetConfig(config);
+  const auto segments = [&](std::string_view value) {
+    Segments words;
+    auto* segment = words.add_segment();
+    segment->set_key(reading);
+    AddCandidate(reading, value, segment);
+    return words;
+  };
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments(preedit)), Return(true)));
+  EXPECT_CALL(*converter, StartPrediction(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments("AIde")), Return(true)));
+  command.Clear();
+  ASSERT_TRUE(peer.MaybeStartLiveConversion(&command));
+  ASSERT_TRUE(command.output().has_candidate_window());
+  const auto row = command.output().candidate_window().candidate(0);
+  EXPECT_CALL(*converter, CommitSegmentValue(_, _, _)).Times(0);
+  EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
+  for (bool enabled : {false, true}) {
+    config.set_use_dictionary_suggest(enabled);
+    session.SetConfig(config);
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
+    auto* stale = command.mutable_input()->mutable_command();
+    stale->set_id(row.id());
+    stale->set_candidate_category(commands::SUGGESTION);
+    stale->set_text(row.value());
+    ASSERT_TRUE(session.SendCommand(&command));
+    EXPECT_FALSE(command.output().consumed());
+    EXPECT_FALSE(command.output().has_result());
+    EXPECT_FALSE(command.output().has_candidate_window());
+    EXPECT_EQ(GetComposition(command), preedit);
+    EXPECT_FALSE(peer.live_conversion_suggestion_context_());
+  }
 }
 
 TEST_F(SessionTest, TabDuringLiveConversionFocusesPredictionCandidates) {
@@ -13768,7 +13828,8 @@ TEST_F(SessionTest, ActualLiveStaleZenzCallbackAfterVisibleReplyAndRevert) {
   command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
   *command.mutable_input()->mutable_command() = stale_callback;
   ASSERT_TRUE(session.SendCommand(&command));
-  EXPECT_TRUE(command.output().consumed());
+  EXPECT_FALSE(command.output().consumed());
+  EXPECT_FALSE(command.output().has_callback());
   EXPECT_PREEDIT("亜衣", command);
 
   ASSERT_TRUE(SendKey("Space", &session, &command));
@@ -13780,7 +13841,8 @@ TEST_F(SessionTest, ActualLiveStaleZenzCallbackAfterVisibleReplyAndRevert) {
   command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
   *command.mutable_input()->mutable_command() = stale_callback;
   ASSERT_TRUE(session.SendCommand(&command));
-  EXPECT_TRUE(command.output().consumed());
+  EXPECT_FALSE(command.output().consumed());
+  EXPECT_FALSE(command.output().has_callback());
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_TRUE(peer.live_conversion_active_());
   EXPECT_EQ(session.context().composer().GetQueryForConversion(), "あい");
@@ -13796,6 +13858,7 @@ TEST_F(SessionTest, ActualLiveStaleZenzCallbackAfterVisibleReplyAndRevert) {
   command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
   *command.mutable_input()->mutable_command() = stale_callback;
   ASSERT_TRUE(session.SendCommand(&command));
+  EXPECT_FALSE(command.output().consumed());
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
   EXPECT_FALSE(command.output().has_preedit());
   EXPECT_FALSE(command.output().has_result());
@@ -13922,7 +13985,8 @@ TEST_F(SessionTest, ActualLiveOldZenzCallbackAfterContinuedTyping) {
   command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
   *command.mutable_input()->mutable_command() = old_callback;
   ASSERT_TRUE(session.SendCommand(&command));
-  EXPECT_TRUE(command.output().consumed());
+  EXPECT_FALSE(command.output().consumed());
+  EXPECT_FALSE(command.output().has_callback());
   EXPECT_EQ(session.context().composer().GetQueryForConversion(), "あいう");
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_TRUE(peer.live_conversion_active_());
@@ -20901,6 +20965,24 @@ class BlockingZenzClient final : public ZenzClient {
   }
 };
 
+// A live transport with no answer, released only by cancellation, not by
+// wall-clock timing. Tests control the Session deadline independently.
+class UnansweredZenzClient final : public ZenzClient {
+ public:
+  bool IsAvailable() const override { return true; }
+  ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+    std::mutex mutex;
+    std::condition_variable wake;
+    ScopedInterrupt interrupt(*this, [&] {
+      std::lock_guard<std::mutex> lock(mutex);
+      wake.notify_one();
+    });
+    std::unique_lock<std::mutex> lock(mutex);
+    wake.wait(lock, [&] { return IsCancelRequested() || IsStopRequested(); });
+    return {};
+  }
+};
+
 class ZenzVerifyAnswerClient final : public ZenzClient {
  public:
   // The prompts the client is asked about.
@@ -21013,6 +21095,80 @@ TEST_F(SessionTest, ZenzVerifyFixesLiveConversionAlongMozcPaths) {
   EXPECT_EQ(calls->load(), 2);
   EXPECT_EQ(session_peer.zenz_live_value_(), "愛うえお")
       << command.output().zenz_live_correction_debug();
+}
+
+TEST_F(SessionTest, ReadyButUnconfirmedCorrectionDoesNotStartAnotherCheckLate) {
+  ScopedClockMock clock(absl::UnixEpoch());
+  MockEngine engine;
+  const auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  auto config = session.context().GetConfig();
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+  SetLongLiveConversion(&peer, 1);
+
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(OneSegment("あいうえお", "あいうえお")),
+                      Return(true)));
+  EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+      .WillOnce([](const ConversionRequest&, const SurfacePrefixConstraint&,
+                   Segments* segments, SurfacePrefixOutcome* outcome) {
+        *segments = OneSegment("あいうえお", "愛うえお");
+        *outcome = SurfacePrefixOutcome::kApplied;
+        return true;
+      });
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+  commands::Command command;
+  ASSERT_TRUE(peer.MaybeScheduleZenzLiveCorrection(&command));
+  const auto callback = command.output().callback().session_command();
+  command.Clear();
+  ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
+  ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
+      callback.live_conversion_generation(), absl::Now() + absl::Seconds(1)));
+
+  // The completed response proposes a possible correction, but confirming
+  // the new candidate needs another request. Do not start it after expiry.
+  clock->Advance(absl::Milliseconds(300));
+  ASSERT_TRUE(SendZenzSessionCallback(&session, callback, &command));
+  EXPECT_EQ(command.output().zenz_live_correction_debug(),
+            "zenz_async_timeout");
+  EXPECT_EQ(GetComposition(command), "あいうえお");
+  EXPECT_FALSE(command.output().has_callback());
+  EXPECT_FALSE(command.output().has_result());
+  EXPECT_FALSE(peer.pending_zenz_live_().pending);
+  EXPECT_EQ(calls->load(), 1);
+}
+
+TEST_F(SessionTest, ForcedCheckDoesNotStartAnExpiredUnheldRequest) {
+  ScopedClockMock clock(absl::UnixEpoch());
+  MockEngine engine;
+  const auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  auto config = session.context().GetConfig();
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+  SetLongLiveConversion(&peer, 1);
+  commands::Command command;
+  ASSERT_TRUE(peer.MaybeScheduleZenzLiveCorrection(&command));
+  ASSERT_FALSE(peer.held_live_conversion_display_());
+  ASSERT_FALSE(peer.pending_zenz_live_().verify_fixer);
+  EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
+  clock->Advance(absl::Milliseconds(300));
+  command.Clear();
+  peer.SettleZenzCheck(&command);
+  EXPECT_FALSE(peer.pending_zenz_live_().pending);
+  EXPECT_FALSE(command.output().has_callback());
+  EXPECT_FALSE(command.output().has_result());
+  EXPECT_EQ(command.output().zenz_live_correction_debug(),
+            "zenz_hold_timeout_on_commit");
 }
 
 TEST_F(SessionTest, ZenzVerifyKeepsMozcWhenZenzAgrees) {
@@ -23303,6 +23459,7 @@ TEST_F(SessionTest, ZenzPasswordEnterCommitsTheHeldDisplay) {
 // between the selection and the checked conversion, even when Zenz takes a
 // while to answer.
 TEST_F(SessionTest, ZenzReconversionCheckIsWaitedForWithinTheCommand) {
+  ScopedClockMock clock(absl::UnixEpoch());
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
   Session session(engine);
@@ -23340,19 +23497,17 @@ TEST_F(SessionTest, ZenzReconversionCheckIsWaitedForWithinTheCommand) {
         return true;
       });
   auto calls = std::make_shared<std::atomic<int>>(0);
-  // Zenz answers after 30 ms, within Space's wait.
+  // Confirm the completed round trip (both replies), not the scheduler's
+  // latency under test load. The separate deadline test advances fake time.
   session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
-      std::make_unique<ZenzVerifyAnswerClient>(calls, nullptr,
-                                               absl::Milliseconds(30)));
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
 
   commands::Command command;
   SetupCommandForReverseConversion("あいうえお", command.mutable_input());
-  const absl::Time began = absl::Now();
   ASSERT_TRUE(session.SendCommand(&command));
   // The command returned only after the answer: the check is over, nothing
   // is left for a later key or timer, and the checked text is shown.
-  EXPECT_GE(absl::Now() - began, absl::Milliseconds(30));
-  EXPECT_GE(calls->load(), 1);
+  EXPECT_EQ(calls->load(), 2);
   EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
   EXPECT_FALSE(command.output().has_callback());
   EXPECT_FALSE(command.output().zenz_live_correction_pending());
@@ -26549,11 +26704,165 @@ TEST_F(SentenceEndLearningTest, OldCheckAfterRetypingSameReading) {
               current.live_conversion_generation());
     const std::string shown = GetComposition(command_);
     ASSERT_TRUE(SendZenzSessionCallback(&session, old, &command_));
+    EXPECT_FALSE(command_.output().consumed());
+    EXPECT_FALSE(command_.output().has_callback());
     EXPECT_FALSE(command_.output().has_result());
     EXPECT_EQ(GetComposition(command_), shown);
     EXPECT_TRUE(peer.pending_zenz_live_().pending);
     EXPECT_EQ(peer.pending_zenz_live_().generation,
               current.live_conversion_generation());
+  }
+}
+
+TEST_F(SentenceEndLearningTest, HeldLiveDeadlineRejectsLateFirstVerification) {
+  ScopedClockMock clock(absl::UnixEpoch());
+  config_.set_use_live_conversion(true);
+  config_.set_use_realtime_conversion(false);
+  config_.set_use_zenz_live_correction(true);
+  config_.set_zenz_live_correction_min_key_length(2);
+  Session session(*engine_);
+  SessionTestPeer peer(session);
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+  Start(session, "kaigi");
+  ASSERT_TRUE(command_.output().has_callback());
+  ASSERT_TRUE(peer.held_live_conversion_display_());
+  ASSERT_FALSE(peer.pending_zenz_live_().verify_fixer);
+  const auto callback = command_.output().callback().session_command();
+
+  // Redraws and old notifications have no authority to start a check or
+  // extend the display's original hold. Do not wait on a real clock here.
+  clock->Advance(absl::Milliseconds(299));
+  ASSERT_TRUE(
+      SendCommand(commands::SessionCommand::GET_STATUS, &session, &command_));
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_FALSE(peer.pending_zenz_live_().verify_fixer);
+  ASSERT_TRUE(peer.held_live_conversion_display_());
+  EXPECT_EQ(peer.held_live_conversion_display_()->since, absl::UnixEpoch());
+  clock->Advance(absl::Milliseconds(1));
+  ASSERT_TRUE(SendZenzSessionCallback(&session, callback, &command_));
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_FALSE(command_.output().has_callback());
+  EXPECT_FALSE(peer.pending_zenz_live_().pending);
+  EXPECT_FALSE(peer.pending_zenz_live_().verify_fixer);
+  EXPECT_FALSE(peer.held_live_conversion_display_());
+  EXPECT_EQ(calls->load(), 0);
+  EXPECT_EQ(GetComposition(command_), "会議");
+  EXPECT_EQ(command_.output().zenz_live_correction_debug(),
+            "zenz_hold_timeout");
+}
+
+TEST_F(SentenceEndLearningTest, ReadyCorrectionWinsAtTheExistingDeadline) {
+  for (bool live : {false, true}) {
+    for (bool ready : {false, true}) {
+      SCOPED_TRACE(absl::StrCat("live=", live, " ready=", ready));
+      ScopedClockMock clock(absl::UnixEpoch());
+      config_.set_use_live_conversion(live);
+      config_.set_use_realtime_conversion(false);
+      config_.set_use_zenz_live_correction(true);
+      config_.set_zenz_live_correction_min_key_length(2);
+      config_.set_show_candidate_window_on_initial_conversion(true);
+      Session session(*engine_);
+      SessionTestPeer peer(session);
+      auto calls = std::make_shared<std::atomic<int>>(0);
+      std::unique_ptr<ZenzClient> scorer;
+      if (ready) {
+        scorer = std::make_unique<ZenzVerifyAnswerClient>(calls);
+      } else {
+        scorer = std::make_unique<UnansweredZenzClient>();
+      }
+      peer.zenz_live_corrector_() =
+          std::make_unique<ZenzLiveCorrector>(std::move(scorer));
+      Start(session, "kaigi");
+      if (live) {
+        // Start the worker, but do not take any response in the same call.
+        ASSERT_TRUE(peer.pending_zenz_live_().pending);
+        command_.Clear();
+        ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command_));
+      } else {
+        ASSERT_TRUE(SendKey("Space", &session, &command_));
+      }
+      ASSERT_TRUE(command_.output().has_callback());
+      ASSERT_TRUE(peer.pending_zenz_live_().verify_fixer);
+      ASSERT_EQ(peer.pending_zenz_live_().issued_at, absl::UnixEpoch());
+      const auto callback = command_.output().callback().session_command();
+      const auto original_preedit =
+          command_.output().preedit().SerializeAsString();
+      const auto budget = absl::Milliseconds(live ? 300 : 80);
+      clock->Advance(budget - absl::Milliseconds(1));
+      if (ready) {
+        // Wait for the worker to make its result retrievable, not for a
+        // wall-clock approximation of the Session deadline.
+        ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
+            callback.live_conversion_generation(),
+            absl::Now() + absl::Seconds(1)));
+      } else {
+        ASSERT_TRUE(SendZenzSessionCallback(&session, callback, &command_));
+        EXPECT_EQ(command_.output().preedit().SerializeAsString(),
+                  original_preedit);
+        EXPECT_TRUE(command_.output().has_callback());
+        EXPECT_TRUE(peer.pending_zenz_live_().pending);
+        EXPECT_EQ(peer.pending_zenz_live_().issued_at, absl::UnixEpoch());
+      }
+      clock->Advance(absl::Milliseconds(1));
+      ASSERT_TRUE(SendZenzSessionCallback(&session, callback, &command_));
+      EXPECT_TRUE(command_.output().consumed());
+      EXPECT_FALSE(command_.output().has_result());
+      EXPECT_FALSE(command_.output().has_callback());
+      EXPECT_FALSE(peer.pending_zenz_live_().pending);
+      EXPECT_EQ(GetComposition(command_), "会議");
+      EXPECT_EQ(command_.output().zenz_live_correction_debug(),
+                ready  ? "zenz_verify_mozc_stands"
+                : live ? "zenz_hold_timeout"
+                       : "zenz_verify_space_timeout");
+      EXPECT_EQ(calls->load(), ready ? 1 : 0);
+      if (!live) EXPECT_TRUE(command_.output().has_candidate_window());
+      ASSERT_TRUE(SendKey("Enter", &session, &command_));
+      EXPECT_RESULT("会議", command_);
+      ASSERT_TRUE(SendZenzSessionCallback(&session, callback, &command_));
+      EXPECT_FALSE(command_.output().consumed());
+      EXPECT_FALSE(command_.output().has_result());
+    }
+  }
+}
+
+TEST_F(SessionTest, RedrawDoesNotPublishOrConsumeAConverterResult) {
+  for (bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    MockEngine engine;
+    const auto lower = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    auto config = session.context().GetConfig();
+    config.set_use_live_conversion(live);
+    config.set_live_conversion_min_key_length(2);
+    config.set_use_zenz_live_correction(false);
+    session.SetConfig(config);
+    if (live) {
+      EXPECT_CALL(*lower, StartConversion(_, _))
+          .WillOnce(
+              DoAll(SetArgPointee<1>(OneSegment("かい", "貝")), Return(true)));
+    }
+    commands::Command command;
+    InsertCharacterChars("kai", &session, &command);
+    ASSERT_EQ(GetComposition(command), live ? "貝" : "かい");
+    EXPECT_CALL(*lower, FinishConversion(_, _)).Times(1);
+    // Stage a result without publishing it. Its owner is the committing
+    // operation, never a subsequent redraw of the current edit.
+    auto* context = peer.context_().get();
+    auto* converter = context->mutable_converter();
+    converter->CommitPreedit(context->composer(), context->client_context());
+    for (int i = 0; i < 2; ++i) {
+      command.Clear();
+      ASSERT_TRUE(peer.OutputShownLiveConversion(&command));
+      EXPECT_EQ(GetComposition(command), live ? "貝" : "かい");
+      EXPECT_FALSE(command.output().has_result());
+    }
+    command.Clear();
+    converter->PopOutput(context->composer(), command.mutable_output());
+    EXPECT_RESULT("かい", command);
   }
 }
 

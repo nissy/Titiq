@@ -48,7 +48,7 @@ flowchart TD
 | [Composer](../src/composer/composer.cc) と Session の ConvertReverse | 読み・打鍵・カーソルは Composer。再編集の原文と由来は読みを準備しただけで失効させない。確定・中止で終了 | 選択直後の原文、Space、Esc、文字種変更後のSpace、通常入力に戻った後の前文 |
 | [EngineConverter](../src/engine/engine_converter.cc) と [Converter](../src/converter/converter.cc) | 通常変換・辞書は Mozc。Titiq は読み範囲と手選択を保持。境界変更・重なる編集時に再評価し、確定した分だけ消費 | 英単語の再分割、数字連動、右文節を選んだまま先頭だけ確定 |
 | Session の AdvancePendingZenzLiveCorrection と [補正の実行](../src/session/zenz_live_corrector.cc) | Session が編集・設定・期限から応答の採否を決める。同じ編集で要求だけ更新する場合も古い応答を退ける | 期限の前後、同じ読みの再入力、取消後の応答、手選択後の遅延 |
-| Session の OutputPendingLiveConversion と [表示](../src/engine/engine_output.cc) | 採用済みの状態から表示。削除後の表示保留は補正要求なしでも成立。再描画は期限を延長しない | 追記、削除、保留中の確定、候補に戻せない補正 |
+| Session の FillLiveDisplay、OutputPendingLiveConversion と [表示](../src/engine/engine_output.cc) | 採用済みの状態から表示。削除後の表示保留は補正要求なしでも成立。再描画は期限を延長しない | 追記、削除、保留中の確定、候補に戻せない補正 |
 | [Mac](../src/mac/mozc_imk_input_controller.mm) の applyEdit、handleEvent と [Client](../src/client/client.cc) の PushHistory | Mac は各書き込みの対象、Client は復元用の未確定分。受信と本文反映を区別。対象が変われば古い置換を止める | 同じ欄での下線終了、欄の往復、再描画、確定後の選択移動と再接続 |
 | Session の FinishCommit、Undo と [拒否記録](../src/engine/zenz_rejection_store.h) | 確定ごとに学習先と結果を区別。別の確定の履歴を代用しない。全消去後に以前の記録を戻さない | 部分確定直後の取消、学習だけ取り消した後の本文取消、二つの欄で同じ拒否 |
 
@@ -89,6 +89,23 @@ flowchart TD
 下位の異常は応答を差し替えた模擬試験で確認し、通常の macOS 操作から同じ異常に到達する条件は未確認。
 古い通知を受け付けないことと、物理キーやページ移動が現在の変換を待つ規則は別。表示の組み立てと期限の管理は
 [#181](https://github.com/nissy/Titiq/issues/181) で扱う。
+
+### 補正待ちの表示と期限
+
+[#181](https://github.com/nissy/Titiq/issues/181) では、候補操作の成否を決める Session と、
+採用済みの状態を出力に写す処理を分けた。表示の再生成は候補の選択、確定、学習、待ちの開始を行わない。
+
+| 状態 | 更新者・失効する条件 |
+| --- | --- |
+| ライブ変換オンの追記 | 読みの編集が前の補正要求を取り消す。新しい変換ができたら、待つ間だけ以前の表記を保持できる。採用された応答または期限切れで、保持を解除する。 |
+| ライブ変換オンの削除 | 該当する表記と新しい読みを表示するが、補正要求も期限も作らない。次の編集か、候補を使う操作で保持を終える。ここから実際に補正を開始する場合は、その時点で期限を持つ。 |
+| ライブ変換オフの Space・再変換 | 読みを表示して以前の自動候補を退ける。現在の要求の応答または80 msの期限から通常変換を成立させる。設定・保護による独立の失効は維持する。 |
+| 同じ読みの新しい編集・入力欄の切替 | 旧応答は再描画を起こさず、現在の予約を置き換えない。Mac は現在の下線と入力先を再照合してから書き込む。 |
+
+ライブの300 msは、表示保留と実際の要求それぞれの起点を使い、早い方を採用する。
+`CurrentZenzCheckDeadline` はコールバックと打鍵で共通。取り出せる応答は先に判定し、期限後に新しい検査を発行しない。
+待機関連の既存の数値と、補正を候補にできない場合の操作は変えない。
+[状態表と検査名](titiq_input.md#commands-visible-text-and-late-corrections)を参照。
 
 ### 変換の一部を確定できない場合
 
