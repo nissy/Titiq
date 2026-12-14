@@ -135,6 +135,12 @@ def check_busy_slot(editor, runtime, fd):
         capture_output=True, timeout=TIMEOUT)
   finally:
     fcntl.flock(fd, fcntl.LOCK_UN)
+    # TemporaryDirectory removes the marker when this checker exits. Tell
+    # verify.zsh about safety stops even on timeout or a missing report.
+    if (runtime / 'results' / '.safety-stop').exists():
+      sys.exit(4)
+  if run.returncode == 4:
+    sys.exit(4)
   if run.returncode != 1 or b'FAIL busy' not in run.stdout or b'lock_busy' not in run.stdout:
     raise RuntimeError('a busy slot must fail the run and identify the lock conflict')
 

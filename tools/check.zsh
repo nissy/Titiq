@@ -6,7 +6,7 @@
 # (SwiftLint, buildifier), the result checks, affected Bazel tests, the
 # pre-install check (tools/titiq_verify/verify.zsh) and the install-and-type
 # check in a throwaway VM (tools/titiq_vm/e2e_textedit.zsh). It ends with one
-# line per stage and exits with status 1 if any stage failed. See
+# line per stage. Failures return 1, a verify window safety stop returns 4. See
 # docs/titiq_verification.md.
 #
 # The tests that open windows (tag shows_windows: the settings window's) run
@@ -377,6 +377,7 @@ stage_session_results() {
   local python
   python=$(find_python) || return 1
   zsh -f "$HERE/titiq_verify/run_lock_test.zsh" || return 1
+  zsh -f "$HERE/titiq_verify/verify_test.zsh" || return 1
   "$python" -I "$HERE/titiq_verify/session_matrix_test.py"
 }
 
@@ -424,6 +425,9 @@ run() {
     else
       results+="PASS $name ($((SECONDS - start))s)"
     fi
+  elif [[ $? == 4 && $fn == stage_verify ]]; then
+    results+="FAIL $name (window safety stop)"
+    failed=4
   else
     results+="FAIL $name ($((SECONDS - start))s)"
     failed=1
@@ -456,7 +460,9 @@ else
   else
     skip verify --no-verify
   fi
-  if (( run_vm )); then
+  if (( failed == 4 )); then
+    skip vm-e2e "window safety stop"
+  elif (( run_vm )); then
     run vm-e2e stage_vm_e2e
   else
     skip vm-e2e --no-vm

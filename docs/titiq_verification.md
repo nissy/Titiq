@@ -14,9 +14,19 @@ What it does not cover:
 ## Run it
 
 **Before a full run**, check [window safety](titiq_quality.md#安全停止を検出したら).
-In v2.1.0 a safety stop ends the current LiveEditor batch. The full
-script reports failure but can start the checker again in a later stage
-([#161](https://github.com/nissy/Titiq/issues/161)).
+With the [#161 fix](https://github.com/nissy/Titiq/issues/161), an automated
+LiveEditor run that exits 4 or leaves a `.safety-stop` marker stops the
+remaining checks in this invocation. This includes filtered and parallel
+runs. The full script skips the scorer restart/lock and idle checks after
+a scenario safety stop. If the lock check's own LiveEditor stops for
+safety, the idle check is skipped too. The script still records the stop
+in `summary.txt`, archives failures and exits 4, even after an earlier
+ordinary failure. An ordinary scenario failure alone leaves the following
+checks enabled and returns 1. Run `zsh -f tools/titiq_verify/verify_test.zsh`
+to exercise these paths with stand-ins and no windows.
+
+In v2.1.0 a safety stop ends the current LiveEditor batch, but the script
+returns 1 and can start the checker again in a later stage.
 For a revision whose safety is uncertain, isolate the checks in a
 disposable Mac VM. Check each result and the LiveEditor output folder
 for `.safety-stop` before proceeding. Resolve the cause of any safety
@@ -39,9 +49,10 @@ tools/titiq_verify/verify.zsh
 
 It builds the two checkers, runs every scenario and ends with one line, for
 example `RESULT PASS: 18 passed, 0 failed, 1 known/fixed/skipped`. It exits
-with status 1 if anything failed. It takes about 80 seconds when little has
-changed. `BAZEL` selects the Bazel binary and `BAZEL_STARTUP_ARGS` adds startup
-options. It runs `session_matrix.py` with `python3.12` if there is one
+with status 1 for ordinary check failures or 4 for a window safety stop.
+It takes about 80 seconds when little has changed. `BAZEL` selects the
+Bazel binary and `BAZEL_STARTUP_ARGS` adds startup options.
+It runs `session_matrix.py` with `python3.12` if there is one
 (`~/.local/bin` first), otherwise `python3`.
 
 The checkers are built in their own Bazel output base: the default one (`bazel
@@ -119,8 +130,9 @@ that open windows in a VM (`window tests (VM)`), `verify.zsh`, and
 build has (the debug settings), so they run once more without `-c opt`, in
 their own output base. The change is everything since
 `git merge-base HEAD main` plus uncommitted and untracked files. It ends with
-one PASS, FAIL or SKIP line per stage and exits with status 1 if any stage
-failed.
+one PASS, FAIL or SKIP line per stage. An ordinary stage failure returns 1.
+With the #161 fix a window safety stop from `verify.zsh` skips `vm-e2e`
+and returns 4.
 
 The tests that open windows (tag `shows_windows`: the settings window's
 tests) do not run on this Mac: their windows would come up in front of the
