@@ -178,14 +178,13 @@ class Session {
   // Shows the previous page of candidates.
   bool ConvertPrevPage(mozc::commands::Command* command);
   bool ConvertCancel(mozc::commands::Command* command);
-  bool PredictAndConvert(mozc::commands::Command* command);
+  bool PredictAndConvert(mozc::commands::Command* command,
+                         bool keep_live_on_failure = false);
   // Note: Commit() also triggers zero query suggestion.
   // TODO(team): Rename this method to CommitWithZeroQuerySuggest.
   bool Commit(mozc::commands::Command* command);
   bool CommitNotTriggeringZeroQuerySuggest(commands::Command* command);
   bool CommitFirstSuggestion(mozc::commands::Command* command);
-  // Select a candidate located by input.command.id and commit.
-  bool CommitCandidate(mozc::commands::Command* command);
 
   // Commits only the first segment.
   bool CommitSegment(mozc::commands::Command* command);
@@ -611,11 +610,6 @@ class Session {
       mozc::commands::Command* command,
       mozc::transliteration::TransliterationType type);
 
-  // Select a candidate located by input.command.id.  This command
-  // would not be used from SendKey but used from SendCommand because
-  // it requires the argument id.
-  bool SelectCandidate(mozc::commands::Command* command);
-
   // Validate a visible conversion candidate before persisting a user pin.
   bool UpdatePinnedCandidate(mozc::commands::Command* command, bool pin);
 
@@ -651,21 +645,16 @@ class Session {
   // Returns false if this function has nothing to do.
   bool TryCancelConvertReverse(mozc::commands::Command* command);
 
-  // Set the focus to the candidate located by input.command.id.  This
-  // command would not be used from SendKey but used from SendCommand
-  // because it requires the argument id.  The difference from
-  // SelectCandidate is that HighlightCandidate does not close the
-  // candidate window while SelectCandidate closes the candidate
-  // window.
-  bool HighlightCandidate(mozc::commands::Command* command);
-
   ImeContext* LiveSuggestionForAction();
 
   // Select, highlight and submit share the same row ownership and rejection.
+  enum class CandidateCommandOutcome { kIgnored, kApplied, kSelectedOnly };
+  CandidateCommandOutcome ExecuteCandidateCommand(commands::Command* command);
   ImeContext* ResolveCandidateOwner(const commands::SessionCommand& action);
-  void AdoptCandidateOwner(ImeContext* owner);
-  bool IgnoreCandidateAction(mozc::commands::Command* command) const;
-  bool SelectCandidateInternal(mozc::commands::Command* command);
+  void IgnoreCandidateAction(commands::Command* command) const;
+  void AcceptCandidateSelection(commands::Command* command);
+  bool SubmitSuggestion(commands::Command* command, ImeContext* owner,
+                        std::optional<int> row_id);
 
   // The composer edits the reading between these two steps. A deletion
   // keeps the surviving words without scheduling another correction.
@@ -767,7 +756,6 @@ class Session {
   // CONVERSION state.  Other conversion keys keep following their existing
   // keymap-defined conversion path, while Tab-style prediction keys focus
   // prediction candidates.
-  bool PredictAndConvertFromLiveConversion(mozc::commands::Command* command);
   // With live conversion, the prediction list is one segment; → and ← leave
   // it for the ordinary conversion of the same reading, segment by segment.
   bool LeavePredictionForSegments(mozc::commands::Command* command,
