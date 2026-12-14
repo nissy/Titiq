@@ -133,6 +133,7 @@ can request immediate reverse conversion as before.
 | Selected text | Start editing | Mark the exact spelling without opening candidates or requesting a correction. | `reconversion_keep_original` |
 | Editing the selection | Type or delete | Edit in place without live conversion. The next ordinary composition uses the user's setting. | `reconversion_edit_live_on`, `reconversion_edit_live_off` |
 | Editing the selection | Space | Look up the current text and open conversion on its reading. Keep the edit if lookup fails. | `reconversion_romaji_on_space`, `DeferredReconversionTest` |
+| Still editing the same selection after Esc, Ctrl+K or F7 | Space | Convert the reading with the ordinary initial-list setting and correction wait. Still use only the preceding text supplied for the selection; do not substitute the last commit. | `ReconversionKeepsOnlyItsOwnPrecedingTextUntilEscape` |
 | Editing the selection | Enter or Esc | Enter accepts the displayed spelling. Esc restores the original, including its width. | `reconversion_keep_original` |
 | Candidate selected | Enter or Esc | Accept the chosen candidate, or return to the reading. A second Esc restores the original selection. | `reconversion_commits_explicit_prediction`, `reconversion_escape_gives_the_text_back` |
 
@@ -141,6 +142,16 @@ from `source_text()`, the original for Esc. `Session::PrepareSelectionReading`
 derives a reading only for an explicit conversion or kana script operation.
 `ImeContext::use_live_conversion()` applies the per-composition rule without
 changing the shared configuration.
+
+For correction, an explicit answer about the text before the selected range
+takes precedence, including an empty answer. An unavailable answer stays
+unavailable throughout that selection edit, even after its reading has been
+prepared. A later key's caret can be inside or after the mark, so it does not
+replace the selection's context. The first Space on the untouched selection
+still waits synchronously and opens the candidate list; it is the original
+range, not that waiting path, that controls the preceding text. A second Esc
+from conversion restores the original spelling and ends the edit. The next
+ordinary composition uses the usual context rules again.
 
 ### Opening word registration on Mac
 
@@ -184,6 +195,7 @@ See `KeyContextStopsReadingWhenProtectionOrFocusChanges`,
 `FailedReplayStopsWhenProtectionStartsDuringCaretRead`,
 `ReconvertStopsWhenTheCaretMovesInTheSameField`,
 `ReconvertStopsWhenItsSurroundingReadIsInterrupted`,
+`ReconvertDistinguishesNoPrecedingTextFromNoAnswer`,
 `PrecedingContextRejectsAnInactiveFieldBeforeReading` and
 `ReconvertDoesNotReadTextUnderSecureInput` in the
 [Mac controller tests](../src/mac/mozc_imk_input_controller_test.mm).

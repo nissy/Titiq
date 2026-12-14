@@ -45,7 +45,7 @@ flowchart TD
 | 現行の入口 | 更新する情報と失効の境界（目標） | 変更前から比較する操作 |
 | --- | --- | --- |
 | [Session](../src/session/session.cc) の SendCommand、ExecuteCandidateCommand | 操作の対象と成否を管理。行の照合と選択、選択と確定を区別。期限や編集が変わったら見直す | 補正待ちの古いクリック、有効な選択、移動失敗、確定途中の失敗 |
-| [Composer](../src/composer/composer.cc) と Session の ConvertReverse | 読み・打鍵・カーソルは Composer。再編集の原文と由来は読みを準備しただけで失効させない。確定・中止で終了 | 選択直後の原文、Space、Esc、文字種変更後のSpace、通常入力に戻った後の前文 |
+| [Composer](../src/composer/composer.cc) と Session の ConvertReverse | 読み・打鍵・カーソルは Composer。再編集の原文と由来は読みを準備しただけで失効させない。原文を保持する間は、補正に選択時の前文だけを使い、確定履歴で補わない。初回同期・一覧・失敗時の復旧とは別の判定。確定・中止で終了 | `ReconversionKeepsOnlyItsOwnPrecedingTextUntilEscape`：選択直後、Esc後、文字種変更後のSpace。前文の省略・明示空・指定・世代、古い応答を区別 |
 | [EngineConverter](../src/engine/engine_converter.cc) と [Converter](../src/converter/converter.cc) | 通常変換・辞書は Mozc。Titiq は読み範囲と手選択を保持。境界変更・重なる編集時に再評価し、確定した分だけ消費 | 英単語の再分割、数字連動、右文節を選んだまま先頭だけ確定 |
 | Session の AdvancePendingZenzLiveCorrection と [補正の実行](../src/session/zenz_live_corrector.cc) | Session が編集・設定・期限から応答の採否を決める。同じ編集で要求だけ更新する場合も古い応答を退ける | 期限の前後、同じ読みの再入力、取消後の応答、手選択後の遅延 |
 | Session の FillLiveDisplay、OutputPendingLiveConversion と [表示](../src/engine/engine_output.cc) | 採用済みの状態から表示。削除後の表示保留は補正要求なしでも成立。再描画は期限を延長しない | 追記、削除、保留中の確定、候補に戻せない補正 |
