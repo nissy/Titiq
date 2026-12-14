@@ -30,6 +30,7 @@ for the named tests. The two tests marked Mac are in
 | E | Tab or a candidate number | Current · Tab advances in the conversion list. A number shortcut selects its row. | `TabAndNumberInConversionList` |
 | E | Type after Space, then Enter | Keep · Live on keeps the choice editable and commits the whole text once. Live off commits the conversion as typing resumes. | `TypingAfterConversionByState`, `EarlierChoiceRemainsEditableAfterTyping` |
 | E | Shift+←/→, type, Backspace, retype | Keep · In live mode preserve untouched choices and boundaries. Editing into a segment releases its boundary. | `KeepResizedSegmentWhenTyping`, `LiveMinimumDoesNotDelayResumingEditedSegments`, `EditingInsideResizedSegmentReleasesBoundary` |
+| E · Live off or on | After choosing a number width changes the next number, move to it, type, delete the new text or press Enter | Keep · Keep the linked width on the untouched reading. Live off commits the shown number before typing resumes. Choosing the number again explicitly takes precedence. | [LinkedNumberWidthFollowsTheVisibleChoiceWhenEditing](../src/session/session_test.cc) |
 | E · Live off or on | Resize the next segment, then commit all, the first segment or through the focus | Keep · Respect the edited boundary. For `amd`, splitting `あ` + `md` into `あ` + `m` + `d` leaves `あmd` intact. Each commit consumes just the reading it displays. | `ResizeEnglishSuffixPreservesReadingAndSelection`, `ResizeEnglishSuffixCommitsOnlyCoveredSegments` |
 | E · Live off or on | Return to the first segment and explicitly select the whole word | Keep · Choosing `AMD` covers the entire reading once. Enter commits and learns that choice when learning is enabled. | `ResizeEnglishSuffixAllowsExplicitWholeCandidate` |
 | E · Live off or on | Commit the first segment or submit the focused candidate, but the conversion rejects the request | Keep · Do not consume the reading, insert text, learn, or replace the last Undo. A row selected before submission failed can still be the current choice. | `RejectedCandidateCommitKeepsEarlierUndo`; [commit outcomes and lower-layer tests](titiq_architecture.md#変換の一部を確定できない場合) |
@@ -45,6 +46,19 @@ for the named tests. The two tests marked Mac are in
 | Correction pending or shown | Type, Space or Enter | Keep · A late reply cannot replace a manual choice or cause a second commit. | `ZenzCheckStateByOperationTable`, `ZenzLiveSpaceOnTheFixOpensItsCandidates` |
 | Correction still visible after disabling it | Enter or direct punctuation | Keep · Commit the visible spelling until the app receives a new display. | `ZenzCheckDroppedWhenTheSettingIsTurnedOff` |
 | Partial or direct commit | Commit a segment or type configured punctuation | Keep · Undo restores a segment. Direct commits can roll back learning separately. | `UndoForMultipleSegments`, `LiveChoiceLearningAtDirectCommit`, `ExplicitLearningCancelRollsBackPendingDirectCommit` |
+
+When picking a number makes a neighboring number change from `2` to `２`,
+live typing or deleting a new suffix leaves the untouched number as `２`.
+The changed width is not a second manual choice: learning uses what was
+committed, and another deliberate selection supersedes the linked width.
+Only the same digits on the same reading range retain this width. A
+same-looking candidate covering another segment is a separate choice.
+Changing the width does not erase a boundary you resized. If navigation
+passes through the linked `１２` and then displays `1️⃣２`, the right
+width still holds. Selecting `1️⃣` directly need not link the right side.
+The real-dictionary test uses keyboard navigation and visible row IDs;
+the [provenance and coverage test](../src/engine/engine_converter_test.cc)
+also checks an unchanged number and a multi-segment alternative.
 
 ### Candidate keys by state
 

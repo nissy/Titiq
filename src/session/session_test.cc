@@ -11273,6 +11273,150 @@ class TypingCorrectionRegressionTest : public SessionTest {
   commands::Command command_;
 };
 
+TEST_F(SessionTest, LinkedNumberWidthFollowsTheVisibleChoiceWhenEditing) {
+  enum class Operation { kEnter, kAppend, kDeleteTheAppend, kReselect };
+  auto engine = EngineFactory::Create().value();
+  for (bool live : {false, true}) {
+    for (bool click : {false, true}) {
+      for (const char* left : {"１", "1️⃣"}) {
+        for (Operation operation :
+             {Operation::kEnter, Operation::kAppend,
+              Operation::kDeleteTheAppend, Operation::kReselect}) {
+          SCOPED_TRACE(::testing::Message()
+                       << live << '/' << click << '/' << left << '/'
+                       << static_cast<int>(operation));
+          engine->ClearUserHistory();
+          engine->ClearUserPrediction();
+          engine->Wait();
+          Session session(*engine);
+          InitSessionToPrecomposition(&session);
+          config::Config config;
+          config::ConfigHandler::GetDefaultConfig(&config);
+          config.set_session_keymap(config::Config::MACOS);
+          config.set_use_live_conversion(live);
+          config.set_use_zenz_live_correction(false);
+          config.set_use_auto_conversion(false);
+          config.set_use_direct_commit(false);
+          config.set_show_candidate_window_on_initial_conversion(true);
+          session.SetConfig(config);
+          session.SetKeyMapManager(
+              std::make_shared<keymap::KeyMapManager>(config));
+          commands::Command command;
+          InsertCharacterChars("ichini", &session, &command);
+          ASSERT_TRUE(SendKey("Space", &session, &command));
+          ASSERT_TRUE(SendKey("Shift Left", &session, &command));
+          const auto keys = [&] {
+            std::vector<std::string> reading;
+            for (const auto& segment : command.output().preedit().segment()) {
+              reading.push_back(segment.key());
+            }
+            return reading;
+          };
+          ASSERT_THAT(keys(), ElementsAre("いち", "に"));
+          const auto choose = [&](absl::string_view value, int segment) {
+            if (click) {
+              std::optional<int> id;
+              for (const auto& candidate :
+                   command.output().all_candidate_words().candidates()) {
+                if (candidate.value() == value) {
+                  id = candidate.id();
+                  break;
+                }
+              }
+              ASSERT_TRUE(id.has_value()) << value;
+              SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE,
+                                    &command);
+              command.mutable_input()->mutable_command()->set_id(*id);
+              ASSERT_TRUE(session.SendCommand(&command));
+            } else if (command.output().preedit().segment(segment).value() ==
+                       value) {
+              // Navigate away and back to make a new explicit choice of the
+              // already displayed candidate, not just enter the segment.
+              ASSERT_TRUE(SendKey("Down", &session, &command));
+              ASSERT_TRUE(SendKey("Up", &session, &command));
+            } else {
+              for (int i = 0; i < 32; ++i) {
+                ASSERT_TRUE(SendKey("Down", &session, &command));
+                ASSERT_LT(segment, command.output().preedit().segment_size());
+                if (command.output().preedit().segment(segment).value() ==
+                    value)
+                  break;
+              }
+            }
+            ASSERT_LT(segment, command.output().preedit().segment_size());
+            ASSERT_EQ(command.output().preedit().segment(segment).value(),
+                      value);
+          };
+          ASSERT_TRUE(SendKey("Right", &session, &command));
+          ASSERT_NO_FATAL_FAILURE(choose("2", 1));
+          ASSERT_TRUE(SendKey("Left", &session, &command));
+          ASSERT_NO_FATAL_FAILURE(choose(left, 0));
+          ASSERT_TRUE(SendKey("Right", &session, &command));
+          ASSERT_THAT(keys(), ElementsAre("いち", "に"));
+          // A direct click on 1️⃣ does not change the right width. Down passes
+          // through １ on the way to 1️⃣, so that operation already linked it.
+          const bool did_link = absl::string_view(left) == "１" || !click;
+          const char* right = did_link ? "２" : "2";
+          const std::string linked = absl::StrCat(left, right);
+          const std::string linked_with_tail = absl::StrCat(linked, "位");
+          ASSERT_EQ(GetComposition(command), linked);
+          if (operation == Operation::kEnter) {
+            ASSERT_TRUE(SendKey("Enter", &session, &command));
+            EXPECT_RESULT(linked, command);
+            continue;
+          }
+
+          if (operation == Operation::kReselect) {
+            ASSERT_NO_FATAL_FAILURE(choose(right, 1));
+          }
+          ASSERT_TRUE(SendKey("i", &session, &command));
+          if (!live) {
+            EXPECT_RESULT(linked, command);
+            EXPECT_EQ(GetComposition(command), "い");
+            ASSERT_TRUE(SendKey(operation == Operation::kDeleteTheAppend
+                                    ? "Backspace"
+                                    : "Enter",
+                                &session, &command));
+            if (operation == Operation::kDeleteTheAppend) {
+              EXPECT_FALSE(command.output().has_result());
+              EXPECT_FALSE(command.output().has_preedit());
+            } else {
+              EXPECT_RESULT("い", command);
+            }
+            continue;
+          }
+
+          EXPECT_FALSE(command.output().has_result());
+          EXPECT_THAT(keys(), ElementsAre("いち", "に", "い"));
+          EXPECT_EQ(GetComposition(command), linked_with_tail);
+          if (operation == Operation::kDeleteTheAppend) {
+            ASSERT_TRUE(SendKey("Backspace", &session, &command));
+            EXPECT_EQ(GetComposition(command), linked);
+            EXPECT_THAT(keys(), ElementsAre("いち", "に"));
+          }
+          ASSERT_TRUE(SendKey("Enter", &session, &command));
+          const std::string& expected = operation == Operation::kDeleteTheAppend
+                                            ? linked
+                                            : linked_with_tail;
+          EXPECT_RESULT(expected, command);
+          const auto& history =
+              engine->GetModulesForTesting().GetUserHistoryStorage();
+          const auto reading =
+              operation == Operation::kDeleteTheAppend ? "いちに" : "いちにい";
+          const auto learned = history.Lookup(reading, expected);
+          ASSERT_TRUE(learned);
+          EXPECT_GT(learned->suggestion_freq(), 0);
+          EXPECT_FALSE(history.Lookup(
+              reading,
+              absl::StrCat(
+                  left, did_link ? "2" : "２",
+                  operation == Operation::kDeleteTheAppend ? "" : "位")));
+        }
+      }
+    }
+  }
+}
+
 TEST_F(TypingCorrectionRegressionTest, RewritingAnInflectionKeepsOriginalWord) {
   for (const auto& [raw, replacement, edited, original] :
        {std::tuple{"atarasii", "ku", "新しく", "新しい"},

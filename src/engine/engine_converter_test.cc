@@ -1939,6 +1939,179 @@ TEST_F(EngineConverterTest, KeepLinkedNumberAndKanaOnFirstPageAfterFocusChange) 
   EXPECT_EQ(window.candidate(2).value(), "ニ");
 }
 
+TEST_F(EngineConverterTest, LinkedNumberWidthKeepsItsOwnProvenanceAndCoverage) {
+  enum class Link { kWidth, kRefreshTheSameValue, kSpansAnotherSegment };
+  for (Link link :
+       {Link::kWidth, Link::kRefreshTheSameValue, Link::kSpansAnotherSegment}) {
+    for (bool selected_right : {false, true}) {
+      SCOPED_TRACE(::testing::Message()
+                   << static_cast<int>(link) << '/' << selected_right);
+      config_->set_use_live_conversion(true);
+      auto mock_converter = std::make_shared<MockConverter>();
+      EngineConverter converter(mock_converter, request_, config_);
+      Segments segments;
+      AddSegmentWithSingleCandidate(&segments, "いち", "一");
+      AddSegmentWithSingleCandidate(&segments, "に", "2");
+      AddSegmentWithSingleCandidate(&segments, "い", "位");
+      auto* left = segments.mutable_conversion_segment(0)->add_candidate();
+      left->key = left->content_key = "いち";
+      left->value = left->content_value = "１";
+      auto* right = segments.mutable_conversion_segment(1)->add_candidate();
+      right->key = right->content_key = "に";
+      right->value = right->content_value = "２";
+      right->attributes |=
+          converter::Attribute::RERANKED;  // An earlier choice.
+      if (link == Link::kSpansAnotherSegment) {
+        right->converted_segment_count = 2;
+        right->key = right->content_key = "にい";
+      }
+      EXPECT_CALL(*mock_converter, StartConversion(_, _))
+          .WillRepeatedly(DoAll(SetArgPointee<1>(segments), Return(true)));
+      composer_->Reset();
+      composer_->InsertCharacterPreedit("いちにい");
+      ASSERT_TRUE(converter.Convert(*composer_));
+      EXPECT_CALL(*mock_converter, CommitSegmentValue(_, _, _))
+          .WillRepeatedly(FixSegmentValue);
+      if (selected_right) {
+        converter.SegmentFocusRight();
+        EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 1, 0))
+            .WillOnce(Return(true));
+        ASSERT_TRUE(converter.CandidateMoveToId(
+            0, *composer_));  // Explicitly choose 2.
+        converter.SegmentFocusLeft();
+      }
+      EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
+          .WillOnce([&](Segments* result, size_t, int) {
+            if (link != Link::kRefreshTheSameValue) {
+              result->mutable_conversion_segment(1)->move_candidate(1, 0);
+            }
+            return true;
+          });
+      ASSERT_TRUE(converter.CandidateMoveToId(1, *composer_));
+
+      const auto check = [&] {
+        return converter.ConvertForCheck(
+            *composer_, Context::default_instance(),
+            converter.conversion_preferences(), nullptr, nullptr);
+      };
+      const auto checked = check();
+      ASSERT_TRUE(checked.has_value());
+      EXPECT_EQ(checked->value, link == Link::kWidth ? "１２位" : "１2位");
+      ASSERT_EQ(checked->segments.size(), 3);
+      ASSERT_EQ(checked->user_ranges.size(),
+                selected_right && link != Link::kWidth ? 2 : 1);
+      EXPECT_EQ(checked->user_ranges[0].first, 0);
+      EXPECT_EQ(checked->user_ranges[0].second, 1);
+      ASSERT_TRUE(converter.Convert(*composer_));
+      if (link == Link::kWidth) {
+        const Segment& after = GetSegments(converter).conversion_segment(1);
+        EXPECT_EQ(after.segment_type(), Segment::FIXED_BOUNDARY);
+        EXPECT_EQ(
+            after.candidate(0).attributes & converter::Attribute::RERANKED, 0);
+        EXPECT_EQ(after.candidate(0).effective_converted_segment_count(), 1);
+
+        converter.SegmentFocusRight();
+        EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 1, 0))
+            .WillOnce(Return(true));
+        ASSERT_TRUE(
+            converter.CandidateMoveToId(0, *composer_));  // Now ２ is explicit.
+        const auto reselected = check();
+        ASSERT_TRUE(reselected.has_value());
+        EXPECT_EQ(reselected->value, "１２位");
+        ASSERT_EQ(reselected->user_ranges.size(), 2);
+        EXPECT_EQ(reselected->user_ranges[1].first, 1);
+        EXPECT_EQ(reselected->user_ranges[1].second, 2);
+      }
+    }
+  }
+}
+
+TEST_F(EngineConverterTest, LinkedNumberWidthDoesNotRetireAManualBoundary) {
+  config_->set_use_live_conversion(true);
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+
+  Segments initial;
+  AddSegmentWithSingleCandidate(&initial, "いち", "一");
+  auto* full_left = initial.mutable_conversion_segment(0)->add_candidate();
+  full_left->key = full_left->content_key = "いち";
+  full_left->value = full_left->content_value = "１";
+  AddSegmentWithSingleCandidate(&initial, "にい", "二位");
+
+  Segments divided = initial;
+  auto* right = divided.mutable_conversion_segment(1);
+  right->set_key("に");
+  right->mutable_candidate(0)->key = right->mutable_candidate(0)->content_key =
+      "に";
+  right->mutable_candidate(0)->value =
+      right->mutable_candidate(0)->content_value = "2";
+  auto* narrow = right->add_candidate();
+  narrow->key = narrow->content_key = "に";
+  narrow->value = narrow->content_value = "２";
+  auto* wide = right->add_candidate();
+  wide->key = wide->content_key = "にい";
+  wide->value = wide->content_value = "２";
+  wide->converted_segment_count = 2;
+  AddSegmentWithSingleCandidate(&divided, "い", "位");
+
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(initial), Return(true)))
+      .WillOnce(DoAll(SetArgPointee<1>(divided), Return(true)))
+      .WillOnce(DoAll(SetArgPointee<1>(divided), Return(true)));
+  EXPECT_CALL(*mock_converter, CommitSegmentValue(_, _, _))
+      .WillRepeatedly(FixSegmentValue);
+  EXPECT_CALL(*mock_converter,
+              ResizeSegments(_, _, 1, ::testing::ElementsAre(1)))
+      .WillOnce([&](Segments* segments, const ConversionRequest&, size_t,
+                    absl::Span<const uint8_t>) {
+        *segments = divided;
+        segments->set_resized(true);
+        return true;
+      });
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
+      .WillOnce([](Segments* segments, size_t, int) {
+        segments->mutable_conversion_segment(1)->move_candidate(1, 0);
+        return true;
+      });
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 1, _))
+      .WillRepeatedly(Return(true));
+  composer_->InsertCharacterPreedit("いちにい");
+  ASSERT_TRUE(converter.Convert(*composer_));
+  converter.SegmentFocusRight();
+  converter.SegmentWidthShrink(
+      *composer_);  // Only the right boundary is manual.
+  converter.SegmentFocusLeft();
+  ASSERT_TRUE(converter.CandidateMoveToId(1, *composer_));  // １ links ２.
+
+  for (bool reselect : {false, true}) {
+    SCOPED_TRACE(reselect);
+    converter.CancelForLiveEditing();
+    ASSERT_TRUE(converter.Convert(*composer_));
+    EXPECT_FALSE(GetSegments(converter).resized());
+    converter.SegmentFocusRight();
+    const auto& segment = GetSegments(converter).conversion_segment(1);
+    ASSERT_EQ(segment.key(), "に");
+    ASSERT_EQ(segment.candidate(0).value, "２");
+    ASSERT_EQ(GetSegmentSpan(converter, 1), 1);
+    if (!reselect) {
+      ASSERT_TRUE(
+          converter.CandidateMoveToId(0, *composer_));  // Same raw extent.
+    } else {
+      std::optional<int> id;
+      for (int i = 0; i < segment.candidates_size(); ++i) {
+        if (segment.candidate(i).value == "２" &&
+            segment.candidate(i).effective_converted_segment_count() == 2) {
+          id = i;
+          break;
+        }
+      }
+      ASSERT_TRUE(id.has_value());
+      ASSERT_TRUE(converter.CandidateMoveToId(*id, *composer_));
+      EXPECT_EQ(GetSegmentSpan(converter, 1), 2);
+    }
+  }
+}
+
 TEST_F(EngineConverterTest, RestoreHiddenTransliterationAfterFocusChange) {
   auto mock_converter = std::make_shared<MockConverter>();
   EngineConverter converter(mock_converter, request_, config_);

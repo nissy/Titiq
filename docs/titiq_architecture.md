@@ -132,9 +132,11 @@ flowchart TD
 | 補正の拒否・解除 | 明示操作、対象の確定、外部の保存制限 | [通常離脱の直接検査](https://github.com/nissy/Titiq/issues/167#issuecomment-7699274063)では予測学習を増やさず、拒否・解除を保持。[外部の保存禁止](titiq_input.md#when-an-input-source-says-not-to-save)では両方の保存先の追加・解除を止める |
 | 取消 | その確定で実際に生じた作用と後発操作 | 本文の確定 ID だけでは学習の成立を保証できない |
 
-学習対象だけを変えるなら、[変換側の判定](../src/engine/engine_converter.cc)の HasLiveChoices と FIXED_VALUE の使用箇所を調べる。
+学習対象だけを変えるなら、[変換側の判定](../src/engine/engine_converter.cc)の `IsExplicitLiveChoice` と `FIXED_VALUE` の使用箇所を調べる。
 [LiveChoiceLearningAtDirectCommit](../src/session/session_test.cc) は混在時の属性を確認する検査で、永続化は別途確認する。順位や補正保護まで変えていないか照合する。
 現行の候補統合で由来を識別できない場合は記録し、表記の一致だけで学習範囲を広げない。
+
+[#165](https://github.com/nissy/Titiq/issues/165) では、文節フォーカスの連動で、右側の同じ数字・同じ読み範囲の全角・半角が実際に変わった場合にだけ、既存の `LiveEdit` に連動結果を残す。以前の表記を再適用せず、明示選択としても扱わない。`IsExplicitLiveChoice` は読み範囲と候補を照合してから補正保護・学習に渡す。右の候補を利用者が改めて選んだら、その操作が優先する。表記を更新しても、読み範囲が一致する手動の区切りは残り、同じ表記・異なる範囲を別に選べる。[両モードの実辞書検査](../src/session/session_test.cc) と [由来・範囲の単体検査](../src/engine/engine_converter_test.cc) がこの違いを検査する。先頭確定後の未編集部分の復元規則は [#169](https://github.com/nissy/Titiq/issues/169) で別に扱う。
 
 [#175](https://github.com/nissy/Titiq/issues/175) では、Session が `BeginInput` で入力元の明示指定と未確定の制限を取り、離脱用 `SUBMIT` の予測抑止ビットを付ける前に区別する。変換器にはその操作の保存制限を渡す。保護された変換・予測は、通常の Undo が残した保留中の保存変更も行わない。補正拒否の更新と学習の取消にも同じ制限を適用し、本文の確定・取消は別に扱う。応答の `private_input` は Client に制限された操作だと知らせ、非公開の確定を再接続用の Undo 履歴に残さない。再生で未確定の制限を再現できない場合は、表記が一致しても復元を成立させない。明示解除後の新規編集の開始時は、直前の非公開語への学習リンクを切る。
 
