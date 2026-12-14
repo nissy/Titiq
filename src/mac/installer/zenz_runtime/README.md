@@ -125,18 +125,36 @@ Bazel inputs:
 Distribution minimum macOS and architecture policy
 ZenzRuntime contents: exactly the scorer, the model and the licenses
 model and license identities
-Universal Mozc / titiq_zenz_scorer executables, macOS 12.0 on both slices
+Universal Titiq / titiq_zenz_scorer executables, macOS 12.0 on both slices
 system-only scorer dependencies
 tokenizer compatibility marker on both scorer slices
 nested code signatures
-one native request to the packaged scorer over the production Unix-domain
-wire protocol, with a sampled socket audit
+one native v3 sentence check against the packaged scorer over the production
+Unix-domain socket, with a sampled socket audit
 ```
 
 ```bash
 mac/installer/zenz_runtime/verify_release_package.zsh \
   bazel-bin/mac/Titiq.pkg \
   "$HOME/Downloads/titiq-zenz-package-audit"
+```
+
+The package probe sends a fixed synthetic target, `テスト`, using the
+[client's sentence-check format](../../../session/zenz_unix_socket_client.cc).
+It checks the reply header (including version, kind and generation), status
+and size bounds. The generated value must be empty. The shared token decoder
+must return the exact target bytes followed by one end-of-text entry.
+Token boundaries need not coincide with UTF-8 characters. Older probes that
+sent a v1 generation request are unsuitable for this scorer (see
+[#156](https://github.com/nissy/Titiq/issues/156)).
+
+Run the same signed package on both Apple Silicon and Intel before claiming
+native coverage on both. Checking the two Universal slices on one host does
+not exercise the other processor. The protocol tests use a local socket pair
+and do not require a running scorer. Run them from `src/`:
+
+```bash
+bazelisk test --config=oss_macos --config=release_build //zenz_scorer:package_probe_test
 ```
 
 The verifier refuses the native request if another Zenz scorer is already
