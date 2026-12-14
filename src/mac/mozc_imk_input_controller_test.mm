@@ -289,8 +289,7 @@
     return;
   }
   if (range.location == NSNotFound) {
-    range = self.documentMarkedRange.location == NSNotFound ? expectedRange
-                                                           : self.documentMarkedRange;
+    range = self.documentMarkedRange.length ? self.documentMarkedRange : expectedRange;
   }
   ASSERT_LE(range.location, self.document.length);
   ASSERT_LE(range.length, self.document.length - range.location);
@@ -443,7 +442,7 @@ class MozcImkInputControllerTest : public testing::Test {
   void PressKana(NSTimeInterval time);
   void StartReadingBeforeFocusChange(bool live, bool list);
   void CheckDeclinedUndo(std::initializer_list<NSTimeInterval> times, int attempts);
-  void FailReturnAsProtectionStarts(MockClient *client);
+  void FailReturnAsProtectionStarts(MockClient *client, NSRange moved = NSMakeRange(NSNotFound, 0));
   void InterruptRecovery(bool live, NSRange moved = NSMakeRange(NSNotFound, 0),
                          bool show_candidate = false);
 
@@ -1191,6 +1190,222 @@ TEST_F(MozcImkInputControllerTest, ReturningToAnEndedMarkCannotSubmitTheOldEdit)
     check(live, true, kNoPosition);
     check(live, true, kDuringReply);
     check(live, true, kDuringReset);
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, SameFieldEndedMarkDoesNotReplaceCurrentSelection) {
+  using Command = commands::SessionCommand;
+  enum Action { kTyping, kEnter, kCursorRedraw, kHostSubmit, kDelayedCorrection };
+  const auto check = [&](bool live, bool protected_input, Action action, bool notified,
+                         NSUInteger empty_mark_location) {
+    SCOPED_TRACE(testing::Message() << live << "/" << protected_input
+                                   << "/" << action << "/" << notified << "/"
+                                   << empty_mark_location);
+    mock_client_ = [[MockClient alloc] init];
+    SetUpController();
+    controller_.mode = commands::HIRAGANA;
+    controller_.useLiveConversionForTest = live;
+    SetDocument(@"前後", NSMakeRange(1, 0));
+    auto shown = PreeditOutput("この箸", 3);
+    shown.set_live_conversion(live);
+    if (action == kDelayedCorrection) {
+      auto *callback = shown.mutable_callback();
+      callback->set_delay_millisec(1);
+      callback->mutable_session_command()->set_type(Command::APPLY_ZENZ_LIVE_CORRECTION);
+    }
+    [controller_ processOutput:&shown client:mock_client_];
+    ASSERT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(1, 3)));
+    controller_.secureEventInputStateForTest = protected_input;
+    const int range_reads = [mock_client_ getCounter:"selectedRange"];
+    const int text_reads = [mock_client_ getCounter:"attributedSubstringFromRange:"];
+    if (notified) EXPECT_FALSE([controller_ handleEvent:LeftClick() client:mock_client_]);
+    // Replace only the host's local mark/selection, without changing
+    // input client or asking Titiq to commit the existing preedit.
+    mock_client_.documentMarkedRange = NSMakeRange(empty_mark_location, 0);
+    mock_client_.expectedRange = NSMakeRange(4, 1);
+
+    const auto old_commit = CommitWithUndoId(@"この箸");
+    int stale_dispatch = 0;
+    int fresh_keys = 0;
+    int resets = 0;
+    EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, NotNull()))
+        .WillRepeatedly([&](const auto &request, const auto &, commands::Output *reply) {
+          if (request.type() == Command::RESET_CONTEXT) {
+            ++resets;
+          } else {
+            ++stale_dispatch;
+            *reply = request.type() == Command::SUBMIT
+                         ? old_commit
+                         : PreeditOutput("このはし", 4);
+          }
+          return true;
+        });
+    EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+        .WillRepeatedly([&](const auto &key, const auto &context, commands::Output *reply) {
+          // A new Enter can be offered once to the reset IME, which
+          // leaves the application's Return key available.
+          if (resets) {
+            ++fresh_keys;
+            if (protected_input) {
+              EXPECT_EQ(context.input_field_type(), commands::Context::PASSWORD);
+              EXPECT_FALSE(context.has_preceding_text() || context.has_zenz_preceding_text());
+            }
+            if (action == kTyping) {
+              EXPECT_EQ(key.key_code(), 'a');
+              *reply = PreeditOutput("あ", 1);
+              reply->set_live_conversion(live);
+            } else {
+              EXPECT_EQ(key.special_key(), commands::KeyEvent::ENTER);
+            }
+            return true;
+          }
+          ++stale_dispatch;
+          *reply = old_commit;
+          return true;
+        });
+    if (action == kCursorRedraw) {
+      NSEvent *event = [NSEvent enterExitEventWithType:NSEventTypeCursorUpdate
+                                            location:NSZeroPoint
+                                       modifierFlags:0 timestamp:0
+                                        windowNumber:0 context:nil
+                                         eventNumber:0 trackingNumber:0 userData:nullptr];
+      ASSERT_NE(event, nil);
+      EXPECT_FALSE([controller_ handleEvent:event client:mock_client_]);
+    } else if (action == kHostSubmit) {
+      [controller_ commitComposition:mock_client_];
+    } else if (action == kEnter) {
+      EXPECT_FALSE(SendKeyEvent(kVK_Return, controller_, mock_client_));
+    } else if (action == kTyping) {
+      EXPECT_TRUE(SendKeyEvent(kVK_ANSI_A, controller_, mock_client_, @"a"));
+    } else {
+      RunCandidateUpdates();
+    }
+    EXPECT_EQ(resets, 1);
+    EXPECT_EQ(stale_dispatch, 0);
+    EXPECT_EQ(fresh_keys, action == kTyping || action == kEnter ? 1 : 0);
+    if (action == kTyping) {
+      EXPECT_TRUE([mock_client_.document isEqualToString:@"前この箸あ"]);
+      EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(4, 1)));
+    } else {
+      EXPECT_TRUE([mock_client_.document isEqualToString:@"前この箸後"]);
+      EXPECT_TRUE(NSEqualRanges(mock_client_.expectedRange, NSMakeRange(4, 1)));
+      EXPECT_EQ(mock_client_.documentMarkedRange.length, 0);
+    }
+    EXPECT_EQ([mock_client_ getCounter:"insertText:replacementRange:"], 0);
+    EXPECT_EQ([mock_client_ getCounter:"setMarkedText:selectionRange:replacementRange:"],
+              action == kTyping ? 2 : 1);
+    if (protected_input) {
+      EXPECT_EQ([mock_client_ getCounter:"selectedRange"], range_reads);
+      EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], text_reads);
+    }
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+  };
+  for (bool live : {false, true}) {
+    for (bool protected_input : {false, true}) {
+      for (Action action : {kTyping, kEnter, kCursorRedraw, kHostSubmit, kDelayedCorrection}) {
+        for (NSUInteger location : {NSUInteger{NSNotFound}, NSUInteger{4}}) {
+          check(live, protected_input, action, false, location);
+          check(live, protected_input, action, true, location);
+        }
+      }
+    }
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, SameFieldCommitChecksTheMarkAgainAfterTheReply) {
+  enum Host { kKeepsMark, kEndsDuringReply, kEndsDuringUndoRange };
+  for (bool live : {false, true}) {
+    for (Host host : {kKeepsMark, kEndsDuringReply, kEndsDuringUndoRange}) {
+      SCOPED_TRACE(testing::Message() << live << "/" << host);
+      const bool ended = host != kKeepsMark;
+      mock_client_ = [[MockClient alloc] init];
+      SetUpController();
+      controller_.mode = commands::HIRAGANA;
+      controller_.useLiveConversionForTest = live;
+      SetDocument(@"前後", NSMakeRange(1, 0));
+      auto shown = PreeditOutput("この箸", 3);
+      shown.set_live_conversion(live);
+      [controller_ processOutput:&shown client:mock_client_];
+      if (!ended) {
+        // TextEdit may report the end of a still-active mark as its start.
+        mock_client_.reportMarkAtEnd = YES;
+        EXPECT_FALSE([controller_ handleEvent:LeftClick() client:mock_client_]);
+      }
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendCommandWithContext(Type(commands::SessionCommand::RESET_CONTEXT),
+                                         _, NotNull()))
+          .Times(ended ? 1 : 0);
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendKeyWithContext(HasSpecialKey(commands::KeyEvent::ENTER),
+                                     _, NotNull()))
+          .WillOnce([&](const auto &, const auto &, commands::Output *reply) {
+            void (^endMark)(void) = ^{
+              mock_client_.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+              mock_client_.expectedRange = NSMakeRange(4, 1);
+            };
+            if (host == kEndsDuringReply) {
+              endMark();
+            } else if (host == kEndsDuringUndoRange) {
+              __block int range_queries = 0;
+              mock_client_.onMarkedRange = ^{
+                if (++range_queries == 2) {
+                  mock_client_.onMarkedRange = nil;
+                  endMark();
+                }
+              };
+            }
+            *reply = CommitWithUndoId(@"この箸");
+            return true;
+          });
+      EXPECT_TRUE(SendKeyEvent(kVK_Return, controller_, mock_client_));
+      EXPECT_TRUE([mock_client_.document isEqualToString:@"前この箸後"]);
+      EXPECT_EQ(mock_client_.documentMarkedRange.location, NSNotFound);
+      EXPECT_TRUE(NSEqualRanges(mock_client_.expectedRange,
+                                NSMakeRange(4, ended ? 1 : 0)));
+      EXPECT_EQ([mock_client_ getCounter:"insertText:replacementRange:"],
+                ended ? 0 : 1);
+      Mock::VerifyAndClearExpectations(mock_mozc_client_);
+    }
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, SameFieldEndedMarkDoesNotRedrawCandidates) {
+  for (bool live : {false, true}) {
+    for (bool protected_input : {false, true}) {
+      SCOPED_TRACE(testing::Message() << live << "/" << protected_input);
+      mock_client_ = [[MockClient alloc] init];
+      SetUpController();
+      controller_.mode = commands::HIRAGANA;
+      controller_.useLiveConversionForTest = live;
+      SetDocument(@"前後", NSMakeRange(1, 0));
+      SetCandidatePosition(mock_client_, 50);
+      auto shown = PreeditOutput("きょう", 3);
+      shown.set_live_conversion(live);
+      *shown.mutable_candidate_window() = FocusedCandidate("今日").candidate_window();
+      [controller_ processOutput:&shown client:mock_client_];
+      ASSERT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(1, 3)));
+      const int ranges = [mock_client_ getCounter:"selectedRange"];
+      const int reads = [mock_client_ getCounter:"attributedSubstringFromRange:"];
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendCommandWithContext(Type(commands::SessionCommand::RESET_CONTEXT),
+                                         _, NotNull())).Times(1);
+      controller_.secureEventInputStateForTest = protected_input;
+      // Measuring the candidates crosses into the application. The host
+      // ends the mark there, with no click or activation callback to Titiq.
+      mock_client_.onPositionRead = ^{
+        mock_client_.onPositionRead = nil;
+        mock_client_.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+        mock_client_.expectedRange = NSMakeRange(4, 1);
+      };
+      RunCandidateUpdates();
+      EXPECT_EQ(mock_client_.onPositionRead, nil);
+      EXPECT_FALSE(mock_renderer_->CalledCommand().visible());
+      EXPECT_TRUE([mock_client_.document isEqualToString:@"前きょう後"]);
+      EXPECT_TRUE(NSEqualRanges(mock_client_.expectedRange, NSMakeRange(4, 1)));
+      EXPECT_EQ([mock_client_ getCounter:"selectedRange"], ranges);
+      EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], reads);
+      Mock::VerifyAndClearExpectations(mock_mozc_client_);
+    }
   }
 }
 
@@ -3587,6 +3802,7 @@ TEST_F(MozcImkInputControllerTest, DoubleTapKanaStartsANewPairAfterRestoringText
 TEST_F(MozcImkInputControllerTest, DoubleTapKanaWhileComposingToggles) {
   controller_.mode = commands::HIRAGANA;
   controller_.secureEventInputStateForTest = 0;
+  SetDocument(@"", NSMakeRange(0, 0));
   commands::Output composing;
   commands::Preedit::Segment *segment = composing.mutable_preedit()->add_segment();
   segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
@@ -3595,6 +3811,7 @@ TEST_F(MozcImkInputControllerTest, DoubleTapKanaWhileComposingToggles) {
   composing.mutable_preedit()->set_cursor(3);
   composing.set_consumed(true);
   [controller_ updateComposedString:&composing.preedit()];
+  ASSERT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(0, 3)));
   commands::Output turned = composing;
   turned.mutable_preedit()->mutable_segment(0)->set_value("アイウ");
   mock_client_.expectedRange = NSMakeRange(1, 0);
@@ -5090,25 +5307,27 @@ TEST_F(MozcImkInputControllerTest, FailedReplayStopsWhenProtectionStartsDuringCa
     const int marks = [mock_client_ getCounter:"setMarkedText:selectionRange:replacementRange:"];
     mock_client_.onSelectionRead = ^{
       mock_client_.onSelectionRead = nil;
-      // The app committed the old mark and selected different text. An
-      // implicit replacement at this point would overwrite the new selection.
-      mock_client_.documentMarkedRange = NSMakeRange(NSNotFound, 0);
-      mock_client_.expectedRange = selection;
       controller_.secureEventInputStateForTest = 1;
     };
     int sends = 0;
+    int marks_at_dispatch = -1;
     EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, _))
         .WillRepeatedly([&](const auto &, const auto &context, commands::Output *output) {
           ++sends;
           EXPECT_EQ(context.input_field_type(), commands::Context::PASSWORD);
           EXPECT_FALSE(context.has_preceding_text() || context.has_zenz_preceding_text());
+          marks_at_dispatch = [mock_client_ getCounter:"markedRange"];
+          // The app ended the mark while this protected request was pending.
+          // Failed restoration must not overwrite the new selection.
+          mock_client_.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+          mock_client_.expectedRange = selection;
           output->set_error_code(commands::Output::RESTORE_FAILED);
           return false;
         });
     EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
     EXPECT_EQ(sends, 1);
     EXPECT_EQ([mock_client_ getCounter:"selectedRange"], ranges + 1);
-    EXPECT_EQ([mock_client_ getCounter:"markedRange"], 0);
+    EXPECT_EQ([mock_client_ getCounter:"markedRange"], marks_at_dispatch);
     EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 0);
     EXPECT_EQ([mock_client_ getCounter:"insertText:replacementRange:"], 0);
     EXPECT_EQ([mock_client_ getCounter:"setMarkedText:selectionRange:replacementRange:"], marks);
@@ -5119,11 +5338,19 @@ TEST_F(MozcImkInputControllerTest, FailedReplayStopsWhenProtectionStartsDuringCa
   }
 }
 
-void MozcImkInputControllerTest::FailReturnAsProtectionStarts(MockClient *client) {
+void MozcImkInputControllerTest::FailReturnAsProtectionStarts(MockClient *client, NSRange moved) {
   const int ranges = [client getCounter:"selectedRange"];
+  int marks_at_dispatch = -1;
   EXPECT_CALL(*mock_mozc_client_,
               SendKeyWithContext(HasSpecialKey(commands::KeyEvent::ENTER), _, NotNull()))
-      .WillOnce([this](const auto &, const auto &, commands::Output *output) {
+      .WillOnce([&](const auto &, const auto &, commands::Output *output) {
+        // The mark still lived at dispatch. Fail restoration and, in some
+        // cases, let the host finish that mark while the request is pending.
+        marks_at_dispatch = [client getCounter:"markedRange"];
+        if (moved.location != NSNotFound) {
+          client.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+          client.expectedRange = moved;
+        }
         controller_.secureEventInputStateForTest = 1;
         output->set_error_code(commands::Output::RESTORE_FAILED);
         return false;
@@ -5131,7 +5358,7 @@ void MozcImkInputControllerTest::FailReturnAsProtectionStarts(MockClient *client
   EXPECT_TRUE(SendKeyEvent(kVK_Return, controller_, client, @"\r"));
   Mock::VerifyAndClearExpectations(mock_mozc_client_);
   EXPECT_EQ([client getCounter:"selectedRange"], ranges + 1);
-  EXPECT_EQ([client getCounter:"markedRange"], 0);
+  EXPECT_EQ([client getCounter:"markedRange"], marks_at_dispatch);
   EXPECT_EQ([client getCounter:"attributedSubstringFromRange:"], 0);
   EXPECT_EQ([client getCounter:"insertText:replacementRange:"], 0);
   EXPECT_EQ([client getCounter:"setMarkedText:selectionRange:replacementRange:"], 1);
@@ -5156,15 +5383,7 @@ void MozcImkInputControllerTest::InterruptRecovery(bool live, NSRange moved, boo
     ExpectCandidate(mock_renderer_, "今日は", 50);
   }
   const bool unmarked = moved.location != NSNotFound;
-  if (unmarked) {
-    mock_client_.onSelectionRead = ^{
-      mock_client_.onSelectionRead = nil;
-      mock_client_.documentMarkedRange = NSMakeRange(NSNotFound, 0);
-      mock_client_.expectedRange = moved;
-      controller_.secureEventInputStateForTest = 1;
-    };
-  }
-  FailReturnAsProtectionStarts(mock_client_);
+  FailReturnAsProtectionStarts(mock_client_, moved);
   EXPECT_TRUE([mock_client_.document isEqualToString:@"前きょうは後"]);
   EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange,
                            unmarked ? NSMakeRange(NSNotFound, 0) : NSMakeRange(1, 4)));
@@ -5440,6 +5659,7 @@ TEST_F(MozcImkInputControllerTest, FailedReplayFinishesTheMarkOnceBeforeOtherAct
       SCOPED_TRACE(testing::Message() << live << "/" << action);
       InterruptRecovery(live, NSMakeRange(NSNotFound, 0), action == kOldCandidate);
       const int ranges = [mock_client_ getCounter:"selectedRange"];
+      const int marks = [mock_client_ getCounter:"markedRange"];
       const bool direct = action == kDirect || action == kEisu;
       // The replacement session never receives a Submit or a stale selection.
       EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
@@ -5491,7 +5711,7 @@ TEST_F(MozcImkInputControllerTest, FailedReplayFinishesTheMarkOnceBeforeOtherAct
         };
         EXPECT_FALSE(shift(NSEventModifierFlagShift));
         EXPECT_EQ(sends, 0);
-        EXPECT_EQ([mock_client_ getCounter:"markedRange"], 0);
+        EXPECT_EQ([mock_client_ getCounter:"markedRange"], marks);
         EXPECT_TRUE(shift(0));
       }
       EXPECT_EQ(sends, direct || action == kShift ? 1 : 0);

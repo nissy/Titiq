@@ -994,12 +994,16 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   DLOG(INFO) << "sender bundleID: " << clientBundle_;
 }
 
-- (void)suspendRenderer {
+- (void)requireCompositionAnchor {
   if (composedString_.length && !anchoredMark_) {
     const NSRange origin =
         NSMakeRange(compositionStart_.value_or(NSNotFound), composedString_.length);
     anchoredMark_ = AnchoredMark{origin, std::nullopt};
   }
+}
+
+- (void)suspendRenderer {
+  [self requireCompositionAnchor];
   [self advanceContextRevision];
   [self cancelCandidateUpdate];
   // Stop the timer, but keep a correction tied to this mark. A change of
@@ -1153,14 +1157,43 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   return std::nullopt;
 }
 
-// Normal replies and failed replays both end the same verified edit.
-- (std::optional<NSRange>)verifiedReplacement:(id)sender {
-  if (![self verifyAnchoredMark:sender afterDispatch:YES]) return std::nullopt;
+- (BOOL)discardEndedComposition:(id)sender
+                    markedRange:(const std::optional<NSRange> &)mark {
+  if (!composedString_.length || !mark || mark->length) return NO;
+  // A zero-length mark can have a caret location, as in NSTextView.
+  [self requireCompositionAnchor];
+  [self abandonComposition:sender];
+  return YES;
+}
+
+- (std::optional<ActiveEdit>)verifyContinuingComposition:(id)sender
+                                           afterDispatch:(BOOL)sent {
+  if (anchoredMark_) return [self verifyAnchoredMark:sender afterDispatch:sent];
+  const ActiveEdit edit = [self activeEdit];
+  if (!composedString_.length) return edit;
+
+  const uint64_t revision = candidateRevision_;
+  const auto previous = std::exchange(checkingMark_, editRevision_);
+  // An uninterrupted edit normally needs no document read. In particular,
+  // protection permits the marked range only, not the selection or text.
+  const auto mark = QueryClientRange(sender, true);
+  checkingMark_ = previous;
+  if (revision != candidateRevision_ || ![self sameEdit:edit client:sender]) {
+    return std::nullopt;
+  }
+  if ([self discardEndedComposition:sender markedRange:mark]) return std::nullopt;
+  return [self activeEdit];
+}
+
+- (std::optional<NSRange>)continuingReplacement:(id)sender {
+  if (![self verifyContinuingComposition:sender afterDispatch:YES]) return std::nullopt;
+  if (!anchoredMark_) return kImplicitReplacement;
   return NSMakeRange(anchoredMark_->origin.location, composedString_.length);
 }
 
-- (std::optional<ActiveEdit>)prepareEditingRequest:(id)sender {
-  if (anchoredMark_) return [self verifyAnchoredMark:sender afterDispatch:NO];
+- (std::optional<ActiveEdit>)prepareEditingRequest:(id)sender
+                                checkForEndedMark:(BOOL)check {
+  if (anchoredMark_) return [self verifyContinuingComposition:sender afterDispatch:NO];
   ActiveEdit edit = [self activeEdit];
   if (!composedString_.length) return edit;
   if (edit.secure) {
@@ -1173,7 +1206,17 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   } else if (CanSelectedRange(clientBundle_)) {
     edit.selection = ReadClientRange([self client]);
   }
+  // If the caret read changed protection in this same edit, only the mark's
+  // metadata remains safe to query. The caller handles the new protection.
+  if (check && [self isActiveInput:sender] && [self sameEdit:edit client:sender] &&
+      ![self verifyContinuingComposition:sender afterDispatch:NO]) {
+    return std::nullopt;
+  }
   return edit;
+}
+
+- (std::optional<ActiveEdit>)prepareEditingRequest:(id)sender {
+  return [self prepareEditingRequest:sender checkForEndedMark:NO];
 }
 
 // A host can finish its own edit after deactivation. Only the active client
@@ -1325,9 +1368,13 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   bool verifyCommit = false;
   if (result && text.length != 0 && [self canCheckDocumentInClient:sender]) {
     const bool marked = replacement.location == NSNotFound && composedString_.length;
-    insertion = replacement.location != NSNotFound
-                    ? replacement
-                    : ReadClientRange(sender, marked);
+    const auto range = replacement.location != NSNotFound
+                           ? std::optional(replacement)
+                           : QueryClientRange(sender, marked);
+    if (!current() || (marked && [self discardEndedComposition:sender markedRange:range])) {
+      return NO;
+    }
+    insertion = range.value_or(kImplicitReplacement);
     const NSUInteger start = compositionStart_.value_or(NSNotFound);
     if (replacement.location == NSNotFound && [self isSecureEventInputEnabledForContext]) {
       // Protection may already be off again when insertText returns.
@@ -1678,7 +1725,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   }
   CompositionToFinish target{[composedString_.string copy]};
   if (anchoredMark_) {
-    const auto range = [self verifiedReplacement:sender];
+    const auto range = [self continuingReplacement:sender];
     if (!range) return NO;
     target.replacement = *range;
   } else if (edit.secure) {
@@ -1709,7 +1756,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     [self finishInterruptedMark:sender];
     return;
   }
-  const auto request = [self prepareEditingRequest:sender];
+  const auto request = [self prepareEditingRequest:sender checkForEndedMark:YES];
   if (!request) return;
   const ActiveEdit edit = *request;
   // The position query and the command can each start another edit.
@@ -1864,15 +1911,14 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
         replacing:(NSRange)replacement
      originalKeys:(NSString *)keys {
   if (![self isInputClient:sender]) return NO;
-  [self cancelCandidateUpdate];
-  rendererCommand_.clear_output();
-  const uint64_t revision = candidateRevision_;
-
-  if (anchoredMark_ && replacement.location == NSNotFound) {
-    const auto range = [self verifiedReplacement:sender];
+  if (replacement.location == NSNotFound) {
+    const auto range = [self continuingReplacement:sender];
     if (!range) return NO;
     replacement = *range;
   }
+  [self cancelCandidateUpdate];
+  rendererCommand_.clear_output();
+  const uint64_t revision = candidateRevision_;
 
   // A result and the next preedit can share one response. Only the first
   // insertion replaces the old selection; the rest belongs at the new caret.
@@ -2179,7 +2225,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   SessionCommand command;
   Output output;
   command.set_type(SessionCommand::SUBMIT);
-  const auto request = [self prepareEditingRequest:sender];
+  const auto request = [self prepareEditingRequest:sender checkForEndedMark:YES];
   if (!request) return;
   const ActiveEdit edit = *request;
   // The converter commits what it would show: while Zenz checks the live
@@ -2504,7 +2550,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   }
 
   // A position query can finish the old mark without an IMK notification.
-  if (anchoredMark_ && ![self verifyAnchoredMark:inputClient_ afterDispatch:NO]) return;
+  if ((anchoredMark_ || layout.visible()) &&
+      ![self verifyContinuingComposition:inputClient_ afterDispatch:NO]) return;
   if (!current()) return;
   layout.mutable_output()->Swap(rendererCommand_.mutable_output());
   // A previously open list can be shown again after returning to this
@@ -2619,17 +2666,29 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // Before activation (or after focus left), the host still owns this key.
   if (![self isActiveInput:sender]) return NO;
   if ([event type] == NSEventTypeCursorUpdate) {
-    if (composedString_.length != 0 && !anchoredMark_) {
-      [[self client] setMarkedText:composedString_
-                    selectionRange:[self selectionRange]
-                  replacementRange:kImplicitReplacement];
+    if (!composedString_.length) return NO;
+    if (anchoredMark_ || [self isSecureEventInputEnabledForContext]) {
+      // A position update alone cannot reapply an interrupted or protected
+      // mark. An anchored edit may remain available to the next operation.
+      [self verifyContinuingComposition:sender afterDispatch:NO];
+      return NO;
     }
+    [self requireCompositionAnchor];
+    if (![self verifyContinuingComposition:sender afterDispatch:NO]) return NO;
+    // This is only a redraw of the mark the host still owns. It neither
+    // reuses the original replacement range nor starts a new edit.
+    anchoredMark_.reset();
+    [sender setMarkedText:composedString_
+           selectionRange:[self selectionRange]
+         replacementRange:kImplicitReplacement];
     return NO;
   }
   if ([event type] == NSEventTypeLeftMouseDown) {
     // The click goes to the application; the cursor may move with it, away
     // from what Titiq committed.
+    [self requireCompositionAnchor];
     [self advanceContextRevision];
+    if (anchoredMark_ && rendererCommand_.has_output()) [self scheduleCandidateUpdate];
     return NO;
   }
   if ([event type] != NSEventTypeKeyDown && [event type] != NSEventTypeFlagsChanged) {
@@ -2652,11 +2711,16 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // does not mean the application has ended it. A protected field may
   // only resolve a remaining mark through the protected recovery path.
   std::optional<ActiveEdit> verified;
-  if ((modeKey || mapped) && anchoredMark_) {
+  if ((modeKey || mapped) && composedString_.length) {
+    const bool anchored = anchoredMark_.has_value();
     const ActiveEdit before = [self activeEdit];
     protectedKey = before.secure;
-    verified = [self verifyAnchoredMark:sender afterDispatch:NO];
-    if (![self ownsActiveEdit:before client:sender]) return YES;
+    verified = modeKey ? [self verifyContinuingComposition:sender afterDispatch:NO]
+                       : [self prepareEditingRequest:sender checkForEndedMark:YES];
+    if (![self isActiveInput:sender] || ![self sameEdit:before client:sender] ||
+        (anchored && ![self ownsEdit:before client:sender])) {
+      return YES;
+    }
     if (!verified && ![self hasInterruptedMark:sender]) return YES;
   }
   if ((modeKey || mapped) && [self hasInterruptedMark:sender]) {
@@ -2844,13 +2908,10 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     return;
   }
   id client = [self client];
-  NSRange replacement = kImplicitReplacement;
-  if (anchoredMark_) {
-    const auto range = [self verifiedReplacement:client];
-    if (!range) return;
-    replacement = *range;
-  }
-  [self commitResult:output client:client replacing:replacement];
+  if (![self isInputClient:client]) return;
+  const auto replacement = [self continuingReplacement:client];
+  if (!replacement) return;
+  [self commitResult:output client:client replacing:*replacement];
 }
 
 #pragma mark callbacks
