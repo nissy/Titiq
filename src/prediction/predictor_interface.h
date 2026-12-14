@@ -65,14 +65,18 @@ class PredictorInterface {
   // results[0] stores the committed result.
   // We can revert the Finish operation with the revert_id and Revert method.
   virtual void Finish(const ConversionRequest& request,
-                      absl::Span<const Result> results, uint32_t revert_id) {}
+                      absl::Span<const Result> results, uint64_t revert_id) {}
 
-  // Reverts the last Finish operation.
-  virtual void Revert(uint32_t revert_id) {}
+  // A receipt exists only when Finish saved rollback information.
+  virtual bool HasLearningRevert(uint64_t revert_id) const { return false; }
+
+  // Without revert_all a pass-through deletion can retain part of the
+  // committed word, which the next context can identify.
+  virtual void Revert(uint64_t revert_id, bool revert_all = false) {}
 
   // Discards only the rollback metadata for a confirmed Finish operation.
   // Learned history itself remains unchanged.
-  virtual void DiscardRevert(uint32_t revert_id) {}
+  virtual void DiscardRevert(uint64_t revert_id) {}
 
   // Syncs user-modified context.
   virtual void CommitContext(const ConversionRequest& request) const {}

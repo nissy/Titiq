@@ -30,6 +30,7 @@
 #ifndef MOZC_PREDICTION_USER_HISTORY_PREDICTOR_H_
 #define MOZC_PREDICTION_USER_HISTORY_PREDICTOR_H_
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -41,6 +42,7 @@
 #include <vector>
 
 #include "absl/base/nullability.h"
+#include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
@@ -75,13 +77,14 @@ class UserHistoryPredictor : public PredictorInterface {
 
   // Hook(s) for all mutable operations.
   void Finish(const ConversionRequest& request,
-              absl::Span<const Result> results, uint32_t revert_id) override;
+              absl::Span<const Result> results, uint64_t revert_id) override;
 
   // Revert last Finish operation.
-  void Revert(uint32_t revert_id) override;
+  bool HasLearningRevert(uint64_t revert_id) const override;
+  void Revert(uint64_t revert_id, bool revert_all = false) override;
 
   // Discard rollback metadata after the caller confirms the commit.
-  void DiscardRevert(uint32_t revert_id) override;
+  void DiscardRevert(uint64_t revert_id) override;
 
   // Syncs user-modified context.
   void CommitContext(const ConversionRequest& request) const override;
@@ -440,6 +443,9 @@ class UserHistoryPredictor : public PredictorInterface {
     // `revert_entry` is stored in the LRU cache.
     // entry.key/value() starts from the result.key/value[key/value_begin].
     std::vector<std::tuple<int32_t, int32_t, Entry>> entries;
+    // Only the affected entries, as they were immediately after Finish.
+    // The old values above cannot overwrite a subsequent personalization.
+    absl::flat_hash_map<uint64_t, std::string> committed_entries;
   };
 
   void InsertHistory(const ConversionRequest& request,
@@ -552,6 +558,7 @@ class UserHistoryPredictor : public PredictorInterface {
 
   // Internal LRU cache to store dic_key/Entry to be reverted.
   FlatConcurrentCache<uint64_t, RevertEntries> revert_cache_;
+  std::atomic<uint64_t> last_finished_id_{0};
 
   // `last_committed_entries_` stores the entries to be re-committed
   // after Revert().  Note that `last_committed_entries_` is not associated with

@@ -181,6 +181,8 @@ using ::testing::Mock;
 using ::testing::Return;
 using ::testing::SetArgPointee;
 
+constexpr uint64_t kMockLearningId = 601;
+
 void SetSendKeyCommandWithKeyString(const absl::string_view key_string,
                                     commands::Command* command) {
   command->Clear();
@@ -927,6 +929,10 @@ class SessionTest : public testing::TestWithTempUserProfile {
 
       EXPECT_CALL(*converter, CommitConversionSegments(_, _))
           .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
+      EXPECT_CALL(*converter, FinishConversion(_, _))
+          .WillOnce([](const ConversionRequest&, Segments* committed) {
+            committed->set_revert_id(kMockLearningId);
+          });
       command.Clear();
 
       session->Commit(&command);
@@ -2261,7 +2267,7 @@ TEST_F(SessionTest, SuggestionCommitOutcomeDoesNotConfuseFailureWithCommand) {
         const auto issued = waiting.issued_at;
         const auto deadline = issued + absl::Milliseconds(waiting.WaitMsec());
         const auto macro = peer.command_sequence_generation_();
-        peer.PushUndoContext();
+        peer.PushUndoContext(std::make_unique<ImeContext>(session.context()));
         const auto old_undo = peer.undo_contexts_().back().id;
 
         if (outcome == Outcome::kReject || outcome == Outcome::kCommit) {
@@ -2427,7 +2433,10 @@ TEST_F(SessionTest,
         EXPECT_CALL(*converter, CommitSegmentValue(_, 0, 0))
             .WillOnce(Return(true));
         EXPECT_CALL(*converter, FinishConversion(_, _))
-            .WillOnce(SetArgPointee<1>(Segments()));
+            .WillOnce([](const ConversionRequest&, Segments* committed) {
+              committed->Clear();
+              committed->set_revert_id(kMockLearningId);
+            });
       }
       EXPECT_CALL(*converter, StartPrediction(_, _))
           .WillOnce(DoAll(SetArgPointee<1>(remaining), Return(true)));
@@ -2442,8 +2451,8 @@ TEST_F(SessionTest,
       EXPECT_PREEDIT("い", command);
       EXPECT_EQ(session.context().composer().GetQueryForConversion(), "い");
       ASSERT_EQ(peer.undo_contexts_().size(), 1);
-      EXPECT_EQ(peer.undo_contexts_().back().revert_converter_on_undo,
-                !zero_query);
+      EXPECT_EQ(peer.undo_contexts_().back().learning_id,
+                zero_query ? 0 : kMockLearningId);
     }
   }
 }
@@ -5755,8 +5764,8 @@ TEST_F(SessionTest, PendingDirectCommitLearningIsNotCreatedForPrivateInput) {
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   EXPECT_FALSE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "private_input"));
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed_command, "private_input"));
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, CustomBackspaceCommandDoesNotUndoDirectCommit) {
@@ -5780,13 +5789,13 @@ TEST_F(SessionTest, CustomBackspaceCommandDoesNotUndoDirectCommit) {
   committed.mutable_output()->mutable_result()->set_key("あめ");
   committed.mutable_output()->mutable_result()->set_value("雨");
   ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed, "test_custom_backspace"));
-  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed, "test_custom_backspace"));
+  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   ASSERT_TRUE(SendKey("Backspace", &session, &command));
-  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, PendingDirectCommitLearningIsConfirmedByNextTextInput) {
@@ -5802,22 +5811,22 @@ TEST_F(SessionTest, PendingDirectCommitLearningIsConfirmedByNextTextInput) {
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
+      kMockLearningId, committed_command, "test_direct_commit"));
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
   EXPECT_EQ(session_peer.pending_direct_commit_learning_().key, "あめ");
   EXPECT_EQ(session_peer.pending_direct_commit_learning_().value, "雨");
   EXPECT_EQ(session_peer.pending_direct_commit_learning_().reason,
             "test_direct_commit");
-  EXPECT_NE(session_peer.pending_direct_commit_learning_().revert_context,
-            nullptr);
+  EXPECT_EQ(session_peer.pending_direct_commit_learning_().learning_id,
+            kMockLearningId);
 
   commands::KeyEvent key;
   key.set_key_code('a');
 
   session_peer.HandlePendingDirectCommitLearningForKeyEvent(key);
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, StandardBackspaceRevertsPendingDirectCommitWhenOff) {
@@ -5839,14 +5848,14 @@ TEST_F(SessionTest, StandardBackspaceRevertsPendingDirectCommitWhenOff) {
   committed.mutable_output()->mutable_result()->set_key("あめ");
   committed.mutable_output()->mutable_result()->set_value("雨");
   ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed, "test_standard_backspace_off"));
-  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed, "test_standard_backspace_off"));
+  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(AtLeast(1));
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(AtLeast(1));
   commands::Command command;
   ASSERT_TRUE(SendKey("Backspace", &session, &command));
   EXPECT_FALSE(command.output().consumed());
-  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, StandardBackspacePreservesPendingDirectCommitWhenOn) {
@@ -5868,14 +5877,14 @@ TEST_F(SessionTest, StandardBackspacePreservesPendingDirectCommitWhenOn) {
   committed.mutable_output()->mutable_result()->set_key("あめ");
   committed.mutable_output()->mutable_result()->set_value("雨");
   ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed, "test_standard_backspace_on"));
-  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed, "test_standard_backspace_on"));
+  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   ASSERT_TRUE(SendKey("Backspace", &session, &command));
   EXPECT_FALSE(command.output().consumed());
-  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, ExplicitLearningCancelRollsBackPendingDirectCommit) {
@@ -5900,15 +5909,15 @@ TEST_F(SessionTest, ExplicitLearningCancelRollsBackPendingDirectCommit) {
   committed.mutable_output()->mutable_result()->set_key("あめ");
   committed.mutable_output()->mutable_result()->set_value("雨");
   ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed, "test_explicit_learning_cancel"));
-  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed, "test_explicit_learning_cancel"));
+  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(1);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(1);
   commands::Command command;
   ASSERT_TRUE(SendKey("Ctrl Shift Backspace", &session, &command));
   EXPECT_TRUE(command.output().consumed());
   EXPECT_FALSE(command.output().has_deletion_range());
-  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, PendingDirectCommitLearningKeyEventBackspaceConfirmsInsertion) {
@@ -5924,18 +5933,18 @@ TEST_F(SessionTest, PendingDirectCommitLearningKeyEventBackspaceConfirmsInsertio
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
+      kMockLearningId, committed_command, "test_direct_commit"));
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
   commands::KeyEvent key;
   key.set_special_key(commands::KeyEvent::BACKSPACE);
 
   // The raw event is no longer a rollback request after it was dispatched
   // as an insertion action.  Only the keymap-selected Revert cancels it.
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   session_peer.HandlePendingDirectCommitLearningForKeyEvent(key);
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, PendingDirectCommitLearningKeyEventEscapeConfirmsInsertion) {
@@ -5951,17 +5960,17 @@ TEST_F(SessionTest, PendingDirectCommitLearningKeyEventEscapeConfirmsInsertion) 
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
+      kMockLearningId, committed_command, "test_direct_commit"));
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
   commands::KeyEvent key;
   key.set_special_key(commands::KeyEvent::ESCAPE);
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   session_peer.HandlePendingDirectCommitLearningForKeyEvent(key);
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, PendingDirectCommitLearningIsDiscardedBySessionCommand) {
@@ -5977,15 +5986,15 @@ TEST_F(SessionTest, PendingDirectCommitLearningIsDiscardedBySessionCommand) {
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
+      kMockLearningId, committed_command, "test_direct_commit"));
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
   commands::Command command;
   ASSERT_TRUE(SendCommand(commands::SessionCommand::REVERT, &session,
                           &command));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest,
@@ -6002,15 +6011,15 @@ TEST_F(SessionTest,
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed_command, "test_direct_commit"));
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   ASSERT_TRUE(SendCommand(commands::SessionCommand::RESET_CONTEXT, &session,
                           &command));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest,
@@ -6027,16 +6036,16 @@ TEST_F(SessionTest,
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
+      kMockLearningId, committed_command, "test_direct_commit"));
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   ASSERT_TRUE(SendCommand(commands::SessionCommand::TURN_OFF_IME, &session,
                           &command));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
   EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
 }
 
@@ -6053,15 +6062,15 @@ TEST_F(SessionTest, PendingDirectCommitLearningIsConfirmedByIMEOff) {
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
+      kMockLearningId, committed_command, "test_direct_commit"));
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
   commands::Command command;
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   EXPECT_TRUE(session.IMEOff(&command));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
   EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
 }
 
@@ -6078,15 +6087,15 @@ TEST_F(SessionTest, PendingDirectCommitLearningIsConfirmedByMakeSureIMEOff) {
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
+      kMockLearningId, committed_command, "test_direct_commit"));
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
   commands::Command command;
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   EXPECT_TRUE(session.MakeSureIMEOff(&command));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
   EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
 }
 
@@ -6101,9 +6110,9 @@ TEST_F(SessionTest, PendingDirectCommitLearningIgnoresEmptyResult) {
   commands::Command committed_command;
 
   EXPECT_FALSE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
+      kMockLearningId, committed_command, "test_direct_commit"));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, TestSendKey) {
@@ -8132,6 +8141,7 @@ TEST_F(SessionTest,
                            const ConversionRequest&,
                            Segments* segments) {
         committed_segments = *segments;
+        segments->set_revert_id(kMockLearningId);
       }));
 
   command.Clear();
@@ -8151,11 +8161,11 @@ TEST_F(SessionTest,
                 converter::Attribute::RERANKED,
             0);
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
   EXPECT_EQ(session_peer.pending_direct_commit_learning_().key, "きょう");
   EXPECT_EQ(session_peer.pending_direct_commit_learning_().value, "きょう");
-  EXPECT_NE(session_peer.pending_direct_commit_learning_().revert_context,
-            nullptr);
+  EXPECT_EQ(session_peer.pending_direct_commit_learning_().learning_id,
+            kMockLearningId);
 }
 
 TEST_F(SessionTest,
@@ -8300,17 +8310,19 @@ TEST_F(SessionTest,
   ASSERT_TRUE(session.ConvertCancel(&command));
 
   EXPECT_CALL(*converter, FinishConversion(_, _))
-      .WillOnce(Invoke([](const ConversionRequest&, Segments*) {}));
+      .WillOnce(Invoke([](const ConversionRequest&, Segments* segments) {
+        segments->set_revert_id(kMockLearningId);
+      }));
 
   command.Clear();
   InsertCharacterString("。", ".", &session, &command);
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
   command.Clear();
   ASSERT_TRUE(session.Backspace(&command));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest,
@@ -8353,7 +8365,7 @@ TEST_F(SessionTest,
   InsertCharacterString("。", ".", &session, &command);
 
   EXPECT_RESULT("あ。", command);
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest,
@@ -8407,7 +8419,7 @@ TEST_F(SessionTest,
   EXPECT_PREEDIT("きょう…", command);
   EXPECT_FALSE(command.output().has_result());
   EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, DirectCommitKeepsNumericPunctuationInComposition) {
@@ -8752,10 +8764,10 @@ TEST_F(SessionTest, FailedUndoDoesNotRevertLearningOrConsumeUndoContext) {
   committed.mutable_output()->mutable_result()->set_key("あめ");
   committed.mutable_output()->mutable_result()->set_value("雨");
   ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed, "test_failed_undo"));
-  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed, "test_failed_undo"));
+  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   ASSERT_TRUE(SendUndoWithId(commands::SessionCommand::PREPARE_UNDO,
                              peer.undo_contexts_().back().id, &session, &command));
@@ -8765,7 +8777,7 @@ TEST_F(SessionTest, FailedUndoDoesNotRevertLearningOrConsumeUndoContext) {
   EXPECT_TRUE(session.SendCommand(&command));
   EXPECT_FALSE(command.output().has_deletion_range());
   EXPECT_EQ(peer.undo_contexts_().size(), undo_count);
-  EXPECT_TRUE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_TRUE(peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, UndoChecksCommitIdBeforeRevertingLearning) {
@@ -8784,12 +8796,13 @@ TEST_F(SessionTest, UndoChecksCommitIdBeforeRevertingLearning) {
   commands::Command committed;
   committed.mutable_output()->mutable_result()->set_key("あいうえお");
   committed.mutable_output()->mutable_result()->set_value("あいうえお");
+  constexpr uint64_t kUnrelatedLearningId = kMockLearningId + 1;
   ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed, "test_checked_undo"));
+      kUnrelatedLearningId, committed, "test_checked_undo"));
 
   // A delayed undo must leave even an identically spelled commit intact.
   const uint64_t id = peer.undo_contexts_().back().id;
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   using C = commands::SessionCommand;
   ASSERT_TRUE(SendCommand(C::PREPARE_UNDO, &session, &command));
@@ -8809,14 +8822,19 @@ TEST_F(SessionTest, UndoChecksCommitIdBeforeRevertingLearning) {
   EXPECT_FALSE(command.output().has_candidate_window());
   EXPECT_FALSE(command.output().has_config());
   EXPECT_EQ(peer.undo_contexts_().size(), count);
-  EXPECT_TRUE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_TRUE(peer.pending_direct_commit_learning_().pending());
   Mock::VerifyAndClearExpectations(converter.get());
 
+  EXPECT_CALL(*converter,
+              RevertConversion(::testing::Pointee(::testing::Property(
+                                   &Segments::revert_id, kMockLearningId)),
+                               true));
   ASSERT_TRUE(SendUndoWithId(C::UNDO, id, &session, &command));
   ASSERT_TRUE(command.output().has_deletion_range());
   EXPECT_EQ(command.output().deletion_range().length(), 5);
   EXPECT_EQ(peer.undo_contexts_().size(), count - 1);
-  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_EQ(peer.pending_direct_commit_learning_().learning_id,
+            kUnrelatedLearningId);
 }
 
 TEST_F(SessionTest, RequestUndoDoesNotRollbackBeforeClientAcknowledgement) {
@@ -8831,17 +8849,17 @@ TEST_F(SessionTest, RequestUndoDoesNotRollbackBeforeClientAcknowledgement) {
   committed.mutable_output()->mutable_result()->set_key("あめ");
   committed.mutable_output()->mutable_result()->set_value("雨");
   ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed, "test_request_undo"));
-  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed, "test_request_undo"));
+  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   EXPECT_TRUE(session.RequestUndo(&command));
   EXPECT_TRUE(command.output().consumed());
   ASSERT_TRUE(command.output().has_callback());
   EXPECT_EQ(command.output().callback().session_command().type(),
             commands::SessionCommand::UNDO);
-  EXPECT_TRUE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_TRUE(peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, UndoForSingleSegment) {
@@ -9147,7 +9165,7 @@ TEST_F(SessionTest, RejectedCandidateCommitKeepsEarlierUndo) {
     ASSERT_TRUE(command.output().has_deletion_range());
     EXPECT_EQ(command.output().deletion_range().length(), 1);
     EXPECT_PREEDIT("阿伊宇江", command);
-    EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+    EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
     SetSendCommandCommand(commands::SessionCommand::UNDO, &command);
     command.mutable_input()->mutable_command()->set_undo_id(actual_undo_id);
     ASSERT_TRUE(session.SendCommand(&command));
@@ -15949,7 +15967,7 @@ TEST_F(SessionTest, IssueRevert) {
   // Changes the state to PRECOMPOSITION
   session.IMEOn(&command);
 
-  EXPECT_CALL(*converter, RevertConversion(_));
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   EXPECT_CALL(*converter, ResetConversion(_));
   session.Revert(&command);
   EXPECT_FALSE(command.output().consumed());
@@ -15972,7 +15990,7 @@ TEST_F(SessionTest, TestSendKeyRevertDoesNotModifyConverterOrUndoContext) {
 
   // TEST_SEND_KEY must only report that the application's Backspace passes
   // through; the actual Revert is performed once by SEND_KEY.
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   EXPECT_CALL(*converter, ResetConversion(_)).Times(0);
   commands::Command command;
   ASSERT_TRUE(TestSendKey("Backspace", &session, &command));
@@ -15980,7 +15998,7 @@ TEST_F(SessionTest, TestSendKeyRevertDoesNotModifyConverterOrUndoContext) {
   EXPECT_EQ(peer.undo_contexts_().size(), undo_count);
   Mock::VerifyAndClearExpectations(converter.get());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(1);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(1);
   EXPECT_CALL(*converter, ResetConversion(_)).Times(1);
   ASSERT_TRUE(SendKey("Backspace", &session, &command));
   EXPECT_FALSE(command.output().consumed());
@@ -16007,7 +16025,7 @@ TEST_F(SessionTest, CancelKeyForCompositionOrConversionRevertsHistoryAfterCommit
   // precomposition state.  After a commit, a key assigned to Cancel should
   // still rollback the just-learned history and be echoed back so that the
   // application can handle the key event.
-  EXPECT_CALL(*converter, RevertConversion(_));
+  EXPECT_CALL(*converter, RevertConversion(_, _));
   EXPECT_CALL(*converter, ResetConversion(_));
 
   commands::Command command;
@@ -16034,7 +16052,7 @@ TEST_F(SessionTest, TestSendKeyCancelKeyIsReadOnlyUntilSendKey) {
 
   // TSF probes before it actually sends the key. The probe must not change
   // converter learning or its reversible history.
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   EXPECT_CALL(*converter, ResetConversion(_)).Times(0);
 
   commands::Command command;
@@ -16044,7 +16062,7 @@ TEST_F(SessionTest, TestSendKeyCancelKeyIsReadOnlyUntilSendKey) {
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
   Mock::VerifyAndClearExpectations(converter.get());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(1);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(1);
   EXPECT_CALL(*converter, ResetConversion(_)).Times(1);
   command.Clear();
   ASSERT_TRUE(SetSendKeyCommand("Ctrl z", &command));
@@ -16154,6 +16172,7 @@ TEST_F(SessionTest, LiveChoiceLearningAtDirectCommit) {
         .WillOnce(Return(true));
     EXPECT_CALL(*converter, FinishConversion(_, _))
         .WillOnce([&](const ConversionRequest& request, Segments* segments) {
+          segments->set_revert_id(kMockLearningId);
           EXPECT_EQ(request.key(), c.corrected ? "あい" : "あ");
           if (c.corrected) {
             ASSERT_EQ(segments->conversion_segments_size(), 2);
@@ -16173,7 +16192,7 @@ TEST_F(SessionTest, LiveChoiceLearningAtDirectCommit) {
     }
     EXPECT_RESULT(c.value, command);
     EXPECT_FALSE(command.output().has_preedit());
-    EXPECT_EQ(peer.pending_direct_commit_learning_().pending, c.punctuation);
+    EXPECT_EQ(peer.pending_direct_commit_learning_().pending(), c.punctuation);
     if (c.punctuation) {
       EXPECT_EQ(peer.pending_direct_commit_learning_().value,
                 c.corrected ? "阿伊" : "阿");
@@ -16200,15 +16219,15 @@ TEST_F(SessionTest, PendingDirectCommitLearningIsDiscardedByCancelKeyEchoBack) {
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   ASSERT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed_command, "test_direct_commit"));
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
   commands::Command command;
   ASSERT_TRUE(SetSendKeyCommand("Ctrl z", &command));
   EXPECT_TRUE(session.SendKey(&command));
 
   EXPECT_FALSE(command.output().consumed());
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest,
@@ -16231,20 +16250,20 @@ TEST_F(SessionTest,
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   ASSERT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed_command, "test_direct_commit"));
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
   commands::Command command;
   ASSERT_TRUE(SetSendKeyCommand("Ctrl z", &command));
   EXPECT_TRUE(session.TestSendKey(&command));
 
   EXPECT_FALSE(command.output().consumed());
-  EXPECT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
   command.Clear();
   ASSERT_TRUE(SetSendKeyCommand("Ctrl z", &command));
   EXPECT_TRUE(session.SendKey(&command));
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, TestSendKeyDoesNotResetActiveZeroQuerySuggestion) {
@@ -16304,14 +16323,17 @@ TEST_F(SessionTest, Issue3428520) {
   EXPECT_SINGLE_SEGMENT("あいうえお", command);
 
   EXPECT_CALL(*converter, CommitConversionSegments(_, _)).WillOnce(Return(true));
-  EXPECT_CALL(*converter, FinishConversion(_, _));
+  EXPECT_CALL(*converter, FinishConversion(_, _))
+      .WillOnce([](const ConversionRequest&, Segments* committed) {
+        committed->set_revert_id(kMockLearningId);
+      });
   command.Clear();
   session.Commit(&command);
   EXPECT_FALSE(command.output().has_preedit());
   EXPECT_RESULT("あいうえお", command);
 
   // RevertConversion must be called.
-  EXPECT_CALL(*converter, RevertConversion(_));
+  EXPECT_CALL(*converter, RevertConversion(_, _));
   command.Clear();
   session.Undo(&command);
 }
@@ -20317,7 +20339,7 @@ TEST_F(SessionTest, SetConfig) {
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
   Session session(engine);
   SessionTestPeer session_peer(session);
-  session_peer.PushUndoContext();
+  session_peer.PushUndoContext(std::make_unique<ImeContext>(session.context()));
   session.SetConfig(config);
 
   EXPECT_EQ(config.get(), &session_peer.context_()->GetConfig());
@@ -20552,6 +20574,7 @@ TEST_F(SessionTest,
                            const ConversionRequest&,
                            Segments* segments) {
         committed_segments = *segments;
+        segments->set_revert_id(kMockLearningId);
       }));
 
   command.Clear();
@@ -20559,7 +20582,7 @@ TEST_F(SessionTest,
 
   EXPECT_TRUE(command.output().consumed());
   EXPECT_RESULT_AND_KEY("おつかれぺん。", "おつかれぺん。", command);
-  EXPECT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_TRUE(session_peer.pending_direct_commit_learning_().pending());
   EXPECT_EQ(session_peer.pending_direct_commit_learning_().key,
             "おつかれぺん");
   EXPECT_EQ(session_peer.pending_direct_commit_learning_().value,
@@ -23837,7 +23860,7 @@ TEST_F(SessionTest, ZenzCheckDroppedWhenTheSettingIsTurnedOff) {
       InsertCharacterString("。", ".", &session, &command);
       EXPECT_RESULT_AND_KEY("愛うえお。", "あいうえお。", command);
       EXPECT_FALSE(command.output().has_preedit());
-      EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+      EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
       EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
       continue;
     }
@@ -25475,7 +25498,7 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
           session.SetConfig(config);
         }
         InsertCharacterString("。", ".", &session, &command);
-        EXPECT_FALSE(peer.pending_direct_commit_learning_().pending);
+        EXPECT_FALSE(peer.pending_direct_commit_learning_().pending());
         break;
       case Op::kLetter:
         InsertCharacterChars("a", &session, &command);
@@ -25774,7 +25797,7 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionWithoutZenz) {
 
   // The held spelling was committed directly. Delete its three characters
   // and restore the four kana without reverting an earlier conversion.
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   ASSERT_TRUE(command.output().result().has_undo_id());
   const uint64_t id = command.output().result().undo_id();
   ASSERT_TRUE(SendUndoWithId(commands::SessionCommand::PREPARE_UNDO, id,
@@ -28322,6 +28345,244 @@ TEST_F(FirstConvertKeyTest, UndoLearnsAccordingToTheAppliedReplacement) {
       EXPECT_TRUE(command_.output().has_deletion_range());
       EXPECT_EQ(GetComposition(command_), result.value());
       EXPECT_EQ(frequency(), c.preserve ? 1 : 0);
+    }
+  }
+}
+
+TEST_F(FirstConvertKeyTest, UndoDoesNotRelearnAnIdenticalEarlierWord) {
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    engine_->ClearUserHistory();
+    engine_->ClearUserPrediction();
+    engine_->Wait();
+    config_.set_use_live_conversion(live);
+    config_.set_preserve_learning_on_commit_undo(false);
+    Session session(*engine_);
+    Start(session, "nihonn");
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session.set_client_capability(capability);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    const std::string value = command_.output().result().value();
+    const auto frequency = [&] {
+      const auto entry = history.Lookup("にほん", value);
+      return entry ? entry->suggestion_freq() : 0;
+    };
+    ASSERT_EQ(frequency(), 1);
+
+    commands::Context preceding;
+    preceding.set_preceding_text(value);
+    InsertCharacterCharsWithContext("nihonn", preceding, &session, &command_);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    ASSERT_EQ(command_.output().result().value(), value);
+    ASSERT_TRUE(command_.output().result().has_undo_id());
+    ASSERT_EQ(frequency(), 2);
+    ASSERT_TRUE(SendUndoWithId(commands::SessionCommand::UNDO,
+                               command_.output().result().undo_id(), &session,
+                               &command_));
+    EXPECT_EQ(command_.output().deletion_range().length(),
+              Util::CharsLen(value));
+    EXPECT_EQ(frequency(), 1);
+    ASSERT_TRUE(SendKey("Esc", &session, &command_));
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(frequency(), 1);
+  }
+}
+
+TEST_F(FirstConvertKeyTest, EarlierUndoDoesNotOverwriteALaterSameWord) {
+  using C = commands::SessionCommand;
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  const auto& segment_history =
+      static_cast<const converter::Converter&>(*engine_->GetConverter())
+          .rewriter();
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    engine_->ClearUserHistory();
+    engine_->ClearUserPrediction();
+    engine_->Wait();
+    ScopedClockMock clock(absl::FromUnixSeconds(1'780'000'000));
+    config_.set_use_live_conversion(live);
+    config_.set_preserve_learning_on_commit_undo(false);
+    Session older(*engine_);
+    Session newer(*engine_);
+    const auto choose = [&](Session& session) {
+      Start(session, "kyouha");
+      commands::Capability capability;
+      capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+      session.set_client_capability(capability);
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      const std::string initial = GetComposition(command_);
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      ASSERT_NE(GetComposition(command_), initial);
+    };
+    // Keep both choices from the original ranking so that the second is
+    // an explicit repetition, not automatic acceptance of learned text.
+    ASSERT_NO_FATAL_FAILURE(choose(older));
+    ASSERT_NO_FATAL_FAILURE(choose(newer));
+    SessionTestPeer old_peer(older);
+    SessionTestPeer new_peer(newer);
+    ASSERT_TRUE(SendKey("Enter", &older, &command_));
+    const auto first = command_.output().result();
+    ASSERT_TRUE(first.has_undo_id());
+    const uint64_t first_learning =
+        old_peer.undo_contexts_().back().learning_id;
+    ASSERT_NE(first_learning, 0);
+    ASSERT_TRUE(segment_history.HasLearningRevert(first_learning));
+    ASSERT_TRUE(SendKey("Enter", &newer, &command_));
+    const auto second = command_.output().result();
+    ASSERT_TRUE(second.has_undo_id());
+    ASSERT_EQ(first.value(), second.value());
+    EXPECT_NE(first.undo_id(), second.undo_id());
+    ASSERT_NE(new_peer.undo_contexts_().back().learning_id, 0);
+    EXPECT_NE(first_learning, new_peer.undo_contexts_().back().learning_id);
+    EXPECT_FALSE(segment_history.HasLearningRevert(first_learning));
+    const auto frequency = [&] {
+      const auto entry = history.Lookup("きょうは", second.value());
+      return entry ? entry->suggestion_freq() : 0;
+    };
+    ASSERT_EQ(frequency(), 2);
+
+    command_.Clear();
+    ASSERT_TRUE(older.CancelLastLearning(&command_));
+    EXPECT_FALSE(command_.output().has_deletion_range());
+    EXPECT_EQ(frequency(), 2);  // Ambiguous shared effect is left alone.
+    EXPECT_EQ(old_peer.undo_contexts_().back().learning_id, 0);
+    ASSERT_TRUE(SendUndoWithId(C::UNDO, first.undo_id(), &older, &command_));
+    EXPECT_EQ(command_.output().deletion_range().length(),
+              Util::CharsLen(first.value()));
+    EXPECT_EQ(frequency(), 2);
+    ASSERT_TRUE(SendUndoWithId(C::UNDO, second.undo_id(), &newer, &command_));
+    EXPECT_EQ(command_.output().deletion_range().length(),
+              Util::CharsLen(second.value()));
+    EXPECT_EQ(frequency(), 1);
+  }
+}
+
+TEST_F(FirstConvertKeyTest,
+       ExplicitLearningCancellationDoesNotRelearnUnchangedText) {
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    history.Clear();
+    config_.set_use_live_conversion(live);
+    config_.set_preserve_learning_on_commit_undo(true);
+    Session session(*engine_);
+    Start(session, "kyouha");
+    for (const auto key : {"Space", "Space", "Enter"}) {
+      ASSERT_TRUE(SendKey(key, &session, &command_));
+    }
+    const auto result = command_.output().result();
+    ASSERT_TRUE(result.has_undo_id());
+    ASSERT_FALSE(result.value().empty());
+    const auto frequency = [&] {
+      const auto entry = history.Lookup("きょうは", result.value());
+      return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+    };
+    ASSERT_EQ(frequency(), 1);
+    command_.Clear();
+    ASSERT_TRUE(session.CancelLastLearning(&command_));
+    EXPECT_FALSE(command_.output().has_result());
+    EXPECT_FALSE(command_.output().has_deletion_range());
+    EXPECT_EQ(frequency(), 0);
+
+    commands::Context context;
+    context.set_preceding_text(result.value());
+    InsertCharacterCharsWithContext("a", context, &session, &command_);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(frequency(), 0);
+  }
+}
+
+TEST_F(FirstConvertKeyTest, UndoUsesLearningFromTheSpecificCommit) {
+  using C = commands::SessionCommand;
+  enum class Finish { kNormal, kPrefix, kWholeFromPrefix, kWithoutLearning };
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  const auto frequency = [&](absl::string_view key, absl::string_view value) {
+    const auto entry = history.Lookup(key, value);
+    return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+  };
+  for (const bool live : {false, true}) {
+    for (const bool preserve : {false, true}) {
+      for (const Finish finish :
+           {Finish::kNormal, Finish::kPrefix, Finish::kWholeFromPrefix,
+            Finish::kWithoutLearning}) {
+        SCOPED_TRACE(absl::StrCat("live=", live, " preserve=", preserve,
+                                  " case=", static_cast<int>(finish)));
+        engine_->ClearUserHistory();
+        engine_->ClearUserPrediction();
+        engine_->Wait();
+        config_.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+        config_.set_use_live_conversion(live);
+        config_.set_preserve_learning_on_commit_undo(preserve);
+        Session session(*engine_);
+        SessionTestPeer peer(session);
+        Start(session, "kyouha");
+        config_.set_custom_keymap_table(kSegmentKeymap);
+        UseKeymap(session, config::Config::CUSTOM);
+        commands::Capability capability;
+        capability.set_text_deletion(
+            commands::Capability::DELETE_PRECEDING_TEXT);
+        session.set_client_capability(capability);
+        ASSERT_TRUE(SendKey("Space", &session, &command_));
+        ASSERT_TRUE(SendKey("Enter", &session, &command_));
+        const auto first = command_.output().result();
+        ASSERT_TRUE(first.has_undo_id());
+        ASSERT_EQ(frequency("きょうは", first.value()), 1);
+        const auto earlier_learning_id =
+            peer.undo_contexts_().back().learning_id;
+        ASSERT_NE(earlier_learning_id, 0);
+
+        if (finish == Finish::kWithoutLearning) {
+          auto no_history = session.context().GetConfig();
+          no_history.set_history_learning_level(config::Config::NO_HISTORY);
+          session.SetConfig(no_history);
+        }
+        const bool prefix = finish == Finish::kPrefix;
+        const bool prefix_key = prefix || finish == Finish::kWholeFromPrefix;
+        const absl::string_view second_reading = prefix ? "このはし" : "はし";
+        InsertCharacterChars(prefix ? "konohashi" : "hashi", &session,
+                             &command_);
+        ASSERT_TRUE(SendKey("Space", &session, &command_));
+        if (prefix) ASSERT_GT(command_.output().preedit().segment_size(), 1);
+        const std::string editable = GetComposition(command_);
+        ASSERT_TRUE(
+            SendKey(prefix_key ? "Shift Down" : "Enter", &session, &command_));
+        const auto second = command_.output().result();
+        ASSERT_TRUE(second.has_undo_id());
+        EXPECT_NE(second.undo_id(), first.undo_id());
+        EXPECT_EQ(command_.output().has_preedit(), prefix);
+        const bool learned = !prefix && finish != Finish::kWithoutLearning;
+        const auto learned_id = peer.undo_contexts_().back().learning_id;
+        EXPECT_EQ(learned_id != 0, learned);
+        EXPECT_NE(learned_id, earlier_learning_id);
+        EXPECT_EQ(frequency(second_reading, second.value()), learned ? 1 : 0);
+
+        ASSERT_TRUE(
+            SendUndoWithId(C::UNDO, first.undo_id(), &session, &command_));
+        EXPECT_FALSE(command_.output().has_deletion_range());
+        ASSERT_TRUE(
+            SendUndoWithId(C::UNDO, second.undo_id(), &session, &command_));
+        ASSERT_TRUE(command_.output().has_deletion_range());
+        EXPECT_EQ(command_.output().deletion_range().length(),
+                  Util::CharsLen(second.value()));
+        EXPECT_EQ(GetComposition(command_), editable);
+        EXPECT_EQ(frequency("きょうは", first.value()), 1);
+        EXPECT_EQ(frequency(second_reading, second.value()),
+                  learned && preserve ? 1 : 0);
+        // Do not recommit the restored conversion when typing in live-off
+        // mode. Return to its reading, then ask for ordinary conversion.
+        ASSERT_TRUE(SendKey("Esc", &session, &command_));
+        EXPECT_FALSE(command_.output().has_result());
+        ASSERT_TRUE(SendKey("a", &session, &command_));
+        EXPECT_FALSE(command_.output().has_result());
+        ASSERT_TRUE(SendKey("Space", &session, &command_));
+        EXPECT_EQ(frequency("きょうは", first.value()), 1);
+        EXPECT_EQ(frequency(second_reading, second.value()),
+                  learned && preserve ? 1 : 0);
+      }
     }
   }
 }

@@ -148,7 +148,7 @@ std::vector<Result> Predictor::Convert(const ConversionRequest& request) const {
 }
 
 void Predictor::Finish(const ConversionRequest& request,
-                       absl::Span<const Result> results, uint32_t revert_id) {
+                       absl::Span<const Result> results, uint64_t revert_id) {
   user_history_predictor_->Finish(request, results, revert_id);
 }
 
@@ -158,11 +158,15 @@ void Predictor::CommitContext(const ConversionRequest& request) const {
 
 // Since DictionaryPredictor is immutable, no need
 // to call DictionaryPredictor::Revert/Clear*/Finish methods.
-void Predictor::Revert(uint32_t revert_id) {
-  user_history_predictor_->Revert(revert_id);
+bool Predictor::HasLearningRevert(uint64_t revert_id) const {
+  return user_history_predictor_->HasLearningRevert(revert_id);
 }
 
-void Predictor::DiscardRevert(uint32_t revert_id) {
+void Predictor::Revert(uint64_t revert_id, bool revert_all) {
+  user_history_predictor_->Revert(revert_id, revert_all);
+}
+
+void Predictor::DiscardRevert(uint64_t revert_id) {
   user_history_predictor_->DiscardRevert(revert_id);
 }
 

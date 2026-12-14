@@ -1149,7 +1149,12 @@ void Converter::FinishConversion(const ConversionRequest& request,
   } else {
     rewriter_->Finish(finish_req, *segments);
   }
-  predictor_->Finish(finish_req, committed_results, segments->revert_id());
+  predictor_->Finish(finish_req, committed_results, revert_id);
+  if (!predictor_->HasLearningRevert(revert_id) &&
+      !rewriter_->HasLearningRevert(revert_id)) {
+    // A text result or a Finish attempt does not imply reversible learning.
+    segments->set_revert_id(0);
+  }
 
   // Remove the front segments except for some segments which will be
   // used as history segments.
@@ -1439,12 +1444,12 @@ void Converter::CancelConversion(Segments* segments) const {
 
 void Converter::ResetConversion(Segments* segments) const { segments->Clear(); }
 
-void Converter::RevertConversion(Segments* segments) const {
+void Converter::RevertConversion(Segments* segments, bool revert_all) const {
   if (segments->revert_id() == 0) {
     return;
   }
-  rewriter_->Revert(*segments);
-  predictor_->Revert(segments->revert_id());
+  rewriter_->Revert(*segments, revert_all);
+  predictor_->Revert(segments->revert_id(), revert_all);
   segments->set_revert_id(0);
 }
 

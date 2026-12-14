@@ -440,7 +440,7 @@ class MockPredictor : public mozc::prediction::PredictorInterface {
               (const, override));
   MOCK_METHOD(std::vector<Result>, Convert, (const ConversionRequest&),
               (const, override));
-  MOCK_METHOD(void, Revert, (uint32_t), (override));
+  MOCK_METHOD(void, Revert, (uint64_t, bool), (override));
   MOCK_METHOD(absl::string_view, GetPredictorName, (), (const, override));
   MOCK_METHOD(void, CommitContext, (const ConversionRequest&),
               (const, override));
@@ -456,7 +456,7 @@ class MockRewriter : public RewriterInterface {
   MOCK_METHOD(bool, Sync, (), (override));
   MOCK_METHOD(bool, Rewrite, (const ConversionRequest&, Segments*),
               (const, override));
-  MOCK_METHOD(void, Revert, (const Segments&), (override));
+  MOCK_METHOD(void, Revert, (const Segments&, bool), (override));
 };
 
 class ConverterTest : public testing::TestWithTempUserProfile {
@@ -2768,8 +2768,8 @@ TEST_F(ConverterTest, RevertConversion) {
   auto mock_predictor = absl::make_unique<MockPredictor>();
   auto mock_rewriter = absl::make_unique<MockRewriter>();
 
-  EXPECT_CALL(*mock_predictor, Revert(_)).Times(1);
-  EXPECT_CALL(*mock_rewriter, Revert(_)).Times(1);
+  EXPECT_CALL(*mock_predictor, Revert(_, false)).Times(1);
+  EXPECT_CALL(*mock_rewriter, Revert(_, false)).Times(1);
 
   ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<engine::Modules> modules,

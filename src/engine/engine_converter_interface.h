@@ -409,8 +409,12 @@ class EngineConverterInterface {
   virtual void CommitHead(size_t count, const composer::Composer& composer,
                           size_t* committed_size) = 0;
 
-  // Revert the last "Commit" operation
-  virtual void Revert() = 0;
+  // Move ownership of the undo receipt out of the editable converter state.
+  // A submitted prefix or a commit with no reversible learning returns zero.
+  virtual uint64_t TakeLearningUndoId() { return 0; }
+  // Whether a following Finish may also learn an already submitted prefix.
+  virtual bool HasSubmittedSegments() const { return false; }
+  virtual void RevertLearning(uint64_t id, bool revert_all) {}
 
   // The text of the history segments: what was committed just before, for as
   // long as the converter still takes it as the text before the cursor (it
@@ -418,9 +422,8 @@ class EngineConverterInterface {
   // when there is none. Converters without history have none.
   virtual std::string GetHistoryValue() const { return std::string(); }
 
-  // Keep learning from the last commit and consume its undo metadata only.
-  // Converters without reversible learning have nothing to finalize.
-  virtual void ConfirmLastCommitLearning() {}
+  // Keep the specified commit's learning and consume only its undo metadata.
+  virtual void ConfirmLearning(uint64_t id) {}
 
   // Delete candidate from user input history.
   // Try to delete the current selected candidate if |id| is not specified.

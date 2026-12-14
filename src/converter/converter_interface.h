@@ -147,8 +147,9 @@ class ConverterInterface {
   // Reset segments and context
   virtual void ResetConversion(Segments* segments) const = 0;
 
-  // Revert last Finish operation
-  virtual void RevertConversion(Segments* segments) const = 0;
+  // Revert the Finish operation identified by segments->revert_id().
+  virtual void RevertConversion(Segments* segments,
+                                bool revert_all = false) const = 0;
 
   // Delete candidate from user input history.
   // Returns false if the candidate was not found or deletion failed.

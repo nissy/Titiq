@@ -1352,18 +1352,15 @@ std::unique_ptr<ImeContext> Session::CreateContext(
   return context;
 }
 
-void Session::PushUndoContext() {
-  PushUndoContext(std::make_unique<ImeContext>(*context_));
-}
-
-void Session::PushUndoContext(std::unique_ptr<ImeContext> before) {
+void Session::PushUndoContext(std::unique_ptr<ImeContext> before,
+                              uint64_t learning_id) {
   // Bind the client's verification to this commit, even if the same text
   // is committed again or a client reconnects to a different session.
   static thread_local absl::BitGen bitgen;
   UndoEntry entry;
   entry.id = bitgen();
   entry.context = std::move(before);
-  entry.revert_converter_on_undo = CanPersistPersonalization();
+  entry.learning_id = CanPersistPersonalization() ? learning_id : 0;
 
   undo_contexts_.push_back(std::move(entry));
   undo_entry_pushed_ = true;
@@ -1386,8 +1383,6 @@ void Session::PushDirectCommitUndoContext() {
     }
   }
   PushUndoContext(std::move(before));
-  DCHECK(!undo_contexts_.empty());
-  undo_contexts_.back().revert_converter_on_undo = false;
 }
 
 void Session::PopUndoContext() {
@@ -1404,9 +1399,17 @@ void Session::PopUndoContext() {
   ClearLiveConversionState();
 }
 
-bool Session::ShouldRevertConverterOnUndo() const {
-  return HasUndoContext() &&
-         undo_contexts_.back().revert_converter_on_undo;
+void Session::ResolveLearning(uint64_t& learning_id,
+                              LearningDisposition disposition) {
+  const uint64_t id = std::exchange(learning_id, 0);
+  if (id == 0) return;
+  auto* converter = context_->mutable_converter();
+  if (disposition == LearningDisposition::kKeep) {
+    converter->ConfirmLearning(id);
+  } else {
+    converter->RevertLearning(id,
+                              disposition == LearningDisposition::kRevertAll);
+  }
 }
 
 void Session::ClearUndoContext() {
@@ -2730,7 +2733,7 @@ bool Session::SendKeyPrecompositionState(const commands::KeyEvent& binding_key,
       return Revert(command);
     }
 
-    if (pending_direct_commit_learning_.pending &&
+    if (pending_direct_commit_learning_.pending() &&
         IsCancelKeyForCompositionOrConversion(binding_key)) {
       // A direct-commit punctuation/symbol may have already sent text to the
       // application without creating Mozc's undo context. A cancel-like key
@@ -3427,11 +3430,13 @@ bool Session::CancelLastLearning(commands::Command* command) {
 
   // Bypass the retention preference only for this explicit command.  Preserve
   // the Undo snapshot so the user may still restore the text independently.
-  DiscardPendingDirectCommitLearning("explicit_cancel_last_learning", true);
-  if (CanPersistPersonalization() && ShouldRevertConverterOnUndo()) {
-    context_->mutable_converter()->Revert();
-    // A subsequent text Undo must not revert the same learning a second time.
-    undo_contexts_.back().revert_converter_on_undo = false;
+  if (pending_direct_commit_learning_.pending()) {
+    DiscardPendingDirectCommitLearning("explicit_cancel_last_learning", true);
+  } else if (CanPersistPersonalization() && HasUndoContext()) {
+    // The text stays in the document; a surrounding-text match cannot
+    // mean that the canceled learning should be kept.
+    ResolveLearning(undo_contexts_.back().learning_id,
+                    LearningDisposition::kRevertAll);
   }
 
   command->mutable_output()->set_consumed(true);
@@ -3440,18 +3445,18 @@ bool Session::CancelLastLearning(commands::Command* command) {
 }
 
 bool Session::Revert(commands::Command* command) {
+  const bool direct_learning = pending_direct_commit_learning_.pending();
   DiscardPendingDirectCommitLearning(
       "revert_after_direct_commit_learning");
 
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
   if (context_->state() == ImeContext::PRECOMPOSITION) {
-    if (CanPersistPersonalization()) {
-      if (context_->GetConfig().preserve_learning_on_commit_undo()) {
-        context_->mutable_converter()->ConfirmLastCommitLearning();
-      } else {
-        context_->mutable_converter()->Revert();
-      }
+    if (!direct_learning && CanPersistPersonalization() && HasUndoContext()) {
+      ResolveLearning(undo_contexts_.back().learning_id,
+                      context_->GetConfig().preserve_learning_on_commit_undo()
+                          ? LearningDisposition::kKeep
+                          : LearningDisposition::kRevert);
     }
     return EchoBackAndClearUndoContext(command);
   }
@@ -3867,20 +3872,25 @@ bool Session::Undo(commands::Command* command) {
   // Validate before mutating any of the learning ledgers or undo snapshots.
   // A failed Undo (e.g. DELETE_PRECEDING_TEXT not supported by the client)
   // must not leave the committed text visible with its learning deleted.
-  DiscardPendingDirectCommitLearning(
-      "undo_command_after_direct_commit_learning");
   UndoZenzRejections();
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
-  // Roll back converter learning only for commit paths that actually used the
-  // converter. Pending-display Submit commits a visible string directly and
-  // therefore has no converter learning to revert.
-  if (CanPersistPersonalization() && ShouldRevertConverterOnUndo()) {
-    if (context_->GetConfig().preserve_learning_on_commit_undo()) {
-      context_->mutable_converter()->ConfirmLastCommitLearning();
-    } else {
-      context_->mutable_converter()->Revert();
-    }
+  // Only the validated text operation can resolve a learning receipt.
+  if (CanPersistPersonalization()) {
+    auto& entry = undo_contexts_.back();
+    // A client that acknowledged a tagged replacement removed its whole
+    // committed range. An identical preceding word is not that range. A
+    // Finish after a submitted prefix can also learn text that stays put.
+    const bool removed_all_learning_text =
+        range && range->length() > 0 &&
+        command->input().command().has_undo_id() &&
+        !entry.context->converter().HasSubmittedSegments();
+    ResolveLearning(entry.learning_id,
+                    context_->GetConfig().preserve_learning_on_commit_undo()
+                        ? LearningDisposition::kKeep
+                    : removed_all_learning_text
+                        ? LearningDisposition::kRevertAll
+                        : LearningDisposition::kRevert);
   }
 
   PopUndoContext();
@@ -4670,11 +4680,11 @@ bool Session::HasVisibleZenzLiveCorrection() const {
   return true;
 }
 
-bool Session::SetPendingDirectCommitLearning(
-    absl::string_view key,
-    absl::string_view value,
-    absl::string_view reason) {
-  if (key.empty() || value.empty()) {
+bool Session::SetPendingDirectCommitLearning(uint64_t learning_id,
+                                             absl::string_view key,
+                                             absl::string_view value,
+                                             absl::string_view reason) {
+  if (learning_id == 0 || key.empty() || value.empty()) {
     return false;
   }
 
@@ -4683,17 +4693,10 @@ bool Session::SetPendingDirectCommitLearning(
     return false;
   }
 
-  pending_direct_commit_learning_.pending = true;
+  pending_direct_commit_learning_.learning_id = learning_id;
   pending_direct_commit_learning_.key = std::string(key);
   pending_direct_commit_learning_.value = std::string(value);
   pending_direct_commit_learning_.reason = std::string(reason);
-
-  // Keep a snapshot of the converter state immediately after the normal
-  // conversion commit.  The current converter will be reset later by
-  // CommitStringDirectly(), so delayed cancellation must use this snapshot to
-  // revert the original rich Mozc learning.
-  pending_direct_commit_learning_.revert_context =
-      std::make_unique<ImeContext>(*context_);
 
   ZenzDebugOutput(absl::StrCat(
       "[direct-commit-learning] pending delayed revert reason=", reason,
@@ -4706,28 +4709,24 @@ bool Session::SetPendingDirectCommitLearning(
 }
 
 bool Session::SetPendingDirectCommitLearningFromCommittedResult(
-    const commands::Command& command,
+    uint64_t learning_id, const commands::Command& command,
     absl::string_view reason) {
   if (!command.output().has_result()) {
     return false;
   }
 
   const commands::Result& result = command.output().result();
-  return SetPendingDirectCommitLearning(result.key(), result.value(), reason);
+  return SetPendingDirectCommitLearning(learning_id, result.key(),
+                                        result.value(), reason);
 }
 
 void Session::ConfirmPendingDirectCommitLearning(absl::string_view reason) {
-  if (!pending_direct_commit_learning_.pending) {
+  if (!pending_direct_commit_learning_.pending()) {
     return;
   }
 
-  // The current converter may already have been Reset() by a direct commit.
-  // Finalize the saved commit's revert state without undoing its learning.
-  if (pending_direct_commit_learning_.revert_context != nullptr) {
-    pending_direct_commit_learning_.revert_context
-        ->mutable_converter()
-        ->ConfirmLastCommitLearning();
-  }
+  ResolveLearning(pending_direct_commit_learning_.learning_id,
+                  LearningDisposition::kKeep);
 
   ZenzDebugOutput(absl::StrCat(
       "[direct-commit-learning] confirm reason=", reason,
@@ -4742,7 +4741,7 @@ void Session::ConfirmPendingDirectCommitLearning(absl::string_view reason) {
 
 void Session::DiscardPendingDirectCommitLearning(absl::string_view reason,
                                                  bool force_rollback) {
-  if (!pending_direct_commit_learning_.pending) {
+  if (!pending_direct_commit_learning_.pending()) {
     return;
   }
 
@@ -4753,11 +4752,9 @@ void Session::DiscardPendingDirectCommitLearning(absl::string_view reason,
     return;
   }
 
-  if (pending_direct_commit_learning_.revert_context != nullptr) {
-    pending_direct_commit_learning_.revert_context
-        ->mutable_converter()
-        ->Revert();
-  }
+  ResolveLearning(pending_direct_commit_learning_.learning_id,
+                  force_rollback ? LearningDisposition::kRevertAll
+                                 : LearningDisposition::kRevert);
 
   ZenzDebugOutput(absl::StrCat(
       "[direct-commit-learning] discard and revert reason=", reason,
@@ -4772,7 +4769,7 @@ void Session::DiscardPendingDirectCommitLearning(absl::string_view reason,
 
 void Session::HandlePendingDirectCommitLearningForKeyEvent(
     const commands::KeyEvent& key) {
-  if (!pending_direct_commit_learning_.pending) {
+  if (!pending_direct_commit_learning_.pending()) {
     return;
   }
 
@@ -6205,7 +6202,8 @@ bool Session::CommitDisplayedCorrection(commands::Command* command) {
   if (auto shown = TakeLiveTextUntilRedraw()) {
     PushDirectCommitUndoContext();
     ClearLiveConversionState();
-    CommitStringDirectly(shown->reading, shown->value, command);
+    CommitStringDirectly(shown->reading, shown->value, command,
+                         /*with_undo=*/true);
     // Undo removes exactly the committed spelling, which can be shorter
     // than its reading. There is no converter learning to revert.
     *context_->mutable_output() = command->output();
@@ -6288,14 +6286,14 @@ bool Session::MaybeCommitLivePunctuation(commands::Command* command) {
     if (context_->mutable_converter()->Commit(context_->composer(),
                                               command->input().context()) ==
         EngineConverterInterface::ConversionCommit::kCommitted) {
-      SetPendingDirectCommitLearning(shown.reading, shown.value,
-                                     "live_choice_direct_commit");
+      SetPendingDirectCommitLearning(
+          context_->mutable_converter()->TakeLearningUndoId(), shown.reading,
+          shown.value, "live_choice_direct_commit");
     }
   }
   const std::string value =
       shown.WithPunctuation(context_->composer(), after, reading_unchanged);
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
-  ClearUndoContext();
   ClearLiveConversionState();
   CommitStringDirectly(after_key, value, command);
   return true;
@@ -6418,7 +6416,8 @@ bool Session::CommitPendingRerankedPreeditAfterConvertCancelForDirectCommit(
       pending_reranked_preedit_commit_segment_keys_;
   context_->mutable_converter()->CommitPreedit(
       composer, context, true, segment_keys);
-  SetPendingDirectCommitLearning(key, value, reason);
+  SetPendingDirectCommitLearning(
+      context_->mutable_converter()->TakeLearningUndoId(), key, value, reason);
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
   return true;
 }
@@ -6571,11 +6570,20 @@ bool Session::InsertReadingCharacter(commands::Command* command) {
        context_->GetRequest().space_on_alphanumeric() ==
            commands::Request::SPACE_OR_CONVERT_COMMITTING_COMPOSITION &&
        context_->composer().GetQueryForConversion().ends_with(' '));
+  uint64_t preceding_learning_id = 0;
   if (commit_before_insert) {
+    const uint64_t previous_undo =
+        HasUndoContext() ? undo_contexts_.back().id : 0;
     if (!CommitNotTriggeringZeroQuerySuggest(command)) return false;
     RefreshClientContextAfterCommitForNextInput(*command);
     if (key.input_style() == commands::KeyEvent::DIRECT_INPUT) {
       return InsertAndCommitDirectly(command);
+    }
+    if (HasUndoContext() && undo_contexts_.back().id != previous_undo) {
+      // Insertion below clears text Undo; punctuation on this same key
+      // can take over the learning receipt from this commit only.
+      preceding_learning_id =
+          std::exchange(undo_contexts_.back().learning_id, 0);
     }
   }
 
@@ -6593,7 +6601,7 @@ bool Session::InsertReadingCharacter(commands::Command* command) {
 
   if (before_punctuation &&
       CanDirectCommitAfterPunctuation(key, context_->composer())) {
-    CommitReadingWithPunctuation(*before_punctuation, commit_before_insert,
+    CommitReadingWithPunctuation(*before_punctuation, preceding_learning_id,
                                  command);
     return true;
   }
@@ -6859,7 +6867,7 @@ bool Session::CommitInternal(commands::Command* command,
   }
 
   if (context_->state() == ImeContext::COMPOSITION) {
-    PushUndoContext();
+    auto before = std::make_unique<ImeContext>(*context_);
     const bool mark_preedit_as_reranked =
         ShouldMarkPreeditCommitAsRerankedAfterConvertCancel();
     std::vector<std::string> segment_keys;
@@ -6867,9 +6875,10 @@ bool Session::CommitInternal(commands::Command* command,
       segment_keys = pending_reranked_preedit_commit_segment_keys_;
     }
     ClearPendingRerankedPreeditCommitAfterConvertCancel();
-    context_->mutable_converter()->CommitPreedit(
-        context_->composer(), command->input().context(),
-        mark_preedit_as_reranked, segment_keys);
+    auto* converter = context_->mutable_converter();
+    converter->CommitPreedit(context_->composer(), command->input().context(),
+                             mark_preedit_as_reranked, segment_keys);
+    PushUndoContext(std::move(before), converter->TakeLearningUndoId());
   } else {  // ImeContext::CONVERSION
     using Commit = EngineConverterInterface::ConversionCommit;
     auto before = std::make_unique<ImeContext>(*context_);
@@ -6881,7 +6890,10 @@ bool Session::CommitInternal(commands::Command* command,
       Output(command);
       return false;
     }
-    if (result == Commit::kCommitted) PushUndoContext(std::move(before));
+    if (result == Commit::kCommitted) {
+      PushUndoContext(std::move(before),
+                      context_->mutable_converter()->TakeLearningUndoId());
+    }
     ClearPendingRerankedPreeditCommitAfterConvertCancel();
   }
 
@@ -7183,10 +7195,9 @@ bool Session::SubmitSuggestion(commands::Command* command, ImeContext* owner,
                                         : std::move(live_suggestion_.context);
   context_ = std::move(committed_context);
   if (text_commit) {
-    PushUndoContext(std::move(before));
-    if (result == Result::kSubmittedPrefix) {
-      undo_contexts_.back().revert_converter_on_undo = false;
-    }
+    PushUndoContext(std::move(before), result == Result::kCommitted
+                                           ? converter->TakeLearningUndoId()
+                                           : 0);
   }
   AcceptCandidateSelection(command);
 
@@ -7244,11 +7255,12 @@ bool Session::CommitSegmentPrefix(commands::Command* command,
     return false;
   }
   if (result == Commit::kCommitted) {
-    PushUndoContext(std::move(before));
+    // There is no Finish for a prefix submitted ahead of remaining reading.
+    PushUndoContext(std::move(before),
+                    consumed == 0
+                        ? context_->mutable_converter()->TakeLearningUndoId()
+                        : 0);
     KeepZenzTurnDownBeforePartialCommit();
-    // A submitted prefix hasn't called FinishConversion, so it has no new
-    // converter learning to undo. An older revert ID may still be present.
-    if (consumed > 0) undo_contexts_.back().revert_converter_on_undo = false;
   }
   if (consumed > 0) {
     context_->mutable_composer()->DeleteRange(0, consumed);
@@ -7278,11 +7290,16 @@ void Session::CommitRawTextDirectly(commands::Command* command) {
 
 void Session::CommitStringDirectly(absl::string_view key,
                                    absl::string_view preedit,
-                                   commands::Command* command) {
+                                   commands::Command* command, bool with_undo) {
   if (key.empty() || preedit.empty()) {
     return;
   }
 
+  if (!with_undo) {
+    // A new direct result has no Undo entry. The leftover record from a
+    // previous edit cannot describe this newly inserted text.
+    ClearUndoContext();
+  }
   command->mutable_output()->set_consumed(true);
   context_->mutable_converter()->Reset();
 
@@ -8837,8 +8854,8 @@ bool IsValidDirectCommitChar(const config::Config& config,
 }  // namespace
 
 void Session::CommitReadingWithPunctuation(const composer::Composer& before,
-                                            bool committed_before_insert,
-                                            commands::Command* command) {
+                                           uint64_t preceding_learning_id,
+                                           commands::Command* command) {
   std::string key = context_->composer().GetQueryForConversion();
   std::string value = context_->composer().GetStringForSubmission();
 
@@ -8857,9 +8874,10 @@ void Session::CommitReadingWithPunctuation(const composer::Composer& before,
           before, command->input().context(),
           "convert_cancel_direct_commit_punctuation")) {
     ClearLiveConversionState();
-  } else if (committed_before_insert) {
+  } else if (preceding_learning_id != 0) {
     SetPendingDirectCommitLearningFromCommittedResult(
-        *command, "normal_conversion_direct_commit_punctuation");
+        preceding_learning_id, *command,
+        "normal_conversion_direct_commit_punctuation");
   }
   CommitStringDirectly(key, value, command);
 }

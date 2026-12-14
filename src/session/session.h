@@ -500,16 +500,11 @@ class Session {
                                    PendingZenzLiveCorrection* pending) const;
 
   struct PendingDirectCommitLearning {
-    bool pending = false;
+    uint64_t learning_id = 0;
     std::string key;
     std::string value;
     std::string reason;
-
-    // Snapshot immediately after normal CommitInternal().
-    // It preserves the converter's revert_id and committed Segments so that
-    // delayed cancellation can revert the original rich Mozc learning even
-    // after the current converter is reset by CommitStringDirectly().
-    std::unique_ptr<ImeContext> revert_context;
+    bool pending() const { return learning_id != 0; }
   };
 
   PendingDirectCommitLearning pending_direct_commit_learning_;
@@ -542,7 +537,8 @@ class Session {
   struct UndoEntry {
     uint64_t id = 0;
     std::unique_ptr<ImeContext> context;
-    bool revert_converter_on_undo = true;
+    // Only the stores that produced a reversible record for this commit.
+    uint64_t learning_id = 0;
     // What waited for the commit, for a partial commit; nothing otherwise.
     std::optional<ZenzTurnDownCandidates> zenz_turn_down;
     // What the commit did to the turned-down changes, and the store's
@@ -561,14 +557,15 @@ class Session {
   std::unique_ptr<ImeContext> CreateContext(
       const EngineInterface& engine) const;
 
-  void PushUndoContext();
-  void PushUndoContext(std::unique_ptr<ImeContext> before);
+  void PushUndoContext(std::unique_ptr<ImeContext> before,
+                       uint64_t learning_id = 0);
   void PushDirectCommitUndoContext();
   bool PrepareUndo(mozc::commands::Command* command) const;
   std::optional<commands::DeletionRange> UndoRange(
       const commands::Input& input) const;
   void PopUndoContext();
-  bool ShouldRevertConverterOnUndo() const;
+  enum class LearningDisposition { kKeep, kRevert, kRevertAll };
+  void ResolveLearning(uint64_t& learning_id, LearningDisposition disposition);
   // Clear the undo context.
   // This should be called when the composer's preedit or cursor position
   // is updated by non-undo related operations. This achieves intuitive
@@ -623,12 +620,12 @@ class Session {
   void CommitCompositionDirectly(commands::Command* command);
   bool InsertAndCommitDirectly(commands::Command* command);
   void CommitReadingWithPunctuation(const composer::Composer& before,
-                                    bool committed_before_insert,
+                                    uint64_t preceding_learning_id,
                                     commands::Command* command);
   void CommitSourceTextDirectly(commands::Command* command);
   void CommitRawTextDirectly(commands::Command* command);
   void CommitStringDirectly(absl::string_view key, absl::string_view preedit,
-                            commands::Command* command);
+                            commands::Command* command, bool with_undo = false);
   bool CommitInternal(commands::Command* command,
                       bool trigger_zero_query_suggest);
 
@@ -884,12 +881,12 @@ class Session {
   bool PrepareLiveChoiceForLearning(absl::string_view shown);
   bool CommitDisplayedCorrection(commands::Command* command);
 
-  bool SetPendingDirectCommitLearning(
-      absl::string_view key,
-      absl::string_view value,
-      absl::string_view reason);
+  bool SetPendingDirectCommitLearning(uint64_t learning_id,
+                                      absl::string_view key,
+                                      absl::string_view value,
+                                      absl::string_view reason);
   bool SetPendingDirectCommitLearningFromCommittedResult(
-      const mozc::commands::Command& command,
+      uint64_t learning_id, const mozc::commands::Command& command,
       absl::string_view reason);
   void ConfirmPendingDirectCommitLearning(absl::string_view reason);
   void DiscardPendingDirectCommitLearning(
