@@ -541,11 +541,7 @@ class Session {
     uint64_t learning_id = 0;
     // What waited for the commit, for a partial commit; nothing otherwise.
     std::optional<ZenzTurnDownCandidates> zenz_turn_down;
-    // What the commit did to the turned-down changes, and the store's
-    // generation then (a Clear() since leaves them as they are).
-    std::vector<engine::ZenzChange> zenz_rejections_added;
-    std::vector<engine::ZenzChange> zenz_rejections_removed;
-    uint64_t zenz_rejections_generation = 0;
+    engine::ZenzRejectionStore::UndoReceipt zenz_rejection_decisions;
   };
 
   // Undo stack. *begin is the oldest, and *back is the newest.

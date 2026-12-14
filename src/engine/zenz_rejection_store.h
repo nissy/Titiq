@@ -4,8 +4,11 @@
 #ifndef MOZC_ENGINE_ZENZ_REJECTION_STORE_H_
 #define MOZC_ENGINE_ZENZ_REJECTION_STORE_H_
 
+#include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -29,10 +32,7 @@ struct ZenzChange {
   std::string mozc;
   std::string zenz;
 
-  bool operator==(const ZenzChange& other) const {
-    return reading == other.reading && mozc == other.mozc &&
-           zenz == other.zenz;
-  }
+  auto operator<=>(const ZenzChange& other) const = default;
 };
 
 // The changes between Mozc's conversion and Zenz's fix of it, in order. The
@@ -80,7 +80,13 @@ bool ZenzSegmentsShow(const std::vector<ZenzSegment>& segments,
 // writes it in secret mode, and in input that is not recorded (private input)
 // only reads it; password fields are not checked at all.
 class ZenzRejectionStore final {
+  struct UndoToken {};
+
  public:
+  // Owned by the corresponding body Undo entry. Dropping it without Undo
+  // leaves the decision in force; it cannot be taken back by an older receipt.
+  using UndoReceipt = std::shared_ptr<const UndoToken>;
+
   static constexpr size_t kMaxEntries = 1000;
 
   // An empty path keeps nothing on disk.
@@ -94,26 +100,49 @@ class ZenzRejectionStore final {
   bool Contains(const ZenzChange& change);
   // Whether any of `changes` was turned down.
   bool ContainsAny(const std::vector<ZenzChange>& changes);
-  // Adds or refreshes; returns the changes that were not there before. The
-  // file is written only when this changes it.
-  std::vector<ZenzChange> Add(const std::vector<ZenzChange>& changes);
-  // Removes; returns the changes that were there.
-  std::vector<ZenzChange> Remove(const std::vector<ZenzChange>& changes);
+  // Records one commit's decisions, including reaffirmation of an unchanged
+  // value. Lifting wins if different spans of this commit decide both ways.
+  UndoReceipt Record(const std::vector<ZenzChange>& rejected,
+                     const std::vector<ZenzChange>& lifted = {},
+                     bool undoable = false);
+  // Takes back only this commit's still-reversible decisions.
+  void Undo(const UndoReceipt& receipt);
+  // Drops all rejection records and invalidates all outstanding receipts.
   void Clear();
-  // Changes with each Clear(): what was taken out or added before it is not
-  // written back or taken out by an Undo after it.
-  uint64_t Generation();
 
  private:
+  struct Entry {
+    ZenzChange change;
+    uint64_t revision;
+  };
+
+  struct Decision {
+    // Zero means a lift; otherwise this is the ordering of the rejection.
+    uint64_t rejection;
+    std::weak_ptr<const UndoToken> owner;
+  };
+
+  struct ActiveDecisions {
+    uint64_t baseline = 0;
+    std::vector<Decision> decisions;
+  };
+
   void LoadLocked();
   void SaveLocked();
+  // Only the reversible suffix needs individual owners. Its baseline is
+  // the most recent decision which can no longer be undone.
+  void SealExpiredLocked();
+  uint64_t EffectiveLocked(const ZenzChange& change) const;
+  bool SetEffectiveLocked(const ZenzChange& change, uint64_t rejection);
 
   std::string path_;
   std::mutex mu_;
   bool loaded_ = false;
-  uint64_t generation_ = 0;
+  uint64_t revision_ = 0;
   // Least recently turned down first.
-  std::vector<ZenzChange> entries_;
+  std::vector<Entry> entries_;
+  // In-memory only, with at most the decisions of live Undo entries.
+  std::map<ZenzChange, ActiveDecisions> active_;
 };
 
 }  // namespace mozc::engine

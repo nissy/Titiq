@@ -5189,43 +5189,29 @@ void Session::UpdateZenzRejections(const commands::Command& command,
     }
     return changes;
   };
-  // What this commit does to the store, for its Undo.
-  std::vector<engine::ZenzChange> added;
-  std::vector<engine::ZenzChange> removed;
-  uint64_t generation = 0;
   // Read in private input, but written only from input that may be recorded.
   if (CanPersistPersonalization()) {
-    engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
-    // Read before the writes: a Clear() in between only stops their Undo.
-    generation = store.Generation();
+    std::vector<engine::ZenzChange> rejected;
+    std::vector<engine::ZenzChange> lifted;
     if (zenz_rejection_reverted_.has_value()) {
       // The changes the user put back to Mozc's text.
-      const std::vector<engine::ZenzChange> put_back =
+      rejected =
           committed_changes(*zenz_rejection_reverted_, /*mozc_side=*/true);
-      if (!put_back.empty()) {
-        added = store.Add(put_back);
-        ZenzDebugOutput(
-            absl::StrCat("[zenz] turned down changes=", added.size()));
-      }
     }
     for (const ZenzRejectionCandidate& withheld : zenz_rejection_withheld_) {
       // The user chose the text Zenz's fix would have shown.
-      const std::vector<engine::ZenzChange> chosen =
-          committed_changes(withheld, /*mozc_side=*/false);
-      if (chosen.empty()) {
-        continue;
+      for (engine::ZenzChange& change :
+           committed_changes(withheld, /*mozc_side=*/false)) {
+        lifted.push_back(std::move(change));
       }
-      for (engine::ZenzChange& change : store.Remove(chosen)) {
-        removed.push_back(std::move(change));
-      }
-      ZenzDebugOutput(absl::StrCat("[zenz] turn-down taken back changes=",
-                                   removed.size()));
     }
-  }
-  if (undo_entry != nullptr) {
-    undo_entry->zenz_rejections_added = std::move(added);
-    undo_entry->zenz_rejections_removed = std::move(removed);
-    undo_entry->zenz_rejections_generation = generation;
+    if (!rejected.empty() || !lifted.empty()) {
+      auto receipt = engine::ZenzRejectionStore::Instance().Record(
+          rejected, lifted, undo_entry != nullptr);
+      if (undo_entry != nullptr) {
+        undo_entry->zenz_rejection_decisions = std::move(receipt);
+      }
+    }
   }
   // After a partial commit, the changes in the rest of the conversion wait
   // for its commit.
@@ -5391,23 +5377,11 @@ void Session::UndoZenzRejections() {
   std::optional<ZenzTurnDownCandidates> turn_down;
   if (HasUndoContext()) {
     UndoEntry& entry = undo_contexts_.back();
-    // The learning cleared since the commit stays cleared.
-    if (CanPersistPersonalization() &&
-        (!entry.zenz_rejections_added.empty() ||
-         !entry.zenz_rejections_removed.empty())) {
-      engine::ZenzRejectionStore& store =
-          engine::ZenzRejectionStore::Instance();
-      if (store.Generation() == entry.zenz_rejections_generation) {
-        if (!entry.zenz_rejections_added.empty()) {
-          store.Remove(entry.zenz_rejections_added);
-        }
-        if (!entry.zenz_rejections_removed.empty()) {
-          store.Add(entry.zenz_rejections_removed);
-        }
-      }
+    if (CanPersistPersonalization() && entry.zenz_rejection_decisions) {
+      engine::ZenzRejectionStore::Instance().Undo(
+          entry.zenz_rejection_decisions);
     }
-    entry.zenz_rejections_added.clear();
-    entry.zenz_rejections_removed.clear();
+    entry.zenz_rejection_decisions.reset();
     // Undo of a partial commit brings the whole conversion back, and with
     // it what waited for its commit. After any other commit nothing waits.
     turn_down = std::move(entry.zenz_turn_down);

@@ -21723,7 +21723,7 @@ TEST_F(SessionTest, ExternalNoLearningGovernsEachStoreAtCommitTime) {
         const engine::ZenzChange add{"はし", "箸", "橋"};
         const auto& change = removal ? kHasiChange : add;
         if (removal) {
-          ASSERT_EQ(store.Add({change}).size(), 1);
+          store.Record({change});
           auto& fixes = peer.zenz_rejection_withheld_();
           fixes.resize(1);
           fixes[0].value = "肩が箸";
@@ -22200,7 +22200,7 @@ TEST_F(SessionTest, ZenzFixNotSeenBeforeAPartialCommitWaitsInTheRest) {
 TEST_F(SessionTest, ZenzTurnDownNotBroughtBackByUndoAfterClear) {
   engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
   store.Clear();
-  store.Add({kKataChange, kHasiChange});
+  store.Record({kKataChange, kHasiChange});
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
   Session session(engine);
@@ -22297,7 +22297,7 @@ TEST_F(SessionTest, ZenzFixTurnedDownInTheRestAfterAPartialCommit) {
 TEST_F(SessionTest, ZenzTurnDownTakenBackBySegment) {
   engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
   store.Clear();
-  store.Add({kKataChange, kHasiChange});
+  store.Record({kKataChange, kHasiChange});
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
   Session session(engine);
@@ -22421,7 +22421,7 @@ TEST_F(SessionTest, ZenzLiveFixInTheConversionTurnedDownBySegment) {
 TEST_F(SessionTest, ZenzTurnDownMatchesAFixOfSeveralSteps) {
   engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
   store.Clear();
-  store.Add({kKataChange});
+  store.Record({kKataChange});
   MockEngine engine;
   CreateEngineConverterMock(&engine);
   Session session(engine);
