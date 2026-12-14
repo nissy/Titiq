@@ -440,8 +440,7 @@ class EngineConverter : public EngineConverterInterface {
   // Returns the candidate to be used by the converter.
   const converter::Candidate& GetSelectedCandidate(size_t segment_index) const;
 
-  // Returns the number of segments covered by candidate at segment_index,
-  // clamped to avoid overlapping the focused segment.
+  // The selected candidate covers this many complete raw segments.
   size_t GetSegmentSpan(size_t segment_index) const;
 
   // Returns true if the selected candidate on the first segment covers all
@@ -535,6 +534,7 @@ class EngineConverter : public EngineConverterInterface {
   struct Promotion {
     int id = 0;
     std::string value;
+    uint32_t segment_count = 1;
   };
   std::vector<Promotion> promotions_;
 

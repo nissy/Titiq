@@ -6478,7 +6478,7 @@ TEST_F(SessionTest, ResetFocusedSegmentAfterCancel) {
   candidate->value = "い";
   candidate = segment->add_candidate();
   candidate->value = "位";
-  EXPECT_CALL(*converter, ResizeSegment(_, _, _, _))
+  EXPECT_CALL(*converter, ResizeSegments(_, _, _, _))
       .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
 
   command.Clear();
@@ -6593,7 +6593,7 @@ TEST_F(SessionTest, KeepFixedCandidateAfterSegmentWidthExpand) {
   candidate = segment->mutable_candidate(0);
   candidate->value = "った";
 
-  EXPECT_CALL(*converter, ResizeSegment(_, _, _, _))
+  EXPECT_CALL(*converter, ResizeSegments(_, _, _, _))
       .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
 
   command.Clear();
@@ -6715,7 +6715,7 @@ TEST_F(SessionTest, CommitSegmentAt2ndSegment) {
   candidate = segment->add_candidate();
   candidate->value = "は";
   segments.pop_front_segment();
-  EXPECT_CALL(*converter, ResizeSegment(_, _, _, _))
+  EXPECT_CALL(*converter, ResizeSegments(_, _, _, _))
       .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
 
   command.Clear();
@@ -9941,7 +9941,7 @@ TEST_F(SessionTest, T13NWithResegmentation) {
 
     const ConversionRequest request = CreateConversionRequest(session);
     FillT13Ns(request, &segments);
-    EXPECT_CALL(*converter, ResizeSegment(_, _, _, _))
+    EXPECT_CALL(*converter, ResizeSegments(_, _, _, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
   }
 
@@ -26173,6 +26173,57 @@ class FirstConvertKeyTest : public KanaDoubleTapTest {
     InsertCharacterChars(raw, &session, &command_);
   }
 
+  // "amd" can be converted as a whole (AMD) or split into あ|md.
+  // Shrinking the second segment must leave the first choice untouched.
+  void ResizeEnglishSuffix(Session& session) {
+    Start(session, "amd");
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    if (!config_.use_live_conversion()) {
+      ASSERT_EQ(GetComposition(command_), "AMD");
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+    }
+    ASSERT_EQ(GetComposition(command_), "あmd");
+    const bool atok = keymap_ == config::Config::ATOK;
+    ASSERT_TRUE(SendKey(atok ? "Shift Right" : "Right", &session, &command_));
+    ASSERT_TRUE(SendKey(atok ? "Left" : "Shift Left", &session, &command_));
+    const auto& preedit = command_.output().preedit();
+    ASSERT_EQ(preedit.segment_size(), 3);
+    EXPECT_EQ(preedit.segment(0).key(), "あ");
+    EXPECT_EQ(preedit.segment(1).key(), "m");
+    EXPECT_EQ(preedit.segment(2).key(), "d");
+    EXPECT_EQ(Highlighted(), "m");
+    ASSERT_EQ(GetComposition(command_), "あmd");
+  }
+
+  void CheckEnglishSuffixEdit(Session& session, absl::string_view rest,
+                              absl::string_view key) {
+    // In MS-IME and ATOK, Backspace cancels conversion. Return to the
+    // reading first when testing deletion with those keymaps.
+    if (key == "Backspace" && keymap_ != config::Config::MACOS) {
+      ASSERT_TRUE(SendKey("Esc", &session, &command_));
+      ASSERT_EQ(GetComposition(command_), rest);
+    }
+    ASSERT_TRUE(SendKey(key, &session, &command_));
+    const auto& output = command_.output();
+    if (key == "Enter") {
+      EXPECT_EQ(output.result().key(), rest);
+      EXPECT_EQ(output.result().value(), rest);
+      EXPECT_FALSE(output.has_preedit());
+      return;
+    }
+    // All the suffixes end in a pending Roman d.
+    const auto before_d = rest.substr(0, rest.size() - 1);
+    if (key == "i") {
+      const bool live = config_.use_live_conversion();
+      EXPECT_EQ(output.result().value(), live ? "" : rest);
+      EXPECT_EQ(session.context().composer().GetQueryForConversion(),
+                live ? absl::StrCat(before_d, "ぢ") : "い");
+    } else {
+      EXPECT_FALSE(output.has_result());
+      EXPECT_EQ(GetComposition(command_), key == "Esc" ? rest : before_d);
+    }
+  }
+
   static constexpr absl::string_view kKeys[] = {"Space", "Down", "Shift Space",
                                                 "Up"};
   static constexpr config::Config::SessionKeymap kKeymaps[] = {
@@ -26545,6 +26596,99 @@ TEST_F(FirstConvertKeyTest, LiveMinimumDoesNotDelayResumingEditedSegments) {
   }
   EXPECT_EQ(session.context().composer().GetQueryForConversion(),
             "きょうはいいてんきです");
+}
+
+TEST_F(FirstConvertKeyTest, ResizeEnglishSuffixPreservesReadingAndSelection) {
+  config_ = config::ConfigHandler::GetProductDefaultConfig();
+  config_.set_use_zenz_live_correction(false);
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  for (const bool live : {false, true}) {
+    config_.set_use_live_conversion(live);
+    for (const absl::string_view key : {"Enter", "Esc", "i", "Backspace"}) {
+      SCOPED_TRACE(absl::StrCat("live=", live, " key=", key));
+      ASSERT_TRUE(engine_->ClearUserHistory());
+      ASSERT_TRUE(engine_->ClearUserPrediction());
+      Session session(*engine_);
+      ASSERT_NO_FATAL_FAILURE(ResizeEnglishSuffix(session));
+
+      ASSERT_NO_FATAL_FAILURE(CheckEnglishSuffixEdit(session, "あmd", key));
+      if (key == "Enter") {
+        EXPECT_TRUE(history.Lookup("あmd", "あmd"));
+        EXPECT_FALSE(history.Lookup("あmd", "AMD"));
+      }
+    }
+  }
+}
+
+TEST_F(FirstConvertKeyTest, ResizeEnglishSuffixCommitsOnlyCoveredSegments) {
+  config_ = config::ConfigHandler::GetProductDefaultConfig();
+  config_.set_use_zenz_live_correction(false);
+  config_.set_history_learning_level(config::Config::READ_ONLY);
+  for (const bool live : {false, true}) {
+    config_.set_use_live_conversion(live);
+    for (const auto keymap : {config::Config::MSIME, config::Config::ATOK,
+                              config::Config::MACOS}) {
+      keymap_ = keymap;
+      for (const absl::string_view key : {"Enter", "Esc", "i", "Backspace"}) {
+        SCOPED_TRACE(absl::StrCat("live=", live, " keymap=", keymap, " ", key));
+        Session session(*engine_);
+        ASSERT_NO_FATAL_FAILURE(ResizeEnglishSuffix(session));
+
+        // A candidate submission includes the focused segment, whereas the
+        // first-segment key only commits あ.
+        const bool through_focus = keymap == config::Config::MACOS;
+        if (through_focus) {
+          SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE,
+                                &command_);
+          command_.mutable_input()->mutable_command()->set_id(0);
+          ASSERT_TRUE(session.SendCommand(&command_));
+        } else {
+          const auto commit =
+              keymap == config::Config::ATOK ? "Down" : "Ctrl Down";
+          ASSERT_TRUE(SendKey(commit, &session, &command_));
+        }
+        const std::string prefix = through_focus ? "あm" : "あ";
+        const std::string rest = through_focus ? "d" : "md";
+        EXPECT_EQ(command_.output().result().key(), prefix);
+        EXPECT_EQ(command_.output().result().value(), prefix);
+        ASSERT_EQ(GetComposition(command_), rest);
+        ASSERT_EQ(session.context().composer().GetStringForPreedit(), rest);
+        ASSERT_NO_FATAL_FAILURE(CheckEnglishSuffixEdit(session, rest, key));
+      }
+    }
+  }
+}
+
+TEST_F(FirstConvertKeyTest, ResizeEnglishSuffixAllowsExplicitWholeCandidate) {
+  config_ = config::ConfigHandler::GetProductDefaultConfig();
+  config_.set_use_zenz_live_correction(false);
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    config_.set_use_live_conversion(live);
+    ASSERT_TRUE(engine_->ClearUserHistory());
+    ASSERT_TRUE(engine_->ClearUserPrediction());
+    Session session(*engine_);
+    ASSERT_NO_FATAL_FAILURE(ResizeEnglishSuffix(session));
+    ASSERT_TRUE(SendKey("Left", &session, &command_));
+    ASSERT_EQ(GetComposition(command_), "あmd");
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    const int id = CandidateId("AMD");
+    ASSERT_GE(id, 0);
+    SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE,
+                          &command_);
+    command_.mutable_input()->mutable_command()->set_id(id);
+    ASSERT_TRUE(session.SendCommand(&command_));
+    ASSERT_EQ(GetComposition(command_), "AMD");
+    ASSERT_EQ(command_.output().preedit().segment_size(), 1);
+    EXPECT_EQ(command_.output().preedit().segment(0).key(), "あmd");
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    EXPECT_EQ(command_.output().result().key(), "あmd");
+    EXPECT_EQ(command_.output().result().value(), "AMD");
+    EXPECT_FALSE(command_.output().has_preedit());
+    EXPECT_TRUE(history.Lookup("あmd", "AMD"));
+    EXPECT_FALSE(history.Lookup("あmd", "あmd"));
+  }
 }
 
 TEST_F(FirstConvertKeyTest, ResizeAgainAndChooseAfterTyping) {

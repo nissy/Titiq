@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "absl/log/check.h"
@@ -68,18 +69,16 @@ const Candidate& CandidateList::GetDeepestFocusedCandidate() const {
 
 void CandidateList::AddCandidateWithAttributes(const int id,
                                                const absl::string_view value,
-                                               const Attributes attributes) {
+                                               const Attributes attributes,
+                                               const uint32_t segment_count) {
   if (id >= 0) {
     DCHECK(id >= next_available_id_);
     // If id is not for T13N candidate, update |last_added_id_|.
     next_available_id_ = id + 1;
   }
 
-  // If the value has already been stored in the candidate list, reuse it and
-  // update the alternative_ids_.
-  const uint64_t fp = CityFingerprint(value);
-
-  if (const auto [iter, inserted] = added_candidates_.emplace(fp, id);
+  const auto key = std::make_pair(CityFingerprint(value), segment_count);
+  if (const auto [iter, inserted] = added_candidates_.emplace(key, id);
       !inserted) {  // insertion was failed.
     const int alt_id = iter->second;
     alternative_ids_[id] = alt_id;

@@ -262,6 +262,14 @@ TEST_F(UnicodeRewriterTest, MultipleSegment) {
     std::optional<RewriterInterface::ResizeSegmentsRequest> resize_request =
         rewriter.CheckResizeSegmentsRequest(request, segments);
     EXPECT_FALSE(resize_request.has_value());
+
+    Segments resized(segments);
+    resized.set_resized(true);
+    ASSERT_TRUE(rewriter.Rewrite(request, &resized));
+    ASSERT_GE(resized.conversion_segment(0).candidates_size(), 2);
+    EXPECT_EQ(resized.conversion_segment(0).candidate(0).value, "U+0");
+    EXPECT_EQ(resized.conversion_segment(0).candidate(1).value, " ");
+
     EXPECT_TRUE(rewriter.Rewrite(request, &segments));
     EXPECT_EQ(segments.conversion_segment(0).candidate(0).value.at(0), ' ');
     EXPECT_EQ(

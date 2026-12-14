@@ -447,6 +447,44 @@ void PushBackCandidate(absl::string_view text, Segment& segment) {
 }
 }  // namespace
 
+TEST(SegmentsTest, ResizeInvalidatesOnlyCandidatesCrossingTheChange) {
+  Segments segments;
+  AddSegment("まえ", Segment::HISTORY, segments);
+  Segment& first = AddSegment("あ", Segment::FIXED_VALUE, segments);
+  PushBackCandidate("あ", first);
+  PushBackCandidate("あい", first);
+  first.mutable_candidate(1)->converted_segment_count = 2;
+  PushBackCandidate("あいうえ", first);
+  first.mutable_candidate(2)->converted_segment_count = 3;
+  AddSegment("い", Segment::FIXED_VALUE, segments);
+  AddSegment("うえ", Segment::FREE, segments);
+
+  // A failed resize must not remove anything. The successful one changes
+  // the last candidate's coverage, even though it starts in a fixed prefix.
+  EXPECT_FALSE(segments.Resize(3, {3}));
+  EXPECT_EQ(first.candidates_size(), 3);
+  ASSERT_TRUE(segments.Resize(3, {1}));
+  ASSERT_EQ(first.candidates_size(), 2);
+  EXPECT_EQ(first.candidate(0).key, "あ");
+  EXPECT_EQ(first.candidate(1).key, "あい");
+  EXPECT_EQ(first.segment_type(), Segment::FIXED_VALUE);
+}
+
+TEST(SegmentsTest, ResizeReleasesInvalidFixedValueButKeepsBoundary) {
+  for (const bool has_alternative : {false, true}) {
+    SCOPED_TRACE(has_alternative);
+    Segments segments;
+    Segment& first = AddSegment("あ", Segment::FIXED_VALUE, segments);
+    PushBackCandidate("あいう", first);
+    first.mutable_candidate(0)->converted_segment_count = 2;
+    if (has_alternative) PushBackCandidate("あ", first);
+    AddSegment("いう", Segment::FREE, segments);
+    ASSERT_TRUE(segments.Resize(1, {1}));
+    EXPECT_EQ(first.candidates_size(), has_alternative ? 1 : 0);
+    EXPECT_EQ(first.segment_type(), Segment::FIXED_BOUNDARY);
+  }
+}
+
 TEST(SegmentsTest, Resize) {
   constexpr Segment::SegmentType kFixedBoundary = Segment::FIXED_BOUNDARY;
   constexpr Segment::SegmentType kFree = Segment::FREE;

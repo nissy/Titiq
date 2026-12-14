@@ -54,6 +54,23 @@ flowchart TD
 
 ## 変更例と反例
 
+### 文節を変更したあとで全体候補を選ぶ
+
+[#171](https://github.com/nissy/Titiq/issues/171) の対象は[状態表の E](titiq_input.md)。
+「あ｜md」の後半を縮めると「あ｜m｜d」になる。「AMD」は先頭の候補一覧から明示的に選べる。
+その場合だけ、この操作で分けた三文節をまとめて確定する。
+
+- [Segments::Resize](../src/converter/segments.cc) は、変更した範囲にまたがる旧候補を前の文節から外す。固定した候補が外れたときは区切りだけを保ち、別の候補を固定しない。
+- 手前で終わる固定済みの複数文節候補は、[Converter](../src/converter/converter.cc) が再変換前に読みを一つに結合する。先頭の読みだけに表記を固定すると、後ろの読みが再び変換されてしまう。
+- [RewriterUtil](../src/rewriter/rewriter_util.cc) は全体候補を先頭に置けるかを判定する。手動で区切った複数文節に全体候補を出すときは、現在の選択を優先する。
+- [EngineConverter](../src/engine/engine_converter.cc) は注目位置や手動の区切りをまたがない候補を自動で選ぶ。手動の区切りが有効な間は、同じ「1」でも先頭の数字と「1+0=」の計算結果を[別の候補](../src/engine/candidate_list.cc)として選べる。通常変換は表記でまとめ、補正候補で従来の順序を変えない。
+- [表示](../src/engine/engine_output.cc)と[確定・学習前の結合](../src/converter/converter.cc)は選択された候補の文節数をそのまま使う。表示だけ短く数えると、先頭確定で後ろの読みまで消費し得る。
+
+境界と候補の寿命は [`ResizeInvalidatesOnlyCandidatesCrossingTheChange` と `ResizeReleasesInvalidFixedValueButKeepsBoundary`](../src/converter/segments_test.cc)、
+手前の固定は [`ResizeAfterFixedMultiSegmentCandidate`](../src/converter/converter_test.cc) で検査する。
+再選択と注目位置は [`ResizeMultiSegmentBackToExistingBoundary`、`FocusKeepsWholeCandidatesOnEachSide`、`SameValueWithDifferentCoverageIsSelectable`](../src/engine/engine_converter_test.cc)、
+通常の候補順は [`MixedLetterNamesKeepOrdinaryChoices`](../src/session/session_test.cc) と照合する。
+
 ### 補正中に候補を選ぶ
 
 [既存の検査と例外](titiq_design_principles.md#まず一つの操作を追う)を先に確認する。
