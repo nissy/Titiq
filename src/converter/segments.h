@@ -77,6 +77,10 @@ class Segment final {
     segment_type_ = segment_type;
   }
 
+  // A fixed value is the first candidate. If it no longer fits, preserve
+  // the boundary without implicitly fixing its replacement.
+  void ReleaseInvalidFixedValue(size_t max_span);
+
   absl::string_view key() const { return key_; }
 
   // Returns the length of the key in Unicode characters. (e.g. 1 for "あ")

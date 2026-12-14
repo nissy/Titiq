@@ -1244,6 +1244,33 @@ TEST_F(EnglishVariantsRewriterTest, ChatGptCandidateOnlyWorksWithSplitReading) {
   original->content_key = original->key;
   original->value = suffix->key();
   original->content_value = original->value;
+
+  // A user boundary or selection keeps the first segment in place. The
+  // whole-word spelling is still available for an explicit choice.
+  for (bool fixed : {false, true}) {
+    SCOPED_TRACE(fixed);
+    Segments edited(parts);
+    edited.set_resized(!fixed);
+    if (fixed) {
+      edited.mutable_conversion_segment(0)->set_segment_type(
+          Segment::FIXED_VALUE);
+    }
+    rewriter_->Rewrite(explicit_request, &edited);
+    rewriter_->Rewrite(explicit_request, &edited);
+    const Segment& first = edited.conversion_segment(0);
+    EXPECT_EQ(first.candidate(0).value, "茶");
+    EXPECT_EQ(first.candidate(0).effective_converted_segment_count(), 1);
+    int count = 0;
+    for (const auto& candidate : first.candidates()) {
+      if (candidate->value == "ChatGPT") {
+        EXPECT_EQ(candidate->key, full);
+        EXPECT_EQ(candidate->effective_converted_segment_count(), 2);
+        ++count;
+      }
+    }
+    EXPECT_EQ(count, 1);
+  }
+
   ASSERT_TRUE(rewriter_->Rewrite(explicit_request, &parts));
   EXPECT_EQ(parts.conversion_segment(0).candidate(0).value, "ChatGPT");
   EXPECT_EQ(parts.conversion_segment(0).candidate(0).key, full);

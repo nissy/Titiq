@@ -1616,6 +1616,15 @@ bool Converter::ResizeSegments(Segments* segments,
     return false;
   }
 
+  // Rebuilding the lattice constrains each fixed value to one segment.
+  // Preserve its entire reading, not just its first raw key. Resize has
+  // already released fixed choices that cross the edited boundary.
+  for (size_t i = segments->history_segments_size();
+       i < segments->segments_size(); ++i) {
+    if (segments->segment(i).segment_type() == Segment::FIXED_VALUE) {
+      MergeMultiSegmentCandidate(segments, i);
+    }
+  }
   ApplyConversion(segments, request);
   return true;
 }

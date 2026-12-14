@@ -80,6 +80,39 @@ using ::mozc::config::Config;
 
 bool IsAsciiDigit(char c) { return c >= '0' && c <= '9'; }
 
+// Choose a whole candidate before exposing the new boundary. Never shorten
+// just its count: the surface, key and the converter's merge must agree.
+void SelectCandidateWithinSpan(Segment& segment, size_t max_span) {
+  segment.ReleaseInvalidFixedValue(max_span);
+  if (segment.segment_type() == Segment::FIXED_VALUE) return;
+  // An automatic replacement must not select a command or a choice
+  // reserved for explicit selection, even if it is now first.
+  for (size_t i = 0; i < segment.candidates_size(); ++i) {
+    const auto& candidate = segment.candidate(i);
+    if (candidate.effective_converted_segment_count() > max_span) continue;
+    if ((candidate.attributes & converter::Attribute::COMMAND_CANDIDATE) ||
+        (candidate.ranking_constraints & converter::RankingConstraint::NO_TOP)) {
+      continue;
+    }
+    if (i != 0) segment.move_candidate(i, 0);
+    return;
+  }
+  // Without an eligible replacement, keep the reading editable without
+  // learning an artificial choice or losing the alternatives.
+  auto* reading = segment.push_front_candidate();
+  reading->key = reading->content_key = std::string(segment.key());
+  reading->value = reading->content_value = reading->key;
+  reading->attributes = converter::Attribute::NO_LEARNING;
+}
+
+void RespectFocusBoundary(Segments& segments, size_t focus) {
+  for (size_t i = 0; i < focus;) {
+    Segment& segment = *segments.mutable_conversion_segment(i);
+    SelectCandidateWithinSpan(segment, focus - i);
+    i += segment.candidate(0).effective_converted_segment_count();
+  }
+}
+
 bool IsStandalonePostalCode(absl::string_view key) {
   if (key.size() == 7) {
     return std::all_of(key.begin(), key.end(), IsAsciiDigit);
@@ -387,17 +420,12 @@ void EngineConverter::RestoreLiveEdits(const ConversionRequest& request,
     const size_t max_span = edited ? 1 : next_edit - i;
     if (edited) next_edit = i;
     if (!edited || !edit->candidate) {
-      for (size_t j = 0; j < segment->candidates_size(); ++j) {
-        if (segment->candidate(j).effective_converted_segment_count() <=
-            max_span) {
-          if (j != 0) segment->move_candidate(j, 0);
-          break;
-        }
-      }
+      SelectCandidateWithinSpan(*segment, max_span);
       continue;
     }
     for (size_t j = 0; j < segment->candidates_size(); ++j) {
-      if (segment->candidate(j).value == edit->candidate->value) {
+      if (segment->candidate(j).effective_converted_segment_count() == 1 &&
+          segment->candidate(j).value == edit->candidate->value) {
         segment->erase_candidate(j);
         break;
       }
@@ -1890,11 +1918,9 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
   const Segment& segment = segments_.conversion_segment(segment_index_);
   const converter::Candidate& candidate = GetSelectedCandidate(segment_index_);
 
-  // For multi-segment candidates with step resize (+/-1), resize based on
-  // the full candidate key length.
-  // e.g. For 2-segment candidate "私の名前は" (key: "わたしのなまえは", 8
-  // chars) when segment(0).key_len() is 4, delta=+1 should target 9 chars
-  // (offset = 9 - 4 = +5) rather than 5 chars (4 + 1).
+  // A step starts at the end of the visible candidate. Use an absolute
+  // length: shrinking a joined candidate can land on an existing raw
+  // boundary, which would be mistaken for a zero offset (no change).
   const size_t current_len =
       (std::abs(delta) == 1 &&
        candidate.effective_converted_segment_count() > 1 &&
@@ -1902,14 +1928,8 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
           ? Util::CharsLen(candidate.key)
           : segment.key_len();
 
-  // target_len: The desired absolute key length after resizing (+/- delta).
   const int target_len = static_cast<int>(current_len) + delta;
-  // offset_length: The relative offset from segment.key_len() passed to
-  // ResizeSegment.
-  const int offset_length = target_len - static_cast<int>(segment.key_len());
-
-  if (target_len <= 0 || target_len > std::numeric_limits<uint8_t>::max() ||
-      offset_length == 0) {
+  if (target_len <= 0 || target_len > std::numeric_limits<uint8_t>::max()) {
     return;
   }
 
@@ -1925,8 +1945,8 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
       ++segment_index_;
     }
   };
-  if (!converter_->ResizeSegment(&segments_, conversion_request, segment_index_,
-                                 offset_length)) {
+  if (!converter_->ResizeSegments(&segments_, conversion_request, segment_index_,
+                                  {static_cast<uint8_t>(target_len)})) {
     return;
   }
   restore_focus();
@@ -1940,7 +1960,9 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
     }
   }
   PlaceKanaCandidates(segments_.conversion_segments());
-
+  RespectFocusBoundary(segments_, segment_index_);
+  SelectCandidateWithinSpan(*segments_.mutable_conversion_segment(segment_index_),
+                            1);
   UpdateCandidateList();
   // Old indices may refer to different segments. Earlier choices are now
   // first in their lists, as they are after SegmentFix().
@@ -2466,7 +2488,9 @@ void EngineConverter::SegmentFix() {
   const int id = GetCandidateIndexForConverter(segment_index_);
   Promotion promotion;
   if (id != 0) {
-    promotion = {id, GetSelectedCandidate(segment_index_).value};
+    const auto& selected = GetSelectedCandidate(segment_index_);
+    promotion = {id, selected.value,
+                 selected.effective_converted_segment_count()};
   }
   if (!converter_->CommitSegmentValue(&segments_, segment_index_, id)) {
     LOG(WARNING) << "CommitSegmentValue failed";
@@ -2485,6 +2509,7 @@ void EngineConverter::SegmentFix() {
 
 void EngineConverter::RestoreSegmentFocus(size_t index) {
   segment_index_ = index;
+  RespectFocusBoundary(segments_, index);
   int id = 0;
   if (index < promotions_.size()) {
     const Promotion saved = std::exchange(promotions_[index], {});
@@ -2493,7 +2518,9 @@ void EngineConverter::RestoreSegmentFocus(size_t index) {
     // segment's first candidate. Keep that change if it superseded the choice.
     if (saved.id != 0 && segment->is_valid_index(saved.id) &&
         segment->candidates_size() > 1 &&
-        segment->candidate(0).value == saved.value) {
+        segment->candidate(0).value == saved.value &&
+        segment->candidate(0).effective_converted_segment_count() ==
+            saved.segment_count) {
       id = saved.id;
       if (id < 0) {
         // A transliteration was copied to the front, not moved out of its
@@ -2714,15 +2741,19 @@ void EngineConverter::AppendCandidateList() {
   DCHECK_LT(segment_index_, segments_.conversion_segments_size());
   const Segment& segment = segments_.conversion_segment(segment_index_);
 
-  auto get_candidate_dedup_key =
-      [](const converter::Candidate& c) -> absl::string_view {
-    return c.value;
-  };
-
+  // A whole-word alternative must remain separately selectable across a
+  // manual boundary, including one restored during live typing. Ordinary
+  // lists still group by spelling so corrections keep their usual order.
+  const bool distinguish_spans =
+      CheckState(CONVERSION) &&
+      (segments_.resized() ||
+       std::any_of(live_edits_.begin(), live_edits_.end(),
+                   [](const LiveEdit& edit) { return !edit.candidate; }));
   for (size_t i = candidate_list_.next_available_id();
        i < segment.candidates_size(); ++i) {
     const converter::Candidate& c = segment.candidate(i);
-    candidate_list_.AddCandidate(i, get_candidate_dedup_key(c));
+    candidate_list_.AddCandidate(
+        i, c.value, distinguish_spans ? c.effective_converted_segment_count() : 1);
     // if candidate has spelling correction attribute,
     // always display the candidate to let user know the
     // miss spelled candidate.
@@ -2771,8 +2802,7 @@ void EngineConverter::AppendCandidateList() {
   for (size_t i = 0; i < transliteration::NUM_T13N_TYPES; ++i) {
     const transliteration::TransliterationType type =
         transliteration::TransliterationTypeArray[i];
-    const absl::string_view value =
-        get_candidate_dedup_key(segment.meta_candidate(i));
+    const absl::string_view value = segment.meta_candidate(i).value;
     Attributes attributes = GetT13nAttributes(type);
     // The kana transliterations of letters and digits are those characters
     // in the width the preedit uses: with half-width alphanumerics, the
@@ -2826,13 +2856,7 @@ const converter::Candidate& EngineConverter::GetSelectedCandidate(
 }
 
 size_t EngineConverter::GetSegmentSpan(const size_t segment_index) const {
-  const converter::Candidate& candidate = GetSelectedCandidate(segment_index);
-  const size_t count = candidate.effective_converted_segment_count();
-  if (segment_index < segment_index_ &&
-      segment_index + count > segment_index_) {
-    return segment_index_ - segment_index;
-  }
-  return count;
+  return GetSelectedCandidate(segment_index).effective_converted_segment_count();
 }
 
 bool EngineConverter::IsFullSentenceCandidateSelected() const {

@@ -531,15 +531,6 @@ void FillPreedit(const composer::Composer& composer,
 }
 
 namespace {
-size_t GetSegmentSpan(size_t current_index, size_t focused_index,
-                      const converter::Candidate& candidate) {
-  const size_t count = candidate.effective_converted_segment_count();
-  if (current_index < focused_index && current_index + count > focused_index) {
-    return focused_index - current_index;
-  }
-  return count;
-}
-
 absl::string_view GetKey(const Segment& segment,
                          const converter::Candidate& candidate) {
   return (candidate.effective_converted_segment_count() > 1 &&
@@ -594,7 +585,7 @@ void FillConversion(const Segments& segments, const size_t segment_index,
       }
     }
     cursor += Util::CharsLen(candidate.value);
-    i += GetSegmentSpan(i, focused_segment_index, candidate);
+    i += candidate.effective_converted_segment_count();
   }
   preedit->set_cursor(cursor);
 }

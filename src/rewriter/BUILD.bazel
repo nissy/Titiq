@@ -356,6 +356,7 @@ mozc_cc_library(
     hdrs = ["small_letter_rewriter.h"],
     deps = [
         ":rewriter_interface",
+        ":rewriter_util",
         "//base:util",
         "//converter:attribute",
         "//converter:segments",
@@ -678,6 +679,7 @@ mozc_cc_library(
     hdrs = ["english_variants_rewriter.h"],
     deps = [
         ":rewriter_interface",
+        ":rewriter_util",
         "//base:util",
         "//composer",
         "//composer:english_input_exceptions",
@@ -790,6 +792,7 @@ mozc_cc_library(
     hdrs = ["calculator_rewriter.h"],
     deps = [
         ":rewriter_interface",
+        ":rewriter_util",
         "//base:japanese_util",
         "//base:util",
         "//converter:attribute",
@@ -834,6 +837,7 @@ mozc_cc_library(
     hdrs = ["unicode_rewriter.h"],
     deps = [
         ":rewriter_interface",
+        ":rewriter_util",
         "//base:util",
         "//composer",
         "//converter:attribute",
@@ -1797,6 +1801,7 @@ mozc_cc_library(
     deps = [
         "//converter:attribute",
         "//converter:segments",
+        "//request:conversion_request",
     ],
 )
 

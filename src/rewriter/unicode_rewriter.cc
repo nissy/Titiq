@@ -49,6 +49,7 @@
 #include "converter/segments.h"
 #include "request/conversion_request.h"
 #include "rewriter/rewriter_interface.h"
+#include "rewriter/rewriter_util.h"
 
 namespace mozc {
 namespace {
@@ -152,13 +153,7 @@ std::optional<std::string> GetValue(absl::string_view key) {
 std::optional<RewriterInterface::ResizeSegmentsRequest>
 UnicodeRewriter::CheckResizeSegmentsRequest(const ConversionRequest& request,
                                             const Segments& segments) const {
-  if (request.request()
-          .decoder_experiment_params()
-          .enable_multi_segment_candidate()) {
-    return std::nullopt;
-  }
-  if (segments.resized() || segments.conversion_segments_size() <= 1) {
-    // The given segments are already resized.
+  if (!RewriterUtil::ShouldResizeForWholeConversion(request, segments)) {
     return std::nullopt;
   }
 
@@ -185,14 +180,12 @@ UnicodeRewriter::CheckResizeSegmentsRequest(const ConversionRequest& request,
 // character is added. (ex. "U+0041" -> "A").
 bool UnicodeRewriter::RewriteFromUnicodeCharFormat(
     const ConversionRequest& request, Segments* segments) const {
-  const size_t segments_size = segments->conversion_segments_size();
-  if (segments_size == 0) {
-    return false;
-  }
   const bool enable_multi_segment = request.request()
                                         .decoder_experiment_params()
                                         .enable_multi_segment_candidate();
-  if (!enable_multi_segment && segments_size != 1) {
+  const auto position = RewriterUtil::WholeConversionInsertPosition(
+      *segments, enable_multi_segment);
+  if (!position.has_value()) {
     return false;
   }
 
@@ -203,9 +196,8 @@ bool UnicodeRewriter::RewriteFromUnicodeCharFormat(
   }
 
   Segment* segment = segments->mutable_conversion_segment(0);
-  const size_t converted_segment_count =
-      enable_multi_segment ? segments_size : 1;
-  AddCandidate(key, value.value(), converted_segment_count, 0, segment);
+  const size_t converted_segment_count = segments->conversion_segments_size();
+  AddCandidate(key, value.value(), converted_segment_count, *position, segment);
   return true;
 }
 

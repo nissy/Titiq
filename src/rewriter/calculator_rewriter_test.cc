@@ -181,6 +181,11 @@ TEST_F(CalculatorRewriterTest, SeparatedSegmentsTest) {
     ASSERT_TRUE(resize_request.has_value());
     EXPECT_EQ(resize_request->segment_index, 0);
     EXPECT_EQ(resize_request->segment_sizes[0], 4);
+
+    segments.set_resized(true);
+    resize_request =
+        calculator_rewriter.CheckResizeSegmentsRequest(convreq, segments);
+    EXPECT_FALSE(resize_request.has_value());
   }
 
   {
@@ -199,6 +204,14 @@ TEST_F(CalculatorRewriterTest, SeparatedSegmentsTest) {
     std::optional<RewriterInterface::ResizeSegmentsRequest> resize_request =
         calculator_rewriter.CheckResizeSegmentsRequest(convreq, segments);
     EXPECT_FALSE(resize_request.has_value());
+
+    Segments resized(segments);
+    resized.set_resized(true);
+    ASSERT_TRUE(calculator_rewriter.Rewrite(convreq, &resized));
+    EXPECT_EQ(resized.conversion_segment(0).candidate(0).value, "1");
+    ASSERT_EQ(GetIndexOfCalculatedCandidate(resized), 1);
+    EXPECT_EQ(
+        resized.conversion_segment(0).candidate(1).converted_segment_count, 4);
 
     ASSERT_TRUE(calculator_rewriter.Rewrite(convreq, &segments));
     const int index = GetIndexOfCalculatedCandidate(segments);
