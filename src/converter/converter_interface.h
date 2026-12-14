@@ -201,15 +201,19 @@ class ConverterInterface {
   virtual bool FocusSegmentValue(Segments* segments, size_t segment_index,
                                  int candidate_index) const = 0;
 
-  // Commit segments of which the range is [0, candidate_index.size()]
-  // and move the candidates into history segment temporally.
-  // Session can use this method for PartialCommit.
-  // |candidate_index| is a vector containing candidate index.
-  // candidate_index[0] corresponds to the index of the candidate of
-  // 1st segment.
+  // Submit the leading choices into temporary history. Each ID belongs to
+  // the next logical segment, after accounting for the preceding choice's
+  // coverage. Negative IDs refer to transliterations. On false, no choice
+  // or boundary is changed.
   [[nodiscard]]
   virtual bool CommitSegments(
-      Segments* segments, absl::Span<const size_t> candidate_index) const = 0;
+      Segments* segments, absl::Span<const int> candidate_ids) const = 0;
+
+  // Fix all choices atomically for FinishConversion. Unlike CommitSegments,
+  // leave the choices in the conversion rather than submitting them early.
+  [[nodiscard]]
+  virtual bool CommitConversionSegments(
+      Segments* segments, absl::Span<const int> candidate_ids) const = 0;
 
   // Resize segment_index-th segment by offset_length.
   // offset_length can be negative.

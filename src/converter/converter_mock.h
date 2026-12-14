@@ -44,7 +44,10 @@ namespace mozc {
 
 class StrictMockConverter : public ConverterInterface {
  public:
-  StrictMockConverter() = default;
+  StrictMockConverter() {
+    ON_CALL(*this, CommitConversionSegments(::testing::_, ::testing::_))
+        .WillByDefault(::testing::Return(true));
+  }
   ~StrictMockConverter() override = default;
 
   MOCK_METHOD(bool, StartConversion,
@@ -95,7 +98,10 @@ class StrictMockConverter : public ConverterInterface {
               (Segments * segments, size_t segment_index, int candidate_index),
               (const, override));
   MOCK_METHOD(bool, CommitSegments,
-              (Segments * segments, absl::Span<const size_t> candidate_index),
+              (Segments * segments, absl::Span<const int> candidate_ids),
+              (const, override));
+  MOCK_METHOD(bool, CommitConversionSegments,
+              (Segments * segments, absl::Span<const int> candidate_ids),
               (const, override));
   MOCK_METHOD(bool, ResizeSegment,
               (Segments * segments, const ConversionRequest& request,

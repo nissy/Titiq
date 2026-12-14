@@ -1076,7 +1076,7 @@ TEST_F(ConverterTest, CommitSegments) {
   // Test "CommitFirstSegment" feature.
   {
     // Commit 1st segment.
-    std::vector<size_t> index_list;
+    std::vector<int> index_list;
     index_list.push_back(0);
     ASSERT_TRUE(converter->CommitSegments(&segments, index_list));
 
@@ -1092,7 +1092,7 @@ TEST_F(ConverterTest, CommitSegments) {
   // Test "CommitHeadToFocusedSegment" feature.
   {
     // Commit 1st and 2nd segments.
-    std::vector<size_t> index_list;
+    std::vector<int> index_list;
     index_list.push_back(0);
     index_list.push_back(0);
     ASSERT_TRUE(converter->CommitSegments(&segments, index_list));
@@ -1103,6 +1103,67 @@ TEST_F(ConverterTest, CommitSegments) {
     EXPECT_EQ(segments.history_segment(1).segment_type(), Segment::SUBMITTED);
     EXPECT_EQ(segments.history_segment(2).segment_type(), Segment::SUBMITTED);
   }
+}
+
+TEST_F(ConverterTest, CommitChoicesRejectAllBeforeChangingAnySegment) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<Engine> engine,
+                       MockDataEngineFactory::Create());
+  auto converter = engine->GetConverter();
+  Segments segments;
+  const auto add = [&](absl::string_view key, absl::string_view value,
+                       Segment::SegmentType type = Segment::FREE) -> Segment& {
+    Segment& segment = AddSegment(key, type, segments);
+    auto* candidate = segment.add_candidate();
+    candidate->key = key;
+    candidate->value = value;
+    return segment;
+  };
+  add("あした", "明日", Segment::SUBMITTED);
+  auto& first = add("きょう", "今日");
+  auto* joined = first.add_candidate();
+  joined->key = "きょうは";
+  joined->value = "今日は";
+  joined->converted_segment_count = 2;
+  add("は", "は");
+  add("はれる", "晴れる");
+  add("かも", "かも");
+  segments.set_revert_id(41);
+  const std::string original = segments.DebugString();
+  const auto unchanged = [&] {
+    EXPECT_EQ(segments.DebugString(), original);
+    EXPECT_EQ(segments.revert_id(), 41);
+    EXPECT_EQ(segments.history_segments_size(), 1);
+    EXPECT_EQ(segments.conversion_segments_size(), 4);
+  };
+
+  EXPECT_FALSE(converter->CommitSegments(&segments, {2}));
+  unchanged();
+  // A valid first choice would previously have merged two raw segments
+  // before discovering that the next candidate did not exist.
+  EXPECT_FALSE(converter->CommitSegments(&segments, {1, 1}));
+  unchanged();
+  EXPECT_FALSE(converter->CommitSegments(&segments, {1, -1}));
+  unchanged();
+  EXPECT_FALSE(converter->CommitConversionSegments(&segments, {1, 1, 0}));
+  unchanged();
+  EXPECT_FALSE(converter->CommitConversionSegments(&segments, {1, 0}));
+  unchanged();
+
+  Segments whole = segments;
+  ASSERT_TRUE(converter->CommitConversionSegments(&whole, {1, 0, 0}));
+  EXPECT_EQ(whole.history_segments_size(), 1);
+  EXPECT_EQ(whole.conversion_segments_size(), 4);
+  EXPECT_EQ(whole.conversion_segment(0).candidate(0).value, "今日は");
+  EXPECT_EQ(whole.conversion_segment(0).segment_type(), Segment::FIXED_VALUE);
+
+  ASSERT_TRUE(converter->CommitSegments(&segments, {1, 0}));
+  ASSERT_EQ(segments.history_segments_size(), 3);
+  EXPECT_EQ(segments.history_segment(1).key(), "きょうは");
+  EXPECT_EQ(segments.history_segment(1).candidate(0).value, "今日は");
+  EXPECT_EQ(segments.history_segment(2).candidate(0).value, "晴れる");
+  ASSERT_EQ(segments.conversion_segments_size(), 1);
+  EXPECT_EQ(segments.conversion_segment(0).key(), "かも");
+  EXPECT_EQ(segments.revert_id(), 41);
 }
 
 TEST_F(ConverterTest, CommitSegmentsMultiSegment) {
@@ -4087,8 +4148,7 @@ TEST_F(ConverterTest,
             2);
 
   // Partially commit the multi-segment candidate on segment 0 (mobile tap).
-  ASSERT_TRUE(converter->CommitSegments(&segments,
-                                        {static_cast<size_t>(multi_cand_idx)}));
+  ASSERT_TRUE(converter->CommitSegments(&segments, {multi_cand_idx}));
   EXPECT_EQ(segments.history_segments_size(), 1);
   EXPECT_EQ(segments.history_segment(0).key(), "わたしのなまえは");
   EXPECT_EQ(segments.history_segment(0).candidate(0).value, "僕の名字");

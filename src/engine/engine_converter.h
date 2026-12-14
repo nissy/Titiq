@@ -136,8 +136,8 @@ class EngineConverter : public EngineConverterInterface {
   void Reset() override;
 
   // Fixes the conversion with the current status.
-  void Commit(const composer::Composer& composer,
-              const commands::Context& context) override;
+  ConversionCommit Commit(const composer::Composer& composer,
+                          const commands::Context& context) override;
 
   // Syncs user-modified context.
   void CommitContext(const composer::Composer& composer,
@@ -181,19 +181,18 @@ class EngineConverter : public EngineConverterInterface {
   // Fixes only the conversion of the first segment, and keep the rest.
   // The caller should delete characters from composer based on returned
   // |committed_key_size|.
-  // If |consumed_key_size| is 0, this means that there is only a segment
-  // so Commit() method is called instead. In this case, the caller
-  // should not delete any characters.
+  // A zero size means no prefix to delete: the request was rejected,
+  // executed a command, or committed the whole conversion.
   // c.f. CommitSuggestionInternal
-  void CommitFirstSegment(const composer::Composer& composer,
-                          const commands::Context& context,
-                          size_t* consumed_key_size) override;
+  ConversionCommit CommitFirstSegment(const composer::Composer& composer,
+                                      const commands::Context& context,
+                                      size_t* consumed_key_size) override;
 
   // Does almost the same thing as CommitFirstSegment.
   // The only difference is to fix the segments from the head to the focused.
-  void CommitHeadToFocusedSegments(const composer::Composer& composer,
-                                   const commands::Context& context,
-                                   size_t* consumed_key_size) override;
+  ConversionCommit CommitHeadToFocusedSegments(
+      const composer::Composer& composer, const commands::Context& context,
+      size_t* consumed_key_size) override;
 
   // Commits the preedit string represented by Composer.
   void CommitPreedit(const composer::Composer& composer,
@@ -389,14 +388,14 @@ class EngineConverter : public EngineConverterInterface {
   // Undo the temporary promotion when the segment gets focus again.
   void RestoreSegmentFocus(size_t index);
 
-  // Fixes the conversion of the [0, segments_to_commit -1 ] segments,
-  // and keep the rest.
+  // Fixes the choices from the head through last_segment and keeps the rest.
   // Internal implementation for CommitFirstSegment and
   // CommitHeadToFocusedSegment.
-  void CommitSegmentsInternal(const composer::Composer& composer,
-                              const commands::Context& context,
-                              size_t segments_to_commit,
-                              size_t* consumed_key_size);
+  ConversionCommit CommitSegmentsInternal(const composer::Composer& composer,
+                                          const commands::Context& context,
+                                          size_t last_segment,
+                                          size_t* consumed_key_size);
+  std::optional<std::vector<int>> MakeCommitSelection(size_t end) const;
 
   // Gets preedit from segment(index) to segment(index + size).
   void GetPreedit(size_t index, size_t size, std::string* preedit) const;

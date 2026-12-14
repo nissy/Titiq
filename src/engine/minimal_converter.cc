@@ -146,7 +146,12 @@ class MinimalConverter : public ConverterInterface {
   }
 
   bool CommitSegments(Segments* segments,
-                      absl::Span<const size_t> candidate_index) const override {
+                      absl::Span<const int> candidate_ids) const override {
+    return true;
+  }
+
+  bool CommitConversionSegments(
+      Segments* segments, absl::Span<const int> candidate_ids) const override {
     return true;
   }
 

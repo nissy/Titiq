@@ -421,7 +421,7 @@ bool ConverterMain::ExecCommand(absl::string_view line, Segments* segments) {
                                          NumberUtil::SimpleAtoi(fields[2]));
   } else if (func == "commitfirstsegment") {
     CHECK_FIELDS_LENGTH(2);
-    std::vector<size_t> singleton_vector;
+    std::vector<int> singleton_vector;
     singleton_vector.push_back(NumberUtil::SimpleAtoi(fields[1]));
     return converter_->CommitSegments(segments, singleton_vector);
   } else if (func == "resizesegment" || func == "resize") {
