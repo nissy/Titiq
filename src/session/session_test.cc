@@ -22941,6 +22941,189 @@ TEST_F(SessionTest, ZenzReconversionDoesNotReadTheLastCommittedText) {
   }
 }
 
+TEST_F(SessionTest, ReconversionKeepsOnlyItsOwnPrecedingTextUntilEscape) {
+  enum class Left { kOmitted, kEmpty, kExplicit, kZenzEmpty, kMoved };
+  constexpr absl::string_view kEarlier = "かきく";
+  constexpr absl::string_view kSelection = "阿伊宇江於";
+  constexpr absl::string_view kReading = "あいうえお";
+  constexpr absl::string_view kLeft = "会議では";
+  constexpr absl::string_view kLaterKeyLeft = "違う場所では";
+
+  for (const bool live : {false, true}) {
+    for (const bool zenz : {false, true}) {
+      for (const bool show_list : {false, true}) {
+        for (const auto left : {Left::kOmitted, Left::kEmpty, Left::kExplicit,
+                                Left::kZenzEmpty, Left::kMoved}) {
+          for (const absl::string_view preparation :
+               {"", "Esc", "Ctrl k", "F7"}) {
+            SCOPED_TRACE(absl::StrCat(live, zenz, show_list,
+                                      " left=", static_cast<int>(left), " ",
+                                      preparation));
+            MockEngine engine;
+            auto converter = CreateEngineConverterMock(&engine);
+            Session session(engine);
+            SessionTestPeer peer(session);
+            InitSessionToPrecomposition(&session);
+            config::Config config = session.context().GetConfig();
+            config.set_session_keymap(config::Config::MACOS);
+            config.set_use_live_conversion(false);
+            config.set_use_zenz_live_correction(false);
+            config.set_use_typing_correction(false);
+            config.set_use_auto_conversion(false);
+            config.set_show_candidate_window_on_initial_conversion(show_list);
+            session.SetConfig(config);
+            session.SetKeyMapManager(
+                std::make_shared<keymap::KeyMapManager>(config));
+
+            // Model the lower converter's retained history. Do not clear it
+            // when preparing a reading or when Space asks for conversion.
+            ON_CALL(*converter, ResetConversion(_))
+                .WillByDefault([](Segments* segments) { segments->Clear(); });
+            ON_CALL(*converter, ReconstructHistory(_, _))
+                .WillByDefault([](Segments* segments, absl::string_view) {
+                  segments->Clear();
+                  return true;
+                });
+            EXPECT_CALL(*converter, FinishConversion(_, _))
+                .WillOnce([](const ConversionRequest&, Segments* segments) {
+                  for (Segment& segment : *segments) {
+                    segment.set_segment_type(Segment::HISTORY);
+                  }
+                });
+            commands::Command command;
+            commands::Context seed;
+            seed.set_revision(1);
+            InsertCharacterCharsWithContext("kakiku", seed, &session, &command);
+            ASSERT_TRUE(SendKey("Enter", &session, &command));
+            ASSERT_EQ(session.context().converter().GetHistoryValue(),
+                      kEarlier);
+            config.set_use_live_conversion(live);
+            config.set_use_zenz_live_correction(zenz);
+            session.SetConfig(config);
+
+            auto calls = std::make_shared<std::atomic<int>>(0);
+            auto prompts = std::make_shared<ZenzVerifyAnswerClient::Prompts>();
+            peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+                std::make_unique<ZenzVerifyAnswerClient>(
+                    calls, prompts, absl::ZeroDuration(),
+                    std::make_shared<std::atomic<bool>>(true)));
+            ExpectZenzReverseReading(converter.get(), kSelection, kReading);
+            EXPECT_CALL(*converter, StartConversion(_, _))
+                .WillRepeatedly(
+                    [&](const ConversionRequest& request, Segments* segments) {
+                      EXPECT_EQ(request.key(), kReading);
+                      segments->clear_conversion_segments();
+                      auto* segment = segments->add_segment();
+                      segment->set_key(kReading);
+                      AddCandidate(kReading, kSelection, segment);
+                      AddCandidate(kReading, kReading, segment);
+                      return true;
+                    });
+            command.Clear();
+            SetupCommandForReverseConversion(kSelection,
+                                             command.mutable_input());
+            command.mutable_input()->mutable_command()->set_defer_reconversion(
+                true);
+            auto* snapshot = command.mutable_input()->mutable_context();
+            snapshot->set_revision(left == Left::kMoved ? 2 : 1);
+            if (left == Left::kEmpty) snapshot->set_preceding_text("");
+            if (left == Left::kExplicit || left == Left::kZenzEmpty) {
+              snapshot->set_preceding_text(kLeft);
+            }
+            if (left == Left::kZenzEmpty) snapshot->set_zenz_preceding_text("");
+            ASSERT_TRUE(session.SendCommand(&command));
+            EXPECT_PREEDIT(kSelection, command);
+            EXPECT_FALSE(command.output().has_candidate_window());
+            EXPECT_EQ(calls->load(), 0);
+
+            const auto send = [&](absl::string_view key) {
+              EXPECT_TRUE(SetSendKeyCommand(key, &command));
+              auto* context = command.mutable_input()->mutable_context();
+              context->set_revision(left == Left::kMoved ? 2 : 1);
+              // A later key's caret may be at the end of the marked text,
+              // not before the original selected range.
+              context->set_zenz_preceding_text(kLaterKeyLeft);
+              return session.SendKey(&command);
+            };
+            if (preparation == "Esc") {
+              ASSERT_TRUE(send("Space"));
+              EXPECT_FALSE(command.output().has_callback());
+              EXPECT_TRUE(command.output().has_candidate_window());
+              ASSERT_TRUE(send("Esc"));
+              EXPECT_PREEDIT(kReading, command);
+              std::lock_guard lock(prompts->mutex);
+              prompts->prompts.clear();
+            } else if (!preparation.empty()) {
+              ASSERT_TRUE(send(preparation));
+              EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
+              EXPECT_PREEDIT("アイウエオ", command);
+            }
+            EXPECT_EQ(session.context().composer().source_text(), kSelection);
+            if (left == Left::kOmitted) {
+              EXPECT_EQ(session.context().converter().GetHistoryValue(),
+                        kEarlier);
+            }
+            ASSERT_TRUE(send("Space"));
+            EXPECT_FALSE(command.output().has_result());
+            const bool wait_for_callback = zenz && !preparation.empty();
+            ASSERT_EQ(command.output().has_callback(), wait_for_callback);
+            std::optional<commands::SessionCommand> callback;
+            if (wait_for_callback) {
+              EXPECT_FALSE(command.output().has_candidate_window());
+              callback = command.output().callback().session_command();
+              ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
+                  callback->live_conversion_generation(),
+                  absl::Now() + absl::Seconds(1)));
+              ASSERT_TRUE(
+                  SendZenzSessionCallback(&session, *callback, &command));
+              EXPECT_FALSE(command.output().has_callback());
+            }
+            EXPECT_EQ(command.output().has_candidate_window(),
+                      preparation.empty() || show_list);
+            {
+              std::lock_guard lock(prompts->mutex);
+              EXPECT_EQ(prompts->prompts.size(), zenz ? 1u : 0u);
+              for (const std::string& prompt : prompts->prompts) {
+                EXPECT_THAT(prompt, Not(::testing::HasSubstr(kEarlier)));
+                EXPECT_THAT(prompt, Not(::testing::HasSubstr(kLaterKeyLeft)));
+                EXPECT_EQ(absl::StrContains(prompt, kLeft),
+                          left == Left::kExplicit);
+              }
+            }
+            ASSERT_TRUE(send("Esc"));
+            EXPECT_FALSE(command.output().has_result());
+            ASSERT_TRUE(send("Esc"));
+            EXPECT_RESULT(kSelection, command);
+            EXPECT_TRUE(session.context().composer().source_text().empty());
+            EXPECT_EQ(session.context().use_live_conversion(), live);
+            if (callback) {
+              // The same spelling can start another selection. An old
+              // correction must not replace it or create a delayed check.
+              command.Clear();
+              SetupCommandForReverseConversion(kSelection,
+                                               command.mutable_input());
+              command.mutable_input()
+                  ->mutable_command()
+                  ->set_defer_reconversion(true);
+              command.mutable_input()->mutable_context()->set_revision(3);
+              ASSERT_TRUE(session.SendCommand(&command));
+              EXPECT_PREEDIT(kSelection, command);
+              ASSERT_TRUE(
+                  SendZenzSessionCallback(&session, *callback, &command));
+              EXPECT_FALSE(command.output().consumed());
+              EXPECT_FALSE(command.output().has_result());
+              EXPECT_FALSE(command.output().has_callback());
+              EXPECT_PREEDIT(kSelection, command);
+              ASSERT_TRUE(send("Esc"));
+              EXPECT_RESULT(kSelection, command);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST_F(SessionTest, ZenzVerifyOnSpaceChecksInSecretModeWithoutTurnDowns) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);

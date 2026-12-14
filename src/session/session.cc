@@ -1562,8 +1562,9 @@ void Session::BeginInput(commands::Command* command) {
                   snapshot.input_field_type() == commands::Context::PASSWORD);
   // A selection may outlive a change in input protection. Keep it private
   // for conversion and learning once either endpoint requires protection.
-  if (!context_->composer().source_text().empty() &&
-      (context_->client_context().input_field_type() == commands::Context::PASSWORD ||
+  if (context_->reconverting_selection() &&
+      (context_->client_context().input_field_type() ==
+           commands::Context::PASSWORD ||
        input.context().input_field_type() == commands::Context::PASSWORD)) {
     auto* selection = context_->mutable_client_context();
     selection->clear_preceding_text();
@@ -3720,7 +3721,7 @@ bool Session::StartReconversion(commands::Command* command) {
   // existing marked selection or show a transient reading.
   if (MaybeStartZenzVerifyOnSpace(
           command, context_->converter().conversion_preferences(),
-          /*show_candidate_window=*/true, /*reconversion=*/true)) {
+          /*show_candidate_window=*/true, /*initial_reconversion=*/true)) {
     // FinishZenzVerifyOnSpace() gives the output: the conversion, or the
     // selection left as it is.
     SettleZenzCheck(command);
@@ -4926,12 +4927,14 @@ bool Session::MaybeScheduleZenzLiveCorrection(commands::Command* command) {
 void Session::BeginZenzCheck(
     PendingZenzLiveCorrection pending, absl::string_view corrected_key,
     const engine::ConversionForCheck* space_conversion) {
-  // Fall back to Mozc's history only for text typed here. On reconversion
-  // the last commit may be elsewhere, or even the selected text itself.
+  // Only ordinary input can fall back to Mozc's last commit. A selection
+  // still owns its original range after Esc or a change of character kind;
+  // its reading does not make that last commit the text before the range.
   const config::Config& config = context_->GetConfig();
   const std::string committed_before =
-      pending.reconversion ? std::string()
-                           : context_->converter().GetHistoryValue();
+      context_->reconverting_selection()
+          ? std::string()
+          : context_->converter().GetHistoryValue();
   const ZenzAssembledContext assembled_context =
       zenz_context_assembler_.Assemble(
           GetZenzPrecedingText(context_->client_context(), committed_before),
@@ -5588,10 +5591,10 @@ ConversionPreferences Session::LiveConversionPreferences() const {
 
 bool Session::MaybeStartZenzVerifyOnSpace(
     commands::Command* command, const ConversionPreferences& preferences,
-    const bool show_candidate_window, const bool reconversion) {
+    const bool show_candidate_window, const bool initial_reconversion) {
   const config::Config& config = context_->GetConfig();
   if (!config.use_zenz_live_correction() ||
-      (context_->use_live_conversion() && !reconversion) ||
+      (context_->use_live_conversion() && !initial_reconversion) ||
       IsZenzVerifyUnsupported()) {
     return false;
   }
@@ -5631,7 +5634,7 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   pending.mozc_value = mozc->value;
   pending.preferences = preferences;
   pending.space_show_candidate_window = show_candidate_window;
-  pending.reconversion = reconversion;
+  pending.initial_reconversion = initial_reconversion;
   // Only the reading is shown until conversion completes. Retire the old
   // suggestions now, keeping history and manual edits even if the check is
   // later cancelled (for example by a settings change).
@@ -5650,7 +5653,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   const ConversionPreferences preferences = pending_zenz_live_.preferences;
   const bool show_candidate_window =
       pending_zenz_live_.space_show_candidate_window;
-  const bool reconversion = pending_zenz_live_.reconversion;
+  const bool initial_reconversion = pending_zenz_live_.initial_reconversion;
   SurfacePrefixConstraint constraint;
   constraint.prefix = std::move(prefix);
   constraint.keep_kanji_words = pending_zenz_live_.keep_kanji_words;
@@ -5695,7 +5698,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   }
   if (!converted) {
     LOG(ERROR) << "Conversion failed for some reasons.";
-    if (reconversion) {
+    if (initial_reconversion) {
       return LeaveTheSelectionOnFailedReconversion(command);
     }
     OutputComposition(command);
@@ -5709,7 +5712,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   Output(command);
   command->mutable_output()->set_zenz_live_correction_debug(
       std::string(reason));
-  if (reconversion) {
+  if (initial_reconversion) {
     ResumeCommandSequenceAfterReconversion(command);
   }
   return true;

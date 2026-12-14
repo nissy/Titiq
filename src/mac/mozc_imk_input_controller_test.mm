@@ -4335,6 +4335,47 @@ TEST_F(MozcImkInputControllerTest, ReconvertSendsTheTextBeforeTheSelection) {
   EXPECT_EQ(sent_context.preceding_text(), "前の文");
 }
 
+TEST_F(MozcImkInputControllerTest, ReconvertDistinguishesNoPrecedingTextFromNoAnswer) {
+  struct Row {
+    NSString *prefix;
+    NSUInteger read_limit;
+    const char *before;
+    int reads;
+  };
+  const Row rows[] = {
+      {@"", 0, "", 1}, {@"前の文です。", 5, nullptr, 2}, {@"前の文です。", 0, "前の文です。", 2}};
+  controller_.secureEventInputStateForTest = 0;
+  for (bool live : {false, true}) {
+    config::Config config;
+    config.set_use_live_conversion(live);
+    config.set_use_zenz_live_correction(true);
+    EXPECT_CALL(*mock_mozc_client_, GetConfig(NotNull()))
+        .WillOnce(DoAll(SetArgPointee<0>(config), Return(true)));
+    [controller_ handleConfig];
+    for (const Row &row : rows) {
+      SCOPED_TRACE(testing::Message() << live << "/" << row.prefix.length << "/" << row.read_limit);
+      SetDocument([row.prefix stringByAppendingString:@"あいうえお後"],
+                  NSMakeRange(row.prefix.length, 5));
+      mock_client_.readLimit = row.read_limit;
+      const char *selector = "attributedSubstringFromRange:";
+      const int reads = [mock_client_ getCounter:selector];
+      commands::Context sent;
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendCommandWithContext(Type(commands::SessionCommand::CONVERT_REVERSE), _, _))
+          .WillOnce(DoAll(SaveArg<1>(&sent), Return(true)));
+      ReconvertSelection();
+      EXPECT_EQ([mock_client_ getCounter:selector] - reads, row.reads);
+      EXPECT_TRUE(sent.has_revision());
+      EXPECT_EQ(sent.has_preceding_text(), row.before != nullptr);
+      EXPECT_EQ(sent.has_zenz_preceding_text(), row.before != nullptr);
+      if (row.before) {
+        EXPECT_EQ(sent.preceding_text(), row.before);
+        EXPECT_EQ(sent.zenz_preceding_text(), row.before);
+      }
+    }
+  }
+}
+
 TEST_F(MozcImkInputControllerTest, ReconvertDoesNotReadTextUnderSecureInput) {
   controller_.secureEventInputStateForTest = 1;
   [mock_client_ setAttributedString:[[NSAttributedString alloc]
