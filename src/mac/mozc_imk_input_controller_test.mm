@@ -312,6 +312,7 @@
   lastMarkedSelectionRange_ = selectionRange;
   _lastMarkedReplacementRange = replacementRange;
   if (self.document != nil && !self.refuseMark) {
+    if (self.ignoresReplacementRange) replacementRange = NSMakeRange(NSNotFound, 0);
     [self replaceText:[string string] range:replacementRange marked:YES];
     if (self.afterMark) self.afterMark();
   }
@@ -1269,6 +1270,98 @@ TEST_F(MozcImkInputControllerTest, ReturningWithAMarkResumesOnlyTheSameReading) 
         EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], reads);
       }
       Mock::VerifyAndClearExpectations(mock_mozc_client_);
+    }
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, ReturningWithAnUnknownMarkUsesOnlyAVerifiedSelection) {
+  enum Host { kSelect, kEnd, kInside, kProtected, kNoSelection, kNoText, kUnsupported,
+              kMoved, kRewritten, kNewMark, kChangeDuringCheck, kLostSupport,
+              kReactivate, kVisibleAtOldPosition };
+  const auto check = [&](bool live, Host host, bool still_marked) {
+    SCOPED_TRACE(testing::Message() << live << "/" << host << "/" << still_marked);
+    StartReadingBeforeFocusChange(live, false);
+    // An unavailable range cannot tell whether the application ended the
+    // mark or still has one that would absorb an implicit replacement.
+    mock_client_.hideMarkedRange = host != kVisibleAtOldPosition;
+    if (!still_marked) mock_client_.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+    const NSRange mark = mock_client_.documentMarkedRange;
+    const bool atEnd = host == kEnd || host == kVisibleAtOldPosition;
+    const NSRange selection = host == kInside ? NSMakeRange(2, 0) :
+                              atEnd ? NSMakeRange(5, 0) : NSMakeRange(4, 1);
+    mock_client_.expectedRange = selection;
+    mock_client_.hideSelection = host == kNoSelection;
+    mock_client_.readsNil = host == kNoText;
+    mock_client_.ignoresReplacementRange = host == kUnsupported;
+    controller_.secureEventInputStateForTest = host == kProtected;
+    const int selections = [mock_client_ getCounter:"selectedRange"];
+    const int reads = [mock_client_ getCounter:"attributedSubstringFromRange:"];
+    const bool apply = host == kSelect || host == kEnd;
+    const bool stale = host == kMoved || host == kRewritten || host == kNewMark ||
+                       host == kChangeDuringCheck || host == kLostSupport || host == kReactivate;
+    EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(
+        Type(commands::SessionCommand::RESET_CONTEXT), _, NotNull()))
+        .Times(stale ? 2 : 1).WillRepeatedly(Return(true));
+    [controller_ activateServer:mock_client_];
+    if (apply || stale) {
+      EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+          .WillOnce([&](const auto &key, const auto &, commands::Output *reply) {
+            EXPECT_EQ(key.key_code(), 'i');
+            if (host == kMoved) mock_client_.expectedRange = NSMakeRange(5, 0);
+            if (host == kRewritten) mock_client_.document = @"前きょう新";
+            if (host == kLostSupport) mock_client_.ignoresReplacementRange = YES;
+            if (host == kReactivate) [controller_ activateServer:mock_client_];
+            if (host == kChangeDuringCheck) {
+              mock_client_.onMarkedRange = ^{
+                mock_client_.onMarkedRange = nil;
+                mock_client_.document = @"前きょう新";
+                mock_client_.expectedRange = NSMakeRange(5, 0);
+              };
+            }
+            if (host == kNewMark) {
+              mock_client_.hideMarkedRange = NO;
+              mock_client_.documentMarkedRange = selection;
+            }
+            *reply = PreeditOutput("い", 1);
+            reply->set_live_conversion(live);
+            return true;
+          });
+    } else {
+      EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, _)).Times(0);
+    }
+    EXPECT_EQ(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"), apply || stale);
+    EXPECT_EQ([mock_client_ getCounter:"insertText:replacementRange:"], 0);
+    EXPECT_EQ([mock_client_ getCounter:"setMarkedText:selectionRange:replacementRange:"],
+              apply ? 2 : 1);
+    if (apply) {
+      NSString *expected = host == kSelect ? @"前きょうい" : @"前きょう後い";
+      EXPECT_TRUE([mock_client_.document isEqualToString:expected]);
+      EXPECT_TRUE(NSEqualRanges(mock_client_.lastMarkedReplacementRange, selection));
+      EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(selection.location, 1)));
+      EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"い"]);
+    } else {
+      NSString *expected = host == kRewritten || host == kChangeDuringCheck ? @"前きょう新" : @"前きょう後";
+      EXPECT_TRUE([mock_client_.document isEqualToString:expected]);
+      EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, host == kNewMark ? selection : mark));
+      const bool moved = host == kMoved || host == kChangeDuringCheck;
+      EXPECT_TRUE(NSEqualRanges(mock_client_.expectedRange, moved ? NSMakeRange(5, 0) : selection));
+      EXPECT_EQ([[controller_ composedString:nil] length], 0);
+    }
+    if (host == kProtected) {
+      EXPECT_EQ([mock_client_ getCounter:"selectedRange"], selections);
+      EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], reads);
+    }
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+  };
+  for (bool live : {false, true}) {
+    for (auto host : {kSelect, kEnd}) {
+      check(live, host, false);
+      check(live, host, true);
+    }
+    for (auto host : {kInside, kProtected, kNoSelection, kNoText, kUnsupported,
+                      kMoved, kRewritten, kNewMark, kChangeDuringCheck, kLostSupport,
+                      kReactivate, kVisibleAtOldPosition}) {
+      check(live, host, true);
     }
   }
 }

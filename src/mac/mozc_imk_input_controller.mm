@@ -225,6 +225,14 @@ bool CanSurroundingText(absl::string_view bundle_id) {
 // response explicitly names the text it is replacing.
 constexpr NSRange kImplicitReplacement = {NSNotFound, 0};
 
+bool SupportsExplicitReplacement(id<IMKTextInput> client) {
+  @try {
+    return [client supportsProperty:kTSMDocumentSupportDocumentAccessPropertyTag];
+  } @catch (NSException *) {
+    return false;
+  }
+}
+
 // A client can decline a range request, return either NSNotFound field or
 // raise while the document is changing. Never add untrusted native offsets.
 std::optional<NSRange> QueryClientRange(id<IMKTextInput> client, bool marked) {
@@ -1402,8 +1410,10 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
            edit == editRevision_ && context == contextRevision_ &&
            target.secure == [self isSecureEventInputEnabledForContext];
   };
-  return current() && NSEqualRanges(ReadClientRange(sender), target.selection) &&
-         [target.ReadAtAnchor(sender, current) isEqualToString:target.text];
+  if (!current() || !NSEqualRanges(ReadClientRange(sender), target.selection) || !current()) {
+    return NO;
+  }
+  return !target.range.length || [target.ReadAtAnchor(sender, current) isEqualToString:target.text];
 }
 
 // A stale preedit must not surface on the next key. Never reset an edit
@@ -1546,7 +1556,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   if (insertingEdit_ == editRevision_) return NO;
   const auto previous = std::exchange(insertingEdit_, editRevision_);
   @try {
-    if (![sender supportsProperty:kTSMDocumentSupportDocumentAccessPropertyTag] || !current() ||
+    if (!SupportsExplicitReplacement(sender) || !current() ||
         !NSEqualRanges(ReadClientRange(sender, true), mark) || !current()) return NO;
     [sender insertText:@"" replacementRange:NSMakeRange(NSMaxRange(mark), 0)];
   } @catch (NSException *) {
@@ -1562,9 +1572,35 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   return YES;
 }
 
+// The application can stop reporting the mark altogether. This does not
+// authorize a commit or an implicit replacement. A new character can still
+// start at a verified selection outside the interrupted edit.
+- (std::optional<ClientText>)newTypingTarget:(id<IMKTextInput>)sender
+                                interrupted:(const InterruptedMark &)old
+                                       edit:(const ActiveEdit &)edit {
+  const auto current = [&] { return [self ownsActiveEdit:edit client:sender]; };
+  if (edit.secure || !CanSelectedRange(clientBundle_) || !current() ||
+      old.start >= NSNotFound - old.displayed.length ||
+      !SupportsExplicitReplacement(sender) || !current()) {
+    return std::nullopt;
+  }
+  const auto range = QueryClientRange(sender, false);
+  if (!range || !current()) return std::nullopt;
+  if (range->location < old.start + old.displayed.length && NSMaxRange(*range) > old.start) {
+    return std::nullopt;
+  }
+  NSString *text = range->length ? ReadClientText(sender, *range) : @"";
+  if (!text || !current()) return std::nullopt;
+  return ClientText{text, *range, *range};
+}
+
 // This is the first operation after an interruption. Reconcile the old
 // mark locally, without sending a second Submit to the replacement session.
 - (BOOL)finishInterruptedMark:(id)sender {
+  return [self finishInterruptedMark:sender typingTarget:nullptr];
+}
+
+- (BOOL)finishInterruptedMark:(id)sender typingTarget:(std::optional<ClientText> *)targetForTyping {
   const auto interrupted = [self interruptedMarkFor:sender];
   if (!interrupted) return NO;
   const ActiveEdit edit = [self activeEdit];
@@ -1573,7 +1609,12 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   };
   if (!current()) return NO;
   const auto mark = QueryClientRange(sender, true);
-  if (!current() || !mark) return NO;
+  if (!current()) return NO;
+  if (!mark) {
+    if (!targetForTyping) return NO;
+    *targetForTyping = [self newTypingTarget:sender interrupted:*interrupted edit:edit];
+    return targetForTyping->has_value();
+  }
   if (!mark->length) {
     [self discardInterruptedMark:sender];
     [self advanceContextRevision];
@@ -2589,6 +2630,10 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   const bool modeKey = [keyCodeMap_ isModeSwitchingKey:event];
   const bool mapped =
       !modeKey && [keyCodeMap_ getMozcKeyCodeFromKeyEvent:event toMozcKeyEvent:&keyEvent];
+  const bool typing =
+      mapped && keyEvent.has_key_code() && !keyEvent.has_special_key() &&
+      !([event modifierFlags] & (NSEventModifierFlagControl | NSEventModifierFlagCommand));
+  std::optional<ClientText> newTarget;
   bool protectedKey = false;
   // Resolve an ended mark before routing the key. An unreadable mark
   // does not mean the application has ended it. A protected field may
@@ -2604,9 +2649,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   if ((modeKey || mapped) && [self hasInterruptedMark:sender]) {
     const ActiveEdit before = [self activeEdit];
     protectedKey = protectedKey || before.secure;
-    if (![self finishInterruptedMark:sender]) {
-      // A superseded key must never reach another edit. If the client
-      // cannot identify its mark, let it handle the key itself.
+    const bool canStart = typing && !protectedKey && mode_ != mozc::commands::DIRECT;
+    if (![self finishInterruptedMark:sender typingTarget:canStart ? &newTarget : nullptr]) {
       return ![self ownsActiveEdit:before client:sender];
     }
   }
@@ -2712,6 +2756,14 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   }
 
   Output output;
+  const auto targetMatches = [&] {
+    if (!newTarget) return true;
+    if (!canRead() || !SupportsExplicitReplacement(sender) || !canRead()) return false;
+    const auto mark = QueryClientRange(sender, true);
+    return (!mark || !mark->length) && canRead() &&
+           [self client:sender stillMatches:*newTarget] && canRead();
+  };
+  if (!targetMatches()) return YES;
   const auto send = [&] {
     if (!canRead()) {
       if (!current()) return false;
@@ -2730,9 +2782,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
       [self interruptRecovery:sender edit:edit];
       return YES;
     }
-    if (![self finishUnrestoredComposition:sender edit:edit] ||
-        !keyEvent.has_key_code() || keyEvent.has_special_key() ||
-        ([event modifierFlags] & (NSEventModifierFlagControl | NSEventModifierFlagCommand))) {
+    if (newTarget || ![self finishUnrestoredComposition:sender edit:edit] || !typing) {
       return YES;
     }
     // Finishing the mark changes the edit and can enable protection.
@@ -2745,6 +2795,10 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   }
   // The server has already processed this key. Keep its edit in sync with
   // the application, checking protection again for each new document read.
+  if (sent && newTarget && !targetMatches()) {
+    [self discardRestoredCompositionForEdit:edit.edit];
+    return YES;
+  }
   if (!current()) return YES;
 
   // A key that goes to the application can move the cursor or change the
@@ -2761,7 +2815,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
       HasPreeditText(output.preedit())) {
     keys = [keys stringByAppendingFormat:@"%c", keyEvent.key_code()];
   }
-  [self processOutput:&output client:sender replacing:kImplicitReplacement originalKeys:keys];
+  const NSRange replacement = newTarget ? newTarget->range : kImplicitReplacement;
+  [self processOutput:&output client:sender replacing:replacement originalKeys:keys];
   return YES;
 }
 

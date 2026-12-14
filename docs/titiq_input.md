@@ -174,6 +174,7 @@ both live modes. A controller can outlive the client that began the edit.
 | Leave temporary Latin input started with Shift | Keep it during the same edit, even after a reconnect. At a change of client, return to the selected input mode. | `FieldSwitchDoesNotKeepTemporaryAscii`, `ChangingFieldsEndsTemporaryAscii`, `ReconnectingWithinAnEditKeepsTemporaryAscii` |
 | Reactivate while waiting for a correction | Only resume the original correction for the same verified mark. Leave changes made by the app or a new edit alone. Never repeat a user action. | `CorrectionResumesOnlyForTheSameUnfinishedMark` |
 | Return to A after its session was reset | Check any interrupted mark in A before editing. Finish it locally once if still present. If the app already finished it, keep its current caret and text. | `NewClientCannotCommitThePreviousClientsComposition`, `FailedReplayKeepsInterruptedMarksInTwoFields` |
+| The app no longer reports a reliable mark | Never resume or commit that edit. For a new character, verify a separate, explicit selection or caret before sending and before writing. If the target changes, discard the reply. | `ReturningWithAnUnknownMarkUsesOnlyAVerifiedSelection` |
 
 The [return-to-field checks](https://github.com/nissy/Titiq/issues/164) apply
 with or without a candidate window. A new window ID identifies the active
