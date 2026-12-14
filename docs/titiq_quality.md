@@ -137,10 +137,14 @@ SPDX-License-Identifier: BSD-3-Clause
 安全性が未確認の版は隔離した仮想 Mac で、検査を分けて実行する。
 LiveEditor の終了コード 4 や出力先の `.safety-stop` を調べる。
 
-v2.1.0 では、同じシナリオ群の停止と検証全体の停止は範囲が異なる。
-[一括実行](../tools/titiq_verify/verify.zsh)では終了コード 4 が他の失敗と同じ 1 にまとめられ、
-[後続の起動検査](../tools/titiq_verify/scorer_lifecycle_test.py)が別の出力先で LiveEditor を呼び得る。
-[一括検証の停止範囲](https://github.com/nissy/Titiq/issues/161)を確認し、終了コードだけで後続の起動がなかったと判断しない。
+[#161](https://github.com/nissy/Titiq/issues/161) の修正を含む版では、[一括実行](../tools/titiq_verify/verify.zsh)が
+安全停止の理由を `summary.txt` に残し、後続の検査を起動せずに失敗記録の保存と後始末を行い、4 を返す。
+[上位の検証](../tools/check.zsh)も 4 を返す。停止後の検査は未確認として扱う。
+[対象となる検査と分割実行の制約](titiq_verification.md#run-it)を参照する。
+別の実行を自動で禁止する仕組みはない。
+
+v2.1.0 では安全停止が一括実行の終了コード 1 にまとめられ、後続の起動検査が別の出力先で LiveEditor を呼び得る。
+旧版の記録では終了コードだけで後続の起動がなかったと判断しない。
 
 ## 変換品質と性能を比べる
 

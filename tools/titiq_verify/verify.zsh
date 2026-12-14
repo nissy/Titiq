@@ -21,7 +21,7 @@
 #
 # --jobs=N (1 to 8, default 1) runs up to N LiveEditor scenarios side by side;
 # an ordinary failed check gets one retry alone. A window safety failure
-# stops the whole LiveEditor run, including retries.
+# stops all further checks and returns 4 after archiving the results.
 #
 # Only one run of the checkers (this script's or compare.zsh's) uses the Zenz
 # scorer at a time: a run that finds another one says so and waits for it
@@ -180,6 +180,20 @@ if [[ -f $ASSETS/$MODEL ]]; then
   chmod u+w $zenz_runtime/*(.)
 fi
 
+# LiveEditor can run directly or inside the scorer lifecycle check. A
+# safety stop overrides any earlier failure. Do not return early: preserve
+# the summary, first attempts and normal run retention even after a stop.
+run_editor_check() {
+  local -a codes
+  "$@" 2>&1 | tee -a $summary || codes=($pipestatus)
+  if [[ ${codes[1]:-0} == 4 || -e $RUN/editor/.safety-stop ]]; then
+    rc=4
+    print "STOP window safety stop; no further checks will run" | tee -a $summary
+  elif (( ${#codes} )); then
+    rc=1
+  fi
+}
+
 if (( run_session )); then
   print "== session scenarios (${session_file:t})" | tee -a $summary
   $python -I $HERE/session_matrix.py --binary=$SESSION_BIN --scenarios=$session_file \
@@ -196,17 +210,19 @@ if (( run_editor )); then
     exit $rc
   fi
   print "== LiveEditor scenarios (${editor_file:t})" | tee -a $summary
-  $EDITOR_BIN --scenarios=$editor_file --out=$RUN/editor ${editor_only:+--only=$editor_only} \
-    --zenz_runtime=$zenz_runtime --jobs=$jobs --trace=1 2>&1 \
-    | tee -a $summary || rc=1
+  run_editor_check $EDITOR_BIN --scenarios=$editor_file --out=$RUN/editor ${editor_only:+--only=$editor_only} \
+    --zenz_runtime=$zenz_runtime --jobs=$jobs --trace=1
   print | tee -a $summary
 fi
 
-if [[ -z $only ]] && (( run_session && run_editor && !manual )); then
+# Recheck after each stage: the lifecycle test itself starts LiveEditor.
+full_run_active() {
+  [[ -z $only ]] && (( run_session && run_editor && !manual && rc != 4 ))
+}
+if full_run_active; then
   print "== Zenz scorer after interruption" | tee -a $summary
-  $python -I $HERE/scorer_lifecycle_test.py --editor=$EDITOR_BIN \
-    --scorer=$BIN/zenz_scorer/titiq_zenz_scorer \
-    2>&1 | tee -a $summary || rc=1
+  run_editor_check $python -I $HERE/scorer_lifecycle_test.py --editor=$EDITOR_BIN \
+    --scorer=$BIN/zenz_scorer/titiq_zenz_scorer
 fi
 
 # The Zenz scorer at rest, with the model loaded and no request: it should
@@ -224,7 +240,7 @@ stop_rest_scorer() {
   wait $rest_pid 2>/dev/null || true
   rest_pid=
 }
-if [[ -n $zenz_runtime && -z $only ]] && (( run_session && run_editor && !manual )); then
+if [[ -n $zenz_runtime ]] && full_run_active; then
   print "== Zenz scorer at rest" | tee -a $summary
   rest_dir=$(getconf DARWIN_USER_TEMP_DIR)titiq-verify-zenz-9
   # Ctrl+C or an error must not leave the scorer holding slot 9.
