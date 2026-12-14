@@ -1,16 +1,20 @@
-## Description
-A clear and concise description of this pull request.
+## 目的と対象
 
-## Issue IDs
-Issue and/or discussion IDs related to this pull request.
+<!-- 統合途中・部分対応・実機確認待ちは Refs #番号。main への取り込みで完了条件を満たす場合のみ Closes #番号。 -->
+<!-- 判断の根拠、原因、影響する操作と版、維持する動作と意図した変更。 -->
 
-## Steps to test new behaviors (if any)
-A clear and concise description about how to verify new behaviors (if any).
- - OS: [e.g. macOS 15.1]
- - Steps:
-   1. ...
-   2. ...
-   3. Confirm ...
+## 設計とドキュメント
 
-## Additional context
-Add any other context about the pull request here.
+<!-- docs/titiq_quality.md「ドキュメントの運用」に従い、対象外の項目は理由を記す。変更の根拠に疑義が残れば取り込みを保留する。 -->
+- 変更箇所と責任範囲、重複・旧処理の扱い
+- 照合した仕様・状態表・テスト、更新した資料へのリンクまたは更新が要らない理由
+- 矛盾の有無、根拠と対応、残る疑義の追跡先
+
+## 検証と独立レビュー
+
+- 対象コミット、環境・設定、操作手順、期待値と結果、初回失敗・再試行・未確認事項
+- 変更者以外が調べた反例と影響範囲、指摘の採否・理由・再確認の記録
+
+## 戻し方
+
+<!-- 取り消す範囲と復旧の確認方法。 -->

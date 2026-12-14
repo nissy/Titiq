@@ -13,6 +13,26 @@ What it does not cover:
 
 ## Run it
 
+**Before a full run**, check [window safety](titiq_quality.md#安全停止を検出したら).
+In v2.1.0 a safety stop ends the current LiveEditor batch. The full
+script reports failure but can start the checker again in a later stage
+([#161](https://github.com/nissy/Titiq/issues/161)).
+For a revision whose safety is uncertain, isolate the checks in a
+disposable Mac VM. Check each result and the LiveEditor output folder
+for `.safety-stop` before proceeding. Resolve the cause of any safety
+stop before running another check in the same environment.
+
+- In a VM with the build environment, run `verify.zsh` with
+  `--session-only` and `--editor-only` separately.
+- The [standard VM](titiq_vm.md#run-tests-that-open-windows) has no Xcode.
+  Separate guest runs require host-built verification binaries, the
+  scenarios, their dependencies and a guest script for
+  [run.zsh](../tools/titiq_vm/run.zsh). Record any missing coverage
+  and defer the decision if required checks cannot run.
+
+Splitting the run skips the scorer restart and idle checks. Record them
+as untested unless verified separately.
+
 ```bash
 tools/titiq_verify/verify.zsh
 ```
@@ -81,6 +101,9 @@ such runs are kept, within 1 GB; older ones are removed. Its tests:
 Look at the PNGs as well as the result line.
 
 ## Run every local check
+
+`tools/check.zsh` includes the [full run](#run-it). When splitting it for
+safety, use `tools/check.zsh --no-verify` for the other stages.
 
 To run the lint, the tests and this check together before review:
 
@@ -166,7 +189,8 @@ The run keeps out of your way while you work on the Mac:
   hides its windows and fails the run. Running siblings stop and pending
   scenarios are skipped. The offending result keeps its FAIL, including
   when a known issue would otherwise match. Earlier failures awaiting a
-  retry stay failed. The run folder keeps a `.safety-stop` marker.
+  retry stay failed. The LiveEditor output folder keeps a `.safety-stop`
+  marker. See [the limits of a batch stop](#run-it).
 
 Screenshots draw the editor's own views into a bitmap in stacking order.
 The editor is inactive, with a grey title and no insertion point. An

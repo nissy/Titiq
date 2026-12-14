@@ -5,19 +5,29 @@ made. See [README.md](README.md) for the tools and the build.
 
 ## Workflow
 
+Check the [documentation rules](docs/titiq_quality.md#ドキュメントの運用)
+before using a document as the basis for a change. Include affected
+documents in the same pull request, or explain why they still apply.
+For the phase 2 refactoring, follow the integration branch and review
+steps in [the project plan](https://github.com/nissy/Titiq/issues/124).
+The default workflow follows.
+
 1. Create a branch from `main`.
 2. Make the change. Update a test or a scenario in
    `tools/titiq_verify/scenarios/` in the same commit when the behaviour
    changes.
-3. Run the local checks from the repository root and fix what they report:
+3. First read the [safety and isolation instructions](docs/titiq_verification.md#run-it)
+   for the revision under test. Use temporary profiles. When a full run
+   is safe, run the local checks from the repository root.
 
    ```sh
    tools/check.zsh
    ```
 
-   See [docs/titiq_verification.md](docs/titiq_verification.md).
-4. Build the package, install it and use it in real apps. The checks do not
-   cover real settings, differences between apps, or how typing feels.
+   Fix failures and record any checks that could not run.
+4. For a product build, check the package in a [disposable Mac VM](docs/titiq_vm.md).
+   The user installs it for the final check in real apps with their own
+   settings and assesses how typing feels.
 5. Open a pull request against `main`. Write which checks you ran and their
    results, and anything you could not check.
 
