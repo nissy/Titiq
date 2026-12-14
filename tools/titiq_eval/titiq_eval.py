@@ -42,6 +42,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / 'tools/titiq_verify'))
+from session_matrix import expand_variants  # noqa: E402
 from typo_measure import to_romaji  # noqa: E402  pylint: disable=wrong-import-position
 
 T = '\t'
@@ -377,8 +378,8 @@ def run_typed(inputs, bin_dir, out, jobs, zenz_runtime, zenz_config=None):
              f'--scenarios={work / "scenarios.json"}', f'--out={work / "out"}', f'--jobs={jobs}']
   if zenz_runtime:
     command.append(f'--zenz_runtime={zenz_runtime}')
-  p = subprocess.run(command, capture_output=True, text=True, timeout=6 * 3600, check=False)
-  (work / 'stdout.txt').write_text(p.stdout + p.stderr)
+  checked_run(work.name, command, work / 'stdout.txt', {'required': dict.fromkeys(names, True)},
+              {'jobs': jobs, 'zenz_config': zenz_config})
   for name, item in names.items():
     path = work / 'out' / name / 'result.json'
     if not path.exists():
@@ -407,6 +408,96 @@ def run_typed(inputs, bin_dir, out, jobs, zenz_runtime, zenz_config=None):
   return results
 
 
+def scenario_plan(inputs, kind, zenz):
+  """Expand the common input before launching a checker, including expected skips."""
+  required = {}
+  data = (inputs / f'{kind}.json').read_bytes()
+  for case in expand_variants(json.loads(data)):
+    name = case['name']
+    if name in required:
+      sys.exit(f'{kind}: duplicate {name} in scenario plan')
+    required[name] = zenz or 'zenz' not in case.get('requires', [])
+  if not required:
+    sys.exit(f'{kind}: empty scenario plan')
+  return {'sha256': hashlib.sha256(data).hexdigest(), 'required': required}
+
+
+def coverage_errors(kind, required, rows, code):
+  """The checkers return 1 for completed runs with FAIL, 0 otherwise."""
+  errors = []
+  if kind == 'editor' and code == 4:
+    errors.append('LiveEditor window safety stop')
+  expected_exit = 1 if any(status == 'FAIL' for status, _ in rows) else 0
+  if code != expected_exit:
+    errors.append(f'unexpected exit {code}')
+  seen = set()
+  for status, name in rows:
+    if status not in ('PASS', 'FAIL', 'SKIP') and not (
+        kind == 'editor' and status in ('KNOWN', 'FIXED')):
+      errors.append(f'invalid status {status} for {name}')
+    if name in seen:
+      errors.append(f'duplicate {name}')
+    seen.add(name)
+    if name not in required:
+      errors.append(f'unexpected {name}')
+    elif status == 'SKIP' and required[name]:
+      errors.append(f'skipped {name}')
+    elif status != 'SKIP' and not required[name]:
+      errors.append(f'expected skip for {name}')
+  errors.extend(f'missing {name}' for name in required if name not in seen)
+  return errors
+
+
+def checked_run(kind, command, log, plan, options):
+  """Keep every observed row before indexing by name, even on abnormal exit."""
+  try:
+    p = subprocess.run(command, capture_output=True, text=True, timeout=6 * 3600, check=False)
+    output, code = p.stdout, p.returncode
+    log.write_text(output + p.stderr)
+  except subprocess.TimeoutExpired as e:
+    output, code = (e.stdout or b'').decode(errors='replace'), 'timeout'
+    log.write_text(output + (e.stderr or b'').decode(errors='replace'))
+  rows = re.findall(r'^(PASS|FAIL|KNOWN|FIXED|SKIP) (\S+)', output, re.M)
+  errors = coverage_errors(kind, plan['required'], rows, code)
+  evidence = {'options': options, 'plan': plan, 'rows': rows, 'exit': code, 'errors': errors}
+  path = log.with_suffix('.json')
+  path.write_text(json.dumps(evidence, ensure_ascii=False, indent=1))
+  if errors:
+    sys.exit(f'{kind} incomplete: {"; ".join(errors)}; see {path}')
+  return rows
+
+
+def scenario_results(kind, rows):
+  return {f'{kind}|{name}': ({'skip': 'no Zenz runtime'} if status == 'SKIP' else
+                             {'ok': status in ('PASS', 'FIXED'), 'actual': status})
+          for status, name in rows}
+
+
+def check_saved_scenarios(inputs, side, results):
+  """Check both saved runs against the inputs, not just against each other."""
+  expected, options = {}, None
+  for kind in ('session', 'editor'):
+    if kind == 'editor' and not options['editor']:
+      continue
+    path = side / f'scenarios_{kind}.json'
+    if not path.is_file():
+      sys.exit(f'missing {path}; rerun the comparison with coverage checks')
+    evidence = json.loads(path.read_text())
+    if options is None:
+      options = evidence['options']
+    plan = scenario_plan(inputs, kind, options['zenz'])
+    if evidence['options'] != options or plan != evidence['plan']:
+      sys.exit(f'{path}: scenario plan changed')
+    errors = coverage_errors(kind, plan['required'], evidence['rows'], evidence['exit'])
+    if errors:
+      sys.exit(f'{path}: {"; ".join(errors)}')
+    expected.update(scenario_results(kind, evidence['rows']))
+  for name in sorted(set(results) | set(expected)):
+    if results.get(name) != expected.get(name):
+      sys.exit(f'{side}: missing or inconsistent scenario {name}')
+  return options
+
+
 def run_scenarios(inputs, bin_dir, out, editor, zenz_runtime, jobs):
   """The verify.zsh scenarios: what Titiq already promises to do."""
   results = {}
@@ -421,19 +512,11 @@ def run_scenarios(inputs, bin_dir, out, editor, zenz_runtime, jobs):
     runs.append(('editor', [str(bin_dir / 'mac/live_editor_qa'), f'--scenarios={inputs / "editor.json"}',
                             f'--out={out / "scenarios_editor"}', f'--zenz_runtime={zenz_runtime}',
                             f'--jobs={jobs}']))
+  options = {'zenz': bool(zenz_runtime), 'editor': editor, 'jobs': jobs}
+  plans = {kind: scenario_plan(inputs, kind, options['zenz']) for kind, _ in runs}
   for kind, command in runs:
-    p = subprocess.run(command, capture_output=True, text=True, timeout=6 * 3600, check=False)
-    (out / f'scenarios_{kind}.txt').write_text(p.stdout + p.stderr)
-    # A window safety stop is fatal even after valid scenario results.
-    # Do not start another editor for the other revision.
-    if kind == 'editor' and p.returncode == 4:
-      sys.exit(f'LiveEditor window safety stop; see {out}/scenarios_editor.txt')
-    found = re.findall(r'^(PASS|FAIL|KNOWN|FIXED|SKIP) (\S+)', p.stdout, re.M)
-    if not found:
-      sys.exit(f'no scenario results from {kind}; see {out}/scenarios_{kind}.txt')
-    for status, name in found:
-      if status != 'SKIP':
-        results[f'{kind}|{name}'] = {'ok': status in ('PASS', 'FIXED'), 'actual': status}
+    rows = checked_run(kind, command, out / f'scenarios_{kind}.txt', plans[kind], options)
+    results.update(scenario_results(kind, rows))
   return results
 
 
@@ -560,7 +643,7 @@ def verdict(rows):
     return 'REVIEW', [f'{len(review)} other break(s) to read one by one']
   if any(r['kind'] == 'fixed' for r in rows):
     return 'ADOPT', ['fixes only, nothing broken']
-  return 'NO CHANGE', ['no item changed its result']
+  return 'NO CHANGE', ['no unaccepted regression or fix; check output differences below']
 
 
 def report(args):
@@ -569,6 +652,9 @@ def report(args):
   base = json.loads((Path(args.base) / 'results.json').read_text(encoding='utf-8'))
   cand = json.loads((Path(args.candidate) / 'results.json').read_text(encoding='utf-8'))
   meta = json.loads((inputs / 'meta.json').read_text())
+  scope = check_saved_scenarios(inputs, Path(args.base), base.get('scenarios', {}))
+  if scope != check_saved_scenarios(inputs, Path(args.candidate), cand.get('scenarios', {})):
+    sys.exit('scenario scope differs between base and candidate')
   rows = compare(items, base, cand, load_accepted(args.accepted))
   decision, reasons = verdict(rows)
   out = []
@@ -576,6 +662,11 @@ def report(args):
   w(f'Titiq evaluation  base {args.base_name}  ->  candidate {args.candidate_name}')
   w('')
   w(f'VERDICT {decision}: ' + '; '.join(reasons))
+  if not scope['editor']:
+    w('LiveEditor excluded (--live-editor not selected).')
+  for name, result in base['scenarios'].items():
+    if 'skip' in result:
+      w(f'Excluded {name} on both sides: {result["skip"]}.')
   if meta['scenarios_changed_by_candidate']:
     w('The candidate changes ' + ', '.join(meta['scenarios_changed_by_candidate']) +
       ': the scenarios measured are the base\'s.')
@@ -722,7 +813,14 @@ def main():
     ap.error('--live-editor needs --zenz-runtime')
   if args.command == 'run' and not 1 <= args.jobs <= 8:
     ap.error('--jobs must be 1 to 8')
-  return {'prepare': prepare, 'run': run, 'report': report, 'add': add}[args.command](args)
+  try:
+    return {'prepare': prepare, 'run': run, 'report': report, 'add': add}[args.command](args)
+  except SystemExit as error:
+    # Exit 1 is reserved for a completed comparison (HOLD or REVIEW).
+    if args.command not in ('run', 'report') or not isinstance(error.code, str):
+      raise
+    print(error.code, file=sys.stderr)
+    return 2
 
 
 if __name__ == '__main__':

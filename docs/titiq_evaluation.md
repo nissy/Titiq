@@ -98,14 +98,30 @@ left out.
 
 ## The verdict
 
-**Check coverage first.** In v2.1.0 a checker can stop after one result
-and the report can still say `NO CHANGE` ([#160](https://github.com/nissy/Titiq/issues/160)).
-Check the expected and reported scenario IDs, skips and exit status for
-each checker on both revisions. If necessary, run each checker separately
-using the comparison's inputs, including the base revision's scenarios
-and the same job count. The default is 4 jobs for `compare.zsh` and 1 for
-LiveEditor in `verify.zsh`. Defer the decision if required evidence is missing.
-See [conversion quality](titiq_quality.md#変換品質).
+**Check coverage first.** With the [#160](https://github.com/nissy/Titiq/issues/160)
+checker, a missing result cannot stand for an unchanged scenario. For each
+revision, inspect `results/scenarios_session.json` and, with `--live-editor`,
+`results/scenarios_editor.json`. They record the input digest, expected IDs
+(including each settings variant), observed rows, exit status and errors.
+The matching `.txt` files keep the checker output. Typed runs check their
+generated IDs too and keep the corresponding evidence in `typed/stdout.json`
+and, when enabled, `typed_zenz/stdout.json` under `results/`.
+
+- Each selected checker must report each ID once. A scenario requiring Zenz
+  must report SKIP when no runtime is provided. Other SKIPs, missing or
+  unexpected IDs, duplicates, timeouts and inconsistent exits stop the run.
+  LiveEditor is excluded unless requested. A window safety stop aborts
+  immediately, even after the last result.
+- The checker exits with 1 for ordinary FAIL rows and 0 otherwise. LiveEditor
+  KNOWN and FIXED are measured as failing and passing respectively. These
+  are completed measurements. Exclusions from the typed accuracy measures
+  (including a Zenz reply timing out) remain distinct from a checker that
+  failed to complete.
+- The report checks the saved scenario evidence against the common inputs
+  and results on both sides, and requires the same Zenz availability,
+  LiveEditor selection and job count. Re-measure older results that lack
+  this evidence. In v2.1.0 even an interrupted run could yield NO CHANGE.
+  See [conversion quality](titiq_quality.md#変換品質).
 
 - **HOLD** means an unaccepted regression in `regression.tsv`,
   `titiq.tsv` or a scenario, or a net loss on the held-out set.
@@ -116,7 +132,9 @@ See [conversion quality](titiq_quality.md#変換品質).
   spellings can differ even when both pass. Check the differences in the report.
 
 The report exits with 0 for ADOPT and NO CHANGE, 1 for REVIEW and HOLD.
-This status describes the verdict only.
+An incomplete scenario run or mismatched coverage exits with 2 without a
+verdict. If measurement stops before the report, see the failing side's
+checker files above. A verdict alone does not establish identical output.
 
 A break that is taken on purpose goes into `tools/titiq_eval/accepted.tsv`,
 narrowly: the reading, the expected conversion, the exact output accepted

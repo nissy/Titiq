@@ -5,14 +5,147 @@
 
   python3 tools/titiq_eval/titiq_eval_test.py
 """
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import titiq_eval as m  # noqa: E402  pylint: disable=wrong-import-position
+
+
+class ScenarioCoverageTest(unittest.TestCase):
+
+  def setUp(self):
+    tmp = tempfile.TemporaryDirectory()
+    self.addCleanup(tmp.cleanup)
+    self.root = Path(tmp.name)
+    (self.root / 'session.json').write_text('[{"name":"a"},{"name":"b"}]')
+    (self.root / 'editor.json').write_text('[{"name":"a"}]')
+    (self.root / 'items.json').write_text('[]')
+    (self.root / 'meta.json').write_text('{"scenarios_changed_by_candidate":[]}')
+    self.args = SimpleNamespace(inputs=self.root, base=self.root / 'base',
+                                candidate=self.root / 'candidate', out=self.root / 'report',
+                                base_name='base', candidate_name='candidate', accepted=None)
+
+  def measure(self, side, lines='PASS a\nPASS b\n', code=0, editor=None, zenz=''):
+    side.mkdir(exist_ok=True)
+    runs = [m.subprocess.CompletedProcess([], code, lines, '')]
+    if editor:
+      runs.append(m.subprocess.CompletedProcess([], 0, editor, ''))
+    with mock.patch.object(m.subprocess, 'run', side_effect=runs):
+      results = m.run_scenarios(self.root, self.root, side, bool(editor), zenz, 2)
+    (side / 'results.json').write_text(json.dumps({'scenarios': results}))
+    return results
+
+  def test_incomplete_scenarios_are_not_compared(self):
+    for lines, code, reason in [
+        ('PASS a\n', 1, 'missing b'), ('PASS a\n', -9, 'exit -9'),
+        ('PASS a\n', 0, 'missing b'), ('', 1, 'missing a'),
+        ('PASS a\nSKIP b\n', 0, 'skipped b'),
+        ('PASS a\nPASS b\n', -9, 'exit -9'), ('PASS a\nPASS b\n', 1, 'exit 1'),
+        ('PASS a\nPASS b\n', 2, 'exit 2'), ('FAIL a\nPASS b\n', 0, 'exit 0'),
+        ('PASS a\nPASS a\nPASS b\n', 0, 'duplicate a'),
+        ('PASS a\nPASS b\nPASS c\n', 0, 'unexpected c')]:
+      for side in (self.args.base, self.args.candidate):
+        with self.subTest(side=side, lines=lines, code=code):
+          with self.assertRaisesRegex(SystemExit, reason):
+            self.measure(side, lines, code)
+          self.assertIn(reason, (side / 'scenarios_session.json').read_text())
+
+  def test_report_checks_the_plan_even_if_both_sides_drop_the_same_result(self):
+    for side in (self.args.base, self.args.candidate):
+      results = self.measure(side)
+      del results['session|b']
+      (side / 'results.json').write_text(json.dumps({'scenarios': results}))
+    with self.assertRaisesRegex(SystemExit, 'session[|]b'):
+      m.report(self.args)
+
+  def test_variants_and_exclusions(self):
+    (self.root / 'session.json').write_text(
+        '[{"name":"a","variants":{"on":{},"off":{}}},{"name":"b","requires":["zenz"]}]')
+    lines = 'PASS a.off\nPASS a.on\nSKIP b  (no runtime)\n'
+    self.measure(self.args.base, lines)
+    self.measure(self.args.candidate, lines)
+    self.assertEqual(m.report(self.args), 0)
+    self.assertIn('NO CHANGE', self.args.out.read_text())
+    self.assertIn('session|b', self.args.out.read_text())
+    with self.assertRaisesRegex(SystemExit, 'skipped b'):
+      self.measure(self.args.candidate, lines, zenz='runtime')
+    with self.assertRaisesRegex(SystemExit, 'missing a.on'):
+      self.measure(self.args.base, 'PASS a.off\nSKIP b\n')
+
+  def test_cli_reserves_exit_two_for_incomplete_comparison(self):
+    self.measure(self.args.base)
+    self.measure(self.args.candidate)
+    (self.args.candidate / 'scenarios_session.json').unlink()
+    argv = ['titiq_eval.py', 'report', f'--inputs={self.root}', f'--base={self.args.base}',
+            f'--candidate={self.args.candidate}', f'--out={self.args.out}']
+    with mock.patch.object(sys, 'argv', argv), mock.patch.object(sys, 'stderr') as stderr:
+      self.assertEqual(m.main(), 2)
+    self.assertIn('scenarios_session.json', str(stderr.write.call_args_list))
+    self.assertFalse(self.args.out.exists())
+
+  def test_same_ids_but_changed_config_in_saved_run(self):
+    self.measure(self.args.base)
+    (self.root / 'session.json').write_text(
+        '[{"name":"a","config":{"live_conversion":false}},{"name":"b"}]')
+    self.measure(self.args.candidate)
+    with self.assertRaisesRegex(SystemExit, 'plan changed'):
+      m.report(self.args)
+
+  def test_timeout_retains_partial_log_without_launching_editor(self):
+    exc = m.subprocess.TimeoutExpired([], 10, output=b'PASS a\n')
+    with mock.patch.object(m.subprocess, 'run', side_effect=exc) as run:
+      with self.assertRaisesRegex(SystemExit, 'timeout.*missing b'):
+        m.run_scenarios(self.root, self.root, self.root, True, 'zenz', 4)
+    self.assertEqual(run.call_count, 1)
+    self.assertEqual((self.root / 'scenarios_session.txt').read_text(), 'PASS a\n')
+
+  def test_typed_checker_cannot_crash_after_its_final_row(self):
+    item = {'id': 'x', 'typed': True, 'key': 'あ', 'expected': ['亜'], 'context': ''}
+    (self.root / 'items.json').write_text(json.dumps([item]))
+    p = m.subprocess.CompletedProcess([], -9, 'PASS t0000\n', '')
+    with mock.patch.object(m.subprocess, 'run', return_value=p):
+      with self.assertRaisesRegex(SystemExit, 'exit -9'):
+        m.run_typed(self.root, self.root, self.root, 1, '')
+
+  def test_duplicate_plan_fails_before_launch(self):
+    (self.root / 'session.json').write_text(
+        '[{"name":"a","variants":{"x":{}}},{"name":"a.x"}]')
+    with mock.patch.object(m.subprocess, 'run') as run:
+      with self.assertRaisesRegex(SystemExit, 'duplicate a.x'):
+        m.run_scenarios(self.root, self.root, self.root, False, '', 1)
+      run.assert_not_called()
+
+  def test_ordinary_regression_and_known_failure(self):
+    self.measure(self.args.base, editor='KNOWN a\n', zenz='runtime')
+    self.measure(self.args.candidate, 'PASS a\nFAIL b\n', 1, 'FIXED a\n', 'runtime')
+    self.assertEqual(m.report(self.args), 1)
+    report = self.args.out.read_text()
+    self.assertIn('HOLD', report)
+    self.assertIn('editor|a: KNOWN -> FIXED', report)
+    self.assertIn('session|b: PASS -> FAIL', report)
+
+  def test_accepted_spellings_are_reported_even_if_the_verdict_is_unchanged(self):
+    item_id = 'titiq|よみ|Conversion Expected|読み'
+    items = {item_id: {'source': 'titiq'}}
+    rows = m.compare(items, {'typed': {item_id: {'ok': True, 'actual': '読み'}}},
+                     {'typed': {item_id: {'ok': True, 'actual': 'よみ'}}}, {})
+    self.assertEqual(m.verdict(rows)[0], 'NO CHANGE')
+    self.assertEqual(rows[0]['kind'], 'changed')
+
+  def test_different_scope_or_missing_evidence_cannot_pass(self):
+    self.measure(self.args.base)
+    self.measure(self.args.candidate, editor='PASS a\n', zenz='runtime')
+    with self.assertRaisesRegex(SystemExit, 'scope'):
+      m.report(self.args)
+    (self.args.base / 'scenarios_session.json').unlink()
+    with self.assertRaisesRegex(SystemExit, 'scenarios_session.json'):
+      m.report(self.args)
 
 
 class ItemsTest(unittest.TestCase):
@@ -23,6 +156,8 @@ class ItemsTest(unittest.TestCase):
 
   def test_window_safety_stop_aborts_comparison_with_partial_results(self):
     output = Path(self.tmp.name)
+    (output / 'session.json').write_text('[{"name":"session"}]')
+    (output / 'editor.json').write_text('[{"name":"first"},{"name":"unsafe"},{"name":"last"}]')
     session = m.subprocess.CompletedProcess([], 0, 'PASS session\n', '')
     editor = m.subprocess.CompletedProcess([], 4, 'PASS first\nFAIL unsafe\nSKIP last\n', '')
     with mock.patch.object(m.subprocess, 'run', side_effect=[session, editor]):

@@ -136,6 +136,7 @@ checkout_and_build() {
   # and then both sides are.
   if (( zenz )) && [[ $(scorer_name $tree) != titiq_zenz_scorer ]]; then
     print "== $1 is from before the rename to Titiq: measuring without Zenz"
+    (( live_editor )) && die "--live-editor needs a compatible Zenz runtime on both revisions"
     zenz=0
   fi
   (( zenz )) && tree_targets+=(//zenz_scorer:$(scorer_name $tree))
@@ -211,7 +212,11 @@ $python -I $HERE/titiq_eval.py report --inputs=$RUN/inputs --base=$RUN/base/resu
   --candidate=$RUN/candidate/results --out=$RUN/report.txt \
   --base-name="${refs[1]} (${shas[1][1,10]})" --candidate-name="${refs[2]} (${shas[2][1,10]})" ||
   rc=$?
-print "Report: $RUN/report.txt"
+if [[ -f $RUN/report.txt ]]; then
+  print "Report: $RUN/report.txt"
+else
+  die "the comparison produced no report; see $RUN"
+fi
 
 runs=($OUT_ROOT/<->-<->(N/On))
 (( ${#runs} > KEEP_RUNS )) && rm -rf -- ${runs[$((KEEP_RUNS + 1)),-1]}
