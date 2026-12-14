@@ -5,6 +5,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <iterator>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -205,9 +208,8 @@ void ZenzRejectionStore::LoadLocked() {
     }
     ZenzChange change{std::string(fields[0]), std::string(fields[1]),
                       std::string(fields[2])};
-    if (std::find(entries_.begin(), entries_.end(), change) ==
-        entries_.end()) {
-      entries_.push_back(std::move(change));
+    if (EffectiveLocked(change) == 0) {
+      entries_.push_back({std::move(change), ++revision_});
     }
   }
   if (entries_.size() > kMaxEntries) {
@@ -225,7 +227,7 @@ void ZenzRejectionStore::SaveLocked() {
     return;
   }
   std::string content;
-  for (const ZenzChange& change : entries_) {
+  for (const auto& [change, revision] : entries_) {
     content.append(change.reading)
         .append("\t")
         .append(change.mozc)
@@ -248,76 +250,163 @@ bool ZenzRejectionStore::ContainsAny(const std::vector<ZenzChange>& changes) {
   std::lock_guard<std::mutex> lock(mu_);
   LoadLocked();
   for (const ZenzChange& change : changes) {
-    if (std::find(entries_.begin(), entries_.end(), change) !=
-        entries_.end()) {
+    if (EffectiveLocked(change) != 0) {
       return true;
     }
   }
   return false;
 }
 
-std::vector<ZenzChange> ZenzRejectionStore::Add(
-    const std::vector<ZenzChange>& changes) {
-  std::lock_guard<std::mutex> lock(mu_);
-  LoadLocked();
-  std::vector<ZenzChange> added;
-  bool changed = false;
-  for (const ZenzChange& change : changes) {
-    if (!IsValidField(change.reading) || !IsValidField(change.mozc) ||
-        !IsValidField(change.zenz)) {
-      continue;
+void ZenzRejectionStore::SealExpiredLocked() {
+  for (auto it = active_.begin(); it != active_.end();) {
+    auto& [baseline, decisions] = it->second;
+    const auto expired =
+        std::find_if(decisions.rbegin(), decisions.rend(),
+                     [](const Decision& d) { return d.owner.expired(); });
+    if (expired != decisions.rend()) {
+      baseline = expired->rejection;
+      decisions.erase(decisions.begin(), expired.base());
     }
-    auto it = std::find(entries_.begin(), entries_.end(), change);
-    if (it == entries_.end()) {
-      added.push_back(change);
-      entries_.push_back(change);
-      changed = true;
-    } else if (it + 1 != entries_.end()) {
-      // Turned down again: the most recent.
-      entries_.erase(it);
-      entries_.push_back(change);
-      changed = true;
+    if (decisions.empty()) {
+      it = active_.erase(it);
+    } else {
+      ++it;
     }
   }
+}
+
+uint64_t ZenzRejectionStore::EffectiveLocked(const ZenzChange& change) const {
+  const auto it = std::ranges::find(entries_, change, &Entry::change);
+  return it == entries_.end() ? 0 : it->revision;
+}
+
+bool ZenzRejectionStore::SetEffectiveLocked(const ZenzChange& change,
+                                            uint64_t rejection) {
+  const auto it = std::ranges::find(entries_, change, &Entry::change);
+  if (it != entries_.end()) {
+    // The in-memory ordering mark can change without writing the same TSV.
+    if (rejection != 0 &&
+        (it == entries_.begin() || std::prev(it)->revision < rejection) &&
+        (std::next(it) == entries_.end() ||
+         rejection < std::next(it)->revision)) {
+      it->revision = rejection;
+      return false;
+    }
+    entries_.erase(it);
+    if (rejection == 0) {
+      return true;
+    }
+  } else if (rejection == 0) {
+    return false;
+  }
+  entries_.insert(
+      std::ranges::lower_bound(entries_, rejection, {}, &Entry::revision),
+      {change, rejection});
+  return true;
+}
+
+ZenzRejectionStore::UndoReceipt ZenzRejectionStore::Record(
+    const std::vector<ZenzChange>& rejected,
+    const std::vector<ZenzChange>& lifted, bool undoable) {
+  if (rejected.empty() && lifted.empty()) {
+    return {};
+  }
+  std::lock_guard<std::mutex> lock(mu_);
+  LoadLocked();
+  SealExpiredLocked();
+  UndoReceipt receipt;
+  bool changed = false;
+  const auto apply = [&](const std::vector<ZenzChange>& changes, bool reject) {
+    for (auto it = changes.begin(); it != changes.end(); ++it) {
+      const ZenzChange& change = *it;
+      if (!IsValidField(change.reading) || !IsValidField(change.mozc) ||
+          !IsValidField(change.zenz) ||
+          std::find(std::next(it), changes.end(), change) != changes.end() ||
+          (reject && std::ranges::find(lifted, change) != lifted.end())) {
+        continue;
+      }
+      const uint64_t rejection = reject ? ++revision_ : 0;
+      if (undoable) {
+        auto [active, inserted] = active_.try_emplace(change);
+        if (inserted) {
+          active->second.baseline = EffectiveLocked(change);
+        }
+        if (!receipt) {
+          receipt = std::make_shared<UndoToken>();
+        }
+        active->second.decisions.push_back({rejection, receipt});
+      } else {
+        // Held without an undoable body. An earlier Undo must not cross it.
+        active_.erase(change);
+      }
+      changed |= SetEffectiveLocked(change, rejection);
+    }
+  };
+  apply(rejected, true);
+  apply(lifted, false);
   if (entries_.size() > kMaxEntries) {
-    entries_.erase(entries_.begin(),
-                   entries_.end() - static_cast<ptrdiff_t>(kMaxEntries));
+    const auto first_kept =
+        entries_.end() - static_cast<ptrdiff_t>(kMaxEntries);
+    for (auto it = entries_.begin(); it != first_kept; ++it) {
+      active_.erase(it->change);
+    }
+    entries_.erase(entries_.begin(), first_kept);
   }
   if (changed) {
     SaveLocked();
   }
-  return added;
+  return receipt;
 }
 
-std::vector<ZenzChange> ZenzRejectionStore::Remove(
-    const std::vector<ZenzChange>& changes) {
+void ZenzRejectionStore::Undo(const UndoReceipt& receipt) {
+  if (!receipt) {
+    return;
+  }
   std::lock_guard<std::mutex> lock(mu_);
-  LoadLocked();
-  std::vector<ZenzChange> removed;
-  for (const ZenzChange& change : changes) {
-    auto it = std::find(entries_.begin(), entries_.end(), change);
-    if (it != entries_.end()) {
-      removed.push_back(*it);
-      entries_.erase(it);
+  SealExpiredLocked();
+  bool changed = false;
+  std::vector<Entry> restored;
+  for (auto it = active_.begin(); it != active_.end();) {
+    auto& [baseline, decisions] = it->second;
+    const bool was_latest = decisions.back().owner.lock() == receipt;
+    std::erase_if(decisions,
+                  [&](const Decision& d) { return d.owner.lock() == receipt; });
+    if (was_latest) {
+      const uint64_t rejection =
+          decisions.empty() ? baseline : decisions.back().rejection;
+      if (rejection != 0) {
+        restored.push_back({it->first, rejection});
+      } else {
+        changed |= SetEffectiveLocked(it->first, 0);
+      }
+    }
+    if (decisions.empty()) {
+      it = active_.erase(it);
+    } else {
+      ++it;
     }
   }
-  if (!removed.empty()) {
+  // Free slots for this same commit's removals first. If newer decisions
+  // filled the store, do not evict somebody else's rejection to restore one.
+  std::ranges::sort(restored, std::ranges::greater{}, &Entry::revision);
+  for (const auto& [change, rejection] : restored) {
+    if (entries_.size() < kMaxEntries || EffectiveLocked(change) != 0) {
+      changed |= SetEffectiveLocked(change, rejection);
+    } else {
+      active_.erase(change);
+    }
+  }
+  if (changed) {
     SaveLocked();
   }
-  return removed;
 }
 
 void ZenzRejectionStore::Clear() {
   std::lock_guard<std::mutex> lock(mu_);
   loaded_ = true;
   entries_.clear();
-  ++generation_;
+  active_.clear();
   SaveLocked();
-}
-
-uint64_t ZenzRejectionStore::Generation() {
-  std::lock_guard<std::mutex> lock(mu_);
-  return generation_;
 }
 
 }  // namespace mozc::engine
