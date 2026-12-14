@@ -1,8 +1,8 @@
 # Evaluating a change to conversion
 
-`tools/titiq_eval/compare.zsh` measures two revisions on the same items and
-says whether the second one can be taken. Use it before taking a change that
-moves conversion: an upstream Mozc change, a dictionary update, a cost tweak.
+`tools/titiq_eval/compare.zsh` compares results measured on both revisions.
+Before accepting a conversion change, check [what the verdict covers](#the-verdict)
+and whether both runs finished.
 
 ```sh
 tools/titiq_eval/compare.zsh main my-branch               # about 5 minutes once built
@@ -98,13 +98,25 @@ left out.
 
 ## The verdict
 
-- **HOLD**: the candidate breaks an item of `regression.tsv` or `titiq.tsv`,
-  or a scenario, or makes the held-out set worse. Fix the candidate so that
-  both keep working, or leave the change out.
-- **REVIEW**: it breaks other items. Read them one by one.
-- **ADOPT**: it fixes items and breaks none. **NO CHANGE**: nothing moved.
+**Check coverage first.** In v2.1.0 a checker can stop after one result
+and the report can still say `NO CHANGE` ([#160](https://github.com/nissy/Titiq/issues/160)).
+Check the expected and reported scenario IDs, skips and exit status for
+each checker on both revisions. If necessary, run each checker separately
+using the comparison's inputs, including the base revision's scenarios
+and the same job count. The default is 4 jobs for `compare.zsh` and 1 for
+LiveEditor in `verify.zsh`. Defer the decision if required evidence is missing.
+See [conversion quality](titiq_quality.md#変換品質).
 
-The exit status is 0 for ADOPT and NO CHANGE, 1 for REVIEW and HOLD.
+- **HOLD** means an unaccepted regression in `regression.tsv`,
+  `titiq.tsv` or a scenario, or a net loss on the held-out set.
+- **REVIEW** flags other unaccepted regressions outside the held-out set
+  when no HOLD condition applies. Read them one by one.
+- **ADOPT** means the comparison found a fix and no HOLD or REVIEW condition.
+- **NO CHANGE** means none of the other verdicts applied. Two accepted
+  spellings can differ even when both pass. Check the differences in the report.
+
+The report exits with 0 for ADOPT and NO CHANGE, 1 for REVIEW and HOLD.
+This status describes the verdict only.
 
 A break that is taken on purpose goes into `tools/titiq_eval/accepted.tsv`,
 narrowly: the reading, the expected conversion, the exact output accepted

@@ -6,6 +6,8 @@ The letters match the [observations in #60](https://github.com/nissy/Titiq/issue
 for Japanese romaji input with the macOS and Kotoeri keymaps.
 
 **Keep** marks an agreed expectation. **Current** describes observed behaviour.
+For a mismatch, follow the [documentation review process](titiq_quality.md#ドキュメントの運用)
+before changing the behaviour or test expectation.
 Search [session_test.cc](../src/session/session_test.cc)
 for the named tests. The two tests marked Mac are in
 [mozc_imk_input_controller_test.mm](../src/mac/mozc_imk_input_controller_test.mm).

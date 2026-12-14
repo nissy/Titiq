@@ -125,9 +125,9 @@ default one with `-vm` appended), then in a throwaway VM
    `tis_tool`, switches to Finder and back (an app takes up an input source
    selected this way only when it is activated again), types `nihon` and
    Return through System Events, saves with Cmd+S and checks that the file
-   holds `日本`. There is no Space: Titiq converts as you type (live
-   conversion), so the composition already shows `日本`, and Space would move
-   to the next candidate (`にほん`). Return commits what is shown;
+   holds `日本`. This checks Return with live conversion on. It does not
+   send Space. See [candidate keys by state](titiq_input.md#candidate-keys-by-state)
+   for candidate navigation;
 4. installs the package again while TextEdit stays open (an upgrade), types
    into a new document the same way and checks that a new `Titiq` process
    answered.

@@ -187,9 +187,7 @@ type_and_check() {
   step "$label: typing"
   keys 'key code {45, 34, 4, 31, 45}'  # n i h o n
   sleep 2
-  # Titiq converts as you type (live conversion): the composition already
-  # shows the first candidate, and Space would move to the next one. Return
-  # commits what is shown.
+  # Commit the live conversion with Return. This check does not send Space.
   shot $label-2-composing
   keys 'key code 36'  # Return
   sleep 1
