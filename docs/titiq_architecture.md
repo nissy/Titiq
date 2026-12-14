@@ -44,7 +44,7 @@ flowchart TD
 
 | 現行の入口 | 更新する情報と失効の境界（目標） | 変更前から比較する操作 |
 | --- | --- | --- |
-| [Session](../src/session/session.cc) の SendCommand、CommitCandidate | 操作の対象と成否を管理。行の照合と選択、選択と確定を区別。期限や編集が変わったら見直す | 補正待ちの古いクリック、有効な選択、移動失敗、確定途中の失敗 |
+| [Session](../src/session/session.cc) の SendCommand、ExecuteCandidateCommand | 操作の対象と成否を管理。行の照合と選択、選択と確定を区別。期限や編集が変わったら見直す | 補正待ちの古いクリック、有効な選択、移動失敗、確定途中の失敗 |
 | [Composer](../src/composer/composer.cc) と Session の ConvertReverse | 読み・打鍵・カーソルは Composer。再編集の原文と由来は読みを準備しただけで失効させない。確定・中止で終了 | 選択直後の原文、Space、Esc、文字種変更後のSpace、通常入力に戻った後の前文 |
 | [EngineConverter](../src/engine/engine_converter.cc) と [Converter](../src/converter/converter.cc) | 通常変換・辞書は Mozc。Titiq は読み範囲と手選択を保持。境界変更・重なる編集時に再評価し、確定した分だけ消費 | 英単語の再分割、数字連動、右文節を選んだまま先頭だけ確定 |
 | Session の AdvancePendingZenzLiveCorrection と [補正の実行](../src/session/zenz_live_corrector.cc) | Session が編集・設定・期限から応答の採否を決める。同じ編集で要求だけ更新する場合も古い応答を退ける | 期限の前後、同じ読みの再入力、取消後の応答、手選択後の遅延 |
@@ -78,8 +78,17 @@ flowchart TD
 確定の途中失敗まで含めると、次の三つの判断を分ける必要がある。
 
 1. 変換側で成立した読み範囲と残りを確かめる。候補一覧への掲載、自動昇格、明示選択を区別する。[上流との比較](https://github.com/nissy/Titiq/issues/178)で確認した境界保護を参考にし、通常の英語候補を維持する。
-2. Session がその結果を使って待ちの終了を決める。可否照会のために候補移動を二度実行しない。正常な文字なし操作と内部失敗を同一視しない。
+2. [#180](https://github.com/nissy/Titiq/issues/180) では Session の `ExecuteCandidateCommand` がその結果を使う。
+   `ResolveCandidateOwner` は現在の読み・行・設定を照合する一度だけの操作入口で、成功の可否照会には使わない。
+   キーとクリックの `SubmitSuggestion` は未知の行、確定拒否、文字なしの設定操作、本文確定を
+   変換側の結果から区別する。拒否時は試行した変換状態を採用しない。
+   選択は成立し確定だけが不成立なら、選択で補正待ちを終えるが確定・学習・Undo は進めない。
+   [状態表と検査名](titiq_input.md#commands-visible-text-and-late-corrections)を参照。
 3. 表示側は採用された状態から描画する。アプリへの再描画でも本文を置換し得るため、Mac は書き込み対象を再確認する。
+
+下位の異常は応答を差し替えた模擬試験で確認し、通常の macOS 操作から同じ異常に到達する条件は未確認。
+古い通知を受け付けないことと、物理キーやページ移動が現在の変換を待つ規則は別。表示の組み立てと期限の管理は
+[#181](https://github.com/nissy/Titiq/issues/181) で扱う。
 
 ### 変換の一部を確定できない場合
 

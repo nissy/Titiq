@@ -169,10 +169,10 @@ class EngineConverter : public EngineConverterInterface {
   //    consumed_key_size: 4}
   //   Typing correction.
   //   The value クエリ corresponds to raw composition "じゅえり".
-  // True is returned if the suggestion is successfully committed.
-  bool CommitSuggestionByIndex(size_t index, const composer::Composer& composer,
-                               const commands::Context& context,
-                               size_t* consumed_key_size) override;
+  SuggestionCommit CommitSuggestionByIndex(size_t index,
+                                           const composer::Composer& composer,
+                                           const commands::Context& context,
+                                           size_t* consumed_key_size) override;
 
   SuggestionCommit CommitSuggestionById(
       int id, const composer::Composer& composer,
@@ -459,11 +459,9 @@ class EngineConverter : public EngineConverterInterface {
   // conversion segments.
   bool IsFullSentenceCandidateSelected() const;
 
-  // Returns the length of committed candidate's key in characters.
-  // True is returned if the selected candidate is successfully committed.
-  bool CommitSuggestionInternal(const composer::Composer& composer,
-                                const commands::Context& context,
-                                size_t* consumed_key_size);
+  SuggestionCommit CommitSuggestionInternal(const composer::Composer& composer,
+                                            const commands::Context& context,
+                                            size_t* consumed_key_size);
 
   void SegmentFocusInternal(size_t segment_index);
   size_t SegmentStart(size_t index) const;

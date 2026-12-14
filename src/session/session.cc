@@ -1496,8 +1496,8 @@ struct Session::CommandPolicy {
       case C::SUBMIT_CANDIDATE:
       case C::PIN_CANDIDATE:
       case C::UNPIN_CANDIDATE:
-        return {LiveTextUse::kPreserve, InputHandling::kCandidate};
       case C::DELETE_CANDIDATE_FROM_HISTORY:
+        return {LiveTextUse::kPreserve, InputHandling::kCandidate};
       case C::REQUEST_NWP:
         return {LiveTextUse::kUseShown, InputHandling::kOwnOutput};
 
@@ -1718,11 +1718,17 @@ bool Session::SendCommand(commands::Command* command) {
     return false;
   }
 
-  const bool result = ExecuteSessionCommand(command);
   if (policy.handling == InputHandling::kCandidate) {
-    if (!command->output().consumed()) return result;
+    const auto outcome = ExecuteCandidateCommand(command);
+    if (outcome == CandidateCommandOutcome::kIgnored) {
+      IgnoreCandidateAction(command);
+      return type != commands::SessionCommand::HIGHLIGHT_CANDIDATE;
+    }
     CancelCommandSequence();
+    FinishInput(command, policy.handling);
+    return outcome != CandidateCommandOutcome::kSelectedOnly;
   }
+  const bool result = ExecuteSessionCommand(command);
   FinishInput(command, policy.handling);
   return result;
 }
@@ -1759,16 +1765,6 @@ bool Session::ExecuteSessionCommand(commands::Command* command) {
       return Revert(command);
     case C::SUBMIT:
       return Commit(command);
-    case C::SELECT_CANDIDATE:
-      return SelectCandidate(command);
-    case C::SUBMIT_CANDIDATE:
-      return CommitCandidate(command);
-    case C::HIGHLIGHT_CANDIDATE:
-      return HighlightCandidate(command);
-    case C::PIN_CANDIDATE:
-      return UpdatePinnedCandidate(command, true);
-    case C::UNPIN_CANDIDATE:
-      return UpdatePinnedCandidate(command, false);
     case C::GET_STATUS:
       return GetStatus(command);
     case C::CONVERT_REVERSE:
@@ -1795,8 +1791,6 @@ bool Session::ExecuteSessionCommand(commands::Command* command) {
       return MakeSureIMEOn(command);
     case C::TURN_OFF_IME:
       return MakeSureIMEOff(command);
-    case C::DELETE_CANDIDATE_FROM_HISTORY:
-      return DeleteCandidateFromHistory(command);
     case C::STOP_KEY_TOGGLING:
       return StopKeyToggling(command);
     case C::UPDATE_COMPOSITION:
@@ -3012,6 +3006,10 @@ Session::LiveTextUse Session::GetLiveTextUse(
     keymap::ConversionState::Commands key_command,
     const commands::KeyEvent& key) const {
   switch (key_command) {
+    case keymap::ConversionState::COMMIT_FIRST_SUGGESTION:
+      // The result of trying the suggestion determines whether the currently
+      // displayed text or its check can be discarded.
+      return LiveTextUse::kPreserve;
     // Commit all or part of the text shown.
     case keymap::ConversionState::COMMIT:
     case keymap::ConversionState::COMMIT_SEGMENT:
@@ -3130,7 +3128,7 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
         }
         break;
       case Action::kPredict:
-        return PredictAndConvertFromLiveConversion(command) &&
+        return PredictAndConvert(command, /*keep_live_on_failure=*/true) &&
                ExecuteRemainingCommands(sequence, command);
       case Action::kEndCheck:
         return FinishZenzCheckWithoutFix(command, "");
@@ -3931,9 +3929,18 @@ ImeContext* Session::LiveSuggestionForAction() {
 
 ImeContext* Session::ResolveCandidateOwner(
     const commands::SessionCommand& action) {
-  if (!action.has_id() || action.has_candidate_category() != action.has_text() ||
+  if (!action.has_id() ||
+      action.has_candidate_category() != action.has_text() ||
       !(context_->state() & (ImeContext::CONVERSION | ImeContext::COMPOSITION |
-                              ImeContext::PRECOMPOSITION))) {
+                             ImeContext::PRECOMPOSITION))) {
+    return nullptr;
+  }
+  // A password field can still have an explicit conversion. Suppress a
+  // leftover suggestion, not deliberate conversion of password input.
+  if (!IsZenzAllowedForInput() &&
+      (live_conversion_active_ || context_->converter().CheckState(
+                                      EngineConverterInterface::SUGGESTION |
+                                      EngineConverterInterface::PREDICTION))) {
     return nullptr;
   }
   // While typing, the visible suggestions belong to a separate converter.
@@ -3958,18 +3965,10 @@ ImeContext* Session::ResolveCandidateOwner(
              : nullptr;
 }
 
-void Session::AdoptCandidateOwner(ImeContext* owner) {
-  if (owner != context_.get()) {
-    DCHECK_EQ(owner, live_suggestion_.context.get());
-    context_ = std::move(live_suggestion_.context);
-    ClearLiveConversionState();
-  }
-}
-
 // A stale notification isn't an edit. Don't replay it, redraw on Mac or
 // replace the timer. Report the display without popping a result, publishing
 // a command or touching the suggestion snapshot.
-bool Session::IgnoreCandidateAction(commands::Command* command) const {
+void Session::IgnoreCandidateAction(commands::Command* command) const {
   commands::Output* output = command->mutable_output();
   output->Clear();
   output->set_consumed(false);
@@ -3981,7 +3980,7 @@ bool Session::IgnoreCandidateAction(commands::Command* command) const {
                                          : live_conversion_preedit_output_;
     }
     CopyCachedLiveSuggestion(output);
-    return true;
+    return;
   }
   output->set_zenz_live_correction_pending(pending_zenz_live_.pending);
   commands::Output shown;
@@ -3992,26 +3991,22 @@ bool Session::IgnoreCandidateAction(commands::Command* command) const {
   if (shown.has_candidate_window()) {
     output->mutable_candidate_window()->Swap(shown.mutable_candidate_window());
   }
-  return true;
 }
 
-bool Session::SelectCandidateInternal(commands::Command* command) {
-  const auto& action = command->input().command();
-  ImeContext* owner = ResolveCandidateOwner(action);
-  if (!owner || !owner->mutable_converter()->CandidateMoveToId(
-                    action.id(), owner->composer())) {
-    IgnoreCandidateAction(command);
-    return false;
+void Session::AcceptCandidateSelection(commands::Command* command) {
+  // A successful operation on a row supersedes the running check. Seeing
+  // the row, consuming a key, or failing an attempted move does not.
+  if (live_conversion_active_) {
+    ClearLiveConversionState();
+  } else if (pending_zenz_live_.pending) {
+    CancelPendingZenzLiveCorrection();
   }
-  AdoptCandidateOwner(owner);
   command->mutable_output()->set_consumed(true);
-  SetSessionState(ImeContext::CONVERSION, context_.get());
-  return true;
 }
 
 bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
   if (command->input().has_expected_replay_settings()) {
-    return IgnoreCandidateAction(command);
+    return false;
   }
   const commands::SessionCommand& action = command->input().command();
   if (context_->state() != ImeContext::CONVERSION ||
@@ -4022,7 +4017,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
       !action.has_pin_reading() || !CanPersistPersonalization() ||
       live_conversion_active_) {
     LOG(WARNING) << "[titiq-pin] rejected: unsupported session state";
-    return IgnoreCandidateAction(command);
+    return false;
   }
 
   // Do not infer the reading from a candidate ID. IDs are transient and
@@ -4032,7 +4027,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
       keys.size() != 1 || keys[0].empty() ||
       keys[0] != action.pin_reading()) {
     LOG(WARNING) << "[titiq-pin] rejected: reading or segmentation mismatch";
-    return IgnoreCandidateAction(command);
+    return false;
   }
 
   commands::Output snapshot;
@@ -4040,12 +4035,12 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
   if (!snapshot.has_candidate_window() ||
       snapshot.candidate_window().category() != commands::CONVERSION) {
     LOG(WARNING) << "[titiq-pin] rejected: no visible conversion list";
-    return IgnoreCandidateAction(command);
+    return false;
   }
 
   if (!MatchesCandidateRow(snapshot.candidate_window(), action)) {
     LOG(WARNING) << "[titiq-pin] rejected: stale candidate identity";
-    return IgnoreCandidateAction(command);
+    return false;
   }
 
   // The renderer's identity match alone cannot distinguish normal, meta,
@@ -4054,7 +4049,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
   if (pin && !context_->converter().CanPinCandidate(
                  action.id(), keys[0], action.text())) {
     LOG(WARNING) << "[titiq-pin] rejected: candidate is not promotable";
-    return IgnoreCandidateAction(command);
+    return false;
   }
 
   engine::PinnedCandidateStore& store =
@@ -4063,7 +4058,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
                          : store.Unpin(keys[0], action.text());
   if (!saved) {
     LOG(WARNING) << "[titiq-pin] rejected: store write or conditional unpin failed";
-    return IgnoreCandidateAction(command);
+    return false;
   }
   // A successful pin should be visible immediately. Move the in-memory
   // candidate to the top without issuing a new conversion (or changing the
@@ -4078,65 +4073,54 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
   return true;
 }
 
-bool Session::SelectCandidate(commands::Command* command) {
-  if (SelectCandidateInternal(command)) {
-    Output(command);
-  }
-  return true;
-}
-
-bool Session::CommitCandidate(commands::Command* command) {
+Session::CandidateCommandOutcome Session::ExecuteCandidateCommand(
+    commands::Command* command) {
+  using Action = commands::SessionCommand;
+  using Outcome = CandidateCommandOutcome;
   const auto& action = command->input().command();
+  if (action.type() == Action::DELETE_CANDIDATE_FROM_HISTORY) {
+    return DeleteCandidateFromHistory(command) ? Outcome::kApplied
+                                               : Outcome::kIgnored;
+  }
+  if (action.type() == Action::PIN_CANDIDATE ||
+      action.type() == Action::UNPIN_CANDIDATE) {
+    return UpdatePinnedCandidate(command,
+                                 action.type() == Action::PIN_CANDIDATE)
+               ? Outcome::kApplied
+               : Outcome::kIgnored;
+  }
   ImeContext* owner = ResolveCandidateOwner(action);
-  if (!owner) {
-    return IgnoreCandidateAction(command);
-  }
-  // Undo restores the owner of the displayed list. A passive suggestion
-  // belongs to the reading, even when a conversion is running behind it.
-  auto before = std::make_unique<ImeContext>(*owner);
-  const bool conversion = owner->state() == ImeContext::CONVERSION;
-  size_t consumed = 0;
-  bool partial_suggestion = false;
-  if (conversion) {
-    if (!owner->mutable_converter()->CandidateMoveToId(action.id(),
-                                                       owner->composer())) {
-      return IgnoreCandidateAction(command);
-    }
-  } else {
-    using Result = EngineConverterInterface::SuggestionCommit;
-    const auto result = owner->mutable_converter()->CommitSuggestionById(
-        action.id(), owner->composer(), command->input().context(), &consumed);
-    if (result == Result::kUnknownId) {
-      return IgnoreCandidateAction(command);
-    }
-    partial_suggestion = result == Result::kCommitted &&
-                         consumed < owner->composer().GetLength();
-  }
+  if (!owner) return Outcome::kIgnored;
 
-  command->mutable_output()->set_consumed(true);
-  AdoptCandidateOwner(owner);
-  if (conversion) {
+  const bool submit = action.type() == Action::SUBMIT_CANDIDATE;
+  if (submit && owner->state() != ImeContext::CONVERSION) {
+    return SubmitSuggestion(command, owner, action.id()) ? Outcome::kApplied
+                                                         : Outcome::kIgnored;
+  }
+  auto before = submit ? std::make_unique<ImeContext>(*owner) : nullptr;
+  if (!owner->mutable_converter()->CandidateMoveToId(action.id(),
+                                                     owner->composer())) {
+    return Outcome::kIgnored;
+  }
+  if (owner != context_.get()) {
+    DCHECK_EQ(owner, live_suggestion_.context.get());
+    context_ = std::move(live_suggestion_.context);
+  }
+  AcceptCandidateSelection(command);
+  if (submit) {
+    // Moving to this row already succeeded. Keep the selected conversion
+    // even when the independent prefix commit is rejected (#179).
     return CommitSegmentPrefix(command, /*through_focus=*/true,
-                               std::move(before));
+                               std::move(before))
+               ? Outcome::kApplied
+               : Outcome::kSelectedOnly;
   }
-  PushUndoContext(std::move(before));
-  if (partial_suggestion) {
-    context_->mutable_composer()->DeleteRange(0, consumed);
-    MoveCursorToEndInternal(command, /*clear_undo_context=*/false);
-    *context_->mutable_output() = command->output();
-    return true;
+  SetSessionState(ImeContext::CONVERSION, context_.get());
+  if (action.type() == Action::HIGHLIGHT_CANDIDATE) {
+    context_->mutable_converter()->SetCandidateListVisible(true);
   }
-  return FinishCommit(command, CommitScope::kPrefix,
-                      context_->GetRequest().zero_query_suggestion());
-}
-
-bool Session::HighlightCandidate(commands::Command* command) {
-  if (!SelectCandidateInternal(command)) {
-    return false;
-  }
-  context_->mutable_converter()->SetCandidateListVisible(true);
   Output(command);
-  return true;
+  return Outcome::kApplied;
 }
 
 void Session::ClearLiveConversionState() {
@@ -7161,51 +7145,87 @@ bool Session::CommitFirstSuggestion(commands::Command* command) {
   const bool active_live_suggestion =
       context_->state() == ImeContext::CONVERSION && live_conversion_active_ &&
       context_->use_live_conversion();
-  if (!(context_->state() == ImeContext::COMPOSITION ||
+  if (!IsZenzAllowedForInput() ||
+      !(context_->state() == ImeContext::COMPOSITION ||
         context_->state() == ImeContext::PRECOMPOSITION ||
         active_live_suggestion)) {
     return DoNothing(command);
   }
 
-  auto preserve_output_on_failure = [&]() {
-    if (!active_live_suggestion) {
-      return DoNothing(command);
-    }
-    // A failed physical key must re-publish the actual visible preedit, not
-    // the hidden live converter's candidate list.
-    return OutputShownLiveConversion(command);
-  };
-  const ImeContext* suggestion_context =
+  ImeContext* owner =
       active_live_suggestion ? LiveSuggestionForAction() : context_.get();
-
-  // Commit on a detached converter. EngineConverter::CommitSuggestionByIndex()
-  // can fail after changing its internal result/state; on failure we must keep
-  // the original reading, candidate list, live state and Undo.
-  if (suggestion_context == nullptr ||
-      !suggestion_context->converter().CheckState(
-          EngineConverterInterface::SUGGESTION)) {
-    return preserve_output_on_failure();
+  if (SubmitSuggestion(command, owner, std::nullopt)) return true;
+  if (!owner ||
+      !owner->converter().CheckState(EngineConverterInterface::SUGGESTION)) {
+    return DoNothing(command);
   }
-  auto committed_context = std::make_unique<ImeContext>(*suggestion_context);
-  constexpr int kFirstIndex = 0;
-  size_t committed_key_size = 0;
-  if (!committed_context->mutable_converter()->CommitSuggestionByIndex(
-          kFirstIndex, committed_context->composer(),
-          command->input().context(), &committed_key_size)) {
-    return preserve_output_on_failure();
-  }
-
-  // Only a successful commit adds an Undo entry.
+  // Consume the physical binding, but do not tell a command sequence it may
+  // continue after the commit failed. The same visible edit can be retried.
   if (active_live_suggestion) {
-    PushUndoContext(std::move(live_suggestion_.context));
-    ClearLiveConversionState();
+    OutputShownLiveConversion(command);
   } else {
-    PushUndoContext();
+    IgnoreCandidateAction(command);
+    command->mutable_output()->set_consumed(true);
   }
-  command->mutable_output()->set_consumed(true);
+  return false;
+}
 
+bool Session::SubmitSuggestion(commands::Command* command, ImeContext* owner,
+                               std::optional<int> row_id) {
+  using Result = EngineConverterInterface::SuggestionCommit;
+  // Successful text/config actions are not replayed. A consumed key from
+  // a rejected attempt might be; don't turn it into a new write on replay.
+  if (command->input().has_expected_replay_settings() || !owner ||
+      !owner->converter().CheckState(EngineConverterInterface::SUGGESTION)) {
+    return false;
+  }
+
+  // A rejected attempt must not move the original suggestion's focus or
+  // publish its provisional result. The selected owner, not the live view
+  // behind it, becomes the effective edit only after a successful attempt.
+  auto committed_context = std::make_unique<ImeContext>(*owner);
+  auto* converter = committed_context->mutable_converter();
+  const auto& composer = committed_context->composer();
+  const auto& input_context = command->input().context();
+  constexpr int kFirstIndex = 0;
+  size_t consumed = 0;
+  const auto result =
+      row_id ? converter->CommitSuggestionById(*row_id, composer, input_context,
+                                               &consumed)
+             : converter->CommitSuggestionByIndex(kFirstIndex, composer,
+                                                  input_context, &consumed);
+  // The first-suggestion key is a text shortcut, not activation of an
+  // explicitly chosen setting row. Preserve its text-only behavior.
+  if (result == Result::kUnknownId || result == Result::kRejected ||
+      (result == Result::kCommand && !row_id)) {
+    return false;
+  }
+
+  const bool text_commit =
+      result == Result::kCommitted || result == Result::kSubmittedPrefix;
+  const bool partial = text_commit && consumed < composer.GetLength();
+  // The passive list belongs to the reading, not the live converter shown
+  // behind it. Only text commits are eligible for text Undo.
+  auto before = owner == context_.get() ? std::move(context_)
+                                        : std::move(live_suggestion_.context);
   context_ = std::move(committed_context);
-  return FinishCommit(command, CommitScope::kAll,
+  if (text_commit) {
+    PushUndoContext(std::move(before));
+    if (result == Result::kSubmittedPrefix) {
+      undo_contexts_.back().revert_converter_on_undo = false;
+    }
+  }
+  AcceptCandidateSelection(command);
+
+  if (partial) {
+    context_->mutable_composer()->DeleteRange(0, consumed);
+    context_->mutable_composer()->MoveCursorToEnd();
+    Suggest(command->input());
+    Output(command);
+    *context_->mutable_output() = command->output();
+    return true;
+  }
+  return FinishCommit(command, CommitScope::kPrefix,
                       context_->GetRequest().zero_query_suggestion());
 }
 
@@ -7224,6 +7244,12 @@ bool Session::CommitSegment(commands::Command* command) {
 bool Session::CommitSegmentPrefix(commands::Command* command,
                                   bool through_focus,
                                   std::unique_ptr<ImeContext> before) {
+  if (command->input().has_expected_replay_settings()) {
+    // An earlier failed submission can be replayed as a selection only.
+    // Committing that selection now would add text/learning on reconnection.
+    Output(command);
+    return false;
+  }
   using Commit = EngineConverterInterface::ConversionCommit;
   const auto& context = command->input().context();
   KeepZenzCommitSegments();
@@ -7516,7 +7542,7 @@ bool Session::FocusDisplayedPassiveSuggestion(commands::Command* command) {
       if (context_->mutable_converter()
               ->FocusSuggestionCandidateWithoutPrediction(first_id)) {
         composition_holds_passive_suggestion_ = false;
-        command->mutable_output()->set_consumed(true);
+        AcceptCandidateSelection(command);
         SetSessionState(ImeContext::CONVERSION, context_.get());
         Output(command);
         return true;
@@ -7540,9 +7566,8 @@ bool Session::FocusDisplayedPassiveSuggestion(commands::Command* command) {
     return false;
   }
 
-  command->mutable_output()->set_consumed(true);
   composition_holds_passive_suggestion_ = false;
-  ClearLiveConversionState();
+  AcceptCandidateSelection(command);
   context_ = std::move(focused_context);
   SetSessionState(ImeContext::CONVERSION, context_.get());
   Output(command);
@@ -7998,15 +8023,24 @@ bool Session::ToggleAlphanumericMode(commands::Command* command) {
 bool Session::DeleteCandidateFromHistory(commands::Command* command) {
   if (command->input().has_expected_replay_settings() ||
       !CanPersistPersonalization()) {
-    return DoNothing(command);
+    return false;
   }
-  std::optional<int> id = std::nullopt;
-  if (command->input().has_command() && command->input().command().has_id()) {
-    id = command->input().command().id();
+  const auto& action = command->input().command();
+  ImeContext* owner = context_.get();
+  std::optional<int> id;
+  if (action.has_id()) {
+    owner = ResolveCandidateOwner(action);
+    id = action.id();
+  } else if (action.has_candidate_category() || action.has_text() ||
+             live_conversion_active_ || pending_zenz_live_.space) {
+    // A command without an ID can address the current, explicitly focused
+    // candidate, not a hidden list behind Space or passive live suggestions.
+    return false;
   }
-  if (!context_->mutable_converter()->DeleteCandidateFromHistory(id)) {
-    return DoNothing(command);
+  if (!owner || !owner->mutable_converter()->DeleteCandidateFromHistory(id)) {
+    return false;
   }
+  // Successful deletion already ends conversion via the ordinary path.
   return ConvertCancel(command);
 }
 
@@ -8484,43 +8518,40 @@ bool Session::ConvertCancel(commands::Command* command) {
   return true;
 }
 
-bool Session::PredictAndConvertFromLiveConversion(commands::Command* command) {
-  DCHECK(command);
-
+bool Session::PredictAndConvert(commands::Command* command,
+                                bool keep_live_on_failure) {
+  if (!IsZenzAllowedForInput()) {
+    // Tab also navigates an explicit conversion under the default bindings.
+    // Keep that function in a password field without starting prediction.
+    if (!live_conversion_active_ &&
+        context_->state() == ImeContext::CONVERSION &&
+        context_->converter().CheckState(
+            EngineConverterInterface::CONVERSION)) {
+      return ConvertNext(command);
+    }
+    return DoNothing(command);
+  }
   if (FocusDisplayedPassiveSuggestion(command)) {
     return true;
   }
 
-  if (context_->state() != ImeContext::CONVERSION || !live_conversion_active_) {
-    CancelPendingZenzLiveCorrection();
-    command->mutable_output()->set_consumed(true);
-    return PredictAndConvert(command);
-  }
-
-  // Predict on a copy of the context, so that with nothing to predict Tab
-  // leaves the text as it is shown, with its running check.  Passive
-  // suggestions shown during live conversion come from another copy, so the
-  // fresh converter state also keeps stale previous suggestions from an older
-  // prefix, e.g. "ふ" before "ふる", out of the prediction.
-  auto prediction_context = std::make_unique<ImeContext>(*context_);
-  prediction_context->mutable_converter()->Cancel();
-  SetSessionState(ImeContext::COMPOSITION, prediction_context.get());
-  if (!prediction_context->mutable_converter()->Predict(
-          prediction_context->composer())) {
-    return OutputShownLiveConversion(command);
-  }
-
-  command->mutable_output()->set_consumed(true);
-  // Tab drops the visible correction without recording a rejection.
-  ClearLiveConversionState();
-  context_ = std::move(prediction_context);
-  SetSessionState(ImeContext::CONVERSION, context_.get());
-  Output(command);
-  return true;
-}
-
-bool Session::PredictAndConvert(commands::Command* command) {
-  if (FocusDisplayedPassiveSuggestion(command)) {
+  if (keep_live_on_failure && context_->state() == ImeContext::CONVERSION &&
+      live_conversion_active_) {
+    // Do not replace the displayed live choice or its running check unless
+    // prediction succeeds. Start fresh so an older prefix's suggestions
+    // cannot be expanded as the current reading's predictions.
+    auto prediction_context = std::make_unique<ImeContext>(*context_);
+    prediction_context->mutable_converter()->Cancel();
+    SetSessionState(ImeContext::COMPOSITION, prediction_context.get());
+    if (!prediction_context->mutable_converter()->Predict(
+            prediction_context->composer())) {
+      return OutputShownLiveConversion(command);
+    }
+    // Tab drops the visible correction without recording a rejection.
+    AcceptCandidateSelection(command);
+    context_ = std::move(prediction_context);
+    SetSessionState(ImeContext::CONVERSION, context_.get());
+    Output(command);
     return true;
   }
 

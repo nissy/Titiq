@@ -2078,7 +2078,7 @@ TEST_F(SessionTest, FailedLiveSuggestionCommitIsAtomicAndRetryable) {
       .WillOnce(Return(false));
   EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
   command.Clear();
-  ASSERT_TRUE(session.CommitFirstSuggestion(&command));
+  EXPECT_FALSE(session.CommitFirstSuggestion(&command));
   EXPECT_TRUE(command.output().consumed());
   EXPECT_FALSE(command.output().has_result());
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
@@ -2158,6 +2158,293 @@ TEST_F(SessionTest, FailedOrdinarySuggestionCommitPreservesCandidates) {
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
 }
 
+// Acceptance requires an actual outcome, not a valid row or a consumed bit.
+// Inject only the lower return value; key/row ownership, edits, and Undo use
+// the normal entry points.
+TEST_F(SessionTest, SuggestionCommitOutcomeDoesNotConfuseFailureWithCommand) {
+  using Action = commands::SessionCommand;
+  enum class Source { kKey, kClick, kCompatibilityId, kPredictionKey };
+  enum class Outcome { kReject, kRejectPrefix, kCommand, kCommit, kProtected };
+  for (const bool live : {false, true}) {
+    for (const auto source :
+         {Source::kKey, Source::kClick, Source::kCompatibilityId,
+          Source::kPredictionKey}) {
+      for (const auto outcome :
+           {Outcome::kReject, Outcome::kRejectPrefix, Outcome::kCommand,
+            Outcome::kCommit, Outcome::kProtected}) {
+        // The zero-query path's partial suggestion is a row operation.
+        if (outcome == Outcome::kRejectPrefix && source == Source::kKey) {
+          continue;
+        }
+        const bool protected_field = outcome == Outcome::kProtected;
+        if (source == Source::kPredictionKey && !protected_field) continue;
+        const bool physical_key =
+            source == Source::kKey || source == Source::kPredictionKey;
+        SCOPED_TRACE(absl::StrCat("live=", live,
+                                  ", source=", static_cast<int>(source),
+                                  ", outcome=", static_cast<int>(outcome)));
+        MockEngine engine;
+        const auto converter = CreateEngineConverterMock(&engine);
+        Session session(engine);
+        SessionTestPeer peer(session);
+        InitSessionToPrecomposition(&session);
+        auto config = session.context().GetConfig();
+        config.set_use_live_conversion(live);
+        config.set_live_conversion_min_key_length(2);
+        config.set_use_zenz_live_correction(true);
+        config.set_zenz_live_correction_min_key_length(30);
+        config.set_session_keymap(config::Config::CUSTOM);
+        const std::string_view binding = outcome == Outcome::kReject
+                                             ? "CommitFirstSuggestion|IMEOff"
+                                             : "CommitFirstSuggestion";
+        config.set_custom_keymap_table(
+            absl::StrCat("status\tkey\tcommand\n"
+                         "Composition\tTab\tPredictAndConvert\n"
+                         "Suggestion\tTab\tPredictAndConvert\n"
+                         "LiveConversion\tTab\tPredictAndConvert\n"
+                         "Composition\tShift Enter\t",
+                         binding, "\n", "Suggestion\tShift Enter\t", binding,
+                         "\n", "LiveConversion\tShift Enter\t", binding, "\n"));
+        session.SetConfig(config);
+        session.SetKeyMapManager(
+            std::make_shared<keymap::KeyMapManager>(config));
+        commands::Request request = session.context().GetRequest();
+        request.set_zero_query_suggestion(outcome == Outcome::kRejectPrefix);
+        session.SetRequest(request);
+
+        Segments conversion;
+        Segment* word = conversion.add_segment();
+        word->set_key("あい");
+        AddCandidate("あい", "愛", word);
+        Segments suggestions;
+        Segment* suggestion = suggestions.add_segment();
+        suggestion->set_key("あい");
+        AddCandidate("あい", "藍", suggestion);
+        if (outcome == Outcome::kCommand) {
+          auto* candidate = suggestion->mutable_candidate(0);
+          candidate->attributes |= converter::Attribute::COMMAND_CANDIDATE;
+          candidate->command = converter::Candidate::ENABLE_INCOGNITO_MODE;
+        } else if (outcome == Outcome::kRejectPrefix) {
+          auto* candidate = suggestion->mutable_candidate(0);
+          candidate->attributes |= converter::Attribute::PARTIALLY_KEY_CONSUMED;
+          candidate->consumed_key_size = 1;
+        }
+        if (live) {
+          EXPECT_CALL(*converter, StartConversion(_, _))
+              .WillOnce(DoAll(SetArgPointee<1>(conversion), Return(true)));
+        }
+        EXPECT_CALL(*converter, StartPrediction(_, _))
+            .WillRepeatedly(DoAll(SetArgPointee<1>(suggestions), Return(true)));
+        commands::Command command;
+        InsertCharacterString("あい", "ai", &session, &command);
+        ASSERT_TRUE(command.output().has_candidate_window());
+        const auto row = command.output().candidate_window().candidate(0);
+        const std::string shown = GetComposition(command);
+        ASSERT_EQ(shown, live ? "愛" : "あい");
+        const auto before = session.context().state();
+        Mock::VerifyAndClearExpectations(converter.get());
+
+        auto& waiting = peer.pending_zenz_live_();
+        // In ordinary non-live typing there is no active check. The real
+        // non-live Space path, whose suggestions are already hidden, is
+        // exercised separately by StaleCandidateWhileSpaceCheckIsPending.
+        if (live) {
+          waiting.pending = true;
+          waiting.generation = 42;
+          waiting.issued_at = absl::Now();
+          waiting.key = "あい";
+          waiting.mozc_value = "愛";
+        }
+        const auto issued = waiting.issued_at;
+        const auto deadline = issued + absl::Milliseconds(waiting.WaitMsec());
+        const auto macro = peer.command_sequence_generation_();
+        peer.PushUndoContext();
+        const auto old_undo = peer.undo_contexts_().back().id;
+
+        if (outcome == Outcome::kReject || outcome == Outcome::kCommit) {
+          EXPECT_CALL(*converter, CommitSegmentValue(_, 0, 0))
+              .WillOnce(Return(outcome == Outcome::kCommit));
+        } else if (outcome == Outcome::kRejectPrefix) {
+          EXPECT_CALL(*converter,
+                      CommitPartialSuggestionSegmentValue(_, 0, 0, "あ", "い"))
+              .WillOnce(Return(false));
+        } else {
+          EXPECT_CALL(*converter, CommitSegmentValue(_, _, _)).Times(0);
+        }
+        if (outcome == Outcome::kCommit) {
+          EXPECT_CALL(*converter, FinishConversion(_, _))
+              .WillOnce(SetArgPointee<1>(Segments()));
+        } else {
+          EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
+        }
+        if (source == Source::kPredictionKey) {
+          EXPECT_CALL(*converter, StartPrediction(_, _)).Times(0);
+          EXPECT_CALL(*converter, FocusSegmentValue(_, _, _)).Times(0);
+        }
+        if (physical_key) {
+          ASSERT_TRUE(SetSendKeyCommand(
+              source == Source::kPredictionKey ? "Tab" : "Shift Enter",
+              &command));
+        } else {
+          SetSendCommandCommand(Action::SUBMIT_CANDIDATE, &command);
+          auto* action = command.mutable_input()->mutable_command();
+          action->set_id(row.id());
+          if (source == Source::kClick) {
+            action->set_candidate_category(commands::SUGGESTION);
+            action->set_text(row.value());
+          }
+        }
+        if (protected_field) {
+          command.mutable_input()->mutable_context()->set_input_field_type(
+              commands::Context::PASSWORD);
+        }
+        if (physical_key) {
+          ASSERT_TRUE(session.SendKey(&command));
+        } else {
+          session.SendCommand(&command);
+        }
+
+        const bool rejected =
+            outcome == Outcome::kReject || outcome == Outcome::kRejectPrefix;
+        const bool setting_accepted =
+            outcome == Outcome::kCommand && source != Source::kKey;
+        const bool keep_edit =
+            rejected || protected_field ||
+            (outcome == Outcome::kCommand && !setting_accepted);
+        EXPECT_EQ(command.output().has_result(), outcome == Outcome::kCommit);
+        EXPECT_EQ(command.output().has_config(), setting_accepted);
+        if (keep_edit) {
+          EXPECT_EQ(command.output().consumed(), physical_key);
+          EXPECT_EQ(session.context().state(), before);
+          EXPECT_EQ(session.context().composer().GetQueryForConversion(),
+                    "あい");
+          EXPECT_EQ(GetComposition(command), shown);
+          if (protected_field) {
+            EXPECT_TRUE(command.output().private_input());
+            // This is a field protection change, not cancellation by a
+            // rejected click. Old work must not enter the password field.
+            EXPECT_FALSE(waiting.pending);
+          } else {
+            EXPECT_EQ(waiting.pending, live);
+            EXPECT_EQ(waiting.generation, live ? 42 : 0);
+            EXPECT_EQ(waiting.issued_at, issued);
+            if (live) {
+              EXPECT_EQ(
+                  waiting.issued_at + absl::Milliseconds(waiting.WaitMsec()),
+                  deadline);
+            }
+          }
+          EXPECT_EQ(peer.command_sequence_generation_() == macro,
+                    !physical_key);
+        } else {
+          EXPECT_TRUE(command.output().consumed());
+          EXPECT_FALSE(waiting.pending);
+          EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+          if (outcome == Outcome::kCommit) EXPECT_RESULT("藍", command);
+          if (setting_accepted) {
+            EXPECT_TRUE(command.output().config().incognito_mode());
+          }
+        }
+        EXPECT_EQ(peer.undo_contexts_().size(),
+                  outcome == Outcome::kCommit ? 2 : 1);
+        ASSERT_FALSE(peer.undo_contexts_().empty());
+        EXPECT_EQ(peer.undo_contexts_().front().id, old_undo);
+        if (source == Source::kKey && rejected) {
+          Mock::VerifyAndClearExpectations(converter.get());
+          EXPECT_CALL(*converter, CommitSegmentValue(_, _, _)).Times(0);
+          EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
+          // A consumed key from a rejected attempt is not permission for
+          // the just-restored session to submit the same suggestion again.
+          ASSERT_TRUE(SetSendKeyCommand("Shift Enter", &command));
+          command.mutable_input()->set_expected_replay_settings(1);
+          ASSERT_TRUE(session.SendKey(&command));
+          EXPECT_EQ(GetComposition(command), shown);
+          EXPECT_FALSE(command.output().has_result());
+          EXPECT_EQ(peer.undo_contexts_().back().id, old_undo);
+        }
+      }
+    }
+  }
+}
+
+TEST_F(SessionTest,
+       SuggestionPrefixUsesTheConsumedReadingWithEitherLearningPath) {
+  // A candidate can consume a prefix independently of the zero-query
+  // setting. Only the zero-query path defers FinishConversion.
+  for (bool live : {false, true}) {
+    for (bool zero_query : {false, true}) {
+      SCOPED_TRACE(absl::StrCat("live=", live, ", zero_query=", zero_query));
+      MockEngine engine;
+      const auto converter = CreateEngineConverterMock(&engine);
+      Session session(engine);
+      SessionTestPeer peer(session);
+      commands::Request request = session.context().GetRequest();
+      request.set_zero_query_suggestion(zero_query);
+      request.set_auto_partial_suggestion(true);
+      InitSessionToPrecomposition(&session, request);
+      auto config = session.context().GetConfig();
+      config.set_use_live_conversion(live);
+      config.set_live_conversion_min_key_length(2);
+      config.set_use_zenz_live_correction(false);
+      session.SetConfig(config);
+
+      Segments conversion;
+      auto* full = conversion.add_segment();
+      full->set_key("あい");
+      AddCandidate("あい", "愛", full);
+      Segments suggestions;
+      auto* suggestion = suggestions.add_segment();
+      suggestion->set_key("あい");
+      auto* prefix = AddCandidate("あ", "亜", suggestion);
+      prefix->attributes |= converter::Attribute::PARTIALLY_KEY_CONSUMED;
+      prefix->consumed_key_size = 1;
+      Segments remaining;
+      auto* suffix = remaining.add_segment();
+      suffix->set_key("い");
+      AddCandidate("い", "伊", suffix);
+
+      if (live) {
+        EXPECT_CALL(*converter, StartConversion(_, _))
+            .WillOnce(DoAll(SetArgPointee<1>(conversion), Return(true)));
+      }
+      EXPECT_CALL(*converter, StartPrediction(_, _))
+          .WillRepeatedly(DoAll(SetArgPointee<1>(suggestions), Return(true)));
+      commands::Command command;
+      InsertCharacterString("あい", "ai", &session, &command);
+      ASSERT_TRUE(command.output().has_candidate_window());
+      const auto row = command.output().candidate_window().candidate(0);
+      Mock::VerifyAndClearExpectations(converter.get());
+
+      if (zero_query) {
+        EXPECT_CALL(*converter,
+                    CommitPartialSuggestionSegmentValue(_, 0, 0, "あ", "い"))
+            .WillOnce(DoAll(SetArgPointee<0>(remaining), Return(true)));
+        EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
+      } else {
+        EXPECT_CALL(*converter, CommitSegmentValue(_, 0, 0))
+            .WillOnce(Return(true));
+        EXPECT_CALL(*converter, FinishConversion(_, _))
+            .WillOnce(SetArgPointee<1>(Segments()));
+      }
+      EXPECT_CALL(*converter, StartPrediction(_, _))
+          .WillOnce(DoAll(SetArgPointee<1>(remaining), Return(true)));
+      SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE,
+                            &command);
+      auto* action = command.mutable_input()->mutable_command();
+      action->set_candidate_category(commands::SUGGESTION);
+      action->set_id(row.id());
+      action->set_text(row.value());
+      ASSERT_TRUE(session.SendCommand(&command));
+      EXPECT_RESULT("亜", command);
+      EXPECT_PREEDIT("い", command);
+      EXPECT_EQ(session.context().composer().GetQueryForConversion(), "い");
+      ASSERT_EQ(peer.undo_contexts_().size(), 1);
+      EXPECT_EQ(peer.undo_contexts_().back().revert_converter_on_undo,
+                !zero_query);
+    }
+  }
+}
+
 TEST_F(SessionTest, FailedLiveSuggestionCommitKeepsVisibleZenz) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
@@ -2201,7 +2488,7 @@ TEST_F(SessionTest, FailedLiveSuggestionCommitKeepsVisibleZenz) {
       .WillOnce(Return(false));
   EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
   command.Clear();
-  ASSERT_TRUE(session.CommitFirstSuggestion(&command));
+  EXPECT_FALSE(session.CommitFirstSuggestion(&command));
   EXPECT_TRUE(command.output().consumed());
   EXPECT_FALSE(command.output().has_result());
   EXPECT_TRUE(peer.live_conversion_active_());
@@ -8946,9 +9233,9 @@ TEST_F(SessionTest, UndoForMultipleSegments) {
     segments.mutable_segment(2)->set_segment_type(Segment::FREE);
     EXPECT_CALL(*converter, CommitSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
-    command.Clear();
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
     command.mutable_input()->mutable_command()->set_id(1);
-    session.CommitCandidate(&command);
+    session.SendCommand(&command);
     EXPECT_PREEDIT("cand2-1cand3-1", command);
     EXPECT_RESULT("cand1-2", command);
     EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
@@ -8970,9 +9257,9 @@ TEST_F(SessionTest, UndoForMultipleSegments) {
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
     command.Clear();
     session.SegmentFocusRight(&command);
-    command.Clear();
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
     command.mutable_input()->mutable_command()->set_id(1);
-    session.CommitCandidate(&command);
+    session.SendCommand(&command);
     // "cand2-2" is focused
     EXPECT_PREEDIT("cand3-1", command);
     EXPECT_RESULT("cand1-1cand2-2", command);
@@ -9101,10 +9388,10 @@ TEST_F(SessionTest, UndoForCommittedBracketPairIssue284235847) {
     segments.mutable_segment(1)->set_segment_type(Segment::FREE);
     EXPECT_CALL(*converter, CommitSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
-    command.Clear();
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
     // The first segment has only 「あ」. ID 1 belongs to the next segment.
     command.mutable_input()->mutable_command()->set_id(0);
-    session.CommitCandidate(&command);
+    session.SendCommand(&command);
     // -> preedit: "かっこ", result: "あ", state: CONVERSION
     ASSERT_EQ(command.output().result().value(), "あ");
     EXPECT_PREEDIT("かっこ", command);
@@ -9112,9 +9399,9 @@ TEST_F(SessionTest, UndoForCommittedBracketPairIssue284235847) {
     // Move to second segment and do the same thing.
     command.Clear();
     session.SegmentFocusRight(&command);
-    command.Clear();
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
     command.mutable_input()->mutable_command()->set_id(1);
-    session.CommitCandidate(&command);
+    session.SendCommand(&command);
     // -> preedit: empty, result: "（）", state: PRECOMPOSITION
   }
 
@@ -9187,9 +9474,9 @@ TEST_F(SessionTest, MultipleUndo) {
   segments.mutable_segment(2)->set_segment_type(Segment::FREE);
   EXPECT_CALL(*converter, CommitSegments(_, _))
       .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
-  command.Clear();
+  SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
   command.mutable_input()->mutable_command()->set_id(1);
-  session.CommitCandidate(&command);
+  session.SendCommand(&command);
   EXPECT_PREEDIT("cand2-1cand3-1", command);
   EXPECT_RESULT("cand1-2", command);
   segments.mutable_segment(0)->set_segment_type(Segment::SUBMITTED);
@@ -9197,9 +9484,9 @@ TEST_F(SessionTest, MultipleUndo) {
   segments.mutable_segment(2)->set_segment_type(Segment::FREE);
   EXPECT_CALL(*converter, CommitSegments(_, _))
       .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
-  command.Clear();
+  SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
   command.mutable_input()->mutable_command()->set_id(1);
-  session.CommitCandidate(&command);
+  session.SendCommand(&command);
   EXPECT_PREEDIT("cand3-1", command);
   EXPECT_RESULT("cand2-2", command);
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
@@ -16861,9 +17148,9 @@ TEST_F(SessionTest, CommitCandidateAt2ndOf3Segments) {
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
   }
 
-  command.Clear();
+  SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
   command.mutable_input()->mutable_command()->set_id(0);
-  ASSERT_TRUE(session.CommitCandidate(&command));
+  ASSERT_TRUE(session.SendCommand(&command));
   EXPECT_PREEDIT("抜いた", command);
   EXPECT_SINGLE_SEGMENT_AND_KEY("抜いた", "ぬいた", command);
   EXPECT_RESULT("猫のしっぽを", command);
@@ -16912,9 +17199,9 @@ TEST_F(SessionTest, CommitCandidateAt3rdOf3Segments) {
   session.SegmentFocusRight(&command);
   // "猫の|しっぽを|[抜いた]"
 
-  command.Clear();
+  SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
   command.mutable_input()->mutable_command()->set_id(0);
-  ASSERT_TRUE(session.CommitCandidate(&command));
+  ASSERT_TRUE(session.SendCommand(&command));
   EXPECT_FALSE(command.output().has_preedit());
   EXPECT_RESULT("猫のしっぽを抜いた", command);
 }
@@ -26159,15 +26446,16 @@ TEST_F(SentenceEndLearningTest, StaleCandidateWhileSpaceCheckIsPending) {
     }
     const auto issued = peer.pending_zenz_live_().issued_at;
     const auto sequence = peer.command_sequence_generation_();
-    for (const auto type : {Action::PIN_CANDIDATE, Action::UNPIN_CANDIDATE,
-                            Action::SELECT_CANDIDATE, Action::HIGHLIGHT_CANDIDATE,
-                            Action::SUBMIT_CANDIDATE}) {
+    for (const auto type :
+         {Action::PIN_CANDIDATE, Action::UNPIN_CANDIDATE,
+          Action::SELECT_CANDIDATE, Action::HIGHLIGHT_CANDIDATE,
+          Action::SUBMIT_CANDIDATE, Action::DELETE_CANDIDATE_FROM_HISTORY}) {
       SCOPED_TRACE(type);
-      for (const auto id : {old.id(), 99999}) {
+      for (const auto id : {old.id(), 99999, -99999}) {
         SCOPED_TRACE(id);
         SetSendCommandCommand(type, &command_);
         auto* click = command_.mutable_input()->mutable_command();
-        click->set_id(id);
+        if (id != -99999) click->set_id(id);
         if (id == old.id()) {
           if (type == Action::PIN_CANDIDATE || type == Action::UNPIN_CANDIDATE) {
             click->set_pin_reading("かいぎ");
@@ -26308,6 +26596,34 @@ TEST_F(SentenceEndLearningTest, PasswordFieldCommitWithoutContextLearnsNothing) 
         });
     EXPECT_EQ(entries, 0);
   }
+}
+
+TEST_F(SentenceEndLearningTest,
+       PasswordFieldTabNavigatesOnlyExplicitConversion) {
+  commands::Context password;
+  password.set_input_field_type(commands::Context::PASSWORD);
+  config_.set_session_keymap(config::Config::MACOS);
+  config_.set_show_candidate_window_on_initial_conversion(true);
+  Session session(*engine_);
+  InitSessionToPrecomposition(&session);
+  session.SetConfig(config_);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config_));
+  InsertCharacterCharsWithContext("kanji", password, &session, &command_);
+  EXPECT_FALSE(command_.output().has_result());
+  ASSERT_TRUE(SetSendKeyCommand("Space", &command_));
+  *command_.mutable_input()->mutable_context() = password;
+  ASSERT_TRUE(session.SendKey(&command_));
+  ASSERT_EQ(command_.output().candidate_window().category(),
+            commands::CONVERSION);
+  ASSERT_GE(command_.output().candidate_window().candidate_size(), 2);
+  const auto index = command_.output().candidate_window().focused_index();
+  ASSERT_TRUE(SetSendKeyCommand("Tab", &command_));
+  *command_.mutable_input()->mutable_context() = password;
+  ASSERT_TRUE(session.SendKey(&command_));
+  EXPECT_EQ(command_.output().candidate_window().category(),
+            commands::CONVERSION);
+  EXPECT_NE(command_.output().candidate_window().focused_index(), index);
+  EXPECT_FALSE(command_.output().has_result());
 }
 
 // A password field (macOS secure input) learns nothing: neither the input

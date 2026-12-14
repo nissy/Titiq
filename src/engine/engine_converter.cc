@@ -1587,48 +1587,58 @@ void EngineConverter::LookupUserDictionaryPrefixEntries(
   converter_->LookupUserDictionaryPrefixEntries(key, results);
 }
 
-bool EngineConverter::CommitSuggestionInternal(
+EngineConverter::SuggestionCommit EngineConverter::CommitSuggestionInternal(
     const composer::Composer& composer, const commands::Context& context,
     size_t* consumed_key_size) {
   DCHECK(consumed_key_size);
   DCHECK(CheckState(SUGGESTION));
   ResetResult();
   const std::string preedit = composer.GetStringForPreedit();
+  size_t consumed = 0;
+  const size_t end = segments_.conversion_segments_size();
+  if (end != 1) return SuggestionCommit::kRejected;
+  const int id = GetCandidateIndexForConverter(0);
+  const Segment& segment = segments_.conversion_segment(0);
+  if (!segment.is_valid_index(id) ||
+      segment.candidate(id).effective_converted_segment_count() != 1) {
+    return SuggestionCommit::kRejected;
+  }
 
-  if (!UpdateResult(0, segments_.conversion_segments_size(),
-                    consumed_key_size)) {
-    // Do not need to call Cancel like Commit because the current
-    // state is SUGGESTION.
+  if (!UpdateResult(0, end, &consumed)) {
+    // UpdateResult executes command candidates without producing text. Do
+    // not call Cancel when the current state is SUGGESTION.
     ResetState();
-    return false;
+    return SuggestionCommit::kCommand;
   }
 
   const size_t preedit_length = Util::CharsLen(preedit);
 
   // TODO(horo): When we will support hardware keyboard and introduce
   // shift+enter keymap in Android, this if condition may be insufficient.
-  if (request_->zero_query_suggestion() &&
-      *consumed_key_size < composer.GetLength()) {
+  if (request_->zero_query_suggestion() && consumed < composer.GetLength()) {
     // A candidate was chosen from partial suggestion.
-    if (!converter_->CommitPartialSuggestionSegmentValue(
-            &segments_, 0, GetCandidateIndexForConverter(0),
-            Util::Utf8SubString(preedit, 0, *consumed_key_size),
-            Util::Utf8SubString(preedit, *consumed_key_size,
-                                preedit_length - *consumed_key_size))) {
+    if (consumed == 0 || consumed > preedit_length ||
+        !converter_->CommitPartialSuggestionSegmentValue(
+            &segments_, 0, id, Util::Utf8SubString(preedit, 0, consumed),
+            Util::Utf8SubString(preedit, consumed,
+                                preedit_length - consumed))) {
       LOG(WARNING) << "CommitPartialSuggestionSegmentValue failed";
-      return false;
+      ResetResult();
+      return SuggestionCommit::kRejected;
     }
     CommitSegmentsSize(EngineConverterInterface::SUGGESTION, context);
     InitializeSelectedCandidateIndices();
     // One or more segments must exist because new segment is inserted
     // just after the committed segment.
     DCHECK_GT(segments_.conversion_segments_size(), 0);
+    *consumed_key_size = consumed;
+    return SuggestionCommit::kSubmittedPrefix;
   } else {
     // Not partial suggestion so let's reset the state.
-    if (!converter_->CommitSegmentValue(&segments_, 0,
-                                        GetCandidateIndexForConverter(0))) {
+    if (!converter_->CommitSegmentValue(&segments_, 0, id)) {
       LOG(WARNING) << "CommitSegmentValue failed";
-      return false;
+      ResetResult();
+      return SuggestionCommit::kRejected;
     }
     CommitSegmentsSize(EngineConverterInterface::SUGGESTION, context);
     DCHECK(config_);
@@ -1650,18 +1660,19 @@ bool EngineConverter::CommitSuggestionInternal(
     DCHECK_EQ(0, segments_.conversion_segments_size());
     ResetState();
   }
-  return true;
+  *consumed_key_size = consumed;
+  return SuggestionCommit::kCommitted;
 }
 
-bool EngineConverter::CommitSuggestionByIndex(
+EngineConverter::SuggestionCommit EngineConverter::CommitSuggestionByIndex(
     const size_t index, const composer::Composer& composer,
     const commands::Context& context, size_t* consumed_key_size) {
   DCHECK(CheckState(SUGGESTION));
-  if (index >= candidate_list_.size()) {
-    LOG(ERROR) << "index is out of the range: " << index;
-    return false;
+  *consumed_key_size = 0;
+  if (index >= candidate_list_.size() ||
+      !candidate_list_.MoveToPageIndex(index)) {
+    return SuggestionCommit::kUnknownId;
   }
-  candidate_list_.MoveToPageIndex(index);
   UpdateSelectedCandidateIndex();
   return CommitSuggestionInternal(composer, context, consumed_key_size);
 }
@@ -1670,14 +1681,13 @@ EngineConverter::SuggestionCommit EngineConverter::CommitSuggestionById(
     const int id, const composer::Composer& composer,
     const commands::Context& context, size_t* consumed_key_size) {
   DCHECK(CheckState(SUGGESTION));
+  *consumed_key_size = 0;
   // CandidateMoveToId would overwrite candidates used by EXPAND_SUGGESTION.
   if (!candidate_list_.MoveToId(id)) {
     return SuggestionCommit::kUnknownId;
   }
   UpdateSelectedCandidateIndex();
-  return CommitSuggestionInternal(composer, context, consumed_key_size)
-             ? SuggestionCommit::kCommitted
-             : SuggestionCommit::kNoText;
+  return CommitSuggestionInternal(composer, context, consumed_key_size);
 }
 
 EngineConverter::ConversionCommit EngineConverter::CommitHeadToFocusedSegments(

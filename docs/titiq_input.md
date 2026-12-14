@@ -268,8 +268,10 @@ even if the previous key changed the script or moved a segment.
 | Operation | Reading and choice | Display and correction | Regression tests |
 | --- | --- | --- | --- |
 | Query status | Leave the reading, segments and selection alone. | No redraw. Keep the displayed text and any check in progress. | `ZenzCheckStateByOperationTable`, `ZenzCheckDroppedWhenTheSettingIsTurnedOff` |
-| Select, highlight or submit a displayed suggestion | Check the reading, list, row ID and any supplied category and spelling. Use current input settings for the choice and learning. | A matching action takes precedence over a late correction. An invalid action leaves the displayed text and pending check intact. | `CandidateClickWhileLiveCheckIsPending`, `SubmitCandidateChecksCategoryAndText`, `LiveSuggestionUsesCurrentPrivacySetting` |
-| A notification from an earlier list arrives after Space hid that list | Retire the suggestions when the list closes. The old ID and spelling no longer identify an available row, even for pin or unpin. | Keep the original Space request and its deadline. The next Enter commits the same text as without the notification. | `ZenzCheckStateByOperationTable`, `StaleCandidateWhileSpaceCheckIsPending`, `StaleCandidateAfterListClosesKeepsChoice` |
+| Select or highlight a displayed row | Check the reading, list, row ID and any supplied category and spelling. Try the move once, using current input settings. Do not use suggestions left over when password input starts; an explicit password conversion is still allowed without learning. | Only a successful selection takes precedence over a late correction. An invalid or unselectable row leaves the current display and check intact, apart from independent settings or protection changes. | `CandidateClickWhileLiveCheckIsPending`, `SubmitCandidateChecksCategoryAndText`, `LiveSuggestionUsesCurrentPrivacySetting`, `PasswordFieldCommitWithoutContextLearnsNothing` |
+| Submit a suggestion by its row, compatibility ID or first-suggestion key | A successful text commit consumes only the confirmed reading. Explicitly submitting a setting row can complete without text, learning or a new Undo entry; the first-suggestion key still only commits text. Backend rejection leaves the original edit and Undo unchanged. | An accepted action ends the old check. A rejected attempt does not advance a chained key binding or become a commit on reconnect. | `SuggestionCommitOutcomeDoesNotConfuseFailureWithCommand`, `MobilePartialPrediction` |
+| Select and submit a conversion through its focused segment | If selection succeeds and submission fails, keep the selection but do not consume reading or add learning/Undo. | Keep the new choice, not a late automatic correction. | `RejectedCandidateCommitKeepsEarlierUndo` |
+| A notification from an earlier list arrives after Space hid that list | Retire the suggestions when the list closes. The old ID and spelling no longer identify an available row, even for pin, unpin or history deletion. | Keep the original Space request and its deadline. The next Enter commits the same text as without the notification. | `ZenzCheckStateByOperationTable`, `StaleCandidateWhileSpaceCheckIsPending`, `StaleCandidateAfterListClosesKeepsChoice` |
 | Navigate the conversion by key or change page | Work on the resulting conversion and its segments. | Wait for the applicable check. Navigation can start a check on the shortened reading after deletion. | `ZenzCheckStateByOperationTable`, `LiveDisplayHeldForDeletionByOperationTable` |
 | Type or delete during live conversion | Keep only unaffected choices and boundaries. An unfinished roman syllable can retain the last visible list. | Cancel the old check. Deletion holds the surviving text and kana. Further input can start another check. | `PendingRomanDoesNotReviveDeletedSuggestion`, `LiveDisplayHeldForDeletionByOperationTable` |
 | Enter or submit | Commit once. Focus loss does not teach a choice. | Wait for a running check. After deletion, commit the visible text without starting another check. | `ZenzCheckStateByOperationTable`, `ZenzCheckWaitEndsAtItsLimit` |
@@ -429,11 +431,11 @@ Secure Event Input is covered by its separate password-field mechanism.
 ### Following one operation
 
 - **Choose the policy.** In [session.cc](../src/session/session.cc),
-  `CommandPolicy::For` groups selection, highlighting, submission, pinning
-  and unpinning. Only an accepted action interrupts a pending operation.
+  `CommandPolicy::For` sends candidate notifications to
+  `ExecuteCandidateCommand`. It uses the action's outcome, not the protocol's
+  `consumed` flag. Only an accepted action interrupts a pending operation.
   `IgnoreCandidateAction` returns the visible state without consuming an
-  edit or replacing a callback. `ExecuteSessionCommand`
-  dispatches each action. `GetLiveTextUse` classifies conversion keys.
+  edit or replacing a callback. `GetLiveTextUse` classifies conversion keys.
   `PrepareLiveText` applies the shared rules. A click identifies a row
   already visible, while navigation needs the conversion to be ready.
   With live conversion off, a physical key after Space resolves the pending
@@ -442,7 +444,9 @@ Secure Event Input is covered by its separate password-field mechanism.
   selected spellings and boundaries. `PassiveSuggestionSnapshot` keeps the
   displayed list with its converter. `LiveSuggestionForAction` validates it
   before `RefreshSuggestionInput` brings in current settings, including
-  privacy and key bindings. Only success can replace the active conversion.
+  privacy and key bindings. `SubmitSuggestion` evaluates a single attempt and
+  replaces the active edit only on success. `AcceptCandidateSelection` ends the
+  old check after the selection or suggestion submission is established.
 - **Resolve the check.** `BeginZenzCheck` assigns a generation. A live check
   starts verification on its first callback. Explicit conversion supplies
   a conversion immediately, including Space during a selection edit. `AdvancePendingZenzLiveCorrection` consumes a

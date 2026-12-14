@@ -3388,10 +3388,10 @@ TEST_F(EngineConverterTest, PartialPrediction) {
   EXPECT_CALL(*mock_converter,
               CommitPartialSuggestionSegmentValue(_, _, _, _, _))
       .WillOnce(DoAll(SetArgPointee<0>(segments2), Return(true)));
-  EXPECT_EQ(converter.CommitSuggestionById(0, *composer_,
-                                           Context::default_instance(),
-                                           &committed_key_size),
-            EngineConverter::SuggestionCommit::kCommitted);
+  EXPECT_EQ(
+      converter.CommitSuggestionById(0, *composer_, Context::default_instance(),
+                                     &committed_key_size),
+      EngineConverter::SuggestionCommit::kSubmittedPrefix);
   Mock::VerifyAndClearExpectations(&mock_converter);
   EXPECT_EQ(committed_key_size, Util::CharsLen(kChars_Kokode));
   // Indices should be {0} since there is another segment.
@@ -4831,7 +4831,7 @@ TEST_F(EngineConverterTest, CommandCandidateWithCommitCommands) {
     size_t committed_size = 0;
     EXPECT_EQ(converter.CommitSuggestionById(
                   0, *composer_, Context::default_instance(), &committed_size),
-              EngineConverter::SuggestionCommit::kNoText);
+              EngineConverter::SuggestionCommit::kCommand);
     EXPECT_EQ(committed_size, 0);
   }
 
@@ -4847,8 +4847,9 @@ TEST_F(EngineConverterTest, CommandCandidateWithCommitCommands) {
     converter.Suggest(*composer_, Context::default_instance());
 
     size_t committed_size = 0;
-    EXPECT_FALSE(converter.CommitSuggestionByIndex(
-        1, *composer_, Context::default_instance(), &committed_size));
+    EXPECT_EQ(converter.CommitSuggestionByIndex(
+                  1, *composer_, Context::default_instance(), &committed_size),
+              EngineConverter::SuggestionCommit::kCommand);
     EXPECT_EQ(committed_size, 0);
   }
 }

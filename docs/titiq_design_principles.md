@@ -46,8 +46,10 @@ Mac 側で送信元を照合する。[Session](../src/session/session.cc) では
 固定・解除は `UpdatePinnedCandidate` で対象を調べる。
 候補の移動や確定自体も失敗し得る。**通知の受信、対象の照合、操作の成功を区別する。**
 有効な行が見つかった段階で先に待機を捨てない。
-例えば、照合後の確定失敗と、文字を挿入しない正常な操作を区別できるかは、
-上の表だけでは確認できない。[確定と学習の監査](https://github.com/nissy/Titiq/issues/147)と[候補操作の検査計画](https://github.com/nissy/Titiq/issues/180)を参照する。
+例えば、照合後の確定失敗と、文字を挿入しない正常な操作は、
+[#180 の状態表と模擬試験](titiq_input.md#commands-visible-text-and-late-corrections)で区別する。
+[確定と学習の監査](https://github.com/nissy/Titiq/issues/147)の実アプリへの反映は別の判定であり、
+Session の操作結果から推定しない。
 処理を追う順序は[一つの操作の流れ](titiq_input.md#following-one-operation)を参照する。
 
 ## 状態を所有する場所

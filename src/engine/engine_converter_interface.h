@@ -273,16 +273,21 @@ class EngineConverterInterface {
   virtual void CommitContext(const composer::Composer& composer,
                              const commands::Context& context) = 0;
 
-  // Fix the suggestion candidate.  True is returned if the selected
-  // candidate is successfully committed.
-  virtual bool CommitSuggestionByIndex(size_t index,
-                                       const composer::Composer& composer,
-                                       const commands::Context& context,
-                                       size_t* committed_key_size) = 0;
+  // Choosing a row does not prove it committed. Only kCommitted returns a
+  // consumed reading and a text result, as does kSubmittedPrefix when the
+  // lower converter submits a prefix without running FinishConversion.
+  // A command can succeed without text; a failed lookup or commit cannot.
+  enum class SuggestionCommit {
+    kUnknownId,
+    kRejected,
+    kCommand,
+    kSubmittedPrefix,
+    kCommitted,
+  };
+  virtual SuggestionCommit CommitSuggestionByIndex(
+      size_t index, const composer::Composer& composer,
+      const commands::Context& context, size_t* committed_key_size) = 0;
 
-  // An unknown ID leaves the suggestion untouched. A valid candidate can
-  // perform a command without committing text.
-  enum class SuggestionCommit { kUnknownId, kNoText, kCommitted };
   virtual SuggestionCommit CommitSuggestionById(
       int id, const composer::Composer& composer,
       const commands::Context& context, size_t* committed_key_size) = 0;
