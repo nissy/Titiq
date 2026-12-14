@@ -1391,26 +1391,23 @@ void EngineConverter::Reset() {
   ResetState();
 }
 
-void EngineConverter::Commit(const composer::Composer& composer,
-                             const commands::Context& context) {
+EngineConverter::ConversionCommit EngineConverter::Commit(
+    const composer::Composer& composer, const commands::Context& context) {
   DCHECK(CheckState(PREDICTION | CONVERSION));
   ResetResult();
 
-  if (!UpdateResult(0, segments_.conversion_segments_size(), nullptr)) {
+  const size_t end = segments_.conversion_segments_size();
+  auto candidate_ids = MakeCommitSelection(end);
+  if (!candidate_ids) return ConversionCommit::kRejected;
+  if (!UpdateResult(0, end, nullptr)) {
     Cancel();
     ResetState();
-    return;
+    return ConversionCommit::kCommand;
   }
 
-  for (size_t i = 0; i < segments_.conversion_segments_size();) {
-    // CommitSegmentValue moves the choice to the front. Its old ID can
-    // then refer to a candidate covering a different number of segments.
-    const size_t span = GetSegmentSpan(i);
-    const int cand_idx = GetCandidateIndexForConverter(i);
-    if (!converter_->CommitSegmentValue(&segments_, i, cand_idx)) {
-      LOG(WARNING) << "Failed to commit segment " << i;
-    }
-    i += span;
+  if (!converter_->CommitConversionSegments(&segments_, *candidate_ids)) {
+    ResetResult();
+    return ConversionCommit::kRejected;
   }
   CommitSegmentsSize(state_, context);
   DCHECK(request_);
@@ -1433,6 +1430,7 @@ void EngineConverter::Commit(const composer::Composer& composer,
                                                    .Build();
   converter_->FinishConversion(conversion_request, &segments_);
   ResetState();
+  return ConversionCommit::kCommitted;
 }
 
 void EngineConverter::CommitContext(const composer::Composer& composer,
@@ -1552,59 +1550,85 @@ EngineConverter::SuggestionCommit EngineConverter::CommitSuggestionById(
              : SuggestionCommit::kNoText;
 }
 
-void EngineConverter::CommitHeadToFocusedSegments(
+EngineConverter::ConversionCommit EngineConverter::CommitHeadToFocusedSegments(
     const composer::Composer& composer, const commands::Context& context,
     size_t* consumed_key_size) {
-  CommitSegmentsInternal(composer, context,
-                         segment_index_ + GetSegmentSpan(segment_index_),
-                         consumed_key_size);
+  return CommitSegmentsInternal(composer, context, segment_index_,
+                                consumed_key_size);
 }
 
-void EngineConverter::CommitFirstSegment(const composer::Composer& composer,
-                                         const commands::Context& context,
-                                         size_t* consumed_key_size) {
-  CommitSegmentsInternal(composer, context, GetSegmentSpan(0),
-                         consumed_key_size);
+EngineConverter::ConversionCommit EngineConverter::CommitFirstSegment(
+    const composer::Composer& composer, const commands::Context& context,
+    size_t* consumed_key_size) {
+  return CommitSegmentsInternal(composer, context, 0, consumed_key_size);
 }
 
-void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
-                                             const commands::Context& context,
-                                             size_t segments_to_commit,
-                                             size_t* consumed_key_size) {
+std::optional<std::vector<int>> EngineConverter::MakeCommitSelection(
+    size_t end) const {
+  if (end == 0 || end > segments_.conversion_segments_size()) {
+    return std::nullopt;
+  }
+  std::vector<int> ids;
+  ids.reserve(end);
+  for (size_t i = 0; i < end;) {
+    const int id = GetCandidateIndexForConverter(i);
+    const Segment& segment = segments_.conversion_segment(i);
+    if (!segment.is_valid_index(id)) return std::nullopt;
+    const size_t span =
+        segment.candidate(id).effective_converted_segment_count();
+    if (span > end - i) return std::nullopt;
+    ids.push_back(id);
+    i += span;
+  }
+  return ids;
+}
+
+EngineConverter::ConversionCommit EngineConverter::CommitSegmentsInternal(
+    const composer::Composer& composer, const commands::Context& context,
+    size_t last_segment, size_t* consumed_key_size) {
   DCHECK(CheckState(PREDICTION | CONVERSION));
-  DCHECK(segments_.conversion_segments_size() >= segments_to_commit);
   ResetResult();
-  candidate_list_visible_ = false;
   *consumed_key_size = 0;
 
-  // If the selected candidate on the first segment covers all conversion
-  // segments (e.g. full-sentence candidate), commit the entire conversion
-  // rather than partially committing only the first segment.
-  if (IsFullSentenceCandidateSelected()) {
-    Commit(composer, context);
-    return;
+  const size_t size = segments_.conversion_segments_size();
+  if (last_segment >= size) return ConversionCommit::kRejected;
+  const int id = GetCandidateIndexForConverter(last_segment);
+  const Segment& last = segments_.conversion_segment(last_segment);
+  if (!last.is_valid_index(id)) return ConversionCommit::kRejected;
+  const size_t span = last.candidate(id).effective_converted_segment_count();
+  if (span > size - last_segment) {
+    return ConversionCommit::kRejected;
+  }
+  const size_t segments_to_commit = last_segment + span;
+
+  // A single whole-input choice or a focus at the end uses the ordinary
+  // full-commit learning path.
+  if (segments_to_commit == size) {
+    return Commit(composer, context);
   }
 
-  // If commit all segments, just call Commit.
-  if (segments_.conversion_segments_size() <= segments_to_commit) {
-    Commit(composer, context);
-    return;
-  }
-
-  // Store the first conversion segment to the result.
+  auto candidate_ids = MakeCommitSelection(segments_to_commit);
+  if (!candidate_ids) return ConversionCommit::kRejected;
   if (!UpdateResult(0, segments_to_commit, nullptr)) {
     // If the selected candidate of the first segment has the command
     // attribute, Cancel is performed instead of Commit.
     Cancel();
     ResetState();
-    return;
+    return ConversionCommit::kCommand;
   }
 
+  size_t key_size = 0;
   for (size_t i = 0; i < segments_to_commit; ++i) {
     // Accumulate the size of every covered raw segment's key so that the
     // composer consumes the entire reading of multi-segment candidates.
-    *consumed_key_size += segments_.conversion_segment(i).key_len();
+    key_size += segments_.conversion_segment(i).key_len();
   }
+  if (!converter_->CommitSegments(&segments_, *candidate_ids)) {
+    ResetResult();
+    return ConversionCommit::kRejected;
+  }
+  candidate_list_visible_ = false;
+  *consumed_key_size = key_size;
   if (HasLiveEdits()) {
     std::erase_if(live_edits_, [&](const LiveEdit& edit) {
       return edit.begin < *consumed_key_size;
@@ -1613,15 +1637,6 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
       edit.begin -= *consumed_key_size;
       edit.end -= *consumed_key_size;
     }
-  }
-
-  std::vector<size_t> candidate_ids;
-  for (size_t i = 0; i < segments_to_commit; i += GetSegmentSpan(i)) {
-    // Select one candidate per logical segment, skipping covered segments.
-    candidate_ids.push_back(GetCandidateIndexForConverter(i));
-  }
-  if (!converter_->CommitSegments(&segments_, candidate_ids)) {
-    LOG(WARNING) << "CommitSegments failed";
   }
 
   // Commit the [0, segments_to_commit - 1] conversion segment.
@@ -1638,6 +1653,7 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
   } else {
     RestoreSegmentFocus(0);
   }
+  return ConversionCommit::kCommitted;
 }
 
 namespace {

@@ -81,6 +81,33 @@ flowchart TD
 2. Session がその結果を使って待ちの終了を決める。可否照会のために候補移動を二度実行しない。正常な文字なし操作と内部失敗を同一視しない。
 3. 表示側は採用された状態から描画する。アプリへの再描画でも本文を置換し得るため、Mac は書き込み対象を再確認する。
 
+### 変換の一部を確定できない場合
+
+[#179](https://github.com/nissy/Titiq/issues/179) では、ライブ変換オン・オフとも、
+一回の確定内で候補の一部だけが変換エンジンに残らないようにする。
+以前は、下位で二つ目の候補に失敗したときでも、上位は指定された分を確定済みとしていた。
+これは失敗を模擬して検査する条件で、通常入力での発生は未確認。
+
+| 変換中の操作・条件 | 読み・表記と確定 | 学習・取消 |
+| --- | --- | --- |
+| 先頭確定または注目までの確定。一つ目または二つ目以降の候補が成立しない | 読みは減らさず、確定結果を出さない。候補クリックによる選択自体が成立したときは、その選択を表示する | 学習や取消の記録を追加しない。直前に成立した確定を取消の対象に保つ |
+| 先頭または注目までの確定が成立し、後ろが残る | 対象の読みを一度だけ消費し、残りの変換を保つ | この操作の取消だけを追加。新たな変換学習はまだ行われず、前の確定の学習を取り消さない |
+| 注目までの範囲が末尾まで届く、または先頭候補が全体を覆う | Enter と同じ全確定。いずれかの候補が不成立なら何も確定しない | 成功したときだけ通常の全確定と同じ学習・取消 |
+| テキストを確定しない設定コマンドを選ぶ | 従来どおり設定コマンドを実行。変換の確定失敗とは別 | テキスト確定の取消を追加しない |
+
+[Converter](../src/converter/converter.cc) は元の区切り上で候補の番号・範囲を一括検査し、
+全部が成立する場合だけ固定・結合する。[EngineConverter](../src/engine/engine_converter.cc) は
+成功したときだけ確定結果・注目位置・選択を進める。[Session](../src/session/session.cc) は
+実際の成立後に読みと取消を更新する。不成立なら再描画だけを行い、次のキーは残った変換に対して処理する。
+
+下位の原子性は [`CommitChoicesRejectAllBeforeChangingAnySegment`](../src/converter/converter_test.cc)、
+選択・結果は [`RejectedCommitKeepsBothChoicesAndReading`](../src/engine/engine_converter_test.cc)、
+前回の取消と、次の Enter・Esc・追記・削除は
+[`RejectedCandidateCommitKeepsEarlierUndo` と `RejectedFullPrefixLeavesTheNextKeyEditable`](../src/session/session_test.cc) で検査する。
+キーに割り当てられた一連の操作も不成立で止める
+（[`RejectedPrefixStopsTheCommandSequence`](../src/session/session_test.cc)）。
+結果を受け取ったアプリが本文に反映できたか、遅い補正をいつ失効させるか、すでに成立した学習の取消は、ここでは扱わない。
+
 ### 同じ表記の学習方針だけを変える
 
 | 判断 | 使う事実 | 混同を防ぐ対照 |

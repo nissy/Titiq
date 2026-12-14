@@ -154,7 +154,10 @@ class Converter final : public ConverterInterface {
                          int candidate_index) const override;
   [[nodiscard]]
   bool CommitSegments(Segments* segments,
-                      absl::Span<const size_t> candidate_index) const override;
+                      absl::Span<const int> candidate_ids) const override;
+  [[nodiscard]]
+  bool CommitConversionSegments(
+      Segments* segments, absl::Span<const int> candidate_ids) const override;
   [[nodiscard]] bool ResizeSegment(Segments* segments,
                                    const ConversionRequest& request,
                                    size_t segment_index,

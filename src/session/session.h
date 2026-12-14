@@ -616,8 +616,9 @@ class Session {
   enum class CommitScope { kAll, kPrefix, kDirect };
   bool FinishCommit(commands::Command* command, CommitScope scope,
                     bool trigger_zero_query_suggest);
-  void CommitSegmentPrefix(const commands::Context& context,
-                           bool through_focus);
+  bool CommitBeforeTurningOff(commands::Command* command);
+  bool CommitSegmentPrefix(commands::Command* command, bool through_focus,
+                           std::unique_ptr<ImeContext> before);
 
   // Commits without EngineConverter.
   void CommitCompositionDirectly(commands::Command* command);

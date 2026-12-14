@@ -469,7 +469,7 @@ class Segments final {
 
 inline bool Segment::is_valid_index(int i) const {
   if (i < 0) {
-    return (-i - 1 < meta_candidates_.size());
+    return static_cast<size_t>(-(i + 1)) < meta_candidates_.size();
   } else {
     return (i < candidates_.size());
   }

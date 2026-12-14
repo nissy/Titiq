@@ -1489,6 +1489,57 @@ bool Converter::ReconstructHistory(
   return history_reconstructor_.ReconstructHistory(preceding_text, segments);
 }
 
+namespace {
+
+void SetCommittedCandidate(Segment& segment, int candidate_id,
+                           Segment::SegmentType type) {
+  segment.set_segment_type(type);
+  segment.move_candidate(candidate_id, 0);
+  if (candidate_id != 0) {
+    segment.mutable_candidate(0)->attributes |= Attribute::RERANKED;
+  }
+}
+
+bool CommitChoices(Segments& segments, absl::Span<const int> candidate_ids,
+                   Segment::SegmentType type) {
+  const size_t history = segments.history_segments_size();
+  const size_t size = segments.segments_size();
+  std::vector<size_t> starts;
+  starts.reserve(candidate_ids.size());
+  size_t raw = history;
+  // Validate against the original boundaries. A failure on any choice
+  // leaves every candidate, segment, and prior submitted prefix untouched.
+  for (const int id : candidate_ids) {
+    if (raw == size || !segments.segment(raw).is_valid_index(id)) {
+      return false;
+    }
+    const size_t span = segments.segment(raw)
+                            .candidate(id)
+                            .effective_converted_segment_count();
+    if (span > size - raw) return false;
+    starts.push_back(raw);
+    raw += span;
+  }
+  if (type == Segment::FIXED_VALUE && raw != size) return false;
+
+  // No fallible conversion or rewrite is required after validation.
+  for (size_t i = 0; i < starts.size(); ++i) {
+    if (type == Segment::SUBMITTED) {
+      // Each earlier submission is now one segment in temporary history.
+      const size_t index = history + i;
+      SetCommittedCandidate(*segments.mutable_segment(index), candidate_ids[i],
+                            type);
+      MergeMultiSegmentCandidate(&segments, index);
+    } else {
+      SetCommittedCandidate(*segments.mutable_segment(starts[i]),
+                            candidate_ids[i], type);
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
 bool Converter::CommitSegmentValueInternal(
     Segments* segments, size_t segment_index, int candidate_index,
     Segment::SegmentType segment_type) const {
@@ -1498,19 +1549,11 @@ bool Converter::CommitSegmentValueInternal(
   }
 
   Segment* segment = segments->mutable_segment(segment_index);
-  const int values_size = static_cast<int>(segment->candidates_size());
-  if (candidate_index < -transliteration::NUM_T13N_TYPES ||
-      candidate_index >= values_size) {
+  if (!segment->is_valid_index(candidate_index)) {
     return false;
   }
 
-  segment->set_segment_type(segment_type);
-  segment->move_candidate(candidate_index, 0);
-
-  if (candidate_index != 0) {
-    segment->mutable_candidate(0)->attributes |= Attribute::RERANKED;
-  }
-
+  SetCommittedCandidate(*segment, candidate_index, segment_type);
   return true;
 }
 
@@ -1554,19 +1597,13 @@ bool Converter::FocusSegmentValue(Segments* segments, size_t segment_index,
 }
 
 bool Converter::CommitSegments(Segments* segments,
-                               absl::Span<const size_t> candidate_index) const {
-  for (size_t i = 0; i < candidate_index.size(); ++i) {
-    // 2nd argument must always be 0 because on each iteration
-    // 1st segment is submitted.
-    // Using 0 means submitting 1st segment iteratively.
-    const size_t raw_segment_index = GetSegmentIndex(segments, 0);
-    if (!CommitSegmentValueInternal(segments, 0, candidate_index[i],
-                                    Segment::SUBMITTED)) {
-      return false;
-    }
-    MergeMultiSegmentCandidate(segments, raw_segment_index);
-  }
-  return true;
+                               absl::Span<const int> candidate_ids) const {
+  return CommitChoices(*segments, candidate_ids, Segment::SUBMITTED);
+}
+
+bool Converter::CommitConversionSegments(
+    Segments* segments, absl::Span<const int> candidate_ids) const {
+  return CommitChoices(*segments, candidate_ids, Segment::FIXED_VALUE);
 }
 
 bool Converter::ResizeSegment(Segments* segments,

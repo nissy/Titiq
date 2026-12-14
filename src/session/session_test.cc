@@ -922,7 +922,7 @@ class SessionTest : public testing::TestWithTempUserProfile {
       EXPECT_FALSE(command.output().has_result());
       EXPECT_PREEDIT("あいうえお", command);
 
-      EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+      EXPECT_CALL(*converter, CommitConversionSegments(_, _))
           .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
       command.Clear();
 
@@ -1050,6 +1050,39 @@ TEST_F(SessionTest, KeymapCommandSequenceCommitAndImeOffFromConversion) {
   EXPECT_RESULT("あいうえお", command);
   EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
   EXPECT_EQ(command.output().mode(), commands::DIRECT);
+}
+
+TEST_F(SessionTest, RejectedPrefixStopsTheCommandSequence) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SetCustomKeymapForSession(
+      "status\tkey\tcommand\n"
+      "Conversion\tCtrl Enter\tCommitOnlyFirstSegment|Commit\n",
+      &session);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  InsertCharacterChars("ai", &session, &command);
+  Segments segments;
+  for (const auto& [key, value] :
+       {std::pair{"あ", "阿"}, std::pair{"い", "伊"}}) {
+    Segment* segment = segments.add_segment();
+    segment->set_key(key);
+    AddCandidate(key, value, segment);
+  }
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  EXPECT_CALL(*converter, CommitSegments(_, ::testing::ElementsAre(0)))
+      .WillOnce(Return(false));
+  EXPECT_CALL(*converter, CommitConversionSegments(_, _)).Times(0);
+  EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
+  ASSERT_TRUE(SendKey("Ctrl Enter", &session, &command));
+  EXPECT_TRUE(command.output().consumed());
+  EXPECT_FALSE(command.output().has_result());
+  EXPECT_PREEDIT("阿伊", command);
+  EXPECT_EQ(session.context().composer().GetQueryForConversion(), "あい");
 }
 
 // Candidate-only must not suppress Japanese live conversion.  The backend
@@ -1610,7 +1643,7 @@ TEST_F(SessionTest, ShiftEnterCommitsShownTextDuringLiveConversion) {
             "ありがとう");
   Mock::VerifyAndClearExpectations(converter.get());
 
-  EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
+  EXPECT_CALL(*converter, CommitConversionSegments(_, _))
       .WillOnce(Return(true));
   EXPECT_CALL(*converter, FinishConversion(_, _))
       .WillOnce(SetArgPointee<1>(Segments()));
@@ -1733,7 +1766,7 @@ TEST_F(SessionTest, VisibleSuggestionOverridesCustomConversionBinding) {
   ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
   Mock::VerifyAndClearExpectations(converter.get());
 
-  EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
+  EXPECT_CALL(*converter, CommitConversionSegments(_, _))
       .WillOnce(Return(true));
   EXPECT_CALL(*converter, FinishConversion(_, _))
       .WillOnce(SetArgPointee<1>(Segments()));
@@ -1785,7 +1818,7 @@ TEST_F(SessionTest, ExplicitLiveConversionBindingOverridesSuggestion) {
   ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
   Mock::VerifyAndClearExpectations(converter.get());
 
-  EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
+  EXPECT_CALL(*converter, CommitConversionSegments(_, _))
       .WillOnce(Return(true));
   EXPECT_CALL(*converter, FinishConversion(_, _))
       .WillOnce(SetArgPointee<1>(Segments()));
@@ -1836,7 +1869,7 @@ TEST_F(SessionTest, MultiStepSuggestionMacroDoesNotCrossLiveState) {
   ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
   Mock::VerifyAndClearExpectations(converter.get());
 
-  EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
+  EXPECT_CALL(*converter, CommitConversionSegments(_, _))
       .WillOnce(Return(true));
   EXPECT_CALL(*converter, FinishConversion(_, _))
       .WillOnce(SetArgPointee<1>(Segments()));
@@ -5345,7 +5378,7 @@ TEST_F(SessionTest,
   ASSERT_TRUE(EnsurePreedit("今日", command));
   Mock::VerifyAndClearExpectations(converter.get());
 
-  EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
+  EXPECT_CALL(*converter, CommitConversionSegments(_, _))
       .WillOnce(Return(true));
   EXPECT_CALL(*converter, FinishConversion(_, _))
       .WillOnce(SetArgPointee<1>(Segments()));
@@ -8499,7 +8532,7 @@ TEST_F(SessionTest, UndoForSingleSegment) {
     EXPECT_FALSE(command.output().has_result());
     EXPECT_PREEDIT("あいうえお", command);
 
-    EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+    EXPECT_CALL(*converter, CommitConversionSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
     command.Clear();
     session.Commit(&command);
@@ -8528,7 +8561,7 @@ TEST_F(SessionTest, UndoForSingleSegment) {
     EXPECT_FALSE(command.output().has_result());
     EXPECT_PREEDIT("アイウエオ", command);
 
-    EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+    EXPECT_CALL(*converter, CommitConversionSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
     command.Clear();
     session.Commit(&command);
@@ -8557,7 +8590,7 @@ TEST_F(SessionTest, UndoForSingleSegment) {
     EXPECT_FALSE(command.output().has_result());
     EXPECT_PREEDIT("aiueo", command);
 
-    EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+    EXPECT_CALL(*converter, CommitConversionSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
     command.Clear();
     session.Commit(&command);
@@ -8576,7 +8609,7 @@ TEST_F(SessionTest, UndoForSingleSegment) {
   {
     // If capability does not support DELETE_PRECEDIGN_TEXT, Undo is not
     // performed.
-    EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+    EXPECT_CALL(*converter, CommitConversionSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
     command.Clear();
     session.Commit(&command);
@@ -8680,6 +8713,179 @@ TEST_F(SessionTest, RawCommitDoesNotReuseIdenticalPartialCommitUndoId) {
   ASSERT_TRUE(session.SendCommand(&command));
   EXPECT_RESULT("i", command);
   EXPECT_FALSE(command.output().result().has_undo_id());
+}
+
+TEST_F(SessionTest, RejectedCandidateCommitKeepsEarlierUndo) {
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    InitSessionToPrecomposition(&session);
+    auto config = session.context().GetConfig();
+    config.set_use_live_conversion(live);
+    config.set_use_auto_conversion(false);
+    config.set_live_conversion_min_key_length(20);
+    config.set_use_zenz_live_correction(false);
+    session.SetConfig(config);
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session.set_client_capability(capability);
+    commands::Command command;
+    InsertCharacterChars("aiue", &session, &command);
+    Segments segments;
+    for (const auto& [key, value] :
+         {std::pair{"あ", "阿"}, std::pair{"い", "伊"},
+          std::pair{"う", "宇"}, std::pair{"え", "江"}}) {
+      Segment* segment = segments.add_segment();
+      segment->set_key(key);
+      AddCandidate(key, value, segment);
+    }
+    AddCandidate("う", "羽", segments.mutable_conversion_segment(2));
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    command.Clear();
+    ASSERT_TRUE(session.Convert(&command));
+    EXPECT_PREEDIT("阿伊宇江", command);
+    EXPECT_CALL(*converter, CommitSegments(_, ::testing::ElementsAre(0)))
+        .WillOnce([](Segments* segs, absl::Span<const int>) {
+          segs->mutable_conversion_segment(0)->set_segment_type(
+              Segment::SUBMITTED);
+          return true;
+        });
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
+    command.mutable_input()->mutable_command()->set_id(0);
+    ASSERT_TRUE(session.SendCommand(&command));
+    EXPECT_RESULT("阿", command);
+    EXPECT_PREEDIT("伊宇江", command);
+    ASSERT_TRUE(command.output().result().has_undo_id());
+    const uint64_t actual_undo_id = command.output().result().undo_id();
+
+    EXPECT_CALL(*converter, CommitSegmentValue(_, 0, 0)).WillOnce(Return(true));
+    command.Clear();
+    ASSERT_TRUE(session.SegmentFocusRight(&command));
+    EXPECT_CALL(*converter, FocusSegmentValue(_, 1, 1)).WillOnce(Return(true));
+    EXPECT_CALL(*converter, CommitSegments(_, ::testing::ElementsAre(0, 1)))
+        .WillOnce(Return(false));
+    EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
+    // The click selects 羽, but the two-choice submission was rejected.
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
+    command.mutable_input()->mutable_command()->set_id(1);
+    EXPECT_FALSE(session.SendCommand(&command));
+    EXPECT_TRUE(command.output().consumed());
+    EXPECT_FALSE(command.output().has_result());
+    EXPECT_PREEDIT("伊羽江", command);
+    EXPECT_EQ(session.context().composer().GetQueryForConversion(), "いうえ");
+    EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+
+    // Both mode-off paths also depend on a successful final commit.
+    EXPECT_CALL(*converter, CommitConversionSegments(
+                                _, ::testing::ElementsAre(0, 1, 0)))
+        .Times(2)
+        .WillRepeatedly(Return(false));
+    command.Clear();
+    EXPECT_FALSE(session.IMEOff(&command));
+    EXPECT_FALSE(command.output().has_result());
+    SetSendCommandCommand(commands::SessionCommand::TURN_OFF_IME, &command);
+    EXPECT_FALSE(session.SendCommand(&command));
+    EXPECT_FALSE(command.output().has_result());
+    EXPECT_PREEDIT("伊羽江", command);
+    EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+
+    // The rejected click did not overwrite the previous confirmed commit
+    // or create an Undo entry pointing to text that wasn't inserted.
+    SetSendCommandCommand(commands::SessionCommand::PREPARE_UNDO, &command);
+    command.mutable_input()->mutable_command()->set_undo_id(actual_undo_id);
+    ASSERT_TRUE(session.SendCommand(&command));
+    ASSERT_TRUE(command.output().has_deletion_range());
+    EXPECT_EQ(command.output().deletion_range().length(), 1);
+    EXPECT_PREEDIT("阿伊宇江", command);
+    EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+    SetSendCommandCommand(commands::SessionCommand::UNDO, &command);
+    command.mutable_input()->mutable_command()->set_undo_id(actual_undo_id);
+    ASSERT_TRUE(session.SendCommand(&command));
+    ASSERT_TRUE(command.output().has_deletion_range());
+    EXPECT_EQ(command.output().deletion_range().length(), 1);
+    EXPECT_PREEDIT("阿伊宇江", command);
+  }
+}
+
+TEST_F(SessionTest, RejectedFullPrefixLeavesTheNextKeyEditable) {
+  for (const bool live : {false, true}) {
+    for (const absl::string_view next : {"Enter", "Esc", "i", "Backspace"}) {
+      SCOPED_TRACE(absl::StrCat("live=", live, " next=", next));
+      MockEngine engine;
+      auto converter = CreateEngineConverterMock(&engine);
+      Session session(engine);
+      InitSessionToPrecomposition(&session);
+      auto config = session.context().GetConfig();
+      config.set_session_keymap(config::Config::MACOS);
+      config.set_use_live_conversion(live);
+      config.set_use_auto_conversion(false);
+      config.set_live_conversion_min_key_length(3);
+      config.set_use_zenz_live_correction(false);
+      session.SetConfig(config);
+      Segments segments;
+      for (const auto& [key, value] :
+           {std::pair{"あ", "阿"}, std::pair{"い", "伊"},
+            std::pair{"う", "宇"}}) {
+        Segment* segment = segments.add_segment();
+        segment->set_key(key);
+        AddCandidate(key, value, segment);
+      }
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+      commands::Command command;
+      InsertCharacterChars("aiu", &session, &command);
+      if (live) {
+        // Expose the conversion's list rather than a passive suggestion.
+        ASSERT_TRUE(SendKey("Space", &session, &command));
+      } else {
+        command.Clear();
+        ASSERT_TRUE(session.Convert(&command));
+      }
+      ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
+      EXPECT_PREEDIT("阿伊宇", command);
+      EXPECT_CALL(*converter, CommitSegmentValue(_, _, 0))
+          .Times(2)
+          .WillRepeatedly(Return(true));
+      command.Clear();
+      ASSERT_TRUE(session.SegmentFocusRight(&command));
+      ASSERT_TRUE(session.SegmentFocusRight(&command));
+      EXPECT_CALL(*converter, CommitConversionSegments(
+                                  _, ::testing::ElementsAre(0, 0, 0)))
+          .WillOnce(Return(false));
+      EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
+      SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
+      command.mutable_input()->mutable_command()->set_id(0);
+      EXPECT_FALSE(session.SendCommand(&command));
+      EXPECT_FALSE(command.output().has_result());
+      EXPECT_FALSE(command.output().status().undo_available());
+      EXPECT_PREEDIT("阿伊宇", command);
+      EXPECT_EQ(session.context().composer().GetQueryForConversion(), "あいう");
+      ASSERT_TRUE(Mock::VerifyAndClearExpectations(converter.get()));
+
+      const bool commits = next == "Enter" || (!live && next == "i");
+      EXPECT_CALL(*converter, CommitConversionSegments(_, _)).Times(commits);
+      EXPECT_CALL(*converter, FinishConversion(_, _)).Times(commits);
+      ASSERT_TRUE(SendKey(next, &session, &command));
+      if (commits) {
+        EXPECT_RESULT("阿伊宇", command);
+        EXPECT_EQ(command.output().result().key(), "あいう");
+      } else {
+        EXPECT_FALSE(command.output().has_result());
+      }
+      if (next == "Enter") {
+        EXPECT_FALSE(command.output().has_preedit());
+      } else {
+        EXPECT_EQ(session.context().composer().GetQueryForConversion(),
+                  next == "Esc" ? "あいう"
+                  : next == "Backspace" ? "あい"
+                  : live                ? "あいうい"
+                                        : "い");
+      }
+    }
+  }
 }
 
 TEST_F(SessionTest, UndoForMultipleSegments) {
@@ -9060,7 +9266,7 @@ TEST_F(SessionTest, UndoOrRewindUndo) {
       EXPECT_FALSE(command.output().has_result());
       EXPECT_PREEDIT("あいうえお", command);
 
-      EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+      EXPECT_CALL(*converter, CommitConversionSegments(_, _))
           .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
       command.Clear();
       session.Commit(&command);
@@ -9109,7 +9315,7 @@ TEST_F(SessionTest, UndoOrRewindRewind) {
     EXPECT_FALSE(command.output().has_result());
     EXPECT_PREEDIT("あいうえお", command);
 
-    EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+    EXPECT_CALL(*converter, CommitConversionSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
     command.Clear();
     session.Commit(&command);
@@ -15085,7 +15291,7 @@ TEST_F(SessionTest, ClearUndoOnResetContext) {
     EXPECT_FALSE(command.output().has_result());
     EXPECT_SINGLE_SEGMENT("あいうえお", command);
 
-    EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+    EXPECT_CALL(*converter, CommitConversionSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
     command.Clear();
     session.Commit(&command);
@@ -15326,10 +15532,11 @@ TEST_F(SessionTest, LiveChoiceLearningAtDirectCommit) {
           .WillOnce(DoAll(SetArgPointee<2>(text),
                           SetArgPointee<3>(SurfacePrefixOutcome::kApplied),
                           Return(true)));
-      EXPECT_CALL(*converter, CommitSegmentValue(_, 1, 0))
-          .WillOnce(Return(true));
     }
-    EXPECT_CALL(*converter, CommitSegmentValue(_, 0, c.corrected ? 0 : 1))
+    const std::vector<int> ids = c.corrected ? std::vector<int>{0, 0}
+                                            : std::vector<int>{1};
+    EXPECT_CALL(*converter,
+                CommitConversionSegments(_, ::testing::ElementsAreArray(ids)))
         .WillOnce(Return(true));
     EXPECT_CALL(*converter, FinishConversion(_, _))
         .WillOnce([&](const ConversionRequest& request, Segments* segments) {
@@ -15482,7 +15689,7 @@ TEST_F(SessionTest, Issue3428520) {
   EXPECT_FALSE(command.output().has_result());
   EXPECT_SINGLE_SEGMENT("あいうえお", command);
 
-  EXPECT_CALL(*converter, CommitSegmentValue(_, _, _)).WillOnce(Return(true));
+  EXPECT_CALL(*converter, CommitConversionSegments(_, _)).WillOnce(Return(true));
   EXPECT_CALL(*converter, FinishConversion(_, _));
   command.Clear();
   session.Commit(&command);
@@ -16501,8 +16708,13 @@ TEST_F(SessionTest, ExplicitDesktopSuggestionCommitKeepsLearningProvenance) {
 
     Segments selected = suggestions;
     selected.mutable_conversion_segment(0)->move_candidate(1, 0);
-    EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
-        .WillOnce(DoAll(SetArgPointee<0>(selected), Return(true)));
+    if (focus_first) {
+      EXPECT_CALL(*converter, CommitConversionSegments(_, _))
+          .WillOnce(DoAll(SetArgPointee<0>(selected), Return(true)));
+    } else {
+      EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
+          .WillOnce(DoAll(SetArgPointee<0>(selected), Return(true)));
+    }
     bool saw_learning = false;
     EXPECT_CALL(*converter, FinishConversion(_, _))
         .WillOnce(Invoke([&saw_learning](const ConversionRequest& request,
@@ -16649,7 +16861,7 @@ TEST_F(SessionTest, FocusedSuggestionExpansionSurvivesReplacementEdgeCases) {
     if (scenario == 3) {
       // A failed expansion still leaves this as a focused suggestion, so the
       // verified-suggestion learning provenance must survive until commit.
-      EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
+      EXPECT_CALL(*converter, CommitConversionSegments(_, _))
           .WillOnce(DoAll(SetArgPointee<0>(suggestions), Return(true)));
       bool saw_learning = false;
       EXPECT_CALL(*converter, FinishConversion(_, _))
@@ -17919,7 +18131,7 @@ TEST_F(SessionTest, UndoKeyAction) {
     EXPECT_FALSE(command.output().has_result());
     EXPECT_PREEDIT("あいうえお", command);
 
-    EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+    EXPECT_CALL(*converter, CommitConversionSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
     command.Clear();
     session.Commit(&command);
@@ -20697,7 +20909,7 @@ void ExpectCommitsOfSegments(MockConverter* converter) {
       });
   EXPECT_CALL(*converter, CommitSegments(_, _))
       .WillRepeatedly([commit](Segments* segments,
-                               absl::Span<const size_t> candidates) {
+                               absl::Span<const int> candidates) {
         for (const size_t candidate : candidates) {
           if (!commit(segments, 0, static_cast<int>(candidate),
                       Segment::SUBMITTED)) {

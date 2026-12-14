@@ -261,9 +261,11 @@ class EngineConverterInterface {
   // Clear conversion segments and the context.
   virtual void Reset() = 0;
 
-  // Fix the conversion with the current status.
-  virtual void Commit(const composer::Composer& composer,
-                      const commands::Context& context) = 0;
+  // A rejected conversion has no text, learning, or boundary changes.
+  // Command candidates can succeed intentionally without committing text.
+  enum class ConversionCommit { kRejected, kCommand, kCommitted };
+  virtual ConversionCommit Commit(const composer::Composer& composer,
+                                  const commands::Context& context) = 0;
 
   // Commit the current context and update the converter's state.
   // Used for synchronizing context updates with the converter whenever the user
@@ -288,16 +290,16 @@ class EngineConverterInterface {
   // Fix only the conversion of the first segment, and keep the rest.
   // The caller should delete characters from composer based on returned
   // |committed_key_size|.
-  virtual void CommitFirstSegment(const composer::Composer& composer,
-                                  const commands::Context& context,
-                                  size_t* committed_key_size) = 0;
+  virtual ConversionCommit CommitFirstSegment(const composer::Composer& composer,
+                                              const commands::Context& context,
+                                              size_t* committed_key_size) = 0;
 
   // Fix only the [0, focused] conversion segments, and keep the rest.
   // The caller should delete characters from composer based on returned
   // |committed_key_size|.
-  virtual void CommitHeadToFocusedSegments(const composer::Composer& composer,
-                                           const commands::Context& context,
-                                           size_t* committed_key_size) = 0;
+  virtual ConversionCommit CommitHeadToFocusedSegments(
+      const composer::Composer& composer, const commands::Context& context,
+      size_t* committed_key_size) = 0;
 
   // Commit the preedit string represented by Composer.
   virtual void CommitPreedit(const composer::Composer& composer,

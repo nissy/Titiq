@@ -2103,6 +2103,16 @@ bool Session::ExecuteCommandSequenceWithInitialOutput(
     command->mutable_output()->Clear();
 
     if (!ExecuteCommandName(command_name, command)) {
+      // A rejected commit has already redrawn the unchanged conversion.
+      // Keep that response (and any earlier successful results) without
+      // trying a second redraw or executing the rest of the key binding.
+      if (command->output().consumed() && command->output().has_preedit()) {
+        AccumulateCommandOutput(command->output(), &consumed,
+                                &has_accumulated_result, &accumulated_result,
+                                &final_output);
+        *command->mutable_output() = std::move(final_output);
+        return true;
+      }
       if (!executed) {
         return DoNothing(command);
       }
@@ -3225,13 +3235,25 @@ bool Session::IMEOnWhenAlreadyOn(commands::Command* command) {
   return DoNothing(command);
 }
 
+bool Session::CommitBeforeTurningOff(commands::Command* command) {
+  const std::optional<uint64_t> prior_id =
+      HasUndoContext() ? std::optional(undo_contexts_.back().id) : std::nullopt;
+  if (!Commit(command)) return false;
+  // Clearing old Undo entries is part of leaving the mode, not part of
+  // trying to commit. Keep the entry created by a successful final commit.
+  if (HasUndoContext() && (!prior_id || undo_contexts_.back().id != *prior_id)) {
+    undo_contexts_.erase(undo_contexts_.begin(), undo_contexts_.end() - 1);
+  } else {
+    ClearUndoContext();
+  }
+  return true;
+}
+
 bool Session::IMEOff(commands::Command* command) {
   ConfirmPendingDirectCommitLearning("ime_off_after_direct_commit_learning");
 
   command->mutable_output()->set_consumed(true);
-  ClearUndoContext();
-
-  Commit(command);
+  if (!CommitBeforeTurningOff(command)) return false;
 
   // Reset the context.
   context_->mutable_converter()->Reset();
@@ -3276,8 +3298,7 @@ bool Session::MakeSureIMEOff(mozc::commands::Command* command) {
 
   command->mutable_output()->set_consumed(true);
   if (context_->state() != ImeContext::DIRECT) {
-    ClearUndoContext();
-    Commit(command);
+    if (!CommitBeforeTurningOff(command)) return false;
     // Reset the context.
     context_->mutable_converter()->Reset();
     SetSessionState(ImeContext::DIRECT, context_.get());
@@ -4039,11 +4060,13 @@ bool Session::CommitCandidate(commands::Command* command) {
   }
 
   command->mutable_output()->set_consumed(true);
-  PushUndoContext(std::move(before));
   AdoptCandidateOwner(owner);
   if (conversion) {
-    CommitSegmentPrefix(command->input().context(), /*through_focus=*/true);
-  } else if (partial_suggestion) {
+    return CommitSegmentPrefix(command, /*through_focus=*/true,
+                               std::move(before));
+  }
+  PushUndoContext(std::move(before));
+  if (partial_suggestion) {
     context_->mutable_composer()->DeleteRange(0, consumed);
     MoveCursorToEndInternal(command, /*clear_undo_context=*/false);
     *context_->mutable_output() = command->output();
@@ -6247,10 +6270,12 @@ bool Session::MaybeCommitLivePunctuation(commands::Command* command) {
       Util::SplitLastChar32(after_key, &stem, nullptr) && stem == shown.reading;
   if (!dropped && reading_unchanged &&
       PrepareLiveChoiceForLearning(shown.value)) {
-    context_->mutable_converter()->Commit(context_->composer(),
-                                          command->input().context());
-    SetPendingDirectCommitLearning(shown.reading, shown.value,
-                                   "live_choice_direct_commit");
+    if (context_->mutable_converter()->Commit(context_->composer(),
+                                              command->input().context()) ==
+        EngineConverterInterface::ConversionCommit::kCommitted) {
+      SetPendingDirectCommitLearning(shown.reading, shown.value,
+                                     "live_choice_direct_commit");
+    }
   }
   const std::string value =
       shown.WithPunctuation(context_->composer(), after, reading_unchanged);
@@ -6490,8 +6515,7 @@ bool Session::InsertCharacter(commands::Command* command) {
   if (live_conversion_active_ &&
       ShouldCommitLiveConversionBeforeShiftAsciiInput(
           context_->GetConfig(), context_->composer(), key)) {
-    ClearPendingRerankedPreeditCommitAfterConvertCancel();
-    Commit(command);
+    if (!Commit(command)) return false;
     RefreshClientContextAfterCommitForNextInput(*command);
     InsertKeyAndClearUndo(key);
     SetSessionState(ImeContext::COMPOSITION, context_.get());
@@ -6807,9 +6831,8 @@ bool Session::CommitInternal(commands::Command* command,
     return true;
   }
 
-  PushUndoContext();
-
   if (context_->state() == ImeContext::COMPOSITION) {
+    PushUndoContext();
     const bool mark_preedit_as_reranked =
         ShouldMarkPreeditCommitAsRerankedAfterConvertCancel();
     std::vector<std::string> segment_keys;
@@ -6821,10 +6844,18 @@ bool Session::CommitInternal(commands::Command* command,
         context_->composer(), command->input().context(),
         mark_preedit_as_reranked, segment_keys);
   } else {  // ImeContext::CONVERSION
-    ClearPendingRerankedPreeditCommitAfterConvertCancel();
+    using Commit = EngineConverterInterface::ConversionCommit;
+    auto before = std::make_unique<ImeContext>(*context_);
     KeepZenzCommitSegments();
-    context_->mutable_converter()->Commit(context_->composer(),
-                                          command->input().context());
+    const auto result = context_->mutable_converter()->Commit(
+        context_->composer(), command->input().context());
+    if (result == Commit::kRejected) {
+      zenz_commit_segments_.clear();
+      Output(command);
+      return false;
+    }
+    if (result == Commit::kCommitted) PushUndoContext(std::move(before));
+    ClearPendingRerankedPreeditCommitAfterConvertCancel();
   }
 
   FinishCommit(command, CommitScope::kAll, trigger_zero_query_suggest);
@@ -7113,31 +7144,48 @@ bool Session::CommitSegment(commands::Command* command) {
   }
   command->mutable_output()->set_consumed(true);
 
-  PushUndoContext();
-
-  CommitSegmentPrefix(command->input().context(), /*through_focus=*/false);
-  return FinishCommit(command, CommitScope::kPrefix,
-                      context_->GetRequest().zero_query_suggestion());
+  return CommitSegmentPrefix(command, /*through_focus=*/false,
+                             std::make_unique<ImeContext>(*context_));
 }
 
 // Selecting a row by mouse commits through the focused segment. The
 // first-segment command only consumes the first logical segment.
-void Session::CommitSegmentPrefix(const commands::Context& context,
-                                  bool through_focus) {
+bool Session::CommitSegmentPrefix(commands::Command* command,
+                                  bool through_focus,
+                                  std::unique_ptr<ImeContext> before) {
+  using Commit = EngineConverterInterface::ConversionCommit;
+  const auto& context = command->input().context();
   KeepZenzCommitSegments();
-  KeepZenzTurnDownBeforePartialCommit();
   size_t consumed = 0;
+  Commit result;
   if (through_focus) {
-    context_->mutable_converter()->CommitHeadToFocusedSegments(
+    result = context_->mutable_converter()->CommitHeadToFocusedSegments(
         context_->composer(), context, &consumed);
   } else {
-    context_->mutable_converter()->CommitFirstSegment(
+    result = context_->mutable_converter()->CommitFirstSegment(
         context_->composer(), context, &consumed);
+  }
+  if (result == Commit::kRejected) {
+    // Redraw the current selection, but leave the previous committed result
+    // and its Undo ID intact. A click can select a row without committing it.
+    zenz_commit_segments_.clear();
+    Output(command);
+    // A compound key binding must not execute its remaining operations.
+    return false;
+  }
+  if (result == Commit::kCommitted) {
+    PushUndoContext(std::move(before));
+    KeepZenzTurnDownBeforePartialCommit();
+    // A submitted prefix hasn't called FinishConversion, so it has no new
+    // converter learning to undo. An older revert ID may still be present.
+    if (consumed > 0) undo_contexts_.back().revert_converter_on_undo = false;
   }
   if (consumed > 0) {
     context_->mutable_composer()->DeleteRange(0, consumed);
     DCHECK_GT(context_->composer().GetLength(), 0);
   }
+  return FinishCommit(command, CommitScope::kPrefix,
+                      context_->GetRequest().zero_query_suggestion());
 }
 
 void Session::CommitCompositionDirectly(commands::Command* command) {
@@ -8058,7 +8106,7 @@ bool Session::MoveCursorRight(commands::Command* command) {
   if (context_->GetRequest().crossing_edge_behavior() ==
           commands::Request::COMMIT_WITHOUT_CONSUMING &&
       context_->composer().GetLength() == context_->composer().GetCursor()) {
-    Commit(command);
+    if (!Commit(command)) return false;
 
     // Do not consume.
     command->mutable_output()->set_consumed(false);
@@ -8083,7 +8131,7 @@ bool Session::MoveCursorLeft(commands::Command* command) {
   if (context_->GetRequest().crossing_edge_behavior() ==
           commands::Request::COMMIT_WITHOUT_CONSUMING &&
       context_->composer().GetCursor() == 0) {
-    CommitNotTriggeringZeroQuerySuggest(command);
+    if (!CommitNotTriggeringZeroQuerySuggest(command)) return false;
 
     // Move the cursor to the beginning of the values.
     command->mutable_output()->mutable_result()->set_cursor_offset(
