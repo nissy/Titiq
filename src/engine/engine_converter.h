@@ -317,6 +317,12 @@ class EngineConverter : public EngineConverterInterface {
       std::vector<UserDictionaryLookupResult>* results) const override;
 
  private:
+  struct LiveChoice {
+    enum class Origin { kExplicit, kLinkedNumberWidth };
+    converter::Candidate candidate;
+    Origin origin;
+  };
+
   // Offsets in the composer's reading (characters). A correction can have
   // a different candidate.key, and a choice can span several raw segments.
   struct LiveEdit {
@@ -324,13 +330,20 @@ class EngineConverter : public EngineConverterInterface {
     size_t end;
     std::string key;
     // Resizing a segment fixes its extent only, not its spelling.
-    std::optional<converter::Candidate> candidate;
+    std::optional<LiveChoice> choice;
+    // A linked spelling can coexist with a manually edited boundary.
+    bool manual_boundary = false;
 
     bool Matches(absl::string_view reading) const;
+    bool IsExplicitChoice() const {
+      return choice && choice->origin == LiveChoice::Origin::kExplicit;
+    }
   };
   void RememberLiveChoice();
-  void RememberLiveEdit(size_t span,
-                        std::optional<converter::Candidate> candidate);
+  void RememberLiveEdit(size_t index, size_t span,
+                        std::optional<LiveChoice> choice);
+  const LiveEdit* FindLiveEdit(const Segment& segment, size_t begin) const;
+  bool IsExplicitLiveChoice(const Segment& segment, size_t begin) const;
   void RestoreLiveEdits(const ConversionRequest& request,
                         Segments* segments) const;
 
@@ -453,7 +466,7 @@ class EngineConverter : public EngineConverterInterface {
                                 size_t* consumed_key_size);
 
   void SegmentFocusInternal(size_t segment_index);
-  size_t FocusedSegmentStart() const;
+  size_t SegmentStart(size_t index) const;
   void ResizeSegmentWidth(const composer::Composer& composer, int delta);
 
   void FillConversion(commands::Preedit* preedit) const;
