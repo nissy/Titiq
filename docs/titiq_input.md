@@ -165,13 +165,25 @@ both live modes. A controller can outlive the client that began the edit.
 
 | Event | Effect on the edit | Regression tests |
 | --- | --- | --- |
-| Reactivate the same client | Keep the reading, original keys and candidates. Refresh the position. | `CandidateFocusReturnsAtTheNewPosition`, `NewClientCannotCommitThePreviousClientsComposition` |
+| Reactivate the same client without leaving it | Keep the reading, original keys and candidates. Repeated activation during a range query must not interrupt the current key. | `RepeatedActivationDuringReturnKeepsTheCommit`, `NewClientCannotCommitThePreviousClientsComposition` |
+| Return to the same client after leaving it | Resume the conversion only if the original range, marked text and selection still belong to the edit. Check again after measuring the window and before sending or applying the first edit. A client may report the end caret as the start of the mark. Replace only the verified original span. | `ReturningWithAMarkResumesOnlyTheSameReading`, `CorrectionResumesOnlyForTheSameUnfinishedMark` |
+| The application ended the mark or changed its text | Drop the old list and reset the conversion. If the change preceded the request, do not submit the old word. If it happened in flight, discard the stale reply without replaying the key. Route new input to the current selection. | `ReturningToAnEndedMarkCannotSubmitTheOldEdit`, `ReturningWithAMarkResumesOnlyTheSameReading`, `EnterAfterResetDoesNotLearnTheAbandonedConversion` |
 | Reuse the controller for B before A finishes | Detach A's edit without reading or committing in either field. A late deactivation cannot clear B. A commit requested in B before typing does nothing. | `NewClientCannotCommitThePreviousClientsComposition` |
 | Lose the connection during or after the switch | Discard the old replay and undo history before reconnecting. Restore only the input mode. B's first key starts a new reading. | `ChangingFieldsDiscardsThePreviousEditBeforeReplay` in [client_reconnect_test.cc](../src/session/client_reconnect_test.cc) |
 | The new client has a different live conversion or text deletion policy | Apply the new client's capabilities before its first key. A late activation cannot overwrite a newer policy. | `ActivationCannotOverwriteTheNextFieldsInputPolicy`, `FirstKeyWaitsForTheNewClientsCapabilities`, `ANewFieldsCapabilitiesApplyBeforeItsFirstKey` |
 | Leave temporary Latin input started with Shift | Keep it during the same edit, even after a reconnect. At a change of client, return to the selected input mode. | `FieldSwitchDoesNotKeepTemporaryAscii`, `ChangingFieldsEndsTemporaryAscii`, `ReconnectingWithinAnEditKeepsTemporaryAscii` |
 | Reactivate while waiting for a correction | Only resume the original correction for the same verified mark. Leave changes made by the app or a new edit alone. Never repeat a user action. | `CorrectionResumesOnlyForTheSameUnfinishedMark` |
-| Return to A after editing in B | Check any interrupted mark in A before editing. Finish it locally once if still present. If the app already finished it, keep its current caret and text. | `NewClientCannotCommitThePreviousClientsComposition`, `FailedReplayKeepsInterruptedMarksInTwoFields` |
+| Return to A after its session was reset | Check any interrupted mark in A before editing. Finish it locally once if still present. If the app already finished it, keep its current caret and text. | `NewClientCannotCommitThePreviousClientsComposition`, `FailedReplayKeepsInterruptedMarksInTwoFields` |
+| The mark is unavailable or conflicts with the current selection | Never resume or commit that edit. A new character can start at an explicit selection or caret outside the interrupted span. Verify the replacement capability, mark, selection and selected text before sending and before writing. Discard the reply if the target changes. | `ReturningToASeparateSelectionRequiresAnExplicitTarget` |
+
+The [return-to-field checks](https://github.com/nissy/Titiq/issues/164) apply
+with or without a candidate window. A new window ID identifies the active
+input field. It cannot prove that the application kept the same edit.
+Under input protection, do not read the selection or document to resume
+an interrupted conversion. A matching length alone cannot establish that
+the spelling stayed the same. If the client lacks explicit replacement
+support or cannot confirm that the mark ended, leave the key to the
+application. See `ProtectedReturnCannotReplaceAnUnverifiableMark`.
 
 ### Candidate windows when switching input fields on Mac
 
