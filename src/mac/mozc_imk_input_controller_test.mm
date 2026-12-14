@@ -1686,6 +1686,51 @@ TEST_F(MozcImkInputControllerTest, CandidateFocusKeepsTheNewCallbackDuringModeCh
   EXPECT_EQ(controller_.imkClientForTest, other);
 }
 
+TEST_F(MozcImkInputControllerTest, IgnoredCorrectionDoesNotRedrawOrReplaceTheTimer) {
+  using Command = commands::SessionCommand;
+  for (bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    mock_client_ = [[MockClient alloc] init];
+    SetUpController();
+    controller_.mode = commands::HIRAGANA;
+    controller_.useLiveConversionForTest = live;
+    SetDocument(@"前後", NSMakeRange(1, 0));
+    SetCandidatePosition(mock_client_, 50);
+    auto waiting = PreeditOutput("かいぎ", 3);
+    waiting.set_live_conversion(live);
+    waiting.set_live_conversion_pending(live);
+    waiting.set_zenz_live_correction_pending(true);
+    auto *callback = waiting.mutable_callback();
+    callback->set_delay_millisec(1);
+    auto *poll = callback->mutable_session_command();
+    poll->set_type(Command::APPLY_ZENZ_LIVE_CORRECTION);
+    poll->set_live_conversion_key("かいぎ");
+    poll->set_live_conversion_generation(2);
+    EXPECT_CALL(*mock_mozc_client_,
+                SendCommandWithContext(Type(Command::APPLY_ZENZ_LIVE_CORRECTION), _, NotNull()))
+        .WillOnce([&](const auto &request, const auto &, commands::Output *reply) {
+          EXPECT_EQ(request.live_conversion_generation(), 2);
+          *reply = PreeditOutput("会議", 2);
+          reply->set_live_conversion(live);
+          return true;
+        });
+    [controller_ processOutput:&waiting client:mock_client_];
+
+    // Session can describe what is currently shown for diagnostics without
+    // instructing Mac to write it again. The ignored reply owns no timer.
+    const int marks = [mock_client_ getCounter:"setMarkedText:selectionRange:replacementRange:"];
+    auto ignored = PreeditOutput("かいぎ", 3);
+    ignored.set_consumed(false);
+    [controller_ processOutput:&ignored client:mock_client_];
+    EXPECT_EQ([mock_client_ getCounter:"setMarkedText:selectionRange:replacementRange:"], marks);
+    EXPECT_TRUE([mock_client_.document isEqualToString:@"前かいぎ後"]);
+    RunCandidateUpdates();
+    EXPECT_TRUE([mock_client_.document isEqualToString:@"前会議後"]);
+    EXPECT_EQ([mock_client_ getCounter:"insertText:replacementRange:"], 0);
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+  }
+}
+
 TEST_F(MozcImkInputControllerTest, CandidateFocusLeavesTheOtherFieldVisible) {
   MockClient *other = [[MockClient alloc] init];
   MozcImkInputController *second =
