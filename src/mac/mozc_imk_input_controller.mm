@@ -989,6 +989,9 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
            sender == [self client];
   };
   if (changed) {
+    if (mozcClient_) mozcClient_->NotifyInputOwnerChanged();
+    if (revision != contextRevision_ || gRendererReceiver.currentController != self ||
+        inputClient_ != sender) return;
     [self resetConversionContext];
     // IMK may still name the old client until super finishes activation.
     if (revision != contextRevision_) return;

@@ -51,8 +51,8 @@
 #include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
-#include "absl/strings/strip.h"
 #include "absl/strings/string_view.h"
+#include "absl/strings/strip.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "base/clock.h"
@@ -68,6 +68,7 @@
 #include "engine/zenz_rejection_store.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
+#include "protocol/input_privacy.h"
 #include "request/conversion_request.h"
 #include "session/ime_context.h"
 #include "session/key_event_transformer.h"
@@ -75,8 +76,8 @@
 #include "session/live_conversion_presentation.h"
 #include "session/vertical_writing_key_transform.h"
 #include "session/zenz_client_context.h"
-#include "session/zenz_confidence_gate.h"
 #include "session/zenz_client_factory.h"
+#include "session/zenz_confidence_gate.h"
 #include "session/zenz_context_assembler.h"
 #include "session/zenz_output_validator.h"
 #include "session/zenz_prompt_builder.h"
@@ -562,14 +563,6 @@ uint32_t GetZenzLiveCorrectionLeftContextLength(
 bool IsIncognito(const ImeContext& context) {
   return ConversionRequest::IsIncognitoMode(context.GetConfig(),
                                             context.GetRequest());
-}
-
-// Private input is read-only, whereas incognito cannot even read what the user
-// turned down earlier. Password fields are never recorded.
-bool CanPersistZenzLearningFromInput(const ImeContext& context) {
-  return !IsIncognito(context) &&
-         !context.client_context().is_private_input() &&
-         context.composer().GetInputFieldType() != commands::Context::PASSWORD;
 }
 
 bool StartsWithString(absl::string_view text, absl::string_view prefix) {
@@ -1370,6 +1363,7 @@ void Session::PushUndoContext(std::unique_ptr<ImeContext> before) {
   UndoEntry entry;
   entry.id = bitgen();
   entry.context = std::move(before);
+  entry.revert_converter_on_undo = CanPersistPersonalization();
 
   undo_contexts_.push_back(std::move(entry));
   undo_entry_pushed_ = true;
@@ -1529,8 +1523,43 @@ struct Session::CommandPolicy {
   }
 };
 
+// Restore only the per-call restriction, not the field declaration or the
+// restriction attached to the composition this call actually edited.
+struct Session::InputPersistenceScope {
+  InputPersistenceScope(Session& session, commands::Command* command)
+      : session(session),
+        command(command),
+        previous(session.input_blocks_persistence_) {
+    session.BeginInput(command);
+  }
+  ~InputPersistenceScope() {
+    // A rejected action can still carry a valid host declaration. Report its
+    // policy so the Client can also verify a later replay of this edit.
+    if (!session.CanPersistPersonalization()) {
+      command->mutable_output()->set_private_input(true);
+    }
+    session.input_blocks_persistence_ = previous;
+  }
+  Session& session;
+  commands::Command* command;
+  const bool previous;
+};
+
 void Session::BeginInput(commands::Command* command) {
   const auto& input = command->input();
+  // Callbacks can carry a copy of old settings, not a new declaration from
+  // the host. In particular they cannot lift protection on the visible edit.
+  const bool declaration = commands::CanDeclarePrivateInput(input);
+  const bool external_private = input.context().is_private_input();
+  if (declaration && input.context().has_is_private_input()) {
+    private_input_field_ = external_private;
+  }
+  const bool editing =
+      context_->state() & (ImeContext::COMPOSITION | ImeContext::CONVERSION);
+  const auto& snapshot = context_->client_context();
+  const bool protected_edit =
+      editing && (snapshot.is_private_input() ||
+                  snapshot.input_field_type() == commands::Context::PASSWORD);
   // A selection may outlive a change in input protection. Keep it private
   // for conversion and learning once either endpoint requires protection.
   if (!context_->composer().source_text().empty() &&
@@ -1544,6 +1573,21 @@ void Session::BeginInput(commands::Command* command) {
     command->mutable_input()->mutable_context()->set_input_field_type(
         commands::Context::PASSWORD);
   }
+  NoteZenzInputField(input);
+  if (!input.has_context() && zenz_password_input_) {
+    command->mutable_input()->mutable_context()->set_input_field_type(
+        commands::Context::PASSWORD);
+  }
+  input_blocks_persistence_ = private_input_field_ || external_private ||
+                              protected_edit || !IsZenzAllowedForInput();
+  if (input_blocks_persistence_) {
+    if (editing && (declaration || private_input_field_ || protected_edit)) {
+      context_->mutable_client_context()->set_is_private_input(true);
+    }
+    // The converter consumes the current request at commit, not the frozen
+    // context. Do not lose protection if this command omitted its context.
+    command->mutable_input()->mutable_context()->set_is_private_input(true);
+  }
   settled_zenz_check_output_.reset();
   // Config and Request arrive separately. Only the effective mode at the
   // next key, command or callback can affect an unseen conversion.
@@ -1551,7 +1595,6 @@ void Session::BeginInput(commands::Command* command) {
   if (std::exchange(last_input_incognito_, incognito) != incognito) {
     RefreshPendingConversionForPrivacy();
   }
-  NoteZenzInputField(input);
 }
 
 void Session::CancelCommandSequence() {
@@ -1619,6 +1662,15 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
   if (handling != InputHandling::kSwitchMode) {
     UpdateLiveTextAfterOutput(command->output());
   }
+  if (input_blocks_persistence_ &&
+      handling != InputHandling::kQueryOrCallback &&
+      !command->output().replay_key_after_commit() &&
+      (context_->state() &
+       (ImeContext::COMPOSITION | ImeContext::CONVERSION))) {
+    // A visible suggestion can supply an older ImeContext after BeginInput.
+    // Its selected text does not withdraw the restriction on the same edit.
+    context_->mutable_client_context()->set_is_private_input(true);
+  }
 }
 
 bool Session::SendCommand(commands::Command* command) {
@@ -1634,17 +1686,10 @@ bool Session::SendCommand(commands::Command* command) {
           commands::SessionCommand::TOGGLE_HIRAGANA_KATAKANA) {
     return SendKeyInternal(command, /*toggle_hiragana_katakana=*/true);
   }
-  BeginInput(command);
-  // A command may come with no context: the Mac commits on a click elsewhere,
-  // on a switch of apps or on a click on a candidate without one.  Text
-  // typed in a password field is still that field's: it is not learned.
-  if (!command->input().has_context() && zenz_password_input_) {
-    command->mutable_input()->mutable_context()->set_input_field_type(
-        commands::Context::PASSWORD);
-  }
-  // SUBMIT is the commit the Mac makes when the text loses the focus (a click
-  // elsewhere, a switch of apps): the user did not choose this text, so it is
-  // not learned, as in a private field.
+  const InputPersistenceScope persistence(*this, command);
+  // An ordinary focus-loss SUBMIT suppresses prediction/segment learning,
+  // but still records an explicit Zenz turn-down or its withdrawal (#167).
+  // Its synthetic bit is not a declaration from the host.
   if (command->input().has_command() &&
       command->input().command().type() == commands::SessionCommand::SUBMIT) {
     command->mutable_input()->mutable_context()->set_is_private_input(true);
@@ -1934,7 +1979,7 @@ bool Session::SendKey(commands::Command* command) {
 bool Session::SendKeyInternal(commands::Command* command,
                               const bool toggle_hiragana_katakana) {
   ZenzDebugOutput("[key]");
-  BeginInput(command);
+  const InputPersistenceScope persistence(*this, command);
   zenz_key_fix_unseen_ = IsZenzFixUnseen();
   // A physical key always invalidates a suspended macro.
   CancelCommandSequence();
@@ -2701,12 +2746,18 @@ bool Session::SendKeyPrecompositionState(const commands::KeyEvent& binding_key,
   // Update the client context (if any) for later use. Note that the client
   // context is updated only here. In other words, we will stop updating the
   // client context once a conversion starts (mainly for performance reasons).
+  const bool previous_private = context_->client_context().is_private_input() ||
+                                context_->client_context().input_field_type() ==
+                                    commands::Context::PASSWORD;
   if (command->has_input() && command->input().has_context()) {
     *context_->mutable_client_context() = command->input().context();
 
   } else {
     context_->mutable_client_context()->Clear();
 
+  }
+  if (previous_private && !input_blocks_persistence_) {
+    commands::BreakPrivateHistoryLink(*context_->mutable_client_context());
   }
 
   return ExecuteCommandSequence(command_sequence, command);
@@ -3372,7 +3423,7 @@ bool Session::CancelLastLearning(commands::Command* command) {
   // Bypass the retention preference only for this explicit command.  Preserve
   // the Undo snapshot so the user may still restore the text independently.
   DiscardPendingDirectCommitLearning("explicit_cancel_last_learning", true);
-  if (ShouldRevertConverterOnUndo()) {
+  if (CanPersistPersonalization() && ShouldRevertConverterOnUndo()) {
     context_->mutable_converter()->Revert();
     // A subsequent text Undo must not revert the same learning a second time.
     undo_contexts_.back().revert_converter_on_undo = false;
@@ -3390,10 +3441,12 @@ bool Session::Revert(commands::Command* command) {
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
   if (context_->state() == ImeContext::PRECOMPOSITION) {
-    if (context_->GetConfig().preserve_learning_on_commit_undo()) {
-      context_->mutable_converter()->ConfirmLastCommitLearning();
-    } else {
-      context_->mutable_converter()->Revert();
+    if (CanPersistPersonalization()) {
+      if (context_->GetConfig().preserve_learning_on_commit_undo()) {
+        context_->mutable_converter()->ConfirmLastCommitLearning();
+      } else {
+        context_->mutable_converter()->Revert();
+      }
     }
     return EchoBackAndClearUndoContext(command);
   }
@@ -3809,7 +3862,7 @@ bool Session::Undo(commands::Command* command) {
   // Roll back converter learning only for commit paths that actually used the
   // converter. Pending-display Submit commits a visible string directly and
   // therefore has no converter learning to revert.
-  if (ShouldRevertConverterOnUndo()) {
+  if (CanPersistPersonalization() && ShouldRevertConverterOnUndo()) {
     if (context_->GetConfig().preserve_learning_on_commit_undo()) {
       context_->mutable_converter()->ConfirmLastCommitLearning();
     } else {
@@ -3818,6 +3871,9 @@ bool Session::Undo(commands::Command* command) {
   }
 
   PopUndoContext();
+  if (input_blocks_persistence_) {
+    context_->mutable_client_context()->set_is_private_input(true);
+  }
 
   if (range && range->length() > 0) {
     *command->mutable_output()->mutable_deletion_range() = *range;
@@ -3963,9 +4019,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
       !action.has_id() || !action.has_text() || action.text().empty() ||
       (action.has_candidate_category() &&
        action.candidate_category() != commands::CONVERSION) ||
-      !action.has_pin_reading() || IsIncognito(*context_) ||
-      command->input().context().input_field_type() == commands::Context::PASSWORD ||
-      context_->composer().GetInputFieldType() == commands::Context::PASSWORD ||
+      !action.has_pin_reading() || !CanPersistPersonalization() ||
       live_conversion_active_) {
     LOG(WARNING) << "[titiq-pin] rejected: unsupported session state";
     return IgnoreCandidateAction(command);
@@ -4626,12 +4680,8 @@ bool Session::SetPendingDirectCommitLearning(
     return false;
   }
 
-  if (context_->client_context().is_private_input()) {
-    return false;
-  }
-
-  if (context_->composer().GetInputFieldType() ==
-      commands::Context::PASSWORD) {
+  if (context_->client_context().is_private_input() ||
+      !CanPersistPersonalization()) {
     return false;
   }
 
@@ -4698,8 +4748,9 @@ void Session::DiscardPendingDirectCommitLearning(absl::string_view reason,
     return;
   }
 
-  if (!force_rollback &&
-      context_->GetConfig().preserve_learning_on_commit_undo()) {
+  if (!CanPersistPersonalization() ||
+      (!force_rollback &&
+       context_->GetConfig().preserve_learning_on_commit_undo())) {
     ConfirmPendingDirectCommitLearning(reason);
     return;
   }
@@ -5147,7 +5198,7 @@ void Session::UpdateZenzRejections(const commands::Command& command,
   std::vector<engine::ZenzChange> removed;
   uint64_t generation = 0;
   // Read in private input, but written only from input that may be recorded.
-  if (CanWriteZenzMemory()) {
+  if (CanPersistPersonalization()) {
     engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
     // Read before the writes: a Clear() in between only stops their Undo.
     generation = store.Generation();
@@ -5218,6 +5269,10 @@ void Session::UpdateZenzRejections(const commands::Command& command,
 
 void Session::NoteZenzInputField(const commands::Input& input) {
   if (!input.has_context()) {
+    return;
+  }
+  if (!input.has_key() && !input.context().has_input_field_type()) {
+    // Metadata-only commands and callbacks are not a field change.
     return;
   }
   zenz_password_input_ =
@@ -5313,8 +5368,9 @@ bool Session::CanReadZenzMemory() const {
   return IsZenzAllowedForInput() && !IsIncognito(*context_);
 }
 
-bool Session::CanWriteZenzMemory() const {
-  return IsZenzAllowedForInput() && CanPersistZenzLearningFromInput(*context_);
+bool Session::CanPersistPersonalization() const {
+  return !private_input_field_ && !input_blocks_persistence_ &&
+         IsZenzAllowedForInput() && !IsIncognito(*context_);
 }
 
 void Session::KeepZenzCommitSegments() {
@@ -5339,16 +5395,19 @@ void Session::UndoZenzRejections() {
   std::optional<ZenzTurnDownCandidates> turn_down;
   if (HasUndoContext()) {
     UndoEntry& entry = undo_contexts_.back();
-    engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
     // The learning cleared since the commit stays cleared.
-    if ((!entry.zenz_rejections_added.empty() ||
-         !entry.zenz_rejections_removed.empty()) &&
-        store.Generation() == entry.zenz_rejections_generation) {
-      if (!entry.zenz_rejections_added.empty()) {
-        store.Remove(entry.zenz_rejections_added);
-      }
-      if (!entry.zenz_rejections_removed.empty()) {
-        store.Add(entry.zenz_rejections_removed);
+    if (CanPersistPersonalization() &&
+        (!entry.zenz_rejections_added.empty() ||
+         !entry.zenz_rejections_removed.empty())) {
+      engine::ZenzRejectionStore& store =
+          engine::ZenzRejectionStore::Instance();
+      if (store.Generation() == entry.zenz_rejections_generation) {
+        if (!entry.zenz_rejections_added.empty()) {
+          store.Remove(entry.zenz_rejections_added);
+        }
+        if (!entry.zenz_rejections_removed.empty()) {
+          store.Add(entry.zenz_rejections_removed);
+        }
       }
     }
     entry.zenz_rejections_added.clear();
@@ -6420,11 +6479,23 @@ void Session::RefreshClientContextAfterCommitForNextInput(
 
   commands::Context* next_context = context_->mutable_client_context();
   if (command.output().has_result()) {
+    const bool leaving_private_edit =
+        !private_input_field_ && input_blocks_persistence_;
+    // The old edit may have stricter limits than the newly declared field.
+    // Never copy its effective commit bit into the new word.
+    if (private_input_field_) {
+      next_context->set_is_private_input(true);
+    } else {
+      next_context->clear_is_private_input();
+      if (leaving_private_edit) {
+        commands::BreakPrivateHistoryLink(*next_context);
+      }
+    }
     // Only this transition starts over with the current key. A partial
     // commit can also return a preedit, but its remaining text is older.
     command.mutable_output()->set_replay_key_after_commit(true);
     const std::string& committed = command.output().result().value();
-    if (!committed.empty() &&
+    if (!leaving_private_edit && !committed.empty() &&
         (!next_context->has_preceding_text() ||
          !absl::EndsWith(next_context->preceding_text(), committed))) {
       // The snapshot is from before the commit: treat it as no answer, so
@@ -7925,7 +7996,8 @@ bool Session::ToggleAlphanumericMode(commands::Command* command) {
 }
 
 bool Session::DeleteCandidateFromHistory(commands::Command* command) {
-  if (command->input().has_expected_replay_settings()) {
+  if (command->input().has_expected_replay_settings() ||
+      !CanPersistPersonalization()) {
     return DoNothing(command);
   }
   std::optional<int> id = std::nullopt;
@@ -7943,6 +8015,9 @@ bool Session::DeleteSelectedCandidate(commands::Command* command) {
   // delete the candidate that took the place of the one already removed.
   if (command->input().has_expected_replay_settings()) {
     return ConvertCancel(command);
+  }
+  if (!CanPersistPersonalization()) {
+    return DoNothing(command);
   }
   std::optional<int> id = std::nullopt;
   if (command->input().has_command() && command->input().command().has_id()) {
@@ -8976,7 +9051,8 @@ bool Session::HandleIndirectImeOnOff(commands::Command* command) {
 
 bool Session::ImeAction(commands::Command* command) {
   if (context_->state() != ImeContext::PRECOMPOSITION ||
-      context_->composer().GetInputFieldType() != commands::Context::NORMAL) {
+      context_->composer().GetInputFieldType() != commands::Context::NORMAL ||
+      !CanPersistPersonalization()) {
     return false;
   }
 

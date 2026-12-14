@@ -855,7 +855,7 @@ void UserSegmentHistoryRewriter::InsertTriggerKey(const Segment& segment) {
 bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
                                          Segments* segments) const {
   if (!request.options().skip_pending_revert_for_suggestion_learning &&
-      !request.options().without_side_effects &&
+      !request.options().without_side_effects && !request.incognito_mode() &&
       (request.request_type() == ConversionRequest::CONVERSION ||
        !request.key().empty())) {
     MaybeApplyPendingRevert(request);

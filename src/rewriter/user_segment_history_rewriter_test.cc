@@ -523,6 +523,20 @@ TEST_F(UserSegmentHistoryRewriterTest, CheckConversionKeepsPendingRevert) {
   // The deferred delete has not run.
   EXPECT_EQ(check.segment(0).candidate(0).value, "candidate2");
 
+  commands::Context private_context;
+  private_context.set_is_private_input(true);
+  const ConversionRequest private_request =
+      ConversionRequestBuilder()
+          .SetConversionRequestView(request)
+          .SetContextView(private_context)
+          .Build();
+  for (int lookup = 0; lookup < 2; ++lookup) {
+    Segments private_conversion;
+    InitSegments(&private_conversion, 1);
+    rewriter->Rewrite(private_request, &private_conversion);
+    EXPECT_EQ(private_conversion.segment(0).candidate(0).value, "candidate2");
+  }
+
   Segments ordinary;
   InitSegments(&ordinary, 1);
   rewriter->Rewrite(request, &ordinary);

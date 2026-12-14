@@ -470,6 +470,12 @@ class Session {
   // The client said the input is a password's: the Mac does under Secure
   // Event Input.  Taken from the last command that sent a context.
   bool zenz_password_input_ = false;
+  // The last declaration from the input field. The current composition's
+  // stricter setting, if any, lives in its existing client context.
+  bool private_input_field_ = false;
+  // Set only for the current key/command, before SUBMIT suppresses
+  // prediction history. A commit can finish or replace its ImeContext.
+  bool input_blocks_persistence_ = false;
   // The privacy mode under which the previous input's results were made.
   bool last_input_incognito_ = false;
   struct LiveText {
@@ -742,9 +748,9 @@ class Session {
   bool HasLiveTextUntilRedraw() const;
   std::optional<LiveText> TakeLiveTextUntilRedraw();
   void UpdateLiveTextAfterOutput(const commands::Output& output);
-  // The turned-down changes may be read / written here.
+  // Private input may read existing corrections; incognito may not.
   bool CanReadZenzMemory() const;
-  bool CanWriteZenzMemory() const;
+  bool CanPersistPersonalization() const;
   // Waits for the running check's answer until `wait_end`; true when it is
   // there.
   bool WaitForZenzCheckAnswer(absl::Time wait_end);
@@ -961,6 +967,7 @@ class Session {
   enum class LiveTextUse;
   enum class InputHandling;
   struct CommandPolicy;
+  struct InputPersistenceScope;
   void BeginInput(commands::Command* command);
   void CancelCommandSequence();
   LiveTextUse GetLiveTextUse(keymap::ConversionState::Commands command,

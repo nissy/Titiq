@@ -20925,6 +20925,194 @@ const engine::ZenzChange kHasiChange{"はし", "橋", "箸"};
 
 }  // namespace
 
+TEST_F(SessionTest, ExternalNoLearningGovernsEachStoreAtCommitTime) {
+  enum class Declaration {
+    kNone,
+    kStart,
+    kNavigation,
+    kCommit,
+    kProtectedCommit
+  };
+  struct Row {
+    Declaration declaration;
+    bool submit;
+    bool release_before_commit;
+    bool incognito;
+  };
+  const Row rows[] = {
+      {Declaration::kNone, false, false, false},
+      {Declaration::kNone, true, false, false},
+      {Declaration::kStart, false, true, false},
+      {Declaration::kNavigation, false, false, false},
+      {Declaration::kNavigation, true, false, false},
+      {Declaration::kCommit, false, false, false},
+      {Declaration::kCommit, true, false, false},
+      {Declaration::kProtectedCommit, false, false, false},
+      {Declaration::kNone, false, false, true},
+  };
+  auto& store = engine::ZenzRejectionStore::Instance();
+  for (bool live : {false, true}) {
+    for (bool removal : {false, true}) {
+      for (const Row& row : rows) {
+        SCOPED_TRACE(::testing::Message()
+                     << live << "/" << removal << "/"
+                     << static_cast<int>(row.declaration) << "/" << row.submit
+                     << "/" << row.release_before_commit << "/"
+                     << row.incognito);
+        store.Clear();
+        MockEngine engine;
+        auto converter = CreateEngineConverterMock(&engine);
+        Session session(engine);
+        SessionTestPeer peer(session);
+        InitSessionToPrecomposition(&session);
+        SetCustomKeymapForSession(kSegmentKeymap, &session);
+        config::Config config = session.context().GetConfig();
+        config.set_use_live_conversion(live);
+        config.set_use_zenz_live_correction(false);
+        session.SetConfig(config);
+        EXPECT_CALL(*converter, StartConversion(_, _))
+            .WillRepeatedly(
+                DoAll(SetArgPointee<1>(KatagaHasi()), Return(true)));
+        ExpectCommitsOfSegments(converter.get());
+        commands::Command command;
+        bool first = true;
+        for (char letter : std::string("katagahasi")) {
+          ASSERT_TRUE(SetSendKeyCommand(std::string(1, letter), &command));
+          if (first && row.declaration == Declaration::kStart) {
+            command.mutable_input()->mutable_context()->set_is_private_input(
+                true);
+          }
+          first = false;
+          ASSERT_TRUE(session.SendKey(&command));
+        }
+        command.Clear();
+        ASSERT_TRUE(session.Convert(&command));
+        EXPECT_PREEDIT("肩が箸", command);
+
+        // The visible correction / user choice is fixed; only persistence
+        // changes. Use both directions, adding and removing one rejection.
+        const engine::ZenzChange add{"はし", "箸", "橋"};
+        const auto& change = removal ? kHasiChange : add;
+        if (removal) {
+          ASSERT_EQ(store.Add({change}).size(), 1);
+          auto& fixes = peer.zenz_rejection_withheld_();
+          fixes.resize(1);
+          fixes[0].value = "肩が箸";
+          fixes[0].changes = {{change, 9, 15}};
+        } else {
+          auto& reverted = peer.zenz_rejection_reverted_().emplace();
+          reverted.value = "肩が箸";
+          reverted.changes = {{change, 9, 15}};
+        }
+        if (row.release_before_commit ||
+            row.declaration == Declaration::kNavigation) {
+          ASSERT_TRUE(SetSendKeyCommand("Right", &command));
+          command.mutable_input()->mutable_context()->set_is_private_input(
+              row.declaration == Declaration::kNavigation);
+          ASSERT_TRUE(session.SendKey(&command));
+        }
+        if (row.incognito) {
+          config.set_incognito_mode(true);
+          session.SetConfig(config);
+        }
+        const bool forbidden =
+            row.incognito || row.declaration != Declaration::kNone;
+        EXPECT_CALL(*converter, FinishConversion(_, _))
+            .WillOnce([&](const ConversionRequest& request, Segments*) {
+              const bool predictor_read_only =
+                  request.incognito_mode() ||
+                  request.config().history_learning_level() !=
+                      config::Config::DEFAULT_HISTORY;
+              EXPECT_EQ(predictor_read_only, forbidden || row.submit);
+            });
+        command.Clear();
+        if (row.submit) {
+          SetSendCommandCommand(commands::SessionCommand::SUBMIT, &command);
+        } else {
+          ASSERT_TRUE(SetSendKeyCommand("Enter", &command));
+        }
+        if (row.declaration == Declaration::kCommit) {
+          command.mutable_input()->mutable_context()->set_is_private_input(
+              true);
+        }
+        if (row.declaration == Declaration::kProtectedCommit) {
+          command.mutable_input()->mutable_context()->set_input_field_type(
+              commands::Context::PASSWORD);
+        }
+        ASSERT_TRUE(row.submit ? session.SendCommand(&command)
+                               : session.SendKey(&command));
+        EXPECT_RESULT("肩が箸", command);
+        EXPECT_EQ(store.Contains(change), forbidden ? removal : !removal);
+      }
+    }
+  }
+  store.Clear();
+}
+
+TEST_F(SessionTest, ExternalNoLearningFollowsTheUncommittedRemainder) {
+  auto& store = engine::ZenzRejectionStore::Instance();
+  const engine::ZenzChange first_change{"かた", "肩", "方"};
+  for (bool live : {false, true}) {
+    for (bool no_learning : {false, true}) {
+      SCOPED_TRACE(live);
+      SCOPED_TRACE(no_learning);
+      store.Clear();
+      MockEngine engine;
+      auto converter = CreateEngineConverterMock(&engine);
+      Session session(engine);
+      SessionTestPeer peer(session);
+      InitSessionToPrecomposition(&session);
+      SetCustomKeymapForSession(kSegmentKeymap, &session);
+      config::Config config = session.context().GetConfig();
+      config.set_use_live_conversion(live);
+      config.set_use_zenz_live_correction(false);
+      session.SetConfig(config);
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillRepeatedly(DoAll(SetArgPointee<1>(KatagaHasi()), Return(true)));
+      ExpectCommitsOfSegments(converter.get());
+
+      commands::Command command;
+      InsertCharacterChars("katagahasi", &session, &command);
+      command.Clear();
+      ASSERT_TRUE(session.Convert(&command));
+      EXPECT_PREEDIT("肩が箸", command);
+      ASSERT_TRUE(SendKey("Right", &session, &command));
+      ASSERT_TRUE(SendKey("Space", &session, &command));
+      ASSERT_TRUE(SendKey("Left", &session, &command));
+      EXPECT_PREEDIT("肩が橋", command);
+      auto& reverted = peer.zenz_rejection_reverted_().emplace();
+      reverted.value = "肩が橋";
+      reverted.changes = {{first_change, 0, 9}, {kHasiChange, 9, 15}};
+
+      EXPECT_CALL(*converter, FinishConversion(_, _))
+          .WillOnce([&](const ConversionRequest& request, Segments*) {
+            EXPECT_EQ(request.config().history_learning_level(),
+                      no_learning ? config::Config::READ_ONLY
+                                  : config::Config::DEFAULT_HISTORY);
+          });
+      ASSERT_TRUE(SetSendKeyCommand("Shift Down", &command));
+      command.mutable_input()->mutable_context()->set_is_private_input(
+          no_learning);
+      ASSERT_TRUE(session.SendKey(&command));
+      EXPECT_RESULT("肩が", command);
+      EXPECT_PREEDIT("橋", command);
+      EXPECT_EQ(command.output().private_input(), no_learning);
+      EXPECT_EQ(store.Contains(first_change), !no_learning);
+      ASSERT_TRUE(peer.zenz_rejection_reverted_().has_value());
+
+      // An explicit policy change applies to the next new edit, not the
+      // uncommitted text from the original one.
+      ASSERT_TRUE(SetSendKeyCommand("Enter", &command));
+      command.mutable_input()->mutable_context()->set_is_private_input(false);
+      ASSERT_TRUE(session.SendKey(&command));
+      EXPECT_RESULT("橋", command);
+      EXPECT_EQ(command.output().private_input(), no_learning);
+      EXPECT_EQ(store.Contains(kHasiChange), !no_learning);
+    }
+  }
+  store.Clear();
+}
+
 // Space showed Zenz's fix 肩が箸 of Mozc's 方が橋; the changes the user put
 // back to Mozc's words, segment by segment, are turned down.
 TEST_F(SessionTest, ZenzFixTurnedDownBySegment) {

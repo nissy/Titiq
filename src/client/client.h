@@ -108,6 +108,8 @@ class Client : public ClientInterface {
   Client();
   ~Client() override;
 
+  void NotifyInputOwnerChanged() override;
+
   // Initializes `request_` with the flag.
   // This function should be called before EnsureSession.
   void InitRequestForSvsJapanese(bool use_svs);
@@ -270,6 +272,13 @@ class Client : public ClientInterface {
   uint32_t server_process_id_;
   std::string server_product_version_;
   std::vector<commands::Input> history_inputs_;
+  // While the same input owner is using this Client, repeat its last
+  // explicit restriction on omitted contexts after IPC session loss.
+  bool host_private_input_ = false;
+  bool restore_host_privacy_ = false;
+  // Not a host declaration: the last result must not seed a history link
+  // when the same owner next reports its left context after reconnecting.
+  bool private_preceding_context_ = false;
   // The field or incognito setting may change before the commit arrives.
   bool history_private_ = false;
   // A commit may start a new composition on the same key. Keep its
