@@ -285,6 +285,28 @@ and the marked text together. Neither belongs to the new field.
 the candidate list and clears the previous writing direction. A partial
 commit keeps the direction for the next arrow key on the remaining text.
 
+### Inserting the rest of a combined commit on Mac
+
+[#174](https://github.com/nissy/Titiq/issues/174) applies in both live modes,
+whether a segmented conversion leaves a suffix or the same key starts a
+new edit. The first write owns the old mark or selection. The next mark
+owns only the verified, zero-length position after that write, not
+whatever the application happens to select next.
+
+| After the first insertion | Next action | [Mac regression tests](../src/mac/mozc_imk_input_controller_test.mm) |
+| --- | --- | --- |
+| The original field has no mark, a verified committed prefix and the expected UTF-16 caret | Mark the remainder at that exact insertion point. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit` |
+| The caret moves (even with no selection), the app selects a suffix, or protection prevents verification | Do not apply the remainder or its candidate list. If the original destination is known, keep only the unwritten preedit while the active field still owns it; navigation can bring the caret back. Do not read protected text or selection. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit`, `SplitCommitChecksTheCaretAfterReadingTheLastMark` |
+| The app reports the same prefix and caret but can still be showing the original longer text | Verify the expected length change as well. If the first write is unconfirmed, do not insert a second copy of the remainder. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit` |
+| An editing key arrives at the original verified caret | Restore only the unwritten mark before sending the key. With a connection, continue that conversion. If the old session cannot be reconstructed, the Mac can finish the now-verified remainder locally and try a new character once. Never submit the prefix again. | `SplitCommitRecoversOnlyTheUnwrittenPartBeforeTheNextKey`; [Client test](../src/session/client_reconnect_test.cc) `PrefixCommitIsNeverReplayedToReconstructItsRemainingMark` |
+| There is no verifiable origin, a new character starts an edit elsewhere, or another key arrives inside the first insertion | Retire the old server edit instead of disabling fresh input. Do not send the new key to the unfinished old edit. Let the application handle the key if it could still own a mark or the insertion is in flight. | `SplitCommitCannotDisableTheNextFreshKey`, `SplitCommitBlocksReentrantServerRequestsDuringFirstWrite` |
+
+An unwritten mark never belongs to a different input client or a newer
+edit. Changing fields or cancelling an unprovable continuation discards
+it. A write already offered to the application is not automatically
+offered again when its result is uncertain. Receiving a server result,
+displaying its remainder and learning that result are separate events.
+
 ### Reconnecting during input
 
 | Before disconnection | Recovery before handling the next key | Regression tests |

@@ -367,6 +367,8 @@ void Client::PushHistory(const commands::Input &input,
     if (keep) {
       undo_history_ = UndoHistory{output.result().undo_id(), std::move(previous)};
     }
+    // This is the server's remaining edit, not an acknowledgement that
+    // the application displayed it. The Mac checks its own destination.
     expected_preedit_ = output.preedit();
     if (!output.replay_key_after_commit() || !output.has_preedit() ||
         input.type() != commands::Input::SEND_KEY) {
