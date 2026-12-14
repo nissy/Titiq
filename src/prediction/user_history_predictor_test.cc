@@ -1465,6 +1465,84 @@ TEST_F(UserHistoryPredictorTest, UserHistoryPredictorRevertFreqTest) {
   freq_eq(0);
 }
 
+TEST_F(UserHistoryPredictorTest, LearningRevertIdsKeepAllBitsAndAreUsedOnce) {
+  auto* predictor = GetUserHistoryPredictorWithClearedHistory();
+  const auto& storage = UserHistoryPredictorTestPeer(*predictor).storage_();
+  constexpr uint64_t kOlder = 1;
+  constexpr uint64_t kNewer = (uint64_t{1} << 32) | kOlder;
+  const auto finish = [&](absl::string_view reading, absl::string_view value,
+                          uint64_t id) {
+    SegmentsProxy segments;
+    const ConversionRequest request =
+        SetUpInputForConversion(reading, &composer_, &segments);
+    segments.AddCandidate(0, value);
+    predictor->Finish(request, segments.MakeLearningResults(), id);
+  };
+  const auto frequency = [&](absl::string_view reading,
+                             absl::string_view value) {
+    const auto entry = storage.Lookup(reading, value);
+    return entry ? entry->suggestion_freq() : 0;
+  };
+  finish("とうきょう", "東京", kOlder);
+  finish("おおさか", "大阪", kNewer);
+  ASSERT_TRUE(predictor->HasLearningRevert(kOlder));
+  ASSERT_TRUE(predictor->HasLearningRevert(kNewer));
+  predictor->Revert(kOlder, /*revert_all=*/true);
+  EXPECT_FALSE(predictor->HasLearningRevert(kOlder));
+  EXPECT_EQ(frequency("とうきょう", "東京"), 0);
+  EXPECT_EQ(frequency("おおさか", "大阪"), 1);
+  finish("とうきょう", "東京", 3);
+  predictor->Revert(kOlder, /*revert_all=*/true);
+  EXPECT_EQ(frequency("とうきょう", "東京"), 1);
+  EXPECT_TRUE(predictor->HasLearningRevert(kNewer));
+}
+
+TEST_F(UserHistoryPredictorTest, RevertRestoresAWordThatWasAlsoTheLeftContext) {
+  constexpr absl::string_view kKey = "とうきょう";
+  constexpr absl::string_view kValue = "東京";
+  for (const bool revert_all : {false, true}) {
+    SCOPED_TRACE(revert_all);
+    auto* predictor = GetUserHistoryPredictorWithClearedHistory();
+    const auto& storage = UserHistoryPredictorTestPeer(*predictor).storage_();
+    SegmentsProxy seed;
+    const ConversionRequest first =
+        SetUpInputForConversion(kKey, &composer_, &seed);
+    seed.AddCandidate(0, kValue);
+    predictor->Finish(first, seed.MakeLearningResults(), 1);
+    const auto frequency = [&] {
+      const auto entry = storage.Lookup(kKey, kValue);
+      return entry ? entry->suggestion_freq() : 0;
+    };
+    const auto links_to_station = [&] {
+      const auto entry = storage.Lookup(kKey, kValue);
+      return entry && absl::c_linear_search(
+                          entry->next_entry_fps(),
+                          UserHistoryStorage::Fingerprint("えき", "駅"));
+    };
+    ASSERT_EQ(frequency(), 1);
+    ASSERT_FALSE(links_to_station());
+
+    // The new conversion is 駅 | 東京, entered after an earlier 東京. One
+    // commit both learns 東京 again and links the earlier 東京 to 駅.
+    SegmentsProxy phrase;
+    const ConversionRequest second = SetUpInputForConversionWithHistory(
+        "えきとうきょう", kKey, kValue, &composer_, &phrase);
+    phrase.AddCandidate(1, "駅東京");
+    phrase.PushBackInnerSegmentBoundary(
+        1, 0, absl::string_view("えき").size(), absl::string_view("駅").size(),
+        absl::string_view("えき").size(), absl::string_view("駅").size());
+    phrase.PushBackInnerSegmentBoundary(1, 0, kKey.size(), kValue.size(),
+                                        kKey.size(), kValue.size());
+    predictor->Finish(second, phrase.MakeLearningResults(), 2);
+    ASSERT_TRUE(predictor->HasLearningRevert(2));
+    ASSERT_EQ(frequency(), 2);
+    ASSERT_TRUE(links_to_station());
+    predictor->Revert(2, revert_all);
+    EXPECT_EQ(frequency(), 1);
+    EXPECT_FALSE(links_to_station());
+  }
+}
+
 TEST_F(UserHistoryPredictorTest, UndoAndNewChoiceSurviveAnOngoingSave) {
   auto* predictor = GetUserHistoryPredictorWithClearedHistory();
   auto& storage = UserHistoryPredictorTestPeer(*predictor).storage_();

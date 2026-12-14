@@ -86,7 +86,7 @@ class TestRewriter : public RewriterInterface {
     buffer_->append(name_ + ".Finish();");
   }
 
-  void Revert(const Segments& segments) override {
+  void Revert(const Segments& segments, bool revert_all) override {
     buffer_->append(name_ + ".Revert();");
   }
 

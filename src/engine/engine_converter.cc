@@ -1972,14 +1972,35 @@ void EngineConverter::CommitHead(size_t count,
   output::FillCursorOffsetResult(CalculateCursorOffset(composition), &result_);
 }
 
-void EngineConverter::Revert() { converter_->RevertConversion(&segments_); }
+uint64_t EngineConverter::TakeLearningUndoId() {
+  const uint64_t id = segments_.revert_id();
+  segments_.set_revert_id(0);
+  return id;
+}
+
+bool EngineConverter::HasSubmittedSegments() const {
+  for (const Segment& segment : segments_.history_segments()) {
+    if (segment.segment_type() == Segment::SUBMITTED) return true;
+  }
+  return false;
+}
+
+void EngineConverter::RevertLearning(uint64_t id, bool revert_all) {
+  if (id == 0) return;
+  Segments receipt;
+  receipt.set_revert_id(id);
+  converter_->RevertConversion(&receipt, revert_all);
+}
 
 std::string EngineConverter::GetHistoryValue() const {
   return segments_.history_value();
 }
 
-void EngineConverter::ConfirmLastCommitLearning() {
-  converter_->DiscardConversionRevertState(&segments_);
+void EngineConverter::ConfirmLearning(uint64_t id) {
+  if (id == 0) return;
+  Segments receipt;
+  receipt.set_revert_id(id);
+  converter_->DiscardConversionRevertState(&receipt);
 }
 
 bool EngineConverter::DeleteCandidateFromHistory(std::optional<int> id) {

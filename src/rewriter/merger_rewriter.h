@@ -155,9 +155,16 @@ class MergerRewriter : public RewriterInterface {
     }
   }
 
-  void Revert(const Segments& segments) override {
-    for (const std::unique_ptr<RewriterInterface>& rewriter : rewriters_) {
-      rewriter->Revert(segments);
+  bool HasLearningRevert(uint64_t revert_id) const override {
+    for (const auto& rewriter : rewriters_) {
+      if (rewriter->HasLearningRevert(revert_id)) return true;
+    }
+    return false;
+  }
+
+  void Revert(const Segments& segments, bool revert_all = false) override {
+    for (const auto& rewriter : rewriters_) {
+      rewriter->Revert(segments, revert_all);
     }
   }
 

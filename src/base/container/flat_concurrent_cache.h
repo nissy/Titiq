@@ -79,6 +79,12 @@ class FlatConcurrentCache {
     return false;
   }
 
+  bool Contains(const Key& key) const {
+    auto [hash, bucket] = GetBucket(key);
+    SpinLockHolder l(&bucket->mu);
+    return bucket->FindIndex(key, hash, equal_) != -1;
+  }
+
   // `value` accepts both references and movable objects.
   template <typename V>
   void Insert(const Key& key, V&& value) {

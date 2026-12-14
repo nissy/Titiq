@@ -4661,16 +4661,16 @@ TEST(EngineConverterResetTest, Reset) {
 TEST(EngineConverterRevertTest, Revert) {
   auto mock_converter = std::make_shared<MockConverter>();
   EngineConverter converter(mock_converter);
-  EXPECT_CALL(*mock_converter, RevertConversion(_));
-  converter.Revert();
+  EXPECT_CALL(*mock_converter, RevertConversion(_, _));
+  converter.RevertLearning(10, /*revert_all=*/false);
 }
 
 TEST(EngineConverterRevertTest, ConfirmLastCommitLearning) {
   auto mock_converter = std::make_shared<MockConverter>();
   EngineConverter converter(mock_converter);
   EXPECT_CALL(*mock_converter, DiscardConversionRevertState(_));
-  EXPECT_CALL(*mock_converter, RevertConversion(_)).Times(0);
-  converter.ConfirmLastCommitLearning();
+  EXPECT_CALL(*mock_converter, RevertConversion(_, _)).Times(0);
+  converter.ConfirmLearning(10);
 }
 
 TEST_F(EngineConverterTest, DeleteCandidateFromHistory) {
@@ -5132,8 +5132,8 @@ TEST_F(EngineConverterTest, ResetByClientRevision) {
   EXPECT_CALL(*mock_converter, ResetConversion(_));
   context.set_revision(kRevision);
   converter.OnStartComposition(context);
-  EXPECT_CALL(*mock_converter, RevertConversion(_));
-  converter.Revert();
+  EXPECT_CALL(*mock_converter, RevertConversion(_, _));
+  converter.RevertLearning(10, /*revert_all=*/false);
 
   // OnStartComposition with different context age causes Reset()
   EXPECT_CALL(*mock_converter, ResetConversion(_));
@@ -5178,8 +5178,8 @@ TEST_F(EngineConverterTest, ResetByPrecedingText) {
     }
     SetSegments(segments, &converter);
     converter.OnStartComposition(Context::default_instance());
-    EXPECT_CALL(*mock_converter, RevertConversion(_));
-    converter.Revert();
+    EXPECT_CALL(*mock_converter, RevertConversion(_, _));
+    converter.RevertLearning(10, /*revert_all=*/false);
   }
 
   // preceding_text == history_segments -> Reset should not be called.
@@ -5195,8 +5195,8 @@ TEST_F(EngineConverterTest, ResetByPrecedingText) {
     Context context;
     context.set_preceding_text(kChars_Aiueo);
     converter.OnStartComposition(context);
-    EXPECT_CALL(*mock_converter, RevertConversion(_));
-    converter.Revert();
+    EXPECT_CALL(*mock_converter, RevertConversion(_, _));
+    converter.RevertLearning(10, /*revert_all=*/false);
   }
 
   // preceding_text == "" && history_segments != "" -> Reset should be called.
@@ -5213,8 +5213,8 @@ TEST_F(EngineConverterTest, ResetByPrecedingText) {
     context.set_preceding_text("");
     EXPECT_CALL(*mock_converter, ResetConversion(_));
     converter.OnStartComposition(context);
-    EXPECT_CALL(*mock_converter, RevertConversion(_));
-    converter.Revert();
+    EXPECT_CALL(*mock_converter, RevertConversion(_, _));
+    converter.RevertLearning(10, /*revert_all=*/false);
   }
 
   // preceding_text != "" && preceding_text.EndsWith(history_segments).
@@ -5247,8 +5247,8 @@ TEST_F(EngineConverterTest, ResetByPrecedingText) {
     Context context;
     context.set_preceding_text(kChars_Aiueo);
     converter.OnStartComposition(context);
-    EXPECT_CALL(*mock_converter, RevertConversion(_));
-    converter.Revert();
+    EXPECT_CALL(*mock_converter, RevertConversion(_, _));
+    converter.RevertLearning(10, /*revert_all=*/false);
   }
 }
 

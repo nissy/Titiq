@@ -66,16 +66,17 @@ class Predictor : public PredictorInterface {
 
   // Hook(s) for all mutable operations.
   void Finish(const ConversionRequest& request,
-              absl::Span<const Result> results, uint32_t revert_id) override;
+              absl::Span<const Result> results, uint64_t revert_id) override;
 
   // Syncs user-modified context.
   void CommitContext(const ConversionRequest& request) const override;
 
   // Reverts the last Finish operation.
-  void Revert(uint32_t revert_id) override;
+  bool HasLearningRevert(uint64_t revert_id) const override;
+  void Revert(uint64_t revert_id, bool revert_all = false) override;
 
   // Discards only rollback metadata for a confirmed Finish operation.
-  void DiscardRevert(uint32_t revert_id) override;
+  void DiscardRevert(uint64_t revert_id) override;
 
   // Clears all history data of UserHistoryPredictor.
   bool ClearAllHistory() override;

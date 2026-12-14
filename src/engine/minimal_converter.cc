@@ -114,7 +114,7 @@ class MinimalConverter : public ConverterInterface {
 
   void ResetConversion(Segments* segments) const override {}
 
-  void RevertConversion(Segments* segments) const override {}
+  void RevertConversion(Segments* segments, bool revert_all) const override {}
 
   bool DeleteCandidateFromHistory(const Segments& segments,
                                   size_t segment_index,

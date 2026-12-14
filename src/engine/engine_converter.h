@@ -227,13 +227,13 @@ class EngineConverter : public EngineConverterInterface {
   void CommitHead(size_t count, const composer::Composer& composer,
                   size_t* consumed_key_size) override;
 
-  // Reverts the last "Commit" operation
-  void Revert() override;
+  uint64_t TakeLearningUndoId() override;
+  bool HasSubmittedSegments() const override;
+  void RevertLearning(uint64_t id, bool revert_all) override;
 
   std::string GetHistoryValue() const override;
 
-  // Keeps the learned result while freeing the previous commit's undo state.
-  void ConfirmLastCommitLearning() override;
+  void ConfirmLearning(uint64_t id) override;
 
   // Delete candidate from user input history.
   // Try to delete the current selected candidate if |id| is not specified.

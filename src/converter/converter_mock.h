@@ -76,7 +76,8 @@ class StrictMockConverter : public ConverterInterface {
               (const, override));
   MOCK_METHOD(void, CancelConversion, (Segments * segments), (const, override));
   MOCK_METHOD(void, ResetConversion, (Segments * segments), (const, override));
-  MOCK_METHOD(void, RevertConversion, (Segments * segments), (const, override));
+  MOCK_METHOD(void, RevertConversion, (Segments * segments, bool revert_all),
+              (const, override));
   MOCK_METHOD(void, DiscardConversionRevertState, (Segments * segments),
               (const, override));
   MOCK_METHOD(bool, DeleteCandidateFromHistory, (const Segments&, size_t, int),

@@ -107,8 +107,12 @@ class RewriterInterface {
     Finish(request, committed_segments);
   }
 
-  // Reverts the last Finish operation.
-  virtual void Revert(const Segments& segments) {}
+  // A receipt exists only when Finish saved rollback information.
+  virtual bool HasLearningRevert(uint64_t revert_id) const { return false; }
+
+  // Revert the specified Finish operation. With revert_all the document
+  // is not used to decide which parts to keep.
+  virtual void Revert(const Segments& segments, bool revert_all = false) {}
 
   // Discards only rollback metadata for a confirmed Finish operation.
   virtual void DiscardRevert(const Segments& segments) {}

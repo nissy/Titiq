@@ -125,7 +125,8 @@ class Converter final : public ConverterInterface {
 
   void CancelConversion(Segments* segments) const override;
   void ResetConversion(Segments* segments) const override;
-  void RevertConversion(Segments* segments) const override;
+  void RevertConversion(Segments* segments,
+                        bool revert_all = false) const override;
   void DiscardConversionRevertState(Segments* segments) const override;
 
   [[nodiscard]]
