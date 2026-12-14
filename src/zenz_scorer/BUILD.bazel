@@ -81,12 +81,36 @@ mozc_cc_binary(
 # Package-level release verification helper. Keep it in //zenz_scorer so it
 # consumes the same package-scoped Zenz wire/socket interfaces as the
 # production scorer without broadening //zenz target visibility.
+mozc_cc_library(
+    name = "package_probe",
+    srcs = ["package_probe.cc"],
+    hdrs = ["package_probe.h"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        "//zenz:token_info",
+        "//zenz:wire_protocol",
+    ],
+)
+
+mozc_cc_test(
+    name = "package_probe_test",
+    size = "small",
+    srcs = ["package_probe_test.cc"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":package_probe",
+        "//testing:gunit_main",
+        "//zenz:token_info",
+        "//zenz:wire_protocol",
+    ],
+)
+
 mozc_cc_binary(
     name = "zenz_runtime_package_probe",
     srcs = ["zenz_runtime_package_probe.cc"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
+        ":package_probe",
         "//zenz:unix_socket_path",
-        "//zenz:wire_protocol",
     ],
 )

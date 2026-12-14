@@ -8,37 +8,18 @@
 #include <string_view>
 #include <thread>
 
-#include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 #include "zenz/zenz_unix_socket_path.h"
-#include "zenz/zenz_wire_protocol.h"
+#include "zenz_scorer/package_probe.h"
 
 namespace {
 
-using ::mozc::zenz::kZenzWireKindRequest;
-using ::mozc::zenz::kZenzWireKindResponse;
-using ::mozc::zenz::kZenzWireMagic;
-using ::mozc::zenz::kZenzWireStatusOk;
-using ::mozc::zenz::kZenzWireVersion;
-using ::mozc::zenz::ZenzWireRequestHeader;
-using ::mozc::zenz::ZenzWireResponseHeader;
-
-constexpr uint32_t kGeneration = 0x5A4E5A31;
-// This verifies one real inference by the packaged scorer, not interactive
-// latency. Match the scorer's bounded maximum request deadline while keeping
-// generation minimal enough for slower hosted native runners.
-constexpr uint32_t kRequestTimeoutMsec = 30000;
-constexpr uint32_t kMaximumOutputChars = 4;
 // The package verifier must outlive the production scorer's bounded cold-start
 // readiness window so it can observe the socket after a near-deadline success.
 constexpr int kStartupTimeoutMsec = 240000;
-
-constexpr char kProbePrompt[] =
-    "\xEE\xB8\x82\xEE\xB8\x80\xE3\x83\x86\xE3\x82\xB9\xE3\x83\x88"
-    "\xEE\xB8\x81";
 
 class ScopedFd final {
  public:
@@ -57,46 +38,6 @@ class ScopedFd final {
  private:
   int fd_;
 };
-
-bool WriteAll(int fd, const void *data, size_t size) {
-  const auto *current = static_cast<const uint8_t *>(data);
-  size_t remaining = size;
-
-  while (remaining > 0) {
-    const ssize_t written = ::send(fd, current, remaining, 0);
-    if (written > 0) {
-      current += written;
-      remaining -= static_cast<size_t>(written);
-      continue;
-    }
-    if (written < 0 && errno == EINTR) {
-      continue;
-    }
-    return false;
-  }
-
-  return true;
-}
-
-bool ReadAll(int fd, void *data, size_t size) {
-  auto *current = static_cast<uint8_t *>(data);
-  size_t remaining = size;
-
-  while (remaining > 0) {
-    const ssize_t received = ::recv(fd, current, remaining, 0);
-    if (received > 0) {
-      current += received;
-      remaining -= static_cast<size_t>(received);
-      continue;
-    }
-    if (received < 0 && errno == EINTR) {
-      continue;
-    }
-    return false;
-  }
-
-  return true;
-}
 
 int ConnectOnce(const std::string &socket_path) {
   const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
@@ -165,8 +106,8 @@ int WaitForConnection(const std::string &socket_path) {
 
 bool SetIoTimeout(int fd) {
   timeval timeout = {};
-  timeout.tv_sec = kRequestTimeoutMsec / 1000;
-  timeout.tv_usec = (kRequestTimeoutMsec % 1000) * 1000;
+  timeout.tv_sec = mozc::zenz_scorer::kProbeTimeoutMsec / 1000;
+  timeout.tv_usec = (mozc::zenz_scorer::kProbeTimeoutMsec % 1000) * 1000;
 
   return ::setsockopt(
              fd,
@@ -241,66 +182,7 @@ int SendProbeRequest() {
     return 1;
   }
 
-  const std::string_view prompt(kProbePrompt, sizeof(kProbePrompt) - 1);
-
-  ZenzWireRequestHeader request = {};
-  request.magic = kZenzWireMagic;
-  request.version = kZenzWireVersion;
-  request.kind = kZenzWireKindRequest;
-  request.generation = kGeneration;
-  request.timeout_msec = kRequestTimeoutMsec;
-  request.max_output_chars = kMaximumOutputChars;
-  request.prompt_size = static_cast<uint32_t>(prompt.size());
-
-  if (!WriteAll(fd.get(), &request, sizeof(request)) ||
-      !WriteAll(fd.get(), prompt.data(), prompt.size())) {
-    std::cerr << "Failed to write Zenz request\n";
-    return 1;
-  }
-
-  ZenzWireResponseHeader response = {};
-
-  if (!ReadAll(fd.get(), &response, sizeof(response))) {
-    std::cerr << "Failed to read Zenz response header\n";
-    return 1;
-  }
-
-  if (response.magic != kZenzWireMagic ||
-      response.version != kZenzWireVersion ||
-      response.kind != kZenzWireKindResponse ||
-      response.generation != kGeneration) {
-    std::cerr << "Invalid Zenz response header\n";
-    return 1;
-  }
-
-  constexpr uint32_t kMaxPayloadBytes = 1024 * 1024;
-
-  if (response.value_size > kMaxPayloadBytes ||
-      response.debug_size > kMaxPayloadBytes) {
-    std::cerr << "Zenz response payload is unexpectedly large\n";
-    return 1;
-  }
-
-  std::string value(response.value_size, '\0');
-  std::string debug(response.debug_size, '\0');
-
-  if ((!value.empty() &&
-       !ReadAll(fd.get(), value.data(), value.size())) ||
-      (!debug.empty() &&
-       !ReadAll(fd.get(), debug.data(), debug.size()))) {
-    std::cerr << "Failed to read Zenz response payload\n";
-    return 1;
-  }
-
-  std::cout << "Response status = " << response.status << '\n';
-  std::cout << "Response value bytes = " << value.size() << '\n';
-
-  if (!debug.empty()) {
-    std::cout << "Response debug = " << debug << '\n';
-  }
-
-  if (response.status != kZenzWireStatusOk) {
-    std::cerr << "Packaged scorer returned non-OK status\n";
+  if (!mozc::zenz_scorer::VerifyPackagedScorer(fd.get())) {
     return 1;
   }
 
