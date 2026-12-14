@@ -253,6 +253,43 @@ TEST_P(ClientReconnectTest, TypingAfterChoiceKeepsOnlyTheEditableText) {
   EXPECT_EQ(Frequency("きょうは", "きょうは"), 1);
 }
 
+TEST_P(ClientReconnectTest, PrefixCommitIsNeverReplayedToReconstructItsRemainingMark) {
+  for (char letter : std::string("konohashi")) Key(std::string(1, letter));
+  Key("Space");
+  if (out_.preedit().segment_size() == 1) Key("Shift Left");
+  ASSERT_GT(out_.preedit().segment_size(), 1);
+  const std::string prefix = out_.preedit().segment(0).value();
+  const std::string prefix_reading = out_.preedit().segment(0).key();
+  Key("VirtualEnter");
+  ASSERT_EQ(committed_, prefix);
+  ASSERT_FALSE(Marked().empty());
+  ASSERT_FALSE(out_.replay_key_after_commit());
+  const int frequency = Frequency(prefix_reading, prefix);
+
+  if (GetParam().reconnect) {
+    ASSERT_TRUE(session::testing::DeleteSession(&server_->handler, out_.id()));
+    commands::KeyEvent next;
+    ASSERT_TRUE(KeyParser::ParseKey("i", &next));
+    next.set_mode(commands::HIRAGANA);
+    ASSERT_FALSE(client_->SendKey(next, &out_));
+    EXPECT_EQ(out_.error_code(), Output::RESTORE_FAILED);
+    EXPECT_FALSE(out_.has_result() || out_.has_preedit());
+    EXPECT_EQ(server_->commits, 1);
+    // On restore failure the Mac can finish its verified remaining mark
+    // locally. The successful next server input then starts from nothing.
+    Key("i");
+    EXPECT_EQ(Marked(), "い");
+    EXPECT_EQ(Frequency(prefix_reading, prefix), frequency);
+  } else {
+    Key("i");
+    ASSERT_FALSE(Marked().empty());
+    EXPECT_TRUE(committed_.starts_with(prefix));
+    // The live-off key can finish the already submitted conversion and
+    // complete its normal learning; reconstruction itself never can.
+    EXPECT_EQ(Frequency(prefix_reading, prefix), frequency + (out_.has_result() ? 1 : 0));
+  }
+}
+
 TEST_P(ClientReconnectTest, ChangingFieldsDiscardsThePreviousEditBeforeReplay) {
   ChooseHiragana();
   if (GetParam().reconnect) {

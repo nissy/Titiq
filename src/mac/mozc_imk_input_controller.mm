@@ -95,7 +95,7 @@ using SetOfString = std::set<std::string, std::less<>>;
                       candidates:(const Output *)output
                     originalKeys:(NSString *)keys;
 - (void)resetWritingDirection;
-- (void)suspendRenderer;
+- (void)suspendRendererDiscardingUnwritten:(BOOL)discard;
 - (void)cancelCandidateUpdate;
 - (void)prepareCandidates:(const Output *)output;
 - (void)scheduleCandidateUpdate;
@@ -251,6 +251,15 @@ std::optional<NSRange> QueryClientRange(id<IMKTextInput> client, bool marked) {
 
 NSRange ReadClientRange(id<IMKTextInput> client, bool marked = false) {
   return QueryClientRange(client, marked).value_or(kImplicitReplacement);
+}
+
+std::optional<NSUInteger> QueryClientLength(id<IMKTextInput> client) {
+  @try {
+    const NSUInteger length = [client length];
+    if (length < NSNotFound) return length;
+  } @catch (NSException *) {
+  }
+  return std::nullopt;
 }
 
 NSString *ReadClientText(id<IMKTextInput> client, NSRange range) {
@@ -411,6 +420,26 @@ struct ClientText {
     }
     return parts;
   }
+};
+
+// The only place the rest of a combined commit and preedit may be written.
+// A matching prefix alone is not proof if the old mark also began with it.
+struct PostCommitTarget {
+  ClientText prefix;
+  std::optional<NSUInteger> documentLength;
+};
+
+struct SplitInsertion {
+  uint64_t edit;
+  std::optional<PostCommitTarget> target;
+};
+
+// Server state may contain this preedit before the application does. Do not
+// treat it as a marked range, reuse its candidate list or replay its commit.
+struct UnwrittenPreedit {
+  std::optional<PostCommitTarget> target;
+  Output remaining;
+  NSString *keys;
 };
 
 // A reply belongs only to the edit that sent it, including after a reconnect.
@@ -795,6 +824,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // suspension still invalidates the caller's presentation and context.
   std::optional<uint64_t> checkingMark_;
   std::vector<InterruptedMark> interruptedMarks_;
+  std::optional<UnwrittenPreedit> unwrittenPreedit_;
   // IMK can reenter during an Undo. A new edit supersedes the response,
   // whereas a focus change alone still requires discarding the server's
   // restored composition if it can no longer be displayed.
@@ -802,6 +832,9 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // A synchronous request to commit the very edit insertText is already
   // accepting is redundant. A different edit must remain independently usable.
   std::optional<uint64_t> insertingEdit_;
+  // A combined reply owns the old server edit even while the Mac is still
+  // querying its first write, before insertText can be called.
+  std::optional<uint64_t> splittingEdit_;
 }
 #pragma mark accessors for testing
 @synthesize keyCodeMap = keyCodeMap_;
@@ -930,7 +963,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   const bool changed = inputClient_ != sender;
   if (!changed && previous == self && checkingMark_ == editRevision_) return;
   if (previous != self || changed) {
-    [previous suspendRenderer];
+    // A reused controller resets the old session below instead.
+    [previous suspendRendererDiscardingUnwritten:previous != self];
     if (gRendererReceiver.currentController) return;  // A newer activation won.
   }
   if (changed) {
@@ -939,6 +973,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     clientPolicyPending_ = true;
     mode_ = modeAfterComposition_.value_or(mode_);
     modeAfterComposition_.reset();
+    unwrittenPreedit_.reset();
     [self detachCompositionFrom:inputClient_ start:compositionStart_.value_or(NSNotFound)];
     ++editRevision_;
     pendingTap_.reset();
@@ -1002,7 +1037,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   }
 }
 
-- (void)suspendRenderer {
+- (void)suspendRendererDiscardingUnwritten:(BOOL)discard {
+  const uint64_t edit = editRevision_;
   [self requireCompositionAnchor];
   [self advanceContextRevision];
   [self cancelCandidateUpdate];
@@ -1025,11 +1061,18 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     hide.set_visible(false);
     mozcRenderer_->ExecCommand(hide);
   }
+  if (discard && edit == editRevision_ && !gRendererReceiver.currentController) {
+    if (splittingEdit_ == edit) {
+      [self abandonInFlightSplit:inputClient_];
+    } else if (unwrittenPreedit_) {
+      [self discardUnwrittenPreedit];
+    }
+  }
 }
 
 - (void)deactivateServer:(id)sender {
   if (inputClient_ != sender) return;
-  if (gRendererReceiver.currentController == self) [self suspendRenderer];
+  if (gRendererReceiver.currentController == self) [self suspendRendererDiscardingUnwritten:YES];
   DLOG(INFO) << kProductNameInEnglish << " client (" << self << "): deactivated";
   DLOG(INFO) << "sender bundleID: " << clientBundle_;
   if (!imkClientForTest_) [super deactivateServer:sender];
@@ -1229,6 +1272,13 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   return gRendererReceiver.currentController == self && [self isInputClient:sender];
 }
 
+// insertText may call back before its result and the next mark have been
+// resolved. Reentrant actions in that edit must not use its server state.
+- (BOOL)canDispatchEditingRequest:(id)sender {
+  return [self isActiveInput:sender] && insertingEdit_ != editRevision_ &&
+         splittingEdit_ != editRevision_;
+}
+
 - (BOOL)sameEdit:(const ActiveEdit &)edit client:(id)sender {
   return edit.edit == editRevision_ && edit.revision == contextRevision_ && [self isInputClient:sender];
 }
@@ -1264,7 +1314,14 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 
 - (BOOL)switchMode:(CompositionMode)new_mode client:(id)sender {
-  if (![self isInputClient:sender]) return NO;
+  if (![self canDispatchEditingRequest:sender]) return NO;
+  if (unwrittenPreedit_ && checkingMark_ == editRevision_) return NO;
+  if (unwrittenPreedit_ && ![self writeUnwrittenPreedit:sender candidates:nullptr]) {
+    if (!unwrittenPreedit_ || ![self canDispatchEditingRequest:sender]) return NO;
+    const ActiveEdit edit = [self activeEdit];
+    [self discardUnwrittenPreedit];
+    if (![self ownsActiveEdit:edit client:sender]) return NO;
+  }
   if ([self hasInterruptedMark:sender] && ![self finishInterruptedMark:sender]) return NO;
   if (mode_ == new_mode) return YES;
 
@@ -1323,6 +1380,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 
 - (void)beginClientEdit {
   if (!interruptedMarks_.empty()) [self discardInterruptedMark:[self client]];
+  unwrittenPreedit_.reset();
   ++editRevision_;
   undoTarget_.reset();
 }
@@ -1342,11 +1400,25 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 
 - (BOOL)commitResult:(const Output &)output client:(id)sender replacing:(NSRange)replacement {
+  return [self commitResult:output client:sender replacing:replacement split:nullptr];
+}
+
+- (BOOL)commitResult:(const Output &)output
+              client:(id)sender
+           replacing:(NSRange)replacement
+               split:(std::optional<SplitInsertion> *)split {
   const auto &result = output.result();
   NSString *text = [[NSString alloc] initWithBytes:result.value().data()
                                           length:result.value().size()
                                         encoding:NSUTF8StringEncoding];
-  return [self insertString:text output:&output client:sender replacing:replacement];
+  return [self insertString:text output:&output client:sender replacing:replacement split:split];
+}
+
+- (BOOL)insertString:(NSString *)text
+              output:(const Output *)output
+              client:(id)sender
+           replacing:(NSRange)replacement {
+  return [self insertString:text output:output client:sender replacing:replacement split:nullptr];
 }
 
 // IMK can reenter while reading a range or inserting text. Return NO if the
@@ -1354,9 +1426,11 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 - (BOOL)insertString:(NSString *)text
               output:(const Output *)output
               client:(id)sender
-           replacing:(NSRange)replacement {
+           replacing:(NSRange)replacement
+               split:(std::optional<SplitInsertion> *)split {
   [self beginClientEdit];
   const uint64_t edit = editRevision_;
+  if (split) splittingEdit_ = edit;
   const int32_t context = contextRevision_;
   const auto current = [&] {
     return edit == editRevision_ && context == contextRevision_;
@@ -1366,7 +1440,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   const auto *result = output && output->result().has_undo_id() ? &output->result() : nullptr;
   NSRange insertion = NSMakeRange(NSNotFound, 0);
   bool verifyCommit = false;
-  if (result && text.length != 0 && [self canCheckDocumentInClient:sender]) {
+  if ((result || split) && text.length != 0 && [self canCheckDocumentInClient:sender]) {
     const bool marked = replacement.location == NSNotFound && composedString_.length;
     const auto range = replacement.location != NSNotFound
                            ? std::optional(replacement)
@@ -1390,6 +1464,35 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   if (!current()) {
     return NO;
   }
+  std::optional<PostCommitTarget> followup;
+  if (split && text.length && insertion.location < NSNotFound &&
+      text.length < NSNotFound - insertion.location &&
+      [self canCheckDocumentInClient:sender] && CanSurroundingText(clientBundle_)) {
+    const auto &reply = output->result();
+    const int64_t chars = mozc::Util::CharsLen(reply.value());
+    const int64_t offset = chars + reply.cursor_offset();
+    if (chars <= UINT32_MAX && offset >= 0 && offset <= chars) {
+      const NSRange prefix = NSMakeRange(insertion.location, text.length);
+      const NSRange caret = NSMakeRange(prefix.location +
+          CodePointOffsetToUtf16Offset(text, static_cast<uint32_t>(offset)), 0);
+      const bool couldAlreadyReadPrefix = !composedString_.length ||
+          [composedString_.string hasPrefix:text];
+      std::optional<NSUInteger> length;
+      if (couldAlreadyReadPrefix && insertion.length != text.length) {
+        const auto previousLength = QueryClientLength(sender);
+        if (previousLength && insertion.length <= *previousLength &&
+            insertion.location <= *previousLength - insertion.length &&
+            text.length < NSNotFound - (*previousLength - insertion.length)) {
+          length = *previousLength - insertion.length + text.length;
+        }
+      }
+      if (!current()) return NO;
+      if ([self canCheckDocumentInClient:sender] &&
+          (!couldAlreadyReadPrefix || insertion.length == text.length || length)) {
+        followup = PostCommitTarget{{text, prefix, caret}, length};
+      }
+    }
+  }
   // insertText consumes the old mark. Retire it before the call so a
   // nested commit cannot submit it twice or carry it to another field.
   // Direct insertions have no follow-up presentation. A normal response
@@ -1409,6 +1512,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   } @finally {
     insertingEdit_ = previous;
   }
+  if (split) *split = SplitInsertion{edit, std::move(followup)};
   if (!current()) {
     if (presentation == candidateRevision_) [self clearCandidates];
     return NO;
@@ -1494,8 +1598,16 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   mozcClient_->SendCommand(reset, &ignored);
 }
 
+- (void)discardUnwrittenPreedit {
+  unwrittenPreedit_.reset();
+  undoTarget_.reset();
+  [self resetWritingDirection];
+  [self resetConversionContext];
+}
+
 - (void)invokeReconvert:(const SessionCommand *)command client:(id)sender {
-  if (!CanSelectedRange(clientBundle_) || composedString_.length ||
+  if (![self canDispatchEditingRequest:sender] || !CanSelectedRange(clientBundle_) ||
+      unwrittenPreedit_ || composedString_.length ||
       [self hasInterruptedMark:sender]) return;
   const ActiveEdit edit = [self activeEdit];
   const auto current = [&] { return [self ownsActiveEdit:edit client:sender]; };
@@ -1580,6 +1692,20 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   const uint64_t revision = candidateRevision_;
   [self resetConversionContext];
   if (revision == candidateRevision_ && rendererCommand_.visible()) [self clearCandidates];
+}
+
+- (void)abandonInFlightSplit:(id)sender {
+  if (splittingEdit_ != editRevision_) return;
+  const bool inserting = insertingEdit_ == editRevision_;
+  [self beginClientEdit];
+  splittingEdit_ = editRevision_;
+  if (inserting) insertingEdit_ = editRevision_;
+  if (composedString_.length) {
+    [self requireCompositionAnchor];
+    [self abandonComposition:sender];
+  } else {
+    [self discardUnwrittenPreedit];
+  }
 }
 
 - (void)interruptRecovery:(id)sender edit:(const ActiveEdit &)edit {
@@ -1751,7 +1877,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 - (void)sendEditingCommand:(const SessionCommand &)command
                    context:(const mozc::commands::Context &)context
                     client:(id)sender {
-  if (![self isActiveInput:sender]) return;
+  if (![self canDispatchEditingRequest:sender] || unwrittenPreedit_) return;
   if ([self hasInterruptedMark:sender]) {
     [self finishInterruptedMark:sender];
     return;
@@ -1790,7 +1916,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 
 - (BOOL)canReplaceLastCommit:(id)sender {
   const auto target = undoTarget_;
-  return target && [self canCheckDocumentInClient:sender] &&
+  return target && !unwrittenPreedit_ && [self canDispatchEditingRequest:sender] &&
+         [self canCheckDocumentInClient:sender] &&
          [self client:sender stillMatches:target->committed] &&
          undoTarget_ && target->undo_id == undoTarget_->undo_id;
 }
@@ -1906,24 +2033,136 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 
 // Text insertion and marked-text updates can both call back into the IME.
 // Only the edit that survives both operations may finish the response.
+- (BOOL)writeUnwrittenPreedit:(id)sender candidates:(const Output *)output {
+  if (!unwrittenPreedit_ || !unwrittenPreedit_->target ||
+      checkingMark_ == editRevision_) return NO;
+  const auto previous = std::exchange(splittingEdit_, editRevision_);
+  @try {
+    return [self verifyAndWriteUnwrittenPreedit:sender candidates:output];
+  } @finally {
+    splittingEdit_ = previous;
+  }
+}
+
+- (BOOL)verifyAndWriteUnwrittenPreedit:(id)sender candidates:(const Output *)output {
+  const ActiveEdit before = [self activeEdit];
+  const auto target = *unwrittenPreedit_->target;
+  const auto readable = [&] {
+    return [self ownsActiveEdit:before client:sender] &&
+           [self canCheckDocumentInClient:sender] && CanSurroundingText(clientBundle_);
+  };
+  if (!readable()) return NO;
+
+  const auto expected = [&] {
+    if (target.documentLength &&
+        (QueryClientLength(sender) != target.documentLength || !readable())) return false;
+    const auto mark = QueryClientRange(sender, true);
+    return readable() && mark && mark->length == 0;
+  };
+  const auto previous = std::exchange(checkingMark_, editRevision_);
+  // The final range/length queries can themselves move the caret. End on
+  // a fresh selection check, including for apps that ignore explicit ranges.
+  const bool matches = expected() && [self client:sender stillMatches:target.prefix] &&
+                       readable() && expected() &&
+                       NSEqualRanges(ReadClientRange(sender), target.prefix.selection) &&
+                       readable();
+  checkingMark_ = previous;
+  if (!matches || !unwrittenPreedit_) return NO;
+
+  auto rest = std::move(*unwrittenPreedit_);
+  // A write without a confirmed result must not be offered a second time.
+  unwrittenPreedit_.reset();
+  const uint64_t revision = candidateRevision_;
+  const uint64_t edit = [self updateComposedString:&rest.remaining.preedit()
+                                    liveConversion:rest.remaining.live_conversion()
+                                        replacing:target.prefix.selection candidates:output
+                                     originalKeys:rest.keys duringSplit:YES];
+  if (![self isActiveInput:sender] || edit != editRevision_ ||
+      before.revision != contextRevision_ || revision != candidateRevision_) return NO;
+  [self requireCompositionAnchor];
+  // Verify that the new mark really appeared, not just that setMarkedText
+  // returned. Keep the interruption guard if the app changed course.
+  if (!anchoredMark_ || ![self verifyAnchoredMark:sender afterDispatch:YES]) return NO;
+  anchoredMark_.reset();
+  if (!output) [self updatePresentation:&rest.remaining client:sender];
+  return [self isActiveInput:sender] && edit == editRevision_ &&
+         before.revision == contextRevision_;
+}
+
 - (BOOL)applyEdit:(const Output &)output
            client:(id)sender
         replacing:(NSRange)replacement
      originalKeys:(NSString *)keys {
-  if (![self isInputClient:sender]) return NO;
+  if (![self isInputClient:sender] || unwrittenPreedit_) return NO;
+  const bool split =
+      output.has_result() && !output.result().value().empty() && HasPreeditText(output.preedit());
+  const auto previous = splittingEdit_;
+  if (split) splittingEdit_ = editRevision_;
+  @try {
+    return [self applyEdit:output client:sender replacing:replacement originalKeys:keys split:split];
+  } @finally {
+    splittingEdit_ = previous;
+  }
+}
+
+- (BOOL)applyEdit:(const Output &)output
+           client:(id)sender
+        replacing:(NSRange)replacement
+     originalKeys:(NSString *)keys
+            split:(BOOL)split {
   if (replacement.location == NSNotFound) {
     const auto range = [self continuingReplacement:sender];
-    if (!range) return NO;
+    if (!range) {
+      if (split && composedString_.length && [self isInputClient:sender]) {
+        [self abandonInFlightSplit:sender];
+      }
+      return NO;
+    }
     replacement = *range;
   }
   [self cancelCandidateUpdate];
   rendererCommand_.clear_output();
   const uint64_t revision = candidateRevision_;
 
-  // A result and the next preedit can share one response. Only the first
-  // insertion replaces the old selection; the rest belongs at the new caret.
+  // A result and the next preedit can share one response. The result
+  // consumes the original target; the remaining mark owns no selection.
   if (output.has_result() &&
       (replacement.location == NSNotFound || !output.result().value().empty())) {
+    if (split) {
+      std::optional<SplitInsertion> insertion;
+      const bool current = [self commitResult:output client:sender replacing:replacement
+                                         split:&insertion];
+      if (!insertion || insertion->edit != editRevision_ || ![self isActiveInput:sender]) {
+        if (!insertion && composedString_.length && [self isInputClient:sender]) {
+          [self abandonInFlightSplit:sender];
+        }
+        return NO;
+      }
+      if (!insertion->target) {
+        // No origin can be proved. Keep no text to retry. The next action
+        // retires the old state and checks for an app-owned mark first.
+        unwrittenPreedit_ = UnwrittenPreedit{};
+        [self resetWritingDirection];
+        return NO;
+      }
+      Output remaining;
+      *remaining.mutable_preedit() = output.preedit();
+      remaining.set_live_conversion(output.live_conversion());
+      if (output.has_mode()) {
+        remaining.set_mode(output.mode());
+        if (output.status().has_comeback_mode()) {
+          remaining.mutable_status()->set_comeback_mode(output.status().comeback_mode());
+        }
+      }
+      // Only a fresh composition has original keys known to exclude the
+      // committed prefix. Do not make older keys restorable from this mark.
+      unwrittenPreedit_ = UnwrittenPreedit{std::move(insertion->target), std::move(remaining),
+                                          output.replay_key_after_commit() ? keys : @""};
+      if (current && revision == candidateRevision_ &&
+          [self writeUnwrittenPreedit:sender candidates:&output]) return YES;
+      if (unwrittenPreedit_) [self resetWritingDirection];
+      return NO;
+    }
     if (![self commitResult:output client:sender replacing:replacement]) return NO;
     replacement = kImplicitReplacement;
   }
@@ -2106,6 +2345,16 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
                        replacing:(NSRange)replacement
                       candidates:(const Output *)output
                     originalKeys:(NSString *)keys {
+  return [self updateComposedString:preedit liveConversion:live_conversion replacing:replacement
+                         candidates:output originalKeys:keys duringSplit:NO];
+}
+
+- (uint64_t)updateComposedString:(const Preedit *)preedit
+                  liveConversion:(bool)live_conversion
+                       replacing:(NSRange)replacement
+                      candidates:(const Output *)output
+                    originalKeys:(NSString *)keys
+                     duringSplit:(BOOL)split {
   NSUInteger start = replacement.location;
   if (start == NSNotFound && compositionStart_) {
     start = *compositionStart_;
@@ -2176,6 +2425,9 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     originalString_ = keys;
     compositionStart_ = start;
     [self beginClientEdit];
+    // Publishing a new local generation does not yet mean the native app
+    // accepted its mark. Transfer the split guard across that write, too.
+    if (split) splittingEdit_ = editRevision_;
   }
   // The client may reenter during setMarkedText. Return the edit we sent.
   const uint64_t edit = editRevision_;
@@ -2210,7 +2462,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 
 - (void)commitComposition:(id)sender {
-  if (![self isInputClient:sender] || insertingEdit_ == editRevision_) return;
+  if (![self isInputClient:sender] || unwrittenPreedit_ ||
+      insertingEdit_ == editRevision_ || splittingEdit_ == editRevision_) return;
   // The application ends the input here when the user clicks elsewhere or the
   // focus moves: the cursor may leave what Titiq committed.
   [self advanceContextRevision];
@@ -2694,6 +2947,18 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   if ([event type] != NSEventTypeKeyDown && [event type] != NSEventTypeFlagsChanged) {
     return NO;
   }
+  if (![self canDispatchEditingRequest:sender]) {
+    if ([event type] == NSEventTypeKeyDown && splittingEdit_ == editRevision_) {
+      [self abandonInFlightSplit:sender];
+    } else if (insertingEdit_ == editRevision_ && [event type] == NSEventTypeKeyDown) {
+      // The application is about to handle a newer key. Even if that edit
+      // preserves the document length, the in-flight split no longer owns it.
+      [self beginClientEdit];
+      insertingEdit_ = editRevision_;
+      [self resetConversionContext];
+    }
+    return NO;
+  }
 
   // An Eisu press depends on whether a mark is still active. A standalone
   // modifier generates a key only on release. Resolve the previous mark
@@ -2705,8 +2970,38 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   const bool typing =
       mapped && keyEvent.has_key_code() && !keyEvent.has_special_key() &&
       !([event modifierFlags] & (NSEventModifierFlagControl | NSEventModifierFlagCommand));
-  std::optional<TypingTarget> newTarget;
   bool protectedKey = false;
+  if (unwrittenPreedit_ && (modeKey || mapped || [event type] == NSEventTypeKeyDown)) {
+    if (checkingMark_ == editRevision_) return YES;
+    const ActiveEdit before = [self activeEdit];
+    protectedKey = before.secure;
+    if ((!modeKey && !mapped) || ![self writeUnwrittenPreedit:sender candidates:nullptr]) {
+      if (![self isActiveInput:sender] || ![self sameEdit:before client:sender]) return YES;
+      const bool cancel = mapped && keyEvent.special_key() == KeyEvent::ESCAPE;
+      const auto key = keyEvent.special_key();
+      const bool navigating = mapped &&
+          (key == KeyEvent::LEFT || key == KeyEvent::RIGHT ||
+           key == KeyEvent::UP || key == KeyEvent::DOWN ||
+           key == KeyEvent::PAGE_UP || key == KeyEvent::PAGE_DOWN ||
+           key == KeyEvent::HOME || key == KeyEvent::END);
+      if (unwrittenPreedit_ && unwrittenPreedit_->target && navigating) return NO;
+      // A native action can edit the document even without changing its
+      // length. Only simple navigation keeps a provable reservation.
+      protectedKey = protectedKey || [self isSecureEventInputEnabledForContext];
+      [self discardUnwrittenPreedit];
+      if (cancel || ![self isActiveInput:sender] || ![self sameEdit:before client:sender]) return YES;
+      if (!typing && !modeKey) return NO;
+      if (typing) {
+        // The application owns the current action if it might still have
+        // its own mark. If it reports no mark, this can be a fresh IME key.
+        const auto mark = QueryClientRange(sender, true);
+        if (![self isActiveInput:sender] || ![self sameEdit:before client:sender]) return YES;
+        protectedKey = protectedKey || [self isSecureEventInputEnabledForContext];
+        if (!mark || mark->length) return NO;
+      }
+    }
+  }
+  std::optional<TypingTarget> newTarget;
   // Resolve an ended mark before routing the key. An unreadable mark
   // does not mean the application has ended it. A protected field may
   // only resolve a remaining mark through the protected recovery path.
@@ -2714,7 +3009,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   if ((modeKey || mapped) && composedString_.length) {
     const bool anchored = anchoredMark_.has_value();
     const ActiveEdit before = [self activeEdit];
-    protectedKey = before.secure;
+    protectedKey = protectedKey || before.secure;
     verified = modeKey ? [self verifyContinuingComposition:sender afterDispatch:NO]
                        : [self prepareEditingRequest:sender checkForEndedMark:YES];
     if (![self isActiveInput:sender] || ![self sameEdit:before client:sender] ||
@@ -2904,11 +3199,11 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 
 - (void)outputResult:(const mozc::commands::Output &)output {
-  if (!output.has_result() || [self hasInterruptedMark:[self client]]) {
+  if (!output.has_result() || unwrittenPreedit_ || [self hasInterruptedMark:[self client]]) {
     return;
   }
   id client = [self client];
-  if (![self isInputClient:client]) return;
+  if (![self canDispatchEditingRequest:client]) return;
   const auto replacement = [self continuingReplacement:client];
   if (!replacement) return;
   [self commitResult:output client:client replacing:*replacement];
