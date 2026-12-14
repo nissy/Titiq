@@ -192,6 +192,24 @@ the spelling stayed the same. If the client lacks explicit replacement
 support or cannot confirm that the mark ended, leave the key to the
 application. See `ProtectedReturnCannotReplaceAnUnverifiableMark`.
 
+### Continuing an edit in the same Mac field
+
+The same input client can end its marked text without handing the old
+composition back to Titiq. [#173](https://github.com/nissy/Titiq/issues/173)
+uses the same ownership check as a return to an earlier field. These checks
+apply with live conversion on or off.
+
+| State and operation | Behaviour | [Regression tests](../src/mac/mozc_imk_input_controller_test.mm) |
+| --- | --- | --- |
+| A click leaves the original mark, text and selection within it | Keep the existing conversion. Check the original span before sending a key or command and again before applying it. An end-caret report can still identify the same mark. | `SameFieldCommitChecksTheMarkAgainAfterTheReply` |
+| The mark ends, with or without a click notification | Do not send the old composition or reapply it to the new selection. Drop the old candidates. A normal character starts a new edit at most once. An Enter at the new selection belongs to the app if the reset IME does not use it. | `SameFieldEndedMarkDoesNotReplaceCurrentSelection` |
+| The host ends the mark while handling a request or measuring candidate position | Check again before writing or redrawing. Do not revive the mark or resend the reply. This cannot undo a server action that already completed. | `SameFieldCommitChecksTheMarkAgainAfterTheReply`, `SameFieldEndedMarkDoesNotRedrawCandidates` |
+| Input protection starts | Do not read the selection or surrounding text to verify an interrupted mark. An ordinary protected key can still use its own unbroken composition. | `SameFieldEndedMarkDoesNotReplaceCurrentSelection`, `KeyContextKeepsTheReplyWhenProtectionChangesDuringSend` |
+
+An uninterrupted request does not add selection or body reads. The check
+can use the marked range alone: a reported zero-length mark (including one
+at the caret) is different from a client that cannot supply its range.
+
 ### Candidate windows when switching input fields on Mac
 
 The input session that receives candidate clicks also owns the candidate,

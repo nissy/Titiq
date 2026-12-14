@@ -108,6 +108,19 @@ flowchart TD
 （[`RejectedPrefixStopsTheCommandSequence`](../src/session/session_test.cc)）。
 結果を受け取ったアプリが本文に反映できたか、遅い補正をいつ失効させるか、すでに成立した学習の取消は、ここでは扱わない。
 
+### 同じ入力先で下線が終了した場合
+
+[#173](https://github.com/nissy/Titiq/issues/173) の境界は、入力欄が同じかではなく、元の未確定編集が続いているか。
+[Macコントローラ](../src/mac/mozc_imk_input_controller.mm) はクリック後の編集を、欄を離れたときと同じ
+`AnchoredMark` で扱う。送信と描画の両方で元の範囲を確認し、確認が取れない古い編集は変換と候補を分離する。
+照会中に新しい編集が入れば、古い返信で書き込まず、新しい編集も消さない。
+
+中断のない入力は本文・選択の照会を増やさない。キーや編集要求の送信、候補描画、
+応答による書き込みの前は、ホストが明示した下線終了（長さゼロ）を検出する。
+保護中は下線範囲のみ照会し、元の本文を読み戻さない。
+[両設定の動作表と検査](titiq_input.md#continuing-an-edit-in-the-same-mac-field)を参照。
+次の新しい入力の置換先と未反映分の復旧は [#174](https://github.com/nissy/Titiq/issues/174)。
+
 ### 同じ表記の学習方針だけを変える
 
 | 判断 | 使う事実 | 混同を防ぐ対照 |
