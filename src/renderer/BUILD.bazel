@@ -408,6 +408,7 @@ mozc_cc_library(
     deps = [
         "//protocol:candidate_window_cc_proto",
         "//protocol:commands_cc_proto",
+        "//protocol:passive_suggestion",
     ],
 )
 

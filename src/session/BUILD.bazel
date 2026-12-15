@@ -255,6 +255,7 @@ mozc_cc_library(
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "//protocol:input_privacy",
+        "//protocol:passive_suggestion",
         "//request:conversion_request",
         "//transliteration",
         "//zenz:token_info",

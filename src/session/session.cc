@@ -69,6 +69,7 @@
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "protocol/input_privacy.h"
+#include "protocol/passive_suggestion.h"
 #include "request/conversion_request.h"
 #include "session/ime_context.h"
 #include "session/key_event_transformer.h"
@@ -2768,8 +2769,6 @@ bool Session::SendKeyPrecompositionState(const commands::KeyEvent& binding_key,
 }
 
 namespace {
-bool IsPassiveLiveSuggestionCandidateWindow(
-    const commands::CandidateWindow& candidate_window);
 bool HaveSamePassiveSuggestionCandidates(
     const commands::CandidateWindow& lhs,
     const commands::CandidateWindow& rhs);
@@ -2988,7 +2987,8 @@ Session::ConversionBinding Session::ResolveConversionBinding(
   // A passive suggestion can override only an ordinary fallback, and only
   // with a single suggestion action. Committing here takes the live text.
   if (live && !binding.prediction && !specialized && !toggle_hiragana_katakana &&
-      IsPassiveLiveSuggestionCandidateWindow(live_suggestion_.candidate_window)) {
+      commands::IsPassiveSuggestionCandidateWindow(
+          live_suggestion_.candidate_window)) {
     keymap::CommandSequence suggestion;
     if (manager.GetCommandSequenceExplicitSuggestion(binding_key,
                                                      &suggestion) &&
@@ -3930,7 +3930,8 @@ bool MatchesCandidateRow(const commands::CandidateWindow& window,
 }  // namespace
 
 bool Session::PassiveSuggestionSnapshot::Matches(const ImeContext& input) const {
-  if (!context || !IsPassiveLiveSuggestionCandidateWindow(candidate_window) ||
+  if (!context ||
+      !commands::IsPassiveSuggestionCandidateWindow(candidate_window) ||
       !context->converter().CheckState(EngineConverterInterface::SUGGESTION) ||
       context->composer().GetQueryForConversion() !=
           input.composer().GetQueryForConversion()) {
@@ -4192,14 +4193,6 @@ void Session::PrepareReadingEdit(ReadingEdit edit) {
 }
 
 namespace {
-bool IsPassiveLiveSuggestionCandidateWindow(
-    const commands::CandidateWindow& candidate_window) {
-  return candidate_window.has_category() &&
-         candidate_window.category() == commands::SUGGESTION &&
-         candidate_window.candidate_size() > 0 &&
-         !candidate_window.has_focused_index();
-}
-
 constexpr size_t kMaxPendingRomanLengthForSuggestionRefresh = 2;
 
 bool ShouldHoldSuggestionForPendingRoman(
@@ -4269,8 +4262,8 @@ bool IsPendingRomanSuggestionHoldKey(const commands::KeyEvent& key) {
 bool HaveSamePassiveSuggestionCandidates(
     const commands::CandidateWindow& lhs,
     const commands::CandidateWindow& rhs) {
-  if (!IsPassiveLiveSuggestionCandidateWindow(lhs) ||
-      !IsPassiveLiveSuggestionCandidateWindow(rhs) ||
+  if (!commands::IsPassiveSuggestionCandidateWindow(lhs) ||
+      !commands::IsPassiveSuggestionCandidateWindow(rhs) ||
       lhs.candidate_size() != rhs.candidate_size()) {
     return false;
   }
@@ -4300,7 +4293,7 @@ bool HasStaleRawInputRescue(const composer::Composer& before,
   const std::string raw = before.GetRawString();
   if (raw.size() <= 3 || raw == before.GetStringForPreedit() ||
       raw == after.GetRawString() ||
-      !IsPassiveLiveSuggestionCandidateWindow(window)) {
+      !commands::IsPassiveSuggestionCandidateWindow(window)) {
     return false;
   }
   for (const auto& candidate : window.candidate()) {
@@ -7431,7 +7424,8 @@ Session::SuggestionsToHoldForKey(const commands::KeyEvent& key) const {
   // spelling needs a new prediction, even while romaji is unfinished.
   const auto& live_window = live_suggestion_.candidate_window;
   const bool has_live_window =
-      live_conversion_active_ && IsPassiveLiveSuggestionCandidateWindow(live_window);
+      live_conversion_active_ &&
+      commands::IsPassiveSuggestionCandidateWindow(live_window);
   commands::Output output;
   if (!has_live_window) {
     context_->converter().FillOutput(before, &output);
@@ -7442,7 +7436,7 @@ Session::SuggestionsToHoldForKey(const commands::KeyEvent& key) const {
   }
 
   // A live list is usable only with its own matching conversion context.
-  if (!IsPassiveLiveSuggestionCandidateWindow(window) ||
+  if (!commands::IsPassiveSuggestionCandidateWindow(window) ||
       (live_conversion_active_ && !HasUsableLiveSuggestion())) {
     return PassiveSuggestionSnapshot{};
   }
@@ -7491,7 +7485,7 @@ bool Session::FocusDisplayedPassiveSuggestion(commands::Command* command) {
     commands::Output current_output;
     context_->converter().FillOutput(context_->composer(), &current_output);
     if (current_output.has_candidate_window() &&
-        IsPassiveLiveSuggestionCandidateWindow(
+        commands::IsPassiveSuggestionCandidateWindow(
             current_output.candidate_window()) &&
         current_output.candidate_window().candidate_size() > 0 &&
         current_output.candidate_window().candidate(0).has_id()) {
