@@ -23860,6 +23860,74 @@ TEST_F(SessionTest, ZenzReconversionCheckIsWaitedForWithinTheCommand) {
   EXPECT_EQ(command.output().result().value(), "愛うえお");
 }
 
+TEST_F(SessionTest, DeferredReconversionKeepsSelectionIfFinalConversionFails) {
+  ScopedClockMock clock(absl::UnixEpoch());
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config config = session.context().GetConfig();
+  config.set_session_keymap(config::Config::MACOS);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(true);
+  config.set_show_candidate_window_on_initial_conversion(false);
+  session.SetConfig(config);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+  constexpr absl::string_view kSelection = "阿伊宇江於";
+  constexpr absl::string_view kReading = "あいうえお";
+  commands::Command command;
+  SetupCommandForReverseConversion(kSelection, command.mutable_input());
+  command.mutable_input()->mutable_command()->set_defer_reconversion(true);
+  command.mutable_input()->mutable_context()->set_revision(1);
+  ASSERT_TRUE(session.SendCommand(&command));
+  EXPECT_PREEDIT(kSelection, command);
+  EXPECT_FALSE(command.output().has_candidate_window());
+  EXPECT_EQ(calls->load(), 0);
+  const int cursor = command.output().preedit().cursor();
+
+  {
+    ::testing::InSequence sequence;
+    ExpectZenzReverseReading(converter.get(), kSelection, kReading);
+    Segments mozc;
+    SetAiueo(&mozc);
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(mozc), Return(true)));
+    EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+        .WillOnce(DoAll(SetArgPointee<2>(OneSegment(kReading, "愛うえお")),
+                        SetArgPointee<3>(SurfacePrefixOutcome::kApplied),
+                        Return(true)));
+    // The temporary conversion succeeded and both scorer replies were
+    // accepted. Fail publication of that fix and its normal fallback.
+    EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+        .WillOnce([&](const ConversionRequest&, const SurfacePrefixConstraint&,
+                      Segments*, SurfacePrefixOutcome*) {
+          EXPECT_EQ(calls->load(), 2);
+          return false;
+        });
+    EXPECT_CALL(*converter, StartConversion(_, _)).WillOnce(Return(false));
+  }
+  ASSERT_TRUE(SetSendKeyCommand("Space", &command));
+  command.mutable_input()->mutable_context()->set_revision(1);
+  ASSERT_TRUE(session.SendKey(&command));
+  EXPECT_EQ(calls->load(), 2);
+  EXPECT_FALSE(peer.pending_zenz_live_().pending);
+  EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
+  EXPECT_EQ(session.context().composer().source_text(), kSelection);
+  EXPECT_PREEDIT(kSelection, command);
+  EXPECT_EQ(command.output().preedit().cursor(), cursor);
+  EXPECT_TRUE(command.output().consumed());
+  EXPECT_FALSE(command.output().has_candidate_window());
+  EXPECT_FALSE(command.output().has_result());
+  EXPECT_FALSE(command.output().has_callback());
+  ASSERT_TRUE(SendKey("Esc", &session, &command));
+  EXPECT_RESULT(kSelection, command);
+}
+
 // Disabling corrections or live conversion invalidates the pending answer.
 // Until a redraw, Enter and direct punctuation still commit the text shown.
 TEST_F(SessionTest, ZenzCheckDroppedWhenTheSettingIsTurnedOff) {

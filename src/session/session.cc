@@ -3722,11 +3722,15 @@ bool Session::PrepareSelectionReading() {
 }
 
 bool Session::StartReconversion(commands::Command* command) {
+  // The initial reconversion requests the list regardless of the setting
+  // for ordinary readings.
+  constexpr bool kRequestInitialReconversionList = true;
+
   // Resolve Space synchronously so a failed lookup cannot replace an
   // existing marked selection or show a transient reading.
   if (MaybeStartZenzVerifyOnSpace(
           command, context_->converter().conversion_preferences(),
-          /*show_candidate_window=*/true, /*initial_reconversion=*/true)) {
+          kRequestInitialReconversionList, /*initial_reconversion=*/true)) {
     // FinishZenzVerifyOnSpace() gives the output: the conversion, or the
     // selection left as it is.
     SettleZenzCheck(command);
@@ -3743,7 +3747,9 @@ bool Session::StartReconversion(commands::Command* command) {
   command->mutable_output()->set_consumed(true);
 
   SetSessionState(ImeContext::CONVERSION, context_.get());
-  context_->mutable_converter()->SetCandidateListVisible(true);
+  if (kRequestInitialReconversionList) {
+    context_->mutable_converter()->SetCandidateListVisible(true);
+  }
   Output(command);
   ResumeCommandSequenceAfterReconversion(command);
   return true;
