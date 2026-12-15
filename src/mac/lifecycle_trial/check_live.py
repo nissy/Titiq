@@ -29,6 +29,8 @@ def read_data(data):
     expect(meter, event='meter')
     require(type(meter['count']) is int and meter['count'] >= 2, 'getter control absent')
     grouped = {}
+    require(len(rows) >= 3, 'missing policy cases')
+    rows, policies = rows[:-3], rows[-3:]
     for row in rows:
         if 'case' in row:
             name = row['case']
@@ -38,7 +40,7 @@ def read_data(data):
             require(grouped and 'event' in row, 'event missing or outside a case')
         grouped[name].append(row)
     require(list(grouped) == ['normal', 'secure', 'field', 'moved', 'uncertain'], 'case inventory')
-    return grouped
+    return grouped, policies
 
 
 def score_group(name, group, scenario):
@@ -103,6 +105,19 @@ def score_group(name, group, scenario):
             expect(row, A=expected['committed'] + mark, A_mark=[3, len(mark.encode('utf-16-le'))//2])
 
 
+def check_policies(rows, scenario):
+    expected = scenario['steps'][2]['check']
+    document = expected['committed'] + expected['marked']
+    for row, (restrict, release) in zip(rows, [(False, False), (True, False), (True, None)], strict=True):
+        session = row['policy']
+        require(type(session) is str and 0 < int(session) < 2**64, 'missing policy session')
+        expect(row['prefix'], handled=True, sent=1, session=session, declared=restrict, private=restrict,
+               committed=expected['committed'], document=document, mark=[3, 5], inserts=1)
+        expect(row['final'], handled=True, sent=1, session=session, declared=release, private=restrict,
+               committed=expected['marked'], document=document, mark_length=0, inserts=2)
+        print('MATCH policy', restrict, '->', release)
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('log', type=Path)
@@ -111,9 +126,11 @@ def main():
     scenario, = [item for item in json.loads(args.scenarios.read_bytes(), object_pairs_hook=unique)
                  if item['name'] == 'live_commit_first_segment_then_space']
     require(scenario['config']['keymap'] == 'MSIME', 'scenario changed')
-    for name, group in read_data(args.log.read_bytes()).items():
+    groups, policies = read_data(args.log.read_bytes())
+    for name, group in groups.items():
         score_group(name, group, scenario)
         print('MATCH', name)
+    check_policies(policies, scenario)
 
 
 if __name__ == '__main__':

@@ -75,6 +75,7 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
   std::function<void()> after_reply;
   std::function<void()> after_open;
   int sent = 0;
+  int probes = 0;
   int results = 0;
   uint64_t last_session = 0;
   Context last_context;
@@ -100,6 +101,10 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
       Command c;
       if (!c.mutable_input()->ParseFromString(wire)) return false;
       const auto& input = c.input();
+      // Session can strengthen a declaration in-place. Record what the
+      // client transmitted before evaluation, not the updated request.
+      const auto wire_context = input.context();
+      if (input.type() == Input::TEST_SEND_KEY) ++owner_.probes;
       const bool key = input.type() == Input::SEND_KEY &&
           input.key().special_key() != KeyEvent::ON;
       if (key) {
@@ -121,7 +126,7 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
         owner_.last_output = c.output();
         if (c.output().has_result()) ++owner_.results;
         owner_.last_session = input.id();
-        owner_.last_context = input.context();
+        owner_.last_context = wire_context;
         auto after = std::exchange(owner_.after_reply, {});
         if (after) after();
         if (std::exchange(owner_.lose_reply, false)) {
@@ -176,6 +181,9 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
 @interface TQTrialController : IMKInputController <TQTrialPort>
 @property(nonatomic, weak) NSTextView* observedHost;  // Physical test host fact.
 @property(nonatomic) BOOL secure;
+// Synthetic host declaration: nil means omitted, not false. Standard
+// IMK delivery of this field is not asserted by this test.
+@property(nonatomic, strong) NSNumber* privateInput;
 @property(nonatomic, readonly) int marks;
 @property(nonatomic, readonly) int inserts;
 - (instancetype)initWithLoopback:(Loopback*)loop;
@@ -283,6 +291,7 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
   TQSessionHandle* session = handle;
   Context context;
   if (secure) context.set_input_field_type(Context::PASSWORD);
+  if (self.privateInput) context.set_is_private_input(self.privateInput.boolValue);
   Output out;
   const bool ok = session->client->SendKeyWithContext(packet->key, context, &out);
   NSString* result = out.has_result() ? String(out.result().value()) : nil;
@@ -341,29 +350,31 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
 @property(nonatomic, copy) void (^duringInsert)(void);
 @property(nonatomic) BOOL observing;
 @property(nonatomic) NSUInteger reads;
+@property(nonatomic) NSUInteger selectionReads;
+@property(nonatomic) NSUInteger textReads;
 @property(nonatomic) BOOL thin;
 @property(nonatomic) NSRange offeredSelection;
 @end
 
 @implementation TQTrialTextView
 - (NSString*)string {
-  if (_observing) ++_reads;
+  if (_observing) { ++_reads; ++_textReads; }
   return [super string];
 }
 - (NSTextStorage*)textStorage {
-  if (_observing) ++_reads;
+  if (_observing) { ++_reads; ++_textReads; }
   return [super textStorage];
 }
 - (NSRange)selectedRange {
-  if (_observing) ++_reads;
+  if (_observing) { ++_reads; ++_selectionReads; }
   return [super selectedRange];
 }
 - (NSArray<NSValue*>*)selectedRanges {
-  if (_observing) ++_reads;
+  if (_observing) { ++_reads; ++_selectionReads; }
   return [super selectedRanges];
 }
 - (NSAttributedString*)attributedSubstringForProposedRange:(NSRange)r actualRange:(NSRangePointer)actual {
-  if (_observing) ++_reads;
+  if (_observing) { ++_reads; ++_textReads; }
   return [super attributedSubstringForProposedRange:r actualRange:actual];
 }
 - (void)insertText:(id)value replacementRange:(NSRange)r {
@@ -493,6 +504,45 @@ void NextFreshKey(Loopback& server, Restart mode) {
   }
 }
 
+// Check dispatch only. The original Tab case and secure preedit writes
+// remain outside this trial's supported entry points.
+void PrivacyAtEntry(Loopback& server, bool secure) {
+  TQTrialController* entry = [[TQTrialController alloc] initWithLoopback:&server];
+  TQTrialTextView* field = Field();
+  field.string = @"前後";
+  field.selectedRange = NSMakeRange(1, 0);
+  entry.secure = secure;
+  Focus(entry, field);
+  const int sent = server.sent;
+  const int probes = server.probes;
+  field.observing = YES;
+  const BOOL handled = Send(entry, field, kVK_ANSI_A, @"a");
+  field.observing = NO;
+  const auto& context = server.last_context;
+  const bool password = context.input_field_type() == Context::PASSWORD;
+  const NSUInteger textReads = field.textReads;
+  if (!secure) {
+    field.observing = YES;
+    (void)[field attributedSubstringForProposedRange:NSMakeRange(0, 1) actualRange:nullptr];
+    field.observing = NO;
+  }
+  Observe(@{@"case":(secure ? @"password" : @"control"), @"handled":@(handled),
+            @"meter_control":@(field.textReads - textReads),
+            @"sent":@(server.sent - sent), @"probes":@(server.probes - probes),
+            @"key":@(server.last_code), @"password":@(password),
+            @"preceding":@(context.has_preceding_text()), @"following":@(context.has_following_text()),
+            @"zenz_preceding":@(context.has_zenz_preceding_text()),
+            @"selection_reads":@(field.selectionReads), @"text_reads":@(textReads)});
+  Check(handled && server.sent == sent + 1 && server.last_code == 'a' && server.probes == probes &&
+        password == secure, "one actual key, no probing, password field type only when protected");
+  if (secure) {
+    Check(field.reads == 0 && !context.has_preceding_text() && !context.has_following_text() &&
+          !context.has_zenz_preceding_text(), "no private reads or context");
+  } else {
+    Check(field.selectionReads > 0 && field.textReads > textReads, "both meters reached on ordinary entry");
+  }
+}
+
 void Run(Loopback& server) {
   TQTrialController* c = [[TQTrialController alloc] initWithLoopback:&server];
   TQTrialTextView* a = Field();
@@ -577,14 +627,8 @@ void Run(Loopback& server) {
         [a.string isEqualToString:@"X"], "delegation invalidates the old response");
   std::puts("PASS getter/write reentry, same-length mark, and same-field delegation");
 
-  a = Field();
-  Focus(c, a);
-  c.secure = YES;
-  Check(Send(c, a, kVK_ANSI_A, @"a") &&
-        server.last_context.input_field_type() == Context::PASSWORD &&
-        !server.last_context.has_preceding_text() &&
-        !server.last_context.has_zenz_preceding_text(), "protected key sends PASSWORD only");
-  c.secure = NO;
+  PrivacyAtEntry(server, false);
+  PrivacyAtEntry(server, true);
 
   a = Field();
   Focus(c, a);
@@ -727,6 +771,35 @@ void InspectSplit(Loopback& server, Case mode, const char* text) {
   }
 }
 
+// This checks the declaration and the Session's reported disposition,
+// not persistence on disk. The original store and reload tests still apply.
+id Declaration(const Context& context) {
+  return context.has_is_private_input() ? (id)@(context.is_private_input()) : (id)NSNull.null;
+}
+void VerifyPolicy(Loopback& server, const char* text, bool restricted, NSNumber* next) {
+  TQTrialController* entry = [[TQTrialController alloc] initWithLoopback:&server];
+  TQTrialTextView* field = Field();
+  Focus(entry, field);
+  Type(entry, field, text);
+  const int sent = server.sent;
+  const auto session = server.last_session;
+  entry.privateInput = @(restricted);
+  const BOOL split = Send(entry, field, kVK_DownArrow, @"\uF701", NSEventModifierFlagControl);
+  NSDictionary* prefix = @{
+    @"handled":@(split), @"sent":@(server.sent - sent), @"session":String(std::to_string(server.last_session)),
+    @"declared":Declaration(server.last_context), @"private":@(server.last_output.private_input()),
+    @"committed":String(server.last_output.result().value()), @"document":[field.string copy],
+    @"mark":Range(field.markedRange), @"inserts":@(entry.inserts)};
+  const int afterSplit = server.sent;
+  entry.privateInput = next;
+  const BOOL done = Send(entry, field, kVK_Return, @"\r");
+  Observe(@{@"policy":String(std::to_string(session)), @"prefix":prefix, @"final":@{
+    @"handled":@(done), @"sent":@(server.sent - afterSplit), @"session":String(std::to_string(server.last_session)),
+    @"declared":Declaration(server.last_context), @"private":@(server.last_output.private_input()),
+    @"committed":String(server.last_output.result().value()), @"document":field.string,
+    @"mark_length":@(field.markedRange.length), @"inserts":@(entry.inserts)}});
+}
+
 void InspectLive(Loopback& server, const char* text) {
   TQTrialTextView* control = Field();
   control.string = @"対照";
@@ -738,6 +811,9 @@ void InspectLive(Loopback& server, const char* text) {
   for (Case mode : {Case::kContinue, Case::kSecure, Case::kField, Case::kMoved, Case::kUncertain}) {
     InspectSplit(server, mode, text);
   }
+  VerifyPolicy(server, text, false, @NO);
+  VerifyPolicy(server, text, true, @NO);
+  VerifyPolicy(server, text, true, nil);
 }
 }  // namespace
 
