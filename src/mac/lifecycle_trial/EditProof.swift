@@ -122,7 +122,7 @@ struct MarkProof {
     }
 }
 
-struct CancellationProof {
+struct CaretMarkProof {
     let mark: Mark
     let caret: NSRange
     let revision: UInt64?
@@ -143,18 +143,17 @@ struct CancellationProof {
 
 enum Target {
     case mode(ModeProof)
-    case cancel(CancellationProof)
+    case cancel(CaretMarkProof), shorten(CaretMarkProof)
     case verified(MarkProof)
     case candidate(MarkProof, TQTrialCandidateAction, String)
-    case caret(NSRange), mark(Mark, allowsCommit: Bool = true), protectedFresh
-    case prefix(Remainder), undo(VerifiedUndo)
+    case caret(NSRange), mark(Mark), protectedFresh, prefix(Remainder), undo(VerifiedUndo)
 
     func matches(_ fact: TQTrialObserved) -> Bool {
         switch self {
         case let .caret(range):
             return !fact.secure && fact.marked?.rangeValue.length == 0 && fact.caret?.rangeValue == range
-        case let .mark(mark, _): return mark.reflected(fact)
-        case let .cancel(proof): return proof.matches(fact)
+        case let .mark(mark): return mark.reflected(fact)
+        case let .cancel(proof), let .shorten(proof): return proof.matches(fact)
         case let .mode(proof): return proof.matches(fact)
         case let .verified(proof), let .candidate(proof, _, _): return proof.matches(fact)
         case let .prefix(rest): return rest.insertion.matches(fact)
@@ -174,7 +173,7 @@ enum Target {
 
     func acceptsCommit(_ text: String, keepsMark: Bool) -> Bool {
         switch self {
-        case let .mark(_, allowsCommit): return allowsCommit
+        case .mark: return true
         case let .candidate(_, .submit, expected):
             return !keepsMark && expected.utf16.elementsEqual(text.utf16)
         default: return false
@@ -182,7 +181,7 @@ enum Target {
     }
 
     func acceptsPreedit(_ actual: String, _ reply: TQTrialReply) -> Bool {
-        if case .mark(_, false) = self { return reply.hasRegularPayload && !reply.live }
+        if case .shorten = self { return reply.hasRegularPayload && !reply.live }
         guard case let .candidate(_, action, expected) = self else { return true }
         return action == .select && reply.hasRegularPayload && !reply.live && !reply.hasCandidateWindow &&
             reply.preedit?.count == 1 && expected.utf16.elementsEqual(actual.utf16)
@@ -191,8 +190,8 @@ enum Target {
     var replacement: NSRange? {
         switch self {
         case let .caret(range): return range
-        case let .mark(mark, _): return mark.range
-        case let .cancel(proof): return proof.mark.range
+        case let .mark(mark): return mark.range
+        case let .cancel(proof), let .shorten(proof): return proof.mark.range
         case let .verified(proof), let .candidate(proof, _, _): return proof.mark.range
         case let .prefix(rest): return rest.insertion.caret
         case .protectedFresh, .undo, .mode: return nil
@@ -244,15 +243,20 @@ enum Confirmation {
 }
 
 enum EditorCommand {
-    case key(Stroke, undo: VerifiedUndo?), escape(Stroke, Mark), mode(TQTrialInputMode)
+    case key(Stroke, undo: VerifiedUndo?), editMark(Stroke, Mark), mode(TQTrialInputMode)
     case targeted(Target, Request)
 
     func resolve(_ current: @autoclosure () -> Target?, _ fact: TQTrialObserved) -> (Target?, Request) {
         switch self {
         case let .key(stroke, undo):
             return (undo.map(Target.undo) ?? current(), .key(stroke.packet, secure: fact.secure))
-        case let .escape(stroke, mark):
-            return (CancellationProof(mark, fact).map(Target.cancel), .key(stroke.packet, secure: false))
+        case let .editMark(stroke, mark):
+            let target = CaretMarkProof(mark, fact).flatMap { proof -> Target? in
+                if stroke.intent == .escape { return .cancel(proof) }
+                guard stroke.intent == .backspace, proof.caret.location == NSMaxRange(mark.range) else { return nil }
+                return .shorten(proof)
+            }
+            return (target, .key(stroke.packet, secure: false))
         case let .targeted(target, request): return (target, request)
         case let .mode(mode): return (ModeProof(mode, fact).map(Target.mode), .switchMode(mode))
         }
@@ -261,7 +265,7 @@ enum EditorCommand {
     var query: TQTrialQuery {
         if case let .key(_, undo?) = self { return undo.content.query }
         switch self {
-        case .escape, .mode: return TQTrialQuery(needsCaret: true)
+        case .editMark, .mode: return TQTrialQuery(needsCaret: true)
         default: return TQTrialQuery()
         }
     }
@@ -296,6 +300,7 @@ enum Followup {
         case let .prefix(rest): return TQTrialQuery(probe: rest.insertion.span.range)
         case let .undo(proof): return proof.content.query
         case .cancel: return TQTrialQuery(needsLength: true, needsCaret: true)
+        case .shorten: return TQTrialQuery(needsCaret: true)
         default:
             switch self {
             case .split, .commit: return TQTrialQuery(needsLength: true)

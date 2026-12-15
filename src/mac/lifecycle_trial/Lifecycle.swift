@@ -95,14 +95,10 @@ struct State {
 
     private mutating func beginEdit(_ key: Stroke, _ host: AnyObject, _ edit: EditSession) -> Action {
         let ticket = nextTicket()
-        if key.intent == .escape {
-            guard case let .mark(mark, .ordinary, _) = edit.composition else { return .delegateKey }
-            return observe(ticket, host, .command(.escape(key, mark)))
-        }
-        if key.intent == .backspace {
-            guard case let .mark(mark, .ordinary, nil) = edit.composition else { return .delegateKey }
-            let target = Target.mark(mark, allowsCommit: false)
-            return observe(ticket, host, .command(.targeted(target, .key(key.packet, secure: false))))
+        if key.intent == .escape || key.intent == .backspace {
+            guard case let .mark(mark, .ordinary, correction) = edit.composition,
+                  key.intent == .escape || correction == nil else { return .delegateKey }
+            return observe(ticket, host, .command(.editMark(key, mark)))
         }
         if case let .committed(proof) = edit.composition {
             self.edit?.composition = .idle
@@ -191,6 +187,7 @@ struct State {
 
     private mutating func apply(_ plan: Plan, _ reply: TQTrialReply, _ field: AnyObject) -> Action {
         guard reply.received else { return stop() }
+        if case .shorten = plan.target, !reply.hasConsumption || !reply.consumed { return stop() }
         if !reply.consumed {
             work = .ready
             if case .candidate = plan.target {

@@ -967,7 +967,10 @@ void Type(TQTrialController* c, TQTrialTextView* v, const char* text) {
 }
 
 // BackspaceWithLiveConversionOffKeepsKana, through an actual editor mark.
-void BackspaceLiveOffReading(Loopback& server, bool protect = false) {
+enum class BackspaceCase { kPlain, kProtected, kMissingConsumption };
+void BackspaceLiveOffReading(Loopback& server, BackspaceCase mode) {
+  const bool protect = mode == BackspaceCase::kProtected;
+  const bool incomplete = mode == BackspaceCase::kMissingConsumption;
   const auto config = mozc::config::ConfigHandler::GetCopiedConfig();
   Check(config.session_keymap() == mozc::config::Config::MACOS && !config.use_live_conversion() &&
         !config.use_auto_conversion() && config.use_zenz_live_correction(),
@@ -994,6 +997,15 @@ void BackspaceLiveOffReading(Loopback& server, bool protect = false) {
         NSEqualRanges(field.selectedRange, NSMakeRange(6, 0)),
         "old reading is underlined between untouched text before deletion");
 
+  bool engine_accepted = false;
+  if (incomplete) {
+    server.scripted_reply = [&](Output& output) {
+      engine_accepted = output.error_code() == Output::SESSION_SUCCESS && output.has_consumed() &&
+          output.consumed() && !output.has_result() && output.preedit().segment_size() == 1 &&
+          output.preedit().segment(0).value() == "かいぎし";
+      output.clear_consumed();
+    };
+  }
   if (protect) {
     __weak TQTrialController* weakEntry = entry;
     __weak TQTrialTextView* weakField = field;
@@ -1013,6 +1025,7 @@ void BackspaceLiveOffReading(Loopback& server, bool protect = false) {
   Observe(@{@"phase":@"backspace", @"handled":@(handled), @"key_backspace":@(backspace),
             @"same_session":@(same), @"keys":@(sentDelta), @"commands":@(server.commands - commands),
             @"probes":@(server.probes - probes), @"mode_keys":@(server.mode_requests.size() - modes),
+            @"wire_has_consumed":reply ? (id)@(reply->has_consumed()) : NSNull.null,
             @"wire_consumed":reply ? (id)@(reply->consumed()) : NSNull.null,
             @"wire_result":reply ? (id)@(reply->has_result()) : NSNull.null,
             @"wire_live":reply ? (id)@(reply->live_conversion()) : NSNull.null,
@@ -1021,8 +1034,21 @@ void BackspaceLiveOffReading(Loopback& server, bool protect = false) {
             @"replaced":Range(field.lastMarked), @"marked":@(field.hasMarkedText),
             @"underlined":@(field.thin), @"mark_writes":@(entry.marks - writes),
             @"inserts":@(entry.inserts - inserts), @"schedules":@(entry.schedules)});
+  if (incomplete) {
+    Observe(@{@"phase":@"missing_consumption", @"engine_accepted":@(engine_accepted),
+              @"suppressed":@(handled), @"same_session":@(same), @"keys":@(sentDelta),
+              @"commands":@(server.commands - commands), @"mark_writes":@(entry.marks - writes),
+              @"insert_writes":@(entry.inserts - inserts), @"body":field.string, @"mark":Range(field.markedRange),
+              @"caret":Range(field.selectedRange)});
+    Check(engine_accepted && handled && same && backspace && reply && !reply->has_consumed() &&
+          entry.marks == writes && entry.inserts == inserts && server.commands == commands &&
+          [field.string isEqualToString:@"前かいぎしつ後"] && NSEqualRanges(field.markedRange, original) &&
+          NSEqualRanges(field.selectedRange, NSMakeRange(6, 0)),
+          "the sent Backspace with no consumption acknowledgement stops; never delegate it to the editor");
+    return;
+  }
   Check(handled && same && backspace && reply->error_code() == Output::SESSION_SUCCESS &&
-        reply->consumed() && !reply->has_result() && !reply->live_conversion() &&
+        reply->has_consumed() && reply->consumed() && !reply->has_result() && !reply->live_conversion() &&
         !reply->has_callback() && !reply->zenz_live_correction_pending() &&
         server.commands == commands && server.probes == probes && server.mode_requests.size() == modes,
         "one ordinary Backspace, not Undo, consumed without a commit or correction request");
@@ -1654,7 +1680,9 @@ int main(int argc, char** argv) {
     }
     const std::string_view probe = argc == 2 ? argv[1] : "";
     const bool protect_backspace = probe == "--backspace-protected-after-reply";
-    const bool backspace_trial = probe == "--backspace-live-off-reading" || protect_backspace;
+    const bool incomplete_backspace = probe == "--backspace-missing-consumption";
+    const bool backspace_trial = probe == "--backspace-live-off-reading" || protect_backspace ||
+                                 incomplete_backspace;
     if (backspace_trial) config.set_use_zenz_live_correction(true);
     mozc::config::ConfigHandler::SetConfig(config);
     auto engine = mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>());
@@ -1662,7 +1690,9 @@ int main(int argc, char** argv) {
     [NSApplication sharedApplication];  // No app activation/window/IME registration.
     Loopback loop(std::move(engine).value());
     if (backspace_trial) {
-      BackspaceLiveOffReading(loop, protect_backspace);
+      const auto behavior = protect_backspace ? BackspaceCase::kProtected :
+          (incomplete_backspace ? BackspaceCase::kMissingConsumption : BackspaceCase::kPlain);
+      BackspaceLiveOffReading(loop, behavior);
       return 0;
     }
     if (eisu_trial) {
