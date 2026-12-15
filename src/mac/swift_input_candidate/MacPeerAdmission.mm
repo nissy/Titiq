@@ -24,15 +24,20 @@
 #include <type_traits>
 #include <utility>
 
+#include "ipc/fixed_peer_frame.h"
+#include "ipc/fixed_peer_socket_io.h"
+
 namespace mozc::client {
 namespace {
 
-using Monotonic = std::chrono::steady_clock;
+namespace wire = ipc::fixed_peer_wire;
+using Monotonic = wire::Clock;
+constexpr auto kPreparationLimit = std::chrono::seconds(4);
 
 enum class AdmissionStage {
-  kControlArmed, kAuthenticatedControlHello, kAwaitingSameSocketHello, kMissingReleaseSpec, kUnsupportedOS, kControlConfiguration,
-  kControlAuthentication, kHandshake, kChallengeExpired, kUserSession, kInvalidDescriptor,
-  kPeerToken, kDynamicSignature,
+  kControlArmed, kAuthenticatedControlHello, kCorrelatedSameSocketHello,
+  kMissingReleaseSpec, kUnsupportedOS, kControlConfiguration, kControlAuthentication,
+  kHandshake, kChallengeExpired, kUserSession, kInvalidDescriptor, kPeerToken, kDynamicSignature,
 };
 
 struct CfRelease {
@@ -119,11 +124,31 @@ class MacPeerAdmission::QuarantinedSocket {
  private:
   friend class Control;
   const int fd_;
-  PeerGeneration pending_correlation_{};
   // No descriptor release, key transport, or conversion to AdmittedPeer.
 };
 
-class MacPeerAdmission::Control {
+// This owns the actual inspected descriptor and its control transaction.
+// It is a non-editing proof only: no method can extract the descriptor,
+// build a channel, enable a Session, or mint system admission.
+class MacPeerAdmission::CorrelatedSocket {
+ public:
+  ~CorrelatedSocket() = default;
+
+ private:
+  friend class Control;
+  CorrelatedSocket(std::unique_ptr<QuarantinedSocket> socket,
+                   std::shared_ptr<Control> control, PeerGeneration generation,
+                   audit_token_t peer)
+      : control_(std::move(control)), socket_(std::move(socket)),
+        generation_(generation), peer_(peer) {}
+
+  std::shared_ptr<Control> control_;
+  std::unique_ptr<QuarantinedSocket> socket_;
+  const PeerGeneration generation_;
+  const audit_token_t peer_;
+};
+
+class MacPeerAdmission::Control : public std::enable_shared_from_this<Control> {
  public:
   // Builds only the receive-side policy. The supplied connection must be an
   // unused owned connection; this method never creates, activates or resumes it.
@@ -133,10 +158,9 @@ class MacPeerAdmission::Control {
                                       Monotonic::time_point expires, AdmissionStage& stage);
   ~Control() { xpc_connection_cancel(connection_); }
 
-  // A successful inspection still leaves the socket quarantined. Product AF
-  // must receive and validate the challenge on that exact socket before a
-  // future private admission step can build the one-shot channel.
-  std::unique_ptr<QuarantinedSocket> HoldForSameSocketHello(
+  // One non-editing exchange on the owned and authenticated descriptor.
+  // Incoming protocol bytes never stand in for live control/OS evidence.
+  std::unique_ptr<CorrelatedSocket> CorrelateSameSocketHello(
       std::unique_ptr<QuarantinedSocket> socket, AdmissionStage& stage);
 
  private:
@@ -150,6 +174,17 @@ class MacPeerAdmission::Control {
       : connection_(connection), requirement_(std::move(requirement)), local_(local),
         protocol_(protocol), nonce_(nonce), expires_(expires) {}
   void Receive(xpc_object_t event);
+  bool ControlIsLiveLocked(AdmissionStage& stage) const {
+    if (invalidated_) {
+      stage = AdmissionStage::kControlAuthentication;
+      return false;
+    }
+    if (Monotonic::now() >= expires_) {
+      stage = AdmissionStage::kChallengeExpired;
+      return false;
+    }
+    return true;
+  }
 
   const xpc_connection_t connection_;
   const ScopedCF<SecRequirementRef> requirement_;
@@ -175,7 +210,11 @@ std::shared_ptr<MacPeerAdmission::Control> MacPeerAdmission::Control::Arm(
   stage = AdmissionStage::kControlConfiguration;
   if (!connection || xpc_connection_get_name(connection) ||
       nonce == std::array<uint64_t, 2>{}) return {};
-  if (Monotonic::now() >= expires) { stage = AdmissionStage::kChallengeExpired; return {}; }
+  const auto started = Monotonic::now();
+  if (started >= expires || expires > started + kPreparationLimit) {
+    stage = AdmissionStage::kChallengeExpired;
+    return {};
+  }
   const auto local = SelfIdentity();
   if (!local) { stage = AdmissionStage::kUserSession; return {}; }
   const auto& text = spec->designated_requirement;
@@ -235,8 +274,8 @@ void MacPeerAdmission::Control::Receive(xpc_object_t event) {
   control_status_ = AdmissionStage::kAuthenticatedControlHello;
 }
 
-std::unique_ptr<MacPeerAdmission::QuarantinedSocket>
-MacPeerAdmission::Control::HoldForSameSocketHello(
+std::unique_ptr<MacPeerAdmission::CorrelatedSocket>
+MacPeerAdmission::Control::CorrelateSameSocketHello(
     std::unique_ptr<QuarantinedSocket> socket, AdmissionStage& stage) {
   std::optional<Hello> hello;
   {
@@ -251,11 +290,18 @@ MacPeerAdmission::Control::HoldForSameSocketHello(
   }
   if (Monotonic::now() >= expires_) { stage = AdmissionStage::kChallengeExpired; return {}; }
   stage = AdmissionStage::kInvalidDescriptor;
-  if (!socket || socket->fd_ < 0) return {};
+  auto owner = weak_from_this().lock();
+  if (!owner || !socket || socket->fd_ < 0) return {};
   const int fd = socket->fd_;
   const int flags = fcntl(fd, F_GETFD);
-  struct stat before{}, after{};
-  if (flags < 0 || (flags & FD_CLOEXEC) == 0 ||
+  const int io_flags = fcntl(fd, F_GETFL);
+  int no_sigpipe = 0;
+  socklen_t option_size = sizeof(no_sigpipe);
+  struct stat before{};
+  if (flags < 0 || (flags & FD_CLOEXEC) == 0 || io_flags < 0 ||
+      (io_flags & O_NONBLOCK) == 0 ||
+      getsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, &option_size) != 0 ||
+      option_size != sizeof(no_sigpipe) || no_sigpipe != 1 ||
       fstat(fd, &before) != 0 || !S_ISSOCK(before.st_mode)) return {};
   stage = AdmissionStage::kPeerToken;
   const auto token = PeerToken(fd);
@@ -264,29 +310,47 @@ MacPeerAdmission::Control::HoldForSameSocketHello(
   stage = AdmissionStage::kUserSession;
   if (audit_token_to_euid(*token) != sender.user || audit_token_to_asid(*token) != sender.login ||
       audit_token_to_pid(*token) != sender.pid) return {};
-  stage = AdmissionStage::kDynamicSignature;
-  if (!MatchesRole(*token, requirement_.get())) return {};
-  stage = AdmissionStage::kPeerToken;
-  const auto current = PeerToken(fd);
-  if (!current || std::memcmp(&*token, &*current, sizeof(*token)) != 0 ||
-      fstat(fd, &after) != 0 || before.st_dev != after.st_dev ||
-      before.st_ino != after.st_ino) return {};
-  {
+  auto same_peer = [&] {
+    const auto current = PeerToken(fd);
+    struct stat after{};
+    return current && std::memcmp(&*token, &*current, sizeof(*token)) == 0 &&
+           fstat(fd, &after) == 0 && S_ISSOCK(after.st_mode) &&
+           before.st_dev == after.st_dev && before.st_ino == after.st_ino;
+  };
+  auto control_live = [&] {
     std::lock_guard lock(mutex_);
-    if (invalidated_) {
-      stage = AdmissionStage::kControlAuthentication;
-      return {};
-    }
-    if (Monotonic::now() >= expires_) {
-      stage = AdmissionStage::kChallengeExpired;
-      return {};
-    }
-    socket->pending_correlation_ = hello->generation;
+    return ControlIsLiveLocked(stage);
+  };
+  auto authenticate = [&] {
+    if (!control_live()) return false;
+    stage = AdmissionStage::kDynamicSignature;
+    if (!MatchesRole(*token, requirement_.get())) return false;
+    stage = AdmissionStage::kPeerToken;
+    return same_peer() && control_live();
+  };
+  if (!authenticate()) return {};
+
+  const wire::Challenge challenge{hello->generation.generation, hello->generation.hello_nonce};
+  stage = AdmissionStage::kHandshake;
+  if (!challenge.Valid()) return {};
+  wire::Frame request = wire::Encode(wire::Kind::kHello, challenge, wire::kHandshakeSequence);
+  wire::Frame ack{};
+  // Transfer only completes the current frame's suffix. The control
+  // transaction was consumed above, so a failed read cannot replay HELLO.
+  if (!wire::Transfer(fd, request, true, expires_) ||
+      !wire::Transfer(fd, ack, false, expires_)) {
+    control_live();  // Report invalidation/expiry when independently observed.
+    return {};
   }
-  // The same-FD protocol HELLO is not yet implemented. No system admission,
-  // publication, editable socket or implicit fallback can result from this.
-  stage = AdmissionStage::kAwaitingSameSocketHello;
-  return socket;
+  if (!control_live() ||
+      !wire::MatchesLiveAck(ack, challenge, Monotonic::now(), expires_)) return {};
+  if (!authenticate()) return {};
+
+  std::lock_guard lock(mutex_);
+  if (!ControlIsLiveLocked(stage)) return {};
+  stage = AdmissionStage::kCorrelatedSameSocketHello;
+  return std::unique_ptr<CorrelatedSocket>(new CorrelatedSocket(
+      std::move(socket), std::move(owner), hello->generation, *token));
 }
 
 }  // namespace mozc::client

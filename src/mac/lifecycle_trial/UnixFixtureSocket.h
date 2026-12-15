@@ -39,10 +39,13 @@
 #include <vector>
 #include <utility>
 
+#include "ipc/fixed_peer_frame.h"
+#include "ipc/fixed_peer_socket_io.h"
+
 namespace mozc::mac_trial::unix_fixture {
 using namespace std::chrono_literals;
-using Clock = std::chrono::steady_clock;
-using Deadline = Clock::time_point;
+using ipc::fixed_peer_wire::Clock;
+using ipc::fixed_peer_wire::Deadline;
 constexpr int kHold = 77;
 constexpr char kBase[] = "/private/tmp";
 constexpr char kSocket[] = "peer";
@@ -175,32 +178,9 @@ inline bool ConfigureSocket(int fd) {
          setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) == 0;
 }
 
-struct IoObservation {
-  size_t bytes = 0;
-  int poll_result = -2, poll_error = 0, poll_events = 0;
-  ssize_t transfer_result = -2;
-  int transfer_error = 0;
-  bool deadline_elapsed = false;
-};
-
-inline bool Ready(int fd, short event, Deadline deadline, IoObservation* observed = nullptr) {
-  while (Clock::now() < deadline) {
-    const int ms = std::max(1, static_cast<int>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count()));
-    pollfd poll_fd{fd, event, 0};
-    const int result = poll(&poll_fd, 1, ms);
-    const int error = result < 0 ? errno : 0;
-    if (observed) {
-      observed->poll_result = result;
-      observed->poll_error = error;
-      observed->poll_events = poll_fd.revents;
-    }
-    if (result == 1) return (poll_fd.revents & (event | POLLHUP)) != 0;
-    if (result >= 0 || error != EINTR) return false;
-  }
-  if (observed) observed->deadline_elapsed = true;
-  return false;
-}
+using ipc::fixed_peer_wire::IoObservation;
+using ipc::fixed_peer_wire::Ready;
+using ipc::fixed_peer_wire::Transfer;
 
 template <class T>
 inline bool Option(int fd, int level, int option, T& result) {
@@ -261,52 +241,25 @@ inline ConnectedProof CheckConnected(int fd, const Identity& local, pid_t expect
   return proof;
 }
 
-// This is wire layout, not an ABI struct: tag, protocol, kind, proof observation (ACK only), reserved,
-// generation(8), sequence(8, big endian), challenge(16).
-using Frame = std::array<uint8_t, 40>;
-constexpr uint8_t kHello = 1, kAck = 2, kChildProofObserved = 15;
+// Keep the fixture observation marker local. It is not a production ACK
+// and neither the shared frame nor a fixture proves a signed peer.
+using ipc::fixed_peer_wire::Frame;
+using ipc::fixed_peer_wire::ValidHello;
+constexpr uint8_t kChildProofObserved = 15;
 
 inline Frame Hello() {
-  Frame frame{'T', 'Q', 'P', 'F', 1, kHello, 0, 0};
-  arc4random_buf(frame.data() + 8, 8);
-  frame[23] = 1;
-  arc4random_buf(frame.data() + 24, 16);
+  using namespace ipc::fixed_peer_wire;
+  Frame frame = Encode(Kind::kHello, Challenge{}, kHandshakeSequence);
+  arc4random_buf(frame.data() + kGenerationOffset, 8);
+  arc4random_buf(frame.data() + kChallengeOffset, 16);
   return frame;
 }
 
-inline bool ValidHello(const Frame& frame) {
-  constexpr std::array<uint8_t, 8> start{'T', 'Q', 'P', 'F', 1, kHello, 0, 0};
-  const auto present = [](uint8_t b) { return b != 0; };
-  return std::equal(start.begin(), start.end(), frame.begin()) &&
-         std::any_of(frame.begin() + 8, frame.begin() + 16, present) &&
-         std::none_of(frame.begin() + 16, frame.begin() + 23, present) && frame[23] == 1 &&
-         std::any_of(frame.begin() + 24, frame.end(), present);
-}
-
-// Completing the unwritten/unread suffix is within one frame; this never
-// starts a new call or rewinds an interrupted edit.
-inline bool Transfer(int fd, std::span<uint8_t> frame, bool write, Deadline deadline,
-                     bool* eof = nullptr, size_t* progress = nullptr,
-                     IoObservation* observed = nullptr) {
-  size_t done = 0;
-  while (done < frame.size() && Ready(fd, write ? POLLOUT : POLLIN, deadline, observed)) {
-    const ssize_t count = write ? send(fd, frame.data() + done, frame.size() - done, 0) :
-                                  recv(fd, frame.data() + done, frame.size() - done, 0);
-    const int error = count < 0 ? errno : 0;
-    if (observed) {
-      observed->transfer_result = count;
-      observed->transfer_error = error;
-    }
-    if (count <= 0) {
-      if (count < 0 && (error == EAGAIN || error == EINTR)) continue;
-      if (eof && !write && count == 0) *eof = true;
-      return false;
-    }
-    done += static_cast<size_t>(count);
-    if (progress) *progress += static_cast<size_t>(count);
-    if (observed) observed->bytes += static_cast<size_t>(count);
-  }
-  return done == frame.size();
+inline Frame FixtureAck(const Frame& hello, uint8_t observation) {
+  using namespace ipc::fixed_peer_wire;
+  Frame ack = Encode(Kind::kAck, ExtractChallenge(hello), kHandshakeSequence);
+  ack[kObservationOffset] = observation;
+  return ack;
 }
 
 inline bool EndOfStream(int fd, Deadline deadline) {

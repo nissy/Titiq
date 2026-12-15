@@ -11,6 +11,7 @@
 #include "config/config_handler.h"
 #include "data_manager/oss/oss_data_manager.h"
 #include "engine/engine.h"
+#include "ipc/fixed_peer_frame.h"
 #include "mac/lifecycle_trial/UnixFixtureSocket.h"
 #include "mac/swift_input_candidate/ProductPort.h"
 #include "protocol/config.pb.h"
@@ -50,7 +51,8 @@ using commands::Input;
 using commands::KeyEvent;
 using commands::Output;
 using commands::SessionCommand;
-constexpr uint8_t kInput = 3, kOutput = 4;
+namespace wire = ipc::fixed_peer_wire;
+constexpr wire::Kind kInput = wire::Kind::kInput, kOutput = wire::Kind::kOutput;
 constexpr size_t kLimit = 64 * 1024;
 constexpr char kEvidence[] = "unix-session-observation.json";
 constexpr char kAckEvidence[] = "unix-ack-observation.json";
@@ -75,20 +77,8 @@ std::optional<UnixOperation> Operation(const Input& input) {
   }
 }
 
-uint64_t Field64(const Frame& frame, size_t offset) {
-  uint64_t value = 0;
-  for (size_t n = 0; n < 8; ++n) value = (value << 8) | frame[offset + n];
-  return value;
-}
-
-Frame Header(Frame hello, uint8_t kind, uint64_t sequence) {
-  hello[5] = kind;
-  hello[6] = 0;
-  for (size_t offset = 24; offset > 16; --offset) {
-    hello[offset - 1] = static_cast<uint8_t>(sequence);
-    sequence >>= 8;
-  }
-  return hello;
+Frame Header(const Frame& hello, wire::Kind kind, uint64_t sequence) {
+  return wire::Encode(kind, wire::ExtractChallenge(hello), sequence);
 }
 
 bool WriteFrame(int fd, Frame frame, std::string bytes, Deadline deadline) {
@@ -231,9 +221,7 @@ class Rig {
     if (!proof.matches) return false;
     version_ = proof.pid_version;
     hello_ = Hello();
-    Frame expected = hello_;
-    expected[5] = kAck;
-    expected[6] = kChildProofObserved;
+    const Frame expected = FixtureAck(hello_, kChildProofObserved);
     Frame actual{};
     seen_.hello_sent = Fresh() && ValidHello(hello_) &&
         Transfer(fd_->get(), hello_, true, limit, nullptr, &seen_.hello_bytes);
@@ -249,11 +237,11 @@ class Rig {
     seen_.ack_matches = received && actual == expected;
     seen_.peer_after_ack = seen_.ack_matches && Fresh();
     if (!seen_.peer_after_ack) return false;
-    const uint64_t generation = Field64(hello_, 8);
+    const auto challenge = wire::ExtractChallenge(hello_);
     bound_ = PeerObservation{
-        {generation, local_.user, static_cast<uint32_t>(local_.audit_session),
+        {challenge.generation, local_.user, static_cast<uint32_t>(local_.audit_session),
          static_cast<uint64_t>(version_), false},
-        {IPC_PROTOCOL_VERSION, generation, {Field64(hello_, 24), Field64(hello_, 32)}}};
+        {IPC_PROTOCOL_VERSION, challenge.generation, challenge.nonce}};
     return true;
   }
 
@@ -627,9 +615,7 @@ int RunUnixSessionChild(std::string_view socket_path, std::string_view parent_ar
       S_ISSOCK(after.st_mode) && SameNode(before, after);
   ack_evidence.peer_after_engine = ack_evidence.same_fd && parent == getppid() &&
       CheckConnected(fd.get(), *me, parent, version).matches;
-  Frame ack = hello;
-  ack[5] = kAck;
-  ack[6] = proof.ObservationBits();
+  Frame ack = FixtureAck(hello, proof.ObservationBits());
   ack_evidence.ack_sent = ack_evidence.peer_after_engine &&
       Transfer(fd.get(), ack, true, deadline, nullptr, nullptr, &ack_evidence.write);
   if (ack_only) {

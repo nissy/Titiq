@@ -78,6 +78,30 @@ mozc_cc_library(
     ),
 )
 
+# Pure TQPF wire layout, shared by the closed candidate admission code and
+# the local verifier. These are not dependencies of the legacy IPC transport.
+mozc_cc_library(
+    name = "fixed_peer_frame",
+    hdrs = ["fixed_peer_frame.h"],
+    visibility = ["//mac:__pkg__"],
+)
+
+mozc_cc_library(
+    name = "fixed_peer_socket_io",
+    hdrs = ["fixed_peer_socket_io.h"],
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = ["//mac:__pkg__"],
+    deps = [":fixed_peer_frame"],
+)
+
+mozc_cc_test(
+    name = "fixed_peer_frame_test",
+    size = "small",
+    srcs = ["fixed_peer_frame_test.cc"],
+    tags = ["manual"],
+    deps = [":fixed_peer_frame"],
+)
+
 # Non-activating, bounded transport for the macOS dictionary cost inspector.
 mozc_cc_library(
     name = "macos_dictionary_cost_socket",

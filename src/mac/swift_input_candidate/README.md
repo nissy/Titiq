@@ -56,5 +56,8 @@ files without executing them. It checks packaging/IDs and link boundaries, not
 signing, launch, XPC admission, deployment or typing parity. A Mach-O linker
 code-directory load command is reported separately, never as trust evidence.
 Do not install or run this candidate. A real transport requires an approved
-release role policy, one control HELLO and a correlated HELLO on the same
-fixed descriptor before the existing prepared-session path can open.
+release role policy and an authenticated control HELLO. The private,
+unwired admission adapter now holds an acknowledgement on the same
+verified descriptor in a non-editing receipt. It has no system-proof
+issuer, descriptor-export method, or transition into Prepared. The
+shared TQPF framing does not itself confer trust.

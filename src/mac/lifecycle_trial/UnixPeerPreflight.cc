@@ -32,8 +32,7 @@ int Child(std::string_view path, std::string_view parent_pid, std::string_view p
   if (!proof.matches) return kChildPeerMismatch;
   Frame hello{};
   if (!Transfer(connected.get(), hello, false, deadline) || !ValidHello(hello)) return kChildFrame;
-  hello[5] = kAck;
-  hello[6] = proof.ObservationBits();  // Evidence, not an admission signal for the parent.
+  hello = FixtureAck(hello, proof.ObservationBits());  // Fixture evidence only.
   if (!Transfer(connected.get(), hello, true, deadline)) return kChildFrame;
   // The parent must observe the child alive while validating ACK. Half-close
   // to expose EOF there, but stay alive until the parent closes its side.
@@ -63,8 +62,7 @@ int Parent() {
   Frame hello = Hello();
   const bool sent = proof.matches && child.Live() && ValidHello(hello) &&
       Transfer(connected.get(), hello, true, deadline);
-  hello[5] = kAck;
-  hello[6] = kChildProofObserved;
+  hello = FixtureAck(hello, kChildProofObserved);
   Frame received{};
   const bool ack = sent && Transfer(connected.get(), received, false, deadline) && hello == received;
   const bool rechecked = ack && child.Live() &&

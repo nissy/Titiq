@@ -18,6 +18,7 @@ class MacPeerAdmission final {
   struct ReleaseSpec;
   class Control;
   class QuarantinedSocket;
+  class CorrelatedSocket;
 };
 
 }  // namespace mozc::client
