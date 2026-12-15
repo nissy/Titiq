@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -28,13 +29,24 @@ using mozc::commands::KeyEvent;
 using mozc::commands::Output;
 
 @interface TQStoryEditor : NSTextView <TQSwiftHostEvidence>
+@property(nonatomic, readonly) NSUInteger initialWindowCommits;
+@property(nonatomic, readonly) NSUInteger initialWindowMarkWrites;
 @end
 @implementation TQStoryEditor {
   uint64_t _storyRevision;
+  NSUInteger _initialWindowCommits;
+  NSUInteger _initialWindowMarkWrites;
+}
+- (NSUInteger)initialWindowCommits { return _initialWindowCommits; }
+- (NSUInteger)initialWindowMarkWrites { return _initialWindowMarkWrites; }
+- (void)insertText:(id)value replacementRange:(NSRange)replacement {
+  ++_initialWindowCommits;
+  [super insertText:value replacementRange:replacement];
 }
 - (BOOL)titiqProtected { return NO; }
 - (NSTextInputContext*)inputContext { return nil; }
 - (void)setMarkedText:(id)text selectionRange:(NSRange)range replacementRange:(NSRange)replacement {
+  ++_initialWindowMarkWrites;
   if (range.location == NSNotFound) range = NSMakeRange([text length], 0);
   ++_storyRevision;
   [self setMarkedText:text selectedRange:range replacementRange:replacement];
@@ -150,6 +162,7 @@ struct Observation {
   Command last;
   size_t edits = 0;
   size_t replies = 0;
+  size_t opens = 0;
   uint64_t session = 0;
 };
 
@@ -176,6 +189,7 @@ class IsolatedConnection final : public mozc::mac_candidate::Connection {
         !output.status().has_activated() || !output.status().activated() ||
         !output.status().has_mode() || output.status().mode() != mozc::commands::HIRAGANA) return 0;
     seen_.session = id;
+    ++seen_.opens;
     return id;
   }
 
@@ -190,6 +204,69 @@ class IsolatedConnection final : public mozc::mac_candidate::Connection {
     *seen_.last.mutable_input() = input;
     *seen_.last.mutable_output() = output;
     return TQTrialDeliveryReply;
+  }
+
+  // This fixture sends the same transaction that SettingsBridge's client
+  // sends. It is handled in this actual SessionHandler, never a macOS
+  // settings window, injected getter, or installed endpoint.
+  bool ApplyFirstWindowForTrial(bool choice) {
+    const auto requestConfig = [&](mozc::config::Config* value) {
+      Input get;
+      get.set_type(Input::GET_CONFIG);
+      Output reply;
+      if (!Evaluate(get, reply) || !reply.has_config() || reply.has_result() || reply.has_preedit()) return false;
+      *value = reply.config();
+      return true;
+    };
+    const auto configFlags = [](const mozc::config::Config& cfg) -> NSDictionary* {
+      return @{@"live_conversion":cfg.has_use_live_conversion() ? (id)@(cfg.use_live_conversion()) : NSNull.null,
+                @"auto_conversion":cfg.has_use_auto_conversion() ? (id)@(cfg.use_auto_conversion()) : NSNull.null,
+                @"direct_commit":cfg.has_use_direct_commit() ? (id)@(cfg.use_direct_commit()) : NSNull.null,
+                @"zenz_correction":cfg.has_use_zenz_live_correction() ? (id)@(cfg.use_zenz_live_correction()) : NSNull.null,
+                @"history_suggest":cfg.has_use_history_suggest() ? (id)@(cfg.use_history_suggest()) : NSNull.null,
+                @"dictionary_suggest":cfg.has_use_dictionary_suggest() ? (id)@(cfg.use_dictionary_suggest()) : NSNull.null,
+                @"realtime_conversion":cfg.has_use_realtime_conversion() ? (id)@(cfg.use_realtime_conversion()) : NSNull.null,
+                @"msime":cfg.has_session_keymap() && cfg.session_keymap() == mozc::config::Config::MSIME ? @YES : @NO};
+    };
+    const auto expected = [&](const mozc::config::Config& cfg, bool selected) {
+      return cfg.has_show_candidate_window_on_initial_conversion() &&
+          cfg.show_candidate_window_on_initial_conversion() == selected &&
+          [configFlags(cfg) isEqualToDictionary:@{@"live_conversion":@NO, @"auto_conversion":@NO,
+            @"direct_commit":@NO, @"zenz_correction":@NO, @"history_suggest":@NO,
+            @"dictionary_suggest":@NO, @"realtime_conversion":@NO, @"msime":@YES}];
+    };
+    mozc::config::Config before;
+    if (!requestConfig(&before) || !expected(before, !choice)) {
+      Log(@{@"phase":@"setting_apply", @"status":@"HOLD_OPPOSITE_EXPLICIT_SEED_UNAVAILABLE",
+            @"requested":@(choice), @"macOS_settings_UI_verified":@NO, @"notification_verified":@NO});
+      return false;
+    }
+    Input apply;
+    apply.set_type(Input::COMPARE_AND_SET_CONFIG);
+    *apply.mutable_expected_config() = before;
+    *apply.mutable_config() = before;
+    apply.mutable_config()->set_show_candidate_window_on_initial_conversion(choice);
+    Output reply;
+    const bool handled = Evaluate(apply, reply);
+    const bool observedAck = handled && reply.has_config_update_result() &&
+        reply.config_update_result() == Output::CONFIG_UPDATE_SUCCESS && reply.has_config() &&
+        !reply.has_preedit() && !reply.has_result();
+    const bool ack = observedAck && expected(reply.config(), choice);
+    mozc::config::Config effective;
+    const bool checkedGet = ack && requestConfig(&effective);
+    const bool readBack = checkedGet && expected(effective, choice);
+    Log(@{@"phase":@"setting_apply", @"status":readBack ? @"ACK_AND_EFFECTIVE_READBACK_ONLY" : @"HOLD_APPLY_UNVERIFIED",
+          @"scope":@"isolated_SessionHandler_COMPARE_AND_SET_CONFIG",
+          @"seed_present":@YES, @"seed":@(!choice), @"requested":@(choice),
+          @"explicit_config_ack":@(ack), @"effective_readback":@(readBack),
+          @"effective_present":@(readBack && effective.has_show_candidate_window_on_initial_conversion()),
+          @"effective":checkedGet && effective.has_show_candidate_window_on_initial_conversion() ?
+              (id)@(effective.show_candidate_window_on_initial_conversion()) : NSNull.null,
+          @"before_flags":configFlags(before),
+          @"ack_flags":observedAck ? (id)configFlags(reply.config()) : NSNull.null,
+          @"effective_flags":checkedGet ? (id)configFlags(effective) : NSNull.null,
+          @"macOS_settings_UI_verified":@NO, @"notification_verified":@NO});
+    return readBack;
   }
 
  private:
@@ -211,6 +288,7 @@ struct Result {
   size_t keys = 0;
   size_t deliveries = 0;
   size_t renderKey = 0;
+  bool initialWindowMetadataOnly = false;
   bool shown = false;
   bool active = false;
   bool became_key = false;
@@ -267,6 +345,13 @@ bool Press(TQSwiftInputController* entry, TQStoryEditor* editor,
   if (!g_drawing.visibleTicket) g_result->renderKey = 0;
   [g_drawing exposePresentationTo:g_last];
   ObserveSafety();
+  if (g_result->initialWindowMetadataOnly) {
+    Log(@{@"entry":@"TQSwiftInputController.handleEvent", @"event_index":@(g_result->keys),
+          @"synthetic_key_code":@(code), @"handled":@(handled), @"wire":@(seen.edits-old),
+          @"wire_reply":@(seen.replies-oldReply), @"session":String(std::to_string(seen.session)), @"opens":@(seen.opens),
+          @"ticket":@(g_drawing.visibleTicket), @"paint_pixels":@(g_drawing.paintedPixels)});
+    return seen.session && handled && seen.edits == old+1 && seen.replies == oldReply+1;
+  }
   const auto& output = seen.last.output();
   const auto& wire = output.candidate_window();
   NSString* rawFocus = @"";
@@ -324,12 +409,175 @@ bool Capture(NSString* name, NSString* directory) {
   return captured;
 }
 
-int Run(NSDictionary* scenario, NSString* captureDir) {
-  const auto cfg = scenario[@"config"];
-  if (![cfg isKindOfClass:NSDictionary.class] ||
+bool FirstWindowUncommittedField(const Output& output) {
+  if (g_editor.titiqProtected || !g_editor.hasMarkedText ||
+      g_editor.window != g_host || g_editor.superview != g_host.contentView ||
+      output.has_result() || !output.has_preedit() || output.preedit().segment_size() != 1) return false;
+  const NSRange mark = g_editor.markedRange;
+  NSString* expected = String(output.preedit().segment(0).value());
+  if (mark.location != 0 || !mark.length || mark.length != expected.length ||
+      g_editor.length != static_cast<NSInteger>(mark.length) || g_editor.initialWindowCommits) return false;
+  NSAttributedString* actual = [g_editor attributedSubstringFromRange:mark];
+  return actual.length == mark.length && [expected compare:actual.string options:NSLiteralSearch] == NSOrderedSame;
+}
+
+bool FirstWindowEdge(Observation& seen, bool shouldShow, int expectedIndex, uint64_t previousTicket) {
+  const auto& output = seen.last.output();
+  const auto& raw = output.candidate_window();
+  const bool rawWindow = output.has_candidate_window();
+  const bool rawFocus = rawWindow && raw.has_focused_index();
+  NSString* focused = nil;
+  NSUInteger rawFocusMatches = 0;
+  if (rawFocus) {
+    for (const auto& row : raw.candidate()) {
+      if (row.index() != raw.focused_index()) continue;
+      focused = String(row.value());
+      ++rawFocusMatches;
+    }
+  }
+  const bool indexExpected = rawFocus && raw.focused_index() == expectedIndex &&
+      rawFocusMatches == 1 && focused.length;
+  const bool actualCandidateTextMatchesMark = indexExpected && output.preedit().segment_size() == 1 &&
+      [focused isEqualToString:String(output.preedit().segment(0).value())];
+  const auto& displayed = g_last.output().candidate_window();
+  const bool sameCurrentView = g_editor.window == g_host && g_editor.superview == g_host.contentView;
+  // The painted packet is independent of a raw Session candidate response.
+  const bool painted = g_drawing.visibleTicket && g_drawing.visibleTicket != previousTicket &&
+      ViewShown(look::kCandidateView) && g_drawing.paintedPixels &&
+      g_result->renderKey == g_result->keys && sameCurrentView;
+  const bool displayedSame = painted && g_last.output().has_candidate_window() &&
+      displayed.has_focused_index() && rawFocus && displayed.focused_index() == raw.focused_index() &&
+      displayed.SerializeAsString() == raw.SerializeAsString();
+  const bool uncommitted = FirstWindowUncommittedField(output);
+  const bool explicitConversion = output.preedit().segment_size() == 1 && !output.live_conversion() &&
+      output.preedit().segment(0).annotation() == mozc::commands::Preedit::Segment::HIGHLIGHT;
+  const bool noView = !g_drawing.visibleTicket && !g_drawing.paintedPixels &&
+      !ViewShown(look::kCandidateView) && !g_last.output().has_candidate_window();
+  Log(@{@"phase":@"initial_conversion_edge", @"key_index":@(g_result->keys),
+        @"session":String(std::to_string(seen.session)), @"raw_list":@(rawWindow),
+        @"raw_conversion_category":@(rawWindow && raw.has_category() && raw.category() == mozc::commands::CONVERSION),
+        @"raw_focus":rawFocus ? (id)@(raw.focused_index()) : NSNull.null,
+        @"raw_rows":@(raw.candidate_size()), @"focus_matches_own_mark":@(actualCandidateTextMatchesMark),
+        @"raw_explicit_conversion_highlight":@(explicitConversion),
+        @"uncommitted_in_original_field":@(uncommitted), @"commit_insertions":@(g_editor.initialWindowCommits),
+        @"engine_result":@(output.has_result()), @"same_current_fixture_view":@(sameCurrentView),
+        @"painted_ticket":@(g_drawing.visibleTicket), @"painted_pixels":@(g_drawing.paintedPixels),
+        @"fresh_own_view_paint":@(painted), @"displayed_packet_matches_current_reply":@(displayedSame),
+        @"render_key_index":@(g_result->renderKey), @"no_view":@(noView)});
+  return uncommitted && explicitConversion && sameCurrentView &&
+      (shouldShow ? raw.has_category() && raw.category() == mozc::commands::CONVERSION &&
+                         actualCandidateTextMatchesMark && displayedSame
+                   : !rawWindow && noView);
+}
+
+int InitialWindowSettingTrial(TQSwiftInputController* entry, IsolatedConnection& connection,
+                              Observation& seen, NSString* outputDirectory, bool choice) {
+  const auto unsafe = [] {
+    ObserveSafety();
+    return !NSApp || NSApp.activationPolicy != NSApplicationActivationPolicyProhibited ||
+        g_result->active || g_result->became_key || g_result->shown;
+  };
+  const auto finish = [&](int code, NSString* reason) {
+    bool visible = unsafe();
+    [entry deactivateServer:g_editor];
+    visible |= unsafe();
+    if (visible) {
+      if (g_host.isVisible) [g_host orderOut:nil];
+      if (g_drawing.window.isVisible) [g_drawing.window orderOut:nil];
+      [[NSFileManager defaultManager] createDirectoryAtPath:
+          [outputDirectory stringByAppendingPathComponent:@".safety-stop"]
+          withIntermediateDirectories:NO attributes:nil error:nullptr];
+    }
+    Log(@{@"phase":@"initial_window_end", @"status":visible ? @"SAFETY_STOP" :
+          code == 0 ? @"OFFSCREEN_SETTING_APPLY_ONLY" : code == 1 ? @"FAIL_OFFSCREEN" : @"HOLD_OFFSCREEN",
+          @"reason":visible ? @"nonactivation_unverified" : reason,
+          @"requested":@(choice), @"native_IME_verified":@NO, @"macOS_settings_UI_verified":@NO,
+          @"notification_verified":@NO, @"legacy_full_case_pass":@NO});
+    return visible ? 4 : code;
+  };
+  const auto snapshot = [&]() -> NSDictionary* {
+    return @{@"session":String(std::to_string(seen.session)), @"opens":@(seen.opens),
+              @"wire_keys":@(seen.edits), @"wire_replies":@(seen.replies),
+              @"host_insertions":@(g_editor.initialWindowCommits), @"host_mark_calls":@(g_editor.initialWindowMarkWrites),
+              @"field_length":@(g_editor.length), @"has_mark":@(g_editor.hasMarkedText),
+              @"selection_is_empty_at_start":@(NSEqualRanges(g_editor.selectedRange, NSMakeRange(0, 0))),
+              @"same_fixture_field":@(!g_editor.titiqProtected && g_editor.window == g_host &&
+                                        g_editor.superview == g_host.contentView),
+              @"view_ticket":@(g_drawing.visibleTicket), @"view_pixels":@(g_drawing.paintedPixels)};
+  };
+  const auto isolateEmpty = [&](NSDictionary* state) {
+    return seen.session && seen.opens == 1 && !seen.edits && !seen.replies &&
+        !g_editor.initialWindowCommits && !g_editor.initialWindowMarkWrites &&
+        !g_editor.length && !g_editor.hasMarkedText && !g_drawing.visibleTicket && !g_drawing.paintedPixels &&
+        [state[@"same_fixture_field"] boolValue] && [state[@"selection_is_empty_at_start"] boolValue];
+  };
+  const auto session = seen.session;
+  const auto revision = g_editor.titiqRevision;
+  if (unsafe()) return finish(4, @"unsafe");
+  // The snapshots are independent of the transaction ACK/readback. In this
+  // fixture length zero identifies the empty field without copying its text.
+  NSDictionary* beforeApply = snapshot();
+  if (!isolateEmpty(beforeApply) || !revision) return finish(2, @"setting_empty_session_precondition_unproven");
+  const bool applied = connection.ApplyFirstWindowForTrial(choice);
+  if (unsafe()) return finish(4, @"unsafe");
+  NSDictionary* afterApply = snapshot();
+  const bool revisionUnchanged = [revision isEqualToNumber:g_editor.titiqRevision];
+  Log(@{@"phase":@"setting_apply_context", @"requested":@(choice), @"before":beforeApply,
+        @"after":afterApply, @"revision_unchanged":@(revisionUnchanged)});
+  if (!isolateEmpty(afterApply) || ![beforeApply isEqualToDictionary:afterApply] || !revisionUnchanged) {
+    return finish(1, @"setting_changed_editor_or_session_before_input");
+  }
+  if (!applied) return finish(2, @"settings_apply_not_proven");
+  for (char letter : std::string_view("aiueo")) {
+    auto it = LetterKeys().find(letter);
+    if (it == LetterKeys().end()) return finish(2, @"legacy_key_missing");
+    NSString* ch = [NSString stringWithFormat:@"%c", letter];
+    if (!Press(entry, g_editor, seen, ch, it->second, ch)) return finish(1, @"legacy_reading_key_rejected");
+    if (unsafe()) return finish(4, @"unsafe");
+    if (seen.session != session || seen.opens != 1 || g_editor.initialWindowCommits) {
+      return finish(1, @"changed_session_or_initially_committed");
+    }
+  }
+  if (!FirstWindowUncommittedField(seen.last.output()) || g_drawing.visibleTicket ||
+      seen.last.output().has_candidate_window() || seen.last.output().live_conversion() ||
+      seen.last.output().preedit().segment(0).annotation() != mozc::commands::Preedit::Segment::UNDERLINE ||
+      ![String(seen.last.output().preedit().segment(0).value()) isEqualToString:@"あいうえお"]) {
+    return finish(2, @"legacy_plain_reading_precondition_not_joined");
+  }
+  if (!Press(entry, g_editor, seen, @"Space", kVK_Space, @" ")) {
+    return finish(1, @"first_physical_space_not_delivered");
+  }
+  if (unsafe()) return finish(4, @"unsafe");
+  // The old Mock made the first conversion a single real segment. Do not
+  // treat a dictionary producing another shape as equivalent to that case.
+  if (seen.last.output().preedit().segment_size() > 1 && !seen.last.output().has_result() &&
+      !g_editor.initialWindowCommits && seen.session == session && seen.opens == 1) {
+    return finish(2, @"genuine_dictionary_did_not_make_legacy_single_segment");
+  }
+  if (seen.session != session || seen.opens != 1 || !seen.last.output().consumed() ||
+      !FirstWindowEdge(seen, choice, 0, 0)) return finish(1, @"first_conversion_contract_mismatch");
+
+  if (!choice) return finish(0, @"OFF_initial_reply_has_no_window_and_did_not_commit");
+  if (seen.last.output().candidate_window().candidate_size() < 2) {
+    return finish(2, @"genuine_dictionary_lacks_visible_second_row");
+  }
+  const auto firstTicket = g_drawing.visibleTicket;
+  if (!Press(entry, g_editor, seen, @"Space", kVK_Space, @" ")) {
+    return finish(1, @"second_physical_space_not_delivered");
+  }
+  if (unsafe()) return finish(4, @"unsafe");
+  if (seen.session != session || seen.opens != 1 || !seen.last.output().consumed() ||
+      !FirstWindowEdge(seen, true, 1, firstTicket)) return finish(1, @"second_conversion_contract_mismatch");
+  return finish(0, @"ON_first_row_stayed_focused_then_second_space_advanced_without_commit");
+}
+
+int Run(NSDictionary* scenario, NSString* captureDir, std::optional<bool> firstWindow = std::nullopt) {
+  const bool initialSetting = firstWindow.has_value();
+  const auto cfg = initialSetting ? @{@"live_conversion":@NO, @"suggest":@NO} : scenario[@"config"];
+  if (!initialSetting && (![cfg isKindOfClass:NSDictionary.class] ||
       ![cfg isEqualToDictionary:@{@"live_conversion":@NO, @"suggest":@NO}] ||
       ![scenario[@"steps"] isKindOfClass:NSArray.class] || scenario[@"known_issue"] ||
-      scenario[@"user_words"] || scenario[@"script"] || scenario[@"variants"]) return 2;
+      scenario[@"user_words"] || scenario[@"script"] || scenario[@"variants"])) return 2;
   mozc::config::Config config;
   mozc::config::ConfigHandler::GetDefaultConfig(&config);
   config.set_use_live_conversion([cfg[@"live_conversion"] boolValue]);
@@ -344,23 +592,34 @@ int Run(NSDictionary* scenario, NSString* captureDir) {
   // isolated SessionHandler reads a normalized copy from ConfigHandler.
   // Carry the effective legacy accessor value across that boundary without
   // changing the product default or the original fixture.
-  const bool hasLegacyInitialWindow = config.has_show_candidate_window_on_initial_conversion();
-  const bool legacyInitialWindow = config.show_candidate_window_on_initial_conversion();
-  config.set_show_candidate_window_on_initial_conversion(legacyInitialWindow);
-  mozc::config::ConfigHandler::SetConfig(config);
-  const auto effective = mozc::config::ConfigHandler::GetCopiedConfig();
-  Log(@{@"phase":@"isolated_config", @"accessor":@"show_candidate_window_on_initial_conversion",
-        @"legacy_presence":@(hasLegacyInitialWindow), @"legacy_value":@(legacyInitialWindow),
-        @"normalized_presence":@(effective.has_show_candidate_window_on_initial_conversion()),
-        @"normalized_value":@(effective.show_candidate_window_on_initial_conversion())});
-  if (!effective.has_show_candidate_window_on_initial_conversion() ||
-      effective.show_candidate_window_on_initial_conversion() != legacyInitialWindow) return 2;
+  if (initialSetting) {
+    // Seed the opposite explicit value in the isolated profile. Only the
+    // separate real compare-and-set can produce the tested setting.
+    config.set_session_keymap(mozc::config::Config::MSIME);
+    config.set_use_auto_conversion(false);
+    config.set_use_direct_commit(false);
+    config.set_show_candidate_window_on_initial_conversion(!*firstWindow);
+    if (!mozc::config::ConfigHandler::SetConfig(config)) return 2;
+  } else {
+    const bool hasLegacyInitialWindow = config.has_show_candidate_window_on_initial_conversion();
+    const bool legacyInitialWindow = config.show_candidate_window_on_initial_conversion();
+    config.set_show_candidate_window_on_initial_conversion(legacyInitialWindow);
+    mozc::config::ConfigHandler::SetConfig(config);
+    const auto effective = mozc::config::ConfigHandler::GetCopiedConfig();
+    Log(@{@"phase":@"isolated_config", @"accessor":@"show_candidate_window_on_initial_conversion",
+          @"legacy_presence":@(hasLegacyInitialWindow), @"legacy_value":@(legacyInitialWindow),
+          @"normalized_presence":@(effective.has_show_candidate_window_on_initial_conversion()),
+          @"normalized_value":@(effective.show_candidate_window_on_initial_conversion())});
+    if (!effective.has_show_candidate_window_on_initial_conversion() ||
+        effective.show_candidate_window_on_initial_conversion() != legacyInitialWindow) return 2;
+  }
   auto engine = mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>());
   if (!engine.ok()) return 2;
 
   [NSApplication sharedApplication];
   [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
   Result result;
+  result.initialWindowMetadataOnly = initialSetting;
   g_result = &result;
   Observation seen;
   g_editor = [[TQStoryEditor alloc] initWithFrame:NSMakeRect(0, 0, 660, 260)];
@@ -375,18 +634,23 @@ int Run(NSDictionary* scenario, NSString* captureDir) {
   g_checks = [NSMutableArray array];
   g_files = [NSMutableArray array];
   ObserveSafety();
-  Log(@{@"fixture":@"space_with_live_conversion_off", @"controller":@"TQSwiftInputController",
+  if (initialSetting) Log(@{@"phase":@"initial_window_fixture", @"source_release":@"1c4a350f674c69c24507f8bfa02efb18592bdbdf",
+      @"source_on":@"InitialConversionCanOpenCandidateWindowWithoutMovingCandidate",
+      @"source_off":@"InitialConversionOptionCanBeDisabled", @"requested":@(*firstWindow),
+      @"scope":@"isolated_product_common_input", @"old_mock_used":@NO, @"live":@NO});
+  else Log(@{@"fixture":@"space_with_live_conversion_off", @"controller":@"TQSwiftInputController",
         @"focus_source":@"published candidate packet", @"list_source":@"detached visible view tree",
         @"connection":@"isolated SessionHandler", @"os_posting":@NO,
         @"fixture_sha":String(kUnchangedFixtureSHA), @"case_sha":String(kUnchangedCaseSHA),
         @"matcher_sha":String(kUnchangedMatcherBodySHA)});
+  auto endpoint = std::make_unique<IsolatedConnection>(std::move(engine).value(), seen);
+  IsolatedConnection* testSettings = endpoint.get();
   TQSwiftInputController* entry = [TQSwiftInputController
-      isolatedControllerWithClient:g_editor
-      endpoint:std::make_unique<IsolatedConnection>(std::move(engine).value(), seen)
-      display:g_drawing];
+      isolatedControllerWithClient:g_editor endpoint:std::move(endpoint) display:g_drawing];
   if (!entry || entry.class != TQSwiftInputController.class) return 2;
   [entry activateServer:g_editor];
   if (!seen.session) return 2;
+  if (initialSetting) return InitialWindowSettingTrial(entry, *testSettings, seen, captureDir, *firstWindow);
 
   for (NSDictionary* step in scenario[@"steps"]) {
     if (step[@"type"] && step.count == 1) {
@@ -432,12 +696,17 @@ int Run(NSDictionary* scenario, NSString* captureDir) {
 
 int main(int argc, char** argv) {
   @autoreleasepool {
-    if (argc != 3 || std::string_view(argv[2]) != "space_with_live_conversion_off") return 2;
+    if (argc != 3) return 2;
+    const std::string_view name = argv[2];
+    const bool firstWindowOn = name == "initial-window.live_off.on";
+    const bool firstWindowOff = name == "initial-window.live_off.off";
+    if (!firstWindowOn && !firstWindowOff && name != "space_with_live_conversion_off") return 2;
     const char* profile = getenv("TITIQ_TRIAL_PROFILE");
     if (!profile || !std::filesystem::is_directory(profile) || !std::filesystem::is_empty(profile)) return 2;
     mozc::SystemUtil::SetUserProfileDirectory(profile);
     NSString* out = [NSString stringWithUTF8String:argv[1]];
     if (!out || !std::filesystem::is_directory(argv[1]) || !std::filesystem::is_empty(argv[1])) return 2;
+    if (firstWindowOn || firstWindowOff) return Run(nil, out, firstWindowOn);
     NSData* raw = [NSData dataWithBytes:kUnchangedScenario length:sizeof(kUnchangedScenario)-1];
     NSDictionary* scenario = [NSJSONSerialization JSONObjectWithData:raw options:0 error:nullptr];
     if (![scenario isKindOfClass:NSDictionary.class] ||
