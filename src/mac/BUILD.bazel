@@ -782,6 +782,23 @@ swift_library(
 )
 
 mozc_objc_library(
+    name = "lifecycle_trial_wire",
+    srcs = ["lifecycle_trial/WireFacts.mm"],
+    hdrs = ["lifecycle_trial/WireFacts.h"],
+    sdk_frameworks = [
+        "AppKit",
+        "Carbon",
+    ],
+    tags = ["manual"],
+    deps = [
+        ":keycode_map",
+        ":lifecycle_trial_swift",
+        "//protocol:commands_cc_proto",
+        "@com_google_absl//absl/strings:string_view",
+    ],
+)
+
+mozc_objc_library(
     name = "lifecycle_trial_lib",
     srcs = ["lifecycle_trial/Trial.mm"],
     sdk_frameworks = [
@@ -793,6 +810,7 @@ mozc_objc_library(
     deps = [
         ":keycode_map",
         ":lifecycle_trial_swift",
+        ":lifecycle_trial_wire",
         "//base:system_util",
         "//base:version",
         "//client",
@@ -813,4 +831,35 @@ mozc_cc_binary(
     name = "lifecycle_trial",
     tags = ["manual"],
     deps = [":lifecycle_trial_lib"],
+)
+
+# SDK-only manual probe: no installed input source, app target or server.
+mozc_objc_library(
+    name = "lifecycle_imk_probe_lib",
+    srcs = ["lifecycle_trial/IMKProbe.mm"],
+    sdk_frameworks = [
+        "AppKit",
+        "Carbon",
+        "InputMethodKit",
+    ],
+    tags = ["manual"],
+    deps = [
+        ":keycode_map",
+        ":lifecycle_trial_swift",
+        ":lifecycle_trial_wire",
+        "//base:system_util",
+        "//config:config_handler",
+        "//data_manager/oss:oss_data_manager",
+        "//engine",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//session:session_handler",
+        "@com_google_absl//absl/flags:flag",
+    ],
+)
+
+mozc_cc_binary(
+    name = "lifecycle_imk_probe",
+    tags = ["manual"],
+    deps = [":lifecycle_imk_probe_lib"],
 )

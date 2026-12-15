@@ -260,7 +260,6 @@ struct State {
                                  _ change: TQTrialEdit, _ field: AnyObject) -> Action {
         work = .ready
         switch after {
-        case .ordinary: return .consumeKey
         case let .mark(origin, callback):
             let mark = change.expectedMark
             guard let callback else {
@@ -275,7 +274,7 @@ struct State {
         case let .resume(key):
             edit?.composition = .mark(change.expectedMark, .continuation)
             return observe(ticket, field, .key(key))
-        case .split, .candidate, .retire:
+        case .split, .commit, .retire:
             return stop()
         }
     }
@@ -312,16 +311,27 @@ private extension State {
 }
 
 private extension State {
-    mutating func confirm(_ ticket: Ticket, _ content: UndoSpan,
-                          _ fact: TQTrialObserved, _ engine: AnyObject) -> Action {
-        guard let proof = content.verified(fact) else { return stop() }
-        if content.preview == nil {
-            edit?.composition = .committed(proof)
-            work = .ready
-            return .consumeKey
+    mutating func verifyCommit(_ insertion: Insertion, _ tag: UInt64?, _ fact: TQTrialObserved) -> Action {
+        // IMK's writer returns void. Even ordinary commits are not known
+        // to have happened until the same field reflects this insertion.
+        guard insertion.matches(fact) else { return stop() }
+        if let tag, let revision = fact.revision {
+            let content = UndoSpan(tag: tag, insertion: insertion, preview: nil)
+            edit?.composition = .committed(VerifiedUndo(content: content, revision: revision.uint64Value))
         }
-        work = .acknowledging(ticket, proof)
-        return .send(ticket, engine, .undo(content.tag, prepare: false))
+        work = .ready
+        return .consumeKey
+    }
+
+    mutating func confirm(_ ticket: Ticket, _ followup: Confirmation,
+                          _ fact: TQTrialObserved, _ engine: AnyObject) -> Action {
+        switch followup {
+        case let .commit(insertion, tag): return verifyCommit(insertion, tag, fact)
+        case let .undoPreview(content):
+            guard let proof = content.verified(fact) else { return stop() }
+            work = .acknowledging(ticket, proof)
+            return .send(ticket, engine, .undo(content.tag, prepare: false))
+        }
     }
 
     mutating func restore(_ ticket: Ticket, _ proof: VerifiedUndo,
@@ -330,7 +340,7 @@ private extension State {
         guard let preedit = record.restoration(reply) else { return stop() }
         let plan = Plan(ticket: ticket, target: .undo(proof))
         let pending = UndoSpan(tag: record.tag, insertion: record.insertion, preview: preedit)
-        return offer(plan, field, preedit.at(record.span.range), then: .confirm(pending))
+        return offer(plan, field, preedit.at(record.span.range), then: .confirm(.undoPreview(pending)))
     }
 
     mutating func reconcile(_ ticket: Ticket, _ proof: VerifiedUndo,

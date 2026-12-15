@@ -152,11 +152,23 @@ enum Composition {
     case deferred(Remainder), committed(VerifiedUndo)
 }
 
+enum Confirmation {
+    case commit(Insertion, undoTag: UInt64?)
+    case undoPreview(UndoSpan)
+
+    var query: TQTrialQuery {
+        switch self {
+        case let .commit(insertion, _): return TQTrialQuery(probe: insertion.span.range, needsCaret: true)
+        case let .undoPreview(content): return content.query
+        }
+    }
+}
+
 enum Observation {
     case key(Stroke, undo: VerifiedUndo? = nil)
     case prefix(Remainder, next: Stroke?)
     case prepare(VerifiedUndo)
-    case confirm(UndoSpan)
+    case confirm(Confirmation)
     case schedule(Mark, Origin, TQTrialCorrection)
     case poll(Mark, ScheduledCorrection)
 
@@ -172,9 +184,9 @@ enum Observation {
 }
 
 enum Followup {
-    case ordinary, mark(Origin, TQTrialCorrection? = nil)
+    case mark(Origin, TQTrialCorrection? = nil)
     case split(Preedit), prefix(Remainder), resume(Stroke)
-    case candidate(UInt64), confirm(UndoSpan), retire
+    case commit(undoTag: UInt64?), confirm(Confirmation), retire
 
     func query(for target: Target) -> TQTrialQuery {
         switch target {
@@ -182,7 +194,7 @@ enum Followup {
         case let .undo(proof): return proof.content.query
         default:
             switch self {
-            case .split, .candidate: return TQTrialQuery(needsLength: true)
+            case .split, .commit: return TQTrialQuery(needsLength: true)
             default: return TQTrialQuery()
             }
         }
@@ -193,11 +205,9 @@ enum Followup {
         case let .split(rest):
             guard let proof = Insertion(edit, previousLength: fact.length) else { return nil }
             return .prefix(Remainder(insertion: proof, preedit: rest))
-        case let .candidate(tag):
-            guard fact.revision != nil, let proof = Insertion(edit, previousLength: fact.length) else {
-                return .ordinary
-            }
-            return .confirm(UndoSpan(tag: tag, insertion: proof, preview: nil))
+        case let .commit(tag):
+            guard let proof = Insertion(edit, previousLength: fact.length) else { return nil }
+            return .confirm(.commit(proof, undoTag: tag))
         default: return self
         }
     }
@@ -234,7 +244,7 @@ extension TQTrialReply {
         // The Session controls persistence. Its private_input flag is not
         // an instruction to disable local text Undo in a non-secure field.
         guard case .mark(_, .ordinary, _) = source, !live, undo.textResult,
-              let tag = undo.tag, tag.uint64Value > 0 else { return .ordinary }
-        return .candidate(tag.uint64Value)
+              let tag = undo.tag, tag.uint64Value > 0 else { return .commit(undoTag: nil) }
+        return .commit(undoTag: tag.uint64Value)
     }
 }

@@ -26,6 +26,7 @@
 #include "data_manager/oss/oss_data_manager.h"
 #include "ipc/ipc.h"
 #include "mac/KeyCodeMap.h"
+#include "mac/lifecycle_trial/WireFacts.h"
 #include "mac/lifecycle_trial_swift-Swift.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -160,83 +161,7 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
   mozc::SessionHandler handler_;
 };
 
-NSString* String(absl::string_view text) {
-  return [[NSString alloc] initWithBytes:text.data() length:text.size()
-                               encoding:NSUTF8StringEncoding];
-}
-
-NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
-  NSUInteger i = 0;
-  while (i < text.length && points-- > 0) {
-    const unichar lead = [text characterAtIndex:i++];
-    if (CFStringIsSurrogateHighCharacter(lead) && i < text.length &&
-        CFStringIsSurrogateLowCharacter([text characterAtIndex:i])) ++i;
-  }
-  return i;
-}
-
 }  // namespace
-
-@interface TQCorrectionPacket : NSObject {
- @public
-  SessionCommand command;
-}
-@end
-@implementation TQCorrectionPacket
-@end
-
-namespace {
-TQTrialReply* ReplyFacts(bool ok, const Output& out) {
-  NSString* result = out.has_result() ? String(out.result().value()) : nil;
-  NSMutableArray<TQTrialSegment*>* preedit = nil;
-  NSMutableString* joined = nil;
-  bool valid = !out.has_result() || result != nil;
-  if (out.preedit().segment_size() > 0) {
-    preedit = [NSMutableArray array];
-    joined = [NSMutableString string];
-    for (const auto& seg : out.preedit().segment()) {
-      NSString* part = String(seg.value());
-      if (!part) { valid = false; break; }
-      [preedit addObject:[[TQTrialSegment alloc] initWithText:part highlighted:
-                         seg.annotation() == mozc::commands::Preedit::Segment::HIGHLIGHT]];
-      [joined appendString:part];
-    }
-  }
-  const auto& deletion = out.deletion_range();
-  const bool undo = out.has_callback() &&
-      out.callback().session_command().type() == SessionCommand::UNDO;
-  TQTrialCorrection* correction = nil;
-  if (out.has_callback() &&
-      out.callback().session_command().type() == SessionCommand::APPLY_ZENZ_LIVE_CORRECTION) {
-    TQCorrectionPacket* packet = [TQCorrectionPacket new];
-    packet->command = out.callback().session_command();
-    correction = [[TQTrialCorrection alloc] initWithPacket:packet
-        delay:out.callback().has_delay_millisec() ? @(out.callback().delay_millisec()) : nil];
-  }
-  const bool other = !valid || out.has_url() || out.has_launch_tool_mode() ||
-      (out.has_callback() && !undo && !correction) || (out.has_deletion_range() &&
-      !(deletion.has_offset() && deletion.has_length()));
-  TQTrialUndoFacts* facts = [[TQTrialUndoFacts alloc]
-      initWithTag:out.result().has_undo_id() ? @(out.result().undo_id()) : nil
-          callback:undo
-            offset:deletion.has_offset() ? @(deletion.offset()) : nil
-            length:deletion.has_length() ? @(deletion.length()) : nil
-        textResult:out.has_result() && out.result().type() == mozc::commands::Result::STRING];
-  return [[TQTrialReply alloc] initReceived:ok && valid consumed:out.consumed()
-                                    effects:other result:result offset:out.result().cursor_offset()
-                                   segments:preedit caret:UTF16Caret(joined, out.preedit().cursor())
-                                       live:out.live_conversion() undo:facts
-                                 correction:correction pending:out.zenz_live_correction_pending()];
-}
-}  // namespace
-
-@interface TQKeyPacket : NSObject {
- @public
-  KeyEvent key;
-}
-@end
-@implementation TQKeyPacket
-@end
 
 @interface TQSessionHandle : NSObject {
  @public
@@ -326,20 +251,9 @@ TQTrialReply* ReplyFacts(bool ok, const Output& out) {
 - (void)deactivateServer:(id)sender { [_lifecycle deactivateHost:sender]; }
 
 - (BOOL)handleEvent:(NSEvent*)event client:(id)sender {
-  if (event.type != NSEventTypeKeyDown) return NO;
-  TQKeyPacket* packet = [TQKeyPacket new];
-  const auto modifiers = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
-  const bool undo = event.keyCode == kVK_Delete && modifiers == NSEventModifierFlagControl;
-  if (![_map getMozcKeyCodeFromKeyEvent:event toMozcKeyEvent:&packet->key] ||
-      !(undo || packet->key.special_key() == KeyEvent::ENTER ||
-        packet->key.special_key() == KeyEvent::SPACE ||
-        (packet->key.special_key() == KeyEvent::DOWN &&
-         (event.modifierFlags & NSEventModifierFlagControl)) ||
-        (packet->key.has_key_code() && packet->key.key_code() >= 'a' &&
-         packet->key.key_code() <= 'z' && packet->key.modifier_keys_size() == 0))) {
-    return NO;
-  }
-  packet->key.set_mode(mozc::commands::HIRAGANA);
+  bool undo = false;
+  TQKeyPacket* packet = TrialKey(_map, event, undo);
+  if (!packet) return NO;
   return [_lifecycle handleKey:packet code:packet->key.key_code() undo:undo host:sender port:self];
 }
 
