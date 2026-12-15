@@ -251,6 +251,8 @@ TQTrialReply* ReplyFacts(bool ok, const Output& out) {
 @property(nonatomic, copy) void (^duringMarkedWrite)(void);
 @property(nonatomic, copy) void (^duringInsert)(void);
 @property(nonatomic, readonly) uint64_t observationRevision;
+// Fixture only: inject an external version change with no AppKit edit.
+- (void)advanceExternalRevision;
 @property(nonatomic) BOOL observing;
 @property(nonatomic) NSUInteger reads;
 @property(nonatomic) NSUInteger selectionReads;
@@ -458,6 +460,7 @@ TQTrialReply* ReplyFacts(bool ok, const Output& out) {
   uint64_t _observationRevision;
 }
 - (uint64_t)observationRevision { return _observationRevision; }
+- (void)advanceExternalRevision { ++_observationRevision; }
 - (void)setString:(NSString*)text {
   ++_observationRevision;
   [super setString:text];
@@ -1151,7 +1154,19 @@ void CheckCorrection(Loopback& server, bool live, Wake mode) {
         [field.string isEqualToString:@"前かいぎ後"], "ignored answer: no new timer, redraw or poll");
 
   const uint64_t revision = field.observationRevision;
-  if (changed) field.selectedRange = field.selectedRange;
+  if (changed) {
+    const NSRange mark = field.markedRange;
+    const NSRange caret = field.selectedRange;
+    NSAttributedString* shown = [field.textStorage copy];
+    [field advanceExternalRevision];
+    const BOOL identical = [field.textStorage isEqualToAttributedString:shown];
+    Observe(@{@"injected_revision":@(field.observationRevision), @"previous_revision":@(revision),
+              @"before":shown.string, @"after":field.string, @"identical":@(identical),
+              @"old_mark":Range(mark), @"new_mark":Range(field.markedRange),
+              @"old_selection":Range(caret), @"new_selection":Range(field.selectedRange)});
+    Check(identical && NSEqualRanges(mark, field.markedRange) && NSEqualRanges(caret, field.selectedRange) &&
+          field.observationRevision == revision + 1, "only injected host revision changes; same visible editor");
+  }
   const bool same = field.observationRevision == revision;
   Check(same == !changed && NSEqualRanges(field.markedRange,NSMakeRange(1,3)) &&
         [field.string isEqualToString:@"前かいぎ後"], "only the revision can change in this specimen");
