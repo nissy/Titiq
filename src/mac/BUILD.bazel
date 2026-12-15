@@ -952,3 +952,12 @@ mozc_cc_binary(
     tags = ["manual"],
     deps = [":swift_live_editor_lib"],
 )
+
+# Isolated test of child-task private Mach right inheritance. No editor/Session.
+mozc_cc_binary(
+    name = "mach_peer_preflight",
+    srcs = ["lifecycle_trial/MachPeerPreflight.cc"],
+    linkopts = ["-lbsm"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+)
