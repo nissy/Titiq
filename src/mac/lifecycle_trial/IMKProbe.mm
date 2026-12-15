@@ -1137,6 +1137,7 @@ int UnixSdkProbe(bool lost) {
       seen.sdk_attempts == 2 && seen.opens == 1 && seen.spawns == 1 && seen.accepts == 1 &&
       seen.product_admitted_harness && seen.product_rejected && seen.shared_opened &&
       !seen.invalid_output_published && !seen.legacy_lookups && !seen.legacy_actions &&
+      !seen.unsupported_calls &&
       seen.endpoint_closed && seen.child_reaped && seen.path_closed && seen.child_exit == 0;
   Log(@{@"side":@"parent", @"scope":@"local-harness", @"lost":@(lost), @"passed":@(pass),
         @"shared_sdk":@(sdk), @"app_activation_prohibited":@YES,
@@ -1153,7 +1154,7 @@ int UnixSdkProbe(bool lost) {
         @"replied":UnixCountArray(seen.replied), @"return_peer_eof":@(seen.return_peer_eof),
         @"return_reply_bytes":@(seen.return_reply_bytes),
         @"fd_retired_on_unknown":@(seen.retired_fd), @"legacy_lookups":@(seen.legacy_lookups),
-        @"legacy_actions":@(seen.legacy_actions),
+        @"legacy_actions":@(seen.legacy_actions), @"unsupported_calls":@(seen.unsupported_calls),
         @"invalid_output_published":@(seen.invalid_output_published),
         @"endpoint_closed":@(seen.endpoint_closed), @"child_reaped":@(seen.child_reaped),
         @"path_closed":@(seen.path_closed), @"child_exit":@(seen.child_exit)});

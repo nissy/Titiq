@@ -228,7 +228,10 @@ class Rig {
     if (!bound_ || request.generation != bound_->generation || !request.sequence ||
         bytes.empty() || bytes.size() > kLimit || !input.ParseFromString(std::string(bytes))) return {};
     const auto op = Operation(input);
-    if (!op) return {};
+    if (!op) {
+      ++seen_.unsupported_calls;
+      return {};
+    }
     ++seen_.attempted[Index(*op)];
     const auto end = Clock::now() + std::chrono::milliseconds(
         std::clamp<int64_t>(absl::ToInt64Milliseconds(timeout), 1, 2000));
@@ -373,6 +376,7 @@ std::unique_ptr<Engine> EngineForFixture(const std::string& profile) {
 struct ChildEvidence {
   UnixCounts received{}, eval{}, replies{};
   bool empty = false, valid_return = false, same_session = false, dropped = false;
+  int set_request_seen = 0, unexpected = 0;
   bool Record(int profile, bool lost) const {
     Fd fd(openat(profile, kEvidence, O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_WRONLY, 0600));
     if (!fd.valid()) return false;
@@ -380,10 +384,10 @@ struct ChildEvidence {
     const int length = std::snprintf(line, sizeof(line),
       "{\"side\":\"child\",\"lost\":%d,\"empty_profile\":%d,\"received\":[%d,%d,%d,%d,%d],"
       "\"evaluated\":[%d,%d,%d,%d,%d],\"replied\":[%d,%d,%d,%d,%d],\"valid_return\":%d,"
-      "\"same_session\":%d,\"dropped_return\":%d,\"set_request\":0}\n",
+      "\"same_session\":%d,\"dropped_return\":%d,\"set_request\":%d,\"unexpected_inputs\":%d}\n",
       lost, empty, received[0], received[1], received[2], received[3], received[4],
       eval[0], eval[1], eval[2], eval[3], eval[4], replies[0], replies[1], replies[2],
-      replies[3], replies[4], valid_return, same_session, dropped);
+      replies[3], replies[4], valid_return, same_session, dropped, set_request_seen, unexpected);
     return length > 0 && static_cast<size_t>(length) < sizeof(line) &&
         write(fd.get(), line, length) == length && fd.Close();
   }
@@ -402,7 +406,15 @@ bool EvaluateSession(int fd, SessionHandler& handler, const Frame& hello, const 
     if (!request || parent != getppid() || !CheckConnected(fd, self, parent, version).matches) return false;
     commands::Command command;
     auto* input = command.mutable_input();
-    if (!input->ParseFromString(*request) || Operation(*input) != current) return false;
+    if (!input->ParseFromString(*request)) {
+      ++log.unexpected;
+      return false;
+    }
+    if (input->type() == Input::SET_REQUEST) ++log.set_request_seen;
+    if (Operation(*input) != current) {
+      ++log.unexpected;
+      return false;
+    }
     const size_t op = Index(current);
     ++log.received[op];
     if (current != UnixOperation::kCreate && (!actual_session || input->id() != actual_session)) return false;
@@ -414,7 +426,8 @@ bool EvaluateSession(int fd, SessionHandler& handler, const Frame& hello, const 
     if (output.id() != actual_session) return false;
     if (current == UnixOperation::kReturn) {
       log.valid_return = output.has_consumed() && output.consumed() &&
-          output.has_result() && output.result().value() == "あ";
+          output.has_result() && output.result().type() == commands::Result::STRING &&
+          output.result().value() == "あ";
       log.same_session = input->id() == actual_session && output.id() == actual_session;
       if (!log.valid_return || !log.same_session) return false;
       if (lost) {

@@ -18,6 +18,7 @@ struct UnixSdkObservations {
   UnixCounts attempted{}, sent{}, replied{};
   int sdk_attempts = 0, opens = 0, spawns = 0, accepts = 0, legacy_lookups = 0, legacy_actions = 0;
   size_t return_reply_bytes = 0;
+  int unsupported_calls = 0;
   bool product_admitted_harness = false, product_rejected = false, shared_opened = false;
   bool invalid_output_published = false, return_peer_eof = false, retired_fd = false;
   bool endpoint_closed = false, child_reaped = false, path_closed = false;
