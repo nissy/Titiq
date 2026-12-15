@@ -80,6 +80,10 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
   Context last_context;
   Output last_output;
   bool lose_reply = false;
+  bool fail_open = false;
+  int opens = 0;
+  uint32_t last_code = 0;
+  std::function<void(Output&)> scripted_reply;
 
  private:
   class Connection final : public mozc::IPCClientInterface {
@@ -104,11 +108,16 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
       }
       if (!owner_.handler_.EvalCommand(&c)) return false;
       if (input.type() == Input::SEND_KEY && input.key().special_key() == KeyEvent::ON) {
+        ++owner_.opens;
+        if (std::exchange(owner_.fail_open, false)) c.mutable_output()->set_error_code(Output::SESSION_FAILURE);
         auto opened = std::exchange(owner_.after_open, {});
         if (opened) opened();
       }
       if (key) {
         ++owner_.sent;
+        owner_.last_code = input.key().key_code();
+        auto script = std::exchange(owner_.scripted_reply, {});
+        if (script) script(*c.mutable_output());
         owner_.last_output = c.output();
         if (c.output().has_result()) ++owner_.results;
         owner_.last_session = input.id();
@@ -191,8 +200,9 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
 - (int)marks { return _marks; }
 - (int)inserts { return _inserts; }
 - (void)activateServer:(id)sender {
-  NSNumber* opening = [_lifecycle beginActivation:sender];
-  if (!opening) return;  // No new lease for a repeated notice in the same field.
+  [_lifecycle activateHost:sender port:self];
+}
+- (id)trialOpenSession {
   TQSessionHandle* handle = [TQSessionHandle new];
   handle->client = std::make_unique<mozc::client::Client>();
   handle->client->SetIPCClientFactory(_loop);
@@ -205,7 +215,7 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
   // This is setup, not retry, and never reuses the interrupted field's session.
   const bool ready = handle->client->SendKey(init, &result) &&
       result.error_code() == Output::SESSION_SUCCESS;
-  [_lifecycle finishActivation:opening session:ready ? handle : nil];
+  return ready ? handle : nil;
 }
 - (void)deactivateServer:(id)sender { [_lifecycle deactivateHost:sender]; }
 
@@ -222,13 +232,13 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
     return NO;
   }
   packet->key.set_mode(mozc::commands::HIRAGANA);
-  return [_lifecycle handleKey:packet host:sender port:self];
+  return [_lifecycle handleKey:packet code:packet->key.key_code() host:sender port:self];
 }
 
-- (TQTrialObserved*)trialObserveHost:(id)host probe:(NSValue*)probe
-                         needsLength:(BOOL)needsLength
+- (TQTrialObserved*)trialObserveHost:(id)host query:(TQTrialQuery*)query
                        authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead {
   NSTextView* sender = host;
+  NSValue* probe = query.probe;
   NSValue* mark = nil;
   NSValue* caret = nil;
   NSString* text = nil;
@@ -244,7 +254,7 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
     if (self.observedHost == sender) {
       const NSRange marked = sender.markedRange;
       mark = [NSValue valueWithRange:marked];
-      if (needsLength && mayRead()) {
+      if (query.needsLength && mayRead()) {
         NSTextStorage* storage = sender.textStorage;
         if (storage && mayRead()) length = @(storage.length);
       }
@@ -301,12 +311,11 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
                                         live:out.live_conversion()];
 }
 
-- (TQTrialWrite)trialOffer:(TQTrialEdit*)edit host:(id)host probe:(NSValue*)probe
-               needsLength:(BOOL)needsLength
+- (TQTrialWrite)trialOffer:(TQTrialEdit*)edit host:(id)host query:(TQTrialQuery*)query
             authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead
                 authorize:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorize {
   NSTextView* sender = host;
-  TQTrialObserved* now = [self trialObserveHost:sender probe:probe needsLength:needsLength
+  TQTrialObserved* now = [self trialObserveHost:sender query:query
                                  authorizeRead:authorizeRead];
   if (!authorize(now)) return TQTrialWriteNotOffered;
   // No host getter after authorizing; one attempted AppKit action.
@@ -404,6 +413,84 @@ BOOL Send(TQTrialController* c, NSTextView* v, unsigned short code, NSString* ch
                        characters:chars charactersIgnoringModifiers:chars
                        isARepeat:NO keyCode:code];
   return [c handleEvent:e client:v];
+}
+
+void Observe(NSDictionary* fields);
+NSArray* Range(NSRange r);
+
+// Original SplitCommitCannotDisableTheNextFreshKey provides two output
+// fixtures, not a claim about real dictionary ranking. Keep those two
+// controlled replies, then use the real next key, Session, and editor.
+void Fixture(Output& out, const char* text, int count) {
+  out.clear_result();
+  out.clear_preedit();
+  out.set_consumed(true);
+  out.mutable_preedit()->set_cursor(count);
+  auto* part = out.mutable_preedit()->add_segment();
+  part->set_value(text);
+  part->set_annotation(mozc::commands::Preedit::Segment::UNDERLINE);
+  part->set_value_length(count);
+}
+enum class Restart { kMoved, kChangeField, kFailOpen };
+void NextFreshKey(Loopback& server, Restart mode) {
+  TQTrialController* entry = [[TQTrialController alloc] initWithLoopback:&server];
+  TQTrialTextView* first = Field();
+  TQTrialTextView* second = Field();
+  first.string = @"前後";
+  first.selectedRange = NSMakeRange(1, 0);
+  Focus(entry, first);
+  server.scripted_reply = [](Output& out) { Fixture(out, "この箸", 3); };
+  Check(Send(entry, first, kVK_ANSI_A, @"a") && [first.string isEqualToString:@"前この箸後"] &&
+        NSEqualRanges(first.markedRange, NSMakeRange(1, 3)), "old preedit displayed");
+  const auto initial = server.last_session;
+  const auto opened = server.opens;
+  __weak TQTrialTextView* weak = first;
+  first.duringInsert = ^{ weak.selectedRange = NSMakeRange(4, 0); };
+  server.scripted_reply = [](Output& out) {
+    Fixture(out, "箸", 1);
+    out.mutable_result()->set_type(mozc::commands::Result::STRING);
+    out.mutable_result()->set_value("この");
+  };
+  Check(Send(entry, first, kVK_Return, @"\r") && server.last_session == initial &&
+        server.opens == opened && [first.string isEqualToString:@"前この後"] &&
+        !first.hasMarkedText && NSEqualRanges(first.selectedRange, NSMakeRange(4, 0)) &&
+        entry.inserts == 1 && entry.marks == 1, "split moved: no write at the new caret");
+  const auto sent = server.sent;
+  if (mode == Restart::kChangeField) {
+    server.after_open = [=] {
+      entry.observedHost = second;
+      [entry activateServer:second];
+    };
+  }
+  server.fail_open = mode == Restart::kFailOpen;
+  const BOOL handled = Send(entry, first, kVK_ANSI_I, @"i");
+  Observe(@{@"case":@[@"moved", @"activated_B", @"failed_open"][static_cast<int>(mode)],
+            @"handled":@(handled), @"sent":@(server.sent-sent), @"opens":@(server.opens-opened),
+            @"first":first.string, @"mark":Range(first.markedRange), @"second":second.string,
+            @"other_active":@(entry.observedHost == second), @"marks":@(entry.marks),
+            @"inserts":@(entry.inserts), @"session_before":String(std::to_string(initial)),
+            @"session_after":String(std::to_string(server.last_session)),
+            @"key":@(server.sent > sent ? server.last_code : 0)});
+  Check(server.opens > opened && entry.inserts == 1 && second.string.length == 0, "fresh setup once");
+  if (mode == Restart::kMoved) {
+    Check(handled && server.sent == sent + 1 && server.last_code == 'i' && server.opens == opened + 1 &&
+          server.last_session != 0 && server.last_session != initial &&
+          [first.string isEqualToString:@"前この後い"] &&
+          NSEqualRanges(first.markedRange, NSMakeRange(4, 1)) && entry.marks == 2,
+          "new Session sends only i, no reactivation needed");
+  } else {
+    Check(server.sent == sent && entry.marks == 1 && [first.string isEqualToString:@"前この後"] &&
+          !first.hasMarkedText && (entry.observedHost == second) == (mode == Restart::kChangeField) &&
+          server.opens == opened + (mode == Restart::kChangeField ? 2 : 1),
+          "new ON rejected or interrupted: no forwarding of pending i");
+    if (mode == Restart::kChangeField) {
+      Check(Send(entry, second, kVK_ANSI_I, @"i") && server.sent == sent + 1 &&
+            server.last_code == 'i' && server.last_session != initial &&
+            server.opens == opened + 2 && [second.string isEqualToString:@"い"] &&
+            NSEqualRanges(second.markedRange, NSMakeRange(0, 1)) && entry.inserts == 1 &&
+            [first.string isEqualToString:@"前この後"], "the new field retains its own Session");
+    }
+  }
 }
 
 void Run(Loopback& server) {
@@ -507,9 +594,17 @@ void Run(Loopback& server) {
   Check(Send(c, a, kVK_ANSI_A, @"a"), "uncertain result must not be echoed as a native key");
   Check(server.sent == sent + 1 && c.marks == previous_marks && a.string.length == 0,
         "uncertain result sent once and never applied");
-  Check(!Send(c, a, kVK_ANSI_A, @"a") && server.sent == sent + 1,
-        "old unknown lease never sends again");
+  const auto unknown = server.last_session;
+  Check(!Send(c, a, kVK_Space, @" ") && server.sent == sent + 1,
+        "old unknown edit cannot be converted or replayed");
+  Check(Send(c, a, kVK_ANSI_I, @"i") && server.sent == sent + 2 &&
+        server.last_session != unknown && server.last_code == 'i' &&
+        [a.string isEqualToString:@"い"], "only a new character starts the next Session");
+  for (auto mode : {Restart::kMoved, Restart::kChangeField, Restart::kFailOpen}) {
+    NextFreshKey(server, mode);
+  }
   std::puts("PASS protected key and unknown transport outcome");
+  std::puts("PASS ordinary split at a moved caret, fresh key, interrupted and rejected ON");
 }
 void Observe(NSDictionary* fields) {
   NSData* json = [NSJSONSerialization dataWithJSONObject:fields options:NSJSONWritingSortedKeys
@@ -599,6 +694,7 @@ void InspectSplit(Loopback& server, Case mode, const char* text) {
     for (const auto& segment : out.preedit().segment()) [reading appendString:String(segment.value())];
     id index = list.has_focused_index() ? (id)@(list.focused_index()) : (id)[NSNull null];
     Observe(@{@"event":label, @"sent":@(server.sent-before), @"handled":@(handled),
+              @"key_code":@(server.sent == before ? 0 : server.last_code),
               @"consumed":@(out.consumed()), @"ok":@(out.error_code()==Output::SESSION_SUCCESS),
               @"session":String(std::to_string(server.last_session)),
               @"committed":String(out.result().value()), @"marked":reading, @"focused_index":index,
@@ -618,6 +714,12 @@ void InspectSplit(Loopback& server, Case mode, const char* text) {
   }
   if (mode == Case::kUncertain) {
     key(@"after_exception", kVK_Space, @" ", 0);
+    const auto old = server.last_session;
+    const int sentAtRestart = server.sent;
+    key(@"new_key", kVK_ANSI_I, @"i", 0);
+    Check(server.sent == sentAtRestart + 1 && server.last_session != old && server.last_code == 'i' &&
+          [a.string isEqualToString:@"東京都い"] && NSEqualRanges(a.markedRange, NSMakeRange(3, 1)) &&
+          c.inserts == 1, "app exception: no replay, fresh i only");
   }
   if (mode == Case::kMoved || mode == Case::kContinue) {
     key(@"Space", kVK_Space, @" ", 0);
