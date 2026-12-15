@@ -1,71 +1,214 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
-#import <InputMethodKit/InputMethodKit.h>
+#import "mac/swift_input_candidate/Controller.h"
 
+#include <utility>
 #import "mac/KeyCodeMap.h"
 #import "mac/lifecycle_trial/WireFacts.h"
 
-// Every SDK-created controller takes its own port but uses this one Swift
-// owner. The SDK instance and client remain distinct identity facts.
-static TQTrialLifecycle* SharedLifecycle() {
+namespace {
+using mozc::commands::Context;
+using mozc::commands::Input;
+using mozc::commands::Output;
+using mozc::mac_candidate::Connection;
+
+TQTrialLifecycle* SharedLifecycle() {
   static TQTrialLifecycle* lifecycle = [TQTrialLifecycle new];
   return lifecycle;
 }
+}  // namespace
 
-@interface TQSwiftInputController : IMKInputController
-- (id<TQTrialPort>)admittedPort;
-- (void)candidateRow:(int32_t)row ticket:(uint64_t)ticket client:(id)client;
+@interface TQCandidatePacket : NSObject {
+ @public
+  mozc::commands::CandidateWindow window;
+}
+@end
+@implementation TQCandidatePacket
+@end
+
+@interface TQSwiftInputController () <TQTrialPort>
+- (instancetype)initWithServer:(IMKServer*)server delegate:(id)delegate client:(id)client
+                       endpoint:(std::unique_ptr<Connection>)endpoint
+                        display:(id<TQSwiftCandidateDisplay>)display;
 @end
 
 @implementation TQSwiftInputController {
+  std::unique_ptr<Connection> _endpoint;
+  TQTrialOwner* _trialOwner;
   KeyCodeMap* _keyMap;
+  __weak id _currentClient;
+  id<TQSwiftCandidateDisplay> _display;
 }
 
 - (instancetype)initWithServer:(IMKServer*)server delegate:(id)delegate client:(id)client {
   if (!server) return nil;
-  self = [super initWithServer:server delegate:delegate client:client];
-  if (self) _keyMap = [KeyCodeMap new];
+  // No admitted production endpoint exists yet. An installed service is not
+  // discovered as a side effect of entering either initializer.
+  return [self initWithServer:server delegate:delegate client:client endpoint:nullptr display:nil];
+}
+
++ (instancetype)isolatedControllerWithClient:(id)client endpoint:(std::unique_ptr<Connection>)endpoint
+                                     display:(id<TQSwiftCandidateDisplay>)display {
+  if (!endpoint || !client || !display) return nil;
+  return [[self alloc] initWithServer:nil delegate:nil client:client endpoint:std::move(endpoint) display:display];
+}
+
+- (instancetype)initWithServer:(IMKServer*)server delegate:(id)delegate client:(id)client
+                       endpoint:(std::unique_ptr<Connection>)endpoint
+                        display:(id<TQSwiftCandidateDisplay>)display {
+  self = server ? [super initWithServer:server delegate:delegate client:client] : [super init];
+  if (self) {
+    _endpoint = std::move(endpoint);
+    _display = display;
+    _trialOwner = [TQTrialOwner new];
+    _keyMap = [KeyCodeMap new];
+  }
   return self;
 }
 
-- (id<TQTrialPort>)admittedPort {
-  // Link-only candidate. A product root must explicitly inject a transport
-  // already bound to an admitted peer. Do not discover, start or fall back.
-  return nil;
-}
+- (TQTrialOwner*)trialOwner { return _trialOwner; }
 
 - (void)activateServer:(id)sender {
-  id<TQTrialPort> port = [self admittedPort];
-  if (port && sender) [SharedLifecycle() activateHost:sender port:port];
+  _currentClient = sender;
+  if (_endpoint && sender) [SharedLifecycle() activateHost:sender port:self];
 }
 
 - (void)deactivateServer:(id)sender {
-  id<TQTrialPort> port = [self admittedPort];
-  if (port && sender) [SharedLifecycle() deactivateHost:sender port:port];
+  if (_currentClient == sender) _currentClient = nil;
+  if (_endpoint && sender) [SharedLifecycle() deactivateHost:sender port:self];
 }
 
-- (NSUInteger)recognizedEvents:(id)sender {
-  return NSEventMaskKeyDown;
-}
+- (NSUInteger)recognizedEvents:(id)sender { return NSEventMaskKeyDown; }
 
 - (BOOL)handleEvent:(NSEvent*)event client:(id)sender {
-  id<TQTrialPort> port = [self admittedPort];
-  if (!port || !sender) return NO;
+  if (!_endpoint || !sender) return NO;
   TQTrialKeyIntent intent = TQTrialKeyIntentOrdinary;
-  TQKeyPacket* key = TrialKey(_keyMap, event, intent);
-  return key && [SharedLifecycle() handleKey:key code:key->key.key_code()
-                                     intent:intent host:sender port:port];
+  TQKeyPacket* packet = TrialKey(_keyMap, event, intent);
+  return packet && [SharedLifecycle() handleKey:packet code:packet->key.key_code()
+                                        intent:intent host:sender port:self];
 }
 
 - (void)setValue:(id)value forTag:(long)tag client:(id)sender {
-  id<TQTrialPort> port = [self admittedPort];
-  if (port && sender && [value isKindOfClass:[NSString class]]) {
-    [SharedLifecycle() inputSourceModeIdentifier:(NSString*)value host:sender port:port];
+  if (_endpoint && sender && [value isKindOfClass:[NSString class]]) {
+    [SharedLifecycle() inputSourceModeIdentifier:(NSString*)value host:sender port:self];
   }
 }
 
 - (void)candidateRow:(int32_t)row ticket:(uint64_t)ticket client:(id)client {
-  id<TQTrialPort> port = [self admittedPort];
-  if (port && client) [SharedLifecycle() candidate:row ticket:ticket host:client port:port];
+  if (_endpoint && client) [SharedLifecycle() candidate:row ticket:ticket host:client port:self];
+}
+
+- (id)trialOpenSession {
+  const uint64_t id = _endpoint ? _endpoint->Open() : 0;
+  return id != 0 ? @(id) : nil;
+}
+
+- (TQTrialList*)candidateSnapshot:(const Output&)output {
+  if (!output.has_candidate_window()) return nil;
+  const auto& window = output.candidate_window();
+  NSMutableArray<TQTrialRow*>* rows = [NSMutableArray array];
+  for (const auto& child : window.candidate()) {
+    NSString* value = String(child.value());
+    if (!child.has_id() || !value.length) return nil;
+    [rows addObject:[[TQTrialRow alloc] initWithID:child.id() text:value]];
+  }
+  TQCandidatePacket* packet = [TQCandidatePacket new];
+  packet->window = window;
+  TQTrialListCategory category = TQTrialListCategoryOther;
+  if (window.has_category() && window.category() == mozc::commands::CONVERSION) {
+    category = TQTrialListCategoryConversion;
+  } else if (window.has_category() && window.category() == mozc::commands::SUGGESTION) {
+    category = TQTrialListCategorySuggestion;
+  }
+  return [[TQTrialList alloc] initWithRows:rows packet:packet category:category focused:window.has_focused_index()];
+}
+
+- (TQTrialReply*)exchange:(const Input&)input {
+  Output output;
+  const auto delivery = _endpoint ? _endpoint->Send(input, output) : TQTrialDeliveryNotSent;
+  if (delivery != TQTrialDeliveryReply) return ReplyFacts(false, Output(), nil, delivery);
+  return ReplyFacts(true, output, [self candidateSnapshot:output], delivery);
+}
+
+- (TQTrialReply*)trialSend:(id)key session:(id)handle secure:(BOOL)secure {
+  Input input;
+  input.set_type(Input::SEND_KEY);
+  input.set_id([(NSNumber*)handle unsignedLongLongValue]);
+  *input.mutable_key() = static_cast<TQKeyPacket*>(key)->key;
+  if (secure) input.mutable_context()->set_input_field_type(Context::PASSWORD);
+  return [self exchange:input];
+}
+
+- (BOOL)trialPresent:(TQTrialList*)list ticket:(uint64_t)ticket {
+  if (!_display) return NO;
+  TQCandidatePacket* snapshot = list.packet;
+  return [_display drawWindow:snapshot->window ticket:ticket];
+}
+- (void)trialDismiss:(uint64_t)ticket { [_display hideTicket:ticket]; }
+
+// Unwired controls deliberately return no acknowledgement. In particular
+// this slice does not use the mock or legacy application as a fallback.
+- (void)trialSchedule:(uint64_t)ticket host:(id)host delay:(uint32_t)delay {}
+- (TQTrialReply*)trialPoll:(id)packet session:(id)session { return ReplyFacts(false, Output()); }
+- (TQTrialReply*)trialUndo:(uint64_t)tag session:(id)session prepare:(BOOL)prepare {
+  return ReplyFacts(false, Output());
+}
+
+- (TQTrialObserved*)trialObserveHost:(id)host query:(TQTrialQuery*)query
+                         authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead {
+  id<IMKTextInput> client = host;
+  id<TQSwiftHostEvidence> evidence = [host conformsToProtocol:@protocol(TQSwiftHostEvidence)] ? host : nil;
+  const BOOL startedSecure = !evidence || evidence.titiqProtected;
+  const auto protectedNow = [&] { return startedSecure || evidence.titiqProtected; };
+  const auto initialRevision = startedSecure ? nil : evidence.titiqRevision;
+  NSValue* mark = nil;
+  NSValue* caret = nil;
+  NSNumber* length = nil;
+  NSString* body = nil;
+  const auto read = [&] {
+    return authorizeRead([[TQTrialObserved alloc] initWithHost:_currentClient secure:protectedNow()
+        marked:mark text:nil caret:nil length:nil revision:nil]);
+  };
+  @try {
+    if (_currentClient == host) {
+      const NSRange before = [client markedRange];
+      mark = [NSValue valueWithRange:before];
+      const NSRange inspect = query.probe ? query.probe.rangeValue : before;
+      if (inspect.location != NSNotFound && inspect.length > 0 && read()) {
+        NSAttributedString* value = [client attributedSubstringFromRange:inspect];
+        if (value.length == inspect.length) body = value.string;
+      }
+      if (query.needsLength && read()) {
+        const NSInteger n = [client length];
+        if (n >= 0 && n != NSNotFound) length = @(n);
+      }
+      if (read() && !NSEqualRanges(before, [client markedRange])) mark = nil;
+      if ((before.length == 0 || query.needsCaret) && read()) caret = [NSValue valueWithRange:[client selectedRange]];
+    }
+  } @catch (NSException* exception) {
+    mark = nil; caret = nil; body = nil; length = nil;
+  }
+  const BOOL secure = protectedNow();
+  NSNumber* revision = !secure && [initialRevision isEqualToNumber:evidence.titiqRevision] ? initialRevision : nil;
+  return [[TQTrialObserved alloc] initWithHost:_currentClient secure:secure marked:mark
+      text:secure ? nil : body caret:secure ? nil : caret length:secure ? nil : length revision:revision];
+}
+
+- (TQTrialWrite)trialOffer:(TQTrialEdit*)edit host:(id)host query:(TQTrialQuery*)query
+             authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead
+                 authorize:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorize {
+  if (!authorize([self trialObserveHost:host query:query authorizeRead:authorizeRead])) return TQTrialWriteNotOffered;
+  @try {
+    id<IMKTextInput> client = host;
+    if (edit.isCommit) {
+      [client insertText:edit.text replacementRange:edit.replacement];
+    } else {
+      [client setMarkedText:edit.styled ?: (id)edit.text selectionRange:edit.selection
+           replacementRange:edit.replacement];
+    }
+    return TQTrialWriteReturned;
+  } @catch (NSException* exception) {
+    return TQTrialWriteUnknown;
+  }
 }
 @end

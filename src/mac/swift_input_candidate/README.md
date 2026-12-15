@@ -22,3 +22,13 @@ and PID checks do not prove a non-autostart connection or stable server
 generation. Missing capability must not cause lookup, start, fallback or
 replay. SDK class linkage and plist resource checks cannot prove launch, real
 IME behavior, peer identity, response timing, signing or notarization.
+
+The separate manual swift_live_editor target links the same Controller and
+supplies a local SessionHandler endpoint, an offscreen NSTextView, and a
+detached candidate view in a never-ordered window. It invokes handleEvent
+with physical-key NSEvents; it does not send events to the OS or open the
+candidate bundle. LiveEditorChecks.inc is reproduced by extract.py from
+the unchanged legacy fixture and matcher source. The first milestone is
+the existing space_with_live_conversion_off case, not acceptance of the
+full old suite. A previous or raw Session candidate is not evidence of a
+new published list. No production connection or registration is added.

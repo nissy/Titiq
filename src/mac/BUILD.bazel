@@ -877,11 +877,9 @@ mozc_cc_binary(
 
 # Manual link/package check only, never a Titiq installer input.
 mozc_objc_library(
-    name = "swift_input_candidate_main",
-    srcs = [
-        "swift_input_candidate/Controller.mm",
-        "swift_input_candidate/main.cc",
-    ],
+    name = "swift_input_candidate_controller",
+    srcs = ["swift_input_candidate/Controller.mm"],
+    hdrs = ["swift_input_candidate/Controller.h"],
     sdk_frameworks = [
         "AppKit",
         "InputMethodKit",
@@ -891,8 +889,16 @@ mozc_objc_library(
         ":keycode_map",
         ":lifecycle_trial_swift",
         ":lifecycle_trial_wire",
+        "//protocol:commands_cc_proto",
     ],
     alwayslink = True,
+)
+
+mozc_objc_library(
+    name = "swift_input_candidate_main",
+    srcs = ["swift_input_candidate/main.cc"],
+    tags = ["manual"],
+    deps = [":swift_input_candidate_controller"],
 )
 
 mozc_macos_application(
@@ -912,4 +918,36 @@ mozc_macos_application(
     ],
     tags = ["manual"],
     deps = [":swift_input_candidate_main"],
+)
+
+# The one migrated LiveEditor contract exercises the same controller library.
+# It does not depend on the installed app or legacy LiveEditor binary.
+mozc_objc_library(
+    name = "swift_live_editor_lib",
+    srcs = ["swift_input_candidate/LiveEditor.mm"],
+    hdrs = ["swift_input_candidate/LiveEditorChecks.inc"],
+    sdk_frameworks = [
+        "AppKit",
+        "Carbon",
+        "InputMethodKit",
+    ],
+    tags = ["manual"],
+    deps = [
+        ":lifecycle_trial_wire",
+        ":swift_input_candidate_controller",
+        "//base:system_util",
+        "//config:config_handler",
+        "//data_manager/oss:oss_data_manager",
+        "//engine",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//renderer:mozc_renderer_lib_macos",
+        "//session:session_handler",
+    ],
+)
+
+mozc_cc_binary(
+    name = "swift_live_editor",
+    tags = ["manual"],
+    deps = [":swift_live_editor_lib"],
 )
