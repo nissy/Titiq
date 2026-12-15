@@ -10,6 +10,7 @@
 
 @class KeyCodeMap;
 @class TQTrialReply;
+@class TQTrialList;
 
 @interface TQCorrectionPacket : NSObject {
  @public
@@ -24,5 +25,5 @@
 @end
 
 NSString* String(absl::string_view text);
-TQTrialReply* ReplyFacts(bool ok, const mozc::commands::Output& out);
+TQTrialReply* ReplyFacts(bool ok, const mozc::commands::Output& out, TQTrialList* list = nil);
 TQKeyPacket* TrialKey(KeyCodeMap* map, NSEvent* event, bool& undo);

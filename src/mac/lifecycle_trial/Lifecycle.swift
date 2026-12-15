@@ -3,45 +3,6 @@
 import AppKit
 import Foundation
 
-struct Ticket: Equatable { let value: UInt64 }
-private struct EditSession {
-    let engine: AnyObject
-    var composition: Composition = .idle
-}
-private struct Plan {
-    let ticket: Ticket
-    let target: Target
-}
-private enum Work {
-    case ready
-    case opening(Ticket, Stroke?)
-    case observing(Ticket, Observation)
-    case sending(Plan)
-    case previewing(Ticket, VerifiedUndo)
-    case acknowledging(Ticket, VerifiedUndo)
-    case offering(Plan, TQTrialEdit, Followup)
-    case writing(Ticket, TQTrialEdit, Followup)
-}
-enum Event {
-    case activate(TQTrialOwner, AnyObject), opened(Ticket, AnyObject?)
-    case deactivate(TQTrialOwner, AnyObject)
-    case key(TQTrialOwner, AnyObject, Stroke), canRead(Ticket, TQTrialObserved), observed(Ticket, TQTrialObserved)
-    case reply(Ticket, TQTrialReply), willWrite(Ticket, TQTrialObserved)
-    case didWrite(Ticket, TQTrialWrite)
-    case wake(Ticket, TQTrialOwner, AnyObject)
-}
-enum Action {
-    case delegateKey, consumeKey, authorize, authorizeRead, prepare(Ticket)
-    case observe(Ticket, AnyObject, TQTrialQuery), send(Ticket, AnyObject, Request)
-    case offer(Ticket, AnyObject, TQTrialEdit, TQTrialQuery)
-    case schedule(Ticket, AnyObject, UInt32)
-}
-
-private struct ActiveField {
-    let owner: TQTrialOwner
-    let host: AnyObject
-}
-
 // IMK may create distinct controllers in the same process. Their shared
 // owner survives one conversion. Only activation can establish ownership.
 struct State {
@@ -62,7 +23,7 @@ struct State {
         case let .reply(ticket, reply): return received(ticket, reply)
         case let .willWrite(ticket, fact): return willWrite(ticket, fact)
         case let .didWrite(ticket, outcome): return didWrite(ticket, outcome)
-        case let .wake(ticket, owner, host): return wake(ticket, owner, host)
+        case let .deferred(event): return deferred(event)
         }
     }
 
@@ -77,8 +38,9 @@ struct State {
     }
 
     private mutating func stop() -> Action {
+        let dismiss = dropList()
         retire()
-        return .consumeKey
+        return dismiss
     }
 
     private func owns(_ owner: TQTrialOwner, _ host: AnyObject) -> Bool {
@@ -113,7 +75,7 @@ struct State {
         edit = EditSession(engine: engine)
         work = .ready
         guard let fresh else { return .consumeKey }
-        return observe(ticket, field, .key(fresh))
+        return observe(ticket, field, .command(.key(fresh, undo: nil)))
     }
 
     private mutating func begin(_ owner: TQTrialOwner, _ host: AnyObject, _ key: Stroke) -> Action {
@@ -127,13 +89,13 @@ struct State {
         let ticket = nextTicket()
         if case let .committed(proof) = edit.composition {
             self.edit?.composition = .idle
-            if key.undo { return observe(ticket, host, .key(key, undo: proof)) }
+            if key.undo { return observe(ticket, host, .command(.key(key, undo: proof))) }
         }
         if key.undo { return .delegateKey }
         if case let .deferred(rest) = edit.composition {
             return observe(ticket, host, .prefix(rest, next: key))
         }
-        return observe(ticket, host, .key(key))
+        return observe(ticket, host, .command(.key(key, undo: nil)))
     }
 
     private func canRead(_ ticket: Ticket, _ fact: TQTrialObserved) -> Action {
@@ -154,9 +116,9 @@ struct State {
         guard case let .observing(current, intent) = work, current == ticket else { return .consumeKey }
         guard let field, field === fact.host, let edit else { return stop() }
         switch intent {
-        case let .key(key, undo):
-            let selected = undo.map(Target.undo) ?? target(edit.composition, fact)
-            return dispatch(ticket, edit.engine, selected, .key(key.packet, secure: fact.secure), fact)
+        case let .command(command):
+            let (selected, request) = command.resolve(target(edit.composition, fact), fact.secure)
+            return dispatch(ticket, edit.engine, selected, request, fact)
         case let .prefix(rest, next):
             guard Target.prefix(rest).matches(fact) else { return interrupted(rest, next, fact) }
             let plan = Plan(ticket: ticket, target: .prefix(rest))
@@ -170,9 +132,8 @@ struct State {
             return confirm(ticket, content, fact, edit.engine)
         case let .schedule(mark, origin, command):
             return schedule(mark, origin, command, field, fact)
-        case let .poll(mark, pending):
-            let target = Target.correction(mark, revision: pending.revision)
-            return dispatch(ticket, edit.engine, target, .poll(pending.packet), fact)
+        case let .presentation(presentation):
+            return preparePresentation(presentation, fact)
         }
     }
 
@@ -202,8 +163,9 @@ struct State {
         return .consumeKey
     }
 
-    private mutating func received(_ ticket: Ticket, _ reply: TQTrialReply) -> Action {
+    private mutating func received(_ ticket: Ticket, _ reply: TQTrialReply?) -> Action {
         guard let field, edit != nil else { return .consumeKey }
+        guard let reply else { return work.awaits(ticket) ? stop() : .consumeKey }
         switch work {
         case let .previewing(current, proof) where current == ticket:
             return restore(ticket, proof, reply, field)
@@ -235,13 +197,14 @@ struct State {
         if let result = reply.result {
             // A correction may replace the preview, never publish a commit.
             guard reply.hasRegularPayload, !result.isEmpty, reply.resultCursorOffset == 0,
-                  case .mark = plan.target else {
+                  plan.target.acceptsCommit(result, keepsMark: preedit != nil) else {
                 return stop()
             }
             let commit = TQTrialEdit(commit: true, text: result, selection: NSRange(), replacement: range)
             return offer(plan, field, commit, then: reply.committed(edit?.composition, preedit))
         }
-        guard let preedit, let next = reply.preeditAction(edit?.composition) else { return stop() }
+        guard !plan.target.expectsCommit, let preedit,
+              let next = reply.preeditAction(edit?.composition) else { return stop() }
         return offer(plan, field, preedit.at(range), then: next)
     }
 
@@ -275,16 +238,18 @@ struct State {
             let mark = change.expectedMark
             guard let callback else {
                 edit?.composition = .mark(mark, origin)
-                return .consumeKey
+                return dropList()
             }
             return observe(ticket, field, .schedule(mark, origin, callback))
+        case let .listing(origin, list):
+            return observe(ticket, field, .presentation(.first(change.expectedMark, origin, list)))
         case let .confirm(content):
             return observe(ticket, field, .confirm(content))
         case let .prefix(rest):
             return observe(ticket, field, .prefix(rest, next: nil))
         case let .resume(key):
             edit?.composition = .mark(change.expectedMark, .continuation)
-            return observe(ticket, field, .key(key))
+            return observe(ticket, field, .command(.key(key, undo: nil)))
         case .split, .commit, .retire:
             return stop()
         }
@@ -317,11 +282,67 @@ private extension State {
         // Consume this permission before the first potentially reentrant
         // getter. A repeated or stale wake cannot consume a later schedule.
         edit?.composition = .mark(mark, origin)
-        return observe(ticket, host, .poll(mark, pending))
+        let target = Target.verified(MarkProof(mark: mark, revision: pending.revision))
+        return observe(ticket, host, .command(.targeted(target, .poll(pending.packet))))
     }
 }
 
 private extension State {
+    mutating func deferred(_ event: DeferredEvent) -> Action {
+        switch event {
+        case let .wake(ticket, owner, host): return wake(ticket, owner, host)
+        case let .candidate(ticket, owner, host, id): return click(ticket, owner, host, id)
+        case let .redraw(owner, host): return redraw(owner, host)
+        case let .presented(ticket, drew): return presented(ticket, drew)
+        }
+    }
+
+    mutating func dropList() -> Action {
+        guard let shown = edit?.shown else { return .consumeKey }
+        edit?.shown = nil
+        return .dismiss(shown.ticket)
+    }
+
+    mutating func preparePresentation(_ intent: Presentation, _ fact: TQTrialObserved) -> Action {
+        let shown: PresentedList
+        switch intent {
+        case let .first(mark, origin, list):
+            guard mark.reflected(fact) else { return stop() }
+            edit?.composition = .mark(mark, origin)
+            guard let revision = fact.revision else {
+                work = .ready
+                return dropList()
+            }
+            shown = PresentedList(ticket: nextTicket(), list: list,
+                                  proof: MarkProof(mark: mark, revision: revision.uint64Value))
+        case let .redraw(previous):
+            guard previous.proof.matches(fact) else { return stop() }
+            shown = previous
+        }
+        edit?.shown = nil
+        work = .presenting(shown)
+        return .present(shown)
+    }
+
+    mutating func presented(_ ticket: Ticket, _ drew: Bool) -> Action {
+        guard case let .presenting(shown) = work, shown.ticket == ticket else { return .consumeKey }
+        if drew { edit?.shown = shown }
+        work = .ready
+        return .consumeKey
+    }
+
+    mutating func redraw(_ owner: TQTrialOwner, _ host: AnyObject) -> Action {
+        guard case .ready = work, owns(owner, host), let shown = edit?.shown else { return .consumeKey }
+        return observe(nextTicket(), host, .presentation(.redraw(shown)))
+    }
+
+    mutating func click(_ ticket: Ticket, _ owner: TQTrialOwner, _ host: AnyObject, _ id: Int32) -> Action {
+        guard case .ready = work, owns(owner, host), let shown = edit?.shown,
+              shown.ticket == ticket, let row = shown.row(id) else { return .consumeKey }
+        let target = Target.verified(shown.proof, expectedCommit: row.text)
+        return observe(nextTicket(), host, .command(.targeted(target, .submit(row))))
+    }
+
     mutating func verifyCommit(_ insertion: Insertion, _ tag: UInt64?, _ fact: TQTrialObserved) -> Action {
         // IMK's writer returns void. Even ordinary commits are not known
         // to have happened until the same field reflects this insertion.
@@ -331,7 +352,7 @@ private extension State {
             edit?.composition = .committed(VerifiedUndo(content: content, revision: revision.uint64Value))
         }
         work = .ready
-        return .consumeKey
+        return dropList()
     }
 
     mutating func confirm(_ ticket: Ticket, _ followup: Confirmation,

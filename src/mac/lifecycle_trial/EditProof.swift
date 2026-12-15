@@ -113,8 +113,33 @@ struct ScheduledCorrection {
     let revision: UInt64
 }
 
+enum Presentation {
+    case first(Mark, Origin, TQTrialList)
+    case redraw(PresentedList)
+}
+
+struct MarkProof {
+    let mark: Mark
+    let revision: UInt64
+
+    func matches(_ fact: TQTrialObserved) -> Bool {
+        fact.revision?.uint64Value == revision && mark.reflected(fact)
+    }
+}
+
+struct PresentedList {
+    let ticket: Ticket
+    let list: TQTrialList
+    let proof: MarkProof
+
+    func row(_ id: Int32) -> TQTrialRow? {
+        let matches = list.rows.filter { $0.id == id }
+        return matches.count == 1 ? matches.first : nil
+    }
+}
+
 enum Target {
-    case correction(Mark, revision: UInt64)
+    case verified(MarkProof, expectedCommit: String? = nil)
     case caret(NSRange), mark(Mark), protectedFresh, prefix(Remainder), undo(VerifiedUndo)
 
     func matches(_ fact: TQTrialObserved) -> Bool {
@@ -122,18 +147,32 @@ enum Target {
         case let .caret(range):
             return !fact.secure && fact.marked?.rangeValue.length == 0 && fact.caret?.rangeValue == range
         case let .mark(mark): return mark.reflected(fact)
-        case let .correction(mark, revision):
-            return fact.revision?.uint64Value == revision && mark.reflected(fact)
+        case let .verified(proof, _): return proof.matches(fact)
         case let .prefix(rest): return rest.insertion.matches(fact)
         case let .undo(proof): return proof.matches(fact)
         case .protectedFresh: return fact.secure && fact.marked?.rangeValue.length == 0
         }
     }
 
+    func acceptsCommit(_ text: String, keepsMark: Bool) -> Bool {
+        switch self {
+        case .mark: return true
+        case let .verified(_, expected?):
+            return !keepsMark && expected.utf16.elementsEqual(text.utf16)
+        default: return false
+        }
+    }
+
+    var expectsCommit: Bool {
+        if case .verified(_, .some) = self { return true }
+        return false
+    }
+
     var replacement: NSRange? {
         switch self {
         case let .caret(range): return range
-        case let .mark(mark), let .correction(mark, _): return mark.range
+        case let .mark(mark): return mark.range
+        case let .verified(proof, _): return proof.mark.range
         case let .prefix(rest): return rest.insertion.caret
         case .protectedFresh, .undo: return nil
         }
@@ -164,27 +203,44 @@ enum Confirmation {
     }
 }
 
+enum EditorCommand {
+    case key(Stroke, undo: VerifiedUndo?)
+    case targeted(Target, Request)
+
+    func resolve(_ current: @autoclosure () -> Target?, _ secure: Bool) -> (Target?, Request) {
+        switch self {
+        case let .key(stroke, undo): return (undo.map(Target.undo) ?? current(), .key(stroke.packet, secure: secure))
+        case let .targeted(target, request): return (target, request)
+        }
+    }
+
+    var query: TQTrialQuery {
+        if case let .key(_, undo?) = self { return undo.content.query }
+        return TQTrialQuery()
+    }
+}
+
 enum Observation {
-    case key(Stroke, undo: VerifiedUndo? = nil)
+    case command(EditorCommand)
     case prefix(Remainder, next: Stroke?)
     case prepare(VerifiedUndo)
     case confirm(Confirmation)
     case schedule(Mark, Origin, TQTrialCorrection)
-    case poll(Mark, ScheduledCorrection)
+    case presentation(Presentation)
 
     var query: TQTrialQuery {
         switch self {
-        case let .key(_, undo): return undo?.content.query ?? TQTrialQuery()
+        case let .command(command): return command.query
         case let .prefix(rest, _): return TQTrialQuery(probe: rest.insertion.span.range)
         case let .prepare(proof): return proof.content.query
         case let .confirm(content): return content.query
-        case .schedule, .poll: return TQTrialQuery()
+        case .schedule, .presentation: return TQTrialQuery()
         }
     }
 }
 
 enum Followup {
-    case mark(Origin, TQTrialCorrection? = nil)
+    case mark(Origin, TQTrialCorrection? = nil), listing(Origin, TQTrialList)
     case split(Preedit), prefix(Remainder), resume(Stroke)
     case commit(undoTag: UInt64?), confirm(Confirmation), retire
 
@@ -222,7 +278,11 @@ extension TQTrialReply {
 
     func preeditAction(_ source: Composition?) -> Followup? {
         guard onlyContent, correctionPending == (correction != nil) else { return nil }
-        return .mark(markOrigin(source), correction)
+        let origin = markOrigin(source)
+        if correction == nil, !live, let list, list.suggestion, !list.focused, !list.rows.isEmpty {
+            return .listing(origin, list)
+        }
+        return .mark(origin, correction)
     }
 
     var isUndoRequest: Bool {
@@ -247,4 +307,57 @@ extension TQTrialReply {
               let tag = undo.tag, tag.uint64Value > 0 else { return .commit(undoTag: nil) }
         return .commit(undoTag: tag.uint64Value)
     }
+}
+
+struct Ticket: Equatable { let value: UInt64 }
+struct EditSession {
+    let engine: AnyObject
+    var composition: Composition = .idle
+    var shown: PresentedList?
+}
+struct Plan {
+    let ticket: Ticket
+    let target: Target
+}
+enum Work {
+    case ready
+    case opening(Ticket, Stroke?)
+    case observing(Ticket, Observation)
+    case sending(Plan)
+    case previewing(Ticket, VerifiedUndo)
+    case acknowledging(Ticket, VerifiedUndo)
+    case offering(Plan, TQTrialEdit, Followup)
+    case writing(Ticket, TQTrialEdit, Followup)
+    case presenting(PresentedList)
+
+    func awaits(_ ticket: Ticket) -> Bool {
+        if case let .sending(plan) = self { return plan.ticket == ticket }
+        return false
+    }
+}
+enum Event {
+    case activate(TQTrialOwner, AnyObject), opened(Ticket, AnyObject?)
+    case deactivate(TQTrialOwner, AnyObject)
+    case key(TQTrialOwner, AnyObject, Stroke), canRead(Ticket, TQTrialObserved), observed(Ticket, TQTrialObserved)
+    case reply(Ticket, TQTrialReply?), willWrite(Ticket, TQTrialObserved)
+    case didWrite(Ticket, TQTrialWrite)
+    case deferred(DeferredEvent)
+}
+
+enum DeferredEvent {
+    case wake(Ticket, TQTrialOwner, AnyObject)
+    case candidate(Ticket, TQTrialOwner, AnyObject, Int32)
+    case redraw(TQTrialOwner, AnyObject), presented(Ticket, Bool)
+}
+enum Action {
+    case delegateKey, consumeKey, authorize, authorizeRead, prepare(Ticket)
+    case observe(Ticket, AnyObject, TQTrialQuery), send(Ticket, AnyObject, Request)
+    case offer(Ticket, AnyObject, TQTrialEdit, TQTrialQuery)
+    case schedule(Ticket, AnyObject, UInt32)
+    case present(PresentedList), dismiss(Ticket)
+}
+
+struct ActiveField {
+    let owner: TQTrialOwner
+    let host: AnyObject
 }

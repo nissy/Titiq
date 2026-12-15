@@ -66,6 +66,29 @@ import Foundation
     }
 }
 
+@objcMembers public final class TQTrialRow: NSObject {
+    public let id: Int32
+    public let text: String
+
+    @objc(initWithID:text:)
+    public init(id: Int32, text: String) { self.id = id; self.text = text }
+}
+
+@objcMembers public final class TQTrialList: NSObject {
+    public let rows: [TQTrialRow]
+    public let packet: AnyObject
+    public let suggestion: Bool
+    public let focused: Bool
+
+    @objc(initWithRows:packet:suggestion:focused:)
+    public init(rows: [TQTrialRow], packet: AnyObject, suggestion: Bool, focused: Bool) {
+        self.rows = rows
+        self.packet = packet
+        self.suggestion = suggestion
+        self.focused = focused
+    }
+}
+
 @objcMembers public final class TQTrialReply: NSObject {
     public let received: Bool
     public let consumed: Bool
@@ -78,10 +101,13 @@ import Foundation
     public let undo: TQTrialUndoFacts
     public let correction: TQTrialCorrection?
     public let correctionPending: Bool
-    @objc(initReceived:consumed:effects:result:offset:segments:caret:live:undo:correction:pending:)
+    public let list: TQTrialList?
+    @objc(initReceived:consumed:effects:result:offset:segments:caret:live:undo:correction:pending:list:)
     public init(received: Bool, consumed: Bool, hasOtherEffects: Bool, result: String?,
                 resultCursorOffset: Int, preedit: [TQTrialSegment]?, preeditCaretUTF16: Int,
-                live: Bool, undo: TQTrialUndoFacts, correction: TQTrialCorrection?, pending: Bool) {
+                live: Bool, undo: TQTrialUndoFacts, correction: TQTrialCorrection?,
+                pending: Bool, list: TQTrialList?) {
+        self.list = list
         self.correction = correction
         correctionPending = pending
         self.undo = undo
@@ -138,6 +164,12 @@ import Foundation
                  authorizeRead: (TQTrialObserved) -> Bool) -> TQTrialObserved
     @objc(trialSend:session:secure:)
     func send(_ key: AnyObject, session: AnyObject, secure: Bool) -> TQTrialReply
+    @objc(trialPresent:ticket:)
+    optional func present(_ list: TQTrialList, ticket: UInt64) -> Bool
+    @objc(trialDismiss:)
+    optional func dismiss(_ ticket: UInt64)
+    @objc(trialSubmit:text:session:)
+    optional func submit(id: Int32, text: String, session: AnyObject) -> TQTrialReply
     @objc(trialSchedule:host:delay:)
     func schedule(_ ticket: UInt64, host: AnyObject, delay: UInt32)
     @objc(trialPoll:session:)
@@ -180,13 +212,14 @@ struct Preedit {
 enum Request {
     case key(AnyObject, secure: Bool)
     case undo(UInt64, prepare: Bool)
-    case poll(AnyObject)
+    case poll(AnyObject), submit(TQTrialRow)
 
-    func send(to session: AnyObject, through port: TQTrialPort) -> TQTrialReply {
+    func send(to session: AnyObject, through port: TQTrialPort) -> TQTrialReply? {
         switch self {
         case let .key(packet, secure): return port.send(packet, session: session, secure: secure)
         case let .undo(tag, prepare): return port.undo(tag, session: session, prepare: prepare)
         case let .poll(packet): return port.poll(packet, session: session)
+        case let .submit(row): return port.submit?(id: row.id, text: row.text, session: session)
         }
     }
 }
@@ -208,12 +241,22 @@ enum Request {
 
     @objc(deactivateHost:port:)
     public func deactivate(host: AnyObject, port: TQTrialPort) {
-        _ = advance(.deactivate(port.trialOwner, host))
+        _ = drive(.deactivate(port.trialOwner, host), port)
     }
 
     @objc(wake:host:port:)
     public func wake(ticket: UInt64, host: AnyObject, port: TQTrialPort) {
-        _ = drive(.wake(Ticket(value: ticket), port.trialOwner, host), port)
+        _ = drive(.deferred(.wake(Ticket(value: ticket), port.trialOwner, host)), port)
+    }
+
+    @objc(candidate:ticket:host:port:)
+    public func candidate(id: Int32, ticket: UInt64, host: AnyObject, port: TQTrialPort) {
+        _ = drive(.deferred(.candidate(Ticket(value: ticket), port.trialOwner, host, id)), port)
+    }
+
+    @objc(redisplayHost:port:)
+    public func redisplay(host: AnyObject, port: TQTrialPort) {
+        _ = drive(.deferred(.redraw(port.trialOwner, host)), port)
     }
 
     @objc(handleKey:code:undo:host:port:)
@@ -224,6 +267,21 @@ enum Request {
     private func canRead(_ ticket: Ticket, _ fact: TQTrialObserved) -> Bool {
         if case .authorizeRead = advance(.canRead(ticket, fact)) { return true }
         return false
+    }
+
+    private func completePresentation(_ action: Action, _ port: TQTrialPort) -> Action? {
+        switch action {
+        case let .present(shown):
+            let drew = port.present?(shown.list, ticket: shown.ticket.value) ?? false
+            return advance(.deferred(.presented(shown.ticket, drew)))
+        case let .dismiss(ticket):
+            port.dismiss?(ticket.value)
+            return .consumeKey
+        case let .schedule(ticket, host, delay):
+            port.schedule(ticket.value, host: host, delay: delay)
+            return .consumeKey
+        default: return nil
+        }
     }
 
     private func drive(_ event: Event, _ port: TQTrialPort) -> Bool {
@@ -239,9 +297,6 @@ enum Request {
                 action = advance(.observed(ticket, fact))
             case let .send(ticket, session, request):
                 action = advance(.reply(ticket, request.send(to: session, through: port)))
-            case let .schedule(ticket, host, delay):
-                port.schedule(ticket.value, host: host, delay: delay)
-                return true
             case let .offer(ticket, host, change, query):
                 let outcome = port.offer(change, host: host, query: query,
                                          authorizeRead: { self.canRead(ticket, $0) },
@@ -250,8 +305,11 @@ enum Request {
                     return false
                 })
                 action = advance(.didWrite(ticket, outcome))
-            case .authorize, .authorizeRead:
-                preconditionFailure("Unexpected nested authorization")
+            default:
+                guard let next = completePresentation(action, port) else {
+                    preconditionFailure("Unexpected nested authorization")
+                }
+                action = next
             }
         }
     }

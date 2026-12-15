@@ -29,7 +29,7 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
 @implementation TQCorrectionPacket
 @end
 
-TQTrialReply* ReplyFacts(bool ok, const Output& out) {
+TQTrialReply* ReplyFacts(bool ok, const Output& out, TQTrialList* list) {
   NSString* result = out.has_result() ? String(out.result().value()) : nil;
   NSMutableArray<TQTrialSegment*>* preedit = nil;
   NSMutableString* joined = nil;
@@ -69,7 +69,7 @@ TQTrialReply* ReplyFacts(bool ok, const Output& out) {
                                     effects:other result:result offset:out.result().cursor_offset()
                                    segments:preedit caret:UTF16Caret(joined, out.preedit().cursor())
                                        live:out.live_conversion() undo:facts
-                                 correction:correction pending:out.zenz_live_correction_pending()];
+                                 correction:correction pending:out.zenz_live_correction_pending() list:list];
 }
 @implementation TQKeyPacket
 @end
