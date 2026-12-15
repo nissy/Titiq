@@ -168,6 +168,40 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
   }
   return i;
 }
+
+TQTrialReply* ReplyFacts(bool ok, const Output& out) {
+  NSString* result = out.has_result() ? String(out.result().value()) : nil;
+  NSMutableArray<TQTrialSegment*>* preedit = nil;
+  NSMutableString* joined = nil;
+  bool valid = !out.has_result() || result != nil;
+  if (out.preedit().segment_size() > 0) {
+    preedit = [NSMutableArray array];
+    joined = [NSMutableString string];
+    for (const auto& seg : out.preedit().segment()) {
+      NSString* part = String(seg.value());
+      if (!part) { valid = false; break; }
+      [preedit addObject:[[TQTrialSegment alloc] initWithText:part highlighted:
+                         seg.annotation() == mozc::commands::Preedit::Segment::HIGHLIGHT]];
+      [joined appendString:part];
+    }
+  }
+  const auto& deletion = out.deletion_range();
+  const bool undo = out.has_callback() &&
+      out.callback().session_command().type() == SessionCommand::UNDO;
+  const bool other = !valid || out.has_url() || out.has_launch_tool_mode() ||
+      (out.has_callback() && !undo) || (out.has_deletion_range() &&
+      !(deletion.has_offset() && deletion.has_length()));
+  TQTrialUndoFacts* facts = [[TQTrialUndoFacts alloc]
+      initWithTag:out.result().has_undo_id() ? @(out.result().undo_id()) : nil
+          callback:undo
+            offset:deletion.has_offset() ? @(deletion.offset()) : nil
+            length:deletion.has_length() ? @(deletion.length()) : nil
+        textResult:out.has_result() && out.result().type() == mozc::commands::Result::STRING];
+  return [[TQTrialReply alloc] initReceived:ok && valid consumed:out.consumed()
+                                    effects:other result:result offset:out.result().cursor_offset()
+                                   segments:preedit caret:UTF16Caret(joined, out.preedit().cursor())
+                                       live:out.live_conversion() undo:facts];
+}
 }  // namespace
 
 @interface TQKeyPacket : NSObject {
@@ -184,6 +218,21 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
 }
 @end
 @implementation TQSessionHandle
+@end
+
+@interface TQTrialTextView : NSTextView
+@property(nonatomic, copy) void (^duringMarkedRange)(void);
+@property(nonatomic, copy) void (^duringMarkedWrite)(void);
+@property(nonatomic, copy) void (^duringInsert)(void);
+@property(nonatomic, readonly) uint64_t observationRevision;
+@property(nonatomic) BOOL observing;
+@property(nonatomic) NSUInteger reads;
+@property(nonatomic) NSUInteger selectionReads;
+@property(nonatomic) NSUInteger textReads;
+@property(nonatomic) BOOL thin;
+@property(nonatomic) NSRange offeredSelection;
+@property(nonatomic) NSRange lastMarked;
+@property(nonatomic) NSRange lastInserted;
 @end
 
 // An alternate test-only IMK entry. No symbol or method from the product
@@ -224,6 +273,9 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
   TQSessionHandle* handle = [TQSessionHandle new];
   handle->client = std::make_unique<mozc::client::Client>();
   handle->client->SetIPCClientFactory(_loop);
+  mozc::commands::Capability capability;
+  capability.set_text_deletion(mozc::commands::Capability::DELETE_PRECEDING_TEXT);
+  handle->client->set_client_capability(capability);
   handle->client->SetServerLauncher(std::make_unique<NoLauncher>());
   KeyEvent init;
   init.set_special_key(KeyEvent::ON);
@@ -240,8 +292,10 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
 - (BOOL)handleEvent:(NSEvent*)event client:(id)sender {
   if (event.type != NSEventTypeKeyDown) return NO;
   TQKeyPacket* packet = [TQKeyPacket new];
+  const auto modifiers = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+  const bool undo = event.keyCode == kVK_Delete && modifiers == NSEventModifierFlagControl;
   if (![_map getMozcKeyCodeFromKeyEvent:event toMozcKeyEvent:&packet->key] ||
-      !(packet->key.special_key() == KeyEvent::ENTER ||
+      !(undo || packet->key.special_key() == KeyEvent::ENTER ||
         packet->key.special_key() == KeyEvent::SPACE ||
         (packet->key.special_key() == KeyEvent::DOWN &&
          (event.modifierFlags & NSEventModifierFlagControl)) ||
@@ -250,7 +304,7 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
     return NO;
   }
   packet->key.set_mode(mozc::commands::HIRAGANA);
-  return [_lifecycle handleKey:packet code:packet->key.key_code() host:sender port:self];
+  return [_lifecycle handleKey:packet code:packet->key.key_code() undo:undo host:sender port:self];
 }
 
 - (TQTrialObserved*)trialObserveHost:(id)host query:(TQTrialQuery*)query
@@ -262,10 +316,12 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
   NSString* text = nil;
   NSNumber* length = nil;
   const BOOL startedSecure = self.secure;
+  TQTrialTextView* tracked = [sender isKindOfClass:TQTrialTextView.class] ? (TQTrialTextView*)sender : nil;
+  const uint64_t before = tracked.observationRevision;
   const auto mayRead = [&] {
     TQTrialObserved* fact = [[TQTrialObserved alloc]
         initWithHost:self.observedHost secure:startedSecure || self.secure
-              marked:mark text:nil caret:nil length:nil];
+              marked:mark text:nil caret:nil length:nil revision:nil];
     return authorizeRead(fact);
   };
   @try {
@@ -283,7 +339,7 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
             [sender attributedSubstringForProposedRange:inspect actualRange:&reported];
         if (selected && NSEqualRanges(inspect, reported)) text = selected.string;
       }
-      if (marked.length == 0 && mayRead()) {
+      if ((marked.length == 0 || query.needsCaret) && mayRead()) {
         caret = [NSValue valueWithRange:sender.selectedRange];
       }
     }
@@ -293,7 +349,8 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
   const BOOL secure = startedSecure || self.secure;
   return [[TQTrialObserved alloc] initWithHost:self.observedHost secure:secure marked:mark
                                          text:secure ? nil : text caret:secure ? nil : caret
-                                       length:secure ? nil : length];
+                                       length:secure ? nil : length
+                                     revision:(tracked && before == tracked.observationRevision) ? @(before) : nil];
 }
 
 - (TQTrialReply*)trialSend:(id)key session:(id)handle secure:(BOOL)secure {
@@ -304,30 +361,16 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
   if (self.privateInput) context.set_is_private_input(self.privateInput.boolValue);
   Output out;
   const bool ok = session->client->SendKeyWithContext(packet->key, context, &out);
-  NSString* result = out.has_result() ? String(out.result().value()) : nil;
-  NSMutableArray<TQTrialSegment*>* preedit = nil;
-  NSMutableString* joined = nil;
-  bool valid = !out.has_result() || result != nil;
-  if (out.preedit().segment_size() > 0) {
-    preedit = [NSMutableArray array];
-    joined = [NSMutableString string];
-    for (const auto& seg : out.preedit().segment()) {
-      NSString* part = String(seg.value());
-      if (!part) { valid = false; break; }
-      [preedit addObject:[[TQTrialSegment alloc] initWithText:part highlighted:
-                         seg.annotation() == mozc::commands::Preedit::Segment::HIGHLIGHT]];
-      [joined appendString:part];
-    }
-  }
-  const bool has_other =
-      out.has_deletion_range() || out.has_url() || out.has_callback() ||
-      out.has_launch_tool_mode();
-  return [[TQTrialReply alloc] initReceived:ok && valid consumed:out.consumed()
-                             hasOtherEffects:has_other result:result
-                          resultCursorOffset:out.result().cursor_offset()
-                                     preedit:preedit
-                           preeditCaretUTF16:UTF16Caret(joined, out.preedit().cursor())
-                                        live:out.live_conversion()];
+  return ReplyFacts(ok, out);
+}
+- (TQTrialReply*)trialUndo:(uint64_t)tag session:(id)handle prepare:(BOOL)prepare {
+  TQSessionHandle* session = handle;
+  SessionCommand request;
+  request.set_type(prepare ? SessionCommand::PREPARE_UNDO : SessionCommand::UNDO);
+  request.set_undo_id(tag);
+  Output out;
+  const bool ok = session->client->SendCommand(request, &out);
+  return ReplyFacts(ok, out);
 }
 
 - (TQTrialWrite)trialOffer:(TQTrialEdit*)edit host:(id)host query:(TQTrialQuery*)query
@@ -354,21 +397,23 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
 }
 @end
 
-@interface TQTrialTextView : NSTextView
-@property(nonatomic, copy) void (^duringMarkedRange)(void);
-@property(nonatomic, copy) void (^duringMarkedWrite)(void);
-@property(nonatomic, copy) void (^duringInsert)(void);
-@property(nonatomic) BOOL observing;
-@property(nonatomic) NSUInteger reads;
-@property(nonatomic) NSUInteger selectionReads;
-@property(nonatomic) NSUInteger textReads;
-@property(nonatomic) BOOL thin;
-@property(nonatomic) NSRange offeredSelection;
-@property(nonatomic) NSRange lastMarked;
-@property(nonatomic) NSRange lastInserted;
-@end
-
-@implementation TQTrialTextView
+@implementation TQTrialTextView {
+  uint64_t _observationRevision;
+}
+- (uint64_t)observationRevision { return _observationRevision; }
+- (void)setString:(NSString*)text {
+  ++_observationRevision;
+  [super setString:text];
+}
+- (void)setSelectedRange:(NSRange)range {
+  ++_observationRevision;
+  [super setSelectedRange:range];
+}
+- (void)setSelectedRange:(NSRange)range affinity:(NSSelectionAffinity)affinity
+          stillSelecting:(BOOL)selecting {
+  ++_observationRevision;
+  [super setSelectedRange:range affinity:affinity stillSelecting:selecting];
+}
 - (NSString*)string {
   if (_observing) { ++_reads; ++_textReads; }
   return [super string];
@@ -390,6 +435,7 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
   return [super attributedSubstringForProposedRange:r actualRange:actual];
 }
 - (void)insertText:(id)value replacementRange:(NSRange)r {
+  ++_observationRevision;
   self.lastInserted = r;
   [super insertText:value replacementRange:r];
   void (^hook)(void) = self.duringInsert;
@@ -405,6 +451,7 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
 }
 - (void)setMarkedText:(id)value selectedRange:(NSRange)selection
      replacementRange:(NSRange)replacement {
+  ++_observationRevision;
   self.lastMarked = replacement;
   self.offeredSelection = selection;
   self.thin = [value isKindOfClass:NSAttributedString.class] && [value length] > 0;

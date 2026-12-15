@@ -1,0 +1,216 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+import Foundation
+
+// Host coordinates are UTF-16. Only the Mozc deletion contract counts
+// Unicode scalars. Never use a character count as an NSRange length.
+struct Mark {
+    let range: NSRange
+    let text: String
+
+    func reflected(_ fact: TQTrialObserved) -> Bool {
+        !fact.secure && fact.marked?.rangeValue == range &&
+            fact.text?.utf16.elementsEqual(text.utf16) == true
+    }
+}
+
+extension TQTrialEdit {
+    var expectedMark: Mark {
+        Mark(range: NSRange(location: replacement.location, length: text.utf16.count), text: text)
+    }
+}
+
+// The same proof of an insertion anchors a split's remainder and a later
+// Undo. Only the split is allowed to wait for a moved caret to come back.
+struct Insertion {
+    let span: Mark
+    let length: Int
+
+    init?(_ edit: TQTrialEdit, previousLength: NSNumber?) {
+        let range = edit.replacement
+        let inserted = edit.expectedMark
+        guard let total = previousLength?.intValue, range.location <= total,
+              range.length <= total - range.location, inserted.range.length < Int.max - total else {
+            return nil
+        }
+        span = inserted
+        length = total - range.length + inserted.range.length
+    }
+
+    var caret: NSRange { NSRange(location: NSMaxRange(span.range), length: 0) }
+
+    func reflected(_ fact: TQTrialObserved) -> Bool {
+        !fact.secure && fact.marked?.rangeValue.length == 0 &&
+            fact.length?.intValue == length &&
+            fact.text?.utf16.elementsEqual(span.text.utf16) == true
+    }
+
+    func matches(_ fact: TQTrialObserved) -> Bool {
+        reflected(fact) && fact.caret?.rangeValue == caret
+    }
+}
+
+struct Remainder {
+    let insertion: Insertion
+    let preedit: Preedit
+}
+
+// Only the affected span survives. A commit is not an Undo permission
+// until the editor reports a consistent revision after the write.
+struct UndoSpan {
+    let tag: UInt64
+    let insertion: Insertion
+    let preview: Preedit?
+
+    var span: Mark {
+        guard let preview else { return insertion.span }
+        return preview.at(insertion.span.range).expectedMark
+    }
+
+    var query: TQTrialQuery { TQTrialQuery(probe: span.range, needsCaret: true) }
+
+    func verified(_ fact: TQTrialObserved) -> VerifiedUndo? {
+        guard let revision = fact.revision, matches(fact) else { return nil }
+        return VerifiedUndo(content: self, revision: revision.uint64Value)
+    }
+
+    func matches(_ fact: TQTrialObserved) -> Bool {
+        guard let preview else { return insertion.matches(fact) }
+        let mark = span
+        let caret = NSRange(location: mark.range.location + preview.selection.location, length: 0)
+        let total = insertion.length - insertion.span.range.length + mark.range.length
+        return mark.reflected(fact) && fact.length?.intValue == total && fact.caret?.rangeValue == caret
+    }
+
+    // Both PREPARE_UNDO and UNDO must describe exactly this deletion.
+    func restoration(_ reply: TQTrialReply) -> Preedit? {
+        let count = insertion.span.text.unicodeScalars.count
+        guard reply.received, reply.consumed, !reply.hasOtherEffects, !reply.live,
+              !reply.undo.callback, reply.result == nil, reply.undo.length?.intValue == count,
+              reply.undo.offset?.intValue == -count, let segments = reply.preedit,
+              let restored = Preedit(segments, live: false, caret: reply.preeditCaretUTF16),
+              restored.styled.length < Int.max - insertion.length else {
+            return nil
+        }
+        return restored
+    }
+}
+
+struct VerifiedUndo {
+    let content: UndoSpan
+    let revision: UInt64
+
+    func matches(_ fact: TQTrialObserved) -> Bool {
+        fact.revision?.uint64Value == revision && content.matches(fact)
+    }
+}
+
+enum Target {
+    case caret(NSRange), mark(Mark), protectedFresh, prefix(Remainder), undo(VerifiedUndo)
+
+    func matches(_ fact: TQTrialObserved) -> Bool {
+        switch self {
+        case let .caret(range):
+            return !fact.secure && fact.marked?.rangeValue.length == 0 && fact.caret?.rangeValue == range
+        case let .mark(mark): return mark.reflected(fact)
+        case let .prefix(rest): return rest.insertion.matches(fact)
+        case let .undo(proof): return proof.matches(fact)
+        case .protectedFresh: return fact.secure && fact.marked?.rangeValue.length == 0
+        }
+    }
+
+    var replacement: NSRange? {
+        switch self {
+        case let .caret(range): return range
+        case let .mark(mark): return mark.range
+        case let .prefix(rest): return rest.insertion.caret
+        case .protectedFresh, .undo: return nil
+        }
+    }
+}
+
+struct Stroke {
+    let packet: AnyObject
+    let code: UInt32
+    let undo: Bool
+}
+
+enum Origin { case ordinary, continuation }
+enum Composition {
+    case idle, mark(Mark, Origin), deferred(Remainder), committed(VerifiedUndo)
+}
+
+enum Observation {
+    case key(Stroke, undo: VerifiedUndo? = nil)
+    case prefix(Remainder, next: Stroke?)
+    case prepare(VerifiedUndo)
+    case confirm(UndoSpan)
+
+    var query: TQTrialQuery {
+        switch self {
+        case let .key(_, undo): return undo?.content.query ?? TQTrialQuery()
+        case let .prefix(rest, _): return TQTrialQuery(probe: rest.insertion.span.range)
+        case let .prepare(proof): return proof.content.query
+        case let .confirm(content): return content.query
+        }
+    }
+}
+
+enum Followup {
+    case ordinary, mark(Origin), split(Preedit), prefix(Remainder), resume(Stroke)
+    case candidate(UInt64), confirm(UndoSpan), retire
+
+    func query(for target: Target) -> TQTrialQuery {
+        switch target {
+        case let .prefix(rest): return TQTrialQuery(probe: rest.insertion.span.range)
+        case let .undo(proof): return proof.content.query
+        default:
+            switch self {
+            case .split, .candidate: return TQTrialQuery(needsLength: true)
+            default: return TQTrialQuery()
+            }
+        }
+    }
+
+    func resolved(for edit: TQTrialEdit, in fact: TQTrialObserved) -> Followup? {
+        switch self {
+        case let .split(rest):
+            guard let proof = Insertion(edit, previousLength: fact.length) else { return nil }
+            return .prefix(Remainder(insertion: proof, preedit: rest))
+        case let .candidate(tag):
+            guard fact.revision != nil, let proof = Insertion(edit, previousLength: fact.length) else {
+                return .ordinary
+            }
+            return .confirm(UndoSpan(tag: tag, insertion: proof, preview: nil))
+        default: return self
+        }
+    }
+}
+
+extension TQTrialReply {
+    var hasRegularPayload: Bool {
+        !hasOtherEffects && !undo.callback && undo.offset == nil && undo.length == nil
+    }
+
+    var isUndoRequest: Bool {
+        received && consumed && !hasOtherEffects && undo.callback && result == nil && preedit == nil &&
+            undo.offset == nil && undo.length == nil
+    }
+
+    func markOrigin(_ source: Composition?) -> Origin {
+        guard !live else { return .continuation }
+        switch source {
+        case .idle, .mark(_, .ordinary): return .ordinary
+        default: return .continuation
+        }
+    }
+
+    func committed(_ source: Composition?, _ remaining: Preedit?) -> Followup {
+        if let remaining { return .split(remaining) }
+        // The Session controls persistence. Its private_input flag is not
+        // an instruction to disable local text Undo in a non-secure field.
+        guard case .mark(_, .ordinary) = source, !live, undo.textResult,
+              let tag = undo.tag, tag.uint64Value > 0 else { return .ordinary }
+        return .candidate(tag.uint64Value)
+    }
+}

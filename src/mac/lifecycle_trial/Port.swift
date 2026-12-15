@@ -12,15 +12,17 @@ import Foundation
     public let text: String?
     public let length: NSNumber?
     public let caret: NSValue?
-    @objc(initWithHost:secure:marked:text:caret:length:)
+    public let revision: NSNumber?
+    @objc(initWithHost:secure:marked:text:caret:length:revision:)
     public init(host: AnyObject?, secure: Bool, marked: NSValue?, text: String?,
-                caret: NSValue?, length: NSNumber?) {
+                caret: NSValue?, length: NSNumber?, revision: NSNumber?) {
         self.host = host
         self.secure = secure
         self.marked = marked
         self.text = text
         self.length = length
         self.caret = caret
+        self.revision = revision
     }
 }
 
@@ -34,6 +36,24 @@ import Foundation
     }
 }
 
+@objcMembers public final class TQTrialUndoFacts: NSObject {
+    public let tag: NSNumber?
+    public let callback: Bool
+    public let offset: NSNumber?
+    public let length: NSNumber?
+    public let textResult: Bool
+
+    @objc(initWithTag:callback:offset:length:textResult:)
+    public init(tag: NSNumber?, callback: Bool, offset: NSNumber?, length: NSNumber?,
+                textResult: Bool) {
+        self.tag = tag
+        self.callback = callback
+        self.offset = offset
+        self.length = length
+        self.textResult = textResult
+    }
+}
+
 @objcMembers public final class TQTrialReply: NSObject {
     public let received: Bool
     public let consumed: Bool
@@ -43,10 +63,12 @@ import Foundation
     public let preedit: [TQTrialSegment]?
     public let live: Bool
     public let preeditCaretUTF16: Int
-    @objc(initReceived:consumed:hasOtherEffects:result:resultCursorOffset:preedit:preeditCaretUTF16:live:)
+    public let undo: TQTrialUndoFacts
+    @objc(initReceived:consumed:effects:result:offset:segments:caret:live:undo:)
     public init(received: Bool, consumed: Bool, hasOtherEffects: Bool, result: String?,
                 resultCursorOffset: Int, preedit: [TQTrialSegment]?, preeditCaretUTF16: Int,
-                live: Bool) {
+                live: Bool, undo: TQTrialUndoFacts) {
+        self.undo = undo
         self.received = received
         self.consumed = consumed
         self.hasOtherEffects = hasOtherEffects
@@ -79,8 +101,10 @@ import Foundation
 @objcMembers public final class TQTrialQuery: NSObject {
     public let probe: NSValue?
     public let needsLength: Bool
+    public let needsCaret: Bool
 
-    init(probe: NSRange? = nil, needsLength: Bool = false) {
+    init(probe: NSRange? = nil, needsLength: Bool = false, needsCaret: Bool = false) {
+        self.needsCaret = needsCaret
         self.probe = probe.map { NSValue(range: $0) }
         self.needsLength = probe != nil || needsLength
     }
@@ -94,6 +118,8 @@ import Foundation
                  authorizeRead: (TQTrialObserved) -> Bool) -> TQTrialObserved
     @objc(trialSend:session:secure:)
     func send(_ key: AnyObject, session: AnyObject, secure: Bool) -> TQTrialReply
+    @objc(trialUndo:session:prepare:)
+    func undo(_ tag: UInt64, session: AnyObject, prepare: Bool) -> TQTrialReply
     // Do not call the writer without consuming the Swift permission *after*
     // the last AppKit getter has returned. Password never reads body/selection.
     @objc(trialOffer:host:query:authorizeRead:authorize:)
