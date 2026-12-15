@@ -94,6 +94,7 @@ struct OneEvaluation {
       last_command_output = command.output();
     }
     if (key) {
+      if (observedKeyOutput) *observedKeyOutput = out;
       auto notice = std::exchange(before_reply, {});
       if (notice) notice();
     }
@@ -122,6 +123,7 @@ struct OneEvaluation {
   SessionCommand last_command;
   Output last_command_output;
   std::vector<RequestLog> requests;
+  Output* observedKeyOutput = nullptr;
   std::function<void()> before_reply;
 };
 }  // namespace
@@ -150,6 +152,7 @@ struct OneEvaluation {
 @property(nonatomic, readonly) TQTrialList* painted;
 - (void)prepareCandidateView;
 - (TQTrialList*)snapshot:(const Output&)out;
+- (void)watchCandidateNotice:(SessionCommand*)notice;
 - (std::optional<Tap>)captureClick:(int)row;
 - (void)redraw:(id)host;
 - (void)deliverTap:(Tap)tap to:(id)host;
@@ -168,6 +171,7 @@ struct OneEvaluation {
   NSUInteger _appKitAttempts;
   std::unique_ptr<CandidateNotice> _notice;
   CandidateView* _candidateView;
+  SessionCommand* _watchedNotice;
   std::optional<Tap> _tap;
   TQTrialList* _painted;
   uint64_t _drawnTicket;
@@ -273,6 +277,7 @@ struct OneEvaluation {
   __weak TQSDKInputProbe* weakSelf = self;
   _notice->dispatch = [weakSelf](const SessionCommand& command) {
     TQSDKInputProbe* strongSelf = weakSelf;
+    if (strongSelf && strongSelf->_watchedNotice) *strongSelf->_watchedNotice = command;
     if (!strongSelf || !command.has_id() || command.type() != SessionCommand::SUBMIT_CANDIDATE) return;
     const auto& token = command.mac_input_session_id();
     uint64_t ticket = 0;
@@ -330,6 +335,7 @@ struct OneEvaluation {
   _drawnTicket = 0;
   ++_dismissals;
 }
+- (void)watchCandidateNotice:(SessionCommand*)notice { _watchedNotice = notice; }
 - (std::optional<Tap>)captureClick:(int)row {
   const auto rect = [_candidateView tableLayout]->GetRowRect(row);
   const NSPoint local = NSMakePoint((rect.Left() + rect.Right()) / 2.0, (rect.Top() + rect.Bottom()) / 2.0);
@@ -448,6 +454,8 @@ struct OneEvaluation {
 @interface TQProbeText : NSObject <TQProbeProtection, TQProbeRevision>
 @property(nonatomic, readonly) uint64_t trialRevision;
 @property(nonatomic) int probes;
+@property(nonatomic) BOOL observeUnderlines;
+@property(nonatomic, readonly) BOOL underlined;
 - (void)seedAroundCaret;
 @property(nonatomic, readonly) NSString* body;
 @property(nonatomic) NSRange markedRange;
@@ -488,6 +496,15 @@ struct OneEvaluation {
   ++_markAttempts;
   ++_trialRevision;
   NSString* marked = [value isKindOfClass:NSAttributedString.class] ? [value string] : value;
+  if (_observeUnderlines) {
+    NSAttributedString* styled = [value isKindOfClass:NSAttributedString.class] ? value : nil;
+    __block BOOL covered = styled.length > 0;
+    [styled enumerateAttribute:NSUnderlineStyleAttributeName inRange:NSMakeRange(0, styled.length)
+                      options:0 usingBlock:^(id style, NSRange range, BOOL* stop) {
+      if ([style integerValue] == NSUnderlineStyleNone) { covered = NO; *stop = YES; }
+    }];
+    _underlined = covered;
+  }
   _body = [_body stringByReplacingCharactersInRange:range withString:marked];
   _markedRange = NSMakeRange(range.location, marked.length);
   _selectedRange = NSMakeRange(range.location + (selection.location == NSNotFound ?
@@ -861,6 +878,125 @@ void CheckSingleWire(SingleWire& wire) {
   SingleEditCase(wire, SingleWire::Fault::kUnknownEnum, @"unknown_enum");
   SingleEditCase(wire, SingleWire::Fault::kMalformed, @"malformed");
 }
+// The SELECT part of StaleCandidateAfterListClosesKeepsChoice and
+// SelectionCarriesTheOriginalRow, through the drawn native candidate view.
+void CandidateSelectConversion(OneEvaluation& transport) {
+  TQProbeText* host = [TQProbeText new];
+  [host seedAroundCaret];
+  host.observeUnderlines = YES;
+  TQSDKInputProbe* port = Entry(transport, host);
+  [port prepareCandidateView];
+  constexpr unsigned short codes[] = {kVK_ANSI_K, kVK_ANSI_A, kVK_ANSI_I, kVK_ANSI_G, kVK_ANSI_I};
+  NSString* input = @"kaigi";
+  const auto start = transport.requests.size();
+  for (NSUInteger i = 0; i < input.length; ++i) {
+    Check(Key(port, host, codes[i], [input substringWithRange:NSMakeRange(i, 1)]),
+          "real physical letter accepted");
+  }
+  Output spaceReply;
+  transport.observedKeyOutput = &spaceReply;
+  const BOOL space = Key(port, host, kVK_Space, @" ");
+  transport.observedKeyOutput = nullptr;
+  Check(transport.requests.size() == start + input.length + 1 &&
+        transport.requests.back().special == KeyEvent::SPACE &&
+        transport.requests.back().session == transport.last_opened &&
+        transport.last_opened && space && spaceReply.error_code() == Output::SESSION_SUCCESS &&
+        spaceReply.consumed() && !spaceReply.has_result(), "real Space reached the original Session");
+
+  const auto originalSession = transport.requests.back().session;
+  const auto& nativeList = spaceReply.candidate_window();
+  const bool conversion = spaceReply.has_candidate_window() && nativeList.has_category() &&
+                          nativeList.category() == mozc::commands::CONVERSION;
+  const bool defaultFocus = nativeList.has_focused_index() && nativeList.focused_index() == 0;
+  const bool pair = nativeList.candidate_size() >= 2;
+  NSString* top = pair ? String(nativeList.candidate(0).value()) : nil;
+  NSString* next = pair ? String(nativeList.candidate(1).value()) : nil;
+  Log(@{@"phase":@"real_conversion", @"conversion":@(conversion), @"default_focus":@(defaultFocus),
+        @"rows":@(nativeList.candidate_size()), @"first":top ?: @"", @"next":next ?: @"",
+        @"body":host.body, @"mark":Range(host.markedRange), @"underlined":@(host.underlined),
+        @"single_segment":@(spaceReply.preedit().segment_size() == 1), @"inserts":@(host.insertAttempts),
+        @"session":String(std::to_string(originalSession))});
+  Check(conversion && defaultFocus && pair && top.length && next.length && ![top isEqualToString:next] &&
+        nativeList.candidate(0).has_id() && nativeList.candidate(1).has_id() &&
+        nativeList.candidate(0).id() != nativeList.candidate(1).id() &&
+        spaceReply.preedit().segment_size() == 1 &&
+        [top isEqualToString:String(spaceReply.preedit().segment(0).value())] &&
+        [host.body isEqualToString:[NSString stringWithFormat:@"前%@後", top]] &&
+        NSEqualRanges(host.markedRange, NSMakeRange(1, top.length)) &&
+        host.underlined && host.insertAttempts == 0,
+        "fixture not realized: need real default conversion and distinct real second row");
+
+  TQTrialList* shown = port.painted;
+  const auto ticket = port.drawnTicket;
+  TQCandidatePicture* picture = shown.packet;
+  const bool rendered = ticket && port.draws && shown && picture &&
+      picture->window.has_category() && picture->window.category() == mozc::commands::CONVERSION &&
+      picture->window.has_focused_index() && picture->window.focused_index() == 0 &&
+      shown.rows.count >= 2 && shown.rows[0].id == nativeList.candidate(0).id() &&
+      [shown.rows[0].text isEqualToString:top] && shown.rows[1].id == nativeList.candidate(1).id() &&
+      [shown.rows[1].text isEqualToString:next];
+  Log(@{@"phase":@"painted_conversion", @"painted":@(rendered), @"ticket":@(ticket),
+        @"draws":@(port.draws), @"row1":@(nativeList.candidate(1).id())});
+  Check(rendered, "the actual CandidateView drew the normal conversion, not another list");
+
+  const auto sent = transport.requests.size();
+  SessionCommand notice;
+  [port watchCandidateNotice:&notice];
+  const auto tapped = [port captureClick:1];
+  [port watchCandidateNotice:nullptr];
+  const auto row = shown.rows[1].id;
+  const bool viewSelect = notice.type() == SessionCommand::SELECT_CANDIDATE &&
+      notice.has_candidate_category() && notice.candidate_category() == mozc::commands::CONVERSION &&
+      notice.has_id() && notice.id() == row && notice.text() == next.UTF8String &&
+      notice.mac_input_session_id() == std::to_string(ticket);
+  Log(@{@"phase":@"candidate_view_notice", @"view_select":@(viewSelect), @"accepted_tap":@(tapped.has_value()),
+        @"row":notice.has_id() ? (id)@(notice.id()) : NSNull.null,
+        @"type":notice.has_type() ? (id)@(notice.type()) : NSNull.null,
+        @"category":notice.has_candidate_category() ? (id)@(notice.candidate_category()) : NSNull.null,
+        @"value":String(notice.text()) ?: @"", @"ticket_matches":@(notice.mac_input_session_id() == std::to_string(ticket)),
+        @"sent_before_delivery":@(transport.requests.size() - sent)});
+  Check(viewSelect && tapped && tapped->ticket == ticket && tapped->candidate == row &&
+        transport.requests.size() == sent, "real click generated and traversed the candidate ingress");
+
+  const int marks = host.markAttempts;
+  const auto hides = port.dismissals;
+  [port deliverTap:*tapped to:host];
+  const auto sends = transport.requests.size() - sent;
+  const auto& command = transport.last_command;
+  const auto& response = transport.last_command_output;
+  const bool selected = sends == 1 && !transport.requests.back().key &&
+      transport.requests.back().session == originalSession && transport.last_opened == originalSession &&
+      command.type() == SessionCommand::SELECT_CANDIDATE && command.has_candidate_category() &&
+      command.candidate_category() == mozc::commands::CONVERSION && command.has_id() &&
+      command.id() == row && command.text() == next.UTF8String && !command.has_mac_input_session_id();
+  const bool selectedPreedit = selected && response.error_code() == Output::SESSION_SUCCESS &&
+      response.consumed() && !response.has_result() && response.preedit().segment_size() == 1 &&
+      [next isEqualToString:String(response.preedit().segment(0).value())];
+  const bool sessionListClosed = selected && !response.has_candidate_window();
+  const bool viewClosed = port.dismissals == hides + 1 && !port.drawnTicket;
+  const NSRange caret = host.selectedRange;
+  Log(@{@"phase":@"uncommitted_selection", @"selected":@(selected), @"select_preedit":@(selectedPreedit),
+        @"sends":@(sends), @"body":host.body, @"mark":Range(host.markedRange),
+        @"selection":Range(caret), @"underlined":@(host.underlined), @"session_list_closed":@(sessionListClosed),
+        @"wire_type":sends && command.has_type() ? (id)@(command.type()) : NSNull.null,
+        @"wire_row":sends && command.has_id() ? (id)@(command.id()) : NSNull.null,
+        @"wire_category":sends && command.has_candidate_category() ? (id)@(command.candidate_category()) : NSNull.null,
+        @"wire_text":sends ? (String(command.text()) ?: @"") : @"",
+        @"wire_simple":@(sends && !transport.requests.back().key),
+        @"wire_ticket":@(sends && command.has_mac_input_session_id()),
+        @"wire_session":sends ? String(std::to_string(transport.requests.back().session)) : @"",
+        @"wire_result":@(sends && response.has_result()),
+        @"wire_consumed":@(sends && response.consumed()),
+        @"view_closed":@(viewClosed), @"hides":@(port.dismissals - hides),
+        @"mark_writes":@(host.markAttempts - marks), @"insert_writes":@(host.insertAttempts)});
+  Check(selectedPreedit && sessionListClosed && viewClosed && host.markAttempts == marks + 1 &&
+        host.insertAttempts == 0 && host.underlined &&
+        [host.body isEqualToString:[NSString stringWithFormat:@"前%@後", next]] &&
+        NSEqualRanges(host.markedRange, NSMakeRange(1, next.length)) &&
+        caret.length == 0 && caret.location >= 1 && caret.location <= 1 + next.length,
+        "SELECT changes only the original uncommitted mark, and closes the list");
+  [port deactivateServer:host];
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -876,6 +1012,7 @@ int main(int argc, char** argv) {
     auto config = mozc::config::ConfigHandler::GetCopiedConfig();
     config.set_session_keymap(mozc::config::Config::MACOS);
     const std::string_view mode = argc == 2 ? argv[1] : "";
+    const bool selectConversion = mode == "--candidate-select-conversion";
     const bool sessionSource = mode == "--candidate-session-source";
     const bool singleWire = mode == "--prepared-one-send";
     config.set_incognito_mode(!sessionSource);
@@ -884,6 +1021,13 @@ int main(int argc, char** argv) {
     if (sessionSource) {
       config.set_use_realtime_conversion(false);
       config.set_show_candidate_window_on_initial_conversion(true);
+    }
+    if (selectConversion) {
+      config.set_use_auto_conversion(false);
+      config.set_use_realtime_conversion(false);
+      config.set_show_candidate_window_on_initial_conversion(true);
+      config.set_use_dictionary_suggest(false);
+      config.set_use_history_suggest(false);
     }
     config.set_use_live_conversion(false);
     config.set_use_zenz_live_correction(false);
@@ -897,6 +1041,10 @@ int main(int argc, char** argv) {
       return 0;
     }
     OneEvaluation transport(std::move(engine).value());
+    if (selectConversion) {
+      CandidateSelectConversion(transport);
+      return 0;
+    }
     if (mode == "--candidate-ownership" || sessionSource) {
       Log(@{@"diag":@"config", @"session_source":@(sessionSource), @"incognito":@(config.incognito_mode()),
             @"dictionary_suggest":@(config.use_dictionary_suggest()), @"history_suggest":@(config.use_history_suggest()),
