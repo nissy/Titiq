@@ -42,7 +42,7 @@ struct Insertion {
     func reflected(_ fact: TQTrialObserved) -> Bool {
         !fact.secure && fact.marked?.rangeValue.length == 0 &&
             fact.length?.intValue == length &&
-            fact.text?.utf16.elementsEqual(span.text.utf16) == true
+            (span.range.length == 0 || fact.text?.utf16.elementsEqual(span.text.utf16) == true)
     }
 
     func matches(_ fact: TQTrialObserved) -> Bool {
@@ -138,7 +138,27 @@ struct PresentedList {
     }
 }
 
+struct CancellationProof {
+    let mark: Mark
+    let caret: NSRange
+    let revision: UInt64?
+
+    init?(_ mark: Mark, _ fact: TQTrialObserved) {
+        guard mark.reflected(fact), let caret = fact.caret?.rangeValue, caret.length == 0,
+              caret.location >= mark.range.location, caret.location <= NSMaxRange(mark.range) else { return nil }
+        self.mark = mark
+        self.caret = caret
+        revision = fact.revision?.uint64Value
+    }
+
+    func matches(_ fact: TQTrialObserved) -> Bool {
+        mark.reflected(fact) && fact.caret?.rangeValue == caret &&
+            (revision == nil || revision == fact.revision?.uint64Value)
+    }
+}
+
 enum Target {
+    case cancel(CancellationProof)
     case verified(MarkProof, expectedCommit: String? = nil)
     case caret(NSRange), mark(Mark), protectedFresh, prefix(Remainder), undo(VerifiedUndo)
 
@@ -147,11 +167,21 @@ enum Target {
         case let .caret(range):
             return !fact.secure && fact.marked?.rangeValue.length == 0 && fact.caret?.rangeValue == range
         case let .mark(mark): return mark.reflected(fact)
+        case let .cancel(proof): return proof.matches(fact)
         case let .verified(proof, _): return proof.matches(fact)
         case let .prefix(rest): return rest.insertion.matches(fact)
         case let .undo(proof): return proof.matches(fact)
         case .protectedFresh: return fact.secure && fact.marked?.rangeValue.length == 0
         }
+    }
+
+    static func editing(_ composition: Composition, _ fact: TQTrialObserved) -> Target? {
+        if case let .mark(mark, _, _) = composition { return .mark(mark) }
+        if fact.secure { return .protectedFresh }
+        guard let caret = fact.caret?.rangeValue, caret.location != NSNotFound, caret.length == 0 else {
+            return nil
+        }
+        return .caret(caret)
     }
 
     func acceptsCommit(_ text: String, keepsMark: Bool) -> Bool {
@@ -172,6 +202,7 @@ enum Target {
         switch self {
         case let .caret(range): return range
         case let .mark(mark): return mark.range
+        case let .cancel(proof): return proof.mark.range
         case let .verified(proof, _): return proof.mark.range
         case let .prefix(rest): return rest.insertion.caret
         case .protectedFresh, .undo: return nil
@@ -182,7 +213,9 @@ enum Target {
 struct Stroke {
     let packet: AnyObject
     let code: UInt32
-    let undo: Bool
+    let intent: TQTrialKeyIntent
+
+    var undo: Bool { intent == .undo }
 }
 
 enum Origin { case ordinary, continuation }
@@ -204,18 +237,22 @@ enum Confirmation {
 }
 
 enum EditorCommand {
-    case key(Stroke, undo: VerifiedUndo?)
+    case key(Stroke, undo: VerifiedUndo?), escape(Stroke, Mark)
     case targeted(Target, Request)
 
-    func resolve(_ current: @autoclosure () -> Target?, _ secure: Bool) -> (Target?, Request) {
+    func resolve(_ current: @autoclosure () -> Target?, _ fact: TQTrialObserved) -> (Target?, Request) {
         switch self {
-        case let .key(stroke, undo): return (undo.map(Target.undo) ?? current(), .key(stroke.packet, secure: secure))
+        case let .key(stroke, undo):
+            return (undo.map(Target.undo) ?? current(), .key(stroke.packet, secure: fact.secure))
+        case let .escape(stroke, mark):
+            return (CancellationProof(mark, fact).map(Target.cancel), .key(stroke.packet, secure: false))
         case let .targeted(target, request): return (target, request)
         }
     }
 
     var query: TQTrialQuery {
         if case let .key(_, undo?) = self { return undo.content.query }
+        if case .escape = self { return TQTrialQuery(needsCaret: true) }
         return TQTrialQuery()
     }
 }
@@ -248,6 +285,7 @@ enum Followup {
         switch target {
         case let .prefix(rest): return TQTrialQuery(probe: rest.insertion.span.range)
         case let .undo(proof): return proof.content.query
+        case .cancel: return TQTrialQuery(needsLength: true, needsCaret: true)
         default:
             switch self {
             case .split, .commit: return TQTrialQuery(needsLength: true)
@@ -275,6 +313,13 @@ extension TQTrialReply {
     }
 
     var hasRegularPayload: Bool { onlyContent && correction == nil && !correctionPending }
+
+    func cancellation(_ target: Target) -> TQTrialEdit? {
+        guard case let .cancel(proof) = target,
+              consumed, !live, hasRegularPayload, showsEmptyComposition,
+              result == nil, preedit == nil else { return nil }
+        return TQTrialEdit(commit: false, text: "", selection: NSRange(), replacement: proof.mark.range)
+    }
 
     func preeditAction(_ source: Composition?) -> Followup? {
         guard onlyContent, correctionPending == (correction != nil) else { return nil }
@@ -342,22 +387,4 @@ enum Event {
     case reply(Ticket, TQTrialReply?), willWrite(Ticket, TQTrialObserved)
     case didWrite(Ticket, TQTrialWrite)
     case deferred(DeferredEvent)
-}
-
-enum DeferredEvent {
-    case wake(Ticket, TQTrialOwner, AnyObject)
-    case candidate(Ticket, TQTrialOwner, AnyObject, Int32)
-    case redraw(TQTrialOwner, AnyObject), presented(Ticket, Bool)
-}
-enum Action {
-    case delegateKey, consumeKey, authorize, authorizeRead, prepare(Ticket)
-    case observe(Ticket, AnyObject, TQTrialQuery), send(Ticket, AnyObject, Request)
-    case offer(Ticket, AnyObject, TQTrialEdit, TQTrialQuery)
-    case schedule(Ticket, AnyObject, UInt32)
-    case present(PresentedList), dismiss(Ticket)
-}
-
-struct ActiveField {
-    let owner: TQTrialOwner
-    let host: AnyObject
 }

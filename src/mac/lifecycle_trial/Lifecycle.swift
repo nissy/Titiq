@@ -87,6 +87,10 @@ struct State {
         }
         guard let edit else { return open(key) }
         let ticket = nextTicket()
+        if key.intent == .escape {
+            guard case let .mark(mark, .ordinary, _) = edit.composition else { return .delegateKey }
+            return observe(ticket, host, .command(.escape(key, mark)))
+        }
         if case let .committed(proof) = edit.composition {
             self.edit?.composition = .idle
             if key.undo { return observe(ticket, host, .command(.key(key, undo: proof))) }
@@ -117,7 +121,7 @@ struct State {
         guard let field, field === fact.host, let edit else { return stop() }
         switch intent {
         case let .command(command):
-            let (selected, request) = command.resolve(target(edit.composition, fact), fact.secure)
+            let (selected, request) = command.resolve(Target.editing(edit.composition, fact), fact)
             return dispatch(ticket, edit.engine, selected, request, fact)
         case let .prefix(rest, next):
             guard Target.prefix(rest).matches(fact) else { return interrupted(rest, next, fact) }
@@ -142,15 +146,6 @@ struct State {
         guard let target, target.matches(fact) else { return stop() }
         work = .sending(Plan(ticket: ticket, target: target))
         return .send(ticket, engine, request)
-    }
-
-    private func target(_ composition: Composition, _ fact: TQTrialObserved) -> Target? {
-        if case let .mark(mark, _, _) = composition { return .mark(mark) }
-        if fact.secure { return .protectedFresh }
-        guard let caret = fact.caret?.rangeValue, caret.location != NSNotFound, caret.length == 0 else {
-            return nil
-        }
-        return .caret(caret)
     }
 
     private mutating func interrupted(_ rest: Remainder, _ next: Stroke?, _ fact: TQTrialObserved) -> Action {
@@ -189,6 +184,9 @@ struct State {
         }
         // In protected mode this trial proves PASSWORD dispatch only.
         // Without a range we must not infer where to write.
+        if let cancel = reply.cancellation(plan.target) {
+            return offer(plan, field, cancel, then: .commit(undoTag: nil))
+        }
         guard let range = plan.target.replacement else { return stop() }
         let preedit = reply.preedit.flatMap {
             Preedit($0, live: reply.live, caret: reply.preeditCaretUTF16)

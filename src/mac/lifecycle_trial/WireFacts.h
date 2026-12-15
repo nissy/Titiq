@@ -7,6 +7,7 @@
 
 #include "absl/strings/string_view.h"
 #include "protocol/commands.pb.h"
+#import "mac/lifecycle_trial_swift-Swift.h"
 
 @class KeyCodeMap;
 @class TQTrialReply;
@@ -26,4 +27,4 @@
 
 NSString* String(absl::string_view text);
 TQTrialReply* ReplyFacts(bool ok, const mozc::commands::Output& out, TQTrialList* list = nil);
-TQKeyPacket* TrialKey(KeyCodeMap* map, NSEvent* event, bool& undo);
+TQKeyPacket* TrialKey(KeyCodeMap* map, NSEvent* event, TQTrialKeyIntent& intent);

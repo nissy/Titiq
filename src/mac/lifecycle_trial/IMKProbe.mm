@@ -199,9 +199,9 @@ struct OneEvaluation {
   [_swift deactivateHost:sender port:self];
 }
 - (BOOL)handleEvent:(NSEvent*)event client:(id)sender {
-  bool undo = false;
-  TQKeyPacket* key = TrialKey(_map, event, undo);
-  return key && [_swift handleKey:key code:key->key.key_code() undo:undo host:sender port:self];
+  TQTrialKeyIntent intent = TQTrialKeyIntentOrdinary;
+  TQKeyPacket* key = TrialKey(_map, event, intent);
+  return key && [_swift handleKey:key code:key->key.key_code() intent:intent host:sender port:self];
 }
 
 - (id)trialOpenSession {

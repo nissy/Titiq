@@ -4,6 +4,7 @@ import AppKit
 import Foundation
 
 @objc public enum TQTrialWrite: Int { case notOffered, returned, unknown }
+@objc public enum TQTrialKeyIntent: Int { case ordinary, undo, escape }
 
 @objcMembers public final class TQTrialObserved: NSObject {
     public let host: AnyObject?
@@ -102,11 +103,13 @@ import Foundation
     public let correction: TQTrialCorrection?
     public let correctionPending: Bool
     public let list: TQTrialList?
-    @objc(initReceived:consumed:effects:result:offset:segments:caret:live:undo:correction:pending:list:)
+    public let showsEmptyComposition: Bool
+    @objc(initReceived:consumed:effects:result:offset:segments:caret:live:undo:correction:pending:list:empty:)
     public init(received: Bool, consumed: Bool, hasOtherEffects: Bool, result: String?,
                 resultCursorOffset: Int, preedit: [TQTrialSegment]?, preeditCaretUTF16: Int,
                 live: Bool, undo: TQTrialUndoFacts, correction: TQTrialCorrection?,
-                pending: Bool, list: TQTrialList?) {
+                pending: Bool, list: TQTrialList?, empty: Bool) {
+        showsEmptyComposition = empty
         self.list = list
         self.correction = correction
         correctionPending = pending
@@ -224,6 +227,24 @@ enum Request {
     }
 }
 
+enum DeferredEvent {
+    case wake(Ticket, TQTrialOwner, AnyObject)
+    case candidate(Ticket, TQTrialOwner, AnyObject, Int32)
+    case redraw(TQTrialOwner, AnyObject), presented(Ticket, Bool)
+}
+enum Action {
+    case delegateKey, consumeKey, authorize, authorizeRead, prepare(Ticket)
+    case observe(Ticket, AnyObject, TQTrialQuery), send(Ticket, AnyObject, Request)
+    case offer(Ticket, AnyObject, TQTrialEdit, TQTrialQuery)
+    case schedule(Ticket, AnyObject, UInt32)
+    case present(PresentedList), dismiss(Ticket)
+}
+
+struct ActiveField {
+    let owner: TQTrialOwner
+    let host: AnyObject
+}
+
 @objcMembers public final class TQTrialLifecycle: NSObject {
     private var state = State()
 
@@ -259,9 +280,10 @@ enum Request {
         _ = drive(.deferred(.redraw(port.trialOwner, host)), port)
     }
 
-    @objc(handleKey:code:undo:host:port:)
-    public func handle(key: AnyObject, code: UInt32, undo: Bool, host: AnyObject, port: TQTrialPort) -> Bool {
-        drive(.key(port.trialOwner, host, Stroke(packet: key, code: code, undo: undo)), port)
+    @objc(handleKey:code:intent:host:port:)
+    public func handle(key: AnyObject, code: UInt32, intent: TQTrialKeyIntent,
+                       host: AnyObject, port: TQTrialPort) -> Bool {
+        drive(.key(port.trialOwner, host, Stroke(packet: key, code: code, intent: intent)), port)
     }
 
     private func canRead(_ ticket: Ticket, _ fact: TQTrialObserved) -> Bool {

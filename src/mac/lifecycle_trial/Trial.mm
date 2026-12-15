@@ -257,10 +257,10 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
 - (void)deactivateServer:(id)sender { [_lifecycle deactivateHost:sender port:self]; }
 
 - (BOOL)handleEvent:(NSEvent*)event client:(id)sender {
-  bool undo = false;
-  TQKeyPacket* packet = TrialKey(_map, event, undo);
+  TQTrialKeyIntent intent = TQTrialKeyIntentOrdinary;
+  TQKeyPacket* packet = TrialKey(_map, event, intent);
   if (!packet) return NO;
-  return [_lifecycle handleKey:packet code:packet->key.key_code() undo:undo host:sender port:self];
+  return [_lifecycle handleKey:packet code:packet->key.key_code() intent:intent host:sender port:self];
 }
 
 - (TQTrialObserved*)trialObserveHost:(id)host query:(TQTrialQuery*)query
@@ -931,7 +931,7 @@ void Type(TQTrialController* c, TQTrialTextView* v, const char* text) {
 
 // Final Live OFF row of KanaAndCharacterKindTest.EscapeUnchanged.
 // A successful, consumed empty reply alone is not proof of editor cancellation.
-void EscapePlainReading(Loopback& server) {
+void EscapePlainReading(Loopback& server, bool protect = false) {
   const auto config = mozc::config::ConfigHandler::GetCopiedConfig();
   Check(config.session_keymap() == mozc::config::Config::MACOS && !config.use_live_conversion() &&
         !config.use_auto_conversion() && !config.use_zenz_live_correction(),
@@ -957,7 +957,16 @@ void EscapePlainReading(Loopback& server) {
         NSEqualRanges(mark, NSMakeRange(1, 8)),
         "the typed reading alone is marked between unchanged words");
 
+  if (protect) {
+    __weak TQTrialController* weakEntry = entry;
+    __weak TQTrialTextView* weakField = field;
+    server.after_reply = [weakEntry, weakField] {
+      weakEntry.secure = YES;
+      weakField.observing = YES;
+    };
+  }
   const BOOL handled = Send(entry, field, kVK_Escape, @"\x1b");
+  field.observing = NO;
   const auto& reply = server.last_output;
   const bool same = server.last_session == session;
   const bool escape = server.last_special == KeyEvent::ESCAPE;
@@ -977,10 +986,27 @@ void EscapePlainReading(Loopback& server) {
         !reply.has_result() && reply.preedit().segment_size() == 0 && server.sent == sent + 1 &&
         server.commands == commands && server.results == 0 && entry.schedules == 0,
         "one delivered Escape consumes the reading without a result");
+  if (protect) {
+    Observe(@{@"phase":@"protection_after_reply", @"protected":@(entry.secure),
+              @"text_reads":@(field.textReads), @"selection_reads":@(field.selectionReads),
+              @"mark_writes":@(entry.marks - marks), @"insert_writes":@(entry.inserts - inserts),
+              @"body":field.string, @"mark":Range(newMark), @"selection":Range(newCaret)});
+    Check(entry.secure && field.reads == 0 && entry.marks == marks && entry.inserts == inserts &&
+          [field.string isEqualToString:@"前きょうはたましん後"] && NSEqualRanges(newMark, mark) &&
+          NSEqualRanges(newCaret, NSMakeRange(9, 0)), "protection after Escape reply blocks any read or write");
+    return;
+  }
   Check([field.string isEqualToString:@"前後"] && !field.hasMarkedText && newMark.length == 0 &&
         NSEqualRanges(newCaret, NSMakeRange(1, 0)) && entry.marks == marks + 1 &&
         NSEqualRanges(field.lastMarked, mark) && entry.inserts == inserts,
         "cancel only the mark; do not commit, overwrite either neighbor, or leave the caret moved");
+  const BOOL fresh = Send(entry, field, kVK_ANSI_I, @"i");
+  Observe(@{@"phase":@"after_new_stroke", @"handled":@(fresh),
+            @"same_session":@(server.last_session == session), @"sent":@(server.sent - sent),
+            @"inserts":@(entry.inserts - inserts), @"body":field.string, @"mark":Range(field.markedRange)});
+  Check(fresh && server.last_session == session && server.sent == sent + 2 && entry.inserts == inserts &&
+        [field.string isEqualToString:@"前い後"] && NSEqualRanges(field.markedRange, NSMakeRange(1, 1)),
+        "only a new stroke after verified cancellation continues the same session");
 }
 
 enum class Case { kContinue, kSecure, kField, kMoved, kUncertain };
@@ -1422,6 +1448,8 @@ int main(int argc, char** argv) {
     } else if (settings_switch) DisableLiveBeforeReturn(loop);
     else if (argc == 2 && std::string_view(argv[1]) == "--escape-plain-reading") {
       EscapePlainReading(loop);
+    } else if (argc == 2 && std::string_view(argv[1]) == "--escape-protected-after-reply") {
+      EscapePlainReading(loop, true);
     } else if (basic) BasicLiveInput(loop);
     else if (live) InspectLive(loop,argv[2]);
     else Run(loop);

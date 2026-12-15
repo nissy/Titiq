@@ -69,17 +69,21 @@ TQTrialReply* ReplyFacts(bool ok, const Output& out, TQTrialList* list) {
                                     effects:other result:result offset:out.result().cursor_offset()
                                    segments:preedit caret:UTF16Caret(joined, out.preedit().cursor())
                                        live:out.live_conversion() undo:facts
-                                 correction:correction pending:out.zenz_live_correction_pending() list:list];
+                                 correction:correction pending:out.zenz_live_correction_pending() list:list
+                                      empty:out.preedit().segment_size() == 0 && !out.has_candidate_window() &&
+                                            !out.has_config() && !out.replay_key_after_commit()];
 }
 @implementation TQKeyPacket
 @end
-TQKeyPacket* TrialKey(KeyCodeMap* map, NSEvent* event, bool& undo) {
+TQKeyPacket* TrialKey(KeyCodeMap* map, NSEvent* event, TQTrialKeyIntent& intent) {
   if (event.type != NSEventTypeKeyDown) return nil;
   TQKeyPacket* packet = [TQKeyPacket new];
   const auto modifiers = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
-  undo = event.keyCode == kVK_Delete && modifiers == NSEventModifierFlagControl;
-  if (![map getMozcKeyCodeFromKeyEvent:event toMozcKeyEvent:&packet->key] ||
-      !(undo || packet->key.special_key() == KeyEvent::ENTER ||
+  const bool undo = event.keyCode == kVK_Delete && modifiers == NSEventModifierFlagControl;
+  if (![map getMozcKeyCodeFromKeyEvent:event toMozcKeyEvent:&packet->key]) return nil;
+  const bool escape = event.keyCode == kVK_Escape && modifiers == 0 &&
+                      packet->key.special_key() == KeyEvent::ESCAPE;
+  if (!(escape || undo || packet->key.special_key() == KeyEvent::ENTER ||
         packet->key.special_key() == KeyEvent::SPACE ||
         (packet->key.special_key() == KeyEvent::DOWN &&
          (event.modifierFlags & NSEventModifierFlagControl)) ||
@@ -87,6 +91,7 @@ TQKeyPacket* TrialKey(KeyCodeMap* map, NSEvent* event, bool& undo) {
          packet->key.key_code() <= 'z' && packet->key.modifier_keys_size() == 0))) {
     return nil;
   }
+  intent = undo ? TQTrialKeyIntentUndo : (escape ? TQTrialKeyIntentEscape : TQTrialKeyIntentOrdinary);
   packet->key.set_mode(mozc::commands::HIRAGANA);
   return packet;
 }
