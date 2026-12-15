@@ -93,9 +93,12 @@ class RegisteredPorts {
     return vm_deallocate(Task(), reinterpret_cast<vm_address_t>(old), bytes) == KERN_SUCCESS && clean;
   }
   bool Read() {
-    return mach_ports_lookup(Task(), &ports_, &length_) == KERN_SUCCESS &&
-           length_ <= TASK_PORT_REGISTER_MAX && (ports_ != nullptr || length_ == 0);
+    result_ = mach_ports_lookup(Task(), &ports_, &length_);
+    return result_ == KERN_SUCCESS && length_ <= TASK_PORT_REGISTER_MAX &&
+           (ports_ != nullptr || length_ == 0);
   }
+  kern_return_t result() const { return result_; }
+  mach_msg_type_number_t count() const { return length_; }
   Slots Copy() const {
     Slots result{};
     for (mach_msg_type_number_t i = 0; i < length_; ++i) result[i] = ports_[i];
@@ -105,6 +108,7 @@ class RegisteredPorts {
  private:
   mach_port_array_t ports_ = nullptr;
   mach_msg_type_number_t length_ = 0;
+  kern_return_t result_ = KERN_FAILURE;
 };
 
 class Introduction {
@@ -156,15 +160,31 @@ Identity Identify(audit_token_t audit) {
           audit_token_to_asid(audit), audit_token_to_pidversion(audit)};
 }
 
-std::optional<Identity> Self() {
-  audit_token_t token;
+struct SelfAudit {
+  kern_return_t result;
+  mach_msg_type_number_t count;
+  std::optional<Identity> identity;
+  bool PidMatches() const { return identity && identity->pid == getpid(); }
+  bool EuidMatches() const { return identity && identity->euid == geteuid(); }
+  bool HasAuditSession() const { return identity && identity->asid != 0; }
+  bool HasPidVersion() const { return identity && identity->version > 0; }
+  bool Acceptable() const {
+    return PidMatches() && EuidMatches() && HasAuditSession() && HasPidVersion();
+  }
+};
+
+SelfAudit ReadSelfAudit() {
+  audit_token_t token{};
   mach_msg_type_number_t count = TASK_AUDIT_TOKEN_COUNT;
-  if (task_info(Task(), TASK_AUDIT_TOKEN, reinterpret_cast<task_info_t>(&token), &count) !=
-          KERN_SUCCESS || count != TASK_AUDIT_TOKEN_COUNT) return {};
-  const Identity identity = Identify(token);
-  if (identity.pid != getpid() || identity.euid != geteuid() ||
-      identity.asid == 0 || identity.version <= 0) return {};
-  return identity;
+  const auto result = task_info(Task(), TASK_AUDIT_TOKEN,
+                               reinterpret_cast<task_info_t>(&token), &count);
+  const bool complete = result == KERN_SUCCESS && count == TASK_AUDIT_TOKEN_COUNT;
+  return {result, count, complete ? std::optional(Identify(token)) : std::nullopt};
+}
+
+std::optional<Identity> Self() {
+  const SelfAudit facts = ReadSelfAudit();
+  return facts.Acceptable() ? facts.identity : std::nullopt;
 }
 
 bool Matches(const Identity& sender, pid_t pid, const Identity& self) {
@@ -321,6 +341,30 @@ int RunChild(std::string_view slot_arg, std::string_view pid_arg, std::string_vi
   return inherited.Close() && endpoint_closed ? 0 : 1;
 }
 
+// This switch does not enter Introduction or Child. Both queries are on
+// this task; Close only gives back the extra references returned by lookup.
+int DiagnoseSelfOnly() {
+  const SelfAudit audit = ReadSelfAudit();
+  RegisteredPorts slots;
+  const bool valid_slots = slots.Read();
+  const auto slots_result = slots.result();
+  const auto slots_count = slots.count();
+  const bool all_empty = valid_slots && slots.Copy() == Slots{};
+  const bool copies_closed = slots.Close();
+  std::printf("{\"stage\":\"diagnose_self_only\",\"status\":\"%s\","
+              "\"task_info_result\":%d,\"task_info_count\":%u,\"expected_count\":%u,"
+              "\"audit_token_available\":%d,\"pid_matches\":%d,\"euid_matches\":%d,"
+              "\"audit_session_present\":%d,\"pid_version_present\":%d,\"self_audit_acceptable\":%d,"
+              "\"lookup_result\":%d,\"lookup_count\":%u,\"valid_slot_snapshot\":%d,"
+              "\"all_registered_slots_empty\":%d,\"snapshot_references_closed\":%d,"
+              "\"created_rights\":0,\"registrations\":0,\"spawns\":0,\"messages\":0,\"edits\":0}\n",
+              copies_closed ? "OBSERVED" : "FAILED_CLEANUP", audit.result, audit.count,
+              static_cast<unsigned>(TASK_AUDIT_TOKEN_COUNT), audit.identity.has_value(),
+              audit.PidMatches(), audit.EuidMatches(), audit.HasAuditSession(), audit.HasPidVersion(),
+              audit.Acceptable(), slots_result, slots_count, valid_slots, all_empty, copies_closed);
+  return copies_closed ? 0 : 1;
+}
+
 int RunParent() {
   const auto self = Self();
   Introduction intro;
@@ -384,6 +428,7 @@ int RunParent() {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+  if (argc == 2 && std::string_view(argv[1]) == "--diagnose-self-only") return DiagnoseSelfOnly();
   if (argc == 2 && std::string_view(argv[1]) == "--preflight") return RunParent();
   if (argc == 5 && std::string_view(argv[1]) == "--child") return RunChild(argv[2], argv[3], argv[4]);
   return 64;
