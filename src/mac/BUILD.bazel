@@ -980,7 +980,7 @@ mozc_cc_library(
 mozc_cc_binary(
     name = "unix_peer_preflight",
     srcs = ["lifecycle_trial/UnixPeerPreflight.cc"],
-    deps = [":unix_fixture_socket"],
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:macos"],
+    deps = [":unix_fixture_socket"],
 )
