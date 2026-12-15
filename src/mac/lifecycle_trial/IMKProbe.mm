@@ -1153,6 +1153,30 @@ int UnixSetupReadonly() {
   return 0;  // Observation completed; not a setup or editing PASS.
 }
 
+int UnixAckOnly() {
+  const char* root = std::getenv("TITIQ_TRIAL_PROFILE");
+  const auto dirs = root ? mozc::mac_trial::PrepareUnixProfiles(root) : std::nullopt;
+  const auto policy = dirs ? ProbeOwnApplicationPolicy() : OwnApplicationPolicy{};
+  mozc::mac_trial::UnixSdkObservations seen;
+  // No Client, SDK, commands or edit after successful peer admission here.
+  const bool ready = dirs && policy.Confirmed() &&
+      mozc::mac_trial::RunUnixAckDiagnostics(dirs->child, seen);
+  const bool observed = ready && seen.endpoint_closed && seen.child_reaped && seen.path_closed &&
+      seen.child_exit == 0 && seen.spawns == 1 && seen.accepts == 1;
+  Log(@{@"stage":@"unix_ack_only", @"profile_prepared":@(dirs.has_value()), @"policy":@(policy.Confirmed()),
+        @"prohibited_and_inactive_before_spawn":@(seen.prohibited_and_inactive_before_spawn),
+        @"spawns":@(seen.spawns), @"accepts":@(seen.accepts), @"hello_sent":@(seen.hello_sent),
+        @"hello_bytes":@(seen.hello_bytes), @"ack_bytes":@(seen.ack_bytes),
+        @"ack_poll_result":@(seen.ack_poll_result), @"ack_poll_error":@(seen.ack_poll_error),
+        @"ack_poll_events":@(seen.ack_poll_events), @"ack_transfer_result":@(seen.ack_transfer_result),
+        @"ack_transfer_error":@(seen.ack_transfer_error), @"ack_exact":@(seen.ack_matches),
+        @"peer_after_ack":@(seen.peer_after_ack), @"ready":@(ready), @"observed":@(observed),
+        @"endpoint_closed":@(seen.endpoint_closed), @"child_reaped":@(seen.child_reaped),
+        @"path_closed":@(seen.path_closed), @"child_exit":@(seen.child_exit),
+        @"create_commands":@0, @"on_commands":@0, @"sdk_inputs":@0, @"edits":@0});
+  return observed ? 0 : 77;
+}
+
 int UnixSdkProbe(bool lost) {
   using mozc::mac_trial::UnixCounts;
   const char* root = std::getenv("TITIQ_TRIAL_PROFILE");
@@ -1402,6 +1426,7 @@ int main(int argc, char** argv) {
   @autoreleasepool {
     if (argc == 2 && std::string_view(argv[1]) == "--unix-setup-readonly") return UnixSetupReadonly();
     if (argc == 2 && std::string_view(argv[1]) == "--unix-setup-only") return UnixSetupOnly();
+    if (argc == 2 && std::string_view(argv[1]) == "--unix-ack-only") return UnixAckOnly();
     if (argc == 2 && std::string_view(argv[1]) == "--unix-session-normal") return UnixSdkProbe(false);
     if (argc == 2 && std::string_view(argv[1]) == "--unix-session-lost") return UnixSdkProbe(true);
     if (argc == 2 && std::string_view(argv[1]) == "--candidate-down-appkit-flags") {

@@ -175,15 +175,30 @@ inline bool ConfigureSocket(int fd) {
          setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) == 0;
 }
 
-inline bool Ready(int fd, short event, Deadline deadline) {
+struct IoObservation {
+  size_t bytes = 0;
+  int poll_result = -2, poll_error = 0, poll_events = 0;
+  ssize_t transfer_result = -2;
+  int transfer_error = 0;
+  bool deadline_elapsed = false;
+};
+
+inline bool Ready(int fd, short event, Deadline deadline, IoObservation* observed = nullptr) {
   while (Clock::now() < deadline) {
     const int ms = std::max(1, static_cast<int>(
         std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count()));
     pollfd poll_fd{fd, event, 0};
     const int result = poll(&poll_fd, 1, ms);
+    const int error = result < 0 ? errno : 0;
+    if (observed) {
+      observed->poll_result = result;
+      observed->poll_error = error;
+      observed->poll_events = poll_fd.revents;
+    }
     if (result == 1) return (poll_fd.revents & (event | POLLHUP)) != 0;
-    if (result >= 0 || errno != EINTR) return false;
+    if (result >= 0 || error != EINTR) return false;
   }
+  if (observed) observed->deadline_elapsed = true;
   return false;
 }
 
@@ -271,18 +286,25 @@ inline bool ValidHello(const Frame& frame) {
 // Completing the unwritten/unread suffix is within one frame; this never
 // starts a new call or rewinds an interrupted edit.
 inline bool Transfer(int fd, std::span<uint8_t> frame, bool write, Deadline deadline,
-                     bool* eof = nullptr, size_t* progress = nullptr) {
+                     bool* eof = nullptr, size_t* progress = nullptr,
+                     IoObservation* observed = nullptr) {
   size_t done = 0;
-  while (done < frame.size() && Ready(fd, write ? POLLOUT : POLLIN, deadline)) {
+  while (done < frame.size() && Ready(fd, write ? POLLOUT : POLLIN, deadline, observed)) {
     const ssize_t count = write ? send(fd, frame.data() + done, frame.size() - done, 0) :
                                   recv(fd, frame.data() + done, frame.size() - done, 0);
+    const int error = count < 0 ? errno : 0;
+    if (observed) {
+      observed->transfer_result = count;
+      observed->transfer_error = error;
+    }
     if (count <= 0) {
-      if (count < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+      if (count < 0 && (error == EAGAIN || error == EINTR)) continue;
       if (eof && !write && count == 0) *eof = true;
       return false;
     }
     done += static_cast<size_t>(count);
     if (progress) *progress += static_cast<size_t>(count);
+    if (observed) observed->bytes += static_cast<size_t>(count);
   }
   return done == frame.size();
 }
@@ -308,7 +330,8 @@ class OwnChild {
     if (pid_ > 1) Stop(Clock::now() + 500ms);
   }
   bool Spawn(const std::string& path, const Identity& me,
-             const char* mode = "--child", std::span<const std::string> additional = {}) {
+             const char* mode = "--child", std::span<const std::string> additional = {},
+             bool reserve_stdio = false) {
     struct sigaction sigchld{};
     if (sigaction(SIGCHLD, nullptr, &sigchld) != 0 || sigchld.sa_handler != SIG_DFL ||
         (sigchld.sa_flags & SA_NOCLDWAIT) != 0) return false;
@@ -324,10 +347,21 @@ class OwnChild {
     char* env[] = {nullptr};
     posix_spawnattr_t attributes;
     if (posix_spawnattr_init(&attributes) != 0) return false;
-    const int flags = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
+    int status = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
+    posix_spawn_file_actions_t actions;
+    bool actions_ready = false;
+    if (!status && reserve_stdio) {
+      status = posix_spawn_file_actions_init(&actions);
+      actions_ready = status == 0;
+      for (int dest = STDIN_FILENO; !status && dest <= STDERR_FILENO; ++dest) {
+        status = posix_spawn_file_actions_addopen(&actions, dest, "/dev/null",
+                                                dest == STDIN_FILENO ? O_RDONLY : O_WRONLY, 0);
+      }
+    }
     pid_t created = 0;
-    const int status = flags == 0 ?
-        posix_spawn(&created, executable.data(), nullptr, &attributes, argv.data(), env) : flags;
+    if (!status) status = posix_spawn(&created, executable.data(), actions_ready ? &actions : nullptr,
+                                     &attributes, argv.data(), env);
+    if (actions_ready) posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attributes);
     if (status != 0 || created <= 1) return false;
     pid_ = created;

@@ -47,6 +47,7 @@ using commands::SessionCommand;
 constexpr uint8_t kInput = 3, kOutput = 4;
 constexpr size_t kLimit = 64 * 1024;
 constexpr char kEvidence[] = "unix-session-observation.json";
+constexpr char kAckEvidence[] = "unix-ack-observation.json";
 
 size_t Index(UnixOperation op) { return static_cast<size_t>(op); }
 
@@ -197,7 +198,7 @@ class Rig {
  public:
   explicit Rig(UnixSdkObservations& seen) : seen_(seen) {}
   ~Rig() { Finish(); }
-  bool Open(const std::string& profile, bool lost) {
+  bool Open(const std::string& profile, std::string_view mode) {
     const auto me = Self();
     if (!me) return false;
     local_ = *me;
@@ -205,14 +206,14 @@ class Rig {
     Fd listener(socket(AF_UNIX, SOCK_STREAM, 0));
     if (!listener.valid() || !ConfigureSocket(listener.get()) || !name_.Create() ||
         !name_.Bind(listener.get()) || listen(listener.get(), 1) != 0) return false;
-    const std::array<std::string, 2> args{profile, lost ? "lost" : "normal"};
+    const std::array<std::string, 2> args{profile, std::string(mode)};
     // No activation request here. Confirm the actual same-process AppKit
     // state again immediately before starting the isolated child.
     NSApplication* app = NSApp;
     seen_.prohibited_and_inactive_before_spawn = app &&
         app.activationPolicy == NSApplicationActivationPolicyProhibited && !app.active;
     if (!seen_.prohibited_and_inactive_before_spawn ||
-        !child_.Spawn(name_.SocketPath(), *me, "--unix-session-child", args)) return false;
+        !child_.Spawn(name_.SocketPath(), *me, "--unix-session-child", args, true)) return false;
     ++seen_.spawns;
     if (!Ready(listener.get(), POLLIN, limit)) return false;
     fd_ = std::make_unique<Fd>(accept(listener.get(), nullptr, nullptr));
@@ -228,8 +229,20 @@ class Rig {
     expected[5] = kAck;
     expected[6] = kChildProofObserved;
     Frame actual{};
-    if (!Fresh() || !ValidHello(hello_) || !Transfer(fd_->get(), hello_, true, limit) ||
-        !Transfer(fd_->get(), actual, false, limit) || actual != expected || !Fresh()) return false;
+    seen_.hello_sent = Fresh() && ValidHello(hello_) &&
+        Transfer(fd_->get(), hello_, true, limit, nullptr, &seen_.hello_bytes);
+    if (!seen_.hello_sent) return false;
+    IoObservation ack_read;
+    const bool received = Transfer(fd_->get(), actual, false, limit, nullptr, nullptr, &ack_read);
+    seen_.ack_bytes = ack_read.bytes;
+    seen_.ack_poll_result = ack_read.poll_result;
+    seen_.ack_poll_error = ack_read.poll_error;
+    seen_.ack_poll_events = ack_read.poll_events;
+    seen_.ack_transfer_result = ack_read.transfer_result;
+    seen_.ack_transfer_error = ack_read.transfer_error;
+    seen_.ack_matches = received && actual == expected;
+    seen_.peer_after_ack = seen_.ack_matches && Fresh();
+    if (!seen_.peer_after_ack) return false;
     const uint64_t generation = Field64(hello_, 8);
     bound_ = PeerObservation{
         {generation, local_.user, static_cast<uint32_t>(local_.audit_session),
@@ -329,7 +342,7 @@ class Endpoint final : public mac_candidate::Connection {
   }
 
   uint64_t Open() override {
-    if (++seen_.opens != 1 || !rig_.Open(profile_, lost_)) return 0;
+    if (++seen_.opens != 1 || !rig_.Open(profile_, lost_ ? "lost" : "normal")) return 0;
     const auto proof = rig_.Observe();
     if (!proof) return 0;
     client_ = std::make_unique<Client>();
@@ -490,10 +503,58 @@ std::optional<UnixProfiles> PrepareUnixProfiles(std::string_view root, UnixProfi
   return UnixProfiles{std::string(root) + "/parent", std::string(root) + "/child"};
 }
 
+bool RunUnixAckDiagnostics(const std::string& child_profile, UnixSdkObservations& seen) {
+  Rig rig(seen);
+  const bool ready = rig.Open(child_profile, "ack-only");
+  rig.Finish();
+  return ready;
+}
+
 std::unique_ptr<mac_candidate::Connection> MakeUnixSessionProbe(
     const std::string& child_profile, bool lose_reply, UnixSdkObservations& seen) {
   return std::make_unique<Endpoint>(child_profile, lose_reply, seen);
 }
+
+namespace {
+bool HasPrivateStdio() {
+  struct stat dev_null{};
+  if (stat("/dev/null", &dev_null) != 0 || !S_ISCHR(dev_null.st_mode)) return false;
+  for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; ++fd) {
+    struct stat info{};
+    const int open_flags = fcntl(fd, F_GETFL);
+    if (open_flags < 0 || fstat(fd, &info) != 0 || !S_ISCHR(info.st_mode) ||
+        info.st_dev != dev_null.st_dev || info.st_ino != dev_null.st_ino ||
+        info.st_rdev != dev_null.st_rdev ||
+        (open_flags & O_ACCMODE) != (fd == STDIN_FILENO ? O_RDONLY : O_WRONLY)) return false;
+  }
+  return true;
+}
+
+struct ChildAckEvidence {
+  bool private_stdio = false, safe_fd = false, peer = false, hello = false, engine = false;
+  bool same_fd = false, peer_after_engine = false, ack_sent = false, peer_eof = false, fd_closed = false;
+  size_t hello_bytes = 0;
+  IoObservation write{};
+  bool Record(int profile, int code) const {
+    Fd fd(openat(profile, kAckEvidence, O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_WRONLY, 0600));
+    if (!fd.valid()) return false;
+    char raw[900]{};
+    const int n = std::snprintf(raw, sizeof(raw),
+      "{\"side\":\"child\",\"mode\":\"ack_only\",\"exit\":%d,"
+      "\"private_stdio\":%d,\"socket_fd_gt_2\":%d,\"verified_peer\":%d,"
+      "\"hello_valid\":%d,\"hello_bytes\":%zu,\"engine_ready\":%d,\"same_socket_after_engine\":%d,"
+      "\"peer_after_engine\":%d,\"ack_sent\":%d,\"ack_bytes\":%zu,\"ack_poll_result\":%d,"
+      "\"ack_poll_error\":%d,\"ack_poll_events\":%d,\"ack_transfer_result\":%zd,"
+      "\"ack_transfer_error\":%d,\"ack_deadline_elapsed\":%d,\"peer_eof\":%d,\"fd_closed\":%d,"
+      "\"create_commands\":0,\"on_commands\":0,\"sdk_inputs\":0,\"edits\":0}\n",
+      code, private_stdio, safe_fd, peer, hello, hello_bytes, engine, same_fd, peer_after_engine, ack_sent,
+      write.bytes, write.poll_result, write.poll_error, write.poll_events, write.transfer_result,
+      write.transfer_error, write.deadline_elapsed, peer_eof, fd_closed);
+    return n > 0 && static_cast<size_t>(n) < sizeof(raw) &&
+        ::write(fd.get(), raw, n) == n && fd.Close();
+  }
+};
+}  // namespace
 
 int RunUnixSessionChild(std::string_view socket_path, std::string_view parent_arg,
                         std::string_view version_arg, std::string_view profile_arg, std::string_view mode) {
@@ -504,8 +565,8 @@ int RunUnixSessionChild(std::string_view socket_path, std::string_view parent_ar
   int version = 0;
   const std::string profile(profile_arg);
   UnixAddress address;
-  const bool lost = mode == "lost";
-  if ((!lost && mode != "normal") || !me || !Parse(parent_arg, parent) || parent <= 1 ||
+  const bool lost = mode == "lost", ack_only = mode == "ack-only";
+  if ((!lost && !ack_only && mode != "normal") || !me || !Parse(parent_arg, parent) || parent <= 1 ||
       parent != getppid() || !Parse(version_arg, version) || version <= 0 ||
       !CheckChildPath(socket_path) || !address.Set(std::string(socket_path)) ||
       !InspectProfile(profile, true).Usable()) return 70;
@@ -514,20 +575,45 @@ int RunUnixSessionChild(std::string_view socket_path, std::string_view parent_ar
   if (!PrivateDirectoryFd(base_fd.get())) return 71;
   Fd profile_fd(openat(base_fd.get(), "child", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
   if (!PrivateDirectoryFd(profile_fd.get())) return 71;
-  Fd fd(socket(AF_UNIX, SOCK_STREAM, 0));
-  if (!fd.valid() || !ConfigureSocket(fd.get()) || !Connect(fd.get(), address, deadline) ||
-      parent != getppid()) return 72;
+  ChildAckEvidence ack_evidence;
+  ack_evidence.private_stdio = HasPrivateStdio();
+  Fd fd(ack_evidence.private_stdio ? socket(AF_UNIX, SOCK_STREAM, 0) : -1);
+  const auto end_ack_diagnostic = [&](int requested) {
+    ack_evidence.fd_closed = fd.Close();
+    const int code = ack_evidence.fd_closed ? requested : 76;
+    return ack_evidence.Record(profile_fd.get(), code) ? code : 77;
+  };
+  ack_evidence.safe_fd = fd.get() > STDERR_FILENO;
+  if (!ack_evidence.safe_fd || !ConfigureSocket(fd.get()) || !Connect(fd.get(), address, deadline) ||
+      parent != getppid()) return ack_only ? end_ack_diagnostic(72) : 72;
   const auto proof = CheckConnected(fd.get(), *me, parent, version);
+  ack_evidence.peer = proof.matches;
   Frame hello{};
-  if (!proof.matches || !Transfer(fd.get(), hello, false, deadline) || !ValidHello(hello)) return 73;
-  // Opening Session is forbidden until the expected peer is established.
+  ack_evidence.hello = proof.matches &&
+      Transfer(fd.get(), hello, false, deadline, nullptr, &ack_evidence.hello_bytes) && ValidHello(hello);
+  if (!ack_evidence.hello) return ack_only ? end_ack_diagnostic(73) : 73;
+  struct stat before{}, after{};
+  const bool socket_before = fstat(fd.get(), &before) == 0 && S_ISSOCK(before.st_mode);
   auto engine = EngineForFixture(profile);
-  if (!engine) return 74;
+  ack_evidence.engine = engine != nullptr;
+  if (!engine) return ack_only ? end_ack_diagnostic(74) : 74;
   SessionHandler handler(std::move(engine));
+  ack_evidence.same_fd = socket_before && fstat(fd.get(), &after) == 0 &&
+      S_ISSOCK(after.st_mode) && SameNode(before, after);
+  ack_evidence.peer_after_engine = ack_evidence.same_fd && parent == getppid() &&
+      CheckConnected(fd.get(), *me, parent, version).matches;
   Frame ack = hello;
   ack[5] = kAck;
   ack[6] = proof.ObservationBits();
-  if (!Transfer(fd.get(), ack, true, deadline)) return 75;
+  ack_evidence.ack_sent = ack_evidence.peer_after_engine &&
+      Transfer(fd.get(), ack, true, deadline, nullptr, nullptr, &ack_evidence.write);
+  if (ack_only) {
+    // A non-edit diagnostic: only HELLO/ACK, then the parent closes.
+    // A byte of any later command makes this fail, rather than evaluating it.
+    ack_evidence.peer_eof = ack_evidence.ack_sent && EndOfStream(fd.get(), deadline);
+    return end_ack_diagnostic(ack_evidence.peer_eof ? 0 : 75);
+  }
+  if (!ack_evidence.ack_sent) return 75;
   ChildEvidence notes;
   notes.empty = true;
   const bool success = EvaluateSession(fd.get(), handler, hello, *me, parent, version, lost, notes);
