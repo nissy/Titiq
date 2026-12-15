@@ -46,6 +46,12 @@ cc_library(
     deps = [":commands_cc_proto"],
 )
 
+cc_library(
+    name = "passive_suggestion",
+    hdrs = ["passive_suggestion.h"],
+    deps = [":candidate_window_cc_proto"],
+)
+
 proto_library(
     name = "commands_proto",
     srcs = [

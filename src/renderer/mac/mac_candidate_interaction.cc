@@ -37,14 +37,6 @@
 
 namespace mozc::renderer::mac {
 
-bool IsPassiveSuggestionCandidateWindow(
-    const commands::CandidateWindow& candidate_window) {
-  return candidate_window.has_category() &&
-         candidate_window.category() == commands::SUGGESTION &&
-         candidate_window.candidate_size() > 0 &&
-         !candidate_window.has_focused_index();
-}
-
 bool IsPassiveSuggestionEchoingComposition(const commands::Output& output) {
   if (!output.has_candidate_window() || !output.has_preedit()) return false;
   const commands::CandidateWindow& window = output.candidate_window();

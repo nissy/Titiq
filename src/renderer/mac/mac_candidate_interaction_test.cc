@@ -76,6 +76,21 @@ TEST(MacCandidateInteractionTest, EmptySuggestionIsNotPassive) {
   EXPECT_FALSE(IsPassiveSuggestionCandidateWindow(candidate_window));
 }
 
+TEST(MacCandidateInteractionTest,
+     PassiveSuggestionUsesActualRowsAndAnExplicitCategory) {
+  auto window = MakePassiveSuggestionWindow();
+  // The displayed rows, not the declared total, currently classify the list.
+  window.set_size(0);
+  EXPECT_TRUE(IsPassiveSuggestionCandidateWindow(window));
+  const auto click = CandidateClickCommand(window, 0);
+  ASSERT_TRUE(click);
+  EXPECT_EQ(click->type(), commands::SessionCommand::SUBMIT_CANDIDATE);
+
+  window.clear_category();
+  EXPECT_FALSE(IsPassiveSuggestionCandidateWindow(window));
+  EXPECT_FALSE(CandidateClickCommand(window, 0));
+}
+
 TEST(MacCandidateInteractionTest, CapturesCandidateIdentityByIndex) {
   const auto candidate_window = MakePassiveSuggestionWindow();
   const auto click = CandidateClickCommand(candidate_window, 1);

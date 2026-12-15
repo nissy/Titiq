@@ -33,11 +33,11 @@
 
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
+#include "protocol/passive_suggestion.h"
 
 namespace mozc::renderer::mac {
 
-bool IsPassiveSuggestionCandidateWindow(
-    const commands::CandidateWindow& candidate_window);
+using commands::IsPassiveSuggestionCandidateWindow;
 
 // True when the passive suggestions are a single row that reads exactly as
 // the composition on screen does (with live conversion, its own result
