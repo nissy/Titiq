@@ -9,20 +9,8 @@
 #include "client/admitted_peer.h"
 #include "client/client.h"
 #include "mac/swift_input_candidate/Controller.h"
+#include "mac/swift_input_candidate/MacPeerAdmission.h"
 #include "protocol/commands.pb.h"
-
-namespace mozc::client {
-
-// Candidate-only assembly boundary. No signature verifier or mint exists
-// here: this step can only consume a proof produced by a trusted admission.
-class MacPeerAdmission {
- public:
-  static bool IsSystem(const AdmittedPeer& peer) {
-    return peer.HasOrigin(AdmittedPeer::Origin::kSystem);
-  }
-};
-
-}  // namespace mozc::client
 
 namespace mozc::mac_candidate {
 namespace {
