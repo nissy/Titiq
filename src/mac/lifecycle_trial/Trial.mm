@@ -40,6 +40,7 @@ using mozc::commands::Context;
 using mozc::commands::Input;
 using mozc::commands::KeyEvent;
 using mozc::commands::Output;
+using mozc::commands::SessionCommand;
 
 void Check(bool ok, const char* message) {
   if (!ok) {
@@ -85,6 +86,7 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
   int opens = 0;
   uint32_t last_code = 0;
   std::function<void(Output&)> scripted_reply;
+  std::function<bool(const Input&, Output&)> undo_reply;
 
  private:
   class Connection final : public mozc::IPCClientInterface {
@@ -112,6 +114,14 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
         if (notice) notice();
       }
       if (!owner_.handler_.EvalCommand(&c)) return false;
+      if (owner_.undo_reply && input.type() == Input::SEND_COMMAND &&
+          (input.command().type() == SessionCommand::PREPARE_UNDO ||
+           input.command().type() == SessionCommand::UNDO)) {
+        if (!owner_.undo_reply(input, *c.mutable_output())) {
+          timed_out_ = true;
+          return false;
+        }
+      }
       if (input.type() == Input::SEND_KEY && input.key().special_key() == KeyEvent::ON) {
         ++owner_.opens;
         if (std::exchange(owner_.fail_open, false)) c.mutable_output()->set_error_code(Output::SESSION_FAILURE);
@@ -354,6 +364,8 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
 @property(nonatomic) NSUInteger textReads;
 @property(nonatomic) BOOL thin;
 @property(nonatomic) NSRange offeredSelection;
+@property(nonatomic) NSRange lastMarked;
+@property(nonatomic) NSRange lastInserted;
 @end
 
 @implementation TQTrialTextView
@@ -378,6 +390,7 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
   return [super attributedSubstringForProposedRange:r actualRange:actual];
 }
 - (void)insertText:(id)value replacementRange:(NSRange)r {
+  self.lastInserted = r;
   [super insertText:value replacementRange:r];
   void (^hook)(void) = self.duringInsert;
   self.duringInsert = nil;
@@ -392,6 +405,7 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
 }
 - (void)setMarkedText:(id)value selectedRange:(NSRange)selection
      replacementRange:(NSRange)replacement {
+  self.lastMarked = replacement;
   self.offeredSelection = selection;
   self.thin = [value isKindOfClass:NSAttributedString.class] && [value length] > 0;
   if (self.thin) {
@@ -543,6 +557,120 @@ void PrivacyAtEntry(Loopback& server, bool secure) {
   }
 }
 
+
+// Controlled editor protocol specimens. Only the supplied outputs are
+// synthetic; the physical keys, Client transport and AppKit writes are real.
+enum class UndoCase { kSupplementary, kNoReply, kProtected };
+bool InspectUndo(Loopback& server, UndoCase mode) {
+  constexpr uint64_t tag = 0xfedcba9876543211ULL;
+  const bool success = mode == UndoCase::kSupplementary;
+  const bool protect = mode == UndoCase::kProtected;
+  const int scalars = success ? 1 : 2;
+  NSString* start = success ? @"前😀🍎後" : @"前後";
+  NSString* committed = success ? @"前😀𠮷🍎後" : @"前𠮷山後";
+  NSString* marked = success ? @"前😀よみ🍎後" : @"前よみ後";
+  const NSRange span = success ? NSMakeRange(3, 2) : NSMakeRange(1, 3);
+  const NSRange reading = NSMakeRange(span.location, 2);
+  TQTrialController* entry = [[TQTrialController alloc] initWithLoopback:&server];
+  TQTrialTextView* field = Field();
+  field.string = start;
+  field.selectedRange = NSMakeRange(span.location, 0);
+  Focus(entry, field);
+  server.scripted_reply = [](Output& out) { Fixture(out, "よみ", 2); };
+  Check(Send(entry, field, kVK_ANSI_A, @"a") && [field.string isEqualToString:marked] &&
+        NSEqualRanges(field.markedRange, reading), "Undo reading fixture");
+  auto result = [](Output& out, const char* text) {
+    out.clear_preedit();
+    out.clear_result();
+    out.set_consumed(true);
+    out.mutable_result()->set_type(mozc::commands::Result::STRING);
+    out.mutable_result()->set_value(text);
+  };
+  server.scripted_reply = [=](Output& out) {
+    result(out, success ? "𠮷" : "𠮷山");
+    out.mutable_result()->set_undo_id(tag);
+  };
+  Check(Send(entry, field, kVK_Return, @"\r") && [field.string isEqualToString:committed] &&
+        !field.hasMarkedText && NSEqualRanges(field.selectedRange, NSMakeRange(NSMaxRange(span), 0)) &&
+        entry.inserts == 1 && server.last_output.result().undo_id() == tag,
+        "matching tagged commit established");
+  const auto session = server.last_session;
+  const int keys = server.sent;
+  const int before = entry.marks;
+  Observe(@{@"undo_case":@[@"utf16", @"lost", @"protected"][static_cast<int>(mode)],
+            @"commit":field.string, @"session":String(std::to_string(session)),
+            @"id":String(std::to_string(tag)), @"selection":Range(field.selectedRange)});
+  server.scripted_reply = [](Output& out) {
+    out.clear_preedit();
+    out.clear_result();
+    out.set_consumed(true);
+    out.mutable_callback()->mutable_session_command()->set_type(SessionCommand::UNDO);
+  };
+  int prepares = 0;
+  int acknowledgments = 0;
+  server.undo_reply = [&](const Input& input, Output& out) {
+    const auto& command = input.command();
+    const bool preview = command.type() == SessionCommand::PREPARE_UNDO;
+    Observe(@{@"command":(preview ? @"PREPARE_UNDO" : @"UNDO"),
+              @"id":String(std::to_string(command.undo_id())), @"payload":@(command.has_text()),
+              @"session":String(std::to_string(input.id())), @"text":field.string,
+              @"mark":Range(field.markedRange), @"selection":Range(field.selectedRange),
+              @"deletion":@[@(-scalars), @(scalars)]});
+    Check(input.id() == session && command.has_undo_id() && command.undo_id() == tag &&
+          !command.has_text() && server.sent == keys + 1 && server.last_session == session,
+          "same Session and exact id; never echo committed text");
+    if (preview) {
+      Check(++prepares == 1 && acknowledgments == 0 && [field.string isEqualToString:committed] &&
+            !field.hasMarkedText, "one read-only preview before restoration");
+    } else {
+      Check(prepares == 1 && ++acknowledgments == 1 && [field.string isEqualToString:marked] &&
+            NSEqualRanges(field.markedRange, reading) && NSEqualRanges(field.lastMarked, span) &&
+            entry.marks == before + 1, "acknowledge only the single verified replacement");
+      if (!success) {
+        entry.secure = protect;
+        field.observing = protect;
+        Observe(@{@"delivered":@YES, @"reply":@NO, @"secure":@(entry.secure), @"meter":@(field.observing)});
+        return false;
+      }
+    }
+    Fixture(out, "よみ", 2);
+    out.mutable_deletion_range()->set_offset(-scalars);
+    out.mutable_deletion_range()->set_length(scalars);
+    return true;
+  };
+  const BOOL handled = Send(entry, field, kVK_Delete, @"\x7f", NSEventModifierFlagControl);
+  field.observing = NO;
+  server.scripted_reply = {};
+  Observe(@{@"undo_result":@(handled), @"keys":@(server.sent - keys), @"prepare":@(prepares),
+            @"undo":@(acknowledgments), @"text":field.string, @"mark":Range(field.markedRange),
+            @"marked_at":Range(field.lastMarked), @"inserted_at":Range(field.lastInserted),
+            @"extra_insert":@(entry.inserts - 1), @"extra_mark":@(entry.marks - before),
+            @"read_text":@(field.textReads), @"read_selection":@(field.selectionReads)});
+  bool ok = handled && server.sent == keys + 1 && prepares == 1 && acknowledgments == 1 &&
+            entry.marks == before + 1;
+  if (ok && success) {
+    server.scripted_reply = [=](Output& out) { result(out, "読み"); };
+    ok = entry.inserts == 1 && Send(entry, field, kVK_Return, @"\r") &&
+         server.last_session == session && [field.string isEqualToString:@"前😀読み🍎後"] &&
+         !field.hasMarkedText && NSEqualRanges(field.lastInserted, reading);
+    Observe(@{@"recommit":field.string, @"inserted_at":Range(field.lastInserted)});
+  } else if (ok && protect) {
+    ok = entry.secure && field.reads == 0 && entry.inserts == 1 &&
+         [field.string isEqualToString:marked] && NSEqualRanges(field.markedRange, reading);
+  } else if (ok) {
+    ok = !field.hasMarkedText && [field.string isEqualToString:committed] &&
+         entry.inserts == 2 && NSEqualRanges(field.lastInserted, reading) &&
+         Send(entry, field, kVK_ANSI_I, @"i") && server.sent == keys + 2 &&
+         server.last_session != session && server.last_code == 'i' &&
+         [field.string isEqualToString:@"前𠮷山い後"] && entry.inserts == 2;
+    Observe(@{@"fresh":field.string, @"session":String(std::to_string(server.last_session)),
+              @"sent":@(server.sent - keys - 1), @"undo_count":@(acknowledgments)});
+  }
+  server.scripted_reply = {};
+  server.undo_reply = {};
+  return ok && prepares == 1 && acknowledgments == 1;
+}
+
 void Run(Loopback& server) {
   TQTrialController* c = [[TQTrialController alloc] initWithLoopback:&server];
   TQTrialTextView* a = Field();
@@ -649,6 +777,12 @@ void Run(Loopback& server) {
   }
   std::puts("PASS protected key and unknown transport outcome");
   std::puts("PASS ordinary split at a moved caret, fresh key, interrupted and rejected ON");
+  bool matched = true;
+  for (auto mode : {UndoCase::kSupplementary, UndoCase::kNoReply, UndoCase::kProtected}) {
+    matched &= InspectUndo(server, mode);
+  }
+  Check(matched, "Undo: UTF-16, missing acknowledgment and protection");
+  std::puts("PASS tagged UTF-16 Undo, uncertain acknowledgment and protected interruption");
 }
 void Observe(NSDictionary* fields) {
   NSData* json = [NSJSONSerialization dataWithJSONObject:fields options:NSJSONWritingSortedKeys
