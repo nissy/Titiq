@@ -4,6 +4,7 @@ import AppKit
 import Foundation
 
 @objc public enum TQTrialWrite: Int { case notOffered, returned, unknown }
+@objc public enum TQTrialDelivery: Int { case notSent, unknown, reply }
 @objc public enum TQTrialKeyIntent: Int { case ordinary, undo, escape, eisu, kana }
 @objc public enum TQTrialInputMode: Int { case hiragana, direct }
 
@@ -92,7 +93,8 @@ import Foundation
 }
 
 @objcMembers public final class TQTrialReply: NSObject {
-    public let received: Bool
+    public let delivery: TQTrialDelivery
+    public var received: Bool { delivery == .reply }
     public let consumed: Bool
     public let hasOtherEffects: Bool
     public let result: String?
@@ -108,11 +110,13 @@ import Foundation
     public let activation: NSNumber?
     public let hiragana: Bool
     @objc(initReceived:consumed:effects:result:offset:segments:caret:live:undo:correction:pending:list:empty:
-          activation:hiragana:)
+          activation:hiragana:delivery:)
     public init(received: Bool, consumed: Bool, hasOtherEffects: Bool, result: String?,
                 resultCursorOffset: Int, preedit: [TQTrialSegment]?, preeditCaretUTF16: Int,
                 live: Bool, undo: TQTrialUndoFacts, correction: TQTrialCorrection?,
-                pending: Bool, list: TQTrialList?, empty: Bool, activation: NSNumber?, hiragana: Bool) {
+                pending: Bool, list: TQTrialList?, empty: Bool, activation: NSNumber?,
+                hiragana: Bool, delivery: TQTrialDelivery) {
+        self.delivery = received ? .reply : (delivery == .notSent ? .notSent : .unknown)
         self.activation = activation
         self.hiragana = hiragana
         showsEmptyComposition = empty
@@ -120,7 +124,6 @@ import Foundation
         self.correction = correction
         correctionPending = pending
         self.undo = undo
-        self.received = received
         self.consumed = consumed
         self.hasOtherEffects = hasOtherEffects
         self.result = result

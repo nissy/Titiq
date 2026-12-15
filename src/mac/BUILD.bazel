@@ -837,7 +837,11 @@ mozc_cc_binary(
 # SDK-only manual probe: no installed input source, app target or server.
 mozc_objc_library(
     name = "lifecycle_imk_probe_lib",
-    srcs = ["lifecycle_trial/IMKProbe.mm"],
+    srcs = [
+        "lifecycle_trial/IMKProbe.mm",
+        "lifecycle_trial/SingleWire.mm",
+    ],
+    hdrs = ["lifecycle_trial/SingleWire.h"],
     sdk_frameworks = [
         "AppKit",
         "Carbon",
@@ -849,10 +853,13 @@ mozc_objc_library(
         ":lifecycle_trial_swift",
         ":lifecycle_trial_wire",
         "//base:system_util",
+        "//base:version",
+        "//client",
         "//client:client_interface",
         "//config:config_handler",
         "//data_manager/oss:oss_data_manager",
         "//engine",
+        "//ipc",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "//renderer:mozc_renderer_lib_macos",

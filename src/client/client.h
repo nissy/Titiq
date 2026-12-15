@@ -108,6 +108,31 @@ class Client : public ClientInterface {
   Client();
   ~Client() override;
 
+  enum class EditDelivery { kNotSent, kUnknown, kReply };
+
+  // An editing capability issued only after a separate, successful opening.
+  // It neither reconnects nor replaces the Client's currently prepared ID.
+  class PreparedEdit {
+   public:
+    uint64_t id() const { return identity_ ? *identity_ : 0; }
+    PreparedEdit(const PreparedEdit&) = delete;
+    PreparedEdit& operator=(const PreparedEdit&) = delete;
+
+   private:
+    friend class Client;
+    explicit PreparedEdit(std::shared_ptr<const uint64_t> identity) : identity_(std::move(identity)) {}
+    std::shared_ptr<const uint64_t> identity_;
+  };
+
+  // Experimental narrow route for the ordinary Mac IMK port. Use a new Client
+  // for each opening. No launcher, legacy restoration, or SET_REQUEST here.
+  std::unique_ptr<PreparedEdit> OpenPreparedEdit(EditDelivery& delivery);
+  EditDelivery SendPreparedKey(PreparedEdit& prepared,
+                               const commands::KeyEvent& key,
+                               const commands::Context& context,
+                               commands::Output& output);
+  bool ClosePreparedEdit(PreparedEdit& prepared);
+
   void NotifyInputOwnerChanged() override;
 
   // Initializes `request_` with the flag.
@@ -217,7 +242,10 @@ class Client : public ClientInterface {
   // Initialize input filling id and preferences.
   void InitInput(commands::Input* input) const;
 
+  commands::Input CreateSessionInput() const;
   bool CreateSession();
+  EditDelivery AbandonPreparedEdit(EditDelivery delivery);
+  EditDelivery ExchangePrepared(const commands::Input& input, commands::Output& output);
   bool DeleteSession();
   bool CallCommand(commands::Input::CommandType type);
 
@@ -230,6 +258,7 @@ class Client : public ClientInterface {
   // when version mismatch happens. In this case,
   // just return false.
   bool Call(const commands::Input& input, commands::Output* output);
+  bool Call(const commands::Input& input, commands::Output* output, bool* entered_transport);
 
   // first invoke Call() command and check the
   // protocol_version. When protocol version mismatch,
@@ -261,6 +290,7 @@ class Client : public ClientInterface {
   void InitDefaultRequest();
 
   uint64_t id_;
+  std::weak_ptr<const uint64_t> prepared_identity_;
   IPCClientFactoryInterface* client_factory_;
   std::unique_ptr<ServerLauncherInterface> server_launcher_;
   std::unique_ptr<config::Config> preferences_;

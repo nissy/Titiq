@@ -94,6 +94,65 @@ constexpr absl::Duration kDefaultTimeout = absl::Seconds(30);  // 30 sec for opt
 // explicitly, the default timeout is used.
 constexpr absl::Duration kDeleteSessionOnDestructorTimeout = absl::Seconds(1);
 
+commands::Input KeyInput(const commands::KeyEvent& key, const commands::Context& context) {
+  commands::Input input;
+  input.set_type(commands::Input::SEND_KEY);
+  *input.mutable_key() = key;
+  if (&context != &commands::Context::default_instance()) {
+    *input.mutable_context() = context;
+  }
+  return input;
+}
+
+bool PlainKey(const commands::KeyEvent& key, const commands::Context& context) {
+  if (context.input_field_type() != commands::Context::NORMAL ||
+      context.is_private_input() || context.has_preceding_text() ||
+      context.has_following_text() || context.has_zenz_preceding_text() ||
+      !context.unknown_fields().empty() || context.experimental_features_size() != 0 ||
+      !key.unknown_fields().empty() || key.has_modifiers() || key.modifier_keys_size() != 0 ||
+      key.probable_key_event_size() != 0 || key.has_key_string() || key.has_activated() ||
+      key.input_style() != commands::KeyEvent::FOLLOW_MODE ||
+      (key.has_mode() && key.mode() != commands::HIRAGANA)) {
+    return false;
+  }
+  return (key.special_key() == commands::KeyEvent::ENTER && !key.has_key_code()) ||
+         (key.special_key() == commands::KeyEvent::NO_SPECIALKEY &&
+          key.has_key_code() && key.key_code() >= 'a' && key.key_code() <= 'z');
+}
+
+bool HasUnsupportedEffect(const commands::Output& out) {
+  return !out.unknown_fields().empty() || out.has_url() || out.has_config() || out.has_config_update_result() ||
+         out.has_callback() || out.has_launch_tool_mode() || out.has_deletion_range() ||
+         out.has_candidate_window() || out.all_candidate_words().candidates_size() > 0 ||
+         out.incognito_candidate_words().candidates_size() > 0 ||
+         out.has_key() || out.has_engine_reload_response() || out.has_dictionary_cost_lookup_result() ||
+         out.has_command_sequence_resume_generation() || out.replay_key_after_commit() ||
+         out.zenz_live_correction_pending() || out.zenz_preceding_text_request_length() != 0 ||
+         out.live_conversion_pending() || out.pre_live_conversion_reading() || out.live_conversion() ||
+         (out.has_mode() && out.mode() != commands::HIRAGANA) ||
+         (out.status().has_activated() && !out.status().activated()) ||
+         (out.status().has_mode() && out.status().mode() != commands::HIRAGANA);
+}
+
+bool MatchesPlainReply(const commands::KeyEvent& key, const commands::Output& out) {
+  if (!out.has_consumed() || HasUnsupportedEffect(out)) return false;
+  if (!out.consumed()) return !out.has_result() && !out.has_preedit();
+  if (key.special_key() == commands::KeyEvent::ENTER) {
+    return !out.has_preedit() && out.has_result() && out.result().type() == commands::Result::STRING &&
+           out.result().unknown_fields().empty() && out.result().cursor_offset() == 0 && !out.result().value().empty() &&
+           Util::IsValidUtf8(out.result().value());
+  }
+  if (out.has_result() || !out.has_preedit() || !out.preedit().unknown_fields().empty() ||
+      out.preedit().segment_size() == 0) return false;
+  size_t scalar_count = 0;
+  for (const auto& segment : out.preedit().segment()) {
+    if (!segment.unknown_fields().empty() || segment.value().empty() || !Util::IsValidUtf8(segment.value()) ||
+        Util::CharsLen(segment.value()) != segment.value_length()) return false;
+    scalar_count += segment.value_length();
+  }
+  return out.preedit().cursor() <= scalar_count;
+}
+
 // Undo and a live conversion can show the same edit with different
 // annotations. Require the same text, reading, segment boundaries and caret.
 bool SamePreedit(const commands::Preedit& expected,
@@ -441,13 +500,7 @@ void Client::GetHistoryInputs(std::vector<commands::Input> *result) const {
 bool Client::SendKeyWithContext(const commands::KeyEvent &key,
                                 const commands::Context &context,
                                 commands::Output *output) {
-  commands::Input input;
-  input.set_type(commands::Input::SEND_KEY);
-  *input.mutable_key() = key;
-  // If the pointer of |context| is not the default_instance, update the data.
-  if (&context != &commands::Context::default_instance()) {
-    *input.mutable_context() = context;
-  }
+  commands::Input input = KeyInput(key, context);
   return EnsureCallCommand(&input, output);
 }
 
@@ -600,8 +653,7 @@ void Client::NotifyInputOwnerChanged() {
   DiscardSession();
 }
 
-bool Client::CreateSession() {
-  id_ = 0;
+commands::Input Client::CreateSessionInput() const {
   commands::Input input;
   input.set_type(commands::Input::CREATE_SESSION);
 
@@ -612,7 +664,12 @@ bool Client::CreateSession() {
 
   info->set_process_id(static_cast<uint32_t>(getpid()));
   info->set_thread_id(0);
+  return input;
+}
 
+bool Client::CreateSession() {
+  id_ = 0;
+  const commands::Input input = CreateSessionInput();
   commands::Output output;
   if (!CheckVersionOrRestartServerInternal(input, &output)) {
     LOG(ERROR) << "CheckVersionOrRestartServer() failed";
@@ -877,6 +934,12 @@ bool Client::CallAndCheckVersion(const commands::Input &input,
 }
 
 bool Client::Call(const commands::Input &input, commands::Output *output) {
+  return Call(input, output, nullptr);
+}
+
+bool Client::Call(const commands::Input &input, commands::Output *output,
+                  bool* entered_transport) {
+  if (entered_transport) *entered_transport = false;
   MOZC_VLOG(2) << "Command type: "
                << commands::Input::CommandType_Name(input.type());
 
@@ -938,6 +1001,7 @@ bool Client::Call(const commands::Input &input, commands::Output *output) {
     return false;
   }
 
+  if (entered_transport) *entered_transport = true;
   if (!client->Call(request, &response_, timeout_)) {
     LOG(ERROR) << "Call failure, command type: " << input.type();
     if (client->GetLastIPCError() == IPC_TIMEOUT_ERROR) {
@@ -966,6 +1030,98 @@ bool Client::Call(const commands::Input &input, commands::Output *output) {
                << ", error: " << output->error_code();
 
   return true;
+}
+
+Client::EditDelivery Client::AbandonPreparedEdit(EditDelivery delivery) {
+  // The legacy id_ is never set on this route, even at opening. Session
+  // expiry is a separate control-plane concern; no cleanup send here.
+  server_status_ = SERVER_FATAL;
+  return delivery;
+}
+
+Client::EditDelivery Client::ExchangePrepared(const commands::Input& input,
+                                              commands::Output& output) {
+  bool entered = false;
+  if (!Call(input, &output, &entered)) {
+    return entered ? EditDelivery::kUnknown : EditDelivery::kNotSent;
+  }
+  if (!output.unknown_fields().empty() || !output.has_id() || output.id() == 0 ||
+      (input.type() != commands::Input::CREATE_SESSION && output.id() != input.id()) ||
+      output.error_code() != commands::Output::SESSION_SUCCESS) {
+    return EditDelivery::kUnknown;
+  }
+  return EditDelivery::kReply;
+}
+
+std::unique_ptr<Client::PreparedEdit> Client::OpenPreparedEdit(EditDelivery& delivery) {
+  delivery = EditDelivery::kNotSent;
+  if (id_ != 0 || server_status_ != SERVER_UNKNOWN || !server_launcher_) return nullptr;
+  commands::Output created;
+  delivery = ExchangePrepared(CreateSessionInput(), created);
+  if (delivery != EditDelivery::kReply) {
+    AbandonPreparedEdit(delivery);
+    return nullptr;
+  }
+
+  server_status_ = SERVER_OK;
+  commands::Input input;
+  input.set_type(commands::Input::SEND_COMMAND);
+  input.mutable_command()->set_type(commands::SessionCommand::TURN_ON_IME);
+  input.mutable_command()->set_composition_mode(commands::HIRAGANA);
+  InitInput(&input);
+  input.set_id(created.id());
+  commands::Output opened;
+  const auto on = ExchangePrepared(input, opened);
+  if (on != EditDelivery::kReply || !opened.has_consumed() || !opened.consumed() ||
+      !opened.status().has_activated() || !opened.status().activated() ||
+      !opened.status().has_mode() || opened.status().mode() != commands::HIRAGANA ||
+      HasUnsupportedEffect(opened) || opened.has_result() || opened.has_preedit()) {
+    // CREATE already got through. No prepared handle is exposed if the
+    // opening sequence failed, even when the ON command itself was not sent.
+    delivery = AbandonPreparedEdit(EditDelivery::kUnknown);
+    return nullptr;
+  }
+  auto identity = std::make_shared<const uint64_t>(created.id());
+  prepared_identity_ = identity;
+  return std::unique_ptr<PreparedEdit>(new PreparedEdit(std::move(identity)));
+}
+
+Client::EditDelivery Client::SendPreparedKey(PreparedEdit& prepared,
+                                             const commands::KeyEvent& key,
+                                             const commands::Context& context,
+                                             commands::Output& output) {
+  output.Clear();
+  if (id_ != 0 || prepared.id() == 0 || prepared_identity_.lock() != prepared.identity_ ||
+      server_status_ != SERVER_OK) return EditDelivery::kNotSent;
+  if (!PlainKey(key, context)) {
+    prepared.identity_.reset();
+    return AbandonPreparedEdit(EditDelivery::kNotSent);
+  }
+  auto input = KeyInput(key, context);
+  InitInput(&input);
+  input.set_id(prepared.id());
+  commands::Output raw;
+  const auto delivery = ExchangePrepared(input, raw);
+  if (delivery != EditDelivery::kReply || !MatchesPlainReply(key, raw)) {
+    prepared.identity_.reset();
+    return AbandonPreparedEdit(delivery == EditDelivery::kReply ? EditDelivery::kUnknown : delivery);
+  }
+  output = std::move(raw);
+  return EditDelivery::kReply;
+}
+
+bool Client::ClosePreparedEdit(PreparedEdit& prepared) {
+  if (id_ != 0 || !prepared.id() || prepared_identity_.lock() != prepared.identity_ ||
+      server_status_ != SERVER_OK) return false;
+  commands::Input close;
+  close.set_type(commands::Input::DELETE_SESSION);
+  close.set_id(prepared.id());
+  prepared.identity_.reset();
+  set_timeout(kDeleteSessionOnDestructorTimeout);
+  commands::Output out;
+  const auto receipt = ExchangePrepared(close, out);
+  server_status_ = SERVER_FATAL;
+  return receipt == EditDelivery::kReply;
 }
 
 bool Client::StartServer() {

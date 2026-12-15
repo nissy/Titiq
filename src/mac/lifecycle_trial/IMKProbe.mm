@@ -25,6 +25,7 @@
 #include "engine/engine.h"
 #include "mac/KeyCodeMap.h"
 #include "mac/lifecycle_trial/WireFacts.h"
+#include "mac/lifecycle_trial/SingleWire.h"
 #include "mac/lifecycle_trial_swift-Swift.h"
 #include "protocol/config.pb.h"
 #include "renderer/mac/CandidateView.h"
@@ -154,10 +155,12 @@ struct OneEvaluation {
 - (void)deliverTap:(Tap)tap to:(id)host;
 @property(nonatomic, readonly) NSUInteger appKitAttempts;
 - (void)useEvaluation:(OneEvaluation*)transport lifecycle:(TQTrialLifecycle*)shared;
+- (void)usePreparedWire:(mozc::mac_trial::SingleWire*)wire;
 @end
 
 @implementation TQSDKInputProbe {
   OneEvaluation* _transport;
+  mozc::mac_trial::SingleWire* _preparedWire;
   TQTrialLifecycle* _swift;
   TQTrialOwner* _trialOwner;
   KeyCodeMap* _map;
@@ -190,6 +193,11 @@ struct OneEvaluation {
 
 - (NSUInteger)appKitAttempts { return _appKitAttempts; }
 
+- (void)usePreparedWire:(mozc::mac_trial::SingleWire*)wire {
+  _preparedWire = wire;
+  _swift = [TQTrialLifecycle new];
+}
+
 - (void)activateServer:(id)sender {
   _currentClient = sender;
   [_swift activateHost:sender port:self];
@@ -205,11 +213,13 @@ struct OneEvaluation {
 }
 
 - (id)trialOpenSession {
+  if (_preparedWire) return [TQPreparedClient prepareWithWire:_preparedWire];
   const uint64_t identifier = _transport ? _transport->Open() : 0;
   return identifier ? @(identifier) : nil;
 }
 
 - (TQTrialReply*)trialSend:(id)packet session:(id)session secure:(BOOL)secure {
+  if (_preparedWire) return [static_cast<TQPreparedClient*>(session) send:packet secure:secure];
   Input input;
   input.set_type(Input::SEND_KEY);
   input.set_id([(NSNumber*)session unsignedLongLongValue]);
@@ -497,8 +507,7 @@ struct OneEvaluation {
 @end
 
 namespace {
-TQSDKInputProbe* Entry(OneEvaluation& transport, TQProbeText* client,
-                       TQTrialLifecycle* shared = nil, bool activate = true) {
+TQSDKInputProbe* SDKEntry(TQProbeText* client) {
   Class cls = NSClassFromString(@"TQSDKInputProbe");
   Check(cls && [cls isSubclassOfClass:IMKInputController.class] &&
         [cls instancesRespondToSelector:@selector(initWithServer:delegate:client:)] &&
@@ -509,6 +518,12 @@ TQSDKInputProbe* Entry(OneEvaluation& transport, TQProbeText* client,
         [client respondsToSelector:@selector(insertText:replacementRange:)], "SDK classes and selectors resolve");
   TQSDKInputProbe* entry = [[cls alloc] initWithServer:nil delegate:nil client:client];
   Check(entry != nil, "SDK subclass initialized without a server");
+  return entry;
+}
+
+TQSDKInputProbe* Entry(OneEvaluation& transport, TQProbeText* client,
+                       TQTrialLifecycle* shared = nil, bool activate = true) {
+  TQSDKInputProbe* entry = SDKEntry(client);
   [entry useEvaluation:&transport lifecycle:shared ?: [TQTrialLifecycle new]];
   if (activate) [entry activateServer:client];
   return entry;
@@ -744,6 +759,108 @@ void CandidateAcrossControllers(OneEvaluation& transport, bool sessionSource) {
         second.draws == paints && second.dismissals == hides+1, "issued click cannot be replayed");
   [second deactivateServer:b];
 }
+using mozc::mac_trial::SingleWire;
+using SingleDelivery = mozc::client::Client::EditDelivery;
+
+void SingleEditCase(SingleWire& wire, SingleWire::Fault fault, NSString* name) {
+  const size_t start = wire.calls.size();
+  const int portStart = wire.editor_calls;
+  const int channelStart = wire.channels;
+  const bool good = fault == SingleWire::Fault::kNone;
+  const bool before = fault == SingleWire::Fault::kBefore;
+  uint64_t identifier = 0;
+  size_t after = 0;
+  @autoreleasepool {
+    TQProbeText* field = [TQProbeText new];
+    TQSDKInputProbe* entry = SDKEntry(field);
+    [entry usePreparedWire:&wire];
+    [entry activateServer:field];
+    Check(wire.setup == SingleDelivery::kReply && wire.calls.size() == start+2 &&
+          wire.editor_calls == portStart &&
+          wire.calls[start].input.type() == Input::CREATE_SESSION && wire.calls[start].evaluated &&
+          wire.calls[start+1].input.type() == Input::SEND_COMMAND &&
+          wire.calls[start+1].input.command().type() == SessionCommand::TURN_ON_IME &&
+          wire.calls[start+1].input.command().composition_mode() == mozc::commands::HIRAGANA &&
+          wire.calls[start+1].evaluated && wire.calls[start+1].input.id() != 0,
+          "opening alone sends CREATE/explicit mode ACK, not an editing key or SET_REQUEST");
+    identifier = wire.calls[start+1].input.id();
+    Check(Key(entry, field, kVK_ANSI_A, @"a") && wire.latest == SingleDelivery::kReply &&
+          wire.calls.size() == start+3 && wire.calls.back().input.type() == Input::SEND_KEY &&
+          wire.calls.back().input.id() == identifier && wire.calls.back().input.key().key_code() == 'a' &&
+          [field.body isEqualToString:@"あ"] && field.markAttempts == 1,
+          "ordinary mark with one serialized a, matching prepared ID");
+    const size_t entered = wire.calls.size();
+    const int attempts = wire.editor_calls;
+    const int channels = wire.channels;
+    const UInt64 viewWrites = entry.appKitAttempts;
+    const auto mark = field.markedRange;
+    wire.fault = fault;
+    const BOOL handled = Key(entry, field, kVK_Return, @"\r");
+    wire.fault = SingleWire::Fault::kNone;
+    const auto delivery = wire.latest;
+    after = wire.calls.size();
+    const size_t calls = after-entered;
+    const bool evaluated = calls == 1 && wire.calls.back().evaluated;
+    const bool result = calls == 1 && wire.calls.back().evaluation_result;
+    const BOOL accepted = delivery == SingleDelivery::kReply;
+    const BOOL notSent = delivery == SingleDelivery::kNotSent;
+    const BOOL unknown = delivery == SingleDelivery::kUnknown;
+    Log(@{@"case":name, @"prepared":@(identifier), @"control_calls":@(entered-start-1),
+          @"call_count":@(calls), @"editor_attempts":@(wire.editor_calls-attempts),
+          @"connected_checks":@(wire.channels-channels), @"evaluated":@(evaluated),
+          @"actual_engine_result":@(result), @"accepted":@(accepted), @"not_sent":@(notSent),
+          @"unknown":@(unknown), @"handled":@(handled), @"writes":@(entry.appKitAttempts-viewWrites),
+          @"inserts":@(field.insertAttempts), @"mark_length":@(field.markedRange.length), @"text":field.body,
+          @"raw_enter":@(calls == 1 && wire.calls.back().input.key().special_key() == KeyEvent::ENTER),
+          @"raw_id_same":@(calls == 1 && wire.calls.back().input.id() == identifier),
+          @"published_invalid":@(wire.invalid_exposed)});
+    Check(handled && wire.editor_calls == attempts+1 && wire.channels == channels+1 &&
+          calls == (before ? 0 : 1) && !wire.invalid_exposed,
+          "exactly one editor attempt with at most one transport invocation");
+    if (!before) {
+      Check(evaluated && result && wire.calls.back().input.type() == Input::SEND_KEY &&
+            wire.calls.back().input.key().special_key() == KeyEvent::ENTER &&
+            wire.calls.back().input.id() == identifier, "one real Session evaluation of the original Return");
+    }
+    if (good) {
+      Check(accepted && [field.body isEqualToString:@"あ"] && field.insertAttempts == 1 &&
+            field.markedRange.length == 0 && entry.appKitAttempts == viewWrites+1,
+            "valid wire response is still confirmed by Swift on the SDK host");
+    } else {
+      Check(notSent == before && unknown == !before && !accepted &&
+            [field.body isEqualToString:@"あ"] && field.insertAttempts == 0 &&
+            NSEqualRanges(field.markedRange, mark) && entry.appKitAttempts == viewWrites,
+            "failed receipt never authorizes a write or delivery fallback");
+      const BOOL repeated = Key(entry, field, kVK_Return, @"\r");
+      Check(!repeated && wire.calls.size() == after && wire.editor_calls == attempts+1 &&
+            entry.appKitAttempts == viewWrites, "invalidated edit does not re-send Return");
+      Log(@{@"repeat":name, @"handled":@(repeated), @"raw":@(wire.calls.size()-after),
+            @"extra_editor_attempts":@(wire.editor_calls-attempts-1), @"extra_writes":@(entry.appKitAttempts-viewWrites)});
+    }
+    [entry deactivateServer:field];
+  }
+  const auto closing = wire.calls.size()-after;
+  Check(closing == (good ? 1 : 0) && wire.starts == 0 && wire.forced_stops == 0 &&
+        wire.channels-channelStart == static_cast<int>(wire.calls.size()-start+(before ? 1 : 0)),
+        "normal close is distinct; failed handle sends no cleanup or restart");
+  if (good) {
+    Check(wire.calls.back().input.type() == Input::DELETE_SESSION &&
+          wire.calls.back().input.id() == identifier, "explicit healthy close exactly once");
+  }
+  Log(@{@"closed":name, @"control_after":@(closing), @"started":@(wire.starts),
+        @"forced_stops":@(wire.forced_stops)});
+}
+
+void CheckSingleWire(SingleWire& wire) {
+  SingleEditCase(wire, SingleWire::Fault::kNone, @"normal");
+  SingleEditCase(wire, SingleWire::Fault::kBefore, @"before");
+  SingleEditCase(wire, SingleWire::Fault::kLost, @"lost");
+  SingleEditCase(wire, SingleWire::Fault::kWrongId, @"wrong_id");
+  SingleEditCase(wire, SingleWire::Fault::kMissingConsumed, @"missing_consumed");
+  SingleEditCase(wire, SingleWire::Fault::kUnsupported, @"unsupported");
+  SingleEditCase(wire, SingleWire::Fault::kUnknownEnum, @"unknown_enum");
+  SingleEditCase(wire, SingleWire::Fault::kMalformed, @"malformed");
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -760,8 +877,9 @@ int main(int argc, char** argv) {
     config.set_session_keymap(mozc::config::Config::MACOS);
     const std::string_view mode = argc == 2 ? argv[1] : "";
     const bool sessionSource = mode == "--candidate-session-source";
+    const bool singleWire = mode == "--prepared-one-send";
     config.set_incognito_mode(!sessionSource);
-    config.set_use_dictionary_suggest(true);
+    config.set_use_dictionary_suggest(!singleWire);
     config.set_use_history_suggest(sessionSource);
     if (sessionSource) {
       config.set_use_realtime_conversion(false);
@@ -773,6 +891,11 @@ int main(int argc, char** argv) {
     auto engine = mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>());
     Check(engine.ok(), "OSS engine");
     [NSApplication sharedApplication];
+    if (singleWire) {
+      SingleWire wire(std::move(engine).value());
+      CheckSingleWire(wire);
+      return 0;
+    }
     OneEvaluation transport(std::move(engine).value());
     if (mode == "--candidate-ownership" || sessionSource) {
       Log(@{@"diag":@"config", @"session_source":@(sessionSource), @"incognito":@(config.incognito_mode()),

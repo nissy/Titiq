@@ -29,7 +29,7 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
 @implementation TQCorrectionPacket
 @end
 
-TQTrialReply* ReplyFacts(bool ok, const Output& out, TQTrialList* list) {
+TQTrialReply* ReplyFacts(bool ok, const Output& out, TQTrialList* list, TQTrialDelivery delivery) {
   NSString* result = out.has_result() ? String(out.result().value()) : nil;
   NSMutableArray<TQTrialSegment*>* preedit = nil;
   NSMutableString* joined = nil;
@@ -74,7 +74,8 @@ TQTrialReply* ReplyFacts(bool ok, const Output& out, TQTrialList* list) {
                                             !out.has_config() && !out.replay_key_after_commit()
                                   activation:out.status().has_activated() ? @(out.status().activated()) : nil
                                      hiragana:out.status().has_mode() &&
-                                              out.status().mode() == mozc::commands::HIRAGANA];
+                                              out.status().mode() == mozc::commands::HIRAGANA
+                                    delivery:delivery];
 }
 KeyEvent TrialModeKey(TQTrialInputMode mode) {
   KeyEvent key;
