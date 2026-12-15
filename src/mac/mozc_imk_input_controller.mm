@@ -451,6 +451,14 @@ struct ActiveEdit {
   NSUInteger protectedMarkStart = NSNotFound;
 };
 
+// A utility result has no originating key event. It cannot acquire a
+// different edit or client during a synchronous application callback.
+struct ToolResultTarget {
+  id client;
+  uint64_t edit;
+  int32_t context;
+};
+
 // An interrupted edit must prove it still owns its original UTF-16 span.
 // Undo can also leave the old insertion point inside a longer reading.
 struct AnchoredMark {
@@ -1175,14 +1183,21 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 
 // Verify before sending a request and again before replacing text. Either
 // call can run application code. Never detach a newer edit on return.
-- (std::optional<ActiveEdit>)verifyAnchoredMark:(id)sender afterDispatch:(BOOL)sent {
+- (std::optional<ActiveEdit>)verifyAnchoredMark:(id)sender
+                                    afterDispatch:(BOOL)sent
+                                       toolTarget:(const ToolResultTarget *)toolTarget {
   auto active = [self activeEdit];
   const uint64_t revision = candidateRevision_;
+  const auto sameAnchor = [&] { return anchoredMark_ && revision == candidateRevision_; };
+  const auto toolStillOwnsAnchor = [&] {
+    return !toolTarget || (sameAnchor() && [self ownsToolResult:*toolTarget]);
+  };
   const auto current = [&] {
-    return anchoredMark_ && revision == candidateRevision_ && [self sameEdit:active client:sender];
+    return sameAnchor() && [self sameEdit:active client:sender] && toolStillOwnsAnchor();
   };
   const auto readable = [&] {
-    return current() && !active.secure && [self canCheckDocumentInClient:sender];
+    return current() && !active.secure && [self canCheckDocumentInClient:sender] &&
+           toolStillOwnsAnchor();
   };
   const auto span = *anchoredMark_;
   const auto previous = std::exchange(checkingMark_, editRevision_);
@@ -1190,8 +1205,10 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   checkingMark_ = previous;
   if (!current()) {
     // The server has advanced, even if a call to the application interrupted
-    // the reply. A newer edit or client already owns its own recovery.
-    if (sent && anchoredMark_ && active.edit == editRevision_ && inputClient_ == sender) {
+    // the reply. A newer edit or client already owns its own recovery. An
+    // unverified utility result has not advanced this session.
+    if (!toolTarget && sent && anchoredMark_ && active.edit == editRevision_ &&
+        inputClient_ == sender) {
       [self abandonComposition:sender];
     }
     return std::nullopt;
@@ -1201,6 +1218,10 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     [self abandonComposition:sender];
   }
   return std::nullopt;
+}
+
+- (std::optional<ActiveEdit>)verifyAnchoredMark:(id)sender afterDispatch:(BOOL)sent {
+  return [self verifyAnchoredMark:sender afterDispatch:sent toolTarget:nullptr];
 }
 
 - (BOOL)discardEndedComposition:(id)sender
@@ -1213,8 +1234,11 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 
 - (std::optional<ActiveEdit>)verifyContinuingComposition:(id)sender
-                                           afterDispatch:(BOOL)sent {
-  if (anchoredMark_) return [self verifyAnchoredMark:sender afterDispatch:sent];
+                                           afterDispatch:(BOOL)sent
+                                              toolTarget:(const ToolResultTarget *)toolTarget {
+  if (anchoredMark_) {
+    return [self verifyAnchoredMark:sender afterDispatch:sent toolTarget:toolTarget];
+  }
   const ActiveEdit edit = [self activeEdit];
   if (!composedString_.length) return edit;
 
@@ -1227,14 +1251,31 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   if (revision != candidateRevision_ || ![self sameEdit:edit client:sender]) {
     return std::nullopt;
   }
+  // An old zero-length report cannot retire a newer (possibly other-field)
+  // composition created from inside the client lookup in sameEdit.
+  if (toolTarget && (revision != candidateRevision_ || ![self ownsToolResult:*toolTarget])) {
+    return std::nullopt;
+  }
   if ([self discardEndedComposition:sender markedRange:mark]) return std::nullopt;
   return [self activeEdit];
 }
 
-- (std::optional<NSRange>)continuingReplacement:(id)sender {
-  if (![self verifyContinuingComposition:sender afterDispatch:YES]) return std::nullopt;
+- (std::optional<ActiveEdit>)verifyContinuingComposition:(id)sender
+                                           afterDispatch:(BOOL)sent {
+  return [self verifyContinuingComposition:sender afterDispatch:sent toolTarget:nullptr];
+}
+
+- (std::optional<NSRange>)continuingReplacement:(id)sender
+                                     toolTarget:(const ToolResultTarget *)toolTarget {
+  if (![self verifyContinuingComposition:sender afterDispatch:YES toolTarget:toolTarget]) {
+    return std::nullopt;
+  }
   if (!anchoredMark_) return kImplicitReplacement;
   return NSMakeRange(anchoredMark_->origin.location, composedString_.length);
+}
+
+- (std::optional<NSRange>)continuingReplacement:(id)sender {
+  return [self continuingReplacement:sender toolTarget:nullptr];
 }
 
 - (std::optional<ActiveEdit>)prepareEditingRequest:(id)sender
@@ -1277,9 +1318,20 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 
 // insertText may call back before its result and the next mark have been
 // resolved. Reentrant actions in that edit must not use its server state.
+- (BOOL)hasInFlightWrite {
+  return insertingEdit_ == editRevision_ || splittingEdit_ == editRevision_;
+}
+
 - (BOOL)canDispatchEditingRequest:(id)sender {
-  return [self isActiveInput:sender] && insertingEdit_ != editRevision_ &&
-         splittingEdit_ != editRevision_;
+  return [self isActiveInput:sender] && ![self hasInFlightWrite];
+}
+
+- (BOOL)ownsToolResult:(const ToolResultTarget &)target {
+  // Unlike the normal check, this must not call the application again.
+  return target.client && target.client == inputClient_ &&
+         target.edit == editRevision_ && target.context == contextRevision_ &&
+         gRendererReceiver.currentController == self && !clientPolicyPending_ &&
+         !unwrittenPreedit_ && ![self hasInFlightWrite];
 }
 
 - (BOOL)sameEdit:(const ActiveEdit &)edit client:(id)sender {
@@ -1388,11 +1440,23 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   [[self client] selectInputMode:[NSString stringWithUTF8String:mode_id.data()]];
 }
 
-- (void)beginClientEdit {
-  if (!interruptedMarks_.empty()) [self discardInterruptedMark:[self client]];
+- (BOOL)beginClientEditForToolResult:(const ToolResultTarget *)target {
+  const bool hasInterruptedMarks = !interruptedMarks_.empty();
+  id client = hasInterruptedMarks ? [self client] : nil;
+  // The lookup can reenter. Check before retiring the mark or edit it found.
+  if (target && ((hasInterruptedMarks && client != target->client) ||
+                 [self hasInterruptedMark:target->client] || ![self ownsToolResult:*target])) {
+    return NO;
+  }
+  if (hasInterruptedMarks) [self discardInterruptedMark:client];
   unwrittenPreedit_.reset();
   ++editRevision_;
   undoTarget_.reset();
+  return YES;
+}
+
+- (void)beginClientEdit {
+  [self beginClientEditForToolResult:nullptr];
 }
 
 - (BOOL)canCheckDocumentInClient:(id)sender {
@@ -1417,18 +1481,28 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
               client:(id)sender
            replacing:(NSRange)replacement
                split:(std::optional<SplitInsertion> *)split {
+  return [self commitResult:output client:sender replacing:replacement split:split toolTarget:nullptr];
+}
+
+- (BOOL)commitResult:(const Output &)output
+              client:(id)sender
+           replacing:(NSRange)replacement
+               split:(std::optional<SplitInsertion> *)split
+          toolTarget:(const ToolResultTarget *)target {
   const auto &result = output.result();
   NSString *text = [[NSString alloc] initWithBytes:result.value().data()
                                           length:result.value().size()
                                         encoding:NSUTF8StringEncoding];
-  return [self insertString:text output:&output client:sender replacing:replacement split:split];
+  return [self insertString:text output:&output client:sender replacing:replacement
+                       split:split toolTarget:target];
 }
 
 - (BOOL)insertString:(NSString *)text
               output:(const Output *)output
               client:(id)sender
            replacing:(NSRange)replacement {
-  return [self insertString:text output:output client:sender replacing:replacement split:nullptr];
+  return [self insertString:text output:output client:sender replacing:replacement
+                       split:nullptr toolTarget:nullptr];
 }
 
 // IMK can reenter while reading a range or inserting text. Return NO if the
@@ -1437,8 +1511,9 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
               output:(const Output *)output
               client:(id)sender
            replacing:(NSRange)replacement
-               split:(std::optional<SplitInsertion> *)split {
-  [self beginClientEdit];
+               split:(std::optional<SplitInsertion> *)split
+          toolTarget:(const ToolResultTarget *)target {
+  if (![self beginClientEditForToolResult:target]) return NO;
   const uint64_t edit = editRevision_;
   if (split) splittingEdit_ = edit;
   const int32_t context = contextRevision_;
@@ -3211,14 +3286,16 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 
 - (void)outputResult:(const mozc::commands::Output &)output {
-  if (!output.has_result() || unwrittenPreedit_ || [self hasInterruptedMark:[self client]]) {
-    return;
-  }
-  id client = [self client];
-  if (![self canDispatchEditingRequest:client]) return;
-  const auto replacement = [self continuingReplacement:client];
-  if (!replacement) return;
-  [self commitResult:output client:client replacing:*replacement];
+  if (!output.has_result() || unwrittenPreedit_) return;
+  const ToolResultTarget target{inputClient_, editRevision_, contextRevision_};
+  id markOwner = [self client];
+  if (markOwner != target.client || [self hasInterruptedMark:markOwner] ||
+      ![self ownsToolResult:target]) return;
+  if ([self client] != target.client || ![self ownsToolResult:target] ||
+      ![self canDispatchEditingRequest:target.client] || ![self ownsToolResult:target]) return;
+  const auto replacement = [self continuingReplacement:target.client toolTarget:&target];
+  if (!replacement || ![self ownsToolResult:target]) return;
+  [self commitResult:output client:target.client replacing:*replacement split:nullptr toolTarget:&target];
 }
 
 #pragma mark callbacks

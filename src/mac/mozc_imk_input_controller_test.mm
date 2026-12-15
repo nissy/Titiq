@@ -353,6 +353,43 @@
 }
 @end
 
+@interface ToolResultProbe : MozcImkInputController
+@property(nonatomic, strong) NSMutableString *events;
+@property(nonatomic) NSUInteger callbackQuery;
+@property(nonatomic, copy) void (^onClientQuery)(void);
+@end
+
+@implementation ToolResultProbe
+- (id)client {
+  id client = [super client];
+  [self.events appendString:@"Q"];
+  if (self.onClientQuery && --_callbackQuery == 0) {
+    void (^callback)(void) = self.onClientQuery;
+    self.onClientQuery = nil;
+    [self.events appendString:@"["];
+    callback();
+    [self.events appendString:@"]"];
+  }
+  return client;
+}
+@end
+
+@interface ToolResultDocument : MockClient
+@property(nonatomic, strong) NSMutableString *events;
+@property(nonatomic) BOOL otherField;
+@end
+
+@implementation ToolResultDocument
+- (void)insertText:(NSString *)result replacementRange:(NSRange)range {
+  [self.events appendString:self.otherField ? @"i" : @"I"];
+  [super insertText:result replacementRange:range];
+}
+- (void)setMarkedText:(id)value selectionRange:(NSRange)selection replacementRange:(NSRange)range {
+  [self.events appendString:self.otherField ? @"m" : @"M"];
+  [super setMarkedText:value selectionRange:selection replacementRange:range];
+}
+@end
+
 namespace mozc {
 namespace {
 
@@ -3246,6 +3283,387 @@ TEST_F(MozcImkInputControllerTest, WritingDirectionFollowsTheRemainingMark) {
     EXPECT_FALSE(controller_.rendererCommand.application_info()
                      .composition_target()
                      .has_vertical_writing());
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, ToolResultKeepsItsOriginalEditAcrossClientQueries) {
+  using Command = commands::SessionCommand;
+  enum Action { kNormal, kProtected, kAlreadyReserved, kReserve, kActivate, kClick, kNewMark };
+  struct Row {
+    Action action;
+    NSUInteger query;
+    bool detached;
+    bool visibleMark;
+    bool anchor = false;
+  };
+  const Row rows[] = {{kNormal, 0, false, false},
+                      {kProtected, 0, false, true},
+                      {kAlreadyReserved, 0, false, false},
+                      {kReserve, 1, false, false},
+                      {kReserve, 2, false, false},
+                      {kReserve, 3, false, false},
+                      {kActivate, 1, false, false},
+                      {kActivate, 2, false, false},
+                      {kActivate, 3, false, false},
+                      {kClick, 3, false, false},
+                      {kActivate, 4, false, true},
+                      {kReserve, 4, true, false},
+                      {kNewMark, 4, false, true},
+                      {kNewMark, 5, false, true, true}};
+  for (bool live : {false, true}) {
+    for (const auto &row : rows) {
+      SCOPED_TRACE(testing::Message() << live << "/" << row.action << "/" << row.query
+                                     << "/" << row.detached << "/" << row.visibleMark);
+      ToolResultDocument *first = [[ToolResultDocument alloc] init];
+      ToolResultDocument *other = [[ToolResultDocument alloc] init];
+      other.otherField = YES;
+      other.document = @"別欄";
+      other.expectedRange = NSMakeRange(1, 0);
+      other.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+      mock_client_ = first;
+      ToolResultProbe *probe = [[ToolResultProbe alloc] initWithServer:nil delegate:nil client:first];
+      controller_ = probe;
+      auto client = std::make_unique<mozc::client::ClientMock>();
+      mock_mozc_client_ = client.get();
+      [controller_ setMozcClient:std::move(client)];
+      auto renderer = std::make_unique<MockRenderer>();
+      mock_renderer_ = renderer.get();
+      [controller_ setRenderer:std::move(renderer)];
+      [controller_ activateServer:first];
+      controller_.mode = commands::HIRAGANA;
+      controller_.useLiveConversionForTest = live;
+      controller_.secureEventInputStateForTest = 0;
+      controller_.useZenzContextAcquisitionForTest = false;
+      NSMutableString *events = [NSMutableString string];
+      EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, _)).Times(0);
+      EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(Command::RESET_CONTEXT), _, _))
+          .WillRepeatedly([&](const auto &, const auto &, auto *) {
+            [events appendString:@"R"];
+            return true;
+          });
+      SetDocument(@"前後", NSMakeRange(1, 0));
+      auto mark = PreeditOutput("仮", 1);
+      mark.set_live_conversion(live);
+      if (row.detached) {
+        controller_.imkClientForTest = other;
+        [controller_ activateServer:other];
+        [controller_ processOutput:&mark client:other];
+        ASSERT_TRUE([other.document isEqualToString:@"別仮欄"]);
+        ASSERT_EQ(other.documentMarkedRange.length, 1);
+        controller_.imkClientForTest = first;
+        [controller_ activateServer:first];
+        [events setString:@""];
+      }
+      if (row.visibleMark) [controller_ processOutput:&mark client:first];
+      if (row.anchor) EXPECT_FALSE([controller_ handleEvent:LeftClick() client:first]);
+      if (row.action == kNewMark && !row.anchor) {
+        // The field ended its mark without notifying the controller.
+        first.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+      }
+      if (row.action == kProtected) controller_.secureEventInputStateForTest = 1;
+      void (^reserve)(void) = ^{
+        controller_.mode = commands::HIRAGANA;
+        controller_.useLiveConversionForTest = live;
+        SetDocument(@"前後", NSMakeRange(1, 0));
+        auto old = PreeditOutput("この箸", 3);
+        old.set_live_conversion(live);
+        [controller_ processOutput:&old client:mock_client_];
+        auto split = PreeditOutput("箸", 1);
+        split.set_live_conversion(live);
+        split.mutable_result()->set_type(commands::Result::STRING);
+        split.mutable_result()->set_value("この");
+        *split.mutable_candidate_window() = FocusedCandidate("箸").candidate_window();
+        mock_client_.afterInsert = ^{ first.expectedRange = NSMakeRange(3, 1); };
+        [controller_ processOutput:&split client:mock_client_];
+        mock_client_.afterInsert = nil;
+        EXPECT_TRUE([first.document isEqualToString:@"前この後"]);
+        EXPECT_EQ(first.documentMarkedRange.length, 0);
+        first.expectedRange = NSMakeRange(3, 0);
+      };
+      if (row.action == kAlreadyReserved) reserve();
+      probe.events = first.events = other.events = events;
+      probe.callbackQuery = row.query;
+      if (row.action == kReserve) probe.onClientQuery = reserve;
+      if (row.action == kActivate || row.action == kNewMark) {
+        probe.onClientQuery = ^{
+          controller_.imkClientForTest = other;
+          [controller_ activateServer:other];
+          if (row.action == kNewMark) {
+            SetCandidatePosition(other, 50);
+            auto next = PreeditOutput("新", 1);
+            next.set_live_conversion(live);
+            *next.mutable_candidate_window() = FocusedCandidate("新").candidate_window();
+            [controller_ processOutput:&next client:other];
+            EXPECT_TRUE([other.document isEqualToString:@"別新欄"]);
+            EXPECT_TRUE(controller_.rendererCommand.output().has_candidate_window());
+          }
+        };
+      }
+      if (row.action == kClick) {
+        probe.onClientQuery = ^{ EXPECT_FALSE([controller_ handleEvent:LeftClick() client:first]); };
+      }
+
+      const char *insert = "insertText:replacementRange:";
+      const char *mark_text = "setMarkedText:selectionRange:replacementRange:";
+      const char *read_selection = "selectedRange";
+      const char *read_body = "attributedSubstringFromRange:";
+      const int first_insertions = [first getCounter:insert];
+      const int other_insertions = [other getCounter:insert];
+      const int selection_reads = [first getCounter:read_selection];
+      const int body_reads = [first getCounter:read_body];
+      const int mark_reads = [first getCounter:"markedRange"];
+      // A non-zero requested caret would make a public reversible commit
+      // query the selection. It may not do that while input is protected.
+      [controller_ outputResult:CommitWithUndoId(@"補", row.action == kProtected ? -1 : 0)];
+      const bool should_commit = row.action == kNormal || row.action == kProtected;
+      const bool should_resume = row.action == kReserve || row.action == kAlreadyReserved;
+      NSString *expected = should_commit ? @"前補後" :
+                           should_resume ? @"前この後" : row.visibleMark ? @"前仮後" : @"前後";
+      EXPECT_TRUE([first.document isEqualToString:expected]);
+      NSString *other_expected = row.action == kNewMark ? @"別新欄" : row.detached ? @"別仮欄" : @"別欄";
+      EXPECT_TRUE([other.document isEqualToString:other_expected]);
+      EXPECT_EQ([first getCounter:insert] - first_insertions, should_commit || row.action == kReserve);
+      EXPECT_EQ([other getCounter:insert] - other_insertions, 0);
+      EXPECT_EQ(first.documentMarkedRange.length,
+                (row.action == kActivate && row.visibleMark) || row.anchor ? 1 : 0);
+      if (row.query) {
+        EXPECT_TRUE(probe.onClientQuery == nil);
+        NSString *tail = [events componentsSeparatedByString:@"]"].lastObject;
+        EXPECT_FALSE([tail containsString:@"I"] || [tail containsString:@"i"] ||
+                     [tail containsString:@"M"] || [tail containsString:@"m"]);
+      } else if (row.action == kAlreadyReserved) {
+        EXPECT_EQ(events.length, 0);
+      }
+      if (row.action == kProtected || row.action == kAlreadyReserved) {
+        EXPECT_EQ([first getCounter:read_selection], selection_reads);
+        EXPECT_EQ([first getCounter:read_body], body_reads);
+        EXPECT_EQ([first getCounter:"markedRange"] - mark_reads, row.action == kProtected ? 1 : 0);
+      }
+      if (row.action == kNewMark) {
+        NSString *tail = [events componentsSeparatedByString:@"]"].lastObject;
+        EXPECT_FALSE([tail containsString:@"R"]);
+        EXPECT_EQ([first getCounter:read_body], body_reads);
+        EXPECT_EQ([first getCounter:read_selection], selection_reads);
+        EXPECT_EQ([first getCounter:"markedRange"] - mark_reads, row.anchor ? 0 : 1);
+        EXPECT_TRUE(NSEqualRanges(other.documentMarkedRange, NSMakeRange(1, 1)));
+        EXPECT_TRUE([[(NSAttributedString *)[controller_ composedString:other] string]
+            isEqualToString:@"新"]);
+        const auto &window = controller_.rendererCommand.output().candidate_window();
+        EXPECT_EQ(window.candidate_size(), 1);
+        if (window.candidate_size()) EXPECT_EQ(window.candidate(0).value(), "新");
+      }
+      std::fprintf(stderr, "TR200 live=%d action=%d query=%lu detached=%d visible=%d "
+                   "trace=%s first=%s other=%s reads=%d,%d,%d\n",
+                   live, row.action, (unsigned long)row.query, row.detached, row.visibleMark,
+                   events.UTF8String, first.document.UTF8String, other.document.UTF8String,
+                   [first getCounter:read_selection] - selection_reads,
+                   [first getCounter:read_body] - body_reads,
+                   [first getCounter:"markedRange"] - mark_reads);
+      Mock::VerifyAndClearExpectations(mock_mozc_client_);
+      if (row.action == kNewMark) {
+        [events setString:@""];
+        const int commits = [other getCounter:insert];
+        EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+        EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+            .WillOnce([&](const auto &key, const auto &, auto *reply) {
+              [events appendString:@"K"];
+              EXPECT_EQ(key.key_code(), 'i');
+              EXPECT_TRUE([[(NSAttributedString *)[controller_ composedString:other] string]
+                  isEqualToString:@"新"]);
+              EXPECT_TRUE(NSEqualRanges(other.documentMarkedRange, NSMakeRange(1, 1)));
+              *reply = PreeditOutput("新い", 2);
+              reply->set_live_conversion(live);
+              return true;
+            });
+        EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, other, @"i"));
+        EXPECT_TRUE([other.document isEqualToString:@"別新い欄"]);
+        EXPECT_TRUE(NSEqualRanges(other.documentMarkedRange, NSMakeRange(1, 2)));
+        EXPECT_EQ([other getCounter:insert], commits);
+        std::fprintf(stderr, "TR200-mark live=%d query=%lu trace=%s other=%s commits=%d\n",
+                     live, (unsigned long)row.query, events.UTF8String, other.document.UTF8String,
+                     [other getCounter:insert] - commits);
+        Mock::VerifyAndClearExpectations(mock_mozc_client_);
+      }
+      if (!should_resume) continue;
+
+      [events setString:@""];
+      const int prior_marks = [first getCounter:mark_text];
+      const int prior_commits = [first getCounter:insert];
+      EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+      EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+          .WillOnce([&](const auto &key, const auto &, auto *reply) {
+            [events appendString:@"K"];
+            EXPECT_EQ(key.key_code(), 'i');
+            EXPECT_TRUE([first.document isEqualToString:@"前この箸後"]);
+            EXPECT_TRUE(NSEqualRanges(first.documentMarkedRange, NSMakeRange(3, 1)));
+            EXPECT_EQ([first getCounter:mark_text], prior_marks + 1);
+            *reply = PreeditOutput("箸い", 2);
+            reply->set_live_conversion(live);
+            return true;
+          });
+      EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, first, @"i"));
+      EXPECT_TRUE([first.document isEqualToString:@"前この箸い後"]);
+      EXPECT_TRUE(NSEqualRanges(first.documentMarkedRange, NSMakeRange(3, 2)));
+      EXPECT_EQ([first getCounter:mark_text], prior_marks + 2);
+      EXPECT_EQ([first getCounter:insert], prior_commits);
+      std::fprintf(stderr, "TR200-resume live=%d action=%d query=%lu detached=%d trace=%s "
+                   "first=%s marks=%d commits=%d\n", live, row.action, (unsigned long)row.query,
+                   row.detached, events.UTF8String, first.document.UTF8String,
+                   [first getCounter:mark_text] - prior_marks, [first getCounter:insert] - prior_commits);
+      Mock::VerifyAndClearExpectations(mock_mozc_client_);
+    }
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, ToolResultKeepsPrivacyAndNewUndoAcrossClientQueries) {
+  using Command = commands::SessionCommand;
+  enum Route { kProtectUnanchored, kProtectAnchored, kNewUndo };
+  const char *insert = "insertText:replacementRange:";
+  const char *mark = "setMarkedText:selectionRange:replacementRange:";
+  const char *selection = "selectedRange";
+  const char *text = "attributedSubstringFromRange:";
+  for (bool live : {false, true}) {
+    for (auto route : {kProtectUnanchored, kProtectAnchored, kNewUndo}) {
+      SCOPED_TRACE(testing::Message() << live << "/" << route);
+      MockClient *first = [[MockClient alloc] init];
+      MockClient *other = [[MockClient alloc] init];
+      MockClient *detached = [[MockClient alloc] init];
+      mock_client_ = first;
+      ToolResultProbe *probe =
+          [[ToolResultProbe alloc] initWithServer:nil delegate:nil client:first];
+      controller_ = probe;
+      auto client = std::make_unique<mozc::client::ClientMock>();
+      mock_mozc_client_ = client.get();
+      [controller_ setMozcClient:std::move(client)];
+      auto renderer = std::make_unique<MockRenderer>();
+      mock_renderer_ = renderer.get();
+      [controller_ setRenderer:std::move(renderer)];
+      [controller_ activateServer:first];
+      controller_.mode = commands::HIRAGANA;
+      controller_.useLiveConversionForTest = live;
+      controller_.secureEventInputStateForTest = 0;
+      controller_.useZenzContextAcquisitionForTest = false;
+      SetDocument(@"前後", NSMakeRange(1, 0));
+      other.document = @"前後";
+      other.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+      other.expectedRange = NSMakeRange(1, 0);
+
+      auto shown = PreeditOutput("仮", 1);
+      shown.set_live_conversion(live);
+      if (route == kNewUndo) {
+        // A third field provides the interrupted mark that makes begin-edit
+        // query the client. The new active field starts with no such mark.
+        detached.document = @"別欄";
+        detached.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+        detached.expectedRange = NSMakeRange(1, 0);
+        controller_.imkClientForTest = detached;
+        [controller_ activateServer:detached];
+        [controller_ processOutput:&shown client:detached];
+        ASSERT_TRUE([detached.document isEqualToString:@"別仮欄"]);
+        controller_.imkClientForTest = first;
+        [controller_ activateServer:first];
+      } else {
+        [controller_ processOutput:&shown client:first];
+        if (route == kProtectAnchored)
+          EXPECT_FALSE([controller_ handleEvent:LeftClick() client:first]);
+      }
+
+      const auto stale = CommitWithUndoId(@"補", route == kNewUndo ? 0 : -1);
+      const auto fresh = route == kNewUndo ? CommitWithUndoId(@"補") : commands::Output();
+      __block int callbacks = 0;
+      __block int selection_at_flip = -1;
+      __block int text_at_flip = -1;
+      int resets = 0;
+      EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, _)).Times(0);
+      EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+      if (route != kProtectUnanchored) {
+        EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(Command::RESET_CONTEXT), _, _))
+            .Times(route == kNewUndo ? ::testing::Exactly(1) : ::testing::AtMost(1))
+            .WillRepeatedly([&](const auto &, const auto &, auto *) { ++resets; return true; });
+      }
+
+      NSString *before = first.document;
+      const NSRange before_mark = first.documentMarkedRange;
+      const int first_writes = [first getCounter:insert];
+      const int first_marks = [first getCounter:mark];
+      const int first_metadata = [first getCounter:"markedRange"];
+      // Q4: sameEdit's getter after the first mark query, or, with no
+      // composition and an unrelated detached mark, beginClientEdit's getter.
+      // Q5: anchored canCheckDocumentInClient's getter, before any host read.
+      probe.callbackQuery = route == kProtectAnchored ? 5 : 4;
+      probe.onClientQuery = ^{
+        ++callbacks;
+        if (route == kNewUndo) {
+          controller_.imkClientForTest = other;
+          [controller_ activateServer:other];
+          [controller_ processOutput:&fresh client:other];
+          EXPECT_TRUE([other.document isEqualToString:@"前補後"]);
+        } else {
+          selection_at_flip = [first getCounter:selection];
+          text_at_flip = [first getCounter:text];
+          controller_.secureEventInputStateForTest = 1;
+        }
+      };
+      [controller_ outputResult:stale];
+      EXPECT_EQ(callbacks, 1);
+      EXPECT_TRUE(probe.onClientQuery == nil);
+      probe.onClientQuery = nil;
+      EXPECT_EQ([first getCounter:mark], first_marks);
+      if (route != kNewUndo) {
+        const int selections = [first getCounter:selection] - selection_at_flip;
+        const int texts = [first getCounter:text] - text_at_flip;
+        EXPECT_EQ(selections, 0);
+        EXPECT_EQ(texts, 0);
+        EXPECT_EQ([first getCounter:"markedRange"] - first_metadata, route == kProtectAnchored ? 0 : 1);
+        if (route == kProtectAnchored) {
+          EXPECT_TRUE([first.document isEqualToString:before]);
+          EXPECT_TRUE(NSEqualRanges(first.documentMarkedRange, before_mark));
+          EXPECT_EQ([first getCounter:insert], first_writes);
+        } else {
+          EXPECT_TRUE([first.document isEqualToString:@"前補後"]);
+          EXPECT_EQ(first.documentMarkedRange.length, 0);
+          EXPECT_EQ([first getCounter:insert], first_writes + 1);
+          EXPECT_EQ(first.lastInsertedReplacementRange.location, NSNotFound);
+          // Lift protection only to prove a new Undo target was not registered.
+          controller_.secureEventInputStateForTest = 0;
+          [controller_ invokeUndo:first];
+        }
+        std::fprintf(stderr, "TR200-ui live=%d route=%d callbacks=%d writes=%d reads=%d,%d,%d resets=%d\n",
+                     live, route, callbacks, [first getCounter:insert] - first_writes,
+                     selections, texts,
+                     [first getCounter:"markedRange"] - first_metadata, resets);
+        Mock::VerifyAndClearExpectations(mock_mozc_client_);
+        continue;
+      }
+
+      EXPECT_TRUE([first.document isEqualToString:before]);
+      EXPECT_TRUE(NSEqualRanges(first.documentMarkedRange, before_mark));
+      EXPECT_EQ([first getCounter:insert], first_writes);
+      EXPECT_TRUE([detached.document isEqualToString:@"別仮欄"]);
+      EXPECT_TRUE(NSEqualRanges(detached.documentMarkedRange, NSMakeRange(1, 1)));
+      EXPECT_TRUE([other.document isEqualToString:@"前補後"]);
+      EXPECT_TRUE(NSEqualRanges(other.expectedRange, NSMakeRange(2, 0)));
+      EXPECT_EQ(other.documentMarkedRange.length, 0);
+      EXPECT_EQ([other getCounter:insert], 1);
+      EXPECT_EQ(resets, 1);
+      ASSERT_NE(stale.result().undo_id(), fresh.result().undo_id());
+      Mock::VerifyAndClearExpectations(mock_mozc_client_);
+
+      mock_client_ = other;  // ExpectSuccessfulUndo checks the latest (fresh) ID.
+      auto undo = UndoOutput(-1, 1);
+      undo.set_live_conversion(live);
+      EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+      ExpectSuccessfulUndo(undo);
+      [controller_ invokeUndo:other];
+      EXPECT_TRUE([other.document isEqualToString:@"前よみ後"]);
+      EXPECT_TRUE(NSEqualRanges(other.documentMarkedRange, NSMakeRange(1, 2)));
+      EXPECT_TRUE([first.document isEqualToString:before]);
+      EXPECT_TRUE([detached.document isEqualToString:@"別仮欄"]);
+      std::fprintf(stderr, "TR200-ui live=%d route=%d callbacks=%d old_writes=%d resets=%d undo=%s\n",
+                   live, route, callbacks, [first getCounter:insert] - first_writes, resets,
+                   other.document.UTF8String);
+      Mock::VerifyAndClearExpectations(mock_mozc_client_);
+    }
   }
 }
 
