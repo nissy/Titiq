@@ -766,3 +766,43 @@ mozc_cc_binary(
     tags = ["manual"],
     deps = [":live_editor_qa_lib"],
 )
+
+# Disposable lifecycle trial; never part of Titiq.app or a package.
+swift_library(
+    name = "lifecycle_trial_swift",
+    srcs = ["lifecycle_trial/Lifecycle.swift"],
+    generates_header = True,
+    module_name = "TQLifecycleTrial",
+    target_compatible_with = ["@platforms//os:macos"],
+    tags = ["manual"],
+)
+
+mozc_objc_library(
+    name = "lifecycle_trial_lib",
+    srcs = ["lifecycle_trial/Trial.mm"],
+    sdk_frameworks = ["AppKit", "Carbon", "InputMethodKit"],
+    tags = ["manual"],
+    deps = [
+        ":keycode_map",
+        ":lifecycle_trial_swift",
+        "//base:system_util",
+        "//base:version",
+        "//client",
+        "//config:config_handler",
+        "//data_manager/oss:oss_data_manager",
+        "//engine:engine",
+        "//ipc",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//session:session_handler",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/time",
+    ],
+)
+
+mozc_cc_binary(
+    name = "lifecycle_trial",
+    tags = ["manual"],
+    deps = [":lifecycle_trial_lib"],
+)
