@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "absl/flags/declare.h"
@@ -31,6 +32,7 @@
 #include "session/session_handler.h"
 
 ABSL_DECLARE_FLAG(int32_t, create_session_min_interval);
+ABSL_DECLARE_FLAG(bool, use_history_rewriter);
 
 namespace {
 using mozc::commands::Command;
@@ -69,12 +71,14 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
                                                      absl::string_view) override {
     return std::make_unique<Connection>(*this);
   }
+  std::function<void()> before_key;
   std::function<void()> after_reply;
   std::function<void()> after_open;
   int sent = 0;
   int results = 0;
   uint64_t last_session = 0;
   Context last_context;
+  Output last_output;
   bool lose_reply = false;
 
  private:
@@ -93,7 +97,11 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
       if (!c.mutable_input()->ParseFromString(wire)) return false;
       const auto& input = c.input();
       const bool key = input.type() == Input::SEND_KEY &&
-          (input.key().has_key_code() || input.key().special_key() == KeyEvent::ENTER);
+          input.key().special_key() != KeyEvent::ON;
+      if (key) {
+        auto notice = std::exchange(owner_.before_key, {});
+        if (notice) notice();
+      }
       if (!owner_.handler_.EvalCommand(&c)) return false;
       if (input.type() == Input::SEND_KEY && input.key().special_key() == KeyEvent::ON) {
         auto opened = std::exchange(owner_.after_open, {});
@@ -101,6 +109,7 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
       }
       if (key) {
         ++owner_.sent;
+        owner_.last_output = c.output();
         if (c.output().has_result()) ++owner_.results;
         owner_.last_session = input.id();
         owner_.last_context = input.context();
@@ -205,6 +214,9 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
   TQKeyPacket* packet = [TQKeyPacket new];
   if (![_map getMozcKeyCodeFromKeyEvent:event toMozcKeyEvent:&packet->key] ||
       !(packet->key.special_key() == KeyEvent::ENTER ||
+        packet->key.special_key() == KeyEvent::SPACE ||
+        (packet->key.special_key() == KeyEvent::DOWN &&
+         (event.modifierFlags & NSEventModifierFlagControl)) ||
         (packet->key.has_key_code() && packet->key.key_code() >= 'a' &&
          packet->key.key_code() <= 'z' && packet->key.modifier_keys_size() == 0))) {
     return NO;
@@ -213,37 +225,47 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
   return [_lifecycle handleKey:packet host:sender port:self];
 }
 
-- (TQTrialObserved*)trialObserveHost:(id)host
-                      authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead {
+- (TQTrialObserved*)trialObserveHost:(id)host probe:(NSValue*)probe
+                         needsLength:(BOOL)needsLength
+                       authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead {
   NSTextView* sender = host;
   NSValue* mark = nil;
   NSValue* caret = nil;
   NSString* text = nil;
+  NSNumber* length = nil;
   const BOOL startedSecure = self.secure;
+  const auto mayRead = [&] {
+    TQTrialObserved* fact = [[TQTrialObserved alloc]
+        initWithHost:self.observedHost secure:startedSecure || self.secure
+              marked:mark text:nil caret:nil length:nil];
+    return authorizeRead(fact);
+  };
   @try {
     if (self.observedHost == sender) {
       const NSRange marked = sender.markedRange;
       mark = [NSValue valueWithRange:marked];
-      TQTrialObserved* metadata =
-          [[TQTrialObserved alloc] initWithHost:self.observedHost secure:startedSecure || self.secure
-                                        marked:mark markedText:nil caret:nil];
-      if (authorizeRead(metadata)) {
-        if (marked.length == 0) {
-          caret = [NSValue valueWithRange:sender.selectedRange];
-        } else if (marked.location != NSNotFound) {
-          NSRange reported = NSMakeRange(NSNotFound, 0);
-          NSAttributedString* selected =
-              [sender attributedSubstringForProposedRange:marked actualRange:&reported];
-          if (selected && NSEqualRanges(marked, reported)) text = selected.string;
-        }
+      if (needsLength && mayRead()) {
+        NSTextStorage* storage = sender.textStorage;
+        if (storage && mayRead()) length = @(storage.length);
+      }
+      const NSRange inspect = probe ? probe.rangeValue : marked;
+      if (inspect.location != NSNotFound && inspect.length != 0 && mayRead()) {
+        NSRange reported = NSMakeRange(NSNotFound, 0);
+        NSAttributedString* selected =
+            [sender attributedSubstringForProposedRange:inspect actualRange:&reported];
+        if (selected && NSEqualRanges(inspect, reported)) text = selected.string;
+      }
+      if (marked.length == 0 && mayRead()) {
+        caret = [NSValue valueWithRange:sender.selectedRange];
       }
     }
   } @catch (NSException* failure) {
-    mark = nil; caret = nil; text = nil;
+    mark = nil; caret = nil; text = nil; length = nil;
   }
   const BOOL secure = startedSecure || self.secure;
   return [[TQTrialObserved alloc] initWithHost:self.observedHost secure:secure marked:mark
-                                   markedText:secure ? nil : text caret:secure ? nil : caret];
+                                         text:secure ? nil : text caret:secure ? nil : caret
+                                       length:secure ? nil : length];
 }
 
 - (TQTrialReply*)trialSend:(id)key session:(id)handle secure:(BOOL)secure {
@@ -254,14 +276,18 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
   Output out;
   const bool ok = session->client->SendKeyWithContext(packet->key, context, &out);
   NSString* result = out.has_result() ? String(out.result().value()) : nil;
-  NSMutableString* preedit = nil;
+  NSMutableArray<TQTrialSegment*>* preedit = nil;
+  NSMutableString* joined = nil;
   bool valid = !out.has_result() || result != nil;
   if (out.preedit().segment_size() > 0) {
-    preedit = [NSMutableString string];
+    preedit = [NSMutableArray array];
+    joined = [NSMutableString string];
     for (const auto& seg : out.preedit().segment()) {
       NSString* part = String(seg.value());
       if (!part) { valid = false; break; }
-      [preedit appendString:part];
+      [preedit addObject:[[TQTrialSegment alloc] initWithText:part highlighted:
+                         seg.annotation() == mozc::commands::Preedit::Segment::HIGHLIGHT]];
+      [joined appendString:part];
     }
   }
   const bool has_other =
@@ -271,14 +297,17 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
                              hasOtherEffects:has_other result:result
                           resultCursorOffset:out.result().cursor_offset()
                                      preedit:preedit
-                           preeditCaretUTF16:UTF16Caret(preedit, out.preedit().cursor())];
+                           preeditCaretUTF16:UTF16Caret(joined, out.preedit().cursor())
+                                        live:out.live_conversion()];
 }
 
-- (TQTrialWrite)trialOffer:(TQTrialEdit*)edit host:(id)host
+- (TQTrialWrite)trialOffer:(TQTrialEdit*)edit host:(id)host probe:(NSValue*)probe
+               needsLength:(BOOL)needsLength
             authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead
                 authorize:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorize {
   NSTextView* sender = host;
-  TQTrialObserved* now = [self trialObserveHost:sender authorizeRead:authorizeRead];
+  TQTrialObserved* now = [self trialObserveHost:sender probe:probe needsLength:needsLength
+                                 authorizeRead:authorizeRead];
   if (!authorize(now)) return TQTrialWriteNotOffered;
   // No host getter after authorizing; one attempted AppKit action.
   @try {
@@ -287,7 +316,7 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
       [sender insertText:edit.text replacementRange:edit.replacement];
     } else {
       ++_marks;
-      [sender setMarkedText:edit.text selectedRange:NSMakeRange(edit.caretUTF16, 0)
+      [sender setMarkedText:edit.styled ?: (id)edit.text selectedRange:edit.selection
            replacementRange:edit.replacement];
     }
     return TQTrialWriteReturned;
@@ -300,9 +329,40 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
 @interface TQTrialTextView : NSTextView
 @property(nonatomic, copy) void (^duringMarkedRange)(void);
 @property(nonatomic, copy) void (^duringMarkedWrite)(void);
+@property(nonatomic, copy) void (^duringInsert)(void);
+@property(nonatomic) BOOL observing;
+@property(nonatomic) NSUInteger reads;
+@property(nonatomic) BOOL thin;
+@property(nonatomic) NSRange offeredSelection;
 @end
 
 @implementation TQTrialTextView
+- (NSString*)string {
+  if (_observing) ++_reads;
+  return [super string];
+}
+- (NSTextStorage*)textStorage {
+  if (_observing) ++_reads;
+  return [super textStorage];
+}
+- (NSRange)selectedRange {
+  if (_observing) ++_reads;
+  return [super selectedRange];
+}
+- (NSArray<NSValue*>*)selectedRanges {
+  if (_observing) ++_reads;
+  return [super selectedRanges];
+}
+- (NSAttributedString*)attributedSubstringForProposedRange:(NSRange)r actualRange:(NSRangePointer)actual {
+  if (_observing) ++_reads;
+  return [super attributedSubstringForProposedRange:r actualRange:actual];
+}
+- (void)insertText:(id)value replacementRange:(NSRange)r {
+  [super insertText:value replacementRange:r];
+  void (^hook)(void) = self.duringInsert;
+  self.duringInsert = nil;
+  if (hook) hook();
+}
 - (NSRange)markedRange {
   NSRange mark = [super markedRange];
   void (^hook)(void) = self.duringMarkedRange;
@@ -312,6 +372,15 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
 }
 - (void)setMarkedText:(id)value selectedRange:(NSRange)selection
      replacementRange:(NSRange)replacement {
+  self.offeredSelection = selection;
+  self.thin = [value isKindOfClass:NSAttributedString.class] && [value length] > 0;
+  if (self.thin) {
+    [static_cast<NSAttributedString*>(value) enumerateAttribute:NSUnderlineStyleAttributeName
+        inRange:NSMakeRange(0, [value length]) options:0
+        usingBlock:^(id style, NSRange range, BOOL* stop) {
+          if ([style integerValue] != NSUnderlineStyleSingle) { self.thin = NO; *stop = YES; }
+        }];
+  }
   [super setMarkedText:value selectedRange:selection replacementRange:replacement];
   void (^hook)(void) = self.duringMarkedWrite;
   self.duringMarkedWrite = nil;
@@ -328,9 +397,10 @@ void Focus(TQTrialController* c, NSTextView* view) {
   c.observedHost = view;
   [c activateServer:view];
 }
-BOOL Send(TQTrialController* c, NSTextView* v, unsigned short code, NSString* chars) {
+BOOL Send(TQTrialController* c, NSTextView* v, unsigned short code, NSString* chars,
+          NSEventModifierFlags modifiers = 0) {
   NSEvent* e = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
-                       modifierFlags:0 timestamp:0 windowNumber:0 context:nil
+                       modifierFlags:modifiers timestamp:0 windowNumber:0 context:nil
                        characters:chars charactersIgnoringModifiers:chars
                        isARepeat:NO keyCode:code];
   return [c handleEvent:e client:v];
@@ -441,9 +511,135 @@ void Run(Loopback& server) {
         "old unknown lease never sends again");
   std::puts("PASS protected key and unknown transport outcome");
 }
+void Observe(NSDictionary* fields) {
+  NSData* json = [NSJSONSerialization dataWithJSONObject:fields options:NSJSONWritingSortedKeys
+                                                  error:nullptr];
+  Check(json && std::fwrite(json.bytes, 1, json.length, stdout) == json.length &&
+        std::fputc('\n', stdout) != EOF && std::fflush(stdout) == 0, "save raw event");
+}
+NSArray* Range(NSRange r) { return @[@(r.location), @(r.length)]; }
+void Type(TQTrialController* c, TQTrialTextView* v, const char* text) {
+  constexpr unsigned short map[] = {
+    kVK_ANSI_A, kVK_ANSI_B, kVK_ANSI_C, kVK_ANSI_D, kVK_ANSI_E, kVK_ANSI_F, kVK_ANSI_G,
+    kVK_ANSI_H, kVK_ANSI_I, kVK_ANSI_J, kVK_ANSI_K, kVK_ANSI_L, kVK_ANSI_M, kVK_ANSI_N,
+    kVK_ANSI_O, kVK_ANSI_P, kVK_ANSI_Q, kVK_ANSI_R, kVK_ANSI_S, kVK_ANSI_T, kVK_ANSI_U,
+    kVK_ANSI_V, kVK_ANSI_W, kVK_ANSI_X, kVK_ANSI_Y, kVK_ANSI_Z};
+  for (const char ch : std::string_view(text)) {
+    Check(ch >= 'a' && ch <= 'z' && Send(c, v, map[ch-'a'], [NSString stringWithFormat:@"%c",ch]),
+          "key entry declined the synthetic text");
+  }
+}
+
+enum class Case { kContinue, kSecure, kField, kMoved, kUncertain };
+void InspectSplit(Loopback& server, Case mode, const char* text) {
+  TQTrialController* c = [[TQTrialController alloc] initWithLoopback:&server];
+  TQTrialTextView* a = Field();
+  TQTrialTextView* b = Field();
+  b.string = @"別欄";
+  b.selectedRange = NSMakeRange(1,0);
+  Focus(c, a);
+  const auto config = mozc::config::ConfigHandler::GetCopiedConfig();
+  NSArray* labels = @[@"normal",@"secure",@"field",@"moved",@"uncertain"];
+  Observe(@{@"case":labels[static_cast<int>(mode)], @"live":@(config.use_live_conversion()),
+            @"zenz":@(config.use_zenz_live_correction()), @"incognito":@(config.incognito_mode()),
+            @"msime":@(config.session_keymap()==mozc::config::Config::MSIME),
+            @"spelling":@(config.use_spelling_correction()), @"learn":@(config.learn_typing_corrections()),
+            @"history":@(absl::GetFlag(FLAGS_use_history_rewriter)), @"empty":@(a.string.length == 0)});
+  __block int markCountAtInsert = -1;
+  __block BOOL armed = NO;
+  __weak TQTrialController* weak = c;
+  __weak TQTrialTextView* original = a;
+  const int sent = server.sent;
+  Type(c, a, text);
+  Observe(@{@"event":@"typed", @"text":a.string, @"mark":Range(a.markedRange),
+            @"session":String(std::to_string(server.last_session)), @"keys":@(server.sent-sent),
+            @"live":@(server.last_output.live_conversion()), @"thin":@(a.thin),
+            @"no_focus":@(a.offeredSelection.location==NSNotFound), @"reading":String(text),
+            @"inserts":@(c.inserts)});
+  a.duringInsert = ^{
+    TQTrialTextView* current = original;
+    TQTrialController* entry = weak;
+    markCountAtInsert = entry.marks;
+    Observe(@{@"event":@"inserted", @"text":current.string, @"caret":Range(current.selectedRange),
+              @"mark_length":@(current.markedRange.length), @"insertions":@(entry.inserts)});
+    switch (mode) {
+      case Case::kContinue: break;
+      case Case::kField: {
+        entry.observedHost = b;
+        [entry activateServer:b];
+        Observe(@{@"event":@"activate_B", @"active":@(entry.observedHost==b)});
+        break;
+      }
+      case Case::kSecure: {
+        current.observing = YES;
+        entry.secure = YES;
+        armed = current.observing;
+        Observe(@{@"event":@"protected", @"secure":@(entry.secure), @"meter":@(armed)});
+        break;
+      }
+      case Case::kUncertain: {
+        Observe(@{@"event":@"no_receipt"});
+        [NSException raise:@"UncertainDelivery" format:@"Synthetic application interrupted"];
+        break;
+      }
+      case Case::kMoved: {
+        current.selectedRange = NSMakeRange(0,1);
+        Observe(@{@"event":@"select_prefix", @"selection":Range(current.selectedRange)});
+        break;
+      }
+    }
+  };
+  auto key = [&](NSString* label, unsigned short code, NSString* chars, NSEventModifierFlags modifier) {
+    const int before = server.sent;
+    const BOOL handled = Send(c, a, code, chars, modifier);
+    a.observing = NO;  // End the getter measurement before the harness snapshots the document.
+    const auto& out = server.last_output;
+    const auto& list = out.candidate_window();
+    NSMutableString* reading = [NSMutableString string];
+    for (const auto& segment : out.preedit().segment()) [reading appendString:String(segment.value())];
+    id index = list.has_focused_index() ? (id)@(list.focused_index()) : (id)[NSNull null];
+    Observe(@{@"event":label, @"sent":@(server.sent-before), @"handled":@(handled),
+              @"consumed":@(out.consumed()), @"ok":@(out.error_code()==Output::SESSION_SUCCESS),
+              @"session":String(std::to_string(server.last_session)),
+              @"committed":String(out.result().value()), @"marked":reading, @"focused_index":index,
+              @"A":a.string, @"B":b.string, @"B_active":@(c.observedHost==b),
+              @"B_selection":Range(b.selectedRange), @"A_mark":Range(a.markedRange),
+              @"A_selection":Range(a.selectedRange), @"more_marks":@(c.marks-markCountAtInsert),
+              @"inserts":@(c.inserts), @"meter":@(armed), @"private_reads":@(a.reads)});
+  };
+  key(@"Ctrl+Down", kVK_DownArrow, @"\uF701", NSEventModifierFlagControl);
+  if (mode == Case::kMoved) {
+    a.selectedRange = NSMakeRange(3,0);
+    Observe(@{@"event":@"return_to_caret", @"selection":Range(a.selectedRange)});
+    server.before_key = [=] {
+      Observe(@{@"event":@"before_space", @"text":a.string, @"mark":Range(a.markedRange),
+                @"inserts":@(c.inserts)});
+    };
+  }
+  if (mode == Case::kUncertain) {
+    key(@"after_exception", kVK_Space, @" ", 0);
+  }
+  if (mode == Case::kMoved || mode == Case::kContinue) {
+    key(@"Space", kVK_Space, @" ", 0);
+    key(@"Space", kVK_Space, @" ", 0);
+  }
+}
+
+void InspectLive(Loopback& server, const char* text) {
+  TQTrialTextView* control = Field();
+  control.string = @"対照";
+  control.observing = YES;
+  (void)[control selectedRange];
+  (void)[control attributedSubstringForProposedRange:NSMakeRange(0,1) actualRange:nullptr];
+  control.observing = NO;
+  Observe(@{@"event":@"meter", @"count":@(control.reads)});
+  for (Case mode : {Case::kContinue, Case::kSecure, Case::kField, Case::kMoved, Case::kUncertain}) {
+    InspectSplit(server, mode, text);
+  }
+}
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
   @autoreleasepool {
     const char* profile = std::getenv("TITIQ_TRIAL_PROFILE");
     Check(profile && std::string(profile).starts_with("/private/tmp/titiq-swift-entry-trial."),
@@ -459,12 +655,22 @@ int main() {
     config.set_use_live_conversion(false);
     config.set_use_auto_conversion(false);
     config.set_use_zenz_live_correction(false);
+    const bool live = argc == 3 && std::string_view(argv[1]) == "--r1-live";
+    if (live) {
+      config.set_session_keymap(mozc::config::Config::MSIME);
+      config.set_incognito_mode(false);
+      config.set_use_live_conversion(true);
+      config.set_use_spelling_correction(true);
+      config.set_learn_typing_corrections(true);
+      absl::SetFlag(&FLAGS_use_history_rewriter, true);
+    }
     mozc::config::ConfigHandler::SetConfig(config);
     auto engine = mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>());
     Check(engine.ok(), "test-only Mozc engine created");
     [NSApplication sharedApplication];  // No app activation/window/IME registration.
     Loopback loop(std::move(engine).value());
-    Run(loop);
+    if (live) InspectLive(loop,argv[2]);
+    else Run(loop);
     return 0;
   }
 }
