@@ -21842,6 +21842,138 @@ TEST_F(SessionTest, ExternalNoLearningFollowsTheUncommittedRemainder) {
   store.Clear();
 }
 
+// The last commit can own a learning receipt while the preceding partial
+// commit owns the pending choices for the original conversion.
+TEST_F(SessionTest, UndoPolicyRestoresPendingChoicesFromTheMatchingCommit) {
+  using C = commands::SessionCommand;
+  auto& store = engine::ZenzRejectionStore::Instance();
+  const engine::ZenzChange prefix{"かた", "肩", "方"};
+  const engine::ZenzChange suffix{"はし", "箸", "橋"};
+  for (bool live : {false, true}) {
+    for (bool private_undo : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << live << "/" << private_undo);
+      store.Clear();
+      MockEngine engine;
+      auto converter = CreateEngineConverterMock(&engine);
+      Session session(engine);
+      SessionTestPeer peer(session);
+      InitSessionToPrecomposition(&session);
+      SetCustomKeymapForSession(kSegmentKeymap, &session);
+      config::Config config = session.context().GetConfig();
+      config.set_use_live_conversion(live);
+      config.set_use_zenz_live_correction(false);
+      config.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+      config.set_preserve_learning_on_commit_undo(false);
+      session.SetConfig(config);
+      commands::Capability capability;
+      capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+      session.set_client_capability(capability);
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillRepeatedly(DoAll(SetArgPointee<1>(KatagaHasi()), Return(true)));
+      ExpectCommitsOfSegments(converter.get());
+      EXPECT_CALL(*converter, FinishConversion(_, _))
+          .WillOnce([](const ConversionRequest&, Segments* segments) {
+            segments->set_revert_id(kMockLearningId);
+          });
+
+      commands::Command command;
+      InsertCharacterChars("katagahasi", &session, &command);
+      command.Clear();
+      ASSERT_TRUE(session.Convert(&command));
+      EXPECT_PREEDIT("肩が箸", command);
+      auto& pending = peer.zenz_rejection_reverted_();
+      pending.emplace();
+      pending->value = "肩が箸";
+      pending->changes = {{prefix, 0, 9}, {suffix, 9, 15}};
+
+      ASSERT_TRUE(SendKey("Shift Down", &session, &command));
+      EXPECT_RESULT("肩が", command);
+      EXPECT_PREEDIT("箸", command);
+      ASSERT_TRUE(command.output().result().has_undo_id());
+      const uint64_t prefix_id = command.output().result().undo_id();
+      ASSERT_FALSE(peer.undo_contexts_().empty());
+      EXPECT_EQ(peer.undo_contexts_().back().learning_id, 0);
+      EXPECT_TRUE(store.Contains(prefix));
+      EXPECT_FALSE(store.Contains(suffix));
+      ASSERT_TRUE(pending.has_value());
+      EXPECT_EQ(pending->value, "箸");
+
+      ASSERT_TRUE(SendKey("Enter", &session, &command));
+      EXPECT_RESULT("箸", command);
+      ASSERT_TRUE(command.output().result().has_undo_id());
+      const uint64_t suffix_id = command.output().result().undo_id();
+      ASSERT_NE(prefix_id, suffix_id);
+      ASSERT_EQ(peer.undo_contexts_().size(), 2);
+      ASSERT_EQ(peer.undo_contexts_().back().learning_id, kMockLearningId);
+      ASSERT_TRUE(store.Contains(prefix));
+      ASSERT_TRUE(store.Contains(suffix));
+      ASSERT_FALSE(pending.has_value());
+
+      int learning_reverts = 0;
+      EXPECT_CALL(*converter, RevertConversion(_, _))
+          .WillRepeatedly([&](Segments* segments, bool revert_all) {
+            ++learning_reverts;
+            EXPECT_EQ(segments->revert_id(), kMockLearningId);
+            // The submitted prefix stays in the document.
+            EXPECT_FALSE(revert_all);
+          });
+      EXPECT_CALL(*converter, DiscardConversionRevertState(_)).Times(0);
+      const auto undo = [&](uint64_t id, bool private_input) {
+        SetSendCommandCommand(C::UNDO, &command);
+        command.mutable_input()->mutable_command()->set_undo_id(id);
+        if (private_input) {
+          command.mutable_input()->mutable_context()->set_is_private_input(true);
+        }
+        return session.SendCommand(&command);
+      };
+
+      // The prefix's ID is real, but its entry is not the current one.
+      ASSERT_TRUE(undo(prefix_id, false));
+      EXPECT_FALSE(command.output().has_deletion_range());
+      ASSERT_EQ(peer.undo_contexts_().size(), 2);
+      EXPECT_EQ(peer.undo_contexts_().back().id, suffix_id);
+      EXPECT_EQ(peer.undo_contexts_().back().learning_id, kMockLearningId);
+      EXPECT_EQ(learning_reverts, 0);
+      EXPECT_TRUE(store.Contains(prefix));
+      EXPECT_TRUE(store.Contains(suffix));
+      EXPECT_FALSE(pending.has_value());
+
+      ASSERT_TRUE(undo(suffix_id, private_undo));
+      ASSERT_TRUE(command.output().has_deletion_range());
+      EXPECT_EQ(command.output().deletion_range().length(), 1);
+      EXPECT_EQ(command.output().deletion_range().offset(), -1);
+      EXPECT_PREEDIT("箸", command);
+      EXPECT_EQ(command.output().private_input(), private_undo);
+      ASSERT_EQ(peer.undo_contexts_().size(), 1);
+      EXPECT_EQ(peer.undo_contexts_().back().id, prefix_id);
+      EXPECT_TRUE(store.Contains(prefix));
+      EXPECT_EQ(store.Contains(suffix), private_undo);
+      EXPECT_FALSE(pending.has_value());
+      EXPECT_EQ(learning_reverts, private_undo ? 0 : 1);
+
+      ASSERT_TRUE(undo(prefix_id, private_undo));
+      ASSERT_TRUE(command.output().has_deletion_range());
+      EXPECT_EQ(command.output().deletion_range().length(), 2);
+      EXPECT_EQ(command.output().deletion_range().offset(), -2);
+      EXPECT_PREEDIT("肩が箸", command);
+      EXPECT_EQ(command.output().private_input(), private_undo);
+      EXPECT_TRUE(peer.undo_contexts_().empty());
+      EXPECT_EQ(learning_reverts, private_undo ? 0 : 1);
+      EXPECT_EQ(store.Contains(prefix), private_undo);
+      EXPECT_EQ(store.Contains(suffix), private_undo);
+      ASSERT_TRUE(pending.has_value());
+      EXPECT_EQ(pending->value, "肩が箸");
+      ASSERT_EQ(pending->changes.size(), 2);
+      EXPECT_EQ(pending->changes[0].change, prefix);
+      EXPECT_EQ(pending->changes[0].begin, 0);
+      EXPECT_EQ(pending->changes[1].change, suffix);
+      EXPECT_EQ(pending->changes[1].begin, 9);
+      EXPECT_EQ(pending->changes[1].end, 15);
+    }
+  }
+  store.Clear();
+}
+
 // Space showed Zenz's fix 肩が箸 of Mozc's 方が橋; the changes the user put
 // back to Mozc's words, segment by segment, are turned down.
 TEST_F(SessionTest, ZenzFixTurnedDownBySegment) {

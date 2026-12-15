@@ -807,7 +807,7 @@ class Session {
   void UpdateZenzRejections(const mozc::commands::Command& command,
                             UndoEntry* undo_entry);
   // Undo of a commit takes back what it did to the turned-down changes.
-  void UndoZenzRejections();
+  void UndoZenzRejections(UndoEntry& entry, bool can_persist);
   // Keeps the selected segments for UpdateZenzRejections() before a commit
   // from the conversion.
   void KeepZenzCommitSegments();
