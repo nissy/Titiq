@@ -146,13 +146,14 @@ enum Target {
     case cancel(CancellationProof)
     case verified(MarkProof)
     case candidate(MarkProof, TQTrialCandidateAction, String)
-    case caret(NSRange), mark(Mark), protectedFresh, prefix(Remainder), undo(VerifiedUndo)
+    case caret(NSRange), mark(Mark, allowsCommit: Bool = true), protectedFresh
+    case prefix(Remainder), undo(VerifiedUndo)
 
     func matches(_ fact: TQTrialObserved) -> Bool {
         switch self {
         case let .caret(range):
             return !fact.secure && fact.marked?.rangeValue.length == 0 && fact.caret?.rangeValue == range
-        case let .mark(mark): return mark.reflected(fact)
+        case let .mark(mark, _): return mark.reflected(fact)
         case let .cancel(proof): return proof.matches(fact)
         case let .mode(proof): return proof.matches(fact)
         case let .verified(proof), let .candidate(proof, _, _): return proof.matches(fact)
@@ -173,7 +174,7 @@ enum Target {
 
     func acceptsCommit(_ text: String, keepsMark: Bool) -> Bool {
         switch self {
-        case .mark: return true
+        case let .mark(_, allowsCommit): return allowsCommit
         case let .candidate(_, .submit, expected):
             return !keepsMark && expected.utf16.elementsEqual(text.utf16)
         default: return false
@@ -181,6 +182,7 @@ enum Target {
     }
 
     func acceptsPreedit(_ actual: String, _ reply: TQTrialReply) -> Bool {
+        if case .mark(_, false) = self { return reply.hasRegularPayload && !reply.live }
         guard case let .candidate(_, action, expected) = self else { return true }
         return action == .select && reply.hasRegularPayload && !reply.live && !reply.hasCandidateWindow &&
             reply.preedit?.count == 1 && expected.utf16.elementsEqual(actual.utf16)
@@ -189,7 +191,7 @@ enum Target {
     var replacement: NSRange? {
         switch self {
         case let .caret(range): return range
-        case let .mark(mark): return mark.range
+        case let .mark(mark, _): return mark.range
         case let .cancel(proof): return proof.mark.range
         case let .verified(proof), let .candidate(proof, _, _): return proof.mark.range
         case let .prefix(rest): return rest.insertion.caret

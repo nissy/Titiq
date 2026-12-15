@@ -104,7 +104,9 @@ TQKeyPacket* TrialKey(KeyCodeMap* map, NSEvent* event, TQTrialKeyIntent& intent)
   if (![map getMozcKeyCodeFromKeyEvent:event toMozcKeyEvent:&packet->key]) return nil;
   const bool escape = event.keyCode == kVK_Escape && modifiers == 0 &&
                       packet->key.special_key() == KeyEvent::ESCAPE;
-  if (!(escape || undo || packet->key.special_key() == KeyEvent::ENTER ||
+  const bool deletion = event.keyCode == kVK_Delete && modifiers == 0 &&
+                        packet->key.special_key() == KeyEvent::BACKSPACE;
+  if (!(escape || undo || deletion || packet->key.special_key() == KeyEvent::ENTER ||
         packet->key.special_key() == KeyEvent::SPACE ||
         (packet->key.special_key() == KeyEvent::DOWN &&
          (event.modifierFlags & NSEventModifierFlagControl)) ||
@@ -112,7 +114,10 @@ TQKeyPacket* TrialKey(KeyCodeMap* map, NSEvent* event, TQTrialKeyIntent& intent)
          packet->key.key_code() <= 'z' && packet->key.modifier_keys_size() == 0))) {
     return nil;
   }
-  intent = undo ? TQTrialKeyIntentUndo : (escape ? TQTrialKeyIntentEscape : TQTrialKeyIntentOrdinary);
+  if (undo) intent = TQTrialKeyIntentUndo;
+  else if (escape) intent = TQTrialKeyIntentEscape;
+  else if (deletion) intent = TQTrialKeyIntentBackspace;
+  else intent = TQTrialKeyIntentOrdinary;
   packet->key.set_mode(mozc::commands::HIRAGANA);
   return packet;
 }

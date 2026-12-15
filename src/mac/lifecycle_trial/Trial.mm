@@ -967,7 +967,7 @@ void Type(TQTrialController* c, TQTrialTextView* v, const char* text) {
 }
 
 // BackspaceWithLiveConversionOffKeepsKana, through an actual editor mark.
-void BackspaceLiveOffReading(Loopback& server) {
+void BackspaceLiveOffReading(Loopback& server, bool protect = false) {
   const auto config = mozc::config::ConfigHandler::GetCopiedConfig();
   Check(config.session_keymap() == mozc::config::Config::MACOS && !config.use_live_conversion() &&
         !config.use_auto_conversion() && config.use_zenz_live_correction(),
@@ -994,7 +994,16 @@ void BackspaceLiveOffReading(Loopback& server) {
         NSEqualRanges(field.selectedRange, NSMakeRange(6, 0)),
         "old reading is underlined between untouched text before deletion");
 
+  if (protect) {
+    __weak TQTrialController* weakEntry = entry;
+    __weak TQTrialTextView* weakField = field;
+    server.after_reply = [weakEntry, weakField] {
+      weakEntry.secure = YES;
+      weakField.observing = YES;
+    };
+  }
   const BOOL handled = Send(entry, field, kVK_Delete, @"\x7f");
+  field.observing = NO;
   const int sentDelta = server.sent - sent;
   // No request means last_output still belongs to the last typing key.
   const Output* reply = sentDelta == 1 ? &server.last_output : nullptr;
@@ -1017,6 +1026,17 @@ void BackspaceLiveOffReading(Loopback& server) {
         !reply->has_callback() && !reply->zenz_live_correction_pending() &&
         server.commands == commands && server.probes == probes && server.mode_requests.size() == modes,
         "one ordinary Backspace, not Undo, consumed without a commit or correction request");
+  if (protect) {
+    Observe(@{@"phase":@"protection_after_backspace", @"protected":@(entry.secure),
+              @"text_reads":@(field.textReads), @"selection_reads":@(field.selectionReads),
+              @"mark_writes":@(entry.marks - writes), @"insert_writes":@(entry.inserts - inserts),
+              @"body":field.string, @"mark":Range(field.markedRange), @"caret":Range(field.selectedRange)});
+    Check(entry.secure && field.reads == 0 && entry.marks == writes && entry.inserts == inserts &&
+          [field.string isEqualToString:@"前かいぎしつ後"] && NSEqualRanges(field.markedRange, original) &&
+          NSEqualRanges(field.selectedRange, NSMakeRange(6, 0)),
+          "protection starting after the confirmed Backspace response forbids the Mac write");
+    return;
+  }
   Check([field.string isEqualToString:@"前かいぎし後"] && field.hasMarkedText && field.thin &&
         NSEqualRanges(field.markedRange, shorter) && NSEqualRanges(field.selectedRange, NSMakeRange(5, 0)) &&
         NSEqualRanges(field.lastMarked, original) && entry.marks == writes + 1 &&
@@ -1632,7 +1652,9 @@ int main(int argc, char** argv) {
       config.set_use_history_suggest(true);
       config.set_use_dictionary_suggest(true);
     }
-    const bool backspace_trial = argc == 2 && std::string_view(argv[1]) == "--backspace-live-off-reading";
+    const std::string_view probe = argc == 2 ? argv[1] : "";
+    const bool protect_backspace = probe == "--backspace-protected-after-reply";
+    const bool backspace_trial = probe == "--backspace-live-off-reading" || protect_backspace;
     if (backspace_trial) config.set_use_zenz_live_correction(true);
     mozc::config::ConfigHandler::SetConfig(config);
     auto engine = mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>());
@@ -1640,7 +1662,7 @@ int main(int argc, char** argv) {
     [NSApplication sharedApplication];  // No app activation/window/IME registration.
     Loopback loop(std::move(engine).value());
     if (backspace_trial) {
-      BackspaceLiveOffReading(loop);
+      BackspaceLiveOffReading(loop, protect_backspace);
       return 0;
     }
     if (eisu_trial) {

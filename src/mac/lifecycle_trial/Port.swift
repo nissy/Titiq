@@ -5,7 +5,7 @@ import Foundation
 
 @objc public enum TQTrialWrite: Int { case notOffered, returned, unknown }
 @objc public enum TQTrialDelivery: Int { case notSent, unknown, reply }
-@objc public enum TQTrialKeyIntent: Int { case ordinary, undo, escape, eisu, kana }
+@objc public enum TQTrialKeyIntent: Int { case ordinary, undo, escape, eisu, kana, backspace }
 @objc public enum TQTrialInputMode: Int { case hiragana, direct }
 
 @objcMembers public final class TQTrialObserved: NSObject {

@@ -99,6 +99,11 @@ struct State {
             guard case let .mark(mark, .ordinary, _) = edit.composition else { return .delegateKey }
             return observe(ticket, host, .command(.escape(key, mark)))
         }
+        if key.intent == .backspace {
+            guard case let .mark(mark, .ordinary, nil) = edit.composition else { return .delegateKey }
+            let target = Target.mark(mark, allowsCommit: false)
+            return observe(ticket, host, .command(.targeted(target, .key(key.packet, secure: false))))
+        }
         if case let .committed(proof) = edit.composition {
             self.edit?.composition = .idle
             if key.undo { return observe(ticket, host, .command(.key(key, undo: proof))) }
