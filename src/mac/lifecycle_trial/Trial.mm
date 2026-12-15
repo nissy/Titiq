@@ -929,6 +929,60 @@ void Type(TQTrialController* c, TQTrialTextView* v, const char* text) {
   }
 }
 
+// Final Live OFF row of KanaAndCharacterKindTest.EscapeUnchanged.
+// A successful, consumed empty reply alone is not proof of editor cancellation.
+void EscapePlainReading(Loopback& server) {
+  const auto config = mozc::config::ConfigHandler::GetCopiedConfig();
+  Check(config.session_keymap() == mozc::config::Config::MACOS && !config.use_live_conversion() &&
+        !config.use_auto_conversion() && !config.use_zenz_live_correction(),
+        "the ordinary Mac keymap, Live OFF and correction OFF");
+  TQTrialController* entry = [[TQTrialController alloc] initWithLoopback:&server];
+  TQTrialTextView* field = Field();
+  field.string = @"前後";
+  field.selectedRange = NSMakeRange(1, 0);
+  Focus(entry, field);
+  constexpr char keys[] = "kyouhatamasinn";
+  Type(entry, field, keys);
+  const auto session = server.last_session;
+  const auto mark = field.markedRange;
+  const int sent = server.sent;
+  const int commands = server.commands;
+  const int marks = entry.marks;
+  const int inserts = entry.inserts;
+  Observe(@{@"phase":@"before_escape", @"body":field.string, @"mark":Range(mark),
+            @"underlined":@(field.thin), @"selection":Range(field.selectedRange),
+            @"sent":@(sent), @"inserts":@(inserts)});
+  Check(session && sent == static_cast<int>(sizeof(keys) - 1) && server.results == 0 && inserts == 0 &&
+        field.hasMarkedText && field.thin && [field.string isEqualToString:@"前きょうはたましん後"] &&
+        NSEqualRanges(mark, NSMakeRange(1, 8)),
+        "the typed reading alone is marked between unchanged words");
+
+  const BOOL handled = Send(entry, field, kVK_Escape, @"\x1b");
+  const auto& reply = server.last_output;
+  const bool same = server.last_session == session;
+  const bool escape = server.last_special == KeyEvent::ESCAPE;
+  const bool ok = reply.error_code() == Output::SESSION_SUCCESS;
+  const auto newMark = field.markedRange;
+  const auto newCaret = field.selectedRange;
+  Observe(@{@"phase":@"after_escape", @"body":field.string, @"mark":Range(newMark),
+            @"marked":@(field.hasMarkedText), @"selection":Range(newCaret),
+            @"cancel_range":Range(field.lastMarked), @"handled":@(handled),
+            @"same_session":@(same), @"escape":@(escape), @"received":@(ok),
+            @"consumed":@(reply.consumed()), @"wire_has_result":@(reply.has_result()),
+            @"wire_segments":@(reply.preedit().segment_size()),
+            @"sent":@(server.sent - sent), @"extra_commands":@(server.commands - commands),
+            @"mark_writes":@(entry.marks - marks), @"insert_writes":@(entry.inserts - inserts),
+            @"schedules":@(entry.schedules)});
+  Check(handled && same && escape && ok && reply.consumed() &&
+        !reply.has_result() && reply.preedit().segment_size() == 0 && server.sent == sent + 1 &&
+        server.commands == commands && server.results == 0 && entry.schedules == 0,
+        "one delivered Escape consumes the reading without a result");
+  Check([field.string isEqualToString:@"前後"] && !field.hasMarkedText && newMark.length == 0 &&
+        NSEqualRanges(newCaret, NSMakeRange(1, 0)) && entry.marks == marks + 1 &&
+        NSEqualRanges(field.lastMarked, mark) && entry.inserts == inserts,
+        "cancel only the mark; do not commit, overwrite either neighbor, or leave the caret moved");
+}
+
 enum class Case { kContinue, kSecure, kField, kMoved, kUncertain };
 void InspectSplit(Loopback& server, Case mode, const char* text) {
   TQTrialController* c = [[TQTrialController alloc] initWithLoopback:&server];
@@ -1366,7 +1420,9 @@ int main(int argc, char** argv) {
         InterruptUndoRead(loop, mode);
       }
     } else if (settings_switch) DisableLiveBeforeReturn(loop);
-    else if (basic) BasicLiveInput(loop);
+    else if (argc == 2 && std::string_view(argv[1]) == "--escape-plain-reading") {
+      EscapePlainReading(loop);
+    } else if (basic) BasicLiveInput(loop);
     else if (live) InspectLive(loop,argv[2]);
     else Run(loop);
     return 0;
