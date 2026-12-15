@@ -23,6 +23,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from session_matrix import zenz_socket  # noqa: E402
+from swift_entry_gate import PinMismatch, pin_file  # noqa: E402
 
 SLOT = 8  # Scenarios use 0–7 and the idle check uses 9.
 TIMEOUT = 10
@@ -31,6 +32,13 @@ TIMEOUT = 10
 # is killed before it interrupts the helper, EOF still ends both processes.
 HELPER = """
 import select, subprocess, sys
+if len(sys.argv) == 4:
+  sys.path.insert(0, sys.argv[3])
+  from swift_entry_gate import PinMismatch, pin_file
+  try:
+    pin_file(sys.argv[1], sys.argv[2])
+  except PinMismatch:
+    sys.exit(3)
 with subprocess.Popen([sys.argv[1]], stdin=subprocess.DEVNULL) as child:
   while child.poll() is None:
     if select.select([sys.stdin], [], [], 0.2)[0]:
@@ -76,16 +84,24 @@ def wait_ready(proc, sock, fd):
     raise RuntimeError('scorer did not hold the slot while its parent lived')
 
 
-def check_restart(scorer, sock, fd, *, pending):
+def check_restart(scorer, sock, fd, *, pending, expected_sha=None):
   env = {**os.environ, 'TITIQ_VERIFY_ZENZ_SLOT': str(SLOT)}
   # Only this helper and its scorer inherit the write end of stdout. Killing
   # the helper alone must eventually produce EOF, even though we cannot
   # waitpid its child. Keep the group leader unreaped until cleanup.
-  with subprocess.Popen([sys.executable, '-I', '-c', HELPER, scorer], env=env,
+  command = [sys.executable, '-I', '-c', HELPER, scorer]
+  if expected_sha is not None:
+    command += [expected_sha, str(Path(__file__).resolve().parent)]
+  with subprocess.Popen(command, env=env,
                         start_new_session=True, stdin=subprocess.PIPE,
                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as parent:
     try:
-      wait_ready(parent, sock, fd)
+      try:
+        wait_ready(parent, sock, fd)
+      except RuntimeError:
+        if expected_sha is not None and parent.poll() == 3:
+          raise PinMismatch("verified scorer lifecycle helper refused its executable")
+        raise
       with socket.socket(socket.AF_UNIX) as peer:
         if pending:
           peer.settimeout(TIMEOUT)
@@ -109,6 +125,8 @@ def check_restart(scorer, sock, fd, *, pending):
   if locked(fd) or (not pending and os.path.lexists(sock)):
     raise RuntimeError('scorer left its socket or lock behind')
 
+  if expected_sha is not None:
+    pin_file(scorer, expected_sha)
   with subprocess.Popen([scorer], env=env, stderr=subprocess.DEVNULL) as second:
     try:
       wait_ready(second, sock, fd)
@@ -122,12 +140,14 @@ def check_restart(scorer, sock, fd, *, pending):
     raise RuntimeError('restarted scorer did not release the slot')
 
 
-def check_busy_slot(editor, runtime, fd):
+def check_busy_slot(editor, runtime, fd, expected_editor_sha=None):
   # The runner must propagate a startup failure before any keys are sent.
   scenario = runtime / 'busy.json'
   scenario.write_text(json.dumps([{'name': 'busy', 'requires': ['zenz'], 'steps': []}]))
   fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
   try:
+    if expected_editor_sha is not None:
+      pin_file(editor, expected_editor_sha)
     run = subprocess.run(
         [editor, f'--scenarios={scenario}', f'--zenz_runtime={runtime}',
          f'--out={runtime}/results', '--jobs=1'],
@@ -141,6 +161,8 @@ def check_busy_slot(editor, runtime, fd):
       sys.exit(4)
   if run.returncode == 4:
     sys.exit(4)
+  if expected_editor_sha is not None and run.returncode == 3:
+    raise PinMismatch("Swift Editor refused a pinned artifact in the busy-slot child")
   if run.returncode != 1 or b'FAIL busy' not in run.stdout or b'lock_busy' not in run.stdout:
     raise RuntimeError('a busy slot must fail the run and identify the lock conflict')
 
@@ -149,6 +171,8 @@ def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('--scorer', type=Path, required=True)
   parser.add_argument('--editor', type=Path, required=True)
+  parser.add_argument('--editor-sha256', help='preflight Swift editor pin, checked before its subprocess')
+  parser.add_argument('--scorer-sha256', help='preflight scorer pin for source and private lifecycle copy')
   args = parser.parse_args()
   sock = zenz_socket(SLOT)
   if sock.parent.is_symlink():
@@ -156,7 +180,12 @@ def main():
   with tempfile.TemporaryDirectory() as tmp:
     # The server still opens its socket without a model. Refuse a release
     # build, which ignores the slot and would use the installed IME's socket.
+    if args.scorer_sha256 is not None:
+      pin_file(args.scorer, args.scorer_sha256)
     scorer = Path(shutil.copy(args.scorer, tmp))
+    if args.scorer_sha256 is not None:
+      scorer = scorer.resolve(strict=True)
+      pin_file(scorer, args.scorer_sha256)
     if b'TITIQ_VERIFY_ZENZ_SLOT' not in scorer.read_bytes():
       raise RuntimeError('expected a checker build')
     sock.parent.mkdir(mode=0o700, exist_ok=True)
@@ -170,9 +199,9 @@ def main():
         stale = sock.lstat()
         if stale.st_uid != os.geteuid() or not stat.S_ISSOCK(stale.st_mode):
           raise RuntimeError('unsafe slot socket')
-      check_restart(scorer, sock, fd, pending=False)
-      check_restart(scorer, sock, fd, pending=True)
-      check_busy_slot(args.editor, scorer.parent, fd)
+      check_restart(scorer, sock, fd, pending=False, expected_sha=args.scorer_sha256)
+      check_restart(scorer, sock, fd, pending=True, expected_sha=args.scorer_sha256)
+      check_busy_slot(args.editor, scorer.parent, fd, args.editor_sha256)
     finally:
       os.close(fd)
 
@@ -180,6 +209,9 @@ def main():
 if __name__ == '__main__':
   try:
     main()
+  except PinMismatch:
+    print('HOLD_ENTRY: scorer or Editor executable changed before lifecycle launch', file=sys.stderr)
+    sys.exit(3)
   except (OSError, RuntimeError, subprocess.SubprocessError) as error:
     sys.exit(f'FAIL zenz_scorer_lifecycle: {error}')
   print('PASS zenz_scorer_lifecycle')

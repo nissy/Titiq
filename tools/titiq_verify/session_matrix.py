@@ -42,6 +42,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from session_output import parse, parse_outputs  # noqa: E402
+from swift_entry_gate import PinMismatch, pin_file  # noqa: E402
 
 T = '\t'
 CONFIG_FIELDS = {
@@ -236,7 +237,7 @@ def write_result(case_dir, case, checks=(), reason='', skip=False):
   return result
 
 
-def run(case, binary, out, slot=None, trace=False):
+def run(case, binary, out, slot=None, trace=False, binary_pin=None):
   case_dir = out / case.name
   case_dir.mkdir(parents=True)
   if case.error:
@@ -254,6 +255,8 @@ def run(case, binary, out, slot=None, trace=False):
     env['TITIQ_VERIFY_ZENZ_TRACE'] = str((case_dir / 'zenz_trace.log').resolve())
   profile = Path(tempfile.mkdtemp(prefix='profile-', dir=case_dir))
   try:
+    if binary_pin is not None:
+      pin_file(binary, binary_pin)
     p = subprocess.run([str(binary), '--test', '--dictionary=oss', f'--profile={profile}',
                         f'--input={tsv}'], capture_output=True, timeout=300, env=env)
   finally:
@@ -287,7 +290,7 @@ def socket_identity(path):
   return (info.st_dev, info.st_ino) if stat.S_ISSOCK(info.st_mode) else None
 
 
-def start_scorers(runtime, slots, out):
+def start_scorers(runtime, slots, out, scorer_pin=None):
   """One scorer per slot, kept for the whole run; returns the processes.
 
   Each slot's stderr goes to <out>/scorer-<slot>.log.
@@ -306,6 +309,8 @@ def start_scorers(runtime, slots, out):
     for slot in range(slots):
       env = {**os.environ, 'TITIQ_VERIFY_ZENZ_SLOT': str(slot)}
       with open(out / f'scorer-{slot}.log', 'wb') as log:
+        if scorer_pin is not None:
+          pin_file(scorer, scorer_pin)
         procs.append(subprocess.Popen([str(scorer)], env=env, stdout=subprocess.DEVNULL,
                                       stderr=log))
     # A probe connection would send an empty request. As in LiveEditor, wait
@@ -340,6 +345,8 @@ def stop_scorers(procs):
 def main():
   ap = argparse.ArgumentParser()
   ap.add_argument('--binary')
+  ap.add_argument('--binary-sha256')
+  ap.add_argument('--scorer-sha256')
   ap.add_argument('--scenarios', required=True)
   ap.add_argument('--out')
   ap.add_argument('--only', default='')
@@ -365,7 +372,7 @@ def main():
   needs_zenz = args.zenz_runtime and any(c.needs_zenz and not c.error for c in cases)
   if needs_zenz:
     out.mkdir(parents=True)
-  scorers = start_scorers(args.zenz_runtime, args.jobs, out) if needs_zenz else []
+  scorers = start_scorers(args.zenz_runtime, args.jobs, out, args.scorer_sha256) if needs_zenz else []
   # Each worker holds one slot (and so one scorer) at a time.
   slots = queue.Queue()
   for slot in range(args.jobs):
@@ -374,7 +381,7 @@ def main():
   def run_in_slot(case):
     slot = slots.get()
     try:
-      return run(case, args.binary, out, slot if scorers else None, args.trace)
+      return run(case, args.binary, out, slot if scorers else None, args.trace, args.binary_sha256)
     finally:
       slots.put(slot)
 
@@ -389,4 +396,8 @@ def main():
 
 
 if __name__ == '__main__':
-  main()
+  try:
+    main()
+  except PinMismatch:
+    print('HOLD_ENTRY: a verified Session/scorer executable changed before launch', file=sys.stderr)
+    sys.exit(3)
