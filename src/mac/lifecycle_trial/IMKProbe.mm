@@ -216,8 +216,29 @@ struct OneEvaluation {
   *input.mutable_key() = static_cast<TQKeyPacket*>(packet)->key;
   if (secure) input.mutable_context()->set_input_field_type(mozc::commands::Context::PASSWORD);
   Output out;
+  const bool explicitSuggestion = input.has_request_suggestion();
+  const bool suggestion = input.request_suggestion();
   const bool received = _transport && _transport->Evaluate(std::move(input), out);
-  return ReplyFacts(received, out, _candidateView ? [self snapshot:out] : nil);
+  TQTrialList* snapshot = _candidateView ? [self snapshot:out] : nil;
+  if (_candidateView) {
+    const auto& window = out.candidate_window();
+    NSMutableArray* rows = [NSMutableArray array];
+    for (const auto& item : window.candidate()) {
+      [rows addObject:@{@"id":item.has_id() ? (id)@(item.id()) : NSNull.null,
+                        @"text":String(item.value()) ?: @"(invalid UTF8)"}];
+    }
+    Log(@{@"diag":@"wire", @"ascii":@(static_cast<TQKeyPacket*>(packet)->key.key_code()),
+          @"session":String(std::to_string([(NSNumber*)session unsignedLongLongValue])),
+          @"received":@(received), @"consumed":@(out.consumed()),
+          @"explicit_suggest":@(explicitSuggestion), @"request_suggest":@(suggestion),
+          @"has_window":@(out.has_candidate_window()), @"has_category":@(window.has_category()),
+          @"category":@(window.category()), @"suggestion":@(window.category() == mozc::commands::SUGGESTION),
+          @"focused":@(window.has_focused_index()), @"raw_rows":rows,
+          @"projected":@(snapshot != nil), @"projected_count":@(snapshot.rows.count),
+          @"live":@(out.live_conversion()), @"pending":@(out.zenz_live_correction_pending()),
+          @"result":@(out.has_result())});
+  }
+  return ReplyFacts(received, out, snapshot);
 }
 
 - (TQTrialList*)snapshot:(const Output&)out {
@@ -265,14 +286,19 @@ struct OneEvaluation {
   mozc::renderer::RendererStyleHandler::GetDefaultRendererStyle(&style);
   [_candidateView setCandidateWindow:&window style:style cornerRadius:4];
   const NSSize size = [_candidateView updateLayout];
-  if (!(size.width > 0 && size.height > 0 && size.width <= 4096 && size.height <= 4096)) return NO;
+  const bool layout = size.width > 0 && size.height > 0 && size.width <= 4096 && size.height <= 4096;
+  Log(@{@"diag":@"present", @"ticket":@(ticket), @"layout":@(layout), @"rows":@(list.rows.count)});
+  if (!layout) return NO;
   _candidateView.frameSize = size;
   NSBitmapImageRep* bitmap = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr
       pixelsWide:std::ceil(size.width) pixelsHigh:std::ceil(size.height) bitsPerSample:8
       samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
       bytesPerRow:0 bitsPerPixel:0];
   NSGraphicsContext* graphics = [NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
-  if (!graphics || !bitmap.bitmapData) return NO;
+  if (!graphics || !bitmap.bitmapData) {
+    Log(@{@"diag":@"pixels", @"ticket":@(ticket), @"nonempty":@NO});
+    return NO;
+  }
   auto* pixels = bitmap.bitmapData;
   const NSInteger length = bitmap.bytesPerRow * bitmap.pixelsHigh;
   std::fill(pixels, pixels + length, 0);
@@ -280,7 +306,9 @@ struct OneEvaluation {
   NSGraphicsContext.currentContext = graphics;
   [_candidateView drawRect:_candidateView.bounds];
   [NSGraphicsContext restoreGraphicsState];
-  if (std::none_of(pixels, pixels + length, [](UInt8 byte) { return byte != 0; })) return NO;
+  const bool painted = std::any_of(pixels, pixels + length, [](UInt8 byte) { return byte != 0; });
+  Log(@{@"diag":@"pixels", @"ticket":@(ticket), @"nonempty":@(painted)});
+  if (!painted) return NO;
   _painted = list;
   _drawnTicket = ticket;
   ++_draws;
@@ -372,10 +400,15 @@ struct OneEvaluation {
     mark = nil; content = nil; caret = nil; length = nil;
   }
   const BOOL secure = startedSecure || isSecure();
+  NSNumber* revision = fixture && !secure && basis == fixture.trialRevision ? @(basis) : nil;
+  if (fixture) {
+    Log(@{@"diag":@"observed", @"same_host":@(_currentClient == host), @"protected":@(secure),
+          @"mark":mark ? Range(mark.rangeValue) : @[], @"verified_text":secure || !content ? @"" : content,
+          @"revision":(id)revision ?: NSNull.null, @"probe":query.probe ? Range(query.probe.rangeValue) : @[]});
+  }
   return [[TQTrialObserved alloc] initWithHost:_currentClient secure:secure marked:mark
                                         text:secure ? nil : content caret:secure ? nil : caret
-                                      length:secure ? nil : length
-                                    revision:fixture && !secure && basis == fixture.trialRevision ? @(basis) : nil];
+                                      length:secure ? nil : length revision:revision];
 }
 
 - (TQTrialWrite)trialOffer:(TQTrialEdit*)edit host:(id)host query:(TQTrialQuery*)query
@@ -594,7 +627,15 @@ void SwitchControllers(OneEvaluation& transport, bool sameClient) {
         @"session":String(std::to_string(next.session)), @"handled":@(fresh)});
   [second deactivateServer:b];
 }
-void CandidateAcrossControllers(OneEvaluation& transport) {
+void CandidateAcrossControllers(OneEvaluation& transport, bool sessionSource) {
+  const unsigned short kyou[] = {kVK_ANSI_K, kVK_ANSI_Y, kVK_ANSI_O, kVK_ANSI_U};
+  const unsigned short arigatou[] = {kVK_ANSI_A, kVK_ANSI_R, kVK_ANSI_I, kVK_ANSI_G,
+                                    kVK_ANSI_A, kVK_ANSI_T, kVK_ANSI_O, kVK_ANSI_U};
+  NSString* input = sessionSource ? @"arigatou" : @"kyou";
+  NSString* reading = sessionSource ? @"ありがとう" : @"きょう";
+  const auto* codes = sessionSource ? arigatou : kyou;
+  const NSRange readingRange = NSMakeRange(1, reading.length);
+  NSString* before = [NSString stringWithFormat:@"前%@後", reading];
   TQProbeText* a = [TQProbeText new];
   TQProbeText* b = [TQProbeText new];
   [a seedAroundCaret];
@@ -604,40 +645,55 @@ void CandidateAcrossControllers(OneEvaluation& transport) {
   TQSDKInputProbe* second = Entry(transport, b, shared, false);
   [first prepareCandidateView];
   [second prepareCandidateView];
-  auto show = [&](TQSDKInputProbe* port, TQProbeText* host) {
+  struct DisplayClick { Tap tap; TQTrialRow* row; };
+  auto show = [&](TQSDKInputProbe* port, TQProbeText* host) -> DisplayClick {
     const auto start = transport.requests.size();
-    Check(Key(port, host, kVK_ANSI_K, @"k") && Key(port, host, kVK_ANSI_Y, @"y") &&
-          Key(port, host, kVK_ANSI_O, @"o") && Key(port, host, kVK_ANSI_U, @"u") &&
-          transport.requests.size() == start + 4, "four actual keys feed the OSS Session");
+    for (NSUInteger i = 0; i < input.length; ++i) {
+      NSString* stroke = [input substringWithRange:NSMakeRange(i, 1)];
+      Check(Key(port, host, codes[i], stroke), "real physical key accepted by the SDK entry");
+    }
+    Check(transport.requests.size() == start + input.length, "each physical key reaches the OSS Session once");
     NSMutableArray* words = [NSMutableArray array];
     int row = -1;
     for (NSUInteger i = 0; i < port.painted.rows.count; ++i) {
       TQTrialRow* candidate = port.painted.rows[i];
       [words addObject:candidate.text];
-      if ([candidate.text isEqualToString:@"今日"] && row < 0) row = static_cast<int>(i);
+      if (row < 0 && (sessionSource ? i == 1 : [candidate.text isEqualToString:@"今日"])) {
+        row = static_cast<int>(i);
+      }
     }
-    Log(@{@"phase":@"actual_list", @"shown":@(port.drawnTicket > 0), @"rows":words, @"draws":@(port.draws),
-          @"body":host.body, @"mark":Range(host.markedRange), @"typed":@(transport.requests.size()-start)});
+    Log(@{@"phase":@"actual_list", @"fixture":input, @"shown":@(port.drawnTicket > 0), @"rows":words,
+          @"draws":@(port.draws), @"body":host.body, @"mark":Range(host.markedRange),
+          @"index":@(row), @"typed":@(transport.requests.size()-start)});
     Check(port.painted.suggestion && !port.painted.focused && row >= 0 &&
-          [host.body isEqualToString:@"前きょう後"] && NSEqualRanges(host.markedRange, NSMakeRange(1, 3)),
-          "real passive window contains today's candidate for the marked reading");
+          [host.body isEqualToString:before] && NSEqualRanges(host.markedRange, readingRange),
+          "real passive window contains the predetermined row for its marked reading");
     const auto tapped = [port captureClick:row];
-    Check(tapped && tapped->ticket == port.drawnTicket &&
-          tapped->candidate == port.painted.rows[row].id, "candidate view actually emits the displayed row");
-    return *tapped;
+    TQTrialRow* shown = port.painted.rows[row];
+    Check(tapped && tapped->ticket == port.drawnTicket && tapped->candidate == shown.id,
+          "candidate view actually emits the displayed row");
+    return {*tapped, shown};
   };
 
-  const Tap old = show(first, a);
+  const DisplayClick aClick = show(first, a);
+  const Tap old = aClick.tap;
   const auto a_session = transport.requests.back().session;
   [second activateServer:b];
   [first deactivateServer:a];
-  const Tap fresh = show(second, b);
+  const DisplayClick bClick = show(second, b);
+  const Tap fresh = bClick.tap;
+  NSString* chosen = [bClick.row.text copy];
+  Check(chosen.length && [chosen isEqualToString:aClick.row.text] &&
+        (!sessionSource || ![chosen isEqualToString:second.painted.rows[0].text]),
+        "same actual row text in both outputs; original Session row is distinct from first");
+  NSString* after = [NSString stringWithFormat:@"前%@後", chosen];
+  const NSRange cursor = NSMakeRange(1 + chosen.length, 0);
   const auto b_session = transport.requests.back().session;
   const auto drawn = second.draws;
   [second redraw:b];
   Log(@{@"phase":@"redraw", @"old_ticket":@(old.ticket), @"current_ticket":@(fresh.ticket),
         @"redrawn_ticket":@(second.drawnTicket), @"old_row":@(old.candidate), @"current_row":@(fresh.candidate),
-        @"draws":@(second.draws-drawn), @"a_session":String(std::to_string(a_session)),
+        @"chosen":chosen, @"draws":@(second.draws-drawn), @"a_session":String(std::to_string(a_session)),
         @"b_session":String(std::to_string(b_session))});
   Check(a_session && b_session && a_session != b_session && old.candidate == fresh.candidate &&
         old.ticket != fresh.ticket && second.drawnTicket == fresh.ticket && second.draws == drawn+1,
@@ -656,7 +712,7 @@ void CandidateAcrossControllers(OneEvaluation& transport) {
         @"a_writes":@(first.appKitAttempts-writesA), @"b_writes":@(second.appKitAttempts-writesB),
         @"draws":@(second.draws-paints), @"hides":@(second.dismissals-hides),
         @"reads":@(b.probes-reads), @"sends":@(transport.requests.size()-sent)});
-  Check([a.body isEqualToString:@"前きょう後"] && [b.body isEqualToString:@"前きょう後"] &&
+  Check([a.body isEqualToString:before] && [b.body isEqualToString:before] &&
         NSEqualRanges(aMark, a.markedRange) && NSEqualRanges(bMark, b.markedRange) &&
         NSEqualRanges(aCaret, a.selectedRange) && NSEqualRanges(bCaret, b.selectedRange) &&
         first.appKitAttempts == writesA && second.appKitAttempts == writesB &&
@@ -676,10 +732,10 @@ void CandidateAcrossControllers(OneEvaluation& transport) {
         @"row":@(command.id()), @"wire_ticket":@(command.has_mac_input_session_id())});
   Check(transport.requests.size() == sent+1 && !last.key && last.session == b_session &&
         command.type() == SessionCommand::SUBMIT_CANDIDATE && command.id() == fresh.candidate &&
-        command.text() == "今日" && !command.has_mac_input_session_id() && reply.consumed() &&
-        reply.result().value() == "今日" && b.insertAttempts == 1 && b.markedRange.length == 0 &&
+        command.text() == chosen.UTF8String && !command.has_mac_input_session_id() && reply.consumed() &&
+        reply.result().value() == chosen.UTF8String && b.insertAttempts == 1 && b.markedRange.length == 0 &&
         first.appKitAttempts == writesA && second.appKitAttempts == writesB+1 &&
-        [b.body isEqualToString:@"前今日後"] && NSEqualRanges(b.selectedRange, NSMakeRange(3, 0)) &&
+        [b.body isEqualToString:after] && NSEqualRanges(b.selectedRange, cursor) &&
         second.dismissals == hides+1, "one current real Session submission with one confirmed insertion");
   [second deliverTap:fresh to:b];
   Log(@{@"phase":@"repeat", @"sends":@(transport.requests.size()-sent),
@@ -702,9 +758,15 @@ int main(int argc, char** argv) {
     absl::SetFlag(&FLAGS_create_session_min_interval, 0);
     auto config = mozc::config::ConfigHandler::GetCopiedConfig();
     config.set_session_keymap(mozc::config::Config::MACOS);
-    config.set_incognito_mode(true);
+    const std::string_view mode = argc == 2 ? argv[1] : "";
+    const bool sessionSource = mode == "--candidate-session-source";
+    config.set_incognito_mode(!sessionSource);
     config.set_use_dictionary_suggest(true);
-    config.set_use_history_suggest(false);
+    config.set_use_history_suggest(sessionSource);
+    if (sessionSource) {
+      config.set_use_realtime_conversion(false);
+      config.set_show_candidate_window_on_initial_conversion(true);
+    }
     config.set_use_live_conversion(false);
     config.set_use_zenz_live_correction(false);
     mozc::config::ConfigHandler::SetConfig(config);
@@ -712,8 +774,11 @@ int main(int argc, char** argv) {
     Check(engine.ok(), "OSS engine");
     [NSApplication sharedApplication];
     OneEvaluation transport(std::move(engine).value());
-    if (argc == 2 && std::string_view(argv[1]) == "--candidate-ownership") {
-      CandidateAcrossControllers(transport);
+    if (mode == "--candidate-ownership" || sessionSource) {
+      Log(@{@"diag":@"config", @"session_source":@(sessionSource), @"incognito":@(config.incognito_mode()),
+            @"dictionary_suggest":@(config.use_dictionary_suggest()), @"history_suggest":@(config.use_history_suggest()),
+            @"realtime":@(config.use_realtime_conversion()), @"live":@(config.use_live_conversion())});
+      CandidateAcrossControllers(transport, sessionSource);
       return 0;
     }
     Commit(transport, false);
