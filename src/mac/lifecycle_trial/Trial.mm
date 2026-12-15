@@ -451,6 +451,23 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
 }
 @end
 
+// Like LiveEditor's QAView, do not send passed-through keys to the installed IME.
+@interface TQDirectTrialView : TQTrialTextView
+- (void)receiveDelegatedKey:(NSEvent*)event;
+@property(nonatomic, readonly) int editorKeys;
+@end
+
+@implementation TQDirectTrialView {
+  int _editorKeys;
+}
+- (NSTextInputContext*)inputContext { return nil; }
+- (int)editorKeys { return _editorKeys; }
+- (void)receiveDelegatedKey:(NSEvent*)event {
+  ++_editorKeys;
+  [super keyDown:event];
+}
+@end
+
 namespace {
 TQTrialTextView* Field() {
   return [[TQTrialTextView alloc] initWithFrame:NSMakeRect(0, 0, 220, 80)];
@@ -1111,6 +1128,75 @@ void InspectSplit(Loopback& server, Case mode, const char* text) {
   }
 }
 
+// Original LiveEditor eisu_passes_to_the_editor, via the new Swift boundary.
+void EisuPassesToEditor(Loopback& server) {
+  const auto config = mozc::config::ConfigHandler::GetCopiedConfig();
+  Check(config.use_live_conversion() && config.use_dictionary_suggest() &&
+        config.use_history_suggest() && config.session_keymap() == mozc::config::Config::MACOS,
+        "Live ON Mac input setup with suggestions enabled");
+  TQTrialController* entry = [[TQTrialController alloc] initWithLoopback:&server];
+  TQDirectTrialView* field = [[TQDirectTrialView alloc] initWithFrame:NSMakeRect(0, 0, 220, 80)];
+  Focus(entry, field);
+  Check(Send(entry, field, kVK_ANSI_A, @"a") && field.hasMarkedText,
+        "establish a real hiragana preedit");
+  const BOOL first_return = Send(entry, field, kVK_Return, @"\r");
+  Check(first_return && [field.string isEqualToString:@"あ"] &&
+        !field.hasMarkedText && entry.inserts == 1 && server.sent == 2 && server.results == 1,
+        "establish the old scenario's committed kana and no active mark");
+
+  const auto mode = [&](NSString* name, BOOL handled) {
+    Observe(@{@"phase":name, @"handled":@(handled), @"text":field.string,
+              @"mark":Range(field.markedRange), @"ime_inserts":@(entry.inserts),
+              @"non_on_keys_total":@(server.sent), @"session_commands_total":@(server.commands),
+              @"on_keys_total":@(server.opens)});
+  };
+  mode(@"before_eisu", first_return);
+  const BOOL eisu = Send(entry, field, kVK_JIS_Eisu, @" ");
+  mode(@"eisu", eisu);
+  Check(eisu && [field.string isEqualToString:@"あ"] && !field.hasMarkedText &&
+        entry.inserts == 1, "physical Eisu is handled without altering the committed kana");
+  const auto direct_key = [&](unsigned short code, NSString* chars) {
+    NSEvent* event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:0 timestamp:0 windowNumber:0 context:nil characters:chars
+        charactersIgnoringModifiers:chars isARepeat:NO keyCode:code];
+    const BOOL handled = [entry handleEvent:event client:field];
+    if (!handled) [field receiveDelegatedKey:event];
+    return handled;
+  };
+  const int sent = server.sent;
+  const int commands = server.commands;
+  const int marks = entry.marks;
+  const BOOL handled_a = direct_key(kVK_ANSI_A, @"a");
+  const BOOL handled_b = direct_key(kVK_ANSI_B, @"b");
+  Observe(@{@"phase":@"plain_letters", @"text":field.string, @"marked":@(field.hasMarkedText),
+            @"selection":Range(field.selectedRange), @"a_handled":@(handled_a), @"b_handled":@(handled_b),
+            @"editor_keys":@(field.editorKeys), @"sent":@(server.sent - sent),
+            @"commands":@(server.commands - commands), @"mark_writes":@(entry.marks - marks),
+            @"ime_inserts":@(entry.inserts)});
+  Check(!handled_a && !handled_b && field.editorKeys == 2 && server.sent == sent &&
+        server.commands == commands && entry.marks == marks && entry.inserts == 1 &&
+        [field.string isEqualToString:@"あab"] && !field.hasMarkedText,
+        "both plain letters are typed by the real editor without reaching Mozc");
+
+  const BOOL kana = Send(entry, field, kVK_JIS_Kana, @" ");
+  mode(@"kana", kana);
+  Check(kana && [field.string isEqualToString:@"あab"] && !field.hasMarkedText &&
+        entry.inserts == 1, "physical Kana enables Japanese without writing");
+  const int after_kana = server.sent;
+  const BOOL next_a = Send(entry, field, kVK_ANSI_A, @"a");
+  Observe(@{@"phase":@"back_to_kana", @"text":field.string, @"mark":Range(field.markedRange),
+            @"selection":Range(field.selectedRange), @"handled":@(next_a),
+            @"sent":@(server.sent - after_kana), @"ime_inserts":@(entry.inserts),
+            @"underlined":@(field.thin), @"editor_keys":@(field.editorKeys)});
+  Check(next_a && server.sent == after_kana + 1 && server.last_code == 'a' &&
+        server.last_special == KeyEvent::NO_SPECIALKEY &&
+        server.last_output.consumed() && !server.last_output.has_result() &&
+        [field.string isEqualToString:@"あabあ"] && field.hasMarkedText && field.thin &&
+        NSEqualRanges(field.markedRange, NSMakeRange(3, 1)) &&
+        entry.inserts == 1 && field.editorKeys == 2,
+        "next a is consumed by the current IME and marks only one kana");
+}
+
 // This checks the declaration and the Session's reported disposition,
 // not persistence on disk. The original store and reload tests still apply.
 id Declaration(const Context& context) {
@@ -1431,11 +1517,22 @@ int main(int argc, char** argv) {
       config.set_learn_typing_corrections(true);
       absl::SetFlag(&FLAGS_use_history_rewriter, true);
     }
+    const bool eisu_trial = argc == 2 && std::string_view(argv[1]) == "--eisu-passes-to-editor";
+    if (eisu_trial) {
+      config.set_incognito_mode(false);
+      config.set_use_live_conversion(true);
+      config.set_use_history_suggest(true);
+      config.set_use_dictionary_suggest(true);
+    }
     mozc::config::ConfigHandler::SetConfig(config);
     auto engine = mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>());
     Check(engine.ok(), "test-only Mozc engine created");
     [NSApplication sharedApplication];  // No app activation/window/IME registration.
     Loopback loop(std::move(engine).value());
+    if (eisu_trial) {
+      EisuPassesToEditor(loop);
+      return 0;
+    }
     if (correction || live_correction) {
       CheckCorrection(loop, live_correction, Wake::kCurrent);
       CheckCorrection(loop, live_correction, Wake::kSecure);
