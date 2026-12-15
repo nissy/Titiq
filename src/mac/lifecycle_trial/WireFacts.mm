@@ -65,6 +65,10 @@ TQTrialReply* ReplyFacts(bool ok, const Output& out, TQTrialList* list, TQTrialD
             offset:deletion.has_offset() ? @(deletion.offset()) : nil
             length:deletion.has_length() ? @(deletion.length()) : nil
         textResult:out.has_result() && out.result().type() == mozc::commands::Result::STRING];
+  const bool nonEditor = !out.unknown_fields().empty() || out.has_config() || out.has_key() ||
+      out.has_engine_reload_response() || out.has_config_update_result() ||
+      out.has_dictionary_cost_lookup_result() || out.has_command_sequence_resume_generation() ||
+      out.replay_key_after_commit();
   return [[TQTrialReply alloc] initReceived:ok && valid consumed:out.consumed()
                                hasConsumption:out.has_consumed()
                                     effects:other result:result offset:out.result().cursor_offset()
@@ -76,7 +80,7 @@ TQTrialReply* ReplyFacts(bool ok, const Output& out, TQTrialList* list, TQTrialD
                                   activation:out.status().has_activated() ? @(out.status().activated()) : nil
                                      hiragana:out.status().has_mode() &&
                                               out.status().mode() == mozc::commands::HIRAGANA
-                                       window:out.has_candidate_window()
+                                       window:out.has_candidate_window() nonEditor:nonEditor
                                     delivery:delivery];
 }
 KeyEvent TrialModeKey(TQTrialInputMode mode) {
@@ -106,7 +110,9 @@ TQKeyPacket* TrialKey(KeyCodeMap* map, NSEvent* event, TQTrialKeyIntent& intent)
                       packet->key.special_key() == KeyEvent::ESCAPE;
   const bool deletion = event.keyCode == kVK_Delete && modifiers == 0 &&
                         packet->key.special_key() == KeyEvent::BACKSPACE;
-  if (!(escape || undo || deletion || packet->key.special_key() == KeyEvent::ENTER ||
+  const bool candidate_down = event.keyCode == kVK_DownArrow && modifiers == 0 &&
+                              packet->key.special_key() == KeyEvent::DOWN;
+  if (!(escape || undo || deletion || candidate_down || packet->key.special_key() == KeyEvent::ENTER ||
         packet->key.special_key() == KeyEvent::SPACE ||
         (packet->key.special_key() == KeyEvent::DOWN &&
          (event.modifierFlags & NSEventModifierFlagControl)) ||
@@ -117,6 +123,7 @@ TQKeyPacket* TrialKey(KeyCodeMap* map, NSEvent* event, TQTrialKeyIntent& intent)
   if (undo) intent = TQTrialKeyIntentUndo;
   else if (escape) intent = TQTrialKeyIntentEscape;
   else if (deletion) intent = TQTrialKeyIntentBackspace;
+  else if (candidate_down) intent = TQTrialKeyIntentCandidateDown;
   else intent = TQTrialKeyIntentOrdinary;
   packet->key.set_mode(mozc::commands::HIRAGANA);
   return packet;

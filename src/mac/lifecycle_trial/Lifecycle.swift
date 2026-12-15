@@ -94,6 +94,7 @@ struct State {
     }
 
     private mutating func beginEdit(_ key: Stroke, _ host: AnyObject, _ edit: EditSession) -> Action {
+        if key.intent == .candidateDown { return navigateCandidates(key, host) }
         let ticket = nextTicket()
         if key.intent == .escape || key.intent == .backspace {
             guard case let .mark(mark, .ordinary, correction) = edit.composition,
@@ -187,7 +188,7 @@ struct State {
 
     private mutating func apply(_ plan: Plan, _ reply: TQTrialReply, _ field: AnyObject) -> Action {
         guard reply.received else { return stop() }
-        if case .shorten = plan.target, !reply.hasConsumption || !reply.consumed { return stop() }
+        if plan.target.requiresConsumedReply, !reply.hasConsumption || !reply.consumed { return stop() }
         if !reply.consumed {
             work = .ready
             if case .candidate = plan.target {

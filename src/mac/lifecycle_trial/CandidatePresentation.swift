@@ -30,19 +30,22 @@ import Foundation
 }
 
 extension TQTrialList {
-    func action(segments: Int) -> TQTrialCandidateAction? {
-        guard !rows.isEmpty else { return nil }
-        switch (category, focused) {
-        case (.suggestion, false): return .submit
-        case (.conversion, true) where segments == 1: return .select
-        default: return nil
+    var isFocusedConversion: Bool { category == .conversion && focused && !rows.isEmpty }
+
+    func listing(segments: Int) -> CandidateListing? {
+        if category == .suggestion && !focused && !rows.isEmpty {
+            return CandidateListing(view: self, action: .submit)
         }
+        guard isFocusedConversion, segments > 0 else { return nil }
+        // A focused row identifies only one segment. Rendering the complete
+        // list does not authorize selecting a row into a multi-segment edit.
+        return CandidateListing(view: self, action: segments == 1 ? .select : nil)
     }
 }
 
 struct CandidateListing {
     let view: TQTrialList
-    let action: TQTrialCandidateAction
+    let action: TQTrialCandidateAction?
 }
 
 struct PresentedList {
@@ -98,10 +101,17 @@ extension State {
         return observe(nextTicket(), host, .presentation(.redraw(shown)))
     }
 
+    mutating func navigateCandidates(_ key: Stroke, _ host: AnyObject) -> Action {
+        guard let shown = edit?.shown, shown.list.isFocusedConversion else { return .delegateKey }
+        let request = Request.key(key.packet, secure: false)
+        let target = Target.navigate(shown.proof)
+        return observe(nextTicket(), host, .command(.targeted(target, request)))
+    }
+
     mutating func click(_ ticket: Ticket, _ owner: TQTrialOwner, _ host: AnyObject, _ id: Int32) -> Action {
         guard case .ready = work, owns(owner, host), let shown = edit?.shown,
-              shown.ticket == ticket, let row = shown.row(id) else { return .consumeKey }
-        let action = shown.listing.action
+              shown.ticket == ticket, let action = shown.listing.action,
+              let row = shown.row(id) else { return .consumeKey }
         let target = Target.candidate(shown.proof, action, row.text)
         return observe(nextTicket(), host, .command(.targeted(target, .candidate(action, row))))
     }

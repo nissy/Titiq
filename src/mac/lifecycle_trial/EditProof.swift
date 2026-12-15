@@ -144,7 +144,7 @@ struct CaretMarkProof {
 enum Target {
     case mode(ModeProof)
     case cancel(CaretMarkProof), shorten(CaretMarkProof)
-    case verified(MarkProof)
+    case verified(MarkProof), navigate(MarkProof)
     case candidate(MarkProof, TQTrialCandidateAction, String)
     case caret(NSRange), mark(Mark), protectedFresh, prefix(Remainder), undo(VerifiedUndo)
 
@@ -155,7 +155,7 @@ enum Target {
         case let .mark(mark): return mark.reflected(fact)
         case let .cancel(proof), let .shorten(proof): return proof.matches(fact)
         case let .mode(proof): return proof.matches(fact)
-        case let .verified(proof), let .candidate(proof, _, _): return proof.matches(fact)
+        case let .verified(proof), let .navigate(proof), let .candidate(proof, _, _): return proof.matches(fact)
         case let .prefix(rest): return rest.insertion.matches(fact)
         case let .undo(proof): return proof.matches(fact)
         case .protectedFresh: return fact.secure && fact.marked?.rangeValue.length == 0
@@ -180,7 +180,18 @@ enum Target {
         }
     }
 
+    var requiresConsumedReply: Bool {
+        switch self {
+        case .shorten, .navigate: return true
+        default: return false
+        }
+    }
+
     func acceptsPreedit(_ actual: String, _ reply: TQTrialReply) -> Bool {
+        if case .navigate = self {
+            return reply.hasRegularPayload && !reply.live && !reply.hasNonEditorPayload &&
+                reply.list?.isFocusedConversion == true
+        }
         if case .shorten = self { return reply.hasRegularPayload && !reply.live }
         guard case let .candidate(_, action, expected) = self else { return true }
         return action == .select && reply.hasRegularPayload && !reply.live && !reply.hasCandidateWindow &&
@@ -192,7 +203,7 @@ enum Target {
         case let .caret(range): return range
         case let .mark(mark): return mark.range
         case let .cancel(proof), let .shorten(proof): return proof.mark.range
-        case let .verified(proof), let .candidate(proof, _, _): return proof.mark.range
+        case let .verified(proof), let .navigate(proof), let .candidate(proof, _, _): return proof.mark.range
         case let .prefix(rest): return rest.insertion.caret
         case .protectedFresh, .undo, .mode: return nil
         }
@@ -350,8 +361,8 @@ extension TQTrialReply {
     func preeditAction(_ source: Composition?) -> Followup? {
         guard onlyContent, correctionPending == (correction != nil) else { return nil }
         let origin = markOrigin(source)
-        if correction == nil, !live, let list, let action = list.action(segments: preedit?.count ?? 0) {
-            return .listing(origin, CandidateListing(view: list, action: action))
+        if correction == nil, !live, let listing = list?.listing(segments: preedit?.count ?? 0) {
+            return .listing(origin, listing)
         }
         return .mark(origin, correction)
     }

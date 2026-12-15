@@ -5,7 +5,9 @@ import Foundation
 
 @objc public enum TQTrialWrite: Int { case notOffered, returned, unknown }
 @objc public enum TQTrialDelivery: Int { case notSent, unknown, reply }
-@objc public enum TQTrialKeyIntent: Int { case ordinary, undo, escape, eisu, kana, backspace }
+@objc public enum TQTrialKeyIntent: Int {
+    case ordinary, undo, escape, eisu, kana, backspace, candidateDown
+}
 @objc public enum TQTrialInputMode: Int { case hiragana, direct }
 
 @objcMembers public final class TQTrialObserved: NSObject {
@@ -75,6 +77,7 @@ import Foundation
     public let consumed: Bool
     public let hasConsumption: Bool
     public let hasOtherEffects: Bool
+    public let hasNonEditorPayload: Bool
     public let result: String?
     public let resultCursorOffset: Int
     public let preedit: [TQTrialSegment]?
@@ -90,12 +93,12 @@ import Foundation
     public let hiragana: Bool
     @objc(initReceived:consumed:hasConsumption:effects:result:offset:segments:caret:live:
           undo:correction:pending:list:empty:
-          activation:hiragana:window:delivery:)
+          activation:hiragana:window:nonEditor:delivery:)
     public init(received: Bool, consumed: Bool, hasConsumption: Bool, hasOtherEffects: Bool, result: String?,
                 resultCursorOffset: Int, preedit: [TQTrialSegment]?, preeditCaretUTF16: Int,
                 live: Bool, undo: TQTrialUndoFacts, correction: TQTrialCorrection?,
                 pending: Bool, list: TQTrialList?, empty: Bool, activation: NSNumber?,
-                hiragana: Bool, hasCandidateWindow: Bool, delivery: TQTrialDelivery) {
+                hiragana: Bool, hasCandidateWindow: Bool, hasNonEditorPayload: Bool, delivery: TQTrialDelivery) {
         self.delivery = received ? .reply : (delivery == .notSent ? .notSent : .unknown)
         self.activation = activation
         self.hiragana = hiragana
@@ -108,6 +111,7 @@ import Foundation
         self.hasConsumption = hasConsumption
         self.consumed = consumed
         self.hasOtherEffects = hasOtherEffects
+        self.hasNonEditorPayload = hasNonEditorPayload
         self.result = result
         self.resultCursorOffset = resultCursorOffset
         self.preedit = preedit

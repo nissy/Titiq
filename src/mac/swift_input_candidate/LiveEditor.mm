@@ -340,7 +340,21 @@ int Run(NSDictionary* scenario, NSString* captureDir) {
   config.set_use_history_suggest(suggest);
   config.set_use_dictionary_suggest(suggest);
   config.set_use_realtime_conversion(suggest);
+  // The legacy LiveEditor supplies this raw proto directly to Session, while
+  // isolated SessionHandler reads a normalized copy from ConfigHandler.
+  // Carry the effective legacy accessor value across that boundary without
+  // changing the product default or the original fixture.
+  const bool hasLegacyInitialWindow = config.has_show_candidate_window_on_initial_conversion();
+  const bool legacyInitialWindow = config.show_candidate_window_on_initial_conversion();
+  config.set_show_candidate_window_on_initial_conversion(legacyInitialWindow);
   mozc::config::ConfigHandler::SetConfig(config);
+  const auto effective = mozc::config::ConfigHandler::GetCopiedConfig();
+  Log(@{@"phase":@"isolated_config", @"accessor":@"show_candidate_window_on_initial_conversion",
+        @"legacy_presence":@(hasLegacyInitialWindow), @"legacy_value":@(legacyInitialWindow),
+        @"normalized_presence":@(effective.has_show_candidate_window_on_initial_conversion()),
+        @"normalized_value":@(effective.show_candidate_window_on_initial_conversion())});
+  if (!effective.has_show_candidate_window_on_initial_conversion() ||
+      effective.show_candidate_window_on_initial_conversion() != legacyInitialWindow) return 2;
   auto engine = mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>());
   if (!engine.ok()) return 2;
 
