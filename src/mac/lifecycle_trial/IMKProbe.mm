@@ -54,6 +54,58 @@ void Log(NSDictionary* row) {
 
 NSArray* Range(NSRange range) { return @[@(range.location), @(range.length)]; }
 
+// Translation/ingress only: neither event is posted to the OS or sent to Session.
+int CandidateDownAppKitFlags() {
+  constexpr auto incidental = NSEventModifierFlagCapsLock |
+      NSEventModifierFlagNumericPad | NSEventModifierFlagFunction;
+  constexpr auto directionalChord = incidental | NSEventModifierFlagShift;
+  NSString* arrow = [NSString stringWithFormat:@"%C",
+      static_cast<unichar>(NSDownArrowFunctionKey)];
+  bool ready = true;
+  bool compatible = true;
+  for (bool shift : {false, true}) {
+    const auto requested = shift ? directionalChord : incidental;
+    NSEvent* event = [NSEvent keyEventWithType:NSEventTypeKeyDown
+        location:NSZeroPoint modifierFlags:requested timestamp:0 windowNumber:0 context:nil
+        characters:arrow charactersIgnoringModifiers:arrow isARepeat:NO keyCode:kVK_DownArrow];
+    const auto actual = event.modifierFlags;
+    const bool sameEvent = event && event.type == NSEventTypeKeyDown &&
+        event.keyCode == kVK_DownArrow &&
+        (actual & NSEventModifierFlagDeviceIndependentFlagsMask) == requested;
+    auto exactModifiers = [shift](const KeyEvent& key) {
+      return (!key.has_modifiers() || !key.modifiers()) &&
+          (shift ? key.modifier_keys_size() == 1 && key.modifier_keys(0) == KeyEvent::SHIFT
+                 : key.modifier_keys_size() == 0);
+    };
+    KeyEvent old;
+    KeyCodeMap* oldMap = [[KeyCodeMap alloc] init];
+    const bool oldMapped = sameEvent &&
+        [oldMap getMozcKeyCodeFromKeyEvent:event toMozcKeyEvent:&old];
+    const bool legacy = oldMapped && old.has_special_key() &&
+        old.special_key() == KeyEvent::DOWN && exactModifiers(old);
+    TQTrialKeyIntent intent = TQTrialKeyIntentOrdinary;
+    KeyCodeMap* trialMap = [[KeyCodeMap alloc] init];
+    TQKeyPacket* packet = legacy ? TrialKey(trialMap, event, intent) : nil;
+    const bool candidate = packet && intent == TQTrialKeyIntentCandidateDown;
+    const bool packetSame = packet && packet->key.has_special_key() &&
+        packet->key.special_key() == KeyEvent::DOWN && exactModifiers(packet->key);
+    const bool routeOk = shift ? !candidate && (!packet || packetSame) : candidate && packetSame;
+    ready = ready && legacy;
+    compatible = compatible && routeOk;
+    Log(@{@"phase": shift ? @"shift_contrast" : @"incidental_only",
+          @"requested": @(requested), @"observed": @(actual), @"same_event": @(sameEvent),
+          @"old_mapped": @(oldMapped), @"legacy_exact": @(legacy), @"old_down": @(old.has_special_key() && old.special_key() == KeyEvent::DOWN),
+          @"old_mod_count": @(old.modifier_keys_size()),
+          @"old_shift": @(old.modifier_keys_size() == 1 && old.modifier_keys(0) == KeyEvent::SHIFT),
+          @"packet_exists": @(packet != nil), @"packet_exact": @(packetSame),
+          @"candidate_navigation": @(candidate), @"route_ok": @(routeOk)});
+  }
+  Log(@{@"phase": @"done", @"preconditions": @(ready), @"compatible": @(compatible),
+        @"os_posted": @NO, @"session_called": @NO});
+  return ready ? (compatible ? 0 : 1) : 2;
+}
+
+
 class CandidateNotice final : public mozc::client::SendCommandInterface {
  public:
   std::function<void(const SessionCommand&)> dispatch;
@@ -1169,6 +1221,9 @@ void CandidateSelectConversion(OneEvaluation& transport, bool protect) {
 
 int main(int argc, char** argv) {
   @autoreleasepool {
+    if (argc == 2 && std::string_view(argv[1]) == "--candidate-down-appkit-flags") {
+      return CandidateDownAppKitFlags();
+    }
     const char* profile = std::getenv("TITIQ_TRIAL_PROFILE");
     Check(profile && std::string(profile).starts_with("/private/tmp/titiq-swift-entry-trial."),
           "requires a disposable profile");
