@@ -12,7 +12,18 @@ std::unique_ptr<AdmittedPeer> AdmittedPeer::Admit(
     uint32_t expected_protocol, uint32_t expected_user, uint32_t expected_audit_session) {
   const auto& endpoint = handshake.endpoint;
   const auto& generation = handshake.generation;
-  if (!channel || !endpoint.signature_verified || endpoint.endpoint == 0 ||
+  if (origin == Origin::kLocalHarness) {
+#if defined(__APPLE__) && defined(TITIQ_VERIFY_INSTANCE)
+    // A process observed by this dedicated local fixture is not a
+    // distribution-signed production peer.
+    if (endpoint.signature_verified) return nullptr;
+#else
+    return nullptr;
+#endif
+  } else if (!endpoint.signature_verified) {
+    return nullptr;
+  }
+  if (!channel || endpoint.endpoint == 0 ||
       endpoint.process_version == 0 || endpoint.user != expected_user ||
       endpoint.audit_session != expected_audit_session || expected_audit_session == 0 ||
       generation.protocol != expected_protocol || generation.generation == 0 ||

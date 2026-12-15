@@ -1,0 +1,490 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+#include "mac/lifecycle_trial/UnixSessionWire.h"
+
+#include <dirent.h>
+
+#include "absl/flags/declare.h"
+#include "absl/flags/flag.h"
+#include "base/system_util.h"
+#include "client/client.h"
+#include "config/config_handler.h"
+#include "data_manager/oss/oss_data_manager.h"
+#include "engine/engine.h"
+#include "mac/lifecycle_trial/UnixFixtureSocket.h"
+#include "protocol/config.pb.h"
+#include "session/session_handler.h"
+
+ABSL_DECLARE_FLAG(int32_t, create_session_min_interval);
+
+namespace mozc::mac_trial {
+using client::AdmittedPeer;
+using client::Client;
+using client::PeerObservation;
+
+class LocalHarnessProof {
+ public:
+  // Admission handles are observations of one already matched private FD.
+  // This manual-only origin is not accepted by the public product entry.
+  static std::unique_ptr<Client::PreparedEdit> Open(
+      Client& client, std::unique_ptr<client::FixedPeerChannel> channel, const PeerObservation& proof,
+      bool product, Client::EditDelivery& receipt, bool& minted) {
+    auto peer = AdmittedPeer::Admit(AdmittedPeer::Origin::kLocalHarness, std::move(channel), proof,
+        IPC_PROTOCOL_VERSION, geteuid(), proof.endpoint.audit_session);
+    minted = peer != nullptr;
+    if (!peer) return nullptr;
+    return product ? client.OpenPreparedEdit(std::move(peer), receipt) :
+        client.OpenPreparedEditImpl(std::move(peer), AdmittedPeer::Origin::kLocalHarness, receipt);
+  }
+};
+
+namespace {
+using namespace unix_fixture;
+using commands::Input;
+using commands::KeyEvent;
+using commands::Output;
+using commands::SessionCommand;
+constexpr uint8_t kInput = 3, kOutput = 4;
+constexpr size_t kLimit = 64 * 1024;
+constexpr char kEvidence[] = "unix-session-observation.json";
+
+size_t Index(UnixOperation op) { return static_cast<size_t>(op); }
+
+std::optional<UnixOperation> Operation(const Input& input) {
+  switch (input.type()) {
+    case Input::CREATE_SESSION: return UnixOperation::kCreate;
+    case Input::DELETE_SESSION: return UnixOperation::kDelete;
+    case Input::SEND_COMMAND:
+      if (input.command().type() == SessionCommand::TURN_ON_IME &&
+          input.command().composition_mode() == commands::HIRAGANA) return UnixOperation::kOn;
+      return {};
+    case Input::SEND_KEY:
+      if (input.key().has_key_code() && !input.key().has_special_key() &&
+          input.key().key_code() == 'a') return UnixOperation::kLetter;
+      if (input.key().has_special_key() && !input.key().has_key_code() &&
+          input.key().special_key() == KeyEvent::ENTER) return UnixOperation::kReturn;
+      return {};
+    default: return {};
+  }
+}
+
+uint64_t Field64(const Frame& frame, size_t offset) {
+  uint64_t value = 0;
+  for (size_t n = 0; n < 8; ++n) value = (value << 8) | frame[offset + n];
+  return value;
+}
+
+Frame Header(Frame hello, uint8_t kind, uint64_t sequence) {
+  hello[5] = kind;
+  hello[6] = 0;
+  for (size_t offset = 24; offset > 16; --offset) {
+    hello[offset - 1] = static_cast<uint8_t>(sequence);
+    sequence >>= 8;
+  }
+  return hello;
+}
+
+bool WriteFrame(int fd, Frame frame, std::string bytes, Deadline deadline) {
+  if (bytes.empty() || bytes.size() > kLimit) return false;
+  size_t n = bytes.size();
+  std::array<uint8_t, 4> length{};
+  for (auto it = length.rbegin(); it != length.rend(); ++it) {
+    *it = static_cast<uint8_t>(n);
+    n >>= 8;
+  }
+  return Transfer(fd, frame, true, deadline) && Transfer(fd, length, true, deadline) &&
+      Transfer(fd, {reinterpret_cast<uint8_t*>(bytes.data()), bytes.size()}, true, deadline);
+}
+
+std::optional<std::string> ReadFrame(int fd, const Frame& expected, Deadline deadline,
+                                     bool* eof = nullptr, size_t* progress = nullptr) {
+  Frame frame{};
+  std::array<uint8_t, 4> length{};
+  if (!Transfer(fd, frame, false, deadline, eof, progress) || frame != expected ||
+      !Transfer(fd, length, false, deadline, eof, progress)) return {};
+  size_t n = 0;
+  for (uint8_t part : length) n = (n << 8) | part;
+  if (n == 0 || n > kLimit) return {};
+  std::string bytes(n, '\0');
+  if (!Transfer(fd, {reinterpret_cast<uint8_t*>(bytes.data()), bytes.size()},
+                false, deadline, eof, progress))
+    return {};
+  return bytes;
+}
+
+bool PrivateDirectoryFd(int fd) {
+  struct stat s{};
+  return fd >= 0 && fstat(fd, &s) == 0 && S_ISDIR(s.st_mode) &&
+      s.st_uid == geteuid() && (s.st_mode & 07777) == 0700;
+}
+
+bool FixtureProfilePath(std::string_view path, bool child) {
+  constexpr std::string_view prefix = "/private" "/tmp/titiq-swift-entry-trial.";
+  if (child) {
+    if (!path.ends_with("/child")) return false;
+    path.remove_suffix(6);
+  }
+  if (!path.starts_with(prefix)) return false;
+  const auto name = path.substr(prefix.size());
+  if (name.empty() || name.size() > 80) return false;
+  return std::all_of(name.begin(), name.end(), [](char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+        (c >= 'A' && c <= 'Z') || c == '.' || c == '-' || c == '_';
+  });
+}
+
+bool EmptyDirectory(const std::string& path) {
+  Fd fd(open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+  if (!PrivateDirectoryFd(fd.get())) return false;
+  const int copy = fcntl(fd.get(), F_DUPFD_CLOEXEC, 0);
+  if (copy < 0) return false;
+  DIR* dir = fdopendir(copy);
+  if (!dir) {
+    close(copy);
+    return false;
+  }
+  bool empty = true;
+  int error = 0;
+  for (;;) {
+    errno = 0;
+    const auto* node = readdir(dir);
+    if (!node) { error = errno; break; }
+    const std::string_view name = node->d_name;
+    if (name != "." && name != "..") { empty = false; break; }
+  }
+  return closedir(dir) == 0 && empty && !error;
+}
+
+class NoLegacyFactory final : public IPCClientFactoryInterface {
+ public:
+  explicit NoLegacyFactory(UnixSdkObservations& seen) : seen_(seen) {}
+  std::unique_ptr<IPCClientInterface> NewClient(absl::string_view) override {
+    ++seen_.legacy_lookups;
+    return nullptr;
+  }
+  std::unique_ptr<IPCClientInterface> NewClient(absl::string_view s, absl::string_view) override {
+    return NewClient(s);
+  }
+ private:
+  UnixSdkObservations& seen_;
+};
+
+class NoLegacyLauncher final : public client::ServerLauncherInterface {
+ public:
+  explicit NoLegacyLauncher(UnixSdkObservations& seen) : seen_(seen) {}
+  bool StartServer(client::ClientInterface*) override { ++seen_.legacy_actions; return false; }
+  bool ForceTerminateServer(absl::string_view) override { ++seen_.legacy_actions; return false; }
+  bool WaitServer(uint32_t) override { ++seen_.legacy_actions; return false; }
+  void OnFatal(ServerErrorType) override { ++seen_.legacy_actions; }
+  std::string server_program() const override { return {}; }
+  void set_suppress_error_dialog(bool) override {}
+ private:
+  UnixSdkObservations& seen_;
+};
+
+class Rig {
+ public:
+  explicit Rig(UnixSdkObservations& seen) : seen_(seen) {}
+  ~Rig() { Finish(); }
+  bool Open(const std::string& profile, bool lost) {
+    const auto me = Self();
+    if (!me) return false;
+    local_ = *me;
+    const auto limit = Clock::now() + 4s;
+    Fd listener(socket(AF_UNIX, SOCK_STREAM, 0));
+    if (!listener.valid() || !ConfigureSocket(listener.get()) || !name_.Create() ||
+        !name_.Bind(listener.get()) || listen(listener.get(), 1) != 0) return false;
+    const std::array<std::string, 2> args{profile, lost ? "lost" : "normal"};
+    if (!child_.Spawn(name_.SocketPath(), *me, "--unix-session-child", args)) return false;
+    ++seen_.spawns;
+    if (!Ready(listener.get(), POLLIN, limit)) return false;
+    fd_ = std::make_unique<Fd>(accept(listener.get(), nullptr, nullptr));
+    if (!fd_->valid()) return false;
+    ++seen_.accepts;
+    if (!listener.Close() || !name_.RemoveBoundName() || !ConfigureSocket(fd_->get()) ||
+        !child_.Live()) return false;
+    const auto proof = CheckConnected(fd_->get(), local_, child_.pid());
+    if (!proof.matches) return false;
+    version_ = proof.pid_version;
+    hello_ = Hello();
+    Frame expected = hello_;
+    expected[5] = kAck;
+    expected[6] = kChildProofObserved;
+    Frame actual{};
+    if (!Fresh() || !ValidHello(hello_) || !Transfer(fd_->get(), hello_, true, limit) ||
+        !Transfer(fd_->get(), actual, false, limit) || actual != expected || !Fresh()) return false;
+    const uint64_t generation = Field64(hello_, 8);
+    bound_ = PeerObservation{
+        {generation, local_.user, static_cast<uint32_t>(local_.audit_session),
+         static_cast<uint64_t>(version_), false},
+        {IPC_PROTOCOL_VERSION, generation, {Field64(hello_, 24), Field64(hello_, 32)}}};
+    return true;
+  }
+
+  std::optional<PeerObservation> Observe() { return Fresh() ? bound_ : std::nullopt; }
+  std::optional<client::PeerReply> Once(const client::PeerRequest& request,
+                                       absl::string_view bytes, absl::Duration timeout) {
+    Input input;
+    if (!bound_ || request.generation != bound_->generation || !request.sequence ||
+        bytes.empty() || bytes.size() > kLimit || !input.ParseFromString(std::string(bytes))) return {};
+    const auto op = Operation(input);
+    if (!op) return {};
+    ++seen_.attempted[Index(*op)];
+    const auto end = Clock::now() + std::chrono::milliseconds(
+        std::clamp<int64_t>(absl::ToInt64Milliseconds(timeout), 1, 2000));
+    // Observe was already required by AdmittedPeer immediately above this
+    // attempt. From here on, any interruption has unknown delivery.
+    if (!WriteFrame(fd_->get(), Header(hello_, kInput, request.sequence), std::string(bytes), end)) {
+      Retire();
+      return {};
+    }
+    ++seen_.sent[Index(*op)];
+    bool eof = false;
+    size_t returned = 0;
+    auto reply = ReadFrame(fd_->get(), Header(hello_, kOutput, request.sequence), end, &eof, &returned);
+    if (*op == UnixOperation::kReturn) seen_.return_reply_bytes = returned;
+    if (!reply || !Fresh()) {
+      if (*op == UnixOperation::kReturn && eof) seen_.return_peer_eof = true;
+      Retire();
+      return {};
+    }
+    ++seen_.replied[Index(*op)];
+    return client::PeerReply{*bound_, request.sequence, std::move(*reply)};
+  }
+
+  void Finish() {
+    if (finished_) return;
+    finished_ = true;
+    const bool closed = !fd_ || fd_->Close();
+    seen_.endpoint_closed = closed && close_ok_;
+    if (seen_.spawns) {
+      seen_.child_reaped = child_.Reap(Clock::now() + 2s);
+      if (!seen_.child_reaped) seen_.child_reaped = child_.Stop(Clock::now() + 1s);
+      seen_.child_exit = child_.exit_code();
+    }
+    seen_.path_closed = name_.Close();
+  }
+
+ private:
+  void Retire() {
+    seen_.retired_fd = true;
+    if (fd_ && !fd_->Close()) close_ok_ = false;
+  }
+  bool Fresh() {
+    return fd_ && fd_->valid() && child_.Live() &&
+        CheckConnected(fd_->get(), local_, child_.pid(), version_).matches && child_.Live();
+  }
+  UnixSdkObservations& seen_;
+  PrivateName name_;
+  OwnChild child_;
+  std::unique_ptr<Fd> fd_;
+  Identity local_{};
+  int version_ = 0;
+  Frame hello_{};
+  std::optional<PeerObservation> bound_;
+  bool finished_ = false, close_ok_ = true;
+};
+
+class Channel final : public client::FixedPeerChannel {
+ public:
+  explicit Channel(Rig& rig) : rig_(rig) {}
+  std::optional<PeerObservation> Observe() const override { return rig_.Observe(); }
+  std::optional<client::PeerReply> SendOnce(const client::PeerRequest& request,
+                                            absl::string_view bytes, absl::Duration timeout) override {
+    return rig_.Once(request, bytes, timeout);
+  }
+ private:
+  Rig& rig_;
+};
+
+class Endpoint final : public mac_candidate::Connection {
+ public:
+  Endpoint(std::string profile, bool lost, UnixSdkObservations& seen)
+      : seen_(seen), profile_(std::move(profile)), lost_(lost), rig_(seen), trap_(seen) {}
+  ~Endpoint() override {
+    if (edit_ && edit_->id()) client_->ClosePreparedEdit(*edit_);
+    edit_.reset();
+    client_.reset();
+    rig_.Finish();
+  }
+
+  uint64_t Open() override {
+    if (++seen_.opens != 1 || !rig_.Open(profile_, lost_)) return 0;
+    const auto proof = rig_.Observe();
+    if (!proof) return 0;
+    client_ = std::make_unique<Client>();
+    client_->SetIPCClientFactory(&trap_);
+    client_->SetServerLauncher(std::make_unique<NoLegacyLauncher>(seen_));
+    client_->set_timeout(absl::Milliseconds(1500));
+    auto receipt = Client::EditDelivery::kNotSent;
+    const auto before = seen_.attempted;
+    auto product = LocalHarnessProof::Open(*client_, std::make_unique<Channel>(rig_), *proof, true,
+                                           receipt, seen_.product_admitted_harness);
+    seen_.product_rejected = seen_.product_admitted_harness && !product &&
+        receipt == Client::EditDelivery::kNotSent && before == seen_.attempted;
+    if (!seen_.product_rejected) return 0;
+    bool minted = false;
+    edit_ = LocalHarnessProof::Open(*client_, std::make_unique<Channel>(rig_), *proof, false, receipt, minted);
+    seen_.shared_opened = minted && edit_ && receipt == Client::EditDelivery::kReply;
+    return seen_.shared_opened ? edit_->id() : 0;
+  }
+
+  TQTrialDelivery Send(const Input& input, Output& output) override {
+    ++seen_.sdk_attempts;
+    output.Clear();
+    using Receipt = Client::EditDelivery;
+    const auto receipt = edit_ && edit_->id() && input.id() == edit_->id() &&
+        input.type() == Input::SEND_KEY && input.has_key() ?
+        client_->SendPreparedKey(*edit_, input.key(), input.context(), output) : Receipt::kNotSent;
+    if (receipt != Receipt::kReply && output.ByteSizeLong()) seen_.invalid_output_published = true;
+    switch (receipt) {
+      case Receipt::kReply: return seen_.delivery = TQTrialDeliveryReply;
+      case Receipt::kNotSent: return seen_.delivery = TQTrialDeliveryNotSent;
+      case Receipt::kUnknown: return seen_.delivery = TQTrialDeliveryUnknown;
+    }
+    return seen_.delivery = TQTrialDeliveryUnknown;
+  }
+
+ private:
+  UnixSdkObservations& seen_;
+  const std::string profile_;
+  const bool lost_;
+  Rig rig_;
+  NoLegacyFactory trap_;
+  std::unique_ptr<Client> client_;
+  std::unique_ptr<Client::PreparedEdit> edit_;
+};
+
+std::unique_ptr<Engine> EngineForFixture(const std::string& profile) {
+  SystemUtil::SetUserProfileDirectory(profile);
+  absl::SetFlag(&FLAGS_create_session_min_interval, 0);
+  auto options = config::ConfigHandler::GetCopiedConfig();
+  options.set_session_keymap(config::Config::MACOS);
+  options.set_incognito_mode(true);
+  options.set_use_dictionary_suggest(false);
+  options.set_use_history_suggest(false);
+  options.set_use_live_conversion(false);
+  options.set_use_zenz_live_correction(false);
+  config::ConfigHandler::SetConfig(options);
+  auto engine = Engine::CreateEngine(std::make_unique<const oss::OssDataManager>());
+  return engine.ok() ? std::move(engine).value() : nullptr;
+}
+
+struct ChildEvidence {
+  UnixCounts received{}, eval{}, replies{};
+  bool empty = false, valid_return = false, same_session = false, dropped = false;
+  bool Record(int profile, bool lost) const {
+    Fd fd(openat(profile, kEvidence, O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_WRONLY, 0600));
+    if (!fd.valid()) return false;
+    char line[640]{};
+    const int length = std::snprintf(line, sizeof(line),
+      "{\"side\":\"child\",\"lost\":%d,\"empty_profile\":%d,\"received\":[%d,%d,%d,%d,%d],"
+      "\"evaluated\":[%d,%d,%d,%d,%d],\"replied\":[%d,%d,%d,%d,%d],\"valid_return\":%d,"
+      "\"same_session\":%d,\"dropped_return\":%d,\"set_request\":0}\n",
+      lost, empty, received[0], received[1], received[2], received[3], received[4],
+      eval[0], eval[1], eval[2], eval[3], eval[4], replies[0], replies[1], replies[2],
+      replies[3], replies[4], valid_return, same_session, dropped);
+    return length > 0 && static_cast<size_t>(length) < sizeof(line) &&
+        write(fd.get(), line, length) == length && fd.Close();
+  }
+};
+
+bool EvaluateSession(int fd, SessionHandler& handler, const Frame& hello, const Identity& self,
+                     pid_t parent, int version, bool lost, ChildEvidence& log) {
+  constexpr std::array expected{UnixOperation::kCreate, UnixOperation::kOn, UnixOperation::kLetter,
+                                UnixOperation::kReturn, UnixOperation::kDelete};
+  uint64_t actual_session = 0, seq = 0;
+  const auto limit = Clock::now() + 6s;
+  for (const auto current : expected) {
+    ++seq;
+    if (parent != getppid() || !CheckConnected(fd, self, parent, version).matches) return false;
+    const auto request = ReadFrame(fd, Header(hello, kInput, seq), limit);
+    if (!request || parent != getppid() || !CheckConnected(fd, self, parent, version).matches) return false;
+    commands::Command command;
+    auto* input = command.mutable_input();
+    if (!input->ParseFromString(*request) || Operation(*input) != current) return false;
+    const size_t op = Index(current);
+    ++log.received[op];
+    if (current != UnixOperation::kCreate && (!actual_session || input->id() != actual_session)) return false;
+    if (!handler.EvalCommand(&command)) return false;
+    ++log.eval[op];
+    const auto& output = command.output();
+    if (output.error_code() != Output::SESSION_SUCCESS || !output.has_id() || !output.id()) return false;
+    if (current == UnixOperation::kCreate) actual_session = output.id();
+    if (output.id() != actual_session) return false;
+    if (current == UnixOperation::kReturn) {
+      log.valid_return = output.has_consumed() && output.consumed() &&
+          output.has_result() && output.result().value() == "あ";
+      log.same_session = input->id() == actual_session && output.id() == actual_session;
+      if (!log.valid_return || !log.same_session) return false;
+      if (lost) {
+        log.dropped = true;
+        return true;  // no Return frame and no handling of further commands.
+      }
+    }
+    std::string bytes;
+    if (!output.SerializeToString(&bytes) || !WriteFrame(fd, Header(hello, kOutput, seq), bytes, limit)) return false;
+    ++log.replies[op];
+  }
+  // Healthy DELETE was verified while this process still owns the old FD.
+  // Remain alive until the parent finishes checking the final response.
+  return EndOfStream(fd, limit);
+}
+}  // namespace
+
+std::optional<UnixProfiles> PrepareUnixProfiles(std::string_view root) {
+  if (!FixtureProfilePath(root, false) || !EmptyDirectory(std::string(root))) return {};
+  Fd dir(open(std::string(root).c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+  if (!PrivateDirectoryFd(dir.get()) || mkdirat(dir.get(), "parent", 0700) != 0 ||
+      mkdirat(dir.get(), "child", 0700) != 0) return {};
+  return UnixProfiles{std::string(root) + "/parent", std::string(root) + "/child"};
+}
+
+std::unique_ptr<mac_candidate::Connection> MakeUnixSessionProbe(
+    const std::string& child_profile, bool lose_reply, UnixSdkObservations& seen) {
+  return std::make_unique<Endpoint>(child_profile, lose_reply, seen);
+}
+
+int RunUnixSessionChild(std::string_view socket_path, std::string_view parent_arg,
+                        std::string_view version_arg, std::string_view profile_arg, std::string_view mode) {
+  const auto start = Clock::now();
+  const auto deadline = start + 4s;
+  const auto me = Self();
+  pid_t parent = 0;
+  int version = 0;
+  const std::string profile(profile_arg);
+  UnixAddress address;
+  const bool lost = mode == "lost";
+  if ((!lost && mode != "normal") || !me || !Parse(parent_arg, parent) || parent <= 1 ||
+      parent != getppid() || !Parse(version_arg, version) || version <= 0 ||
+      !CheckChildPath(socket_path) || !address.Set(std::string(socket_path)) ||
+      !FixtureProfilePath(profile, true) || !EmptyDirectory(profile)) return 70;
+  const std::string base = profile.substr(0, profile.size() - 6);
+  Fd base_fd(open(base.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+  if (!PrivateDirectoryFd(base_fd.get())) return 71;
+  Fd profile_fd(openat(base_fd.get(), "child", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+  if (!PrivateDirectoryFd(profile_fd.get())) return 71;
+  Fd fd(socket(AF_UNIX, SOCK_STREAM, 0));
+  if (!fd.valid() || !ConfigureSocket(fd.get()) || !Connect(fd.get(), address, deadline) ||
+      parent != getppid()) return 72;
+  const auto proof = CheckConnected(fd.get(), *me, parent, version);
+  Frame hello{};
+  if (!proof.matches || !Transfer(fd.get(), hello, false, deadline) || !ValidHello(hello)) return 73;
+  // Opening Session is forbidden until the expected peer is established.
+  auto engine = EngineForFixture(profile);
+  if (!engine) return 74;
+  SessionHandler handler(std::move(engine));
+  Frame ack = hello;
+  ack[5] = kAck;
+  ack[6] = proof.ObservationBits();
+  if (!Transfer(fd.get(), ack, true, deadline)) return 75;
+  ChildEvidence notes;
+  notes.empty = true;
+  const bool success = EvaluateSession(fd.get(), handler, hello, *me, parent, version, lost, notes);
+  // Lost case: persist only counters/booleans before closing the socket.
+  // The parent runtime authority never sees this separate evidence file.
+  const bool written = notes.Record(profile_fd.get(), lost);
+  const bool closed = fd.Close();
+  return success && written && closed ? 0 : 76;
+}
+}  // namespace mozc::mac_trial

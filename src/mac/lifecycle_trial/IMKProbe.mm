@@ -26,6 +26,7 @@
 #include "mac/KeyCodeMap.h"
 #include "mac/lifecycle_trial/WireFacts.h"
 #include "mac/lifecycle_trial/SingleWire.h"
+#include "mac/lifecycle_trial/UnixSessionWire.h"
 #include "mac/lifecycle_trial_swift-Swift.h"
 #include "protocol/config.pb.h"
 #include "renderer/mac/CandidateView.h"
@@ -1072,6 +1073,91 @@ void CheckAdmittedPeer(SingleWire& wire) {
   BoundKeyCase(wire, SingleWire::Fault::kForeignReply, @"foreign_peer_reply");
   BoundKeyCase(wire, SingleWire::Fault::kStaleReply, @"stale_sequence_reply");
 }
+namespace {
+NSArray* UnixCountArray(const mozc::mac_trial::UnixCounts& counts) {
+  NSMutableArray* result = [NSMutableArray array];
+  for (int count : counts) [result addObject:@(count)];
+  return result;
+}
+
+int UnixSdkProbe(bool lost) {
+  using mozc::mac_trial::UnixCounts;
+  const char* root = std::getenv("TITIQ_TRIAL_PROFILE");
+  const auto dirs = root ? mozc::mac_trial::PrepareUnixProfiles(root) : std::nullopt;
+  if (!dirs) return 77;
+  mozc::SystemUtil::SetUserProfileDirectory(dirs->parent);
+  [NSApplication sharedApplication];
+  mozc::mac_trial::UnixSdkObservations seen;
+  bool sdk = false, letter = false, returned = false, repeated = false, exact_body = false;
+  bool after_return_expected = false, no_repeat_effect = false;
+  NSUInteger marks = 0, inserts = 0, mark_length = 0;
+  @autoreleasepool {
+    TQProbeText* field = [TQProbeText new];
+    TQSwiftInputController* entry = [TQSwiftInputController isolatedControllerWithClient:field
+        endpoint:mozc::mac_trial::MakeUnixSessionProbe(dirs->child, lost, seen)
+        display:[TQNoEditorCandidateDrawing new]];
+    sdk = entry && entry.class == TQSwiftInputController.class;
+    if (sdk) {
+      [entry activateServer:field];
+      letter = seen.shared_opened && Key(entry, field, kVK_ANSI_A, @"a") &&
+          seen.delivery == TQTrialDeliveryReply && [field.body isEqualToString:@"あ"] &&
+          field.markAttempts == 1 && !field.insertAttempts && field.markedRange.length == 1;
+      if (letter) {
+        returned = Key(entry, field, kVK_Return, @"\r");
+        after_return_expected = lost ? seen.delivery == TQTrialDeliveryUnknown &&
+            seen.return_peer_eof && seen.retired_fd && !seen.return_reply_bytes &&
+            field.markedRange.length == 1 && !field.insertAttempts : seen.delivery == TQTrialDeliveryReply &&
+            seen.return_reply_bytes > 0 && !seen.return_peer_eof && !seen.retired_fd && !field.markedRange.length &&
+            field.insertAttempts == 1;
+        if (lost) {
+          const UnixCounts before = seen.attempted;
+          const int attempts = seen.sdk_attempts;
+          const auto receipt = seen.delivery;
+          repeated = Key(entry, field, kVK_Return, @"\r");
+          no_repeat_effect = !repeated && before == seen.attempted &&
+              attempts == seen.sdk_attempts && receipt == seen.delivery;
+        }
+      }
+      exact_body = [field.body isEqualToString:@"あ"];
+      marks = field.markAttempts;
+      inserts = field.insertAttempts;
+      mark_length = field.markedRange.length;
+      [entry deactivateServer:field];
+    }
+    // Release the endpoint before judging results, including on red.
+    entry = nil;
+  }
+  const UnixCounts wanted_wire = {1, 1, 1, 1, lost ? 0 : 1};
+  const UnixCounts wanted_replies = {1, 1, 1, lost ? 0 : 1, lost ? 0 : 1};
+  const bool pass = sdk && letter && returned && after_return_expected &&
+      (!lost || no_repeat_effect) && exact_body && marks == 1 &&
+      seen.attempted == wanted_wire && seen.sent == wanted_wire && seen.replied == wanted_replies &&
+      seen.sdk_attempts == 2 && seen.opens == 1 && seen.spawns == 1 && seen.accepts == 1 &&
+      seen.product_admitted_harness && seen.product_rejected && seen.shared_opened &&
+      !seen.invalid_output_published && !seen.legacy_lookups && !seen.legacy_actions &&
+      seen.endpoint_closed && seen.child_reaped && seen.path_closed && seen.child_exit == 0;
+  Log(@{@"side":@"parent", @"scope":@"local-harness", @"lost":@(lost), @"passed":@(pass),
+        @"shared_sdk":@(sdk), @"letter_before_return":@(letter), @"return_handled":@(returned),
+        @"return_state_matches":@(after_return_expected), @"exact_body":@(exact_body),
+        @"repeated_return_handled":@(repeated), @"retired_return_unchanged":@(no_repeat_effect),
+        @"marks":@(marks), @"inserts":@(inserts), @"mark_length":@(mark_length),
+        @"product_harness_minted":@(seen.product_admitted_harness),
+        @"product_open_rejected_without_send":@(seen.product_rejected),
+        @"manual_open_session":@(seen.shared_opened), @"opens":@(seen.opens),
+        @"spawns":@(seen.spawns), @"accepts":@(seen.accepts),
+        @"sdk_attempts":@(seen.sdk_attempts),
+        @"attempted":UnixCountArray(seen.attempted), @"sent":UnixCountArray(seen.sent),
+        @"replied":UnixCountArray(seen.replied), @"return_peer_eof":@(seen.return_peer_eof),
+        @"return_reply_bytes":@(seen.return_reply_bytes),
+        @"fd_retired_on_unknown":@(seen.retired_fd), @"legacy_lookups":@(seen.legacy_lookups),
+        @"legacy_actions":@(seen.legacy_actions),
+        @"invalid_output_published":@(seen.invalid_output_published),
+        @"endpoint_closed":@(seen.endpoint_closed), @"child_reaped":@(seen.child_reaped),
+        @"path_closed":@(seen.path_closed), @"child_exit":@(seen.child_exit)});
+  return pass ? 0 : 77;
+}
+}  // namespace
+
 // The SELECT part of StaleCandidateAfterListClosesKeepsChoice and
 // SelectionCarriesTheOriginalRow, through the drawn native candidate view.
 void CandidateSelectConversion(OneEvaluation& transport, bool protect) {
@@ -1220,7 +1306,12 @@ void CandidateSelectConversion(OneEvaluation& transport, bool protect) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 7 && std::string_view(argv[1]) == "--unix-session-child") {
+    return mozc::mac_trial::RunUnixSessionChild(argv[2], argv[3], argv[4], argv[5], argv[6]);
+  }
   @autoreleasepool {
+    if (argc == 2 && std::string_view(argv[1]) == "--unix-session-normal") return UnixSdkProbe(false);
+    if (argc == 2 && std::string_view(argv[1]) == "--unix-session-lost") return UnixSdkProbe(true);
     if (argc == 2 && std::string_view(argv[1]) == "--candidate-down-appkit-flags") {
       return CandidateDownAppKitFlags();
     }

@@ -841,8 +841,12 @@ mozc_objc_library(
     srcs = [
         "lifecycle_trial/IMKProbe.mm",
         "lifecycle_trial/SingleWire.mm",
+        "lifecycle_trial/UnixSessionWire.mm",
     ],
-    hdrs = ["lifecycle_trial/SingleWire.h"],
+    hdrs = [
+        "lifecycle_trial/SingleWire.h",
+        "lifecycle_trial/UnixSessionWire.h",
+    ],
     sdk_frameworks = [
         "AppKit",
         "Carbon",
@@ -854,6 +858,7 @@ mozc_objc_library(
         ":lifecycle_trial_swift",
         ":lifecycle_trial_wire",
         ":swift_input_candidate_controller",
+        ":unix_fixture_socket",
         "//base:system_util",
         "//base:version",
         "//client",
@@ -867,6 +872,7 @@ mozc_objc_library(
         "//renderer:mozc_renderer_lib_macos",
         "//session:session_handler",
         "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/time",
     ],
 )
 
@@ -962,11 +968,19 @@ mozc_cc_binary(
     target_compatible_with = ["@platforms//os:macos"],
 )
 
+mozc_cc_library(
+    name = "unix_fixture_socket",
+    hdrs = ["lifecycle_trial/UnixFixtureSocket.h"],
+    linkopts = ["-lbsm"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
 # A private Unix-domain handshake fixture; never links the editor or Mozc.
 mozc_cc_binary(
     name = "unix_peer_preflight",
     srcs = ["lifecycle_trial/UnixPeerPreflight.cc"],
-    linkopts = ["-lbsm"],
+    deps = [":unix_fixture_socket"],
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:macos"],
 )

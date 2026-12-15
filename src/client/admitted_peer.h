@@ -12,7 +12,10 @@
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
 
-namespace mozc::mac_trial { class SingleWire; }
+namespace mozc::mac_trial {
+class SingleWire;
+class LocalHarnessProof;
+}  // namespace mozc::mac_trial
 namespace mozc::client {
 
 class Client;
@@ -72,8 +75,11 @@ class AdmittedPeer final {
   friend class Client;
   friend class MacPeerAdmission;
   friend class mozc::mac_trial::SingleWire;
+#if defined(__APPLE__) && defined(TITIQ_VERIFY_INSTANCE)
+  friend class mozc::mac_trial::LocalHarnessProof;
+#endif
 
-  enum class Origin { kSystem, kFixture };
+  enum class Origin { kSystem, kFixture, kLocalHarness };
   enum class Receipt { kNotSent, kUnknown, kReply };
 
   // The production friend exists only as a type boundary for future

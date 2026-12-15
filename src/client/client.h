@@ -248,6 +248,9 @@ class Client : public ClientInterface {
   bool CreateSession();
   EditDelivery AbandonPreparedEdit(EditDelivery delivery);
   friend class mozc::mac_trial::SingleWire;
+#if defined(__APPLE__) && defined(TITIQ_VERIFY_INSTANCE)
+  friend class mozc::mac_trial::LocalHarnessProof;
+#endif
   std::unique_ptr<PreparedEdit> OpenPreparedEditImpl(std::unique_ptr<AdmittedPeer> peer,
                                                      AdmittedPeer::Origin origin, EditDelivery& delivery);
   EditDelivery ExchangePrepared(const commands::Input& input, commands::Output& output);

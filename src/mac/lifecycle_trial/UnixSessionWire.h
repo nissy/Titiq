@@ -1,0 +1,36 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+#pragma once
+
+#include <array>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+
+#include "mac/swift_input_candidate/Controller.h"
+
+namespace mozc::mac_trial {
+enum class UnixOperation { kCreate, kOn, kLetter, kReturn, kDelete, kCount };
+using UnixCounts = std::array<int, static_cast<size_t>(UnixOperation::kCount)>;
+
+struct UnixSdkObservations {
+  UnixCounts attempted{}, sent{}, replied{};
+  int sdk_attempts = 0, opens = 0, spawns = 0, accepts = 0, legacy_lookups = 0, legacy_actions = 0;
+  size_t return_reply_bytes = 0;
+  bool product_admitted_harness = false, product_rejected = false, shared_opened = false;
+  bool invalid_output_published = false, return_peer_eof = false, retired_fd = false;
+  bool endpoint_closed = false, child_reaped = false, path_closed = false;
+  int child_exit = -1;
+  TQTrialDelivery delivery = TQTrialDeliveryNotSent;
+};
+
+struct UnixProfiles {
+  std::string parent, child;
+};
+std::optional<UnixProfiles> PrepareUnixProfiles(std::string_view root);
+std::unique_ptr<mac_candidate::Connection> MakeUnixSessionProbe(
+    const std::string& child_profile, bool lose_reply, UnixSdkObservations& seen);
+int RunUnixSessionChild(std::string_view socket, std::string_view parent, std::string_view version,
+                        std::string_view child_profile, std::string_view mode);
+}  // namespace mozc::mac_trial
