@@ -85,10 +85,13 @@ struct OneEvaluation {
     on.set_id(id);
     on.mutable_key()->set_special_key(KeyEvent::ON);
     on.mutable_key()->set_mode(mozc::commands::HIRAGANA);
-    return Evaluate(std::move(on), out) ? id : 0;
+    if (!Evaluate(std::move(on), out)) return 0;
+    last_opened = id;
+    return id;
   }
 
   mozc::SessionHandler handler;
+  uint64_t last_opened = 0;
   std::vector<RequestLog> requests;
   std::function<void()> before_reply;
 };
@@ -100,27 +103,36 @@ struct OneEvaluation {
 
 // Test-only. A nil server never contacts the installed input services.
 @interface TQSDKInputProbe : IMKInputController <TQTrialPort>
-- (void)useEvaluation:(OneEvaluation*)transport;
+@property(nonatomic, readonly) NSUInteger appKitAttempts;
+- (void)useEvaluation:(OneEvaluation*)transport lifecycle:(TQTrialLifecycle*)shared;
 @end
 
 @implementation TQSDKInputProbe {
   OneEvaluation* _transport;
   TQTrialLifecycle* _swift;
+  TQTrialOwner* _trialOwner;
   KeyCodeMap* _map;
   __weak id _currentClient;
+  NSUInteger _appKitAttempts;
 }
 
 - (instancetype)initWithServer:(IMKServer*)server delegate:(id)delegate client:(id)inputClient {
   if (server) return nil;  // This manual class is not an input source.
   self = [super init];
   if (self) {
-    _swift = [TQTrialLifecycle new];
+    _trialOwner = [TQTrialOwner new];
     _map = [KeyCodeMap new];
   }
   return self;
 }
 
-- (void)useEvaluation:(OneEvaluation*)transport { _transport = transport; }
+- (TQTrialOwner*)trialOwner { return _trialOwner; }
+- (void)useEvaluation:(OneEvaluation*)transport lifecycle:(TQTrialLifecycle*)shared {
+  _transport = transport;
+  _swift = shared;
+}
+
+- (NSUInteger)appKitAttempts { return _appKitAttempts; }
 
 - (void)activateServer:(id)sender {
   _currentClient = sender;
@@ -128,7 +140,7 @@ struct OneEvaluation {
 }
 - (void)deactivateServer:(id)sender {
   if (_currentClient == sender) _currentClient = nil;
-  [_swift deactivateHost:sender];
+  [_swift deactivateHost:sender port:self];
 }
 - (BOOL)handleEvent:(NSEvent*)event client:(id)sender {
   bool undo = false;
@@ -211,6 +223,7 @@ struct OneEvaluation {
     return TQTrialWriteNotOffered;
   }
   @try {
+    ++_appKitAttempts;
     id<IMKTextInput> client = host;
     if (edit.isCommit) {
       [client insertText:edit.text replacementRange:edit.replacement];
@@ -278,7 +291,8 @@ struct OneEvaluation {
 @end
 
 namespace {
-TQSDKInputProbe* Entry(OneEvaluation& transport, TQProbeText* client) {
+TQSDKInputProbe* Entry(OneEvaluation& transport, TQProbeText* client,
+                       TQTrialLifecycle* shared = nil, bool activate = true) {
   Class cls = NSClassFromString(@"TQSDKInputProbe");
   Check(cls && [cls isSubclassOfClass:IMKInputController.class] &&
         [cls instancesRespondToSelector:@selector(initWithServer:delegate:client:)] &&
@@ -289,8 +303,8 @@ TQSDKInputProbe* Entry(OneEvaluation& transport, TQProbeText* client) {
         [client respondsToSelector:@selector(insertText:replacementRange:)], "SDK classes and selectors resolve");
   TQSDKInputProbe* entry = [[cls alloc] initWithServer:nil delegate:nil client:client];
   Check(entry != nil, "SDK subclass initialized without a server");
-  [entry useEvaluation:&transport];
-  [entry activateServer:client];
+  [entry useEvaluation:&transport lifecycle:shared ?: [TQTrialLifecycle new]];
+  if (activate) [entry activateServer:client];
   return entry;
 }
 BOOL Key(TQSDKInputProbe* entry, TQProbeText* client, unsigned short code, NSString* chars) {
@@ -360,6 +374,53 @@ void SwitchField(OneEvaluation& transport) {
         @"handled":@(fresh)});
   [entry deactivateServer:b];
 }
+// Unlike SwitchField, each SDK controller object has its own port token,
+// but both act on one process-wide Swift ownership state.
+void SwitchControllers(OneEvaluation& transport, bool sameClient) {
+  TQProbeText* a = [TQProbeText new];
+  TQProbeText* b = sameClient ? a : [TQProbeText new];
+  TQTrialLifecycle* shared = [TQTrialLifecycle new];
+  TQSDKInputProbe* first = Entry(transport, a, shared);
+  TQSDKInputProbe* second = Entry(transport, b, shared, false);
+  Check(first != second && first.trialOwner != second.trialOwner, "two controllers with distinct port identities");
+  const size_t start = transport.requests.size();
+  bool switched = false;
+  transport.before_reply = [&] { [second activateServer:b]; switched = true; };
+  const BOOL old = Key(first, a, kVK_ANSI_A, @"a");
+  Check(old && switched && transport.requests.size() == start + 1 &&
+        transport.requests.back().code == 'a' && a.body.length == 0 && b.body.length == 0 &&
+        a.markAttempts == 0 && b.markAttempts == 0 && a.insertAttempts == 0 && b.insertAttempts == 0,
+        "old A reply cannot write through either SDK controller");
+  const auto before = transport.requests.back();
+  const auto opened_by_b = transport.last_opened;
+  Check(opened_by_b && opened_by_b != before.session, "B opens before A reply is processed");
+  [first deactivateServer:a];
+  const BOOL late = Key(first, a, kVK_ANSI_N, @"n");
+  Check(!late && transport.requests.size() == start + 1 && a.markAttempts == 0 && b.markAttempts == 0,
+        "late A deactivation and key cannot take B's active slot");
+  Log(@{@"case":@"controller_stale", @"same_client":@(sameClient), @"different_owner":@(first.trialOwner != second.trialOwner),
+        @"activated_b_before_reply":@(switched), @"late_a_key_handled":@(late),
+        @"a":a.body, @"b":b.body, @"a_writes":@(a.markAttempts+a.insertAttempts),
+        @"b_writes":@(b.markAttempts+b.insertAttempts), @"sent":@(transport.requests.size()-start),
+        @"a_port_attempts":@(first.appKitAttempts), @"b_port_attempts":@(second.appKitAttempts),
+        @"key":@(before.code), @"session":String(std::to_string(before.session)),
+        @"b_opened":String(std::to_string(opened_by_b))});
+  const BOOL fresh = Key(second, b, kVK_ANSI_I, @"i");
+  const auto next = transport.requests.back();
+  Check(fresh && transport.requests.size() == start + 2 && before.session && next.session &&
+        next.session == opened_by_b && next.code == 'i' && a.insertAttempts == 0 &&
+        (sameClient || (a.body.length == 0 && a.markAttempts == 0)) && b.markAttempts == 1 && b.insertAttempts == 0 &&
+        [b.body isEqualToString:@"い"] && NSEqualRanges(b.markedRange, NSMakeRange(0, 1)),
+        "after stale A notifications B still owns its original new Session and mark");
+  Check(first.appKitAttempts == 0 && second.appKitAttempts == 1, "only B port executes the host effect");
+  Log(@{@"case":@"controller_fresh", @"same_client":@(sameClient), @"a":a.body, @"b":b.body,
+        @"a_port_attempts":@(first.appKitAttempts), @"b_port_attempts":@(second.appKitAttempts),
+        @"a_writes":@(a.markAttempts+a.insertAttempts),
+        @"b_marks":@(b.markAttempts), @"b_inserts":@(b.insertAttempts), @"mark":Range(b.markedRange),
+        @"sent":@(transport.requests.size()-start), @"key":@(next.code),
+        @"session":String(std::to_string(next.session)), @"handled":@(fresh)});
+  [second deactivateServer:b];
+}
 }  // namespace
 
 int main() {
@@ -385,6 +446,8 @@ int main() {
     Commit(transport, false);
     Commit(transport, true);
     SwitchField(transport);
+    SwitchControllers(transport, false);
+    SwitchControllers(transport, true);
     return 0;
   }
 }

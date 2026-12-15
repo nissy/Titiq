@@ -211,6 +211,7 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
 @implementation TQTrialController {
   Loopback* _loop;
   TQTrialLifecycle* _lifecycle;
+  TQTrialOwner* _trialOwner;
   KeyCodeMap* _map;
   int _marks;
   int _inserts;
@@ -224,10 +225,12 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
   if (self) {
     _loop = loop;
     _lifecycle = [TQTrialLifecycle new];
+    _trialOwner = [TQTrialOwner new];
     _map = [KeyCodeMap new];
   }
   return self;
 }
+- (TQTrialOwner*)trialOwner { return _trialOwner; }
 - (int)marks { return _marks; }
 - (int)inserts { return _inserts; }
 - (void)activateServer:(id)sender {
@@ -251,7 +254,7 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
       result.error_code() == Output::SESSION_SUCCESS;
   return ready ? handle : nil;
 }
-- (void)deactivateServer:(id)sender { [_lifecycle deactivateHost:sender]; }
+- (void)deactivateServer:(id)sender { [_lifecycle deactivateHost:sender port:self]; }
 
 - (BOOL)handleEvent:(NSEvent*)event client:(id)sender {
   bool undo = false;

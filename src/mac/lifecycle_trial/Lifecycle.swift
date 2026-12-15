@@ -23,11 +23,12 @@ private enum Work {
     case writing(Ticket, TQTrialEdit, Followup)
 }
 enum Event {
-    case activate(AnyObject), opened(Ticket, AnyObject?), deactivate(AnyObject)
-    case key(AnyObject, Stroke), canRead(Ticket, TQTrialObserved), observed(Ticket, TQTrialObserved)
+    case activate(TQTrialOwner, AnyObject), opened(Ticket, AnyObject?)
+    case deactivate(TQTrialOwner, AnyObject)
+    case key(TQTrialOwner, AnyObject, Stroke), canRead(Ticket, TQTrialObserved), observed(Ticket, TQTrialObserved)
     case reply(Ticket, TQTrialReply), willWrite(Ticket, TQTrialObserved)
     case didWrite(Ticket, TQTrialWrite)
-    case wake(Ticket, AnyObject)
+    case wake(Ticket, TQTrialOwner, AnyObject)
 }
 enum Action {
     case delegateKey, consumeKey, authorize, authorizeRead, prepare(Ticket)
@@ -36,26 +37,32 @@ enum Action {
     case schedule(Ticket, AnyObject, UInt32)
 }
 
-// The physical field outlives one conversion. Only activation can change the
-// field. Retiring an uncertain edit drops all of its data, not the field.
+private struct ActiveField {
+    let owner: TQTrialOwner
+    let host: AnyObject
+}
+
+// IMK may create distinct controllers in the same process. Their shared
+// owner survives one conversion. Only activation can establish ownership.
 struct State {
     private var sequence: UInt64 = 0
-    private var field: AnyObject?
+    private var active: ActiveField?
+    private var field: AnyObject? { active?.host }
     private var edit: EditSession?
     private var work: Work = .ready
 
     mutating func step(_ event: Event) -> Action {
         switch event {
-        case let .activate(host): return activate(host)
+        case let .activate(owner, host): return activate(owner, host)
         case let .opened(ticket, engine): return opened(ticket, engine)
-        case let .deactivate(host): return deactivate(host)
-        case let .key(host, key): return begin(host, key)
+        case let .deactivate(owner, host): return deactivate(owner, host)
+        case let .key(owner, host, key): return begin(owner, host, key)
         case let .canRead(ticket, fact): return canRead(ticket, fact)
         case let .observed(ticket, fact): return observed(ticket, fact)
         case let .reply(ticket, reply): return received(ticket, reply)
         case let .willWrite(ticket, fact): return willWrite(ticket, fact)
         case let .didWrite(ticket, outcome): return didWrite(ticket, outcome)
-        case let .wake(ticket, host): return wake(ticket, host)
+        case let .wake(ticket, owner, host): return wake(ticket, owner, host)
         }
     }
 
@@ -74,15 +81,19 @@ struct State {
         return .consumeKey
     }
 
-    private mutating func activate(_ host: AnyObject) -> Action {
-        guard field !== host else { return .consumeKey }
-        field = host
+    private func owns(_ owner: TQTrialOwner, _ host: AnyObject) -> Bool {
+        active?.owner === owner && field === host
+    }
+
+    private mutating func activate(_ owner: TQTrialOwner, _ host: AnyObject) -> Action {
+        guard !owns(owner, host) else { return .consumeKey }
+        active = ActiveField(owner: owner, host: host)
         return open(nil)
     }
 
-    private mutating func deactivate(_ host: AnyObject) -> Action {
-        guard field === host else { return .consumeKey }
-        field = nil
+    private mutating func deactivate(_ owner: TQTrialOwner, _ host: AnyObject) -> Action {
+        guard owns(owner, host) else { return .consumeKey }
+        active = nil
         return stop()
     }
 
@@ -105,8 +116,8 @@ struct State {
         return observe(ticket, field, .key(fresh))
     }
 
-    private mutating func begin(_ host: AnyObject, _ key: Stroke) -> Action {
-        guard field === host else { return .delegateKey }
+    private mutating func begin(_ owner: TQTrialOwner, _ host: AnyObject, _ key: Stroke) -> Action {
+        guard owns(owner, host) else { return .delegateKey }
         guard case .ready = work else {
             // A reentrant native key may change this very field.
             retire()
@@ -299,8 +310,8 @@ private extension State {
         return .schedule(ticket, host, delay.uint32Value)
     }
 
-    mutating func wake(_ ticket: Ticket, _ host: AnyObject) -> Action {
-        guard case .ready = work, field === host,
+    mutating func wake(_ ticket: Ticket, _ owner: TQTrialOwner, _ host: AnyObject) -> Action {
+        guard case .ready = work, owns(owner, host),
               case let .mark(mark, origin, pending?) = edit?.composition,
               pending.ticket == ticket else { return .consumeKey }
         // Consume this permission before the first potentially reentrant

@@ -126,7 +126,11 @@ import Foundation
     }
 }
 
+// A port's immutable identity; no ownership of the port or controller.
+@objc public final class TQTrialOwner: NSObject {}
+
 @objc public protocol TQTrialPort: AnyObject {
+    var trialOwner: TQTrialOwner { get }
     @objc(trialOpenSession)
     func openSession() -> AnyObject?
     @objc(trialObserveHost:query:authorizeRead:)
@@ -199,20 +203,22 @@ enum Request {
 
     @objc(activateHost:port:)
     public func activate(host: AnyObject, port: TQTrialPort) {
-        _ = drive(.activate(host), port)
+        _ = drive(.activate(port.trialOwner, host), port)
     }
 
-    @objc(deactivateHost:)
-    public func deactivate(host: AnyObject) { _ = advance(.deactivate(host)) }
+    @objc(deactivateHost:port:)
+    public func deactivate(host: AnyObject, port: TQTrialPort) {
+        _ = advance(.deactivate(port.trialOwner, host))
+    }
 
     @objc(wake:host:port:)
     public func wake(ticket: UInt64, host: AnyObject, port: TQTrialPort) {
-        _ = drive(.wake(Ticket(value: ticket), host), port)
+        _ = drive(.wake(Ticket(value: ticket), port.trialOwner, host), port)
     }
 
     @objc(handleKey:code:undo:host:port:)
     public func handle(key: AnyObject, code: UInt32, undo: Bool, host: AnyObject, port: TQTrialPort) -> Bool {
-        drive(.key(host, Stroke(packet: key, code: code, undo: undo)), port)
+        drive(.key(port.trialOwner, host, Stroke(packet: key, code: code, undo: undo)), port)
     }
 
     private func canRead(_ ticket: Ticket, _ fact: TQTrialObserved) -> Bool {
