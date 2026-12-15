@@ -40,3 +40,21 @@ the unchanged legacy fixture and matcher source. The first milestone is
 the existing space_with_live_conversion_off case, not acceptance of the
 full old suite. A previous or raw Session candidate is not evidence of a
 new published list. No production connection or registration is added.
+
+## Closed helper packaging candidate
+
+The separate manual `swift_input_candidate_closed_xpc_bundle` target nests one
+application-scoped XPC bundle using rules_apple's `xpc_services` support. Both
+use IDs under the separate `.SwiftCandidateIPC` namespace; the existing app,
+existing manual candidate and legacy Converter/LaunchAgent are not involved.
+The container has no input-source metadata and shares the original candidate's
+unavailable entry point. The new helper returns unavailable too, without
+an XPC listener, peer requirements, profile access, or a conversion engine.
+
+`closed_xpc/inspect_bundle.py` reads a built ZIP and inspects the two Mach-O
+files without executing them. It checks packaging/IDs and link boundaries, not
+signing, launch, XPC admission, deployment or typing parity. A Mach-O linker
+code-directory load command is reported separately, never as trust evidence.
+Do not install or run this candidate. A real transport requires an approved
+release role policy, one control HELLO and a correlated HELLO on the same
+fixed descriptor before the existing prepared-session path can open.

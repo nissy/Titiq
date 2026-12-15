@@ -27,6 +27,7 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+load("@build_bazel_rules_apple//apple:macos.bzl", "macos_xpc_service")
 load("@rules_swift//swift:swift_library.bzl", "swift_library")
 load("@rules_swift//swift:swift_test.bzl", "swift_test")
 load(
@@ -53,6 +54,7 @@ load(
     "MACOS_CODESIGN_IDENTITY_TESTING",
     "MACOS_KEYCHAIN_INSTALLER_RELEASE",
     "MACOS_KEYCHAIN_INSTALLER_TESTING",
+    "MACOS_MIN_OS_VER",
     "MACOS_PKG_ID",
     "MACOS_PRODUCT_NAME",
 )
@@ -961,6 +963,42 @@ mozc_macos_application(
         "//data/images/mac:input_mode_icons",
     ],
     tags = ["manual"],
+    deps = [":swift_input_candidate_main"],
+)
+
+# Manual packaging only. Neither binary opens a connection or starts a
+# service. This is not a dependency of any existing product or candidate.
+_CLOSED_XPC_BUNDLE_ID = MACOS_BUNDLE_ID_PREFIX + ".SwiftCandidateIPC"
+
+mozc_objc_library(
+    name = "swift_input_candidate_closed_xpc_helper_main",
+    srcs = ["swift_input_candidate/closed_xpc/HelperMain.cc"],
+    tags = ["manual"],
+)
+
+macos_xpc_service(
+    name = "swift_input_candidate_closed_xpc_helper",
+    bundle_id = _CLOSED_XPC_BUNDLE_ID + ".Converter",
+    bundle_name = "TitiqSwiftCandidateIPCConverter",
+    executable_name = "TitiqSwiftCandidateIPCConverter",
+    features = ["disable_legacy_signing"],
+    infoplists = ["swift_input_candidate/closed_xpc/HelperInfo.plist"],
+    minimum_os_version = MACOS_MIN_OS_VER,
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    version = "//:version_macos",
+    deps = [":swift_input_candidate_closed_xpc_helper_main"],
+)
+
+mozc_macos_application(
+    name = "swift_input_candidate_closed_xpc_bundle",
+    bundle_id = _CLOSED_XPC_BUNDLE_ID,
+    bundle_name = "TitiqSwiftCandidateIPC",
+    executable_name = "TitiqSwiftCandidateIPC",
+    features = ["disable_legacy_signing"],
+    infoplists = ["swift_input_candidate/closed_xpc/ContainerInfo.plist"],
+    tags = ["manual"],
+    xpc_services = [":swift_input_candidate_closed_xpc_helper"],
     deps = [":swift_input_candidate_main"],
 )
 
