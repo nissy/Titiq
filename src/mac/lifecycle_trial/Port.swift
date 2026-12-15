@@ -4,7 +4,8 @@ import AppKit
 import Foundation
 
 @objc public enum TQTrialWrite: Int { case notOffered, returned, unknown }
-@objc public enum TQTrialKeyIntent: Int { case ordinary, undo, escape }
+@objc public enum TQTrialKeyIntent: Int { case ordinary, undo, escape, eisu, kana }
+@objc public enum TQTrialInputMode: Int { case hiragana, direct }
 
 @objcMembers public final class TQTrialObserved: NSObject {
     public let host: AnyObject?
@@ -104,11 +105,16 @@ import Foundation
     public let correctionPending: Bool
     public let list: TQTrialList?
     public let showsEmptyComposition: Bool
-    @objc(initReceived:consumed:effects:result:offset:segments:caret:live:undo:correction:pending:list:empty:)
+    public let activation: NSNumber?
+    public let hiragana: Bool
+    @objc(initReceived:consumed:effects:result:offset:segments:caret:live:undo:correction:pending:list:empty:
+          activation:hiragana:)
     public init(received: Bool, consumed: Bool, hasOtherEffects: Bool, result: String?,
                 resultCursorOffset: Int, preedit: [TQTrialSegment]?, preeditCaretUTF16: Int,
                 live: Bool, undo: TQTrialUndoFacts, correction: TQTrialCorrection?,
-                pending: Bool, list: TQTrialList?, empty: Bool) {
+                pending: Bool, list: TQTrialList?, empty: Bool, activation: NSNumber?, hiragana: Bool) {
+        self.activation = activation
+        self.hiragana = hiragana
         showsEmptyComposition = empty
         self.list = list
         self.correction = correction
@@ -173,6 +179,8 @@ import Foundation
     optional func dismiss(_ ticket: UInt64)
     @objc(trialSubmit:text:session:)
     optional func submit(id: Int32, text: String, session: AnyObject) -> TQTrialReply
+    @objc(trialInputMode:session:)
+    optional func inputMode(_ mode: TQTrialInputMode, session: AnyObject) -> TQTrialReply
     @objc(trialSchedule:host:delay:)
     func schedule(_ ticket: UInt64, host: AnyObject, delay: UInt32)
     @objc(trialPoll:session:)
@@ -215,7 +223,7 @@ struct Preedit {
 enum Request {
     case key(AnyObject, secure: Bool)
     case undo(UInt64, prepare: Bool)
-    case poll(AnyObject), submit(TQTrialRow)
+    case poll(AnyObject), submit(TQTrialRow), switchMode(TQTrialInputMode)
 
     func send(to session: AnyObject, through port: TQTrialPort) -> TQTrialReply? {
         switch self {
@@ -223,6 +231,7 @@ enum Request {
         case let .undo(tag, prepare): return port.undo(tag, session: session, prepare: prepare)
         case let .poll(packet): return port.poll(packet, session: session)
         case let .submit(row): return port.submit?(id: row.id, text: row.text, session: session)
+        case let .switchMode(mode): return port.inputMode?(mode, session: session)
         }
     }
 }
