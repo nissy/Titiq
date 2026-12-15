@@ -113,28 +113,12 @@ struct ScheduledCorrection {
     let revision: UInt64
 }
 
-enum Presentation {
-    case first(Mark, Origin, TQTrialList)
-    case redraw(PresentedList)
-}
-
 struct MarkProof {
     let mark: Mark
     let revision: UInt64
 
     func matches(_ fact: TQTrialObserved) -> Bool {
         fact.revision?.uint64Value == revision && mark.reflected(fact)
-    }
-}
-
-struct PresentedList {
-    let ticket: Ticket
-    let list: TQTrialList
-    let proof: MarkProof
-
-    func row(_ id: Int32) -> TQTrialRow? {
-        let matches = list.rows.filter { $0.id == id }
-        return matches.count == 1 ? matches.first : nil
     }
 }
 
@@ -160,7 +144,8 @@ struct CancellationProof {
 enum Target {
     case mode(ModeProof)
     case cancel(CancellationProof)
-    case verified(MarkProof, expectedCommit: String? = nil)
+    case verified(MarkProof)
+    case candidate(MarkProof, TQTrialCandidateAction, String)
     case caret(NSRange), mark(Mark), protectedFresh, prefix(Remainder), undo(VerifiedUndo)
 
     func matches(_ fact: TQTrialObserved) -> Bool {
@@ -170,7 +155,7 @@ enum Target {
         case let .mark(mark): return mark.reflected(fact)
         case let .cancel(proof): return proof.matches(fact)
         case let .mode(proof): return proof.matches(fact)
-        case let .verified(proof, _): return proof.matches(fact)
+        case let .verified(proof), let .candidate(proof, _, _): return proof.matches(fact)
         case let .prefix(rest): return rest.insertion.matches(fact)
         case let .undo(proof): return proof.matches(fact)
         case .protectedFresh: return fact.secure && fact.marked?.rangeValue.length == 0
@@ -189,15 +174,16 @@ enum Target {
     func acceptsCommit(_ text: String, keepsMark: Bool) -> Bool {
         switch self {
         case .mark: return true
-        case let .verified(_, expected?):
+        case let .candidate(_, .submit, expected):
             return !keepsMark && expected.utf16.elementsEqual(text.utf16)
         default: return false
         }
     }
 
-    var expectsCommit: Bool {
-        if case .verified(_, .some) = self { return true }
-        return false
+    func acceptsPreedit(_ actual: String, _ reply: TQTrialReply) -> Bool {
+        guard case let .candidate(_, action, expected) = self else { return true }
+        return action == .select && reply.hasRegularPayload && !reply.live && !reply.hasCandidateWindow &&
+            reply.preedit?.count == 1 && expected.utf16.elementsEqual(actual.utf16)
     }
 
     var replacement: NSRange? {
@@ -205,7 +191,7 @@ enum Target {
         case let .caret(range): return range
         case let .mark(mark): return mark.range
         case let .cancel(proof): return proof.mark.range
-        case let .verified(proof, _): return proof.mark.range
+        case let .verified(proof), let .candidate(proof, _, _): return proof.mark.range
         case let .prefix(rest): return rest.insertion.caret
         case .protectedFresh, .undo, .mode: return nil
         }
@@ -299,7 +285,7 @@ enum Observation {
 }
 
 enum Followup {
-    case mark(Origin, TQTrialCorrection? = nil), listing(Origin, TQTrialList)
+    case mark(Origin, TQTrialCorrection? = nil), listing(Origin, CandidateListing)
     case split(Preedit), prefix(Remainder), resume(Stroke)
     case commit(undoTag: UInt64?), confirm(Confirmation), retire
 
@@ -336,6 +322,11 @@ extension TQTrialReply {
 
     var hasRegularPayload: Bool { onlyContent && correction == nil && !correctionPending }
 
+    // An explicit ignored action can still carry a snapshot, never an effect.
+    var knownCandidateRejection: Bool {
+        hasConsumption && !consumed && onlyContent && correction == nil && result == nil
+    }
+
     func confirmsMode(_ mode: TQTrialInputMode) -> Bool {
         let japanese = mode == .hiragana
         return received && consumed && activation?.boolValue == japanese && (!japanese || hiragana) &&
@@ -352,8 +343,8 @@ extension TQTrialReply {
     func preeditAction(_ source: Composition?) -> Followup? {
         guard onlyContent, correctionPending == (correction != nil) else { return nil }
         let origin = markOrigin(source)
-        if correction == nil, !live, let list, list.suggestion, !list.focused, !list.rows.isEmpty {
-            return .listing(origin, list)
+        if correction == nil, !live, let list, let action = list.action(segments: preedit?.count ?? 0) {
+            return .listing(origin, CandidateListing(view: list, action: action))
         }
         return .mark(origin, correction)
     }

@@ -266,9 +266,16 @@ struct OneEvaluation {
     if (!item.has_id() || !text.length) return nil;
     [rows addObject:[[TQTrialRow alloc] initWithID:item.id() text:text]];
   }
-  return [[TQTrialList alloc] initWithRows:rows packet:picture
-      suggestion:window.has_category() && window.category() == mozc::commands::SUGGESTION
-         focused:window.has_focused_index()];
+  TQTrialListCategory category = TQTrialListCategoryOther;
+  if (window.has_category()) {
+    switch (window.category()) {
+      case mozc::commands::SUGGESTION: category = TQTrialListCategorySuggestion; break;
+      case mozc::commands::CONVERSION: category = TQTrialListCategoryConversion; break;
+      default: break;
+    }
+  }
+  return [[TQTrialList alloc] initWithRows:rows packet:picture category:category
+                                   focused:window.has_focused_index()];
 }
 
 - (void)prepareCandidateView {
@@ -278,7 +285,9 @@ struct OneEvaluation {
   _notice->dispatch = [weakSelf](const SessionCommand& command) {
     TQSDKInputProbe* strongSelf = weakSelf;
     if (strongSelf && strongSelf->_watchedNotice) *strongSelf->_watchedNotice = command;
-    if (!strongSelf || !command.has_id() || command.type() != SessionCommand::SUBMIT_CANDIDATE) return;
+    if (!strongSelf || !command.has_id() ||
+        (command.type() != SessionCommand::SUBMIT_CANDIDATE &&
+         command.type() != SessionCommand::SELECT_CANDIDATE)) return;
     const auto& token = command.mac_input_session_id();
     uint64_t ticket = 0;
     const auto parsed = std::from_chars(token.data(), token.data() + token.size(), ticket);
@@ -353,18 +362,20 @@ struct OneEvaluation {
 - (void)deliverTap:(Tap)tap to:(id)host {
   [_swift candidate:tap.candidate ticket:tap.ticket host:host port:self];
 }
-- (TQTrialReply*)trialSubmit:(int32_t)identifier text:(NSString*)text session:(id)session {
+- (TQTrialReply*)trialCandidate:(TQTrialCandidateAction)action id:(int32_t)identifier
+                          text:(NSString*)text session:(id)session {
   Input input;
   input.set_type(Input::SEND_COMMAND);
   input.set_id([(NSNumber*)session unsignedLongLongValue]);
   auto* request = input.mutable_command();
-  request->set_type(SessionCommand::SUBMIT_CANDIDATE);
+  const bool submit = action == TQTrialCandidateActionSubmit;
+  request->set_type(submit ? SessionCommand::SUBMIT_CANDIDATE : SessionCommand::SELECT_CANDIDATE);
   request->set_id(identifier);
-  request->set_candidate_category(mozc::commands::SUGGESTION);
+  request->set_candidate_category(submit ? mozc::commands::SUGGESTION : mozc::commands::CONVERSION);
   request->set_text(text.UTF8String);
   Output out;
   const bool received = _transport && _transport->Evaluate(std::move(input), out);
-  return ReplyFacts(received, out);
+  return ReplyFacts(received, out, [self snapshot:out]);
 }
 
 // Native IMK does not provide the fixture revision. Swift cannot authorize
@@ -455,6 +466,9 @@ struct OneEvaluation {
 @property(nonatomic, readonly) uint64_t trialRevision;
 @property(nonatomic) int probes;
 @property(nonatomic) BOOL observeUnderlines;
+@property(nonatomic) BOOL protectAfterBodyRead;
+@property(nonatomic, readonly) int protectionTransitions;
+@property(nonatomic, readonly) int protectedContentReads;
 @property(nonatomic, readonly) BOOL underlined;
 - (void)seedAroundCaret;
 @property(nonatomic, readonly) NSString* body;
@@ -470,6 +484,12 @@ struct OneEvaluation {
 @end
 
 @implementation TQProbeText
+@synthesize selectedRange = _selectedRange;
+
+- (NSRange)selectedRange {
+  if (_trialProtected) ++_protectedContentReads;
+  return _selectedRange;
+}
 - (instancetype)init {
   self = [super init];
   if (self) {
@@ -485,12 +505,23 @@ struct OneEvaluation {
   _selectedRange = NSMakeRange(1, 0);
   ++_trialRevision;
 }
-- (NSInteger)length { ++_probes; return _body.length; }
+- (NSInteger)length {
+  ++_probes;
+  if (_trialProtected) ++_protectedContentReads;
+  return _body.length;
+}
 - (NSAttributedString*)attributedSubstringFromRange:(NSRange)range {
   ++_probes;
+  if (_trialProtected) ++_protectedContentReads;
   if (_returnedInserts > 0) ++_verificationReads;
   if (range.location > _body.length || range.length > _body.length - range.location) return nil;
-  return [[NSAttributedString alloc] initWithString:[_body substringWithRange:range]];
+  NSAttributedString* value = [[NSAttributedString alloc] initWithString:[_body substringWithRange:range]];
+  if (_protectAfterBodyRead) {
+    _protectAfterBodyRead = NO;
+    _trialProtected = YES;
+    ++_protectionTransitions;
+  }
+  return value;
 }
 - (void)setMarkedText:(id)value selectionRange:(NSRange)selection replacementRange:(NSRange)range {
   ++_markAttempts;
@@ -880,7 +911,7 @@ void CheckSingleWire(SingleWire& wire) {
 }
 // The SELECT part of StaleCandidateAfterListClosesKeepsChoice and
 // SelectionCarriesTheOriginalRow, through the drawn native candidate view.
-void CandidateSelectConversion(OneEvaluation& transport) {
+void CandidateSelectConversion(OneEvaluation& transport, bool protect) {
   TQProbeText* host = [TQProbeText new];
   [host seedAroundCaret];
   host.observeUnderlines = YES;
@@ -960,6 +991,23 @@ void CandidateSelectConversion(OneEvaluation& transport) {
 
   const int marks = host.markAttempts;
   const auto hides = port.dismissals;
+  if (protect) {
+    const auto probes = host.probes;
+    host.protectAfterBodyRead = YES;
+    [port deliverTap:*tapped to:host];
+    Log(@{@"phase":@"protected_selection", @"transitions":@(host.protectionTransitions),
+          @"first_reads":@(host.probes-probes), @"protected_reads":@(host.protectedContentReads),
+          @"sends":@(transport.requests.size()-sent), @"marks":@(host.markAttempts-marks),
+          @"writes":@(host.insertAttempts), @"hides":@(port.dismissals-hides),
+          @"ticket_retired":@(port.drawnTicket == 0), @"body":host.body});
+    Check(host.protectionTransitions == 1 && host.probes == probes+1 &&
+          host.protectedContentReads == 0 && transport.requests.size() == sent &&
+          host.markAttempts == marks && host.insertAttempts == 0 && port.dismissals == hides+1 &&
+          !port.drawnTicket && [host.body isEqualToString:[NSString stringWithFormat:@"前%@後", top]],
+          "protection introduced by the read invalidates the old ticket without more reads, sends or writes");
+    [port deactivateServer:host];
+    return;
+  }
   [port deliverTap:*tapped to:host];
   const auto sends = transport.requests.size() - sent;
   const auto& command = transport.last_command;
@@ -995,6 +1043,15 @@ void CandidateSelectConversion(OneEvaluation& transport) {
         NSEqualRanges(host.markedRange, NSMakeRange(1, next.length)) &&
         caret.length == 0 && caret.location >= 1 && caret.location <= 1 + next.length,
         "SELECT changes only the original uncommitted mark, and closes the list");
+  const auto reads = host.probes;
+  [port deliverTap:*tapped to:host];
+  Log(@{@"phase":@"repeated_selection", @"sends":@(transport.requests.size()-sent-1),
+        @"reads":@(host.probes-reads), @"marks":@(host.markAttempts-marks-1),
+        @"writes":@(host.insertAttempts), @"hides":@(port.dismissals-hides-1),
+        @"ticket_retired":@(port.drawnTicket == 0)});
+  Check(transport.requests.size() == sent+1 && host.probes == reads &&
+        host.markAttempts == marks+1 && !host.insertAttempts && port.dismissals == hides+1 &&
+        !port.drawnTicket, "one retired click cannot be delivered again");
   [port deactivateServer:host];
 }
 }  // namespace
@@ -1042,7 +1099,8 @@ int main(int argc, char** argv) {
     }
     OneEvaluation transport(std::move(engine).value());
     if (selectConversion) {
-      CandidateSelectConversion(transport);
+      CandidateSelectConversion(transport, false);
+      CandidateSelectConversion(transport, true);
       return 0;
     }
     if (mode == "--candidate-ownership" || sessionSource) {

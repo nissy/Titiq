@@ -188,6 +188,9 @@ struct State {
         guard reply.received else { return stop() }
         if !reply.consumed {
             work = .ready
+            if case .candidate = plan.target {
+                return reply.knownCandidateRejection ? .consumeKey : stop()
+            }
             return .delegateKey
         }
         // Without a range, a successful PASSWORD dispatch still cannot write.
@@ -208,7 +211,7 @@ struct State {
             let commit = TQTrialEdit(commit: true, text: result, selection: NSRange(), replacement: range)
             return offer(plan, field, commit, then: reply.committed(edit?.composition, preedit))
         }
-        guard !plan.target.expectsCommit, let preedit,
+        guard let preedit, plan.target.acceptsPreedit(preedit.styled.string, reply),
               let next = reply.preeditAction(edit?.composition) else { return stop() }
         return offer(plan, field, preedit.at(range), then: next)
     }
@@ -303,14 +306,14 @@ private extension State {
     mutating func preparePresentation(_ intent: Presentation, _ fact: TQTrialObserved) -> Action {
         let shown: PresentedList
         switch intent {
-        case let .first(mark, origin, list):
+        case let .first(mark, origin, listing):
             guard mark.reflected(fact) else { return stop() }
             edit?.composition = .mark(mark, origin)
             guard let revision = fact.revision else {
                 work = .ready
                 return dropList()
             }
-            shown = PresentedList(ticket: nextTicket(), list: list,
+            shown = PresentedList(ticket: nextTicket(), listing: listing,
                                   proof: MarkProof(mark: mark, revision: revision.uint64Value))
         case let .redraw(previous):
             guard previous.proof.matches(fact) else { return stop() }
@@ -336,8 +339,9 @@ private extension State {
     mutating func click(_ ticket: Ticket, _ owner: TQTrialOwner, _ host: AnyObject, _ id: Int32) -> Action {
         guard case .ready = work, owns(owner, host), let shown = edit?.shown,
               shown.ticket == ticket, let row = shown.row(id) else { return .consumeKey }
-        let target = Target.verified(shown.proof, expectedCommit: row.text)
-        return observe(nextTicket(), host, .command(.targeted(target, .submit(row))))
+        let action = shown.listing.action
+        let target = Target.candidate(shown.proof, action, row.text)
+        return observe(nextTicket(), host, .command(.targeted(target, .candidate(action, row))))
     }
 
     mutating func verifyCommit(_ insertion: Insertion, _ tag: UInt64?, _ fact: TQTrialObserved) -> Action {

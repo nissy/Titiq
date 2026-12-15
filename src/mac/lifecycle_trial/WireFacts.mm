@@ -66,6 +66,7 @@ TQTrialReply* ReplyFacts(bool ok, const Output& out, TQTrialList* list, TQTrialD
             length:deletion.has_length() ? @(deletion.length()) : nil
         textResult:out.has_result() && out.result().type() == mozc::commands::Result::STRING];
   return [[TQTrialReply alloc] initReceived:ok && valid consumed:out.consumed()
+                               hasConsumption:out.has_consumed()
                                     effects:other result:result offset:out.result().cursor_offset()
                                    segments:preedit caret:UTF16Caret(joined, out.preedit().cursor())
                                        live:out.live_conversion() undo:facts
@@ -75,6 +76,7 @@ TQTrialReply* ReplyFacts(bool ok, const Output& out, TQTrialList* list, TQTrialD
                                   activation:out.status().has_activated() ? @(out.status().activated()) : nil
                                      hiragana:out.status().has_mode() &&
                                               out.status().mode() == mozc::commands::HIRAGANA
+                                       window:out.has_candidate_window()
                                     delivery:delivery];
 }
 KeyEvent TrialModeKey(TQTrialInputMode mode) {

@@ -69,33 +69,11 @@ import Foundation
     }
 }
 
-@objcMembers public final class TQTrialRow: NSObject {
-    public let id: Int32
-    public let text: String
-
-    @objc(initWithID:text:)
-    public init(id: Int32, text: String) { self.id = id; self.text = text }
-}
-
-@objcMembers public final class TQTrialList: NSObject {
-    public let rows: [TQTrialRow]
-    public let packet: AnyObject
-    public let suggestion: Bool
-    public let focused: Bool
-
-    @objc(initWithRows:packet:suggestion:focused:)
-    public init(rows: [TQTrialRow], packet: AnyObject, suggestion: Bool, focused: Bool) {
-        self.rows = rows
-        self.packet = packet
-        self.suggestion = suggestion
-        self.focused = focused
-    }
-}
-
 @objcMembers public final class TQTrialReply: NSObject {
     public let delivery: TQTrialDelivery
     public var received: Bool { delivery == .reply }
     public let consumed: Bool
+    public let hasConsumption: Bool
     public let hasOtherEffects: Bool
     public let result: String?
     public let resultCursorOffset: Int
@@ -107,23 +85,27 @@ import Foundation
     public let correctionPending: Bool
     public let list: TQTrialList?
     public let showsEmptyComposition: Bool
+    public let hasCandidateWindow: Bool
     public let activation: NSNumber?
     public let hiragana: Bool
-    @objc(initReceived:consumed:effects:result:offset:segments:caret:live:undo:correction:pending:list:empty:
-          activation:hiragana:delivery:)
-    public init(received: Bool, consumed: Bool, hasOtherEffects: Bool, result: String?,
+    @objc(initReceived:consumed:hasConsumption:effects:result:offset:segments:caret:live:
+          undo:correction:pending:list:empty:
+          activation:hiragana:window:delivery:)
+    public init(received: Bool, consumed: Bool, hasConsumption: Bool, hasOtherEffects: Bool, result: String?,
                 resultCursorOffset: Int, preedit: [TQTrialSegment]?, preeditCaretUTF16: Int,
                 live: Bool, undo: TQTrialUndoFacts, correction: TQTrialCorrection?,
                 pending: Bool, list: TQTrialList?, empty: Bool, activation: NSNumber?,
-                hiragana: Bool, delivery: TQTrialDelivery) {
+                hiragana: Bool, hasCandidateWindow: Bool, delivery: TQTrialDelivery) {
         self.delivery = received ? .reply : (delivery == .notSent ? .notSent : .unknown)
         self.activation = activation
         self.hiragana = hiragana
         showsEmptyComposition = empty
+        self.hasCandidateWindow = hasCandidateWindow
         self.list = list
         self.correction = correction
         correctionPending = pending
         self.undo = undo
+        self.hasConsumption = hasConsumption
         self.consumed = consumed
         self.hasOtherEffects = hasOtherEffects
         self.result = result
@@ -180,8 +162,9 @@ import Foundation
     optional func present(_ list: TQTrialList, ticket: UInt64) -> Bool
     @objc(trialDismiss:)
     optional func dismiss(_ ticket: UInt64)
-    @objc(trialSubmit:text:session:)
-    optional func submit(id: Int32, text: String, session: AnyObject) -> TQTrialReply
+    @objc(trialCandidate:id:text:session:)
+    optional func candidate(_ action: TQTrialCandidateAction, id: Int32,
+                            text: String, session: AnyObject) -> TQTrialReply
     @objc(trialInputMode:session:)
     optional func inputMode(_ mode: TQTrialInputMode, session: AnyObject) -> TQTrialReply
     @objc(trialSchedule:host:delay:)
@@ -226,14 +209,16 @@ struct Preedit {
 enum Request {
     case key(AnyObject, secure: Bool)
     case undo(UInt64, prepare: Bool)
-    case poll(AnyObject), submit(TQTrialRow), switchMode(TQTrialInputMode)
+    case poll(AnyObject), candidate(TQTrialCandidateAction, TQTrialRow)
+    case switchMode(TQTrialInputMode)
 
     func send(to session: AnyObject, through port: TQTrialPort) -> TQTrialReply? {
         switch self {
         case let .key(packet, secure): return port.send(packet, session: session, secure: secure)
         case let .undo(tag, prepare): return port.undo(tag, session: session, prepare: prepare)
         case let .poll(packet): return port.poll(packet, session: session)
-        case let .submit(row): return port.submit?(id: row.id, text: row.text, session: session)
+        case let .candidate(action, row):
+            return port.candidate?(action, id: row.id, text: row.text, session: session)
         case let .switchMode(mode): return port.inputMode?(mode, session: session)
         }
     }

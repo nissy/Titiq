@@ -771,6 +771,7 @@ mozc_cc_binary(
 swift_library(
     name = "lifecycle_trial_swift",
     srcs = [
+        "lifecycle_trial/CandidatePresentation.swift",
         "lifecycle_trial/EditProof.swift",
         "lifecycle_trial/Lifecycle.swift",
         "lifecycle_trial/ModeTransition.swift",
