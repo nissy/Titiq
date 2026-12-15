@@ -36,7 +36,12 @@ UnixProfileSnapshot InspectUnixProfileRoot(std::string_view root);
 struct UnixProfiles {
   std::string parent, child;
 };
-std::optional<UnixProfiles> PrepareUnixProfiles(std::string_view root);
+struct UnixProfileSetup {
+  bool usable_before = false, checked_directory = false;
+  bool tried_parent = false, made_parent = false, tried_child = false, made_child = false;
+  int parent_error = 0, child_error = 0;
+};
+std::optional<UnixProfiles> PrepareUnixProfiles(std::string_view root, UnixProfileSetup* trace = nullptr);
 std::unique_ptr<mac_candidate::Connection> MakeUnixSessionProbe(
     const std::string& child_profile, bool lose_reply, UnixSdkObservations& seen);
 int RunUnixSessionChild(std::string_view socket, std::string_view parent, std::string_view version,

@@ -1080,18 +1080,62 @@ NSArray* UnixCountArray(const mozc::mac_trial::UnixCounts& counts) {
   return result;
 }
 
+NSString* ActivationPolicyName(NSApplicationActivationPolicy mode) {
+  switch (mode) {
+    case NSApplicationActivationPolicyRegular: return @"regular";
+    case NSApplicationActivationPolicyAccessory: return @"accessory";
+    case NSApplicationActivationPolicyProhibited: return @"prohibited";
+  }
+  return @"unavailable";
+}
+
+struct OwnApplicationPolicy {
+  bool initialized = false, setter_called = false, setter_accepted = false;
+  NSInteger before = -1, after = -1;
+  bool Confirmed() const {
+    return initialized && setter_called && setter_accepted &&
+        after == NSApplicationActivationPolicyProhibited;
+  }
+};
+
+OwnApplicationPolicy ProbeOwnApplicationPolicy() {
+  OwnApplicationPolicy facts;
+  NSApplication* app = [NSApplication sharedApplication];
+  facts.initialized = app != nil;
+  if (!facts.initialized) return facts;
+  facts.before = app.activationPolicy;
+  facts.setter_called = true;
+  facts.setter_accepted = [app setActivationPolicy:NSApplicationActivationPolicyProhibited];
+  facts.after = app.activationPolicy;
+  return facts;
+}
+
+int UnixSetupOnly() {
+  const char* root = std::getenv("TITIQ_TRIAL_PROFILE");
+  mozc::mac_trial::UnixProfileSetup bits;
+  const auto profiles = root ? mozc::mac_trial::PrepareUnixProfiles(root, &bits) : std::nullopt;
+  // In particular, never continue to UnixSdkProbe or start an event loop.
+  const OwnApplicationPolicy policy = profiles ? ProbeOwnApplicationPolicy() : OwnApplicationPolicy{};
+  Log(@{@"stage":@"unix_setup_only", @"usable_root_before":@(bits.usable_before),
+        @"owner_0700_reopened":@(bits.checked_directory),
+        @"parent_mkdir_attempted":@(bits.tried_parent), @"parent_dir_created":@(bits.made_parent),
+        @"parent_errno":@(bits.parent_error),
+        @"child_mkdir_attempted":@(bits.tried_child), @"child_dir_created":@(bits.made_child),
+        @"child_errno":@(bits.child_error),
+        @"profile_prepared":@(profiles.has_value()), @"app_initialized":@(policy.initialized),
+        @"policy_before":ActivationPolicyName(static_cast<NSApplicationActivationPolicy>(policy.before)),
+        @"setter_called":@(policy.setter_called), @"setter_accepted":@(policy.setter_accepted),
+        @"policy_after":ActivationPolicyName(static_cast<NSApplicationActivationPolicy>(policy.after)),
+        @"old_nonactivation_gate":@(policy.Confirmed()),
+        @"spawns":@0, @"af_messages":@0, @"sdk_inputs":@0, @"edits":@0});
+  return 0;  // Observations only, regardless of the former gates' outcomes.
+}
+
 int UnixSetupReadonly() {
   const char* root = std::getenv("TITIQ_TRIAL_PROFILE");
   const auto profile = mozc::mac_trial::InspectUnixProfileRoot(root ? root : "");
   NSRunningApplication* self = [NSRunningApplication currentApplication];
-  NSString* policy = @"unavailable";
-  if (self) {
-    switch (self.activationPolicy) {
-      case NSApplicationActivationPolicyRegular: policy = @"regular"; break;
-      case NSApplicationActivationPolicyAccessory: policy = @"accessory"; break;
-      case NSApplicationActivationPolicyProhibited: policy = @"prohibited"; break;
-    }
-  }
+  NSString* policy = self ? ActivationPolicyName(self.activationPolicy) : @"unavailable";
   Log(@{@"stage":@"unix_setup_readonly", @"profile_shape":@(profile.shape),
         @"opened_without_following_link":@(profile.opened), @"directory":@(profile.directory),
         @"owned_by_current_user":@(profile.own), @"private_0700":@(profile.private_mode),
@@ -1108,9 +1152,7 @@ int UnixSdkProbe(bool lost) {
   const auto dirs = root ? mozc::mac_trial::PrepareUnixProfiles(root) : std::nullopt;
   if (!dirs) return 77;
   mozc::SystemUtil::SetUserProfileDirectory(dirs->parent);
-  NSApplication* app = [NSApplication sharedApplication];
-  if (![app setActivationPolicy:NSApplicationActivationPolicyProhibited] ||
-      app.activationPolicy != NSApplicationActivationPolicyProhibited) return 77;
+  if (!ProbeOwnApplicationPolicy().Confirmed()) return 77;
   mozc::mac_trial::UnixSdkObservations seen;
   bool sdk = false, letter = false, returned = false, repeated = false, exact_body = false;
   bool after_return_expected = false, no_repeat_effect = false;
@@ -1337,6 +1379,7 @@ int main(int argc, char** argv) {
   }
   @autoreleasepool {
     if (argc == 2 && std::string_view(argv[1]) == "--unix-setup-readonly") return UnixSetupReadonly();
+    if (argc == 2 && std::string_view(argv[1]) == "--unix-setup-only") return UnixSetupOnly();
     if (argc == 2 && std::string_view(argv[1]) == "--unix-session-normal") return UnixSdkProbe(false);
     if (argc == 2 && std::string_view(argv[1]) == "--unix-session-lost") return UnixSdkProbe(true);
     if (argc == 2 && std::string_view(argv[1]) == "--candidate-down-appkit-flags") {

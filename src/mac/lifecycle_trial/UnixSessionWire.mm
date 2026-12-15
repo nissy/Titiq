@@ -460,11 +460,27 @@ UnixProfileSnapshot InspectUnixProfileRoot(std::string_view root) {
   return InspectProfile(root, false);
 }
 
-std::optional<UnixProfiles> PrepareUnixProfiles(std::string_view root) {
-  if (!InspectUnixProfileRoot(root).Usable()) return {};
+std::optional<UnixProfiles> PrepareUnixProfiles(std::string_view root, UnixProfileSetup* trace) {
+  UnixProfileSetup local;
+  UnixProfileSetup& bits = trace ? *trace : local;
+  bits = {};
+  bits.usable_before = InspectUnixProfileRoot(root).Usable();
+  if (!bits.usable_before) return {};
   Fd dir(open(std::string(root).c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-  if (!PrivateDirectoryFd(dir.get()) || mkdirat(dir.get(), "parent", 0700) != 0 ||
-      mkdirat(dir.get(), "child", 0700) != 0) return {};
+  bits.checked_directory = PrivateDirectoryFd(dir.get());
+  if (!bits.checked_directory) return {};
+  bits.tried_parent = true;
+  bits.made_parent = mkdirat(dir.get(), "parent", 0700) == 0;
+  if (!bits.made_parent) {
+    bits.parent_error = errno;
+    return {};
+  }
+  bits.tried_child = true;
+  bits.made_child = mkdirat(dir.get(), "child", 0700) == 0;
+  if (!bits.made_child) {
+    bits.child_error = errno;
+    return {};
+  }
   return UnixProfiles{std::string(root) + "/parent", std::string(root) + "/child"};
 }
 
