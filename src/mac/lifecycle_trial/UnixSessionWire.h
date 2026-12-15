@@ -48,6 +48,8 @@ struct UnixProfileSetup {
 };
 std::optional<UnixProfiles> PrepareUnixProfiles(std::string_view root, UnixProfileSetup* trace = nullptr);
 bool RunUnixAckDiagnostics(const std::string& child_profile, UnixSdkObservations& seen);
+bool ProductPortRejectsNoAdmission();
+bool ProductPortRejectsLocalPeer(const std::string& child_profile, UnixSdkObservations& seen);
 std::unique_ptr<mac_candidate::Connection> MakeUnixSessionProbe(
     const std::string& child_profile, bool lose_reply, UnixSdkObservations& seen);
 int RunUnixSessionChild(std::string_view socket, std::string_view parent, std::string_view version,

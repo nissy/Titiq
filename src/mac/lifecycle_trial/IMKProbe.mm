@@ -1177,6 +1177,33 @@ int UnixAckOnly() {
   return observed ? 0 : 77;
 }
 
+int ProductPortNegative() {
+  using mozc::mac_trial::UnixOperation;
+  const bool missing_rejected = mozc::mac_trial::ProductPortRejectsNoAdmission();
+  Log(@{@"stage":@"product_port_missing", @"port_absent":@(missing_rejected)});
+  // A missing proof must fail before any AppKit setup or child launch.
+  if (!missing_rejected) return 77;
+  const char* root = std::getenv("TITIQ_TRIAL_PROFILE");
+  const auto dirs = root ? mozc::mac_trial::PrepareUnixProfiles(root) : std::nullopt;
+  const auto policy = dirs ? ProbeOwnApplicationPolicy() : OwnApplicationPolicy{};
+  mozc::mac_trial::UnixSdkObservations seen;
+  const bool observed = dirs && policy.Confirmed() &&
+      mozc::mac_trial::ProductPortRejectsLocalPeer(dirs->child, seen);
+  const auto sent = [&](UnixOperation op) { return seen.sent[static_cast<size_t>(op)]; };
+  Log(@{@"stage":@"product_port_local_peer", @"profile_prepared":@(dirs.has_value()),
+        @"prohibited_and_inactive_before_spawn":@(seen.prohibited_and_inactive_before_spawn),
+        @"spawns":@(seen.spawns), @"accepts":@(seen.accepts), @"hello_bytes":@(seen.hello_bytes),
+        @"ack_bytes":@(seen.ack_bytes), @"ack_exact":@(seen.ack_matches),
+        @"peer_after_ack":@(seen.peer_after_ack), @"local_proof_minted":@(seen.product_admitted_harness),
+        @"port_absent":@(seen.product_rejected), @"create_sent":@(sent(UnixOperation::kCreate)),
+        @"on_sent":@(sent(UnixOperation::kOn)), @"letter_sent":@(sent(UnixOperation::kLetter)),
+        @"return_sent":@(sent(UnixOperation::kReturn)), @"delete_sent":@(sent(UnixOperation::kDelete)),
+        @"unsupported_calls":@(seen.unsupported_calls), @"sdk_inputs":@(seen.sdk_attempts),
+        @"child_reaped":@(seen.child_reaped), @"endpoint_closed":@(seen.endpoint_closed),
+        @"path_closed":@(seen.path_closed), @"child_exit":@(seen.child_exit), @"observed":@(observed)});
+  return observed ? 0 : 77;
+}
+
 int UnixSdkProbe(bool lost) {
   using mozc::mac_trial::UnixCounts;
   const char* root = std::getenv("TITIQ_TRIAL_PROFILE");
@@ -1427,6 +1454,9 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--unix-setup-readonly") return UnixSetupReadonly();
     if (argc == 2 && std::string_view(argv[1]) == "--unix-setup-only") return UnixSetupOnly();
     if (argc == 2 && std::string_view(argv[1]) == "--unix-ack-only") return UnixAckOnly();
+    if (argc == 2 && std::string_view(argv[1]) == "--product-port-negative") {
+      return ProductPortNegative();
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--unix-session-normal") return UnixSdkProbe(false);
     if (argc == 2 && std::string_view(argv[1]) == "--unix-session-lost") return UnixSdkProbe(true);
     if (argc == 2 && std::string_view(argv[1]) == "--candidate-down-appkit-flags") {

@@ -858,6 +858,7 @@ mozc_objc_library(
         ":lifecycle_trial_swift",
         ":lifecycle_trial_wire",
         ":swift_input_candidate_controller",
+        ":swift_input_candidate_product_port",
         ":unix_fixture_socket",
         "//base:system_util",
         "//base:version",
@@ -899,6 +900,21 @@ mozc_objc_library(
         "//protocol:commands_cc_proto",
     ],
     alwayslink = True,
+)
+
+# Assembly gate only. No system proof provider or runtime connection is wired.
+mozc_objc_library(
+    name = "swift_input_candidate_product_port",
+    srcs = ["swift_input_candidate/ProductPort.mm"],
+    hdrs = ["swift_input_candidate/ProductPort.h"],
+    sdk_frameworks = ["InputMethodKit"],
+    tags = ["manual"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":swift_input_candidate_controller",
+        "//client",
+        "//protocol:commands_cc_proto",
+    ],
 )
 
 mozc_objc_library(

@@ -82,9 +82,11 @@ class AdmittedPeer final {
   enum class Origin { kSystem, kFixture, kLocalHarness };
   enum class Receipt { kNotSent, kUnknown, kReply };
 
-  // The production friend exists only as a type boundary for future
-  // OS authentication, not as an implementation or a place to pass a
-  // self-asserted identity. Only the isolated friend can mint fixture origin.
+  // The candidate assembler can inspect the origin of existing proof. A
+  // future system issuer must verify the OS peer before Admit(kSystem);
+  // inspection never authenticates a caller or creates a proof.
+  bool HasOrigin(Origin expected) const { return origin_ == expected; }
+
   static std::unique_ptr<AdmittedPeer> Admit(
       Origin origin, std::unique_ptr<FixedPeerChannel> channel,
       const PeerObservation& handshake, uint32_t expected_protocol, uint32_t expected_user,

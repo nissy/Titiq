@@ -1060,7 +1060,7 @@ std::unique_ptr<Client::PreparedEdit> Client::OpenPreparedEditImpl(
     std::unique_ptr<AdmittedPeer> peer, AdmittedPeer::Origin origin, EditDelivery& delivery) {
   delivery = EditDelivery::kNotSent;
   if (id_ != 0 || server_status_ != SERVER_UNKNOWN || prepared_peer_ || !peer ||
-      peer->origin_ != origin) return nullptr;
+      !peer->HasOrigin(origin)) return nullptr;
   prepared_peer_ = std::move(peer);
   commands::Output created;
   delivery = ExchangePrepared(CreateSessionInput(), created);

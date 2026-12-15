@@ -23,6 +23,14 @@ generation. Missing capability must not cause lookup, start, fallback or
 replay. SDK class linkage and plist resource checks cannot prove launch, real
 IME behavior, peer identity, response timing, signing or notarization.
 
+The candidate-only ProductPort assembles an already system-admitted peer into
+the shared Client prepared-edit path. It never obtains proof from a string,
+PID, local fixture or service lookup. There is no system-proof issuer, and the
+unregistered bundle/main does not link or run this port yet. The manual SDK
+probe links it only to check that missing and local-harness admission are both
+rejected before opening a Session, even after a fresh private local handshake.
+It supplies no evidence that an installed or signed helper can be admitted.
+
 The separate manual swift_live_editor target links the same Controller and
 supplies a local SessionHandler endpoint, an offscreen NSTextView, and a
 detached candidate view in a never-ordered window. It invokes handleEvent

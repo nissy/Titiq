@@ -12,6 +12,7 @@
 #include "data_manager/oss/oss_data_manager.h"
 #include "engine/engine.h"
 #include "mac/lifecycle_trial/UnixFixtureSocket.h"
+#include "mac/swift_input_candidate/ProductPort.h"
 #include "protocol/config.pb.h"
 #include "session/session_handler.h"
 
@@ -26,11 +27,16 @@ class LocalHarnessProof {
  public:
   // Admission handles are observations of one already matched private FD.
   // This manual-only origin is not accepted by the public product entry.
+  static std::unique_ptr<AdmittedPeer> Mint(
+      std::unique_ptr<client::FixedPeerChannel> channel, const PeerObservation& proof) {
+    return AdmittedPeer::Admit(AdmittedPeer::Origin::kLocalHarness, std::move(channel), proof,
+        IPC_PROTOCOL_VERSION, geteuid(), proof.endpoint.audit_session);
+  }
+
   static std::unique_ptr<Client::PreparedEdit> Open(
       Client& client, std::unique_ptr<client::FixedPeerChannel> channel, const PeerObservation& proof,
       bool product, Client::EditDelivery& receipt, bool& minted) {
-    auto peer = AdmittedPeer::Admit(AdmittedPeer::Origin::kLocalHarness, std::move(channel), proof,
-        IPC_PROTOCOL_VERSION, geteuid(), proof.endpoint.audit_session);
+    auto peer = Mint(std::move(channel), proof);
     minted = peer != nullptr;
     if (!peer) return nullptr;
     return product ? client.OpenPreparedEdit(std::move(peer), receipt) :
@@ -508,6 +514,25 @@ bool RunUnixAckDiagnostics(const std::string& child_profile, UnixSdkObservations
   const bool ready = rig.Open(child_profile, "ack-only");
   rig.Finish();
   return ready;
+}
+
+bool ProductPortRejectsNoAdmission() {
+  return !mac_candidate::MakeProductPort(nullptr);
+}
+
+bool ProductPortRejectsLocalPeer(const std::string& child_profile, UnixSdkObservations& seen) {
+  Rig rig(seen);
+  if (rig.Open(child_profile, "ack-only")) {
+    const auto proof = rig.Observe();
+    auto peer = proof ? LocalHarnessProof::Mint(std::make_unique<Channel>(rig), *proof) : nullptr;
+    seen.product_admitted_harness = peer != nullptr;
+    seen.product_rejected = peer && !mac_candidate::MakeProductPort(std::move(peer));
+  }
+  rig.Finish();
+  return seen.product_rejected && seen.endpoint_closed && seen.child_reaped &&
+      seen.path_closed && seen.child_exit == 0 && seen.spawns == 1 && seen.accepts == 1 &&
+      seen.attempted == UnixCounts{} && seen.sent == UnixCounts{} && seen.replied == UnixCounts{} &&
+      seen.unsupported_calls == 0 && seen.sdk_attempts == 0;
 }
 
 std::unique_ptr<mac_candidate::Connection> MakeUnixSessionProbe(
