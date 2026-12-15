@@ -268,6 +268,7 @@ enum Event {
 }
 
 enum DeferredEvent {
+    case sourceMode(TQTrialOwner, AnyObject, TQTrialInputMode)
     case wake(Ticket, TQTrialOwner, AnyObject)
     case candidate(Ticket, TQTrialOwner, AnyObject, Int32)
     case redraw(TQTrialOwner, AnyObject), presented(Ticket, Bool)
@@ -325,6 +326,12 @@ struct ActiveField {
     public func handle(key: AnyObject, code: UInt32, intent: TQTrialKeyIntent,
                        host: AnyObject, port: TQTrialPort) -> Bool {
         drive(.key(port.trialOwner, host, Stroke(packet: key, code: code, intent: intent)), port)
+    }
+
+    @objc(inputSourceModeIdentifier:host:port:)
+    public func inputSourceMode(identifier: String, host: AnyObject, port: TQTrialPort) {
+        guard let requested = TQTrialInputMode(sourceIdentifier: identifier) else { return }
+        _ = drive(.deferred(.sourceMode(port.trialOwner, host, requested)), port)
     }
 
     private func canRead(_ ticket: Ticket, _ fact: TQTrialObserved) -> Bool {

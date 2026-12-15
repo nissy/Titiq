@@ -874,3 +874,42 @@ mozc_cc_binary(
     tags = ["manual"],
     deps = [":lifecycle_imk_probe_lib"],
 )
+
+# Manual link/package check only, never a Titiq installer input.
+mozc_objc_library(
+    name = "swift_input_candidate_main",
+    srcs = [
+        "swift_input_candidate/Controller.mm",
+        "swift_input_candidate/main.cc",
+    ],
+    sdk_frameworks = [
+        "AppKit",
+        "InputMethodKit",
+    ],
+    tags = ["manual"],
+    deps = [
+        ":keycode_map",
+        ":lifecycle_trial_swift",
+        ":lifecycle_trial_wire",
+    ],
+    alwayslink = True,
+)
+
+mozc_macos_application(
+    name = "swift_input_candidate_bundle",
+    app_icons = ["//data/images/mac:product_icon.icns"],
+    bundle_id = MACOS_BUNDLE_ID_PREFIX + ".SwiftCandidate",
+    bundle_name = "TitiqSwiftCandidate",
+    features = ["disable_legacy_signing"],
+    infoplists = ["swift_input_candidate/Info.plist"],
+    resources = [
+        "//data/images/mac:direct.tiff",
+        "//data/images/mac:full_ascii.tiff",
+        "//data/images/mac:full_katakana.tiff",
+        "//data/images/mac:half_katakana.tiff",
+        "//data/images/mac:hiragana.tiff",
+        "//data/images/mac:input_mode_icons",
+    ],
+    tags = ["manual"],
+    deps = [":swift_input_candidate_main"],
+)

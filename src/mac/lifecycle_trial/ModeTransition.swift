@@ -2,6 +2,21 @@
 // SPDX-License-Identifier: BSD-3-Clause
 import Foundation
 
+// Interpret the platform source ID; do not infer a mode from an unknown ID.
+private enum SystemInputMode: String {
+    case hiragana = "com.apple.inputmethod.Japanese"
+    case roman = "com.apple.inputmethod.Roman"
+
+    var requested: TQTrialInputMode { self == .hiragana ? .hiragana : .direct }
+}
+
+extension TQTrialInputMode {
+    init?(sourceIdentifier: String) {
+        guard let mode = SystemInputMode(rawValue: sourceIdentifier) else { return nil }
+        self = mode.requested
+    }
+}
+
 struct ModeProof {
     let requested: TQTrialInputMode
     let caret: NSRange
@@ -24,15 +39,17 @@ struct ModeProof {
 // This is a transition of the same edit owner, not a mode cache in the port.
 extension State {
     mutating func routeMode(_ key: Stroke, _ host: AnyObject) -> Action? {
-        if let requested = key.mode {
-            guard active?.mode != requested, edit?.composition.hasNoOwnedMark == true else { return .consumeKey }
-            return observe(nextTicket(), host, .command(.mode(requested)))
-        }
+        if let requested = key.mode { return requestMode(requested, host) }
         switch active?.mode {
         case .hiragana: return nil
         case .direct: return key.plainLetter ? .delegateKey : .consumeKey
         case nil: return .consumeKey
         }
+    }
+
+    mutating func requestMode(_ requested: TQTrialInputMode, _ host: AnyObject) -> Action {
+        guard active?.mode != requested, edit?.composition.hasNoOwnedMark == true else { return .consumeKey }
+        return observe(nextTicket(), host, .command(.mode(requested)))
     }
 
     mutating func acceptMode(_ ticket: Ticket, _ proof: ModeProof,

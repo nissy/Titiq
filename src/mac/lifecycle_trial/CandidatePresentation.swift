@@ -62,3 +62,47 @@ enum Presentation {
     case first(Mark, Origin, CandidateListing)
     case redraw(PresentedList)
 }
+
+// Freeze the verified list and all of its UI effects against one State.
+extension State {
+    mutating func preparePresentation(_ intent: Presentation, _ fact: TQTrialObserved) -> Action {
+        let shown: PresentedList
+        switch intent {
+        case let .first(mark, origin, listing):
+            guard mark.reflected(fact) else { return stop() }
+            edit?.composition = .mark(mark, origin)
+            guard let revision = fact.revision else {
+                work = .ready
+                return dropList()
+            }
+            shown = PresentedList(ticket: nextTicket(), listing: listing,
+                                  proof: MarkProof(mark: mark, revision: revision.uint64Value))
+        case let .redraw(previous):
+            guard previous.proof.matches(fact) else { return stop() }
+            shown = previous
+        }
+        edit?.shown = nil
+        work = .presenting(shown)
+        return .present(shown)
+    }
+
+    mutating func presented(_ ticket: Ticket, _ drew: Bool) -> Action {
+        guard case let .presenting(shown) = work, shown.ticket == ticket else { return .consumeKey }
+        if drew { edit?.shown = shown }
+        work = .ready
+        return .consumeKey
+    }
+
+    mutating func redraw(_ owner: TQTrialOwner, _ host: AnyObject) -> Action {
+        guard case .ready = work, owns(owner, host), let shown = edit?.shown else { return .consumeKey }
+        return observe(nextTicket(), host, .presentation(.redraw(shown)))
+    }
+
+    mutating func click(_ ticket: Ticket, _ owner: TQTrialOwner, _ host: AnyObject, _ id: Int32) -> Action {
+        guard case .ready = work, owns(owner, host), let shown = edit?.shown,
+              shown.ticket == ticket, let row = shown.row(id) else { return .consumeKey }
+        let action = shown.listing.action
+        let target = Target.candidate(shown.proof, action, row.text)
+        return observe(nextTicket(), host, .command(.targeted(target, .candidate(action, row))))
+    }
+}
