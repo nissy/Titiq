@@ -70,3 +70,14 @@ reply, including one with the expected next sequence. Before future
 promotion, independently bind replies to the current request, not merely a
 predictable sequence or a pre-send peek. No new data framing or output
 acceptance is added here.
+
+## Dedicated helper: one-request evaluation
+
+The fixed-endpoint manual probe now uses the candidate's shared
+PreparedSessionEval boundary for real SessionHandler evaluation. It checks
+the prepared request kind and bound Session ID before evaluating once,
+then exposes only a reply with the matching ID (or the newly created ID).
+The fixture still owns profile/setup, exact a/Return order, the stream,
+failure injection and evidence. The existing Prepared client still owns
+response validation. There is no new transport, retry, sign/launch path,
+or evaluation dependency in either closed packaging executable.

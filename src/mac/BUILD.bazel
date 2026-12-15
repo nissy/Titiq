@@ -837,6 +837,19 @@ mozc_cc_binary(
     deps = [":lifecycle_trial_lib"],
 )
 
+# Real Session evaluation for the manual fixed-endpoint probe and eventually
+# the dedicated helper. Neither closed packaging main links this boundary.
+mozc_cc_library(
+    name = "swift_input_candidate_prepared_session_eval",
+    srcs = ["swift_input_candidate/PreparedSessionEval.cc"],
+    hdrs = ["swift_input_candidate/PreparedSessionEval.h"],
+    tags = ["manual"],
+    deps = [
+        "//protocol:commands_cc_proto",
+        "//session:session_handler",
+    ],
+)
+
 # SDK-only manual probe: no installed input source, app target or server.
 mozc_objc_library(
     name = "lifecycle_imk_probe_lib",
@@ -860,6 +873,7 @@ mozc_objc_library(
         ":lifecycle_trial_swift",
         ":lifecycle_trial_wire",
         ":swift_input_candidate_controller",
+        ":swift_input_candidate_prepared_session_eval",
         ":swift_input_candidate_product_port",
         ":unix_fixture_socket",
         "//base:system_util",

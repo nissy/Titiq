@@ -13,6 +13,7 @@
 #include "engine/engine.h"
 #include "ipc/fixed_peer_frame.h"
 #include "mac/lifecycle_trial/UnixFixtureSocket.h"
+#include "mac/swift_input_candidate/PreparedSessionEval.h"
 #include "mac/swift_input_candidate/ProductPort.h"
 #include "protocol/config.pb.h"
 #include "session/session_handler.h"
@@ -50,7 +51,8 @@ using namespace unix_fixture;
 using commands::Input;
 using commands::KeyEvent;
 using commands::Output;
-using commands::SessionCommand;
+using mac_candidate::PreparedEvalResult;
+using mac_candidate::PreparedRequestKind;
 namespace wire = ipc::fixed_peer_wire;
 constexpr wire::Kind kInput = wire::Kind::kInput, kOutput = wire::Kind::kOutput;
 constexpr size_t kLimit = 64 * 1024;
@@ -60,21 +62,19 @@ constexpr char kAckEvidence[] = "unix-ack-observation.json";
 size_t Index(UnixOperation op) { return static_cast<size_t>(op); }
 
 std::optional<UnixOperation> Operation(const Input& input) {
-  switch (input.type()) {
-    case Input::CREATE_SESSION: return UnixOperation::kCreate;
-    case Input::DELETE_SESSION: return UnixOperation::kDelete;
-    case Input::SEND_COMMAND:
-      if (input.command().type() == SessionCommand::TURN_ON_IME &&
-          input.command().composition_mode() == commands::HIRAGANA) return UnixOperation::kOn;
-      return {};
-    case Input::SEND_KEY:
+  switch (mac_candidate::ClassifyPreparedRequest(input)) {
+    case PreparedRequestKind::kCreate: return UnixOperation::kCreate;
+    case PreparedRequestKind::kDelete: return UnixOperation::kDelete;
+    case PreparedRequestKind::kOn: return UnixOperation::kOn;
+    case PreparedRequestKind::kKey:
       if (input.key().has_key_code() && !input.key().has_special_key() &&
           input.key().key_code() == 'a') return UnixOperation::kLetter;
       if (input.key().has_special_key() && !input.key().has_key_code() &&
           input.key().special_key() == KeyEvent::ENTER) return UnixOperation::kReturn;
       return {};
-    default: return {};
+    case PreparedRequestKind::kUnsupported: return {};
   }
+  return {};
 }
 
 Frame Header(const Frame& hello, wire::Kind kind, uint64_t sequence) {
@@ -441,13 +441,13 @@ bool EvaluateSession(int fd, SessionHandler& handler, const Frame& hello, const 
     }
     const size_t op = Index(current);
     ++log.received[op];
-    if (current != UnixOperation::kCreate && (!actual_session || input->id() != actual_session)) return false;
-    if (!handler.EvalCommand(&command)) return false;
+    const auto evaluation = mac_candidate::EvaluatePreparedRequest(handler, actual_session, command);
+    if (evaluation == PreparedEvalResult::kRejectedBeforeEval ||
+        evaluation == PreparedEvalResult::kEngineRejected) return false;
     ++log.eval[op];
+    if (evaluation != PreparedEvalResult::kReply) return false;
     const auto& output = command.output();
-    if (output.error_code() != Output::SESSION_SUCCESS || !output.has_id() || !output.id()) return false;
     if (current == UnixOperation::kCreate) actual_session = output.id();
-    if (output.id() != actual_session) return false;
     if (current == UnixOperation::kReturn) {
       log.valid_return = output.has_consumed() && output.consumed() &&
           output.has_result() && output.result().type() == commands::Result::STRING &&
