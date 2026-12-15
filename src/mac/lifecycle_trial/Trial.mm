@@ -1103,6 +1103,100 @@ void BasicLiveInput(Loopback& server) {
   Check(live_preedit, "live preedit shows Japan before Return");
 }
 
+// Session's DisableLiveBeforeRedrawWithoutCorrection, Enter row: an
+// acknowledged settings change must not commit or repaint the held mark.
+void DisableLiveBeforeReturn(Loopback& server) {
+  TQTrialController* entry = [[TQTrialController alloc] initWithLoopback:&server];
+  TQTrialTextView* field = Field();
+  Focus(entry, field);
+  Type(entry, field, "nihon");
+  const auto session = server.last_session;
+  const int marks = entry.marks;
+  const NSRange selection = field.selectedRange;
+  const auto sample = [&](NSString* stage, NSDictionary* extras) {
+    NSMutableDictionary* row = [@{@"stage":stage,
+        @"session":String(std::to_string(server.last_session)),
+        @"text":field.string, @"selection":Range(field.selectedRange),
+        @"mark":Range(field.markedRange), @"marked":@(field.hasMarkedText),
+        @"thin":@(field.thin), @"sent":@(server.sent), @"commands":@(server.commands),
+        @"results":@(server.results), @"inserts":@(entry.inserts), @"marks":@(entry.marks),
+        @"schedules":@(entry.schedules), @"opens":@(server.opens)} mutableCopy];
+    [row addEntriesFromDictionary:extras];
+    Observe(row);
+  };
+  Check(session && server.sent == 5 && server.results == 0 && entry.inserts == 0 &&
+        server.last_output.live_conversion() && field.thin &&
+        [field.string isEqualToString:@"日本"] && NSEqualRanges(field.markedRange, NSMakeRange(0, 2)),
+        "live marks Japan before the save");
+  sample(@"initial", @{@"live":@(server.last_output.live_conversion())});
+
+  // Use the actual configuration transaction used by SettingsBridge. This
+  // client has no editor session and all traffic stays on this fake transport.
+  mozc::client::Client settings;
+  settings.SetIPCClientFactory(&server);
+  settings.SetServerLauncher(std::make_unique<NoLauncher>());
+  mozc::config::Config before;
+  Check(settings.GetConfig(&before) && before.use_live_conversion() &&
+        !before.use_auto_conversion() && !before.use_zenz_live_correction(),
+        "read the existing compatible Live ON config");
+  auto desired = before;
+  desired.set_use_live_conversion(false);
+  mozc::config::Config saved, effective;
+  const auto ack = settings.CompareAndSetConfig(before, desired, &saved);
+  Check(ack == Output::CONFIG_UPDATE_SUCCESS && !saved.use_live_conversion() &&
+        settings.GetConfig(&effective) &&
+        !effective.use_live_conversion() && !effective.use_auto_conversion() &&
+        !effective.use_zenz_live_correction(),
+        "receive acknowledgement and read back Live OFF");
+
+  // This is an engine status probe on the original id, not an IMK mode
+  // notification or a Swift preedit injection.
+  Input input;
+  input.set_id(session);
+  input.set_type(Input::SEND_COMMAND);
+  input.mutable_command()->set_type(SessionCommand::GET_STATUS);
+  std::string reply;
+  Output status;
+  const int commands = server.commands;
+  Check(server.NewClient("trial-status")->Call(input.SerializeAsString(), &reply, absl::Seconds(1)) &&
+        status.ParseFromString(reply) && status.error_code() == Output::SESSION_SUCCESS &&
+        status.id() == session && status.has_status() && !status.has_preedit() && !status.has_result() &&
+        server.commands == commands + 1 && server.sent == 5 && entry.marks == marks &&
+        server.results == 0 && entry.inserts == 0 && entry.schedules == 0 &&
+        [field.string isEqualToString:@"日本"] && field.thin &&
+        NSEqualRanges(field.markedRange, NSMakeRange(0, 2)) && NSEqualRanges(field.selectedRange, selection),
+        "configuration and status leave the visible mark intact");
+  sample(@"settings_applied", @{
+      @"ack":String(Output::ConfigUpdateResult_Name(ack)),
+      @"saved_live":@(saved.use_live_conversion()), @"live":@(effective.use_live_conversion()),
+      @"auto":@(effective.use_auto_conversion()), @"zenz":@(effective.use_zenz_live_correction()),
+      @"status_id":String(std::to_string(status.id())), @"status_preedit":@(status.has_preedit()),
+      @"status_result":@(status.has_result()), @"status_error":String(Output::ErrorCode_Name(status.error_code()))});
+
+  Check(Send(entry, field, kVK_Return, @"\r") && server.last_special == KeyEvent::ENTER &&
+        server.last_session == session && server.sent == 6 && server.results == 1 &&
+        server.last_output.result().value() == "日本" && entry.inserts == 1 && entry.marks == marks &&
+        [field.string isEqualToString:@"日本"] && !field.hasMarkedText &&
+        NSEqualRanges(field.lastInserted, NSMakeRange(0, 2)),
+        "one Return commits exactly the spelling that remained on screen");
+  sample(@"committed_visible", @{
+      @"return":@(server.last_special == KeyEvent::ENTER),
+      @"result":String(server.last_output.result().value()), @"replacement":Range(field.lastInserted)});
+
+  // Distinguish retaining that one visible spelling from ignoring the setting.
+  // Explicit nn completes the kana ん without relying on a pending Latin n.
+  Type(entry, field, "nihonn");
+  Check(!server.last_output.live_conversion() && server.last_output.has_preedit() &&
+        !server.last_output.has_result() && server.last_session == session && server.sent == 12 &&
+        server.results == 1 && entry.inserts == 1 && entry.schedules == 0 &&
+        [field.string isEqualToString:@"日本にほん"] && field.thin &&
+        NSEqualRanges(field.markedRange, NSMakeRange(2, 3)) &&
+        NSEqualRanges(field.selectedRange, NSMakeRange(5, 0)),
+        "new reading, same session, no automatic conversion or additional commit");
+  sample(@"fresh_reading", @{
+      @"live":@(server.last_output.live_conversion()), @"has_result":@(server.last_output.has_result())});
+}
+
 // Mac contract: controlled callback and replies, not a model run. The
 // ignored reply enters through SendKey. No application handles that
 // delegated key in this offscreen editor.
@@ -1248,7 +1342,8 @@ int main(int argc, char** argv) {
     const bool basic = argc == 2 && std::string_view(argv[1]) == "--basic-live";
     const bool correction = argc == 2 && std::string_view(argv[1]) == "--correction";
     const bool live_correction = argc == 2 && std::string_view(argv[1]) == "--correction-live";
-    if (live || basic || live_correction) {
+    const bool settings_switch = argc == 2 && std::string_view(argv[1]) == "--live-off-before-return";
+    if (live || basic || live_correction || settings_switch) {
       if (live) config.set_session_keymap(mozc::config::Config::MSIME);
       config.set_incognito_mode(false);
       config.set_use_live_conversion(true);
@@ -1270,7 +1365,8 @@ int main(int argc, char** argv) {
                         ReadInterruption::kMoveAfter}) {
         InterruptUndoRead(loop, mode);
       }
-    } else if (basic) BasicLiveInput(loop);
+    } else if (settings_switch) DisableLiveBeforeReturn(loop);
+    else if (basic) BasicLiveInput(loop);
     else if (live) InspectLive(loop,argv[2]);
     else Run(loop);
     return 0;
