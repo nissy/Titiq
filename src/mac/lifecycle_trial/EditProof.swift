@@ -86,7 +86,8 @@ struct UndoSpan {
     func restoration(_ reply: TQTrialReply) -> Preedit? {
         let count = insertion.span.text.unicodeScalars.count
         guard reply.received, reply.consumed, !reply.hasOtherEffects, !reply.live,
-              !reply.undo.callback, reply.result == nil, reply.undo.length?.intValue == count,
+              reply.correction == nil, !reply.correctionPending, !reply.undo.callback,
+              reply.result == nil, reply.undo.length?.intValue == count,
               reply.undo.offset?.intValue == -count, let segments = reply.preedit,
               let restored = Preedit(segments, live: false, caret: reply.preeditCaretUTF16),
               restored.styled.length < Int.max - insertion.length else {
@@ -105,7 +106,15 @@ struct VerifiedUndo {
     }
 }
 
+// Held only by the .mark of one edit session; never by the timer itself.
+struct ScheduledCorrection {
+    let ticket: Ticket
+    let packet: AnyObject
+    let revision: UInt64
+}
+
 enum Target {
+    case correction(Mark, revision: UInt64)
     case caret(NSRange), mark(Mark), protectedFresh, prefix(Remainder), undo(VerifiedUndo)
 
     func matches(_ fact: TQTrialObserved) -> Bool {
@@ -113,6 +122,8 @@ enum Target {
         case let .caret(range):
             return !fact.secure && fact.marked?.rangeValue.length == 0 && fact.caret?.rangeValue == range
         case let .mark(mark): return mark.reflected(fact)
+        case let .correction(mark, revision):
+            return fact.revision?.uint64Value == revision && mark.reflected(fact)
         case let .prefix(rest): return rest.insertion.matches(fact)
         case let .undo(proof): return proof.matches(fact)
         case .protectedFresh: return fact.secure && fact.marked?.rangeValue.length == 0
@@ -122,7 +133,7 @@ enum Target {
     var replacement: NSRange? {
         switch self {
         case let .caret(range): return range
-        case let .mark(mark): return mark.range
+        case let .mark(mark), let .correction(mark, _): return mark.range
         case let .prefix(rest): return rest.insertion.caret
         case .protectedFresh, .undo: return nil
         }
@@ -137,7 +148,8 @@ struct Stroke {
 
 enum Origin { case ordinary, continuation }
 enum Composition {
-    case idle, mark(Mark, Origin), deferred(Remainder), committed(VerifiedUndo)
+    case idle, mark(Mark, Origin, ScheduledCorrection? = nil)
+    case deferred(Remainder), committed(VerifiedUndo)
 }
 
 enum Observation {
@@ -145,6 +157,8 @@ enum Observation {
     case prefix(Remainder, next: Stroke?)
     case prepare(VerifiedUndo)
     case confirm(UndoSpan)
+    case schedule(Mark, Origin, TQTrialCorrection)
+    case poll(Mark, ScheduledCorrection)
 
     var query: TQTrialQuery {
         switch self {
@@ -152,12 +166,14 @@ enum Observation {
         case let .prefix(rest, _): return TQTrialQuery(probe: rest.insertion.span.range)
         case let .prepare(proof): return proof.content.query
         case let .confirm(content): return content.query
+        case .schedule, .poll: return TQTrialQuery()
         }
     }
 }
 
 enum Followup {
-    case ordinary, mark(Origin), split(Preedit), prefix(Remainder), resume(Stroke)
+    case ordinary, mark(Origin, TQTrialCorrection? = nil)
+    case split(Preedit), prefix(Remainder), resume(Stroke)
     case candidate(UInt64), confirm(UndoSpan), retire
 
     func query(for target: Target) -> TQTrialQuery {
@@ -188,19 +204,27 @@ enum Followup {
 }
 
 extension TQTrialReply {
-    var hasRegularPayload: Bool {
+    private var onlyContent: Bool {
         !hasOtherEffects && !undo.callback && undo.offset == nil && undo.length == nil
     }
 
+    var hasRegularPayload: Bool { onlyContent && correction == nil && !correctionPending }
+
+    func preeditAction(_ source: Composition?) -> Followup? {
+        guard onlyContent, correctionPending == (correction != nil) else { return nil }
+        return .mark(markOrigin(source), correction)
+    }
+
     var isUndoRequest: Bool {
-        received && consumed && !hasOtherEffects && undo.callback && result == nil && preedit == nil &&
+        received && consumed && !hasOtherEffects && correction == nil && !correctionPending &&
+            undo.callback && result == nil && preedit == nil &&
             undo.offset == nil && undo.length == nil
     }
 
     func markOrigin(_ source: Composition?) -> Origin {
         guard !live else { return .continuation }
         switch source {
-        case .idle, .mark(_, .ordinary): return .ordinary
+        case .idle, .mark(_, .ordinary, _): return .ordinary
         default: return .continuation
         }
     }
@@ -209,7 +233,7 @@ extension TQTrialReply {
         if let remaining { return .split(remaining) }
         // The Session controls persistence. Its private_input flag is not
         // an instruction to disable local text Undo in a non-secure field.
-        guard case .mark(_, .ordinary) = source, !live, undo.textResult,
+        guard case .mark(_, .ordinary, _) = source, !live, undo.textResult,
               let tag = undo.tag, tag.uint64Value > 0 else { return .ordinary }
         return .candidate(tag.uint64Value)
     }

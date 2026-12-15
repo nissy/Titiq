@@ -88,6 +88,7 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
   KeyEvent::SpecialKey last_special = KeyEvent::NO_SPECIALKEY;
   std::function<void(Output&)> scripted_reply;
   std::function<bool(const Input&, Output&)> undo_reply;
+  std::function<void(const Input&, Output&)> correction_reply;
 
  private:
   class Connection final : public mozc::IPCClientInterface {
@@ -115,6 +116,9 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
         if (notice) notice();
       }
       if (!owner_.handler_.EvalCommand(&c)) return false;
+      if (owner_.correction_reply && input.type() == Input::SEND_COMMAND) {
+        owner_.correction_reply(input, *c.mutable_output());
+      }
       if (owner_.undo_reply && input.type() == Input::SEND_COMMAND &&
           (input.command().type() == SessionCommand::PREPARE_UNDO ||
            input.command().type() == SessionCommand::UNDO)) {
@@ -171,6 +175,17 @@ NSUInteger UTF16Caret(NSString* text, NSUInteger points) {
   return i;
 }
 
+}  // namespace
+
+@interface TQCorrectionPacket : NSObject {
+ @public
+  SessionCommand command;
+}
+@end
+@implementation TQCorrectionPacket
+@end
+
+namespace {
 TQTrialReply* ReplyFacts(bool ok, const Output& out) {
   NSString* result = out.has_result() ? String(out.result().value()) : nil;
   NSMutableArray<TQTrialSegment*>* preedit = nil;
@@ -190,8 +205,16 @@ TQTrialReply* ReplyFacts(bool ok, const Output& out) {
   const auto& deletion = out.deletion_range();
   const bool undo = out.has_callback() &&
       out.callback().session_command().type() == SessionCommand::UNDO;
+  TQTrialCorrection* correction = nil;
+  if (out.has_callback() &&
+      out.callback().session_command().type() == SessionCommand::APPLY_ZENZ_LIVE_CORRECTION) {
+    TQCorrectionPacket* packet = [TQCorrectionPacket new];
+    packet->command = out.callback().session_command();
+    correction = [[TQTrialCorrection alloc] initWithPacket:packet
+        delay:out.callback().has_delay_millisec() ? @(out.callback().delay_millisec()) : nil];
+  }
   const bool other = !valid || out.has_url() || out.has_launch_tool_mode() ||
-      (out.has_callback() && !undo) || (out.has_deletion_range() &&
+      (out.has_callback() && !undo && !correction) || (out.has_deletion_range() &&
       !(deletion.has_offset() && deletion.has_length()));
   TQTrialUndoFacts* facts = [[TQTrialUndoFacts alloc]
       initWithTag:out.result().has_undo_id() ? @(out.result().undo_id()) : nil
@@ -202,7 +225,8 @@ TQTrialReply* ReplyFacts(bool ok, const Output& out) {
   return [[TQTrialReply alloc] initReceived:ok && valid consumed:out.consumed()
                                     effects:other result:result offset:out.result().cursor_offset()
                                    segments:preedit caret:UTF16Caret(joined, out.preedit().cursor())
-                                       live:out.live_conversion() undo:facts];
+                                       live:out.live_conversion() undo:facts
+                                 correction:correction pending:out.zenz_live_correction_pending()];
 }
 }  // namespace
 
@@ -247,6 +271,10 @@ TQTrialReply* ReplyFacts(bool ok, const Output& out) {
 @property(nonatomic, strong) NSNumber* privateInput;
 @property(nonatomic, readonly) int marks;
 @property(nonatomic, readonly) int inserts;
+@property(nonatomic, readonly) int schedules;
+@property(nonatomic, readonly) uint64_t scheduledTicket;
+@property(nonatomic, readonly) uint32_t requestedDelay;
+- (void)fireScheduledCorrection;
 - (instancetype)initWithLoopback:(Loopback*)loop;
 @end
 
@@ -256,6 +284,10 @@ TQTrialReply* ReplyFacts(bool ok, const Output& out) {
   KeyCodeMap* _map;
   int _marks;
   int _inserts;
+  __weak id _scheduledHost;
+  int _schedules;
+  uint64_t _scheduledTicket;
+  uint32_t _requestedDelay;
 }
 - (instancetype)initWithLoopback:(Loopback*)loop {
   self = [super init];
@@ -363,6 +395,29 @@ TQTrialReply* ReplyFacts(bool ok, const Output& out) {
   if (self.privateInput) context.set_is_private_input(self.privateInput.boolValue);
   Output out;
   const bool ok = session->client->SendKeyWithContext(packet->key, context, &out);
+  return ReplyFacts(ok, out);
+}
+// Manual timer port. It intentionally permits duplicate delivery so that
+// the Swift owner, not this adapter, is responsible for single consumption.
+- (int)schedules { return _schedules; }
+- (uint64_t)scheduledTicket { return _scheduledTicket; }
+- (uint32_t)requestedDelay { return _requestedDelay; }
+- (void)trialSchedule:(uint64_t)ticket host:(id)host delay:(uint32_t)delay {
+  ++_schedules;
+  _scheduledTicket = ticket;
+  _scheduledHost = host;
+  _requestedDelay = delay;
+}
+- (void)fireScheduledCorrection {
+  if (id host = _scheduledHost) [_lifecycle wake:_scheduledTicket host:host port:self];
+}
+- (TQTrialReply*)trialPoll:(id)payload session:(id)handle {
+  TQSessionHandle* session = handle;
+  TQCorrectionPacket* packet = payload;
+  Context context;
+  if (self.privateInput) context.set_is_private_input(self.privateInput.boolValue);
+  Output out;
+  const bool ok = session->client->SendCommandWithContext(packet->command, context, &out);
   return ReplyFacts(ok, out);
 }
 - (TQTrialReply*)trialUndo:(uint64_t)tag session:(id)handle prepare:(BOOL)prepare {
@@ -1026,6 +1081,102 @@ void BasicLiveInput(Loopback& server) {
   Check(live_preedit, "live preedit shows Japan before Return");
 }
 
+// Mac contract: controlled callback and replies, not a model run. The
+// ignored reply enters through SendKey. No application handles that
+// delegated key in this offscreen editor.
+enum class Wake { kCurrent, kSecure, kChangedRevision };
+void CheckCorrection(Loopback& server, bool live, Wake mode) {
+  TQTrialController* entry = [[TQTrialController alloc] initWithLoopback:&server];
+  TQTrialTextView* field = Field();
+  field.string = @"前後";
+  field.selectedRange = NSMakeRange(1, 0);
+  Focus(entry, field);
+  server.scripted_reply = [live](Output& out) {
+    Fixture(out, "かいぎ", 3);
+    out.set_live_conversion(live);
+    out.set_live_conversion_pending(live);
+    out.set_zenz_live_correction_pending(true);
+    auto* callback = out.mutable_callback();
+    callback->set_delay_millisec(1);
+    auto* poll = callback->mutable_session_command();
+    poll->set_type(SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
+    poll->set_live_conversion_key("かいぎ");
+    poll->set_live_conversion_generation(2);
+  };
+  const int sent = server.sent;
+  const int results = server.results;
+  const BOOL started = Send(entry, field, kVK_ANSI_K, @"k");
+  const uint64_t session = server.last_session;
+  const auto ticket = entry.scheduledTicket;
+  const bool secure = mode == Wake::kSecure;
+  const bool changed = mode == Wake::kChangedRevision;
+  const bool active = mode == Wake::kCurrent;
+  Observe(@{@"case":secure ? @"secure" : (changed ? @"revision" : @"current"), @"live":@(live),
+            @"session":String(std::to_string(session)), @"text":field.string, @"mark":Range(field.markedRange),
+            @"ticket":@(ticket), @"schedules":@(entry.schedules), @"delay":@(entry.requestedDelay),
+            @"marks":@(entry.marks), @"inserts":@(entry.inserts), @"sent":@(server.sent-sent)});
+  Check(started && ticket && session && entry.schedules == 1 && entry.requestedDelay == 1 &&
+        entry.marks == 1 && entry.inserts == 0 && [field.string isEqualToString:@"前かいぎ後"] &&
+        NSEqualRanges(field.markedRange,NSMakeRange(1,3)), "scheduled one visible mark");
+
+  int calls = 0;
+  server.correction_reply = [&](const Input& input, Output& reply) {
+    ++calls;
+    const auto& command = input.command();
+    Observe(@{@"command":@(command.type() == SessionCommand::APPLY_ZENZ_LIVE_CORRECTION),
+              @"key":String(command.live_conversion_key()), @"generation":@(command.live_conversion_generation()),
+              @"session":String(std::to_string(input.id()))});
+    Check(command.type() == SessionCommand::APPLY_ZENZ_LIVE_CORRECTION && input.id() == session &&
+          command.live_conversion_generation() == 2 && command.live_conversion_key() == "かいぎ",
+          "only the original Session-issued request is forwarded");
+    Fixture(reply, "会議", 2);
+    reply.set_live_conversion(live);
+    reply.set_live_conversion_pending(false);
+    reply.set_zenz_live_correction_pending(false);
+    reply.clear_callback();
+  };
+  server.scripted_reply = [](Output& out) {
+    Fixture(out, "かいぎ", 3);
+    out.set_consumed(false);
+    out.clear_callback();
+    out.set_zenz_live_correction_pending(false);
+  };
+  const BOOL handled = Send(entry, field, kVK_ANSI_I, @"i");
+  Observe(@{@"ignored":@(!server.last_output.consumed()), @"handled":@(handled),
+            @"session":String(std::to_string(server.last_session)), @"sent":@(server.sent-sent),
+            @"text":field.string, @"ticket":@(entry.scheduledTicket), @"schedules":@(entry.schedules),
+            @"marks":@(entry.marks), @"inserts":@(entry.inserts), @"calls":@(calls)});
+  Check(!handled && !server.last_output.consumed() && server.sent == sent + 2 && server.last_session == session &&
+        entry.scheduledTicket == ticket && entry.schedules == 1 && entry.marks == 1 && calls == 0 &&
+        [field.string isEqualToString:@"前かいぎ後"], "ignored answer: no new timer, redraw or poll");
+
+  const uint64_t revision = field.observationRevision;
+  if (changed) field.selectedRange = field.selectedRange;
+  const bool same = field.observationRevision == revision;
+  Check(same == !changed && NSEqualRanges(field.markedRange,NSMakeRange(1,3)) &&
+        [field.string isEqualToString:@"前かいぎ後"], "only the revision can change in this specimen");
+  entry.secure = secure;
+  field.observing = YES;
+  [entry fireScheduledCorrection];
+  field.observing = NO;
+  Observe(@{@"wake":@1, @"same_revision":@(same), @"protected":@(entry.secure),
+            @"text_reads":@(field.textReads), @"selection_reads":@(field.selectionReads),
+            @"text":field.string, @"mark":Range(field.markedRange), @"calls":@(calls),
+            @"schedules":@(entry.schedules), @"marks":@(entry.marks), @"inserts":@(entry.inserts)});
+  Check(calls == int(active) && entry.marks == 1 + int(active) && entry.inserts == 0 &&
+        [field.string isEqualToString:(active ? @"前会議後" : @"前かいぎ後")] &&
+        NSEqualRanges(field.markedRange,NSMakeRange(1,active ? 2 : 3)) &&
+        (secure ? field.reads == 0 : field.textReads > 0), "only current wake can show a correction");
+
+  entry.secure = NO;
+  [entry fireScheduledCorrection];
+  server.correction_reply = {};
+  Observe(@{@"wake":@2, @"calls":@(calls), @"marks":@(entry.marks), @"schedules":@(entry.schedules),
+            @"inserts":@(entry.inserts), @"results":@(server.results-results), @"text":field.string});
+  Check(calls == int(active) && entry.marks == 1 + int(active) && entry.schedules == 1 &&
+        entry.inserts == 0 && server.results == results, "repeated timer cannot send, redraw, commit or reschedule");
+}
+
 void InspectLive(Loopback& server, const char* text) {
   TQTrialTextView* control = Field();
   control.string = @"対照";
@@ -1061,7 +1212,9 @@ int main(int argc, char** argv) {
     config.set_use_zenz_live_correction(false);
     const bool live = argc == 3 && std::string_view(argv[1]) == "--r1-live";
     const bool basic = argc == 2 && std::string_view(argv[1]) == "--basic-live";
-    if (live || basic) {
+    const bool correction = argc == 2 && std::string_view(argv[1]) == "--correction";
+    const bool live_correction = argc == 2 && std::string_view(argv[1]) == "--correction-live";
+    if (live || basic || live_correction) {
       if (live) config.set_session_keymap(mozc::config::Config::MSIME);
       config.set_incognito_mode(false);
       config.set_use_live_conversion(true);
@@ -1074,7 +1227,11 @@ int main(int argc, char** argv) {
     Check(engine.ok(), "test-only Mozc engine created");
     [NSApplication sharedApplication];  // No app activation/window/IME registration.
     Loopback loop(std::move(engine).value());
-    if (basic) BasicLiveInput(loop);
+    if (correction || live_correction) {
+      CheckCorrection(loop, live_correction, Wake::kCurrent);
+      CheckCorrection(loop, live_correction, Wake::kSecure);
+      CheckCorrection(loop, live_correction, Wake::kChangedRevision);
+    } else if (basic) BasicLiveInput(loop);
     else if (live) InspectLive(loop,argv[2]);
     else Run(loop);
     return 0;

@@ -54,6 +54,18 @@ import Foundation
     }
 }
 
+// Preserve the Session-issued command verbatim. Mac owns the wake-up,
+// not the generation, scoring or decision about its linguistic relevance.
+@objcMembers public final class TQTrialCorrection: NSObject {
+    public let packet: AnyObject
+    public let delay: NSNumber?
+    @objc(initWithPacket:delay:)
+    public init(packet: AnyObject, delay: NSNumber?) {
+        self.packet = packet
+        self.delay = delay
+    }
+}
+
 @objcMembers public final class TQTrialReply: NSObject {
     public let received: Bool
     public let consumed: Bool
@@ -64,10 +76,14 @@ import Foundation
     public let live: Bool
     public let preeditCaretUTF16: Int
     public let undo: TQTrialUndoFacts
-    @objc(initReceived:consumed:effects:result:offset:segments:caret:live:undo:)
+    public let correction: TQTrialCorrection?
+    public let correctionPending: Bool
+    @objc(initReceived:consumed:effects:result:offset:segments:caret:live:undo:correction:pending:)
     public init(received: Bool, consumed: Bool, hasOtherEffects: Bool, result: String?,
                 resultCursorOffset: Int, preedit: [TQTrialSegment]?, preeditCaretUTF16: Int,
-                live: Bool, undo: TQTrialUndoFacts) {
+                live: Bool, undo: TQTrialUndoFacts, correction: TQTrialCorrection?, pending: Bool) {
+        self.correction = correction
+        correctionPending = pending
         self.undo = undo
         self.received = received
         self.consumed = consumed
@@ -118,6 +134,10 @@ import Foundation
                  authorizeRead: (TQTrialObserved) -> Bool) -> TQTrialObserved
     @objc(trialSend:session:secure:)
     func send(_ key: AnyObject, session: AnyObject, secure: Bool) -> TQTrialReply
+    @objc(trialSchedule:host:delay:)
+    func schedule(_ ticket: UInt64, host: AnyObject, delay: UInt32)
+    @objc(trialPoll:session:)
+    func poll(_ packet: AnyObject, session: AnyObject) -> TQTrialReply
     @objc(trialUndo:session:prepare:)
     func undo(_ tag: UInt64, session: AnyObject, prepare: Bool) -> TQTrialReply
     // Do not call the writer without consuming the Swift permission *after*
@@ -148,5 +168,85 @@ struct Preedit {
     func at(_ range: NSRange) -> TQTrialEdit {
         TQTrialEdit(commit: false, text: styled.string, selection: selection, replacement: range,
                     styled: styled)
+    }
+}
+
+// Each approved request produces one reply event, regardless of its wire
+// format. The state machine alone decides which request is appropriate.
+enum Request {
+    case key(AnyObject, secure: Bool)
+    case undo(UInt64, prepare: Bool)
+    case poll(AnyObject)
+
+    func send(to session: AnyObject, through port: TQTrialPort) -> TQTrialReply {
+        switch self {
+        case let .key(packet, secure): return port.send(packet, session: session, secure: secure)
+        case let .undo(tag, prepare): return port.undo(tag, session: session, prepare: prepare)
+        case let .poll(packet): return port.poll(packet, session: session)
+        }
+    }
+}
+
+@objcMembers public final class TQTrialLifecycle: NSObject {
+    private var state = State()
+
+    private func advance(_ event: Event) -> Action {
+        var next = state
+        let action = next.step(event)
+        state = next
+        return action
+    }
+
+    @objc(activateHost:port:)
+    public func activate(host: AnyObject, port: TQTrialPort) {
+        _ = drive(.activate(host), port)
+    }
+
+    @objc(deactivateHost:)
+    public func deactivate(host: AnyObject) { _ = advance(.deactivate(host)) }
+
+    @objc(wake:host:port:)
+    public func wake(ticket: UInt64, host: AnyObject, port: TQTrialPort) {
+        _ = drive(.wake(Ticket(value: ticket), host), port)
+    }
+
+    @objc(handleKey:code:undo:host:port:)
+    public func handle(key: AnyObject, code: UInt32, undo: Bool, host: AnyObject, port: TQTrialPort) -> Bool {
+        drive(.key(host, Stroke(packet: key, code: code, undo: undo)), port)
+    }
+
+    private func canRead(_ ticket: Ticket, _ fact: TQTrialObserved) -> Bool {
+        if case .authorizeRead = advance(.canRead(ticket, fact)) { return true }
+        return false
+    }
+
+    private func drive(_ event: Event, _ port: TQTrialPort) -> Bool {
+        var action = advance(event)
+        while true {
+            switch action {
+            case .delegateKey: return false
+            case .consumeKey: return true
+            case let .prepare(ticket):
+                action = advance(.opened(ticket, port.openSession()))
+            case let .observe(ticket, host, query):
+                let fact = port.observe(host: host, query: query) { self.canRead(ticket, $0) }
+                action = advance(.observed(ticket, fact))
+            case let .send(ticket, session, request):
+                action = advance(.reply(ticket, request.send(to: session, through: port)))
+            case let .schedule(ticket, host, delay):
+                port.schedule(ticket.value, host: host, delay: delay)
+                return true
+            case let .offer(ticket, host, change, query):
+                let outcome = port.offer(change, host: host, query: query,
+                                         authorizeRead: { self.canRead(ticket, $0) },
+                                         authorize: { fact in
+                    if case .authorize = self.advance(.willWrite(ticket, fact)) { return true }
+                    return false
+                })
+                action = advance(.didWrite(ticket, outcome))
+            case .authorize, .authorizeRead:
+                preconditionFailure("Unexpected nested authorization")
+            }
+        }
     }
 }

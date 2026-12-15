@@ -3,7 +3,7 @@
 import AppKit
 import Foundation
 
-private struct Ticket: Equatable { let value: UInt64 }
+struct Ticket: Equatable { let value: UInt64 }
 private struct EditSession {
     let engine: AnyObject
     var composition: Composition = .idle
@@ -22,22 +22,23 @@ private enum Work {
     case offering(Plan, TQTrialEdit, Followup)
     case writing(Ticket, TQTrialEdit, Followup)
 }
-private enum Event {
+enum Event {
     case activate(AnyObject), opened(Ticket, AnyObject?), deactivate(AnyObject)
     case key(AnyObject, Stroke), canRead(Ticket, TQTrialObserved), observed(Ticket, TQTrialObserved)
     case reply(Ticket, TQTrialReply), willWrite(Ticket, TQTrialObserved)
     case didWrite(Ticket, TQTrialWrite)
+    case wake(Ticket, AnyObject)
 }
-private enum Action {
+enum Action {
     case delegateKey, consumeKey, authorize, authorizeRead, prepare(Ticket)
-    case observe(Ticket, AnyObject, TQTrialQuery), send(Ticket, AnyObject, AnyObject, Bool)
+    case observe(Ticket, AnyObject, TQTrialQuery), send(Ticket, AnyObject, Request)
     case offer(Ticket, AnyObject, TQTrialEdit, TQTrialQuery)
-    case undo(Ticket, AnyObject, UInt64, prepare: Bool)
+    case schedule(Ticket, AnyObject, UInt32)
 }
 
 // The physical field outlives one conversion. Only activation can change the
 // field. Retiring an uncertain edit drops all of its data, not the field.
-private struct State {
+struct State {
     private var sequence: UInt64 = 0
     private var field: AnyObject?
     private var edit: EditSession?
@@ -54,6 +55,7 @@ private struct State {
         case let .reply(ticket, reply): return received(ticket, reply)
         case let .willWrite(ticket, fact): return willWrite(ticket, fact)
         case let .didWrite(ticket, outcome): return didWrite(ticket, outcome)
+        case let .wake(ticket, host): return wake(ticket, host)
         }
     }
 
@@ -143,9 +145,7 @@ private struct State {
         switch intent {
         case let .key(key, undo):
             let selected = undo.map(Target.undo) ?? target(edit.composition, fact)
-            guard let target = selected, target.matches(fact) else { return stop() }
-            work = .sending(Plan(ticket: ticket, target: target))
-            return .send(ticket, key.packet, edit.engine, fact.secure)
+            return dispatch(ticket, edit.engine, selected, .key(key.packet, secure: fact.secure), fact)
         case let .prefix(rest, next):
             guard Target.prefix(rest).matches(fact) else { return interrupted(rest, next, fact) }
             let plan = Plan(ticket: ticket, target: .prefix(rest))
@@ -154,14 +154,26 @@ private struct State {
         case let .prepare(proof):
             guard proof.matches(fact) else { return stop() }
             work = .previewing(ticket, proof)
-            return .undo(ticket, edit.engine, proof.content.tag, prepare: true)
+            return .send(ticket, edit.engine, .undo(proof.content.tag, prepare: true))
         case let .confirm(content):
             return confirm(ticket, content, fact, edit.engine)
+        case let .schedule(mark, origin, command):
+            return schedule(mark, origin, command, field, fact)
+        case let .poll(mark, pending):
+            let target = Target.correction(mark, revision: pending.revision)
+            return dispatch(ticket, edit.engine, target, .poll(pending.packet), fact)
         }
     }
 
+    private mutating func dispatch(_ ticket: Ticket, _ engine: AnyObject, _ target: Target?,
+                                   _ request: Request, _ fact: TQTrialObserved) -> Action {
+        guard let target, target.matches(fact) else { return stop() }
+        work = .sending(Plan(ticket: ticket, target: target))
+        return .send(ticket, engine, request)
+    }
+
     private func target(_ composition: Composition, _ fact: TQTrialObserved) -> Target? {
-        if case let .mark(mark, _) = composition { return .mark(mark) }
+        if case let .mark(mark, _, _) = composition { return .mark(mark) }
         if fact.secure { return .protectedFresh }
         guard let caret = fact.caret?.rangeValue, caret.location != NSNotFound, caret.length == 0 else {
             return nil
@@ -204,20 +216,22 @@ private struct State {
         }
         // In protected mode this trial proves PASSWORD dispatch only.
         // Without a range we must not infer where to write.
-        guard reply.hasRegularPayload, let range = plan.target.replacement else { return stop() }
+        guard let range = plan.target.replacement else { return stop() }
         let preedit = reply.preedit.flatMap {
             Preedit($0, live: reply.live, caret: reply.preeditCaretUTF16)
         }
         guard reply.preedit == nil || preedit != nil else { return stop() }
         if let result = reply.result {
-            guard !result.isEmpty, reply.resultCursorOffset == 0, case .mark = plan.target else {
+            // A correction may replace the preview, never publish a commit.
+            guard reply.hasRegularPayload, !result.isEmpty, reply.resultCursorOffset == 0,
+                  case .mark = plan.target else {
                 return stop()
             }
             let commit = TQTrialEdit(commit: true, text: result, selection: NSRange(), replacement: range)
             return offer(plan, field, commit, then: reply.committed(edit?.composition, preedit))
         }
-        guard let preedit else { return stop() }
-        return offer(plan, field, preedit.at(range), then: .mark(reply.markOrigin(edit?.composition)))
+        guard let preedit, let next = reply.preeditAction(edit?.composition) else { return stop() }
+        return offer(plan, field, preedit.at(range), then: next)
     }
 
     private mutating func offer(_ plan: Plan, _ host: AnyObject, _ change: TQTrialEdit,
@@ -247,9 +261,13 @@ private struct State {
         work = .ready
         switch after {
         case .ordinary: return .consumeKey
-        case let .mark(origin):
-            edit?.composition = .mark(change.expectedMark, origin)
-            return .consumeKey
+        case let .mark(origin, callback):
+            let mark = change.expectedMark
+            guard let callback else {
+                edit?.composition = .mark(mark, origin)
+                return .consumeKey
+            }
+            return observe(ticket, field, .schedule(mark, origin, callback))
         case let .confirm(content):
             return observe(ticket, field, .confirm(content))
         case let .prefix(rest):
@@ -264,6 +282,36 @@ private struct State {
 }
 
 private extension State {
+    mutating func schedule(_ mark: Mark, _ origin: Origin, _ callback: TQTrialCorrection,
+                           _ host: AnyObject, _ fact: TQTrialObserved) -> Action {
+        guard mark.reflected(fact) else { return stop() }
+        // A missing timer proof is not a reason to abandon a verified
+        // preview. Keep normal editing but do not schedule background work.
+        guard let revision = fact.revision, let delay = callback.delay else {
+            edit?.composition = .mark(mark, origin)
+            work = .ready
+            return .consumeKey
+        }
+        let ticket = nextTicket()
+        let pending = ScheduledCorrection(ticket: ticket, packet: callback.packet,
+                                          revision: revision.uint64Value)
+        edit?.composition = .mark(mark, origin, pending)
+        work = .ready
+        return .schedule(ticket, host, delay.uint32Value)
+    }
+
+    mutating func wake(_ ticket: Ticket, _ host: AnyObject) -> Action {
+        guard case .ready = work, field === host,
+              case let .mark(mark, origin, pending?) = edit?.composition,
+              pending.ticket == ticket else { return .consumeKey }
+        // Consume this permission before the first potentially reentrant
+        // getter. A repeated or stale wake cannot consume a later schedule.
+        edit?.composition = .mark(mark, origin)
+        return observe(ticket, host, .poll(mark, pending))
+    }
+}
+
+private extension State {
     mutating func confirm(_ ticket: Ticket, _ content: UndoSpan,
                           _ fact: TQTrialObserved, _ engine: AnyObject) -> Action {
         guard let proof = content.verified(fact) else { return stop() }
@@ -273,7 +321,7 @@ private extension State {
             return .consumeKey
         }
         work = .acknowledging(ticket, proof)
-        return .undo(ticket, engine, content.tag, prepare: false)
+        return .send(ticket, engine, .undo(content.tag, prepare: false))
     }
 
     mutating func restore(_ ticket: Ticket, _ proof: VerifiedUndo,
@@ -304,63 +352,5 @@ private extension State {
         let original = TQTrialEdit(commit: true, text: record.insertion.span.text,
                                     selection: NSRange(), replacement: record.span.range)
         return offer(Plan(ticket: ticket, target: .undo(proof)), field, original, then: .retire)
-    }
-}
-
-@objcMembers public final class TQTrialLifecycle: NSObject {
-    private var state = State()
-
-    private func advance(_ event: Event) -> Action {
-        var next = state
-        let action = next.step(event)
-        state = next
-        return action
-    }
-
-    @objc(activateHost:port:)
-    public func activate(host: AnyObject, port: TQTrialPort) {
-        _ = drive(.activate(host), port)
-    }
-
-    @objc(deactivateHost:)
-    public func deactivate(host: AnyObject) { _ = advance(.deactivate(host)) }
-
-    @objc(handleKey:code:undo:host:port:)
-    public func handle(key: AnyObject, code: UInt32, undo: Bool, host: AnyObject, port: TQTrialPort) -> Bool {
-        drive(.key(host, Stroke(packet: key, code: code, undo: undo)), port)
-    }
-
-    private func canRead(_ ticket: Ticket, _ fact: TQTrialObserved) -> Bool {
-        if case .authorizeRead = advance(.canRead(ticket, fact)) { return true }
-        return false
-    }
-
-    private func drive(_ event: Event, _ port: TQTrialPort) -> Bool {
-        var action = advance(event)
-        while true {
-            switch action {
-            case .delegateKey: return false
-            case .consumeKey: return true
-            case let .prepare(ticket):
-                action = advance(.opened(ticket, port.openSession()))
-            case let .observe(ticket, host, query):
-                let fact = port.observe(host: host, query: query) { self.canRead(ticket, $0) }
-                action = advance(.observed(ticket, fact))
-            case let .send(ticket, packet, session, secure):
-                action = advance(.reply(ticket, port.send(packet, session: session, secure: secure)))
-            case let .undo(ticket, session, tag, prepare):
-                action = advance(.reply(ticket, port.undo(tag, session: session, prepare: prepare)))
-            case let .offer(ticket, host, change, query):
-                let outcome = port.offer(change, host: host, query: query,
-                                         authorizeRead: { self.canRead(ticket, $0) },
-                                         authorize: { fact in
-                    if case .authorize = self.advance(.willWrite(ticket, fact)) { return true }
-                    return false
-                })
-                action = advance(.didWrite(ticket, outcome))
-            case .authorize, .authorizeRead:
-                preconditionFailure("Unexpected nested authorization")
-            }
-        }
     }
 }
