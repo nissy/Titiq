@@ -110,8 +110,10 @@ TQKeyPacket* TrialKey(KeyCodeMap* map, NSEvent* event, TQTrialKeyIntent& intent)
                       packet->key.special_key() == KeyEvent::ESCAPE;
   const bool deletion = event.keyCode == kVK_Delete && modifiers == 0 &&
                         packet->key.special_key() == KeyEvent::BACKSPACE;
-  const bool candidate_down = event.keyCode == kVK_DownArrow && modifiers == 0 &&
-                              packet->key.special_key() == KeyEvent::DOWN;
+  // Use KeyCodeMap's modifiers, not AppKit's unrelated keyboard flags.
+  const bool candidate_down = event.keyCode == kVK_DownArrow &&
+                              packet->key.special_key() == KeyEvent::DOWN &&
+                              packet->key.modifier_keys_size() == 0;
   if (!(escape || undo || deletion || candidate_down || packet->key.special_key() == KeyEvent::ENTER ||
         packet->key.special_key() == KeyEvent::SPACE ||
         (packet->key.special_key() == KeyEvent::DOWN &&
