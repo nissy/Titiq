@@ -78,6 +78,7 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
   std::function<void()> after_open;
   int sent = 0;
   int probes = 0;
+  int commands = 0;  // Count wire attempts, including failed or unexpected RESETs.
   int results = 0;
   uint64_t last_session = 0;
   Context last_context;
@@ -110,6 +111,7 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
       // client transmitted before evaluation, not the updated request.
       const auto wire_context = input.context();
       if (input.type() == Input::TEST_SEND_KEY) ++owner_.probes;
+      if (input.type() == Input::SEND_COMMAND) ++owner_.commands;
       const bool key = input.type() == Input::SEND_KEY &&
           input.key().special_key() != KeyEvent::ON;
       if (key) {
@@ -173,6 +175,7 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
 
 @interface TQTrialTextView : NSTextView
 @property(nonatomic, copy) void (^duringMarkedRange)(void);
+@property(nonatomic, copy) void (^duringSpanRead)(TQTrialTextView*, NSRange, NSString*);
 @property(nonatomic, copy) void (^duringMarkedWrite)(void);
 @property(nonatomic, copy) void (^duringInsert)(void);
 @property(nonatomic, readonly) uint64_t observationRevision;
@@ -406,7 +409,9 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
 }
 - (NSAttributedString*)attributedSubstringForProposedRange:(NSRange)r actualRange:(NSRangePointer)actual {
   if (_observing) { ++_reads; ++_textReads; }
-  return [super attributedSubstringForProposedRange:r actualRange:actual];
+  NSAttributedString* value = [super attributedSubstringForProposedRange:r actualRange:actual];
+  if (self.duringSpanRead) self.duringSpanRead(self, r, value.string);
+  return value;
 }
 - (void)insertText:(id)value replacementRange:(NSRange)r {
   ++_observationRevision;
@@ -690,6 +695,103 @@ bool InspectUndo(Loopback& server, UndoCase mode) {
   server.scripted_reply = {};
   server.undo_reply = {};
   return ok && prepares == 1 && acknowledgments == 1;
+}
+
+// UndoChecksTheCaretAndPrivacyAfterReadingText: the word next to our
+// original [0,2] is identical. Never retarget a preview to the new caret.
+enum class ReadInterruption { kSecureBefore, kSecureAfter, kMoveAfter };
+void InterruptUndoRead(Loopback& server, ReadInterruption mode) {
+  constexpr uint64_t tag = 0x2100000000000001ULL;
+  const bool preview = mode != ReadInterruption::kSecureBefore;
+  const bool protect = mode != ReadInterruption::kMoveAfter;
+  TQTrialController* entry = [[TQTrialController alloc] initWithLoopback:&server];
+  TQTrialTextView* field = Field();
+  field.string = @"日本";
+  field.selectedRange = NSMakeRange(0, 0);
+  Focus(entry, field);
+  // The legacy test injects a commit directly. Reproduce its postcondition
+  // through this entry's tagged Return, not an alternative product path.
+  server.scripted_reply = [](Output& out) { Fixture(out, "にほん", 3); };
+  Check(Send(entry, field, kVK_ANSI_A, @"a") && [field.string isEqualToString:@"にほん日本"] &&
+        NSEqualRanges(field.markedRange, NSMakeRange(0, 3)), "Undo interruption: reading fixture");
+  server.scripted_reply = [=](Output& out) {
+    out.clear_preedit();
+    out.clear_result();
+    out.set_consumed(true);
+    auto* result = out.mutable_result();
+    result->set_type(mozc::commands::Result::STRING);
+    result->set_value("日本");
+    result->set_undo_id(tag);
+  };
+  Check(Send(entry, field, kVK_Return, @"\r") && [field.string isEqualToString:@"日本日本"] &&
+        !field.hasMarkedText && NSEqualRanges(field.selectedRange, NSMakeRange(2, 0)) &&
+        entry.inserts == 1 && server.last_output.result().undo_id() == tag, "two identical words");
+
+  const auto session = server.last_session;
+  const int keys = server.sent;
+  const int commands = server.commands;
+  const int probes = server.probes;
+  const int marks = entry.marks;
+  const int schedules = entry.schedules;
+  struct Counters { int reads = 0; int prepared = 0; } counters;
+  Counters* trace = &counters;
+  // Like invokeUndo, start counting only after Ctrl+Delete has returned
+  // its callback. A pre-dispatch guard is not the read under test.
+  server.scripted_reply = [](Output& out) {
+    out.clear_result();
+    out.clear_preedit();
+    out.set_consumed(true);
+    out.mutable_callback()->mutable_session_command()->set_type(SessionCommand::UNDO);
+  };
+  auto interrupt = ^(TQTrialTextView* editor, NSRange span, NSString* text) {
+    Check(NSEqualRanges(span, NSMakeRange(0, 2)) && [text isEqualToString:@"日本"] &&
+          trace->reads == trace->prepared, "read only the first word, once per phase");
+    if (++trace->reads != (preview ? 2 : 1)) return;
+    if (protect) {
+      entry.secure = YES;
+      editor.observing = YES;  // Do not count the getter already in progress.
+    } else {
+      editor.selectedRange = NSMakeRange(4, 0);
+    }
+  };
+  server.after_reply = [=] { field.duringSpanRead = interrupt; };
+  server.undo_reply = [&](const Input& input, Output& out) {
+    const auto& request = input.command();
+    Check(preview && counters.reads == 1 && !counters.prepared &&
+          request.type() == SessionCommand::PREPARE_UNDO && input.id() == session &&
+          request.has_undo_id() && request.undo_id() == tag && !request.has_text(),
+          "only one ID-only PREPARE may occur between reads");
+    ++counters.prepared;
+    Fixture(out, "よみ", 2);
+    out.mutable_deletion_range()->set_offset(-2);
+    out.mutable_deletion_range()->set_length(2);
+    return true;
+  };
+  const BOOL handled = Send(entry, field, kVK_Delete, @"\x7f", NSEventModifierFlagControl);
+  server.scripted_reply = {};
+  server.after_reply = {};
+  server.undo_reply = {};
+  field.duringSpanRead = nil;
+  const BOOL secure = entry.secure;
+  const BOOL meter = field.observing;
+  field.observing = NO;
+  entry.secure = NO;
+  Observe(@{@"interrupt":@[@"secure_before", @"secure_after", @"move_after"][static_cast<int>(mode)],
+            @"handled":@(handled), @"keys":@(server.sent - keys), @"span_reads":@(counters.reads),
+            @"probes":@(server.probes - probes), @"prepare":@(counters.prepared), @"commands":@(server.commands - commands),
+            @"secure":@(secure), @"meter":@(meter), @"text_reads":@(field.textReads),
+            @"selection_reads":@(field.selectionReads), @"extra_inserts":@(entry.inserts - 1),
+            @"extra_marks":@(entry.marks - marks), @"schedules":@(entry.schedules - schedules),
+            @"text":field.string, @"mark_length":@(field.markedRange.length),
+            @"caret":Range(field.selectedRange)});
+  Check(handled && server.sent == keys + 1 && server.last_session == session &&
+        counters.reads == (preview ? 2 : 1) && counters.prepared == int(preview) &&
+        server.commands - commands == counters.prepared && server.probes == probes &&
+        secure == protect && meter == protect &&
+        field.reads == 0 && entry.inserts == 1 && entry.marks == marks && entry.schedules == schedules &&
+        [field.string isEqualToString:@"日本日本"] && !field.hasMarkedText &&
+        NSEqualRanges(field.selectedRange, NSMakeRange(protect ? 2 : 4, 0)),
+        "interrupted Undo: no extra request, protected read, write or retargeting");
 }
 
 void Run(Loopback& server) {
@@ -1160,6 +1262,11 @@ int main(int argc, char** argv) {
       CheckCorrection(loop, live_correction, Wake::kCurrent);
       CheckCorrection(loop, live_correction, Wake::kSecure);
       CheckCorrection(loop, live_correction, Wake::kChangedRevision);
+    } else if (argc == 2 && std::string_view(argv[1]) == "--undo-read-interruptions") {
+      for (auto mode : {ReadInterruption::kSecureBefore, ReadInterruption::kSecureAfter,
+                        ReadInterruption::kMoveAfter}) {
+        InterruptUndoRead(loop, mode);
+      }
     } else if (basic) BasicLiveInput(loop);
     else if (live) InspectLive(loop,argv[2]);
     else Run(loop);
