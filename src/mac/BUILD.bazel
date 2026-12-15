@@ -988,6 +988,8 @@ macos_xpc_service(
     executable_name = "TitiqSwiftCandidateIPCConverter",
     features = ["disable_legacy_signing"],
     infoplists = ["swift_input_candidate/closed_xpc/HelperInfo.plist"],
+    # The closed stub does not use the toolchain's implicit Foundation.
+    linkopts = ["-dead_strip_dylibs"],
     minimum_os_version = MACOS_MIN_OS_VER,
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:macos"],
