@@ -1376,13 +1376,25 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 
 - (BOOL)switchMode:(CompositionMode)new_mode client:(id)sender {
+  // Capture the original pending edit before canDispatch looks up the
+  // client. The lookup may run application code and replace the reservation.
+  const auto pending = unwrittenPreedit_ ? std::optional([self activeEdit]) : std::nullopt;
   if (![self canDispatchEditingRequest:sender]) return NO;
-  if (unwrittenPreedit_ && checkingMark_ == editRevision_) return NO;
-  if (unwrittenPreedit_ && ![self writeUnwrittenPreedit:sender candidates:nullptr]) {
-    if (!unwrittenPreedit_ || ![self canDispatchEditingRequest:sender]) return NO;
-    const ActiveEdit edit = [self activeEdit];
-    [self discardUnwrittenPreedit];
-    if (![self ownsActiveEdit:edit client:sender]) return NO;
+  if (pending || unwrittenPreedit_) {
+    if (!pending || !unwrittenPreedit_ || checkingMark_ == editRevision_) return NO;
+    const auto sameRequest = [&] {
+      return pending->edit == editRevision_ && pending->revision == contextRevision_ &&
+             sender == inputClient_ && gRendererReceiver.currentController == self &&
+             !clientPolicyPending_ && pending->secure == [self isSecureEventInputEnabledForContext];
+    };
+    if (!sameRequest()) return NO;
+    if (![self writeUnwrittenPreedit:sender candidates:nullptr]) {
+      // A failed write is not permission to withdraw a replacement edit.
+      if (!unwrittenPreedit_ || ![self canDispatchEditingRequest:sender] ||
+          !sameRequest() || !unwrittenPreedit_) return NO;
+      [self discardUnwrittenPreedit];
+      if (![self ownsActiveEdit:*pending client:sender] || !sameRequest()) return NO;
+    }
   }
   if ([self hasInterruptedMark:sender] && ![self finishInterruptedMark:sender]) return NO;
   if (mode_ == new_mode) return YES;
@@ -1397,8 +1409,17 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     KeyEvent keyEvent;
     Output output;
     keyEvent.set_special_key(mozc::commands::KeyEvent::OFF);
+    // The field can become secure after the last key, even while
+    // presenting the remaining mark. Keep ordinary OFF context-free.
+    bool sent;
+    if (edit.secure) {
+      mozc::commands::Context context;
+      context.set_input_field_type(mozc::commands::Context::PASSWORD);
+      sent = mozcClient_->SendKeyWithContext(keyEvent, context, &output);
+    } else {
+      sent = mozcClient_->SendKey(keyEvent, &output);
+    }
     // Only a successful OFF without a result can mean CancelAndIMEOff.
-    const bool sent = mozcClient_->SendKey(keyEvent, &output);
     if (![self finishComposition:output useDisplayedText:!sent client:sender edit:edit]) return NO;
     modeAfterComposition_.reset();
     mode_ = new_mode;
@@ -1440,6 +1461,12 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   [[self client] selectInputMode:[NSString stringWithUTF8String:mode_id.data()]];
 }
 
+- (void)invalidateClientResponse {
+  unwrittenPreedit_.reset();
+  ++editRevision_;
+  undoTarget_.reset();
+}
+
 - (BOOL)beginClientEditForToolResult:(const ToolResultTarget *)target {
   const bool hasInterruptedMarks = !interruptedMarks_.empty();
   id client = hasInterruptedMarks ? [self client] : nil;
@@ -1449,14 +1476,21 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     return NO;
   }
   if (hasInterruptedMarks) [self discardInterruptedMark:client];
-  unwrittenPreedit_.reset();
-  ++editRevision_;
-  undoTarget_.reset();
+  [self invalidateClientResponse];
   return YES;
 }
 
 - (void)beginClientEdit {
   [self beginClientEditForToolResult:nullptr];
+}
+
+// Delegating another key invalidates the reply, not the application's
+// mark. Carry only the guards belonging to this write across the reset.
+- (void)interruptClientWrite {
+  const uint64_t interrupted = editRevision_;
+  [self invalidateClientResponse];
+  if (insertingEdit_ == interrupted) insertingEdit_ = editRevision_;
+  if (splittingEdit_ == interrupted) splittingEdit_ = editRevision_;
 }
 
 - (BOOL)canCheckDocumentInClient:(id)sender {
@@ -1781,10 +1815,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 
 - (void)abandonInFlightSplit:(id)sender {
   if (splittingEdit_ != editRevision_) return;
-  const bool inserting = insertingEdit_ == editRevision_;
-  [self beginClientEdit];
-  splittingEdit_ = editRevision_;
-  if (inserting) insertingEdit_ = editRevision_;
+  [self interruptClientWrite];
   if (composedString_.length) {
     [self requireCompositionAnchor];
     [self abandonComposition:sender];
@@ -3036,10 +3067,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     if ([event type] == NSEventTypeKeyDown && splittingEdit_ == editRevision_) {
       [self abandonInFlightSplit:sender];
     } else if (insertingEdit_ == editRevision_ && [event type] == NSEventTypeKeyDown) {
-      // The application is about to handle a newer key. Even if that edit
-      // preserves the document length, the in-flight split no longer owns it.
-      [self beginClientEdit];
-      insertingEdit_ = editRevision_;
+      [self interruptClientWrite];
       [self resetConversionContext];
     }
     return NO;

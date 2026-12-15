@@ -313,6 +313,11 @@ candidate list or its input mode when the older call returns.
 | Application requests a commit | Commit the result once, or the displayed spelling if the result is unavailable. | Keep 日本あ and the new list. |
 | Switch to direct input | Commit the result or the displayed text on connection failure. A successful cancellation discards the mark. | Keep 日本あ and the mode of the new input. |
 
+If a still-current switch to direct input reaches `OFF` under Secure Event
+Input, send only the password field type and do not read or send surrounding
+text. Without protection, keep the context-free `OFF`. See
+`DirectUsesProtectionAfterPresentingTheRest`.
+
 The [Mac controller tests](../src/mac/mozc_imk_input_controller_test.mm)
 check these transitions through the next key and final commit in
 `CommitOnlyFinishesTheEditThatRequestedIt`. `OriginalKeysBelongOnlyToTheCurrentComposition`
@@ -339,6 +344,8 @@ whatever the application happens to select next.
 | The app reports the same prefix and caret but can still be showing the original longer text | Verify the expected length change as well. If the first write is unconfirmed, do not insert a second copy of the remainder. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit` |
 | An editing key arrives at the original verified caret | Restore only the unwritten mark before sending the key. With a connection, continue that conversion. If the old session cannot be reconstructed, the Mac can finish the now-verified remainder locally and try a new character once. Never submit the prefix again. | `SplitCommitRecoversOnlyTheUnwrittenPartBeforeTheNextKey`; [Client test](../src/session/client_reconnect_test.cc) `PrefixCommitIsNeverReplayedToReconstructItsRemainingMark` |
 | There is no verifiable origin, a new character starts an edit elsewhere, or another key arrives inside the first insertion | Retire the old server edit instead of disabling fresh input. Do not send the new key to the unfinished old edit. Let the application handle the key if it could still own a mark or the insertion is in flight. | `SplitCommitCannotDisableTheNextFreshKey`, `SplitCommitBlocksReentrantServerRequestsDuringFirstWrite` |
+| A key is passed to the app during a write, including a second key during reset | Retire the old reply, not the app's mark. Before sending a fresh editing key, finish the mark only if it can be verified in the same field. Do not insert again if the app already ended it. Under protection, use only marked-range metadata. | `SplitCommitKeepsTheHostsMarkAcrossRepeatedDelegation` |
+| A switch to direct input tries to present an unwritten remainder | Continue if the active edit successfully presents the remainder. That write may advance the edit. If the remainder cannot be presented, retire only the original, still-current unwritten remainder. If a query or reset invalidates the original ownership or the protection changes during this recovery, stop the old switch without sending its `OFF` or clearing a newer mark. | `SplitCommitOnlyRetiresItsOwnUnwrittenMark`, `ModeChangeFollowsOnlyItsStillCurrentRemainder`, `DirectKeepsTheHostsMarkAfterInterruptedPresentation` |
 
 An unwritten mark never belongs to a different input client or a newer
 edit. Changing fields or cancelling an unprovable continuation discards
