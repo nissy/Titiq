@@ -206,7 +206,13 @@ class Rig {
     if (!listener.valid() || !ConfigureSocket(listener.get()) || !name_.Create() ||
         !name_.Bind(listener.get()) || listen(listener.get(), 1) != 0) return false;
     const std::array<std::string, 2> args{profile, lost ? "lost" : "normal"};
-    if (!child_.Spawn(name_.SocketPath(), *me, "--unix-session-child", args)) return false;
+    // No activation request here. Confirm the actual same-process AppKit
+    // state again immediately before starting the isolated child.
+    NSApplication* app = NSApp;
+    seen_.prohibited_and_inactive_before_spawn = app &&
+        app.activationPolicy == NSApplicationActivationPolicyProhibited && !app.active;
+    if (!seen_.prohibited_and_inactive_before_spawn ||
+        !child_.Spawn(name_.SocketPath(), *me, "--unix-session-child", args)) return false;
     ++seen_.spawns;
     if (!Ready(listener.get(), POLLIN, limit)) return false;
     fd_ = std::make_unique<Fd>(accept(listener.get(), nullptr, nullptr));

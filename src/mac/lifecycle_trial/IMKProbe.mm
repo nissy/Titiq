@@ -1093,8 +1093,9 @@ struct OwnApplicationPolicy {
   bool initialized = false, setter_called = false, setter_accepted = false;
   NSInteger before = -1, after = -1;
   bool Confirmed() const {
-    return initialized && setter_called && setter_accepted &&
-        after == NSApplicationActivationPolicyProhibited;
+    if (!initialized || after != NSApplicationActivationPolicyProhibited) return false;
+    if (before == NSApplicationActivationPolicyProhibited) return !setter_called;
+    return setter_called && setter_accepted;
   }
 };
 
@@ -1104,6 +1105,12 @@ OwnApplicationPolicy ProbeOwnApplicationPolicy() {
   facts.initialized = app != nil;
   if (!facts.initialized) return facts;
   facts.before = app.activationPolicy;
+  if (facts.before == NSApplicationActivationPolicyProhibited) {
+    facts.after = app.activationPolicy;
+    return facts;
+  }
+  if (facts.before != NSApplicationActivationPolicyRegular &&
+      facts.before != NSApplicationActivationPolicyAccessory) return facts;
   facts.setter_called = true;
   facts.setter_accepted = [app setActivationPolicy:NSApplicationActivationPolicyProhibited];
   facts.after = app.activationPolicy;
@@ -1150,9 +1157,19 @@ int UnixSdkProbe(bool lost) {
   using mozc::mac_trial::UnixCounts;
   const char* root = std::getenv("TITIQ_TRIAL_PROFILE");
   const auto dirs = root ? mozc::mac_trial::PrepareUnixProfiles(root) : std::nullopt;
-  if (!dirs) return 77;
+  if (!dirs) {
+    Log(@{@"side":@"setup", @"reason":@"profile_not_prepared", @"lost":@(lost)});
+    return 77;
+  }
   mozc::SystemUtil::SetUserProfileDirectory(dirs->parent);
-  if (!ProbeOwnApplicationPolicy().Confirmed()) return 77;
+  const auto policy = ProbeOwnApplicationPolicy();
+  if (!policy.Confirmed()) {
+    Log(@{@"side":@"setup", @"reason":@"nonactivation_unverified", @"lost":@(lost),
+          @"policy_before":ActivationPolicyName(static_cast<NSApplicationActivationPolicy>(policy.before)),
+          @"policy_after":ActivationPolicyName(static_cast<NSApplicationActivationPolicy>(policy.after)),
+          @"setter_called":@(policy.setter_called), @"setter_accepted":@(policy.setter_accepted)});
+    return 77;
+  }
   mozc::mac_trial::UnixSdkObservations seen;
   bool sdk = false, letter = false, returned = false, repeated = false, exact_body = false;
   bool after_return_expected = false, no_repeat_effect = false;
@@ -1200,11 +1217,16 @@ int UnixSdkProbe(bool lost) {
       seen.attempted == wanted_wire && seen.sent == wanted_wire && seen.replied == wanted_replies &&
       seen.sdk_attempts == 2 && seen.opens == 1 && seen.spawns == 1 && seen.accepts == 1 &&
       seen.product_admitted_harness && seen.product_rejected && seen.shared_opened &&
+      seen.prohibited_and_inactive_before_spawn &&
       !seen.invalid_output_published && !seen.legacy_lookups && !seen.legacy_actions &&
       !seen.unsupported_calls &&
       seen.endpoint_closed && seen.child_reaped && seen.path_closed && seen.child_exit == 0;
   Log(@{@"side":@"parent", @"scope":@"local-harness", @"lost":@(lost), @"passed":@(pass),
-        @"shared_sdk":@(sdk), @"app_activation_prohibited":@YES,
+        @"shared_sdk":@(sdk), @"app_activation_prohibited":@(policy.Confirmed()),
+        @"policy_before":ActivationPolicyName(static_cast<NSApplicationActivationPolicy>(policy.before)),
+        @"policy_after":ActivationPolicyName(static_cast<NSApplicationActivationPolicy>(policy.after)),
+        @"setter_called":@(policy.setter_called), @"setter_accepted":@(policy.setter_accepted),
+        @"prohibited_and_inactive_before_spawn":@(seen.prohibited_and_inactive_before_spawn),
         @"letter_before_return":@(letter), @"return_handled":@(returned),
         @"return_state_matches":@(after_return_expected), @"exact_body":@(exact_body),
         @"repeated_return_handled":@(repeated), @"retired_return_unchanged":@(no_repeat_effect),

@@ -21,6 +21,7 @@ struct UnixSdkObservations {
   int unsupported_calls = 0;
   bool product_admitted_harness = false, product_rejected = false, shared_opened = false;
   bool invalid_output_published = false, return_peer_eof = false, retired_fd = false;
+  bool prohibited_and_inactive_before_spawn = false;
   bool endpoint_closed = false, child_reaped = false, path_closed = false;
   int child_exit = -1;
   TQTrialDelivery delivery = TQTrialDeliveryNotSent;
