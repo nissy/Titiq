@@ -961,3 +961,12 @@ mozc_cc_binary(
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:macos"],
 )
+
+# A private Unix-domain handshake fixture; never links the editor or Mozc.
+mozc_cc_binary(
+    name = "unix_peer_preflight",
+    srcs = ["lifecycle_trial/UnixPeerPreflight.cc"],
+    linkopts = ["-lbsm"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+)
