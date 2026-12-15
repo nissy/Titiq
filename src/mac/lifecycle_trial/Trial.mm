@@ -589,7 +589,7 @@ void InspectSplit(Loopback& server, Case mode, const char* text) {
       }
     }
   };
-  auto key = [&](NSString* label, unsigned short code, NSString* chars, NSEventModifierFlags modifier) {
+  const auto key = ^(NSString* label, unsigned short code, NSString* chars, NSEventModifierFlags modifier) {
     const int before = server.sent;
     const BOOL handled = Send(c, a, code, chars, modifier);
     a.observing = NO;  // End the getter measurement before the harness snapshots the document.
