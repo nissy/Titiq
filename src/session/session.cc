@@ -3872,12 +3872,13 @@ bool Session::Undo(commands::Command* command) {
   // Validate before mutating any of the learning ledgers or undo snapshots.
   // A failed Undo (e.g. DELETE_PRECEDING_TEXT not supported by the client)
   // must not leave the committed text visible with its learning deleted.
-  UndoZenzRejections();
+  UndoEntry& entry = undo_contexts_.back();
+  const bool can_persist = CanPersistPersonalization();
+  UndoZenzRejections(entry, can_persist);
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
   // Only the validated text operation can resolve a learning receipt.
-  if (CanPersistPersonalization()) {
-    auto& entry = undo_contexts_.back();
+  if (can_persist) {
     // A client that acknowledged a tagged replacement removed its whole
     // committed range. An identical preceding word is not that range. A
     // Finish after a submitted prefix can also learn text that stays put.
@@ -5372,20 +5373,13 @@ void Session::KeepZenzCommitSegments() {
   }
 }
 
-void Session::UndoZenzRejections() {
-  // Each Undo takes back what its own commit (the entry it pops) did.
-  std::optional<ZenzTurnDownCandidates> turn_down;
-  if (HasUndoContext()) {
-    UndoEntry& entry = undo_contexts_.back();
-    if (CanPersistPersonalization() && entry.zenz_rejection_decisions) {
-      engine::ZenzRejectionStore::Instance().Undo(
-          entry.zenz_rejection_decisions);
-    }
-    entry.zenz_rejection_decisions.reset();
-    // Undo of a partial commit brings the whole conversion back, and with
-    // it what waited for its commit. After any other commit nothing waits.
-    turn_down = std::move(entry.zenz_turn_down);
+void Session::UndoZenzRejections(UndoEntry& entry, bool can_persist) {
+  if (can_persist && entry.zenz_rejection_decisions) {
+    engine::ZenzRejectionStore::Instance().Undo(entry.zenz_rejection_decisions);
   }
+  entry.zenz_rejection_decisions.reset();
+  // The pending changes belong to the edit even when saving is blocked.
+  auto& turn_down = entry.zenz_turn_down;
   if (turn_down.has_value()) {
     zenz_rejection_reverted_ = std::move(turn_down->reverted);
     zenz_rejection_withheld_ = std::move(turn_down->withheld);
