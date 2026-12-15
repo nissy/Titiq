@@ -85,6 +85,7 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
   bool fail_open = false;
   int opens = 0;
   uint32_t last_code = 0;
+  KeyEvent::SpecialKey last_special = KeyEvent::NO_SPECIALKEY;
   std::function<void(Output&)> scripted_reply;
   std::function<bool(const Input&, Output&)> undo_reply;
 
@@ -131,6 +132,7 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
       if (key) {
         ++owner_.sent;
         owner_.last_code = input.key().key_code();
+        owner_.last_special = input.key().special_key();
         auto script = std::exchange(owner_.scripted_reply, {});
         if (script) script(*c.mutable_output());
         owner_.last_output = c.output();
@@ -981,6 +983,49 @@ void VerifyPolicy(Loopback& server, const char* text, bool restricted, NSNumber*
     @"mark_length":@(field.markedRange.length), @"inserts":@(entry.inserts)}});
 }
 
+// Reuse guest/e2e_textedit.zsh's physical key sequence and exact text.
+// This offscreen check never selects an input source or saves a file.
+void BasicLiveInput(Loopback& server) {
+  const auto config = mozc::config::ConfigHandler::GetCopiedConfig();
+  TQTrialController* entry = [[TQTrialController alloc] initWithLoopback:&server];
+  TQTrialTextView* field = Field();
+  Focus(entry, field);
+  Check(config.use_live_conversion() && !config.use_zenz_live_correction() &&
+        config.session_keymap() == mozc::config::Config::MACOS &&
+        field.string.length == 0 && server.sent == 0, "fresh live Mac input fixture");
+  constexpr unsigned short codes[] = {45, 34, 4, 31, 45};
+  NSString* letters = @"nihon";
+  uint64_t session = 0;
+  for (int i = 0; i < 5; ++i) {
+    const BOOL handled = Send(entry, field, codes[i], [letters substringWithRange:NSMakeRange(i, 1)]);
+    if (i == 0) session = server.last_session;
+    Observe(@{@"code":@(codes[i]), @"ascii":@(server.last_code), @"handled":@(handled),
+              @"session":String(std::to_string(server.last_session)), @"sent":@(server.sent),
+              @"text":field.string, @"mark":Range(field.markedRange), @"inserts":@(entry.inserts),
+              @"live":@(config.use_live_conversion()), @"zenz":@(config.use_zenz_live_correction())});
+    Check(handled && session != 0 && server.last_session == session && server.sent == i + 1 &&
+          server.last_code == [letters characterAtIndex:i] && server.last_special == KeyEvent::NO_SPECIALKEY &&
+          entry.inserts == 0, "each physical letter reaches the same Session once");
+  }
+  // editor.json's stronger preedit check is separate from the TextEdit final text.
+  const bool live_preedit = [field.string isEqualToString:@"日本"] &&
+      NSEqualRanges(field.markedRange, NSMakeRange(0, 2)) && server.last_output.live_conversion();
+  const BOOL handled = Send(entry, field, 36, @"\r");
+  Observe(@{@"code":@36, @"return":@(server.last_special == KeyEvent::ENTER), @"handled":@(handled),
+            @"live_preedit":@(live_preedit), @"consumed":@(server.last_output.consumed()),
+            @"session":String(std::to_string(server.last_session)), @"sent":@(server.sent),
+            @"text":field.string, @"mark":Range(field.markedRange), @"inserts":@(entry.inserts),
+            @"result":String(server.last_output.result().value()), @"results":@(server.results),
+            @"replacement":Range(field.lastInserted), @"marked":@(field.hasMarkedText)});
+  Check(handled && server.last_special == KeyEvent::ENTER && server.sent == 6 &&
+        server.last_session == session && server.results == 1 && server.last_output.consumed() &&
+        server.last_output.result().value() == "日本" && entry.inserts == 1 &&
+        NSEqualRanges(field.lastInserted, NSMakeRange(0, 2)) && !field.hasMarkedText &&
+        field.markedRange.length == 0 && [field.string isEqualToString:@"日本"],
+        "one Return commits only Japan; no leftover mark or newline");
+  Check(live_preedit, "live preedit shows Japan before Return");
+}
+
 void InspectLive(Loopback& server, const char* text) {
   TQTrialTextView* control = Field();
   control.string = @"対照";
@@ -1015,8 +1060,9 @@ int main(int argc, char** argv) {
     config.set_use_auto_conversion(false);
     config.set_use_zenz_live_correction(false);
     const bool live = argc == 3 && std::string_view(argv[1]) == "--r1-live";
-    if (live) {
-      config.set_session_keymap(mozc::config::Config::MSIME);
+    const bool basic = argc == 2 && std::string_view(argv[1]) == "--basic-live";
+    if (live || basic) {
+      if (live) config.set_session_keymap(mozc::config::Config::MSIME);
       config.set_incognito_mode(false);
       config.set_use_live_conversion(true);
       config.set_use_spelling_correction(true);
@@ -1028,7 +1074,8 @@ int main(int argc, char** argv) {
     Check(engine.ok(), "test-only Mozc engine created");
     [NSApplication sharedApplication];  // No app activation/window/IME registration.
     Loopback loop(std::move(engine).value());
-    if (live) InspectLive(loop,argv[2]);
+    if (basic) BasicLiveInput(loop);
+    else if (live) InspectLive(loop,argv[2]);
     else Run(loop);
     return 0;
   }
