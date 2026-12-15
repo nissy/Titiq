@@ -3,14 +3,13 @@
 import AppKit
 import Foundation
 
-// IMK may create distinct controllers in the same process. Their shared
-// owner survives one conversion. Only activation can establish ownership.
+// One Swift state owns the active SDK controller and client across conversions.
 struct State {
     private var sequence: UInt64 = 0
-    private var active: ActiveField?
+    var active: ActiveField?
     private var field: AnyObject? { active?.host }
-    private var edit: EditSession?
-    private var work: Work = .ready
+    var edit: EditSession?
+    var work: Work = .ready
 
     mutating func step(_ event: Event) -> Action {
         switch event {
@@ -27,7 +26,7 @@ struct State {
         }
     }
 
-    private mutating func nextTicket() -> Ticket {
+    mutating func nextTicket() -> Ticket {
         sequence += 1
         return Ticket(value: sequence)
     }
@@ -37,7 +36,13 @@ struct State {
         work = .ready
     }
 
-    private mutating func stop() -> Action {
+    mutating func dropList() -> Action {
+        guard let shown = edit?.shown else { return .consumeKey }
+        edit?.shown = nil
+        return .dismiss(shown.ticket)
+    }
+
+    mutating func stop() -> Action {
         let dismiss = dropList()
         retire()
         return dismiss
@@ -59,11 +64,10 @@ struct State {
         return stop()
     }
 
-    // The only restart policy. Keep neither the prior request nor the
-    // prior session while opening. A non-text key cannot resume a lost edit.
+    // Only a new text key can resume a lost edit, with no old session.
     private mutating func open(_ fresh: Stroke?) -> Action {
         retire()
-        if let fresh, !(97...122).contains(fresh.code) { return .delegateKey }
+        if let fresh, !fresh.plainLetter { return .delegateKey }
         let ticket = nextTicket()
         work = .opening(ticket, fresh)
         return .prepare(ticket)
@@ -81,11 +85,15 @@ struct State {
     private mutating func begin(_ owner: TQTrialOwner, _ host: AnyObject, _ key: Stroke) -> Action {
         guard owns(owner, host) else { return .delegateKey }
         guard case .ready = work else {
-            // A reentrant native key may change this very field.
             retire()
-            return .delegateKey
+            return key.mode == nil && active?.mode != nil ? .delegateKey : .consumeKey
         }
+        if let action = routeMode(key, host) { return action }
         guard let edit else { return open(key) }
+        return beginEdit(key, host, edit)
+    }
+
+    private mutating func beginEdit(_ key: Stroke, _ host: AnyObject, _ edit: EditSession) -> Action {
         let ticket = nextTicket()
         if key.intent == .escape {
             guard case let .mark(mark, .ordinary, _) = edit.composition else { return .delegateKey }
@@ -104,19 +112,15 @@ struct State {
 
     private func canRead(_ ticket: Ticket, _ fact: TQTrialObserved) -> Action {
         guard let field, field === fact.host, !fact.secure else { return .consumeKey }
-        switch work {
-        case let .observing(current, _) where current == ticket: return .authorizeRead
-        case let .offering(plan, _, _) where plan.ticket == ticket: return .authorizeRead
-        default: return .consumeKey
-        }
+        return work.allowsRead(ticket) ? .authorizeRead : .consumeKey
     }
 
-    private mutating func observe(_ ticket: Ticket, _ host: AnyObject, _ intent: Observation) -> Action {
+    mutating func observe(_ ticket: Ticket, _ host: AnyObject, _ intent: Observation) -> Action {
         work = .observing(ticket, intent)
         return .observe(ticket, host, intent.query)
     }
 
-    private mutating func observed(_ ticket: Ticket, _ fact: TQTrialObserved) -> Action {
+    mutating func observed(_ ticket: Ticket, _ fact: TQTrialObserved) -> Action {
         guard case let .observing(current, intent) = work, current == ticket else { return .consumeKey }
         guard let field, field === fact.host, let edit else { return stop() }
         switch intent {
@@ -144,6 +148,7 @@ struct State {
     private mutating func dispatch(_ ticket: Ticket, _ engine: AnyObject, _ target: Target?,
                                    _ request: Request, _ fact: TQTrialObserved) -> Action {
         guard let target, target.matches(fact) else { return stop() }
+        if case .mode = target { active?.mode = nil }
         work = .sending(Plan(ticket: ticket, target: target))
         return .send(ticket, engine, request)
     }
@@ -171,6 +176,9 @@ struct State {
                 guard reply.isUndoRequest else { return stop() }
                 return observe(ticket, field, .prepare(proof))
             }
+            if case let .mode(proof) = plan.target {
+                return acceptMode(ticket, proof, reply, field)
+            }
             return apply(plan, reply, field)
         default: return .consumeKey
         }
@@ -182,8 +190,7 @@ struct State {
             work = .ready
             return .delegateKey
         }
-        // In protected mode this trial proves PASSWORD dispatch only.
-        // Without a range we must not infer where to write.
+        // Without a range, a successful PASSWORD dispatch still cannot write.
         if let cancel = reply.cancellation(plan.target) {
             return offer(plan, field, cancel, then: .commit(undoTag: nil))
         }
@@ -258,8 +265,7 @@ private extension State {
     mutating func schedule(_ mark: Mark, _ origin: Origin, _ callback: TQTrialCorrection,
                            _ host: AnyObject, _ fact: TQTrialObserved) -> Action {
         guard mark.reflected(fact) else { return stop() }
-        // A missing timer proof is not a reason to abandon a verified
-        // preview. Keep normal editing but do not schedule background work.
+        // An absent timer proof does not invalidate ordinary typing.
         guard let revision = fact.revision, let delay = callback.delay else {
             edit?.composition = .mark(mark, origin)
             work = .ready
@@ -277,8 +283,7 @@ private extension State {
         guard case .ready = work, owns(owner, host),
               case let .mark(mark, origin, pending?) = edit?.composition,
               pending.ticket == ticket else { return .consumeKey }
-        // Consume this permission before the first potentially reentrant
-        // getter. A repeated or stale wake cannot consume a later schedule.
+        // Consume before the first getter; stale deliveries cannot take a later ticket.
         edit?.composition = .mark(mark, origin)
         let target = Target.verified(MarkProof(mark: mark, revision: pending.revision))
         return observe(ticket, host, .command(.targeted(target, .poll(pending.packet))))
@@ -293,12 +298,6 @@ private extension State {
         case let .redraw(owner, host): return redraw(owner, host)
         case let .presented(ticket, drew): return presented(ticket, drew)
         }
-    }
-
-    mutating func dropList() -> Action {
-        guard let shown = edit?.shown else { return .consumeKey }
-        edit?.shown = nil
-        return .dismiss(shown.ticket)
     }
 
     mutating func preparePresentation(_ intent: Presentation, _ fact: TQTrialObserved) -> Action {
@@ -357,6 +356,7 @@ private extension State {
                           _ fact: TQTrialObserved, _ engine: AnyObject) -> Action {
         switch followup {
         case let .commit(insertion, tag): return verifyCommit(insertion, tag, fact)
+        case let .mode(proof): return completeMode(proof, fact)
         case let .undoPreview(content):
             guard let proof = content.verified(fact) else { return stop() }
             work = .acknowledging(ticket, proof)

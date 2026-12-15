@@ -158,6 +158,7 @@ struct CancellationProof {
 }
 
 enum Target {
+    case mode(ModeProof)
     case cancel(CancellationProof)
     case verified(MarkProof, expectedCommit: String? = nil)
     case caret(NSRange), mark(Mark), protectedFresh, prefix(Remainder), undo(VerifiedUndo)
@@ -168,6 +169,7 @@ enum Target {
             return !fact.secure && fact.marked?.rangeValue.length == 0 && fact.caret?.rangeValue == range
         case let .mark(mark): return mark.reflected(fact)
         case let .cancel(proof): return proof.matches(fact)
+        case let .mode(proof): return proof.matches(fact)
         case let .verified(proof, _): return proof.matches(fact)
         case let .prefix(rest): return rest.insertion.matches(fact)
         case let .undo(proof): return proof.matches(fact)
@@ -205,7 +207,7 @@ enum Target {
         case let .cancel(proof): return proof.mark.range
         case let .verified(proof, _): return proof.mark.range
         case let .prefix(rest): return rest.insertion.caret
-        case .protectedFresh, .undo: return nil
+        case .protectedFresh, .undo, .mode: return nil
         }
     }
 }
@@ -216,28 +218,45 @@ struct Stroke {
     let intent: TQTrialKeyIntent
 
     var undo: Bool { intent == .undo }
+    var plainLetter: Bool { intent == .ordinary && (97...122).contains(code) }
+
+    var mode: TQTrialInputMode? {
+        switch intent {
+        case .eisu: return .direct
+        case .kana: return .hiragana
+        default: return nil
+        }
+    }
 }
 
 enum Origin { case ordinary, continuation }
 enum Composition {
     case idle, mark(Mark, Origin, ScheduledCorrection? = nil)
     case deferred(Remainder), committed(VerifiedUndo)
+
+    var hasNoOwnedMark: Bool {
+        switch self {
+        case .idle, .committed: return true
+        default: return false
+        }
+    }
 }
 
 enum Confirmation {
     case commit(Insertion, undoTag: UInt64?)
-    case undoPreview(UndoSpan)
+    case undoPreview(UndoSpan), mode(ModeProof)
 
     var query: TQTrialQuery {
         switch self {
         case let .commit(insertion, _): return TQTrialQuery(probe: insertion.span.range, needsCaret: true)
         case let .undoPreview(content): return content.query
+        case .mode: return TQTrialQuery(needsCaret: true)
         }
     }
 }
 
 enum EditorCommand {
-    case key(Stroke, undo: VerifiedUndo?), escape(Stroke, Mark)
+    case key(Stroke, undo: VerifiedUndo?), escape(Stroke, Mark), mode(TQTrialInputMode)
     case targeted(Target, Request)
 
     func resolve(_ current: @autoclosure () -> Target?, _ fact: TQTrialObserved) -> (Target?, Request) {
@@ -247,13 +266,16 @@ enum EditorCommand {
         case let .escape(stroke, mark):
             return (CancellationProof(mark, fact).map(Target.cancel), .key(stroke.packet, secure: false))
         case let .targeted(target, request): return (target, request)
+        case let .mode(mode): return (ModeProof(mode, fact).map(Target.mode), .switchMode(mode))
         }
     }
 
     var query: TQTrialQuery {
         if case let .key(_, undo?) = self { return undo.content.query }
-        if case .escape = self { return TQTrialQuery(needsCaret: true) }
-        return TQTrialQuery()
+        switch self {
+        case .escape, .mode: return TQTrialQuery(needsCaret: true)
+        default: return TQTrialQuery()
+        }
     }
 }
 
@@ -314,6 +336,12 @@ extension TQTrialReply {
 
     var hasRegularPayload: Bool { onlyContent && correction == nil && !correctionPending }
 
+    func confirmsMode(_ mode: TQTrialInputMode) -> Bool {
+        let japanese = mode == .hiragana
+        return received && consumed && activation?.boolValue == japanese && (!japanese || hiragana) &&
+            showsEmptyComposition && hasRegularPayload && result == nil && preedit == nil
+    }
+
     func cancellation(_ target: Target) -> TQTrialEdit? {
         guard case let .cancel(proof) = target,
               consumed, !live, hasRegularPayload, showsEmptyComposition,
@@ -352,39 +380,4 @@ extension TQTrialReply {
               let tag = undo.tag, tag.uint64Value > 0 else { return .commit(undoTag: nil) }
         return .commit(undoTag: tag.uint64Value)
     }
-}
-
-struct Ticket: Equatable { let value: UInt64 }
-struct EditSession {
-    let engine: AnyObject
-    var composition: Composition = .idle
-    var shown: PresentedList?
-}
-struct Plan {
-    let ticket: Ticket
-    let target: Target
-}
-enum Work {
-    case ready
-    case opening(Ticket, Stroke?)
-    case observing(Ticket, Observation)
-    case sending(Plan)
-    case previewing(Ticket, VerifiedUndo)
-    case acknowledging(Ticket, VerifiedUndo)
-    case offering(Plan, TQTrialEdit, Followup)
-    case writing(Ticket, TQTrialEdit, Followup)
-    case presenting(PresentedList)
-
-    func awaits(_ ticket: Ticket) -> Bool {
-        if case let .sending(plan) = self { return plan.ticket == ticket }
-        return false
-    }
-}
-enum Event {
-    case activate(TQTrialOwner, AnyObject), opened(Ticket, AnyObject?)
-    case deactivate(TQTrialOwner, AnyObject)
-    case key(TQTrialOwner, AnyObject, Stroke), canRead(Ticket, TQTrialObserved), observed(Ticket, TQTrialObserved)
-    case reply(Ticket, TQTrialReply?), willWrite(Ticket, TQTrialObserved)
-    case didWrite(Ticket, TQTrialWrite)
-    case deferred(DeferredEvent)
 }

@@ -227,6 +227,49 @@ enum Request {
     }
 }
 
+struct Ticket: Equatable { let value: UInt64 }
+struct EditSession {
+    let engine: AnyObject
+    var composition: Composition = .idle
+    var shown: PresentedList?
+}
+struct Plan {
+    let ticket: Ticket
+    let target: Target
+}
+enum Work {
+    case ready
+    case opening(Ticket, Stroke?)
+    case observing(Ticket, Observation)
+    case sending(Plan)
+    case previewing(Ticket, VerifiedUndo)
+    case acknowledging(Ticket, VerifiedUndo)
+    case offering(Plan, TQTrialEdit, Followup)
+    case writing(Ticket, TQTrialEdit, Followup)
+    case presenting(PresentedList)
+
+    func allowsRead(_ ticket: Ticket) -> Bool {
+        switch self {
+        case let .observing(current, _): return current == ticket
+        case let .offering(plan, _, _): return plan.ticket == ticket
+        default: return false
+        }
+    }
+
+    func awaits(_ ticket: Ticket) -> Bool {
+        if case let .sending(plan) = self { return plan.ticket == ticket }
+        return false
+    }
+}
+enum Event {
+    case activate(TQTrialOwner, AnyObject), opened(Ticket, AnyObject?)
+    case deactivate(TQTrialOwner, AnyObject)
+    case key(TQTrialOwner, AnyObject, Stroke), canRead(Ticket, TQTrialObserved), observed(Ticket, TQTrialObserved)
+    case reply(Ticket, TQTrialReply?), willWrite(Ticket, TQTrialObserved)
+    case didWrite(Ticket, TQTrialWrite)
+    case deferred(DeferredEvent)
+}
+
 enum DeferredEvent {
     case wake(Ticket, TQTrialOwner, AnyObject)
     case candidate(Ticket, TQTrialOwner, AnyObject, Int32)
@@ -243,6 +286,7 @@ enum Action {
 struct ActiveField {
     let owner: TQTrialOwner
     let host: AnyObject
+    var mode: TQTrialInputMode? = .hiragana
 }
 
 @objcMembers public final class TQTrialLifecycle: NSObject {

@@ -773,6 +773,7 @@ swift_library(
     srcs = [
         "lifecycle_trial/EditProof.swift",
         "lifecycle_trial/Lifecycle.swift",
+        "lifecycle_trial/ModeTransition.swift",
         "lifecycle_trial/Port.swift",
     ],
     generates_header = True,

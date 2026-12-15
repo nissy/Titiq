@@ -86,6 +86,8 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
   bool lose_reply = false;
   bool fail_open = false;
   int opens = 0;
+  std::vector<std::pair<uint64_t, KeyEvent::SpecialKey>> mode_requests;
+  Output last_mode_output;
   uint32_t last_code = 0;
   KeyEvent::SpecialKey last_special = KeyEvent::NO_SPECIALKEY;
   std::function<void(Output&)> scripted_reply;
@@ -113,12 +115,20 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
       if (input.type() == Input::TEST_SEND_KEY) ++owner_.probes;
       if (input.type() == Input::SEND_COMMAND) ++owner_.commands;
       const bool key = input.type() == Input::SEND_KEY &&
-          input.key().special_key() != KeyEvent::ON;
+          input.key().special_key() != KeyEvent::ON && input.key().special_key() != KeyEvent::OFF;
+      if (input.type() == Input::SEND_KEY &&
+          (input.key().special_key() == KeyEvent::ON || input.key().special_key() == KeyEvent::OFF)) {
+        owner_.mode_requests.emplace_back(input.id(), input.key().special_key());
+      }
       if (key) {
         auto notice = std::exchange(owner_.before_key, {});
         if (notice) notice();
       }
       if (!owner_.handler_.EvalCommand(&c)) return false;
+      if (input.type() == Input::SEND_KEY &&
+          (input.key().special_key() == KeyEvent::ON || input.key().special_key() == KeyEvent::OFF)) {
+        owner_.last_mode_output = c.output();
+      }
       if (owner_.correction_reply && input.type() == Input::SEND_COMMAND) {
         owner_.correction_reply(input, *c.mutable_output());
       }
@@ -168,6 +178,7 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
 @interface TQSessionHandle : NSObject {
  @public
   std::unique_ptr<mozc::client::Client> client;
+  uint64_t initialID;
 }
 @end
 @implementation TQSessionHandle
@@ -252,7 +263,8 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
   // This is setup, not retry, and never reuses the interrupted field's session.
   const bool ready = handle->client->SendKey(init, &result) &&
       result.error_code() == Output::SESSION_SUCCESS;
-  return ready ? handle : nil;
+  handle->initialID = result.id();
+  return ready && handle->initialID ? handle : nil;
 }
 - (void)deactivateServer:(id)sender { [_lifecycle deactivateHost:sender port:self]; }
 
@@ -340,6 +352,14 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
   if (self.privateInput) context.set_is_private_input(self.privateInput.boolValue);
   Output out;
   const bool ok = session->client->SendCommandWithContext(packet->command, context, &out);
+  return ReplyFacts(ok, out);
+}
+- (TQTrialReply*)trialInputMode:(TQTrialInputMode)mode session:(id)handle {
+  TQSessionHandle* session = handle;
+  Output out;
+  const bool ok = session->client->SendKey(TrialModeKey(mode), &out) &&
+      session->initialID && out.id() == session->initialID &&
+      out.error_code() == Output::SESSION_SUCCESS;
   return ReplyFacts(ok, out);
 }
 - (TQTrialReply*)trialUndo:(uint64_t)tag session:(id)handle prepare:(BOOL)prepare {
@@ -1144,8 +1164,17 @@ void EisuPassesToEditor(Loopback& server) {
         !field.hasMarkedText && entry.inserts == 1 && server.sent == 2 && server.results == 1,
         "establish the old scenario's committed kana and no active mark");
 
+  const auto origin = server.last_session;
+  const size_t initial_modes = server.mode_requests.size();
   const auto mode = [&](NSString* name, BOOL handled) {
+    const auto& status = server.last_mode_output.status();
+    const auto [id, key] = server.mode_requests.back();
     Observe(@{@"phase":name, @"handled":@(handled), @"text":field.string,
+              @"mode_count":@(server.mode_requests.size() - initial_modes),
+              @"mode_session":String(std::to_string(id)), @"source_session":String(std::to_string(origin)),
+              @"mode_key":@(key), @"has_activation":@(status.has_activated()), @"active":@(status.activated()),
+              @"hiragana":@(status.has_mode() && status.mode() == mozc::commands::HIRAGANA),
+              @"mode_result":@(server.last_mode_output.has_result()),
               @"mark":Range(field.markedRange), @"ime_inserts":@(entry.inserts),
               @"non_on_keys_total":@(server.sent), @"session_commands_total":@(server.commands),
               @"on_keys_total":@(server.opens)});
@@ -1153,8 +1182,11 @@ void EisuPassesToEditor(Loopback& server) {
   mode(@"before_eisu", first_return);
   const BOOL eisu = Send(entry, field, kVK_JIS_Eisu, @" ");
   mode(@"eisu", eisu);
-  Check(eisu && [field.string isEqualToString:@"あ"] && !field.hasMarkedText &&
-        entry.inserts == 1, "physical Eisu is handled without altering the committed kana");
+  Check(eisu && [field.string isEqualToString:@"あ"] && !field.hasMarkedText && entry.inserts == 1 &&
+        server.mode_requests.size() == initial_modes + 1 && server.mode_requests.back().first == origin &&
+        server.mode_requests.back().second == KeyEvent::OFF && server.last_mode_output.consumed() &&
+        server.last_mode_output.status().has_activated() && !server.last_mode_output.status().activated() &&
+        !server.last_mode_output.has_result(), "physical Eisu confirms DIRECT before routing ordinary keys");
   const auto direct_key = [&](unsigned short code, NSString* chars) {
     NSEvent* event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
         modifierFlags:0 timestamp:0 windowNumber:0 context:nil characters:chars
@@ -1180,15 +1212,19 @@ void EisuPassesToEditor(Loopback& server) {
 
   const BOOL kana = Send(entry, field, kVK_JIS_Kana, @" ");
   mode(@"kana", kana);
-  Check(kana && [field.string isEqualToString:@"あab"] && !field.hasMarkedText &&
-        entry.inserts == 1, "physical Kana enables Japanese without writing");
+  Check(kana && [field.string isEqualToString:@"あab"] && !field.hasMarkedText && entry.inserts == 1 &&
+        server.mode_requests.size() == initial_modes + 2 && server.mode_requests.back().first == origin &&
+        server.mode_requests.back().second == KeyEvent::ON && server.last_mode_output.consumed() &&
+        server.last_mode_output.status().activated() &&
+        server.last_mode_output.status().mode() == mozc::commands::HIRAGANA &&
+        !server.last_mode_output.has_result(), "physical Kana confirms same Session HIRAGANA without writing");
   const int after_kana = server.sent;
   const BOOL next_a = Send(entry, field, kVK_ANSI_A, @"a");
   Observe(@{@"phase":@"back_to_kana", @"text":field.string, @"mark":Range(field.markedRange),
             @"selection":Range(field.selectedRange), @"handled":@(next_a),
             @"sent":@(server.sent - after_kana), @"ime_inserts":@(entry.inserts),
             @"underlined":@(field.thin), @"editor_keys":@(field.editorKeys)});
-  Check(next_a && server.sent == after_kana + 1 && server.last_code == 'a' &&
+  Check(next_a && server.sent == after_kana + 1 && server.last_session == origin && server.last_code == 'a' &&
         server.last_special == KeyEvent::NO_SPECIALKEY &&
         server.last_output.consumed() && !server.last_output.has_result() &&
         [field.string isEqualToString:@"あabあ"] && field.hasMarkedText && field.thin &&

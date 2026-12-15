@@ -71,14 +71,32 @@ TQTrialReply* ReplyFacts(bool ok, const Output& out, TQTrialList* list) {
                                        live:out.live_conversion() undo:facts
                                  correction:correction pending:out.zenz_live_correction_pending() list:list
                                       empty:out.preedit().segment_size() == 0 && !out.has_candidate_window() &&
-                                            !out.has_config() && !out.replay_key_after_commit()];
+                                            !out.has_config() && !out.replay_key_after_commit()
+                                  activation:out.status().has_activated() ? @(out.status().activated()) : nil
+                                     hiragana:out.status().has_mode() &&
+                                              out.status().mode() == mozc::commands::HIRAGANA];
 }
+KeyEvent TrialModeKey(TQTrialInputMode mode) {
+  KeyEvent key;
+  if (mode == TQTrialInputModeDirect) {
+    key.set_special_key(KeyEvent::OFF);
+  } else {
+    key.set_special_key(KeyEvent::ON);
+    key.set_mode(mozc::commands::HIRAGANA);
+  }
+  return key;
+}
+
 @implementation TQKeyPacket
 @end
 TQKeyPacket* TrialKey(KeyCodeMap* map, NSEvent* event, TQTrialKeyIntent& intent) {
   if (event.type != NSEventTypeKeyDown) return nil;
   TQKeyPacket* packet = [TQKeyPacket new];
   const auto modifiers = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+  if (modifiers == 0 && (event.keyCode == kVK_JIS_Eisu || event.keyCode == kVK_JIS_Kana)) {
+    intent = event.keyCode == kVK_JIS_Eisu ? TQTrialKeyIntentEisu : TQTrialKeyIntentKana;
+    return packet;
+  }
   const bool undo = event.keyCode == kVK_Delete && modifiers == NSEventModifierFlagControl;
   if (![map getMozcKeyCodeFromKeyEvent:event toMozcKeyEvent:&packet->key]) return nil;
   const bool escape = event.keyCode == kVK_Escape && modifiers == 0 &&

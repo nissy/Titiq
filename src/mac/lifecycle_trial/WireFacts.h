@@ -26,5 +26,6 @@
 @end
 
 NSString* String(absl::string_view text);
+mozc::commands::KeyEvent TrialModeKey(TQTrialInputMode mode);
 TQTrialReply* ReplyFacts(bool ok, const mozc::commands::Output& out, TQTrialList* list = nil);
 TQKeyPacket* TrialKey(KeyCodeMap* map, NSEvent* event, TQTrialKeyIntent& intent);
