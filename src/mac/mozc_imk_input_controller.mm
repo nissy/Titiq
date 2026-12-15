@@ -1254,7 +1254,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   }
   // If the caret read changed protection in this same edit, only the mark's
   // metadata remains safe to query. The caller handles the new protection.
-  if (check && [self isActiveInput:sender] && [self sameEdit:edit client:sender] &&
+  if (check && [self continuesActiveEdit:edit client:sender] &&
       ![self verifyContinuingComposition:sender afterDispatch:NO]) {
     return std::nullopt;
   }
@@ -1284,6 +1284,13 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 
 - (BOOL)sameEdit:(const ActiveEdit &)edit client:(id)sender {
   return edit.edit == editRevision_ && edit.revision == contextRevision_ && [self isInputClient:sender];
+}
+
+// The same active edit can continue even if its protection changes. Keep
+// both client checks: the first can call into the app before we check the
+// original revisions and its client again. Read permission is separate.
+- (BOOL)continuesActiveEdit:(const ActiveEdit &)edit client:(id)sender {
+  return [self isActiveInput:sender] && [self sameEdit:edit client:sender];
 }
 
 - (BOOL)ownsEdit:(const ActiveEdit &)edit client:(id)sender {
@@ -1900,7 +1907,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   Output output;
   if (mozcClient_->SendCommandWithContext(
           command, edit.secure ? protectedContext : context, &output)) {
-    if (![self isActiveInput:sender] || ![self sameEdit:edit client:sender]) return;
+    if (![self continuesActiveEdit:edit client:sender]) return;
     [self processOutput:&output client:sender];
   } else if (output.error_code() == Output::RESTORE_FAILED) {
     [self finishUnrestoredComposition:sender edit:edit];
@@ -2979,7 +2986,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     const ActiveEdit before = [self activeEdit];
     protectedKey = before.secure;
     if ((!modeKey && !mapped) || ![self writeUnwrittenPreedit:sender candidates:nullptr]) {
-      if (![self isActiveInput:sender] || ![self sameEdit:before client:sender]) return YES;
+      if (![self continuesActiveEdit:before client:sender]) return YES;
       const bool cancel = mapped && keyEvent.special_key() == KeyEvent::ESCAPE;
       const auto key = keyEvent.special_key();
       const bool navigating = mapped &&
@@ -2992,13 +2999,13 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
       // length. Only simple navigation keeps a provable reservation.
       protectedKey = protectedKey || [self isSecureEventInputEnabledForContext];
       [self discardUnwrittenPreedit];
-      if (cancel || ![self isActiveInput:sender] || ![self sameEdit:before client:sender]) return YES;
+      if (cancel || ![self continuesActiveEdit:before client:sender]) return YES;
       if (!typing && !modeKey) return NO;
       if (typing) {
         // The application owns the current action if it might still have
         // its own mark. If it reports no mark, this can be a fresh IME key.
         const auto mark = QueryClientRange(sender, true);
-        if (![self isActiveInput:sender] || ![self sameEdit:before client:sender]) return YES;
+        if (![self continuesActiveEdit:before client:sender]) return YES;
         protectedKey = protectedKey || [self isSecureEventInputEnabledForContext];
         if (!mark || mark->length) return NO;
       }
@@ -3008,18 +3015,18 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // Resolve an ended mark before routing the key. An unreadable mark
   // does not mean the application has ended it. A protected field may
   // only resolve a remaining mark through the protected recovery path.
+  const bool checkCurrentMark = (modeKey || mapped) && composedString_.length;
   std::optional<ActiveEdit> verified;
-  if ((modeKey || mapped) && composedString_.length) {
+  if (checkCurrentMark) {
     const bool anchored = anchoredMark_.has_value();
     const ActiveEdit before = [self activeEdit];
     protectedKey = protectedKey || before.secure;
     verified = modeKey ? [self verifyContinuingComposition:sender afterDispatch:NO]
                        : [self prepareEditingRequest:sender checkForEndedMark:YES];
-    if (![self isActiveInput:sender] || ![self sameEdit:before client:sender] ||
+    if (![self continuesActiveEdit:before client:sender] ||
         (anchored && ![self ownsEdit:before client:sender])) {
       return YES;
     }
-    if (!verified && ![self hasInterruptedMark:sender]) return YES;
   }
   if ((modeKey || mapped) && [self hasInterruptedMark:sender]) {
     const ActiveEdit before = [self activeEdit];
@@ -3030,6 +3037,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
       }
       if (!newTarget) return ![self ownsActiveEdit:before client:sender];
     }
+  } else if (checkCurrentMark && !verified) {
+    return YES;
   }
 
   // Handle KANA key and EISU key.  We explicitly handles this here
@@ -3109,7 +3118,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // retry, stays protected once protection has been observed.
   protectedKey = protectedKey || edit.secure;
   const auto current = [&] {
-    return [self isActiveInput:sender] && [self sameEdit:edit client:sender];
+    return [self continuesActiveEdit:edit client:sender];
   };
   const auto canRead = [&] {
     if (!current()) return false;
