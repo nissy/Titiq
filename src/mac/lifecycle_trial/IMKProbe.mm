@@ -1086,7 +1086,9 @@ int UnixSdkProbe(bool lost) {
   const auto dirs = root ? mozc::mac_trial::PrepareUnixProfiles(root) : std::nullopt;
   if (!dirs) return 77;
   mozc::SystemUtil::SetUserProfileDirectory(dirs->parent);
-  [NSApplication sharedApplication];
+  NSApplication* app = [NSApplication sharedApplication];
+  if (![app setActivationPolicy:NSApplicationActivationPolicyProhibited] ||
+      app.activationPolicy != NSApplicationActivationPolicyProhibited) return 77;
   mozc::mac_trial::UnixSdkObservations seen;
   bool sdk = false, letter = false, returned = false, repeated = false, exact_body = false;
   bool after_return_expected = false, no_repeat_effect = false;
@@ -1137,7 +1139,8 @@ int UnixSdkProbe(bool lost) {
       !seen.invalid_output_published && !seen.legacy_lookups && !seen.legacy_actions &&
       seen.endpoint_closed && seen.child_reaped && seen.path_closed && seen.child_exit == 0;
   Log(@{@"side":@"parent", @"scope":@"local-harness", @"lost":@(lost), @"passed":@(pass),
-        @"shared_sdk":@(sdk), @"letter_before_return":@(letter), @"return_handled":@(returned),
+        @"shared_sdk":@(sdk), @"app_activation_prohibited":@YES,
+        @"letter_before_return":@(letter), @"return_handled":@(returned),
         @"return_state_matches":@(after_return_expected), @"exact_body":@(exact_body),
         @"repeated_return_handled":@(repeated), @"retired_return_unchanged":@(no_repeat_effect),
         @"marks":@(marks), @"inserts":@(inserts), @"mark_length":@(mark_length),
