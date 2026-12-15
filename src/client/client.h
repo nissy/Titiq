@@ -44,6 +44,7 @@
 #include "absl/time/time.h"
 #include "base/run_level.h"
 #include "base/strings/assign.h"
+#include "client/admitted_peer.h"
 #include "client/client_interface.h"
 #include "composer/key_event_util.h"
 #include "ipc/ipc.h"
@@ -124,9 +125,10 @@ class Client : public ClientInterface {
     std::shared_ptr<const uint64_t> identity_;
   };
 
-  // Experimental narrow route for the ordinary Mac IMK port. Use a new Client
-  // for each opening. No launcher, legacy restoration, or SET_REQUEST here.
-  std::unique_ptr<PreparedEdit> OpenPreparedEdit(EditDelivery& delivery);
+  // Ordinary Mac IMK route for a system-admitted fixed peer only. Use a fresh
+  // Client for each opening. No launcher, legacy restoration, or SET_REQUEST.
+  std::unique_ptr<PreparedEdit> OpenPreparedEdit(std::unique_ptr<AdmittedPeer> peer,
+                                                 EditDelivery& delivery);
   EditDelivery SendPreparedKey(PreparedEdit& prepared,
                                const commands::KeyEvent& key,
                                const commands::Context& context,
@@ -245,6 +247,9 @@ class Client : public ClientInterface {
   commands::Input CreateSessionInput() const;
   bool CreateSession();
   EditDelivery AbandonPreparedEdit(EditDelivery delivery);
+  friend class mozc::mac_trial::SingleWire;
+  std::unique_ptr<PreparedEdit> OpenPreparedEditImpl(std::unique_ptr<AdmittedPeer> peer,
+                                                     AdmittedPeer::Origin origin, EditDelivery& delivery);
   EditDelivery ExchangePrepared(const commands::Input& input, commands::Output& output);
   bool DeleteSession();
   bool CallCommand(commands::Input::CommandType type);
@@ -258,7 +263,6 @@ class Client : public ClientInterface {
   // when version mismatch happens. In this case,
   // just return false.
   bool Call(const commands::Input& input, commands::Output* output);
-  bool Call(const commands::Input& input, commands::Output* output, bool* entered_transport);
 
   // first invoke Call() command and check the
   // protocol_version. When protocol version mismatch,
@@ -291,6 +295,7 @@ class Client : public ClientInterface {
 
   uint64_t id_;
   std::weak_ptr<const uint64_t> prepared_identity_;
+  std::unique_ptr<AdmittedPeer> prepared_peer_;
   IPCClientFactoryInterface* client_factory_;
   std::unique_ptr<ServerLauncherInterface> server_launcher_;
   std::unique_ptr<config::Config> preferences_;

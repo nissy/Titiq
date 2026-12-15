@@ -934,12 +934,6 @@ bool Client::CallAndCheckVersion(const commands::Input &input,
 }
 
 bool Client::Call(const commands::Input &input, commands::Output *output) {
-  return Call(input, output, nullptr);
-}
-
-bool Client::Call(const commands::Input &input, commands::Output *output,
-                  bool* entered_transport) {
-  if (entered_transport) *entered_transport = false;
   MOZC_VLOG(2) << "Command type: "
                << commands::Input::CommandType_Name(input.type());
 
@@ -1001,7 +995,6 @@ bool Client::Call(const commands::Input &input, commands::Output *output,
     return false;
   }
 
-  if (entered_transport) *entered_transport = true;
   if (!client->Call(request, &response_, timeout_)) {
     LOG(ERROR) << "Call failure, command type: " << input.type();
     if (client->GetLastIPCError() == IPC_TIMEOUT_ERROR) {
@@ -1035,17 +1028,22 @@ bool Client::Call(const commands::Input &input, commands::Output *output,
 Client::EditDelivery Client::AbandonPreparedEdit(EditDelivery delivery) {
   // The legacy id_ is never set on this route, even at opening. Session
   // expiry is a separate control-plane concern; no cleanup send here.
+  prepared_peer_.reset();
   server_status_ = SERVER_FATAL;
   return delivery;
 }
 
 Client::EditDelivery Client::ExchangePrepared(const commands::Input& input,
                                               commands::Output& output) {
-  bool entered = false;
-  if (!Call(input, &output, &entered)) {
-    return entered ? EditDelivery::kUnknown : EditDelivery::kNotSent;
+  std::string request;
+  if (!prepared_peer_ || !input.SerializeToString(&request)) return EditDelivery::kNotSent;
+  std::string reply;
+  switch (prepared_peer_->Exchange(request, reply, timeout_)) {
+    case AdmittedPeer::Receipt::kNotSent: return EditDelivery::kNotSent;
+    case AdmittedPeer::Receipt::kUnknown: return EditDelivery::kUnknown;
+    case AdmittedPeer::Receipt::kReply: break;
   }
-  if (!output.unknown_fields().empty() || !output.has_id() || output.id() == 0 ||
+  if (!output.ParseFromString(reply) || !output.unknown_fields().empty() || !output.has_id() || output.id() == 0 ||
       (input.type() != commands::Input::CREATE_SESSION && output.id() != input.id()) ||
       output.error_code() != commands::Output::SESSION_SUCCESS) {
     return EditDelivery::kUnknown;
@@ -1053,9 +1051,17 @@ Client::EditDelivery Client::ExchangePrepared(const commands::Input& input,
   return EditDelivery::kReply;
 }
 
-std::unique_ptr<Client::PreparedEdit> Client::OpenPreparedEdit(EditDelivery& delivery) {
+std::unique_ptr<Client::PreparedEdit> Client::OpenPreparedEdit(
+    std::unique_ptr<AdmittedPeer> peer, EditDelivery& delivery) {
+  return OpenPreparedEditImpl(std::move(peer), AdmittedPeer::Origin::kSystem, delivery);
+}
+
+std::unique_ptr<Client::PreparedEdit> Client::OpenPreparedEditImpl(
+    std::unique_ptr<AdmittedPeer> peer, AdmittedPeer::Origin origin, EditDelivery& delivery) {
   delivery = EditDelivery::kNotSent;
-  if (id_ != 0 || server_status_ != SERVER_UNKNOWN || !server_launcher_) return nullptr;
+  if (id_ != 0 || server_status_ != SERVER_UNKNOWN || prepared_peer_ || !peer ||
+      peer->origin_ != origin) return nullptr;
+  prepared_peer_ = std::move(peer);
   commands::Output created;
   delivery = ExchangePrepared(CreateSessionInput(), created);
   if (delivery != EditDelivery::kReply) {
@@ -1120,6 +1126,7 @@ bool Client::ClosePreparedEdit(PreparedEdit& prepared) {
   set_timeout(kDeleteSessionOnDestructorTimeout);
   commands::Output out;
   const auto receipt = ExchangePrepared(close, out);
+  prepared_peer_.reset();
   server_status_ = SERVER_FATAL;
   return receipt == EditDelivery::kReply;
 }

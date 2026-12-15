@@ -853,6 +853,7 @@ mozc_objc_library(
         ":keycode_map",
         ":lifecycle_trial_swift",
         ":lifecycle_trial_wire",
+        ":swift_input_candidate_controller",
         "//base:system_util",
         "//base:version",
         "//client",

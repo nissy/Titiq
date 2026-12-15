@@ -4,31 +4,36 @@
 
 #include <utility>
 
-#include "base/version.h"
+#ifndef TITIQ_VERIFY_INSTANCE
+#error Synthetic peer evidence belongs to the isolated verification build only.
+#endif
 
 namespace mozc::mac_trial {
-class SingleWire::Connection final : public IPCClientInterface {
+class SingleWire::Channel final : public client::FixedPeerChannel {
  public:
-  explicit Connection(SingleWire* wire) : wire_(wire) {}
-  bool Connected() const override { return wire_->fault != Fault::kBefore; }
-  uint32_t GetServerProtocolVersion() const override { return IPC_PROTOCOL_VERSION; }
-  absl::string_view GetServerProductVersion() const override { return version_; }
-  uint32_t GetServerProcessId() const override { return 0; }
-  IPCErrorType GetLastIPCError() const override { return error_; }
+  Channel(SingleWire& wire, client::PeerObservation observation) : wire_(wire), peer_(observation) {}
 
-  bool Call(absl::string_view bytes, std::string* response, absl::Duration) override {
+  std::optional<client::PeerObservation> Observe() const override {
+    ++wire_.channels;
+    if (wire_.fault == Fault::kBefore || wire_.fault == Fault::kNoEndpoint) return std::nullopt;
+    auto observation = peer_;
+    if (wire_.fault == Fault::kOtherGeneration) ++observation.generation.generation;
+    return observation;
+  }
+
+  std::optional<client::PeerReply> SendOnce(const client::PeerRequest& request, absl::string_view bytes,
+                                            absl::Duration timeout) override {
     commands::Command cmd;
-    auto& record = wire_->calls.emplace_back();
-    if (!record.input.ParseFromString(std::string(bytes))) return false;
+    auto& record = wire_.calls.emplace_back();
+    if (!record.input.ParseFromString(std::string(bytes))) return std::nullopt;
     *cmd.mutable_input() = record.input;
-    record.evaluated = wire_->handler_.EvalCommand(&cmd);
+    record.evaluated = wire_.handler_.EvalCommand(&cmd);
     record.evaluation_result = cmd.output().has_result();
-    if (!record.evaluated) return false;
+    if (!record.evaluated) return std::nullopt;
     auto* out = cmd.mutable_output();
-    switch (std::exchange(wire_->fault, Fault::kNone)) {
-      case Fault::kLost:
-        error_ = IPC_TIMEOUT_ERROR;
-        return false;
+    client::PeerReply reply{peer_, request.sequence, {}};
+    switch (std::exchange(wire_.fault, Fault::kNone)) {
+      case Fault::kLost: return std::nullopt;
       case Fault::kWrongId: out->set_id(out->id() + 1); break;
       case Fault::kMissingConsumed: out->clear_consumed(); break;
       case Fault::kUnsupported: out->set_url("fixture-only-unsupported-effect"); break;
@@ -37,78 +42,133 @@ class SingleWire::Connection final : public IPCClientInterface {
         out->mutable_unknown_fields()->AddVarint(11, 999);
         break;
       case Fault::kMalformed:
-        *response = "\x80";  // Unterminated varint: no parseable Output.
-        return true;
+        reply.output = "\x80";
+        return reply;
+      case Fault::kForeignReply: ++reply.source.endpoint.process_version; break;
+      case Fault::kStaleReply: --reply.sequence; break;
       case Fault::kNone:
-      case Fault::kBefore: break;
+      case Fault::kBefore:
+      case Fault::kNoEndpoint:
+      case Fault::kUnverified:
+      case Fault::kOtherGeneration: break;
     }
-    return out->SerializeToString(response);
+    if (!out->SerializeToString(&reply.output)) return std::nullopt;
+    return reply;
   }
 
  private:
-  SingleWire* const wire_;
-  IPCErrorType error_ = IPC_NO_ERROR;
-  const std::string version_ = Version::GetMozcVersion();
+  SingleWire& wire_;
+  const client::PeerObservation peer_;
 };
 
 std::unique_ptr<IPCClientInterface> SingleWire::NewClient(absl::string_view) {
-  ++channels;
-  return std::make_unique<Connection>(this);
+  ++legacy_factory;
+  return nullptr;
 }
-
-std::unique_ptr<IPCClientInterface> SingleWire::NewClient(absl::string_view name,
-                                                        absl::string_view) {
+std::unique_ptr<IPCClientInterface> SingleWire::NewClient(absl::string_view name, absl::string_view) {
   return NewClient(name);
 }
 
+std::unique_ptr<client::Client::PreparedEdit> SingleWire::Prepare(client::Client& target,
+                                                                bool useSystemAdmission) {
+  ++openings;
+  using Peer = client::AdmittedPeer;
+  const auto epoch = static_cast<uint64_t>(openings);
+  const client::PeerObservation synthetic{
+      .endpoint = {epoch, 501, 42, 777, fault != Fault::kUnverified},
+      .generation = {IPC_PROTOCOL_VERSION, epoch + 10, {epoch, 42}},
+  };
+  std::unique_ptr<Channel> channel;
+  if (fault != Fault::kNoEndpoint) channel = std::make_unique<Channel>(*this, synthetic);
+  auto peer = Peer::Admit(Peer::Origin::kFixture, std::move(channel), synthetic, IPC_PROTOCOL_VERSION, 501, 42);
+  if (peer) ++admitted_fixture;
+  if (useSystemAdmission) return target.OpenPreparedEdit(std::move(peer), setup);
+  return target.OpenPreparedEditImpl(std::move(peer), Peer::Origin::kFixture, setup);
+}
+
 namespace {
+// If the prepared route mistakenly reaches either legacy factory or launcher,
+// it still cannot touch the workstation's actual registered service.
 class WatchNoLauncher final : public client::ServerLauncherInterface {
  public:
-  explicit WatchNoLauncher(SingleWire* owner) : owner_(owner) {}
-  bool StartServer(client::ClientInterface*) override { ++owner_->starts; return false; }
-  bool ForceTerminateServer(absl::string_view) override { ++owner_->forced_stops; return false; }
+  explicit WatchNoLauncher(SingleWire& owner) : owner_(owner) {}
+  bool StartServer(client::ClientInterface*) override { ++owner_.starts; return false; }
+  bool ForceTerminateServer(absl::string_view) override { ++owner_.forced_stops; return false; }
   bool WaitServer(uint32_t) override { return false; }
   void OnFatal(ServerErrorType) override {}
   std::string server_program() const override { return {}; }
   void set_suppress_error_dialog(bool) override {}
  private:
-  SingleWire* const owner_;
+  SingleWire& owner_;
+};
+
+class PreparedEndpoint final : public mac_candidate::Connection {
+ public:
+  PreparedEndpoint(SingleWire& wire, bool product) : wire_(wire), product_(product) {}
+  ~PreparedEndpoint() override { Release(); }
+
+  uint64_t Open() override {
+    Release();
+    client_ = std::make_unique<client::Client>();
+    client_->SetIPCClientFactory(&wire_);
+    client_->SetServerLauncher(std::make_unique<WatchNoLauncher>(wire_));
+    edit_ = wire_.Prepare(*client_, product_);
+    return edit_ ? edit_->id() : 0;
+  }
+
+  TQTrialDelivery Send(const commands::Input& input, commands::Output& out) override {
+    ++wire_.editor_calls;
+    out.Clear();
+    using Delivery = client::Client::EditDelivery;
+    wire_.latest = !edit_ || !input.has_key() || input.id() != edit_->id() ||
+        input.type() != commands::Input::SEND_KEY ? Delivery::kNotSent :
+        client_->SendPreparedKey(*edit_, input.key(), input.context(), out);
+    if (wire_.latest != Delivery::kReply && out.ByteSizeLong() != 0) wire_.invalid_exposed = true;
+    switch (wire_.latest) {
+      case Delivery::kNotSent: return TQTrialDeliveryNotSent;
+      case Delivery::kUnknown: return TQTrialDeliveryUnknown;
+      case Delivery::kReply: return TQTrialDeliveryReply;
+    }
+  }
+
+ private:
+  void Release() {
+    if (edit_) client_->ClosePreparedEdit(*edit_);
+    edit_.reset();
+    client_.reset();
+  }
+  SingleWire& wire_;
+  const bool product_;
+  std::unique_ptr<client::Client> client_;
+  std::unique_ptr<client::Client::PreparedEdit> edit_;
 };
 }  // namespace
+
+std::unique_ptr<mac_candidate::Connection> SingleWire::MakeEndpoint(bool useSystemAdmission) {
+  return std::make_unique<PreparedEndpoint>(*this, useSystemAdmission);
+}
 }  // namespace mozc::mac_trial
 
 @implementation TQPreparedClient {
-  // Capability is destroyed before its Client, and never exposed separately.
-  std::unique_ptr<mozc::client::Client> _client;
-  std::unique_ptr<mozc::client::Client::PreparedEdit> _capability;
-  mozc::mac_trial::SingleWire* _wire;
+  std::unique_ptr<mozc::mac_candidate::Connection> _endpoint;
+  uint64_t _session;
 }
 
 + (instancetype)prepareWithWire:(mozc::mac_trial::SingleWire*)wire {
   TQPreparedClient* handle = [TQPreparedClient new];
-  handle->_wire = wire;
-  handle->_client = std::make_unique<mozc::client::Client>();
-  handle->_client->SetIPCClientFactory(wire);
-  handle->_client->SetServerLauncher(std::make_unique<mozc::mac_trial::WatchNoLauncher>(wire));
-  handle->_capability = handle->_client->OpenPreparedEdit(wire->setup);
-  return handle->_capability ? handle : nil;
-}
-
-- (void)dealloc {
-  if (_capability) _client->ClosePreparedEdit(*_capability);
+  handle->_endpoint = wire->MakeEndpoint();
+  handle->_session = handle->_endpoint->Open();
+  return handle->_session ? handle : nil;
 }
 
 - (TQTrialReply*)send:(TQKeyPacket*)packet secure:(BOOL)secure {
-  ++_wire->editor_calls;
-  mozc::commands::Context context;
-  if (secure) context.set_input_field_type(mozc::commands::Context::PASSWORD);
+  mozc::commands::Input input;
+  input.set_type(mozc::commands::Input::SEND_KEY);
+  input.set_id(_session);
+  *input.mutable_key() = packet->key;
+  if (secure) input.mutable_context()->set_input_field_type(mozc::commands::Context::PASSWORD);
   mozc::commands::Output out;
-  const auto state = _client->SendPreparedKey(*_capability, packet->key, context, out);
-  _wire->latest = state;
-  using Delivery = mozc::client::Client::EditDelivery;
-  const auto receipt = state == Delivery::kReply ? TQTrialDeliveryReply :
-      (state == Delivery::kNotSent ? TQTrialDeliveryNotSent : TQTrialDeliveryUnknown);
-  if (state != Delivery::kReply && out.ByteSizeLong() != 0) _wire->invalid_exposed = true;
-  return ReplyFacts(state == Delivery::kReply, out, nil, receipt);
+  const auto receipt = _endpoint->Send(input, out);
+  return ReplyFacts(receipt == TQTrialDeliveryReply, out, nil, receipt);
 }
 @end

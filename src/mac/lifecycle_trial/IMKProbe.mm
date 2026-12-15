@@ -462,7 +462,14 @@ struct OneEvaluation {
 
 // Like an IMK proxy, implements the subset of selectors that this manual
 // experiment sends. No NSTextView API is used by the bridge or this fake.
-@interface TQProbeText : NSObject <TQProbeProtection, TQProbeRevision>
+@interface TQNoEditorCandidateDrawing : NSObject <TQSwiftCandidateDisplay>
+@end
+@implementation TQNoEditorCandidateDrawing
+- (BOOL)drawWindow:(const mozc::commands::CandidateWindow&)window ticket:(uint64_t)ticket { return NO; }
+- (void)hideTicket:(uint64_t)ticket {}
+@end
+
+@interface TQProbeText : NSObject <TQProbeProtection, TQProbeRevision, TQSwiftHostEvidence>
 @property(nonatomic, readonly) uint64_t trialRevision;
 @property(nonatomic) int probes;
 @property(nonatomic) BOOL observeUnderlines;
@@ -484,6 +491,8 @@ struct OneEvaluation {
 @end
 
 @implementation TQProbeText
+- (BOOL)titiqProtected { return self.trialProtected; }
+- (NSNumber*)titiqRevision { return @(self.trialRevision); }
 @synthesize selectedRange = _selectedRange;
 
 - (NSRange)selectedRange {
@@ -576,7 +585,7 @@ TQSDKInputProbe* Entry(OneEvaluation& transport, TQProbeText* client,
   if (activate) [entry activateServer:client];
   return entry;
 }
-BOOL Key(TQSDKInputProbe* entry, TQProbeText* client, unsigned short code, NSString* chars) {
+BOOL Key(IMKInputController* entry, TQProbeText* client, unsigned short code, NSString* chars) {
   return [entry handleEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
       modifierFlags:0 timestamp:0 windowNumber:0 context:nil characters:chars
       charactersIgnoringModifiers:chars isARepeat:NO keyCode:code] client:client];
@@ -889,8 +898,8 @@ void SingleEditCase(SingleWire& wire, SingleWire::Fault fault, NSString* name) {
   }
   const auto closing = wire.calls.size()-after;
   Check(closing == (good ? 1 : 0) && wire.starts == 0 && wire.forced_stops == 0 &&
-        wire.channels-channelStart == static_cast<int>(wire.calls.size()-start+(before ? 1 : 0)),
-        "normal close is distinct; failed handle sends no cleanup or restart");
+        wire.channels-channelStart == static_cast<int>(1+wire.calls.size()-start+(before ? 1 : 0)),
+        "one admission observation, then each bounded exchange; failed handles send no cleanup or restart");
   if (good) {
     Check(wire.calls.back().input.type() == Input::DELETE_SESSION &&
           wire.calls.back().input.id() == identifier, "explicit healthy close exactly once");
@@ -908,6 +917,108 @@ void CheckSingleWire(SingleWire& wire) {
   SingleEditCase(wire, SingleWire::Fault::kUnsupported, @"unsupported");
   SingleEditCase(wire, SingleWire::Fault::kUnknownEnum, @"unknown_enum");
   SingleEditCase(wire, SingleWire::Fault::kMalformed, @"malformed");
+  Check(wire.legacy_factory == 0, "prepared requests never invoke the default IPC factory");
+}
+
+void RejectOpening(SingleWire& wire, SingleWire::Fault fault, bool product, NSString* name) {
+  const auto start = wire.calls.size();
+  const int admissions = wire.admitted_fixture;
+  const int attempts = wire.openings;
+  wire.fault = fault;
+  @autoreleasepool {
+    TQProbeText* field = [TQProbeText new];
+    TQSwiftInputController* entry = [TQSwiftInputController
+        isolatedControllerWithClient:field endpoint:wire.MakeEndpoint(product)
+        display:[TQNoEditorCandidateDrawing new]];
+    Check(entry && entry.class == TQSwiftInputController.class, "shared SDK entry and local endpoint");
+    [entry activateServer:field];
+    const BOOL handled = Key(entry, field, kVK_ANSI_A, @"a");
+    Check(wire.openings == attempts+2 && wire.admitted_fixture == admissions+(product ? 2 : 0) &&
+          wire.setup == SingleDelivery::kNotSent && wire.calls.size() == start &&
+          !field.markAttempts && !field.insertAttempts && field.body.length == 0 &&
+          wire.legacy_factory == 0 && wire.starts == 0,
+          "no edit or control send without admission, including fixture evidence at the product gate");
+    Log(@{@"phase":@"opening_rejected", @"case":name, @"input_reached_sdk":@YES,
+          @"opens":@(wire.openings-attempts), @"fixture_admissions":@(wire.admitted_fixture-admissions),
+          @"product_path":@(product), @"transport":@(wire.calls.size()-start),
+          @"writes":@(field.markAttempts+field.insertAttempts), @"handled":@(handled),
+          @"legacy_factory":@(wire.legacy_factory), @"starts":@(wire.starts)});
+    [entry deactivateServer:field];
+  }
+  wire.fault = SingleWire::Fault::kNone;
+}
+
+void BoundKeyCase(SingleWire& wire, SingleWire::Fault fault, NSString* name) {
+  const bool normal = fault == SingleWire::Fault::kNone;
+  const bool before = fault == SingleWire::Fault::kOtherGeneration;
+  const auto begin = wire.calls.size();
+  size_t after = 0;
+  @autoreleasepool {
+    TQProbeText* field = [TQProbeText new];
+    TQSwiftInputController* entry = [TQSwiftInputController
+        isolatedControllerWithClient:field endpoint:wire.MakeEndpoint()
+        display:[TQNoEditorCandidateDrawing new]];
+    Check(entry && entry.class == TQSwiftInputController.class, "shared SDK entry and local endpoint");
+    [entry activateServer:field];
+    Check(wire.setup == SingleDelivery::kReply && wire.calls.size() == begin+2 &&
+          wire.calls[begin].input.type() == Input::CREATE_SESSION && wire.calls[begin].evaluated &&
+          wire.calls[begin+1].input.type() == Input::SEND_COMMAND && wire.calls[begin+1].evaluated &&
+          wire.calls[begin+1].input.command().type() == SessionCommand::TURN_ON_IME,
+          "one prepared session only after the fixed peer is admitted");
+    const auto session = wire.calls[begin+1].input.id();
+    Check(session && Key(entry, field, kVK_ANSI_A, @"a") && wire.calls.size() == begin+3 &&
+          wire.calls.back().input.id() == session && wire.calls.back().input.type() == Input::SEND_KEY &&
+          wire.calls.back().input.key().key_code() == 'a' && wire.calls.back().evaluated &&
+          wire.latest == SingleDelivery::kReply && field.markAttempts == 1 && field.insertAttempts == 0 &&
+          [field.body isEqualToString:@"あ"], "ordinary type exercised the shared write port");
+    const auto attempts = wire.editor_calls;
+    wire.fault = fault;
+    const BOOL handled = Key(entry, field, kVK_Return, @"\r");
+    wire.fault = SingleWire::Fault::kNone;
+    const auto receipt = wire.latest;
+    after = wire.calls.size();
+    const size_t sends = after-begin-3;
+    const bool wireResult = sends == 1 && wire.calls.back().evaluated && wire.calls.back().evaluation_result;
+    const bool sessionMatches = sends == 1 && wire.calls.back().input.id() == session &&
+        wire.calls.back().input.key().special_key() == KeyEvent::ENTER;
+    Check(handled && wire.editor_calls == attempts+1 && sends == (before ? 0 : 1) &&
+          wireResult == !before && sessionMatches == !before &&
+          receipt == (normal ? SingleDelivery::kReply : (before ? SingleDelivery::kNotSent : SingleDelivery::kUnknown)) &&
+          field.insertAttempts == (normal ? 1 : 0) && field.markAttempts == 1 &&
+          field.markedRange.length == (normal ? 0 : 1) && [field.body isEqualToString:@"あ"] &&
+          !wire.invalid_exposed && wire.legacy_factory == 0 && wire.starts == 0,
+          "fixed peer before-send and reply validation never publishes rejected text");
+    Log(@{@"phase":@"edit", @"case":name, @"session":@(session), @"handled":@(handled),
+          @"control_open":@2, @"transport":@(sends), @"engine_result":@(wireResult),
+          @"same_wire_session":@(sessionMatches), @"not_sent":@(receipt == SingleDelivery::kNotSent),
+          @"unknown":@(receipt == SingleDelivery::kUnknown), @"published":@(receipt == SingleDelivery::kReply),
+          @"inserts":@(field.insertAttempts), @"marks":@(field.markAttempts), @"mark_length":@(field.markedRange.length),
+          @"legacy_factory":@(wire.legacy_factory), @"starts":@(wire.starts)});
+    if (!normal) {
+      const BOOL repeat = Key(entry, field, kVK_Return, @"\r");
+      Check(!repeat && wire.editor_calls == attempts+1 && wire.calls.size() == after &&
+            field.markAttempts == 1 && field.insertAttempts == 0, "do not retry or write after the edit retired");
+      Log(@{@"phase":@"repeat", @"case":name, @"handled":@(repeat), @"transport":@(wire.calls.size()-after),
+            @"inserts":@(field.insertAttempts)});
+    }
+    [entry deactivateServer:field];
+  }
+  const auto controls = wire.calls.size()-after;
+  Check(controls == (normal ? 1 : 0) &&
+        (!normal || wire.calls.back().input.type() == Input::DELETE_SESSION),
+        "retired peer sends no cleanup; healthy control close remains separate");
+  Log(@{@"phase":@"close", @"case":name, @"delete_controls":@(controls),
+        @"starts":@(wire.starts), @"legacy_factory":@(wire.legacy_factory)});
+}
+
+void CheckAdmittedPeer(SingleWire& wire) {
+  RejectOpening(wire, SingleWire::Fault::kNoEndpoint, false, @"no_endpoint");
+  RejectOpening(wire, SingleWire::Fault::kUnverified, false, @"unverified");
+  RejectOpening(wire, SingleWire::Fault::kNone, true, @"fixture_at_product_gate");
+  BoundKeyCase(wire, SingleWire::Fault::kNone, @"admitted");
+  BoundKeyCase(wire, SingleWire::Fault::kOtherGeneration, @"other_generation_before_send");
+  BoundKeyCase(wire, SingleWire::Fault::kForeignReply, @"foreign_peer_reply");
+  BoundKeyCase(wire, SingleWire::Fault::kStaleReply, @"stale_sequence_reply");
 }
 // The SELECT part of StaleCandidateAfterListClosesKeepsChoice and
 // SelectionCarriesTheOriginalRow, through the drawn native candidate view.
@@ -1071,7 +1182,8 @@ int main(int argc, char** argv) {
     const std::string_view mode = argc == 2 ? argv[1] : "";
     const bool selectConversion = mode == "--candidate-select-conversion";
     const bool sessionSource = mode == "--candidate-session-source";
-    const bool singleWire = mode == "--prepared-one-send";
+    const bool admittedPeer = mode == "--admitted-peer";
+    const bool singleWire = mode == "--prepared-one-send" || admittedPeer;
     config.set_incognito_mode(!sessionSource);
     config.set_use_dictionary_suggest(!singleWire);
     config.set_use_history_suggest(sessionSource);
@@ -1094,7 +1206,8 @@ int main(int argc, char** argv) {
     [NSApplication sharedApplication];
     if (singleWire) {
       SingleWire wire(std::move(engine).value());
-      CheckSingleWire(wire);
+      if (admittedPeer) CheckAdmittedPeer(wire);
+      else CheckSingleWire(wire);
       return 0;
     }
     OneEvaluation transport(std::move(engine).value());

@@ -76,10 +76,12 @@ mozc_cc_library(
 mozc_cc_library(
     name = "client",
     srcs = [
+        "admitted_peer.cc",
         "client.cc",
         "server_launcher.cc",
     ],
     hdrs = [
+        "admitted_peer.h",
         "client.h",
     ],
     local_defines = mozc_select(
