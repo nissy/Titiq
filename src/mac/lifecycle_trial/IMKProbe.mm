@@ -1080,6 +1080,28 @@ NSArray* UnixCountArray(const mozc::mac_trial::UnixCounts& counts) {
   return result;
 }
 
+int UnixSetupReadonly() {
+  const char* root = std::getenv("TITIQ_TRIAL_PROFILE");
+  const auto profile = mozc::mac_trial::InspectUnixProfileRoot(root ? root : "");
+  NSRunningApplication* self = [NSRunningApplication currentApplication];
+  NSString* policy = @"unavailable";
+  if (self) {
+    switch (self.activationPolicy) {
+      case NSApplicationActivationPolicyRegular: policy = @"regular"; break;
+      case NSApplicationActivationPolicyAccessory: policy = @"accessory"; break;
+      case NSApplicationActivationPolicyProhibited: policy = @"prohibited"; break;
+    }
+  }
+  Log(@{@"stage":@"unix_setup_readonly", @"profile_shape":@(profile.shape),
+        @"opened_without_following_link":@(profile.opened), @"directory":@(profile.directory),
+        @"owned_by_current_user":@(profile.own), @"private_0700":@(profile.private_mode),
+        @"scanned":@(profile.scanned), @"empty":@(profile.empty),
+        @"readonly_profile_checks_pass":@(profile.Usable()), @"current_policy":policy,
+        @"mkdir":@0, @"app_initialization":@0, @"policy_mutations":@0, @"spawns":@0,
+        @"sdk_inputs":@0, @"edits":@0});
+  return 0;  // Observation completed; not a setup or editing PASS.
+}
+
 int UnixSdkProbe(bool lost) {
   using mozc::mac_trial::UnixCounts;
   const char* root = std::getenv("TITIQ_TRIAL_PROFILE");
@@ -1314,6 +1336,7 @@ int main(int argc, char** argv) {
     return mozc::mac_trial::RunUnixSessionChild(argv[2], argv[3], argv[4], argv[5], argv[6]);
   }
   @autoreleasepool {
+    if (argc == 2 && std::string_view(argv[1]) == "--unix-setup-readonly") return UnixSetupReadonly();
     if (argc == 2 && std::string_view(argv[1]) == "--unix-session-normal") return UnixSdkProbe(false);
     if (argc == 2 && std::string_view(argv[1]) == "--unix-session-lost") return UnixSdkProbe(true);
     if (argc == 2 && std::string_view(argv[1]) == "--candidate-down-appkit-flags") {

@@ -133,15 +133,24 @@ bool FixtureProfilePath(std::string_view path, bool child) {
   });
 }
 
-bool EmptyDirectory(const std::string& path) {
-  Fd fd(open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-  if (!PrivateDirectoryFd(fd.get())) return false;
+UnixProfileSnapshot InspectProfile(std::string_view path, bool child) {
+  UnixProfileSnapshot snapshot;
+  snapshot.shape = FixtureProfilePath(path, child);
+  if (!snapshot.shape) return snapshot;
+  Fd fd(open(std::string(path).c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+  snapshot.opened = fd.valid();
+  struct stat info{};
+  if (!snapshot.opened || fstat(fd.get(), &info) != 0) return snapshot;
+  snapshot.directory = S_ISDIR(info.st_mode);
+  snapshot.own = info.st_uid == geteuid();
+  snapshot.private_mode = (info.st_mode & 07777) == 0700;
+  if (!snapshot.directory || !snapshot.own || !snapshot.private_mode) return snapshot;
   const int copy = fcntl(fd.get(), F_DUPFD_CLOEXEC, 0);
-  if (copy < 0) return false;
+  if (copy < 0) return snapshot;
   DIR* dir = fdopendir(copy);
   if (!dir) {
     close(copy);
-    return false;
+    return snapshot;
   }
   bool empty = true;
   int error = 0;
@@ -152,7 +161,9 @@ bool EmptyDirectory(const std::string& path) {
     const std::string_view name = node->d_name;
     if (name != "." && name != "..") { empty = false; break; }
   }
-  return closedir(dir) == 0 && empty && !error;
+  snapshot.scanned = closedir(dir) == 0 && !error;
+  snapshot.empty = snapshot.scanned && empty;
+  return snapshot;
 }
 
 class NoLegacyFactory final : public IPCClientFactoryInterface {
@@ -445,8 +456,12 @@ bool EvaluateSession(int fd, SessionHandler& handler, const Frame& hello, const 
 }
 }  // namespace
 
+UnixProfileSnapshot InspectUnixProfileRoot(std::string_view root) {
+  return InspectProfile(root, false);
+}
+
 std::optional<UnixProfiles> PrepareUnixProfiles(std::string_view root) {
-  if (!FixtureProfilePath(root, false) || !EmptyDirectory(std::string(root))) return {};
+  if (!InspectUnixProfileRoot(root).Usable()) return {};
   Fd dir(open(std::string(root).c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
   if (!PrivateDirectoryFd(dir.get()) || mkdirat(dir.get(), "parent", 0700) != 0 ||
       mkdirat(dir.get(), "child", 0700) != 0) return {};
@@ -471,7 +486,7 @@ int RunUnixSessionChild(std::string_view socket_path, std::string_view parent_ar
   if ((!lost && mode != "normal") || !me || !Parse(parent_arg, parent) || parent <= 1 ||
       parent != getppid() || !Parse(version_arg, version) || version <= 0 ||
       !CheckChildPath(socket_path) || !address.Set(std::string(socket_path)) ||
-      !FixtureProfilePath(profile, true) || !EmptyDirectory(profile)) return 70;
+      !InspectProfile(profile, true).Usable()) return 70;
   const std::string base = profile.substr(0, profile.size() - 6);
   Fd base_fd(open(base.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
   if (!PrivateDirectoryFd(base_fd.get())) return 71;

@@ -26,6 +26,13 @@ struct UnixSdkObservations {
   TQTrialDelivery delivery = TQTrialDeliveryNotSent;
 };
 
+struct UnixProfileSnapshot {
+  bool shape = false, opened = false, directory = false, own = false, private_mode = false;
+  bool scanned = false, empty = false;
+  bool Usable() const { return shape && opened && directory && own && private_mode && scanned && empty; }
+};
+UnixProfileSnapshot InspectUnixProfileRoot(std::string_view root);
+
 struct UnixProfiles {
   std::string parent, child;
 };
