@@ -61,3 +61,12 @@ unwired admission adapter now holds an acknowledgement on the same
 verified descriptor in a non-editing receipt. It has no system-proof
 issuer, descriptor-export method, or transition into Prepared. The
 shared TQPF framing does not itself confer trust.
+
+The same private control owner can consume that receipt to take one
+non-editing peek on its descriptor. Extra data, EOF, observation errors,
+authority loss or expiry yield no snapshot. Would-block proves only that no
+data was readable at that instant. It cannot rule out a later old or early
+reply, including one with the expected next sequence. Before future
+promotion, independently bind replies to the current request, not merely a
+predictable sequence or a pre-send peek. No new data framing or output
+acceptance is added here.

@@ -13,6 +13,7 @@
 #include <xpc/xpc.h>
 
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -38,7 +39,25 @@ enum class AdmissionStage {
   kControlArmed, kAuthenticatedControlHello, kCorrelatedSameSocketHello,
   kMissingReleaseSpec, kUnsupportedOS, kControlConfiguration, kControlAuthentication,
   kHandshake, kChallengeExpired, kUserSession, kInvalidDescriptor, kPeerToken, kDynamicSignature,
+  kBoundaryDataWaiting, kBoundaryPeerClosed, kBoundaryObservationFailed, kBoundaryNoDataNow,
 };
+
+constexpr AdmissionStage ClassifyPeek(ssize_t bytes, int error) {
+  if (bytes > 0) return AdmissionStage::kBoundaryDataWaiting;
+  if (bytes == 0) return AdmissionStage::kBoundaryPeerClosed;
+  if (bytes == -1 && (error == EAGAIN || error == EWOULDBLOCK)) {
+    return AdmissionStage::kBoundaryNoDataNow;
+  }
+  return AdmissionStage::kBoundaryObservationFailed;
+}
+
+// These check facts, not stream/exchange success, and never use payload data:
+// excess, immediate EOF, unknown error, and the transient empty snapshot.
+static_assert(ClassifyPeek(1, 0) == AdmissionStage::kBoundaryDataWaiting);
+static_assert(ClassifyPeek(0, 0) == AdmissionStage::kBoundaryPeerClosed);
+static_assert(ClassifyPeek(-1, EINTR) == AdmissionStage::kBoundaryObservationFailed);
+static_assert(ClassifyPeek(-1, EAGAIN) == AdmissionStage::kBoundaryNoDataNow);
+static_assert(ClassifyPeek(-1, EWOULDBLOCK) == AdmissionStage::kBoundaryNoDataNow);
 
 struct CfRelease {
   void operator()(CFTypeRef value) const { CFRelease(value); }
@@ -85,6 +104,24 @@ std::optional<audit_token_t> PeerToken(int fd) {
   if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &size) != 0 ||
       size != sizeof(token)) return std::nullopt;
   return token;
+}
+
+struct SocketNode {
+  dev_t device;
+  ino_t inode;
+  bool operator==(const SocketNode&) const = default;
+};
+
+std::optional<SocketNode> ReadSocketNode(int fd) {
+  struct stat status{};
+  if (fstat(fd, &status) != 0 || !S_ISSOCK(status.st_mode)) return std::nullopt;
+  return SocketNode{status.st_dev, status.st_ino};
+}
+
+bool SamePeerAndSocket(int fd, SocketNode expected, const audit_token_t& token) {
+  const auto current = PeerToken(fd);
+  return current && std::memcmp(&token, &*current, sizeof(token)) == 0 &&
+         ReadSocketNode(fd) == expected;
 }
 
 bool MatchesRole(audit_token_t token, SecRequirementRef requirement) {
@@ -138,14 +175,29 @@ class MacPeerAdmission::CorrelatedSocket {
   friend class Control;
   CorrelatedSocket(std::unique_ptr<QuarantinedSocket> socket,
                    std::shared_ptr<Control> control, PeerGeneration generation,
-                   audit_token_t peer)
+                   audit_token_t peer, SocketNode node)
       : control_(std::move(control)), socket_(std::move(socket)),
-        generation_(generation), peer_(peer) {}
+        generation_(generation), peer_(peer), node_(node) {}
 
   std::shared_ptr<Control> control_;
   std::unique_ptr<QuarantinedSocket> socket_;
   const PeerGeneration generation_;
   const audit_token_t peer_;
+  const SocketNode node_;
+};
+
+// This owns the consumed non-editing receipt. It is evidence that there
+// was no readable data at one observation, not a Prepared editing grant.
+class MacPeerAdmission::BoundarySnapshot {
+ public:
+  ~BoundarySnapshot() = default;
+
+ private:
+  friend class Control;
+  explicit BoundarySnapshot(std::unique_ptr<CorrelatedSocket> receipt)
+      : receipt_(std::move(receipt)) {}
+
+  std::unique_ptr<CorrelatedSocket> receipt_;
 };
 
 class MacPeerAdmission::Control : public std::enable_shared_from_this<Control> {
@@ -162,6 +214,10 @@ class MacPeerAdmission::Control : public std::enable_shared_from_this<Control> {
   // Incoming protocol bytes never stand in for live control/OS evidence.
   std::unique_ptr<CorrelatedSocket> CorrelateSameSocketHello(
       std::unique_ptr<QuarantinedSocket> socket, AdmissionStage& stage);
+  // Consumes the receipt on both outcomes. No access to the retained fd is
+  // exposed, and an empty snapshot does not authenticate a future reply.
+  std::unique_ptr<BoundarySnapshot> TakeBoundarySnapshot(
+      std::unique_ptr<CorrelatedSocket> receipt, AdmissionStage& stage);
 
  private:
   struct Hello {
@@ -184,6 +240,21 @@ class MacPeerAdmission::Control : public std::enable_shared_from_this<Control> {
       return false;
     }
     return true;
+  }
+
+  bool ControlIsLive(AdmissionStage& stage) {
+    std::lock_guard lock(mutex_);
+    return ControlIsLiveLocked(stage);
+  }
+  bool RevalidateSignedSocket(int fd, SocketNode expected,
+                              const audit_token_t& token, AdmissionStage& stage) {
+    if (!ControlIsLive(stage)) return false;
+    stage = AdmissionStage::kPeerToken;
+    if (!SamePeerAndSocket(fd, expected, token)) return false;
+    stage = AdmissionStage::kDynamicSignature;
+    if (!MatchesRole(token, requirement_.get())) return false;
+    stage = AdmissionStage::kPeerToken;
+    return SamePeerAndSocket(fd, expected, token) && ControlIsLive(stage);
   }
 
   const xpc_connection_t connection_;
@@ -297,12 +368,11 @@ MacPeerAdmission::Control::CorrelateSameSocketHello(
   const int io_flags = fcntl(fd, F_GETFL);
   int no_sigpipe = 0;
   socklen_t option_size = sizeof(no_sigpipe);
-  struct stat before{};
+  const auto node = ReadSocketNode(fd);
   if (flags < 0 || (flags & FD_CLOEXEC) == 0 || io_flags < 0 ||
       (io_flags & O_NONBLOCK) == 0 ||
       getsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, &option_size) != 0 ||
-      option_size != sizeof(no_sigpipe) || no_sigpipe != 1 ||
-      fstat(fd, &before) != 0 || !S_ISSOCK(before.st_mode)) return {};
+      option_size != sizeof(no_sigpipe) || no_sigpipe != 1 || !node) return {};
   stage = AdmissionStage::kPeerToken;
   const auto token = PeerToken(fd);
   if (!token || audit_token_to_pidversion(*token) <= 0) return {};
@@ -310,25 +380,7 @@ MacPeerAdmission::Control::CorrelateSameSocketHello(
   stage = AdmissionStage::kUserSession;
   if (audit_token_to_euid(*token) != sender.user || audit_token_to_asid(*token) != sender.login ||
       audit_token_to_pid(*token) != sender.pid) return {};
-  auto same_peer = [&] {
-    const auto current = PeerToken(fd);
-    struct stat after{};
-    return current && std::memcmp(&*token, &*current, sizeof(*token)) == 0 &&
-           fstat(fd, &after) == 0 && S_ISSOCK(after.st_mode) &&
-           before.st_dev == after.st_dev && before.st_ino == after.st_ino;
-  };
-  auto control_live = [&] {
-    std::lock_guard lock(mutex_);
-    return ControlIsLiveLocked(stage);
-  };
-  auto authenticate = [&] {
-    if (!control_live()) return false;
-    stage = AdmissionStage::kDynamicSignature;
-    if (!MatchesRole(*token, requirement_.get())) return false;
-    stage = AdmissionStage::kPeerToken;
-    return same_peer() && control_live();
-  };
-  if (!authenticate()) return {};
+  if (!RevalidateSignedSocket(fd, *node, *token, stage)) return {};
 
   const wire::Challenge challenge{hello->generation.generation, hello->generation.hello_nonce};
   stage = AdmissionStage::kHandshake;
@@ -339,18 +391,37 @@ MacPeerAdmission::Control::CorrelateSameSocketHello(
   // transaction was consumed above, so a failed read cannot replay HELLO.
   if (!wire::Transfer(fd, request, true, expires_) ||
       !wire::Transfer(fd, ack, false, expires_)) {
-    control_live();  // Report invalidation/expiry when independently observed.
+    ControlIsLive(stage);  // Report invalidation/expiry when independently observed.
     return {};
   }
-  if (!control_live() ||
+  if (!ControlIsLive(stage) ||
       !wire::MatchesLiveAck(ack, challenge, Monotonic::now(), expires_)) return {};
-  if (!authenticate()) return {};
+  if (!RevalidateSignedSocket(fd, *node, *token, stage)) return {};
 
   std::lock_guard lock(mutex_);
   if (!ControlIsLiveLocked(stage)) return {};
   stage = AdmissionStage::kCorrelatedSameSocketHello;
   return std::unique_ptr<CorrelatedSocket>(new CorrelatedSocket(
-      std::move(socket), std::move(owner), hello->generation, *token));
+      std::move(socket), std::move(owner), hello->generation, *token, *node));
+}
+
+std::unique_ptr<MacPeerAdmission::BoundarySnapshot>
+MacPeerAdmission::Control::TakeBoundarySnapshot(
+    std::unique_ptr<CorrelatedSocket> receipt, AdmissionStage& stage) {
+  stage = AdmissionStage::kControlAuthentication;
+  if (!receipt || receipt->control_.get() != this || !receipt->socket_) return {};
+  const int fd = receipt->socket_->fd_;
+  if (!RevalidateSignedSocket(fd, receipt->node_, receipt->peer_, stage)) return {};
+
+  std::lock_guard lock(mutex_);
+  if (!ControlIsLiveLocked(stage)) return {};
+  uint8_t ignore;
+  const ssize_t bytes = recv(fd, &ignore, 1, MSG_PEEK | MSG_DONTWAIT);
+  stage = ClassifyPeek(bytes, bytes < 0 ? errno : 0);
+  if (stage != AdmissionStage::kBoundaryNoDataNow || !ControlIsLiveLocked(stage)) return {};
+  // EAGAIN is only an instantaneous no-data observation. It says nothing
+  // about the cause of the next reply and cannot authorize an edit.
+  return std::unique_ptr<BoundarySnapshot>(new BoundarySnapshot(std::move(receipt)));
 }
 
 }  // namespace mozc::client

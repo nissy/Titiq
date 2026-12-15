@@ -19,6 +19,7 @@ class MacPeerAdmission final {
   class Control;
   class QuarantinedSocket;
   class CorrelatedSocket;
+  class BoundarySnapshot;
 };
 
 }  // namespace mozc::client
