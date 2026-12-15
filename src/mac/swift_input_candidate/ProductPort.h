@@ -4,12 +4,17 @@
 
 #include <memory>
 
-namespace mozc::client {
-class AdmittedPeer;
-}  // namespace mozc::client
+#include "client/client.h"
+#include "mac/swift_input_candidate/Controller.h"
 
 namespace mozc::mac_candidate {
-class Connection;
+
+// Shares the send projection of an already prepared edit. There is no
+// admission, opening, retry or transport discovery here.
+TQTrialDelivery SendPreparedInput(client::Client* owner,
+                                  client::Client::PreparedEdit* edit,
+                                  const commands::Input& input,
+                                  commands::Output& output);
 
 // Consumes an existing system admission, without discovering or starting a
 // peer. Missing and harness admissions produce no port and open no session.

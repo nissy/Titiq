@@ -36,22 +36,7 @@ class PreparedProductPort final : public Connection {
 
   TQTrialDelivery Send(const commands::Input& input,
                        commands::Output& output) override {
-    output.Clear();
-    if (!edit_ || !edit_->id() || input.id() != edit_->id() ||
-        input.type() != commands::Input::SEND_KEY || !input.has_key()) {
-      return TQTrialDeliveryNotSent;
-    }
-    using Delivery = client::Client::EditDelivery;
-    switch (client_->SendPreparedKey(*edit_, input.key(), input.context(),
-                                     output)) {
-      case Delivery::kNotSent:
-        return TQTrialDeliveryNotSent;
-      case Delivery::kUnknown:
-        return TQTrialDeliveryUnknown;
-      case Delivery::kReply:
-        return TQTrialDeliveryReply;
-    }
-    return TQTrialDeliveryUnknown;
+    return SendPreparedInput(client_.get(), edit_.get(), input, output);
   }
 
  private:
@@ -61,6 +46,29 @@ class PreparedProductPort final : public Connection {
 };
 
 }  // namespace
+
+TQTrialDelivery SendPreparedInput(client::Client* owner,
+                                  client::Client::PreparedEdit* edit,
+                                  const commands::Input& input,
+                                  commands::Output& output) {
+  output.Clear();
+  const uint64_t session = edit ? edit->id() : 0;
+  if (!owner || !session || input.id() != session ||
+      input.type() != commands::Input::SEND_KEY || !input.has_key()) {
+    return TQTrialDeliveryNotSent;
+  }
+
+  using Delivery = client::Client::EditDelivery;
+  switch (owner->SendPreparedKey(*edit, input.key(), input.context(), output)) {
+    case Delivery::kNotSent:
+      return TQTrialDeliveryNotSent;
+    case Delivery::kUnknown:
+      return TQTrialDeliveryUnknown;
+    case Delivery::kReply:
+      return TQTrialDeliveryReply;
+  }
+  return TQTrialDeliveryUnknown;
+}
 
 std::unique_ptr<Connection> MakeProductPort(
     std::unique_ptr<client::AdmittedPeer> peer) {

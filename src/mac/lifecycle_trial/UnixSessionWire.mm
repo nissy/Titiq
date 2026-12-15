@@ -358,18 +358,12 @@ class Endpoint final : public mac_candidate::Connection {
 
   TQTrialDelivery Send(const Input& input, Output& output) override {
     ++seen_.sdk_attempts;
-    output.Clear();
-    using Receipt = Client::EditDelivery;
-    const auto receipt = edit_ && edit_->id() && input.id() == edit_->id() &&
-        input.type() == Input::SEND_KEY && input.has_key() ?
-        client_->SendPreparedKey(*edit_, input.key(), input.context(), output) : Receipt::kNotSent;
-    if (receipt != Receipt::kReply && output.ByteSizeLong()) seen_.invalid_output_published = true;
-    switch (receipt) {
-      case Receipt::kReply: return seen_.delivery = TQTrialDeliveryReply;
-      case Receipt::kNotSent: return seen_.delivery = TQTrialDeliveryNotSent;
-      case Receipt::kUnknown: return seen_.delivery = TQTrialDeliveryUnknown;
+    const auto delivery = mac_candidate::SendPreparedInput(
+        client_.get(), edit_.get(), input, output);
+    if (delivery != TQTrialDeliveryReply && output.ByteSizeLong()) {
+      seen_.invalid_output_published = true;
     }
-    return seen_.delivery = TQTrialDeliveryUnknown;
+    return seen_.delivery = delivery;
   }
 
  private:

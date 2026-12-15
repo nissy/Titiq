@@ -81,3 +81,9 @@ The fixture still owns profile/setup, exact a/Return order, the stream,
 failure injection and evidence. The existing Prepared client still owns
 response validation. There is no new transport, retry, sign/launch path,
 or evaluation dependency in either closed packaging executable.
+
+The manual fixed-endpoint probe and ProductPort use the same already-prepared
+SendPreparedInput projection: a missing or wrong Session yields no send and
+clears output, and the three delivery receipts remain distinct. The probe
+continues to count and independently observe its own wire and AppKit events.
+Its manual admission still cannot open ProductPort's public product path.
