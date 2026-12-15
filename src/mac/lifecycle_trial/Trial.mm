@@ -966,6 +966,78 @@ void Type(TQTrialController* c, TQTrialTextView* v, const char* text) {
   }
 }
 
+// BackspaceWithLiveConversionOffKeepsKana, through an actual editor mark.
+void BackspaceLiveOffReading(Loopback& server) {
+  const auto config = mozc::config::ConfigHandler::GetCopiedConfig();
+  Check(config.session_keymap() == mozc::config::Config::MACOS && !config.use_live_conversion() &&
+        !config.use_auto_conversion() && config.use_zenz_live_correction(),
+        "ordinary Mac reading, Live off with the original Zenz setting on");
+  TQTrialController* entry = [[TQTrialController alloc] initWithLoopback:&server];
+  TQTrialTextView* field = Field();
+  field.string = @"前後";
+  field.selectedRange = NSMakeRange(1, 0);
+  Focus(entry, field);
+  constexpr char reading[] = "kaigisitu";
+  Type(entry, field, reading);
+  const auto session = server.last_session;
+  const int sent = server.sent, commands = server.commands, probes = server.probes;
+  const int writes = entry.marks, inserts = entry.inserts;
+  const auto modes = server.mode_requests.size();
+  const NSRange original = NSMakeRange(1, 5);
+  Observe(@{@"phase":@"typed", @"body":field.string, @"mark":Range(field.markedRange),
+            @"caret":Range(field.selectedRange), @"underlined":@(field.thin), @"keys":@(sent),
+            @"inserts":@(inserts), @"schedules":@(entry.schedules)});
+  Check(session && sent == static_cast<int>(sizeof(reading) - 1) && inserts == 0 && server.results == 0 &&
+        !server.last_output.live_conversion() && !server.last_output.has_callback() &&
+        entry.schedules == 0 && field.hasMarkedText && field.thin &&
+        [field.string isEqualToString:@"前かいぎしつ後"] && NSEqualRanges(field.markedRange, original) &&
+        NSEqualRanges(field.selectedRange, NSMakeRange(6, 0)),
+        "old reading is underlined between untouched text before deletion");
+
+  const BOOL handled = Send(entry, field, kVK_Delete, @"\x7f");
+  const int sentDelta = server.sent - sent;
+  // No request means last_output still belongs to the last typing key.
+  const Output* reply = sentDelta == 1 ? &server.last_output : nullptr;
+  const bool backspace = reply && server.last_special == KeyEvent::BACKSPACE;
+  const bool same = reply && server.last_session == session;
+  const NSRange shorter = NSMakeRange(1, 4);
+  Observe(@{@"phase":@"backspace", @"handled":@(handled), @"key_backspace":@(backspace),
+            @"same_session":@(same), @"keys":@(sentDelta), @"commands":@(server.commands - commands),
+            @"probes":@(server.probes - probes), @"mode_keys":@(server.mode_requests.size() - modes),
+            @"wire_consumed":reply ? (id)@(reply->consumed()) : NSNull.null,
+            @"wire_result":reply ? (id)@(reply->has_result()) : NSNull.null,
+            @"wire_live":reply ? (id)@(reply->live_conversion()) : NSNull.null,
+            @"wire_callback":reply ? (id)@(reply->has_callback()) : NSNull.null,
+            @"body":field.string, @"mark":Range(field.markedRange), @"caret":Range(field.selectedRange),
+            @"replaced":Range(field.lastMarked), @"marked":@(field.hasMarkedText),
+            @"underlined":@(field.thin), @"mark_writes":@(entry.marks - writes),
+            @"inserts":@(entry.inserts - inserts), @"schedules":@(entry.schedules)});
+  Check(handled && same && backspace && reply->error_code() == Output::SESSION_SUCCESS &&
+        reply->consumed() && !reply->has_result() && !reply->live_conversion() &&
+        !reply->has_callback() && !reply->zenz_live_correction_pending() &&
+        server.commands == commands && server.probes == probes && server.mode_requests.size() == modes,
+        "one ordinary Backspace, not Undo, consumed without a commit or correction request");
+  Check([field.string isEqualToString:@"前かいぎし後"] && field.hasMarkedText && field.thin &&
+        NSEqualRanges(field.markedRange, shorter) && NSEqualRanges(field.selectedRange, NSMakeRange(5, 0)) &&
+        NSEqualRanges(field.lastMarked, original) && entry.marks == writes + 1 &&
+        entry.inserts == inserts && entry.schedules == 0 && server.results == 0,
+        "only the last kana is removed from the active reading");
+
+  const BOOL enter = Send(entry, field, kVK_Return, @"\r");
+  const bool committed = server.sent == sent + 2 && server.last_session == session &&
+      server.last_special == KeyEvent::ENTER && server.last_output.error_code() == Output::SESSION_SUCCESS &&
+      server.last_output.consumed() && server.last_output.has_result() &&
+      server.last_output.result().value() == "かいぎし";
+  Observe(@{@"phase":@"return", @"handled":@(enter), @"committed":@(committed), @"body":field.string,
+            @"mark":Range(field.markedRange), @"caret":Range(field.selectedRange), @"inserts":@(entry.inserts),
+            @"results":@(server.results), @"replaced":Range(field.lastInserted), @"schedules":@(entry.schedules)});
+  Check(enter && committed && [field.string isEqualToString:@"前かいぎし後"] &&
+        !field.hasMarkedText && field.markedRange.length == 0 && NSEqualRanges(field.selectedRange, NSMakeRange(5, 0)) &&
+        NSEqualRanges(field.lastInserted, shorter) && entry.inserts == inserts + 1 && server.results == 1 &&
+        entry.marks == writes + 1 && entry.schedules == 0 && server.commands == commands,
+        "Return commits the shortened reading once, without either adjacent character");
+}
+
 // Final Live OFF row of KanaAndCharacterKindTest.EscapeUnchanged.
 // A successful, consumed empty reply alone is not proof of editor cancellation.
 void EscapePlainReading(Loopback& server, bool protect = false) {
@@ -1560,11 +1632,17 @@ int main(int argc, char** argv) {
       config.set_use_history_suggest(true);
       config.set_use_dictionary_suggest(true);
     }
+    const bool backspace_trial = argc == 2 && std::string_view(argv[1]) == "--backspace-live-off-reading";
+    if (backspace_trial) config.set_use_zenz_live_correction(true);
     mozc::config::ConfigHandler::SetConfig(config);
     auto engine = mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>());
     Check(engine.ok(), "test-only Mozc engine created");
     [NSApplication sharedApplication];  // No app activation/window/IME registration.
     Loopback loop(std::move(engine).value());
+    if (backspace_trial) {
+      BackspaceLiveOffReading(loop);
+      return 0;
+    }
     if (eisu_trial) {
       EisuPassesToEditor(loop);
       return 0;
