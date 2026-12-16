@@ -398,10 +398,11 @@ MacPeerAdmission::Control::CorrelateSameSocketHello(AdmissionStage& stage) {
   if (!challenge.Valid()) return {};
   wire::Frame request = wire::Encode(wire::Kind::kHello, challenge, wire::kHandshakeSequence);
   wire::Frame ack{};
-  // Transfer only completes the current frame's suffix. The control
-  // transaction was consumed above, so a failed read cannot replay HELLO.
-  if (!wire::Transfer(fd, request, true, expires_) ||
-      !wire::Transfer(fd, ack, false, expires_)) {
+  // A duplicated descriptor still shares socket status with its sender.
+  // Apply these protections on every syscall, even if the flags checked
+  // above change after poll. A failed read cannot replay the consumed HELLO.
+  if (!wire::TransferWithFlags(fd, request, true, expires_, MSG_DONTWAIT | MSG_NOSIGNAL) ||
+      !wire::TransferWithFlags(fd, ack, false, expires_, MSG_DONTWAIT)) {
     ControlIsLive(stage);  // Report invalidation/expiry when independently observed.
     return {};
   }
