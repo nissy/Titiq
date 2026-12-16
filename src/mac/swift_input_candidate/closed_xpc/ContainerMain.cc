@@ -32,7 +32,12 @@ int main(int argc, char** argv) {
                ? EX_OK : EX_UNAVAILABLE;
   }
 #if defined(TITIQ_CLOSED_HELPER_LISTENER) && defined(TITIQ_CLOSED_RELEASE_TEAM)
-  if (mode == "--check-control-hello") {
+#if defined(TITIQ_CLOSED_PREPARED_TRIAL)
+  constexpr std::string_view manual_mode = "--check-fixed-mozc";
+#else
+  constexpr std::string_view manual_mode = "--check-control-hello";
+#endif
+  if (mode == manual_mode) {
     return mozc::client::RunClosedControlHello(outer_id, pinned_team);
   }
 #endif

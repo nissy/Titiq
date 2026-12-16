@@ -3,6 +3,9 @@
 #if defined(TITIQ_CLOSED_RELEASE_TEAM)
 #include "mac/swift_input_candidate/MacPeerIdentity.h"
 #include "mac/swift_input_candidate/MacPeerReleaseSpec.h"
+#if defined(TITIQ_CLOSED_PREPARED_TRIAL) && defined(TITIQ_CLOSED_HELLO_ACCEPTOR)
+#include "mac/swift_input_candidate/closed_xpc/FixedMozcTrial.h"
+#endif
 
 #include <dispatch/dispatch.h>
 #include <sysexits.h>
@@ -27,7 +30,12 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using Deadline = Clock::time_point;
 using Nonce = std::array<uint64_t, 2>;
-enum class Kind : uint64_t { kHello = 1, kAck = 2, kProbe = 3, kProbeReply = 4 };
+enum class Kind : uint64_t {
+  kHello = 1, kAck = 2, kProbe = 3, kProbeReply = 4,
+#if defined(TITIQ_CLOSED_PREPARED_TRIAL)
+  kFixedTrial = 5, kFixedReceipt = 6,
+#endif
+};
 enum class Link : size_t { kNamed, kListener, kAnonymous };
 
 bool Supported() {
@@ -65,18 +73,18 @@ void WriteMessage(xpc_object_t event, Kind kind, uint32_t protocol, const Nonce&
 }
 
 void WriteProbe(xpc_object_t event, Kind kind, uint32_t protocol, const Nonce& hello,
-                uint64_t generation, const Nonce& ticket) {
+                uint64_t generation, const Nonce& ticket, uint64_t sequence = 1) {
   WriteMessage(event, kind, protocol, hello);
   xpc_dictionary_set_uint64(event, "generation", generation);
-  xpc_dictionary_set_uint64(event, "sequence", 1);
+  xpc_dictionary_set_uint64(event, "sequence", sequence);
   xpc_dictionary_set_uint64(event, "request_hi", ticket[0]);
   xpc_dictionary_set_uint64(event, "request_lo", ticket[1]);
 }
 
 std::optional<Nonce> ReadProbe(xpc_object_t event, Kind kind, uint32_t protocol,
-                               const Nonce& hello, uint64_t generation) {
+                               const Nonce& hello, uint64_t generation, uint64_t sequence = 1) {
   if (ReadMessage(event, kind, protocol) != hello ||
-      Number(event, "generation") != generation || Number(event, "sequence") != 1) return {};
+      Number(event, "generation") != generation || Number(event, "sequence") != sequence) return {};
   const auto ticket = GetNonce(event, "request_hi", "request_lo");
   if (ticket == hello) return {};
   return ticket;
@@ -125,7 +133,8 @@ class Flight : public std::enable_shared_from_this<Flight> {
 
   void Set(Link link, xpc_connection_t peer) { peers_[Index(link)] = peer; }
   xpc_connection_t Get(Link link) const { return peers_[Index(link)]; }
-  bool Live() const { return !closed_ && Get(Link::kNamed) && Clock::now() < expires_; }
+  bool BeforeCutoff() const { return !closed_.load() && Clock::now() < expires_; }
+  bool Live() const { return BeforeCutoff() && Get(Link::kNamed); }
   bool Drained() const {
     return !Get(Link::kNamed) && !Get(Link::kListener) && !Get(Link::kAnonymous);
   }
@@ -136,9 +145,9 @@ class Flight : public std::enable_shared_from_this<Flight> {
   }
 
   void Close(bool ack = false) {
-    if (closed_) return;
+    if (closed_.load()) return;
     const bool verified = ack && Live() && Get(Link::kAnonymous);
-    closed_ = true;
+    closed_.store(true);
     for (const auto peer : peers_) {
       if (peer) xpc_connection_cancel(peer);
     }
@@ -154,6 +163,9 @@ class Flight : public std::enable_shared_from_this<Flight> {
   bool offered = false;
   bool accepted = false;
   bool consumed = false;
+#if defined(TITIQ_CLOSED_PREPARED_TRIAL) && defined(TITIQ_CLOSED_HELLO_ACCEPTOR)
+  Nonce probe_ticket{};
+#endif
 
  private:
   static constexpr size_t Index(Link link) { return static_cast<size_t>(link); }
@@ -161,7 +173,7 @@ class Flight : public std::enable_shared_from_this<Flight> {
   const dispatch_semaphore_t done_;
   xpc_connection_t peers_[3]{};
   dispatch_source_t timer_ = nullptr;
-  bool closed_ = false;
+  std::atomic<bool> closed_{false};
   std::atomic<bool> passed_{false};
 };
 
@@ -177,6 +189,46 @@ void InvalidIncoming(const std::shared_ptr<Flight>& owner, Link link) {
   auto& slot = Incoming();
   if (slot == owner && owner->Drained()) slot.reset();
 }
+
+#if defined(TITIQ_CLOSED_PREPARED_TRIAL)
+void RunFixedRequest(const std::shared_ptr<Flight>& flight, dispatch_queue_t queue,
+                     xpc_object_t event, uint32_t protocol, Nonce hello,
+                     uint64_t generation, mac_peer::Identity bootstrap) {
+  // SystemUtil and ConfigHandler are process singletons. Never open a
+  // second profile/session in this special helper, even on a new lease.
+  static bool used = false;  // Only this helper's serial event queue.
+  const auto ticket = ReadProbe(event, Kind::kFixedTrial, protocol, hello, generation, 2);
+  if (used || !flight->Live() || !ticket || *ticket == flight->probe_ticket) {
+    flight->Close();
+    return;
+  }
+  const auto reply = xpc_dictionary_create_reply(event);
+  if (!reply || !flight->Live()) {
+    flight->Close();
+    return;
+  }
+  used = true;  // Consume before the helper can create a directory or load an engine.
+  const std::weak_ptr<Flight> weak = flight;
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    const auto owner = weak.lock();
+    if (!owner || !owner->BeforeCutoff()) return;
+    const bool ok = mac_candidate::RunFixedMozcTrial([owner] { return owner->BeforeCutoff(); });
+    dispatch_async(queue, ^{
+      if (auto lease = weak.lock()) {
+        const auto data = lease->Get(Link::kAnonymous);
+        if (!ok || !lease->Live() || !data || !SamePeer(data, bootstrap)) {
+          lease->Close();
+          return;
+        }
+        // No Session handle, protobuf or result text leaves the worker.
+        WriteProbe(reply, Kind::kFixedReceipt, protocol, hello, generation, *ticket, 2);
+        if (lease->Live()) xpc_connection_send_message(data, reply);
+        else lease->Close();
+      }
+    });
+  });
+}
+#endif
 
 void AcceptAnonymous(const std::shared_ptr<Flight>& flight, xpc_connection_t peer,
                      dispatch_queue_t queue, const std::string& role,
@@ -202,16 +254,28 @@ void AcceptAnonymous(const std::shared_ptr<Flight>& flight, xpc_connection_t pee
       return;
     }
     const auto data = owner->Get(Link::kAnonymous);
-    if (!owner->Live() || !data || owner->consumed) {
+    if (!owner->Live() || !data || !event || xpc_get_type(event) != XPC_TYPE_DICTIONARY ||
+        xpc_dictionary_get_remote_connection(event) != data || !SamePeer(data, bootstrap)) {
       owner->Close();
       return;
     }
+    if (owner->consumed) {
+#if defined(TITIQ_CLOSED_PREPARED_TRIAL)
+      RunFixedRequest(owner, queue, event, protocol, hello, generation, bootstrap);
+#else
+      owner->Close();
+#endif
+      return;
+    }
     const auto ticket = ReadProbe(event, Kind::kProbe, protocol, hello, generation);
-    if (!ticket || xpc_dictionary_get_remote_connection(event) != data || !SamePeer(data, bootstrap)) {
+    if (!ticket) {
       owner->Close();
       return;
     }
     owner->consumed = true;  // Claim before producing anything, not on delivery.
+#if defined(TITIQ_CLOSED_PREPARED_TRIAL)
+    owner->probe_ticket = *ticket;
+#endif
     const auto reply = xpc_dictionary_create_reply(event);
     if (!reply || !owner->Live()) {
       owner->Close();
@@ -346,6 +410,36 @@ void ReceiveAccepted(xpc_connection_t peer, dispatch_queue_t queue,
 
 #else
 
+#if defined(TITIQ_CLOSED_PREPARED_TRIAL)
+void SendFixedRequest(const std::shared_ptr<Flight>& flight, dispatch_queue_t queue,
+                      uint32_t protocol, Nonce hello, uint64_t generation,
+                      Nonce probe_ticket, mac_peer::Identity bootstrap) {
+  const auto data = flight->Get(Link::kAnonymous);
+  const auto request = xpc_dictionary_create(nullptr, nullptr, 0);
+  Nonce ticket{};
+  arc4random_buf(ticket.data(), sizeof(ticket));
+  if (!flight->Live() || !data || !request || ticket == Nonce{} ||
+      ticket == hello || ticket == probe_ticket) {
+    flight->Close();
+    return;
+  }
+  WriteProbe(request, Kind::kFixedTrial, protocol, hello, generation, ticket, 2);
+  if (!flight->Live()) {
+    flight->Close();
+    return;
+  }
+  const std::weak_ptr<Flight> weak = flight;
+  xpc_connection_send_message_with_reply(data, request, queue, ^(xpc_object_t reply) {
+    if (auto owner = weak.lock()) {
+      const auto active = owner->Get(Link::kAnonymous);
+      owner->Close(owner->Live() && active &&
+          ReadProbe(reply, Kind::kFixedReceipt, protocol, hello, generation, 2) == ticket &&
+          SamePeer(active, bootstrap));
+    }
+  });
+}
+#endif
+
 void ProbeAnonymous(const std::shared_ptr<Flight>& flight, dispatch_queue_t queue,
                     xpc_object_t reply, const std::string& expected_role, uint32_t protocol,
                     Nonce hello, mac_peer::Identity local) {
@@ -396,9 +490,18 @@ void ProbeAnonymous(const std::shared_ptr<Flight>& flight, dispatch_queue_t queu
   xpc_connection_send_message_with_reply(anonymous, request, queue, ^(xpc_object_t ack) {
     if (auto owner = weak.lock()) {
       const auto data = owner->Get(Link::kAnonymous);
-      owner->Close(owner->Live() && data &&
-                   ReadProbe(ack, Kind::kProbeReply, protocol, hello, *generation) == ticket &&
-                   SamePeer(data, *bootstrap));
+      const bool verified = owner->Live() && data &&
+          ReadProbe(ack, Kind::kProbeReply, protocol, hello, *generation) == ticket &&
+          SamePeer(data, *bootstrap);
+#if defined(TITIQ_CLOSED_PREPARED_TRIAL)
+      if (verified) {
+        SendFixedRequest(owner, queue, protocol, hello, *generation, ticket, *bootstrap);
+      } else {
+        owner->Close();
+      }
+#else
+      owner->Close(verified);
+#endif
     }
   });
 }

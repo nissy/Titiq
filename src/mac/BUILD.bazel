@@ -1021,6 +1021,40 @@ config_setting(
     visibility = ["//visibility:private"],
 )
 
+# Third, explicit opt-in for one built-in synthetic Mozc trial. The regular
+# closed ZIP and the existing non-editing probe do not link this engine.
+config_setting(
+    name = "swift_input_candidate_manual_prepared_trial_enabled",
+    define_values = {
+        "TITIQ_CLOSED_HELPER_LISTENER": "1",
+        "TITIQ_CLOSED_PREPARED_TRIAL": "1",
+    },
+    visibility = ["//visibility:private"],
+)
+
+_CLOSED_PREPARED_TRIAL_COPTS = select({
+    ":swift_input_candidate_manual_prepared_trial_enabled": ["-DTITIQ_CLOSED_PREPARED_TRIAL=1"],
+    "//conditions:default": [],
+})
+
+mozc_cc_library(
+    name = "swift_input_candidate_fixed_mozc_trial",
+    srcs = ["swift_input_candidate/closed_xpc/FixedMozcTrial.cc"],
+    hdrs = ["swift_input_candidate/closed_xpc/FixedMozcTrial.h"],
+    tags = ["manual"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":swift_input_candidate_prepared_session_eval",
+        "//base:system_util",
+        "//config:config_handler",
+        "//data_manager/oss:oss_data_manager",
+        "//engine",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//session:session_handler",
+    ],
+)
+
 mozc_objc_library(
     name = "swift_input_candidate_closed_xpc_main",
     srcs = ["swift_input_candidate/closed_xpc/ContainerMain.cc"],
@@ -1029,7 +1063,7 @@ mozc_objc_library(
             "-DTITIQ_CLOSED_HELPER_LISTENER=1",
         ],
         "//conditions:default": [],
-    }),
+    }) + _CLOSED_PREPARED_TRIAL_COPTS,
     tags = ["manual"],
     visibility = ["//visibility:private"],
     deps = [
@@ -1046,7 +1080,7 @@ mozc_objc_library(
 mozc_objc_library(
     name = "swift_input_candidate_manual_hello_client",
     srcs = ["swift_input_candidate/closed_xpc/ControlHello.mm"],
-    copts = ["-fobjc-arc"],
+    copts = ["-fobjc-arc"] + _CLOSED_PREPARED_TRIAL_COPTS,
     tags = ["manual"],
     visibility = ["//visibility:private"],
     deps = [
@@ -1058,13 +1092,16 @@ mozc_objc_library(
 mozc_objc_library(
     name = "swift_input_candidate_manual_helper_listener",
     srcs = ["swift_input_candidate/closed_xpc/ControlHello.mm"],
-    copts = ["-fobjc-arc", "-DTITIQ_CLOSED_HELLO_ACCEPTOR=1"],
+    copts = ["-fobjc-arc", "-DTITIQ_CLOSED_HELLO_ACCEPTOR=1"] + _CLOSED_PREPARED_TRIAL_COPTS,
     tags = ["manual"],
     visibility = ["//visibility:private"],
     deps = [
         ":swift_input_candidate_peer_identity",
         ":swift_input_candidate_release_inspection",
-    ],
+    ] + select({
+        ":swift_input_candidate_manual_prepared_trial_enabled": [":swift_input_candidate_fixed_mozc_trial"],
+        "//conditions:default": [],
+    }),
 )
 
 mozc_objc_library(
