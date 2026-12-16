@@ -203,12 +203,14 @@ struct OneEvaluation {
 @interface TQSDKInputProbe : IMKInputController <TQTrialPort, TQSwiftCandidateDisplay>
 @property(nonatomic, readonly) NSUInteger draws;
 @property(nonatomic, readonly) NSUInteger dismissals;
+@property(nonatomic, readonly) BOOL drawnBareSuggestion;
 @property(nonatomic, readonly) uint64_t drawnTicket;
 @property(nonatomic, readonly) TQTrialList* painted;
 - (void)prepareCandidateView;
 - (TQTrialList*)snapshot:(const Output&)out;
 - (void)watchCandidateNotice:(SessionCommand*)notice;
 - (std::optional<Tap>)captureClick:(int)row;
+- (BOOL)isCurrentFirstDrawnRow:(Tap)tap;
 - (void)redraw:(id)host;
 - (void)deliverTap:(Tap)tap to:(id)host;
 @property(nonatomic, readonly) NSUInteger appKitAttempts;
@@ -229,6 +231,8 @@ struct OneEvaluation {
   SessionCommand* _watchedNotice;
   std::optional<Tap> _tap;
   TQTrialList* _painted;
+  std::optional<int32_t> _drawnFirstRowID;
+  BOOL _drawnBareSuggestion;
   uint64_t _drawnTicket;
   NSUInteger _draws;
   NSUInteger _dismissals;
@@ -355,6 +359,7 @@ struct OneEvaluation {
 }
 - (NSUInteger)draws { return _draws; }
 - (NSUInteger)dismissals { return _dismissals; }
+- (BOOL)drawnBareSuggestion { return _drawnBareSuggestion; }
 - (TQTrialList*)painted { return _painted; }
 - (uint64_t)drawnTicket { return _drawnTicket; }
 - (BOOL)trialPresent:(TQTrialList*)list ticket:(uint64_t)ticket {
@@ -372,7 +377,7 @@ struct OneEvaluation {
   [_candidateView setCandidateWindow:&window style:style cornerRadius:4];
   const NSSize size = [_candidateView updateLayout];
   const bool layout = size.width > 0 && size.height > 0 && size.width <= 4096 && size.height <= 4096;
-  Log(@{@"diag":@"present", @"ticket":@(ticket), @"layout":@(layout), @"rows":@(list.rows.count)});
+  Log(@{@"diag":@"present", @"ticket":@(ticket), @"layout":@(layout), @"rows":@(window.candidate_size())});
   if (!layout) return NO;
   _candidateView.frameSize = size;
   NSBitmapImageRep* bitmap = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr
@@ -394,6 +399,17 @@ struct OneEvaluation {
   const bool painted = std::any_of(pixels, pixels + length, [](UInt8 byte) { return byte != 0; });
   Log(@{@"diag":@"pixels", @"ticket":@(ticket), @"nonempty":@(painted)});
   if (!painted) return NO;
+  _drawnFirstRowID.reset();
+  if (window.candidate_size() && window.candidate(0).has_id()) {
+    _drawnFirstRowID = window.candidate(0).id();
+  }
+  _drawnBareSuggestion = snapshot.has_category() && snapshot.category() == mozc::commands::SUGGESTION &&
+      !snapshot.has_focused_index() && !snapshot.has_footer() && !snapshot.has_usages() &&
+      !snapshot.has_sub_candidate_window() && !snapshot.has_pin_reading() &&
+      !snapshot.has_mac_input_session_id() && snapshot.candidate_size() == 3 &&
+      std::all_of(snapshot.candidate().begin(), snapshot.candidate().end(), [](const auto& row) {
+        return !row.has_annotation() && !row.has_pinned() && !row.has_pin_eligible() && !row.has_information_id();
+      });
   _drawnTicket = ticket;
   ++_draws;
   return YES;
@@ -401,6 +417,8 @@ struct OneEvaluation {
 - (void)trialDismiss:(uint64_t)ticket {
   if (ticket != _drawnTicket) return;
   _painted = nil;
+  _drawnFirstRowID.reset();
+  _drawnBareSuggestion = NO;
   _drawnTicket = 0;
   ++_dismissals;
 }
@@ -418,6 +436,10 @@ struct OneEvaluation {
   [_candidateView mouseDown:mouse(NSEventTypeLeftMouseDown)];
   [_candidateView mouseUp:mouse(NSEventTypeLeftMouseUp)];
   return std::exchange(_tap, std::nullopt);
+}
+- (BOOL)isCurrentFirstDrawnRow:(Tap)tap {
+  return _drawnTicket && tap.ticket == _drawnTicket &&
+      _drawnFirstRowID && tap.candidate == *_drawnFirstRowID;
 }
 - (void)redraw:(id)host { [_swift redisplayHost:host port:self]; }
 - (void)deliverTap:(Tap)tap to:(id)host {
@@ -798,7 +820,7 @@ void ObservePassivePrefix(OneEvaluation& transport) {
 
 // The same regular key sequence through the prepared client and the real Swift
 // controller. Only its manual endpoint can opt into the passive projection.
-void PreparedPassivePreview(SingleWire& wire, bool displayOnly) {
+uint64_t PreparedPassivePreview(SingleWire& wire, bool displayOnly, uint64_t previousSession) {
   TQProbeText* host = [TQProbeText new];
   [host seedAroundCaret];
   TQSDKInputProbe* drawing = SDKEntry(host);
@@ -807,13 +829,21 @@ void PreparedPassivePreview(SingleWire& wire, bool displayOnly) {
   TQSwiftInputController* entry = [TQSwiftInputController isolatedControllerWithClient:host
       endpoint:std::move(endpoint) display:drawing];
   Check(entry && PassiveProbeIsNonactive(), "isolated inactive prepared preview controller");
+  const int openings = wire.openings;
+  const size_t controls = wire.calls.size();
   [entry activateServer:host];
-  Check(wire.setup == SingleDelivery::kReply && wire.openings == 1 && wire.calls.size() == 2,
-        "one prepared Session opening");
+  Check(wire.setup == SingleDelivery::kReply && wire.openings == openings + 1 &&
+        wire.calls.size() == controls + 2, "one prepared Session opening per arm");
+  const auto& create = wire.calls[controls];
+  const auto& on = wire.calls[controls + 1];
+  const uint64_t session = on.input.id();
+  Check(create.evaluated && create.input.type() == Input::CREATE_SESSION &&
+        on.evaluated && on.input.type() == Input::SEND_COMMAND &&
+        on.input.command().type() == SessionCommand::TURN_ON_IME &&
+        session && session != previousSession, "same engine, fresh distinct Session for this arm");
   const size_t start = wire.calls.size();
   const int beforeKeys = wire.editor_calls;
   NSString* prefix = PassivePrefix();
-  uint64_t session = 0;
   for (NSUInteger i = 0; i < prefix.length; ++i) {
     Check(PassiveProbeIsNonactive(), "requires the inactive AppKit specimen before each key");
     const BOOL handled = Key(entry, host, kPassiveCodes[i], [prefix substringWithRange:NSMakeRange(i, 1)]);
@@ -821,7 +851,6 @@ void PreparedPassivePreview(SingleWire& wire, bool displayOnly) {
     Check(wire.editor_calls == beforeKeys + static_cast<int>(i) + 1 &&
           wire.calls.size() == start + i + 1, "one real prepared reply attempt per key");
     const auto& call = wire.calls.back();
-    if (!session) session = call.input.id();
     const bool last = i + 1 == prefix.length;
     const bool accepted = !last || displayOnly;
     const bool received = wire.latest == SingleDelivery::kReply;
@@ -838,23 +867,32 @@ void PreparedPassivePreview(SingleWire& wire, bool displayOnly) {
           @"marks":@(host.markAttempts), @"inserts":@(host.insertAttempts), @"draws":@(drawing.draws)});
   }
   if (displayOnly) {
+    const bool bare = drawing.drawnBareSuggestion;
+    Check(bare, "the drawn packet contains only ordinary display data");
+    const auto ticket = drawing.drawnTicket;
+    const auto dismissed = drawing.dismissals;
     const auto sends = wire.editor_calls;
     const auto wireCount = wire.calls.size();
     const auto reads = host.fieldGetterAttempts;
     const auto marks = host.markAttempts;
     const auto revision = host.trialRevision;
     const auto tap = [drawing captureClick:0];
-    Check(tap && tap->ticket == drawing.drawnTicket, "the real offscreen view delivered the current row ticket");
+    const bool matched = tap && [drawing isCurrentFirstDrawnRow:*tap];
+    Check(matched, "the real view delivered exactly the first painted row and current ticket");
     [entry candidateRow:tap->candidate ticket:tap->ticket client:host];
     const bool blocked = wire.editor_calls == sends && wire.calls.size() == wireCount &&
-        host.fieldGetterAttempts == reads && host.markAttempts == marks && !host.insertAttempts && host.trialRevision == revision && drawing.draws == 1;
-    Log(@{@"phase":@"current_click", @"received_ticket":@YES, @"blocked_before_read_send_or_edit":@(blocked),
+        host.fieldGetterAttempts == reads && host.markAttempts == marks && !host.insertAttempts &&
+        host.trialRevision == revision && drawing.draws == 1 &&
+        drawing.drawnTicket == ticket && drawing.dismissals == dismissed;
+    Log(@{@"phase":@"current_click", @"current_drawn_row_and_ticket":@(matched), @"bare_suggestion":@(bare),
+          @"blocked_before_read_send_or_edit":@(blocked),
           @"port_sends":@(wire.editor_calls - sends), @"transport":@(wire.calls.size() - wireCount),
           @"reads":@(host.fieldGetterAttempts - reads), @"marks":@(host.markAttempts - marks),
           @"inserts":@(host.insertAttempts)});
     Check(blocked, "display never grants a candidate action, even for the current ticket");
   }
   [entry deactivateServer:host];
+  return session;
 }
 
 void Commit(OneEvaluation& transport, bool silent) {
@@ -1744,8 +1782,9 @@ int main(int argc, char** argv) {
         // Two independent native calls use the same real session handler,
         // with fresh Sessions and no commit to learn from.
         SingleWire wire(std::move(engine).value());
-        @autoreleasepool { PreparedPassivePreview(wire, false); }
-        @autoreleasepool { PreparedPassivePreview(wire, true); }
+        uint64_t strictSession = 0;
+        @autoreleasepool { strictSession = PreparedPassivePreview(wire, false, 0); }
+        @autoreleasepool { PreparedPassivePreview(wire, true, strictSession); }
       } else {
         OneEvaluation transport(std::move(engine).value());
         ObservePassivePrefix(transport);
