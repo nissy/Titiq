@@ -839,16 +839,31 @@ mozc_cc_binary(
     deps = [":lifecycle_trial_lib"],
 )
 
-# Real Session evaluation for the manual fixed-endpoint probe and eventually
-# the dedicated helper. Neither closed packaging main links this boundary.
+# One evaluation source, with the corresponding SessionHandler ABI per role.
+# The existing AF/manual evaluator keeps the ordinary macOS variant.
+_PREPARED_EVAL_SRCS = ["swift_input_candidate/PreparedSessionEval.cc"]
+_PREPARED_EVAL_HDRS = ["swift_input_candidate/PreparedSessionEval.h"]
+
 mozc_cc_library(
     name = "swift_input_candidate_prepared_session_eval",
-    srcs = ["swift_input_candidate/PreparedSessionEval.cc"],
-    hdrs = ["swift_input_candidate/PreparedSessionEval.h"],
+    srcs = _PREPARED_EVAL_SRCS,
+    hdrs = _PREPARED_EVAL_HDRS,
     tags = ["manual"],
     deps = [
         "//protocol:commands_cc_proto",
         "//session:session_handler",
+    ],
+)
+
+mozc_cc_library(
+    name = "swift_input_candidate_prepared_session_eval_fixed_xpc",
+    srcs = _PREPARED_EVAL_SRCS,
+    hdrs = _PREPARED_EVAL_HDRS,
+    tags = ["manual"],
+    visibility = ["//visibility:private"],
+    deps = [
+        "//protocol:commands_cc_proto",
+        "//session:session_handler_fixed_xpc_trial",
     ],
 )
 
@@ -1062,14 +1077,14 @@ mozc_cc_library(
     visibility = ["//visibility:private"],
     deps = [
         ":swift_input_candidate_fixed_mozc_declaration",
-        ":swift_input_candidate_prepared_session_eval",
+        ":swift_input_candidate_prepared_session_eval_fixed_xpc",
         "//base:system_util",
         "//config:config_handler",
         "//data_manager/oss:oss_data_manager",
         "//engine",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
-        "//session:session_handler",
+        "//session:session_handler_fixed_xpc_trial",
     ],
 )
 

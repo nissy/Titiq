@@ -38,6 +38,7 @@
 @property(nonatomic) BOOL trialProtected;
 // This optional check is supplied only by the short-lived signed fixture.
 @property(nonatomic, copy) BOOL (^admissionCurrent)(void);
+@property(nonatomic, readonly) NSUInteger deniedMutations;
 @property(nonatomic) BOOL dropInsert;
 @property(nonatomic) int markAttempts;
 @property(nonatomic) int insertAttempts;
@@ -96,7 +97,16 @@
   }
   return value;
 }
+- (void)requireAdmissionForMutation {
+  // The ordinary off-screen harness has no additional admission callback.
+  // Report denial as an unknown own-SDK write, not as a successful no-op.
+  if (self.admissionCurrent && self.titiqProtected) {
+    ++_deniedMutations;
+    @throw [NSException exceptionWithName:@"TQOffscreenMutationDenied" reason:nil userInfo:nil];
+  }
+}
 - (void)setMarkedText:(id)value selectionRange:(NSRange)selection replacementRange:(NSRange)range {
+  [self requireAdmissionForMutation];
   ++_markAttempts;
   ++_trialRevision;
   NSString* marked = [value isKindOfClass:NSAttributedString.class] ? [value string] : value;
@@ -115,6 +125,7 @@
                                    marked.length : selection.location), selection.length);
 }
 - (void)insertText:(id)value replacementRange:(NSRange)range {
+  [self requireAdmissionForMutation];
   ++_insertAttempts;
   _insertedAt = range;
   if (!_dropInsert) {

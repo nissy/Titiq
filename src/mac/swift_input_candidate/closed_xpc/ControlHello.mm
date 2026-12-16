@@ -177,7 +177,12 @@ class Flight : public std::enable_shared_from_this<Flight> {
 
   void Set(Link link, xpc_connection_t peer) { peers_[Index(link)] = peer; }
   xpc_connection_t Get(Link link) const { return peers_[Index(link)]; }
-  bool BeforeCutoff() const { return !closed_.load() && Clock::now() < expires_; }
+  bool BeforeCutoff() const {
+#if defined(TITIQ_CLOSED_PREPARED_TRIAL) && !defined(TITIQ_CLOSED_HELLO_ACCEPTOR)
+    if (caller_retired_.load()) return false;
+#endif
+    return !closed_.load() && Clock::now() < expires_;
+  }
   bool Live() const { return BeforeCutoff() && Get(Link::kNamed); }
   bool Drained() const {
     return !Get(Link::kNamed) && !Get(Link::kListener) && !Get(Link::kAnonymous);
@@ -217,6 +222,8 @@ class Flight : public std::enable_shared_from_this<Flight> {
 #elif defined(TITIQ_CLOSED_PREPARED_TRIAL)
   // Published only once on the serial reply queue, before signalling done_.
   std::optional<FixedOffer> fixed_offer;
+  // Close the host/transport grant before queueing physical connection cancel.
+  bool RetireLocally() { return !caller_retired_.exchange(true); }
   void OfferFixed(FixedOffer offer) {
     fixed_offer = std::move(offer);
     dispatch_semaphore_signal(done_);
@@ -231,6 +238,9 @@ class Flight : public std::enable_shared_from_this<Flight> {
   dispatch_source_t timer_ = nullptr;
   std::atomic<bool> closed_{false};
   std::atomic<bool> passed_{false};
+#if defined(TITIQ_CLOSED_PREPARED_TRIAL) && !defined(TITIQ_CLOSED_HELLO_ACCEPTOR)
+  std::atomic<bool> caller_retired_{false};
+#endif
 };
 
 #if defined(TITIQ_CLOSED_HELLO_ACCEPTOR)
@@ -570,8 +580,7 @@ class SignedFixedConnection final : public mac_candidate::Connection {
 
  private:
   void Retire() {
-    if (retired_) return;
-    retired_ = true;
+    if (!lease_->RetireLocally()) return;
     auto lease = lease_;
     dispatch_async(queue_, ^{ lease->Close(); });
   }
@@ -580,7 +589,7 @@ class SignedFixedConnection final : public mac_candidate::Connection {
   // XPC sends/callbacks and cancellation share the existing control queue;
   // the observation is read here only after the reply's semaphore wins.
   TQTrialDelivery Once(FixedStep op, commands::Output& output) {
-    if (retired_ || next_ != op || !lease_->BeforeCutoff()) {
+    if (next_ != op || !lease_->BeforeCutoff()) {
       Retire();
       return TQTrialDeliveryNotSent;
     }
@@ -665,7 +674,6 @@ class SignedFixedConnection final : public mac_candidate::Connection {
   FixedOffer offer_;
   FixedStep next_ = FixedStep::kOpen;
   uint64_t id_ = 0;
-  bool retired_ = false;
 };
 
 bool RunOffscreenKeys(const std::shared_ptr<Flight>& flight, dispatch_queue_t queue, FixedOffer offer) {
@@ -695,7 +703,7 @@ bool RunOffscreenKeys(const std::shared_ptr<Flight>& flight, dispatch_queue_t qu
     [entry deactivateServer:field];
     // No destructor cleanup Request. The authenticated DELETE is a separate
     // final one-shot only after both genuine replies produce the expected SDK effects.
-    return entered && current() && prepared->Finish();
+    return entered && !field.deniedMutations && current() && prepared->Finish();
   }
 }
 #endif
