@@ -4,6 +4,8 @@
 
 #include <dirent.h>
 
+#include <cstdlib>
+
 #include "absl/flags/declare.h"
 #include "absl/flags/flag.h"
 #include "base/system_util.h"
@@ -63,8 +65,9 @@ std::optional<UnixOperation> Operation(const Input& input) {
   return {};
 }
 
-Frame Header(const Frame& hello, wire::Kind kind, uint64_t sequence) {
-  return wire::Encode(kind, wire::ExtractChallenge(hello), sequence);
+bool IsDataTicket(const wire::Challenge& ticket, const wire::Challenge& handshake) {
+  return ticket.Valid() && ticket.generation == handshake.generation &&
+      ticket.nonce != handshake.nonce;
 }
 
 bool WriteFrame(int fd, Frame frame, std::string bytes, Deadline deadline) {
@@ -79,11 +82,13 @@ bool WriteFrame(int fd, Frame frame, std::string bytes, Deadline deadline) {
       Transfer(fd, {reinterpret_cast<uint8_t*>(bytes.data()), bytes.size()}, true, deadline);
 }
 
-std::optional<std::string> ReadFrame(int fd, const Frame& expected, Deadline deadline,
+template <typename AcceptHeader>
+std::optional<std::string> ReadFrame(int fd, Deadline deadline,
+                                     const AcceptHeader& accept_header,
                                      bool* eof = nullptr, size_t* progress = nullptr) {
   Frame frame{};
   std::array<uint8_t, 4> length{};
-  if (!Transfer(fd, frame, false, deadline, eof, progress) || frame != expected ||
+  if (!Transfer(fd, frame, false, deadline, eof, progress) || !accept_header(frame) ||
       !Transfer(fd, length, false, deadline, eof, progress)) return {};
   size_t n = 0;
   for (uint8_t part : length) n = (n << 8) | part;
@@ -245,18 +250,25 @@ class Rig {
     ++seen_.attempted[Index(*op)];
     const auto end = Clock::now() + std::chrono::milliseconds(
         std::clamp<int64_t>(absl::ToInt64Milliseconds(timeout), 1, 2000));
-    // Observe was already required by AdmittedPeer immediately above this
-    // attempt. From here on, any interruption has unknown delivery.
-    if (!WriteFrame(fd_->get(), Header(hello_, kInput, request.sequence), std::string(bytes), end)) {
+    // One fresh data ticket at the actual send path, not the HELLO challenge.
+    // Any failure here returns through the existing unknown/retire path.
+    const auto handshake = wire::ExtractChallenge(hello_);
+    wire::Challenge ticket{handshake.generation, {}};
+    arc4random_buf(ticket.nonce.data(), ticket.nonce.size() * sizeof(uint64_t));
+    if (!IsDataTicket(ticket, handshake) ||
+        !WriteFrame(fd_->get(), wire::Encode(kInput, ticket, request.sequence),
+                    std::string(bytes), end)) {
       Retire();
       return {};
     }
     ++seen_.sent[Index(*op)];
     bool eof = false;
     size_t returned = 0;
-    auto reply = ReadFrame(fd_->get(), Header(hello_, kOutput, request.sequence), end, &eof, &returned);
+    const Frame expected = wire::Encode(kOutput, ticket, request.sequence);
+    auto reply = ReadFrame(fd_->get(), end, [&](const Frame& frame) { return frame == expected; },
+                           &eof, &returned);
     if (*op == UnixOperation::kReturn) seen_.return_reply_bytes = returned;
-    if (!reply || !Fresh()) {
+    if (!reply || !Fresh() || Clock::now() >= end) {
       if (*op == UnixOperation::kReturn && eof) seen_.return_peer_eof = true;
       Retire();
       return {};
@@ -407,12 +419,18 @@ bool EvaluateSession(int fd, SessionHandler& handler, const Frame& hello, const 
   constexpr std::array expected{UnixOperation::kCreate, UnixOperation::kOn, UnixOperation::kLetter,
                                 UnixOperation::kReturn, UnixOperation::kDelete};
   uint64_t actual_session = 0, seq = 0;
+  const auto handshake = wire::ExtractChallenge(hello);
   const auto limit = Clock::now() + 6s;
   for (const auto current : expected) {
     ++seq;
     if (parent != getppid() || !CheckConnected(fd, self, parent, version).matches) return false;
-    const auto request = ReadFrame(fd, Header(hello, kInput, seq), limit);
-    if (!request || parent != getppid() || !CheckConnected(fd, self, parent, version).matches) return false;
+    wire::Challenge ticket{};
+    const auto request = ReadFrame(fd, limit, [&](const Frame& frame) {
+      ticket = wire::ExtractChallenge(frame);
+      return IsDataTicket(ticket, handshake) && frame == wire::Encode(kInput, ticket, seq);
+    });
+    if (!request || parent != getppid() || !CheckConnected(fd, self, parent, version).matches ||
+        Clock::now() >= limit) return false;
     commands::Command command;
     auto* input = command.mutable_input();
     if (!input->ParseFromString(*request)) {
@@ -445,7 +463,8 @@ bool EvaluateSession(int fd, SessionHandler& handler, const Frame& hello, const 
       }
     }
     std::string bytes;
-    if (!output.SerializeToString(&bytes) || !WriteFrame(fd, Header(hello, kOutput, seq), bytes, limit)) return false;
+    if (!output.SerializeToString(&bytes) ||
+        !WriteFrame(fd, wire::Encode(kOutput, ticket, seq), bytes, limit)) return false;
     ++log.replies[op];
   }
   // Healthy DELETE was verified while this process still owns the old FD.
