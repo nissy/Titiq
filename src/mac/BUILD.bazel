@@ -945,13 +945,21 @@ mozc_objc_library(
 )
 
 mozc_objc_library(
+    name = "swift_input_candidate_peer_identity",
+    hdrs = ["swift_input_candidate/MacPeerIdentity.h"],
+    sdk_dylibs = ["libbsm"],
+    tags = ["manual"],
+    visibility = ["//visibility:private"],
+)
+
+mozc_objc_library(
     name = "swift_input_candidate_os_admission",
     srcs = ["swift_input_candidate/MacPeerAdmission.mm"],
-    sdk_dylibs = ["libbsm"],
     sdk_frameworks = ["Security"],
     tags = ["manual"],
     visibility = ["//visibility:private"],
     deps = [
+        ":swift_input_candidate_peer_identity",
         ":swift_input_candidate_release_inspection",
         "//ipc:fixed_peer_frame",
         "//ipc:fixed_peer_socket_io",
@@ -1005,20 +1013,8 @@ mozc_macos_application(
 # This target is not a dependency of any existing product.
 _CLOSED_XPC_BUNDLE_ID = MACOS_BUNDLE_ID_PREFIX + ".SwiftCandidateIPC"
 
-mozc_objc_library(
-    name = "swift_input_candidate_closed_xpc_main",
-    srcs = ["swift_input_candidate/closed_xpc/ContainerMain.cc"],
-    copts = ["-DTITIQ_CLOSED_CONTAINER_ID=" + _CLOSED_XPC_BUNDLE_ID],
-    tags = ["manual"],
-    visibility = ["//visibility:private"],
-    deps = [
-        ":swift_input_candidate_controller",
-        ":swift_input_candidate_release_inspection",
-    ],
-)
-
-# Default packaging still links the closed stub. This explicit switch is
-# scoped to the experimental inner, independently of the release Team pin.
+# Closed ordinary packaging does not link the experimental XPC code. The
+# manual selection controls both roles; each still needs an independent pin.
 config_setting(
     name = "swift_input_candidate_manual_helper_listener_enabled",
     define_values = {"TITIQ_CLOSED_HELPER_LISTENER": "1"},
@@ -1026,11 +1022,49 @@ config_setting(
 )
 
 mozc_objc_library(
-    name = "swift_input_candidate_manual_helper_listener",
-    srcs = ["swift_input_candidate/closed_xpc/HelperListener.mm"],
+    name = "swift_input_candidate_closed_xpc_main",
+    srcs = ["swift_input_candidate/closed_xpc/ContainerMain.cc"],
+    copts = ["-DTITIQ_CLOSED_CONTAINER_ID=" + _CLOSED_XPC_BUNDLE_ID] + select({
+        ":swift_input_candidate_manual_helper_listener_enabled": [
+            "-DTITIQ_CLOSED_HELPER_LISTENER=1",
+        ],
+        "//conditions:default": [],
+    }),
     tags = ["manual"],
     visibility = ["//visibility:private"],
-    deps = [":swift_input_candidate_release_inspection"],
+    deps = [
+        ":swift_input_candidate_controller",
+        ":swift_input_candidate_release_inspection",
+    ] + select({
+        ":swift_input_candidate_manual_helper_listener_enabled": [
+            ":swift_input_candidate_manual_hello_client",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+mozc_objc_library(
+    name = "swift_input_candidate_manual_hello_client",
+    srcs = ["swift_input_candidate/closed_xpc/ControlHello.mm"],
+    copts = ["-fobjc-arc"],
+    tags = ["manual"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":swift_input_candidate_peer_identity",
+        ":swift_input_candidate_release_inspection",
+    ],
+)
+
+mozc_objc_library(
+    name = "swift_input_candidate_manual_helper_listener",
+    srcs = ["swift_input_candidate/closed_xpc/ControlHello.mm"],
+    copts = ["-fobjc-arc", "-DTITIQ_CLOSED_HELLO_ACCEPTOR=1"],
+    tags = ["manual"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":swift_input_candidate_peer_identity",
+        ":swift_input_candidate_release_inspection",
+    ],
 )
 
 mozc_objc_library(

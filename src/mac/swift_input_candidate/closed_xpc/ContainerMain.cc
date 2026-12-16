@@ -7,6 +7,10 @@
 namespace mozc::client {
 __attribute__((visibility("hidden")))
 bool InspectClosedCandidateRelease(std::string_view outer_id, std::string_view pinned_team);
+#if defined(TITIQ_CLOSED_HELPER_LISTENER) && defined(TITIQ_CLOSED_RELEASE_TEAM)
+__attribute__((visibility("hidden")))
+int RunClosedControlHello(std::string_view outer_id, std::string_view pinned_team);
+#endif
 }  // namespace mozc::client
 
 #define TITIQ_QUOTE_VALUE_IMPL(value) #value
@@ -20,7 +24,17 @@ int main(int argc, char** argv) {
 #else
   constexpr std::string_view pinned_team{};
 #endif
-  if (argc != 2 || std::string_view(argv[1]) != "--inspect-release") return EX_UNAVAILABLE;
-  return mozc::client::InspectClosedCandidateRelease(
-      TITIQ_QUOTE_VALUE(TITIQ_CLOSED_CONTAINER_ID), pinned_team) ? EX_OK : EX_UNAVAILABLE;
+  if (argc != 2) return EX_UNAVAILABLE;
+  const std::string_view mode(argv[1]);
+  constexpr std::string_view outer_id = TITIQ_QUOTE_VALUE(TITIQ_CLOSED_CONTAINER_ID);
+  if (mode == "--inspect-release") {
+    return mozc::client::InspectClosedCandidateRelease(outer_id, pinned_team)
+               ? EX_OK : EX_UNAVAILABLE;
+  }
+#if defined(TITIQ_CLOSED_HELPER_LISTENER) && defined(TITIQ_CLOSED_RELEASE_TEAM)
+  if (mode == "--check-control-hello") {
+    return mozc::client::RunClosedControlHello(outer_id, pinned_team);
+  }
+#endif
+  return EX_UNAVAILABLE;
 }

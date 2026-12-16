@@ -5,6 +5,7 @@
 
 #include <Security/Security.h>
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -23,6 +24,10 @@ struct MacPeerAdmission::ReleaseSpec {
   const LocalRole local_role;
   const std::string peer_requirement;
   const uint32_t protocol = IPC_PROTOCOL_VERSION;
+  static constexpr auto kPreparationLimit = std::chrono::seconds(4);
+  static std::string HelperId(std::string_view outer_id) {
+    return std::string(outer_id) + ".Converter";
+  }
 
   // Retained result. The caller owns it.
   static SecRequirementRef ParseRequirement(std::string_view text);

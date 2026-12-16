@@ -3,10 +3,8 @@
 #include "mac/swift_input_candidate/MacPeerReleaseSpec.h"
 
 #include <Security/Security.h>
-#include <bsm/libbsm.h>
 #include <dispatch/dispatch.h>
 #include <fcntl.h>
-#include <mach/mach.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -28,13 +26,13 @@
 
 #include "ipc/fixed_peer_frame.h"
 #include "ipc/fixed_peer_socket_io.h"
+#include "mac/swift_input_candidate/MacPeerIdentity.h"
 
 namespace mozc::client {
 namespace {
 
 namespace wire = ipc::fixed_peer_wire;
 using Monotonic = wire::Clock;
-constexpr auto kPreparationLimit = std::chrono::seconds(4);
 
 enum class AdmissionStage {
   kControlArmed, kAuthenticatedControlHello, kCorrelatedSameSocketHello,
@@ -66,23 +64,8 @@ struct CfRelease {
 template <typename T>
 using ScopedCF = std::unique_ptr<std::remove_pointer_t<T>, CfRelease>;
 
-struct Identity {
-  uid_t user;
-  au_asid_t login;
-  pid_t pid;
-};
-
-std::optional<Identity> SelfIdentity() {
-  audit_token_t token{};
-  mach_msg_type_number_t size = TASK_AUDIT_TOKEN_COUNT;
-  if (task_info(mach_task_self(), TASK_AUDIT_TOKEN,
-                reinterpret_cast<task_info_t>(&token), &size) != KERN_SUCCESS ||
-      size != TASK_AUDIT_TOKEN_COUNT) return std::nullopt;
-  const Identity me{audit_token_to_euid(token), audit_token_to_asid(token),
-                    audit_token_to_pid(token)};
-  if (me.login <= 0 || me.pid != getpid() || me.user != geteuid()) return std::nullopt;
-  return me;
-}
+using mac_peer::Identity;
+using mac_peer::SelfIdentity;
 
 std::optional<uint64_t> Number(xpc_object_t event, const char* key) {
   xpc_object_t value = xpc_dictionary_get_value(event, key);
@@ -274,7 +257,7 @@ std::shared_ptr<MacPeerAdmission::Control> MacPeerAdmission::Control::Arm(
   if (!connection || xpc_connection_get_name(connection) ||
       nonce == std::array<uint64_t, 2>{}) return {};
   const auto started = Monotonic::now();
-  if (started >= expires || expires > started + kPreparationLimit) {
+  if (started >= expires || expires > started + ReleaseSpec::kPreparationLimit) {
     stage = AdmissionStage::kChallengeExpired;
     return {};
   }
@@ -321,9 +304,8 @@ void MacPeerAdmission::Control::Receive(xpc_object_t event) {
   const auto low = Number(event, "challenge_lo");
   if (protocol != protocol_ || !generation || !*generation ||
       high != nonce_[0] || low != nonce_[1]) return;
-  const Identity peer{xpc_connection_get_euid(connection_), xpc_connection_get_asid(connection_),
-                      xpc_connection_get_pid(connection_)};
-  if (peer.user != local_.user || peer.login != local_.login || peer.pid <= 0) {
+  const auto peer = mac_peer::SameLoginPeer(connection_, local_);
+  if (!peer) {
     control_status_ = AdmissionStage::kUserSession;
     return;
   }
@@ -338,7 +320,7 @@ void MacPeerAdmission::Control::Receive(xpc_object_t event) {
   // Require CLOEXEC on the returned FD. This readback is not an atomic
   // inheritance guarantee for the duplication itself.
   if (flags < 0 || (flags & FD_CLOEXEC) == 0 || !ControlIsLiveLocked(control_status_)) return;
-  hello_.emplace(Hello{peer, PeerGeneration{protocol_, *generation, nonce_}, std::move(socket)});
+  hello_.emplace(Hello{*peer, PeerGeneration{protocol_, *generation, nonce_}, std::move(socket)});
   control_status_ = AdmissionStage::kAuthenticatedControlHello;
   lock.unlock();
 

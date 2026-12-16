@@ -24,6 +24,10 @@ class MacPeerAdmission final {
   // outgoing connection, and does not hand the spec to its caller.
   friend int RunClosedHelperListener(std::string_view outer_id, std::string_view pinned_team)
       __attribute__((visibility("hidden")));
+  // The opt-in outer performs one non-editing probe using only the fixed,
+  // signed nested service. It does not export a connection or proof.
+  friend int RunClosedControlHello(std::string_view outer_id, std::string_view pinned_team)
+      __attribute__((visibility("hidden")));
   struct ReleaseSpec;
   class Control;
   class QuarantinedSocket;

@@ -161,7 +161,7 @@ MacPeerAdmission::ReleaseSpec::FromCurrentBundle(std::string_view outer_id,
   if (!ValidClosedPolicy(outer_id, pinned_team)) return {};
   const bool running_helper = local_role == LocalRole::kHelper;
   std::string app_text = ReleaseRequirement(outer_id, pinned_team);
-  std::string helper_text = ReleaseRequirement(std::string(outer_id) + ".Converter", pinned_team);
+  std::string helper_text = ReleaseRequirement(HelperId(outer_id), pinned_team);
   const ScopedCF<SecRequirementRef> app_requirement(ParseRequirement(app_text));
   const ScopedCF<SecRequirementRef> helper_requirement(ParseRequirement(helper_text));
   if (!app_requirement || !helper_requirement) return {};
