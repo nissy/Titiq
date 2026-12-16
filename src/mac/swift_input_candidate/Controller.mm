@@ -78,12 +78,23 @@ TQTrialLifecycle* SharedLifecycle() {
   if (_endpoint && sender) [SharedLifecycle() deactivateHost:sender port:self];
 }
 
-- (NSUInteger)recognizedEvents:(id)sender { return NSEventMaskKeyDown; }
+- (NSUInteger)recognizedEvents:(id)sender {
+  return NSEventMaskKeyDown | (_endpoint && _endpoint->SelectionFixture() ? NSEventMaskLeftMouseDown : 0);
+}
 
 - (BOOL)handleEvent:(NSEvent*)event client:(id)sender {
-  if (!_endpoint || !sender) return NO;
+  if (!_endpoint || !sender || !event) return NO;
   TQTrialKeyIntent intent = TQTrialKeyIntentOrdinary;
   TQKeyPacket* packet = TrialKey(_keyMap, event, intent);
+  if (_endpoint->SelectionFixture()) {
+    if (packet && intent == TQTrialKeyIntentKana) {
+      const NSTimeInterval time = event.timestamp > 0 ? event.timestamp : NSProcessInfo.processInfo.systemUptime;
+      return [SharedLifecycle() selectionFixtureKanaAt:time host:sender port:self];
+    }
+    if (event.type == NSEventTypeKeyDown || event.type == NSEventTypeLeftMouseDown) {
+      [SharedLifecycle() interruptFixtureSelectionHost:sender port:self];
+    }
+  }
   return packet && [SharedLifecycle() handleKey:packet code:packet->key.key_code()
                                         intent:intent host:sender port:self];
 }
@@ -141,6 +152,23 @@ TQTrialLifecycle* SharedLifecycle() {
   return [self exchange:input];
 }
 
+- (TQTrialReply*)trialStartFixtureSelection:(NSString*)selection session:(id)handle {
+  auto* endpoint = _endpoint ? _endpoint->SelectionFixture() : nullptr;
+  if (!endpoint) return ReplyFacts(false, Output(), nil, TQTrialDeliveryNotSent);
+  NSData* bytes = [selection dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:NO];
+  if (bytes.length == 0) return ReplyFacts(false, Output(), nil, TQTrialDeliveryNotSent);
+  const std::string_view text(static_cast<const char*>(bytes.bytes), bytes.length);
+  Output out;
+  const auto delivery = endpoint->Start([(NSNumber*)handle unsignedLongLongValue], text, out);
+  return ReplyFacts(delivery == TQTrialDeliveryReply, out, nil, delivery);
+}
+
+- (void)trialFixtureSelectionReflected {
+  if (_endpoint) {
+    if (auto* endpoint = _endpoint->SelectionFixture()) endpoint->RecordReflection();
+  }
+}
+
 - (BOOL)trialPresent:(TQTrialList*)list ticket:(uint64_t)ticket {
   if (!_display) return NO;
   TQCandidatePacket* snapshot = list.packet;
@@ -156,8 +184,68 @@ TQTrialLifecycle* SharedLifecycle() {
   return ReplyFacts(false, Output());
 }
 
+// Unlike the ordinary probe this path collects metadata before the body.
+- (TQTrialObserved*)observeFixtureSelection:(id)host query:(TQTrialQuery*)query
+                               authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead {
+  id<TQSwiftHostEvidence> evidence = [host conformsToProtocol:@protocol(TQSwiftHostEvidence)] ? host : nil;
+  id<IMKTextInput> client = host;
+  const auto metadataTicket = [&] {
+    return _currentClient == host && evidence && authorizeRead([[TQTrialObserved alloc]
+        initWithHost:host secure:NO marked:nil text:nil caret:nil length:nil revision:nil
+        readPurpose:TQTrialReadPurposeSelectionMetadata]);
+  };
+  const auto metadataAllowed = [&] {
+    return metadataTicket() && !evidence.titiqProtected && metadataTicket();
+  };
+  const auto missing = [&] {
+    return [[TQTrialObserved alloc] initWithHost:_currentClient secure:YES
+        marked:nil text:nil caret:nil length:nil revision:nil];
+  };
+  const auto facts = [&]() -> TQTrialObserved* {
+    if (!metadataAllowed()) return nil;
+    NSNumber* revision = evidence.titiqRevision;
+    if (!revision || !metadataAllowed()) return nil;
+    const auto mark = [client markedRange];
+    if (!metadataAllowed()) return nil;
+    const auto selection = [client selectedRange];
+    if (!metadataAllowed()) return nil;
+    const auto length = [client length];
+    if (length < 0 || length == NSNotFound || !metadataAllowed() ||
+        ![revision isEqualToNumber:evidence.titiqRevision] || !metadataAllowed()) return nil;
+    return [[TQTrialObserved alloc] initWithHost:host secure:NO
+        marked:[NSValue valueWithRange:mark] text:nil caret:[NSValue valueWithRange:selection]
+        length:@(length) revision:revision readPurpose:TQTrialReadPurposeSelectionBody];
+  };
+  @try {
+    if (!_endpoint || !_endpoint->SelectionFixture()) return missing();
+    if (query.selection == TQTrialSelectionReadMetadata) {
+      TQTrialObserved* fact = facts();
+      return fact ?: missing();
+    }
+    if (!query.probe || !metadataAllowed() ||
+        ![host respondsToSelector:@selector(attributedSubstringForProposedRange:actualRange:)]) return missing();
+    const NSRange range = query.probe.rangeValue;
+    NSRange actual = NSMakeRange(NSNotFound, 0);
+    id<NSTextInputClient> textClient = host;
+    TQTrialObserved* before = facts();
+    if (!before || !authorizeRead(before)) return missing();
+    NSAttributedString* value = [textClient attributedSubstringForProposedRange:range actualRange:&actual];
+    if (!metadataAllowed() || !NSEqualRanges(actual, range) || value.length != range.length) return missing();
+    NSString* body = value.string;
+    TQTrialObserved* after = facts();
+    if (!after || ![before.revision isEqualToNumber:after.revision] || !authorizeRead(after)) return missing();
+    return [[TQTrialObserved alloc] initWithHost:host secure:NO marked:after.marked
+        text:body caret:after.caret length:after.length revision:after.revision];
+  } @catch (NSException* exception) {
+    return missing();
+  }
+}
+
 - (TQTrialObserved*)trialObserveHost:(id)host query:(TQTrialQuery*)query
                          authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead {
+  if (query.selection != TQTrialSelectionReadNone) {
+    return [self observeFixtureSelection:host query:query authorizeRead:authorizeRead];
+  }
   id<IMKTextInput> client = host;
   id<TQSwiftHostEvidence> evidence = [host conformsToProtocol:@protocol(TQSwiftHostEvidence)] ? host : nil;
   const BOOL startedSecure = !evidence || evidence.titiqProtected;

@@ -10,27 +10,6 @@ import Foundation
 }
 @objc public enum TQTrialInputMode: Int { case hiragana, direct }
 
-@objcMembers public final class TQTrialObserved: NSObject {
-    public let host: AnyObject?
-    public let secure: Bool
-    public let marked: NSValue?
-    public let text: String?
-    public let length: NSNumber?
-    public let caret: NSValue?
-    public let revision: NSNumber?
-    @objc(initWithHost:secure:marked:text:caret:length:revision:)
-    public init(host: AnyObject?, secure: Bool, marked: NSValue?, text: String?,
-                caret: NSValue?, length: NSNumber?, revision: NSNumber?) {
-        self.host = host
-        self.secure = secure
-        self.marked = marked
-        self.text = text
-        self.length = length
-        self.caret = caret
-        self.revision = revision
-    }
-}
-
 @objcMembers public final class TQTrialSegment: NSObject {
     public let text: String
     public let highlighted: Bool
@@ -136,20 +115,6 @@ import Foundation
     }
 }
 
-// Read only the evidence this operation needs. The same query is usable
-// during observation and again immediately before a host write.
-@objcMembers public final class TQTrialQuery: NSObject {
-    public let probe: NSValue?
-    public let needsLength: Bool
-    public let needsCaret: Bool
-
-    init(probe: NSRange? = nil, needsLength: Bool = false, needsCaret: Bool = false) {
-        self.needsCaret = needsCaret
-        self.probe = probe.map { NSValue(range: $0) }
-        self.needsLength = probe != nil || needsLength
-    }
-}
-
 // A port's immutable identity; no ownership of the port or controller.
 @objc public final class TQTrialOwner: NSObject {}
 
@@ -162,6 +127,10 @@ import Foundation
                  authorizeRead: (TQTrialObserved) -> Bool) -> TQTrialObserved
     @objc(trialSend:session:secure:)
     func send(_ key: AnyObject, session: AnyObject, secure: Bool) -> TQTrialReply
+    @objc(trialStartFixtureSelection:session:)
+    optional func startFixtureSelection(_ text: String, session: AnyObject) -> TQTrialReply
+    @objc(trialFixtureSelectionReflected)
+    optional func trialFixtureSelectionReflected()
     @objc(trialPresent:ticket:)
     optional func present(_ list: TQTrialList, ticket: UInt64) -> Bool
     @objc(trialDismiss:)
@@ -214,7 +183,7 @@ enum Request {
     case key(AnyObject, secure: Bool)
     case undo(UInt64, prepare: Bool)
     case poll(AnyObject), candidate(TQTrialCandidateAction, TQTrialRow)
-    case switchMode(TQTrialInputMode)
+    case switchMode(TQTrialInputMode), selectionStart(String)
 
     func send(to session: AnyObject, through port: TQTrialPort) -> TQTrialReply? {
         switch self {
@@ -224,6 +193,7 @@ enum Request {
         case let .candidate(action, row):
             return port.candidate?(action, id: row.id, text: row.text, session: session)
         case let .switchMode(mode): return port.inputMode?(mode, session: session)
+        case let .selectionStart(text): return port.startFixtureSelection?(text, session: session)
         }
     }
 }
@@ -233,6 +203,8 @@ struct EditSession {
     let engine: AnyObject
     var composition: Composition = .idle
     var shown: PresentedList?
+    // A pending tap cannot outlive State.retire's edit session.
+    var kanaPairing = KanaPairing()
 }
 struct Plan {
     let ticket: Ticket
@@ -265,10 +237,15 @@ enum Work {
 enum Event {
     case activate(TQTrialOwner, AnyObject), opened(Ticket, AnyObject?)
     case deactivate(TQTrialOwner, AnyObject)
-    case key(TQTrialOwner, AnyObject, Stroke), canRead(Ticket, TQTrialObserved), observed(Ticket, TQTrialObserved)
-    case reply(Ticket, TQTrialReply?), willWrite(Ticket, TQTrialObserved)
+    case key(TQTrialOwner, AnyObject, Stroke), hostObservation(HostObservation)
+    case reply(Ticket, TQTrialReply?)
     case didWrite(Ticket, TQTrialWrite)
     case deferred(DeferredEvent)
+    case selectionTap(TQTrialOwner, AnyObject, TimeInterval), selectionInterrupted(TQTrialOwner, AnyObject)
+}
+
+enum HostObservation {
+    case canRead(Ticket, TQTrialObserved), observed(Ticket, TQTrialObserved), willWrite(Ticket, TQTrialObserved)
 }
 
 enum DeferredEvent {
@@ -278,7 +255,7 @@ enum DeferredEvent {
     case redraw(TQTrialOwner, AnyObject), presented(Ticket, Bool)
 }
 enum Action {
-    case delegateKey, consumeKey, authorize, authorizeRead, prepare(Ticket)
+    case delegateKey, consumeKey, authorize, authorizeRead, prepare(Ticket), fixtureSelectionReflected
     case observe(Ticket, AnyObject, TQTrialQuery), send(Ticket, AnyObject, Request)
     case offer(Ticket, AnyObject, TQTrialEdit, TQTrialQuery)
     case schedule(Ticket, AnyObject, UInt32)
@@ -332,6 +309,16 @@ struct ActiveField {
         drive(.key(port.trialOwner, host, Stroke(packet: key, code: code, intent: intent)), port)
     }
 
+    @objc(selectionFixtureKanaAt:host:port:)
+    public func selectionFixtureKana(at time: TimeInterval, host: AnyObject, port: TQTrialPort) -> Bool {
+        drive(.selectionTap(port.trialOwner, host, time), port)
+    }
+
+    @objc(interruptFixtureSelectionHost:port:)
+    public func interruptFixtureSelection(host: AnyObject, port: TQTrialPort) {
+        _ = drive(.selectionInterrupted(port.trialOwner, host), port)
+    }
+
     @objc(inputSourceModeIdentifier:host:port:)
     public func inputSourceMode(identifier: String, host: AnyObject, port: TQTrialPort) {
         guard let requested = TQTrialInputMode(sourceIdentifier: identifier) else { return }
@@ -339,7 +326,7 @@ struct ActiveField {
     }
 
     private func canRead(_ ticket: Ticket, _ fact: TQTrialObserved) -> Bool {
-        if case .authorizeRead = advance(.canRead(ticket, fact)) { return true }
+        if case .authorizeRead = advance(.hostObservation(.canRead(ticket, fact))) { return true }
         return false
     }
 
@@ -350,6 +337,9 @@ struct ActiveField {
             return advance(.deferred(.presented(shown.ticket, drew)))
         case let .dismiss(ticket):
             port.dismiss?(ticket.value)
+            return .consumeKey
+        case .fixtureSelectionReflected:
+            port.trialFixtureSelectionReflected?()
             return .consumeKey
         case let .schedule(ticket, host, delay):
             port.schedule(ticket.value, host: host, delay: delay)
@@ -368,14 +358,14 @@ struct ActiveField {
                 action = advance(.opened(ticket, port.openSession()))
             case let .observe(ticket, host, query):
                 let fact = port.observe(host: host, query: query) { self.canRead(ticket, $0) }
-                action = advance(.observed(ticket, fact))
+                action = advance(.hostObservation(.observed(ticket, fact)))
             case let .send(ticket, session, request):
                 action = advance(.reply(ticket, request.send(to: session, through: port)))
             case let .offer(ticket, host, change, query):
                 let outcome = port.offer(change, host: host, query: query,
                                          authorizeRead: { self.canRead(ticket, $0) },
                                          authorize: { fact in
-                    if case .authorize = self.advance(.willWrite(ticket, fact)) { return true }
+                    if case .authorize = self.advance(.hostObservation(.willWrite(ticket, fact))) { return true }
                     return false
                 })
                 action = advance(.didWrite(ticket, outcome))

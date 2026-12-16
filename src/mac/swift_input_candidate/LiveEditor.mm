@@ -31,14 +31,17 @@ using mozc::commands::Output;
 @interface TQStoryEditor : NSTextView <TQSwiftHostEvidence>
 @property(nonatomic, readonly) NSUInteger initialWindowCommits;
 @property(nonatomic, readonly) NSUInteger initialWindowMarkWrites;
+@property(nonatomic, readonly) NSRange lastMarkReplacement;
 @end
 @implementation TQStoryEditor {
   uint64_t _storyRevision;
   NSUInteger _initialWindowCommits;
   NSUInteger _initialWindowMarkWrites;
+  NSRange _lastMarkReplacement;
 }
 - (NSUInteger)initialWindowCommits { return _initialWindowCommits; }
 - (NSUInteger)initialWindowMarkWrites { return _initialWindowMarkWrites; }
+- (NSRange)lastMarkReplacement { return _lastMarkReplacement; }
 - (void)insertText:(id)value replacementRange:(NSRange)replacement {
   ++_initialWindowCommits;
   [super insertText:value replacementRange:replacement];
@@ -47,6 +50,7 @@ using mozc::commands::Output;
 - (NSTextInputContext*)inputContext { return nil; }
 - (void)setMarkedText:(id)text selectionRange:(NSRange)range replacementRange:(NSRange)replacement {
   ++_initialWindowMarkWrites;
+  _lastMarkReplacement = replacement;
   if (range.location == NSNotFound) range = NSMakeRange([text length], 0);
   ++_storyRevision;
   [self setMarkedText:text selectedRange:range replacementRange:replacement];
@@ -164,14 +168,59 @@ struct Observation {
   size_t replies = 0;
   size_t opens = 0;
   uint64_t session = 0;
+  size_t selectionRequests = 0;
+  size_t selectionMatchedSession = 0;
+  size_t selectionReplies = 0;
+  size_t selectionReflected = 0;
 };
+
+bool IsSelectionReply(const Output& out) {
+  const auto& status = out.status();
+  const auto& preedit = out.preedit();
+  if (!out.IsInitialized() || out.error_code() != Output::SESSION_SUCCESS || !out.unknown_fields().empty() ||
+      !out.has_consumed() || !out.consumed() || !out.has_preedit() ||
+      (out.has_mode() && out.mode() != mozc::commands::HIRAGANA) ||
+      !status.unknown_fields().empty() ||
+      (status.has_activated() && !status.activated()) ||
+      (status.has_mode() && status.mode() != mozc::commands::HIRAGANA) ||
+      status.undo_available() || out.has_result() || out.has_deletion_range() || out.has_callback() ||
+      out.has_candidate_window() || out.has_all_candidate_words() || out.has_incognito_candidate_words() ||
+      out.removed_candidate_words_for_debug().ByteSizeLong() != 0 ||
+      out.has_key() || out.has_url() || out.has_launch_tool_mode() || out.has_config() || out.has_server_version() ||
+      out.has_config_update_result() || out.has_engine_reload_response() ||
+      out.has_dictionary_cost_lookup_result() || out.has_command_sequence_resume_generation() ||
+      out.replay_key_after_commit() || out.private_input() || out.live_conversion() ||
+      out.live_conversion_pending() || out.pre_live_conversion_reading() || out.zenz_live_correction_pending() ||
+      out.zenz_preceding_text_request_length() != 0 || out.has_zenz_live_correction_debug() ||
+      preedit.segment_size() == 0 || !preedit.has_cursor() || !preedit.unknown_fields().empty() ||
+      preedit.has_highlighted_position() || preedit.is_toggleable()) return false;
+  size_t scalars = 0;
+  for (const auto& segment : preedit.segment()) {
+    const auto& bytes = segment.value();
+    if (!segment.unknown_fields().empty() || !segment.has_annotation() ||
+        segment.annotation() != mozc::commands::Preedit::Segment::UNDERLINE ||
+        !segment.has_value_length() || bytes.empty() || !String(bytes) || segment.is_pending_roman() ||
+        segment.has_corrected_reading() || segment.has_reading_correction_type() ||
+        (segment.has_key() && !String(segment.key()))) return false;
+    const auto count = std::count_if(bytes.begin(), bytes.end(),
+        [](unsigned char byte) { return (byte & 0xc0) != 0x80; });
+    if (static_cast<size_t>(count) != segment.value_length()) return false;
+    scalars += count;
+  }
+  return preedit.cursor() <= scalars;
+}
 
 // One isolated real Session evaluation per bridge request. We do not
 // substitute output or run a separate Swift state for the verifier.
-class IsolatedConnection final : public mozc::mac_candidate::Connection {
+class IsolatedConnection final : public mozc::mac_candidate::Connection,
+                                 private mozc::mac_candidate::FixtureSelectionStart {
  public:
-  IsolatedConnection(std::unique_ptr<mozc::Engine> engine, Observation& seen)
-      : handler_(std::move(engine)), seen_(seen) {}
+  IsolatedConnection(std::unique_ptr<mozc::Engine> engine, Observation& seen, bool selectionFixture)
+      : handler_(std::move(engine)), seen_(seen), selection_fixture_(selectionFixture) {}
+
+  mozc::mac_candidate::FixtureSelectionStart* SelectionFixture() override {
+    return selection_fixture_ ? this : nullptr;
+  }
 
   uint64_t Open() override {
     Input create;
@@ -205,6 +254,33 @@ class IsolatedConnection final : public mozc::mac_candidate::Connection {
     *seen_.last.mutable_output() = output;
     return TQTrialDeliveryReply;
   }
+
+  TQTrialDelivery Start(uint64_t id, std::string_view selection, Output& out) override {
+    out.Clear();
+    if (!selection_fixture_ || !id || id != seen_.session || selection.empty()) return TQTrialDeliveryNotSent;
+    Input input;
+    input.set_id(id);
+    input.set_type(Input::SEND_COMMAND);
+    auto* command = input.mutable_command();
+    command->set_type(mozc::commands::SessionCommand::CONVERT_REVERSE);
+    command->set_text(selection.data(), selection.size());
+    command->set_defer_reconversion(true);
+    ++seen_.edits;
+    ++seen_.selectionRequests;
+    const bool matched = Evaluate(input, out) && out.has_id() && out.id() == id;
+    if (matched) ++seen_.selectionMatchedSession;
+    if (!matched || !IsSelectionReply(out)) {
+      out.Clear();
+      return TQTrialDeliveryUnknown;
+    }
+    ++seen_.replies;
+    ++seen_.selectionReplies;
+    *seen_.last.mutable_input() = input;
+    *seen_.last.mutable_output() = out;
+    return TQTrialDeliveryReply;
+  }
+
+  void RecordReflection() override { ++seen_.selectionReflected; }
 
   // This fixture sends the same transaction that SettingsBridge's client
   // sends. It is handled in this actual SessionHandler, never a macOS
@@ -280,6 +356,7 @@ class IsolatedConnection final : public mozc::mac_candidate::Connection {
 
   mozc::SessionHandler handler_;
   Observation& seen_;
+  const bool selection_fixture_;
 };
 
 struct Result {
@@ -638,6 +715,8 @@ int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
         characters:chars charactersIgnoringModifiers:chars isARepeat:NO keyCode:code];
     if (!event || !safe()) return false;
     const auto old = seen.edits, oldReply = seen.replies;
+    const auto oldStart = seen.selectionRequests, oldStartReply = seen.selectionReplies;
+    const auto oldMatch = seen.selectionMatchedSession, oldReflection = seen.selectionReflected;
     seen.last.Clear();
     const BOOL handled = [entry handleEvent:event client:g_editor];
     if (!safe()) return false;
@@ -647,6 +726,10 @@ int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
     [g_drawing exposePresentationTo:g_last];
     Log(@{@"phase":@"reconversion_key", @"code":@(code), @"handled":@(handled),
           @"appkit_caret_setup":@(delegated), @"sent":@(seen.edits-old), @"reply":@(seen.replies-oldReply),
+          @"selection_sent":@(seen.selectionRequests-oldStart),
+          @"selection_reply":@(seen.selectionReplies-oldStartReply),
+          @"selection_matched_session":@(seen.selectionMatchedSession-oldMatch),
+          @"selection_swift_reflected":@(seen.selectionReflected-oldReflection),
           @"session":String(std::to_string(seen.session)), @"opens":@(seen.opens),
           @"mark_location":@(g_editor.markedRange.location), @"mark_length":@(g_editor.markedRange.length),
           @"selection_location":@(g_editor.selectedRange.location), @"selection_length":@(g_editor.selectedRange.length),
@@ -689,7 +772,10 @@ int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
       BOOL ok = NO;
       if ([name isEqualToString:@"Left"] && step.count == 1) ok = key(kVK_LeftArrow, @"\uf702");
       else if ([name isEqualToString:@"Kana"] && step.count == 2 && [step[@"repeat"] isEqual:@2]) {
-        ok = key(kVK_JIS_Kana, @" ") && key(kVK_JIS_Kana, @" ");
+        ok = key(kVK_JIS_Kana, @" ") && seen.selectionRequests == 0 && seen.selectionReplies == 0 &&
+             !seen.edits && !seen.replies && !seen.selectionReflected &&
+             !g_editor.initialWindowMarkWrites && g_editor.initialWindowCommits == seedInserts &&
+             key(kVK_JIS_Kana, @" ");
       } else if ([name isEqualToString:@"Backspace"] && step.count == 1) ok = key(kVK_Delete, @"\x7f");
       else if ([name isEqualToString:@"Escape"] && step.count == 1) ok = key(kVK_Escape, @"\x1b");
       else return finish(2, @"unexpected_old_key");
@@ -721,13 +807,30 @@ int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
         // A precondition never joined the current Swift path: no request and
         // no mutation on either Kana, with the original selection intact.
         // Preserve the failed old mark predicate rather than injecting it.
-        if (g_result->keys == 3 && !seen.edits && !seen.replies && !g_editor.hasMarkedText &&
+        const bool originalSelection = g_result->keys == 3 && !g_editor.hasMarkedText &&
             !g_editor.initialWindowMarkWrites && g_editor.initialWindowCommits == seedInserts &&
             NSEqualRanges(g_editor.selectedRange, NSMakeRange(1, 3)) &&
-            [g_editor.string isEqualToString:@"前たべる後"]) {
+            [g_editor.string isEqualToString:@"前たべる後"];
+        if (originalSelection && !seen.edits && !seen.replies) {
           return finish(2, @"selection_reconversion_entry_not_reached");
         }
+        if (originalSelection && seen.edits == 1 && seen.selectionRequests == 1 &&
+            seen.selectionMatchedSession == 1 && !seen.replies && !seen.selectionReplies &&
+            !seen.selectionReflected) {
+          return finish(2, @"selection_reply_shape_unverified");
+        }
         return finish(1, @"old_checkpoint_failed");
+      }
+      if (g_result->keys == 3 && g_result->checks == 3) {
+        const bool started = seen.selectionRequests == 1 && seen.selectionMatchedSession == 1 &&
+            seen.selectionReplies == 1 && seen.selectionReflected == 1 &&
+            seen.edits == 1 && seen.replies == 1 && g_editor.initialWindowMarkWrites == 1 &&
+            NSEqualRanges(g_editor.lastMarkReplacement, NSMakeRange(1, 3)) &&
+            g_editor.initialWindowCommits == seedInserts;
+        Log(@{@"phase":@"selection_start_checkpoint", @"reflected":@(started),
+              @"old_predicates_reached":@(g_result->checks), @"tail_reached":@NO});
+        return finish(started ? 2 : 1, started ? @"selection_started_tail_unverified" :
+                                                 @"selection_start_evidence_missing");
       }
     } else {
       return finish(2, @"unexpected_old_step");
@@ -824,7 +927,7 @@ int Run(NSDictionary* scenario, NSString* captureDir, std::optional<bool> firstW
         @"connection":@"isolated SessionHandler", @"os_posting":@NO,
         @"fixture_sha":String(kUnchangedFixtureSHA), @"case_sha":String(kUnchangedCaseSHA),
         @"matcher_sha":String(kUnchangedMatcherBodySHA)});
-  auto endpoint = std::make_unique<IsolatedConnection>(std::move(engine).value(), seen);
+  auto endpoint = std::make_unique<IsolatedConnection>(std::move(engine).value(), seen, reconversion);
   IsolatedConnection* testSettings = endpoint.get();
   TQSwiftInputController* entry = [TQSwiftInputController
       isolatedControllerWithClient:g_editor endpoint:std::move(endpoint) display:g_drawing];

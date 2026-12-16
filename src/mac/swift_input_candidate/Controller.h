@@ -4,10 +4,20 @@
 #import <InputMethodKit/InputMethodKit.h>
 
 #include <memory>
+#include <string_view>
 #include "protocol/commands.pb.h"
 #import "mac/lifecycle_trial_swift-Swift.h"
 
 namespace mozc::mac_candidate {
+
+// Optional and isolated: receives no command type or application context.
+class FixtureSelectionStart {
+ public:
+  virtual ~FixtureSelectionStart() = default;
+  virtual TQTrialDelivery Start(uint64_t session, std::string_view selection,
+                                commands::Output& output) = 0;
+  virtual void RecordReflection() = 0;
+};
 
 // The already-admitted endpoint only. It cannot discover or launch a service.
 class Connection {
@@ -17,6 +27,7 @@ class Connection {
   virtual TQTrialDelivery Send(const commands::Input& input, commands::Output& output) = 0;
   // Only the manual Prepared preview supplies a noninteractive snapshot.
   virtual bool ProvidesDisplayOnlyCandidates() const { return false; }
+  virtual FixtureSelectionStart* SelectionFixture() { return nullptr; }
 };
 
 }  // namespace mozc::mac_candidate

@@ -142,7 +142,7 @@ struct CaretMarkProof {
 }
 
 enum Target {
-    case mode(ModeProof)
+    case mode(ModeProof), selectionStart(SelectionStart)
     case cancel(CaretMarkProof), shorten(CaretMarkProof)
     case verified(MarkProof), navigate(MarkProof)
     case candidate(MarkProof, TQTrialCandidateAction, String)
@@ -155,6 +155,7 @@ enum Target {
         case let .mark(mark): return mark.reflected(fact)
         case let .cancel(proof), let .shorten(proof): return proof.matches(fact)
         case let .mode(proof): return proof.matches(fact)
+        case let .selectionStart(proof): return proof.matches(fact)
         case let .verified(proof), let .navigate(proof), let .candidate(proof, _, _): return proof.matches(fact)
         case let .prefix(rest): return rest.insertion.matches(fact)
         case let .undo(proof): return proof.matches(fact)
@@ -205,7 +206,7 @@ enum Target {
         case let .cancel(proof), let .shorten(proof): return proof.mark.range
         case let .verified(proof), let .navigate(proof), let .candidate(proof, _, _): return proof.mark.range
         case let .prefix(rest): return rest.insertion.caret
-        case .protectedFresh, .undo, .mode: return nil
+        case .protectedFresh, .undo, .mode, .selectionStart: return nil
         }
     }
 }
@@ -242,13 +243,14 @@ enum Composition {
 
 enum Confirmation {
     case commit(Insertion, undoTag: UInt64?)
-    case undoPreview(UndoSpan), mode(ModeProof)
+    case undoPreview(UndoSpan), mode(ModeProof), selectionStarted(SelectionStart, Preedit)
 
     var query: TQTrialQuery {
         switch self {
         case let .commit(insertion, _): return TQTrialQuery(probe: insertion.span.range, needsCaret: true)
         case let .undoPreview(content): return content.query
         case .mode: return TQTrialQuery(needsCaret: true)
+        case let .selectionStarted(proof, _): return TQTrialQuery(probe: proof.anchor.range, selection: .exactMark)
         }
     }
 }
@@ -283,16 +285,19 @@ enum EditorCommand {
 }
 
 enum Observation {
-    case command(EditorCommand)
+    case request(ObservedRequest)
     case prefix(Remainder, next: Stroke?)
     case prepare(VerifiedUndo)
     case confirm(Confirmation)
     case schedule(Mark, Origin, TQTrialCorrection)
     case presentation(Presentation)
 
+    static func command(_ command: EditorCommand) -> Self { .request(.editor(command)) }
+    static func selection(_ purpose: SelectionObservation) -> Self { .request(.selection(purpose)) }
+
     var query: TQTrialQuery {
         switch self {
-        case let .command(command): return command.query
+        case let .request(request): return request.query
         case let .prefix(rest, _): return TQTrialQuery(probe: rest.insertion.span.range)
         case let .prepare(proof): return proof.content.query
         case let .confirm(content): return content.query
@@ -312,6 +317,7 @@ enum Followup {
         case let .undo(proof): return proof.content.query
         case .cancel: return TQTrialQuery(needsLength: true, needsCaret: true)
         case .shorten: return TQTrialQuery(needsCaret: true)
+        case let .selectionStart(proof): return TQTrialQuery(probe: proof.anchor.range, selection: .exactSelection)
         default:
             switch self {
             case .split, .commit: return TQTrialQuery(needsLength: true)

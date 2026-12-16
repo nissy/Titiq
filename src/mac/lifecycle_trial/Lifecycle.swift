@@ -17,12 +17,12 @@ struct State {
         case let .opened(ticket, engine): return opened(ticket, engine)
         case let .deactivate(owner, host): return deactivate(owner, host)
         case let .key(owner, host, key): return begin(owner, host, key)
-        case let .canRead(ticket, fact): return canRead(ticket, fact)
-        case let .observed(ticket, fact): return observed(ticket, fact)
+        case let .hostObservation(observation): return resolveHostObservation(observation)
         case let .reply(ticket, reply): return received(ticket, reply)
-        case let .willWrite(ticket, fact): return willWrite(ticket, fact)
         case let .didWrite(ticket, outcome): return didWrite(ticket, outcome)
         case let .deferred(event): return deferred(event)
+        case let .selectionTap(owner, host, time): return beginSelectionTap(owner, host, time)
+        case let .selectionInterrupted(owner, host): return interruptSelection(owner, host)
         }
     }
 
@@ -112,9 +112,22 @@ struct State {
         return observe(ticket, host, .command(.key(key, undo: nil)))
     }
 
+    private mutating func resolveHostObservation(_ event: HostObservation) -> Action {
+        switch event {
+        case let .canRead(ticket, fact): return canRead(ticket, fact)
+        case let .observed(ticket, fact): return observed(ticket, fact)
+        case let .willWrite(ticket, fact): return willWrite(ticket, fact)
+        }
+    }
+
     private func canRead(_ ticket: Ticket, _ fact: TQTrialObserved) -> Action {
         guard let field, field === fact.host, !fact.secure else { return .consumeKey }
-        return work.allowsRead(ticket) ? .authorizeRead : .consumeKey
+        guard work.allowsRead(ticket) else { return .consumeKey }
+        switch fact.readPurpose {
+        case .ordinary: return work.selectionPhase == nil ? .authorizeRead : .consumeKey
+        case .selectionMetadata: return work.selectionPhase != nil ? .authorizeRead : .consumeKey
+        case .selectionBody: return work.selectionRead(fact) == true ? .authorizeRead : .consumeKey
+        }
     }
 
     mutating func observe(_ ticket: Ticket, _ host: AnyObject, _ intent: Observation) -> Action {
@@ -126,9 +139,8 @@ struct State {
         guard case let .observing(current, intent) = work, current == ticket else { return .consumeKey }
         guard let field, field === fact.host, let edit else { return stop() }
         switch intent {
-        case let .command(command):
-            let (selected, request) = command.resolve(Target.editing(edit.composition, fact), fact)
-            return dispatch(ticket, edit.engine, selected, request, fact)
+        case let .request(request):
+            return resolveObservedRequest(ticket, request, fact, field, edit)
         case let .prefix(rest, next):
             guard Target.prefix(rest).matches(fact) else { return interrupted(rest, next, fact) }
             let plan = Plan(ticket: ticket, target: .prefix(rest))
@@ -147,10 +159,13 @@ struct State {
         }
     }
 
-    private mutating func dispatch(_ ticket: Ticket, _ engine: AnyObject, _ target: Target?,
-                                   _ request: Request, _ fact: TQTrialObserved) -> Action {
+    mutating func dispatch(_ ticket: Ticket, _ engine: AnyObject, _ target: Target?,
+                           _ request: Request, _ fact: TQTrialObserved) -> Action {
         guard let target, target.matches(fact) else { return stop() }
-        if case .mode = target { active?.mode = nil }
+        if case .mode = target {
+            edit?.kanaPairing.interrupt()
+            active?.mode = nil
+        }
         work = .sending(Plan(ticket: ticket, target: target))
         return .send(ticket, engine, request)
     }
@@ -181,6 +196,7 @@ struct State {
             if case let .mode(proof) = plan.target {
                 return acceptMode(ticket, proof, reply, field)
             }
+            if case let .selectionStart(proof) = plan.target { return acceptSelection(plan, proof, reply, field) }
             return apply(plan, reply, field)
         default: return .consumeKey
         }
@@ -219,8 +235,8 @@ struct State {
         return offer(plan, field, preedit.at(range), then: next)
     }
 
-    private mutating func offer(_ plan: Plan, _ host: AnyObject, _ change: TQTrialEdit,
-                                then followup: Followup) -> Action {
+    mutating func offer(_ plan: Plan, _ host: AnyObject, _ change: TQTrialEdit,
+                        then followup: Followup) -> Action {
         work = .offering(plan, change, followup)
         return .offer(plan.ticket, host, change, followup.query(for: plan.target))
     }
@@ -326,6 +342,7 @@ private extension State {
         switch followup {
         case let .commit(insertion, tag): return verifyCommit(insertion, tag, fact)
         case let .mode(proof): return completeMode(proof, fact)
+        case let .selectionStarted(proof, preview): return confirmSelection(proof, preview, fact)
         case let .undoPreview(content):
             guard let proof = content.verified(fact) else { return stop() }
             work = .acknowledging(ticket, proof)
