@@ -261,6 +261,56 @@ struct OneEvaluation {
 }
 @end
 
+// Test access to the existing common initializer, without creating an
+// IMKServer or asking Cocoa to register an input source.
+@interface TQSwiftInputController (TQLocalPortProbeAccess) <TQTrialPort>
+- (instancetype)initWithServer:(IMKServer*)server delegate:(id)delegate client:(id)client
+                       endpoint:(std::unique_ptr<mozc::mac_candidate::Connection>)endpoint
+                        display:(id<TQSwiftCandidateDisplay>)display;
+@end
+
+@interface TQLocalPortProbe : TQSwiftInputController {
+ @public
+  TQTrialEdit* capturedEdit;
+  TQTrialQuery* capturedQuery;
+  BOOL armCommit;
+  BOOL invalidated;
+  NSUInteger authorizationCalls;
+  NSUInteger gettersAtInvalidation;
+  NSUInteger readBlocksAfterInvalidation;
+  TQTrialWrite armedOfferResult;
+}
+@end
+
+@implementation TQLocalPortProbe
+- (TQTrialWrite)trialOffer:(TQTrialEdit*)edit host:(id)host query:(TQTrialQuery*)query
+             authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead
+                 authorize:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorize {
+  if (!armCommit) {
+    capturedEdit = edit;
+    capturedQuery = query;
+    return [super trialOffer:edit host:host query:query authorizeRead:authorizeRead authorize:authorize];
+  }
+  armCommit = NO;
+  TQProbeText* field = host;
+  armedOfferResult = [super trialOffer:edit host:host query:query
+      authorizeRead:^BOOL(TQTrialObserved* fact) {
+        if (invalidated) ++readBlocksAfterInvalidation;
+        return authorizeRead(fact);
+      } authorize:^BOOL(TQTrialObserved* fact) {
+        if (++authorizationCalls != 1) return NO;
+        const BOOL permitted = authorize(fact);  // The actual Swift willWrite, once.
+        if (permitted && edit.isCommit && fact.host == host && !fact.secure) {
+          gettersAtInvalidation = field.fieldGetterAttempts;
+          invalidated = YES;
+          [self deactivateServer:host];  // Re-enter after approval; don't synthesize it.
+        }
+        return permitted;
+      }];
+  return armedOfferResult;
+}
+@end
+
 @interface TQCandidatePicture : NSObject {
  @public
   mozc::commands::CandidateWindow window;
@@ -1282,6 +1332,151 @@ mozc::config::Config PlainPreparedFixtureConfig() {
   return config;
 }
 
+// One local bridge regression, with the same Prepared Session and in-memory
+// host as the other manual SDK probes. Zero-edit receipts contain no text.
+int CheckLocalActivePort() {
+  auto outcome = [](int code, NSString* reason) {
+    Log(@{@"phase":@"local_port_end", @"status":code == 0 ? @"PASS_OFFSCREEN_ONLY" :
+          code == 1 ? @"FAIL_OFFSCREEN" : code == 4 ? @"SAFETY_STOP" : @"HOLD_OFFSCREEN",
+          @"reason":reason, @"native_ime_verified":@NO});
+    return code;
+  };
+  const char* profile = std::getenv("TITIQ_TRIAL_PROFILE");
+  if (!profile || !std::string_view(profile).starts_with("/private/tmp/titiq-swift-entry-trial.") ||
+      !mozc::mac_trial::InspectUnixProfileRoot(profile).Usable()) return outcome(2, @"owned_profile_unverified");
+  if (!ProbeOwnApplicationPolicy().Confirmed() || !PassiveProbeIsNonactive()) {
+    return outcome(4, @"nonactivation_unverified");
+  }
+  mozc::SystemUtil::SetUserProfileDirectory(profile);
+  if (!mozc::config::ConfigHandler::SetConfig(PlainPreparedFixtureConfig())) {
+    return outcome(2, @"plain_fixture_config_unverified");
+  }
+  const auto config = mozc::config::ConfigHandler::GetCopiedConfig();
+  if (config.session_keymap() != mozc::config::Config::MACOS || !config.incognito_mode() ||
+      config.use_dictionary_suggest() || config.use_history_suggest() ||
+      config.use_live_conversion() || config.use_zenz_live_correction()) {
+    return outcome(2, @"plain_fixture_config_unverified");
+  }
+  auto engine = mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>());
+  if (!engine.ok()) return outcome(2, @"engine_unavailable");
+  SingleWire wire(std::move(engine).value());
+  uint64_t session = 0;
+  std::optional<size_t> closeFrom;
+  struct Result { int code; NSString* reason; };
+  auto exercise = [&]() -> Result {
+    TQProbeText* a = [TQProbeText new];
+    TQProbeText* b = [TQProbeText new];
+    TQProbeText* n = [TQProbeText new];
+    TQSwiftInputController* unbound = [[TQSwiftInputController alloc]
+        initWithServer:nil delegate:nil client:n
+              endpoint:std::unique_ptr<mozc::mac_candidate::Connection>{} display:nil];
+    TQLocalPortProbe* entry = [TQLocalPortProbe isolatedControllerWithClient:a
+        endpoint:wire.MakeEndpoint() display:[TQNoEditorCandidateDrawing new]];
+    if (unbound.class != TQSwiftInputController.class || entry.class != TQLocalPortProbe.class) {
+      return {2, @"controller_unverified"};
+    }
+    if (!PassiveProbeIsNonactive()) return {4, @"nonactivation_before_activate"};
+    [unbound activateServer:n];  // Same local client, but truly nil outer endpoint.
+    [entry activateServer:a];
+    auto end = [&](int code, NSString* reason) -> Result {
+      closeFrom = wire.calls.size();
+      if (!entry->invalidated) [entry deactivateServer:a];
+      [unbound deactivateServer:n];
+      return PassiveProbeIsNonactive() ? Result{code, reason} : Result{4, @"nonactivation_lost"};
+    };
+    if (wire.openings != 1 || wire.setup != SingleDelivery::kReply || wire.calls.size() != 2 ||
+        wire.calls[0].input.type() != Input::CREATE_SESSION || !wire.calls[0].evaluated ||
+        wire.calls[1].input.type() != Input::SEND_COMMAND || !wire.calls[1].evaluated ||
+        wire.calls[1].input.command().type() != SessionCommand::TURN_ON_IME) {
+      return end(2, @"prepared_setup_unverified");
+    }
+    session = wire.calls[1].input.id();
+    if (!PassiveProbeIsNonactive()) return end(4, @"nonactivation_before_letter");
+    const BOOL letter = Key(entry, a, kVK_ANSI_A, @"a");
+    if (!PassiveProbeIsNonactive()) return end(4, @"nonactivation_after_letter");
+    TQTrialEdit* edit = entry->capturedEdit;
+    TQTrialQuery* query = entry->capturedQuery;
+    const bool valid = session && letter && edit && query && !edit.isCommit &&
+        wire.editor_calls == 1 && wire.calls.size() == 3 &&
+        wire.latest == SingleDelivery::kReply && wire.calls.back().evaluated &&
+        wire.calls.back().input.id() == session && wire.calls.back().input.type() == Input::SEND_KEY &&
+        wire.calls.back().input.key().key_code() == 'a' && a.fieldGetterAttempts > 0 &&
+        a.markAttempts == 1 && !a.insertAttempts && [a.body isEqualToString:@"あ"] &&
+        NSEqualRanges(a.markedRange, NSMakeRange(0, 1)) && NSEqualRanges(a.selectedRange, NSMakeRange(1, 0));
+    Log(@{@"phase":@"active_letter", @"genuine_edit_and_query":@(edit && query), @"proved":@(valid)});
+    if (!valid) return end(2, @"active_letter_unverified");
+
+    auto closed = [&](id<TQTrialPort> port, TQProbeText* client, NSString* arm) {
+      const auto activeReads = a.fieldGetterAttempts;
+      const auto reads = client.fieldGetterAttempts;
+      const auto requests = wire.calls.size();
+      const auto sends = wire.editor_calls;
+      __block NSUInteger readBlocks = 0, writeBlocks = 0;
+      BOOL (^denyRead)(TQTrialObserved*) = ^BOOL(__unused TQTrialObserved* fact) {
+        ++readBlocks;
+        return NO;
+      };
+      TQTrialObserved* fact = [port trialObserveHost:client query:query authorizeRead:denyRead];
+      const auto result = [port trialOffer:edit host:client query:query authorizeRead:denyRead
+          authorize:^BOOL(__unused TQTrialObserved* fact) { ++writeBlocks; return NO; }];
+      const bool redacted = fact && !fact.host && fact.secure && !fact.marked && !fact.text &&
+          !fact.caret && !fact.length && !fact.revision;
+      const bool noWrite = !client.markAttempts && !client.insertAttempts && !client.deniedMutations &&
+          a.markAttempts == 1 && !a.insertAttempts;
+      const bool noWire = requests == wire.calls.size() && sends == wire.editor_calls;
+      Log(@{@"phase":arm, @"unavailable_observation":@(redacted), @"not_offered":@(result == TQTrialWriteNotOffered),
+            @"supplied_getters":@(client.fieldGetterAttempts - reads),
+            @"active_getters":@(a.fieldGetterAttempts - activeReads), @"read_blocks":@(readBlocks),
+            @"write_blocks":@(writeBlocks), @"no_setter":@(noWrite), @"no_wire":@(noWire)});
+      return redacted && result == TQTrialWriteNotOffered && !readBlocks && !writeBlocks && noWrite &&
+          noWire && client.fieldGetterAttempts == reads && a.fieldGetterAttempts == activeReads;
+    };
+    const bool nilClosed = closed((id<TQTrialPort>)unbound, n, @"nil_endpoint");
+    if (!PassiveProbeIsNonactive()) return end(4, @"nonactivation_after_nil");
+    const bool wrongClosed = closed((id<TQTrialPort>)entry, b, @"wrong_host");
+    if (!PassiveProbeIsNonactive()) return end(4, @"nonactivation_before_return");
+    if (!nilClosed || !wrongClosed) return end(1, @"closed_port_observed_or_offered");
+
+    const auto before = wire.calls.size();
+    entry->armCommit = YES;
+    const BOOL handled = Key(entry, a, kVK_Return, @"\r");
+    if (!PassiveProbeIsNonactive()) return end(4, @"nonactivation_after_return");
+    const auto afterGetters = a.fieldGetterAttempts;
+    const bool noSetter = a.markAttempts == 1 && !a.insertAttempts && !a.deniedMutations;
+    const bool oneReply = wire.editor_calls == 2 && wire.calls.size() == before + 1 &&
+        wire.latest == SingleDelivery::kReply && wire.calls.back().input.type() == Input::SEND_KEY &&
+        wire.calls.back().input.id() == session && wire.calls.back().input.key().special_key() == KeyEvent::ENTER &&
+        wire.calls.back().evaluated && wire.calls.back().evaluation_result;
+    const bool armReached = oneReply && entry->invalidated && entry->authorizationCalls == 1;
+    const bool noPostReads = entry->invalidated && entry->gettersAtInvalidation == afterGetters &&
+        !entry->readBlocksAfterInvalidation;
+    Log(@{@"phase":@"deactivation_after_authorization", @"same_real_return_reply":@(oneReply),
+          @"swift_block_calls":@(entry->authorizationCalls), @"deactivation_reached":@(entry->invalidated),
+          @"no_postauth_getters_or_read_blocks":@(noPostReads), @"no_setter":@(noSetter),
+          @"not_offered":@(entry->armedOfferResult == TQTrialWriteNotOffered), @"handled":@(handled)});
+    if (entry->invalidated && (!noSetter || !noPostReads || wire.editor_calls > 2)) {
+      return end(1, @"effect_after_deactivation");
+    }
+    if (!armReached) return end(2, @"authorization_boundary_unverified");
+    if (!handled || entry->armedOfferResult != TQTrialWriteNotOffered ||
+        wire.openings != 1 || wire.invalid_exposed || wire.legacy_factory || wire.starts) {
+      return end(1, @"write_not_rejected_or_route_changed");
+    }
+    return end(0, @"closed_before_read_and_after_swift_approval");
+  };
+  Result result{2, @"fixture_unavailable"};
+  @autoreleasepool { result = exercise(); }  // Drain the endpoint before its borrowed wire.
+  if (!PassiveProbeIsNonactive()) return outcome(4, @"nonactivation_lost");
+  if (closeFrom) {
+    const bool deleted = session && wire.calls.size() == *closeFrom + 1 && wire.calls.back().evaluated &&
+        wire.calls.back().input.type() == Input::DELETE_SESSION && wire.calls.back().input.id() == session;
+    Log(@{@"phase":@"local_port_cleanup", @"same_session_delete_evaluated":@(deleted),
+          @"wire_calls_after_edit_window":@(wire.calls.size() - *closeFrom)});
+    if (!result.code && !deleted) return outcome(2, @"healthy_delete_unverified");
+  }
+  return outcome(result.code, result.reason);
+}
+
 // One off-screen SDK ingress contract using its own empty, isolated profile.
 int ProtectDuringFinalRevision() {
   auto outcome = [](int code, NSString* reason) {
@@ -1818,6 +2013,9 @@ int main(int argc, char** argv) {
     }
     if (argc == 2 && std::string_view(argv[1]) == "--protect-during-final-revision") {
       return ProtectDuringFinalRevision();
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--local-active-port") {
+      return CheckLocalActivePort();
     }
     if (argc == 2 && std::string_view(argv[1]) == "--candidate-down-appkit-flags") {
       return CandidateDownAppKitFlags();
