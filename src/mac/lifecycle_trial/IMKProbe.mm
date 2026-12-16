@@ -184,6 +184,91 @@ struct OneEvaluation {
 };
 }  // namespace
 
+// Owned-host fault only: this never stands in for macOS secure input.
+@interface TQFinalRevisionProtectionProbe : TQProbeText
+@property(nonatomic, readonly) BOOL transitionedDuringRevision;
+@property(nonatomic, readonly) uint64_t revisionAtTransition;
+@property(nonatomic, readonly) NSUInteger writeEntries;
+- (void)armWithWire:(mozc::mac_trial::SingleWire*)wire session:(uint64_t)session mark:(NSRange)mark;
+- (void)disarm;
+@end
+
+@implementation TQFinalRevisionProtectionProbe {
+  mozc::mac_trial::SingleWire* _armedWire;
+  uint64_t _session;
+  size_t _callsOnArm;
+  NSUInteger _writesOnArm;
+  NSRange _expectedMark;
+  BOOL _sawMarkedRead;
+  BOOL _unprotectedImmediatelyBeforeRevision;
+  BOOL _transitionedDuringRevision;
+  uint64_t _revisionAtTransition;
+  NSUInteger _writeEntries;
+}
+- (BOOL)transitionedDuringRevision { return _transitionedDuringRevision; }
+- (uint64_t)revisionAtTransition { return _revisionAtTransition; }
+- (NSUInteger)writeEntries { return _writeEntries; }
+- (void)armWithWire:(mozc::mac_trial::SingleWire*)wire session:(uint64_t)session mark:(NSRange)mark {
+  _armedWire = wire;
+  _session = session;
+  _callsOnArm = wire->calls.size();
+  _writesOnArm = _writeEntries;
+  _expectedMark = mark;
+}
+- (void)disarm { _armedWire = nullptr; }
+- (BOOL)beforeWriteAfterRealReturn {
+  if (!_armedWire || _writeEntries != _writesOnArm ||
+      _armedWire->calls.size() != _callsOnArm + 1 || _armedWire->latest != SingleDelivery::kReply) return NO;
+  const auto& call = _armedWire->calls.back();
+  return call.input.type() == Input::SEND_KEY && call.input.id() == _session &&
+      call.input.key().special_key() == KeyEvent::ENTER && call.evaluated && call.evaluation_result;
+}
+- (BOOL)titiqProtected {
+  const BOOL secure = [super titiqProtected];
+  _unprotectedImmediatelyBeforeRevision = !secure && _sawMarkedRead && [self beforeWriteAfterRealReturn];
+  return secure;
+}
+- (NSNumber*)titiqRevision {
+  NSNumber* revision = [super titiqRevision];
+  const BOOL shouldTransition = revision && _unprotectedImmediatelyBeforeRevision &&
+      !_transitionedDuringRevision && !self.trialProtected && [self beforeWriteAfterRealReturn];
+  _unprotectedImmediatelyBeforeRevision = NO;
+  if (shouldTransition) {
+    _transitionedDuringRevision = YES;
+    _revisionAtTransition = revision.unsignedLongLongValue;
+    self.trialProtected = YES;  // Same object, text, range and revision; only protection changes.
+  }
+  return revision;
+}
+- (NSRange)markedRange {
+  _unprotectedImmediatelyBeforeRevision = NO;
+  return [super markedRange];
+}
+- (NSRange)selectedRange {
+  _unprotectedImmediatelyBeforeRevision = NO;
+  return [super selectedRange];
+}
+- (NSInteger)length {
+  _unprotectedImmediatelyBeforeRevision = NO;
+  return [super length];
+}
+- (NSAttributedString*)attributedSubstringFromRange:(NSRange)range {
+  _unprotectedImmediatelyBeforeRevision = NO;
+  NSAttributedString* value = [super attributedSubstringFromRange:range];
+  if ([self beforeWriteAfterRealReturn] && !self.trialProtected && NSEqualRanges(range, _expectedMark) &&
+      value && value.length == _expectedMark.length) _sawMarkedRead = YES;
+  return value;
+}
+- (void)setMarkedText:(id)value selectionRange:(NSRange)selection replacementRange:(NSRange)range {
+  ++_writeEntries;  // Count the selector even if the existing fixture later denies or drops it.
+  [super setMarkedText:value selectionRange:selection replacementRange:range];
+}
+- (void)insertText:(id)value replacementRange:(NSRange)range {
+  ++_writeEntries;
+  [super insertText:value replacementRange:range];
+}
+@end
+
 @interface TQCandidatePicture : NSObject {
  @public
   mozc::commands::CandidateWindow window;
@@ -1191,6 +1276,128 @@ void BoundKeyCase(SingleWire& wire, SingleWire::Fault fault, NSString* name) {
         @"starts":@(wire.starts), @"legacy_factory":@(wire.legacy_factory)});
 }
 
+// One off-screen SDK ingress contract. Avoid the ordinary group of fixtures
+// and its saved settings: evaluate only on the empty profile's defaults.
+int ProtectDuringFinalRevision() {
+  auto outcome = [](int code, NSString* reason) {
+    Log(@{@"phase":@"final_revision_end", @"status":code == 0 ? @"PASS_OFFSCREEN_ONLY" :
+          code == 1 ? @"FAIL_OFFSCREEN" : code == 4 ? @"SAFETY_STOP" : @"HOLD_OFFSCREEN",
+          @"reason":reason, @"native_ime_verified":@NO, @"os_protection_verified":@NO});
+    return code;
+  };
+  const char* profile = std::getenv("TITIQ_TRIAL_PROFILE");
+  if (!profile || !std::string_view(profile).starts_with("/private/tmp/titiq-swift-entry-trial.") ||
+      !mozc::mac_trial::InspectUnixProfileRoot(profile).Usable()) {
+    return outcome(2, @"owned_empty_profile_missing");
+  }
+  if (!ProbeOwnApplicationPolicy().Confirmed() || !PassiveProbeIsNonactive()) {
+    return outcome(4, @"nonactivation_unverified");
+  }
+  mozc::SystemUtil::SetUserProfileDirectory(profile);
+  auto engine = mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>());
+  if (!engine.ok()) return outcome(2, @"local_engine_unavailable");
+  SingleWire wire(std::move(engine).value());
+  struct Verdict { int code; NSString* reason; };
+  uint64_t session = 0;
+  std::optional<size_t> cleanupBegin;
+  bool expectDelete = false;
+  auto probe = [&]() -> Verdict {
+    TQFinalRevisionProtectionProbe* field = [TQFinalRevisionProtectionProbe new];
+    TQSwiftInputController* entry = [TQSwiftInputController
+        isolatedControllerWithClient:field endpoint:wire.MakeEndpoint() display:[TQNoEditorCandidateDrawing new]];
+    if (!entry || entry.class != TQSwiftInputController.class) return {2, @"sdk_entry_unavailable"};
+    if (!PassiveProbeIsNonactive()) return {4, @"nonactivation_before_activate"};
+    [entry activateServer:field];
+    auto finish = [&](int code, NSString* reason) -> Verdict {
+      cleanupBegin = wire.calls.size();  // The test's editing interval is over.
+      expectDelete = session && wire.setup == SingleDelivery::kReply &&
+          (wire.editor_calls == 0 || wire.latest == SingleDelivery::kReply);
+      [entry deactivateServer:field];
+      return PassiveProbeIsNonactive() ? Verdict{code, reason} : Verdict{4, @"nonactivation_lost"};
+    };
+    if (wire.setup != SingleDelivery::kReply || wire.openings != 1 || wire.calls.size() != 2 ||
+        wire.calls[0].input.type() != Input::CREATE_SESSION || !wire.calls[0].evaluated ||
+        wire.calls[1].input.type() != Input::SEND_COMMAND || !wire.calls[1].evaluated ||
+        wire.calls[1].input.command().type() != SessionCommand::TURN_ON_IME) {
+      return finish(2, @"real_prepared_open_unverified");
+    }
+    session = wire.calls[1].input.id();
+    if (!session) return finish(2, @"real_prepared_open_unverified");
+    if (!PassiveProbeIsNonactive()) return finish(4, @"nonactivation_before_letter");
+    const BOOL letter = Key(entry, field, kVK_ANSI_A, @"a");
+    if (!PassiveProbeIsNonactive()) return finish(4, @"nonactivation_after_letter");
+    if (!letter ||
+        wire.editor_calls != 1 || wire.calls.size() != 3 || wire.latest != SingleDelivery::kReply ||
+        wire.calls.back().input.type() != Input::SEND_KEY || wire.calls.back().input.id() != session ||
+        wire.calls.back().input.key().key_code() != 'a' || !wire.calls.back().evaluated ||
+        wire.calls.back().evaluation_result || field.trialProtected || field.admissionCurrent ||
+        field.writeEntries != 1 || field.markAttempts != 1 || field.insertAttempts ||
+        ![field.body isEqualToString:@"あ"] || !NSEqualRanges(field.markedRange, NSMakeRange(0, 1)) ||
+        !NSEqualRanges(field.selectedRange, NSMakeRange(1, 0))) {
+      return finish(2, @"real_letter_mark_unverified");
+    }
+    const auto mark = field.markedRange;
+    const auto caret = field.selectedRange;
+    const auto version = field.trialRevision;
+    const auto writes = field.writeEntries;
+    const auto reads = field.protectedContentReads;
+    const auto before = wire.calls.size();
+    if (!PassiveProbeIsNonactive()) return finish(4, @"nonactivation_before_return");
+    [field armWithWire:&wire session:session mark:mark];
+    BOOL handled;
+    @try {
+      handled = Key(entry, field, kVK_Return, @"\r");
+    } @finally {
+      [field disarm];
+    }
+    if (!PassiveProbeIsNonactive()) return finish(4, @"nonactivation_after_return");
+    // Freeze bridge counters before this test reads its own fixture state.
+    const auto protectedReads = field.protectedContentReads - reads;
+    const auto writeAttempts = field.writeEntries - writes;
+    const auto requests = wire.calls.size() - before;
+    const bool transitioned = field.transitionedDuringRevision;
+    const bool sameVersionAtTransition = transitioned && field.revisionAtTransition == version;
+    // The hook only fires when this first reply has already crossed the port.
+    // Do not turn an observed *extra* request into a missing-reply HOLD.
+    const bool realReply = requests > 0 && (transitioned || (requests == 1 && wire.latest == SingleDelivery::kReply)) &&
+        wire.calls[before].input.type() == Input::SEND_KEY && wire.calls[before].input.id() == session &&
+        wire.calls[before].input.key().special_key() == KeyEvent::ENTER &&
+        wire.calls[before].evaluated && wire.calls[before].evaluation_result;
+    const bool unchanged = NSEqualRanges(field.markedRange, mark) && NSEqualRanges(field.selectedRange, caret) &&
+        field.trialRevision == version && [field.body isEqualToString:@"あ"] &&
+        field.markAttempts == 1 && !field.insertAttempts;
+    Log(@{@"phase":@"final_revision_return", @"actual_return_reply":@(realReply),
+          @"protected_in_revision_callback":@(transitioned), @"same_revision_at_transition":@(sameVersionAtTransition),
+          @"still_protected":@(field.trialProtected), @"handled":@(handled),
+          @"protected_content_reads":@(protectedReads), @"write_selector_entries":@(writeAttempts),
+          @"wire_requests":@(requests), @"port_key_attempts":@(wire.editor_calls-1), @"unchanged":@(unchanged)});
+    if (!sameVersionAtTransition || !realReply) return finish(2, @"final_observation_or_reply_unverified");
+    const bool pass = handled && field.trialProtected && !protectedReads && !writeAttempts && unchanged &&
+        requests == 1 && wire.editor_calls == 2 && wire.openings == 1 && !wire.legacy_factory && !wire.starts;
+    return finish(pass ? 0 : 1, pass ? @"stopped_before_protected_effect" : @"protected_effect_or_invalid_route");
+  };
+  // The controller may still be autoreleased after probe() returns. Drain it
+  // and its endpoint here, before the borrowed stack wire can be destroyed.
+  Verdict verdict{2, @"local_probe_unavailable"};
+  @autoreleasepool { verdict = probe(); }
+  const bool remainedNonactive = PassiveProbeIsNonactive();
+
+  if (cleanupBegin) {
+    const auto count = wire.calls.size() - *cleanupBegin;
+    const bool evaluatedDelete = count == 1 && session &&
+        wire.calls.back().input.type() == Input::DELETE_SESSION &&
+        wire.calls.back().input.id() == session && wire.calls.back().evaluated;
+    Log(@{@"phase":@"final_revision_cleanup", @"expected_healthy_delete":@(expectDelete),
+          @"wire_calls_after_edit_window":@(count), @"same_session_delete_evaluated":@(evaluatedDelete)});
+    // This is the local engine's evaluation record, not an OS helper-exit
+    // or filesystem teardown claim. Never supply another DELETE to fill it in.
+    if (remainedNonactive && verdict.code == 0 && (!expectDelete || !evaluatedDelete)) {
+      return outcome(2, @"healthy_delete_unverified");
+    }
+  }
+  return remainedNonactive ? outcome(verdict.code, verdict.reason) : outcome(4, @"nonactivation_lost");
+}
+
 void CheckAdmittedPeer(SingleWire& wire) {
   RejectOpening(wire, SingleWire::Fault::kNoEndpoint, false, @"no_endpoint");
   RejectOpening(wire, SingleWire::Fault::kUnverified, false, @"unverified");
@@ -1575,6 +1782,9 @@ int main(int argc, char** argv) {
     }
     if (argc == 2 && std::string_view(argv[1]) == "--unix-session-wrong-ticket") {
       return UnixSdkProbe(UnixReturnFault::kWrongTicket);
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--protect-during-final-revision") {
+      return ProtectDuringFinalRevision();
     }
     if (argc == 2 && std::string_view(argv[1]) == "--candidate-down-appkit-flags") {
       return CandidateDownAppKitFlags();
