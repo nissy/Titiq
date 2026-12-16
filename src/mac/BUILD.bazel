@@ -991,11 +991,41 @@ mozc_objc_library(
     ],
 )
 
+# The default retains the inert main. Opting in also requires an explicit
+# runtime argument; ordinary macOS launches do not start a server.
+config_setting(
+    name = "swift_input_candidate_manual_cocoa_binding_enabled",
+    define_values = {"TITIQ_MANUAL_COCOA_BINDING": "1"},
+    visibility = ["//visibility:private"],
+)
+
 mozc_objc_library(
     name = "swift_input_candidate_main",
-    srcs = ["swift_input_candidate/main.cc"],
+    srcs = select({
+        ":swift_input_candidate_manual_cocoa_binding_enabled": [
+            "swift_input_candidate/CocoaBindingMain.mm",
+        ],
+        "//conditions:default": ["swift_input_candidate/main.cc"],
+    }),
+    copts = select({
+        ":swift_input_candidate_manual_cocoa_binding_enabled": [
+            "-DTITIQ_COCOA_BINDING_BUNDLE_ID=" + MACOS_BUNDLE_ID_PREFIX + ".SwiftCandidate",
+        ],
+        "//conditions:default": [],
+    }),
+    sdk_frameworks = select({
+        ":swift_input_candidate_manual_cocoa_binding_enabled": [
+            "AppKit",
+            "CoreFoundation",
+            "InputMethodKit",
+        ],
+        "//conditions:default": [],
+    }),
     tags = ["manual"],
-    deps = [":swift_input_candidate_controller"],
+    deps = select({
+        ":swift_input_candidate_manual_cocoa_binding_enabled": [],
+        "//conditions:default": [":swift_input_candidate_controller"],
+    }),
 )
 
 mozc_macos_application(
