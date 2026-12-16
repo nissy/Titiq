@@ -288,7 +288,7 @@ struct Result {
   size_t keys = 0;
   size_t deliveries = 0;
   size_t renderKey = 0;
-  bool initialWindowMetadataOnly = false;
+  bool metadataOnly = false;
   bool shown = false;
   bool active = false;
   bool became_key = false;
@@ -314,6 +314,10 @@ void ObserveSafety() {
 // Synchronous captured endpoint/sink. No OS queue, wall-clock sleep or event posting.
 void Settle() {}
 void Describe(const std::string& label) {
+  if (g_result->metadataOnly) {
+    Log(@{@"checkpoint":String(label)});
+    return;
+  }
   Log(@{@"checkpoint":String(label), @"host":g_editor.string,
         @"view_installed":@(g_drawing.window != nil), @"visible_ticket":@(g_drawing.visibleTicket)});
 }
@@ -321,6 +325,10 @@ void Describe(const std::string& label) {
 void Expect(bool pass, const std::string& expectation, const std::string& observed = "") {
   ++g_result->checks;
   g_result->success = g_result->success && pass;
+  if (g_result->metadataOnly) {
+    Log(@{@"check_index":@(g_result->checks), @"pass":@(pass)});
+    return;
+  }
   [g_checks addObject:@{@"what":String(expectation), @"ok":@(pass), @"detail":String(observed)}];
   Log(@{@"check":String(expectation), @"observed":String(observed), @"pass":@(pass)});
 }
@@ -345,7 +353,7 @@ bool Press(TQSwiftInputController* entry, TQStoryEditor* editor,
   if (!g_drawing.visibleTicket) g_result->renderKey = 0;
   [g_drawing exposePresentationTo:g_last];
   ObserveSafety();
-  if (g_result->initialWindowMetadataOnly) {
+  if (g_result->metadataOnly) {
     Log(@{@"entry":@"TQSwiftInputController.handleEvent", @"event_index":@(g_result->keys),
           @"synthetic_key_code":@(code), @"handled":@(handled), @"wire":@(seen.edits-old),
           @"wire_reply":@(seen.replies-oldReply), @"session":String(std::to_string(seen.session)), @"opens":@(seen.opens),
@@ -571,11 +579,174 @@ int InitialWindowSettingTrial(TQSwiftInputController* entry, IsolatedConnection&
   return finish(0, @"ON_first_row_stayed_focused_then_second_space_advanced_without_commit");
 }
 
+constexpr char kReconversionCaseSHA[] = "395994aa7f5b2b8b89bf45ac2d9748bcd13d5ea0f03c536478e4fd7e57e78118";
+constexpr char kReconversionCase[] = R"TQ_RECONV({
+    "name": "reconversion_edit_live_off",
+    "description": "With live conversion off, editing a selection and typing after Escape both keep kana until conversion is requested.",
+    "config": {"live_conversion": false, "suggest": false, "zenz": false},
+    "steps": [
+      {"insert": "前たべる後"},
+      {"key": "Left"},
+      {"select": 3},
+      {"key": "Kana", "repeat": 2},
+      {"check": {"text": "前たべる後", "marked": "たべる", "list": false}, "label": "the original kana"},
+      {"key": "Backspace"},
+      {"check": {"text": "前たべ後", "marked": "たべ", "list": false}, "label": "delete the final kana"},
+      {"type": "ta"},
+      {"check": {"text": "前たべた後", "marked": "たべた", "list": false}, "label": "append a different ending"},
+      {"key": "Escape"},
+      {"check": {"text": "前たべる後", "marked": "", "list": false}, "label": "discard the edits and restore the original"},
+      {"type": "yamada"},
+      {"check": {"text": "前たべるやまだ後", "marked": "やまだ"}, "label": "ordinary typing still shows kana"}
+    ]
+  })TQ_RECONV";
+
+int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
+                        Observation& seen, NSString* destination) {
+  constexpr size_t kOldChecks = 14;
+  const auto session = seen.session;
+  NSUInteger seedInserts = 0;
+  auto safe = [] {
+    ObserveSafety();
+    return NSApp && NSApp.activationPolicy == NSApplicationActivationPolicyProhibited &&
+        !g_result->active && !g_result->shown && !g_result->became_key;
+  };
+  auto finish = [&](int code, NSString* reason) {
+    bool unsafe = !safe();
+    [entry deactivateServer:g_editor];
+    unsafe |= !safe();
+    if (unsafe) {
+      if (g_host.isVisible) [g_host orderOut:nil];
+      if (g_drawing.window.isVisible) [g_drawing.window orderOut:nil];
+      [[NSFileManager defaultManager] createDirectoryAtPath:
+          [destination stringByAppendingPathComponent:@".safety-stop"]
+          withIntermediateDirectories:NO attributes:nil error:nullptr];
+    }
+    Log(@{@"phase":@"reconversion_end", @"status":unsafe ? @"SAFETY_STOP" :
+          code == 0 ? @"OFFSCREEN_RECONVERSION_ONLY" : code == 1 ? @"FAIL_OFFSCREEN" : @"HOLD_OFFSCREEN",
+          @"reason":unsafe ? @"nonactivation_unverified" : reason,
+          @"checks":@(g_result->checks), @"keys":@(g_result->keys), @"native_ime_verified":@NO});
+    return unsafe ? 4 : code;
+  };
+
+  // This old fixture uses two queued Kana strokes, not a wall-clock wait.
+  // The one unmarked Left stroke belongs to AppKit if Swift delegates it;
+  // it sets up the original selection, not segment-arrow navigation.
+  auto key = [&](unsigned short code, NSString* chars) {
+    NSEvent* event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:0 timestamp:(++g_result->keys)*0.01 windowNumber:0 context:nil
+        characters:chars charactersIgnoringModifiers:chars isARepeat:NO keyCode:code];
+    if (!event || !safe()) return false;
+    const auto old = seen.edits, oldReply = seen.replies;
+    seen.last.Clear();
+    const BOOL handled = [entry handleEvent:event client:g_editor];
+    if (!safe()) return false;
+    const bool delegated = code == kVK_LeftArrow && !handled;
+    if (delegated) [g_editor keyDown:event];
+    if (!safe()) return false;
+    [g_drawing exposePresentationTo:g_last];
+    Log(@{@"phase":@"reconversion_key", @"code":@(code), @"handled":@(handled),
+          @"appkit_caret_setup":@(delegated), @"sent":@(seen.edits-old), @"reply":@(seen.replies-oldReply),
+          @"session":String(std::to_string(seen.session)), @"opens":@(seen.opens),
+          @"mark_location":@(g_editor.markedRange.location), @"mark_length":@(g_editor.markedRange.length),
+          @"selection_location":@(g_editor.selectedRange.location), @"selection_length":@(g_editor.selectedRange.length),
+          @"ime_commit_calls":@(g_editor.initialWindowCommits-seedInserts),
+          @"raw_list":@(seen.replies == oldReply+1 && seen.last.output().has_candidate_window()),
+          @"rendered_list":@(ViewShown(look::kCandidateView))});
+    if (!safe() || !session || seen.session != session || seen.opens != 1) return false;
+    if (code == kVK_LeftArrow) return delegated && seen.edits == old && seen.replies == oldReply;
+    // The old contract is about the resulting mark, not how many requests a
+    // Kana tap itself emits. Observe both taps, then evaluate the first mark
+    // checkpoint without forcing a mark or a response through this driver.
+    if (code == kVK_JIS_Kana) return true;
+    return handled && seen.edits == old+1 && seen.replies == oldReply+1;
+  };
+
+  if (!safe() || !session || seen.opens != 1 || g_editor.length || g_editor.hasMarkedText) {
+    return finish(2, @"empty_same_host_precondition");
+  }
+  for (NSDictionary* step in stepsCase[@"steps"]) {
+    if (NSString* text = step[@"insert"]; text && step.count == 1) {
+      [g_editor insertText:text replacementRange:g_editor.selectedRange];
+      seedInserts = g_editor.initialWindowCommits;
+      if (seedInserts != 1 || ![g_editor.string isEqualToString:text] || g_editor.hasMarkedText) {
+        return finish(2, @"old_document_setup_unavailable");
+      }
+    } else if (NSNumber* length = step[@"select"]; length && step.count == 1) {
+      // Same fixture operation as legacy LiveEditor: select N UTF-16 units
+      // immediately before the *observed* caret, not a hard-coded location.
+      const NSUInteger caret = g_editor.selectedRange.location;
+      const NSUInteger size = length.unsignedIntegerValue;
+      if (caret == NSNotFound || caret < size || g_editor.hasMarkedText) {
+        return finish(2, @"old_selection_setup_unavailable");
+      }
+      g_editor.selectedRange = NSMakeRange(caret-size, size);
+      if (!NSEqualRanges(g_editor.selectedRange, NSMakeRange(1, 3)) ||
+          ![[g_editor.string substringWithRange:g_editor.selectedRange] isEqualToString:@"たべる"]) {
+        return finish(2, @"old_selection_setup_unavailable");
+      }
+    } else if (NSString* name = step[@"key"]; name) {
+      BOOL ok = NO;
+      if ([name isEqualToString:@"Left"] && step.count == 1) ok = key(kVK_LeftArrow, @"\uf702");
+      else if ([name isEqualToString:@"Kana"] && step.count == 2 && [step[@"repeat"] isEqual:@2]) {
+        ok = key(kVK_JIS_Kana, @" ") && key(kVK_JIS_Kana, @" ");
+      } else if ([name isEqualToString:@"Backspace"] && step.count == 1) ok = key(kVK_Delete, @"\x7f");
+      else if ([name isEqualToString:@"Escape"] && step.count == 1) ok = key(kVK_Escape, @"\x1b");
+      else return finish(2, @"unexpected_old_key");
+      if (!ok) return finish([name isEqualToString:@"Left"] ? 2 : 1, @"old_key_not_delivered");
+    } else if (NSString* text = step[@"type"]; text && step.count == 1) {
+      for (char letter : Str(text)) {
+        const auto it = LetterKeys().find(letter);
+        if (it == LetterKeys().end()) return finish(2, @"old_keyboard_mapping_unavailable");
+        if (!key(it->second, [NSString stringWithFormat:@"%c", letter])) {
+          return finish(1, @"old_reading_key_not_delivered");
+        }
+      }
+    } else if (NSDictionary* checks = step[@"check"]; checks && step.count == 2) {
+      if (!safe()) return finish(1, @"unsafe");
+      const NSRange mark = g_editor.markedRange;
+      const NSUInteger extent = g_editor.string.length;
+      if (mark.location == NSNotFound ? mark.length != 0 :
+          mark.location > extent || mark.length > extent - mark.location) {
+        return finish(1, @"invalid_observed_mark");
+      }
+      const auto label = Str(step[@"label"]);
+      NSMutableDictionary* remaining = [checks mutableCopy];
+      const auto text = Str(g_editor.string);
+      const auto expected = Str(checks[@"text"]);
+      remaining[@"text"] = nil;
+      Expect(text == expected, label + ": text is " + expected, text); // Old text predicate.
+      RunChecks(remaining, label); // Original marked/visible-list predicates.
+      if (!g_result->success) {
+        // A precondition never joined the current Swift path: no request and
+        // no mutation on either Kana, with the original selection intact.
+        // Preserve the failed old mark predicate rather than injecting it.
+        if (g_result->keys == 3 && !seen.edits && !seen.replies && !g_editor.hasMarkedText &&
+            !g_editor.initialWindowMarkWrites && g_editor.initialWindowCommits == seedInserts &&
+            NSEqualRanges(g_editor.selectedRange, NSMakeRange(1, 3)) &&
+            [g_editor.string isEqualToString:@"前たべる後"]) {
+          return finish(2, @"selection_reconversion_entry_not_reached");
+        }
+        return finish(1, @"old_checkpoint_failed");
+      }
+    } else {
+      return finish(2, @"unexpected_old_step");
+    }
+  }
+  // Legacy Escape can restore the existing selection through insertText.
+  // Host insertion count is diagnostic, not part of the old result.
+  const bool matches = g_result->checks == kOldChecks && g_result->keys == 13;
+  return finish(matches ? 0 : 1, matches ? @"old_full_case" : @"wrong_case_cardinality");
+}
+
 int Run(NSDictionary* scenario, NSString* captureDir, std::optional<bool> firstWindow = std::nullopt) {
   const bool initialSetting = firstWindow.has_value();
+  const bool reconversion = [scenario[@"name"] isEqualToString:@"reconversion_edit_live_off"];
   const auto cfg = initialSetting ? @{@"live_conversion":@NO, @"suggest":@NO} : scenario[@"config"];
   if (!initialSetting && (![cfg isKindOfClass:NSDictionary.class] ||
-      ![cfg isEqualToDictionary:@{@"live_conversion":@NO, @"suggest":@NO}] ||
+      ![cfg isEqualToDictionary:reconversion ?
+          @{@"live_conversion":@NO, @"suggest":@NO, @"zenz":@NO} :
+          @{@"live_conversion":@NO, @"suggest":@NO}] ||
       ![scenario[@"steps"] isKindOfClass:NSArray.class] || scenario[@"known_issue"] ||
       scenario[@"user_words"] || scenario[@"script"] || scenario[@"variants"])) return 2;
   mozc::config::Config config;
@@ -604,7 +775,10 @@ int Run(NSDictionary* scenario, NSString* captureDir, std::optional<bool> firstW
     const bool hasLegacyInitialWindow = config.has_show_candidate_window_on_initial_conversion();
     const bool legacyInitialWindow = config.show_candidate_window_on_initial_conversion();
     config.set_show_candidate_window_on_initial_conversion(legacyInitialWindow);
-    mozc::config::ConfigHandler::SetConfig(config);
+    // The old QA passes the raw default; preserve that accessor only here.
+    if (reconversion) config.set_enable_english_input_exceptions(config.enable_english_input_exceptions());
+    const bool applied = mozc::config::ConfigHandler::SetConfig(config);
+    if (reconversion && !applied) return 2;
     const auto effective = mozc::config::ConfigHandler::GetCopiedConfig();
     Log(@{@"phase":@"isolated_config", @"accessor":@"show_candidate_window_on_initial_conversion",
           @"legacy_presence":@(hasLegacyInitialWindow), @"legacy_value":@(legacyInitialWindow),
@@ -612,6 +786,10 @@ int Run(NSDictionary* scenario, NSString* captureDir, std::optional<bool> firstW
           @"normalized_value":@(effective.show_candidate_window_on_initial_conversion())});
     if (!effective.has_show_candidate_window_on_initial_conversion() ||
         effective.show_candidate_window_on_initial_conversion() != legacyInitialWindow) return 2;
+    if (reconversion && (effective.use_live_conversion() || effective.use_zenz_live_correction() ||
+        effective.use_history_suggest() || effective.use_dictionary_suggest() ||
+        effective.use_realtime_conversion() ||
+        effective.enable_english_input_exceptions() != config.enable_english_input_exceptions())) return 2;
   }
   auto engine = mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>());
   if (!engine.ok()) return 2;
@@ -619,7 +797,7 @@ int Run(NSDictionary* scenario, NSString* captureDir, std::optional<bool> firstW
   [NSApplication sharedApplication];
   [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
   Result result;
-  result.initialWindowMetadataOnly = initialSetting;
+  result.metadataOnly = initialSetting || reconversion;
   g_result = &result;
   Observation seen;
   g_editor = [[TQStoryEditor alloc] initWithFrame:NSMakeRect(0, 0, 660, 260)];
@@ -638,6 +816,9 @@ int Run(NSDictionary* scenario, NSString* captureDir, std::optional<bool> firstW
       @"source_on":@"InitialConversionCanOpenCandidateWindowWithoutMovingCandidate",
       @"source_off":@"InitialConversionOptionCanBeDisabled", @"requested":@(*firstWindow),
       @"scope":@"isolated_product_common_input", @"old_mock_used":@NO, @"live":@NO});
+  else if (reconversion) Log(@{@"fixture":@"reconversion_edit_live_off", @"controller":@"TQSwiftInputController",
+      @"fixture_sha":String(kUnchangedFixtureSHA), @"case_sha":String(kReconversionCaseSHA),
+      @"live":@NO, @"zenz":@NO, @"suggest":@NO, @"os_posting":@NO});
   else Log(@{@"fixture":@"space_with_live_conversion_off", @"controller":@"TQSwiftInputController",
         @"focus_source":@"published candidate packet", @"list_source":@"detached visible view tree",
         @"connection":@"isolated SessionHandler", @"os_posting":@NO,
@@ -651,6 +832,7 @@ int Run(NSDictionary* scenario, NSString* captureDir, std::optional<bool> firstW
   [entry activateServer:g_editor];
   if (!seen.session) return 2;
   if (initialSetting) return InitialWindowSettingTrial(entry, *testSettings, seen, captureDir, *firstWindow);
+  if (reconversion) return RunReconversionEdit(scenario, entry, seen, captureDir);
 
   for (NSDictionary* step in scenario[@"steps"]) {
     if (step[@"type"] && step.count == 1) {
@@ -700,17 +882,20 @@ int main(int argc, char** argv) {
     const std::string_view name = argv[2];
     const bool firstWindowOn = name == "initial-window.live_off.on";
     const bool firstWindowOff = name == "initial-window.live_off.off";
-    if (!firstWindowOn && !firstWindowOff && name != "space_with_live_conversion_off") return 2;
+    const bool reconversion = name == "reconversion_edit_live_off";
+    if (!firstWindowOn && !firstWindowOff && !reconversion && name != "space_with_live_conversion_off") return 2;
     const char* profile = getenv("TITIQ_TRIAL_PROFILE");
     if (!profile || !std::filesystem::is_directory(profile) || !std::filesystem::is_empty(profile)) return 2;
     mozc::SystemUtil::SetUserProfileDirectory(profile);
     NSString* out = [NSString stringWithUTF8String:argv[1]];
     if (!out || !std::filesystem::is_directory(argv[1]) || !std::filesystem::is_empty(argv[1])) return 2;
     if (firstWindowOn || firstWindowOff) return Run(nil, out, firstWindowOn);
-    NSData* raw = [NSData dataWithBytes:kUnchangedScenario length:sizeof(kUnchangedScenario)-1];
+    NSData* raw = reconversion ? [NSData dataWithBytes:kReconversionCase length:sizeof(kReconversionCase)-1] :
+        [NSData dataWithBytes:kUnchangedScenario length:sizeof(kUnchangedScenario)-1];
     NSDictionary* scenario = [NSJSONSerialization JSONObjectWithData:raw options:0 error:nullptr];
     if (![scenario isKindOfClass:NSDictionary.class] ||
-        ![scenario[@"name"] isEqualToString:@"space_with_live_conversion_off"]) return 2;
+        ![scenario[@"name"] isEqualToString:(reconversion ? @"reconversion_edit_live_off" :
+                                                            @"space_with_live_conversion_off")]) return 2;
     return Run(scenario,out);
   }
 }

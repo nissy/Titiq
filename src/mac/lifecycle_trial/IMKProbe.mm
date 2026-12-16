@@ -644,6 +644,143 @@ BOOL Key(IMKInputController* entry, TQProbeText* client, unsigned short code, NS
       charactersIgnoringModifiers:chars isARepeat:NO keyCode:code] client:client];
 }
 
+// Facts only from the real engine response. In particular, no protobuf,
+// candidate strings, Session IDs or text values enter the receipt.
+NSDictionary* PassivePacketFacts(const Output& out) {
+  int unknownNodes = 0;
+  const auto unknown = [&](const auto& node) {
+    unknownNodes += !node.unknown_fields().empty();
+  };
+  const auto& window = out.candidate_window();
+  const auto& preedit = out.preedit();
+  const auto& all = out.all_candidate_words();
+  unknown(out);
+  unknown(window);
+  unknown(preedit);
+  unknown(out.status());
+  if (window.has_footer()) unknown(window.footer());
+  bool preeditValid = out.has_preedit() && preedit.has_cursor() && preedit.segment_size() > 0;
+  uint64_t scalarCount = 0;
+  for (const auto& segment : preedit.segment()) {
+    unknown(segment);
+    NSString* text = String(segment.value());
+    preeditValid = preeditValid && text.length && segment.has_value_length() &&
+        [text lengthOfBytesUsingEncoding:NSUTF32LittleEndianStringEncoding] ==
+            uint64_t{segment.value_length()} * 4;
+    scalarCount += segment.value_length();
+  }
+  preeditValid = preeditValid && preedit.cursor() <= scalarCount;
+  std::vector<int32_t> ids;
+  bool rowsValid = window.candidate_size() > 0;
+  int sharedRows = 0, annotated = 0, actionable = 0;
+  int index = 0;
+  for (const auto& row : window.candidate()) {
+    unknown(row);
+    const auto& annotation = row.annotation();
+    unknown(annotation);
+    annotated += row.has_annotation();
+    actionable += row.pinned() || row.pin_eligible() || annotation.has_shortcut() ||
+        annotation.deletable() || annotation.suppressible();
+    rowsValid = rowsValid && row.has_id() && row.has_index() &&
+        row.index() == static_cast<uint32_t>(index++) && String(row.value()).length &&
+        std::find(ids.begin(), ids.end(), row.id()) == ids.end();
+    ids.push_back(row.id());
+    sharedRows += std::any_of(all.candidates().begin(), all.candidates().end(),
+        [&](const auto& word) {
+          return row.has_id() && word.has_id() && word.id() == row.id() &&
+                 word.has_value() && word.value() == row.value();
+        });
+  }
+  const auto list = [&](const mozc::commands::CandidateList& value, bool present) {
+    unknown(value);
+    for (const auto& word : value.candidates()) {
+      unknown(word);
+      unknown(word.annotation());
+    }
+    return @{@"present":@(present), @"rows":@(value.candidates_size()),
+              @"has_category":@(value.has_category()), @"category":@(value.category()),
+              @"focused":@(value.has_focused_index())};
+  };
+  const auto allFacts = list(all, out.has_all_candidate_words());
+  const auto incognitoFacts = list(out.incognito_candidate_words(), out.has_incognito_candidate_words());
+  const auto debugFacts = list(out.removed_candidate_words_for_debug(),
+                              out.has_removed_candidate_words_for_debug());
+  return @{@"consumed_known":@(out.has_consumed()), @"consumed":@(out.consumed()),
+           @"preedit_segments":@(preedit.segment_size()), @"preedit_valid":@(preeditValid),
+           @"preedit_highlighted":@(preedit.has_highlighted_position()),
+           @"live":@(out.live_conversion()), @"live_pending":@(out.live_conversion_pending()),
+           @"pre_live_reading":@(out.pre_live_conversion_reading()),
+           @"correction_pending":@(out.zenz_live_correction_pending()),
+           @"correction_context":@(out.zenz_preceding_text_request_length() != 0),
+           @"result":@(out.has_result()), @"deletion":@(out.has_deletion_range()),
+           @"callback":@(out.has_callback()), @"url":@(out.has_url()), @"tool":@(out.has_launch_tool_mode()),
+           @"config":@(out.has_config() || out.has_config_update_result()),
+           @"returned_key":@(out.has_key()), @"reload":@(out.has_engine_reload_response()),
+           @"lookup":@(out.has_dictionary_cost_lookup_result()),
+           @"replay":@(out.replay_key_after_commit() || out.has_command_sequence_resume_generation()),
+           @"private":@(out.private_input()),
+           @"window":@{@"present":@(out.has_candidate_window()),
+                       @"has_category":@(window.has_category()), @"category":@(window.category()),
+                       @"focused":@(window.has_focused_index()), @"size_present":@(window.has_size()),
+                       @"size":@(window.size()), @"position_present":@(window.has_position()),
+                       @"position_within_preedit":@(window.position() <= scalarCount),
+                       @"display_type_present":@(window.has_display_type()), @"display_type":@(window.display_type()),
+                       @"subwindow":@(window.has_sub_candidate_window()), @"usages":@(window.has_usages()),
+                       @"footer":@(window.has_footer()), @"pin_reading":@(window.has_pin_reading()),
+                       @"renderer_token":@(window.has_mac_input_session_id()),
+                       @"rows":@(window.candidate_size()), @"rows_shape_valid":@(rowsValid),
+                       @"annotated_rows":@(annotated), @"actionable_row_flags":@(actionable),
+                       @"rows_matching_all_words":@(sharedRows)},
+           @"all_words":allFacts, @"incognito_words":incognitoFacts, @"removed_debug_words":debugFacts,
+           // Lite stores opaque unknown wire bytes. Count touched message
+           // nodes instead of making up a number of fields from their bytes.
+           @"unknown_payload_nodes":@(unknownNodes)};
+}
+
+bool PassiveProbeIsNonactive() {
+  NSApplication* app = NSApp;
+  return app && app.activationPolicy == NSApplicationActivationPolicyProhibited && !app.active;
+}
+
+void ObservePassivePrefix(OneEvaluation& transport) {
+  constexpr unsigned short codes[] = {kVK_ANSI_A, kVK_ANSI_R, kVK_ANSI_I,
+                                       kVK_ANSI_G, kVK_ANSI_A};
+  NSString* prefix = @"ariga";
+  TQProbeText* field = [TQProbeText new];
+  [field seedAroundCaret];
+  TQSDKInputProbe* entry = Entry(transport, field);  // No candidate view or sink.
+  const auto session = transport.last_opened;
+  const auto first = transport.requests.size();
+  Check(session != 0, "real isolated Session opened");
+  for (NSUInteger i = 0; i < prefix.length; ++i) {
+    const bool nonactiveBefore = PassiveProbeIsNonactive();
+    Check(nonactiveBefore, "shape diagnostic requires an inactive application before each key");
+    Output out;
+    transport.observedKeyOutput = &out;
+    const bool handled = Key(entry, field, codes[i], [prefix substringWithRange:NSMakeRange(i, 1)]);
+    const bool nonactiveAfter = PassiveProbeIsNonactive();
+    transport.observedKeyOutput = nullptr;
+    const bool same = transport.requests.size() == first + i + 1 &&
+        transport.requests.back().key && transport.requests.back().session == session &&
+        transport.requests.back().code == [prefix characterAtIndex:i] &&
+        out.has_id() && out.id() == session;
+    const bool passive = out.has_candidate_window() && out.candidate_window().has_category() &&
+        out.candidate_window().category() == mozc::commands::SUGGESTION &&
+        !out.candidate_window().has_focused_index() && out.candidate_window().candidate_size() > 0;
+    Log(@{@"phase":@"passive_packet_shape", @"ordinal":@(i + 1), @"same_session_and_one_send":@(same),
+          @"sdk_handled":@(handled), @"marks":@(field.markAttempts), @"inserts":@(field.insertAttempts),
+          @"draws":@(entry.draws), @"nonactive_before":@(nonactiveBefore),
+          @"nonactive_after":@(nonactiveAfter), @"output":PassivePacketFacts(out)});
+    Check(nonactiveAfter, "shape diagnostic requires an inactive application after each key");
+    Check(handled && same && out.has_consumed() && out.consumed() &&
+          !out.has_result() && field.markAttempts == i + 1 && !field.insertAttempts &&
+          !entry.draws && !field.trialProtected, "shape diagnostic: only ordinary isolated marks");
+    Check(i + 1 == prefix.length ? passive : !out.has_candidate_window(),
+          "expected first passive response on key five; no extended input");
+  }
+  [entry deactivateServer:field];
+}
+
 void Commit(OneEvaluation& transport, bool silent) {
   TQProbeText* text = [TQProbeText new];
   TQSDKInputProbe* entry = Entry(transport, text);
@@ -1462,25 +1599,37 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--candidate-down-appkit-flags") {
       return CandidateDownAppKitFlags();
     }
+    const std::string_view mode = argc == 2 ? argv[1] : "";
+    const bool passiveShape = mode == "--candidate-passive-shape-five";
     const char* profile = std::getenv("TITIQ_TRIAL_PROFILE");
     Check(profile && std::string(profile).starts_with("/private/tmp/titiq-swift-entry-trial."),
           "requires a disposable profile");
-    NSArray* contents = [[NSFileManager defaultManager]
-        contentsOfDirectoryAtPath:[NSString stringWithUTF8String:profile] error:nullptr];
-    Check(contents && contents.count == 0, "the disposable profile is empty");
+    if (passiveShape) {
+      // Inspect the owned, private O_NOFOLLOW directory before enumerating
+      // through that descriptor; do not repeat collection by path in this mode.
+      Check(mozc::mac_trial::InspectUnixProfileRoot(profile).Usable(),
+            "shape diagnostic requires an owned empty private profile");
+      const auto observation = ProbeOwnApplicationPolicy();
+      Check(observation.Confirmed() && PassiveProbeIsNonactive(),
+            "shape diagnostic stays nonactive");
+    } else {
+      NSArray* contents = [[NSFileManager defaultManager]
+          contentsOfDirectoryAtPath:[NSString stringWithUTF8String:profile] error:nullptr];
+      Check(contents && contents.count == 0, "the disposable profile is empty");
+    }
     mozc::SystemUtil::SetUserProfileDirectory(profile);
     absl::SetFlag(&FLAGS_create_session_min_interval, 0);
     auto config = mozc::config::ConfigHandler::GetCopiedConfig();
     config.set_session_keymap(mozc::config::Config::MACOS);
-    const std::string_view mode = argc == 2 ? argv[1] : "";
     const bool selectConversion = mode == "--candidate-select-conversion";
     const bool sessionSource = mode == "--candidate-session-source";
+    const bool passiveSource = sessionSource || passiveShape;
     const bool admittedPeer = mode == "--admitted-peer";
     const bool singleWire = mode == "--prepared-one-send" || admittedPeer;
-    config.set_incognito_mode(!sessionSource);
+    config.set_incognito_mode(!passiveSource);
     config.set_use_dictionary_suggest(!singleWire);
-    config.set_use_history_suggest(sessionSource);
-    if (sessionSource) {
+    config.set_use_history_suggest(passiveSource);
+    if (passiveSource) {
       config.set_use_realtime_conversion(false);
       config.set_show_candidate_window_on_initial_conversion(true);
     }
@@ -1496,7 +1645,7 @@ int main(int argc, char** argv) {
     mozc::config::ConfigHandler::SetConfig(config);
     auto engine = mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>());
     Check(engine.ok(), "OSS engine");
-    [NSApplication sharedApplication];
+    if (!passiveShape) [NSApplication sharedApplication];
     if (singleWire) {
       SingleWire wire(std::move(engine).value());
       if (admittedPeer) CheckAdmittedPeer(wire);
@@ -1504,6 +1653,21 @@ int main(int argc, char** argv) {
       return 0;
     }
     OneEvaluation transport(std::move(engine).value());
+    if (passiveShape) {
+      const auto actual = mozc::config::ConfigHandler::GetCopiedConfig();
+      const bool macKeymap = actual.session_keymap() == mozc::config::Config::MACOS;
+      const bool initialWindow = actual.show_candidate_window_on_initial_conversion();
+      const bool matching = macKeymap && initialWindow && !actual.incognito_mode() &&
+          actual.use_dictionary_suggest() && actual.use_history_suggest() &&
+          !actual.use_realtime_conversion() && !actual.use_live_conversion() &&
+          !actual.use_zenz_live_correction();
+      Log(@{@"phase":@"passive_packet_fixture", @"keys_max":@5, @"effective_config_matches":@(matching),
+            @"effective_mac_keymap":@(macKeymap), @"effective_initial_window":@(initialWindow),
+            @"used_prepared":@NO, @"registered_ime":@NO});
+      Check(matching, "shape diagnostic uses the known passive Session setup");
+      ObservePassivePrefix(transport);
+      return 0;
+    }
     if (selectConversion) {
       CandidateSelectConversion(transport, false);
       CandidateSelectConversion(transport, true);
