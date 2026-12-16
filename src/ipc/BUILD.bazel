@@ -299,6 +299,7 @@ mozc_cc_library(
     name = "ipc_hdr",
     textual_hdrs = ["ipc.h"],
     deps = [
+        ":protocol_version",
         "//base:thread",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/synchronization",

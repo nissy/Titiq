@@ -115,15 +115,22 @@ def link_inputs(output, name, payload, arch, required):
         demand(path.resolve(strict=True) == path and path.is_file() and
                0 < path.stat().st_size <= maximum, "missing actual bounded link input")
     demand(binary.read_bytes() == payload, "ZIP executable is not the observed linker output")
+    execroot = next((p.parent for p in output.parents if p.name == "bazel-out"), None)
+    demand(execroot is not None and execroot.parent.name == "execroot",
+           "link inputs are not in a native Bazel execroot")
+
+    def references_exactly(arguments, expected):
+        exact_paths = {os.fsencode(expected), os.fsencode(expected.relative_to(execroot))}
+        return bool(arguments) and all(argument in exact_paths for argument in arguments)
+
     args = params.read_bytes()
     files = objlist.read_bytes()
-    outputs = {line.split(b"=", 1)[1].rsplit(b"/", 1)[-1] for line in args.splitlines()
-               if line.startswith(b"LINKED_BINARY=")}
     lines = args.splitlines()
-    filelists = [lines[index + 1].rsplit(b"/", 1)[-1] for index, line in enumerate(lines[:-1])
-                 if line == b"-filelist"]
-    demand(outputs == {binary.name.encode()} and filelists == [objlist.name.encode()],
-           "link role or object list mismatch")
+    linked = [line.split(b"=", 1)[1] for line in lines if line.startswith(b"LINKED_BINARY=")]
+    outputs = [lines[i + 1] for i, line in enumerate(lines[:-1]) if line == b"-o"]
+    filelists = [lines[i + 1] for i, line in enumerate(lines[:-1]) if line == b"-filelist"]
+    demand(references_exactly(linked, binary) and references_exactly(outputs, binary) and
+           len(filelists) == 1 and references_exactly(filelists, objlist), "link output or filelist path mismatch")
     names = {match.decode("ascii") for match in
              re.findall(rb"(?<![0-9A-Za-z_])lib[0-9A-Za-z_]+\.(?:a|lo)\b", args + b"\n" + files)}
     if name == "bundle":
