@@ -102,8 +102,8 @@ extension HostAdapter {
 
 extension Core {
     func undo(_ frame: InputContext) -> Step {
-        guard case .idle = phase, frame.protection == .normal, let target = phase.undoTarget,
-              frame.selection == target.caret else { return finish(frame) }
+        guard case .idle = phase, facts.protection == .normal, let target = phase.undoTarget,
+              facts.selection == target.caret else { return finish(frame) }
         return check(.commit(range: target.span, text: target.text, selection: target.caret),
                      .beforeUndo, frame)
     }
@@ -112,7 +112,7 @@ extension Core {
         guard let target = phase.undoTarget, target.matches(reply) else {
             return finish(frame)
         }
-        frame.reply = reply
+        facts.reply = reply
         return check(.commit(range: target.span, text: target.text, selection: target.caret),
                      .afterPreview, frame)
     }
@@ -124,7 +124,7 @@ extension Core {
                 clearEdit()
             } else if var mark = phase.mark {
                 mark.anchored = true
-                mark.declinedSpelling = nil
+                mark.releaseOriginal()
                 recover(mark)
             }
             if case .reset = next { return discardSession(frame) }
@@ -139,14 +139,14 @@ extension Core {
         case .confirmed: result = .init(accepted: true)
         default: result = .init()
         }
-        mark.previousCaret = result.inferredCaret
+        mark.undo = .preview(original, inferred: result.inferredCaret)
         mark.anchored = result.inferredCaret != nil
         if result.accepted {
             recover(mark)
-            frame.retryTap = false
+            facts.retryTap = false
             return send(.undo(original.id), frame, approving: original)
         }
-        if result.inferredCaret == nil { mark.declinedSpelling = nil }
+        if result.inferredCaret == nil { mark.releaseOriginal() }
         guard let replacement = result.onFailure else {
             recover(mark)
             return finish(frame)
@@ -159,7 +159,7 @@ extension Core {
         guard let mark = phase.mark, let span = mark.range else { return finish(frame) }
         let anchor = WriteAnchor(original: span, documentLength: nil, commitCursorOffset: 0,
                                  priorText: mark.text, priorSelection: mark.previousCaret)
-        var plan = WritePlan(token: frame.token, ordinal: WriteOrdinal(number()), protection: frame.protection,
+        var plan = WritePlan(token: frame.token, ordinal: WriteOrdinal(number()), protection: facts.protection,
                              target: .selection(span), action: .commit(replacement ?? original.text), anchor: anchor)
         plan.undoRollback = (original, mark.selection)
         return propose(plan, frame, then: disconnected ? .reset : .finish)

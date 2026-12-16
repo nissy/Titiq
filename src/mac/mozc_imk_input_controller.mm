@@ -52,6 +52,7 @@
 
 #import "mac/KeyCodeMap.h"
 #import "mac/renderer_receiver.h"
+#import "mac/split_mark.h"
 #import "mac/word_register_initial-Swift.h"
 #include "mac/zenz_context_acquisition.h"
 
@@ -431,6 +432,7 @@ struct PostCommitTarget {
 
 struct SplitInsertion {
   uint64_t edit;
+  bool replacedExactMark;
   std::optional<PostCommitTarget> target;
 };
 
@@ -1378,7 +1380,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 - (BOOL)switchMode:(CompositionMode)new_mode client:(id)sender {
   if (![self canDispatchEditingRequest:sender]) return NO;
   if (unwrittenPreedit_ && checkingMark_ == editRevision_) return NO;
-  if (unwrittenPreedit_ && ![self writeUnwrittenPreedit:sender candidates:nullptr]) {
+  if (unwrittenPreedit_ && ![self writeUnwrittenPreedit:sender candidates:nullptr replacedExactMark:NO]) {
     if (!unwrittenPreedit_ || ![self canDispatchEditingRequest:sender]) return NO;
     const ActiveEdit edit = [self activeEdit];
     [self discardUnwrittenPreedit];
@@ -1525,6 +1527,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   const auto *result = output && output->result().has_undo_id() ? &output->result() : nullptr;
   NSRange insertion = NSMakeRange(NSNotFound, 0);
   bool verifyCommit = false;
+  bool exactMark = false;
   if ((result || split) && text.length != 0 && [self canCheckDocumentInClient:sender]) {
     const bool marked = replacement.location == NSNotFound && composedString_.length;
     const auto range = replacement.location != NSNotFound
@@ -1535,6 +1538,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     }
     insertion = range.value_or(kImplicitReplacement);
     const NSUInteger start = compositionStart_.value_or(NSNotFound);
+    exactMark = marked && TitiqExactSplitMark(insertion, NSMakeRange(start, composedString_.length));
     if (replacement.location == NSNotFound && [self isSecureEventInputEnabledForContext]) {
       // Protection may already be off again when insertText returns.
       insertion = kImplicitReplacement;
@@ -1597,7 +1601,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   } @finally {
     insertingEdit_ = previous;
   }
-  if (split) *split = SplitInsertion{edit, std::move(followup)};
+  if (split) *split = SplitInsertion{edit, exactMark, std::move(followup)};
   if (!current()) {
     if (presentation == candidateRevision_) [self clearCandidates];
     return NO;
@@ -2118,18 +2122,23 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 
 // Text insertion and marked-text updates can both call back into the IME.
 // Only the edit that survives both operations may finish the response.
-- (BOOL)writeUnwrittenPreedit:(id)sender candidates:(const Output *)output {
+- (BOOL)writeUnwrittenPreedit:(id)sender
+                   candidates:(const Output *)output
+            replacedExactMark:(BOOL)replacedExactMark {
   if (!unwrittenPreedit_ || !unwrittenPreedit_->target ||
       checkingMark_ == editRevision_) return NO;
   const auto previous = std::exchange(splittingEdit_, editRevision_);
   @try {
-    return [self verifyAndWriteUnwrittenPreedit:sender candidates:output];
+    return [self verifyAndWriteUnwrittenPreedit:sender candidates:output
+                                   replacedExactMark:replacedExactMark];
   } @finally {
     splittingEdit_ = previous;
   }
 }
 
-- (BOOL)verifyAndWriteUnwrittenPreedit:(id)sender candidates:(const Output *)output {
+- (BOOL)verifyAndWriteUnwrittenPreedit:(id)sender
+                            candidates:(const Output *)output
+                     replacedExactMark:(BOOL)replacedExactMark {
   const ActiveEdit before = [self activeEdit];
   const auto target = *unwrittenPreedit_->target;
   const auto readable = [&] {
@@ -2141,8 +2150,12 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   const auto expected = [&] {
     if (target.documentLength &&
         (QueryClientLength(sender) != target.documentLength || !readable())) return false;
-    const auto mark = QueryClientRange(sender, true);
-    return readable() && mark && mark->length == 0;
+    @try {
+      const NSRange mark = [sender markedRange];
+      return readable() && TitiqSplitMarkEnded(mark, replacedExactMark);
+    } @catch (NSException *) {
+      return false;
+    }
   };
   const auto previous = std::exchange(checkingMark_, editRevision_);
   // The final range/length queries can themselves move the caret. End on
@@ -2244,7 +2257,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
       unwrittenPreedit_ = UnwrittenPreedit{std::move(insertion->target), std::move(remaining),
                                           output.replay_key_after_commit() ? keys : @""};
       if (current && revision == candidateRevision_ &&
-          [self writeUnwrittenPreedit:sender candidates:&output]) return YES;
+          [self writeUnwrittenPreedit:sender candidates:&output
+                       replacedExactMark:insertion->replacedExactMark]) return YES;
       if (unwrittenPreedit_) [self resetWritingDirection];
       return NO;
     }
@@ -3060,7 +3074,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     if (checkingMark_ == editRevision_) return YES;
     const ActiveEdit before = [self activeEdit];
     protectedKey = before.secure;
-    if ((!modeKey && !mapped) || ![self writeUnwrittenPreedit:sender candidates:nullptr]) {
+    if ((!modeKey && !mapped) || ![self writeUnwrittenPreedit:sender candidates:nullptr replacedExactMark:NO]) {
       if (![self continuesActiveEdit:before client:sender]) return YES;
       const bool cancel = mapped && keyEvent.special_key() == KeyEvent::ESCAPE;
       const auto key = keyEvent.special_key();

@@ -33,7 +33,7 @@ enum CandidateDisplay {
 
 extension Core {
     func switchMode(_ target: InputMode, _ frame: InputContext) -> Step {
-        frame.modeTarget = target
+        facts.modeTarget = target
         guard mode != target else {
             return advance(frame, .afterMode)
         }
@@ -43,7 +43,7 @@ extension Core {
     }
 
     func showMode(_ frame: InputContext, then next: FollowUp = .afterMode) -> Step {
-        frame.previousMode = mode
+        facts.previousMode = mode
         let display = Presentation.mode(capabilities.contains(.displayModeSwitch) ? mode : nil)
         return awaitHost(.presenting, frame, then: next, .present(frame.token, display))
     }
@@ -56,12 +56,12 @@ extension Core {
 
     func present(_ frame: InputContext) -> Step {
         guard active else { return finish(frame) }
-        if frame.key == .eisu && frame.doubleTap && frame.modeTarget == nil {
+        if frame.key == .eisu && facts.doubleTap && facts.modeTarget == nil {
             return switchMode(phase.mark == nil ? .direct : .halfASCII, frame)
         }
         if mode == .halfASCII && phase.mark == nil { return switchMode(.direct, frame) }
         let display: Presentation
-        if let reply = frame.reply, phase.mark != nil || reply.candidates != nil {
+        if let reply = facts.reply, phase.mark != nil || reply.candidates != nil {
             display = showCandidates(reply)
         } else {
             display = withdrawCandidates()
@@ -75,8 +75,8 @@ extension Core {
     }
 
     func afterPresentation(_ frame: InputContext) -> Step {
-        if frame.modeTarget != nil { return showMode(frame) }
-        if mode != frame.previousMode { return showMode(frame, then: .launchTool) }
+        if facts.modeTarget != nil { return showMode(frame) }
+        if mode != facts.previousMode { return showMode(frame, then: .launchTool) }
         return launchTool(frame)
     }
 
@@ -86,25 +86,25 @@ extension Core {
 
     func registerWord(_ frame: InputContext) -> Step {
         let tool: Int32 = 3  // Output.WORD_REGISTER_DIALOG
-        guard frame.protection == .normal else {
+        guard facts.protection == .normal else {
             return external(.launch(tool, selection: nil), frame, then: .callback)
         }
-        frame.registration = tool
+        facts.registration = tool
         return awaitHost(.selection, frame, .readSelection(frame.token, .normal))
     }
 
     func launchTool(_ frame: InputContext) -> Step {
-        guard let tool = frame.reply?.launchToolMode else { return schedule(frame) }
+        guard let tool = facts.reply?.launchToolMode else { return schedule(frame) }
         if tool == 3 { return registerWord(frame) }
         return external(.launch(tool, selection: nil), frame, then: .callback)
     }
 
     func schedule(_ frame: InputContext) -> Step {
-        if frame.reply == nil, let pending = currentReservation {
+        if facts.reply == nil, let pending = currentReservation {
             guard case .activate = frame.trigger else { return finish(frame) }
             return reserve(pending.callback, due: pending.due, frame)
         }
-        guard let callback = frame.reply?.callback, callback.commandType != nil, active else {
+        guard let callback = facts.reply?.callback, callback.commandType != nil, active else {
             if let id = reservation?.id {
                 reservation = nil
                 return awaitHost(.scheduling(id), frame, .schedule(frame.token, .cancel(id)))
@@ -127,7 +127,7 @@ extension Core {
     }
 
     func dispatch(_ callback: Reply.Callback, _ frame: InputContext) -> Step {
-        frame.reply = nil
+        facts.reply = nil
         if callback.isCorrection {
             guard phase.mark != nil else { return finish(frame) }
             return send(.correct(callback), frame)
@@ -135,7 +135,7 @@ extension Core {
         switch callback.commandType {
         case 8:  // CONVERT_REVERSE
             guard case .idle = phase else { return finish(frame) }
-            frame.reconversionCallback = callback
+            facts.reconversionCallback = callback
             return reedit(frame)
         case 9:  // UNDO
             return undo(frame)

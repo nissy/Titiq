@@ -7,11 +7,12 @@ import Testing
 // Script only the external Client's replies. Neither these replies nor the
 // IME-side insertions below are observations of Session or learning.
 func scriptedReply(_ mark: String? = nil, commit: String? = nil,
-                   mode: InputMode = .hiragana, comeback: InputMode? = nil, consumed: Bool? = true,
+                   mode: InputMode? = .hiragana, comeback: InputMode? = nil, consumed: Bool? = true,
                    sent: Bool = true, error: Reply.Error? = .success,
                    candidates: CandidatePage? = nil, callback: Reply.Callback? = nil,
                    undoID: UInt64? = nil, deletion: Reply.Deletion? = nil,
-                   cursorOffset: Int32? = nil, preeditCursor: UInt32? = nil, live: Bool? = nil) -> Reply {
+                   cursorOffset: Int32? = nil, preeditCursor: UInt32? = nil, live: Bool? = nil,
+                   precedingLength: UInt32? = nil) -> Reply {
     let result = commit.map {
         Reply.Commit(type: 1, text: $0, key: nil, cursorOffset: cursorOffset, undoID: undoID)
     }
@@ -24,12 +25,13 @@ func scriptedReply(_ mark: String? = nil, commit: String? = nil,
                              segments: [segment])
     }
     return Reply(sent: sent, sessionID: 1, error: error, consumed: consumed, privateInput: nil,
-                 mode: mode, status: .init(activated: mode != .direct, mode: mode,
-                                           comebackMode: comeback, undoAvailable: nil),
+                 mode: mode, status: mode.map {
+                     .init(activated: $0 != .direct, mode: $0, comebackMode: comeback, undoAvailable: nil)
+                 },
                  result: result, preedit: preedit, deletion: deletion, candidates: candidates,
                  callback: callback, live: .init(conversion: live, pending: nil, reading: nil,
                                                  correctionPending: callback != nil,
-                                                 precedingTextRequestLength: nil),
+                                                 precedingTextRequestLength: precedingLength),
                  replayKeyAfterCommit: nil)
 }
 
@@ -63,13 +65,15 @@ final class CoreRig {
     var owner = Owner(controller: ControllerID(1), field: FieldID(1), activation: ActivationID(1))
     var now: UInt64 = 0
     var log: [Action] = []
-    var requests: [Request] = []
+    var requests: [Request] { session.requests }
     var writes: [WritePlan] = []
     var page: (Token, ListID, CandidatePage)?
     var reservation: (Token, ReservationID, UInt64)?
     typealias Hook = (CoreRig) throws -> Void
+    var preparedSettings: InputSettings?
     var duringPrepare: Hook?
     var duringSelectionRead: Hook?
+    var beforeTypingCheck: Hook?
     var duringSend: Hook?
     var beforeWrite: Hook?
     var duringWrite: Hook?
@@ -93,16 +97,18 @@ final class CoreRig {
          live: Bool = false, probe: Bool = false) throws {
         self.document = document
         fields = [document]
-        session = FakeSession(live: live)
-        core = Core(settings: InputSettings(mode: mode, liveConversion: live,
-                                           correctionContext: probe, yenAsBackslash: false))
+        session = FakeSession(live: live, mode: mode)
+        let settings = InputSettings(mode: mode, liveConversion: live,
+                                     correctionContext: probe, yenAsBackslash: false)
+        preparedSettings = settings
+        core = Core(settings: settings)
         try notify(.activate(owner))
         clearLog()
     }
 
     func clearLog() {
         log.removeAll()
-        requests.removeAll()
+        session.clearLog()
         writes.removeAll()
         outcomes.removeAll()
     }
@@ -138,7 +144,7 @@ final class CoreRig {
     }
 
     @discardableResult
-    func press(_ input: FakeSession.Input) throws -> Disposition {
+    func press(_ input: FakeSession.Input, character: String = "a") throws -> Disposition {
         let key: KeyKind
         switch input {
         case .text: key = .character
@@ -148,7 +154,7 @@ final class CoreRig {
         case .modifier: key = .other
         case .kana: key = .kana
         }
-        return try dispatch(key, character: "a", input: input)
+        return try dispatch(key, character: character, input: input)
     }
 
     private func dispatch(_ key: KeyKind, character: String, reply: Reply? = nil,
@@ -235,7 +241,9 @@ final class CoreRig {
             let hook = duringPrepare
             duringPrepare = nil
             try hook?(self)
-            return .prepared(token, succeeded: core.isCurrent(token), capabilities: caps)
+            guard core.isCurrent(token), let preparedSettings else { return .prepared(token, succeeded: false) }
+            session.live = preparedSettings.liveConversion
+            return .prepared(token, succeeded: true, capabilities: caps, settings: preparedSettings)
         case .send(let request):
             let sender = document
             func sameTarget() -> Bool {
@@ -244,9 +252,13 @@ final class CoreRig {
                     self.document === sender && !sender.secure && self.core.isCurrent(request.token)
                 }
             }
+            if request.typingTarget != nil {
+                let hook = beforeTypingCheck
+                beforeTypingCheck = nil
+                try hook?(self)
+            }
             guard sameTarget() else { return .cancelledBeforeCall(request.token, request.id) }
             guard core.beginRequest(request) else { throw Failure.invalidRequest }
-            requests.append(request)
             let response = try send(request.kind, pending: &reply, input: input)
             session.apply(response, to: request)
             let hook = duringSend
@@ -365,7 +377,7 @@ final class CoreRig {
             return scriptedReply(consumed: false, sent: probeSucceeds)
         case .resetContext:
             log.append(.reset)
-            return scriptedReply(mode: core.mode, consumed: false, sent: resetSucceeds)
+            return session.resetReply(succeeds: resetSucceeds)
         case .turnOff:
             log.append(.mode(.direct))
             defer { nextModeReply = nil }
@@ -536,26 +548,6 @@ struct CoreTests {
         #expect(doc.text == "前nihon後")
     }
 
-    @Test func oldResponseCannotWriteAfterChangingFields() throws {
-        let first = FakeDocument()
-        let second = FakeDocument("別欄")
-        let rig = try CoreRig(first)
-        let old = rig.owner
-        rig.duringSend = { driver in
-            driver.document = second
-            driver.owner = Owner(controller: old.controller, field: FieldID(2), activation: ActivationID(2))
-            try driver.notify(.activate(driver.owner))
-        }
-        let answer = try rig.key(.character, scriptedReply("あ"))
-        #expect(answer == .consumed)
-        #expect(rig.writes.isEmpty)
-        #expect(first.text == "前後")
-        #expect(second.text == "別欄")
-        try rig.key(.character, scriptedReply("い"))
-        #expect(second.text == "別い欄")
-        #expect(first.text == "前後")
-    }
-
     // SplitCommitBlocksReentrantServerRequestsDuringFirstWrite
     @Test func nestedKeyDuringSplitHasItsOwnSingleAnswer() throws {
         let rig = try CoreRig()
@@ -572,33 +564,6 @@ struct CoreTests {
                             .finish(.passThrough), .delegate, .finish(.consumed)])
         #expect(rig.document.text == "前日本i後")
         #expect(rig.document.mark == nil)
-    }
-
-    @Test func unrelatedOrRepeatedCompletionsCannotAdvanceAnOperation() throws {
-        let rig = try CoreRig()
-        rig.duringSend = { driver in
-            let request = try #require(driver.requests.last)
-            #expect(!driver.core.beginRequest(request))
-            let token = request.token
-            guard case .idle = driver.step(.replied(token, RequestID(0), scriptedReply("別"))),
-                  case .idle = driver.step(.presented(token, succeeded: true)),
-                  case .idle = driver.step(.observed(token, driver.document.observation))
-            else { Issue.record("Foreign completion advanced the call"); return }
-        }
-        rig.afterWrite = { driver in
-            let plan = try #require(driver.writes.last)
-            if case .issued = driver.core.issuePermit(plan) {
-                Issue.record("Issued a second permit for the same write")
-            }
-        }
-        try rig.key(.character, scriptedReply("あ"))
-        let request = try #require(rig.requests.first)
-        let plan = try #require(rig.writes.first)
-        guard case .idle = rig.step(.replied(request.token, request.id, scriptedReply("別"))),
-              case .idle = rig.step(.wrote(plan.token, plan.ordinal, .confirmed))
-        else { Issue.record("Repeated completion advanced the call"); return }
-        #expect(rig.document.text == "前あ後")
-        #expect(rig.writes.count == 1)
     }
 
     @Test func replacedPageRejectsTheOldClickEvenIfTheRowsMatch() throws {
@@ -666,38 +631,6 @@ extension CoreTests {
 }
 
 extension CoreTests {
-    // The session has accepted Return. A synchronous activation runs before
-    // Core sees the response, while the application still has the old mark.
-    @Test(arguments: [false, true])
-    func reactivatingBeforeDeliveryPreservesTheAcceptedCommit(live: Bool) throws {
-        let rig = try CoreRig(live: live)
-        rig.viaHost = true
-        try rig.press(.text("日本"))
-        rig.clearLog()
-        var observed = false
-        rig.duringSend = { driver in
-            try #require(driver.session.commits == 1)
-            try #require(driver.session.reading.isEmpty)
-            try #require(driver.document.markedText == "日本")
-            observed = true
-            try driver.activate(driver.document)
-        }
-        let answer = try rig.press(.enter)
-        #expect(observed)
-        #expect(answer == .consumed)
-        #expect(rig.log.filter { $0 == .key || $0 == .commit } == [.key, .commit])
-        #expect(rig.document.text == "前日本後")
-        #expect(rig.document.mark == nil)
-        #expect(rig.document.selection == 3..<3)
-        try rig.press(.text("い"))
-        #expect(rig.document.text == "前日本い後")
-        #expect(rig.document.mark == 3..<4)
-        try rig.press(.enter)
-        #expect(rig.session.commits == 2)
-        #expect(rig.document.text == "前日本い後")
-        #expect(rig.document.mark == nil)
-    }
-
     @Test(arguments: [false, true])
     func modifierBetweenKanaTapsKeepsThePairAndUndoTarget(live: Bool) throws {
         let rig = try CoreRig(live: live)
@@ -754,6 +687,103 @@ extension CoreTests {
         try rig.notify(.candidate(old.0, choice))
         #expect(!rig.log.contains(.candidate))
         #expect(rig.document.text == "前日本\n後")
+        #expect(rig.document.mark == nil)
+    }
+}
+
+extension CoreTests {
+    @Test(arguments: [false, true], [false, true])
+    func resetReportsTheSessionModeAfterAModeRequest(live: Bool, succeeds: Bool) throws {
+        let rig = try CoreRig(mode: .fullKatakana, live: live)
+        if !succeeds { rig.nextModeReply = scriptedReply(mode: nil, consumed: nil, sent: false, error: .failure) }
+        try rig.notify(.mode(rig.owner, .hiragana))
+        let expected: InputMode = succeeds ? .hiragana : .fullKatakana
+        #expect(rig.session.mode == expected)
+        #expect(rig.session.resetReply(succeeds: true).mode == expected)
+        try rig.activate(FakeDocument("別欄"))
+        #expect(rig.session.mode == expected)
+        #expect(rig.session.reading.isEmpty)
+    }
+}
+
+@MainActor
+struct ResilienceTests {
+    @Test func oldResponseCannotWriteAfterChangingFields() throws {
+        let first = FakeDocument()
+        let second = FakeDocument("別欄")
+        let rig = try CoreRig(first)
+        let old = rig.owner
+        rig.duringSend = { driver in
+            driver.document = second
+            driver.owner = Owner(controller: old.controller, field: FieldID(2), activation: ActivationID(2))
+            try driver.notify(.activate(driver.owner))
+        }
+        let answer = try rig.key(.character, scriptedReply("あ"))
+        #expect(answer == .consumed)
+        #expect(rig.writes.isEmpty)
+        #expect(first.text == "前後")
+        #expect(second.text == "別欄")
+        try rig.key(.character, scriptedReply("い"))
+        #expect(second.text == "別い欄")
+        #expect(first.text == "前後")
+    }
+
+    @Test func unrelatedOrRepeatedCompletionsCannotAdvanceAnOperation() throws {
+        let rig = try CoreRig()
+        rig.duringSend = { driver in
+            let request = try #require(driver.requests.last)
+            #expect(!driver.core.beginRequest(request))
+            let token = request.token
+            guard case .idle = driver.step(.replied(token, RequestID(0), scriptedReply("別"))),
+                  case .idle = driver.step(.presented(token, succeeded: true)),
+                  case .idle = driver.step(.observed(token, driver.document.observation))
+            else { Issue.record("Foreign completion advanced the call"); return }
+        }
+        rig.afterWrite = { driver in
+            let plan = try #require(driver.writes.last)
+            if case .issued = driver.core.issuePermit(plan) {
+                Issue.record("Issued a second permit for the same write")
+            }
+        }
+        try rig.key(.character, scriptedReply("あ"))
+        let request = try #require(rig.requests.first)
+        let plan = try #require(rig.writes.first)
+        guard case .idle = rig.step(.replied(request.token, request.id, scriptedReply("別"))),
+              case .idle = rig.step(.wrote(plan.token, plan.ordinal, .confirmed))
+        else { Issue.record("Repeated completion advanced the call"); return }
+        #expect(rig.document.text == "前あ後")
+        #expect(rig.writes.count == 1)
+    }
+
+    // The session has accepted Return. A synchronous activation runs before
+    // Core sees the response, while the application still has the old mark.
+    @Test(arguments: [false, true])
+    func reactivatingBeforeDeliveryPreservesTheAcceptedCommit(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        try rig.press(.text("日本"))
+        rig.clearLog()
+        var observed = false
+        rig.duringSend = { driver in
+            try #require(driver.session.commits == 1)
+            try #require(driver.session.reading.isEmpty)
+            try #require(driver.document.markedText == "日本")
+            observed = true
+            try driver.activate(driver.document)
+        }
+        let answer = try rig.press(.enter)
+        #expect(observed)
+        #expect(answer == .consumed)
+        #expect(rig.log.filter { $0 == .key || $0 == .commit } == [.key, .commit])
+        #expect(rig.document.text == "前日本後")
+        #expect(rig.document.mark == nil)
+        #expect(rig.document.selection == 3..<3)
+        try rig.press(.text("い"))
+        #expect(rig.document.text == "前日本い後")
+        #expect(rig.document.mark == 3..<4)
+        try rig.press(.enter)
+        #expect(rig.session.commits == 2)
+        #expect(rig.document.text == "前日本い後")
         #expect(rig.document.mark == nil)
     }
 }

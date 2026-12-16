@@ -126,7 +126,7 @@ extension HostAdapter {
             case .changed:
                 guard query.interrupted else { return .unresolved }
             case .current:
-                let text = query.interrupted ? old.declinedSpelling ?? old.text : old.text
+                let text = query.interrupted ? old.original?.text ?? old.text : old.text
                 guard let observation = result.observation else { return .unresolved }
                 return .commit(text, replacing: range, observed: observation)
             }

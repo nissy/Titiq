@@ -151,6 +151,57 @@ does not export process arguments, the launchd dump, application logs or the
 system log. On failure it also checks the app signature in `codesign.txt`.
 A run takes about 80 seconds after the build.
 
+## Trace a combined commit in TextEdit
+
+Use [split_textedit.zsh](../tools/titiq_vm/guest/split_textedit.zsh) with a
+signed, notarized package. Choose the final argument to match the build.
+
+| Argument | Build | Evidence |
+| --- | --- | --- |
+| `normal` | Standard input controller or Swift with `--define=TITIQ_SWIFT_INPUT=1`. Leave `TITIQ_SWIFT_TRACE` unset. | Screenshots, accessibility values and saved bytes |
+| `trace` | Swift with both `--define=TITIQ_SWIFT_INPUT=1` and `--define=TITIQ_SWIFT_TRACE=1`. For diagnostics only. | Same checks, plus a required, nonempty `trace.log` |
+
+Omitting the final argument preserves the original `trace` check. The
+argument controls recording in the guest. It cannot change the controller
+in the package. Keep the build flags and package digest with each result.
+Run each case once per fresh clone.
+
+- `segment` uses MS-IME with live conversion on. Type `kyouhaiitenki`,
+  Space, Ctrl+N, Return. Expect 今日はいい天気.
+- `continue` uses Kotoeri with live conversion off. Type `kyouha`,
+  Space, `i`, Return. Expect 今日はい.
+
+From the repository root, set `stage` to the directory holding `Titiq.pkg`
+and `tis_tool` prepared as in [the standard check](../tools/titiq_vm/e2e_textedit.zsh).
+Set `out` to a new output directory, `scenario` to `segment` or `continue`
+and `recording` to `normal` or `trace`. Check the package digest against
+the build record before running.
+
+```sh
+tools/titiq_vm/run.zsh --out="$out" \
+  --put="$stage/Titiq.pkg" --put="$stage/tis_tool" \
+  --put=tools/titiq_vm/guest/e2e_textedit.zsh \
+  tools/titiq_vm/guest/split_textedit.zsh "$scenario" \
+  "$(shasum -a 256 "$stage/Titiq.pkg" | awk '{print $1}')" \
+  "$(shasum -a 256 "$stage/tis_tool" | awk '{print $1}')" "$recording"
+```
+
+The guest checks the input source and live mode before opening the
+synthetic document. Both modes compare the saved file byte for byte
+against the expected text and the accessibility values before and after
+saving. An extra trailing newline fails. Check the screenshots for the
+remaining marked text before Return. Exit 3 signals a mismatch. A setup
+failure leaves the case unverified.
+
+Only `trace` creates an owner-only regular file in the guest's
+Library/Caches and moves it to `trace.log` after saving. Each line starts
+with a process ID and sequence number. Match the reply lengths, requested
+writes, IMK calls, reported ranges and outcomes in order. No additional
+client queries are made for tracing. The trace excludes keystrokes and
+text. Screenshots, accessibility values and the saved file contain the
+synthetic sample. A normal return from a write does not establish that
+TextEdit applied it. Compare these artifacts before interpreting the result.
+
 ## Run tests that open windows
 
 ```sh

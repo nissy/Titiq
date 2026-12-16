@@ -3,6 +3,7 @@
 
 import Foundation
 import TitiqBridge
+import TitiqSplitMark
 
 // The Core issues the permit only after the final observation. A concrete
 // noncopyable result keeps the permit out of closures and generic containers.
@@ -28,7 +29,7 @@ enum HostAdapter {
         return current() ? supported : []
     }
 
-    private static func queryMark(_ client: AnyObject) -> NSRange? {
+    static func queryMark(_ client: AnyObject) -> NSRange? {
         var value = NSRange()
         return TitiqReadMark(client, &value) ? value : nil
     }
@@ -138,11 +139,18 @@ enum HostAdapter {
             return .notAttempted
         }
         let positioned = canLocateCommit(plan, client: client, before: before, current: stable)
+        #if TITIQ_SWIFT_TRACE
+        TitiqTrace("write.position id=\(plan.ordinal.rawValue) located=\(positioned) anchor=\(plan.anchor != nil) requiresLength=\(plan.requiresDocumentLength) hasLength=\(plan.anchor?.documentLength != nil)")
+        #endif
         guard stable() else { return .notAttempted }
         let returned: Bool
         switch issue() {
         case .rejected: return .notAttempted
-        case .issued(let permit): returned = write(permit, to: client)
+        case .issued(let permit):
+            #if TITIQ_SWIFT_TRACE
+            TitiqTrace("write.issued id=\(plan.ordinal.rawValue)")
+            #endif
+            returned = write(permit, to: client)
         }
         guard returned else { return .unconfirmed }
         guard stable() else { return plan.splitPrefix && !positioned ? .unlocatedPrefix : .targetChanged }
@@ -167,6 +175,11 @@ enum HostAdapter {
             guard positioned else { return .unlocatedPrefix }
             if !plan.splitPrefix {
                 return committedAt(plan, client: client, before: before, current: stable)
+            }
+            if case .mark(let original) = plan.target,
+               case .normal(.value(let reported), _) = before,
+               TitiqExactSplitMark(reported.native, original.native) {
+                return .replacedExactMark
             }
         }
         // IMK can report the preceding mark until this event returns.

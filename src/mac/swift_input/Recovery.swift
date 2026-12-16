@@ -8,7 +8,7 @@ extension Core {
     }
 
     func clearEdit() {
-        ended()
+        ended(.sessionReset)
         stageCandidates(nil)
         reservation = nil
         if let original = returnMode { mode = original }
@@ -33,22 +33,22 @@ extension Core {
     }
 
     func observed(_ observation: Observation, _ frame: InputContext, then next: FollowUp) -> Step {
-        frame.selection = nil
+        facts.selection = nil
         let reported: ObservedRange
         switch observation {
         case .normal(let mark, let selection):
             reported = mark
-            if case .value(let range) = selection { frame.selection = range }
+            if case .value(let range) = selection { facts.selection = range }
         case .protected(let mark):
             reported = mark
-            frame.protection = .protected
+            facts.protection = .protected
             expireUndo()
         case .changed:
             expireUndo()
-            frame.documentLength = nil
-            guard frame.key != nil, !hasRemainder, !frame.restoring else { return finish(frame) }
-            frame.protectionChanged = true
-            frame.protection = .protected
+            facts.documentLength = nil
+            guard frame.key != nil, !hasRemainder, !facts.restoring else { return finish(frame) }
+            facts.protectionChanged = true
+            facts.protection = .protected
             reported = .unavailable
         }
 
@@ -58,30 +58,29 @@ extension Core {
         }
         if hasRemainder { return resumeRemainder(frame) }
 
-        guard var mark = phase.mark else { return route(frame) }
+        guard let mark = phase.mark else { return route(frame) }
         if case .recovering = phase {
-            guard active, !frame.protectionChanged else { return finish(frame) }
+            guard active, !facts.protectionChanged else { return finish(frame) }
             return finishInterruptedMark(mark, frame, then: next)
         }
         if EditProof.noMark(reported) {
             // A late result must never apply at the new selection.
             return reset(frame, then: frame.key == nil ? .finish : .route)
         }
-        if case .away = phase { mark.anchored = true }
-        if frame.protection == .protected {
+        if facts.protection == .protected {
             guard !mark.anchored else {
                 recover(mark)
                 return discardSession(frame, then: frame.isTyping ? .resume : .finish)
             }
             if mark.range == nil, case .value(let range) = reported,
-               range.length == mark.text.utf16.count { frame.protectedMark = range }
+               range.length == mark.text.utf16.count { facts.protectedMark = range }
         }
         // An uninterrupted edit is owned by the application until it reports
         // a zero length. The reported text and length can lag several keys.
         if case .editing = phase, !mark.anchored {
             if case .cursor = frame.trigger {
-                guard frame.protection == .normal, let range = mark.range else { return finish(frame) }
-                return check(mark.proof(range, frame.protection), .redraw, frame)
+                guard facts.protection == .normal, let range = mark.range else { return finish(frame) }
+                return check(mark.proof(range, facts.protection), .redraw, frame)
             }
             return route(frame)
         }
@@ -90,7 +89,7 @@ extension Core {
             if frame.key != nil { frame.disposition = .passThrough }
             return discardSession(frame)
         }
-        return check(mark.proof(range, frame.protection), .continuing, frame)
+        return check(mark.proof(range, facts.protection), .continuing, frame)
     }
 
     func checked(_ status: MarkStatus, _ purpose: CheckPurpose, _ frame: InputContext) -> Step {
@@ -101,7 +100,7 @@ extension Core {
             return write(.mark(mark.text, selection: mark.selection), frame, then: .finish)
         case .continuing:
             guard var mark = phase.mark else { return finish(frame) }
-            if status == .unavailable, mark.previousCaret != nil, frame.protection == .normal {
+            if status == .unavailable, mark.previousCaret != nil, facts.protection == .normal {
                 return finish(frame)
             }
             guard succeeded else {
@@ -116,11 +115,11 @@ extension Core {
             guard succeeded, let target = phase.undoTarget else { return finish(frame) }
             return send(.prepareUndo(target.id), frame)
         case .afterPreview:
-            guard succeeded, let original = phase.undoTarget, let preview = frame.reply?.preedit, let cursor = preview.cursor,
+            guard succeeded, let original = phase.undoTarget, let preview = facts.reply?.preedit, let cursor = preview.cursor,
                   let position = MarkedRange(cursor: cursor, in: preview.text) else { return finish(frame) }
             return write(.mark(preview.text, selection: position), frame, then: .finish, preview: original)
         case .afterSelection:
-            guard succeeded, let reply = frame.reply else { return reset(frame, then: .finish) }
+            guard succeeded, let reply = facts.reply else { return reset(frame, then: .finish) }
             return apply(reply, frame)
         }
     }
@@ -135,17 +134,17 @@ extension Core {
     }
 
     func reedit(_ frame: InputContext) -> Step {
-        frame.retryTap = frame.doubleTap && frame.key == .kana && phase.mark == nil
-        frame.doubleTap = false
+        facts.retryTap = facts.doubleTap && frame.key == .kana && phase.mark == nil
+        facts.doubleTap = false
         if phase.mark != nil { return send(.toggleKana, frame) }
-        return awaitHost(.selection, frame, .readSelection(frame.token, frame.protection))
+        return awaitHost(.selection, frame, .readSelection(frame.token, facts.protection))
     }
 
     func selected(_ value: Observed<SelectedText>, _ frame: InputContext) -> Step {
-        if let tool = frame.registration {
-            frame.registration = nil
+        if let tool = facts.registration {
+            facts.registration = nil
             let text: String?
-            if case .value(let selected) = value, frame.protection == .normal {
+            if case .value(let selected) = value, facts.protection == .normal {
                 text = selected.text
             } else {
                 text = nil
@@ -154,7 +153,7 @@ extension Core {
         }
         switch value {
         case .value(let selected):
-            frame.selected = selected
+            facts.selected = selected
             return send(.reconvert(selected), frame)
         case .absent: return undo(frame)
         case .forbidden, .unavailable: return finish(frame)
@@ -167,26 +166,29 @@ extension Core {
     // session has already dropped the old history, so do not send Submit.
     func interruptRecovery(_ frame: InputContext) -> Step {
         guard var mark = phase.mark else { return finish(frame) }
-        if mark.range == nil { mark.range = frame.protectedMark }
+        if mark.range == nil { mark.range = facts.protectedMark }
+        // A sample taken before a protection change cannot attest to the
+        // spelling still inside that mark.
+        mark.anchored = true
         recover(mark)
         reservation = nil
         return hideRecoveredCandidates(frame, then: .finish)
     }
 
     func restoreFailed(_ frame: InputContext) -> Step {
-        guard !frame.restoring, frame.typingTarget == nil, var mark = phase.mark else { return finish(frame) }
-        if frame.protectionChanged { return interruptRecovery(frame) }
-        frame.restoring = true
-        if mark.range == nil { mark.range = frame.protectedMark }
+        guard !facts.restoring, facts.typingTarget == nil, var mark = phase.mark else { return finish(frame) }
+        if facts.protectionChanged { return interruptRecovery(frame) }
+        facts.restoring = true
+        if mark.range == nil { mark.range = facts.protectedMark }
         recover(mark)
         return finishInterruptedMark(mark, frame)
     }
 
     private func finishInterruptedMark(_ mark: Mark, _ frame: InputContext, then next: FollowUp = .finish) -> Step {
-        let query = RecoveryQuery(mark: mark, protection: frame.protection, selection: frame.selection,
+        let query = RecoveryQuery(mark: mark, protection: facts.protection, selection: facts.selection,
                                   canSelect: capabilities.contains(.selectedRange),
-                                  interrupted: !frame.restoring,
-                                  typing: !frame.restoring && mode != .direct && frame.isTyping)
+                                  interrupted: !facts.restoring,
+                                  typing: !facts.restoring && mode != .direct && frame.isTyping)
         return awaitHost(.recovery, frame, then: next, .recover(frame.token, query))
     }
 
@@ -195,7 +197,7 @@ extension Core {
         switch result {
         case .interrupted: return interruptRecovery(frame)
         case .unresolved:
-            if frame.restoring {
+            if facts.restoring {
                 if old.anchored { return discardSession(frame) }
                 return interruptRecovery(frame)
             }
@@ -205,8 +207,8 @@ extension Core {
             return frame.key == nil ? finish(frame) : delegate(frame)
         case .ended: return finishedLocalMark(frame, inserted: false)
         case .typing(let target):
-            frame.selection = target.range
-            frame.typingTarget = target
+            facts.selection = target.range
+            facts.typingTarget = target
             return route(frame)
         case .endProtected(let span):
             guard let end = DocumentRange(location: span.end, length: 0) else { return finish(frame) }
@@ -219,7 +221,7 @@ extension Core {
 
     private func finishClientMark(_ text: String, at target: WriteTarget, proof: RecoveryWrite,
                                   _ frame: InputContext) -> Step {
-        var plan = WritePlan(token: frame.token, ordinal: WriteOrdinal(number()), protection: frame.protection,
+        var plan = WritePlan(token: frame.token, ordinal: WriteOrdinal(number()), protection: facts.protection,
                              target: target, action: .commit(text))
         plan.recovery = proof
         return propose(plan, frame, then: .finish)
@@ -228,30 +230,30 @@ extension Core {
     func recoveryWritten(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext) -> Step? {
         guard let proof = plan.recovery else { return nil }
         if case .typing = proof {
-            frame.typingTarget = nil
+            facts.typingTarget = nil
             // The ordinary response owns this new edit. On a stale target
             // keep the old recovery record and forget the server's reply.
             if outcome == .notAttempted { return discardSession(frame) }
             return nil
         }
         guard outcome == .confirmed else {
-            if outcome == .targetChanged || frame.restoring { return interruptRecovery(frame) }
+            if outcome == .targetChanged || facts.restoring { return interruptRecovery(frame) }
             return frame.key == nil ? finish(frame) : delegate(frame)
         }
         return finishedLocalMark(frame, inserted: true)
     }
 
     private func finishedLocalMark(_ frame: InputContext, inserted: Bool) -> Step {
-        ended()
+        ended(.reconciledHost)
         reservation = nil
         advanceContext()
-        frame.selection = nil
-        frame.documentLength = nil
+        facts.selection = nil
+        facts.documentLength = nil
         let next: FollowUp
-        if frame.restoring {
+        if facts.restoring {
             // A completed mode request is not sent again. Only the new
             // character in the first failed key request can be retried.
-            if inserted, let target = frame.modeTarget {
+            if inserted, let target = facts.modeTarget {
                 mode = target
                 returnMode = nil
             }

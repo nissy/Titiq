@@ -335,10 +335,25 @@ whatever the application happens to select next.
 | After the first insertion | Next action | [Mac regression tests](../src/mac/mozc_imk_input_controller_test.mm) |
 | --- | --- | --- |
 | The original field has no mark, a verified committed prefix and the expected UTF-16 caret | Mark the remainder at that exact insertion point. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit` |
+| Immediately after our located insertion, the exact old mark changes to `{NSNotFound, NSNotFound}` | Apply the same prefix, field, protection, caret and length checks below. Only this first attempt can use the transition. | `TextEditTraceReplay` |
 | The caret moves (even with no selection), the app selects a suffix, or protection prevents verification | Do not apply the remainder or its candidate list. If the original destination is known, keep only the unwritten preedit while the active field still owns it; navigation can bring the caret back. Do not read protected text or selection. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit`, `SplitCommitChecksTheCaretAfterReadingTheLastMark` |
 | The app reports the same prefix and caret but can still be showing the original longer text | Verify the expected length change as well. If the first write is unconfirmed, do not insert a second copy of the remainder. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit` |
 | An editing key arrives at the original verified caret | Restore only the unwritten mark before sending the key. With a connection, continue that conversion. If the old session cannot be reconstructed, the Mac can finish the now-verified remainder locally and try a new character once. Never submit the prefix again. | `SplitCommitRecoversOnlyTheUnwrittenPartBeforeTheNextKey`; [Client test](../src/session/client_reconnect_test.cc) `PrefixCommitIsNeverReplayedToReconstructItsRemainingMark` |
 | There is no verifiable origin, a new character starts an edit elsewhere, or another key arrives inside the first insertion | Retire the old server edit instead of disabling fresh input. Do not send the new key to the unfinished old edit. Let the application handle the key if it could still own a mark or the insertion is in flight. | `SplitCommitCannotDisableTheNextFreshKey`, `SplitCommitBlocksReentrantServerRequestsDuringFirstWrite` |
+
+**Agreed correction, 2026-12-17.** The [#191](https://github.com/nissy/Titiq/pull/191)
+check for a zero-length mark rejected both TextEdit traces. The replay on
+[main](https://github.com/nissy/Titiq/blob/7c52585d3/src/mac/mozc_imk_input_controller.mm#L1877-L1892)
+kept the suffix. Preserve that outcome and the checks against writing at
+a moved caret. For the transition above, require a nonempty reported mark
+at the recorded start with the full old UTF-16 length, a normal return
+from our insertion and an as-yet unoffered remainder in the same edit.
+Check the committed text at its original position and the expected empty
+selection immediately before writing. Recheck ownership and protection across
+host calls. Keep the length check when the old text could already contain
+the prefix and should shrink. No length change is needed for an equal-length
+commit. A failed query, a malformed range or a previously unavailable mark
+does not establish this transition. Never carry this evidence into a retry.
 
 An unwritten mark never belongs to a different input client or a newer
 edit. Changing fields or cancelling an unprovable continuation discards

@@ -253,22 +253,24 @@ struct TransitionTests {
         #expect(second.text == "別新欄")
         #expect(second.mark == nil)
     }
+}
 
+extension ResilienceTests {
     // A real activation is not discarded like a foreign result. It retires
     // an already sent key, which still owns exactly one final disposition.
     @Test func newFieldRetiresAnInFlightRequest() throws {
         let rig = try CoreRig()
         guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)),
               case .perform(.send(let request)) = rig.step(.observed(token, rig.document.observation)),
-              rig.core.beginRequest(request) else { throw Failure.wrongStep }
+              rig.core.beginRequest(request) else { throw CoreRig.Failure.unexpectedCommand }
         let old = rig.accept(scriptedReply(commit: "古"), for: request)
         let next = Owner(controller: rig.owner.controller, field: FieldID(2), activation: ActivationID(2))
         rig.owner = next
         try rig.notify(.activate(next))
         #expect(rig.session.commits == 1)
         #expect(rig.session.lastCommit == nil)
-        guard case .finish(.consumed) = rig.step(old) else { throw Failure.wrongAnswer }
-        try rejected(rig, old)
+        guard case .finish(.consumed) = rig.step(old) else { throw CoreRig.Failure.noKeyAnswer }
+        guard case .idle = rig.step(old) else { throw CoreRig.Failure.extraKeyAnswer }
         #expect(rig.core.owner == next)
         #expect(rig.document.text == "前後")
         try rig.key(.character, scriptedReply("新"))

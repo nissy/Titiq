@@ -228,6 +228,14 @@ exports_files(
 )
 
 mozc_objc_library(
+    name = "split_mark",
+    hdrs = ["split_mark.h"],
+    enable_modules = True,
+    module_name = "TitiqSplitMark",
+    visibility = ["//mac/swift_input:__pkg__"],
+)
+
+mozc_objc_library(
     name = "mozc_imk_input_controller",
     srcs = ["mozc_imk_input_controller.mm"],
     hdrs = ["mozc_imk_input_controller.h"],
@@ -245,6 +253,7 @@ mozc_objc_library(
         ":common",
         ":keycode_map",
         ":renderer_receiver",
+        ":split_mark",
         ":word_register_initial",
         ":zenz_context_acquisition",
         "//base:const",

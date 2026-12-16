@@ -8,6 +8,16 @@ load("//:build_defs.bzl", "mozc_objc_library", "mozc_objc_test", "mozc_py_binary
 
 package(default_visibility = ["//visibility:private"])
 
+config_setting(
+    name = "trace_synthetic_input",
+    define_values = {"TITIQ_SWIFT_TRACE": "1"},
+)
+
+TRACE_DEFINES = select({
+    ":trace_synthetic_input": ["TITIQ_SWIFT_TRACE"],
+    "//conditions:default": [],
+})
+
 mozc_objc_library(
     name = "bridge",
     srcs = [
@@ -15,12 +25,19 @@ mozc_objc_library(
         "MozcBridge.mm",
         "RendererBridge.mm",
         "ToolActions.mm",
-    ],
+    ] + select({
+        ":trace_synthetic_input": ["Trace.mm"],
+        "//conditions:default": [],
+    }),
     hdrs = [
         "BridgeTypes.h",
         "HostCalls.h",
         "ToolActions.h",
-    ],
+    ] + select({
+        ":trace_synthetic_input": ["Trace.h"],
+        "//conditions:default": [],
+    }),
+    defines = TRACE_DEFINES,
     enable_modules = True,
     module_name = "TitiqBridge",
     sdk_frameworks = [
@@ -70,11 +87,18 @@ swift_library(
         "ReplyWrites.swift",
         "Undo.swift",
         "WritePlan.swift",
-    ],
+    ] + select({
+        ":trace_synthetic_input": ["Trace.swift"],
+        "//conditions:default": [],
+    }),
+    defines = TRACE_DEFINES,
     generates_header = True,
     module_name = "TitiqInput",
     target_compatible_with = ["@platforms//os:macos"],
-    deps = [":bridge"],
+    deps = [
+        ":bridge",
+        "//mac:split_mark",
+    ],
 )
 
 mozc_objc_library(
@@ -175,6 +199,7 @@ swift_test(
         "tests/RecoveryTests.swift",
         "tests/ReplyTests.swift",
         "tests/SplitSafetyTests.swift",
+        "tests/TextEditTraceReplay.swift",
         "tests/TransitionTests.swift",
         "tests/WriteBoundaryTests.swift",
     ],

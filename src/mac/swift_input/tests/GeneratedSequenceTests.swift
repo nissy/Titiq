@@ -18,9 +18,9 @@ private struct SplitMix64 {
     }
 }
 
-private enum Stroke: String, CaseIterable {
+private enum Stroke: String {
     case kana, emoji, enter, escape, delete
-    case reactivateDuringCommit, undoAfterModifier, visitOtherField
+    case reactivateDuringCommit, undoAfterModifier, visitOtherField, reactivateDuringSend
 }
 
 private struct Mismatch: Equatable {
@@ -46,11 +46,17 @@ struct GeneratedSequenceTests {
 
     @Test(arguments: [false, true], [UInt64(119), 133, 20261217])
     func interruptedEditingSequences(live: Bool, seed: UInt64) throws {
+        try checkInterruptions(live: live, seed: seed, duringSend: false)
+    }
+
+    fileprivate func checkInterruptions(live: Bool, seed: UInt64, duringSend: Bool) throws {
         var generator = SplitMix64(seed: seed)
         // Each block exercises all interruptions, in a different context.
         var strokes: [Stroke] = []
         for _ in 0..<4 {
-            var block = Stroke.allCases
+            var block: [Stroke] = [.kana, .emoji, .enter, .escape, .delete,
+                                   duringSend ? .reactivateDuringSend : .reactivateDuringCommit,
+                                   .undoAfterModifier, .visitOtherField]
             while !block.isEmpty {
                 let index = Int(generator.next() % UInt64(block.count))
                 strokes.append(block.remove(at: index))
@@ -73,7 +79,8 @@ struct GeneratedSequenceTests {
         var pending = ""
         for stroke in strokes {
             rig.clearLog()
-            let interrupted = stroke == .reactivateDuringCommit || stroke == .undoAfterModifier || stroke == .visitOtherField
+            let interrupted = stroke == .reactivateDuringCommit || stroke == .reactivateDuringSend ||
+                stroke == .undoAfterModifier || stroke == .visitOtherField
             if interrupted && pending.isEmpty {
                 try rig.press(.text("あ"))
                 pending = "あ"
@@ -90,13 +97,15 @@ struct GeneratedSequenceTests {
                 let value = stroke == .kana ? "あ" : "😀"
                 input = .text(value)
                 pending += value
-            case .reactivateDuringCommit, .enter:
-                if stroke == .reactivateDuringCommit {
-                    rig.duringSend = { driver in
+            case .reactivateDuringCommit, .reactivateDuringSend, .enter:
+                if stroke != .enter {
+                    let interrupt: CoreRig.Hook = { driver in
                         try #require(driver.session.reading.isEmpty)
                         try #require(driver.document.markedText != nil)
                         try driver.activate(driver.document)
                     }
+                    if stroke == .reactivateDuringSend { rig.duringSend = interrupt }
+                    else { rig.duringWrite = interrupt }
                 }
                 input = .enter
                 if editing { commit = pending }
@@ -185,5 +194,12 @@ struct GeneratedSequenceTests {
             divisions = min(result.count, divisions * 2)
         }
         return result
+    }
+}
+
+extension ResilienceTests {
+    @Test(arguments: [false, true], [UInt64(119), 133, 20261217])
+    func editingSequencesWithInjectedActivation(live: Bool, seed: UInt64) throws {
+        try GeneratedSequenceTests().checkInterruptions(live: live, seed: seed, duringSend: true)
     }
 }

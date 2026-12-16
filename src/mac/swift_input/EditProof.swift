@@ -3,6 +3,7 @@
 
 import Foundation
 import TitiqBridge
+import TitiqSplitMark
 
 enum EditProof {
     // Match only the application-specific restrictions of the existing IMK
@@ -112,7 +113,7 @@ extension HostAdapter {
     // mark until the preview has returned, or surrounding context support.
     static func verifyCommit(_ client: AnyObject, range: DocumentRange, text: String,
                              selection: DocumentRange, documentLength: Int? = nil,
-                             forRemainder: Bool = false, current: () -> Bool) -> Bool {
+                             forRemainder: Bool = false, afterExactMark: Bool = false, current: () -> Bool) -> Bool {
         func valid() -> Bool { current() && protection == .normal }
         let split = forRemainder || documentLength != nil
         let required: FieldCapabilities = split ? [.selectedRange, .surroundingText] : .selectedRange
@@ -121,7 +122,8 @@ extension HostAdapter {
             guard valid() else { return false }
             if split {
                 if let documentLength, Self.documentLength(client, current: valid) != documentLength { return false }
-                guard valid(), EditProof.noMark(mark(in: client)), valid() else { return false }
+                guard valid(), let raw = queryMark(client), valid(),
+                      TitiqSplitMarkEnded(raw, afterExactMark) else { return false }
             }
             // Querying the last mark can itself move the insertion point.
             return selected(client) == .value(selection) && valid()
@@ -140,7 +142,8 @@ extension HostAdapter {
         if let prefix = anchor.prefix {
             guard plan.protection == .normal, span.length == 0 else { return false }
             return verifyCommit(client, range: prefix.range, text: prefix.text, selection: span,
-                                documentLength: anchor.documentLength, forRemainder: true, current: current)
+                                documentLength: anchor.documentLength, forRemainder: true,
+                                afterExactMark: plan.verification == .afterExactMark, current: current)
         }
         guard let text = anchor.priorText, let expected = SelectedText(range: span, text: text) else { return false }
         if let caret = anchor.priorSelection, caret != span {

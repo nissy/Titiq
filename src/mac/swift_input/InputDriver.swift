@@ -134,7 +134,14 @@ public final class InputDriver: NSObject {
                      key: NSEvent? = nil, time: UInt64? = nil) -> Disposition? {
         var event = Event(uptimeNanoseconds: time ?? DispatchTime.now().uptimeNanoseconds, kind: initial)
         while true {
-            switch core.reduce(event) {
+            #if TITIQ_SWIFT_TRACE
+            TitiqTrace("event \(Trace.event(event.kind)) \(core.traceState)")
+            #endif
+            let step = core.reduce(event)
+            #if TITIQ_SWIFT_TRACE
+            TitiqTrace("step \(Trace.step(step)) \(core.traceState)")
+            #endif
+            switch step {
             case .perform(let effect):
                 let result = execute(effect, sender, key)
                 event = Event(uptimeNanoseconds: DispatchTime.now().uptimeNanoseconds, kind: result)
@@ -154,7 +161,7 @@ public final class InputDriver: NSObject {
             let caps = HostAdapter.capabilities(sender) { valid(token) }
             guard valid(token) else { return .prepared(token, succeeded: false) }
             let settings = link.configure(client: sender, capabilities: caps, mode: core.mode)
-            return .prepared(token, succeeded: valid(token), capabilities: caps, settings: settings)
+            return .prepared(token, succeeded: settings != nil && valid(token), capabilities: caps, settings: settings)
         case .external(let token, let action):
             guard valid(token) else { return .externalDone(token) }
             switch action {

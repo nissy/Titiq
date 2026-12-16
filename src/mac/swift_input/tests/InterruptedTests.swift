@@ -289,12 +289,16 @@ extension InterruptedTests {
 extension InterruptedTests {
     enum Host: CaseIterable {
         case select, end, inside, secure, noSelection, noText, unsupported
-        case moved, rewritten, newMark, changeDuringCheck, lostSupport, reactivate
+        case moved, rewritten, newMark, changeBeforeSend, changeDuringCheck, lostSupport, reactivate
         case oldMark, oldMarkAtEnd, oldMarkMoves, markEnded, otherMark, endReport
     }
 
-    @Test(arguments: [false, true], Host.allCases)
+    @Test(arguments: [false, true], Host.allCases.filter { $0 != .reactivate })
     func ReturningToASeparateSelectionRequiresAnExplicitTarget(live: Bool, host: Host) throws {
+        try checkSeparateSelection(live: live, host: host)
+    }
+
+    fileprivate func checkSeparateSelection(live: Bool, host: Host) throws {
         let marks = host == .select || host == .end ? [false, true] : [host != .markEnded]
         for stillMarked in marks {
             let doc = FakeDocument()
@@ -322,6 +326,18 @@ extension InterruptedTests {
                          .oldMarkMoves, .markEnded].contains(host)
             rig.clearLog()
             try rig.activate(doc)
+            let changeDuringMarkQuery: CoreRig.Hook = { driver in
+                doc.onMarkRead = {
+                    doc.onMarkRead = nil
+                    #expect(driver.log.contains(.key) == (host == .changeDuringCheck))
+                    do {
+                        try doc.replace("新", at: selected)
+                        doc.mark = priorMark
+                        doc.selection = 5..<5
+                    } catch { Issue.record(error) }
+                }
+            }
+            if host == .changeBeforeSend { rig.beforeTypingCheck = changeDuringMarkQuery }
             rig.duringSend = { driver in
                 switch host {
                 case .moved: doc.selection = 5..<5
@@ -329,15 +345,7 @@ extension InterruptedTests {
                     try doc.replace("新", at: selected)
                     doc.mark = priorMark
                     doc.selection = selected
-                case .changeDuringCheck:
-                    doc.onMarkRead = {
-                        doc.onMarkRead = nil
-                        do {
-                            try doc.replace("新", at: selected)
-                            doc.mark = priorMark
-                            doc.selection = 5..<5
-                        } catch { Issue.record(error) }
-                    }
+                case .changeDuringCheck: try changeDuringMarkQuery(driver)
                 case .lostSupport: doc.capabilities.remove(.explicitReplacement)
                 case .reactivate: try driver.activate(doc)
                 case .markEnded: doc.reportedMark = nil
@@ -349,7 +357,7 @@ extension InterruptedTests {
             }
             let answer = try rig.drive(.key(rig.owner, .character),
                                        reply: apply || stale ? scriptedReply("い") : nil, then: nil)
-            #expect(answer == (apply || stale ? .consumed : .passThrough))
+            #expect(answer == (apply || stale || host == .changeBeforeSend ? .consumed : .passThrough))
             #expect(rig.log.filter { $0 == .reset }.count == (stale ? 2 : 1))
             #expect(rig.log.filter { $0 == .key }.count == (apply || stale ? 1 : 0))
             #expect(!rig.log.contains(.commit))
@@ -361,7 +369,7 @@ extension InterruptedTests {
                 #expect(rig.core.phase.mark?.text == "い")
             } else {
                 #expect(rig.writes.isEmpty)
-                let changed = host == .changeDuringCheck
+                let changed = host == .changeBeforeSend || host == .changeDuringCheck
                 #expect(doc.text == (host == .rewritten || changed ? "前きょう新" : "前きょう後"))
                 #expect(doc.mark == (host == .newMark || host == .oldMarkMoves ? selected : priorMark))
                 #expect(doc.selection == (host == .moved || changed ? 5..<5 : selected))
@@ -520,8 +528,12 @@ extension InterruptedTests {
         }
     }
 
-    @Test(arguments: [false, true], [false, true])
-    func FailedReplayPreservesTheMarkBeforeTheNextKey(live: Bool, changed: Bool) throws {
+    @Test(arguments: [false, true])
+    func FailedReplayPreservesTheMarkBeforeTheNextKey(live: Bool) throws {
+        try checkReplay(live: live, changed: false)
+    }
+
+    fileprivate func checkReplay(live: Bool, changed: Bool) throws {
         let rig = try CoreRig(live: live)
         try rig.key(.character, scriptedReply("きょうは"))
         if changed {
@@ -620,5 +632,54 @@ extension InterruptedTests {
         #expect(doc.mark == 4..<5)
         #expect(doc.selectedRangeReads == reads)
         #expect(doc.textReads == 0)
+    }
+}
+
+extension InterruptedTests {
+    @Test(arguments: [false, true], [false, true])
+    func protectionDuringFailedReplayPreservesTheApplicationsSpelling(live: Bool, changed: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        let doc = rig.document
+        try rig.press(.text("日本"))
+        try #require(doc.mark == 1..<3)
+        rig.clearLog()
+        rig.duringSend = { driver in
+            try #require(driver.log.last == .key)
+            if changed { try doc.replace("東京", cursor: 2..<2) }
+            doc.secure = true
+        }
+        let answer = try rig.key(.return, failed)
+        #expect(answer == .consumed)
+        let surviving = changed ? "前東京" : "前日本"
+        try #require(doc.text == surviving + "後" && doc.mark == 1..<3)
+        #expect(rig.writes.isEmpty)
+        let reads = (doc.selectedRangeReads, doc.textReads)
+        let next = try rig.press(.text("い"), character: "i")
+        #expect(next == .consumed)
+        #expect(rig.requests.last?.context.text == .protected)
+        #expect(doc.text == surviving + "い後")
+        #expect(doc.mark == 3..<4)
+        #expect(doc.selection == 4..<4)
+        try rig.press(.enter)
+        #expect(doc.text == surviving + "い後")
+        #expect(doc.mark == nil)
+        #expect(doc.selectedRangeReads == reads.0)
+        #expect(doc.textReads == reads.1)
+        #expect(rig.session.commits == 1)
+        #expect(rig.session.lastCommit == nil)
+        #expect(rig.log.filter { $0 == .key }.count == 3)
+    }
+}
+
+extension ResilienceTests {
+    @Test(arguments: [false, true])
+    func reactivationDuringSendInvalidatesTheSeparateSelection(live: Bool) throws {
+        try InterruptedTests().checkSeparateSelection(live: live, host: .reactivate)
+    }
+
+    @Test(arguments: [false, true])
+    func keyDuringFailedReplayStartsAnotherMark(live: Bool) throws {
+        try InterruptedTests().checkReplay(live: live, changed: true)
     }
 }

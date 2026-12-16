@@ -6,7 +6,7 @@ extension Core {
         if case .cursor = frame.trigger { return prior }
         switch plan.action {
         case .mark(let text, let selection):
-            stageCandidates(text.isEmpty ? nil : frame.reply)
+            stageCandidates(text.isEmpty ? nil : facts.reply)
             reservation = nil
             if text.isEmpty { return .idle(nil) }
             let preview = plan.verification == .undoPreview ? prior.undoTarget : nil
@@ -31,28 +31,31 @@ extension Core {
 
     func beginSplit(_ first: String, _ rest: String, _ selection: MarkedRange,
                     _ reply: Reply, _ frame: InputContext) -> Step {
-        frame.reply = reply
+        facts.reply = reply
         return write(.commit(first), frame, then: .present, suffix: (rest, selection))
     }
 
     private func afterPrefix(_ outcome: WriteOutcome, _ frame: InputContext) -> Step {
-        frame.typingTarget = nil
-        guard outcome == .confirmed, case .remainder(let pending?) = phase else {
+        facts.typingTarget = nil
+        guard outcome == .confirmed || outcome == .replacedExactMark,
+              case .remainder(let pending?) = phase else {
             return deferRemainder(frame)
         }
-        return write(.mark(pending.text, selection: pending.selection), frame, then: .present)
+        // The replacement evidence belongs to this call, never to resumeRemainder.
+        return write(.mark(pending.text, selection: pending.selection), frame, then: .present,
+                     afterExactMark: outcome == .replacedExactMark)
     }
 
     private func deferRemainder(_ frame: InputContext) -> Step {
-        frame.reply = nil
+        facts.reply = nil
         if candidate != nil { return present(frame) }
         if reservation != nil { return schedule(frame) }
         return finish(frame)
     }
 
     func resumeRemainder(_ frame: InputContext) -> Step {
-        guard case .remainder(let pending?) = phase, frame.protection == .normal,
-              frame.key != .unmapped, frame.selection == pending.caret else { return discardRemainder(frame) }
+        guard case .remainder(let pending?) = phase, facts.protection == .normal,
+              frame.key != .unmapped, facts.selection == pending.caret else { return discardRemainder(frame) }
         return write(.mark(pending.text, selection: pending.selection), frame, then: .route)
     }
 
@@ -67,7 +70,7 @@ extension Core {
         switch frame.key {
         case .escape: return reset(frame, then: .finish)
         case .character, .shiftCharacter, .backslash:
-            frame.selection = nil
+            facts.selection = nil
             return reset(frame, then: .observeFreshKey)
         case .eisu, .kana: return reset(frame, then: .route)
         case nil, .space, .return, .delete, .other, .directCommand, .tab, .unmapped, .arrow:
@@ -79,12 +82,13 @@ extension Core {
     // Resolve a target anew for each step. A reported location at the end of
     // a mark must never replace the original anchor.
     func write(_ action: WriteAction, _ frame: InputContext, then next: FollowUp,
-               suffix: (String, MarkedRange)? = nil, preview: Committed? = nil) -> Step {
+               suffix: (String, MarkedRange)? = nil, preview: Committed? = nil,
+               afterExactMark: Bool = false) -> Step {
         let old = phase.mark
         let origin: DocumentRange?
         let target: WriteTarget
         var priorText: String?
-        var priorSelection = frame.selection
+        var priorSelection = facts.selection
         var prefix: SelectedText?
         var documentLength: Int?
         if case .remainder(let rest?) = phase {
@@ -93,7 +97,7 @@ extension Core {
             priorSelection = rest.caret
             prefix = rest.prefix
             documentLength = rest.documentLength
-        } else if let fresh = frame.typingTarget {
+        } else if let fresh = facts.typingTarget {
             target = .selection(fresh.range)
             origin = fresh.range
             priorText = fresh.text
@@ -103,7 +107,7 @@ extension Core {
             origin = preview.span
             priorText = preview.text
             priorSelection = preview.caret
-        } else if let selected = frame.selected {
+        } else if let selected = facts.selected {
             target = .selection(selected.range)
             origin = selected.range
             priorText = selected.text
@@ -114,36 +118,37 @@ extension Core {
             priorText = mark.text
             priorSelection = mark.previousCaret
         } else {
-            origin = frame.selection
+            origin = facts.selection
             target = .noMark
         }
         if suffix != nil, case .commit(let text) = action, let origin,
            WritePlan.needsLength(text, at: origin, replacing: old?.text) {
-            documentLength = frame.documentLength
+            documentLength = facts.documentLength
         }
         let anchor = origin.map {
             WriteAnchor(original: $0, documentLength: documentLength,
-                        commitCursorOffset: frame.reply?.result?.cursorOffset ?? 0,
+                        commitCursorOffset: facts.reply?.result?.cursorOffset ?? 0,
                         priorText: priorText, priorSelection: priorSelection,
                         knownLength: old?.knownLength, prefix: prefix)
         }
         var plan = WritePlan(token: frame.token, ordinal: WriteOrdinal(number()),
-                             protection: frame.protection, target: target, action: action,
+                             protection: facts.protection, target: target, action: action,
                              anchor: anchor)
         plan.suffix = suffix
-        if let fresh = frame.typingTarget { plan.recovery = .typing(fresh) }
-        if case .commit = action, frame.reply?.privateInput != true {
-            plan.undoID = frame.reply?.result?.undoID
+        if let fresh = facts.typingTarget { plan.recovery = .typing(fresh) }
+        if case .commit = action, facts.reply?.privateInput != true {
+            plan.undoID = facts.reply?.result?.undoID
         }
         if case .cursor = frame.trigger {
             plan.styling = old?.styling ?? .plain
         } else if case .remainder(let pending?) = phase {
             plan.styling = pending.styling
+            if afterExactMark { plan.verification = .afterExactMark }
         } else {
-            plan.styling = MarkStyle(frame.reply)
+            plan.styling = MarkStyle(facts.reply)
             if preview != nil {
                 plan.verification = .undoPreview
-            } else if frame.selected == nil {
+            } else if facts.selected == nil {
                 switch phase {
                 case .idle: plan.verification = .initial
                 case .editing(let prior) where !prior.anchored: plan.verification = .continuing
@@ -162,7 +167,8 @@ extension Core {
             return undoWritten(plan, outcome, frame, then: next, original: original)
         }
         if plan.splitPrefix,
-           outcome == .confirmed || outcome == .targetChanged || outcome == .unlocatedPrefix {
+           outcome == .confirmed || outcome == .replacedExactMark ||
+           outcome == .targetChanged || outcome == .unlocatedPrefix {
             return afterPrefix(outcome, frame)
         }
         if plan.anchor?.prefix != nil, outcome == .notAttempted {
@@ -176,31 +182,32 @@ extension Core {
             if let mark = phase.mark {
                 recover(mark)
             } else {
-                ended()
+                ended(.sessionReset)
             }
             return discardSession(frame)
         }
-        frame.retryTap = false
+        facts.retryTap = false
         switch plan.action {
         case .commit(let text):
-            ended()
             advanceContext()
+            var target: Committed?
             if let change, let id = plan.undoID, outcome != .unlocatedPrefix, !text.isEmpty,
                let caret = DocumentRange(location: outcome == .insertedAtEnd ? change.written.end
                                                                              : change.selection.location,
                                          length: 0) {
-                ended(Committed(id: id, text: text, span: change.written,
-                                      caret: caret, cursorOffset: frame.reply?.result?.cursorOffset ?? 0))
+                target = Committed(id: id, text: text, span: change.written,
+                                   caret: caret, cursorOffset: facts.reply?.result?.cursorOffset ?? 0)
             }
+            ended(.confirmedCommit(target))
         case .mark: break
         }
-        frame.selection = change?.selection
-        if case .route = next, plan.anchor?.prefix != nil, let length = frame.documentLength,
+        facts.selection = change?.selection
+        if case .route = next, plan.anchor?.prefix != nil, let length = facts.documentLength,
            let change, change.documentLength == nil {
             let (updated, overflow) = length.addingReportingOverflow(change.written.length)
-            frame.documentLength = overflow ? nil : updated
+            facts.documentLength = overflow ? nil : updated
         } else {
-            frame.documentLength = change?.documentLength
+            facts.documentLength = change?.documentLength
         }
         return advance(frame, next)
     }
@@ -209,10 +216,9 @@ extension Core {
                   _ change: ExpectedChange?, _ frame: InputContext, _ preview: Committed?) -> Mark {
         let id = phase.mark?.version.edit ?? EditID(number())
         return Mark(version: EditVersion(edit: id, revision: RevisionID(number())),
-                    text: text, range: change?.written, protection: frame.protection,
-                    knownLength: preview?.span.length,
-                    previousCaret: preview?.caret, selection: selection, styling: styling,
-                    anchored: preview != nil, declinedSpelling: preview?.text)
+                    text: text, range: change?.written, protection: facts.protection,
+                    selection: selection, styling: styling, anchored: preview != nil,
+                    undo: preview.map { .preview($0, inferred: $0.caret) })
     }
 }
 

@@ -189,7 +189,7 @@ struct RecoveryTests {
         #expect(rig.document.text == "前😀後")
     }
 
-    private func waiting(live: Bool) throws -> CoreRig {
+    fileprivate func waiting(live: Bool) throws -> CoreRig {
         let rig = try CoreRig(live: live)
         let callback = Reply.Callback(commandType: 29, generation: 7,
                                       reading: "にほん", delayMilliseconds: 10)
@@ -238,33 +238,6 @@ struct RecoveryTests {
         #expect(!rig.log.contains(.submit))
         #expect(rig.document.text == "前日本後")
         #expect(rig.document.mark == 1..<3)
-    }
-
-    // CorrectionResumesOnlyForTheSameUnfinishedMark: both kinds of
-    // suspension after the poll, including the next editing key.
-    @Test(arguments: [false, true], [false, true])
-    func interruptionDuringCorrectionDoesNotReplayASentRequest(live: Bool, ended: Bool) throws {
-        let rig = try waiting(live: live)
-        let old = try #require(rig.reservation)
-        rig.duringSend = { driver in try driver.notify(.deactivate(driver.owner)) }
-        rig.now = old.2
-        try rig.notify(.correctionDue(old.0, old.1), reply: scriptedReply("日本"))
-        if ended {
-            rig.document.mark = nil
-            rig.document.selection = 5..<5
-        }
-        try rig.reactivate()
-        #expect(rig.log.filter { $0 == .correct }.count == 1)
-        #expect(!rig.log.contains(.reserve))
-        #expect(rig.writes.isEmpty)
-        #expect(rig.document.text == "前にほん後")
-        #expect(rig.log.filter { $0 == .reset }.count == 1)
-        try rig.key(.character, scriptedReply("い"), character: "i")
-        #expect(rig.document.text == (ended ? "前にほん後い" : "前にほんい後"))
-        #expect(rig.document.markedText == "い")
-        try rig.key(.return, scriptedReply(commit: "い"))
-        #expect(rig.document.text == (ended ? "前にほん後い" : "前にほんい後"))
-        #expect(rig.document.mark == nil)
     }
 
     @Test(arguments: [false, true])
@@ -592,8 +565,12 @@ extension RecoveryTests {
         #expect(doc.selection == 4..<4)
     }
 
-    @Test(arguments: [false, true], [false, true])
-    func reactivationDuringUndoConfirmationDoesNotDuplicateTheRestoredWord(live: Bool, reactivate: Bool) throws {
+    @Test(arguments: [false, true])
+    func typingAfterUndoContinuesTheRestoredWord(live: Bool) throws {
+        try checkRestoredWord(live: live, reactivate: false)
+    }
+
+    fileprivate func checkRestoredWord(live: Bool, reactivate: Bool) throws {
         let doc = FakeDocument("", selection: 0..<0)
         let rig = try CoreRig(doc, live: live)
         rig.viaHost = true
@@ -629,5 +606,72 @@ extension RecoveryTests {
                 "本文 \(doc.text.debugDescription)、送信順 \(sends)、書き込み \(rig.writes.map(\.action))、結果 \(rig.outcomes)")
         #expect(doc.mark == (sends.contains(.reset) ? 4..<5 : 0..<5))
         #expect(doc.selection == 5..<5)
+    }
+}
+
+extension ResilienceTests {
+    // CorrectionResumesOnlyForTheSameUnfinishedMark: both kinds of
+    // suspension after the poll, including the next editing key.
+    @Test(arguments: [false, true], [false, true])
+    func interruptionDuringCorrectionDoesNotReplayASentRequest(live: Bool, ended: Bool) throws {
+        let rig = try RecoveryTests().waiting(live: live)
+        let old = try #require(rig.reservation)
+        rig.duringSend = { driver in try driver.notify(.deactivate(driver.owner)) }
+        rig.now = old.2
+        try rig.notify(.correctionDue(old.0, old.1), reply: scriptedReply("日本"))
+        if ended {
+            rig.document.mark = nil
+            rig.document.selection = 5..<5
+        }
+        try rig.reactivate()
+        #expect(rig.log.filter { $0 == .correct }.count == 1)
+        #expect(!rig.log.contains(.reserve))
+        #expect(rig.writes.isEmpty)
+        #expect(rig.document.text == "前にほん後")
+        #expect(rig.log.filter { $0 == .reset }.count == 1)
+        try rig.key(.character, scriptedReply("い"), character: "i")
+        #expect(rig.document.text == (ended ? "前にほん後い" : "前にほんい後"))
+        #expect(rig.document.markedText == "い")
+        try rig.key(.return, scriptedReply(commit: "い"))
+        #expect(rig.document.text == (ended ? "前にほん後い" : "前にほんい後"))
+        #expect(rig.document.mark == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func reactivationDuringUndoConfirmationDoesNotDuplicateTheRestoredWord(live: Bool) throws {
+        try RecoveryTests().checkRestoredWord(live: live, reactivate: true)
+    }
+}
+
+extension ResilienceTests {
+    @Test(arguments: [false, true])
+    func shortcutInjectedDuringUndoGetsItsOwnAnswer(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        try rig.press(.text("日本"))
+        try rig.press(.enter)
+        let id = try #require(rig.session.lastCommit?.undoID)
+        try rig.press(.kana)
+        rig.clearLog()
+        rig.duringSend = { preparing in
+            try #require(preparing.log.last == .prepareUndo(id))
+            preparing.duringSend = { confirming in
+                try #require(confirming.log.last == .undo(id))
+                try #require(confirming.document.markedText == "日本")
+                let shortcut = try confirming.key(.unmapped)
+                #expect(shortcut == .passThrough)
+            }
+        }
+        let kana = try rig.press(.kana)
+        #expect(kana == .consumed)
+        #expect(rig.session.undos == 1)
+        #expect(rig.log.filter { $0 == .prepareUndo(id) || $0 == .undo(id) } == [.prepareUndo(id), .undo(id)])
+        let answers: [CoreRig.Action] = [.finish(.passThrough), .delegate, .finish(.consumed)]
+        #expect(rig.log.filter { answers.contains($0) } == answers)
+        #expect(rig.document.text == "前日本後")
+        try rig.press(.text("い"), character: "i")
+        #expect(rig.document.text == "前日本い後")
+        #expect(rig.document.markedText == rig.session.reading)
+        #expect(rig.session.undos == 1)
     }
 }

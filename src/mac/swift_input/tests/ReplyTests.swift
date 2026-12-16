@@ -228,8 +228,12 @@ struct CallbackTests {
         #expect(TitiqMatchesResumeCommand(data))
     }
 
-    @Test(arguments: [false, true], [UInt32(0), 45])
-    func switchingFieldsInvalidatesTheResume(live: Bool, delay: UInt32) throws {
+    @Test(arguments: [false, true])
+    func switchingFieldsInvalidatesTheResume(live: Bool) throws {
+        try checkResume(live: live, delay: 45)
+    }
+
+    fileprivate func checkResume(live: Bool, delay: UInt32) throws {
         let first = FakeDocument()
         let rig = try CoreRig(first, live: live)
         let second = FakeDocument("別欄")
@@ -251,5 +255,12 @@ struct CallbackTests {
         #expect(rig.writes.isEmpty)
         #expect(first.text == "前後")
         #expect(second.text == "別欄")
+    }
+}
+
+extension ResilienceTests {
+    @Test(arguments: [false, true])
+    func switchingFieldsDuringSendInvalidatesTheImmediateResume(live: Bool) throws {
+        try CallbackTests().checkResume(live: live, delay: 0)
     }
 }

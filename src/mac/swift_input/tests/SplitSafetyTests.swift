@@ -491,26 +491,26 @@ extension SplitSafetyTests {
 
     @Test(arguments: [false, true])
     func UnwrittenNextKeyRechecksTheOldEditAtEachBoundary(_ live: Bool) throws {
-        // kCancelAfterReset and kFirstAfterReset. Check the field through
-        // an actual activation instead of overriding the client lookup.
-        for cancel in [false, true] {
-            let rig = try start(live)
-            let first = rig.document
-            rig.afterWrite = { $0.document.selection = 3..<4 }
-            try split(rig)
-            let other = FakeDocument("別欄")
-            rig.clearLog()
-            if !cancel { rig.duringSend = { try $0.activate(other) } }
-            let answer = try rig.key(cancel ? .escape : .character)
-            #expect(answer == .consumed)
-            #expect(rig.log.contains(.reset))
-            #expect(!rig.log.contains(.key))
-            #expect(rig.writes.isEmpty)
-            #expect(first.text == "前この後")
-            #expect(first.selection == 3..<4)
-            #expect(first.mark == nil)
-            #expect(other.text == "別欄")
-        }
+        try checkReset(live: live, cancel: true)
+    }
+
+    fileprivate func checkReset(live: Bool, cancel: Bool) throws {
+        let rig = try start(live)
+        let first = rig.document
+        rig.afterWrite = { $0.document.selection = 3..<4 }
+        try split(rig)
+        let other = FakeDocument("別欄")
+        rig.clearLog()
+        if !cancel { rig.duringSend = { try $0.activate(other) } }
+        let answer = try rig.key(cancel ? .escape : .character)
+        #expect(answer == .consumed)
+        #expect(rig.log.contains(.reset))
+        #expect(!rig.log.contains(.key))
+        #expect(rig.writes.isEmpty)
+        #expect(first.text == "前この後")
+        #expect(first.selection == 3..<4)
+        #expect(first.mark == nil)
+        #expect(other.text == "別欄")
     }
 }
 
@@ -860,5 +860,12 @@ extension SplitSafetyTests {
         #expect(doc.selection == 5..<5)
         #expect(rig.log.filter { $0 == .delegate }.count == 1)
         #expect(rig.log.filter { $0 == .key }.count == 1)
+    }
+}
+
+extension ResilienceTests {
+    @Test(arguments: [false, true])
+    func switchingFieldsDuringResetPreventsThePendingKey(live: Bool) throws {
+        try SplitSafetyTests().checkReset(live: live, cancel: false)
     }
 }

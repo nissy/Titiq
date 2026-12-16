@@ -581,3 +581,276 @@ extension WriteBoundaryTests {
         #expect(doc.selection == 4..<4)
     }
 }
+
+extension WriteBoundaryTests {
+    enum MarkClick: CaseIterable { case none, beforeMutation, afterMutation }
+
+    @Test(arguments: [false, true], MarkClick.allCases)
+    func clickDuringOrdinaryMarkDoesNotRepeatTheReading(live: Bool, click: MarkClick) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        let doc = rig.document
+        let interrupt: CoreRig.Hook = { driver in
+            try #require(driver.log.last == .mark)
+            try #require(doc.markedText == (click == .beforeMutation ? nil : "あ"))
+            try driver.notify(.click(driver.owner))
+        }
+        switch click {
+        case .none: break
+        case .beforeMutation: rig.duringWrite = interrupt
+        case .afterMutation: rig.afterWrite = interrupt
+        }
+        let first = try rig.press(.text("あ"))
+        #expect(first == .consumed)
+        try #require(doc.text == "前あ後" && doc.mark == 1..<2)
+        let second = try rig.press(.text("い"), character: "i")
+        #expect(second == .consumed)
+        #expect(doc.text == "前あい後", "次打 \(rig.log)")
+        #expect(doc.selection == 3..<3)
+        #expect(doc.mark == (rig.log.contains(.reset) ? 2..<3 : 1..<3))
+        #expect(doc.markedText == rig.session.reading)
+        try rig.press(.enter)
+        #expect(doc.text == "前あい後")
+        #expect(doc.mark == nil)
+        #expect(rig.session.commits == 1)
+        #expect(rig.log.filter { $0 == .key }.count == 3)
+        #expect(rig.log.filter { $0 == .finish(.consumed) }.count == 3)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func sameFieldWithoutSelectionKeepsTheReading(live: Bool, reactivate: Bool) throws {
+        let doc = FakeDocument()
+        doc.capabilities.remove(.selectedRange)
+        let rig = try CoreRig(doc, live: live)
+        rig.viaHost = true
+        try rig.key(.character, shown("あ", "亜"))
+        try #require(doc.mark == 1..<2)
+        try #require(rig.page?.2.rows.first?.value == "亜")
+        if reactivate { try rig.activate(doc) }
+        #expect(rig.page?.2.rows.first?.value == "亜")
+        #expect(rig.session.reading == "あ")
+        let answer = try rig.press(.text("い"), character: "i")
+        #expect(answer == .consumed)
+        #expect(doc.text == "前あい後")
+        #expect(doc.mark == 1..<3)
+        #expect(doc.selection == 3..<3)
+        try rig.press(.enter)
+        #expect(doc.text == "前あい後")
+        #expect(doc.mark == nil)
+        #expect(doc.selectedRangeReads == 0)
+        #expect(!rig.log.contains(.reset))
+        #expect(rig.session.commits == 1)
+        #expect(rig.log.filter { $0 == .key }.count == 3)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func submitDuringInitialObservationKeepsTheFirstKey(live: Bool, submit: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        let doc = rig.document
+        if submit {
+            doc.onMarkRead = {
+                doc.onMarkRead = nil
+                #expect(rig.log == [.observe])
+                do { try rig.notify(.submit(rig.owner)) } catch { Issue.record(error) }
+            }
+        }
+        let first = try rig.press(.text("あ"))
+        #expect(first == .consumed)
+        #expect(doc.markedText == "あ")
+        #expect(rig.log.filter { $0 == .key || $0 == .submit || $0 == .delegate } == [.key])
+        try rig.press(.text("い"), character: "i")
+        #expect(doc.text == "前あい後")
+        #expect(doc.mark == 1..<3)
+        #expect(doc.selection == 3..<3)
+        try rig.press(.enter)
+        #expect(doc.text == "前あい後")
+        #expect(doc.mark == nil)
+        #expect(rig.session.commits == 1)
+        #expect(rig.log.filter { $0 == .finish(.consumed) }.count == 3)
+    }
+
+    enum PreparationNotice: CaseIterable { case none, submit, click, failure }
+
+    @Test(arguments: [false, true], PreparationNotice.allCases)
+    func preparingANewFieldKeepsItsSettings(live: Bool, notice: PreparationNotice) throws {
+        let rig = try CoreRig(live: !live, probe: true)
+        rig.viaHost = true
+        let first = rig.document
+        try rig.press(.text("あ"))
+        rig.clearLog()
+        let second = FakeDocument("別欄")
+        second.capabilities.remove(.selectedRange)
+        let fresh = InputSettings(mode: .hiragana, liveConversion: live,
+                                  correctionContext: false, yenAsBackslash: true)
+        rig.preparedSettings = notice == .failure ? nil : fresh
+        rig.duringPrepare = { driver in
+            try #require(driver.log == [.reset, .prepare])
+            switch notice {
+            case .none, .failure: break
+            case .submit: try driver.notify(.submit(driver.owner))
+            case .click: try driver.notify(.click(driver.owner))
+            }
+        }
+        try rig.activate(second)
+        #expect(rig.log == [.reset, .prepare])
+        if notice == .failure {
+            let early = try rig.press(.text("あ"))
+            #expect(early == .passThrough)
+            #expect(rig.log == [.reset, .prepare, .finish(.passThrough), .delegate])
+            #expect(second.text == "別a欄")
+            #expect(second.mark == nil)
+            rig.preparedSettings = fresh
+            try rig.activate(second)
+            #expect(rig.log.filter { $0 == .prepare }.count == 2)
+        }
+        let answer = try rig.press(.text("い"), character: "i")
+        #expect(answer == .consumed)
+        let context = try #require(rig.requests.last?.context)
+        #expect(context.settings.liveConversion == live)
+        #expect(!context.settings.correctionContext)
+        #expect(context.settings.yenAsBackslash)
+        #expect(context.capabilities == second.capabilities)
+        #expect(rig.log.filter { $0 == .key || $0 == .testKey || $0 == .submit } == [.key])
+        let expected = notice == .failure ? "別aい欄" : "別い欄"
+        #expect(second.text == expected)
+        #expect(second.mark == (notice == .failure ? 2..<3 : 1..<2))
+        try rig.press(.enter)
+        #expect(second.text == expected)
+        #expect(second.mark == nil)
+        #expect(second.selectedRangeReads == 0)
+        #expect(first.text == "前あ後")
+        #expect(first.mark == 1..<2)
+        #expect(rig.session.commits == 1)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func firstProtectedKeyAfterClickStartsAFreshReading(live: Bool, resetSucceeds: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        let doc = rig.document
+        try rig.press(.text("きょう"))
+        try rig.notify(.click(rig.owner))
+        try #require(doc.mark == 1..<4)
+        let reads = (doc.selectedRangeReads, doc.textReads)
+        rig.clearLog()
+        doc.secure = true
+        rig.resetSucceeds = resetSucceeds
+        let first = try rig.press(.text("い"), character: "i")
+        #expect(first == .consumed)
+        #expect(rig.session.failedResets == (resetSucceeds ? 0 : 1))
+        #expect(rig.log.filter { $0 == .key || $0 == .reset || $0 == .delegate } == [.reset, .key])
+        #expect(rig.requests.last?.context.text == .protected)
+        #expect(doc.text == "前きょうい後", "保護中の初打 \(rig.log)")
+        #expect(doc.mark == 4..<5)
+        rig.resetSucceeds = true
+        try rig.press(.text("う"), character: "u")
+        #expect(doc.text == "前きょういう後")
+        #expect(doc.mark == 4..<6)
+        #expect(doc.selection == 6..<6)
+        try rig.press(.enter)
+        #expect(doc.text == "前きょういう後")
+        #expect(doc.mark == nil)
+        #expect(doc.selectedRangeReads == reads.0)
+        #expect(doc.textReads == reads.1)
+        #expect(rig.session.commits == 1)
+        #expect(rig.session.lastCommit == nil)
+    }
+}
+
+extension WriteBoundaryTests {
+    enum AfterScheduling: CaseIterable { case switchField, endMark, refreshList }
+
+    @Test(arguments: [false, true], AfterScheduling.allCases)
+    func scheduledPageAndCorrectionExpireTogether(live: Bool, change: AfterScheduling) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        let original = rig.document
+        func show(_ generation: UInt32) throws {
+            if !live { try rig.press(.text("にほん")) }
+            let page = samplePage(.conversion, ["日本", "二本"], focus: 0)
+            let poll = Reply.Callback(commandType: 29, generation: generation,
+                                      reading: "にほん", delayMilliseconds: 10)
+            try rig.key(live ? .character : .space,
+                        scriptedReply("日本", candidates: page, callback: poll, live: live))
+        }
+        try show(1)
+        let old = try #require(rig.page)
+        let poll = try #require(rig.reservation)
+        switch change {
+        case .switchField:
+            try rig.activate(FakeDocument("別欄"))
+            try show(2)
+        case .refreshList:
+            try show(2)
+        case .endMark:
+            original.mark = nil
+        }
+        let current = rig.page
+        let pending = rig.reservation
+        rig.clearLog()
+        rig.now = poll.2
+        let row = CandidateAction(list: old.1, kind: .select, category: .conversion, id: 1, value: "二本")
+        try rig.notify(.candidate(old.0, row))
+        try rig.notify(.correctionDue(poll.0, poll.1))
+        #expect(!rig.log.contains(.candidate))
+        #expect(!rig.log.contains(.correct))
+        #expect(!rig.log.contains(.submit))
+        #expect(rig.writes.isEmpty)
+        #expect(rig.session.commits == 0)
+        #expect(original.text == "前日本後")
+        if change == .endMark {
+            #expect(rig.page == nil)
+            #expect(rig.core.currentReservation == nil)
+            #expect(original.mark == nil)
+        } else {
+            try #require(current != nil && pending != nil)
+            #expect(current?.1 != old.1)
+            #expect(pending?.1 != poll.1)
+            #expect(rig.page?.1 == current?.1)
+            #expect(rig.core.currentReservation?.id == pending?.1)
+            #expect(rig.document.markedText == "日本")
+            #expect(rig.requests.isEmpty)
+        }
+        try rig.press(.text("い"), character: "i")
+        #expect(rig.document.text == (change == .switchField ? "別日本い欄" : "前日本い後"))
+        #expect(rig.document.mark == (change == .endMark ? 3..<4 : 1..<4))
+    }
+}
+
+extension WriteBoundaryTests {
+    @Test(arguments: [false, true], [false, true])
+    func visitingAProtectedFieldDoesNotReplayEitherReading(live: Bool, ended: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        let first = rig.document
+        try rig.press(.text("日本"))
+        let second = FakeDocument("別欄")
+        second.secure = true
+        try rig.activate(second)
+        rig.clearLog()
+        try rig.press(.text("う"), character: "u")
+        try rig.press(.enter)
+        #expect(rig.requests.map(\.context.text) == [.protected, .protected])
+        #expect(rig.session.lastCommit == nil)
+        try #require(first.mark == 1..<3)
+        if ended { first.mark = nil }
+        rig.clearLog()
+        try rig.activate(first)
+        #expect(rig.writes.isEmpty)
+        #expect(first.text == "前日本後")
+        #expect(rig.session.reading.isEmpty)
+        try rig.press(.text("い"), character: "i")
+        #expect(first.text == "前日本い後")
+        #expect(first.mark == 3..<4)
+        #expect(first.selection == 4..<4)
+        try rig.press(.enter)
+        #expect(first.text == "前日本い後")
+        #expect(first.mark == nil)
+        #expect(second.text == "別う欄")
+        #expect(second.mark == nil)
+        #expect(second.selectedRangeReads == 0)
+        #expect(second.textReads == 0)
+        #expect(rig.session.commits == 2)
+    }
+}

@@ -18,6 +18,88 @@ Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreTests.swift) と [Fak
 
 ## 同一操作列の比較
 
+### TextEdit の部分確定と追加入力（#211）
+
+2026-12-17、`1535a855e` からの作業ツリー。[#211](https://github.com/nissy/Titiq/issues/211) の判定は[部分確定の条件](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)に従う。
+[Swift の TextEditTraceReplay](../src/mac/swift_input/tests/TextEditTraceReplay.swift) と [旧受け口の同名試験](../src/mac/mozc_imk_input_controller_test.mm) は、変換結果から後半を置いて Return を押すまでを照合する。実機の打鍵、学習、ファイル保存はこの試験に含めない。
+
+| 対象 | 位置・長さともに NSNotFound（実測2条件） | 長さ0の対照2条件 |
+| --- | --- | --- |
+| v2.1.0 タグ、差し替え版相当の main | 各2件合格 | 各2件合格 |
+| 統合版・Swift 版の修正前 | 各2件で後半が欠落 | 各2件合格 |
+| 両受け口の修正後 | 各2件合格 | 各2件合格 |
+
+過去版はリポジトリ直下で [tools/titiq_verify/replay_textedit.zsh](../tools/titiq_verify/replay_textedit.zsh) を引数なし（元のタグ）、または `7c52585d3`（差し替え版相当）で実行する。過去の受け口を一時ディレクトリに展開し、現在の旧受け口の試験から共通の4件だけを加える。タグや作業ツリーは書き換えない。
+
+追加の負例は両モードで、カーソル移動、前半の変更、古い後半の残存、初回の照合失敗と再試行などを検査した。
+初回の証拠を再利用せず、下線なしを新たに確認した後だけ後半を1回戻す。
+Swift は開発用と最適化の両方で199本中196本、旧受け口は最適化で184本中181本合格。両方とも下記の第4回から保留した3本は失敗のまま。再接続77本・変換562本・ツール3本・表生成2本はすべて合格。
+
+[仮想 Mac の TextEdit](titiq_vm.md#trace-a-combined-commit-in-textedit) では、同じ作業ツリーから計測を無効にして両受け口を個別にビルド・公証した。
+各版でライブオンの Ctrl+N 後は「いい天気」、オフの i 後は「い」だけに下線が残った。Return を押した後の表示と保存した本文はそれぞれ「今日はいい天気」「今日はい」で、末尾の改行なし。対象4操作は各1回、全件合格。入力元の確認や導入許可画面で止まった6回は対象操作の前なので別に記録した。物理 Mac や他のアプリは未確認。
+
+### 第4回の割り込み検査
+
+2026-12-17、`1535a855e` からの作業ツリー。番号は[入り得る順番](titiq_swift_design.md#第4回で確認した入り得る順番)に対応する。
+同じアプリで同じ通知順が起きたことを示す検査ではない。製品が実際に呼ぶ場所での割り込みと、変換先やアプリの状態変化を模型で再現した。
+
+| 第4回の指摘 | Swift の検査 | 判定に使う結果 |
+| --- | --- | --- |
+| ① 下線の更新中のクリック | `clickDuringOrdinaryMarkDoesNotRepeatTheReading` | 更新前後にクリックを挟んでも「あい」は1回だけ確定 |
+| ② 位置を照会できない同じ欄の再有効化 | `sameFieldWithoutSelectionKeepsTheReading` | 旧読みを消さず、次打後の下線と最後の本文が一致 |
+| ④ 初打の照会中の確定要求 | `submitDuringInitialObservationKeepsTheFirstKey` | 下線のない欄で最初の「あ」を1回だけ送る |
+| ⑤ 入力欄の準備中の通知 | `preparingANewFieldKeepsItsSettings` | 次の欄の設定だけを使用。準備失敗時の委譲と再準備も確認 |
+| ⑥ 保護開始と初期化失敗 | `firstProtectedKeyAfterClickStartsAFreshReading` | 本文と選択の読み出しを増やさず「きょういう」を保持 |
+| ⑦ 保護開始と復元失敗、同じ長さの変更 | `protectionDuringFailedReplayPreservesTheApplicationsSpelling` | アプリの「東京」を「日本」に書き戻さず「東京い」を保持 |
+
+①②④⑤⑥は[書き込み境界の試験](../src/mac/swift_input/tests/WriteBoundaryTests.swift)、⑦は[中断試験](../src/mac/swift_input/tests/InterruptedTests.swift)。
+置き換え前は上記6本（対照含め28条件）の各試験に失敗例があった。⑤の準備失敗2条件を追加した後の30条件を両モードで検査。
+③の同期通信中の打鍵など、製品で同じ再入を確認していない注入試験は `ResilienceTests` として区別する。
+「処理中に保護状態が変わる」と「同期通信の途中に別のキー処理が実行される」は別の条件。
+[変換側の模型](../src/mac/swift_input/tests/FakeSession.swift)は入力モード・読み・確定・初期化に独自の記録を持つ。表記を指定する試験では辞書の精度や学習の永続化は判定しない。
+
+#### 追加の照合と結果
+
+- [前文の再取得](../src/mac/swift_input/tests/EditProofTests.swift)で通常の長さと短い再取得の両方を通し、対象を変えたら未送信となることを確認した。`ReturningToASeparateSelectionRequiresAnExplicitTarget` は別位置の照合中の変更を送信直前と直後に分ける。
+- `scheduledPageAndCorrectionExpireTogether` は別欄への移動・下線終了・新しい一覧の表示後に前のクリックと補正通知を返す。`visitingAProtectedFieldDoesNotReplayEitherReading` は入力欄と保護欄の往復を確認する。実際の画面位置を照会している最中の割り込みと、SDK 呼び出し中のシステム全体の保護変更は未確認。
+- `ResilienceTests` は同期通信中の割り込みを含む。③の `shortcutInjectedDuringUndoGetsItsOwnAnswer` は変換対象外のショートカットを返し、取り消しを一度だけ承認できるかを検査する。任意の文字入力をこの時点で受けた実測ではない。
+
+| 検査 | 結果 |
+| --- | --- |
+| Swift 製品経路の回帰試験と契約の検査 | 184本中181本合格。追加した6本30条件は全て合格 |
+| Swift 状態機械の耐性試験 | 12本合格。上の184本には含めない |
+| Swift 全体 | fastbuild と opt の両方で196本中193本合格。失敗3本、6条件、検査箇所20。終了コード3 |
+| 表生成、ツール操作 | 2本と3本が合格 |
+| 統合版の受け口 | 既存166本が合格。比較13本中10本合格、Swift と同じ3本が失敗。終了コード3 |
+| 共有する接続と変換 | `client_reconnect_test` 77本と `session_test` 562本が合格 |
+
+両版の失敗は `ReconvertRejectedMarkPreservesSelectionOnSpace`、`SplitCommitUnavailableCaretDefersReturn`、`NativeKeyDuringRemainderPreservesTheClause`（Swift は先頭小文字）の両モード。
+[比較の前提](titiq_swift_design.md#第3回コードレビューの合意と変更理由)を維持し、アプリから返る情報や操作の結果を実測と区別する。
+
+#### 第5回レビュー前の TextEdit での再検査
+
+2026-12-17、上記の Swift 版を有効にした検証用パッケージを、仮想 Mac の使い捨て複製に導入。合成入力後の画面・本文・保存内容を照合した。↵ は改行。
+
+| [対象操作](titiq_swift_input.md#再検証が必要な実アプリの操作) | 条件と結果 |
+| --- | --- |
+| 部分確定 | MS-IME、オン。「今日はいい天気」→ Ctrl+N の直後に「今日は」だけになり、Return 後「今日は↵」を保存。前後に文字がある例と「この橋」でも後半が消えた |
+| 変換に続けて入力 | ことえり、オフ。「今日は」のあと i を1打で「今日は↵」、2打で「今日はi↵」を保存。2打目の i は半角英字 |
+| 選択再変換 | ことえり、オフ。メニュー、Ctrl+Shift+R、かな2回とも選択部分に下線が付き、Space → Return 後に「前日本後」を保存 |
+| 確定取り消し | ことえり、オフ。「日本」→ Ctrl+Backspace → Ctrl+K → Return で「ニホン」を保存。かな2回の検査は最初の確定語が「ニホン」で比較を保留 |
+
+**配布保留。** 前半確定と後半の未確定入力が連続する2操作で欠落した。模型の位置取得不能・下線拒否と同じ条件が実際に起きたかは未計測。各操作の反対モードは未確認。配布版では日本語入力の準備を確認できず、保留の2場面×両モードは判定していない。
+
+#### TextEdit での追加計測と模型の再生
+
+2026-12-17、[検証専用の記録](titiq_vm.md#trace-a-combined-commit-in-textedit)を有効にして各操作を1回実行した。以下は直前の未計測の結果と区別する。対象は Swift 版。配布版での発生は未判定。
+
+| 操作 | 前半の挿入と残りの書き込み | Return |
+| --- | --- | --- |
+| MS-IME・オン、Ctrl+N | 確定3・未確定4。前半の位置を特定して挿入し、選択 {3,0}、文書長3。後半は未実行 | 後半を再照合して未実行。変換を初期化しアプリに返した |
+| ことえり・オフ、i | 確定3・未確定1。前半の位置を特定して挿入し、選択 {3,0}。後半は未実行 | 選択 {3,0}、文書長3のまま。前の例と同じ経過 |
+
+両例とも前半の挿入後、下線の位置・長さは繰り返し両方とも `NSNotFound`。後半の [verifyCommit](../src/mac/swift_input/EditProof.swift#L120) は前半の本文照合に到達せず、後半の `setMarkedText` は0回。入力欄と有効化番号は変わらない。最終保存は「今日は」と改行。従来の模型の下線なし報告 `{NSNotFound,0}` では両例が成功し、この報告だけを実測値に替えると両例で同じ欠落が再現した。比較は一時的な試験で実行し、通常の試験件数には加えていない。[先行実験](titiq_swift_mark_experiment.md#L53)のとおり、取得不能の値だけで下線が終了したとは判断できない。
+
 ### 第3回の置き換え後の結果
 
 2026-12-17、`codex/swift-input-v2` の `d37e791f9` に重ねた未コミット版。以下は単体試験の結果。Swift と統合版では試験の構成が異なり、同じ本数でも全てが対ではない。

@@ -11,7 +11,7 @@ extension Core {
     }
 
     private func canReadContext(_ frame: InputContext) -> Bool {
-        (phase.mark == nil || frame.typingTarget != nil) && frame.protection == .normal
+        (phase.mark == nil || facts.typingTarget != nil) && facts.protection == .normal
             && capabilities.contains([.selectedRange, .surroundingText])
     }
 
@@ -21,7 +21,7 @@ extension Core {
                                     correctionContext: settings.correctionContext,
                                     yenAsBackslash: settings.yenAsBackslash)
         let context = RequestContext(settings: options, capabilities: capabilities,
-            text: frame.protection == .protected ? .protected : .normal(preceding: nil, correctionPreceding: nil),
+            text: facts.protection == .protected ? .protected : .normal(preceding: nil, correctionPreceding: nil),
             privateInput: nil)
         var request = Request(token: frame.token, id: RequestID(number()), kind: kind,
                               revision: revision, context: context)
@@ -29,12 +29,12 @@ extension Core {
             request.changingOwner = changed
         }
         if case .key = kind {
-            request.typingTarget = frame.typingTarget
-            if !frame.restoring, canReadContext(frame) {
-                request.precedingLength = frame.correctionLength
+            request.typingTarget = facts.typingTarget
+            if !facts.restoring, canReadContext(frame) {
+                request.precedingLength = facts.correctionLength
             }
         }
-        if case .reconvert = kind { request.reconversionCallback = frame.reconversionCallback }
+        if case .reconvert = kind { request.reconversionCallback = facts.reconversionCallback }
         return self.request(request, frame, then: next, approving: original)
     }
 
@@ -45,7 +45,7 @@ extension Core {
         case .registerWord: return registerWord(frame)
         case .toolResult(let reply):
             guard let result = reply.result else { return finish(frame) }
-            frame.reply = reply
+            facts.reply = reply
             return write(.commit(result.text), frame, then: .present)
         case .deactivate: return finish(frame)
         case .submit: return phase.mark == nil ? finish(frame) : send(.submit, frame)
@@ -59,7 +59,7 @@ extension Core {
             case .unmapped: return delegate(frame)
             case .kana: return switchMode(.hiragana, frame)
             case .eisu:
-                if frame.doubleTap { return send(.commitRaw, frame) }
+                if facts.doubleTap { return send(.commitRaw, frame) }
                 return switchMode(phase.mark == nil ? .direct : .halfASCII, frame)
             case .backslash:
                 if mode == .direct && settings.yenAsBackslash {
@@ -91,7 +91,11 @@ extension Core {
             if !succeeded {
                 switch next {
                 case .prepare, .route, .observeFreshKey: break
-                case .finish, .retryCharacter, .afterMode, .present, .schedule, .resume, .reset,
+                case .resume:
+                    // EnsureCallCommand invalidates history even on failure.
+                    // The unsent key still needs the host-side recovery proof.
+                    guard case .recovering = phase else { return finish(frame) }
+                case .finish, .retryCharacter, .afterMode, .present, .schedule, .reset,
                      .applyReply, .launchTool, .callback: return finish(frame)
                 }
             }
@@ -99,7 +103,7 @@ extension Core {
         case .testKey:
             // Only used without a composition. A missing context hint does
             // not determine whether the actual key was handled.
-            if succeeded { frame.correctionLength = reply.live.precedingTextRequestLength ?? 0 }
+            if succeeded { facts.correctionLength = reply.live.precedingTextRequestLength ?? 0 }
             return send(.key, frame)
         case .prepareUndo: return preview(reply, frame)
         case .undo: return finish(frame) // Handled by the approval transition.
@@ -117,8 +121,8 @@ extension Core {
             if case .turnOff = kind { mode = .direct }
             // A host commit cannot carry candidates or an undo target into
             // the field the application may be about to select.
-            frame.reply = nil
-            let fallback = !succeeded || (frame.modeTarget == nil && reply.result == nil)
+            facts.reply = nil
+            let fallback = !succeeded || (facts.modeTarget == nil && reply.result == nil)
             if fallback, let mark = phase.mark {
                 return write(.commit(mark.text), frame, then: .reset)
             }
@@ -145,11 +149,11 @@ extension Core {
             if case .commitRaw = kind { return switchMode(phase.mark == nil ? .direct : .halfASCII, frame) }
             return finish(frame)
         }
-        frame.reply = reply
-        if let selected = frame.selected {
+        facts.reply = reply
+        if let selected = facts.selected {
             guard reply.result?.text.isEmpty == false || reply.preedit?.text.isEmpty == false
             else { return finish(frame) }
-            return check(.selection(selected, frame.protection), .afterSelection, frame)
+            return check(.selection(selected, facts.protection), .afterSelection, frame)
         }
         if let url = reply.url, reply.deletion == nil {
             return external(.open(url), frame, then: .applyReply)
@@ -158,7 +162,7 @@ extension Core {
     }
 
     func apply(_ reply: Reply, _ frame: InputContext) -> Step {
-        let action = ReplyWrites(reply, replacing: phase.mark != nil && frame.typingTarget == nil)
+        let action = ReplyWrites(reply, replacing: phase.mark != nil && facts.typingTarget == nil)
         if let confirmed = reply.currentMode {
             mode = confirmed
             returnMode = reply.status?.activated == false ? nil : reply.status?.comebackMode
@@ -182,11 +186,11 @@ extension Core {
         case .launchTool: return launchTool(frame)
         case .callback: return schedule(frame)
         case .applyReply:
-            guard let reply = frame.reply else { return finish(frame) }
+            guard let reply = facts.reply else { return finish(frame) }
             return apply(reply, frame)
         case .afterMode:
-            frame.modeTarget = nil
-            if frame.key == .kana && frame.doubleTap { return reedit(frame) }
+            facts.modeTarget = nil
+            if frame.key == .kana && facts.doubleTap { return reedit(frame) }
             return finish(frame)
         case .present: return present(frame)
         case .schedule: return afterPresentation(frame)

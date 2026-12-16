@@ -247,12 +247,12 @@ Space の変換を成立させる。文字・Delete・Esc もこの順を通る�
 
 ### 再検証が必要な実アプリの操作
 
-`d37e791f9` の仮想 Mac の TextEdit で再現。右端は関連試験であり、実アプリの代替にはしない。以下はすべて未解決。
+`d37e791f9` の仮想 Mac の TextEdit で再現。右端は関連試験であり、実アプリの代替にはしない。[第5回レビュー前の再検査](titiq_swift_port.md#第5回レビュー前の-textedit-での再検査)で部分確定と追加入力の欠落を再確認。選択再変換と取り消しは一部の条件で成功し、両モードでの確認は完了していない。
 
 | 入力条件 | 最後に確認する結果 | 比較する統合版の試験 |
 | --- | --- | --- |
-| MS-IME、両モード、kyouhaiitenki → Space → Ctrl+N → Return | 今日はいい天気、残りの欠落・重複・改行なし | SplitCommitRecoversOnlyTheUnwrittenPartBeforeTheNextKey |
-| ことえり、ライブオフ、kyouha → Space → i を1打または2打 → Return | 今日はい／今日はいい、オンも比較 | TypingAfterConversionByState、SplitCommitNeverUsesTheMovedSelectionForItsPreedit |
+| MS-IME、両モード、kyouhaiitenki → Space → Ctrl+N → Return | 今日はいい天気、残りの欠落・重複・改行なし | TextEditTraceReplay（オン）、SplitCommitRecoversOnlyTheUnwrittenPartBeforeTheNextKey |
+| ことえり、ライブオフ、kyouha → Space → i を1打または2打 → Return | 今日はい／今日はいい、オンも比較 | TextEditTraceReplay（オフ1打）、TypingAfterConversionByState、SplitCommitNeverUsesTheMovedSelectionForItsPreedit |
 | 両モード、前後の間の nihon または日本を選択 → 再変換 → Space → Return | キー・かな2回・メニューから開始でき、選択を空白で上書きしない | ReplacementRangeIsUsedOnceForTheMarkedText |
 | 両モード、nihon → Space → Return → Ctrl+Backspace → Ctrl+K → Return | ニホン、重複・改行なし。かな2回も比較 | UndoWithCaretReportedOnlyAfterMarkSupportsCtrlKAndEnter |
 

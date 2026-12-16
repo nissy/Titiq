@@ -25,11 +25,15 @@ private final class ProofClient: NSObject {
     var writes = 0
     var onRead: (() -> Void)?
     var onSelection: (() -> Void)?
+    var onLength: (() -> Void)?
     var onWrite: (() -> Void)?
 
     @objc func supportsProperty(_ tag: UInt32) -> Bool { true }
     @objc func markedRange() -> NSRange { reportedMark ?? mark }
-    @objc func length() -> UInt { UInt(document.utf16.count) }
+    @objc func length() -> UInt {
+        onLength?()
+        return UInt(document.utf16.count)
+    }
     @objc func selectedRange() -> NSRange {
         selectionReads += 1
         onSelection?()
@@ -580,5 +584,66 @@ extension EditProofTests {
         #expect(client.document == "前今日後")
         #expect(client.commits == 1)
         #expect(rig.log == [.key, .key])
+    }
+}
+
+extension EditProofTests {
+    enum ReadPoint: CaseIterable { case length, selection, firstRead, shorterRead }
+
+    @Test(arguments: [false, true], ReadPoint.allCases)
+    func changingTheTargetDuringContextQueriesCancelsTheUnsentKey(live: Bool, point: ReadPoint) throws {
+        try #require(HostAdapter.protection == .normal)
+        for changeField in [false, true] {
+            let rig = try CoreRig(live: live, probe: true)
+            let client = ProofClient()
+            client.document = String(repeating: "あ", count: 300)
+            client.selection = NSRange(location: 300, length: 0)
+            client.limit = 100
+            guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)) else {
+                throw CoreRig.Failure.unexpectedCommand
+            }
+            func current() -> Bool { rig.core.isCurrent(token) }
+            let report = HostAdapter.observe(client, current: current)
+            let interrupt: () -> Void = {
+                do {
+                    if changeField { try rig.activate(FakeDocument("別欄")) }
+                    else { try rig.notify(.click(rig.owner)) }
+                } catch { Issue.record(error) }
+            }
+            if point == .length { client.onLength = interrupt }
+            let length = HostAdapter.documentLength(client, current: current)
+            rig.core.observeLength(length, for: token)
+            let next = rig.step(.observed(token, report))
+            let final: Step
+            if point == .length {
+                #expect(length == nil)
+                final = next
+            } else {
+                guard case .perform(.send(let probe)) = next, case .testKey = probe.kind,
+                      rig.core.beginRequest(probe),
+                      case .perform(.send(let request)) = rig.step(rig.accept(
+                        scriptedReply(consumed: false, precedingLength: 128), for: probe)),
+                      case .key = request.kind, let limit = request.precedingLength else {
+                    throw CoreRig.Failure.unexpectedCommand
+                }
+                if point == .selection { client.onSelection = interrupt }
+                client.onRead = { [weak client] in
+                    if client?.reads.count == (point == .firstRead ? 1 : 2) { interrupt() }
+                }
+                let context = HostAdapter.context(client, settings: request.context.settings,
+                                                  correctionLength: limit, current: current)
+                #expect(context == nil)
+                #expect(!rig.core.beginRequest(request))
+                final = rig.step(.cancelledBeforeCall(request.token, request.id))
+            }
+            guard case .finish(let answer) = final else { throw CoreRig.Failure.noKeyAnswer }
+            #expect(answer == (changeField ? .consumed : .passThrough))
+            let expectedReads = point == .shorterRead ? [257, 100] : (point == .firstRead ? [257] : [])
+            #expect(client.reads.map(\.length) == expectedReads)
+            #expect(client.writes == 0)
+            #expect(rig.writes.isEmpty)
+            #expect(rig.session.reading.isEmpty)
+            #expect(rig.session.commits == 0)
+        }
     }
 }

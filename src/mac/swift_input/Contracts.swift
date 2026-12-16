@@ -251,7 +251,7 @@ struct WritePlan: Sendable {
     let target: WriteTarget
     let action: WriteAction
     let anchor: WriteAnchor?
-    enum Verification: Sendable { case initial, continuing, anchored, undoPreview }
+    enum Verification: Sendable { case initial, continuing, anchored, undoPreview, afterExactMark }
     var verification: Verification = .anchored
     var styling: MarkStyle = .plain
     var recovery: RecoveryWrite?
@@ -266,7 +266,7 @@ enum WriteOutcome: Equatable, Sendable {
     case notAttempted
     // All remaining outcomes imply the SDK call started, including when it
     // reentered IMK and changed the target before control returned.
-    case confirmed, targetChanged, unconfirmed
+    case confirmed, replacedExactMark, targetChanged, unconfirmed
 }
 
 enum Proof: Sendable {
