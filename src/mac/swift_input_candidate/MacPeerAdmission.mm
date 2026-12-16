@@ -4,6 +4,7 @@
 
 #include <Security/Security.h>
 #include <bsm/libbsm.h>
+#include <dispatch/dispatch.h>
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <sys/socket.h>
@@ -146,13 +147,13 @@ bool MatchesRole(audit_token_t token, SecRequirementRef requirement) {
 
 class MacPeerAdmission::QuarantinedSocket {
  public:
-  explicit QuarantinedSocket(int fd) : fd_(fd) {}
   QuarantinedSocket(const QuarantinedSocket&) = delete;
   QuarantinedSocket& operator=(const QuarantinedSocket&) = delete;
   ~QuarantinedSocket() { if (fd_ >= 0) close(fd_); }
 
  private:
   friend class Control;
+  explicit QuarantinedSocket(int fd) : fd_(fd) {}
   const int fd_;
   // No descriptor release, key transport, or conversion to AdmittedPeer.
 };
@@ -203,20 +204,17 @@ class MacPeerAdmission::Control : public std::enable_shared_from_this<Control> {
                                       Monotonic::time_point expires, AdmissionStage& stage);
   ~Control() { xpc_connection_cancel(connection_); }
 
-  // One non-editing exchange on the owned and authenticated descriptor.
-  // Incoming protocol bytes never stand in for live control/OS evidence.
-  std::unique_ptr<CorrelatedSocket> CorrelateSameSocketHello(
-      std::unique_ptr<QuarantinedSocket> socket, AdmissionStage& stage);
-  // Consumes the receipt on both outcomes. No access to the retained fd is
-  // exposed, and an empty snapshot does not authenticate a future reply.
-  std::unique_ptr<BoundarySnapshot> TakeBoundarySnapshot(
-      std::unique_ptr<CorrelatedSocket> receipt, AdmissionStage& stage);
-
  private:
   struct Hello {
     Identity sender;
     PeerGeneration generation;
+    std::unique_ptr<QuarantinedSocket> socket;
   };
+  // The accepted event is the only source of the descriptor. These consume
+  // it and the resulting receipt, respectively; neither exports an fd.
+  std::unique_ptr<CorrelatedSocket> CorrelateSameSocketHello(AdmissionStage& stage);
+  std::unique_ptr<BoundarySnapshot> TakeBoundarySnapshot(
+      std::unique_ptr<CorrelatedSocket> receipt, AdmissionStage& stage);
   Control(xpc_connection_t connection, ScopedCF<SecRequirementRef> requirement,
           Identity local, uint32_t protocol, std::array<uint64_t, 2> nonce,
           Monotonic::time_point expires)
@@ -302,7 +300,7 @@ std::shared_ptr<MacPeerAdmission::Control> MacPeerAdmission::Control::Arm(
 }
 
 void MacPeerAdmission::Control::Receive(xpc_object_t event) {
-  std::lock_guard lock(mutex_);
+  std::unique_lock lock(mutex_);
   if (std::exchange(event_seen_, true) || consumed_) {
     invalidated_ = true;  // A conflicting event or loss kills this control proof.
     control_status_ = AdmissionStage::kControlAuthentication;
@@ -315,7 +313,7 @@ void MacPeerAdmission::Control::Receive(xpc_object_t event) {
   }
   if (!event || xpc_get_type(event) != XPC_TYPE_DICTIONARY) return;
   control_status_ = AdmissionStage::kHandshake;
-  if (xpc_dictionary_get_count(event) != 4) return;
+  if (xpc_dictionary_get_count(event) != 5) return;
   const auto protocol = Number(event, "version");
   const auto generation = Number(event, "generation");
   const auto high = Number(event, "challenge_hi");
@@ -328,13 +326,38 @@ void MacPeerAdmission::Control::Receive(xpc_object_t event) {
     control_status_ = AdmissionStage::kUserSession;
     return;
   }
-  hello_.emplace(Hello{peer, PeerGeneration{protocol_, *generation, nonce_}});
+  if (!ControlIsLiveLocked(control_status_)) return;
+  // Duplicate exactly the FD boxed in the authenticated event; the event
+  // itself is borrowed. Do not mutate a sender's open-file/socket options.
+  const auto attachment = xpc_dictionary_get_value(event, "data_fd");
+  control_status_ = AdmissionStage::kInvalidDescriptor;
+  if (!attachment || xpc_get_type(attachment) != XPC_TYPE_FD) return;
+  auto socket = std::unique_ptr<QuarantinedSocket>(new QuarantinedSocket(xpc_fd_dup(attachment)));
+  const int flags = socket->fd_ < 0 ? -1 : fcntl(socket->fd_, F_GETFD);
+  // The public API does not promise CLOEXEC on a duplicate. Refuse such
+  // a descriptor rather than accepting a separately configured fallback.
+  if (flags < 0 || (flags & FD_CLOEXEC) == 0 || !ControlIsLiveLocked(control_status_)) return;
+  hello_.emplace(Hello{peer, PeerGeneration{protocol_, *generation, nonce_}, std::move(socket)});
   control_status_ = AdmissionStage::kAuthenticatedControlHello;
+  lock.unlock();
+
+  // Leave XPC free to deliver invalidation while the bounded AF exchange
+  // waits. The queue holds only a weak owner; until consumed, cancellation
+  // or owner destruction drops the FD without waiting for this work.
+  const std::weak_ptr<Control> weak = weak_from_this();
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    if (auto owner = weak.lock()) {
+      AdmissionStage stage = AdmissionStage::kControlAuthentication;
+      auto receipt = owner->CorrelateSameSocketHello(stage);
+      if (receipt) {
+        (void)owner->TakeBoundarySnapshot(std::move(receipt), stage);
+      }
+    }
+  });
 }
 
 std::unique_ptr<MacPeerAdmission::CorrelatedSocket>
-MacPeerAdmission::Control::CorrelateSameSocketHello(
-    std::unique_ptr<QuarantinedSocket> socket, AdmissionStage& stage) {
+MacPeerAdmission::Control::CorrelateSameSocketHello(AdmissionStage& stage) {
   std::optional<Hello> hello;
   {
     std::lock_guard lock(mutex_);
@@ -349,6 +372,7 @@ MacPeerAdmission::Control::CorrelateSameSocketHello(
   if (Monotonic::now() >= expires_) { stage = AdmissionStage::kChallengeExpired; return {}; }
   stage = AdmissionStage::kInvalidDescriptor;
   auto owner = weak_from_this().lock();
+  auto socket = std::move(hello->socket);
   if (!owner || !socket || socket->fd_ < 0) return {};
   const int fd = socket->fd_;
   const int flags = fcntl(fd, F_GETFD);
