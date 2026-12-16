@@ -926,10 +926,28 @@ mozc_cc_binary(
     deps = [":lifecycle_imk_probe_lib"],
 )
 
+# The same SDK class is used with or without an editing port. The native
+# callback observer only links this shell, not the edit or transport closure.
+mozc_objc_library(
+    name = "swift_input_candidate_sdk_shell",
+    srcs = ["swift_input_candidate/Controller.mm"],
+    hdrs = [
+        "swift_input_candidate/ControllerSDK.h",
+        "swift_input_candidate/ControllerSDKInternal.h",
+    ],
+    sdk_frameworks = [
+        "AppKit",
+        "InputMethodKit",
+    ],
+    tags = ["manual"],
+    visibility = ["//visibility:private"],
+    alwayslink = True,
+)
+
 # Manual link/package check only, never a Titiq installer input.
 mozc_objc_library(
     name = "swift_input_candidate_controller",
-    srcs = ["swift_input_candidate/Controller.mm"],
+    srcs = ["swift_input_candidate/ControllerPort.mm"],
     hdrs = ["swift_input_candidate/Controller.h"],
     sdk_frameworks = [
         "AppKit",
@@ -940,6 +958,7 @@ mozc_objc_library(
         ":keycode_map",
         ":lifecycle_trial_swift",
         ":lifecycle_trial_wire",
+        ":swift_input_candidate_sdk_shell",
         "//protocol:commands_cc_proto",
     ],
     alwayslink = True,
@@ -991,8 +1010,11 @@ mozc_objc_library(
     ],
 )
 
-# The default retains the inert main. Opting in also requires an explicit
-# runtime argument; ordinary macOS launches do not start a server.
+# The default retains the inert main and its bundle role. The opt-in builds
+# the distinct developer role for a nil-endpoint SDK callback check only.
+_SWIFT_CANDIDATE_DEV_ID = MACOS_BUNDLE_ID_PREFIX + ".SwiftCandidateDev"
+_SWIFT_CANDIDATE_DEV_NAME = "TitiqSwiftCandidateDev"
+
 config_setting(
     name = "swift_input_candidate_manual_cocoa_binding_enabled",
     define_values = {"TITIQ_MANUAL_COCOA_BINDING": "1"},
@@ -1009,7 +1031,8 @@ mozc_objc_library(
     }),
     copts = select({
         ":swift_input_candidate_manual_cocoa_binding_enabled": [
-            "-DTITIQ_COCOA_BINDING_BUNDLE_ID=" + MACOS_BUNDLE_ID_PREFIX + ".SwiftCandidate",
+            "-DTITIQ_COCOA_BINDING_BUNDLE_ID=" + _SWIFT_CANDIDATE_DEV_ID,
+            "-DTITIQ_COCOA_BINDING_BUNDLE_NAME=" + _SWIFT_CANDIDATE_DEV_NAME,
         ],
         "//conditions:default": [],
     }),
@@ -1023,7 +1046,7 @@ mozc_objc_library(
     }),
     tags = ["manual"],
     deps = select({
-        ":swift_input_candidate_manual_cocoa_binding_enabled": [],
+        ":swift_input_candidate_manual_cocoa_binding_enabled": [":swift_input_candidate_sdk_shell"],
         "//conditions:default": [":swift_input_candidate_controller"],
     }),
 )
@@ -1031,10 +1054,20 @@ mozc_objc_library(
 mozc_macos_application(
     name = "swift_input_candidate_bundle",
     app_icons = ["//data/images/mac:product_icon.icns"],
-    bundle_id = MACOS_BUNDLE_ID_PREFIX + ".SwiftCandidate",
-    bundle_name = "TitiqSwiftCandidate",
+    bundle_id = select({
+        ":swift_input_candidate_manual_cocoa_binding_enabled": _SWIFT_CANDIDATE_DEV_ID,
+        "//conditions:default": MACOS_BUNDLE_ID_PREFIX + ".SwiftCandidate",
+    }),
+    bundle_name = select({
+        ":swift_input_candidate_manual_cocoa_binding_enabled": _SWIFT_CANDIDATE_DEV_NAME,
+        "//conditions:default": "TitiqSwiftCandidate",
+    }),
     features = ["disable_legacy_signing"],
     infoplists = ["swift_input_candidate/Info.plist"],
+    additional_infoplists = select({
+        ":swift_input_candidate_manual_cocoa_binding_enabled": ["swift_input_candidate/DeveloperActivation.plist"],
+        "//conditions:default": ["swift_input_candidate/DefaultActivation.plist"],
+    }),
     resources = [
         "//data/images/mac:direct.tiff",
         "//data/images/mac:full_ascii.tiff",

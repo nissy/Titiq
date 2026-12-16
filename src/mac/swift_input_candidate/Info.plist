@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>Japanese</string>
 	<key>CFBundleDisplayName</key>
-	<string>TitiqSwiftCandidate</string>
+	<string>$(PRODUCT_NAME)</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIconFile</key>
@@ -15,7 +15,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>TitiqSwiftCandidate</string>
+	<string>$(PRODUCT_NAME)</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CSResourcesFileMapped</key>
@@ -180,17 +180,13 @@
 		</array>
 	</dict>
 	<key>InputMethodConnectionName</key>
-	<string>TitiqSwiftCandidate_1_Connection</string>
+	<string>$(PRODUCT_NAME)_1_Connection</string>
 	<key>InputMethodServerControllerClass</key>
 	<string>TQSwiftInputController</string>
 	<key>InputMethodServerDelegateClass</key>
 	<string>TQSwiftInputController</string>
 	<key>InputMethodServerDataSourceClass</key>
 	<string>TQSwiftInputController</string>
-	<key>LSBackgroundOnly</key>
-	<string>1</string>
-	<key>LSUIElement</key>
-	<string>1</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>TISIntendedLanguage</key>

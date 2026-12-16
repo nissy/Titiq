@@ -1,7 +1,7 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 #pragma once
-#import <InputMethodKit/InputMethodKit.h>
+#import "mac/swift_input_candidate/ControllerSDK.h"
 
 #include <memory>
 #include <string_view>
@@ -44,9 +44,6 @@ class Connection {
 @property(nonatomic, readonly) NSNumber* titiqRevision;
 @end
 
-@interface TQSwiftInputController : IMKInputController
-@end
-
 namespace mozc::mac_candidate {
 
 // The offscreen fixtures use the actual SDK class without registering it.
@@ -71,8 +68,8 @@ struct LocalPortProbeState {
   TQTrialWrite armedOfferResult = TQTrialWriteNotOffered;
 };
 
-// Without a trace this constructs the same physically unbound port used by
-// normal SDK initialization. A trace requires a real isolated endpoint.
+// Without a trace, the fixture binds a test port with no endpoint. Normal SDK
+// initialization binds no port at all. A trace requires a real isolated endpoint.
 TQSwiftInputController* MakeLocalPortProbeController(
     id client, std::unique_ptr<Connection> endpoint,
     id<TQSwiftCandidateDisplay> display, LocalPortProbeState* trace,

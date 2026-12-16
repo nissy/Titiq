@@ -321,13 +321,24 @@ def _tweak_strings(name, strings):
         tweaked_strings.append(string_name)
     return tweaked_strings
 
-def mozc_macos_application(name, bundle_name, infoplists, strings = [], bundle_id = None, tags = [], **kwargs):
+def mozc_macos_application(
+        name,
+        bundle_name,
+        infoplists,
+        strings = [],
+        bundle_id = None,
+        tags = [],
+        *,
+        additional_infoplists = [],
+        **kwargs):
     """Rule to create .app for macOS.
 
     Args:
       name: name for macos_application.
       bundle_name: bundle_name for macos_application.
       infoplists: infoplists are tweaked and applied to macos_application.
+      additional_infoplists: literal plist fragments appended without tweaking;
+          may be selected at the application rule.
       strings: strings are tweaked and applied to macos_application.
       bundle_id: bundle_id for macos_application.
       tags: tags for macos_application.
@@ -337,7 +348,7 @@ def mozc_macos_application(name, bundle_name, infoplists, strings = [], bundle_i
         name = name,
         bundle_id = bundle_id or (MACOS_BUNDLE_ID_PREFIX + "." + bundle_name),
         bundle_name = bundle_name,
-        infoplists = _tweak_infoplists(name, infoplists),
+        infoplists = _tweak_infoplists(name, infoplists) + additional_infoplists,
         strings = _tweak_strings(name, strings),
         minimum_os_version = MACOS_MIN_OS_VER,
         version = "//:version_macos",
