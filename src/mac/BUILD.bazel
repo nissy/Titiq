@@ -945,8 +945,6 @@ mozc_objc_library(
     alwayslink = True,
 )
 
-# Private source boundary. Only the type declaration is shared with the
-# assembly gate; the OS adapter is a separate build-only target.
 mozc_objc_library(
     name = "swift_input_candidate_peer_types",
     hdrs = ["swift_input_candidate/MacPeerAdmission.h"],
@@ -974,20 +972,6 @@ mozc_objc_library(
     sdk_dylibs = ["libbsm"],
     tags = ["manual"],
     visibility = ["//visibility:private"],
-)
-
-mozc_objc_library(
-    name = "swift_input_candidate_os_admission",
-    srcs = ["swift_input_candidate/MacPeerAdmission.mm"],
-    sdk_frameworks = ["Security"],
-    tags = ["manual"],
-    visibility = ["//visibility:private"],
-    deps = [
-        ":swift_input_candidate_peer_identity",
-        ":swift_input_candidate_release_inspection",
-        "//ipc:fixed_peer_frame",
-        "//ipc:fixed_peer_socket_io",
-    ],
 )
 
 # Assembly gate only. No system proof provider or runtime connection is wired.

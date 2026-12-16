@@ -19,6 +19,8 @@
 
 namespace mozc::ipc::fixed_peer_wire {
 
+// Caller owns a nonblocking socket and has suppressed SIGPIPE. This utility
+// knows only one frame suffix; it never opens, reconnects or retries a frame.
 struct IoObservation {
   size_t bytes = 0;
   int poll_result = -2, poll_error = 0, poll_events = 0;
@@ -49,16 +51,14 @@ inline bool Ready(int fd, short event, Deadline deadline, IoObservation* observe
 }
 
 // Completing the unwritten/unread suffix is within one frame; this never
-// starts a new call or rewinds an interrupted edit. Callers must ensure each
-// syscall is nonblocking and suppresses SIGPIPE on send, using socket setup
-// or per-call flags appropriate to their platform.
-inline bool TransferWithFlags(int fd, std::span<uint8_t> frame, bool write, Deadline deadline,
-                              int flags, bool* eof = nullptr, size_t* progress = nullptr,
-                              IoObservation* observed = nullptr) {
+// starts a new call or rewinds an interrupted edit.
+inline bool Transfer(int fd, std::span<uint8_t> frame, bool write, Deadline deadline,
+                     bool* eof = nullptr, size_t* progress = nullptr,
+                     IoObservation* observed = nullptr) {
   size_t done = 0;
   while (done < frame.size() && Ready(fd, write ? POLLOUT : POLLIN, deadline, observed)) {
-    const ssize_t count = write ? send(fd, frame.data() + done, frame.size() - done, flags) :
-                                  recv(fd, frame.data() + done, frame.size() - done, flags);
+    const ssize_t count = write ? send(fd, frame.data() + done, frame.size() - done, 0) :
+                                  recv(fd, frame.data() + done, frame.size() - done, 0);
     const int error = count < 0 ? errno : 0;
     if (observed) {
       observed->transfer_result = count;
@@ -74,13 +74,6 @@ inline bool TransferWithFlags(int fd, std::span<uint8_t> frame, bool write, Dead
     if (observed) observed->bytes += static_cast<size_t>(count);
   }
   return done == frame.size();
-}
-
-// Existing callers own nonblocking sockets with SIGPIPE already suppressed.
-inline bool Transfer(int fd, std::span<uint8_t> frame, bool write, Deadline deadline,
-                     bool* eof = nullptr, size_t* progress = nullptr,
-                     IoObservation* observed = nullptr) {
-  return TransferWithFlags(fd, frame, write, deadline, 0, eof, progress, observed);
 }
 
 }  // namespace mozc::ipc::fixed_peer_wire

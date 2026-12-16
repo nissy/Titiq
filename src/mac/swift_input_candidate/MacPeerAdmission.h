@@ -29,10 +29,6 @@ class MacPeerAdmission final {
   friend int RunClosedControlHello(std::string_view outer_id, std::string_view pinned_team)
       __attribute__((visibility("hidden")));
   struct ReleaseSpec;
-  class Control;
-  class QuarantinedSocket;
-  class CorrelatedSocket;
-  class BoundarySnapshot;
 };
 
 }  // namespace mozc::client
