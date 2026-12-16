@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # run.zsh --put=.../Titiq.pkg --put=.../tis_tool --put=guest/e2e_textedit.zsh \
-#   --out=<new directory> guest/split_textedit.zsh <segment|continue> \
+#   --out=<new directory> guest/split_textedit.zsh <segment|continue|undo|returnfield> \
 #   <pkg sha256> <tis_tool sha256> [normal|trace]
 
 emulate -L zsh
@@ -21,6 +21,8 @@ readonly scenario=${1:?} pkg_digest=${2:?} tool_digest=${3:?} recording=${4-trac
 case $scenario in
   segment)  target=QASegment; proof=日本; conversion=今日はいい天気; expected=$conversion ;;
   continue) target=QAContinue1; proof=にほん; conversion=今日は; expected=今日はい ;;
+  undo) target=QAUndo; proof=にほん; conversion=日本; expected=日本は ;;
+  returnfield) target=QAReturnA; proof=にほん; conversion=日本; expected=日本い ;;
   *) exit 2 ;;
 esac
 
@@ -48,7 +50,7 @@ mkdir -p "$profile"
 # config.proto fields 41 (session_keymap) and 69 (use_live_conversion).
 case $scenario in
   segment)  printf '\310\002\002\250\004\001' ;;
-  continue) printf '\310\002\003\250\004\000' ;;
+  continue|undo|returnfield) printf '\310\002\003\250\004\000' ;;
 esac > "$profile/config1.db"
 od -An -tx1 "$profile/config1.db" > "$OUT/config.hex"
 
@@ -144,6 +146,12 @@ on run argv
         key code 49
       else if opName is "return" then
         key code 36
+      else if opName is "kanaPair" then
+        key code {104,104}
+      else if opName is "h" then
+        key code 4
+      else if opName is "a" then
+        key code 0
       else if opName is "i" then
         key code 34
       else if opName is "save" then
@@ -162,14 +170,19 @@ ensure_source() {
   pgrep -xu "$UID" Titiq >/dev/null || stop_check exited
   pgrep -xu "$UID" TitiqConverter >/dev/null || stop_check converter-exited
 }
-open_doc() {
+focus_doc() {
   label=$1
   doc="$root/$label.txt"
   phase="$label-open"
-  [[ ! -e $doc ]] || stop_check duplicate
-  : > "$doc"
+  [[ -f $doc && ! -L $doc ]] || stop_check missing-document
   /usr/bin/open -a TextEdit "$doc"
   editor ready
+}
+open_doc() {
+  phase="$1-create"
+  [[ ! -e $root/$1.txt && ! -L $root/$1.txt ]] || stop_check duplicate
+  ( setopt no_clobber; : > "$root/$1.txt" ) || stop_check duplicate
+  focus_doc "$1"
 }
 send_key() {
   phase="$label-$1"
@@ -198,7 +211,7 @@ sleep 2
 /usr/bin/open -a TextEdit
 editor ready
 sleep 3
-if [[ $scenario == continue ]]; then
+if [[ $scenario != segment ]]; then
   /usr/bin/osascript <<'AS'
 tell application "System Events"
   tell process "TextEdit"
@@ -254,6 +267,7 @@ open_doc "$target"
 case $scenario in
   segment)  send_key kyouhaiitenki ;;
   continue) send_key kyouha ;;
+  undo|returnfield) send_key nihonn ;;
 esac
 observe typed
 send_key space
@@ -262,21 +276,51 @@ observe converted "$conversion"
 case $scenario in
   segment)  send_key ctrlN; observe partial "$expected" ;;
   continue) send_key i; observe extra "$expected" ;;
+  undo)
+    send_key return
+    observe committed "$conversion"
+    [[ $observed == "$conversion" ]] || stop_check unconfirmed-commit
+    send_key kanaPair
+    observe restored "$conversion"
+    send_key h
+    observe after-h
+    send_key a
+    observe after-a "$expected"
+    ;;
+  returnfield)
+    open_doc QAReturnB
+    observe away
+    focus_doc "$target"
+    observe returned "$conversion"
+    send_key i
+    observe extra "$expected"
+    ;;
 esac
 send_key return
 observe entered "$expected"
-send_key save
-for i in {1..32}; do
-  if cmp -s "$OUT/$label-entered.ax" "$doc"; then break; fi
-  sleep 0.1
-done
-observe saved
-cp "$doc" "$OUT/$label.saved"
-phase=compare
 result=0
-if cmp -s "$OUT/$label-entered.ax" "$OUT/$label.saved" &&
-   cmp -s "$OUT/$label-saved.ax" "$OUT/$label.saved" &&
-   printf '%s' "$expected" | cmp -s - "$OUT/$label.saved"; then
+save_doc() {
+  local i
+  send_key save
+  for i in {1..32}; do
+    if cmp -s "$OUT/$label-entered.ax" "$doc"; then break; fi
+    sleep 0.1
+  done
+  observe saved
+  cp "$doc" "$OUT/$label.saved"
+  phase="$label-compare"
+  cmp -s "$OUT/$label-entered.ax" "$OUT/$label.saved" &&
+    cmp -s "$OUT/$label-saved.ax" "$OUT/$label.saved" &&
+    printf '%s' "$1" | cmp -s - "$OUT/$label.saved" || result=3
+}
+save_doc "$expected"
+if [[ $scenario == returnfield ]]; then
+  focus_doc QAReturnB
+  observe entered
+  save_doc ""
+  [[ ! -s $OUT/QAReturnB-away.ax ]] || result=3
+fi
+if (( result == 0 )); then
   print -r -- "Saved text matched. Check intermediate screenshots." > "$OUT/result.txt"
 else
   print -r -- "FAIL: saved or displayed text differed" > "$OUT/result.txt"
@@ -288,6 +332,10 @@ if [[ $recording == trace ]]; then
      [[ ! -s $OUT/trace.log ]]; then
     print -r -- "FAIL: trace missing or empty" >> "$OUT/result.txt"
     stop_check missing-trace
+  fi
+  if [[ $scenario == undo ]] && ! grep -Eq 'step send id=[0-9]+ kind=undo( |$)' "$OUT/trace.log"; then
+    print -r -- "FAIL: no undo approval request in trace" >> "$OUT/result.txt"
+    result=3
   fi
 fi
 exit "$result"

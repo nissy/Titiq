@@ -15,7 +15,6 @@ struct Mark {
     let styling: MarkStyle
     var anchored: Bool
     var undo: UndoEvidence?
-    var unconfirmed: WriteOrdinal?
 
     enum UndoEvidence {
         case preview(Committed, inferred: DocumentRange?)
@@ -455,17 +454,80 @@ final class Core {
         if case .ready(.idle(.some)) = state.stage { state.stage = .ready(.idle(nil)) }
     }
 
-    enum EndReason {
-        case sessionReset
-        case confirmedCommit(Committed?)
-        case reconciledHost
+    // Only the matching write callback can produce this receipt. A server
+    // reset has no authority to settle a host write.
+    struct AppliedCommit {
+        fileprivate let owner: Owner
+        fileprivate let version: EditVersion?
+        fileprivate init?(_ plan: WritePlan, _ outcome: WriteOutcome, prior: EditPhase) {
+            guard case .commit = plan.action, !plan.splitPrefix,
+                  outcome == .confirmed || outcome == .insertedAtEnd || outcome == .unlocatedPrefix
+            else { return nil }
+            owner = plan.token.owner
+            version = prior.mark?.version
+        }
     }
 
-    func ended(_ reason: EndReason) {
-        guard case .ready = state.stage else { return }
-        switch reason {
-        case .confirmedCommit(let target): state.stage = .ready(.idle(target))
-        case .sessionReset, .reconciledHost: state.stage = .ready(.idle(nil))
+    func commitApplied(_ receipt: AppliedCommit, undo: Committed? = nil) {
+        guard receipt.owner == owner, case .ready(let prior) = state.stage else { return }
+        if let mark = prior.mark, mark.version != receipt.version { return }
+        guard !hasRemainder else { return }
+        state.stage = .ready(.idle(undo))
+    }
+
+    struct MarkEnd {
+        let version: EditVersion
+        init?(_ report: ObservedRange, for mark: Mark) {
+            guard EditProof.noMark(report) else { return nil }
+            version = mark.version
+        }
+    }
+
+    func markEnded(_ proof: MarkEnd) {
+        guard case .ready(let prior) = state.stage, prior.mark?.version == proof.version else { return }
+        state.stage = .ready(.idle(nil))
+    }
+
+    // Only the current field's unsent suffix can be abandoned. There is
+    // no exit for a pending write or an unresolved application mark here.
+    private struct UnsentRemainder {
+        let context: InputContext
+        @MainActor init?(_ context: InputContext, in core: Core) {
+            guard context.token.owner == core.owner, case .ready(.remainder) = core.state.stage else {
+                return nil
+            }
+            self.context = context
+        }
+    }
+
+    private func abandon(_ proof: UnsentRemainder, then next: FollowUp) -> Step {
+        state.stage = .ready(.idle(nil))
+        return discardSession(proof.context, then: next)
+    }
+
+    private func detachAfterInterruption(_ frame: InputContext) -> Step {
+        guard let proof = UnsentRemainder(frame, in: self) else { return discardSession(frame) }
+        return abandon(proof, then: .finish)
+    }
+
+    func discardRemainder(_ frame: InputContext) -> Step {
+        guard let proof = UnsentRemainder(frame, in: self) else { return finish(frame) }
+        // Native navigation can put the caret back. Any other unhandled
+        // action can change the text without changing the document length.
+        if frame.key == .arrow, case .remainder(.some) = phase {
+            frame.disposition = .passThrough
+            return finish(frame)
+        }
+        if case .mode = frame.trigger { return abandon(proof, then: .route) }
+        switch frame.key {
+        case .escape: return abandon(proof, then: .finish)
+        case .character, .shiftCharacter, .backslash:
+            facts.selection = nil
+            return abandon(proof, then: .observeFreshKey)
+        case .eisu, .kana: return abandon(proof, then: .route)
+        case nil, .space, .return, .delete, .other, .directCommand, .tab, .unmapped, .arrow:
+            frame.disposition = .passThrough
+            return abandon(proof, then: .finish)
         }
     }
 
@@ -688,7 +750,7 @@ final class Core {
             recover(mark)
             return discardSession(context)
         }
-        return reset(context, then: .finish)
+        return detachAfterInterruption(context)
     }
 
     func prepare(_ context: InputContext) -> Step {
@@ -724,7 +786,8 @@ final class Core {
         let detach = leaveOwner()
         if changed {
             if let old = owner, let mark = phase.mark { interrupted[old.field] = mark }
-            clearEdit()
+            state.stage = .ready(.idle(nil))
+            releasePresentation()
             // The inactive field's renderer has already been withdrawn.
             candidate = nil
             state.pendingTap = nil
@@ -780,7 +843,7 @@ final class Core {
                 let context = start(target, trigger, now)
                 context.disposition = .passThrough
                 if case .detach = next { return detachUnfinishedEdit(context) }
-                return reset(context, then: .finish)
+                return detachAfterInterruption(context)
             }
         }
         let context = start(target, trigger, now)
@@ -929,12 +992,25 @@ final class Core {
             } else if plan.splitPrefix {
                 state.stage = .ready(result == .unconfirmed ? prior : offered)
             } else if (result == .unconfirmed || result == .targetChanged), var mark = offered.mark ?? prior.mark {
-                mark.unconfirmed = plan.ordinal
+                mark.anchored = true
                 state.stage = .ready(.recovering(mark))
             } else {
                 state.stage = .ready(offered)
             }
-            return written(plan, result, write.context, then: write.next, original: prior.undoTarget)
+            let receipt = AppliedCommit(plan, result, prior: prior)
+            return written(plan, result, write.context, then: write.next, original: prior.undoTarget,
+                           receipt: receipt)
+        }
+    }
+
+    // Created only after matching the owner's started request and its ID.
+    // This is a server result, never an AppliedCommit or MarkEnd.
+    struct ServerResponse {
+        let kind: Request.Kind
+        let reply: Reply
+        fileprivate init(_ call: Exchange, _ value: Reply) {
+            kind = call.request.kind
+            reply = value
         }
     }
 
@@ -969,6 +1045,6 @@ final class Core {
             expireUndo()
             if reply.error == .restoreFailed, phase.mark != nil { return interruptRecovery(context) }
         }
-        return received(reply, kind, context, then: call.next)
+        return received(ServerResponse(call, reply), context, then: call.next)
     }
 }

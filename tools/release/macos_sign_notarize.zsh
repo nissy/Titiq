@@ -5,10 +5,12 @@
 # Builds the macOS installer signed with Developer ID, has Apple notarize it
 # and staples the ticket to it. See docs/titiq_macos_signing.md.
 #
-#   macos_sign_notarize.zsh build [--name=<word>]
-#   macos_sign_notarize.zsh notarize [--wait] [<pkg>]
-#   macos_sign_notarize.zsh status [<submission id>]
-#   macos_sign_notarize.zsh staple [<pkg>]
+#   macos_sign_notarize.zsh build [--vm-trace] [--name=<word>]
+#   macos_sign_notarize.zsh notarize [--vm-trace] [--wait] [<pkg>]
+#   macos_sign_notarize.zsh status [--vm-trace] [<submission id>]
+#   macos_sign_notarize.zsh staple [--vm-trace] [<pkg>]
+#   --vm-trace selects a diagnostic package and state in dist/vm-trace/.
+#   Only use it with the disposable guest described in docs/titiq_vm.md.
 #
 #   build     Builds the Universal package with the apps signed by the
 #             "Developer ID Application" certificate and the package by the
@@ -40,7 +42,14 @@ setopt err_exit no_unset pipe_fail
 
 readonly ROOT=${0:A:h:h:h}
 readonly SRC_DIR=$ROOT/src
-readonly DIST=$ROOT/dist
+(( $# )) || { sed -n '2,40p' $0; exit 2; }
+cmd=$1; shift
+if [[ ${1:-} == --vm-trace ]]; then
+  shift
+  readonly VM_TRACE=1 DIST=$ROOT/dist/vm-trace
+else
+  readonly VM_TRACE=0 DIST=$ROOT/dist
+fi
 readonly STATE=$DIST/.macos_release_state
 
 die() { print -u2 -- "${ZSH_ARGZERO:t:r}: $*"; exit 2; }
@@ -73,6 +82,24 @@ notary_credentials() {
   notary_auth=(--apple-id $APPLE_ID --password $APPLE_PASSWORD --team-id $DEVELOPMENT_TEAM)
 }
 
+# Inspect the path used by Trace.mm in each executable slice. The package
+# can have been renamed between signing, submission and stapling.
+check_trace_mode() {
+  local tmp=$1 arch found
+  local binary="$tmp/expanded/Titiq.pkg/Payload/Library/Input Methods/Titiq.app/Contents/MacOS/Titiq"
+  for arch in arm64 x86_64; do
+    /usr/bin/lipo "$binary" -thin "$arch" -output "$tmp/$arch" ||
+      die "could not inspect the $arch input executable"
+    if LC_ALL=C /usr/bin/grep -aF 'TitiqSwiftInputTrace.log' "$tmp/$arch" >/dev/null; then
+      found=1
+    else
+      (( $? == 1 )) || die "could not read the $arch input executable"
+      found=0
+    fi
+    (( found == VM_TRACE )) || die "trace mode mismatch in $arch input executable"
+  done
+}
+
 # Fails unless every Mach-O file of package $1 is signed by the Developer ID
 # Application certificate with the hardened runtime and a secure timestamp,
 # and the package itself by the Developer ID Installer certificate: what the
@@ -86,6 +113,7 @@ check_signatures() {
   tmp=$(mktemp -d -t titiq_release)
   {
     pkgutil --expand-full $pkg $tmp/expanded
+    check_trace_mode "$tmp"
     while IFS= read -r -d '' file; do
       [[ $(file -b $file) == *Mach-O* ]] || continue
       info=$(codesign -dvv $file 2>&1) || info=
@@ -107,6 +135,10 @@ check_signatures() {
 
 cmd_build() {
   local word= arg
+  local -a input_flags=(--define=TITIQ_DISPOSABLE_VM=$VM_TRACE)
+  if (( VM_TRACE )); then
+    input_flags+=(--define=TITIQ_SWIFT_INPUT=1 --define=TITIQ_SWIFT_TRACE=1)
+  fi
   for arg in "$@"; do
     case $arg in
       --name=*) word=${arg#--name=} ;;
@@ -127,6 +159,7 @@ cmd_build() {
     --define=TITIQ_INSTALLABLE=1 --define=macos_zenz_runtime=1 \
     --macos_cpus=x86_64,arm64 \
     --define=CODESIGN=release \
+    "${input_flags[@]}" \
     --define="TITIQ_CODESIGN_IDENTITY=$APP_IDENTITY" \
     --define="TITIQ_INSTALLER_IDENTITY=$PKG_IDENTITY")
   local built=$SRC_DIR/bazel-bin/mac/Titiq.pkg
@@ -169,6 +202,9 @@ print(".".join(re.search(r"^TITIQ_RELEASE_VERSION_%s = (\d+)" % k, s, re.M).grou
   commit=$(git -C $ROOT rev-parse --short=9 HEAD)
   [[ -z $(git -C $ROOT status --porcelain --untracked-files=no) ]] || commit+=_dirty
   out=$DIST/Titiq_v${version}${word:+_$word}_${commit}_signed_macos_universal.pkg
+  if (( VM_TRACE )); then
+    out=$DIST/VM_ONLY_${out:t}
+  fi
   mkdir -p $DIST
   [[ ! -e $out ]] || die "exists already: $out"
   cp $built $out
@@ -189,6 +225,7 @@ cmd_notarize() {
   done
   [[ -n $pkg ]] || pkg=$(state_get pkg)
   [[ -f $pkg ]] || die "no package; run build first or name one"
+  check_signatures "$pkg"
   local -a notary_auth
   notary_credentials
   note "sending ${pkg:t} to Apple's notary service"
@@ -202,7 +239,7 @@ cmd_notarize() {
     xcrun notarytool wait $id $notary_auth
     cmd_status $id
   else
-    note "ask for the answer with: ${ZSH_ARGZERO:t} status"
+    note "ask for the answer with: ${ZSH_ARGZERO:t} status${mode_option}"
   fi
 }
 
@@ -216,7 +253,7 @@ cmd_status() {
     python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])')
   note "submission $id: $st"
   case $st in
-    Accepted) note "now run: ${ZSH_ARGZERO:t} staple" ;;
+    Accepted) note "now run: ${ZSH_ARGZERO:t} staple${mode_option}" ;;
     "In Progress") ;;
     *) xcrun notarytool log $id $notary_auth; return 1 ;;
   esac
@@ -226,15 +263,20 @@ cmd_staple() {
   local pkg=${1:+${1:A}}
   [[ -n $pkg ]] || pkg=$(state_get pkg)
   [[ -f $pkg ]] || die "no package; run build first or name one"
+  check_signatures "$pkg"
   xcrun stapler staple $pkg
   xcrun stapler validate $pkg
   # What Gatekeeper decides when the package is opened.
   spctl --assess -vv --type install $pkg
-  note "ready to hand out: $pkg"
+  if (( VM_TRACE )); then
+    note "for disposable VM use only: $pkg"
+  else
+    note "ready to hand out: $pkg"
+  fi
 }
 
-(( $# )) || { sed -n '2,40p' $0; exit 2; }
-cmd=$1; shift
+mode_option=
+if (( VM_TRACE )); then mode_option=" --vm-trace"; fi
 case $cmd in
   build|notarize|status|staple) cmd_$cmd "$@" ;;
   -h|--help) sed -n '2,40p' $0 ;;

@@ -9,8 +9,17 @@ load("//:build_defs.bzl", "mozc_objc_library", "mozc_objc_test", "mozc_py_binary
 package(default_visibility = ["//visibility:private"])
 
 config_setting(
-    name = "trace_synthetic_input",
+    name = "trace_requested",
     define_values = {"TITIQ_SWIFT_TRACE": "1"},
+)
+
+config_setting(
+    name = "trace_synthetic_input",
+    define_values = {
+        "TITIQ_DISPOSABLE_VM": "1",
+        "TITIQ_SWIFT_INPUT": "1",
+        "TITIQ_SWIFT_TRACE": "1",
+    },
 )
 
 TRACE_DEFINES = select({
@@ -94,7 +103,11 @@ swift_library(
     defines = TRACE_DEFINES,
     generates_header = True,
     module_name = "TitiqInput",
-    target_compatible_with = ["@platforms//os:macos"],
+    target_compatible_with = ["@platforms//os:macos"] + select({
+        ":trace_requested": ["@platforms//:incompatible"],
+        ":trace_synthetic_input": [],
+        "//conditions:default": [],
+    }),
     deps = [
         ":bridge",
         "//mac:split_mark",
@@ -209,5 +222,6 @@ swift_test(
         ":controller",
         ":input_driver",
         ":reply_fixture",
+        "//mac:textedit_trace_fixture",
     ],
 )

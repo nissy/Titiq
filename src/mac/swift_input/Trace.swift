@@ -24,7 +24,7 @@ enum Trace {
             case .unlocatedPrefix: result = "unlocatedPrefix"
             case .notAttempted: result = "notAttempted"
             case .confirmed: result = "confirmed"
-            case .replacedExactMark: result = "replacedExactMark"
+            case .prefix(let origin): result = "prefix(\(origin.rawValue))"
             case .targetChanged: result = "targetChanged"
             case .unconfirmed: result = "unconfirmed"
             }

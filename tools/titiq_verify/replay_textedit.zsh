@@ -33,14 +33,16 @@ import sys
 current, archived = map(Path, sys.argv[1:])
 source, target = current.read_text(), archived.read_text()
 start = "class TextEditTraceReplay :"
+end = "TEST_F(TextEditTraceReplay, RestoredWord)"
 anchor = "TEST_F(MozcImkInputControllerTest, WritingDirectionFollowsTheRemainingMark)"
-if (source.count(start) != 1 or source.count(anchor) != 1
+if (source.count(start) != 1 or source.count(end) != 1
         or target.count(anchor) != 1 or start in target):
     sys.exit("Expected one current replay suite and a history without it")
-suite = source[source.index(start):source.index(anchor)]
+suite = source[source.index(start):source.index(end)]
 if suite.count("TEST_F(TextEditTraceReplay,") != 4 or suite.count("TEST_F(") != 4:
     sys.exit("Expected only the four TextEditTraceReplay cases")
-archived.write_text(target.replace(anchor, suite + anchor))
+fixture = current.with_name("textedit_trace_fixture.h").read_text()
+archived.write_text(fixture + "\n" + target.replace(anchor, suite + anchor))
 PY
 
 # Use the existing dependency cache only with the matching module graph.

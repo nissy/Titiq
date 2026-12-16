@@ -61,7 +61,7 @@ struct TransitionTests {
                 .observed(foreign, .protected(mark: .unavailable)),
                 .readSelection(foreign, .normal, .absent),
                 .checked(foreign, .unavailable),
-                .recovered(foreign, .ended),
+                .recovered(foreign, .ended(.absent)),
                 .cancelledBeforeCall(foreign, request),
                 .replied(foreign, request, scriptedReply(commit: "別")),
                 .wrote(foreign, write, .notAttempted),
@@ -149,7 +149,7 @@ struct TransitionTests {
                     else { throw Failure.invalidPermit }
                     try interrupt(rig, token: plan.token, write: plan.ordinal)
                     try rig.document.write(permit)
-                    result = .wrote(plan.token, plan.ordinal, .confirmed)
+                    result = .wrote(plan.token, plan.ordinal, plan.splitPrefix ? .prefix(.unknown) : .confirmed)
                 }
             case (.present, .present(let token, _)):
                 try interrupt(rig, token: token)

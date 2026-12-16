@@ -33,6 +33,7 @@
 #import <Foundation/Foundation.h>
 
 #import "mac/KeyCodeMap.h"
+#import "mac/textedit_trace_fixture.h"
 
 #include <objc/objc-class.h>
 
@@ -130,6 +131,7 @@
 // Reading text gives nil.
 @property(nonatomic) BOOL readsNil;
 @property(nonatomic) BOOL refuseMark;
+@property(nonatomic) BOOL refuseInsert;
 @property(nonatomic) BOOL ignoresReplacementRange;
 @property(nonatomic) BOOL ignoresEmptyInsert;
 @property(nonatomic) BOOL hideMarkedRange;
@@ -325,7 +327,7 @@
   insertedText_ = result;
   if (self.ignoresEmptyInsert && !result.length) return;
   if (self.ignoresReplacementRange) range = NSMakeRange(NSNotFound, 0);
-  [self replaceText:result range:range marked:NO];
+  if (!self.refuseInsert) [self replaceText:result range:range marked:NO];
   if (self.afterInsert) self.afterInsert();
 }
 
@@ -3237,61 +3239,171 @@ TEST_F(MozcImkInputControllerTest, NewPreeditDuringCommitSurvivesTheOldResponse)
 
 class TextEditTraceReplay : public MozcImkInputControllerTest {
  protected:
-  enum Input { kSegment, kContinue };
-  enum Report { kTextEdit, kControl };
+  static constexpr const char *kMark = "setMarkedText:selectionRange:replacementRange:";
+  static constexpr const char *kInsert = "insertText:replacementRange:";
 
-  void Replay(Input input, Report report) {
-    const bool segment = input == kSegment;
+  void Prepare(TitiqTextEditTrace row) {
     controller_.mode = commands::HIRAGANA;
-    controller_.useLiveConversionForTest = segment;
-    SetDocument(@"", NSMakeRange(0, 0));
-    const auto converted = segment ? PreeditOutput("今日はいい天気", 7) : PreeditOutput("今日は", 3);
-    [controller_ processOutput:&converted client:mock_client_];
-    mock_client_.expectedRange = NSMakeRange(0, 3);
-    ASSERT_TRUE(NSEqualRanges([mock_client_ markedRange], NSMakeRange(0, segment ? 7 : 3)));
-
-    const char *mark = "setMarkedText:selectionRange:replacementRange:";
-    const int marks = [mock_client_ getCounter:mark];
+    controller_.useLiveConversionForTest = row.live;
+    NSString *text = @(row.converted);
     __weak MockClient *app = mock_client_;
-    mock_client_.afterInsert = ^{
-      app.afterInsert = nil;
-      EXPECT_TRUE([app.document isEqualToString:@"今日は"]);
-      EXPECT_TRUE(NSEqualRanges(app.expectedRange, NSMakeRange(3, 0)));
-      EXPECT_TRUE(NSEqualRanges(app.documentMarkedRange, NSMakeRange(NSNotFound, 0)));
-      app.hideMarkedRange = report == kTextEdit;
-    };
-    mock_client_.afterMark = ^{ app.hideMarkedRange = NO; };
-    NSString *suffix = segment ? @"いい天気" : @"い";
-    NSString *expected = [@"今日は" stringByAppendingString:suffix];
-    auto combined = PreeditOutput(suffix.UTF8String, static_cast<int>(suffix.length));
-    combined.mutable_result()->set_type(commands::Result::STRING);
-    combined.mutable_result()->set_value("今日は");
-    [controller_ processOutput:&combined client:mock_client_];
-    EXPECT_EQ([mock_client_ getCounter:"insertText:replacementRange:"], 1);
-    EXPECT_EQ([mock_client_ getCounter:mark], marks + 1);
-    EXPECT_TRUE([mock_client_.document isEqualToString:expected]);
-    EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(3, suffix.length)));
+    if (row.restored) {
+      CommitForUndo(text);
+      app.hideMarkedRange = YES;
+      app.afterMark = ^{
+        app.afterMark = nil;
+        app.hideMarkedRange = NO;
+        app.reportMarkAtEnd = YES;
+        app.expectedRange = row.selectionBefore;
+      };
+      const int count = static_cast<int>(text.length);
+      auto preview = UndoOutput(-count, count);
+      *preview.mutable_preedit() = PreeditOutput(row.converted, count).preedit();
+      ExpectSuccessfulUndo(preview);
+      [controller_ invokeUndo:mock_client_];
+      ASSERT_TRUE(NSEqualRanges(app.lastMarkedReplacementRange, row.replacement));
+    } else {
+      SetDocument(@"", NSMakeRange(0, 0));
+      const auto converted = PreeditOutput(row.converted, static_cast<int>(text.length));
+      [controller_ processOutput:&converted client:mock_client_];
+      app.expectedRange = row.selectionBefore;
+    }
+    ASSERT_TRUE([app.document isEqualToString:text]);
+    ASSERT_TRUE(NSEqualRanges(app.documentMarkedRange, NSMakeRange(0, text.length)));
+    ASSERT_TRUE(NSEqualRanges([app markedRange], row.markBefore));
+    ASSERT_TRUE(NSEqualRanges([app selectedRange], row.selectionBefore));
+  }
 
+  void Split(TitiqTextEditTrace row, bool applied, NSRange selection) {
+    __weak MockClient *app = mock_client_;
+    const int inserts = [app getCounter:kInsert];
+    app.afterInsert = ^{
+      app.afterInsert = nil;
+      app.reportMarkAtEnd = NO;
+      app.hideMarkedRange = row.markAfter.length == NSNotFound;
+      if (!applied) app.expectedRange = selection;
+      EXPECT_TRUE(NSEqualRanges(app.lastInsertedReplacementRange, row.replacement));
+      EXPECT_TRUE([app.document isEqualToString:@(row.prefix)]);
+      EXPECT_TRUE(NSEqualRanges(app.documentMarkedRange,
+                               applied ? NSMakeRange(NSNotFound, 0) : row.selectionBefore));
+      EXPECT_TRUE(NSEqualRanges([app markedRange], row.markAfter));
+      EXPECT_TRUE(NSEqualRanges([app selectedRange], selection));
+    };
+    app.afterMark = ^{ app.hideMarkedRange = NO; };
+    auto combined = PreeditOutput(row.suffix, static_cast<int>(@(row.suffix).length));
+    combined.mutable_result()->set_type(commands::Result::STRING);
+    combined.mutable_result()->set_value(row.prefix);
+    if (row.replacement.location != NSNotFound) {
+      EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(combined), Return(true)));
+      EXPECT_TRUE(SendKeyEvent(row.restored ? kVK_ANSI_H : kVK_ANSI_I, controller_,
+                               mock_client_, row.restored ? @"h" : @"i"));
+    } else {
+      [controller_ processOutput:&combined client:mock_client_];
+    }
+    EXPECT_EQ([app getCounter:kInsert], inserts + 1);
+    EXPECT_TRUE(app.afterInsert == nil);
+  }
+
+  void Replay(TitiqTextEditTrace row) {
+    ASSERT_NO_FATAL_FAILURE(Prepare(row));
+    ReplayPrepared(row);
+  }
+
+  void ReplayPrepared(TitiqTextEditTrace row) {
+    const int marks = [mock_client_ getCounter:kMark];
+    const int inserts = [mock_client_ getCounter:kInsert];
+    Split(row, true, row.selectionAfter);
+    EXPECT_EQ([mock_client_ getCounter:kMark], marks + 1);
+    NSString *prefix = @(row.prefix);
+    NSString *suffix = @(row.suffix);
+    EXPECT_TRUE([mock_client_.document isEqualToString:[prefix stringByAppendingString:suffix]]);
+    EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange,
+                             NSMakeRange(prefix.length, suffix.length)));
+    NSString *last = @(row.finalSuffix);
+    NSString *expected = [prefix stringByAppendingString:last];
+    if (row.restored) {
+      const auto next = PreeditOutput(row.finalSuffix, static_cast<int>(last.length));
+      EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(next), Return(true)));
+      const BOOL consumed = SendKeyEvent(kVK_ANSI_A, controller_, mock_client_, @"a");
+      if (!consumed) [mock_client_ insertText:@"a" replacementRange:NSMakeRange(NSNotFound, 0)];
+      EXPECT_TRUE(consumed);
+      EXPECT_TRUE([mock_client_.document isEqualToString:expected]);
+      EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange,
+                               NSMakeRange(prefix.length, last.length)));
+    }
     EXPECT_CALL(*mock_mozc_client_,
                 SendKeyWithContext(HasSpecialKey(commands::KeyEvent::ENTER), _, NotNull()))
         .WillOnce([&](const auto &, const auto &, commands::Output *reply) {
-          *reply = CommitWithUndoId(suffix);
+          *reply = CommitWithUndoId(last);
           return true;
         });
     const BOOL handled = SendKeyEvent(kVK_Return, controller_, mock_client_);
     if (!handled) [mock_client_ insertText:@"\n" replacementRange:NSMakeRange(NSNotFound, 0)];
     EXPECT_TRUE(handled);
-    EXPECT_EQ([mock_client_ getCounter:"insertText:replacementRange:"], 2);
+    EXPECT_EQ([mock_client_ getCounter:kInsert], inserts + 2);
     EXPECT_EQ(mock_client_.documentMarkedRange.length, 0);
     EXPECT_TRUE([mock_client_.document isEqualToString:expected]);
     EXPECT_TRUE(NSEqualRanges(mock_client_.expectedRange, NSMakeRange(expected.length, 0)));
   }
 };
 
-TEST_F(TextEditTraceReplay, SegmentTextEdit) { Replay(kSegment, kTextEdit); }
-TEST_F(TextEditTraceReplay, SegmentControl) { Replay(kSegment, kControl); }
-TEST_F(TextEditTraceReplay, ContinueTextEdit) { Replay(kContinue, kTextEdit); }
-TEST_F(TextEditTraceReplay, ContinueControl) { Replay(kContinue, kControl); }
+TEST_F(TextEditTraceReplay, SegmentTextEdit) { Replay(TitiqSegmentTrace()); }
+TEST_F(TextEditTraceReplay, SegmentControl) { Replay(TitiqControlTrace(TitiqSegmentTrace())); }
+TEST_F(TextEditTraceReplay, ContinueTextEdit) { Replay(TitiqContinueTrace()); }
+TEST_F(TextEditTraceReplay, ContinueControl) { Replay(TitiqControlTrace(TitiqContinueTrace())); }
+
+TEST_F(TextEditTraceReplay, RestoredWord) { Replay(TitiqUndoTrace()); }
+
+TEST_F(TextEditTraceReplay, ReturnToField) {
+  const auto row = TitiqReturnFieldTrace();
+  ASSERT_NO_FATAL_FAILURE(Prepare(row));
+  [controller_ deactivateServer:mock_client_];
+  MockClient *other = [[MockClient alloc] init];
+  other.document = @"";
+  other.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+  other.expectedRange = NSMakeRange(0, 0);
+  MozcImkInputController *second = OtherController(other);
+  [second activateServer:other];
+  [second deactivateServer:other];
+  [controller_ activateServer:mock_client_];
+  ReplayPrepared(row);
+  EXPECT_TRUE([other.document isEqualToString:@""]);
+  EXPECT_EQ(other.documentMarkedRange.length, 0);
+}
+
+class TextEditInsertionSafety : public TextEditTraceReplay {
+ protected:
+  void IgnoreInsert(TitiqTextEditTrace row, bool movesSelection) {
+    ASSERT_NO_FATAL_FAILURE(Prepare(row));
+    const int marks = [mock_client_ getCounter:kMark];
+    mock_client_.refuseInsert = YES;
+    // This host claims support, then uses the actual mark for the next write.
+    __weak MockClient *app = mock_client_;
+    app.beforeMark = ^{ app.ignoresReplacementRange = YES; };
+    Split(row, false, movesSelection ? row.selectionAfter : row.selectionBefore);
+    EXPECT_TRUE([app.document isEqualToString:@(row.converted)]);
+    EXPECT_TRUE(NSEqualRanges(app.documentMarkedRange, row.selectionBefore));
+    EXPECT_EQ([app getCounter:kMark], marks);
+  }
+};
+
+TEST_F(TextEditInsertionSafety, IgnoredInsertKeepsSelection) {
+  IgnoreInsert(TitiqContinueTrace(), false);
+}
+
+TEST_F(TextEditInsertionSafety, IgnoredInsertWithIdenticalReports) {
+  IgnoreInsert(TitiqContinueTrace(), true);
+}
+
+TEST_F(TextEditInsertionSafety, IgnoredRestoredInsertKeepsSelection) {
+  IgnoreInsert(TitiqUndoTrace(), false);
+}
+
+TEST_F(TextEditInsertionSafety, IgnoredRestoredInsertWithIdenticalReports) {
+  IgnoreInsert(TitiqUndoTrace(), true);
+}
 
 TEST_F(MozcImkInputControllerTest, WritingDirectionFollowsTheRemainingMark) {
   enum Route { kDirectText, kToolResult, kPartial };

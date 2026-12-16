@@ -150,7 +150,13 @@ extension InterruptedTests {
             doc.reportedMark = nil
             #expect(doc.text == "前" + updated + "後段")
             #expect(doc.mark == nil)
-            #expect(rig.core.phase.mark == nil)
+            // The client still reported a nonempty span after insertion.
+            // Keep the proof obligation until the next observation.
+            if report == .atCaret {
+                guard case .recovering = rig.core.phase else { Issue.record("Lost unverified mark"); continue }
+            } else {
+                #expect(rig.core.phase.mark == nil)
+            }
             try rig.key(.character, scriptedReply("う"), character: "u")
             #expect(doc.text == "前" + updated + "う後段")
             let end = 1 + updated.utf16.count
@@ -219,7 +225,15 @@ extension InterruptedTests {
                 #expect(doc.text == "前きょうは後段")
                 #expect(doc.selection == position)
                 #expect(doc.mark == nil)
-                #expect(rig.core.phase.mark == nil)
+                if hidden {
+                    guard case .recovering = rig.core.phase else { Issue.record("Lost hidden mark"); continue }
+                    doc.reportedMark = nil
+                    doc.readable = true
+                    try rig.key(.character, scriptedReply("う"), character: "u")
+                    #expect(doc.text == (position.isEmpty ? "前きょうは後段う" : "前きょうはう"))
+                } else {
+                    #expect(rig.core.phase.mark == nil)
+                }
             }
         }
     }
@@ -681,5 +695,53 @@ extension ResilienceTests {
     @Test(arguments: [false, true])
     func keyDuringFailedReplayStartsAnotherMark(live: Bool) throws {
         try InterruptedTests().checkReplay(live: live, changed: true)
+    }
+}
+
+extension InterruptedTests {
+    // Two clients of the SAME controller. TextEdit's two windows exercise
+    // the separate-controller case instead (the original edit stays away).
+    @Test(arguments: [false, true])
+    func returningFieldDoesNotReplaceARefusedCommit(live: Bool) throws {
+        let a = FakeDocument()
+        let b = FakeDocument("別欄")
+        let rig = try CoreRig(a, live: live)
+        rig.viaHost = true
+        try rig.press(.text("日本"))
+        try rig.activate(b)
+        try rig.activate(a)
+        guard case .recovering = rig.core.phase else { Issue.record("missing suspended edit"); return }
+        rig.clearLog()
+        rig.nextWriteApplies = false
+        try rig.press(.text("い"), character: "i")
+        try #require(a.text == "前日本後" && a.markedText == "日本")
+        #expect(!rig.log.contains(.mark))
+        #expect(!rig.log.contains(.delegate))
+        #expect(!rig.log.contains(.key))
+        try rig.press(.text("う"), character: "u")
+        try rig.press(.enter)
+        #expect(a.text == "前日本う後" && a.mark == nil)
+        #expect(b.text == "別欄" && b.mark == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func protectedRemainderDoesNotRestoreAnUnconfirmedSpelling(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        let doc = rig.document
+        try rig.press(.text("この箸"))
+        rig.afterWrite = { rig in
+            rig.afterWrite = { _ in
+                try #require(doc.markedText == "箸")
+                try doc.replace("橋", at: 3..<4, cursor: 1..<1)
+                doc.secure = true
+            }
+        }
+        try rig.key(.other, scriptedReply("箸", commit: "この"))
+        try #require(doc.text == "前この橋後" && doc.markedText == "橋")
+        let reads = (doc.selectedRangeReads, doc.textReads)
+        try rig.press(.text("い"), character: "i")
+        #expect(doc.text == "前この橋い後")
+        #expect(doc.selectedRangeReads == reads.0 && doc.textReads == reads.1)
     }
 }

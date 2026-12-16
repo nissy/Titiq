@@ -1,24 +1,39 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+import Foundation
 import Testing
+import TitiqTextEditFixture
 @testable import TitiqInput
 
-// The model removes the old mark. The measured difference is the report.
-// DocumentClient exposes .unavailable as {NSNotFound, NSNotFound} over ObjC.
-// The control differs only in reporting {NSNotFound, 0} for the same document.
 @MainActor
 struct TextEditTraceReplay {
-    enum Report: CaseIterable { case originalModel, textEdit }
-
-    @Test(arguments: Report.allCases)
-    func partialCommit(_ report: Report) throws {
-        try replay(report, live: true, converted: "今日はいい天気", suffix: "いい天気")
+    @Test(arguments: [false, true])
+    func partialCommit(control: Bool) throws {
+        let row = TitiqSegmentTrace()
+        try replay(control ? TitiqControlTrace(row) : row)
     }
 
-    @Test(arguments: Report.allCases)
-    func continuingInput(_ report: Report) throws {
-        try replay(report, live: false, converted: "今日は", suffix: "い")
+    @Test(arguments: [false, true])
+    func continuingInput(control: Bool) throws {
+        let row = TitiqContinueTrace()
+        try replay(control ? TitiqControlTrace(row) : row)
+    }
+
+    @Test func restoredWord() throws {
+        try replay(TitiqUndoTrace())
+    }
+
+    @Test func returnToField() throws {
+        let row = TitiqReturnFieldTrace()
+        let rig = try prepare(row)
+        let doc = rig.document
+        try rig.deactivate()
+        let other = try CoreRig(FakeDocument("", selection: 0..<0), live: row.live)
+        try other.deactivate()
+        try rig.activate(doc)
+        try replay(row, prepared: rig)
+        #expect(other.document.text.isEmpty && other.document.mark == nil)
     }
 
     enum Change: CaseIterable { case moved, originalSuffix, changedPrefix, unreadable, retry }
@@ -61,36 +76,114 @@ struct TextEditTraceReplay {
         }
     }
 
-    private func replay(_ report: Report, live: Bool, converted: String, suffix: String) throws {
+    fileprivate func prepare(_ row: TitiqTextEditTrace) throws -> CoreRig {
+        let converted = String(cString: row.converted)
         let doc = FakeDocument("", selection: 0..<0)
-        let rig = try CoreRig(doc, live: live)
+        let rig = try CoreRig(doc, live: row.live)
         rig.viaHost = true
-        try rig.key(.character, scriptedReply(converted, live: live))
-        try rig.key(.space, scriptedReply(converted, live: false))
-        try #require(doc.markedText == converted)
-        doc.selection = 0..<3
-        rig.clearLog()
-        rig.afterWrite = { _ in
-            try #require(doc.text == "今日は")
-            try #require(doc.selection == 3..<3 && doc.mark == nil)
-            if case .textEdit = report {
-                doc.onMarkRead = { [weak doc = doc] in
-                    guard let doc else { return }
-                    doc.reportedMark = doc.mark == nil ? .unavailable : nil
-                }
+        let selection = try #require(Range<Int>(row.selectionBefore))
+        if row.restored {
+            try rig.key(.character, scriptedReply(commit: converted, undoID: 42))
+            doc.reportedMark = .unavailable
+            rig.afterWrite = { _ in
+                doc.selection = selection
+                doc.reportedMark = .value(try #require(DocumentRange(
+                    location: row.markBefore.location, length: row.markBefore.length)))
             }
+            try rig.undoLastCommit()
+            try #require(rig.session.undos == 1)
+        } else {
+            try rig.key(.character, scriptedReply(converted, live: row.live))
+            try rig.key(.space, scriptedReply(converted, live: false))
+            doc.selection = selection
         }
-        let first = try rig.key(live ? .other : .character,
-                                scriptedReply(suffix, commit: "今日は", live: false))
-        let intermediate = doc.text
-        let marked = doc.markedText
+        try #require(doc.markedText == converted && doc.mark == 0..<converted.utf16.count)
+        let client = DocumentClient(doc)
+        try #require(client.markedRange() == row.markBefore)
+        try #require(client.selectedRange() == row.selectionBefore)
+        return rig
+    }
+
+    fileprivate func split(_ row: TitiqTextEditTrace, rig: CoreRig, applied: Bool,
+                           selection: NSRange) throws {
+        let doc = rig.document
+        rig.clearLog()
+        rig.nextWriteApplies = applied
+        rig.afterWrite = { driver in
+            let plan = try #require(driver.writes.first)
+            if row.replacement.location != NSNotFound {
+                guard case .mark(let span) = plan.target, plan.verification == .anchored else {
+                    Issue.record("Missing anchored replacement")
+                    return
+                }
+                #expect(span.native == row.replacement)
+            }
+            if !applied {
+                doc.selection = try #require(Range<Int>(selection))
+                doc.ignoresReplacement = true
+            }
+            doc.reportedMark = row.markAfter.length == NSNotFound ? .unavailable : .absent
+            let client = DocumentClient(doc)
+            try #require(doc.text == String(cString: row.prefix))
+            try #require(doc.mark == (applied ? nil : Range<Int>(row.selectionBefore)))
+            try #require(client.markedRange() == row.markAfter)
+            try #require(client.selectedRange() == selection)
+            driver.afterWrite = { _ in doc.reportedMark = nil }
+        }
+        let answer = try rig.key(row.live ? .other : .character,
+                                 scriptedReply(String(cString: row.suffix),
+                                               commit: String(cString: row.prefix), live: false),
+                                 character: row.restored ? "h" : "i")
+        #expect(answer == .consumed)
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
+    }
+
+    private func replay(_ row: TitiqTextEditTrace, prepared: CoreRig? = nil) throws {
+        let rig = try prepared ?? prepare(row)
+        let doc = rig.document
+        let prefix = String(cString: row.prefix)
+        let suffix = String(cString: row.suffix)
+        try split(row, rig: rig, applied: true, selection: row.selectionAfter)
+        #expect(doc.text == prefix + suffix && doc.markedText == suffix)
+        #expect(rig.log.filter { $0 == .mark }.count == 1)
+        let last = String(cString: row.finalSuffix)
+        let expected = prefix + last
+        if row.restored {
+            rig.replyIfKeySent = scriptedReply(last, live: false)
+            let next = try rig.key(.character, character: "a")
+            #expect(rig.replyIfKeySent == nil)
+            rig.replyIfKeySent = nil
+            #expect(next == .consumed)
+            #expect(doc.text == expected && doc.markedText == last)
+        }
         let enter = try rig.press(.enter)
-        let expected = "今日は" + suffix
-        #expect(first == .consumed)
-        #expect(intermediate == expected && marked == suffix,
-                "before Return: \(intermediate.debugDescription) marked=\(marked != nil)")
         #expect(enter == .consumed)
         #expect(doc.text == expected && doc.mark == nil,
                 "after Return: \(doc.text.debugDescription) outcomes=\(rig.outcomes) log=\(rig.log)")
+        #expect(doc.selection == expected.utf16.count..<expected.utf16.count)
+    }
+}
+
+@MainActor
+struct TextEditInsertionSafety {
+    @Test(arguments: [false, true])
+    func ignoredInsertKeepsSelection(restored: Bool) throws {
+        let row = restored ? TitiqUndoTrace() : TitiqContinueTrace()
+        try ignoreInsert(row, selection: row.selectionBefore)
+    }
+
+    @Test(arguments: [false, true])
+    func ignoredInsertWithIdenticalReports(restored: Bool) throws {
+        let row = restored ? TitiqUndoTrace() : TitiqContinueTrace()
+        try ignoreInsert(row, selection: row.selectionAfter)
+    }
+
+    private func ignoreInsert(_ row: TitiqTextEditTrace, selection: NSRange) throws {
+        let replay = TextEditTraceReplay()
+        let rig = try replay.prepare(row)
+        try replay.split(row, rig: rig, applied: false, selection: selection)
+        #expect(rig.document.text == String(cString: row.converted))
+        #expect(rig.document.mark == Range<Int>(row.selectionBefore))
+        #expect(!rig.log.contains(.mark))
     }
 }

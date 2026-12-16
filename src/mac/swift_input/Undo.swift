@@ -118,10 +118,11 @@ extension Core {
     }
 
     func undoWritten(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,
-                     then next: FollowUp, original: Committed?) -> Step {
+                     then next: FollowUp, original: Committed?, receipt: AppliedCommit?) -> Step {
         if plan.undoRollback != nil {
-            if outcome == .confirmed {
-                clearEdit()
+            if let receipt {
+                commitApplied(receipt)
+                releasePresentation()
             } else if var mark = phase.mark {
                 mark.anchored = true
                 mark.releaseOriginal()
@@ -140,7 +141,7 @@ extension Core {
         default: result = .init()
         }
         mark.undo = .preview(original, inferred: result.inferredCaret)
-        mark.anchored = result.inferredCaret != nil
+        mark.anchored = !result.accepted || result.inferredCaret != nil
         if result.accepted {
             recover(mark)
             facts.retryTap = false

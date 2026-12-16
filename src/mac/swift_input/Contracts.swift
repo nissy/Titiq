@@ -1,6 +1,8 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+import TitiqSplitMark
+
 // Value boundary of one synchronous IMK operation. Keep the original NSEvent,
 // client and callback on the caller's stack, including across reentrancy.
 
@@ -251,12 +253,13 @@ struct WritePlan: Sendable {
     let target: WriteTarget
     let action: WriteAction
     let anchor: WriteAnchor?
-    enum Verification: Sendable { case initial, continuing, anchored, undoPreview, afterExactMark }
+    enum Verification: Sendable { case initial, continuing, anchored, undoPreview }
     var verification: Verification = .anchored
     var styling: MarkStyle = .plain
     var recovery: RecoveryWrite?
     var undoID: UInt64?
     var undoRollback: (original: Committed, cursor: MarkedRange)?
+    var splitOrigin: TitiqSplitOrigin = .unknown
     var suffix: (text: String, selection: MarkedRange)?
     var splitPrefix: Bool { suffix != nil }
 }
@@ -266,7 +269,7 @@ enum WriteOutcome: Equatable, Sendable {
     case notAttempted
     // All remaining outcomes imply the SDK call started, including when it
     // reentered IMK and changed the target before control returned.
-    case confirmed, replacedExactMark, targetChanged, unconfirmed
+    case confirmed, prefix(TitiqSplitOrigin), targetChanged, unconfirmed
 }
 
 enum Proof: Sendable {

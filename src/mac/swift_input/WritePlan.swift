@@ -1,6 +1,8 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+import TitiqSplitMark
+
 extension Core {
     func interruptionTarget(_ plan: WritePlan, _ prior: EditPhase, _ frame: InputContext) -> EditPhase {
         if case .cursor = frame.trigger { return prior }
@@ -37,13 +39,12 @@ extension Core {
 
     private func afterPrefix(_ outcome: WriteOutcome, _ frame: InputContext) -> Step {
         facts.typingTarget = nil
-        guard outcome == .confirmed || outcome == .replacedExactMark,
-              case .remainder(let pending?) = phase else {
+        guard case .prefix(let origin) = outcome, case .remainder(let pending?) = phase else {
             return deferRemainder(frame)
         }
         // The replacement evidence belongs to this call, never to resumeRemainder.
         return write(.mark(pending.text, selection: pending.selection), frame, then: .present,
-                     afterExactMark: outcome == .replacedExactMark)
+                     splitOrigin: origin)
     }
 
     private func deferRemainder(_ frame: InputContext) -> Step {
@@ -59,31 +60,11 @@ extension Core {
         return write(.mark(pending.text, selection: pending.selection), frame, then: .route)
     }
 
-    private func discardRemainder(_ frame: InputContext) -> Step {
-        // Native navigation can put the caret back. Any other unhandled
-        // action can change the text without changing the document length.
-        if frame.key == .arrow, case .remainder(.some) = phase {
-            frame.disposition = .passThrough
-            return finish(frame)
-        }
-        if case .mode = frame.trigger { return reset(frame, then: .route) }
-        switch frame.key {
-        case .escape: return reset(frame, then: .finish)
-        case .character, .shiftCharacter, .backslash:
-            facts.selection = nil
-            return reset(frame, then: .observeFreshKey)
-        case .eisu, .kana: return reset(frame, then: .route)
-        case nil, .space, .return, .delete, .other, .directCommand, .tab, .unmapped, .arrow:
-            frame.disposition = .passThrough
-            return reset(frame, then: .finish)
-        }
-    }
-
     // Resolve a target anew for each step. A reported location at the end of
     // a mark must never replace the original anchor.
     func write(_ action: WriteAction, _ frame: InputContext, then next: FollowUp,
                suffix: (String, MarkedRange)? = nil, preview: Committed? = nil,
-               afterExactMark: Bool = false) -> Step {
+               splitOrigin: TitiqSplitOrigin = .unknown) -> Step {
         let old = phase.mark
         let origin: DocumentRange?
         let target: WriteTarget
@@ -143,7 +124,7 @@ extension Core {
             plan.styling = old?.styling ?? .plain
         } else if case .remainder(let pending?) = phase {
             plan.styling = pending.styling
-            if afterExactMark { plan.verification = .afterExactMark }
+            plan.splitOrigin = splitOrigin
         } else {
             plan.styling = MarkStyle(facts.reply)
             if preview != nil {
@@ -160,15 +141,13 @@ extension Core {
     }
 
     func written(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,
-                 then next: FollowUp, original: Committed?) -> Step {
-        if let step = recoveryWritten(plan, outcome, frame) { return step }
+                 then next: FollowUp, original: Committed?, receipt: AppliedCommit? = nil) -> Step {
+        if let step = recoveryWritten(plan, outcome, frame, receipt: receipt) { return step }
         if case .cursor = frame.trigger { return finish(frame) }
         if plan.verification == .undoPreview || plan.undoRollback != nil {
-            return undoWritten(plan, outcome, frame, then: next, original: original)
+            return undoWritten(plan, outcome, frame, then: next, original: original, receipt: receipt)
         }
-        if plan.splitPrefix,
-           outcome == .confirmed || outcome == .replacedExactMark ||
-           outcome == .targetChanged || outcome == .unlocatedPrefix {
+        if plan.splitPrefix, outcome != .notAttempted, outcome != .unconfirmed {
             return afterPrefix(outcome, frame)
         }
         if plan.anchor?.prefix != nil, outcome == .notAttempted {
@@ -181,8 +160,6 @@ extension Core {
             // uncertain result must never make the same write retryable.
             if let mark = phase.mark {
                 recover(mark)
-            } else {
-                ended(.sessionReset)
             }
             return discardSession(frame)
         }
@@ -198,7 +175,8 @@ extension Core {
                 target = Committed(id: id, text: text, span: change.written,
                                    caret: caret, cursorOffset: facts.reply?.result?.cursorOffset ?? 0)
             }
-            ended(.confirmedCommit(target))
+            guard let receipt else { return discardSession(frame) }
+            commitApplied(receipt, undo: target)
         case .mark: break
         }
         facts.selection = change?.selection

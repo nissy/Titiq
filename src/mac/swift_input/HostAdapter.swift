@@ -143,6 +143,18 @@ enum HostAdapter {
         TitiqTrace("write.position id=\(plan.ordinal.rawValue) located=\(positioned) anchor=\(plan.anchor != nil) requiresLength=\(plan.requiresDocumentLength) hasLength=\(plan.anchor?.documentLength != nil)")
         #endif
         guard stable() else { return .notAttempted }
+        // No stale implicit destination after a potentially reentrant length query.
+        var origin = TitiqSplitOrigin.unknown
+        if plan.splitPrefix, case .mark(let original) = plan.target,
+           case .normal(let report, _) = before {
+            if plan.anchor?.documentLength != nil {
+                guard mark(in: client) == report, stable() else { return .notAttempted }
+            }
+            if positioned, case .value(let raw) = report {
+                origin = TitiqSplitOriginForWrite(original.native, raw.native, replacement(for: plan),
+                                                  plan.verification == .anchored)
+            }
+        }
         let returned: Bool
         switch issue() {
         case .rejected: return .notAttempted
@@ -154,6 +166,14 @@ enum HostAdapter {
         }
         guard returned else { return .unconfirmed }
         guard stable() else { return plan.splitPrefix && !positioned ? .unlocatedPrefix : .targetChanged }
+        // A successful SDK return does not prove that the client removed
+        // the interrupted mark. Never follow a still visible one with an
+        // implicit first character. Ordinary continuous typing skips this.
+        if case .finish = plan.recovery {
+            let report = mark(in: client)
+            guard stable() else { return .targetChanged }
+            if case .value(let span) = report, span.length > 0 { return .unconfirmed }
+        }
         if case .endProtected = plan.recovery {
             let done = EditProof.noMark(mark(in: client))
             guard stable() else { return .targetChanged }
@@ -176,11 +196,7 @@ enum HostAdapter {
             if !plan.splitPrefix {
                 return committedAt(plan, client: client, before: before, current: stable)
             }
-            if case .mark(let original) = plan.target,
-               case .normal(.value(let reported), _) = before,
-               TitiqExactSplitMark(reported.native, original.native) {
-                return .replacedExactMark
-            }
+            return .prefix(origin)
         }
         // IMK can report the preceding mark until this event returns.
         return .confirmed
@@ -233,18 +249,21 @@ enum HostAdapter {
         return .confirmed
     }
 
-    private static func write(_ permit: consuming Permit, to client: AnyObject) -> Bool {
-        let replacement: NSRange
-        switch permit.plan.target {
-        case .mark(let original) where permit.plan.verification == .anchored:
+    private static func replacement(for plan: WritePlan) -> NSRange {
+        switch plan.target {
+        case .mark(let original) where plan.verification == .anchored:
             // continuingReplacement uses the original, verified position.
-            replacement = original.native
+            return original.native
         case .mark, .implicitMark, .noMark:
             // TextEdit may report the end caret as the start of a mark.
-            replacement = NSRange(location: NSNotFound, length: 0)
+            return NSRange(location: NSNotFound, length: 0)
         case .selection(let span):
-            replacement = span.native
+            return span.native
         }
+    }
+
+    private static func write(_ permit: consuming Permit, to client: AnyObject) -> Bool {
+        let replacement = replacement(for: permit.plan)
         switch permit.plan.action {
         case .commit(let text):
             return TitiqInsertText(client, text, replacement)

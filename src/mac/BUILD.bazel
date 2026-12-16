@@ -277,6 +277,15 @@ mozc_objc_library(
     ],
 )
 
+mozc_objc_library(
+    name = "textedit_trace_fixture",
+    testonly = True,
+    hdrs = ["textedit_trace_fixture.h"],
+    enable_modules = True,
+    module_name = "TitiqTextEditFixture",
+    visibility = ["//mac/swift_input:__pkg__"],
+)
+
 mozc_objc_test(
     name = "mozc_imk_input_controller_test",
     size = "small",
@@ -285,6 +294,7 @@ mozc_objc_test(
         ":keycode_map",
         ":mozc_imk_input_controller",
         ":renderer_receiver",
+        ":textedit_trace_fixture",
         "//base:const",
         "//base/mac:mac_process",
         "//base/mac:mac_util",

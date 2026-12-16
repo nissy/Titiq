@@ -82,7 +82,8 @@ extension Core {
         return finish(frame)
     }
 
-    func received(_ reply: Reply, _ kind: Request.Kind, _ frame: InputContext, then next: FollowUp) -> Step {
+    func received(_ response: ServerResponse, _ frame: InputContext, then next: FollowUp) -> Step {
+        let (reply, kind) = (response.reply, response.kind)
         let succeeded = reply.sent && (reply.error == nil || reply.error == .success)
         switch kind {
         case .resetContext:
@@ -168,7 +169,9 @@ extension Core {
             returnMode = reply.status?.activated == false ? nil : reply.status?.comebackMode
         }
         switch action {
-        case .unresolved: return reset(frame, then: .finish)
+        case .unresolved:
+            if let mark = phase.mark { recover(mark) }
+            return discardSession(frame)
         case .none: return present(frame)
         case .single(let writeAction):
             return write(writeAction, frame, then: .present)
@@ -198,7 +201,7 @@ extension Core {
         case .prepare: return prepare(frame)
         case .observeFreshKey:
             return observe(frame, then: .observeFreshKey)
-        case .reset: return reset(frame, then: .finish)
+        case .reset: return discardSession(frame)
         }
     }
 }

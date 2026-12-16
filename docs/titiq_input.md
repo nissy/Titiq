@@ -335,7 +335,7 @@ whatever the application happens to select next.
 | After the first insertion | Next action | [Mac regression tests](../src/mac/mozc_imk_input_controller_test.mm) |
 | --- | --- | --- |
 | The original field has no mark, a verified committed prefix and the expected UTF-16 caret | Mark the remainder at that exact insertion point. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit` |
-| Immediately after our located insertion, the exact old mark changes to `{NSNotFound, NSNotFound}` | Apply the same prefix, field, protection, caret and length checks below. Only this first attempt can use the transition. | `TextEditTraceReplay` |
+| Immediately after our located insertion, the verified old mark changes to `{NSNotFound, NSNotFound}` | Apply the same prefix, field, protection, caret and length checks below. Only this first attempt can use the transition. | `TextEditTraceReplay` |
 | The caret moves (even with no selection), the app selects a suffix, or protection prevents verification | Do not apply the remainder or its candidate list. If the original destination is known, keep only the unwritten preedit while the active field still owns it; navigation can bring the caret back. Do not read protected text or selection. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit`, `SplitCommitChecksTheCaretAfterReadingTheLastMark` |
 | The app reports the same prefix and caret but can still be showing the original longer text | Verify the expected length change as well. If the first write is unconfirmed, do not insert a second copy of the remainder. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit` |
 | An editing key arrives at the original verified caret | Restore only the unwritten mark before sending the key. With a connection, continue that conversion. If the old session cannot be reconstructed, the Mac can finish the now-verified remainder locally and try a new character once. Never submit the prefix again. | `SplitCommitRecoversOnlyTheUnwrittenPartBeforeTheNextKey`; [Client test](../src/session/client_reconnect_test.cc) `PrefixCommitIsNeverReplayedToReconstructItsRemainingMark` |
@@ -346,7 +346,9 @@ check for a zero-length mark rejected both TextEdit traces. The replay on
 [main](https://github.com/nissy/Titiq/blob/7c52585d3/src/mac/mozc_imk_input_controller.mm#L1877-L1892)
 kept the suffix. Preserve that outcome and the checks against writing at
 a moved caret. For the transition above, require a nonempty reported mark
-at the recorded start with the full old UTF-16 length, a normal return
+with the full old UTF-16 length at the recorded start. A report at the
+end is also usable only for an explicit replacement of the original range
+after independently verifying the original text and selection. Require a normal return
 from our insertion and an as-yet unoffered remainder in the same edit.
 Check the committed text at its original position and the expected empty
 selection immediately before writing. Recheck ownership and protection across

@@ -7,18 +7,11 @@ extension Core {
         return false
     }
 
-    func clearEdit() {
-        ended(.sessionReset)
+    func releasePresentation() {
         stageCandidates(nil)
         reservation = nil
         if let original = returnMode { mode = original }
         returnMode = nil
-    }
-
-    func reset(_ frame: InputContext, then next: FollowUp) -> Step {
-        clearEdit()
-        advanceContext()
-        return send(.resetContext, frame, then: next)
     }
 
     func resume(_ frame: InputContext) -> Step {
@@ -63,9 +56,9 @@ extension Core {
             guard active, !facts.protectionChanged else { return finish(frame) }
             return finishInterruptedMark(mark, frame, then: next)
         }
-        if EditProof.noMark(reported) {
-            // A late result must never apply at the new selection.
-            return reset(frame, then: frame.key == nil ? .finish : .route)
+        if let proof = MarkEnd(reported, for: mark) {
+            markEnded(proof)
+            return discardSession(frame, then: frame.key == nil ? .finish : .route)
         }
         if facts.protection == .protected {
             guard !mark.anchored else {
@@ -119,7 +112,7 @@ extension Core {
                   let position = MarkedRange(cursor: cursor, in: preview.text) else { return finish(frame) }
             return write(.mark(preview.text, selection: position), frame, then: .finish, preview: original)
         case .afterSelection:
-            guard succeeded, let reply = facts.reply else { return reset(frame, then: .finish) }
+            guard succeeded, let reply = facts.reply else { return discardSession(frame) }
             return apply(reply, frame)
         }
     }
@@ -128,8 +121,7 @@ extension Core {
     // the application's still visible mark on a future call.
     func discardSession(_ frame: InputContext, then next: FollowUp = .finish) -> Step {
         advanceContext()
-        reservation = nil
-        stageCandidates(nil)
+        releasePresentation()
         return send(.resetContext, frame, then: next)
     }
 
@@ -205,7 +197,10 @@ extension Core {
             // when the same key has already failed its original proof.
             if case .resume = next { return finish(frame) }
             return frame.key == nil ? finish(frame) : delegate(frame)
-        case .ended: return finishedLocalMark(frame, inserted: false)
+        case .ended(let report):
+            guard let proof = MarkEnd(report, for: old) else { return finish(frame) }
+            markEnded(proof)
+            return finishedLocalMark(frame, inserted: false)
         case .typing(let target):
             facts.selection = target.range
             facts.typingTarget = target
@@ -227,7 +222,8 @@ extension Core {
         return propose(plan, frame, then: .finish)
     }
 
-    func recoveryWritten(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext) -> Step? {
+    func recoveryWritten(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,
+                         receipt: AppliedCommit?) -> Step? {
         guard let proof = plan.recovery else { return nil }
         if case .typing = proof {
             facts.typingTarget = nil
@@ -236,15 +232,17 @@ extension Core {
             if outcome == .notAttempted { return discardSession(frame) }
             return nil
         }
-        guard outcome == .confirmed else {
+        guard let receipt else {
             if outcome == .targetChanged || facts.restoring { return interruptRecovery(frame) }
+            if outcome == .unconfirmed, case .finish = proof { return interruptRecovery(frame) }
             return frame.key == nil ? finish(frame) : delegate(frame)
         }
+        commitApplied(receipt)
         return finishedLocalMark(frame, inserted: true)
     }
 
     private func finishedLocalMark(_ frame: InputContext, inserted: Bool) -> Step {
-        ended(.reconciledHost)
+        guard case .idle = phase else { return finish(frame) }
         reservation = nil
         advanceContext()
         facts.selection = nil

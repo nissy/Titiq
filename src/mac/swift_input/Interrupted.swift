@@ -27,7 +27,7 @@ enum RecoveryWrite: Sendable {
 }
 
 enum RecoveryResult: Sendable {
-    case ended
+    case ended(ObservedRange)
     case commit(String, replacing: DocumentRange?, observed: Observation)
     case endProtected(DocumentRange)
     case typing(TypingTarget)
@@ -78,7 +78,7 @@ extension HostAdapter {
     // ResolveProtectedMark. There is no document or selection access here.
     // A previously anchored mark may have been edited by the application.
     static func resolveProtectedMark(_ report: ObservedRange, query: RecoveryQuery) -> RecoveryResult {
-        if EditProof.noMark(report) { return .ended }
+        if EditProof.noMark(report) { return .ended(report) }
         guard case .value(let span) = report, span == query.mark.range,
               span.length == query.mark.text.utf16.count else { return .unresolved }
         if query.mark.anchored {
@@ -112,7 +112,7 @@ extension HostAdapter {
         if query.interrupted {
             let report = mark(in: client)
             guard current() else { return .interrupted }
-            if EditProof.noMark(report) { return .ended }
+            if EditProof.noMark(report) { return .ended(report) }
             guard case .value = report, query.canSelect else { return .unresolved }
         }
         if old.anchored {
@@ -148,7 +148,7 @@ extension HostAdapter {
         func stable() -> Bool {
             current() && selected(client) == selection && current() && mark(in: client) == report && current()
         }
-        let missing: RecoveryResult = query.interrupted ? .unresolved : .ended
+        let missing: RecoveryResult = EditProof.noMark(report) ? .ended(report) : .unresolved
         func finish(_ text: String, at replacement: DocumentRange? = nil) -> RecoveryResult {
             .commit(text, replacing: replacement, observed: .normal(mark: report, selection: selection))
         }
