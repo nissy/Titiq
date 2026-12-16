@@ -1268,8 +1268,21 @@ void BoundKeyCase(SingleWire& wire, SingleWire::Fault fault, NSString* name) {
         @"starts":@(wire.starts), @"legacy_factory":@(wire.legacy_factory)});
 }
 
-// One off-screen SDK ingress contract. Avoid the ordinary group of fixtures
-// and its saved settings: evaluate only on the empty profile's defaults.
+// Both prepared-wire probes exercise the existing narrow plain-key contract,
+// not a live, suggestion or learning path. Only their disposable profiles
+// receive this configuration.
+mozc::config::Config PlainPreparedFixtureConfig() {
+  auto config = mozc::config::ConfigHandler::GetCopiedConfig();
+  config.set_session_keymap(mozc::config::Config::MACOS);
+  config.set_incognito_mode(true);
+  config.set_use_dictionary_suggest(false);
+  config.set_use_history_suggest(false);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(false);
+  return config;
+}
+
+// One off-screen SDK ingress contract using its own empty, isolated profile.
 int ProtectDuringFinalRevision() {
   auto outcome = [](int code, NSString* reason) {
     Log(@{@"phase":@"final_revision_end", @"status":code == 0 ? @"PASS_OFFSCREEN_ONLY" :
@@ -1286,6 +1299,19 @@ int ProtectDuringFinalRevision() {
     return outcome(4, @"nonactivation_unverified");
   }
   mozc::SystemUtil::SetUserProfileDirectory(profile);
+  const auto expected = PlainPreparedFixtureConfig();
+  if (!mozc::config::ConfigHandler::SetConfig(expected)) {
+    return outcome(2, @"plain_fixture_config_unverified");
+  }
+  const auto actual = mozc::config::ConfigHandler::GetCopiedConfig();
+  if (actual.session_keymap() != expected.session_keymap() ||
+      actual.incognito_mode() != expected.incognito_mode() ||
+      actual.use_dictionary_suggest() != expected.use_dictionary_suggest() ||
+      actual.use_history_suggest() != expected.use_history_suggest() ||
+      actual.use_live_conversion() != expected.use_live_conversion() ||
+      actual.use_zenz_live_correction() != expected.use_zenz_live_correction()) {
+    return outcome(2, @"plain_fixture_config_unverified");
+  }
   auto engine = mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>());
   if (!engine.ok()) return outcome(2, @"local_engine_unavailable");
   SingleWire wire(std::move(engine).value());
@@ -1326,6 +1352,18 @@ int ProtectDuringFinalRevision() {
         field.writeEntries != 1 || field.markAttempts != 1 || field.insertAttempts ||
         ![field.body isEqualToString:@"あ"] || !NSEqualRanges(field.markedRange, NSMakeRange(0, 1)) ||
         !NSEqualRanges(field.selectedRange, NSMakeRange(1, 0))) {
+      const auto* request = wire.calls.size() > 2 ? &wire.calls[2] : nullptr;
+      Log(@{@"phase":@"final_revision_letter_gate", @"handled":@(letter),
+            @"opens":@(wire.openings), @"editor_attempts":@(wire.editor_calls),
+            @"wire_calls_after_open":@(wire.calls.size() - 2),
+            @"not_sent":@(wire.latest == SingleDelivery::kNotSent),
+            @"unknown_delivery":@(wire.latest == SingleDelivery::kUnknown),
+            @"reply":@(wire.latest == SingleDelivery::kReply),
+            @"same_session_key":@(request && request->input.type() == Input::SEND_KEY &&
+                request->input.id() == session && request->input.key().key_code() == 'a'),
+            @"evaluated":@(request && request->evaluated),
+            @"candidate_rows":request && request->evaluated ? (id)@(request->engine_candidate_rows) : NSNull.null,
+            @"mark_writes":@(field.markAttempts), @"insert_writes":@(field.insertAttempts)});
       return finish(2, @"real_letter_mark_unverified");
     }
     const auto mark = field.markedRange;
@@ -1806,29 +1844,31 @@ int main(int argc, char** argv) {
     }
     mozc::SystemUtil::SetUserProfileDirectory(profile);
     absl::SetFlag(&FLAGS_create_session_min_interval, 0);
-    auto config = mozc::config::ConfigHandler::GetCopiedConfig();
-    config.set_session_keymap(mozc::config::Config::MACOS);
     const bool selectConversion = mode == "--candidate-select-conversion";
     const bool sessionSource = mode == "--candidate-session-source";
     const bool passiveSource = sessionSource || passiveSpecimen;
     const bool admittedPeer = mode == "--admitted-peer";
     const bool singleWire = mode == "--prepared-one-send" || admittedPeer;
-    config.set_incognito_mode(!passiveSource);
-    config.set_use_dictionary_suggest(!singleWire);
-    config.set_use_history_suggest(passiveSource);
-    if (passiveSource) {
-      config.set_use_realtime_conversion(false);
-      config.set_show_candidate_window_on_initial_conversion(true);
+    auto config = singleWire ? PlainPreparedFixtureConfig() : mozc::config::ConfigHandler::GetCopiedConfig();
+    if (!singleWire) {
+      config.set_session_keymap(mozc::config::Config::MACOS);
+      config.set_incognito_mode(!passiveSource);
+      config.set_use_dictionary_suggest(true);
+      config.set_use_history_suggest(passiveSource);
+      if (passiveSource) {
+        config.set_use_realtime_conversion(false);
+        config.set_show_candidate_window_on_initial_conversion(true);
+      }
+      if (selectConversion) {
+        config.set_use_auto_conversion(false);
+        config.set_use_realtime_conversion(false);
+        config.set_show_candidate_window_on_initial_conversion(true);
+        config.set_use_dictionary_suggest(false);
+        config.set_use_history_suggest(false);
+      }
+      config.set_use_live_conversion(false);
+      config.set_use_zenz_live_correction(false);
     }
-    if (selectConversion) {
-      config.set_use_auto_conversion(false);
-      config.set_use_realtime_conversion(false);
-      config.set_show_candidate_window_on_initial_conversion(true);
-      config.set_use_dictionary_suggest(false);
-      config.set_use_history_suggest(false);
-    }
-    config.set_use_live_conversion(false);
-    config.set_use_zenz_live_correction(false);
     mozc::config::ConfigHandler::SetConfig(config);
     auto engine = mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>());
     Check(engine.ok(), "OSS engine");
