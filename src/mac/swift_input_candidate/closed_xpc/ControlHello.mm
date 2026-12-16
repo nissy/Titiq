@@ -348,7 +348,7 @@ void ReceiveAccepted(xpc_connection_t peer, dispatch_queue_t queue,
 
 void ProbeAnonymous(const std::shared_ptr<Flight>& flight, dispatch_queue_t queue,
                     xpc_object_t reply, const std::string& expected_role, uint32_t protocol,
-                    const Nonce& hello, mac_peer::Identity local) {
+                    Nonce hello, mac_peer::Identity local) {
   if (!flight->Live() || flight->offered || ReadMessage(reply, Kind::kAck, protocol) != hello) {
     flight->Close();
     return;
