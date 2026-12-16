@@ -1,0 +1,274 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+import TitiqBridge
+
+// A new character, unlike a retry, can target an independently selected
+// range outside an unresolved mark. A zero-length selection is a valid caret.
+struct TypingTarget: Sendable {
+    let range: DocumentRange
+    let text: String
+    let report: ObservedRange
+}
+
+struct RecoveryQuery: Sendable {
+    let mark: Mark
+    let protection: Protection
+    let selection: DocumentRange?
+    let canSelect: Bool
+    let interrupted: Bool
+    let typing: Bool
+}
+
+enum RecoveryWrite: Sendable {
+    case finish(Observation)
+    case endProtected(DocumentRange)
+    case typing(TypingTarget)
+}
+
+enum RecoveryResult: Sendable {
+    case ended
+    case commit(String, replacing: DocumentRange?, observed: Observation)
+    case endProtected(DocumentRange)
+    case typing(TypingTarget)
+    case unresolved
+    case interrupted
+}
+
+enum MarkStatus { case current, changed, unavailable }
+
+extension HostAdapter {
+    // CheckAnchoredMark. In particular, a failed read is not proof the
+    // application changed the text. Never retry that read at a new location.
+    static func checkAnchoredMark(_ client: AnyObject, range: DocumentRange, text: String,
+                                  knownLength: Int?, previousCaret: DocumentRange?,
+                                  current: () -> Bool) -> MarkStatus {
+        return anchoredStatus(client, range: range, text: text, knownLength: knownLength,
+                              previousCaret: previousCaret, current: current).status
+    }
+
+    private static func anchoredStatus(_ client: AnyObject, range: DocumentRange, text: String,
+                                       knownLength: Int?, previousCaret: DocumentRange?,
+                                       current: () -> Bool) -> (status: MarkStatus, observation: Observation?) {
+        func valid() -> Bool { current() && protection == .normal }
+        guard valid(), range.length > 0, range.length == text.utf16.count,
+              capabilities(client, current: valid).contains(.selectedRange), valid()
+        else { return (.unavailable, nil) }
+        let report = mark(in: client)
+        guard valid() else { return (.unavailable, nil) }
+        if EditProof.noMark(report) { return (.changed, nil) }
+        guard case .value(let actual) = report else { return (.unavailable, nil) }
+        let exact = actual == range
+        if !exact && (actual.length != range.length ||
+                      actual.location != (previousCaret?.location ?? range.end)) { return (.changed, nil) }
+        guard case .value(let selection) = selected(client), valid() else { return (.unavailable, nil) }
+        if let previousCaret {
+            let settled = exact && selection.location == range.end && selection.length == 0
+            if !settled && selection != range && selection != previousCaret { return (.changed, nil) }
+        } else if !EditProof.identifies(range, mark: actual, selection: selection, previousCaret: nil) {
+            return (.changed, nil)
+        }
+        guard let result = readText(client, range: range, text: text, knownLength: knownLength, stable: {
+            valid() && selected(client) == .value(selection) && valid()
+        }), valid(), mark(in: client) == report, valid() else { return (.unavailable, nil) }
+        guard result.utf16.elementsEqual(text.utf16) else { return (.changed, nil) }
+        return (.current, .normal(mark: report, selection: .value(selection)))
+    }
+
+    // ResolveProtectedMark. There is no document or selection access here.
+    // A previously anchored mark may have been edited by the application.
+    static func resolveProtectedMark(_ report: ObservedRange, query: RecoveryQuery) -> RecoveryResult {
+        if EditProof.noMark(report) { return .ended }
+        guard case .value(let span) = report, span == query.mark.range,
+              span.length == query.mark.text.utf16.count else { return .unresolved }
+        if query.mark.anchored {
+            return query.interrupted ? .endProtected(span) : .unresolved
+        }
+        return .commit(query.mark.text, replacing: span, observed: .protected(mark: report))
+    }
+
+    static func recover(_ query: RecoveryQuery, client: AnyObject, current: () -> Bool) -> RecoveryResult {
+        func valid() -> Bool { current() && protection == query.protection }
+        guard valid() else { return .interrupted }
+        if query.protection == .protected {
+            let report = mark(in: client)
+            guard valid() else { return .interrupted }
+            return resolveProtectedMark(report, query: query)
+        }
+        let result = finishInterruptedMark(query, client: client, current: valid)
+        guard valid() else { return .interrupted }
+        if case .unresolved = result, query.typing {
+            if let target = newTypingTarget(query, client: client, current: valid) { return .typing(target) }
+            if !valid() { return .interrupted }
+        }
+        return result
+    }
+
+    // finishInterruptedMark and finishUnrestoredComposition share the span
+    // checks, but only the latter can rely on an uninterrupted host edit.
+    private static func finishInterruptedMark(_ query: RecoveryQuery, client: AnyObject,
+                                              current: () -> Bool) -> RecoveryResult {
+        let old = query.mark
+        if query.interrupted {
+            let report = mark(in: client)
+            guard current() else { return .interrupted }
+            if EditProof.noMark(report) { return .ended }
+            guard case .value = report, query.canSelect else { return .unresolved }
+        }
+        if old.anchored {
+            guard query.canSelect, let range = old.range else { return .unresolved }
+            let result = anchoredStatus(client, range: range, text: old.text,
+                                        knownLength: old.knownLength, previousCaret: old.previousCaret,
+                                        current: current)
+            guard current() else { return .interrupted }
+            switch result.status {
+            case .unavailable: return .unresolved
+            case .changed:
+                guard query.interrupted else { return .unresolved }
+            case .current:
+                let text = query.interrupted ? old.declinedSpelling ?? old.text : old.text
+                guard let observation = result.observation else { return .unresolved }
+                return .commit(text, replacing: range, observed: observation)
+            }
+        }
+        guard query.canSelect else {
+            return .commit(old.text, replacing: nil,
+                           observed: .normal(mark: .forbidden, selection: .forbidden))
+        }
+        let selection = query.interrupted ? selected(client) : query.selection.map(ObservedRange.value) ?? .unavailable
+        guard current() else { return .interrupted }
+        return resolveComposition(query, client: client, selection: selection, current: current)
+    }
+
+    // ResolveComposition. An end-caret report is not a new origin. Keep the
+    // exact original range until the independent selection proves otherwise.
+    private static func resolveComposition(_ query: RecoveryQuery, client: AnyObject,
+                                           selection: ObservedRange, current: () -> Bool) -> RecoveryResult {
+        let report = mark(in: client)
+        func stable() -> Bool {
+            current() && selected(client) == selection && current() && mark(in: client) == report && current()
+        }
+        let missing: RecoveryResult = query.interrupted ? .unresolved : .ended
+        func finish(_ text: String, at replacement: DocumentRange? = nil) -> RecoveryResult {
+            .commit(text, replacing: replacement, observed: .normal(mark: report, selection: selection))
+        }
+        let shown = query.mark.text
+        let count = shown.utf16.count
+        var start = query.mark.range?.location
+        let marked: DocumentRange?
+        if case .value(let span) = report, span.length > 0 { marked = span } else { marked = nil }
+        let caret: DocumentRange?
+        if case .value(let span) = selection { caret = span } else { caret = nil }
+        guard stable() else { return missing }
+        if marked == nil && (query.interrupted || (caret?.length ?? 0) > 0) {
+            return missing
+        }
+        if let marked, let caret, marked.location < caret.location, caret.end <= marked.end,
+           start != marked.location {
+            if let original = query.mark.range, marked.length == count,
+               original.location < marked.location, marked.location < original.end {
+                let previous = readText(client, range: original, stable: current)
+                guard stable() else { return missing }
+                if let previous, previous.utf16.elementsEqual(shown.utf16) {
+                    return finish(previous, at: original)
+                }
+            }
+            start = marked.location
+        }
+        let length = marked?.length ?? count
+        guard let start else {
+            return !query.interrupted && length == count ? finish(shown) : missing
+        }
+        guard let range = DocumentRange(location: start, length: length) else {
+            return missing
+        }
+        let offset = marked != nil && marked?.location != start
+        if let marked, offset, query.interrupted {
+            guard let caret, marked.location == caret.location, caret.length == 0, length == count
+            else { return .unresolved }
+            let original = readText(client, range: range, stable: current)
+            guard stable() else { return .unresolved }
+            if let original, original.utf16.elementsEqual(shown.utf16) { return finish(original, at: range) }
+            guard let moved = readText(client, range: marked, stable: current),
+                  stable(), moved.utf16.elementsEqual(shown.utf16) else { return .unresolved }
+            return finish(moved, at: marked)
+        }
+        if let marked, !(start...range.end).contains(marked.location) {
+            return missing
+        }
+        if let caret, caret.location < start || caret.end > range.end {
+            return missing
+        }
+        let actual = readText(client, range: range, stable: current)
+        guard stable() else { return missing }
+        if let actual { return finish(actual, at: marked == nil || offset ? range : nil) }
+        if query.interrupted { return .unresolved }
+        return length == count ? finish(shown) : missing
+    }
+
+    // newTypingTarget. Even a verified range must be distinct from both the
+    // abandoned edit and a real application mark covering the new selection.
+    private static func newTypingTarget(_ query: RecoveryQuery, client: AnyObject,
+                                        current: () -> Bool) -> TypingTarget? {
+        guard query.interrupted, query.canSelect, let origin = query.mark.range,
+              current(), TitiqSupportsReplacement(client), current() else { return nil }
+        let report = mark(in: client)
+        guard current(), case .value(let selection) = selected(client), current() else { return nil }
+        func overlaps(_ span: DocumentRange) -> Bool {
+            selection.location < span.end && selection.end > span.location
+        }
+        if overlaps(origin) { return nil }
+        if case .value(let span) = report, span.length > 0, overlaps(span),
+           !(span.location == origin.end && span.length == origin.length) { return nil }
+        let text = selection.length == 0 ? "" : readText(client, range: selection, stable: current)
+        guard let text, current() else { return nil }
+        return TypingTarget(range: selection, text: text, report: report)
+    }
+
+    static func matchesTypingTarget(_ target: TypingTarget, client: AnyObject, current: () -> Bool) -> Bool {
+        func valid() -> Bool { current() && protection == .normal }
+        guard valid(), TitiqSupportsReplacement(client), valid(),
+              mark(in: client) == target.report, valid(),
+              selected(client) == .value(target.range), valid() else { return false }
+        if target.range.length == 0 { return true }
+        guard let text = readText(client, range: target.range, stable: {
+            valid() && selected(client) == .value(target.range) && valid()
+        }) else { return false }
+        return text.utf16.elementsEqual(target.text.utf16) && valid()
+    }
+
+    // endProtectedMark may insert only an empty string at the end, never
+    // over the mark. HostAdapter.apply must then observe a zero-length mark.
+    private static func endProtectedMark(_ span: DocumentRange, plan: WritePlan,
+                                         client: AnyObject, current: () -> Bool) -> Observation? {
+        guard plan.protection == .protected, case .commit("") = plan.action,
+              case .selection(let at) = plan.target, at.location == span.end, at.length == 0,
+              TitiqSupportsReplacement(client), current(),
+              mark(in: client) == .value(span), current() else { return nil }
+        return .protected(mark: .value(span))
+    }
+
+    // The permit is issued only after the last ownership and range check.
+    static func recoveryDestination(_ plan: WritePlan, client: AnyObject, current: () -> Bool) -> Observation? {
+        guard current(), let recovery = plan.recovery else { return nil }
+        switch recovery {
+        case .typing(let target):
+            guard plan.target == .selection(target.range),
+                  matchesTypingTarget(target, client: client, current: current) else { return nil }
+            return .normal(mark: target.report, selection: .value(target.range))
+        case .endProtected(let span):
+            return endProtectedMark(span, plan: plan, client: client, current: current)
+        case .finish(let expected):
+            switch expected {
+            case .normal(.forbidden, .forbidden): break
+            case .normal(let report, let selection):
+                guard selected(client) == selection, current(),
+                      mark(in: client) == report, current() else { return nil }
+            case .protected(let report):
+                guard mark(in: client) == report, current() else { return nil }
+            case .changed: return nil
+            }
+            return expected
+        }
+    }
+}

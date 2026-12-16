@@ -2,26 +2,108 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 extension Core {
+    func interruptionTarget(_ plan: WritePlan, _ prior: EditPhase, _ frame: InputContext) -> EditPhase {
+        if case .cursor = frame.trigger { return prior }
+        switch plan.action {
+        case .mark(let text, let selection):
+            stageCandidates(text.isEmpty ? nil : frame.reply)
+            reservation = nil
+            if text.isEmpty { return .idle(nil) }
+            let preview = plan.verification == .undoPreview ? prior.undoTarget : nil
+            let mark = makeMark(text, selection, plan.styling, plan.expectedChange, frame, preview)
+            return preview == nil ? .editing(mark) : .recovering(mark)
+        case .commit(let text):
+            if plan.recovery != nil || plan.undoRollback != nil { return prior }
+            guard let suffix = plan.suffix else {
+                return prior.mark.map(EditPhase.recovering) ?? .idle(nil)
+            }
+            guard let change = plan.expectedChange,
+                  capabilities.contains([.selectedRange, .surroundingText]),
+                  !plan.requiresDocumentLength || change.documentLength != nil,
+                  let prefix = SelectedText(range: change.written, text: text) else {
+                return .remainder(nil)
+            }
+            return .remainder(Remainder(prefix: prefix, caret: change.selection,
+                                        text: suffix.text, selection: suffix.selection,
+                                        styling: plan.styling, documentLength: change.documentLength))
+        }
+    }
+
+    func beginSplit(_ first: String, _ rest: String, _ selection: MarkedRange,
+                    _ reply: Reply, _ frame: InputContext) -> Step {
+        frame.reply = reply
+        return write(.commit(first), frame, then: .present, suffix: (rest, selection))
+    }
+
+    private func afterPrefix(_ outcome: WriteOutcome, _ frame: InputContext) -> Step {
+        frame.typingTarget = nil
+        guard outcome == .confirmed, case .remainder(let pending?) = phase else {
+            return deferRemainder(frame)
+        }
+        return write(.mark(pending.text, selection: pending.selection), frame, then: .present)
+    }
+
+    private func deferRemainder(_ frame: InputContext) -> Step {
+        frame.reply = nil
+        if candidate != nil { return present(frame) }
+        if reservation != nil { return schedule(frame) }
+        return finish(frame)
+    }
+
+    func resumeRemainder(_ frame: InputContext) -> Step {
+        guard case .remainder(let pending?) = phase, frame.protection == .normal,
+              frame.key != .unmapped, frame.selection == pending.caret else { return discardRemainder(frame) }
+        return write(.mark(pending.text, selection: pending.selection), frame, then: .route)
+    }
+
+    private func discardRemainder(_ frame: InputContext) -> Step {
+        // Native navigation can put the caret back. Any other unhandled
+        // action can change the text without changing the document length.
+        if frame.key == .arrow, case .remainder(.some) = phase {
+            frame.disposition = .passThrough
+            return finish(frame)
+        }
+        if case .mode = frame.trigger { return reset(frame, then: .route) }
+        switch frame.key {
+        case .escape: return reset(frame, then: .finish)
+        case .character, .shiftCharacter, .backslash:
+            frame.selection = nil
+            return reset(frame, then: .observeFreshKey)
+        case .eisu, .kana: return reset(frame, then: .route)
+        case nil, .space, .return, .delete, .other, .directCommand, .tab, .unmapped, .arrow:
+            frame.disposition = .passThrough
+            return reset(frame, then: .finish)
+        }
+    }
+
     // Resolve a target anew for each step. A reported location at the end of
     // a mark must never replace the original anchor.
-    func write(_ action: WriteAction, _ op: Operation, then next: FollowUp) -> Step {
+    func write(_ action: WriteAction, _ frame: InputContext, then next: FollowUp,
+               suffix: (String, MarkedRange)? = nil, preview: Committed? = nil) -> Step {
         let old = phase.mark
         let origin: DocumentRange?
         let target: WriteTarget
         var priorText: String?
-        var priorSelection = op.selection
+        var priorSelection = frame.selection
         var prefix: SelectedText?
-        if case .remainder(let rest) = phase {
+        var documentLength: Int?
+        if case .remainder(let rest?) = phase {
             target = .selection(rest.caret)
             origin = rest.caret
             priorSelection = rest.caret
             prefix = rest.prefix
-        } else if let preview = op.preview {
+            documentLength = rest.documentLength
+        } else if let fresh = frame.typingTarget {
+            target = .selection(fresh.range)
+            origin = fresh.range
+            priorText = fresh.text
+            priorSelection = fresh.range
+        } else if let preview {
             target = .selection(preview.span)
             origin = preview.span
             priorText = preview.text
             priorSelection = preview.caret
-        } else if let selected = op.selected {
+        } else if let selected = frame.selected {
             target = .selection(selected.range)
             origin = selected.range
             priorText = selected.text
@@ -30,31 +112,38 @@ extension Core {
             origin = mark.range
             target = origin.map(WriteTarget.mark) ?? .implicitMark(length: mark.text.utf16.count)
             priorText = mark.text
+            priorSelection = mark.previousCaret
         } else {
-            origin = op.selection
+            origin = frame.selection
             target = .noMark
         }
+        if suffix != nil, case .commit(let text) = action, let origin,
+           WritePlan.needsLength(text, at: origin, replacing: old?.text) {
+            documentLength = frame.documentLength
+        }
         let anchor = origin.map {
-            WriteAnchor(original: $0, documentLength: op.split != nil && op.documentLength != 0
-                        ? op.documentLength : nil,
-                        commitCursorOffset: op.reply?.result?.cursorOffset ?? 0,
+            WriteAnchor(original: $0, documentLength: documentLength,
+                        commitCursorOffset: frame.reply?.result?.cursorOffset ?? 0,
                         priorText: priorText, priorSelection: priorSelection,
                         knownLength: old?.knownLength, prefix: prefix)
         }
-        var plan = WritePlan(token: op.token, ordinal: WriteOrdinal(number()),
-                             protection: op.protection, target: target, action: action,
+        var plan = WritePlan(token: frame.token, ordinal: WriteOrdinal(number()),
+                             protection: frame.protection, target: target, action: action,
                              anchor: anchor)
-        // The place to write and the evidence needed before/after it are
-        // different. Normal IMK edits have no synchronous read-back contract.
-        if case .cursor = op.trigger {
+        plan.suffix = suffix
+        if let fresh = frame.typingTarget { plan.recovery = .typing(fresh) }
+        if case .commit = action, frame.reply?.privateInput != true {
+            plan.undoID = frame.reply?.result?.undoID
+        }
+        if case .cursor = frame.trigger {
             plan.styling = old?.styling ?? .plain
-        } else if case .remainder(let pending) = phase {
-            plan.styling = MarkStyle(pending.reply)
+        } else if case .remainder(let pending?) = phase {
+            plan.styling = pending.styling
         } else {
-            plan.styling = MarkStyle(op.reply)
-            if op.preview != nil {
+            plan.styling = MarkStyle(frame.reply)
+            if preview != nil {
                 plan.verification = .undoPreview
-            } else if op.selected == nil {
+            } else if frame.selected == nil {
                 switch phase {
                 case .idle: plan.verification = .initial
                 case .editing(let prior) where !prior.anchored: plan.verification = .continuing
@@ -62,69 +151,90 @@ extension Core {
                 }
             }
         }
-        op.next = next
-        op.waiting = .writing(plan)
-        return .perform(.write(plan))
+        return propose(plan, frame, then: next)
     }
 
-    func written(_ plan: WritePlan, _ outcome: WriteOutcome, _ op: Operation) -> Step {
-        if case .cursor = op.trigger { return finish(op) }
-        let change = plan.expectedChange
-        let old = phase.mark
-        guard outcome == .confirmed else {
-            // Only a definitely unstarted suffix can be resumed. Never replay
-            // an SDK call with an uncertain result.
-            if case .remainder = phase, outcome == .notAttempted {
-                if op.split == nil { return discardRemainder(op) }
-                return finish(op)
-            }
-            if case .mark(let text, let selection) = plan.action, !text.isEmpty, outcome == .unconfirmed {
-                phase = .recovering(makeMark(text, selection, plan.styling, change, op))
-            } else if let old, outcome == .notAttempted {
-                phase = .recovering(old)
-            } else {
-                phase = .idle
-            }
-            return discardSession(op)
+    func written(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,
+                 then next: FollowUp, original: Committed?) -> Step {
+        if let step = recoveryWritten(plan, outcome, frame) { return step }
+        if case .cursor = frame.trigger { return finish(frame) }
+        if plan.verification == .undoPreview || plan.undoRollback != nil {
+            return undoWritten(plan, outcome, frame, then: next, original: original)
         }
-        op.retryTap = false
+        if plan.splitPrefix,
+           outcome == .confirmed || outcome == .targetChanged || outcome == .unlocatedPrefix {
+            return afterPrefix(outcome, frame)
+        }
+        if plan.anchor?.prefix != nil, outcome == .notAttempted {
+            if case .route = next { return discardRemainder(frame) }
+            return deferRemainder(frame)
+        }
+        let change = plan.expectedChange
+        guard outcome == .confirmed || outcome == .insertedAtEnd || outcome == .unlocatedPrefix else {
+            // The permit publishes the offered mark before setMarkedText. An
+            // uncertain result must never make the same write retryable.
+            if let mark = phase.mark {
+                recover(mark)
+            } else {
+                ended()
+            }
+            return discardSession(frame)
+        }
+        frame.retryTap = false
         switch plan.action {
         case .commit(let text):
-            phase = .idle
-            committed = nil
-            if let change, let id = op.reply?.result?.undoID,
-               op.protection == .normal, op.reply?.privateInput != true {
-                committed = Committed(id: id, text: text, span: change.written,
-                                      caret: change.selection,
-                                      cursorOffset: op.reply?.result?.cursorOffset ?? 0)
+            ended()
+            advanceContext()
+            if let change, let id = plan.undoID, outcome != .unlocatedPrefix, !text.isEmpty,
+               let caret = DocumentRange(location: outcome == .insertedAtEnd ? change.written.end
+                                                                             : change.selection.location,
+                                         length: 0) {
+                ended(Committed(id: id, text: text, span: change.written,
+                                      caret: caret, cursorOffset: frame.reply?.result?.cursorOffset ?? 0))
             }
-            op.selection = change?.selection
-            op.documentLength = change?.documentLength
-            if let split = op.split {
-                guard let change, change.written == split.prefix.range else {
-                    return discardSession(op)
-                }
-                let pending = Remainder(prefix: split.prefix, caret: change.selection,
-                                        text: split.text, selection: split.selection, reply: split.reply)
-                phase = .remainder(pending)
-                return write(.mark(pending.text, selection: pending.selection), op, then: .present)
-            }
-            revision &+= 1
-        case .mark(let text, let selection):
-            if op.preview == nil { committed = nil }
-            phase = text.isEmpty ? .idle : .editing(makeMark(text, selection, plan.styling, change, op))
-            op.selection = change?.selection
-            op.documentLength = change?.documentLength
+        case .mark: break
         }
-        return advance(op)
+        frame.selection = change?.selection
+        if case .route = next, plan.anchor?.prefix != nil, let length = frame.documentLength,
+           let change, change.documentLength == nil {
+            let (updated, overflow) = length.addingReportingOverflow(change.written.length)
+            frame.documentLength = overflow ? nil : updated
+        } else {
+            frame.documentLength = change?.documentLength
+        }
+        return advance(frame, next)
     }
 
-    func makeMark(_ text: String, _ selection: MarkedRange, _ styling: MarkStyle, _ change: ExpectedChange?, _ op: Operation) -> Mark {
+    func makeMark(_ text: String, _ selection: MarkedRange, _ styling: MarkStyle,
+                  _ change: ExpectedChange?, _ frame: InputContext, _ preview: Committed?) -> Mark {
         let id = phase.mark?.version.edit ?? EditID(number())
         return Mark(version: EditVersion(edit: id, revision: RevisionID(number())),
-                    text: text, range: change?.written, protection: op.protection,
-                    knownLength: op.preview?.span.length,
-                    previousCaret: op.preview?.caret, selection: selection, styling: styling,
-                    anchored: op.preview != nil)
+                    text: text, range: change?.written, protection: frame.protection,
+                    knownLength: preview?.span.length,
+                    previousCaret: preview?.caret, selection: selection, styling: styling,
+                    anchored: preview != nil, declinedSpelling: preview?.text)
+    }
+}
+
+extension WritePlan {
+    // insertString:...split: needs the old document length only when the
+    // prefix alone could match a document that the app left untouched.
+    static func needsLength(_ prefix: String, at origin: DocumentRange, replacing old: String?) -> Bool {
+        origin.length != prefix.utf16.count && (old?.utf16.starts(with: prefix.utf16) ?? true)
+    }
+
+    var requiresDocumentLength: Bool {
+        guard case .commit(let text) = action, let anchor else { return false }
+        let old: String?
+        switch target {
+        case .mark, .implicitMark: old = anchor.priorText
+        default: old = nil
+        }
+        return Self.needsLength(text, at: anchor.original, replacing: old)
+    }
+
+    var isMark: Bool {
+        if case .mark = action { return true }
+        return false
     }
 }

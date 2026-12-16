@@ -9,13 +9,14 @@ struct Permit: ~Copyable {
 struct Mark {
     let version: EditVersion
     let text: String
-    let range: DocumentRange?
+    var range: DocumentRange?
     let protection: Protection
     let knownLength: Int?
-    let previousCaret: DocumentRange?
+    var previousCaret: DocumentRange?
     let selection: MarkedRange
     let styling: MarkStyle
     var anchored: Bool
+    var declinedSpelling: String?
 
     func proof(_ range: DocumentRange, _ protection: Protection) -> Proof {
         .mark(range: range, text: text, protection: protection,
@@ -23,7 +24,7 @@ struct Mark {
     }
 }
 
-struct Committed {
+struct Committed: Sendable {
     let id: UInt64
     let text: String
     let span: DocumentRange
@@ -45,15 +46,23 @@ struct Remainder {
     let caret: DocumentRange
     let text: String
     let selection: MarkedRange
-    let reply: Reply
+    let styling: MarkStyle
+    var documentLength: Int?
 }
 
+// This is the read-only document view. A suspended field is still an
+// editing field; it requires an anchor when the client becomes active.
 enum EditPhase {
-    case idle
+    case idle(Committed?)
     case editing(Mark)
     case away(Mark)
     case recovering(Mark)
-    case remainder(Remainder)
+    case remainder(Remainder?)
+
+    var undoTarget: Committed? {
+        if case .idle(let target) = self { return target }
+        return nil
+    }
 
     var mark: Mark? {
         switch self {
@@ -61,81 +70,229 @@ enum EditPhase {
         case .idle, .remainder: return nil
         }
     }
-}
 
-// These values are retained only for the synchronous lifetime of one call.
-// Numbering an action is distinct from starting it.
-struct ExecutionLedger {
-    enum Call { case running, cancelled, returned(Bool) }
-    enum Write { case running, returned(WriteOutcome) }
-    var requests: [RequestID: Call] = [:]
-    var writes: [WriteOrdinal: Write] = [:]
+    var afterLeaving: EditPhase {
+        switch self {
+        case .editing(var mark), .away(var mark):
+            mark.anchored = true
+            return .away(mark)
+        case .recovering(var mark):
+            mark.anchored = true
+            return .recovering(mark)
+        case .idle: return .idle(nil)
+        case .remainder: return self
+        }
+    }
 }
 
 enum Trigger {
-    case activate(changed: Bool), deactivate, key(KeyKind), submit, mode(InputMode), reedit
+    case activate(changed: Bool), deactivate, key(KeyKind), modifier(KeyKind), submit, mode(InputMode), reedit
     case candidate(CandidateAction), callback(Reply.Callback), cursor, click, toolResult(Reply), registerWord
 }
 
 enum FollowUp {
-    case finish, route, retryCharacter, changeMode(InputMode), afterMode
-    case present, schedule, resume, reset, resetAndRoute, undo, rollback
-    case applyReply, launchTool, callback
+    case finish, route, retryCharacter, afterMode
+    case present, schedule, resume, reset
+    case applyReply, launchTool, callback, prepare, observeFreshKey
 }
 
 enum CheckPurpose {
-    case redraw, continuing, interrupted, beforeUndo, afterPreview, afterSelection, beforeRemainder
+    case redraw, continuing, beforeUndo, afterPreview, afterSelection
 }
 
-// A frame never outlives the enclosing synchronous call. A returning SDK call
-// may finish an invalidated frame, but cannot install its output in a newer one.
-final class Operation {
-    enum Waiting {
-        case ready, prepare, observation, checking(CheckPurpose), selection, external
-        case sending(Request), writing(WritePlan), presenting, scheduling(ReservationID)
-    }
+// Arguments needed by the next transition. No method on this value
+// advances the edit or grants permission to perform an external call.
+final class InputContext {
     let token: Token
     let trigger: Trigger
     let time: UInt64
-    var waiting: Waiting = .ready
-    var ledger = ExecutionLedger()
-    var valid = true
     var disposition = Disposition.consumed
-    var next = FollowUp.finish
     var protection = Protection.normal
+    var protectionChanged = false
     var selection: DocumentRange?
     var documentLength: Int?
     var reply: Reply?
     var selected: SelectedText?
-    var preview: Committed?
     var doubleTap = false
     var restoring = false
-    var split: Remainder?
+    var typingTarget: TypingTarget?
+    var protectedMark: DocumentRange?
     var modeTarget: InputMode?
     var correctionLength: UInt32 = 0
-    var refreshedSettings: InputSettings?
     var reconversionCallback: Reply.Callback?
     var retryTap = false
     var previousMode: InputMode
     var registration: Int32?
     var key: KeyKind? {
         if case .key(let key) = trigger { return key }
+        if case .modifier(let key) = trigger { return key }
         return nil
     }
-    var writingMark: Bool {
-        if case .writing(let plan) = waiting, case .mark = plan.action { return true }
-        return false
-    }
-    var blocksServer: Bool {
-        if split != nil { return true }
-        if case .writing(let plan) = waiting, case .commit = plan.action { return true }
-        return false
-    }
+
     init(token: Token, trigger: Trigger, time: UInt64, mode: InputMode) {
-        self.previousMode = mode
+        previousMode = mode
         self.token = token
         self.trigger = trigger
         self.time = time
+    }
+}
+
+enum HostResult {
+    case prepare, observation, recovery, checking(CheckPurpose), selection
+    case external, presenting, scheduling(ReservationID)
+}
+
+private enum Completion: Equatable {
+    case prepare, observation, recovery, check, selection, external, presentation
+    case schedule(ReservationID), request(RequestID), write(WriteOrdinal)
+}
+
+// Once a different edit takes ownership, keep only the outstanding
+// completion and key answer. Never retain the client's text for cleanup.
+private struct ExecutionLedger {
+    private struct Entry {
+        let completion: Completion
+        let answer: Disposition?
+        let started: Bool
+        let blocksServer: Bool
+    }
+    private var pending: [Token: Entry] = [:]
+
+    mutating func retire(_ state: EditState) {
+        guard let context = state.context, let completion = state.completion else { return }
+        pending[context.token] = Entry(completion: completion,
+            answer: context.key == nil ? nil : context.disposition,
+            started: state.started, blocksServer: state.blocksServer)
+    }
+
+    func blocksReentry(_ owner: Owner) -> Bool {
+        pending.contains { $0.key.owner == owner && $0.value.blocksServer }
+    }
+
+    // An old reply cannot authorize another operation. Consume its receipt
+    // only for the matching stage, even if the caller reuses the same ID.
+    mutating func settle(_ token: Token, _ completion: Completion, _ event: Event.Kind) -> Step? {
+        guard let entry = pending[token] else { return nil }
+        guard entry.completion == completion, completion.accepts(event, started: entry.started)
+        else { return Step.idle }
+        pending.removeValue(forKey: token)
+        return entry.answer.map(Step.finish) ?? Step.idle
+    }
+}
+
+private extension Completion {
+    func accepts(_ event: Event.Kind, started: Bool) -> Bool {
+        switch self {
+        case .write:
+            guard case .wrote(_, _, let outcome) = event else { return false }
+            return started == (outcome != .notAttempted)
+        case .request:
+            if case .cancelledBeforeCall = event { return true }
+            return started
+        case .prepare, .observation, .recovery, .check, .selection, .external, .presentation, .schedule:
+            return true
+        }
+    }
+}
+
+private struct Exchange {
+    let request: Request
+    let context: InputContext
+    let next: FollowUp
+    enum Dispatch { case proposed, started }
+    var dispatch = Dispatch.proposed
+}
+
+private struct Destination {
+    let plan: WritePlan
+    let context: InputContext
+    let next: FollowUp
+}
+
+// The only mutable edit is Core.state. No client code can construct its
+// alternatives. Host queries carry the unchanged content until they return.
+private enum EditState {
+    case ready(EditPhase)
+    case host(EditPhase, InputContext, HostResult, FollowUp)
+    case sending(EditPhase, Exchange)
+    case confirmingUndo(Mark, Committed, Exchange)
+    case planned(EditPhase, Destination)
+    case writing(previous: EditPhase, offered: EditPhase, Destination)
+    case uncertain(Mark)
+    case awaitingReset(EditPhase)
+
+    var context: InputContext? {
+        switch self {
+        case .ready, .uncertain, .awaitingReset: return nil
+        case .host(_, let context, _, _): return context
+        case .sending(_, let exchange), .confirmingUndo(_, _, let exchange): return exchange.context
+        case .planned(_, let write), .writing(_, _, let write): return write.context
+        }
+    }
+
+    var content: EditPhase {
+        switch self {
+        case .ready(let phase), .awaitingReset(let phase), .host(let phase, _, _, _), .sending(let phase, _),
+             .planned(let phase, _), .writing(let phase, _, _):
+            return phase
+        case .uncertain(let mark), .confirmingUndo(let mark, _, _): return .recovering(mark)
+        }
+    }
+
+    var completion: Completion? {
+        switch self {
+        case .ready, .uncertain, .awaitingReset: return nil
+        case .sending(_, let call), .confirmingUndo(_, _, let call): return .request(call.request.id)
+        case .planned(_, let write), .writing(_, _, let write): return .write(write.plan.ordinal)
+        case .host(_, _, let result, _):
+            switch result {
+            case .prepare: return .prepare
+            case .observation: return .observation
+            case .recovery: return .recovery
+            case .checking: return .check
+            case .selection: return .selection
+            case .external: return .external
+            case .presenting: return .presentation
+            case .scheduling(let id): return .schedule(id)
+            }
+        }
+    }
+
+    var started: Bool {
+        switch self {
+        case .sending(_, let call), .confirmingUndo(_, _, let call): return call.dispatch == .started
+        case .writing, .host: return true
+        case .planned, .ready, .uncertain, .awaitingReset: return false
+        }
+    }
+
+    var destination: WritePlan? {
+        switch self {
+        case .planned(_, let target), .writing(_, _, let target): return target.plan
+        case .ready, .uncertain, .awaitingReset, .host, .sending, .confirmingUndo: return nil
+        }
+    }
+
+    var isSplitting: Bool { destination?.splitPrefix == true || destination?.anchor?.prefix != nil }
+    var blocksServer: Bool {
+        if case .confirmingUndo = self { return true }
+        guard let plan = destination else { return false }
+        return !plan.isMark || isSplitting
+    }
+    var needsResetOnDeparture: Bool {
+        switch self {
+        case .sending(_, let call) where call.dispatch == .started:
+            switch call.request.kind {
+            case .testKey, .getStatus, .resetContext, .prepareUndo: return false
+            case .key, .submit, .toggleKana, .commitRaw, .turnOn, .turnOff, .mode, .correct, .callback,
+                 .candidate, .reconvert, .undo: return true
+            }
+        case .confirmingUndo, .awaitingReset: return true
+        case .planned(_, let target):
+            return target.context.reply != nil && target.plan.verification != .undoPreview
+        case .writing: return isSplitting
+        case .ready, .host, .uncertain, .sending: return false
+        }
     }
 }
 
@@ -143,20 +300,45 @@ final class Operation {
 final class Core {
     private(set) var settings: InputSettings
     private(set) var capabilities: FieldCapabilities = []
-    private(set) var configurationRetry = false
     var mode: InputMode
-    var owner: Owner?
-    var active = false
-    var phase = EditPhase.idle
-    var interrupted: [FieldID: Mark] = [:]
-    var committed: Committed?
+    private(set) var owner: Owner?
+    private(set) var active = false
+    private var state = EditState.ready(.idle(nil))
+    var phase: EditPhase { state.content }
+    private var ledger = ExecutionLedger()
+    private var interrupted: [FieldID: Mark] = [:]
     var returnMode: InputMode?
-    var pendingTap: (KeyKind, UInt64)?
-    var candidate: (ListID, Reply)?
-    var reservation: (ReservationID, Reply.Callback)?
-    var revision: UInt32 = 0
+    private var pendingTap: (KeyKind, UInt64)?
+    private var candidates: CandidateDisplay?
+    var candidate: (ListID, Reply)? {
+        get {
+            guard case .shown(let list, let reply) = candidates else { return nil }
+            return (list, reply)
+        }
+        set { candidates = newValue.map { .shown($0.0, $0.1) } }
+    }
+
+    func stageCandidates(_ reply: Reply?) {
+        candidates = .staged(previous: candidates?.list, next: reply)
+    }
+
+    var candidateReply: Reply? { candidates?.reply }
+
+    func withdrawCandidates() -> Presentation {
+        let list = candidates?.list ?? ListID(number())
+        candidates = nil
+        return .hideCandidates(list)
+    }
+
+    typealias Reservation = (id: ReservationID, callback: Reply.Callback, due: UInt64, edit: EditVersion?)
+    var reservation: Reservation?
+    var currentReservation: Reservation? {
+        guard let reservation, reservation.edit == phase.mark?.version else { return nil }
+        return reservation
+    }
+    private var elapsedReservation: ReservationID?
+    private(set) var revision: UInt32 = 0
     private var sequence: UInt64 = 0
-    private var frames: [Operation] = []
 
     init(settings: InputSettings = InputSettings(mode: .hiragana, liveConversion: false,
                                                 correctionContext: false, yenAsBackslash: false)) {
@@ -170,13 +352,7 @@ final class Core {
     }
 
     func isCurrent(_ token: Token) -> Bool {
-        guard let top = frames.last else { return false }
-        return top.valid && top.token == token && owner == token.owner
-    }
-
-    func changesClient(_ token: Token) -> Bool {
-        guard isCurrent(token), case .activate(let changed) = frames.last?.trigger else { return false }
-        return changed
+        state.context?.token == token && owner == token.owner
     }
 
     func forgetReleasedFields(_ live: Set<FieldID>) {
@@ -185,177 +361,302 @@ final class Core {
 
     func cancelTap() { pendingTap = nil }
 
+    func advanceContext() {
+        expireUndo()
+        revision &+= 1
+    }
+
+    func expireUndo() {
+        if case .ready(.idle(.some)) = state { state = .ready(.idle(nil)) }
+    }
+
+    func ended(_ target: Committed? = nil) {
+        guard state.context == nil else { return }
+        state = .ready(.idle(target))
+    }
+
+    func reconciled(_ mark: Mark) {
+        guard state.context == nil else { return }
+        state = .ready(.editing(mark))
+    }
+
+    func recover(_ mark: Mark) {
+        guard state.context == nil else { return }
+        state = .ready(.recovering(mark))
+    }
+
+    func awaitHost(_ result: HostResult, _ context: InputContext, then next: FollowUp = .finish,
+                   _ effect: Effect) -> Step {
+        state = .host(phase, context, result, next)
+        return .perform(effect)
+    }
+
+    func request(_ request: Request, _ context: InputContext, then next: FollowUp,
+                 approving original: Committed?) -> Step {
+        let call = Exchange(request: request, context: context, next: next)
+        if case .undo(let id) = request.kind {
+            guard let original, original.id == id, case .recovering(let mark) = phase
+            else { return finish(context) }
+            state = .confirmingUndo(mark, original, call)
+        } else {
+            state = .sending(phase, call)
+        }
+        return .perform(.send(request))
+    }
+
     func beginRequest(_ request: Request) -> Bool {
-        guard isCurrent(request.token), let op = frames.last,
-              case .sending(let expected) = op.waiting, expected.id == request.id,
-              op.ledger.requests[request.id] == nil else { return false }
-        op.ledger.requests[request.id] = .running
+        guard isCurrent(request.token) else { return false }
+        switch state {
+        case .sending(let prior, var call) where call.request.id == request.id && call.dispatch == .proposed:
+            call.dispatch = .started
+            state = .sending(prior, call)
+            if case .correct = call.request.kind { reservation = nil }
+        case .confirmingUndo(let mark, let target, var call)
+            where call.request.id == request.id && call.dispatch == .proposed:
+            call.dispatch = .started
+            state = .confirmingUndo(mark, target, call)
+        case .sending, .confirmingUndo, .planned, .writing, .ready, .uncertain, .awaitingReset, .host:
+            return false
+        }
         return true
     }
 
+    func propose(_ plan: WritePlan, _ context: InputContext, then next: FollowUp) -> Step {
+        state = .planned(phase, Destination(plan: plan, context: context, next: next))
+        return .perform(.write(plan))
+    }
+
     func issuePermit(_ plan: WritePlan) -> WriteAuthorization {
-        guard isCurrent(plan.token), let op = frames.last,
-              case .writing(let original) = op.waiting, original.ordinal == plan.ordinal,
-              op.ledger.writes[plan.ordinal] == nil else { return .rejected }
-        op.ledger.writes[plan.ordinal] = .running
-        return .issued(Permit(original))
+        guard isCurrent(plan.token), case .planned(let prior, let write) = state,
+              write.plan.ordinal == plan.ordinal,
+              write.plan.verification != .undoPreview || prior.undoTarget != nil else { return .rejected }
+        let offered = interruptionTarget(write.plan, prior, write.context)
+        state = .writing(previous: prior, offered: offered, write)
+        return .issued(Permit(write.plan))
     }
 
     func observeLength(_ length: Int?, for token: Token) {
-        if isCurrent(token) { frames.last?.documentLength = length }
+        if isCurrent(token) { state.context?.documentLength = length }
     }
 
-    func finish(_ op: Operation) -> Step {
-        guard frames.last === op else { return .idle }
-        if isCurrent(op.token) {
-            // A reset can restore a temporary mode without producing a
-            // candidate presentation. Publish this change exactly once.
-            if active && mode != op.previousMode { return showMode(op, then: .finish) }
-            if let updated = op.refreshedSettings {
-                settings = updated
-                configurationRetry = false
-            }
-            if op.retryTap && pendingTap == nil { pendingTap = (.kana, op.time) }
+    func finish(_ context: InputContext) -> Step {
+        if active && mode != context.previousMode { return showMode(context, then: .finish) }
+        if active, case .staged(.some, nil) = candidates {
+            return awaitHost(.presenting, context, .present(context.token, withdrawCandidates()))
         }
-        frames.removeLast()
-        return op.key == nil ? .idle : .finish(op.disposition)
+        if context.retryTap && pendingTap == nil { pendingTap = (.kana, context.time) }
+        if let expired = elapsedReservation {
+            elapsedReservation = nil
+            if active, let pending = currentReservation, pending.id == expired {
+                return reserve(pending.callback, due: pending.due, context)
+            }
+        }
+        return context.key == nil ? .idle : .finish(context.disposition)
     }
 
-    private func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64) -> Operation {
-        frames.last?.valid = false
+    // A different owner, a new edit or a changed destination revokes the
+    // authority to apply a result. The SDK still owes us one completion.
+    private enum Boundary { case leave, replace, click, revokePreview }
+
+    private func cross(_ boundary: Boundary) {
+        ledger.retire(state)
+        let content: EditPhase
+        switch state {
+        case .writing(_, let offered, _):
+            content = offered
+        case .confirmingUndo(var mark, _, _):
+            mark.declinedSpelling = nil
+            content = .recovering(mark)
+        case .planned(let previous, _), .sending(let previous, _),
+             .host(let previous, _, _, _), .ready(let previous), .awaitingReset(let previous):
+            content = previous
+        case .uncertain(let mark): content = .recovering(mark)
+        }
+        switch boundary {
+        case .leave: state = .ready(content.afterLeaving)
+        case .replace: state = .ready(content)
+        case .click, .revokePreview:
+            if var mark = content.mark {
+                mark.anchored = true
+                state = .ready(boundary == .click && !isOutstandingChange
+                    ? .editing(mark) : .recovering(mark))
+            } else if case .remainder = content {
+                state = .ready(content)
+            } else {
+                state = .ready(.idle(nil))
+            }
+        }
+    }
+
+    private var isOutstandingChange: Bool {
+        switch state {
+        case .writing, .planned, .sending, .confirmingUndo, .uncertain: return true
+        case .awaitingReset: return true
+        case .ready, .host:
+            if case .recovering = phase { return true }
+            return false
+        }
+    }
+
+    private func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64) -> InputContext {
         let token = Token(owner: target, operation: OperationID(number()), edit: phase.mark?.version)
-        let op = Operation(token: token, trigger: trigger, time: time, mode: mode)
-        frames.append(op)
-        return op
+        return InputContext(token: token, trigger: trigger, time: time, mode: mode)
     }
 
-    // IMK can synchronously deliver the next key from inside setMarkedText.
-    // Let the inner operation check the new mark against the document. The
-    // outer write still has no result and cannot be counted as confirmed.
-    private func adoptInFlightMark(_ parent: Operation) {
-        guard case .writing(let plan) = parent.waiting,
-              case .running = parent.ledger.writes[plan.ordinal],
-              case .mark(let text, let selection) = plan.action, parent.preview == nil,
-              !parent.blocksServer else { return }
-        phase = text.isEmpty ? .idle : .editing(makeMark(text, selection, plan.styling, plan.expectedChange, parent))
+    private func detachUnfinishedEdit(_ context: InputContext) -> Step {
+        if var mark = phase.mark {
+            mark.anchored = true
+            recover(mark)
+            return discardSession(context)
+        }
+        return reset(context, then: .finish)
     }
 
-    private func liveFrame(_ token: Token) -> Operation? {
-        guard let op = frames.last, op.token == token else { return nil }
-        return op
+    func prepare(_ context: InputContext) -> Step {
+        awaitHost(.prepare, context, .prepare(context.token))
     }
 
     private var preparingOwner: Bool {
-        guard let op = frames.last, op.valid, case .activate = op.trigger else { return false }
-        switch op.waiting {
-        case .prepare, .sending: return true
-        case .observation, .checking, .selection, .writing, .presenting, .scheduling, .external, .ready: return false
-        }
+        if case .host(_, _, .prepare, _) = state { return true }
+        if case .sending(_, let call) = state, case .activate = call.context.trigger { return true }
+        return false
     }
 
-    private func repeatingActivation(_ target: Owner) -> Bool {
-        guard active, owner?.field == target.field, owner?.controller == target.controller,
-              let op = frames.last, op.valid else { return false }
-        if preparingOwner { return true }
-        switch op.waiting {
-        case .checking, .observation: return true
-        case .writing(let plan):
-            return op.ledger.writes[plan.ordinal] == nil
-        case .prepare, .sending, .selection, .presenting, .scheduling, .external, .ready: return false
+    private func activate(_ target: Owner, _ now: UInt64) -> Step {
+        let changed = owner?.field != target.field || owner?.controller != target.controller
+        let same = active && !changed
+        // A duplicate activation does not prove anything about the mark.
+        // In particular never inspect it halfway through setMarkedText.
+        if same && state.context != nil {
+            switch state {
+            case .writing(_, _, let write) where write.plan.verification == .undoPreview:
+                cross(.revokePreview)
+                advanceContext()
+                return .idle
+            case .sending(_, let call) where call.request.typingTarget != nil: break
+            case .writing, .sending, .host, .confirmingUndo, .planned, .ready, .uncertain, .awaitingReset:
+                return .idle
+            }
         }
+        let previousMode = mode
+        let detach = state.needsResetOnDeparture
+        cross(.leave)
+        if changed {
+            if let old = owner, let mark = phase.mark { interrupted[old.field] = mark }
+            clearEdit()
+            // The inactive field's renderer has already been withdrawn.
+            candidate = nil
+            pendingTap = nil
+            if let old = interrupted.removeValue(forKey: target.field) { recover(old) }
+        } else if detach, let mark = phase.mark {
+            recover(mark)
+            stageCandidates(nil)
+            reservation = nil
+        }
+        owner = target
+        active = true
+        advanceContext()
+        let context = start(target, .activate(changed: changed), now)
+        context.previousMode = previousMode
+        if changed || detach { return send(.resetContext, context, then: .prepare) }
+        return prepare(context)
+    }
+
+    private func deactivate(_ target: Owner, _ now: UInt64) -> Step {
+        guard active, target == owner else { return .idle }
+        let detach = state.needsResetOnDeparture || hasRemainder
+        let unissued = state.destination != nil && !state.started && !state.isSplitting
+        if reservation?.callback.isCorrection != true { reservation = nil }
+        active = false
+        pendingTap = nil
+        cross(.leave)
+        advanceContext()
+        let context = start(target, .deactivate, now)
+        if detach && unissued {
+            // No SDK mutation to finish. Reconcile before reusing this session,
+            // or let the next owner's reset retire it in the same call.
+            state = .awaitingReset(phase)
+            return .idle
+        }
+        if detach { return detachUnfinishedEdit(context) }
+        return finish(context)
+    }
+
+    private func key(_ target: Owner, _ key: KeyKind, _ now: UInt64, modifier: Bool) -> Step {
+        guard active, owner == target, !preparingOwner else { return .finish(.passThrough) }
+        let trigger: Trigger = modifier ? .modifier(key) : .key(key)
+        if state.context != nil {
+            if modifier { return .finish(.passThrough) }
+            let blocked = state.blocksServer
+            let split = state.isSplitting
+            if !blocked && hasRemainder { return .finish(.consumed) }
+            cross(.replace)
+            if blocked {
+                let context = start(target, trigger, now)
+                context.disposition = .passThrough
+                if split { return detachUnfinishedEdit(context) }
+                return reset(context, then: .finish)
+            }
+        }
+        let context = start(target, trigger, now)
+        if key == .kana || key == .eisu {
+            if let (last, timestamp) = pendingTap {
+                context.doubleTap = key == last && now >= timestamp && now - timestamp < 500_000_000
+            }
+            pendingTap = context.doubleTap ? nil : (key, now)
+        } else if !modifier {
+            pendingTap = nil
+        }
+        if key == .unmapped && !hasRemainder { return delegate(context) }
+        return observe(context)
     }
 
     func reduce(_ event: Event) -> Step {
         let now = event.uptimeNanoseconds
         switch event.kind {
-        case .activate(let target):
-            if repeatingActivation(target) { return .idle }
-            let previousMode = mode
-            let changed = owner?.field != target.field
-            if changed {
-                if let old = owner, let mark = phase.mark { interrupted[old.field] = mark }
-                clearEdit()
-                committed = nil
-                pendingTap = nil
-                if let old = interrupted.removeValue(forKey: target.field) { phase = .recovering(old) }
-            } else if let mark = phase.mark, case .editing = phase {
-                phase = .away(mark)
-            }
-            owner = target
-            active = true
-            revision &+= 1
-            let op = start(target, .activate(changed: changed), now)
-            op.previousMode = previousMode
-            op.waiting = .prepare
-            return .perform(.prepare(op.token))
-        case .deactivate(let target):
-            guard active, target == owner else { return .idle }
-            let discard = frames.last?.split != nil || hasRemainder
-            active = false
-            pendingTap = nil
-            revision &+= 1
-            if case .editing(let mark) = phase { phase = .away(mark) }
-            let op = start(target, .deactivate, now)
-            if discard { return reset(op, then: .finish) }
-            return finish(op)
-        case .key(let target, let key):
-            guard active, owner == target, !preparingOwner else { return .finish(.passThrough) }
-            if let parent = frames.last, parent.valid {
-                if parent.blocksServer || (hasRemainder && parent.writingMark) {
-                    let op = start(target, .key(key), now)
-                    op.disposition = .passThrough
-                    return reset(op, then: .finish)
-                }
-                if hasRemainder { return .finish(.consumed) }
-                adoptInFlightMark(parent)
-            }
-            let op = start(target, .key(key), now)
-            if key == .kana || key == .eisu {
-                if let (last, at) = pendingTap {
-                    op.doubleTap = key == last && now >= at && now - at < 500_000_000
-                }
-                pendingTap = op.doubleTap ? nil : (key, now)
-            } else {
-                pendingTap = nil
-            }
-            if key == .unmapped && !hasRemainder { return delegate(op) }
-            return observe(op)
+        case .activate(let target): return activate(target, now)
+        case .deactivate(let target): return deactivate(target, now)
+        case .key(let target, let kind): return key(target, kind, now, modifier: false)
+        case .modifier(let target, let kind): return key(target, kind, now, modifier: true)
         case .submit(let target):
-            guard owner == target, phase.mark != nil, !hasRemainder,
-                  !frames.contains(where: { $0.valid && $0.blocksServer }) else { return .idle }
+            guard owner == target, !hasRemainder, !state.blocksServer else { return .idle }
+            guard !ledger.blocksReentry(target) else { return .idle }
+            if case .awaitingReset = state { return .idle }
+            if case .sending = state { return .idle }
+            cross(.replace)
+            advanceContext()
+            guard phase.mark != nil else { return .idle }
             return observe(start(target, .submit, now))
         case .mode(let target, let value):
+            guard active, target == owner, state.context == nil else { return .idle }
             let requested: InputMode = value == .halfASCII && phase.mark == nil ? .direct : value
-            guard active, target == owner, mode != requested,
-                  frames.last?.blocksServer != true else { return .idle }
-            return observe(start(target, .mode(requested), now))
+            return prepare(start(target, .mode(requested), now))
         case .click(let target):
             guard active, target == owner else { return .idle }
+            let busy = state.context != nil
+            let resetNeeded = state.needsResetOnDeparture
             pendingTap = nil
-            committed = nil
-            revision &+= 1
-            if var mark = phase.mark, case .editing = phase {
-                mark.anchored = true
-                phase = .editing(mark)
-            }
-            guard frames.isEmpty, candidate != nil else { return .idle }
+            cross(.click)
+            advanceContext()
+            if resetNeeded && !hasRemainder { return discardSession(start(target, .click, now)) }
+            guard !busy, candidate != nil else { return .idle }
             return redisplay(start(target, .click, now))
         case .cursor(let target):
-            guard active, target == owner, frames.isEmpty, case .editing = phase else { return .idle }
+            guard active, target == owner, state.context == nil, case .editing = phase else { return .idle }
             return observe(start(target, .cursor, now))
         case .toolResult(let target, let reply):
-            guard active, target == owner, frames.isEmpty, reply.result != nil,
-                  !hasRemainder else { return .idle }
+            guard active, target == owner, state.context == nil, reply.result != nil,
+                  !hasRemainder, !ledger.blocksReentry(target) else { return .idle }
             if case .recovering = phase { return .idle }
             return observe(start(target, .toolResult(reply), now))
         case .registerWord(let target):
-            guard active, target == owner, frames.isEmpty else { return .idle }
+            guard active, target == owner, state.context == nil else { return .idle }
             return registerWord(start(target, .registerWord, now))
         case .reedit(let target):
-            guard active, target == owner, frames.isEmpty, case .idle = phase else { return .idle }
+            guard active, target == owner, state.context == nil, case .idle = phase else { return .idle }
             return observe(start(target, .reedit, now))
         case .candidate(let token, let action):
-            guard active, frames.isEmpty, owner == token.owner,
+            guard active, state.context == nil, owner == token.owner,
                   let (list, shown) = candidate, list == action.list,
                   let page = shown.candidates, page.category == action.category,
                   page.rows.contains(where: { $0.id == action.id && $0.value.utf16.elementsEqual(action.value.utf16) })
@@ -363,74 +664,118 @@ final class Core {
             pendingTap = nil
             return observe(start(token.owner, .candidate(action), now))
         case .correctionDue(let token, let id):
-            guard active, owner == token.owner, frames.isEmpty,
-                  let (expected, correction) = reservation, id == expected else { return .idle }
-            reservation = nil
-            return observe(start(token.owner, .callback(correction), now))
-
-        case .externalDone(let token):
-            guard let op = liveFrame(token), case .external = op.waiting else { return .idle }
-            return isCurrent(token) ? advance(op) : finish(op)
-        case .prepared(let token, let ok, let caps, let configuration, let retry):
-            guard let op = liveFrame(token), case .prepare = op.waiting else { return .idle }
-            guard isCurrent(token), ok else { return finish(op) }
-            capabilities = caps
-            if let configuration { settings = configuration }
-            configurationRetry = retry
-            return changesClient(token) ? send(.resetContext, op, then: .resume) : resume(op)
-        case .observed(let token, let observation):
-            guard let op = liveFrame(token), case .observation = op.waiting else { return .idle }
-            guard isCurrent(token) else { return finish(op) }
-            return observed(observation, op)
-        case .checked(let token, let ok):
-            guard let op = liveFrame(token), case .checking(let purpose) = op.waiting else { return .idle }
-            guard isCurrent(token) else { return finish(op) }
-            return checked(ok, purpose, op)
-        case .readSelection(let token, let protection, let selection):
-            guard let op = liveFrame(token), case .selection = op.waiting else { return .idle }
-            guard isCurrent(token), op.protection == protection else { return finish(op) }
-            return selected(selection, op)
-        case .cancelledBeforeCall(let token, let id):
-            guard let op = liveFrame(token), case .sending(let req) = op.waiting,
-                  req.id == id else { return .idle }
-            op.ledger.requests[id] = .cancelled
-            guard isCurrent(token) else { return finish(op) }
-            if case .testKey = req.kind { return send(.key, op) }
-            if op.key != nil { op.disposition = .passThrough }
-            return finish(op)
-        case .replied(let token, let id, let reply, let configuration, let protection):
-            guard let op = liveFrame(token), case .sending(let req) = op.waiting,
-                  req.id == id, case .running = op.ledger.requests[id] else { return .idle }
-            op.ledger.requests[id] = .returned(reply.sent)
-            guard isCurrent(token) else { return finish(op) }
-            if let configuration { op.refreshedSettings = configuration }
-            // Like KeyContextKeepsTheReplyWhenProtectionChangesDuringSend:
-            // the first ordinary key already belongs to this client. Do not
-            // reuse the old selection or record an undo target across the switch.
-            if case .key = req.kind, case .idle = phase,
-               let protection, op.protection != protection {
-                op.protection = protection
-                op.selection = nil
-                op.documentLength = nil
-                committed = nil
-            }
-            return received(reply, req.kind, op)
-        case .wrote(let token, let ordinal, let outcome):
-            guard let op = liveFrame(token), case .writing(let plan) = op.waiting,
-                  plan.ordinal == ordinal else { return .idle }
-            if case .running = op.ledger.writes[ordinal] {} else if outcome != .notAttempted { return .idle }
-            op.ledger.writes[ordinal] = .returned(outcome)
-            guard isCurrent(token) else { return finish(op) }
-            return written(plan, outcome, op)
-        case .presented(let token, _):
-            guard let op = liveFrame(token), case .presenting = op.waiting else { return .idle }
-            guard isCurrent(token) else { return finish(op) }
-            return advance(op)
-        case .scheduled(let token, let id, let ok):
-            guard let op = liveFrame(token), case .scheduling(let expected) = op.waiting,
-                  expected == id else { return .idle }
-            if isCurrent(token), !ok, reservation?.0 == id { reservation = nil }
-            return finish(op)
+            guard active, owner == token.owner,
+                  let pending = currentReservation, pending.id == id else { return .idle }
+            guard state.context == nil else { elapsedReservation = id; return .idle }
+            if !pending.callback.isCorrection { reservation = nil }
+            return observe(start(token.owner, .callback(pending.callback), now))
+        case .externalDone(let token): return complete(token, .external, event.kind)
+        case .prepared(let token, _, _, _): return complete(token, .prepare, event.kind)
+        case .recovered(let token, _): return complete(token, .recovery, event.kind)
+        case .observed(let token, _): return complete(token, .observation, event.kind)
+        case .checked(let token, _): return complete(token, .check, event.kind)
+        case .readSelection(let token, _, _): return complete(token, .selection, event.kind)
+        case .cancelledBeforeCall(let token, let id), .replied(let token, let id, _, _, _):
+            return complete(token, .request(id), event.kind)
+        case .wrote(let token, let ordinal, _): return complete(token, .write(ordinal), event.kind)
+        case .presented(let token, _): return complete(token, .presentation, event.kind)
+        case .scheduled(let token, let id, _): return complete(token, .schedule(id), event.kind)
         }
+    }
+
+    private func complete(_ token: Token, _ completion: Completion, _ event: Event.Kind) -> Step {
+        if let answer = ledger.settle(token, completion, event) { return answer }
+        guard isCurrent(token), state.completion == completion,
+              completion.accepts(event, started: state.started) else { return .idle }
+        switch state {
+        case .ready, .uncertain, .awaitingReset: return .idle
+        case .host(let content, let context, let expected, let next):
+            state = .ready(content)
+            switch expected {
+            case .prepare:
+                guard case .prepared(_, let succeeded, let caps, let configuration) = event else { return .idle }
+                guard succeeded else { return finish(context) }
+                capabilities = caps
+                if let configuration { settings = configuration }
+                if case .mode(let requested) = context.trigger {
+                    return mode == requested ? finish(context) : observe(context)
+                }
+                return resume(context)
+            case .recovery:
+                guard case .recovered(_, let result) = event else { return .idle }
+                return recovered(result, context, then: next)
+            case .observation:
+                guard case .observed(_, let observation) = event else { return .idle }
+                return observed(observation, context, then: next)
+            case .checking(let purpose):
+                guard case .checked(_, let status) = event else { return .idle }
+                return checked(status, purpose, context)
+            case .selection:
+                guard case .readSelection(_, let protection, let selection) = event else { return .idle }
+                guard context.protection == protection else { return finish(context) }
+                return selected(selection, context)
+            case .presenting, .external:
+                return advance(context, next)
+            case .scheduling(let id):
+                guard case .scheduled(_, _, let succeeded) = event else { return .idle }
+                if !succeeded, reservation?.id == id { reservation = nil }
+                return finish(context)
+            }
+        case .sending(let prior, let call):
+            return receive(event, call, prior, approving: nil)
+        case .confirmingUndo(let mark, let target, let call):
+            return receive(event, call, .recovering(mark), approving: target)
+        case .planned(let prior, let write):
+            guard case .wrote(_, _, .notAttempted) = event else { return .idle }
+            state = .ready(prior)
+            return written(write.plan, .notAttempted, write.context, then: write.next, original: prior.undoTarget)
+        case .writing(let prior, let offered, let write):
+            guard case .wrote(_, _, let result) = event else { return .idle }
+            let plan = write.plan
+            if plan.splitPrefix && result == .unlocatedPrefix {
+                state = .ready(.remainder(nil))
+            } else if plan.splitPrefix {
+                state = .ready(result == .unconfirmed ? prior : offered)
+            } else if (result == .unconfirmed || result == .targetChanged), let mark = offered.mark ?? prior.mark {
+                state = .uncertain(mark)
+            } else {
+                state = .ready(offered)
+            }
+            return written(plan, result, write.context, then: write.next, original: prior.undoTarget)
+        }
+    }
+
+    private func receive(_ event: Event.Kind, _ call: Exchange, _ prior: EditPhase,
+                         approving original: Committed?) -> Step {
+        let context = call.context
+        let kind = call.request.kind
+        if case .cancelledBeforeCall = event {
+            state = .ready(prior)
+            if let original { return rollback(context, original, disconnected: true) }
+            if case .testKey = kind { return send(.key, context) }
+            if context.key != nil && context.typingTarget == nil { return delegate(context) }
+            return finish(context)
+        }
+        guard case .replied(_, _, let reply, let protection, let targetValid) = event else { return .idle }
+        state = .ready(prior)
+        if !targetValid { return discardSession(context) }
+        if let original {
+            guard original.matches(reply), var mark = prior.mark else {
+                return rollback(context, original, disconnected: !reply.sent)
+            }
+            mark.declinedSpelling = nil
+            reconciled(mark)
+            context.reply = reply
+            return present(context)
+        }
+        if case .key = kind, let protection, context.protection != protection {
+            context.protectionChanged = true
+            context.protection = protection
+            context.selection = nil
+            context.documentLength = nil
+            expireUndo()
+            if reply.error == .restoreFailed, phase.mark != nil { return interruptRecovery(context) }
+        }
+        return received(reply, kind, context, then: call.next)
     }
 }

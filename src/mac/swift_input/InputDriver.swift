@@ -76,9 +76,15 @@ public final class InputDriver: NSObject {
         }
         let kind = link.classify(event, mode: core.mode)
         defer { link.finish(event) }
-        guard kind != nil || event.type == .keyDown else { return false }
+        let input: Event.Kind
+        if event.type == .flagsChanged {
+            guard let kind else { return false }
+            input = .modifier(owner, kind)
+        } else {
+            input = .key(owner, kind ?? .unmapped)
+        }
         let time = event.timestamp > 0 ? UInt64(event.timestamp * 1_000_000_000) : nil
-        return run(.key(owner, kind ?? .unmapped), sender, key: event, time: time) == .consumed
+        return run(input, sender, key: event, time: time) == .consumed
     }
 
     @objc(reedit:)
@@ -142,15 +148,13 @@ public final class InputDriver: NSObject {
         func valid(_ token: Token) -> Bool { client === sender && core.isCurrent(token) }
         switch effect {
         case .prepare(let token):
-            let changed = core.changesClient(token)
-            guard valid(token), !changed || link.prepare(), valid(token) else {
+            guard valid(token) else {
                 return .prepared(token, succeeded: false)
             }
             let caps = HostAdapter.capabilities(sender) { valid(token) }
             guard valid(token) else { return .prepared(token, succeeded: false) }
-            let configured = link.configure(client: sender, capabilities: caps)
-            return .prepared(token, succeeded: valid(token), capabilities: caps,
-                             settings: configured ? link.settings : nil, retry: !configured)
+            let settings = link.configure(client: sender, capabilities: caps, mode: core.mode)
+            return .prepared(token, succeeded: valid(token), capabilities: caps, settings: settings)
         case .external(let token, let action):
             guard valid(token) else { return .externalDone(token) }
             switch action {
@@ -162,6 +166,8 @@ public final class InputDriver: NSObject {
                 _ = TitiqToolActions.launch(mode, selection: text)
             }
             return .externalDone(token)
+        case .recover(let token, let query):
+            return .recovered(token, HostAdapter.recover(query, client: sender) { valid(token) })
         case .observe(let token):
             let observation = HostAdapter.observe(sender) { valid(token) }
             if case .normal(_, .value) = observation, valid(token) {
@@ -173,21 +179,7 @@ public final class InputDriver: NSObject {
             let value = HostAdapter.selection(sender, protection: protection) { valid(token) }
             return .readSelection(token, protection, value)
         case .check(let token, let proof):
-            let ok: Bool
-            switch proof {
-            case .mark(let range, let text, let protection, let length, let caret):
-                ok = HostAdapter.verify(sender, range: range, text: text, protection: protection,
-                    knownLength: length, previousCaret: caret) { valid(token) }
-            case .commit(let range, let text, let selection):
-                ok = HostAdapter.verifyCommit(sender, range: range, text: text, selection: selection) {
-                    valid(token)
-                }
-            case .selection(let original, let protection):
-                ok = HostAdapter.selection(sender, protection: protection, current: {
-                    valid(token)
-                }) == .value(original)
-            }
-            return .checked(token, ok)
+            return .checked(token, HostAdapter.check(proof, in: sender) { valid(token) })
         case .send(let request):
             return call(request, sender, key)
         case .write(let plan):
@@ -228,6 +220,13 @@ public final class InputDriver: NSObject {
         let cancelled = Event.Kind.cancelledBeforeCall(token, request.id)
         func current() -> Bool { core.isCurrent(token) && client === sender }
         guard current() else { return cancelled }
+        if request.changingOwner {
+            guard link.prepare(), current() else { return cancelled }
+        }
+        func sameTypingTarget() -> Bool {
+            guard let target = request.typingTarget else { return true }
+            return current() && HostAdapter.matchesTypingTarget(target, client: sender, current: current)
+        }
         var context = request.context
         if case .reconvert(let original) = request.kind {
             let protection: Protection = context.text == .protected ? .protected : .normal
@@ -251,15 +250,11 @@ public final class InputDriver: NSObject {
                                          text: .protected, privateInput: context.privateInput)
             }
         }
-        guard current(), core.beginRequest(request) else { return cancelled }
+        guard sameTypingTarget(), current(), core.beginRequest(request) else { return cancelled }
         var actual = request
         actual.context = context
         guard let reply = link.send(actual, event: key) else { return cancelled }
-        var refreshed: InputSettings?
-        if request.refreshSettings, reply.sent, current(),
-           link.configure(client: sender, capabilities: request.context.capabilities), current() {
-            refreshed = link.settings
-        }
-        return .replied(token, request.id, reply, settings: refreshed, protection: HostAdapter.protection)
+        let verified = sameTypingTarget()
+        return .replied(token, request.id, reply, protection: HostAdapter.protection, targetValid: verified)
     }
 }

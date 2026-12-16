@@ -138,6 +138,7 @@ extension Observed where Value == DocumentRange {
 
 // Ordinary observations can never carry a selection out of a protected field.
 enum Observation: Equatable, Sendable {
+    case changed
     case normal(mark: ObservedRange, selection: ObservedRange)
     case protected(mark: ObservedRange)
 }
@@ -225,7 +226,8 @@ struct Request: Sendable {
     var context: RequestContext
     var reconversionCallback: Reply.Callback?
     var precedingLength: UInt32?
-    var refreshSettings = false
+    var typingTarget: TypingTarget?
+    var changingOwner = false
 }
 
 enum WriteTarget: Equatable, Sendable {
@@ -252,9 +254,15 @@ struct WritePlan: Sendable {
     enum Verification: Sendable { case initial, continuing, anchored, undoPreview }
     var verification: Verification = .anchored
     var styling: MarkStyle = .plain
+    var recovery: RecoveryWrite?
+    var undoID: UInt64?
+    var undoRollback: (original: Committed, cursor: MarkedRange)?
+    var suffix: (text: String, selection: MarkedRange)?
+    var splitPrefix: Bool { suffix != nil }
 }
 
-enum WriteOutcome: Sendable {
+enum WriteOutcome: Equatable, Sendable {
+    case undo(UndoMarkResult), insertedAtEnd, unlocatedPrefix
     case notAttempted
     // All remaining outcomes imply the SDK call started, including when it
     // reentered IMK and changed the target before control returned.
@@ -262,7 +270,8 @@ enum WriteOutcome: Sendable {
 }
 
 enum Proof: Sendable {
-    case mark(range: DocumentRange, text: String, protection: Protection, knownLength: Int?, previousCaret: DocumentRange?)
+    case mark(range: DocumentRange, text: String, protection: Protection, knownLength: Int?,
+              previousCaret: DocumentRange?)
     case commit(range: DocumentRange, text: String, selection: DocumentRange)
     case selection(SelectedText, Protection)
 }
@@ -275,6 +284,7 @@ enum Effect: Sendable {
     case external(Token, ExternalAction)
     case check(Token, Proof)
     case observe(Token)
+    case recover(Token, RecoveryQuery)
     case readSelection(Token, Protection)
     case prepare(Token)
     case send(Request)
@@ -287,7 +297,7 @@ struct Event: Sendable {
     enum Kind: Sendable {
         case activate(Owner)
         case deactivate(Owner)
-        case key(Owner, KeyKind)
+        case key(Owner, KeyKind), modifier(Owner, KeyKind)
         case mode(Owner, InputMode)
         case submit(Owner)
         case reedit(Owner)
@@ -296,13 +306,15 @@ struct Event: Sendable {
         case correctionDue(Token, ReservationID)
 
         case observed(Token, Observation)
-        case checked(Token, Bool)
+        case recovered(Token, RecoveryResult)
+        case checked(Token, MarkStatus)
         case readSelection(Token, Protection, Observed<SelectedText>)
         case prepared(Token, succeeded: Bool, capabilities: FieldCapabilities = [.selectedRange, .surroundingText],
-                      settings: InputSettings? = nil, retry: Bool = false)
+                      settings: InputSettings? = nil)
         case externalDone(Token)
         case cancelledBeforeCall(Token, RequestID)
-        case replied(Token, RequestID, Reply, settings: InputSettings? = nil, protection: Protection? = nil)
+        case replied(Token, RequestID, Reply, protection: Protection? = nil,
+                     targetValid: Bool = true)
         case wrote(Token, WriteOrdinal, WriteOutcome)
         case presented(Token, succeeded: Bool)
         case scheduled(Token, ReservationID, succeeded: Bool)

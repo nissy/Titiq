@@ -8,9 +8,6 @@ import TitiqBridge
 final class MozcLink {
     private let bridge = TitiqMozcBridge()
     let renderer = TitiqRendererBridge()
-    private(set) var capabilities: FieldCapabilities = []
-    private(set) var settings = InputSettings(mode: .hiragana, liveConversion: false,
-                                             correctionContext: false, yenAsBackslash: false)
     var reconversionLength: UInt32 { bridge.reconversionLength }
 
     // The modifier tracker must see each event once, including when Session
@@ -20,16 +17,14 @@ final class MozcLink {
 
     func prepare() -> Bool { bridge.prepare() }
 
-    func configure(client: AnyObject, capabilities: FieldCapabilities) -> Bool {
-        self.capabilities = capabilities
+    func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode) -> InputSettings? {
         let updated = bridge.configure(deletion: capabilities.contains(.selectedRange),
                                        suppressLive: capabilities.contains(.suppressLiveConversion))
         let bound = renderer.bind(client, japaneseLayout: updated && bridge.japaneseLayout)
-        guard updated && bound else { return false }
-        settings = InputSettings(mode: settings.mode, liveConversion: bridge.liveConversion,
-                                 correctionContext: bridge.correctionContext,
-                                 yenAsBackslash: bridge.yenAsBackslash)
-        return true
+        guard updated && bound else { return nil }
+        return InputSettings(mode: mode, liveConversion: bridge.liveConversion,
+                             correctionContext: bridge.correctionContext,
+                             yenAsBackslash: bridge.yenAsBackslash)
     }
 
     func classify(_ event: NSEvent, mode: InputMode) -> KeyKind? {

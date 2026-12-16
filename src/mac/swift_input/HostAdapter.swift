@@ -42,7 +42,7 @@ enum HostAdapter {
         markReport(queryMark(client))
     }
 
-    private static func selected(_ client: AnyObject) -> ObservedRange {
+    static func selected(_ client: AnyObject) -> ObservedRange {
         var value = NSRange()
         guard TitiqReadSelection(client, &value),
               let range = DocumentRange(location: value.location, length: value.length)
@@ -55,12 +55,11 @@ enum HostAdapter {
         func stable() -> Bool { current() && protection == initial }
         let raw = stable() ? queryMark(client) : nil
         let reported = markReport(raw)
-        if initial == .protected || !stable() {
-            return .protected(mark: stable() ? reported : .unavailable)
-        }
+        guard stable() else { return .changed }
+        if initial == .protected { return .protected(mark: reported) }
         let allowed = capabilities(client, current: stable).contains(.selectedRange)
         let selection = allowed && stable() ? selected(client) : .forbidden
-        guard stable() else { return .protected(mark: .unavailable) }
+        guard stable() else { return .changed }
         return .normal(mark: reported, selection: selection)
     }
 
@@ -138,20 +137,87 @@ enum HostAdapter {
         guard let before = destination(plan, client: client, current: stable), stable() else {
             return .notAttempted
         }
+        let positioned = canLocateCommit(plan, client: client, before: before, current: stable)
+        guard stable() else { return .notAttempted }
         let returned: Bool
         switch issue() {
         case .rejected: return .notAttempted
         case .issued(let permit): returned = write(permit, to: client)
         }
-        guard stable() else { return .targetChanged }
         guard returned else { return .unconfirmed }
-        // IMK can return the previous mark until the event has finished.
-        // Undo must prove acceptance before undoing learning. The split's
-        // prefix is checked at the destination of its separate second write.
-        guard plan.verification == .undoPreview else { return .confirmed }
-        let accepted = confirm(plan, client: client, before: before, current: stable)
-        guard stable() else { return .targetChanged }
-        return accepted ? .confirmed : .unconfirmed
+        guard stable() else { return plan.splitPrefix && !positioned ? .unlocatedPrefix : .targetChanged }
+        if case .endProtected = plan.recovery {
+            let done = EditProof.noMark(mark(in: client))
+            guard stable() else { return .targetChanged }
+            return done ? .confirmed : .unconfirmed
+        }
+        if plan.verification == .undoPreview {
+            let result = checkUndoMark(plan, client: client, before: before, current: stable)
+            guard stable() else { return .targetChanged }
+            return .undo(result)
+        }
+        if plan.anchor?.prefix != nil, case .mark(let text, _) = plan.action {
+            guard let span = plan.expectedChange?.written else { return .unconfirmed }
+            let accepted = checkAnchoredMark(client, range: span, text: text,
+                                             knownLength: nil, previousCaret: nil, current: stable)
+            guard stable() else { return .targetChanged }
+            return accepted == .current ? .confirmed : .unconfirmed
+        }
+        if plan.splitPrefix || plan.undoID != nil {
+            guard positioned else { return .unlocatedPrefix }
+            if !plan.splitPrefix {
+                return committedAt(plan, client: client, before: before, current: stable)
+            }
+        }
+        // IMK can report the preceding mark until this event returns.
+        return .confirmed
+    }
+
+    // A reported mark at the end is useful only in conjunction with the
+    // independently known start. Never use an arbitrary moved mark as a
+    // destination for Undo or the rest of this response.
+    private static func canLocateCommit(_ plan: WritePlan, client: AnyObject, before: Observation,
+                                        current: () -> Bool) -> Bool {
+        guard plan.splitPrefix || plan.undoID != nil else { return true }
+        guard plan.protection == .normal, let anchor = plan.anchor,
+              case .commit(let text) = plan.action, plan.expectedChange != nil else { return false }
+        if case .mark(let original) = plan.target, plan.verification != .anchored {
+            guard case .normal(.value(let reported), _) = before,
+                  reported.length == original.length,
+                  reported.location == original.location || reported.location == original.end else { return false }
+        }
+        if plan.splitPrefix {
+            if plan.requiresDocumentLength && anchor.documentLength == nil { return false }
+            if let length = anchor.documentLength {
+                return documentLength(client, current: current) == length && current()
+            }
+        }
+        return !text.isEmpty
+    }
+
+    private static func committedAt(_ plan: WritePlan, client: AnyObject, before: Observation,
+                                    current: () -> Bool) -> WriteOutcome {
+        guard let expected = plan.expectedChange, case .commit(let text) = plan.action else {
+            return .unlocatedPrefix
+        }
+        var verify = false
+        if case .mark(let original) = plan.target, plan.verification == .continuing,
+           case .normal(.value(let reported), _) = before {
+            verify = reported.location != original.location
+        }
+        if plan.anchor?.commitCursorOffset != 0 {
+            guard current(), case .value(let caret) = selected(client), current(),
+                  caret.length == 0 else { return .unlocatedPrefix }
+            if caret != expected.selection {
+                return !verify && caret.location == expected.written.end ? .insertedAtEnd : .unlocatedPrefix
+            }
+        }
+        if verify {
+            guard capabilities(client, current: current).contains(.surroundingText),
+                  verifyCommit(client, range: expected.written, text: text,
+                               selection: expected.selection, current: current) else { return .unlocatedPrefix }
+        }
+        return .confirmed
     }
 
     private static func write(_ permit: consuming Permit, to client: AnyObject) -> Bool {

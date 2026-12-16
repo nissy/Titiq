@@ -4,10 +4,8 @@
 import Testing
 @testable import TitiqInput
 
-// Representative reachable pairs, not the full Cartesian product. "ready"
-// and frame removal are synchronous inside reduce; no external operation can
-// return there. Selection reads occur only without a mark, and the suffix
-// write only after a committed prefix. Never manufacture an Operation.
+// Exercise the user-visible phase while waiting for each host response.
+// Reach states through the same external events as the controller.
 @MainActor
 struct TransitionTests {
     private enum Phase {
@@ -62,12 +60,13 @@ struct TransitionTests {
                 .prepared(foreign, succeeded: false),
                 .observed(foreign, .protected(mark: .unavailable)),
                 .readSelection(foreign, .normal, .absent),
-                .checked(foreign, false),
+                .checked(foreign, .unavailable),
+                .recovered(foreign, .ended),
                 .cancelledBeforeCall(foreign, request),
                 .replied(foreign, request, scriptedReply(commit: "別")),
                 .wrote(foreign, write, .notAttempted),
                 .presented(foreign, succeeded: false),
-                .scheduled(foreign, reservation, succeeded: false),
+                .scheduled(foreign, reservation, succeeded: false)
             ]
             for event in results { try rejected(rig, event) }
 
@@ -83,7 +82,8 @@ struct TransitionTests {
                 try rejected(rig, .submit(source))
                 try rejected(rig, .reedit(source))
                 try rejected(rig, .mode(source, .direct))
-                guard case .finish(.passThrough) = rig.step(.key(source, .return))
+                guard case .finish(.passThrough) = rig.step(.key(source, .return)),
+                      case .finish(.passThrough) = rig.step(.modifier(source, .other))
                 else { throw Failure.wrongAnswer }
             }
         }
@@ -121,6 +121,12 @@ struct TransitionTests {
             case (.selection, .readSelection(let token, let protection)):
                 try interrupt(rig, token: token)
                 result = .readSelection(token, protection, rig.document.selectedText())
+            case (.check, .recover(let token, let query)):
+                try interrupt(rig, token: token)
+                let response = HostAdapter.recover(query, client: DocumentClient(rig.document)) {
+                    rig.core.isCurrent(token)
+                }
+                result = .recovered(token, response)
             case (.check, .check(let token, let proof)):
                 try interrupt(rig, token: token)
                 result = .checked(token, rig.document.check(proof))
@@ -133,7 +139,7 @@ struct TransitionTests {
                 case .key: output = try #require(reply)
                 default: throw Failure.wrongStep
                 }
-                result = .replied(request.token, request.id, output)
+                result = rig.accept(output, for: request)
             case (.write, .write(let plan)):
                 if skipSuffix && phase == .remainder {
                     try interrupt(rig, token: plan.token, write: plan.ordinal)
@@ -190,11 +196,11 @@ struct TransitionTests {
         try rig.key(.character, scriptedReply("日本"))
         try trace(rig, .key(rig.owner, .character),
                   [(.editing, .observe), (.editing, .send),
-                   (.editing, .write), (.remainder, .write)],
+                   (.editing, .write), (.remainder, .write), (.remainder, .present)],
                   reply: scriptedReply("い", commit: "日本"), answer: .consumed, skipSuffix: true)
         #expect(rig.document.text == "前日本後")
         try trace(rig, .key(rig.owner, .return),
-                  [(.remainder, .observe), (.remainder, .check), (.remainder, .write),
+                  [(.remainder, .observe), (.remainder, .write),
                    (.editing, .send), (.editing, .write), (.idle, .present)],
                   reply: scriptedReply(commit: "い"), answer: .consumed)
         #expect(rig.document.text == "前日本い後")
@@ -202,9 +208,50 @@ struct TransitionTests {
         try rig.key(.character, scriptedReply("か"))
         try trace(rig, .key(rig.owner, .character),
                   [(.recovering, .observe), (.recovering, .check), (.recovering, .write),
-                   (.idle, .send), (.idle, .send), (.idle, .write), (.editing, .present)],
+                   (.idle, .observe), (.idle, .send), (.idle, .write), (.editing, .present)],
                   reply: scriptedReply("あ"), answer: .consumed)
         #expect(rig.document.text == "前日本いかあ後")
+    }
+
+    // Keep the exact token and ordinal. Only the outcome distinguishes a
+    // cancelled plan from a host call that started before the field changed.
+    @Test(arguments: [false, true],
+          [WriteOutcome.notAttempted, .confirmed, .unconfirmed, .targetChanged])
+    func retiredWriteAnswersOnlyForTheIssuedStage(live: Bool, outcome: WriteOutcome) throws {
+        let rig = try CoreRig(live: live)
+        let first = rig.document
+        guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)),
+              case .perform(.send(let request)) = rig.step(.observed(token, first.observation)),
+              rig.core.beginRequest(request),
+              case .perform(.write(let plan)) = rig.step(rig.accept(scriptedReply("旧"), for: request))
+        else { throw Failure.wrongStep }
+        if outcome != .notAttempted {
+            guard case .issued(let permit) = rig.core.issuePermit(plan)
+            else { throw Failure.invalidPermit }
+            try first.write(permit)
+        }
+
+        let second = FakeDocument("別欄")
+        try rig.activate(second)
+        let owner = rig.owner
+        try rig.press(.text("新"))
+        try #require(second.markedText == "新")
+        let incompatible: [WriteOutcome] = outcome == .notAttempted
+            ? [.confirmed, .unconfirmed, .targetChanged] : [.notAttempted]
+        for wrong in incompatible {
+            try rejected(rig, .wrote(plan.token, plan.ordinal, wrong))
+        }
+
+        let actual = Event.Kind.wrote(plan.token, plan.ordinal, outcome)
+        guard case .finish(.consumed) = rig.step(actual) else { throw Failure.wrongAnswer }
+        try rejected(rig, actual)
+        #expect(rig.core.owner == owner)
+        #expect(first.text == (outcome == .notAttempted ? "前後" : "前旧後"))
+        #expect(second.text == "別新欄")
+        #expect(second.markedText == "新")
+        try rig.press(.enter)
+        #expect(second.text == "別新欄")
+        #expect(second.mark == nil)
     }
 
     // A real activation is not discarded like a foreign result. It retires
@@ -214,10 +261,12 @@ struct TransitionTests {
         guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)),
               case .perform(.send(let request)) = rig.step(.observed(token, rig.document.observation)),
               rig.core.beginRequest(request) else { throw Failure.wrongStep }
+        let old = rig.accept(scriptedReply(commit: "古"), for: request)
         let next = Owner(controller: rig.owner.controller, field: FieldID(2), activation: ActivationID(2))
         rig.owner = next
         try rig.notify(.activate(next))
-        let old = Event.Kind.replied(token, request.id, scriptedReply(commit: "古"))
+        #expect(rig.session.commits == 1)
+        #expect(rig.session.lastCommit == nil)
         guard case .finish(.consumed) = rig.step(old) else { throw Failure.wrongAnswer }
         try rejected(rig, old)
         #expect(rig.core.owner == next)

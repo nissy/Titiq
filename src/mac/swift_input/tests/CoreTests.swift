@@ -10,23 +10,24 @@ func scriptedReply(_ mark: String? = nil, commit: String? = nil,
                    mode: InputMode = .hiragana, comeback: InputMode? = nil, consumed: Bool? = true,
                    sent: Bool = true, error: Reply.Error? = .success,
                    candidates: CandidatePage? = nil, callback: Reply.Callback? = nil,
-                   undoID: UInt64? = nil, deletion: Reply.Deletion? = nil) -> Reply {
+                   undoID: UInt64? = nil, deletion: Reply.Deletion? = nil,
+                   cursorOffset: Int32? = nil, preeditCursor: UInt32? = nil, live: Bool? = nil) -> Reply {
     let result = commit.map {
-        Reply.Commit(type: 1, text: $0, key: nil, cursorOffset: nil, undoID: undoID)
+        Reply.Commit(type: 1, text: $0, key: nil, cursorOffset: cursorOffset, undoID: undoID)
     }
     let preedit = mark.map { text in
         let count = UInt32(text.unicodeScalars.count)
         let segment = Reply.Segment(annotation: 1, value: text, scalarCount: count,
                                     key: nil, pendingRoman: nil, correctedReading: nil,
                                     readingCorrectionType: nil)
-        return Reply.Preedit(cursor: count, highlightedPosition: nil, toggleable: nil,
+        return Reply.Preedit(cursor: preeditCursor ?? count, highlightedPosition: nil, toggleable: nil,
                              segments: [segment])
     }
     return Reply(sent: sent, sessionID: 1, error: error, consumed: consumed, privateInput: nil,
                  mode: mode, status: .init(activated: mode != .direct, mode: mode,
                                            comebackMode: comeback, undoAvailable: nil),
                  result: result, preedit: preedit, deletion: deletion, candidates: candidates,
-                 callback: callback, live: .init(conversion: nil, pending: nil, reading: nil,
+                 callback: callback, live: .init(conversion: live, pending: nil, reading: nil,
                                                  correctionPending: callback != nil,
                                                  precedingTextRequestLength: nil),
                  replayKeyAfterCommit: nil)
@@ -48,6 +49,16 @@ final class CoreRig {
     }
 
     let core: Core
+    private(set) var session: FakeSession
+
+    // A step-by-step test may delay delivery of the returned event.
+    func accept(_ response: Reply, for request: Request, protection: Protection? = nil) -> Event.Kind {
+        session.apply(response, to: request)
+        return .replied(request.token, request.id, response, protection: protection)
+    }
+
+    private var fields: [FakeDocument]
+    private var activation: UInt64 = 1
     var document: FakeDocument
     var owner = Owner(controller: ControllerID(1), field: FieldID(1), activation: ActivationID(1))
     var now: UInt64 = 0
@@ -56,14 +67,33 @@ final class CoreRig {
     var writes: [WritePlan] = []
     var page: (Token, ListID, CandidatePage)?
     var reservation: (Token, ReservationID, UInt64)?
-    var duringSend: ((CoreRig) throws -> Void)?
-    var afterWrite: ((CoreRig) throws -> Void)?
-    var nextWriteUnconfirmed = false
+    typealias Hook = (CoreRig) throws -> Void
+    var duringPrepare: Hook?
+    var duringSelectionRead: Hook?
+    var duringSend: Hook?
+    var beforeWrite: Hook?
+    var duringWrite: Hook?
+    var afterWrite: Hook?
+    var nextWriteApplies = true
+    var nextWriteOutcome: WriteOutcome?
+    var nextWriteUnconfirmed: Bool {
+        get { nextWriteOutcome == .unconfirmed }
+        set { nextWriteOutcome = newValue ? .unconfirmed : nil }
+    }
+    var viaHost = false
+    private(set) var outcomes: [WriteOutcome] = []
+    var nextModeReply: Reply?
+    // A rejected edit can prevent SEND_KEY entirely. Do not require a reply
+    // or skip applying a delegated key just because we prepared one.
+    var replyIfKeySent: Reply?
+    var resetSucceeds = true
     var probeSucceeds = true
 
     init(_ document: FakeDocument = FakeDocument(), mode: InputMode = .hiragana,
          live: Bool = false, probe: Bool = false) throws {
         self.document = document
+        fields = [document]
+        session = FakeSession(live: live)
         core = Core(settings: InputSettings(mode: mode, liveConversion: live,
                                            correctionContext: probe, yenAsBackslash: false))
         try notify(.activate(owner))
@@ -74,6 +104,27 @@ final class CoreRig {
         log.removeAll()
         requests.removeAll()
         writes.removeAll()
+        outcomes.removeAll()
+    }
+
+    func deactivate() throws {
+        page = nil
+        reservation = nil
+        try notify(.deactivate(owner))
+    }
+
+    // Preserve the identity of each field across A → B → A. A repeated
+    // activation can be ignored by Core while the field is being prepared.
+    func activate(_ target: FakeDocument) throws {
+        if document !== target && core.active { try deactivate() }
+        if !fields.contains(where: { $0 === target }) { fields.append(target) }
+        let index = try #require(fields.firstIndex { $0 === target })
+        activation += 1
+        document = target
+        owner = Owner(controller: owner.controller, field: FieldID(UInt64(index + 1)),
+                      activation: ActivationID(activation))
+        try notify(.activate(owner))
+        if let current = core.owner { owner = current }
     }
 
     func notify(_ event: Event.Kind, reply: Reply? = nil, then second: Reply? = nil) throws {
@@ -83,14 +134,43 @@ final class CoreRig {
     @discardableResult
     func key(_ key: KeyKind, _ reply: Reply? = nil, then second: Reply? = nil,
              third: Reply? = nil, character: String = "a") throws -> Disposition {
+        try dispatch(key, character: character, reply: reply, then: second, third: third)
+    }
+
+    @discardableResult
+    func press(_ input: FakeSession.Input) throws -> Disposition {
+        let key: KeyKind
+        switch input {
+        case .text: key = .character
+        case .enter: key = .return
+        case .escape: key = .escape
+        case .delete: key = .delete
+        case .modifier: key = .other
+        case .kana: key = .kana
+        }
+        return try dispatch(key, character: "a", input: input)
+    }
+
+    private func dispatch(_ key: KeyKind, character: String, reply: Reply? = nil,
+                          then second: Reply? = nil, third: Reply? = nil,
+                          input: FakeSession.Input? = nil) throws -> Disposition {
+        let event: Event.Kind
+        if case .modifier? = input { event = .modifier(owner, key) } else { event = .key(owner, key) }
         let target = document
-        guard let answer = try drive(.key(owner, key), reply: reply, then: second, third: third)
+        guard let answer = try drive(event, reply: reply, then: second, third: third, input: input)
         else { throw Failure.noKeyAnswer }
         if answer == .passThrough {
             log.append(.delegate)
+            if case .modifier? = input { return answer }
             try target.delegated(key, character: character)
         }
         return answer
+    }
+
+    func undoLastCommit() throws {
+        guard try drive(.reedit(owner), reply: nil, then: nil, input: .kana) == nil else {
+            throw Failure.extraKeyAnswer
+        }
     }
 
     func step(_ kind: Event.Kind) -> Step {
@@ -98,14 +178,15 @@ final class CoreRig {
         return core.reduce(Event(uptimeNanoseconds: now, kind: kind))
     }
 
-    func drive(_ event: Event.Kind, reply: Reply?, then second: Reply?, third: Reply? = nil) throws -> Disposition? {
+    func drive(_ event: Event.Kind, reply: Reply?, then second: Reply?, third: Reply? = nil,
+               input: FakeSession.Input? = nil) throws -> Disposition? {
         // Each explicit call has its own script, even during synchronous reentry.
         var pending = [reply, second, third].compactMap { $0 }
         var next = event
         for _ in 0..<64 {
             switch step(next) {
             case .perform(let effect):
-                next = try complete(effect, reply: &pending)
+                next = try complete(effect, reply: &pending, input: input)
             case .finish(let disposition):
                 guard pending.isEmpty else { throw Failure.unusedReply }
                 log.append(.finish(disposition))
@@ -118,64 +199,75 @@ final class CoreRig {
         throw Failure.unterminated
     }
 
-    private func complete(_ effect: Effect, reply: inout [Reply]) throws -> Event.Kind {
+    private func complete(_ effect: Effect, reply: inout [Reply], input: FakeSession.Input?) throws -> Event.Kind {
         switch effect {
         case .external(let token, _):
             log.append(.external)
             return .externalDone(token)
         case .observe(let token):
             log.append(.observe)
-            core.observeLength(document.secure ? nil : document.text.utf16.count, for: token)
-            return .observed(token, document.observation)
+            let report = document.observation
+            if case .normal(_, .value) = report {
+                core.observeLength(document.length, for: token)
+            }
+            return .observed(token, report)
         case .readSelection(let token, let protection):
             log.append(.readSelection)
-            return .readSelection(token, protection, document.selectedText())
+            let selection = document.selectedText()
+            let hook = duringSelectionRead
+            duringSelectionRead = nil
+            try hook?(self)
+            let stable = core.isCurrent(token) && document.secure == (protection == .protected)
+            return .readSelection(token, protection, stable ? selection : .unavailable)
         case .check(let token, let proof):
             log.append(.check)
-            return .checked(token, document.check(proof))
+            let sender = document
+            guard viaHost, !sender.secure else { return .checked(token, sender.check(proof)) }
+            let client = DocumentClient(sender)
+            func current() -> Bool { core.isCurrent(token) && document === sender && !sender.secure }
+            return .checked(token, HostAdapter.check(proof, in: client, current: current))
+        case .recover(let token, let query):
+            log.append(.check)
+            return .recovered(token, resolve(query))
         case .prepare(let token):
             log.append(.prepare)
-            return .prepared(token, succeeded: true)
+            let caps = document.capabilities
+            let hook = duringPrepare
+            duringPrepare = nil
+            try hook?(self)
+            return .prepared(token, succeeded: core.isCurrent(token), capabilities: caps)
         case .send(let request):
+            let sender = document
+            func sameTarget() -> Bool {
+                guard let target = request.typingTarget else { return true }
+                return HostAdapter.matchesTypingTarget(target, client: DocumentClient(sender)) {
+                    self.document === sender && !sender.secure && self.core.isCurrent(request.token)
+                }
+            }
+            guard sameTarget() else { return .cancelledBeforeCall(request.token, request.id) }
             guard core.beginRequest(request) else { throw Failure.invalidRequest }
             requests.append(request)
-            let response = try send(request.kind, pending: &reply)
+            let response = try send(request.kind, pending: &reply, input: input)
+            session.apply(response, to: request)
             let hook = duringSend
             duringSend = nil
             try hook?(self)
-            return .replied(request.token, request.id, response, protection: document.secure ? .protected : .normal)
+            return .replied(request.token, request.id, response,
+                            protection: document.secure ? .protected : .normal, targetValid: sameTarget())
         case .write(let plan):
-            guard core.isCurrent(plan.token), plan.token.owner == owner,
-                  case .issued(let permit) = core.issuePermit(plan) else {
-                throw Failure.unauthorizedWrite
-            }
-            log.append(.permit)
-            writes.append(plan)
-            let uncertain = nextWriteUnconfirmed
-            nextWriteUnconfirmed = false
-            try document.write(permit)
-            switch plan.action {
-            case .mark: log.append(.mark)
-            case .commit: log.append(.commit)
-            }
-            let hook = afterWrite
-            afterWrite = nil
-            try hook?(self)
-            let protection: Protection = document.secure ? .protected : .normal
-            guard core.isCurrent(plan.token), protection == plan.protection else {
-                return .wrote(plan.token, plan.ordinal, .targetChanged)
-            }
-            // A scripted SDK result. EditProof and real SDK reads are
-            // separate tests; inspect the actual UTF-16 document independently.
-            return .wrote(plan.token, plan.ordinal, uncertain ? .unconfirmed : .confirmed)
+            let outcome = try write(plan)
+            outcomes.append(outcome)
+            return .wrote(plan.token, plan.ordinal, outcome)
         case .present(let token, let change):
             switch change {
             case .showCandidates(let id, let output, _):
                 page = output.candidates.map { (token, id, $0) }
                 log.append(.show)
             case .hideCandidates(let id):
-                if page?.1 == id { page = nil }
                 log.append(.hide)
+                // RendererBridge.hide rejects a different live list.
+                if let visible = page, visible.1 != id { return .presented(token, succeeded: false) }
+                page = nil
             case .mode: log.append(.displayMode)
             }
             return .presented(token, succeeded: true)
@@ -195,21 +287,99 @@ final class CoreRig {
         }
     }
 
-    private func send(_ kind: Request.Kind, pending: inout [Reply]) throws -> Reply {
+    // Capture the caller's field and fault script before any reentrant
+    // event. A nested write gets its own script and must never consume ours.
+    private func write(_ plan: WritePlan) throws -> WriteOutcome {
+        let target = document
+        let (before, during, after) = (beforeWrite, duringWrite, afterWrite)
+        let (applies, scripted) = (nextWriteApplies, nextWriteOutcome)
+        beforeWrite = nil
+        duringWrite = nil
+        afterWrite = nil
+        nextWriteApplies = true
+        nextWriteOutcome = nil
+
+        func current() -> Bool {
+            target === document && core.isCurrent(plan.token) &&
+                target.secure == (plan.protection == .protected)
+        }
+        guard core.isCurrent(plan.token), plan.token.owner == owner else { throw Failure.unauthorizedWrite }
+        try before?(self)
+        guard current(), scripted != .notAttempted else { return .notAttempted }
+
+        func entered() throws {
+            switch plan.action {
+            case .mark: log.append(.mark)
+            case .commit: log.append(.commit)
+            }
+            try during?(self)
+        }
+
+        // Pass normal split destinations and explicit boundary cases through
+        // the actual SDK adapter. Secure input is process-global on Mac, so
+        // simulated protected calls must stay in the scripted executor.
+        let checked = plan.splitPrefix || plan.anchor?.prefix != nil || plan.recovery != nil || plan.undoID != nil
+            || plan.verification == .undoPreview || plan.undoRollback != nil
+        if !target.secure && (viaHost || checked) {
+            try #require(HostAdapter.protection == .normal)
+            let client = DocumentClient(target)
+            client.applies = applies
+            client.onWrite = entered
+            client.afterWrite = { try after?(self) }
+            var permits = 0
+            let outcome = HostAdapter.apply(plan, to: client, current: current) {
+                guard case .issued(let permit) = self.core.issuePermit(plan) else { return .rejected }
+                permits += 1
+                self.log.append(.permit)
+                self.writes.append(plan)
+                return .issued(permit)
+            }
+            if let error = client.failure { throw error }
+            #expect(permits == client.calls)
+            #expect(client.calls == (outcome == .notAttempted ? 0 : 1))
+            if outcome == .notAttempted || outcome == .targetChanged { return outcome }
+            return scripted ?? outcome
+        } else {
+            if target.secure && plan.recovery != nil,
+               HostAdapter.recoveryDestination(plan, client: DocumentClient(target), current: current) == nil {
+                return .notAttempted
+            }
+            guard case .issued(let permit) = core.issuePermit(plan) else { throw Failure.unauthorizedWrite }
+            log.append(.permit)
+            writes.append(plan)
+            try entered()
+            if applies { try target.write(permit) }
+            try after?(self)
+        }
+        guard current() else { return .targetChanged }
+        if case .endProtected = plan.recovery, !EditProof.noMark(target.underline) {
+            return .unconfirmed
+        }
+        return scripted ?? .confirmed
+    }
+
+    private func send(_ kind: Request.Kind, pending: inout [Reply], input: FakeSession.Input?) throws -> Reply {
         switch kind {
         case .testKey:
             log.append(.testKey)
             return scriptedReply(consumed: false, sent: probeSucceeds)
         case .resetContext:
             log.append(.reset)
-            return scriptedReply(mode: core.mode, consumed: false)
+            return scriptedReply(mode: core.mode, consumed: false, sent: resetSucceeds)
         case .turnOff:
             log.append(.mode(.direct))
-            return scriptedReply(mode: .direct)
+            defer { nextModeReply = nil }
+            return nextModeReply ?? scriptedReply(mode: .direct)
         case .mode(let mode), .turnOn(let mode):
             log.append(.mode(mode))
-            return scriptedReply(document.markedText, mode: mode)
-        case .key: log.append(.key)
+            defer { nextModeReply = nil }
+            return nextModeReply ?? scriptedReply(session.reading.isEmpty ? nil : session.reading, mode: mode)
+        case .key:
+            log.append(.key)
+            if let replyIfKeySent {
+                self.replyIfKeySent = nil
+                return replyIfKeySent
+            }
         case .submit: log.append(.submit)
         case .reconvert(let original):
             #expect(original.range.location == document.selection.lowerBound)
@@ -226,6 +396,7 @@ final class CoreRig {
         case .commitRaw, .getStatus:
             throw Failure.unexpectedCommand
         }
+        if let input, let output = session.response(to: kind, input: input) { return output }
         guard !pending.isEmpty else { throw Failure.missingReply }
         return pending.removeFirst()
     }
@@ -470,5 +641,119 @@ struct CoreTests {
         #expect(rig.log.filter { $0 == .correct }.count == 1)
         #expect(!rig.log.contains(.commit))
         #expect(rig.document.markedText == "日本")
+    }
+}
+
+extension CoreTests {
+    @Test(arguments: [false, true], [false, true])
+    func sameFieldActivationDuringFirstMark(live: Bool, beforeMutation: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        let activate: CoreRig.Hook = { driver in
+            #expect(driver.document.markedText == (beforeMutation ? nil : "あ"))
+            try driver.activate(driver.document)
+        }
+        if beforeMutation { rig.duringWrite = activate } else { rig.afterWrite = activate }
+        try rig.press(.text("あ"))
+        try #require(rig.document.markedText == "あ")
+        #expect(rig.session.reading == "あ")
+        try rig.press(.text("い"))
+        #expect(rig.document.text == "前あい後", "events=\(rig.log)")
+        try rig.press(.enter)
+        #expect(rig.document.text == "前あい後")
+        #expect(rig.document.mark == nil)
+    }
+}
+
+extension CoreTests {
+    // The session has accepted Return. A synchronous activation runs before
+    // Core sees the response, while the application still has the old mark.
+    @Test(arguments: [false, true])
+    func reactivatingBeforeDeliveryPreservesTheAcceptedCommit(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        try rig.press(.text("日本"))
+        rig.clearLog()
+        var observed = false
+        rig.duringSend = { driver in
+            try #require(driver.session.commits == 1)
+            try #require(driver.session.reading.isEmpty)
+            try #require(driver.document.markedText == "日本")
+            observed = true
+            try driver.activate(driver.document)
+        }
+        let answer = try rig.press(.enter)
+        #expect(observed)
+        #expect(answer == .consumed)
+        #expect(rig.log.filter { $0 == .key || $0 == .commit } == [.key, .commit])
+        #expect(rig.document.text == "前日本後")
+        #expect(rig.document.mark == nil)
+        #expect(rig.document.selection == 3..<3)
+        try rig.press(.text("い"))
+        #expect(rig.document.text == "前日本い後")
+        #expect(rig.document.mark == 3..<4)
+        try rig.press(.enter)
+        #expect(rig.session.commits == 2)
+        #expect(rig.document.text == "前日本い後")
+        #expect(rig.document.mark == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func modifierBetweenKanaTapsKeepsThePairAndUndoTarget(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        try rig.press(.text("日本"))
+        try rig.press(.enter)
+        try rig.key(.kana)
+        try rig.press(.modifier)
+        try rig.press(.kana)
+        #expect(rig.log.filter { $0 == .readSelection }.count == 1)
+        #expect(rig.session.undos == 1)
+        #expect(rig.document.mark == 1..<3)
+        try rig.press(.text("い"))
+        try rig.press(.enter)
+        #expect(rig.document.text == "前日本い後")
+        #expect(rig.document.mark == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func clickRevokesAnOtherwiseAvailableUndo(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        try rig.press(.text("日本"))
+        try rig.press(.enter)
+        try #require(rig.session.lastCommit?.undoID != nil)
+        rig.clearLog()
+        try rig.notify(.click(rig.owner))
+        try rig.undoLastCommit()
+        #expect(rig.requests.isEmpty)
+        #expect(rig.session.undos == 0)
+        #expect(rig.document.mark == nil)
+        try rig.press(.text("い"))
+        try rig.press(.enter)
+        #expect(rig.document.text == "前日本い後")
+        #expect(rig.document.mark == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func hostEndingAMarkInvalidatesBothPageAndClick(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        let page = samplePage(.conversion, ["日本", "二本"], focus: 0)
+        try rig.key(.character, scriptedReply("日本", candidates: page, live: live))
+        let old = try #require(rig.page)
+        rig.document.mark = nil
+        rig.document.selection = 3..<3
+        rig.clearLog()
+        let answer = try rig.press(.enter)
+        #expect(answer == .passThrough)
+        #expect(rig.session.reading.isEmpty)
+        #expect(rig.page == nil)
+        #expect(rig.log.filter { $0 == .hide }.count == 1)
+        let choice = CandidateAction(list: old.1, kind: .select, category: .conversion, id: 1, value: "二本")
+        try rig.notify(.candidate(old.0, choice))
+        #expect(!rig.log.contains(.candidate))
+        #expect(rig.document.text == "前日本\n後")
+        #expect(rig.document.mark == nil)
     }
 }

@@ -12,7 +12,7 @@ extension MozcLink {
     func present(_ presentation: Presentation, client: AnyObject) -> Bool {
         switch presentation {
         case .mode(let mode):
-            guard let mode, capabilities.contains(.displayModeSwitch) else { return true }
+            guard let mode else { return true }
             return renderer.selectMode(mode.wireValue, client: client)
         case .hideCandidates(let list):
             return renderer.hide(list.rawValue, client: client)

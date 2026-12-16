@@ -8,120 +8,139 @@ extension Reply {
     }
 }
 
+extension Reply.Callback {
+    var isCorrection: Bool { commandType == 29 }  // APPLY_ZENZ_LIVE_CORRECTION
+}
+
+enum CandidateDisplay {
+    case staged(previous: ListID?, next: Reply?)
+    case shown(ListID, Reply)
+
+    var list: ListID? {
+        switch self {
+        case .staged(let previous, _): return previous
+        case .shown(let id, _): return id
+        }
+    }
+
+    var reply: Reply? {
+        switch self {
+        case .staged(_, let next): return next
+        case .shown(_, let reply): return reply
+        }
+    }
+}
+
 extension Core {
-    func switchMode(_ target: InputMode, _ op: Operation) -> Step {
-        op.modeTarget = target
+    func switchMode(_ target: InputMode, _ frame: InputContext) -> Step {
+        frame.modeTarget = target
         guard mode != target else {
-            op.next = .afterMode
-            return advance(op)
+            return advance(frame, .afterMode)
         }
-        if target == .direct { return send(.turnOff, op) }
-        return send(mode == .direct ? .turnOn(target) : .mode(target), op)
+        returnMode = nil
+        if target == .direct { return send(.turnOff, frame) }
+        return send(mode == .direct ? .turnOn(target) : .mode(target), frame)
     }
 
-    func showMode(_ op: Operation, then next: FollowUp = .afterMode) -> Step {
-        op.previousMode = mode
-        op.next = next
-        op.waiting = .presenting
-        return .perform(.present(op.token, .mode(mode)))
+    func showMode(_ frame: InputContext, then next: FollowUp = .afterMode) -> Step {
+        frame.previousMode = mode
+        let display = Presentation.mode(capabilities.contains(.displayModeSwitch) ? mode : nil)
+        return awaitHost(.presenting, frame, then: next, .present(frame.token, display))
     }
 
-    func present(_ op: Operation) -> Step {
-        guard active else { return finish(op) }
-        if op.key == .eisu && op.doubleTap && op.modeTarget == nil {
-            return switchMode(phase.mark == nil ? .direct : .halfASCII, op)
-        }
-        if mode == .halfASCII && phase.mark == nil { return switchMode(.direct, op) }
-        let display: Presentation
-        if let reply = op.reply, phase.mark != nil || reply.candidates != nil {
-            let list = ListID(number())
-            candidate = (list, reply)
-            display = .showCandidates(list, reply, live: settings.liveConversion)
-        } else {
-            let list = candidate?.0 ?? ListID(number())
-            candidate = nil
-            display = .hideCandidates(list)
-        }
-        op.waiting = .presenting
-        op.next = .schedule
-        return .perform(.present(op.token, display))
-    }
-
-    func redisplay(_ op: Operation) -> Step {
-        guard let (_, reply) = candidate else { return finish(op) }
-        // Only re-arm the pending command. Tool launches and URLs from
-        // this older presentation have already been handled.
+    private func showCandidates(_ reply: Reply) -> Presentation {
         let list = ListID(number())
         candidate = (list, reply)
-        op.reply = reply
-        op.waiting = .presenting
-        op.next = reservation == nil ? .finish : .callback
-        return .perform(.present(op.token, .showCandidates(list, reply, live: settings.liveConversion)))
+        return .showCandidates(list, reply, live: settings.liveConversion)
     }
 
-    func afterPresentation(_ op: Operation) -> Step {
-        if op.modeTarget != nil { return showMode(op) }
-        if mode != op.previousMode { return showMode(op, then: .launchTool) }
-        return launchTool(op)
-    }
-
-    func external(_ action: ExternalAction, _ op: Operation, then next: FollowUp) -> Step {
-        op.next = next
-        op.waiting = .external
-        return .perform(.external(op.token, action))
-    }
-
-    func registerWord(_ op: Operation) -> Step {
-        let tool: Int32 = 3  // Output.WORD_REGISTER_DIALOG
-        guard op.protection == .normal else {
-            return external(.launch(tool, selection: nil), op, then: .callback)
+    func present(_ frame: InputContext) -> Step {
+        guard active else { return finish(frame) }
+        if frame.key == .eisu && frame.doubleTap && frame.modeTarget == nil {
+            return switchMode(phase.mark == nil ? .direct : .halfASCII, frame)
         }
-        op.registration = tool
-        op.waiting = .selection
-        return .perform(.readSelection(op.token, .normal))
+        if mode == .halfASCII && phase.mark == nil { return switchMode(.direct, frame) }
+        let display: Presentation
+        if let reply = frame.reply, phase.mark != nil || reply.candidates != nil {
+            display = showCandidates(reply)
+        } else {
+            display = withdrawCandidates()
+        }
+        return awaitHost(.presenting, frame, then: .schedule, .present(frame.token, display))
     }
 
-    func launchTool(_ op: Operation) -> Step {
-        guard let tool = op.reply?.launchToolMode else { return schedule(op) }
-        if tool == 3 { return registerWord(op) }
-        return external(.launch(tool, selection: nil), op, then: .callback)
+    func redisplay(_ frame: InputContext) -> Step {
+        guard let reply = candidateReply else { return schedule(frame) }
+        return awaitHost(.presenting, frame, then: .callback, .present(frame.token, showCandidates(reply)))
     }
 
-    func schedule(_ op: Operation) -> Step {
-        guard let callback = op.reply?.callback, callback.commandType != nil, active else {
-            if let (id, _) = reservation {
+    func afterPresentation(_ frame: InputContext) -> Step {
+        if frame.modeTarget != nil { return showMode(frame) }
+        if mode != frame.previousMode { return showMode(frame, then: .launchTool) }
+        return launchTool(frame)
+    }
+
+    func external(_ action: ExternalAction, _ frame: InputContext, then next: FollowUp) -> Step {
+        awaitHost(.external, frame, then: next, .external(frame.token, action))
+    }
+
+    func registerWord(_ frame: InputContext) -> Step {
+        let tool: Int32 = 3  // Output.WORD_REGISTER_DIALOG
+        guard frame.protection == .normal else {
+            return external(.launch(tool, selection: nil), frame, then: .callback)
+        }
+        frame.registration = tool
+        return awaitHost(.selection, frame, .readSelection(frame.token, .normal))
+    }
+
+    func launchTool(_ frame: InputContext) -> Step {
+        guard let tool = frame.reply?.launchToolMode else { return schedule(frame) }
+        if tool == 3 { return registerWord(frame) }
+        return external(.launch(tool, selection: nil), frame, then: .callback)
+    }
+
+    func schedule(_ frame: InputContext) -> Step {
+        if frame.reply == nil, let pending = currentReservation {
+            guard case .activate = frame.trigger else { return finish(frame) }
+            return reserve(pending.callback, due: pending.due, frame)
+        }
+        guard let callback = frame.reply?.callback, callback.commandType != nil, active else {
+            if let id = reservation?.id {
                 reservation = nil
-                op.waiting = .scheduling(id)
-                return .perform(.schedule(op.token, .cancel(id)))
+                return awaitHost(.scheduling(id), frame, .schedule(frame.token, .cancel(id)))
             }
-            return finish(op)
+            return finish(frame)
         }
         let delay = callback.delayMilliseconds ?? 0
         if delay == 0 {
             reservation = nil
-            return dispatch(callback, op)
+            return dispatch(callback, frame)
         }
-        let id = ReservationID(number())
-        reservation = (id, callback)
-        op.waiting = .scheduling(id)
-        let due = op.time + UInt64(delay) * 1_000_000
-        return .perform(.schedule(op.token, .reserve(id, callback, atUptimeNanoseconds: due)))
+        let due = frame.time + UInt64(delay) * 1_000_000
+        return reserve(callback, due: due, frame)
     }
 
-    func dispatch(_ callback: Reply.Callback, _ op: Operation) -> Step {
-        op.reply = nil
+    func reserve(_ callback: Reply.Callback, due: UInt64, _ frame: InputContext) -> Step {
+        let id = ReservationID(number())
+        reservation = (id, callback, due, phase.mark?.version)
+        return awaitHost(.scheduling(id), frame, .schedule(frame.token, .reserve(id, callback, atUptimeNanoseconds: due)))
+    }
+
+    func dispatch(_ callback: Reply.Callback, _ frame: InputContext) -> Step {
+        frame.reply = nil
+        if callback.isCorrection {
+            guard phase.mark != nil else { return finish(frame) }
+            return send(.correct(callback), frame)
+        }
         switch callback.commandType {
         case 8:  // CONVERT_REVERSE
-            guard case .idle = phase else { return finish(op) }
-            op.reconversionCallback = callback
-            return reedit(op)
+            guard case .idle = phase else { return finish(frame) }
+            frame.reconversionCallback = callback
+            return reedit(frame)
         case 9:  // UNDO
-            return undo(op)
-        case 29:  // APPLY_ZENZ_LIVE_CORRECTION
-            guard phase.mark != nil else { return finish(op) }
-            return send(.correct(callback), op)
-        case nil: return finish(op)
-        default: return send(.callback(callback), op)
+            return undo(frame)
+        case nil: return finish(frame)
+        default: return send(.callback(callback), frame)
         }
     }
 }

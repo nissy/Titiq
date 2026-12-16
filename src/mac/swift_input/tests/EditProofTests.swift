@@ -85,28 +85,29 @@ struct EditProofTests {
             case .finish(let disposition): return disposition
             case .perform(.prepare(let token)):
                 next = .prepared(token, succeeded: true, capabilities: HostAdapter.capabilities(client))
+            case .perform(.recover(let token, let query)):
+                let result = HostAdapter.recover(query, client: client) { rig.core.isCurrent(token) }
+                next = .recovered(token, result)
             case .perform(.observe(let token)):
                 next = .observed(token, HostAdapter.observe(client) { rig.core.isCurrent(token) })
             case .perform(.check(let token, .mark(let range, let text, let protection, let length, let caret))):
-                let ok = HostAdapter.verify(client, range: range, text: text, protection: protection,
-                                            knownLength: length, previousCaret: caret) {
+                let status = HostAdapter.verify(client, range: range, text: text, protection: protection,
+                                                knownLength: length, previousCaret: caret) {
                     rig.core.isCurrent(token)
                 }
-                next = .checked(token, ok)
+                next = .checked(token, status)
             case .perform(.send(let request)):
                 guard rig.core.beginRequest(request) else { throw CoreRig.Failure.invalidRequest }
-                let reply: Reply
                 if case .resetContext = request.kind {
                     rig.log.append(.reset)
-                    reply = scriptedReply()
+                    next = rig.accept(scriptedReply(), for: request)
                 } else if case .key = request.kind, let response = output ?? answer.map({ scriptedReply($0) }) {
                     rig.log.append(.key)
-                    reply = response
+                    next = rig.accept(response, for: request)
                     let hook = rig.duringSend
                     rig.duringSend = nil
                     try hook?(rig)
                 } else { throw CoreRig.Failure.unexpectedCommand }
-                next = .replied(request.token, request.id, reply)
             case .perform(.write(let plan)):
                 let result = HostAdapter.apply(plan, to: client, current: { rig.core.isCurrent(plan.token) }) {
                     rig.core.issuePermit(plan)
@@ -349,13 +350,13 @@ struct EditProofTests {
         let span = try #require(DocumentRange(location: 1, length: 3))
         let valid = HostAdapter.verify(client, range: span, text: "にほん",
                                        protection: .normal, knownLength: 2) { true }
-        #expect(valid)
+        #expect(valid == .current)
         #expect(client.reads.map(\.length) == [3, 2, 1])
         #expect(client.reads.map(\.location) == [1, 1, 3])
         client.onRead = { [weak client] in client?.selection = NSRange(location: 5, length: 0) }
         let changed = HostAdapter.verify(client, range: span, text: "にほん",
                                          protection: .normal, knownLength: 2) { true }
-        #expect(!changed)
+        #expect(changed == .unavailable)
     }
 
     @Test func adjacentMatchingWordCannotProveTheOriginalMark() throws {
@@ -365,7 +366,7 @@ struct EditProofTests {
         client.document = "前東京日本"
         client.mark = NSRange(location: 3, length: 2)
         let valid = HostAdapter.verify(client, range: original, text: "日本", protection: .normal) { true }
-        #expect(!valid)
+        #expect(valid == .changed)
         #expect(client.reads == [NSRange(location: 1, length: 2)])
     }
 
@@ -376,12 +377,12 @@ struct EditProofTests {
         client.mark = NSRange(location: 1, length: 2)
         let span = try #require(DocumentRange(location: 1, length: 2))
         let resuming = HostAdapter.verify(client, range: span, text: "日本", protection: .normal) { true }
-        #expect(!resuming)
+        #expect(resuming == .unavailable)
         #expect(client.reads.count == 1)
         client.limit = 2
         client.document = "前東京後"
         let changed = HostAdapter.verify(client, range: span, text: "日本", protection: .normal) { true }
-        #expect(!changed)
+        #expect(changed == .changed)
     }
 
     @Test(arguments: [true, false])
@@ -398,7 +399,7 @@ struct EditProofTests {
         let observation = HostAdapter.observe(client) { active }
         guard case .perform(.send(let request)) = rig.step(.observed(token, observation)),
               rig.core.beginRequest(request),
-              case .perform(.write(let plan)) = rig.step(.replied(token, request.id, scriptedReply("あ"))) else {
+              case .perform(.write(let plan)) = rig.step(rig.accept(scriptedReply("あ"), for: request)) else {
             Issue.record("Expected one write after sending the first key")
             return
         }
@@ -422,7 +423,7 @@ struct EditProofTests {
         guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .space)),
               case .perform(.send(let request)) = rig.step(.observed(token, HostAdapter.observe(client) { true })),
               rig.core.beginRequest(request),
-              case .perform(.write(let plan)) = rig.step(.replied(token, request.id, reply)) else {
+              case .perform(.write(let plan)) = rig.step(rig.accept(reply, for: request)) else {
             Issue.record("Expected one insertion from the first Space")
             return
         }
@@ -486,7 +487,7 @@ struct EditProofTests {
         }
         guard case .perform(.send(let request)) = step, case .key = request.kind,
               rig.core.beginRequest(request),
-              case .perform(.write(let plan)) = rig.step(.replied(token, request.id, scriptedReply(text)))
+              case .perform(.write(let plan)) = rig.step(rig.accept(scriptedReply(text), for: request))
         else { return nil }
         #expect(plan.target == target)
         let outcome = HostAdapter.apply(plan, to: client, current: current) { rig.core.issuePermit(plan) }

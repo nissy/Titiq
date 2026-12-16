@@ -72,6 +72,10 @@ TitiqKeyFamily Family(const KeyEvent &key, NSEventModifierFlags modifiers) {
     case KeyEvent::DEL: return TitiqKeyFamilyDelete;
     case KeyEvent::ESCAPE: return TitiqKeyFamilyEscape;
     case KeyEvent::TAB: return TitiqKeyFamilyTab;
+    case KeyEvent::HOME:
+    case KeyEvent::END:
+    case KeyEvent::PAGE_UP:
+    case KeyEvent::PAGE_DOWN:
     case KeyEvent::LEFT:
     case KeyEvent::RIGHT:
     case KeyEvent::UP:
