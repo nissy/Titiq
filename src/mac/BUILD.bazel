@@ -852,6 +852,14 @@ mozc_cc_library(
     ],
 )
 
+# Same in-memory host and NSEvent entry in two private manual executables.
+mozc_objc_library(
+    name = "isolated_offscreen_sdk_host",
+    textual_hdrs = ["lifecycle_trial/OffscreenSdkHost.inc"],
+    tags = ["manual"],
+    deps = [":swift_input_candidate_controller"],
+)
+
 # SDK-only manual probe: no installed input source, app target or server.
 mozc_objc_library(
     name = "lifecycle_imk_probe_lib",
@@ -871,6 +879,7 @@ mozc_objc_library(
     ],
     tags = ["manual"],
     deps = [
+        ":isolated_offscreen_sdk_host",
         ":keycode_map",
         ":lifecycle_trial_swift",
         ":lifecycle_trial_wire",
@@ -1028,6 +1037,7 @@ config_setting(
     define_values = {
         "TITIQ_CLOSED_HELPER_LISTENER": "1",
         "TITIQ_CLOSED_PREPARED_TRIAL": "1",
+        "TITIQ_VERIFY_INSTANCE": "1",  # Never enable this off-screen proof in a production configuration.
     },
     visibility = ["//visibility:private"],
 )
@@ -1037,13 +1047,21 @@ _CLOSED_PREPARED_TRIAL_COPTS = select({
     "//conditions:default": [],
 })
 
+# Pure step declarations; the outer SDK role must not acquire the engine.
 mozc_cc_library(
-    name = "swift_input_candidate_fixed_mozc_trial",
-    srcs = ["swift_input_candidate/closed_xpc/FixedMozcTrial.cc"],
+    name = "swift_input_candidate_fixed_mozc_declaration",
     hdrs = ["swift_input_candidate/closed_xpc/FixedMozcTrial.h"],
     tags = ["manual"],
     visibility = ["//visibility:private"],
+)
+
+mozc_cc_library(
+    name = "swift_input_candidate_fixed_mozc_trial",
+    srcs = ["swift_input_candidate/closed_xpc/FixedMozcTrial.cc"],
+    tags = ["manual"],
+    visibility = ["//visibility:private"],
     deps = [
+        ":swift_input_candidate_fixed_mozc_declaration",
         ":swift_input_candidate_prepared_session_eval",
         "//base:system_util",
         "//config:config_handler",
@@ -1086,7 +1104,16 @@ mozc_objc_library(
     deps = [
         ":swift_input_candidate_peer_identity",
         ":swift_input_candidate_release_inspection",
-    ],
+    ] + select({
+        ":swift_input_candidate_manual_prepared_trial_enabled": [
+            ":isolated_offscreen_sdk_host",
+            ":swift_input_candidate_controller",
+            ":swift_input_candidate_fixed_mozc_declaration",
+            "//client:prepared_reply_validation",
+            "//protocol:commands_cc_proto",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 mozc_objc_library(
@@ -1099,7 +1126,11 @@ mozc_objc_library(
         ":swift_input_candidate_peer_identity",
         ":swift_input_candidate_release_inspection",
     ] + select({
-        ":swift_input_candidate_manual_prepared_trial_enabled": [":swift_input_candidate_fixed_mozc_trial"],
+        ":swift_input_candidate_manual_prepared_trial_enabled": [
+            ":swift_input_candidate_fixed_mozc_declaration",
+            ":swift_input_candidate_fixed_mozc_trial",
+            "//protocol:commands_cc_proto",
+        ],
         "//conditions:default": [],
     }),
 )

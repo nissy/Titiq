@@ -84,6 +84,13 @@ mozc_cc_library(
 )
 
 mozc_cc_library(
+    name = "prepared_reply_validation",
+    hdrs = ["prepared_reply_validation.h"],
+    visibility = ["//mac:__pkg__"],
+    deps = ["//base:util", "//protocol:commands_cc_proto"],
+)
+
+mozc_cc_library(
     name = "client",
     srcs = [
         "admitted_peer.cc",
@@ -104,6 +111,7 @@ mozc_cc_library(
         ":admitted_peer_types",
         ":character_renderability",
         ":client_interface",
+        ":prepared_reply_validation",
         "//base:clock",
         "//base:const",
         "//base:file_stream",

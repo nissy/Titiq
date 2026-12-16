@@ -123,60 +123,21 @@ using commands::Input;
 using commands::KeyEvent;
 using commands::Output;
 
-bool FixedSequence(SessionHandler& handler, const std::function<bool()>& live) {
-  uint64_t session = 0;
-  auto evaluate = [&](Command& command) {
-    return live() &&
-        EvaluatePreparedRequest(handler, session, command) == PreparedEvalResult::kReply && live();
-  };
-
-  Command create;
-  create.mutable_input()->set_type(Input::CREATE_SESSION);
-  if (!evaluate(create)) return false;
-  session = create.output().id();
-  if (!session) return false;
-
-  Command on;
-  auto* input = on.mutable_input();
-  input->set_type(Input::SEND_COMMAND);
-  input->set_id(session);
-  input->mutable_command()->set_type(commands::SessionCommand::TURN_ON_IME);
-  input->mutable_command()->set_composition_mode(commands::HIRAGANA);
-  if (!evaluate(on) || !on.output().has_consumed() || !on.output().consumed() ||
-      !on.output().status().has_activated() || !on.output().status().activated() ||
-      !on.output().status().has_mode() || on.output().status().mode() != commands::HIRAGANA ||
-      on.output().has_preedit() || on.output().has_result()) return false;
-
-  Command letter;
-  input = letter.mutable_input();
-  input->set_type(Input::SEND_KEY);
-  input->set_id(session);
-  input->mutable_key()->set_key_code('a');
-  if (!evaluate(letter) || !letter.output().has_consumed() || !letter.output().consumed() ||
-      letter.output().has_result() || !letter.output().has_preedit() ||
-      letter.output().preedit().segment_size() != 1 ||
-      letter.output().preedit().segment(0).value() != "あ") return false;
-
-  Command enter;
-  input = enter.mutable_input();
-  input->set_type(Input::SEND_KEY);
-  input->set_id(session);
-  input->mutable_key()->set_special_key(KeyEvent::ENTER);
-  if (!evaluate(enter) || !enter.output().has_consumed() || !enter.output().consumed() ||
-      !enter.output().has_result() || enter.output().result().type() != commands::Result::STRING ||
-      enter.output().result().value() != "あ") return false;
-
-  // Normal success only. Never send cleanup, another evaluation, or a
-  // reported result after timeout, invalidation, unexpected output, or loss.
-  Command close;
-  close.mutable_input()->set_type(Input::DELETE_SESSION);
-  close.mutable_input()->set_id(session);
-  return evaluate(close);
-}
 }  // namespace
 
-bool RunFixedMozcTrial(const std::function<bool()>& live) {
+struct FixedMozcTrial::State {
   EmptyProfile profile;
+  std::unique_ptr<SessionHandler> handler;
+  uint64_t id = 0;
+  FixedStep next = FixedStep::kOpen;
+
+  bool Open(const std::function<bool()>& live);
+};
+
+FixedMozcTrial::FixedMozcTrial() : state_(std::make_unique<State>()) {}
+FixedMozcTrial::~FixedMozcTrial() = default;
+
+bool FixedMozcTrial::State::Open(const std::function<bool()>& live) {
   if (!live() || !profile.Open() || !live()) return false;
   SystemUtil::SetUserProfileDirectory(profile.Path());  // Before any Config/Engine calls.
   auto allowed = [&] { return live() && profile.Current(); };
@@ -203,7 +164,57 @@ bool RunFixedMozcTrial(const std::function<bool()>& live) {
 
   auto engine = Engine::CreateEngine(std::make_unique<const oss::OssDataManager>());
   if (!engine.ok() || !allowed()) return false;
-  SessionHandler handler(std::move(engine).value());
-  return allowed() && FixedSequence(handler, allowed);
+  handler = std::make_unique<SessionHandler>(std::move(engine).value());
+  return allowed();
+}
+
+bool FixedMozcTrial::Evaluate(FixedStep step, const std::function<bool()>& live,
+                              Output& output) {
+  State& state = *state_;
+  output.Clear();
+  if (state.next != step || !live()) return false;
+  // Never evaluate the same step again, even if the given peer goes away.
+  state.next = static_cast<FixedStep>(static_cast<uint64_t>(step) + 1);
+  if (step == FixedStep::kOpen && !state.Open(live)) return false;
+  auto evaluate = [&](Command& command) {
+    return state.handler && live() && state.profile.Current() &&
+        EvaluatePreparedRequest(*state.handler, state.id, command) == PreparedEvalResult::kReply &&
+        live() && state.profile.Current();
+  };
+  Command command;
+  auto* input = command.mutable_input();
+  switch (step) {
+    case FixedStep::kOpen: {
+      Command create;
+      create.mutable_input()->set_type(Input::CREATE_SESSION);
+      if (!evaluate(create)) return false;
+      state.id = create.output().id();
+      if (!state.id) return false;
+      input->set_type(Input::SEND_COMMAND);
+      input->set_id(state.id);
+      input->mutable_command()->set_type(commands::SessionCommand::TURN_ON_IME);
+      input->mutable_command()->set_composition_mode(commands::HIRAGANA);
+      break;
+    }
+    case FixedStep::kLetter:
+      input->set_type(Input::SEND_KEY);
+      input->set_id(state.id);
+      input->mutable_key()->set_key_code('a');
+      break;
+    case FixedStep::kReturn:
+      input->set_type(Input::SEND_KEY);
+      input->set_id(state.id);
+      input->mutable_key()->set_special_key(KeyEvent::ENTER);
+      break;
+    case FixedStep::kDelete:
+      input->set_type(Input::DELETE_SESSION);
+      input->set_id(state.id);
+      break;
+    default:
+      return false;
+  }
+  if (!evaluate(command)) return false;
+  output.Swap(command.mutable_output());
+  return true;
 }
 }  // namespace mozc::mac_candidate
