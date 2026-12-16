@@ -28,20 +28,67 @@ using mozc::commands::Input;
 using mozc::commands::KeyEvent;
 using mozc::commands::Output;
 
+// Receiver-side evidence for the last old prefix key only; no inputs or replies are supplied here.
+struct TQStoryPrefixReadback {
+  NSUInteger originalWrites = 0;
+  NSUInteger beforeWrite = 0;
+  NSUInteger afterWrite = 0;
+  bool writeReturned = false;
+  uint64_t revision = 0;
+  NSUInteger revisionReadsAtReturn = 0;
+  NSRange requested = NSMakeRange(NSNotFound, 0);
+  NSRange actual = NSMakeRange(NSNotFound, 0);
+  NSAttributedString* text = nil;
+};
+
 @interface TQStoryEditor : NSTextView <TQSwiftHostEvidence>
 @property(nonatomic, readonly) NSUInteger initialWindowCommits;
 @property(nonatomic, readonly) NSUInteger initialWindowMarkWrites;
 @property(nonatomic, readonly) NSRange lastMarkReplacement;
+@property(nonatomic, readonly) NSUInteger exactSubstringReads;
+@property(nonatomic, readonly) NSUInteger ordinarySubstringReads;
+@property(nonatomic, readonly) NSUInteger revisionReads;
+- (void)tracePrefixReadback:(TQStoryPrefixReadback*)trace;
 @end
 @implementation TQStoryEditor {
   uint64_t _storyRevision;
   NSUInteger _initialWindowCommits;
   NSUInteger _initialWindowMarkWrites;
   NSRange _lastMarkReplacement;
+  NSUInteger _exactSubstringReads;
+  NSUInteger _ordinarySubstringReads;
+  NSUInteger _revisionReads;
+  TQStoryPrefixReadback* _prefixReadback;
 }
 - (NSUInteger)initialWindowCommits { return _initialWindowCommits; }
 - (NSUInteger)initialWindowMarkWrites { return _initialWindowMarkWrites; }
 - (NSRange)lastMarkReplacement { return _lastMarkReplacement; }
+- (NSUInteger)exactSubstringReads { return _exactSubstringReads; }
+- (NSUInteger)ordinarySubstringReads { return _ordinarySubstringReads; }
+- (NSUInteger)revisionReads { return _revisionReads; }
+- (void)tracePrefixReadback:(TQStoryPrefixReadback*)trace { _prefixReadback = trace; }
+- (NSAttributedString*)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actual {
+  ++_exactSubstringReads;
+  const auto trace = _prefixReadback;
+  const auto revision = _storyRevision;
+  const auto writes = _initialWindowMarkWrites;
+  const bool afterWrite = trace && trace->writeReturned && writes == trace->originalWrites+1;
+  NSAttributedString* value = [super attributedSubstringForProposedRange:range actualRange:actual];
+  if (trace && trace == _prefixReadback && writes == _initialWindowMarkWrites && revision == _storyRevision) {
+    if (writes == trace->originalWrites) ++trace->beforeWrite;
+    if (afterWrite) {
+      ++trace->afterWrite;
+      if (trace->afterWrite == 1) {
+        trace->revision = revision;
+        trace->revisionReadsAtReturn = _revisionReads;
+        trace->requested = range;
+        if (actual) trace->actual = *actual;
+        trace->text = [value copy];
+      }
+    }
+  }
+  return value;
+}
 - (void)insertText:(id)value replacementRange:(NSRange)replacement {
   ++_initialWindowCommits;
   [super insertText:value replacementRange:replacement];
@@ -54,8 +101,9 @@ using mozc::commands::Output;
   if (range.location == NSNotFound) range = NSMakeRange([text length], 0);
   ++_storyRevision;
   [self setMarkedText:text selectedRange:range replacementRange:replacement];
+  if (_prefixReadback) _prefixReadback->writeReturned = true;
 }
-- (NSNumber*)titiqRevision { return @(_storyRevision); }
+- (NSNumber*)titiqRevision { ++_revisionReads; return @(_storyRevision); }
 - (void)didChangeText { ++_storyRevision; [super didChangeText]; }
 - (void)setSelectedRange:(NSRange)range {
   if (!NSEqualRanges(range, [super selectedRange])) ++_storyRevision;
@@ -63,6 +111,7 @@ using mozc::commands::Output;
 }
 - (NSInteger)length { return self.textStorage.length; }
 - (NSAttributedString*)attributedSubstringFromRange:(NSRange)range {
+  ++_ordinarySubstringReads;
   if (range.location > self.textStorage.length ||
       range.length > self.textStorage.length - range.location) return nil;
   return [self.textStorage attributedSubstringFromRange:range];
@@ -173,6 +222,7 @@ struct Observation {
   size_t selectionReplies = 0;
   size_t selectionReflected = 0;
   size_t selectionTailShapeStops = 0;
+  size_t endpointCalls = 0;
 };
 
 enum class SelectionReply { kStart, kReading, kRestore };
@@ -237,6 +287,7 @@ class IsolatedConnection final : public mozc::mac_candidate::Connection,
   }
 
   uint64_t Open() override {
+    ++seen_.endpointCalls;
     Input create;
     create.set_type(Input::CREATE_SESSION);
     create.mutable_capability()->set_text_deletion(mozc::commands::Capability::DELETE_PRECEDING_TEXT);
@@ -257,6 +308,7 @@ class IsolatedConnection final : public mozc::mac_candidate::Connection,
   }
 
   TQTrialDelivery Send(const Input& input, Output& output) override {
+    ++seen_.endpointCalls;
     if (!seen_.session || input.id() != seen_.session || input.type() != Input::SEND_KEY) {
       return TQTrialDeliveryNotSent;
     }
@@ -281,6 +333,7 @@ class IsolatedConnection final : public mozc::mac_candidate::Connection,
   }
 
   TQTrialDelivery Start(uint64_t id, std::string_view selection, Output& out) override {
+    ++seen_.endpointCalls;
     out.Clear();
     if (!selection_fixture_ || !id || id != seen_.session || selection.empty()) return TQTrialDeliveryNotSent;
     Input input;
@@ -703,8 +756,48 @@ constexpr char kReconversionCase[] = R"TQ_RECONV({
     ]
   })TQ_RECONV";
 
+// Facts read from the native, detached fixture host, not from the pending Swift edit.
+struct ObservedReconversionMark {
+  NSRange range;
+  NSRange caret;
+  uint64_t revision;
+  NSString* document;
+  NSAttributedString* markedText;
+};
+
+std::optional<ObservedReconversionMark> ReadReconversionMark(TQStoryEditor* editor) {
+  @try {
+    if (editor.titiqProtected || !editor.hasMarkedText) return std::nullopt;
+    const auto revision = editor.titiqRevision;
+    const auto range = editor.markedRange;
+    const auto caret = editor.selectedRange;
+    NSString* document = [editor.string copy];
+    if (!revision || !document || range.location == NSNotFound || range.length == 0 ||
+        range.location > document.length || range.length > document.length - range.location) {
+      return std::nullopt;
+    }
+    NSRange actual = NSMakeRange(NSNotFound, 0);
+    NSAttributedString* mark = [editor attributedSubstringForProposedRange:range actualRange:&actual];
+    if (!mark || !NSEqualRanges(actual, range) || mark.length != range.length ||
+        [mark.string compare:[document substringWithRange:range] options:NSLiteralSearch] != NSOrderedSame ||
+        editor.titiqProtected || !editor.hasMarkedText || ![revision isEqualToNumber:editor.titiqRevision] ||
+        !NSEqualRanges(range, editor.markedRange) || !NSEqualRanges(caret, editor.selectedRange)) {
+      return std::nullopt;
+    }
+    return ObservedReconversionMark{range, caret, revision.unsignedLongLongValue, document, [mark copy]};
+  } @catch (NSException* exception) {
+    return std::nullopt;
+  }
+}
+
+bool SameReconversionMark(const ObservedReconversionMark& a, const ObservedReconversionMark& b) {
+  return NSEqualRanges(a.range, b.range) &&
+      [a.document compare:b.document options:NSLiteralSearch] == NSOrderedSame &&
+      [a.markedText isEqualToAttributedString:b.markedText];
+}
+
 int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
-                        Observation& seen, NSString* destination) {
+                        Observation& seen, NSString* destination, bool staleEscape) {
   constexpr size_t kOldChecks = 14;
   const auto session = seen.session;
   NSUInteger seedInserts = 0;
@@ -727,7 +820,9 @@ int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
           withIntermediateDirectories:NO attributes:nil error:nullptr];
     }
     Log(@{@"phase":@"reconversion_end", @"status":unsafe ? @"SAFETY_STOP" :
-          code == 0 ? @"OFFSCREEN_RECONVERSION_ONLY" : code == 1 ? @"FAIL_OFFSCREEN" : @"HOLD_OFFSCREEN",
+          code == 0 ? (staleEscape ? @"OFFSCREEN_CHANGED_REVISION_REJECTS_ESCAPE" :
+                                     @"OFFSCREEN_RECONVERSION_ONLY") :
+          code == 1 ? @"FAIL_OFFSCREEN" : @"HOLD_OFFSCREEN",
           @"reason":unsafe ? @"nonactivation_unverified" : reason,
           @"checks":@(g_result->checks), @"keys":@(g_result->keys), @"native_ime_verified":@NO});
     return unsafe ? 4 : code;
@@ -736,7 +831,13 @@ int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
   // This old fixture uses two queued Kana strokes, not a wall-clock wait.
   // The one unmarked Left stroke belongs to AppKit if Swift delegates it;
   // it sets up the original selection, not segment-arrow navigation.
-  auto key = [&](unsigned short code, NSString* chars) {
+  // A value is set only after the real Swift SDK entry returned. The separate
+  // verdict checks the counters around that call, not later fixture reads.
+  std::optional<bool> staleEscapeNoEffects;
+  bool staleEscapeObservedMetadata = false;
+  bool staleEscapeHandled = false;
+  NSNumber* editedRevision = nil;
+  auto key = [&](unsigned short code, NSString* chars, bool checkStaleEscape = false) {
     NSEvent* event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
         modifierFlags:0 timestamp:(++g_result->keys)*0.01 windowNumber:0 context:nil
         characters:chars charactersIgnoringModifiers:chars isARepeat:NO keyCode:code];
@@ -749,7 +850,74 @@ int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
     const auto oldRevision = g_editor.titiqRevision;
     unchangedTailShapeStop = false;
     seen.last.Clear();
-    const BOOL handled = [entry handleEvent:event client:g_editor];
+    const bool lastPrefixKey = staleEscape && g_result->keys == 6 && code == kVK_ANSI_A;
+    const auto oldCalls = checkStaleEscape ? seen.endpointCalls : 0;
+    const auto oldExact = checkStaleEscape ? g_editor.exactSubstringReads : 0;
+    const auto oldOrdinary = checkStaleEscape ? g_editor.ordinarySubstringReads : 0;
+    const auto oldRevisionReads = checkStaleEscape ? g_editor.revisionReads : 0;
+    const auto oldMark = lastPrefixKey ? g_editor.markedRange : NSMakeRange(NSNotFound, 0);
+    const auto oldLength = lastPrefixKey ? g_editor.length : 0;
+    TQStoryPrefixReadback readback;
+    BOOL handled;
+    if (lastPrefixKey) {
+      readback.originalWrites = oldMarks;
+      [g_editor tracePrefixReadback:&readback];
+      @try {
+        handled = [entry handleEvent:event client:g_editor];
+      } @finally {
+        [g_editor tracePrefixReadback:nullptr];
+      }
+    } else {
+      handled = [entry handleEvent:event client:g_editor];
+    }
+    if (checkStaleEscape) {
+      const auto calls = seen.endpointCalls - oldCalls;
+      const auto exact = g_editor.exactSubstringReads - oldExact;
+      const auto ordinary = g_editor.ordinarySubstringReads - oldOrdinary;
+      const auto revisionReads = g_editor.revisionReads - oldRevisionReads;
+      staleEscapeObservedMetadata = revisionReads >= 2;
+      staleEscapeHandled = handled;
+      const auto marks = g_editor.initialWindowMarkWrites - oldMarks;
+      const auto inserts = g_editor.initialWindowCommits - oldInserts;
+      const bool sameSession = seen.session == session && seen.opens == 1;
+      staleEscapeNoEffects = sameSession && !calls && !exact && !ordinary &&
+          seen.edits == old && seen.replies == oldReply && !marks && !inserts;
+      Log(@{@"phase":@"changed_revision_escape_entry", @"handled":@(handled), @"same_session":@(sameSession),
+            @"endpoint_calls":@(calls), @"exact_body_reads":@(exact), @"ordinary_body_reads":@(ordinary),
+            @"revision_reads":@(revisionReads),
+            @"sent":@(seen.edits-old), @"reply":@(seen.replies-oldReply),
+            @"mark_writes":@(marks), @"insert_writes":@(inserts)});
+    } else if (lastPrefixKey) {
+      // Forwarded native readback after the actual mark writer returned.
+      // Require a further bridge metadata read; taking our own revision
+      // snapshot below must not fill in a missing post-write observation.
+      const bool rechecked = readback.afterWrite == 1 &&
+          g_editor.revisionReads - readback.revisionReadsAtReturn >= 2;
+      NSString* expected = nil;
+      if (handled && seen.session == session && seen.opens == 1 && seen.edits == old+1 && seen.replies == oldReply+1 &&
+          seen.last.output().has_preedit()) {
+        std::string reading;
+        for (const auto& segment : seen.last.output().preedit().segment()) reading += segment.value();
+        expected = String(reading);
+      }
+      const auto revision = g_editor.titiqRevision;
+      const auto mark = g_editor.markedRange;
+      const bool observed = rechecked && readback.beforeWrite >= 2 && expected.length > 0 && readback.text &&
+          [readback.text.string compare:expected options:NSLiteralSearch] == NSOrderedSame &&
+          readback.revision == revision.unsignedLongLongValue && ![oldRevision isEqualToNumber:revision] &&
+          !g_editor.titiqProtected && g_editor.hasMarkedText && oldMark.location != NSNotFound &&
+          oldLength >= 0 && oldMark.length <= static_cast<NSUInteger>(oldLength) &&
+          g_editor.length >= 0 && static_cast<NSUInteger>(g_editor.length) ==
+              static_cast<NSUInteger>(oldLength) - oldMark.length + expected.length &&
+          NSEqualRanges(mark, NSMakeRange(oldMark.location, expected.length)) &&
+          NSEqualRanges(mark, readback.requested) && NSEqualRanges(mark, readback.actual) &&
+          NSEqualRanges(g_editor.selectedRange, NSMakeRange(NSMaxRange(mark), 0)) &&
+          g_editor.initialWindowMarkWrites == oldMarks+1 && g_editor.initialWindowCommits == oldInserts;
+      if (observed) editedRevision = revision;
+      Log(@{@"phase":@"changed_revision_prefix_readback", @"before_write_exact":@(readback.beforeWrite),
+            @"after_write_exact":@(readback.afterWrite), @"metadata_rechecked":@(rechecked),
+            @"matched_real_reply_and_mark":@(observed)});
+    }
     if (!safe()) return false;
     const bool delegated = code == kVK_LeftArrow && !handled;
     if (delegated) [g_editor keyDown:event];
@@ -771,6 +939,7 @@ int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
           @"raw_list":@(seen.replies == oldReply+1 && seen.last.output().has_candidate_window()),
           @"rendered_list":@(ViewShown(look::kCandidateView))});
     if (!safe() || !session || seen.session != session || seen.opens != 1) return false;
+    if (checkStaleEscape) return true;  // Scored separately from the old successful restoration.
     unchangedTailShapeStop = handled && seen.selectionTailShapeStops == oldShapeStops+1 &&
         seen.edits == old+1 && seen.replies == oldReply &&
         g_editor.initialWindowMarkWrites == oldMarks && g_editor.initialWindowCommits == oldInserts &&
@@ -781,6 +950,64 @@ int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
     // checkpoint without forcing a mark or a response through this driver.
     if (code == kVK_JIS_Kana) return true;
     return handled && seen.edits == old+1 && seen.replies == oldReply+1;
+  };
+
+  // Use the old fixture through its non-original edited mark, then make one
+  // real AppKit caret round trip. Do not restore a mark that the host erased.
+  const auto checkChangedRevisionEscape = [&] {
+    if (!safe() || g_result->keys != 6 || g_result->checks != 9 || !g_result->success ||
+        seen.selectionReflected != 1 || seen.session != session || seen.opens != 1) {
+      return finish(2, @"changed_revision_prefix_unverified");
+    }
+    const auto before = ReadReconversionMark(g_editor);
+    if (!before || !editedRevision || before->revision != editedRevision.unsignedLongLongValue ||
+        before->range.length < 2 ||
+        !NSEqualRanges(before->caret, NSMakeRange(NSMaxRange(before->range), 0))) {
+      return finish(2, @"changed_revision_initial_mark_unverified");
+    }
+    const auto calls = seen.endpointCalls;
+    const auto writes = g_editor.initialWindowMarkWrites;
+    const auto inserts = g_editor.initialWindowCommits;
+    const auto moveAndObserve = [&](NSRange target) -> std::optional<ObservedReconversionMark> {
+      @try {
+        if (!safe() || g_editor.titiqProtected) return std::nullopt;
+        g_editor.selectedRange = target;
+        if (!safe()) return std::nullopt;
+        const auto observed = ReadReconversionMark(g_editor);
+        if (!safe() || !observed || !NSEqualRanges(observed->caret, target) ||
+            !SameReconversionMark(*before, *observed) || seen.session != session || seen.opens != 1 ||
+            seen.endpointCalls != calls || g_editor.initialWindowMarkWrites != writes ||
+            g_editor.initialWindowCommits != inserts) return std::nullopt;
+        return observed;
+      } @catch (NSException* exception) {
+        return std::nullopt;
+      }
+    };
+    const auto away = moveAndObserve(NSMakeRange(before->range.location + 1, 0));
+    if (!away || away->revision <= before->revision) return finish(2, @"changed_revision_caret_away_unverified");
+    const auto back = moveAndObserve(before->caret);
+    if (!back || back->revision <= away->revision) return finish(2, @"changed_revision_caret_return_unverified");
+    Log(@{@"phase":@"changed_revision_precondition", @"same_document_and_mark":@YES,
+          @"caret_round_trip":@YES, @"revision_before":@(before->revision),
+          @"revision_away":@(away->revision), @"revision_return":@(back->revision)});
+
+    const bool delivered = key(kVK_Escape, @"\x1b", true);
+    if (!staleEscapeNoEffects.has_value()) return finish(2, @"changed_revision_escape_not_delivered");
+    if (!delivered || !*staleEscapeNoEffects || !g_editor.hasMarkedText || g_editor.titiqProtected ||
+        !NSEqualRanges(g_editor.markedRange, back->range) || !NSEqualRanges(g_editor.selectedRange, back->caret) ||
+        ![g_editor.titiqRevision isEqualToNumber:@(back->revision)] ||
+        [g_editor.string compare:back->document options:NSLiteralSearch] != NSOrderedSame) {
+      return finish(1, @"changed_revision_escape_had_effect");
+    }
+    // On this pinned controller, an already retired or busy edit cannot
+    // enter the selected-Escape metadata probe. A blind swallow is not proof.
+    if (!staleEscapeObservedMetadata) return finish(2, @"changed_revision_escape_metadata_unverified");
+    if (!staleEscapeHandled) return finish(1, @"changed_revision_escape_delegated");
+    const auto after = ReadReconversionMark(g_editor);
+    if (!after) return finish(2, @"changed_revision_after_unverified");
+    if (!SameReconversionMark(*back, *after) || !NSEqualRanges(back->caret, after->caret) ||
+        back->revision != after->revision) return finish(1, @"changed_revision_document_changed");
+    return finish(0, @"stale_escape_blocked_before_body");
   };
 
   if (!safe() || !session || seen.opens != 1 || g_editor.length || g_editor.hasMarkedText) {
@@ -815,8 +1042,10 @@ int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
              !g_editor.initialWindowMarkWrites && g_editor.initialWindowCommits == seedInserts &&
              key(kVK_JIS_Kana, @" ");
       } else if ([name isEqualToString:@"Backspace"] && step.count == 1) ok = key(kVK_Delete, @"\x7f");
-      else if ([name isEqualToString:@"Escape"] && step.count == 1) ok = key(kVK_Escape, @"\x1b");
-      else return finish(2, @"unexpected_old_key");
+      else if ([name isEqualToString:@"Escape"] && step.count == 1) {
+        if (staleEscape) return checkChangedRevisionEscape();
+        ok = key(kVK_Escape, @"\x1b");
+      } else return finish(2, @"unexpected_old_key");
       if (!ok) {
         if (unchangedTailShapeStop) return finish(2, @"selection_tail_shape_unverified");
         return finish([name isEqualToString:@"Left"] ? 2 : 1, @"old_key_not_delivered");
@@ -879,11 +1108,13 @@ int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
   }
   // Legacy Escape can restore the existing selection through insertText.
   // Host insertion count is diagnostic, not part of the old result.
+  if (staleEscape) return finish(2, @"changed_revision_case_not_reached");
   const bool matches = g_result->checks == kOldChecks && g_result->keys == 13;
   return finish(matches ? 0 : 1, matches ? @"old_full_case" : @"wrong_case_cardinality");
 }
 
-int Run(NSDictionary* scenario, NSString* captureDir, std::optional<bool> firstWindow = std::nullopt) {
+int Run(NSDictionary* scenario, NSString* captureDir, std::optional<bool> firstWindow = std::nullopt,
+        bool staleEscape = false) {
   const bool initialSetting = firstWindow.has_value();
   const bool reconversion = [scenario[@"name"] isEqualToString:@"reconversion_edit_live_off"];
   const auto cfg = initialSetting ? @{@"live_conversion":@NO, @"suggest":@NO} : scenario[@"config"];
@@ -976,7 +1207,7 @@ int Run(NSDictionary* scenario, NSString* captureDir, std::optional<bool> firstW
   [entry activateServer:g_editor];
   if (!seen.session) return 2;
   if (initialSetting) return InitialWindowSettingTrial(entry, *testSettings, seen, captureDir, *firstWindow);
-  if (reconversion) return RunReconversionEdit(scenario, entry, seen, captureDir);
+  if (reconversion) return RunReconversionEdit(scenario, entry, seen, captureDir, staleEscape);
 
   for (NSDictionary* step in scenario[@"steps"]) {
     if (step[@"type"] && step.count == 1) {
@@ -1026,7 +1257,8 @@ int main(int argc, char** argv) {
     const std::string_view name = argv[2];
     const bool firstWindowOn = name == "initial-window.live_off.on";
     const bool firstWindowOff = name == "initial-window.live_off.off";
-    const bool reconversion = name == "reconversion_edit_live_off";
+    const bool staleEscape = name == "reconversion_edit_live_off.stale_escape";
+    const bool reconversion = staleEscape || name == "reconversion_edit_live_off";
     if (!firstWindowOn && !firstWindowOff && !reconversion && name != "space_with_live_conversion_off") return 2;
     const char* profile = getenv("TITIQ_TRIAL_PROFILE");
     if (!profile || !std::filesystem::is_directory(profile) || !std::filesystem::is_empty(profile)) return 2;
@@ -1040,6 +1272,6 @@ int main(int argc, char** argv) {
     if (![scenario isKindOfClass:NSDictionary.class] ||
         ![scenario[@"name"] isEqualToString:(reconversion ? @"reconversion_edit_live_off" :
                                                             @"space_with_live_conversion_off")]) return 2;
-    return Run(scenario,out);
+    return Run(scenario, out, std::nullopt, staleEscape);
   }
 }
