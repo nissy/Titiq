@@ -527,10 +527,7 @@ class SignedFixedConnection final : public mac_candidate::Connection {
     commands::Output out;
     if (next_ != FixedStep::kOpen ||
         Once(FixedStep::kOpen, out) != TQTrialDeliveryReply ||
-        !out.has_consumed() || !out.consumed() || !out.status().has_activated() ||
-        !out.status().activated() || !out.status().has_mode() ||
-        out.status().mode() != commands::HIRAGANA || HasUnsupportedEffect(out) ||
-        out.has_result() || out.has_preedit()) {
+        !MatchesPreparedHiraganaOpenReply(out)) {
       Retire();
       return 0;
     }

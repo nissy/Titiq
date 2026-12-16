@@ -39,6 +39,13 @@ inline bool HasUnsupportedEffect(const commands::Output& out) {
          (out.status().has_mode() && out.status().mode() != commands::HIRAGANA);
 }
 
+inline bool MatchesPreparedHiraganaOpenReply(const commands::Output& out) {
+  return out.has_consumed() && out.consumed() &&
+         out.status().has_activated() && out.status().activated() &&
+         out.status().has_mode() && out.status().mode() == commands::HIRAGANA &&
+         !HasUnsupportedEffect(out) && !out.has_result() && !out.has_preedit();
+}
+
 inline bool MatchesPlainReply(const commands::KeyEvent& key, const commands::Output& out) {
   if (!out.has_consumed() || HasUnsupportedEffect(out)) return false;
   if (!out.consumed()) return !out.has_result() && !out.has_preedit();

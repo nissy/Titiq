@@ -1095,10 +1095,8 @@ std::unique_ptr<Client::PreparedEdit> Client::OpenPreparedEditImpl(
   input.set_id(created.id());
   commands::Output opened;
   const auto on = ExchangePrepared(input, opened);
-  if (on != EditDelivery::kReply || !opened.has_consumed() || !opened.consumed() ||
-      !opened.status().has_activated() || !opened.status().activated() ||
-      !opened.status().has_mode() || opened.status().mode() != commands::HIRAGANA ||
-      HasUnsupportedEffect(opened) || opened.has_result() || opened.has_preedit()) {
+  if (on != EditDelivery::kReply ||
+      !MatchesPreparedHiraganaOpenReply(opened)) {
     // CREATE already got through. No prepared handle is exposed if the
     // opening sequence failed, even when the ON command itself was not sent.
     delivery = AbandonPreparedEdit(EditDelivery::kUnknown);
