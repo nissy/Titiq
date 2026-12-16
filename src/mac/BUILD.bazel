@@ -147,9 +147,18 @@ mozc_objc_library(
     deps = ["//protocol:commands_cc_proto"],
 )
 
+config_setting(
+    name = "swift_input_enabled",
+    define_values = {"TITIQ_SWIFT_INPUT": "1"},
+)
+
 mozc_objc_library(
     name = "mozc_macos_main_lib",
     srcs = ["main.mm"],
+    copts = select({
+        ":swift_input_enabled": ["-DTITIQ_SWIFT_INPUT=1"],
+        "//conditions:default": [],
+    }),
     sdk_frameworks = [
         "Carbon",
         "Cocoa",
@@ -157,8 +166,10 @@ mozc_objc_library(
         "InputMethodKit",
     ],
     tags = ["manual"],
-    deps = [
-        ":mozc_imk_input_controller",
+    deps = select({
+        ":swift_input_enabled": ["//mac/swift_input:controller"],
+        "//conditions:default": [":mozc_imk_input_controller"],
+    }) + [
         ":renderer_receiver",
         "//base:const",
         "//base:init_mozc",
@@ -172,6 +183,7 @@ mozc_objc_library(
 
 mozc_cc_library(
     name = "zenz_context_acquisition",
+    visibility = ["//mac/swift_input:__pkg__"],
     srcs = ["zenz_context_acquisition.cc"],
     hdrs = ["zenz_context_acquisition.h"],
     deps = ["//base:util"],
@@ -193,7 +205,10 @@ swift_library(
     generates_header = True,
     module_name = "WordRegisterInitial",
     target_compatible_with = ["@platforms//os:macos"],
-    visibility = ["//gui/mac_tools:__pkg__"],
+    visibility = [
+        "//gui/mac_tools:__pkg__",
+        "//mac/swift_input:__pkg__",
+    ],
 )
 
 swift_test(
@@ -201,6 +216,15 @@ swift_test(
     srcs = ["WordRegisterInitialTest.swift"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [":word_register_initial"],
+)
+
+# The Swift controller uses the same localized input menu and action selectors.
+exports_files(
+    [
+        "English.lproj/Config.xib",
+        "Japanese.lproj/Config.xib",
+    ],
+    visibility = ["//mac/swift_input:__pkg__"],
 )
 
 mozc_objc_library(
@@ -267,6 +291,7 @@ mozc_objc_test(
 
 mozc_objc_library(
     name = "renderer_receiver",
+    visibility = ["//mac/swift_input:__pkg__"],
     srcs = ["renderer_receiver.mm"],
     hdrs = ["renderer_receiver.h"],
     sdk_frameworks = ["Foundation"],
@@ -303,7 +328,10 @@ mozc_objc_library(
         ":init_specialkeymap",
         ":init_specialcharmap",
     ],
-    visibility = ["//mac/settings:__pkg__"],
+    visibility = [
+        "//mac/settings:__pkg__",
+        "//mac/swift_input:__pkg__",
+    ],
     deps = [
         "//protocol:commands_cc_proto",
         "@com_google_absl//absl/base",

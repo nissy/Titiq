@@ -1,0 +1,420 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+import Testing
+@testable import TitiqInput
+
+private extension CoreRig {
+    func reactivate() throws {
+        owner = Owner(controller: owner.controller, field: owner.field,
+                      activation: ActivationID(owner.activation.rawValue + 1))
+        try notify(.activate(owner))
+    }
+}
+
+// Verify which requests leave Core. Only the real Session can tell us
+// whether learning changed. The fake host reports acceptance separately.
+@MainActor
+struct RecoveryTests {
+    private func committed(_ text: String = "日本", live: Bool = false) throws -> CoreRig {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply(text))
+        try rig.key(.return, scriptedReply(commit: text, undoID: 42))
+        try #require(rig.document.mark == nil)
+        try #require(rig.document.text == "前" + text + "後")
+        try #require(rig.document.selection == 3..<3)
+        rig.clearLog()
+        return rig
+    }
+
+    private func preview(_ reading: String = "にほん", count: Int32 = 2) -> Reply {
+        scriptedReply(reading, deletion: .init(offset: -count, length: count))
+    }
+
+    @Test(arguments: [false, true], ["日本", "😀"])
+    func emptySelectionPreviewsBeforeUndoingExactlyOneCommit(live: Bool, word: String) throws {
+        let rig = try committed(word, live: live)
+        let undo = preview(count: Int32(word.unicodeScalars.count))
+        try rig.notify(.reedit(rig.owner), reply: undo, then: undo)
+        let steps = rig.log.filter { ![.observe, .check, .show, .hide].contains($0) }
+        #expect(steps == [.readSelection, .prepareUndo(42), .permit, .mark, .undo(42)])
+        let range = try #require(DocumentRange(location: 1, length: 2))
+        #expect(rig.writes.first?.target == .selection(range))
+        #expect(rig.document.text == "前にほん後")
+        #expect(rig.document.mark == 1..<4)
+        #expect(rig.document.selection == 4..<4)
+        try rig.key(.character, scriptedReply("にほんい"))
+        #expect(rig.document.text == "前にほんい後")
+        #expect(rig.log.filter { $0 == .undo(42) }.count == 1)
+    }
+
+    @Test func explicitSelectionNeverUndoesThePreviousCommit() throws {
+        let rig = try committed()
+        rig.document.selection = 1..<3
+        try rig.notify(.reedit(rig.owner), reply: scriptedReply("日本"))
+        #expect(rig.requests.count == 1)
+        #expect(rig.log.contains(.reconvert))
+        #expect(rig.document.mark == 1..<3)
+        #expect(rig.document.text == "前日本後")
+    }
+
+    enum Interrupted { case unreadable, moved, protected, replaced }
+
+    @Test(arguments: [Interrupted.unreadable, .moved, .protected, .replaced])
+    func changedWhilePreparingUndoCannotUndoLearning(_ interruption: Interrupted) throws {
+        let rig = try committed()
+        rig.duringSend = { driver in
+            switch interruption {
+            case .unreadable: driver.document.readable = false
+            case .moved: driver.document.selection = 0..<0
+            case .protected: driver.document.secure = true
+            case .replaced: try driver.document.replace("東京", at: 1..<3)
+            }
+        }
+        try rig.notify(.reedit(rig.owner), reply: preview())
+        #expect(rig.log.contains(.prepareUndo(42)))
+        #expect(!rig.log.contains(.undo(42)))
+        #expect(rig.writes.isEmpty)
+        #expect(rig.document.mark == nil)
+        #expect(rig.document.text == (interruption == .replaced ? "前東京後" : "前日本後"))
+    }
+
+    @Test func unreadableOrUnconfirmedPreviewNeverRequestsUndo() throws {
+        let rig = try committed()
+        rig.document.readable = false
+        try rig.notify(.reedit(rig.owner))
+        #expect(rig.requests.isEmpty)
+        rig.document.readable = true
+        rig.nextWriteUnconfirmed = true
+        try rig.notify(.reedit(rig.owner), reply: preview())
+        #expect(rig.log.contains(.prepareUndo(42)))
+        #expect(rig.log.contains(.mark))
+        #expect(!rig.log.contains(.undo(42)))
+    }
+
+    @Test func wrongDeletionSpanCannotAuthorizeUndo() throws {
+        let rig = try committed("😀")
+        // Two UTF-16 code units, one scalar in the protocol.
+        try rig.notify(.reedit(rig.owner), reply: preview(count: 2))
+        #expect(rig.requests.count == 1)
+        #expect(rig.log.contains(.prepareUndo(42)))
+        #expect(rig.writes.isEmpty)
+        #expect(rig.document.text == "前😀後")
+    }
+
+    private func waiting(live: Bool) throws -> CoreRig {
+        let rig = try CoreRig(live: live)
+        let callback = Reply.Callback(commandType: 29, generation: 7,
+                                      reading: "にほん", delayMilliseconds: 10)
+        if !live { try rig.key(.character, scriptedReply("にほん")) }
+        try rig.key(live ? .character : .space, scriptedReply("にほん", callback: callback))
+        try #require(rig.reservation != nil)
+        rig.clearLog()
+        return rig
+    }
+
+    @Test(arguments: [false, true])
+    func missingMarkOnReactivationCannotResumeTheOldEdit(live: Bool) throws {
+        let rig = try waiting(live: live)
+        let pending = try #require(rig.reservation)
+        try rig.notify(.deactivate(rig.owner))
+        rig.document.mark = nil  // The app has already finished it.
+        try rig.reactivate()
+        rig.now = pending.2
+        try rig.notify(.correctionDue(pending.0, pending.1))
+        try rig.notify(.submit(rig.owner))
+        #expect(rig.log.filter { $0 == .reset }.count == 1)
+        #expect(!rig.log.contains(.reserve))
+        #expect(!rig.log.contains(.submit))
+        #expect(!rig.log.contains(.correct))
+        #expect(rig.writes.isEmpty)
+        try rig.key(.character, scriptedReply("い"))
+        #expect(rig.document.text == "前にほんい後")
+        #expect(rig.document.mark == 4..<5)
+    }
+
+    @Test(arguments: [false, true])
+    func resumeOnlyTheUnsentCorrectionOnce(live: Bool) throws {
+        let rig = try waiting(live: live)
+        let old = try #require(rig.reservation)
+        try rig.notify(.deactivate(rig.owner))
+        try rig.reactivate()
+        let resumed = try #require(rig.reservation)
+        #expect(resumed.0.owner == rig.owner)
+        #expect(rig.log.filter { $0 == .reserve }.count == 1)
+        rig.now = resumed.2
+        try rig.notify(.correctionDue(old.0, old.1))
+        try rig.notify(.correctionDue(resumed.0, resumed.1), reply: scriptedReply("日本"))
+        try rig.notify(.correctionDue(resumed.0, resumed.1))
+        #expect(rig.log.filter { $0 == .correct }.count == 1)
+        #expect(!rig.log.contains(.commit))
+        #expect(!rig.log.contains(.submit))
+        #expect(rig.document.text == "前日本後")
+        #expect(rig.document.mark == 1..<3)
+    }
+
+    @Test func interruptionDuringCorrectionDoesNotReplayASentRequest() throws {
+        let rig = try waiting(live: true)
+        let old = try #require(rig.reservation)
+        rig.duringSend = { driver in try driver.notify(.deactivate(driver.owner)) }
+        rig.now = old.2
+        try rig.notify(.correctionDue(old.0, old.1), reply: scriptedReply("日本"))
+        try rig.reactivate()
+        #expect(rig.log.filter { $0 == .correct }.count == 1)
+        #expect(!rig.log.contains(.reserve))
+        #expect(rig.writes.isEmpty)
+        #expect(rig.document.markedText == "にほん")
+    }
+
+    @Test(arguments: [false, true])
+    func failedRestoreRetriesOnlyTheNewCharacterOnce(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("日本"))
+        rig.clearLog()
+        let failed = scriptedReply(consumed: nil, sent: false, error: .restoreFailed)
+        let answer = try rig.key(.character, failed, then: scriptedReply("い"), character: "i")
+        #expect(answer == .consumed)
+        let sequence = rig.log.filter { ![.observe, .check, .show, .hide].contains($0) }
+        #expect(sequence == [.key, .permit, .commit, .key, .permit, .mark, .finish(.consumed)])
+        try #require(rig.requests.count == 2)
+        #expect(rig.requests[0].id != rig.requests[1].id)
+        #expect(rig.document.text == "前日本い後")
+        #expect(rig.document.mark == 3..<4)
+        try rig.key(.character, scriptedReply("いい"), character: "i")
+        #expect(rig.document.text == "前日本いい後")
+        #expect(rig.document.mark == 3..<5)
+    }
+
+    @Test(arguments: [false, true])
+    func halfASCIIWithoutAMarkRequestsDirectOnlyOnce(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.notify(.mode(rig.owner, .halfASCII))
+        try rig.notify(.mode(rig.owner, .halfASCII))
+        #expect(rig.core.mode == .direct)
+        #expect(rig.requests.count == 1)
+        #expect(rig.log.contains(.mode(.direct)))
+        #expect(rig.writes.isEmpty)
+        rig.clearLog()
+        let answer = try rig.key(.character)
+        #expect(answer == .passThrough)
+        #expect(rig.requests.isEmpty)
+        #expect(rig.document.text == "前a後")
+    }
+}
+
+extension RecoveryTests {
+    @Test(arguments: [false, true])
+    func interruptedProtectedFieldCannotReplayThePreviousSpelling(live: Bool) throws {
+        let rig = try waiting(live: live)
+        try rig.notify(.deactivate(rig.owner))
+        let old = try #require(rig.document.mark)
+        try rig.document.replace("あした", at: old, cursor: 3..<3)
+        rig.document.secure = true
+        rig.clearLog()
+        let reads = rig.document.textReads
+        let selections = rig.document.selectionReads
+        try rig.reactivate()
+        #expect(rig.log.filter { $0 == .reset }.count == 1)
+        #expect(!rig.log.contains(.reserve))
+        // Inspect the return value before the host handles its native key.
+        var next = rig.step(.key(rig.owner, .character))
+        if case .perform(.observe(let token)) = next {
+            next = rig.step(.observed(token, rig.document.observation))
+        }
+        guard case .finish(.passThrough) = next else {
+            Issue.record("A protected reactivation attempted to reuse an old mark")
+            return
+        }
+        #expect(rig.document.text == "前あした後")
+        #expect(rig.document.textReads == reads)
+        #expect(rig.document.selectionReads == selections)
+        #expect(rig.writes.isEmpty)
+    }
+
+    @Test func missingOriginDoesNotDelegateAConsumedSplitKey() throws {
+        let rig = try CoreRig()
+        rig.document.secure = true
+        try rig.key(.character, scriptedReply("日本"))
+        rig.clearLog()
+        let answer = try rig.key(.character, scriptedReply("い", commit: "日本"))
+        #expect(answer == .consumed)
+        #expect(!rig.log.contains(.delegate))
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
+        #expect(rig.document.text == "前日本後")
+        #expect(rig.document.mark == nil)
+    }
+
+    @Test func nestedCharacterCanContinueTheAlreadyVisibleMark() throws {
+        let rig = try CoreRig()
+        rig.afterWrite = { driver in
+            let inner = try driver.key(.character, scriptedReply("あい"))
+            #expect(inner == .consumed)
+        }
+        let outer = try rig.key(.character, scriptedReply("あ"))
+        #expect(outer == .consumed)
+        try #require(rig.writes.count == 2)
+        #expect(rig.writes[0].target == .noMark)
+        let original = try #require(DocumentRange(location: 1, length: 1))
+        #expect(rig.writes[1].target == .mark(original))
+        try rig.key(.return, scriptedReply(commit: "あい"))
+        #expect(rig.document.text == "前あい後")
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
+    }
+}
+
+extension RecoveryTests {
+    // Integrated FirstKeyWaitsForTheNewClientsCapabilities.
+    @Test func interruptedPreparationCannotLeakAPreviousField() throws {
+        let rig = try CoreRig(probe: true)
+        try rig.key(.character, scriptedReply("前の欄"))
+        let next = Owner(controller: rig.owner.controller, field: FieldID(2), activation: ActivationID(2))
+        let repeated = Owner(controller: next.controller, field: next.field, activation: ActivationID(3))
+        guard case .perform(.prepare(let token)) = rig.step(.activate(next)),
+              case .finish(.passThrough) = rig.step(.key(next, .character)),
+              case .idle = rig.step(.activate(repeated)),
+              case .perform(.send(let request)) = rig.step(.prepared(token, succeeded: true, capabilities: [])),
+              case .resetContext = request.kind, rig.core.beginRequest(request),
+              case .idle = rig.step(.replied(token, request.id, scriptedReply(consumed: false)))
+        else { throw CoreRig.Failure.unexpectedCommand }
+        rig.document = FakeDocument("別の欄", selection: 1..<2)
+        rig.owner = next
+        rig.clearLog()
+        try rig.key(.character, scriptedReply("い"))
+        #expect(rig.document.text == "別い欄")
+        #expect(rig.requests.count == 1)
+        #expect(rig.requests.first?.precedingLength == nil)
+    }
+
+    // Integrated KeyContextKeepsTheReplyWhenProtectionChangesDuringSend.
+    @Test(arguments: [false, true], [false, true])
+    func protectionSwitchWhileSending(live: Bool, secure: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.document.secure = secure
+        rig.duringSend = { $0.document.secure.toggle() }
+        try rig.key(.character, scriptedReply(commit: "あ", undoID: 3))
+        #expect(rig.document.text == "前あ後")
+        #expect(rig.requests.count == 1)
+        #expect(rig.document.textReads == 0)
+        #expect(rig.core.committed == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func protectedClickAndEndedMark(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("きょう"))
+        try rig.notify(.click(rig.owner))
+        try rig.document.replace("あした", cursor: 3..<3)
+        rig.document.secure = true
+        rig.clearLog()
+        try rig.key(.return)
+        #expect(rig.document.text == "前あした後")
+        #expect(!rig.log.contains(.key))
+        #expect(rig.writes.isEmpty)
+        rig.document.mark = nil
+        rig.document.selection = 4..<5
+        try rig.key(.character, scriptedReply("あ"))
+        #expect(rig.document.text == "前あしたあ")
+        #expect(rig.document.textReads == 0)
+        #expect(rig.document.selectionReads == 0)
+    }
+
+    @Test func redrawDoesNotStartANewEditOrSendACommand() throws {
+        let rig = try CoreRig()
+        try rig.key(.character, scriptedReply("会議"))
+        let version = rig.core.phase.mark?.version
+        rig.clearLog()
+        try rig.notify(.cursor(rig.owner))
+        #expect(rig.writes.count == 1)
+        #expect(rig.document.text == "前会議後")
+        #expect(rig.core.phase.mark?.version == version)
+        try rig.notify(.click(rig.owner))
+        try rig.notify(.cursor(rig.owner))
+        #expect(rig.writes.count == 1)
+        #expect(rig.requests.isEmpty)
+    }
+
+    @Test func fieldSwitchDoesNotKeepTemporaryASCII() throws {
+        let rig = try CoreRig()
+        try rig.key(.shiftCharacter, scriptedReply("A", mode: .halfASCII, comeback: .hiragana))
+        rig.clearLog()
+        rig.owner = Owner(controller: rig.owner.controller, field: FieldID(2), activation: ActivationID(2))
+        try rig.notify(.activate(rig.owner))
+        #expect(rig.core.mode == .hiragana)
+        #expect(rig.log.filter { $0 == .displayMode }.count == 1)
+        #expect(rig.writes.isEmpty)
+    }
+
+    @Test func serverModeChangesArePresentedOnce() throws {
+        let rig = try CoreRig()
+        try rig.key(.shiftCharacter, scriptedReply("A", mode: .halfASCII))
+        try rig.key(.character, scriptedReply("AB", mode: .halfASCII))
+        #expect(rig.log.filter { $0 == .displayMode }.count == 1)
+        try rig.key(.return, scriptedReply(commit: "AB"))
+        #expect(rig.log.filter { $0 == .displayMode }.count == 2)
+        #expect(rig.core.mode == .hiragana)
+    }
+
+    // DoubleTapKanaUndo, DoubleTapKanaUndoTimeOver and TripleTapKanaUndo.
+    @Test(arguments: [UInt64(499_000_000), 500_000_000])
+    func declinedUndoCanStartTheNextPair(interval: UInt64) throws {
+        let rig = try CoreRig()
+        let start = rig.now
+        try rig.key(.kana)
+        rig.now = start + interval
+        try rig.key(.kana)
+        #expect(rig.log.filter { $0 == .readSelection }.count == (interval < 500_000_000 ? 1 : 0))
+        rig.now += 125_000_000
+        try rig.key(.kana)
+        #expect(rig.log.filter { $0 == .readSelection }.count == (interval < 500_000_000 ? 2 : 1))
+    }
+
+    // SplitCommitBlocksReentrantRequestsWhileMarkingItsRemainder.
+    @Test(arguments: [false, true])
+    func keyDuringTheSecondWriteGoesToTheApplication(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("この箸"))
+        rig.clearLog()
+        rig.afterWrite = { driver in
+            driver.afterWrite = { inner in
+                guard try inner.drive(.key(inner.owner, .character), reply: nil, then: nil) == .passThrough
+                else { throw CoreRig.Failure.noKeyAnswer }
+                try inner.document.replace("a", at: 4..<5)
+            }
+        }
+        try rig.key(.character, scriptedReply("箸", commit: "この"))
+        #expect(rig.document.text == "前この箸a")
+        #expect(rig.document.mark == nil)
+        #expect(rig.log.filter { $0 == .reset }.count == 1)
+        #expect(rig.log.filter { $0 == .key }.count == 1)
+    }
+}
+
+extension RecoveryTests {
+    // DoubleTapKanaStartsANewPairAfterRestoringText.
+    @Test(arguments: [false, true])
+    func restoringTheSelectionConsumesThePairOnlyOnce(live: Bool) throws {
+        let rig = try CoreRig(FakeDocument("前読み後", selection: 1..<3), live: live)
+        try rig.key(.kana)
+        try rig.key(.kana, scriptedReply("よみ"))
+        try rig.key(.kana)
+        #expect(rig.log.filter { $0 == .reconvert || $0 == .toggle } == [.reconvert])
+        try rig.key(.kana, scriptedReply("ヨミ"))
+        #expect(rig.log.filter { $0 == .toggle }.count == 1)
+        #expect(rig.document.text == "前ヨミ後")
+    }
+
+    @Test func toolResultAndClickAreBoundToTheCurrentEdit() throws {
+        let rig = try CoreRig()
+        try rig.key(.character, scriptedReply("よみ"))
+        let result = scriptedReply(commit: "読み", consumed: nil, undoID: 7)
+        try rig.notify(.toolResult(rig.owner, result))
+        #expect(rig.document.text == "前読み後")
+        #expect(rig.core.committed?.id == 7)
+        try rig.key(.character, scriptedReply("よみ"))
+        try rig.notify(.click(rig.owner))
+        try rig.document.replace("東京", cursor: 2..<2)
+        try rig.notify(.toolResult(rig.owner, result))
+        #expect(rig.document.text == "前読み東京後")
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
+    }
+}

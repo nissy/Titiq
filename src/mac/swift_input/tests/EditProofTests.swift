@@ -1,0 +1,583 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+import AppKit
+import Testing
+@testable import TitiqInput
+
+// Expose just the selectors IMK actually calls. This exercises the SDK
+// boundary without registering an IME or reading the user's document.
+@MainActor
+private final class ProofClient: NSObject {
+    @objc var bundleIdentifier = "test.field"
+    var document = "前日本後"
+    var selection = NSRange(location: 3, length: 0)
+    var mark = NSRange(location: NSNotFound, length: 0)
+    // IMK reports can lag behind the actual document used by an implicit edit.
+    var reportedDocument: String?
+    var reportedMark: NSRange?
+    var lastMark: NSAttributedString?
+    var lastCursor: NSRange?
+    var commits = 0
+    var limit = Int.max
+    var selectionReads = 0
+    var reads: [NSRange] = []
+    var writes = 0
+    var onRead: (() -> Void)?
+    var onSelection: (() -> Void)?
+    var onWrite: (() -> Void)?
+
+    @objc func supportsProperty(_ tag: UInt32) -> Bool { true }
+    @objc func markedRange() -> NSRange { reportedMark ?? mark }
+    @objc func length() -> UInt { UInt(document.utf16.count) }
+    @objc func selectedRange() -> NSRange {
+        selectionReads += 1
+        onSelection?()
+        return selection
+    }
+
+    @objc(attributedSubstringFromRange:)
+    func read(_ range: NSRange) -> NSAttributedString? {
+        reads.append(range)
+        onRead?()
+        let reported = reportedDocument ?? document
+        guard range.length <= limit, NSMaxRange(range) <= reported.utf16.count else { return nil }
+        return NSAttributedString(string: (reported as NSString).substring(with: range))
+    }
+
+    @objc(setMarkedText:selectionRange:replacementRange:)
+    func write(_ value: NSAttributedString, cursor: NSRange, replacement: NSRange) {
+        writes += 1
+        lastMark = value
+        lastCursor = cursor
+        let implicit = mark.location != NSNotFound && mark.length > 0 ? mark : selection
+        let target = replacement.location == NSNotFound ? implicit : replacement
+        document = (document as NSString).replacingCharacters(in: target, with: value.string)
+        mark = NSRange(location: target.location, length: value.length)
+        let offset = cursor.location == NSNotFound ? value.length : cursor.location
+        selection = NSRange(location: target.location + offset, length: cursor.length)
+        onWrite?()
+    }
+
+    @objc(insertText:replacementRange:)
+    func commit(_ text: String, replacement: NSRange) {
+        commits += 1
+        writes += 1
+        let implicit = mark.location != NSNotFound && mark.length > 0 ? mark : selection
+        let target = replacement.location == NSNotFound ? implicit : replacement
+        document = (document as NSString).replacingCharacters(in: target, with: text)
+        mark = NSRange(location: NSNotFound, length: 0)
+        selection = NSRange(location: target.location + text.utf16.count, length: 0)
+        onWrite?()
+    }
+}
+
+@MainActor
+struct EditProofTests {
+    // Use real host observations and SDK outcomes throughout. Never substitute
+    // a successful write when the adapter rejected it or could not confirm it.
+    private func dispatch(_ event: Event.Kind, to rig: CoreRig, client: ProofClient,
+                          answer: String? = nil, output: Reply? = nil) throws -> Disposition? {
+        var next = event
+        for _ in 0..<32 {
+            switch rig.step(next) {
+            case .idle: return nil
+            case .finish(let disposition): return disposition
+            case .perform(.prepare(let token)):
+                next = .prepared(token, succeeded: true, capabilities: HostAdapter.capabilities(client))
+            case .perform(.observe(let token)):
+                next = .observed(token, HostAdapter.observe(client) { rig.core.isCurrent(token) })
+            case .perform(.check(let token, .mark(let range, let text, let protection, let length, let caret))):
+                let ok = HostAdapter.verify(client, range: range, text: text, protection: protection,
+                                            knownLength: length, previousCaret: caret) {
+                    rig.core.isCurrent(token)
+                }
+                next = .checked(token, ok)
+            case .perform(.send(let request)):
+                guard rig.core.beginRequest(request) else { throw CoreRig.Failure.invalidRequest }
+                let reply: Reply
+                if case .resetContext = request.kind {
+                    rig.log.append(.reset)
+                    reply = scriptedReply()
+                } else if case .key = request.kind, let response = output ?? answer.map({ scriptedReply($0) }) {
+                    rig.log.append(.key)
+                    reply = response
+                    let hook = rig.duringSend
+                    rig.duringSend = nil
+                    try hook?(rig)
+                } else { throw CoreRig.Failure.unexpectedCommand }
+                next = .replied(request.token, request.id, reply)
+            case .perform(.write(let plan)):
+                let result = HostAdapter.apply(plan, to: client, current: { rig.core.isCurrent(plan.token) }) {
+                    rig.core.issuePermit(plan)
+                }
+                next = .wrote(plan.token, plan.ordinal, result)
+            case .perform(.present(let token, _)):
+                next = .presented(token, succeeded: true)
+            case .perform(.check), .perform(.readSelection), .perform(.schedule), .perform(.external):
+                throw CoreRig.Failure.unexpectedCommand
+            }
+        }
+        throw CoreRig.Failure.unterminated
+    }
+
+    private func conversion(_ clauses: [(String, Int32)], cursor: UInt32, live: Bool) -> Reply {
+        let segments = clauses.map { value, annotation in
+            Reply.Segment(annotation: annotation, value: value,
+                          scalarCount: UInt32(value.unicodeScalars.count),
+                          key: nil, pendingRoman: nil, correctedReading: nil, readingCorrectionType: nil)
+        }
+        return Reply(sent: true, sessionID: 1, error: .success, consumed: true,
+                     privateInput: nil, mode: .hiragana, status: nil, result: nil,
+                     preedit: .init(cursor: cursor, highlightedPosition: nil, toggleable: nil, segments: segments),
+                     deletion: nil, candidates: nil, callback: nil,
+                     live: .init(conversion: live, pending: nil, reading: nil,
+                                 correctionPending: nil, precedingTextRequestLength: nil),
+                     replayKeyAfterCommit: nil)
+    }
+
+    private func verifyUnderline(_ mark: NSAttributedString, at utf16: Int, focused: Bool) {
+        let attributes = mark.attributes(at: utf16, effectiveRange: nil)
+        let expected = focused ? NSUnderlineStyle.thick : NSUnderlineStyle.single
+        #expect((attributes[.underlineStyle] as? NSNumber)?.intValue == expected.rawValue)
+        let color = focused ? NSColor.textColor : NSColor.tertiaryLabelColor
+        #expect((attributes[.underlineColor] as? NSColor) == color)
+    }
+
+    // 1c4a350f6 ExplicitConversionPreservesFocusedClauseCursor,
+    // LiveConversionUsesUnfocusedTextAndUnspecifiedSelection and
+    // ExplicitCompositionRestoresSpecifiedSelectionAfterLiveConversion.
+    @Test(arguments: [false, true])
+    func focusedClauseUsesTheCurrentReplyRatherThanThePreference(_ live: Bool) throws {
+        try #require(HostAdapter.protection == .normal)
+        let rig = try CoreRig(live: live)
+        let client = ProofClient()
+        for preview in [true, false] {
+            let reply = conversion([("どういう", 2), ("こと", 1)], cursor: 4, live: preview)
+            _ = try dispatch(.key(rig.owner, .character), to: rig, client: client, output: reply)
+            let mark = try #require(client.lastMark)
+            try #require(mark.string == "どういうこと")
+            #expect(client.lastCursor == NSRange(location: preview ? NSNotFound : 4, length: 0))
+            for offset in 0..<mark.length { verifyUnderline(mark, at: offset, focused: !preview && offset < 4) }
+        }
+        #expect(client.writes == 2)
+    }
+
+    // 1c4a350f6 CompositionConvertsCodePointCursorToUtf16 and UpdateComposedString.
+    @Test func focusRangeCountsUTF16UnitsAndNoneUsesAThinLine() throws {
+        try #require(HostAdapter.protection == .normal)
+        let rig = try CoreRig()
+        let client = ProofClient()
+        let reply = conversion([("😀", 1), ("bc", 2), ("def", 0)], cursor: 1, live: false)
+        _ = try dispatch(.key(rig.owner, .character), to: rig, client: client, output: reply)
+        let mark = try #require(client.lastMark)
+        try #require(mark.string == "😀bcdef")
+        #expect(client.lastCursor == NSRange(location: 2, length: 0))
+        for offset in 0..<mark.length { verifyUnderline(mark, at: offset, focused: (2..<4).contains(offset)) }
+    }
+
+    // 1c4a350f6 LiveConversionUsesDisplayedValueWithoutClauseFocus.
+    @Test func liveSelectionDoesNotRequireReadingAndDisplayLengthsToAgree() throws {
+        try #require(HostAdapter.protection == .normal)
+        let rig = try CoreRig(live: true)
+        let client = ProofClient()
+        let reply = conversion([("愛", 2)], cursor: 2, live: true)
+        _ = try dispatch(.key(rig.owner, .character), to: rig, client: client, output: reply)
+        let mark = try #require(client.lastMark)
+        try #require(mark.string == "愛")
+        #expect(client.lastCursor == NSRange(location: NSNotFound, length: 0))
+        verifyUnderline(mark, at: 0, focused: false)
+    }
+
+    // mozc_imk_input_controller.mm verifyContinuingComposition/applyEdit:
+    // uninterrupted typing uses the host's implicit mark, not a substring.
+    @Test(arguments: [false, true], [false, true])
+    func delayedHostReportsDuringOrdinaryTyping(live: Bool, laggingRange: Bool) throws {
+        try #require(HostAdapter.protection == .normal)
+        let rig = try CoreRig(live: live)
+        let client = ProofClient()
+        client.reportedDocument = "前日本過去の文後"
+        if laggingRange { client.reportedMark = NSRange(location: 3, length: 1) }
+        for text in ["き", "きょ", "きょう"] {
+            let result = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: text)
+            #expect(result == .consumed)
+            #expect(client.document == "前日本\(text)後")
+            #expect(client.mark == NSRange(location: 3, length: text.utf16.count))
+        }
+        #expect(client.reads.isEmpty)
+        #expect(client.writes == 3)
+        #expect(client.commits == 0)
+        #expect(rig.log == [.key, .key, .key])
+    }
+
+    @Test(arguments: [false, true])
+    func idleWithAnExistingHostMarkDoesNotEatKeystrokes(live: Bool) throws {
+        try #require(HostAdapter.protection == .normal)
+        let rig = try CoreRig(live: live)
+        let client = ProofClient()
+        client.mark = NSRange(location: 1, length: 2)
+        for text in ["あ", "あい"] {
+            let result = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: text)
+            #expect(result == .consumed)
+            #expect(client.document == "前\(text)後")
+        }
+        #expect(client.writes == 2)
+        #expect(client.commits == 0)
+        #expect(rig.log == [.key, .key])
+    }
+
+    // A suspended edit has an interrupted owner. finishInterruptedMark and
+    // newTypingTarget both reject Office fields; handleEvent returns NO.
+    @Test(arguments: [false, true], ["com.microsoft.Word", "com.microsoft.Excel", "com.microsoft.Powerpoint"])
+    func officeReactivationReturnsAnUnresolvableKey(live: Bool, bundle: String) throws {
+        try #require(HostAdapter.protection == .normal)
+        let rig = try CoreRig(live: live)
+        let client = ProofClient()
+        client.bundleIdentifier = bundle
+        _ = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: "きょう")
+        _ = try dispatch(.deactivate(rig.owner), to: rig, client: client)
+        rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
+        _ = try dispatch(.activate(rig.owner), to: rig, client: client)
+        let disposition = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: "い")
+        #expect(disposition == .passThrough)
+        #expect(client.document == "前日本きょう後")
+        #expect(client.writes == 1)
+        #expect(client.selectionReads == 0)
+        #expect(client.reads.isEmpty)
+        #expect(rig.log == [.key, .reset])
+    }
+
+    // mozc_imk_input_controller_test.mm @ 1c4a350f6:
+    // SameFieldEndedMarkDoesNotReplaceCurrentSelection (kTyping, no click)
+    // and ReturningToAnEndedMarkCannotSubmitTheOldEdit (kType).
+    @Test(arguments: [false, true], [false, true])
+    func endedMarkUsesOnlyTheNewSelection(live: Bool, returning: Bool) throws {
+        try #require(HostAdapter.protection == .normal)
+        let rig = try CoreRig(live: live)
+        let client = ProofClient()
+        client.document = "前後"
+        client.selection = NSRange(location: 1, length: 0)
+        let original = returning ? "きょう" : "この箸"
+        _ = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: original)
+        if returning { _ = try dispatch(.deactivate(rig.owner), to: rig, client: client) }
+        client.mark = NSRange(location: returning ? NSNotFound : 4, length: 0)
+        client.selection = NSRange(location: 4, length: 1)
+        if returning {
+            rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
+            _ = try dispatch(.activate(rig.owner), to: rig, client: client)
+        }
+        let result = try dispatch(.key(rig.owner, .character), to: rig, client: client,
+                                  answer: returning ? "い" : "あ")
+        #expect(result == .consumed)
+        #expect(client.document == (returning ? "前きょうい" : "前この箸あ"))
+        #expect(client.mark == NSRange(location: 4, length: 1))
+        #expect(client.writes == 2)
+        #expect(client.commits == 0)
+        #expect(rig.log == [.key, .reset, .key])
+    }
+
+    let settings = InputSettings(mode: .hiragana, liveConversion: false,
+                                 correctionContext: true, yenAsBackslash: false)
+
+    @Test func restrictedClientsNeverReceiveProhibitedQueries() {
+        let client = ProofClient()
+        for bundle in ["com.microsoft.Word", "com.microsoft.Excel", "com.microsoft.Powerpoint"] {
+            client.bundleIdentifier = bundle
+            _ = HostAdapter.observe(client) { true }
+            _ = HostAdapter.context(client, settings: settings) { true }
+        }
+        #expect(client.selectionReads == 0)
+        client.bundleIdentifier = "com.evernote.Evernote"
+        _ = HostAdapter.context(client, settings: settings) { true }
+        #expect(client.reads.isEmpty)
+        let name = "example.Tool.DictionaryTool"
+        #expect(EditProof.capabilities(bundle: name, prefix: "example").contains(.suppressLiveConversion))
+        #expect(!EditProof.capabilities(bundle: name + ".Other", prefix: "example").contains(.suppressLiveConversion))
+    }
+
+    @Test func onePrefixReadServesBothConsumersWithoutSplittingASurrogate() {
+        let prefix = "あ😀" + String(repeating: "い", count: 19)
+        let plain = EditProof.contextText(prefix, ordinaryLimit: 20, correctionLength: 20)
+        #expect(plain == .normal(preceding: String(repeating: "い", count: 19),
+                                 correctionPreceding: String(prefix.dropFirst())))
+        #expect(EditProof.contextText("", ordinaryLimit: 20, correctionLength: 2) ==
+                .normal(preceding: "", correctionPreceding: ""))
+        #expect(EditProof.contextText(nil, ordinaryLimit: 20, correctionLength: 2) ==
+                .normal(preceding: nil, correctionPreceding: nil))
+    }
+
+    @Test func lossOfOwnershipStopsTheRetryAndDiscardsText() throws {
+        try #require(HostAdapter.protection == .normal)
+        let client = ProofClient()
+        client.document = String(repeating: "あ", count: 300)
+        client.selection = NSRange(location: 300, length: 0)
+        client.limit = 100
+        let context = HostAdapter.context(client, settings: settings, correctionLength: 128) { true }
+        #expect(client.reads.map(\.length) == [257, 100])
+        #expect(context?.text == .normal(preceding: String(repeating: "あ", count: 20),
+                                         correctionPreceding: String(repeating: "あ", count: 100)))
+        client.reads.removeAll()
+        var active = true
+        client.onRead = { active = false }
+        let lost = HostAdapter.context(client, settings: settings, correctionLength: 128) { active }
+        #expect(lost == nil)
+        #expect(client.reads.map(\.length) == [257])
+        client.reads.removeAll()
+        active = true
+        client.onSelection = { active = false }
+        _ = HostAdapter.context(client, settings: settings) { active }
+        #expect(client.reads.isEmpty)
+    }
+
+    @Test func selectionMovementDuringReadInvalidatesReconversion() throws {
+        try #require(HostAdapter.protection == .normal)
+        let client = ProofClient()
+        client.selection = NSRange(location: 1, length: 2)
+        client.onRead = { [weak client] in client?.selection = NSRange(location: 3, length: 0) }
+        let read = HostAdapter.selection(client, protection: .normal) { true }
+        #expect(read == .unavailable)
+        #expect(client.reads.count == 1)
+    }
+
+    @Test func longerRestoredReadUsesEarlierReadLimitAndTheOriginalRange() throws {
+        try #require(HostAdapter.protection == .normal)
+        let client = ProofClient()
+        client.document = "前にほん後"
+        client.mark = NSRange(location: 4, length: 3)
+        client.selection = NSRange(location: 1, length: 3)
+        client.limit = 2
+        let span = try #require(DocumentRange(location: 1, length: 3))
+        let valid = HostAdapter.verify(client, range: span, text: "にほん",
+                                       protection: .normal, knownLength: 2) { true }
+        #expect(valid)
+        #expect(client.reads.map(\.length) == [3, 2, 1])
+        #expect(client.reads.map(\.location) == [1, 1, 3])
+        client.onRead = { [weak client] in client?.selection = NSRange(location: 5, length: 0) }
+        let changed = HostAdapter.verify(client, range: span, text: "にほん",
+                                         protection: .normal, knownLength: 2) { true }
+        #expect(!changed)
+    }
+
+    @Test func adjacentMatchingWordCannotProveTheOriginalMark() throws {
+        try #require(HostAdapter.protection == .normal)
+        let client = ProofClient()
+        let original = try #require(DocumentRange(location: 1, length: 2))
+        client.document = "前東京日本"
+        client.mark = NSRange(location: 3, length: 2)
+        let valid = HostAdapter.verify(client, range: original, text: "日本", protection: .normal) { true }
+        #expect(!valid)
+        #expect(client.reads == [NSRange(location: 1, length: 2)])
+    }
+
+    @Test func anAnchoredEditRejectsUnreadableOrChangedText() throws {
+        try #require(HostAdapter.protection == .normal)
+        let client = ProofClient()
+        client.limit = 0
+        client.mark = NSRange(location: 1, length: 2)
+        let span = try #require(DocumentRange(location: 1, length: 2))
+        let resuming = HostAdapter.verify(client, range: span, text: "日本", protection: .normal) { true }
+        #expect(!resuming)
+        #expect(client.reads.count == 1)
+        client.limit = 2
+        client.document = "前東京後"
+        let changed = HostAdapter.verify(client, range: span, text: "日本", protection: .normal) { true }
+        #expect(!changed)
+    }
+
+    @Test(arguments: [true, false])
+    func aSinglePermitCoversOneSDKWriteEvenIfTheOwnerChanges(_ reenter: Bool) throws {
+        try #require(HostAdapter.protection == .normal)
+        let rig = try CoreRig()
+        let client = ProofClient()
+        var active = true
+        client.onWrite = { if reenter { active = false } }
+        guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)) else {
+            Issue.record("The first key must observe the document")
+            return
+        }
+        let observation = HostAdapter.observe(client) { active }
+        guard case .perform(.send(let request)) = rig.step(.observed(token, observation)),
+              rig.core.beginRequest(request),
+              case .perform(.write(let plan)) = rig.step(.replied(token, request.id, scriptedReply("あ"))) else {
+            Issue.record("Expected one write after sending the first key")
+            return
+        }
+        let outcome = HostAdapter.apply(plan, to: client, current: { active }) { rig.core.issuePermit(plan) }
+        #expect(outcome == (reenter ? .targetChanged : .confirmed))
+        #expect(client.writes == 1)
+        #expect(client.document == "前日本あ後")
+        switch rig.core.issuePermit(plan) {
+        case .issued: Issue.record("The same write received a second permit")
+        case .rejected: break
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func immediateFirstCommitRequiresTheOriginalSelection(_ moved: Bool) throws {
+        try #require(HostAdapter.protection == .normal)
+        let rig = try CoreRig()
+        let client = ProofClient()
+        client.mark = NSRange(location: NSNotFound, length: NSNotFound)
+        let reply = scriptedReply(commit: "　")
+        guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .space)),
+              case .perform(.send(let request)) = rig.step(.observed(token, HostAdapter.observe(client) { true })),
+              rig.core.beginRequest(request),
+              case .perform(.write(let plan)) = rig.step(.replied(token, request.id, reply)) else {
+            Issue.record("Expected one insertion from the first Space")
+            return
+        }
+        if moved { client.selection = NSRange(location: 1, length: 0) }
+        let outcome = HostAdapter.apply(plan, to: client, current: { true }) { rig.core.issuePermit(plan) }
+        #expect(outcome == (moved ? .notAttempted : .confirmed))
+        #expect(client.writes == (moved ? 0 : 1))
+        #expect(client.document == (moved ? "前日本後" : "前日本　後"))
+    }
+
+    @Test func prefixCommitChecksLengthAndCaretAfterTheRead() throws {
+        try #require(HostAdapter.protection == .normal)
+        let client = ProofClient()
+        let prefix = try #require(DocumentRange(location: 1, length: 2))
+        let caret = try #require(DocumentRange(location: 3, length: 0))
+        func confirmed(_ length: Int) -> Bool {
+            HostAdapter.verifyCommit(client, range: prefix, text: "日本",
+                                     selection: caret, documentLength: length) { true }
+        }
+        #expect(!confirmed(5))
+        #expect(confirmed(4))
+        client.onRead = { [weak client] in client?.selection = NSRange(location: 4, length: 0) }
+        #expect(!confirmed(4))
+    }
+
+    @Test func movedSelectionRejectsTheRemainderBeforeAskingForPermission() throws {
+        try #require(HostAdapter.protection == .normal)
+        let client = ProofClient()
+        let owner = Owner(controller: ControllerID(1), field: FieldID(1), activation: ActivationID(1))
+        let token = Token(owner: owner, operation: OperationID(1), edit: nil)
+        let caret = try #require(DocumentRange(location: 3, length: 0))
+        let span = try #require(DocumentRange(location: 1, length: 2))
+        let prefix = try #require(SelectedText(range: span, text: "日本"))
+        let anchor = WriteAnchor(original: caret, documentLength: 4, commitCursorOffset: 0, prefix: prefix)
+        let cursor = try #require(MarkedRange(cursor: 1, in: "い"))
+        let plan = WritePlan(token: token, ordinal: WriteOrdinal(2), protection: .normal,
+                             target: .selection(caret), action: .mark("い", selection: cursor), anchor: anchor)
+        client.onRead = { [weak client] in client?.selection = NSRange(location: 3, length: 1) }
+        var asked = false
+        let result = HostAdapter.apply(plan, to: client, current: { true }) {
+            asked = true
+            return .rejected
+        }
+        #expect(result == .notAttempted)
+        #expect(!asked)
+        #expect(client.writes == 0)
+    }
+
+    // The nested call must use the actual SDK path, including a second
+    // observation of the outer mark while setMarkedText is still on stack.
+    private func enter(_ text: String, into client: ProofClient, rig: CoreRig,
+                       expecting target: WriteTarget) -> WriteOutcome? {
+        guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)) else { return nil }
+        func current() -> Bool { rig.core.isCurrent(token) }
+        let observation = HostAdapter.observe(client, current: current)
+        var step = rig.step(.observed(token, observation))
+        if case .perform(.check(_, .mark(let range, let old, let protection, let length, let caret))) = step {
+            let matches = HostAdapter.verify(client, range: range, text: old, protection: protection,
+                                             knownLength: length, previousCaret: caret, current: current)
+            step = rig.step(.checked(token, matches))
+        }
+        guard case .perform(.send(let request)) = step, case .key = request.kind,
+              rig.core.beginRequest(request),
+              case .perform(.write(let plan)) = rig.step(.replied(token, request.id, scriptedReply(text)))
+        else { return nil }
+        #expect(plan.target == target)
+        let outcome = HostAdapter.apply(plan, to: client, current: current) { rig.core.issuePermit(plan) }
+        step = rig.step(.wrote(token, plan.ordinal, outcome))
+        if case .perform(.present) = step { step = rig.step(.presented(token, succeeded: true)) }
+        guard case .finish(.consumed) = step else { return nil }
+        return outcome
+    }
+
+    @Test(arguments: [false, true])
+    func firstKeyWithoutAReportedMarkAndNestedSecondKey(_ live: Bool) throws {
+        try #require(HostAdapter.protection == .normal)
+        let rig = try CoreRig(live: live)
+        let client = ProofClient()
+        client.mark = NSRange(location: NSNotFound, length: NSNotFound)
+        let report = HostAdapter.mark(in: client)
+        #expect(report == .unavailable)
+        let first = try #require(DocumentRange(location: 3, length: 1))
+        var nested: WriteOutcome?
+        client.onWrite = { [weak client] in
+            guard let client else { return }
+            client.onWrite = nil
+            nested = enter("あい", into: client, rig: rig, expecting: .mark(first))
+        }
+        let outer = enter("あ", into: client, rig: rig, expecting: .noMark)
+        #expect(outer == .targetChanged)
+        #expect(nested == .confirmed)
+        #expect(client.writes == 2)
+        #expect(client.document == "前日本あい後")
+        #expect(client.mark == NSRange(location: 3, length: 2))
+        #expect(rig.core.phase.mark?.text == "あい")
+    }
+
+    @Test func unavailableMarkIsNotEvidenceOfEndingAnEarlierEdit() throws {
+        try #require(HostAdapter.protection == .normal)
+        let client = ProofClient()
+        client.mark = NSRange(location: NSNotFound, length: NSNotFound)
+        let span = try #require(DocumentRange(location: 1, length: 2))
+        let caret = try #require(DocumentRange(location: 3, length: 0))
+        let prefix = try #require(SelectedText(range: span, text: "日本"))
+        let owner = Owner(controller: ControllerID(1), field: FieldID(1), activation: ActivationID(1))
+        let edit = EditVersion(edit: EditID(1), revision: RevisionID(1))
+        let token = Token(owner: owner, operation: OperationID(2), edit: edit)
+        let cursor = try #require(MarkedRange(cursor: 1, in: "い"))
+        for target: WriteTarget in [.mark(span), .selection(caret)] {
+            let anchored = target == .mark(span)
+            let anchor = WriteAnchor(original: anchored ? span : caret, documentLength: 4, commitCursorOffset: 0,
+                                     priorText: anchored ? "日本" : nil,
+                                     priorSelection: caret, prefix: anchored ? nil : prefix)
+            let plan = WritePlan(token: token, ordinal: WriteOrdinal(2), protection: .normal,
+                                 target: target, action: .mark("い", selection: cursor), anchor: anchor)
+            let outcome = HostAdapter.apply(plan, to: client, current: { true }) {
+                Issue.record("Missing mark did not prove the old edit ended")
+                return .rejected
+            }
+            #expect(outcome == .notAttempted)
+        }
+        #expect(client.writes == 0)
+    }
+}
+
+extension EditProofTests {
+    // Integrated RepeatedActivationDuringReturnKeepsTheCommit.
+    @Test(arguments: [false, true])
+    func repeatedActivationDuringReturnKeepsTheCommit(live: Bool) throws {
+        try #require(HostAdapter.protection == .normal)
+        let rig = try CoreRig(live: live)
+        let client = ProofClient()
+        client.document = "前後"
+        client.selection = NSRange(location: 1, length: 0)
+        _ = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: "きょう")
+        _ = try dispatch(.deactivate(rig.owner), to: rig, client: client)
+        rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
+        _ = try dispatch(.activate(rig.owner), to: rig, client: client)
+        rig.duringSend = { driver in
+            client.onRead = {
+                client.onRead = nil
+                let repeatOwner = Owner(controller: driver.owner.controller, field: driver.owner.field,
+                                        activation: ActivationID(3))
+                guard case .idle = driver.step(.activate(repeatOwner)) else {
+                    Issue.record("A duplicate activation retired the pending Return")
+                    return
+                }
+            }
+        }
+        let answer = try dispatch(.key(rig.owner, .return), to: rig, client: client,
+                                  output: scriptedReply(commit: "今日", undoID: 47))
+        #expect(answer == .consumed)
+        #expect(client.onRead == nil)
+        #expect(client.document == "前今日後")
+        #expect(client.commits == 1)
+        #expect(rig.log == [.key, .key])
+    }
+}

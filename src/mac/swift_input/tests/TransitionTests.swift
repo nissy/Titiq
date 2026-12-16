@@ -1,0 +1,228 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+import Testing
+@testable import TitiqInput
+
+// Representative reachable pairs, not the full Cartesian product. "ready"
+// and frame removal are synchronous inside reduce; no external operation can
+// return there. Selection reads occur only without a mark, and the suffix
+// write only after a committed prefix. Never manufacture an Operation.
+@MainActor
+struct TransitionTests {
+    private enum Phase {
+        case idle, editing, away, recovering, remainder
+
+        init(_ phase: EditPhase) {
+            switch phase {
+            case .idle: self = .idle
+            case .editing: self = .editing
+            case .away: self = .away
+            case .recovering: self = .recovering
+            case .remainder: self = .remainder
+            }
+        }
+    }
+
+    private enum Wait {
+        case prepare, observe, selection, check, send, write, present, schedule
+    }
+
+    private enum Failure: Error { case advanced, wrongStep, wrongAnswer, invalidPermit }
+
+    private func rejected(_ rig: CoreRig, _ event: Event.Kind) throws {
+        guard case .idle = rig.step(event) else {
+            Issue.record("Unrelated event advanced the operation: \(event)")
+            throw Failure.advanced
+        }
+    }
+
+    // Retain every valid subordinate ID while changing only the operation or
+    // field identity. Also try a prior activation of the same field.
+    private func interrupt(_ rig: CoreRig, token: Token? = nil,
+                           request: RequestID = RequestID(0), write: WriteOrdinal = WriteOrdinal(0),
+                           reservation: ReservationID = ReservationID(0)) throws {
+        let core = rig.core
+        let owner = rig.owner
+        let phase = Phase(core.phase)
+        let edit = core.phase.mark?.version
+        let mode = core.mode
+        let revision = core.revision
+        let active = core.active
+        let list = core.candidate?.0
+        let timer = core.reservation?.0
+        let operation = token?.operation ?? OperationID(0)
+        let other = Owner(controller: owner.controller, field: FieldID(99), activation: owner.activation)
+        let earlier = Owner(controller: owner.controller, field: owner.field, activation: ActivationID(0))
+        for source in [owner, other, earlier] {
+            let foreign = Token(owner: source, operation: source == owner ? OperationID(0) : operation,
+                                edit: token?.edit)
+            let results: [Event.Kind] = [
+                .externalDone(foreign),
+                .prepared(foreign, succeeded: false),
+                .observed(foreign, .protected(mark: .unavailable)),
+                .readSelection(foreign, .normal, .absent),
+                .checked(foreign, false),
+                .cancelledBeforeCall(foreign, request),
+                .replied(foreign, request, scriptedReply(commit: "別")),
+                .wrote(foreign, write, .notAttempted),
+                .presented(foreign, succeeded: false),
+                .scheduled(foreign, reservation, succeeded: false),
+            ]
+            for event in results { try rejected(rig, event) }
+
+            // Clicks and timers identify an issued list/reservation, not
+            // the sender's call number. Reuse real IDs only for other owners.
+            let action = CandidateAction(list: source == owner ? ListID(0) : (list ?? ListID(0)),
+                                         kind: .select, category: .conversion, id: 0, value: "あ")
+            try rejected(rig, .candidate(foreign, action))
+            let id = source == owner ? ReservationID(0) : (timer ?? ReservationID(0))
+            try rejected(rig, .correctionDue(foreign, id))
+            if source != owner {
+                try rejected(rig, .deactivate(source))
+                try rejected(rig, .submit(source))
+                try rejected(rig, .reedit(source))
+                try rejected(rig, .mode(source, .direct))
+                guard case .finish(.passThrough) = rig.step(.key(source, .return))
+                else { throw Failure.wrongAnswer }
+            }
+        }
+        #expect(core.owner == owner)
+        #expect(core.active == active)
+        #expect(core.revision == revision)
+        #expect(core.mode == mode)
+        #expect(Phase(core.phase) == phase)
+        #expect(core.phase.mark?.version == edit)
+        #expect(core.candidate?.0 == list)
+        #expect(core.reservation?.0 == timer)
+        if let token { try #require(core.isCurrent(token)) }
+    }
+
+    // Only the result of the current external operation is allowed to move
+    // the trace forward. The last result is delivered twice to catch a second
+    // key disposition or any new work after completion.
+    private func trace(_ rig: CoreRig, _ input: Event.Kind, _ path: [(Phase, Wait)],
+                       reply: Reply? = nil, answer: Disposition? = nil,
+                       skipSuffix: Bool = false) throws {
+        try interrupt(rig)
+        if case .activate(let next) = input { rig.owner = next }
+        var result = input
+        var step = rig.step(input)
+        for (phase, wait) in path {
+            try #require(Phase(rig.core.phase) == phase)
+            guard case .perform(let effect) = step else { throw Failure.wrongStep }
+            switch (wait, effect) {
+            case (.prepare, .prepare(let token)):
+                try interrupt(rig, token: token)
+                result = .prepared(token, succeeded: true)
+            case (.observe, .observe(let token)):
+                try interrupt(rig, token: token)
+                result = .observed(token, rig.document.observation)
+            case (.selection, .readSelection(let token, let protection)):
+                try interrupt(rig, token: token)
+                result = .readSelection(token, protection, rig.document.selectedText())
+            case (.check, .check(let token, let proof)):
+                try interrupt(rig, token: token)
+                result = .checked(token, rig.document.check(proof))
+            case (.send, .send(let request)):
+                try #require(rig.core.beginRequest(request))
+                try interrupt(rig, token: request.token, request: request.id)
+                let output: Reply
+                switch request.kind {
+                case .resetContext: output = scriptedReply(consumed: false)
+                case .key: output = try #require(reply)
+                default: throw Failure.wrongStep
+                }
+                result = .replied(request.token, request.id, output)
+            case (.write, .write(let plan)):
+                if skipSuffix && phase == .remainder {
+                    try interrupt(rig, token: plan.token, write: plan.ordinal)
+                    result = .wrote(plan.token, plan.ordinal, .notAttempted)
+                } else {
+                    guard case .issued(let permit) = rig.core.issuePermit(plan)
+                    else { throw Failure.invalidPermit }
+                    try interrupt(rig, token: plan.token, write: plan.ordinal)
+                    try rig.document.write(permit)
+                    result = .wrote(plan.token, plan.ordinal, .confirmed)
+                }
+            case (.present, .present(let token, _)):
+                try interrupt(rig, token: token)
+                result = .presented(token, succeeded: true)
+            case (.schedule, .schedule(let token, .reserve(let id, _, _))):
+                try interrupt(rig, token: token, reservation: id)
+                result = .scheduled(token, id, succeeded: true)
+            default:
+                Issue.record("Expected \(wait) in \(phase); received \(effect)")
+                throw Failure.wrongStep
+            }
+            step = rig.step(result)
+        }
+        switch (answer, step) {
+        case (nil, .idle): break
+        case (.some(let expected), .finish(let actual)): #expect(actual == expected)
+        default: throw Failure.wrongAnswer
+        }
+        try rejected(rig, result)
+        try interrupt(rig)
+    }
+
+    @Test(arguments: [false, true])
+    func prepareReadEditAndResume(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try trace(rig, .reedit(rig.owner), [(.idle, .observe), (.idle, .selection)])
+        let page = samplePage(.conversion, ["あ", "亜"], focus: 0)
+        let callback = Reply.Callback(commandType: 29, generation: 1, reading: "あ", delayMilliseconds: 5)
+        let output = scriptedReply("あ", candidates: page, callback: callback)
+        try trace(rig, .key(rig.owner, .character),
+                  [(.idle, .observe), (.idle, .send), (.idle, .write),
+                   (.editing, .present), (.editing, .schedule)], reply: output, answer: .consumed)
+        try rig.notify(.deactivate(rig.owner))
+        let next = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
+        try trace(rig, .activate(next),
+                  [(.away, .prepare), (.away, .observe), (.away, .check),
+                   (.editing, .present), (.editing, .schedule)])
+        #expect(rig.document.markedText == "あ")
+    }
+
+    @Test(arguments: [false, true])
+    func splitRemainderAndInterruptedMark(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("日本"))
+        try trace(rig, .key(rig.owner, .character),
+                  [(.editing, .observe), (.editing, .send),
+                   (.editing, .write), (.remainder, .write)],
+                  reply: scriptedReply("い", commit: "日本"), answer: .consumed, skipSuffix: true)
+        #expect(rig.document.text == "前日本後")
+        try trace(rig, .key(rig.owner, .return),
+                  [(.remainder, .observe), (.remainder, .check), (.remainder, .write),
+                   (.editing, .send), (.editing, .write), (.idle, .present)],
+                  reply: scriptedReply(commit: "い"), answer: .consumed)
+        #expect(rig.document.text == "前日本い後")
+        rig.nextWriteUnconfirmed = true
+        try rig.key(.character, scriptedReply("か"))
+        try trace(rig, .key(rig.owner, .character),
+                  [(.recovering, .observe), (.recovering, .check), (.recovering, .write),
+                   (.idle, .send), (.idle, .send), (.idle, .write), (.editing, .present)],
+                  reply: scriptedReply("あ"), answer: .consumed)
+        #expect(rig.document.text == "前日本いかあ後")
+    }
+
+    // A real activation is not discarded like a foreign result. It retires
+    // an already sent key, which still owns exactly one final disposition.
+    @Test func newFieldRetiresAnInFlightRequest() throws {
+        let rig = try CoreRig()
+        guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)),
+              case .perform(.send(let request)) = rig.step(.observed(token, rig.document.observation)),
+              rig.core.beginRequest(request) else { throw Failure.wrongStep }
+        let next = Owner(controller: rig.owner.controller, field: FieldID(2), activation: ActivationID(2))
+        rig.owner = next
+        try rig.notify(.activate(next))
+        let old = Event.Kind.replied(token, request.id, scriptedReply(commit: "古"))
+        guard case .finish(.consumed) = rig.step(old) else { throw Failure.wrongAnswer }
+        try rejected(rig, old)
+        #expect(rig.core.owner == next)
+        #expect(rig.document.text == "前後")
+        try rig.key(.character, scriptedReply("新"))
+        #expect(rig.document.markedText == "新")
+    }
+}

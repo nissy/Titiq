@@ -1,0 +1,41 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+#import "mac/swift_input/tests/ReplyFixture.h"
+
+#include "protocol/commands.pb.h"
+
+using mozc::commands::Output;
+using mozc::commands::SessionCommand;
+
+// Session::ExecuteCommandSequence attaches the generation of the remaining
+// commands, distinct from a live conversion's generation.
+TitiqKeyReply *TitiqResumeReply(uint32_t delay) {
+  Output output;
+  output.set_consumed(true);
+  auto *callback = output.mutable_callback();
+  callback->set_delay_millisec(delay);
+  auto *command = callback->mutable_session_command();
+  command->set_type(SessionCommand::RESUME_COMMAND_SEQUENCE);
+  command->set_command_sequence_generation(4321);
+  return [[TitiqKeyReply alloc] initWithOutput:output sent:YES];
+}
+
+BOOL TitiqMatchesResumeCommand(NSData *data) {
+  SessionCommand command;
+  return command.ParseFromArray(data.bytes, static_cast<int>(data.length)) &&
+         command.type() == SessionCommand::RESUME_COMMAND_SEQUENCE &&
+         command.command_sequence_generation() == 4321;
+}
+
+TitiqKeyReply *TitiqImmediateReply(BOOL reconvert) {
+  Output output;
+  output.set_consumed(true);
+  auto *callback = output.mutable_callback();
+  if (reconvert) callback->set_delay_millisec(0);
+  callback->mutable_session_command()->set_type(reconvert ? SessionCommand::CONVERT_REVERSE
+                                                         : SessionCommand::UNDO);
+  output.set_launch_tool_mode(Output::WORD_REGISTER_DIALOG);
+  output.set_url("https://example.invalid/");
+  return [[TitiqKeyReply alloc] initWithOutput:output sent:YES];
+}

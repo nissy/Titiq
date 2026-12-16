@@ -1,0 +1,708 @@
+<!--
+Copyright 2026 Titiq contributors.
+SPDX-License-Identifier: BSD-3-Clause
+-->
+
+# Swift 版の基本入力を一度に組み立てる設計
+
+2026-12-16 設計合意版・ユーザー確認用。[開発計画 #124](https://github.com/nissy/Titiq/issues/124) の第2-C、
+[統合検証 #139](https://github.com/nissy/Titiq/issues/139) に関連する設計。基本実装の着手承認済み。配布切替は別途判断する。
+通常時のキーの意味は[状態とキーの表](titiq_swift_input.md#状態とキー)に集約する。
+以下の[全体方針](#合意した10項目と出典)と[部品ごとの設計](#部品ごとの設計)は Codex と Claude が独立案を比較し、第3回敵対レビューの突き合わせ結果を反映した内容。型名・ファイル名は案。動作の証拠は[事前確認](titiq_swift_input_evidence.md)に分ける。
+
+**基本方針**　Swift が判断するのは「今どの入力欄の、どの編集に、この結果を書けるか」。
+変換の判断は既存の C++ に残す。特に「変換側で処理した」「アプリが書き換えた」「利用者に表示した」を別々に記録する。
+例えば「今日は」を確定して「い」を続ける1打には、受け口からの通常の打鍵要求が1回、書き込みの許可が2回必要になる。
+
+## 範囲と基準版
+
+- 2026-12-16 の相談でユーザーが了承した書き直し方針に従い、[統合版 `1c4a350f6`](https://github.com/nissy/Titiq/tree/1c4a350f674c69c24507f8bfa02efb18592bdbdf)
+  から実装時に別ブランチを切る。[試作 `368810600`](https://github.com/nissy/Titiq/tree/368810600223eadb7c37a27c0c71702b3cc9f6cc/src/mac) は比較用に残す。
+- **移植の比較基準**　記載の有無を問わず、統合版の[受け口](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm)と[回帰試験の確認値](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm)を優先する。以下では Swift の構造と境界を決め、振る舞いは要点と参照先だけを示す。記載の省略を変更許可としない。初回の互換範囲で意図的な動作変更はない。
+- **判断が分かれたとき**　この設計書・表の要約と統合版が違えば、同じ条件の試験と実装に戻る。両者が矛盾する場合や、ユーザー決定・[確定仕様](titiq_input.md)・[設計原則](titiq_design_principles.md)に反する場合は、[文書の運用](titiq_quality.md#ドキュメントの運用)に従って該当する期待値だけを要再確認とする。
+  [統合版から引き継ぐ既知の弱点](#統合版から引き継ぐ既知の弱点)は互換性と安全性を別に採点し、旧版の失敗を正解にしない。統合版に根拠がない細部は[配布版](https://github.com/nissy/Titiq/tree/bcd0e7451)と照合し、未確認事項は一括検証に残す。
+- [初回の5項目](titiq_swift_input_evidence.md#一度に書く範囲)を一度に通す。「あ」の入力と一度の確定、英数・かな、
+  両ライブ設定の変換・削除・取消、欄の往復と保護、切断からの再開。必要な一覧表示と操作、補正の照会、
+  予測選択と選択再変換への実際の入口も含める。テストの都合で状態を直接作る入口は置かない。
+- [初回と次段階の分担](#作業の順序と完了条件)に従う。順位・学習方式の変更と
+  [Space の改善 #210](https://github.com/nissy/Titiq/issues/210) は分ける。旧受け口が配布の既定である間も新経路から旧経路へ自動退避しない。
+
+## 設計の合意方法
+
+Codex と Claude はそれぞれ白紙から一案を作り、相手の案を見る前に書き切る。
+過去の失敗を仕組みで防げるか、一括実装しやすいか、レビューしやすいかを共通の基準に、対等に批評し合って両案をまとめる。
+合意した箇所は承認済みの範囲で進める。意見が分かれた箇所はユーザーに裁定を求めず、合意するまで両者で検討する。
+実装着手など、別途ユーザーの承認を要する操作は、その承認を受けてから行う。
+
+## 合意した10項目と出典
+
+2026-12-16 の設計相談で、ユーザーの「Codexとあなたのおすすめが同意した場合はそれで進めてください」に従い両案を統合した。
+右端は比較した実装の該当箇所。Titiq 固有の制約と数値は、既存の反例と今回の合意に基づく。外部製品の採用実績とは区別する。
+
+| 番号 | 合意と発案 | 参考にした実例と Titiq での判断 |
+| --- | --- | --- |
+| 1 | 編集の寿命と一打の進行を分ける（Codex） | [macSKK の関連値付き状態](https://github.com/mtgto/macSKK/blob/d3f70254c822cce27bec6f06becb5dd3cbc25e52/macSKK/State.swift#L6-L42)を参考に、Swift に置くのは編集の所有と操作の進行。変換は Session が所有する |
+| 2 | 純粋な遷移を同期で完了まで進める（両者）。一度に外部操作一つ（Codex） | [azooKey の操作と遷移の決定](https://github.com/azooKey/azooKey-Desktop/blob/dbadddf651565ed8389f9eec5e550352e7fa06a2/Core/Sources/Core/InputUtils/InputState.swift#L4-L24)と[実行後の遷移](https://github.com/azooKey/azooKey-Desktop/blob/dbadddf651565ed8389f9eec5e550352e7fa06a2/azooKeyMac/InputController/azooKeyMacInputController.swift#L546-L573)を参考に、外部の結果を次の判断に戻す |
+| 3 | 本文の書き手を一つに絞り、許可は一回限り（Codex） | [macSKK の本文操作](https://github.com/mtgto/macSKK/blob/d3f70254c822cce27bec6f06becb5dd3cbc25e52/macSKK/InputController.swift#L90-L128)に対し、Titiq では [#174](https://github.com/nissy/Titiq/issues/174) の反例から挿入と次の下線で許可を分ける |
+| 4 | 保護専用の編集型（Claude）と許可する操作の型・再照合（Codex） | [macSKK の操作の型](https://github.com/mtgto/macSKK/blob/d3f70254c822cce27bec6f06becb5dd3cbc25e52/macSKK/StateMachine.swift#L9-L24)が参考。保護中の読み取りを実行時に制限する判断は [Titiq の保護規則](titiq_input.md#when-protection-interrupts-recovery-on-mac)に由来する |
+| 5 | 古さの照合を集約（Claude）。適用と後始末を分離（Codex） | [azooKey の遅い応答の検査](https://github.com/azooKey/azooKey-Desktop/blob/dbadddf651565ed8389f9eec5e550352e7fa06a2/azooKeyMac/InputController/azooKeyMacInputController.swift#L992-L1005)と [CodeMirror の終了後の変更確認](https://github.com/codemirror/view/blob/fbff59ba004d80d8c914f64c42586387b08706ac/src/input.ts#L826-L847)を参考に、実行済みの事実を残す |
+| 6 | 状態から表示を作り、プレビューと判定を共有（Codex） | [macSKK の表示生成](https://github.com/mtgto/macSKK/blob/d3f70254c822cce27bec6f06becb5dd3cbc25e52/macSKK/State.swift#L750-L773)と [Titiq の表示判定の統合](https://github.com/nissy/Titiq/commit/e903ac72c)に従う |
+| 7 | MainActor から既存 Client を同期で呼び、必要な準備・復元を含めて返答する（Claude 提案、両者合意） | [macSKK の同期入口](https://github.com/mtgto/macSKK/blob/d3f70254c822cce27bec6f06becb5dd3cbc25e52/macSKK/InputController.swift#L253-L281)と[統合版の要求処理](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/client/client.cc#L514-L565)を参照。初回の打鍵を接続準備中という理由で英字として返さない |
+| 8 | 既存 Client の待ち時間・内部再試行・履歴を維持し、受け口は戻り値と Output で判断する（両者） | [azooKey の同期返却](https://github.com/azooKey/azooKey-Desktop/blob/dbadddf651565ed8389f9eec5e550352e7fa06a2/azooKeyMac/InputController/azooKeyMacInputController.swift#L546-L573)は返却の境界の参考。補正の採否は [Session の期限](#待機と送達の境界)に従う |
+| 9 | 状態と出来事の列挙・模擬本文（Claude）、到達順・履歴照合・模擬条件（Codex） | [macSKK の一打ごとの観測](https://github.com/mtgto/macSKK/blob/d3f70254c822cce27bec6f06becb5dd3cbc25e52/macSKKTests/StateMachineTests.swift#L3613-L3685)と [Zed の参照文字列との比較](https://github.com/zed-industries/zed/blob/617112c2a4a9a00037640d758179c4c8f223012e/crates/text/src/tests.rs#L170-L224)を組み合わせる |
+| 10 | 外部操作を一つに限定、実行事実を保持、型の効く範囲と実行時の照合を分離（Codex） | [macSKK の操作の区別](https://github.com/mtgto/macSKK/blob/d3f70254c822cce27bec6f06becb5dd3cbc25e52/macSKK/StateMachine.swift#L9-L24)と [CodeMirror の未反映変更](https://github.com/codemirror/view/blob/fbff59ba004d80d8c914f64c42586387b08706ac/src/input.ts#L826-L847)を踏まえ、下記の原則を定める |
+
+### この受け口に適用する設計原則
+
+1. **一度の遷移で許可する外部操作は一つまで。** 次の書き込みは、直前の結果を受けてから判断する。
+2. **許可が失効しても実行した事実は捨てない。** Swift 側で結果不明の操作を独自に再実行せず、後始末から新しい編集を変えない。
+3. **同じ許可の再使用は Swift の型で防ぎ、対象と操作の正しさは実行時に確かめる。** 保護や選択は読み取りの途中にも変わる。
+4. **受け口の要求、Client 内部の実行、本文の結果を分ける。** 受け口で一度の呼び出しでも内部再試行はあり得る。復旧は通常の入力段階へ戻れるかを判定し、キーの意味は通常行から引く。
+
+## 構成と一打の流れ
+
+```mermaid
+flowchart LR
+  App["macOS と入力欄"] -->|"通知・元のイベント"| IMK["IMK 受け口"]
+  IMK -->|"Event"| Flow["MainActor の進行役"]
+  Flow <-->|"現在の受け口・有効化番号"| Owner["IME 共通の入力先管理"]
+  Flow -->|"事実・処理結果"| State["純粋な遷移 reduce"]
+  State -->|"Step 一つ"| Flow
+  Flow -->|"照会・直前に発行した許可"| Host["本文の照合と SDK 操作"]
+  Host <-->|"範囲・本文・反映"| App
+  Host -->|"Observation / WriteOutcome"| Flow
+  Flow -->|"同期要求"| Link["既存 Client を呼ぶ窓口"]
+  Link <-->|"Mozc IPC で要求と一次応答"| Service["変換サービス"]
+  Service <-->|"Input / Output"| Mozc["C++ SessionHandler と Session"]
+  Link -->|"Bool と Output"| Flow
+  Flow -->|"表示内容・一覧番号"| View["候補窓とモード表示"]
+  View -->|"候補操作"| Flow
+  Flow -->|"照会予約"| Timer["補正の照会時刻"]
+  Timer -->|"期限付き通知"| Flow
+  Flow -->|"処理済みかを一度返す"| IMK
+```
+
+1. IMK の受け口が通知元と元イベントを束ねる。`@MainActor` の進行役は、打鍵を受け付けてから返答するまで、
+   `await` を挟まず同期で一打を最後まで進める（run-to-completion）。別のイベントループは回さない。
+2. AppKit に依存しない純粋な `reduce` が「状態と出来事」から「次の状態と一つの操作または終了」を決める。
+   時計の値も入力として渡す。キー分類、モード、書き込み、復旧は別の判断関数にし、進行役には分岐を複製しない。
+3. 状態の更新を終えてから外部操作を一つ実行する。結果を同じ操作番号の出来事にして次の遷移に渡す。
+   SDK が呼び出し中に新しい編集を始める場合もあるため、同期実行中も再入後は必ず所有者を照合する。
+4. 終了時の `Disposition` で `handleEvent` に一度だけ返す。返却後に元の打鍵を処理しない。
+   アプリからの確定要求、モード通知、候補操作、補正照会は独立した出来事で、元キーの返却権を持たない。
+
+## 部品ごとの設計
+
+2026-12-16 の部品設計レビュー第2往復で合意。発案はこの設計相談での提案者を示す。
+リンク先は判断の参考にした実装・言語仕様・過去の対処。以下はこれから実装する契約で、実機で確認済みの結果は[事前確認](titiq_swift_input_evidence.md)を参照する。
+
+### 状態機械と実行器
+
+**状態の表現（両方）**　[編集と一打の二軸](#所有者と寿命)を関連値付きの列挙型で持つ。
+出来事の種類と、それを受けられる段階を網羅的な `switch` で絞る。例えば送信段階には要求番号を必須とする。
+閉じた内部の列挙型では、追加ケースを隠す `default` や包括的なパターンをレビューで禁止する。外部 SDK の未知値は境界で安全に拒否する。
+コンパイラが検出するのは分岐の不足や必要な値の欠落まで。実際の到着順と対象は実行時に検査する。
+辞書による遷移表は状態ごとの必須値を追いにくく、全段階を別々の型で連結する方式は外部通知のたびに動的な分岐へ戻る。
+保護状態を型で区別し、読み取りの可否は操作の都度確認する。直前の失敗や補正待ちで次の Delete の行き先を変えない。
+[Swift の網羅性](https://github.com/swiftlang/swift-book/blob/16a2a4caa408c86fc85bde1e1dfff4745b6e454c/TSPL.docc/LanguageGuide/Enumerations.md#L206-L214)・[macSKK の状態別分岐](https://github.com/mtgto/macSKK/blob/d3f70254c822cce27bec6f06becb5dd3cbc25e52/macSKK/StateMachine.swift#L91-L113)
+
+**遷移と副作用（両方。単数の Step は Claude、打鍵の終了条件は Codex）**　純粋な判断と実行を分離する。
+時刻は入力として渡す。`reduce` の戻り値 `Step` は次のいずれか一つ。外部操作を表す `Effect` は対象の識別子と値だけを持つ。
+
+| Step | 実行器の責任 |
+| --- | --- |
+| `perform` | 状態更新を終え、外部操作を一つ実行。操作番号・段階・期待した結果の種類まで照合し、対応する結果だけを次の出来事にする |
+| `finish` | 打鍵は委譲・拒否・失敗も含め必ずここで一度だけ最終判定を返す |
+| `idle` | 返却対象のない通知に限り、追加操作なしで終了。欄の「編集なし」とは別の値 |
+
+各受け口は `@MainActor` 上の一つの参照型 `Core` に、純粋な遷移の結果と実行中の記録を外部呼び出し前に格納する。
+呼び出しをまたいで `inout` やロックを保持しない。復帰時は現在値を読み直して結果の出来事だけを渡す。外側の古いコピーを書き戻さない。
+
+**同期再入の単位**　処理中の操作を一枠で上書きせず、同期呼び出しの入れ子に沿って各操作の番号・進行段階・元の返答先を保持する。内側の打鍵は別番号で先に終了する。外側の編集が失効しても、処理済みの元キーを返し直さない。返答先は各 `handleEvent` の復帰までに一度だけ使う。後から届く通知に返答先を残さない。
+[再入の条件](#反映中の再入)に該当して旧編集を打ち切るときは、旧編集を識別してリセットを独立した要求として一度記録する。実行中の確定と同一視してリセットまで拒否しない。
+配列・任意のクロージャー・一斉配信では、前段の失敗を見ずに後段を実行できてしまう。英数後に打鍵の返答が失われる問題と、古い確定処理が新しい編集を消す [#110](https://github.com/nissy/Titiq/issues/110) を防ぐ。
+[azooKey の操作決定](https://github.com/azooKey/azooKey-Desktop/blob/dbadddf651565ed8389f9eec5e550352e7fa06a2/Core/Sources/Core/InputUtils/InputState.swift#L4-L24)・[Swift の排他的アクセス](https://github.com/swiftlang/swift-evolution/blob/6c79a014a1607417f05f8cfea566d5c952b28847/proposals/0176-enforce-exclusive-access-to-memory.md#L261-L280)
+
+### 実行記録と古い結果
+
+**実行記録（Claude が提案、Codex が記録単位と所有者を修正）**　状態機械の中心 `Core` が持つ小さな値型 `ExecutionLedger` に、操作番号ごとに次を記録する。
+外部の可変な記録を判断中に参照しない。記録する境界は[受け口からの呼び出し](#待機と送達の境界)まで。内部の起動、復元、送達の回数は通信相手を観測する試験で調べる。
+
+| 識別単位 | 記録する段階と結果 |
+| --- | --- |
+| 要求番号 | 未開始 → 呼び出し前中止、または実行中 → 戻り値と出力の判定結果。事前照会、本送信、復旧後の明示的な再入力は別の番号 |
+| 書き込み順 | 未開始 → 実行中 → 未実行確定・反映確認・対象変更・反映不明。呼び出し開始の有無も区別 |
+| 確定 ID | 対応する書き込みの結果と、取り消しの対象。学習成功を本文反映から推定しない |
+
+呼び出す前に中止した要求と、呼び出して失敗が返った要求を区別する。失敗から「一度も届いていない」と推定しない。
+同じ操作番号・要求番号または同じ操作番号・書き込み順の再実行は製品では実行せず、試験では失敗として検出する。異常終了する前提条件だけに頼らない。
+受け口による確定の二重要求と、復元時に未確定分を失う [#93](https://github.com/nissy/Titiq/issues/93) を検査する。[統合版 Client の要求と履歴](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/client/client.cc#L279-L563)
+
+**結果の照合（両方。3分類は Claude、既知の旧操作の扱いは Codex）**　Mac 内の各番号は用途別の型で持つ単調増加の `UInt64`。
+有効化など番号を発行する出来事は通知元を確認する。結果については対応する操作を特定してから、欄・有効化・編集・変更・受け口の識別子や一覧番号のうち、その操作に必要なものを一か所で照合する。
+
+| 分類 | 取り扱い |
+| --- | --- |
+| `current` | 対応する操作が現在も有効。対象の再照合を経て適用できる |
+| `staleCleanupOnly` | 開始済みの旧操作。元の実行記録と資源の後始末だけ行い、新しい編集・接続・他の打鍵の最終判定を変えない。元の打鍵の返答義務は残る |
+| `foreign` | 対応する開始済み操作を特定できない。操作記録も更新せず破棄 |
+
+表記だけの照合では A→B→A で古いクリックが通り、失効時の一律破棄では実行済みの事実を失う。
+[#119](https://github.com/nissy/Titiq/issues/119)・[#121](https://github.com/nissy/Titiq/issues/121) の回帰を往復で検査する。[azooKey の遅着結果の照合例](https://github.com/azooKey/azooKey-Desktop/blob/dbadddf651565ed8389f9eec5e550352e7fa06a2/azooKeyMac/InputController/azooKeyMacInputController.swift#L992-L1005)
+
+### 本文の照合と書き込み
+
+**書き込み許可（両方。発行の一回性は Codex）**　権限を使い切る仕組みを Swift 内の `Permit` に限定する。
+`Effect` に入れるのは対象と書き込み順などの材料だけ。実行器は最後の SDK 照合を終え、現在の所有者と段階を Core に照会する。
+Core は対象が一致し未開始なら、実行中への更新と非公開の許可発行を一度に行う。実行器は待機や別の外部呼び出しを挟まず、
+`HostAdapter` の唯一の書き込み口に渡す。ここで `~Copyable` の許可を `consuming` で消費し、対応する SDK 操作を一つだけ呼ぶ。
+許可は `Effect` の関連値に含めず、Objective-C++ 側や履歴にも渡さない。[非コピー型を格納する型への制約](https://github.com/swiftlang/swift-evolution/blob/6c79a014a1607417f05f8cfea566d5c952b28847/proposals/0390-noncopyable-structs-and-enums.md#L97-L99)を許可の外に広げない。
+[Swift の所有権消費](https://github.com/swiftlang/swift-evolution/blob/6c79a014a1607417f05f8cfea566d5c952b28847/proposals/0390-noncopyable-structs-and-enums.md#L343-L350)で同じ値の再使用を防ぎ、実行時には発行前の記録で同じ段への二重発行を拒否する。
+型だけでは Objective-C++ から SDK を直接呼ぶ経路を閉じられない。製品の書き込み箇所をレビューし、試験ではアプリ側が受けた全操作と許可を突き合わせる。
+編集がない場合も、直入力の円キーは現在の欄・操作と「下線なし」、保護中の空挿入は中断した欄・下線の記録と許される範囲を対象にする。それぞれ実行直前の照合と一度の許可を必須とし、架空の編集を作らない。
+
+**対応環境と利用範囲**　[最低対応版は macOS 12.0](https://github.com/nissy/Titiq/blob/368810600223eadb7c37a27c0c71702b3cc9f6cc/src/config.bzl#L49)。
+2026-12-16 の Claude の確認報告によると、Xcode 27.2（27B52）・Swift 6.4.2 で `-target arm64-apple-macos12.0` を指定し、
+`~Copyable` の許可、`consuming` 引数、`Optional<Permit>` を含む単独の試料をビルドし、手元の Mac で実行できた。
+同じ許可を二度消費する試料はコンパイル時に `'p' consumed more than once` で拒否された。製品ビルドと macOS 12 実機での動作は未確認。
+
+[Swift 6.4.2 の Optional](https://github.com/swiftlang/swift/blob/83eb12448e4323abbf81b0153dced2faff02d22f/stdlib/public/core/Optional.swift#L121-L135)は非コピー型を受け取れる。
+製品では、ジェネリクスの使い方による実行環境への追加要件を避け、許可の寿命を発行直後の書き込みに限るため、
+`Permit` は具体型のまま直接渡す。`Optional`（`Permit?`）を含むジェネリクスの型引数に使わない。拒否は発行前に判定し、操作結果として返す。
+
+**部分確定（Codex、統合版を継承）**　「今日は」を確定して「い」に下線を付ける場合、二つの許可をまとめて渡すと移動先の選択を上書きし得る。
+一律に残りを捨てると「い」が消える。[#174 の既存規則](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)に従い、
+前半の反映を確認してから後半の許可を取り直す。未実行の後半と、実行後に反映を確認できない後半は別に扱う。
+[統合版の挿入先の再照合](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2132-L2166)
+
+**位置と下線（両方。位置の型は Codex、更新の集約は Claude）**　文書内の絶対 UTF-16 位置、下線内の相対 UTF-16 位置、Mozc のコードポイント位置を別の型で持つ。
+同じ原文を使って境界で一度変換し、範囲の加減算と両端のスカラー境界を検査する。
+[UTF-16 のインデックス生成](https://github.com/swiftlang/swift/blob/5e1532947aa3b5dc35c8b92f7e3bfd108b4d32d9/stdlib/public/core/StringIndex.swift#L140-L154)だけではサロゲートの途中を除外できない。
+通常欄で原文を確認するときは開始位置・長さと UTF-16 列を比較する。[正規化で等価になる文字列](https://github.com/swiftlang/swift-book/blob/16a2a4caa408c86fc85bde1e1dfff4745b6e454c/TSPL.docc/LanguageGuide/StringsAndCharacters.md#L1291-L1332)や前後の文字だけでは位置の証明にならない。
+「日本日本」の隣の語を誤置換しないよう、[差分から候補位置を調整する方式](https://github.com/codemirror/view/blob/fbff59ba004d80d8c914f64c42586387b08706ac/src/domchange.ts#L298-L321)は使わない。
+通常の下線更新は一打の最終状態を全体で一度だけ反映する。対象・文字・属性・選択が反映済みと確認できれば省略する。
+確定、取り消し、復旧など途中の結果を確かめる操作は独立させる。[macSKK が記録した Chromium の連続更新の制約](https://github.com/mtgto/macSKK/blob/d3f70254c822cce27bec6f06becb5dd3cbc25e52/macSKK/InputController.swift#L118-L126)
+
+**入力先と保護（両方）**　`HostAdapter` が入力先の対応機能と[観測結果の4区分](#境界で渡す値)を扱う。位置指定への対応宣言だけでは置換先を保証できない。
+保護中は通常の本文・周辺文の取得を実行時に拒否する。開始時から保護中の明示的な選択再変換にだけ独立した許可を使い、[保護切替時の再照合](#書き込みと復旧)で [#114](https://github.com/nissy/Titiq/issues/114) の追加読み取りを防ぐ。
+アプリ名でキーの意味を変えると判断が分散する。[Office・Evernote の既存制限](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L198-L249)はこの境界で機能を制限する方向だけに使う。
+新規の個別制限はクラッシュ・停止・本文消失・プライバシー侵害を防ぐ場合に限り、根拠・範囲・担当・解除条件・反例を記録し独立レビューを受ける。
+
+### 変換接続と表示
+
+**Mozc との窓口（両方。具体型と試験用の分離は Claude）**　Swift の `MozcLink` は具体型を一つ置き、Objective-C++ の薄い窓口で C++ の protobuf を要求別の値に変換する。
+[既存 Client](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/client/client.cc#L279-L563)の処理を共有し、[応答の省略・拒否・消費](#送信と応答)を保存する。
+成功・失敗だけで英数切替を判定すると、試作のようにモードを失い得る。製品に差し替え用の任意メソッド群を追加せず、試験専用ターゲットで最外部の通信相手だけを交換する。
+
+**同期処理を選んだ理由（第1回敵対レビュー、両方）**　一打を500 msで打ち切る案は撤回した。
+起動や履歴復元だけで期限を超えると、例えば「kyou」の最初の一打だけが結果不明、残りが未送信となり、読みが欠けて英字も混ざり得る。
+呼び出し側が待機をやめても [実行中の処理は取消だけでは止まらない](https://github.com/apple-oss-distributions/libdispatch/blob/2361ffb78a76f7ee488cd052eb0bc5c767118bf9/dispatch/block.h#L385-L403)。
+専用の直列処理と通信枠の排他も外し、[既存の同期呼び出しの結果を判定](#待機と送達の境界)する。長く待つ場合の影響は一括検証に残る。
+[統合版の事前照会から本送信まで](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L3212-L3235)
+
+**表示（Codex）**　確認済みの編集と設定から候補・選択行・ページ・位置・モードを含む表示値を作り、前回と異なる部分だけを描画する。
+表示側に状態変更、選択、確定、学習を許すと再描画で同じ操作を繰り返し得る。クリックは一覧番号付きの出来事として戻す。
+設定とプレビューのずれを防ぐため、[表示条件の共通化](https://github.com/nissy/Titiq/commit/e903ac72c84a8fad15632b38bf85f18eff8bd70e)を維持する。
+
+### 試験と失敗例の縮小
+
+**表と遷移の検査（両方。引数付きテストは Claude）**　[表から生成した119件](#1-表の全マス)を前提付きの一列にして
+[Swift Testing の引数付きテスト](https://github.com/swiftlang/swift-testing/blob/1a8095842fd07de0fcf85cb8ccc1d1b53d5eb8e2/Tests/TestingTests/Test.CaseTests.swift#L58-L65)へ渡す。
+別途、編集段階・操作段階・出来事を[直積で検査](#2-編集状態と出来事の全組み合わせ)する。主要経路だけでは英数後の停止や、異なる手順で同じ状態に入ったときの Space のずれを見逃す。
+既存 Bazel 環境での検出と、未検出時の代替は[表の全マス](#1-表の全マス)で定める。
+
+**本文モデルと生成列（両方。SplitMix64 と ddmin は Claude、短縮順は Codex）**　[Zed の参照文字列との比較](https://github.com/zed-industries/zed/blob/617112c2a4a9a00037640d758179c4c8f223012e/crates/text/src/tests.rs#L170-L224)を参考に、
+[模擬本文](#4-操作の履歴と本文モデル)と製品の判定を独立させる。照合処理を共有すると、本文消失や二重挿入の誤りまで正解になる。
+外部ライブラリの依存を増やさず、小さな SplitMix64 生成器と [ddmin による縮小](https://github.com/uds-se/fuzzingbook/blob/ba366ece058f1841e1b8d0fb52a42113ece4668a/docs/code/Reducer.py#L258-L290)を試験側に限定する。
+失敗した列から操作のまとまり、個々の操作の順に削り、本文を短くし、時刻を期限の直前・直後に寄せる。
+前提と同じ不変条件の違反を再現した変更だけを採用する。因果関係を壊した別の失敗や、前提未成立を採用しない。最短性は保証しない。
+
+## 所有者と寿命
+
+関連値付きの列挙型で、長く続く編集と一打で終わる操作を分ける。書き込み中の段階を入力欄に残さない。
+
+| 時間軸 | 状態と変化 |
+| --- | --- |
+| 欄ごとの編集 | `idle`（編集なし）から `editing`（編集中）へ。離れると `away`。同じ受け口と同じ入力先で継続を確認したら `editing`。旧下線だけ残る場合は `recovering` で扱い、解消後は `idle` |
+| 一打ごとの操作（入れ子可） | `ready` → `observing`（対象照合）→ `sending`（送信）→ `applying`（反映）→ `verifying`（反映確認）→ `finished`。委譲・中止は途中から終了できる。次の書き込みが必要なら再照合して新しい許可を取る |
+
+Client 呼び出しの成否と本文の反映結果は別々に記録する。次打に引き継ぐのは現在の入力種別、確認済みの状態と復旧に必要な事実に限る。
+編集中でない欄に対する編集の継続や、送信対象のない `sending` を作れないよう、各段階に必要な値を関連付ける。
+
+| 持ち主と型案 | 持つもの | 作成・更新・失効 |
+| --- | --- | --- |
+| SDK 側の `FieldHandle` | コントローラーと入力クライアントの弱い参照、識別できる入力先、窓と対応機能 | 有効化時に結び、対象の破棄で解放。窓番号や同一オブジェクトだけでは同じ編集と認めない |
+| IME 共通の入力先管理 | 現在の受け口への弱い参照と有効化番号。[統合版の切替](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L966-L1007)に相当 | MainActor 上で一つ。交代時は旧表示を止め、途中で別の有効化が成立したらそちらを優先。遅れた無効化で別の受け口を解除しない |
+| 各 Core の `InputState` | その受け口の結び付きと入力先別の `FieldRecord` | 操作の種類ごとに、現在有効な入力先か、受け口に引き続き結び付く元の入力先かを再照合する |
+| Core の `ExecutionLedger` | [要求番号・書き込み順ごとの実行結果](#実行記録と古い結果)。本文は持たない | 失効後も開始済みの操作の後始末まで残す。終了後に届く重複結果から操作を再生成しない |
+| `FieldRecord` | 欄ごとの編集と中断の記録 | 離席で旧許可と実行中のタイマーは失効。[再開できる照会と未反映分の扱い](#欄の交代と再開)を区別する。入力先の破棄で解放 |
+| `EditRecord` | 編集・変更番号、通常編集または `ProtectedEdit`。保護中は周辺文を取得しない | 中断時に必要な IME 自身の表示文字と照合情報は[復旧用の記録](#復旧時の下線と新規入力)に限り、解消・置換・対象消滅で破棄。履歴や診断には転用しない |
+| `Operation` と `Token` | 受け口・欄・有効化・操作番号、対象があれば編集と版、通信時は要求番号 | 操作ごとに返答と後始末を分け、返答後の打鍵は破棄。開始済みの処理は完了まで識別を維持 |
+| `Permit` | 操作の Token、照合した対象範囲・保護区分・書き込み順 | 本文を書く唯一の部品 `HostAdapter` が呼び出しの直前に一度で消費。新編集や保護変更で旧許可は無効 |
+| IMK コントローラー | 確認したモードと既存の `Client` 一つ。セッション ID と再生履歴は Client 内部に一組 | 受け口と同じ寿命。欄ごとに接続を保存しない。通信失敗ごとに作り直さない |
+| C++ の `Session` と変換器 | 読み、文節、手選択、変換、補正の期限・採否、確定と学習の対応 | [既存の責任分担](titiq_architecture.md#現行の入口と変更目標)を維持。Swift は反映に必要な出力だけを受ける |
+
+**欄の往復**　[欄の交代と再開](#欄の交代と再開)を参照。別の受け口に切り替わるときは旧表示を止め、Client を受け渡さない。
+同じ受け口を使い回す場合も、離れるだけで確定要求を作らない。以前のクリックや書き込み許可を復活させず、アプリから来た確定要求を独立して扱う。
+[入力欄の往復](titiq_input.md#editing-across-input-fields-on-mac)と [#139 の再入例](https://github.com/nissy/Titiq/issues/139#issuecomment-7765016530)を参照。
+
+## 表と実装の対応
+
+行 ID は試験の開始条件。実行時に Swift が同じ変換状態を持つと、補正が進んだ瞬間に両者がずれる。
+試験では操作列でその状態に入り、操作前の出力と必要に応じ C++ 試験側の観測で前提を確認する。
+
+| 行 | 入るきっかけ | 実際に判断する場所と次の変化 |
+| --- | --- | --- |
+| DIRECT | 編集なしでオフを確認 | `Mode` が直入力を確認。かなで有効化して A |
+| A | 日本語で編集なし、最後の下線を終了 | Session の入力前。文字で B または C。確定と新しい下線が同居したら A を挟まない |
+| A の派生 | `HALF_ASCII` で下線なし | OFF を要求。受け口の切替処理と変換側の成否を別に照合し、[モードの照合](#モードの照合)に従って次打を確認。日本語 A と同じ出力を仮定しない |
+| B / C | オフ／オンで読みを入力 | Composer と Session。C から自動変換が表示されれば D。明示変換で E |
+| D | 自動変換を表示 | Session のライブ表示。Space で現在の候補から E。保留表示と補正待ちを同一視しない |
+| E | 通常の変換候補に入る | `CanContinueConversion` が入力継続を判断。[#55 の例外](titiq_swift_input.md#候補を選んでから文字を打つ場合)は E の文字だけ。候補を載せただけでは手選択にしない |
+| F | 予測を実際に選ぶ | 予測を所有する変換器。Esc で選択前の入力へ。単に一覧が出た段階は B/C/D のまま |
+| R / R_READY / RC | 選択再変換の原文、読み準備後、候補選択中 | Session が原文と読みを所有し、現在の段階で Space を解釈。RC → Esc は R_READY。再編集終了で通常設定へ |
+
+復旧・失敗・再入は各行の実行中にも起こる。[回帰試験との対応](titiq_swift_input.md#復旧中の次の一打)で別に判定する。
+
+| 列 | 入口からの受け渡し | 意味を決める場所 |
+| --- | --- | --- |
+| 文字 | 配列と修飾を含む `KeyEvent`。代表 a | Session の入力・継続と確定範囲。E/F/RC の差を Swift で推測しない |
+| Space | `SPACE` | Session が変換、初回一覧、次候補を区別 |
+| Return | `ENTER` | Session が返す未処理または確定。欄外の `SUBMIT` と起点を区別 |
+| Delete | `BACKSPACE` | Session が読み・入力の削除、アプリへの返却を決める |
+| Esc | `ESCAPE` | Session が取消、読み、予測前の入力、原文のどこへ戻るかを決める |
+| 英数 | 直入力または編集中の半角英数要求 | `Mode` が下線と要求元を確認し、OFF または入力種別の変更へ |
+| かな | ひらがな要求 | `Mode` が必要なら ON、続いて入力種別を確認・変更 |
+
+[委譲の境界](titiq_swift_input.md#キーを渡す境界)で OS 操作・Command・通知・表現不能を分ける。
+それ以外は [KeyCodeMap](../src/mac/KeyCodeMap.mm) で表現し、同じ打鍵を複数の入口で処理しない。Tab、矢印、数字、修飾付きも同じ入口。
+Mac 側が DIRECT のときは[統合版の直入力判定](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L3167-L3184)を使う。
+通常キーで変換側に送るのは `IsDirectModeCommand` に該当するものだけ。割り当てのない無修飾 JIS 円キーで設定が `BACKSLASH` なら、一度だけバックスラッシュを挿入して消費する。その他の通常キーはアプリへ返す。
+Command 自体で事前確定しない。変換器の欠落をアプリ委譲の証拠にしない。
+
+### モードの照合
+
+- [統合版の切替](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L1378-L1432)と[キー表のモード規則](titiq_swift_input.md#下線をどう扱うか)を使う。入力種別の変更と変換を伴う打鍵は[補正中の操作表](titiq_swift_input.md#補正の確かめ中)で区別する。
+  英数で OS が ABC に移るときは届いた確定要求・無効化を処理し、届かなかった打鍵を合成しない。[登録別の観測](titiq_swift_input_evidence.md#打鍵への一次応答)と下線中の製品試験を区別する。
+- `ModeState` は Mac の入力種別、進行中の要求先と変換側の最終確認値を区別する。送信前に確認値を消さない。OS 通知と打鍵が同じ切替を要求しても二重実行しない。打鍵の途中で確認のための `GET_STATUS` を追加しない。
+  同じ編集で切替処理を完了した場合、通信失敗でも Mac の入力種別を更新し得る。次の打鍵の振り分けは統合版に合わせて Mac 側の値を使う。結果不明を変換側の成功と記録しない。
+- [Session の OutputMode と GetStatus](../src/session/session.cc) では `status.activated=false` が直入力。有効なら `status.mode` を使い、`comeback_mode` は一時入力の戻り先とする。
+  [下線なしで HALF_ASCII を受けた場合](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L2269-L2284)は DIRECT への切替を求める。`switchMode` が失敗を返した場合はその出力処理を打ち切る。通信が失敗しても手元の切替が完了した場合とは区別する。
+
+## 変換側との契約
+
+[統合版の IMK 受け口](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L904-L946)ごとに一つの [C++ Client](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/client/client.cc#L495-L564) を持つ。
+Client と [Mac IPC](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/ipc/mach_ipc.cc) は変更しない。Swift は公開操作を同期で呼び、変換要求の戻り値 `Bool` と `Output` を受け取る。
+接続・再試行・履歴は Client が管理し、キーの意味と変換結果は [Session](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/session/session.cc) が決める。
+
+[試作](https://github.com/nissy/Titiq/blob/368810600223eadb7c37a27c0c71702b3cc9f6cc/src/mac/swift_input_candidate/README.md#replacement-decision)で除外した接続と履歴再生を引き継ぐ。
+[事前確認 (g)](titiq_swift_input_evidence.md#製品接続の前提)の XPC 実験は製品の接続先を発行する経路を持たない。
+新規 XPC や二方式の自動切替は採用せず、従来 IPC で試作の署名確認まで実証したとは扱わない。
+
+### 境界で渡す値
+
+型名は責任と必須項目を定めるための案。Swift と Objective-C++ の間は不変の値と不透明な参照を使う。
+SDK オブジェクト、C++ ポインタ、可変の protobuf は所有側から外へ貸し出さない。
+
+| 値 | 必須の区別と契約 |
+| --- | --- |
+| `Event` | 有効化・無効化、打鍵、モード要求、アプリの確定要求、候補操作、原文の再編集、補正照会、各操作の結果。入力先と発生元を保持 |
+| `Step` と `Effect` | [遷移結果](#状態機械と実行器)は単数。外部操作は照会、接続準備、変換要求、1回の書き込み、表示更新、予約のいずれか。結果は同じ操作番号の Event として戻す |
+| `Observation` | 通常欄は値あり・範囲なし・取得不能・禁止を区別し、長さ0の選択を消さない。保護欄は下線範囲と保護・所有の事実だけを扱う。[明示的な再変換](#書き込みと復旧)に限った選択の受け渡しを通常の観測値に混ぜない |
+| `Request` | 操作番号、要求番号、要求種別と内容、現在の設定・入力欄の能力・許された文脈。番号は Mac が各呼び出しを照合するために使う。Client 内部の試行には採番しない |
+| `Reply` | 呼び出した場合の `Bool` と `Output`。エラーコード、セッション ID、消費の有無と値、モード、確定文字と ID、下線・文節・カーソル、削除範囲、候補の種類・行・選択、補正予約、私的入力、確定後の新規入力の区別。省略と空を保存。呼び出し前の中止には応答を作らない |
+| `WritePlan` と `WriteOutcome` | 元の対象と期待した変化、次の1操作。結果は未実行・反映確認・対象変更・反映不明。呼び出し前後を区別し、確定済み部分と未実行の残りを分離 |
+| `Disposition` | 元キーを返す、またはここで処理を終える。返却対象のない通知には発行しない。エラーは成功と分け、段階・理由・呼び出し結果・本文への反映を保持。本文、選択文字、打鍵列を診断へ出さない |
+
+### 送信と応答
+
+[既存のプロトコル](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/protocol/commands.proto)を使う。受け口は呼び出し前の中止と呼び出し後の失敗を区別し、
+成功時もキーの消費、確定、アプリでの反映を別々に確認する。打鍵の処理中に `GET_STATUS` を追加しない。[モードの照合](#モードの照合)を参照。
+
+**通常キーの事前照会**　[統合版の入口](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L3204-L3217)に合わせ、[表の前提](titiq_swift_input.md#接続と応答)を全て満たすときだけ `TEST_SEND_KEY` を呼ぶ。特に受け口に編集中の文字があるときは呼ばない。ライブ設定から照会の有無を推測しない。
+
+[照会が失敗した場合や補正が無効の場合](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm#L7157-L7200)も、取得が許される通常の前文は使える。
+[保護中](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm#L7202-L7224)は照会も前文取得も行わない。事前照会の消費値で打鍵の委譲を決めず、
+[本送信](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L3219-L3280)の前にも対象と保護を確かめる。選択再変換にはこの照会を使わない。
+
+**応答の扱い**　[操作別の判断](titiq_swift_input.md#接続と応答)に従う。
+候補操作は一覧番号・入力先・版・候補種別・ID・表記を照合し、選択の成否は Session が決める。
+補正照会は[最初の Space の変換を進める](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/session/session.cc#L5643-L5683)ことがある。
+[古い照会への応答](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/session/session.cc#L5401-L5407)で現在の編集や待ちを消さない。
+候補操作や補正照会の結果から元の打鍵をアプリに返さない。
+
+### 待機と送達の境界
+
+**一打の中で同期呼び出しが戻るまで待ち、対象と応答を確認して返す。** Swift 独自の通信期限や待ち行列は設けない。
+[Client の既定値](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/client/client.cc#L82-L96)は通常30秒、`DEBUG` 定義時100秒。
+[Mac IPC](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/ipc/mach_ipc.cc#L261-L355)では検索後の送受信ごとに適用され、[起動待ち](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/client/server_launcher.cc#L96-L158)や復元もあり、一打全体は30秒を超え得る。
+[補正の期限](titiq_swift_input.md#補正の確かめ中)は Session が管理する。通信の待ち時間とは分けて測る。
+[実装後の確認](titiq_swift_input_evidence.md#未確認)では起動直後・通常・辞書読み込み直後・補正中・通信停止の5条件で、元キーの返答までの時間と次打を記録する。
+
+[Client 内部の再試行](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/client/client.cc#L514-L564)を Swift は個別に観測できない。
+`true` は最終応答の ID と成功コードの確認を表す。`false` から元の要求が未実行だったとは判断できない。
+呼び出し回数から通信回数や実行回数を推定しない。
+
+### 復元するもの
+
+**Client は変換側の未確定入力を再構築し、Swift はアプリに残る下線と編集の所有者を確認する。**
+[履歴の更新と再生](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/client/client.cc#L279-L414)はアプリへの反映確認を待たない。Swift に再生用の打鍵履歴を持たせない。
+[再接続の比較条件](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/docs/titiq_input.md#reconnecting-during-input)と[既知の弱点](#統合版から引き継ぐ既知の弱点)を区別する。
+[入力先が替わる場合](#欄の交代と再開)と、接続だけを失った場合を区別する。
+
+[`RestoreFailed`](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/client/client.cc#L310-L327) は、変換側の未確定分を見込んでいれば `RESTORE_FAILED`、なければ `SESSION_FAILURE` を出力に設定し、`false` を返す。
+その際に[履歴と未確定分の記録を初期化](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/client/client.cc#L416-L432)するため、同じ編集の失敗が次の呼び出しでも通知されるとは限らない。
+**失敗した要求の種類に応じて、対象の編集が残っている場合の処理を決める。** 次の打鍵で同じ失敗を検出できることを前提にしない。
+
+| 失敗を受けた呼び出し | 統合版での分岐と参照先 |
+| --- | --- |
+| 事前照会と通常キー | [事前照会](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L3207-L3217)の失敗時は補正用の前文長を0として進む。通常キーの[最初の本送信](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L3237-L3255)での `RESTORE_FAILED` は[復旧中の次の一打](titiq_swift_input.md#復旧中の次の一打)に従う |
+| 編集中のコマンド | [候補操作やタイマーからの補正照会](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1962-L1990)の `RESTORE_FAILED` は元の下線の復旧を試みる。[再有効化時の補正照会](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2333-L2352)は失敗時に同じ編集が残っていれば中断する |
+| 確定・モード切替 | [`SUBMIT`](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2527-L2577)・[`OFF` と入力種別の変更](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1394-L1431)では編集中の文字があるときに `RESTORE_FAILED` を扱う。直入力からの `ON` の戻り値は使わない |
+| 再変換・取り消し | [選択再変換](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1743-L1755)と[取り消しの準備](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2018-L2024)は失敗時に書き込まない。下線を付けた後の `UNDO` は[取り消し時の再照合](#確定部分確定取り消し)に従う |
+
+## 書き込みと復旧
+
+互換動作の細部は統合版 `1c4a350f6` の実装と回帰試験を基準にする。
+`Core` が「今の操作を続けられるか」を決め、`HostAdapter` が許された照合と一回ごとの書き込みを担う。
+既存 Client の戻り値と出力、アプリでの反映は別々に判定する。
+
+### 欄の交代と再開
+
+- **無効化**　[候補を隠してタイマーを止める](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1051-L1089)。同じ編集のまま別の有効化が割り込まなければ、進行中の部分確定や未反映の残りを打ち切り、`RESET_CONTEXT` を要求する。元の下線に属する未送信の補正照会は残せる。
+- **同じ欄に戻る**　[元の下線・選択・本文を照合してから予約を引き取る](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2333-L2352)。照合中の再有効化で失わず、送信後の中断では繰り返さない。復帰時に保護中なら[本文を読まず旧変換と照会を打ち切り](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1186-L1220)、下線は[復旧](#復旧時の下線と新規入力)に回す。
+- **同じコントローラーで欄を交代**　[統合版の交代処理](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L967-L1025)に従い、旧下線を切り離す。`NotifyInputOwnerChanged` の後に所有者を再確認して `RESET_CONTEXT` を要求する。新しい入力先の設定を初打前に反映する。A→B→A でも A の旧補正は再開しない。[両モードの照会回数と次打](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm#L2095-L2187)で同じ欄への復帰と区別する。
+  [リセット](https://github.com/nissy/Titiq/blob/1c4a350f6/src/client/client.cc#L495-L518)では Client が接続準備より先に復元用の履歴を初期化する。[リセット失敗後の次打](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4574-L4619)も照合する。
+
+### 保護中の読み取り
+
+[前文の照会中と送信直前](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L3192-L3262)に保護を確かめる。途中で保護を検出した通常キーは前文を捨て、同じ編集なら再試行も含めて `PASSWORD` で送る。送信後の保護開始では同じ編集への応答を残す。
+[開始時から保護中の明示的な選択再変換](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1693-L1755)だけは選択部分の取得と反映前の再照合を許す。周辺文は付けず、読み取り中の保護変更は[両方向とも中止](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm#L4742-L4753)する。
+
+Swift は保護中も復旧に必要な[中断記録](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1757-L1767)に限り、入力先に結び付けて開始位置・IME が表示した文字・元の範囲の照合情報を残す。
+この記録のためにアプリの本文や選択を取得しない。[Client の打鍵の保持・再送](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/client/client_test.cc#L1840-L1868)と[学習の保存制限](titiq_input.md#when-an-input-source-says-not-to-save)は別に検査する。
+
+### 反映中の再入
+
+`Core` は外側と内側の操作を区別し、[キーの入口](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L3000-L3064)と同じ順で判定する。無効な入力先からの打鍵はアプリへ返す。有効な欄では次の順に扱う。
+
+1. **挿入中・部分確定中**　同じ編集の `insertText` 中、または部分確定の対象照合から[後半の下線更新](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2121-L2175)まで、別の変換要求を重ねない。新しいキー押下は旧操作を打ち切り、`RESET_CONTEXT` を呼んでアプリへ返す。部分確定中はこの判定が下線照合中の判定に優先する。
+2. **未反映分があり、同じ編集の下線を照合中**　1 に当たらず、モード切替キー・変換側で表現できるキー・キー押下のいずれかなら、[`checkingMark_ == editRevision_`](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L3059-L3063)で処理済みを返す。下線照合全般に広げない。
+3. **通常の下線更新**　[`setMarkedText` 中](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2508-L2522)という理由で打鍵を一律に止めない。新しい編集が始まれば、[外側の復帰時の照合](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2255-L2263)で古い続きだけを止める。
+
+内側の委譲・消費で外側の返答を変えない。例えば[変換側で消費済みの外側の打鍵](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L3264-L3280)は、反映中の再入後も処理済みとして一度返す。[部分確定の再入試験](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm#L4107-L4223)も参照。
+
+### 確定・部分確定・取り消し
+
+**アプリからの確定要求**　無効化で以前の操作の許可は失効する。その後の [`commitComposition:`](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2549-L2577) は独立した要求として、[元の入力先との結び付き](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1309-L1327)が続く場合にその編集の確定だけを新たに許可できる。
+通常の打鍵や補正のための有効化は復活しない。挿入中・部分確定中・未反映分ありなら受けず、中断した下線の復旧には再有効化が要る。
+通知に発生時の編集番号はない。同じ送信元で編集が入れ替わった後に届いた古い通知は、受信時に発行する番号だけでは識別できない。
+表示文字を使う条件は [`SUBMIT`](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2527-L2577) と [`OFF`](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1394-L1405) で異なる。後者の成功時に確定結果がなければ取消を許す。
+
+**部分確定**　[#174 の表](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)に従い、後半は元の挿入先を再照合して別の許可で書く。
+[最初から保護中](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm#L4225-L4271)で挿入先を記録できなければ残りの文字を持ち越さない。[前半の直後に保護開始](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm#L3670-L3765)なら本文と選択の照会、後半の書き込みを止める。対象が既知なら同じ編集で未実行分だけを保ち、保護解除後も元の位置で照合できたときだけ再開する。
+
+**確定取り消し**　[同じ確定 ID で準備と実行を分ける](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2002-L2084)。`PREPARE_UNDO` の範囲と確定語を再照合し、下線を付けて[受理を判定](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L662-L724)した場合だけ `UNDO` を呼ぶ。失敗時にその場で処理できない下線は入力先別の中断記録に移す。
+
+### 復旧時の下線と新規入力
+
+`Recovery` は[復元失敗の直後](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1931-L1959)と[中断後の再照合](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1879-L1926)を区別する。前者では[本文を読めなくても表示文字を使う場合](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L566-L632)があり、後者の通常欄では本文の照合が必要になる。
+保護中は下線範囲だけを調べ、[表示文字で終える処理](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L500-L506)と、中断記録に `AnchoredMark` がある場合の[末尾に空文字を挿入する処理](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1820-L1844)を分ける。
+
+[手元で下線を終える操作](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1804-L1818)自体は追加の通信を伴わない。[残りの破棄](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1686-L1691)や[旧編集の打ち切り](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1769-L1793)では `RESET_CONTEXT` を呼ぶ。
+[別位置への入力](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1846-L1875)や[文字の再試行](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L3237-L3255)を含む打鍵の扱いは[復旧の回帰試験](titiq_swift_input.md#復旧中の次の一打)、保証できない点は[既知の弱点](#統合版から引き継ぐ既知の弱点)を参照。
+
+## 移すものと書き直すもの
+
+下表の試作ファイルは [比較用の版](https://github.com/nissy/Titiq/tree/368810600223eadb7c37a27c0c71702b3cc9f6cc/src/mac)にある。
+「残す」は判断と検査例の継承を指す。試作のソース一式を新ブランチに移してから削る作業はしない。
+
+| 出典 | 引き継ぐ | 書き直す、または製品に入れない |
+| --- | --- | --- |
+| 統合版 `main.mm`、`mozc_imk_input_controller.mm`、`mozc_imk_input_controller_test.mm` | IMKServer の寿命、欄の往復、範囲照合、下線終了、部分確定、取り消しの成立条件と反例 | 初期化、通知、状態管理、反映を分割。旧クラスを Swift から呼び出さない |
+| `KeyCodeMap.h/mm`、`Session`、`client.cc/h`、`mach_ipc.cc` | キー変換、操作の解釈、既存 IPC、未確定分の復元とプライバシー規則 | 統合版の Client・IPC は変更せず、Swift 境界の要求と返答だけを変換する。試作の通信方式は使わない |
+| [直入力・円キー](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L3167-L3184)と[下線なしの半角英数](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2274-L2280) | 初回。既存の直接入力用の割り当てと円キー設定、空の半角英数からの復帰 | キー変換とモード確認を分け、同じ文字を二度渡さない |
+| [英数・かな連打](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L3124-L3149) | 初回に入口を接続。英数2回の `COMMIT_RAW_TEXT`、かな2回の再編集・取り消し・文字種変更 | 物理キーの単打と連打を分け、成立した組の2打目を再利用しない |
+| [`output.url`](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2109-L2113) と [`launch_tool_mode`](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2287-L2303) | 初回。リンク、設定、辞書、単語登録の起動 | 既存の起動条件・選択の保護を維持。再描画や古い応答で再起動しない。初回の未接続分も配布切替前に照合する |
+| `Lifecycle.swift`、`Port.swift` | 一か所で状態を進め、操作番号付きで結果を戻す | 前回失敗後の英字限定や待機中の委譲、巨大な任意メソッド群と試験入口を廃止 |
+| `EditProof.swift`、`SelectionStart.swift`、`SelectionEdit.swift` | 読み取り許可、元の範囲と原文、操作の前後照合 | 不一致時に記録を捨てる処理を復旧に置き換える |
+| `CandidatePresentation.swift`、`ModeTransition.swift` | 一覧の識別と更新、切替の要求と確認を区別 | 一覧の有無によるキー判断、切替前のモード消去を持ち込まない |
+| `ControllerSDK.h`、`Info.plist`、`Controller.h/mm`、`ControllerSDKInternal.h`、`ControllerPort.mm`、`main.cc` | 通知型と登録情報の対応、生成・有効化の順序 | 製品起動から Swift へ結ぶ入口を新設。確定要求も必須にする |
+| `WireFacts.h/mm`、`PreparedSessionEval.*`、`prepared_reply_validation.h` | 省略と値、呼び出し前の中止と呼び出し失敗の区別 | 英小文字と Enter の限定検査を持ち込まず、要求ごとの応答検査を共通化 |
+| `ProductPort.*`、`MacPeer*`、`admitted_peer.*`、`closed_xpc/`、`SingleWire.*`、`Unix*` | 失敗の試験条件だけを参照 | 製品にリンクせず、別の起動・IPC・固定操作を増やさない |
+| `Trial.mm`、`IMKProbe.mm`、`OffscreenSdkHost.inc`、`MachPeerPreflight.cc`、`CocoaBindingMain.mm`、`LiveEditor.mm`、`extract.py` | 再入・無効化などのシナリオ | 試験ターゲット内に限定し製品にはリンクしない。製品にテスト用選択・通信先の注入を公開しない |
+
+## テストの組み立て
+
+キーの期待値、内部の遷移、過去の反例、生成した操作列を別々に集計する。
+全検査で操作順と発生回数を照合し、単体で試した範囲と実アプリで確認した範囲を区別する。
+
+### 1 表の全マス
+
+1. 試験ターゲットの生成処理が[状態表](titiq_swift_input.md#状態とキー)の列名と順序を検査し、全11行のうち「両方」の6行をオンとオフに展開する。
+   17条件 × 7列 = **119件**。`(行ID, ライブ設定, 列名)` を一意のキーとして JSON に出力する。
+   生成物はビルド出力だけに置く。製品に表を読ませず、同じ期待値を別ファイルで再管理しない。
+2. 1件に `id / live / key / expectedAction / setup / variants / evidenceStatus` を持たせる。
+   表の語ごとに検査する差分を定義し、準備データには疑似本文、選択、設定、事前操作、必要な候補と時刻を置く。
+   入力列の最後に前提が成立したことを確かめる。製品が実際に返した値を正解に転記しない。
+3. 119件は通常時の意味だけを検査する。従来の復旧行の14件を[独立の回帰検査](titiq_swift_input.md#復旧中の次の一打)へ移し、読み準備後の R_READY の14件を独立させた。旧 ID を新 ID の合格実績に流用しない。
+   故障を起こす検査では通常行の ID に試験名・割り込みの時点・条件を追加し、正常時とは別に集計する。事前照会が起動しない条件で架空の照会失敗を注入しない。
+   B の最初の一覧設定、補正の有無・進行中・期限到達・遅着、起動直後、部分確定の残り、本文取得不能を区別する。
+   英数は日本語のみ登録／英字も登録、IME に届く／ABC へ移る、下線あり／なし、空の半角英数からの OFF 成否を区別する。登録だけから通知順を推定しない。
+   R は原文からの Space、R_READY は RC → Esc 後の Space・Esc・追加入力を両設定で比較し、元の選択範囲と前文が保たれることを検査する。
+   DIRECT は割り当て・修飾・円キー設定を変え、空の半角英数、一時英数と復帰、切り替え拒否の次打も区別する。
+4. 例として `E / オフ / 文字` は「きょうは」→ Space → 候補を選択 → i。前半を一度確定し後半だけ下線。
+   オンは確定0回で選択と文節を維持する。本文、下線の開始・長さ、選択、モード、候補の行とページ、
+   送信・委譲・確定・学習回数、次の打鍵を照合する。文字列だけ一致しても合格にしない。
+5. 欠落、重複、未知語、準備失敗、実行0件は失敗。F・RC の文字と半角英数切替後の次打も初回に含め、統合版の同条件での振る舞いを比較基準にする。
+   表の案と比較結果が異なれば理由を確かめて表に戻す。未実行・確認待ち・回数の観測不能を合格に数えない。
+
+**設定とソースで確認済み（2026-12-16）**　[既存の Swift 試験](https://github.com/nissy/Titiq/blob/368810600223eadb7c37a27c0c71702b3cc9f6cc/src/mac/WordRegisterInitialTest.swift#L1-L9)は XCTest を使用し、この受け口で初めて Swift Testing を使う計画。
+[rules_swift 3.5.0](https://github.com/nissy/Titiq/blob/368810600223eadb7c37a27c0c71702b3cc9f6cc/src/MODULE.bazel#L100) の `swift_test` には、
+[ライブラリを読み込み XCTest と Swift Testing を実行する経路](https://github.com/bazelbuild/rules_swift/blob/d23fdf08525f28fadeec51ac1fe1691ea9c3cdc4/tools/test_discoverer/TestDiscoverer.swift#L120-L148)がある。
+[tools/check.zsh の bazel test 段](https://github.com/nissy/Titiq/blob/368810600223eadb7c37a27c0c71702b3cc9f6cc/tools/check.zsh#L449-L453)は
+[`manual`・`nomac` を除く対象](https://github.com/nissy/Titiq/blob/368810600223eadb7c37a27c0c71702b3cc9f6cc/tools/check.zsh#L163-L195)から通常は変更の影響を受けるものを選び、`--all` で全対象を選ぶ。
+
+**一括検証で確認すること**　[SwiftTestingRunner](https://github.com/bazelbuild/rules_swift/blob/d23fdf08525f28fadeec51ac1fe1691ea9c3cdc4/tools/test_observer/SwiftTestingRunner.swift#L51-L59)は実行入口が見つからない場合にそのまま戻る。
+ほかの試験だけが成功した場合を見逃さないよう、対象の選択、検出、実行結果を分け、表の119件の識別子と一件ずつ照合する。
+対象が選ばれても Swift Testing の試験が検出されない場合は、その結果を未検出として残し、同じ生成データと検査処理を XCTest の一つのテスト内で順に実行する。
+最初の不一致で打ち切らず、失敗した行 ID・ライブ設定・キーを全件報告する。XCTest の「1件成功」だけでは表の合格にしない。通常の検査失敗は代替に切り替える理由にしない。
+
+### 2 編集状態と出来事の全組み合わせ
+
+編集段階 × 操作段階（操作なしを含む）× 出来事の種類を代表値で列挙する。遷移先、発行した操作と終了理由を検査する。
+到達不能な組み合わせは除外理由を個別に記す。拒否可能な入力は除外せず、無作用や後始末を確かめる。
+別欄に移った既知の完了と、対応する操作のない完了を対にする。重複要求の発行、打鍵の `idle` 終了、種類の違う結果の採用は失敗とする。
+関連値には一致・不一致、古い世代、別の欄、保護の切替、書き込み前後、期限の前後を含める。
+同じ状態へ異なる操作順で到達し、同じ条件で次打の役割を比較する。全組み合わせの列挙だけで任意の値や実行順まで検査したとは扱わない。
+
+### 3 統合版の再発防止
+
+- [統合版の Mac 回帰試験](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm)と[再接続試験](https://github.com/nissy/Titiq/blob/1c4a350f6/src/session/client_reconnect_test.cc)を元の試験名でたどれるように移す。入力列、途中の変更、アプリの処理、確認値をひと組にする。未移植・対象外とその理由も残す。
+  [前半挿入中の試験](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4107-L4150)では内側の i をアプリへ返し、リセットは1回。外側は出力を直接与えている。Swift では実際の打鍵から入る対の試験で、外側は処理済み、内側は委譲と各1回の返答も検査する。
+  後半の下線反映中、通常の下線更新中、照合中にも割り込ませ、既存の確認値と再入前後の実行記録を照合する。
+  `FailedReplayFinishesTheMarkOnceBeforeOtherActions` では中断後の新しい英数による OFF が一度だけ届くことを確認する。
+  `ReconvertDoesNotReadTextUnderSecureInput` で一度の取得を確認するのは再変換結果がない条件。成功時は選択文字の再照合、途中での保護変更時は旧操作の中止を調べる。
+  `KeyContextKeepsTheReplyWhenProtectionChangesDuringSend` で送信後の応答の扱いも検査する。
+  `TestSendKeyCancelKeyIsReadOnlyUntilSendKey`、`ZenzCheckStateByOperationTable`、`ZenzCheckWaitEndsAtItsLimit` は
+  [Session 試験](../src/session/session_test.cc)の比較基準に残す。
+- 単体では AppKit に依存しない遷移を試す。同じケースを製品の進行役・キー変換・応答判定・SDK 操作と組み、
+  外側の IMK クライアント、時計、IPC の相手だけを交換する。正常系は実際の `SessionHandler` に通し、失敗は境界で起こす。
+  モード、選択、候補、確定の実装は必須。テストだけで成功する省略可能なメソッドを作らない。
+- 本文や学習の検査には疑似データと一時プロファイルを使う。学習は試験側の記録先と同じ確定 ID で観測する。
+  試験用のホスト・時刻・通信障害・学習観測は `testonly` ターゲットに限定する。配布対象の依存関係に試験用の起動口や固定応答が入れば不合格。
+- C++ 側で実際の Client と起動・再試行の判断を通す。起動待ち、履歴再生途中の失敗、解釈前の拒否、送信後の切断を分け、初回送達、受理回数、内部再送、破棄時の追加要求を検査する。
+  通常欄で「kyou」の先頭だけ600 ms遅れる条件を含め、打鍵の欠落・英字混入・重複、待ち時間、復帰後の次打を確認する。
+  保護中の未確定入力と通常欄での非公開指定を分け、Swift の記録、Client の再生、永続学習、診断出力を別に数える。
+- 起動前、事前照会中、送信後の故障を試験相手で作る。Swift が見る戻り値が同じでも、相手側の受理と再実行の有無を別に照合する。
+  打鍵なしの補正照会中の停止・再生、A→B→A、RESET_CONTEXT 失敗の直後の次打も含める。旧変換の復活や補正失敗だけで起きる確定を検出する。
+  アプリの確定要求は呼び出し失敗・確定結果なし・書き込み開始後の再入を分け、下線の終了、追加学習と再送の有無を調べる。
+
+### 4 操作の履歴と本文モデル
+
+試験用の `FakeDocument` は欄ごとの本文を UTF-16 列として保持し、下線・選択とともに実際の内容と IME への報告を別にする。製品の照合関数を流用しない。
+[CodeMirror の編集試験](https://github.com/codemirror/view/blob/fbff59ba004d80d8c914f64c42586387b08706ac/test/webtest-composition.ts#L6-L53)も参考に、
+次の性質をアプリ名に依存せず切り替え、組み合わせる。
+
+- 置換範囲を無視する、一打の最後の下線更新だけを反映する、下線の開始を末尾として報告する。
+- 本文や範囲を取得できない、同じ長さの別の語に変える、終了後も古い下線範囲を返す。
+- 書き込み直後に選択を移す、通知中に欄を移る、読み取り中に保護を有効にする。
+
+必須の組み合わせは、①同じ長さの「東京」に変更後、本文のみ取得不能、②位置指定への対応を表明しながら実際は無視、
+③範囲と文字が一致したまま実際の下線だけ終了、の三つ。試験側だけが知る実態を製品の許可判定に渡さない。
+アプリが委譲されたキーを処理するところまで模擬し、次の打鍵を含めて本文と下線を確かめる。
+
+試験用の通信相手には遅延、返信欠落、切断を発生させる。独立した簡単な参照モデルに、許可された変更とアプリ自身が加えた変更を適用する。
+変換の正解は入力表と既存の試験を使い、参照モデルに変換処理を複製しない。各操作でセッションや予約を作り直さず、
+送信・照会・許可・書き込み・委譲・表示・学習・終了の順序と回数を同じ時系列で確認する。
+
+| 検査する性質 | 検査内容 |
+| --- | --- |
+| 操作の終了 | 一打の最終返答は必ず1回。安全にアプリへ返すべき打鍵は必ず返す。Swift の呼び出し、相手の受理、本文の作用、アプリへの委譲を個別に数える |
+| 入力の再開 | 通信と対象欄の照合が回復したら、復旧判定が有限回で終わる。試験では回復後の最初の有効な入力と続く入力まで通常行の本文・選択・下線・返却先を照合する。再開せず終了だけを返し続けた場合は失敗 |
+| 確定と反映 | 同じ確定の反映は高々1回、成功すべき確定は1回。確定後の新しい下線には別の許可が必要 |
+| 本文の保護 | 許可なし、別の欄、失効後の追加書き込みは0回。許可範囲外の本文は保ち、アプリの変更を古い表記に戻さない |
+| 保護中の操作 | 開始時からの保護と明示選択が揃う再変換だけ選択部分の取得・再照合を許す。周辺文取得、Swift の打鍵履歴、永続学習は0件。送信中の保護切替と Client の再生を別集計し、未達を隠さない |
+
+統合版と同じ動きか、上記の性質を満たすかを二つの結果として残す。統合版でも失敗する例を期待値の緩和や除外で合格にしない。
+
+通常は乱数の種を固定して両モードで短い操作列を試す。**長時間の生成試験はユーザーの依頼時だけ**行う。
+失敗時は生成器の版、種、疑似イベント列を残し、前提と失敗を保ったまま短くして固定の回帰試験に加える。実入力や保護欄の内容は記録しない。
+
+### 検査の順序
+
+- 一括実装中は表からの単体試験だけを実行する。完成後の独立レビューを経て、一括検証の先頭で共有 Client と旧受け口の回帰試験を実行する。続いて開発用・最適化ビルド、実接続、
+  仮想 Mac と実アプリ、両設定の再発防止試験をまとめて行う。初回失敗・再実行・中断を分ける。
+  失敗は表の前提か設計のどこに反したかを先に特定し、必要な訂正と反例を加えてから実装を直す。
+
+## 過去の失敗と、この設計でどう防ぐか
+
+「試作」は2026-12-16 に共有した [`eeaede294` の6点の静的評価](https://github.com/nissy/Titiq/tree/eeaede294f7d8a799adcaef559fa7308782852f0/src/mac)。
+実機で起きたと認定するものではない。「相談」は同日のユーザー・Claude・Codex のやり取り。右端は今後の検査で、合格実績ではない。
+
+| 過去の問題・出典 | 防ぐ部品・約束 | 再発を見つける検査 |
+| --- | --- | --- |
+| 補正待ちが入口に散り両設定で規則が逆転 [12/10](https://github.com/nissy/Titiq/commit/c220d3f36) | 待機は Session に集約 | 同じ補正中に Return・欄外確定・削除・モード変更を比較 |
+| 最初の一覧の判断が3か所に分散 [12/12](https://github.com/nissy/Titiq/commit/f907019bd) | [後続の仕様変更](https://github.com/nissy/Titiq/commit/053bdeb62)を含め Session に従う。Swift に先頭ページ指定を足さない | 表示中の語、最初の一覧、次候補、ページ位置を操作順別に比較 |
+| 英数の失敗でモード消失、直入力の通常キーを消費（試作1） | 最後の確認値と要求先を分離 | 切替拒否・通知重複・応答欠落の次に文字、空白、改行、削除 |
+| 表現できるキーまでアプリに渡す（試作2） | KeyCodeMap の共通入口 | 数字、記号、Tab、矢印、修飾、F7 も変換可否と送信回数を検査 |
+| 失敗直後・補正中・一覧の有無で行き先が変わる（試作3） | 編集と一打を分け、役割は Session で決める | 状態と出来事を列挙し、別順序で到達した同じ条件から Delete・Space・↓を比較 |
+| 下線を残して状態だけ破棄し後続入力が止まる（試作4） | 欄別の中断と反映記録を維持。統合版の返却条件を使う。対象が不明なままの再開は保証できない | 次の2打で本文、入力の進行、委譲先と下線を確認 |
+| 確定要求が空、接続は最初の一度だけ（試作4） | 確定通知と既存 Client の再接続を使用。致命的な接続エラーからの復帰は未解決 | 通常切断と時間切れを分け、無入力時の停止と後続入力も確認 |
+| 主な操作だけを試し状態表がない（試作5） | 119件を生成し開始条件も照合。`FakeDocument` で入力先の挙動も変える | ID 集合、操作履歴全体、生成列の各段階を照合。未確認を分離 |
+| テストだけ切替が成功し実物の欠落を見逃す（試作5） | 同じ進行役・モード・接続窓口を使う | 同じ入力列で単体と製品のモード、委譲、反映を比較 |
+| 試験用の選択開始が製品契約に混入（試作6） | 試験用の相手を製品から分離 | 製品の依存関係と公開入口を確認 |
+| 開発用だけの失敗を未実行で見逃す [4233ee2da](https://github.com/nissy/Titiq/commit/4233ee2da) | ビルド種別ごとに必須試験を指定 | `also_fastbuild` 対象を含め双方の実行記録を確認 |
+| 確定取り消し後に本文を失う [#133](https://github.com/nissy/Titiq/issues/133)・[#134](https://github.com/nissy/Titiq/issues/134) | `HostAdapter` で置換後も元の位置・読み取り幅を使って実際の下線と本文を確認し、次打前に再照合 | 末尾報告、2文字ずつの照合、隣の同じ語、欄の往復後の次打 |
+| 古い候補を別の欄に適用 [#119](https://github.com/nissy/Titiq/issues/119) | 一覧番号と欄・編集の照合 | 同じ ID・同じ表記の別一覧へ遅延クリック |
+| 移動先で前の文字を確定 [#121](https://github.com/nissy/Titiq/issues/121) | Token 照合で適用と後始末を分離 | B の最初の出力前に確定要求。A→B→A で旧操作の追加読取・書込0回、実行済みの確定を繰り返さない |
+| 手で変えた区切りを全体候補が越える [#171](https://github.com/nissy/Titiq/issues/171) | 掲載・自動選択・明示選択と範囲の判断を C++ に残す | 表示・確定・学習範囲を手選択の前後で比較 |
+| 同じ欄で下線が先に終わる [#173](https://github.com/nissy/Titiq/issues/173) | 送信前・反映前後の実際の下線と所有者を照合。終了を認めたら旧操作を失効 | 終了を挟み古い確定・書き戻し0回。識別不能の例も別に記録 |
+| 確定後の残りを移動先へ書く [#174](https://github.com/nissy/Titiq/issues/174) | 前半の反映後に確定部分・長さの変化・下線終了・カーソルを確認できた場合だけ後半を許可 | 1回目の直後に長さ0のカーソルを移動し後半を止める。元の位置に戻ったときも確認 |
+| 本文の照会中に保護が始まる [#114](https://github.com/nissy/Titiq/issues/114) | 外部呼び出しの前後で保護を再照合し、読み取りを止めて取得済みの前文を破棄 | 選択照会・本文取得・短い範囲での再試行に保護開始を挟み、追加取得と前文利用が0回 |
+| 入力元が保存を禁止しても補正拒否の追加・解除が残る [#175](https://github.com/nissy/Titiq/issues/175) | 確定時の保存制限を Session が適用 | 外部禁止時は追加・解除とも0回。[#167](https://github.com/nissy/Titiq/issues/167) の通常離席では明示判断を維持 |
+| 非公開の確定語が次の学習につながる [#192](https://github.com/nissy/Titiq/pull/192) | 宣言の継承と前文の遮断を別に管理 | 同じ欄での再接続、別の欄、明示解除後の新しい語に対する履歴のつながりを検査 |
+| 別の欄での補正拒否まで取り消す [#176](https://github.com/nissy/Titiq/issues/176) | 共有記録の順序は C++ に残し、本文の取り消しが成立した確定 ID だけを渡す | 同じ語を2欄で拒否・解除し、取り消す順序を入れ替える |
+| 作りかけに例外を追加し続けた（試作履歴・相談） | 基準版から書き直し、責任別に分担 | 変更理由を表と反例に結び、同じ判断の複製を独立レビュー |
+| 解決済みの下線処理を再発明（相談） | 過去の修正・試験・実験の順で参照 | [既存の復旧](titiq_swift_input_evidence.md#配布版と統合ブランチの復旧処理)と位置指定だけの実験を区別 |
+| 出典のない Return の決定（相談） | 合意・観察・提案を別に管理 | [12/16 の決定 C](titiq_swift_input.md#return)、既存試験、表の照合 |
+| まれな復旧条件で本筋が停止（相談） | 既存の記録と反例を照合し、合意済みで独立した作業を先に進める | 未確認事項に確認時期を付ける。本文消失の既知の反例は合格にしない |
+| 設定とプレビューが不一致 [e903ac72c](https://github.com/nissy/Titiq/commit/e903ac72c) | 状態から表示を生成し、`ShowsPanelWhileTyping` 等の既存判定を共有 | 設定変更直後にプレビュー、実表示、関連する表示条件を照合 |
+| 道具が停止・異常・初回失敗を見逃す [c5c1f0da1](https://github.com/nissy/Titiq/commit/c5c1f0da1)・[#61](https://github.com/nissy/Titiq/issues/61)・[#101](https://github.com/nissy/Titiq/issues/101) | 終了値・件数・完了記録をすべて要求 | 停止、途中終了、0件、初回失敗後の再成功を意図的に混ぜて集計を検査 |
+
+### 設計で保証しきれない点
+
+型で許可の複製を防いでも、アプリが実際に置換した位置や下線の存続は証明できない。Swift の発行回数からサーバーの実行回数も推定できない。
+継ぎ足しや出典の誤りは独立レビューで確認する。Space の関連修正をすべて同一不具合の再発として数えない。
+
+### 統合版から引き継ぐ既知の弱点
+
+第3回までの照合対象は [統合版](https://github.com/nissy/Titiq/tree/1c4a350f6)。以下は既存の制約、または同じ方式で残る検証課題。
+実験用 IME の結果やコード上の可能性を製品の再現事実と区別する。移植時に当該現象を正しい動作として固定しない。
+
+| 場面 | 根拠と限界 | まとめての確かめで見る結果 |
+| --- | --- | --- |
+| Chrome と下線の終了 | [試験 IME](titiq_swift_input_evidence.md#chrome-での下線終了)で未確定範囲の**本文**が18回とも取得不能。終了後に範囲・本文が一致しても再挿入で「L日本日本M」、存続中の新規入力で「LいM」になった | クリック、欄の往復、英数、アプリへの返却の後に、消失・重複・入力停止を検出する |
+| 確定取り消し・部分確定中の再入 | [置換範囲の試験](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5212-L5246)と[再入試験](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4178-L4223)だけでは位置指定を無視する相手を保証できない | 範囲対応の申告と実動作を独立に変え、隣接する同じ語、再挿入、次打による上書きを確認 |
+| 手元の終了と変換状態のずれ | [リセットの返答を使わない](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L1678-L1691)。[失敗時も次打へ進む試験](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4574-L4619)は旧状態の消去を証明しない | 欄交代、手元だけの確定、残り破棄で旧入力が戻らないか調べる |
+| 保護中の再変換・送信中の保護変更 | [選択の再照合](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L1693-L1754)が必要。送信後の保護開始では[返答を残す](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7351-L7382)。すでに起きた学習を止めた証拠はない | 読む範囲、保護が変わる時点、本文と学習を別々に確認 |
+| 保護打鍵の一時保持 | [Client の試験](https://github.com/nissy/Titiq/blob/1c4a350f6/src/client/client_test.cc#L1840-L1882)は PASSWORD の打鍵もメモリに残し、新しいセッションへ再送する例を含む。診断ログから内容を除くことと保持ゼロは別 | 模擬入力で復元・ログ・学習を区別する。保持・再送ゼロの要件は既存 Client では未達 |
+| 打鍵が本文に現れない | [復旧や照合中の終了](titiq_swift_input.md#復旧中の次の一打)では、処理済みの返答だけで次打や文字の反映を保証できない | 割り込みの位置、元の打鍵と次打、実際の本文を照合し、打ち直しが必要な条件を記録 |
+| 部分確定中の保護開始 | [元の挿入先の照合](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L2132-L2156)ができず、[次の操作](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L3059-L3088)で後半が失われ得る | 「今日は」と未反映の「い」で、保護の継続・解除と次打、禁止された読み取りの有無を確認 |
+| 同じ欄に遅れて届く確定要求 | [確定通知](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L2549-L2577)が同じ入力先の新しい編集開始後に届く場合、受信時に付ける番号だけでは元の編集を特定できない。発生順自体が未確認 | A→B→A の後、新しい下線の前後で確定要求を受けた場合を分ける |
+| 再試行と履歴 | [内部の条件付き再試行と履歴更新](https://github.com/nissy/Titiq/blob/1c4a350f6/src/client/client.cc#L495-L564)はアプリ反映より前。処理済みの補正要求も[再生対象になり得る](https://github.com/nissy/Titiq/blob/1c4a350f6/src/client/client.cc#L312-L413)。実際の重複や復元失敗は未確認 | 応答消失、反映途中の交代、補正の再生で確定・学習・表示の回数を照合 |
+| 通信停止とその後の入力 | [時間切れ後の接続確認](https://github.com/nissy/Titiq/blob/1c4a350f6/src/client/client.cc#L194-L215)で SERVER_FATAL になると同じ Client は自動復帰しない。補正照会でも主スレッドが止まり得る | 時間切れ前後の待ち、英字混入、通常行への復帰を測る。再開不能は合格にしない |
+
+本文消失・誤挿入・保護の未達は配布切替の判断に残す。共有部品の修正が要る場合は両受け口を対象にする。新規 Issue の登録はユーザーの確認後に行う。
+
+## ファイルと組み立て順
+
+新規ファイルの置き場は `src/mac/swift_input/` の案。矢印の先を待たずに分担できるよう、最初に上の受け渡しとエラー条件を固定する。
+以下は一括実装の依存順で、各段階で実アプリを起動する手順ではない。
+起動と登録には既存の `main.mm` と `Info.plist` のクラス名を使う。`--define TITIQ_SWIFT_INPUT=1` で Swift 側の受け口だけをリンクする。既定の配布経路は維持する。実行時の切替や自動退避は行わない。
+表は Bazel のルート外にあるため、試験入力だけを相対シンボリックリンクで参照する。試験用の JSON と Swift 定数は同じ生成処理でビルド出力に置く。
+
+| 順 | 担当するファイル案 | 完了条件 |
+| --- | --- | --- |
+| 1 | `Contracts.swift`、`BridgeTypes.h`、`tests/MatrixCases` | 値・所有・省略・時刻・終了条件と119件の識別子を固定。自動生成した入力と期待値の型を一致させる |
+| 1の直後 | `main.mm`、`Info.plist`、`IMKController.mm`、`InputDriver.swift`、`MozcBridge.mm`、`HostAdapter`、製品のビルド定義 | 最初に製品の起動口 → IMK → Swift → 既存 Client → 本文反映・同期返答の一本を結ぶ。試験用の入口や固定応答で代用しない。実機で通ったかは完成後に一括検証 |
+| 2a | `InputState.swift`、`KeyRouting.swift`、`Mode.swift`、`Recovery.swift` | 編集と一打を分け、AppKit なしの Core に純粋な遷移、実行記録と許可の発行条件を集約 |
+| 2b | `EditProof.swift`、`WritePlan.swift`、`HostAdapter.swift`、`HostAdapter.mm` | 保護専用の型と再照合を揃える。Swift 内で一回限りの許可を消費し、SDK 操作の結果を Core に戻す |
+| 2c | `MozcBridge.mm`、`ReplyDecoder.mm` | 統合版の Client と IPC を無変更で使用。呼び出し結果の解釈を照合し、一括検証の先頭で既存の [client_reconnect_test](../src/session/client_reconnect_test.cc)・[Mac 回帰試験](../src/mac/mozc_imk_input_controller_test.mm)・[session_test](../src/session/session_test.cc) がすべて変更なしで通る |
+| 2d | `tests/` の表・状態遷移・回帰用データ、`FakeDocument`、操作列の生成と照合 | 同じ必須契約で正常・拒否・遅延・切断・再入を準備。回帰試験の実行は全体レビュー後 |
+| 3 | `InputDriver.swift`、`Presentation.swift`、`IMKController.mm`、`main.mm`、`Info.plist`、`src/mac/BUILD.bazel` | `@MainActor` で一打を同期処理し、IPC との循環待ちを防ぐ。IMK 起動、登録名、一覧と位置、照会の予約、確定要求、終了処理の抜けをなくす |
+| 4 | 試験ターゲットと検証手順 | 全差分を独立レビューし、同一の版で一括検証。失敗時は仕様・設計・反例の順に戻る |
+
+2a〜2d は並行。状態の所有者は 2a、本文操作は 2b、通信は 2c に限定し、結合時の入口とビルド定義は一人が担当する。
+
+### 最初の区切りと後で確かめる項目
+
+最初の区切りでは、入力を受ける経路と型、表から生成する試験入力を確認する。普通の一回の書き込みと、先に確定してから次の下線を置く応答を `ReplyWrites` で区別する。
+後者は [#174](https://github.com/nissy/Titiq/issues/174) の照合と復帰を備えた処理に限って実行する。
+[統合版の区別](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2181-L2185)に従い、確定文字と残りの文節にそれぞれ文字がある場合だけを部分確定とする。項目の有無と文字の有無は区別する。
+本文の SDK 呼び出しは `HostCalls.mm` に閉じ、呼び出しが戻ったことと本文への反映を分ける。
+この時点では配布対象にせず、表の件数を実際の変換動作の合格件数に含めない。
+
+### 基本実装での境界の確認
+
+- 同じ欄の準備中と下線の照合中は重複する有効化で処理を置き換えない。準備中の打鍵はアプリへ返す。別の欄や無効化を挟む復帰は別の操作とする（統合版の `FirstKeyWaitsForTheNewClientsCapabilities`、`RepeatedActivationDuringReturnKeepsTheCommit`）。
+- 保護中も下線長ゼロによる終了は判定できる。通常の初打の送信中に保護が変わったときは受理済みの返答を尊重し、選択・本文の追加取得や取り消し用の記録はしない（`SameFieldEndedMarkDoesNotReplaceCurrentSelection`、`KeyContextKeepsTheReplyWhenProtectionChangesDuringSend`）。
+
+- [委譲するキー](titiq_swift_input.md#command-と下線)は通常の打鍵の入口でアプリへ返す。アプリにしか扱えない操作を理由に、本文を照合して復旧・確定を始めない。部分確定中と残りの保留中は統合版の中断条件を先に扱う。
+- 有効化では相手の交代と同一の相手への復帰を区別する。設定と表示先を結び付けてから再表示する。再表示は送信済みの補正照会を予約し直さない。
+- [統合版の部分確定](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2216-L2232)のとおり、後半の開始位置が得られなくても前半の確定と打鍵の処理済み判定は維持する。文書長は確定前の本文だけで反映前後を取り違える場合の補助に限る。
+- **普段の打鍵の照合は[統合版と同じ条件](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L1186-L1261)にする。** 途切れていない下線では、長さゼロの報告で終了を検出する。選択位置、報告長の完全一致、本文の読み返しを継続条件にしない。中断記録のない初打も含めてアプリの暗黙の置換を使う。通常の下線更新後は呼び出しの成否と所有者・保護の変化だけを調べ、直後の読み返しで反映を判定しない。新たな照合を加える場合は統合版との差と必要な理由を記す。
+- クリック、離席、取り消しなどで元の範囲の検証が必要になった下線を通常の継続と区別する。照合できない中断中の下線を新規入力として上書きしない。再変換では選択文字と保護状態を前文取得の前後と反映前に照合する。部分確定後は前半・選択位置・下線の長さゼロが確認できる場合だけ次の文字を置く。残りを書いている最中に別の打鍵が来た場合は分割処理を中止して打鍵を返す。
+- かな連打の組はモード処理から再編集に進む時点で一度だけ使う。成立後の3打目は新しい組の先頭、不成立なら2打目から再試行する（統合版の `DoubleTapKanaStartsANewPairAfterRestoringText`、`TripleTapKanaUndo`）。
+- 設定と入力先の能力は有効化の結果として Core が受け取り、再取得分は次の操作から使う。前文取得の要否と照合材料は要求・照合の値に含める。
+- [応答の後処理](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L2266-L2326)ではモード表示・ツール・コールバックの順序を守る。遅延なしは即時実行、予約は入力先と操作を照合する。取り消しと再変換は専用経路を共有する。下線は文節の強調とライブ変換時の選択指定を引き継ぎ、カーソル通知で本文を確定しない。
+- 設定の取得失敗を表示先の所有権と混同しない。接続の復帰後に候補を出せるよう、表示先を有効化時に結び付け、接続後に設定を再取得する。
+- [下線更新中の再入](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2508-L2522)では、書き込み開始済みの通常の下線を内側が照合できるようにする。開始した事実だけで反映成功を記録しない。
+- 保護中に離席先から戻った場合は、位置だけで旧編集を復活させない。`ProtectedReturnCannotReplaceAnUnverifiableMark` と同様に旧要求・補正を止め、元の文字を書き戻さず、選択や本文を読まない。
+
+- 全体の実装までに、部分確定の再入と中断、保護の切替、欄の往復、復旧の結果を統合版の回帰試験に照らす。本文の消失・別欄への反映・打鍵の欠落は優先して扱う。
+- 表の通常入力に加え、予測と再変換後の追加入力、半角英数にした次の一打、一覧の初期設定による違いを統合版と比べる。
+- 開発用ビルドで保護中の打鍵をログに残さないこと、製品の起動・入力ソースの登録条件・アプリごとの下線の扱いは完成後にまとめて確かめる。
+一つの入力で役割が重なった場合は、判断の置き場を先に訂正してから実装する。
+
+## 後から変えにくい五つの判断
+
+| 選ぶ構成 | 理由 | 見送る案と理由 |
+| --- | --- | --- |
+| 編集と一打を別の型で表し、キーの意味は Session に残す | 直前の操作の途中経過を次の一打に持ち越さない | 変換状態の複製や、欄の状態に書き込みの段階を含めると、編集と操作の寿命が混ざる |
+| 純粋な遷移、外部操作一つ、本文の書き手一つ | 書き込みごとに許可を消費し結果を再照合。表示は状態から生成 | 複数操作の一括許可は途中の選択移動に弱く、表示からの確定は二重反映を招く |
+| 保護を実行時に再照合し、古さの判定を一元化 | 旧結果の適用を止めても実行済みの事実を保つ | フラグの確認だけでは読み忘れが起き、失効した通知の一律破棄では既に書いた事実を失う |
+| MainActor で既存 Client の同期処理を完了させる | 起動・復元の途中で打鍵を打ち切らず、要求の戻り値とキーの返却を区別 | 一打全体の短い期限で別処理の完了前に返すと、欠落や英字混入を招く。同期時の停止は一括検証で測る |
+| 製品と同じ部品で表・遷移・回帰・生成列を照合 | 操作ごとの作用の順序と回数、実アプリの反例までたどれる | 主要経路と最終本文だけの比較では、余計な操作と途中の失敗を見逃す |
+
+## 作業の順序と完了条件
+
+| 作業の区切り | 対象範囲 |
+| --- | --- |
+| 初回の一括実装 | [基本の5項目](titiq_swift_input_evidence.md#一度に書く範囲)に必要な候補窓の表示・選択、入力モード表示、設定の読み込み、補正の照会、確定の取り消し、予測・再変換の入口と7キーの操作、直入力・円キーと半角英数からの復帰 |
+| 全体レビューで初回に含めた操作 | 通常の入力に必要なコールバック、入力メニュー、URL とツール起動、クリックとカーソル更新、かなの再試行 |
+| 次段階の既存機能の接続 | 初回の一括検証後に、残る候補操作、予測・再変換の全操作、連打とショートカットの網羅、ルビと関連表示を既存の設定とつなぐ |
+
+2026-12-16、ユーザーの「では作り始めてください」を受けて一括実装に着手。型と表のレビュー後、基本実装を通して次のレビューに進む。
+
+### 基本実装の単体試験と一括検証への申し送り
+
+比較基準は `1c4a350f6`。Swift の入口は `--define=TITIQ_SWIFT_INPUT=1` で選ぶ。既定の入口と LiveEditor は引き続き統合版を使う。
+`src/` で `bazel test --config=oss_macos --define=TITIQ_SWIFT_INPUT=1` に次のターゲットを一つずつ指定する。
+
+- `//mac/swift_input:input_contract_test` は 10 組 90 件が合格。通常入力の同じ 119 通りを、表の検査と、変換側の応答を指定して実際の Swift の状態遷移を通す検査の両方で使用した。短い操作列は両モードで各 3 列、各 64 操作。入力欄を模した SDK 境界の試験を含む。状態と出来事の検査は到達する代表経路を対象とした。
+- `//mac/swift_input:tool_actions_test` は 3 件が合格。アクティブな欄への通知、メニューの接続先、ツールとリンクの起動条件を検査した。起動先を模擬し、実際のアプリは開いていない。
+- `//mac/swift_input:generate_matrix_test` は表からの生成と不正な表の拒否の 2 件が合格。
+- 一括検証では実際の Session の応答・候補順位・学習と取り消し、接続断、製品の起動と IMK 通知、補正と候補窓を確認する。同じ相手が別の欄に再利用される状況、本文取得不能、部分確定後に下線の終了を確認できず残りを反映できない場合を重点的に比べる。模擬応答の合格をこの検証の合格に含めない。
+[品質基準](titiq_quality.md)に従い、変換・実表示・学習・取り消しと次打まで記録する。最初の5項目の通過と第2-C全体の完了は分ける。
+統合ブランチの main への取り込みと Swift の配布切替も別に判定する。
+**旧受け口を外す条件案**　Swift へ配布切替後、少なくとも2週間、本文・保護・入力継続に関わる重大な回帰がなく、
+同等機能の確認と旧配布物への切り戻し手順が揃った時点で、ユーザーの確認を得て旧受け口だけを削除する。
+
+#### 全体レビュー後の回帰確認
+
+修正前に [EditProofTests.swift](../src/mac/swift_input/tests/EditProofTests.swift) で次の 12 条件の失敗を確認し、修正後は同じ条件で合格した。IMK の問い合わせ先を模擬し、実装の Core と HostAdapter を通した結果。実アプリでの発生頻度は未確認。
+
+| 模擬した場面 | 両モードでの確認値 |
+| --- | --- |
+| 読み返しが古い、下線長の報告も遅れる場合を含む（4 条件） | 「き」→「きょ」→「きょう」の下線を継続し、途中の確定・リセットなし |
+| 中断の記録がなく、アプリにだけ下線がある（2 条件） | 初打と次打が「あ」→「あい」と反映される |
+| Word・Excel・PowerPoint 相当の欄に戻り、元の下線を特定できない（6 条件） | 選択と本文の取得なし。元の下線に書き込まず、打鍵をアプリへ返す |
+
+[統合版の回帰試験](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm)から、同じ欄の再有効化、部分確定中の再入、保護状態の変更、再変換、かな連打などの確認値を移した。
+[RecoveryTests.swift](../src/mac/swift_input/tests/RecoveryTests.swift) と [ReplyTests.swift](../src/mac/swift_input/tests/ReplyTests.swift) は模擬した入力先や応答を使う。統合版の全試験の移植や、両方の実装を同じ実アプリで比較する検証は完了していない。
+一括検証で、部分確定の後半を保留してから書く途中に別の打鍵が入る順序、入力先が同じ情報を返したまま編集を終える場合、メニューの実表示、ツールからの結果の戻り先を確認する。
+
+## 判断の根拠
+
+- [第2-A #137](https://github.com/nissy/Titiq/issues/137) の A1〜A7 は[分担図](https://github.com/nissy/Titiq/issues/137#issuecomment-7688139883)、
+  [状態遷移](https://github.com/nissy/Titiq/issues/137#issuecomment-7688151206)、[問題一覧](https://github.com/nissy/Titiq/issues/149#issuecomment-7688165313)、
+  [資料の反証](https://github.com/nissy/Titiq/issues/149#issuecomment-7688201080)、[保守性5題](https://github.com/nissy/Titiq/issues/149#issuecomment-7688182778)、
+  [独立確認](https://github.com/nissy/Titiq/issues/149#issuecomment-7688223651)を参照。固定5題は変更しない。
+- A8 は [#150 の採用記録](https://github.com/nissy/Titiq/issues/150#issuecomment-7699109160)と
+  [変換・学習・復旧の分担](https://github.com/nissy/Titiq/issues/150#issuecomment-7698951735)。
+  A9 [潜在不具合](https://github.com/nissy/Titiq/issues/172#issuecomment-7699715376)、A10 [原因分類](https://github.com/nissy/Titiq/issues/177#issuecomment-7701229066)、
+  A11 [上流との比較](https://github.com/nissy/Titiq/issues/178#issuecomment-7701571052)と[再レビュー](https://github.com/nissy/Titiq/issues/150#issuecomment-7701712867)を反例に使用。
+- [統合した変更 #138](https://github.com/nissy/Titiq/issues/138)、[同じ欄の終了 #190](https://github.com/nissy/Titiq/pull/190)、
+  [部分確定 #191](https://github.com/nissy/Titiq/pull/191)、[継続判定 #201](https://github.com/nissy/Titiq/pull/201)、
+  [補助出力の対象 #203](https://github.com/nissy/Titiq/pull/203)を基準にする。出典に疑義が出たら[資料の運用](titiq_quality.md#ドキュメントの運用)に戻る。
