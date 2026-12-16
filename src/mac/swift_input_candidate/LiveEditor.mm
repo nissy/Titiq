@@ -172,18 +172,23 @@ struct Observation {
   size_t selectionMatchedSession = 0;
   size_t selectionReplies = 0;
   size_t selectionReflected = 0;
+  size_t selectionTailShapeStops = 0;
 };
 
-bool IsSelectionReply(const Output& out) {
+enum class SelectionReply { kStart, kReading, kRestore };
+
+// Wire shape only: Swift still validates the exact current mark and the
+// operation's expected return text before offering any AppKit write.
+bool IsSelectionReply(const Output& out, SelectionReply kind) {
   const auto& status = out.status();
   const auto& preedit = out.preedit();
   if (!out.IsInitialized() || out.error_code() != Output::SESSION_SUCCESS || !out.unknown_fields().empty() ||
-      !out.has_consumed() || !out.consumed() || !out.has_preedit() ||
+      !out.has_consumed() || !out.consumed() ||
       (out.has_mode() && out.mode() != mozc::commands::HIRAGANA) ||
       !status.unknown_fields().empty() ||
       (status.has_activated() && !status.activated()) ||
       (status.has_mode() && status.mode() != mozc::commands::HIRAGANA) ||
-      status.undo_available() || out.has_result() || out.has_deletion_range() || out.has_callback() ||
+      status.undo_available() || out.has_deletion_range() || out.has_callback() ||
       out.has_candidate_window() || out.has_all_candidate_words() || out.has_incognito_candidate_words() ||
       out.removed_candidate_words_for_debug().ByteSizeLong() != 0 ||
       out.has_key() || out.has_url() || out.has_launch_tool_mode() || out.has_config() || out.has_server_version() ||
@@ -191,15 +196,24 @@ bool IsSelectionReply(const Output& out) {
       out.has_dictionary_cost_lookup_result() || out.has_command_sequence_resume_generation() ||
       out.replay_key_after_commit() || out.private_input() || out.live_conversion() ||
       out.live_conversion_pending() || out.pre_live_conversion_reading() || out.zenz_live_correction_pending() ||
-      out.zenz_preceding_text_request_length() != 0 || out.has_zenz_live_correction_debug() ||
-      preedit.segment_size() == 0 || !preedit.has_cursor() || !preedit.unknown_fields().empty() ||
+      out.zenz_preceding_text_request_length() != 0 || out.has_zenz_live_correction_debug()) return false;
+  if (kind == SelectionReply::kRestore) {
+    const auto& result = out.result();
+    return !out.has_preedit() && out.has_result() && result.type() == mozc::commands::Result::STRING &&
+        result.unknown_fields().empty() && result.tokens_size() == 0 && !result.has_undo_id() &&
+        result.cursor_offset() == 0 && !result.value().empty() && String(result.value()) &&
+        (!result.has_key() || String(result.key()));
+  }
+  if (!out.has_preedit() || out.has_result() || preedit.segment_size() == 0 ||
+      !preedit.has_cursor() || !preedit.unknown_fields().empty() ||
       preedit.has_highlighted_position() || preedit.is_toggleable()) return false;
   size_t scalars = 0;
   for (const auto& segment : preedit.segment()) {
     const auto& bytes = segment.value();
     if (!segment.unknown_fields().empty() || !segment.has_annotation() ||
         segment.annotation() != mozc::commands::Preedit::Segment::UNDERLINE ||
-        !segment.has_value_length() || bytes.empty() || !String(bytes) || segment.is_pending_roman() ||
+        !segment.has_value_length() || bytes.empty() || !String(bytes) ||
+        (kind == SelectionReply::kStart && segment.is_pending_roman()) ||
         segment.has_corrected_reading() || segment.has_reading_correction_type() ||
         (segment.has_key() && !String(segment.key()))) return false;
     const auto count = std::count_if(bytes.begin(), bytes.end(),
@@ -247,8 +261,19 @@ class IsolatedConnection final : public mozc::mac_candidate::Connection,
       return TQTrialDeliveryNotSent;
     }
     ++seen_.edits;
-    if (!Evaluate(input, output) || !output.has_id() || output.id() != seen_.session ||
-        !output.has_consumed()) return TQTrialDeliveryUnknown;
+    if (!Evaluate(input, output) || !output.has_id() || output.id() != seen_.session) {
+      return TQTrialDeliveryUnknown;
+    }
+    if (selection_fixture_) {
+      const auto shape = input.key().special_key() == KeyEvent::ESCAPE ?
+          SelectionReply::kRestore : SelectionReply::kReading;
+      if (!IsSelectionReply(output, shape)) {
+        ++seen_.selectionTailShapeStops;
+        output.Clear();
+        return TQTrialDeliveryUnknown;
+      }
+    }
+    if (!output.has_consumed()) return TQTrialDeliveryUnknown;
     ++seen_.replies;
     *seen_.last.mutable_input() = input;
     *seen_.last.mutable_output() = output;
@@ -269,7 +294,7 @@ class IsolatedConnection final : public mozc::mac_candidate::Connection,
     ++seen_.selectionRequests;
     const bool matched = Evaluate(input, out) && out.has_id() && out.id() == id;
     if (matched) ++seen_.selectionMatchedSession;
-    if (!matched || !IsSelectionReply(out)) {
+    if (!matched || !IsSelectionReply(out, SelectionReply::kStart)) {
       out.Clear();
       return TQTrialDeliveryUnknown;
     }
@@ -683,6 +708,8 @@ int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
   constexpr size_t kOldChecks = 14;
   const auto session = seen.session;
   NSUInteger seedInserts = 0;
+  // Unrecognized raw shape is HOLD only if the same host did not change.
+  bool unchangedTailShapeStop = false;
   auto safe = [] {
     ObserveSafety();
     return NSApp && NSApp.activationPolicy == NSApplicationActivationPolicyProhibited &&
@@ -717,6 +744,10 @@ int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
     const auto old = seen.edits, oldReply = seen.replies;
     const auto oldStart = seen.selectionRequests, oldStartReply = seen.selectionReplies;
     const auto oldMatch = seen.selectionMatchedSession, oldReflection = seen.selectionReflected;
+    const auto oldShapeStops = seen.selectionTailShapeStops;
+    const auto oldMarks = g_editor.initialWindowMarkWrites, oldInserts = g_editor.initialWindowCommits;
+    const auto oldRevision = g_editor.titiqRevision;
+    unchangedTailShapeStop = false;
     seen.last.Clear();
     const BOOL handled = [entry handleEvent:event client:g_editor];
     if (!safe()) return false;
@@ -730,6 +761,9 @@ int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
           @"selection_reply":@(seen.selectionReplies-oldStartReply),
           @"selection_matched_session":@(seen.selectionMatchedSession-oldMatch),
           @"selection_swift_reflected":@(seen.selectionReflected-oldReflection),
+          @"tail_shape_stops":@(seen.selectionTailShapeStops-oldShapeStops),
+          @"mark_writes":@(g_editor.initialWindowMarkWrites-oldMarks),
+          @"insert_writes":@(g_editor.initialWindowCommits-oldInserts),
           @"session":String(std::to_string(seen.session)), @"opens":@(seen.opens),
           @"mark_location":@(g_editor.markedRange.location), @"mark_length":@(g_editor.markedRange.length),
           @"selection_location":@(g_editor.selectedRange.location), @"selection_length":@(g_editor.selectedRange.length),
@@ -737,6 +771,10 @@ int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
           @"raw_list":@(seen.replies == oldReply+1 && seen.last.output().has_candidate_window()),
           @"rendered_list":@(ViewShown(look::kCandidateView))});
     if (!safe() || !session || seen.session != session || seen.opens != 1) return false;
+    unchangedTailShapeStop = handled && seen.selectionTailShapeStops == oldShapeStops+1 &&
+        seen.edits == old+1 && seen.replies == oldReply &&
+        g_editor.initialWindowMarkWrites == oldMarks && g_editor.initialWindowCommits == oldInserts &&
+        [oldRevision isEqualToNumber:g_editor.titiqRevision];
     if (code == kVK_LeftArrow) return delegated && seen.edits == old && seen.replies == oldReply;
     // The old contract is about the resulting mark, not how many requests a
     // Kana tap itself emits. Observe both taps, then evaluate the first mark
@@ -779,13 +817,17 @@ int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
       } else if ([name isEqualToString:@"Backspace"] && step.count == 1) ok = key(kVK_Delete, @"\x7f");
       else if ([name isEqualToString:@"Escape"] && step.count == 1) ok = key(kVK_Escape, @"\x1b");
       else return finish(2, @"unexpected_old_key");
-      if (!ok) return finish([name isEqualToString:@"Left"] ? 2 : 1, @"old_key_not_delivered");
+      if (!ok) {
+        if (unchangedTailShapeStop) return finish(2, @"selection_tail_shape_unverified");
+        return finish([name isEqualToString:@"Left"] ? 2 : 1, @"old_key_not_delivered");
+      }
     } else if (NSString* text = step[@"type"]; text && step.count == 1) {
       for (char letter : Str(text)) {
         const auto it = LetterKeys().find(letter);
         if (it == LetterKeys().end()) return finish(2, @"old_keyboard_mapping_unavailable");
         if (!key(it->second, [NSString stringWithFormat:@"%c", letter])) {
-          return finish(1, @"old_reading_key_not_delivered");
+          return unchangedTailShapeStop ? finish(2, @"selection_tail_shape_unverified") :
+                                          finish(1, @"old_reading_key_not_delivered");
         }
       }
     } else if (NSDictionary* checks = step[@"check"]; checks && step.count == 2) {
@@ -829,8 +871,7 @@ int RunReconversionEdit(NSDictionary* stepsCase, TQSwiftInputController* entry,
             g_editor.initialWindowCommits == seedInserts;
         Log(@{@"phase":@"selection_start_checkpoint", @"reflected":@(started),
               @"old_predicates_reached":@(g_result->checks), @"tail_reached":@NO});
-        return finish(started ? 2 : 1, started ? @"selection_started_tail_unverified" :
-                                                 @"selection_start_evidence_missing");
+        if (!started) return finish(1, @"selection_start_evidence_missing");
       }
     } else {
       return finish(2, @"unexpected_old_step");

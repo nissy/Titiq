@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 import Foundation
 
-@objc public enum TQTrialSelectionRead: Int { case none, metadata, exactSelection, exactMark }
+@objc public enum TQTrialSelectionRead: Int { case none, metadata, exactSelection, exactMark, exactRestored }
 
 // Metadata authority never authorizes a document substring.
 @objc public enum TQTrialReadPurpose: Int { case ordinary, selectionMetadata, selectionBody }
@@ -164,12 +164,13 @@ enum ObservedRequest {
 
 enum SelectionObservation {
     case tap(TimeInterval)
-    case exact(SelectionStartAnchor)
+    case exact(SelectionStartAnchor), edit(SelectionStroke)
 
     var query: TQTrialQuery {
         switch self {
         case .tap: return TQTrialQuery(selection: .metadata)
         case let .exact(anchor): return TQTrialQuery(probe: anchor.range, selection: .exactSelection)
+        case let .edit(input): return input.query
         }
     }
 }
@@ -181,9 +182,12 @@ extension Work {
         switch self {
         case .observing(_, .request(.selection)): return .observingTap
         case let .sending(plan), let .offering(plan, _, _):
-            if case .selectionStart = plan.target { return .mayHaveSent }
-        case .writing(_, _, .confirm(.selectionStarted)),
-             .observing(_, .confirm(.selectionStarted)):
+            switch plan.target {
+            case .selectionStart, .selectionEdit: return .mayHaveSent
+            default: break
+            }
+        case .writing(_, _, .confirm(.selectionStarted)), .writing(_, _, .confirm(.selectionEdited)),
+             .observing(_, .confirm(.selectionStarted)), .observing(_, .confirm(.selectionEdited)):
             return .mayHaveSent
         default: break
         }
@@ -195,10 +199,16 @@ extension Work {
         switch self {
         case .observing(_, .request(.selection(.tap))): return false
         case let .observing(_, .request(.selection(.exact(anchor)))): return anchor.matches(fact)
+        case let .observing(_, .request(.selection(.edit(input)))): return input.matchesMetadata(fact)
         case let .offering(plan, _, _):
-            if case let .selectionStart(proof) = plan.target { return proof.anchor.matches(fact) }
+            switch plan.target {
+            case let .selectionStart(proof): return proof.anchor.matches(fact)
+            case let .selectionEdit(proof): return proof.matchesMetadata(fact)
+            default: break
+            }
         case let .observing(_, .confirm(.selectionStarted(proof, preview))):
             return proof.reflectedMetadata(fact, preview: preview)
+        case let .observing(_, .confirm(.selectionEdited(written))): return written.matchesMetadata(fact)
         default: break
         }
         return nil
@@ -249,6 +259,8 @@ extension State {
             if let proof = SelectionStart(anchor, fact) {
                 return dispatch(ticket, session, .selectionStart(proof), .selectionStart(proof.text), fact)
             }
+        case let .edit(input):
+            return dispatchSelectionEdit(ticket, input, fact, session)
         }
         work = .ready
         return .consumeKey
@@ -262,8 +274,10 @@ extension State {
 
     mutating func confirmSelection(_ proof: SelectionStart, _ preview: Preedit,
                                    _ fact: TQTrialObserved) -> Action {
-        guard proof.reflected(fact, preview: preview) else { return stop() }
-        edit?.composition = .mark(Mark(range: proof.anchor.range, text: proof.text), .continuation)
+        guard proof.reflected(fact, preview: preview), let revision = fact.revision?.uint64Value else { return stop() }
+        let source = SelectionOriginal(start: proof.anchor.range.location, text: proof.text)
+        let mark = Mark(range: proof.anchor.range, text: proof.text)
+        edit?.composition = .mark(mark, .selected(source, markRevision: revision))
         work = .ready
         return .fixtureSelectionReflected
     }

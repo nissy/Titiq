@@ -90,6 +90,9 @@ struct State {
         }
         if let action = routeMode(key, host) { return action }
         guard let edit else { return open(key) }
+        if case let .mark(mark, .selected(original, revision), nil) = edit.composition {
+            return beginSelectionEdit(key, host, MarkProof(mark: mark, revision: revision), original)
+        }
         return beginEdit(key, host, edit)
     }
 
@@ -196,7 +199,7 @@ struct State {
             if case let .mode(proof) = plan.target {
                 return acceptMode(ticket, proof, reply, field)
             }
-            if case let .selectionStart(proof) = plan.target { return acceptSelection(plan, proof, reply, field) }
+            if let action = receiveSelectionReply(plan, reply, field) { return action }
             return apply(plan, reply, field)
         default: return .consumeKey
         }
@@ -343,6 +346,7 @@ private extension State {
         case let .commit(insertion, tag): return verifyCommit(insertion, tag, fact)
         case let .mode(proof): return completeMode(proof, fact)
         case let .selectionStarted(proof, preview): return confirmSelection(proof, preview, fact)
+        case let .selectionEdited(written): return confirmSelectionEdit(written, fact)
         case let .undoPreview(content):
             guard let proof = content.verified(fact) else { return stop() }
             work = .acknowledging(ticket, proof)

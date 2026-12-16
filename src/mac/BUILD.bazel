@@ -778,6 +778,7 @@ swift_library(
         "lifecycle_trial/Lifecycle.swift",
         "lifecycle_trial/ModeTransition.swift",
         "lifecycle_trial/Port.swift",
+        "lifecycle_trial/SelectionEdit.swift",
         "lifecycle_trial/SelectionStart.swift",
     ],
     generates_header = True,

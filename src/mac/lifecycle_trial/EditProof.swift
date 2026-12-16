@@ -142,7 +142,7 @@ struct CaretMarkProof {
 }
 
 enum Target {
-    case mode(ModeProof), selectionStart(SelectionStart)
+    case mode(ModeProof), selectionStart(SelectionStart), selectionEdit(SelectionEditProof)
     case cancel(CaretMarkProof), shorten(CaretMarkProof)
     case verified(MarkProof), navigate(MarkProof)
     case candidate(MarkProof, TQTrialCandidateAction, String)
@@ -156,6 +156,7 @@ enum Target {
         case let .cancel(proof), let .shorten(proof): return proof.matches(fact)
         case let .mode(proof): return proof.matches(fact)
         case let .selectionStart(proof): return proof.matches(fact)
+        case let .selectionEdit(proof): return proof.matches(fact)
         case let .verified(proof), let .navigate(proof), let .candidate(proof, _, _): return proof.matches(fact)
         case let .prefix(rest): return rest.insertion.matches(fact)
         case let .undo(proof): return proof.matches(fact)
@@ -206,7 +207,7 @@ enum Target {
         case let .cancel(proof), let .shorten(proof): return proof.mark.range
         case let .verified(proof), let .navigate(proof), let .candidate(proof, _, _): return proof.mark.range
         case let .prefix(rest): return rest.insertion.caret
-        case .protectedFresh, .undo, .mode, .selectionStart: return nil
+        case .protectedFresh, .undo, .mode, .selectionStart, .selectionEdit: return nil
         }
     }
 }
@@ -228,22 +229,10 @@ struct Stroke {
     }
 }
 
-enum Origin { case ordinary, continuation }
-enum Composition {
-    case idle, mark(Mark, Origin, ScheduledCorrection? = nil)
-    case deferred(Remainder), committed(VerifiedUndo)
-
-    var hasNoOwnedMark: Bool {
-        switch self {
-        case .idle, .committed: return true
-        default: return false
-        }
-    }
-}
-
 enum Confirmation {
     case commit(Insertion, undoTag: UInt64?)
     case undoPreview(UndoSpan), mode(ModeProof), selectionStarted(SelectionStart, Preedit)
+    case selectionEdited(SelectionWritten)
 
     var query: TQTrialQuery {
         switch self {
@@ -251,6 +240,7 @@ enum Confirmation {
         case let .undoPreview(content): return content.query
         case .mode: return TQTrialQuery(needsCaret: true)
         case let .selectionStarted(proof, _): return TQTrialQuery(probe: proof.anchor.range, selection: .exactMark)
+        case let .selectionEdited(written): return written.query
         }
     }
 }
@@ -318,6 +308,7 @@ enum Followup {
         case .cancel: return TQTrialQuery(needsLength: true, needsCaret: true)
         case .shorten: return TQTrialQuery(needsCaret: true)
         case let .selectionStart(proof): return TQTrialQuery(probe: proof.anchor.range, selection: .exactSelection)
+        case let .selectionEdit(proof): return proof.input.query
         default:
             switch self {
             case .split, .commit: return TQTrialQuery(needsLength: true)
