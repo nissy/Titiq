@@ -56,6 +56,17 @@ std::string ReleaseRequirement(std::string_view id, std::string_view approved_te
       " and certificate leaf[subject.OU] = \"" + std::string(approved_team) + "\"";
 }
 
+ScopedCF<SecStaticCodeRef> StaticCodeAt(const std::string& path) {
+  const ScopedCF<CFURLRef> url(CFURLCreateFromFileSystemRepresentation(
+      nullptr, reinterpret_cast<const UInt8*>(path.data()), path.size(), true));
+  if (!url) return {};
+  SecStaticCodeRef code = nullptr;
+  const auto result = SecStaticCodeCreateWithPath(url.get(), kSecCSDefaultFlags, &code);
+  ScopedCF<SecStaticCodeRef> owned(code);
+  if (result != errSecSuccess) return {};
+  return owned;
+}
+
 bool ValidClosedPolicy(std::string_view id, std::string_view team) {
   return team.size() == 10 &&
       std::all_of(team.begin(), team.end(), [](char c) {
@@ -145,58 +156,63 @@ bool HasExpectedHelperSeal(const std::string& contents, SecStaticCodeRef helper)
 
 std::optional<MacPeerAdmission::ReleaseSpec>
 MacPeerAdmission::ReleaseSpec::FromCurrentBundle(std::string_view outer_id,
-                                                 std::string_view pinned_team) {
+                                                 std::string_view pinned_team,
+                                                 LocalRole local_role) {
   if (!ValidClosedPolicy(outer_id, pinned_team)) return {};
-  const ScopedCF<SecRequirementRef> app_requirement(
-      ParseRequirement(ReleaseRequirement(outer_id, pinned_team)));
-  std::string text = ReleaseRequirement(std::string(outer_id) + ".Converter", pinned_team);
-  const ScopedCF<SecRequirementRef> helper_requirement(ParseRequirement(text));
+  const bool running_helper = local_role == LocalRole::kHelper;
+  std::string app_text = ReleaseRequirement(outer_id, pinned_team);
+  std::string helper_text = ReleaseRequirement(std::string(outer_id) + ".Converter", pinned_team);
+  const ScopedCF<SecRequirementRef> app_requirement(ParseRequirement(app_text));
+  const ScopedCF<SecRequirementRef> helper_requirement(ParseRequirement(helper_text));
   if (!app_requirement || !helper_requirement) return {};
 
   SecCodeRef running = nullptr;
   const auto copied_self = SecCodeCopySelf(kSecCSDefaultFlags, &running);
   const ScopedCF<SecCodeRef> self(running);
   if (copied_self != errSecSuccess || !self) return {};
+  const auto own_requirement = running_helper ? helper_requirement.get() : app_requirement.get();
   if (SecCodeCheckValidity(self.get(), kSecCSNoNetworkAccess | kSecCSConsiderExpiration,
-                           app_requirement.get()) != errSecSuccess) return {};
+                           own_requirement) != errSecSuccess) return {};
 
-  SecStaticCodeRef app = nullptr;
-  const auto copied_static = SecCodeCopyStaticCode(self.get(), kSecCSUseAllArchitectures, &app);
-  const ScopedCF<SecStaticCodeRef> outer(app);
-  if (copied_static != errSecSuccess || !outer) return {};
+  SecStaticCodeRef running_static = nullptr;
+  const auto copied_static = SecCodeCopyStaticCode(self.get(), kSecCSUseAllArchitectures, &running_static);
+  ScopedCF<SecStaticCodeRef> self_static(running_static);
+  if (copied_static != errSecSuccess || !self_static) return {};
   CFURLRef url = nullptr;
-  const auto copied_path = SecCodeCopyPath(outer.get(), kSecCSDefaultFlags, &url);
+  const auto copied_path = SecCodeCopyPath(self_static.get(), kSecCSDefaultFlags, &url);
   const ScopedCF<CFURLRef> app_url(url);
   if (copied_path != errSecSuccess || !app_url) return {};
   std::array<UInt8, PATH_MAX> path{};
   if (!CFURLGetFileSystemRepresentation(app_url.get(), true, path.data(), path.size())) return {};
-  const std::string app_path(reinterpret_cast<const char*>(path.data()));
-  if (!app_path.ends_with("/TitiqSwiftCandidateIPC.app") || !IsPhysicalDirectory(app_path)) return {};
-  if (SecStaticCodeCheckValidity(outer.get(), kReleaseValidation,
-                                 app_requirement.get()) != errSecSuccess) return {};
+  const std::string running_path(reinterpret_cast<const char*>(path.data()));
+  const std::string helper_suffix = "/Contents/" + std::string(kHelperRelative);
+  std::string app_path = running_path;
+  if (running_helper) {
+    if (!running_path.ends_with(helper_suffix)) return {};
+    app_path.resize(app_path.size() - helper_suffix.size());
+  }
+  const std::string helper_path = app_path + helper_suffix;
+  if (!app_path.ends_with("/TitiqSwiftCandidateIPC.app") || !IsPhysicalDirectory(app_path) ||
+      !IsPhysicalDirectory(helper_path)) return {};
 
-  const std::string contents = app_path + "/Contents";
-  const std::string helper_path = contents + "/" + std::string(kHelperRelative);
-  if (!IsPhysicalDirectory(helper_path)) return {};
-  const ScopedCF<CFURLRef> helper_url(CFURLCreateFromFileSystemRepresentation(
-      nullptr, reinterpret_cast<const UInt8*>(helper_path.data()), helper_path.size(), true));
-  if (!helper_url) return {};
-  SecStaticCodeRef nested = nullptr;
-  const auto copied_nested = SecStaticCodeCreateWithPath(helper_url.get(), kSecCSDefaultFlags,
-                                                         &nested);
-  const ScopedCF<SecStaticCodeRef> helper(nested);
-  if (copied_nested != errSecSuccess || !helper) return {};
-  const auto helper_valid = SecStaticCodeCheckValidity(helper.get(), kReleaseValidation,
-                                                      helper_requirement.get());
-  if (helper_valid != errSecSuccess || !HasExpectedHelperSeal(contents, helper.get())) return {};
-  // Static file evidence is valid only for an unmodified bundle. The
-  // read-only entry discards it; it is not evidence about a running peer.
-  return ReleaseSpec(std::move(text));
+  // Use the checked running code's own static object for its role. Its
+  // paired role is identified only by the fixed physical location.
+  const auto outer = running_helper ? StaticCodeAt(app_path) : std::move(self_static);
+  const auto helper = running_helper ? std::move(self_static) : StaticCodeAt(helper_path);
+  if (!outer || !helper ||
+      SecStaticCodeCheckValidity(outer.get(), kReleaseValidation, app_requirement.get()) != errSecSuccess ||
+      SecStaticCodeCheckValidity(helper.get(), kReleaseValidation, helper_requirement.get()) != errSecSuccess ||
+      !HasExpectedHelperSeal(app_path + "/Contents", helper.get())) return {};
+
+  // Static file proof is valid only for the unchanged bundle. The other
+  // role requirement must still be applied to the real connection.
+  return ReleaseSpec(local_role, running_helper ? std::move(app_text) : std::move(helper_text));
 }
 
 __attribute__((visibility("hidden")))
 bool InspectClosedCandidateRelease(std::string_view outer_id, std::string_view pinned_team) {
-  return MacPeerAdmission::ReleaseSpec::FromCurrentBundle(outer_id, pinned_team).has_value();
+  using Spec = MacPeerAdmission::ReleaseSpec;
+  return Spec::FromCurrentBundle(outer_id, pinned_team, Spec::LocalRole::kOuter).has_value();
 }
 
 }  // namespace mozc::client

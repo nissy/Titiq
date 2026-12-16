@@ -16,19 +16,23 @@
 
 namespace mozc::client {
 
-// Private nested type shared only by the release inspection and OS admission
-// targets. The closed outer gets a verdict, never this object.
+// Private nested proof used by release inspection, the manual helper and OS
+// admission. Neither executable entry receives or exports the object.
 struct MacPeerAdmission::ReleaseSpec {
+  enum class LocalRole { kOuter, kHelper };
+  const LocalRole local_role;
   const std::string peer_requirement;
   const uint32_t protocol = IPC_PROTOCOL_VERSION;
 
   // Retained result. The caller owns it.
   static SecRequirementRef ParseRequirement(std::string_view text);
   static std::optional<ReleaseSpec> FromCurrentBundle(std::string_view outer_id,
-                                                      std::string_view pinned_team);
+                                                      std::string_view pinned_team,
+                                                      LocalRole local_role);
 
  private:
-  explicit ReleaseSpec(std::string requirement) : peer_requirement(std::move(requirement)) {}
+  ReleaseSpec(LocalRole role, std::string requirement)
+      : local_role(role), peer_requirement(std::move(requirement)) {}
 };
 
 }  // namespace mozc::client

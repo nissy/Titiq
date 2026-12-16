@@ -266,7 +266,8 @@ std::shared_ptr<MacPeerAdmission::Control> MacPeerAdmission::Control::Arm(
     xpc_connection_t connection, const ReleaseSpec* spec,
     const std::array<uint64_t, 2>& nonce, Monotonic::time_point expires, AdmissionStage& stage) {
   stage = AdmissionStage::kMissingReleaseSpec;
-  if (!spec || !spec->protocol || spec->peer_requirement.empty() ||
+  if (!spec || spec->local_role != ReleaseSpec::LocalRole::kOuter || !spec->protocol ||
+      spec->peer_requirement.empty() ||
       spec->peer_requirement.size() > 4096 ||
       spec->peer_requirement.find('\0') != std::string::npos) return {};
   stage = AdmissionStage::kControlConfiguration;
@@ -334,8 +335,8 @@ void MacPeerAdmission::Control::Receive(xpc_object_t event) {
   if (!attachment || xpc_get_type(attachment) != XPC_TYPE_FD) return;
   auto socket = std::unique_ptr<QuarantinedSocket>(new QuarantinedSocket(xpc_fd_dup(attachment)));
   const int flags = socket->fd_ < 0 ? -1 : fcntl(socket->fd_, F_GETFD);
-  // The public API does not promise CLOEXEC on a duplicate. Refuse such
-  // a descriptor rather than accepting a separately configured fallback.
+  // Require CLOEXEC on the returned FD. This readback is not an atomic
+  // inheritance guarantee for the duplication itself.
   if (flags < 0 || (flags & FD_CLOEXEC) == 0 || !ControlIsLiveLocked(control_status_)) return;
   hello_.emplace(Hello{peer, PeerGeneration{protocol_, *generation, nonce_}, std::move(socket)});
   control_status_ = AdmissionStage::kAuthenticatedControlHello;

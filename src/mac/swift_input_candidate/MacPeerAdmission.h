@@ -20,6 +20,10 @@ class MacPeerAdmission final {
   friend bool InspectClosedCandidateRelease(std::string_view outer_id,
                                             std::string_view pinned_team)
       __attribute__((visibility("hidden")));
+  // The opt-in inner may guard its own accepted listener peers, never an
+  // outgoing connection, and does not hand the spec to its caller.
+  friend int RunClosedHelperListener(std::string_view outer_id, std::string_view pinned_team)
+      __attribute__((visibility("hidden")));
   struct ReleaseSpec;
   class Control;
   class QuarantinedSocket;

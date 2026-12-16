@@ -1001,7 +1001,7 @@ mozc_macos_application(
     deps = [":swift_input_candidate_main"],
 )
 
-# Isolated manual candidate. No connection, service, or normal startup.
+# Isolated manual candidate. Ordinary builds have no service startup.
 # This target is not a dependency of any existing product.
 _CLOSED_XPC_BUNDLE_ID = MACOS_BUNDLE_ID_PREFIX + ".SwiftCandidateIPC"
 
@@ -1017,10 +1017,39 @@ mozc_objc_library(
     ],
 )
 
+# Default packaging still links the closed stub. This explicit switch is
+# scoped to the experimental inner, independently of the release Team pin.
+config_setting(
+    name = "swift_input_candidate_manual_helper_listener_enabled",
+    define_values = {"TITIQ_CLOSED_HELPER_LISTENER": "1"},
+    visibility = ["//visibility:private"],
+)
+
+mozc_objc_library(
+    name = "swift_input_candidate_manual_helper_listener",
+    srcs = ["swift_input_candidate/closed_xpc/HelperListener.mm"],
+    tags = ["manual"],
+    visibility = ["//visibility:private"],
+    deps = [":swift_input_candidate_release_inspection"],
+)
+
 mozc_objc_library(
     name = "swift_input_candidate_closed_xpc_helper_main",
     srcs = ["swift_input_candidate/closed_xpc/HelperMain.cc"],
+    copts = select({
+        ":swift_input_candidate_manual_helper_listener_enabled": [
+            "-DTITIQ_CLOSED_HELPER_LISTENER=1",
+            "-DTITIQ_CLOSED_CONTAINER_ID=" + _CLOSED_XPC_BUNDLE_ID,
+        ],
+        "//conditions:default": [],
+    }),
     tags = ["manual"],
+    deps = select({
+        ":swift_input_candidate_manual_helper_listener_enabled": [
+            ":swift_input_candidate_manual_helper_listener",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 macos_xpc_service(
