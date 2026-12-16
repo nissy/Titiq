@@ -12,6 +12,16 @@ using mozc::commands::Input;
 using mozc::commands::Output;
 using mozc::mac_candidate::Connection;
 
+// Only a local prerequisite, not Swift's read/write authorization.
+bool HasActiveEndpointForHost(const Connection* endpoint, id current, id host) {
+  return endpoint && host && current == host;
+}
+
+TQTrialObserved* UnavailableHostObservation() {
+  return [[TQTrialObserved alloc] initWithHost:nil secure:YES
+      marked:nil text:nil caret:nil length:nil revision:nil];
+}
+
 TQTrialLifecycle* SharedLifecycle() {
   static TQTrialLifecycle* lifecycle = [TQTrialLifecycle new];
   return lifecycle;
@@ -187,6 +197,9 @@ TQTrialLifecycle* SharedLifecycle() {
 // Unlike the ordinary probe this path collects metadata before the body.
 - (TQTrialObserved*)observeFixtureSelection:(id)host query:(TQTrialQuery*)query
                                authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead {
+  if (!HasActiveEndpointForHost(_endpoint.get(), _currentClient, host)) {
+    return UnavailableHostObservation();
+  }
   id<TQSwiftHostEvidence> evidence = [host conformsToProtocol:@protocol(TQSwiftHostEvidence)] ? host : nil;
   id<IMKTextInput> client = host;
   const auto metadataTicket = [&] {
@@ -243,6 +256,9 @@ TQTrialLifecycle* SharedLifecycle() {
 
 - (TQTrialObserved*)trialObserveHost:(id)host query:(TQTrialQuery*)query
                          authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead {
+  if (!HasActiveEndpointForHost(_endpoint.get(), _currentClient, host)) {
+    return UnavailableHostObservation();
+  }
   if (query.selection != TQTrialSelectionReadNone) {
     return [self observeFixtureSelection:host query:query authorizeRead:authorizeRead];
   }
@@ -299,7 +315,11 @@ TQTrialLifecycle* SharedLifecycle() {
 - (TQTrialWrite)trialOffer:(TQTrialEdit*)edit host:(id)host query:(TQTrialQuery*)query
              authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead
                  authorize:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorize {
-  if (!authorize([self trialObserveHost:host query:query authorizeRead:authorizeRead])) return TQTrialWriteNotOffered;
+  if (!HasActiveEndpointForHost(_endpoint.get(), _currentClient, host) ||
+      !authorize([self trialObserveHost:host query:query authorizeRead:authorizeRead]) ||
+      !HasActiveEndpointForHost(_endpoint.get(), _currentClient, host)) {
+    return TQTrialWriteNotOffered;
+  }
   @try {
     id<IMKTextInput> client = host;
     if (edit.isCommit) {
