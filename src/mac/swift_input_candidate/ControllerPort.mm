@@ -13,9 +13,11 @@ using mozc::commands::Input;
 using mozc::commands::Output;
 using mozc::mac_candidate::Connection;
 
-// Only a local prerequisite, not Swift's read/write authorization.
-bool HasActiveEndpointForHost(const Connection* endpoint, id current, id host) {
-  return endpoint && host && current == host;
+// Local prerequisites and Swift's live ticket, not read/write authorization.
+bool HasCurrentHost(const Connection* endpoint, id current, id host,
+                    TQTrialHostPhase phase,
+                    NS_NOESCAPE BOOL (^isCurrent)(TQTrialHostPhase)) {
+  return endpoint && host && current == host && isCurrent(phase);
 }
 
 TQTrialObserved* UnavailableHostObservation() {
@@ -141,22 +143,25 @@ TQTrialLifecycle* SharedLifecycle() {
 
 // Unlike the ordinary probe this path collects metadata before the body.
 - (TQTrialObserved*)observeFixtureSelection:(id)host query:(TQTrialQuery*)query
+                                   isCurrent:(NS_NOESCAPE BOOL (^)(TQTrialHostPhase))isCurrent
                                authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead {
-  if (!HasActiveEndpointForHost(_endpoint.get(), _currentClient, host)) {
-    return UnavailableHostObservation();
-  }
+  const auto live = [&] {
+    return HasCurrentHost(_endpoint.get(), _currentClient, host, TQTrialHostPhaseObservation, isCurrent);
+  };
+  if (!live()) return UnavailableHostObservation();
   id<TQSwiftHostEvidence> evidence = [host conformsToProtocol:@protocol(TQSwiftHostEvidence)] ? host : nil;
   id<IMKTextInput> client = host;
   const auto metadataTicket = [&] {
-    return _currentClient == host && evidence && authorizeRead([[TQTrialObserved alloc]
+    return live() && evidence && authorizeRead([[TQTrialObserved alloc]
         initWithHost:host secure:NO marked:nil text:nil caret:nil length:nil revision:nil
-        readPurpose:TQTrialReadPurposeSelectionMetadata]);
+        readPurpose:TQTrialReadPurposeSelectionMetadata]) && live();
   };
   const auto metadataAllowed = [&] {
     return metadataTicket() && !evidence.titiqProtected && metadataTicket();
   };
   const auto missing = [&] {
-    return [[TQTrialObserved alloc] initWithHost:_currentClient secure:YES
+    if (!live()) return UnavailableHostObservation();
+    return [[TQTrialObserved alloc] initWithHost:host secure:YES
         marked:nil text:nil caret:nil length:nil revision:nil];
   };
   const auto facts = [&]() -> TQTrialObserved* {
@@ -168,8 +173,9 @@ TQTrialLifecycle* SharedLifecycle() {
     const auto selection = [client selectedRange];
     if (!metadataAllowed()) return nil;
     const auto length = [client length];
-    if (length < 0 || length == NSNotFound || !metadataAllowed() ||
-        ![revision isEqualToNumber:evidence.titiqRevision] || !metadataAllowed()) return nil;
+    if (length < 0 || length == NSNotFound || !metadataAllowed()) return nil;
+    NSNumber* finalRevision = evidence.titiqRevision;
+    if (!live() || ![revision isEqualToNumber:finalRevision] || !metadataAllowed()) return nil;
     return [[TQTrialObserved alloc] initWithHost:host secure:NO
         marked:[NSValue valueWithRange:mark] text:nil caret:[NSValue valueWithRange:selection]
         length:@(length) revision:revision readPurpose:TQTrialReadPurposeSelectionBody];
@@ -186,12 +192,15 @@ TQTrialLifecycle* SharedLifecycle() {
     NSRange actual = NSMakeRange(NSNotFound, 0);
     id<NSTextInputClient> textClient = host;
     TQTrialObserved* before = facts();
-    if (!before || !authorizeRead(before)) return missing();
+    if (!before || !authorizeRead(before) || !live()) return missing();
     NSAttributedString* value = [textClient attributedSubstringForProposedRange:range actualRange:&actual];
-    if (!metadataAllowed() || !NSEqualRanges(actual, range) || value.length != range.length) return missing();
+    if (!metadataAllowed() || !NSEqualRanges(actual, range) || value.length != range.length || !live()) {
+      return missing();
+    }
     NSString* body = value.string;
     TQTrialObserved* after = facts();
-    if (!after || ![before.revision isEqualToNumber:after.revision] || !authorizeRead(after)) return missing();
+    if (!after || ![before.revision isEqualToNumber:after.revision] || !live() ||
+        !authorizeRead(after) || !live()) return missing();
     return [[TQTrialObserved alloc] initWithHost:host secure:NO marked:after.marked
         text:body caret:after.caret length:after.length revision:after.revision];
   } @catch (NSException* exception) {
@@ -200,14 +209,17 @@ TQTrialLifecycle* SharedLifecycle() {
 }
 
 - (TQTrialObserved*)trialObserveHost:(id)host query:(TQTrialQuery*)query
+                             isCurrent:(NS_NOESCAPE BOOL (^)(TQTrialHostPhase))isCurrent
                          authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead {
-  // Host callbacks can re-enter activation or deactivation. This local
-  // prerequisite does not replace the Swift ticket check for content reads.
-  const auto live = [&] { return HasActiveEndpointForHost(_endpoint.get(), _currentClient, host); };
-  if (!live()) return UnavailableHostObservation();
+  // Host callbacks can leave and return to the same client. Only the live
+  // Swift observation ticket distinguishes that from uninterrupted ownership.
+  const auto live = [&] {
+    return HasCurrentHost(_endpoint.get(), _currentClient, host, TQTrialHostPhaseObservation, isCurrent);
+  };
   if (query.selection != TQTrialSelectionReadNone) {
-    return [self observeFixtureSelection:host query:query authorizeRead:authorizeRead];
+    return [self observeFixtureSelection:host query:query isCurrent:isCurrent authorizeRead:authorizeRead];
   }
+  if (!live()) return UnavailableHostObservation();
   id<IMKTextInput> client = host;
   id<TQSwiftHostEvidence> evidence = [host conformsToProtocol:@protocol(TQSwiftHostEvidence)] ? host : nil;
   if (!live()) return UnavailableHostObservation();
@@ -278,12 +290,16 @@ TQTrialLifecycle* SharedLifecycle() {
 }
 
 - (TQTrialWrite)trialOffer:(TQTrialEdit*)edit host:(id)host query:(TQTrialQuery*)query
+                 isCurrent:(NS_NOESCAPE BOOL (^)(TQTrialHostPhase))isCurrent
              authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead
                  authorize:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorize {
-  const auto live = [&] { return HasActiveEndpointForHost(_endpoint.get(), _currentClient, host); };
-  if (!live()) return TQTrialWriteNotOffered;
-  TQTrialObserved* fact = [self trialObserveHost:host query:query authorizeRead:authorizeRead];
-  if (!live() || fact.host != host || !authorize(fact) || !live()) return TQTrialWriteNotOffered;
+  const auto live = [&](TQTrialHostPhase phase) {
+    return HasCurrentHost(_endpoint.get(), _currentClient, host, phase, isCurrent);
+  };
+  if (!live(TQTrialHostPhaseObservation)) return TQTrialWriteNotOffered;
+  TQTrialObserved* fact = [self trialObserveHost:host query:query isCurrent:isCurrent authorizeRead:authorizeRead];
+  if (fact.host != host || !live(TQTrialHostPhaseObservation) || !authorize(fact) ||
+      !live(TQTrialHostPhaseAuthorizedWrite)) return TQTrialWriteNotOffered;
   @try {
     id<IMKTextInput> client = host;
     if (edit.isCommit) {
@@ -375,15 +391,17 @@ TQSwiftInputController* MakeOffscreenEntry(TQSwiftTrialPort* port) {
 
 @implementation TQLocalPortProbe
 - (TQTrialWrite)trialOffer:(TQTrialEdit*)edit host:(id)host query:(TQTrialQuery*)query
+                 isCurrent:(NS_NOESCAPE BOOL (^)(TQTrialHostPhase))isCurrent
              authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead
                  authorize:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorize {
   if (!_trace->armCommit) {
     _trace->capturedEdit = edit;
     _trace->capturedQuery = query;
-    return [super trialOffer:edit host:host query:query authorizeRead:authorizeRead authorize:authorize];
+    return [super trialOffer:edit host:host query:query isCurrent:isCurrent
+                 authorizeRead:authorizeRead authorize:authorize];
   }
   _trace->armCommit = NO;
-  _trace->armedOfferResult = [super trialOffer:edit host:host query:query
+  _trace->armedOfferResult = [super trialOffer:edit host:host query:query isCurrent:isCurrent
       authorizeRead:^BOOL(TQTrialObserved* fact) {
         if (_trace->invalidated) ++_trace->readBlocksAfterInvalidation;
         return authorizeRead(fact);

@@ -555,26 +555,37 @@ struct OneEvaluation {
 }
 
 - (TQTrialObserved*)trialObserveHost:(id)host query:(TQTrialQuery*)query
+                            isCurrent:(NS_NOESCAPE BOOL (^)(TQTrialHostPhase))isCurrent
                         authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead {
+  const auto unavailable = [] {
+    return [[TQTrialObserved alloc] initWithHost:nil secure:YES
+        marked:nil text:nil caret:nil length:nil revision:nil];
+  };
+  const auto live = [&] { return isCurrent(TQTrialHostPhaseObservation); };
+  if (!live()) return unavailable();
   id<IMKTextInput> text = host;
-  const auto isSecure = [&] {
-    if (![host respondsToSelector:@selector(trialProtected)]) return YES;
-    return ((id<TQProbeProtection>)host).trialProtected;
+  const auto isSecure = [&]() -> BOOL {
+    if (!live() || ![host respondsToSelector:@selector(trialProtected)] || !live()) return YES;
+    const BOOL protectedNow = ((id<TQProbeProtection>)host).trialProtected;
+    return !live() || protectedNow;
   };
   NSValue* mark = nil;
   NSValue* caret = nil;
   NSNumber* length = nil;
   NSString* content = nil;
   const BOOL startedSecure = isSecure();
+  if (!live()) return unavailable();
   id<TQProbeRevision> fixture = _candidateView && [host respondsToSelector:@selector(trialRevision)] ? host : nil;
+  if (!live()) return unavailable();
   const uint64_t basis = fixture.trialRevision;
   const auto read = [&] {
-    return authorizeRead([[TQTrialObserved alloc]
-        initWithHost:_currentClient secure:startedSecure || isSecure()
-              marked:mark text:nil caret:nil length:nil revision:nil]);
+    if (!live()) return false;
+    const BOOL secure = startedSecure || isSecure();
+    return live() && authorizeRead([[TQTrialObserved alloc]
+        initWithHost:_currentClient secure:secure marked:mark text:nil caret:nil length:nil revision:nil]) && live();
   };
   @try {
-    if (_currentClient == host) {
+    if (_currentClient == host && live()) {
       const NSRange seen = [text markedRange];
       mark = [NSValue valueWithRange:seen];
       const NSRange span = query.probe ? query.probe.rangeValue : seen;
@@ -594,8 +605,11 @@ struct OneEvaluation {
   } @catch (NSException* failure) {
     mark = nil; content = nil; caret = nil; length = nil;
   }
+  if (!live()) return unavailable();
   const BOOL secure = startedSecure || isSecure();
+  if (!live()) return unavailable();
   NSNumber* revision = fixture && !secure && basis == fixture.trialRevision ? @(basis) : nil;
+  if (!live()) return unavailable();
   if (fixture) {
     Log(@{@"diag":@"observed", @"same_host":@(_currentClient == host), @"protected":@(secure),
           @"mark":mark ? Range(mark.rangeValue) : @[], @"verified_text":secure || !content ? @"" : content,
@@ -607,11 +621,13 @@ struct OneEvaluation {
 }
 
 - (TQTrialWrite)trialOffer:(TQTrialEdit*)edit host:(id)host query:(TQTrialQuery*)query
+                isCurrent:(NS_NOESCAPE BOOL (^)(TQTrialHostPhase))isCurrent
             authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead
                 authorize:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorize {
-  if (!authorize([self trialObserveHost:host query:query authorizeRead:authorizeRead])) {
-    return TQTrialWriteNotOffered;
-  }
+  TQTrialObserved* now = [self trialObserveHost:host query:query isCurrent:isCurrent
+                                authorizeRead:authorizeRead];
+  if (!isCurrent(TQTrialHostPhaseObservation) || !authorize(now) ||
+      !isCurrent(TQTrialHostPhaseAuthorizedWrite)) return TQTrialWriteNotOffered;
   @try {
     ++_appKitAttempts;
     id<IMKTextInput> client = host;
@@ -1502,13 +1518,19 @@ int CheckLocalActivePort() {
       const auto reads = client.fieldGetterAttempts;
       const auto requests = wire.calls.size();
       const auto sends = wire.editor_calls;
-      __block NSUInteger readBlocks = 0, writeBlocks = 0;
+      __block NSUInteger ticketChecks = 0, readBlocks = 0, writeBlocks = 0;
       BOOL (^denyRead)(TQTrialObserved*) = ^BOOL(__unused TQTrialObserved* fact) {
         ++readBlocks;
         return NO;
       };
-      TQTrialObserved* fact = [port trialObserveHost:client query:query authorizeRead:denyRead];
-      const auto result = [port trialOffer:edit host:client query:query authorizeRead:denyRead
+      // These cases must stop on the existing local prerequisite without
+      // relying on the denied liveness callback to pass.
+      BOOL (^noTicket)(TQTrialHostPhase) = ^BOOL(__unused TQTrialHostPhase phase) {
+        ++ticketChecks;
+        return NO;
+      };
+      TQTrialObserved* fact = [port trialObserveHost:client query:query isCurrent:noTicket authorizeRead:denyRead];
+      const auto result = [port trialOffer:edit host:client query:query isCurrent:noTicket authorizeRead:denyRead
           authorize:^BOOL(__unused TQTrialObserved* fact) { ++writeBlocks; return NO; }];
       const bool redacted = fact && !fact.host && fact.secure && !fact.marked && !fact.text &&
           !fact.caret && !fact.length && !fact.revision;
@@ -1518,9 +1540,11 @@ int CheckLocalActivePort() {
       Log(@{@"phase":arm, @"unavailable_observation":@(redacted), @"not_offered":@(result == TQTrialWriteNotOffered),
             @"supplied_getters":@(client.fieldGetterAttempts - reads),
             @"active_getters":@(a.fieldGetterAttempts - activeReads), @"read_blocks":@(readBlocks),
-            @"write_blocks":@(writeBlocks), @"no_setter":@(noWrite), @"no_wire":@(noWire)});
-      return redacted && result == TQTrialWriteNotOffered && !readBlocks && !writeBlocks && noWrite &&
-          noWire && client.fieldGetterAttempts == reads && a.fieldGetterAttempts == activeReads;
+            @"write_blocks":@(writeBlocks), @"ticket_checks":@(ticketChecks),
+            @"no_setter":@(noWrite), @"no_wire":@(noWire)});
+      return redacted && result == TQTrialWriteNotOffered && !ticketChecks && !readBlocks &&
+          !writeBlocks && noWrite && noWire && client.fieldGetterAttempts == reads &&
+          a.fieldGetterAttempts == activeReads;
     };
     const bool nilClosed = closed(unboundPort, n, @"nil_endpoint");
     if (!PassiveProbeIsNonactive()) return end(4, @"nonactivation_after_nil");

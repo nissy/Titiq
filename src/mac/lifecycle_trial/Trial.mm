@@ -276,24 +276,36 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
 }
 
 - (TQTrialObserved*)trialObserveHost:(id)host query:(TQTrialQuery*)query
+                           isCurrent:(NS_NOESCAPE BOOL (^)(TQTrialHostPhase))isCurrent
                        authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead {
+  const auto unavailable = [] {
+    return [[TQTrialObserved alloc] initWithHost:nil secure:YES
+        marked:nil text:nil caret:nil length:nil revision:nil];
+  };
+  const auto live = [&] { return isCurrent(TQTrialHostPhaseObservation); };
+  if (!live()) return unavailable();
   NSTextView* sender = host;
   NSValue* probe = query.probe;
   NSValue* mark = nil;
   NSValue* caret = nil;
   NSString* text = nil;
   NSNumber* length = nil;
-  const BOOL startedSecure = self.secure;
-  TQTrialTextView* tracked = [sender isKindOfClass:TQTrialTextView.class] ? (TQTrialTextView*)sender : nil;
-  const uint64_t before = tracked.observationRevision;
+  BOOL secure = self.secure;
+  TQTrialTextView* tracked =
+      !secure && [sender isKindOfClass:TQTrialTextView.class] ? (TQTrialTextView*)sender : nil;
+  if (!live()) return unavailable();
+  secure = secure || self.secure;
+  const uint64_t before = !secure && tracked ? tracked.observationRevision : 0;
+  if (!live()) return unavailable();
   const auto mayRead = [&] {
+    if (!live()) return false;
+    secure = secure || self.secure;
     TQTrialObserved* fact = [[TQTrialObserved alloc]
-        initWithHost:self.observedHost secure:startedSecure || self.secure
-              marked:mark text:nil caret:nil length:nil revision:nil];
-    return authorizeRead(fact);
+        initWithHost:self.observedHost secure:secure marked:mark text:nil caret:nil length:nil revision:nil];
+    return live() && authorizeRead(fact) && live();
   };
   @try {
-    if (self.observedHost == sender) {
+    if (self.observedHost == sender && live()) {
       const NSRange marked = sender.markedRange;
       mark = [NSValue valueWithRange:marked];
       if (query.needsLength && mayRead()) {
@@ -314,11 +326,18 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
   } @catch (NSException* failure) {
     mark = nil; caret = nil; text = nil; length = nil;
   }
-  const BOOL secure = startedSecure || self.secure;
+  if (!live()) return unavailable();
+  secure = secure || self.secure;
+  NSNumber* revision = nil;
+  if (!secure && tracked) {
+    const uint64_t after = tracked.observationRevision;
+    if (!live()) return unavailable();
+    secure = secure || self.secure;
+    if (!secure && before == after) revision = @(before);
+  }
   return [[TQTrialObserved alloc] initWithHost:self.observedHost secure:secure marked:mark
                                          text:secure ? nil : text caret:secure ? nil : caret
-                                       length:secure ? nil : length
-                                     revision:(tracked && before == tracked.observationRevision) ? @(before) : nil];
+                                       length:secure ? nil : length revision:revision];
 }
 
 - (TQTrialReply*)trialSend:(id)key session:(id)handle secure:(BOOL)secure {
@@ -373,12 +392,14 @@ class Loopback final : public mozc::IPCClientFactoryInterface {
 }
 
 - (TQTrialWrite)trialOffer:(TQTrialEdit*)edit host:(id)host query:(TQTrialQuery*)query
+                isCurrent:(NS_NOESCAPE BOOL (^)(TQTrialHostPhase))isCurrent
             authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead
                 authorize:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorize {
   NSTextView* sender = host;
-  TQTrialObserved* now = [self trialObserveHost:sender query:query
+  TQTrialObserved* now = [self trialObserveHost:sender query:query isCurrent:isCurrent
                                  authorizeRead:authorizeRead];
-  if (!authorize(now)) return TQTrialWriteNotOffered;
+  if (!isCurrent(TQTrialHostPhaseObservation) || !authorize(now) ||
+      !isCurrent(TQTrialHostPhaseAuthorizedWrite)) return TQTrialWriteNotOffered;
   // No host getter after authorizing; one attempted AppKit action.
   @try {
     if (edit.isCommit) {

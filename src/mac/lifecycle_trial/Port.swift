@@ -118,12 +118,16 @@ import Foundation
 // A port's immutable identity; no ownership of the port or controller.
 @objc public final class TQTrialOwner: NSObject {}
 
+// The port can check liveness, but it cannot obtain read or write permission here.
+@objc public enum TQTrialHostPhase: Int { case observation, authorizedWrite }
+
 @objc public protocol TQTrialPort: AnyObject {
     var trialOwner: TQTrialOwner { get }
     @objc(trialOpenSession)
     func openSession() -> AnyObject?
-    @objc(trialObserveHost:query:authorizeRead:)
+    @objc(trialObserveHost:query:isCurrent:authorizeRead:)
     func observe(host: AnyObject, query: TQTrialQuery,
+                 isCurrent: (TQTrialHostPhase) -> Bool,
                  authorizeRead: (TQTrialObserved) -> Bool) -> TQTrialObserved
     @objc(trialSend:session:secure:)
     func send(_ key: AnyObject, session: AnyObject, secure: Bool) -> TQTrialReply
@@ -147,9 +151,12 @@ import Foundation
     @objc(trialUndo:session:prepare:)
     func undo(_ tag: UInt64, session: AnyObject, prepare: Bool) -> TQTrialReply
     // Do not call the writer without consuming the Swift permission *after*
-    // the last AppKit getter has returned. Password never reads body/selection.
-    @objc(trialOffer:host:query:authorizeRead:authorize:)
+    // the last AppKit getter has returned. Check .authorizedWrite before the
+    // setter; .observation covers metadata, not permission to read text.
+    // Password never reads body or selection.
+    @objc(trialOffer:host:query:isCurrent:authorizeRead:authorize:)
     func offer(_ edit: TQTrialEdit, host: AnyObject, query: TQTrialQuery,
+               isCurrent: (TQTrialHostPhase) -> Bool,
                authorizeRead: (TQTrialObserved) -> Bool,
                authorize: (TQTrialObserved) -> Bool) -> TQTrialWrite
 }
@@ -325,6 +332,17 @@ struct ActiveField {
         _ = drive(.deferred(.sourceMode(port.trialOwner, host, requested)), port)
     }
 
+    private func isCurrent(_ phase: TQTrialHostPhase, _ ticket: Ticket,
+                           _ owner: TQTrialOwner, _ host: AnyObject) -> Bool {
+        guard state.owns(owner, host) else { return false }
+        switch phase {
+        case .observation: return state.work.allowsRead(ticket)
+        case .authorizedWrite:
+            guard case let .writing(current, _, _) = state.work else { return false }
+            return current == ticket
+        }
+    }
+
     private func canRead(_ ticket: Ticket, _ fact: TQTrialObserved) -> Bool {
         if case .authorizeRead = advance(.hostObservation(.canRead(ticket, fact))) { return true }
         return false
@@ -357,12 +375,19 @@ struct ActiveField {
             case let .prepare(ticket):
                 action = advance(.opened(ticket, port.openSession()))
             case let .observe(ticket, host, query):
-                let fact = port.observe(host: host, query: query) { self.canRead(ticket, $0) }
+                let owner = port.trialOwner
+                let fact = port.observe(host: host, query: query,
+                                        isCurrent: { phase in
+                                            phase == .observation && self.isCurrent(phase, ticket, owner, host)
+                                        },
+                                        authorizeRead: { self.canRead(ticket, $0) })
                 action = advance(.hostObservation(.observed(ticket, fact)))
             case let .send(ticket, session, request):
                 action = advance(.reply(ticket, request.send(to: session, through: port)))
             case let .offer(ticket, host, change, query):
+                let owner = port.trialOwner
                 let outcome = port.offer(change, host: host, query: query,
+                                         isCurrent: { self.isCurrent($0, ticket, owner, host) },
                                          authorizeRead: { self.canRead(ticket, $0) },
                                          authorize: { fact in
                     if case .authorize = self.advance(.hostObservation(.willWrite(ticket, fact))) { return true }
