@@ -248,9 +248,12 @@ TQTrialLifecycle* SharedLifecycle() {
   }
   id<IMKTextInput> client = host;
   id<TQSwiftHostEvidence> evidence = [host conformsToProtocol:@protocol(TQSwiftHostEvidence)] ? host : nil;
-  const BOOL startedSecure = !evidence || evidence.titiqProtected;
-  const auto protectedNow = [&] { return startedSecure || evidence.titiqProtected; };
-  const auto initialRevision = startedSecure ? nil : evidence.titiqRevision;
+  BOOL secure = !evidence;
+  const auto protectedNow = [&] {
+    if (!secure) secure = evidence.titiqProtected;
+    return secure;
+  };
+  const auto initialRevision = protectedNow() ? nil : evidence.titiqRevision;
   NSValue* mark = nil;
   NSValue* caret = nil;
   NSNumber* length = nil;
@@ -278,10 +281,19 @@ TQTrialLifecycle* SharedLifecycle() {
   } @catch (NSException* exception) {
     mark = nil; caret = nil; body = nil; length = nil;
   }
-  const BOOL secure = protectedNow();
-  NSNumber* revision = !secure && [initialRevision isEqualToNumber:evidence.titiqRevision] ? initialRevision : nil;
-  return [[TQTrialObserved alloc] initWithHost:_currentClient secure:secure marked:mark
-      text:secure ? nil : body caret:secure ? nil : caret length:secure ? nil : length revision:revision];
+  NSNumber* revision = nil;
+  if (!secure && _currentClient == host) {
+    NSNumber* finalRevision = evidence.titiqRevision;
+    if ([initialRevision isEqualToNumber:finalRevision]) revision = initialRevision;
+  }
+  // Revision can call back into the host. Protection is the last host
+  // getter for this observation, and once seen it cannot be cleared here.
+  if (_currentClient == host) protectedNow();
+  const BOOL sameHost = _currentClient == host;
+  const BOOL redact = secure || !sameHost;
+  return [[TQTrialObserved alloc] initWithHost:sameHost ? host : nil secure:redact
+      marked:sameHost ? mark : nil text:redact ? nil : body caret:redact ? nil : caret
+      length:redact ? nil : length revision:redact ? nil : revision];
 }
 
 - (TQTrialWrite)trialOffer:(TQTrialEdit*)edit host:(id)host query:(TQTrialQuery*)query

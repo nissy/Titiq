@@ -187,6 +187,7 @@ struct OneEvaluation {
 // Owned-host fault only: this never stands in for macOS secure input.
 @interface TQFinalRevisionProtectionProbe : TQProbeText
 @property(nonatomic, readonly) BOOL transitionedDuringRevision;
+@property(nonatomic, readonly) BOOL protectionObservedAfterRevision;
 @property(nonatomic, readonly) uint64_t revisionAtTransition;
 @property(nonatomic, readonly) NSUInteger writeEntries;
 - (void)armWithWire:(mozc::mac_trial::SingleWire*)wire session:(uint64_t)session mark:(NSRange)mark;
@@ -200,12 +201,13 @@ struct OneEvaluation {
   NSUInteger _writesOnArm;
   NSRange _expectedMark;
   BOOL _sawMarkedRead;
-  BOOL _unprotectedImmediatelyBeforeRevision;
   BOOL _transitionedDuringRevision;
+  BOOL _protectionObservedAfterRevision;
   uint64_t _revisionAtTransition;
   NSUInteger _writeEntries;
 }
 - (BOOL)transitionedDuringRevision { return _transitionedDuringRevision; }
+- (BOOL)protectionObservedAfterRevision { return _protectionObservedAfterRevision; }
 - (uint64_t)revisionAtTransition { return _revisionAtTransition; }
 - (NSUInteger)writeEntries { return _writeEntries; }
 - (void)armWithWire:(mozc::mac_trial::SingleWire*)wire session:(uint64_t)session mark:(NSRange)mark {
@@ -225,14 +227,17 @@ struct OneEvaluation {
 }
 - (BOOL)titiqProtected {
   const BOOL secure = [super titiqProtected];
-  _unprotectedImmediatelyBeforeRevision = !secure && _sawMarkedRead && [self beforeWriteAfterRealReturn];
+  if (secure && _transitionedDuringRevision && [self beforeWriteAfterRealReturn]) {
+    _protectionObservedAfterRevision = YES;
+  }
   return secure;
 }
 - (NSNumber*)titiqRevision {
   NSNumber* revision = [super titiqRevision];
-  const BOOL shouldTransition = revision && _unprotectedImmediatelyBeforeRevision &&
-      !_transitionedDuringRevision && !self.trialProtected && [self beforeWriteAfterRealReturn];
-  _unprotectedImmediatelyBeforeRevision = NO;
+  // The ordinary Return's post-reply observation has already read the
+  // owned mark. Flip on its next revision, regardless of protection order.
+  const BOOL shouldTransition = revision && _sawMarkedRead && !_transitionedDuringRevision &&
+      !self.trialProtected && [self beforeWriteAfterRealReturn];
   if (shouldTransition) {
     _transitionedDuringRevision = YES;
     _revisionAtTransition = revision.unsignedLongLongValue;
@@ -240,20 +245,7 @@ struct OneEvaluation {
   }
   return revision;
 }
-- (NSRange)markedRange {
-  _unprotectedImmediatelyBeforeRevision = NO;
-  return [super markedRange];
-}
-- (NSRange)selectedRange {
-  _unprotectedImmediatelyBeforeRevision = NO;
-  return [super selectedRange];
-}
-- (NSInteger)length {
-  _unprotectedImmediatelyBeforeRevision = NO;
-  return [super length];
-}
 - (NSAttributedString*)attributedSubstringFromRange:(NSRange)range {
-  _unprotectedImmediatelyBeforeRevision = NO;
   NSAttributedString* value = [super attributedSubstringFromRange:range];
   if ([self beforeWriteAfterRealReturn] && !self.trialProtected && NSEqualRanges(range, _expectedMark) &&
       value && value.length == _expectedMark.length) _sawMarkedRead = YES;
@@ -1356,6 +1348,7 @@ int ProtectDuringFinalRevision() {
     const auto writeAttempts = field.writeEntries - writes;
     const auto requests = wire.calls.size() - before;
     const bool transitioned = field.transitionedDuringRevision;
+    const bool observedProtection = field.protectionObservedAfterRevision;
     const bool sameVersionAtTransition = transitioned && field.revisionAtTransition == version;
     // The hook only fires when this first reply has already crossed the port.
     // Do not turn an observed *extra* request into a missing-reply HOLD.
@@ -1368,12 +1361,14 @@ int ProtectDuringFinalRevision() {
         field.markAttempts == 1 && !field.insertAttempts;
     Log(@{@"phase":@"final_revision_return", @"actual_return_reply":@(realReply),
           @"protected_in_revision_callback":@(transitioned), @"same_revision_at_transition":@(sameVersionAtTransition),
+          @"protection_reported_before_write":@(observedProtection),
           @"still_protected":@(field.trialProtected), @"handled":@(handled),
           @"protected_content_reads":@(protectedReads), @"write_selector_entries":@(writeAttempts),
           @"wire_requests":@(requests), @"port_key_attempts":@(wire.editor_calls-1), @"unchanged":@(unchanged)});
     if (!sameVersionAtTransition || !realReply) return finish(2, @"final_observation_or_reply_unverified");
     const bool pass = handled && field.trialProtected && !protectedReads && !writeAttempts && unchanged &&
         requests == 1 && wire.editor_calls == 2 && wire.openings == 1 && !wire.legacy_factory && !wire.starts;
+    if (pass && !observedProtection) return finish(2, @"protection_resample_unverified");
     return finish(pass ? 0 : 1, pass ? @"stopped_before_protected_effect" : @"protected_effect_or_invalid_route");
   };
   // The controller may still be autoreleased after probe() returns. Drain it
