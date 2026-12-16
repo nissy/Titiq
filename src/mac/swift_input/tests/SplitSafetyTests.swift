@@ -888,7 +888,7 @@ struct CombinedCommitTests {
         case .secure: doc.secure = true
         case .evernote: doc.capabilities.remove(.surroundingText)
         }
-        doc.capabilities = HostAdapter.capabilities(DocumentClient(doc))
+        doc.capabilities = try #require(HostAdapter.capabilities(DocumentClient(doc)))
         let rig = try CoreRig(doc, live: live)
         rig.viaHost = true
         let keys = operation == .typing ? "kyouha" : "kyouhaiitenki"
@@ -898,7 +898,7 @@ struct CombinedCommitTests {
         for (key, reading) in zip(keys, readings) {
             try rig.key(.character, scriptedReply(reading, live: live), character: String(key))
         }
-        try rig.key(.space, scriptedReply(operation.converted, live: false))
+        try rig.key(.space, scriptedReply(operation.converted, live: live))
         try #require(doc.markedText == operation.converted)
         rig.clearLog()
         return rig
@@ -906,7 +906,7 @@ struct CombinedCommitTests {
 
     private func split(_ rig: CoreRig, _ operation: Operation) throws {
         let typing = operation == .typing
-        let reply = scriptedReply(operation.suffix, commit: "今日は", live: false,
+        let reply = scriptedReply(operation.suffix, commit: "今日は", live: rig.session.live,
                                   replayKeyAfterCommit: typing ? true : nil)
         let answer = try rig.key(typing ? .character : .other, reply, character: typing ? "i" : "n")
         #expect(answer == .consumed)
@@ -928,7 +928,9 @@ struct CombinedCommitTests {
         let rig = try converted(operation, in: field, live: live)
         let doc = rig.document
         let original = try #require(rig.core.phase.mark?.version.edit)
+        #expect(rig.core.phase.mark?.styling.unspecifiedSelection == live)
         try split(rig, operation)
+        #expect(rig.core.phase.mark?.styling.unspecifiedSelection == live)
         var suffix = operation.suffix
         #expect(doc.text == "前今日は" + suffix + "後")
         #expect(doc.markedText == suffix)
@@ -954,6 +956,7 @@ struct CombinedCommitTests {
         #expect(rig.log.filter { $0 == .key }.count == (operation == .typing ? 3 : 2))
         #expect(!rig.log.contains(.delegate))
         #expect(!rig.log.contains(.reset))
+        #expect(rig.requests.allSatisfy { $0.context.settings.liveConversion == live })
         if field == .secure || field == .office {
             #expect(doc.selectedRangeReads == 0)
             #expect(doc.selectionReads == 0)
@@ -962,8 +965,67 @@ struct CombinedCommitTests {
         if field == .secure { #expect(rig.requests.allSatisfy { $0.context.text == .protected }) }
     }
 
+    @Test(arguments: [false, true], [Field.ordinary, Field.evernote])
+    func SplitCommitRequiresTheWholeOriginalMarkBeforeInserting(live: Bool, field: Field) throws {
+        for changed in [1..<3, 2..<5] {
+            let rig = try converted(.typing, in: field, live: live)
+            let doc = rig.document
+            rig.duringSend = { _ in doc.mark = changed }
+            let reply = scriptedReply("い", commit: "今日は", live: live, replayKeyAfterCommit: true)
+            _ = try rig.key(.character, reply, character: "i")
+            #expect(doc.text == "前今日は後")
+            #expect(doc.mark == changed)
+            #expect(!rig.log.contains(.commit))
+            #expect(!rig.log.contains(.mark))
+        }
+    }
+
+    enum ProtectionChange: CaseIterable { case starts, ends, onlyDuringSend }
+
+    @Test(arguments: [false, true], ProtectionChange.allCases)
+    func protectionChangesDuringSend(live: Bool, change: ProtectionChange) throws {
+        for operation in Operation.allCases {
+            // Keep a known origin even when the key starts under protection.
+            let rig = try converted(operation, in: .ordinary, live: live)
+            let doc = rig.document
+            try #require(rig.core.phase.mark?.range?.location == 1)
+            doc.secure = change == .ends
+            if change == .onlyDuringSend {
+                let settings = try #require(rig.preparedSettings)
+                rig.contextAtSend = RequestContext(settings: settings, capabilities: doc.capabilities,
+                                                   text: .protected, privateInput: nil)
+            }
+            var selections = 0
+            var reads = 0
+            rig.duringSend = { driver in
+                try #require(driver.log.last == .key)
+                #expect((driver.requests.last?.context.text == .protected) == (change != .starts))
+                selections = doc.selectedRangeReads
+                reads = doc.textReads
+                doc.secure = change == .starts
+            }
+            try split(rig, operation)
+            #expect(doc.text == "前今日は後")
+            #expect(doc.mark == nil)
+            #expect(doc.selection == 4..<4)
+            #expect(!rig.log.contains(.mark))
+            #expect(doc.textReads == reads)
+            if doc.secure { #expect(doc.selectedRangeReads == selections) }
+
+            doc.secure = false
+            let enter = try rig.key(.return)
+            #expect(enter == .passThrough)
+            #expect(doc.text == "前今日は\n後")
+            #expect(doc.mark == nil)
+            #expect(doc.selection == 5..<5)
+            #expect(rig.log.filter { [.key, .commit, .mark, .reset, .delegate].contains($0) } ==
+                    [.key, .commit, .reset, .delegate])
+        }
+    }
+
     enum Change: CaseIterable {
-        case protectionStarts, protectionEnds, evernoteMoved, evernoteSelected, evernoteUnavailable, officeStillMarked
+        case protectionStarts, protectionEnds, evernoteMoved, evernoteSelected, evernoteUnavailable
+        case evernoteMarkAtEnd, officeStillMarked
     }
 
     @Test(arguments: [false, true], Change.allCases)
@@ -971,13 +1033,18 @@ struct CombinedCommitTests {
         let field: Field = switch change {
         case .protectionStarts: .ordinary
         case .protectionEnds: .secure
-        case .evernoteMoved, .evernoteSelected, .evernoteUnavailable: .evernote
+        case .evernoteMoved, .evernoteSelected, .evernoteUnavailable, .evernoteMarkAtEnd: .evernote
         case .officeStillMarked: .office
         }
         for operation in Operation.allCases {
             let rig = try converted(operation, in: field, live: live)
             let doc = rig.document
             if change == .officeStillMarked { rig.nextWriteApplies = false }
+            if change == .evernoteMarkAtEnd {
+                let mark = try #require(doc.mark)
+                let end = try #require(DocumentRange(location: mark.upperBound, length: mark.count))
+                doc.reportedMark = .value(end)
+            }
             var selections = 0
             var reads = 0
             rig.afterWrite = { _ in
@@ -989,6 +1056,7 @@ struct CombinedCommitTests {
                 case .evernoteMoved: doc.selection = 5..<5
                 case .evernoteSelected: doc.selection = 4..<5
                 case .evernoteUnavailable: doc.reportedSelection = .unavailable
+                case .evernoteMarkAtEnd: doc.reportedMark = nil
                 case .officeStillMarked: break
                 }
             }

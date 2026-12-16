@@ -17,16 +17,31 @@ extension DocumentRange {
 }
 
 @MainActor
-enum HostAdapter {
+struct HostAdapter {
+    let capabilities: FieldCapabilities
+
     static var protection: Protection {
         TitiqSecureInput() ? .protected : .normal
     }
 
-    static func capabilities(_ client: AnyObject, current: () -> Bool = { true }) -> FieldCapabilities {
-        guard current(), let bundle = TitiqFieldBundle(client), current() else { return [] }
+    static func prepare(_ client: AnyObject, token: Token, current: () -> Bool,
+                        suppressSuggestion: () -> Bool,
+                        configure: (FieldCapabilities) -> InputSettings?) -> Event.Kind {
+        guard var caps = capabilities(client, current: current) else {
+            return .prepared(token, succeeded: false)
+        }
+        if suppressSuggestion() { caps.insert(.suppressSuggestion) }
+        guard current(), let settings = configure(caps), current() else {
+            return .prepared(token, succeeded: false)
+        }
+        return .prepared(token, succeeded: true, capabilities: caps, settings: settings)
+    }
+
+    static func capabilities(_ client: AnyObject, current: () -> Bool = { true }) -> FieldCapabilities? {
+        guard current(), let bundle = TitiqFieldBundle(client), current() else { return nil }
         var supported = EditProof.capabilities(bundle: bundle, prefix: TitiqBundlePrefix())
         if TitiqSupportsReplacement(client) { supported.insert(.explicitReplacement) }
-        return current() ? supported : []
+        return current() ? supported : nil
     }
 
     static func queryMark(_ client: AnyObject) -> NSRange? {
@@ -51,15 +66,15 @@ enum HostAdapter {
         return .value(range)
     }
 
-    static func observe(_ client: AnyObject, current: () -> Bool) -> Observation {
-        let initial = protection
-        func stable() -> Bool { current() && protection == initial }
-        let raw = stable() ? queryMark(client) : nil
-        let reported = markReport(raw)
+    func observe(_ client: AnyObject, current: () -> Bool) -> Observation {
+        let initial = Self.protection
+        func stable() -> Bool { current() && Self.protection == initial }
+        let raw = stable() ? Self.queryMark(client) : nil
+        let reported = Self.markReport(raw)
         guard stable() else { return .changed }
         if initial == .protected { return .protected(mark: reported) }
-        let allowed = capabilities(client, current: stable).contains(.selectedRange)
-        let selection = allowed && stable() ? selected(client) : .forbidden
+        let allowed = capabilities.contains(.selectedRange)
+        let selection = allowed && stable() ? Self.selected(client) : .forbidden
         guard stable() else { return .changed }
         return .normal(mark: reported, selection: selection)
     }
@@ -72,40 +87,35 @@ enum HostAdapter {
 
     // This is the sole explicit re-edit path. A cursor is not a failed read:
     // it allows the caller to consider Undo instead of reconversion.
-    static func selection(_ client: AnyObject, protection initial: Protection,
-                          current: () -> Bool) -> Observed<SelectedText> {
-        func stable() -> Bool { current() && protection == initial }
-        guard capabilities(client, current: stable).contains(.selectedRange),
-              stable() else { return .forbidden }
-        guard case .value(let range) = selected(client), stable() else { return .unavailable }
+    func selection(_ client: AnyObject, protection initial: Protection,
+                   current: () -> Bool) -> Observed<SelectedText> {
+        func stable() -> Bool { current() && Self.protection == initial }
+        guard capabilities.contains(.selectedRange), stable() else { return .forbidden }
+        guard case .value(let range) = Self.selected(client), stable() else { return .unavailable }
         guard range.length > 0 else { return .absent }
         guard let text = TitiqReadText(client, range.native, false), stable(),
-              selected(client) == .value(range), stable(),
+              Self.selected(client) == .value(range), stable(),
               let result = SelectedText(range: range, text: text) else { return .unavailable }
         return .value(result)
     }
 
     // A key that encountered protection during acquisition never gets its
     // preceding text back, even if protection ends before the next call.
-    static func context(_ client: AnyObject, settings: InputSettings, correctionLength: UInt32 = 0,
-                        readPreceding: Bool = true, current: () -> Bool) -> RequestContext? {
-        var protected = protection == .protected
+    func context(_ client: AnyObject, settings: InputSettings, correctionLength: UInt32 = 0,
+                 readPreceding: Bool = true, current: () -> Bool) -> RequestContext? {
+        var protected = Self.protection == .protected
         func readable() -> Bool {
-            protected = protected || protection == .protected
+            protected = protected || Self.protection == .protected
             return current() && !protected
-        }
-        let supported = capabilities(client) {
-            protected = protected || protection == .protected
-            return current()
         }
         guard current() else { return nil }
         let limit = settings.correctionContext ? correctionLength : 0
         var prefix: String?
-        if readPreceding, supported.contains([.selectedRange, .surroundingText]), readable(),
-           case .value(let caret) = selected(client), readable() {
-            prefix = preceding(client, position: caret.location, limit: limit, current: readable)
+        if readPreceding, capabilities.contains([.selectedRange, .surroundingText]), readable(),
+           case .value(let caret) = Self.selected(client), readable() {
+            prefix = Self.preceding(client, position: caret.location, limit: limit, current: readable)
             guard current() else { return nil }
-            if readable(), selected(client) != .value(caret) { prefix = nil }
+            if readable(), Self.selected(client) != .value(caret) { prefix = nil }
         }
         guard current() else { return nil }
         let text: RequestContext.Text
@@ -115,7 +125,7 @@ enum HostAdapter {
         } else {
             text = .protected
         }
-        return RequestContext(settings: settings, capabilities: supported, text: text, privateInput: nil)
+        return RequestContext(settings: settings, capabilities: capabilities, text: text, privateInput: nil)
     }
 
     private static func preceding(_ client: AnyObject, position: Int, limit: UInt32,
@@ -132,10 +142,16 @@ enum HostAdapter {
 
     // A failed SDK call can still have changed the application. Only the
     // observations below can confirm whether it accepted the requested edit.
-    static func apply(_ plan: WritePlan, to client: AnyObject, current: () -> Bool,
-                      issue: () -> WriteAuthorization) -> WriteOutcome {
-        func stable() -> Bool { current() && protection == plan.protection }
+    func apply(_ plan: WritePlan, to client: AnyObject, current: () -> Bool,
+               issue: () -> WriteAuthorization) -> WriteOutcome {
+        func stable() -> Bool { current() && Self.protection == plan.protection }
         guard let before = destination(plan, client: client, current: stable), stable() else {
+            return .notAttempted
+        }
+        if let path = plan.suffix?.destination.path, path == .located || path == .caret,
+           plan.verification == .continuing, case .mark(let original) = plan.target,
+           case .normal(.value(let reported), _) = before,
+           TitiqSplitPositionOfMark(original.native, reported.native) == .conflict {
             return .notAttempted
         }
         let positioned = canLocateCommit(plan, client: client, before: before, current: stable)
@@ -148,10 +164,10 @@ enum HostAdapter {
         if plan.splitPrefix, case .mark(let original) = plan.target,
            case .normal(let report, _) = before {
             if plan.anchor?.documentLength != nil {
-                guard mark(in: client) == report, stable() else { return .notAttempted }
+                guard Self.mark(in: client) == report, stable() else { return .notAttempted }
             }
             if positioned, case .value(let raw) = report {
-                origin = TitiqSplitOriginForWrite(original.native, raw.native, replacement(for: plan),
+                origin = TitiqSplitOriginForWrite(original.native, raw.native, Self.replacement(for: plan),
                                                   plan.verification == .anchored)
             }
         }
@@ -162,7 +178,7 @@ enum HostAdapter {
             #if TITIQ_SWIFT_TRACE
             TitiqTrace("write.issued id=\(plan.ordinal.rawValue)")
             #endif
-            returned = write(permit, to: client)
+            returned = Self.write(permit, to: client)
         }
         guard returned else { return .unconfirmed }
         guard stable() else { return plan.splitPrefix && !positioned ? .unlocatedPrefix : .targetChanged }
@@ -170,21 +186,21 @@ enum HostAdapter {
         // the interrupted mark. Never follow a still visible one with an
         // implicit first character. Ordinary continuous typing skips this.
         if case .finish = plan.recovery {
-            let report = mark(in: client)
+            let report = Self.mark(in: client)
             guard stable() else { return .targetChanged }
             if case .value(let span) = report, span.length > 0 {
-                let latest = mark(in: client)
+                let latest = Self.mark(in: client)
                 guard stable() else { return .targetChanged }
                 guard EditProof.noMark(latest) else { return .unconfirmed }
             }
         }
         if case .endProtected = plan.recovery {
-            let done = EditProof.noMark(mark(in: client))
+            let done = EditProof.noMark(Self.mark(in: client))
             guard stable() else { return .targetChanged }
             return done ? .confirmed : .unconfirmed
         }
         if plan.verification == .undoPreview {
-            let result = checkUndoMark(plan, client: client, before: before, current: stable)
+            let result = Self.checkUndoMark(plan, client: client, before: before, current: stable)
             guard stable() else { return .targetChanged }
             return .undo(result)
         }
@@ -212,27 +228,27 @@ enum HostAdapter {
     // A reported mark at the end is useful only in conjunction with the
     // independently known start. Never use an arbitrary moved mark as a
     // destination for Undo or the rest of this response.
-    private static func canLocateCommit(_ plan: WritePlan, client: AnyObject, before: Observation,
-                                        current: () -> Bool) -> Bool {
+    private func canLocateCommit(_ plan: WritePlan, client: AnyObject, before: Observation,
+                                 current: () -> Bool) -> Bool {
         guard plan.splitPrefix || plan.undoID != nil else { return true }
         guard plan.protection == .normal, let anchor = plan.anchor,
               case .commit(let text) = plan.action, plan.expectedChange != nil else { return false }
         if case .mark(let original) = plan.target, plan.verification != .anchored {
             guard case .normal(.value(let reported), _) = before,
-                  reported.length == original.length,
-                  reported.location == original.location || reported.location == original.end else { return false }
+                  TitiqSplitCanLocateMark(original.native, reported.native,
+                                          capabilities.contains(.surroundingText)) else { return false }
         }
-        if plan.splitPrefix && plan.suffix?.destination.path != .caret {
+        if plan.suffix?.destination.path == .located {
             if plan.requiresDocumentLength && anchor.documentLength == nil { return false }
             if let length = anchor.documentLength {
-                return documentLength(client, current: current) == length && current()
+                return Self.documentLength(client, current: current) == length && current()
             }
         }
         return !text.isEmpty
     }
 
-    private static func committedAt(_ plan: WritePlan, client: AnyObject, before: Observation,
-                                    current: () -> Bool) -> WriteOutcome {
+    private func committedAt(_ plan: WritePlan, client: AnyObject, before: Observation,
+                             current: () -> Bool) -> WriteOutcome {
         guard let expected = plan.expectedChange, case .commit(let text) = plan.action else {
             return .unlocatedPrefix
         }
@@ -242,14 +258,14 @@ enum HostAdapter {
             verify = reported.location != original.location
         }
         if plan.anchor?.commitCursorOffset != 0 {
-            guard current(), case .value(let caret) = selected(client), current(),
+            guard current(), case .value(let caret) = Self.selected(client), current(),
                   caret.length == 0 else { return .unlocatedPrefix }
             if caret != expected.selection {
                 return !verify && caret.location == expected.written.end ? .insertedAtEnd : .unlocatedPrefix
             }
         }
         if verify {
-            guard capabilities(client, current: current).contains(.surroundingText),
+            guard capabilities.contains(.surroundingText),
                   verifyCommit(client, range: expected.written, text: text,
                                selection: expected.selection, current: current) else { return .unlocatedPrefix }
         }

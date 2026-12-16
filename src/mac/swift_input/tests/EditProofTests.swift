@@ -9,7 +9,18 @@ import Testing
 // boundary without registering an IME or reading the user's document.
 @MainActor
 private final class ProofClient: NSObject {
-    @objc var bundleIdentifier = "test.field"
+    var bundle = "test.field"
+    private(set) var bundleReads = 0
+    var windowReads = 0
+    @objc var bundleIdentifier: String {
+        bundleReads += 1
+        return bundle
+    }
+
+    func preparedHost() throws -> HostAdapter {
+        HostAdapter(capabilities: try #require(HostAdapter.capabilities(self)))
+    }
+
     var document = "前日本後"
     var selection = NSRange(location: 3, length: 0)
     var mark = NSRange(location: NSNotFound, length: 0)
@@ -28,7 +39,11 @@ private final class ProofClient: NSObject {
     var onLength: (() -> Void)?
     var onWrite: (() -> Void)?
 
-    @objc func supportsProperty(_ tag: UInt32) -> Bool { true }
+    private(set) var supportReads = 0
+    @objc func supportsProperty(_ tag: UInt32) -> Bool {
+        supportReads += 1
+        return true
+    }
     @objc func markedRange() -> NSRange { reportedMark ?? mark }
     @objc func length() -> UInt {
         onLength?()
@@ -88,15 +103,24 @@ struct EditProofTests {
             case .idle: return nil
             case .finish(let disposition): return disposition
             case .perform(.prepare(let token)):
-                next = .prepared(token, succeeded: true, capabilities: HostAdapter.capabilities(client))
+                next = HostAdapter.prepare(client, token: token, current: { rig.core.isCurrent(token) },
+                                           suppressSuggestion: {
+                    client.windowReads += 1
+                    return true
+                }) { _ in
+                    rig.preparedSettings
+                }
+            case .perform(.refreshSettings(let token, let caps)):
+                #expect(caps == rig.core.capabilities)
+                next = .settingsRefreshed(token, rig.preparedSettings)
             case .perform(.recover(let token, let query)):
-                let result = HostAdapter.recover(query, client: client) { rig.core.isCurrent(token) }
+                let result = rig.host.recover(query, client: client) { rig.core.isCurrent(token) }
                 next = .recovered(token, result)
             case .perform(.observe(let token)):
-                next = .observed(token, HostAdapter.observe(client) { rig.core.isCurrent(token) })
+                next = .observed(token, rig.host.observe(client) { rig.core.isCurrent(token) })
             case .perform(.check(let token, .mark(let range, let text, let protection, let length, let caret))):
-                let status = HostAdapter.verify(client, range: range, text: text, protection: protection,
-                                                knownLength: length, previousCaret: caret) {
+                let status = rig.host.verify(client, range: range, text: text, protection: protection,
+                                             knownLength: length, previousCaret: caret) {
                     rig.core.isCurrent(token)
                 }
                 next = .checked(token, status)
@@ -113,7 +137,7 @@ struct EditProofTests {
                     try hook?(rig)
                 } else { throw CoreRig.Failure.unexpectedCommand }
             case .perform(.write(let plan)):
-                let result = HostAdapter.apply(plan, to: client, current: { rig.core.isCurrent(plan.token) }) {
+                let result = rig.host.apply(plan, to: client, current: { rig.core.isCurrent(plan.token) }) {
                     rig.core.issuePermit(plan)
                 }
                 next = .wrote(plan.token, plan.ordinal, result)
@@ -236,9 +260,11 @@ struct EditProofTests {
     @Test(arguments: [false, true], ["com.microsoft.Word", "com.microsoft.Excel", "com.microsoft.Powerpoint"])
     func officeReactivationReturnsAnUnresolvableKey(live: Bool, bundle: String) throws {
         try #require(HostAdapter.protection == .normal)
-        let rig = try CoreRig(live: live)
         let client = ProofClient()
-        client.bundleIdentifier = bundle
+        client.bundle = bundle
+        let doc = FakeDocument()
+        doc.capabilities = try #require(HostAdapter.capabilities(client))
+        let rig = try CoreRig(doc, live: live)
         _ = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: "きょう")
         _ = try dispatch(.deactivate(rig.owner), to: rig, client: client)
         rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
@@ -247,6 +273,7 @@ struct EditProofTests {
         #expect(disposition == .passThrough)
         #expect(client.document == "前日本きょう後")
         #expect(client.writes == 1)
+        #expect(client.bundleReads == 2)
         #expect(client.selectionReads == 0)
         #expect(client.reads.isEmpty)
         #expect(rig.log == [.key, .reset])
@@ -284,20 +311,93 @@ struct EditProofTests {
     let settings = InputSettings(mode: .hiragana, liveConversion: false,
                                  correctionContext: true, yenAsBackslash: false)
 
-    @Test func restrictedClientsNeverReceiveProhibitedQueries() {
+    @Test(arguments: [false, true], [false, true])
+    func modeNoticeKeepsThePreparedFieldAndItsEdit(live: Bool, failure: Bool) throws {
+        try #require(HostAdapter.protection == .normal)
+        let rig = try CoreRig(live: live)
+        let client = ProofClient()
+        client.bundle = "com.microsoft.Word"
+        client.document = "前後"
+        client.selection = NSRange(location: 1, length: 0)
+        try rig.deactivate()
+        rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
+        _ = try dispatch(.activate(rig.owner), to: rig, client: client)
+        let initial = rig.core.capabilities
+        try #require(!initial.contains(.selectedRange))
+        try #require(initial.contains(.suppressSuggestion))
+        _ = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: "あ")
+        let edit = try #require(rig.core.phase.mark?.version)
+        let supportReads = client.supportReads
+        client.bundle = "test.field"
+        rig.preparedSettings = failure ? nil : InputSettings(
+            mode: .hiragana, liveConversion: !live, correctionContext: false, yenAsBackslash: true)
+        _ = try dispatch(.mode(rig.owner, failure ? .direct : .hiragana), to: rig, client: client)
+        #expect(client.bundleReads == 1)
+        #expect(client.windowReads == 1)
+        #expect(client.supportReads == supportReads)
+        #expect(rig.core.capabilities == initial)
+        #expect(rig.core.settings.liveConversion == (failure ? live : !live))
+        #expect(rig.core.settings.yenAsBackslash == !failure)
+        #expect(rig.core.mode == .hiragana)
+        #expect(rig.core.phase.mark?.version == edit)
+        let answer = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: "あい")
+        #expect(answer == .consumed)
+        #expect(client.document == "前あい後")
+        #expect(client.mark == NSRange(location: 1, length: 2))
+        #expect(client.selectionReads == 0)
+        #expect(client.reads.isEmpty)
+        #expect(client.commits == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func bundleLookupExceptionLeavesTheFieldUnprepared(_ live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.deactivate()
+        rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
+        guard case .perform(.prepare(let token)) = rig.step(.activate(rig.owner)) else {
+            throw CoreRig.Failure.unexpectedCommand
+        }
+        // Missing bundleIdentifier raises an ObjC exception inside TitiqFieldBundle.
+        let failure = HostAdapter.prepare(NSObject(), token: token, current: { rig.core.isCurrent(token) },
+                                          suppressSuggestion: { false }) { _ in
+            Issue.record("An unidentified field was treated as a restricted one")
+            return rig.preparedSettings
+        }
+        guard case .prepared(_, false, _, _) = failure, case .idle = rig.step(failure) else {
+            throw CoreRig.Failure.unexpectedCommand
+        }
+        try rig.notify(.mode(rig.owner, .hiragana))
+        #expect(rig.core.capabilities.isEmpty)
+        let answer = try rig.key(.character, character: "i")
+        #expect(answer == .passThrough)
+        #expect(rig.requests.isEmpty)
+        #expect(rig.writes.isEmpty)
+        #expect(rig.document.text == "前i後")
+        #expect(rig.document.mark == nil)
+    }
+
+    @Test func restrictedClientsNeverReceiveProhibitedQueries() throws {
         let client = ProofClient()
         for bundle in ["com.microsoft.Word", "com.microsoft.Excel", "com.microsoft.Powerpoint"] {
-            client.bundleIdentifier = bundle
-            _ = HostAdapter.observe(client) { true }
-            _ = HostAdapter.context(client, settings: settings) { true }
+            client.bundle = bundle
+            let host = try client.preparedHost()
+            let prepared = client.bundleReads
+            _ = host.observe(client) { true }
+            _ = host.context(client, settings: settings) { true }
+            #expect(client.bundleReads == prepared)
         }
         #expect(client.selectionReads == 0)
-        client.bundleIdentifier = "com.evernote.Evernote"
-        _ = HostAdapter.context(client, settings: settings) { true }
+        client.bundle = "com.evernote.Evernote"
+        let host = try client.preparedHost()
+        _ = host.context(client, settings: settings) { true }
         #expect(client.reads.isEmpty)
-        let name = "example.Tool.DictionaryTool"
-        #expect(EditProof.capabilities(bundle: name, prefix: "example").contains(.suppressLiveConversion))
-        #expect(!EditProof.capabilities(bundle: name + ".Other", prefix: "example").contains(.suppressLiveConversion))
+        for tool in ["DictionaryCostInspector", "DictionaryTool", "WordRegisterDialog"] {
+            let name = "example.Tool." + tool
+            #expect(EditProof.capabilities(bundle: name, prefix: "example").contains(.suppressLiveConversion))
+            for other in [name + ".Other", "other." + name, "exampleX.Tool." + tool] {
+                #expect(!EditProof.capabilities(bundle: other, prefix: "example").contains(.suppressLiveConversion))
+            }
+        }
     }
 
     @Test func onePrefixReadServesBothConsumersWithoutSplittingASurrogate() {
@@ -314,32 +414,34 @@ struct EditProofTests {
     @Test func lossOfOwnershipStopsTheRetryAndDiscardsText() throws {
         try #require(HostAdapter.protection == .normal)
         let client = ProofClient()
+        let host = try client.preparedHost()
         client.document = String(repeating: "あ", count: 300)
         client.selection = NSRange(location: 300, length: 0)
         client.limit = 100
-        let context = HostAdapter.context(client, settings: settings, correctionLength: 128) { true }
+        let context = host.context(client, settings: settings, correctionLength: 128) { true }
         #expect(client.reads.map(\.length) == [257, 100])
         #expect(context?.text == .normal(preceding: String(repeating: "あ", count: 20),
                                          correctionPreceding: String(repeating: "あ", count: 100)))
         client.reads.removeAll()
         var active = true
         client.onRead = { active = false }
-        let lost = HostAdapter.context(client, settings: settings, correctionLength: 128) { active }
+        let lost = host.context(client, settings: settings, correctionLength: 128) { active }
         #expect(lost == nil)
         #expect(client.reads.map(\.length) == [257])
         client.reads.removeAll()
         active = true
         client.onSelection = { active = false }
-        _ = HostAdapter.context(client, settings: settings) { active }
+        _ = host.context(client, settings: settings) { active }
         #expect(client.reads.isEmpty)
     }
 
     @Test func selectionMovementDuringReadInvalidatesReconversion() throws {
         try #require(HostAdapter.protection == .normal)
         let client = ProofClient()
+        let host = try client.preparedHost()
         client.selection = NSRange(location: 1, length: 2)
         client.onRead = { [weak client] in client?.selection = NSRange(location: 3, length: 0) }
-        let read = HostAdapter.selection(client, protection: .normal) { true }
+        let read = host.selection(client, protection: .normal) { true }
         #expect(read == .unavailable)
         #expect(client.reads.count == 1)
     }
@@ -347,29 +449,31 @@ struct EditProofTests {
     @Test func longerRestoredReadUsesEarlierReadLimitAndTheOriginalRange() throws {
         try #require(HostAdapter.protection == .normal)
         let client = ProofClient()
+        let host = try client.preparedHost()
         client.document = "前にほん後"
         client.mark = NSRange(location: 4, length: 3)
         client.selection = NSRange(location: 1, length: 3)
         client.limit = 2
         let span = try #require(DocumentRange(location: 1, length: 3))
-        let valid = HostAdapter.verify(client, range: span, text: "にほん",
-                                       protection: .normal, knownLength: 2) { true }
+        let valid = host.verify(client, range: span, text: "にほん",
+                                protection: .normal, knownLength: 2) { true }
         #expect(valid == .current)
         #expect(client.reads.map(\.length) == [3, 2, 1])
         #expect(client.reads.map(\.location) == [1, 1, 3])
         client.onRead = { [weak client] in client?.selection = NSRange(location: 5, length: 0) }
-        let changed = HostAdapter.verify(client, range: span, text: "にほん",
-                                         protection: .normal, knownLength: 2) { true }
+        let changed = host.verify(client, range: span, text: "にほん",
+                                  protection: .normal, knownLength: 2) { true }
         #expect(changed == .unavailable)
     }
 
     @Test func adjacentMatchingWordCannotProveTheOriginalMark() throws {
         try #require(HostAdapter.protection == .normal)
         let client = ProofClient()
+        let host = try client.preparedHost()
         let original = try #require(DocumentRange(location: 1, length: 2))
         client.document = "前東京日本"
         client.mark = NSRange(location: 3, length: 2)
-        let valid = HostAdapter.verify(client, range: original, text: "日本", protection: .normal) { true }
+        let valid = host.verify(client, range: original, text: "日本", protection: .normal) { true }
         #expect(valid == .changed)
         #expect(client.reads == [NSRange(location: 1, length: 2)])
     }
@@ -377,15 +481,16 @@ struct EditProofTests {
     @Test func anAnchoredEditRejectsUnreadableOrChangedText() throws {
         try #require(HostAdapter.protection == .normal)
         let client = ProofClient()
+        let host = try client.preparedHost()
         client.limit = 0
         client.mark = NSRange(location: 1, length: 2)
         let span = try #require(DocumentRange(location: 1, length: 2))
-        let resuming = HostAdapter.verify(client, range: span, text: "日本", protection: .normal) { true }
+        let resuming = host.verify(client, range: span, text: "日本", protection: .normal) { true }
         #expect(resuming == .unavailable)
         #expect(client.reads.count == 1)
         client.limit = 2
         client.document = "前東京後"
-        let changed = HostAdapter.verify(client, range: span, text: "日本", protection: .normal) { true }
+        let changed = host.verify(client, range: span, text: "日本", protection: .normal) { true }
         #expect(changed == .changed)
     }
 
@@ -400,14 +505,14 @@ struct EditProofTests {
             Issue.record("The first key must observe the document")
             return
         }
-        let observation = HostAdapter.observe(client) { active }
+        let observation = rig.host.observe(client) { active }
         guard case .perform(.send(let request)) = rig.step(.observed(token, observation)),
               rig.core.beginRequest(request),
               case .perform(.write(let plan)) = rig.step(rig.accept(scriptedReply("あ"), for: request)) else {
             Issue.record("Expected one write after sending the first key")
             return
         }
-        let outcome = HostAdapter.apply(plan, to: client, current: { active }) { rig.core.issuePermit(plan) }
+        let outcome = rig.host.apply(plan, to: client, current: { active }) { rig.core.issuePermit(plan) }
         #expect(outcome == (reenter ? .targetChanged : .confirmed))
         #expect(client.writes == 1)
         #expect(client.document == "前日本あ後")
@@ -425,14 +530,14 @@ struct EditProofTests {
         client.mark = NSRange(location: NSNotFound, length: NSNotFound)
         let reply = scriptedReply(commit: "　")
         guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .space)),
-              case .perform(.send(let request)) = rig.step(.observed(token, HostAdapter.observe(client) { true })),
+              case .perform(.send(let request)) = rig.step(.observed(token, rig.host.observe(client) { true })),
               rig.core.beginRequest(request),
               case .perform(.write(let plan)) = rig.step(rig.accept(reply, for: request)) else {
             Issue.record("Expected one insertion from the first Space")
             return
         }
         if moved { client.selection = NSRange(location: 1, length: 0) }
-        let outcome = HostAdapter.apply(plan, to: client, current: { true }) { rig.core.issuePermit(plan) }
+        let outcome = rig.host.apply(plan, to: client, current: { true }) { rig.core.issuePermit(plan) }
         #expect(outcome == (moved ? .notAttempted : .confirmed))
         #expect(client.writes == (moved ? 0 : 1))
         #expect(client.document == (moved ? "前日本後" : "前日本　後"))
@@ -441,11 +546,12 @@ struct EditProofTests {
     @Test func prefixCommitChecksLengthAndCaretAfterTheRead() throws {
         try #require(HostAdapter.protection == .normal)
         let client = ProofClient()
+        let host = try client.preparedHost()
         let prefix = try #require(DocumentRange(location: 1, length: 2))
         let caret = try #require(DocumentRange(location: 3, length: 0))
         func confirmed(_ length: Int) -> Bool {
-            HostAdapter.verifyCommit(client, range: prefix, text: "日本",
-                                     selection: caret, documentLength: length) { true }
+            host.verifyCommit(client, range: prefix, text: "日本",
+                              selection: caret, documentLength: length) { true }
         }
         #expect(!confirmed(5))
         #expect(confirmed(4))
@@ -456,6 +562,7 @@ struct EditProofTests {
     @Test func movedSelectionRejectsTheRemainderBeforeAskingForPermission() throws {
         try #require(HostAdapter.protection == .normal)
         let client = ProofClient()
+        let host = try client.preparedHost()
         let owner = Owner(controller: ControllerID(1), field: FieldID(1), activation: ActivationID(1))
         let token = Token(owner: owner, operation: OperationID(1), edit: nil)
         let caret = try #require(DocumentRange(location: 3, length: 0))
@@ -467,7 +574,7 @@ struct EditProofTests {
                              target: .selection(caret), action: .mark("い", selection: cursor), anchor: anchor)
         client.onRead = { [weak client] in client?.selection = NSRange(location: 3, length: 1) }
         var asked = false
-        let result = HostAdapter.apply(plan, to: client, current: { true }) {
+        let result = host.apply(plan, to: client, current: { true }) {
             asked = true
             return .rejected
         }
@@ -482,11 +589,11 @@ struct EditProofTests {
                        expecting target: WriteTarget) -> WriteOutcome? {
         guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)) else { return nil }
         func current() -> Bool { rig.core.isCurrent(token) }
-        let observation = HostAdapter.observe(client, current: current)
+        let observation = rig.host.observe(client, current: current)
         var step = rig.step(.observed(token, observation))
         if case .perform(.check(_, .mark(let range, let old, let protection, let length, let caret))) = step {
-            let matches = HostAdapter.verify(client, range: range, text: old, protection: protection,
-                                             knownLength: length, previousCaret: caret, current: current)
+            let matches = rig.host.verify(client, range: range, text: old, protection: protection,
+                                          knownLength: length, previousCaret: caret, current: current)
             step = rig.step(.checked(token, matches))
         }
         guard case .perform(.send(let request)) = step, case .key = request.kind,
@@ -494,7 +601,7 @@ struct EditProofTests {
               case .perform(.write(let plan)) = rig.step(rig.accept(scriptedReply(text), for: request))
         else { return nil }
         #expect(plan.target == target)
-        let outcome = HostAdapter.apply(plan, to: client, current: current) { rig.core.issuePermit(plan) }
+        let outcome = rig.host.apply(plan, to: client, current: current) { rig.core.issuePermit(plan) }
         step = rig.step(.wrote(token, plan.ordinal, outcome))
         if case .perform(.present) = step { step = rig.step(.presented(token, succeeded: true)) }
         guard case .finish(.consumed) = step else { return nil }
@@ -528,6 +635,7 @@ struct EditProofTests {
     @Test func unavailableMarkIsNotEvidenceOfEndingAnEarlierEdit() throws {
         try #require(HostAdapter.protection == .normal)
         let client = ProofClient()
+        let host = try client.preparedHost()
         client.mark = NSRange(location: NSNotFound, length: NSNotFound)
         let span = try #require(DocumentRange(location: 1, length: 2))
         let caret = try #require(DocumentRange(location: 3, length: 0))
@@ -543,7 +651,7 @@ struct EditProofTests {
                                      priorSelection: caret, prefix: anchored ? nil : prefix)
             let plan = WritePlan(token: token, ordinal: WriteOrdinal(2), protection: .normal,
                                  target: target, action: .mark("い", selection: cursor), anchor: anchor)
-            let outcome = HostAdapter.apply(plan, to: client, current: { true }) {
+            let outcome = host.apply(plan, to: client, current: { true }) {
                 Issue.record("Missing mark did not prove the old edit ended")
                 return .rejected
             }
@@ -603,7 +711,7 @@ extension EditProofTests {
                 throw CoreRig.Failure.unexpectedCommand
             }
             func current() -> Bool { rig.core.isCurrent(token) }
-            let report = HostAdapter.observe(client, current: current)
+            let report = rig.host.observe(client, current: current)
             let interrupt: () -> Void = {
                 do {
                     if changeField { try rig.activate(FakeDocument("別欄")) }
@@ -630,8 +738,8 @@ extension EditProofTests {
                 client.onRead = { [weak client] in
                     if client?.reads.count == (point == .firstRead ? 1 : 2) { interrupt() }
                 }
-                let context = HostAdapter.context(client, settings: request.context.settings,
-                                                  correctionLength: limit, current: current)
+                let context = rig.host.context(client, settings: request.context.settings,
+                                               correctionLength: limit, current: current)
                 #expect(context == nil)
                 #expect(!rig.core.beginRequest(request))
                 final = rig.step(.cancelledBeforeCall(request.token, request.id))

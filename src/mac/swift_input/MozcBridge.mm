@@ -10,7 +10,6 @@
 #include <memory>
 #include <string>
 
-#include "base/mac/mac_util.h"
 #include "client/client.h"
 #include "client/client_interface.h"
 #import "mac/KeyCodeMap.h"
@@ -275,12 +274,14 @@ TitiqKeyFamily Family(const KeyEvent &key, NSEventModifierFlags modifiers) {
 
 - (instancetype)initWithRevision:(uint32_t)revision secure:(BOOL)secure
                        preceding:(NSString *)preceding correction:(NSString *)correction
-                    privateInput:(NSNumber *)privateInput vertical:(BOOL)vertical {
+                    privateInput:(NSNumber *)privateInput vertical:(BOOL)vertical
+              suppressSuggestion:(BOOL)suppressSuggestion {
   self = [super init];
   if (!self) return nil;
   context_.set_revision(static_cast<int32_t>(revision));
   if (privateInput) context_.set_is_private_input(privateInput.boolValue);
   if (vertical) context_.set_vertical_writing(true);
+  if (suppressSuggestion) context_.add_experimental_features("google_search_box");
   if (secure) {
     context_.set_input_field_type(Context::PASSWORD);
   } else {
@@ -299,7 +300,6 @@ TitiqKeyFamily Family(const KeyEvent &key, NSEventModifierFlags modifiers) {
 @implementation TitiqMozcBridge {
   std::unique_ptr<mozc::client::ClientInterface> client_;
   KeyCodeMap *keyCodeMap_;
-  bool suppressSuggestion_;
 }
 
 - (instancetype)init {
@@ -337,9 +337,6 @@ TitiqKeyFamily Family(const KeyEvent &key, NSEventModifierFlags modifiers) {
   _japaneseLayout = config.use_japanese_layout();
   _reconversionLength = mozc::session::GetZenzPrecedingTextRequestLength(
       config, Context::NORMAL, /*may_snapshot_client_context=*/true);
-  std::string name, owner;
-  suppressSuggestion_ = mozc::MacUtil::GetFrontmostWindowNameAndOwner(&name, &owner) &&
-                        mozc::MacUtil::IsSuppressSuggestionWindow(name, owner);
   return YES;
 }
 
@@ -397,7 +394,6 @@ TitiqKeyFamily Family(const KeyEvent &key, NSEventModifierFlags modifiers) {
                        command:(const SessionCommand *)command context:(TitiqKeyContext *)request {
   if (!request) return nil;
   Context context = [request nativeContext];
-  if (suppressSuggestion_) context.add_experimental_features("google_search_box");
   return [self dispatchKey:key test:test command:command nativeContext:context];
 }
 

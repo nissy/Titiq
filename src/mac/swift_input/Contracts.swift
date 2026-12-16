@@ -312,6 +312,7 @@ enum Effect: Sendable {
     case recover(Token, RecoveryQuery)
     case readSelection(Token, Protection)
     case prepare(Token)
+    case refreshSettings(Token, FieldCapabilities)
     case send(Request)
     case write(WritePlan)
     case present(Token, Presentation)
@@ -336,6 +337,7 @@ struct Event: Sendable {
         case readSelection(Token, Protection, Observed<SelectedText>)
         case prepared(Token, succeeded: Bool, capabilities: FieldCapabilities = [.selectedRange, .surroundingText],
                       settings: InputSettings? = nil)
+        case settingsRefreshed(Token, InputSettings?)
         case externalDone(Token)
         case cancelledBeforeCall(Token, RequestID)
         case replied(Token, RequestID, Reply, protection: Protection? = nil,

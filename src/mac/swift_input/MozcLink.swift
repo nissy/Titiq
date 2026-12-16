@@ -112,13 +112,15 @@ final class MozcLink {
 private extension TitiqKeyContext {
     convenience init(_ request: Request, vertical: Bool) {
         let declaration = request.context.privateInput.map { NSNumber(value: $0) }
+        let suppress = request.context.capabilities.contains(.suppressSuggestion)
         switch request.context.text {
         case .protected:
             self.init(revision: request.revision, secure: true, preceding: nil, correction: nil,
-                      privateInput: declaration, vertical: vertical)
+                      privateInput: declaration, vertical: vertical, suppressSuggestion: suppress)
         case .normal(let preceding, let correction):
             self.init(revision: request.revision, secure: false, preceding: preceding,
-                      correction: correction, privateInput: declaration, vertical: vertical)
+                      correction: correction, privateInput: declaration, vertical: vertical,
+                      suppressSuggestion: suppress)
         }
     }
 }

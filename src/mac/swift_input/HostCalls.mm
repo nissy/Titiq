@@ -7,6 +7,9 @@
 #import <Carbon/Carbon.h>
 #import <InputMethodKit/InputMethodKit.h>
 
+#include <string>
+
+#include "base/mac/mac_util.h"
 #include "base/mac_branding.h"
 #include "mac/zenz_context_acquisition.h"
 
@@ -51,6 +54,12 @@ NSString *TitiqFieldBundle(id client) {
 }
 
 NSString *TitiqBundlePrefix(void) { return @TITIQ_MAC_BUNDLE_ID_PREFIX; }
+
+BOOL TitiqSuppressSuggestion(void) {
+  std::string name, owner;
+  return mozc::MacUtil::GetFrontmostWindowNameAndOwner(&name, &owner) &&
+         mozc::MacUtil::IsSuppressSuggestionWindow(name, owner);
+}
 
 BOOL TitiqSupportsReplacement(id client) {
   @try {

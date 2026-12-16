@@ -15,7 +15,6 @@ struct RecoveryQuery: Sendable {
     let mark: Mark
     let protection: Protection
     let selection: DocumentRange?
-    let canSelect: Bool
     let interrupted: Bool
     let typing: Bool
 }
@@ -40,37 +39,37 @@ enum MarkStatus { case current, changed, unavailable }
 extension HostAdapter {
     // CheckAnchoredMark. In particular, a failed read is not proof the
     // application changed the text. Never retry that read at a new location.
-    static func checkAnchoredMark(_ client: AnyObject, range: DocumentRange, text: String,
-                                  knownLength: Int?, previousCaret: DocumentRange?,
-                                  current: () -> Bool) -> MarkStatus {
+    func checkAnchoredMark(_ client: AnyObject, range: DocumentRange, text: String,
+                           knownLength: Int?, previousCaret: DocumentRange?,
+                           current: () -> Bool) -> MarkStatus {
         return anchoredStatus(client, range: range, text: text, knownLength: knownLength,
                               previousCaret: previousCaret, current: current).status
     }
 
-    private static func anchoredStatus(_ client: AnyObject, range: DocumentRange, text: String,
-                                       knownLength: Int?, previousCaret: DocumentRange?,
-                                       current: () -> Bool) -> (status: MarkStatus, observation: Observation?) {
-        func valid() -> Bool { current() && protection == .normal }
+    private func anchoredStatus(_ client: AnyObject, range: DocumentRange, text: String,
+                                knownLength: Int?, previousCaret: DocumentRange?,
+                                current: () -> Bool) -> (status: MarkStatus, observation: Observation?) {
+        func valid() -> Bool { current() && Self.protection == .normal }
         guard valid(), range.length > 0, range.length == text.utf16.count,
-              capabilities(client, current: valid).contains(.selectedRange), valid()
+              capabilities.contains(.selectedRange)
         else { return (.unavailable, nil) }
-        let report = mark(in: client)
+        let report = Self.mark(in: client)
         guard valid() else { return (.unavailable, nil) }
         if EditProof.noMark(report) { return (.changed, nil) }
         guard case .value(let actual) = report else { return (.unavailable, nil) }
         let exact = actual == range
         if !exact && (actual.length != range.length ||
                       actual.location != (previousCaret?.location ?? range.end)) { return (.changed, nil) }
-        guard case .value(let selection) = selected(client), valid() else { return (.unavailable, nil) }
+        guard case .value(let selection) = Self.selected(client), valid() else { return (.unavailable, nil) }
         if let previousCaret {
             let settled = exact && selection.location == range.end && selection.length == 0
             if !settled && selection != range && selection != previousCaret { return (.changed, nil) }
         } else if !EditProof.identifies(range, mark: actual, selection: selection, previousCaret: nil) {
             return (.changed, nil)
         }
-        guard let result = readText(client, range: range, text: text, knownLength: knownLength, stable: {
-            valid() && selected(client) == .value(selection) && valid()
-        }), valid(), mark(in: client) == report, valid() else { return (.unavailable, nil) }
+        guard let result = Self.readText(client, range: range, text: text, knownLength: knownLength, stable: {
+            valid() && Self.selected(client) == .value(selection) && valid()
+        }), valid(), Self.mark(in: client) == report, valid() else { return (.unavailable, nil) }
         guard result.utf16.elementsEqual(text.utf16) else { return (.changed, nil) }
         return (.current, .normal(mark: report, selection: .value(selection)))
     }
@@ -87,18 +86,18 @@ extension HostAdapter {
         return .commit(query.mark.text, replacing: span, observed: .protected(mark: report))
     }
 
-    static func recover(_ query: RecoveryQuery, client: AnyObject, current: () -> Bool) -> RecoveryResult {
-        func valid() -> Bool { current() && protection == query.protection }
+    func recover(_ query: RecoveryQuery, client: AnyObject, current: () -> Bool) -> RecoveryResult {
+        func valid() -> Bool { current() && Self.protection == query.protection }
         guard valid() else { return .interrupted }
         if query.protection == .protected {
-            let report = mark(in: client)
+            let report = Self.mark(in: client)
             guard valid() else { return .interrupted }
-            return resolveProtectedMark(report, query: query)
+            return Self.resolveProtectedMark(report, query: query)
         }
         let result = finishInterruptedMark(query, client: client, current: valid)
         guard valid() else { return .interrupted }
-        if case .unresolved = result, query.typing {
-            if let target = newTypingTarget(query, client: client, current: valid) { return .typing(target) }
+        if case .unresolved = result, query.typing, capabilities.contains(.selectedRange) {
+            if let target = Self.newTypingTarget(query, client: client, current: valid) { return .typing(target) }
             if !valid() { return .interrupted }
         }
         return result
@@ -106,17 +105,18 @@ extension HostAdapter {
 
     // finishInterruptedMark and finishUnrestoredComposition share the span
     // checks, but only the latter can rely on an uninterrupted host edit.
-    private static func finishInterruptedMark(_ query: RecoveryQuery, client: AnyObject,
-                                              current: () -> Bool) -> RecoveryResult {
+    private func finishInterruptedMark(_ query: RecoveryQuery, client: AnyObject,
+                                       current: () -> Bool) -> RecoveryResult {
         let old = query.mark
+        let canSelect = capabilities.contains(.selectedRange)
         if query.interrupted {
-            let report = mark(in: client)
+            let report = Self.mark(in: client)
             guard current() else { return .interrupted }
             if EditProof.noMark(report) { return .ended(report) }
-            guard case .value = report, query.canSelect else { return .unresolved }
+            guard case .value = report, canSelect else { return .unresolved }
         }
         if old.anchored {
-            guard query.canSelect, let range = old.range else { return .unresolved }
+            guard canSelect, let range = old.range else { return .unresolved }
             let result = anchoredStatus(client, range: range, text: old.text,
                                         knownLength: old.knownLength, previousCaret: old.previousCaret,
                                         current: current)
@@ -131,13 +131,13 @@ extension HostAdapter {
                 return .commit(text, replacing: range, observed: observation)
             }
         }
-        guard query.canSelect else {
+        guard canSelect else {
             return .commit(old.text, replacing: nil,
                            observed: .normal(mark: .forbidden, selection: .forbidden))
         }
-        let selection = query.interrupted ? selected(client) : query.selection.map(ObservedRange.value) ?? .unavailable
+        let selection = query.interrupted ? Self.selected(client) : query.selection.map(ObservedRange.value) ?? .unavailable
         guard current() else { return .interrupted }
-        return resolveComposition(query, client: client, selection: selection, current: current)
+        return Self.resolveComposition(query, client: client, selection: selection, current: current)
     }
 
     // ResolveComposition. An end-caret report is not a new origin. Keep the
@@ -210,7 +210,7 @@ extension HostAdapter {
     // abandoned edit and a real application mark covering the new selection.
     private static func newTypingTarget(_ query: RecoveryQuery, client: AnyObject,
                                         current: () -> Bool) -> TypingTarget? {
-        guard query.interrupted, query.canSelect, let origin = query.mark.range,
+        guard query.interrupted, let origin = query.mark.range,
               current(), TitiqSupportsReplacement(client), current() else { return nil }
         let report = mark(in: client)
         guard current(), case .value(let selection) = selected(client), current() else { return nil }

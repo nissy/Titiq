@@ -1,6 +1,8 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+import TitiqSplitMark
+
 extension Core {
     var hasRemainder: Bool {
         if case .remainder = phase { return true }
@@ -25,23 +27,32 @@ extension Core {
         return observe(frame)
     }
 
+    private func observeAccess(_ protection: Protection) {
+        if facts.initialAccess == nil, facts.protection == .normal {
+            facts.initialAccess = TitiqSplitAccessForField(
+                protection == .protected, capabilities.contains(.selectedRange),
+                capabilities.contains(.surroundingText))
+            facts.protection = protection
+        } else if facts.protection != protection {
+            invalidateAccess(.protected)
+        }
+    }
+
     func observed(_ observation: Observation, _ frame: InputContext, then next: FollowUp) -> Step {
         facts.selection = nil
         let reported: ObservedRange
         switch observation {
         case .normal(let mark, let selection):
+            observeAccess(.normal)
             reported = mark
             if case .value(let range) = selection { facts.selection = range }
         case .protected(let mark):
+            observeAccess(.protected)
             reported = mark
-            facts.protection = .protected
             expireUndo()
         case .changed:
-            expireUndo()
-            facts.documentLength = nil
+            invalidateAccess(.protected)
             guard frame.key != nil, !hasRemainder, !facts.restoring else { return finish(frame) }
-            facts.protectionChanged = true
-            facts.protection = .protected
             reported = .unavailable
         }
 
@@ -53,7 +64,7 @@ extension Core {
 
         guard let mark = phase.mark else { return route(frame) }
         if case .recovering = phase {
-            guard active, !facts.protectionChanged else { return finish(frame) }
+            guard active, facts.splitPath != .blocked else { return finish(frame) }
             return finishInterruptedMark(mark, frame, then: next)
         }
         if let proof = MarkEnd(reported, for: mark) {
@@ -169,7 +180,7 @@ extension Core {
 
     func restoreFailed(_ frame: InputContext) -> Step {
         guard !facts.restoring, facts.typingTarget == nil, var mark = phase.mark else { return finish(frame) }
-        if facts.protectionChanged { return interruptRecovery(frame) }
+        if facts.splitPath == .blocked { return interruptRecovery(frame) }
         facts.restoring = true
         if mark.range == nil { mark.range = facts.protectedMark }
         recover(mark)
@@ -178,7 +189,6 @@ extension Core {
 
     private func finishInterruptedMark(_ mark: Mark, _ frame: InputContext, then next: FollowUp = .finish) -> Step {
         let query = RecoveryQuery(mark: mark, protection: facts.protection, selection: facts.selection,
-                                  canSelect: capabilities.contains(.selectedRange),
                                   interrupted: !facts.restoring,
                                   typing: !facts.restoring && mode != .direct && frame.isTyping)
         return awaitHost(.recovery, frame, then: next, .recover(frame.token, query))

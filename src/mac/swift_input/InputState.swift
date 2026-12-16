@@ -1,6 +1,8 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+import TitiqSplitMark
+
 struct Permit: ~Copyable {
     let plan: WritePlan
     fileprivate init(_ plan: WritePlan) { self.plan = plan }
@@ -160,7 +162,11 @@ final class InputContext {
 
 struct EditEvidence {
     var protection = Protection.normal
-    var protectionChanged = false
+    var initialAccess: TitiqSplitAccess?
+    var splitPath: TitiqSplitPath {
+        guard let initialAccess else { return .blocked }
+        return TitiqSplitPathForWrite(initialAccess, protection == .protected)
+    }
     var selection: DocumentRange?
     var documentLength: Int?
     var reply: Reply?
@@ -178,12 +184,12 @@ struct EditEvidence {
 }
 
 enum HostResult {
-    case observation, recovery, checking(CheckPurpose), selection
+    case settings, observation, recovery, checking(CheckPurpose), selection
     case external, presenting, scheduling(ReservationID)
 }
 
 private enum Completion: Equatable {
-    case prepare, observation, recovery, check, selection, external, presentation
+    case prepare, settings, observation, recovery, check, selection, external, presentation
     case schedule(ReservationID), request(RequestID), write(WriteOrdinal)
 }
 
@@ -229,7 +235,7 @@ private extension Completion {
         case .request:
             if case .cancelledBeforeCall = event { return true }
             return started
-        case .prepare, .observation, .recovery, .check, .selection, .external, .presentation, .schedule:
+        case .prepare, .settings, .observation, .recovery, .check, .selection, .external, .presentation, .schedule:
             return true
         }
     }
@@ -289,6 +295,7 @@ private enum EditStage {
         case .preparing: return .prepare
         case .host(_, _, let result, _):
             switch result {
+            case .settings: return .settings
             case .observation: return .observation
             case .recovery: return .recovery
             case .checking: return .check
@@ -570,6 +577,10 @@ final class Core {
             call.dispatch = .started
             state.stage = .sending(prior, call)
             if case .correct = call.request.kind { reservation = nil }
+            if request.context.text == .protected, facts.protection == .normal {
+                facts.initialAccess = nil
+                facts.protection = .protected
+            }
         case .confirmingUndo(let mark, var call)
             where call.request.id == request.id && call.dispatch == .proposed:
             call.dispatch = .started
@@ -597,6 +608,14 @@ final class Core {
 
     func observeLength(_ length: Int?, for token: Token) {
         if isCurrent(token) { facts.documentLength = length }
+    }
+
+    func invalidateAccess(_ protection: Protection) {
+        facts.initialAccess = nil
+        facts.protection = protection
+        facts.selection = nil
+        facts.documentLength = nil
+        expireUndo()
     }
 
     func finish(_ context: InputContext) -> Step {
@@ -801,6 +820,7 @@ final class Core {
             reservation = nil
         }
         owner = target
+        capabilities = []
         active = true
         advanceContext()
         let context = start(target, .activate(changed: changed), now)
@@ -887,9 +907,10 @@ final class Core {
             guard phase.mark != nil else { return .idle }
             return observe(start(target, .submit, now))
         case .mode(let target, let value):
-            guard active, target == owner, state.stage.context == nil else { return .idle }
+            guard active, target == owner, case .ready = state.stage else { return .idle }
             let requested: InputMode = value == .halfASCII && phase.mark == nil ? .direct : value
-            return prepare(start(target, .mode(requested), now))
+            let context = start(target, .mode(requested), now)
+            return awaitHost(.settings, context, .refreshSettings(context.token, capabilities))
         case .click(let target): return click(target, now)
         case .cursor(let target):
             guard active, target == owner, state.stage.context == nil, case .editing = phase else { return .idle }
@@ -921,6 +942,7 @@ final class Core {
             return observe(start(token.owner, .callback(pending.callback), now))
         case .externalDone(let token): return complete(token, .external, event.kind)
         case .prepared(let token, _, _, _): return complete(token, .prepare, event.kind)
+        case .settingsRefreshed(let token, _): return complete(token, .settings, event.kind)
         case .recovered(let token, _): return complete(token, .recovery, event.kind)
         case .observed(let token, _): return complete(token, .observation, event.kind)
         case .checked(let token, _): return complete(token, .check, event.kind)
@@ -943,20 +965,21 @@ final class Core {
             guard case .prepared(_, let succeeded, let caps, let configuration) = event else { return .idle }
             guard succeeded else {
                 state.stage = .unprepared(content)
-                capabilities = []
                 facts = EditEvidence(previousMode: mode)
                 return .idle
             }
             state.stage = .ready(content)
             capabilities = caps
             if let configuration { settings = configuration }
-            if case .mode(let requested) = context.trigger {
-                return mode == requested ? finish(context) : observe(context)
-            }
             return resume(context)
         case .host(let content, let context, let expected, let next):
             state.stage = .ready(content)
             switch expected {
+            case .settings:
+                guard case .settingsRefreshed(_, let configuration?) = event,
+                      case .mode(let requested) = context.trigger else { return finish(context) }
+                settings = configuration
+                return mode == requested ? finish(context) : observe(context)
             case .recovery:
                 guard case .recovered(_, let result) = event else { return .idle }
                 return recovered(result, context, then: next)
@@ -1038,13 +1061,15 @@ final class Core {
             facts.reply = reply
             return present(context)
         }
-        if case .key = kind, let protection, facts.protection != protection {
-            facts.protectionChanged = true
+        if case .testKey = kind, protection == .protected {
+            invalidateAccess(.protected)
+        }
+        if case .key = kind, let protection {
             facts.protection = protection
-            facts.selection = nil
-            facts.documentLength = nil
-            expireUndo()
-            if reply.error == .restoreFailed, phase.mark != nil { return interruptRecovery(context) }
+            if facts.splitPath == .blocked {
+                invalidateAccess(protection)
+                if reply.error == .restoreFailed, phase.mark != nil { return interruptRecovery(context) }
+            }
         }
         return received(ServerResponse(call, reply), context, then: call.next)
     }

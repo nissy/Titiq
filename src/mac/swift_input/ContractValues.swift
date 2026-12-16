@@ -16,6 +16,7 @@ struct FieldCapabilities: OptionSet, Sendable {
     static let explicitReplacement = Self(rawValue: 1 << 2)
     static let displayModeSwitch = Self(rawValue: 1 << 3)
     static let suppressLiveConversion = Self(rawValue: 1 << 4)
+    static let suppressSuggestion = Self(rawValue: 1 << 5)
 }
 
 struct RequestContext: Sendable {

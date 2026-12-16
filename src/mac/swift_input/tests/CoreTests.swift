@@ -43,7 +43,7 @@ final class CoreRig {
     }
 
     enum Action: Equatable {
-        case observe, readSelection, check, prepare, testKey, key, submit, reset
+        case observe, readSelection, check, prepare, refreshSettings, testKey, key, submit, reset
         case callback(Int32?), external, toggle, mode(InputMode), reconvert, candidate, correct
         case prepareUndo(UInt64), undo(UInt64)
         case permit, mark, commit, show, hide, displayMode, reserve, cancel
@@ -51,6 +51,7 @@ final class CoreRig {
     }
 
     let core: Core
+    var host: HostAdapter { HostAdapter(capabilities: core.capabilities) }
     private(set) var session: FakeSession
 
     // A step-by-step test may delay delivery of the returned event.
@@ -74,6 +75,7 @@ final class CoreRig {
     var duringPrepare: Hook?
     var duringSelectionRead: Hook?
     var beforeTypingCheck: Hook?
+    var contextAtSend: RequestContext?
     var duringSend: Hook?
     var beforeWrite: Hook?
     var duringWrite: Hook?
@@ -231,7 +233,7 @@ final class CoreRig {
             guard viaHost, !sender.secure else { return .checked(token, sender.check(proof)) }
             let client = DocumentClient(sender)
             func current() -> Bool { core.isCurrent(token) && document === sender && !sender.secure }
-            return .checked(token, HostAdapter.check(proof, in: client, current: current))
+            return .checked(token, host.check(proof, in: client, current: current))
         case .recover(let token, let query):
             log.append(.check)
             return .recovered(token, resolve(query))
@@ -244,7 +246,12 @@ final class CoreRig {
             guard core.isCurrent(token), let preparedSettings else { return .prepared(token, succeeded: false) }
             session.live = preparedSettings.liveConversion
             return .prepared(token, succeeded: true, capabilities: caps, settings: preparedSettings)
-        case .send(let request):
+        case .refreshSettings(let token, let caps):
+            log.append(.refreshSettings)
+            #expect(caps == core.capabilities)
+            if let preparedSettings { session.live = preparedSettings.liveConversion }
+            return .settingsRefreshed(token, preparedSettings)
+        case .send(var request):
             let sender = document
             func sameTarget() -> Bool {
                 guard let target = request.typingTarget else { return true }
@@ -258,6 +265,10 @@ final class CoreRig {
                 try hook?(self)
             }
             guard sameTarget() else { return .cancelledBeforeCall(request.token, request.id) }
+            if let contextAtSend {
+                request.context = contextAtSend
+                self.contextAtSend = nil
+            }
             guard core.beginRequest(request) else { throw Failure.invalidRequest }
             let response = try send(request.kind, pending: &reply, input: input)
             session.apply(response, to: request)
@@ -339,7 +350,7 @@ final class CoreRig {
             client.onWrite = entered
             client.afterWrite = { try after?(self) }
             var permits = 0
-            let outcome = HostAdapter.apply(plan, to: client, current: current) {
+            let outcome = host.apply(plan, to: client, current: current) {
                 guard case .issued(let permit) = self.core.issuePermit(plan) else { return .rejected }
                 permits += 1
                 self.log.append(.permit)

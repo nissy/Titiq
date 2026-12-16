@@ -183,43 +183,9 @@ absl::string_view GetModeId(CompositionMode mode) {
   }
 }
 
-// The IDs are assigned by the macOS tool bundle rules,
-// using MACOS_BUNDLE_ID_PREFIX from config.bzl. Match only dictionary tools.
-bool ShouldSuppressLiveConversion(absl::string_view bundle_id) {
-  return bundle_id == TITIQ_MAC_BUNDLE_ID_PREFIX ".Tool.DictionaryCostInspector" ||
-         bundle_id == TITIQ_MAC_BUNDLE_ID_PREFIX ".Tool.DictionaryTool" ||
-         bundle_id == TITIQ_MAC_BUNDLE_ID_PREFIX ".Tool.WordRegisterDialog";
-}
-
 bool CanOpenLink(absl::string_view bundle_id) {
   // Should not open links during screensaver.
   return bundle_id != "com.apple.securityagent";
-}
-
-bool CanSelectedRange(absl::string_view bundle_id) {
-  // Do not call selectedRange: method for the following
-  // applications because it could lead to application crash.
-  const bool is_supported = bundle_id != "com.microsoft.Excel" &&
-                            bundle_id != "com.microsoft.Powerpoint" &&
-                            bundle_id != "com.microsoft.Word";
-  return is_supported;
-}
-
-bool CanDisplayModeSwitch(absl::string_view bundle_id) {
-  // Do not call selectInputMode: method for the following
-  // applications because it could cause some unexpected behavior.
-  // MS-Word: When the display mode goes to ASCII but there is no
-  // compositions, it goes to direct input mode instead of Half-ASCII
-  // mode.  When the first composition character is alphanumeric (such
-  // like pressing Shift-A at first), that character is directly
-  // inserted into application instead of composition starting "A".
-  return bundle_id != "com.microsoft.Word";
-}
-
-bool CanSurroundingText(absl::string_view bundle_id) {
-  // Disables the surrounding text feature for the following application
-  // because calling attributedSubstringFromRange to it is very heavy.
-  return bundle_id != "com.evernote.Evernote";
 }
 
 // AppKit replaces the current marked text or selection unless a particular
@@ -432,11 +398,29 @@ struct PostCommitTarget {
   std::optional<NSUInteger> documentLength;
 };
 
+class RequestAccess {
+ public:
+  explicit RequestAccess(TitiqSplitAccess access) : access_(access) {}
+
+  TitiqSplitPath Observe(BOOL secure) {
+    if (!access_) return TitiqSplitPathBlocked;
+    const auto path = TitiqSplitPathForWrite(*access_, secure);
+    if (path == TitiqSplitPathBlocked) access_.reset();
+    return path;
+  }
+
+  bool RequiresProtection() const { return !access_ || access_->secure; }
+
+ private:
+  std::optional<TitiqSplitAccess> access_;
+};
+
 struct SplitInsertion {
-  uint64_t edit;
-  TitiqSplitOrigin origin;
+  TitiqSplitPath path;
+  std::optional<uint64_t> edit;
+  TitiqSplitOrigin origin = TitiqSplitOriginUnknown;
   std::optional<PostCommitTarget> target;
-  NSRange caretOnly;
+  NSRange caretOnly = kImplicitReplacement;
 };
 
 // Server state may contain this preedit before the application does. Do not
@@ -926,8 +910,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
       LOG(ERROR) << "Cannot activate renderer";
       mozcRenderer_.reset();
     }
-    [self setupClientBundle:inputClient];
-    if (mozcClient_) {
+    if ([self setupClientBundle:inputClient] && mozcClient_) {
       [self setupCapability];
     }
     RendererCommand::ApplicationInfo *applicationInfo = rendererCommand_.mutable_application_info();
@@ -1013,8 +996,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     [super activateServer:sender];
     if (!current()) return;
   }
-  [self setupClientBundle:sender];
-  if (!current()) return;
+  if (![self setupClientBundle:sender] || !current()) return;
   // A second activation can arrive from inside bundleIdentifier. Only
   // the surviving activation may let this client start reading text.
   if (clientPolicyPending_ && mozcClient_) {
@@ -1160,19 +1142,32 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   }
 }
 
-- (void)setupClientBundle:(id)sender {
+- (BOOL)setupClientBundle:(id)sender {
   const int32_t revision = contextRevision_;
-  std::string identifier = [[sender bundleIdentifier] UTF8String] ?: "";
-  if (sender == inputClient_ && revision == contextRevision_) clientBundle_ = std::move(identifier);
+  @try {
+    std::string identifier = [[sender bundleIdentifier] UTF8String] ?: "";
+    if (sender != inputClient_ || revision != contextRevision_) return NO;
+    clientBundle_ = std::move(identifier);
+    return YES;
+  } @catch (NSException *) {
+    if (sender == inputClient_ && revision == contextRevision_) clientPolicyPending_ = true;
+    return NO;
+  }
+}
+
+- (RequestAccess)splitAccess {
+  return RequestAccess(TitiqSplitAccessForField([self isSecureEventInputEnabledForContext],
+      TitiqCanSelect(clientBundle_.c_str()), TitiqCanRead(clientBundle_.c_str())));
 }
 
 - (void)setupCapability {
   Capability capability;
   // Bind the conversion policy to the application that owns this edit.
-  suppressLiveConversion_ = ShouldSuppressLiveConversion(clientBundle_);
+  suppressLiveConversion_ =
+      TitiqSuppressesLiveConversion(clientBundle_.c_str(), TITIQ_MAC_BUNDLE_ID_PREFIX);
   capability.set_suppress_live_conversion(suppressLiveConversion_);
 
-  if (CanSelectedRange(clientBundle_)) {
+  if (TitiqCanSelect(clientBundle_.c_str())) {
     capability.set_text_deletion(Capability::DELETE_PRECEDING_TEXT);
   } else {
     capability.set_text_deletion(Capability::NO_TEXT_DELETION_CAPABILITY);
@@ -1295,7 +1290,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
       const NSRange mark = ReadClientRange([self client], true);
       if (mark.length == composedString_.length) edit.protectedMarkStart = mark.location;
     }
-  } else if (CanSelectedRange(clientBundle_)) {
+  } else if (TitiqCanSelect(clientBundle_.c_str())) {
     edit.selection = ReadClientRange([self client]);
   }
   // If the caret read changed protection in this same edit, only the mark's
@@ -1437,7 +1432,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 
 - (void)switchDisplayMode {
-  if (!CanDisplayModeSwitch(clientBundle_)) {
+  if (!TitiqCanSwitchMode(clientBundle_.c_str())) {
     return;
   }
 
@@ -1465,7 +1460,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 
 - (BOOL)canCheckDocumentInClient:(id)sender {
-  return [self isInputClient:sender] && CanSelectedRange(clientBundle_) &&
+  return [self isInputClient:sender] && TitiqCanSelect(clientBundle_.c_str()) &&
          ![self isSecureEventInputEnabledForContext];
 }
 
@@ -1485,14 +1480,14 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 - (BOOL)commitResult:(const Output &)output
               client:(id)sender
            replacing:(NSRange)replacement
-               split:(std::optional<SplitInsertion> *)split {
+               split:(SplitInsertion *)split {
   return [self commitResult:output client:sender replacing:replacement split:split toolTarget:nullptr];
 }
 
 - (BOOL)commitResult:(const Output &)output
               client:(id)sender
            replacing:(NSRange)replacement
-               split:(std::optional<SplitInsertion> *)split
+               split:(SplitInsertion *)split
           toolTarget:(const ToolResultTarget *)target {
   const auto &result = output.result();
   NSString *text = [[NSString alloc] initWithBytes:result.value().data()
@@ -1516,7 +1511,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
               output:(const Output *)output
               client:(id)sender
            replacing:(NSRange)replacement
-               split:(std::optional<SplitInsertion> *)split
+               split:(SplitInsertion *)split
           toolTarget:(const ToolResultTarget *)target {
   if (![self beginClientEditForToolResult:target]) return NO;
   const uint64_t edit = editRevision_;
@@ -1531,7 +1526,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   NSRange insertion = NSMakeRange(NSNotFound, 0);
   bool verifyCommit = false;
   TitiqSplitOrigin origin = TitiqSplitOriginUnknown;
-  if ((result || split) && text.length != 0 && [self canCheckDocumentInClient:sender]) {
+  if ((result || split) && (!split || split->path != TitiqSplitPathBlocked) &&
+      text.length != 0 && [self canCheckDocumentInClient:sender]) {
     const bool marked = replacement.location == NSNotFound && composedString_.length;
     const auto range = replacement.location != NSNotFound
                            ? std::optional(replacement)
@@ -1545,10 +1541,20 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     if (replacement.location == NSNotFound && [self isSecureEventInputEnabledForContext]) {
       // Protection may already be off again when insertText returns.
       insertion = kImplicitReplacement;
+    } else if (marked && split && range && start < NSNotFound) {
+      const NSRange original = NSMakeRange(start, composedString_.length);
+      const bool readable = split->path == TitiqSplitPathLocated;
+      if (!TitiqSplitCanLocateMark(original, *range, readable)) {
+        if (TitiqSplitPositionOfMark(original, *range) == TitiqSplitPositionConflict) return NO;
+        insertion = kImplicitReplacement;
+      } else {
+        verifyCommit = insertion.location != start;
+        insertion.location = start;
+      }
     } else if (marked && insertion.location != start) {
       // TextEdit can report the end caret as the mark's origin. An offset
       // inside the span cannot distinguish an old caret from a moved mark.
-      verifyCommit = CanSurroundingText(clientBundle_) &&
+      verifyCommit = TitiqCanRead(clientBundle_.c_str()) &&
                      ReportsMarkAtEnd(insertion, start, composedString_.length);
       insertion.location = verifyCommit ? start : NSNotFound;
     }
@@ -1568,7 +1574,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
       const NSRange prefix = NSMakeRange(insertion.location, text.length);
       const NSRange caret = NSMakeRange(prefix.location +
           CodePointOffsetToUtf16Offset(text, static_cast<uint32_t>(offset)), 0);
-      const bool readable = CanSurroundingText(clientBundle_);
+      const bool readable = split->path == TitiqSplitPathLocated;
       const bool couldAlreadyReadPrefix = !composedString_.length ||
           [composedString_.string hasPrefix:text];
       std::optional<NSUInteger> length;
@@ -1597,14 +1603,17 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     [self clearCandidates];
     if (!current()) return NO;
   }
-  if (followup && composedString_.length && (anchoredMark_ || replacement.location == NSNotFound)) {
+  if (split && insertion.location < NSNotFound && composedString_.length &&
+      (anchoredMark_ || replacement.location == NSNotFound)) {
     // The length lookup above can change the destination. Observe the
     // uncorrected range after it, while the original mark is still owned.
     const auto reported = QueryClientRange(sender, true);
     if (!current() || ![self canCheckDocumentInClient:sender]) return NO;
-    if (replacement.location == NSNotFound && reported && !reported->length) return NO;
+    const NSRange original = NSMakeRange(compositionStart_.value_or(NSNotFound), composedString_.length);
+    if (replacement.location == NSNotFound &&
+        (!reported || !TitiqSplitCanLocateMark(original, *reported,
+                                              split->path == TitiqSplitPathLocated))) return NO;
     if (reported) {
-      const NSRange original = NSMakeRange(compositionStart_.value_or(NSNotFound), composedString_.length);
       origin = TitiqSplitOriginForWrite(original, *reported, replacement, anchoredMark_.has_value());
     }
   }
@@ -1619,7 +1628,12 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   } @finally {
     insertingEdit_ = previous;
   }
-  if (split) *split = SplitInsertion{edit, origin, std::move(followup), caretOnly};
+  if (split) {
+    split->edit = edit;
+    split->origin = origin;
+    split->target = std::move(followup);
+    split->caretOnly = caretOnly;
+  }
   if (!current()) {
     if (presentation == candidateRevision_) [self clearCandidates];
     return NO;
@@ -1660,7 +1674,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // A delayed menu or key request can still name an inactive client.
   // Each range or text query can also switch fields or enable protection.
   const auto current = [&] { return [self ownsActiveEdit:edit client:client]; };
-  if (!client || edit.secure || !CanSelectedRange(clientBundle_) || !current()) return nil;
+  if (!client || edit.secure || !TitiqCanSelect(clientBundle_.c_str()) || !current()) return nil;
   const NSRange selection = ReadClientRange(client);
   if (selection.length == 0 || !current()) return nil;
   NSString *text = ReadClientText(client, selection);
@@ -1713,7 +1727,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 
 - (void)invokeReconvert:(const SessionCommand *)command client:(id)sender {
-  if (![self canDispatchEditingRequest:sender] || !CanSelectedRange(clientBundle_) ||
+  if (![self canDispatchEditingRequest:sender] || !TitiqCanSelect(clientBundle_.c_str()) ||
       unwrittenPreedit_ || composedString_.length ||
       [self hasInterruptedMark:sender]) return;
   const ActiveEdit edit = [self activeEdit];
@@ -1747,7 +1761,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   mozc::commands::Context context;
   if (edit.secure) {
     context.set_input_field_type(mozc::commands::Context::PASSWORD);
-  } else if (CanSurroundingText(clientBundle_)) {
+  } else if (TitiqCanRead(clientBundle_.c_str())) {
     // The caret can move in the same field without another key reaching
     // the IME. The selection must still match on both sides of the read.
     const auto sameSelection = [&] {
@@ -1763,6 +1777,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   }
   context.set_revision(edit.revision);
   Output output;
+  const auto access = [self splitAccess];
   if (!mozcClient_->SendCommandWithContext(sending_command, context, &output) ||
       !output.consumed() || edit.edit != editRevision_ ||
       (output.result().value().empty() && !HasPreeditText(output.preedit()))) {
@@ -1773,7 +1788,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     [self discardRestoredCompositionForEdit:edit.edit];
     return;
   }
-  [self processOutput:&output client:sender replacing:selectedRange originalKeys:@""];
+  [self processOutput:&output client:sender replacing:selectedRange originalKeys:@""
+              keyCode:0 access:access];
 }
 
 // The server no longer owns this composition. Retain only what we need to
@@ -1871,7 +1887,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
                                          edit:(const ActiveEdit &)edit {
   const auto old = [self interruptedMarkFor:sender];
   const auto current = [&] { return [self ownsActiveEdit:edit client:sender]; };
-  if (!old || edit.secure || !CanSelectedRange(clientBundle_) || !current() ||
+  if (!old || edit.secure || !TitiqCanSelect(clientBundle_.c_str()) || !current() ||
       old->start >= NSNotFound - old->displayed.length ||
       !SupportsExplicitReplacement(sender) || !current()) {
     return std::nullopt;
@@ -1923,7 +1939,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     if (interrupted->anchor) return [self endProtectedMark:*mark client:sender edit:edit];
     target = *match;
   } else {
-    if (!CanSelectedRange(clientBundle_)) return NO;
+    if (!TitiqCanSelect(clientBundle_.c_str())) return NO;
     ActiveEdit verified = edit;
     if (interrupted->anchor) {
       // The same mark may survive a failed undo or a change of input field.
@@ -1969,7 +1985,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
       return NO;
     }
     target = *match;
-  } else if (CanSelectedRange(clientBundle_)) {
+  } else if (TitiqCanSelect(clientBundle_.c_str())) {
     target = ResolveComposition(sender, edit, compositionStart_.value_or(NSNotFound), target.text,
                                 current);
   }
@@ -2002,10 +2018,12 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     protectedContext.set_input_field_type(mozc::commands::Context::PASSWORD);
   }
   Output output;
+  const auto access = [self splitAccess];
   if (mozcClient_->SendCommandWithContext(
           command, edit.secure ? protectedContext : context, &output)) {
     if (![self continuesActiveEdit:edit client:sender]) return;
-    [self processOutput:&output client:sender];
+    [self processOutput:&output client:sender replacing:kImplicitReplacement
+             originalKeys:originalString_ keyCode:0 access:access];
   } else if (output.error_code() == Output::RESTORE_FAILED) {
     [self finishUnrestoredComposition:sender edit:edit];
   }
@@ -2109,13 +2127,16 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   [self processOutput:output
                client:sender
             replacing:kImplicitReplacement
-         originalKeys:originalString_];
+         originalKeys:originalString_
+              keyCode:0 access:[self splitAccess]];
 }
 
 - (void)processOutput:(const Output *)output
                client:(id)sender
             replacing:(NSRange)replacement
-         originalKeys:(NSString *)keys {
+         originalKeys:(NSString *)keys
+              keyCode:(uint32_t)code
+               access:(RequestAccess)access {
   if (output == nullptr) {
     return;
   }
@@ -2133,7 +2154,26 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     [self openLink:[NSURL URLWithString:url]];
   }
 
-  if ([self applyEdit:*output client:sender replacing:replacement originalKeys:keys]) {
+  if (![self isInputClient:sender] || unwrittenPreedit_) return;
+  const bool preedit = HasPreeditText(output->preedit());
+  const bool split = output->has_result() && !output->result().value().empty() && preedit;
+  if (split) {
+    access.Observe([self isSecureEventInputEnabledForContext]);
+    keys = @"";
+  }
+  if (preedit && code >= 0x20 && code <= 0x7e && (!split || output->replay_key_after_commit())) {
+    keys = [keys stringByAppendingFormat:@"%c", code];
+  }
+  const auto previous = splittingEdit_;
+  if (split) splittingEdit_ = editRevision_;
+  BOOL applied = NO;
+  @try {
+    applied = [self applyEdit:*output client:sender replacing:replacement originalKeys:keys
+                        split:split ? &access : nullptr];
+  } @finally {
+    splittingEdit_ = previous;
+  }
+  if (applied) {
     [self updatePresentation:output client:sender];
   }
 }
@@ -2187,7 +2227,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   const auto target = *unwrittenPreedit_->target;
   const auto readable = [&] {
     return [self ownsActiveEdit:before client:sender] &&
-           [self canCheckDocumentInClient:sender] && CanSurroundingText(clientBundle_);
+           [self canCheckDocumentInClient:sender] && TitiqCanRead(clientBundle_.c_str());
   };
   if (!readable()) return NO;
 
@@ -2230,25 +2270,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 - (BOOL)applyEdit:(const Output &)output
            client:(id)sender
         replacing:(NSRange)replacement
-     originalKeys:(NSString *)keys {
-  if (![self isInputClient:sender] || unwrittenPreedit_) return NO;
-  const bool split =
-      output.has_result() && !output.result().value().empty() && HasPreeditText(output.preedit());
-  const auto previous = splittingEdit_;
-  if (split) splittingEdit_ = editRevision_;
-  @try {
-    return [self applyEdit:output client:sender replacing:replacement originalKeys:keys split:split];
-  } @finally {
-    splittingEdit_ = previous;
-  }
-}
-
-- (BOOL)applyEdit:(const Output &)output
-           client:(id)sender
-        replacing:(NSRange)replacement
      originalKeys:(NSString *)keys
-            split:(BOOL)split {
-  const BOOL secure = split && [self isSecureEventInputEnabledForContext];
+            split:(RequestAccess *)split {
   if (replacement.location == NSNotFound) {
     const auto range = [self continuingReplacement:sender];
     if (!range) {
@@ -2268,28 +2291,27 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   if (output.has_result() &&
       (replacement.location == NSNotFound || !output.result().value().empty())) {
     if (split) {
-      const auto path = TitiqSplitPathForWrite(output.replay_key_after_commit(),
-                                               !secure && CanSelectedRange(clientBundle_),
-                                               CanSurroundingText(clientBundle_));
-      std::optional<SplitInsertion> insertion;
+      const auto path = split->Observe([self isSecureEventInputEnabledForContext]);
+      SplitInsertion insertion{.path = path};
       const bool current = [self commitResult:output client:sender replacing:replacement
                                          split:&insertion];
-      if (!insertion || ![self isActiveInput:sender] || insertion->edit != editRevision_) {
-        if (!insertion && composedString_.length && [self isInputClient:sender]) {
+      if (!insertion.edit || ![self isActiveInput:sender] || insertion.edit != editRevision_) {
+        if (!insertion.edit && composedString_.length && [self isInputClient:sender]) {
           [self abandonInFlightSplit:sender];
         }
         return NO;
       }
       const bool immediate = current && revision == candidateRevision_ &&
-                             secure == [self isSecureEventInputEnabledForContext];
+                             split->Observe([self isSecureEventInputEnabledForContext]) !=
+                                 TitiqSplitPathBlocked;
       const bool limited = TitiqSplitUsesImmediate(path);
-      if (limited || !insertion->target) {
+      if (limited || !insertion.target) {
         // A failed immediate write leaves no text to retry. The next action
         // retires the old state and checks for an app-owned mark first.
         unwrittenPreedit_ = UnwrittenPreedit{};
         if (immediate && limited &&
-            [self writeImmediatePreedit:output client:sender path:path caret:insertion->caretOnly
-                           originalKeys:output.replay_key_after_commit() ? keys : @""]) return YES;
+            [self writeImmediatePreedit:output client:sender path:path caret:insertion.caretOnly
+                           originalKeys:keys]) return YES;
         if (unwrittenPreedit_) [self resetWritingDirection];
         return NO;
       }
@@ -2302,13 +2324,10 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
           remaining.mutable_status()->set_comeback_mode(output.status().comeback_mode());
         }
       }
-      // Only a fresh composition has original keys known to exclude the
-      // committed prefix. Do not make older keys restorable from this mark.
-      unwrittenPreedit_ = UnwrittenPreedit{std::move(insertion->target), std::move(remaining),
-                                          path == TitiqSplitPathFresh ? keys : @""};
+      unwrittenPreedit_ = UnwrittenPreedit{std::move(insertion.target), std::move(remaining), keys};
       if (immediate &&
           [self writeUnwrittenPreedit:sender candidates:&output
-                       splitOrigin:insertion->origin]) return YES;
+                       splitOrigin:insertion.origin]) return YES;
       if (unwrittenPreedit_) [self resetWritingDirection];
       return NO;
     }
@@ -2404,6 +2423,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   delayedSessionCommandClient_ = nil;
   const uint64_t edit = editRevision_;
   Output output;
+  const auto access = [self splitAccess];
   const bool sent = mozcClient_->SendCommand(*command, &output);
   if (edit != editRevision_ || !anchoredMark_ || inputClient_ != sender) return;
   if (!sent || ![self isActiveInput:sender]) {
@@ -2412,7 +2432,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     return;
   }
   // applyEdit verifies the same mark again before applying the reply.
-  [self processOutput:&output client:sender];
+  [self processOutput:&output client:sender replacing:kImplicitReplacement
+             originalKeys:originalString_ keyCode:0 access:access];
 }
 
 - (void)cancelDelayedSessionCommand {
@@ -2603,7 +2624,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   if (!output.has_result() && !composedString_.length) return YES;
   output.clear_preedit();
   if (output.has_result()) output.mutable_result()->clear_undo_id();
-  if (![self applyEdit:output client:sender replacing:kImplicitReplacement originalKeys:@""]) {
+  if (![self isInputClient:sender] || unwrittenPreedit_ ||
+      ![self applyEdit:output client:sender replacing:kImplicitReplacement originalKeys:@"" split:nullptr]) {
     return NO;
   }
   [self clearCandidates];
@@ -3119,11 +3141,11 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   const bool typing =
       mapped && keyEvent.has_key_code() && !keyEvent.has_special_key() &&
       !([event modifierFlags] & (NSEventModifierFlagControl | NSEventModifierFlagCommand));
-  bool protectedKey = false;
+  auto access = [self splitAccess];
   if (unwrittenPreedit_ && (modeKey || mapped || [event type] == NSEventTypeKeyDown)) {
     if (checkingMark_ == editRevision_) return YES;
     const ActiveEdit before = [self activeEdit];
-    protectedKey = before.secure;
+    access.Observe(before.secure);
     if ((!modeKey && !mapped) || ![self writeUnwrittenPreedit:sender candidates:nullptr splitOrigin:TitiqSplitOriginUnknown]) {
       if (![self continuesActiveEdit:before client:sender]) return YES;
       const bool cancel = mapped && keyEvent.special_key() == KeyEvent::ESCAPE;
@@ -3136,7 +3158,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
       if (unwrittenPreedit_ && unwrittenPreedit_->target && navigating) return NO;
       // A native action can edit the document even without changing its
       // length. Only simple navigation keeps a provable reservation.
-      protectedKey = protectedKey || [self isSecureEventInputEnabledForContext];
+      access.Observe([self isSecureEventInputEnabledForContext]);
       [self discardUnwrittenPreedit];
       if (cancel || ![self continuesActiveEdit:before client:sender]) return YES;
       if (!typing && !modeKey) return NO;
@@ -3145,7 +3167,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
         // its own mark. If it reports no mark, this can be a fresh IME key.
         const auto mark = QueryClientRange(sender, true);
         if (![self continuesActiveEdit:before client:sender]) return YES;
-        protectedKey = protectedKey || [self isSecureEventInputEnabledForContext];
+        access.Observe([self isSecureEventInputEnabledForContext]);
         if (!mark || mark->length) return NO;
       }
     }
@@ -3159,7 +3181,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   if (checkCurrentMark) {
     const bool anchored = anchoredMark_.has_value();
     const ActiveEdit before = [self activeEdit];
-    protectedKey = protectedKey || before.secure;
+    access.Observe(before.secure);
     verified = modeKey ? [self verifyContinuingComposition:sender afterDispatch:NO]
                        : [self prepareEditingRequest:sender checkForEndedMark:YES];
     if (![self continuesActiveEdit:before client:sender] ||
@@ -3169,9 +3191,9 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   }
   if ((modeKey || mapped) && [self hasInterruptedMark:sender]) {
     const ActiveEdit before = [self activeEdit];
-    protectedKey = protectedKey || before.secure;
+    access.Observe(before.secure);
     if (![self finishInterruptedMark:sender]) {
-      if (typing && !protectedKey && mode_ != mozc::commands::DIRECT) {
+      if (typing && !access.RequiresProtection() && mode_ != mozc::commands::DIRECT) {
         newTarget = [self newTypingTarget:sender edit:before];
       }
       if (!newTarget) return ![self ownsActiveEdit:before client:sender];
@@ -3255,21 +3277,21 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   ActiveEdit edit = *request;
   // Recovery must compare with the original edit. The key, including its
   // retry, stays protected once protection has been observed.
-  protectedKey = protectedKey || edit.secure;
+  access.Observe(edit.secure);
   const auto current = [&] {
     return [self continuesActiveEdit:edit client:sender];
   };
   const auto canRead = [&] {
     if (!current()) return false;
-    protectedKey = protectedKey || [self isSecureEventInputEnabledForContext];
-    return !protectedKey;
+    access.Observe([self isSecureEventInputEnabledForContext]);
+    return !access.RequiresProtection();
   };
 
   keyEvent.set_mode(mode_);
   mozc::commands::Context context;
   [self fillKeyContext:&context];
-  if (!composedString_.length && CanSelectedRange(clientBundle_) &&
-      CanSurroundingText(clientBundle_) && canRead()) {
+  if (!composedString_.length && TitiqCanSelect(clientBundle_.c_str()) &&
+      TitiqCanRead(clientBundle_.c_str()) && canRead()) {
     uint32_t zenzLength = 0;
     if (useZenzContextAcquisition_) {
       Output testOutput;
@@ -3302,7 +3324,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   if (!sent && output.error_code() == Output::RESTORE_FAILED) {
     // The previous composition is no longer editable. Only a fresh
     // character can begin a new one. Never repeat an editing action.
-    if (protectedKey != edit.secure) {
+    if (access.RequiresProtection() != edit.secure) {
       [self interruptRecovery:sender edit:edit];
       return YES;
     }
@@ -3311,7 +3333,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     }
     // Finishing the mark changes the edit and can enable protection.
     edit = [self activeEdit];
-    protectedKey = protectedKey || edit.secure;
+    access.Observe(edit.secure);
     context.Clear();
     [self fillKeyContext:&context];
     output.Clear();
@@ -3332,15 +3354,9 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     return NO;
   }
 
-  // A result and a new composition can share a response. As in client
-  // replay, the key starting the new composition belongs to it alone.
-  NSString *keys = output.replay_key_after_commit() ? @"" : originalString_;
-  if (keyEvent.key_code() >= 0x20 && keyEvent.key_code() <= 0x7e &&
-      HasPreeditText(output.preedit())) {
-    keys = [keys stringByAppendingFormat:@"%c", keyEvent.key_code()];
-  }
   const NSRange replacement = newTarget ? newTarget->selection.range : kImplicitReplacement;
-  [self processOutput:&output client:sender replacing:replacement originalKeys:keys];
+  [self processOutput:&output client:sender replacing:replacement originalKeys:originalString_
+              keyCode:keyEvent.key_code() access:access];
   return YES;
 }
 

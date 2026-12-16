@@ -9,15 +9,11 @@ enum EditProof {
     // Match only the application-specific restrictions of the existing IMK
     // receiver. In particular Office can crash on a selectedRange query.
     static func capabilities(bundle: String, prefix: String) -> FieldCapabilities {
-        var features: FieldCapabilities = [.selectedRange, .surroundingText, .displayModeSwitch]
-        if ["com.microsoft.Excel", "com.microsoft.Powerpoint", "com.microsoft.Word"].contains(bundle) {
-            features.remove(.selectedRange)
-        }
-        if bundle == "com.microsoft.Word" { features.remove(.displayModeSwitch) }
-        if bundle == "com.evernote.Evernote" { features.remove(.surroundingText) }
-        if ["DictionaryCostInspector", "DictionaryTool", "WordRegisterDialog"].contains(where: {
-            bundle == prefix + ".Tool." + $0
-        }) {
+        var features: FieldCapabilities = []
+        if TitiqCanSelect(bundle) { features.insert(.selectedRange) }
+        if TitiqCanRead(bundle) { features.insert(.surroundingText) }
+        if TitiqCanSwitchMode(bundle) { features.insert(.displayModeSwitch) }
+        if TitiqSuppressesLiveConversion(bundle, prefix) {
             features.insert(.suppressLiveConversion)
         }
         return features
@@ -49,7 +45,7 @@ enum EditProof {
     static func noMark(_ report: ObservedRange) -> Bool {
         switch report {
         case .absent: return true
-        case .value(let range): return range.length == 0
+        case .value(let range): return TitiqSplitReport(range.native) == .ended
         case .unavailable, .forbidden: return false
         }
     }
@@ -82,7 +78,7 @@ extension HostAdapter {
         return parts
     }
 
-    static func check(_ proof: Proof, in client: AnyObject, current: () -> Bool) -> MarkStatus {
+    func check(_ proof: Proof, in client: AnyObject, current: () -> Bool) -> MarkStatus {
         switch proof {
         case .mark(let range, let text, let protection, let length, let caret):
             return verify(client, range: range, text: text, protection: protection,
@@ -96,13 +92,13 @@ extension HostAdapter {
         }
     }
 
-    static func verify(_ client: AnyObject, range: DocumentRange, text: String, protection initial: Protection,
-                       knownLength: Int? = nil, previousCaret: DocumentRange? = nil,
-                       current: () -> Bool) -> MarkStatus {
-        func valid() -> Bool { current() && protection == initial }
+    func verify(_ client: AnyObject, range: DocumentRange, text: String, protection initial: Protection,
+                knownLength: Int? = nil, previousCaret: DocumentRange? = nil,
+                current: () -> Bool) -> MarkStatus {
+        func valid() -> Bool { current() && Self.protection == initial }
         guard valid(), !text.isEmpty, text.utf16.count == range.length else { return .unavailable }
         if initial == .protected {
-            return mark(in: client) == .value(range) && valid() ? .current : .unavailable
+            return Self.mark(in: client) == .value(range) && valid() ? .current : .unavailable
         }
         return checkAnchoredMark(client, range: range, text: text, knownLength: knownLength,
                                  previousCaret: previousCaret, current: valid)
@@ -111,24 +107,24 @@ extension HostAdapter {
     // ClientText::ReadAtAnchor for the original commit, before and after a
     // preview. Unlike the remainder, Undo does not require a reported empty
     // mark until the preview has returned, or surrounding context support.
-    static func verifyCommit(_ client: AnyObject, range: DocumentRange, text: String,
-                             selection: DocumentRange, documentLength: Int? = nil,
-                             forRemainder: Bool = false, splitOrigin: TitiqSplitOrigin = .unknown, current: () -> Bool) -> Bool {
-        func valid() -> Bool { current() && protection == .normal }
+    func verifyCommit(_ client: AnyObject, range: DocumentRange, text: String,
+                      selection: DocumentRange, documentLength: Int? = nil,
+                      forRemainder: Bool = false, splitOrigin: TitiqSplitOrigin = .unknown, current: () -> Bool) -> Bool {
+        func valid() -> Bool { current() && Self.protection == .normal }
         let split = forRemainder || documentLength != nil
         let required: FieldCapabilities = split ? [.selectedRange, .surroundingText] : .selectedRange
-        guard valid(), capabilities(client, current: valid).contains(required) else { return false }
+        guard valid(), capabilities.contains(required) else { return false }
         func target() -> Bool {
             guard valid() else { return false }
             if split {
                 if let documentLength, Self.documentLength(client, current: valid) != documentLength { return false }
-                guard valid(), let raw = queryMark(client), valid(),
+                guard valid(), let raw = Self.queryMark(client), valid(),
                       TitiqSplitMarkEnded(raw, splitOrigin) else { return false }
             }
             // Querying the last mark can itself move the insertion point.
-            return selected(client) == .value(selection) && valid()
+            return Self.selected(client) == .value(selection) && valid()
         }
-        guard target(), let actual = readText(client, range: range, stable: valid),
+        guard target(), let actual = Self.readText(client, range: range, stable: valid),
               actual.utf16.elementsEqual(text.utf16) else { return false }
         return target()
     }
@@ -136,8 +132,8 @@ extension HostAdapter {
     // A write targeting a selection can be a new reconversion, a restored
     // commit, or an insertion *after* a verified prefix. They have different
     // evidence even though IMK receives an explicit replacement in each case.
-    private static func canReplace(_ client: AnyObject, plan: WritePlan, span: DocumentRange,
-                                   current: () -> Bool) -> Bool {
+    private func canReplace(_ client: AnyObject, plan: WritePlan, span: DocumentRange,
+                            current: () -> Bool) -> Bool {
         guard let anchor = plan.anchor, span == anchor.original else { return false }
         if let prefix = anchor.prefix {
             guard plan.protection == .normal, span.length == 0 else { return false }
@@ -153,17 +149,17 @@ extension HostAdapter {
         return selection(client, protection: plan.protection, current: current) == .value(expected)
     }
 
-    static func destination(_ plan: WritePlan, client: AnyObject, current: () -> Bool) -> Observation? {
+    func destination(_ plan: WritePlan, client: AnyObject, current: () -> Bool) -> Observation? {
         guard current() else { return nil }
         if case .mark(let text, let selection) = plan.action,
            MarkedRange(location: selection.location, length: selection.length, in: text) == nil {
             return nil
         }
         if let suffix = plan.immediate {
-            guard current(), let raw = queryMark(client), current() else { return nil }
+            guard current(), let raw = Self.queryMark(client), current() else { return nil }
             let none = NSRange(location: NSNotFound, length: 0)
             let report = ObservedRange.reportedMark(location: raw.location, length: raw.length)
-            let selection: ObservedRange = suffix.path == .caret ? selected(client) : .forbidden
+            let selection: ObservedRange = suffix.path == .caret ? Self.selected(client) : .forbidden
             let actual: NSRange
             if case .value(let value) = selection { actual = value.native } else { actual = none }
             guard current(), TitiqSplitAllowsImmediate(suffix.path, raw, plan.anchor?.original.native ?? none,
@@ -171,12 +167,12 @@ extension HostAdapter {
             return plan.protection == .protected ? .protected(mark: report) :
                 .normal(mark: report, selection: selection)
         }
-        if plan.recovery != nil { return recoveryDestination(plan, client: client, current: current) }
+        if plan.recovery != nil { return Self.recoveryDestination(plan, client: client, current: current) }
         if plan.undoRollback != nil {
-            return rollbackDestination(plan, client: client, current: current)
+            return Self.rollbackDestination(plan, client: client, current: current)
         }
         if plan.verification == .continuing {
-            let reported = mark(in: client)
+            let reported = Self.mark(in: client)
             guard current(), !EditProof.noMark(reported) else { return nil }
             return plan.protection == .protected ? .protected(mark: reported)
                 : .normal(mark: reported, selection: .unavailable)

@@ -153,15 +153,17 @@ public final class InputDriver: NSObject {
 
     private func execute(_ effect: Effect, _ sender: AnyObject, _ key: NSEvent?) -> Event.Kind {
         func valid(_ token: Token) -> Bool { client === sender && core.isCurrent(token) }
+        let host = HostAdapter(capabilities: core.capabilities)
         switch effect {
         case .prepare(let token):
-            guard valid(token) else {
-                return .prepared(token, succeeded: false)
+            return HostAdapter.prepare(sender, token: token, current: { valid(token) },
+                                       suppressSuggestion: TitiqSuppressSuggestion) { caps in
+                link.configure(client: sender, capabilities: caps, mode: core.mode)
             }
-            let caps = HostAdapter.capabilities(sender) { valid(token) }
-            guard valid(token) else { return .prepared(token, succeeded: false) }
+        case .refreshSettings(let token, let caps):
+            guard valid(token) else { return .settingsRefreshed(token, nil) }
             let settings = link.configure(client: sender, capabilities: caps, mode: core.mode)
-            return .prepared(token, succeeded: settings != nil && valid(token), capabilities: caps, settings: settings)
+            return .settingsRefreshed(token, valid(token) ? settings : nil)
         case .external(let token, let action):
             guard valid(token) else { return .externalDone(token) }
             switch action {
@@ -174,24 +176,24 @@ public final class InputDriver: NSObject {
             }
             return .externalDone(token)
         case .recover(let token, let query):
-            return .recovered(token, HostAdapter.recover(query, client: sender) { valid(token) })
+            return .recovered(token, host.recover(query, client: sender) { valid(token) })
         case .observe(let token):
-            let observation = HostAdapter.observe(sender) { valid(token) }
+            let observation = host.observe(sender) { valid(token) }
             if case .normal(_, .value) = observation, valid(token) {
                 let length = HostAdapter.documentLength(sender) { valid(token) }
                 core.observeLength(length, for: token)
             }
             return .observed(token, observation)
         case .readSelection(let token, let protection):
-            let value = HostAdapter.selection(sender, protection: protection) { valid(token) }
+            let value = host.selection(sender, protection: protection) { valid(token) }
             return .readSelection(token, protection, value)
         case .check(let token, let proof):
-            return .checked(token, HostAdapter.check(proof, in: sender) { valid(token) })
+            return .checked(token, host.check(proof, in: sender) { valid(token) })
         case .send(let request):
             return call(request, sender, key)
         case .write(let plan):
-            let outcome = HostAdapter.apply(plan, to: sender, current: { valid(plan.token) },
-                                            issue: { self.core.issuePermit(plan) })
+            let outcome = host.apply(plan, to: sender, current: { valid(plan.token) },
+                                     issue: { self.core.issuePermit(plan) })
             return .wrote(plan.token, plan.ordinal, outcome)
         case .present(let token, let presentation):
             guard valid(token) else { return .presented(token, succeeded: false) }
@@ -235,20 +237,21 @@ public final class InputDriver: NSObject {
             return current() && HostAdapter.matchesTypingTarget(target, client: sender, current: current)
         }
         var context = request.context
+        let host = HostAdapter(capabilities: context.capabilities)
         if case .reconvert(let original) = request.kind {
             let protection: Protection = context.text == .protected ? .protected : .normal
             func stable() -> Bool { current() && HostAdapter.protection == protection }
             guard stable() else { return cancelled }
             if protection == .normal {
-                guard let checked = HostAdapter.context(sender, settings: context.settings,
+                guard let checked = host.context(sender, settings: context.settings,
                     correctionLength: link.reconversionLength, current: stable) else { return cancelled }
                 context = checked
             }
-            guard stable(), HostAdapter.selection(sender, protection: protection, current: stable)
+            guard stable(), host.selection(sender, protection: protection, current: stable)
                 == .value(original), stable() else { return cancelled }
         } else {
             if let length = request.precedingLength {
-                guard let value = HostAdapter.context(sender, settings: context.settings,
+                guard let value = host.context(sender, settings: context.settings,
                     correctionLength: length, current: current) else { return cancelled }
                 context = value
             }
@@ -257,10 +260,10 @@ public final class InputDriver: NSObject {
                                          text: .protected, privateInput: context.privateInput)
             }
         }
-        guard sameTypingTarget(), current(), core.beginRequest(request) else { return cancelled }
         var actual = request
         actual.context = context
-        guard let reply = link.send(actual, event: key) else { return cancelled }
+        guard sameTypingTarget(), current(), core.beginRequest(actual),
+              let reply = link.send(actual, event: key) else { return cancelled }
         let verified = sameTypingTarget()
         return .replied(token, request.id, reply, protection: HostAdapter.protection, targetValid: verified)
     }

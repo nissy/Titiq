@@ -25,7 +25,7 @@ extension Core {
             guard let suffix = plan.suffix else {
                 return prior.mark.map(EditPhase.recovering) ?? .idle(nil)
             }
-            guard !TitiqSplitUsesImmediate(suffix.destination.path),
+            guard suffix.destination.path == .located,
                   let change = plan.expectedChange,
                   !plan.requiresDocumentLength || change.documentLength != nil,
                   let prefix = SelectedText(range: change.written, text: text) else {
@@ -41,16 +41,15 @@ extension Core {
                     _ reply: Reply, _ frame: InputContext) -> Step {
         facts.reply = reply
         let fresh = reply.replayKeyAfterCommit == true
-        let path = TitiqSplitPathForWrite(fresh, facts.protection == .normal &&
-            capabilities.contains(.selectedRange), capabilities.contains(.surroundingText))
         let edit = fresh ? EditID(number()) : (phase.mark?.version.edit ?? EditID(number()))
-        let suffix = WritePlan.Suffix(text: rest, selection: selection, destination: .init(edit: edit, path: path))
+        let suffix = WritePlan.Suffix(text: rest, selection: selection,
+                                      destination: .init(edit: edit, path: facts.splitPath))
         return write(.commit(first), frame, then: .present, suffix: suffix)
     }
 
     private func afterPrefix(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext) -> Step {
         facts.typingTarget = nil
-        if let suffix = plan.suffix, !facts.protectionChanged,
+        if let suffix = plan.suffix,
            TitiqSplitUsesImmediate(suffix.destination.path),
            outcome == .confirmed, case .remainder(nil) = phase {
             // The original field excluded one query. Only this synchronous

@@ -670,6 +670,35 @@ extension WriteBoundaryTests {
         #expect(rig.log.filter { $0 == .finish(.consumed) }.count == 3)
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func newInputRetiresAnOutstandingSettingsRefresh(live: Bool, switchField: Bool) throws {
+        let rig = try CoreRig(live: live)
+        let first = rig.document
+        try rig.press(.text("あ"))
+        guard case .perform(.refreshSettings(let token, let caps)) = rig.step(.mode(rig.owner, .direct))
+        else { throw CoreRig.Failure.unexpectedCommand }
+        #expect(caps == first.capabilities)
+        if switchField {
+            let second = FakeDocument("別欄")
+            second.capabilities = []
+            try rig.activate(second)
+        }
+        let answer = try rig.press(.text("い"), character: "i")
+        #expect(answer == .consumed)
+        let stale = InputSettings(mode: .hiragana, liveConversion: !live,
+                                  correctionContext: false, yenAsBackslash: true)
+        try rig.notify(.settingsRefreshed(token, stale))
+        #expect(rig.core.mode == .hiragana)
+        #expect(rig.core.settings.liveConversion == live)
+        #expect(rig.core.capabilities == rig.document.capabilities)
+        #expect(rig.document.markedText == (switchField ? "い" : "あい"))
+        try rig.press(.enter)
+        #expect(first.text == (switchField ? "前あ後" : "前あい後"))
+        #expect(rig.document.text == (switchField ? "別い欄" : "前あい後"))
+        #expect(rig.document.mark == nil)
+        #expect(rig.session.commits == 1)
+    }
+
     enum PreparationNotice: CaseIterable { case none, submit, click, failure }
 
     @Test(arguments: [false, true], PreparationNotice.allCases)

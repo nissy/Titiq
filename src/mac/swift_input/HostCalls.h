@@ -14,6 +14,7 @@ extern "C" {
 
 BOOL TitiqSecureInput(void);
 NSString *_Nullable TitiqFieldBundle(id client);
+BOOL TitiqSuppressSuggestion(void);
 NSString *TitiqBundlePrefix(void);
 BOOL TitiqSupportsReplacement(id client);
 NSArray<NSValue *> *TitiqPrecedingReads(NSUInteger position, uint32_t correctionLength);

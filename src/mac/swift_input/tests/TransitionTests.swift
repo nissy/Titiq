@@ -58,6 +58,7 @@ struct TransitionTests {
             let results: [Event.Kind] = [
                 .externalDone(foreign),
                 .prepared(foreign, succeeded: false),
+                .settingsRefreshed(foreign, nil),
                 .observed(foreign, .protected(mark: .unavailable)),
                 .readSelection(foreign, .normal, .absent),
                 .checked(foreign, .unavailable),
@@ -123,7 +124,7 @@ struct TransitionTests {
                 result = .readSelection(token, protection, rig.document.selectedText())
             case (.check, .recover(let token, let query)):
                 try interrupt(rig, token: token)
-                let response = HostAdapter.recover(query, client: DocumentClient(rig.document)) {
+                let response = rig.host.recover(query, client: DocumentClient(rig.document)) {
                     rig.core.isCurrent(token)
                 }
                 result = .recovered(token, response)

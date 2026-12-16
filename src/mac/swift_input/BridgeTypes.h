@@ -126,7 +126,8 @@ typedef NS_ENUM(int32_t, TitiqKeyFamily) {
                        preceding:(nullable NSString *)preceding
                       correction:(nullable NSString *)correction
                     privateInput:(nullable NSNumber *)privateInput
-                        vertical:(BOOL)vertical;
+                        vertical:(BOOL)vertical
+              suppressSuggestion:(BOOL)suppressSuggestion;
 @end
 
 typedef NS_ENUM(int32_t, TitiqAction) {

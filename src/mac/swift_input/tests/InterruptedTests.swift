@@ -11,7 +11,7 @@ extension CoreRig {
             return HostAdapter.resolveProtectedMark(document.underline, query: query)
         }
         let sender = document
-        return HostAdapter.recover(query, client: DocumentClient(sender)) {
+        return host.recover(query, client: DocumentClient(sender)) {
             self.document === sender && !sender.secure
         }
     }
