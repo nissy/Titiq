@@ -49,6 +49,15 @@ constexpr char kAckEvidence[] = "unix-ack-observation.json";
 
 size_t Index(UnixOperation op) { return static_cast<size_t>(op); }
 
+std::string_view ChildMode(UnixReturnFault fault) {
+  switch (fault) {
+    case UnixReturnFault::kNone: return "normal";
+    case UnixReturnFault::kDrop: return "lost";
+    case UnixReturnFault::kWrongTicket: return "wrong-ticket";
+  }
+  return {};
+}
+
 std::optional<UnixOperation> Operation(const Input& input) {
   switch (mac_candidate::ClassifyPreparedRequest(input)) {
     case PreparedRequestKind::kCreate: return UnixOperation::kCreate;
@@ -70,16 +79,18 @@ bool IsDataTicket(const wire::Challenge& ticket, const wire::Challenge& handshak
       ticket.nonce != handshake.nonce;
 }
 
-bool WriteFrame(int fd, Frame frame, std::string bytes, Deadline deadline) {
+bool WriteFrame(int fd, const Frame& frame, std::string bytes, Deadline deadline) {
   if (bytes.empty() || bytes.size() > kLimit) return false;
   size_t n = bytes.size();
-  std::array<uint8_t, 4> length{};
-  for (auto it = length.rbegin(); it != length.rend(); ++it) {
-    *it = static_cast<uint8_t>(n);
+  std::array<uint8_t, Frame{}.size() + 4> prefix{};
+  std::copy(frame.begin(), frame.end(), prefix.begin());
+  for (size_t i = prefix.size(); i > frame.size(); --i) {
+    prefix[i - 1] = static_cast<uint8_t>(n);
     n >>= 8;
   }
-  return Transfer(fd, frame, true, deadline) && Transfer(fd, length, true, deadline) &&
-      Transfer(fd, {reinterpret_cast<uint8_t*>(bytes.data()), bytes.size()}, true, deadline);
+  // Keep a complete framed reply ready before the reader can reject its header.
+  bytes.insert(0, reinterpret_cast<const char*>(prefix.data()), prefix.size());
+  return Transfer(fd, {reinterpret_cast<uint8_t*>(bytes.data()), bytes.size()}, true, deadline);
 }
 
 template <typename AcceptHeader>
@@ -265,8 +276,11 @@ class Rig {
     bool eof = false;
     size_t returned = 0;
     const Frame expected = wire::Encode(kOutput, ticket, request.sequence);
-    auto reply = ReadFrame(fd_->get(), end, [&](const Frame& frame) { return frame == expected; },
-                           &eof, &returned);
+    auto reply = ReadFrame(fd_->get(), end, [&](const Frame& frame) {
+      const bool matches = frame == expected;
+      if (*op == UnixOperation::kReturn) seen_.return_header_mismatch = !matches;
+      return matches;
+    }, &eof, &returned);
     if (*op == UnixOperation::kReturn) seen_.return_reply_bytes = returned;
     if (!reply || !Fresh() || Clock::now() >= end) {
       if (*op == UnixOperation::kReturn && eof) seen_.return_peer_eof = true;
@@ -324,8 +338,8 @@ class Channel final : public client::FixedPeerChannel {
 
 class Endpoint final : public mac_candidate::Connection {
  public:
-  Endpoint(std::string profile, bool lost, UnixSdkObservations& seen)
-      : seen_(seen), profile_(std::move(profile)), lost_(lost), rig_(seen), trap_(seen) {}
+  Endpoint(std::string profile, UnixReturnFault fault, UnixSdkObservations& seen)
+      : seen_(seen), profile_(std::move(profile)), fault_(fault), rig_(seen), trap_(seen) {}
   ~Endpoint() override {
     // The bound channel borrows rig_; a healthy edit closes before the FD.
     prepared_port_.reset();
@@ -333,7 +347,7 @@ class Endpoint final : public mac_candidate::Connection {
   }
 
   uint64_t Open() override {
-    if (++seen_.opens != 1 || !rig_.Open(profile_, lost_ ? "lost" : "normal")) return 0;
+    if (++seen_.opens != 1 || !rig_.Open(profile_, ChildMode(fault_))) return 0;
     const auto proof = rig_.Observe();
     if (!proof) return 0;
     auto owner = std::make_unique<Client>();
@@ -373,7 +387,7 @@ class Endpoint final : public mac_candidate::Connection {
  private:
   UnixSdkObservations& seen_;
   const std::string profile_;
-  const bool lost_;
+  const UnixReturnFault fault_;
   Rig rig_;
   NoLegacyFactory trap_;
   std::unique_ptr<mac_candidate::Connection> prepared_port_;
@@ -397,6 +411,7 @@ std::unique_ptr<Engine> EngineForFixture(const std::string& profile) {
 struct ChildEvidence {
   UnixCounts received{}, eval{}, replies{};
   bool empty = false, valid_return = false, same_session = false, dropped = false;
+  bool wrong_ticket_sent = false;
   int set_request_seen = 0, unexpected = 0;
   bool Record(int profile, bool lost) const {
     Fd fd(openat(profile, kEvidence, O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_WRONLY, 0600));
@@ -405,17 +420,19 @@ struct ChildEvidence {
     const int length = std::snprintf(line, sizeof(line),
       "{\"side\":\"child\",\"lost\":%d,\"empty_profile\":%d,\"received\":[%d,%d,%d,%d,%d],"
       "\"evaluated\":[%d,%d,%d,%d,%d],\"replied\":[%d,%d,%d,%d,%d],\"valid_return\":%d,"
-      "\"same_session\":%d,\"dropped_return\":%d,\"set_request\":%d,\"unexpected_inputs\":%d}\n",
+      "\"same_session\":%d,\"dropped_return\":%d,\"wrong_ticket_sent\":%d,"
+      "\"set_request\":%d,\"unexpected_inputs\":%d}\n",
       lost, empty, received[0], received[1], received[2], received[3], received[4],
       eval[0], eval[1], eval[2], eval[3], eval[4], replies[0], replies[1], replies[2],
-      replies[3], replies[4], valid_return, same_session, dropped, set_request_seen, unexpected);
+      replies[3], replies[4], valid_return, same_session, dropped, wrong_ticket_sent,
+      set_request_seen, unexpected);
     return length > 0 && static_cast<size_t>(length) < sizeof(line) &&
         write(fd.get(), line, length) == length && fd.Close();
   }
 };
 
 bool EvaluateSession(int fd, SessionHandler& handler, const Frame& hello, const Identity& self,
-                     pid_t parent, int version, bool lost, ChildEvidence& log) {
+                     pid_t parent, int version, UnixReturnFault fault, ChildEvidence& log) {
   constexpr std::array expected{UnixOperation::kCreate, UnixOperation::kOn, UnixOperation::kLetter,
                                 UnixOperation::kReturn, UnixOperation::kDelete};
   uint64_t actual_session = 0, seq = 0;
@@ -457,15 +474,25 @@ bool EvaluateSession(int fd, SessionHandler& handler, const Frame& hello, const 
           output.result().value() == "あ";
       log.same_session = input->id() == actual_session && output.id() == actual_session;
       if (!log.valid_return || !log.same_session) return false;
-      if (lost) {
+      if (fault == UnixReturnFault::kDrop) {
         log.dropped = true;
         return true;  // no Return frame and no handling of further commands.
       }
     }
+    const bool wrong_ticket = current == UnixOperation::kReturn &&
+        fault == UnixReturnFault::kWrongTicket;
+    if (wrong_ticket) {
+      ticket.nonce[0] ^= 1;  // Change only the ticket, never the real Session output.
+      if (!IsDataTicket(ticket, handshake)) return false;
+    }
     std::string bytes;
     if (!output.SerializeToString(&bytes) ||
-        !WriteFrame(fd, wire::Encode(kOutput, ticket, seq), bytes, limit)) return false;
+        !WriteFrame(fd, wire::Encode(kOutput, ticket, seq), std::move(bytes), limit)) return false;
     ++log.replies[op];
+    if (wrong_ticket) {
+      log.wrong_ticket_sent = true;
+      return EndOfStream(fd, limit);  // No later request or cleanup command is accepted.
+    }
   }
   // Healthy DELETE was verified while this process still owns the old FD.
   // Remain alive until the parent finishes checking the final response.
@@ -528,8 +555,8 @@ bool ProductPortRejectsLocalPeer(const std::string& child_profile, UnixSdkObserv
 }
 
 std::unique_ptr<mac_candidate::Connection> MakeUnixSessionProbe(
-    const std::string& child_profile, bool lose_reply, UnixSdkObservations& seen) {
-  return std::make_unique<Endpoint>(child_profile, lose_reply, seen);
+    const std::string& child_profile, UnixReturnFault fault, UnixSdkObservations& seen) {
+  return std::make_unique<Endpoint>(child_profile, fault, seen);
 }
 
 namespace {
@@ -582,8 +609,13 @@ int RunUnixSessionChild(std::string_view socket_path, std::string_view parent_ar
   int version = 0;
   const std::string profile(profile_arg);
   UnixAddress address;
-  const bool lost = mode == "lost", ack_only = mode == "ack-only";
-  if ((!lost && !ack_only && mode != "normal") || !me || !Parse(parent_arg, parent) || parent <= 1 ||
+  const bool ack_only = mode == "ack-only";
+  std::optional<UnixReturnFault> fault;
+  for (const auto candidate : std::array{UnixReturnFault::kNone, UnixReturnFault::kDrop,
+                                        UnixReturnFault::kWrongTicket}) {
+    if (mode == ChildMode(candidate)) fault = candidate;
+  }
+  if ((!ack_only && !fault) || !me || !Parse(parent_arg, parent) || parent <= 1 ||
       parent != getppid() || !Parse(version_arg, version) || version <= 0 ||
       !CheckChildPath(socket_path) || !address.Set(std::string(socket_path)) ||
       !InspectProfile(profile, true).Usable()) return 70;
@@ -631,10 +663,10 @@ int RunUnixSessionChild(std::string_view socket_path, std::string_view parent_ar
   if (!ack_evidence.ack_sent) return 75;
   ChildEvidence notes;
   notes.empty = true;
-  const bool success = EvaluateSession(fd.get(), handler, hello, *me, parent, version, lost, notes);
+  const bool success = EvaluateSession(fd.get(), handler, hello, *me, parent, version, *fault, notes);
   // Lost case: persist only counters/booleans before closing the socket.
   // The parent runtime authority never sees this separate evidence file.
-  const bool written = notes.Record(profile_fd.get(), lost);
+  const bool written = notes.Record(profile_fd.get(), *fault == UnixReturnFault::kDrop);
   const bool closed = fd.Close();
   return success && written && closed ? 0 : 76;
 }

@@ -1453,8 +1453,12 @@ int ProductPortNegative() {
   return observed ? 0 : 77;
 }
 
-int UnixSdkProbe(bool lost) {
+using mozc::mac_trial::UnixReturnFault;
+int UnixSdkProbe(UnixReturnFault fault) {
   using mozc::mac_trial::UnixCounts;
+  const bool lost = fault == UnixReturnFault::kDrop;
+  const bool wrong_ticket = fault == UnixReturnFault::kWrongTicket;
+  const bool expect_unknown = lost || wrong_ticket;
   const char* root = std::getenv("TITIQ_TRIAL_PROFILE");
   const auto dirs = root ? mozc::mac_trial::PrepareUnixProfiles(root) : std::nullopt;
   if (!dirs) {
@@ -1477,7 +1481,7 @@ int UnixSdkProbe(bool lost) {
   @autoreleasepool {
     TQProbeText* field = [TQProbeText new];
     TQSwiftInputController* entry = [TQSwiftInputController isolatedControllerWithClient:field
-        endpoint:mozc::mac_trial::MakeUnixSessionProbe(dirs->child, lost, seen)
+        endpoint:mozc::mac_trial::MakeUnixSessionProbe(dirs->child, fault, seen)
         display:[TQNoEditorCandidateDrawing new]];
     sdk = entry && entry.class == TQSwiftInputController.class;
     if (sdk) {
@@ -1487,12 +1491,17 @@ int UnixSdkProbe(bool lost) {
           field.markAttempts == 1 && !field.insertAttempts && field.markedRange.length == 1;
       if (letter) {
         returned = Key(entry, field, kVK_Return, @"\r");
-        after_return_expected = lost ? seen.delivery == TQTrialDeliveryUnknown &&
-            seen.return_peer_eof && seen.retired_fd && !seen.return_reply_bytes &&
-            field.markedRange.length == 1 && !field.insertAttempts : seen.delivery == TQTrialDeliveryReply &&
-            seen.return_reply_bytes > 0 && !seen.return_peer_eof && !seen.retired_fd && !field.markedRange.length &&
-            field.insertAttempts == 1;
-        if (lost) {
+        if (expect_unknown) {
+          after_return_expected = seen.delivery == TQTrialDeliveryUnknown && seen.retired_fd &&
+              seen.return_peer_eof == lost && seen.return_header_mismatch == wrong_ticket &&
+              (lost ? seen.return_reply_bytes == 0 : seen.return_reply_bytes != 0) &&
+              field.markedRange.length == 1 && !field.insertAttempts;
+        } else {
+          after_return_expected = seen.delivery == TQTrialDeliveryReply && seen.return_reply_bytes > 0 &&
+              !seen.return_peer_eof && !seen.return_header_mismatch && !seen.retired_fd &&
+              !field.markedRange.length && field.insertAttempts == 1;
+        }
+        if (expect_unknown) {
           const UnixCounts before = seen.attempted;
           const int attempts = seen.sdk_attempts;
           const auto receipt = seen.delivery;
@@ -1510,10 +1519,10 @@ int UnixSdkProbe(bool lost) {
     // Release the endpoint before judging results, including on red.
     entry = nil;
   }
-  const UnixCounts wanted_wire = {1, 1, 1, 1, lost ? 0 : 1};
-  const UnixCounts wanted_replies = {1, 1, 1, lost ? 0 : 1, lost ? 0 : 1};
+  const UnixCounts wanted_wire = {1, 1, 1, 1, expect_unknown ? 0 : 1};
+  const UnixCounts wanted_replies = {1, 1, 1, expect_unknown ? 0 : 1, expect_unknown ? 0 : 1};
   const bool pass = sdk && letter && returned && after_return_expected &&
-      (!lost || no_repeat_effect) && exact_body && marks == 1 &&
+      (!expect_unknown || no_repeat_effect) && exact_body && marks == 1 &&
       seen.attempted == wanted_wire && seen.sent == wanted_wire && seen.replied == wanted_replies &&
       seen.sdk_attempts == 2 && seen.opens == 1 && seen.spawns == 1 && seen.accepts == 1 &&
       seen.product_admitted_harness && seen.product_rejected && seen.shared_opened &&
@@ -1538,6 +1547,7 @@ int UnixSdkProbe(bool lost) {
         @"sdk_attempts":@(seen.sdk_attempts),
         @"attempted":UnixCountArray(seen.attempted), @"sent":UnixCountArray(seen.sent),
         @"replied":UnixCountArray(seen.replied), @"return_peer_eof":@(seen.return_peer_eof),
+        @"return_header_mismatch":@(seen.return_header_mismatch),
         @"return_reply_bytes":@(seen.return_reply_bytes),
         @"fd_retired_on_unknown":@(seen.retired_fd), @"legacy_lookups":@(seen.legacy_lookups),
         @"legacy_actions":@(seen.legacy_actions), @"unsupported_calls":@(seen.unsupported_calls),
@@ -1706,8 +1716,15 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--product-port-negative") {
       return ProductPortNegative();
     }
-    if (argc == 2 && std::string_view(argv[1]) == "--unix-session-normal") return UnixSdkProbe(false);
-    if (argc == 2 && std::string_view(argv[1]) == "--unix-session-lost") return UnixSdkProbe(true);
+    if (argc == 2 && std::string_view(argv[1]) == "--unix-session-normal") {
+      return UnixSdkProbe(UnixReturnFault::kNone);
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--unix-session-lost") {
+      return UnixSdkProbe(UnixReturnFault::kDrop);
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--unix-session-wrong-ticket") {
+      return UnixSdkProbe(UnixReturnFault::kWrongTicket);
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--candidate-down-appkit-flags") {
       return CandidateDownAppKitFlags();
     }
