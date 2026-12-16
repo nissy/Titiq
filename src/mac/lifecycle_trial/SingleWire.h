@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -26,13 +27,18 @@ class SingleWire final : public mozc::IPCClientFactoryInterface {
     commands::Input input;
     bool evaluated = false;
     bool evaluation_result = false;
+    size_t engine_candidate_rows = 0;
   };
 
   explicit SingleWire(std::unique_ptr<Engine> engine) : handler_(std::move(engine)) {}
   std::unique_ptr<IPCClientInterface> NewClient(absl::string_view name) override;
   std::unique_ptr<IPCClientInterface> NewClient(absl::string_view name, absl::string_view path) override;
   std::unique_ptr<mac_candidate::Connection> MakeEndpoint(bool useSystemAdmission = false);
+  std::unique_ptr<mac_candidate::Connection> MakePassivePreviewEndpoint();
   std::unique_ptr<client::Client::PreparedEdit> Prepare(client::Client& client, bool useSystemAdmission);
+  client::Client::EditDelivery SendPassivePreview(
+      client::Client& target, client::Client::PreparedEdit& edit,
+      const commands::Input& input, commands::Output& output);
 
   Fault fault = Fault::kNone;
   std::vector<CallRecord> calls;

@@ -29,6 +29,7 @@ class SingleWire::Channel final : public client::FixedPeerChannel {
     *cmd.mutable_input() = record.input;
     record.evaluated = wire_.handler_.EvalCommand(&cmd);
     record.evaluation_result = cmd.output().has_result();
+    record.engine_candidate_rows = cmd.output().candidate_window().candidate_size();
     if (!record.evaluated) return std::nullopt;
     auto* out = cmd.mutable_output();
     client::PeerReply reply{peer_, request.sequence, {}};
@@ -86,6 +87,12 @@ std::unique_ptr<client::Client::PreparedEdit> SingleWire::Prepare(client::Client
   return target.OpenPreparedEditImpl(std::move(peer), Peer::Origin::kFixture, setup);
 }
 
+client::Client::EditDelivery SingleWire::SendPassivePreview(
+    client::Client& target, client::Client::PreparedEdit& edit,
+    const commands::Input& input, commands::Output& output) {
+  return target.SendPreparedKeyImpl(edit, input.key(), input.context(), output, true);
+}
+
 namespace {
 // If the prepared route mistakenly reaches either legacy factory or launcher,
 // it still cannot touch the workstation's actual registered service.
@@ -104,8 +111,10 @@ class WatchNoLauncher final : public client::ServerLauncherInterface {
 
 class PreparedEndpoint final : public mac_candidate::Connection {
  public:
-  PreparedEndpoint(SingleWire& wire, bool product) : wire_(wire), product_(product) {}
+  PreparedEndpoint(SingleWire& wire, bool product, bool passive_preview = false)
+      : wire_(wire), product_(product), passive_preview_(passive_preview) {}
   ~PreparedEndpoint() override { Release(); }
+  bool ProvidesDisplayOnlyCandidates() const override { return passive_preview_; }
 
   uint64_t Open() override {
     Release();
@@ -122,7 +131,8 @@ class PreparedEndpoint final : public mac_candidate::Connection {
     using Delivery = client::Client::EditDelivery;
     wire_.latest = !edit_ || !input.has_key() || input.id() != edit_->id() ||
         input.type() != commands::Input::SEND_KEY ? Delivery::kNotSent :
-        client_->SendPreparedKey(*edit_, input.key(), input.context(), out);
+        passive_preview_ ? wire_.SendPassivePreview(*client_, *edit_, input, out) :
+                           client_->SendPreparedKey(*edit_, input.key(), input.context(), out);
     if (wire_.latest != Delivery::kReply && out.ByteSizeLong() != 0) wire_.invalid_exposed = true;
     switch (wire_.latest) {
       case Delivery::kNotSent: return TQTrialDeliveryNotSent;
@@ -139,6 +149,7 @@ class PreparedEndpoint final : public mac_candidate::Connection {
   }
   SingleWire& wire_;
   const bool product_;
+  const bool passive_preview_;
   std::unique_ptr<client::Client> client_;
   std::unique_ptr<client::Client::PreparedEdit> edit_;
 };
@@ -146,6 +157,10 @@ class PreparedEndpoint final : public mac_candidate::Connection {
 
 std::unique_ptr<mac_candidate::Connection> SingleWire::MakeEndpoint(bool useSystemAdmission) {
   return std::make_unique<PreparedEndpoint>(*this, useSystemAdmission);
+}
+
+std::unique_ptr<mac_candidate::Connection> SingleWire::MakePassivePreviewEndpoint() {
+  return std::make_unique<PreparedEndpoint>(*this, false, true);
 }
 }  // namespace mozc::mac_trial
 

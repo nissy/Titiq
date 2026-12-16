@@ -254,6 +254,9 @@ class Client : public ClientInterface {
   std::unique_ptr<PreparedEdit> OpenPreparedEditImpl(std::unique_ptr<AdmittedPeer> peer,
                                                      AdmittedPeer::Origin origin, EditDelivery& delivery);
   EditDelivery ExchangePrepared(const commands::Input& input, commands::Output& output);
+  EditDelivery SendPreparedKeyImpl(PreparedEdit& prepared, const commands::KeyEvent& key,
+                                   const commands::Context& context, commands::Output& output,
+                                   bool fixture_passive_preview);
   bool DeleteSession();
   bool CallCommand(commands::Input::CommandType type);
 

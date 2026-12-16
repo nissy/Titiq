@@ -15,6 +15,8 @@ class Connection {
   virtual ~Connection() = default;
   virtual uint64_t Open() = 0;
   virtual TQTrialDelivery Send(const commands::Input& input, commands::Output& output) = 0;
+  // Only the manual Prepared preview supplies a noninteractive snapshot.
+  virtual bool ProvidesDisplayOnlyCandidates() const { return false; }
 };
 
 }  // namespace mozc::mac_candidate

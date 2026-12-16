@@ -120,7 +120,9 @@ TQTrialLifecycle* SharedLifecycle() {
   } else if (window.has_category() && window.category() == mozc::commands::SUGGESTION) {
     category = TQTrialListCategorySuggestion;
   }
-  return [[TQTrialList alloc] initWithRows:rows packet:packet category:category focused:window.has_focused_index()];
+  return [[TQTrialList alloc] initWithRows:rows packet:packet category:category
+                                   focused:window.has_focused_index()
+                               displayOnly:_endpoint->ProvidesDisplayOnlyCandidates()];
 }
 
 - (TQTrialReply*)exchange:(const Input&)input {

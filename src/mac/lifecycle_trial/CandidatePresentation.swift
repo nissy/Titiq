@@ -19,13 +19,21 @@ import Foundation
     public let category: TQTrialListCategory
     public var suggestion: Bool { category == .suggestion }
     public let focused: Bool
+    public let displayOnly: Bool
 
     @objc(initWithRows:packet:category:focused:)
-    public init(rows: [TQTrialRow], packet: AnyObject, category: TQTrialListCategory, focused: Bool) {
+    public convenience init(rows: [TQTrialRow], packet: AnyObject, category: TQTrialListCategory, focused: Bool) {
+        self.init(rows: rows, packet: packet, category: category, focused: focused, displayOnly: false)
+    }
+
+    @objc(initWithRows:packet:category:focused:displayOnly:)
+    public init(rows: [TQTrialRow], packet: AnyObject, category: TQTrialListCategory,
+                focused: Bool, displayOnly: Bool) {
         self.rows = rows
         self.packet = packet
         self.category = category
         self.focused = focused
+        self.displayOnly = displayOnly
     }
 }
 
@@ -34,9 +42,9 @@ extension TQTrialList {
 
     func listing(segments: Int) -> CandidateListing? {
         if category == .suggestion && !focused && !rows.isEmpty {
-            return CandidateListing(view: self, action: .submit)
+            return CandidateListing(view: self, action: displayOnly ? nil : .submit)
         }
-        guard isFocusedConversion, segments > 0 else { return nil }
+        guard !displayOnly, isFocusedConversion, segments > 0 else { return nil }
         // A focused row identifies only one segment. Rendering the complete
         // list does not authorize selecting a row into a multi-segment edit.
         return CandidateListing(view: self, action: segments == 1 ? .select : nil)

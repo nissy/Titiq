@@ -42,6 +42,8 @@ using mozc::commands::Input;
 using mozc::commands::KeyEvent;
 using mozc::commands::Output;
 using mozc::commands::SessionCommand;
+using mozc::mac_trial::SingleWire;
+using SingleDelivery = mozc::client::Client::EditDelivery;
 
 void Check(bool ok, const char* message) {
   if (!ok) { std::fprintf(stderr, "FAIL %s\n", message); std::exit(1); }
@@ -198,7 +200,7 @@ struct OneEvaluation {
 @property(nonatomic, readonly) uint64_t trialRevision;
 @end
 
-@interface TQSDKInputProbe : IMKInputController <TQTrialPort>
+@interface TQSDKInputProbe : IMKInputController <TQTrialPort, TQSwiftCandidateDisplay>
 @property(nonatomic, readonly) NSUInteger draws;
 @property(nonatomic, readonly) NSUInteger dismissals;
 @property(nonatomic, readonly) uint64_t drawnTicket;
@@ -356,8 +358,14 @@ struct OneEvaluation {
 - (TQTrialList*)painted { return _painted; }
 - (uint64_t)drawnTicket { return _drawnTicket; }
 - (BOOL)trialPresent:(TQTrialList*)list ticket:(uint64_t)ticket {
+  auto* packet = static_cast<TQCandidatePicture*>(list.packet);
+  if (![self drawWindow:packet->window ticket:ticket]) return NO;
+  _painted = list;
+  return YES;
+}
+- (BOOL)drawWindow:(const mozc::commands::CandidateWindow&)snapshot ticket:(uint64_t)ticket {
   if (!_candidateView) return NO;
-  auto window = static_cast<TQCandidatePicture*>(list.packet)->window;
+  auto window = snapshot;
   window.set_mac_input_session_id(std::to_string(ticket));
   mozc::renderer::RendererStyle style;
   mozc::renderer::RendererStyleHandler::GetDefaultRendererStyle(&style);
@@ -386,7 +394,6 @@ struct OneEvaluation {
   const bool painted = std::any_of(pixels, pixels + length, [](UInt8 byte) { return byte != 0; });
   Log(@{@"diag":@"pixels", @"ticket":@(ticket), @"nonempty":@(painted)});
   if (!painted) return NO;
-  _painted = list;
   _drawnTicket = ticket;
   ++_draws;
   return YES;
@@ -397,6 +404,7 @@ struct OneEvaluation {
   _drawnTicket = 0;
   ++_dismissals;
 }
+- (void)hideTicket:(uint64_t)ticket { [self trialDismiss:ticket]; }
 - (void)watchCandidateNotice:(SessionCommand*)notice { _watchedNotice = notice; }
 - (std::optional<Tap>)captureClick:(int)row {
   const auto rect = [_candidateView tableLayout]->GetRowRect(row);
@@ -524,6 +532,7 @@ struct OneEvaluation {
 
 @interface TQProbeText : NSObject <TQProbeProtection, TQProbeRevision, TQSwiftHostEvidence>
 @property(nonatomic, readonly) uint64_t trialRevision;
+@property(nonatomic, readonly) NSUInteger fieldGetterAttempts;
 @property(nonatomic) int probes;
 @property(nonatomic) BOOL observeUnderlines;
 @property(nonatomic) BOOL protectAfterBodyRead;
@@ -544,11 +553,14 @@ struct OneEvaluation {
 @end
 
 @implementation TQProbeText
-- (BOOL)titiqProtected { return self.trialProtected; }
-- (NSNumber*)titiqRevision { return @(self.trialRevision); }
+- (BOOL)titiqProtected { ++_fieldGetterAttempts; return self.trialProtected; }
+- (NSNumber*)titiqRevision { ++_fieldGetterAttempts; return @(self.trialRevision); }
+@synthesize markedRange = _markedRange;
 @synthesize selectedRange = _selectedRange;
 
+- (NSRange)markedRange { ++_fieldGetterAttempts; return _markedRange; }
 - (NSRange)selectedRange {
+  ++_fieldGetterAttempts;
   if (_trialProtected) ++_protectedContentReads;
   return _selectedRange;
 }
@@ -568,11 +580,13 @@ struct OneEvaluation {
   ++_trialRevision;
 }
 - (NSInteger)length {
+  ++_fieldGetterAttempts;
   ++_probes;
   if (_trialProtected) ++_protectedContentReads;
   return _body.length;
 }
 - (NSAttributedString*)attributedSubstringFromRange:(NSRange)range {
+  ++_fieldGetterAttempts;
   ++_probes;
   if (_trialProtected) ++_protectedContentReads;
   if (_returnedInserts > 0) ++_verificationReads;
@@ -742,10 +756,11 @@ bool PassiveProbeIsNonactive() {
   return app && app.activationPolicy == NSApplicationActivationPolicyProhibited && !app.active;
 }
 
+constexpr unsigned short kPassiveCodes[] = {kVK_ANSI_A, kVK_ANSI_R, kVK_ANSI_I, kVK_ANSI_G, kVK_ANSI_A};
+NSString* PassivePrefix() { return @"ariga"; }
+
 void ObservePassivePrefix(OneEvaluation& transport) {
-  constexpr unsigned short codes[] = {kVK_ANSI_A, kVK_ANSI_R, kVK_ANSI_I,
-                                       kVK_ANSI_G, kVK_ANSI_A};
-  NSString* prefix = @"ariga";
+  NSString* prefix = PassivePrefix();
   TQProbeText* field = [TQProbeText new];
   [field seedAroundCaret];
   TQSDKInputProbe* entry = Entry(transport, field);  // No candidate view or sink.
@@ -757,7 +772,7 @@ void ObservePassivePrefix(OneEvaluation& transport) {
     Check(nonactiveBefore, "shape diagnostic requires an inactive application before each key");
     Output out;
     transport.observedKeyOutput = &out;
-    const bool handled = Key(entry, field, codes[i], [prefix substringWithRange:NSMakeRange(i, 1)]);
+    const bool handled = Key(entry, field, kPassiveCodes[i], [prefix substringWithRange:NSMakeRange(i, 1)]);
     const bool nonactiveAfter = PassiveProbeIsNonactive();
     transport.observedKeyOutput = nullptr;
     const bool same = transport.requests.size() == first + i + 1 &&
@@ -779,6 +794,67 @@ void ObservePassivePrefix(OneEvaluation& transport) {
           "expected first passive response on key five; no extended input");
   }
   [entry deactivateServer:field];
+}
+
+// The same regular key sequence through the prepared client and the real Swift
+// controller. Only its manual endpoint can opt into the passive projection.
+void PreparedPassivePreview(SingleWire& wire, bool displayOnly) {
+  TQProbeText* host = [TQProbeText new];
+  [host seedAroundCaret];
+  TQSDKInputProbe* drawing = SDKEntry(host);
+  [drawing prepareCandidateView];
+  auto endpoint = displayOnly ? wire.MakePassivePreviewEndpoint() : wire.MakeEndpoint();
+  TQSwiftInputController* entry = [TQSwiftInputController isolatedControllerWithClient:host
+      endpoint:std::move(endpoint) display:drawing];
+  Check(entry && PassiveProbeIsNonactive(), "isolated inactive prepared preview controller");
+  [entry activateServer:host];
+  Check(wire.setup == SingleDelivery::kReply && wire.openings == 1 && wire.calls.size() == 2,
+        "one prepared Session opening");
+  const size_t start = wire.calls.size();
+  const int beforeKeys = wire.editor_calls;
+  NSString* prefix = PassivePrefix();
+  uint64_t session = 0;
+  for (NSUInteger i = 0; i < prefix.length; ++i) {
+    Check(PassiveProbeIsNonactive(), "requires the inactive AppKit specimen before each key");
+    const BOOL handled = Key(entry, host, kPassiveCodes[i], [prefix substringWithRange:NSMakeRange(i, 1)]);
+    Check(PassiveProbeIsNonactive(), "requires the inactive AppKit specimen after each key");
+    Check(wire.editor_calls == beforeKeys + static_cast<int>(i) + 1 &&
+          wire.calls.size() == start + i + 1, "one real prepared reply attempt per key");
+    const auto& call = wire.calls.back();
+    if (!session) session = call.input.id();
+    const bool last = i + 1 == prefix.length;
+    const bool accepted = !last || displayOnly;
+    const bool received = wire.latest == SingleDelivery::kReply;
+    const bool untouched = wire.latest == SingleDelivery::kUnknown && !wire.invalid_exposed;
+    Check(handled && call.input.id() == session && session && call.input.type() == Input::SEND_KEY &&
+          call.input.key().key_code() == [prefix characterAtIndex:i] &&
+          call.evaluated && !call.evaluation_result && call.engine_candidate_rows == (last ? 3 : 0) &&
+          (accepted ? received : untouched) &&
+          host.markAttempts == static_cast<int>(i) + accepted && !host.insertAttempts &&
+          drawing.draws == (last && displayOnly ? 1 : 0),
+          "only the opt-in may paint the genuine passive list after an ordinary mark");
+    Log(@{@"phase":@"prepared_passive", @"display_only":@(displayOnly), @"ordinal":@(i + 1),
+          @"published":@(received), @"unknown_empty":@(untouched), @"engine_rows":@(call.engine_candidate_rows),
+          @"marks":@(host.markAttempts), @"inserts":@(host.insertAttempts), @"draws":@(drawing.draws)});
+  }
+  if (displayOnly) {
+    const auto sends = wire.editor_calls;
+    const auto wireCount = wire.calls.size();
+    const auto reads = host.fieldGetterAttempts;
+    const auto marks = host.markAttempts;
+    const auto revision = host.trialRevision;
+    const auto tap = [drawing captureClick:0];
+    Check(tap && tap->ticket == drawing.drawnTicket, "the real offscreen view delivered the current row ticket");
+    [entry candidateRow:tap->candidate ticket:tap->ticket client:host];
+    const bool blocked = wire.editor_calls == sends && wire.calls.size() == wireCount &&
+        host.fieldGetterAttempts == reads && host.markAttempts == marks && !host.insertAttempts && host.trialRevision == revision && drawing.draws == 1;
+    Log(@{@"phase":@"current_click", @"received_ticket":@YES, @"blocked_before_read_send_or_edit":@(blocked),
+          @"port_sends":@(wire.editor_calls - sends), @"transport":@(wire.calls.size() - wireCount),
+          @"reads":@(host.fieldGetterAttempts - reads), @"marks":@(host.markAttempts - marks),
+          @"inserts":@(host.insertAttempts)});
+    Check(blocked, "display never grants a candidate action, even for the current ticket");
+  }
+  [entry deactivateServer:host];
 }
 
 void Commit(OneEvaluation& transport, bool silent) {
@@ -1006,8 +1082,6 @@ void CandidateAcrossControllers(OneEvaluation& transport, bool sessionSource) {
         second.draws == paints && second.dismissals == hides+1, "issued click cannot be replayed");
   [second deactivateServer:b];
 }
-using mozc::mac_trial::SingleWire;
-using SingleDelivery = mozc::client::Client::EditDelivery;
 
 void SingleEditCase(SingleWire& wire, SingleWire::Fault fault, NSString* name) {
   const size_t start = wire.calls.size();
@@ -1601,10 +1675,12 @@ int main(int argc, char** argv) {
     }
     const std::string_view mode = argc == 2 ? argv[1] : "";
     const bool passiveShape = mode == "--candidate-passive-shape-five";
+    const bool passivePreview = mode == "--candidate-passive-prepared-preview";
+    const bool passiveSpecimen = passiveShape || passivePreview;
     const char* profile = std::getenv("TITIQ_TRIAL_PROFILE");
     Check(profile && std::string(profile).starts_with("/private/tmp/titiq-swift-entry-trial."),
           "requires a disposable profile");
-    if (passiveShape) {
+    if (passiveSpecimen) {
       // Inspect the owned, private O_NOFOLLOW directory before enumerating
       // through that descriptor; do not repeat collection by path in this mode.
       Check(mozc::mac_trial::InspectUnixProfileRoot(profile).Usable(),
@@ -1623,7 +1699,7 @@ int main(int argc, char** argv) {
     config.set_session_keymap(mozc::config::Config::MACOS);
     const bool selectConversion = mode == "--candidate-select-conversion";
     const bool sessionSource = mode == "--candidate-session-source";
-    const bool passiveSource = sessionSource || passiveShape;
+    const bool passiveSource = sessionSource || passiveSpecimen;
     const bool admittedPeer = mode == "--admitted-peer";
     const bool singleWire = mode == "--prepared-one-send" || admittedPeer;
     config.set_incognito_mode(!passiveSource);
@@ -1645,15 +1721,14 @@ int main(int argc, char** argv) {
     mozc::config::ConfigHandler::SetConfig(config);
     auto engine = mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>());
     Check(engine.ok(), "OSS engine");
-    if (!passiveShape) [NSApplication sharedApplication];
+    if (!passiveSpecimen) [NSApplication sharedApplication];
     if (singleWire) {
       SingleWire wire(std::move(engine).value());
       if (admittedPeer) CheckAdmittedPeer(wire);
       else CheckSingleWire(wire);
       return 0;
     }
-    OneEvaluation transport(std::move(engine).value());
-    if (passiveShape) {
+    if (passiveSpecimen) {
       const auto actual = mozc::config::ConfigHandler::GetCopiedConfig();
       const bool macKeymap = actual.session_keymap() == mozc::config::Config::MACOS;
       const bool initialWindow = actual.show_candidate_window_on_initial_conversion();
@@ -1663,11 +1738,21 @@ int main(int argc, char** argv) {
           !actual.use_zenz_live_correction();
       Log(@{@"phase":@"passive_packet_fixture", @"keys_max":@5, @"effective_config_matches":@(matching),
             @"effective_mac_keymap":@(macKeymap), @"effective_initial_window":@(initialWindow),
-            @"used_prepared":@NO, @"registered_ime":@NO});
+            @"used_prepared":@(passivePreview), @"registered_ime":@NO});
       Check(matching, "shape diagnostic uses the known passive Session setup");
-      ObservePassivePrefix(transport);
+      if (passivePreview) {
+        // Two independent native calls use the same real session handler,
+        // with fresh Sessions and no commit to learn from.
+        SingleWire wire(std::move(engine).value());
+        @autoreleasepool { PreparedPassivePreview(wire, false); }
+        @autoreleasepool { PreparedPassivePreview(wire, true); }
+      } else {
+        OneEvaluation transport(std::move(engine).value());
+        ObservePassivePrefix(transport);
+      }
       return 0;
     }
+    OneEvaluation transport(std::move(engine).value());
     if (selectConversion) {
       CandidateSelectConversion(transport, false);
       CandidateSelectConversion(transport, true);

@@ -38,6 +38,7 @@
 #include <cstdint>
 #include <ios>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <utility>
@@ -152,6 +153,70 @@ bool MatchesPlainReply(const commands::KeyEvent& key, const commands::Output& ou
   }
   return out.preedit().cursor() <= scalar_count;
 }
+
+#if defined(__APPLE__) && defined(TITIQ_VERIFY_INSTANCE)
+bool StripPassiveFixturePresentation(const commands::KeyEvent& key,
+                                     commands::Output& raw,
+                                     commands::CandidateWindow& copy) {
+  // Narrow serialization shape of the measured ordinary passive reply, not
+  // an authorization to show or act on it. The existing Swift owner decides.
+  const auto& window = raw.candidate_window();
+  const auto& all = raw.all_candidate_words();
+  const auto& debug = raw.removed_candidate_words_for_debug();
+  const auto& preedit = raw.preedit();
+  constexpr int kFixtureRows = 3;
+  if (key.special_key() != commands::KeyEvent::NO_SPECIALKEY ||
+      !raw.has_consumed() || !raw.consumed() || raw.private_input() ||
+      raw.has_result() || !raw.zenz_live_correction_debug().empty() ||
+      !raw.has_preedit() || !preedit.has_cursor() ||
+      preedit.segment_size() != 1 || preedit.has_highlighted_position() || preedit.is_toggleable() ||
+      !raw.status().unknown_fields().empty() || !raw.server_version().unknown_fields().empty() ||
+      !window.has_category() || window.category() != commands::SUGGESTION ||
+      window.has_focused_index() || !window.has_display_type() || window.display_type() != commands::MAIN ||
+      !window.has_size() || window.size() != kFixtureRows || window.candidate_size() != kFixtureRows ||
+      !window.has_position() || window.position() > preedit.segment(0).value_length() ||
+      window.has_sub_candidate_window() || window.has_usages() || window.has_pin_reading() ||
+      window.has_mac_input_session_id() || !window.unknown_fields().empty() ||
+      !window.footer().unknown_fields().empty() || raw.has_incognito_candidate_words() ||
+      !raw.has_all_candidate_words() || !all.has_category() || all.category() != commands::SUGGESTION ||
+      all.has_focused_index() || all.candidates_size() != kFixtureRows || !all.unknown_fields().empty() ||
+      debug.candidates_size() != 0 || debug.has_focused_index() || debug.has_category() ||
+      !debug.unknown_fields().empty()) {
+    return false;
+  }
+  for (const auto& word : all.candidates()) {
+    if (!word.has_id() || !word.has_value() || !word.unknown_fields().empty() ||
+        !word.annotation().unknown_fields().empty()) return false;
+  }
+  copy.set_category(window.category());
+  copy.set_display_type(window.display_type());
+  copy.set_position(window.position());
+  copy.set_size(window.size());
+  for (const auto& row : window.candidate()) {
+    if (!row.has_id() || !row.has_index() ||
+        row.index() != static_cast<uint32_t>(copy.candidate_size()) ||
+        row.value().empty() || !Util::IsValidUtf8(row.value()) ||
+        !row.unknown_fields().empty() || !row.annotation().unknown_fields().empty() ||
+        std::any_of(copy.candidate().begin(), copy.candidate().end(),
+                    [&](const auto& existing) { return existing.id() == row.id(); }) ||
+        std::count_if(all.candidates().begin(), all.candidates().end(), [&](const auto& word) {
+          return word.id() == row.id() && word.value() == row.value();
+        }) != 1) {
+      return false;
+    }
+    auto* projected = copy.add_candidate();
+    projected->set_index(row.index());
+    projected->set_id(row.id());
+    projected->set_value(row.value());
+  }
+  // No executable row metadata, footer, secondary lists, or debug material is
+  // forwarded. Existing plain-reply checks still validate everything else.
+  raw.clear_candidate_window();
+  raw.clear_all_candidate_words();
+  raw.clear_removed_candidate_words_for_debug();
+  return true;
+}
+#endif
 
 // Undo and a live conversion can show the same edit with different
 // annotations. Require the same text, reading, segment boundaries and caret.
@@ -1096,6 +1161,13 @@ Client::EditDelivery Client::SendPreparedKey(PreparedEdit& prepared,
                                              const commands::KeyEvent& key,
                                              const commands::Context& context,
                                              commands::Output& output) {
+  return SendPreparedKeyImpl(prepared, key, context, output, false);
+}
+
+Client::EditDelivery Client::SendPreparedKeyImpl(
+    PreparedEdit& prepared, const commands::KeyEvent& key,
+    const commands::Context& context, commands::Output& output,
+    [[maybe_unused]] bool fixture_passive_preview) {
   output.Clear();
   if (id_ != 0 || prepared.id() == 0 || prepared_identity_.lock() != prepared.identity_ ||
       server_status_ != SERVER_OK) return EditDelivery::kNotSent;
@@ -1108,10 +1180,21 @@ Client::EditDelivery Client::SendPreparedKey(PreparedEdit& prepared,
   input.set_id(prepared.id());
   commands::Output raw;
   const auto delivery = ExchangePrepared(input, raw);
-  if (delivery != EditDelivery::kReply || !MatchesPlainReply(key, raw)) {
+  bool valid = delivery == EditDelivery::kReply;
+#if defined(__APPLE__) && defined(TITIQ_VERIFY_INSTANCE)
+  std::optional<commands::CandidateWindow> picture;
+  if (valid && fixture_passive_preview && raw.has_candidate_window() &&
+      prepared_peer_->HasOrigin(AdmittedPeer::Origin::kFixture)) {
+    valid = StripPassiveFixturePresentation(key, raw, picture.emplace());
+  }
+#endif
+  if (!valid || !MatchesPlainReply(key, raw)) {
     prepared.identity_.reset();
     return AbandonPreparedEdit(delivery == EditDelivery::kReply ? EditDelivery::kUnknown : delivery);
   }
+#if defined(__APPLE__) && defined(TITIQ_VERIFY_INSTANCE)
+  if (picture) raw.mutable_candidate_window()->Swap(&*picture);
+#endif
   output = std::move(raw);
   return EditDelivery::kReply;
 }
