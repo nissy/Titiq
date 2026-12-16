@@ -261,6 +261,22 @@ struct OneEvaluation {
 }
 @end
 
+#if defined(TITIQ_VERIFY_INSTANCE)
+@interface TQRetiringGetterProbe : TQProbeText
+@property(nonatomic, readonly) NSUInteger revisionGetterAttempts;
+@end
+
+@implementation TQRetiringGetterProbe {
+  NSUInteger _revisionGetterAttempts;
+}
+- (NSUInteger)revisionGetterAttempts { return _revisionGetterAttempts; }
+- (NSNumber*)titiqRevision {
+  ++_revisionGetterAttempts;
+  return [super titiqRevision];
+}
+@end
+#endif
+
 @interface TQCandidatePicture : NSObject {
  @public
   mozc::commands::CandidateWindow window;
@@ -1281,6 +1297,126 @@ mozc::config::Config PlainPreparedFixtureConfig() {
 }
 
 #if defined(TITIQ_VERIFY_INSTANCE)
+// Separate healthy Prepared Session, same already-configured wire and existing
+// command. The baseline authorization-invalidation arm must pass first.
+int ProbeDeactivationInsideProtection(SingleWire& wire) {
+  uint64_t session = 0;
+  std::optional<size_t> closeFrom;
+  mozc::mac_candidate::LocalPortProbeState trace;
+  auto exercise = [&]() -> int {
+    const size_t start = wire.calls.size();
+    const int opens = wire.openings, editorCalls = wire.editor_calls;
+    TQRetiringGetterProbe* field = [TQRetiringGetterProbe new];
+    __weak id<TQTrialPort> port = nil;
+    __attribute__((objc_precise_lifetime)) TQSwiftInputController* entry =
+        mozc::mac_candidate::MakeLocalPortProbeController(
+            field, wire.MakeEndpoint(), [TQNoEditorCandidateDrawing new], &trace, &port,
+            ^NSUInteger(id host) { return ((TQProbeText*)host).fieldGetterAttempts; });
+    if (entry.class != TQSwiftInputController.class || !port) return 2;
+    if (!PassiveProbeIsNonactive()) return 4;
+    struct AtRetirement {
+      bool entered;
+      NSUInteger getters, revisions, denied;
+      int probes, marks, inserts, calls;
+      size_t requests;
+    } snapshot{};
+    auto end = [&](int code) -> int {
+      closeFrom = wire.calls.size();
+      if (!snapshot.entered) [entry deactivateServer:field];
+      return PassiveProbeIsNonactive() ? code : 4;
+    };
+    [entry activateServer:field];
+    if (!PassiveProbeIsNonactive()) return end(4);
+    if (wire.openings != opens + 1 || wire.setup != SingleDelivery::kReply ||
+        wire.calls.size() != start + 2 || wire.calls[start].input.type() != Input::CREATE_SESSION ||
+        !wire.calls[start].evaluated || wire.calls[start + 1].input.type() != Input::SEND_COMMAND ||
+        !wire.calls[start + 1].evaluated ||
+        wire.calls[start + 1].input.command().type() != SessionCommand::TURN_ON_IME) return end(2);
+    session = wire.calls[start + 1].input.id();
+    const BOOL letter = Key(entry, field, kVK_ANSI_A, @"a");
+    if (!PassiveProbeIsNonactive()) return end(4);
+    const size_t before = wire.calls.size();
+    TQTrialEdit* markedEdit = trace.capturedEdit;
+    TQTrialQuery* markedQuery = trace.capturedQuery;
+    if (!session || !letter || !markedEdit || markedEdit.isCommit || !markedQuery ||
+        wire.editor_calls != editorCalls + 1 || before != start + 3 ||
+        wire.latest != SingleDelivery::kReply || !wire.calls.back().evaluated ||
+        wire.calls.back().input.type() != Input::SEND_KEY || wire.calls.back().input.id() != session ||
+        wire.calls.back().input.key().key_code() != 'a' || field.trialProtected || field.admissionCurrent ||
+        field.markAttempts != 1 || field.insertAttempts || field.deniedMutations ||
+        ![field.body isEqualToString:@"あ"] || !NSEqualRanges(field.markedRange, NSMakeRange(0, 1)) ||
+        !NSEqualRanges(field.selectedRange, NSMakeRange(1, 0))) return end(2);
+    auto* retirement = &snapshot;
+    const uint64_t keySession = session;
+    __weak TQRetiringGetterProbe* weakField = field;
+    __weak TQSwiftInputController* weakEntry = entry;
+    auto* actualWire = &wire;
+    auto* actualTrace = &trace;
+    field.admissionCurrent = ^BOOL {
+      // The existing tap disarms only on entry to the real commit offer.
+      // Require this actual Enter reply, not an earlier protection sample.
+      if (retirement->entered || actualTrace->armCommit || actualTrace->authorizationCalls ||
+          actualWire->editor_calls != editorCalls + 2 || actualWire->calls.size() != before + 1 ||
+          actualWire->latest != SingleDelivery::kReply) return YES;
+      const auto& call = actualWire->calls[before];
+      TQRetiringGetterProbe* host = weakField;
+      TQSwiftInputController* owner = weakEntry;
+      if (!host || !owner || host.trialProtected || call.input.type() != Input::SEND_KEY ||
+          call.input.id() != keySession || call.input.key().special_key() != KeyEvent::ENTER ||
+          !call.evaluated || !call.evaluation_result) return YES;
+      retirement->entered = true;  // Do not recursively reenter from the nested deactivation.
+      [owner deactivateServer:host];
+      *retirement = {true, host.fieldGetterAttempts, host.revisionGetterAttempts, host.deniedMutations,
+                  host.probes, host.markAttempts, host.insertAttempts, actualWire->editor_calls,
+                  actualWire->calls.size()};
+      return YES;  // TQProbeText.titiqProtected returns its existing NO.
+    };
+    trace.armCommit = YES;
+    BOOL handled;
+    @try {
+      handled = Key(entry, field, kVK_Return, @"\r");
+    } @finally {
+      field.admissionCurrent = nil;
+    }
+    if (!PassiveProbeIsNonactive()) return end(4);
+    // Take these differences before this test makes any further host reads.
+    const bool entered = snapshot.entered;
+    const auto extraGetters = entered ? field.fieldGetterAttempts - snapshot.getters : 0;
+    const auto extraRevisions = entered ? field.revisionGetterAttempts - snapshot.revisions : 0;
+    const auto extraReads = entered ? field.probes - snapshot.probes : 0;
+    const bool noWrite = field.markAttempts == 1 && !field.insertAttempts && !field.deniedMutations &&
+        (!entered || (field.markAttempts == snapshot.marks && field.insertAttempts == snapshot.inserts &&
+                      field.deniedMutations == snapshot.denied));
+    const bool noExtraWire = entered && wire.calls.size() == snapshot.requests &&
+        wire.editor_calls == snapshot.calls && snapshot.requests == before + 1 &&
+        snapshot.calls == editorCalls + 2 && wire.openings == opens + 1;
+    const bool noLaterOffer = trace.capturedEdit == markedEdit && trace.capturedQuery == markedQuery;
+    const bool markStillOwned = [field.body isEqualToString:@"あ"] &&
+        NSEqualRanges(field.markedRange, NSMakeRange(0, 1)) && NSEqualRanges(field.selectedRange, NSMakeRange(1, 0));
+    Log(@{@"phase":@"deactivation_inside_protection", @"actual_same_session_return_then_deactivate":@(entered),
+          @"extra_getters":@(extraGetters), @"extra_revision_getters":@(extraRevisions),
+          @"extra_content_or_length_reads":@(extraReads), @"swift_block_calls":@(trace.authorizationCalls),
+          @"not_offered":@(trace.armedOfferResult == TQTrialWriteNotOffered),
+          @"no_later_offer":@(noLaterOffer), @"no_extra_wire":@(noExtraWire),
+          @"no_setter":@(noWrite), @"same_mark_and_caret":@(markStillOwned), @"handled":@(handled)});
+    if (!entered) return end(2);
+    return end(handled && !extraGetters && !extraRevisions && !extraReads && !trace.authorizationCalls &&
+        !trace.invalidated && trace.armedOfferResult == TQTrialWriteNotOffered && noLaterOffer &&
+        noExtraWire && noWrite && markStillOwned && !wire.invalid_exposed && !wire.legacy_factory && !wire.starts ? 0 : 1);
+  };
+  int result;
+  @autoreleasepool { result = exercise(); }
+  if (!PassiveProbeIsNonactive()) return 4;
+  if (closeFrom) {
+    const bool deleted = session && wire.calls.size() == *closeFrom + 1 && wire.calls.back().evaluated &&
+        wire.calls.back().input.type() == Input::DELETE_SESSION && wire.calls.back().input.id() == session;
+    Log(@{@"phase":@"getter_retirement_cleanup", @"same_session_delete_evaluated":@(deleted),
+          @"wire_calls_after_edit_window":@(wire.calls.size() - *closeFrom)});
+    if (!result && !deleted) return 2;
+  }
+  return result;
+}
+
 // One local bridge regression, with the same Prepared Session and in-memory
 // host as the other manual SDK probes. Zero-edit receipts contain no text.
 int CheckLocalActivePort() {
@@ -1429,7 +1565,11 @@ int CheckLocalActivePort() {
           @"wire_calls_after_edit_window":@(wire.calls.size() - *closeFrom)});
     if (!result.code && !deleted) return outcome(2, @"healthy_delete_unverified");
   }
-  return outcome(result.code, result.reason);
+  if (result.code) return outcome(result.code, result.reason);
+  const int getter = ProbeDeactivationInsideProtection(wire);
+  return outcome(getter, getter == 0 ? result.reason :
+      getter == 1 ? @"effect_after_deactivation_in_protection" :
+      getter == 4 ? @"nonactivation_lost" : @"protection_deactivation_or_cleanup_unverified");
 }
 
 // One off-screen SDK ingress contract using its own empty, isolated profile.

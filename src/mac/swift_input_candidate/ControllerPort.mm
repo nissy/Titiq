@@ -201,70 +201,89 @@ TQTrialLifecycle* SharedLifecycle() {
 
 - (TQTrialObserved*)trialObserveHost:(id)host query:(TQTrialQuery*)query
                          authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead {
-  if (!HasActiveEndpointForHost(_endpoint.get(), _currentClient, host)) {
-    return UnavailableHostObservation();
-  }
+  // Host callbacks can re-enter activation or deactivation. This local
+  // prerequisite does not replace the Swift ticket check for content reads.
+  const auto live = [&] { return HasActiveEndpointForHost(_endpoint.get(), _currentClient, host); };
+  if (!live()) return UnavailableHostObservation();
   if (query.selection != TQTrialSelectionReadNone) {
     return [self observeFixtureSelection:host query:query authorizeRead:authorizeRead];
   }
   id<IMKTextInput> client = host;
   id<TQSwiftHostEvidence> evidence = [host conformsToProtocol:@protocol(TQSwiftHostEvidence)] ? host : nil;
+  if (!live()) return UnavailableHostObservation();
   BOOL secure = !evidence;
   const auto protectedNow = [&] {
     if (!secure) secure = evidence.titiqProtected;
     return secure;
   };
-  const auto initialRevision = protectedNow() ? nil : evidence.titiqRevision;
+  protectedNow();
+  if (!live()) return UnavailableHostObservation();
+  const auto initialRevision = secure ? nil : evidence.titiqRevision;
+  if (!live()) return UnavailableHostObservation();
   NSValue* mark = nil;
   NSValue* caret = nil;
   NSNumber* length = nil;
   NSString* body = nil;
   const auto read = [&] {
-    return authorizeRead([[TQTrialObserved alloc] initWithHost:_currentClient secure:protectedNow()
-        marked:mark text:nil caret:nil length:nil revision:nil]);
+    if (!live()) return false;
+    const BOOL redacted = protectedNow();
+    return live() && authorizeRead([[TQTrialObserved alloc] initWithHost:host secure:redacted
+        marked:mark text:nil caret:nil length:nil revision:nil]) && live();
   };
   @try {
-    if (_currentClient == host) {
-      const NSRange before = [client markedRange];
-      mark = [NSValue valueWithRange:before];
-      const NSRange inspect = query.probe ? query.probe.rangeValue : before;
-      if (inspect.location != NSNotFound && inspect.length > 0 && read()) {
-        NSAttributedString* value = [client attributedSubstringFromRange:inspect];
-        if (value.length == inspect.length) body = value.string;
+    const NSRange before = [client markedRange];
+    if (!live()) return UnavailableHostObservation();
+    mark = [NSValue valueWithRange:before];
+    const NSRange inspect = query.probe ? query.probe.rangeValue : before;
+    if (inspect.location != NSNotFound && inspect.length > 0 && read()) {
+      NSAttributedString* value = [client attributedSubstringFromRange:inspect];
+      if (!live()) return UnavailableHostObservation();
+      if (value.length == inspect.length) {
+        if (!live()) return UnavailableHostObservation();
+        body = value.string;
       }
-      if (query.needsLength && read()) {
-        const NSInteger n = [client length];
-        if (n >= 0 && n != NSNotFound) length = @(n);
-      }
-      if (read() && !NSEqualRanges(before, [client markedRange])) mark = nil;
-      if ((before.length == 0 || query.needsCaret) && read()) caret = [NSValue valueWithRange:[client selectedRange]];
+    }
+    if (!live()) return UnavailableHostObservation();
+    if (query.needsLength && read()) {
+      const NSInteger n = [client length];
+      if (n >= 0 && n != NSNotFound) length = @(n);
+    }
+    if (!live()) return UnavailableHostObservation();
+    if (read()) {
+      const NSRange after = [client markedRange];
+      if (!NSEqualRanges(before, after)) mark = nil;
+    }
+    if (!live()) return UnavailableHostObservation();
+    if ((before.length == 0 || query.needsCaret) && read()) {
+      caret = [NSValue valueWithRange:[client selectedRange]];
     }
   } @catch (NSException* exception) {
     mark = nil; caret = nil; body = nil; length = nil;
   }
+  if (!live()) return UnavailableHostObservation();
   NSNumber* revision = nil;
-  if (!secure && _currentClient == host) {
+  if (!secure) {
     NSNumber* finalRevision = evidence.titiqRevision;
+    if (!live()) return UnavailableHostObservation();
     if ([initialRevision isEqualToNumber:finalRevision]) revision = initialRevision;
   }
   // Revision can call back into the host. Protection is the last host
   // getter for this observation, and once seen it cannot be cleared here.
-  if (_currentClient == host) protectedNow();
-  const BOOL sameHost = _currentClient == host;
-  const BOOL redact = secure || !sameHost;
-  return [[TQTrialObserved alloc] initWithHost:sameHost ? host : nil secure:redact
-      marked:sameHost ? mark : nil text:redact ? nil : body caret:redact ? nil : caret
-      length:redact ? nil : length revision:redact ? nil : revision];
+  if (!live()) return UnavailableHostObservation();
+  protectedNow();
+  if (!live()) return UnavailableHostObservation();
+  return [[TQTrialObserved alloc] initWithHost:host secure:secure
+      marked:mark text:secure ? nil : body caret:secure ? nil : caret
+      length:secure ? nil : length revision:secure ? nil : revision];
 }
 
 - (TQTrialWrite)trialOffer:(TQTrialEdit*)edit host:(id)host query:(TQTrialQuery*)query
              authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead
                  authorize:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorize {
-  if (!HasActiveEndpointForHost(_endpoint.get(), _currentClient, host) ||
-      !authorize([self trialObserveHost:host query:query authorizeRead:authorizeRead]) ||
-      !HasActiveEndpointForHost(_endpoint.get(), _currentClient, host)) {
-    return TQTrialWriteNotOffered;
-  }
+  const auto live = [&] { return HasActiveEndpointForHost(_endpoint.get(), _currentClient, host); };
+  if (!live()) return TQTrialWriteNotOffered;
+  TQTrialObserved* fact = [self trialObserveHost:host query:query authorizeRead:authorizeRead];
+  if (!live() || fact.host != host || !authorize(fact) || !live()) return TQTrialWriteNotOffered;
   @try {
     id<IMKTextInput> client = host;
     if (edit.isCommit) {
