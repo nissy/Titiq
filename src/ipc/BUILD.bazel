@@ -43,6 +43,12 @@ load(
 package(default_visibility = ["//visibility:private"])
 
 mozc_cc_library(
+    name = "protocol_version",
+    hdrs = ["protocol_version.h"],
+    visibility = ["//mac:__pkg__"],
+)
+
+mozc_cc_library(
     name = "ipc",
     srcs = [
         "ipc.cc",
@@ -59,6 +65,7 @@ mozc_cc_library(
     ],
     deps = [
         ":ipc_path_manager",
+        ":protocol_version",
         "//base:const",
         "//base:file_util",
         "//base:system_util",

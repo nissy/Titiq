@@ -1,11 +1,10 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
-#include "mac/swift_input_candidate/MacPeerAdmission.h"
+#include "mac/swift_input_candidate/MacPeerReleaseSpec.h"
 
 #include <Security/Security.h>
 #include <bsm/libbsm.h>
 #include <fcntl.h>
-#include <limits.h>
 #include <mach/mach.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -13,25 +12,21 @@
 #include <unistd.h>
 #include <xpc/xpc.h>
 
-#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <type_traits>
 #include <utility>
 
 #include "ipc/fixed_peer_frame.h"
 #include "ipc/fixed_peer_socket_io.h"
-#include "ipc/ipc.h"
 
 namespace mozc::client {
 namespace {
@@ -147,184 +142,7 @@ bool MatchesRole(audit_token_t token, SecRequirementRef requirement) {
       SecCodeCheckValidity(owned_guest.get(), kSecCSNoNetworkAccess, requirement) == errSecSuccess;
 }
 
-ScopedCF<SecRequirementRef> ParseRequirement(CFStringRef text) {
-  SecRequirementRef value = nullptr;
-  if (!text) return {};
-  const auto result = SecRequirementCreateWithString(text, kSecCSDefaultFlags, &value);
-  ScopedCF<SecRequirementRef> requirement(value);
-  if (result != errSecSuccess) return {};
-  return requirement;
-}
-
-ScopedCF<SecRequirementRef> ParseRequirement(std::string_view text) {
-  ScopedCF<CFStringRef> string(CFStringCreateWithBytes(
-      nullptr, reinterpret_cast<const UInt8*>(text.data()), text.size(), kCFStringEncodingUTF8,
-      false));
-  return ParseRequirement(string.get());
-}
-
-constexpr std::string_view kHelperRelative = "XPCServices/TitiqSwiftCandidateIPCConverter.xpc";
-constexpr SecCSFlags kReleaseValidation = kSecCSNoNetworkAccess | kSecCSConsiderExpiration |
-    kSecCSStrictValidate | kSecCSCheckNestedCode | kSecCSCheckAllArchitectures |
-    kSecCSRestrictSymlinks;
-
-std::string ReleaseRequirement(std::string_view id, std::string_view approved_team) {
-  // Developer ID Application only. The Developer ID CA and application leaf
-  // markers identify the class, not our Team; the independent pin does that.
-  return "anchor apple generic and identifier \"" + std::string(id) +
-      "\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
-      " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
-      " and certificate leaf[subject.OU] = \"" + std::string(approved_team) + "\"";
-}
-
-bool ValidClosedPolicy(std::string_view id, std::string_view team) {
-  return team.size() == 10 &&
-      std::all_of(team.begin(), team.end(), [](char c) {
-        return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
-      }) && id.size() <= 200 && id.ends_with(".SwiftCandidateIPC") &&
-      std::all_of(id.begin(), id.end(), [](char c) {
-        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-            (c >= '0' && c <= '9') || c == '.' || c == '-';
-      });
-}
-
-bool IsPhysicalDirectory(const std::string& path) {
-  std::array<char, PATH_MAX> resolved{};
-  struct stat node{};
-  return !path.empty() && path.front() == '/' && realpath(path.c_str(), resolved.data()) &&
-      path == resolved.data() && lstat(path.c_str(), &node) == 0 && S_ISDIR(node.st_mode);
-}
-
-// Read the explicit nested-code entry, not mere existence under XPCServices.
-// The caller validates the outer's signed resource envelope with Security.
-ScopedCF<CFPropertyListRef> ReadCodeResources(const std::string& contents) {
-  const std::string signature = contents + "/_CodeSignature";
-  if (!IsPhysicalDirectory(signature)) return {};
-  const int fd = open((signature + "/CodeResources").c_str(),
-                      O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
-  if (fd < 0) return {};
-  auto read = [fd]() -> ScopedCF<CFDataRef> {
-    struct stat status{};
-    if (fstat(fd, &status) != 0 || !S_ISREG(status.st_mode) ||
-        status.st_size <= 0 || status.st_size > 1024 * 1024) return {};
-    std::string bytes(static_cast<size_t>(status.st_size), '\0');
-    size_t done = 0;
-    while (done < bytes.size()) {
-      const auto n = ::read(fd, bytes.data() + done, bytes.size() - done);
-      if (n <= 0) return {};
-      done += static_cast<size_t>(n);
-    }
-    char extra = 0;
-    if (::read(fd, &extra, 1) != 0) return {};
-    return ScopedCF<CFDataRef>(CFDataCreate(
-        nullptr, reinterpret_cast<const UInt8*>(bytes.data()), bytes.size()));
-  };
-  const auto bytes = read();
-  if (close(fd) != 0 || !bytes) return {};
-  return ScopedCF<CFPropertyListRef>(
-      CFPropertyListCreateWithData(nullptr, bytes.get(), kCFPropertyListImmutable, nullptr, nullptr));
-}
-
-CFTypeRef Field(CFTypeRef value, CFStringRef key) {
-  if (!value || CFGetTypeID(value) != CFDictionaryGetTypeID()) return nullptr;
-  return CFDictionaryGetValue(static_cast<CFDictionaryRef>(value), key);
-}
-
-bool HasExpectedHelperSeal(const std::string& contents, SecStaticCodeRef helper) {
-  const auto envelope = ReadCodeResources(contents);
-  ScopedCF<CFStringRef> key(CFStringCreateWithBytes(
-      nullptr, reinterpret_cast<const UInt8*>(kHelperRelative.data()), kHelperRelative.size(),
-      kCFStringEncodingUTF8, false));
-  if (!envelope || !key) return false;
-  const auto entry = Field(Field(envelope.get(), CFSTR("files2")), key.get());
-  if (Field(entry, CFSTR("optional")) || Field(entry, CFSTR("symlink"))) return false;
-  const auto requirement = Field(entry, CFSTR("requirement"));
-  const auto cdhash = Field(entry, CFSTR("cdhash"));
-  if (!requirement || CFGetTypeID(requirement) != CFStringGetTypeID() ||
-      !cdhash || CFGetTypeID(cdhash) != CFDataGetTypeID() ||
-      CFDataGetLength(static_cast<CFDataRef>(cdhash)) != 20) return false;
-  const auto text = static_cast<CFStringRef>(requirement);
-  if (CFStringGetLength(text) == 0 || CFStringGetLength(text) > 4096) return false;
-  const auto seal = ParseRequirement(text);
-  if (!seal || SecStaticCodeCheckValidity(helper, kReleaseValidation, seal.get()) != errSecSuccess) {
-    return false;
-  }
-  CFDictionaryRef info = nullptr;
-  const auto result = SecCodeCopySigningInformation(helper, kSecCSDefaultFlags, &info);
-  const ScopedCF<CFDictionaryRef> signing(info);
-  const auto hashes = Field(signing.get(), kSecCodeInfoCdHashes);
-  if (result != errSecSuccess || !hashes || CFGetTypeID(hashes) != CFArrayGetTypeID()) return false;
-  const auto array = static_cast<CFArrayRef>(hashes);
-  for (CFIndex i = 0; i < CFArrayGetCount(array); ++i) {
-    const auto actual = CFArrayGetValueAtIndex(array, i);
-    if (actual && CFGetTypeID(actual) == CFDataGetTypeID() && CFEqual(actual, cdhash)) return true;
-  }
-  return false;
-}
-
 }  // namespace
-
-struct MacPeerAdmission::ReleaseSpec {
-  const std::string peer_requirement;
-  const uint32_t protocol = IPC_PROTOCOL_VERSION;
-
-  static std::optional<ReleaseSpec> FromCurrentBundle(std::string_view outer_id,
-                                                      std::string_view pinned_team) {
-    if (!ValidClosedPolicy(outer_id, pinned_team)) return {};
-    const auto app_requirement = ParseRequirement(ReleaseRequirement(outer_id, pinned_team));
-    std::string text = ReleaseRequirement(std::string(outer_id) + ".Converter", pinned_team);
-    const auto helper_requirement = ParseRequirement(text);
-    if (!app_requirement || !helper_requirement) return {};
-
-    SecCodeRef running = nullptr;
-    const auto copied_self = SecCodeCopySelf(kSecCSDefaultFlags, &running);
-    const ScopedCF<SecCodeRef> self(running);
-    if (copied_self != errSecSuccess || !self) return {};
-    if (SecCodeCheckValidity(self.get(), kSecCSNoNetworkAccess | kSecCSConsiderExpiration,
-                             app_requirement.get()) != errSecSuccess) return {};
-
-    SecStaticCodeRef app = nullptr;
-    const auto copied_static = SecCodeCopyStaticCode(self.get(), kSecCSUseAllArchitectures, &app);
-    const ScopedCF<SecStaticCodeRef> outer(app);
-    if (copied_static != errSecSuccess || !outer) return {};
-    CFURLRef url = nullptr;
-    const auto copied_path = SecCodeCopyPath(outer.get(), kSecCSDefaultFlags, &url);
-    const ScopedCF<CFURLRef> app_url(url);
-    if (copied_path != errSecSuccess || !app_url) return {};
-    std::array<UInt8, PATH_MAX> path{};
-    if (!CFURLGetFileSystemRepresentation(app_url.get(), true, path.data(), path.size())) return {};
-    const std::string app_path(reinterpret_cast<const char*>(path.data()));
-    if (!app_path.ends_with("/TitiqSwiftCandidateIPC.app") || !IsPhysicalDirectory(app_path)) return {};
-    if (SecStaticCodeCheckValidity(outer.get(), kReleaseValidation,
-                                   app_requirement.get()) != errSecSuccess) return {};
-
-    const std::string contents = app_path + "/Contents";
-    const std::string helper_path = contents + "/" + std::string(kHelperRelative);
-    if (!IsPhysicalDirectory(helper_path)) return {};
-    const ScopedCF<CFURLRef> helper_url(CFURLCreateFromFileSystemRepresentation(
-        nullptr, reinterpret_cast<const UInt8*>(helper_path.data()), helper_path.size(), true));
-    if (!helper_url) return {};
-    SecStaticCodeRef nested = nullptr;
-    const auto copied_nested = SecStaticCodeCreateWithPath(helper_url.get(), kSecCSDefaultFlags,
-                                                           &nested);
-    const ScopedCF<SecStaticCodeRef> helper(nested);
-    if (copied_nested != errSecSuccess || !helper) return {};
-    const auto helper_valid = SecStaticCodeCheckValidity(helper.get(), kReleaseValidation,
-                                                        helper_requirement.get());
-    if (helper_valid != errSecSuccess || !HasExpectedHelperSeal(contents, helper.get())) return {};
-    // Static file evidence is valid only for an unmodified bundle. The
-    // read-only entry discards it; it is not evidence about a running peer.
-    return ReleaseSpec(std::move(text));
-  }
-
- private:
-  explicit ReleaseSpec(std::string requirement) : peer_requirement(std::move(requirement)) {}
-};
-
-__attribute__((visibility("hidden")))
-bool InspectClosedCandidateRelease(std::string_view outer_id, std::string_view pinned_team) {
-  return MacPeerAdmission::ReleaseSpec::FromCurrentBundle(outer_id, pinned_team).has_value();
-}
 
 class MacPeerAdmission::QuarantinedSocket {
  public:
@@ -464,7 +282,7 @@ std::shared_ptr<MacPeerAdmission::Control> MacPeerAdmission::Control::Arm(
   const auto local = SelfIdentity();
   if (!local) { stage = AdmissionStage::kUserSession; return {}; }
   const auto& text = spec->peer_requirement;
-  auto requirement = ParseRequirement(text);
+  ScopedCF<SecRequirementRef> requirement(ReleaseSpec::ParseRequirement(text));
   if (!requirement) return {};
   if (__builtin_available(macOS 12.0, *)) {
     if (xpc_connection_set_peer_code_signing_requirement(connection, text.c_str()) != 0) return {};

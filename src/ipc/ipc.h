@@ -39,6 +39,7 @@
 #include "absl/synchronization/notification.h"
 #include "absl/time/time.h"
 #include "base/thread.h"
+#include "ipc/protocol_version.h"
 
 #ifdef __APPLE__
 #include <mach/mach.h>  // for mach_port_t
@@ -52,9 +53,6 @@ namespace mozc {
 class IPCPathManager;
 
 inline constexpr size_t IPC_INITIAL_READ_BUFFER_SIZE = 16 * 16384;
-
-// increment this value if protocol has changed.
-inline constexpr int IPC_PROTOCOL_VERSION = 3;
 
 enum IPCErrorType {
   IPC_NO_ERROR,

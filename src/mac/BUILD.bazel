@@ -928,7 +928,20 @@ mozc_objc_library(
     hdrs = ["swift_input_candidate/MacPeerAdmission.h"],
     tags = ["manual"],
     visibility = ["//visibility:private"],
-    deps = ["//client"],
+    deps = ["//client:admitted_peer_types"],
+)
+
+mozc_objc_library(
+    name = "swift_input_candidate_release_inspection",
+    srcs = ["swift_input_candidate/MacPeerReleaseInspection.mm"],
+    hdrs = ["swift_input_candidate/MacPeerReleaseSpec.h"],
+    sdk_frameworks = ["Security"],
+    tags = ["manual"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":swift_input_candidate_peer_types",
+        "//ipc:protocol_version",
+    ],
 )
 
 mozc_objc_library(
@@ -939,8 +952,7 @@ mozc_objc_library(
     tags = ["manual"],
     visibility = ["//visibility:private"],
     deps = [
-        ":swift_input_candidate_peer_types",
-        "//ipc",
+        ":swift_input_candidate_release_inspection",
         "//ipc:fixed_peer_frame",
         "//ipc:fixed_peer_socket_io",
     ],
@@ -958,6 +970,7 @@ mozc_objc_library(
         ":swift_input_candidate_controller",
         ":swift_input_candidate_peer_types",
         "//client",
+        "//client:admitted_peer_types",
         "//protocol:commands_cc_proto",
     ],
 )
@@ -1000,7 +1013,7 @@ mozc_objc_library(
     visibility = ["//visibility:private"],
     deps = [
         ":swift_input_candidate_controller",
-        ":swift_input_candidate_os_admission",
+        ":swift_input_candidate_release_inspection",
     ],
 )
 

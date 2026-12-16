@@ -74,16 +74,23 @@ mozc_cc_library(
 )
 
 mozc_cc_library(
+    name = "admitted_peer_types",
+    hdrs = ["admitted_peer.h"],
+    visibility = ["//mac:__pkg__"],
+    deps = [
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/time",
+    ],
+)
+
+mozc_cc_library(
     name = "client",
     srcs = [
         "admitted_peer.cc",
         "client.cc",
         "server_launcher.cc",
     ],
-    hdrs = [
-        "admitted_peer.h",
-        "client.h",
-    ],
+    hdrs = ["client.h"],
     local_defines = mozc_select(
         oss = ["MOZC_USE_SVS_JAPANESE"],
     ),
@@ -94,6 +101,7 @@ mozc_cc_library(
         "//visibility:public",
     ],
     deps = [
+        ":admitted_peer_types",
         ":character_renderability",
         ":client_interface",
         "//base:clock",
