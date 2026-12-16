@@ -1,89 +1,75 @@
-# Swift input controller link candidate
+# Swift input controller replacement candidate
 
-This manual artifact is not an input source to install or run. Its executable
-returns unavailable, without an IMK server, renderer service, input-source
-registration or converter. The bundle identity, modes and resources are a
-packaging check, not advertised feature parity. The current Titiq bundle,
-installer, launch configuration and main entry are not modified.
+**Scope:** manual candidates only. The shipped Titiq app, installer, launch
+configuration, and ordinary IMK controller are unchanged. The default
+`swift_input_candidate_bundle` main returns unavailable; its SDK controller's
+normal initializer receives neither an edit endpoint nor a display.
 
-The added SDK controller uses the proper initializer for a real SDK server and
-routes supported events through the single shared Swift lifecycle only if
-supplied with an admitted port. This composition root does not yet supply one.
-The bridge forwards input-mode identifiers and candidate row/ticket facts with
-the current client. It doesn't guess policy or use the previous IMK controller.
-Only the two modeled modes can enter the Swift transition; even those need a
-confirmed session/host before Swift changes its mode. Other input-source modes,
-persistent settings, candidate placement and callbacks from a real window,
-input protection and the ordinary application path remain unverified.
+## Replacement decision
 
-Before wiring a runtime port, provide an independently admitted peer endpoint
-bound to a server process/generation and session. The existing launchd lookup
-and PID checks do not prove a non-autostart connection or stable server
-generation. Missing capability must not cause lookup, start, fallback or
-replay. SDK class linkage and plist resource checks cannot prove launch, real
-IME behavior, peer identity, response timing, signing or notarization.
+Reuse the [IMK server lifecycle pattern](../main.mm), not the shipped entry
+point with its registration, renderer, or converter startup. Do not reuse
+the old controller, Mach service lookup/start, or Client history replay.
+[Swift's lifecycle](../lifecycle_trial/Lifecycle.swift) owns the decision to
+edit, including the current field and operation ticket. The
+[SDK bridge](Controller.mm) observes the host and performs the authorized
+setter; Mozc owns conversion, not permission to write into an application.
+Display is not selection or commit. The [input rules](../../../docs/titiq_input.md)
+and [quality criteria](../../../docs/titiq_quality.md) still apply.
 
-The candidate-only ProductPort assembles an already system-admitted peer into
-the shared Client prepared-edit path. It never obtains proof from a string,
-PID, local fixture or service lookup. There is no system-proof issuer, and the
-unregistered bundle/main does not link or run this port yet. The manual SDK
-probe links it only to check that missing and local-harness admission are both
-rejected before opening a Session, even after a fresh private local handshake.
-It supplies no evidence that an installed or signed helper can be admitted.
+[ProductPort](ProductPort.mm) accepts only an already system-admitted peer
+for the existing Prepared path. The public entry rejects missing and local
+fixture proof. The default candidate has no working issuer or handoff into
+that path. Keep not-sent, valid reply, and unknown outcome distinct: never
+retry, restore past editing state, or issue a follow-up cleanup request for
+an unknown delivery. A lost connection must not silently fall back to the
+shipped transport.
 
-The separate manual swift_live_editor target links the same Controller and
-supplies a local SessionHandler endpoint, an offscreen NSTextView, and a
-detached candidate view in a never-ordered window. It invokes handleEvent
-with physical-key NSEvents; it does not send events to the OS or open the
-candidate bundle. LiveEditorChecks.inc is reproduced by extract.py from
-the unchanged legacy fixture and matcher source. The first milestone is
-the existing space_with_live_conversion_off case, not acceptance of the
-full old suite. A previous or raw Session candidate is not evidence of a
-new published list. No production connection or registration is added.
+## Three levels of evidence
 
-## Closed helper packaging candidate
+| Level | What it can establish | What it cannot establish |
+| --- | --- | --- |
+| Owned application fixture | [LiveEditor](LiveEditor.mm) calls the shared Swift/SDK controller directly using synthetic key events, a real local Mozc session and an owned offscreen text view. The separate local AF probe can exercise request/reply semantics and edit effects with a fixture-only peer. | Native IMK routing, ownership of an external Cocoa client, or release peer trust. A previous Session output is not proof of content, selection, or drawing observed in the editor. |
+| Native IMK metadata only | With the manual build opt-in and explicit guarded entry, [CocoaBindingMain.mm](CocoaBindingMain.mm) uses public IMK callbacks and records only flags about observed construction, activation, deactivation and close. It is a direct SDK subclass, without Swift or an edit endpoint; its handlers do not read or write the document. | Callback delivery is not established by syntax or linkage. Even a matching callback object or local responder does not identify the actual external input field or authorize edits. |
+| Supported native client and production path | A separately approved disposable macOS session must prove the candidate/server's connection to one known compatible field, its lifecycle, and the effects of a genuine input operation. Production also requires the intended signed peer and existing [quality gates](../../../docs/titiq_quality.md). | One verified field or action does not establish support for other clients, features, installation/upgrade, or normal release readiness. |
 
-The separate manual `swift_input_candidate_closed_xpc_bundle` target nests one
-application-scoped XPC bundle using rules_apple's `xpc_services` support. Both
-use IDs under the separate `.SwiftCandidateIPC` namespace; the existing app,
-existing manual candidate and legacy Converter/LaunchAgent are not involved.
-The container has no input-source metadata and shares the original candidate's
-unavailable entry point. The new helper returns unavailable too, without
-an XPC listener, peer requirements, profile access, or a conversion engine.
+Host and peer admission are independent. For a first native edit, require
+positive evidence of the same supported field, current mark/selection and
+UTF-16 range, relevant revision and protection before offering the edit, and
+verify the resulting mark/body/caret separately. A setter returning is not
+proof of reflection. If these facts cannot be established, do not read
+unknown body text, supply context or infer a writable range. Preserve the
+existing protected-input contract: a demonstrably continuous owned mark may
+only continue under existing restrictions, without new surrounding text or
+learning; an uncertain or stale mark is not permission to continue.
+See [editing across fields](../../../docs/titiq_input.md#editing-across-input-fields-on-mac)
+and [text and privacy](../../../docs/titiq_quality.md#本文とプライバシーを守る).
 
-`closed_xpc/inspect_bundle.py` reads a built ZIP and inspects the two Mach-O
-files without executing them. It checks packaging/IDs and link boundaries, not
-signing, launch, XPC admission, deployment or typing parity. A Mach-O linker
-code-directory load command is reported separately, never as trust evidence.
-Do not install or run this candidate. A real transport requires an approved
-release role policy and an authenticated control HELLO. The private,
-unwired admission adapter now holds an acknowledgement on the same
-verified descriptor in a non-editing receipt. It has no system-proof
-issuer, descriptor-export method, or transition into Prepared. The
-shared TQPF framing does not itself confer trust.
+## Separate signed-helper experiment
 
-The same private control owner can consume that receipt to take one
-non-editing peek on its descriptor. Extra data, EOF, observation errors,
-authority loss or expiry yield no snapshot. Would-block proves only that no
-data was readable at that instant. It cannot rule out a later old or early
-reply, including one with the expected next sequence. Before future
-promotion, independently bind replies to the current request, not merely a
-predictable sequence or a pre-send peek. No new data framing or output
-acceptance is added here.
+The manual `swift_input_candidate_closed_xpc_bundle` packages an app and
+nested converter under the separate `.SwiftCandidateIPC` identity, without
+an input source. Its default roles do not start XPC or Mozc. The opt-in
+[source](closed_xpc/ControlHello.mm) checks fixed role requirements from the
+bundle, an independent Team pin for Developer ID Application, and both real
+peers. Named XPC is for bootstrap only. Use one anonymous connection per
+flight and a single-use grant per step. Bind each step to the same generation
+and Mozc session, a fresh request ticket, and the original deadline. A
+missing pin, mismatched role, invalid reply or expiry does not open another
+path. The fixed Mozc trial uses the shared request evaluator and returns
+actual outputs to the same Swift bridge, but its host is synthetic and
+it cannot issue product admission or open a real IMK field.
+[ZIP inspection](closed_xpc/inspect_bundle.py) is not signing, trust or
+runtime evidence. The local AF probe is not a fallback for this design.
 
-## Dedicated helper: one-request evaluation
+## When to move on
 
-The fixed-endpoint manual probe now uses the candidate's shared
-PreparedSessionEval boundary for real SessionHandler evaluation. It checks
-the prepared request kind and bound Session ID before evaluating once,
-then exposes only a reply with the matching ID (or the newly created ID).
-The fixture still owns profile/setup, exact a/Return order, the stream,
-failure injection and evidence. The existing Prepared client still owns
-response validation. There is no new transport, retry, sign/launch path,
-or evaluation dependency in either closed packaging executable.
-
-The manual fixed-endpoint probe and ProductPort use the same already-prepared
-SendPreparedInput projection: a missing or wrong Session yields no send and
-clears output, and the three delivery receipts remain distinct. The probe
-continues to count and independently observe its own wire and AppKit events.
-Its manual admission still cannot open ProductPort's public product path.
+Start with one supported, owned empty field and one ordinary `a` then Return
+case: one reflected mark, one reflected insertion, cleared mark, correct
+caret, and no cross-field write or duplicate. Before enabling that edit,
+prove native owner/lifetime and field observation on the same server; if
+callback binding or supported field evidence is missing, stay closed.
+Verify signed Mozc admission separately before a product handoff; a local
+fixture or metadata-only observer cannot substitute. Missing or unrun checks
+stay open in [#139](https://github.com/nissy/Titiq/issues/139). This decision
+does not authorize launch, input-source registration, signing, or deployment.
