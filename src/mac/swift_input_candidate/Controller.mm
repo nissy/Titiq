@@ -89,8 +89,17 @@ TQTrialLifecycle* SharedLifecycle() {
 }
 
 - (NSUInteger)recognizedEvents:(id)sender {
-  return NSEventMaskKeyDown | (_endpoint && _endpoint->SelectionFixture() ? NSEventMaskLeftMouseDown : 0);
+  if (!_endpoint) return 0;
+  return NSEventMaskKeyDown | (_endpoint->SelectionFixture() ? NSEventMaskLeftMouseDown : 0);
 }
+
+// Only trialOffer, after Swift's authorization, may write the document.
+// Native composition callbacks and selector commands remain unsupported until
+// they are routed through Swift. Ordinary key handling follows handleEvent.
+- (void)updateComposition {}
+- (void)cancelComposition {}
+- (void)commitComposition:(id)sender {}
+- (void)doCommandBySelector:(SEL)action commandDictionary:(NSDictionary*)parameters {}
 
 - (BOOL)handleEvent:(NSEvent*)event client:(id)sender {
   if (!_endpoint || !sender || !event) return NO;
