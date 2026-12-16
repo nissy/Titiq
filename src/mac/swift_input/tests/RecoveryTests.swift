@@ -305,12 +305,13 @@ extension RecoveryTests {
         rig.document.secure = true
         try rig.key(.character, scriptedReply("日本"))
         rig.clearLog()
-        let answer = try rig.key(.character, scriptedReply("い", commit: "日本"))
+        let answer = try rig.key(.character, scriptedReply("い", commit: "日本", replayKeyAfterCommit: true))
         #expect(answer == .consumed)
         #expect(!rig.log.contains(.delegate))
         #expect(rig.log.filter { $0 == .commit }.count == 1)
-        #expect(rig.document.text == "前日本後")
-        #expect(rig.document.mark == nil)
+        #expect(rig.document.text == "前日本い後")
+        #expect(rig.document.mark == 3..<4)
+        #expect(rig.log.filter { $0 == .mark }.count == 1)
     }
 
     @Test func nestedCharacterCanContinueTheAlreadyVisibleMark() throws {

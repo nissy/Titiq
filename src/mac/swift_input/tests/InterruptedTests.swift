@@ -724,6 +724,60 @@ extension InterruptedTests {
         #expect(b.text == "別欄" && b.mark == nil)
     }
 
+    enum AfterFinish: CaseIterable { case ended, unavailable, protectionChanged }
+
+    @Test(arguments: [false, true], AfterFinish.allCases)
+    func firstCharacterRequiresAnEndAfterAStaleMark(live: Bool, report: AfterFinish) throws {
+        for reconnect in [false, true] {
+            let rig = try CoreRig(live: live)
+            let doc = rig.document
+            rig.viaHost = true
+            try rig.press(.text("日本"))
+            if reconnect {
+                rig.replyIfKeySent = failed
+            } else {
+                try rig.activate(FakeDocument("別欄"))
+                try rig.activate(doc)
+            }
+            try #require(doc.mark == 1..<3)
+            let old = doc.underline
+            rig.clearLog()
+            rig.nextWriteApplies = report != .unavailable
+            rig.afterWrite = { _ in
+                doc.reportedMark = old
+                doc.onMarkRead = {
+                    doc.onMarkRead = {
+                        doc.onMarkRead = nil
+                        doc.reportedMark = report == .unavailable ? .unavailable : nil
+                        if report == .protectionChanged { doc.secure = true }
+                    }
+                }
+            }
+            let answer = try rig.press(.text("い"), character: "i")
+            doc.onMarkRead = nil
+            doc.reportedMark = nil
+            #expect(answer == .consumed)
+            #expect(!rig.log.contains(.delegate))
+            let actions = rig.log.filter { $0 == .commit || $0 == .key || $0 == .mark }
+            let start: [CoreRig.Action] = reconnect ? [.key, .commit] : [.commit]
+            if report == .ended {
+                #expect(actions == start + [.key, .mark])
+                try #require(doc.text == "前日本い後" && doc.mark == 3..<4 && doc.selection == 4..<4)
+                try rig.press(.text("う"), character: "u")
+                #expect(doc.text == "前日本いう後" && doc.mark == 3..<5 && doc.selection == 5..<5)
+                try rig.press(.enter)
+                #expect(doc.text == "前日本いう後" && doc.mark == nil)
+                #expect(rig.session.commits == 1)
+            } else {
+                #expect(actions == start)
+                #expect(rig.outcomes == [report == .unavailable ? .unconfirmed : .targetChanged])
+                #expect(doc.text == "前日本後")
+                #expect(doc.mark == (report == .unavailable ? 1..<3 : nil))
+                #expect(rig.session.commits == 0)
+            }
+        }
+    }
+
     @Test(arguments: [false, true])
     func protectedRemainderDoesNotRestoreAnUnconfirmedSpelling(live: Bool) throws {
         let rig = try CoreRig(live: live)

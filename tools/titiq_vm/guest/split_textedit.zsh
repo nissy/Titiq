@@ -37,6 +37,11 @@ stop_check() { step "STOP $phase $*"; exit 4; }
 [[ ! -e $APP && ! -e $profile && ! -e $OUT/.safety-stop && ! -e $OUT/result.txt ]] ||
   stop_check initial-state
 print -r -- "$scenario $recording" > "$OUT/scenario.txt"
+if [[ -d /Applications/Microsoft\ Word.app || -d $HOME/Applications/Microsoft\ Word.app ]]; then
+  print present > "$OUT/word.txt"
+else
+  print absent > "$OUT/word.txt"
+fi
 shasum -a 256 Titiq.pkg tis_tool > "$OUT/digests.txt"
 [[ $(awk 'NR==1 {print $1}' "$OUT/digests.txt") == "$pkg_digest" &&
    $(awk 'NR==2 {print $1}' "$OUT/digests.txt") == "$tool_digest" ]] || stop_check digest
@@ -211,6 +216,9 @@ sleep 2
 /usr/bin/open -a TextEdit
 editor ready
 sleep 3
+# TIS may already report Hiragana while the focused editor still types
+# Latin text. Explicitly select the menu item in the focused application.
+./tis_tool current > "$OUT/source-after-focus.txt"
 if [[ $scenario != segment ]]; then
   /usr/bin/osascript <<'AS'
 tell application "System Events"
@@ -231,12 +239,7 @@ tell application "System Events"
     if (count of targets) is not 1 then error "no unique source"
     set jp to item 1 of targets
     if not (enabled of jp) then error "source disabled"
-    set mark to value of attribute "AXMenuItemMarkChar" of jp
-    if mark is missing value or mark is "" then
-      click jp
-    else
-      key code 53
-    end if
+    click jp
     repeat 60 times
       if description of el contains "Titiq" and description of el contains "ひらがな" then return "confirmed hiragana"
       delay 0.1
@@ -245,6 +248,8 @@ tell application "System Events"
   end tell
 end tell
 AS
+  /usr/bin/open -a TextEdit
+  editor ready
 fi
 record_startup before-input
 send_key nihonn

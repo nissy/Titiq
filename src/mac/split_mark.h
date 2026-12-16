@@ -6,6 +6,37 @@
 
 #import <Foundation/Foundation.h>
 
+// Select the evidence available *before* calling insertText. A failed
+// observation during a write must never downgrade a located insertion.
+typedef NS_ENUM(NSInteger, TitiqSplitPath) {
+  TitiqSplitPathClause,
+  TitiqSplitPathFresh,
+  TitiqSplitPathCaret,
+  TitiqSplitPathImplicit,
+};
+
+static inline TitiqSplitPath TitiqSplitPathForWrite(BOOL replayKey, BOOL canSelect,
+                                                   BOOL canRead) {
+  if (!canSelect) return TitiqSplitPathImplicit;
+  if (!canRead) return TitiqSplitPathCaret;
+  return replayKey ? TitiqSplitPathFresh : TitiqSplitPathClause;
+}
+
+static inline BOOL TitiqSplitUsesImmediate(TitiqSplitPath path) {
+  return path == TitiqSplitPathImplicit || path == TitiqSplitPathCaret;
+}
+
+// Only for hosts that exclude one or both checks from the outset. The
+// owner, protection and successful return are checked by the caller.
+static inline BOOL TitiqSplitAllowsImmediate(TitiqSplitPath path, NSRange reportedMark,
+                                             NSRange expectedCaret, NSRange actualSelection) {
+  const BOOL hidden = reportedMark.location == NSNotFound && reportedMark.length == NSNotFound;
+  if (!hidden && (reportedMark.length != 0 || reportedMark.location > NSNotFound)) return NO;
+  if (path == TitiqSplitPathImplicit) return YES;
+  return path == TitiqSplitPathCaret && expectedCaret.location < NSNotFound &&
+         expectedCaret.length == 0 && NSEqualRanges(expectedCaret, actualSelection);
+}
+
 // A receipt for one located insertion. Never infer the original span from
 // the report at the end caret. That case requires an independently checked,
 // explicit replacement at the recorded start.

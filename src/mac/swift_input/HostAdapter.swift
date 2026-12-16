@@ -172,7 +172,11 @@ enum HostAdapter {
         if case .finish = plan.recovery {
             let report = mark(in: client)
             guard stable() else { return .targetChanged }
-            if case .value(let span) = report, span.length > 0 { return .unconfirmed }
+            if case .value(let span) = report, span.length > 0 {
+                let latest = mark(in: client)
+                guard stable() else { return .targetChanged }
+                guard EditProof.noMark(latest) else { return .unconfirmed }
+            }
         }
         if case .endProtected = plan.recovery {
             let done = EditProof.noMark(mark(in: client))
@@ -190,6 +194,9 @@ enum HostAdapter {
                                              knownLength: nil, previousCaret: nil, current: stable)
             guard stable() else { return .targetChanged }
             return accepted == .current ? .confirmed : .unconfirmed
+        }
+        if let path = plan.suffix?.destination.path {
+            if path == .implicit || (path == .caret && positioned) { return .confirmed }
         }
         if plan.splitPrefix || plan.undoID != nil {
             guard positioned else { return .unlocatedPrefix }
@@ -215,7 +222,7 @@ enum HostAdapter {
                   reported.length == original.length,
                   reported.location == original.location || reported.location == original.end else { return false }
         }
-        if plan.splitPrefix {
+        if plan.splitPrefix && plan.suffix?.destination.path != .caret {
             if plan.requiresDocumentLength && anchor.documentLength == nil { return false }
             if let length = anchor.documentLength {
                 return documentLength(client, current: current) == length && current()

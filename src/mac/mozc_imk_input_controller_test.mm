@@ -33,6 +33,7 @@
 #import <Foundation/Foundation.h>
 
 #import "mac/KeyCodeMap.h"
+#import "mac/split_mark.h"
 #import "mac/textedit_trace_fixture.h"
 
 #include <objc/objc-class.h>
@@ -3293,6 +3294,7 @@ class TextEditTraceReplay : public MozcImkInputControllerTest {
     auto combined = PreeditOutput(row.suffix, static_cast<int>(@(row.suffix).length));
     combined.mutable_result()->set_type(commands::Result::STRING);
     combined.mutable_result()->set_value(row.prefix);
+    combined.set_replay_key_after_commit(row.newInput);
     if (row.replacement.location != NSNotFound) {
       EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
           .WillOnce(DoAll(SetArgPointee<2>(combined), Return(true)));
@@ -7873,6 +7875,144 @@ class InputComparisonTest : public MozcImkInputControllerTest {
     return handled;
   }
 };
+
+TEST(SplitMarkTest, ImmediatePermissionDependsOnOriginalCapabilities) {
+  const NSRange none = NSMakeRange(NSNotFound, 0);
+  const NSRange hidden = NSMakeRange(NSNotFound, NSNotFound);
+  const NSRange caret = NSMakeRange(4, 0);
+  const NSRange old = NSMakeRange(1, 3);
+  for (bool fresh : {false, true}) {
+    SCOPED_TRACE(fresh);
+    EXPECT_EQ(TitiqSplitPathForWrite(fresh, NO, NO), TitiqSplitPathImplicit);
+    EXPECT_EQ(TitiqSplitPathForWrite(fresh, NO, YES), TitiqSplitPathImplicit);
+    EXPECT_EQ(TitiqSplitPathForWrite(fresh, YES, NO), TitiqSplitPathCaret);
+    EXPECT_EQ(TitiqSplitPathForWrite(fresh, YES, YES),
+              fresh ? TitiqSplitPathFresh : TitiqSplitPathClause);
+  }
+  for (NSRange ended : {none, hidden, caret}) {
+    EXPECT_TRUE(TitiqSplitAllowsImmediate(TitiqSplitPathImplicit, ended, none, none));
+    EXPECT_TRUE(TitiqSplitAllowsImmediate(TitiqSplitPathCaret, ended, caret, caret));
+    EXPECT_FALSE(TitiqSplitAllowsImmediate(TitiqSplitPathFresh, ended, caret, caret));
+    EXPECT_FALSE(TitiqSplitAllowsImmediate(TitiqSplitPathClause, ended, caret, caret));
+  }
+  for (TitiqSplitPath path : {TitiqSplitPathImplicit, TitiqSplitPathCaret}) {
+    EXPECT_FALSE(TitiqSplitAllowsImmediate(path, old, caret, caret));
+    EXPECT_FALSE(TitiqSplitAllowsImmediate(path, NSMakeRange(NSNotFound, 1), caret, caret));
+  }
+  for (NSRange invalid : {none, hidden, NSMakeRange(4, 1), NSMakeRange(5, 0)}) {
+    EXPECT_FALSE(TitiqSplitAllowsImmediate(TitiqSplitPathCaret, none, caret, invalid));
+  }
+  EXPECT_FALSE(TitiqSplitAllowsImmediate(TitiqSplitPathCaret, none, none, none));
+  EXPECT_FALSE(TitiqSplitAllowsImmediate(TitiqSplitPathCaret, none, old, old));
+}
+
+TEST_F(InputComparisonTest, SplitCommitRespectsOriginalFieldCapabilities) {
+  enum Field { kReadable, kOffice, kSecure, kEvernote };
+  enum Change { kStable, kHiddenMark, kProtectionChanged, kOldMark, kMoved, kSelected,
+                kLostSelection, kLostText, kMarkException, kNotifiedMove, kProtectionDuringMark };
+  for (bool live : {false, true}) {
+    for (bool fresh : {false, true}) {
+      for (Field field : {kReadable, kOffice, kSecure, kEvernote}) {
+        const bool implicit = field == kOffice || field == kSecure;
+        for (Change change : {kStable, kHiddenMark, kProtectionChanged, kOldMark,
+                              kMoved, kSelected, kLostSelection, kLostText, kMarkException,
+                              kNotifiedMove, kProtectionDuringMark}) {
+          if (implicit && (change == kMoved || change == kSelected || change == kLostSelection)) {
+            continue;  // No observable selection. See SplitCommitCannotDisableTheNextFreshKey.
+          }
+          if (field != kReadable && change == kLostText) continue;
+          SCOPED_TRACE(testing::Message() << live << "/" << fresh << "/" << field << "/" << change);
+          mock_client_ = [[MockClient alloc] init];
+          if (field == kOffice) mock_client_.bundleIdentifier = @"com.microsoft.Word";
+          if (field == kEvernote) mock_client_.bundleIdentifier = @"com.evernote.Evernote";
+          SetUpController();
+          controller_.mode = commands::HIRAGANA;
+          controller_.useLiveConversionForTest = live;
+          controller_.secureEventInputStateForTest = field == kSecure;
+          SetDocument(@"前後", NSMakeRange(1, 0));
+          const int selections = [mock_client_ getCounter:"selectedRange"];
+          const int reads = [mock_client_ getCounter:"attributedSubstringFromRange:"];
+          SendCharacter(fresh ? PreeditOutput("今日は", 3) : PreeditOutput("今日は雨", 4));
+          const NSRange old = NSMakeRange(1, fresh ? 3 : 4);
+          ASSERT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, old));
+          const NSRange caret = NSMakeRange(4, 0);
+          const NSRange after = change == kMoved || change == kNotifiedMove ? NSMakeRange(5, 0)
+                              : change == kSelected ? NSMakeRange(4, 1) : caret;
+          mock_client_.refuseInsert = change == kOldMark;
+          mock_client_.afterInsert = ^{
+            mock_client_.afterInsert = nil;
+            mock_client_.expectedRange = after;
+            mock_client_.hideMarkedRange = change == kHiddenMark;
+            mock_client_.hideSelection = change == kLostSelection;
+            mock_client_.readsNil = change == kLostText;
+            if (change == kProtectionChanged) {
+              controller_.secureEventInputStateForTest = field != kSecure;
+            } else if (change == kMarkException) {
+              mock_client_.onMarkedRange = ^{
+                [NSException raise:NSRangeException format:@"mark unavailable"];
+              };
+            } else if (change == kProtectionDuringMark) {
+              mock_client_.onMarkedRange = ^{
+                mock_client_.onMarkedRange = nil;
+                controller_.secureEventInputStateForTest = field != kSecure;
+              };
+            } else if (change == kNotifiedMove) {
+              EXPECT_FALSE([controller_ handleEvent:LeftClick() client:mock_client_]);
+            }
+          };
+          mock_client_.afterMark = ^{ mock_client_.hideMarkedRange = NO; };
+          auto split = PreeditOutput(fresh ? "い" : "雨", 1);
+          *split.mutable_result() = Commit("今日は").result();
+          split.set_live_conversion(live);
+          split.set_replay_key_after_commit(fresh);
+          EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+              .WillOnce(DoAll(SetArgPointee<2>(split), Return(true)));
+          if (fresh) {
+            EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+          } else {
+            NSEvent *ctrlN = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                               location:NSZeroPoint
+                                          modifierFlags:NSEventModifierFlagControl
+                                              timestamp:NSProcessInfo.processInfo.systemUptime
+                                           windowNumber:0
+                                                context:nil
+                                             characters:@"\x0e"
+                            charactersIgnoringModifiers:@"n"
+                                              isARepeat:NO
+                                                keyCode:kVK_ANSI_N];
+            EXPECT_TRUE([controller_ handleEvent:ctrlN client:mock_client_]);
+          }
+          Mock::VerifyAndClearExpectations(mock_mozc_client_);
+          EXPECT_EQ([mock_client_ getCounter:kInserts], 1);
+          if (change == kStable || change == kHiddenMark) {
+            NSString *final = fresh ? @"前今日はい後" : @"前今日は雨後";
+            ExpectDocument(final, NSMakeRange(4, 1), NSMakeRange(5, 0));
+            EXPECT_EQ([mock_client_ getCounter:kMarks], 2);
+            EXPECT_TRUE(NSEqualRanges(mock_client_.lastMarkedReplacementRange,
+                                      implicit ? NSMakeRange(NSNotFound, 0) : caret));
+            EXPECT_STREQ([controller_ originalString:nil].string.UTF8String, fresh ? "i" : "");
+            EXPECT_CALL(*mock_mozc_client_,
+                        SendKeyWithContext(HasSpecialKey(commands::KeyEvent::ENTER), _, NotNull()))
+                .WillOnce(DoAll(SetArgPointee<2>(Commit(fresh ? "い" : "雨")), Return(true)));
+            EXPECT_TRUE(SendKeyEvent(kVK_Return, controller_, mock_client_));
+            Mock::VerifyAndClearExpectations(mock_mozc_client_);
+            ExpectDocument(final, NSMakeRange(NSNotFound, 0), NSMakeRange(5, 0));
+            EXPECT_EQ([mock_client_ getCounter:kInserts], 2);
+          } else {
+            const bool refused = change == kOldMark;
+            ExpectDocument(refused && !fresh ? @"前今日は雨後" : @"前今日は後",
+                           refused ? old : NSMakeRange(NSNotFound, 0), after);
+            EXPECT_EQ([mock_client_ getCounter:kMarks], 1);
+          }
+          if (implicit) EXPECT_EQ([mock_client_ getCounter:"selectedRange"], selections);
+          if (field != kReadable) {
+            EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], reads);
+          }
+        }
+      }
+    }
+  }
+}
 
 TEST_F(InputComparisonTest, ProtectedReturnAfterFieldSwitchPreservesChangedMark) {
   for (bool live : {false, true}) {

@@ -869,3 +869,142 @@ extension ResilienceTests {
         try SplitSafetyTests().checkReset(live: live, cancel: false)
     }
 }
+
+@MainActor
+struct CombinedCommitTests {
+    enum Field: CaseIterable { case ordinary, office, secure, evernote }
+    enum Operation: CaseIterable {
+        case typing, clause
+
+        var suffix: String { self == .typing ? "い" : "いい天気" }
+        var converted: String { self == .typing ? "今日は" : "今日はいい天気" }
+    }
+
+    private func converted(_ operation: Operation, in field: Field, live: Bool) throws -> CoreRig {
+        let doc = FakeDocument()
+        switch field {
+        case .ordinary: break
+        case .office: doc.capabilities.remove(.selectedRange)
+        case .secure: doc.secure = true
+        case .evernote: doc.capabilities.remove(.surroundingText)
+        }
+        doc.capabilities = HostAdapter.capabilities(DocumentClient(doc))
+        let rig = try CoreRig(doc, live: live)
+        rig.viaHost = true
+        let keys = operation == .typing ? "kyouha" : "kyouhaiitenki"
+        let readings = ["k", "ky", "きょ", "きょう", "きょうh", "きょうは",
+                        "きょうはい", "きょうはいい", "きょうはいいt", "きょうはいいて",
+                        "きょうはいいてn", "きょうはいいてんk", "きょうはいいてんき"]
+        for (key, reading) in zip(keys, readings) {
+            try rig.key(.character, scriptedReply(reading, live: live), character: String(key))
+        }
+        try rig.key(.space, scriptedReply(operation.converted, live: false))
+        try #require(doc.markedText == operation.converted)
+        rig.clearLog()
+        return rig
+    }
+
+    private func split(_ rig: CoreRig, _ operation: Operation) throws {
+        let typing = operation == .typing
+        let reply = scriptedReply(operation.suffix, commit: "今日は", live: false,
+                                  replayKeyAfterCommit: typing ? true : nil)
+        let answer = try rig.key(typing ? .character : .other, reply, character: typing ? "i" : "n")
+        #expect(answer == .consumed)
+        #expect(rig.log.filter { $0 == .key }.count == 1)
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
+    }
+
+    @Test(arguments: [false, true], Field.allCases)
+    func typingAfterConversion(live: Bool, field: Field) throws {
+        try check(.typing, in: field, live: live)
+    }
+
+    @Test(arguments: [false, true], Field.allCases)
+    func ctrlNRetainsTheRemainingClause(live: Bool, field: Field) throws {
+        try check(.clause, in: field, live: live)
+    }
+
+    private func check(_ operation: Operation, in field: Field, live: Bool) throws {
+        let rig = try converted(operation, in: field, live: live)
+        let doc = rig.document
+        let original = try #require(rig.core.phase.mark?.version.edit)
+        try split(rig, operation)
+        var suffix = operation.suffix
+        #expect(doc.text == "前今日は" + suffix + "後")
+        #expect(doc.markedText == suffix)
+        #expect(doc.mark == 4..<(4 + suffix.utf16.count))
+        #expect(rig.log.filter { $0 == .mark }.count == 1)
+        let current = try #require(rig.core.phase.mark?.version.edit)
+        #expect((current != original) == (operation == .typing))
+        if operation == .typing {
+            let next = try rig.press(.text("う"), character: "u")
+            suffix += "う"
+            #expect(next == .consumed)
+            #expect(doc.text == "前今日はいう後")
+            #expect(doc.markedText == suffix)
+            #expect(rig.core.phase.mark?.version.edit == current)
+        }
+        let enter = try rig.press(.enter)
+        #expect(enter == .consumed)
+        #expect(doc.text == "前今日は" + suffix + "後")
+        #expect(doc.mark == nil)
+        let end = 4 + suffix.utf16.count
+        #expect(doc.selection == end..<end)
+        #expect(rig.log.filter { $0 == .commit }.count == 2)
+        #expect(rig.log.filter { $0 == .key }.count == (operation == .typing ? 3 : 2))
+        #expect(!rig.log.contains(.delegate))
+        #expect(!rig.log.contains(.reset))
+        if field == .secure || field == .office {
+            #expect(doc.selectedRangeReads == 0)
+            #expect(doc.selectionReads == 0)
+        }
+        if field != .ordinary { #expect(doc.textReads == 0) }
+        if field == .secure { #expect(rig.requests.allSatisfy { $0.context.text == .protected }) }
+    }
+
+    enum Change: CaseIterable {
+        case protectionStarts, protectionEnds, evernoteMoved, evernoteSelected, evernoteUnavailable, officeStillMarked
+    }
+
+    @Test(arguments: [false, true], Change.allCases)
+    func firstInsertionCannotGrantPermissionAfterAChange(live: Bool, change: Change) throws {
+        let field: Field = switch change {
+        case .protectionStarts: .ordinary
+        case .protectionEnds: .secure
+        case .evernoteMoved, .evernoteSelected, .evernoteUnavailable: .evernote
+        case .officeStillMarked: .office
+        }
+        for operation in Operation.allCases {
+            let rig = try converted(operation, in: field, live: live)
+            let doc = rig.document
+            if change == .officeStillMarked { rig.nextWriteApplies = false }
+            var selections = 0
+            var reads = 0
+            rig.afterWrite = { _ in
+                selections = doc.selectedRangeReads
+                reads = doc.textReads
+                switch change {
+                case .protectionStarts: doc.secure = true
+                case .protectionEnds: doc.secure = false
+                case .evernoteMoved: doc.selection = 5..<5
+                case .evernoteSelected: doc.selection = 4..<5
+                case .evernoteUnavailable: doc.reportedSelection = .unavailable
+                case .officeStillMarked: break
+                }
+            }
+            try split(rig, operation)
+            #expect(!rig.log.contains(.mark))
+            #expect(doc.textReads == reads)
+            if field != .evernote { #expect(doc.selectedRangeReads == selections) }
+            if change == .officeStillMarked {
+                #expect(doc.text == "前" + operation.converted + "後")
+                #expect(doc.markedText == operation.converted)
+            } else {
+                #expect(doc.text == "前今日は後")
+                #expect(doc.mark == nil)
+                #expect(doc.selection == (change == .evernoteMoved ? 5..<5 :
+                                         (change == .evernoteSelected ? 4..<5 : 4..<4)))
+            }
+        }
+    }
+}

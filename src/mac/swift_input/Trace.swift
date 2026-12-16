@@ -52,7 +52,7 @@ enum Trace {
             }
             return "send id=\(request.id.rawValue) kind=\(name)"
         case .perform(.write(let plan)):
-            let part = plan.splitPrefix ? "prefix" : (plan.anchor?.prefix != nil ? "remainder" : "single")
+            let part = plan.splitPrefix ? "prefix" : (plan.splitMark ? "remainder" : "single")
             return "write id=\(plan.ordinal.rawValue) action=\(label(plan.action)) part=\(part) proof=\(plan.verification)"
         case .perform(let effect): return label(effect)
         }

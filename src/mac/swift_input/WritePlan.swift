@@ -12,20 +12,26 @@ extension Core {
             reservation = nil
             if text.isEmpty { return .idle(nil) }
             let preview = plan.verification == .undoPreview ? prior.undoTarget : nil
-            let mark = makeMark(text, selection, plan.styling, plan.expectedChange, frame, preview)
+            let edit: EditID?
+            if case .remainder(let pending?) = prior {
+                edit = pending.edit
+            } else {
+                edit = plan.immediate?.edit ?? prior.mark?.version.edit
+            }
+            let mark = makeMark(text, selection, plan.styling, plan.expectedChange, edit, preview)
             return preview == nil ? .editing(mark) : .recovering(mark)
         case .commit(let text):
             if plan.recovery != nil || plan.undoRollback != nil { return prior }
             guard let suffix = plan.suffix else {
                 return prior.mark.map(EditPhase.recovering) ?? .idle(nil)
             }
-            guard let change = plan.expectedChange,
-                  capabilities.contains([.selectedRange, .surroundingText]),
+            guard !TitiqSplitUsesImmediate(suffix.destination.path),
+                  let change = plan.expectedChange,
                   !plan.requiresDocumentLength || change.documentLength != nil,
                   let prefix = SelectedText(range: change.written, text: text) else {
                 return .remainder(nil)
             }
-            return .remainder(Remainder(prefix: prefix, caret: change.selection,
+            return .remainder(Remainder(edit: suffix.destination.edit, prefix: prefix, caret: change.selection,
                                         text: suffix.text, selection: suffix.selection,
                                         styling: plan.styling, documentLength: change.documentLength))
         }
@@ -34,11 +40,34 @@ extension Core {
     func beginSplit(_ first: String, _ rest: String, _ selection: MarkedRange,
                     _ reply: Reply, _ frame: InputContext) -> Step {
         facts.reply = reply
-        return write(.commit(first), frame, then: .present, suffix: (rest, selection))
+        let fresh = reply.replayKeyAfterCommit == true
+        let path = TitiqSplitPathForWrite(fresh, facts.protection == .normal &&
+            capabilities.contains(.selectedRange), capabilities.contains(.surroundingText))
+        let edit = fresh ? EditID(number()) : (phase.mark?.version.edit ?? EditID(number()))
+        let suffix = WritePlan.Suffix(text: rest, selection: selection, destination: .init(edit: edit, path: path))
+        return write(.commit(first), frame, then: .present, suffix: suffix)
     }
 
-    private func afterPrefix(_ outcome: WriteOutcome, _ frame: InputContext) -> Step {
+    private func afterPrefix(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext) -> Step {
         facts.typingTarget = nil
+        if let suffix = plan.suffix, !facts.protectionChanged,
+           TitiqSplitUsesImmediate(suffix.destination.path),
+           outcome == .confirmed, case .remainder(nil) = phase {
+            // The original field excluded one query. Only this synchronous
+            // continuation can use the limited destination, never a retry.
+            let caret = suffix.destination.path == .caret ? plan.expectedChange?.selection : nil
+            if suffix.destination.path == .caret && caret == nil { return deferRemainder(frame) }
+            let anchor = caret.map {
+                WriteAnchor(original: $0, documentLength: nil, commitCursorOffset: 0,
+                            priorText: nil, priorSelection: $0, knownLength: nil, prefix: nil)
+            }
+            var next = WritePlan(token: frame.token, ordinal: WriteOrdinal(number()),
+                                protection: plan.protection, target: caret.map(WriteTarget.selection) ?? .noMark,
+                                action: .mark(suffix.text, selection: suffix.selection), anchor: anchor)
+            next.styling = plan.styling
+            next.split = .immediate(suffix.destination)
+            return propose(next, frame, then: .present)
+        }
         guard case .prefix(let origin) = outcome, case .remainder(let pending?) = phase else {
             return deferRemainder(frame)
         }
@@ -63,7 +92,7 @@ extension Core {
     // Resolve a target anew for each step. A reported location at the end of
     // a mark must never replace the original anchor.
     func write(_ action: WriteAction, _ frame: InputContext, then next: FollowUp,
-               suffix: (String, MarkedRange)? = nil, preview: Committed? = nil,
+               suffix: WritePlan.Suffix? = nil, preview: Committed? = nil,
                splitOrigin: TitiqSplitOrigin = .unknown) -> Step {
         let old = phase.mark
         let origin: DocumentRange?
@@ -115,7 +144,7 @@ extension Core {
         var plan = WritePlan(token: frame.token, ordinal: WriteOrdinal(number()),
                              protection: facts.protection, target: target, action: action,
                              anchor: anchor)
-        plan.suffix = suffix
+        plan.split = suffix.map(WritePlan.Split.prefix)
         if let fresh = facts.typingTarget { plan.recovery = .typing(fresh) }
         if case .commit = action, facts.reply?.privateInput != true {
             plan.undoID = facts.reply?.result?.undoID
@@ -148,9 +177,9 @@ extension Core {
             return undoWritten(plan, outcome, frame, then: next, original: original, receipt: receipt)
         }
         if plan.splitPrefix, outcome != .notAttempted, outcome != .unconfirmed {
-            return afterPrefix(outcome, frame)
+            return afterPrefix(plan, outcome, frame)
         }
-        if plan.anchor?.prefix != nil, outcome == .notAttempted {
+        if plan.splitMark, outcome == .notAttempted {
             if case .route = next { return discardRemainder(frame) }
             return deferRemainder(frame)
         }
@@ -191,8 +220,8 @@ extension Core {
     }
 
     func makeMark(_ text: String, _ selection: MarkedRange, _ styling: MarkStyle,
-                  _ change: ExpectedChange?, _ frame: InputContext, _ preview: Committed?) -> Mark {
-        let id = phase.mark?.version.edit ?? EditID(number())
+                  _ change: ExpectedChange?, _ edit: EditID?, _ preview: Committed?) -> Mark {
+        let id = edit ?? EditID(number())
         return Mark(version: EditVersion(edit: id, revision: RevisionID(number())),
                     text: text, range: change?.written, protection: facts.protection,
                     selection: selection, styling: styling, anchored: preview != nil,

@@ -66,6 +66,7 @@ struct Committed: Sendable {
 }
 
 struct Remainder {
+    let edit: EditID
     let prefix: SelectedText
     let caret: DocumentRange
     let text: String
@@ -314,7 +315,7 @@ private enum EditStage {
         }
     }
 
-    var isSplitting: Bool { destination?.splitPrefix == true || destination?.anchor?.prefix != nil }
+    var isSplitting: Bool { destination?.splitPrefix == true || destination?.splitMark == true }
     var blocksServer: Bool {
         if case .confirmingUndo = self { return true }
         guard let plan = destination else { return false }

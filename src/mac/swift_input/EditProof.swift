@@ -159,6 +159,18 @@ extension HostAdapter {
            MarkedRange(location: selection.location, length: selection.length, in: text) == nil {
             return nil
         }
+        if let suffix = plan.immediate {
+            guard current(), let raw = queryMark(client), current() else { return nil }
+            let none = NSRange(location: NSNotFound, length: 0)
+            let report = ObservedRange.reportedMark(location: raw.location, length: raw.length)
+            let selection: ObservedRange = suffix.path == .caret ? selected(client) : .forbidden
+            let actual: NSRange
+            if case .value(let value) = selection { actual = value.native } else { actual = none }
+            guard current(), TitiqSplitAllowsImmediate(suffix.path, raw, plan.anchor?.original.native ?? none,
+                                                       actual) else { return nil }
+            return plan.protection == .protected ? .protected(mark: report) :
+                .normal(mark: report, selection: selection)
+        }
         if plan.recovery != nil { return recoveryDestination(plan, client: client, current: current) }
         if plan.undoRollback != nil {
             return rollbackDestination(plan, client: client, current: current)

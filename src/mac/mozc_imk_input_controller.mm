@@ -234,19 +234,21 @@ bool SupportsExplicitReplacement(id<IMKTextInput> client) {
   }
 }
 
-// A client can decline a range request, return either NSNotFound field or
-// raise while the document is changing. Never add untrusted native offsets.
-std::optional<NSRange> QueryClientRange(id<IMKTextInput> client, bool marked) {
+// The immediate split check distinguishes a reported {NSNotFound,
+// NSNotFound} from an exception. Neither is a usable document range.
+std::optional<NSRange> ReportedClientRange(id<IMKTextInput> client, bool marked) {
   @try {
-    const NSRange range = marked ? [client markedRange] : [client selectedRange];
-    // {NSNotFound, 0} means no mark. IMK reports an unavailable range
-    // with NSNotFound in both fields. Don't conflate the two on recovery.
-    if (marked && range.location == NSNotFound && range.length == 0) return range;
-    if (range.location < NSNotFound && range.length < NSNotFound - range.location) {
-      return range;
-    }
+    return marked ? [client markedRange] : [client selectedRange];
   } @catch (NSException *) {
+    return std::nullopt;
   }
+}
+
+std::optional<NSRange> QueryClientRange(id<IMKTextInput> client, bool marked) {
+  const auto range = ReportedClientRange(client, marked);
+  if (!range) return std::nullopt;
+  if (marked && range->location == NSNotFound && range->length == 0) return range;
+  if (range->location < NSNotFound && range->length < NSNotFound - range->location) return range;
   return std::nullopt;
 }
 
@@ -434,6 +436,7 @@ struct SplitInsertion {
   uint64_t edit;
   TitiqSplitOrigin origin;
   std::optional<PostCommitTarget> target;
+  NSRange caretOnly;
 };
 
 // Server state may contain this preedit before the application does. Do not
@@ -1554,9 +1557,10 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     return NO;
   }
   std::optional<PostCommitTarget> followup;
+  NSRange caretOnly = kImplicitReplacement;
   if (split && text.length && insertion.location < NSNotFound &&
       text.length < NSNotFound - insertion.location &&
-      [self canCheckDocumentInClient:sender] && CanSurroundingText(clientBundle_)) {
+      [self canCheckDocumentInClient:sender]) {
     const auto &reply = output->result();
     const int64_t chars = mozc::Util::CharsLen(reply.value());
     const int64_t offset = chars + reply.cursor_offset();
@@ -1564,10 +1568,11 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
       const NSRange prefix = NSMakeRange(insertion.location, text.length);
       const NSRange caret = NSMakeRange(prefix.location +
           CodePointOffsetToUtf16Offset(text, static_cast<uint32_t>(offset)), 0);
+      const bool readable = CanSurroundingText(clientBundle_);
       const bool couldAlreadyReadPrefix = !composedString_.length ||
           [composedString_.string hasPrefix:text];
       std::optional<NSUInteger> length;
-      if (couldAlreadyReadPrefix && insertion.length != text.length) {
+      if (readable && couldAlreadyReadPrefix && insertion.length != text.length) {
         const auto previousLength = QueryClientLength(sender);
         if (previousLength && insertion.length <= *previousLength &&
             insertion.location <= *previousLength - insertion.length &&
@@ -1576,8 +1581,10 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
         }
       }
       if (!current()) return NO;
-      if ([self canCheckDocumentInClient:sender] &&
-          (!couldAlreadyReadPrefix || insertion.length == text.length || length)) {
+      if (!readable) {
+        caretOnly = caret;
+      } else if ([self canCheckDocumentInClient:sender] &&
+                 (!couldAlreadyReadPrefix || insertion.length == text.length || length)) {
         followup = PostCommitTarget{{text, prefix, caret}, length};
       }
     }
@@ -1612,7 +1619,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   } @finally {
     insertingEdit_ = previous;
   }
-  if (split) *split = SplitInsertion{edit, origin, std::move(followup)};
+  if (split) *split = SplitInsertion{edit, origin, std::move(followup), caretOnly};
   if (!current()) {
     if (presentation == candidateRevision_) [self clearCandidates];
     return NO;
@@ -2131,6 +2138,32 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   }
 }
 
+// Limited fields have no verifiable prefix to store for a retry. Only
+// this call, immediately after insertText, may place the next mark.
+- (BOOL)writeImmediatePreedit:(const Output &)output
+                       client:(id)sender
+                         path:(TitiqSplitPath)path
+                        caret:(NSRange)caret
+                 originalKeys:(NSString *)keys {
+  const ActiveEdit before = [self activeEdit];
+  const uint64_t revision = candidateRevision_;
+  const auto current = [&] {
+    return [self ownsActiveEdit:before client:sender] && revision == candidateRevision_;
+  };
+  const auto mark = ReportedClientRange(sender, true);
+  if (!mark || !current()) return NO;
+  const NSRange selection = path == TitiqSplitPathCaret ? ReadClientRange(sender)
+                                                        : kImplicitReplacement;
+  if (!current() || !TitiqSplitAllowsImmediate(path, *mark, caret, selection)) return NO;
+  const uint64_t edit = [self updateComposedString:&output.preedit()
+                                    liveConversion:output.live_conversion()
+                                         replacing:selection candidates:&output
+                                      originalKeys:keys duringSplit:YES];
+  return [self isActiveInput:sender] && edit == editRevision_ &&
+         before.revision == contextRevision_ && revision == candidateRevision_ &&
+         before.secure == [self isSecureEventInputEnabledForContext];
+}
+
 // Text insertion and marked-text updates can both call back into the IME.
 // Only the edit that survives both operations may finish the response.
 - (BOOL)writeUnwrittenPreedit:(id)sender
@@ -2161,12 +2194,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   const auto expected = [&] {
     if (target.documentLength &&
         (QueryClientLength(sender) != target.documentLength || !readable())) return false;
-    @try {
-      const NSRange mark = [sender markedRange];
-      return readable() && TitiqSplitMarkEnded(mark, origin);
-    } @catch (NSException *) {
-      return false;
-    }
+    const auto mark = ReportedClientRange(sender, true);
+    return mark && readable() && TitiqSplitMarkEnded(*mark, origin);
   };
   const auto previous = std::exchange(checkingMark_, editRevision_);
   // The final range/length queries can themselves move the caret. End on
@@ -2219,6 +2248,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
         replacing:(NSRange)replacement
      originalKeys:(NSString *)keys
             split:(BOOL)split {
+  const BOOL secure = split && [self isSecureEventInputEnabledForContext];
   if (replacement.location == NSNotFound) {
     const auto range = [self continuingReplacement:sender];
     if (!range) {
@@ -2238,20 +2268,29 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   if (output.has_result() &&
       (replacement.location == NSNotFound || !output.result().value().empty())) {
     if (split) {
+      const auto path = TitiqSplitPathForWrite(output.replay_key_after_commit(),
+                                               !secure && CanSelectedRange(clientBundle_),
+                                               CanSurroundingText(clientBundle_));
       std::optional<SplitInsertion> insertion;
       const bool current = [self commitResult:output client:sender replacing:replacement
                                          split:&insertion];
-      if (!insertion || insertion->edit != editRevision_ || ![self isActiveInput:sender]) {
+      if (!insertion || ![self isActiveInput:sender] || insertion->edit != editRevision_) {
         if (!insertion && composedString_.length && [self isInputClient:sender]) {
           [self abandonInFlightSplit:sender];
         }
         return NO;
       }
-      if (!insertion->target) {
-        // No origin can be proved. Keep no text to retry. The next action
+      const bool immediate = current && revision == candidateRevision_ &&
+                             secure == [self isSecureEventInputEnabledForContext];
+      const bool limited = TitiqSplitUsesImmediate(path);
+      if (limited || !insertion->target) {
+        // A failed immediate write leaves no text to retry. The next action
         // retires the old state and checks for an app-owned mark first.
         unwrittenPreedit_ = UnwrittenPreedit{};
-        [self resetWritingDirection];
+        if (immediate && limited &&
+            [self writeImmediatePreedit:output client:sender path:path caret:insertion->caretOnly
+                           originalKeys:output.replay_key_after_commit() ? keys : @""]) return YES;
+        if (unwrittenPreedit_) [self resetWritingDirection];
         return NO;
       }
       Output remaining;
@@ -2266,8 +2305,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
       // Only a fresh composition has original keys known to exclude the
       // committed prefix. Do not make older keys restorable from this mark.
       unwrittenPreedit_ = UnwrittenPreedit{std::move(insertion->target), std::move(remaining),
-                                          output.replay_key_after_commit() ? keys : @""};
-      if (current && revision == candidateRevision_ &&
+                                          path == TitiqSplitPathFresh ? keys : @""};
+      if (immediate &&
           [self writeUnwrittenPreedit:sender candidates:&output
                        splitOrigin:insertion->origin]) return YES;
       if (unwrittenPreedit_) [self resetWritingDirection];
@@ -2468,7 +2507,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   NSUInteger start = replacement.location;
   if (start == NSNotFound && compositionStart_) {
     start = *compositionStart_;
-  } else if (start == NSNotFound && preedit && HasPreeditText(*preedit) &&
+  } else if (!split && start == NSNotFound && preedit && HasPreeditText(*preedit) &&
              [self canCheckDocumentInClient:[self client]]) {
     const uint64_t edit = editRevision_;
     const int32_t revision = contextRevision_;

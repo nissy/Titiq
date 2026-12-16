@@ -294,6 +294,7 @@ mozc_objc_test(
         ":keycode_map",
         ":mozc_imk_input_controller",
         ":renderer_receiver",
+        ":split_mark",
         ":textedit_trace_fixture",
         "//base:const",
         "//base/mac:mac_process",

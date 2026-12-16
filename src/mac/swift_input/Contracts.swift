@@ -260,8 +260,30 @@ struct WritePlan: Sendable {
     var undoID: UInt64?
     var undoRollback: (original: Committed, cursor: MarkedRange)?
     var splitOrigin: TitiqSplitOrigin = .unknown
-    var suffix: (text: String, selection: MarkedRange)?
+    struct Continuation: Sendable {
+        let edit: EditID
+        let path: TitiqSplitPath
+    }
+    struct Suffix: Sendable {
+        let text: String
+        let selection: MarkedRange
+        let destination: Continuation
+    }
+    enum Split: Sendable {
+        case prefix(Suffix)
+        case immediate(Continuation)
+    }
+    var split: Split?
+    var suffix: Suffix? {
+        guard case .prefix(let value) = split else { return nil }
+        return value
+    }
+    var immediate: Continuation? {
+        guard case .immediate(let value) = split else { return nil }
+        return value
+    }
     var splitPrefix: Bool { suffix != nil }
+    var splitMark: Bool { immediate != nil || anchor?.prefix != nil }
 }
 
 enum WriteOutcome: Equatable, Sendable {

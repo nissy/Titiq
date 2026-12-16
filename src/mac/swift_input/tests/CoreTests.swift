@@ -12,7 +12,7 @@ func scriptedReply(_ mark: String? = nil, commit: String? = nil,
                    candidates: CandidatePage? = nil, callback: Reply.Callback? = nil,
                    undoID: UInt64? = nil, deletion: Reply.Deletion? = nil,
                    cursorOffset: Int32? = nil, preeditCursor: UInt32? = nil, live: Bool? = nil,
-                   precedingLength: UInt32? = nil) -> Reply {
+                   precedingLength: UInt32? = nil, replayKeyAfterCommit: Bool? = nil) -> Reply {
     let result = commit.map {
         Reply.Commit(type: 1, text: $0, key: nil, cursorOffset: cursorOffset, undoID: undoID)
     }
@@ -32,7 +32,7 @@ func scriptedReply(_ mark: String? = nil, commit: String? = nil,
                  callback: callback, live: .init(conversion: live, pending: nil, reading: nil,
                                                  correctionPending: callback != nil,
                                                  precedingTextRequestLength: precedingLength),
-                 replayKeyAfterCommit: nil)
+                 replayKeyAfterCommit: replayKeyAfterCommit)
 }
 
 @MainActor

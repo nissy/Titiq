@@ -20,8 +20,11 @@ struct TextEditTraceReplay {
         try replay(control ? TitiqControlTrace(row) : row)
     }
 
-    @Test func restoredWord() throws {
-        try replay(TitiqUndoTrace())
+    @Test(arguments: [false, true])
+    func restoredWord(live: Bool) throws {
+        var row = TitiqUndoTrace()
+        row.live = live
+        try replay(row)
     }
 
     @Test func returnToField() throws {
@@ -105,7 +108,7 @@ struct TextEditTraceReplay {
     }
 
     fileprivate func split(_ row: TitiqTextEditTrace, rig: CoreRig, applied: Bool,
-                           selection: NSRange) throws {
+                           selection: NSRange, hiddenAfterMark: Bool = false, blockSuffix: Bool = false) throws {
         let doc = rig.document
         rig.clearLog()
         rig.nextWriteApplies = applied
@@ -122,30 +125,47 @@ struct TextEditTraceReplay {
                 doc.selection = try #require(Range<Int>(selection))
                 doc.ignoresReplacement = true
             }
+            if blockSuffix { doc.readable = false }
             doc.reportedMark = row.markAfter.length == NSNotFound ? .unavailable : .absent
             let client = DocumentClient(doc)
             try #require(doc.text == String(cString: row.prefix))
             try #require(doc.mark == (applied ? nil : Range<Int>(row.selectionBefore)))
             try #require(client.markedRange() == row.markAfter)
             try #require(client.selectedRange() == selection)
-            driver.afterWrite = { _ in doc.reportedMark = nil }
+            // The measured sentinel persisted until the next setMarkedText,
+            // even across keys when the suffix was never offered.
+            if !hiddenAfterMark {
+                driver.afterWrite = { _ in doc.reportedMark = nil }
+            }
         }
-        let answer = try rig.key(row.live ? .other : .character,
+        let typing = row.newInput
+        let answer = try rig.key(typing ? .character : .other,
                                  scriptedReply(String(cString: row.suffix),
-                                               commit: String(cString: row.prefix), live: false),
+                                               commit: String(cString: row.prefix), live: false,
+                                               replayKeyAfterCommit: typing ? true : nil),
                                  character: row.restored ? "h" : "i")
         #expect(answer == .consumed)
         #expect(rig.log.filter { $0 == .commit }.count == 1)
     }
 
-    private func replay(_ row: TitiqTextEditTrace, prepared: CoreRig? = nil) throws {
+    // Stress only. In the successful VM trace the new mark was already
+    // visible. Do not count this variant as a replay of that trace.
+    @Test func reportStillHiddenAfterSuccessfulMark() throws {
+        try replay(TitiqUndoTrace(), hiddenAfterMark: true)
+    }
+
+    private func replay(_ row: TitiqTextEditTrace, prepared: CoreRig? = nil,
+                        hiddenAfterMark: Bool = false) throws {
         let rig = try prepared ?? prepare(row)
         let doc = rig.document
         let prefix = String(cString: row.prefix)
         let suffix = String(cString: row.suffix)
-        try split(row, rig: rig, applied: true, selection: row.selectionAfter)
+        try split(row, rig: rig, applied: true, selection: row.selectionAfter, hiddenAfterMark: hiddenAfterMark)
         #expect(doc.text == prefix + suffix && doc.markedText == suffix)
         #expect(rig.log.filter { $0 == .mark }.count == 1)
+        if hiddenAfterMark {
+            #expect(DocumentClient(doc).markedRange() == row.markAfter)
+        }
         let last = String(cString: row.finalSuffix)
         let expected = prefix + last
         if row.restored {
@@ -161,11 +181,34 @@ struct TextEditTraceReplay {
         #expect(doc.text == expected && doc.mark == nil,
                 "after Return: \(doc.text.debugDescription) outcomes=\(rig.outcomes) log=\(rig.log)")
         #expect(doc.selection == expected.utf16.count..<expected.utf16.count)
+        #expect(!rig.log.contains(.reset))
+        #expect(!rig.log.contains(.delegate))
+        #expect(rig.log.filter { $0 == .commit }.count == 2)
     }
 }
 
 @MainActor
 struct TextEditInsertionSafety {
+    @Test(arguments: [false, true])
+    func unavailableReportDoesNotAuthorizeReplacingAnotherSelection(live: Bool) throws {
+        var row = TitiqUndoTrace()
+        row.live = live
+        let replay = TextEditTraceReplay()
+        let rig = try replay.prepare(row)
+        // Force the first attempt to be withheld. The next key still
+        // observes the sentinel, but the user has selected a different span.
+        let doc = rig.document
+        try replay.split(row, rig: rig, applied: true, selection: row.selectionAfter, blockSuffix: true)
+        try #require(rig.core.hasRemainder && doc.text == "日本" && doc.mark == nil)
+        doc.readable = true
+        doc.selection = 0..<2
+        rig.clearLog()
+        try #require(DocumentClient(doc).markedRange() == row.markAfter)
+        _ = try rig.drive(.key(rig.owner, .return), reply: nil, then: nil)
+        #expect(!rig.log.contains(.commit) && !rig.log.contains(.mark))
+        #expect(doc.text == "日本" && doc.mark == nil && doc.selection == 0..<2)
+    }
+
     @Test(arguments: [false, true])
     func ignoredInsertKeepsSelection(restored: Bool) throws {
         let row = restored ? TitiqUndoTrace() : TitiqContinueTrace()
