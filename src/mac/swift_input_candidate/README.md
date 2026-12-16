@@ -7,6 +7,10 @@ normal initializer receives neither an edit endpoint nor a display.
 
 ## Replacement decision
 
+Swift is the chosen implementation for the macOS input controller. The
+existing controller remains the shipping default until the native acceptance
+below and the release quality gates are met.
+
 Reuse the [IMK server lifecycle pattern](../main.mm), not the shipped entry
 point with its registration, renderer, or converter startup. Do not reuse
 the old controller, Mach service lookup/start, or Client history replay.
@@ -73,3 +77,7 @@ Verify signed Mozc admission separately before a product handoff; a local
 fixture or metadata-only observer cannot substitute. Missing or unrun checks
 stay open in [#139](https://github.com/nissy/Titiq/issues/139). This decision
 does not authorize launch, input-source registration, signing, or deployment.
+
+Defer the separate [Space improvement (#210)](https://github.com/nissy/Titiq/issues/210)
+until native acceptance. Wiring the existing Space behavior remains part of
+the Swift replacement.
