@@ -25,26 +25,12 @@ using client::AdmittedPeer;
 using client::Client;
 using client::PeerObservation;
 
-class LocalHarnessProof {
- public:
-  // Admission handles are observations of one already matched private FD.
-  // This manual-only origin is not accepted by the public product entry.
-  static std::unique_ptr<AdmittedPeer> Mint(
-      std::unique_ptr<client::FixedPeerChannel> channel, const PeerObservation& proof) {
-    return AdmittedPeer::Admit(AdmittedPeer::Origin::kLocalHarness, std::move(channel), proof,
-        IPC_PROTOCOL_VERSION, geteuid(), proof.endpoint.audit_session);
-  }
-
-  static std::unique_ptr<Client::PreparedEdit> Open(
-      Client& client, std::unique_ptr<client::FixedPeerChannel> channel, const PeerObservation& proof,
-      bool product, Client::EditDelivery& receipt, bool& minted) {
-    auto peer = Mint(std::move(channel), proof);
-    minted = peer != nullptr;
-    if (!peer) return nullptr;
-    return product ? client.OpenPreparedEdit(std::move(peer), receipt) :
-        client.OpenPreparedEditImpl(std::move(peer), AdmittedPeer::Origin::kLocalHarness, receipt);
-  }
-};
+// Admission handles are observations of one already matched private FD.
+std::unique_ptr<AdmittedPeer> LocalHarnessProof::Mint(
+    std::unique_ptr<client::FixedPeerChannel> channel, const PeerObservation& proof) {
+  return AdmittedPeer::Admit(AdmittedPeer::Origin::kLocalHarness, std::move(channel), proof,
+      IPC_PROTOCOL_VERSION, geteuid(), proof.endpoint.audit_session);
+}
 
 namespace {
 using namespace unix_fixture;
@@ -329,9 +315,8 @@ class Endpoint final : public mac_candidate::Connection {
   Endpoint(std::string profile, bool lost, UnixSdkObservations& seen)
       : seen_(seen), profile_(std::move(profile)), lost_(lost), rig_(seen), trap_(seen) {}
   ~Endpoint() override {
-    if (edit_ && edit_->id()) client_->ClosePreparedEdit(*edit_);
-    edit_.reset();
-    client_.reset();
+    // The bound channel borrows rig_; a healthy edit closes before the FD.
+    prepared_port_.reset();
     rig_.Finish();
   }
 
@@ -339,27 +324,34 @@ class Endpoint final : public mac_candidate::Connection {
     if (++seen_.opens != 1 || !rig_.Open(profile_, lost_ ? "lost" : "normal")) return 0;
     const auto proof = rig_.Observe();
     if (!proof) return 0;
-    client_ = std::make_unique<Client>();
-    client_->SetIPCClientFactory(&trap_);
-    client_->SetServerLauncher(std::make_unique<NoLegacyLauncher>(seen_));
-    client_->set_timeout(absl::Milliseconds(1500));
+    auto owner = std::make_unique<Client>();
+    owner->SetIPCClientFactory(&trap_);
+    owner->SetServerLauncher(std::make_unique<NoLegacyLauncher>(seen_));
+    owner->set_timeout(absl::Milliseconds(1500));
     auto receipt = Client::EditDelivery::kNotSent;
     const auto before = seen_.attempted;
-    auto product = LocalHarnessProof::Open(*client_, std::make_unique<Channel>(rig_), *proof, true,
-                                           receipt, seen_.product_admitted_harness);
-    seen_.product_rejected = seen_.product_admitted_harness && !product &&
-        receipt == Client::EditDelivery::kNotSent && before == seen_.attempted;
+    auto product_peer = LocalHarnessProof::Mint(std::make_unique<Channel>(rig_), *proof);
+    seen_.product_admitted_harness = product_peer != nullptr;
+    if (!product_peer) return 0;
+    auto product = owner->OpenPreparedEdit(std::move(product_peer), receipt);
+    seen_.product_rejected = !product && receipt == Client::EditDelivery::kNotSent && before == seen_.attempted;
     if (!seen_.product_rejected) return 0;
-    bool minted = false;
-    edit_ = LocalHarnessProof::Open(*client_, std::make_unique<Channel>(rig_), *proof, false, receipt, minted);
-    seen_.shared_opened = minted && edit_ && receipt == Client::EditDelivery::kReply;
-    return seen_.shared_opened ? edit_->id() : 0;
+
+    auto local_peer = LocalHarnessProof::Mint(std::make_unique<Channel>(rig_), *proof);
+    uint64_t session = 0;
+    prepared_port_ = LocalHarnessProof::OpenPreparedPort(
+        std::move(owner), std::move(local_peer), receipt, session);
+    seen_.shared_opened = prepared_port_ && session && receipt == Client::EditDelivery::kReply;
+    return seen_.shared_opened ? session : 0;
   }
 
   TQTrialDelivery Send(const Input& input, Output& output) override {
     ++seen_.sdk_attempts;
-    const auto delivery = mac_candidate::SendPreparedInput(
-        client_.get(), edit_.get(), input, output);
+    if (!prepared_port_) {
+      output.Clear();
+      return seen_.delivery = TQTrialDeliveryNotSent;
+    }
+    const auto delivery = prepared_port_->Send(input, output);
     if (delivery != TQTrialDeliveryReply && output.ByteSizeLong()) {
       seen_.invalid_output_published = true;
     }
@@ -372,8 +364,7 @@ class Endpoint final : public mac_candidate::Connection {
   const bool lost_;
   Rig rig_;
   NoLegacyFactory trap_;
-  std::unique_ptr<Client> client_;
-  std::unique_ptr<Client::PreparedEdit> edit_;
+  std::unique_ptr<mac_candidate::Connection> prepared_port_;
 };
 
 std::unique_ptr<Engine> EngineForFixture(const std::string& profile) {

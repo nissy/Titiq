@@ -15,10 +15,21 @@
 namespace mozc::mac_candidate {
 namespace {
 
+TQTrialDelivery SendPreparedInput(client::Client* owner,
+                                  client::Client::PreparedEdit* edit,
+                                  const commands::Input& input,
+                                  commands::Output& output);
+
 class PreparedProductPort final : public Connection {
  public:
   explicit PreparedProductPort(std::unique_ptr<client::AdmittedPeer> peer)
       : peer_(std::move(peer)) {}
+
+#if defined(__APPLE__) && defined(TITIQ_VERIFY_INSTANCE)
+  PreparedProductPort(std::unique_ptr<client::Client> owner,
+                      std::unique_ptr<client::Client::PreparedEdit> prepared)
+      : client_(std::move(owner)), edit_(std::move(prepared)) {}
+#endif
 
   ~PreparedProductPort() override {
     if (edit_ && edit_->id()) {
@@ -45,8 +56,6 @@ class PreparedProductPort final : public Connection {
   std::unique_ptr<client::Client::PreparedEdit> edit_;
 };
 
-}  // namespace
-
 TQTrialDelivery SendPreparedInput(client::Client* owner,
                                   client::Client::PreparedEdit* edit,
                                   const commands::Input& input,
@@ -70,6 +79,8 @@ TQTrialDelivery SendPreparedInput(client::Client* owner,
   return TQTrialDeliveryUnknown;
 }
 
+}  // namespace
+
 std::unique_ptr<Connection> MakeProductPort(
     std::unique_ptr<client::AdmittedPeer> peer) {
   if (!peer || !client::MacPeerAdmission::IsSystem(*peer)) return nullptr;
@@ -77,3 +88,26 @@ std::unique_ptr<Connection> MakeProductPort(
 }
 
 }  // namespace mozc::mac_candidate
+
+#if defined(__APPLE__) && defined(TITIQ_VERIFY_INSTANCE)
+namespace mozc::mac_trial {
+
+std::unique_ptr<mac_candidate::Connection> LocalHarnessProof::OpenPreparedPort(
+    std::unique_ptr<client::Client> owner, std::unique_ptr<client::AdmittedPeer> peer,
+    client::Client::EditDelivery& delivery, uint64_t& session) {
+  using Client = client::Client;
+  delivery = Client::EditDelivery::kNotSent;
+  session = 0;
+  if (!owner || !peer) return nullptr;
+  auto edit = owner->OpenPreparedEditImpl(std::move(peer),
+      client::AdmittedPeer::Origin::kLocalHarness, delivery);
+  if (!edit || delivery != Client::EditDelivery::kReply) return nullptr;
+  const auto id = edit->id();
+  if (!id) return nullptr;
+  auto port = std::make_unique<mac_candidate::PreparedProductPort>(std::move(owner), std::move(edit));
+  session = id;
+  return port;
+}
+
+}  // namespace mozc::mac_trial
+#endif
