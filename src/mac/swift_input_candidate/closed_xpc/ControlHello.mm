@@ -57,7 +57,10 @@ std::optional<Nonce> GetNonce(xpc_object_t event, const char* hi_key, const char
 }
 
 std::optional<Nonce> ReadMessage(xpc_object_t event, Kind kind, uint32_t protocol) {
-  const size_t fields = kind == Kind::kHello ? 4 : (kind == Kind::kAck ? 6 : 8);
+  size_t fields = kind == Kind::kHello ? 4 : (kind == Kind::kAck ? 6 : 8);
+#if defined(TITIQ_CLOSED_PREPARED_TRIAL)
+  if (kind == Kind::kProbeReply || kind == Kind::kFixedTrial) fields += 2;
+#endif
   if (!event || xpc_get_type(event) != XPC_TYPE_DICTIONARY ||
       xpc_dictionary_get_count(event) != fields ||
       Number(event, "kind") != static_cast<uint64_t>(kind) ||
@@ -89,6 +92,17 @@ std::optional<Nonce> ReadProbe(xpc_object_t event, Kind kind, uint32_t protocol,
   if (ticket == hello) return {};
   return ticket;
 }
+
+#if defined(TITIQ_CLOSED_PREPARED_TRIAL)
+std::optional<Nonce> ReadGrant(xpc_object_t event) {
+  return GetNonce(event, "grant_hi", "grant_lo");
+}
+
+void WriteGrant(xpc_object_t event, const Nonce& grant) {
+  xpc_dictionary_set_uint64(event, "grant_hi", grant[0]);
+  xpc_dictionary_set_uint64(event, "grant_lo", grant[1]);
+}
+#endif
 
 bool ConfigurePeer(xpc_connection_t peer, const std::string& requirement) {
   if (__builtin_available(macOS 12.0, *)) {
@@ -165,6 +179,7 @@ class Flight : public std::enable_shared_from_this<Flight> {
   bool consumed = false;
 #if defined(TITIQ_CLOSED_PREPARED_TRIAL) && defined(TITIQ_CLOSED_HELLO_ACCEPTOR)
   Nonce probe_ticket{};
+  Nonce trial_grant{};
 #endif
 
  private:
@@ -198,7 +213,9 @@ void RunFixedRequest(const std::shared_ptr<Flight>& flight, dispatch_queue_t que
   // second profile/session in this special helper, even on a new lease.
   static bool used = false;  // Only this helper's serial event queue.
   const auto ticket = ReadProbe(event, Kind::kFixedTrial, protocol, hello, generation, 2);
-  if (used || !flight->Live() || !ticket || *ticket == flight->probe_ticket) {
+  const auto grant = ticket ? ReadGrant(event) : std::nullopt;
+  if (used || !flight->Live() || !ticket || !grant || *grant != flight->trial_grant ||
+      *ticket == flight->probe_ticket || *ticket == *grant) {
     flight->Close();
     return;
   }
@@ -207,7 +224,8 @@ void RunFixedRequest(const std::shared_ptr<Flight>& flight, dispatch_queue_t que
     flight->Close();
     return;
   }
-  used = true;  // Consume before the helper can create a directory or load an engine.
+  used = true;
+  flight->trial_grant = {};  // Consume before the helper can open a directory or load an engine.
   const std::weak_ptr<Flight> weak = flight;
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
     const auto owner = weak.lock();
@@ -282,6 +300,17 @@ void AcceptAnonymous(const std::shared_ptr<Flight>& flight, xpc_connection_t pee
       return;
     }
     WriteProbe(reply, Kind::kProbeReply, protocol, hello, generation, *ticket);
+#if defined(TITIQ_CLOSED_PREPARED_TRIAL)
+    Nonce grant{};
+    arc4random_buf(grant.data(), sizeof(grant));
+    if (grant == Nonce{} || grant == hello || grant == *ticket) {
+      owner->Close();
+      return;
+    }
+    // First exposure: only in this signed anonymous reply context.
+    owner->trial_grant = grant;
+    WriteGrant(reply, grant);
+#endif
     if (!owner->Live()) {
       owner->Close();
       return;
@@ -413,17 +442,18 @@ void ReceiveAccepted(xpc_connection_t peer, dispatch_queue_t queue,
 #if defined(TITIQ_CLOSED_PREPARED_TRIAL)
 void SendFixedRequest(const std::shared_ptr<Flight>& flight, dispatch_queue_t queue,
                       uint32_t protocol, Nonce hello, uint64_t generation,
-                      Nonce probe_ticket, mac_peer::Identity bootstrap) {
+                      Nonce probe_ticket, Nonce grant, mac_peer::Identity bootstrap) {
   const auto data = flight->Get(Link::kAnonymous);
   const auto request = xpc_dictionary_create(nullptr, nullptr, 0);
   Nonce ticket{};
   arc4random_buf(ticket.data(), sizeof(ticket));
   if (!flight->Live() || !data || !request || ticket == Nonce{} ||
-      ticket == hello || ticket == probe_ticket) {
+      ticket == hello || ticket == probe_ticket || ticket == grant) {
     flight->Close();
     return;
   }
   WriteProbe(request, Kind::kFixedTrial, protocol, hello, generation, ticket, 2);
+  WriteGrant(request, grant);
   if (!flight->Live()) {
     flight->Close();
     return;
@@ -494,8 +524,9 @@ void ProbeAnonymous(const std::shared_ptr<Flight>& flight, dispatch_queue_t queu
           ReadProbe(ack, Kind::kProbeReply, protocol, hello, *generation) == ticket &&
           SamePeer(data, *bootstrap);
 #if defined(TITIQ_CLOSED_PREPARED_TRIAL)
-      if (verified) {
-        SendFixedRequest(owner, queue, protocol, hello, *generation, ticket, *bootstrap);
+      const auto grant = verified ? ReadGrant(ack) : std::nullopt;
+      if (grant && *grant != hello && *grant != ticket) {
+        SendFixedRequest(owner, queue, protocol, hello, *generation, ticket, *grant, *bootstrap);
       } else {
         owner->Close();
       }

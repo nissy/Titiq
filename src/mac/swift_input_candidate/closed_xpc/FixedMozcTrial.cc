@@ -8,7 +8,6 @@
 #include <unistd.h>
 
 #include <cerrno>
-#include <cstdlib>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -34,66 +33,89 @@ bool SameNode(const struct stat& a, const struct stat& b) {
   return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 
-// Non-user storage with a fixed trusted base and no externally supplied
-// path. Keep the directory descriptor for proof. Mozc currently takes a
-// path, so these checks are not an atomic defense against a hostile same UID.
+// A dedicated runner must create this otherwise unused directory in its
+// own isolated filesystem. No caller, environment or XPC path is accepted.
+constexpr char kBase[] = "/private/tmp/titiq-fixed-xpc-runner";
+constexpr char kProfile[] = "profile";
+
+bool CurrentDirectory(int fd, const struct stat& own) {
+  struct stat current{};
+  return fd >= 0 && fstat(fd, &current) == 0 && OwnDirectory(current) && SameNode(current, own);
+}
+
+bool DirectoryEmpty(int fd) {
+  const int copy = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+  if (copy < 0) return false;
+  DIR* directory = fdopendir(copy);
+  if (!directory) {
+    close(copy);
+    return false;
+  }
+  bool empty = true;
+  for (;;) {
+    errno = 0;
+    const auto* entry = readdir(directory);
+    if (!entry) {
+      empty = errno == 0;
+      break;
+    }
+    const std::string_view name(entry->d_name);
+    if (name != "." && name != "..") {
+      empty = false;
+      break;
+    }
+  }
+  return closedir(directory) == 0 && empty;
+}
+
+// Creation is relative to the physically opened runner directory. Mozc's
+// later path API is not atomic against malicious same-UID name replacement.
 class EmptyProfile {
  public:
   EmptyProfile() = default;
   EmptyProfile(const EmptyProfile&) = delete;
   EmptyProfile& operator=(const EmptyProfile&) = delete;
   ~EmptyProfile() {
-    if (fd_ >= 0) close(fd_);
-    // No recursive removal or path-following cleanup in this helper.
-    // Exact profile reclamation is a separate isolated-runner obligation.
+    if (profile_ >= 0) close(profile_);
+    if (base_ >= 0) close(base_);
+    // Never unlink on this signed code path. Reclamation belongs to the
+    // isolated runner, with its own verified/still-owned root.
   }
 
   bool Open() {
-    struct stat base{};
+    struct stat tmp{};
     if (geteuid() == 0 || geteuid() != getuid() ||
-        lstat("/private/tmp", &base) != 0 || !S_ISDIR(base.st_mode) ||
-        base.st_uid != 0 || !(base.st_mode & S_ISVTX)) return false;
-    path_ = "/private/tmp/tq-fixed-xpc.XXXXXX";
-    if (!mkdtemp(path_.data()) || lstat(path_.c_str(), &own_) != 0 || !OwnDirectory(own_))
-      return false;
-    fd_ = open(path_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-    if (!Current()) return false;
-    const int copy = fcntl(fd_, F_DUPFD_CLOEXEC, 0);
-    if (copy < 0) return false;
-    DIR* directory = fdopendir(copy);
-    if (!directory) {
-      close(copy);
-      return false;
-    }
-    bool empty = true;
-    for (;;) {
-      errno = 0;
-      const auto* entry = readdir(directory);
-      if (!entry) {
-        empty = errno == 0;
-        break;
-      }
-      const std::string_view name(entry->d_name);
-      if (name != "." && name != "..") {
-        empty = false;
-        break;
-      }
-    }
-    return closedir(directory) == 0 && empty && Current();
+        lstat("/private/tmp", &tmp) != 0 || !S_ISDIR(tmp.st_mode) ||
+        tmp.st_uid != 0 || !(tmp.st_mode & S_ISVTX) ||
+        lstat(kBase, &own_base_) != 0 || !OwnDirectory(own_base_)) return false;
+    base_ = open(kBase, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (!CurrentBase() || !DirectoryEmpty(base_) || !CurrentBase() ||
+        mkdirat(base_, kProfile, 0700) != 0 ||
+        fstatat(base_, kProfile, &own_profile_, AT_SYMLINK_NOFOLLOW) != 0 ||
+        !OwnDirectory(own_profile_)) return false;
+    profile_ = openat(base_, kProfile, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    return Current() && DirectoryEmpty(profile_) && Current();
   }
 
   bool Current() const {
-    struct stat path{}, fd{};
-    return fd_ >= 0 && fstat(fd_, &fd) == 0 && OwnDirectory(fd) && SameNode(fd, own_) &&
-        lstat(path_.c_str(), &path) == 0 && OwnDirectory(path) && SameNode(path, own_);
+    struct stat entry{};
+    return CurrentBase() && CurrentDirectory(profile_, own_profile_) &&
+        fstatat(base_, kProfile, &entry, AT_SYMLINK_NOFOLLOW) == 0 &&
+        OwnDirectory(entry) && SameNode(entry, own_profile_);
   }
 
-  const std::string& Path() const { return path_; }
+  static std::string Path() { return std::string(kBase) + "/" + kProfile; }
 
  private:
-  std::string path_;
-  int fd_ = -1;
-  struct stat own_{};
+  bool CurrentBase() const {
+    struct stat entry{};
+    return CurrentDirectory(base_, own_base_) && lstat(kBase, &entry) == 0 &&
+        OwnDirectory(entry) && SameNode(entry, own_base_);
+  }
+
+  int base_ = -1;
+  int profile_ = -1;
+  struct stat own_base_{}, own_profile_{};
 };
 
 using commands::Command;
