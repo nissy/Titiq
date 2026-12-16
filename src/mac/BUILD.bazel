@@ -940,6 +940,7 @@ mozc_objc_library(
     visibility = ["//visibility:private"],
     deps = [
         ":swift_input_candidate_peer_types",
+        "//ipc",
         "//ipc:fixed_peer_frame",
         "//ipc:fixed_peer_socket_io",
     ],
@@ -987,9 +988,21 @@ mozc_macos_application(
     deps = [":swift_input_candidate_main"],
 )
 
-# Manual packaging only. Neither binary opens a connection or starts a
-# service. This is not a dependency of any existing product or candidate.
+# Isolated manual candidate. No connection, service, or normal startup.
+# This target is not a dependency of any existing product.
 _CLOSED_XPC_BUNDLE_ID = MACOS_BUNDLE_ID_PREFIX + ".SwiftCandidateIPC"
+
+mozc_objc_library(
+    name = "swift_input_candidate_closed_xpc_main",
+    srcs = ["swift_input_candidate/closed_xpc/ContainerMain.cc"],
+    copts = ["-DTITIQ_CLOSED_CONTAINER_ID=" + _CLOSED_XPC_BUNDLE_ID],
+    tags = ["manual"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":swift_input_candidate_controller",
+        ":swift_input_candidate_os_admission",
+    ],
+)
 
 mozc_objc_library(
     name = "swift_input_candidate_closed_xpc_helper_main",
@@ -1022,7 +1035,7 @@ mozc_macos_application(
     infoplists = ["swift_input_candidate/closed_xpc/ContainerInfo.plist"],
     tags = ["manual"],
     xpc_services = [":swift_input_candidate_closed_xpc_helper"],
-    deps = [":swift_input_candidate_main"],
+    deps = [":swift_input_candidate_closed_xpc_main"],
 )
 
 # The one migrated LiveEditor contract exercises the same controller library.

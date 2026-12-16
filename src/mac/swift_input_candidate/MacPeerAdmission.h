@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #pragma once
 
+#include <string_view>
+
 #include "client/admitted_peer.h"
 
 namespace mozc::client {
@@ -13,8 +15,11 @@ class MacPeerAdmission final {
   }
 
  private:
-  // Build-only OS adapters. No caller or trusted release-spec issuer is
-  // wired, and an inspected socket cannot be used to send or mint a peer.
+  // The manual outer's read-only entry may observe a verdict, not take
+  // ownership of the private ReleaseSpec or create a peer.
+  friend bool InspectClosedCandidateRelease(std::string_view outer_id,
+                                            std::string_view pinned_team)
+      __attribute__((visibility("hidden")));
   struct ReleaseSpec;
   class Control;
   class QuarantinedSocket;

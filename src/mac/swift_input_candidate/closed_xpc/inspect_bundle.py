@@ -27,7 +27,7 @@ def demand(condition, message):
         raise ValueError(message)
 
 
-def inspect_macho(archive, name, directory, expect_swift):
+def inspect_macho(archive, name, directory, expect_swift, release_inspector=False):
     payload = archive.read(name)
     path = directory / ("container-mach" if expect_swift else "helper-mach")
     with path.open("xb") as f:
@@ -37,7 +37,14 @@ def inspect_macho(archive, name, directory, expect_swift):
         ["/usr/bin/nm", "-m", str(path)], text=True, timeout=10)
     loads = subprocess.check_output(
         ["/usr/bin/otool", "-l", str(path)], text=True, timeout=10)
-    bad = [token for token in NO_START if token in symbols]
+    if release_inspector:
+        demand(expect_swift, "release inspection is outer-only")
+        demand(all(token in symbols for token in (
+            "InspectClosedCandidateRelease", "SecCodeCopySelf", "SecCodeCheckValidity",
+            "SecStaticCodeCheckValidity", "SecCodeCopySigningInformation",
+        )), "missing linked read-only release inspection")
+    bad = [token for token in NO_START if token in symbols and
+           not (release_inspector and token == "SecCodeCheckValidity")]
     demand(not bad, f"{name}: unexpected linked symbols {bad}")
     if not expect_swift:
         demand(not any(token in symbols for token in ("_xpc_", "NSXPC", "SecCode", "Engine")),
@@ -58,11 +65,12 @@ def inspect_macho(archive, name, directory, expect_swift):
     return {
         "binary_sha256": hashlib.sha256(payload).hexdigest(),
         "swift_controller_linked": expect_swift,
+        **({"release_inspector_linked": True} if release_inspector else {}),
         "has_macho_code_signature_command": "LC_CODE_SIGNATURE" in loads,
     }
 
 
-def inspect(path, prefix):
+def inspect(path, prefix, release_inspector=False):
     app = f"{CONTAINER}.app/Contents"
     xpc = f"{app}/XPCServices/{HELPER}.xpc/Contents"
     container_id = prefix + ".SwiftCandidateIPC"
@@ -98,7 +106,8 @@ def inspect(path, prefix):
                "container is not the closed background app")
         demand(helper.get("XPCService") == {"ServiceType": "Application"},
                "unexpected XPC service declaration")
-        owner_link = inspect_macho(archive, f"{app}/MacOS/{CONTAINER}", Path(directory), True)
+        owner_link = inspect_macho(archive, f"{app}/MacOS/{CONTAINER}", Path(directory), True,
+                                   release_inspector)
         helper_link = inspect_macho(archive, f"{xpc}/MacOS/{HELPER}", Path(directory), False)
     with path.open("rb") as f:
         bundle_sha = hashlib.file_digest(f, "sha256").hexdigest()
@@ -116,9 +125,12 @@ def main():
     parser.add_argument("archive", type=Path)
     parser.add_argument("--product-id-prefix", required=True,
                         help="MACOS_BUNDLE_ID_PREFIX from this build")
+    parser.add_argument("--expect-release-inspector", action="store_true",
+                        help="check linkage only; do not run or authenticate either executable")
     args = parser.parse_args()
     demand(os.uname().sysname == "Darwin", "macOS Mach-O inspection is required")
-    print(json.dumps(inspect(args.archive, args.product_id_prefix), indent=2))
+    print(json.dumps(inspect(args.archive, args.product_id_prefix,
+                             args.expect_release_inspector), indent=2))
 
 
 if __name__ == "__main__":
