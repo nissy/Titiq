@@ -687,8 +687,8 @@ bool RunOffscreenKeys(const std::shared_ptr<Flight>& flight, dispatch_queue_t qu
     auto conn = std::make_unique<SignedFixedConnection>(flight, queue, std::move(offer));
     auto* prepared = conn.get();
     __attribute__((objc_precise_lifetime)) TQSwiftInputController* entry =
-        [TQSwiftInputController isolatedControllerWithClient:field
-          endpoint:std::move(conn) display:[TQNoEditorCandidateDrawing new]];
+        mozc::mac_candidate::MakeIsolatedController(
+          field, std::move(conn), [TQNoEditorCandidateDrawing new]);
     if (!entry || entry.class != TQSwiftInputController.class || !current()) return false;
     [entry activateServer:field];
     const bool letter = current() && Key(entry, field, kVK_ANSI_A, @"a") &&

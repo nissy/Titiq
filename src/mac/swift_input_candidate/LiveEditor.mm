@@ -1201,8 +1201,8 @@ int Run(NSDictionary* scenario, NSString* captureDir, std::optional<bool> firstW
         @"matcher_sha":String(kUnchangedMatcherBodySHA)});
   auto endpoint = std::make_unique<IsolatedConnection>(std::move(engine).value(), seen, reconversion);
   IsolatedConnection* testSettings = endpoint.get();
-  TQSwiftInputController* entry = [TQSwiftInputController
-      isolatedControllerWithClient:g_editor endpoint:std::move(endpoint) display:g_drawing];
+  TQSwiftInputController* entry = mozc::mac_candidate::MakeIsolatedController(
+      g_editor, std::move(endpoint), g_drawing);
   if (!entry || entry.class != TQSwiftInputController.class) return 2;
   [entry activateServer:g_editor];
   if (!seen.session) return 2;

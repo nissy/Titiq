@@ -261,56 +261,6 @@ struct OneEvaluation {
 }
 @end
 
-// Test access to the existing common initializer, without creating an
-// IMKServer or asking Cocoa to register an input source.
-@interface TQSwiftInputController (TQLocalPortProbeAccess) <TQTrialPort>
-- (instancetype)initWithServer:(IMKServer*)server delegate:(id)delegate client:(id)client
-                       endpoint:(std::unique_ptr<mozc::mac_candidate::Connection>)endpoint
-                        display:(id<TQSwiftCandidateDisplay>)display;
-@end
-
-@interface TQLocalPortProbe : TQSwiftInputController {
- @public
-  TQTrialEdit* capturedEdit;
-  TQTrialQuery* capturedQuery;
-  BOOL armCommit;
-  BOOL invalidated;
-  NSUInteger authorizationCalls;
-  NSUInteger gettersAtInvalidation;
-  NSUInteger readBlocksAfterInvalidation;
-  TQTrialWrite armedOfferResult;
-}
-@end
-
-@implementation TQLocalPortProbe
-- (TQTrialWrite)trialOffer:(TQTrialEdit*)edit host:(id)host query:(TQTrialQuery*)query
-             authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead
-                 authorize:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorize {
-  if (!armCommit) {
-    capturedEdit = edit;
-    capturedQuery = query;
-    return [super trialOffer:edit host:host query:query authorizeRead:authorizeRead authorize:authorize];
-  }
-  armCommit = NO;
-  TQProbeText* field = host;
-  armedOfferResult = [super trialOffer:edit host:host query:query
-      authorizeRead:^BOOL(TQTrialObserved* fact) {
-        if (invalidated) ++readBlocksAfterInvalidation;
-        return authorizeRead(fact);
-      } authorize:^BOOL(TQTrialObserved* fact) {
-        if (++authorizationCalls != 1) return NO;
-        const BOOL permitted = authorize(fact);  // The actual Swift willWrite, once.
-        if (permitted && edit.isCommit && fact.host == host && !fact.secure) {
-          gettersAtInvalidation = field.fieldGetterAttempts;
-          invalidated = YES;
-          [self deactivateServer:host];  // Re-enter after approval; don't synthesize it.
-        }
-        return permitted;
-      }];
-  return armedOfferResult;
-}
-@end
-
 @interface TQCandidatePicture : NSObject {
  @public
   mozc::commands::CandidateWindow window;
@@ -831,8 +781,8 @@ uint64_t PreparedPassivePreview(SingleWire& wire, bool displayOnly, uint64_t pre
   TQSDKInputProbe* drawing = SDKEntry(host);
   [drawing prepareCandidateView];
   auto endpoint = displayOnly ? wire.MakePassivePreviewEndpoint() : wire.MakeEndpoint();
-  TQSwiftInputController* entry = [TQSwiftInputController isolatedControllerWithClient:host
-      endpoint:std::move(endpoint) display:drawing];
+  TQSwiftInputController* entry = mozc::mac_candidate::MakeIsolatedController(
+      host, std::move(endpoint), drawing);
   Check(entry && PassiveProbeIsNonactive(), "isolated inactive prepared preview controller");
   const int openings = wire.openings;
   const size_t controls = wire.calls.size();
@@ -884,7 +834,7 @@ uint64_t PreparedPassivePreview(SingleWire& wire, bool displayOnly, uint64_t pre
     const auto tap = [drawing captureClick:0];
     const bool matched = tap && [drawing isCurrentFirstDrawnRow:*tap];
     Check(matched, "the real view delivered exactly the first painted row and current ticket");
-    [entry candidateRow:tap->candidate ticket:tap->ticket client:host];
+    mozc::mac_candidate::SelectIsolatedCandidate(entry, tap->candidate, tap->ticket, host);
     const bool blocked = wire.editor_calls == sends && wire.calls.size() == wireCount &&
         host.fieldGetterAttempts == reads && host.markAttempts == marks && !host.insertAttempts &&
         host.trialRevision == revision && drawing.draws == 1 &&
@@ -1234,9 +1184,8 @@ void RejectOpening(SingleWire& wire, SingleWire::Fault fault, bool product, NSSt
   wire.fault = fault;
   @autoreleasepool {
     TQProbeText* field = [TQProbeText new];
-    TQSwiftInputController* entry = [TQSwiftInputController
-        isolatedControllerWithClient:field endpoint:wire.MakeEndpoint(product)
-        display:[TQNoEditorCandidateDrawing new]];
+    TQSwiftInputController* entry = mozc::mac_candidate::MakeIsolatedController(
+        field, wire.MakeEndpoint(product), [TQNoEditorCandidateDrawing new]);
     Check(entry && entry.class == TQSwiftInputController.class, "shared SDK entry and local endpoint");
     [entry activateServer:field];
     const BOOL handled = Key(entry, field, kVK_ANSI_A, @"a");
@@ -1262,9 +1211,8 @@ void BoundKeyCase(SingleWire& wire, SingleWire::Fault fault, NSString* name) {
   size_t after = 0;
   @autoreleasepool {
     TQProbeText* field = [TQProbeText new];
-    TQSwiftInputController* entry = [TQSwiftInputController
-        isolatedControllerWithClient:field endpoint:wire.MakeEndpoint()
-        display:[TQNoEditorCandidateDrawing new]];
+    TQSwiftInputController* entry = mozc::mac_candidate::MakeIsolatedController(
+        field, wire.MakeEndpoint(), [TQNoEditorCandidateDrawing new]);
     Check(entry && entry.class == TQSwiftInputController.class, "shared SDK entry and local endpoint");
     [entry activateServer:field];
     Check(wire.setup == SingleDelivery::kReply && wire.calls.size() == begin+2 &&
@@ -1332,6 +1280,7 @@ mozc::config::Config PlainPreparedFixtureConfig() {
   return config;
 }
 
+#if defined(TITIQ_VERIFY_INSTANCE)
 // One local bridge regression, with the same Prepared Session and in-memory
 // host as the other manual SDK probes. Zero-edit receipts contain no text.
 int CheckLocalActivePort() {
@@ -1363,16 +1312,22 @@ int CheckLocalActivePort() {
   uint64_t session = 0;
   std::optional<size_t> closeFrom;
   struct Result { int code; NSString* reason; };
+  mozc::mac_candidate::LocalPortProbeState trace;
   auto exercise = [&]() -> Result {
     TQProbeText* a = [TQProbeText new];
     TQProbeText* b = [TQProbeText new];
     TQProbeText* n = [TQProbeText new];
-    TQSwiftInputController* unbound = [[TQSwiftInputController alloc]
-        initWithServer:nil delegate:nil client:n
-              endpoint:std::unique_ptr<mozc::mac_candidate::Connection>{} display:nil];
-    TQLocalPortProbe* entry = [TQLocalPortProbe isolatedControllerWithClient:a
-        endpoint:wire.MakeEndpoint() display:[TQNoEditorCandidateDrawing new]];
-    if (unbound.class != TQSwiftInputController.class || entry.class != TQLocalPortProbe.class) {
+    __weak id<TQTrialPort> unboundPort = nil;
+    __weak id<TQTrialPort> activePort = nil;
+    __attribute__((objc_precise_lifetime)) TQSwiftInputController* unbound =
+        mozc::mac_candidate::MakeLocalPortProbeController(
+            n, nullptr, nil, nullptr, &unboundPort, nil);
+    __attribute__((objc_precise_lifetime)) TQSwiftInputController* entry =
+        mozc::mac_candidate::MakeLocalPortProbeController(
+            a, wire.MakeEndpoint(), [TQNoEditorCandidateDrawing new], &trace, &activePort,
+            ^NSUInteger(id host) { return ((TQProbeText*)host).fieldGetterAttempts; });
+    if (unbound.class != TQSwiftInputController.class || entry.class != TQSwiftInputController.class ||
+        !unboundPort || !activePort) {
       return {2, @"controller_unverified"};
     }
     if (!PassiveProbeIsNonactive()) return {4, @"nonactivation_before_activate"};
@@ -1380,7 +1335,7 @@ int CheckLocalActivePort() {
     [entry activateServer:a];
     auto end = [&](int code, NSString* reason) -> Result {
       closeFrom = wire.calls.size();
-      if (!entry->invalidated) [entry deactivateServer:a];
+      if (!trace.invalidated) [entry deactivateServer:a];
       [unbound deactivateServer:n];
       return PassiveProbeIsNonactive() ? Result{code, reason} : Result{4, @"nonactivation_lost"};
     };
@@ -1394,8 +1349,8 @@ int CheckLocalActivePort() {
     if (!PassiveProbeIsNonactive()) return end(4, @"nonactivation_before_letter");
     const BOOL letter = Key(entry, a, kVK_ANSI_A, @"a");
     if (!PassiveProbeIsNonactive()) return end(4, @"nonactivation_after_letter");
-    TQTrialEdit* edit = entry->capturedEdit;
-    TQTrialQuery* query = entry->capturedQuery;
+    TQTrialEdit* edit = trace.capturedEdit;
+    TQTrialQuery* query = trace.capturedQuery;
     const bool valid = session && letter && edit && query && !edit.isCommit &&
         wire.editor_calls == 1 && wire.calls.size() == 3 &&
         wire.latest == SingleDelivery::kReply && wire.calls.back().evaluated &&
@@ -1431,14 +1386,14 @@ int CheckLocalActivePort() {
       return redacted && result == TQTrialWriteNotOffered && !readBlocks && !writeBlocks && noWrite &&
           noWire && client.fieldGetterAttempts == reads && a.fieldGetterAttempts == activeReads;
     };
-    const bool nilClosed = closed((id<TQTrialPort>)unbound, n, @"nil_endpoint");
+    const bool nilClosed = closed(unboundPort, n, @"nil_endpoint");
     if (!PassiveProbeIsNonactive()) return end(4, @"nonactivation_after_nil");
-    const bool wrongClosed = closed((id<TQTrialPort>)entry, b, @"wrong_host");
+    const bool wrongClosed = closed(activePort, b, @"wrong_host");
     if (!PassiveProbeIsNonactive()) return end(4, @"nonactivation_before_return");
     if (!nilClosed || !wrongClosed) return end(1, @"closed_port_observed_or_offered");
 
     const auto before = wire.calls.size();
-    entry->armCommit = YES;
+    trace.armCommit = YES;
     const BOOL handled = Key(entry, a, kVK_Return, @"\r");
     if (!PassiveProbeIsNonactive()) return end(4, @"nonactivation_after_return");
     const auto afterGetters = a.fieldGetterAttempts;
@@ -1447,18 +1402,18 @@ int CheckLocalActivePort() {
         wire.latest == SingleDelivery::kReply && wire.calls.back().input.type() == Input::SEND_KEY &&
         wire.calls.back().input.id() == session && wire.calls.back().input.key().special_key() == KeyEvent::ENTER &&
         wire.calls.back().evaluated && wire.calls.back().evaluation_result;
-    const bool armReached = oneReply && entry->invalidated && entry->authorizationCalls == 1;
-    const bool noPostReads = entry->invalidated && entry->gettersAtInvalidation == afterGetters &&
-        !entry->readBlocksAfterInvalidation;
+    const bool armReached = oneReply && trace.invalidated && trace.authorizationCalls == 1;
+    const bool noPostReads = trace.invalidated && trace.gettersAtInvalidation == afterGetters &&
+        !trace.readBlocksAfterInvalidation;
     Log(@{@"phase":@"deactivation_after_authorization", @"same_real_return_reply":@(oneReply),
-          @"swift_block_calls":@(entry->authorizationCalls), @"deactivation_reached":@(entry->invalidated),
+          @"swift_block_calls":@(trace.authorizationCalls), @"deactivation_reached":@(trace.invalidated),
           @"no_postauth_getters_or_read_blocks":@(noPostReads), @"no_setter":@(noSetter),
-          @"not_offered":@(entry->armedOfferResult == TQTrialWriteNotOffered), @"handled":@(handled)});
-    if (entry->invalidated && (!noSetter || !noPostReads || wire.editor_calls > 2)) {
+          @"not_offered":@(trace.armedOfferResult == TQTrialWriteNotOffered), @"handled":@(handled)});
+    if (trace.invalidated && (!noSetter || !noPostReads || wire.editor_calls > 2)) {
       return end(1, @"effect_after_deactivation");
     }
     if (!armReached) return end(2, @"authorization_boundary_unverified");
-    if (!handled || entry->armedOfferResult != TQTrialWriteNotOffered ||
+    if (!handled || trace.armedOfferResult != TQTrialWriteNotOffered ||
         wire.openings != 1 || wire.invalid_exposed || wire.legacy_factory || wire.starts) {
       return end(1, @"write_not_rejected_or_route_changed");
     }
@@ -1478,6 +1433,8 @@ int CheckLocalActivePort() {
 }
 
 // One off-screen SDK ingress contract using its own empty, isolated profile.
+#endif
+
 int ProtectDuringFinalRevision() {
   auto outcome = [](int code, NSString* reason) {
     Log(@{@"phase":@"final_revision_end", @"status":code == 0 ? @"PASS_OFFSCREEN_ONLY" :
@@ -1516,8 +1473,8 @@ int ProtectDuringFinalRevision() {
   bool expectDelete = false;
   auto probe = [&]() -> Verdict {
     TQFinalRevisionProtectionProbe* field = [TQFinalRevisionProtectionProbe new];
-    TQSwiftInputController* entry = [TQSwiftInputController
-        isolatedControllerWithClient:field endpoint:wire.MakeEndpoint() display:[TQNoEditorCandidateDrawing new]];
+    TQSwiftInputController* entry = mozc::mac_candidate::MakeIsolatedController(
+        field, wire.MakeEndpoint(), [TQNoEditorCandidateDrawing new]);
     if (!entry || entry.class != TQSwiftInputController.class) return {2, @"sdk_entry_unavailable"};
     if (!PassiveProbeIsNonactive()) return {4, @"nonactivation_before_activate"};
     [entry activateServer:field];
@@ -1766,9 +1723,9 @@ int UnixSdkProbe(UnixReturnFault fault) {
   NSUInteger marks = 0, inserts = 0, mark_length = 0;
   @autoreleasepool {
     TQProbeText* field = [TQProbeText new];
-    TQSwiftInputController* entry = [TQSwiftInputController isolatedControllerWithClient:field
-        endpoint:mozc::mac_trial::MakeUnixSessionProbe(dirs->child, fault, seen)
-        display:[TQNoEditorCandidateDrawing new]];
+    TQSwiftInputController* entry = mozc::mac_candidate::MakeIsolatedController(
+        field, mozc::mac_trial::MakeUnixSessionProbe(dirs->child, fault, seen),
+            [TQNoEditorCandidateDrawing new]);
     sdk = entry && entry.class == TQSwiftInputController.class;
     if (sdk) {
       [entry activateServer:field];
@@ -2015,7 +1972,11 @@ int main(int argc, char** argv) {
       return ProtectDuringFinalRevision();
     }
     if (argc == 2 && std::string_view(argv[1]) == "--local-active-port") {
+#if defined(TITIQ_VERIFY_INSTANCE)
       return CheckLocalActivePort();
+#else
+      return 77;
+#endif
     }
     if (argc == 2 && std::string_view(argv[1]) == "--candidate-down-appkit-flags") {
       return CandidateDownAppKitFlags();

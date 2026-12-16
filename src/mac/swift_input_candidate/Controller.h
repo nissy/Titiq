@@ -45,10 +45,39 @@ class Connection {
 @end
 
 @interface TQSwiftInputController : IMKInputController
-// The isolated driver calls the same factory/SDK entry, but explicitly
-// substitutes a local endpoint, editor and drawing sink. Never registers IMK.
-+ (instancetype)isolatedControllerWithClient:(id)client
-                                   endpoint:(std::unique_ptr<mozc::mac_candidate::Connection>)endpoint
-                                    display:(id<TQSwiftCandidateDisplay>)display;
-- (void)candidateRow:(int32_t)row ticket:(uint64_t)ticket client:(id)client;
 @end
+
+namespace mozc::mac_candidate {
+
+// The offscreen fixtures use the actual SDK class without registering it.
+// Keep fixture construction and candidate clicks off the SDK selector surface.
+TQSwiftInputController* MakeIsolatedController(
+    id client, std::unique_ptr<Connection> endpoint,
+    id<TQSwiftCandidateDisplay> display);
+void SelectIsolatedCandidate(TQSwiftInputController* controller, int32_t row,
+                             uint64_t ticket, id client);
+
+#if defined(TITIQ_VERIFY_INSTANCE)
+// The direct local-port regression owns this trace until the controllers
+// and their Prepared Edits are gone. No tap exists in non-verify builds.
+struct LocalPortProbeState {
+  TQTrialEdit* capturedEdit = nil;
+  TQTrialQuery* capturedQuery = nil;
+  BOOL armCommit = NO;
+  BOOL invalidated = NO;
+  NSUInteger authorizationCalls = 0;
+  NSUInteger gettersAtInvalidation = 0;
+  NSUInteger readBlocksAfterInvalidation = 0;
+  TQTrialWrite armedOfferResult = TQTrialWriteNotOffered;
+};
+
+// Without a trace this constructs the same physically unbound port used by
+// normal SDK initialization. A trace requires a real isolated endpoint.
+TQSwiftInputController* MakeLocalPortProbeController(
+    id client, std::unique_ptr<Connection> endpoint,
+    id<TQSwiftCandidateDisplay> display, LocalPortProbeState* trace,
+    __weak id<TQTrialPort>* observed_port,
+    NSUInteger (^getters)(id host));
+#endif
+
+}  // namespace mozc::mac_candidate

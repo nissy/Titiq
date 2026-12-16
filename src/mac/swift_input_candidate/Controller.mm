@@ -36,97 +36,31 @@ TQTrialLifecycle* SharedLifecycle() {
 @implementation TQCandidatePacket
 @end
 
-@interface TQSwiftInputController () <TQTrialPort>
-- (instancetype)initWithServer:(IMKServer*)server delegate:(id)delegate client:(id)client
-                       endpoint:(std::unique_ptr<Connection>)endpoint
-                        display:(id<TQSwiftCandidateDisplay>)display;
-@end
-
-@implementation TQSwiftInputController {
+// This object never serves as the IMK controller or points back to it.
+@interface TQSwiftTrialPort : NSObject <TQTrialPort> {
+ @package
   std::unique_ptr<Connection> _endpoint;
   TQTrialOwner* _trialOwner;
-  KeyCodeMap* _keyMap;
   __weak id _currentClient;
   id<TQSwiftCandidateDisplay> _display;
 }
+- (instancetype)initWithEndpoint:(std::unique_ptr<Connection>)endpoint
+                         display:(id<TQSwiftCandidateDisplay>)display;
+@end
 
-- (instancetype)initWithServer:(IMKServer*)server delegate:(id)delegate client:(id)client {
-  if (!server) return nil;
-  // No admitted production endpoint exists yet. An installed service is not
-  // discovered as a side effect of entering either initializer.
-  return [self initWithServer:server delegate:delegate client:client endpoint:nullptr display:nil];
-}
-
-+ (instancetype)isolatedControllerWithClient:(id)client endpoint:(std::unique_ptr<Connection>)endpoint
-                                     display:(id<TQSwiftCandidateDisplay>)display {
-  if (!endpoint || !client || !display) return nil;
-  return [[self alloc] initWithServer:nil delegate:nil client:client endpoint:std::move(endpoint) display:display];
-}
-
-- (instancetype)initWithServer:(IMKServer*)server delegate:(id)delegate client:(id)client
-                       endpoint:(std::unique_ptr<Connection>)endpoint
-                        display:(id<TQSwiftCandidateDisplay>)display {
-  self = server ? [super initWithServer:server delegate:delegate client:client] : [super init];
+@implementation TQSwiftTrialPort
+- (instancetype)initWithEndpoint:(std::unique_ptr<Connection>)endpoint
+                         display:(id<TQSwiftCandidateDisplay>)display {
+  self = [super init];
   if (self) {
     _endpoint = std::move(endpoint);
     _display = display;
     _trialOwner = [TQTrialOwner new];
-    _keyMap = [KeyCodeMap new];
   }
   return self;
 }
 
 - (TQTrialOwner*)trialOwner { return _trialOwner; }
-
-- (void)activateServer:(id)sender {
-  _currentClient = sender;
-  if (_endpoint && sender) [SharedLifecycle() activateHost:sender port:self];
-}
-
-- (void)deactivateServer:(id)sender {
-  if (_currentClient == sender) _currentClient = nil;
-  if (_endpoint && sender) [SharedLifecycle() deactivateHost:sender port:self];
-}
-
-- (NSUInteger)recognizedEvents:(id)sender {
-  if (!_endpoint) return 0;
-  return NSEventMaskKeyDown | (_endpoint->SelectionFixture() ? NSEventMaskLeftMouseDown : 0);
-}
-
-// Only trialOffer, after Swift's authorization, may write the document.
-// Native composition callbacks and selector commands remain unsupported until
-// they are routed through Swift. Ordinary key handling follows handleEvent.
-- (void)updateComposition {}
-- (void)cancelComposition {}
-- (void)commitComposition:(id)sender {}
-- (void)doCommandBySelector:(SEL)action commandDictionary:(NSDictionary*)parameters {}
-
-- (BOOL)handleEvent:(NSEvent*)event client:(id)sender {
-  if (!_endpoint || !sender || !event) return NO;
-  TQTrialKeyIntent intent = TQTrialKeyIntentOrdinary;
-  TQKeyPacket* packet = TrialKey(_keyMap, event, intent);
-  if (_endpoint->SelectionFixture()) {
-    if (packet && intent == TQTrialKeyIntentKana) {
-      const NSTimeInterval time = event.timestamp > 0 ? event.timestamp : NSProcessInfo.processInfo.systemUptime;
-      return [SharedLifecycle() selectionFixtureKanaAt:time host:sender port:self];
-    }
-    if (event.type == NSEventTypeKeyDown || event.type == NSEventTypeLeftMouseDown) {
-      [SharedLifecycle() interruptFixtureSelectionHost:sender port:self];
-    }
-  }
-  return packet && [SharedLifecycle() handleKey:packet code:packet->key.key_code()
-                                        intent:intent host:sender port:self];
-}
-
-- (void)setValue:(id)value forTag:(long)tag client:(id)sender {
-  if (_endpoint && sender && [value isKindOfClass:[NSString class]]) {
-    [SharedLifecycle() inputSourceModeIdentifier:(NSString*)value host:sender port:self];
-  }
-}
-
-- (void)candidateRow:(int32_t)row ticket:(uint64_t)ticket client:(id)client {
-  if (_endpoint && client) [SharedLifecycle() candidate:row ticket:ticket host:client port:self];
-}
 
 - (id)trialOpenSession {
   const uint64_t id = _endpoint ? _endpoint->Open() : 0;
@@ -343,3 +277,183 @@ TQTrialLifecycle* SharedLifecycle() {
   }
 }
 @end
+
+namespace {
+// Use C++ storage so an Objective-C ivar lookup isn't a port accessor.
+struct SDKEntryState {
+  TQSwiftTrialPort* port = nil;
+  KeyCodeMap* keyMap = nil;
+};
+}  // namespace
+
+@implementation TQSwiftInputController {
+ @package
+  SDKEntryState _entry;
+}
+
+- (instancetype)initWithServer:(IMKServer*)server delegate:(id)delegate client:(id)client {
+  if (!server) return nil;
+  self = [super initWithServer:server delegate:delegate client:client];
+  if (self) {
+    // Normal SDK initialization does not discover or admit an endpoint.
+    _entry.port = [[TQSwiftTrialPort alloc] initWithEndpoint:nullptr display:nil];
+    _entry.keyMap = [KeyCodeMap new];
+  }
+  return self;
+}
+
+- (void)activateServer:(id)sender {
+  __attribute__((objc_precise_lifetime)) TQSwiftTrialPort* port = _entry.port;
+  if (!port) return;
+  port->_currentClient = sender;
+  if (port->_endpoint && sender) [SharedLifecycle() activateHost:sender port:port];
+}
+
+- (void)deactivateServer:(id)sender {
+  __attribute__((objc_precise_lifetime)) TQSwiftTrialPort* port = _entry.port;
+  if (!port) return;
+  if (port->_currentClient == sender) port->_currentClient = nil;
+  if (port->_endpoint && sender) [SharedLifecycle() deactivateHost:sender port:port];
+}
+
+- (NSUInteger)recognizedEvents:(id)sender {
+  __attribute__((objc_precise_lifetime)) TQSwiftTrialPort* port = _entry.port;
+  if (!port || !port->_endpoint) return 0;
+  return NSEventMaskKeyDown | (port->_endpoint->SelectionFixture() ? NSEventMaskLeftMouseDown : 0);
+}
+
+// Only trialOffer, after Swift's authorization, may write the document.
+// Native composition callbacks and selector commands remain unsupported until
+// they are routed through Swift. Ordinary key handling follows handleEvent.
+- (void)updateComposition {}
+- (void)cancelComposition {}
+- (void)commitComposition:(id)sender {}
+- (void)doCommandBySelector:(SEL)action commandDictionary:(NSDictionary*)parameters {}
+
+- (BOOL)handleEvent:(NSEvent*)event client:(id)sender {
+  __attribute__((objc_precise_lifetime)) TQSwiftTrialPort* port = _entry.port;
+  if (!port || !port->_endpoint || !sender || !event) return NO;
+  TQTrialKeyIntent intent = TQTrialKeyIntentOrdinary;
+  TQKeyPacket* packet = TrialKey(_entry.keyMap, event, intent);
+  if (port->_endpoint->SelectionFixture()) {
+    if (packet && intent == TQTrialKeyIntentKana) {
+      const NSTimeInterval time = event.timestamp > 0 ? event.timestamp : NSProcessInfo.processInfo.systemUptime;
+      return [SharedLifecycle() selectionFixtureKanaAt:time host:sender port:port];
+    }
+    if (event.type == NSEventTypeKeyDown || event.type == NSEventTypeLeftMouseDown) {
+      [SharedLifecycle() interruptFixtureSelectionHost:sender port:port];
+    }
+  }
+  return packet && [SharedLifecycle() handleKey:packet code:packet->key.key_code()
+                                        intent:intent host:sender port:port];
+}
+
+- (void)setValue:(id)value forTag:(long)tag client:(id)sender {
+  __attribute__((objc_precise_lifetime)) TQSwiftTrialPort* port = _entry.port;
+  if (port && port->_endpoint && sender && [value isKindOfClass:[NSString class]]) {
+    [SharedLifecycle() inputSourceModeIdentifier:(NSString*)value host:sender port:port];
+  }
+}
+
+@end
+
+namespace {
+TQSwiftInputController* MakeOffscreenEntry(TQSwiftTrialPort* port) {
+  if (!port) return nil;
+  TQSwiftInputController* controller = [TQSwiftInputController new];
+  if (controller) {
+    controller->_entry.port = port;
+    controller->_entry.keyMap = [KeyCodeMap new];
+  }
+  return controller;
+}
+}  // namespace
+
+#if defined(TITIQ_VERIFY_INSTANCE)
+@interface TQLocalPortProbe : TQSwiftTrialPort {
+ @package
+  mozc::mac_candidate::LocalPortProbeState* _trace;
+  __weak TQSwiftInputController* _controller;
+  NSUInteger (^_getters)(id host);
+}
+@end
+
+@implementation TQLocalPortProbe
+- (TQTrialWrite)trialOffer:(TQTrialEdit*)edit host:(id)host query:(TQTrialQuery*)query
+             authorizeRead:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorizeRead
+                 authorize:(NS_NOESCAPE BOOL (^)(TQTrialObserved*))authorize {
+  if (!_trace->armCommit) {
+    _trace->capturedEdit = edit;
+    _trace->capturedQuery = query;
+    return [super trialOffer:edit host:host query:query authorizeRead:authorizeRead authorize:authorize];
+  }
+  _trace->armCommit = NO;
+  _trace->armedOfferResult = [super trialOffer:edit host:host query:query
+      authorizeRead:^BOOL(TQTrialObserved* fact) {
+        if (_trace->invalidated) ++_trace->readBlocksAfterInvalidation;
+        return authorizeRead(fact);
+      } authorize:^BOOL(TQTrialObserved* fact) {
+        if (++_trace->authorizationCalls != 1) return NO;
+        const BOOL permitted = authorize(fact);  // The actual Swift willWrite, once.
+        if (permitted && edit.isCommit && fact.host == host && !fact.secure) {
+          _trace->gettersAtInvalidation = _getters(host);
+          _trace->invalidated = YES;
+          [_controller deactivateServer:host];  // Re-enter after actual Swift approval.
+        }
+        return permitted;
+      }];
+  return _trace->armedOfferResult;
+}
+@end
+
+#endif
+
+namespace mozc::mac_candidate {
+
+TQSwiftInputController* MakeIsolatedController(
+    id client, std::unique_ptr<Connection> endpoint,
+    id<TQSwiftCandidateDisplay> display) {
+  if (!endpoint || !client || !display) return nil;
+  return MakeOffscreenEntry(
+      [[TQSwiftTrialPort alloc] initWithEndpoint:std::move(endpoint) display:display]);
+}
+
+void SelectIsolatedCandidate(TQSwiftInputController* controller, int32_t row,
+                             uint64_t ticket, id client) {
+  __attribute__((objc_precise_lifetime)) TQSwiftTrialPort* port =
+      controller ? controller->_entry.port : nil;
+  if (port && port->_endpoint && client) {
+    [SharedLifecycle() candidate:row ticket:ticket host:client port:port];
+  }
+}
+
+#if defined(TITIQ_VERIFY_INSTANCE)
+TQSwiftInputController* MakeLocalPortProbeController(
+    id client, std::unique_ptr<Connection> endpoint,
+    id<TQSwiftCandidateDisplay> display, LocalPortProbeState* trace,
+    __weak id<TQTrialPort>* observed_port,
+    NSUInteger (^getters)(id host)) {
+  if (!client || !observed_port) return nil;
+  if (trace ? !endpoint || !display || !getters : endpoint || display || getters) {
+    return nil;
+  }
+  if (!trace) {
+    TQSwiftTrialPort* port = [[TQSwiftTrialPort alloc] initWithEndpoint:nullptr display:nil];
+    TQSwiftInputController* controller = MakeOffscreenEntry(port);
+    if (controller) *observed_port = port;
+    return controller;
+  }
+  TQLocalPortProbe* port =
+      [[TQLocalPortProbe alloc] initWithEndpoint:std::move(endpoint) display:display];
+  TQSwiftInputController* controller = MakeOffscreenEntry(port);
+  if (controller) {
+    port->_trace = trace;
+    port->_controller = controller;
+    port->_getters = [getters copy];
+    *observed_port = port;
+  }
+  return controller;
+}
+#endif
+
+}  // namespace mozc::mac_candidate
