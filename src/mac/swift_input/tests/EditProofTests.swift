@@ -29,6 +29,7 @@ private final class ProofClient: NSObject {
     var reportedMark: NSRange?
     var lastMark: NSAttributedString?
     var lastCursor: NSRange?
+    private(set) var characterAttributeReads = 0
     var commits = 0
     var limit = Int.max
     var selectionReads = 0
@@ -45,6 +46,11 @@ private final class ProofClient: NSObject {
         return true
     }
     @objc func markedRange() -> NSRange { reportedMark ?? mark }
+    @objc(attributesForCharacterIndex:lineHeightRectangle:)
+    func attributes(_ index: Int32, lineHeightRectangle: UnsafeMutablePointer<NSRect>?) -> NSDictionary? {
+        characterAttributeReads += 1
+        return nil
+    }
     @objc func length() -> UInt {
         onLength?()
         return UInt(document.utf16.count)
@@ -150,12 +156,14 @@ struct EditProofTests {
         throw CoreRig.Failure.unterminated
     }
 
-    private func conversion(_ clauses: [(String, Int32)], cursor: UInt32, live: Bool) -> Reply {
-        let segments = clauses.map { value, annotation in
-            Reply.Segment(annotation: annotation, value: value,
-                          scalarCount: UInt32(value.unicodeScalars.count),
-                          key: nil, pendingRoman: nil, correctedReading: nil, readingCorrectionType: nil)
-        }
+    private func segment(_ value: String, _ annotation: Int32, key: String? = nil,
+                         scalarCount: UInt32? = nil) -> Reply.Segment {
+        Reply.Segment(annotation: annotation, value: value,
+                      scalarCount: scalarCount ?? UInt32(value.unicodeScalars.count),
+                      key: key, pendingRoman: nil, correctedReading: nil, readingCorrectionType: nil)
+    }
+
+    private func conversion(_ segments: [Reply.Segment], cursor: UInt32, live: Bool) -> Reply {
         return Reply(sent: true, sessionID: 1, error: .success, consumed: true,
                      privateInput: nil, mode: .hiragana, status: nil, result: nil,
                      preedit: .init(cursor: cursor, highlightedPosition: nil, toggleable: nil, segments: segments),
@@ -165,44 +173,84 @@ struct EditProofTests {
                      replayKeyAfterCommit: nil)
     }
 
-    private func verifyUnderline(_ mark: NSAttributedString, at utf16: Int, focused: Bool) {
-        let attributes = mark.attributes(at: utf16, effectiveRange: nil)
+    private func applyMark(_ reply: Reply, to rig: CoreRig, client: ProofClient,
+                           text: String, cursor: Int) throws -> NSAttributedString {
+        let writes = client.writes
+        let result = try dispatch(.key(rig.owner, .character), to: rig, client: client, output: reply)
+        #expect(result == .consumed)
+        #expect(client.writes == writes + 1)
+        #expect(client.commits == 0)
+        let mark = try #require(client.lastMark)
+        try #require(mark.string == text)
+        #expect(client.lastCursor == NSRange(location: cursor, length: 0))
+        return mark
+    }
+
+    private func verifyUnderline(_ mark: NSAttributedString, in range: Range<Int>, focused: Bool) {
+        var effective = NSRange()
+        let attributes = mark.attributes(at: range.lowerBound, effectiveRange: &effective)
+        #expect(effective == NSRange(range))
+        let known: Set<NSAttributedString.Key> = [.underlineStyle, .underlineColor, .markedClauseSegment]
+        #expect(known.isSuperset(of: attributes.keys))
         let expected = focused ? NSUnderlineStyle.thick : NSUnderlineStyle.single
         #expect((attributes[.underlineStyle] as? NSNumber)?.intValue == expected.rawValue)
         let color = focused ? NSColor.textColor : NSColor.tertiaryLabelColor
         #expect((attributes[.underlineColor] as? NSColor) == color)
     }
 
-    // 1c4a350f6 ExplicitConversionPreservesFocusedClauseCursor,
-    // LiveConversionUsesUnfocusedTextAndUnspecifiedSelection and
-    // ExplicitCompositionRestoresSpecifiedSelectionAfterLiveConversion.
-    @Test(arguments: [false, true])
-    func focusedClauseUsesTheCurrentReplyRatherThanThePreference(_ live: Bool) throws {
+    // 1c4a350f6 ExplicitConversionPreservesFocusedClauseCursor and
+    // LiveConversionUsesUnfocusedTextAndUnspecifiedSelection.
+    @Test(arguments: [false, true], [false, true])
+    func focusedClauseUsesTheCurrentReplyRatherThanThePreference(live: Bool, afterPreview: Bool) throws {
         try #require(HostAdapter.protection == .normal)
         let rig = try CoreRig(live: live)
         let client = ProofClient()
-        for preview in [true, false] {
-            let reply = conversion([("どういう", 2), ("こと", 1)], cursor: 4, live: preview)
-            _ = try dispatch(.key(rig.owner, .character), to: rig, client: client, output: reply)
-            let mark = try #require(client.lastMark)
-            try #require(mark.string == "どういうこと")
-            #expect(client.lastCursor == NSRange(location: preview ? NSNotFound : 4, length: 0))
-            for offset in 0..<mark.length { verifyUnderline(mark, at: offset, focused: !preview && offset < 4) }
+        let clauses = [segment("どういう", 2), segment("こと", 1)]
+        if afterPreview {
+            let preview = conversion(clauses, cursor: 4, live: true)
+            let mark = try applyMark(preview, to: rig, client: client, text: "どういうこと", cursor: NSNotFound)
+            verifyUnderline(mark, in: 0..<6, focused: false)
+            #expect(client.characterAttributeReads == 0)
         }
-        #expect(client.writes == 2)
+        let reply = conversion(clauses, cursor: 4, live: false)
+        let mark = try applyMark(reply, to: rig, client: client, text: "どういうこと", cursor: 4)
+        verifyUnderline(mark, in: 0..<4, focused: true)
+        verifyUnderline(mark, in: 4..<6, focused: false)
+        #expect(client.document == "前日本どういうこと後")
+        #expect(client.mark == NSRange(location: 3, length: 6))
     }
 
-    // 1c4a350f6 CompositionConvertsCodePointCursorToUtf16 and UpdateComposedString.
-    @Test func focusRangeCountsUTF16UnitsAndNoneUsesAThinLine() throws {
+    // 1c4a350f6 UpdateComposedString. The last segment declares two scalars for "def".
+    @Test(arguments: [false, true])
+    func emptyThenMixedAnnotationsUseTheDisplayedRanges(_ live: Bool) throws {
         try #require(HostAdapter.protection == .normal)
-        let rig = try CoreRig()
+        let rig = try CoreRig(live: live)
         let client = ProofClient()
-        let reply = conversion([("😀", 1), ("bc", 2), ("def", 0)], cursor: 1, live: false)
-        _ = try dispatch(.key(rig.owner, .character), to: rig, client: client, output: reply)
-        let mark = try #require(client.lastMark)
-        try #require(mark.string == "😀bcdef")
-        #expect(client.lastCursor == NSRange(location: 2, length: 0))
-        for offset in 0..<mark.length { verifyUnderline(mark, at: offset, focused: (2..<4).contains(offset)) }
+        let empty = try dispatch(.key(rig.owner, .character), to: rig, client: client, output: scriptedReply())
+        #expect(empty == .consumed)
+        #expect(client.writes == 0)
+        #expect(client.mark.location == NSNotFound)
+        let reply = conversion([segment("a", 1), segment("bc", 2), segment("def", 0, scalarCount: 2)],
+                               cursor: 0, live: false)
+        let mark = try applyMark(reply, to: rig, client: client, text: "abcdef", cursor: 0)
+        verifyUnderline(mark, in: 0..<1, focused: false)
+        verifyUnderline(mark, in: 1..<3, focused: true)
+        verifyUnderline(mark, in: 3..<6, focused: false)
+    }
+
+    // 1c4a350f6 CompositionConvertsCodePointCursorToUtf16.
+    @Test(arguments: [false, true])
+    func focusRangeCountsUTF16UnitsAndNoneUsesAThinLine(_ live: Bool) throws {
+        try #require(HostAdapter.protection == .normal)
+        let rig = try CoreRig(live: live)
+        let client = ProofClient()
+        let emoji = scriptedReply("😀あ", preeditCursor: 1)
+        _ = try applyMark(emoji, to: rig, client: client, text: "😀あ", cursor: 2)
+        let reply = conversion([segment("😀", 1), segment("bc", 2), segment("def", 0)], cursor: 1, live: false)
+        let mark = try applyMark(reply, to: rig, client: client, text: "😀bcdef", cursor: 2)
+        verifyUnderline(mark, in: 0..<2, focused: false)
+        verifyUnderline(mark, in: 2..<4, focused: true)
+        verifyUnderline(mark, in: 4..<7, focused: false)
     }
 
     // 1c4a350f6 LiveConversionUsesDisplayedValueWithoutClauseFocus.
@@ -210,12 +258,21 @@ struct EditProofTests {
         try #require(HostAdapter.protection == .normal)
         let rig = try CoreRig(live: true)
         let client = ProofClient()
-        let reply = conversion([("愛", 2)], cursor: 2, live: true)
-        _ = try dispatch(.key(rig.owner, .character), to: rig, client: client, output: reply)
-        let mark = try #require(client.lastMark)
-        try #require(mark.string == "愛")
-        #expect(client.lastCursor == NSRange(location: NSNotFound, length: 0))
-        verifyUnderline(mark, at: 0, focused: false)
+        let reply = conversion([segment("愛", 2, key: "あい")], cursor: 2, live: true)
+        let mark = try applyMark(reply, to: rig, client: client, text: "愛", cursor: NSNotFound)
+        verifyUnderline(mark, in: 0..<1, focused: false)
+    }
+
+    // 1c4a350f6 ProcessOutputAppliesLiveConversionPresentation and
+    // ExplicitCompositionRestoresSpecifiedSelectionAfterLiveConversion.
+    @Test func liveOutputThenCompositionRestoresTheSpecifiedSelection() throws {
+        try #require(HostAdapter.protection == .normal)
+        let rig = try CoreRig(live: true)
+        let client = ProofClient()
+        let reply = conversion([segment("愛", 2)], cursor: 1, live: true)
+        let mark = try applyMark(reply, to: rig, client: client, text: "愛", cursor: NSNotFound)
+        verifyUnderline(mark, in: 0..<1, focused: false)
+        _ = try applyMark(scriptedReply("あ"), to: rig, client: client, text: "あ", cursor: 1)
     }
 
     // mozc_imk_input_controller.mm verifyContinuingComposition/applyEdit:

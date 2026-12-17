@@ -204,11 +204,14 @@ Run each case once per fresh clone.
   Space in document A. While 日本 is marked, open blank document B and
   return to A. Type `i`, Return. Check the converted and returned
   screenshots and verify that A saved 日本い and B stayed empty.
+- `daily-off` and `daily-on` use Kotoeri with live conversion off and on,
+  respectively. Run [everyday typing](#everyday-typing-in-textedit) with
+  `recording=normal` for each setting.
 
 From the repository root, set `stage` to the directory holding `Titiq.pkg`
 and `tis_tool` prepared as in [the standard check](../tools/titiq_vm/e2e_textedit.zsh).
-Set `out` to a new output directory, `scenario` to one of the four cases above
-and `recording` to `normal` or `trace`. Check the package digest against
+Set `out` to a new output directory, `scenario` to one of the cases above
+and `recording` to the applicable mode. Check the package digest against
 the build record before running.
 
 ```sh
@@ -239,6 +242,44 @@ client queries are made for tracing. The trace excludes keystrokes and
 text. Screenshots, accessibility values and the saved file contain the
 synthetic sample. A normal return from a write does not establish that
 TextEdit applied it. Compare these artifacts before interpreting the result.
+
+### Everyday typing in TextEdit
+
+Run the command above twice, once with `scenario=daily-off` and once with
+`scenario=daily-on`. Use a fresh clone and a new `out` for each run. Pass
+`normal` explicitly. System Events sends key codes in the guest. This
+checks the TextEdit session and leaves physical keyboard behavior unverified.
+
+The guest first selects Titiq Hiragana in a blank `QAProof` document,
+presses Kana and types `nihonn`. Expect にほん with live conversion off
+or 日本 with it on. If `QAProof-composing.ax` contains exactly `nihonn`,
+the script writes `relogin.txt` and requests one guest reboot. This retry
+applies only to `daily-off` and `daily-on` in `normal` mode. Record the
+first attempt separately as unverified, then check `QAProofRetry-composing.ax`
+for the expected Japanese text in a new blank document.
+
+After Japanese input is confirmed, Esc must clear the document in at most
+two presses. A missing confirmation sheet, wrong focus or unsuccessful
+setup leaves the typing case unverified. Check `.safety-stop` for the stage
+and `result.txt` for any diagnostic.
+
+In a new `QADaily` document, follow the checkpoints in order. Compare each
+`QADaily-<checkpoint>.ax` with its `.png`. Inspect the candidate list and
+highlight during selection, the marked range before each Return and the
+absence of a remaining mark after it.
+
+| Keys | Checkpoints and expected text |
+| --- | --- |
+| `nihonn`, Space, Space | `typed` shows the same text as the proof. `converted` shows 日本 and `selected` shows にほん. |
+| Return, `i`, Return | `committed` shows にほん. `extra` and `second-commit` show にほんい. |
+| Eisu, `a`, Space, Delete | `latin` shows にほんいa. `space` adds one ASCII space and `deleted` removes only that space. |
+| Kana, `a`, Return, Command+S | `japanese`, `entered` and `saved` show にほんいaあ. |
+
+After Eisu, check `eisu-source.txt` for macOS ABC or Titiq Roman.
+Any other input source leaves the case unverified. The script compares
+`QADaily.saved` with the expected bytes,
+`QADaily-entered.ax` and `QADaily-saved.ax`. Complete the visual checks even
+when `result.txt` reports a match.
 
 ## Run tests that open windows
 

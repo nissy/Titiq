@@ -78,6 +78,7 @@ record_startup() {
 # Saves what helps to find out why a run failed.
 diagnose() {
   record_startup failure || true
+  ./tis_tool list | grep -F "$BUNDLE_ID" > "$OUT/titiq-sources-at-failure.txt" || true
   codesign -dv --verbose=2 "$APP" > $OUT/codesign.txt 2>&1 || true
   spctl --assess -vv --type execute "$APP" >> $OUT/codesign.txt 2>&1 || true
 }
