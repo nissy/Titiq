@@ -812,7 +812,11 @@ final class Core {
             }
         }
         let previousMode = mode
-        if same, case .ready = state.stage { return .idle }
+        if same, case .ready = state.stage {
+            // The mark stays, but the caret may have left our last commit.
+            advanceContext()
+            return .idle
+        }
         let detach = leaveOwner()
         if changed {
             if let old = owner, let mark = phase.mark { interrupted[old.field] = mark }

@@ -81,7 +81,7 @@ struct UndoSafetyTests {
 
     // advanceContextRevision in the old controller: once the field was left
     // or submitted, equal text at an equal caret is no longer our last commit.
-    enum Expiry: CaseIterable { case submit, deactivate, anotherField }
+    enum Expiry: CaseIterable { case submit, deactivate, anotherField, repeatedActivation }
 
     @Test(arguments: [false, true], Expiry.allCases)
     func leavingOrSubmittingExpiresTheUndoTarget(live: Bool, expiry: Expiry) throws {
@@ -95,6 +95,7 @@ struct UndoSafetyTests {
         case .anotherField:
             try rig.activate(FakeDocument("別", selection: 1..<1))
             try rig.activate(doc)
+        case .repeatedActivation: try rig.activate(doc)
         }
         try #require(rig.document === doc && doc.selection == 2..<2)
         rig.clearLog()
@@ -614,10 +615,13 @@ extension UndoSafetyTests {
 
 // KeysThatGoToTheApplicationChangeTheRevision, and the keys Titiq uses. The
 // converter drops the words before the caret when the revision changes and the
-// application gives no text. Only an input that can separate the caret from
-// what Titiq committed may change it.
+// application gives no text. As in the old controller, a commit by Titiq keeps
+// it, and an input that can move the caret away from that commit changes it.
 extension UndoSafetyTests {
-    enum Between: CaseIterable { case nothing, partialCommit, directYen, delegated, click, submit }
+    enum Between: CaseIterable {
+        case nothing, partialCommit
+        case unmapped, unused, unanswered, directCharacter, directYen, click, submit, repeatedActivation, departure
+    }
 
     @Test(arguments: [false, true], Between.allCases)
     func onlyInputOutsideTitiqSeparatesTheNextWord(live: Bool, between: Between) throws {
@@ -636,7 +640,8 @@ extension UndoSafetyTests {
         default: try rig.key(.return, scriptedReply(commit: "服を", undoID: 42, live: live))
         }
         try #require(rig.document.text == "服を" && rig.document.mark == nil)
-        #expect(try revision() == first)
+        #expect(rig.core.revision == first)
+        let doc = rig.document
         switch between {
         case .nothing, .partialCommit: break
         case .directYen:
@@ -644,13 +649,24 @@ extension UndoSafetyTests {
             try rig.key(.backslash)
             try #require(rig.document.text == "服を\\")
             rig.core.mode = .hiragana
-        case .delegated: try rig.key(.unmapped)
+        case .directCharacter:
+            rig.core.mode = .direct
+            let answer = try rig.key(.character)
+            #expect(answer == .passThrough)
+            rig.core.mode = .hiragana
+        case .unmapped: try rig.key(.unmapped)
+        case .unused: try rig.key(.delete, scriptedReply(consumed: false))
+        case .unanswered: try rig.key(.delete, scriptedReply(consumed: nil, sent: false, error: nil))
+        case .repeatedActivation: try rig.activate(doc)
+        case .departure:
+            try rig.deactivate()
+            try rig.activate(doc)
         case .click: try rig.notify(.click(rig.owner))
         case .submit: try rig.notify(.submit(rig.owner))
         }
         try rig.key(.character, scriptedReply("きる", live: live))
         let separated = between != .nothing && between != .partialCommit
-        #expect(try revision() != first || !separated)
-        #expect(try revision() == first || separated)
+        let next = try revision()
+        #expect((next != first) == separated)
     }
 }
