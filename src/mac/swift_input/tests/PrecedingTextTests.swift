@@ -96,7 +96,9 @@ struct PrecedingTextTests {
             // Stopped at the caret query, the text before the original caret is never read.
             let before = DocumentRange(location: 0, length: 3)
             let reads = point == .textRead ? [before] : []
-            #expect(doc.readSpans.filter { $0 == before } == reads, "\(point) \(doc.readSpans)")
+            // Once the field or protection changes, nothing else is read either.
+            let seen = change == .caretMoves ? doc.readSpans.filter { $0 == before } : doc.readSpans
+            #expect(seen == reads, "\(point) \(doc.readSpans)")
             #expect(reconversion(rig) == nil && !rig.log.contains(.reconvert), "\(point)")
             #expect(rig.writes.isEmpty && doc.text == "前の文あ" && doc.mark == nil, "\(point)")
             #expect(other.text == "別の欄" && other.mark == nil, "\(point)")
