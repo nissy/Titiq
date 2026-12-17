@@ -81,7 +81,7 @@ struct UndoSafetyTests {
 
     // advanceContextRevision in the old controller: once the field was left
     // or submitted, equal text at an equal caret is no longer our last commit.
-    enum Expiry: CaseIterable { case submit, deactivate, anotherField }
+    enum Expiry: CaseIterable { case submit, deactivate, anotherField, repeatedActivation }
 
     @Test(arguments: [false, true], Expiry.allCases)
     func leavingOrSubmittingExpiresTheUndoTarget(live: Bool, expiry: Expiry) throws {
@@ -95,6 +95,7 @@ struct UndoSafetyTests {
         case .anotherField:
             try rig.activate(FakeDocument("別", selection: 1..<1))
             try rig.activate(doc)
+        case .repeatedActivation: try rig.activate(doc)
         }
         try #require(rig.document === doc && doc.selection == 2..<2)
         rig.clearLog()
@@ -609,5 +610,67 @@ extension UndoSafetyTests {
         try rig.notify(.reedit(rig.owner), reply: restored, then: restored)
         #expect(rig.log.filter { $0 == .undo(43) }.count == 1)
         #expect(doc.text == "日本い" && doc.mark == 2..<3)
+    }
+}
+
+// KeysThatGoToTheApplicationChangeTheRevision, and the keys Titiq uses. The
+// converter drops the words before the caret when the revision changes and the
+// application gives no text. As in the old controller, a commit by Titiq keeps
+// it, and an input that can move the caret away from that commit changes it.
+extension UndoSafetyTests {
+    enum Between: CaseIterable {
+        case nothing, partialCommit
+        case unmapped, unused, unanswered, directCharacter, directYen, click, submit, repeatedActivation, departure
+    }
+
+    private func perform(_ between: Between, _ rig: CoreRig) throws {
+        let doc = rig.document
+        switch between {
+        case .nothing, .partialCommit: break
+        case .directYen:
+            rig.core.mode = .direct
+            try rig.key(.backslash)
+            try #require(rig.document.text == "服を\\")
+            rig.core.mode = .hiragana
+        case .directCharacter:
+            rig.core.mode = .direct
+            let answer = try rig.key(.character)
+            #expect(answer == .passThrough)
+            rig.core.mode = .hiragana
+        case .unmapped: try rig.key(.unmapped)
+        case .unused: try rig.key(.delete, scriptedReply(consumed: false))
+        case .unanswered: try rig.key(.delete, scriptedReply(consumed: nil, sent: false, error: nil))
+        case .repeatedActivation: try rig.activate(doc)
+        case .departure:
+            try rig.deactivate()
+            try rig.activate(doc)
+        case .click: try rig.notify(.click(rig.owner))
+        case .submit: try rig.notify(.submit(rig.owner))
+        }
+    }
+
+    @Test(arguments: [false, true], Between.allCases)
+    func onlyInputOutsideTitiqSeparatesTheNextWord(live: Bool, between: Between) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        rig.preparedSettings = InputSettings(mode: .hiragana, liveConversion: live,
+                                             correctionContext: false, yenAsBackslash: true)
+        try rig.activate(FakeDocument("", selection: 0..<0))
+        func revision() throws -> UInt32 { try #require(rig.requests.last).revision }
+        try rig.key(.character, scriptedReply("ふくを", live: live))
+        let first = try revision()
+        switch between {
+        case .partialCommit:
+            try rig.key(.character, scriptedReply("を", commit: "服", live: live))
+            try rig.key(.return, scriptedReply(commit: "を", undoID: 42, live: live))
+        default: try rig.key(.return, scriptedReply(commit: "服を", undoID: 42, live: live))
+        }
+        try #require(rig.document.text == "服を" && rig.document.mark == nil)
+        #expect(rig.core.revision == first)
+        try perform(between, rig)
+        try rig.key(.character, scriptedReply("きる", live: live))
+        let separated = between != .nothing && between != .partialCommit
+        let next = try revision()
+        #expect((next != first) == separated)
     }
 }
