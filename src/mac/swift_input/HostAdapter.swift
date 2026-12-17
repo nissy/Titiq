@@ -19,10 +19,22 @@ extension DocumentRange {
 @MainActor
 struct HostAdapter {
     let capabilities: FieldCapabilities
+    // Reads protection anew on every call; nothing is cached. The model in
+    // the tests supplies its own field state here.
+    private let secureInput: () -> Bool
 
-    static var protection: Protection {
-        TitiqSecureInput() ? .protected : .normal
+    init(capabilities: FieldCapabilities, secureInput: @escaping () -> Bool = { TitiqSecureInput() }) {
+        self.capabilities = capabilities
+        self.secureInput = secureInput
     }
+
+    // The other paths still read the system directly. They move to the
+    // instance reader when the model drives them through the adapter too.
+    static var protection: Protection { protection(secure: TitiqSecureInput()) }
+
+    private var protection: Protection { Self.protection(secure: secureInput()) }
+
+    private static func protection(secure: Bool) -> Protection { secure ? .protected : .normal }
 
     static func prepare(_ client: AnyObject, token: Token, current: () -> Bool,
                         suppressSuggestion: () -> Bool,
@@ -89,7 +101,7 @@ struct HostAdapter {
     // it allows the caller to consider Undo instead of reconversion.
     func selection(_ client: AnyObject, protection initial: Protection,
                    current: () -> Bool) -> Observed<SelectedText> {
-        func stable() -> Bool { current() && Self.protection == initial }
+        func stable() -> Bool { current() && protection == initial }
         guard capabilities.contains(.selectedRange), stable() else { return .forbidden }
         guard case .value(let range) = Self.selected(client), stable() else { return .unavailable }
         guard range.length > 0 else { return .absent }
@@ -103,9 +115,9 @@ struct HostAdapter {
     // preceding text back, even if protection ends before the next call.
     func context(_ client: AnyObject, settings: InputSettings, correctionLength: UInt32 = 0,
                  readPreceding: Bool = true, current: () -> Bool) -> RequestContext? {
-        var protected = Self.protection == .protected
+        var protected = protection == .protected
         func readable() -> Bool {
-            protected = protected || Self.protection == .protected
+            protected = protected || protection == .protected
             return current() && !protected
         }
         guard current() else { return nil }
@@ -126,6 +138,25 @@ struct HostAdapter {
             text = .protected
         }
         return RequestContext(settings: settings, capabilities: capabilities, text: text, privateInput: nil)
+    }
+
+    // Reconversion sends the selection with the text before it. Both are
+    // read under the protection the request began with, and the selection
+    // is compared once more after the text before it.
+    func reconversionContext(_ client: AnyObject, original: SelectedText, context: RequestContext,
+                             correctionLength: UInt32, current: () -> Bool) -> RequestContext? {
+        let initial: Protection = context.text == .protected ? .protected : .normal
+        func stable() -> Bool { current() && protection == initial }
+        guard stable() else { return nil }
+        var result = context
+        if initial == .normal {
+            guard let checked = self.context(client, settings: context.settings,
+                                             correctionLength: correctionLength, current: stable) else { return nil }
+            result = checked
+        }
+        guard stable(), selection(client, protection: initial, current: stable) == .value(original),
+              stable() else { return nil }
+        return result
     }
 
     private static func preceding(_ client: AnyObject, position: Int, limit: UInt32,

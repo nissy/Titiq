@@ -68,8 +68,11 @@ final class FakeDocument {
         return String(decoding: source[span.location..<span.end], as: UTF16.self)
     }
 
+    private(set) var readSpans: [DocumentRange] = []
+
     func read(_ span: DocumentRange) -> String? {
         textReads += 1
+        readSpans.append(span)
         onTextRead?()
         return substring(span)
     }

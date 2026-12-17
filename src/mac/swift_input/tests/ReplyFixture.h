@@ -14,6 +14,21 @@ FOUNDATION_EXPORT TitiqKeyReply *TitiqResumeReply(uint32_t delay);
 FOUNDATION_EXPORT BOOL TitiqMatchesResumeCommand(NSData *data);
 FOUNDATION_EXPORT TitiqKeyReply *TitiqImmediateReply(BOOL reconvert);
 
+// A field whose reads longer than `limit` raise, as some hosts do. Written in
+// Objective-C so the exception never unwinds through Swift frames.
+@interface TitiqRaisingTextClient : NSObject
+@property(nonatomic, copy) NSString *document;
+@property(nonatomic) NSRange selection;
+@property(nonatomic) NSUInteger limit;
+@property(nonatomic, readonly) NSArray<NSValue *> *reads;
+@property(nonatomic, readonly) NSUInteger selectionReads;
+@property(nonatomic, readonly) NSUInteger lengthReads;
+@property(nonatomic, copy, nullable) void (^onRead)(void);
+- (NSRange)selectedRange;
+- (NSUInteger)length;
+- (nullable NSAttributedString *)attributedSubstringFromRange:(NSRange)range;
+@end
+
 NS_ASSUME_NONNULL_END
 
 #endif  // MOZC_MAC_SWIFT_INPUT_TESTS_REPLY_FIXTURE_H_

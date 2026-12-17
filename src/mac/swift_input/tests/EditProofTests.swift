@@ -754,6 +754,45 @@ extension EditProofTests {
 }
 
 extension EditProofTests {
+    // KeyReadsTheTextOnceForMozcAndZenz, KeyWithoutZenzReadsForMozcOnly and
+    // KeyWhoseZenzRequestFailsReadsForMozcOnly, without an interruption. One
+    // read serves both the converter and the correction.
+    enum Probe: CaseIterable { case answered, notUsed, failed }
+
+    @Test(arguments: [false, true], Probe.allCases)
+    func keyContextFollowsTheProbe(live: Bool, probe: Probe) throws {
+        try #require(HostAdapter.protection == .normal)
+        let rig = try CoreRig(live: live, probe: probe != .notUsed)
+        let client = ProofClient()
+        let text = "abcdefghijklmnopqrstuvwxyz0123"
+        client.document = text
+        client.selection = NSRange(location: 30, length: 0)
+        guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)) else {
+            throw CoreRig.Failure.unexpectedCommand
+        }
+        func current() -> Bool { rig.core.isCurrent(token) }
+        rig.core.observeLength(HostAdapter.documentLength(client, current: current), for: token)
+        var next = rig.step(.observed(token, rig.host.observe(client, current: current)))
+        if probe != .notUsed {
+            guard case .perform(.send(let test)) = next, case .testKey = test.kind,
+                  test.precedingLength == nil, rig.core.beginRequest(test) else {
+                throw CoreRig.Failure.unexpectedCommand
+            }
+            next = rig.step(rig.accept(scriptedReply(consumed: false, sent: probe == .answered,
+                                                     precedingLength: 24), for: test))
+        }
+        guard case .perform(.send(let request)) = next, case .key = request.kind else {
+            throw CoreRig.Failure.unexpectedCommand
+        }
+        let length = request.precedingLength ?? 0
+        #expect(length == (probe == .answered ? 24 : 0))
+        let context = rig.host.context(client, settings: request.context.settings,
+                                       correctionLength: length, current: current)
+        #expect(client.reads.count == 1)
+        #expect(context?.text == .normal(preceding: String(text.suffix(20)),
+                                         correctionPreceding: probe == .answered ? String(text.suffix(24)) : nil))
+    }
+
     enum ReadPoint: CaseIterable { case length, selection, firstRead, shorterRead }
 
     @Test(arguments: [false, true], ReadPoint.allCases)

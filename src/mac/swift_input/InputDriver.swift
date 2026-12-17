@@ -240,16 +240,9 @@ public final class InputDriver: NSObject {
         var context = request.context
         let host = HostAdapter(capabilities: context.capabilities)
         if case .reconvert(let original) = request.kind {
-            let protection: Protection = context.text == .protected ? .protected : .normal
-            func stable() -> Bool { current() && HostAdapter.protection == protection }
-            guard stable() else { return cancelled }
-            if protection == .normal {
-                guard let checked = host.context(sender, settings: context.settings,
-                    correctionLength: link.reconversionLength, current: stable) else { return cancelled }
-                context = checked
-            }
-            guard stable(), host.selection(sender, protection: protection, current: stable)
-                == .value(original), stable() else { return cancelled }
+            guard let checked = host.reconversionContext(sender, original: original, context: context,
+                correctionLength: link.reconversionLength, current: current) else { return cancelled }
+            context = checked
         } else {
             if let length = request.precedingLength {
                 guard let value = host.context(sender, settings: context.settings,
