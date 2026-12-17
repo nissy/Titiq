@@ -77,6 +77,7 @@ final class CoreRig {
     var duringSelectionRead: Hook?
     var beforeTypingCheck: Hook?
     var contextAtSend: RequestContext?
+    var beforeSend: Hook?
     var duringSend: Hook?
     var beforeWrite: Hook?
     var duringWrite: Hook?
@@ -271,7 +272,13 @@ final class CoreRig {
                 request.context = contextAtSend
                 self.contextAtSend = nil
             }
-            guard core.beginRequest(request) else { throw Failure.invalidRequest }
+            if let hook = beforeSend {
+                beforeSend = nil
+                try hook(self)
+                guard core.beginRequest(request) else { return .cancelledBeforeCall(request.token, request.id) }
+            } else {
+                guard core.beginRequest(request) else { throw Failure.invalidRequest }
+            }
             let response = try send(request.kind, pending: &reply, input: input)
             session.apply(response, to: request)
             let hook = duringSend

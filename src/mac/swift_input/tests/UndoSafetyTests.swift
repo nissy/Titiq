@@ -674,3 +674,143 @@ extension UndoSafetyTests {
         #expect((next != first) == separated)
     }
 }
+
+// The old controller gives up a reconversion, an undo and a pair of Kana
+// presses once the context it began with has changed. A submit and a repeated
+// activation both change it.
+extension UndoSafetyTests {
+    enum Notice: CaseIterable { case submit, activation }
+    enum ReconversionStep: CaseIterable { case selection, request, response, check, write }
+
+    private func notify(_ notice: Notice, _ rig: CoreRig) throws {
+        switch notice {
+        case .submit: try rig.notify(.submit(rig.owner))
+        case .activation: try rig.notify(.activate(rig.owner))
+        }
+    }
+
+    struct Path: CustomStringConvertible {
+        let live: Bool, kana: Bool, notice: Notice
+        var description: String { "live=\(live) kana=\(kana) \(notice)" }
+        static let all = [false, true].flatMap { live in
+            [false, true].flatMap { kana in Notice.allCases.map { Path(live: live, kana: kana, notice: $0) } }
+        }
+    }
+
+    @Test(arguments: Path.all, ReconversionStep.allCases)
+    func reconversionStopsWhenItsContextChanges(path: Path, step: ReconversionStep) throws {
+        let live = path.live
+        let rig = try CoreRig(FakeDocument("前読み後", selection: 1..<3), live: live)
+        rig.viaHost = true
+        let doc = rig.document
+        if path.kana { try rig.key(.kana) }
+        rig.clearLog()
+        var notices = 0
+        let interrupt: CoreRig.Hook = { driver in
+            notices += 1
+            try self.notify(path.notice, driver)
+        }
+        switch step {
+        case .selection: rig.duringSelectionRead = interrupt
+        case .request: rig.beforeSend = interrupt
+        case .response: rig.duringSend = interrupt
+        case .check:
+            doc.onTextRead = {
+                doc.onTextRead = nil
+                do { try interrupt(rig) } catch { Issue.record(error) }
+            }
+        case .write: rig.beforeWrite = interrupt
+        }
+        let sent = step != .selection && step != .request
+        let reply = sent ? scriptedReply("よみ", live: live) : nil
+        if path.kana {
+            let answer = try rig.key(.kana, reply)
+            #expect(answer == .consumed)
+        } else {
+            try rig.notify(.reedit(rig.owner), reply: reply)
+        }
+        doc.onTextRead = nil
+        #expect(notices == 1)
+        #expect(rig.log.filter { $0 == .reconvert || $0 == .reset } == (sent ? [.reconvert, .reset] : []))
+        #expect(rig.writes.isEmpty)
+        #expect(doc.text == "前読み後" && doc.mark == nil && doc.selection == 1..<3)
+        #expect(rig.core.phase.mark == nil)
+        // The interrupted pair is over: the next press is a first press.
+        rig.clearLog()
+        try rig.key(.kana)
+        #expect(!rig.log.contains(.readSelection))
+        try rig.key(.kana, scriptedReply("よみ", live: live))
+        #expect(rig.log.filter { $0 == .reconvert }.count == 1)
+        #expect(doc.text == "前よみ後" && doc.mark == 1..<3)
+    }
+
+    // A submit finishes a composition, so only the activation keeps one.
+    enum Pair: CaseIterable { case selectionThenSubmit, selectionThenActivation, compositionThenActivation }
+
+    @Test(arguments: [false, true], Pair.allCases)
+    func contextChangeEndsAPairOfKanaPresses(live: Bool, pair: Pair) throws {
+        let rig = try CoreRig(FakeDocument("前読み後", selection: 1..<3), live: live)
+        let composing = pair == .compositionThenActivation
+        if composing { try rig.key(.character, scriptedReply("よみ", live: live)) }
+        try rig.key(.kana)
+        try notify(pair == .selectionThenSubmit ? .submit : .activation, rig)
+        try rig.key(.kana)
+        #expect(!rig.log.contains(.readSelection) && !rig.log.contains(.toggle))
+        try rig.key(.kana, scriptedReply(composing ? "ヨミ" : "よみ", live: live))
+        #expect(rig.log.filter { $0 == .toggle || $0 == .reconvert } == [composing ? .toggle : .reconvert])
+        #expect(rig.document.text == (composing ? "前ヨミ後" : "前よみ後"))
+    }
+
+    @Test(arguments: [false, true], Notice.allCases)
+    func interruptedKanaUndoCannotStartTheNextPair(live: Bool, notice: Notice) throws {
+        let rig = try committed(live)
+        try rig.key(.kana)
+        rig.duringSend = { driver in
+            try #require(driver.log.last == .prepareUndo(42))
+            try self.notify(notice, driver)
+        }
+        try rig.key(.kana, preview())
+        expectUntouched(rig, "日本")
+        rig.clearLog()
+        try rig.key(.kana)
+        #expect(!rig.log.contains(.readSelection))
+        expectUntouched(rig, "日本")
+        try expectTypingAtEnd(rig, "日本")
+    }
+
+    // Only a declined restoration can start a retry: the reset that drops its
+    // answer is our own, not a change of context by the application.
+    @Test(arguments: [false, true])
+    func declinedReconversionStillStartsTheNextPair(live: Bool) throws {
+        let rig = try CoreRig(FakeDocument("前読み後", selection: 1..<3), live: live)
+        rig.viaHost = true
+        try rig.key(.kana)
+        rig.duringSend = { driver in driver.document.selection = 3..<4 }
+        try rig.key(.kana, scriptedReply("よみ", live: live))
+        #expect(rig.log.filter { $0 == .reconvert || $0 == .reset } == [.reconvert, .reset])
+        #expect(rig.document.text == "前読み後" && rig.document.mark == nil && rig.writes.isEmpty)
+        rig.clearLog()
+        try rig.key(.kana, scriptedReply("あと", live: live))
+        #expect(rig.log.filter { $0 == .reconvert } == [.reconvert])
+        #expect(rig.document.text == "前読みあと" && rig.document.mark == 3..<5)
+    }
+
+    // RepeatedActivationDuringReturnKeepsTheCommit: the text is committed
+    // once, but it is no longer known to be right before the caret.
+    @Test(arguments: [false, true])
+    func activationDuringACommitLeavesNothingToUndo(live: Bool) throws {
+        let rig = try CoreRig(FakeDocument("", selection: 0..<0), live: live)
+        rig.viaHost = true
+        try rig.key(.character, scriptedReply("にほん", live: live))
+        let revision = rig.core.revision
+        rig.duringWrite = { driver in try driver.notify(.activate(driver.owner)) }
+        try rig.key(.return, scriptedReply(commit: "日本", undoID: 42, live: live))
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
+        #expect(rig.core.revision != revision)
+        #expect(rig.core.phase.undoTarget == nil)
+        rig.clearLog()
+        try rig.notify(.reedit(rig.owner))
+        expectUntouched(rig, "日本")
+        try expectTypingAtEnd(rig, "日本")
+    }
+}

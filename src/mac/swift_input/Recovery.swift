@@ -123,7 +123,7 @@ extension Core {
                   let position = MarkedRange(cursor: cursor, in: preview.text) else { return finish(frame) }
             return write(.mark(preview.text, selection: position), frame, then: .finish, preview: original)
         case .afterSelection:
-            guard succeeded, let reply = facts.reply else { return discardSession(frame) }
+            guard succeeded, continues(frame), let reply = facts.reply else { return discardSession(frame) }
             return apply(reply, frame)
         }
     }
@@ -131,7 +131,10 @@ extension Core {
     // Invalidate server history without losing our obligation to reconcile
     // the application's still visible mark on a future call.
     func discardSession(_ frame: InputContext, then next: FollowUp = .finish) -> Step {
+        let continuing = continues(frame)
         advanceContext()
+        // Our own reset does not end the operation that asked for it.
+        if continuing { frame.revision = revision }
         releasePresentation()
         return send(.resetContext, frame, then: next)
     }
@@ -156,6 +159,7 @@ extension Core {
         }
         switch value {
         case .value(let selected):
+            guard continues(frame) else { return finish(frame) }
             facts.selected = selected
             return send(.reconvert(selected), frame)
         case .absent: return undo(frame)
