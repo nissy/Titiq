@@ -303,17 +303,17 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 
 | 操作と懸念 | 照合箇所と追加する確認 |
 | --- | --- |
-| A の「きょう」→ B → A の下線内を同じ長さの「あした」に変更 → 保護中に A に戻る。古い「きょう」を書き戻すおそれ | [欄の退避](../src/mac/swift_input/InputState.swift#L643-L662)で表記の保証を失効させ、[保護時の復旧](../src/mac/swift_input/Interrupted.swift#L80)で分岐が変わる。[統合版の離席](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L1051)と、離席せず同じ欄が再通知される逆の条件を比べる |
-| 「日本」確定時にアプリが呼び出しに失敗し下線も残す →「い」。元の文字を暗黙に置換し得る | [結果不明の試験](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L355)で実反映の有無を分ける。[許可時の下線保持](../src/mac/swift_input/InputState.swift#L600)と[結果の処理](../src/mac/swift_input/WritePlan.swift#L171)を比較。確定の再送がなく、本文が残ることを両方見る |
+| A の「きょう」→ B → A の下線内を同じ長さの「あした」に変更 → 保護中に A に戻る。古い「きょう」を書き戻すおそれ | [欄の退避](../src/mac/swift_input/InputState.swift#L653-L672)で表記の保証を失効させ、[保護時の復旧](../src/mac/swift_input/Interrupted.swift#L80)で分岐が変わる。[統合版の離席](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L1051)と、離席せず同じ欄が再通知される逆の条件を比べる |
+| 「日本」確定時にアプリが呼び出しに失敗し下線も残す →「い」。元の文字を暗黙に置換し得る | [結果不明の試験](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L355)で実反映の有無を分ける。[許可時の下線保持](../src/mac/swift_input/InputState.swift#L610)と[結果の処理](../src/mac/swift_input/WritePlan.swift#L171)を比較。確定の再送がなく、本文が残ることを両方見る |
 | 取り消しの下線を付けている間に次打か再有効化が入る。変換側の受理前に通常入力が始まり得る | [取り消しの受理](../src/mac/swift_input/Undo.swift#L120)前後で割り込む。承認前の表示、実際の下線、変換側での取り消し回数、次打を別に見る |
 | 取り消し直後の下線が一時的に読めない。Return の再入力や次打で下線の置換・意図しない確定が起こり得る | [統合版の読取不能](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5852)と[Swift の照合結果](../src/mac/swift_input/EditProof.swift#L84)を比較。「変更」と「取得不能」、[下線を報告しないが実在する場合](../src/mac/swift_input/tests/SplitSafetyTests.swift#L322)と実際に終了した場合を次打まで分ける |
-| 部分確定の先頭を書いている間に同じ欄が再有効化され、後半がサーバーだけに残る可能性 | [再入時の有効化](../src/mac/swift_input/InputState.swift#L789)と[前半の完了](../src/mac/swift_input/WritePlan.swift#L50)の間に通知を入れる。カーソル移動後に残りが別位置へ入らず、先頭も重複しないことを調べる |
-| 「日本」を確定 → 下線のない状態で確定要求または離席 → 同じ位置に同じ表記 → かな2回。古い取り消し対象が残り得る | [Swift の確定要求](../src/mac/swift_input/InputState.swift#L890-L908)と[統合版の世代更新](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L2946)を比較。[下線有無の両条件](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7551)で以前の学習まで取り消さないことを調べる |
+| 部分確定の先頭を書いている間に同じ欄が再有効化され、後半がサーバーだけに残る可能性 | [再入時の有効化](../src/mac/swift_input/InputState.swift#L799)と[前半の完了](../src/mac/swift_input/WritePlan.swift#L50)の間に通知を入れる。カーソル移動後に残りが別位置へ入らず、先頭も重複しないことを調べる |
+| 「日本」を確定 → 下線のない状態で確定要求または離席 → 同じ位置に同じ表記 → かな2回。古い取り消し対象が残り得る | [Swift の確定要求](../src/mac/swift_input/InputState.swift#L900-L918)と[統合版の世代更新](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L2946)を比較。[下線有無の両条件](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7551)で以前の学習まで取り消さないことを調べる |
 | 復元失敗時に下線が残って選択だけ移動する、または照合後に同じ位置で「日本」が「東京」に変わる | [終了の判定](../src/mac/swift_input/Interrupted.swift#L145)と[書き込み直前の再確認](../src/mac/swift_input/Interrupted.swift#L252)を比較。別の選択上の再変換でアプリが範囲指定を無視する場合も、統合版と並べて確認する |
 
 ### 補正と候補表示
 
-- [補正予約](../src/mac/swift_input/InputState.swift#L937-L942)が発火してから送信するまでに離席する、別の操作中に発火する、単語登録を開く。未送信の照会を失わず、送信済みのものを重ねないか確認する。
+- [補正予約](../src/mac/swift_input/InputState.swift#L947-L952)が発火してから送信するまでに離席する、別の操作中に発火する、単語登録を開く。未送信の照会を失わず、送信済みのものを重ねないか確認する。
 - Esc や最後の1文字の削除で [候補の記録](../src/mac/swift_input/InputState.swift#L411-L421)から選択権を外した後、[非表示要求](../src/mac/swift_input/Mode.swift#L63-L69)が[描画側の番号](../src/mac/swift_input/RendererBridge.mm#L268)と一致するか確認する。内部の候補と画面の両方を見る。
 - 同じ欄で押下中の候補が再描画された場合と、欄が交代した場合を区別する。[一覧の作り直し](../src/mac/swift_input/RendererBridge.mm#L237)と[同じ欄での押下継続の試験](../src/renderer/mac/mac_candidate_interaction_test.cc#L190)を照合する。
 
@@ -469,7 +469,7 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 
 ### 取り消しと再編集。旧クライアントの個別の応答・学習結果や再入時点の移植が残る
 
-[失効の契機](../src/mac/swift_input/tests/UndoSafetyTests.swift#L87)は旧版の世代更新に合わせ、未入力での確定要求・離席と復帰・別欄との往復の後に取り消さないことを両モードで検査する。**要再確認**　離席の通知なしに同じ欄が再度有効化されたとき、旧版は[世代を更新](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L993)して取り消し対象を失効させるが、[Swift 版](../src/mac/swift_input/InputState.swift#L805)は残す。本文とカーソルの照合は残る。処理中の再有効化も無視して続ける。意図した差を示す記録がなく、期待値を決めていない。**未解決**　取り消しの照合中・準備の応答待ちにアプリの確定要求が届くと、旧版は失効させるが Swift 版は取り消しを続け、確定済みの語が未確定に戻る。両モードの模型で再現し、[#244](https://github.com/nissy/Titiq/issues/244) で追う。準備時に下線がなく承認時に下線がある順序は、既存の `UnverifiedRestorationDoesNotCommitOrLearn` で検査する。
+[失効の契機](../src/mac/swift_input/tests/UndoSafetyTests.swift#L87)は旧版の世代更新に合わせ、未入力での確定要求・離席と復帰・別欄との往復の後に取り消さないことを両モードで検査する。**要再確認**　離席の通知なしに同じ欄が再度有効化されたとき、旧版は[世代を更新](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L993)して取り消し対象を失効させるが、[Swift 版](../src/mac/swift_input/InputState.swift#L815)は残す。本文とカーソルの照合は残る。処理中の再有効化も無視して続ける。意図した差を示す記録がなく、期待値を決めていない。[確定要求の割り込み](../src/mac/swift_input/tests/UndoSafetyTests.swift#L517)は、最初の照会・選択の取得・3回の本文照合・準備の応答待ちのどこで届いても取り消しをやめることを両モードで検査する（[#244](https://github.com/nissy/Titiq/issues/244)）。確定直後の[最初の一打](../src/mac/swift_input/tests/UndoSafetyTests.swift#L583)は、旧版ではこのとき失われるが、Swift 版は残す。下線の書き込み中と承認待ちの確定要求は検査していない。**未解決**　再変換の選択の取得から反映の許可まで、確定の書き込みから取り消し対象の登録まで、かなの1打目の後に届く確定要求は、旧版と扱いが違う。コードの比較だけで模型では未再現。[#246](https://github.com/nissy/Titiq/issues/246) で追う。準備時に下線がなく承認時に下線がある順序は、既存の `UnverifiedRestorationDoesNotCommitOrLearn` で検査する。
 
 - [DoubleKanaUsesTheSameSpanBeforeAndAfterRecommit](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5494) は [両モードの模型](../src/mac/swift_input/tests/RecoveryTests.swift#L686)で、かな2回→再確定→かな2回→次打を照合する。下線の開始・末尾を返す欄と、UTF-16 で位置がずれる隣接同一語、明示選択を比較。確定 ID ごとに事前確認・下線への反映・承認が各1回、隣の語を残して次打が続くことを調べる。明示選択は [#154](https://github.com/nissy/Titiq/pull/154) に従い、原文に下線を付けた後、Space で変換語だけに下線が付き、Return まで確定しないことを確かめる。旧試験の直接確定は移していない。実際の変換・学習・物理キーは未確認。
 - [UndoNeverGuessesBetweenIdenticalSpans](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5582) は [両モードの模型](../src/mac/swift_input/tests/UndoSafetyTests.swift#L334)で隣接する同じ語を区別する。下線の報告中に保護が始まる経路は未移植。

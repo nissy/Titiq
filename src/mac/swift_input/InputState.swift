@@ -458,8 +458,18 @@ final class Core {
         revision &+= 1
     }
 
+    // A pending query or request carries the same committed word. Expire it
+    // there too: each remaining step stops on its own without a target.
     func expireUndo() {
-        if case .ready(.idle(.some)) = state.stage { state.stage = .ready(.idle(nil)) }
+        guard phase.undoTarget != nil else { return }
+        switch state.stage {
+        case .ready: state.stage = .ready(.idle(nil))
+        case .host(_, let context, let result, let next): state.stage = .host(.idle(nil), context, result, next)
+        case .sending(_, let call): state.stage = .sending(.idle(nil), call)
+        case .planned(_, let write): state.stage = .planned(.idle(nil), write)
+        // A started write settles with the result the application returns.
+        case .unprepared, .preparing, .writing, .confirmingUndo, .awaitingReset: break
+        }
     }
 
     // Only the matching write callback can produce this receipt. A server
@@ -892,7 +902,7 @@ final class Core {
             if case .writing(_, let offered, _) = state.stage {
                 guard offered.mark != nil else { return .idle }
             } else if phase.mark == nil {
-                if case .ready = state.stage { advanceContext() }
+                advanceContext()
                 return .idle
             }
             guard !ledger.blocksReentry(target) else { return .idle }
