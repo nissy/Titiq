@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 import Testing
+import TitiqReplyFixture
 @testable import TitiqInput
 
 private extension CoreRig {
@@ -191,8 +192,7 @@ struct RecoveryTests {
 
     fileprivate func waiting(live: Bool, reading: String = "にほん") throws -> CoreRig {
         let rig = try CoreRig(live: live)
-        let callback = Reply.Callback(commandType: 29, generation: 7,
-                                      reading: reading, delayMilliseconds: 10)
+        let callback = try #require(Reply(TitiqCorrectionReply(reading)).callback)
         if !live { try rig.key(.character, scriptedReply(reading)) }
         try rig.key(live ? .character : .space, scriptedReply(reading, callback: callback))
         try #require(rig.reservation != nil)
@@ -830,6 +830,13 @@ extension RecoveryTests {
         let prefix: [CoreRig.Action] = delayed ? [.correct] : [.correct, .mark]
         #expect(rig.log.filter { actions.contains($0) } == prefix + [.key, .commit, .key, .mark])
         #expect(rig.requests.count == 3 && rig.writes.count == (delayed ? 2 : 3))
+        guard let first = rig.requests.first, case .correct(let sent) = first.kind else {
+            throw CoreRig.Failure.unexpectedCommand
+        }
+        #expect(sent.commandType == 29 && sent.generation == 7 && sent.reading == "はし")
+        #expect(sent.delayMilliseconds == 10)
+        let data = try #require(sent.commandData)
+        #expect(TitiqMatchesCorrectionCommand(data, "はし"))
         #expect(rig.requests.allSatisfy { $0.token.owner == owner && $0.context.settings.liveConversion == live })
         #expect(rig.session.commits == 1)
     }
