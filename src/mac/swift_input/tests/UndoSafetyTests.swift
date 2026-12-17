@@ -1,6 +1,7 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+import Foundation
 import Testing
 @testable import TitiqInput
 
@@ -59,10 +60,7 @@ struct UndoSafetyTests {
         rig.document.reportedSelection = nil
         rig.document.selection = text.utf16.count..<text.utf16.count
         try rig.key(.character, scriptedReply(commit: "う"))
-        let target = rig.writes.last?.target
-        if case .noMark? = target {} else {
-            Issue.record("次の確定が範囲を指定した \(String(describing: target))", sourceLocation: location)
-        }
+        #expect(rig.document.lastInsertedRange?.location == NSNotFound, sourceLocation: location)
         #expect(rig.document.text == text + "う", sourceLocation: location)
         #expect(rig.document.mark == nil, sourceLocation: location)
     }
@@ -304,11 +302,7 @@ extension UndoSafetyTests {
         try rig.key(.return, scriptedReply(commit: "日本", undoID: 43, live: live))
         #expect(doc.text == "日本" && doc.mark == nil)
         // The fake document would replace its mark without an explicit range.
-        let restored = try #require(DocumentRange(location: 0, length: 3))
-        let target = rig.writes.last?.target
-        if case .mark(restored)? = target {} else {
-            Issue.record("確定先が元の範囲でない \(String(describing: target))")
-        }
+        #expect(doc.lastInsertedRange == NSRange(location: 0, length: 3))
         reportMarkAtCaret(doc)
         rig.afterWrite = interior
         try rig.notify(.reedit(rig.owner), reply: preview("にほん"), then: preview("にほん"))

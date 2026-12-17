@@ -25,6 +25,8 @@ final class FakeDocument {
     var ignoresReplacement = false
     private(set) var selectionReads = 0
     private(set) var textReads = 0
+    // What the application was told, before an implicit target is resolved.
+    fileprivate(set) var lastInsertedRange: NSRange?
 
     init(_ text: String = "前後", selection: Range<Int> = 1..<1) {
         units = Array(text.utf16)
@@ -202,6 +204,7 @@ final class DocumentClient: NSObject {
 
     @objc(insertText:replacementRange:)
     func commit(_ value: String, replacement: NSRange) {
+        document.lastInsertedRange = replacement
         apply(value, replacement, cursor: nil)
     }
 
