@@ -166,15 +166,12 @@ struct ToolAndDisplayTests {
         let open = CoreRig.Launch(mode: 3, selection: nil)
         switch when {
         case .duringSelectionRead:
-            var nested: [CoreRig.Launch] = []
-            rig.duringSelectionRead = {
-                try $0.notify(.registerWord($0.owner))
-                nested = $0.launches
-            }
+            // Another word register request while one is opening is the same
+            // opening: a second launch would only bring the running tool
+            // forward without its selection.
+            rig.duringSelectionRead = { try $0.notify(.registerWord($0.owner)) }
             try rig.notify(.registerWord(rig.owner))
-            #expect(nested == [open])
-            // The operation under way still opens with its selection.
-            #expect(rig.launches == [open, CoreRig.Launch(mode: 3, selection: "日本")])
+            #expect(rig.launches == [CoreRig.Launch(mode: 3, selection: "日本")])
         case .duringSend:
             rig.duringSend = { try $0.notify(.registerWord($0.owner)) }
             try rig.key(.character, scriptedReply("あ", live: live))
@@ -188,11 +185,13 @@ struct ToolAndDisplayTests {
             #expect(doc.selectionReads == reads.0 && doc.textReads == reads.1)
         case .otherOwner:
             let previous = rig.owner
-            try rig.activate(FakeDocument("別"))
-            let reads = (doc.selectionReads, doc.textReads)
+            let other = FakeDocument("別", selection: 0..<1)
+            try rig.activate(other)
+            let reads = (doc.selectionReads, doc.textReads, other.selectionReads, other.textReads)
             try rig.notify(.registerWord(previous))
             #expect(rig.launches == [open])
             #expect(doc.selectionReads == reads.0 && doc.textReads == reads.1)
+            #expect(other.selectionReads == reads.2 && other.textReads == reads.3)
         }
     }
 }

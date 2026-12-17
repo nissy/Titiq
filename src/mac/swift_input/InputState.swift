@@ -1043,7 +1043,11 @@ final class Core {
             if case .recovering = phase { return .idle }
             return observe(start(target, .toolResult(reply), now))
         case .registerWord(let target):
-            guard active, target == owner, state.stage.context == nil else { return .openEmptyWordRegister }
+            guard active, target == owner, state.stage.context == nil else {
+                // The operation under way already opens it: one request, one launch.
+                if state.stage.context != nil && facts.registering { return .idle }
+                return .openEmptyWordRegister
+            }
             return registerWord(start(target, .registerWord, now))
         case .reedit(let target):
             guard active, target == owner, state.stage.context == nil, case .idle = phase else { return .idle }

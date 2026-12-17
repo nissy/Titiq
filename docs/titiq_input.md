@@ -358,7 +358,7 @@ For example, the [Swift controller](../src/mac/swift_input/IMKController.mm#L106
 passes the request to [Core](../src/mac/swift_input/InputState.swift#L1031-L1035).
 With an existing mark, a request for half-width Latin input keeps the edit.
 [Without a mark](../src/mac/swift_input/tests/RecoveryTests.swift#L262-L274), it requests direct input.
-After a successful [settings refresh](../src/mac/swift_input/InputState.swift#L1100-L1104),
+After a successful [settings refresh](../src/mac/swift_input/InputState.swift#L1104-L1108),
 an actual [switch to direct input](../src/mac/swift_input/Mode.swift#L35-L43) sends `OFF`.
 Updating the displayed mode alone does not request a commit.
 See the [mode and correction rules](titiq_swift_input.md#補正の確かめ中).

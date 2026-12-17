@@ -342,7 +342,7 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 
 ### 補正と候補表示
 
-- [補正予約](../src/mac/swift_input/InputState.swift#L1059-L1064)が発火してから送信するまでに離席する、別の操作中に発火する、単語登録を開く。未送信の照会を失わず、送信済みのものを重ねないか確認する。
+- [補正予約](../src/mac/swift_input/InputState.swift#L1063-L1068)が発火してから送信するまでに離席する、別の操作中に発火する、単語登録を開く。未送信の照会を失わず、送信済みのものを重ねないか確認する。
 - Esc や最後の1文字の削除で [候補の記録](../src/mac/swift_input/InputState.swift#L478-L493)から選択権を外した後、[非表示要求](../src/mac/swift_input/Mode.swift#L63-L69)が[描画側の番号](../src/mac/swift_input/RendererBridge.mm#L268)と一致するか確認する。内部の候補と画面の両方を見る。
 - 同じ欄で押下中の候補が再描画された場合と、欄が交代した場合を区別する。[一覧の作り直し](../src/mac/swift_input/RendererBridge.mm#L237)と[同じ欄での押下継続の試験](../src/renderer/mac/mac_candidate_interaction_test.cc#L190)を照合する。
 
@@ -555,7 +555,7 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 - [UnavailableTextOpensEmpty](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3057) は [wordRegisterOpensEmptyWithoutReadableText](../src/mac/swift_input/tests/ToolAndDisplayTests.swift#L16)（両モード、キーとメニュー）で、選択なし・読めない本文・選択位置の答えなしのいずれも空で1回開く。模型の値で読めない状態を作るため、製品の読み取りの失敗経路は通らない（[#268](https://github.com/nissy/Titiq/issues/268)）。
 - [ProtectionStopsFurtherQueries](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3069) は [protectionOpensTheWordRegisterEmpty](../src/mac/swift_input/tests/ToolAndDisplayTests.swift#L44)（両モード、下線の有無）で、最初から保護中と選択の照会中に保護が始まる場合に空で開き、保護中の本文の読み取りが0回。照会の回数は製品の読み取りを直接呼ぶ [selectionQueriesStopWhereProtectionStarts](../src/mac/swift_input/tests/ToolAndDisplayTests.swift#L67) で、旧試験の3段階（最初から・選択位置の照会中・本文の読み取り中）と同じく数える。模型は選択を製品と別に読むため、模型の試験では数えない（[#268](https://github.com/nissy/Titiq/issues/268)）。
 - [InactiveOrChangedFieldsCannotSupplyAWord](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3105) は、欄の交代と離席を [wordRegisterOpensEmptyWhenTheFieldChangesWhileReading](../src/mac/swift_input/tests/ReplyTests.swift#L273) で調べる。非アクティブな欄からのメニューは [IMKController](../src/mac/swift_input/IMKController.mm#L64-L71) が空で開く（実アプリ）。
-- 別の操作の途中に入れ子で届いた単語登録、離席中・別の持ち主への要求は、旧版と同じく開く（空で1回）。[wordRegisterOpensEmptyWhenNoOperationCanTakeIt](../src/mac/swift_input/tests/ToolAndDisplayTests.swift#L163)（両モード）で、進行中の操作が自分の選択で開くことも確かめる（[#269](https://github.com/nissy/Titiq/issues/269)）。持ち主の欄がないメニューの経路は実アプリ。
+- 別の操作の途中に入れ子で届いた単語登録、離席中・別の持ち主への要求は、旧版と同じく開く（空で1回）。[wordRegisterOpensEmptyWhenNoOperationCanTakeIt](../src/mac/swift_input/tests/ToolAndDisplayTests.swift#L163)（両モード）で確かめる。単語登録を開く途中に届いた要求は、進行中の操作の1回の起動（自分の選択）にまとめる（[#269](https://github.com/nissy/Titiq/issues/269)）。持ち主の欄がないメニューの経路は実アプリ。
 - [ToolResultKeepsItsOriginalEditAcrossClientQueries](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3289) と [ToolResultKeepsPrivacyAndNewUndoAcrossClientQueries](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3518) の保護と新しい編集は [#257](https://github.com/nissy/Titiq/issues/257) の試験（[ProtectionChangeTests](../src/mac/swift_input/tests/ProtectionChangeTests.swift)、[WriteBoundaryTests](../src/mac/swift_input/tests/WriteBoundaryTests.swift)）で両モードを調べる。後半の書き込み待ちに届いた結果を無視する条件と旧試験の読み取り回数は未移植。
 
 ### 物理キー・モード・世代。分類済みのキーや最終結果だけでは旧版のイベント経路全体と比較できない
