@@ -328,7 +328,11 @@ exact decision, the marked text, the window layout and what Enter commits.
 | --- | --- | --- |
 | Live on, finish typing | 肩がこる | 方がこる |
 | Live off, press Space | 肩がこる | 方がこる |
-| Select 方がこる and press Kana twice | 肩がこる | 方がこる |
+| Live on or off, select 方がこる, press Kana twice, then Space | 肩がこる | 方がこる |
+
+In the reconversion cases, Kana twice leaves the original 方がこる marked
+without opening candidates or starting a correction check. Space starts
+conversion and the check ([#154](https://github.com/nissy/Titiq/issues/154)).
 
 The existing `requires` cases still test the real model. To compare it on
 the host and a fresh VM, run these commands from the checkout root. Each
