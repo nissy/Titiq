@@ -36,7 +36,9 @@ struct ToolAndDisplayTests {
     enum ProtectionStart: CaseIterable { case already, duringSelectionRead }
 
     // ProtectionStopsFurtherQueries: protection, from the start or from inside
-    // the selection query, opens the word register empty and reads no text.
+    // the selection query, opens the word register empty. The model reads its
+    // selection apart from the adapter (#268), so the queries are counted on
+    // the adapter below.
     @MainActor
     @Test(arguments: [false, true], [false, true])
     func protectionOpensTheWordRegisterEmpty(live: Bool, withMark: Bool) throws {
@@ -53,15 +55,27 @@ struct ToolAndDisplayTests {
             }
             try rig.notify(.registerWord(rig.owner))
             #expect(rig.launches == [CoreRig.Launch(mode: 3, selection: nil)], "\(start)")
-            #expect(doc.protectedReads == 0, "\(start)")
         }
-        // The adapter itself asks nothing once protection has started.
+    }
+
+    enum AdapterProtection: CaseIterable { case already, duringSelectionRead, duringTextRead }
+
+    // ProtectionStopsFurtherQueries on the adapter: each query stops at the one
+    // where protection started, and the selection is not used.
+    @MainActor
+    @Test(arguments: AdapterProtection.allCases)
+    func selectionQueriesStopWhereProtectionStarts(start: AdapterProtection) {
         let doc = FakeDocument("前日本後", selection: 1..<3)
-        doc.secure = true
         let host = HostAdapter(capabilities: doc.capabilities) { doc.secure }
-        let ranges = doc.selectedRangeReads
-        #expect(host.selection(DocumentClient(doc), protection: .normal) { true } == .forbidden)
-        #expect(doc.selectedRangeReads == ranges && doc.textReads == 0)
+        switch start {
+        case .already: doc.secure = true
+        case .duringSelectionRead: doc.onSelectedRangeRead = { doc.onSelectedRangeRead = nil; doc.secure = true }
+        case .duringTextRead: doc.onTextRead = { doc.onTextRead = nil; doc.secure = true }
+        }
+        let answer = host.selection(DocumentClient(doc), protection: .normal) { true }
+        #expect(answer == (start == .already ? .forbidden : .unavailable))
+        #expect(doc.selectedRangeReads == (start == .already ? 0 : 1))
+        #expect(doc.textReads == (start == .duringTextRead ? 1 : 0))
     }
 
     // WritingDirectionFollowsTheRemainingMark: a tool result that commits the
@@ -97,11 +111,18 @@ struct ToolAndDisplayTests {
             return
         }
         #expect(preceding == "")
+        // With a correction answered, its text before the caret is empty too.
+        let field = FakeDocument("", selection: 0..<0)
+        let settings = InputSettings(mode: .hiragana, liveConversion: live, correctionContext: true,
+                                     yenAsBackslash: false)
+        let context = rig.host.context(DocumentClient(field), settings: settings, correctionLength: 24) { true }
+        #expect(context?.text == .normal(preceding: "", correctionPreceding: ""))
     }
 
     // SameFieldEndedMarkDoesNotRedrawCandidates: when the application ends the
-    // mark itself, the next operation resets the conversion once and hides the
-    // candidates before anything else. The ended text stays as written.
+    // mark itself, the next operation resets the conversion once before its
+    // key, and never shows the ended edit again. The display is replaced when
+    // the key finishes. The ended text stays as written.
     @MainActor
     @Test(arguments: [false, true], [false, true])
     func markEndedByTheApplicationResetsOnceBeforeTheNextKey(live: Bool, secure: Bool) throws {
@@ -112,17 +133,22 @@ struct ToolAndDisplayTests {
         let doc = rig.document
         try rig.key(.character, scriptedReply("きょう", candidates: page, live: live))
         try #require(doc.mark == 1..<4 && rig.page != nil)
+        let ended = try #require(rig.core.phase.mark?.version.edit)
         doc.secure = secure
         doc.mark = nil
+        let shown = rig.presentedEdits.count
         rig.clearLog()
         try rig.key(.character, scriptedReply("あ", live: live))
         #expect(rig.log.filter { $0 == .reset }.count == 1)
         let reset = try #require(rig.log.firstIndex(of: .reset))
         let key = try #require(rig.log.firstIndex(of: .key))
         #expect(reset < key)
-        // The candidates of the ended edit are not shown again.
-        #expect(rig.page == nil)
-        #expect(doc.text.hasPrefix("前きょう"))
-        #expect(doc.protectedReads == 0)
+        // Every display after it belongs to the new edit, never the ended one.
+        let next = try #require(rig.core.phase.mark?.version.edit)
+        #expect(next != ended)
+        #expect(!rig.presentedEdits[shown...].isEmpty)
+        #expect(rig.presentedEdits[shown...].allSatisfy { $0 == next })
+        // The ended text stays as written; the next key starts at the caret.
+        #expect(doc.text == "前きょうあ後" && doc.mark == 4..<5)
     }
 }
