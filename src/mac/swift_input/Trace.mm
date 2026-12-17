@@ -15,6 +15,23 @@
 #include <string_view>
 
 namespace {
+bool IsDiagnosticTag(NSString *line) {
+  // Exact ASCII vocabulary, not just a prefix check. In particular reject
+  // legacy tags, extra fields and embedded newlines before opening the file.
+  static NSRegularExpression *const allowed = [NSRegularExpression
+      regularExpressionWithPattern:
+          @"\\At221-v1 (?:"
+          @"activation (?:entered|imk-accepted|imk-rejected|core-accepted|core-not-accepted|prepared|prepare-failed)|"
+          @"kana (?:before|after) (?:direct|hiragana|fullKatakana|halfASCII|fullASCII|halfKatakana)|"
+          @"converter (?:testKey|key|submit|resetContext|toggleKana|commitRaw|getStatus|turnOff|turnOn|"
+          @"mode|correct|callback|candidate|reconvert|prepareUndo|undo) (?:not-dispatched|no-reply|sent|failed)|"
+          @"mark (?:present|absent|unknown))\\z"
+                            options:0
+                              error:nullptr];
+  return line && allowed &&
+         [allowed numberOfMatchesInString:line options:0 range:NSMakeRange(0, line.length)] == 1;
+}
+
 bool IsTestGuest() {
   char model[128] = {};
   size_t size = sizeof(model);
@@ -27,7 +44,7 @@ bool IsTestGuest() {
 
 static void AppendTrace(NSString *line) {
   static const bool guest = IsTestGuest();
-  if (!guest || IsSecureEventInputEnabled()) return;
+  if (!guest || IsSecureEventInputEnabled() || !IsDiagnosticTag(line)) return;
   static std::mutex lock;
   static unsigned long long sequence = 0;
   const std::lock_guard<std::mutex> guard(lock);
@@ -39,7 +56,7 @@ static void AppendTrace(NSString *line) {
         info.st_uid == getuid() && info.st_nlink == 1 &&
         (info.st_mode & 07777) == 0600 && info.st_size < 4 * 1024 * 1024 &&
         !IsSecureEventInputEnabled()) {
-      dprintf(fd, "%d %llu %s\n", getpid(), ++sequence, line.UTF8String);
+      dprintf(fd, "%llu %s\n", ++sequence, line.UTF8String);
     }
     close(fd);
   }

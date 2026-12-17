@@ -29,11 +29,21 @@ public final class InputDriver: NSObject {
     public func activate(_ sender: AnyObject) {
         if let previous = Self.active, previous !== self, let old = previous.client {
             previous.deactivate(old)
-            guard Self.active == nil else { return }
+            guard Self.active == nil else {
+                #if TITIQ_SWIFT_TRACE
+                Trace.activation(.coreNotAccepted)
+                #endif
+                return
+            }
         }
         if let old = client, old !== sender {
             deactivate(old)
-            guard Self.active == nil else { return }
+            guard Self.active == nil else {
+                #if TITIQ_SWIFT_TRACE
+                Trace.activation(.coreNotAccepted)
+                #endif
+                return
+            }
         }
         let field = fields.object(forKey: sender)?.uint64Value ?? Self.next()
         fields.setObject(NSNumber(value: field), forKey: sender)
@@ -76,6 +86,12 @@ public final class InputDriver: NSObject {
         }
         let kind = link.classify(event, mode: core.mode)
         defer { link.finish(event) }
+        #if TITIQ_SWIFT_TRACE
+        if kind == .kana { Trace.kana(before: true, mode: core.mode) }
+        defer {
+            if kind == .kana { Trace.kana(before: false, mode: core.mode) }
+        }
+        #endif
         let input: Event.Kind
         if event.type == .flagsChanged {
             guard let kind else { return false }
@@ -134,12 +150,13 @@ public final class InputDriver: NSObject {
                      key: NSEvent? = nil, time: UInt64? = nil) -> Disposition? {
         var event = Event(uptimeNanoseconds: time ?? DispatchTime.now().uptimeNanoseconds, kind: initial)
         while true {
-            #if TITIQ_SWIFT_TRACE
-            TitiqTrace("event \(Trace.event(event.kind)) \(core.traceState)")
-            #endif
             let step = core.reduce(event)
             #if TITIQ_SWIFT_TRACE
-            TitiqTrace("step \(Trace.step(step)) \(core.traceState)")
+            if case .activate(let owner) = event.kind {
+                Trace.activation(core.active && core.owner == owner ? .coreAccepted : .coreNotAccepted)
+            } else if case .prepared(_, let succeeded, _, _) = event.kind {
+                Trace.activation(succeeded ? .prepared : .prepareFailed)
+            }
             #endif
             switch step {
             case .perform(let effect):
@@ -183,6 +200,9 @@ public final class InputDriver: NSObject {
                 let length = HostAdapter.documentLength(sender) { valid(token) }
                 core.observeLength(length, for: token)
             }
+            #if TITIQ_SWIFT_TRACE
+            Trace.mark(observation)
+            #endif
             return .observed(token, observation)
         case .readSelection(let token, let protection):
             let value = host.selection(sender, protection: protection) { valid(token) }
@@ -225,6 +245,10 @@ public final class InputDriver: NSObject {
     }
 
     private func call(_ request: Request, _ sender: AnyObject, _ key: NSEvent?) -> Event.Kind {
+        #if TITIQ_SWIFT_TRACE
+        var diagnostic = Trace.ConverterResult.notDispatched
+        defer { Trace.converter(request.kind, result: diagnostic) }
+        #endif
         let token = request.token
         let cancelled = Event.Kind.cancelledBeforeCall(token, request.id)
         func current() -> Bool { core.isCurrent(token) && client === sender }
@@ -262,8 +286,14 @@ public final class InputDriver: NSObject {
         }
         var actual = request
         actual.context = context
-        guard sameTypingTarget(), current(), core.beginRequest(actual),
-              let reply = link.send(actual, event: key) else { return cancelled }
+        guard sameTypingTarget(), current(), core.beginRequest(actual) else { return cancelled }
+        #if TITIQ_SWIFT_TRACE
+        diagnostic = .noReply
+        #endif
+        guard let reply = link.send(actual, event: key) else { return cancelled }
+        #if TITIQ_SWIFT_TRACE
+        diagnostic = reply.sent ? .sent : .failed
+        #endif
         let verified = sameTypingTarget()
         return .replied(token, request.id, reply, protection: HostAdapter.protection, targetValid: verified)
     }

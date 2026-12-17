@@ -155,9 +155,6 @@ struct HostAdapter {
             return .notAttempted
         }
         let positioned = canLocateCommit(plan, client: client, before: before, current: stable)
-        #if TITIQ_SWIFT_TRACE
-        TitiqTrace("write.position id=\(plan.ordinal.rawValue) located=\(positioned) anchor=\(plan.anchor != nil) requiresLength=\(plan.requiresDocumentLength) hasLength=\(plan.anchor?.documentLength != nil)")
-        #endif
         guard stable() else { return .notAttempted }
         // No stale implicit destination after a potentially reentrant length query.
         var origin = TitiqSplitOrigin.unknown
@@ -175,9 +172,6 @@ struct HostAdapter {
         switch issue() {
         case .rejected: return .notAttempted
         case .issued(let permit):
-            #if TITIQ_SWIFT_TRACE
-            TitiqTrace("write.issued id=\(plan.ordinal.rawValue)")
-            #endif
             returned = Self.write(permit, to: client)
         }
         guard returned else { return .unconfirmed }

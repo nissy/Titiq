@@ -76,22 +76,32 @@
 
 - (void)activateServer:(id)sender {
 #if TITIQ_SWIFT_TRACE
-  TitiqTrace(@"imk.activateServer");
+  TitiqTrace(@"t221-v1 activation entered");
 #endif
-  if (!sender) return;
+  if (!sender) {
+#if TITIQ_SWIFT_TRACE
+    TitiqTrace(@"t221-v1 activation imk-rejected");
+#endif
+    return;
+  }
   // IMK can still report the old client until super has completed. A nested
   // activation of the same client must win as well.
   const uint64_t activation = ++activation_;
   [TitiqRendererBridge activateSink:self client:sender];
   [super activateServer:sender];
-  if (activation != activation_ || ![self ownsInput:sender]) return;
+  if (activation != activation_ || ![self ownsInput:sender]) {
+#if TITIQ_SWIFT_TRACE
+    TitiqTrace(@"t221-v1 activation imk-rejected");
+#endif
+    return;
+  }
+#if TITIQ_SWIFT_TRACE
+  TitiqTrace(@"t221-v1 activation imk-accepted");
+#endif
   [driver_ activate:sender];
 }
 
 - (void)deactivateServer:(id)sender {
-#if TITIQ_SWIFT_TRACE
-  TitiqTrace(@"imk.deactivateServer");
-#endif
   if (!sender || sender != [self client]) return;
   const uint64_t activation = ++activation_;
   [TitiqRendererBridge deactivateSink:self client:sender];
@@ -104,9 +114,6 @@
 }
 
 - (void)setValue:(id)value forTag:(long)tag client:(id)sender {
-#if TITIQ_SWIFT_TRACE
-  TitiqTrace(@"imk.setValue");
-#endif
   if (![self ownsInput:sender]) return;
   const uint64_t activation = activation_;
   NSNumber *mode = [TitiqRendererBridge modeForIdentifier:value];
@@ -121,35 +128,23 @@
 }
 
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
-#if TITIQ_SWIFT_TRACE
-  TitiqTrace(@"imk.handleEvent");
-#endif
   if (![self ownsInput:sender] || ![event isKindOfClass:[NSEvent class]]) return NO;
   return [driver_ handle:event client:sender];
 }
 
 - (void)commitComposition:(id)sender {
-#if TITIQ_SWIFT_TRACE
-  TitiqTrace(@"imk.commitComposition");
-#endif
   // A commit can arrive after deactivation. The driver verifies the mark.
   if (sender && sender == [self client]) [driver_ commit:sender];
 }
 
 - (void)receiveList:(uint64_t)list action:(TitiqRowAction)action category:(int32_t)category
          identifier:(int32_t)identifier value:(NSString *)value client:(id)client {
-#if TITIQ_SWIFT_TRACE
-  TitiqTrace(@"imk.receiveList");
-#endif
   if (![self ownsInput:client]) return;
   [driver_ candidate:list kind:static_cast<int32_t>(action) category:category
           identifier:identifier value:value client:client];
 }
 
 - (void)receiveToolResult:(TitiqKeyReply *)reply client:(id)client {
-#if TITIQ_SWIFT_TRACE
-  TitiqTrace(@"imk.receiveToolResult");
-#endif
   if (![TitiqRendererBridge ownsClient:client sink:self]) return;
   [driver_ outputResult:reply client:client];
 }

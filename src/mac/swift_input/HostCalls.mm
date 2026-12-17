@@ -13,42 +13,16 @@
 #include "base/mac_branding.h"
 #include "mac/zenz_context_acquisition.h"
 
-#if TITIQ_SWIFT_TRACE
-#import "mac/swift_input/Trace.h"
-
-#define TRACE_HOST(event) TitiqTrace(@"host." event)
-#define TRACE_BEGIN(name)                    \
-  TRACE_HOST(name " begin");                 \
-  const bool unprotectedAtStart = !IsSecureEventInputEnabled()
-#define TRACE_END(name, format, ...)                                                \
-  do {                                                                              \
-    if (!IsSecureEventInputEnabled() && unprotectedAtStart) {                       \
-      TitiqTrace([NSString stringWithFormat:@"host." name " end " format, __VA_ARGS__]); \
-    }                                                                               \
-  } while (false)
-#else
-#define TRACE_HOST(event) ((void)0)
-#define TRACE_BEGIN(name) ((void)0)
-#define TRACE_END(name, format, ...) ((void)0)
-#endif
-
 BOOL TitiqSecureInput(void) {
-  TRACE_HOST("secure begin");
   const BOOL secure = IsSecureEventInputEnabled();
-#if TITIQ_SWIFT_TRACE
-  if (!secure) TRACE_HOST("secure end protected=0");
-#endif
   return secure;
 }
 
 NSString *TitiqFieldBundle(id client) {
   @try {
-    TRACE_BEGIN("bundle");
     NSString *bundle = [[(id<IMKTextInput>)client bundleIdentifier] copy];
-    TRACE_END("bundle", "present=%d", bundle != nil);
     return bundle ?: @"";
   } @catch (NSException *) {
-    TRACE_HOST("bundle exception");
     return nil;
   }
 }
@@ -63,13 +37,10 @@ BOOL TitiqSuppressSuggestion(void) {
 
 BOOL TitiqSupportsReplacement(id client) {
   @try {
-    TRACE_BEGIN("replacement");
     const BOOL supported =
         [(id<IMKTextInput>)client supportsProperty:kTSMDocumentSupportDocumentAccessPropertyTag];
-    TRACE_END("replacement", "supported=%d", supported);
     return supported;
   } @catch (NSException *) {
-    TRACE_HOST("replacement exception");
     return NO;
   }
 }
@@ -87,47 +58,35 @@ NSUInteger TitiqOrdinaryContextLimit(void) { return mozc::mac::kMozcPrecedingUtf
 
 BOOL TitiqReadMark(id client, NSRange *outRange) {
   @try {
-    TRACE_BEGIN("mark");
     *outRange = [(id<IMKTextInput>)client markedRange];
-    TRACE_END("mark", "range=%@", NSStringFromRange(*outRange));
     return YES;
   } @catch (NSException *) {
-    TRACE_HOST("mark exception");
     return NO;
   }
 }
 
 BOOL TitiqReadSelection(id client, NSRange *outRange) {
   @try {
-    TRACE_BEGIN("selection");
     *outRange = [(id<IMKTextInput>)client selectedRange];
-    TRACE_END("selection", "range=%@", NSStringFromRange(*outRange));
     return YES;
   } @catch (NSException *) {
-    TRACE_HOST("selection exception");
     return NO;
   }
 }
 
 NSInteger TitiqDocumentLength(id client) {
   @try {
-    TRACE_BEGIN("length");
     const NSUInteger length = [(id<IMKTextInput>)client length];
-    TRACE_END("length", "length=%lu", static_cast<unsigned long>(length));
     return length < NSNotFound ? static_cast<NSInteger>(length) : NSNotFound;
   } @catch (NSException *) {
-    TRACE_HOST("length exception");
     return NSNotFound;
   }
 }
 
 NSString *TitiqReadText(id client, NSRange range, BOOL preceding) {
   @try {
-    TRACE_BEGIN("read");
     NSString *text = [[(id<IMKTextInput>)client attributedSubstringFromRange:range] string];
     const NSUInteger length = text ? text.length : 0;
-    TRACE_END("read", "range=%@ preceding=%d present=%d length=%lu", NSStringFromRange(range),
-              preceding, text != nil, static_cast<unsigned long>(length));
     if (!text || length > range.length) return nil;
     // Swift String repairs unpaired surrogates. Trim only the edges of a
     // bounded prefix, and reject malformed exact reads before bridging.
@@ -139,20 +98,15 @@ NSString *TitiqReadText(id client, NSRange range, BOOL preceding) {
     }
     return [text canBeConvertedToEncoding:NSUTF8StringEncoding] ? [text copy] : nil;
   } @catch (NSException *) {
-    TRACE_HOST("read exception");
     return nil;
   }
 }
 
 BOOL TitiqInsertText(id client, NSString *text, NSRange replacement) {
   @try {
-    TRACE_BEGIN("insert");
     [(id<IMKTextInput>)client insertText:text replacementRange:replacement];
-    TRACE_END("insert", "length=%lu replacement=%@", static_cast<unsigned long>(text.length),
-              NSStringFromRange(replacement));
     return YES;
   } @catch (NSException *) {
-    TRACE_HOST("insert exception");
     return NO;
   }
 }
@@ -191,16 +145,11 @@ BOOL TitiqSetMarkedText(id client, NSString *text, NSRange selection, NSRange re
     for (NSValue *value in highlights) {
       [mark setAttributes:focusedStyle ?: MarkAttributes(nil, true) range:value.rangeValue];
     }
-    TRACE_BEGIN("setMark");
     [(id<IMKTextInput>)client setMarkedText:mark
                             selectionRange:selection
                           replacementRange:replacement];
-    TRACE_END("setMark", "length=%lu selection=%@ replacement=%@",
-              static_cast<unsigned long>(text.length), NSStringFromRange(selection),
-              NSStringFromRange(replacement));
     return YES;
   } @catch (NSException *) {
-    TRACE_HOST("setMark exception");
     return NO;
   }
 }

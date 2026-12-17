@@ -369,22 +369,6 @@ final class Core {
     private(set) var active = false
     private var state: EditState
     var phase: EditPhase { state.stage.content }
-    #if TITIQ_SWIFT_TRACE
-    var traceState: String {
-        let stage = Mirror(reflecting: state.stage).children.first?.label ?? "unknown"
-        let content: String
-        switch phase {
-        case .idle: content = "idle"
-        case .editing: content = "editing"
-        case .away: content = "away"
-        case .recovering: content = "recovering"
-        case .remainder(nil): content = "unlocated"
-        case .remainder(.some): content = "remainder"
-        }
-        let operation = state.stage.context?.token.operation.rawValue ?? 0
-        return "field=\(owner?.field.rawValue ?? 0) activation=\(owner?.activation.rawValue ?? 0) op=\(operation) state=\(stage)/\(content)"
-    }
-    #endif
     private var ledger = ExecutionLedger()
     private var interrupted: [FieldID: Mark] = [:]
 
