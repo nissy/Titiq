@@ -93,10 +93,18 @@ public final class InputDriver: NSObject {
         run(.reedit(owner), sender)
     }
 
+    // The word register always opens. Without a field that this input
+    // owns, it opens empty, as Core answers for a field it cannot read now.
     @objc(registerWord:)
-    public func registerWord(_ sender: AnyObject) {
-        guard let owner = core.owner, owns(owner, sender) else { return }
+    public func registerWord(_ sender: AnyObject?) {
+        guard let sender, let owner = core.owner, owns(owner, sender) else { return openEmptyWordRegister() }
         run(.registerWord(owner), sender)
+    }
+
+    private func openEmptyWordRegister() {
+        if let tool = ExternalAction.emptyWordRegister {
+            _ = TitiqToolActions.launch(tool.mode, selection: tool.selection)
+        }
     }
 
     @objc(outputResult:client:)
@@ -147,6 +155,9 @@ public final class InputDriver: NSObject {
                 event = Event(uptimeNanoseconds: DispatchTime.now().uptimeNanoseconds, kind: result)
             case .finish(let disposition): return disposition
             case .idle: return nil
+            case .openEmptyWordRegister:
+                openEmptyWordRegister()
+                return nil
             }
         }
     }

@@ -329,6 +329,9 @@ enum ExternalAction: Sendable {
     case registerWord(selection: String?)
 
     static let wordRegister: Int32 = 3  // Output.WORD_REGISTER_DIALOG
+    // The launch for Step.openEmptyWordRegister, decided by the same rule.
+    static var emptyWordRegister: (mode: Int32, selection: String?)? {
+        registerWord(selection: nil).launch(current: false, normal: false) }
 
     // The tool to launch and its initial text. Choosing the word register
     // always opens it, even after another field replaced the operation, but
@@ -393,4 +396,5 @@ enum Step: Sendable {
     case perform(Effect)
     case finish(Disposition)
     case idle  // Only notifications have no key to return.
+    case openEmptyWordRegister  // No operation can take it: open, read nothing (#269).
 }

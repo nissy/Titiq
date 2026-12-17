@@ -213,6 +213,13 @@ final class CoreRig {
             case .idle:
                 guard pending.isEmpty else { throw Failure.unusedReply }
                 return nil
+            case .openEmptyWordRegister:
+                guard pending.isEmpty else { throw Failure.unusedReply }
+                log.append(.external)
+                if let tool = ExternalAction.emptyWordRegister {
+                    launches.append(Launch(mode: tool.mode, selection: tool.selection))
+                }
+                return nil
             }
         }
         throw Failure.unterminated

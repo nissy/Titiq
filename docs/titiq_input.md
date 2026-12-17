@@ -262,7 +262,7 @@ For an uninterrupted edit, the [Objective-C++ controller](../src/mac/mozc_imk_in
 checks for the end of the mark using its range alone. [Preparing the request](../src/mac/mozc_imk_input_controller.mm#L1281-L1302)
 can separately read the selection. In Swift, [observing an ordinary key](../src/mac/swift_input/HostAdapter.swift#L81-L92)
 also queries the selection when allowed. Unless that query is forbidden,
-[InputDriver](../src/mac/swift_input/InputDriver.swift#L179-L186) asks for the document length.
+[InputDriver](../src/mac/swift_input/InputDriver.swift#L190-L197) asks for the document length.
 Under protection, both paths limit this check to the marked range.
 
 ### Candidate windows when switching input fields on Mac
@@ -358,7 +358,7 @@ For example, the [Swift controller](../src/mac/swift_input/IMKController.mm#L106
 passes the request to [Core](../src/mac/swift_input/InputState.swift#L1031-L1035).
 With an existing mark, a request for half-width Latin input keeps the edit.
 [Without a mark](../src/mac/swift_input/tests/RecoveryTests.swift#L262-L274), it requests direct input.
-After a successful [settings refresh](../src/mac/swift_input/InputState.swift#L1100-L1104),
+After a successful [settings refresh](../src/mac/swift_input/InputState.swift#L1104-L1108),
 an actual [switch to direct input](../src/mac/swift_input/Mode.swift#L35-L43) sends `OFF`.
 Updating the displayed mode alone does not request a commit.
 See the [mode and correction rules](titiq_swift_input.md#補正の確かめ中).

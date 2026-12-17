@@ -62,12 +62,8 @@
 }
 
 - (IBAction)registerWordClicked:(id)sender {
-  id client = [self menuClient];
-  if (client) {
-    [driver_ registerWord:client];
-  } else {
-    [TitiqToolActions launch:mozc::commands::Output::WORD_REGISTER_DIALOG selection:nil];
-  }
+  // The driver opens the word register even without a field to read (#269).
+  [driver_ registerWord:[self menuClient]];
 }
 
 - (IBAction)aboutDialogClicked:(id)sender {

@@ -38,6 +38,7 @@ enum Trace {
     static func step(_ step: Step) -> String {
         switch step {
         case .idle: return "idle"
+        case .openEmptyWordRegister: return "openEmptyWordRegister"
         case .finish(let result): return "finish \(result)"
         case .perform(.send(let request)):
             let name: String

@@ -149,7 +149,8 @@ struct EditProofTests {
                 next = .wrote(plan.token, plan.ordinal, result)
             case .perform(.present(let token, _)):
                 next = .presented(token, succeeded: true)
-            case .perform(.check), .perform(.readSelection), .perform(.schedule), .perform(.external):
+            case .perform(.check), .perform(.readSelection), .perform(.schedule), .perform(.external),
+                 .openEmptyWordRegister:
                 throw CoreRig.Failure.unexpectedCommand
             }
         }
