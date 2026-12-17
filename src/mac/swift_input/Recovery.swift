@@ -295,7 +295,7 @@ extension Core {
     private func hideRecoveredCandidates(_ frame: InputContext, then next: FollowUp) -> Step {
         guard let (id, _) = candidate else { return advance(frame, next) }
         candidate = nil
-        return awaitHost(.presenting, frame, then: next, .present(frame.token, .hideCandidates(id)))
+        return awaitHost(.presenting, frame, then: next, .present(frame.token, hide(id)))
     }
 }
 

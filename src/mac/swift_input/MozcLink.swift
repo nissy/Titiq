@@ -55,7 +55,7 @@ final class MozcLink {
     }
 
     func send(_ request: Request, event: NSEvent?) -> Reply? {
-        let context = TitiqKeyContext(request, vertical: renderer.vertical)
+        let context = TitiqKeyContext(request, vertical: renderer.vertical(forEdit: request.edit?.bridged))
         let mode = request.context.settings.mode.wireValue
         let raw: TitiqKeyReply?
         switch request.kind {

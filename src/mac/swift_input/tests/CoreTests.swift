@@ -69,6 +69,8 @@ final class CoreRig {
     struct Launch: Equatable { let mode: Int32; let selection: String? }
     // Tools the fake executor would have launched, with their initial text.
     var launches: [Launch] = []
+    // The edit each display or hide named (#259).
+    var presentedEdits: [EditID?] = []
     var requests: [Request] { session.requests }
     var writes: [WritePlan] = []
     var page: (Token, ListID, CandidatePage)?
@@ -316,10 +318,12 @@ final class CoreRig {
             return .wrote(plan.token, plan.ordinal, outcome)
         case .present(let token, let change):
             switch change {
-            case .showCandidates(let id, let output, _):
+            case .showCandidates(let id, let output, _, let edit):
+                presentedEdits.append(edit)
                 page = output.candidates.map { (token, id, $0) }
                 log.append(.show)
-            case .hideCandidates(let id):
+            case .hideCandidates(let id, let edit):
+                presentedEdits.append(edit)
                 log.append(.hide)
                 // RendererBridge.hide rejects a different live list.
                 if let visible = page, visible.1 != id { return .presented(token, succeeded: false) }

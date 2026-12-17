@@ -280,6 +280,32 @@ on and off. Only the latest update can publish a position from the host.
 | Change fields while the host switches input mode | Only the new field may schedule its correction. | `CandidateFocusKeepsTheNewCallbackDuringModeChange` |
 | Switch fields before a click or a pin menu action arrives, including a return to the original field or reuse of its controller | Ignore the old action even if both fields show identical rows. Only a new action may select, commit, pin or unpin. | `CandidateFocusRejectsDelayedRendererActions` |
 
+### Window position and writing direction on Mac
+
+The same rules apply with live conversion on and off. The renderer bridge
+measures the application and
+[RendererLayout](../src/mac/swift_input/RendererLayout.h) decides the command.
+
+- **A failed position query keeps a shown window where it was** (#260). When
+  the application cannot locate the line this time (an exception, or no
+  baseline and no line rectangle), a shown window stays at its last line. The ruby, the word bounds
+  and the correction are measured only against a line measured now, so none
+  is carried from an earlier spelling. A window that is not shown does not
+  appear at an old position, and leaving the field forgets the position. A failed query never
+  skips the check that the mark still exists: a mark the application ended,
+  or one it cannot report, hides the window.
+- **The direction is written only when the application states it** (#259).
+  Otherwise the renderer infers it from the shape. A stated direction belongs
+  to one edit: it lasts while that edit continues, also while its window is
+  hidden, and the next edit, or no edit, starts without one. Displays, hides
+  and requests name their edit, so an edit that the application ended without
+  a display never lends its direction to the next. A request sends the
+  vertical context only for the edit whose direction is vertical.
+
+`RendererLayoutTest` checks both rules in both live settings, and
+`ReplyTests.displaysAndRequestsNameTheirEdit` checks the edit each display and
+request names.
+
 Each uninterrupted activation owns one random ID. The Mac receiver adds it
 to the copy of the list sent to the renderer, including nested lists, and
 removes it before forwarding a valid action to the converter. The ID never
@@ -329,10 +355,10 @@ candidate list or its input mode when the older call returns.
 
 A request from macOS to change input mode can affect the edit.
 For example, the [Swift controller](../src/mac/swift_input/IMKController.mm#L106-L117)
-passes the request to [Core](../src/mac/swift_input/InputState.swift#L1026-L1030).
+passes the request to [Core](../src/mac/swift_input/InputState.swift#L1031-L1035).
 With an existing mark, a request for half-width Latin input keeps the edit.
 [Without a mark](../src/mac/swift_input/tests/RecoveryTests.swift#L262-L274), it requests direct input.
-After a successful [settings refresh](../src/mac/swift_input/InputState.swift#L1095-L1099),
+After a successful [settings refresh](../src/mac/swift_input/InputState.swift#L1100-L1104),
 an actual [switch to direct input](../src/mac/swift_input/Mode.swift#L35-L43) sends `OFF`.
 Updating the displayed mode alone does not request a commit.
 See the [mode and correction rules](titiq_swift_input.md#補正の確かめ中).

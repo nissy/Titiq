@@ -51,7 +51,7 @@ extension Core {
     private func showCandidates(_ reply: Reply) -> Presentation {
         let list = ListID(number())
         candidate = (list, reply)
-        return .showCandidates(list, reply, live: settings.liveConversion)
+        return .showCandidates(list, reply, live: settings.liveConversion, edit: phase.mark?.version.edit)
     }
 
     func present(_ frame: InputContext) -> Step {

@@ -14,9 +14,9 @@ extension MozcLink {
         case .mode(let mode):
             guard let mode else { return true }
             return renderer.selectMode(mode.wireValue, client: client)
-        case .hideCandidates(let list):
-            return renderer.hide(list.rawValue, client: client)
-        case .showCandidates(let list, let reply, let live):
+        case .hideCandidates(let list, let edit):
+            return renderer.hide(list.rawValue, edit: edit?.bridged, client: client)
+        case .showCandidates(let list, let reply, let live, let edit):
             // Live input suppresses an unfocused suggestion. A reading still
             // has its own panel before live conversion has materialized.
             let hasRows = reply.candidates?.rows.isEmpty == false
@@ -26,7 +26,13 @@ extension MozcLink {
                 reply.live.reading == true
             if visible && reply.renderData == nil { return false }
             return renderer.show(visible ? reply.renderData : nil, list: list.rawValue,
+                                 edit: edit?.bridged,
                                  client: client, suppressWindow: suppress)
         }
     }
+}
+
+// The renderer bridge keys a writing direction by the edit number.
+extension Serial {
+    var bridged: NSNumber { NSNumber(value: rawValue) }
 }

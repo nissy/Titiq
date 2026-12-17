@@ -67,7 +67,7 @@ TEST(SwiftToolActions, OnlyTheActiveFieldCanReceiveResultsWithOrWithoutCandidate
 
   mozc::commands::CandidateWindow before;
   [receiver bindCandidateWindow:&before];
-  EXPECT_TRUE([presenter hide:1 client:client]);
+  EXPECT_TRUE([presenter hide:1 edit:nil client:client]);
   mozc::commands::CandidateWindow after;
   [receiver bindCandidateWindow:&after];
   EXPECT_FALSE(after.mac_input_session_id().empty());
