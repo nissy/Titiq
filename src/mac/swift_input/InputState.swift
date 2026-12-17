@@ -214,7 +214,7 @@ struct EditEvidence {
     var reconversionCallback: Reply.Callback?
     var retryTap = false
     var previousMode: InputMode
-    var registration: Int32?
+    var registering = false
 }
 
 enum HostResult {
@@ -238,16 +238,16 @@ private struct ExecutionLedger {
         let blocksServer: Bool
         // Opening the word register does not depend on the field; the field
         // only supplies its initial text (#261).
-        let registration: Int32?
+        let registering: Bool
     }
     private var pending: [Token: Entry] = [:]
 
-    mutating func retire(_ state: EditStage, answer: Disposition, registration: Int32?) {
+    mutating func retire(_ state: EditStage, answer: Disposition, registering: Bool) {
         guard let context = state.context, let completion = state.completion else { return }
         pending[context.token] = Entry(completion: completion,
             answer: context.key == nil ? nil : answer,
             started: state.started, blocksServer: state.blocksServer,
-            registration: registration)
+            registering: registering)
     }
 
     func blocksReentry(_ owner: Owner) -> Bool {
@@ -260,10 +260,10 @@ private struct ExecutionLedger {
         guard let entry = pending[token] else { return nil }
         guard entry.completion == completion, completion.accepts(event, started: entry.started)
         else { return Step.idle }
-        if let tool = entry.registration {
+        if entry.registering {
             pending[token] = Entry(completion: .external, answer: entry.answer, started: true,
-                                   blocksServer: entry.blocksServer, registration: nil)
-            return .perform(.external(token, .registerEmpty(tool)))
+                                   blocksServer: entry.blocksServer, registering: false)
+            return .perform(.external(token, .registerWord(selection: nil)))
         }
         pending.removeValue(forKey: token)
         return entry.answer.map(Step.finish) ?? Step.idle
@@ -772,7 +772,7 @@ final class Core {
     // The retired operation keeps its outstanding completion, key answer
     // and word registration.
     private func retire(answer: Disposition) {
-        ledger.retire(state.stage, answer: answer, registration: facts.registration)
+        ledger.retire(state.stage, answer: answer, registering: facts.registering)
     }
 
     private func revokePreview(_ offered: EditPhase) {
@@ -1108,8 +1108,7 @@ final class Core {
                 return checked(status, purpose, context)
             case .selection:
                 guard case .readSelection(_, let protection, let selection) = event else { return .idle }
-                guard facts.privacy == protection else { return finish(context) }
-                return selected(selection, context)
+                return selected(facts.privacy == protection ? selection : .unavailable, context)
             case .presenting, .external:
                 return advance(context, next)
             case .scheduling(let id):

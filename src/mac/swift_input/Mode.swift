@@ -85,18 +85,17 @@ extension Core {
     }
 
     func registerWord(_ frame: InputContext) -> Step {
-        let tool: Int32 = 3  // Output.WORD_REGISTER_DIALOG
         guard facts.privacy == .normal else {
-            return external(.launch(tool, selection: nil), frame, then: .callback)
+            return external(.registerWord(selection: nil), frame, then: .callback)
         }
-        facts.registration = tool
+        facts.registering = true
         return awaitHost(.selection, frame, .readSelection(frame.token, .normal))
     }
 
     func launchTool(_ frame: InputContext) -> Step {
         guard let tool = facts.reply?.launchToolMode else { return schedule(frame) }
-        if tool == 3 { return registerWord(frame) }
-        return external(.launch(tool, selection: nil), frame, then: .callback)
+        if tool == ExternalAction.wordRegister { return registerWord(frame) }
+        return external(.launch(tool), frame, then: .callback)
     }
 
     func schedule(_ frame: InputContext) -> Step {

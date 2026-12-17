@@ -264,26 +264,43 @@ extension ResilienceTests {
         try CallbackTests().checkResume(live: live, delay: 0)
     }
 
+    enum WhileReading: CaseIterable { case stays, switches, leavesThenSwitches, leaves }
+
     // The word register opens once with the selected text, or empty when
-    // the field changes while the selection is read (#261).
+    // the field is left or replaced while the selection is read (#261).
     @MainActor
     @Test(arguments: [false, true], [false, true])
     func wordRegisterOpensEmptyWhenTheFieldChangesWhileReading(live: Bool, viaKey: Bool) throws {
-        for moves in [false, true] {
+        for change in WhileReading.allCases {
             let first = FakeDocument("前日本後", selection: 1..<3)
             let rig = try CoreRig(first, live: live)
             let other = FakeDocument("別")
-            if moves { rig.duringSelectionRead = { rig in try rig.activate(other, deactivateFirst: false) } }
+            switch change {
+            case .stays: break
+            case .switches: rig.duringSelectionRead = { try $0.activate(other, deactivateFirst: false) }
+            case .leavesThenSwitches: rig.duringSelectionRead = { try $0.activate(other) }
+            case .leaves: rig.duringSelectionRead = { try $0.deactivate() }
+            }
             if viaKey {
                 var reply = scriptedReply(nil)
-                reply.launchToolMode = 3
-                #expect(try rig.key(.other, reply) == .consumed, "\(moves)")
+                reply.launchToolMode = ExternalAction.wordRegister
+                #expect(try rig.key(.other, reply) == .consumed, "\(change)")
             } else {
                 try rig.notify(.registerWord(rig.owner))
             }
-            let expected = CoreRig.Launch(mode: 3, selection: moves ? nil : "日本")
-            #expect(rig.launches == [expected], "\(moves)")
-            #expect(rig.document === (moves ? other : first), "\(moves)")
+            let expected = CoreRig.Launch(mode: 3, selection: change == .stays ? "日本" : nil)
+            #expect(rig.launches == [expected], "\(change)")
         }
+    }
+
+    // Only the word register opens for a replaced operation, and then empty.
+    @Test func onlyTheWordRegisterOpensForAReplacedOperation() {
+        let word = ExternalAction.registerWord(selection: "日本")
+        #expect(word.launch(current: true, normal: true)! == (3, "日本"))
+        #expect(word.launch(current: true, normal: false)! == (3, nil))
+        #expect(word.launch(current: false, normal: true)! == (3, nil))
+        #expect(ExternalAction.launch(4).launch(current: true, normal: true)! == (4, nil))
+        #expect(ExternalAction.launch(4).launch(current: false, normal: true) == nil)
+        #expect(ExternalAction.open("https://example.invalid/").launch(current: true, normal: true) == nil)
     }
 }

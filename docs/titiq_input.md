@@ -173,10 +173,11 @@ The input method never writes a selected word into its own environment.
 | None, protected, changed or unavailable | Open with empty fields, including after cancellation or a failed launch. |
 | Standalone launch with explicit word and reading | Use the original two parameters when the input method supplied no selection parameter. |
 
-Choosing word registration always opens it once. If another field takes over
-while the selection is read, the operation that chose it is replaced, but it
-still opens the registration, with empty fields; no other tool opens from a
-replaced operation (#261, `ReplyTests.wordRegisterOpensEmptyWhenTheFieldChangesWhileReading`).
+If the field is left or another field takes over while the selection is read,
+the operation that chose word registration is replaced, but it still opens the
+registration once, with empty fields; no other tool opens from a replaced
+operation (#261, `ReplyTests.wordRegisterOpensEmptyWhenTheFieldChangesWhileReading`,
+`ReplyTests.onlyTheWordRegisterOpensForAReplacedOperation`).
 
 `WordRegisterScopesTheSelectionToOneLaunch` intercepts the application launch
 and checks the parent and child settings. `WordRegisterInitialTest` covers
@@ -261,7 +262,7 @@ For an uninterrupted edit, the [Objective-C++ controller](../src/mac/mozc_imk_in
 checks for the end of the mark using its range alone. [Preparing the request](../src/mac/mozc_imk_input_controller.mm#L1281-L1302)
 can separately read the selection. In Swift, [observing an ordinary key](../src/mac/swift_input/HostAdapter.swift#L81-L92)
 also queries the selection when allowed. Unless that query is forbidden,
-[InputDriver](../src/mac/swift_input/InputDriver.swift#L184-L191) asks for the document length.
+[InputDriver](../src/mac/swift_input/InputDriver.swift#L179-L186) asks for the document length.
 Under protection, both paths limit this check to the marked range.
 
 ### Candidate windows when switching input fields on Mac

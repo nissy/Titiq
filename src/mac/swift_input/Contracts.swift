@@ -322,11 +322,22 @@ enum Proof: Sendable {
 }
 
 enum ExternalAction: Sendable {
-    case open(String), launch(Int32, selection: String?)
-    // The word register chosen in an operation that another field has since
-    // replaced. It opens empty even though its token is no longer current
-    // (#261); every other action needs the current field.
-    case registerEmpty(Int32)
+    case open(String), launch(Int32)
+    case registerWord(selection: String?)
+
+    static let wordRegister: Int32 = 3  // Output.WORD_REGISTER_DIALOG
+
+    // The tool to launch and its initial text. Choosing the word register
+    // always opens it, even after another field replaced the operation, but
+    // only the current, unprotected field supplies its text (#261). Every
+    // other tool needs the current field.
+    func launch(current: Bool, normal: Bool) -> (mode: Int32, selection: String?)? {
+        switch self {
+        case .open: nil
+        case .launch(let mode): current ? (mode, nil) : nil
+        case .registerWord(let selection): (Self.wordRegister, current && normal ? selection : nil)
+        }
+    }
 }
 
 enum Effect: Sendable {

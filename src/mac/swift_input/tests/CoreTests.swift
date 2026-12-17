@@ -220,10 +220,9 @@ final class CoreRig {
         switch effect {
         case .external(let token, let action):
             log.append(.external)
-            switch action {
-            case .launch(let mode, let selection): launches.append(Launch(mode: mode, selection: selection))
-            case .registerEmpty(let mode): launches.append(Launch(mode: mode, selection: nil))
-            case .open: break
+            // The fake field is the current one only while the token is.
+            if let tool = action.launch(current: core.isCurrent(token), normal: !document.secure) {
+                launches.append(Launch(mode: tool.mode, selection: tool.selection))
             }
             return .externalDone(token)
         case .observe(let token):

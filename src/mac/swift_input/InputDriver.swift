@@ -164,19 +164,14 @@ public final class InputDriver: NSObject {
             guard valid(token) else { return .settingsRefreshed(token, nil) }
             let settings = link.configure(client: sender, capabilities: caps, mode: core.mode)
             return .settingsRefreshed(token, valid(token) ? settings : nil)
-        case .external(let token, .registerEmpty(let mode)):
-            _ = TitiqToolActions.launch(mode, selection: nil)
+        case .external(let token, .open(let url)):
+            guard valid(token) else { return .externalDone(token) }
+            let bundle = TitiqFieldBundle(sender)
+            if valid(token) { _ = TitiqToolActions.open(url, from: bundle) }
             return .externalDone(token)
         case .external(let token, let action):
-            guard valid(token) else { return .externalDone(token) }
-            switch action {
-            case .open(let url):
-                let bundle = TitiqFieldBundle(sender)
-                if valid(token) { _ = TitiqToolActions.open(url, from: bundle) }
-            case .launch(let mode, let selection):
-                let text = HostAdapter.protection == .normal ? selection : nil
-                _ = TitiqToolActions.launch(mode, selection: text)
-            case .registerEmpty: break
+            if let tool = action.launch(current: valid(token), normal: HostAdapter.protection == .normal) {
+                _ = TitiqToolActions.launch(tool.mode, selection: tool.selection)
             }
             return .externalDone(token)
         case .recover(let token, let query):
