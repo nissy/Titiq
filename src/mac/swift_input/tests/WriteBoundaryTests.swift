@@ -883,3 +883,84 @@ extension WriteBoundaryTests {
         #expect(rig.session.commits == 2)
     }
 }
+
+extension WriteBoundaryTests {
+    // ToolResultKeepsPrivacyAndNewUndoAcrossClientQueries: kNewUndo.
+    @Test(arguments: [false, true], [false, true])
+    func staleToolResultCannotReplaceTheNewFieldsUndo(live: Bool, switchesFields: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        let first = rig.document
+        let firstOwner = rig.owner
+        let other = FakeDocument()
+        let originalID: UInt64 = 41
+        let freshID: UInt64 = 42
+        let result = scriptedReply(commit: "補", consumed: nil, undoID: originalID)
+        var queries = 0
+        // Install the hook after Core has planned A's write. Change fields
+        // inside HostAdapter's markedRange call, before it issues a permit.
+        rig.beforeWrite = { driver in
+            first.onMarkRead = {
+                first.onMarkRead = nil
+                queries += 1
+                #expect(driver.writes.isEmpty)
+                #expect(first.text == other.text && first.selection == other.selection && first.mark == other.mark)
+                guard switchesFields else { return }
+                do {
+                    try driver.activate(other)
+                    try driver.key(.character, scriptedReply("よみ", live: live))
+                    try driver.key(.return, scriptedReply(commit: "補", undoID: freshID, live: live))
+                    try #require(driver.core.phase.undoTarget?.id == freshID)
+                } catch { Issue.record(error) }
+            }
+        }
+        defer { first.onMarkRead = nil }
+        try rig.notify(.toolResult(firstOwner, result))
+        try #require(queries == 1)
+        guard switchesFields else {
+            try #require(rig.document === first)
+            checkUninterruptedToolResult(in: rig, owner: firstOwner, id: originalID)
+            #expect(other.text == "前後" && other.mark == nil && other.selection == 1..<1)
+            return
+        }
+        try #require(rig.document === other && rig.owner.field != firstOwner.field)
+        try #require(rig.core.active && rig.core.owner == rig.owner)
+        #expect(rig.outcomes.last == .notAttempted)
+        let actions: [CoreRig.Action] = [.reset, .key, .mark, .commit, .delegate]
+        #expect(rig.log.filter { actions.contains($0) } == [.reset, .key, .mark, .key, .commit])
+        #expect(rig.requests.map(\.token.owner) == Array(repeating: rig.owner, count: 3))
+        #expect(rig.requests.allSatisfy { $0.context.settings.liveConversion == live })
+        #expect(rig.writes.map(\.token.owner) == [rig.owner, rig.owner])
+        #expect(first.text == "前後" && first.mark == nil && first.selection == 1..<1)
+        try #require(other.text == "前補後" && other.mark == nil && other.selection == 2..<2)
+        try #require(rig.core.phase.undoTarget?.id == freshID)
+
+        try undoNewFieldCommit(in: rig, id: freshID, live: live)
+        #expect(first.text == "前後" && first.mark == nil && first.selection == 1..<1)
+    }
+
+    private func checkUninterruptedToolResult(in rig: CoreRig, owner: Owner, id: UInt64) {
+        #expect(rig.core.active && rig.core.owner == owner)
+        #expect(rig.requests.isEmpty)
+        #expect(rig.log.filter { $0 == .commit || $0 == .mark } == [.commit])
+        #expect(rig.writes.map(\.token.owner) == [owner])
+        #expect(rig.outcomes == [.confirmed])
+        #expect(rig.document.text == "前補後" && rig.document.mark == nil && rig.document.selection == 2..<2)
+        #expect(rig.core.phase.undoTarget?.id == id)
+    }
+
+    private func undoNewFieldCommit(in rig: CoreRig, id: UInt64, live: Bool) throws {
+        rig.clearLog()
+        let response = scriptedReply("よみ", deletion: .init(offset: -1, length: 1), live: live)
+        try rig.notify(.reedit(rig.owner), reply: response, then: response)
+        let order: [CoreRig.Action] = [.prepareUndo(id), .mark, .undo(id)]
+        #expect(rig.log.filter { order.contains($0) } == order)
+        #expect(rig.requests.map(\.token.owner) == [rig.owner, rig.owner])
+        let range = try #require(DocumentRange(location: 1, length: 1))
+        #expect(rig.writes.map(\.target) == [.selection(range)])
+        #expect(rig.session.undos == 1)
+        #expect(rig.document.text == "前よみ後")
+        #expect(rig.document.mark == 1..<3)
+        #expect(rig.document.selection == 3..<3)
+    }
+}
