@@ -226,6 +226,7 @@ swift_test(
         "tests/MatrixCases.swift",
         "tests/MatrixReplayTests.swift",
         "tests/PrecedingTextTests.swift",
+        "tests/ProtectionChangeTests.swift",
         "tests/ReceiverTests.swift",
         "tests/RecoveryTests.swift",
         "tests/ReplyTests.swift",

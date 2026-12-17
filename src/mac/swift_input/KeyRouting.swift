@@ -181,6 +181,14 @@ extension Core {
         case .single(let writeAction):
             return write(writeAction, frame, then: .present)
         case .split(let first, let rest, let selection):
+            // The remainder has no proven place once protection changed, so
+            // nothing is split: commit all of it and reset the rest still held
+            // by the session (#257). The reply's caret and Undo describe the
+            // first part only, so the whole commit carries neither.
+            guard facts.splitPath != .blocked else {
+                facts.reply = nil
+                return write(.commit(first + rest), frame, then: .reset)
+            }
             return beginSplit(first, rest, selection, reply, frame)
         }
     }

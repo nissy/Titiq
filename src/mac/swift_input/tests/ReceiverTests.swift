@@ -7,13 +7,20 @@ import TitiqReplyFixture
 
 @MainActor
 struct ReceiverTests {
-    enum Route: CaseIterable { case key, candidate, correction }
+    enum Route: CaseIterable {
+        case key, candidate, correction, resume, kanaPair, eisuPair, submit, turnOff
+
+        // Kana twice redraws the mark; Eisu twice, a submit and turning
+        // input off commit it.
+        var commits: Bool { [.eisuPair, .submit, .turnOff].contains(self) }
+        var isKey: Bool { [.key, .kanaPair, .eisuPair].contains(self) }
+    }
     enum Change: CaseIterable {
         case none, otherField, nestedKey, protected, protectionStarts, protectionEnds, markUnavailable
     }
 
     // Shows かり through the route, then returns the event that sends it.
-    private func prepared(_ route: Route, live: Bool) throws -> (CoreRig, Event.Kind) {
+    func prepared(_ route: Route, live: Bool) throws -> (CoreRig, Event.Kind) {
         let rig = try CoreRig(live: live)
         rig.viaHost = true
         switch route {
@@ -35,14 +42,34 @@ struct ReceiverTests {
             let pending = try #require(rig.reservation)
             rig.now = pending.2
             return (rig, .correctionDue(pending.0, pending.1))
+        case .resume:
+            // A delayed command sequence from the key settings resumes the edit.
+            let resume = Reply.Callback(commandType: 31, generation: 0, reading: "かり", delayMilliseconds: 45)
+            try rig.key(.character, scriptedReply("かり", live: live))
+            try rig.key(.other, scriptedReply("かり", callback: resume, live: live))
+            try #require(rig.document.mark == 1..<3)
+            let pending = try #require(rig.reservation)
+            rig.now = pending.2
+            return (rig, .correctionDue(pending.0, pending.1))
+        case .kanaPair, .eisuPair:
+            try rig.key(.character, scriptedReply("かり", live: live))
+            let key: KeyKind = route == .kanaPair ? .kana : .eisu
+            try rig.key(key)
+            return (rig, .key(rig.owner, key))
+        case .submit:
+            try rig.key(.character, scriptedReply("かり", live: live))
+            return (rig, .submit(rig.owner))
+        case .turnOff:
+            try rig.key(.character, scriptedReply("かり", live: live))
+            return (rig, .mode(rig.owner, .direct))
         }
     }
 
-    // EditingRoutesKeepTheSameActiveEditChecks: a key, a candidate click and
-    // a correction follow one rule when something happens during the send.
-    // When protection starts or ends then, only the key writes its result;
-    // the others leave the mark and reset. That difference is #257, so here
-    // those rows only require that nothing is lost.
+    // EditingRoutesKeepTheSameActiveEditChecks: a key, a candidate click, a
+    // correction, a resumed command sequence, Kana or Eisu twice, and a
+    // submit or turning input off from the application follow one rule when
+    // something happens during the send. Each writes its reply under the
+    // protection it arrived with (decided on 2026-12-18, #257).
     @Test(arguments: [false, true], Route.allCases)
     func everyRouteKeepsTheSameChecksDuringItsSend(live: Bool, route: Route) throws {
         for change in Change.allCases {
@@ -58,20 +85,25 @@ struct ReceiverTests {
                 try Self.interrupt($0, change, other)
                 if change == .protectionStarts { (reads, selections) = (doc.textReads, doc.selectedRangeReads) }
             }
-            let answer = try rig.drive(event, reply: scriptedReply("新"), then: nil)
-            #expect(answer == (route == .key ? .consumed : nil), "\(change)")
-            #expect(!rig.log.contains(.commit), "\(change)")
+            let reply = route.commits ? scriptedReply(commit: "新") : scriptedReply("新")
+            let answer: Disposition?
+            if route == .turnOff {
+                rig.nextModeReply = scriptedReply(commit: "新", mode: nil, consumed: nil)
+                answer = try rig.drive(event, reply: nil, then: nil)
+            } else {
+                answer = try rig.drive(event, reply: reply, then: nil)
+            }
+            #expect(answer == (route.isKey ? .consumed : nil), "\(change)")
+            let written = route.commits && ![.otherField, .nestedKey].contains(change)
+            #expect(rig.log.contains(.commit) == written, "\(change)")
             switch change {
             case .otherField:
                 #expect(doc.text == "前かり後" && other.text == "別欄" && other.mark == nil, "\(change)")
                 #expect(rig.log.filter { $0 == .reset }.count == 1, "\(change)")
             case .nestedKey:
                 #expect(doc.text == "前別後" && doc.mark == 1..<2, "\(change)")
-            case .protectionStarts where route != .key, .protectionEnds where route != .key:
-                #expect(["前新後", "前かり後"].contains(doc.text) && doc.mark != nil, "\(change)")
-                #expect(other.text == "別欄", "\(change)")
             default:
-                #expect(doc.text == "前新後" && doc.mark == 1..<2, "\(change)")
+                #expect(doc.text == "前新後" && doc.mark == (route.commits ? nil : 1..<2), "\(change)")
                 #expect(!rig.log.contains(.reset), "\(change)")
             }
             if change == .protected || change == .protectionStarts {
@@ -80,7 +112,7 @@ struct ReceiverTests {
         }
     }
 
-    private static func interrupt(_ driver: CoreRig, _ change: Change, _ other: FakeDocument) throws {
+    static func interrupt(_ driver: CoreRig, _ change: Change, _ other: FakeDocument) throws {
         let doc = driver.document
         switch change {
         case .none, .protected: break

@@ -1014,22 +1014,26 @@ struct CombinedCommitTests {
                 reads = doc.textReads
                 doc.secure = change == .starts
             }
+            // The rest has no proven place, so all of it is committed (#257).
             try split(rig, operation)
-            #expect(doc.text == "前今日は後")
+            let whole = "今日は" + operation.suffix
+            let end = 1 + whole.utf16.count
+            #expect(doc.text == "前" + whole + "後")
             #expect(doc.mark == nil)
-            #expect(doc.selection == 4..<4)
+            #expect(doc.selection == end..<end)
             #expect(!rig.log.contains(.mark))
+            #expect(rig.core.phase.undoTarget == nil)
             #expect(doc.textReads == reads)
             if doc.secure { #expect(doc.selectedRangeReads == selections) }
 
             doc.secure = false
-            let enter = try rig.key(.return)
+            let enter = try rig.key(.return, scriptedReply(consumed: false))
             #expect(enter == .passThrough)
-            #expect(doc.text == "前今日は\n後")
+            #expect(doc.text == "前" + whole + "\n後")
             #expect(doc.mark == nil)
-            #expect(doc.selection == 5..<5)
+            #expect(doc.selection == (end + 1)..<(end + 1))
             #expect(rig.log.filter { [.key, .commit, .mark, .reset, .delegate].contains($0) } ==
-                    [.key, .commit, .reset, .delegate])
+                    [.key, .commit, .reset, .key, .delegate], "\(rig.log)")
         }
     }
 

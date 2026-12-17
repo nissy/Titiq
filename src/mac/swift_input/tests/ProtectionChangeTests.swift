@@ -1,0 +1,98 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+import Testing
+import TitiqReplyFixture
+@testable import TitiqInput
+
+// Protection that starts or ends while a request is sent (#257).
+extension ReceiverTests {
+    // A failed restoration whose reply arrives after protection changed
+    // writes nothing from the old evidence; the mark waits for its owner (#257).
+    @Test(arguments: [false, true], [Route.candidate, .correction])
+    func failedRestorationAfterAProtectionChangeWritesNothing(live: Bool, route: Route) throws {
+        for change in [Change.protectionStarts, .protectionEnds] {
+            let (rig, event) = try prepared(route, live: live)
+            let doc = rig.document
+            if change == .protectionEnds { doc.secure = true }
+            rig.clearLog()
+            rig.duringSend = { try Self.interrupt($0, change, FakeDocument()) }
+            _ = try rig.drive(event, reply: scriptedReply("新", error: .restoreFailed), then: nil)
+            #expect(doc.text == "前かり後" && doc.mark == 1..<3, "\(change)")
+            #expect(!rig.log.contains(.commit) && !rig.log.contains(.mark), "\(change)")
+            #expect(rig.core.phase.mark?.text == "かり", "\(change)")
+        }
+    }
+
+    enum OffReply: CaseIterable { case result, cancel, missing }
+
+    // Turning input off from the application ends the mark the same way
+    // when protection starts or ends during the send (#257): its result, an
+    // empty mark for a cancel, or the shown text when nothing came back.
+    @Test(arguments: [false, true], OffReply.allCases)
+    func turningOffEndsTheMarkOnceAcrossAProtectionChange(live: Bool, off: OffReply) throws {
+        for change in [Change.none, .protectionStarts, .protectionEnds] {
+            let (rig, event) = try prepared(.turnOff, live: live)
+            let doc = rig.document
+            if change == .protectionEnds { doc.secure = true }
+            rig.clearLog()
+            rig.duringSend = { try Self.interrupt($0, change, FakeDocument()) }
+            let expected: String
+            switch off {
+            case .result: expected = "新"
+            case .cancel: expected = ""
+            case .missing: expected = "かり"
+            }
+            rig.nextModeReply = scriptedReply(commit: off == .result ? expected : nil, mode: nil,
+                                              consumed: nil, sent: off != .missing, error: nil)
+            _ = try rig.drive(event, reply: nil, then: nil)
+            doc.secure = false
+            #expect(rig.core.mode == .direct, "\(change)")
+            #expect(doc.text == "前" + expected + "後" && doc.mark == nil, "\(change)")
+            #expect(rig.writes.count == 1, "\(change)")
+            #expect(rig.page == nil, "\(change)")
+        }
+    }
+
+    enum Window: CaseIterable { case none, starts, ends, onlyDuringSend }
+
+    // A candidate click that commits its first segment (#257). Normally the
+    // rest stays editable; once protection changed it has no proven place,
+    // so all of it is committed at once and the session is reset. The caret
+    // and Undo of the reply belong to the first part, so neither is used.
+    @Test(arguments: [false, true], Window.allCases)
+    func candidateSegmentCommitKeepsTheRest(live: Bool, window: Window) throws {
+        let (rig, event) = try prepared(.candidate, live: live)
+        let doc = rig.document
+        if window == .ends { doc.secure = true }
+        rig.clearLog()
+        var reads = (doc.textReads, doc.selectedRangeReads)
+        rig.duringSend = { _ in
+            switch window {
+            case .none: break
+            case .starts, .onlyDuringSend: doc.secure = true
+            case .ends: doc.secure = false
+            }
+            reads = (doc.textReads, doc.selectedRangeReads)
+        }
+        if window == .onlyDuringSend { rig.beforeWrite = { _ in doc.secure = false } }
+        let offset: Int32? = window == .none ? nil : -1
+        _ = try rig.drive(event, reply: scriptedReply("天気", commit: "今日は", undoID: 7, cursorOffset: offset),
+                          then: nil)
+        switch window {
+        case .none:
+            #expect(doc.text == "前今日は天気後" && doc.mark == 4..<6)
+            #expect(!rig.log.contains(.reset))
+        case .starts, .ends:
+            #expect(doc.text == "前今日は天気後" && doc.mark == nil && doc.selection == 6..<6)
+            #expect(rig.log.filter { $0 == .commit }.count == 1 && rig.log.filter { $0 == .reset }.count == 1)
+            #expect(rig.core.phase.undoTarget == nil)
+            #expect(doc.textReads == reads.0 && doc.selectedRangeReads == reads.1)
+        case .onlyDuringSend:
+            // Protection changed again before the write: nothing is written
+            // from the reply, and the old mark stays as it was.
+            #expect(doc.text == "前かり後" && doc.mark == 1..<3)
+            #expect(!rig.log.contains(.commit) && rig.log.contains(.reset))
+        }
+    }
+}
