@@ -5,6 +5,7 @@
 // compiled on the host by run.zsh, copied into the VM and run there in the
 // logged-in user's session (launchctl asuser), never on the host.
 //
+//   tis_tool prepare-221          Prepare System Events once in the disposable guest.
 //   tis_tool check-221            Disposable guest only, no permission prompt.
 //   tis_tool probe-221            One synthetic preflight, never a product pass.
 //   tis_tool list                 One line per input source: id, enabled,
@@ -51,9 +52,10 @@ func check(_ status: OSStatus, _ what: String) {
 
 let args = CommandLine.arguments.dropFirst()
 switch (args.first, args.count) {
-case ("check-221", 1), ("probe-221", 1):
-  Probe221.requireGuest()
-  Probe221.requireAccess()
+case ("prepare-221", 1), ("check-221", 1), ("probe-221", 1):
+  let preparing = args.first == "prepare-221"
+  Probe221.requireGuest(preparing: preparing)
+  Probe221.requireAccess(preparing: preparing)
   if args.first == "probe-221" { print(Probe221.run()) }
 case ("list", 1):
   for source in sources() {
@@ -86,22 +88,101 @@ private enum Probe221 {
   static let editor = "com.apple.TextEdit"
   static let system = AXUIElementCreateSystemWide()
 
-  static func requireGuest() {
+  enum Stop: String { case guest, ax, secure, missing, target, denied, consent, other }
+
+  static func stop(_ reason: Stop, preparing: Bool) -> Never {
+    if preparing { print(reason.rawValue) }
+    exit(4)
+  }
+
+  static func requireGuest(preparing: Bool) {
     let env = ProcessInfo.processInfo.environment
     var model = [CChar](repeating: 0, count: 128)
     var count = model.count
-    guard env["SSH_CONNECTION"]?.isEmpty == false, env["TITIQ_VM_PASS"] == "1",
+    guard env["SSH_CONNECTION"]?.isEmpty == false, env["TITIQ_DIAG_221"] == "2",
           env["TITIQ_VM_OUT"] == root + "/out", NSUserName() == "admin",
           NSHomeDirectory() == "/Users/admin", FileManager.default.currentDirectoryPath == root + "/in",
           sysctlbyname("hw.model", &model, &count, nil, 0) == 0, count < model.count,
-          String(cString: model).hasPrefix("VirtualMac") else { exit(4) }
+          String(cString: model).hasPrefix("VirtualMac") else { stop(.guest, preparing: preparing) }
   }
 
-  static func requireAccess() {
-    let events = NSAppleEventDescriptor(bundleIdentifier: "com.apple.systemevents")
-    guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
-          AEDeterminePermissionToAutomateTarget(events.aeDesc, typeWildCard, typeWildCard, false) == noErr
-    else { exit(4) }
+  static let eventsID = "com.apple.systemevents"
+  static let eventsPath = "/System/Library/CoreServices/System Events.app"
+  static let preparation = root + "/diagnostic-221/events"
+  static let marker = URL(fileURLWithPath: preparation + "/identity")
+
+  static func localAccess(preparing: Bool) {
+    guard AXIsProcessTrusted() else { stop(.ax, preparing: preparing) }
+    guard !IsSecureEventInputEnabled() else { stop(.secure, preparing: preparing) }
+  }
+
+  static func eventsApp(preparing: Bool) -> NSRunningApplication? {
+    let apps = NSRunningApplication.runningApplications(withBundleIdentifier: eventsID)
+    guard let app = apps.first else { return nil }
+    guard apps.count == 1, app.bundleIdentifier == eventsID, app.processIdentifier > 0,
+          app.bundleURL?.path == eventsPath, !app.isTerminated,
+          app.executableURL?.path == eventsPath + "/Contents/MacOS/System Events"
+    else { stop(.target, preparing: preparing) }
+    return app
+  }
+
+  static func preparedEvents(_ existing: NSRunningApplication?) -> NSRunningApplication {
+    let deadline = ProcessInfo.processInfo.systemUptime + 8
+    var launcher: Process?
+    guard mkdir(preparation, 0o700) == 0 else { stop(.target, preparing: true) }
+    if existing == nil {
+      let open = Process()
+      open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+      open.arguments = ["-g", eventsPath]
+      open.standardOutput = FileHandle.nullDevice
+      open.standardError = FileHandle.nullDevice
+      do { try open.run() } catch { stop(.missing, preparing: true) }
+      launcher = open
+    }
+    var first = existing
+    repeat {
+      localAccess(preparing: true)
+      let app = eventsApp(preparing: true)
+      if let first {
+        guard let app, first.isEqual(app), !first.isTerminated else { stop(.target, preparing: true) }
+      } else { first = app }
+      if let launcher, !launcher.isRunning {
+        guard launcher.terminationReason == .exit, launcher.terminationStatus == 0
+        else { stop(.missing, preparing: true) }
+      }
+      if let app, app.isFinishedLaunching, launcher?.isRunning != true { return app }
+      RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+    } while ProcessInfo.processInfo.systemUptime < deadline
+    if let launcher, launcher.isRunning { launcher.terminate() }
+    stop(.missing, preparing: true)
+  }
+
+  static func requireAccess(preparing: Bool = false) {
+    localAccess(preparing: preparing)
+    let existing = eventsApp(preparing: preparing)
+    guard let app = preparing ? preparedEvents(existing) : existing, app.isFinishedLaunching,
+          let launched = app.launchDate else { stop(.missing, preparing: preparing) }
+    let identity = Data("\(app.processIdentifier) \(launched.timeIntervalSinceReferenceDate.bitPattern)".utf8)
+    if !preparing {
+      guard (try? Data(contentsOf: marker)) == identity else { exit(4) }
+    }
+    let target = NSAppleEventDescriptor(processIdentifier: app.processIdentifier)
+    switch AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) {
+    case noErr: break
+    case OSStatus(procNotFound): stop(.missing, preparing: preparing)
+    case OSStatus(errAEEventNotPermitted): stop(.denied, preparing: preparing)
+    case OSStatus(errAEEventWouldRequireUserConsent): stop(.consent, preparing: preparing)
+    default: stop(.other, preparing: preparing)
+    }
+    localAccess(preparing: preparing)
+    guard let current = eventsApp(preparing: preparing), app.isEqual(current),
+          !app.isTerminated, current.isFinishedLaunching, current.launchDate == launched
+    else { stop(.target, preparing: preparing) }
+    if preparing {
+      do { try identity.write(to: marker, options: .withoutOverwriting) }
+      catch { stop(.other, preparing: true) }
+      print(existing == nil ? "started" : "running")
+    }
   }
 
   static func read(_ element: AXUIElement, _ key: String) -> CFTypeRef {

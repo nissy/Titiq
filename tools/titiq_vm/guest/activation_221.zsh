@@ -9,7 +9,7 @@ emulate -L zsh
 setopt err_exit no_unset pipe_fail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 exec </dev/null >/dev/null 2>&1
-[[ -n ${SSH_CONNECTION:-} && ${TITIQ_VM_PASS:-0} == 1 &&
+[[ -n ${SSH_CONNECTION:-} && ${TITIQ_DIAG_221:-0} == 2 &&
    ${TITIQ_VM_OUT:-} == "$HOME/titiq_vm/out" && $PWD == "$HOME/titiq_vm/in" &&
    $HOME == /Users/admin && $(id -un) == admin && $(stat -f '%Su' /dev/console) == admin &&
    $(sysctl -n hw.model) == VirtualMac* ]] || exit 4
@@ -36,13 +36,13 @@ staged=("$out"/*(DN))
 chmod 700 "$out" || exit 4
 mkdir -m 700 "$work" || exit 4
 
-phase=preflight proof=unknown trace_status=unavailable
+phase=clean-files events=unchecked proof=unknown trace_status=unavailable
 finish() {
   local rc=$?
   trap - EXIT
   [[ $rc == 3 && $phase == collected && $trace_status == fragment ]] || rc=4
-  printf 'status=unverified\nphase=%s\nproof=%s\ntrace=%s\n' \
-    "$phase" "$proof" "$trace_status" > "$work/result.txt" &&
+  printf 'status=unverified\nphase=%s\nproof=%s\ntrace=%s\nevents=%s\n' \
+    "$phase" "$proof" "$trace_status" "$events" > "$work/result.txt" &&
     mv -n "$work/result.txt" "$out/result.txt" || exit 4
   exit "$rc"
 }
@@ -56,37 +56,63 @@ no_process() {
   (( rc == 1 ))
 }
 absent "$app" && absent "$HOME$app" && absent "$profile" && absent "$trace" || exit 4
+phase=clean-processes
 no_process Titiq && no_process TitiqConverter || exit 4
+phase=payload
 [[ -f Titiq.pkg && ! -L Titiq.pkg && -f $tool && ! -L $tool ]] || exit 4
+phase=digest
 [[ -f trace_221.awk && ! -L trace_221.awk &&
    $(shasum -a 256 < trace_221.awk) == "$schema_digest  -" &&
    $(shasum -a 256 < Titiq.pkg) == "$pkg_digest  -" &&
    $(shasum -a 256 < "$tool") == "$tool_digest  -" ]] || exit 4
+phase=policy
 [[ $(spctl --status) == 'assessments enabled' ]] || exit 4
+phase=signature
 pkgutil --check-signature Titiq.pkg || exit 4
+phase=assessment
 spctl --assess --type install Titiq.pkg || exit 4
+phase=tool-mode
 chmod u+x "$tool" || exit 4
-"$tool" check-221 || exit 4
+phase=access
+events=other
+if result=$("$tool" prepare-221); then
+  case $result in
+    started|running) events=$result ;;
+    *) exit 4 ;;
+  esac
+else
+  case $result in
+    guest|ax|secure|missing|target|denied|consent|other) events=$result ;;
+  esac
+  exit 4
+fi
+phase=list
 before=$("$tool" list) || exit 4
+phase=enabled
 [[ $'\n'$before != *$'\n'"$bundle enabled=true "* &&
    $'\n'$before != *$'\n'"$hiragana enabled=true "* ]] || exit 4
 
 # Set only fields 41 (MS-IME) and 69 (live off), with an empty guest profile.
+phase=profile
 mkdir "$profile" || exit 4
+phase=config
 printf '\310\002\002\250\004\000' > "$profile/config1.db" || exit 4
 
 # Match Trace.mm's existing private sink before installation can activate
 # the input method. Do not copy this raw file to the collection directory.
+phase=trace-path
 [[ -d ${trace:h} && ${trace:h:A} == ${trace:h} ]] || exit 4
+phase=trace-create
 ( setopt no_clobber; : > "$trace" ) || exit 4
 private_trace() {
   [[ -f $trace && ! -L $trace && $(stat -f '%Su:%Lp:%l' "$trace") == admin:600:1 ]]
 }
+phase=trace-mode
 private_trace || exit 4
 
 settings() {
   "$tool" check-221 || return 4
-  osascript - "$1" <<'AS'
+  osascript - "$1" <<'AS' || return 4
 on rejectAuth()
   tell application "System Events"
     if exists process "SecurityAgent" then
@@ -170,6 +196,7 @@ on run argv
   end tell
 end run
 AS
+  "$tool" check-221 || return 4
 }
 
 phase=settings
