@@ -623,24 +623,7 @@ extension UndoSafetyTests {
         case unmapped, unused, unanswered, directCharacter, directYen, click, submit, repeatedActivation, departure
     }
 
-    @Test(arguments: [false, true], Between.allCases)
-    func onlyInputOutsideTitiqSeparatesTheNextWord(live: Bool, between: Between) throws {
-        let rig = try CoreRig(live: live)
-        rig.viaHost = true
-        rig.preparedSettings = InputSettings(mode: .hiragana, liveConversion: live,
-                                             correctionContext: false, yenAsBackslash: true)
-        try rig.activate(FakeDocument("", selection: 0..<0))
-        func revision() throws -> UInt32 { try #require(rig.requests.last).revision }
-        try rig.key(.character, scriptedReply("ふくを", live: live))
-        let first = try revision()
-        switch between {
-        case .partialCommit:
-            try rig.key(.character, scriptedReply("を", commit: "服", live: live))
-            try rig.key(.return, scriptedReply(commit: "を", undoID: 42, live: live))
-        default: try rig.key(.return, scriptedReply(commit: "服を", undoID: 42, live: live))
-        }
-        try #require(rig.document.text == "服を" && rig.document.mark == nil)
-        #expect(rig.core.revision == first)
+    private func perform(_ between: Between, _ rig: CoreRig) throws {
         let doc = rig.document
         switch between {
         case .nothing, .partialCommit: break
@@ -664,6 +647,27 @@ extension UndoSafetyTests {
         case .click: try rig.notify(.click(rig.owner))
         case .submit: try rig.notify(.submit(rig.owner))
         }
+    }
+
+    @Test(arguments: [false, true], Between.allCases)
+    func onlyInputOutsideTitiqSeparatesTheNextWord(live: Bool, between: Between) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        rig.preparedSettings = InputSettings(mode: .hiragana, liveConversion: live,
+                                             correctionContext: false, yenAsBackslash: true)
+        try rig.activate(FakeDocument("", selection: 0..<0))
+        func revision() throws -> UInt32 { try #require(rig.requests.last).revision }
+        try rig.key(.character, scriptedReply("ふくを", live: live))
+        let first = try revision()
+        switch between {
+        case .partialCommit:
+            try rig.key(.character, scriptedReply("を", commit: "服", live: live))
+            try rig.key(.return, scriptedReply(commit: "を", undoID: 42, live: live))
+        default: try rig.key(.return, scriptedReply(commit: "服を", undoID: 42, live: live))
+        }
+        try #require(rig.document.text == "服を" && rig.document.mark == nil)
+        #expect(rig.core.revision == first)
+        try perform(between, rig)
         try rig.key(.character, scriptedReply("きる", live: live))
         let separated = between != .nothing && between != .partialCommit
         let next = try revision()
