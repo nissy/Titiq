@@ -577,9 +577,11 @@ extension InterruptedTests {
         guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)) else {
             throw CoreRig.Failure.unexpectedCommand
         }
-        // A protection transition revokes the selection before dispatch.
+        // A protection transition revokes the selection before dispatch. The
+        // field is looked at once more under the new protection (#257).
         doc.secure = true
-        guard case .perform(.send(let request)) = rig.step(.observed(token, .changed)),
+        guard case .perform(.observe(let again)) = rig.step(.observed(token, .changed)),
+              case .perform(.send(let request)) = rig.step(.observed(again, doc.observation)),
               case .key = request.kind, rig.core.beginRequest(request) else {
             throw CoreRig.Failure.unexpectedCommand
         }

@@ -86,7 +86,7 @@ extension Core {
 
     func registerWord(_ frame: InputContext) -> Step {
         let tool: Int32 = 3  // Output.WORD_REGISTER_DIALOG
-        guard facts.protection == .normal else {
+        guard facts.privacy == .normal else {
             return external(.launch(tool, selection: nil), frame, then: .callback)
         }
         facts.registration = tool

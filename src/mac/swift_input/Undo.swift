@@ -102,7 +102,7 @@ extension HostAdapter {
 
 extension Core {
     func undo(_ frame: InputContext) -> Step {
-        guard case .idle = phase, facts.protection == .normal, let target = phase.undoTarget,
+        guard case .idle = phase, facts.privacy == .normal, let target = phase.undoTarget,
               facts.selection == target.caret else { return finish(frame) }
         return check(.commit(range: target.span, text: target.text, selection: target.caret),
                      .beforeUndo, frame)

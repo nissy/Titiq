@@ -95,4 +95,108 @@ extension ReceiverTests {
             #expect(!rig.log.contains(.commit) && rig.log.contains(.reset))
         }
     }
+
+    // Protection that changes after the plan, just before the write, does
+    // not cancel an ordinary write: it is planned once more under the new
+    // protection, without an Undo (decided on 2026-12-18, #257). Nothing is
+    // sent to the conversion again.
+    @Test(arguments: [false, true], [Route.key, .candidate, .correction, .submit])
+    func writeOvertakenByProtectionIsPlannedOnceMore(live: Bool, route: Route) throws {
+        for starts in [true, false] {
+            let (rig, event) = try prepared(route, live: live)
+            let doc = rig.document
+            doc.secure = !starts
+            rig.clearLog()
+            var reads = (doc.textReads, doc.selectedRangeReads)
+            rig.beforeWrite = { _ in
+                doc.secure = starts
+                reads = (doc.textReads, doc.selectedRangeReads)
+            }
+            let reply = route.commits ? scriptedReply(commit: "新", undoID: 7) : scriptedReply("新")
+            _ = try rig.drive(event, reply: reply, then: nil)
+            let sends = rig.log.filter { [.key, .candidate, .correct, .submit].contains($0) }.count
+            #expect(sends == 1, "\(starts)")
+            #expect(doc.text == "前新後" && doc.mark == (route.commits ? nil : 1..<2), "\(starts)")
+            #expect(!rig.log.contains(.reset), "\(starts)")
+            #expect(rig.core.phase.undoTarget == nil, "\(starts)")
+            if starts { #expect(doc.textReads == reads.0 && doc.selectedRangeReads == reads.1, "\(starts)") }
+        }
+    }
+
+    // A tool result follows the same rule, when protection changes while
+    // the field is looked at or just before the write (#257).
+    @Test(arguments: [false, true], [false, true])
+    func toolResultIsWrittenAcrossAProtectionChange(live: Bool, duringObservation: Bool) throws {
+        for starts in [true, false] {
+            let rig = try CoreRig(live: live)
+            rig.viaHost = true
+            let doc = rig.document
+            doc.secure = !starts
+            try rig.key(.character, scriptedReply("かり", live: live))
+            rig.clearLog()
+            if duringObservation {
+                doc.onMarkRead = { doc.secure = starts; doc.onMarkRead = nil }
+            } else {
+                rig.beforeWrite = { _ in doc.secure = starts }
+            }
+            try rig.notify(.toolResult(rig.owner, scriptedReply(commit: "新", consumed: nil, undoID: 7)))
+            doc.onMarkRead = nil
+            #expect(doc.text == "前新後" && doc.mark == nil, "\(starts)")
+            #expect(rig.core.phase.undoTarget == nil, "\(starts)")
+            #expect(!rig.log.contains(.reset), "\(starts)")
+        }
+    }
+
+    // Only one change is adapted to: a reply that arrived under a changed
+    // protection, then another change before the write, writes nothing.
+    // So does a mark whose place a click fixed.
+    @Test(arguments: [false, true])
+    func secondChangeOrAnchoredMarkStillStops(live: Bool) throws {
+        let (rig, event) = try prepared(.key, live: live)
+        let doc = rig.document
+        rig.clearLog()
+        rig.duringSend = { _ in doc.secure = true }
+        rig.beforeWrite = { _ in doc.secure = false }
+        _ = try rig.drive(event, reply: scriptedReply("新"), then: nil)
+        #expect(doc.text == "前かり後" && doc.mark == 1..<3)
+        #expect(!rig.log.contains(.mark) && rig.log.contains(.reset))
+    }
+
+    // Protection that ends while the field is looked at: the field is seen
+    // again and the write follows it, but the operation stays private. No
+    // text is read, the conversion is told the field is protected, and the
+    // write happens once without an Undo (#257).
+    @Test(arguments: [false, true])
+    func keyStaysPrivateWhenProtectionEndsWhileLooking(live: Bool) throws {
+        let doc = FakeDocument()
+        doc.secure = true
+        let rig = try CoreRig(doc, live: live)
+        try rig.key(.character, scriptedReply("かり", live: live))
+        rig.clearLog()
+        let reads = (doc.textReads, doc.selectedRangeReads)
+        doc.onMarkRead = { doc.secure = false; doc.onMarkRead = nil }
+        try rig.key(.character, scriptedReply(commit: "新", undoID: 7))
+        #expect(doc.text == "前新後" && doc.mark == nil)
+        // Only the caret of the now ordinary field is seen, as for a retried
+        // key (retryKeepsProtectionObservedByTheFailedKey); no text is read.
+        #expect(doc.textReads == reads.0 && doc.readSpans.isEmpty)
+        #expect(doc.selectedRangeReads == reads.1 + 1)
+        #expect(rig.requests.last?.context.text == .protected && rig.requests.last?.precedingLength == nil)
+        #expect(rig.writes.count == 1 && rig.core.phase.undoTarget == nil)
+        #expect(rig.log.filter { $0 == .observe }.count == 2)
+    }
+
+    // After looking again, another change during the send is a second one:
+    // nothing is written and the mark waits for its owner.
+    @Test(arguments: [false, true])
+    func secondChangeAfterLookingAgainStops(live: Bool) throws {
+        let (rig, event) = try prepared(.key, live: live)
+        let doc = rig.document
+        rig.clearLog()
+        doc.onMarkRead = { doc.secure = true; doc.onMarkRead = nil }
+        rig.duringSend = { _ in doc.secure = false }
+        _ = try rig.drive(event, reply: scriptedReply("新"), then: nil)
+        #expect(doc.text == "前かり後" && doc.mark == 1..<3)
+        #expect(!rig.log.contains(.mark) && !rig.log.contains(.commit))
+    }
 }

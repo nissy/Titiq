@@ -321,7 +321,7 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 
 - Swift 入力の `input_contract_test` は `--define=TITIQ_SWIFT_INPUT=1` で開発用と最適化した試験用（`-c opt --features=swift.enable_testing`）の両方で150件合格。開発用では `tool_actions_test` 3件と `generate_matrix_test` 2件も合格した。
 - 既存の `client_reconnect_test`、`mozc_imk_input_controller_test`、`session_test` は試験を変更せずに合格。旧受け口の合格は Swift 側の合格に含めない。
-- クリック後に下線を読み直せず Return が変更後の「東京」を消し得る場合の[既存の Swift 試験](../src/mac/swift_input/tests/CoreTests.swift#L515)は維持した。統合版との返却差と、実アプリでの4操作は当時の仮想 Mac での確認計画に残した。
+- クリック後に下線を読み直せず Return が変更後の「東京」を消し得る場合の[既存の Swift 試験](../src/mac/swift_input/tests/CoreTests.swift#L519)は維持した。統合版との返却差と、実アプリでの4操作は当時の仮想 Mac での確認計画に残した。
 
 ## 第2回の独立レビューで挙がった確認条件
 
@@ -332,18 +332,18 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 
 | 操作と懸念 | 照合箇所と追加する確認 |
 | --- | --- |
-| A の「きょう」→ B → A の下線内を同じ長さの「あした」に変更 → 保護中に A に戻る。古い「きょう」を書き戻すおそれ | [欄の退避](../src/mac/swift_input/InputState.swift#L723-L742)で表記の保証を失効させ、[保護時の復旧](../src/mac/swift_input/Interrupted.swift#L89)で分岐が変わる。[統合版の離席](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L1051)と、離席せず同じ欄が再通知される逆の条件を比べる |
-| 「日本」確定時にアプリが呼び出しに失敗し下線も残す →「い」。元の文字を暗黙に置換し得る | [結果不明の試験](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L355)で実反映の有無を分ける。[許可時の下線保持](../src/mac/swift_input/InputState.swift#L673)と[結果の処理](../src/mac/swift_input/WritePlan.swift#L188)を比較。確定の再送がなく、本文が残ることを両方見る |
+| A の「きょう」→ B → A の下線内を同じ長さの「あした」に変更 → 保護中に A に戻る。古い「きょう」を書き戻すおそれ | [欄の退避](../src/mac/swift_input/InputState.swift#L744-L763)で表記の保証を失効させ、[保護時の復旧](../src/mac/swift_input/Interrupted.swift#L89)で分岐が変わる。[統合版の離席](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L1051)と、離席せず同じ欄が再通知される逆の条件を比べる |
+| 「日本」確定時にアプリが呼び出しに失敗し下線も残す →「い」。元の文字を暗黙に置換し得る | [結果不明の試験](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L355)で実反映の有無を分ける。[許可時の下線保持](../src/mac/swift_input/InputState.swift#L694)と[結果の処理](../src/mac/swift_input/WritePlan.swift#L205)を比較。確定の再送がなく、本文が残ることを両方見る |
 | 取り消しの下線を付けている間に次打か再有効化が入る。変換側の受理前に通常入力が始まり得る | [取り消しの受理](../src/mac/swift_input/Undo.swift#L120)前後で割り込む。承認前の表示、実際の下線、変換側での取り消し回数、次打を別に見る |
 | 取り消し直後の下線が一時的に読めない。Return の再入力や次打で下線の置換・意図しない確定が起こり得る | [統合版の読取不能](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5852)と[Swift の照合結果](../src/mac/swift_input/EditProof.swift#L81)を比較。「変更」と「取得不能」、[下線を報告しないが実在する場合](../src/mac/swift_input/tests/SplitSafetyTests.swift#L322)と実際に終了した場合を次打まで分ける |
-| 部分確定の先頭を書いている間に同じ欄が再有効化され、後半がサーバーだけに残る可能性 | [再入時の有効化](../src/mac/swift_input/InputState.swift#L884)と[前半の完了](../src/mac/swift_input/WritePlan.swift#L50)の間に通知を入れる。カーソル移動後に残りが別位置へ入らず、先頭も重複しないことを調べる |
-| 「日本」を確定 → 下線のない状態で確定要求または離席 → 同じ位置に同じ表記 → かな2回。古い取り消し対象が残り得る | [Swift の確定要求](../src/mac/swift_input/InputState.swift#L967-L991)と[統合版の世代更新](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L2946)を比較。[下線有無の両条件](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7551)で以前の学習まで取り消さないことを調べる |
+| 部分確定の先頭を書いている間に同じ欄が再有効化され、後半がサーバーだけに残る可能性 | [再入時の有効化](../src/mac/swift_input/InputState.swift#L905)と[前半の完了](../src/mac/swift_input/WritePlan.swift#L50)の間に通知を入れる。カーソル移動後に残りが別位置へ入らず、先頭も重複しないことを調べる |
+| 「日本」を確定 → 下線のない状態で確定要求または離席 → 同じ位置に同じ表記 → かな2回。古い取り消し対象が残り得る | [Swift の確定要求](../src/mac/swift_input/InputState.swift#L988-L1012)と[統合版の世代更新](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L2946)を比較。[下線有無の両条件](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7551)で以前の学習まで取り消さないことを調べる |
 | 復元失敗時に下線が残って選択だけ移動する、または照合後に同じ位置で「日本」が「東京」に変わる | [終了の判定](../src/mac/swift_input/Interrupted.swift#L156)と[書き込み直前の再確認](../src/mac/swift_input/Interrupted.swift#L268)を比較。別の選択上の再変換でアプリが範囲指定を無視する場合も、統合版と並べて確認する |
 
 ### 補正と候補表示
 
-- [補正予約](../src/mac/swift_input/InputState.swift#L1020-L1025)が発火してから送信するまでに離席する、別の操作中に発火する、単語登録を開く。未送信の照会を失わず、送信済みのものを重ねないか確認する。
-- Esc や最後の1文字の削除で [候補の記録](../src/mac/swift_input/InputState.swift#L451-L461)から選択権を外した後、[非表示要求](../src/mac/swift_input/Mode.swift#L63-L69)が[描画側の番号](../src/mac/swift_input/RendererBridge.mm#L268)と一致するか確認する。内部の候補と画面の両方を見る。
+- [補正予約](../src/mac/swift_input/InputState.swift#L1041-L1046)が発火してから送信するまでに離席する、別の操作中に発火する、単語登録を開く。未送信の照会を失わず、送信済みのものを重ねないか確認する。
+- Esc や最後の1文字の削除で [候補の記録](../src/mac/swift_input/InputState.swift#L470-L480)から選択権を外した後、[非表示要求](../src/mac/swift_input/Mode.swift#L63-L69)が[描画側の番号](../src/mac/swift_input/RendererBridge.mm#L268)と一致するか確認する。内部の候補と画面の両方を見る。
 - 同じ欄で押下中の候補が再描画された場合と、欄が交代した場合を区別する。[一覧の作り直し](../src/mac/swift_input/RendererBridge.mm#L237)と[同じ欄での押下継続の試験](../src/renderer/mac/mac_candidate_interaction_test.cc#L190)を照合する。
 
 ## 同名で移した試験
@@ -391,7 +391,7 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 | [FailedReplayKeepsInterruptedMarksInTwoFields](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6699) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L62) | 対応する操作と確認値を移植 |
 | [FailedReplayKeepsOrphanedMarkThroughTheNextKey](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6754) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L399) | 対応する操作と確認値を移植 |
 | [FailedReplayDoesNotMoveAnUnreportedCaretBackToTheMark](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6868) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L95) | 対応する操作と確認値を移植 |
-| [FailedReplayLeavesANewerEditDuringMarkLookupAlone](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6938) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L601) | 旧版の出力直接注入を新たな打鍵で代替 |
+| [FailedReplayLeavesANewerEditDuringMarkLookupAlone](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6938) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L603) | 旧版の出力直接注入を新たな打鍵で代替 |
 | [FailedReplayFinishesTheMarkOnceBeforeOtherActions](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6961) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L513) | 旧候補通知を直接注入する枝は未移植。Swift の一覧照合を迂回しない。修飾キーは分類済みの入力で代替 |
 | [FailedReplayDoesNotReadOrEditAfterSecureInputStarts](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7037) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L266) | 対応する操作と確認値を移植 |
 | [FailedReplayKeepsTextWhenTheApplicationCannotReportItsMark](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7057) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L474) | 対応する操作と確認値を移植 |
@@ -422,7 +422,7 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 | 統合版 | Swift 側 | 範囲と相違点 |
 | --- | --- | --- |
 | [SameFieldEndedMarkDoesNotReplaceCurrentSelection](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L1429) | [endedMarkUsesOnlyTheNewSelection](../src/mac/swift_input/tests/EditProofTests.swift#L343) | アプリが先に下線を終了した後の選択 |
-| [ReturningWithAMarkResumesOnlyTheSameReading](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L1648) | [protectedReturnEndsOnlyTheOriginalMark](../src/mac/swift_input/tests/InterruptedTests.swift#L628) | 保護中の本文の変更有無 |
+| [ReturningWithAMarkResumesOnlyTheSameReading](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L1648) | [protectedReturnEndsOnlyTheOriginalMark](../src/mac/swift_input/tests/InterruptedTests.swift#L630) | 保護中の本文の変更有無 |
 | [RepeatedActivationDuringReturnKeepsTheCommit](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L1858) | [repeatedActivationDuringReturnKeepsTheCommit](../src/mac/swift_input/tests/EditProofTests.swift#L725) | 同欄の再有効化 |
 | [CorrectionResumesOnlyForTheSameUnfinishedMark](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2041) | [interruptionDuringCorrectionDoesNotReplayASentRequest](../src/mac/swift_input/tests/RecoveryTests.swift#L619) | 照会後の中断と次打、Return。全15経路の比較は未完了 |
 | [CandidateFocusNewerUpdateDuringSetMarkedTextWins](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2257) | [nestedKeyOwnsTheVisibleCandidatePage](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L330) | 新しい出力を次の打鍵で注入 |
@@ -454,15 +454,15 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 | [CompositionConvertsCodePointCursorToUtf16](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L855) | [focusRangeCountsUTF16UnitsAndNoneUsesAThinLine](../src/mac/swift_input/tests/EditProofTests.swift#L243) | 「😀あ」の1文字目の直後は UTF-16 で位置2。続く「😀bcdef」でも太線は位置2から2単位 |
 | [LiveConversionUsesDisplayedValueWithoutClauseFocus](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L869) | [liveSelectionDoesNotRequireReadingAndDisplayLengthsToAgree](../src/mac/swift_input/tests/EditProofTests.swift#L257) | 読み「あい」、位置2、表示「愛」のライブ応答では「愛」だけを細線で表示し、位置は未指定 |
 | [ExplicitCompositionRestoresSpecifiedSelectionAfterLiveConversion](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L891) | [liveOutputThenCompositionRestoresTheSpecifiedSelection](../src/mac/swift_input/tests/EditProofTests.swift#L268) | ライブ表示「愛」の位置未指定に続き、通常入力「あ」では位置1、長さ0を指定し直す |
-| [SwitchMode](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3161) | [onlyLeavingDirectTurnsOnBeforeChangingMode](../src/mac/swift_input/tests/CoreTests.swift#L869) | 直入力からひらがなへは有効化、モード指定の順。次の半角カタカナへはモード指定だけ。同じ指定の繰り返しでは送信なし。空の成功応答とモード指定を含む応答の両方で確認 |
-| [SwitchToDirectDistinguishesCancelFromMissingResponse](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4622) | [switchingToDirectResolvesTheMarkOnce](../src/mac/swift_input/tests/CoreTests.swift#L839) | 「前日本後」の「日本」が未確定のまま直入力へ。取消応答なら「前後」、応答なしなら「前日本後」。どちらも下線を終了し直入力になる |
+| [SwitchMode](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3161) | [onlyLeavingDirectTurnsOnBeforeChangingMode](../src/mac/swift_input/tests/CoreTests.swift#L873) | 直入力からひらがなへは有効化、モード指定の順。次の半角カタカナへはモード指定だけ。同じ指定の繰り返しでは送信なし。空の成功応答とモード指定を含む応答の両方で確認 |
+| [SwitchToDirectDistinguishesCancelFromMissingResponse](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4622) | [switchingToDirectResolvesTheMarkOnce](../src/mac/swift_input/tests/CoreTests.swift#L843) | 「前日本後」の「日本」が未確定のまま直入力へ。取消応答なら「前後」、応答なしなら「前日本後」。どちらも下線を終了し直入力になる |
 
 **旧166本と別に追う操作**　以下は[状態表](titiq_swift_input.md#状態とキー)から続けた両モードの検査。変換の応答は模型で与える。実際の変換結果や OS による入力ソースの変更は別に確かめる。
 
 - [確定・次打と補正の応答順](../src/mac/swift_input/tests/RecoveryTests.swift#L790)では、同じ欄で補正の成功応答を先に渡す場合と、Return と次の「い」より後に渡す場合を両モードで比べる。どちらも Session の模型が先に補正を受理し、「箸」の確定は1回。「い」の下線だけが残り、遅着による追加の送信・書き込み・再予約はない。[補正命令の模型](../src/mac/swift_input/tests/ReplyFixture.mm#L11) は [Session と同じ形式](../src/session/session.cc#L5028)の応答から補正命令を取り出す。予約後、模型が送信要求として受け取ったデータを読み戻し、命令の種類・世代・読みを検査する。[実際の送信](../src/mac/swift_input/MozcLink.swift#L96)・期限切れ・実際の補正の待ち時間や [#205](https://github.com/nissy/Titiq/issues/205) の実モデル応答は別に追う。
-- [Delete の復元失敗](../src/mac/swift_input/tests/InterruptedTests.swift#L805)では、両モードの「前あい後」を通常は「あ」に短縮し、復元失敗時は元の「あい」を1回だけ確定する。Delete の再送・アプリへの委譲がなく、次の「う」だけが新しく入力されて Return で確定することを、本文・下線・送信順で比較する。
-- [直入力とかな](../src/mac/swift_input/tests/CoreTests.swift#L910)では、英数の後の a・Space・Delete を1打ずつアプリに渡し、かな→「あ」→Return で「前aあ後」にする。
-- [下線中の英数](../src/mac/swift_input/tests/CoreTests.swift#L939)では「あ」に半角の a を追加。復帰先の指定がない場合、Return で「あa」を確定し、直入力で次の a をアプリに渡す。両方の試験で OFF の応答あり・なしを分け、モード指定と ON・OFF の種類・回数・順番を照合する。
+- [Delete の復元失敗](../src/mac/swift_input/tests/InterruptedTests.swift#L807)では、両モードの「前あい後」を通常は「あ」に短縮し、復元失敗時は元の「あい」を1回だけ確定する。Delete の再送・アプリへの委譲がなく、次の「う」だけが新しく入力されて Return で確定することを、本文・下線・送信順で比較する。
+- [直入力とかな](../src/mac/swift_input/tests/CoreTests.swift#L914)では、英数の後の a・Space・Delete を1打ずつアプリに渡し、かな→「あ」→Return で「前aあ後」にする。
+- [下線中の英数](../src/mac/swift_input/tests/CoreTests.swift#L943)では「あ」に半角の a を追加。復帰先の指定がない場合、Return で「あa」を確定し、直入力で次の a をアプリに渡す。両方の試験で OFF の応答あり・なしを分け、モード指定と ON・OFF の種類・回数・順番を照合する。
 - [変換候補を選んでからの追加入力](../src/mac/swift_input/tests/MatrixReplayTests.swift#L85)では「確定後開始」は文字によらず別の編集になり、「追加」「継続」では同じ編集が続くことを番号で確認する。「今日は」「きょうは」のそれぞれに「い」を2回続けて Return。ライブオンは全体を1回、オフは選んだ語と「いい」を分けて計2回確定し、下線と候補を残さない。「いい」は模型の表示例。実変換では選んだ語と続く読みの保持を調べる。
 
 ## 旧試験でのみ照合した項目
@@ -475,8 +475,8 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 
 | 統合版 | Swift 側 | 移した条件と残る確認 |
 | --- | --- | --- |
-| [SwitchModeToDirect](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3137) | [switchingToDirectResolvesTheMarkOnce](../src/mac/swift_input/tests/CoreTests.swift#L839) | 下線付きの abcdef から直入力へ。OFF の結果 foo を1回だけ確定し、下線と候補の記録を消す。実際の描画先での非表示は未確認 |
-| [SwitchDisplayMode](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3190) | [modeSelectionRespectsTheApplication](../src/mac/swift_input/tests/CoreTests.swift#L896) | 英数→かなで通常欄には直入力→ひらがなの表示指定、Word の欄には指定なし。旧例の同一クライアントでのアプリ変更、実際の `selectInputMode:` の回数と Roman の識別子は未確認 |
+| [SwitchModeToDirect](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3137) | [switchingToDirectResolvesTheMarkOnce](../src/mac/swift_input/tests/CoreTests.swift#L843) | 下線付きの abcdef から直入力へ。OFF の結果 foo を1回だけ確定し、下線と候補の記録を消す。実際の描画先での非表示は未確認 |
+| [SwitchDisplayMode](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3190) | [modeSelectionRespectsTheApplication](../src/mac/swift_input/tests/CoreTests.swift#L900) | 英数→かなで通常欄には直入力→ひらがなの表示指定、Word の欄には指定なし。旧例の同一クライアントでのアプリ変更、実際の `selectInputMode:` の回数と Roman の識別子は未確認 |
 | [CandidateFocusRejectsDelayedRendererActions](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L1126) | [candidateActionBelongsToTheCurrentField](../src/mac/swift_input/tests/MatrixReplayTests.swift#L306) | A の無効化が B の有効化より後になる順と、先に無効化してから遅れて再通知される順を検査。同じ「今日」で所有者・一覧番号の両方または片方だけ古い操作を拒否し、B の一覧を保つ。B の選択・強調・確定・固定・解除は各1回送り、所有者・一覧番号・両欄の本文と下線を照合。別コントローラー、A に戻る各経路、再描画と下線終了の前後、描画側から受け渡す識別子と固定用の読みは未照合 |
 | [ClearCandidates](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2345) | [focusedPageWithoutPreedit](../src/mac/swift_input/tests/MatrixReplayTests.swift#L240) | 候補を出した後の Esc で非表示要求は1回。旧例の初期状態からの直接消去と描画先の状態は未確認 |
 | [UpdateCandidates](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2352) | [focusedPageWithoutPreedit](../src/mac/swift_input/tests/MatrixReplayTests.swift#L240) | 下線なしで abc の候補を要求し、空の応答で消す。初回の空更新、座標、再表示時の位置の再利用、位置照会・描画の回数は未確認 |
@@ -569,18 +569,18 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 - [KeyReadsTheTextOnceForMozcAndZenz](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7121)、
 - [KeyWithoutZenzReadsForMozcOnly](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7157)、
 - [KeyWhoseZenzRequestFailsReadsForMozcOnly](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7179) は [keyContextFollowsTheProbe](../src/mac/swift_input/tests/EditProofTests.swift#L763) で、割り込みのない場合を両モードで照合（1回の読み取りで前の文20と補正用24）。Swift はキーごとの観測で `length` を読む
-- [KeyContextStopsReadingWhenProtectionOrFocusChanges](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7228) の復元失敗後の保護継続・解除は [Swift の段階別模型](../src/mac/swift_input/tests/InterruptedTests.swift#L843)で照合する。保護中に元の下線を終えた処理の完了後、再観測を取得する直前だけ保護を外す。両設定で同じ打鍵に対する再送要求は、元の処理と同じトークンで1回、保護付き・前文なし。新しい下線は模型の応答文字だけ。解除後は現在の選択を観測する場合があるが、本文は照会しない。旧試験の挿入呼び出し中の解除、実際のキーイベントの再送、通信での保護状態の伝達は未確認。
+- [KeyContextStopsReadingWhenProtectionOrFocusChanges](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7228) の復元失敗後の保護継続・解除は [Swift の段階別模型](../src/mac/swift_input/tests/InterruptedTests.swift#L845)で照合する。保護中に元の下線を終えた処理の完了後、再観測を取得する直前だけ保護を外す。両設定で同じ打鍵に対する再送要求は、元の処理と同じトークンで1回、保護付き・前文なし。新しい下線は模型の応答文字だけ。解除後は現在の選択を観測する場合があるが、本文は照会しない。旧試験の挿入呼び出し中の解除、実際のキーイベントの再送、通信での保護状態の伝達は未確認。
 - [KeysThatGoToTheApplicationChangeTheRevision](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7472) の世代の規則は、[両モードの模型](../src/mac/swift_input/tests/UndoSafetyTests.swift#L654)で次の語の要求に付く世代を調べる（[#247](https://github.com/nissy/Titiq/issues/247)）。Titiq の通常の確定と部分確定では変えず、変換側が使わない・応答しない Delete、直接入力の文字と「\\」、対象外の打鍵、クリック、確定要求、同じ欄の再有効化、離席と復帰では変える。旧版と同じく、ツールからの挿入では変えない（この模型では未検査）。前の文を読めない欄では、世代が変わると変換側が直前の語とのつながりを捨てるため、確定のたびに変えると次の語の変換が悪くなる。確定の書き込みの処理中に届く確定要求では、世代が進まない差が残る（#246）。実際のキーイベントは未移植。
-- [ClickChangesTheRevision](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7505) は [clickRevokesAnOtherwiseAvailableUndo](../src/mac/swift_input/tests/CoreTests.swift#L697) と [次の語の世代](../src/mac/swift_input/tests/UndoSafetyTests.swift#L654)
+- [ClickChangesTheRevision](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7505) は [clickRevokesAnOtherwiseAvailableUndo](../src/mac/swift_input/tests/CoreTests.swift#L701) と [次の語の世代](../src/mac/swift_input/tests/UndoSafetyTests.swift#L654)
 
 ### 再変換と文脈
 
 - [ReconvertSendsTheTextBeforeTheSelection](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5134) は [reconversionSendsTheTextBeforeTheSelection](../src/mac/swift_input/tests/PrecedingTextTests.swift#L30)
 - [ReconvertDistinguishesNoPrecedingTextFromNoAnswer](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5152) は [reconversionDistinguishesNoTextBeforeFromNoAnswer](../src/mac/swift_input/tests/PrecedingTextTests.swift#L42)
-- [ReconvertDoesNotReadTextUnderSecureInput](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5193) は、照合の経路を通る [protectedReconversionReadsOnlyTheSelection](../src/mac/swift_input/tests/PrecedingTextTests.swift#L111) で、保護中は選択の範囲だけを読み、文脈が PASSWORD になること、読み直しの途中で保護が終われば取り消すことを両モードで照合。送る前の欄の扱いは [protectedExplicitSelectionOnlyReadsItsOwnRange](../src/mac/swift_input/tests/CoreTests.swift#L583)
+- [ReconvertDoesNotReadTextUnderSecureInput](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5193) は、照合の経路を通る [protectedReconversionReadsOnlyTheSelection](../src/mac/swift_input/tests/PrecedingTextTests.swift#L111) で、保護中は選択の範囲だけを読み、文脈が PASSWORD になること、読み直しの途中で保護が終われば取り消すことを両モードで照合。送る前の欄の扱いは [protectedExplicitSelectionOnlyReadsItsOwnRange](../src/mac/swift_input/tests/CoreTests.swift#L587)
 - [PrecedingContextFollowsTheApplicationAnswer](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6234) は [lossOfOwnershipStopsTheRetryAndDiscardsText](../src/mac/swift_input/tests/EditProofTests.swift#L471) と [raisingLongReadIsRetriedShorter](../src/mac/swift_input/tests/PrecedingTextTests.swift#L147)。長い範囲の例外では、旧版は取得をやめるが Swift は短く読み直す（[#223](https://github.com/nissy/Titiq/issues/223) のユーザー決定）。同時に欄が変わるか保護が始まれば読み直さない。長さ0を返すウェブビュー・位置なし・範囲外の行は未移植
 - [PrecedingContextRejectsAnInactiveFieldBeforeReading](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6320) は [inactiveFieldIsNotRead](../src/mac/swift_input/tests/PrecedingTextTests.swift#L177)
 - [PrecedingContextDropsAHalfCharacterAtTheStart](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6333) は [readStartingInsideACharacterDropsItsHalf](../src/mac/swift_input/tests/PrecedingTextTests.swift#L187)
-- [SecureEventInputSuppressesAllSurroundingContext](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7202) は [protectedKeysOmitTheProbeAndSelection](../src/mac/swift_input/tests/CoreTests.swift#L566)（両モード、Tab を含む）
+- [SecureEventInputSuppressesAllSurroundingContext](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7202) は [protectedKeysOmitTheProbeAndSelection](../src/mac/swift_input/tests/CoreTests.swift#L570)（両モード、Tab を含む）
 - [ReconvertStopsWhenTheCaretMovesInTheSameField](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7393) は [選択の読み取り中](../src/mac/swift_input/tests/EditProofTests.swift#L495)と、前の文の読み取り中の [changeWhileReadingTheTextBeforeStopsTheReconversion](../src/mac/swift_input/tests/PrecedingTextTests.swift#L72)
 - [ReconvertStopsWhenItsSurroundingReadIsInterrupted](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7419) は [changeWhileReadingTheTextBeforeStopsTheReconversion](../src/mac/swift_input/tests/PrecedingTextTests.swift#L72) で、カーソル位置の問い合わせ中と前の文の読み取り中の両方で、欄の移動と保護の開始を両モードで照合。問い合わせ中に止まれば前の文を読まないことも見る。保護の状態は `HostAdapter` に渡して模型の欄から読む

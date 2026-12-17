@@ -83,7 +83,7 @@ extension Core {
     }
 
     func resumeRemainder(_ frame: InputContext) -> Step {
-        guard case .remainder(let pending?) = phase, facts.protection == .normal,
+        guard case .remainder(let pending?) = phase, facts.privacy == .normal,
               frame.key != .unmapped else { return discardRemainder(frame) }
         // An unreadable caret proves nothing yet. The check right before the
         // write decides, so both moments follow the same rule.
@@ -185,8 +185,26 @@ extension Core {
         return propose(plan, frame, then: next)
     }
 
+    // Protection overtook the write before it began. An ordinary write to a
+    // mark whose place was never fixed is planned once more under the new
+    // protection, without the old evidence or an Undo (#257). Nothing is
+    // sent again. Parts of a split, an anchored mark, a recovery and Undo
+    // stop as before, and so does a second change.
+    private func planAgain(_ plan: WritePlan, _ frame: InputContext, then next: FollowUp) -> Step? {
+        guard !facts.invalidated, plan.split == nil, !plan.splitMark, plan.recovery == nil,
+              plan.undoRollback == nil, plan.verification != .undoPreview, facts.typingTarget == nil,
+              case .editing(let mark) = phase, !mark.anchored else { return nil }
+        switch plan.target {
+        case .mark, .implicitMark: break
+        default: return nil
+        }
+        invalidateAccess(plan.protection == .normal ? .protected : .normal)
+        return write(plan.action, frame, then: next)
+    }
+
     func written(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,
                  then next: FollowUp, original: Committed?, receipt: AppliedCommit? = nil) -> Step {
+        if outcome == .protectionChanged, let step = planAgain(plan, frame, then: next) { return step }
         if let step = recoveryWritten(plan, outcome, frame, receipt: receipt) { return step }
         if case .cursor = frame.trigger { return finish(frame) }
         if plan.verification == .undoPreview || plan.undoRollback != nil {

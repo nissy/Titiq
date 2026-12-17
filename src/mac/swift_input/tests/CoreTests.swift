@@ -356,7 +356,11 @@ final class CoreRig {
         }
         guard core.isCurrent(plan.token), plan.token.owner == owner else { throw Failure.unauthorizedWrite }
         try before?(self)
-        guard current(), scripted != .notAttempted else { return .notAttempted }
+        guard current(), scripted != .notAttempted else {
+            // As HostAdapter.apply: the same field changed only its protection.
+            let reprotected = scripted != .notAttempted && target === document && core.isCurrent(plan.token)
+            return reprotected ? .protectionChanged : .notAttempted
+        }
 
         func entered() throws {
             switch plan.action {
