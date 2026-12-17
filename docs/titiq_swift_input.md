@@ -103,7 +103,7 @@ SPDX-License-Identifier: BSD-3-Clause
 - **A の派生検査**　下線なしで `HALF_ASCII` が返る場合は[直入力への切替と次打](#下線をどう扱うか)を別に検査する。自動で A の期待値を当てはめない。
 
 [選択範囲の再変換](titiq_input.md#editing-a-selection-on-mac)では設定がオンでもこの編集だけライブ無効。
-[Space の違い](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/session/session.cc#L3715-L3748)は現在の入力段階で決まる（比較元）。現行の判断の場所は[入力表の First list](titiq_input.md#where-to-change-behaviour)、D の補正表示中と削除後の保留の違いは[入力表の D 行](titiq_input.md)を参照する。R と R_READY はともに追加入力・削除だけで自動変換せず、Esc で原文を戻す。編集終了後の通常入力で元の設定に戻る。
+[Space の違い](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/session/session.cc#L3715-L3748)は現在の入力段階で決まる（比較元）。現行の判断の場所は[入力表の First list](titiq_input.md#where-to-change-behaviour)、D の補正表示中と削除後の保留の違いは[入力表の D 行](titiq_input.md#titiq-input-states-and-keys)を参照する。R と R_READY はともに追加入力・削除だけで自動変換せず、Esc で原文を戻す。編集終了後の通常入力で元の設定に戻る。
 
 - **R（読み準備前）**　原文の表記から始める。Space でその時点の編集内容の読みを調べ、候補一覧を開く。読みの取得や変換に失敗したら編集とカーソルを保つ。
 - **R_READY（読み準備後）**　RC で Esc を押すか、Ctrl+K・F7 などで読みを準備した場合。Space は B と同じ変換と初回一覧設定を使う。

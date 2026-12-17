@@ -24,13 +24,13 @@ for the named Session tests. Tests marked Mac are in
 | A · Empty or just committed | Space / Shift+Space | Current · Insert the configured width / alternate width. | `InsertSpace`, `InsertSpaceToggled` |
 | A | Kana twice | Current · Reconvert a selection or request undo when possible. | Mac `DoubleTapKanaReconvert`, `DoubleTapKanaUndo` |
 | B · Live off / C · Live on, reading shown | Type, ←/→, Backspace, Delete | Current · Edit the reading. Live conversion can start at the end when the reading qualifies. | `CrossingLiveMinimumWhileEditing`, `LiveMinimumIgnoresTrailingSymbols` |
-| B / C | Space, also after switching kana | Current · Select the first conversion. B respects the initial list setting (`show_candidate_window_on_initial_conversion`, decided in `Session::Convert`; the wait for a correction gets the same value). C opens the list. | `KindSwitchedWhileTypingWithoutLive`, `InitialConversionOptionCanBeDisabled`, `SpaceOnTheReadingWithLive` |
+| B / C | Space, also after switching kana | Current · Select the first conversion. B respects the initial list setting (`show_candidate_window_on_initial_conversion`, decided in `Session::Convert`; the wait for a correction gets the same value, read in the code but not covered by a test). C opens the list. | `KindSwitchedWhileTypingWithoutLive`, `InitialConversionOptionCanBeDisabled`, `SpaceOnTheReadingWithLive` |
 | B / C | ↓, ↑, Shift+Space | Current · ↓ enters available suggestions. ↑ and Shift+Space select nothing. | `ReadingKeysAfterKindSwitch`, [LiveEditor](../tools/titiq_verify/scenarios/editor.json) `kana_twice_then_candidate_keys_live_off` |
 | B / C | Tab | Keep · Select a prediction for the reading, even after changing character kind and with automatic suggestions off. | `ReadingKeysAfterKindSwitch`, LiveEditor `tab_after_kind_switch` |
-| D · Live text shown | Space, ↓, Shift+Space, ↑ | Keep · The first key opens the list on the displayed text. The next key moves. | `FirstConvertKeyTest.Typing`, `LiveConversionSpaceConvertsTheTextNotThePredictions` |
+| D · Live text shown, no correction shown | Space, ↓, Shift+Space, ↑ | Keep · The first key opens the list on the displayed text. The next key moves. | `FirstConvertKeyTest.Typing`, `LiveConversionSpaceConvertsTheTextNotThePredictions` |
 | D · Correction shown that Mozc can write | Space, ↓, Shift+Space, ↑ | Current · The first key opens the list with the correction chosen; Mozc's text is in the list. | `ZenzLiveSpaceOnTheFixOpensItsCandidates`, `ZenzLiveSpaceOrDownKeepsTheFixShown` |
-| D · Correction shown that Mozc cannot write | Space, ↓, Shift+Space, ↑ | Current · The first key keeps the correction shown and live conversion goes on. Pressed again, the list of Mozc's text opens at its first row. | `ZenzLiveSpaceOrDownKeepsTheFixShown` |
-| D · Display held after Backspace | Space, arrows, Tab, Esc, Enter, typing | Current · Space and the arrows act on the text checked at that moment. Tab and Esc leave the conversion, Enter commits what is shown, typing converts again. | `LiveDisplayHeldForDeletionByOperationTable` |
+| D · Correction shown that Mozc cannot write | Space, ↓, Shift+Space, ↑ | Current · The first key keeps the correction shown and live conversion goes on. Pressed again, the list of Mozc's text opens at its first row. This differs from the first key of the Keep row above and has no recorded agreement; it is re-checked in [#159](https://github.com/nissy/Titiq/issues/159). | `ZenzLiveSpaceOrDownKeepsTheFixShown` |
+| D · Display held after Backspace | Space, ←/→, Tab, Esc, Enter, typing | Current · Space, ← and → act on the text checked at that moment. Tab requests predictions. Esc returns to the reading. Enter commits what is shown. A plain letter converts again. A shifted letter and direct punctuation commit what is shown first. ↑ and ↓ are not tested (needs re-check). | `LiveDisplayHeldForDeletionByOperationTable` |
 | D | Tab | Current · Request predictions. Keep the text if none are available. | `TabDuringLiveConversionFocusesPredictionCandidates`, `TabWithoutPredictionKeepsTheLiveConversionText` |
 | B–E | Kana twice, Ctrl+K, F7 | Current · Change the whole reading in B/C, the last segment in D, the focused segment in E. | `SameAsCtrlKThenCtrlJ`, `KindOfCharactersChanged` |
 | B–E | Esc | Current · Clear the reading in B/C. Return to the reading in D/E. | `EscapeUnchanged`, `SpaceAfterEscapeWithLive` |
@@ -139,7 +139,7 @@ The menu and two Kana presses request `CONVERT_REVERSE` with
 Without a selection, the existing undo path still applies. Other clients
 can request immediate reverse conversion as before.
 
-Status of this table: rows follow the agreements in #154, #164, #166 (Keep) and the behaviour the session and controller tests confirm (Current). The real application is re-checked in [#139](https://github.com/nissy/Titiq/issues/139).
+Status of this table: the rows follow [#154](https://github.com/nissy/Titiq/pull/154) and [#166](https://github.com/nissy/Titiq/issues/166), adopted in the [#150 scope decision](https://github.com/nissy/Titiq/issues/150#issuecomment-7703243101) (Keep), and are confirmed by the tests named (Current). The real application is re-checked in [#139](https://github.com/nissy/Titiq/issues/139).
 
 | State | Operation | Both live settings | Regression coverage |
 | --- | --- | --- | --- |
@@ -253,7 +253,7 @@ composition back to Titiq. [#173](https://github.com/nissy/Titiq/issues/173)
 uses the same ownership check as a return to an earlier field. These checks
 apply with live conversion on or off.
 
-Status of this table: rows follow the agreements in #164, #173, #175 (Keep) and the behaviour the session and controller tests confirm (Current). The real application is re-checked in [#139](https://github.com/nissy/Titiq/issues/139).
+Status of this table: the rows follow [#173](https://github.com/nissy/Titiq/issues/173), adopted in the [#150 scope decision](https://github.com/nissy/Titiq/issues/150#issuecomment-7703243101) (Keep), and are confirmed by the tests named (Current). Rows about input protection are tracked in the open [#257](https://github.com/nissy/Titiq/issues/257) for the Swift input. The real application is re-checked in [#139](https://github.com/nissy/Titiq/issues/139).
 
 | State and operation | Behaviour | [Regression tests](../src/mac/mozc_imk_input_controller_test.mm) |
 | --- | --- | --- |
@@ -530,7 +530,7 @@ can turn on incognito mode. `ConversionRequest::IsIncognitoMode` combines
 them. A conversion also respects its per-call override via `incognito_mode()`.
 The Mac settings panel changes Config. The tests also set Request directly.
 
-Status of this table: rows follow the agreements in the Issues each row names (Keep) and the behaviour the session and controller tests confirm (Current). The real application is re-checked in [#139](https://github.com/nissy/Titiq/issues/139).
+Status of this table: Current. The rows are confirmed by the tests named; no agreement is recorded for them yet. The real application is re-checked in [#139](https://github.com/nissy/Titiq/issues/139).
 
 | State and operation | Expected result in both input modes | Regression tests |
 | --- | --- | --- |
@@ -561,11 +561,11 @@ does not infer an external declaration from incognito or a reply. If a
 non-replayable operation restricted the old edit and its protection cannot
 be reproduced, matching marked text alone is not enough to restore it.
 
-Status of this table: rows follow the agreements in #165, #167 (Keep) and the behaviour the session and controller tests confirm (Current). The real application is re-checked in [#139](https://github.com/nissy/Titiq/issues/139).
+Status of this table: the rows follow [#175](https://github.com/nissy/Titiq/issues/175) and [#167](https://github.com/nissy/Titiq/issues/167), adopted in the [#150 scope decision](https://github.com/nissy/Titiq/issues/150#issuecomment-7703243101) (Keep), and are confirmed by the tests named (Current). The real application is re-checked in [#139](https://github.com/nissy/Titiq/issues/139).
 
 | State and operation | Expected result in both live modes | Regression tests |
 | --- | --- | --- |
-| Ordinary Enter / focus loss without a host restriction | Enter follows the learning preference. On focus loss, `SUBMIT` suppresses prediction and segment history updates. It can still record an explicit rejection of a correction or withdraw that rejection ([#167](https://github.com/nissy/Titiq/issues/167)). Leaving without an operation on the correction records no rejection (Keep). Leaving in the real application and keeping the record after a restart are not checked yet ([#139](https://github.com/nissy/Titiq/issues/139)). | [ExternalNoLearningGovernsEachStoreAtCommitTime](../src/session/session_test.cc) |
+| Ordinary Enter / focus loss without a host restriction | Enter follows the learning preference. On focus loss, `SUBMIT` suppresses prediction and segment history updates. It can still record an explicit rejection of a correction or withdraw that rejection ([#167](https://github.com/nissy/Titiq/issues/167)). Leaving without turning the correction back records no rejection (Keep, [#167](https://github.com/nissy/Titiq/issues/167#issuecomment-7699274063)). Leaving in the real application and keeping the record after a restart are not checked yet ([#139](https://github.com/nissy/Titiq/issues/139)). | [ExternalNoLearningGovernsEachStoreAtCommitTime](../src/session/session_test.cc) |
 | Host restricts learning at the start, during selection, or on Enter / `SUBMIT` | Commit what the user saw. Do not change prediction or segment learning, or save or remove a correction rejection. The same applies when the commit callback omits the declaration. | [ExternalNoLearningGovernsEachStoreAtCommitTime](../src/session/session_test.cc), [PrivateCommitKeepsBothStoresUnchangedOnReload](../src/session/external_persistence_test.cc) |
 | The flag is omitted or a delayed callback carries an older value | The restriction stays in effect. An explicit release permits learning from the next new edit, not from either part of the previous one. Do not learn a prediction link from that previous private text. | [ExternalNoLearningFollowsTheUncommittedRemainder](../src/session/session_test.cc), [MissingAndStaleDeclarationsDoNotReopenLearning](../src/session/external_persistence_test.cc), [ANewPublicWordDoesNotLinkToAPrecedingPrivateWord](../src/session/external_persistence_test.cc) |
 | Undo while saving is restricted | Restore the editable text if it is still eligible for Undo. Do not change either learning store, including records from an earlier ordinary commit. | [PrivateUndoChangesTextWithoutRevertingPublicLearning](../src/session/external_persistence_test.cc) |
@@ -634,12 +634,17 @@ Start in [session.cc](../src/session/session.cc).
   `OpenListOnShownText` opens the list on the displayed text and makes a
   shown correction the conversion. See `InitialConversionOptionCanBeDisabled`
   and `ZenzLiveSpaceOrDownKeepsTheFixShown`.
-- **Correction acceptance.** `CheckZenzFix` decides whether a correction may
-  replace the text: each word the user chose stays in its place, typing and
-  spelling corrections keep their surface, and for a short reading without
-  preceding text `keep_kanji_words` refuses a fix that breaks a word of two
-  or more kanji on Mozc's own best path. Learning a choice starts from
-  `PrepareLiveChoiceForLearning` (`EngineConverter::HasLiveChoices`).
+- **Correction acceptance.** `CheckZenzFix` decides whether a checked
+  correction may replace the text: the privacy of the reading and of the
+  text, words the user chose (each stays in its place), the typing and
+  spelling corrections shown (each keeps its surface) and English kept as a
+  candidate only. Learning a choice starts from `PrepareLiveChoiceForLearning`
+  (`EngineConverter::HasLiveChoices`).
+- **Kanji words in a check.** The conversions of a check take a
+  `SurfacePrefixConstraint`. For a reading of eight characters or fewer
+  without preceding text, `keep_kanji_words` makes `ImmutableConverter`
+  refuse a path that puts kana inside a word of two or more kanji on Mozc's
+  own best path. Changing `CheckZenzFix` alone does not change this.
 - **Typing.** `InsertCharacter` gives `TryCandidateShortcut` the first
   chance to use a number in a conversion list. `CanContinueConversion`
   decides whether to resume the choice. Shifted letters can start a new

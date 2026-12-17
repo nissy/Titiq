@@ -87,7 +87,7 @@ flowchart TD
 
 ## 現行の入口と変更目標
 
-以下は共通の変換処理と、従来の Mac 入力処理に対する第2-Bの受入条件。表の内容は合意済みで、#138 と各行の Issue で実装した（現行動作）。部分確定の残り（[#174](https://github.com/nissy/Titiq/issues/174)）、反映と照会の不一致（[#211](https://github.com/nissy/Titiq/issues/211)）、保護の変化（[#257](https://github.com/nissy/Titiq/issues/257)）は追跡中で、該当する行は完了とみなさない。
+以下は共通の変換処理と、従来の Mac 入力処理に対する第2-Bの受入条件。表は第2-Bの目標として [#150 の範囲決定](https://github.com/nissy/Titiq/issues/150#issuecomment-7703243101) で合意し、#138 で実装した。部分確定の残り（[#174](https://github.com/nissy/Titiq/issues/174)）と反映と照会の不一致（[#211](https://github.com/nissy/Titiq/issues/211)）は両方の版で追跡中で、関わる行は完了とみなさない。Swift 版だけの保護の変化は [#257](https://github.com/nissy/Titiq/issues/257) で追う。
 Swift での同等性を示すには、上の対応箇所と実アプリの結果も照合する。
 
 | 現行の入口 | 更新する情報と失効の境界（目標） | 変更前から比較する操作 |
