@@ -17,12 +17,10 @@ private final class ProofClient: NSObject {
         return bundle
     }
 
-    // The field's protection, never the system's: results do not depend on
-    // the Secure Input of the machine running the tests (#275).
-    var secure = false
-
+    // An unprotected field, never the system's state: results do not depend
+    // on the Secure Input of the machine running the tests (#275).
     func preparedHost() throws -> HostAdapter {
-        HostAdapter(capabilities: try #require(HostAdapter.capabilities(self))) { [unowned self] in secure }
+        HostAdapter(capabilities: try #require(HostAdapter.capabilities(self))) { false }
     }
 
     var document = "前日本後"
