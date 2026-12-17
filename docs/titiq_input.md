@@ -287,11 +287,13 @@ measures the application and
 [RendererLayout](../src/mac/swift_input/RendererLayout.h) decides the command.
 
 - **A failed position query keeps a shown window where it was** (#260). When
-  the application cannot locate the line this time (an exception or no
-  baseline), a shown window stays at its last line. The ruby, the word bounds
+  the application cannot locate the line this time (an exception, or no
+  baseline and no line rectangle), a shown window stays at its last line. The ruby, the word bounds
   and the correction are measured only against a line measured now, so none
   is carried from an earlier spelling. A window that is not shown does not
-  appear at an old position, and leaving the field forgets the position.
+  appear at an old position, and leaving the field forgets the position. A failed query never
+  skips the check that the mark still exists: a mark the application ended,
+  or one it cannot report, hides the window.
 - **The direction is written only when the application states it** (#259).
   Otherwise the renderer infers it from the shape. A stated direction belongs
   to one edit: it lasts while that edit continues, also while its window is
@@ -353,10 +355,10 @@ candidate list or its input mode when the older call returns.
 
 A request from macOS to change input mode can affect the edit.
 For example, the [Swift controller](../src/mac/swift_input/IMKController.mm#L106-L117)
-passes the request to [Core](../src/mac/swift_input/InputState.swift#L1026-L1030).
+passes the request to [Core](../src/mac/swift_input/InputState.swift#L1031-L1035).
 With an existing mark, a request for half-width Latin input keeps the edit.
 [Without a mark](../src/mac/swift_input/tests/RecoveryTests.swift#L262-L274), it requests direct input.
-After a successful [settings refresh](../src/mac/swift_input/InputState.swift#L1095-L1099),
+After a successful [settings refresh](../src/mac/swift_input/InputState.swift#L1100-L1104),
 an actual [switch to direct input](../src/mac/swift_input/Mode.swift#L35-L43) sends `OFF`.
 Updating the displayed mode alone does not request a commit.
 See the [mode and correction rules](titiq_swift_input.md#補正の確かめ中).

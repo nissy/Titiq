@@ -9,6 +9,8 @@ void FollowEdit(LayoutMemory &memory, std::optional<uint64_t> edit) {
   if (edit && memory.edit == edit) return;
   memory.edit = edit;
   memory.vertical.reset();
+  // A reading's left edge belongs to its edit too.
+  memory.readingLeft.reset();
 }
 
 bool IsVertical(const LayoutMemory &memory, std::optional<uint64_t> edit) {
@@ -26,10 +28,13 @@ bool ComposeLayout(const LayoutMeasures &measures, bool reading,
     const LineMeasure &line = *measures.line;
     *command.mutable_preedit_rectangle() = line.box;
     memory.anchor = line.box;
-    if (line.vertical) memory.vertical = line.vertical;
+    // The line at the candidate position states the direction. The ruby's
+    // line is used only when that line states none.
+    const std::optional<bool> stated =
+        line.vertical ? line.vertical : (reading && measures.ruby ? measures.ruby->vertical : std::nullopt);
+    if (stated) memory.vertical = stated;
     if (reading && measures.ruby) {
       *command.mutable_ruby_preedit_rectangle() = measures.ruby->box;
-      if (measures.ruby->vertical) memory.vertical = measures.ruby->vertical;
     }
     if (measures.span) *command.mutable_conversion_status_preedit_bounds() = *measures.span;
     if (measures.correction) *command.mutable_correction_rectangle() = *measures.correction;
@@ -40,6 +45,7 @@ bool ComposeLayout(const LayoutMeasures &measures, bool reading,
     }
   } else if (memory.anchor) {
     *command.mutable_preedit_rectangle() = *memory.anchor;
+    if (!reading) memory.readingLeft.reset();
   } else {
     return false;
   }

@@ -333,45 +333,62 @@ std::optional<titiq::Rectangle> MeasureCorrection(id client, NSRange mark, NSStr
   const uint32_t position = output.candidate_window().position();
   const bool reading = output.live_conversion() || output.pre_live_conversion_reading();
   titiq::LayoutMeasures measures;
+  // Each query may throw while the application relays out its text. A line
+  // it cannot give now leaves a shown window at its last line (#260), but
+  // nothing skips the check that the mark still exists.
   @try {
     if (position <= INT32_MAX) {
       measures.line = MeasureLine(client, position, reading ? layout_.readingLeft : std::nullopt);
     }
-    if (!current()) return;
-    // Only a line measured now anchors the ruby, the word and the correction.
-    if (measures.line && reading) {
+  } @catch (NSException *) {
+    measures.line.reset();
+  }
+  if (!current()) return;
+  // Only a line measured now anchors the ruby, the word and the correction.
+  if (measures.line && reading) {
+    @try {
       measures.ruby = position == 0 ? measures.line : MeasureLine(client, 0, std::nullopt);
-      if (!current()) return;
+    } @catch (NSException *) {
+      measures.ruby.reset();
     }
-    if (output.has_preedit()) {
-      NSMutableString *text = [NSMutableString string];
-      for (const auto &segment : output.preedit().segment()) {
-        [text appendString:[NSString stringWithUTF8String:segment.value().c_str()]];
-      }
-      const NSRange mark = [client markedRange];
-      if (!current()) return;
-      if (mark.location == NSNotFound && mark.length == 0 && text.length) {
+    if (!current()) return;
+  }
+  if (output.has_preedit()) {
+    NSMutableString *text = [NSMutableString string];
+    for (const auto &segment : output.preedit().segment()) {
+      NSString *value = [NSString stringWithUTF8String:segment.value().c_str()];
+      if (!value) {
         [self withdraw];
         return;
       }
-      if (measures.line && mark.length == text.length &&
-          mark.location < NSNotFound - text.length) {
-        @try {
-          measures.span = MeasureSpan(client, mark, position, measures.line->box, current);
-        } @catch (NSException *) {
-          // Bounds are optional. The line rectangle remains valid.
-        }
-        if (!current()) return;
+      [text appendString:value];
+    }
+    NSRange mark;
+    @try {
+      mark = [client markedRange];
+    } @catch (NSException *) {
+      // The mark cannot be confirmed. Never show an old list over it.
+      if (current()) [self withdraw];
+      return;
+    }
+    if (!current()) return;
+    if (mark.location == NSNotFound && mark.length == 0 && text.length) {
+      [self withdraw];
+      return;
+    }
+    if (measures.line && mark.length == text.length && mark.location < NSNotFound - text.length) {
+      @try {
+        measures.span = MeasureSpan(client, mark, position, measures.line->box, current);
+      } @catch (NSException *) {
+        // Bounds are optional. The line rectangle remains valid.
+      }
+      if (!current()) return;
+      @try {
         measures.correction = MeasureCorrection(client, mark, text, output, current);
+      } @catch (NSException *) {
+        // The correction is optional too.
       }
     }
-  } @catch (NSException *) {
-    // The application could not answer this time. A shown window keeps its
-    // last line (#260); a line measured now is kept, but nothing measured
-    // against it.
-    measures.ruby.reset();
-    measures.span.reset();
-    measures.correction.reset();
   }
   if (!current()) return;
   if (IsSecureEventInputEnabled()) {

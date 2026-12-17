@@ -295,9 +295,7 @@ extension Core {
     private func hideRecoveredCandidates(_ frame: InputContext, then next: FollowUp) -> Step {
         guard let (id, _) = candidate else { return advance(frame, next) }
         candidate = nil
-        // The mark stays, so the hidden window keeps its edit's direction.
-        let hide = Presentation.hideCandidates(id, edit: phase.mark?.version.edit)
-        return awaitHost(.presenting, frame, then: next, .present(frame.token, hide))
+        return awaitHost(.presenting, frame, then: next, .present(frame.token, hide(id)))
     }
 }
 

@@ -328,4 +328,20 @@ extension ResilienceTests {
         #expect(rig.requests.last?.edit == second)
         #expect(rig.presentedEdits.last == .some(nil))
     }
+
+    // #259: the rest of a partial commit is the same edit, so a stated
+    // direction lasts for the next key on it (WritingDirectionFollowsTheRemainingMark).
+    @MainActor
+    @Test(arguments: [false, true])
+    func restOfAPartialCommitKeepsItsEdit(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("にほんご", live: live))
+        let edit = try #require(rig.core.phase.mark?.version.edit)
+        try rig.key(.space, scriptedReply("ご", commit: "日本", live: live))
+        try #require(rig.document.text == "前日本ご後" && rig.document.mark == 3..<4)
+        #expect(rig.core.phase.mark?.version.edit == edit)
+        #expect(rig.presentedEdits.last == edit)
+        try rig.key(.arrow, scriptedReply("ご", live: live))
+        #expect(rig.requests.last?.edit == edit)
+    }
 }

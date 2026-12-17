@@ -130,6 +130,36 @@ TEST_P(RendererLayoutTest, ReadingKeepsItsLeftEdge) {
   EXPECT_FALSE(memory.readingLeft.has_value());
 }
 
+// The line at the candidate position states the direction; the ruby's line
+// only when that one states none.
+TEST(RendererLayoutReading, LineStatesTheDirectionBeforeTheRuby) {
+  LayoutMemory memory;
+  FollowEdit(memory, 1);
+  RendererCommand command;
+  ASSERT_TRUE(ComposeLayout({Line(50, false), Line(40, true)}, true, command, memory));
+  EXPECT_FALSE(IsVertical(memory, 1));
+  RendererCommand second;
+  ASSERT_TRUE(ComposeLayout({Line(50), Line(40, true)}, true, second, memory));
+  EXPECT_TRUE(IsVertical(memory, 1));
+}
+
+// A reading's left edge ends with its edit, and with a display that is not
+// a reading even when the line could not be measured.
+TEST(RendererLayoutReading, LeftEdgeEndsWithTheReading) {
+  LayoutMemory memory;
+  FollowEdit(memory, 1);
+  RendererCommand reading;
+  ASSERT_TRUE(ComposeLayout({Line(60)}, true, reading, memory));
+  ASSERT_TRUE(memory.readingLeft.has_value());
+  RendererCommand failed;
+  ASSERT_TRUE(ComposeLayout({}, false, failed, memory));
+  EXPECT_FALSE(memory.readingLeft.has_value());
+  RendererCommand again;
+  ASSERT_TRUE(ComposeLayout({Line(60)}, true, again, memory));
+  FollowEdit(memory, 2);
+  EXPECT_FALSE(memory.readingLeft.has_value());
+}
+
 INSTANTIATE_TEST_SUITE_P(BothLiveSettings, RendererLayoutTest, ::testing::Bool());
 
 }  // namespace

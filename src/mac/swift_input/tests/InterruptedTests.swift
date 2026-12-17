@@ -46,6 +46,20 @@ struct InterruptedTests {
         return rig
     }
 
+    // #259: hiding the window of an interrupted mark keeps its edit, so a
+    // stated writing direction lasts for the key that resumes it.
+    @Test(arguments: [false, true])
+    func interruptedMarkHidesUnderItsEdit(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("きょうは"))
+        let edit = try #require(rig.core.phase.mark?.version.edit)
+        rig.presentedEdits = []
+        rig.duringSend = { $0.document.secure = true }
+        try #require(try rig.key(.return, failed) == .consumed)
+        try #require(rig.document.mark == 1..<5)
+        #expect(rig.presentedEdits == [edit])
+    }
+
     @Test(arguments: [false, true])
     func FailedReplayRetriesOnlyTheNewCharacter(live: Bool) throws {
         let rig = try CoreRig(live: live)

@@ -41,7 +41,7 @@ struct LayoutMemory {
 };
 
 // A display or a hide for an edit, or for no edit. A different edit, or
-// none, forgets the direction of the previous one.
+// none, forgets the direction and the reading's left edge of the previous one.
 void FollowEdit(LayoutMemory &memory, std::optional<uint64_t> edit);
 
 // The direction to send with a request for this edit.
