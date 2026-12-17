@@ -1,6 +1,8 @@
 # Titiq input states and keys
 
 See [the architecture and ownership of each state](titiq_architecture.md) for the implementation boundaries.
+For Swift, see the [key matrix](titiq_swift_input.md) and [test mapping](titiq_swift_port.md).
+Trace [which choice was learned](titiq_architecture.md#同じ表記の学習方針だけを変える) separately from the text that the app displayed.
 
 Use the state **before** the key. A suggestion shown automatically still
 counts as typing. The prediction rows start when the user chooses a prediction.

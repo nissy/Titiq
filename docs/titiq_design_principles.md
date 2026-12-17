@@ -12,7 +12,8 @@ SPDX-License-Identifier: BSD-3-Clause
 以下の禁止事項を設計時と独立レビューで確認する。既存の実装が満たす範囲は変更ごとに検証する。
 版を明記した移行中の例を除き、掲載した関数名とテスト名は [v2.1.0](https://github.com/nissy/Titiq/tree/v2.1.0) 時点のもの。
 既存の振る舞いは[状態とキーの対応表](titiq_input.md)の `Keep`（合意済み）と
-`Current`（観察した動作）を区別して読む。第2段階の判断は[目標設計と移行計画](https://github.com/nissy/Titiq/issues/150)を参照する。
+`Current`（観察した動作）を区別して読む。[第2-Bの目標設計](https://github.com/nissy/Titiq/issues/150)は再構築時の判断を記録している。
+現在の変更箇所は[入力処理と責任分担](titiq_architecture.md)からたどり、Swift 版では[編集状態の終了条件](titiq_swift_design.md#書き込みの段階と残す情報)を確認する。
 
 ## 禁止事項と判断の目安
 
@@ -171,7 +172,7 @@ Session の `UndoLearnsAccordingToTheAppliedReplacement` を参照する。
 - 共有する規則の正本はリポジトリの文書に置く。理由が解消したら、対応する注意書きも撤去する。
 
 **適用例（Swift 入力への移行中）**　[旧受け口の P0 修正](titiq_swift_design.md#旧受け口と-swift-版の併存と撤去)では、旧試験と Swift 試験で共有できる入力と期待値を共有する。
-[旧試験の専用サブクラス](../src/mac/mozc_imk_input_controller_test.mm#L472)と Swift の試験では割り込みを起こす位置や観測できる結果が異なる。
+[旧試験の専用サブクラス](../src/mac/mozc_imk_input_controller_test.mm#L343-L380)と Swift の試験では割り込みを起こす位置や観測できる結果が異なる。
 試験名の一致だけでは、同じ操作の同じ時点を検査したと判定できない。個別に移す場合は、対応する二つの試験から相手をたどれるようにし、
 操作順・割り込み位置・次打後の本文・確定や学習の回数のうち該当する条件と両側の結果を[移植一覧](titiq_swift_port.md)と Issue で照合できるようにする。
 

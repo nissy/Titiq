@@ -181,8 +181,15 @@ run. Session records the cause in `result.json` and `result.log`, and both
 tools keep the raw output in `output.txt` on a failure.
 
 **LiveEditor scenarios** (`scenarios/editor.json`) run in `//mac:live_editor_qa`.
-It is an editor window driven by the real input controller, engine and
-candidate and ruby renderer, all in one process. Keys are posted to that
+The [LiveEditor target](../src/mac/BUILD.bazel#L782-L815) links the Objective-C++
+controller even when the IME is built with `TITIQ_SWIFT_INPUT=1`. Record its
+results separately. For Swift, follow the [test mapping](titiq_swift_port.md)
+and [verify the selected build in real apps](titiq_swift_design.md#基本の仕上げから配布切替まで).
+For learning across restarts, use [matching test profiles](titiq_quality.md#確定した本文と次回の候補を比べる)
+and compare [the committed range and learning decisions](titiq_architecture.md#同じ表記の学習方針だけを変える).
+
+LiveEditor runs the controller, engine and candidate and ruby renderer
+in one process. Keys are posted to that
 process only, so:
 
 - no input source is switched;

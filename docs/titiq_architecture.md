@@ -5,13 +5,25 @@ SPDX-License-Identifier: BSD-3-Clause
 
 # Titiq の入力処理と責任分担
 
-どの操作を変えるかを[状態とキーの表](titiq_input.md)で特定し、下の表から判断箇所と回帰検査をたどる。
-[設計原則](titiq_design_principles.md)と[資料の扱い](titiq_quality.md#ドキュメントの運用)も参照する。
+**対象は [#222](https://github.com/nissy/Titiq/pull/222) を取り込んだ [main `c759ed183`](https://github.com/nissy/Titiq/tree/c759ed183297c976ca06240ffdcfc05e6e98f5c1)。**
+第4回の再構築で採用した Swift 版（刷新2回目）の先行確認版 `7a405ebd3` と同じ内容。
+旧試作 `368810600` は比較用。新しい作業は `main` から始める。
 
-**対象版**　製品は main `7c52585d3`。統合版 `699c76a9c` の src は同一。
-[現行の調査結果](https://github.com/nissy/Titiq/issues/137#issuecomment-7688139883)と
-[第2-Bの設計判断](https://github.com/nissy/Titiq/issues/150#issuecomment-7703243101)を区別する。
-以下の変更目標は実装前の受入条件。現行の動作や修正完了を証明するものではない。
+Mac の入力処理は[ビルド時に一方を選ぶ](../src/mac/BUILD.bazel#L150-L172)。
+通常は [Objective-C++ 版](../src/mac/mozc_imk_input_controller.mm)、
+`--define=TITIQ_SWIFT_INPUT=1` で [Swift 版](../src/mac/swift_input/IMKController.mm)になる。
+両者が同じ打鍵を処理する構成ではない。変換・学習にはどちらも既存の C++ を使う。
+コードの統合、[品質の判定](https://github.com/nissy/Titiq/issues/139)、[配布切替と旧処理の撤去](titiq_swift_design.md#旧受け口と-swift-版の併存と撤去)は別々に行う。
+
+| 知りたいこと | 最初に見る資料 |
+| --- | --- |
+| どの操作を維持するか | [通常の入力仕様](titiq_input.md)と[Swift のキー表・復旧条件](titiq_swift_input.md)。確定仕様と版ごとの観察を区別する |
+| どこで判断し、どう変更するか | 下図と[Swift の設計](titiq_swift_design.md)、[共通の設計原則](titiq_design_principles.md) |
+| どこまで確認したか | [旧試験との対応表](titiq_swift_port.md)、[既存機能の照合 #223](https://github.com/nissy/Titiq/issues/223)、[検証範囲と比較基準](titiq_quality.md#いつ何を比べるか) |
+
+[第2-Aの調査](https://github.com/nissy/Titiq/issues/137#issuecomment-7688139883)は旧 `main` の `7c52585d3` が対象。
+[第2-Bの設計判断](https://github.com/nissy/Titiq/issues/150#issuecomment-7703243101)と旧試験を移す際の比較元 `1c4a350f6` は経緯の確認に使う。
+旧版との差が出たら[資料の扱い](titiq_quality.md#ドキュメントの運用)に従い、同じ操作で結果を比べる。
 
 ## 操作から反映まで
 
@@ -19,7 +31,13 @@ SPDX-License-Identifier: BSD-3-Clause
 
 ```mermaid
 flowchart TD
-  M[Mac 入力欄と操作] -->|許された文脈と操作| C[Client 接続と復元]
+  M[Mac の入力通知] -->|通常ビルド| O[従来の入力処理]
+  M -->|Swift 指定| I[IMKController と InputDriver]
+  I -->|出来事と実行結果| K[Core 編集状態と次の判断]
+  K -->|一度に一つの操作または返答| I
+  I --> Lk[MozcLink と MozcBridge]
+  Lk <--> C[Client 接続と復元]
+  O <--> C
   C --> S[Session 操作と編集の進行]
   S -->|打鍵と編集| R[Mozc Composer]
   R -->|読みとカーソル| S
@@ -30,8 +48,11 @@ flowchart TD
   S --> D[表示の組み立て]
   D -->|未確定文字と候補| C
   S -->|確定した範囲と結果| C
-  C -->|応答| M
-  M -->|対象を再確認して反映| A[アプリの本文]
+  I -->|本文への反映| W[HostAdapter]
+  W -->|対象を照合し許可を消費| A[アプリの本文]
+  O -->|対象を再確認して反映| A
+  I --> P[候補などの表示]
+  O --> P
   V --> L[Mozc の学習]
   S -->|補正の拒否と解除| H[Titiq の共有記録]
 ```
@@ -40,7 +61,32 @@ flowchart TD
 自動予測が見えても手選択とは限らず、確定結果と次の未確定文字が一つの応答に入ることもある。
 同じ規則を一つの場所で決めても、アプリへの問い合わせ中に選択や保護状態が変われば再照合する。
 
+## Swift で一打を追う
+
+[InputDriver.run](../src/mac/swift_input/InputDriver.swift) は主スレッドで出来事を
+[Core.reduce](../src/mac/swift_input/InputState.swift) に渡す。`Step.perform` が指す外部操作を一つ実行し、
+結果を次の出来事として戻す。キーへの返答は一度だけ行う。アプリへの照会中や書き込み中に別の通知が入ることもある。
+
+編集の進行は `Core.state` が所有する。`EditStage` は要求や書き込みの進み具合も含み、
+`Core.phase` はそこから取り出す本文の状態。打鍵ごとに独立した編集を作らない。
+別の編集に移ったあと、未完了の呼び出しは `ExecutionLedger` で照合し、旧操作の結果で新しい編集を書き換えない。
+[状態を抜ける条件](titiq_swift_design.md#書き込みの段階と残す情報)と[割り込みの試験](../src/mac/swift_input/tests/TransitionTests.swift)を対にして確認する。
+
+| 操作 | 判断箇所 | 回帰検査の入口 |
+| --- | --- | --- |
+| 打鍵を渡し、候補を選ぶ | [KeyRouting](../src/mac/swift_input/KeyRouting.swift) から [MozcLink](../src/mac/swift_input/MozcLink.swift)・[MozcBridge](../src/mac/swift_input/MozcBridge.mm) を経て Client に渡す。変換の意味は Session が決め、[表示](../src/mac/swift_input/Presentation.swift)は結果を使う | [キー表の再生](../src/mac/swift_input/tests/MatrixReplayTests.swift)、[候補と入力先](../src/mac/swift_input/tests/CoreTests.swift) |
+| 確定文と次の下線を反映する | [ReplyWrites](../src/mac/swift_input/ReplyWrites.swift) と [WritePlan](../src/mac/swift_input/WritePlan.swift) が手順を分ける。[HostAdapter.apply](../src/mac/swift_input/HostAdapter.swift) で対象を照合し、各書き込みに `Core.issuePermit` が発行した一回限りの許可を使う | [選択移動と後半の復帰](../src/mac/swift_input/tests/SplitSafetyTests.swift)、[TextEdit の応答再生](../src/mac/swift_input/tests/TextEditTraceReplay.swift) |
+| 入力欄を往復する、確定を取り消す | [中断](../src/mac/swift_input/Interrupted.swift)・[復旧](../src/mac/swift_input/Recovery.swift)・[取り消し](../src/mac/swift_input/Undo.swift)で元の欄と編集を照合。Client の復元結果だけで本文の反映を決めない | [二つの入力欄](../src/mac/swift_input/tests/InterruptedTests.swift)、[復旧と取り消し](../src/mac/swift_input/tests/RecoveryTests.swift) |
+
+たとえば「今日は」を確定して「い」を続ける場合、後半は新しい打鍵から生まれる。
+先頭文節だけを確定した場合は元の変換の残りが後半になる。両者の由来は `replay_key_after_commit` で区別する。
+両版とも[共通の判定](../src/mac/split_mark.h)で、最初から位置を照会できない欄と、途中で保護や位置が変わった場合を区別する。
+実際の反映と照会結果が一致しない場合の限界は [#211](https://github.com/nissy/Titiq/issues/211) で追跡する。
+
 ## 現行の入口と変更目標
+
+以下は共通の変換処理と、従来の Mac 入力処理に対する第2-Bの受入条件。
+Swift での同等性を示すには、上の対応箇所と実アプリの結果も照合する。
 
 | 現行の入口 | 更新する情報と失効の境界（目標） | 変更前から比較する操作 |
 | --- | --- | --- |
@@ -163,6 +209,7 @@ flowchart TD
 | 学習 | 確定した範囲、由来、操作、保存制限、記録先別の成否 | AI の表記をそのまま確定、同じ表記を選択、選択に失敗 |
 | 補正の拒否・解除 | 明示操作、対象の確定、外部の保存制限 | [通常離脱の直接検査](https://github.com/nissy/Titiq/issues/167#issuecomment-7699274063)では予測学習を増やさず、拒否・解除を保持。[外部の保存禁止](titiq_input.md#when-an-input-source-says-not-to-save)では両方の保存先の追加・解除を止める |
 | 取消 | その確定で実際に生じた作用と後発操作 | 本文の確定 ID だけでは学習の成立を保証できない |
+| 再入力 | [確定直後と再起動後の比較](titiq_quality.md#確定した本文と次回の候補を比べる)で、次の先頭候補と保存先ごとの記録を別々に見る | 同じ表記でも辞書・履歴・補正からの候補を区別する |
 
 学習対象だけを変えるなら、[変換側の判定](../src/engine/engine_converter.cc)の `IsExplicitLiveChoice` と `FIXED_VALUE` の使用箇所を調べる。
 [LiveChoiceLearningAtDirectCommit](../src/session/session_test.cc) は混在時の属性を確認する検査で、永続化は別途確認する。順位や補正保護まで変えていないか照合する。
@@ -209,12 +256,13 @@ flowchart TD
 
 送信前に編集が失効したら旧要求を止める。送信後に対象が変わったら旧応答で別の編集を書き換えない。
 [#174](https://github.com/nissy/Titiq/issues/174) では「この」を挿入した後、本文の成立分と
-UTF-16 の挿入位置を照合する。アプリの選択が動いたら残りの「箸」を移動先へ挿入せず、
+UTF-16 の挿入位置を照合できる場合を扱う。アプリの選択が動いたら残りの「箸」を移動先へ挿入せず、
 まだ書いていない文字と元の対象だけを同じ欄で保持。復旧できるのは元の位置を再確認できた場合だけ。
 書き込み済みか不明な操作は再実行しない。Client の復元履歴はサーバー側の編集を表し、本文反映を示さない。
 先頭を再送せず、接続継続と再接続の両方で次の打鍵まで確認する。
 最終応答を失い成否を確認できなければ結果不明として扱う。下線が戻っても学習の一致まで保証しない。
-[動作表とテスト](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)を参照。
+最初から位置を取得できない欄の扱いは[動作表とテスト](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)を参照。
+後半を書いている途中で選択変更と打鍵が割り込む条件は #174 で引き続き検証する。
 
 [実装単位と取り込み順](https://github.com/nissy/Titiq/issues/138) ・
 [保守性を測る固定5題](https://github.com/nissy/Titiq/issues/149#issuecomment-7688182778) ・

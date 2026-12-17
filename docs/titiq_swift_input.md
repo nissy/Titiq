@@ -5,8 +5,9 @@ SPDX-License-Identifier: BSD-3-Clause
 
 # Swift 版の入力と復旧
 
-2026-12-16 承認用の初版。[統合版 `1c4a350f6`](https://github.com/nissy/Titiq/tree/1c4a350f674c69c24507f8bfa02efb18592bdbdf) の動作を基準に、Swift 試作 `368810600` と
-[配布版 v2.1.0 の12月14日更新分](https://github.com/nissy/Titiq/releases/tag/v2.1.0)（`bcd0e7451`）も比較する。
+[#222](https://github.com/nissy/Titiq/pull/222) で統合した Swift 版の操作と検査条件を示す。
+[統合版 `1c4a350f6`](https://github.com/nissy/Titiq/tree/1c4a350f674c69c24507f8bfa02efb18592bdbdf) の動作を比較元とする。
+実装の入口は[責任分担](titiq_architecture.md)、確認済みの範囲と未確認の操作は[試験対応表](titiq_swift_port.md)で確認する。
 
 ## 確認用の要約
 
@@ -47,7 +48,7 @@ SPDX-License-Identifier: BSD-3-Clause
 候補や下線は現在の編集に合わせて表示する。再表示だけで選択・確定・学習は起こさない。[Swift 版の設計](titiq_swift_design.md)を参照。
 
 - **合意済み**　12月16日に共有した振り分けと復旧の方針。既存の [入力仕様](titiq_input.md) の Keep も維持する。
-- **承認対象**　以下の表は7キーの意味を定める。接続・復旧・欄の交代・保護は[統合版との比較](#失敗と復旧)で別に確かめる。意見が分かれた箇所は[設計の合意方法](titiq_swift_design.md#設計の合意方法)に従って検討する。
+- **表の範囲**　以下の表は7キーの意味を定める。接続・復旧・欄の交代・保護は[統合版との比較](#失敗と復旧)で別に確かめる。意見が分かれた箇所は[設計の合意方法](titiq_swift_design.md#設計の合意方法)に従って検討する。
   Swift 版の実装済み範囲や合格記録を表すものではない。
 - **確認方法**　[設計原則](titiq_design_principles.md)と[資料の扱い](titiq_quality.md#ドキュメントの運用)に従う。
   実アプリの確認範囲は[下線を終える小実験](titiq_swift_mark_experiment.md)と

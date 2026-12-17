@@ -5,11 +5,12 @@ SPDX-License-Identifier: BSD-3-Clause
 
 # Swift 入力と統合版の試験対応
 
-対象は `codex/swift-input-v2` の `d37e791f9` に対する編集保護の変更。
+[#223](https://github.com/nissy/Titiq/issues/223) で追う Swift 版の試験対応表。旧ブランチの `d37e791f9` からの検証記録は各時点の結果として残す。
+先行確認版 `7a405ebd3` を [#222](https://github.com/nissy/Titiq/pull/222) で `main` の `c759ed183` に統合した。以後の結果には対象コミットとビルドで選んだ[入力処理](titiq_architecture.md)を添える。
 [設計の移植契約](titiq_swift_design.md#コードレビュー後の移植契約)と[実アプリの4操作](titiq_swift_input.md#再検証が必要な実アプリの操作)を分けて追う。
-比較元は [統合版の Mac 試験](../src/mac/mozc_imk_input_controller_test.mm) 166本。数える単位は旧試験名で、Swift Testing が各引数に展開する件数とは異なる。
+比較元は [統合版の Mac 試験](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm) 166本。数える単位は旧試験名で、Swift Testing が各引数に展開する件数とは異なる。
 
-旧試験は [コントローラー生成時](../src/mac/mozc_imk_input_controller_test.mm#L472) に Client と描画先を注入し、専用サブクラスから内部の処理を呼ぶ。
+旧試験は [コントローラー生成時](../src/mac/mozc_imk_input_controller_test.mm#L479-L491) に Client と描画先を注入し、専用サブクラスから内部の処理を呼ぶ。
 このため旧試験全体をリンク先の変更だけで共用することはできない。製品に試験専用の呼び出し口は設けない。
 Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreTests.swift) と [FakeDocument・DocumentClient](../src/mac/swift_input/tests/FakeDocument.swift) を共有し、本文・報告内容・呼び出し結果・割り込み時点・各欄を別々に設定する。
 実際の保護設定は変更せず、保護の変更は模型で再現する。入力の分類・通信・学習と実際のアプリ動作は、この試験だけでは保証できない。
@@ -17,6 +18,8 @@ Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreTests.swift) と [Fak
 同名で移した試験は **47本**、別名で条件を移した試験は **15本**。残る **104本** は旧試験として実行し、Swift の対応を確認できていない。同名でも全分岐の同等性や実機合格を表さない。
 
 ## 基本の仕上げ①　失敗条件の分類（2026-12-17）
+
+以下は①の検査範囲。統合直前の未合格項目と文書長が0と報告される欄の疑義は [#139](https://github.com/nissy/Titiq/issues/139) で追う。
 
 対象は `e994c95b9`。第8回の `b735f4c32` との差は設計書だけ。[第8回の検査](https://github.com/nissy/Titiq/issues/211#issuecomment-7784961396)と[第6回以降の実測](https://github.com/nissy/Titiq/issues/211#issuecomment-7783053907)を試験の入力条件と照合した。統合版は同じ作業ツリーの旧受け口、公開版は実際の v2.1.0 パッケージを指す。
 
@@ -178,7 +181,7 @@ Swift は開発用と最適化の両方で199本中196本、旧受け口は最�
 | MS-IME・オン、Ctrl+N | 確定3・未確定4。前半の位置を特定して挿入し、選択 {3,0}、文書長3。後半は未実行 | 後半を再照合して未実行。変換を初期化しアプリに返した |
 | ことえり・オフ、i | 確定3・未確定1。前半の位置を特定して挿入し、選択 {3,0}。後半は未実行 | 選択 {3,0}、文書長3のまま。前の例と同じ経過 |
 
-両例とも前半の挿入後、下線の位置・長さは繰り返し両方とも `NSNotFound`。後半の [verifyCommit](../src/mac/swift_input/EditProof.swift#L120) は前半の本文照合に到達せず、後半の `setMarkedText` は0回。入力欄と有効化番号は変わらない。最終保存は「今日は」と改行。従来の模型の下線なし報告 `{NSNotFound,0}` では両例が成功し、この報告だけを実測値に替えると両例で同じ欠落が再現した。比較は一時的な試験で実行し、通常の試験件数には加えていない。[先行実験](titiq_swift_mark_experiment.md#L53)のとおり、取得不能の値だけで下線が終了したとは判断できない。
+両例とも前半の挿入後、下線の位置・長さは繰り返し両方とも `NSNotFound`。後半の [verifyCommit](../src/mac/swift_input/EditProof.swift#L110-L127) は前半の本文照合に到達せず、後半の `setMarkedText` は0回。入力欄と有効化番号は変わらない。最終保存は「今日は」と改行。従来の模型の下線なし報告 `{NSNotFound,0}` では両例が成功し、この報告だけを実測値に替えると両例で同じ欠落が再現した。比較は一時的な試験で実行し、通常の試験件数には加えていない。[先行実験](titiq_swift_mark_experiment.md#観測)のとおり、取得不能の値だけで下線が終了したとは判断できない。
 
 ### 第3回の置き換え後の結果
 
