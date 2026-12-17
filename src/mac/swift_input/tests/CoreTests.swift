@@ -74,6 +74,7 @@ final class CoreRig {
     typealias Hook = (CoreRig) throws -> Void
     var preparedSettings: InputSettings?
     var duringPrepare: Hook?
+    var duringObservation: Hook?
     var duringSelectionRead: Hook?
     var beforeTypingCheck: Hook?
     var contextAtSend: RequestContext?
@@ -221,6 +222,9 @@ final class CoreRig {
             if case .normal(_, .value) = report {
                 core.observeLength(document.length, for: token)
             }
+            let hook = duringObservation
+            duringObservation = nil
+            try hook?(self)
             return .observed(token, report)
         case .readSelection(let token, let protection):
             log.append(.readSelection)

@@ -671,8 +671,9 @@ extension UndoSafetyTests {
         try perform(between, rig)
         try rig.key(.character, scriptedReply("きる", live: live))
         let separated = between != .nothing && between != .partialCommit
-        let next = try revision()
-        #expect((next != first) == separated)
+        let last = try #require(rig.requests.last)
+        guard case .key = last.kind else { Issue.record("The next word sent no key."); return }
+        #expect((last.revision != first) == separated)
     }
 }
 
@@ -845,6 +846,28 @@ extension UndoSafetyTests {
         #expect(rig.document.text == "前日本後" && rig.document.mark == nil)
         #expect(rig.core.revision == revision)
         #expect(rig.core.phase.undoTarget?.id == 42)
+    }
+
+    @Test(arguments: [false, true])
+    func activationWhileObservingTheMarkKeepsThePairOfKana(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("よみ", live: live))
+        try rig.key(.kana)
+        var revision = rig.core.revision
+        let interrupt: CoreRig.Hook = { driver in
+            revision = driver.core.revision
+            try self.notify(.activation, driver)
+        }
+        rig.duringObservation = interrupt
+        try rig.key(.kana, scriptedReply("ヨミ", live: live))
+        #expect(rig.duringObservation == nil && rig.core.revision == revision)
+        #expect(rig.log.contains(.toggle) && rig.document.text == "前ヨミ後")
+        // The same holds while the mark is checked on return to the field.
+        try rig.notify(.deactivate(rig.owner))
+        rig.duringObservation = interrupt
+        try rig.activate(rig.document)
+        #expect(rig.duringObservation == nil && rig.core.revision == revision)
+        #expect(rig.core.phase.mark != nil && rig.document.text == "前ヨミ後")
     }
 
     // The text is committed once, but after either of these it is no longer
