@@ -203,7 +203,19 @@ final class DocumentClient: NSObject {
     }
 
     @objc func markedRange() -> NSRange { native(document.underline) }
-    @objc func selectedRange() -> NSRange { native(document.selectedRange()) }
+    // An event during the nth query of the selection, after its answer.
+    var afterSelectionQuery: (Int, () throws -> Void)?
+    private var selectionQueries = 0
+
+    @objc func selectedRange() -> NSRange {
+        let answer = native(document.selectedRange())
+        selectionQueries += 1
+        if let (count, hook) = afterSelectionQuery, count == selectionQueries {
+            afterSelectionQuery = nil
+            do { try hook() } catch { failure = error }
+        }
+        return answer
+    }
     @objc func length() -> UInt { UInt(document.length) }
 
     @objc(attributedSubstringFromRange:)
