@@ -19,15 +19,23 @@ struct RecoveryQuery: Sendable {
     let typing: Bool
 }
 
+// The text a recovery write replaces, as it was last read. The application
+// may change it after that check, so the write reads it again.
+struct HeldText: Sendable {
+    let range: DocumentRange
+    let text: String
+    let knownLength: Int?
+}
+
 enum RecoveryWrite: Sendable {
-    case finish(Observation)
+    case finish(Observation, replacing: HeldText?)
     case endProtected(DocumentRange)
     case typing(TypingTarget)
 }
 
 enum RecoveryResult: Sendable {
     case ended(ObservedRange)
-    case commit(String, replacing: DocumentRange?, observed: Observation)
+    case commit(String, replacing: HeldText?, observed: Observation)
     case endProtected(DocumentRange)
     case typing(TypingTarget)
     case unresolved
@@ -83,7 +91,8 @@ extension HostAdapter {
         if query.mark.anchored {
             return query.interrupted ? .endProtected(span) : .unresolved
         }
-        return .commit(query.mark.text, replacing: span, observed: .protected(mark: report))
+        let held = HeldText(range: span, text: query.mark.text, knownLength: nil)
+        return .commit(query.mark.text, replacing: held, observed: .protected(mark: report))
     }
 
     func recover(_ query: RecoveryQuery, client: AnyObject, current: () -> Bool) -> RecoveryResult {
@@ -128,7 +137,8 @@ extension HostAdapter {
             case .current:
                 let text = query.interrupted ? old.original?.text ?? old.text : old.text
                 guard let observation = result.observation else { return .unresolved }
-                return .commit(text, replacing: range, observed: observation)
+                let held = HeldText(range: range, text: old.text, knownLength: old.knownLength)
+                return .commit(text, replacing: held, observed: observation)
             }
         }
         guard canSelect else {
@@ -149,8 +159,10 @@ extension HostAdapter {
             current() && selected(client) == selection && current() && mark(in: client) == report && current()
         }
         let missing: RecoveryResult = EditProof.noMark(report) ? .ended(report) : .unresolved
+        // Each replaced range was just read and holds the text written back.
         func finish(_ text: String, at replacement: DocumentRange? = nil) -> RecoveryResult {
-            .commit(text, replacing: replacement, observed: .normal(mark: report, selection: selection))
+            .commit(text, replacing: replacement.map { HeldText(range: $0, text: text, knownLength: nil) },
+                    observed: .normal(mark: report, selection: selection))
         }
         let shown = query.mark.text
         let count = shown.utf16.count
@@ -258,12 +270,20 @@ extension HostAdapter {
             return .normal(mark: target.report, selection: .value(target.range))
         case .endProtected(let span):
             return endProtectedMark(span, plan: plan, client: client, current: current)
-        case .finish(let expected):
+        case .finish(let expected, let held):
             switch expected {
             case .normal(.forbidden, .forbidden): break
             case .normal(let report, let selection):
                 guard selected(client) == selection, current(),
                       mark(in: client) == report, current() else { return nil }
+                if let held {
+                    func stable() -> Bool { current() && selected(client) == selection && current() }
+                    guard plan.target == .selection(held.range),
+                          let now = readText(client, range: held.range, text: held.text,
+                                             knownLength: held.knownLength, stable: stable),
+                          now.utf16.elementsEqual(held.text.utf16),
+                          mark(in: client) == report, current() else { return nil }
+                }
             case .protected(let report):
                 guard mark(in: client) == report, current() else { return nil }
             case .changed: return nil

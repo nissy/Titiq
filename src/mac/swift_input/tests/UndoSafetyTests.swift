@@ -903,17 +903,13 @@ extension UndoSafetyTests {
         rig.viaHost = true
         try rig.key(.character, scriptedReply("かっこ", live: live))
         var submits = 0
-        let submit = {
-            submits += 1
-            do { try rig.notify(.submit(rig.owner)) } catch { Issue.record(error) }
-        }
+        let submit = { submits += 1; do { try rig.notify(.submit(rig.owner)) } catch { Issue.record(error) } }
         switch point {
         case .beforeTheCall: rig.beforeWrite = { _ in submit() }
         case .insideTheCall: rig.duringWrite = { _ in submit() }
         case .checkAfterTheCall: break
         }
-        // The application puts the caret between the brackets. Reading it is
-        // the check after the call.
+        // The caret between the brackets; reading it is the check after the call.
         rig.afterWrite = { _ in
             doc.selection = 2..<2
             if point == .checkAfterTheCall {
@@ -933,38 +929,70 @@ extension UndoSafetyTests {
         #expect(rig.core.phase.undoTarget?.id == (ends ? nil : 42))
     }
 
-    // A key the receiver does not handle goes to the application while the
-    // preview is being marked. The old controller then stopped the undo. The
-    // word comes back only while the mark is still ours.
-    enum AppAction: CaseIterable { case none, endsTheMark, changesTheText }
+    // An unmapped key during the preview mark stopped the old undo. The word
+    // comes back only while the mark and its text, read again, are ours.
+    enum KeyPoint: CaseIterable { case insideTheCall, checkAfterTheCall }
+    enum AppAction: CaseIterable { case none, endsTheMark, changesTheText, changesTheTextBeforeTheWrite }
 
-    @Test(arguments: [false, true], [false, true])
-    func unmappedKeyDuringTheUndoMarkStopsTheUndo(live: Bool, returned: Bool) throws {
+    @Test(arguments: [false, true], KeyPoint.allCases)
+    func unmappedKeyDuringTheUndoMarkStopsTheUndo(live: Bool, point: KeyPoint) throws {
         for app in AppAction.allCases {
-            let rig = try committed(live)
+            let rig = try undoStoppedByUnmappedKey(live, point)
             let doc = rig.document
-            var answer: Disposition?
-            let press: CoreRig.Hook = { driver in
-                answer = try driver.drive(.key(driver.owner, .unmapped), reply: nil, then: nil)
-            }
-            if returned { rig.afterWrite = press } else { rig.duringWrite = press }
-            try rig.notify(.reedit(rig.owner), reply: preview())
-            #expect(answer == .passThrough, "\(app)")
-            #expect(rig.log.contains(.prepareUndo(42)) && !rig.log.contains(.undo(42)), "\(app)")
-            #expect(doc.text == "よみ" && doc.mark == 0..<2, "\(app)")
             // What the application did with the key.
             switch app {
             case .none: break
             case .endsTheMark: doc.mark = nil
             case .changesTheText: try doc.replace("よむ", at: 0..<2, cursor: 2..<2)
+            case .changesTheTextBeforeTheWrite:
+                rig.beforeWrite = { _ in
+                    rig.beforeWrite = nil
+                    try doc.replace("よむ", at: 0..<2, cursor: 2..<2)
+                }
             }
             rig.clearLog()
             doc.selection = 2..<2
+            guard app != .changesTheTextBeforeTheWrite else {
+                // Refused like any recovery target that moved; the key goes on.
+                try rig.key(.character)
+                #expect(rig.outcomes == [.notAttempted])
+                #expect(rig.log.suffix(2).elementsEqual([.finish(.passThrough), .delegate]), "\(rig.log)")
+                #expect(!rig.log.contains(.undo(42)) && !doc.text.contains("日本"), "\(doc.text)")
+                continue
+            }
             try rig.key(.character, scriptedReply("う", live: live))
-            #expect(!rig.log.contains(.undo(42)), "\(app)")
             let kept = app == .none ? "日本" : (app == .endsTheMark ? "よみ" : "よむ")
-            #expect(doc.text == kept + "う", "\(app) \(doc.text)")
-            #expect(doc.mark == 2..<3, "\(app)")
+            #expect(!rig.log.contains(.undo(42)) && doc.text == kept + "う" && doc.mark == 2..<3, "\(app)")
         }
+    }
+
+    private func undoStoppedByUnmappedKey(_ live: Bool, _ point: KeyPoint) throws -> CoreRig {
+        let rig = try committed(live)
+        let doc = rig.document
+        var answer: Disposition?
+        let press: CoreRig.Hook = { rig in
+            answer = try rig.drive(.key(rig.owner, .unmapped), reply: nil, then: nil)
+        }
+        switch point {
+        case .insideTheCall: rig.duringWrite = press
+        case .checkAfterTheCall:
+            // The preview write has returned; its check reads the document.
+            rig.afterWrite = { rig in
+                let once = {
+                    doc.onMarkRead = nil
+                    doc.onSelectedRangeRead = nil
+                    do { try press(rig) } catch { Issue.record(error) }
+                }
+                doc.onMarkRead = once
+                doc.onSelectedRangeRead = once
+            }
+        }
+        try rig.notify(.reedit(rig.owner), reply: preview())
+        rig.duringWrite = nil
+        rig.afterWrite = nil
+        #expect(answer == .passThrough && doc.onMarkRead == nil && doc.onSelectedRangeRead == nil)
+        #expect(rig.log.contains(.prepareUndo(42)) && !rig.log.contains(.undo(42)) && doc.mark == 0..<2)
+        #expect(doc.text == "よみ")
+        return rig
     }
 }
