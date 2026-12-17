@@ -271,9 +271,11 @@ final class CoreRig {
             return .settingsRefreshed(token, preparedSettings)
         case .send(var request):
             let sender = document
+            // One adapter for the whole call, as in InputDriver.call.
+            let host = HostAdapter(capabilities: request.context.capabilities) { sender.secure }
             func sameTarget() -> Bool {
                 guard let target = request.typingTarget else { return true }
-                return HostAdapter.matchesTypingTarget(target, client: DocumentClient(sender)) {
+                return host.matchesTypingTarget(target, client: DocumentClient(sender)) {
                     self.document === sender && !sender.secure && self.core.isCurrent(request.token)
                 }
             }
@@ -284,16 +286,15 @@ final class CoreRig {
             }
             guard sameTarget() else { return .cancelledBeforeCall(request.token, request.id) }
             if let contextAtSend {
+                // Only a test that injects a change of protection replaces
+                // what the application would have built.
                 request.context = contextAtSend
                 self.contextAtSend = nil
-            }
-            if viaHost, case .reconvert(let original) = request.kind {
-                // The receiver's own check of the text before the selection.
+            } else {
+                // The same context the application builds just before the call.
                 let token = request.token
-                let host = HostAdapter(capabilities: request.context.capabilities) { sender.secure }
-                guard let checked = host.reconversionContext(
-                    DocumentClient(sender), original: original, context: request.context,
-                    correctionLength: reconversionLength,
+                guard let checked = host.requestContext(
+                    DocumentClient(sender), request: request, reconversionLength: reconversionLength,
                     current: { self.document === sender && self.core.isCurrent(token) })
                 else { return .cancelledBeforeCall(request.token, request.id) }
                 request.context = checked
@@ -382,12 +383,12 @@ final class CoreRig {
         }
 
         // Pass normal split destinations and explicit boundary cases through
-        // the actual SDK adapter. Secure input is process-global on Mac, so
-        // simulated protected calls must stay in the scripted executor.
+        // the actual SDK adapter. Protected writes still use the scripted
+        // executor; moving them onto the same protection reader is #268.
         let checked = plan.splitPrefix || plan.anchor?.prefix != nil || plan.recovery != nil || plan.undoID != nil
             || plan.verification == .undoPreview || plan.undoRollback != nil
         if !target.secure && (viaHost || checked) {
-            try #require(HostAdapter.protection == .normal)
+            try #require(HostAdapter(capabilities: []).protection == .normal)
             let client = DocumentClient(target)
             client.applies = applies
             client.onWrite = entered
@@ -406,8 +407,9 @@ final class CoreRig {
             if !outcome.attempted || outcome == .targetChanged { return outcome }
             return scripted ?? outcome
         } else {
+            let protected = HostAdapter(capabilities: core.capabilities) { target.secure }
             if target.secure && plan.recovery != nil,
-               HostAdapter.recoveryDestination(plan, client: DocumentClient(target), current: current) == nil {
+               protected.recoveryDestination(plan, client: DocumentClient(target), current: current) == nil {
                 return .notAttempted
             }
             guard case .issued(let permit) = core.issuePermit(plan) else { throw Failure.unauthorizedWrite }
@@ -602,7 +604,8 @@ struct CoreTests {
         try rig.notify(.reedit(rig.owner), reply: scriptedReply("nihon", live: live))
         #expect(rig.requests.map(\.context.text) == [.protected])
         #expect(doc.selectionReads == 2)
-        #expect(doc.textReads == 0)
+        // The receiver compares the selection once more just before the call.
+        #expect(doc.protectedReadSpans == [try #require(DocumentRange(location: 1, length: 5))])
         #expect(doc.mark == 1..<6)
         #expect(doc.text == "前nihon後")
     }

@@ -202,7 +202,7 @@ struct EditProofTests {
     // LiveConversionUsesUnfocusedTextAndUnspecifiedSelection.
     @Test(arguments: [false, true], [false, true])
     func focusedClauseUsesTheCurrentReplyRatherThanThePreference(live: Bool, afterPreview: Bool) throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let rig = try CoreRig(live: live)
         let client = ProofClient()
         let clauses = [segment("どういう", 2), segment("こと", 1)]
@@ -223,7 +223,7 @@ struct EditProofTests {
     // 1c4a350f6 UpdateComposedString. The last segment declares two scalars for "def".
     @Test(arguments: [false, true])
     func emptyThenMixedAnnotationsUseTheDisplayedRanges(_ live: Bool) throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let rig = try CoreRig(live: live)
         let client = ProofClient()
         let empty = try dispatch(.key(rig.owner, .character), to: rig, client: client, output: scriptedReply())
@@ -241,7 +241,7 @@ struct EditProofTests {
     // 1c4a350f6 CompositionConvertsCodePointCursorToUtf16.
     @Test(arguments: [false, true])
     func focusRangeCountsUTF16UnitsAndNoneUsesAThinLine(_ live: Bool) throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let rig = try CoreRig(live: live)
         let client = ProofClient()
         let emoji = scriptedReply("😀あ", preeditCursor: 1)
@@ -255,7 +255,7 @@ struct EditProofTests {
 
     // 1c4a350f6 LiveConversionUsesDisplayedValueWithoutClauseFocus.
     @Test func liveSelectionDoesNotRequireReadingAndDisplayLengthsToAgree() throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let rig = try CoreRig(live: true)
         let client = ProofClient()
         let reply = conversion([segment("愛", 2, key: "あい")], cursor: 2, live: true)
@@ -266,7 +266,7 @@ struct EditProofTests {
     // 1c4a350f6 ProcessOutputAppliesLiveConversionPresentation and
     // ExplicitCompositionRestoresSpecifiedSelectionAfterLiveConversion.
     @Test func liveOutputThenCompositionRestoresTheSpecifiedSelection() throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let rig = try CoreRig(live: true)
         let client = ProofClient()
         let reply = conversion([segment("愛", 2)], cursor: 1, live: true)
@@ -279,7 +279,7 @@ struct EditProofTests {
     // uninterrupted typing uses the host's implicit mark, not a substring.
     @Test(arguments: [false, true], [false, true])
     func delayedHostReportsDuringOrdinaryTyping(live: Bool, laggingRange: Bool) throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let rig = try CoreRig(live: live)
         let client = ProofClient()
         client.reportedDocument = "前日本過去の文後"
@@ -298,7 +298,7 @@ struct EditProofTests {
 
     @Test(arguments: [false, true])
     func idleWithAnExistingHostMarkDoesNotEatKeystrokes(live: Bool) throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let rig = try CoreRig(live: live)
         let client = ProofClient()
         client.mark = NSRange(location: 1, length: 2)
@@ -316,7 +316,7 @@ struct EditProofTests {
     // newTypingTarget both reject Office fields; handleEvent returns NO.
     @Test(arguments: [false, true], ["com.microsoft.Word", "com.microsoft.Excel", "com.microsoft.Powerpoint"])
     func officeReactivationReturnsAnUnresolvableKey(live: Bool, bundle: String) throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let client = ProofClient()
         client.bundle = bundle
         let doc = FakeDocument()
@@ -341,7 +341,7 @@ struct EditProofTests {
     // and ReturningToAnEndedMarkCannotSubmitTheOldEdit (kType).
     @Test(arguments: [false, true], [false, true])
     func endedMarkUsesOnlyTheNewSelection(live: Bool, returning: Bool) throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let rig = try CoreRig(live: live)
         let client = ProofClient()
         client.document = "前後"
@@ -370,7 +370,7 @@ struct EditProofTests {
 
     @Test(arguments: [false, true], [false, true])
     func modeNoticeKeepsThePreparedFieldAndItsEdit(live: Bool, failure: Bool) throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let rig = try CoreRig(live: live)
         let client = ProofClient()
         client.bundle = "com.microsoft.Word"
@@ -469,7 +469,7 @@ struct EditProofTests {
     }
 
     @Test func lossOfOwnershipStopsTheRetryAndDiscardsText() throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let client = ProofClient()
         let host = try client.preparedHost()
         client.document = String(repeating: "あ", count: 300)
@@ -493,7 +493,7 @@ struct EditProofTests {
     }
 
     @Test func selectionMovementDuringReadInvalidatesReconversion() throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let client = ProofClient()
         let host = try client.preparedHost()
         client.selection = NSRange(location: 1, length: 2)
@@ -504,7 +504,7 @@ struct EditProofTests {
     }
 
     @Test func longerRestoredReadUsesEarlierReadLimitAndTheOriginalRange() throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let client = ProofClient()
         let host = try client.preparedHost()
         client.document = "前にほん後"
@@ -524,7 +524,7 @@ struct EditProofTests {
     }
 
     @Test func adjacentMatchingWordCannotProveTheOriginalMark() throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let client = ProofClient()
         let host = try client.preparedHost()
         let original = try #require(DocumentRange(location: 1, length: 2))
@@ -536,7 +536,7 @@ struct EditProofTests {
     }
 
     @Test func anAnchoredEditRejectsUnreadableOrChangedText() throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let client = ProofClient()
         let host = try client.preparedHost()
         client.limit = 0
@@ -553,7 +553,7 @@ struct EditProofTests {
 
     @Test(arguments: [true, false])
     func aSinglePermitCoversOneSDKWriteEvenIfTheOwnerChanges(_ reenter: Bool) throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let rig = try CoreRig()
         let client = ProofClient()
         var active = true
@@ -581,7 +581,7 @@ struct EditProofTests {
 
     @Test(arguments: [false, true])
     func immediateFirstCommitRequiresTheOriginalSelection(_ moved: Bool) throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let rig = try CoreRig()
         let client = ProofClient()
         client.mark = NSRange(location: NSNotFound, length: NSNotFound)
@@ -601,7 +601,7 @@ struct EditProofTests {
     }
 
     @Test func prefixCommitChecksLengthAndCaretAfterTheRead() throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let client = ProofClient()
         let host = try client.preparedHost()
         let prefix = try #require(DocumentRange(location: 1, length: 2))
@@ -617,7 +617,7 @@ struct EditProofTests {
     }
 
     @Test func movedSelectionRejectsTheRemainderBeforeAskingForPermission() throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let client = ProofClient()
         let host = try client.preparedHost()
         let owner = Owner(controller: ControllerID(1), field: FieldID(1), activation: ActivationID(1))
@@ -667,7 +667,7 @@ struct EditProofTests {
 
     @Test(arguments: [false, true])
     func firstKeyWithoutAReportedMarkAndNestedSecondKey(_ live: Bool) throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let rig = try CoreRig(live: live)
         let client = ProofClient()
         client.mark = NSRange(location: NSNotFound, length: NSNotFound)
@@ -690,7 +690,7 @@ struct EditProofTests {
     }
 
     @Test func unavailableMarkIsNotEvidenceOfEndingAnEarlierEdit() throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let client = ProofClient()
         let host = try client.preparedHost()
         client.mark = NSRange(location: NSNotFound, length: NSNotFound)
@@ -723,7 +723,7 @@ extension EditProofTests {
     // Integrated RepeatedActivationDuringReturnKeepsTheCommit.
     @Test(arguments: [false, true])
     func repeatedActivationDuringReturnKeepsTheCommit(live: Bool) throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let rig = try CoreRig(live: live)
         let client = ProofClient()
         client.document = "前後"
@@ -761,7 +761,7 @@ extension EditProofTests {
 
     @Test(arguments: [false, true], Probe.allCases)
     func keyContextFollowsTheProbe(live: Bool, probe: Probe) throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         let rig = try CoreRig(live: live, probe: probe != .notUsed)
         let client = ProofClient()
         let text = "abcdefghijklmnopqrstuvwxyz0123"
@@ -771,7 +771,7 @@ extension EditProofTests {
             throw CoreRig.Failure.unexpectedCommand
         }
         func current() -> Bool { rig.core.isCurrent(token) }
-        rig.core.observeLength(HostAdapter.documentLength(client, current: current), for: token)
+        rig.core.observeLength(rig.host.documentLength(client, current: current), for: token)
         var next = rig.step(.observed(token, rig.host.observe(client, current: current)))
         if probe != .notUsed {
             guard case .perform(.send(let test)) = next, case .testKey = test.kind,
@@ -786,8 +786,8 @@ extension EditProofTests {
         }
         let length = request.precedingLength ?? 0
         #expect(length == (probe == .answered ? 24 : 0))
-        let context = rig.host.context(client, settings: request.context.settings,
-                                       correctionLength: length, current: current)
+        // The same call the receiver makes just before sending the key.
+        let context = rig.host.requestContext(client, request: request, reconversionLength: 0, current: current)
         #expect(client.reads.count == 1)
         #expect(context?.text == .normal(preceding: String(text.suffix(20)),
                                          correctionPreceding: probe == .answered ? String(text.suffix(24)) : nil))
@@ -797,7 +797,7 @@ extension EditProofTests {
 
     @Test(arguments: [false, true], ReadPoint.allCases)
     func changingTheTargetDuringContextQueriesCancelsTheUnsentKey(live: Bool, point: ReadPoint) throws {
-        try #require(HostAdapter.protection == .normal)
+        try #require(HostAdapter(capabilities: []).protection == .normal)
         for changeField in [false, true] {
             let rig = try CoreRig(live: live, probe: true)
             let client = ProofClient()
@@ -816,7 +816,7 @@ extension EditProofTests {
                 } catch { Issue.record(error) }
             }
             if point == .length { client.onLength = interrupt }
-            let length = HostAdapter.documentLength(client, current: current)
+            let length = rig.host.documentLength(client, current: current)
             rig.core.observeLength(length, for: token)
             let next = rig.step(.observed(token, report))
             let final: Step

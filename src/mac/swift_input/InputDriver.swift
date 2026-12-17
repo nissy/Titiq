@@ -170,7 +170,7 @@ public final class InputDriver: NSObject {
             if valid(token) { _ = TitiqToolActions.open(url, from: bundle) }
             return .externalDone(token)
         case .external(let token, let action):
-            if let tool = action.launch(current: valid(token), normal: HostAdapter.protection == .normal) {
+            if let tool = action.launch(current: valid(token), normal: host.protection == .normal) {
                 _ = TitiqToolActions.launch(tool.mode, selection: tool.selection)
             }
             return .externalDone(token)
@@ -180,7 +180,7 @@ public final class InputDriver: NSObject {
             let observation = host.observe(sender) { valid(token) }
             // The caret can still become readable in the check before a write.
             if case .normal(_, let caret) = observation, caret != .forbidden, valid(token) {
-                let length = HostAdapter.documentLength(sender) { valid(token) }
+                let length = host.documentLength(sender) { valid(token) }
                 core.observeLength(length, for: token)
             }
             return .observed(token, observation)
@@ -232,32 +232,18 @@ public final class InputDriver: NSObject {
         if request.changingOwner {
             guard link.prepare(), current() else { return cancelled }
         }
+        let host = HostAdapter(capabilities: request.context.capabilities)
         func sameTypingTarget() -> Bool {
             guard let target = request.typingTarget else { return true }
-            return current() && HostAdapter.matchesTypingTarget(target, client: sender, current: current)
+            return current() && host.matchesTypingTarget(target, client: sender, current: current)
         }
-        var context = request.context
-        let host = HostAdapter(capabilities: context.capabilities)
-        if case .reconvert(let original) = request.kind {
-            guard let checked = host.reconversionContext(sender, original: original, context: context,
-                correctionLength: link.reconversionLength, current: current) else { return cancelled }
-            context = checked
-        } else {
-            if let length = request.precedingLength {
-                guard let value = host.context(sender, settings: context.settings,
-                    correctionLength: length, current: current) else { return cancelled }
-                context = value
-            }
-            if HostAdapter.protection == .protected {
-                context = RequestContext(settings: context.settings, capabilities: context.capabilities,
-                                         text: .protected, privateInput: context.privateInput)
-            }
-        }
+        guard let context = host.requestContext(sender, request: request,
+            reconversionLength: link.reconversionLength, current: current) else { return cancelled }
         var actual = request
         actual.context = context
         guard sameTypingTarget(), current(), core.beginRequest(actual),
               let reply = link.send(actual, event: key) else { return cancelled }
         let verified = sameTypingTarget()
-        return .replied(token, request.id, reply, protection: HostAdapter.protection, targetValid: verified)
+        return .replied(token, request.id, reply, protection: host.protection, targetValid: verified)
     }
 }
