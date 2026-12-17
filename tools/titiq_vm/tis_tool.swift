@@ -5,6 +5,8 @@
 // compiled on the host by run.zsh, copied into the VM and run there in the
 // logged-in user's session (launchctl asuser), never on the host.
 //
+//   tis_tool check-221            Disposable guest only, no permission prompt.
+//   tis_tool probe-221            One synthetic preflight, never a product pass.
 //   tis_tool list                 One line per input source: id, enabled,
 //                                 selected, select-capable.
 //   tis_tool current              The id of the selected keyboard source.
@@ -15,6 +17,7 @@
 // Exit status: 0 on success, 1 when the id is not found or a call fails,
 // 2 on a usage error.
 
+import AppKit
 import Carbon
 import Foundation
 
@@ -48,6 +51,10 @@ func check(_ status: OSStatus, _ what: String) {
 
 let args = CommandLine.arguments.dropFirst()
 switch (args.first, args.count) {
+case ("check-221", 1), ("probe-221", 1):
+  Probe221.requireGuest()
+  Probe221.requireAccess()
+  if args.first == "probe-221" { print(Probe221.run()) }
 case ("list", 1):
   for source in sources() {
     let id = property(source, kTISPropertyInputSourceID) as? String ?? "?"
@@ -70,4 +77,191 @@ case ("select", 2):
   check(TISSelectInputSource(source), "TISSelectInputSource")
 default:
   fail("usage: tis_tool list | current | register <bundle> | enable <id> | select <id>", 2)
+}
+
+private enum Probe221 {
+  static let root = "/Users/admin/titiq_vm"
+  static let document = "file://" + root + "/diagnostic-221/QAProof.txt"
+  static let hiragana = "io.github.nissy.inputmethod.Titiq.base"
+  static let editor = "com.apple.TextEdit"
+  static let system = AXUIElementCreateSystemWide()
+
+  static func requireGuest() {
+    let env = ProcessInfo.processInfo.environment
+    var model = [CChar](repeating: 0, count: 128)
+    var count = model.count
+    guard env["SSH_CONNECTION"]?.isEmpty == false, env["TITIQ_VM_PASS"] == "1",
+          env["TITIQ_VM_OUT"] == root + "/out", NSUserName() == "admin",
+          NSHomeDirectory() == "/Users/admin", FileManager.default.currentDirectoryPath == root + "/in",
+          sysctlbyname("hw.model", &model, &count, nil, 0) == 0, count < model.count,
+          String(cString: model).hasPrefix("VirtualMac") else { exit(4) }
+  }
+
+  static func requireAccess() {
+    let events = NSAppleEventDescriptor(bundleIdentifier: "com.apple.systemevents")
+    guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
+          AEDeterminePermissionToAutomateTarget(events.aeDesc, typeWildCard, typeWildCard, false) == noErr
+    else { exit(4) }
+  }
+
+  static func read(_ element: AXUIElement, _ key: String) -> CFTypeRef {
+    var result: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, key as CFString, &result) == .success,
+          let result else { exit(4) }
+    return result
+  }
+
+  static func element(_ value: CFTypeRef) -> AXUIElement {
+    guard CFGetTypeID(value) == AXUIElementGetTypeID() else { exit(4) }
+    return value as! AXUIElement
+  }
+
+  static func children(_ parent: AXUIElement, _ key: String = "AXChildren") -> [AXUIElement] {
+    guard let values = read(parent, key) as? [AnyObject] else { exit(4) }
+    return values.map { element($0) }
+  }
+
+  static func role(_ item: AXUIElement) -> String {
+    guard let result = read(item, "AXRole") as? String else { exit(4) }
+    return result
+  }
+
+  static func only(_ values: [AXUIElement]) -> AXUIElement {
+    guard values.count == 1 else { exit(4) }
+    return values[0]
+  }
+
+  static func safeSession() {
+    requireAccess()
+    for app in NSWorkspace.shared.runningApplications {
+      if app.bundleIdentifier == "com.apple.SecurityAgent" || app.executableURL?.lastPathComponent == "SecurityAgent" {
+        guard !app.isActive, children(AXUIElementCreateApplication(app.processIdentifier), "AXWindows").isEmpty
+        else { exit(4) }
+      } else if app.bundleIdentifier == "com.apple.systempreferences" {
+        for window in children(AXUIElementCreateApplication(app.processIdentifier), "AXWindows") {
+          guard read(window, "AXSubrole") as? String == "AXStandardWindow",
+                !children(window).contains(where: { role($0) == "AXSheet" }) else { exit(4) }
+        }
+      }
+    }
+  }
+
+  static func waitForFront(_ id: String) -> NSRunningApplication {
+    let deadline = ProcessInfo.processInfo.systemUptime + 6
+    repeat {
+      safeSession()
+      if let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier == id,
+         front.isActive {
+        if id != editor || !children(AXUIElementCreateApplication(front.processIdentifier), "AXWindows").isEmpty {
+          return front
+        }
+      }
+      RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+    } while ProcessInfo.processInfo.systemUptime < deadline
+    exit(4)
+  }
+
+  struct Target {
+    let app: NSRunningApplication
+    let window: AXUIElement
+    let area: AXUIElement
+
+    init(_ app: NSRunningApplication) {
+      self.app = app
+      let process = AXUIElementCreateApplication(app.processIdentifier)
+      window = only(children(process, "AXWindows"))
+      area = Self.editorArea(window)
+      validate()
+    }
+
+    static func editorArea(_ window: AXUIElement) -> AXUIElement {
+      let scroll = only(children(window).filter { role($0) == "AXScrollArea" })
+      return only(children(scroll).filter { role($0) == "AXTextArea" })
+    }
+
+    func validate() {
+      safeSession()
+      let process = AXUIElementCreateApplication(app.processIdentifier)
+      guard !app.isTerminated, app.isActive, app.bundleIdentifier == editor,
+            NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+            CFEqual(element(read(system, "AXFocusedApplication")), process),
+            CFEqual(only(children(process, "AXWindows")), window),
+            CFEqual(element(read(process, "AXFocusedWindow")), window),
+            role(window) == "AXWindow", read(window, "AXSubrole") as? String == "AXStandardWindow",
+            read(window, "AXDocument") as? String == document,
+            !children(window).contains(where: { role($0) == "AXSheet" }),
+            CFEqual(Self.editorArea(window), area), read(area, "AXEnabled") as? Bool == true,
+            read(area, "AXFocused") as? Bool == true,
+            CFEqual(element(read(area, "AXWindow")), window),
+            CFEqual(element(read(process, "AXFocusedUIElement")), area),
+            CFEqual(element(read(system, "AXFocusedUIElement")), area),
+            !IsSecureEventInputEnabled() else { exit(4) }
+    }
+
+    func check() {
+      let source = uniqueSource()
+      guard flag(source, kTISPropertyInputSourceIsSelected),
+            let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+            property(current, kTISPropertyInputSourceID) as? String == hiragana else { exit(4) }
+      validate()
+    }
+
+    func sample() -> String {
+      check()
+      guard let text = read(area, "AXValue") as? String else { exit(4) }
+      check()
+      if text.isEmpty { return "empty" }
+      if text.utf8.elementsEqual("にほん".utf8) { return "match" }
+      if text.utf8.elementsEqual("nihonn".utf8) { return "mismatch" }
+      return "unknown"
+    }
+  }
+
+  static func uniqueSource() -> TISInputSource {
+    let matches = sources().filter { property($0, kTISPropertyInputSourceID) as? String == hiragana }
+    guard matches.count == 1, flag(matches[0], kTISPropertyInputSourceIsEnabled),
+          flag(matches[0], kTISPropertyInputSourceIsSelectCapable) else { exit(4) }
+    return matches[0]
+  }
+
+  static func activate(_ id: String) {
+    safeSession()
+    let open = Process()
+    open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    open.arguments = ["-b", id]
+    open.standardOutput = FileHandle.nullDevice
+    open.standardError = FileHandle.nullDevice
+    do { try open.run() } catch { exit(4) }
+    open.waitUntilExit()
+    guard open.terminationReason == .exit, open.terminationStatus == 0 else { exit(4) }
+    _ = waitForFront(id)
+  }
+
+  static func run() -> String {
+    let marker = root + "/diagnostic-221/probe"
+    guard mkdir(marker, 0o700) == 0 else { exit(4) }
+    let target = Target(waitForFront(editor))
+    guard TISSelectInputSource(uniqueSource()) == noErr else { exit(4) }
+    target.validate()
+    activate("com.apple.finder")
+    activate(editor)
+    for (index, key) in [104, 45, 34, 4, 31, 45, 45].enumerated() {
+      if index < 2 && target.sample() != "empty" { exit(4) }
+      guard let command = NSAppleScript(source: "tell application \"System Events\" to key code \(key)"),
+            command.compileAndReturnError(nil) else { exit(4) }
+      var error: NSDictionary?
+      target.check()
+      command.executeAndReturnError(&error)
+      guard error == nil else { exit(4) }
+      target.check()
+    }
+    var previous: String?
+    for _ in 0..<30 {
+      let result = target.sample()
+      if (result == "match" || result == "mismatch") && previous == result { return result }
+      previous = result
+      RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+    }
+    return "unknown"
+  }
 }
