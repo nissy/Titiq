@@ -67,7 +67,7 @@ struct ReceiverTests {
                 #expect(rig.log.filter { $0 == .reset }.count == 1, "\(change)")
             case .nestedKey:
                 #expect(doc.text == "前別後" && doc.mark == 1..<2, "\(change)")
-            case .protectionStarts, .protectionEnds where route != .key:
+            case .protectionStarts where route != .key, .protectionEnds where route != .key:
                 #expect(["前新後", "前かり後"].contains(doc.text) && doc.mark != nil, "\(change)")
                 #expect(other.text == "別欄", "\(change)")
             default:
