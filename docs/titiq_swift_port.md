@@ -307,13 +307,13 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 | 「日本」確定時にアプリが呼び出しに失敗し下線も残す →「い」。元の文字を暗黙に置換し得る | [結果不明の試験](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L355)で実反映の有無を分ける。[許可時の下線保持](../src/mac/swift_input/InputState.swift#L650)と[結果の処理](../src/mac/swift_input/WritePlan.swift#L171)を比較。確定の再送がなく、本文が残ることを両方見る |
 | 取り消しの下線を付けている間に次打か再有効化が入る。変換側の受理前に通常入力が始まり得る | [取り消しの受理](../src/mac/swift_input/Undo.swift#L120)前後で割り込む。承認前の表示、実際の下線、変換側での取り消し回数、次打を別に見る |
 | 取り消し直後の下線が一時的に読めない。Return の再入力や次打で下線の置換・意図しない確定が起こり得る | [統合版の読取不能](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5852)と[Swift の照合結果](../src/mac/swift_input/EditProof.swift#L84)を比較。「変更」と「取得不能」、[下線を報告しないが実在する場合](../src/mac/swift_input/tests/SplitSafetyTests.swift#L322)と実際に終了した場合を次打まで分ける |
-| 部分確定の先頭を書いている間に同じ欄が再有効化され、後半がサーバーだけに残る可能性 | [再入時の有効化](../src/mac/swift_input/InputState.swift#L840)と[前半の完了](../src/mac/swift_input/WritePlan.swift#L50)の間に通知を入れる。カーソル移動後に残りが別位置へ入らず、先頭も重複しないことを調べる |
-| 「日本」を確定 → 下線のない状態で確定要求または離席 → 同じ位置に同じ表記 → かな2回。古い取り消し対象が残り得る | [Swift の確定要求](../src/mac/swift_input/InputState.swift#L940-L958)と[統合版の世代更新](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L2946)を比較。[下線有無の両条件](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7551)で以前の学習まで取り消さないことを調べる |
+| 部分確定の先頭を書いている間に同じ欄が再有効化され、後半がサーバーだけに残る可能性 | [再入時の有効化](../src/mac/swift_input/InputState.swift#L855)と[前半の完了](../src/mac/swift_input/WritePlan.swift#L50)の間に通知を入れる。カーソル移動後に残りが別位置へ入らず、先頭も重複しないことを調べる |
+| 「日本」を確定 → 下線のない状態で確定要求または離席 → 同じ位置に同じ表記 → かな2回。古い取り消し対象が残り得る | [Swift の確定要求](../src/mac/swift_input/InputState.swift#L938-L956)と[統合版の世代更新](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L2946)を比較。[下線有無の両条件](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7551)で以前の学習まで取り消さないことを調べる |
 | 復元失敗時に下線が残って選択だけ移動する、または照合後に同じ位置で「日本」が「東京」に変わる | [終了の判定](../src/mac/swift_input/Interrupted.swift#L145)と[書き込み直前の再確認](../src/mac/swift_input/Interrupted.swift#L252)を比較。別の選択上の再変換でアプリが範囲指定を無視する場合も、統合版と並べて確認する |
 
 ### 補正と候補表示
 
-- [補正予約](../src/mac/swift_input/InputState.swift#L987-L992)が発火してから送信するまでに離席する、別の操作中に発火する、単語登録を開く。未送信の照会を失わず、送信済みのものを重ねないか確認する。
+- [補正予約](../src/mac/swift_input/InputState.swift#L985-L990)が発火してから送信するまでに離席する、別の操作中に発火する、単語登録を開く。未送信の照会を失わず、送信済みのものを重ねないか確認する。
 - Esc や最後の1文字の削除で [候補の記録](../src/mac/swift_input/InputState.swift#L428-L438)から選択権を外した後、[非表示要求](../src/mac/swift_input/Mode.swift#L63-L69)が[描画側の番号](../src/mac/swift_input/RendererBridge.mm#L268)と一致するか確認する。内部の候補と画面の両方を見る。
 - 同じ欄で押下中の候補が再描画された場合と、欄が交代した場合を区別する。[一覧の作り直し](../src/mac/swift_input/RendererBridge.mm#L237)と[同じ欄での押下継続の試験](../src/renderer/mac/mac_candidate_interaction_test.cc#L190)を照合する。
 

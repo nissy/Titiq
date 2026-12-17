@@ -837,28 +837,26 @@ final class Core {
         return false
     }
 
+    // A duplicate activation does not prove anything about the mark. In
+    // particular never inspect it halfway through setMarkedText. The caret
+    // may have left our last commit, though. Return false to prepare again.
+    private func repeatActivation() -> Bool {
+        switch state.stage {
+        case .unprepared, .awaitingReset: return false
+        case .sending(_, let call) where call.request.typingTarget != nil: return false
+        case .writing(_, let offered, let write) where write.plan.verification == .undoPreview:
+            revokePreview(offered)
+        case .ready, .preparing, .host, .sending, .confirmingUndo, .planned, .writing:
+            if !state.stage.isCheckingMark { advanceContext() }
+        }
+        return true
+    }
+
     private func activate(_ target: Owner, _ now: UInt64) -> Step {
         let changed = owner?.field != target.field || owner?.controller != target.controller
         let same = active && !changed
-        // A duplicate activation does not prove anything about the mark.
-        // In particular never inspect it halfway through setMarkedText.
-        if same && state.stage.context != nil {
-            switch state.stage {
-            case .writing(_, let offered, let write) where write.plan.verification == .undoPreview:
-                revokePreview(offered)
-                return .idle
-            case .sending(_, let call) where call.request.typingTarget != nil: break
-            case .writing, .sending, .host, .confirmingUndo, .planned, .ready, .preparing, .unprepared, .awaitingReset:
-                if !state.stage.isCheckingMark { advanceContext() }
-                return .idle
-            }
-        }
+        if same && repeatActivation() { return .idle }
         let previousMode = mode
-        if same, case .ready = state.stage {
-            // The mark stays, but the caret may have left our last commit.
-            advanceContext()
-            return .idle
-        }
         let detach = leaveOwner()
         if changed {
             if let old = owner, let mark = phase.mark { interrupted[old.field] = mark }
