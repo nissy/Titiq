@@ -929,10 +929,10 @@ extension UndoSafetyTests {
         #expect(rig.core.phase.undoTarget?.id == (ends ? nil : 42))
     }
 
-    // An unmapped key during the preview mark stopped the old undo. The word
-    // comes back only while the mark and its text, read again, are ours.
+    // An unmapped key during the preview stopped the old undo. The word comes
+    // back only while the mark and its text, read again before the write, are ours.
     enum KeyPoint: CaseIterable { case insideTheCall, checkAfterTheCall }
-    enum AppAction: CaseIterable { case none, endsTheMark, changesTheText, changesTheTextBeforeTheWrite }
+    enum AppAction: CaseIterable { case none, endsTheMark, changesTheText, changesBeforeTheWrite, changesTwice }
 
     @Test(arguments: [false, true], KeyPoint.allCases)
     func unmappedKeyDuringTheUndoMarkStopsTheUndo(live: Bool, point: KeyPoint) throws {
@@ -944,20 +944,22 @@ extension UndoSafetyTests {
             case .none: break
             case .endsTheMark: doc.mark = nil
             case .changesTheText: try doc.replace("よむ", at: 0..<2, cursor: 2..<2)
-            case .changesTheTextBeforeTheWrite:
+            case .changesBeforeTheWrite, .changesTwice:
+                if app == .changesTwice { try doc.replace("よむ", at: 0..<2, cursor: 2..<2) }  // Read, then changed.
                 rig.beforeWrite = { _ in
                     rig.beforeWrite = nil
-                    try doc.replace("よむ", at: 0..<2, cursor: 2..<2)
+                    try doc.replace(app == .changesTwice ? "よめ" : "よむ", at: 0..<2, cursor: 2..<2)
                 }
             }
             rig.clearLog()
             doc.selection = 2..<2
-            guard app != .changesTheTextBeforeTheWrite else {
+            guard app != .changesBeforeTheWrite && app != .changesTwice else {
                 // Refused like any recovery target that moved; the key goes on.
                 try rig.key(.character)
                 #expect(rig.outcomes == [.notAttempted])
                 #expect(rig.log.suffix(2).elementsEqual([.finish(.passThrough), .delegate]), "\(rig.log)")
-                #expect(!rig.log.contains(.undo(42)) && !doc.text.contains("日本"), "\(doc.text)")
+                let lost = ["日本", "よむ"].contains(where: doc.text.contains)
+                #expect(!rig.log.contains(.undo(42)) && !lost, "\(doc.text)")
                 continue
             }
             try rig.key(.character, scriptedReply("う", live: live))
