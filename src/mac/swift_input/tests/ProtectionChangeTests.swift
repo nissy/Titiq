@@ -83,16 +83,17 @@ extension ReceiverTests {
         case .none:
             #expect(doc.text == "前今日は天気後" && doc.mark == 4..<6)
             #expect(!rig.log.contains(.reset))
-        case .starts, .ends:
+        case .starts, .ends, .onlyDuringSend:
             #expect(doc.text == "前今日は天気後" && doc.mark == nil && doc.selection == 6..<6)
             #expect(rig.log.filter { $0 == .commit }.count == 1 && rig.log.filter { $0 == .reset }.count == 1)
             #expect(rig.core.phase.undoTarget == nil)
-            #expect(doc.textReads == reads.0 && doc.selectedRangeReads == reads.1)
-        case .onlyDuringSend:
-            // Protection changed again before the write: nothing is written
-            // from the reply, and the old mark stays as it was.
-            #expect(doc.text == "前かり後" && doc.mark == 1..<3)
-            #expect(!rig.log.contains(.commit) && rig.log.contains(.reset))
+            if window != .onlyDuringSend {
+                #expect(doc.textReads == reads.0 && doc.selectedRangeReads == reads.1)
+            } else {
+                // Protection ended before the write: the commit follows the
+                // field, but reads no text seen before the change.
+                #expect(doc.textReads == reads.0)
+            }
         }
     }
 
@@ -147,19 +148,32 @@ extension ReceiverTests {
         }
     }
 
-    // Only one change is adapted to: a reply that arrived under a changed
-    // protection, then another change before the write, writes nothing.
-    // So does a mark whose place a click fixed.
+    // Every change of protection is followed: a reply that arrived under a
+    // changed protection, then another change before the write, still writes
+    // the reply under the field's protection. A write planned again is not
+    // planned a third time.
     @Test(arguments: [false, true])
-    func secondChangeOrAnchoredMarkStillStops(live: Bool) throws {
+    func writeFollowsEachChangeButIsPlannedAgainOnce(live: Bool) throws {
         let (rig, event) = try prepared(.key, live: live)
         let doc = rig.document
         rig.clearLog()
         rig.duringSend = { _ in doc.secure = true }
         rig.beforeWrite = { _ in doc.secure = false }
         _ = try rig.drive(event, reply: scriptedReply("新"), then: nil)
-        #expect(doc.text == "前かり後" && doc.mark == 1..<3)
-        #expect(!rig.log.contains(.mark) && rig.log.contains(.reset))
+        #expect(doc.text == "前新後" && doc.mark == 1..<2)
+        #expect(!rig.log.contains(.reset))
+
+        let (again, next) = try prepared(.key, live: live)
+        let field = again.document
+        again.clearLog()
+        // Protection flips before the write and again before the write planned again.
+        again.beforeWrite = { driver in
+            field.secure.toggle()
+            driver.beforeWrite = { _ in field.secure.toggle() }
+        }
+        _ = try again.drive(next, reply: scriptedReply("新"), then: nil)
+        #expect(field.text == "前かり後")
+        #expect(again.log.filter { $0 == .mark }.isEmpty && again.log.contains(.reset))
     }
 
     // Protection that ends while the field is looked at: the field is seen
@@ -186,17 +200,50 @@ extension ReceiverTests {
         #expect(rig.log.filter { $0 == .observe }.count == 2)
     }
 
-    // After looking again, another change during the send is a second one:
-    // nothing is written and the mark waits for its owner.
+    // After looking again, another change during the send is followed too.
+    // The operation stays private: the conversion is told it is protected.
     @Test(arguments: [false, true])
-    func secondChangeAfterLookingAgainStops(live: Bool) throws {
+    func changeAfterLookingAgainIsFollowed(live: Bool) throws {
         let (rig, event) = try prepared(.key, live: live)
         let doc = rig.document
         rig.clearLog()
         doc.onMarkRead = { doc.secure = true; doc.onMarkRead = nil }
         rig.duringSend = { _ in doc.secure = false }
         _ = try rig.drive(event, reply: scriptedReply("新"), then: nil)
-        #expect(doc.text == "前かり後" && doc.mark == 1..<3)
-        #expect(!rig.log.contains(.mark) && !rig.log.contains(.commit))
+        #expect(doc.text == "前新後" && doc.mark == 1..<2)
+        #expect(rig.requests.last?.context.text == .protected)
+    }
+
+    // A located mark in an ordinary field, protection starting before a tool
+    // result and ending just before its write: the write is planned again
+    // from the located mark, but still offers no Undo.
+    @Test(arguments: [false, true])
+    func writePlannedAgainNeverOffersUndo(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        let doc = rig.document
+        try rig.key(.character, scriptedReply("かり", live: live))
+        try #require(doc.mark == 1..<3)
+        doc.secure = true
+        rig.beforeWrite = { _ in doc.secure = false }
+        try rig.notify(.toolResult(rig.owner, scriptedReply(commit: "新", consumed: nil, undoID: 7)))
+        #expect(doc.text == "前新後" && doc.mark == nil)
+        #expect(rig.core.phase.undoTarget == nil)
+    }
+
+    // Protection that starts as the key is sent and lasts is one change:
+    // the reply is written under it (#257).
+    @Test(arguments: [false, true])
+    func protectionThatStartsAtTheSendAndLastsIsWritten(live: Bool) throws {
+        let (rig, event) = try prepared(.key, live: live)
+        let doc = rig.document
+        let settings = try #require(rig.preparedSettings)
+        rig.contextAtSend = RequestContext(settings: settings, capabilities: doc.capabilities,
+                                           text: .protected, privateInput: nil)
+        rig.clearLog()
+        rig.duringSend = { _ in doc.secure = true }
+        _ = try rig.drive(event, reply: scriptedReply("新"), then: nil)
+        #expect(doc.text == "前新後" && doc.mark == 1..<2)
+        #expect(!rig.log.contains(.reset))
     }
 }

@@ -323,10 +323,10 @@ candidate list or its input mode when the older call returns.
 
 A request from macOS to change input mode can affect the edit.
 For example, the [Swift controller](../src/mac/swift_input/IMKController.mm#L106-L117)
-passes the request to [Core](../src/mac/swift_input/InputState.swift#L1013-L1017).
+passes the request to [Core](../src/mac/swift_input/InputState.swift#L1010-L1014).
 With an existing mark, a request for half-width Latin input keeps the edit.
 [Without a mark](../src/mac/swift_input/tests/RecoveryTests.swift#L262-L274), it requests direct input.
-After a successful [settings refresh](../src/mac/swift_input/InputState.swift#L1082-L1086),
+After a successful [settings refresh](../src/mac/swift_input/InputState.swift#L1079-L1083),
 an actual [switch to direct input](../src/mac/swift_input/Mode.swift#L35-L43) sends `OFF`.
 Updating the displayed mode alone does not request a commit.
 See the [mode and correction rules](titiq_swift_input.md#補正の確かめ中).
@@ -377,15 +377,18 @@ application and a tool result alike:
 - **Privacy lasts the whole operation.** Once an operation meets protection,
   it reads no text, sends the field as protected and learns nothing from it,
   even if protection ends before the operation does.
-- **A write follows the field as it is now.** If protection changes after a
-  write was planned but before it began, an ordinary write to a mark whose
-  place was never fixed is planned once more under the new protection. Nothing
-  is sent to the conversion again, and the write offers no Undo. If protection
-  changes while the field is looked at, the field is looked at once more.
-- **Evidence that protection invalidated never returns,** and an operation
-  adapts to one change only. A second change, a mark whose place a click
-  fixed, a split part, a recovery and an Undo still stop: nothing is written
-  and the shown mark stays.
+- **A write follows the field as it is now.** A reply is written under the
+  protection it arrived with, however often protection changed. If protection
+  changes after a write was planned but before it began, an ordinary write to
+  a mark whose place was never fixed is planned once more under the new
+  protection; a write planned again is not planned a third time. Nothing is
+  sent to the conversion again. If protection changes while the field is
+  looked at, the field is looked at once more.
+- **Evidence that protection invalidated never returns.** The mark is still
+  checked where the application reports it, but nothing seen before the change
+  locates a commit, reads text or makes an Undo target. A split part, a mark
+  whose place must be proved, a recovery and an Undo still stop: nothing is
+  written and the shown mark stays.
 
 If protection changes while the first part of a split is written, the
 remainder is dropped as in the table below. This is a known limit of #257.

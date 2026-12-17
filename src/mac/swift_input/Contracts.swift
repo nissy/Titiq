@@ -271,6 +271,8 @@ struct WritePlan: Sendable {
     var undoID: UInt64?
     var undoRollback: (original: Committed, cursor: MarkedRange)?
     var splitOrigin: TitiqSplitOrigin = .unknown
+    // Planned again after protection overtook it; never planned once more.
+    var plannedAgain = false
     struct Continuation: Sendable {
         let edit: EditID
         let path: TitiqSplitPath

@@ -188,11 +188,9 @@ struct EditEvidence {
         protection = seen
         if seen == .protected { privacy = .protected }
     }
-    mutating func keepPrivate() { privacy = .protected }
 
     // The evidence a split write rests on. Once invalidated by a change of
-    // protection it never returns within the operation, which also allows
-    // an operation to adapt to only one change.
+    // protection it never returns within the operation.
     enum Access { case unobserved, valid(TitiqSplitAccess), invalidated }
     var access = Access.unobserved
     var invalidated: Bool {
@@ -669,11 +667,10 @@ final class Core {
             call.dispatch = .started
             state.stage = .sending(prior, call)
             if case .correct = call.request.kind { reservation = nil }
-            // The context met protection while it was read: keep the rest
-            // of the operation private. The field itself is seen again later.
+            // The context met protection while it was read: the field was
+            // seen protected, so this is the operation's change (#257).
             if request.context.text == .protected, facts.privacy == .normal {
-                facts.access = .invalidated
-                facts.keepPrivate()
+                invalidateAccess(.protected)
             }
         case .confirmingUndo(let mark, var call)
             where call.request.id == request.id && call.dispatch == .proposed:
@@ -1176,11 +1173,6 @@ final class Core {
             invalidateAccess(.protected)
         }
         if kind.continuesTheEdit, let protection {
-            // A second change in one operation stops it; the mark waits.
-            if protection != facts.protection, facts.invalidated, phase.mark != nil {
-                invalidateAccess(protection)
-                return interruptRecovery(context)
-            }
             facts.adopt(protection)
             if facts.splitPath == .blocked {
                 invalidateAccess(protection)

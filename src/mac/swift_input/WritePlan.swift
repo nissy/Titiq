@@ -109,7 +109,7 @@ extension Core {
     // a mark must never replace the original anchor.
     func write(_ action: WriteAction, _ frame: InputContext, then next: FollowUp,
                suffix: WritePlan.Suffix? = nil, preview: Committed? = nil,
-               splitOrigin: TitiqSplitOrigin = .unknown) -> Step {
+               splitOrigin: TitiqSplitOrigin = .unknown, again: Bool = false) -> Step {
         let old = phase.mark
         let origin: DocumentRange?
         let target: WriteTarget
@@ -151,7 +151,10 @@ extension Core {
            WritePlan.needsLength(text, at: origin, replacing: old?.text) {
             documentLength = facts.documentLength
         }
-        let anchor = origin.map {
+        // After protection changed, the mark is still checked where it is,
+        // but nothing seen before locates the commit, reads text or makes
+        // an Undo target, which needs this anchor (#257).
+        let anchor = facts.invalidated ? nil : origin.map {
             WriteAnchor(original: $0, documentLength: documentLength,
                         commitCursorOffset: facts.reply?.result?.cursorOffset ?? 0,
                         priorText: priorText, priorSelection: priorSelection,
@@ -161,6 +164,7 @@ extension Core {
                              protection: facts.protection, target: target, action: action,
                              anchor: anchor)
         plan.split = suffix.map(WritePlan.Split.prefix)
+        plan.plannedAgain = again
         if let fresh = facts.typingTarget { plan.recovery = .typing(fresh) }
         if case .commit = action, facts.reply?.privateInput != true {
             plan.undoID = facts.reply?.result?.undoID
@@ -188,10 +192,10 @@ extension Core {
     // Protection overtook the write before it began. An ordinary write to a
     // mark whose place was never fixed is planned once more under the new
     // protection, without the old evidence or an Undo (#257). Nothing is
-    // sent again. Parts of a split, an anchored mark, a recovery and Undo
-    // stop as before, and so does a second change.
+    // sent again, and a write planned again is not planned a third time.
+    // Parts of a split, an anchored mark, a recovery and Undo stop as before.
     private func planAgain(_ plan: WritePlan, _ frame: InputContext, then next: FollowUp) -> Step? {
-        guard !facts.invalidated, plan.split == nil, !plan.splitMark, plan.recovery == nil,
+        guard !plan.plannedAgain, plan.split == nil, !plan.splitMark, plan.recovery == nil,
               plan.undoRollback == nil, plan.verification != .undoPreview, facts.typingTarget == nil,
               case .editing(let mark) = phase, !mark.anchored else { return nil }
         switch plan.target {
@@ -199,7 +203,7 @@ extension Core {
         default: return nil
         }
         invalidateAccess(plan.protection == .normal ? .protected : .normal)
-        return write(plan.action, frame, then: next)
+        return write(plan.action, frame, then: next, again: true)
     }
 
     func written(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,
