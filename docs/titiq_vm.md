@@ -159,6 +159,23 @@ The procedure polls the input source list for a single enabled Titiq entry
 or approval. The stop phase distinguishes the checks before and after the
 click, UI mismatches and failure to observe registration.
 
+For checks that need both states, `setup_snapshot` reads one list and
+reports the Titiq bundle and Hiragana mode separately. `setup_registration`
+classifies this pair without requesting registration or sending keys.
+
+| Titiq | Hiragana | Decision |
+| --- | --- | --- |
+| Enabled | Enabled | Check the selected mode and focused field before input |
+| Disabled | Missing, disabled or enabled | Registration required |
+| Missing | Missing | Registration required |
+| Other combinations, duplicate entries, unknown state or list errors | | Stop |
+
+Both fresh-install checks require a known initial state eligible for
+registration. A missing enabled flag is reported as `unknown` and stops
+the check. An enabled Hiragana mode alone cannot establish that Titiq is enabled.
+The normal fresh-install check still waits for the bundle to become enabled.
+Neither flag proves that a document accepts Japanese input.
+
 Run `/bin/zsh -f tools/titiq_vm/setup_test.zsh` for the model only. This
 checks the order, fail-stop behavior, question and button matching, and
 registration deadline without launching a VM or interacting with the UI.

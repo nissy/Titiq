@@ -58,7 +58,7 @@ chmod +x ./tis_tool
 
 if [[ $TITIQ_VM_PASS == 1 ]]; then
   before=$(./tis_tool list)
-  [[ $before != *"$BUNDLE_ID enabled=true"* ]] || stop_check enabled-before-install
+  setup_initial_sources "$before" "$HIRAGANA" || stop_check unexpected-sources-before-install
   mkdir -p "$profile"
   # config.proto fields 41 (session_keymap) and 69 (use_live_conversion).
   case $scenario in

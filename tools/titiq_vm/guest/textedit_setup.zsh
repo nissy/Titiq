@@ -76,7 +76,11 @@ install_and_allow() {
   local setup_work=$HOME/titiq_vm setup_install_log=$OUT/installer.log
   local setup_post_log=$OUT/postinstall.log setup_sources_log=$OUT/input_sources.txt
   { sw_vers; uname -m; spctl --status || true; csrutil status || true; } > "$OUT/system.txt"
-  ./tis_tool list > "$OUT/input_sources-before.txt"
+  local sources
+  phase=initial-sources
+  setup_read_sources || fail "input source list unavailable"
+  print -r -- "$sources" > "$OUT/input_sources-before.txt"
+  setup_initial_sources "$sources" "$HIRAGANA" || fail "unexpected input sources before install"
   if ! setup_input; then
     if [[ $phase == enabled ]]; then shot 0-not-enabled; fi
     fail "input setup stopped at $phase"

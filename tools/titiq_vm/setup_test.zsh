@@ -46,6 +46,21 @@ check_setup() {
   fi
 }
 
+check_split() {
+  local interrupted=none phase source_state
+  local -a calls=()
+  setup_ready && setup_steps install || exit 1
+  [[ "$calls" == "open-settings ready-before ready ready-after install" ]] || exit 1
+  calls=()
+  setup_ready && setup_allow || exit 1
+  [[ "$calls" == "open-settings ready-before ready ready-after allow-before allow allow-after enabled" ]] || exit 1
+  calls=()
+  setup_ready || exit 1
+  [[ "$calls" == "open-settings ready-before ready ready-after" ]] || exit 1
+  if setup_steps; then exit 1; fi
+}
+
+check_split
 check_setup none missing 0 enabled
 for point in $sequence; do
   case $point in
@@ -70,21 +85,25 @@ readonly enabled_row="$BUNDLE_ID enabled=true selected=false selectable=false"
 readonly disabled_row="$BUNDLE_ID enabled=false selected=false selectable=false"
 readonly mode_row="$BUNDLE_ID.base enabled=true selected=true selectable=true"
 check_sources() {
-  local source_state=unset rc=0
-  setup_source_state "$1" || rc=$?
-  if [[ $rc != "$2" || ( $rc == 0 && $source_state != "$3" ) ]]; then
+  local source_state=enabled rc=0
+  setup_source_state "$1" "${4:-$BUNDLE_ID}" || rc=$?
+  if [[ $rc != "$2" || $source_state != "${3:-invalid}" ]]; then
     print -u2 -r -- "FAIL source state $source_state/$rc for $1"
     exit 1
   fi
 }
 
-check_sources '' 0 pending
-check_sources "$mode_row" 0 pending
-check_sources "$mode_row"$'\n'"$disabled_row" 0 pending
+check_sources '' 4
+check_sources ' ' 4
+check_sources "$enabled_row"$'\ninvalid' 4
+check_sources "$mode_row" 0 enabled "$BUNDLE_ID.base"
+check_sources "$mode_row"$'\n'"$mode_row" 4 duplicate "$BUNDLE_ID.base"
+check_sources "$mode_row" 0 missing
+check_sources "$mode_row"$'\n'"$disabled_row" 0 disabled
 check_sources "$mode_row"$'\n'"$enabled_row" 0 enabled
 check_sources "$enabled_row" 0 enabled
-check_sources "$enabled_row"$'\n'"$enabled_row" 4
-check_sources "$disabled_row"$'\n'"$enabled_row" 4
+check_sources "$enabled_row"$'\n'"$enabled_row" 4 duplicate
+check_sources "$disabled_row"$'\n'"$enabled_row" 4 duplicate
 check_sources "$BUNDLE_ID" 4
 check_sources "$BUNDLE_ID enabled=trueish" 4
 check_sources "$BUNDLE_ID selected=true enabled=true" 4
@@ -128,3 +147,81 @@ check_wait 50 0 50 49 0
 check_wait 51 0 50 49 4
 check_wait 3 3 3 2 4
 print 'PASS registration deadline and failed observation'
+
+# A second read could combine observations from two different lists.
+# Seed both outputs with stale successes to catch incomplete error paths.
+setup_read_sources() {
+  (( ++reads ))
+  sources=$fixture
+  return "$read_rc"
+}
+check_pair() {
+  local fixture=$1 wanted=$2 expected_rc=${3:-0} read_rc=${4:-0} reads=0 rc=0
+  local source_pair=enabled:enabled sources="$enabled_row"$'\n'"$mode_row"
+  setup_snapshot "$BUNDLE_ID.base" || rc=$?
+  if [[ $reads != 1 || $rc != "$expected_rc" || $source_pair != "$wanted" ]]; then
+    print -u2 -r -- "FAIL snapshot $source_pair/$rc in $reads reads, expected $wanted/$expected_rc in one"
+    exit 1
+  fi
+}
+
+readonly other_row="com.apple.keylayout.ABC enabled=true selected=true selectable=true"
+readonly inactive_mode="$BUNDLE_ID.base enabled=false selected=false selectable=true"
+readonly active_mode="$BUNDLE_ID.base enabled=true selected=false selectable=true"
+for parent in missing disabled enabled; do
+  for mode in missing disabled enabled; do
+    rows=("$other_row")
+    case $parent in
+      disabled) rows+=("$disabled_row") ;;
+      enabled) rows+=("$enabled_row") ;;
+    esac
+    case $mode in
+      disabled) rows+=("$inactive_mode") ;;
+      enabled) rows+=("$active_mode") ;;
+    esac
+    check_pair "${(F)rows}" "$parent:$mode"
+  done
+done
+check_pair "$active_mode"$'\n'"$disabled_row" disabled:enabled
+check_pair "$enabled_row"$'\n'"$active_mode"$'\n'"$disabled_row" duplicate:enabled 4
+check_pair "$inactive_mode"$'\n'"$enabled_row"$'\n'"$active_mode" enabled:duplicate 4
+check_pair "$active_mode"$'\n'"$active_mode" missing:duplicate 4
+check_pair "$enabled_row"$'\n'"$mode_row"$'\ninvalid' invalid:invalid 4
+check_pair '' invalid:invalid 4
+check_pair "$enabled_row"$'\n'"$mode_row" unavailable:unavailable 4 1
+check_pair '' unavailable:unavailable 4 1
+check_pair "${enabled_row/true/unknown}"$'\n'"$active_mode" unknown:enabled 4
+check_pair "$enabled_row"$'\n'"${active_mode/true/unknown}" enabled:unknown 4
+check_pair "$active_mode"$'\n'"? enabled=false selected=false selectable=false" invalid:invalid 4
+print 'PASS independent bundle and Hiragana observations'
+
+check_registration() {
+  local decision=ready rc=0
+  setup_registration "$1" || rc=$?
+  if [[ $decision != "$2" || $rc != "$3" ]]; then
+    print -u2 -r -- "FAIL registration $1 gave $decision/$rc, expected $2/$3"
+    exit 1
+  fi
+}
+check_registration missing:missing register 0
+check_registration missing:disabled stop 4
+check_registration missing:enabled stop 4
+check_registration disabled:missing register 0
+check_registration disabled:disabled register 0
+check_registration disabled:enabled register 0
+check_registration enabled:missing stop 4
+check_registration enabled:disabled stop 4
+check_registration enabled:enabled ready 0
+for pair in '' enabled disabled: enabled:enabled:extra disabled:duplicate duplicate:enabled \
+            unavailable:unavailable invalid:invalid unchecked:unchecked disabled:unknown unknown:enabled; do
+  check_registration "$pair" stop 4
+done
+print 'PASS registration decision and input readiness'
+
+setup_initial_sources "$other_row" "$BUNDLE_ID.base"
+setup_initial_sources "$disabled_row"$'\n'"$active_mode" "$BUNDLE_ID.base"
+for rows in "$enabled_row" "$active_mode" "${disabled_row/false/unknown}" \
+            "$disabled_row"$'\n'"${active_mode/true/unknown}" ''; do
+  if setup_initial_sources "$rows" "$BUNDLE_ID.base"; then exit 1; fi
+done
+print 'PASS initial source checks'
