@@ -45,7 +45,7 @@ final class CoreRig {
     enum Action: Equatable {
         case observe, readSelection, check, prepare, refreshSettings, testKey, key, submit, reset
         case callback(Int32?), external, toggle, mode(InputMode), reconvert, candidate, correct
-        case prepareUndo(UInt64), undo(UInt64)
+        case prepareUndo(UInt64), undo(UInt64), commitRaw
         case permit, mark, commit, show, hide, displayMode, reserve, cancel
         case finish(Disposition), delegate
     }
@@ -420,8 +420,8 @@ final class CoreRig {
         case .prepareUndo(let id): log.append(.prepareUndo(id))
         case .undo(let id): log.append(.undo(id))
         case .toggleKana: log.append(.toggle)
-        case .commitRaw, .getStatus:
-            throw Failure.unexpectedCommand
+        case .commitRaw: log.append(.commitRaw)
+        case .getStatus: throw Failure.unexpectedCommand
         }
         if let input, let output = session.response(to: kind, input: input) { return output }
         guard !pending.isEmpty else { throw Failure.missingReply }
