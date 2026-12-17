@@ -219,7 +219,7 @@ final class CoreRig {
         case .observe(let token):
             log.append(.observe)
             let report = document.observation
-            if case .normal(_, .value) = report {
+            if case .normal(_, let caret) = report, caret != .forbidden {
                 core.observeLength(document.length, for: token)
             }
             let hook = duringObservation
@@ -374,8 +374,8 @@ final class CoreRig {
             }
             if let error = client.failure { throw error }
             #expect(permits == client.calls)
-            #expect(client.calls == (outcome == .notAttempted ? 0 : 1))
-            if outcome == .notAttempted || outcome == .targetChanged { return outcome }
+            #expect(client.calls == (outcome.attempted ? 1 : 0))
+            if !outcome.attempted || outcome == .targetChanged { return outcome }
             return scripted ?? outcome
         } else {
             if target.secure && plan.recovery != nil,

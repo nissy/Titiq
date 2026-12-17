@@ -608,7 +608,7 @@ struct EditProofTests {
         let caret = try #require(DocumentRange(location: 3, length: 0))
         func confirmed(_ length: Int) -> Bool {
             host.verifyCommit(client, range: prefix, text: "日本",
-                              selection: caret, documentLength: length) { true }
+                              selection: caret, documentLength: length) { true } == .current
         }
         #expect(!confirmed(5))
         #expect(confirmed(4))
@@ -712,7 +712,8 @@ struct EditProofTests {
                 Issue.record("Missing mark did not prove the old edit ended")
                 return .rejected
             }
-            #expect(outcome == .notAttempted)
+            // Neither is written. Only the rest of a commit may try again.
+            #expect(outcome == (anchored ? .notAttempted : .unproven))
         }
         #expect(client.writes == 0)
     }

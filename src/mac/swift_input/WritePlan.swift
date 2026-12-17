@@ -84,8 +84,25 @@ extension Core {
 
     func resumeRemainder(_ frame: InputContext) -> Step {
         guard case .remainder(let pending?) = phase, facts.protection == .normal,
-              frame.key != .unmapped, facts.selection == pending.caret else { return discardRemainder(frame) }
+              frame.key != .unmapped else { return discardRemainder(frame) }
+        // An unreadable caret proves nothing yet. The check right before the
+        // write decides, so both moments follow the same rule.
+        if let caret = facts.selection, caret != pending.caret { return discardRemainder(frame) }
         return write(.mark(pending.text, selection: pending.selection), frame, then: .route)
+    }
+
+    // Nothing shows that the destination is wrong, only that it is unproven.
+    // Escape, a new character and the mode keys still leave.
+    private func holdRemainder(_ frame: InputContext) -> Step {
+        if case .modifier = frame.trigger {
+            frame.disposition = .passThrough
+            return finish(frame)
+        }
+        switch frame.key {
+        case .space, .return, .delete, .tab, .directCommand, .other: return finish(frame)
+        case nil, .character, .shiftCharacter, .backslash, .escape, .eisu, .kana, .arrow, .unmapped:
+            return discardRemainder(frame)
+        }
     }
 
     // Resolve a target anew for each step. A reported location at the end of
@@ -175,12 +192,12 @@ extension Core {
         if plan.verification == .undoPreview || plan.undoRollback != nil {
             return undoWritten(plan, outcome, frame, then: next, original: original, receipt: receipt)
         }
-        if plan.splitPrefix, outcome != .notAttempted, outcome != .unconfirmed {
+        if plan.splitPrefix, outcome.attempted, outcome != .unconfirmed {
             return afterPrefix(plan, outcome, frame)
         }
-        if plan.splitMark, outcome == .notAttempted {
-            if case .route = next { return discardRemainder(frame) }
-            return deferRemainder(frame)
+        if plan.splitMark, !outcome.attempted {
+            guard case .route = next else { return deferRemainder(frame) }
+            return outcome == .unproven ? holdRemainder(frame) : discardRemainder(frame)
         }
         let change = plan.expectedChange
         guard outcome == .confirmed || outcome == .insertedAtEnd || outcome == .unlocatedPrefix else {

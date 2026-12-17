@@ -23,6 +23,7 @@ enum Trace {
             case .insertedAtEnd: result = "insertedAtEnd"
             case .unlocatedPrefix: result = "unlocatedPrefix"
             case .notAttempted: result = "notAttempted"
+            case .unproven: result = "unproven"
             case .confirmed: result = "confirmed"
             case .prefix(let origin): result = "prefix(\(origin.rawValue))"
             case .targetChanged: result = "targetChanged"

@@ -131,7 +131,7 @@ extension Core {
             if case .reset = next { return discardSession(frame) }
             return finish(frame)
         }
-        guard outcome != .notAttempted, var mark = phase.mark, let original else {
+        guard outcome.attempted, var mark = phase.mark, let original else {
             return finish(frame)
         }
         let result: UndoMarkResult

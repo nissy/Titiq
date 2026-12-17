@@ -20,6 +20,7 @@ final class FakeDocument {
     var onMarkRead: (() -> Void)?
     var onTextRead: (() -> Void)?
     private(set) var selectedRangeReads = 0
+    var onSelectedRangeRead: (() -> Void)?
     var secure = false
     var readable = true
     var ignoresReplacement = false
@@ -48,6 +49,7 @@ final class FakeDocument {
 
     func selectedRange() -> ObservedRange {
         selectedRangeReads += 1
+        onSelectedRangeRead?()
         return reportedSelection ?? range(selection).map(ObservedRange.value) ?? .unavailable
     }
 
