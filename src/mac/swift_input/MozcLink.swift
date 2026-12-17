@@ -21,6 +21,10 @@ final class MozcLink {
         let updated = bridge.configure(deletion: capabilities.contains(.selectedRange),
                                        suppressLive: capabilities.contains(.suppressLiveConversion))
         let bound = renderer.bind(client, japaneseLayout: updated && bridge.japaneseLayout)
+        #if TITIQ_SWIFT_TRACE
+        if !updated { Trace.activation(.settingsFailed) }
+        if !bound { Trace.activation(.bindFailed) }
+        #endif
         guard updated && bound else { return nil }
         return InputSettings(mode: mode, liveConversion: bridge.liveConversion,
                              correctionContext: bridge.correctionContext,

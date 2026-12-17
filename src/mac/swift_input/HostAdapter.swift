@@ -28,6 +28,9 @@ struct HostAdapter {
                         suppressSuggestion: () -> Bool,
                         configure: (FieldCapabilities) -> InputSettings?) -> Event.Kind {
         guard var caps = capabilities(client, current: current) else {
+            #if TITIQ_SWIFT_TRACE
+            Trace.activation(.fieldFailed)
+            #endif
             return .prepared(token, succeeded: false)
         }
         if suppressSuggestion() { caps.insert(.suppressSuggestion) }

@@ -75,7 +75,12 @@ public final class InputDriver: NSObject {
 
     @objc(handle:client:)
     public func handle(_ event: NSEvent, client sender: AnyObject) -> Bool {
-        guard let owner = core.owner, owns(owner, sender) else { return false }
+        guard let owner = core.owner, owns(owner, sender) else {
+            #if TITIQ_SWIFT_TRACE
+            if event.type == .keyDown { Trace.input(.driverRejected) }
+            #endif
+            return false
+        }
         if event.type == .leftMouseDown || event.type == .cursorUpdate {
             run(event.type == .leftMouseDown ? .click(owner) : .cursor(owner), sender)
             return false
@@ -100,7 +105,14 @@ public final class InputDriver: NSObject {
             input = .key(owner, kind ?? .unmapped)
         }
         let time = event.timestamp > 0 ? UInt64(event.timestamp * 1_000_000_000) : nil
-        return run(input, sender, key: event, time: time) == .consumed
+        #if TITIQ_SWIFT_TRACE
+        Trace.routing(input, block: core.diagnosticBlock)
+        #endif
+        let handled = run(input, sender, key: event, time: time) == .consumed
+        #if TITIQ_SWIFT_TRACE
+        if case .key = input { Trace.input(handled ? .handled : .returned) }
+        #endif
+        return handled
     }
 
     @objc(reedit:)
@@ -293,6 +305,7 @@ public final class InputDriver: NSObject {
         guard let reply = link.send(actual, event: key) else { return cancelled }
         #if TITIQ_SWIFT_TRACE
         diagnostic = reply.sent ? .sent : .failed
+        if case .key = actual.kind { Trace.consumption(reply) }
         #endif
         let verified = sameTypingTarget()
         return .replied(token, request.id, reply, protection: HostAdapter.protection, targetValid: verified)

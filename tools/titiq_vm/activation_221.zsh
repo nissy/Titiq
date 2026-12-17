@@ -15,8 +15,8 @@ source "${0:A:h}/common.zsh" || exit 4
 (( $# == 6 )) || exit 2
 readonly pkg=${1:A} tool=${2:A} guest=$VM_DIR/guest/activation_221.zsh schema=$VM_DIR/guest/trace_221.awk
 readonly pkg_hash=$3 tool_hash=$4 guest_hash=$5 schema_hash=$6
-readonly previous=$VM_STATE/activation-221
-readonly attempt=$VM_STATE/activation-221-preflight-2
+readonly previous=$VM_STATE/activation-221-preflight-2
+readonly attempt=$VM_STATE/activation-221-routing-3
 nonce=$(uuidgen) || exit 4
 [[ $nonce =~ '^[0-9A-Fa-f-]{36}$' ]] || exit 4
 readonly VM=titiq-activation-221-${nonce:l}
@@ -41,11 +41,11 @@ verify() {
   [[ -f $1 && ! -L $1 && ${#2} == 64 && $2 != *[^0-9a-f]* &&
      $(shasum -a 256 < "$1") == "$2  -" ]]
 }
-# One additional run with the original stapled package, after the recorded stop.
+# One additional run with the reviewed v2 trace package, after the recorded stop.
 [[ -d $previous && ! -L $previous && -O $previous &&
-   $pkg_hash == 696ccbe068130cc27da87acf8a17d8876819a58dfc23d0b180170828f86f09a8 ]] || exit 4
+   $pkg_hash == PENDING_NOTARIZATION ]] || exit 4
 verify "$previous/cleanup" ee31ef227442936872744b50d3297385c08b40ffc7baeaf34a39e6d81d6cd9ee &&
-  verify "$previous/result.txt" ab072ea81844118a552d3a0e1bd4803c72ade426b5770312e342d24bf90a6deb || exit 4
+  verify "$previous/result.txt" 3e90fc62a4faec7e9d65c4b7d0af2b2c7c844db03b3d9fcddf5b3fdbd56e880a || exit 4
 verify "$pkg" "$pkg_hash" && verify "$tool" "$tool_hash" &&
   verify "$guest" "$guest_hash" && verify "$schema" "$schema_hash" || exit 4
 pkgutil --check-signature "$pkg" >/dev/null && xcrun stapler validate "$pkg" >/dev/null &&
@@ -127,7 +127,7 @@ vm_scp "$VM" "$tool" vm:titiq_vm/in/tis_tool || exit 4
 vm_scp "$VM" "$guest" "$schema" vm:titiq_vm/in/ || exit 4
 rc=0
 vm_ssh "$VM" "cd ~/titiq_vm/in && test \"\$(shasum -a 256 < activation_221.zsh)\" = '$guest_hash  -' &&
-  TITIQ_VM_OUT=~/titiq_vm/out TITIQ_DIAG_221=2 zsh -f ./activation_221.zsh $pkg_hash $tool_hash $schema_hash" >/dev/null || rc=$?
+  TITIQ_VM_OUT=~/titiq_vm/out TITIQ_DIAG_221=3 zsh -f ./activation_221.zsh $pkg_hash $tool_hash $schema_hash" >/dev/null || rc=$?
 [[ $rc == 3 || $rc == 4 ]] || exit 4
 
 # Only fixed filenames and bounded, validated records leave the guest.
@@ -137,13 +137,13 @@ collect() {
 }
 collect result.txt 128 | awk -v rc="$rc" '
   NR == 1 && $0 == "status=unverified" { ok++ }
-  NR == 2 && /^phase=(clean-files|clean-processes|payload|digest|policy|signature|assessment|tool-mode)$/ { early=1; ok++ }
+  NR == 2 && /^phase=(clean-files|clean-processes|payload|digest|policy|signature|tool-mode)$/ { early=1; ok++ }
   NR == 2 && $0 == "phase=access" { accessCheck=1; ok++ }
-  NR == 2 && /^phase=(list|enabled|profile|config|trace-path|trace-create|trace-mode|settings|install|approval|probe|trace|collected)$/ {
+  NR == 2 && /^phase=(list|enabled|profile|config|trace-path|trace-create|trace-mode|settings|install|expand|postinstall|approval|enabled-after|document|probe|trace|collected)$/ {
     observed = ($0 == "phase=trace" || $0 == "phase=collected")
     done = ($0 == "phase=collected"); ok++
   }
-  NR == 3 && /^proof=(match|mismatch|unknown)$/ && (observed || $0 == "proof=unknown") { ok++ }
+  NR == 3 && /^proof=(match|delayed|mismatch|unknown)$/ && (observed || $0 == "proof=unknown") { ok++ }
   NR == 4 && /^trace=(fragment|unavailable)$/ { fragment = ($0 == "trace=fragment"); ok++ }
   NR == 5 && early && $0 == "events=unchecked" { ok++ }
   NR == 5 && accessCheck && /^events=(guest|ax|secure|missing|target|denied|consent|other)$/ { ok++ }

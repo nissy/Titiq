@@ -76,11 +76,11 @@
 
 - (void)activateServer:(id)sender {
 #if TITIQ_SWIFT_TRACE
-  TitiqTrace(@"t221-v1 activation entered");
+  TitiqTrace(@"t221-v2 activation entered");
 #endif
   if (!sender) {
 #if TITIQ_SWIFT_TRACE
-    TitiqTrace(@"t221-v1 activation imk-rejected");
+    TitiqTrace(@"t221-v2 activation imk-rejected");
 #endif
     return;
   }
@@ -91,18 +91,21 @@
   [super activateServer:sender];
   if (activation != activation_ || ![self ownsInput:sender]) {
 #if TITIQ_SWIFT_TRACE
-    TitiqTrace(@"t221-v1 activation imk-rejected");
+    TitiqTrace(@"t221-v2 activation imk-rejected");
 #endif
     return;
   }
 #if TITIQ_SWIFT_TRACE
-  TitiqTrace(@"t221-v1 activation imk-accepted");
+  TitiqTrace(@"t221-v2 activation imk-accepted");
 #endif
   [driver_ activate:sender];
 }
 
 - (void)deactivateServer:(id)sender {
   if (!sender || sender != [self client]) return;
+#if TITIQ_SWIFT_TRACE
+  TitiqTrace(@"t221-v2 activation deactivating");
+#endif
   const uint64_t activation = ++activation_;
   [TitiqRendererBridge deactivateSink:self client:sender];
   [driver_ deactivate:sender];
@@ -128,7 +131,14 @@
 }
 
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
-  if (![self ownsInput:sender] || ![event isKindOfClass:[NSEvent class]]) return NO;
+  const BOOL owned = [self ownsInput:sender];
+  if (![event isKindOfClass:[NSEvent class]]) return NO;
+#if TITIQ_SWIFT_TRACE
+  if (event.type == NSEventTypeKeyDown) {
+    TitiqTrace(owned ? @"t221-v2 input received" : @"t221-v2 input imk-rejected");
+  }
+#endif
+  if (!owned) return NO;
   return [driver_ handle:event client:sender];
 }
 

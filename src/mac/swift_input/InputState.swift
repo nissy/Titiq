@@ -763,6 +763,14 @@ final class Core {
         return .perform(.prepare(context.token))
     }
 
+    #if TITIQ_SWIFT_TRACE
+    var diagnosticBlock: Trace.Input? {
+        guard active else { return .inactive }
+        if case .unprepared = state.stage { return .unprepared }
+        return preparingOwner ? .preparing : nil
+    }
+    #endif
+
     private var preparingOwner: Bool {
         if case .preparing = state.stage { return true }
         if case .unprepared = state.stage { return true }

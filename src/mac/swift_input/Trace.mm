@@ -20,8 +20,10 @@ bool IsDiagnosticTag(NSString *line) {
   // legacy tags, extra fields and embedded newlines before opening the file.
   static NSRegularExpression *const allowed = [NSRegularExpression
       regularExpressionWithPattern:
-          @"\\At221-v1 (?:"
-          @"activation (?:entered|imk-accepted|imk-rejected|core-accepted|core-not-accepted|prepared|prepare-failed)|"
+          @"\\At221-v2 (?:"
+          @"activation (?:entered|imk-accepted|imk-rejected|core-accepted|core-not-accepted|prepared|prepare-failed|deactivating|field-failed|settings-failed|bind-failed)|"
+          @"input (?:received|imk-rejected|driver-rejected|inactive|preparing|unprepared|character|unmapped|other|handled|returned)|"
+          @"consumed (?:yes|no|missing)|"
           @"kana (?:before|after) (?:direct|hiragana|fullKatakana|halfASCII|fullASCII|halfKatakana)|"
           @"converter (?:testKey|key|submit|resetContext|toggleKana|commitRaw|getStatus|turnOff|turnOn|"
           @"mode|correct|callback|candidate|reconvert|prepareUndo|undo) (?:not-dispatched|no-reply|sent|failed)|"

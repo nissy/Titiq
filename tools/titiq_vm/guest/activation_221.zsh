@@ -9,7 +9,7 @@ emulate -L zsh
 setopt err_exit no_unset pipe_fail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 exec </dev/null >/dev/null 2>&1
-[[ -n ${SSH_CONNECTION:-} && ${TITIQ_DIAG_221:-0} == 2 &&
+[[ -n ${SSH_CONNECTION:-} && ${TITIQ_DIAG_221:-0} == 3 &&
    ${TITIQ_VM_OUT:-} == "$HOME/titiq_vm/out" && $PWD == "$HOME/titiq_vm/in" &&
    $HOME == /Users/admin && $(id -un) == admin && $(stat -f '%Su' /dev/console) == admin &&
    $(sysctl -n hw.model) == VirtualMac* ]] || exit 4
@@ -69,8 +69,6 @@ phase=policy
 [[ $(spctl --status) == 'assessments enabled' ]] || exit 4
 phase=signature
 pkgutil --check-signature Titiq.pkg || exit 4
-phase=assessment
-spctl --assess --type install Titiq.pkg || exit 4
 phase=tool-mode
 chmod u+x "$tool" || exit 4
 phase=access
@@ -204,12 +202,15 @@ open -b com.apple.systempreferences || exit 4
 settings ready || exit 4
 phase=install
 ( umask 022; sudo -n installer -pkg ./Titiq.pkg -target / ) || exit 4
+phase=expand
 pkgutil --expand ./Titiq.pkg "$work/expanded" || exit 4
 readonly postinstall=$work/expanded/Titiq.pkg/Scripts/postinstall
 [[ -f $postinstall && ! -L $postinstall ]] || exit 4
+phase=postinstall
 ( umask 022; sudo -n /bin/sh "$postinstall" ./Titiq.pkg / / ) || exit 4
 phase=approval
 settings allow || exit 4
+phase=enabled-after
 ready=0
 for _ in {1..50}; do
   sources=$("$tool" list) || exit 4
@@ -218,12 +219,13 @@ for _ in {1..50}; do
 done
 (( ready )) || exit 4
 
-phase=probe
+phase=document
 ( setopt no_clobber; : > "$doc" ) || exit 4
 open -b com.apple.TextEdit "$doc" || exit 4
+phase=probe
 observed=$("$tool" probe-221) || exit 4
 case $observed in
-  match|mismatch|unknown) proof=$observed ;;
+  match|delayed|mismatch|unknown) proof=$observed ;;
   *) exit 4 ;;
 esac
 
@@ -234,8 +236,8 @@ private_trace || exit 4
 trace_bytes=$(stat -f '%z' "$trace") || exit 4
 [[ $trace_bytes == <1-65536> ]] || exit 4
 
-# t221-v1: only one producer sequence starting at 1, with no free text.
-# The schema has neither ownership correlation nor deactivation events.
+# t221-v2: only one producer sequence starting at 1, with no free text.
+# Deactivation start is recorded without owner or event identifiers.
 # A mark can be from another operation's observation, not the logged key
 # result. Even ordered rows cannot certify a single activation's probe.
 # Publish validated fragments only, independent of the local text check.

@@ -99,7 +99,7 @@ private enum Probe221 {
     let env = ProcessInfo.processInfo.environment
     var model = [CChar](repeating: 0, count: 128)
     var count = model.count
-    guard env["SSH_CONNECTION"]?.isEmpty == false, env["TITIQ_DIAG_221"] == "2",
+    guard env["SSH_CONNECTION"]?.isEmpty == false, env["TITIQ_DIAG_221"] == "3",
           env["TITIQ_VM_OUT"] == root + "/out", NSUserName() == "admin",
           NSHomeDirectory() == "/Users/admin", FileManager.default.currentDirectoryPath == root + "/in",
           sysctlbyname("hw.model", &model, &count, nil, 0) == 0, count < model.count,
@@ -336,13 +336,32 @@ private enum Probe221 {
       guard error == nil else { exit(4) }
       target.check()
     }
+    return observe(target)
+  }
+
+  static func observe(_ target: Target) -> String {
+    let deadline = ProcessInfo.processInfo.systemUptime + 3
     var previous: String?
-    for _ in 0..<30 {
+    var sawLatin = false
+    var sawJapanese = false
+    var continuousLatin = true
+    repeat {
       let result = target.sample()
-      if (result == "match" || result == "mismatch") && previous == result { return result }
+      if result == "mismatch" {
+        if sawJapanese { return "unknown" }
+        sawLatin = true
+      } else if sawLatin {
+        continuousLatin = false
+      }
+      if result == "match" { sawJapanese = true }
+      if ProcessInfo.processInfo.systemUptime >= deadline {
+        guard previous == result else { return "unknown" }
+        if result == "match" { return sawLatin ? "delayed" : "match" }
+        if result == "mismatch" && continuousLatin { return "mismatch" }
+        return "unknown"
+      }
       previous = result
       RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
-    }
-    return "unknown"
+    } while true
   }
 }
