@@ -3,6 +3,7 @@
 
 import Foundation
 import Testing
+import TitiqReplyFixture
 @testable import TitiqInput
 
 // Undo and reconversion change text that is already committed. Each case
@@ -676,16 +677,19 @@ extension UndoSafetyTests {
 }
 
 // The old controller gives up a reconversion, an undo and a pair of Kana
-// presses once the context it began with has changed. A submit and a repeated
-// activation both change it.
+// presses once the context it began with has changed. A submit, a repeated
+// activation and a key for the application all change it.
 extension UndoSafetyTests {
-    enum Notice: CaseIterable { case submit, activation }
+    enum Notice: CaseIterable { case submit, activation, shortcut }
     enum ReconversionStep: CaseIterable { case selection, request, response, check, write }
 
     private func notify(_ notice: Notice, _ rig: CoreRig) throws {
         switch notice {
         case .submit: try rig.notify(.submit(rig.owner))
         case .activation: try rig.notify(.activate(rig.owner))
+        case .shortcut:
+            let answer = try rig.key(.unmapped)
+            #expect(answer == .passThrough)
         }
     }
 
@@ -795,15 +799,63 @@ extension UndoSafetyTests {
         #expect(rig.document.text == "前読みあと" && rig.document.mark == 3..<5)
     }
 
-    // RepeatedActivationDuringReturnKeepsTheCommit: the text is committed
-    // once, but it is no longer known to be right before the caret.
+    // Eisu has no text to restore, so its pair outlives the context.
     @Test(arguments: [false, true])
-    func activationDuringACommitLeavesNothingToUndo(live: Bool) throws {
+    func contextChangeKeepsAPairOfEisuPresses(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("あ", live: live))
+        try rig.key(.eisu)
+        try notify(.activation, rig)
+        rig.clearLog()
+        try rig.key(.eisu, scriptedReply(commit: "a", live: live))
+        #expect(rig.requests.contains { if case .commitRaw = $0.kind { true } else { false } })
+        #expect(rig.document.text == "前a後" && rig.document.mark == nil)
+    }
+
+    // The same key first settles a mark left by an earlier edit. That is
+    // part of this operation, not a change of context by the application.
+    @Test(arguments: [false, true])
+    func reconversionStartsAfterTheInterruptedMarkEnded(live: Bool) throws {
+        let doc = FakeDocument("前後日本", selection: 1..<1)
+        let rig = try CoreRig(doc, live: live)
+        rig.viaHost = true
+        try rig.key(.character, scriptedReply("あ", live: live))
+        try rig.activate(FakeDocument("別", selection: 1..<1))
+        try rig.activate(doc)
+        try #require(rig.core.phase.mark != nil)
+        doc.mark = nil
+        doc.selection = 3..<5
+        rig.clearLog()
+        let command = try #require(Reply(TitiqImmediateReply(true)).callback)
+        try rig.key(.other, scriptedReply(callback: command, live: live), then: scriptedReply("にほん", live: live))
+        #expect(rig.log.filter { $0 == .reconvert } == [.reconvert])
+        #expect(doc.text == "前あ後にほん" && doc.mark == 3..<6)
+    }
+
+    // checkingMark_ in the old controller: an activation that only answers our
+    // own question about the mark is not a change of context.
+    @Test(arguments: [false, true])
+    func activationWhileCheckingTheMarkKeepsTheUndo(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        try rig.key(.character, scriptedReply("にほん", live: live))
+        let revision = rig.core.revision
+        rig.beforeWrite = { driver in try self.notify(.activation, driver) }
+        try rig.key(.return, scriptedReply(commit: "日本", undoID: 42, live: live))
+        #expect(rig.document.text == "前日本後" && rig.document.mark == nil)
+        #expect(rig.core.revision == revision)
+        #expect(rig.core.phase.undoTarget?.id == 42)
+    }
+
+    // The text is committed once, but after either of these it is no longer
+    // known to be right before the caret.
+    @Test(arguments: [false, true], [Notice.activation, .shortcut])
+    func contextChangeDuringACommitLeavesNothingToUndo(live: Bool, notice: Notice) throws {
         let rig = try CoreRig(FakeDocument("", selection: 0..<0), live: live)
         rig.viaHost = true
         try rig.key(.character, scriptedReply("にほん", live: live))
         let revision = rig.core.revision
-        rig.duringWrite = { driver in try driver.notify(.activate(driver.owner)) }
+        rig.duringWrite = { driver in try self.notify(notice, driver) }
         try rig.key(.return, scriptedReply(commit: "日本", undoID: 42, live: live))
         #expect(rig.log.filter { $0 == .commit }.count == 1)
         #expect(rig.core.revision != revision)

@@ -131,10 +131,7 @@ extension Core {
     // Invalidate server history without losing our obligation to reconcile
     // the application's still visible mark on a future call.
     func discardSession(_ frame: InputContext, then next: FollowUp = .finish) -> Step {
-        let continuing = continues(frame)
-        advanceContext()
-        // Our own reset does not end the operation that asked for it.
-        if continuing { frame.revision = revision }
+        advanceContext(within: frame)
         releasePresentation()
         return send(.resetContext, frame, then: next)
     }
@@ -258,7 +255,7 @@ extension Core {
     private func finishedLocalMark(_ frame: InputContext, inserted: Bool) -> Step {
         guard case .idle = phase else { return finish(frame) }
         reservation = nil
-        advanceContext()
+        advanceContext(within: frame)
         facts.selection = nil
         facts.documentLength = nil
         let next: FollowUp

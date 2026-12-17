@@ -326,6 +326,19 @@ private enum EditStage {
         }
     }
 
+    // Reading back our own mark can activate the same field again.
+    var isCheckingMark: Bool {
+        switch self {
+        case .host(let phase, _, .observation, _), .host(let phase, _, .checking, _), .planned(let phase, _):
+            switch phase {
+            case .editing, .remainder(.some): return true
+            case .idle, .away, .recovering, .remainder(nil): return false
+            }
+        case .host, .ready, .unprepared, .preparing, .sending, .confirmingUndo, .writing, .awaitingReset:
+            return false
+        }
+    }
+
     var isSplitting: Bool { destination?.splitPrefix == true || destination?.splitMark == true }
     var blocksServer: Bool {
         if case .confirmingUndo = self { return true }
@@ -473,6 +486,13 @@ final class Core {
         expireUndo()
         if case (.kana, _)? = state.pendingTap { state.pendingTap = nil }
         revision &+= 1
+    }
+
+    // An operation that resets or finishes an old mark on its way goes on.
+    func advanceContext(within context: InputContext) {
+        let continuing = continues(context)
+        advanceContext()
+        if continuing { context.revision = revision }
     }
 
     func continues(_ context: InputContext) -> Bool { context.revision == revision }
@@ -829,7 +849,7 @@ final class Core {
                 return .idle
             case .sending(_, let call) where call.request.typingTarget != nil: break
             case .writing, .sending, .host, .confirmingUndo, .planned, .ready, .preparing, .unprepared, .awaitingReset:
-                advanceContext()
+                if !state.stage.isCheckingMark { advanceContext() }
                 return .idle
             }
         }
@@ -889,6 +909,7 @@ final class Core {
         let trigger: Trigger = modifier ? .modifier(key) : .key(key)
         if state.stage.context != nil {
             if modifier || (key == .unmapped && !hasRemainder && !state.stage.isSplitting) {
+                if !modifier { advanceContext() }
                 return .finish(.passThrough)
             }
             if !state.stage.blocksServer && hasRemainder { return .finish(.consumed) }
@@ -1077,8 +1098,11 @@ final class Core {
             state.stage = .ready(prior)
             if let original { return rollback(context, original, disconnected: true) }
             if case .testKey = kind { return send(.key, context) }
-            // The Kana key that asked for a reconversion is already used.
-            if case .reconvert = kind { return finish(context) }
+            // The key that asked for any of these is already used.
+            switch kind {
+            case .reconvert, .prepareUndo, .toggleKana: return finish(context)
+            default: break
+            }
             if context.key != nil && facts.typingTarget == nil { return delegate(context) }
             return finish(context)
         }
