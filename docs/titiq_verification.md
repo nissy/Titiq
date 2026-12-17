@@ -332,7 +332,7 @@ exact decision, the marked text, the window layout and what Enter commits.
 
 In the reconversion cases, Kana twice leaves the original 方がこる marked
 without opening candidates or starting a correction check. Space starts
-conversion and the check ([#154](https://github.com/nissy/Titiq/issues/154)).
+conversion and the check ([#154](https://github.com/nissy/Titiq/pull/154)).
 
 The existing `requires` cases still test the real model. To compare it on
 the host and a fresh VM, run these commands from the checkout root. Each
