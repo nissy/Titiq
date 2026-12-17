@@ -22,7 +22,10 @@ case $scenario in
   daily-on|daily-off)
     target=QADaily; proof=にほん; conversion=日本; expected=にほんいaあ
     if [[ $scenario == daily-on ]]; then proof=日本; fi ;;
-  segment)  target=QASegment; proof=日本; conversion=今日はいい天気; expected=$conversion ;;
+  segment|segment-on|segment-off|segment-move-on|segment-move-off)
+    target=QASegment; proof=日本; conversion=今日はいい天気; expected=$conversion
+    [[ $scenario == segment || $recording == normal ]] || exit 2
+    if [[ $scenario == *-off ]]; then proof=にほん; fi ;;
   continue) target=QAContinue1; proof=にほん; conversion=今日は; expected=今日はい ;;
   undo) target=QAUndo; proof=にほん; conversion=日本; expected=日本は ;;
   returnfield) target=QAReturnA; proof=にほん; conversion=日本; expected=日本い ;;
@@ -66,7 +69,8 @@ if [[ $TITIQ_VM_PASS == 1 ]]; then
   mkdir -p "$profile"
   # config.proto fields 41 (session_keymap) and 69 (use_live_conversion).
   case $scenario in
-    segment)  printf '\310\002\002\250\004\001' ;;
+    segment|segment*-on) printf '\310\002\002\250\004\001' ;;
+    segment*-off) printf '\310\002\002\250\004\000' ;;
     daily-on) printf '\310\002\003\250\004\001' ;;
     continue|undo|returnfield|daily-off) printf '\310\002\003\250\004\000' ;;
   esac > "$profile/config1.db"
@@ -161,6 +165,10 @@ on run argv
         key code {40,16,31,32,4,0,34,34,17,14,45,40,34}
       else if opName is "ctrlN" then
         key code 45 using control down
+      else if opName is "right" then
+        key code 124
+      else if opName is "left" then
+        key code 123
       else if opName is "space" then
         key code 49
       else if opName is "return" then
@@ -243,7 +251,7 @@ sleep 3
 # TIS may already report Hiragana while the focused editor still types
 # Latin text. Explicitly select the menu item in the focused application.
 ./tis_tool current > "$OUT/source-after-focus.txt"
-if [[ $scenario != segment && $scenario != daily-* ]]; then
+if [[ $scenario != segment* && $scenario != daily-* ]]; then
   /usr/bin/osascript <<'AS'
 tell application "System Events"
   tell process "TextEdit"
@@ -276,7 +284,7 @@ AS
   editor ready
 fi
 record_startup before-input
-if [[ $scenario == daily-* ]]; then
+if [[ $scenario == daily-* || $scenario == segment-* ]]; then
   # Confirm actual Japanese text in the blank editor, not a menu label.
   # The converter can start on demand on this first keystroke.
   phase=proof-input
@@ -310,7 +318,7 @@ if [[ $recording == trace ]]; then
 fi
 open_doc "$target"
 case $scenario in
-  segment)  send_key kyouhaiitenki ;;
+  segment*) send_key kyouhaiitenki ;;
   continue) send_key kyouha ;;
   undo|returnfield|daily-on|daily-off) send_key nihonn ;;
 esac
@@ -327,6 +335,7 @@ result=0
 expect_text() {
   observe "$1" "$2"
   if [[ $observed != "$2" ]]; then
+    if [[ $scenario == segment-* ]]; then stop_check segment-text-mismatch; fi
     step "FAIL $phase text mismatch"
     result=3
   fi
@@ -357,7 +366,20 @@ case $scenario in
     send_key a
     expect_text japanese "$expected"
     ;;
-  segment)  send_key ctrlN; observe partial "$expected" ;;
+  segment*)
+    if [[ $scenario == segment-move-* ]]; then
+      send_key right
+      expect_text right "$conversion"
+      send_key left
+      expect_text left "$conversion"
+    fi
+    send_key ctrlN
+    if [[ $scenario == segment ]]; then
+      observe partial "$expected"
+    else
+      expect_text partial "$expected"
+    fi
+    ;;
   continue) send_key i; observe extra "$expected" ;;
   undo)
     send_key return
@@ -380,7 +402,11 @@ case $scenario in
     ;;
 esac
 send_key return
-observe entered "$expected"
+if [[ $scenario == segment-* ]]; then
+  expect_text entered "$expected"
+else
+  observe entered "$expected"
+fi
 save_doc() {
   local i
   send_key save

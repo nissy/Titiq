@@ -193,6 +193,9 @@ Run each case once per fresh clone.
 
 - `segment` uses MS-IME with live conversion on. Type `kyouhaiitenki`,
   Space, Ctrl+N, Return. Expect 今日はいい天気.
+- `segment-on`, `segment-off`, `segment-move-on` and `segment-move-off`
+  compare [partial commits with and without segment movement](#segment-focus-and-partial-commit-in-textedit)
+  using MS-IME in both live modes.
 - `continue` uses Kotoeri with live conversion off. Type `kyouha`,
   Space, `i`, Return. Expect 今日はい.
 - `undo` uses Kotoeri with live conversion off. Type `nihonn`, Space,
@@ -242,6 +245,43 @@ client queries are made for tracing. The trace excludes keystrokes and
 text. Screenshots, accessibility values and the saved file contain the
 synthetic sample. A normal return from a write does not establish that
 TextEdit applied it. Compare these artifacts before interpreting the result.
+
+### Segment focus and partial commit in TextEdit
+
+Keep these four cases paused under [#221](https://github.com/nissy/Titiq/issues/221)
+until normal VM testing is explicitly resumed. Then use separate fresh
+clones with the same Swift package and explicit `normal` for all four.
+Each checks Kana, `nihonn` in a blank `QAProof` document (日本 for `-on`,
+にほん for `-off`). A failed proof leaves the case unverified; no reboot.
+The original `segment` keeps its original startup sequence. The Kotoeri
+`continue` case tests a different key sequence, not the live-off control.
+
+In `QASegment`, type `kyouhaiitenki`, Space. Check `typed` and `converted`.
+The comparison uses the 今日はいい天気 example from
+[#211](https://github.com/nissy/Titiq/issues/211). A different conversion leaves
+the example unverified. Record a text mismatch at `right`, `left`, `partial`
+or `entered` as an observed discrepancy. Both stop before the next key
+(exit 4, see the phase in `.safety-stop`). Later steps remain unverified.
+A saved text mismatch exits 3. Record the actual candidates and focus;
+do not assume the same ranking or segmentation from the text alone.
+
+| Live on | Live off | Keys after Space | Checkpoints before Return |
+| --- | --- | --- | --- |
+| `segment-on` | `segment-off` | Ctrl+N, Return | `partial` |
+| `segment-move-on` | `segment-move-off` | Right, Left, Ctrl+N, Return | `right`, `left`, `partial` |
+
+Compare each `QASegment-<checkpoint>.ax` with its `.png`. Check the
+[MS-IME conversion bindings](../src/data/keymap/ms-ime.tsv) against the
+screen: Right should move focus to the next segment and Left back to the
+first without changing the text. At `partial`, Ctrl+N should commit only
+今日は and leave いい天気 marked. Return is the next key: at `entered`
+the mark should be gone. Check `saved` and `QASegment.saved` for the
+same text exactly once without a newline.
+
+These are expectations, not recorded results. A text match does not prove
+focus movement or a partial commit. If a screenshot is inconclusive,
+leave that check unverified. These cases do not test typing another letter
+into the remaining mark.
 
 ### Everyday typing in TextEdit
 
