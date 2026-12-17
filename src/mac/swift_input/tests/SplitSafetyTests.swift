@@ -1199,7 +1199,9 @@ extension SplitSafetyTests {
         #expect(rig.writes.isEmpty && rig.log.isEmpty)
         #expect(doc.text == "前この後" && pending(rig) == "箸")
         doc.reportedSelection = nil
+        rig.clearLog()
         #expect(try rig.key(.return, scriptedReply(commit: "箸", live: live)) == .consumed)
+        #expect(rig.log.filter { $0 == .mark }.count == 1 && rig.log.filter { $0 == .commit }.count == 1)
         #expect(doc.text == "前この箸後" && doc.mark == nil && !rig.core.hasRemainder)
     }
 

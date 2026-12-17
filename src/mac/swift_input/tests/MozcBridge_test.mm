@@ -1,9 +1,12 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+#import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #import <Foundation/Foundation.h>
 
 #include <memory>
+#include <string>
 #include <utility>
 
 #import "mac/swift_input/BridgeTypes.h"
@@ -21,6 +24,7 @@ using ::mozc::client::ClientFactory;
 using ::mozc::client::ClientMock;
 using ::mozc::commands::Capability;
 using ::mozc::config::Config;
+using ::testing::_;
 using ::testing::DoAll;
 using ::testing::NiceMock;
 using ::testing::NotNull;
@@ -53,11 +57,42 @@ class SwiftMozcBridgeTest : public ::testing::Test {
   // Reads the settings once with the given stored config.
   Capability Configure(const Config &config, BOOL deletion, BOOL suppress) {
     Capability capability;
-    EXPECT_CALL(*mock_, set_client_capability(testing::_)).WillOnce(SaveArg<0>(&capability));
+    EXPECT_CALL(*mock_, set_client_capability(_)).WillOnce(SaveArg<0>(&capability));
     EXPECT_CALL(*mock_, GetConfig(NotNull())).WillOnce(DoAll(SetArgPointee<0>(config), Return(true)));
     EXPECT_TRUE([bridge_ configureDeletion:deletion suppressLive:suppress]);
     testing::Mock::VerifyAndClearExpectations(mock_);
     return capability;
+  }
+
+  // What the A key sends in hiragana: its kana with kana input, else nothing.
+  std::string KanaOfTheAKey() {
+    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:NSZeroPoint
+                                 modifierFlags:0
+                                     timestamp:0
+                                  windowNumber:0
+                                       context:nil
+                                    characters:@"a"
+                   charactersIgnoringModifiers:@"a"
+                                     isARepeat:NO
+                                       keyCode:kVK_ANSI_A];
+    TitiqMappedKey *key = [bridge_ mapEvent:event direct:NO];
+    EXPECT_TRUE(key != nil);
+    if (!key) return "";
+    mozc::commands::KeyEvent sent;
+    EXPECT_CALL(*mock_, SendKeyWithContext(_, _, NotNull()))
+        .WillOnce(DoAll(SaveArg<0>(&sent), Return(true)));
+    TitiqKeyContext *context = [[TitiqKeyContext alloc] initWithRevision:0
+                                                                  secure:NO
+                                                               preceding:nil
+                                                              correction:nil
+                                                            privateInput:nil
+                                                                vertical:NO
+                                                      suppressSuggestion:NO];
+    [bridge_ key:key test:NO mode:mozc::commands::HIRAGANA context:context];
+    testing::Mock::VerifyAndClearExpectations(mock_);
+    EXPECT_EQ(sent.key_code(), 'a');
+    return sent.key_string();
   }
 
   NextClient factory_;
@@ -81,11 +116,24 @@ TEST_F(SwiftMozcBridgeTest, ReadsEverySettingFromOneConfig) {
   EXPECT_TRUE(bridge_.japaneseLayout);
 
   // The next read replaces every value; none is kept from the previous one.
-  Configure(Config(), NO, NO);
+  const Capability next = Configure(Config(), NO, NO);
+  EXPECT_EQ(next.text_deletion(), Capability::NO_TEXT_DELETION_CAPABILITY);
   EXPECT_FALSE(bridge_.liveConversion);
   EXPECT_FALSE(bridge_.correctionContext);
   EXPECT_FALSE(bridge_.yenAsBackslash);
   EXPECT_FALSE(bridge_.japaneseLayout);
+}
+
+// The input method setting decides what a key sends, and a new owner keeps it.
+TEST_F(SwiftMozcBridgeTest, KanaInputFollowsTheSetting) {
+  Config kana;
+  kana.set_preedit_method(Config::KANA);
+  Configure(kana, YES, NO);
+  EXPECT_EQ(KanaOfTheAKey(), "\xE3\x81\xA1");  // ち
+  EXPECT_TRUE([bridge_ prepare]);
+  EXPECT_EQ(KanaOfTheAKey(), "\xE3\x81\xA1");
+  Configure(Config(), YES, NO);
+  EXPECT_EQ(KanaOfTheAKey(), "");
 }
 
 TEST_F(SwiftMozcBridgeTest, FieldWithoutDeletionSaysSo) {
