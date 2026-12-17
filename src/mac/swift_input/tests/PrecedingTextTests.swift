@@ -97,7 +97,11 @@ struct PrecedingTextTests {
             let before = DocumentRange(location: 0, length: 3)
             let reads = point == .textRead ? [before] : []
             // Once the field or protection changes, nothing else is read either.
-            let seen = change == .caretMoves ? doc.readSpans.filter { $0 == before } : doc.readSpans
+            // The core's own read of the selection comes first (#268).
+            let selected = DocumentRange(location: 3, length: 1)
+            #expect(doc.readSpans.first == selected, "\(point)")
+            let seen = change == .caretMoves ? doc.readSpans.filter { $0 == before }
+                : Array(doc.readSpans.dropFirst())
             #expect(seen == reads, "\(point) \(doc.readSpans)")
             #expect(reconversion(rig) == nil && !rig.log.contains(.reconvert), "\(point)")
             #expect(rig.writes.isEmpty && doc.text == "前の文あ" && doc.mark == nil, "\(point)")

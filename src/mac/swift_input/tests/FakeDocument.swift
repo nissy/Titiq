@@ -82,9 +82,12 @@ final class FakeDocument {
         return substring(span)
     }
 
+    // One request for the selected text, read by the adapter or by check().
+    func countSelectionRead() { selectionReads += 1 }
+
     // Only explicit selection reconversion may call this under protection.
     func selectedText() -> Observed<SelectedText> {
-        selectionReads += 1
+        countSelectionRead()
         guard capabilities.contains(.selectedRange) else { return .forbidden }
         guard case .value(let span) = selectedRange() else { return .unavailable }
         guard span.length > 0 else { return .absent }
@@ -200,7 +203,19 @@ final class DocumentClient: NSObject {
     }
 
     @objc func markedRange() -> NSRange { native(document.underline) }
-    @objc func selectedRange() -> NSRange { native(document.selectedRange()) }
+    // An event during the nth query of the selection, after its answer.
+    var afterSelectionQuery: (Int, () throws -> Void)?
+    private var selectionQueries = 0
+
+    @objc func selectedRange() -> NSRange {
+        let answer = native(document.selectedRange())
+        selectionQueries += 1
+        if let (count, hook) = afterSelectionQuery, count == selectionQueries {
+            afterSelectionQuery = nil
+            do { try hook() } catch { failure = error }
+        }
+        return answer
+    }
     @objc func length() -> UInt { UInt(document.length) }
 
     @objc(attributedSubstringFromRange:)

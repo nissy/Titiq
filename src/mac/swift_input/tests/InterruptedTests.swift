@@ -6,14 +6,8 @@ import Testing
 
 extension CoreRig {
     func resolve(_ query: RecoveryQuery) -> RecoveryResult {
-        if document.secure {
-            guard query.protection == .protected else { return .interrupted }
-            return HostAdapter.resolveProtectedMark(document.underline, query: query)
-        }
         let sender = document
-        return host.recover(query, client: DocumentClient(sender)) {
-            self.document === sender && !sender.secure
-        }
+        return host.recover(query, client: DocumentClient(sender)) { self.document === sender }
     }
 }
 

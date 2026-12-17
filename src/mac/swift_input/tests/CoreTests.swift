@@ -51,7 +51,11 @@ final class CoreRig {
     }
 
     let core: Core
-    var host: HostAdapter { HostAdapter(capabilities: core.capabilities) }
+    // Protection is the fake field's, read anew on each call as the system's
+    // is in the product: the rig drives the same checks (#268).
+    var host: HostAdapter {
+        HostAdapter(capabilities: core.capabilities) { [unowned self] in document.secure }
+    }
     private(set) var session: FakeSession
 
     // A step-by-step test may delay delivery of the returned event.
@@ -98,6 +102,8 @@ final class CoreRig {
     // The correction length the converter asks for with a reconversion.
     var reconversionLength: UInt32 = 0
     private(set) var outcomes: [WriteOutcome] = []
+    // What the adapter answered for each selection read.
+    private(set) var selectionAnswers: [Observed<SelectedText>] = []
     var nextModeReply: Reply?
     // A rejected edit can prevent SEND_KEY entirely. Do not require a reply
     // or skip applying a delegated key just because we prepared one.
@@ -230,7 +236,7 @@ final class CoreRig {
         case .external(let token, let action):
             log.append(.external)
             // The fake field is the current one only while the token is.
-            if let tool = action.launch(current: core.isCurrent(token), normal: !document.secure) {
+            if let tool = action.launch(current: core.isCurrent(token), normal: host.protection == .normal) {
                 launches.append(Launch(mode: tool.mode, selection: tool.selection))
             }
             return .externalDone(token)
@@ -246,18 +252,30 @@ final class CoreRig {
             return .observed(token, report)
         case .readSelection(let token, let protection):
             log.append(.readSelection)
-            let selection = document.selectedText()
-            let hook = duringSelectionRead
-            duringSelectionRead = nil
-            try hook?(self)
-            let stable = core.isCurrent(token) && document.secure == (protection == .protected)
-            return .readSelection(token, protection, stable ? selection : .unavailable)
+            let sender = document
+            sender.countSelectionRead()
+            let client = DocumentClient(sender)
+            // The event happens inside the adapter's last query of the
+            // selection, after its answer: the adapter's own checks decide.
+            if let hook = duringSelectionRead {
+                duringSelectionRead = nil
+                client.afterSelectionQuery = (2, { try hook(self) })
+            }
+            let selection = host.selection(client, protection: protection) {
+                self.core.isCurrent(token) && self.document === sender
+            }
+            if let error = client.failure { throw error }
+            // The adapter stopped before that query: the event comes after it.
+            if let (_, hook) = client.afterSelectionQuery { try hook() }
+            selectionAnswers.append(selection)
+            return .readSelection(token, protection, selection)
         case .check(let token, let proof):
             log.append(.check)
             let sender = document
-            guard viaHost, !sender.secure else { return .checked(token, sender.check(proof)) }
+            // Protected checks always use the adapter, as protected writes do (#268).
+            guard viaHost || sender.secure else { return .checked(token, sender.check(proof)) }
             let client = DocumentClient(sender)
-            func current() -> Bool { core.isCurrent(token) && document === sender && !sender.secure }
+            func current() -> Bool { core.isCurrent(token) && document === sender }
             return .checked(token, host.check(proof, in: client, current: current))
         case .recover(let token, let query):
             log.append(.check)
@@ -283,7 +301,7 @@ final class CoreRig {
             func sameTarget() -> Bool {
                 guard let target = request.typingTarget else { return true }
                 return host.matchesTypingTarget(target, client: DocumentClient(sender)) {
-                    self.document === sender && !sender.secure && self.core.isCurrent(request.token)
+                    self.document === sender && self.core.isCurrent(request.token)
                 }
             }
             if request.typingTarget != nil {
@@ -319,7 +337,7 @@ final class CoreRig {
             duringSend = nil
             try hook?(self)
             return .replied(request.token, request.id, response,
-                            protection: document.secure ? .protected : .normal, targetValid: sameTarget())
+                            protection: host.protection, targetValid: sameTarget())
         case .write(let plan):
             let outcome = try write(plan)
             outcomes.append(outcome)
@@ -369,17 +387,12 @@ final class CoreRig {
         nextWriteApplies = true
         nextWriteOutcome = nil
 
-        func current() -> Bool {
-            target === document && core.isCurrent(plan.token) &&
-                target.secure == (plan.protection == .protected)
-        }
+        // As InputDriver: the field and the token. The adapter compares the
+        // protection itself, so any write that meets protection goes to it.
+        func current() -> Bool { target === document && core.isCurrent(plan.token) }
         guard core.isCurrent(plan.token), plan.token.owner == owner else { throw Failure.unauthorizedWrite }
         try before?(self)
-        guard current(), scripted != .notAttempted else {
-            // As HostAdapter.apply: the same field changed only its protection.
-            let reprotected = scripted != .notAttempted && target === document && core.isCurrent(plan.token)
-            return reprotected ? .protectionChanged : .notAttempted
-        }
+        guard scripted != .notAttempted else { return .notAttempted }
 
         func entered() throws {
             switch plan.action {
@@ -389,13 +402,11 @@ final class CoreRig {
             try during?(self)
         }
 
-        // Pass normal split destinations and explicit boundary cases through
-        // the actual SDK adapter. Protected writes still use the scripted
-        // executor; moving them onto the same protection reader is #268.
+        // Pass protected writes, split destinations and explicit boundary
+        // cases through the actual SDK adapter with the field's protection.
         let checked = plan.splitPrefix || plan.anchor?.prefix != nil || plan.recovery != nil || plan.undoID != nil
             || plan.verification == .undoPreview || plan.undoRollback != nil
-        if !target.secure && (viaHost || checked) {
-            try #require(HostAdapter(capabilities: []).protection == .normal)
+        if viaHost || checked || target.secure || plan.protection == .protected {
             let client = DocumentClient(target)
             client.applies = applies
             client.onWrite = entered
@@ -414,11 +425,8 @@ final class CoreRig {
             if !outcome.attempted || outcome == .targetChanged { return outcome }
             return scripted ?? outcome
         } else {
-            let protected = HostAdapter(capabilities: core.capabilities) { target.secure }
-            if target.secure && plan.recovery != nil,
-               protected.recoveryDestination(plan, client: DocumentClient(target), current: current) == nil {
-                return .notAttempted
-            }
+            // Normal on both sides here: only the field and the token remain.
+            guard current() else { return .notAttempted }
             guard case .issued(let permit) = core.issuePermit(plan) else { throw Failure.unauthorizedWrite }
             log.append(.permit)
             writes.append(plan)
@@ -426,10 +434,8 @@ final class CoreRig {
             if applies { try target.write(permit) }
             try after?(self)
         }
-        guard current() else { return .targetChanged }
-        if case .endProtected = plan.recovery, !EditProof.noMark(target.underline) {
-            return .unconfirmed
-        }
+        // As HostAdapter.apply after its write.
+        guard current() && host.protection == plan.protection else { return .targetChanged }
         return scripted ?? .confirmed
     }
 
@@ -610,9 +616,13 @@ struct CoreTests {
         let rig = try CoreRig(doc, live: live, probe: true)
         try rig.notify(.reedit(rig.owner), reply: scriptedReply("nihon", live: live))
         #expect(rig.requests.map(\.context.text) == [.protected])
-        #expect(doc.selectionReads == 2)
-        // The receiver compares the selection once more just before the call.
-        #expect(doc.protectedReadSpans == [try #require(DocumentRange(location: 1, length: 5))])
+        #expect(doc.selectionReads == 1)
+        // The core reads the selection; the call compares it once more
+        // (reconversionContext), the check before the write and the write of
+        // the mark (EditProof.canReplace) again: each read is of the selected
+        // range only (#268).
+        let own = try #require(DocumentRange(location: 1, length: 5))
+        #expect(doc.protectedReadSpans == Array(repeating: own, count: 4))
         #expect(doc.mark == 1..<6)
         #expect(doc.text == "前nihon後")
     }

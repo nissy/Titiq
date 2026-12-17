@@ -175,7 +175,10 @@ extension WriteBoundaryTests {
         rig.duringSelectionRead = { $0.document.secure.toggle() }
         try rig.notify(.reedit(rig.owner))
         #expect(doc.selectionReads == 1)
-        #expect(doc.textReads == 0)
+        // The adapter itself refuses the answer once protection changed.
+        #expect(rig.selectionAnswers == [.unavailable])
+        // The selected text is read before the change and nothing after it (#268).
+        #expect(doc.readSpans == [try #require(DocumentRange(location: 1, length: 1))])
         #expect(rig.requests.isEmpty)
         #expect(rig.writes.isEmpty)
         #expect(doc.text == "前あ後")
