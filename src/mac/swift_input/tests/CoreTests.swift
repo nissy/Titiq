@@ -90,6 +90,8 @@ final class CoreRig {
         set { nextWriteOutcome = newValue ? .unconfirmed : nil }
     }
     var viaHost = false
+    // The correction length the converter asks for with a reconversion.
+    var reconversionLength: UInt32 = 0
     private(set) var outcomes: [WriteOutcome] = []
     var nextModeReply: Reply?
     // A rejected edit can prevent SEND_KEY entirely. Do not require a reply
@@ -275,6 +277,17 @@ final class CoreRig {
             if let contextAtSend {
                 request.context = contextAtSend
                 self.contextAtSend = nil
+            }
+            if viaHost, case .reconvert(let original) = request.kind {
+                // The receiver's own check of the text before the selection.
+                let token = request.token
+                let host = HostAdapter(capabilities: request.context.capabilities) { sender.secure }
+                guard let checked = host.reconversionContext(
+                    DocumentClient(sender), original: original, context: request.context,
+                    correctionLength: reconversionLength,
+                    current: { self.document === sender && self.core.isCurrent(token) })
+                else { return .cancelledBeforeCall(request.token, request.id) }
+                request.context = checked
             }
             if let hook = beforeSend {
                 beforeSend = nil
@@ -548,13 +561,16 @@ struct CoreTests {
         #expect(doc.text == "前日本日本い後")
     }
 
-    @Test func protectedKeysOmitTheProbeAndSelection() throws {
+    // SecureEventInputSuppressesAllSurroundingContext, with Tab as well.
+    @Test(arguments: [false, true])
+    func protectedKeysOmitTheProbeAndSelection(live: Bool) throws {
         let doc = FakeDocument()
         doc.secure = true
-        let rig = try CoreRig(doc, probe: true)
-        try rig.key(.character, scriptedReply("あ"))
-        try rig.key(.return, scriptedReply(commit: "あ"))
-        #expect(rig.requests.map(\.context.text) == [.protected, .protected])
+        let rig = try CoreRig(doc, live: live, probe: true)
+        try rig.key(.character, scriptedReply("あ", live: live))
+        try rig.key(.tab, scriptedReply("あ", live: live))
+        try rig.key(.return, scriptedReply(commit: "あ", live: live))
+        #expect(rig.requests.map(\.context.text) == [.protected, .protected, .protected])
         #expect(doc.selectionReads == 0)
         #expect(doc.textReads == 0)
         #expect(doc.text == "前あ後")
@@ -562,11 +578,13 @@ struct CoreTests {
         #expect(!rig.log.contains(.testKey))
     }
 
-    @Test func protectedExplicitSelectionOnlyReadsItsOwnRange() throws {
+    // ReconvertDoesNotReadTextUnderSecureInput
+    @Test(arguments: [false, true])
+    func protectedExplicitSelectionOnlyReadsItsOwnRange(live: Bool) throws {
         let doc = FakeDocument("前nihon後", selection: 1..<6)
         doc.secure = true
-        let rig = try CoreRig(doc, probe: true)
-        try rig.notify(.reedit(rig.owner), reply: scriptedReply("nihon"))
+        let rig = try CoreRig(doc, live: live, probe: true)
+        try rig.notify(.reedit(rig.owner), reply: scriptedReply("nihon", live: live))
         #expect(rig.requests.map(\.context.text) == [.protected])
         #expect(doc.selectionReads == 2)
         #expect(doc.textReads == 0)

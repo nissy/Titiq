@@ -720,9 +720,12 @@ extension UndoSafetyTests {
         case .request: rig.beforeSend = interrupt
         case .response: rig.duringSend = interrupt
         case .check:
-            doc.onTextRead = {
-                doc.onTextRead = nil
-                do { try interrupt(rig) } catch { Issue.record(error) }
+            // The receiver also reads before sending; the check follows the reply.
+            rig.duringSend = { _ in
+                doc.onTextRead = {
+                    doc.onTextRead = nil
+                    do { try interrupt(rig) } catch { Issue.record(error) }
+                }
             }
         case .write: rig.beforeWrite = interrupt
         }

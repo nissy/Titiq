@@ -113,6 +113,9 @@ ranking ([#59](https://github.com/nissy/Titiq/issues/59)) have separate checks.
 Use the same pairs with live conversion on and off. Consecutive key-down
 events less than 0.5 seconds apart can form a pair. Another key, a click,
 a focus change or an interval of 0.5 seconds or longer starts a new sequence.
+A pair of Eisu presses follows the same rule: a click between them starts a
+new sequence, so the second press is not a double press
+([#223](https://github.com/nissy/Titiq/issues/223)).
 
 | State before the first press | Second press | Third press | Fourth press |
 | --- | --- | --- | --- |
@@ -182,7 +185,7 @@ can run another input event before they return.
 
 | State during the operation | Normal key | Reconvert selection |
 | --- | --- | --- |
-| Same unprotected edit | Read the preceding text once. Retry a rejected long range with a shorter one. Keep complete Unicode characters at each boundary. | Use the same rules for the text before the selection. |
+| Same unprotected edit | Read the preceding text once. Retry a rejected long range with a shorter one, also when the application raises an exception for it, unless the field or protection changed meanwhile ([#223](https://github.com/nissy/Titiq/issues/223)). Keep complete Unicode characters at each boundary. | Use the same rules for the text before the selection. |
 | Protected from the start | Send the key as password input without reading the document. | Only the explicitly selected text can be read. Send it as password input without surrounding text. |
 | Protection starts during a query | Stop reading, discard both copies of the preceding text and send the key as password input. | Stop reading and cancel the request. |
 | Focus changes or another edit takes over | Stop the old key, including any retry after reconnection. | Abandon the old selection. |
@@ -251,7 +254,7 @@ has ended. An unavailable range alone cannot establish that.
 
 For an uninterrupted edit, the [Objective-C++ controller](../src/mac/mozc_imk_input_controller.mm#L1236-L1261)
 checks for the end of the mark using its range alone. [Preparing the request](../src/mac/mozc_imk_input_controller.mm#L1281-L1302)
-can separately read the selection. In Swift, [observing an ordinary key](../src/mac/swift_input/HostAdapter.swift#L69-L80)
+can separately read the selection. In Swift, [observing an ordinary key](../src/mac/swift_input/HostAdapter.swift#L79-L90)
 also queries the selection when allowed. Unless that query is forbidden,
 [InputDriver](../src/mac/swift_input/InputDriver.swift#L180-L187) asks for the document length.
 Under protection, both paths limit this check to the marked range.
@@ -304,7 +307,7 @@ even if the previous key changed the script or moved a segment.
 | Reconvert a selection on Mac | Verify the selected text and its position again when the response arrives. | A successful replacement uses the selected range once. A declined multiline selection must not affect typing after moving the caret. | Mac `ReconvertWithoutTextNeverReplacesAnEarlierSelection`, `ReplacementRangeIsUsedOnceForTheMarkedText`, LiveEditor `reconversion_declined_then_typing` |
 | Commit or undo when the app reports the caret as the mark location | Keep the original UTF-16 span. Verify the text and caret there before using an end-caret report. | After undo, Ctrl+K can change 日本 to ニホン, even if the app had no marked range before undo. Leave a different mark on the next word alone. | Mac `DoubleKanaUsesTheSameSpanBeforeAndAfterRecommit`, `UndoWithCaretReportedOnlyAfterMarkSupportsCtrlKAndEnter`, `UndoDoesNotClaimAnIdenticalAdjacentMark` |
 | First edit after an inferred restoration | Recheck the original span before dispatch and before writing. Reuse the read size that worked at commit, including for a longer reading. | If the text or caret cannot be verified, do not send a commit. A later key can retry the check. Roll back a declined preview only if its original span and text still match. Do not replay the earlier key. | Mac `UndoNeedsTextAndCaretToVerifyAnInferredMark`, `UnverifiedRestorationDoesNotCommitOrLearn`, `UndoWithCaretMarkAndLongerReadingLeavesSuffixAlone` |
-| Restored mark across a field change, input protection, or failed reconnection | Keep the original range with its owner. Verify it again before resolving the mark. Never read protected text. | The next key must leave adjacent words intact, including an identical word. If the app has already ended the mark, accept the first new character. | Mac `ReturningToSelectedRestoredWordKeepsTheFirstKey`, `FirstKeySurvivesWhenTheAppEndsTheRestoredMark`, `CancellationDuringMarkQuerySupersedesTheKey`, `UndoChangesOnlyTheVerifiedWordWhenTheNextMarkLooksIdentical`, `UndoAtPreviousCaretNeverRedirectsTheNextKeyIntoTheSuffix` |
+| Restored mark across a field change, input protection, or failed reconnection | Keep the original range with its owner. Verify it again before resolving the mark. Never read protected text. | The next key must leave adjacent words intact, including an identical word. If the app has already ended the mark, accept the first new character. A candidate choice or a correction arriving while the mark is queried does not drop the key ([#223](https://github.com/nissy/Titiq/issues/223)). | Mac `ReturningToSelectedRestoredWordKeepsTheFirstKey`, `FirstKeySurvivesWhenTheAppEndsTheRestoredMark`, `CancellationDuringMarkQuerySupersedesTheKey` (the old controller dropped the key), Swift `noticeDuringTheRestoredMarkQueryKeepsTheKey`, `UndoChangesOnlyTheVerifiedWordWhenTheNextMarkLooksIdentical`, `UndoAtPreviousCaretNeverRedirectsTheNextKeyIntoTheSuffix` |
 | Undo on Mac by Ctrl+Backspace or Kana twice with no selection | Check the caret, the committed span and its text before requesting undo. The session checks the commit ID before reversing learning. | Replace that same span only if still valid on reply. For 前😀後 the emoji occupies two UTF-16 units starting at index 1, even though the session counts it as one character. | Mac `UndoReplacesOnlyTheCommittedUtf16Range`, `UndoChecksSelectionAgainWhenTheResponseArrives`, `UndoChecksCommitIdBeforeRevertingLearning` in SessionTest, LiveEditor `undo_supplementary_characters` |
 | Undo interrupted on Mac | Preview the editable text without changing learning. Stop if the caret, text, input field or privacy setting changes during verification. | Keep the original learning if the app declines the replacement. Once the app accepts it, apply the undo preference once for that commit ID. | Mac `UndoChecksTheCaretAndPrivacyAfterReadingText`, `UndoRequiresTheApplicationToAcceptTheMark`, Session `UndoLearnsAccordingToTheAppliedReplacement`, `ZenzTurnDownsTakenBackUndoByUndo` |
 | Undo a commit through a deletion-capable Session client | Restore only the text identified by that commit. A first-segment submission can be undone before it has learned anything. | Never use another commit's learning. When a prefix already submitted stays in the document after undoing the final commit, it can still account for the retained learning. | `UndoUsesLearningFromTheSpecificCommit` |
