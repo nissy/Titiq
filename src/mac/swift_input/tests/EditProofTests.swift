@@ -812,3 +812,44 @@ extension EditProofTests {
         }
     }
 }
+
+extension EditProofTests {
+    @Test(arguments: [false, true])
+    func settingsRefreshCarriesTheCurrentFieldCapabilitiesToTheNextKey(dictionaryActive: Bool) throws {
+        let dictionary = FakeDocument()
+        dictionary.capabilities = EditProof.capabilities(bundle: "example.Tool.DictionaryTool", prefix: "example")
+        let ordinary = FakeDocument()
+        ordinary.capabilities = EditProof.capabilities(bundle: "example.Tool.DictionaryTool.Other", prefix: "example")
+        let previous = dictionaryActive ? ordinary : dictionary
+        let current = dictionaryActive ? dictionary : ordinary
+        let rig = try CoreRig(previous)
+        let previousOwner = rig.owner
+        try #require(rig.core.capabilities.contains(.suppressLiveConversion) == !dictionaryActive)
+        try rig.activate(current)
+        rig.clearLog()
+        try #require(!rig.core.settings.correctionContext)
+
+        guard case .perform(.refreshSettings(let token, let caps)) = rig.step(.mode(rig.owner, .hiragana))
+        else { throw CoreRig.Failure.unexpectedCommand }
+        #expect(token.owner == rig.owner && token.owner.field != previousOwner.field)
+        #expect(caps == current.capabilities)
+        #expect(caps.contains(.suppressLiveConversion) == dictionaryActive)
+
+        // Change only correction context. The rig neither reads real settings
+        // nor computes effective live conversion from the capability.
+        let refreshed = InputSettings(mode: .hiragana, liveConversion: false,
+                                      correctionContext: true, yenAsBackslash: false)
+        try rig.notify(.settingsRefreshed(token, refreshed))
+        #expect(rig.requests.isEmpty)
+        let answer = try rig.press(.text("あ"))
+        #expect(answer == .consumed)
+        #expect(rig.log.filter { $0 == .testKey || $0 == .key } == [.testKey, .key])
+        #expect(rig.requests.count == 2)
+        #expect(rig.requests.allSatisfy {
+            $0.token.owner == token.owner && $0.context.capabilities == current.capabilities &&
+                $0.context.settings.correctionContext
+        })
+        #expect(previous.text == "前後")
+        #expect(current.text == "前あ後" && current.mark == 1..<2)
+    }
+}
