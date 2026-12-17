@@ -409,6 +409,7 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 
 **旧166本と別に追う操作**　以下は[状態表](titiq_swift_input.md#状態とキー)から続けた両モードの検査。変換の応答は模型で与える。実際の変換結果や OS による入力ソースの変更は別に確かめる。
 
+- [Delete の復元失敗](../src/mac/swift_input/tests/InterruptedTests.swift#L805)では、両モードの「前あい後」を通常は「あ」に短縮し、復元失敗時は元の「あい」を1回だけ確定する。Delete の再送・アプリへの委譲がなく、次の「う」だけが新しく入力されて Return で確定することを、本文・下線・送信順で比較する。
 - [直入力とかな](../src/mac/swift_input/tests/CoreTests.swift#L881)では、英数の後の a・Space・Delete を1打ずつアプリに渡し、かな→「あ」→Return で「前aあ後」にする。
 - [下線中の英数](../src/mac/swift_input/tests/CoreTests.swift#L910)では「あ」に半角の a を追加。復帰先の指定がない場合、Return で「あa」を確定し、直入力で次の a をアプリに渡す。両方の試験で OFF の応答あり・なしを分け、モード指定と ON・OFF の種類・回数・順番を照合する。
 - [変換候補を選んでからの追加入力](../src/mac/swift_input/tests/MatrixReplayTests.swift#L85)では「確定後開始」は文字によらず別の編集になり、「追加」「継続」では同じ編集が続くことを番号で確認する。「今日は」「きょうは」のそれぞれに「い」を2回続けて Return。ライブオンは全体を1回、オフは選んだ語と「いい」を分けて計2回確定し、下線と候補を残さない。「いい」は模型の表示例。実変換では選んだ語と続く読みの保持を調べる。
@@ -520,7 +521,7 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 - [KeyReadsTheTextOnceForMozcAndZenz](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7121)
 - [KeyWithoutZenzReadsForMozcOnly](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7157)
 - [KeyWhoseZenzRequestFailsReadsForMozcOnly](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7179)
-- [KeyContextStopsReadingWhenProtectionOrFocusChanges](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7228)
+- [KeyContextStopsReadingWhenProtectionOrFocusChanges](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7228) の復元失敗後の保護継続・解除は [Swift の段階別模型](../src/mac/swift_input/tests/InterruptedTests.swift#L843)で照合する。保護中に元の下線を終えた処理の完了後、再観測を取得する直前だけ保護を外す。両設定で同じ打鍵に対する再送要求は、元の処理と同じトークンで1回、保護付き・前文なし。新しい下線は模型の応答文字だけ。解除後は現在の選択を観測する場合があるが、本文は照会しない。旧試験の挿入呼び出し中の解除、実際のキーイベントの再送、通信での保護状態の伝達は未確認。
 - [KeysThatGoToTheApplicationChangeTheRevision](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7472)
 - [ClickChangesTheRevision](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7505)
 

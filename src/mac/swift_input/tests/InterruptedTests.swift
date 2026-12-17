@@ -799,3 +799,109 @@ extension InterruptedTests {
         #expect(doc.selectedRangeReads == reads.0 && doc.textReads == reads.1)
     }
 }
+
+extension InterruptedTests {
+    @Test(arguments: [false, true], [false, true])
+    func failedDeleteFinishesTheMarkWithoutRepeatingTheKey(live: Bool, reconnects: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        let doc = rig.document
+        try rig.key(.character, scriptedReply("あい", live: live))
+        try #require(doc.text == "前あい後" && doc.mark == 1..<3 && doc.selection == 3..<3)
+        rig.clearLog()
+        let delete = if reconnects { try rig.key(.delete, failed) } else { try rig.press(.delete) }
+        #expect(delete == .consumed)
+        let writes: [CoreRig.Action] = [.key, .mark, .commit, .reset, .delegate]
+        let first: [CoreRig.Action] = [.key, reconnects ? .commit : .mark]
+        #expect(rig.log.filter { writes.contains($0) } == first)
+        #expect(rig.requests.count == 1)
+        #expect(doc.text == (reconnects ? "前あい後" : "前あ後"))
+        #expect(doc.mark == (reconnects ? nil : 1..<2))
+        #expect(doc.selection == (reconnects ? 3..<3 : 2..<2))
+        if reconnects { #expect(rig.writes.map(\.target) == [.implicitMark(length: 2)]) }
+        #expect(rig.session.commits == 0)
+
+        let next = try rig.press(.text("う"), character: "u")
+        let text = reconnects ? "前あいう後" : "前あう後"
+        #expect(next == .consumed)
+        #expect(doc.text == text)
+        #expect(doc.mark == (reconnects ? 3..<4 : 1..<3))
+        #expect(doc.selection == (reconnects ? 4..<4 : 3..<3))
+        let enter = try rig.press(.enter)
+        #expect(enter == .consumed)
+        #expect(doc.text == text && doc.mark == nil)
+        #expect(doc.selection == (reconnects ? 4..<4 : 3..<3))
+        #expect(rig.log.filter { writes.contains($0) } == first + [.key, .mark, .key, .commit])
+        #expect(rig.requests.count == 3)
+        #expect(rig.requests.allSatisfy { $0.context.settings.liveConversion == live })
+        #expect(rig.session.commits == 1)
+    }
+
+    // Re-read the field after the protected write has completed, not while
+    // the SDK is still carrying out or verifying that write.
+    @Test(arguments: [false, true], [false, true])
+    func retryKeepsProtectionObservedByTheFailedKey(live: Bool, releases: Bool) throws {
+        let doc = FakeDocument()
+        doc.secure = true
+        let rig = try CoreRig(doc, live: live)
+        try rig.key(.character, scriptedReply("あい", live: live))
+        try #require(doc.secure && doc.text == "前あい後" && doc.mark == 1..<3)
+        try #require(rig.requests.map(\.context.text) == [.protected])
+        let originalReads = (selection: doc.selectedRangeReads, text: doc.textReads)
+        rig.clearLog()
+
+        let observe = try finishProtectedReplayMark(in: rig)
+        try #require(doc.secure && doc.text == "前あい後" && doc.mark == nil && doc.selection == 3..<3)
+        #expect(doc.selectedRangeReads == originalReads.selection && doc.textReads == originalReads.text)
+        doc.secure = !releases
+        let observation = doc.observation
+        switch (releases, observation) {
+        case (true, .normal(.absent, .value)), (false, .protected(.absent)): break
+        default: throw CoreRig.Failure.unexpectedCommand
+        }
+        guard case .perform(.send(let retry)) = rig.step(.observed(observe, observation)),
+              case .key = retry.kind, rig.core.beginRequest(retry) else { throw CoreRig.Failure.invalidRequest }
+        #expect(rig.requests.first?.token == retry.token && rig.requests.first?.id != retry.id)
+        #expect(retry.context.text == .protected && retry.precedingLength == nil)
+        let response = rig.accept(scriptedReply("う", live: live), for: retry,
+                                  protection: doc.secure ? .protected : .normal)
+        let answer = try rig.drive(response, reply: nil, then: nil)
+        #expect(answer == .consumed)
+        #expect(rig.requests.map(\.context.text) == [.protected, .protected])
+        #expect(rig.requests.allSatisfy { $0.context.settings.liveConversion == live && $0.precedingLength == nil })
+        #expect(rig.log.filter { $0 == .mark || $0 == .commit || $0 == .delegate } == [.mark])
+        #expect(doc.text == "前あいう後" && doc.mark == 3..<4 && doc.selection == 4..<4)
+        #expect(doc.textReads == originalReads.text)
+        if !releases { #expect(doc.selectedRangeReads == originalReads.selection) }
+    }
+
+    private func finishProtectedReplayMark(in rig: CoreRig) throws -> Token {
+        let doc = rig.document
+        guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)),
+              case .perform(.send(let request)) = rig.step(.observed(token, doc.observation)),
+              case .key = request.kind, rig.core.beginRequest(request) else { throw CoreRig.Failure.invalidRequest }
+        try #require(request.context.text == .protected)
+        let result = rig.accept(failed, for: request, protection: .protected)
+        guard case .perform(.recover(let owner, let query)) = rig.step(result),
+              case .perform(.write(let plan)) = rig.step(.recovered(owner, rig.resolve(query))) else {
+            throw CoreRig.Failure.unexpectedCommand
+        }
+        let span = try #require(DocumentRange(location: 1, length: 2))
+        try #require(plan.target == .selection(span) && plan.protection == .protected)
+        // Use the same protected destination proof and controlled document
+        // write as CoreRig, without changing the process's actual protection.
+        let destination = HostAdapter.recoveryDestination(plan, client: DocumentClient(doc)) {
+            rig.core.isCurrent(plan.token) && doc.secure
+        }
+        guard case .some(.protected) = destination, case .commit("あい") = plan.action,
+              case .issued(let permit) = rig.core.issuePermit(plan) else { throw CoreRig.Failure.unauthorizedWrite }
+        try doc.write(permit)
+        try #require(doc.secure && EditProof.noMark(doc.underline))
+        var next = rig.step(.wrote(plan.token, plan.ordinal, .confirmed))
+        if case .perform(.present(let token, .hideCandidates)) = next {
+            next = rig.step(.presented(token, succeeded: true))
+        }
+        guard case .perform(.observe(let retry)) = next else { throw CoreRig.Failure.unexpectedCommand }
+        return retry
+    }
+}
