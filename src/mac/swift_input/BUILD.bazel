@@ -4,7 +4,7 @@
 load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_swift//swift:swift_library.bzl", "swift_library")
 load("@rules_swift//swift:swift_test.bzl", "swift_test")
-load("//:build_defs.bzl", "mozc_objc_library", "mozc_objc_test", "mozc_py_binary")
+load("//:build_defs.bzl", "mozc_cc_library", "mozc_cc_test", "mozc_objc_library", "mozc_objc_test", "mozc_py_binary")
 
 package(default_visibility = ["//visibility:private"])
 
@@ -26,6 +26,15 @@ TRACE_DEFINES = select({
     ":trace_synthetic_input": ["TITIQ_SWIFT_TRACE"],
     "//conditions:default": [],
 })
+
+# Pure C++ so that it stays out of the Swift module and runs without IMK.
+mozc_cc_library(
+    name = "renderer_layout",
+    srcs = ["RendererLayout.cc"],
+    hdrs = ["RendererLayout.h"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//protocol:renderer_cc_proto"],
+)
 
 mozc_objc_library(
     name = "bridge",
@@ -55,6 +64,7 @@ mozc_objc_library(
         "InputMethodKit",
     ],
     deps = [
+        ":renderer_layout",
         "//base:const",
         "//base/mac:mac_process",
         "//base/mac:mac_util",
@@ -147,6 +157,19 @@ mozc_objc_test(
     deps = [
         ":bridge",
         "//testing:gunit_main_objc",
+    ],
+)
+
+# The renderer bridge's geometry and writing direction, without IMK (#259, #260).
+mozc_cc_test(
+    name = "renderer_layout_test",
+    size = "small",
+    srcs = ["tests/RendererLayout_test.cc"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":renderer_layout",
+        "//protocol:renderer_cc_proto",
+        "//testing:gunit_main",
     ],
 )
 

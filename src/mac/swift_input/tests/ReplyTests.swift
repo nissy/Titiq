@@ -303,4 +303,29 @@ extension ResilienceTests {
         #expect(ExternalAction.launch(4).launch(current: false, normal: true) == nil)
         #expect(ExternalAction.open("https://example.invalid/").launch(current: true, normal: true) == nil)
     }
+
+    // #259: a display and a request name the edit they belong to, so a new
+    // edit, or none, never inherits a writing direction stated for another.
+    @MainActor
+    @Test(arguments: [false, true])
+    func displaysAndRequestsNameTheirEdit(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("に"))
+        let first = try #require(rig.core.phase.mark?.version.edit)
+        #expect(rig.requests.last?.edit == nil)
+        #expect(rig.presentedEdits.last == first)
+        try rig.key(.character, scriptedReply("にほ"))
+        #expect(rig.requests.last?.edit == first)
+        #expect(rig.presentedEdits.last == first)
+        // The application ends the mark itself. No display says so.
+        rig.document.mark = nil
+        try rig.key(.character, scriptedReply("ん"))
+        #expect(rig.requests.last?.edit == nil)
+        let second = try #require(rig.core.phase.mark?.version.edit)
+        #expect(second != first)
+        #expect(rig.presentedEdits.last == second)
+        try rig.key(.return, scriptedReply(commit: "ん"))
+        #expect(rig.requests.last?.edit == second)
+        #expect(rig.presentedEdits.last == .some(nil))
+    }
 }

@@ -280,6 +280,30 @@ on and off. Only the latest update can publish a position from the host.
 | Change fields while the host switches input mode | Only the new field may schedule its correction. | `CandidateFocusKeepsTheNewCallbackDuringModeChange` |
 | Switch fields before a click or a pin menu action arrives, including a return to the original field or reuse of its controller | Ignore the old action even if both fields show identical rows. Only a new action may select, commit, pin or unpin. | `CandidateFocusRejectsDelayedRendererActions` |
 
+### Window position and writing direction on Mac
+
+The same rules apply with live conversion on and off. The renderer bridge
+measures the application and
+[RendererLayout](../src/mac/swift_input/RendererLayout.h) decides the command.
+
+- **A failed position query keeps a shown window where it was** (#260). When
+  the application cannot locate the line this time (an exception or no
+  baseline), a shown window stays at its last line. The ruby, the word bounds
+  and the correction are measured only against a line measured now, so none
+  is carried from an earlier spelling. A window that is not shown does not
+  appear at an old position, and leaving the field forgets the position.
+- **The direction is written only when the application states it** (#259).
+  Otherwise the renderer infers it from the shape. A stated direction belongs
+  to one edit: it lasts while that edit continues, also while its window is
+  hidden, and the next edit, or no edit, starts without one. Displays, hides
+  and requests name their edit, so an edit that the application ended without
+  a display never lends its direction to the next. A request sends the
+  vertical context only for the edit whose direction is vertical.
+
+`RendererLayoutTest` checks both rules in both live settings, and
+`ReplyTests.displaysAndRequestsNameTheirEdit` checks the edit each display and
+request names.
+
 Each uninterrupted activation owns one random ID. The Mac receiver adds it
 to the copy of the list sent to the renderer, including nested lists, and
 removes it before forwarding a valid action to the converter. The ID never

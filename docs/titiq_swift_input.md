@@ -125,7 +125,7 @@ SPDX-License-Identifier: BSD-3-Clause
 [統合版の検査](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/session/session_test.cc#L27989-L28030)では Space 1回の「今日は」と2回の「きょうは」の両方で、続けて i を2回打ち、前の語の確定範囲と残る読みを比べる。
 Mac 標準で確認できたのは未確定範囲の差。手動で変えた文節境界を保つ根拠は #55。F・RC に差を広げない。
 
-**現行の分岐**　Swift 版が[英数の単打を受ける](../src/mac/swift_input/KeyRouting.swift#L58-L66)と、下線があれば半角英数、なければ直入力への[切り替え](../src/mac/swift_input/Mode.swift#L35-L43)を求める。
+**現行の分岐**　Swift 版が[英数の単打を受ける](../src/mac/swift_input/KeyRouting.swift#L59-L67)と、下線があれば半角英数、なければ直入力への[切り替え](../src/mac/swift_input/Mode.swift#L35-L43)を求める。
 「下線なし」を切り替えの前提にしたのは[旧試作の `requestMode`](https://github.com/nissy/Titiq/blob/368810600223eadb7c37a27c0c71702b3cc9f6cc/src/mac/lifecycle_trial/ModeTransition.swift)。
 
 **実動は要再確認**　F・RC の追加入力と下線中の英数切替後の次打は、[#223](https://github.com/nissy/Titiq/issues/223) で統合版の同じ操作と比較する。

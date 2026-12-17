@@ -198,8 +198,9 @@ struct CandidateAction: Sendable {
 }
 
 enum Presentation: Sendable {
-    case showCandidates(ListID, Reply, live: Bool)
-    case hideCandidates(ListID)
+    // The edit a display belongs to, or nil for none (#259).
+    case showCandidates(ListID, Reply, live: Bool, edit: EditID?)
+    case hideCandidates(ListID, edit: EditID?)
     case mode(InputMode?)
 }
 
@@ -241,6 +242,8 @@ struct Request: Sendable {
     var precedingLength: UInt32?
     var typingTarget: TypingTarget?
     var changingOwner = false
+    // The edit this request continues, or nil for none (#259).
+    var edit: EditID?
 }
 
 enum WriteTarget: Equatable, Sendable {

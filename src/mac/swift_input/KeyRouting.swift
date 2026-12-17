@@ -25,6 +25,7 @@ extension Core {
             privateInput: nil)
         var request = Request(token: frame.token, id: RequestID(number()), kind: kind,
                               revision: revision, context: context)
+        request.edit = phase.mark?.version.edit
         if case .resetContext = kind, case .activate(let changed) = frame.trigger {
             request.changingOwner = changed
         }

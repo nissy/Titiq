@@ -484,7 +484,7 @@ final class Core {
     func withdrawCandidates() -> Presentation {
         let list = state.candidates?.list ?? ListID(number())
         state.candidates = nil
-        return .hideCandidates(list)
+        return .hideCandidates(list, edit: phase.mark?.version.edit)
     }
 
     typealias Reservation = (id: ReservationID, callback: Reply.Callback, due: UInt64, edit: EditVersion?)
