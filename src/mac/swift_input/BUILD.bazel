@@ -135,6 +135,21 @@ mozc_objc_library(
     ],
 )
 
+# Mark styles are cached for the process. Keep the system and fallback tests independent.
+mozc_objc_test(
+    name = "mark_styles_test",
+    size = "small",
+    srcs = ["tests/MarkStyles_test.mm"],
+    sdk_frameworks = [
+        "AppKit",
+        "InputMethodKit",
+    ],
+    deps = [
+        ":bridge",
+        "//testing:gunit_main_objc",
+    ],
+)
+
 mozc_objc_test(
     name = "tool_actions_test",
     size = "small",

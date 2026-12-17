@@ -3,12 +3,12 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # run.zsh --put=.../Titiq.pkg --put=.../tis_tool --put=guest/e2e_textedit.zsh \
-#   --out=<new directory> guest/split_textedit.zsh <segment|continue|undo|returnfield> \
+#   --out=<new directory> guest/split_textedit.zsh <scenario> \
 #   <pkg sha256> <tis_tool sha256> [normal|trace]
 
 emulate -L zsh
 setopt err_exit no_unset pipe_fail
-[[ -n ${SSH_CONNECTION:-} && ${TITIQ_VM_PASS:-0} == 1 &&
+[[ -n ${SSH_CONNECTION:-} && ${TITIQ_VM_PASS:-0} == [12] &&
    ${TITIQ_VM_OUT:-} == "$HOME/titiq_vm/out" && $PWD == "$HOME/titiq_vm/in" &&
    $HOME == /Users/admin && $(id -un) == admin &&
    $(/usr/sbin/sysctl -n hw.model) == VirtualMac* ]] || exit 4
@@ -19,6 +19,9 @@ readonly profile="$HOME/Library/Application Support/Titiq"
 readonly scenario=${1:?} pkg_digest=${2:?} tool_digest=${3:?} recording=${4-trace}
 [[ $recording == normal || $recording == trace ]] || exit 2
 case $scenario in
+  daily-on|daily-off)
+    target=QADaily; proof=にほん; conversion=日本; expected=にほんいaあ
+    if [[ $scenario == daily-on ]]; then proof=日本; fi ;;
   segment)  target=QASegment; proof=日本; conversion=今日はいい天気; expected=$conversion ;;
   continue) target=QAContinue1; proof=にほん; conversion=今日は; expected=今日はい ;;
   undo) target=QAUndo; proof=にほん; conversion=日本; expected=日本は ;;
@@ -34,8 +37,15 @@ source <(sed -e '/^chmod +x \.\/tis_tool$/,$d' -e 's/^  sudo /  sudo -n /' \
 phase=preflight
 trap 'rc=$?; if (( rc != 0 && rc != 3 )); then print -r -- "$phase rc=$rc" >> "$OUT/.safety-stop"; fi' EXIT
 stop_check() { step "STOP $phase $*"; exit 4; }
-[[ ! -e $APP && ! -e $profile && ! -e $OUT/.safety-stop && ! -e $OUT/result.txt ]] ||
+[[ ! -e $OUT/.safety-stop && ! -e $OUT/result.txt ]] ||
   stop_check initial-state
+if [[ $TITIQ_VM_PASS == 1 ]]; then
+  [[ ! -e $APP && ! -e $profile ]] || stop_check initial-state
+else
+  [[ $recording == normal && $scenario == daily-* && -d $APP && -d $profile &&
+     -f $OUT/relogin.txt && $(<"$OUT/relogin.txt") == "$scenario $pkg_digest $tool_digest" &&
+     $(<"$OUT/QAProof-composing.ax") == nihonn ]] || stop_check unexpected-resume
+fi
 print -r -- "$scenario $recording" > "$OUT/scenario.txt"
 if [[ -d /Applications/Microsoft\ Word.app || -d $HOME/Applications/Microsoft\ Word.app ]]; then
   print present > "$OUT/word.txt"
@@ -49,43 +59,47 @@ pkgutil --check-signature Titiq.pkg > "$OUT/package.txt"
 spctl --status > "$OUT/policy.txt"
 grep -q 'assessments enabled' "$OUT/policy.txt" || stop_check policy
 chmod +x ./tis_tool
-before=$(./tis_tool list)
-[[ $before != *"$BUNDLE_ID enabled=true"* ]] || stop_check enabled-before-install
-mkdir -p "$profile"
-# config.proto fields 41 (session_keymap) and 69 (use_live_conversion).
-case $scenario in
-  segment)  printf '\310\002\002\250\004\001' ;;
-  continue|undo|returnfield) printf '\310\002\003\250\004\000' ;;
-esac > "$profile/config1.db"
-od -An -tx1 "$profile/config1.db" > "$OUT/config.hex"
 
-phase=system-settings
-/usr/bin/open -b com.apple.systempreferences
-/usr/bin/osascript <<'AS'
-tell application "System Events"
-  repeat 100 times
-    if exists process "SecurityAgent" then
-      if frontmost of process "SecurityAgent" then error "authentication requested"
-    end if
-    if exists process "System Settings" then
-      tell process "System Settings"
-        if frontmost and (count of windows) > 0 then
-          repeat with w in windows
-            if (count of sheets of w) > 0 then error "unexpected sheet"
-          end repeat
-          if (count of UI elements of front window) > 0 then return
-        end if
-      end tell
-    end if
-    delay 0.2
-  end repeat
-  error "settings unavailable"
-end tell
+if [[ $TITIQ_VM_PASS == 1 ]]; then
+  before=$(./tis_tool list)
+  [[ $before != *"$BUNDLE_ID enabled=true"* ]] || stop_check enabled-before-install
+  mkdir -p "$profile"
+  # config.proto fields 41 (session_keymap) and 69 (use_live_conversion).
+  case $scenario in
+    segment)  printf '\310\002\002\250\004\001' ;;
+    daily-on) printf '\310\002\003\250\004\001' ;;
+    continue|undo|returnfield|daily-off) printf '\310\002\003\250\004\000' ;;
+  esac > "$profile/config1.db"
+  od -An -tx1 "$profile/config1.db" > "$OUT/config.hex"
+
+  phase=system-settings
+  /usr/bin/open -b com.apple.systempreferences
+  /usr/bin/osascript <<'AS'
+  tell application "System Events"
+    repeat 100 times
+      if exists process "SecurityAgent" then
+        if frontmost of process "SecurityAgent" then error "authentication requested"
+      end if
+      if exists process "System Settings" then
+        tell process "System Settings"
+          if frontmost and (count of windows) > 0 then
+            repeat with w in windows
+              if (count of sheets of w) > 0 then error "unexpected sheet"
+            end repeat
+            if (count of UI elements of front window) > 0 then return
+          end if
+        end tell
+      end if
+      delay 0.2
+    end repeat
+    error "settings unavailable"
+  end tell
 AS
-phase=install
-umask 022
-install_and_allow
-umask 077
+  phase=install
+  umask 022
+  install_and_allow
+  umask 077
+fi
 
 editor() {
   /usr/bin/osascript - "$label" "$1" "${2:-}" <<'AS'
@@ -153,6 +167,12 @@ on run argv
         key code 36
       else if opName is "kanaPair" then
         key code {104,104}
+      else if opName is "kana" then
+        key code 104
+      else if opName is "eisu" then
+        key code 102
+      else if opName is "delete" then
+        key code 51
       else if opName is "h" then
         key code 4
       else if opName is "a" then
@@ -171,7 +191,7 @@ AS
 }
 
 ensure_source() {
-  [[ $(./tis_tool current) == "$HIRAGANA" ]] || stop_check input-source
+  [[ $(./tis_tool current) == "${input_source:-$HIRAGANA}" ]] || stop_check input-source
   pgrep -xu "$UID" Titiq >/dev/null || stop_check exited
   pgrep -xu "$UID" TitiqConverter >/dev/null || stop_check converter-exited
 }
@@ -207,7 +227,11 @@ observe() {
   [[ -s "$OUT/$phase.png" ]] || stop_check empty-screenshot
 }
 
-open_doc QAProof
+if [[ $TITIQ_VM_PASS == 1 ]]; then
+  open_doc QAProof
+else
+  open_doc QAProofRetry
+fi
 sleep 1
 ./tis_tool select "$HIRAGANA"
 /usr/bin/open -a Finder
@@ -219,7 +243,7 @@ sleep 3
 # TIS may already report Hiragana while the focused editor still types
 # Latin text. Explicitly select the menu item in the focused application.
 ./tis_tool current > "$OUT/source-after-focus.txt"
-if [[ $scenario != segment ]]; then
+if [[ $scenario != segment && $scenario != daily-* ]]; then
   /usr/bin/osascript <<'AS'
 tell application "System Events"
   tell process "TextEdit"
@@ -252,8 +276,24 @@ AS
   editor ready
 fi
 record_startup before-input
-send_key nihonn
+if [[ $scenario == daily-* ]]; then
+  # Confirm actual Japanese text in the blank editor, not a menu label.
+  # The converter can start on demand on this first keystroke.
+  phase=proof-input
+  editor kana
+  [[ $(./tis_tool current) == "$HIRAGANA" ]] || stop_check input-source
+  editor nihonn
+else
+  send_key nihonn
+fi
 observe composing "$proof"
+if [[ $TITIQ_VM_PASS == 1 && $scenario == daily-* && $recording == normal &&
+      $observed == nihonn ]]; then
+  step "Japanese input unconfirmed (#221), retry the proof after one guest reboot"
+  print -r -- "$scenario $pkg_digest $tool_digest" > "$OUT/relogin.txt"
+  trap - EXIT
+  exit 100
+fi
 [[ $observed == "$proof" ]] || stop_check unconfirmed-mode
 send_key escape
 observe reset
@@ -272,13 +312,51 @@ open_doc "$target"
 case $scenario in
   segment)  send_key kyouhaiitenki ;;
   continue) send_key kyouha ;;
-  undo|returnfield) send_key nihonn ;;
+  undo|returnfield|daily-on|daily-off) send_key nihonn ;;
 esac
-observe typed
+if [[ $scenario == daily-* ]]; then
+  observe typed "$proof"
+  [[ $observed == "$proof" ]] || stop_check initial-reading
+else
+  observe typed
+fi
 send_key space
 observe converted "$conversion"
 [[ $observed == "$conversion" ]] || stop_check unconfirmed-conversion
+result=0
+expect_text() {
+  observe "$1" "$2"
+  if [[ $observed != "$2" ]]; then
+    step "FAIL $phase text mismatch"
+    result=3
+  fi
+}
 case $scenario in
+  daily-on|daily-off)
+    send_key space
+    expect_text selected にほん
+    send_key return
+    expect_text committed にほん
+    send_key i
+    expect_text extra にほんい
+    send_key return
+    expect_text second-commit にほんい
+    send_key eisu
+    input_source=$(./tis_tool current)
+    print -r -- "$input_source" > "$OUT/eisu-source.txt"
+    [[ $input_source == com.apple.keylayout.ABC || $input_source == "$BUNDLE_ID.Roman" ]] ||
+      stop_check unexpected-roman-source
+    send_key a
+    expect_text latin にほんいa
+    send_key space
+    expect_text space 'にほんいa '
+    send_key delete
+    expect_text deleted にほんいa
+    send_key kana
+    input_source=$HIRAGANA
+    send_key a
+    expect_text japanese "$expected"
+    ;;
   segment)  send_key ctrlN; observe partial "$expected" ;;
   continue) send_key i; observe extra "$expected" ;;
   undo)
@@ -303,7 +381,6 @@ case $scenario in
 esac
 send_key return
 observe entered "$expected"
-result=0
 save_doc() {
   local i
   send_key save

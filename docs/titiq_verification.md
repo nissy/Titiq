@@ -178,8 +178,8 @@ prove that a write actually took effect or that a callback still belongs
 to the same field. Cover those cases in regression tests.
 
 The [Swift state table](titiq_swift_input.md) is also
-[test input](../src/mac/swift_input/BUILD.bazel#L160-L184).
-Changing only the linked document selects both tests below
+[test input](../src/mac/swift_input/BUILD.bazel#L175-L199).
+Changing only the linked document selects `generate_matrix_test` and `input_contract_test`
 ([#227](https://github.com/nissy/Titiq/issues/227)). The optimized test run
 enables `swift.enable_testing` for `@testable import` when it includes
 `input_contract_test`. This option does not change package builds.
@@ -192,7 +192,10 @@ bazelisk test --config=oss_macos --define=TITIQ_SWIFT_INPUT=1 -c opt \
   --features=swift.enable_testing //mac/swift_input:input_contract_test
 ```
 
-The Swift tests use simulated input fields. To check the Swift controller in
+For changes to marked text, include `//mac/swift_input:mark_styles_test` in
+both commands. This separate test process compares the bridge's output with
+the system's IMK attributes. The Swift tests use fallback styles and simulated
+input fields. To check the Swift controller in
 TextEdit, [pass the selected package to the VM](titiq_vm.md#run-the-check).
 
 ## The two checkers
