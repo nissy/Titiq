@@ -611,3 +611,46 @@ extension UndoSafetyTests {
         #expect(doc.text == "日本い" && doc.mark == 2..<3)
     }
 }
+
+// KeysThatGoToTheApplicationChangeTheRevision, and the keys Titiq uses. The
+// converter drops the words before the caret when the revision changes and the
+// application gives no text. Only an input that can separate the caret from
+// what Titiq committed may change it.
+extension UndoSafetyTests {
+    enum Between: CaseIterable { case nothing, partialCommit, directYen, delegated, click, submit }
+
+    @Test(arguments: [false, true], Between.allCases)
+    func onlyInputOutsideTitiqSeparatesTheNextWord(live: Bool, between: Between) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        rig.preparedSettings = InputSettings(mode: .hiragana, liveConversion: live,
+                                             correctionContext: false, yenAsBackslash: true)
+        try rig.activate(FakeDocument("", selection: 0..<0))
+        func revision() throws -> UInt32 { try #require(rig.requests.last).revision }
+        try rig.key(.character, scriptedReply("ふくを", live: live))
+        let first = try revision()
+        switch between {
+        case .partialCommit:
+            try rig.key(.character, scriptedReply("を", commit: "服", live: live))
+            try rig.key(.return, scriptedReply(commit: "を", undoID: 42, live: live))
+        default: try rig.key(.return, scriptedReply(commit: "服を", undoID: 42, live: live))
+        }
+        try #require(rig.document.text == "服を" && rig.document.mark == nil)
+        #expect(try revision() == first)
+        switch between {
+        case .nothing, .partialCommit: break
+        case .directYen:
+            rig.core.mode = .direct
+            try rig.key(.backslash)
+            try #require(rig.document.text == "服を\\")
+            rig.core.mode = .hiragana
+        case .delegated: try rig.key(.unmapped)
+        case .click: try rig.notify(.click(rig.owner))
+        case .submit: try rig.notify(.submit(rig.owner))
+        }
+        try rig.key(.character, scriptedReply("きる", live: live))
+        let separated = between != .nothing && between != .partialCommit
+        #expect(try revision() != first || !separated)
+        #expect(try revision() == first || separated)
+    }
+}

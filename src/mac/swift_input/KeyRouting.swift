@@ -63,6 +63,8 @@ extension Core {
                 return switchMode(phase.mark == nil ? .direct : .halfASCII, frame)
             case .backslash:
                 if mode == .direct && settings.yenAsBackslash {
+                    // The converter never sees this character.
+                    advanceContext()
                     return write(.commit("\\"), frame, then: .finish)
                 }
             case .space, .return, .character, .escape, .delete, .shiftCharacter,

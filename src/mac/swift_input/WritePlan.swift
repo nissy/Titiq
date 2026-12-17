@@ -194,7 +194,6 @@ extension Core {
         facts.retryTap = false
         switch plan.action {
         case .commit(let text):
-            advanceContext()
             var target: Committed?
             if let change, let id = plan.undoID, outcome != .unlocatedPrefix, !text.isEmpty,
                let caret = DocumentRange(location: outcome == .insertedAtEnd ? change.written.end
