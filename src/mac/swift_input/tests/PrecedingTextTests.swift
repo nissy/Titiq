@@ -56,23 +56,28 @@ struct PrecedingTextTests {
             #expect(request.context.text == .normal(preceding: prefix, correctionPreceding: prefix))
         }
         #expect(request.revision == rig.core.revision)
+        let selection = DocumentRange(location: start, length: 5)
+        // One read of the text before, none when the selection starts the document.
+        let reads = rig.document.readSpans.filter { $0 != selection }
+        #expect(reads == (prefix.isEmpty ? [] : [DocumentRange(location: 0, length: start)]), "\(reads)")
     }
 
     // ReconvertStopsWhenTheCaretMovesInTheSameField and
-    // ReconvertStopsWhenItsSurroundingReadIsInterrupted, while the receiver
-    // reads the text before the selection.
+    // ReconvertStopsWhenItsSurroundingReadIsInterrupted, at the caret query
+    // before the text before the selection or at the read of that text.
     enum Change: CaseIterable { case caretMoves, fieldChanges, protectionStarts }
+    enum Point: CaseIterable { case caretQuery, textRead }
 
     @Test(arguments: [false, true], Change.allCases)
     func changeWhileReadingTheTextBeforeStopsTheReconversion(live: Bool, change: Change) throws {
-        let rig = try rig("前の文あ", 3..<4, live: live)
-        let doc = rig.document
-        let other = FakeDocument("別の欄")
-        var changes = 0
-        // The selection is read first; the next read is the text before it.
-        rig.duringSelectionRead = { rig in
-            doc.onTextRead = {
+        for point in Point.allCases {
+            let rig = try rig("前の文あ", 3..<4, live: live)
+            let doc = rig.document
+            let other = FakeDocument("別の欄")
+            var changes = 0
+            let interrupt = {
                 doc.onTextRead = nil
+                doc.onSelectedRangeRead = nil
                 changes += 1
                 switch change {
                 case .caretMoves: doc.selection = 1..<1
@@ -80,13 +85,43 @@ struct PrecedingTextTests {
                 case .protectionStarts: doc.secure = true
                 }
             }
+            // The receiver's own reads follow the selection the core read.
+            rig.duringSelectionRead = { _ in
+                if point == .caretQuery { doc.onSelectedRangeRead = interrupt } else { doc.onTextRead = interrupt }
+            }
+            try rig.notify(.reedit(rig.owner))
+            doc.onTextRead = nil
+            doc.onSelectedRangeRead = nil
+            #expect(changes == 1, "\(point)")
+            // Stopped at the caret query, the text before the original caret is never read.
+            let before = DocumentRange(location: 0, length: 3)
+            let reads = point == .textRead ? [before] : []
+            #expect(doc.readSpans.filter { $0 == before } == reads, "\(point) \(doc.readSpans)")
+            #expect(reconversion(rig) == nil && !rig.log.contains(.reconvert), "\(point)")
+            #expect(rig.writes.isEmpty && doc.text == "前の文あ" && doc.mark == nil, "\(point)")
+            #expect(other.text == "別の欄" && other.mark == nil, "\(point)")
         }
-        try rig.notify(.reedit(rig.owner))
-        doc.onTextRead = nil
-        #expect(changes == 1)
-        #expect(reconversion(rig) == nil && !rig.log.contains(.reconvert))
-        #expect(rig.writes.isEmpty && doc.text == "前の文あ" && doc.mark == nil)
-        #expect(other.text == "別の欄" && other.mark == nil)
+    }
+
+    // ReconvertDoesNotReadTextUnderSecureInput through the receiver's check:
+    // only the selection is read, and protection ending meanwhile cancels.
+    @Test(arguments: [false, true], [false, true])
+    func protectedReconversionReadsOnlyTheSelection(live: Bool, ends: Bool) throws {
+        let rig = try rig("前nihon後", 1..<6, live: live, correction: 24)
+        let doc = rig.document
+        doc.secure = true
+        if ends {
+            let end = { doc.onSelectedRangeRead = nil; doc.secure = false }
+            rig.duringSelectionRead = { _ in doc.onSelectedRangeRead = end }
+        }
+        try rig.notify(.reedit(rig.owner), reply: ends ? nil : scriptedReply("nihon", live: live))
+        doc.onSelectedRangeRead = nil
+        #expect(doc.readSpans.allSatisfy { $0 == DocumentRange(location: 1, length: 5) }, "\(doc.readSpans)")
+        if ends {
+            #expect(reconversion(rig) == nil && doc.text == "前nihon後" && doc.mark == nil)
+        } else {
+            #expect(reconversion(rig)?.context.text == .protected && doc.mark == 1..<6)
+        }
     }
 }
 

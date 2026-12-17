@@ -28,11 +28,13 @@ struct HostAdapter {
         self.secureInput = secureInput
     }
 
-    static var protection: Protection {
-        TitiqSecureInput() ? .protected : .normal
-    }
+    // The other paths still read the system directly. They move to the
+    // instance reader when the model drives them through the adapter too.
+    static var protection: Protection { protection(secure: TitiqSecureInput()) }
 
-    private var protection: Protection { secureInput() ? .protected : .normal }
+    private var protection: Protection { Self.protection(secure: secureInput()) }
+
+    private static func protection(secure: Bool) -> Protection { secure ? .protected : .normal }
 
     static func prepare(_ client: AnyObject, token: Token, current: () -> Bool,
                         suppressSuggestion: () -> Bool,
