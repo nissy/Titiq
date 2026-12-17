@@ -49,6 +49,8 @@ struct UndoSafetyTests {
         #expect(rig.document.mark == nil, sourceLocation: location)
         #expect(rig.writes.isEmpty, sourceLocation: location)
         #expect(!rig.log.contains(.undo(42)), sourceLocation: location)
+        // The old tests allowed no other command, not even a reset.
+        #expect(!rig.log.contains(.reset), sourceLocation: location)
     }
 
     // ExpectNextCommitAtEnd: the declined Undo must not disable typing.
@@ -57,6 +59,10 @@ struct UndoSafetyTests {
         rig.document.reportedSelection = nil
         rig.document.selection = text.utf16.count..<text.utf16.count
         try rig.key(.character, scriptedReply(commit: "う"))
+        let target = rig.writes.last?.target
+        if case .noMark? = target {} else {
+            Issue.record("次の確定が範囲を指定した \(String(describing: target))", sourceLocation: location)
+        }
         #expect(rig.document.text == text + "う", sourceLocation: location)
         #expect(rig.document.mark == nil, sourceLocation: location)
     }
@@ -136,6 +142,7 @@ struct UndoSafetyTests {
         try rig.notify(.reedit(rig.owner))
         #expect(!rig.log.contains(.prepareUndo(42)) && !rig.log.contains(.prepareUndo(43)))
         #expect(doc.textReads == reads)
+        #expect(!rig.log.contains(.reset))
         #expect(doc.text == "東京" && doc.mark == nil)
     }
 
@@ -145,12 +152,14 @@ struct UndoSafetyTests {
         let first = rig.document
         let other = FakeDocument("日本", selection: 2..<2)
         try rig.activate(other)
+        rig.clearLog()
         try rig.notify(.reedit(rig.owner))
         #expect(!rig.log.contains(.prepareUndo(42)))
         #expect(other.textReads == 0)
         expectUntouched(rig, "日本")
         // Returning does not revive the old permission to undo either.
         try rig.activate(first)
+        rig.clearLog()
         try rig.notify(.reedit(rig.owner))
         #expect(!rig.log.contains(.prepareUndo(42)))
         expectUntouched(rig, "日本")
@@ -294,6 +303,12 @@ extension UndoSafetyTests {
         }
         try rig.key(.return, scriptedReply(commit: "日本", undoID: 43, live: live))
         #expect(doc.text == "日本" && doc.mark == nil)
+        // The fake document would replace its mark without an explicit range.
+        let restored = try #require(DocumentRange(location: 0, length: 3))
+        let target = rig.writes.last?.target
+        if case .mark(restored)? = target {} else {
+            Issue.record("確定先が元の範囲でない \(String(describing: target))")
+        }
         reportMarkAtCaret(doc)
         rig.afterWrite = interior
         try rig.notify(.reedit(rig.owner), reply: preview("にほん"), then: preview("にほん"))
@@ -326,16 +341,21 @@ extension UndoSafetyTests {
             if route == .protectedAtInsert { doc.secure = true }
         }
         if route == .protectedAtRead { doc.onTextRead = { doc.secure = true } }
+        let reads = doc.textReads
         try rig.key(.return, scriptedReply(commit: "日本", undoID: 42, live: live))
+        #expect(doc.textReads - reads == (route == .protectedAtRead || route == .changed ? 1 : 0))
         doc.onTextRead = nil
         doc.secure = false
         if route == .changed { try doc.replace("日本", at: 0..<2) }
         try #require(doc.text == "日本日本" && doc.mark == nil)
+        // protectedAtInsert leaves that commit unconfirmed and resets here.
+        // The next requests stop before either caret is compared.
+        rig.clearLog()
         for caret in [2, 4] {
             doc.selection = caret..<caret
             try rig.notify(.reedit(rig.owner))
         }
-        #expect(!rig.log.contains(.prepareUndo(42)))
+        #expect(!rig.log.contains(.prepareUndo(42)) && !rig.log.contains(.reset))
         #expect(doc.text == "日本日本" && doc.mark == nil)
     }
 
@@ -425,7 +445,7 @@ extension UndoSafetyTests {
             if missing == .noSelection { doc.reportedSelection = .unavailable }
         }
         try rig.notify(.reedit(rig.owner), reply: preview("にほん"))
-        #expect(!rig.log.contains(.undo(42)))
+        #expect(!rig.log.contains(.undo(42)) && !rig.log.contains(.reset))
         try #require(doc.text == "前にほん後")
         doc.readable = true
         doc.reportedSelection = nil
