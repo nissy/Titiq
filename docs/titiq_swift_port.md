@@ -364,8 +364,8 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 | [FailedReplayFinishesTheMarkOnceBeforeOtherActions](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6961) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L513) | 旧候補通知を直接注入する枝は未移植。Swift の一覧照合を迂回しない。修飾キーは分類済みの入力で代替 |
 | [FailedReplayDoesNotReadOrEditAfterSecureInputStarts](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7037) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L266) | 対応する操作と確認値を移植 |
 | [FailedReplayKeepsTextWhenTheApplicationCannotReportItsMark](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7057) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L474) | 対応する操作と確認値を移植 |
-| [UnverifiedRestorationDoesNotCommitOrLearn](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5852) | [RecoveryTests](../src/mac/swift_input/tests/RecoveryTests.swift#L47) | 取り消し後の下線を末尾で報告。読めない間の Return と再開後の「い」。置き換え後は両条件で合格。学習ファイルは検査しない |
-| [CommitCompositionChangesTheRevision](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7551) | [RecoveryTests](../src/mac/swift_input/tests/RecoveryTests.swift#L86) | 確定要求前後の世代。置き換え後は下線の有無を問わず合格 |
+| [UnverifiedRestorationDoesNotCommitOrLearn](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5852) | [RecoveryTests](../src/mac/swift_input/tests/RecoveryTests.swift#L48) | 取り消し後の下線を末尾で報告。読めない間の Return と再開後の「い」。置き換え後は両条件で合格。学習ファイルは検査しない |
+| [CommitCompositionChangesTheRevision](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7551) | [RecoveryTests](../src/mac/swift_input/tests/RecoveryTests.swift#L87) | 確定要求前後の世代。置き換え後は下線の有無を問わず合格 |
 
 ## 別名で移した条件
 
@@ -409,7 +409,7 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 
 **旧166本と別に追う操作**　以下は[状態表](titiq_swift_input.md#状態とキー)から続けた両モードの検査。変換の応答は模型で与える。実際の変換結果や OS による入力ソースの変更は別に確かめる。
 
-- [確定・次打と補正の応答順](../src/mac/swift_input/tests/RecoveryTests.swift#L788)では、同じ欄で補正の成功応答を先に渡す場合と、Return と次の「い」より後に渡す場合を両モードで比べる。どちらも Session の模型が先に補正を受理し、「箸」の確定は1回。「い」の下線だけが残り、遅着による追加の送信・書き込み・再予約はない。期限切れを再現する試験ではなく、実際の補正の待ち時間や [#205](https://github.com/nissy/Titiq/issues/205) の実モデル応答は別に追う。
+- [確定・次打と補正の応答順](../src/mac/swift_input/tests/RecoveryTests.swift#L788)では、同じ欄で補正の成功応答を先に渡す場合と、Return と次の「い」より後に渡す場合を両モードで比べる。どちらも Session の模型が先に補正を受理し、「箸」の確定は1回。「い」の下線だけが残り、遅着による追加の送信・書き込み・再予約はない。[補正命令の模型](../src/mac/swift_input/tests/ReplyFixture.mm#L11) は [Session と同じ形式](../src/session/session.cc#L5028)の応答から補正命令を取り出す。予約後、模型が送信要求として受け取ったデータを読み戻し、命令の種類・世代・読みを検査する。[実際の送信](../src/mac/swift_input/MozcLink.swift#L96)・期限切れ・実際の補正の待ち時間や [#205](https://github.com/nissy/Titiq/issues/205) の実モデル応答は別に追う。
 - [Delete の復元失敗](../src/mac/swift_input/tests/InterruptedTests.swift#L805)では、両モードの「前あい後」を通常は「あ」に短縮し、復元失敗時は元の「あい」を1回だけ確定する。Delete の再送・アプリへの委譲がなく、次の「う」だけが新しく入力されて Return で確定することを、本文・下線・送信順で比較する。
 - [直入力とかな](../src/mac/swift_input/tests/CoreTests.swift#L881)では、英数の後の a・Space・Delete を1打ずつアプリに渡し、かな→「あ」→Return で「前aあ後」にする。
 - [下線中の英数](../src/mac/swift_input/tests/CoreTests.swift#L910)では「あ」に半角の a を追加。復帰先の指定がない場合、Return で「あa」を確定し、直入力で次の a をアプリに渡す。両方の試験で OFF の応答あり・なしを分け、モード指定と ON・OFF の種類・回数・順番を照合する。
@@ -516,6 +516,7 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 - [handleConfig](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4884)
 - [SuppressLiveConversionForDictionaryTools](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4905) は一部対応。旧試験は辞書ツール3種だけを完全一致で識別し、設定をオン→オフ→オンと読み直しても欄ごとのライブ変換抑止と補正の設定を保つことを確認する。Swift の [ID 判定](../src/mac/swift_input/tests/EditProofTests.swift#L436) は同じ3種を対象とし、接尾辞や別の接頭辞を除外する。
   - [設定再読込の模型](../src/mac/swift_input/tests/EditProofTests.swift#L818) は辞書ツールと対象外の `.Other` の欄を両方向に切り替え、設定の再読込要求と次打が新しい欄の抑止指定を持つことを検査する。補正の設定をオンにする模擬応答を与え、次打が補正用の事前照会を経てから送られることも見る。
+  - [辞書から戻る初打](../src/mac/swift_input/tests/EditProofTests.swift#L844) は通常欄（対象外の `.Other`）→辞書ツール3種のいずれか→元の通常欄の順に移る。辞書欄にはライブオフ、通常欄にはオンの設定値を与え、切替後のモード通知を挟まず、初打の事前照会と本送信の入力先・抑止指定・補正設定・ライブ設定、下線と Return 後の本文を検査する。戻った通常欄ではオン→オフ→オンの設定を順に読み直すたびに同じ操作を行う。辞書欄で設定から抑止後の値を求める処理は通らない。
   - 共通の [Session 試験](../src/session/session_test.cc#L1423) は抑止中も Space の明示変換が働くこと、[補正の試験](../src/session/session_test.cc#L24060) は別の設定を保存しても Space で始めた補正の待ち状態が維持されることを検査する。補正応答の完了までは確認していない。[Client 試験](../src/session/client_reconnect_test.cc#L386) は辞書ツール相当の欄と通常欄の設定が先頭打鍵に間に合い、同じ指定の再適用や再接続後の確定でも入力結果が期待どおりであることを検査する。
   - Swift の模型は、[ブリッジでの設定取得と抑止の計算](../src/mac/swift_input/MozcBridge.mm#L322) を実行しない。実アプリの通知・設定の再取得を通じて、辞書ツール3種の抑止、通常欄への復帰、Space の補正が維持されるかは未確認。
 

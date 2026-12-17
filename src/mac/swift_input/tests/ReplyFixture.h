@@ -8,6 +8,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+FOUNDATION_EXPORT TitiqKeyReply *TitiqCorrectionReply(NSString *reading);
+FOUNDATION_EXPORT BOOL TitiqMatchesCorrectionCommand(NSData *data, NSString *reading);
 FOUNDATION_EXPORT TitiqKeyReply *TitiqResumeReply(uint32_t delay);
 FOUNDATION_EXPORT BOOL TitiqMatchesResumeCommand(NSData *data);
 FOUNDATION_EXPORT TitiqKeyReply *TitiqImmediateReply(BOOL reconvert);

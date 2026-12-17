@@ -8,6 +8,26 @@
 using mozc::commands::Output;
 using mozc::commands::SessionCommand;
 
+TitiqKeyReply *TitiqCorrectionReply(NSString *reading) {
+  Output output;
+  output.set_consumed(true);
+  auto *callback = output.mutable_callback();
+  callback->set_delay_millisec(10);
+  auto *command = callback->mutable_session_command();
+  command->set_type(SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
+  command->set_live_conversion_generation(7);
+  command->set_live_conversion_key(reading.UTF8String);
+  return [[TitiqKeyReply alloc] initWithOutput:output sent:YES];
+}
+
+BOOL TitiqMatchesCorrectionCommand(NSData *data, NSString *reading) {
+  SessionCommand command;
+  return command.ParseFromArray(data.bytes, static_cast<int>(data.length)) &&
+         command.type() == SessionCommand::APPLY_ZENZ_LIVE_CORRECTION &&
+         command.live_conversion_generation() == 7 &&
+         command.live_conversion_key() == reading.UTF8String;
+}
+
 // Session::ExecuteCommandSequence attaches the generation of the remaining
 // commands, distinct from a live conversion's generation.
 TitiqKeyReply *TitiqResumeReply(uint32_t delay) {
