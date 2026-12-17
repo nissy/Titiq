@@ -448,7 +448,7 @@ struct EditProofTests {
         let host = try client.preparedHost()
         _ = host.context(client, settings: settings) { true }
         #expect(client.reads.isEmpty)
-        for tool in ["DictionaryCostInspector", "DictionaryTool", "WordRegisterDialog"] {
+        for tool in dictionaryTools {
             let name = "example.Tool." + tool
             #expect(EditProof.capabilities(bundle: name, prefix: "example").contains(.suppressLiveConversion))
             for other in [name + ".Other", "other." + name, "exampleX.Tool." + tool] {
@@ -835,21 +835,65 @@ extension EditProofTests {
         #expect(caps == current.capabilities)
         #expect(caps.contains(.suppressLiveConversion) == dictionaryActive)
 
-        // Change only correction context. The rig neither reads real settings
-        // nor computes effective live conversion from the capability.
-        let refreshed = InputSettings(mode: .hiragana, liveConversion: false,
-                                      correctionContext: true, yenAsBackslash: false)
-        try rig.notify(.settingsRefreshed(token, refreshed))
-        #expect(rig.requests.isEmpty)
+        try rig.notify(.settingsRefreshed(token, correctionSettings(live: false)))
+        try checkFirstKey(in: rig, live: false)
+        #expect(previous.text == "前後" && current.text == "前あ後")
+    }
+
+    @Test(arguments: dictionaryTools)
+    func returningFromDictionaryUsesOrdinarySettingsBeforeAnyModeNotification(tool: String) throws {
+        let ordinary = FakeDocument()
+        ordinary.capabilities = EditProof.capabilities(bundle: "example.Tool." + tool + ".Other", prefix: "example")
+        let dictionary = FakeDocument()
+        dictionary.capabilities = EditProof.capabilities(bundle: "example.Tool." + tool, prefix: "example")
+        let rig = try CoreRig(ordinary, live: true, probe: true)
+        let original = rig.owner
+        rig.preparedSettings = correctionSettings(live: false)
+        try rig.activate(dictionary)
+        try #require(rig.owner.field != original.field && rig.core.capabilities.contains(.suppressLiveConversion))
+        rig.clearLog()
+        try checkFirstKey(in: rig, live: false)
+        #expect(ordinary.text == "前後")
+
+        rig.preparedSettings = correctionSettings(live: true)
+        try rig.activate(ordinary)
+        try #require(rig.owner.field == original.field && rig.owner != original)
+        try #require(!rig.core.capabilities.contains(.suppressLiveConversion))
+        rig.clearLog()
+        try checkFirstKey(in: rig, live: true)
+        for live in [true, false, true] {
+            rig.clearLog()
+            rig.preparedSettings = correctionSettings(live: live)
+            try rig.notify(.mode(rig.owner, .hiragana))
+            #expect(rig.log.filter { $0 == .refreshSettings }.count == 1)
+            try checkFirstKey(in: rig, live: live)
+        }
+        #expect(ordinary.text == "前ああああ後" && dictionary.text == "前あ後")
+    }
+
+    private func correctionSettings(live: Bool) -> InputSettings {
+        InputSettings(mode: .hiragana, liveConversion: live, correctionContext: true, yenAsBackslash: false)
+    }
+
+    private func checkFirstKey(in rig: CoreRig, live: Bool) throws {
+        let current = rig.document
+        let start = current.selection.lowerBound
+        let expected = "前" + String(repeating: "あ", count: start) + "後"
+        let owner = rig.owner
+        try #require(rig.requests.isEmpty && current.mark == nil)
         let answer = try rig.press(.text("あ"))
         #expect(answer == .consumed)
         #expect(rig.log.filter { $0 == .testKey || $0 == .key } == [.testKey, .key])
         #expect(rig.requests.count == 2)
         #expect(rig.requests.allSatisfy {
-            $0.token.owner == token.owner && $0.context.capabilities == current.capabilities &&
-                $0.context.settings.correctionContext
+            $0.token.owner == owner && $0.context.capabilities == current.capabilities &&
+                $0.context.settings.correctionContext && $0.context.settings.liveConversion == live
         })
-        #expect(previous.text == "前後")
-        #expect(current.text == "前あ後" && current.mark == 1..<2)
+        try #require(current.mark == start..<(start + 1) && current.markedText == "あ")
+        let enter = try rig.press(.enter)
+        #expect(enter == .consumed)
+        #expect(current.text == expected && current.mark == nil && current.selection == (start + 1)..<(start + 1))
     }
 }
+
+private let dictionaryTools = ["DictionaryCostInspector", "DictionaryTool", "WordRegisterDialog"]
