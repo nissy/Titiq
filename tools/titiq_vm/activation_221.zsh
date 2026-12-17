@@ -43,7 +43,7 @@ verify() {
 }
 # One additional run with the reviewed v2 trace package, after the recorded stop.
 [[ -d $previous && ! -L $previous && -O $previous &&
-   $pkg_hash == PENDING_NOTARIZATION ]] || exit 4
+   $pkg_hash == 8bc8dfeb0bc24a8f47d1c608c5c6b2ab1a376a6c9160241216b5019729af8829 ]] || exit 4
 verify "$previous/cleanup" ee31ef227442936872744b50d3297385c08b40ffc7baeaf34a39e6d81d6cd9ee &&
   verify "$previous/result.txt" 3e90fc62a4faec7e9d65c4b7d0af2b2c7c844db03b3d9fcddf5b3fdbd56e880a || exit 4
 verify "$pkg" "$pkg_hash" && verify "$tool" "$tool_hash" &&

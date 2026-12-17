@@ -317,7 +317,9 @@ private enum Probe221 {
     guard open.terminationReason == .exit, open.terminationStatus == 0 else { exit(4) }
     _ = waitForFront(id)
   }
+}
 
+private extension Probe221 {
   static func run() -> String {
     let marker = root + "/diagnostic-221/probe"
     guard mkdir(marker, 0o700) == 0 else { exit(4) }
