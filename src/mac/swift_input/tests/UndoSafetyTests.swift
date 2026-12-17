@@ -505,3 +505,82 @@ extension UndoSafetyTests {
         try expectTypingAtEnd(rig, "前ニホン後")
     }
 }
+
+// commitComposition in the old controller advances the context before anything
+// else. A submit therefore ends the permission to undo at every step that
+// still has only the committed word. It never takes the key being handled.
+extension UndoSafetyTests {
+    enum UndoStep: CaseIterable { case selection, firstCheck, prepare, secondCheck, lastCheck }
+
+    @Test(arguments: [false, true], UndoStep.allCases)
+    func submitDuringUndoKeepsTheCommittedWord(live: Bool, step: UndoStep) throws {
+        let rig = try committed(live)
+        let doc = rig.document
+        let before = doc.textReads
+        var submits = 0
+        let submit: CoreRig.Hook = { driver in
+            submits += 1
+            try driver.notify(.submit(driver.owner))
+        }
+        let read: Int
+        switch step {
+        case .selection:
+            read = 0
+            rig.duringSelectionRead = submit
+        case .prepare:
+            read = 1
+            rig.duringSend = { driver in
+                try #require(driver.log.last == .prepareUndo(42))
+                try submit(driver)
+            }
+        case .firstCheck: read = 1
+        case .secondCheck: read = 2
+        case .lastCheck: read = 3
+        }
+        if step != .selection && step != .prepare {
+            doc.onTextRead = {
+                guard doc.textReads - before == read else { return }
+                do { try submit(rig) } catch { Issue.record(error) }
+            }
+        }
+        let prepares = step != .selection && step != .firstCheck
+        try rig.notify(.reedit(rig.owner), reply: prepares ? preview() : nil)
+        doc.onTextRead = nil
+        #expect(submits == 1)
+        #expect(doc.textReads - before == read)
+        #expect(rig.log.filter { $0 == .prepareUndo(42) }.count == (prepares ? 1 : 0))
+        #expect(rig.core.phase.undoTarget == nil)
+        expectUntouched(rig, "日本")
+        try expectTypingAtEnd(rig, "日本")
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func submitDuringTheKeyAfterACommitKeepsThatKey(live: Bool, sending: Bool) throws {
+        let rig = try committed(live)
+        let doc = rig.document
+        var submits = 0
+        let submit: CoreRig.Hook = { driver in
+            submits += 1
+            try driver.notify(.submit(driver.owner))
+        }
+        if sending {
+            rig.duringSend = submit
+        } else {
+            doc.onMarkRead = {
+                doc.onMarkRead = nil
+                do { try submit(rig) } catch { Issue.record(error) }
+            }
+        }
+        try rig.key(.character, scriptedReply("い", live: live), character: "i")
+        #expect(submits == 1)
+        #expect(rig.log.filter { $0 == .key || $0 == .submit || $0 == .reset || $0 == .delegate } == [.key])
+        #expect(doc.text == "日本い" && doc.mark == 2..<3)
+        try rig.key(.return, scriptedReply(commit: "い", undoID: 43, live: live))
+        #expect(doc.text == "日本い" && doc.mark == nil)
+        // The next commit is undoable as usual.
+        let restored = preview("い", count: 1)
+        try rig.notify(.reedit(rig.owner), reply: restored, then: restored)
+        #expect(rig.log.filter { $0 == .undo(43) }.count == 1)
+        #expect(doc.text == "日本い" && doc.mark == 2..<3)
+    }
+}
