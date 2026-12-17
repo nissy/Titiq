@@ -644,7 +644,7 @@ Start in [session.cc](../src/session/session.cc).
   `SurfacePrefixConstraint`. For a reading of eight characters or fewer
   without preceding text, `keep_kanji_words` makes `ImmutableConverter`
   refuse a path that puts kana inside a word of two or more kanji on Mozc's
-  own best path. Changing `CheckZenzFix` alone does not change this.
+  own best path (a number with its counter is not such a word). Changing `CheckZenzFix` alone does not change this.
 - **Typing.** `InsertCharacter` gives `TryCandidateShortcut` the first
   chance to use a number in a conversion list. `CanContinueConversion`
   decides whether to resume the choice. Shifted letters can start a new
