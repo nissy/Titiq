@@ -14,19 +14,21 @@ extension Reply.Callback {
 
 enum CandidateDisplay {
     case staged(previous: ListID?, next: Reply?)
+    case unconfirmed(ListID, Reply)
+    // The bridge accepted the request; the renderer may not have drawn it yet.
     case shown(ListID, Reply)
 
     var list: ListID? {
         switch self {
         case .staged(let previous, _): return previous
-        case .shown(let id, _): return id
+        case .unconfirmed(let id, _), .shown(let id, _): return id
         }
     }
 
     var reply: Reply? {
         switch self {
         case .staged(_, let next): return next
-        case .shown(_, let reply): return reply
+        case .unconfirmed(_, let reply), .shown(_, let reply): return reply
         }
     }
 }
@@ -48,30 +50,24 @@ extension Core {
         return awaitHost(.presenting, frame, then: next, .present(frame.token, display))
     }
 
-    private func showCandidates(_ reply: Reply) -> Presentation {
-        let list = ListID(number())
-        candidate = (list, reply)
-        return .showCandidates(list, reply, live: settings.liveConversion)
-    }
-
     func present(_ frame: InputContext) -> Step {
         guard active else { return finish(frame) }
         if frame.key == .eisu && facts.doubleTap && facts.modeTarget == nil {
             return switchMode(phase.mark == nil ? .direct : .halfASCII, frame)
         }
         if mode == .halfASCII && phase.mark == nil { return switchMode(.direct, frame) }
-        let display: Presentation
         if let reply = facts.reply, phase.mark != nil || reply.candidates != nil {
-            display = showCandidates(reply)
-        } else {
-            display = withdrawCandidates()
+            return requestCandidatePresentation(reply, frame, then: .schedule)
         }
-        return awaitHost(.presenting, frame, then: .schedule, .present(frame.token, display))
+        return awaitHost(.presenting, frame, then: .schedule, .present(frame.token, withdrawCandidates()))
     }
 
     func redisplay(_ frame: InputContext) -> Step {
         guard let reply = candidateReply else { return schedule(frame) }
-        return awaitHost(.presenting, frame, then: .callback, .present(frame.token, showCandidates(reply)))
+        // Returning to this field is a new activation, not an in-place redraw.
+        let list: ListID?
+        if case .click = frame.trigger { list = shownCandidateList(for: frame.token) } else { list = nil }
+        return requestCandidatePresentation(reply, frame, then: .callback, reusing: list)
     }
 
     func afterPresentation(_ frame: InputContext) -> Step {

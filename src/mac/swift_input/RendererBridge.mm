@@ -234,13 +234,17 @@ void MeasureCorrection(id client, NSRange mark, NSString *text, RendererCommand 
   }
 }
 
-- (void)invalidateList {
-  ++revision_;
-  list_.reset();
+- (void)invalidateCandidateActions {
   rows_.reset();
   if (receiver.currentController == self) receiver.currentController = nil;
   // Keep the tool destination alive while rotating the candidate session UUID.
   if ([self current:client_]) receiver.currentController = self;
+}
+
+- (void)invalidateList {
+  ++revision_;
+  list_.reset();
+  [self invalidateCandidateActions];
 }
 
 - (BOOL)withdraw {
@@ -274,7 +278,17 @@ void MeasureCorrection(id client, NSRange mark, NSString *text, RendererCommand 
       suppressWindow:(BOOL)suppressWindow {
   if (![self current:client]) return NO;
   if (!data || IsSecureEventInputEnabled()) return [self withdraw];
-  [self invalidateList];
+  // Only a redraw of the issued list can keep a pressed row or an in-flight
+  // click. Even then, pending position queries belong to the old revision.
+  const bool redraw = !suppressWindow && receiver.currentController == self &&
+                      visible_ && renderer_ && list_ && *list_ == list && rows_ &&
+                      rows_->has_category() && rows_->candidate_size() > 0 &&
+                      !rows_->mac_input_session_id().empty();
+  if (redraw) {
+    ++revision_;
+  } else {
+    [self invalidateList];
+  }
   if (!renderer_) {
     renderer_ = mozc::renderer::RendererClient::Create();
     if (!renderer_ || !renderer_->Activate()) {
@@ -309,10 +323,15 @@ void MeasureCorrection(id client, NSRange mark, NSString *text, RendererCommand 
   Output &output = *command.mutable_output();
   if (IsSecureEventInputEnabled() || data.length > INT32_MAX ||
       !output.ParseFromArray(data.bytes, static_cast<int>(data.length))) {
-    [self withdraw];
+    if (current()) [self withdraw];
     return;
   }
+  if (!current()) return;
   if (suppressWindow) output.clear_candidate_window();
+  const bool hasRows = output.has_candidate_window() && output.candidate_window().candidate_size() > 0;
+  // An output can still draw the reading or correction without offering
+  // any rows. Retire only the action identity, not this display revision.
+  if (!hasRows && rows_) [self invalidateCandidateActions];
   const uint32_t position = output.candidate_window().position();
   const bool reading = output.live_conversion() || output.pre_live_conversion_reading();
   bool vertical = false;
@@ -367,10 +386,9 @@ void MeasureCorrection(id client, NSRange mark, NSString *text, RendererCommand 
   if (reading) readingLeft_ = command.preedit_rectangle().left();
   else readingLeft_.reset();
   if (output.has_candidate_window()) {
-    // Each new list rotates the receiver's session UUID, including for a
-    // redraw with identical labels after a field switch.
+    // A new list uses the rotated UUID. A redraw of the issued list keeps it.
     [receiver bindCandidateWindow:output.mutable_candidate_window()];
-    rows_ = output.candidate_window();
+    if (hasRows) rows_ = output.candidate_window();
   }
   visible_ = YES;
   if (!renderer_->ExecCommand(command) && current()) [self withdraw];

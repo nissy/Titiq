@@ -271,10 +271,34 @@ on and off. Only the latest update can publish a position from the host.
 | Change fields while the host switches input mode | Only the new field may schedule its correction. | `CandidateFocusKeepsTheNewCallbackDuringModeChange` |
 | Switch fields before a click or a pin menu action arrives, including a return to the original field or reuse of its controller | Ignore the old action even if both fields show identical rows. Only a new action may select, commit, pin or unpin. | `CandidateFocusRejectsDelayedRendererActions` |
 
-Each uninterrupted activation owns one random ID. The Mac receiver adds it
-to the copy of the list sent to the renderer, including nested lists, and
-removes it before forwarding a valid action to the converter. The ID never
-enters the conversion history.
+In the Objective-C++ controller, each uninterrupted activation owns one
+random ID. The Mac receiver adds it to the copy of the list sent to the
+renderer, including nested lists, and removes it before forwarding a valid
+action to the converter. The ID never enters the conversion history.
+
+The Swift controller follows the same pointer rules, but separates a
+candidate action from a rendering request:
+
+1. [Core](../src/mac/swift_input/Mode.swift#L58-L70) keeps an accepted list's
+   local ID only when explicitly presenting that same list again in the
+   same activation. A new reply, even with identical rows, gets a new ID.
+   A field departure or an unaccepted request cannot authorize an old action.
+   [Core's acknowledgement](../src/mac/swift_input/InputState.swift#L1017-L1022)
+   records that the [bridge accepted the request](../src/mac/swift_input/InputDriver.swift#L198-L205),
+   not that the candidate window has been drawn.
+2. [The bridge](../src/mac/swift_input/RendererBridge.mm#L277-L307) keeps the
+   receiver's UUID and the last issued rows only when reissuing that same list
+   for the current owner, outside secure input and without suppressing the
+   candidates. A new list or invalidation retires those actions. The receiver
+   still strips the UUID before forwarding an action. Each current candidate-list
+   presentation advances a separate rendering revision, even if the action ID stays the same.
+   [An output without rows](../src/mac/swift_input/RendererBridge.mm#L323-L335)
+   can still draw the reading or correction without authorizing an old row.
+3. [The queued renderer update](../src/mac/swift_input/RendererBridge.mm#L386-L395)
+   is separate from the actual drawing. A passed Core test or a scheduled
+   update does not show that a press survived a visible redraw. See the
+   [Swift verification record](titiq_swift_port.md#候補の再提示223-操作群3)
+   for the remaining real-app checks.
 
 | Pointer operation | Expected behavior | Renderer or receiver test |
 | --- | --- | --- |

@@ -435,6 +435,16 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 | [DownKeepsFocusedPredictionWindowVisibleDuringLiveConversion](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2548) | [focusedPageWithoutPreedit](../src/mac/swift_input/tests/MatrixReplayTests.swift#L240) | 予測中に矢印キーの応答で abc・def の2番目を選択。模型では矢印の向きが分かれず、↓の送信と実際の表示は未確認 |
 | [CandidateClickUsesCurrentInputProtection](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5099) | [candidateClickUsesCurrentInputProtection](../src/mac/swift_input/tests/MatrixReplayTests.swift#L363) | 未選択の予測を表示後に保護が始まり「二本」をクリック。確定要求の種類と ID を確認。本文・選択の追加照会なしで保護付きの要求を送る。旧例の送信直前の PASSWORD 指定と通常の変換と補正の両方で前文を送らないことは、[変換箇所](../src/mac/swift_input/MozcLink.swift#L117)と[通信側](../src/mac/swift_input/MozcBridge.mm#L286)のコード照合のみ |
 
+### 候補の再提示（#223 操作群3）
+
+[#119・#120 の操作規則](titiq_input.md#candidate-windows-when-switching-input-fields-on-mac)を Swift 版でも維持する。Swift の受付、描画サービスへの表示要求、実際の候補窓は別々に判定する。旧試験166本との対応件数には加えない。
+
+| 検査範囲 | 結果 |
+| --- | --- |
+| [Core の再提示と失効](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L978) | 修正前は両モードで、同じ欄の同じ一覧を再提示したときだけ ID が変わり、元の操作が0回になった。無更新、新一覧、新編集、別欄への切替の8条件は合格。修正後は再提示の2条件に加え、同じ欄への再有効化と[表示依頼の保留・失敗](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L1051)の対照も含め、開発用・最適化版の各14条件に合格。新しい表示には新しいトークンを使い、旧操作を拒否する場合は0回、新しい操作は1回だった。 |
+| Core と [Bridge](../src/mac/swift_input/RendererBridge.mm#L277-L307) の非UI検査 | Bridge 追加後は最適化版のみ。`RendererBridge.mm` の再コンパイルをログとオブジェクトの SHA の変化で確認。`tool_actions_test` は3/3本（入力先への結び付け、非表示など。候補表示なし）、`mac_candidate_interaction_test` はキャッシュ済みの17/17本。`input_contract_test` は今回の14条件に合格し、全体は227/233本。既知の6本の指摘32件は Core 単独の最適化版と一致。`tools/check_input.zsh` は終了コード0。どの検査も同じ Bridge を通した実表示と通知を一続きには観測していない。 |
+| 実アプリでの候補窓 | **未確認。** 両モードで、押下→実際に同じ一覧を再表示→解放で操作が1回（無更新の対照も1回）を確認する。ドラッグ・固定/解除、新編集・新一覧、同じ候補が出る A→B・A→B→A でも、当てはまる古い操作は0回で、新しい操作だけ1回か、本文と下線まで比べる。実アプリの確認が済むまで取り込みを保留する。 |
+
 ### その他の受け口の動作。旧コントローラー固有の状態や呼び出しと Swift 側の照合が残る
 
 - [EditingRoutesKeepTheSameActiveEditChecks](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L950)

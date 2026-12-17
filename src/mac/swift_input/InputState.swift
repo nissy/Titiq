@@ -185,7 +185,7 @@ struct EditEvidence {
 
 enum HostResult {
     case settings, observation, recovery, checking(CheckPurpose), selection
-    case external, presenting, scheduling(ReservationID)
+    case external, presenting, presentingCandidates, scheduling(ReservationID)
 }
 
 private enum Completion: Equatable {
@@ -301,7 +301,7 @@ private enum EditStage {
             case .checking: return .check
             case .selection: return .selection
             case .external: return .external
-            case .presenting: return .presentation
+            case .presenting, .presentingCandidates: return .presentation
             case .scheduling(let id): return .schedule(id)
             }
         }
@@ -402,10 +402,14 @@ final class Core {
     }
     var candidate: (ListID, Reply)? {
         get {
-            guard case .shown(let list, let reply) = state.candidates else { return nil }
-            return (list, reply)
+            // Keep the last offer available to redraw or withdraw it, even
+            // when it no longer authorizes a candidate action.
+            switch state.candidates {
+            case .unconfirmed(let list, let reply), .shown(let list, let reply): return (list, reply)
+            case .staged, nil: return nil
+            }
         }
-        set { state.candidates = newValue.map { .shown($0.0, $0.1) } }
+        set { state.candidates = newValue.map { .unconfirmed($0.0, $0.1) } }
     }
 
     func stageCandidates(_ reply: Reply?) {
@@ -413,6 +417,20 @@ final class Core {
     }
 
     var candidateReply: Reply? { state.candidates?.reply }
+
+    func shownCandidateList(for token: Token) -> ListID? {
+        guard active, owner == token.owner, case .shown(let list, _) = state.candidates else { return nil }
+        return list
+    }
+
+    func requestCandidatePresentation(_ reply: Reply, _ context: InputContext, then next: FollowUp,
+                                      reusing previous: ListID? = nil) -> Step {
+        let list = previous ?? ListID(number())
+        let display = Presentation.showCandidates(list, reply, live: settings.liveConversion)
+        let step = awaitHost(.presentingCandidates, context, then: next, .present(context.token, display))
+        if case .perform = step { candidate = (list, reply) }
+        return step
+    }
 
     func withdrawCandidates() -> Presentation {
         let list = state.candidates?.list ?? ListID(number())
@@ -656,6 +674,7 @@ final class Core {
         }
         // Never hand an old key to the application in a different field.
         ledger.retire(state.stage, answer: state.stage.context?.disposition ?? .consumed)
+        if case .shown(let list, let reply) = state.candidates { candidate = (list, reply) }
         state.stage = .ready(content.afterLeaving)
         facts = EditEvidence(previousMode: mode)
         return detach
@@ -928,7 +947,7 @@ final class Core {
             return observe(start(target, .reedit, now))
         case .candidate(let token, let action):
             guard active, state.stage.context == nil, owner == token.owner,
-                  let (list, shown) = candidate, list == action.list,
+                  case .shown(let list, let shown) = state.candidates, list == action.list,
                   let page = shown.candidates, page.category == action.category,
                   page.rows.contains(where: { $0.id == action.id && $0.value.utf16.elementsEqual(action.value.utf16) })
             else { return .idle }
@@ -994,6 +1013,11 @@ final class Core {
                 guard facts.protection == protection else { return finish(context) }
                 return selected(selection, context)
             case .presenting, .external:
+                return advance(context, next)
+            case .presentingCandidates:
+                if case .presented(_, true) = event, case .unconfirmed(let list, let reply) = state.candidates {
+                    state.candidates = .shown(list, reply)
+                }
                 return advance(context, next)
             case .scheduling(let id):
                 guard case .scheduled(_, _, let succeeded) = event else { return .idle }
