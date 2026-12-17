@@ -502,7 +502,10 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 - [ToolResultKeepsItsOriginalEditAcrossClientQueries](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3289)
 - [ToolResultKeepsPrivacyAndNewUndoAcrossClientQueries](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3518) の新しい確定が入る条件を [両モードの模型](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L890)で照合する。「補」を書く前の同じ下線照会に通し、切替なしでは旧欄に1回だけ書き込み、補助出力の ID が取り消し対象に残ることを確かめる。切替ありでは、本文と選択が同じ別欄を有効化して「補」を確定する。切替時のリセット1回だけで、旧欄への書き込みも古い ID の取り消しもなく、新 ID で別欄の「補」だけを「よみ」に戻す。Swift 版では書き込み前の照会に第三の欄は要らない。旧試験の保護切替と暗黙挿入、外部ツールから届く実通知、実際の学習は未確認。
 - [handleConfig](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4884)
-- [SuppressLiveConversionForDictionaryTools](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4905)
+- [SuppressLiveConversionForDictionaryTools](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4905) は一部対応。旧試験は辞書ツール3種だけを完全一致で識別し、設定をオン→オフ→オンと読み直しても欄ごとのライブ変換抑止と補正の設定を保つことを確認する。Swift の [ID 判定](../src/mac/swift_input/tests/EditProofTests.swift#L436) は同じ3種を対象とし、接尾辞や別の接頭辞を除外する。
+  - [設定再読込の模型](../src/mac/swift_input/tests/EditProofTests.swift#L818) は辞書ツールと対象外の `.Other` の欄を両方向に切り替え、設定の再読込要求と次打が新しい欄の抑止指定を持つことを検査する。補正の設定をオンにする模擬応答を与え、次打が補正用の事前照会を経てから送られることも見る。
+  - 共通の [Session 試験](../src/session/session_test.cc#L1423) は抑止中も Space の明示変換が働くこと、[補正の試験](../src/session/session_test.cc#L24060) は別の設定を保存しても Space で始めた補正の待ち状態が維持されることを検査する。補正応答の完了までは確認していない。[Client 試験](../src/session/client_reconnect_test.cc#L386) は辞書ツール相当の欄と通常欄の設定が先頭打鍵に間に合い、同じ指定の再適用や再接続後の確定でも入力結果が期待どおりであることを検査する。
+  - Swift の模型は、[ブリッジでの設定取得と抑止の計算](../src/mac/swift_input/MozcBridge.mm#L322) を実行しない。実アプリの通知・設定の再取得を通じて、辞書ツール3種の抑止、通常欄への復帰、Space の補正が維持されるかは未確認。
 
 ### 物理キー・モード・世代。分類済みのキーや最終結果だけでは旧版のイベント経路全体と比較できない
 
