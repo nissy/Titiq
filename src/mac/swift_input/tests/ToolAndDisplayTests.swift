@@ -151,4 +151,48 @@ struct ToolAndDisplayTests {
         // The ended text stays as written; the next key starts at the caret.
         #expect(doc.text == "前きょうあ後" && doc.mark == 4..<5)
     }
+
+    enum Unavailable: CaseIterable { case duringSelectionRead, duringSend, inactive, otherOwner }
+
+    // #269: a word register request that no operation can take still opens
+    // once, empty, without reading the field or changing the operation under
+    // way (InactiveOrChangedFieldsCannotSupplyAWord; the integrated version
+    // always opened it).
+    @MainActor
+    @Test(arguments: [false, true], Unavailable.allCases)
+    func wordRegisterOpensEmptyWhenNoOperationCanTakeIt(live: Bool, when: Unavailable) throws {
+        let doc = FakeDocument("前日本後", selection: 1..<3)
+        let rig = try CoreRig(doc, live: live)
+        let open = CoreRig.Launch(mode: 3, selection: nil)
+        switch when {
+        case .duringSelectionRead:
+            var nested: [CoreRig.Launch] = []
+            rig.duringSelectionRead = {
+                try $0.notify(.registerWord($0.owner))
+                nested = $0.launches
+            }
+            try rig.notify(.registerWord(rig.owner))
+            #expect(nested == [open])
+            // The operation under way still opens with its selection.
+            #expect(rig.launches == [open, CoreRig.Launch(mode: 3, selection: "日本")])
+        case .duringSend:
+            rig.duringSend = { try $0.notify(.registerWord($0.owner)) }
+            try rig.key(.character, scriptedReply("あ", live: live))
+            #expect(rig.launches == [open])
+            #expect(doc.text == "前あ後" && doc.mark == 1..<2)
+        case .inactive:
+            try rig.deactivate()
+            let reads = (doc.selectionReads, doc.textReads)
+            try rig.notify(.registerWord(rig.owner))
+            #expect(rig.launches == [open])
+            #expect(doc.selectionReads == reads.0 && doc.textReads == reads.1)
+        case .otherOwner:
+            let previous = rig.owner
+            try rig.activate(FakeDocument("別"))
+            let reads = (doc.selectionReads, doc.textReads)
+            try rig.notify(.registerWord(previous))
+            #expect(rig.launches == [open])
+            #expect(doc.selectionReads == reads.0 && doc.textReads == reads.1)
+        }
+    }
 }

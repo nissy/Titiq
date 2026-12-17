@@ -124,6 +124,7 @@ flowchart LR
 | `perform` | 状態更新を終え、外部操作を一つ実行。操作番号・段階・期待した結果の種類まで照合し、対応する結果だけを次の出来事にする |
 | `finish` | 打鍵は委譲・拒否・失敗も含め必ずここで一度だけ最終判定を返す |
 | `idle` | 返却対象のない通知に限り、追加操作なしで終了。欄の「編集なし」とは別の値 |
+| `openEmptyWordRegister` | どの操作も受け付けられない単語登録の要求（入れ子、離席、別の持ち主）。欄を読まず状態も変えずに、単語登録を空で1回開いて終了（[#269](https://github.com/nissy/Titiq/issues/269)）。持ち主の欄がないときの実行器の入口も同じ起動を使う |
 
 各受け口は `@MainActor` 上の一つの参照型 `Core` に、遷移の結果と実行中の記録を外部呼び出し前に格納する。
 呼び出しをまたいで `inout` やロックを保持しない。復帰時は現在値を読み直して結果の出来事だけを渡す。外側の古いコピーを書き戻さない。
@@ -603,7 +604,7 @@ Swift は保護中も復旧に必要な[中断記録](https://github.com/nissy/T
 | `KeyCodeMap.h/mm`、`Session`、`client.cc/h`、`mach_ipc.cc` | キー変換、操作の解釈、既存 IPC、未確定分の復元とプライバシー規則 | 統合版の Client・IPC は変更せず、Swift 境界の要求と返答だけを変換する。試作の通信方式は使わない |
 | [直入力・円キー](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L3167-L3184)と[下線なしの半角英数](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2274-L2280) | 初回。既存の直接入力用の割り当てと円キー設定、空の半角英数からの復帰 | キー変換とモード確認を分け、同じ文字を二度渡さない |
 | [英数・かな連打](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L3124-L3149) | 初回に入口を接続。英数2回の `COMMIT_RAW_TEXT`、かな2回の再編集・取り消し・文字種変更 | 物理キーの単打と連打を分け、成立した組の2打目を再利用しない |
-| [`output.url`](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2109-L2113) と [`launch_tool_mode`](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2287-L2303) | 初回。リンク、設定、辞書、単語登録の起動 | 既存の起動条件・選択の保護を維持。再描画や古い応答で再起動しない（例外は引退した単語登録の空起動1回だけ、#261）。初回の未接続分も配布切替前に照合する |
+| [`output.url`](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2109-L2113) と [`launch_tool_mode`](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2287-L2303) | 初回。リンク、設定、辞書、単語登録の起動 | 既存の起動条件・選択の保護を維持。再描画や古い応答で再起動しない（例外は引退した単語登録の空起動1回だけ、#261）。単語登録の要求はいつでも開き、今の欄を読めないときは空で開く（#269）。初回の未接続分も配布切替前に照合する |
 | `Lifecycle.swift`、`Port.swift` | 一か所で状態を進め、操作番号付きで結果を戻す | 前回失敗後の英字限定や待機中の委譲、巨大な任意メソッド群と試験入口を廃止 |
 | `EditProof.swift`、`SelectionStart.swift`、`SelectionEdit.swift` | 読み取り許可、元の範囲と原文、操作の前後照合 | 不一致時に記録を捨てる処理を復旧に置き換える |
 | `CandidatePresentation.swift`、`ModeTransition.swift` | 一覧の識別と更新、切替の要求と確認を区別 | 一覧の有無によるキー判断、切替前のモード消去を持ち込まない |
