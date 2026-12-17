@@ -409,6 +409,7 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 
 **旧166本と別に追う操作**　以下は[状態表](titiq_swift_input.md#状態とキー)から続けた両モードの検査。変換の応答は模型で与える。実際の変換結果や OS による入力ソースの変更は別に確かめる。
 
+- [確定・次打と補正の応答順](../src/mac/swift_input/tests/RecoveryTests.swift#L788)では、同じ欄で補正の成功応答を先に渡す場合と、Return と次の「い」より後に渡す場合を両モードで比べる。どちらも Session の模型が先に補正を受理し、「箸」の確定は1回。「い」の下線だけが残り、遅着による追加の送信・書き込み・再予約はない。期限切れを再現する試験ではなく、実際の補正の待ち時間や [#205](https://github.com/nissy/Titiq/issues/205) の実モデル応答は別に追う。
 - [Delete の復元失敗](../src/mac/swift_input/tests/InterruptedTests.swift#L805)では、両モードの「前あい後」を通常は「あ」に短縮し、復元失敗時は元の「あい」を1回だけ確定する。Delete の再送・アプリへの委譲がなく、次の「う」だけが新しく入力されて Return で確定することを、本文・下線・送信順で比較する。
 - [直入力とかな](../src/mac/swift_input/tests/CoreTests.swift#L881)では、英数の後の a・Space・Delete を1打ずつアプリに渡し、かな→「あ」→Return で「前aあ後」にする。
 - [下線中の英数](../src/mac/swift_input/tests/CoreTests.swift#L910)では「あ」に半角の a を追加。復帰先の指定がない場合、Return で「あa」を確定し、直入力で次の a をアプリに渡す。両方の試験で OFF の応答あり・なしを分け、モード指定と ON・OFF の種類・回数・順番を照合する。
