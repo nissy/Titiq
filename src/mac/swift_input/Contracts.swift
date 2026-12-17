@@ -221,10 +221,11 @@ struct Request: Sendable {
 
         // An ordinary reply to the current edit is written under the
         // protection it arrived with, whichever key or request asked (#257).
-        // Reconversion and Undo verify their own text; the rest write nothing.
+        // Reconversion and Undo verify their own text. A probe, a mode or
+        // status query and a reset do not continue the edit.
         var continuesTheEdit: Bool {
             switch self {
-            case .key, .candidate, .correct, .toggleKana, .commitRaw, .submit, .turnOff: true
+            case .key, .candidate, .correct, .callback, .toggleKana, .commitRaw, .submit, .turnOff: true
             default: false
             }
         }

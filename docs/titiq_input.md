@@ -247,7 +247,7 @@ apply with live conversion on or off.
 | A click leaves the original mark, text and selection within it | Keep the existing conversion. Check the original span before sending a key or command and again before applying it. An end-caret report can still identify the same mark. | `SameFieldCommitChecksTheMarkAgainAfterTheReply` |
 | The mark ends, with or without a click notification | Do not send the old composition or reapply it to the new selection. Drop the old candidates. A normal character starts a new edit at most once. An Enter at the new selection belongs to the app if the reset IME does not use it. | `SameFieldEndedMarkDoesNotReplaceCurrentSelection` |
 | The host ends the mark while handling a request or measuring candidate position | Check again before writing or redrawing. Do not revive the mark or resend the reply. This cannot undo a server action that already completed. | `SameFieldCommitChecksTheMarkAgainAfterTheReply`, `SameFieldEndedMarkDoesNotRedrawCandidates` |
-| Input protection starts | Do not read the selection or surrounding text to verify an interrupted mark. An ordinary protected key can still use its own unbroken composition. A reply to a key, a candidate click, a correction, Kana or Eisu twice, or a submit or deactivation from the application is written under the protection it arrived with, also when protection starts or ends during the send ([#257](https://github.com/nissy/Titiq/issues/257)). | `SameFieldEndedMarkDoesNotReplaceCurrentSelection`, `KeyContextKeepsTheReplyWhenProtectionChangesDuringSend` |
+| Input protection starts | Do not read the selection or surrounding text to verify an interrupted mark. An ordinary protected key can still use its own unbroken composition. A reply to a key, a candidate click, a correction, a resumed command sequence, Kana or Eisu twice, or a submit or a request to turn input off from the application is written under the protection it arrived with, also when protection starts or ends during the send ([#257](https://github.com/nissy/Titiq/issues/257)). | `SameFieldEndedMarkDoesNotReplaceCurrentSelection`, `KeyContextKeepsTheReplyWhenProtectionChangesDuringSend` |
 
 A reported zero-length mark, including one at the caret, means the mark
 has ended. An unavailable range alone cannot establish that.
@@ -364,9 +364,14 @@ If protection changed between the start of the request and its reply, the
 remainder has no proven place. Do not begin with the first part: commit the
 whole text at once and reset the conversion, so neither part is lost. The
 remainder can no longer be converted, and the commit offers no Undo
-([#257](https://github.com/nissy/Titiq/issues/257)). A key, a candidate click, a correction, Kana or Eisu
-twice, and a submit or deactivation from the application all follow this
-rule.
+([#257](https://github.com/nissy/Titiq/issues/257)). The reply's caret and Undo describe the first part
+only, so the whole commit uses neither. If the first part was typed with a
+new key, an unfinished romaji letter in it is committed as it is.
+
+This decides only when the reply arrives. If protection changes again before
+the write, nothing is written from the reply and the shown mark stays. If it
+changes while the first part is written, the remainder is dropped as in the
+table below. Both are known limits of #257.
 
 | After the first insertion | Next action | [Mac regression tests](../src/mac/mozc_imk_input_controller_test.mm) |
 | --- | --- | --- |
