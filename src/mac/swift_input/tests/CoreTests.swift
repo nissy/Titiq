@@ -271,9 +271,10 @@ final class CoreRig {
             return .settingsRefreshed(token, preparedSettings)
         case .send(var request):
             let sender = document
+            // One adapter for the whole call, as in InputDriver.call.
+            let host = HostAdapter(capabilities: request.context.capabilities) { sender.secure }
             func sameTarget() -> Bool {
                 guard let target = request.typingTarget else { return true }
-                let host = HostAdapter(capabilities: request.context.capabilities) { sender.secure }
                 return host.matchesTypingTarget(target, client: DocumentClient(sender)) {
                     self.document === sender && !sender.secure && self.core.isCurrent(request.token)
                 }
@@ -292,7 +293,6 @@ final class CoreRig {
             } else {
                 // The same context the application builds just before the call.
                 let token = request.token
-                let host = HostAdapter(capabilities: request.context.capabilities) { sender.secure }
                 guard let checked = host.requestContext(
                     DocumentClient(sender), request: request, reconversionLength: reconversionLength,
                     current: { self.document === sender && self.core.isCurrent(token) })
@@ -383,8 +383,8 @@ final class CoreRig {
         }
 
         // Pass normal split destinations and explicit boundary cases through
-        // the actual SDK adapter. Secure input is process-global on Mac, so
-        // simulated protected calls must stay in the scripted executor.
+        // the actual SDK adapter. Protected writes still use the scripted
+        // executor; moving them onto the same protection reader is #268.
         let checked = plan.splitPrefix || plan.anchor?.prefix != nil || plan.recovery != nil || plan.undoID != nil
             || plan.verification == .undoPreview || plan.undoRollback != nil
         if !target.secure && (viaHost || checked) {
@@ -605,7 +605,7 @@ struct CoreTests {
         #expect(rig.requests.map(\.context.text) == [.protected])
         #expect(doc.selectionReads == 2)
         // The receiver compares the selection once more just before the call.
-        #expect(Array(doc.protectedReadSpans) == [try #require(DocumentRange(location: 1, length: 5))])
+        #expect(doc.protectedReadSpans == [try #require(DocumentRange(location: 1, length: 5))])
         #expect(doc.mark == 1..<6)
         #expect(doc.text == "前nihon後")
     }

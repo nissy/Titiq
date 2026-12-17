@@ -21,9 +21,7 @@ final class FakeDocument {
     var onTextRead: (() -> Void)?
     private(set) var selectedRangeReads = 0
     var onSelectedRangeRead: (() -> Void)?
-    var secure = false {
-        didSet { if secure && protectedFrom == nil { protectedFrom = readSpans.count } }
-    }
+    var secure = false
     var readable = true
     var ignoresReplacement = false
     private(set) var selectionReads = 0
@@ -71,15 +69,15 @@ final class FakeDocument {
     }
 
     private(set) var readSpans: [DocumentRange] = []
-    private var protectedFrom: Int?
-    // Text read once protection first started in this field. An ordinary key
-    // before that reads the text before the caret, as in the application.
-    var protectedReadSpans: ArraySlice<DocumentRange> { readSpans[(protectedFrom ?? readSpans.count)...] }
+    // Text read while the field was protected. Reads before protection
+    // started or after it ended are the application's ordinary reads.
+    private(set) var protectedReadSpans: [DocumentRange] = []
     var protectedReads: Int { protectedReadSpans.count }
 
     func read(_ span: DocumentRange) -> String? {
         textReads += 1
         readSpans.append(span)
+        if secure { protectedReadSpans.append(span) }
         onTextRead?()
         return substring(span)
     }

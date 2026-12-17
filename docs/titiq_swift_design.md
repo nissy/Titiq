@@ -242,7 +242,7 @@ Swift は追加入力に新しい編集番号を発行し、変換に残った�
 確定、取り消し、復旧など途中の結果を確かめる操作は独立させる。[macSKK が記録した Chromium の連続更新の制約](https://github.com/mtgto/macSKK/blob/d3f70254c822cce27bec6f06becb5dd3cbc25e52/macSKK/InputController.swift#L118-L126)
 
 **入力先と保護（両方）**　`HostAdapter` が入力先の対応機能と[観測結果の4区分](#境界で渡す値)を扱う。位置指定への対応宣言だけでは置換先を保証できない。
-保護中は通常の本文・周辺文の取得を実行時に拒否する。保護の判定は `HostAdapter` のインスタンスの読み取り一つに限り、送信直前の要求の文脈も `HostAdapter.requestContext` 一つで作る。模型も同じ関数を通し、保護の変化を差し込む試験だけが文脈を置き換える（[#255](https://github.com/nissy/Titiq/pull/255)）。開始時から保護中の明示的な選択再変換にだけ独立した許可を使い、[保護切替時の再照合](#書き込みと復旧)で [#114](https://github.com/nissy/Titiq/issues/114) の追加読み取りを防ぐ。
+保護中は通常の本文・周辺文の取得を実行時に拒否する。Swift 側の保護の判定は `HostAdapter` のインスタンスの読み取り一つに限り、送信直前の要求の文脈も `HostAdapter.requestContext` 一つで作る。模型も文脈づくりは同じ関数を通し、保護の変化を差し込む試験だけが文脈を置き換える（[#255](https://github.com/nissy/Titiq/pull/255)）。送る直前の [MozcBridge](../src/mac/swift_input/MozcBridge.mm) の保護の照合（前の文を消してパスワード扱いにする）と、候補表示・記録の抑止は、独立した最後の守りとして残す（安全のための再照合）。模型の保護中の書き込みと照合はまだ台本で扱う（[#268](https://github.com/nissy/Titiq/issues/268)）。開始時から保護中の明示的な選択再変換にだけ独立した許可を使い、[保護切替時の再照合](#書き込みと復旧)で [#114](https://github.com/nissy/Titiq/issues/114) の追加読み取りを防ぐ。
 アプリ名でキーの意味を変えると判断が分散する。[Office・Evernote の既存制限](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L198-L249)はこの境界で機能を制限する方向だけに使う。
 新規の個別制限はクラッシュ・停止・本文消失・プライバシー侵害を防ぐ場合に限り、根拠・範囲・担当・解除条件・反例を記録し独立レビューを受ける。
 
