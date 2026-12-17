@@ -48,6 +48,7 @@ struct UndoSafetyTests {
                                  location: SourceLocation = #_sourceLocation) {
         #expect(rig.document.text == text, sourceLocation: location)
         #expect(rig.document.mark == nil, sourceLocation: location)
+        #expect(rig.core.phase.mark == nil, sourceLocation: location)
         #expect(rig.writes.isEmpty, sourceLocation: location)
         #expect(!rig.log.contains(.undo(42)), sourceLocation: location)
         // The old tests allowed no other command, not even a reset.
@@ -148,6 +149,13 @@ struct UndoSafetyTests {
     func UndoDoesNotMatchAnotherClientWithTheSameTextAndCaret(live: Bool) throws {
         let rig = try committed(live)
         let first = rig.document
+        // The old test asks from another client that was never activated.
+        let reads = first.textReads
+        let stranger = Owner(controller: rig.owner.controller, field: FieldID(99),
+                             activation: rig.owner.activation)
+        try rig.notify(.reedit(stranger))
+        #expect(rig.log.isEmpty && first.textReads == reads)
+        #expect(rig.core.phase.undoTarget?.id == 42)
         let other = FakeDocument("日本", selection: 2..<2)
         try rig.activate(other)
         rig.clearLog()
@@ -218,6 +226,7 @@ extension UndoSafetyTests {
         try rig.notify(.reedit(rig.owner), reply: preview())
         #expect(!rig.log.contains(.undo(42)) && !rig.log.contains(.reset) && !rig.log.contains(.mark))
         #expect(doc.text == "東京" && doc.mark == nil)
+        #expect(rig.core.phase.mark == nil && rig.core.phase.undoTarget?.id == 43)
         // Only a new request for the latest commit may restore its reading.
         try rig.notify(.reedit(rig.owner), reply: preview(), then: preview())
         #expect(rig.log.filter { $0 == .undo(43) }.count == 1)
@@ -235,6 +244,7 @@ extension UndoSafetyTests {
         try rig.notify(.reedit(rig.owner), reply: preview())
         #expect(!rig.log.contains(.undo(42)) && !rig.log.contains(.reset))
         #expect(doc.text == "日本あ" && doc.mark == 2..<3)
+        #expect(rig.core.phase.mark?.text == "あ")
         try rig.key(.return, scriptedReply(commit: "あ", live: live))
         #expect(doc.text == "日本あ" && doc.mark == nil)
     }
@@ -280,6 +290,11 @@ extension UndoSafetyTests {
         #expect(rig.writes.count == 1)
         #expect(doc.text == (composing ? "前あ後" : "前東京後"))
         #expect(doc.mark == (composing ? 1..<2 : nil))
+        #expect(rig.core.phase.mark?.text == (composing ? "あ" : nil))
+        // The late reading must not surface with the next key either.
+        try rig.key(.character, scriptedReply(composing ? "あい" : "い", live: live), character: "i")
+        #expect(doc.text == (composing ? "前あい後" : "前東京い後"))
+        #expect(doc.markedText == (composing ? "あい" : "い"))
     }
 }
 
@@ -295,6 +310,7 @@ extension UndoSafetyTests {
         rig.afterWrite = interior
         try rig.notify(.reedit(rig.owner), reply: preview("にほん"), then: preview("にほん"))
         try #require(rig.log.contains(.undo(42)) && doc.mark == 0..<3)
+        #expect(doc.underline == (try at(2, 3)))
         if settled {
             reportActualMark(doc)
             doc.selection = 3..<3
@@ -364,6 +380,7 @@ extension UndoSafetyTests {
         let restored = preview(word, count: Int32(count))
         try rig.notify(.reedit(rig.owner), reply: restored, then: restored)
         try #require(doc.mark == (5 - count)..<5)
+        #expect(doc.underline == (try at(5, count)))
         try rig.key(.character, scriptedReply(word + "い", live: live), character: "i")
         #expect(doc.text == "きょうはいい")
         #expect(doc.markedText == word + "い")
