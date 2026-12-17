@@ -158,15 +158,15 @@ extension Core {
     }
 
     func selected(_ value: Observed<SelectedText>, _ frame: InputContext) -> Step {
-        if let tool = facts.registration {
-            facts.registration = nil
+        if facts.registering {
+            facts.registering = false
             let text: String?
             if case .value(let selected) = value, facts.privacy == .normal {
                 text = selected.text
             } else {
                 text = nil
             }
-            return external(.launch(tool, selection: text), frame, then: .callback)
+            return external(.registerWord(selection: text), frame, then: .callback)
         }
         switch value {
         case .value(let selected):

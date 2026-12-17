@@ -173,6 +173,12 @@ The input method never writes a selected word into its own environment.
 | None, protected, changed or unavailable | Open with empty fields, including after cancellation or a failed launch. |
 | Standalone launch with explicit word and reading | Use the original two parameters when the input method supplied no selection parameter. |
 
+If the field is left or another field takes over while the selection is read,
+the operation that chose word registration is replaced, but it still opens the
+registration once, with empty fields; no other tool opens from a replaced
+operation (#261, `ReplyTests.wordRegisterOpensEmptyWhenTheFieldChangesWhileReading`,
+`ReplyTests.onlyTheWordRegisterOpensForAReplacedOperation`).
+
 `WordRegisterScopesTheSelectionToOneLaunch` intercepts the application launch
 and checks the parent and child settings. `WordRegisterInitialTest` covers
 standalone launches and the truncation boundary.
@@ -256,7 +262,7 @@ For an uninterrupted edit, the [Objective-C++ controller](../src/mac/mozc_imk_in
 checks for the end of the mark using its range alone. [Preparing the request](../src/mac/mozc_imk_input_controller.mm#L1281-L1302)
 can separately read the selection. In Swift, [observing an ordinary key](../src/mac/swift_input/HostAdapter.swift#L81-L92)
 also queries the selection when allowed. Unless that query is forbidden,
-[InputDriver](../src/mac/swift_input/InputDriver.swift#L180-L187) asks for the document length.
+[InputDriver](../src/mac/swift_input/InputDriver.swift#L179-L186) asks for the document length.
 Under protection, both paths limit this check to the marked range.
 
 ### Candidate windows when switching input fields on Mac
@@ -323,10 +329,10 @@ candidate list or its input mode when the older call returns.
 
 A request from macOS to change input mode can affect the edit.
 For example, the [Swift controller](../src/mac/swift_input/IMKController.mm#L106-L117)
-passes the request to [Core](../src/mac/swift_input/InputState.swift#L1010-L1014).
+passes the request to [Core](../src/mac/swift_input/InputState.swift#L1026-L1030).
 With an existing mark, a request for half-width Latin input keeps the edit.
 [Without a mark](../src/mac/swift_input/tests/RecoveryTests.swift#L262-L274), it requests direct input.
-After a successful [settings refresh](../src/mac/swift_input/InputState.swift#L1079-L1083),
+After a successful [settings refresh](../src/mac/swift_input/InputState.swift#L1095-L1099),
 an actual [switch to direct input](../src/mac/swift_input/Mode.swift#L35-L43) sends `OFF`.
 Updating the displayed mode alone does not request a commit.
 See the [mode and correction rules](titiq_swift_input.md#補正の確かめ中).

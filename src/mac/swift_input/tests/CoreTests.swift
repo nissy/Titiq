@@ -66,6 +66,9 @@ final class CoreRig {
     var owner = Owner(controller: ControllerID(1), field: FieldID(1), activation: ActivationID(1))
     var now: UInt64 = 0
     var log: [Action] = []
+    struct Launch: Equatable { let mode: Int32; let selection: String? }
+    // Tools the fake executor would have launched, with their initial text.
+    var launches: [Launch] = []
     var requests: [Request] { session.requests }
     var writes: [WritePlan] = []
     var page: (Token, ListID, CandidatePage)?
@@ -215,8 +218,12 @@ final class CoreRig {
 
     private func complete(_ effect: Effect, reply: inout [Reply], input: FakeSession.Input?) throws -> Event.Kind {
         switch effect {
-        case .external(let token, _):
+        case .external(let token, let action):
             log.append(.external)
+            // The fake field is the current one only while the token is.
+            if let tool = action.launch(current: core.isCurrent(token), normal: !document.secure) {
+                launches.append(Launch(mode: tool.mode, selection: tool.selection))
+            }
             return .externalDone(token)
         case .observe(let token):
             log.append(.observe)
