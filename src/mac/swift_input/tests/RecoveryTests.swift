@@ -389,9 +389,11 @@ extension RecoveryTests {
         #expect(rig.document.selectionReads == 0)
     }
 
-    @Test func redrawDoesNotStartANewEditOrSendACommand() throws {
-        let rig = try CoreRig()
-        try rig.key(.character, scriptedReply("会議"))
+    // Also ClickWhileComposingLeavesTheComposition.
+    @Test(arguments: [false, true])
+    func redrawDoesNotStartANewEditOrSendACommand(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("会議", live: live))
         let version = rig.core.phase.mark?.version
         rig.clearLog()
         try rig.notify(.cursor(rig.owner))

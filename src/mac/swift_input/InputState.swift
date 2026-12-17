@@ -1154,7 +1154,7 @@ final class Core {
         if case .testKey = kind, protection == .protected {
             invalidateAccess(.protected)
         }
-        if case .key = kind, let protection {
+        if kind.continuesTheEdit, let protection {
             facts.protection = protection
             if facts.splitPath == .blocked {
                 invalidateAccess(protection)
