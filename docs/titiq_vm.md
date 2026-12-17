@@ -141,6 +141,31 @@ In a throwaway VM, `guest/e2e_textedit.zsh` then:
 The VM is never restarted and nobody logs out: the installer must work
 without a new login session, after a fresh install and after an upgrade.
 
+### Shared fresh-install checks
+
+Both built-in TextEdit checks use the same fresh-install functions.
+`run.zsh` sends their helpers automatically. The split check loads
+`guest/textedit_setup.zsh` directly. Keep the upgrade and coexistence
+checks outside the shared procedure.
+
+The guest waits for the foreground System Settings window and then, after
+installation, for the confirmation sheet (up to about 50 seconds per
+observation loop, subject to system call delays). The question must be the
+only static text. The procedure checks the window, sheet and enabled button
+again before clicking once. An authentication prompt, unexpected UI or
+uncertain click stops the check. A click alone never proves registration.
+The procedure polls the input source list for a single enabled Titiq entry
+(up to 50 observations at 0.2 second intervals). It never repeats installation
+or approval. The stop phase distinguishes the checks before and after the
+click, UI mismatches and failure to observe registration.
+
+Run `/bin/zsh -f tools/titiq_vm/setup_test.zsh` for the model only. This
+checks the order, fail-stop behavior, question and button matching, and
+registration deadline without launching a VM or interacting with the UI.
+It cannot verify the real window hierarchy or Japanese input. The separate
+#221 diagnostic must retain its own one-run guard, access checks and
+restricted collection. Never use the normal runner to launch that diagnostic.
+
 Results in `tools/titiq_vm/out/<time>/` (git-ignored) include `result.txt`,
 screenshots of the fixed example, the installer log and the input sources.
 The guest compares every byte of the saved document locally, including
@@ -217,7 +242,6 @@ the build record before running.
 ```sh
 tools/titiq_vm/run.zsh --out="$out" \
   --put="$stage/Titiq.pkg" --put="$stage/tis_tool" \
-  --put=tools/titiq_vm/guest/e2e_textedit.zsh \
   tools/titiq_vm/guest/split_textedit.zsh "$scenario" \
   "$(shasum -a 256 "$stage/Titiq.pkg" | awk '{print $1}')" \
   "$(shasum -a 256 "$stage/tis_tool" | awk '{print $1}')" "$recording"
