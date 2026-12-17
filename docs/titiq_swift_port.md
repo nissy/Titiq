@@ -43,7 +43,7 @@ Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreTests.swift) と [Fak
 | 隠れている（位置・長さとも `NSNotFound`）。前半直後の1回 | 続ける | 待つ | 捨てる |
 | 隠れている。次のキー以降 | 捨てる | 待つ | 捨てる |
 
-**限界**　下線の報告が隠れたままだと、カーソルを読めるようになっても後半は戻らない。後半を捨て、Return は改行になる（[試験](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1342)）。隠れた報告は下線の終了を示さず、それを根拠に書けるのは前半直後の1回だけ（[条件](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)）。変更前と同じ扱いにとどめ、待つ範囲を広げない。TextEdit の実測では隠れた報告が続いたことがあり、待つとキーが効かない時間が延び得る。待っている間にクリックしてもカーソルを読めなければ待ち続ける。Esc・次の文字・英数・かな・Cmd を使うキー・別の欄への移動で抜けられる。実アプリでこの状態が起きるかは未確認。
+**限界**　下線の報告が隠れたままだと、カーソルを読めるようになっても後半は戻らない。Return などでは後半を捨て、Return は改行になる。矢印では後半を残す（[試験](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1342)）。隠れた報告は下線の終了を示さず、それを根拠に書けるのは前半直後の1回だけ（[条件](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)）。変更前と同じ扱いにとどめ、待つ範囲を広げない。TextEdit の実測では隠れた報告が続いたことがあり、待つとキーが効かない時間が延び得る。待っている間にクリックしてもカーソルを読めなければ待ち続ける。Esc・次の文字・英数・かな・Cmd を使うキー・別の欄への移動で抜けられる。実アプリでこの状態が起きるかは未確認。
 
 Swift 版の既知の不合格は6本から4本（上記の割り込み、`SplitCommitCannotDisableTheNextFreshKey`、`ignoredInsertWithIdenticalReports`、`reportStillHiddenAfterSuccessfulMark`）になった。
 
