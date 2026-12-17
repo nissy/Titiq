@@ -178,11 +178,28 @@ final class InputContext {
 }
 
 struct EditEvidence {
-    var protection = Protection.normal
-    var initialAccess: TitiqSplitAccess?
+    // Two facts with different lifetimes (#257). `privacy` decides what may
+    // be read, sent or learnt: once the operation met protection it stays
+    // private. `protection` is the field as last seen, which a write must
+    // match. Both change only through `adopt`.
+    private(set) var privacy = Protection.normal
+    private(set) var protection = Protection.normal
+    mutating func adopt(_ seen: Protection) {
+        protection = seen
+        if seen == .protected { privacy = .protected }
+    }
+
+    // The evidence a split write rests on. Once invalidated by a change of
+    // protection it never returns within the operation.
+    enum Access { case unobserved, valid(TitiqSplitAccess), invalidated }
+    var access = Access.unobserved
+    var invalidated: Bool {
+        if case .invalidated = access { return true }
+        return false
+    }
     var splitPath: TitiqSplitPath {
-        guard let initialAccess else { return .blocked }
-        return TitiqSplitPathForWrite(initialAccess, protection == .protected)
+        guard case .valid(let initial) = access else { return .blocked }
+        return TitiqSplitPathForWrite(initial, protection == .protected)
     }
     var selection: DocumentRange?
     var documentLength: Int?
@@ -650,9 +667,10 @@ final class Core {
             call.dispatch = .started
             state.stage = .sending(prior, call)
             if case .correct = call.request.kind { reservation = nil }
-            if request.context.text == .protected, facts.protection == .normal {
-                facts.initialAccess = nil
-                facts.protection = .protected
+            // The context met protection while it was read: the field was
+            // seen protected, so this is the operation's change (#257).
+            if request.context.text == .protected, facts.privacy == .normal {
+                invalidateAccess(.protected)
             }
         case .confirmingUndo(let mark, var call)
             where call.request.id == request.id && call.dispatch == .proposed:
@@ -691,8 +709,8 @@ final class Core {
     }
 
     func invalidateAccess(_ protection: Protection) {
-        facts.initialAccess = nil
-        facts.protection = protection
+        facts.access = .invalidated
+        facts.adopt(protection)
         facts.selection = nil
         facts.documentLength = nil
         expireUndo()
@@ -1074,7 +1092,7 @@ final class Core {
                 return checked(status, purpose, context)
             case .selection:
                 guard case .readSelection(_, let protection, let selection) = event else { return .idle }
-                guard facts.protection == protection else { return finish(context) }
+                guard facts.privacy == protection else { return finish(context) }
                 return selected(selection, context)
             case .presenting, .external:
                 return advance(context, next)
@@ -1155,7 +1173,7 @@ final class Core {
             invalidateAccess(.protected)
         }
         if kind.continuesTheEdit, let protection {
-            facts.protection = protection
+            facts.adopt(protection)
             if facts.splitPath == .blocked {
                 invalidateAccess(protection)
                 if reply.error == .restoreFailed, phase.mark != nil { return interruptRecovery(context) }

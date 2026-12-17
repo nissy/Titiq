@@ -271,6 +271,8 @@ struct WritePlan: Sendable {
     var undoID: UInt64?
     var undoRollback: (original: Committed, cursor: MarkedRange)?
     var splitOrigin: TitiqSplitOrigin = .unknown
+    // Planned again after protection overtook it; never planned once more.
+    var plannedAgain = false
     struct Continuation: Sendable {
         let edit: EditID
         let path: TitiqSplitPath
@@ -302,11 +304,14 @@ enum WriteOutcome: Equatable, Sendable {
     // unproven: nothing contradicts the destination of a remainder, but its
     // caret or the end of the old mark is unknown. A later key can try again.
     case notAttempted, unproven
+    // protectionChanged: nothing was written because protection changed
+    // after the plan was made. The Core may plan the write once more (#257).
+    case protectionChanged
     // All remaining outcomes imply the SDK call started, including when it
     // reentered IMK and changed the target before control returned.
     case confirmed, prefix(TitiqSplitOrigin), targetChanged, unconfirmed
 
-    var attempted: Bool { self != .notAttempted && self != .unproven }
+    var attempted: Bool { ![.notAttempted, .unproven, .protectionChanged].contains(self) }
 }
 
 enum Proof: Sendable {

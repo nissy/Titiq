@@ -83,7 +83,7 @@ extension Core {
     }
 
     func resumeRemainder(_ frame: InputContext) -> Step {
-        guard case .remainder(let pending?) = phase, facts.protection == .normal,
+        guard case .remainder(let pending?) = phase, facts.privacy == .normal,
               frame.key != .unmapped else { return discardRemainder(frame) }
         // An unreadable caret proves nothing yet. The check right before the
         // write decides, so both moments follow the same rule.
@@ -109,7 +109,7 @@ extension Core {
     // a mark must never replace the original anchor.
     func write(_ action: WriteAction, _ frame: InputContext, then next: FollowUp,
                suffix: WritePlan.Suffix? = nil, preview: Committed? = nil,
-               splitOrigin: TitiqSplitOrigin = .unknown) -> Step {
+               splitOrigin: TitiqSplitOrigin = .unknown, again: Bool = false) -> Step {
         let old = phase.mark
         let origin: DocumentRange?
         let target: WriteTarget
@@ -151,18 +151,23 @@ extension Core {
            WritePlan.needsLength(text, at: origin, replacing: old?.text) {
             documentLength = facts.documentLength
         }
+        // After protection changed, the write still records where it went,
+        // but text and carets seen before the change neither verify it nor
+        // move its caret, and it makes no Undo target (#257).
+        let stale = facts.invalidated
         let anchor = origin.map {
             WriteAnchor(original: $0, documentLength: documentLength,
-                        commitCursorOffset: facts.reply?.result?.cursorOffset ?? 0,
-                        priorText: priorText, priorSelection: priorSelection,
-                        knownLength: old?.knownLength, prefix: prefix)
+                        commitCursorOffset: stale ? 0 : facts.reply?.result?.cursorOffset ?? 0,
+                        priorText: stale ? nil : priorText, priorSelection: stale ? nil : priorSelection,
+                        knownLength: stale ? nil : old?.knownLength, prefix: prefix)
         }
         var plan = WritePlan(token: frame.token, ordinal: WriteOrdinal(number()),
                              protection: facts.protection, target: target, action: action,
                              anchor: anchor)
         plan.split = suffix.map(WritePlan.Split.prefix)
+        plan.plannedAgain = again
         if let fresh = facts.typingTarget { plan.recovery = .typing(fresh) }
-        if case .commit = action, facts.reply?.privateInput != true {
+        if case .commit = action, facts.reply?.privateInput != true, !stale {
             plan.undoID = facts.reply?.result?.undoID
         }
         if case .cursor = frame.trigger {
@@ -185,8 +190,28 @@ extension Core {
         return propose(plan, frame, then: next)
     }
 
+    // Protection overtook the write before it began. An ordinary write to a
+    // mark whose place was never fixed, or with no mark, is planned once more under the new
+    // protection, without the old evidence or an Undo (#257). Nothing is
+    // sent again, and a write planned again is not planned a third time.
+    // Parts of a split, an anchored mark, a recovery and Undo stop as before.
+    private func planAgain(_ plan: WritePlan, _ frame: InputContext, then next: FollowUp) -> Step? {
+        guard !plan.plannedAgain, plan.split == nil, !plan.splitMark, plan.recovery == nil,
+              plan.undoRollback == nil, plan.verification != .undoPreview, facts.typingTarget == nil
+        else { return nil }
+        switch (phase, plan.target) {
+        case (.editing(let mark), .mark), (.editing(let mark), .implicitMark):
+            guard !mark.anchored else { return nil }
+        case (.idle, .noMark): break
+        default: return nil
+        }
+        invalidateAccess(plan.protection == .normal ? .protected : .normal)
+        return write(plan.action, frame, then: next, again: true)
+    }
+
     func written(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,
                  then next: FollowUp, original: Committed?, receipt: AppliedCommit? = nil) -> Step {
+        if outcome == .protectionChanged, let step = planAgain(plan, frame, then: next) { return step }
         if let step = recoveryWritten(plan, outcome, frame, receipt: receipt) { return step }
         if case .cursor = frame.trigger { return finish(frame) }
         if plan.verification == .undoPreview || plan.undoRollback != nil {

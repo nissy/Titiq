@@ -11,7 +11,7 @@ extension Core {
     }
 
     private func canReadContext(_ frame: InputContext) -> Bool {
-        (phase.mark == nil || facts.typingTarget != nil) && facts.protection == .normal
+        (phase.mark == nil || facts.typingTarget != nil) && facts.privacy == .normal
             && capabilities.contains([.selectedRange, .surroundingText])
     }
 
@@ -21,7 +21,7 @@ extension Core {
                                     correctionContext: settings.correctionContext,
                                     yenAsBackslash: settings.yenAsBackslash)
         let context = RequestContext(settings: options, capabilities: capabilities,
-            text: facts.protection == .protected ? .protected : .normal(preceding: nil, correctionPreceding: nil),
+            text: facts.privacy == .protected ? .protected : .normal(preceding: nil, correctionPreceding: nil),
             privateInput: nil)
         var request = Request(token: frame.token, id: RequestID(number()), kind: kind,
                               revision: revision, context: context)
@@ -159,7 +159,7 @@ extension Core {
         if let selected = facts.selected {
             guard reply.result?.text.isEmpty == false || reply.preedit?.text.isEmpty == false
             else { return finish(frame) }
-            return check(.selection(selected, facts.protection), .afterSelection, frame)
+            return check(.selection(selected, facts.privacy), .afterSelection, frame)
         }
         if let url = reply.url, reply.deletion == nil {
             return external(.open(url), frame, then: .applyReply)

@@ -176,10 +176,14 @@ struct HostAdapter {
     func apply(_ plan: WritePlan, to client: AnyObject, current: () -> Bool,
                issue: () -> WriteAuthorization) -> WriteOutcome {
         func stable() -> Bool { current() && Self.protection == plan.protection }
+        // The same field changed only its protection before anything was written.
+        func unwritten() -> WriteOutcome {
+            current() && Self.protection != plan.protection ? .protectionChanged : .notAttempted
+        }
         let found = destination(plan, client: client, current: stable)
         guard stable(), case .observed(let before) = found else {
             if stable(), case .unproven = found { return .unproven }
-            return .notAttempted
+            return unwritten()
         }
         if let path = plan.suffix?.destination.path, path == .located || path == .caret,
            plan.verification == .continuing, case .mark(let original) = plan.target,
@@ -191,13 +195,13 @@ struct HostAdapter {
         #if TITIQ_SWIFT_TRACE
         TitiqTrace("write.position id=\(plan.ordinal.rawValue) located=\(positioned) anchor=\(plan.anchor != nil) requiresLength=\(plan.requiresDocumentLength) hasLength=\(plan.anchor?.documentLength != nil)")
         #endif
-        guard stable() else { return .notAttempted }
+        guard stable() else { return unwritten() }
         // No stale implicit destination after a potentially reentrant length query.
         var origin = TitiqSplitOrigin.unknown
         if plan.splitPrefix, case .mark(let original) = plan.target,
            case .normal(let report, _) = before {
             if plan.anchor?.documentLength != nil {
-                guard Self.mark(in: client) == report, stable() else { return .notAttempted }
+                guard Self.mark(in: client) == report, stable() else { return unwritten() }
             }
             if positioned, case .value(let raw) = report {
                 origin = TitiqSplitOriginForWrite(original.native, raw.native, Self.replacement(for: plan),

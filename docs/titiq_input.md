@@ -323,10 +323,10 @@ candidate list or its input mode when the older call returns.
 
 A request from macOS to change input mode can affect the edit.
 For example, the [Swift controller](../src/mac/swift_input/IMKController.mm#L106-L117)
-passes the request to [Core](../src/mac/swift_input/InputState.swift#L992-L996).
+passes the request to [Core](../src/mac/swift_input/InputState.swift#L1010-L1014).
 With an existing mark, a request for half-width Latin input keeps the edit.
 [Without a mark](../src/mac/swift_input/tests/RecoveryTests.swift#L262-L274), it requests direct input.
-After a successful [settings refresh](../src/mac/swift_input/InputState.swift#L1061-L1065),
+After a successful [settings refresh](../src/mac/swift_input/InputState.swift#L1079-L1083),
 an actual [switch to direct input](../src/mac/swift_input/Mode.swift#L35-L43) sends `OFF`.
 Updating the displayed mode alone does not request a commit.
 See the [mode and correction rules](titiq_swift_input.md#補正の確かめ中).
@@ -368,10 +368,39 @@ remainder can no longer be converted, and the commit offers no Undo
 only, so the whole commit uses neither. If the first part was typed with a
 new key, an unfinished romaji letter in it is committed as it is.
 
-This decides only when the reply arrives. If protection changes again before
-the write, nothing is written from the reply and the shown mark stays. If it
-changes while the first part is written, the remainder is dropped as in the
-table below. Both are known limits of #257.
+### Protection that changes around a write
+
+Decided on 2026-12-18 ([#257](https://github.com/nissy/Titiq/issues/257)). Three rules apply to every
+operation, a key, a candidate click, a correction, a request from the
+application and a tool result alike:
+
+- **Privacy lasts the whole operation.** Once an operation meets protection,
+  it reads no text, sends the field as protected and learns nothing from it,
+  even if protection ends before the operation does.
+- **A write follows the field as it is now.** A reply is written under the
+  protection it arrived with, however often protection changed. If protection
+  changes after a write was planned but before it began, an ordinary write to
+  a mark whose place was never fixed, or with no mark, is planned once more
+  under the new protection; a write planned again is not planned a third time. Nothing is
+  sent to the conversion again. If protection changes while the field is
+  looked at, the field is looked at once more.
+- **Evidence that protection invalidated never returns.** The write still
+  records where it went when that place was known, so a later operation can
+  use the mark. A write with no mark planned again after protection ended
+  records no place, like any mark written under protection; a later split then
+  keeps only its first part (a known limit of #257). Text and
+  carets seen before the change neither verify the write nor move its caret,
+  and it makes no Undo target. When protection changes just before a write, a
+  split part, a mark whose place must be proved, a recovery and an Undo are
+  not planned again: nothing is written and the shown mark stays.
+
+An ordinary write to a mark whose place was never fixed checks only that the
+mark has not ended, because the application owns it and its report can lag
+several keys. This holds after a change of protection as for every key. A
+stricter check would belong to that rule as a whole, not to protection.
+
+If protection changes while the first part of a split is written, the
+remainder is dropped as in the table below. This is a known limit of #257.
 
 | After the first insertion | Next action | [Mac regression tests](../src/mac/mozc_imk_input_controller_test.mm) |
 | --- | --- | --- |

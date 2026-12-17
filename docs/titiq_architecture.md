@@ -199,7 +199,7 @@ Swift での同等性を示すには、上の対応箇所と実アプリの結�
 アプリが下線の長さをゼロと報告した場合と、範囲を取得できない場合を区別する。
 従来版の継続判定と、Swift 版が通常の打鍵時に行う照会の違いは
 [両設定の動作表と検査](titiq_input.md#continuing-an-edit-in-the-same-mac-field)を参照。
-Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift#L65-L96) が観測した下線と編集状態から、入力を続けるか、元の範囲を再確認するか、古い編集を終了するかを決める。
+Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift#L79-L110) が観測した下線と編集状態から、入力を続けるか、元の範囲を再確認するか、古い編集を終了するかを決める。
 次の新しい入力の置換先と未反映分の復旧は [#174](https://github.com/nissy/Titiq/issues/174)。
 
 ### 同じ表記の学習方針だけを変える
