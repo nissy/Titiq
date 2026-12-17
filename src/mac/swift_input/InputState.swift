@@ -146,6 +146,8 @@ final class InputContext {
     let token: Token
     let trigger: Trigger
     let time: UInt64
+    // The context revision this operation belongs to. See Core.continues.
+    var revision: UInt32
     var disposition: Disposition?
     var key: KeyKind? {
         if case .key(let key) = trigger { return key }
@@ -153,10 +155,11 @@ final class InputContext {
         return nil
     }
 
-    init(token: Token, trigger: Trigger, time: UInt64) {
+    init(token: Token, trigger: Trigger, time: UInt64, revision: UInt32) {
         self.token = token
         self.trigger = trigger
         self.time = time
+        self.revision = revision
     }
 }
 
@@ -253,6 +256,7 @@ private struct Destination {
     let plan: WritePlan
     let context: InputContext
     let next: FollowUp
+    let revision: UInt32
 }
 
 // The only mutable edit is Core.state. No client code can construct its
@@ -319,6 +323,19 @@ private enum EditStage {
         switch self {
         case .planned(_, let target), .writing(_, _, let target): return target.plan
         case .ready, .unprepared, .preparing, .awaitingReset, .host, .sending, .confirmingUndo: return nil
+        }
+    }
+
+    // Reading back our own mark can activate the same field again.
+    var isCheckingMark: Bool {
+        switch self {
+        case .host(let phase, _, .observation, _), .host(let phase, _, .checking, _), .planned(let phase, _):
+            switch phase {
+            case .editing, .away, .remainder(.some): return true
+            case .idle, .recovering, .remainder(nil): return false
+            }
+        case .host, .ready, .unprepared, .preparing, .sending, .confirmingUndo, .writing, .awaitingReset:
+            return false
         }
     }
 
@@ -453,10 +470,32 @@ final class Core {
 
     func cancelTap() { state.pendingTap = nil }
 
+    // Count a press once the previous mark is settled, as that can change
+    // the context too.
+    func tap(_ key: KeyKind, _ context: InputContext) {
+        if let (last, time) = state.pendingTap {
+            facts.doubleTap = key == last && context.time >= time && context.time - time < 500_000_000
+        }
+        state.pendingTap = facts.doubleTap ? nil : (key, context.time)
+        context.revision = revision
+    }
+
+    // The caret may no longer follow our last commit. Anything that began
+    // before this must not restore text, or count as half of a Kana pair.
     func advanceContext() {
         expireUndo()
+        if case (.kana, _)? = state.pendingTap { state.pendingTap = nil }
         revision &+= 1
     }
+
+    // An operation that resets or finishes an old mark on its way goes on.
+    func advanceContext(within context: InputContext) {
+        let continuing = continues(context)
+        advanceContext()
+        if continuing { context.revision = revision }
+    }
+
+    func continues(_ context: InputContext) -> Bool { context.revision == revision }
 
     // A pending query or request carries the same committed word. Expire it
     // there too: each remaining step stops on its own without a target.
@@ -584,6 +623,7 @@ final class Core {
         guard isCurrent(request.token) else { return false }
         switch state.stage {
         case .sending(let prior, var call) where call.request.id == request.id && call.dispatch == .proposed:
+            if case .reconvert = call.request.kind, !continues(call.context) { return false }
             call.dispatch = .started
             state.stage = .sending(prior, call)
             if case .correct = call.request.kind { reservation = nil }
@@ -603,14 +643,15 @@ final class Core {
 
     func propose(_ plan: WritePlan, _ context: InputContext, then next: FollowUp) -> Step {
         guard case .ready(let prior) = state.stage else { return denied(context) }
-        state.stage = .planned(prior, Destination(plan: plan, context: context, next: next))
+        state.stage = .planned(prior, Destination(plan: plan, context: context, next: next, revision: revision))
         return .perform(.write(plan))
     }
 
     func issuePermit(_ plan: WritePlan) -> WriteAuthorization {
         guard isCurrent(plan.token), case .planned(let prior, let write) = state.stage,
               write.plan.ordinal == plan.ordinal,
-              write.plan.verification != .undoPreview || prior.undoTarget != nil else { return .rejected }
+              write.plan.verification != .undoPreview || prior.undoTarget != nil,
+              facts.selected == nil || continues(write.context) else { return .rejected }
         let offered = interruptionTarget(write.plan, prior, write.context)
         state.stage = .writing(previous: prior, offered: offered, write)
         return .issued(Permit(write.plan))
@@ -633,7 +674,7 @@ final class Core {
         if active, case .staged(.some, nil) = state.candidates {
             return awaitHost(.presenting, context, .present(context.token, withdrawCandidates()))
         }
-        if facts.retryTap && state.pendingTap == nil { state.pendingTap = (.kana, context.time) }
+        if facts.retryTap && state.pendingTap == nil && continues(context) { state.pendingTap = (.kana, context.time) }
         if let expired = state.elapsedReservation {
             state.elapsedReservation = nil
             if active, let pending = currentReservation, pending.id == expired {
@@ -771,7 +812,7 @@ final class Core {
     private func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64) -> InputContext {
         let token = Token(owner: target, operation: OperationID(number()), edit: phase.mark?.version)
         facts = EditEvidence(previousMode: mode)
-        return InputContext(token: token, trigger: trigger, time: time)
+        return InputContext(token: token, trigger: trigger, time: time, revision: revision)
     }
 
     private func detachUnfinishedEdit(_ context: InputContext) -> Step {
@@ -796,27 +837,26 @@ final class Core {
         return false
     }
 
+    // A duplicate activation does not prove anything about the mark. In
+    // particular never inspect it halfway through setMarkedText. The caret
+    // may have left our last commit, though. Return false to prepare again.
+    private func repeatActivation() -> Bool {
+        switch state.stage {
+        case .unprepared, .awaitingReset: return false
+        case .sending(_, let call) where call.request.typingTarget != nil: return false
+        case .writing(_, let offered, let write) where write.plan.verification == .undoPreview:
+            revokePreview(offered)
+        case .ready, .preparing, .host, .sending, .confirmingUndo, .planned, .writing:
+            if !state.stage.isCheckingMark { advanceContext() }
+        }
+        return true
+    }
+
     private func activate(_ target: Owner, _ now: UInt64) -> Step {
         let changed = owner?.field != target.field || owner?.controller != target.controller
         let same = active && !changed
-        // A duplicate activation does not prove anything about the mark.
-        // In particular never inspect it halfway through setMarkedText.
-        if same && state.stage.context != nil {
-            switch state.stage {
-            case .writing(_, let offered, let write) where write.plan.verification == .undoPreview:
-                revokePreview(offered)
-                return .idle
-            case .sending(_, let call) where call.request.typingTarget != nil: break
-            case .writing, .sending, .host, .confirmingUndo, .planned, .ready, .preparing, .unprepared, .awaitingReset:
-                return .idle
-            }
-        }
+        if same && repeatActivation() { return .idle }
         let previousMode = mode
-        if same, case .ready = state.stage {
-            // The mark stays, but the caret may have left our last commit.
-            advanceContext()
-            return .idle
-        }
         let detach = leaveOwner()
         if changed {
             if let old = owner, let mark = phase.mark { interrupted[old.field] = mark }
@@ -867,6 +907,7 @@ final class Core {
         let trigger: Trigger = modifier ? .modifier(key) : .key(key)
         if state.stage.context != nil {
             if modifier || (key == .unmapped && !hasRemainder && !state.stage.isSplitting) {
+                if !modifier { advanceContext() }
                 return .finish(.passThrough)
             }
             if !state.stage.blocksServer && hasRemainder { return .finish(.consumed) }
@@ -882,14 +923,7 @@ final class Core {
             }
         }
         let context = start(target, trigger, now)
-        if key == .kana || key == .eisu {
-            if let (last, timestamp) = state.pendingTap {
-                facts.doubleTap = key == last && now >= timestamp && now - timestamp < 500_000_000
-            }
-            state.pendingTap = facts.doubleTap ? nil : (key, now)
-        } else if !modifier {
-            state.pendingTap = nil
-        }
+        if key != .kana && key != .eisu && !modifier { state.pendingTap = nil }
         if key == .unmapped && !hasRemainder { return delegate(context) }
         return observe(context)
     }
@@ -1024,7 +1058,9 @@ final class Core {
             return written(write.plan, .notAttempted, write.context, then: write.next, original: prior.undoTarget)
         case .writing(let prior, let offered, let write):
             guard case .wrote(_, _, let result) = event else { return .idle }
-            let plan = write.plan
+            var plan = write.plan
+            // A commit stands whatever arrived meanwhile, but not its undo.
+            if write.revision != revision { plan.undoID = nil }
             if plan.splitPrefix && result == .unlocatedPrefix {
                 state.stage = .ready(.remainder(nil))
             } else if plan.splitPrefix {
@@ -1060,6 +1096,11 @@ final class Core {
             state.stage = .ready(prior)
             if let original { return rollback(context, original, disconnected: true) }
             if case .testKey = kind { return send(.key, context) }
+            // The key that asked for any of these is already used.
+            switch kind {
+            case .reconvert, .prepareUndo, .toggleKana: return finish(context)
+            default: break
+            }
             if context.key != nil && facts.typingTarget == nil { return delegate(context) }
             return finish(context)
         }
