@@ -1,0 +1,119 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+#import <Foundation/Foundation.h>
+
+#include <memory>
+#include <utility>
+
+#import "mac/swift_input/BridgeTypes.h"
+#include "client/client.h"
+#include "client/client_mock.h"
+#include "protocol/commands.pb.h"
+#include "protocol/config.pb.h"
+#include "testing/gunit.h"
+
+// The settings each field reads (handleConfig and
+// SuppressLiveConversionForDictionaryTools in the integrated version).
+namespace {
+
+using ::mozc::client::ClientFactory;
+using ::mozc::client::ClientMock;
+using ::mozc::commands::Capability;
+using ::mozc::config::Config;
+using ::testing::DoAll;
+using ::testing::NiceMock;
+using ::testing::NotNull;
+using ::testing::Return;
+using ::testing::SaveArg;
+using ::testing::SetArgPointee;
+
+class NextClient : public mozc::client::ClientFactoryInterface {
+ public:
+  std::unique_ptr<mozc::client::ClientInterface> NewClient() override {
+    return std::move(next);
+  }
+  std::unique_ptr<NiceMock<ClientMock>> next;
+};
+
+class SwiftMozcBridgeTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    auto client = std::make_unique<NiceMock<ClientMock>>();
+    mock_ = client.get();
+    factory_.next = std::move(client);
+    ClientFactory::SetClientFactory(&factory_);
+    bridge_ = [[TitiqMozcBridge alloc] init];
+  }
+  void TearDown() override {
+    bridge_ = nil;
+    ClientFactory::SetClientFactory(nullptr);
+  }
+
+  // Reads the settings once with the given stored config.
+  Capability Configure(const Config &config, BOOL deletion, BOOL suppress) {
+    Capability capability;
+    EXPECT_CALL(*mock_, set_client_capability(testing::_)).WillOnce(SaveArg<0>(&capability));
+    EXPECT_CALL(*mock_, GetConfig(NotNull())).WillOnce(DoAll(SetArgPointee<0>(config), Return(true)));
+    EXPECT_TRUE([bridge_ configureDeletion:deletion suppressLive:suppress]);
+    testing::Mock::VerifyAndClearExpectations(mock_);
+    return capability;
+  }
+
+  NextClient factory_;
+  NiceMock<ClientMock> *mock_ = nullptr;
+  TitiqMozcBridge *bridge_ = nil;
+};
+
+TEST_F(SwiftMozcBridgeTest, ReadsEverySettingFromOneConfig) {
+  Config config;
+  config.set_preedit_method(Config::KANA);
+  config.set_yen_sign_character(Config::BACKSLASH);
+  config.set_use_japanese_layout(true);
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  const Capability capability = Configure(config, YES, NO);
+  EXPECT_EQ(capability.text_deletion(), Capability::DELETE_PRECEDING_TEXT);
+  EXPECT_FALSE(capability.suppress_live_conversion());
+  EXPECT_TRUE(bridge_.liveConversion);
+  EXPECT_TRUE(bridge_.correctionContext);
+  EXPECT_TRUE(bridge_.yenAsBackslash);
+  EXPECT_TRUE(bridge_.japaneseLayout);
+
+  // The next read replaces every value; none is kept from the previous one.
+  Configure(Config(), NO, NO);
+  EXPECT_FALSE(bridge_.liveConversion);
+  EXPECT_FALSE(bridge_.correctionContext);
+  EXPECT_FALSE(bridge_.yenAsBackslash);
+  EXPECT_FALSE(bridge_.japaneseLayout);
+}
+
+TEST_F(SwiftMozcBridgeTest, FieldWithoutDeletionSaysSo) {
+  const Capability capability = Configure(Config(), NO, NO);
+  EXPECT_EQ(capability.text_deletion(), Capability::NO_TEXT_DELETION_CAPABILITY);
+}
+
+// Repeated config reads never undo the field's own suppression, and the
+// correction still reads its context: it checks on Space too.
+TEST_F(SwiftMozcBridgeTest, SuppressionOutlastsRepeatedConfigReads) {
+  for (const BOOL suppress : {NO, YES}) {
+    for (const bool live : {true, false, true}) {
+      SCOPED_TRACE(testing::Message() << "suppress=" << static_cast<bool>(suppress) << " live=" << live);
+      Config config;
+      config.set_use_live_conversion(live);
+      config.set_use_zenz_live_correction(true);
+      const Capability capability = Configure(config, YES, suppress);
+      EXPECT_EQ(capability.suppress_live_conversion(), static_cast<bool>(suppress));
+      EXPECT_EQ(capability.text_deletion(), Capability::DELETE_PRECEDING_TEXT);
+      EXPECT_EQ(bridge_.liveConversion, live && !suppress);
+      EXPECT_TRUE(bridge_.correctionContext);
+    }
+  }
+}
+
+TEST_F(SwiftMozcBridgeTest, UnreadableConfigFails) {
+  EXPECT_CALL(*mock_, GetConfig(NotNull())).WillOnce(Return(false));
+  EXPECT_FALSE([bridge_ configureDeletion:YES suppressLive:NO]);
+}
+
+}  // namespace

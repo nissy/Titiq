@@ -1187,6 +1187,22 @@ extension SplitSafetyTests {
         return rest.text
     }
 
+    // ToolResultKeepsItsOriginalEditAcrossClientQueries: a tool result that
+    // arrives while the rest waits to be written is not applied. The rest is
+    // written once by the next key, as without the result.
+    @Test(arguments: [false, true])
+    func toolResultWaitsForTheRemainder(live: Bool) throws {
+        let rig = try unplaced(live)
+        let doc = rig.document
+        try #require(pending(rig) == "箸")
+        try rig.notify(.toolResult(rig.owner, scriptedReply(commit: "新", consumed: nil)))
+        #expect(rig.writes.isEmpty && rig.log.isEmpty)
+        #expect(doc.text == "前この後" && pending(rig) == "箸")
+        doc.reportedSelection = nil
+        #expect(try rig.key(.return, scriptedReply(commit: "箸", live: live)) == .consumed)
+        #expect(doc.text == "前この箸後" && doc.mark == nil && !rig.core.hasRemainder)
+    }
+
     // A second activation of the same field is no departure. The rest is
     // still written once, and the key that asked for it goes on.
     @Test(arguments: [false, true])

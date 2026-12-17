@@ -173,6 +173,22 @@ mozc_cc_test(
     ],
 )
 
+# The settings each field reads, with the conversion client replaced.
+mozc_objc_test(
+    name = "mozc_bridge_test",
+    size = "small",
+    srcs = ["tests/MozcBridge_test.mm"],
+    sdk_frameworks = ["AppKit"],
+    deps = [
+        ":bridge",
+        "//client",
+        "//client:client_mock",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//testing:gunit_main_objc",
+    ],
+)
+
 mozc_objc_test(
     name = "tool_actions_test",
     size = "small",
