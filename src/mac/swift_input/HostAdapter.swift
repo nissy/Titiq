@@ -28,13 +28,9 @@ struct HostAdapter {
         self.secureInput = secureInput
     }
 
-    // The other paths still read the system directly. They move to the
-    // instance reader when the model drives them through the adapter too.
-    static var protection: Protection { protection(secure: TitiqSecureInput()) }
-
-    private var protection: Protection { Self.protection(secure: secureInput()) }
-
-    private static func protection(secure: Bool) -> Protection { secure ? .protected : .normal }
+    // Every path reads protection here, so the model drives the same checks
+    // as the application (#255).
+    var protection: Protection { secureInput() ? .protected : .normal }
 
     static func prepare(_ client: AnyObject, token: Token, current: () -> Bool,
                         suppressSuggestion: () -> Bool,
@@ -79,8 +75,8 @@ struct HostAdapter {
     }
 
     func observe(_ client: AnyObject, current: () -> Bool) -> Observation {
-        let initial = Self.protection
-        func stable() -> Bool { current() && Self.protection == initial }
+        let initial = protection
+        func stable() -> Bool { current() && protection == initial }
         let raw = stable() ? Self.queryMark(client) : nil
         let reported = Self.markReport(raw)
         guard stable() else { return .changed }
@@ -91,7 +87,7 @@ struct HostAdapter {
         return .normal(mark: reported, selection: selection)
     }
 
-    static func documentLength(_ client: AnyObject, current: () -> Bool) -> Int? {
+    func documentLength(_ client: AnyObject, current: () -> Bool) -> Int? {
         guard current(), protection == .normal else { return nil }
         let length = TitiqDocumentLength(client)
         return current() && protection == .normal && length >= 0 && length != NSNotFound ? length : nil
@@ -140,6 +136,27 @@ struct HostAdapter {
         return RequestContext(settings: settings, capabilities: capabilities, text: text, privateInput: nil)
     }
 
+    // The context a request is sent with, read once just before the call.
+    // The application and the model both build it here (#255).
+    func requestContext(_ client: AnyObject, request: Request, reconversionLength: UInt32,
+                        current: () -> Bool) -> RequestContext? {
+        var context = request.context
+        if case .reconvert(let original) = request.kind {
+            return reconversionContext(client, original: original, context: context,
+                                       correctionLength: reconversionLength, current: current)
+        }
+        if let length = request.precedingLength {
+            guard let value = self.context(client, settings: context.settings,
+                                           correctionLength: length, current: current) else { return nil }
+            context = value
+        }
+        if protection == .protected {
+            context = RequestContext(settings: context.settings, capabilities: context.capabilities,
+                                     text: .protected, privateInput: context.privateInput)
+        }
+        return context
+    }
+
     // Reconversion sends the selection with the text before it. Both are
     // read under the protection the request began with, and the selection
     // is compared once more after the text before it.
@@ -175,10 +192,10 @@ struct HostAdapter {
     // observations below can confirm whether it accepted the requested edit.
     func apply(_ plan: WritePlan, to client: AnyObject, current: () -> Bool,
                issue: () -> WriteAuthorization) -> WriteOutcome {
-        func stable() -> Bool { current() && Self.protection == plan.protection }
+        func stable() -> Bool { current() && protection == plan.protection }
         // The same field changed only its protection before anything was written.
         func unwritten() -> WriteOutcome {
-            current() && Self.protection != plan.protection ? .protectionChanged : .notAttempted
+            current() && protection != plan.protection ? .protectionChanged : .notAttempted
         }
         let found = destination(plan, client: client, current: stable)
         guard stable(), case .observed(let before) = found else {
@@ -278,7 +295,7 @@ struct HostAdapter {
         if plan.suffix?.destination.path == .located {
             if plan.requiresDocumentLength && anchor.documentLength == nil { return false }
             if let length = anchor.documentLength {
-                return Self.documentLength(client, current: current) == length && current()
+                return self.documentLength(client, current: current) == length && current()
             }
         }
         return !text.isEmpty

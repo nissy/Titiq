@@ -202,7 +202,7 @@ extension WriteBoundaryTests {
             #expect(answer == (consumed ? .consumed : .passThrough))
             #expect(rig.requests.count == 1)
             #expect((rig.requests.first?.context.text == .protected) == secure)
-            #expect(doc.textReads == 0)
+            #expect(doc.protectedReads == 0)
             #expect(doc.text == (consumed ? "前あい後" : "前後"))
             #expect(doc.mark == (consumed ? 1..<3 : nil))
             if secure { #expect(doc.selectedRangeReads == prior) }

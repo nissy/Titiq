@@ -225,13 +225,12 @@ extension ReceiverTests {
         try rig.key(.character, scriptedReply("かり", live: live))
         try #require(doc.mark == 1..<3)
         doc.secure = true
-        let reads = doc.textReads
         rig.beforeWrite = { _ in doc.secure = false }
         try rig.notify(.toolResult(rig.owner, scriptedReply(commit: "新", consumed: nil, undoID: 7)))
         #expect(doc.text == "前新後" && doc.mark == nil)
         #expect(rig.core.phase.undoTarget == nil)
         // The text seen before the change does not verify the commit.
-        #expect(doc.textReads == reads && doc.readSpans.isEmpty)
+        #expect(doc.protectedReads == 0)
     }
 
     // Protection that starts as the key is sent and lasts is one change:
@@ -285,5 +284,25 @@ extension ReceiverTests {
             }
             #expect(!rig.log.contains(.reset), "\(starts)")
         }
+    }
+
+    // #255: protection that starts after the edit was looked at and before
+    // the request is sent keeps the request private on every route, also
+    // where no text before the caret is read.
+    @Test(arguments: [false, true], Route.allCases)
+    func protectionBeforeTheSendKeepsTheRequestPrivate(live: Bool, route: Route) throws {
+        let (rig, event) = try prepared(route, live: live)
+        let doc = rig.document
+        let sent = rig.requests.count
+        rig.duringObservation = { _ in doc.secure = true }
+        if route == .turnOff {
+            rig.nextModeReply = scriptedReply(commit: "新", mode: nil, consumed: nil)
+            _ = try rig.drive(event, reply: nil, then: nil)
+        } else {
+            _ = try rig.drive(event, reply: route.commits ? scriptedReply(commit: "新") : scriptedReply("新"), then: nil)
+        }
+        try #require(doc.secure && rig.requests.count > sent)
+        #expect(rig.requests[sent...].allSatisfy { $0.context.text == .protected })
+        #expect(doc.protectedReads == 0)
     }
 }

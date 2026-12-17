@@ -95,7 +95,7 @@ extension HostAdapter {
     func verify(_ client: AnyObject, range: DocumentRange, text: String, protection initial: Protection,
                 knownLength: Int? = nil, previousCaret: DocumentRange? = nil,
                 current: () -> Bool) -> MarkStatus {
-        func valid() -> Bool { current() && Self.protection == initial }
+        func valid() -> Bool { current() && protection == initial }
         guard valid(), !text.isEmpty, text.utf16.count == range.length else { return .unavailable }
         if initial == .protected {
             return Self.mark(in: client) == .value(range) && valid() ? .current : .unavailable
@@ -110,7 +110,7 @@ extension HostAdapter {
     func verifyCommit(_ client: AnyObject, range: DocumentRange, text: String,
                       selection: DocumentRange, documentLength: Int? = nil,
                       forRemainder: Bool = false, splitOrigin: TitiqSplitOrigin = .unknown, current: () -> Bool) -> MarkStatus {
-        func valid() -> Bool { current() && Self.protection == .normal }
+        func valid() -> Bool { current() && protection == .normal }
         let split = forRemainder || documentLength != nil
         let required: FieldCapabilities = split ? [.selectedRange, .surroundingText] : .selectedRange
         guard valid(), capabilities.contains(required) else { return .changed }
@@ -122,7 +122,7 @@ extension HostAdapter {
         func target() -> MarkStatus {
             guard valid() else { return .changed }
             if split {
-                if let documentLength, Self.documentLength(client, current: valid) != documentLength { return .changed }
+                if let documentLength, self.documentLength(client, current: valid) != documentLength { return .changed }
                 guard valid(), let raw = Self.queryMark(client), valid(),
                       TitiqSplitReport(raw) != .other else { return .changed }
                 ended = TitiqSplitMarkEnded(raw, splitOrigin)
@@ -205,7 +205,7 @@ extension HostAdapter {
             return plan.protection == .protected ? .protected(mark: report) :
                 .normal(mark: report, selection: selection)
         }
-        if plan.recovery != nil { return Self.recoveryDestination(plan, client: client, current: current) }
+        if plan.recovery != nil { return recoveryDestination(plan, client: client, current: current) }
         if plan.undoRollback != nil {
             return Self.rollbackDestination(plan, client: client, current: current)
         }
