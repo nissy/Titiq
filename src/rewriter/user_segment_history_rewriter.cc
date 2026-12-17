@@ -855,7 +855,7 @@ void UserSegmentHistoryRewriter::InsertTriggerKey(const Segment& segment) {
 bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
                                          Segments* segments) const {
   if (!request.options().skip_pending_revert_for_suggestion_learning &&
-      !request.options().without_side_effects &&
+      !request.options().without_side_effects && !request.incognito_mode() &&
       (request.request_type() == ConversionRequest::CONVERSION ||
        !request.key().empty())) {
     MaybeApplyPendingRevert(request);
@@ -945,20 +945,33 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
 }
 
 void UserSegmentHistoryRewriter::Clear() {
+  revert_cache_.Clear();
+  pending_revert_.reset();
   if (storage_ != nullptr) {
     MOZC_VLOG(1) << "Clearing user segment data";
     storage_->Clear();
   }
 }
 
-void UserSegmentHistoryRewriter::Revert(const Segments& segments) {
-  const PendingRevert* revert_data =
-      revert_cache_.LookupWithoutInsert(segments.revert_id());
-  if (!revert_data) {
-    return;
-  }
+bool UserSegmentHistoryRewriter::HasLearningRevert(uint64_t revert_id) const {
+  const auto* revert = revert_cache_.LookupWithoutInsert(revert_id);
+  return revert && !revert->entries.empty();
+}
 
-  pending_revert_ = *revert_data;
+void UserSegmentHistoryRewriter::Revert(const Segments& segments,
+                                        bool revert_all) {
+  const PendingRevert* stored =
+      revert_cache_.LookupWithoutInsert(segments.revert_id());
+  if (!stored) return;
+
+  PendingRevert revert = *stored;
+  revert_cache_.Erase(segments.revert_id());
+  if (revert.entries.empty()) return;
+  if (revert_all) {
+    ApplyRevert(revert, /*retained_size=*/0);
+  } else {
+    pending_revert_ = std::move(revert);
+  }
 }
 
 void UserSegmentHistoryRewriter::DiscardRevert(const Segments& segments) {
@@ -987,7 +1000,14 @@ void UserSegmentHistoryRewriter::MaybeApplyPendingRevert(
   const size_t retained_size = LongestCommittedPrefixSuffixSize(
       pending_revert_->committed_value, preceding_text);
 
-  for (const RevertEntry& entry : pending_revert_->entries) {
+  ApplyRevert(*pending_revert_, retained_size);
+  pending_revert_.reset();
+}
+
+void UserSegmentHistoryRewriter::ApplyRevert(const PendingRevert& revert,
+                                             size_t retained_size) const {
+  if (!storage_) return;
+  for (const RevertEntry& entry : revert.entries) {
     if (entry.key.empty()) {
       continue;
     }
@@ -998,8 +1018,6 @@ void UserSegmentHistoryRewriter::MaybeApplyPendingRevert(
 
     storage_->Delete(entry.key);
   }
-
-  pending_revert_.reset();
 }
 
 bool UserSegmentHistoryRewriter::ClearHistoryEntry(const Segments& segments,
@@ -1055,13 +1073,25 @@ void UserSegmentHistoryRewriter::Insert(
     return;
   }
 
-  MaybeInsertRevertEntry(key, value, value_begin, value_end, revert_entries);
-
   FeatureValue v;
   DCHECK(v.IsValid());
   if (force) {
-    storage_->Insert(key, reinterpret_cast<const char*>(&v));
+    const bool existed = storage_->Lookup(key) != nullptr;
+    if (!storage_->Insert(key, reinterpret_cast<const char*>(&v))) return;
+    // An explicit later choice can reaffirm exactly the same preference,
+    // even at the same timestamp. An earlier commit no longer has sole
+    // ownership of that key. Only the small existing undo cache is needed.
+    for (auto& commit : revert_cache_) {
+      std::erase_if(commit.value.entries,
+                    [&](const RevertEntry& entry) { return entry.key == key; });
+    }
+    if (!existed) {
+      MaybeInsertRevertEntry(key, value, value_begin, value_end,
+                             revert_entries);
+    }
   } else {
+    // Refreshing an existing preference is not a newly learned one. Undo
+    // must not delete the preference that was already present before Finish.
     storage_->TryInsert(key, reinterpret_cast<const char*>(&v));
   }
 }

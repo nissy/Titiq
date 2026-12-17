@@ -261,9 +261,11 @@ class EngineConverterInterface {
   // Clear conversion segments and the context.
   virtual void Reset() = 0;
 
-  // Fix the conversion with the current status.
-  virtual void Commit(const composer::Composer& composer,
-                      const commands::Context& context) = 0;
+  // A rejected conversion has no text, learning, or boundary changes.
+  // Command candidates can succeed intentionally without committing text.
+  enum class ConversionCommit { kRejected, kCommand, kCommitted };
+  virtual ConversionCommit Commit(const composer::Composer& composer,
+                                  const commands::Context& context) = 0;
 
   // Commit the current context and update the converter's state.
   // Used for synchronizing context updates with the converter whenever the user
@@ -271,16 +273,21 @@ class EngineConverterInterface {
   virtual void CommitContext(const composer::Composer& composer,
                              const commands::Context& context) = 0;
 
-  // Fix the suggestion candidate.  True is returned if the selected
-  // candidate is successfully committed.
-  virtual bool CommitSuggestionByIndex(size_t index,
-                                       const composer::Composer& composer,
-                                       const commands::Context& context,
-                                       size_t* committed_key_size) = 0;
+  // Choosing a row does not prove it committed. Only kCommitted returns a
+  // consumed reading and a text result, as does kSubmittedPrefix when the
+  // lower converter submits a prefix without running FinishConversion.
+  // A command can succeed without text; a failed lookup or commit cannot.
+  enum class SuggestionCommit {
+    kUnknownId,
+    kRejected,
+    kCommand,
+    kSubmittedPrefix,
+    kCommitted,
+  };
+  virtual SuggestionCommit CommitSuggestionByIndex(
+      size_t index, const composer::Composer& composer,
+      const commands::Context& context, size_t* committed_key_size) = 0;
 
-  // An unknown ID leaves the suggestion untouched. A valid candidate can
-  // perform a command without committing text.
-  enum class SuggestionCommit { kUnknownId, kNoText, kCommitted };
   virtual SuggestionCommit CommitSuggestionById(
       int id, const composer::Composer& composer,
       const commands::Context& context, size_t* committed_key_size) = 0;
@@ -288,16 +295,16 @@ class EngineConverterInterface {
   // Fix only the conversion of the first segment, and keep the rest.
   // The caller should delete characters from composer based on returned
   // |committed_key_size|.
-  virtual void CommitFirstSegment(const composer::Composer& composer,
-                                  const commands::Context& context,
-                                  size_t* committed_key_size) = 0;
+  virtual ConversionCommit CommitFirstSegment(const composer::Composer& composer,
+                                              const commands::Context& context,
+                                              size_t* committed_key_size) = 0;
 
   // Fix only the [0, focused] conversion segments, and keep the rest.
   // The caller should delete characters from composer based on returned
   // |committed_key_size|.
-  virtual void CommitHeadToFocusedSegments(const composer::Composer& composer,
-                                           const commands::Context& context,
-                                           size_t* committed_key_size) = 0;
+  virtual ConversionCommit CommitHeadToFocusedSegments(
+      const composer::Composer& composer, const commands::Context& context,
+      size_t* committed_key_size) = 0;
 
   // Commit the preedit string represented by Composer.
   virtual void CommitPreedit(const composer::Composer& composer,
@@ -402,8 +409,12 @@ class EngineConverterInterface {
   virtual void CommitHead(size_t count, const composer::Composer& composer,
                           size_t* committed_size) = 0;
 
-  // Revert the last "Commit" operation
-  virtual void Revert() = 0;
+  // Move ownership of the undo receipt out of the editable converter state.
+  // A submitted prefix or a commit with no reversible learning returns zero.
+  virtual uint64_t TakeLearningUndoId() { return 0; }
+  // Whether a following Finish may also learn an already submitted prefix.
+  virtual bool HasSubmittedSegments() const { return false; }
+  virtual void RevertLearning(uint64_t id, bool revert_all) {}
 
   // The text of the history segments: what was committed just before, for as
   // long as the converter still takes it as the text before the cursor (it
@@ -411,9 +422,8 @@ class EngineConverterInterface {
   // when there is none. Converters without history have none.
   virtual std::string GetHistoryValue() const { return std::string(); }
 
-  // Keep learning from the last commit and consume its undo metadata only.
-  // Converters without reversible learning have nothing to finalize.
-  virtual void ConfirmLastCommitLearning() {}
+  // Keep the specified commit's learning and consume only its undo metadata.
+  virtual void ConfirmLearning(uint64_t id) {}
 
   // Delete candidate from user input history.
   // Try to delete the current selected candidate if |id| is not specified.

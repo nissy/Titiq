@@ -1,0 +1,227 @@
+# Copyright 2026 Titiq contributors.
+# SPDX-License-Identifier: BSD-3-Clause
+
+load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_swift//swift:swift_library.bzl", "swift_library")
+load("@rules_swift//swift:swift_test.bzl", "swift_test")
+load("//:build_defs.bzl", "mozc_objc_library", "mozc_objc_test", "mozc_py_binary")
+
+package(default_visibility = ["//visibility:private"])
+
+config_setting(
+    name = "trace_requested",
+    define_values = {"TITIQ_SWIFT_TRACE": "1"},
+)
+
+config_setting(
+    name = "trace_synthetic_input",
+    define_values = {
+        "TITIQ_DISPOSABLE_VM": "1",
+        "TITIQ_SWIFT_INPUT": "1",
+        "TITIQ_SWIFT_TRACE": "1",
+    },
+)
+
+TRACE_DEFINES = select({
+    ":trace_synthetic_input": ["TITIQ_SWIFT_TRACE"],
+    "//conditions:default": [],
+})
+
+mozc_objc_library(
+    name = "bridge",
+    srcs = [
+        "HostCalls.mm",
+        "MozcBridge.mm",
+        "RendererBridge.mm",
+        "ToolActions.mm",
+    ] + select({
+        ":trace_synthetic_input": ["Trace.mm"],
+        "//conditions:default": [],
+    }),
+    hdrs = [
+        "BridgeTypes.h",
+        "HostCalls.h",
+        "ToolActions.h",
+    ] + select({
+        ":trace_synthetic_input": ["Trace.h"],
+        "//conditions:default": [],
+    }),
+    defines = TRACE_DEFINES,
+    enable_modules = True,
+    module_name = "TitiqBridge",
+    sdk_frameworks = [
+        "Carbon",
+        "Cocoa",
+        "InputMethodKit",
+    ],
+    deps = [
+        "//base:const",
+        "//base/mac:mac_process",
+        "//base/mac:mac_util",
+        "//client",
+        "//client:client_interface",
+        "//mac:keycode_map",
+        "//mac:renderer_receiver",
+        "//mac:word_register_initial",
+        "//mac:zenz_context_acquisition",
+        "//protocol:candidate_window_cc_proto",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//protocol:renderer_cc_proto",
+        "//renderer:mac_candidate_interaction",
+        "//renderer:mac_live_reading",
+        "//renderer:renderer_client",
+        "//renderer:renderer_interface",
+        "//session:zenz_context_request",
+    ],
+)
+
+swift_library(
+    name = "input_driver",
+    srcs = [
+        "BridgeReply.swift",
+        "ContractValues.swift",
+        "Contracts.swift",
+        "EditProof.swift",
+        "HostAdapter.swift",
+        "InputDriver.swift",
+        "InputState.swift",
+        "Interrupted.swift",
+        "KeyRouting.swift",
+        "Mode.swift",
+        "MozcLink.swift",
+        "Presentation.swift",
+        "Recovery.swift",
+        "Reply.swift",
+        "ReplyWrites.swift",
+        "Undo.swift",
+        "WritePlan.swift",
+    ] + select({
+        ":trace_synthetic_input": ["Trace.swift"],
+        "//conditions:default": [],
+    }),
+    defines = TRACE_DEFINES,
+    generates_header = True,
+    module_name = "TitiqInput",
+    target_compatible_with = ["@platforms//os:macos"] + select({
+        ":trace_requested": ["@platforms//:incompatible"],
+        ":trace_synthetic_input": [],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":bridge",
+        "//mac:split_mark",
+    ],
+)
+
+mozc_objc_library(
+    name = "controller",
+    srcs = ["IMKController.mm"],
+    hdrs = ["IMKController.h"],
+    data = [
+        "//mac:English.lproj/Config.xib",
+        "//mac:Japanese.lproj/Config.xib",
+    ],
+    sdk_frameworks = [
+        "Cocoa",
+        "InputMethodKit",
+    ],
+    visibility = ["//mac:__pkg__"],
+    deps = [
+        ":bridge",
+        ":input_driver",
+        "//base/mac:mac_process",
+        "//protocol:commands_cc_proto",
+    ],
+)
+
+mozc_objc_test(
+    name = "tool_actions_test",
+    size = "small",
+    srcs = ["tests/ToolActions_test.mm"],
+    sdk_frameworks = ["AppKit"],
+    deps = [
+        ":bridge",
+        ":controller",
+        "//mac:renderer_receiver",
+        "//protocol:candidate_window_cc_proto",
+        "//protocol:commands_cc_proto",
+        "//testing:gunit_main_objc",
+    ],
+)
+
+mozc_py_binary(
+    name = "generate_matrix",
+    testonly = True,
+    srcs = ["tests/generate_matrix.py"],
+    test_lib = False,
+)
+
+py_test(
+    name = "generate_matrix_test",
+    srcs = ["tests/generate_matrix_test.py"],
+    data = [
+        "tests/generate_matrix.py",
+        "tests/titiq_swift_input.md",
+    ],
+    main = "tests/generate_matrix_test.py",
+)
+
+genrule(
+    name = "matrix_data",
+    testonly = True,
+    srcs = ["tests/titiq_swift_input.md"],
+    outs = [
+        "GeneratedMatrix.swift",
+        "MatrixCases.json",
+    ],
+    cmd = (
+        "$(location :generate_matrix) --input $<" +
+        " --output $(location MatrixCases.json)" +
+        " --swift $(location GeneratedMatrix.swift)"
+    ),
+    tools = [":generate_matrix"],
+)
+
+mozc_objc_library(
+    name = "reply_fixture",
+    testonly = True,
+    srcs = ["tests/ReplyFixture.mm"],
+    hdrs = ["tests/ReplyFixture.h"],
+    enable_modules = True,
+    module_name = "TitiqReplyFixture",
+    deps = [
+        ":bridge",
+        "//protocol:commands_cc_proto",
+    ],
+)
+
+swift_test(
+    name = "input_contract_test",
+    srcs = [
+        "GeneratedMatrix.swift",
+        "tests/ContractTests.swift",
+        "tests/CoreTests.swift",
+        "tests/EditProofTests.swift",
+        "tests/FakeDocument.swift",
+        "tests/FakeSession.swift",
+        "tests/GeneratedSequenceTests.swift",
+        "tests/InterruptedTests.swift",
+        "tests/MatrixCases.swift",
+        "tests/MatrixReplayTests.swift",
+        "tests/RecoveryTests.swift",
+        "tests/ReplyTests.swift",
+        "tests/SplitSafetyTests.swift",
+        "tests/TextEditTraceReplay.swift",
+        "tests/TransitionTests.swift",
+        "tests/WriteBoundaryTests.swift",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":bridge",
+        ":controller",
+        ":input_driver",
+        ":reply_fixture",
+        "//mac:textedit_trace_fixture",
+    ],
+)

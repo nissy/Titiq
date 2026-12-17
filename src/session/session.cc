@@ -51,8 +51,8 @@
 #include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
-#include "absl/strings/strip.h"
 #include "absl/strings/string_view.h"
+#include "absl/strings/strip.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "base/clock.h"
@@ -68,6 +68,7 @@
 #include "engine/zenz_rejection_store.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
+#include "protocol/input_privacy.h"
 #include "request/conversion_request.h"
 #include "session/ime_context.h"
 #include "session/key_event_transformer.h"
@@ -75,8 +76,8 @@
 #include "session/live_conversion_presentation.h"
 #include "session/vertical_writing_key_transform.h"
 #include "session/zenz_client_context.h"
-#include "session/zenz_confidence_gate.h"
 #include "session/zenz_client_factory.h"
+#include "session/zenz_confidence_gate.h"
 #include "session/zenz_context_assembler.h"
 #include "session/zenz_output_validator.h"
 #include "session/zenz_prompt_builder.h"
@@ -562,14 +563,6 @@ uint32_t GetZenzLiveCorrectionLeftContextLength(
 bool IsIncognito(const ImeContext& context) {
   return ConversionRequest::IsIncognitoMode(context.GetConfig(),
                                             context.GetRequest());
-}
-
-// Private input is read-only, whereas incognito cannot even read what the user
-// turned down earlier. Password fields are never recorded.
-bool CanPersistZenzLearningFromInput(const ImeContext& context) {
-  return !IsIncognito(context) &&
-         !context.client_context().is_private_input() &&
-         context.composer().GetInputFieldType() != commands::Context::PASSWORD;
 }
 
 bool StartsWithString(absl::string_view text, absl::string_view prefix) {
@@ -1359,17 +1352,15 @@ std::unique_ptr<ImeContext> Session::CreateContext(
   return context;
 }
 
-void Session::PushUndoContext() {
-  PushUndoContext(std::make_unique<ImeContext>(*context_));
-}
-
-void Session::PushUndoContext(std::unique_ptr<ImeContext> before) {
+void Session::PushUndoContext(std::unique_ptr<ImeContext> before,
+                              uint64_t learning_id) {
   // Bind the client's verification to this commit, even if the same text
   // is committed again or a client reconnects to a different session.
   static thread_local absl::BitGen bitgen;
   UndoEntry entry;
   entry.id = bitgen();
   entry.context = std::move(before);
+  entry.learning_id = CanPersistPersonalization() ? learning_id : 0;
 
   undo_contexts_.push_back(std::move(entry));
   undo_entry_pushed_ = true;
@@ -1392,8 +1383,6 @@ void Session::PushDirectCommitUndoContext() {
     }
   }
   PushUndoContext(std::move(before));
-  DCHECK(!undo_contexts_.empty());
-  undo_contexts_.back().revert_converter_on_undo = false;
 }
 
 void Session::PopUndoContext() {
@@ -1410,9 +1399,17 @@ void Session::PopUndoContext() {
   ClearLiveConversionState();
 }
 
-bool Session::ShouldRevertConverterOnUndo() const {
-  return HasUndoContext() &&
-         undo_contexts_.back().revert_converter_on_undo;
+void Session::ResolveLearning(uint64_t& learning_id,
+                              LearningDisposition disposition) {
+  const uint64_t id = std::exchange(learning_id, 0);
+  if (id == 0) return;
+  auto* converter = context_->mutable_converter();
+  if (disposition == LearningDisposition::kKeep) {
+    converter->ConfirmLearning(id);
+  } else {
+    converter->RevertLearning(id,
+                              disposition == LearningDisposition::kRevertAll);
+  }
 }
 
 void Session::ClearUndoContext() {
@@ -1502,8 +1499,8 @@ struct Session::CommandPolicy {
       case C::SUBMIT_CANDIDATE:
       case C::PIN_CANDIDATE:
       case C::UNPIN_CANDIDATE:
-        return {LiveTextUse::kPreserve, InputHandling::kCandidate};
       case C::DELETE_CANDIDATE_FROM_HISTORY:
+        return {LiveTextUse::kPreserve, InputHandling::kCandidate};
       case C::REQUEST_NWP:
         return {LiveTextUse::kUseShown, InputHandling::kOwnOutput};
 
@@ -1529,12 +1526,48 @@ struct Session::CommandPolicy {
   }
 };
 
+// Restore only the per-call restriction, not the field declaration or the
+// restriction attached to the composition this call actually edited.
+struct Session::InputPersistenceScope {
+  InputPersistenceScope(Session& session, commands::Command* command)
+      : session(session),
+        command(command),
+        previous(session.input_blocks_persistence_) {
+    session.BeginInput(command);
+  }
+  ~InputPersistenceScope() {
+    // A rejected action can still carry a valid host declaration. Report its
+    // policy so the Client can also verify a later replay of this edit.
+    if (!session.CanPersistPersonalization()) {
+      command->mutable_output()->set_private_input(true);
+    }
+    session.input_blocks_persistence_ = previous;
+  }
+  Session& session;
+  commands::Command* command;
+  const bool previous;
+};
+
 void Session::BeginInput(commands::Command* command) {
   const auto& input = command->input();
+  // Callbacks can carry a copy of old settings, not a new declaration from
+  // the host. In particular they cannot lift protection on the visible edit.
+  const bool declaration = commands::CanDeclarePrivateInput(input);
+  const bool external_private = input.context().is_private_input();
+  if (declaration && input.context().has_is_private_input()) {
+    private_input_field_ = external_private;
+  }
+  const bool editing =
+      context_->state() & (ImeContext::COMPOSITION | ImeContext::CONVERSION);
+  const auto& snapshot = context_->client_context();
+  const bool protected_edit =
+      editing && (snapshot.is_private_input() ||
+                  snapshot.input_field_type() == commands::Context::PASSWORD);
   // A selection may outlive a change in input protection. Keep it private
   // for conversion and learning once either endpoint requires protection.
-  if (!context_->composer().source_text().empty() &&
-      (context_->client_context().input_field_type() == commands::Context::PASSWORD ||
+  if (context_->reconverting_selection() &&
+      (context_->client_context().input_field_type() ==
+           commands::Context::PASSWORD ||
        input.context().input_field_type() == commands::Context::PASSWORD)) {
     auto* selection = context_->mutable_client_context();
     selection->clear_preceding_text();
@@ -1544,6 +1577,21 @@ void Session::BeginInput(commands::Command* command) {
     command->mutable_input()->mutable_context()->set_input_field_type(
         commands::Context::PASSWORD);
   }
+  NoteZenzInputField(input);
+  if (!input.has_context() && zenz_password_input_) {
+    command->mutable_input()->mutable_context()->set_input_field_type(
+        commands::Context::PASSWORD);
+  }
+  input_blocks_persistence_ = private_input_field_ || external_private ||
+                              protected_edit || !IsZenzAllowedForInput();
+  if (input_blocks_persistence_) {
+    if (editing && (declaration || private_input_field_ || protected_edit)) {
+      context_->mutable_client_context()->set_is_private_input(true);
+    }
+    // The converter consumes the current request at commit, not the frozen
+    // context. Do not lose protection if this command omitted its context.
+    command->mutable_input()->mutable_context()->set_is_private_input(true);
+  }
   settled_zenz_check_output_.reset();
   // Config and Request arrive separately. Only the effective mode at the
   // next key, command or callback can affect an unseen conversion.
@@ -1551,7 +1599,6 @@ void Session::BeginInput(commands::Command* command) {
   if (std::exchange(last_input_incognito_, incognito) != incognito) {
     RefreshPendingConversionForPrivacy();
   }
-  NoteZenzInputField(input);
 }
 
 void Session::CancelCommandSequence() {
@@ -1619,6 +1666,15 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
   if (handling != InputHandling::kSwitchMode) {
     UpdateLiveTextAfterOutput(command->output());
   }
+  if (input_blocks_persistence_ &&
+      handling != InputHandling::kQueryOrCallback &&
+      !command->output().replay_key_after_commit() &&
+      (context_->state() &
+       (ImeContext::COMPOSITION | ImeContext::CONVERSION))) {
+    // A visible suggestion can supply an older ImeContext after BeginInput.
+    // Its selected text does not withdraw the restriction on the same edit.
+    context_->mutable_client_context()->set_is_private_input(true);
+  }
 }
 
 bool Session::SendCommand(commands::Command* command) {
@@ -1634,17 +1690,10 @@ bool Session::SendCommand(commands::Command* command) {
           commands::SessionCommand::TOGGLE_HIRAGANA_KATAKANA) {
     return SendKeyInternal(command, /*toggle_hiragana_katakana=*/true);
   }
-  BeginInput(command);
-  // A command may come with no context: the Mac commits on a click elsewhere,
-  // on a switch of apps or on a click on a candidate without one.  Text
-  // typed in a password field is still that field's: it is not learned.
-  if (!command->input().has_context() && zenz_password_input_) {
-    command->mutable_input()->mutable_context()->set_input_field_type(
-        commands::Context::PASSWORD);
-  }
-  // SUBMIT is the commit the Mac makes when the text loses the focus (a click
-  // elsewhere, a switch of apps): the user did not choose this text, so it is
-  // not learned, as in a private field.
+  const InputPersistenceScope persistence(*this, command);
+  // An ordinary focus-loss SUBMIT suppresses prediction/segment learning,
+  // but still records an explicit Zenz turn-down or its withdrawal (#167).
+  // Its synthetic bit is not a declaration from the host.
   if (command->input().has_command() &&
       command->input().command().type() == commands::SessionCommand::SUBMIT) {
     command->mutable_input()->mutable_context()->set_is_private_input(true);
@@ -1673,10 +1722,22 @@ bool Session::SendCommand(commands::Command* command) {
     return false;
   }
 
-  const bool result = ExecuteSessionCommand(command);
   if (policy.handling == InputHandling::kCandidate) {
-    if (!command->output().consumed()) return result;
+    const auto outcome = ExecuteCandidateCommand(command);
+    if (outcome == CandidateCommandOutcome::kIgnored) {
+      OutputUnappliedAction(command);
+      return type != commands::SessionCommand::HIGHLIGHT_CANDIDATE;
+    }
     CancelCommandSequence();
+    FinishInput(command, policy.handling);
+    return outcome != CandidateCommandOutcome::kSelectedOnly;
+  }
+  const bool result = ExecuteSessionCommand(command);
+  if (type == commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION &&
+      !command->output().consumed()) {
+    // A stale callback is a diagnostic snapshot, not a redraw. In
+    // particular it must not release the last displayed text for Enter.
+    return result;
   }
   FinishInput(command, policy.handling);
   return result;
@@ -1714,16 +1775,6 @@ bool Session::ExecuteSessionCommand(commands::Command* command) {
       return Revert(command);
     case C::SUBMIT:
       return Commit(command);
-    case C::SELECT_CANDIDATE:
-      return SelectCandidate(command);
-    case C::SUBMIT_CANDIDATE:
-      return CommitCandidate(command);
-    case C::HIGHLIGHT_CANDIDATE:
-      return HighlightCandidate(command);
-    case C::PIN_CANDIDATE:
-      return UpdatePinnedCandidate(command, true);
-    case C::UNPIN_CANDIDATE:
-      return UpdatePinnedCandidate(command, false);
     case C::GET_STATUS:
       return GetStatus(command);
     case C::CONVERT_REVERSE:
@@ -1750,8 +1801,6 @@ bool Session::ExecuteSessionCommand(commands::Command* command) {
       return MakeSureIMEOn(command);
     case C::TURN_OFF_IME:
       return MakeSureIMEOff(command);
-    case C::DELETE_CANDIDATE_FROM_HISTORY:
-      return DeleteCandidateFromHistory(command);
     case C::STOP_KEY_TOGGLING:
       return StopKeyToggling(command);
     case C::UPDATE_COMPOSITION:
@@ -1934,7 +1983,7 @@ bool Session::SendKey(commands::Command* command) {
 bool Session::SendKeyInternal(commands::Command* command,
                               const bool toggle_hiragana_katakana) {
   ZenzDebugOutput("[key]");
-  BeginInput(command);
+  const InputPersistenceScope persistence(*this, command);
   zenz_key_fix_unseen_ = IsZenzFixUnseen();
   // A physical key always invalidates a suspended macro.
   CancelCommandSequence();
@@ -2103,6 +2152,16 @@ bool Session::ExecuteCommandSequenceWithInitialOutput(
     command->mutable_output()->Clear();
 
     if (!ExecuteCommandName(command_name, command)) {
+      // A rejected commit has already redrawn the unchanged conversion.
+      // Keep that response (and any earlier successful results) without
+      // trying a second redraw or executing the rest of the key binding.
+      if (command->output().consumed() && command->output().has_preedit()) {
+        AccumulateCommandOutput(command->output(), &consumed,
+                                &has_accumulated_result, &accumulated_result,
+                                &final_output);
+        *command->mutable_output() = std::move(final_output);
+        return true;
+      }
       if (!executed) {
         return DoNothing(command);
       }
@@ -2674,7 +2733,7 @@ bool Session::SendKeyPrecompositionState(const commands::KeyEvent& binding_key,
       return Revert(command);
     }
 
-    if (pending_direct_commit_learning_.pending &&
+    if (pending_direct_commit_learning_.pending() &&
         IsCancelKeyForCompositionOrConversion(binding_key)) {
       // A direct-commit punctuation/symbol may have already sent text to the
       // application without creating Mozc's undo context. A cancel-like key
@@ -2691,12 +2750,18 @@ bool Session::SendKeyPrecompositionState(const commands::KeyEvent& binding_key,
   // Update the client context (if any) for later use. Note that the client
   // context is updated only here. In other words, we will stop updating the
   // client context once a conversion starts (mainly for performance reasons).
+  const bool previous_private = context_->client_context().is_private_input() ||
+                                context_->client_context().input_field_type() ==
+                                    commands::Context::PASSWORD;
   if (command->has_input() && command->input().has_context()) {
     *context_->mutable_client_context() = command->input().context();
 
   } else {
     context_->mutable_client_context()->Clear();
 
+  }
+  if (previous_private && !input_blocks_persistence_) {
+    commands::BreakPrivateHistoryLink(*context_->mutable_client_context());
   }
 
   return ExecuteCommandSequence(command_sequence, command);
@@ -2951,6 +3016,10 @@ Session::LiveTextUse Session::GetLiveTextUse(
     keymap::ConversionState::Commands key_command,
     const commands::KeyEvent& key) const {
   switch (key_command) {
+    case keymap::ConversionState::COMMIT_FIRST_SUGGESTION:
+      // The result of trying the suggestion determines whether the currently
+      // displayed text or its check can be discarded.
+      return LiveTextUse::kPreserve;
     // Commit all or part of the text shown.
     case keymap::ConversionState::COMMIT:
     case keymap::ConversionState::COMMIT_SEGMENT:
@@ -3069,7 +3138,7 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
         }
         break;
       case Action::kPredict:
-        return PredictAndConvertFromLiveConversion(command) &&
+        return PredictAndConvert(command, /*keep_live_on_failure=*/true) &&
                ExecuteRemainingCommands(sequence, command);
       case Action::kEndCheck:
         return FinishZenzCheckWithoutFix(command, "");
@@ -3225,13 +3294,25 @@ bool Session::IMEOnWhenAlreadyOn(commands::Command* command) {
   return DoNothing(command);
 }
 
+bool Session::CommitBeforeTurningOff(commands::Command* command) {
+  const std::optional<uint64_t> prior_id =
+      HasUndoContext() ? std::optional(undo_contexts_.back().id) : std::nullopt;
+  if (!Commit(command)) return false;
+  // Clearing old Undo entries is part of leaving the mode, not part of
+  // trying to commit. Keep the entry created by a successful final commit.
+  if (HasUndoContext() && (!prior_id || undo_contexts_.back().id != *prior_id)) {
+    undo_contexts_.erase(undo_contexts_.begin(), undo_contexts_.end() - 1);
+  } else {
+    ClearUndoContext();
+  }
+  return true;
+}
+
 bool Session::IMEOff(commands::Command* command) {
   ConfirmPendingDirectCommitLearning("ime_off_after_direct_commit_learning");
 
   command->mutable_output()->set_consumed(true);
-  ClearUndoContext();
-
-  Commit(command);
+  if (!CommitBeforeTurningOff(command)) return false;
 
   // Reset the context.
   context_->mutable_converter()->Reset();
@@ -3276,8 +3357,7 @@ bool Session::MakeSureIMEOff(mozc::commands::Command* command) {
 
   command->mutable_output()->set_consumed(true);
   if (context_->state() != ImeContext::DIRECT) {
-    ClearUndoContext();
-    Commit(command);
+    if (!CommitBeforeTurningOff(command)) return false;
     // Reset the context.
     context_->mutable_converter()->Reset();
     SetSessionState(ImeContext::DIRECT, context_.get());
@@ -3350,11 +3430,13 @@ bool Session::CancelLastLearning(commands::Command* command) {
 
   // Bypass the retention preference only for this explicit command.  Preserve
   // the Undo snapshot so the user may still restore the text independently.
-  DiscardPendingDirectCommitLearning("explicit_cancel_last_learning", true);
-  if (ShouldRevertConverterOnUndo()) {
-    context_->mutable_converter()->Revert();
-    // A subsequent text Undo must not revert the same learning a second time.
-    undo_contexts_.back().revert_converter_on_undo = false;
+  if (pending_direct_commit_learning_.pending()) {
+    DiscardPendingDirectCommitLearning("explicit_cancel_last_learning", true);
+  } else if (CanPersistPersonalization() && HasUndoContext()) {
+    // The text stays in the document; a surrounding-text match cannot
+    // mean that the canceled learning should be kept.
+    ResolveLearning(undo_contexts_.back().learning_id,
+                    LearningDisposition::kRevertAll);
   }
 
   command->mutable_output()->set_consumed(true);
@@ -3363,16 +3445,18 @@ bool Session::CancelLastLearning(commands::Command* command) {
 }
 
 bool Session::Revert(commands::Command* command) {
+  const bool direct_learning = pending_direct_commit_learning_.pending();
   DiscardPendingDirectCommitLearning(
       "revert_after_direct_commit_learning");
 
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
   if (context_->state() == ImeContext::PRECOMPOSITION) {
-    if (context_->GetConfig().preserve_learning_on_commit_undo()) {
-      context_->mutable_converter()->ConfirmLastCommitLearning();
-    } else {
-      context_->mutable_converter()->Revert();
+    if (!direct_learning && CanPersistPersonalization() && HasUndoContext()) {
+      ResolveLearning(undo_contexts_.back().learning_id,
+                      context_->GetConfig().preserve_learning_on_commit_undo()
+                          ? LearningDisposition::kKeep
+                          : LearningDisposition::kRevert);
     }
     return EchoBackAndClearUndoContext(command);
   }
@@ -3440,6 +3524,8 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
       old.use_zenz_live_correction() != config->use_zenz_live_correction();
   const bool live_changed =
       old.use_live_conversion() != config->use_live_conversion();
+  const bool suggestion_policy_changed =
+      old.use_dictionary_suggest() != config->use_dictionary_suggest();
   // Settings do not redraw the client. A normal conversion and a correction
   // both remain visible until the next output replaces them.
   LiveText shown;
@@ -3460,6 +3546,12 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
     zenz_rejection_withheld_.clear();
   }
   context_->SetConfig(std::move(config));
+  if (suggestion_policy_changed && live_suggestion_.context &&
+      !HasUsableLiveSuggestion()) {
+    // The settings transition, not a later redraw, retires the hidden
+    // suggestion. Re-enabling the setting must not resurrect its row.
+    live_suggestion_ = {};
+  }
   RememberLiveTextUntilRedraw(std::move(shown));
 }
 
@@ -3634,7 +3726,7 @@ bool Session::StartReconversion(commands::Command* command) {
   // existing marked selection or show a transient reading.
   if (MaybeStartZenzVerifyOnSpace(
           command, context_->converter().conversion_preferences(),
-          /*show_candidate_window=*/true, /*reconversion=*/true)) {
+          /*show_candidate_window=*/true, /*initial_reconversion=*/true)) {
     // FinishZenzVerifyOnSpace() gives the output: the conversion, or the
     // selection left as it is.
     SettleZenzCheck(command);
@@ -3780,23 +3872,32 @@ bool Session::Undo(commands::Command* command) {
   // Validate before mutating any of the learning ledgers or undo snapshots.
   // A failed Undo (e.g. DELETE_PRECEDING_TEXT not supported by the client)
   // must not leave the committed text visible with its learning deleted.
-  DiscardPendingDirectCommitLearning(
-      "undo_command_after_direct_commit_learning");
-  UndoZenzRejections();
+  UndoEntry& entry = undo_contexts_.back();
+  const bool can_persist = CanPersistPersonalization();
+  UndoZenzRejections(entry, can_persist);
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
-  // Roll back converter learning only for commit paths that actually used the
-  // converter. Pending-display Submit commits a visible string directly and
-  // therefore has no converter learning to revert.
-  if (ShouldRevertConverterOnUndo()) {
-    if (context_->GetConfig().preserve_learning_on_commit_undo()) {
-      context_->mutable_converter()->ConfirmLastCommitLearning();
-    } else {
-      context_->mutable_converter()->Revert();
-    }
+  // Only the validated text operation can resolve a learning receipt.
+  if (can_persist) {
+    // A client that acknowledged a tagged replacement removed its whole
+    // committed range. An identical preceding word is not that range. A
+    // Finish after a submitted prefix can also learn text that stays put.
+    const bool removed_all_learning_text =
+        range && range->length() > 0 &&
+        command->input().command().has_undo_id() &&
+        !entry.context->converter().HasSubmittedSegments();
+    ResolveLearning(entry.learning_id,
+                    context_->GetConfig().preserve_learning_on_commit_undo()
+                        ? LearningDisposition::kKeep
+                    : removed_all_learning_text
+                        ? LearningDisposition::kRevertAll
+                        : LearningDisposition::kRevert);
   }
 
   PopUndoContext();
+  if (input_blocks_persistence_) {
+    context_->mutable_client_context()->set_is_private_input(true);
+  }
 
   if (range && range->length() > 0) {
     *command->mutable_output()->mutable_deletion_range() = *range;
@@ -3845,7 +3946,7 @@ bool Session::PassiveSuggestionSnapshot::Matches(const ImeContext& input) const 
 ImeContext* Session::LiveSuggestionForAction() {
   // Validate the original reading before replacing the snapshot's input.
   // A stale suggestion must never become valid by copying a new reading.
-  if (!live_conversion_active_ || !live_suggestion_.Matches(*context_)) {
+  if (!HasUsableLiveSuggestion()) {
     return nullptr;
   }
   live_suggestion_.context->RefreshSuggestionInput(*context_);
@@ -3854,9 +3955,18 @@ ImeContext* Session::LiveSuggestionForAction() {
 
 ImeContext* Session::ResolveCandidateOwner(
     const commands::SessionCommand& action) {
-  if (!action.has_id() || action.has_candidate_category() != action.has_text() ||
+  if (!action.has_id() ||
+      action.has_candidate_category() != action.has_text() ||
       !(context_->state() & (ImeContext::CONVERSION | ImeContext::COMPOSITION |
-                              ImeContext::PRECOMPOSITION))) {
+                             ImeContext::PRECOMPOSITION))) {
+    return nullptr;
+  }
+  // A password field can still have an explicit conversion. Suppress a
+  // leftover suggestion, not deliberate conversion of password input.
+  if (!IsZenzAllowedForInput() &&
+      (live_conversion_active_ || context_->converter().CheckState(
+                                      EngineConverterInterface::SUGGESTION |
+                                      EngineConverterInterface::PREDICTION))) {
     return nullptr;
   }
   // While typing, the visible suggestions belong to a separate converter.
@@ -3881,32 +3991,23 @@ ImeContext* Session::ResolveCandidateOwner(
              : nullptr;
 }
 
-void Session::AdoptCandidateOwner(ImeContext* owner) {
-  if (owner != context_.get()) {
-    DCHECK_EQ(owner, live_suggestion_.context.get());
-    context_ = std::move(live_suggestion_.context);
-    ClearLiveConversionState();
-  }
-}
-
-// A stale notification isn't an edit. Don't replay it, redraw on Mac or
-// replace the timer. Report the display without popping a result, publishing
-// a command or touching the suggestion snapshot.
-bool Session::IgnoreCandidateAction(commands::Command* command) const {
+// An unapplied candidate action or old callback isn't an edit. Don't
+// redraw on Mac or replace the timer. Report the display without popping a
+// result, publishing a command or touching the suggestion snapshot.
+void Session::OutputUnappliedAction(commands::Command* command) const {
   commands::Output* output = command->mutable_output();
   output->Clear();
   output->set_consumed(false);
   OutputMode(command);
   if (live_conversion_active_ && context_->state() == ImeContext::CONVERSION) {
-    if (!ApplyHeldLiveDisplay(output)) {
-      *output->mutable_preedit() =
-          HasVisibleZenzLiveCorrection() ? zenz_live_preedit_output_
-                                         : live_conversion_preedit_output_;
-    }
-    CopyCachedLiveSuggestion(output);
-    return true;
+    FillLiveDisplay(output);
+    return;
   }
   output->set_zenz_live_correction_pending(pending_zenz_live_.pending);
+  if (pending_zenz_live_.pending && pending_zenz_live_.space) {
+    OutputComposition(command);
+    return;
+  }
   commands::Output shown;
   context_->converter().FillOutput(context_->composer(), &shown);
   if (shown.has_preedit()) {
@@ -3915,26 +4016,22 @@ bool Session::IgnoreCandidateAction(commands::Command* command) const {
   if (shown.has_candidate_window()) {
     output->mutable_candidate_window()->Swap(shown.mutable_candidate_window());
   }
-  return true;
 }
 
-bool Session::SelectCandidateInternal(commands::Command* command) {
-  const auto& action = command->input().command();
-  ImeContext* owner = ResolveCandidateOwner(action);
-  if (!owner || !owner->mutable_converter()->CandidateMoveToId(
-                    action.id(), owner->composer())) {
-    IgnoreCandidateAction(command);
-    return false;
+void Session::AcceptCandidateSelection(commands::Command* command) {
+  // A successful operation on a row supersedes the running check. Seeing
+  // the row, consuming a key, or failing an attempted move does not.
+  if (live_conversion_active_) {
+    ClearLiveConversionState();
+  } else if (pending_zenz_live_.pending) {
+    CancelPendingZenzLiveCorrection();
   }
-  AdoptCandidateOwner(owner);
   command->mutable_output()->set_consumed(true);
-  SetSessionState(ImeContext::CONVERSION, context_.get());
-  return true;
 }
 
 bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
   if (command->input().has_expected_replay_settings()) {
-    return IgnoreCandidateAction(command);
+    return false;
   }
   const commands::SessionCommand& action = command->input().command();
   if (context_->state() != ImeContext::CONVERSION ||
@@ -3942,12 +4039,10 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
       !action.has_id() || !action.has_text() || action.text().empty() ||
       (action.has_candidate_category() &&
        action.candidate_category() != commands::CONVERSION) ||
-      !action.has_pin_reading() || IsIncognito(*context_) ||
-      command->input().context().input_field_type() == commands::Context::PASSWORD ||
-      context_->composer().GetInputFieldType() == commands::Context::PASSWORD ||
+      !action.has_pin_reading() || !CanPersistPersonalization() ||
       live_conversion_active_) {
     LOG(WARNING) << "[titiq-pin] rejected: unsupported session state";
-    return IgnoreCandidateAction(command);
+    return false;
   }
 
   // Do not infer the reading from a candidate ID. IDs are transient and
@@ -3957,7 +4052,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
       keys.size() != 1 || keys[0].empty() ||
       keys[0] != action.pin_reading()) {
     LOG(WARNING) << "[titiq-pin] rejected: reading or segmentation mismatch";
-    return IgnoreCandidateAction(command);
+    return false;
   }
 
   commands::Output snapshot;
@@ -3965,12 +4060,12 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
   if (!snapshot.has_candidate_window() ||
       snapshot.candidate_window().category() != commands::CONVERSION) {
     LOG(WARNING) << "[titiq-pin] rejected: no visible conversion list";
-    return IgnoreCandidateAction(command);
+    return false;
   }
 
   if (!MatchesCandidateRow(snapshot.candidate_window(), action)) {
     LOG(WARNING) << "[titiq-pin] rejected: stale candidate identity";
-    return IgnoreCandidateAction(command);
+    return false;
   }
 
   // The renderer's identity match alone cannot distinguish normal, meta,
@@ -3979,7 +4074,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
   if (pin && !context_->converter().CanPinCandidate(
                  action.id(), keys[0], action.text())) {
     LOG(WARNING) << "[titiq-pin] rejected: candidate is not promotable";
-    return IgnoreCandidateAction(command);
+    return false;
   }
 
   engine::PinnedCandidateStore& store =
@@ -3988,7 +4083,7 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
                          : store.Unpin(keys[0], action.text());
   if (!saved) {
     LOG(WARNING) << "[titiq-pin] rejected: store write or conditional unpin failed";
-    return IgnoreCandidateAction(command);
+    return false;
   }
   // A successful pin should be visible immediately. Move the in-memory
   // candidate to the top without issuing a new conversion (or changing the
@@ -4003,63 +4098,54 @@ bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {
   return true;
 }
 
-bool Session::SelectCandidate(commands::Command* command) {
-  if (SelectCandidateInternal(command)) {
-    Output(command);
-  }
-  return true;
-}
-
-bool Session::CommitCandidate(commands::Command* command) {
+Session::CandidateCommandOutcome Session::ExecuteCandidateCommand(
+    commands::Command* command) {
+  using Action = commands::SessionCommand;
+  using Outcome = CandidateCommandOutcome;
   const auto& action = command->input().command();
+  if (action.type() == Action::DELETE_CANDIDATE_FROM_HISTORY) {
+    return DeleteCandidateFromHistory(command) ? Outcome::kApplied
+                                               : Outcome::kIgnored;
+  }
+  if (action.type() == Action::PIN_CANDIDATE ||
+      action.type() == Action::UNPIN_CANDIDATE) {
+    return UpdatePinnedCandidate(command,
+                                 action.type() == Action::PIN_CANDIDATE)
+               ? Outcome::kApplied
+               : Outcome::kIgnored;
+  }
   ImeContext* owner = ResolveCandidateOwner(action);
-  if (!owner) {
-    return IgnoreCandidateAction(command);
-  }
-  // Undo restores the owner of the displayed list. A passive suggestion
-  // belongs to the reading, even when a conversion is running behind it.
-  auto before = std::make_unique<ImeContext>(*owner);
-  const bool conversion = owner->state() == ImeContext::CONVERSION;
-  size_t consumed = 0;
-  bool partial_suggestion = false;
-  if (conversion) {
-    if (!owner->mutable_converter()->CandidateMoveToId(action.id(),
-                                                       owner->composer())) {
-      return IgnoreCandidateAction(command);
-    }
-  } else {
-    using Result = EngineConverterInterface::SuggestionCommit;
-    const auto result = owner->mutable_converter()->CommitSuggestionById(
-        action.id(), owner->composer(), command->input().context(), &consumed);
-    if (result == Result::kUnknownId) {
-      return IgnoreCandidateAction(command);
-    }
-    partial_suggestion = result == Result::kCommitted &&
-                         consumed < owner->composer().GetLength();
-  }
+  if (!owner) return Outcome::kIgnored;
 
-  command->mutable_output()->set_consumed(true);
-  PushUndoContext(std::move(before));
-  AdoptCandidateOwner(owner);
-  if (conversion) {
-    CommitSegmentPrefix(command->input().context(), /*through_focus=*/true);
-  } else if (partial_suggestion) {
-    context_->mutable_composer()->DeleteRange(0, consumed);
-    MoveCursorToEndInternal(command, /*clear_undo_context=*/false);
-    *context_->mutable_output() = command->output();
-    return true;
+  const bool submit = action.type() == Action::SUBMIT_CANDIDATE;
+  if (submit && owner->state() != ImeContext::CONVERSION) {
+    return SubmitSuggestion(command, owner, action.id()) ? Outcome::kApplied
+                                                         : Outcome::kIgnored;
   }
-  return FinishCommit(command, CommitScope::kPrefix,
-                      context_->GetRequest().zero_query_suggestion());
-}
-
-bool Session::HighlightCandidate(commands::Command* command) {
-  if (!SelectCandidateInternal(command)) {
-    return false;
+  auto before = submit ? std::make_unique<ImeContext>(*owner) : nullptr;
+  if (!owner->mutable_converter()->CandidateMoveToId(action.id(),
+                                                     owner->composer())) {
+    return Outcome::kIgnored;
   }
-  context_->mutable_converter()->SetCandidateListVisible(true);
+  if (owner != context_.get()) {
+    DCHECK_EQ(owner, live_suggestion_.context.get());
+    context_ = std::move(live_suggestion_.context);
+  }
+  AcceptCandidateSelection(command);
+  if (submit) {
+    // Moving to this row already succeeded. Keep the selected conversion
+    // even when the independent prefix commit is rejected (#179).
+    return CommitSegmentPrefix(command, /*through_focus=*/true,
+                               std::move(before))
+               ? Outcome::kApplied
+               : Outcome::kSelectedOnly;
+  }
+  SetSessionState(ImeContext::CONVERSION, context_.get());
+  if (action.type() == Action::HIGHLIGHT_CANDIDATE) {
+    context_->mutable_converter()->SetCandidateListVisible(true);
+  }
   Output(command);
-  return true;
+  return Outcome::kApplied;
 }
 
 void Session::ClearLiveConversionState() {
@@ -4422,11 +4508,9 @@ bool Session::StartLiveConversion(
   // while a check runs, and starts the check even without a display to hold.
   if ((deleting || MaybeScheduleZenzLiveCorrection(command)) &&
       held.has_value()) {
-    commands::Output* output = command->mutable_output();
-    *output->mutable_preedit() = held->preedit;
-    output->set_live_conversion_pending(true);
     held->since = Clock::GetAbslTime();
     held_live_conversion_display_ = std::move(held);
+    FillLiveDisplay(command->mutable_output());
     ZenzDebugOutput(deleting ? "[zenz] live text held for deletion"
                              : "[zenz] live text held");
   }
@@ -4505,11 +4589,12 @@ Session::CapturePendingLiveConversionPresentationForContinuedInput() const {
   }
 
   if (HasVisibleZenzLiveCorrection()) {
-    const live_conversion::ConversionView shown{
-        key, raw_preedit, zenz_live_value_, zenz_live_preedit_output_};
+    commands::Preedit preedit = BuildZenzLivePreedit();
+    const live_conversion::ConversionView shown{key, raw_preedit,
+                                                zenz_live_value_, preedit};
     if (shown.IsComplete()) {
       return PendingLiveConversionPresentation{
-          key, raw_preedit, zenz_live_value_, zenz_live_preedit_output_,
+          key, raw_preedit, zenz_live_value_, std::move(preedit),
           MergeStablePresentationSpans(zenz_live_value_,
                                        zenz_live_stable_spans_)};
     }
@@ -4529,43 +4614,44 @@ Session::CaptureShownLiveConversionPresentationForEditing() const {
   return live_conversion::CaptureConversion(LiveConversionBaseline());
 }
 
-bool Session::OutputShownLiveConversion(commands::Command* command) {
-  command->mutable_output()->set_consumed(true);
+bool Session::OutputShownLiveConversion(commands::Command* command) const {
+  commands::Output* output = command->mutable_output();
+  output->set_consumed(true);
 
-  // Synthetic Zenz preedit is not the converter's PopOutput. Re-emitting
-  // ordinary conversion here would visually undo a newer manual correction.
-  if (HasVisibleZenzLiveCorrection()) {
-    return OutputZenzLiveCorrection(zenz_live_value_, command);
-  }
-  if ((pending_zenz_live_.pending || held_live_conversion_display_) &&
-      live_conversion_active_ &&
-      context_->state() == ImeContext::CONVERSION) {
-    return OutputCurrentLiveConversionWithZenzPending(command);
-  }
-
-  // Never return an empty Output. In TSF, an empty consumed Output may clear
-  // the visible composition even though the server-side composer still has
-  // text.
   if (live_conversion_active_ && context_->state() == ImeContext::CONVERSION) {
-    Output(command);
-
-    if (command->output().has_preedit()) {
-      RestorePreeditSegmentKeysForSymbolStyle(
-          live_conversion_preedit_.empty()
-              ? live_conversion_key_
-              : live_conversion_preedit_,
-          command->mutable_output()->mutable_preedit());
-    }
-
-    command->mutable_output()->set_live_conversion(true);
-    command->mutable_output()->set_live_conversion_pending(false);
-    AttachCachedLiveConversionSuggestionCandidateWindow(
-        command->mutable_output());
-    return true;
+    // A Zenz fix has its own underlined reading and does not publish the
+    // converter's hidden candidate list.
+    const bool fixed =
+        !held_live_conversion_display_ && HasVisibleZenzLiveCorrection();
+    if (!fixed) FillCurrentEdit(command);
+    FillLiveDisplay(output);
+    if (fixed) output->set_zenz_live_correction_debug("zenz_live_fixed");
+  } else if (pending_zenz_live_.pending && pending_zenz_live_.space) {
+    OutputComposition(command);
+    output->clear_candidate_window();
+    output->set_zenz_live_correction_pending(true);
+  } else {
+    FillCurrentEdit(command);
   }
-
-  OutputFromState(command);
   return true;
+}
+
+void Session::FillCurrentEdit(commands::Command* command) const {
+  OutputMode(command);
+  if (context_->state() == ImeContext::DIRECT) return;
+
+  commands::Output presentation;
+  context_->converter().FillOutput(context_->composer(), &presentation);
+  // Converter output can carry a pending one-shot commit/config update.
+  // A redraw neither takes ownership nor publishes it.
+  presentation.clear_result();
+  presentation.clear_config();
+  MaybeUpdateCandidateActionFooter(&presentation);
+  AnnotateConversionPreedit(*context_, live_conversion_active_, &presentation);
+  presentation.set_pre_live_conversion_reading(
+      presentation.has_preedit() &&
+      ShouldExposePreLiveConversionReading(*context_));
+  command->mutable_output()->MergeFrom(presentation);
 }
 
 bool Session::HasVisibleZenzLiveCorrection() const {
@@ -4595,34 +4681,23 @@ bool Session::HasVisibleZenzLiveCorrection() const {
   return true;
 }
 
-bool Session::SetPendingDirectCommitLearning(
-    absl::string_view key,
-    absl::string_view value,
-    absl::string_view reason) {
-  if (key.empty() || value.empty()) {
+bool Session::SetPendingDirectCommitLearning(uint64_t learning_id,
+                                             absl::string_view key,
+                                             absl::string_view value,
+                                             absl::string_view reason) {
+  if (learning_id == 0 || key.empty() || value.empty()) {
     return false;
   }
 
-  if (context_->client_context().is_private_input()) {
+  if (context_->client_context().is_private_input() ||
+      !CanPersistPersonalization()) {
     return false;
   }
 
-  if (context_->composer().GetInputFieldType() ==
-      commands::Context::PASSWORD) {
-    return false;
-  }
-
-  pending_direct_commit_learning_.pending = true;
+  pending_direct_commit_learning_.learning_id = learning_id;
   pending_direct_commit_learning_.key = std::string(key);
   pending_direct_commit_learning_.value = std::string(value);
   pending_direct_commit_learning_.reason = std::string(reason);
-
-  // Keep a snapshot of the converter state immediately after the normal
-  // conversion commit.  The current converter will be reset later by
-  // CommitStringDirectly(), so delayed cancellation must use this snapshot to
-  // revert the original rich Mozc learning.
-  pending_direct_commit_learning_.revert_context =
-      std::make_unique<ImeContext>(*context_);
 
   ZenzDebugOutput(absl::StrCat(
       "[direct-commit-learning] pending delayed revert reason=", reason,
@@ -4635,28 +4710,24 @@ bool Session::SetPendingDirectCommitLearning(
 }
 
 bool Session::SetPendingDirectCommitLearningFromCommittedResult(
-    const commands::Command& command,
+    uint64_t learning_id, const commands::Command& command,
     absl::string_view reason) {
   if (!command.output().has_result()) {
     return false;
   }
 
   const commands::Result& result = command.output().result();
-  return SetPendingDirectCommitLearning(result.key(), result.value(), reason);
+  return SetPendingDirectCommitLearning(learning_id, result.key(),
+                                        result.value(), reason);
 }
 
 void Session::ConfirmPendingDirectCommitLearning(absl::string_view reason) {
-  if (!pending_direct_commit_learning_.pending) {
+  if (!pending_direct_commit_learning_.pending()) {
     return;
   }
 
-  // The current converter may already have been Reset() by a direct commit.
-  // Finalize the saved commit's revert state without undoing its learning.
-  if (pending_direct_commit_learning_.revert_context != nullptr) {
-    pending_direct_commit_learning_.revert_context
-        ->mutable_converter()
-        ->ConfirmLastCommitLearning();
-  }
+  ResolveLearning(pending_direct_commit_learning_.learning_id,
+                  LearningDisposition::kKeep);
 
   ZenzDebugOutput(absl::StrCat(
       "[direct-commit-learning] confirm reason=", reason,
@@ -4671,21 +4742,20 @@ void Session::ConfirmPendingDirectCommitLearning(absl::string_view reason) {
 
 void Session::DiscardPendingDirectCommitLearning(absl::string_view reason,
                                                  bool force_rollback) {
-  if (!pending_direct_commit_learning_.pending) {
+  if (!pending_direct_commit_learning_.pending()) {
     return;
   }
 
-  if (!force_rollback &&
-      context_->GetConfig().preserve_learning_on_commit_undo()) {
+  if (!CanPersistPersonalization() ||
+      (!force_rollback &&
+       context_->GetConfig().preserve_learning_on_commit_undo())) {
     ConfirmPendingDirectCommitLearning(reason);
     return;
   }
 
-  if (pending_direct_commit_learning_.revert_context != nullptr) {
-    pending_direct_commit_learning_.revert_context
-        ->mutable_converter()
-        ->Revert();
-  }
+  ResolveLearning(pending_direct_commit_learning_.learning_id,
+                  force_rollback ? LearningDisposition::kRevertAll
+                                 : LearningDisposition::kRevert);
 
   ZenzDebugOutput(absl::StrCat(
       "[direct-commit-learning] discard and revert reason=", reason,
@@ -4700,7 +4770,7 @@ void Session::DiscardPendingDirectCommitLearning(absl::string_view reason,
 
 void Session::HandlePendingDirectCommitLearningForKeyEvent(
     const commands::KeyEvent& key) {
-  if (!pending_direct_commit_learning_.pending) {
+  if (!pending_direct_commit_learning_.pending()) {
     return;
   }
 
@@ -4741,7 +4811,6 @@ void Session::ClearZenzLiveCorrectionState() {
   zenz_live_value_.clear();
   zenz_live_mozc_value_.clear();
   zenz_live_changes_.clear();
-  zenz_live_preedit_output_.Clear();
   zenz_live_reading_corrections_.clear();
   zenz_live_reading_correction_offsets_.clear();
   zenz_live_stable_spans_.clear();
@@ -4856,12 +4925,14 @@ bool Session::MaybeScheduleZenzLiveCorrection(commands::Command* command) {
 void Session::BeginZenzCheck(
     PendingZenzLiveCorrection pending, absl::string_view corrected_key,
     const engine::ConversionForCheck* space_conversion) {
-  // Fall back to Mozc's history only for text typed here. On reconversion
-  // the last commit may be elsewhere, or even the selected text itself.
+  // Only ordinary input can fall back to Mozc's last commit. A selection
+  // still owns its original range after Esc or a change of character kind;
+  // its reading does not make that last commit the text before the range.
   const config::Config& config = context_->GetConfig();
   const std::string committed_before =
-      pending.reconversion ? std::string()
-                           : context_->converter().GetHistoryValue();
+      context_->reconverting_selection()
+          ? std::string()
+          : context_->converter().GetHistoryValue();
   const ZenzAssembledContext assembled_context =
       zenz_context_assembler_.Assemble(
           GetZenzPrecedingText(context_->client_context(), committed_before),
@@ -4915,13 +4986,44 @@ uint32_t Session::PendingZenzLiveCorrection::WaitMsec() const {
   return space ? kZenzVerifyOnSpaceWaitMsec : kZenzLiveHoldMaxMsec;
 }
 
-absl::Time Session::PendingZenzLiveCorrection::WaitDeadline(
-    absl::Time since) const {
-  // Session time can be simulated. The worker always waits on real time.
-  const absl::Duration left =
-      absl::Milliseconds(WaitMsec()) - (Clock::GetAbslTime() - since);
-  return absl::Now() + std::max(left, absl::ZeroDuration());
+absl::Time Session::PendingZenzLiveCorrection::Deadline() const {
+  return issued_at + absl::Milliseconds(WaitMsec());
 }
+
+std::optional<absl::Time> Session::HeldZenzCheckDeadline() const {
+  // A deletion holds the view but doesn't spend a check's budget until a
+  // later operation starts verification.
+  if (!pending_zenz_live_.pending || pending_zenz_live_.space ||
+      !held_live_conversion_display_) {
+    return std::nullopt;
+  }
+  return held_live_conversion_display_->since +
+         absl::Milliseconds(pending_zenz_live_.WaitMsec());
+}
+
+absl::Time Session::CurrentZenzCheckDeadline() const {
+  const absl::Time request = pending_zenz_live_.Deadline();
+  return std::min(request, HeldZenzCheckDeadline().value_or(request));
+}
+
+absl::string_view Session::ExpiredZenzCheckReason(absl::Time now) const {
+  if (const auto held = HeldZenzCheckDeadline(); held && now >= *held) {
+    return "zenz_hold_timeout";
+  }
+  if (now >= pending_zenz_live_.Deadline()) {
+    return pending_zenz_live_.space ? "zenz_verify_space_timeout"
+                                    : "zenz_async_timeout";
+  }
+  return {};
+}
+
+namespace {
+absl::Time ToZenzWorkerDeadline(absl::Time session_deadline) {
+  // Session time can be simulated. The worker waits on real time.
+  return absl::Now() + std::max(session_deadline - Clock::GetAbslTime(),
+                                absl::ZeroDuration());
+}
+}  // namespace
 
 void Session::PendingZenzLiveCorrection::AttachCallback(
     commands::Command* command, uint32_t delay_msec) const {
@@ -4986,35 +5088,28 @@ bool Session::IsCurrentZenzLiveCorrectionCallback(
   return true;
 }
 
-bool Session::ApplyHeldLiveDisplay(commands::Output* output) const {
-  // A display can outlive a cancelled check or be held after deletion.
+void Session::FillLiveDisplay(commands::Output* output) const {
+  DCHECK(live_conversion_active_ &&
+         context_->state() == ImeContext::CONVERSION);
+  // These are independently adopted facts. A deletion can hold the
+  // display without any request, and a check can run without a held view.
+  const bool held = held_live_conversion_display_.has_value();
   output->set_live_conversion(true);
-  output->set_live_conversion_pending(held_live_conversion_display_.has_value());
+  output->set_live_conversion_pending(held);
   output->set_zenz_live_correction_pending(pending_zenz_live_.pending);
-  if (!held_live_conversion_display_) return false;
-  *output->mutable_preedit() = held_live_conversion_display_->preedit;
-  return true;
-}
-
-bool Session::OutputCurrentLiveConversionWithZenzPending(
-    commands::Command* command) {
-  command->mutable_output()->set_consumed(true);
-  if (live_conversion_active_ && context_->state() == ImeContext::CONVERSION) {
-    Output(command);
-    commands::Output* output = command->mutable_output();
-    if (!ApplyHeldLiveDisplay(output) && output->has_preedit()) {
-      RestorePreeditSegmentKeysForSymbolStyle(
-          live_conversion_preedit_.empty()
-              ? live_conversion_key_
-              : live_conversion_preedit_,
-          output->mutable_preedit());
-    }
-    AttachCachedLiveConversionSuggestionCandidateWindow(output);
-    return true;
+  if (held) {
+    *output->mutable_preedit() = held_live_conversion_display_->preedit;
+  } else if (HasVisibleZenzLiveCorrection()) {
+    *output->mutable_preedit() = BuildZenzLivePreedit();
+  } else if (live_conversion_preedit_output_.segment_size() > 0) {
+    *output->mutable_preedit() = live_conversion_preedit_output_;
+  } else if (output->has_preedit()) {
+    RestorePreeditSegmentKeysForSymbolStyle(live_conversion_preedit_.empty()
+                                                ? live_conversion_key_
+                                                : live_conversion_preedit_,
+                                            output->mutable_preedit());
   }
-
-  OutputFromState(command);
-  return true;
+  CopyCachedLiveSuggestion(output);
 }
 
 bool Session::FinishZenzCheckWithoutFix(commands::Command* command,
@@ -5023,33 +5118,9 @@ bool Session::FinishZenzCheckWithoutFix(commands::Command* command,
     return FinishZenzVerifyOnSpace(command, "", reason);
   }
   CancelPendingZenzLiveCorrection();
-  command->mutable_output()->set_consumed(true);
-  // Mozc's text is shown now: it stands.
+  // Adopt the Mozc view, not the display that existed while waiting.
   held_live_conversion_display_.reset();
-
-  if (live_conversion_active_ && context_->state() == ImeContext::CONVERSION) {
-    Output(command);
-
-    if (command->output().has_preedit()) {
-      RestorePreeditSegmentKeysForSymbolStyle(
-          live_conversion_preedit_.empty()
-              ? live_conversion_key_
-              : live_conversion_preedit_,
-          command->mutable_output()->mutable_preedit());
-    }
-
-    commands::Output* output = command->mutable_output();
-    output->set_live_conversion(true);
-    output->set_live_conversion_pending(false);
-    output->set_zenz_live_correction_pending(false);
-    if (!reason.empty()) {
-      output->set_zenz_live_correction_debug(std::string(reason));
-    }
-    AttachCachedLiveConversionSuggestionCandidateWindow(output);
-    return true;
-  }
-
-  OutputFromState(command);
+  OutputShownLiveConversion(command);
   if (!reason.empty()) {
     command->mutable_output()->set_zenz_live_correction_debug(
         std::string(reason));
@@ -5119,43 +5190,29 @@ void Session::UpdateZenzRejections(const commands::Command& command,
     }
     return changes;
   };
-  // What this commit does to the store, for its Undo.
-  std::vector<engine::ZenzChange> added;
-  std::vector<engine::ZenzChange> removed;
-  uint64_t generation = 0;
   // Read in private input, but written only from input that may be recorded.
-  if (CanWriteZenzMemory()) {
-    engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
-    // Read before the writes: a Clear() in between only stops their Undo.
-    generation = store.Generation();
+  if (CanPersistPersonalization()) {
+    std::vector<engine::ZenzChange> rejected;
+    std::vector<engine::ZenzChange> lifted;
     if (zenz_rejection_reverted_.has_value()) {
       // The changes the user put back to Mozc's text.
-      const std::vector<engine::ZenzChange> put_back =
+      rejected =
           committed_changes(*zenz_rejection_reverted_, /*mozc_side=*/true);
-      if (!put_back.empty()) {
-        added = store.Add(put_back);
-        ZenzDebugOutput(
-            absl::StrCat("[zenz] turned down changes=", added.size()));
-      }
     }
     for (const ZenzRejectionCandidate& withheld : zenz_rejection_withheld_) {
       // The user chose the text Zenz's fix would have shown.
-      const std::vector<engine::ZenzChange> chosen =
-          committed_changes(withheld, /*mozc_side=*/false);
-      if (chosen.empty()) {
-        continue;
+      for (engine::ZenzChange& change :
+           committed_changes(withheld, /*mozc_side=*/false)) {
+        lifted.push_back(std::move(change));
       }
-      for (engine::ZenzChange& change : store.Remove(chosen)) {
-        removed.push_back(std::move(change));
-      }
-      ZenzDebugOutput(absl::StrCat("[zenz] turn-down taken back changes=",
-                                   removed.size()));
     }
-  }
-  if (undo_entry != nullptr) {
-    undo_entry->zenz_rejections_added = std::move(added);
-    undo_entry->zenz_rejections_removed = std::move(removed);
-    undo_entry->zenz_rejections_generation = generation;
+    if (!rejected.empty() || !lifted.empty()) {
+      auto receipt = engine::ZenzRejectionStore::Instance().Record(
+          rejected, lifted, undo_entry != nullptr);
+      if (undo_entry != nullptr) {
+        undo_entry->zenz_rejection_decisions = std::move(receipt);
+      }
+    }
   }
   // After a partial commit, the changes in the rest of the conversion wait
   // for its commit.
@@ -5195,6 +5252,10 @@ void Session::UpdateZenzRejections(const commands::Command& command,
 
 void Session::NoteZenzInputField(const commands::Input& input) {
   if (!input.has_context()) {
+    return;
+  }
+  if (!input.has_key() && !input.context().has_input_field_type()) {
+    // Metadata-only commands and callbacks are not a field change.
     return;
   }
   zenz_password_input_ =
@@ -5290,8 +5351,9 @@ bool Session::CanReadZenzMemory() const {
   return IsZenzAllowedForInput() && !IsIncognito(*context_);
 }
 
-bool Session::CanWriteZenzMemory() const {
-  return IsZenzAllowedForInput() && CanPersistZenzLearningFromInput(*context_);
+bool Session::CanPersistPersonalization() const {
+  return !private_input_field_ && !input_blocks_persistence_ &&
+         IsZenzAllowedForInput() && !IsIncognito(*context_);
 }
 
 void Session::KeepZenzCommitSegments() {
@@ -5311,29 +5373,13 @@ void Session::KeepZenzCommitSegments() {
   }
 }
 
-void Session::UndoZenzRejections() {
-  // Each Undo takes back what its own commit (the entry it pops) did.
-  std::optional<ZenzTurnDownCandidates> turn_down;
-  if (HasUndoContext()) {
-    UndoEntry& entry = undo_contexts_.back();
-    engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
-    // The learning cleared since the commit stays cleared.
-    if ((!entry.zenz_rejections_added.empty() ||
-         !entry.zenz_rejections_removed.empty()) &&
-        store.Generation() == entry.zenz_rejections_generation) {
-      if (!entry.zenz_rejections_added.empty()) {
-        store.Remove(entry.zenz_rejections_added);
-      }
-      if (!entry.zenz_rejections_removed.empty()) {
-        store.Add(entry.zenz_rejections_removed);
-      }
-    }
-    entry.zenz_rejections_added.clear();
-    entry.zenz_rejections_removed.clear();
-    // Undo of a partial commit brings the whole conversion back, and with
-    // it what waited for its commit. After any other commit nothing waits.
-    turn_down = std::move(entry.zenz_turn_down);
+void Session::UndoZenzRejections(UndoEntry& entry, bool can_persist) {
+  if (can_persist && entry.zenz_rejection_decisions) {
+    engine::ZenzRejectionStore::Instance().Undo(entry.zenz_rejection_decisions);
   }
+  entry.zenz_rejection_decisions.reset();
+  // The pending changes belong to the edit even when saving is blocked.
+  auto& turn_down = entry.zenz_turn_down;
   if (turn_down.has_value()) {
     zenz_rejection_reverted_ = std::move(turn_down->reverted);
     zenz_rejection_withheld_ = std::move(turn_down->withheld);
@@ -5354,11 +5400,10 @@ void Session::KeepZenzTurnDownBeforePartialCommit() {
 
 bool Session::ApplyZenzLiveCorrection(commands::Command* command) {
   ZenzDebugOutput("[zenz] ApplyZenzLiveCorrection called");
-  command->mutable_output()->set_consumed(true);
-
   if (!IsCurrentZenzLiveCorrectionCallback(*command)) {
     ZenzDebugOutput("[zenz] stale zenz callback");
-    return OutputShownLiveConversion(command);
+    OutputUnappliedAction(command);
+    return true;
   }
 
   uint32_t wait_msec = kZenzCheckAnswerWaitMsec;
@@ -5376,16 +5421,14 @@ bool Session::ApplyZenzLiveCorrection(commands::Command* command) {
       return false;
     }
     const absl::Time deadline =
-        pending_zenz_live_.WaitDeadline(pending_zenz_live_.issued_at);
+        ToZenzWorkerDeadline(CurrentZenzCheckDeadline());
     return WaitForZenzCheckAnswer(std::min(wait_end, deadline));
   };
   wait_for_answer();
-  bool result = AdvancePendingZenzLiveCorrection(
-      command, /*refresh_output_on_submit=*/true);
+  bool result = AdvancePendingZenzLiveCorrection(command);
   while (wait_for_answer()) {
     command->clear_output();
-    result = AdvancePendingZenzLiveCorrection(
-        command, /*refresh_output_on_submit=*/true);
+    result = AdvancePendingZenzLiveCorrection(command);
   }
   return result;
 }
@@ -5407,9 +5450,7 @@ bool Session::WaitForZenzCheckAnswer(const absl::Time wait_end) {
   return answered;
 }
 
-bool Session::AdvancePendingZenzLiveCorrection(
-    commands::Command* command,
-    const bool refresh_output_on_submit) {
+bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command) {
   command->mutable_output()->set_consumed(true);
 
   const absl::Time now = Clock::GetAbslTime();
@@ -5417,6 +5458,11 @@ bool Session::AdvancePendingZenzLiveCorrection(
   if (!pending.verify_fixer) {
     if (pending.space) {
       return FinishZenzVerifyOnSpace(command, "", "zenz_privacy_changed");
+    }
+    // The scheduled live check hasn't sent a request yet. Don't start one
+    // after its display budget was already spent waiting for this callback.
+    if (const auto held = HeldZenzCheckDeadline(); held && now >= *held) {
+      return FinishZenzCheckWithoutFix(command, "zenz_hold_timeout");
     }
     // The user's words in the shown text, from the same conversion.
     const std::optional<engine::ConversionForCheck> shown =
@@ -5431,7 +5477,7 @@ bool Session::AdvancePendingZenzLiveCorrection(
     }
     pending.issued_at = now;
     pending.BeginVerification(*shown);
-    return AdvanceZenzVerifyCorrection(command, refresh_output_on_submit);
+    return AdvanceZenzVerifyCorrection(command);
   }
 
   if (zenz_live_corrector_ == nullptr) {
@@ -5465,31 +5511,17 @@ bool Session::AdvancePendingZenzLiveCorrection(
     } else {
       pending.verify_fixer->OnVerified(std::nullopt);
     }
-    return AdvanceZenzVerifyCorrection(command,
-                                       /*refresh_output_on_submit=*/true);
+    return AdvanceZenzVerifyCorrection(command);
   }
 
   ++pending.poll_count;
-  const absl::Duration limit = absl::Milliseconds(pending.WaitMsec());
-  const bool timed_out = now - pending.issued_at >= limit;
-  if (pending.space) {
-    if (timed_out) {
-      ZenzDebugOutput("[zenz] verify on space: no answer in time");
-      return FinishZenzCheckWithoutFix(command, "zenz_verify_space_timeout");
-    }
-    return OutputPendingZenzCheck(command, /*refresh_output=*/true);
-  }
-
-  // A live display may have been held before this check started.
-  if (held_live_conversion_display_.has_value() &&
-      now - held_live_conversion_display_->since >= limit) {
-    ZenzDebugOutput("[zenz] live text held too long: Mozc's text is shown");
-    return FinishZenzCheckWithoutFix(command, "zenz_hold_timeout");
-  }
   const uint32_t max_poll_count = pending.WaitMsec() / kZenzCheckPollMsec + 2;
-  if (timed_out || pending.poll_count >= max_poll_count) {
-    const absl::string_view reason =
-        timed_out ? "zenz_async_timeout" : "zenz_async_poll_exhausted";
+  absl::string_view reason = ExpiredZenzCheckReason(now);
+  if (reason.empty() && !pending.space &&
+      pending.poll_count >= max_poll_count) {
+    reason = "zenz_async_poll_exhausted";
+  }
+  if (!reason.empty()) {
     ZenzDebugOutput(absl::StrCat(
         "[zenz] async no result reason=", reason,
         " generation=", pending.generation, " poll_count=", pending.poll_count,
@@ -5503,26 +5535,13 @@ bool Session::AdvancePendingZenzLiveCorrection(
       " poll_count=", pending.poll_count, " ",
       ZenzRedactedTextStats("key", pending.key),
       " context_class=", pending.context_class));
-  return OutputPendingZenzCheck(command, /*refresh_output=*/true);
+  return OutputPendingZenzCheck(command);
 }
 
-bool Session::OutputPendingZenzCheck(commands::Command* command,
-                                     bool refresh_output) {
-  bool result = true;
-  if (pending_zenz_live_.space) {
-    OutputComposition(command);
-    command->mutable_output()->set_zenz_live_correction_pending(true);
-  } else if (refresh_output) {
-    result = OutputCurrentLiveConversionWithZenzPending(command);
-  } else {
-    commands::Output* output = command->mutable_output();
-    output->set_live_conversion(true);
-    output->set_live_conversion_pending(false);
-    output->set_zenz_live_correction_pending(true);
-    AttachCachedLiveConversionSuggestionCandidateWindow(output);
-  }
+bool Session::OutputPendingZenzCheck(commands::Command* command) const {
+  OutputShownLiveConversion(command);
   pending_zenz_live_.AttachCallback(command, kZenzCheckPollMsec);
-  return result;
+  return true;
 }
 
 ConversionPreferences Session::LiveConversionPreferences() const {
@@ -5537,10 +5556,10 @@ ConversionPreferences Session::LiveConversionPreferences() const {
 
 bool Session::MaybeStartZenzVerifyOnSpace(
     commands::Command* command, const ConversionPreferences& preferences,
-    const bool show_candidate_window, const bool reconversion) {
+    const bool show_candidate_window, const bool initial_reconversion) {
   const config::Config& config = context_->GetConfig();
   if (!config.use_zenz_live_correction() ||
-      (context_->use_live_conversion() && !reconversion) ||
+      (context_->use_live_conversion() && !initial_reconversion) ||
       IsZenzVerifyUnsupported()) {
     return false;
   }
@@ -5580,7 +5599,7 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   pending.mozc_value = mozc->value;
   pending.preferences = preferences;
   pending.space_show_candidate_window = show_candidate_window;
-  pending.reconversion = reconversion;
+  pending.initial_reconversion = initial_reconversion;
   // Only the reading is shown until conversion completes. Retire the old
   // suggestions now, keeping history and manual edits even if the check is
   // later cancelled (for example by a settings change).
@@ -5589,8 +5608,7 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   }
   BeginZenzCheck(std::move(pending), ReadingOfConversion(*mozc), &*mozc);
   ZenzDebugOutput("[zenz] verify on space started");
-  return AdvanceZenzVerifyCorrection(command,
-                                     /*refresh_output_on_submit=*/true);
+  return AdvanceZenzVerifyCorrection(command);
 }
 
 bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
@@ -5600,7 +5618,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   const ConversionPreferences preferences = pending_zenz_live_.preferences;
   const bool show_candidate_window =
       pending_zenz_live_.space_show_candidate_window;
-  const bool reconversion = pending_zenz_live_.reconversion;
+  const bool initial_reconversion = pending_zenz_live_.initial_reconversion;
   SurfacePrefixConstraint constraint;
   constraint.prefix = std::move(prefix);
   constraint.keep_kanji_words = pending_zenz_live_.keep_kanji_words;
@@ -5645,7 +5663,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   }
   if (!converted) {
     LOG(ERROR) << "Conversion failed for some reasons.";
-    if (reconversion) {
+    if (initial_reconversion) {
       return LeaveTheSelectionOnFailedReconversion(command);
     }
     OutputComposition(command);
@@ -5659,7 +5677,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   Output(command);
   command->mutable_output()->set_zenz_live_correction_debug(
       std::string(reason));
-  if (reconversion) {
+  if (initial_reconversion) {
     ResumeCommandSequenceAfterReconversion(command);
   }
   return true;
@@ -5725,8 +5743,7 @@ bool Session::TakeZenzFixUnlessTurnedDown(
   return true;
 }
 
-bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
-                                          const bool refresh_output_on_submit) {
+bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
   ZenzVerifyFixer& fixer = *pending_zenz_live_.verify_fixer;
   while (!fixer.done()) {
     const ZenzVerifyFixer::Step step = fixer.NextStep();
@@ -5761,6 +5778,12 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
       break;
     }
 
+    // Finish an already available answer above, but do not request a
+    // further verification if that same check has used up its budget.
+    if (const auto reason = ExpiredZenzCheckReason(Clock::GetAbslTime());
+        !reason.empty()) {
+      return FinishZenzCheckWithoutFix(command, reason);
+    }
     const config::Config& config = context_->GetConfig();
     ZenzLiveRequest request;
     request.generation = pending_zenz_live_.generation;
@@ -5775,7 +5798,7 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command,
                                  pending_zenz_live_.generation,
                                  " space=", ZenzBool(pending_zenz_live_.space)));
     EnsureZenzLiveCorrector()->Submit(std::move(request));
-    return OutputPendingZenzCheck(command, refresh_output_on_submit);
+    return OutputPendingZenzCheck(command);
   }
 
   ZenzDebugOutput(absl::StrCat(
@@ -5950,7 +5973,8 @@ bool Session::ShowZenzLiveFix(std::string zenz_value,
   }
   pending_live_conversion_presentation_.reset();
 
-  return OutputZenzLiveCorrection(zenz_value, command);
+  held_live_conversion_display_.reset();
+  return OutputShownLiveConversion(command);
 }
 
 size_t Session::SpansValueLength(
@@ -5988,47 +6012,26 @@ std::vector<Session::StablePresentationSpan> Session::StablePresentationSpansOf(
   return spans;
 }
 
-bool Session::OutputZenzLiveCorrection(
-    absl::string_view value,
-    commands::Command* command) {
-  command->mutable_output()->set_consumed(true);
-  held_live_conversion_display_.reset();
-
-  commands::Output* output = command->mutable_output();
-  output->clear_candidate_window();
-  output->set_live_conversion(true);
-  output->set_live_conversion_pending(false);
-  output->set_zenz_live_correction_pending(false);
-  // The name of this outcome for the verification tools (the product does
-  // not read it): Zenz's fix is shown, whatever was said before.
-  output->set_zenz_live_correction_debug("zenz_live_fixed");
-
-  commands::Preedit* preedit = output->mutable_preedit();
-  preedit->Clear();
-
+commands::Preedit Session::BuildZenzLivePreedit() const {
+  commands::Preedit preedit;
   const absl::string_view display_key =
       zenz_live_display_key_.empty() ? zenz_live_key_ : zenz_live_display_key_;
 
-  // Split at kept corrections so that the renderer can still show the typed
-  // and corrected readings. Correction offsets index the typed key.
+  // Corrections describe the accepted result, not a reconstructed choice
+  // in the underlying converter.
   const bool split_at_corrections =
-      !zenz_live_reading_corrections_.empty() && value == zenz_live_value_ &&
+      !zenz_live_reading_corrections_.empty() &&
       BuildPreeditWithReadingCorrections(
-          zenz_live_key_, value, zenz_live_reading_corrections_,
+          zenz_live_key_, zenz_live_value_, zenz_live_reading_corrections_,
           zenz_live_reading_correction_offsets_,
-          commands::Preedit::Segment::HIGHLIGHT, preedit);
+          commands::Preedit::Segment::HIGHLIGHT, &preedit);
   if (!split_at_corrections) {
-    AddPreeditSegment(display_key, value, commands::Preedit::Segment::HIGHLIGHT,
-                      preedit);
+    AddPreeditSegment(display_key, zenz_live_value_,
+                      commands::Preedit::Segment::HIGHLIGHT, &preedit);
   }
-
-  MarkPendingRomanTailOnPreedit(context_->composer(), preedit, /*live=*/true);
-  preedit->set_cursor(Util::CharsLen(value));
-
-  zenz_live_preedit_output_ = *preedit;
-
-  AttachCachedLiveConversionSuggestionCandidateWindow(output);
-  return true;
+  MarkPendingRomanTailOnPreedit(context_->composer(), &preedit, /*live=*/true);
+  preedit.set_cursor(Util::CharsLen(zenz_live_value_));
+  return preedit;
 }
 
 void Session::NoteZenzRevertedChanges(
@@ -6167,7 +6170,8 @@ bool Session::CommitDisplayedCorrection(commands::Command* command) {
   if (auto shown = TakeLiveTextUntilRedraw()) {
     PushDirectCommitUndoContext();
     ClearLiveConversionState();
-    CommitStringDirectly(shown->reading, shown->value, command);
+    CommitStringDirectly(shown->reading, shown->value, command,
+                         /*with_undo=*/true);
     // Undo removes exactly the committed spelling, which can be shorter
     // than its reading. There is no converter learning to revert.
     *context_->mutable_output() = command->output();
@@ -6247,15 +6251,17 @@ bool Session::MaybeCommitLivePunctuation(commands::Command* command) {
       Util::SplitLastChar32(after_key, &stem, nullptr) && stem == shown.reading;
   if (!dropped && reading_unchanged &&
       PrepareLiveChoiceForLearning(shown.value)) {
-    context_->mutable_converter()->Commit(context_->composer(),
-                                          command->input().context());
-    SetPendingDirectCommitLearning(shown.reading, shown.value,
-                                   "live_choice_direct_commit");
+    if (context_->mutable_converter()->Commit(context_->composer(),
+                                              command->input().context()) ==
+        EngineConverterInterface::ConversionCommit::kCommitted) {
+      SetPendingDirectCommitLearning(
+          context_->mutable_converter()->TakeLearningUndoId(), shown.reading,
+          shown.value, "live_choice_direct_commit");
+    }
   }
   const std::string value =
       shown.WithPunctuation(context_->composer(), after, reading_unchanged);
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
-  ClearUndoContext();
   ClearLiveConversionState();
   CommitStringDirectly(after_key, value, command);
   return true;
@@ -6378,7 +6384,8 @@ bool Session::CommitPendingRerankedPreeditAfterConvertCancelForDirectCommit(
       pending_reranked_preedit_commit_segment_keys_;
   context_->mutable_converter()->CommitPreedit(
       composer, context, true, segment_keys);
-  SetPendingDirectCommitLearning(key, value, reason);
+  SetPendingDirectCommitLearning(
+      context_->mutable_converter()->TakeLearningUndoId(), key, value, reason);
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
   return true;
 }
@@ -6395,11 +6402,23 @@ void Session::RefreshClientContextAfterCommitForNextInput(
 
   commands::Context* next_context = context_->mutable_client_context();
   if (command.output().has_result()) {
+    const bool leaving_private_edit =
+        !private_input_field_ && input_blocks_persistence_;
+    // The old edit may have stricter limits than the newly declared field.
+    // Never copy its effective commit bit into the new word.
+    if (private_input_field_) {
+      next_context->set_is_private_input(true);
+    } else {
+      next_context->clear_is_private_input();
+      if (leaving_private_edit) {
+        commands::BreakPrivateHistoryLink(*next_context);
+      }
+    }
     // Only this transition starts over with the current key. A partial
     // commit can also return a preedit, but its remaining text is older.
     command.mutable_output()->set_replay_key_after_commit(true);
     const std::string& committed = command.output().result().value();
-    if (!committed.empty() &&
+    if (!leaving_private_edit && !committed.empty() &&
         (!next_context->has_preceding_text() ||
          !absl::EndsWith(next_context->preceding_text(), committed))) {
       // The snapshot is from before the commit: treat it as no answer, so
@@ -6490,8 +6509,7 @@ bool Session::InsertCharacter(commands::Command* command) {
   if (live_conversion_active_ &&
       ShouldCommitLiveConversionBeforeShiftAsciiInput(
           context_->GetConfig(), context_->composer(), key)) {
-    ClearPendingRerankedPreeditCommitAfterConvertCancel();
-    Commit(command);
+    if (!Commit(command)) return false;
     RefreshClientContextAfterCommitForNextInput(*command);
     InsertKeyAndClearUndo(key);
     SetSessionState(ImeContext::COMPOSITION, context_.get());
@@ -6520,11 +6538,20 @@ bool Session::InsertReadingCharacter(commands::Command* command) {
        context_->GetRequest().space_on_alphanumeric() ==
            commands::Request::SPACE_OR_CONVERT_COMMITTING_COMPOSITION &&
        context_->composer().GetQueryForConversion().ends_with(' '));
+  uint64_t preceding_learning_id = 0;
   if (commit_before_insert) {
+    const uint64_t previous_undo =
+        HasUndoContext() ? undo_contexts_.back().id : 0;
     if (!CommitNotTriggeringZeroQuerySuggest(command)) return false;
     RefreshClientContextAfterCommitForNextInput(*command);
     if (key.input_style() == commands::KeyEvent::DIRECT_INPUT) {
       return InsertAndCommitDirectly(command);
+    }
+    if (HasUndoContext() && undo_contexts_.back().id != previous_undo) {
+      // Insertion below clears text Undo; punctuation on this same key
+      // can take over the learning receipt from this commit only.
+      preceding_learning_id =
+          std::exchange(undo_contexts_.back().learning_id, 0);
     }
   }
 
@@ -6542,7 +6569,7 @@ bool Session::InsertReadingCharacter(commands::Command* command) {
 
   if (before_punctuation &&
       CanDirectCommitAfterPunctuation(key, context_->composer())) {
-    CommitReadingWithPunctuation(*before_punctuation, commit_before_insert,
+    CommitReadingWithPunctuation(*before_punctuation, preceding_learning_id,
                                  command);
     return true;
   }
@@ -6807,9 +6834,8 @@ bool Session::CommitInternal(commands::Command* command,
     return true;
   }
 
-  PushUndoContext();
-
   if (context_->state() == ImeContext::COMPOSITION) {
+    auto before = std::make_unique<ImeContext>(*context_);
     const bool mark_preedit_as_reranked =
         ShouldMarkPreeditCommitAsRerankedAfterConvertCancel();
     std::vector<std::string> segment_keys;
@@ -6817,14 +6843,26 @@ bool Session::CommitInternal(commands::Command* command,
       segment_keys = pending_reranked_preedit_commit_segment_keys_;
     }
     ClearPendingRerankedPreeditCommitAfterConvertCancel();
-    context_->mutable_converter()->CommitPreedit(
-        context_->composer(), command->input().context(),
-        mark_preedit_as_reranked, segment_keys);
+    auto* converter = context_->mutable_converter();
+    converter->CommitPreedit(context_->composer(), command->input().context(),
+                             mark_preedit_as_reranked, segment_keys);
+    PushUndoContext(std::move(before), converter->TakeLearningUndoId());
   } else {  // ImeContext::CONVERSION
-    ClearPendingRerankedPreeditCommitAfterConvertCancel();
+    using Commit = EngineConverterInterface::ConversionCommit;
+    auto before = std::make_unique<ImeContext>(*context_);
     KeepZenzCommitSegments();
-    context_->mutable_converter()->Commit(context_->composer(),
-                                          command->input().context());
+    const auto result = context_->mutable_converter()->Commit(
+        context_->composer(), command->input().context());
+    if (result == Commit::kRejected) {
+      zenz_commit_segments_.clear();
+      Output(command);
+      return false;
+    }
+    if (result == Commit::kCommitted) {
+      PushUndoContext(std::move(before),
+                      context_->mutable_converter()->TakeLearningUndoId());
+    }
+    ClearPendingRerankedPreeditCommitAfterConvertCancel();
   }
 
   FinishCommit(command, CommitScope::kAll, trigger_zero_query_suggest);
@@ -6856,20 +6894,22 @@ void Session::SettleZenzCheck(commands::Command* shown) {
     return;
   }
   const bool space = pending_zenz_live_.space;
-  // At most until the check would give way anyway: Space's wait, or the
-  // held display's limit (from when the display was held).
-  const absl::Time from = !space && held_live_conversion_display_.has_value()
-                              ? held_live_conversion_display_->since
-                              : pending_zenz_live_.issued_at;
-  const absl::Time deadline = pending_zenz_live_.WaitDeadline(from);
+  // A forcing key never waits past the existing display/request limit.
+  const absl::Time deadline = ToZenzWorkerDeadline(CurrentZenzCheckDeadline());
   ZenzDebugOutput("[zenz] the operation waits for the check");
   commands::Command scratch;
   commands::Command* const output = shown != nullptr ? shown : &scratch;
   while (pending_zenz_live_.pending) {
     WaitForZenzCheckAnswer(deadline);
     output->clear_output();
-    AdvancePendingZenzLiveCorrection(output,
-                                     /*refresh_output_on_submit=*/false);
+    if (!space && !pending_zenz_live_.verify_fixer && absl::Now() >= deadline) {
+      // This forcing operation is out of time and nothing was sent yet.
+      // A normal first callback can start an unheld live request later; a
+      // key about to finish the edit must not launch work just to cancel it.
+      FinishZenzCheckWithoutFix(output, "zenz_hold_timeout_on_commit");
+      break;
+    }
+    AdvancePendingZenzLiveCorrection(output);
     if (pending_zenz_live_.pending && absl::Now() >= deadline) {
       ZenzDebugOutput("[zenz] waited too long: Mozc's text");
       output->clear_output();
@@ -6878,7 +6918,6 @@ void Session::SettleZenzCheck(commands::Command* shown) {
       break;
     }
   }
-  held_live_conversion_display_.reset();
   if (shown == nullptr && scratch.output().has_preedit()) {
     settled_zenz_check_output_ = scratch.output();
   }
@@ -7059,51 +7098,86 @@ bool Session::CommitFirstSuggestion(commands::Command* command) {
   const bool active_live_suggestion =
       context_->state() == ImeContext::CONVERSION && live_conversion_active_ &&
       context_->use_live_conversion();
-  if (!(context_->state() == ImeContext::COMPOSITION ||
+  if (!IsZenzAllowedForInput() ||
+      !(context_->state() == ImeContext::COMPOSITION ||
         context_->state() == ImeContext::PRECOMPOSITION ||
         active_live_suggestion)) {
     return DoNothing(command);
   }
 
-  auto preserve_output_on_failure = [&]() {
-    if (!active_live_suggestion) {
-      return DoNothing(command);
-    }
-    // A failed physical key must re-publish the actual visible preedit, not
-    // the hidden live converter's candidate list.
-    return OutputShownLiveConversion(command);
-  };
-  const ImeContext* suggestion_context =
+  ImeContext* owner =
       active_live_suggestion ? LiveSuggestionForAction() : context_.get();
-
-  // Commit on a detached converter. EngineConverter::CommitSuggestionByIndex()
-  // can fail after changing its internal result/state; on failure we must keep
-  // the original reading, candidate list, live state and Undo.
-  if (suggestion_context == nullptr ||
-      !suggestion_context->converter().CheckState(
-          EngineConverterInterface::SUGGESTION)) {
-    return preserve_output_on_failure();
+  if (SubmitSuggestion(command, owner, std::nullopt)) return true;
+  if (!owner ||
+      !owner->converter().CheckState(EngineConverterInterface::SUGGESTION)) {
+    return DoNothing(command);
   }
-  auto committed_context = std::make_unique<ImeContext>(*suggestion_context);
-  constexpr int kFirstIndex = 0;
-  size_t committed_key_size = 0;
-  if (!committed_context->mutable_converter()->CommitSuggestionByIndex(
-          kFirstIndex, committed_context->composer(),
-          command->input().context(), &committed_key_size)) {
-    return preserve_output_on_failure();
-  }
-
-  // Only a successful commit adds an Undo entry.
+  // Consume the physical binding, but do not tell a command sequence it may
+  // continue after the commit failed. The same visible edit can be retried.
   if (active_live_suggestion) {
-    PushUndoContext(std::move(live_suggestion_.context));
-    ClearLiveConversionState();
+    OutputShownLiveConversion(command);
   } else {
-    PushUndoContext();
+    OutputUnappliedAction(command);
+    command->mutable_output()->set_consumed(true);
   }
-  command->mutable_output()->set_consumed(true);
+  return false;
+}
 
+bool Session::SubmitSuggestion(commands::Command* command, ImeContext* owner,
+                               std::optional<int> row_id) {
+  using Result = EngineConverterInterface::SuggestionCommit;
+  // Successful text/config actions are not replayed. A consumed key from
+  // a rejected attempt might be; don't turn it into a new write on replay.
+  if (command->input().has_expected_replay_settings() || !owner ||
+      !owner->converter().CheckState(EngineConverterInterface::SUGGESTION)) {
+    return false;
+  }
+
+  // A rejected attempt must not move the original suggestion's focus or
+  // publish its provisional result. The selected owner, not the live view
+  // behind it, becomes the effective edit only after a successful attempt.
+  auto committed_context = std::make_unique<ImeContext>(*owner);
+  auto* converter = committed_context->mutable_converter();
+  const auto& composer = committed_context->composer();
+  const auto& input_context = command->input().context();
+  constexpr int kFirstIndex = 0;
+  size_t consumed = 0;
+  const auto result =
+      row_id ? converter->CommitSuggestionById(*row_id, composer, input_context,
+                                               &consumed)
+             : converter->CommitSuggestionByIndex(kFirstIndex, composer,
+                                                  input_context, &consumed);
+  // The first-suggestion key is a text shortcut, not activation of an
+  // explicitly chosen setting row. Preserve its text-only behavior.
+  if (result == Result::kUnknownId || result == Result::kRejected ||
+      (result == Result::kCommand && !row_id)) {
+    return false;
+  }
+
+  const bool text_commit =
+      result == Result::kCommitted || result == Result::kSubmittedPrefix;
+  const bool partial = text_commit && consumed < composer.GetLength();
+  // The passive list belongs to the reading, not the live converter shown
+  // behind it. Only text commits are eligible for text Undo.
+  auto before = owner == context_.get() ? std::move(context_)
+                                        : std::move(live_suggestion_.context);
   context_ = std::move(committed_context);
-  return FinishCommit(command, CommitScope::kAll,
+  if (text_commit) {
+    PushUndoContext(std::move(before), result == Result::kCommitted
+                                           ? converter->TakeLearningUndoId()
+                                           : 0);
+  }
+  AcceptCandidateSelection(command);
+
+  if (partial) {
+    context_->mutable_composer()->DeleteRange(0, consumed);
+    context_->mutable_composer()->MoveCursorToEnd();
+    Suggest(command->input());
+    Output(command);
+    *context_->mutable_output() = command->output();
+    return true;
+  }
+  return FinishCommit(command, CommitScope::kPrefix,
                       context_->GetRequest().zero_query_suggestion());
 }
 
@@ -7113,31 +7187,55 @@ bool Session::CommitSegment(commands::Command* command) {
   }
   command->mutable_output()->set_consumed(true);
 
-  PushUndoContext();
-
-  CommitSegmentPrefix(command->input().context(), /*through_focus=*/false);
-  return FinishCommit(command, CommitScope::kPrefix,
-                      context_->GetRequest().zero_query_suggestion());
+  return CommitSegmentPrefix(command, /*through_focus=*/false,
+                             std::make_unique<ImeContext>(*context_));
 }
 
 // Selecting a row by mouse commits through the focused segment. The
 // first-segment command only consumes the first logical segment.
-void Session::CommitSegmentPrefix(const commands::Context& context,
-                                  bool through_focus) {
+bool Session::CommitSegmentPrefix(commands::Command* command,
+                                  bool through_focus,
+                                  std::unique_ptr<ImeContext> before) {
+  if (command->input().has_expected_replay_settings()) {
+    // An earlier failed submission can be replayed as a selection only.
+    // Committing that selection now would add text/learning on reconnection.
+    Output(command);
+    return false;
+  }
+  using Commit = EngineConverterInterface::ConversionCommit;
+  const auto& context = command->input().context();
   KeepZenzCommitSegments();
-  KeepZenzTurnDownBeforePartialCommit();
   size_t consumed = 0;
+  Commit result;
   if (through_focus) {
-    context_->mutable_converter()->CommitHeadToFocusedSegments(
+    result = context_->mutable_converter()->CommitHeadToFocusedSegments(
         context_->composer(), context, &consumed);
   } else {
-    context_->mutable_converter()->CommitFirstSegment(
+    result = context_->mutable_converter()->CommitFirstSegment(
         context_->composer(), context, &consumed);
+  }
+  if (result == Commit::kRejected) {
+    // Redraw the current selection, but leave the previous committed result
+    // and its Undo ID intact. A click can select a row without committing it.
+    zenz_commit_segments_.clear();
+    Output(command);
+    // A compound key binding must not execute its remaining operations.
+    return false;
+  }
+  if (result == Commit::kCommitted) {
+    // There is no Finish for a prefix submitted ahead of remaining reading.
+    PushUndoContext(std::move(before),
+                    consumed == 0
+                        ? context_->mutable_converter()->TakeLearningUndoId()
+                        : 0);
+    KeepZenzTurnDownBeforePartialCommit();
   }
   if (consumed > 0) {
     context_->mutable_composer()->DeleteRange(0, consumed);
     DCHECK_GT(context_->composer().GetLength(), 0);
   }
+  return FinishCommit(command, CommitScope::kPrefix,
+                      context_->GetRequest().zero_query_suggestion());
 }
 
 void Session::CommitCompositionDirectly(commands::Command* command) {
@@ -7160,11 +7258,16 @@ void Session::CommitRawTextDirectly(commands::Command* command) {
 
 void Session::CommitStringDirectly(absl::string_view key,
                                    absl::string_view preedit,
-                                   commands::Command* command) {
+                                   commands::Command* command, bool with_undo) {
   if (key.empty() || preedit.empty()) {
     return;
   }
 
+  if (!with_undo) {
+    // A new direct result has no Undo entry. The leftover record from a
+    // previous edit cannot describe this newly inserted text.
+    ClearUndoContext();
+  }
   command->mutable_output()->set_consumed(true);
   context_->mutable_converter()->Reset();
 
@@ -7340,7 +7443,7 @@ Session::SuggestionsToHoldForKey(const commands::KeyEvent& key) const {
 
   // A live list is usable only with its own matching conversion context.
   if (!IsPassiveLiveSuggestionCandidateWindow(window) ||
-      (live_conversion_active_ && !live_suggestion_.Matches(*context_))) {
+      (live_conversion_active_ && !HasUsableLiveSuggestion())) {
     return PassiveSuggestionSnapshot{};
   }
   const auto& owner =
@@ -7397,7 +7500,7 @@ bool Session::FocusDisplayedPassiveSuggestion(commands::Command* command) {
       if (context_->mutable_converter()
               ->FocusSuggestionCandidateWithoutPrediction(first_id)) {
         composition_holds_passive_suggestion_ = false;
-        command->mutable_output()->set_consumed(true);
+        AcceptCandidateSelection(command);
         SetSessionState(ImeContext::CONVERSION, context_.get());
         Output(command);
         return true;
@@ -7421,9 +7524,8 @@ bool Session::FocusDisplayedPassiveSuggestion(commands::Command* command) {
     return false;
   }
 
-  command->mutable_output()->set_consumed(true);
   composition_holds_passive_suggestion_ = false;
-  ClearLiveConversionState();
+  AcceptCandidateSelection(command);
   context_ = std::move(focused_context);
   SetSessionState(ImeContext::CONVERSION, context_.get());
   Output(command);
@@ -7502,26 +7604,23 @@ bool Session::AttachLiveConversionSuggestionCandidateWindow(
   return true;
 }
 
+bool Session::HasUsableLiveSuggestion() const {
+  return live_conversion_active_ &&
+         !ShouldSuppressShiftedAsciiAutoSuggestion(context_->GetConfig(),
+                                                   context_->composer()) &&
+         live_suggestion_.Matches(*context_);
+}
+
 bool Session::CopyCachedLiveSuggestion(commands::Output* output) const {
   DCHECK(output);
 
   output->clear_candidate_window();
 
-  if (!live_conversion_active_ ||
-      ShouldSuppressShiftedAsciiAutoSuggestion(context_->GetConfig(),
-                                               context_->composer()) ||
-      !live_suggestion_.Matches(*context_)) {
+  if (!HasUsableLiveSuggestion()) {
     return false;
   }
   *output->mutable_candidate_window() = live_suggestion_.candidate_window;
   return true;
-}
-
-bool Session::AttachCachedLiveConversionSuggestionCandidateWindow(
-    commands::Output* output) {
-  if (CopyCachedLiveSuggestion(output)) return true;
-  live_suggestion_ = {};
-  return false;
 }
 
 bool Session::ConvertToTransliteration(
@@ -7877,16 +7976,26 @@ bool Session::ToggleAlphanumericMode(commands::Command* command) {
 }
 
 bool Session::DeleteCandidateFromHistory(commands::Command* command) {
-  if (command->input().has_expected_replay_settings()) {
-    return DoNothing(command);
+  if (command->input().has_expected_replay_settings() ||
+      !CanPersistPersonalization()) {
+    return false;
   }
-  std::optional<int> id = std::nullopt;
-  if (command->input().has_command() && command->input().command().has_id()) {
-    id = command->input().command().id();
+  const auto& action = command->input().command();
+  ImeContext* owner = context_.get();
+  std::optional<int> id;
+  if (action.has_id()) {
+    owner = ResolveCandidateOwner(action);
+    id = action.id();
+  } else if (action.has_candidate_category() || action.has_text() ||
+             live_conversion_active_ || pending_zenz_live_.space) {
+    // A command without an ID can address the current, explicitly focused
+    // candidate, not a hidden list behind Space or passive live suggestions.
+    return false;
   }
-  if (!context_->mutable_converter()->DeleteCandidateFromHistory(id)) {
-    return DoNothing(command);
+  if (!owner || !owner->mutable_converter()->DeleteCandidateFromHistory(id)) {
+    return false;
   }
+  // Successful deletion already ends conversion via the ordinary path.
   return ConvertCancel(command);
 }
 
@@ -7895,6 +8004,9 @@ bool Session::DeleteSelectedCandidate(commands::Command* command) {
   // delete the candidate that took the place of the one already removed.
   if (command->input().has_expected_replay_settings()) {
     return ConvertCancel(command);
+  }
+  if (!CanPersistPersonalization()) {
+    return DoNothing(command);
   }
   std::optional<int> id = std::nullopt;
   if (command->input().has_command() && command->input().command().has_id()) {
@@ -8058,7 +8170,7 @@ bool Session::MoveCursorRight(commands::Command* command) {
   if (context_->GetRequest().crossing_edge_behavior() ==
           commands::Request::COMMIT_WITHOUT_CONSUMING &&
       context_->composer().GetLength() == context_->composer().GetCursor()) {
-    Commit(command);
+    if (!Commit(command)) return false;
 
     // Do not consume.
     command->mutable_output()->set_consumed(false);
@@ -8083,7 +8195,7 @@ bool Session::MoveCursorLeft(commands::Command* command) {
   if (context_->GetRequest().crossing_edge_behavior() ==
           commands::Request::COMMIT_WITHOUT_CONSUMING &&
       context_->composer().GetCursor() == 0) {
-    CommitNotTriggeringZeroQuerySuggest(command);
+    if (!CommitNotTriggeringZeroQuerySuggest(command)) return false;
 
     // Move the cursor to the beginning of the values.
     command->mutable_output()->mutable_result()->set_cursor_offset(
@@ -8361,43 +8473,40 @@ bool Session::ConvertCancel(commands::Command* command) {
   return true;
 }
 
-bool Session::PredictAndConvertFromLiveConversion(commands::Command* command) {
-  DCHECK(command);
-
+bool Session::PredictAndConvert(commands::Command* command,
+                                bool keep_live_on_failure) {
+  if (!IsZenzAllowedForInput()) {
+    // Tab also navigates an explicit conversion under the default bindings.
+    // Keep that function in a password field without starting prediction.
+    if (!live_conversion_active_ &&
+        context_->state() == ImeContext::CONVERSION &&
+        context_->converter().CheckState(
+            EngineConverterInterface::CONVERSION)) {
+      return ConvertNext(command);
+    }
+    return DoNothing(command);
+  }
   if (FocusDisplayedPassiveSuggestion(command)) {
     return true;
   }
 
-  if (context_->state() != ImeContext::CONVERSION || !live_conversion_active_) {
-    CancelPendingZenzLiveCorrection();
-    command->mutable_output()->set_consumed(true);
-    return PredictAndConvert(command);
-  }
-
-  // Predict on a copy of the context, so that with nothing to predict Tab
-  // leaves the text as it is shown, with its running check.  Passive
-  // suggestions shown during live conversion come from another copy, so the
-  // fresh converter state also keeps stale previous suggestions from an older
-  // prefix, e.g. "ふ" before "ふる", out of the prediction.
-  auto prediction_context = std::make_unique<ImeContext>(*context_);
-  prediction_context->mutable_converter()->Cancel();
-  SetSessionState(ImeContext::COMPOSITION, prediction_context.get());
-  if (!prediction_context->mutable_converter()->Predict(
-          prediction_context->composer())) {
-    return OutputShownLiveConversion(command);
-  }
-
-  command->mutable_output()->set_consumed(true);
-  // Tab drops the visible correction without recording a rejection.
-  ClearLiveConversionState();
-  context_ = std::move(prediction_context);
-  SetSessionState(ImeContext::CONVERSION, context_.get());
-  Output(command);
-  return true;
-}
-
-bool Session::PredictAndConvert(commands::Command* command) {
-  if (FocusDisplayedPassiveSuggestion(command)) {
+  if (keep_live_on_failure && context_->state() == ImeContext::CONVERSION &&
+      live_conversion_active_) {
+    // Do not replace the displayed live choice or its running check unless
+    // prediction succeeds. Start fresh so an older prefix's suggestions
+    // cannot be expanded as the current reading's predictions.
+    auto prediction_context = std::make_unique<ImeContext>(*context_);
+    prediction_context->mutable_converter()->Cancel();
+    SetSessionState(ImeContext::COMPOSITION, prediction_context.get());
+    if (!prediction_context->mutable_converter()->Predict(
+            prediction_context->composer())) {
+      return OutputShownLiveConversion(command);
+    }
+    // Tab drops the visible correction without recording a rejection.
+    AcceptCandidateSelection(command);
+    context_ = std::move(prediction_context);
+    SetSessionState(ImeContext::CONVERSION, context_.get());
+    Output(command);
     return true;
   }
 
@@ -8713,8 +8822,8 @@ bool IsValidDirectCommitChar(const config::Config& config,
 }  // namespace
 
 void Session::CommitReadingWithPunctuation(const composer::Composer& before,
-                                            bool committed_before_insert,
-                                            commands::Command* command) {
+                                           uint64_t preceding_learning_id,
+                                           commands::Command* command) {
   std::string key = context_->composer().GetQueryForConversion();
   std::string value = context_->composer().GetStringForSubmission();
 
@@ -8733,9 +8842,10 @@ void Session::CommitReadingWithPunctuation(const composer::Composer& before,
           before, command->input().context(),
           "convert_cancel_direct_commit_punctuation")) {
     ClearLiveConversionState();
-  } else if (committed_before_insert) {
+  } else if (preceding_learning_id != 0) {
     SetPendingDirectCommitLearningFromCommittedResult(
-        *command, "normal_conversion_direct_commit_punctuation");
+        preceding_learning_id, *command,
+        "normal_conversion_direct_commit_punctuation");
   }
   CommitStringDirectly(key, value, command);
 }
@@ -8928,7 +9038,8 @@ bool Session::HandleIndirectImeOnOff(commands::Command* command) {
 
 bool Session::ImeAction(commands::Command* command) {
   if (context_->state() != ImeContext::PRECOMPOSITION ||
-      context_->composer().GetInputFieldType() != commands::Context::NORMAL) {
+      context_->composer().GetInputFieldType() != commands::Context::NORMAL ||
+      !CanPersistPersonalization()) {
     return false;
   }
 

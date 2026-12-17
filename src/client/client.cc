@@ -31,6 +31,8 @@
 
 #include "client/client.h"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -60,11 +62,10 @@
 #include "config/config_handler.h"
 #include "ipc/ipc.h"
 #include "protocol/commands.pb.h"
-#include "protocol/dictionary_cost_limits.h"
 #include "protocol/config.pb.h"
+#include "protocol/dictionary_cost_limits.h"
+#include "protocol/input_privacy.h"
 #include "session/key_info_util.h"
-
-#include <unistd.h>
 
 #ifdef __APPLE__
 #include "base/mac/mac_process.h"
@@ -270,6 +271,7 @@ bool Client::EnsureSession() {
     }
   }
 
+  restore_host_privacy_ = host_private_input_;
   server_status_ = SERVER_OK;
   return true;
 }
@@ -295,6 +297,12 @@ bool Client::PlaybackHistory() {
                  << commands::Input::CommandType_Name(input.type());
       return false;
     }
+  }
+  // Some private declarations arrive on rejected/non-replayable operations.
+  // Matching text alone cannot prove this is still the same protected edit.
+  if (expected_preedit_.segment_size() != 0 && history_private_ &&
+      !output.private_input()) {
+    return false;
   }
   return SamePreedit(expected_preedit_, output.preedit());
 }
@@ -326,10 +334,17 @@ void Client::PushHistory(const commands::Input &input,
       command.type() == C::GET_STATUS || command.type() == C::PREPARE_UNDO) {
     return;
   }
+  const bool private_input = output.private_input() || IsPrivate(input) ||
+                             (request_ && request_->is_incognito_mode());
+  if (output.has_result()) private_preceding_context_ = private_input;
   if (!output.consumed()) {
     // Password cancellation and moving past a composition boundary can
     // commit the text while passing the key through to the application.
-    if (output.has_result()) ResetHistory();
+    if (output.has_result()) {
+      ResetHistory();
+    } else if (expected_preedit_.segment_size() != 0) {
+      history_private_ |= private_input;
+    }
     return;
   }
 
@@ -337,8 +352,6 @@ void Client::PushHistory(const commands::Input &input,
     mode_after_composition_ = ModeAfterComposition(output);
   }
 
-  const bool private_input = output.private_input() || IsPrivate(input) ||
-                             (request_ && request_->is_incognito_mode());
   if (command.type() == C::UNDO && command.has_undo_id()) {
     // A fresh session has no undo stack. Recreate the edit that preceded
     // this commit instead. A rejected or duplicate Undo changes nothing.
@@ -367,6 +380,8 @@ void Client::PushHistory(const commands::Input &input,
     if (keep) {
       undo_history_ = UndoHistory{output.result().undo_id(), std::move(previous)};
     }
+    // This is the server's remaining edit, not an acknowledgement that
+    // the application displayed it. The Mac checks its own destination.
     expected_preedit_ = output.preedit();
     if (!output.replay_key_after_commit() || !output.has_preedit() ||
         input.type() != commands::Input::SEND_KEY) {
@@ -486,12 +501,29 @@ bool Client::EnsureCallCommand(commands::Input *input,
   if (reset) {
     ResetHistory();
   }
+  const bool declaration = input->type() != commands::Input::TEST_SEND_KEY &&
+                           commands::CanDeclarePrivateInput(*input);
+  if (declaration && input->context().has_is_private_input()) {
+    host_private_input_ = input->context().is_private_input();
+  }
+  const bool cut_history_link = private_preceding_context_ && declaration &&
+                                expected_preedit_.segment_size() == 0;
+  if (cut_history_link && input->has_context()) {
+    commands::BreakPrivateHistoryLink(*input->mutable_context());
+  }
   // A new session must reproduce the edit before processing the next key,
   // whether we reconnected here or lost the old session on the first send.
   const auto ready = [&] {
     return server_status_ == SERVER_OK || (EnsureSession() && PlaybackHistory());
   };
   const auto send = [&] {
+    // A commit has no replay input. Supply the actual host restriction even
+    // in that case; never infer one from a private server response.
+    if (restore_host_privacy_ && host_private_input_ &&
+        (!declaration || !input->context().has_is_private_input()) &&
+        input->type() != commands::Input::TEST_SEND_KEY) {
+      input->mutable_context()->set_is_private_input(true);
+    }
     InitInput(input);
     if (!CallAndCheckVersion(*input, output)) {
       return false;
@@ -521,6 +553,11 @@ bool Client::EnsureCallCommand(commands::Input *input,
     }
   }
 
+  if (declaration) restore_host_privacy_ = false;
+  if (cut_history_link && output->consumed() && output->has_preedit() &&
+      !output->has_result()) {
+    private_preceding_context_ = false;
+  }
   if (!reset) {
     PushHistory(*input, *output);
   }
@@ -551,6 +588,16 @@ void Client::set_client_capability(const commands::Capability &capability) {
   if (changed && id_ != 0) {
     DiscardSession();
   }
+}
+
+void Client::NotifyInputOwnerChanged() {
+  private_preceding_context_ = false;
+  if (!host_private_input_) return;
+  host_private_input_ = false;
+  restore_host_privacy_ = false;
+  // The old Session also remembers the declaration. Retire it without
+  // submitting any old editing or synthesizing a new host declaration.
+  DiscardSession();
 }
 
 bool Client::CreateSession() {

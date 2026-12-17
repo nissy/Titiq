@@ -289,6 +289,21 @@ TEST_F(CandidateListTest, Duplication) {
   EXPECT_EQ(main_list.focused_id(), 7);
 }
 
+TEST_F(CandidateListTest, DeduplicatesOnlyWithinTheSameSpan) {
+  CandidateList list;
+  list.AddCandidate(0, "1", 2);
+  list.AddCandidate(1, "1", 1);
+  list.AddCandidate(2, "1", 2);
+  list.AddCandidateWithAttributes(-1, "1", ASCII);
+  ASSERT_EQ(list.size(), 2);
+  ASSERT_TRUE(list.MoveToId(2));
+  EXPECT_EQ(list.focused_id(), 0);
+  EXPECT_FALSE(list.focused_candidate().has_attributes(ASCII));
+  ASSERT_TRUE(list.MoveToId(-1));
+  EXPECT_EQ(list.focused_id(), 1);
+  EXPECT_TRUE(list.focused_candidate().has_attributes(ASCII));
+}
+
 TEST_F(CandidateListTest, FocusedId) {
   CandidateList empty_list(true);
   EXPECT_EQ(empty_list.focused_id(), 0);

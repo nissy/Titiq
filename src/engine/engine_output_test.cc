@@ -1154,7 +1154,7 @@ TEST(EngineOutputTest, OnlyDisplayedReadingCorrectionsReachPreedit) {
 TEST(EngineOutputTest, FillConversion_MultiSegmentSpan) {
   Segments segments;
   Segment* seg0 = segments.add_segment();
-  seg0->set_key("わたしは");
+  seg0->set_key("わたし");
   converter::Candidate* cand0 = seg0->push_back_candidate();
   cand0->value = "私";
   cand0->key = "わたし";
@@ -1192,28 +1192,29 @@ TEST(EngineOutputTest, FillConversion_MultiSegmentSpan) {
     EXPECT_EQ(preedit.cursor(), Util::CharsLen("私は"));
   }
 
-  // When candidate 1 (converted_segment_count = 2) is candidate(0) on seg0,
-  // and focus is on seg1 (focused_segment_index = 1):
-  // current_index (0) < focused_index (1) and current_index + count (2) >
-  // focused_index (1), so span is truncated to 1.
+  // A whole-reading alternative on the first segment must not affect
+  // the highlight when the next segment is focused.
   {
-    Segments segs_with_multi_top;
-    Segment* s0 = segs_with_multi_top.add_segment();
-    s0->set_key("わたしは");
-    converter::Candidate* c0 = s0->push_back_candidate();
-    c0->value = "私は";
-    c0->key = "わたしは";
-    c0->converted_segment_count = 2;
-
-    Segment* s1 = segs_with_multi_top.add_segment();
-    s1->set_key("なかのです");
-    converter::Candidate* c1 = s1->push_back_candidate();
-    c1->value = "中野です";
-    c1->key = "なかのです";
-
     commands::Preedit preedit;
-    output::FillConversion(segs_with_multi_top, 1, 0, &preedit);
-    EXPECT_EQ(preedit.segment_size(), 2);
+    output::FillConversion(segments, 1, 0, &preedit);
+    ASSERT_EQ(preedit.segment_size(), 2);
+    EXPECT_EQ(preedit.segment(0).key(), "わたし");
+    EXPECT_EQ(preedit.segment(0).value(), "私");
+    EXPECT_EQ(preedit.segment(1).value(), "は");
+    EXPECT_EQ(preedit.segment(1).annotation(),
+              commands::Preedit::Segment::HIGHLIGHT);
+  }
+
+  // With the joined candidate fixed, the next visible segment starts at 2.
+  {
+    seg0->move_candidate(1, 0);
+    Segment* last = segments.add_segment();
+    last->set_key("なかのです");
+    last->push_back_candidate()->value = "中野です";
+    commands::Preedit preedit;
+    output::FillConversion(segments, 2, 0, &preedit);
+    ASSERT_EQ(preedit.segment_size(), 2);
+    EXPECT_EQ(preedit.segment(0).key(), "わたしは");
     EXPECT_EQ(preedit.segment(0).value(), "私は");
     EXPECT_EQ(preedit.segment(1).value(), "中野です");
     EXPECT_EQ(preedit.segment(1).annotation(),

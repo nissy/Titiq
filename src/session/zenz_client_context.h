@@ -18,13 +18,14 @@ namespace session {
 //
 // When the application could not answer (no cursor position, nothing read, an
 // exception, or an application the client does not ask), the client sends
-// neither, and |committed_before|, what the converter keeps as committed just
-// before, is used: after a committed 彼, はいしゃです is は医者です for Mozc,
-// and Zenz should read the same. The converter keeps that text only while it
-// is still right before the cursor: the client changes Context::revision when
-// the input field changes or a key goes to the application (a cursor key, a
-// deletion), and the converter then forgets it (EngineConverter::
-// OnStartComposition).
+// neither. Only for ordinary input does the caller provide |committed_before|,
+// what the converter keeps as just committed: after a committed 彼,
+// はいしゃです is は医者です for Mozc, and Zenz should read the same. In a
+// selection edit an unavailable answer stays unavailable; the last commit may
+// be elsewhere. The converter keeps history only while it is still right before
+// the cursor: the client changes Context::revision when the input field changes
+// or a key goes to the application (a cursor key, a deletion), and the
+// converter then forgets it (EngineConverter:: OnStartComposition).
 absl::string_view GetZenzPrecedingText(const commands::Context& context,
                                        absl::string_view committed_before);
 

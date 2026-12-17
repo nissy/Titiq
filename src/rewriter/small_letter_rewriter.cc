@@ -48,6 +48,7 @@
 #include "protocol/commands.pb.h"
 #include "request/conversion_request.h"
 #include "rewriter/rewriter_interface.h"
+#include "rewriter/rewriter_util.h"
 
 namespace mozc {
 namespace {
@@ -243,12 +244,7 @@ int SmallLetterRewriter::capability(const ConversionRequest& request) const {
 std::optional<RewriterInterface::ResizeSegmentsRequest>
 SmallLetterRewriter::CheckResizeSegmentsRequest(
     const ConversionRequest& request, const Segments& segments) const {
-  if (request.request()
-          .decoder_experiment_params()
-          .enable_multi_segment_candidate()) {
-    return std::nullopt;
-  }
-  if (segments.resized() || segments.conversion_segments_size() <= 1) {
+  if (!RewriterUtil::ShouldResizeForWholeConversion(request, segments)) {
     return std::nullopt;
   }
 
@@ -273,14 +269,12 @@ SmallLetterRewriter::CheckResizeSegmentsRequest(
 
 bool SmallLetterRewriter::Rewrite(const ConversionRequest& request,
                                   Segments* segments) const {
-  const size_t segments_size = segments->conversion_segments_size();
-  if (segments_size == 0) {
-    return false;
-  }
   const bool enable_multi_segment = request.request()
                                         .decoder_experiment_params()
                                         .enable_multi_segment_candidate();
-  if (!enable_multi_segment && segments_size != 1) {
+  const auto position = RewriterUtil::WholeConversionInsertPosition(
+      *segments, enable_multi_segment);
+  if (!position.has_value()) {
     return false;
   }
 
@@ -292,14 +286,10 @@ bool SmallLetterRewriter::Rewrite(const ConversionRequest& request,
 
   Segment* segment = segments->mutable_conversion_segment(0);
 
-  // Candidates from this function should not be on high position for
-  // single-segment expressions (-1 will be overwritten with the last index
-  // of candidates).
-  // For multi-segment expressions (e.g. ^123, _123, x^2), boost to the top
-  // (index 0) so that the candidate is immediately visible.
-  const size_t converted_segment_count =
-      enable_multi_segment ? segments_size : 1;
-  const int insert_index = converted_segment_count > 1 ? 0 : -1;
+  // Keep the single-segment spelling at the end of the list.
+  const size_t converted_segment_count = segments->conversion_segments_size();
+  const int insert_index =
+      converted_segment_count > 1 ? static_cast<int>(*position) : -1;
   AddCandidate(key, "上下付き文字", std::move(value.value()),
                converted_segment_count, insert_index, segment);
   return true;

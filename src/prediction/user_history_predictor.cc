@@ -425,6 +425,9 @@ bool UserHistoryPredictor::Reload() {
 }
 
 bool UserHistoryPredictor::ClearAllHistory() {
+  revert_cache_.Clear();
+  last_finished_id_.store(0);
+  last_committed_entries_.store(nullptr);
   storage_.Clear();  // Clear is blocking.
   return true;
 }
@@ -2267,9 +2270,10 @@ void UserHistoryPredictor::MaybeRemoveUnselectedHistory(
 
 void UserHistoryPredictor::Finish(const ConversionRequest& request,
                                   absl::Span<const Result> results,
-                                  uint32_t revert_id) {
+                                  uint64_t revert_id) {
   // What the last commit was is for this commit only: it is cleared even when
   // nothing is learned.
+  last_finished_id_.store(revert_id);
   previous_completion_.store(last_completion_.load());
   previous_rest_.store(last_rest_.load());
   last_completion_.store(nullptr);
@@ -2303,6 +2307,9 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
   if (results.empty() || IsPrivacySensitive(results)) return;
 
   RevertEntries revert_entries;
+  // The separately persisted typing-correction revision retains its existing
+  // width. The in-memory commit receipt below is not truncated.
+  const auto correction_revision = static_cast<uint32_t>(revert_id);
 
   const Result& selected = results.front();
   if (request.AllowsLearnedTypingCorrection() &&
@@ -2314,8 +2321,8 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
     if (chosen == selected.typing_corrections.end()) {
       // Nothing to learn.
     } else if (chosen->origin) {
-      revert_entries.typing_correction =
-          storage_.ConfirmTypingCorrection(*chosen->origin, revert_id);
+      revert_entries.typing_correction = storage_.ConfirmTypingCorrection(
+          *chosen->origin, correction_revision);
     } else if (chosen->inferred) {
       // An explicit choice of an inferred correction records that mapping.
       // The inferred candidate sits where repeated conversion keys land on
@@ -2333,14 +2340,14 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
         InsertHistory(request, verified, revert_entries);
         if (!revert_entries.entries.empty()) {
           revert_entries.typing_correction = storage_.RecordTypingCorrection(
-              chosen->source, target.key, target.value, revert_id, 0,
+              chosen->source, target.key, target.value, correction_revision, 0,
               std::nullopt, /*explicitly_selected=*/false);
         }
       } else if (existing->pending_confirmation_id &&
                  existing->key == chosen->reading &&
                  existing->value == chosen->value) {
-        revert_entries.typing_correction =
-            storage_.ConfirmTypingCorrection(existing->origin, revert_id);
+        revert_entries.typing_correction = storage_.ConfirmTypingCorrection(
+            existing->origin, correction_revision);
       }
     }
   }
@@ -2367,7 +2374,7 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
         !(selected.ranking_constraints &
           converter::RankingConstraint::NO_TOP)) {
       revert_entries.typing_correction = LearnManualTypingCorrection(
-          request, selected, learning_segments, revert_id);
+          request, selected, learning_segments, correction_revision);
     }
     MaybeRemoveUnselectedHistory(results, revert_entries);
   } else if (!selected.typing_correction_segments.empty() &&
@@ -2378,6 +2385,20 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
   }
 
   if (!revert_entries.entries.empty() || revert_entries.typing_correction) {
+    const auto remember_committed = [&](const Entry& before) {
+      const uint64_t fp = UserHistoryStorage::Fingerprint(before);
+      if (const auto after = storage_.Lookup(fp); after) {
+        revert_entries.committed_entries.try_emplace(
+            fp, after->SerializeAsString());
+      }
+    };
+    for (const auto& [key_begin, value_begin, before] :
+         revert_entries.entries) {
+      remember_committed(before);
+    }
+    if (revert_entries.history_entry) {
+      remember_committed(*revert_entries.history_entry);
+    }
     revert_entries.result = selected;
     revert_cache_.Insert(revert_id, std::move(revert_entries));
   }
@@ -2970,21 +2991,28 @@ void UserHistoryPredictor::InsertHistoryForConversionSegments(
   }
 }
 
-void UserHistoryPredictor::Revert(uint32_t revert_id) {
+bool UserHistoryPredictor::HasLearningRevert(uint64_t revert_id) const {
+  return revert_cache_.Contains(revert_id);
+}
+
+void UserHistoryPredictor::Revert(uint64_t revert_id, bool revert_all) {
   const auto lock = storage_.AcquireLearningLock();
   if (!lock) return;
-
-  last_completion_.store(nullptr);
-  last_rest_.store(nullptr);
 
   RevertEntries revert_entries;
   if (!revert_cache_.Lookup(revert_id, &revert_entries)) {
     return;
   }
+  if (!revert_cache_.Erase(revert_id)) return;
+  const bool latest = last_finished_id_.load() == revert_id;
+  if (latest) {
+    last_completion_.store(nullptr);
+    last_rest_.store(nullptr);
+  }
 
   if (revert_entries.typing_correction) {
     storage_.RevertTypingCorrection(*revert_entries.typing_correction,
-                                    revert_id);
+                                    static_cast<uint32_t>(revert_id));
     if (revert_entries.entries.empty()) return;
   }
 
@@ -2996,6 +3024,22 @@ void UserHistoryPredictor::Revert(uint32_t revert_id) {
   // commit.
   last_committed_entries->result = revert_entries.result;
 
+  // Check every touched entry before applying any inverse. The preceding
+  // word can also be one of the conversion entries. If another session has
+  // changed an entry, its effects cannot safely be separated from ours by
+  // replacing the entry with an old snapshot.
+  absl::flat_hash_set<uint64_t> unchanged;
+  for (const auto& [fp, expected] : revert_entries.committed_entries) {
+    if (const auto current = storage_.Lookup(fp);
+        current && current->SerializeAsString() == expected) {
+      unchanged.insert(fp);
+    }
+  }
+  const std::optional<uint64_t> history_fp =
+      revert_entries.history_entry
+          ? std::make_optional(
+                UserHistoryStorage::Fingerprint(*revert_entries.history_entry))
+          : std::nullopt;
   for (const auto& [key_begin, value_begin, revert_entry] :
        revert_entries.entries) {
     // We do not explicitly remove the entry from the `dic_`, but simply
@@ -3004,34 +3048,44 @@ void UserHistoryPredictor::Revert(uint32_t revert_id) {
     // the first place.
     // Currently, dic_ stores the committed entries, but wants to rollback
     // to them to reverted entries..
-    if (EntrySnapshot committed_entry = storage_.MutableLookup(revert_entry);
+    const uint64_t fp = UserHistoryStorage::Fingerprint(revert_entry);
+    if (unchanged.erase(fp) == 0) continue;
+    if (EntrySnapshot committed_entry = storage_.MutableLookup(fp);
         committed_entry) {
       // Stores the entries after the commit so we can redo the commit
       // operations after Revert().
       last_committed_entries->entries.emplace_back(key_begin, value_begin,
                                                    *committed_entry);
+      if (history_fp == fp) {
+        last_committed_entries->history_entry = *committed_entry;
+      }
       // Performs the actual revert operation. dic_ will store the
       // reverted entries.
       *committed_entry = revert_entry;
     }
   }
 
-  // History entry may have the next_entry link.
-  // We have to revert these links.
-  if (revert_entries.history_entry.has_value()) {
-    const Entry& revert_history_entry = revert_entries.history_entry.value();
+  // The conversion entries were recorded before the preceding-word link.
+  // If both refer to the same word, the first snapshot above has already
+  // restored its frequency and its links. Do not restore the intermediate
+  // state captured after learning that word but before adding the link.
+  if (history_fp && unchanged.erase(*history_fp) != 0) {
     if (EntrySnapshot committed_history_entry =
-            storage_.MutableLookup(revert_history_entry);
+            storage_.MutableLookup(*history_fp);
         committed_history_entry) {
       last_committed_entries->history_entry = *committed_history_entry;
-      *committed_history_entry = revert_history_entry;
+      *committed_history_entry = *revert_entries.history_entry;
     }
   }
 
-  last_committed_entries_.store(std::move(last_committed_entries));
+  // Learning-only cancellation leaves the document in place, not a
+  // partially deleted prefix that should be learned again on the next key.
+  if (!revert_all && !last_committed_entries->entries.empty()) {
+    last_committed_entries_.store(std::move(last_committed_entries));
+  }
 }
 
-void UserHistoryPredictor::DiscardRevert(uint32_t revert_id) {
+void UserHistoryPredictor::DiscardRevert(uint64_t revert_id) {
   revert_cache_.Erase(revert_id);
 }
 
@@ -3282,6 +3336,9 @@ bool UserHistoryPredictor::ShouldAllowPartialMatch(
 //    In this case, creates a new entry and insert it to dic_.
 void UserHistoryPredictor::MaybeProcessPartialRevertEntry(
     const ConversionRequest& request) const {
+  if (request.options().without_side_effects || request.incognito_mode()) {
+    return;
+  }
   auto last_committed_entries = last_committed_entries_.load();
   if (!last_committed_entries) {
     return;

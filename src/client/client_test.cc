@@ -1534,6 +1534,62 @@ TEST_F(SessionPlaybackTest, ProtectedInputIsNotKeptAfterCommit) {
   }
 }
 
+TEST_F(SessionPlaybackTest,
+       ReconnectRestoresTheHostDeclarationWithoutReplayingACommit) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::KeyEvent key;
+  key.set_key_code('i');
+  commands::SessionCommand submit;
+  submit.set_type(commands::SessionCommand::SUBMIT);
+  commands::Output output;
+  commands::Output committed;
+  committed.set_consumed(true);
+  committed.mutable_result()->set_type(commands::Result::STRING);
+  committed.mutable_result()->set_value("い");
+  commands::Context no_learning;
+  no_learning.set_is_private_input(true);
+  commands::Context allow_learning;
+  allow_learning.set_is_private_input(false);
+  commands::Input sent;
+  uint64_t id = 123;
+
+  const auto check_after_commit = [&](const commands::Context& declaration,
+                                      bool private_reply, bool owner_changed,
+                                      bool expect_private) {
+    committed.set_id(id);
+    committed.set_private_input(private_reply);
+    SetMockOutput(committed);
+    ASSERT_TRUE(client_->SendCommandWithContext(submit, declaration, &output));
+    std::vector<commands::Input> history;
+    client_peer().GetHistoryInputs(&history);
+    ASSERT_TRUE(history.empty());
+    if (owner_changed) {
+      client_->NotifyInputOwnerChanged();
+      commands::SessionCommand reset;
+      reset.set_type(commands::SessionCommand::RESET_CONTEXT);
+      commands::Output reset_reply;
+      reset_reply.set_id(id);
+      SetMockOutput(reset_reply);
+      ASSERT_TRUE(client_->SendCommand(reset, &output));
+    }
+    SetMockOutput(Reading(++id));
+    ASSERT_TRUE(client_->SendKey(key, &output));
+    ASSERT_EQ(output.id(), id);
+    ASSERT_TRUE(
+        sent.ParseFromString(ipc_client_factory_->GetGeneratedRequest()));
+    EXPECT_EQ(sent.type(), commands::Input::SEND_KEY);
+    EXPECT_EQ(sent.context().has_is_private_input(), expect_private);
+    EXPECT_EQ(sent.context().is_private_input(), expect_private);
+  };
+
+  // No raw records survive this commit. An incognito output by itself
+  // cannot create the host declaration; an explicit true can.
+  check_after_commit(commands::Context::default_instance(), true, false, false);
+  check_after_commit(no_learning, true, false, true);
+  check_after_commit(allow_learning, true, false, false);
+  check_after_commit(no_learning, true, true, false);
+}
+
 // b/2797557
 TEST_F(SessionPlaybackTest, PushAndResetHistoryWithNoModeTest) {
   const int mock_id = 123;

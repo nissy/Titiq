@@ -31,12 +31,47 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <optional>
 
 #include "converter/attribute.h"
 #include "converter/candidate.h"
 #include "converter/segments.h"
+#include "request/conversion_request.h"
 
 namespace mozc {
+namespace {
+bool CanPromoteWholeConversion(const Segments& segments) {
+  return segments.conversion_segment(0).segment_type() != Segment::FIXED_VALUE &&
+         (segments.conversion_segments_size() == 1 || !segments.resized());
+}
+}  // namespace
+
+std::optional<size_t> RewriterUtil::WholeConversionInsertPosition(
+    const Segments& segments, bool enable_multi_segment) {
+  const size_t count = segments.conversion_segments_size();
+  if (count == 0 || (!enable_multi_segment && count > 1)) {
+    return std::nullopt;
+  }
+  if (CanPromoteWholeConversion(segments)) {
+    return 0;
+  }
+  // Appending preserves all existing choices. Without a current candidate,
+  // appending would still make the whole reading the default.
+  const size_t end = segments.conversion_segment(0).candidates_size();
+  if (end == 0) {
+    return std::nullopt;
+  }
+  return end;
+}
+
+bool RewriterUtil::ShouldResizeForWholeConversion(
+    const ConversionRequest& request, const Segments& segments) {
+  return segments.conversion_segments_size() > 1 &&
+         !request.request()
+              .decoder_experiment_params()
+              .enable_multi_segment_candidate() &&
+         CanPromoteWholeConversion(segments);
+}
 
 // Candidates from user history: "h"
 // Other existing candidates : "o"

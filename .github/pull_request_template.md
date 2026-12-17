@@ -1,16 +1,25 @@
-## Description
-A clear and concise description of this pull request.
+## 目的と対象
 
-## Issue IDs
-Issue and/or discussion IDs related to this pull request.
+<!-- 統合途中・部分対応・実機確認待ちは Refs #番号。main への取り込みで完了条件を満たす場合のみ Closes #番号。 -->
+<!-- 判断の根拠、原因、影響する操作と版、維持する動作と意図した変更。 -->
 
-## Steps to test new behaviors (if any)
-A clear and concise description about how to verify new behaviors (if any).
- - OS: [e.g. macOS 15.1]
- - Steps:
-   1. ...
-   2. ...
-   3. Confirm ...
+## 設計とドキュメント
 
-## Additional context
-Add any other context about the pull request here.
+<!-- docs/titiq_quality.md「ドキュメントの運用」に従い、対象外の項目は理由を記す。変更の根拠に疑義が残れば取り込みを保留する。 -->
+<!-- docs/titiq_design_principles.md「禁止事項と判断の目安」を参照。文書のみの変更では実装項目を対象外とする理由を記し、記述の根拠・影響範囲・独立レビューを残す。 -->
+- 変更箇所と責任範囲、重複・旧処理の扱い
+- [ ] 根本原因と影響範囲を確認し、判断の重複、不要なフラグ、古い状態の丸ごとの復元を避けた。必要な再照合を残した。
+- [ ] 表示による確定・学習、固定時間による完了の推定、失敗や結果不明の見落としがない。
+- [ ] 無関係な責任を一か所に集めず、過剰な抽象化、新旧処理の恒久的な併存を避けた。
+- 例外がある場合は根拠・範囲・担当・解除条件・反例の検査と独立レビューの記録を示す。
+- 照合した仕様・状態表・テスト、更新した資料へのリンクまたは更新が要らない理由
+- 矛盾の有無、根拠と対応、残る疑義の追跡先
+
+## 検証と独立レビュー
+
+- 対象コミット、環境・設定、操作手順、期待値と結果、初回失敗・再試行・未確認事項
+- 変更者以外が調べた反例と影響範囲、指摘の採否・理由・再確認の記録
+
+## 戻し方
+
+<!-- 取り消す範囲と復旧の確認方法。 -->

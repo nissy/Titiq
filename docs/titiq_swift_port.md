@@ -1,0 +1,496 @@
+<!--
+Copyright 2026 Titiq contributors.
+SPDX-License-Identifier: BSD-3-Clause
+-->
+
+# Swift 入力と統合版の試験対応
+
+対象は `codex/swift-input-v2` の `d37e791f9` に対する編集保護の変更。
+[設計の移植契約](titiq_swift_design.md#コードレビュー後の移植契約)と[実アプリの4操作](titiq_swift_input.md#再検証が必要な実アプリの操作)を分けて追う。
+比較元は [統合版の Mac 試験](../src/mac/mozc_imk_input_controller_test.mm) 166本。数える単位は旧試験名で、Swift Testing が各引数に展開する件数とは異なる。
+
+旧試験は [コントローラー生成時](../src/mac/mozc_imk_input_controller_test.mm#L472) に Client と描画先を注入し、専用サブクラスから内部の処理を呼ぶ。
+このため旧試験全体をリンク先の変更だけで共用することはできない。製品に試験専用の呼び出し口は設けない。
+Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreTests.swift) と [FakeDocument・DocumentClient](../src/mac/swift_input/tests/FakeDocument.swift) を共有し、本文・報告内容・呼び出し結果・割り込み時点・各欄を別々に設定する。
+実際の保護設定は変更せず、保護の変更は模型で再現する。入力の分類・通信・学習と実際のアプリ動作は、この試験だけでは保証できない。
+
+同名で移した試験は **47本**、別名で条件を移した試験は **15本**。残る **104本** は旧試験として実行し、Swift の対応を確認できていない。同名でも全分岐の同等性や実機合格を表さない。
+
+## 基本の仕上げ①　失敗条件の分類（2026-12-17）
+
+対象は `e994c95b9`。第8回の `b735f4c32` との差は設計書だけ。[第8回の検査](https://github.com/nissy/Titiq/issues/211#issuecomment-7784961396)と[第6回以降の実測](https://github.com/nissy/Titiq/issues/211#issuecomment-7783053907)を試験の入力条件と照合した。統合版は同じ作業ツリーの旧受け口、公開版は実際の v2.1.0 パッケージを指す。
+
+**実アプリで再現**　[#211](https://github.com/nissy/Titiq/issues/211) の部分確定と変換後の追加入力の欠落は過去の Swift 版で実測した。修正後の[第7回の4操作](#第7回レビュー後の検査211)で欠落は再現しなかった。現在失敗する各6本で、失敗時の前提と症状の両方を実アプリで確認したものはない。未検査のアプリや条件まで解消したとは扱わない。
+
+**今回の再実行**　Swift は開発用・最適化版とも210/216本、統合版は188/194本。失敗名は各構成で前回の6本と一致した。再接続、セッション、ツール起動、表生成は4対象とも合格。キー表の119通りは表データと応答を模した入力処理の両方で通った。同じ条件を検査しているため二重に数えず、実際のアプリでの合格と区別する。
+
+**模型だけで再現**　失敗数の単位は試験名。Swift の通常・取り消し後の挿入拒否は引数違いの1本、統合版では2本。右端の未確認は実際のアプリで起きるかを指す。通常操作が成功しても、反例の期待値は変更しない。
+
+| 条件と試験名 | Swift / 統合版 | 模型での失敗 | 実アプリとの照合 |
+| --- | --- | --- | --- |
+| [再変換の下線拒否](../src/mac/swift_input/tests/SplitSafetyTests.swift) `ReconvertRejectedMarkPreservesSelectionOnSpace` | 1 / 1 | 選択が残ったまま Space で「日本」を全角空白に置換 | 公開版では下線が付いて候補が開いた。拒否時は未確認 |
+| 同上の `SplitCommitUnavailableCaretDefersReturn` | 1 / 1 | 位置が取得できず後半を失い、Return が改行になる | 公開版では「前この橋後」を保存。選択位置を取得できない前提は未確認 |
+| 同上の `nativeKeyDuringRemainderPreservesTheClause`（統合版は先頭大文字） | 1 / 1 | 下線が残る間に選択変更と打鍵が割り込み、「前この箸a」の代わりに「前このa後」 | 公開版では「はしあ」の読みになった。書き込み中の選択・再入は未確認 |
+| 同上の `SplitCommitCannotDisableTheNextFreshKey` | 1 / 1 | 保護中に通知なしで位置が移動。統合版は次打前の本文が不一致。Swift は次打の本文・保護・本文照会なしの確認は通るが、リセットの要求順が不一致 | 保護欄への移動だけではこの前提を確認できない。位置を知るために保護中の本文や選択を読まない |
+| [通常と取り消し後の挿入拒否](../src/mac/swift_input/tests/TextEditTraceReplay.swift) `ignoredInsertWithIdenticalReports`（統合版は `IgnoredInsertWithIdenticalReports` と `IgnoredRestoredInsertWithIdenticalReports`） | 1 / 2 | 確定が反映されず、報告は成功時と同じ。アプリが明示した挿入位置も無視し、後半が旧下線を置換 | 実測した成功時の値に拒否を組み合わせた反例。実アプリでの拒否は未確認 |
+| 同上の `reportStillHiddenAfterSuccessfulMark` | 1 / 0 | ライブオフで後半 h の下線を置けた後も位置不明が続くと「日本hは」 | TextEdit の成功時は h の位置が返り「日本は」。後半を**送る前**の両値 NSNotFound と区別する。統合版の同条件は未判定 |
+
+**前提未確認**　旧下線の短縮と保護変化が重なる場合、Word で確定後も古い下線が報告される場合、キーボード配列の指定失敗・失効時に新旧設定が混在する可能性は[第8回の記録](#第8回の限定レビュー後の検査211)から継続する。各6本と別に追い、実測なしで製品の失敗や合格に数えない。
+
+## 同一操作列の比較
+
+### 第8回の限定レビュー後の検査（#211）
+
+2026-12-17、`50741b243` からの変更。初回準備でだけアプリと入力欄の情報を取得し、同じ欄でのモード通知には準備済みの能力を渡す。辞書ツール3種の正確な識別は [共通の判定](../src/mac/split_mark.h)を両版で使用する。
+
+- [同じ欄の設定更新](../src/mac/swift_input/tests/EditProofTests.swift)と[更新中の次打・別欄への移動](../src/mac/swift_input/tests/WriteBoundaryTests.swift)を両モードで検査した。Swift の最適化版と開発用は各210/216本、統合版は188/194本合格。各6本の失敗名は第7回と同じ。再接続・セッション・ツール起動・試験表生成は4対象とも合格。
+- 公証済みの仮想 Mac 専用ビルドで TextEdit の A→B→A を確認。4回の有効化でアプリ照会は4回、同じ欄へのモード通知4回では再照会0回。Aに戻ったあと「い」だけに下線が付き、Return 後は A に「日本い」、B は空で保存した。
+- 残る確認は、前半の反映までに保護の変化と下線の短縮が重なった場合の本文。後半を書けるかと、元の下線を置換してよいかは別の判断であり、今回の共通化では扱いを変えていない。
+- 限定レビューでの指摘（未再現）。[設定の取得](../src/mac/swift_input/MozcLink.swift)でキー割り当てが先に変わり、続くキーボード配列の指定が失敗・失効すると、編集側には旧設定が残り得る。設定の採用時点をそろえ、円キーなどの判定を次打まで検査することが次の検討事項。
+
+### 第7回レビュー後の検査（#211）
+
+2026-12-17、`50741b243` への作業差分。[共通判定](../src/mac/split_mark.h)の変更に対して[両版の一致条件](titiq_swift_design.md#第6回レビューの合意2026-12-17両モード)を検査した。
+
+- アプリ情報の取得例外、送信前後の保護の変化、選択のみ読める欄の末尾報告、元の下線が短くなる場合を検査。追加入力と残りの文節の区別は応答の `replay_key_after_commit` に従う。Office 相当での追加入力は次の u と Return 後の本文まで比較。保護の切り替えは模型での検査。
+- Swift の最適化版と開発用は各208/214本、統合版は188/194本合格。失敗した試験名はそれぞれ前回の6本と一致。再接続・セッション・ツール起動・試験表生成は4対象とも合格した。
+- macOS 27.2 の使い捨て仮想 Mac で Swift 計測版を使用。TextEdit でライブオンの Ctrl+N は「今日はいい天気」、オフの変換後の i は「今日はい」、取り消し後の ha は「日本は」、欄を往復して i は「日本い」で、他方の文書は空。いずれも後半だけに下線が付き、Return 後に改行なしで保存した。
+- 操作の前に導入確認で2回、入力元の準備で6回停止し、これらは未判定。Ctrl+N と欄の往復では準備中にかなキーを1回押し、確認用文書で実際の入力を照合した。Word は未導入。確定直後に古い下線の報告が続くか、次打と Return までの最終本文は Word で要確認。
+
+### 第6回レビュー後の検査（#211）
+
+2026-12-17、`c7b4f3e66` に対する作業差分。[両版の判定](../src/mac/split_mark.h)と[新しい入力と文節の区別](titiq_swift_design.md#第6回レビューの合意2026-12-17両モード)を検査。
+
+- [Swift](../src/mac/swift_input/tests/SplitSafetyTests.swift) は通常・Office 相当・開始時から保護中・Evernote 相当の4種類で、両モードの「今日は」→ i → u → Return と Ctrl+N → Return に相当する応答を検査。計16条件で本文と下線、確定と次打を確認。保護の変化と選択の変化、旧下線の残存も検査した。統合版では `SplitCommitRespectsOriginalFieldCapabilities` と共通判定の真理値表が合格。
+- [中断した確定](../src/mac/swift_input/tests/InterruptedTests.swift)は両モードで欄の往復と復元失敗を比較。古い下線の報告後、再照会で終了が分かった場合にだけ最初の「い」が続く。2回目の報告が取得不能・保護切替の場合は続行しない。
+- Swift は最適化・開発用とも205/211本、統合版は186/192本合格。再変換の拒否後の Space、位置不明での Return、後半への割り込みの3条件と、成功時と同じ値を返す拒否（Swift 1本、統合版2本）は未解決。さらに両版で、保護中の通知なしのカーソル移動を識別できず `SplitCommitCannotDisableTheNextFreshKey` が失敗した。
+- Swift ではさらに、後半の下線を**実際に置けた後**も範囲不明が続くと仮定した `reportStillHiddenAfterSuccessfulMark` で「日本hは」になった。これは耐性試験。前回の失敗時に計測したのは、後半が**未送信**で次打にも両値 NSNotFound が続く順序。未送信のまま別の選択に移った場合は旧編集からの書き込みを拒否した。
+
+#### 仮想 Mac の TextEdit で保存まで確認
+
+macOS 27.2、署名・公証済みの Swift 計測版。操作ごとに別の使い捨て環境を使った。前半の直後には4例とも下線の位置・長さがともに NSNotFound になり、後半を書いた後は下表の範囲を取得できた。次の打鍵でもその範囲が返った。数値は UTF-16 単位。
+
+| 設定と操作 | 後半の下線 | 保存した本文 |
+| --- | --- | --- |
+| オン、Ctrl+N → Return | {3,4}「いい天気」 | 今日はいい天気 |
+| オフ、「今日は」変換中に i → Return | {3,1}「い」 | 今日はい |
+| オフ、「日本」確定 → かな2回 → h → a → Return | 取り消し要求を確認。{2,1}「h」から「は」へ | 日本は |
+| オフ、Aで「日本」変換中 → 空のB → A → i → Return | 元の入力先の編集を再開、{2,1}「い」 | Aは日本い、Bは0バイト |
+
+いずれも表示と保存結果が末尾改行なしで一致。入力元・フォーカスの準備で止まった6回は対象操作に未到達。入力元 ID だけでは英字のままの例があり、オフの検証では入力メニューで明示選択し、TextEdit のフォーカスと「にほん」の入力を確認した。Word は未導入。Office・Evernote・保護中と、統合版の今回の変更は模型のみ。実機と逆のライブ設定での各操作は未確認。
+
+### 第5回レビュー後の追加検査（#211）
+
+2026-12-17、`4efc74a3b` とそこからの作業ツリー。仮想 Mac（macOS 27.2、26B123、arm64）の TextEdit、ライブ変換オフ。対象は Swift 計測版。保存ファイルは改行を含めて比較する。
+
+| 操作 | 変更前の計測 | 変更後の計測 |
+| --- | --- | --- |
+| 「日本」確定 → かな2回 → h → a → Return | 取り消し承認あり。元の範囲と選択は {0,2}、下線報告だけ {2,2}。{0,2} の明示置換直後に選択 {2,0}、下線は両値 NSNotFound。後半が送られず「日本a」と改行を保存 | h 直後は「日本h」で半角 h だけに下線。a 後は「日本は」。取り消し承認、前半の明示置換、後半の反映を各1回確認し、Return 後も改行なしで「日本は」を保存 |
+| Aで「日本」変換中 → 空のB → A → i → Return | 別々の受け口。Aの下線報告 {0,2}、明示置換 {0,2}。A「日本い」、B空。離席した同じ編集を再照合して継続 | 同じ離席経路で「い」だけに下線。A「日本い」を改行なしで保存し、Bは0バイト |
+
+対象操作の前に変更前1回・変更後3回、入力元の確認または導入許可で停止した。これらは未判定として上表に含めない。
+
+実測の二文書往復では、同一の受け口で編集を中断し、復旧の確定をアプリが拒む経路には入らなかった。こちらは [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift) で両モードを検査する。`returningFieldDoesNotReplaceARefusedCommit` は下線が残るときの最初の「い」を本文へ渡さず、次の「う」と Return 後に「前日本う後」となる。最初の一打は打ち直しが必要で、継続して拒否された場合の入力保証はない。`protectedRemainderDoesNotRestoreAnUnconfirmedSpelling` は保護開始時に「橋」を「箸」に戻さず、本文・選択の追加照会なしで「この橋い」を残す。両試験は変更前に失敗、変更後に合格した。
+
+[共通の実測表](../src/mac/textedit_trace_fixture.h)を Swift と統合版の模型が使う。範囲は UTF-16 単位。変更前の `RestoredWord` は両版で、`ReturnToField` は統合版で失敗。変更後は両版で実測4例・対照2例が合格。統合版の今回の追加2例は模型のみ。
+
+**未解決**　同じ長さの前半をアプリが反映せず、下線を残したまま選択位置と報告だけを成功例に合わせ、明示した挿入位置も無視すると、後半が元の本文を置き換える。選択が動かない対照では防げる。成功時と報告が一致する模型では通常変換と取り消し後の両方で失敗した。変更前は通常変換で失敗し、取り消し後は本来の成功例も拒んでいた。この組み合わせを実アプリで確認した記録はない。
+
+Swift は最適化・開発用ともに205本中201本、統合版は190本中185本合格。失敗は[保留中の3条件](titiq_swift_design.md#第3回コードレビューの合意と変更理由)と上記の拒否で、拒否は Swift 側では1本の引数2通り、統合版では2本。失敗したアサーションの数は試験の本数に含めない。
+
+### TextEdit の部分確定と追加入力（#211）
+
+2026-12-17、`1535a855e` からの作業ツリー。[#211](https://github.com/nissy/Titiq/issues/211) の判定は[部分確定の条件](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)に従う。
+[Swift の TextEditTraceReplay](../src/mac/swift_input/tests/TextEditTraceReplay.swift) と [旧受け口の同名試験](../src/mac/mozc_imk_input_controller_test.mm) は、変換結果から後半を置いて Return を押すまでを照合する。実機の打鍵、学習、ファイル保存はこの試験に含めない。
+
+| 対象 | 位置・長さともに NSNotFound（実測2条件） | 長さ0の対照2条件 |
+| --- | --- | --- |
+| v2.1.0 タグ、差し替え版相当の main | 各2件合格 | 各2件合格 |
+| 統合版・Swift 版の修正前 | 各2件で後半が欠落 | 各2件合格 |
+| 両受け口の修正後 | 各2件合格 | 各2件合格 |
+
+過去版はリポジトリ直下で [tools/titiq_verify/replay_textedit.zsh](../tools/titiq_verify/replay_textedit.zsh) を引数なし（元のタグ）、または `7c52585d3`（差し替え版相当）で実行する。過去の受け口を一時ディレクトリに展開し、現在の旧受け口の試験から共通の4件だけを加える。タグや作業ツリーは書き換えない。
+
+追加の負例は両モードで、カーソル移動、前半の変更、古い後半の残存、初回の照合失敗と再試行などを検査した。
+初回の証拠を再利用せず、下線なしを新たに確認した後だけ後半を1回戻す。
+Swift は開発用と最適化の両方で199本中196本、旧受け口は最適化で184本中181本合格。両方とも下記の第4回から保留した3本は失敗のまま。再接続77本・変換562本・ツール3本・表生成2本はすべて合格。
+
+[仮想 Mac の TextEdit](titiq_vm.md#trace-a-combined-commit-in-textedit) では、同じ作業ツリーから計測を無効にして両受け口を個別にビルド・公証した。
+各版でライブオンの Ctrl+N 後は「いい天気」、オフの i 後は「い」だけに下線が残った。Return を押した後の表示と保存した本文はそれぞれ「今日はいい天気」「今日はい」で、末尾の改行なし。対象4操作は各1回、全件合格。入力元の確認や導入許可画面で止まった6回は対象操作の前なので別に記録した。物理 Mac や他のアプリは未確認。
+
+### 第4回の割り込み検査
+
+2026-12-17、`1535a855e` からの作業ツリー。番号は[入り得る順番](titiq_swift_design.md#第4回で確認した入り得る順番)に対応する。
+同じアプリで同じ通知順が起きたことを示す検査ではない。製品が実際に呼ぶ場所での割り込みと、変換先やアプリの状態変化を模型で再現した。
+
+| 第4回の指摘 | Swift の検査 | 判定に使う結果 |
+| --- | --- | --- |
+| ① 下線の更新中のクリック | `clickDuringOrdinaryMarkDoesNotRepeatTheReading` | 更新前後にクリックを挟んでも「あい」は1回だけ確定 |
+| ② 位置を照会できない同じ欄の再有効化 | `sameFieldWithoutSelectionKeepsTheReading` | 旧読みを消さず、次打後の下線と最後の本文が一致 |
+| ④ 初打の照会中の確定要求 | `submitDuringInitialObservationKeepsTheFirstKey` | 下線のない欄で最初の「あ」を1回だけ送る |
+| ⑤ 入力欄の準備中の通知 | `preparingANewFieldKeepsItsSettings` | 次の欄の設定だけを使用。準備失敗時の委譲と再準備も確認 |
+| ⑥ 保護開始と初期化失敗 | `firstProtectedKeyAfterClickStartsAFreshReading` | 本文と選択の読み出しを増やさず「きょういう」を保持 |
+| ⑦ 保護開始と復元失敗、同じ長さの変更 | `protectionDuringFailedReplayPreservesTheApplicationsSpelling` | アプリの「東京」を「日本」に書き戻さず「東京い」を保持 |
+
+①②④⑤⑥は[書き込み境界の試験](../src/mac/swift_input/tests/WriteBoundaryTests.swift)、⑦は[中断試験](../src/mac/swift_input/tests/InterruptedTests.swift)。
+置き換え前は上記6本（対照含め28条件）の各試験に失敗例があった。⑤の準備失敗2条件を追加した後の30条件を両モードで検査。
+③の同期通信中の打鍵など、製品で同じ再入を確認していない注入試験は `ResilienceTests` として区別する。
+「処理中に保護状態が変わる」と「同期通信の途中に別のキー処理が実行される」は別の条件。
+[変換側の模型](../src/mac/swift_input/tests/FakeSession.swift)は入力モード・読み・確定・初期化に独自の記録を持つ。表記を指定する試験では辞書の精度や学習の永続化は判定しない。
+
+#### 追加の照合と結果
+
+- [前文の再取得](../src/mac/swift_input/tests/EditProofTests.swift)で通常の長さと短い再取得の両方を通し、対象を変えたら未送信となることを確認した。`ReturningToASeparateSelectionRequiresAnExplicitTarget` は別位置の照合中の変更を送信直前と直後に分ける。
+- `scheduledPageAndCorrectionExpireTogether` は別欄への移動・下線終了・新しい一覧の表示後に前のクリックと補正通知を返す。`visitingAProtectedFieldDoesNotReplayEitherReading` は入力欄と保護欄の往復を確認する。実際の画面位置を照会している最中の割り込みと、SDK 呼び出し中のシステム全体の保護変更は未確認。
+- `ResilienceTests` は同期通信中の割り込みを含む。③の `shortcutInjectedDuringUndoGetsItsOwnAnswer` は変換対象外のショートカットを返し、取り消しを一度だけ承認できるかを検査する。任意の文字入力をこの時点で受けた実測ではない。
+
+| 検査 | 結果 |
+| --- | --- |
+| Swift 製品経路の回帰試験と契約の検査 | 184本中181本合格。追加した6本30条件は全て合格 |
+| Swift 状態機械の耐性試験 | 12本合格。上の184本には含めない |
+| Swift 全体 | fastbuild と opt の両方で196本中193本合格。失敗3本、6条件、検査箇所20。終了コード3 |
+| 表生成、ツール操作 | 2本と3本が合格 |
+| 統合版の受け口 | 既存166本が合格。比較13本中10本合格、Swift と同じ3本が失敗。終了コード3 |
+| 共有する接続と変換 | `client_reconnect_test` 77本と `session_test` 562本が合格 |
+
+両版の失敗は `ReconvertRejectedMarkPreservesSelectionOnSpace`、`SplitCommitUnavailableCaretDefersReturn`、`NativeKeyDuringRemainderPreservesTheClause`（Swift は先頭小文字）の両モード。
+[比較の前提](titiq_swift_design.md#第3回コードレビューの合意と変更理由)を維持し、アプリから返る情報や操作の結果を実測と区別する。
+
+#### 第5回レビュー前の TextEdit での再検査
+
+2026-12-17、上記の Swift 版を有効にした検証用パッケージを、仮想 Mac の使い捨て複製に導入。合成入力後の画面・本文・保存内容を照合した。↵ は改行。
+
+| [対象操作](titiq_swift_input.md#再検証が必要な実アプリの操作) | 条件と結果 |
+| --- | --- |
+| 部分確定 | MS-IME、オン。「今日はいい天気」→ Ctrl+N の直後に「今日は」だけになり、Return 後「今日は↵」を保存。前後に文字がある例と「この橋」でも後半が消えた |
+| 変換に続けて入力 | ことえり、オフ。「今日は」のあと i を1打で「今日は↵」、2打で「今日はi↵」を保存。2打目の i は半角英字 |
+| 選択再変換 | ことえり、オフ。メニュー、Ctrl+Shift+R、かな2回とも選択部分に下線が付き、Space → Return 後に「前日本後」を保存 |
+| 確定取り消し | ことえり、オフ。「日本」→ Ctrl+Backspace → Ctrl+K → Return で「ニホン」を保存。かな2回の検査は最初の確定語が「ニホン」で比較を保留 |
+
+**配布保留。** 前半確定と後半の未確定入力が連続する2操作で欠落した。模型の位置取得不能・下線拒否と同じ条件が実際に起きたかは未計測。各操作の反対モードは未確認。配布版では日本語入力の準備を確認できず、保留の2場面×両モードは判定していない。
+
+#### TextEdit での追加計測と模型の再生
+
+2026-12-17、[検証専用の記録](titiq_vm.md#trace-a-combined-commit-in-textedit)を有効にして各操作を1回実行した。以下は直前の未計測の結果と区別する。対象は Swift 版。配布版での発生は未判定。
+
+| 操作 | 前半の挿入と残りの書き込み | Return |
+| --- | --- | --- |
+| MS-IME・オン、Ctrl+N | 確定3・未確定4。前半の位置を特定して挿入し、選択 {3,0}、文書長3。後半は未実行 | 後半を再照合して未実行。変換を初期化しアプリに返した |
+| ことえり・オフ、i | 確定3・未確定1。前半の位置を特定して挿入し、選択 {3,0}。後半は未実行 | 選択 {3,0}、文書長3のまま。前の例と同じ経過 |
+
+両例とも前半の挿入後、下線の位置・長さは繰り返し両方とも `NSNotFound`。後半の [verifyCommit](../src/mac/swift_input/EditProof.swift#L120) は前半の本文照合に到達せず、後半の `setMarkedText` は0回。入力欄と有効化番号は変わらない。最終保存は「今日は」と改行。従来の模型の下線なし報告 `{NSNotFound,0}` では両例が成功し、この報告だけを実測値に替えると両例で同じ欠落が再現した。比較は一時的な試験で実行し、通常の試験件数には加えていない。[先行実験](titiq_swift_mark_experiment.md#L53)のとおり、取得不能の値だけで下線が終了したとは判断できない。
+
+### 第3回の置き換え後の結果
+
+2026-12-17、`codex/swift-input-v2` の `d37e791f9` に重ねた未コミット版。以下は単体試験の結果。Swift と統合版では試験の構成が異なり、同じ本数でも全てが対ではない。
+
+| 検査 | 結果 |
+| --- | --- |
+| 下表①〜⑧の反例をライブ変換オン・オフで再実行 | Swift 固有だった①〜⑦の14条件が合格。⑧の2条件は両版で失敗。対照16条件は合格 |
+| 第2回の追加38条件 | Swift 34合格、4失敗。再変換の下線を拒否された直後の Space と、部分確定の挿入位置を取得できない Return が両モードで失敗 |
+| Swift `//mac/swift_input:input_contract_test` | fastbuild・opt とも179本中176本合格。失敗は上記3本の6条件（検査箇所20）。終了コードは両方とも3 |
+| 統合版 `//mac:mozc_imk_input_controller_test` | opt で既存166本合格。比較13本中10本合格、同じ3本で失敗（検査箇所18）。終了コード3 |
+| キー表と補助試験 | 表の値と台本による再生は各119条件合格。表生成2本、ツール操作3本合格 |
+| 共有部品 | opt で `//session:client_reconnect_test` 77本、`//session:session_test` 562本合格 |
+
+[FakeSession](../src/mac/swift_input/tests/FakeSession.swift) はアプリへの反映より先に変換側の読みと確定を更新する。台本の表記を使う試験と、②④などで模型の読みから次の応答を作る試験を分けた。実際の辞書の順位・学習結果を検証したものではない。
+[再有効化・修飾キー・候補の無効化](../src/mac/swift_input/tests/CoreTests.swift)、[遅着した旧書き込みの実行有無を区別する8条件](../src/mac/swift_input/tests/TransitionTests.swift)、[固定した種での操作列](../src/mac/swift_input/tests/GeneratedSequenceTests.swift)も合格した。
+
+実行は `bazelisk test --config=oss_macos --jobs=5 --local_test_jobs=1 --nocache_test_results`。Swift は `--define=TITIQ_SWIFT_INPUT=1` を指定し、`-c fastbuild //mac/swift_input:all` と `-c opt --features=swift.enable_testing //mac/swift_input:input_contract_test` で比較した。
+
+**未確認**　9状態と全ての出来事の直積の網羅、下線なしで候補だけが表示された場合の同欄再有効化、[実アプリの4操作](titiq_swift_input.md#再検証が必要な実アプリの操作)。3本の失敗はユーザー判断待ちで期待値を緩めていない。第4回の相互レビューを経てから仮想 Mac で比較する。
+
+### 第3回の設計変更前の比較
+
+2026-12-17、`d37e791f9` に第2回の置き換えを含む未コミット変更を重ねた版。[編集の状態機械を一つにする設計](titiq_swift_design.md#第3回コードレビューの合意と変更理由)と、そのための模擬セッションを入れる前の結果。
+[統合版の比較試験](../src/mac/mozc_imk_input_controller_test.mm#L7859)は製品側を変更せず、同じ操作列を従来の受け口に与えた。
+表の試験名は Swift 側。統合版は `InputComparisonTest` に属し、名前の先頭を大文字にする。
+
+| 番号 | Swift の試験 | 失敗した操作と模型での影響 | 失敗した版 |
+| --- | --- | --- | --- |
+| ① | [returnCannotOverwriteAChangeDuringTheFinalMarkRead](../src/mac/swift_input/tests/WriteBoundaryTests.swift) | Return 最後の範囲照会中に変更された「東京」を「日本」で上書き | Swift |
+| ② | [sameFieldActivationDuringFirstMark](../src/mac/swift_input/tests/CoreTests.swift) | 最初の下線の反映前に同じ欄が有効化。「あい」の「あ」が消える | Swift |
+| ③ | [failedUndoPreservesTheApplicationsEditWhenProtectionStarts](../src/mac/swift_input/tests/RecoveryTests.swift) | 取り消し拒否と保護開始の間に更新された「東京」が次打で「よみ」に戻る | Swift |
+| ④ | [reactivationDuringUndoConfirmationDoesNotDuplicateTheRestoredWord](../src/mac/swift_input/tests/RecoveryTests.swift) | 承認中に同欄へ戻る。次打で変換側が旧読みを含む応答を返す条件で「きょうは」が重複 | Swift |
+| ⑤ | [consecutiveClauseCommitsKeepTheLastClause](../src/mac/swift_input/tests/SplitSafetyTests.swift) | 残りを戻した後の次の部分確定で末尾の「天気」が消える | Swift |
+| ⑥ | [firstProtectedCharacterAfterClickSurvives](../src/mac/swift_input/tests/WriteBoundaryTests.swift) | クリック後に保護が始まり次の「い」が入らない | Swift |
+| ⑦ | [firstCharacterAfterHostCommitSurvivesResetFailure](../src/mac/swift_input/tests/WriteBoundaryTests.swift) | アプリが先に確定して初期化要求が失敗した後の「い」が入らない | Swift |
+| ⑧ | [nativeKeyDuringRemainderPreservesTheClause](../src/mac/swift_input/tests/SplitSafetyTests.swift) | 「この」の確定後、「箸」の下線に割り込む a がアプリ側で「箸」を置換 | 両版。変更未承認 |
+
+各行はライブ変換オン・オフの両方で確認。Swift は8本の反例16条件で失敗し、対照16条件では合格した。
+[実行記録](#実行記録)と同じ構成で、従来分を含む Swift は173本中163本合格・10本失敗（62箇所）、統合版は179本中176本合格・3本失敗（18箇所）。
+失敗本数は両版で保留している第2回の2本を含む。これは模型上の再現で、実アプリや通信先の動作確認を含まない。
+変更後の比較と台本に依存する範囲は[第3回の結果](#第3回の置き換え後の結果)に記録した。
+
+### 第2回の置き換え後の結果
+
+2026-12-17、`codex/swift-input-v2` の未コミット版。下の変更前と同じ操作列・確認値で再実行した。
+
+| 範囲 | 結果 |
+| --- | --- |
+| 統合版と対にした18条件 | 両版合格14、両版失敗4。保護中の欄の往復、部分確定中の再有効化、取り消し承認前の再有効化の計8条件で Swift 固有の失敗が解消 |
+| Swift 追加38条件（上の18条件を含む） | 12合格から34合格へ。未解決は両モードの再変換拒否後の Space、部分確定で選択位置が取れないときの Return。利用者に見える扱いは未承認で変更していない |
+| 従来の Swift 試験 | 150本すべて合格。元の38条件のほかに下記の5本16条件を追加し全て合格 |
+| 統合版の受け口 | 既存166本すべて合格。比較用の追加5本中3本合格、2本失敗 |
+
+[部分確定の前半](../src/mac/swift_input/tests/SplitSafetyTests.swift#L791)と[取り消しの下線](../src/mac/swift_input/tests/RecoveryTests.swift#L546)は、許可済みでアプリの本文がまだ変わっていない時点にも再通知を入れた。
+[確定の結果が不明](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L436)な場合は、元の「にほん」と確定結果「日本」が異なっても、実際に残った表記を次打と Return まで保持した。
+差分レビュー後の[中断してから離席](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L456)と[ツールの反映中にクリック](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L479)は修正前に8条件とも失敗。離席後の表記を再照合し、操作の中断時に実行中の状態を引き継ぐ処理を共通化して再確認した。
+
+[実行記録](#実行記録)の2コマンドと、Swift の `-c fastbuild` を `-c opt --features=swift.enable_testing` に替えた試験を順番に実行。
+Swift は両構成とも165本中163本合格、保留2本で計16箇所の不一致。統合版は171本中169本合格、保留2本で計14箇所の不一致。どの対象も終了は失敗のまま。除外や期待値の緩和はしていない。実機、仮想 Mac、学習の確認は含まない。
+
+### 第2回の置き換え前の結果
+
+2026-12-17、製品の置き換え前の単体試験。統合版 `1c4a350f6` と同じ旧受け口に [InputComparisonTest](../src/mac/mozc_imk_input_controller_test.mm#L7585) を追加し、Swift の未コミット版と比較した。
+比較の5本は元の166本に含めない。両モードで同じ初期本文、操作順、割り込み位置、変換応答を用いる。下線、選択、本文、次打に至るまでの送信を比べ、アプリに返されたキーは各模型で実際に反映する。
+旧版は IMK の模擬クライアント、Swift は分類後の操作を Core に渡す。アプリ、実際の変換・学習、時刻の再現ではない。本文や打鍵を守るために置いた検査値は、未承認のユーザー操作を仕様として確定するものではない。
+
+| 操作と試験（統合版／Swift） | 統合版 | Swift | 差の扱いと理由 |
+| --- | --- | --- | --- |
+| A の「きょう」→ B → A の下線内を「あした」に変更 → A で「い」。[ProtectedReturnAfterFieldSwitchPreservesChangedMark](../src/mac/mozc_imk_input_controller_test.mm#L7647)／[Swift](../src/mac/swift_input/tests/SplitSafetyTests.swift#L668) | 保護の有無を問わず「前あしたい後」 | 保護開始時だけ「前きょうい後」 | Swift の差。離席時の照合条件を保持する。保護中の本文照会で補わない |
+| 「この箸」の「この」を書く途中に同じ欄を再有効化 → i。[SplitCommitSurvivesRepeatedActivationDuringInsert](../src/mac/mozc_imk_input_controller_test.mm#L7702)／[Swift](../src/mac/swift_input/tests/SplitSafetyTests.swift#L698) | 次打送信時に元の位置なら「箸」の下線あり。移動時は送信前にリセット1回 | 元の位置でも送信時に「前この後」。移動時もリセットなし | Swift の差。操作が失効しても後半の復帰先が必要。「箸い」は試験応答なので最終本文だけでは検出できない |
+| 「日本」取り消しの下線反映中、承認前に同じ欄を再有効化 → i → Return。[SameFieldActivationDuringUndoCannotExposeAnUnconfirmedMarkToTyping](../src/mac/mozc_imk_input_controller_test.mm#L7815)／[Swift](../src/mac/swift_input/tests/RecoveryTests.swift#L99) | 「日本い」 | 「い」 | Swift の差。両版とも取り消し承認は送っていない。未承認の下線を次打の置換先にしない |
+| 「前日本後」の「日本」を再変換 → Space。[ReconvertRejectedMarkPreservesSelectionOnSpace](../src/mac/mozc_imk_input_controller_test.mm#L7739)／[Swift](../src/mac/swift_input/tests/SplitSafetyTests.swift#L731) | 下線受理で「前二本後」、拒否で「前　後」 | 同じ | 共通の本文消失。拒否後に空白の確定応答を与えた場合。選択の保護と Space の扱いは要承認 |
+| 「この箸」の前半反映後に選択位置が取得不能 → Return。[SplitCommitUnavailableCaretDefersReturn](../src/mac/mozc_imk_input_controller_test.mm#L7776)／[Swift](../src/mac/swift_input/tests/SplitSafetyTests.swift#L755) | 位置が読めると「前この箸後」。読めないとリセットし「前この\n後」 | 同じ。後半の保持も確認できない | 共通の欠落と意図しない改行。旧版ではリセット・本文・委譲、Swift ではさらに内部の残りを検査。残りを復帰できないときのキー処理は要承認 |
+
+同じ18条件のうち、両版で合格6、統合版でのみ合格8、両版で失敗4。**利用者に見える差を新たに採用したものはない**。共通の失敗を互換性の正解にせず、[実アプリ4操作](titiq_swift_input.md#再検証が必要な実アプリの操作)も未解決のまま扱う。これらの模型の条件が実機で起きたかは未確認。
+
+### 比較を補う Swift の試験
+
+- 旧試験2本を追加移植。下表の `UnverifiedRestorationDoesNotCommitOrLearn` では読み取り再開後の応答「日本い」に対して「日本日本い」。`CommitCompositionChangesTheRevision` は下線なしの確定要求で世代が変わらない。いずれも旧版の既存試験は合格。
+- [確定結果不明後の次打](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L355)は、実際に「日本」が確定した場合は保持。反映されず下線が残った場合に「前い後」。旧版の模擬クライアントには同じ失敗通知がなく両版の差は未判定。
+- [最後の下線と一覧](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L380)は Esc・Delete 後に描画側の模型に候補が残った。[未送信の補正](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L396)は通常時に成功。単語登録または下線照会中の離席・復帰で再照会されなかった。実際の窓・タイマーや旧版との同条件比較は未確認。
+
+### 実行記録
+
+`src/` から1対象ずつ実行。両対象とも追加試験で失敗。検査式の失敗数と試験数を分けた。
+
+- `bazelisk test --config=oss_macos -c opt --jobs=5 --local_test_jobs=1 --nocache_test_results //mac:mozc_imk_input_controller_test` は既存166本合格、追加5本のうち3本合格・2本失敗（14箇所）。
+- `bazelisk test --config=oss_macos -c fastbuild --define=TITIQ_SWIFT_INPUT=1 --jobs=5 --local_test_jobs=1 --nocache_test_results //mac/swift_input:input_contract_test` は従来の150本合格。追加10本の全てに失敗条件があり、引数で分けた追加38条件のうち12合格・26失敗（62箇所）。
+
+## 第2回の比較試験を追加する前の確認範囲
+
+- Swift 入力の `input_contract_test` は `--define=TITIQ_SWIFT_INPUT=1` で開発用と最適化した試験用（`-c opt --features=swift.enable_testing`）の両方で150件合格。開発用では `tool_actions_test` 3件と `generate_matrix_test` 2件も合格した。
+- 既存の `client_reconnect_test`、`mozc_imk_input_controller_test`、`session_test` は試験を変更せずに合格。旧受け口の合格は Swift 側の合格に含めない。
+- クリック後に下線を読み直せず Return が変更後の「東京」を消し得る場合の[既存の Swift 試験](../src/mac/swift_input/tests/CoreTests.swift#L434)は維持した。統合版との返却差と、実アプリでの4操作は独立レビュー後に仮想 Mac で確認する。
+
+## 第2回の独立レビューで挙がった確認条件
+
+**要再確認**　`d37e791f9` に対する移植後の未コミット版を3担当が独立に読んだ結果。下記はコード上の経路と、次に試す反例。実機で再現した4件とは別で、試験にした条件と結果は[同一操作列の比較](#同一操作列の比較)に記す。ほかは未検証。統合版でも起こり得る経路は Swift 固有の回帰と断定しない。
+
+### 本文と取り消しを優先して調べる
+
+| 操作と懸念 | 照合箇所と追加する確認 |
+| --- | --- |
+| A の「きょう」→ B → A の下線内を同じ長さの「あした」に変更 → 保護中に A に戻る。古い「きょう」を書き戻すおそれ | [欄の退避](../src/mac/swift_input/InputState.swift#L68)で表記の保証を失効させ、[保護時の復旧](../src/mac/swift_input/Interrupted.swift#L80)で分岐が変わる。[統合版の離席](../src/mac/mozc_imk_input_controller.mm#L1051)と、離席せず同じ欄が再通知される逆の条件を比べる |
+| 「日本」確定時にアプリが呼び出しに失敗し下線も残す →「い」。元の文字を暗黙に置換し得る | [結果不明の試験](../src/mac/swift_input/tests/CoreTests.swift#L454)で実反映の有無を分ける。[許可時の下線保持](../src/mac/swift_input/InputState.swift#L266)と[結果の処理](../src/mac/swift_input/WritePlan.swift#L213)を比較。確定の再送がなく、本文が残ることを両方見る |
+| 取り消しの下線を付けている間に次打か再有効化が入る。変換側の受理前に通常入力が始まり得る | [取り消しの受理](../src/mac/swift_input/Undo.swift#L120)前後で割り込む。承認前の表示、実際の下線、変換側での取り消し回数、次打を別に見る |
+| 取り消し直後の下線が一時的に読めない。Return の再入力や次打で下線の置換・意図しない確定が起こり得る | [統合版の読取不能](../src/mac/mozc_imk_input_controller_test.mm#L5852)と[Swift の照合結果](../src/mac/swift_input/EditProof.swift#L84)を比較。「変更」と「取得不能」、[下線を報告しないが実在する場合](../src/mac/swift_input/tests/SplitSafetyTests.swift#L322)と実際に終了した場合を次打まで分ける |
+| 部分確定の先頭を書いている間に同じ欄が再有効化され、後半がサーバーだけに残る可能性 | [再入時の有効化](../src/mac/swift_input/InputState.swift#L360)と[前半の完了](../src/mac/swift_input/WritePlan.swift#L93)の間に通知を入れる。カーソル移動後に残りが別位置へ入らず、先頭も重複しないことを調べる |
+| 「日本」を確定 → 下線のない状態で確定要求または離席 → 同じ位置に同じ表記 → かな2回。古い取り消し対象が残り得る | [Swift の確定要求](../src/mac/swift_input/InputState.swift#L423)と[統合版の世代更新](../src/mac/mozc_imk_input_controller.mm#L2946)を比較。[下線有無の両条件](../src/mac/mozc_imk_input_controller_test.mm#L7551)で以前の学習まで取り消さないことを調べる |
+| 復元失敗時に下線が残って選択だけ移動する、または照合後に同じ位置で「日本」が「東京」に変わる | [終了の判定](../src/mac/swift_input/Interrupted.swift#L145)と[書き込み直前の再確認](../src/mac/swift_input/Interrupted.swift#L252)を比較。別の選択上の再変換でアプリが範囲指定を無視する場合も、統合版と並べて確認する |
+
+### 補正と候補表示
+
+- [補正予約](../src/mac/swift_input/InputState.swift#L463)が発火してから送信するまでに離席する、別の操作中に発火する、単語登録を開く。未送信の照会を失わず、送信済みのものを重ねないか確認する。
+- Esc や最後の1文字の削除で [候補の記録](../src/mac/swift_input/InputState.swift#L202)から選択権を外した後、[非表示要求](../src/mac/swift_input/Mode.swift#L69)が[描画側の番号](../src/mac/swift_input/RendererBridge.mm#L268)と一致するか確認する。内部の候補と画面の両方を見る。
+- 同じ欄で押下中の候補が再描画された場合と、欄が交代した場合を区別する。[一覧の作り直し](../src/mac/swift_input/RendererBridge.mm#L237)と[同じ欄での押下継続の試験](../src/renderer/mac/mac_candidate_interaction_test.cc#L190)を照合する。
+
+## 同名で移した試験
+
+| 統合版 | Swift 側 | 範囲と相違点 |
+| --- | --- | --- |
+| [ReturningToASeparateSelectionRequiresAnExplicitTarget](../src/mac/mozc_imk_input_controller_test.mm#L1728) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L297) | 19条件。照合中の変更を含む |
+| [ProtectedReturnCannotReplaceAnUnverifiableMark](../src/mac/mozc_imk_input_controller_test.mm#L1832) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L267) | 対応する操作と確認値を移植 |
+| [SplitCommitNeverUsesTheMovedSelectionForItsPreedit](../src/mac/mozc_imk_input_controller_test.mm#L3670) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L34) | 本文が旧文のままの条件は次の打鍵まで延長 |
+| [SplitCommitRecoversOnlyTheUnwrittenPartBeforeTheNextKey](../src/mac/mozc_imk_input_controller_test.mm#L3723) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L75) | 対応する操作と確認値を移植 |
+| [SplitNextKeyChoosesTheCurrentRecoveryRecordOnce](../src/mac/mozc_imk_input_controller_test.mm#L3801) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L464) | 保持・終了を移植。候補のみの変更と欄交代は未移植 |
+| [UnwrittenNextKeyRechecksTheOldEditAtEachBoundary](../src/mac/mozc_imk_input_controller_test.mm#L3910) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L493) | 取消・リセット後の初打を移植。リセット前と下線取得直後は未移植 |
+| [SplitCommitUsesTheResultCaretInUtf16](../src/mac/mozc_imk_input_controller_test.mm#L4001) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L122) | 対応する操作と確認値を移植 |
+| [SplitCommitDoesNotFollowAReusedControllerToAnotherField](../src/mac/mozc_imk_input_controller_test.mm#L4030) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L131) | 対応する操作と確認値を移植 |
+| [SplitCommitCannotResumeAfterAnotherControllerTakesFocus](../src/mac/mozc_imk_input_controller_test.mm#L4069) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L149) | 別コントローラーの取得は無効化通知で代替 |
+| [SplitCommitBlocksReentrantServerRequestsDuringFirstWrite](../src/mac/mozc_imk_input_controller_test.mm#L4107) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L166) | 旧版の下線照会中の割り込みは許可の直前で代替 |
+| [SplitCommitChecksTheCaretAfterReadingTheLastMark](../src/mac/mozc_imk_input_controller_test.mm#L4154) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L188) | 対応する操作と確認値を移植 |
+| [SplitCommitBlocksReentrantRequestsWhileMarkingItsRemainder](../src/mac/mozc_imk_input_controller_test.mm#L4178) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L207) | 対応する操作と確認値を移植 |
+| [SplitCommitCannotDisableTheNextFreshKey](../src/mac/mozc_imk_input_controller_test.mm#L4225) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L237) | 対応する操作と確認値を移植 |
+| [ReconvertResultReplacesTheSelectionOnlyOnce](../src/mac/mozc_imk_input_controller_test.mm#L4755) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L410) | 対応する操作と確認値を移植 |
+| [ReplacementRangeIsUsedOnceForTheMarkedText](../src/mac/mozc_imk_input_controller_test.mm#L4772) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L605) | 再変換・再描画・読みへの復帰・確定。選択範囲を使う回数を照合 |
+| [ReconvertWithoutTextNeverReplacesAnEarlierSelection](../src/mac/mozc_imk_input_controller_test.mm#L4806) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L446) | 空文字の確定結果も追加 |
+| [ReconvertChecksTheSelectionAndItsTextAfterTheResponse](../src/mac/mozc_imk_input_controller_test.mm#L4826) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L426) | 対応する操作と確認値を移植 |
+| [UndoReplacesOnlyTheCommittedUtf16Range](../src/mac/mozc_imk_input_controller_test.mm#L5212) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L297) | 対応する操作と確認値を移植 |
+| [UndoRejectsDeletionOutsideTheLastCommit](../src/mac/mozc_imk_input_controller_test.mm#L5476) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L561) | 対応する操作と確認値を移植 |
+| [UndoWithCaretReportedOnlyAfterMarkSupportsCtrlKAndEnter](../src/mac/mozc_imk_input_controller_test.mm#L5660) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L639) | 末尾報告、2文字上限、全選択とカーソル。Ctrl+K に対応する応答は模擬 |
+| [UndoAtPreviousCaretNeverRedirectsTheNextKeyIntoTheSuffix](../src/mac/mozc_imk_input_controller_test.mm#L5945) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L537) | 対応する操作と確認値を移植 |
+| [UndoDoesNotClaimAnIdenticalAdjacentMark](../src/mac/mozc_imk_input_controller_test.mm#L5986) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L519) | 対応する操作と確認値を移植 |
+| [UndoRequiresTheApplicationToAcceptTheMark](../src/mac/mozc_imk_input_controller_test.mm#L6012) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L322) | 対応する操作と確認値を移植 |
+| [UndoRequiresTheSameTextInsideTheMark](../src/mac/mozc_imk_input_controller_test.mm#L6032) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L333) | 対応する操作と確認値を移植 |
+| [UndoWithAReportedMarkButNoMarkedSubstring](../src/mac/mozc_imk_input_controller_test.mm#L6055) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L351) | 対応する操作と確認値を移植 |
+| [UndoWithCaretMarkAndLongerReadingLeavesSuffixAlone](../src/mac/mozc_imk_input_controller_test.mm#L6082) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L363) | 対応する操作と確認値を移植 |
+| [UndoWithoutMarkedRangeDoesNotLeaveAnAmbiguousMark](../src/mac/mozc_imk_input_controller_test.mm#L6102) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L379) | 対応する操作と確認値を移植 |
+| [UndoWithoutMarkedRangeChecksTheCaretForOverlappingText](../src/mac/mozc_imk_input_controller_test.mm#L6120) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L390) | 対応する操作と確認値を移植 |
+| [UndoRestoresOnlyItsOwnMarkOnFailure](../src/mac/mozc_imk_input_controller_test.mm#L6142) | [SplitSafetyTests](../src/mac/swift_input/tests/SplitSafetyTests.swift#L400) | 対応する操作と確認値を移植 |
+| [FailedReplayPreservesTheMarkBeforeTheNextKey](../src/mac/mozc_imk_input_controller_test.mm#L6351) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L524) | 対応する操作と確認値を移植 |
+| [FailedReplayKeepsTextChangedInsideTheApplicationsMark](../src/mac/mozc_imk_input_controller_test.mm#L6380) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L128) | 対応する操作と確認値を移植 |
+| [FailedReplayFollowsAMarkMovedByTheApplication](../src/mac/mozc_imk_input_controller_test.mm#L6431) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L162) | 対応する操作と確認値を移植 |
+| [FailedReplayDoesNotReadPastAnUnknownCaret](../src/mac/mozc_imk_input_controller_test.mm#L6449) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L180) | 対応する操作と確認値を移植 |
+| [FailedReplayRetriesOnlyTheNewCharacter](../src/mac/mozc_imk_input_controller_test.mm#L6469) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L50) | 対応する操作と確認値を移植 |
+| [FailedReplayDuringModeSwitchPreservesTheDisplayedText](../src/mac/mozc_imk_input_controller_test.mm#L6484) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L112) | 対応する操作と確認値を移植 |
+| [FailedReplayLeavesAChangedSelectionOrCaretAlone](../src/mac/mozc_imk_input_controller_test.mm#L6513) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L197) | 対応する操作と確認値を移植 |
+| [FailedReplayDoesNotReinsertAnAlreadyProtectedMark](../src/mac/mozc_imk_input_controller_test.mm#L6557) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L228) | 対応する操作と確認値を移植 |
+| [FailedReplayStopsWhenProtectionStartsDuringCaretRead](../src/mac/mozc_imk_input_controller_test.mm#L6602) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L546) | 照会途中の変更通知を入力して確認 |
+| [FailedReplayKeepsInterruptedMarksInTwoFields](../src/mac/mozc_imk_input_controller_test.mm#L6699) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L62) | 対応する操作と確認値を移植 |
+| [FailedReplayKeepsOrphanedMarkThroughTheNextKey](../src/mac/mozc_imk_input_controller_test.mm#L6754) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L377) | 対応する操作と確認値を移植 |
+| [FailedReplayDoesNotMoveAnUnreportedCaretBackToTheMark](../src/mac/mozc_imk_input_controller_test.mm#L6868) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L95) | 対応する操作と確認値を移植 |
+| [FailedReplayLeavesANewerEditDuringMarkLookupAlone](../src/mac/mozc_imk_input_controller_test.mm#L6938) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L574) | 旧版の出力直接注入を新たな打鍵で代替 |
+| [FailedReplayFinishesTheMarkOnceBeforeOtherActions](../src/mac/mozc_imk_input_controller_test.mm#L6961) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L491) | 旧候補通知を直接注入する枝は未移植。Swift の一覧照合を迂回しない。修飾キーは分類済みの入力で代替 |
+| [FailedReplayDoesNotReadOrEditAfterSecureInputStarts](../src/mac/mozc_imk_input_controller_test.mm#L7037) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L252) | 対応する操作と確認値を移植 |
+| [FailedReplayKeepsTextWhenTheApplicationCannotReportItsMark](../src/mac/mozc_imk_input_controller_test.mm#L7057) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L452) | 対応する操作と確認値を移植 |
+| [UnverifiedRestorationDoesNotCommitOrLearn](../src/mac/mozc_imk_input_controller_test.mm#L5852) | [RecoveryTests](../src/mac/swift_input/tests/RecoveryTests.swift#L47) | 取り消し後の下線を末尾で報告。読めない間の Return と再開後の「い」。置き換え後は両条件で合格。学習ファイルは検査しない |
+| [CommitCompositionChangesTheRevision](../src/mac/mozc_imk_input_controller_test.mm#L7551) | [RecoveryTests](../src/mac/swift_input/tests/RecoveryTests.swift#L86) | 確定要求前後の世代。置き換え後は下線の有無を問わず合格 |
+
+## 別名で移した条件
+
+| 統合版 | Swift 側 | 範囲と相違点 |
+| --- | --- | --- |
+| [SameFieldEndedMarkDoesNotReplaceCurrentSelection](../src/mac/mozc_imk_input_controller_test.mm#L1429) | [endedMarkUsesOnlyTheNewSelection](../src/mac/swift_input/tests/EditProofTests.swift#L257) | アプリが先に下線を終了した後の選択 |
+| [ReturningWithAMarkResumesOnlyTheSameReading](../src/mac/mozc_imk_input_controller_test.mm#L1648) | [protectedReturnEndsOnlyTheOriginalMark](../src/mac/swift_input/tests/InterruptedTests.swift#L601) | 保護中の本文の変更有無 |
+| [RepeatedActivationDuringReturnKeepsTheCommit](../src/mac/mozc_imk_input_controller_test.mm#L1858) | [repeatedActivationDuringReturnKeepsTheCommit](../src/mac/swift_input/tests/EditProofTests.swift#L557) | 同欄の再有効化 |
+| [CorrectionResumesOnlyForTheSameUnfinishedMark](../src/mac/mozc_imk_input_controller_test.mm#L2041) | [interruptionDuringCorrectionDoesNotReplayASentRequest](../src/mac/swift_input/tests/RecoveryTests.swift#L246) | 照会後の中断と次打、Return。全15経路の比較は未完了 |
+| [CandidateFocusNewerUpdateDuringSetMarkedTextWins](../src/mac/mozc_imk_input_controller_test.mm#L2257) | [nestedKeyOwnsTheVisibleCandidatePage](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L330) | 新しい出力を次の打鍵で注入 |
+| [CandidateFocusCannotRestoreAnUnsentEdit](../src/mac/mozc_imk_input_controller_test.mm#L2274) | [activationRestoresOnlyThePageForTheVisibleMark](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L79) | 送出前の無効化。描画位置は対象外 |
+| [CandidateFocusCannotRestoreReplacedText](../src/mac/mozc_imk_input_controller_test.mm#L2291) | [activationRestoresOnlyThePageForTheVisibleMark](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L79) | 送出後に再開する候補の内容 |
+| [CommitOnlyFinishesTheEditThatRequestedIt](../src/mac/mozc_imk_input_controller_test.mm#L4273) | [submitAfterInstallingTheMarkFinishesItOnce](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L224) | 下線の反映直後の確定要求 |
+| [NewClientCannotCommitThePreviousClientsComposition](../src/mac/mozc_imk_input_controller_test.mm#L4383) | [switchingFieldsKeepsTheOfferedMarkWithItsOriginalClient](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L20) | 欄移動の前後と保護。別欄への確定要求も調べる |
+| [ActivationCannotOverwriteTheNextFieldsInputPolicy](../src/mac/mozc_imk_input_controller_test.mm#L4505) | [nestedActivationCannotInstallTheEarlierClientsCapabilities](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L102) | 能力の違う欄への移動 |
+| [FirstKeyWaitsForTheNewClientsCapabilities](../src/mac/mozc_imk_input_controller_test.mm#L4542) | [interruptedPreparationCannotLeakAPreviousField](../src/mac/swift_input/tests/RecoveryTests.swift#L363) | 初期化中のキーの扱いと設定の引き継ぎ |
+| [FieldSwitchDoesNotKeepTemporaryAscii](../src/mac/mozc_imk_input_controller_test.mm#L4574) | [switchingDuringTemporaryASCIIUsesTheSelectedMode](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L141) | リセット失敗を含む |
+| [ReconvertRejectsPrivacyChangeDuringSelectionRead](../src/mac/mozc_imk_input_controller_test.mm#L4742) | [interruptedSelectionReadCannotSendTheOldSelection](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L171) | 選択の取得中に保護が変わる両方向 |
+| [DoubleTapKanaStartsANewPairAfterRestoringText](../src/mac/mozc_imk_input_controller_test.mm#L4986) | [restoringTheSelectionConsumesThePairOnlyOnce](../src/mac/swift_input/tests/RecoveryTests.swift#L492) | 選択ありでの連打。実キーボードは対象外 |
+| [KeyContextKeepsTheReplyWhenProtectionChangesDuringSend](../src/mac/mozc_imk_input_controller_test.mm#L7351) | [ordinaryResponseStaysWithTheSameFieldAcrossProtectionChanges](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L189) | 通常の打鍵と入力継続 |
+
+## 旧試験でのみ照合した項目
+
+下記は対応を認定していない試験名。個別の操作が別の試験と重なる場合も、期待値まで一対一で照合していなければ未移植とする。移植不能を意味しない。
+
+### その他の受け口の動作。旧コントローラー固有の状態や呼び出しと Swift 側の照合が残る
+
+- [UpdateComposedString](../src/mac/mozc_imk_input_controller_test.mm#L733)
+- [ExplicitConversionPreservesFocusedClauseCursor](../src/mac/mozc_imk_input_controller_test.mm#L770)
+- [LiveConversionUsesUnfocusedTextAndUnspecifiedSelection](../src/mac/mozc_imk_input_controller_test.mm#L800)
+- [ProcessOutputAppliesLiveConversionPresentation](../src/mac/mozc_imk_input_controller_test.mm#L833)
+- [CompositionConvertsCodePointCursorToUtf16](../src/mac/mozc_imk_input_controller_test.mm#L855)
+- [LiveConversionUsesDisplayedValueWithoutClauseFocus](../src/mac/mozc_imk_input_controller_test.mm#L869)
+- [EditingRoutesKeepTheSameActiveEditChecks](../src/mac/mozc_imk_input_controller_test.mm#L950)
+- [ReturningToAnEndedMarkCannotSubmitTheOldEdit](../src/mac/mozc_imk_input_controller_test.mm#L1321)
+- [SameFieldCommitChecksTheMarkAgainAfterTheReply](../src/mac/mozc_imk_input_controller_test.mm#L1551)
+- [IgnoredCorrectionDoesNotRedrawOrReplaceTheTimer](../src/mac/mozc_imk_input_controller_test.mm#L1922)
+- [SuppressUnfocusedSuggestionOutsideLiveConversionOutput](../src/mac/mozc_imk_input_controller_test.mm#L2412)
+- [DownKeepsFocusedPredictionWindowVisibleDuringLiveConversion](../src/mac/mozc_imk_input_controller_test.mm#L2548)
+- [NewPreeditDuringCommitSurvivesTheOldResponse](../src/mac/mozc_imk_input_controller_test.mm#L3208)
+- [SwitchToDirectDistinguishesCancelFromMissingResponse](../src/mac/mozc_imk_input_controller_test.mm#L4622)
+- [ScriptSwitchCannotReplaceANewerEdit](../src/mac/mozc_imk_input_controller_test.mm#L6897)
+- [ClickWhileComposingLeavesTheComposition](../src/mac/mozc_imk_input_controller_test.mm#L7518)
+
+### 取り消しと再編集。旧クライアントの個別の応答・学習結果や再入時点の移植が残る
+
+- [ExplicitCompositionRestoresSpecifiedSelectionAfterLiveConversion](../src/mac/mozc_imk_input_controller_test.mm#L891)
+- [UndoRejectsInvalidSelectionBeforeRevertingLearning](../src/mac/mozc_imk_input_controller_test.mm#L5264)
+- [UndoCannotReuseAnIdForAnIdenticalUntaggedCommit](../src/mac/mozc_imk_input_controller_test.mm#L5279)
+- [UndoRequiresTheSameTextAtTheSamePosition](../src/mac/mozc_imk_input_controller_test.mm#L5293)
+- [UndoNeverReadsOrReusesSecureText](../src/mac/mozc_imk_input_controller_test.mm#L5311)
+- [UndoDoesNotMatchAnotherClientWithTheSameTextAndCaret](../src/mac/mozc_imk_input_controller_test.mm#L5325)
+- [UndoChecksTheCaretAndPrivacyAfterReadingText](../src/mac/mozc_imk_input_controller_test.mm#L5336)
+- [UndoStopsIfTheClientDeactivatesDuringTheRead](../src/mac/mozc_imk_input_controller_test.mm#L5375)
+- [UndoResponseCannotReplaceOrResetANewerCommit](../src/mac/mozc_imk_input_controller_test.mm#L5386)
+- [UndoResponseCannotReplaceOrResetANewerComposition](../src/mac/mozc_imk_input_controller_test.mm#L5412)
+- [UndoDiscardsTheResponseIfOnlyTheInputFieldChanged](../src/mac/mozc_imk_input_controller_test.mm#L5432)
+- [UndoChecksSelectionAgainWhenTheResponseArrives](../src/mac/mozc_imk_input_controller_test.mm#L5456)
+- [DoubleKanaUsesTheSameSpanBeforeAndAfterRecommit](../src/mac/mozc_imk_input_controller_test.mm#L5494)
+- [RecommitUsesTheVerifiedSpanAtAnInteriorCaret](../src/mac/mozc_imk_input_controller_test.mm#L5552)
+- [UndoNeverGuessesBetweenIdenticalSpans](../src/mac/mozc_imk_input_controller_test.mm#L5582)
+- [UndoWithMarkAtOldCaretKeepsTextOnNextKey](../src/mac/mozc_imk_input_controller_test.mm#L5631)
+- [UndoChangesOnlyTheVerifiedWordWhenTheNextMarkLooksIdentical](../src/mac/mozc_imk_input_controller_test.mm#L5731)
+- [ReturningToSelectedRestoredWordKeepsTheFirstKey](../src/mac/mozc_imk_input_controller_test.mm#L5774)
+- [UndoNeedsTextAndCaretToVerifyAnInferredMark](../src/mac/mozc_imk_input_controller_test.mm#L5805)
+- [FirstKeySurvivesWhenTheAppEndsTheRestoredMark](../src/mac/mozc_imk_input_controller_test.mm#L5879)
+- [UndoChecksALongerReadingInASizeLimitedClient](../src/mac/mozc_imk_input_controller_test.mm#L6069)
+- [UndoCannotConfirmOrReplaceANewerEdit](../src/mac/mozc_imk_input_controller_test.mm#L6171)
+
+### 候補と描画。旧 Renderer の呼び出しや座標の比較を行う試験は本文模型だけでは代替できない
+
+- [CandidateFocusRejectsDelayedRendererActions](../src/mac/mozc_imk_input_controller_test.mm#L1126)
+- [SameFieldEndedMarkDoesNotRedrawCandidates](../src/mac/mozc_imk_input_controller_test.mm#L1608)
+- [CandidateFocusKeepsTheNewCallbackDuringModeChange](../src/mac/mozc_imk_input_controller_test.mm#L1882)
+- [CandidateFocusLeavesTheOtherFieldVisible](../src/mac/mozc_imk_input_controller_test.mm#L1967)
+- [CandidateFocusReturnsAtTheNewPosition](../src/mac/mozc_imk_input_controller_test.mm#L2022)
+- [CandidateFocusDoesNotReusePositionAfterFailedQuery](../src/mac/mozc_imk_input_controller_test.mm#L2193)
+- [CandidateFocusUsesHostLineWhenBaselineIsMissing](../src/mac/mozc_imk_input_controller_test.mm#L2213)
+- [CandidateFocusReusesControllerForAnotherClient](../src/mac/mozc_imk_input_controller_test.mm#L2224)
+- [CandidateFocusChangesDuringPositionRead](../src/mac/mozc_imk_input_controller_test.mm#L2314)
+- [ClearCandidates](../src/mac/mozc_imk_input_controller_test.mm#L2345)
+- [UpdateCandidates](../src/mac/mozc_imk_input_controller_test.mm#L2352)
+- [PreLiveReadingKeepsRendererVisibleWhileSuggestionIsSuppressed](../src/mac/mozc_imk_input_controller_test.mm#L2436)
+- [ShowFocusedConversionCandidateWindowWhileLiveConversionEnabled](../src/mac/mozc_imk_input_controller_test.mm#L2479)
+- [TabShowsPredictionCandidateWindowDuringLiveConversion](../src/mac/mozc_imk_input_controller_test.mm#L2503)
+- [OnlyActiveCorrectionRequestsWordGeometry](../src/mac/mozc_imk_input_controller_test.mm#L2590)
+- [UpdateCandidatesForLiveConversionWithoutCandidateWindow](../src/mac/mozc_imk_input_controller_test.mm#L2649)
+- [LiveConversionSuggestionUsesCandidateWindowPosition](../src/mac/mozc_imk_input_controller_test.mm#L2683)
+- [LiveConversionRecalculatesRendererPosition](../src/mac/mozc_imk_input_controller_test.mm#L2752)
+- [VerticalWritingDirectionPropagatesToRendererAndKeyContext](../src/mac/mozc_imk_input_controller_test.mm#L2787)
+- [HorizontalWritingDirectionOverridesGeometryHeuristic](../src/mac/mozc_imk_input_controller_test.mm#L2841)
+- [MissingWritingDirectionKeepsRendererOrientationUnknown](../src/mac/mozc_imk_input_controller_test.mm#L2878)
+- [WritingDirectionFollowsTheRemainingMark](../src/mac/mozc_imk_input_controller_test.mm#L3236)
+- [CandidateClickUsesCurrentInputProtection](../src/mac/mozc_imk_input_controller_test.mm#L5099)
+- [PositionZeroAfterACommitIsNothingBefore](../src/mac/mozc_imk_input_controller_test.mm#L7534)
+
+### 外部ツール・設定。起動や通知を受ける環境の差し替えが必要
+
+- [OpenLink](../src/mac/mozc_imk_input_controller_test.mm#L2908)
+- [WordRegisterScopesTheSelectionToOneLaunch](../src/mac/mozc_imk_input_controller_test.mm#L3022)
+- [OnlyTheDisplayedPrefixIsSent](../src/mac/mozc_imk_input_controller_test.mm#L3046)
+- [UnavailableTextOpensEmpty](../src/mac/mozc_imk_input_controller_test.mm#L3057)
+- [ProtectionStopsFurtherQueries](../src/mac/mozc_imk_input_controller_test.mm#L3069)
+- [InactiveOrChangedFieldsCannotSupplyAWord](../src/mac/mozc_imk_input_controller_test.mm#L3105)
+- [ToolResultKeepsItsOriginalEditAcrossClientQueries](../src/mac/mozc_imk_input_controller_test.mm#L3289)
+- [ToolResultKeepsPrivacyAndNewUndoAcrossClientQueries](../src/mac/mozc_imk_input_controller_test.mm#L3518)
+- [handleConfig](../src/mac/mozc_imk_input_controller_test.mm#L4884)
+- [SuppressLiveConversionForDictionaryTools](../src/mac/mozc_imk_input_controller_test.mm#L4905)
+
+### 物理キー・モード・世代。分類済みのキーや最終結果だけでは旧版のイベント経路全体と比較できない
+
+- [SwitchModeToDirect](../src/mac/mozc_imk_input_controller_test.mm#L3137)
+- [SwitchMode](../src/mac/mozc_imk_input_controller_test.mm#L3161)
+- [SwitchDisplayMode](../src/mac/mozc_imk_input_controller_test.mm#L3190)
+- [OriginalKeysBelongOnlyToTheCurrentComposition](../src/mac/mozc_imk_input_controller_test.mm#L4639)
+- [OriginalKeysDoNotFollowFocusBeforeMarkingText](../src/mac/mozc_imk_input_controller_test.mm#L4695)
+- [DoubleTapKanaReconvert](../src/mac/mozc_imk_input_controller_test.mm#L4951)
+- [KanaPairCannotReconvertANewSelectionDuringModeSwitch](../src/mac/mozc_imk_input_controller_test.mm#L4971)
+- [DoubleTapKanaWhileComposingToggles](../src/mac/mozc_imk_input_controller_test.mm#L5067)
+- [DoubleTapKanaWhileComposingUnderSecureInput](../src/mac/mozc_imk_input_controller_test.mm#L5114)
+- [CancellationDuringMarkQuerySupersedesTheKey](../src/mac/mozc_imk_input_controller_test.mm#L5920)
+- [DoubleTapKanaUndo](../src/mac/mozc_imk_input_controller_test.mm#L6203)
+- [DoubleTapKanaUndoTimeOver](../src/mac/mozc_imk_input_controller_test.mm#L6207)
+- [SingleAndDoubleTapKanaUndo](../src/mac/mozc_imk_input_controller_test.mm#L6211)
+- [TripleTapKanaUndo](../src/mac/mozc_imk_input_controller_test.mm#L6215)
+- [QuadrupleTapKanaUndo](../src/mac/mozc_imk_input_controller_test.mm#L6219)
+- [DoubleTapEisuCommitRawText](../src/mac/mozc_imk_input_controller_test.mm#L6223)
+- [KeyReadsTheTextOnceForMozcAndZenz](../src/mac/mozc_imk_input_controller_test.mm#L7121)
+- [KeyWithoutZenzReadsForMozcOnly](../src/mac/mozc_imk_input_controller_test.mm#L7157)
+- [KeyWhoseZenzRequestFailsReadsForMozcOnly](../src/mac/mozc_imk_input_controller_test.mm#L7179)
+- [KeyContextStopsReadingWhenProtectionOrFocusChanges](../src/mac/mozc_imk_input_controller_test.mm#L7228)
+- [KeysThatGoToTheApplicationChangeTheRevision](../src/mac/mozc_imk_input_controller_test.mm#L7472)
+- [ClickChangesTheRevision](../src/mac/mozc_imk_input_controller_test.mm#L7505)
+
+### 再変換と文脈。周辺文や問い合わせ順を含む旧クライアントの個別条件が未対応
+
+- [ReconvertResponseCannotReplaceOrResetANewerEdit](../src/mac/mozc_imk_input_controller_test.mm#L4854)
+- [ReconvertSendsTheTextBeforeTheSelection](../src/mac/mozc_imk_input_controller_test.mm#L5134)
+- [ReconvertDistinguishesNoPrecedingTextFromNoAnswer](../src/mac/mozc_imk_input_controller_test.mm#L5152)
+- [ReconvertDoesNotReadTextUnderSecureInput](../src/mac/mozc_imk_input_controller_test.mm#L5193)
+- [PrecedingContextFollowsTheApplicationAnswer](../src/mac/mozc_imk_input_controller_test.mm#L6234)
+- [PrecedingContextRejectsAnInactiveFieldBeforeReading](../src/mac/mozc_imk_input_controller_test.mm#L6320)
+- [PrecedingContextDropsAHalfCharacterAtTheStart](../src/mac/mozc_imk_input_controller_test.mm#L6333)
+- [SecureEventInputSuppressesAllSurroundingContext](../src/mac/mozc_imk_input_controller_test.mm#L7202)
+- [ReconvertStopsWhenTheCaretMovesInTheSameField](../src/mac/mozc_imk_input_controller_test.mm#L7393)
+- [ReconvertStopsWhenItsSurroundingReadIsInterrupted](../src/mac/mozc_imk_input_controller_test.mm#L7419)

@@ -128,20 +128,19 @@ TEST(ZenzRejectionStoreTest, AddRemoveAndKeepOnDisk) {
   {
     ZenzRejectionStore store(path);
     EXPECT_FALSE(store.Contains(kata));
-    EXPECT_EQ(store.Add({kata}), std::vector<ZenzChange>{kata});
-    EXPECT_TRUE(store.Add({kata}).empty());
+    store.Record({kata});
+    store.Record({kata});
     EXPECT_TRUE(store.Contains(kata));
     // Not another reading, nor another word in its place.
     EXPECT_FALSE(store.Contains({"ほう", "方", "肩"}));
-    store.Add({hashi});
+    store.Record({hashi});
     EXPECT_FALSE(store.Contains({"はし", "橋", "端"}));
   }
   {
     // Taken back with the same key, from the file.
     ZenzRejectionStore store(path);
     EXPECT_TRUE(store.ContainsAny({{"x", "y", "z"}, hashi}));
-    EXPECT_EQ(store.Remove({hashi, {"x", "y", "z"}}),
-              std::vector<ZenzChange>{hashi});
+    store.Record({}, {hashi, {"x", "y", "z"}});
     EXPECT_FALSE(store.Contains(hashi));
     store.Clear();
     EXPECT_FALSE(store.Contains(kata));
@@ -150,32 +149,124 @@ TEST(ZenzRejectionStoreTest, AddRemoveAndKeepOnDisk) {
   EXPECT_FALSE(FileUtil::FileExists(path).ok());
 }
 
-// Only Clear() changes the generation.
-TEST(ZenzRejectionStoreTest, GenerationChangesWithClear) {
-  ZenzRejectionStore store("");
-  const uint64_t first = store.Generation();
-  store.Add({{"かた", "方", "肩"}});
-  store.Remove({{"かた", "方", "肩"}});
-  EXPECT_EQ(store.Generation(), first);
-  store.Clear();
-  EXPECT_NE(store.Generation(), first);
-}
-
 TEST(ZenzRejectionStoreTest, WritesOnlyWhenItChanges) {
   absl::StatusOr<TempDirectory> made =
       TempDirectory::Default().CreateTempDirectory();
   ASSERT_TRUE(made.ok());
   const std::string path = NewPath(*made);
   ZenzRejectionStore store(path);
-  store.Add({{"かた", "方", "肩"}});
+  store.Record({{"かた", "方", "肩"}});
   ASSERT_TRUE(FileUtil::FileExists(path).ok());
   // The same change again, already the newest: the file is not written.
   ASSERT_TRUE(FileUtil::SetContents(path, "かた\t方\t肩\nmark\n").ok());
-  store.Add({{"かた", "方", "肩"}});
+  auto reaffirmed = store.Record({{"かた", "方", "肩"}}, {}, /*undoable=*/true);
+  ASSERT_TRUE(reaffirmed);
+  EXPECT_EQ(*FileUtil::GetContents(path), "かた\t方\t肩\nmark\n");
+  store.Undo(reaffirmed);
   EXPECT_EQ(*FileUtil::GetContents(path), "かた\t方\t肩\nmark\n");
   // A new one is.
-  store.Add({{"はし", "橋", "箸"}});
+  store.Record({{"はし", "橋", "箸"}});
   EXPECT_EQ(*FileUtil::GetContents(path), "かた\t方\t肩\nはし\t橋\t箸\n");
+}
+
+TEST(ZenzRejectionStoreTest, ACommitHasOneDecisionPerChange) {
+  ZenzRejectionStore store("");
+  const ZenzChange kata{"かた", "方", "肩"};
+  const ZenzChange hashi{"はし", "橋", "箸"};
+  // The same correction appeared at several spans. As before, selection
+  // of the correction wins over rejection within that one commit.
+  auto mixed =
+      store.Record({kata, hashi, kata, hashi}, {kata, kata}, /*undoable=*/true);
+  EXPECT_FALSE(store.Contains(kata));
+  EXPECT_TRUE(store.Contains(hashi));
+  store.Undo(mixed);
+  EXPECT_FALSE(store.Contains(kata));
+  EXPECT_FALSE(store.Contains(hashi));
+}
+
+TEST(ZenzRejectionStoreTest, AFinishedDecisionStopsOlderUndo) {
+  const ZenzChange change{"はし", "橋", "箸"};
+  for (bool keep_rejection : {false, true}) {
+    for (bool drops_body_undo : {false, true}) {
+      SCOPED_TRACE(keep_rejection);
+      SCOPED_TRACE(drops_body_undo);
+      ZenzRejectionStore store("");
+      const auto record = [&](bool reject, bool undoable) {
+        return reject ? store.Record({change}, {}, undoable)
+                      : store.Record({}, {change}, undoable);
+      };
+      auto a = record(!keep_rejection, /*undoable=*/true);
+      auto b = record(keep_rejection, /*undoable=*/drops_body_undo);
+      auto c = record(!keep_rejection, /*undoable=*/true);
+      b.reset();  // The other session lost its text Undo or never had one.
+      store.Undo(a);
+      EXPECT_NE(store.Contains(change), keep_rejection);
+      store.Undo(c);
+      EXPECT_EQ(store.Contains(change), keep_rejection);
+    }
+  }
+}
+
+TEST(ZenzRejectionStoreTest, UndoCannotRestoreAcrossClearOrStoreRestart) {
+  auto directory = TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(directory.ok());
+  const std::string path = NewPath(*directory);
+  const ZenzChange change{"はし", "橋", "箸"};
+  ZenzRejectionStore store(path);
+  auto a = store.Record({change}, {}, /*undoable=*/true);
+  auto b = store.Record({}, {change}, /*undoable=*/true);
+  store.Clear();
+  auto c = store.Record({change}, {}, /*undoable=*/true);
+  store.Undo(a);
+  store.Undo(b);
+  EXPECT_TRUE(store.Contains(change));
+  {
+    ZenzRejectionStore reopened(path);
+    reopened.Undo(c);
+    EXPECT_TRUE(
+        reopened.Contains(change));  // Receipts are process/store local.
+  }
+  store.Undo(c);
+  EXPECT_FALSE(store.Contains(change));
+  EXPECT_FALSE(ZenzRejectionStore(path).Contains(change));
+}
+
+TEST(ZenzRejectionStoreTest, UndoDoesNotRecreateEvictedDecisions) {
+  const ZenzChange old{"はし", "橋", "箸"};
+  const ZenzChange new_edit{"かた", "方", "肩"};
+  std::vector<ZenzChange> fill;
+  for (size_t i = 0; i < ZenzRejectionStore::kMaxEntries; ++i) {
+    fill.push_back({std::to_string(i), "元", "先"});
+  }
+  ZenzRejectionStore store("");
+  auto original = store.Record({old}, {}, /*undoable=*/true);
+  store.Record(fill);
+  ASSERT_FALSE(store.Contains(old));  // Evicted while the receipt was live.
+  auto reaffirmed = store.Record({old}, {}, /*undoable=*/true);
+  store.Undo(reaffirmed);
+  EXPECT_FALSE(store.Contains(old));  // Not restored from the old receipt.
+  store.Undo(original);
+  EXPECT_FALSE(store.Contains(old));
+
+  store.Clear();
+  store.Record({old});
+  auto lifted = store.Record({}, {old}, /*undoable=*/true);
+  store.Record(fill);
+  store.Undo(lifted);
+  EXPECT_FALSE(store.Contains(old));  // Not at the cost of a later rejection.
+  EXPECT_TRUE(store.Contains(fill.front()));
+  EXPECT_TRUE(store.Contains(fill.back()));
+
+  // But a simultaneous addition and lift can exchange their own slots.
+  store.Clear();
+  store.Record(fill);
+  auto replacement =
+      store.Record({new_edit}, {fill.front()}, /*undoable=*/true);
+  ASSERT_TRUE(store.Contains(new_edit));
+  ASSERT_FALSE(store.Contains(fill.front()));
+  store.Undo(replacement);
+  EXPECT_FALSE(store.Contains(new_edit));
+  EXPECT_TRUE(store.Contains(fill.front()));
 }
 
 TEST(ZenzRejectionStoreTest, PassesOverRowsOfTheEarlierForm) {
@@ -189,7 +280,7 @@ TEST(ZenzRejectionStoreTest, PassesOverRowsOfTheEarlierForm) {
   ZenzRejectionStore store(path);
   EXPECT_FALSE(store.Contains({"方", "肩", ""}));
   EXPECT_TRUE(store.Contains({"かた", "方", "肩"}));
-  store.Add({{"はし", "橋", "箸"}});
+  store.Record({{"はし", "橋", "箸"}});
   EXPECT_EQ(*FileUtil::GetContents(path), "かた\t方\t肩\nはし\t橋\t箸\n");
 }
 
@@ -199,13 +290,13 @@ TEST(ZenzRejectionStoreTest, DropsTheOldestPastTheLimit) {
   ASSERT_TRUE(made.ok());
   ZenzRejectionStore store(NewPath(*made));
   for (size_t i = 0; i <= ZenzRejectionStore::kMaxEntries; ++i) {
-    store.Add({{"a" + std::to_string(i), "b", "c"}});
+    store.Record({{"a" + std::to_string(i), "b", "c"}});
   }
   EXPECT_FALSE(store.Contains({"a0", "b", "c"}));
   EXPECT_TRUE(store.Contains({"a1", "b", "c"}));
   // Turning one down again makes it the newest.
-  store.Add({{"a1", "b", "c"}});
-  store.Add({{"new", "b", "c"}});
+  store.Record({{"a1", "b", "c"}});
+  store.Record({{"new", "b", "c"}});
   EXPECT_TRUE(store.Contains({"a1", "b", "c"}));
   EXPECT_FALSE(store.Contains({"a2", "b", "c"}));
 }
@@ -229,7 +320,7 @@ TEST(ZenzRejectionStoreTest, BrokenFileKeepsItsWholeRows) {
   EXPECT_FALSE(store.Contains({"はし", "橋", ""}));
   EXPECT_FALSE(store.Contains({"a", "b", "c"}));
   // The next write keeps only the whole rows.
-  store.Add({{"はし", "橋", "箸"}});
+  store.Record({{"はし", "橋", "箸"}});
   EXPECT_EQ(*FileUtil::GetContents(path), "かた\t方\t肩\nはし\t橋\t箸\n");
 }
 
@@ -243,7 +334,7 @@ TEST(ZenzRejectionStoreTest, TooLargeFileStartsEmpty) {
   ASSERT_TRUE(FileUtil::SetContents(path, large).ok());
   ZenzRejectionStore store(path);
   EXPECT_FALSE(store.Contains({"かた", "方", "肩"}));
-  EXPECT_EQ(store.Add({{"はし", "橋", "箸"}}).size(), 1);
+  store.Record({{"はし", "橋", "箸"}});
   EXPECT_EQ(*FileUtil::GetContents(path), "はし\t橋\t箸\n");
 }
 
@@ -258,9 +349,9 @@ TEST(ZenzRejectionStoreTest, WriteFailureKeepsWhatIsInMemory) {
   ZenzRejectionStore store(path);
   const ZenzChange kata{"かた", "方", "肩"};
   const ZenzChange hashi{"はし", "橋", "箸"};
-  EXPECT_EQ(store.Add({kata, hashi}).size(), 2);
+  store.Record({kata, hashi});
   EXPECT_TRUE(store.Contains(kata));
-  EXPECT_EQ(store.Remove({hashi}), std::vector<ZenzChange>{hashi});
+  store.Record({}, {hashi});
   EXPECT_TRUE(store.Contains(kata));
   EXPECT_FALSE(store.Contains(hashi));
   EXPECT_FALSE(FileUtil::FileExists(path).ok());
@@ -278,7 +369,7 @@ TEST(ZenzRejectionStoreTest, MatchesTheReadingAndTheWordsExactly) {
   const std::vector<ZenzChange> ga =
       ZenzChangesBetween({Seg("かた|が", "方|が"), Seg("こる", "こる")},
                          {Seg("かた|が", "肩|が"), Seg("こる", "こる")});
-  ASSERT_EQ(store.Add(ga).size(), 1);
+  store.Record(ga);
   // The same word with another particle is the same change.
   EXPECT_TRUE(store.ContainsAny(
       ZenzChangesBetween({Seg("かた|は", "方|は")}, {Seg("かた|は", "肩|は")})));
@@ -298,8 +389,8 @@ TEST(ZenzRejectionStoreTest, MatchesTheReadingAndTheWordsExactly) {
 
   // A change only after the content word is the whole segment's: 今日は →
   // 今日が does not turn down 今日を → 今日が.
-  store.Add(ZenzChangesBetween({Seg("きょう|は", "今日|は")},
-                               {Seg("きょう|が", "今日|が")}));
+  store.Record(ZenzChangesBetween({Seg("きょう|は", "今日|は")},
+                                  {Seg("きょう|が", "今日|が")}));
   EXPECT_TRUE(store.Contains({"きょうは", "今日は", "今日が"}));
   EXPECT_FALSE(store.ContainsAny(ZenzChangesBetween(
       {Seg("きょう|を", "今日|を")}, {Seg("きょう|が", "今日|が")})));
@@ -310,12 +401,11 @@ TEST(ZenzRejectionStoreTest, LeavesOutChangesItCannotKeep) {
       TempDirectory::Default().CreateTempDirectory();
   ASSERT_TRUE(made.ok());
   ZenzRejectionStore store(NewPath(*made));
-  EXPECT_TRUE(store
-                  .Add({{"", "方", "肩"},
-                        {"かた", "方\t", "肩"},
-                        {"かた", "方", "肩\n"},
-                        {"かた", "方", std::string(257, 'x')}})
-                  .empty());
+  EXPECT_FALSE(store.Record({{"", "方", "肩"},
+                             {"かた", "方\t", "肩"},
+                             {"かた", "方", "肩\n"},
+                             {"かた", "方", std::string(257, 'x')}},
+                            {}, /*undoable=*/true));
   EXPECT_FALSE(store.Contains({"", "方", "肩"}));
   EXPECT_FALSE(store.Contains({"かた", "方\t", "肩"}));
 }
@@ -336,7 +426,7 @@ TEST(ZenzRejectionStoreTest, InstanceIsSafeFromSeveralThreads) {
       ZenzRejectionStore& store = ZenzRejectionStore::Instance();
       for (int i = 0; i < kChanges; ++i) {
         const ZenzChange mine{"t" + std::to_string(t), std::to_string(i), "z"};
-        store.Add({mine});
+        store.Record({mine});
         if (!store.Contains(mine)) {
           ++wrong;
         }
@@ -344,7 +434,8 @@ TEST(ZenzRejectionStoreTest, InstanceIsSafeFromSeveralThreads) {
         store.ContainsAny({{"t" + std::to_string((t + 1) % kThreads),
                             std::to_string(i), "z"}});
         if (i % 10 == 9) {
-          store.Remove({{"t" + std::to_string(t), std::to_string(i - 1), "z"}});
+          store.Record({},
+                       {{"t" + std::to_string(t), std::to_string(i - 1), "z"}});
         }
       }
     });

@@ -272,7 +272,7 @@
  *
  * @param sender The sender of this request.
  */
-- (void)setupClientBundle:(id)sender;
+- (BOOL)setupClientBundle:(id)sender;
 
 /** Launches the word register tool with the current selection range.
  *

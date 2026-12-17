@@ -307,14 +307,17 @@ class ConversionRequestBuilder {
     // from creating new Mozc history. Keep the policy request-local so the
     // shared Config is never mutated. A password field (macOS secure input)
     // is private too.
-    if ((request_.context().is_private_input() ||
-         request_.context().input_field_type() ==
-             commands::Context::PASSWORD) &&
-        request_.config().history_learning_level() ==
-            config::Config::DEFAULT_HISTORY) {
-      config::Config private_config = TrimConfig(request_.config());
-      private_config.set_history_learning_level(config::Config::READ_ONLY);
-      request_.config_.copy_from(private_config);
+    if (request_.context().is_private_input() ||
+        request_.context().input_field_type() == commands::Context::PASSWORD) {
+      // Candidate lookup may otherwise finish a delayed learning rollback,
+      // even though this request itself is only showing the existing ranks.
+      request_.options_.without_side_effects = true;
+      if (request_.config().history_learning_level() ==
+          config::Config::DEFAULT_HISTORY) {
+        config::Config private_config = TrimConfig(request_.config());
+        private_config.set_history_learning_level(config::Config::READ_ONLY);
+        request_.config_.copy_from(private_config);
+      }
     }
 
     // Populate decoupled ConversionOptions fields from commands::Request and

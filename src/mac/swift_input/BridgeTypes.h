@@ -1,0 +1,197 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+#ifndef MOZC_MAC_SWIFT_INPUT_BRIDGE_TYPES_H_
+#define MOZC_MAC_SWIFT_INPUT_BRIDGE_TYPES_H_
+
+#import <AppKit/AppKit.h>
+
+#ifdef __cplusplus
+namespace mozc::commands {
+class Output;
+}
+#endif
+
+NS_ASSUME_NONNULL_BEGIN
+
+// Scalar fields that are optional on the wire use NSNumber to keep presence.
+// Enum values stay numeric until Swift translates the reply.
+@interface TitiqStatus : NSObject
+- (instancetype)init NS_UNAVAILABLE;
+@property(nonatomic, readonly, strong, nullable) NSNumber *activated;
+@property(nonatomic, readonly, strong, nullable) NSNumber *mode;
+@property(nonatomic, readonly, strong, nullable) NSNumber *comebackMode;
+@property(nonatomic, readonly, strong, nullable) NSNumber *undoAvailable;
+@end
+
+@interface TitiqPreeditSegment : NSObject
+- (instancetype)init NS_UNAVAILABLE;
+@property(nonatomic, readonly) int32_t annotation;
+@property(nonatomic, readonly, copy) NSString *value;
+@property(nonatomic, readonly) uint32_t valueLength;
+@property(nonatomic, readonly, copy, nullable) NSString *key;
+@property(nonatomic, readonly, strong, nullable) NSNumber *pendingRoman;
+@property(nonatomic, readonly, copy, nullable) NSString *correctedReading;
+@property(nonatomic, readonly, strong, nullable) NSNumber *readingCorrectionType;
+@end
+
+@interface TitiqCandidateRow : NSObject
+- (instancetype)init NS_UNAVAILABLE;
+@property(nonatomic, readonly) uint32_t index;
+@property(nonatomic, readonly, strong, nullable) NSNumber *candidateID;
+@property(nonatomic, readonly, copy) NSString *value;
+@property(nonatomic, readonly, strong, nullable) NSNumber *pinned;
+@property(nonatomic, readonly, strong, nullable) NSNumber *pinEligible;
+@end
+
+@interface TitiqCandidatePage : NSObject
+- (instancetype)init NS_UNAVAILABLE;
+@property(nonatomic, readonly, strong, nullable) NSNumber *category;
+@property(nonatomic, readonly, strong, nullable) NSNumber *focusedIndex;
+@property(nonatomic, readonly) uint32_t size;
+@property(nonatomic, readonly) uint32_t position;
+@property(nonatomic, readonly, strong, nullable) NSNumber *pageSize;
+@property(nonatomic, readonly, copy) NSArray<TitiqCandidateRow *> *rows;
+@end
+
+@interface TitiqCallback : NSObject
+- (instancetype)init NS_UNAVAILABLE;
+@property(nonatomic, readonly, strong, nullable) NSNumber *commandType;
+// Commands are opaque across the Swift boundary. Preserve the generation
+// and all other fields even for commands the controller does not interpret.
+@property(nonatomic, readonly, copy, nullable) NSData *commandData;
+@property(nonatomic, readonly, strong, nullable) NSNumber *generation;
+@property(nonatomic, readonly, copy, nullable) NSString *reading;
+@property(nonatomic, readonly, strong, nullable) NSNumber *delayMillisec;
+@end
+
+// Snapshot of one synchronous Client call. A missing field stays nil, even
+// when its protobuf default would be false, zero or the empty string.
+@interface TitiqKeyReply : NSObject
+- (instancetype)init NS_UNAVAILABLE;
+#ifdef __cplusplus
+- (instancetype)initWithOutput:(const mozc::commands::Output &)output sent:(BOOL)sent;
+#endif
+@property(nonatomic, readonly) BOOL sent;
+@property(nonatomic, readonly, strong, nullable) NSNumber *sessionID;
+@property(nonatomic, readonly, strong, nullable) NSNumber *errorCode;
+@property(nonatomic, readonly, strong, nullable) NSNumber *consumed;
+@property(nonatomic, readonly, strong, nullable) NSNumber *privateInput;
+@property(nonatomic, readonly, strong, nullable) NSNumber *mode;
+@property(nonatomic, readonly, strong, nullable) TitiqStatus *status;
+@property(nonatomic, readonly, strong, nullable) NSNumber *resultType;
+@property(nonatomic, readonly, copy, nullable) NSString *result;
+@property(nonatomic, readonly, copy, nullable) NSString *resultKey;
+@property(nonatomic, readonly, strong, nullable) NSNumber *resultCursorOffset;
+@property(nonatomic, readonly, strong, nullable) NSNumber *undoID;
+// nil for an omitted preedit, [] for an explicitly empty preedit.
+@property(nonatomic, readonly, copy, nullable) NSArray<TitiqPreeditSegment *> *segments;
+// Unicode scalar offset within preedit.
+@property(nonatomic, readonly, strong, nullable) NSNumber *cursor;
+@property(nonatomic, readonly, strong, nullable) NSNumber *highlightedPosition;
+@property(nonatomic, readonly, strong, nullable) NSNumber *toggleable;
+@property(nonatomic, readonly, strong, nullable) NSNumber *replayKeyAfterCommit;
+@property(nonatomic, readonly) BOOL hasDeletion;
+@property(nonatomic, readonly, strong, nullable) NSNumber *deletionOffset;
+@property(nonatomic, readonly, strong, nullable) NSNumber *deletionLength;
+@property(nonatomic, readonly, strong, nullable) TitiqCandidatePage *candidates;
+@property(nonatomic, readonly, strong, nullable) TitiqCallback *callback;
+@property(nonatomic, readonly, strong, nullable) NSNumber *launchToolMode;
+@property(nonatomic, readonly, copy, nullable) NSString *url;
+@property(nonatomic, readonly, strong, nullable) NSNumber *liveConversion;
+@property(nonatomic, readonly, strong, nullable) NSNumber *liveConversionPending;
+@property(nonatomic, readonly, strong, nullable) NSNumber *preLiveConversionReading;
+@property(nonatomic, readonly, strong, nullable) NSNumber *zenzLiveCorrectionPending;
+@property(nonatomic, readonly, strong, nullable) NSNumber *zenzPrecedingTextRequestLength;
+// Only the display fields, including nested pages and renderer annotations.
+@property(nonatomic, readonly, copy, nullable) NSData *renderData;
+@end
+
+typedef NS_ENUM(int32_t, TitiqKeyFamily) {
+  TitiqKeyFamilyCharacter, TitiqKeyFamilyShiftCharacter, TitiqKeyFamilySpace,
+  TitiqKeyFamilyEnter, TitiqKeyFamilyDelete, TitiqKeyFamilyEscape,
+  TitiqKeyFamilyKana, TitiqKeyFamilyEisu, TitiqKeyFamilyTab, TitiqKeyFamilyArrow,
+  TitiqKeyFamilyBackslash, TitiqKeyFamilyDirectCommand, TitiqKeyFamilyOther,
+};
+
+@interface TitiqMappedKey : NSObject
+- (instancetype)init NS_UNAVAILABLE;
+@property(nonatomic, readonly) TitiqKeyFamily family;
+@end
+
+@interface TitiqKeyContext : NSObject
+- (instancetype)init NS_UNAVAILABLE;
+- (instancetype)initWithRevision:(uint32_t)revision
+                          secure:(BOOL)secure
+                       preceding:(nullable NSString *)preceding
+                      correction:(nullable NSString *)correction
+                    privateInput:(nullable NSNumber *)privateInput
+                        vertical:(BOOL)vertical
+              suppressSuggestion:(BOOL)suppressSuggestion;
+@end
+
+typedef NS_ENUM(int32_t, TitiqAction) {
+  TitiqActionTurnOn, TitiqActionTurnOff, TitiqActionMode, TitiqActionSubmit, TitiqActionReset,
+  TitiqActionGetStatus, TitiqActionCommitRaw, TitiqActionToggleKana,
+};
+
+typedef NS_ENUM(int32_t, TitiqRowAction) {
+  TitiqRowActionSelect, TitiqRowActionHighlight, TitiqRowActionSubmit,
+  TitiqRowActionPin, TitiqRowActionUnpin,
+};
+
+// One instance per IMK controller. nil means no Client call was made.
+@interface TitiqMozcBridge : NSObject
+@property(nonatomic, readonly) BOOL liveConversion;
+@property(nonatomic, readonly) BOOL correctionContext;
+@property(nonatomic, readonly) BOOL yenAsBackslash;
+@property(nonatomic, readonly) BOOL japaneseLayout;
+@property(nonatomic, readonly) uint32_t reconversionLength;
+- (BOOL)prepare NS_SWIFT_NAME(prepare());
+- (BOOL)configureDeletion:(BOOL)deletion suppressLive:(BOOL)suppress
+    NS_SWIFT_NAME(configure(deletion:suppressLive:));
+- (nullable TitiqMappedKey *)mapEvent:(NSEvent *)event direct:(BOOL)direct
+    NS_SWIFT_NAME(map(_:direct:));
+- (nullable TitiqKeyReply *)key:(TitiqMappedKey *)key test:(BOOL)test mode:(int32_t)mode
+                        context:(TitiqKeyContext *)context NS_SWIFT_NAME(key(_:test:mode:context:));
+- (nullable TitiqKeyReply *)action:(TitiqAction)action mode:(int32_t)mode
+                           context:(TitiqKeyContext *)context NS_SWIFT_NAME(action(_:mode:context:));
+- (nullable TitiqKeyReply *)candidate:(TitiqRowAction)action category:(int32_t)category
+                           identifier:(int32_t)identifier value:(NSString *)value
+                              reading:(nullable NSString *)reading context:(TitiqKeyContext *)context
+    NS_SWIFT_NAME(candidate(_:category:identifier:value:reading:context:));
+- (nullable TitiqKeyReply *)callback:(NSData *)data context:(TitiqKeyContext *)context
+    NS_SWIFT_NAME(callback(_:context:));
+- (nullable TitiqKeyReply *)reconvert:(NSString *)text callback:(nullable NSData *)data
+                              context:(TitiqKeyContext *)context
+    NS_SWIFT_NAME(reconvert(_:callback:context:));
+- (nullable TitiqKeyReply *)undo:(uint64_t)identifier prepare:(BOOL)prepare
+                         context:(TitiqKeyContext *)context NS_SWIFT_NAME(undo(_:prepare:context:));
+@end
+
+@protocol TitiqRendererSink <NSObject>
+- (void)receiveToolResult:(TitiqKeyReply *)reply client:(id)client;
+- (void)receiveList:(uint64_t)list action:(TitiqRowAction)action category:(int32_t)category
+         identifier:(int32_t)identifier value:(NSString *)value client:(id)client;
+@end
+
+@class RendererReceiver;
+@interface TitiqRendererBridge : NSObject
++ (void)setReceiver:(RendererReceiver *)receiver;
++ (void)activateSink:(nullable id<TitiqRendererSink>)sink client:(nullable id)client;
++ (void)deactivateSink:(id<TitiqRendererSink>)sink client:(id)client;
++ (BOOL)ownsClient:(id)client sink:(id<TitiqRendererSink>)sink;
++ (nullable NSNumber *)modeForIdentifier:(id)value;
+- (BOOL)bind:(id)client japaneseLayout:(BOOL)japaneseLayout NS_SWIFT_NAME(bind(_:japaneseLayout:));
+- (BOOL)selectMode:(int32_t)mode client:(id)client NS_SWIFT_NAME(selectMode(_:client:));
+- (BOOL)show:(nullable NSData *)data list:(uint64_t)list client:(id)client
+      suppressWindow:(BOOL)suppressWindow NS_SWIFT_NAME(show(_:list:client:suppressWindow:));
+- (BOOL)hide:(uint64_t)list client:(id)client NS_SWIFT_NAME(hide(_:client:));
+- (void)deactivate:(id)client NS_SWIFT_NAME(deactivate(_:));
+- (nullable NSString *)pinReading:(uint64_t)list NS_SWIFT_NAME(pinReading(_:));
+@property(nonatomic, readonly) BOOL vertical;
+@end
+
+NS_ASSUME_NONNULL_END
+
+#endif  // MOZC_MAC_SWIFT_INPUT_BRIDGE_TYPES_H_

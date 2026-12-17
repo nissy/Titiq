@@ -219,6 +219,13 @@ TEST_F(SmallLetterRewriterTest, MultipleSegment) {
     std::optional<RewriterInterface::ResizeSegmentsRequest> resize_request =
         rewriter.CheckResizeSegmentsRequest(request, segments);
     EXPECT_FALSE(resize_request.has_value());
+
+    Segments resized(segments);
+    resized.set_resized(true);
+    ASSERT_TRUE(rewriter.Rewrite(request, &resized));
+    EXPECT_EQ(resized.conversion_segment(0).candidate(0).value, "^123");
+    EXPECT_TRUE(ContainCandidate(resized, "¹²³⁴⁵⁶"));
+
     EXPECT_TRUE(rewriter.Rewrite(request, &segments));
     EXPECT_TRUE(ContainCandidate(segments, "¹²³⁴⁵⁶"));
     const Segment& seg = segments.conversion_segment(0);

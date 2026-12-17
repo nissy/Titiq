@@ -178,14 +178,13 @@ class Session {
   // Shows the previous page of candidates.
   bool ConvertPrevPage(mozc::commands::Command* command);
   bool ConvertCancel(mozc::commands::Command* command);
-  bool PredictAndConvert(mozc::commands::Command* command);
+  bool PredictAndConvert(mozc::commands::Command* command,
+                         bool keep_live_on_failure = false);
   // Note: Commit() also triggers zero query suggestion.
   // TODO(team): Rename this method to CommitWithZeroQuerySuggest.
   bool Commit(mozc::commands::Command* command);
   bool CommitNotTriggeringZeroQuerySuggest(commands::Command* command);
   bool CommitFirstSuggestion(mozc::commands::Command* command);
-  // Select a candidate located by input.command.id and commit.
-  bool CommitCandidate(mozc::commands::Command* command);
 
   // Commits only the first segment.
   bool CommitSegment(mozc::commands::Command* command);
@@ -447,9 +446,9 @@ class Session {
     // the check ends, then the conversion (fixed or Mozc's) is shown.
     bool space = false;
     bool space_show_candidate_window = false;
-    // Started by reconversion: Space's check, whatever the live conversion
-    // setting.
-    bool reconversion = false;
+    // The initial lookup runs synchronously and leaves the selection in
+    // place on failure. Later checks can still be editing the same selection.
+    bool initial_reconversion = false;
     // The segments of each sentence the check went through, Mozc's first:
     // a fix's changes are between them.
     std::vector<std::pair<std::string, std::vector<engine::ZenzSegment>>>
@@ -459,7 +458,7 @@ class Session {
 
     void BeginVerification(const engine::ConversionForCheck& conversion);
     uint32_t WaitMsec() const;
-    absl::Time WaitDeadline(absl::Time since) const;
+    absl::Time Deadline() const;
     void AttachCallback(commands::Command* command, uint32_t delay_msec) const;
   };
 
@@ -470,6 +469,12 @@ class Session {
   // The client said the input is a password's: the Mac does under Secure
   // Event Input.  Taken from the last command that sent a context.
   bool zenz_password_input_ = false;
+  // The last declaration from the input field. The current composition's
+  // stricter setting, if any, lives in its existing client context.
+  bool private_input_field_ = false;
+  // Set only for the current key/command, before SUBMIT suppresses
+  // prediction history. A commit can finish or replace its ImeContext.
+  bool input_blocks_persistence_ = false;
   // The privacy mode under which the previous input's results were made.
   bool last_input_incognito_ = false;
   struct LiveText {
@@ -495,16 +500,11 @@ class Session {
                                    PendingZenzLiveCorrection* pending) const;
 
   struct PendingDirectCommitLearning {
-    bool pending = false;
+    uint64_t learning_id = 0;
     std::string key;
     std::string value;
     std::string reason;
-
-    // Snapshot immediately after normal CommitInternal().
-    // It preserves the converter's revert_id and committed Segments so that
-    // delayed cancellation can revert the original rich Mozc learning even
-    // after the current converter is reset by CommitStringDirectly().
-    std::unique_ptr<ImeContext> revert_context;
+    bool pending() const { return learning_id != 0; }
   };
 
   PendingDirectCommitLearning pending_direct_commit_learning_;
@@ -519,7 +519,6 @@ class Session {
   std::string zenz_live_mozc_value_;
   // Zenz's changes to Mozc's text shown.
   std::vector<engine::ZenzPlacedChange> zenz_live_changes_;
-  commands::Preedit zenz_live_preedit_output_;
   // Corrections kept by the visible Zenz result, and their byte offsets in
   // zenz_live_value_.
   std::vector<ReadingCorrectionSpan> zenz_live_reading_corrections_;
@@ -538,14 +537,11 @@ class Session {
   struct UndoEntry {
     uint64_t id = 0;
     std::unique_ptr<ImeContext> context;
-    bool revert_converter_on_undo = true;
+    // Only the stores that produced a reversible record for this commit.
+    uint64_t learning_id = 0;
     // What waited for the commit, for a partial commit; nothing otherwise.
     std::optional<ZenzTurnDownCandidates> zenz_turn_down;
-    // What the commit did to the turned-down changes, and the store's
-    // generation then (a Clear() since leaves them as they are).
-    std::vector<engine::ZenzChange> zenz_rejections_added;
-    std::vector<engine::ZenzChange> zenz_rejections_removed;
-    uint64_t zenz_rejections_generation = 0;
+    engine::ZenzRejectionStore::UndoReceipt zenz_rejection_decisions;
   };
 
   // Undo stack. *begin is the oldest, and *back is the newest.
@@ -557,14 +553,15 @@ class Session {
   std::unique_ptr<ImeContext> CreateContext(
       const EngineInterface& engine) const;
 
-  void PushUndoContext();
-  void PushUndoContext(std::unique_ptr<ImeContext> before);
+  void PushUndoContext(std::unique_ptr<ImeContext> before,
+                       uint64_t learning_id = 0);
   void PushDirectCommitUndoContext();
   bool PrepareUndo(mozc::commands::Command* command) const;
   std::optional<commands::DeletionRange> UndoRange(
       const commands::Input& input) const;
   void PopUndoContext();
-  bool ShouldRevertConverterOnUndo() const;
+  enum class LearningDisposition { kKeep, kRevert, kRevertAll };
+  void ResolveLearning(uint64_t& learning_id, LearningDisposition disposition);
   // Clear the undo context.
   // This should be called when the composer's preedit or cursor position
   // is updated by non-undo related operations. This achieves intuitive
@@ -605,30 +602,26 @@ class Session {
       mozc::commands::Command* command,
       mozc::transliteration::TransliterationType type);
 
-  // Select a candidate located by input.command.id.  This command
-  // would not be used from SendKey but used from SendCommand because
-  // it requires the argument id.
-  bool SelectCandidate(mozc::commands::Command* command);
-
   // Validate a visible conversion candidate before persisting a user pin.
   bool UpdatePinnedCandidate(mozc::commands::Command* command, bool pin);
 
   enum class CommitScope { kAll, kPrefix, kDirect };
   bool FinishCommit(commands::Command* command, CommitScope scope,
                     bool trigger_zero_query_suggest);
-  void CommitSegmentPrefix(const commands::Context& context,
-                           bool through_focus);
+  bool CommitBeforeTurningOff(commands::Command* command);
+  bool CommitSegmentPrefix(commands::Command* command, bool through_focus,
+                           std::unique_ptr<ImeContext> before);
 
   // Commits without EngineConverter.
   void CommitCompositionDirectly(commands::Command* command);
   bool InsertAndCommitDirectly(commands::Command* command);
   void CommitReadingWithPunctuation(const composer::Composer& before,
-                                    bool committed_before_insert,
+                                    uint64_t preceding_learning_id,
                                     commands::Command* command);
   void CommitSourceTextDirectly(commands::Command* command);
   void CommitRawTextDirectly(commands::Command* command);
   void CommitStringDirectly(absl::string_view key, absl::string_view preedit,
-                            commands::Command* command);
+                            commands::Command* command, bool with_undo = false);
   bool CommitInternal(commands::Command* command,
                       bool trigger_zero_query_suggest);
 
@@ -644,21 +637,17 @@ class Session {
   // Returns false if this function has nothing to do.
   bool TryCancelConvertReverse(mozc::commands::Command* command);
 
-  // Set the focus to the candidate located by input.command.id.  This
-  // command would not be used from SendKey but used from SendCommand
-  // because it requires the argument id.  The difference from
-  // SelectCandidate is that HighlightCandidate does not close the
-  // candidate window while SelectCandidate closes the candidate
-  // window.
-  bool HighlightCandidate(mozc::commands::Command* command);
-
   ImeContext* LiveSuggestionForAction();
+  bool HasUsableLiveSuggestion() const;
 
   // Select, highlight and submit share the same row ownership and rejection.
+  enum class CandidateCommandOutcome { kIgnored, kApplied, kSelectedOnly };
+  CandidateCommandOutcome ExecuteCandidateCommand(commands::Command* command);
   ImeContext* ResolveCandidateOwner(const commands::SessionCommand& action);
-  void AdoptCandidateOwner(ImeContext* owner);
-  bool IgnoreCandidateAction(mozc::commands::Command* command) const;
-  bool SelectCandidateInternal(mozc::commands::Command* command);
+  void OutputUnappliedAction(commands::Command* command) const;
+  void AcceptCandidateSelection(commands::Command* command);
+  bool SubmitSuggestion(commands::Command* command, ImeContext* owner,
+                        std::optional<int> row_id);
 
   // The composer edits the reading between these two steps. A deletion
   // keeps the surviving words without scheduling another correction.
@@ -741,15 +730,15 @@ class Session {
   bool HasLiveTextUntilRedraw() const;
   std::optional<LiveText> TakeLiveTextUntilRedraw();
   void UpdateLiveTextAfterOutput(const commands::Output& output);
-  // The turned-down changes may be read / written here.
+  // Private input may read existing corrections; incognito may not.
   bool CanReadZenzMemory() const;
-  bool CanWriteZenzMemory() const;
+  bool CanPersistPersonalization() const;
   // Waits for the running check's answer until `wait_end`; true when it is
   // there.
   bool WaitForZenzCheckAnswer(absl::Time wait_end);
   // Outputs again what is shown now (the live conversion, a Zenz fix, or the
   // composition), consuming the command.
-  bool OutputShownLiveConversion(mozc::commands::Command* command);
+  bool OutputShownLiveConversion(mozc::commands::Command* command) const;
   void ClearLiveConversionState();
   void InsertKeyAndClearUndo(const commands::KeyEvent& key);
   bool InsertReadingCharacter(commands::Command* command);
@@ -760,7 +749,6 @@ class Session {
   // CONVERSION state.  Other conversion keys keep following their existing
   // keymap-defined conversion path, while Tab-style prediction keys focus
   // prediction candidates.
-  bool PredictAndConvertFromLiveConversion(mozc::commands::Command* command);
   // With live conversion, the prediction list is one segment; → and ← leave
   // it for the ordinary conversion of the same reading, segment by segment.
   bool LeavePredictionForSegments(mozc::commands::Command* command,
@@ -777,10 +765,9 @@ class Session {
   bool AttachLiveConversionSuggestionCandidateWindow(
       const mozc::commands::Input& input,
       mozc::commands::Output* output);
-  bool ApplyHeldLiveDisplay(mozc::commands::Output* output) const;
+  void FillLiveDisplay(mozc::commands::Output* output) const;
+  void FillCurrentEdit(commands::Command* command) const;
   bool CopyCachedLiveSuggestion(mozc::commands::Output* output) const;
-  bool AttachCachedLiveConversionSuggestionCandidateWindow(
-      mozc::commands::Output* output);
   bool MaybeCommitLivePunctuation(commands::Command* command);
   live_conversion::ConversionView LiveConversionBaseline() const;
   bool OutputPendingLiveConversion(
@@ -803,15 +790,14 @@ class Session {
   void BeginZenzCheck(PendingZenzLiveCorrection pending,
                       absl::string_view corrected_key,
                       const engine::ConversionForCheck* space_conversion);
-  bool OutputPendingZenzCheck(commands::Command* command, bool refresh_output);
+  bool OutputPendingZenzCheck(commands::Command* command) const;
   bool ApplyZenzLiveCorrection(mozc::commands::Command* command);
-  bool AdvancePendingZenzLiveCorrection(
-      mozc::commands::Command* command,
-      bool refresh_output_on_submit);
+  bool AdvancePendingZenzLiveCorrection(commands::Command* command);
+  std::optional<absl::Time> HeldZenzCheckDeadline() const;
+  absl::Time CurrentZenzCheckDeadline() const;
+  absl::string_view ExpiredZenzCheckReason(absl::Time now) const;
   bool IsCurrentZenzLiveCorrectionCallback(
       const mozc::commands::Command& command) const;
-  bool OutputCurrentLiveConversionWithZenzPending(
-      mozc::commands::Command* command);
   bool FinishZenzCheckWithoutFix(commands::Command* command,
                                 absl::string_view reason);
   ZenzLiveCorrector* EnsureZenzLiveCorrector();
@@ -821,7 +807,7 @@ class Session {
   void UpdateZenzRejections(const mozc::commands::Command& command,
                             UndoEntry* undo_entry);
   // Undo of a commit takes back what it did to the turned-down changes.
-  void UndoZenzRejections();
+  void UndoZenzRejections(UndoEntry& entry, bool can_persist);
   // Keeps the selected segments for UpdateZenzRejections() before a commit
   // from the conversion.
   void KeepZenzCommitSegments();
@@ -860,7 +846,7 @@ class Session {
   bool MaybeStartZenzVerifyOnSpace(
       mozc::commands::Command* command,
       const engine::ConversionPreferences& preferences,
-      bool show_candidate_window, bool reconversion = false);
+      bool show_candidate_window, bool initial_reconversion = false);
   // Shows the conversion Space asked for: along `prefix` (Zenz's fix) when it
   // is not empty, otherwise Mozc's.
   // `reason` says how the check ended, in the output's Zenz debug text.
@@ -869,13 +855,10 @@ class Session {
                                absl::string_view reason);
   // Runs the check and fix of pending_zenz_live_ until it needs Zenz (then
   // asks and waits) or ends (then shows the result).
-  bool AdvanceZenzVerifyCorrection(mozc::commands::Command* command,
-                                   bool refresh_output_on_submit);
+  bool AdvanceZenzVerifyCorrection(mozc::commands::Command* command);
   // The preferences live conversion converts with.
   engine::ConversionPreferences LiveConversionPreferences() const;
-  bool OutputZenzLiveCorrection(
-      absl::string_view value,
-      mozc::commands::Command* command);
+  commands::Preedit BuildZenzLivePreedit() const;
   bool RevertZenzLiveCorrectionToNormalConversion(
       mozc::commands::Command* command);
   // Keeps the changes Ctrl+Delete put back, for the rest of the composition.
@@ -894,12 +877,12 @@ class Session {
   bool PrepareLiveChoiceForLearning(absl::string_view shown);
   bool CommitDisplayedCorrection(commands::Command* command);
 
-  bool SetPendingDirectCommitLearning(
-      absl::string_view key,
-      absl::string_view value,
-      absl::string_view reason);
+  bool SetPendingDirectCommitLearning(uint64_t learning_id,
+                                      absl::string_view key,
+                                      absl::string_view value,
+                                      absl::string_view reason);
   bool SetPendingDirectCommitLearningFromCommittedResult(
-      const mozc::commands::Command& command,
+      uint64_t learning_id, const mozc::commands::Command& command,
       absl::string_view reason);
   void ConfirmPendingDirectCommitLearning(absl::string_view reason);
   void DiscardPendingDirectCommitLearning(
@@ -960,6 +943,7 @@ class Session {
   enum class LiveTextUse;
   enum class InputHandling;
   struct CommandPolicy;
+  struct InputPersistenceScope;
   void BeginInput(commands::Command* command);
   void CancelCommandSequence();
   LiveTextUse GetLiveTextUse(keymap::ConversionState::Commands command,

@@ -165,6 +165,13 @@ TEST_F(SymbolRewriterTest, CheckResizeSegmentsRequestTest) {
     std::optional<RewriterInterface::ResizeSegmentsRequest> resize_request =
         symbol_rewriter.CheckResizeSegmentsRequest(request, segments);
     EXPECT_FALSE(resize_request.has_value());
+
+    Segments resized(segments);
+    resized.set_resized(true);
+    ASSERT_TRUE(symbol_rewriter.Rewrite(request, &resized));
+    EXPECT_EQ(resized.conversion_segment(0).candidate(0).value, "test");
+    EXPECT_GT(GetCandidateIndex(resized, 0, "→"), 0);
+
     EXPECT_TRUE(symbol_rewriter.Rewrite(request, &segments));
     EXPECT_TRUE(HasCandidate(segments, 0, "→"));
     const Segment& seg = segments.conversion_segment(0);

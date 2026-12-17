@@ -523,6 +523,20 @@ TEST_F(UserSegmentHistoryRewriterTest, CheckConversionKeepsPendingRevert) {
   // The deferred delete has not run.
   EXPECT_EQ(check.segment(0).candidate(0).value, "candidate2");
 
+  commands::Context private_context;
+  private_context.set_is_private_input(true);
+  const ConversionRequest private_request =
+      ConversionRequestBuilder()
+          .SetConversionRequestView(request)
+          .SetContextView(private_context)
+          .Build();
+  for (int lookup = 0; lookup < 2; ++lookup) {
+    Segments private_conversion;
+    InitSegments(&private_conversion, 1);
+    rewriter->Rewrite(private_request, &private_conversion);
+    EXPECT_EQ(private_conversion.segment(0).candidate(0).value, "candidate2");
+  }
+
   Segments ordinary;
   InitSegments(&ordinary, 1);
   rewriter->Rewrite(request, &ordinary);
@@ -604,6 +618,51 @@ TEST_F(UserSegmentHistoryRewriterTest,
   InitSegments(&result, 1);
   rewriter->Rewrite(request, &result);
   EXPECT_EQ(result.segment(0).candidate(0).value, "candidate0");
+}
+
+TEST_F(UserSegmentHistoryRewriterTest,
+       CancelOnlyNewPreferencesWithoutUsingText) {
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  rewriter->Clear();
+  const ConversionRequest request = CreateConversionRequest();
+  const auto make_commit = [](int index, uint64_t id) {
+    Segments segments;
+    InitSegments(&segments, 1);
+    Segment* segment = segments.mutable_segment(0);
+    segment->move_candidate(index, 0);
+    segment->mutable_candidate(0)->attributes |= converter::Attribute::RERANKED;
+    segment->set_segment_type(Segment::FIXED_VALUE);
+    segments.set_revert_id(id);
+    return segments;
+  };
+
+  const auto earlier = make_commit(2, 101);
+  rewriter->Finish(request, earlier);
+  EXPECT_TRUE(rewriter->HasLearningRevert(earlier.revert_id()));
+  const auto same_preference = make_commit(2, 102);
+  rewriter->Finish(request, same_preference);
+  EXPECT_FALSE(rewriter->HasLearningRevert(same_preference.revert_id()));
+  EXPECT_FALSE(rewriter->HasLearningRevert(earlier.revert_id()));
+  rewriter->Revert(earlier, /*revert_all=*/true);
+  rewriter->Revert(same_preference, /*revert_all=*/true);
+  const auto changed = make_commit(3, 103);
+  rewriter->Finish(request, changed);
+  EXPECT_TRUE(rewriter->HasLearningRevert(changed.revert_id()));
+  rewriter->Revert(changed, /*revert_all=*/true);
+  EXPECT_FALSE(rewriter->HasLearningRevert(changed.revert_id()));
+
+  commands::Context unchanged_text;
+  unchanged_text.set_preceding_text("candidate3");
+  const auto next = ConversionRequestBuilder()
+                        .SetConversionRequestView(request)
+                        .SetContextView(unchanged_text)
+                        .Build();
+  Segments probe;
+  InitSegments(&probe, 1);
+  rewriter->Rewrite(next, &probe);
+  EXPECT_EQ(probe.segment(0).candidate(0).value, "candidate2");
+  rewriter->Clear();
+  EXPECT_FALSE(rewriter->HasLearningRevert(earlier.revert_id()));
 }
 
 // The verification probe must see history AFTER a pending undo. Otherwise an

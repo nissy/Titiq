@@ -31,13 +31,25 @@
 #define MOZC_REWRITER_REWRITER_UTIL_H_
 
 #include <cstddef>
+#include <optional>
 
 #include "converter/segments.h"
+#include "request/conversion_request.h"
 
 namespace mozc {
 
 class RewriterUtil {
  public:
+  // A whole-reading candidate may be offered without becoming the default.
+  // Returns no position if there is no safe place to insert it.
+  static std::optional<size_t> WholeConversionInsertPosition(
+      const Segments& segments, bool enable_multi_segment);
+
+  // Legacy rewriters merge segments before rewriting when multi-segment
+  // candidates are disabled. This must respect the same user edits.
+  static bool ShouldResizeForWholeConversion(const ConversionRequest& request,
+                                             const Segments& segments);
+
   // Calculates the inserting position so that we can keep the candidates from
   // user history predictor.
   // Note:

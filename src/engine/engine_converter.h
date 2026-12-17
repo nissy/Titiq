@@ -136,8 +136,8 @@ class EngineConverter : public EngineConverterInterface {
   void Reset() override;
 
   // Fixes the conversion with the current status.
-  void Commit(const composer::Composer& composer,
-              const commands::Context& context) override;
+  ConversionCommit Commit(const composer::Composer& composer,
+                          const commands::Context& context) override;
 
   // Syncs user-modified context.
   void CommitContext(const composer::Composer& composer,
@@ -169,10 +169,10 @@ class EngineConverter : public EngineConverterInterface {
   //    consumed_key_size: 4}
   //   Typing correction.
   //   The value クエリ corresponds to raw composition "じゅえり".
-  // True is returned if the suggestion is successfully committed.
-  bool CommitSuggestionByIndex(size_t index, const composer::Composer& composer,
-                               const commands::Context& context,
-                               size_t* consumed_key_size) override;
+  SuggestionCommit CommitSuggestionByIndex(size_t index,
+                                           const composer::Composer& composer,
+                                           const commands::Context& context,
+                                           size_t* consumed_key_size) override;
 
   SuggestionCommit CommitSuggestionById(
       int id, const composer::Composer& composer,
@@ -181,19 +181,18 @@ class EngineConverter : public EngineConverterInterface {
   // Fixes only the conversion of the first segment, and keep the rest.
   // The caller should delete characters from composer based on returned
   // |committed_key_size|.
-  // If |consumed_key_size| is 0, this means that there is only a segment
-  // so Commit() method is called instead. In this case, the caller
-  // should not delete any characters.
+  // A zero size means no prefix to delete: the request was rejected,
+  // executed a command, or committed the whole conversion.
   // c.f. CommitSuggestionInternal
-  void CommitFirstSegment(const composer::Composer& composer,
-                          const commands::Context& context,
-                          size_t* consumed_key_size) override;
+  ConversionCommit CommitFirstSegment(const composer::Composer& composer,
+                                      const commands::Context& context,
+                                      size_t* consumed_key_size) override;
 
   // Does almost the same thing as CommitFirstSegment.
   // The only difference is to fix the segments from the head to the focused.
-  void CommitHeadToFocusedSegments(const composer::Composer& composer,
-                                   const commands::Context& context,
-                                   size_t* consumed_key_size) override;
+  ConversionCommit CommitHeadToFocusedSegments(
+      const composer::Composer& composer, const commands::Context& context,
+      size_t* consumed_key_size) override;
 
   // Commits the preedit string represented by Composer.
   void CommitPreedit(const composer::Composer& composer,
@@ -228,13 +227,13 @@ class EngineConverter : public EngineConverterInterface {
   void CommitHead(size_t count, const composer::Composer& composer,
                   size_t* consumed_key_size) override;
 
-  // Reverts the last "Commit" operation
-  void Revert() override;
+  uint64_t TakeLearningUndoId() override;
+  bool HasSubmittedSegments() const override;
+  void RevertLearning(uint64_t id, bool revert_all) override;
 
   std::string GetHistoryValue() const override;
 
-  // Keeps the learned result while freeing the previous commit's undo state.
-  void ConfirmLastCommitLearning() override;
+  void ConfirmLearning(uint64_t id) override;
 
   // Delete candidate from user input history.
   // Try to delete the current selected candidate if |id| is not specified.
@@ -318,6 +317,12 @@ class EngineConverter : public EngineConverterInterface {
       std::vector<UserDictionaryLookupResult>* results) const override;
 
  private:
+  struct LiveChoice {
+    enum class Origin { kExplicit, kLinkedNumberWidth };
+    converter::Candidate candidate;
+    Origin origin;
+  };
+
   // Offsets in the composer's reading (characters). A correction can have
   // a different candidate.key, and a choice can span several raw segments.
   struct LiveEdit {
@@ -325,13 +330,20 @@ class EngineConverter : public EngineConverterInterface {
     size_t end;
     std::string key;
     // Resizing a segment fixes its extent only, not its spelling.
-    std::optional<converter::Candidate> candidate;
+    std::optional<LiveChoice> choice;
+    // A linked spelling can coexist with a manually edited boundary.
+    bool manual_boundary = false;
 
     bool Matches(absl::string_view reading) const;
+    bool IsExplicitChoice() const {
+      return choice && choice->origin == LiveChoice::Origin::kExplicit;
+    }
   };
   void RememberLiveChoice();
-  void RememberLiveEdit(size_t span,
-                        std::optional<converter::Candidate> candidate);
+  void RememberLiveEdit(size_t index, size_t span,
+                        std::optional<LiveChoice> choice);
+  const LiveEdit* FindLiveEdit(const Segment& segment, size_t begin) const;
+  bool IsExplicitLiveChoice(const Segment& segment, size_t begin) const;
   void RestoreLiveEdits(const ConversionRequest& request,
                         Segments* segments) const;
 
@@ -389,14 +401,14 @@ class EngineConverter : public EngineConverterInterface {
   // Undo the temporary promotion when the segment gets focus again.
   void RestoreSegmentFocus(size_t index);
 
-  // Fixes the conversion of the [0, segments_to_commit -1 ] segments,
-  // and keep the rest.
+  // Fixes the choices from the head through last_segment and keeps the rest.
   // Internal implementation for CommitFirstSegment and
   // CommitHeadToFocusedSegment.
-  void CommitSegmentsInternal(const composer::Composer& composer,
-                              const commands::Context& context,
-                              size_t segments_to_commit,
-                              size_t* consumed_key_size);
+  ConversionCommit CommitSegmentsInternal(const composer::Composer& composer,
+                                          const commands::Context& context,
+                                          size_t last_segment,
+                                          size_t* consumed_key_size);
+  std::optional<std::vector<int>> MakeCommitSelection(size_t end) const;
 
   // Gets preedit from segment(index) to segment(index + size).
   void GetPreedit(size_t index, size_t size, std::string* preedit) const;
@@ -440,22 +452,19 @@ class EngineConverter : public EngineConverterInterface {
   // Returns the candidate to be used by the converter.
   const converter::Candidate& GetSelectedCandidate(size_t segment_index) const;
 
-  // Returns the number of segments covered by candidate at segment_index,
-  // clamped to avoid overlapping the focused segment.
+  // The selected candidate covers this many complete raw segments.
   size_t GetSegmentSpan(size_t segment_index) const;
 
   // Returns true if the selected candidate on the first segment covers all
   // conversion segments.
   bool IsFullSentenceCandidateSelected() const;
 
-  // Returns the length of committed candidate's key in characters.
-  // True is returned if the selected candidate is successfully committed.
-  bool CommitSuggestionInternal(const composer::Composer& composer,
-                                const commands::Context& context,
-                                size_t* consumed_key_size);
+  SuggestionCommit CommitSuggestionInternal(const composer::Composer& composer,
+                                            const commands::Context& context,
+                                            size_t* consumed_key_size);
 
   void SegmentFocusInternal(size_t segment_index);
-  size_t FocusedSegmentStart() const;
+  size_t SegmentStart(size_t index) const;
   void ResizeSegmentWidth(const composer::Composer& composer, int delta);
 
   void FillConversion(commands::Preedit* preedit) const;
@@ -535,6 +544,7 @@ class EngineConverter : public EngineConverterInterface {
   struct Promotion {
     int id = 0;
     std::string value;
+    uint32_t segment_count = 1;
   };
   std::vector<Promotion> promotions_;
 

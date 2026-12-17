@@ -50,6 +50,7 @@
 #include "protocol/config.pb.h"
 #include "request/conversion_request.h"
 #include "rewriter/rewriter_interface.h"
+#include "rewriter/rewriter_util.h"
 #include "transliteration/transliteration.h"
 
 namespace mozc {
@@ -153,7 +154,10 @@ bool PromoteCanonicalEnglishCandidate(const ConversionRequest& request,
         return false;
       }
     }
-    converter::Candidate* candidate = first->insert_candidate(0);
+    const auto position = RewriterUtil::WholeConversionInsertPosition(
+        *segments, /*enable_multi_segment=*/true);
+    if (!position.has_value()) return false;
+    converter::Candidate* candidate = first->insert_candidate(*position);
     candidate->key = std::string(request.key());
     candidate->content_key = candidate->key;
     candidate->value = std::string(canonical);

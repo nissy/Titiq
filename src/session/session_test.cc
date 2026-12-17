@@ -31,6 +31,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -50,12 +51,13 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
-#include "absl/strings/str_join.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "absl/types/span.h"
+#include "base/clock_mock.h"
 #include "base/strings/assign.h"
 #include "base/strings/unicode.h"
 #include "base/system_util.h"
@@ -121,8 +123,8 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_METHOD(BuildStablePresentationSpans);
   PEER_METHOD(MergeStablePresentationSpans);
   PEER_METHOD(AttachLiveConversionSuggestionCandidateWindow);
-  PEER_METHOD(AttachCachedLiveConversionSuggestionCandidateWindow);
-  PEER_METHOD(OutputCurrentLiveConversionWithZenzPending);
+  PEER_METHOD(CopyCachedLiveSuggestion);
+  PEER_METHOD(OutputShownLiveConversion);
 
   PEER_VARIABLE(context_);
   PEER_VARIABLE(undo_contexts_);
@@ -158,6 +160,7 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_VARIABLE(zenz_verify_unsupported_);
   PEER_VARIABLE(settled_zenz_check_output_);
   PEER_METHOD(SettleZenzCheck);
+  PEER_METHOD(AdvancePendingZenzLiveCorrection);
   PEER_METHOD(OutputSettledZenzCheckIfNone);
   PEER_VARIABLE(pending_direct_commit_learning_);
   PEER_VARIABLE(pending_reranked_preedit_commit_after_convert_cancel_);
@@ -177,6 +180,8 @@ using ::testing::Invoke;
 using ::testing::Mock;
 using ::testing::Return;
 using ::testing::SetArgPointee;
+
+constexpr uint64_t kMockLearningId = 601;
 
 void SetSendKeyCommandWithKeyString(const absl::string_view key_string,
                                     commands::Command* command) {
@@ -922,8 +927,12 @@ class SessionTest : public testing::TestWithTempUserProfile {
       EXPECT_FALSE(command.output().has_result());
       EXPECT_PREEDIT("あいうえお", command);
 
-      EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+      EXPECT_CALL(*converter, CommitConversionSegments(_, _))
           .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
+      EXPECT_CALL(*converter, FinishConversion(_, _))
+          .WillOnce([](const ConversionRequest&, Segments* committed) {
+            committed->set_revert_id(kMockLearningId);
+          });
       command.Clear();
 
       session->Commit(&command);
@@ -1050,6 +1059,39 @@ TEST_F(SessionTest, KeymapCommandSequenceCommitAndImeOffFromConversion) {
   EXPECT_RESULT("あいうえお", command);
   EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
   EXPECT_EQ(command.output().mode(), commands::DIRECT);
+}
+
+TEST_F(SessionTest, RejectedPrefixStopsTheCommandSequence) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SetCustomKeymapForSession(
+      "status\tkey\tcommand\n"
+      "Conversion\tCtrl Enter\tCommitOnlyFirstSegment|Commit\n",
+      &session);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  InsertCharacterChars("ai", &session, &command);
+  Segments segments;
+  for (const auto& [key, value] :
+       {std::pair{"あ", "阿"}, std::pair{"い", "伊"}}) {
+    Segment* segment = segments.add_segment();
+    segment->set_key(key);
+    AddCandidate(key, value, segment);
+  }
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  command.Clear();
+  ASSERT_TRUE(session.Convert(&command));
+  EXPECT_CALL(*converter, CommitSegments(_, ::testing::ElementsAre(0)))
+      .WillOnce(Return(false));
+  EXPECT_CALL(*converter, CommitConversionSegments(_, _)).Times(0);
+  EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
+  ASSERT_TRUE(SendKey("Ctrl Enter", &session, &command));
+  EXPECT_TRUE(command.output().consumed());
+  EXPECT_FALSE(command.output().has_result());
+  EXPECT_PREEDIT("阿伊", command);
+  EXPECT_EQ(session.context().composer().GetQueryForConversion(), "あい");
 }
 
 // Candidate-only must not suppress Japanese live conversion.  The backend
@@ -1610,7 +1652,7 @@ TEST_F(SessionTest, ShiftEnterCommitsShownTextDuringLiveConversion) {
             "ありがとう");
   Mock::VerifyAndClearExpectations(converter.get());
 
-  EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
+  EXPECT_CALL(*converter, CommitConversionSegments(_, _))
       .WillOnce(Return(true));
   EXPECT_CALL(*converter, FinishConversion(_, _))
       .WillOnce(SetArgPointee<1>(Segments()));
@@ -1733,7 +1775,7 @@ TEST_F(SessionTest, VisibleSuggestionOverridesCustomConversionBinding) {
   ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
   Mock::VerifyAndClearExpectations(converter.get());
 
-  EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
+  EXPECT_CALL(*converter, CommitConversionSegments(_, _))
       .WillOnce(Return(true));
   EXPECT_CALL(*converter, FinishConversion(_, _))
       .WillOnce(SetArgPointee<1>(Segments()));
@@ -1785,7 +1827,7 @@ TEST_F(SessionTest, ExplicitLiveConversionBindingOverridesSuggestion) {
   ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
   Mock::VerifyAndClearExpectations(converter.get());
 
-  EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
+  EXPECT_CALL(*converter, CommitConversionSegments(_, _))
       .WillOnce(Return(true));
   EXPECT_CALL(*converter, FinishConversion(_, _))
       .WillOnce(SetArgPointee<1>(Segments()));
@@ -1836,7 +1878,7 @@ TEST_F(SessionTest, MultiStepSuggestionMacroDoesNotCrossLiveState) {
   ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
   Mock::VerifyAndClearExpectations(converter.get());
 
-  EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
+  EXPECT_CALL(*converter, CommitConversionSegments(_, _))
       .WillOnce(Return(true));
   EXPECT_CALL(*converter, FinishConversion(_, _))
       .WillOnce(SetArgPointee<1>(Segments()));
@@ -2045,7 +2087,7 @@ TEST_F(SessionTest, FailedLiveSuggestionCommitIsAtomicAndRetryable) {
       .WillOnce(Return(false));
   EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
   command.Clear();
-  ASSERT_TRUE(session.CommitFirstSuggestion(&command));
+  EXPECT_FALSE(session.CommitFirstSuggestion(&command));
   EXPECT_TRUE(command.output().consumed());
   EXPECT_FALSE(command.output().has_result());
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
@@ -2125,6 +2167,296 @@ TEST_F(SessionTest, FailedOrdinarySuggestionCommitPreservesCandidates) {
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
 }
 
+// Acceptance requires an actual outcome, not a valid row or a consumed bit.
+// Inject only the lower return value; key/row ownership, edits, and Undo use
+// the normal entry points.
+TEST_F(SessionTest, SuggestionCommitOutcomeDoesNotConfuseFailureWithCommand) {
+  using Action = commands::SessionCommand;
+  enum class Source { kKey, kClick, kCompatibilityId, kPredictionKey };
+  enum class Outcome { kReject, kRejectPrefix, kCommand, kCommit, kProtected };
+  for (const bool live : {false, true}) {
+    for (const auto source :
+         {Source::kKey, Source::kClick, Source::kCompatibilityId,
+          Source::kPredictionKey}) {
+      for (const auto outcome :
+           {Outcome::kReject, Outcome::kRejectPrefix, Outcome::kCommand,
+            Outcome::kCommit, Outcome::kProtected}) {
+        // The zero-query path's partial suggestion is a row operation.
+        if (outcome == Outcome::kRejectPrefix && source == Source::kKey) {
+          continue;
+        }
+        const bool protected_field = outcome == Outcome::kProtected;
+        if (source == Source::kPredictionKey && !protected_field) continue;
+        const bool physical_key =
+            source == Source::kKey || source == Source::kPredictionKey;
+        SCOPED_TRACE(absl::StrCat("live=", live,
+                                  ", source=", static_cast<int>(source),
+                                  ", outcome=", static_cast<int>(outcome)));
+        MockEngine engine;
+        const auto converter = CreateEngineConverterMock(&engine);
+        Session session(engine);
+        SessionTestPeer peer(session);
+        InitSessionToPrecomposition(&session);
+        auto config = session.context().GetConfig();
+        config.set_use_live_conversion(live);
+        config.set_live_conversion_min_key_length(2);
+        config.set_use_zenz_live_correction(true);
+        config.set_zenz_live_correction_min_key_length(30);
+        config.set_session_keymap(config::Config::CUSTOM);
+        const std::string_view binding = outcome == Outcome::kReject
+                                             ? "CommitFirstSuggestion|IMEOff"
+                                             : "CommitFirstSuggestion";
+        config.set_custom_keymap_table(
+            absl::StrCat("status\tkey\tcommand\n"
+                         "Composition\tTab\tPredictAndConvert\n"
+                         "Suggestion\tTab\tPredictAndConvert\n"
+                         "LiveConversion\tTab\tPredictAndConvert\n"
+                         "Composition\tShift Enter\t",
+                         binding, "\n", "Suggestion\tShift Enter\t", binding,
+                         "\n", "LiveConversion\tShift Enter\t", binding, "\n"));
+        session.SetConfig(config);
+        session.SetKeyMapManager(
+            std::make_shared<keymap::KeyMapManager>(config));
+        commands::Request request = session.context().GetRequest();
+        request.set_zero_query_suggestion(outcome == Outcome::kRejectPrefix);
+        session.SetRequest(request);
+
+        Segments conversion;
+        Segment* word = conversion.add_segment();
+        word->set_key("あい");
+        AddCandidate("あい", "愛", word);
+        Segments suggestions;
+        Segment* suggestion = suggestions.add_segment();
+        suggestion->set_key("あい");
+        AddCandidate("あい", "藍", suggestion);
+        if (outcome == Outcome::kCommand) {
+          auto* candidate = suggestion->mutable_candidate(0);
+          candidate->attributes |= converter::Attribute::COMMAND_CANDIDATE;
+          candidate->command = converter::Candidate::ENABLE_INCOGNITO_MODE;
+        } else if (outcome == Outcome::kRejectPrefix) {
+          auto* candidate = suggestion->mutable_candidate(0);
+          candidate->attributes |= converter::Attribute::PARTIALLY_KEY_CONSUMED;
+          candidate->consumed_key_size = 1;
+        }
+        if (live) {
+          EXPECT_CALL(*converter, StartConversion(_, _))
+              .WillOnce(DoAll(SetArgPointee<1>(conversion), Return(true)));
+        }
+        EXPECT_CALL(*converter, StartPrediction(_, _))
+            .WillRepeatedly(DoAll(SetArgPointee<1>(suggestions), Return(true)));
+        commands::Command command;
+        InsertCharacterString("あい", "ai", &session, &command);
+        ASSERT_TRUE(command.output().has_candidate_window());
+        const auto row = command.output().candidate_window().candidate(0);
+        const std::string shown = GetComposition(command);
+        ASSERT_EQ(shown, live ? "愛" : "あい");
+        const auto before = session.context().state();
+        Mock::VerifyAndClearExpectations(converter.get());
+
+        auto& waiting = peer.pending_zenz_live_();
+        // In ordinary non-live typing there is no active check. The real
+        // non-live Space path, whose suggestions are already hidden, is
+        // exercised separately by StaleCandidateWhileSpaceCheckIsPending.
+        if (live) {
+          waiting.pending = true;
+          waiting.generation = 42;
+          waiting.issued_at = absl::Now();
+          waiting.key = "あい";
+          waiting.mozc_value = "愛";
+        }
+        const auto issued = waiting.issued_at;
+        const auto deadline = issued + absl::Milliseconds(waiting.WaitMsec());
+        const auto macro = peer.command_sequence_generation_();
+        peer.PushUndoContext(std::make_unique<ImeContext>(session.context()));
+        const auto old_undo = peer.undo_contexts_().back().id;
+
+        if (outcome == Outcome::kReject || outcome == Outcome::kCommit) {
+          EXPECT_CALL(*converter, CommitSegmentValue(_, 0, 0))
+              .WillOnce(Return(outcome == Outcome::kCommit));
+        } else if (outcome == Outcome::kRejectPrefix) {
+          EXPECT_CALL(*converter,
+                      CommitPartialSuggestionSegmentValue(_, 0, 0, "あ", "い"))
+              .WillOnce(Return(false));
+        } else {
+          EXPECT_CALL(*converter, CommitSegmentValue(_, _, _)).Times(0);
+        }
+        if (outcome == Outcome::kCommit) {
+          EXPECT_CALL(*converter, FinishConversion(_, _))
+              .WillOnce(SetArgPointee<1>(Segments()));
+        } else {
+          EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
+        }
+        if (source == Source::kPredictionKey) {
+          EXPECT_CALL(*converter, StartPrediction(_, _)).Times(0);
+          EXPECT_CALL(*converter, FocusSegmentValue(_, _, _)).Times(0);
+        }
+        if (physical_key) {
+          ASSERT_TRUE(SetSendKeyCommand(
+              source == Source::kPredictionKey ? "Tab" : "Shift Enter",
+              &command));
+        } else {
+          SetSendCommandCommand(Action::SUBMIT_CANDIDATE, &command);
+          auto* action = command.mutable_input()->mutable_command();
+          action->set_id(row.id());
+          if (source == Source::kClick) {
+            action->set_candidate_category(commands::SUGGESTION);
+            action->set_text(row.value());
+          }
+        }
+        if (protected_field) {
+          command.mutable_input()->mutable_context()->set_input_field_type(
+              commands::Context::PASSWORD);
+        }
+        if (physical_key) {
+          ASSERT_TRUE(session.SendKey(&command));
+        } else {
+          session.SendCommand(&command);
+        }
+
+        const bool rejected =
+            outcome == Outcome::kReject || outcome == Outcome::kRejectPrefix;
+        const bool setting_accepted =
+            outcome == Outcome::kCommand && source != Source::kKey;
+        const bool keep_edit =
+            rejected || protected_field ||
+            (outcome == Outcome::kCommand && !setting_accepted);
+        EXPECT_EQ(command.output().has_result(), outcome == Outcome::kCommit);
+        EXPECT_EQ(command.output().has_config(), setting_accepted);
+        if (keep_edit) {
+          EXPECT_EQ(command.output().consumed(), physical_key);
+          EXPECT_EQ(session.context().state(), before);
+          EXPECT_EQ(session.context().composer().GetQueryForConversion(),
+                    "あい");
+          EXPECT_EQ(GetComposition(command), shown);
+          if (protected_field) {
+            EXPECT_TRUE(command.output().private_input());
+            // This is a field protection change, not cancellation by a
+            // rejected click. Old work must not enter the password field.
+            EXPECT_FALSE(waiting.pending);
+          } else {
+            EXPECT_EQ(waiting.pending, live);
+            EXPECT_EQ(waiting.generation, live ? 42 : 0);
+            EXPECT_EQ(waiting.issued_at, issued);
+            if (live) {
+              EXPECT_EQ(
+                  waiting.issued_at + absl::Milliseconds(waiting.WaitMsec()),
+                  deadline);
+            }
+          }
+          EXPECT_EQ(peer.command_sequence_generation_() == macro,
+                    !physical_key);
+        } else {
+          EXPECT_TRUE(command.output().consumed());
+          EXPECT_FALSE(waiting.pending);
+          EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+          if (outcome == Outcome::kCommit) EXPECT_RESULT("藍", command);
+          if (setting_accepted) {
+            EXPECT_TRUE(command.output().config().incognito_mode());
+          }
+        }
+        EXPECT_EQ(peer.undo_contexts_().size(),
+                  outcome == Outcome::kCommit ? 2 : 1);
+        ASSERT_FALSE(peer.undo_contexts_().empty());
+        EXPECT_EQ(peer.undo_contexts_().front().id, old_undo);
+        if (source == Source::kKey && rejected) {
+          Mock::VerifyAndClearExpectations(converter.get());
+          EXPECT_CALL(*converter, CommitSegmentValue(_, _, _)).Times(0);
+          EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
+          // A consumed key from a rejected attempt is not permission for
+          // the just-restored session to submit the same suggestion again.
+          ASSERT_TRUE(SetSendKeyCommand("Shift Enter", &command));
+          command.mutable_input()->set_expected_replay_settings(1);
+          ASSERT_TRUE(session.SendKey(&command));
+          EXPECT_EQ(GetComposition(command), shown);
+          EXPECT_FALSE(command.output().has_result());
+          EXPECT_EQ(peer.undo_contexts_().back().id, old_undo);
+        }
+      }
+    }
+  }
+}
+
+TEST_F(SessionTest,
+       SuggestionPrefixUsesTheConsumedReadingWithEitherLearningPath) {
+  // A candidate can consume a prefix independently of the zero-query
+  // setting. Only the zero-query path defers FinishConversion.
+  for (bool live : {false, true}) {
+    for (bool zero_query : {false, true}) {
+      SCOPED_TRACE(absl::StrCat("live=", live, ", zero_query=", zero_query));
+      MockEngine engine;
+      const auto converter = CreateEngineConverterMock(&engine);
+      Session session(engine);
+      SessionTestPeer peer(session);
+      commands::Request request = session.context().GetRequest();
+      request.set_zero_query_suggestion(zero_query);
+      request.set_auto_partial_suggestion(true);
+      InitSessionToPrecomposition(&session, request);
+      auto config = session.context().GetConfig();
+      config.set_use_live_conversion(live);
+      config.set_live_conversion_min_key_length(2);
+      config.set_use_zenz_live_correction(false);
+      session.SetConfig(config);
+
+      Segments conversion;
+      auto* full = conversion.add_segment();
+      full->set_key("あい");
+      AddCandidate("あい", "愛", full);
+      Segments suggestions;
+      auto* suggestion = suggestions.add_segment();
+      suggestion->set_key("あい");
+      auto* prefix = AddCandidate("あ", "亜", suggestion);
+      prefix->attributes |= converter::Attribute::PARTIALLY_KEY_CONSUMED;
+      prefix->consumed_key_size = 1;
+      Segments remaining;
+      auto* suffix = remaining.add_segment();
+      suffix->set_key("い");
+      AddCandidate("い", "伊", suffix);
+
+      if (live) {
+        EXPECT_CALL(*converter, StartConversion(_, _))
+            .WillOnce(DoAll(SetArgPointee<1>(conversion), Return(true)));
+      }
+      EXPECT_CALL(*converter, StartPrediction(_, _))
+          .WillRepeatedly(DoAll(SetArgPointee<1>(suggestions), Return(true)));
+      commands::Command command;
+      InsertCharacterString("あい", "ai", &session, &command);
+      ASSERT_TRUE(command.output().has_candidate_window());
+      const auto row = command.output().candidate_window().candidate(0);
+      Mock::VerifyAndClearExpectations(converter.get());
+
+      if (zero_query) {
+        EXPECT_CALL(*converter,
+                    CommitPartialSuggestionSegmentValue(_, 0, 0, "あ", "い"))
+            .WillOnce(DoAll(SetArgPointee<0>(remaining), Return(true)));
+        EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
+      } else {
+        EXPECT_CALL(*converter, CommitSegmentValue(_, 0, 0))
+            .WillOnce(Return(true));
+        EXPECT_CALL(*converter, FinishConversion(_, _))
+            .WillOnce([](const ConversionRequest&, Segments* committed) {
+              committed->Clear();
+              committed->set_revert_id(kMockLearningId);
+            });
+      }
+      EXPECT_CALL(*converter, StartPrediction(_, _))
+          .WillOnce(DoAll(SetArgPointee<1>(remaining), Return(true)));
+      SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE,
+                            &command);
+      auto* action = command.mutable_input()->mutable_command();
+      action->set_candidate_category(commands::SUGGESTION);
+      action->set_id(row.id());
+      action->set_text(row.value());
+      ASSERT_TRUE(session.SendCommand(&command));
+      EXPECT_RESULT("亜", command);
+      EXPECT_PREEDIT("い", command);
+      EXPECT_EQ(session.context().composer().GetQueryForConversion(), "い");
+      ASSERT_EQ(peer.undo_contexts_().size(), 1);
+      EXPECT_EQ(peer.undo_contexts_().back().learning_id,
+                zero_query ? 0 : kMockLearningId);
+    }
+  }
+}
+
 TEST_F(SessionTest, FailedLiveSuggestionCommitKeepsVisibleZenz) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
@@ -2168,7 +2500,7 @@ TEST_F(SessionTest, FailedLiveSuggestionCommitKeepsVisibleZenz) {
       .WillOnce(Return(false));
   EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
   command.Clear();
-  ASSERT_TRUE(session.CommitFirstSuggestion(&command));
+  EXPECT_FALSE(session.CommitFirstSuggestion(&command));
   EXPECT_TRUE(command.output().consumed());
   EXPECT_FALSE(command.output().has_result());
   EXPECT_TRUE(peer.live_conversion_active_());
@@ -3448,15 +3780,14 @@ TEST_F(SessionTest,
   session_peer.live_conversion_suggestion_context_() =
       std::make_unique<ImeContext>(*session_peer.context_());
 
-  EXPECT_FALSE(session_peer.AttachCachedLiveConversionSuggestionCandidateWindow(
-      &output));
+  EXPECT_FALSE(session_peer.CopyCachedLiveSuggestion(&output));
   EXPECT_FALSE(output.has_candidate_window());
-  EXPECT_EQ(
-      session_peer.live_conversion_suggestion_context_().get(),
-      nullptr);
+  // Suppression is a view of current settings. Redraw does not adopt or
+  // invalidate the cached list; editing updates its owner.
+  EXPECT_NE(session_peer.live_conversion_suggestion_context_(), nullptr);
   EXPECT_EQ(session_peer.live_conversion_suggestion_candidate_window_()
                 .candidate_size(),
-            0);
+            1);
 }
 
 TEST_F(
@@ -3523,6 +3854,64 @@ TEST_F(
   EXPECT_EQ(session_peer.live_conversion_suggestion_candidate_window_()
                 .candidate_size(),
             0);
+}
+
+TEST_F(SessionTest, SuppressedLiveSuggestionDoesNotReturnWithTheSetting) {
+  MockEngine engine;
+  const auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  auto config = session.context().GetConfig();
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(false);
+  config.set_use_dictionary_suggest(true);
+  config.set_shift_key_mode_switch(config::Config::ASCII_INPUT_MODE);
+  session.SetConfig(config);
+  commands::Command command;
+  for (const std::string_view key : {"A", "I", "d", "e"}) {
+    ASSERT_TRUE(SendKey(key, &session, &command));
+  }
+  ASSERT_EQ(session.context().composer().GetRawString(), "AIde");
+  const std::string reading =
+      session.context().composer().GetQueryForConversion();
+  const std::string preedit =
+      session.context().composer().GetStringForPreedit();
+  ASSERT_NE(preedit, "AIde");
+  config.set_use_live_conversion(true);
+  session.SetConfig(config);
+  const auto segments = [&](std::string_view value) {
+    Segments words;
+    auto* segment = words.add_segment();
+    segment->set_key(reading);
+    AddCandidate(reading, value, segment);
+    return words;
+  };
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments(preedit)), Return(true)));
+  EXPECT_CALL(*converter, StartPrediction(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments("AIde")), Return(true)));
+  command.Clear();
+  ASSERT_TRUE(peer.MaybeStartLiveConversion(&command));
+  ASSERT_TRUE(command.output().has_candidate_window());
+  const auto row = command.output().candidate_window().candidate(0);
+  EXPECT_CALL(*converter, CommitSegmentValue(_, _, _)).Times(0);
+  EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
+  for (bool enabled : {false, true}) {
+    config.set_use_dictionary_suggest(enabled);
+    session.SetConfig(config);
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
+    auto* stale = command.mutable_input()->mutable_command();
+    stale->set_id(row.id());
+    stale->set_candidate_category(commands::SUGGESTION);
+    stale->set_text(row.value());
+    ASSERT_TRUE(session.SendCommand(&command));
+    EXPECT_FALSE(command.output().consumed());
+    EXPECT_FALSE(command.output().has_result());
+    EXPECT_FALSE(command.output().has_candidate_window());
+    EXPECT_EQ(GetComposition(command), preedit);
+    EXPECT_FALSE(peer.live_conversion_suggestion_context_());
+  }
 }
 
 TEST_F(SessionTest, TabDuringLiveConversionFocusesPredictionCandidates) {
@@ -5345,7 +5734,7 @@ TEST_F(SessionTest,
   ASSERT_TRUE(EnsurePreedit("今日", command));
   Mock::VerifyAndClearExpectations(converter.get());
 
-  EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
+  EXPECT_CALL(*converter, CommitConversionSegments(_, _))
       .WillOnce(Return(true));
   EXPECT_CALL(*converter, FinishConversion(_, _))
       .WillOnce(SetArgPointee<1>(Segments()));
@@ -5375,8 +5764,8 @@ TEST_F(SessionTest, PendingDirectCommitLearningIsNotCreatedForPrivateInput) {
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   EXPECT_FALSE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "private_input"));
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed_command, "private_input"));
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, CustomBackspaceCommandDoesNotUndoDirectCommit) {
@@ -5400,13 +5789,13 @@ TEST_F(SessionTest, CustomBackspaceCommandDoesNotUndoDirectCommit) {
   committed.mutable_output()->mutable_result()->set_key("あめ");
   committed.mutable_output()->mutable_result()->set_value("雨");
   ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed, "test_custom_backspace"));
-  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed, "test_custom_backspace"));
+  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   ASSERT_TRUE(SendKey("Backspace", &session, &command));
-  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, PendingDirectCommitLearningIsConfirmedByNextTextInput) {
@@ -5422,22 +5811,22 @@ TEST_F(SessionTest, PendingDirectCommitLearningIsConfirmedByNextTextInput) {
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
+      kMockLearningId, committed_command, "test_direct_commit"));
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
   EXPECT_EQ(session_peer.pending_direct_commit_learning_().key, "あめ");
   EXPECT_EQ(session_peer.pending_direct_commit_learning_().value, "雨");
   EXPECT_EQ(session_peer.pending_direct_commit_learning_().reason,
             "test_direct_commit");
-  EXPECT_NE(session_peer.pending_direct_commit_learning_().revert_context,
-            nullptr);
+  EXPECT_EQ(session_peer.pending_direct_commit_learning_().learning_id,
+            kMockLearningId);
 
   commands::KeyEvent key;
   key.set_key_code('a');
 
   session_peer.HandlePendingDirectCommitLearningForKeyEvent(key);
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, StandardBackspaceRevertsPendingDirectCommitWhenOff) {
@@ -5459,14 +5848,14 @@ TEST_F(SessionTest, StandardBackspaceRevertsPendingDirectCommitWhenOff) {
   committed.mutable_output()->mutable_result()->set_key("あめ");
   committed.mutable_output()->mutable_result()->set_value("雨");
   ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed, "test_standard_backspace_off"));
-  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed, "test_standard_backspace_off"));
+  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(AtLeast(1));
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(AtLeast(1));
   commands::Command command;
   ASSERT_TRUE(SendKey("Backspace", &session, &command));
   EXPECT_FALSE(command.output().consumed());
-  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, StandardBackspacePreservesPendingDirectCommitWhenOn) {
@@ -5488,14 +5877,14 @@ TEST_F(SessionTest, StandardBackspacePreservesPendingDirectCommitWhenOn) {
   committed.mutable_output()->mutable_result()->set_key("あめ");
   committed.mutable_output()->mutable_result()->set_value("雨");
   ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed, "test_standard_backspace_on"));
-  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed, "test_standard_backspace_on"));
+  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   ASSERT_TRUE(SendKey("Backspace", &session, &command));
   EXPECT_FALSE(command.output().consumed());
-  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, ExplicitLearningCancelRollsBackPendingDirectCommit) {
@@ -5520,15 +5909,15 @@ TEST_F(SessionTest, ExplicitLearningCancelRollsBackPendingDirectCommit) {
   committed.mutable_output()->mutable_result()->set_key("あめ");
   committed.mutable_output()->mutable_result()->set_value("雨");
   ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed, "test_explicit_learning_cancel"));
-  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed, "test_explicit_learning_cancel"));
+  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(1);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(1);
   commands::Command command;
   ASSERT_TRUE(SendKey("Ctrl Shift Backspace", &session, &command));
   EXPECT_TRUE(command.output().consumed());
   EXPECT_FALSE(command.output().has_deletion_range());
-  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, PendingDirectCommitLearningKeyEventBackspaceConfirmsInsertion) {
@@ -5544,18 +5933,18 @@ TEST_F(SessionTest, PendingDirectCommitLearningKeyEventBackspaceConfirmsInsertio
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
+      kMockLearningId, committed_command, "test_direct_commit"));
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
   commands::KeyEvent key;
   key.set_special_key(commands::KeyEvent::BACKSPACE);
 
   // The raw event is no longer a rollback request after it was dispatched
   // as an insertion action.  Only the keymap-selected Revert cancels it.
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   session_peer.HandlePendingDirectCommitLearningForKeyEvent(key);
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, PendingDirectCommitLearningKeyEventEscapeConfirmsInsertion) {
@@ -5571,17 +5960,17 @@ TEST_F(SessionTest, PendingDirectCommitLearningKeyEventEscapeConfirmsInsertion) 
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
+      kMockLearningId, committed_command, "test_direct_commit"));
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
   commands::KeyEvent key;
   key.set_special_key(commands::KeyEvent::ESCAPE);
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   session_peer.HandlePendingDirectCommitLearningForKeyEvent(key);
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, PendingDirectCommitLearningIsDiscardedBySessionCommand) {
@@ -5597,15 +5986,15 @@ TEST_F(SessionTest, PendingDirectCommitLearningIsDiscardedBySessionCommand) {
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
+      kMockLearningId, committed_command, "test_direct_commit"));
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
   commands::Command command;
   ASSERT_TRUE(SendCommand(commands::SessionCommand::REVERT, &session,
                           &command));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest,
@@ -5622,15 +6011,15 @@ TEST_F(SessionTest,
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed_command, "test_direct_commit"));
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   ASSERT_TRUE(SendCommand(commands::SessionCommand::RESET_CONTEXT, &session,
                           &command));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest,
@@ -5647,16 +6036,16 @@ TEST_F(SessionTest,
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
+      kMockLearningId, committed_command, "test_direct_commit"));
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   ASSERT_TRUE(SendCommand(commands::SessionCommand::TURN_OFF_IME, &session,
                           &command));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
   EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
 }
 
@@ -5673,15 +6062,15 @@ TEST_F(SessionTest, PendingDirectCommitLearningIsConfirmedByIMEOff) {
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
+      kMockLearningId, committed_command, "test_direct_commit"));
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
   commands::Command command;
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   EXPECT_TRUE(session.IMEOff(&command));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
   EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
 }
 
@@ -5698,15 +6087,15 @@ TEST_F(SessionTest, PendingDirectCommitLearningIsConfirmedByMakeSureIMEOff) {
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
+      kMockLearningId, committed_command, "test_direct_commit"));
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
   commands::Command command;
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   EXPECT_TRUE(session.MakeSureIMEOff(&command));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
   EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
 }
 
@@ -5721,9 +6110,9 @@ TEST_F(SessionTest, PendingDirectCommitLearningIgnoresEmptyResult) {
   commands::Command committed_command;
 
   EXPECT_FALSE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
+      kMockLearningId, committed_command, "test_direct_commit"));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, TestSendKey) {
@@ -6478,7 +6867,7 @@ TEST_F(SessionTest, ResetFocusedSegmentAfterCancel) {
   candidate->value = "い";
   candidate = segment->add_candidate();
   candidate->value = "位";
-  EXPECT_CALL(*converter, ResizeSegment(_, _, _, _))
+  EXPECT_CALL(*converter, ResizeSegments(_, _, _, _))
       .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
 
   command.Clear();
@@ -6593,7 +6982,7 @@ TEST_F(SessionTest, KeepFixedCandidateAfterSegmentWidthExpand) {
   candidate = segment->mutable_candidate(0);
   candidate->value = "った";
 
-  EXPECT_CALL(*converter, ResizeSegment(_, _, _, _))
+  EXPECT_CALL(*converter, ResizeSegments(_, _, _, _))
       .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
 
   command.Clear();
@@ -6715,7 +7104,7 @@ TEST_F(SessionTest, CommitSegmentAt2ndSegment) {
   candidate = segment->add_candidate();
   candidate->value = "は";
   segments.pop_front_segment();
-  EXPECT_CALL(*converter, ResizeSegment(_, _, _, _))
+  EXPECT_CALL(*converter, ResizeSegments(_, _, _, _))
       .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
 
   command.Clear();
@@ -7752,6 +8141,7 @@ TEST_F(SessionTest,
                            const ConversionRequest&,
                            Segments* segments) {
         committed_segments = *segments;
+        segments->set_revert_id(kMockLearningId);
       }));
 
   command.Clear();
@@ -7771,11 +8161,11 @@ TEST_F(SessionTest,
                 converter::Attribute::RERANKED,
             0);
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
   EXPECT_EQ(session_peer.pending_direct_commit_learning_().key, "きょう");
   EXPECT_EQ(session_peer.pending_direct_commit_learning_().value, "きょう");
-  EXPECT_NE(session_peer.pending_direct_commit_learning_().revert_context,
-            nullptr);
+  EXPECT_EQ(session_peer.pending_direct_commit_learning_().learning_id,
+            kMockLearningId);
 }
 
 TEST_F(SessionTest,
@@ -7920,17 +8310,19 @@ TEST_F(SessionTest,
   ASSERT_TRUE(session.ConvertCancel(&command));
 
   EXPECT_CALL(*converter, FinishConversion(_, _))
-      .WillOnce(Invoke([](const ConversionRequest&, Segments*) {}));
+      .WillOnce(Invoke([](const ConversionRequest&, Segments* segments) {
+        segments->set_revert_id(kMockLearningId);
+      }));
 
   command.Clear();
   InsertCharacterString("。", ".", &session, &command);
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
   command.Clear();
   ASSERT_TRUE(session.Backspace(&command));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest,
@@ -7973,7 +8365,7 @@ TEST_F(SessionTest,
   InsertCharacterString("。", ".", &session, &command);
 
   EXPECT_RESULT("あ。", command);
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest,
@@ -8027,7 +8419,7 @@ TEST_F(SessionTest,
   EXPECT_PREEDIT("きょう…", command);
   EXPECT_FALSE(command.output().has_result());
   EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, DirectCommitKeepsNumericPunctuationInComposition) {
@@ -8372,10 +8764,10 @@ TEST_F(SessionTest, FailedUndoDoesNotRevertLearningOrConsumeUndoContext) {
   committed.mutable_output()->mutable_result()->set_key("あめ");
   committed.mutable_output()->mutable_result()->set_value("雨");
   ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed, "test_failed_undo"));
-  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed, "test_failed_undo"));
+  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   ASSERT_TRUE(SendUndoWithId(commands::SessionCommand::PREPARE_UNDO,
                              peer.undo_contexts_().back().id, &session, &command));
@@ -8385,7 +8777,7 @@ TEST_F(SessionTest, FailedUndoDoesNotRevertLearningOrConsumeUndoContext) {
   EXPECT_TRUE(session.SendCommand(&command));
   EXPECT_FALSE(command.output().has_deletion_range());
   EXPECT_EQ(peer.undo_contexts_().size(), undo_count);
-  EXPECT_TRUE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_TRUE(peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, UndoChecksCommitIdBeforeRevertingLearning) {
@@ -8404,12 +8796,13 @@ TEST_F(SessionTest, UndoChecksCommitIdBeforeRevertingLearning) {
   commands::Command committed;
   committed.mutable_output()->mutable_result()->set_key("あいうえお");
   committed.mutable_output()->mutable_result()->set_value("あいうえお");
+  constexpr uint64_t kUnrelatedLearningId = kMockLearningId + 1;
   ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed, "test_checked_undo"));
+      kUnrelatedLearningId, committed, "test_checked_undo"));
 
   // A delayed undo must leave even an identically spelled commit intact.
   const uint64_t id = peer.undo_contexts_().back().id;
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   using C = commands::SessionCommand;
   ASSERT_TRUE(SendCommand(C::PREPARE_UNDO, &session, &command));
@@ -8429,14 +8822,19 @@ TEST_F(SessionTest, UndoChecksCommitIdBeforeRevertingLearning) {
   EXPECT_FALSE(command.output().has_candidate_window());
   EXPECT_FALSE(command.output().has_config());
   EXPECT_EQ(peer.undo_contexts_().size(), count);
-  EXPECT_TRUE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_TRUE(peer.pending_direct_commit_learning_().pending());
   Mock::VerifyAndClearExpectations(converter.get());
 
+  EXPECT_CALL(*converter,
+              RevertConversion(::testing::Pointee(::testing::Property(
+                                   &Segments::revert_id, kMockLearningId)),
+                               true));
   ASSERT_TRUE(SendUndoWithId(C::UNDO, id, &session, &command));
   ASSERT_TRUE(command.output().has_deletion_range());
   EXPECT_EQ(command.output().deletion_range().length(), 5);
   EXPECT_EQ(peer.undo_contexts_().size(), count - 1);
-  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_EQ(peer.pending_direct_commit_learning_().learning_id,
+            kUnrelatedLearningId);
 }
 
 TEST_F(SessionTest, RequestUndoDoesNotRollbackBeforeClientAcknowledgement) {
@@ -8451,17 +8849,17 @@ TEST_F(SessionTest, RequestUndoDoesNotRollbackBeforeClientAcknowledgement) {
   committed.mutable_output()->mutable_result()->set_key("あめ");
   committed.mutable_output()->mutable_result()->set_value("雨");
   ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed, "test_request_undo"));
-  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed, "test_request_undo"));
+  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   EXPECT_TRUE(session.RequestUndo(&command));
   EXPECT_TRUE(command.output().consumed());
   ASSERT_TRUE(command.output().has_callback());
   EXPECT_EQ(command.output().callback().session_command().type(),
             commands::SessionCommand::UNDO);
-  EXPECT_TRUE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_TRUE(peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, UndoForSingleSegment) {
@@ -8499,7 +8897,7 @@ TEST_F(SessionTest, UndoForSingleSegment) {
     EXPECT_FALSE(command.output().has_result());
     EXPECT_PREEDIT("あいうえお", command);
 
-    EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+    EXPECT_CALL(*converter, CommitConversionSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
     command.Clear();
     session.Commit(&command);
@@ -8528,7 +8926,7 @@ TEST_F(SessionTest, UndoForSingleSegment) {
     EXPECT_FALSE(command.output().has_result());
     EXPECT_PREEDIT("アイウエオ", command);
 
-    EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+    EXPECT_CALL(*converter, CommitConversionSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
     command.Clear();
     session.Commit(&command);
@@ -8557,7 +8955,7 @@ TEST_F(SessionTest, UndoForSingleSegment) {
     EXPECT_FALSE(command.output().has_result());
     EXPECT_PREEDIT("aiueo", command);
 
-    EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+    EXPECT_CALL(*converter, CommitConversionSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
     command.Clear();
     session.Commit(&command);
@@ -8576,7 +8974,7 @@ TEST_F(SessionTest, UndoForSingleSegment) {
   {
     // If capability does not support DELETE_PRECEDIGN_TEXT, Undo is not
     // performed.
-    EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+    EXPECT_CALL(*converter, CommitConversionSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
     command.Clear();
     session.Commit(&command);
@@ -8682,6 +9080,179 @@ TEST_F(SessionTest, RawCommitDoesNotReuseIdenticalPartialCommitUndoId) {
   EXPECT_FALSE(command.output().result().has_undo_id());
 }
 
+TEST_F(SessionTest, RejectedCandidateCommitKeepsEarlierUndo) {
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    InitSessionToPrecomposition(&session);
+    auto config = session.context().GetConfig();
+    config.set_use_live_conversion(live);
+    config.set_use_auto_conversion(false);
+    config.set_live_conversion_min_key_length(20);
+    config.set_use_zenz_live_correction(false);
+    session.SetConfig(config);
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session.set_client_capability(capability);
+    commands::Command command;
+    InsertCharacterChars("aiue", &session, &command);
+    Segments segments;
+    for (const auto& [key, value] :
+         {std::pair{"あ", "阿"}, std::pair{"い", "伊"},
+          std::pair{"う", "宇"}, std::pair{"え", "江"}}) {
+      Segment* segment = segments.add_segment();
+      segment->set_key(key);
+      AddCandidate(key, value, segment);
+    }
+    AddCandidate("う", "羽", segments.mutable_conversion_segment(2));
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    command.Clear();
+    ASSERT_TRUE(session.Convert(&command));
+    EXPECT_PREEDIT("阿伊宇江", command);
+    EXPECT_CALL(*converter, CommitSegments(_, ::testing::ElementsAre(0)))
+        .WillOnce([](Segments* segs, absl::Span<const int>) {
+          segs->mutable_conversion_segment(0)->set_segment_type(
+              Segment::SUBMITTED);
+          return true;
+        });
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
+    command.mutable_input()->mutable_command()->set_id(0);
+    ASSERT_TRUE(session.SendCommand(&command));
+    EXPECT_RESULT("阿", command);
+    EXPECT_PREEDIT("伊宇江", command);
+    ASSERT_TRUE(command.output().result().has_undo_id());
+    const uint64_t actual_undo_id = command.output().result().undo_id();
+
+    EXPECT_CALL(*converter, CommitSegmentValue(_, 0, 0)).WillOnce(Return(true));
+    command.Clear();
+    ASSERT_TRUE(session.SegmentFocusRight(&command));
+    EXPECT_CALL(*converter, FocusSegmentValue(_, 1, 1)).WillOnce(Return(true));
+    EXPECT_CALL(*converter, CommitSegments(_, ::testing::ElementsAre(0, 1)))
+        .WillOnce(Return(false));
+    EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
+    // The click selects 羽, but the two-choice submission was rejected.
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
+    command.mutable_input()->mutable_command()->set_id(1);
+    EXPECT_FALSE(session.SendCommand(&command));
+    EXPECT_TRUE(command.output().consumed());
+    EXPECT_FALSE(command.output().has_result());
+    EXPECT_PREEDIT("伊羽江", command);
+    EXPECT_EQ(session.context().composer().GetQueryForConversion(), "いうえ");
+    EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+
+    // Both mode-off paths also depend on a successful final commit.
+    EXPECT_CALL(*converter, CommitConversionSegments(
+                                _, ::testing::ElementsAre(0, 1, 0)))
+        .Times(2)
+        .WillRepeatedly(Return(false));
+    command.Clear();
+    EXPECT_FALSE(session.IMEOff(&command));
+    EXPECT_FALSE(command.output().has_result());
+    SetSendCommandCommand(commands::SessionCommand::TURN_OFF_IME, &command);
+    EXPECT_FALSE(session.SendCommand(&command));
+    EXPECT_FALSE(command.output().has_result());
+    EXPECT_PREEDIT("伊羽江", command);
+    EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+
+    // The rejected click did not overwrite the previous confirmed commit
+    // or create an Undo entry pointing to text that wasn't inserted.
+    SetSendCommandCommand(commands::SessionCommand::PREPARE_UNDO, &command);
+    command.mutable_input()->mutable_command()->set_undo_id(actual_undo_id);
+    ASSERT_TRUE(session.SendCommand(&command));
+    ASSERT_TRUE(command.output().has_deletion_range());
+    EXPECT_EQ(command.output().deletion_range().length(), 1);
+    EXPECT_PREEDIT("阿伊宇江", command);
+    EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
+    SetSendCommandCommand(commands::SessionCommand::UNDO, &command);
+    command.mutable_input()->mutable_command()->set_undo_id(actual_undo_id);
+    ASSERT_TRUE(session.SendCommand(&command));
+    ASSERT_TRUE(command.output().has_deletion_range());
+    EXPECT_EQ(command.output().deletion_range().length(), 1);
+    EXPECT_PREEDIT("阿伊宇江", command);
+  }
+}
+
+TEST_F(SessionTest, RejectedFullPrefixLeavesTheNextKeyEditable) {
+  for (const bool live : {false, true}) {
+    for (const absl::string_view next : {"Enter", "Esc", "i", "Backspace"}) {
+      SCOPED_TRACE(absl::StrCat("live=", live, " next=", next));
+      MockEngine engine;
+      auto converter = CreateEngineConverterMock(&engine);
+      Session session(engine);
+      InitSessionToPrecomposition(&session);
+      auto config = session.context().GetConfig();
+      config.set_session_keymap(config::Config::MACOS);
+      config.set_use_live_conversion(live);
+      config.set_use_auto_conversion(false);
+      config.set_live_conversion_min_key_length(3);
+      config.set_use_zenz_live_correction(false);
+      session.SetConfig(config);
+      Segments segments;
+      for (const auto& [key, value] :
+           {std::pair{"あ", "阿"}, std::pair{"い", "伊"},
+            std::pair{"う", "宇"}}) {
+        Segment* segment = segments.add_segment();
+        segment->set_key(key);
+        AddCandidate(key, value, segment);
+      }
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+      commands::Command command;
+      InsertCharacterChars("aiu", &session, &command);
+      if (live) {
+        // Expose the conversion's list rather than a passive suggestion.
+        ASSERT_TRUE(SendKey("Space", &session, &command));
+      } else {
+        command.Clear();
+        ASSERT_TRUE(session.Convert(&command));
+      }
+      ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
+      EXPECT_PREEDIT("阿伊宇", command);
+      EXPECT_CALL(*converter, CommitSegmentValue(_, _, 0))
+          .Times(2)
+          .WillRepeatedly(Return(true));
+      command.Clear();
+      ASSERT_TRUE(session.SegmentFocusRight(&command));
+      ASSERT_TRUE(session.SegmentFocusRight(&command));
+      EXPECT_CALL(*converter, CommitConversionSegments(
+                                  _, ::testing::ElementsAre(0, 0, 0)))
+          .WillOnce(Return(false));
+      EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
+      SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
+      command.mutable_input()->mutable_command()->set_id(0);
+      EXPECT_FALSE(session.SendCommand(&command));
+      EXPECT_FALSE(command.output().has_result());
+      EXPECT_FALSE(command.output().status().undo_available());
+      EXPECT_PREEDIT("阿伊宇", command);
+      EXPECT_EQ(session.context().composer().GetQueryForConversion(), "あいう");
+      ASSERT_TRUE(Mock::VerifyAndClearExpectations(converter.get()));
+
+      const bool commits = next == "Enter" || (!live && next == "i");
+      EXPECT_CALL(*converter, CommitConversionSegments(_, _)).Times(commits);
+      EXPECT_CALL(*converter, FinishConversion(_, _)).Times(commits);
+      ASSERT_TRUE(SendKey(next, &session, &command));
+      if (commits) {
+        EXPECT_RESULT("阿伊宇", command);
+        EXPECT_EQ(command.output().result().key(), "あいう");
+      } else {
+        EXPECT_FALSE(command.output().has_result());
+      }
+      if (next == "Enter") {
+        EXPECT_FALSE(command.output().has_preedit());
+      } else {
+        EXPECT_EQ(session.context().composer().GetQueryForConversion(),
+                  next == "Esc" ? "あいう"
+                  : next == "Backspace" ? "あい"
+                  : live                ? "あいうい"
+                                        : "い");
+      }
+    }
+  }
+}
+
 TEST_F(SessionTest, UndoForMultipleSegments) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
@@ -8740,9 +9311,9 @@ TEST_F(SessionTest, UndoForMultipleSegments) {
     segments.mutable_segment(2)->set_segment_type(Segment::FREE);
     EXPECT_CALL(*converter, CommitSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
-    command.Clear();
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
     command.mutable_input()->mutable_command()->set_id(1);
-    session.CommitCandidate(&command);
+    session.SendCommand(&command);
     EXPECT_PREEDIT("cand2-1cand3-1", command);
     EXPECT_RESULT("cand1-2", command);
     EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
@@ -8764,9 +9335,9 @@ TEST_F(SessionTest, UndoForMultipleSegments) {
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
     command.Clear();
     session.SegmentFocusRight(&command);
-    command.Clear();
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
     command.mutable_input()->mutable_command()->set_id(1);
-    session.CommitCandidate(&command);
+    session.SendCommand(&command);
     // "cand2-2" is focused
     EXPECT_PREEDIT("cand3-1", command);
     EXPECT_RESULT("cand1-1cand2-2", command);
@@ -8831,11 +9402,9 @@ TEST_F(SessionTest, UndoForMultipleSegments) {
     segments.mutable_segment(2)->set_segment_type(Segment::FREE);
     EXPECT_CALL(*converter, CommitSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
-    // "cand3-2" is focused, but once CommitSegment() runs, which commits
-    // the first segment (Ctrl + N on MS-IME),
-    // the last segment goes back to the initial candidate ("cand3-1").
+    // The first-segment commit does not consume the last segment's choice.
     session.CommitSegment(&command);
-    EXPECT_PREEDIT("cand2-1cand3-1", command);
+    EXPECT_PREEDIT("cand2-1cand3-2", command);
     EXPECT_RESULT("cand1-1", command);
     EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
 
@@ -8897,10 +9466,10 @@ TEST_F(SessionTest, UndoForCommittedBracketPairIssue284235847) {
     segments.mutable_segment(1)->set_segment_type(Segment::FREE);
     EXPECT_CALL(*converter, CommitSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
-    command.Clear();
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
     // The first segment has only 「あ」. ID 1 belongs to the next segment.
     command.mutable_input()->mutable_command()->set_id(0);
-    session.CommitCandidate(&command);
+    session.SendCommand(&command);
     // -> preedit: "かっこ", result: "あ", state: CONVERSION
     ASSERT_EQ(command.output().result().value(), "あ");
     EXPECT_PREEDIT("かっこ", command);
@@ -8908,9 +9477,9 @@ TEST_F(SessionTest, UndoForCommittedBracketPairIssue284235847) {
     // Move to second segment and do the same thing.
     command.Clear();
     session.SegmentFocusRight(&command);
-    command.Clear();
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
     command.mutable_input()->mutable_command()->set_id(1);
-    session.CommitCandidate(&command);
+    session.SendCommand(&command);
     // -> preedit: empty, result: "（）", state: PRECOMPOSITION
   }
 
@@ -8983,9 +9552,9 @@ TEST_F(SessionTest, MultipleUndo) {
   segments.mutable_segment(2)->set_segment_type(Segment::FREE);
   EXPECT_CALL(*converter, CommitSegments(_, _))
       .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
-  command.Clear();
+  SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
   command.mutable_input()->mutable_command()->set_id(1);
-  session.CommitCandidate(&command);
+  session.SendCommand(&command);
   EXPECT_PREEDIT("cand2-1cand3-1", command);
   EXPECT_RESULT("cand1-2", command);
   segments.mutable_segment(0)->set_segment_type(Segment::SUBMITTED);
@@ -8993,9 +9562,9 @@ TEST_F(SessionTest, MultipleUndo) {
   segments.mutable_segment(2)->set_segment_type(Segment::FREE);
   EXPECT_CALL(*converter, CommitSegments(_, _))
       .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
-  command.Clear();
+  SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
   command.mutable_input()->mutable_command()->set_id(1);
-  session.CommitCandidate(&command);
+  session.SendCommand(&command);
   EXPECT_PREEDIT("cand3-1", command);
   EXPECT_RESULT("cand2-2", command);
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
@@ -9060,7 +9629,7 @@ TEST_F(SessionTest, UndoOrRewindUndo) {
       EXPECT_FALSE(command.output().has_result());
       EXPECT_PREEDIT("あいうえお", command);
 
-      EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+      EXPECT_CALL(*converter, CommitConversionSegments(_, _))
           .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
       command.Clear();
       session.Commit(&command);
@@ -9109,7 +9678,7 @@ TEST_F(SessionTest, UndoOrRewindRewind) {
     EXPECT_FALSE(command.output().has_result());
     EXPECT_PREEDIT("あいうえお", command);
 
-    EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+    EXPECT_CALL(*converter, CommitConversionSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
     command.Clear();
     session.Commit(&command);
@@ -9941,7 +10510,7 @@ TEST_F(SessionTest, T13NWithResegmentation) {
 
     const ConversionRequest request = CreateConversionRequest(session);
     FillT13Ns(request, &segments);
-    EXPECT_CALL(*converter, ResizeSegment(_, _, _, _))
+    EXPECT_CALL(*converter, ResizeSegments(_, _, _, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
   }
 
@@ -11066,6 +11635,271 @@ class TypingCorrectionRegressionTest : public SessionTest {
   config::Config config_;
   commands::Command command_;
 };
+
+TEST_F(SessionTest, LinkedNumberWidthFollowsTheVisibleChoiceWhenEditing) {
+  enum class Operation { kEnter, kAppend, kDeleteTheAppend, kReselect };
+  auto engine = EngineFactory::Create().value();
+  for (bool live : {false, true}) {
+    for (bool click : {false, true}) {
+      for (const char* left : {"１", "1️⃣"}) {
+        for (Operation operation :
+             {Operation::kEnter, Operation::kAppend,
+              Operation::kDeleteTheAppend, Operation::kReselect}) {
+          SCOPED_TRACE(::testing::Message()
+                       << live << '/' << click << '/' << left << '/'
+                       << static_cast<int>(operation));
+          engine->ClearUserHistory();
+          engine->ClearUserPrediction();
+          engine->Wait();
+          Session session(*engine);
+          InitSessionToPrecomposition(&session);
+          config::Config config;
+          config::ConfigHandler::GetDefaultConfig(&config);
+          config.set_session_keymap(config::Config::MACOS);
+          config.set_use_live_conversion(live);
+          config.set_use_zenz_live_correction(false);
+          config.set_use_auto_conversion(false);
+          config.set_use_direct_commit(false);
+          config.set_show_candidate_window_on_initial_conversion(true);
+          session.SetConfig(config);
+          session.SetKeyMapManager(
+              std::make_shared<keymap::KeyMapManager>(config));
+          commands::Command command;
+          InsertCharacterChars("ichini", &session, &command);
+          ASSERT_TRUE(SendKey("Space", &session, &command));
+          ASSERT_TRUE(SendKey("Shift Left", &session, &command));
+          const auto keys = [&] {
+            std::vector<std::string> reading;
+            for (const auto& segment : command.output().preedit().segment()) {
+              reading.push_back(segment.key());
+            }
+            return reading;
+          };
+          ASSERT_THAT(keys(), ElementsAre("いち", "に"));
+          const auto choose = [&](absl::string_view value, int segment) {
+            if (click) {
+              std::optional<int> id;
+              for (const auto& candidate :
+                   command.output().all_candidate_words().candidates()) {
+                if (candidate.value() == value) {
+                  id = candidate.id();
+                  break;
+                }
+              }
+              ASSERT_TRUE(id.has_value()) << value;
+              SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE,
+                                    &command);
+              command.mutable_input()->mutable_command()->set_id(*id);
+              ASSERT_TRUE(session.SendCommand(&command));
+            } else if (command.output().preedit().segment(segment).value() ==
+                       value) {
+              // Navigate away and back to make a new explicit choice of the
+              // already displayed candidate, not just enter the segment.
+              ASSERT_TRUE(SendKey("Down", &session, &command));
+              ASSERT_TRUE(SendKey("Up", &session, &command));
+            } else {
+              for (int i = 0; i < 32; ++i) {
+                ASSERT_TRUE(SendKey("Down", &session, &command));
+                ASSERT_LT(segment, command.output().preedit().segment_size());
+                if (command.output().preedit().segment(segment).value() ==
+                    value)
+                  break;
+              }
+            }
+            ASSERT_LT(segment, command.output().preedit().segment_size());
+            ASSERT_EQ(command.output().preedit().segment(segment).value(),
+                      value);
+          };
+          ASSERT_TRUE(SendKey("Right", &session, &command));
+          ASSERT_NO_FATAL_FAILURE(choose("2", 1));
+          ASSERT_TRUE(SendKey("Left", &session, &command));
+          ASSERT_NO_FATAL_FAILURE(choose(left, 0));
+          ASSERT_TRUE(SendKey("Right", &session, &command));
+          ASSERT_THAT(keys(), ElementsAre("いち", "に"));
+          // A direct click on 1️⃣ does not change the right width. Down passes
+          // through １ on the way to 1️⃣, so that operation already linked it.
+          const bool did_link = absl::string_view(left) == "１" || !click;
+          const char* right = did_link ? "２" : "2";
+          const std::string linked = absl::StrCat(left, right);
+          const std::string linked_with_tail = absl::StrCat(linked, "位");
+          ASSERT_EQ(GetComposition(command), linked);
+          if (operation == Operation::kEnter) {
+            ASSERT_TRUE(SendKey("Enter", &session, &command));
+            EXPECT_RESULT(linked, command);
+            continue;
+          }
+
+          if (operation == Operation::kReselect) {
+            ASSERT_NO_FATAL_FAILURE(choose(right, 1));
+          }
+          ASSERT_TRUE(SendKey("i", &session, &command));
+          if (!live) {
+            EXPECT_RESULT(linked, command);
+            EXPECT_EQ(GetComposition(command), "い");
+            ASSERT_TRUE(SendKey(operation == Operation::kDeleteTheAppend
+                                    ? "Backspace"
+                                    : "Enter",
+                                &session, &command));
+            if (operation == Operation::kDeleteTheAppend) {
+              EXPECT_FALSE(command.output().has_result());
+              EXPECT_FALSE(command.output().has_preedit());
+            } else {
+              EXPECT_RESULT("い", command);
+            }
+            continue;
+          }
+
+          EXPECT_FALSE(command.output().has_result());
+          EXPECT_THAT(keys(), ElementsAre("いち", "に", "い"));
+          EXPECT_EQ(GetComposition(command), linked_with_tail);
+          if (operation == Operation::kDeleteTheAppend) {
+            ASSERT_TRUE(SendKey("Backspace", &session, &command));
+            EXPECT_EQ(GetComposition(command), linked);
+            EXPECT_THAT(keys(), ElementsAre("いち", "に"));
+          }
+          ASSERT_TRUE(SendKey("Enter", &session, &command));
+          const std::string& expected = operation == Operation::kDeleteTheAppend
+                                            ? linked
+                                            : linked_with_tail;
+          EXPECT_RESULT(expected, command);
+          const auto& history =
+              engine->GetModulesForTesting().GetUserHistoryStorage();
+          const auto reading =
+              operation == Operation::kDeleteTheAppend ? "いちに" : "いちにい";
+          const auto learned = history.Lookup(reading, expected);
+          ASSERT_TRUE(learned);
+          EXPECT_GT(learned->suggestion_freq(), 0);
+          EXPECT_FALSE(history.Lookup(
+              reading,
+              absl::StrCat(
+                  left, did_link ? "2" : "２",
+                  operation == Operation::kDeleteTheAppend ? "" : "位")));
+        }
+      }
+    }
+  }
+}
+
+TEST_F(SessionTest, PreserveAChoiceOutsideTheCommittedPrefix) {
+  enum class Operation { kFirst, kThroughFocus, kAll };
+  auto engine = EngineFactory::Create().value();
+  for (bool live : {false, true}) {
+    for (bool click : {false, true}) {
+      for (bool far_focus : {false, true}) {
+        for (Operation op :
+             {Operation::kFirst, Operation::kThroughFocus, Operation::kAll}) {
+          for (bool append : {false, true}) {
+            SCOPED_TRACE(::testing::Message()
+                         << live << '/' << click << '/' << far_focus << '/'
+                         << static_cast<int>(op) << '/' << append);
+            engine->ClearUserHistory();
+            engine->ClearUserPrediction();
+            engine->Wait();
+            Session session(*engine);
+            InitSessionToPrecomposition(&session);
+            config::Config config;
+            config::ConfigHandler::GetDefaultConfig(&config);
+            config.set_session_keymap(config::Config::MSIME);
+            config.set_use_live_conversion(live);
+            config.set_use_zenz_live_correction(false);
+            config.set_use_auto_conversion(false);
+            config.set_use_direct_commit(false);
+            config.set_show_candidate_window_on_initial_conversion(true);
+            session.SetConfig(config);
+            session.SetKeyMapManager(
+                std::make_shared<keymap::KeyMapManager>(config));
+            commands::Command command;
+            InsertCharacterChars("konohashi", &session, &command);
+            ASSERT_TRUE(SendKey("Space", &session, &command));
+            ASSERT_EQ(command.output().preedit().segment_size(), 2);
+            ASSERT_EQ(command.output().preedit().segment(0).key(), "この");
+            ASSERT_EQ(command.output().preedit().segment(1).key(), "はし");
+            ASSERT_EQ(GetComposition(command), "この橋");
+            ASSERT_TRUE(SendKey("Right", &session, &command));
+            const auto select_by_id =
+                [&](commands::SessionCommand::CommandType type,
+                    absl::string_view spelling) {
+                  std::optional<int> id;
+                  for (const auto& candidate :
+                       command.output().all_candidate_words().candidates()) {
+                    if (candidate.value() == spelling) {
+                      id = candidate.id();
+                      break;
+                    }
+                  }
+                  ASSERT_TRUE(id.has_value()) << spelling;
+                  SetSendCommandCommand(type, &command);
+                  command.mutable_input()->mutable_command()->set_id(*id);
+                  ASSERT_TRUE(session.SendCommand(&command));
+                };
+            if (click) {
+              ASSERT_NO_FATAL_FAILURE(select_by_id(
+                  commands::SessionCommand::SELECT_CANDIDATE, "箸"));
+            } else {
+              for (int i = 0; i < 12 && GetComposition(command) != "この箸";
+                   ++i) {
+                ASSERT_TRUE(SendKey("Down", &session, &command));
+              }
+            }
+            ASSERT_EQ(GetComposition(command), "この箸");
+            if (!far_focus) ASSERT_TRUE(SendKey("Left", &session, &command));
+
+            const auto& history =
+                engine->GetModulesForTesting().GetUserHistoryStorage();
+            const bool partial = op == Operation::kFirst ||
+                                 (op == Operation::kThroughFocus && !far_focus);
+            switch (op) {
+              case Operation::kFirst:
+                ASSERT_TRUE(SendKey("Ctrl Down", &session, &command));
+                break;
+              case Operation::kThroughFocus:
+                ASSERT_NO_FATAL_FAILURE(
+                    select_by_id(commands::SessionCommand::SUBMIT_CANDIDATE,
+                                 far_focus ? "箸" : "この"));
+                break;
+              case Operation::kAll:
+                ASSERT_TRUE(SendKey("Enter", &session, &command));
+                break;
+            }
+            EXPECT_RESULT(partial ? "この" : "この箸", command);
+            if (partial) {
+              EXPECT_FALSE(history.Lookup("この", "この"));
+              EXPECT_EQ(session.context().composer().GetQueryForConversion(),
+                        "はし");
+              ASSERT_EQ(command.output().preedit().segment_size(), 1);
+              EXPECT_EQ(command.output().preedit().segment(0).key(), "はし");
+              EXPECT_EQ(GetComposition(command), "箸");
+            } else {
+              EXPECT_FALSE(command.output().has_preedit());
+            }
+
+            if (append) {
+              ASSERT_TRUE(SendKey("i", &session, &command));
+              if (partial && live) {
+                EXPECT_FALSE(command.output().has_result());
+                EXPECT_EQ(GetComposition(command), "箸医");
+              } else {
+                if (partial) EXPECT_RESULT("箸", command);
+                EXPECT_EQ(GetComposition(command), "い");
+              }
+            }
+            if (partial || append) {
+              ASSERT_TRUE(SendKey("Enter", &session, &command));
+              EXPECT_RESULT(append ? (partial && live ? "箸医" : "い") : "箸",
+                            command);
+            }
+            const bool merged_tail = append && partial && live;
+            const auto learned =
+                history.Lookup(merged_tail ? "このはしい" : "このはし",
+                               merged_tail ? "この箸医" : "この箸");
+            EXPECT_TRUE(learned && learned->suggestion_freq() > 0);
+            EXPECT_FALSE(history.Lookup("このはし", "この橋"));
+          }
+        }
+      }
+    }
+  }
+}
 
 TEST_F(TypingCorrectionRegressionTest, RewritingAnInflectionKeepsOriginalWord) {
   for (const auto& [raw, replacement, edited, original] :
@@ -13012,7 +13846,8 @@ TEST_F(SessionTest, ActualLiveStaleZenzCallbackAfterVisibleReplyAndRevert) {
   command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
   *command.mutable_input()->mutable_command() = stale_callback;
   ASSERT_TRUE(session.SendCommand(&command));
-  EXPECT_TRUE(command.output().consumed());
+  EXPECT_FALSE(command.output().consumed());
+  EXPECT_FALSE(command.output().has_callback());
   EXPECT_PREEDIT("亜衣", command);
 
   ASSERT_TRUE(SendKey("Space", &session, &command));
@@ -13024,7 +13859,8 @@ TEST_F(SessionTest, ActualLiveStaleZenzCallbackAfterVisibleReplyAndRevert) {
   command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
   *command.mutable_input()->mutable_command() = stale_callback;
   ASSERT_TRUE(session.SendCommand(&command));
-  EXPECT_TRUE(command.output().consumed());
+  EXPECT_FALSE(command.output().consumed());
+  EXPECT_FALSE(command.output().has_callback());
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_TRUE(peer.live_conversion_active_());
   EXPECT_EQ(session.context().composer().GetQueryForConversion(), "あい");
@@ -13040,6 +13876,7 @@ TEST_F(SessionTest, ActualLiveStaleZenzCallbackAfterVisibleReplyAndRevert) {
   command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
   *command.mutable_input()->mutable_command() = stale_callback;
   ASSERT_TRUE(session.SendCommand(&command));
+  EXPECT_FALSE(command.output().consumed());
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
   EXPECT_FALSE(command.output().has_preedit());
   EXPECT_FALSE(command.output().has_result());
@@ -13166,7 +14003,8 @@ TEST_F(SessionTest, ActualLiveOldZenzCallbackAfterContinuedTyping) {
   command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
   *command.mutable_input()->mutable_command() = old_callback;
   ASSERT_TRUE(session.SendCommand(&command));
-  EXPECT_TRUE(command.output().consumed());
+  EXPECT_FALSE(command.output().consumed());
+  EXPECT_FALSE(command.output().has_callback());
   EXPECT_EQ(session.context().composer().GetQueryForConversion(), "あいう");
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_TRUE(peer.live_conversion_active_());
@@ -15085,7 +15923,7 @@ TEST_F(SessionTest, ClearUndoOnResetContext) {
     EXPECT_FALSE(command.output().has_result());
     EXPECT_SINGLE_SEGMENT("あいうえお", command);
 
-    EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+    EXPECT_CALL(*converter, CommitConversionSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
     command.Clear();
     session.Commit(&command);
@@ -15129,7 +15967,7 @@ TEST_F(SessionTest, IssueRevert) {
   // Changes the state to PRECOMPOSITION
   session.IMEOn(&command);
 
-  EXPECT_CALL(*converter, RevertConversion(_));
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   EXPECT_CALL(*converter, ResetConversion(_));
   session.Revert(&command);
   EXPECT_FALSE(command.output().consumed());
@@ -15152,7 +15990,7 @@ TEST_F(SessionTest, TestSendKeyRevertDoesNotModifyConverterOrUndoContext) {
 
   // TEST_SEND_KEY must only report that the application's Backspace passes
   // through; the actual Revert is performed once by SEND_KEY.
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   EXPECT_CALL(*converter, ResetConversion(_)).Times(0);
   commands::Command command;
   ASSERT_TRUE(TestSendKey("Backspace", &session, &command));
@@ -15160,7 +15998,7 @@ TEST_F(SessionTest, TestSendKeyRevertDoesNotModifyConverterOrUndoContext) {
   EXPECT_EQ(peer.undo_contexts_().size(), undo_count);
   Mock::VerifyAndClearExpectations(converter.get());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(1);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(1);
   EXPECT_CALL(*converter, ResetConversion(_)).Times(1);
   ASSERT_TRUE(SendKey("Backspace", &session, &command));
   EXPECT_FALSE(command.output().consumed());
@@ -15187,7 +16025,7 @@ TEST_F(SessionTest, CancelKeyForCompositionOrConversionRevertsHistoryAfterCommit
   // precomposition state.  After a commit, a key assigned to Cancel should
   // still rollback the just-learned history and be echoed back so that the
   // application can handle the key event.
-  EXPECT_CALL(*converter, RevertConversion(_));
+  EXPECT_CALL(*converter, RevertConversion(_, _));
   EXPECT_CALL(*converter, ResetConversion(_));
 
   commands::Command command;
@@ -15214,7 +16052,7 @@ TEST_F(SessionTest, TestSendKeyCancelKeyIsReadOnlyUntilSendKey) {
 
   // TSF probes before it actually sends the key. The probe must not change
   // converter learning or its reversible history.
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   EXPECT_CALL(*converter, ResetConversion(_)).Times(0);
 
   commands::Command command;
@@ -15224,7 +16062,7 @@ TEST_F(SessionTest, TestSendKeyCancelKeyIsReadOnlyUntilSendKey) {
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
   Mock::VerifyAndClearExpectations(converter.get());
 
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(1);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(1);
   EXPECT_CALL(*converter, ResetConversion(_)).Times(1);
   command.Clear();
   ASSERT_TRUE(SetSendKeyCommand("Ctrl z", &command));
@@ -15326,13 +16164,15 @@ TEST_F(SessionTest, LiveChoiceLearningAtDirectCommit) {
           .WillOnce(DoAll(SetArgPointee<2>(text),
                           SetArgPointee<3>(SurfacePrefixOutcome::kApplied),
                           Return(true)));
-      EXPECT_CALL(*converter, CommitSegmentValue(_, 1, 0))
-          .WillOnce(Return(true));
     }
-    EXPECT_CALL(*converter, CommitSegmentValue(_, 0, c.corrected ? 0 : 1))
+    const std::vector<int> ids = c.corrected ? std::vector<int>{0, 0}
+                                            : std::vector<int>{1};
+    EXPECT_CALL(*converter,
+                CommitConversionSegments(_, ::testing::ElementsAreArray(ids)))
         .WillOnce(Return(true));
     EXPECT_CALL(*converter, FinishConversion(_, _))
         .WillOnce([&](const ConversionRequest& request, Segments* segments) {
+          segments->set_revert_id(kMockLearningId);
           EXPECT_EQ(request.key(), c.corrected ? "あい" : "あ");
           if (c.corrected) {
             ASSERT_EQ(segments->conversion_segments_size(), 2);
@@ -15352,7 +16192,7 @@ TEST_F(SessionTest, LiveChoiceLearningAtDirectCommit) {
     }
     EXPECT_RESULT(c.value, command);
     EXPECT_FALSE(command.output().has_preedit());
-    EXPECT_EQ(peer.pending_direct_commit_learning_().pending, c.punctuation);
+    EXPECT_EQ(peer.pending_direct_commit_learning_().pending(), c.punctuation);
     if (c.punctuation) {
       EXPECT_EQ(peer.pending_direct_commit_learning_().value,
                 c.corrected ? "阿伊" : "阿");
@@ -15379,15 +16219,15 @@ TEST_F(SessionTest, PendingDirectCommitLearningIsDiscardedByCancelKeyEchoBack) {
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   ASSERT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed_command, "test_direct_commit"));
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
   commands::Command command;
   ASSERT_TRUE(SetSendKeyCommand("Ctrl z", &command));
   EXPECT_TRUE(session.SendKey(&command));
 
   EXPECT_FALSE(command.output().consumed());
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest,
@@ -15410,20 +16250,20 @@ TEST_F(SessionTest,
   committed_command.mutable_output()->mutable_result()->set_value("雨");
 
   ASSERT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      committed_command, "test_direct_commit"));
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+      kMockLearningId, committed_command, "test_direct_commit"));
+  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
   commands::Command command;
   ASSERT_TRUE(SetSendKeyCommand("Ctrl z", &command));
   EXPECT_TRUE(session.TestSendKey(&command));
 
   EXPECT_FALSE(command.output().consumed());
-  EXPECT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_TRUE(session_peer.pending_direct_commit_learning_().pending());
 
   command.Clear();
   ASSERT_TRUE(SetSendKeyCommand("Ctrl z", &command));
   EXPECT_TRUE(session.SendKey(&command));
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, TestSendKeyDoesNotResetActiveZeroQuerySuggestion) {
@@ -15482,15 +16322,18 @@ TEST_F(SessionTest, Issue3428520) {
   EXPECT_FALSE(command.output().has_result());
   EXPECT_SINGLE_SEGMENT("あいうえお", command);
 
-  EXPECT_CALL(*converter, CommitSegmentValue(_, _, _)).WillOnce(Return(true));
-  EXPECT_CALL(*converter, FinishConversion(_, _));
+  EXPECT_CALL(*converter, CommitConversionSegments(_, _)).WillOnce(Return(true));
+  EXPECT_CALL(*converter, FinishConversion(_, _))
+      .WillOnce([](const ConversionRequest&, Segments* committed) {
+        committed->set_revert_id(kMockLearningId);
+      });
   command.Clear();
   session.Commit(&command);
   EXPECT_FALSE(command.output().has_preedit());
   EXPECT_RESULT("あいうえお", command);
 
   // RevertConversion must be called.
-  EXPECT_CALL(*converter, RevertConversion(_));
+  EXPECT_CALL(*converter, RevertConversion(_, _));
   command.Clear();
   session.Undo(&command);
 }
@@ -16391,9 +17234,9 @@ TEST_F(SessionTest, CommitCandidateAt2ndOf3Segments) {
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
   }
 
-  command.Clear();
+  SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
   command.mutable_input()->mutable_command()->set_id(0);
-  ASSERT_TRUE(session.CommitCandidate(&command));
+  ASSERT_TRUE(session.SendCommand(&command));
   EXPECT_PREEDIT("抜いた", command);
   EXPECT_SINGLE_SEGMENT_AND_KEY("抜いた", "ぬいた", command);
   EXPECT_RESULT("猫のしっぽを", command);
@@ -16442,9 +17285,9 @@ TEST_F(SessionTest, CommitCandidateAt3rdOf3Segments) {
   session.SegmentFocusRight(&command);
   // "猫の|しっぽを|[抜いた]"
 
-  command.Clear();
+  SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
   command.mutable_input()->mutable_command()->set_id(0);
-  ASSERT_TRUE(session.CommitCandidate(&command));
+  ASSERT_TRUE(session.SendCommand(&command));
   EXPECT_FALSE(command.output().has_preedit());
   EXPECT_RESULT("猫のしっぽを抜いた", command);
 }
@@ -16501,8 +17344,13 @@ TEST_F(SessionTest, ExplicitDesktopSuggestionCommitKeepsLearningProvenance) {
 
     Segments selected = suggestions;
     selected.mutable_conversion_segment(0)->move_candidate(1, 0);
-    EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
-        .WillOnce(DoAll(SetArgPointee<0>(selected), Return(true)));
+    if (focus_first) {
+      EXPECT_CALL(*converter, CommitConversionSegments(_, _))
+          .WillOnce(DoAll(SetArgPointee<0>(selected), Return(true)));
+    } else {
+      EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
+          .WillOnce(DoAll(SetArgPointee<0>(selected), Return(true)));
+    }
     bool saw_learning = false;
     EXPECT_CALL(*converter, FinishConversion(_, _))
         .WillOnce(Invoke([&saw_learning](const ConversionRequest& request,
@@ -16649,7 +17497,7 @@ TEST_F(SessionTest, FocusedSuggestionExpansionSurvivesReplacementEdgeCases) {
     if (scenario == 3) {
       // A failed expansion still leaves this as a focused suggestion, so the
       // verified-suggestion learning provenance must survive until commit.
-      EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _))
+      EXPECT_CALL(*converter, CommitConversionSegments(_, _))
           .WillOnce(DoAll(SetArgPointee<0>(suggestions), Return(true)));
       bool saw_learning = false;
       EXPECT_CALL(*converter, FinishConversion(_, _))
@@ -17919,7 +18767,7 @@ TEST_F(SessionTest, UndoKeyAction) {
     EXPECT_FALSE(command.output().has_result());
     EXPECT_PREEDIT("あいうえお", command);
 
-    EXPECT_CALL(*converter, CommitSegmentValue(_, _, _))
+    EXPECT_CALL(*converter, CommitConversionSegments(_, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
     command.Clear();
     session.Commit(&command);
@@ -19491,7 +20339,7 @@ TEST_F(SessionTest, SetConfig) {
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
   Session session(engine);
   SessionTestPeer session_peer(session);
-  session_peer.PushUndoContext();
+  session_peer.PushUndoContext(std::make_unique<ImeContext>(session.context()));
   session.SetConfig(config);
 
   EXPECT_EQ(config.get(), &session_peer.context_()->GetConfig());
@@ -19726,6 +20574,7 @@ TEST_F(SessionTest,
                            const ConversionRequest&,
                            Segments* segments) {
         committed_segments = *segments;
+        segments->set_revert_id(kMockLearningId);
       }));
 
   command.Clear();
@@ -19733,7 +20582,7 @@ TEST_F(SessionTest,
 
   EXPECT_TRUE(command.output().consumed());
   EXPECT_RESULT_AND_KEY("おつかれぺん。", "おつかれぺん。", command);
-  EXPECT_TRUE(session_peer.pending_direct_commit_learning_().pending);
+  EXPECT_TRUE(session_peer.pending_direct_commit_learning_().pending());
   EXPECT_EQ(session_peer.pending_direct_commit_learning_().key,
             "おつかれぺん");
   EXPECT_EQ(session_peer.pending_direct_commit_learning_().value,
@@ -20139,6 +20988,24 @@ class BlockingZenzClient final : public ZenzClient {
   }
 };
 
+// A live transport with no answer, released only by cancellation, not by
+// wall-clock timing. Tests control the Session deadline independently.
+class UnansweredZenzClient final : public ZenzClient {
+ public:
+  bool IsAvailable() const override { return true; }
+  ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+    std::mutex mutex;
+    std::condition_variable wake;
+    ScopedInterrupt interrupt(*this, [&] {
+      std::lock_guard<std::mutex> lock(mutex);
+      wake.notify_one();
+    });
+    std::unique_lock<std::mutex> lock(mutex);
+    wake.wait(lock, [&] { return IsCancelRequested() || IsStopRequested(); });
+    return {};
+  }
+};
+
 class ZenzVerifyAnswerClient final : public ZenzClient {
  public:
   // The prompts the client is asked about.
@@ -20251,6 +21118,80 @@ TEST_F(SessionTest, ZenzVerifyFixesLiveConversionAlongMozcPaths) {
   EXPECT_EQ(calls->load(), 2);
   EXPECT_EQ(session_peer.zenz_live_value_(), "愛うえお")
       << command.output().zenz_live_correction_debug();
+}
+
+TEST_F(SessionTest, ReadyButUnconfirmedCorrectionDoesNotStartAnotherCheckLate) {
+  ScopedClockMock clock(absl::UnixEpoch());
+  MockEngine engine;
+  const auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  auto config = session.context().GetConfig();
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+  SetLongLiveConversion(&peer, 1);
+
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(OneSegment("あいうえお", "あいうえお")),
+                      Return(true)));
+  EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+      .WillOnce([](const ConversionRequest&, const SurfacePrefixConstraint&,
+                   Segments* segments, SurfacePrefixOutcome* outcome) {
+        *segments = OneSegment("あいうえお", "愛うえお");
+        *outcome = SurfacePrefixOutcome::kApplied;
+        return true;
+      });
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+  commands::Command command;
+  ASSERT_TRUE(peer.MaybeScheduleZenzLiveCorrection(&command));
+  const auto callback = command.output().callback().session_command();
+  command.Clear();
+  ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
+  ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
+      callback.live_conversion_generation(), absl::Now() + absl::Seconds(1)));
+
+  // The completed response proposes a possible correction, but confirming
+  // the new candidate needs another request. Do not start it after expiry.
+  clock->Advance(absl::Milliseconds(300));
+  ASSERT_TRUE(SendZenzSessionCallback(&session, callback, &command));
+  EXPECT_EQ(command.output().zenz_live_correction_debug(),
+            "zenz_async_timeout");
+  EXPECT_EQ(GetComposition(command), "あいうえお");
+  EXPECT_FALSE(command.output().has_callback());
+  EXPECT_FALSE(command.output().has_result());
+  EXPECT_FALSE(peer.pending_zenz_live_().pending);
+  EXPECT_EQ(calls->load(), 1);
+}
+
+TEST_F(SessionTest, ForcedCheckDoesNotStartAnExpiredUnheldRequest) {
+  ScopedClockMock clock(absl::UnixEpoch());
+  MockEngine engine;
+  const auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  auto config = session.context().GetConfig();
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+  SetLongLiveConversion(&peer, 1);
+  commands::Command command;
+  ASSERT_TRUE(peer.MaybeScheduleZenzLiveCorrection(&command));
+  ASSERT_FALSE(peer.held_live_conversion_display_());
+  ASSERT_FALSE(peer.pending_zenz_live_().verify_fixer);
+  EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
+  clock->Advance(absl::Milliseconds(300));
+  command.Clear();
+  peer.SettleZenzCheck(&command);
+  EXPECT_FALSE(peer.pending_zenz_live_().pending);
+  EXPECT_FALSE(command.output().has_callback());
+  EXPECT_FALSE(command.output().has_result());
+  EXPECT_EQ(command.output().zenz_live_correction_debug(),
+            "zenz_hold_timeout_on_commit");
 }
 
 TEST_F(SessionTest, ZenzVerifyKeepsMozcWhenZenzAgrees) {
@@ -20697,7 +21638,7 @@ void ExpectCommitsOfSegments(MockConverter* converter) {
       });
   EXPECT_CALL(*converter, CommitSegments(_, _))
       .WillRepeatedly([commit](Segments* segments,
-                               absl::Span<const size_t> candidates) {
+                               absl::Span<const int> candidates) {
         for (const size_t candidate : candidates) {
           if (!commit(segments, 0, static_cast<int>(candidate),
                       Segment::SUBMITTED)) {
@@ -20712,6 +21653,326 @@ const engine::ZenzChange kKataChange{"かた", "方", "肩"};
 const engine::ZenzChange kHasiChange{"はし", "橋", "箸"};
 
 }  // namespace
+
+TEST_F(SessionTest, ExternalNoLearningGovernsEachStoreAtCommitTime) {
+  enum class Declaration {
+    kNone,
+    kStart,
+    kNavigation,
+    kCommit,
+    kProtectedCommit
+  };
+  struct Row {
+    Declaration declaration;
+    bool submit;
+    bool release_before_commit;
+    bool incognito;
+  };
+  const Row rows[] = {
+      {Declaration::kNone, false, false, false},
+      {Declaration::kNone, true, false, false},
+      {Declaration::kStart, false, true, false},
+      {Declaration::kNavigation, false, false, false},
+      {Declaration::kNavigation, true, false, false},
+      {Declaration::kCommit, false, false, false},
+      {Declaration::kCommit, true, false, false},
+      {Declaration::kProtectedCommit, false, false, false},
+      {Declaration::kNone, false, false, true},
+  };
+  auto& store = engine::ZenzRejectionStore::Instance();
+  for (bool live : {false, true}) {
+    for (bool removal : {false, true}) {
+      for (const Row& row : rows) {
+        SCOPED_TRACE(::testing::Message()
+                     << live << "/" << removal << "/"
+                     << static_cast<int>(row.declaration) << "/" << row.submit
+                     << "/" << row.release_before_commit << "/"
+                     << row.incognito);
+        store.Clear();
+        MockEngine engine;
+        auto converter = CreateEngineConverterMock(&engine);
+        Session session(engine);
+        SessionTestPeer peer(session);
+        InitSessionToPrecomposition(&session);
+        SetCustomKeymapForSession(kSegmentKeymap, &session);
+        config::Config config = session.context().GetConfig();
+        config.set_use_live_conversion(live);
+        config.set_use_zenz_live_correction(false);
+        session.SetConfig(config);
+        EXPECT_CALL(*converter, StartConversion(_, _))
+            .WillRepeatedly(
+                DoAll(SetArgPointee<1>(KatagaHasi()), Return(true)));
+        ExpectCommitsOfSegments(converter.get());
+        commands::Command command;
+        bool first = true;
+        for (char letter : std::string("katagahasi")) {
+          ASSERT_TRUE(SetSendKeyCommand(std::string(1, letter), &command));
+          if (first && row.declaration == Declaration::kStart) {
+            command.mutable_input()->mutable_context()->set_is_private_input(
+                true);
+          }
+          first = false;
+          ASSERT_TRUE(session.SendKey(&command));
+        }
+        command.Clear();
+        ASSERT_TRUE(session.Convert(&command));
+        EXPECT_PREEDIT("肩が箸", command);
+
+        // The visible correction / user choice is fixed; only persistence
+        // changes. Use both directions, adding and removing one rejection.
+        const engine::ZenzChange add{"はし", "箸", "橋"};
+        const auto& change = removal ? kHasiChange : add;
+        if (removal) {
+          store.Record({change});
+          auto& fixes = peer.zenz_rejection_withheld_();
+          fixes.resize(1);
+          fixes[0].value = "肩が箸";
+          fixes[0].changes = {{change, 9, 15}};
+        } else {
+          auto& reverted = peer.zenz_rejection_reverted_().emplace();
+          reverted.value = "肩が箸";
+          reverted.changes = {{change, 9, 15}};
+        }
+        if (row.release_before_commit ||
+            row.declaration == Declaration::kNavigation) {
+          ASSERT_TRUE(SetSendKeyCommand("Right", &command));
+          command.mutable_input()->mutable_context()->set_is_private_input(
+              row.declaration == Declaration::kNavigation);
+          ASSERT_TRUE(session.SendKey(&command));
+        }
+        if (row.incognito) {
+          config.set_incognito_mode(true);
+          session.SetConfig(config);
+        }
+        const bool forbidden =
+            row.incognito || row.declaration != Declaration::kNone;
+        EXPECT_CALL(*converter, FinishConversion(_, _))
+            .WillOnce([&](const ConversionRequest& request, Segments*) {
+              const bool predictor_read_only =
+                  request.incognito_mode() ||
+                  request.config().history_learning_level() !=
+                      config::Config::DEFAULT_HISTORY;
+              EXPECT_EQ(predictor_read_only, forbidden || row.submit);
+            });
+        command.Clear();
+        if (row.submit) {
+          SetSendCommandCommand(commands::SessionCommand::SUBMIT, &command);
+        } else {
+          ASSERT_TRUE(SetSendKeyCommand("Enter", &command));
+        }
+        if (row.declaration == Declaration::kCommit) {
+          command.mutable_input()->mutable_context()->set_is_private_input(
+              true);
+        }
+        if (row.declaration == Declaration::kProtectedCommit) {
+          command.mutable_input()->mutable_context()->set_input_field_type(
+              commands::Context::PASSWORD);
+        }
+        ASSERT_TRUE(row.submit ? session.SendCommand(&command)
+                               : session.SendKey(&command));
+        EXPECT_RESULT("肩が箸", command);
+        EXPECT_EQ(store.Contains(change), forbidden ? removal : !removal);
+      }
+    }
+  }
+  store.Clear();
+}
+
+TEST_F(SessionTest, ExternalNoLearningFollowsTheUncommittedRemainder) {
+  auto& store = engine::ZenzRejectionStore::Instance();
+  const engine::ZenzChange first_change{"かた", "肩", "方"};
+  for (bool live : {false, true}) {
+    for (bool no_learning : {false, true}) {
+      SCOPED_TRACE(live);
+      SCOPED_TRACE(no_learning);
+      store.Clear();
+      MockEngine engine;
+      auto converter = CreateEngineConverterMock(&engine);
+      Session session(engine);
+      SessionTestPeer peer(session);
+      InitSessionToPrecomposition(&session);
+      SetCustomKeymapForSession(kSegmentKeymap, &session);
+      config::Config config = session.context().GetConfig();
+      config.set_use_live_conversion(live);
+      config.set_use_zenz_live_correction(false);
+      session.SetConfig(config);
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillRepeatedly(DoAll(SetArgPointee<1>(KatagaHasi()), Return(true)));
+      ExpectCommitsOfSegments(converter.get());
+
+      commands::Command command;
+      InsertCharacterChars("katagahasi", &session, &command);
+      command.Clear();
+      ASSERT_TRUE(session.Convert(&command));
+      EXPECT_PREEDIT("肩が箸", command);
+      ASSERT_TRUE(SendKey("Right", &session, &command));
+      ASSERT_TRUE(SendKey("Space", &session, &command));
+      ASSERT_TRUE(SendKey("Left", &session, &command));
+      EXPECT_PREEDIT("肩が橋", command);
+      auto& reverted = peer.zenz_rejection_reverted_().emplace();
+      reverted.value = "肩が橋";
+      reverted.changes = {{first_change, 0, 9}, {kHasiChange, 9, 15}};
+
+      EXPECT_CALL(*converter, FinishConversion(_, _))
+          .WillOnce([&](const ConversionRequest& request, Segments*) {
+            EXPECT_EQ(request.config().history_learning_level(),
+                      no_learning ? config::Config::READ_ONLY
+                                  : config::Config::DEFAULT_HISTORY);
+          });
+      ASSERT_TRUE(SetSendKeyCommand("Shift Down", &command));
+      command.mutable_input()->mutable_context()->set_is_private_input(
+          no_learning);
+      ASSERT_TRUE(session.SendKey(&command));
+      EXPECT_RESULT("肩が", command);
+      EXPECT_PREEDIT("橋", command);
+      EXPECT_EQ(command.output().private_input(), no_learning);
+      EXPECT_EQ(store.Contains(first_change), !no_learning);
+      ASSERT_TRUE(peer.zenz_rejection_reverted_().has_value());
+
+      // An explicit policy change applies to the next new edit, not the
+      // uncommitted text from the original one.
+      ASSERT_TRUE(SetSendKeyCommand("Enter", &command));
+      command.mutable_input()->mutable_context()->set_is_private_input(false);
+      ASSERT_TRUE(session.SendKey(&command));
+      EXPECT_RESULT("橋", command);
+      EXPECT_EQ(command.output().private_input(), no_learning);
+      EXPECT_EQ(store.Contains(kHasiChange), !no_learning);
+    }
+  }
+  store.Clear();
+}
+
+// The last commit can own a learning receipt while the preceding partial
+// commit owns the pending choices for the original conversion.
+TEST_F(SessionTest, UndoPolicyRestoresPendingChoicesFromTheMatchingCommit) {
+  using C = commands::SessionCommand;
+  auto& store = engine::ZenzRejectionStore::Instance();
+  const engine::ZenzChange prefix{"かた", "肩", "方"};
+  const engine::ZenzChange suffix{"はし", "箸", "橋"};
+  for (bool live : {false, true}) {
+    for (bool private_undo : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << live << "/" << private_undo);
+      store.Clear();
+      MockEngine engine;
+      auto converter = CreateEngineConverterMock(&engine);
+      Session session(engine);
+      SessionTestPeer peer(session);
+      InitSessionToPrecomposition(&session);
+      SetCustomKeymapForSession(kSegmentKeymap, &session);
+      config::Config config = session.context().GetConfig();
+      config.set_use_live_conversion(live);
+      config.set_use_zenz_live_correction(false);
+      config.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+      config.set_preserve_learning_on_commit_undo(false);
+      session.SetConfig(config);
+      commands::Capability capability;
+      capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+      session.set_client_capability(capability);
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillRepeatedly(DoAll(SetArgPointee<1>(KatagaHasi()), Return(true)));
+      ExpectCommitsOfSegments(converter.get());
+      EXPECT_CALL(*converter, FinishConversion(_, _))
+          .WillOnce([](const ConversionRequest&, Segments* segments) {
+            segments->set_revert_id(kMockLearningId);
+          });
+
+      commands::Command command;
+      InsertCharacterChars("katagahasi", &session, &command);
+      command.Clear();
+      ASSERT_TRUE(session.Convert(&command));
+      EXPECT_PREEDIT("肩が箸", command);
+      auto& pending = peer.zenz_rejection_reverted_();
+      pending.emplace();
+      pending->value = "肩が箸";
+      pending->changes = {{prefix, 0, 9}, {suffix, 9, 15}};
+
+      ASSERT_TRUE(SendKey("Shift Down", &session, &command));
+      EXPECT_RESULT("肩が", command);
+      EXPECT_PREEDIT("箸", command);
+      ASSERT_TRUE(command.output().result().has_undo_id());
+      const uint64_t prefix_id = command.output().result().undo_id();
+      ASSERT_FALSE(peer.undo_contexts_().empty());
+      EXPECT_EQ(peer.undo_contexts_().back().learning_id, 0);
+      EXPECT_TRUE(store.Contains(prefix));
+      EXPECT_FALSE(store.Contains(suffix));
+      ASSERT_TRUE(pending.has_value());
+      EXPECT_EQ(pending->value, "箸");
+
+      ASSERT_TRUE(SendKey("Enter", &session, &command));
+      EXPECT_RESULT("箸", command);
+      ASSERT_TRUE(command.output().result().has_undo_id());
+      const uint64_t suffix_id = command.output().result().undo_id();
+      ASSERT_NE(prefix_id, suffix_id);
+      ASSERT_EQ(peer.undo_contexts_().size(), 2);
+      ASSERT_EQ(peer.undo_contexts_().back().learning_id, kMockLearningId);
+      ASSERT_TRUE(store.Contains(prefix));
+      ASSERT_TRUE(store.Contains(suffix));
+      ASSERT_FALSE(pending.has_value());
+
+      int learning_reverts = 0;
+      EXPECT_CALL(*converter, RevertConversion(_, _))
+          .WillRepeatedly([&](Segments* segments, bool revert_all) {
+            ++learning_reverts;
+            EXPECT_EQ(segments->revert_id(), kMockLearningId);
+            // The submitted prefix stays in the document.
+            EXPECT_FALSE(revert_all);
+          });
+      EXPECT_CALL(*converter, DiscardConversionRevertState(_)).Times(0);
+      const auto undo = [&](uint64_t id, bool private_input) {
+        SetSendCommandCommand(C::UNDO, &command);
+        command.mutable_input()->mutable_command()->set_undo_id(id);
+        if (private_input) {
+          command.mutable_input()->mutable_context()->set_is_private_input(true);
+        }
+        return session.SendCommand(&command);
+      };
+
+      // The prefix's ID is real, but its entry is not the current one.
+      ASSERT_TRUE(undo(prefix_id, false));
+      EXPECT_FALSE(command.output().has_deletion_range());
+      ASSERT_EQ(peer.undo_contexts_().size(), 2);
+      EXPECT_EQ(peer.undo_contexts_().back().id, suffix_id);
+      EXPECT_EQ(peer.undo_contexts_().back().learning_id, kMockLearningId);
+      EXPECT_EQ(learning_reverts, 0);
+      EXPECT_TRUE(store.Contains(prefix));
+      EXPECT_TRUE(store.Contains(suffix));
+      EXPECT_FALSE(pending.has_value());
+
+      ASSERT_TRUE(undo(suffix_id, private_undo));
+      ASSERT_TRUE(command.output().has_deletion_range());
+      EXPECT_EQ(command.output().deletion_range().length(), 1);
+      EXPECT_EQ(command.output().deletion_range().offset(), -1);
+      EXPECT_PREEDIT("箸", command);
+      EXPECT_EQ(command.output().private_input(), private_undo);
+      ASSERT_EQ(peer.undo_contexts_().size(), 1);
+      EXPECT_EQ(peer.undo_contexts_().back().id, prefix_id);
+      EXPECT_TRUE(store.Contains(prefix));
+      EXPECT_EQ(store.Contains(suffix), private_undo);
+      EXPECT_FALSE(pending.has_value());
+      EXPECT_EQ(learning_reverts, private_undo ? 0 : 1);
+
+      ASSERT_TRUE(undo(prefix_id, private_undo));
+      ASSERT_TRUE(command.output().has_deletion_range());
+      EXPECT_EQ(command.output().deletion_range().length(), 2);
+      EXPECT_EQ(command.output().deletion_range().offset(), -2);
+      EXPECT_PREEDIT("肩が箸", command);
+      EXPECT_EQ(command.output().private_input(), private_undo);
+      EXPECT_TRUE(peer.undo_contexts_().empty());
+      EXPECT_EQ(learning_reverts, private_undo ? 0 : 1);
+      EXPECT_EQ(store.Contains(prefix), private_undo);
+      EXPECT_EQ(store.Contains(suffix), private_undo);
+      ASSERT_TRUE(pending.has_value());
+      EXPECT_EQ(pending->value, "肩が箸");
+      ASSERT_EQ(pending->changes.size(), 2);
+      EXPECT_EQ(pending->changes[0].change, prefix);
+      EXPECT_EQ(pending->changes[0].begin, 0);
+      EXPECT_EQ(pending->changes[1].change, suffix);
+      EXPECT_EQ(pending->changes[1].begin, 9);
+      EXPECT_EQ(pending->changes[1].end, 15);
+    }
+  }
+  store.Clear();
+}
 
 // Space showed Zenz's fix 肩が箸 of Mozc's 方が橋; the changes the user put
 // back to Mozc's words, segment by segment, are turned down.
@@ -21071,7 +22332,7 @@ TEST_F(SessionTest, ZenzFixNotSeenBeforeAPartialCommitWaitsInTheRest) {
 TEST_F(SessionTest, ZenzTurnDownNotBroughtBackByUndoAfterClear) {
   engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
   store.Clear();
-  store.Add({kKataChange, kHasiChange});
+  store.Record({kKataChange, kHasiChange});
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
   Session session(engine);
@@ -21168,7 +22429,7 @@ TEST_F(SessionTest, ZenzFixTurnedDownInTheRestAfterAPartialCommit) {
 TEST_F(SessionTest, ZenzTurnDownTakenBackBySegment) {
   engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
   store.Clear();
-  store.Add({kKataChange, kHasiChange});
+  store.Record({kKataChange, kHasiChange});
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
   Session session(engine);
@@ -21292,7 +22553,7 @@ TEST_F(SessionTest, ZenzLiveFixInTheConversionTurnedDownBySegment) {
 TEST_F(SessionTest, ZenzTurnDownMatchesAFixOfSeveralSteps) {
   engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
   store.Clear();
-  store.Add({kKataChange});
+  store.Record({kKataChange});
   MockEngine engine;
   CreateEngineConverterMock(&engine);
   Session session(engine);
@@ -21835,6 +23096,189 @@ TEST_F(SessionTest, ZenzReconversionDoesNotReadTheLastCommittedText) {
   }
 }
 
+TEST_F(SessionTest, ReconversionKeepsOnlyItsOwnPrecedingTextUntilEscape) {
+  enum class Left { kOmitted, kEmpty, kExplicit, kZenzEmpty, kMoved };
+  constexpr absl::string_view kEarlier = "かきく";
+  constexpr absl::string_view kSelection = "阿伊宇江於";
+  constexpr absl::string_view kReading = "あいうえお";
+  constexpr absl::string_view kLeft = "会議では";
+  constexpr absl::string_view kLaterKeyLeft = "違う場所では";
+
+  for (const bool live : {false, true}) {
+    for (const bool zenz : {false, true}) {
+      for (const bool show_list : {false, true}) {
+        for (const auto left : {Left::kOmitted, Left::kEmpty, Left::kExplicit,
+                                Left::kZenzEmpty, Left::kMoved}) {
+          for (const absl::string_view preparation :
+               {"", "Esc", "Ctrl k", "F7"}) {
+            SCOPED_TRACE(absl::StrCat(live, zenz, show_list,
+                                      " left=", static_cast<int>(left), " ",
+                                      preparation));
+            MockEngine engine;
+            auto converter = CreateEngineConverterMock(&engine);
+            Session session(engine);
+            SessionTestPeer peer(session);
+            InitSessionToPrecomposition(&session);
+            config::Config config = session.context().GetConfig();
+            config.set_session_keymap(config::Config::MACOS);
+            config.set_use_live_conversion(false);
+            config.set_use_zenz_live_correction(false);
+            config.set_use_typing_correction(false);
+            config.set_use_auto_conversion(false);
+            config.set_show_candidate_window_on_initial_conversion(show_list);
+            session.SetConfig(config);
+            session.SetKeyMapManager(
+                std::make_shared<keymap::KeyMapManager>(config));
+
+            // Model the lower converter's retained history. Do not clear it
+            // when preparing a reading or when Space asks for conversion.
+            ON_CALL(*converter, ResetConversion(_))
+                .WillByDefault([](Segments* segments) { segments->Clear(); });
+            ON_CALL(*converter, ReconstructHistory(_, _))
+                .WillByDefault([](Segments* segments, absl::string_view) {
+                  segments->Clear();
+                  return true;
+                });
+            EXPECT_CALL(*converter, FinishConversion(_, _))
+                .WillOnce([](const ConversionRequest&, Segments* segments) {
+                  for (Segment& segment : *segments) {
+                    segment.set_segment_type(Segment::HISTORY);
+                  }
+                });
+            commands::Command command;
+            commands::Context seed;
+            seed.set_revision(1);
+            InsertCharacterCharsWithContext("kakiku", seed, &session, &command);
+            ASSERT_TRUE(SendKey("Enter", &session, &command));
+            ASSERT_EQ(session.context().converter().GetHistoryValue(),
+                      kEarlier);
+            config.set_use_live_conversion(live);
+            config.set_use_zenz_live_correction(zenz);
+            session.SetConfig(config);
+
+            auto calls = std::make_shared<std::atomic<int>>(0);
+            auto prompts = std::make_shared<ZenzVerifyAnswerClient::Prompts>();
+            peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+                std::make_unique<ZenzVerifyAnswerClient>(
+                    calls, prompts, absl::ZeroDuration(),
+                    std::make_shared<std::atomic<bool>>(true)));
+            ExpectZenzReverseReading(converter.get(), kSelection, kReading);
+            EXPECT_CALL(*converter, StartConversion(_, _))
+                .WillRepeatedly(
+                    [&](const ConversionRequest& request, Segments* segments) {
+                      EXPECT_EQ(request.key(), kReading);
+                      segments->clear_conversion_segments();
+                      auto* segment = segments->add_segment();
+                      segment->set_key(kReading);
+                      AddCandidate(kReading, kSelection, segment);
+                      AddCandidate(kReading, kReading, segment);
+                      return true;
+                    });
+            command.Clear();
+            SetupCommandForReverseConversion(kSelection,
+                                             command.mutable_input());
+            command.mutable_input()->mutable_command()->set_defer_reconversion(
+                true);
+            auto* snapshot = command.mutable_input()->mutable_context();
+            snapshot->set_revision(left == Left::kMoved ? 2 : 1);
+            if (left == Left::kEmpty) snapshot->set_preceding_text("");
+            if (left == Left::kExplicit || left == Left::kZenzEmpty) {
+              snapshot->set_preceding_text(kLeft);
+            }
+            if (left == Left::kZenzEmpty) snapshot->set_zenz_preceding_text("");
+            ASSERT_TRUE(session.SendCommand(&command));
+            EXPECT_PREEDIT(kSelection, command);
+            EXPECT_FALSE(command.output().has_candidate_window());
+            EXPECT_EQ(calls->load(), 0);
+
+            const auto send = [&](absl::string_view key) {
+              EXPECT_TRUE(SetSendKeyCommand(key, &command));
+              auto* context = command.mutable_input()->mutable_context();
+              context->set_revision(left == Left::kMoved ? 2 : 1);
+              // A later key's caret may be at the end of the marked text,
+              // not before the original selected range.
+              context->set_zenz_preceding_text(kLaterKeyLeft);
+              return session.SendKey(&command);
+            };
+            if (preparation == "Esc") {
+              ASSERT_TRUE(send("Space"));
+              EXPECT_FALSE(command.output().has_callback());
+              EXPECT_TRUE(command.output().has_candidate_window());
+              ASSERT_TRUE(send("Esc"));
+              EXPECT_PREEDIT(kReading, command);
+              std::lock_guard lock(prompts->mutex);
+              prompts->prompts.clear();
+            } else if (!preparation.empty()) {
+              ASSERT_TRUE(send(preparation));
+              EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
+              EXPECT_PREEDIT("アイウエオ", command);
+            }
+            EXPECT_EQ(session.context().composer().source_text(), kSelection);
+            if (left == Left::kOmitted) {
+              EXPECT_EQ(session.context().converter().GetHistoryValue(),
+                        kEarlier);
+            }
+            ASSERT_TRUE(send("Space"));
+            EXPECT_FALSE(command.output().has_result());
+            const bool wait_for_callback = zenz && !preparation.empty();
+            ASSERT_EQ(command.output().has_callback(), wait_for_callback);
+            std::optional<commands::SessionCommand> callback;
+            if (wait_for_callback) {
+              EXPECT_FALSE(command.output().has_candidate_window());
+              callback = command.output().callback().session_command();
+              ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
+                  callback->live_conversion_generation(),
+                  absl::Now() + absl::Seconds(1)));
+              ASSERT_TRUE(
+                  SendZenzSessionCallback(&session, *callback, &command));
+              EXPECT_FALSE(command.output().has_callback());
+            }
+            EXPECT_EQ(command.output().has_candidate_window(),
+                      preparation.empty() || show_list);
+            {
+              std::lock_guard lock(prompts->mutex);
+              EXPECT_EQ(prompts->prompts.size(), zenz ? 1u : 0u);
+              for (const std::string& prompt : prompts->prompts) {
+                EXPECT_THAT(prompt, Not(::testing::HasSubstr(kEarlier)));
+                EXPECT_THAT(prompt, Not(::testing::HasSubstr(kLaterKeyLeft)));
+                EXPECT_EQ(absl::StrContains(prompt, kLeft),
+                          left == Left::kExplicit);
+              }
+            }
+            ASSERT_TRUE(send("Esc"));
+            EXPECT_FALSE(command.output().has_result());
+            ASSERT_TRUE(send("Esc"));
+            EXPECT_RESULT(kSelection, command);
+            EXPECT_TRUE(session.context().composer().source_text().empty());
+            EXPECT_EQ(session.context().use_live_conversion(), live);
+            if (callback) {
+              // The same spelling can start another selection. An old
+              // correction must not replace it or create a delayed check.
+              command.Clear();
+              SetupCommandForReverseConversion(kSelection,
+                                               command.mutable_input());
+              command.mutable_input()
+                  ->mutable_command()
+                  ->set_defer_reconversion(true);
+              command.mutable_input()->mutable_context()->set_revision(3);
+              ASSERT_TRUE(session.SendCommand(&command));
+              EXPECT_PREEDIT(kSelection, command);
+              ASSERT_TRUE(
+                  SendZenzSessionCallback(&session, *callback, &command));
+              EXPECT_FALSE(command.output().consumed());
+              EXPECT_FALSE(command.output().has_result());
+              EXPECT_FALSE(command.output().has_callback());
+              EXPECT_PREEDIT(kSelection, command);
+              ASSERT_TRUE(send("Esc"));
+              EXPECT_RESULT(kSelection, command);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST_F(SessionTest, ZenzVerifyOnSpaceChecksInSecretModeWithoutTurnDowns) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
@@ -22353,6 +23797,7 @@ TEST_F(SessionTest, ZenzPasswordEnterCommitsTheHeldDisplay) {
 // between the selection and the checked conversion, even when Zenz takes a
 // while to answer.
 TEST_F(SessionTest, ZenzReconversionCheckIsWaitedForWithinTheCommand) {
+  ScopedClockMock clock(absl::UnixEpoch());
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
   Session session(engine);
@@ -22390,19 +23835,17 @@ TEST_F(SessionTest, ZenzReconversionCheckIsWaitedForWithinTheCommand) {
         return true;
       });
   auto calls = std::make_shared<std::atomic<int>>(0);
-  // Zenz answers after 30 ms, within Space's wait.
+  // Confirm the completed round trip (both replies), not the scheduler's
+  // latency under test load. The separate deadline test advances fake time.
   session_peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
-      std::make_unique<ZenzVerifyAnswerClient>(calls, nullptr,
-                                               absl::Milliseconds(30)));
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
 
   commands::Command command;
   SetupCommandForReverseConversion("あいうえお", command.mutable_input());
-  const absl::Time began = absl::Now();
   ASSERT_TRUE(session.SendCommand(&command));
   // The command returned only after the answer: the check is over, nothing
   // is left for a later key or timer, and the checked text is shown.
-  EXPECT_GE(absl::Now() - began, absl::Milliseconds(30));
-  EXPECT_GE(calls->load(), 1);
+  EXPECT_EQ(calls->load(), 2);
   EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
   EXPECT_FALSE(command.output().has_callback());
   EXPECT_FALSE(command.output().zenz_live_correction_pending());
@@ -22549,7 +23992,7 @@ TEST_F(SessionTest, ZenzCheckDroppedWhenTheSettingIsTurnedOff) {
       InsertCharacterString("。", ".", &session, &command);
       EXPECT_RESULT_AND_KEY("愛うえお。", "あいうえお。", command);
       EXPECT_FALSE(command.output().has_preedit());
-      EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending);
+      EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
       EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
       continue;
     }
@@ -24187,7 +25630,7 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
           session.SetConfig(config);
         }
         InsertCharacterString("。", ".", &session, &command);
-        EXPECT_FALSE(peer.pending_direct_commit_learning_().pending);
+        EXPECT_FALSE(peer.pending_direct_commit_learning_().pending());
         break;
       case Op::kLetter:
         InsertCharacterChars("a", &session, &command);
@@ -24486,7 +25929,7 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionWithoutZenz) {
 
   // The held spelling was committed directly. Delete its three characters
   // and restore the four kana without reverting an earlier conversion.
-  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   ASSERT_TRUE(command.output().result().has_undo_id());
   const uint64_t id = command.output().result().undo_id();
   ASSERT_TRUE(SendUndoWithId(commands::SessionCommand::PREPARE_UNDO, id,
@@ -25496,15 +26939,16 @@ TEST_F(SentenceEndLearningTest, StaleCandidateWhileSpaceCheckIsPending) {
     }
     const auto issued = peer.pending_zenz_live_().issued_at;
     const auto sequence = peer.command_sequence_generation_();
-    for (const auto type : {Action::PIN_CANDIDATE, Action::UNPIN_CANDIDATE,
-                            Action::SELECT_CANDIDATE, Action::HIGHLIGHT_CANDIDATE,
-                            Action::SUBMIT_CANDIDATE}) {
+    for (const auto type :
+         {Action::PIN_CANDIDATE, Action::UNPIN_CANDIDATE,
+          Action::SELECT_CANDIDATE, Action::HIGHLIGHT_CANDIDATE,
+          Action::SUBMIT_CANDIDATE, Action::DELETE_CANDIDATE_FROM_HISTORY}) {
       SCOPED_TRACE(type);
-      for (const auto id : {old.id(), 99999}) {
+      for (const auto id : {old.id(), 99999, -99999}) {
         SCOPED_TRACE(id);
         SetSendCommandCommand(type, &command_);
         auto* click = command_.mutable_input()->mutable_command();
-        click->set_id(id);
+        if (id != -99999) click->set_id(id);
         if (id == old.id()) {
           if (type == Action::PIN_CANDIDATE || type == Action::UNPIN_CANDIDATE) {
             click->set_pin_reading("かいぎ");
@@ -25598,11 +27042,165 @@ TEST_F(SentenceEndLearningTest, OldCheckAfterRetypingSameReading) {
               current.live_conversion_generation());
     const std::string shown = GetComposition(command_);
     ASSERT_TRUE(SendZenzSessionCallback(&session, old, &command_));
+    EXPECT_FALSE(command_.output().consumed());
+    EXPECT_FALSE(command_.output().has_callback());
     EXPECT_FALSE(command_.output().has_result());
     EXPECT_EQ(GetComposition(command_), shown);
     EXPECT_TRUE(peer.pending_zenz_live_().pending);
     EXPECT_EQ(peer.pending_zenz_live_().generation,
               current.live_conversion_generation());
+  }
+}
+
+TEST_F(SentenceEndLearningTest, HeldLiveDeadlineRejectsLateFirstVerification) {
+  ScopedClockMock clock(absl::UnixEpoch());
+  config_.set_use_live_conversion(true);
+  config_.set_use_realtime_conversion(false);
+  config_.set_use_zenz_live_correction(true);
+  config_.set_zenz_live_correction_min_key_length(2);
+  Session session(*engine_);
+  SessionTestPeer peer(session);
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+  Start(session, "kaigi");
+  ASSERT_TRUE(command_.output().has_callback());
+  ASSERT_TRUE(peer.held_live_conversion_display_());
+  ASSERT_FALSE(peer.pending_zenz_live_().verify_fixer);
+  const auto callback = command_.output().callback().session_command();
+
+  // Redraws and old notifications have no authority to start a check or
+  // extend the display's original hold. Do not wait on a real clock here.
+  clock->Advance(absl::Milliseconds(299));
+  ASSERT_TRUE(
+      SendCommand(commands::SessionCommand::GET_STATUS, &session, &command_));
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_FALSE(peer.pending_zenz_live_().verify_fixer);
+  ASSERT_TRUE(peer.held_live_conversion_display_());
+  EXPECT_EQ(peer.held_live_conversion_display_()->since, absl::UnixEpoch());
+  clock->Advance(absl::Milliseconds(1));
+  ASSERT_TRUE(SendZenzSessionCallback(&session, callback, &command_));
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_FALSE(command_.output().has_callback());
+  EXPECT_FALSE(peer.pending_zenz_live_().pending);
+  EXPECT_FALSE(peer.pending_zenz_live_().verify_fixer);
+  EXPECT_FALSE(peer.held_live_conversion_display_());
+  EXPECT_EQ(calls->load(), 0);
+  EXPECT_EQ(GetComposition(command_), "会議");
+  EXPECT_EQ(command_.output().zenz_live_correction_debug(),
+            "zenz_hold_timeout");
+}
+
+TEST_F(SentenceEndLearningTest, ReadyCorrectionWinsAtTheExistingDeadline) {
+  for (bool live : {false, true}) {
+    for (bool ready : {false, true}) {
+      SCOPED_TRACE(absl::StrCat("live=", live, " ready=", ready));
+      ScopedClockMock clock(absl::UnixEpoch());
+      config_.set_use_live_conversion(live);
+      config_.set_use_realtime_conversion(false);
+      config_.set_use_zenz_live_correction(true);
+      config_.set_zenz_live_correction_min_key_length(2);
+      config_.set_show_candidate_window_on_initial_conversion(true);
+      Session session(*engine_);
+      SessionTestPeer peer(session);
+      auto calls = std::make_shared<std::atomic<int>>(0);
+      std::unique_ptr<ZenzClient> scorer;
+      if (ready) {
+        scorer = std::make_unique<ZenzVerifyAnswerClient>(calls);
+      } else {
+        scorer = std::make_unique<UnansweredZenzClient>();
+      }
+      peer.zenz_live_corrector_() =
+          std::make_unique<ZenzLiveCorrector>(std::move(scorer));
+      Start(session, "kaigi");
+      if (live) {
+        // Start the worker, but do not take any response in the same call.
+        ASSERT_TRUE(peer.pending_zenz_live_().pending);
+        command_.Clear();
+        ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command_));
+      } else {
+        ASSERT_TRUE(SendKey("Space", &session, &command_));
+      }
+      ASSERT_TRUE(command_.output().has_callback());
+      ASSERT_TRUE(peer.pending_zenz_live_().verify_fixer);
+      ASSERT_EQ(peer.pending_zenz_live_().issued_at, absl::UnixEpoch());
+      const auto callback = command_.output().callback().session_command();
+      const auto original_preedit =
+          command_.output().preedit().SerializeAsString();
+      const auto budget = absl::Milliseconds(live ? 300 : 80);
+      clock->Advance(budget - absl::Milliseconds(1));
+      if (ready) {
+        // Wait for the worker to make its result retrievable, not for a
+        // wall-clock approximation of the Session deadline.
+        ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
+            callback.live_conversion_generation(),
+            absl::Now() + absl::Seconds(1)));
+      } else {
+        ASSERT_TRUE(SendZenzSessionCallback(&session, callback, &command_));
+        EXPECT_EQ(command_.output().preedit().SerializeAsString(),
+                  original_preedit);
+        EXPECT_TRUE(command_.output().has_callback());
+        EXPECT_TRUE(peer.pending_zenz_live_().pending);
+        EXPECT_EQ(peer.pending_zenz_live_().issued_at, absl::UnixEpoch());
+      }
+      clock->Advance(absl::Milliseconds(1));
+      ASSERT_TRUE(SendZenzSessionCallback(&session, callback, &command_));
+      EXPECT_TRUE(command_.output().consumed());
+      EXPECT_FALSE(command_.output().has_result());
+      EXPECT_FALSE(command_.output().has_callback());
+      EXPECT_FALSE(peer.pending_zenz_live_().pending);
+      EXPECT_EQ(GetComposition(command_), "会議");
+      EXPECT_EQ(command_.output().zenz_live_correction_debug(),
+                ready  ? "zenz_verify_mozc_stands"
+                : live ? "zenz_hold_timeout"
+                       : "zenz_verify_space_timeout");
+      EXPECT_EQ(calls->load(), ready ? 1 : 0);
+      if (!live) EXPECT_TRUE(command_.output().has_candidate_window());
+      ASSERT_TRUE(SendKey("Enter", &session, &command_));
+      EXPECT_RESULT("会議", command_);
+      ASSERT_TRUE(SendZenzSessionCallback(&session, callback, &command_));
+      EXPECT_FALSE(command_.output().consumed());
+      EXPECT_FALSE(command_.output().has_result());
+    }
+  }
+}
+
+TEST_F(SessionTest, RedrawDoesNotPublishOrConsumeAConverterResult) {
+  for (bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    MockEngine engine;
+    const auto lower = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    auto config = session.context().GetConfig();
+    config.set_use_live_conversion(live);
+    config.set_live_conversion_min_key_length(2);
+    config.set_use_zenz_live_correction(false);
+    session.SetConfig(config);
+    if (live) {
+      EXPECT_CALL(*lower, StartConversion(_, _))
+          .WillOnce(
+              DoAll(SetArgPointee<1>(OneSegment("かい", "貝")), Return(true)));
+    }
+    commands::Command command;
+    InsertCharacterChars("kai", &session, &command);
+    ASSERT_EQ(GetComposition(command), live ? "貝" : "かい");
+    EXPECT_CALL(*lower, FinishConversion(_, _)).Times(1);
+    // Stage a result without publishing it. Its owner is the committing
+    // operation, never a subsequent redraw of the current edit.
+    auto* context = peer.context_().get();
+    auto* converter = context->mutable_converter();
+    converter->CommitPreedit(context->composer(), context->client_context());
+    for (int i = 0; i < 2; ++i) {
+      command.Clear();
+      ASSERT_TRUE(peer.OutputShownLiveConversion(&command));
+      EXPECT_EQ(GetComposition(command), live ? "貝" : "かい");
+      EXPECT_FALSE(command.output().has_result());
+    }
+    command.Clear();
+    converter->PopOutput(context->composer(), command.mutable_output());
+    EXPECT_RESULT("かい", command);
   }
 }
 
@@ -25645,6 +27243,34 @@ TEST_F(SentenceEndLearningTest, PasswordFieldCommitWithoutContextLearnsNothing) 
         });
     EXPECT_EQ(entries, 0);
   }
+}
+
+TEST_F(SentenceEndLearningTest,
+       PasswordFieldTabNavigatesOnlyExplicitConversion) {
+  commands::Context password;
+  password.set_input_field_type(commands::Context::PASSWORD);
+  config_.set_session_keymap(config::Config::MACOS);
+  config_.set_show_candidate_window_on_initial_conversion(true);
+  Session session(*engine_);
+  InitSessionToPrecomposition(&session);
+  session.SetConfig(config_);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config_));
+  InsertCharacterCharsWithContext("kanji", password, &session, &command_);
+  EXPECT_FALSE(command_.output().has_result());
+  ASSERT_TRUE(SetSendKeyCommand("Space", &command_));
+  *command_.mutable_input()->mutable_context() = password;
+  ASSERT_TRUE(session.SendKey(&command_));
+  ASSERT_EQ(command_.output().candidate_window().category(),
+            commands::CONVERSION);
+  ASSERT_GE(command_.output().candidate_window().candidate_size(), 2);
+  const auto index = command_.output().candidate_window().focused_index();
+  ASSERT_TRUE(SetSendKeyCommand("Tab", &command_));
+  *command_.mutable_input()->mutable_context() = password;
+  ASSERT_TRUE(session.SendKey(&command_));
+  EXPECT_EQ(command_.output().candidate_window().category(),
+            commands::CONVERSION);
+  EXPECT_NE(command_.output().candidate_window().focused_index(), index);
+  EXPECT_FALSE(command_.output().has_result());
 }
 
 // A password field (macOS secure input) learns nothing: neither the input
@@ -26173,6 +27799,57 @@ class FirstConvertKeyTest : public KanaDoubleTapTest {
     InsertCharacterChars(raw, &session, &command_);
   }
 
+  // "amd" can be converted as a whole (AMD) or split into あ|md.
+  // Shrinking the second segment must leave the first choice untouched.
+  void ResizeEnglishSuffix(Session& session) {
+    Start(session, "amd");
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    if (!config_.use_live_conversion()) {
+      ASSERT_EQ(GetComposition(command_), "AMD");
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+    }
+    ASSERT_EQ(GetComposition(command_), "あmd");
+    const bool atok = keymap_ == config::Config::ATOK;
+    ASSERT_TRUE(SendKey(atok ? "Shift Right" : "Right", &session, &command_));
+    ASSERT_TRUE(SendKey(atok ? "Left" : "Shift Left", &session, &command_));
+    const auto& preedit = command_.output().preedit();
+    ASSERT_EQ(preedit.segment_size(), 3);
+    EXPECT_EQ(preedit.segment(0).key(), "あ");
+    EXPECT_EQ(preedit.segment(1).key(), "m");
+    EXPECT_EQ(preedit.segment(2).key(), "d");
+    EXPECT_EQ(Highlighted(), "m");
+    ASSERT_EQ(GetComposition(command_), "あmd");
+  }
+
+  void CheckEnglishSuffixEdit(Session& session, absl::string_view rest,
+                              absl::string_view key) {
+    // In MS-IME and ATOK, Backspace cancels conversion. Return to the
+    // reading first when testing deletion with those keymaps.
+    if (key == "Backspace" && keymap_ != config::Config::MACOS) {
+      ASSERT_TRUE(SendKey("Esc", &session, &command_));
+      ASSERT_EQ(GetComposition(command_), rest);
+    }
+    ASSERT_TRUE(SendKey(key, &session, &command_));
+    const auto& output = command_.output();
+    if (key == "Enter") {
+      EXPECT_EQ(output.result().key(), rest);
+      EXPECT_EQ(output.result().value(), rest);
+      EXPECT_FALSE(output.has_preedit());
+      return;
+    }
+    // All the suffixes end in a pending Roman d.
+    const auto before_d = rest.substr(0, rest.size() - 1);
+    if (key == "i") {
+      const bool live = config_.use_live_conversion();
+      EXPECT_EQ(output.result().value(), live ? "" : rest);
+      EXPECT_EQ(session.context().composer().GetQueryForConversion(),
+                live ? absl::StrCat(before_d, "ぢ") : "い");
+    } else {
+      EXPECT_FALSE(output.has_result());
+      EXPECT_EQ(GetComposition(command_), key == "Esc" ? rest : before_d);
+    }
+  }
+
   static constexpr absl::string_view kKeys[] = {"Space", "Down", "Shift Space",
                                                 "Up"};
   static constexpr config::Config::SessionKeymap kKeymaps[] = {
@@ -26547,6 +28224,99 @@ TEST_F(FirstConvertKeyTest, LiveMinimumDoesNotDelayResumingEditedSegments) {
             "きょうはいいてんきです");
 }
 
+TEST_F(FirstConvertKeyTest, ResizeEnglishSuffixPreservesReadingAndSelection) {
+  config_ = config::ConfigHandler::GetProductDefaultConfig();
+  config_.set_use_zenz_live_correction(false);
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  for (const bool live : {false, true}) {
+    config_.set_use_live_conversion(live);
+    for (const absl::string_view key : {"Enter", "Esc", "i", "Backspace"}) {
+      SCOPED_TRACE(absl::StrCat("live=", live, " key=", key));
+      ASSERT_TRUE(engine_->ClearUserHistory());
+      ASSERT_TRUE(engine_->ClearUserPrediction());
+      Session session(*engine_);
+      ASSERT_NO_FATAL_FAILURE(ResizeEnglishSuffix(session));
+
+      ASSERT_NO_FATAL_FAILURE(CheckEnglishSuffixEdit(session, "あmd", key));
+      if (key == "Enter") {
+        EXPECT_TRUE(history.Lookup("あmd", "あmd"));
+        EXPECT_FALSE(history.Lookup("あmd", "AMD"));
+      }
+    }
+  }
+}
+
+TEST_F(FirstConvertKeyTest, ResizeEnglishSuffixCommitsOnlyCoveredSegments) {
+  config_ = config::ConfigHandler::GetProductDefaultConfig();
+  config_.set_use_zenz_live_correction(false);
+  config_.set_history_learning_level(config::Config::READ_ONLY);
+  for (const bool live : {false, true}) {
+    config_.set_use_live_conversion(live);
+    for (const auto keymap : {config::Config::MSIME, config::Config::ATOK,
+                              config::Config::MACOS}) {
+      keymap_ = keymap;
+      for (const absl::string_view key : {"Enter", "Esc", "i", "Backspace"}) {
+        SCOPED_TRACE(absl::StrCat("live=", live, " keymap=", keymap, " ", key));
+        Session session(*engine_);
+        ASSERT_NO_FATAL_FAILURE(ResizeEnglishSuffix(session));
+
+        // A candidate submission includes the focused segment, whereas the
+        // first-segment key only commits あ.
+        const bool through_focus = keymap == config::Config::MACOS;
+        if (through_focus) {
+          SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE,
+                                &command_);
+          command_.mutable_input()->mutable_command()->set_id(0);
+          ASSERT_TRUE(session.SendCommand(&command_));
+        } else {
+          const auto commit =
+              keymap == config::Config::ATOK ? "Down" : "Ctrl Down";
+          ASSERT_TRUE(SendKey(commit, &session, &command_));
+        }
+        const std::string prefix = through_focus ? "あm" : "あ";
+        const std::string rest = through_focus ? "d" : "md";
+        EXPECT_EQ(command_.output().result().key(), prefix);
+        EXPECT_EQ(command_.output().result().value(), prefix);
+        ASSERT_EQ(GetComposition(command_), rest);
+        ASSERT_EQ(session.context().composer().GetStringForPreedit(), rest);
+        ASSERT_NO_FATAL_FAILURE(CheckEnglishSuffixEdit(session, rest, key));
+      }
+    }
+  }
+}
+
+TEST_F(FirstConvertKeyTest, ResizeEnglishSuffixAllowsExplicitWholeCandidate) {
+  config_ = config::ConfigHandler::GetProductDefaultConfig();
+  config_.set_use_zenz_live_correction(false);
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    config_.set_use_live_conversion(live);
+    ASSERT_TRUE(engine_->ClearUserHistory());
+    ASSERT_TRUE(engine_->ClearUserPrediction());
+    Session session(*engine_);
+    ASSERT_NO_FATAL_FAILURE(ResizeEnglishSuffix(session));
+    ASSERT_TRUE(SendKey("Left", &session, &command_));
+    ASSERT_EQ(GetComposition(command_), "あmd");
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    const int id = CandidateId("AMD");
+    ASSERT_GE(id, 0);
+    SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE,
+                          &command_);
+    command_.mutable_input()->mutable_command()->set_id(id);
+    ASSERT_TRUE(session.SendCommand(&command_));
+    ASSERT_EQ(GetComposition(command_), "AMD");
+    ASSERT_EQ(command_.output().preedit().segment_size(), 1);
+    EXPECT_EQ(command_.output().preedit().segment(0).key(), "あmd");
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    EXPECT_EQ(command_.output().result().key(), "あmd");
+    EXPECT_EQ(command_.output().result().value(), "AMD");
+    EXPECT_FALSE(command_.output().has_preedit());
+    EXPECT_TRUE(history.Lookup("あmd", "AMD"));
+    EXPECT_FALSE(history.Lookup("あmd", "あmd"));
+  }
+}
+
 TEST_F(FirstConvertKeyTest, ResizeAgainAndChooseAfterTyping) {
   config_.set_use_live_conversion(true);
   Session session(*engine_);
@@ -26707,6 +28477,244 @@ TEST_F(FirstConvertKeyTest, UndoLearnsAccordingToTheAppliedReplacement) {
       EXPECT_TRUE(command_.output().has_deletion_range());
       EXPECT_EQ(GetComposition(command_), result.value());
       EXPECT_EQ(frequency(), c.preserve ? 1 : 0);
+    }
+  }
+}
+
+TEST_F(FirstConvertKeyTest, UndoDoesNotRelearnAnIdenticalEarlierWord) {
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    engine_->ClearUserHistory();
+    engine_->ClearUserPrediction();
+    engine_->Wait();
+    config_.set_use_live_conversion(live);
+    config_.set_preserve_learning_on_commit_undo(false);
+    Session session(*engine_);
+    Start(session, "nihonn");
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session.set_client_capability(capability);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    const std::string value = command_.output().result().value();
+    const auto frequency = [&] {
+      const auto entry = history.Lookup("にほん", value);
+      return entry ? entry->suggestion_freq() : 0;
+    };
+    ASSERT_EQ(frequency(), 1);
+
+    commands::Context preceding;
+    preceding.set_preceding_text(value);
+    InsertCharacterCharsWithContext("nihonn", preceding, &session, &command_);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    ASSERT_EQ(command_.output().result().value(), value);
+    ASSERT_TRUE(command_.output().result().has_undo_id());
+    ASSERT_EQ(frequency(), 2);
+    ASSERT_TRUE(SendUndoWithId(commands::SessionCommand::UNDO,
+                               command_.output().result().undo_id(), &session,
+                               &command_));
+    EXPECT_EQ(command_.output().deletion_range().length(),
+              Util::CharsLen(value));
+    EXPECT_EQ(frequency(), 1);
+    ASSERT_TRUE(SendKey("Esc", &session, &command_));
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(frequency(), 1);
+  }
+}
+
+TEST_F(FirstConvertKeyTest, EarlierUndoDoesNotOverwriteALaterSameWord) {
+  using C = commands::SessionCommand;
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  const auto& segment_history =
+      static_cast<const converter::Converter&>(*engine_->GetConverter())
+          .rewriter();
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    engine_->ClearUserHistory();
+    engine_->ClearUserPrediction();
+    engine_->Wait();
+    ScopedClockMock clock(absl::FromUnixSeconds(1'780'000'000));
+    config_.set_use_live_conversion(live);
+    config_.set_preserve_learning_on_commit_undo(false);
+    Session older(*engine_);
+    Session newer(*engine_);
+    const auto choose = [&](Session& session) {
+      Start(session, "kyouha");
+      commands::Capability capability;
+      capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+      session.set_client_capability(capability);
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      const std::string initial = GetComposition(command_);
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      ASSERT_NE(GetComposition(command_), initial);
+    };
+    // Keep both choices from the original ranking so that the second is
+    // an explicit repetition, not automatic acceptance of learned text.
+    ASSERT_NO_FATAL_FAILURE(choose(older));
+    ASSERT_NO_FATAL_FAILURE(choose(newer));
+    SessionTestPeer old_peer(older);
+    SessionTestPeer new_peer(newer);
+    ASSERT_TRUE(SendKey("Enter", &older, &command_));
+    const auto first = command_.output().result();
+    ASSERT_TRUE(first.has_undo_id());
+    const uint64_t first_learning =
+        old_peer.undo_contexts_().back().learning_id;
+    ASSERT_NE(first_learning, 0);
+    ASSERT_TRUE(segment_history.HasLearningRevert(first_learning));
+    ASSERT_TRUE(SendKey("Enter", &newer, &command_));
+    const auto second = command_.output().result();
+    ASSERT_TRUE(second.has_undo_id());
+    ASSERT_EQ(first.value(), second.value());
+    EXPECT_NE(first.undo_id(), second.undo_id());
+    ASSERT_NE(new_peer.undo_contexts_().back().learning_id, 0);
+    EXPECT_NE(first_learning, new_peer.undo_contexts_().back().learning_id);
+    EXPECT_FALSE(segment_history.HasLearningRevert(first_learning));
+    const auto frequency = [&] {
+      const auto entry = history.Lookup("きょうは", second.value());
+      return entry ? entry->suggestion_freq() : 0;
+    };
+    ASSERT_EQ(frequency(), 2);
+
+    command_.Clear();
+    ASSERT_TRUE(older.CancelLastLearning(&command_));
+    EXPECT_FALSE(command_.output().has_deletion_range());
+    EXPECT_EQ(frequency(), 2);  // Ambiguous shared effect is left alone.
+    EXPECT_EQ(old_peer.undo_contexts_().back().learning_id, 0);
+    ASSERT_TRUE(SendUndoWithId(C::UNDO, first.undo_id(), &older, &command_));
+    EXPECT_EQ(command_.output().deletion_range().length(),
+              Util::CharsLen(first.value()));
+    EXPECT_EQ(frequency(), 2);
+    ASSERT_TRUE(SendUndoWithId(C::UNDO, second.undo_id(), &newer, &command_));
+    EXPECT_EQ(command_.output().deletion_range().length(),
+              Util::CharsLen(second.value()));
+    EXPECT_EQ(frequency(), 1);
+  }
+}
+
+TEST_F(FirstConvertKeyTest,
+       ExplicitLearningCancellationDoesNotRelearnUnchangedText) {
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    history.Clear();
+    config_.set_use_live_conversion(live);
+    config_.set_preserve_learning_on_commit_undo(true);
+    Session session(*engine_);
+    Start(session, "kyouha");
+    for (const auto key : {"Space", "Space", "Enter"}) {
+      ASSERT_TRUE(SendKey(key, &session, &command_));
+    }
+    const auto result = command_.output().result();
+    ASSERT_TRUE(result.has_undo_id());
+    ASSERT_FALSE(result.value().empty());
+    const auto frequency = [&] {
+      const auto entry = history.Lookup("きょうは", result.value());
+      return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+    };
+    ASSERT_EQ(frequency(), 1);
+    command_.Clear();
+    ASSERT_TRUE(session.CancelLastLearning(&command_));
+    EXPECT_FALSE(command_.output().has_result());
+    EXPECT_FALSE(command_.output().has_deletion_range());
+    EXPECT_EQ(frequency(), 0);
+
+    commands::Context context;
+    context.set_preceding_text(result.value());
+    InsertCharacterCharsWithContext("a", context, &session, &command_);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    EXPECT_EQ(frequency(), 0);
+  }
+}
+
+TEST_F(FirstConvertKeyTest, UndoUsesLearningFromTheSpecificCommit) {
+  using C = commands::SessionCommand;
+  enum class Finish { kNormal, kPrefix, kWholeFromPrefix, kWithoutLearning };
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  const auto frequency = [&](absl::string_view key, absl::string_view value) {
+    const auto entry = history.Lookup(key, value);
+    return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+  };
+  for (const bool live : {false, true}) {
+    for (const bool preserve : {false, true}) {
+      for (const Finish finish :
+           {Finish::kNormal, Finish::kPrefix, Finish::kWholeFromPrefix,
+            Finish::kWithoutLearning}) {
+        SCOPED_TRACE(absl::StrCat("live=", live, " preserve=", preserve,
+                                  " case=", static_cast<int>(finish)));
+        engine_->ClearUserHistory();
+        engine_->ClearUserPrediction();
+        engine_->Wait();
+        config_.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+        config_.set_use_live_conversion(live);
+        config_.set_preserve_learning_on_commit_undo(preserve);
+        Session session(*engine_);
+        SessionTestPeer peer(session);
+        Start(session, "kyouha");
+        config_.set_custom_keymap_table(kSegmentKeymap);
+        UseKeymap(session, config::Config::CUSTOM);
+        commands::Capability capability;
+        capability.set_text_deletion(
+            commands::Capability::DELETE_PRECEDING_TEXT);
+        session.set_client_capability(capability);
+        ASSERT_TRUE(SendKey("Space", &session, &command_));
+        ASSERT_TRUE(SendKey("Enter", &session, &command_));
+        const auto first = command_.output().result();
+        ASSERT_TRUE(first.has_undo_id());
+        ASSERT_EQ(frequency("きょうは", first.value()), 1);
+        const auto earlier_learning_id =
+            peer.undo_contexts_().back().learning_id;
+        ASSERT_NE(earlier_learning_id, 0);
+
+        if (finish == Finish::kWithoutLearning) {
+          auto no_history = session.context().GetConfig();
+          no_history.set_history_learning_level(config::Config::NO_HISTORY);
+          session.SetConfig(no_history);
+        }
+        const bool prefix = finish == Finish::kPrefix;
+        const bool prefix_key = prefix || finish == Finish::kWholeFromPrefix;
+        const absl::string_view second_reading = prefix ? "このはし" : "はし";
+        InsertCharacterChars(prefix ? "konohashi" : "hashi", &session,
+                             &command_);
+        ASSERT_TRUE(SendKey("Space", &session, &command_));
+        if (prefix) ASSERT_GT(command_.output().preedit().segment_size(), 1);
+        const std::string editable = GetComposition(command_);
+        ASSERT_TRUE(
+            SendKey(prefix_key ? "Shift Down" : "Enter", &session, &command_));
+        const auto second = command_.output().result();
+        ASSERT_TRUE(second.has_undo_id());
+        EXPECT_NE(second.undo_id(), first.undo_id());
+        EXPECT_EQ(command_.output().has_preedit(), prefix);
+        const bool learned = !prefix && finish != Finish::kWithoutLearning;
+        const auto learned_id = peer.undo_contexts_().back().learning_id;
+        EXPECT_EQ(learned_id != 0, learned);
+        EXPECT_NE(learned_id, earlier_learning_id);
+        EXPECT_EQ(frequency(second_reading, second.value()), learned ? 1 : 0);
+
+        ASSERT_TRUE(
+            SendUndoWithId(C::UNDO, first.undo_id(), &session, &command_));
+        EXPECT_FALSE(command_.output().has_deletion_range());
+        ASSERT_TRUE(
+            SendUndoWithId(C::UNDO, second.undo_id(), &session, &command_));
+        ASSERT_TRUE(command_.output().has_deletion_range());
+        EXPECT_EQ(command_.output().deletion_range().length(),
+                  Util::CharsLen(second.value()));
+        EXPECT_EQ(GetComposition(command_), editable);
+        EXPECT_EQ(frequency("きょうは", first.value()), 1);
+        EXPECT_EQ(frequency(second_reading, second.value()),
+                  learned && preserve ? 1 : 0);
+        // Do not recommit the restored conversion when typing in live-off
+        // mode. Return to its reading, then ask for ordinary conversion.
+        ASSERT_TRUE(SendKey("Esc", &session, &command_));
+        EXPECT_FALSE(command_.output().has_result());
+        ASSERT_TRUE(SendKey("a", &session, &command_));
+        EXPECT_FALSE(command_.output().has_result());
+        ASSERT_TRUE(SendKey("Space", &session, &command_));
+        EXPECT_EQ(frequency("きょうは", first.value()), 1);
+        EXPECT_EQ(frequency(second_reading, second.value()),
+                  learned && preserve ? 1 : 0);
+      }
     }
   }
 }

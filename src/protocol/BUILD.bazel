@@ -40,6 +40,12 @@ cc_library(
     hdrs = ["dictionary_cost_limits.h"],
 )
 
+cc_library(
+    name = "input_privacy",
+    hdrs = ["input_privacy.h"],
+    deps = [":commands_cc_proto"],
+)
+
 proto_library(
     name = "commands_proto",
     srcs = [

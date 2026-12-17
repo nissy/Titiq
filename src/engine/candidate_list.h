@@ -126,11 +126,12 @@ class CandidateList final {
   void Clear();
 
   const Candidate& GetDeepestFocusedCandidate() const;
-  void AddCandidate(int id, absl::string_view value) {
-    AddCandidateWithAttributes(id, value, NO_ATTRIBUTES);
+  void AddCandidate(int id, absl::string_view value, uint32_t segment_count = 1) {
+    AddCandidateWithAttributes(id, value, NO_ATTRIBUTES, segment_count);
   }
   void AddCandidateWithAttributes(int id, absl::string_view value,
-                                  Attributes attributes);
+                                  Attributes attributes,
+                                  uint32_t segment_count = 1);
   CandidateList* AddSubCandidateList();
 
   void set_name(std::string name) { name_ = std::move(name); }
@@ -225,9 +226,9 @@ class CandidateList final {
   bool hidden_ = false;
   std::vector<Candidate> candidates_;
 
-  // Map marking added candidate values.  The keys are fingerprints of
-  // the candidate values, the values of the map are candidate ids.
-  absl::flat_hash_map<size_t, int> added_candidates_;
+  // Equal surfaces that consume different spans are distinct choices.
+  // (value fingerprint, segment count) -> first candidate id.
+  absl::flat_hash_map<std::pair<uint64_t, uint32_t>, int> added_candidates_;
 
   // Id-to-id map.  The key and value ids have the same candidate
   // value.  (ex. {id:0, value:"kanji"} and {id:-5, value:"kanji"}).

@@ -125,9 +125,9 @@ default one with `-vm` appended), then in a throwaway VM
    `tis_tool`, switches to Finder and back (an app takes up an input source
    selected this way only when it is activated again), types `nihon` and
    Return through System Events, saves with Cmd+S and checks that the file
-   holds `日本`. There is no Space: Titiq converts as you type (live
-   conversion), so the composition already shows `日本`, and Space would move
-   to the next candidate (`にほん`). Return commits what is shown;
+   holds `日本`. This checks Return with live conversion on. It does not
+   send Space. See [candidate keys by state](titiq_input.md#candidate-keys-by-state)
+   for candidate navigation;
 4. installs the package again while TextEdit stays open (an upgrade), types
    into a new document the same way and checks that a new `Titiq` process
    answered.
@@ -150,6 +150,89 @@ run count and last exit code or signal when available. A nonzero
 does not export process arguments, the launchd dump, application logs or the
 system log. On failure it also checks the app signature in `codesign.txt`.
 A run takes about 80 seconds after the build.
+
+## Trace a combined commit in TextEdit
+
+Use [split_textedit.zsh](../tools/titiq_vm/guest/split_textedit.zsh) with a
+signed, notarized package. Choose the final argument to match the build.
+
+| Argument | Build | Evidence |
+| --- | --- | --- |
+| `normal` | Standard input controller or Swift with `--define=TITIQ_SWIFT_INPUT=1`. Leave `TITIQ_SWIFT_TRACE` unset. | Screenshots, accessibility values and saved bytes |
+| `trace` | Swift package built with `--vm-trace` below. Only for a disposable guest. | Same checks, plus a required, nonempty `trace.log` |
+
+Use the [usual signing procedure](titiq_macos_signing.md) for `normal`.
+For `trace`, run the following from the repository root. Check for an
+accepted submission before stapling.
+
+```sh
+tools/release/macos_sign_notarize.zsh build --vm-trace
+tools/release/macos_sign_notarize.zsh notarize --vm-trace --wait
+tools/release/macos_sign_notarize.zsh staple --vm-trace
+```
+
+This keeps the diagnostic package and submission state under
+`dist/vm-trace/`. Use `status --vm-trace` to check that submission.
+Never distribute the package or install it on the host or golden VM.
+The option enables Swift input, `TITIQ_SWIFT_TRACE=1` and
+`TITIQ_DISPOSABLE_VM=1` together. The ordinary build forces the last
+setting off even with a custom Bazel configuration. Build, notarization
+and stapling check both CPU slices of the packaged input executable
+for the trace file name, independently of the package name.
+
+Omitting the final argument preserves the original `trace` check. The
+argument controls recording in the guest. It cannot change the controller
+in the package. Keep the build flags and package digest with each result.
+Run each case once per fresh clone.
+
+- `segment` uses MS-IME with live conversion on. Type `kyouhaiitenki`,
+  Space, Ctrl+N, Return. Expect 今日はいい天気.
+- `continue` uses Kotoeri with live conversion off. Type `kyouha`,
+  Space, `i`, Return. Expect 今日はい.
+- `undo` uses Kotoeri with live conversion off. Type `nihonn`, Space,
+  confirm 日本, then Return, Kana twice, `h`, `a`, Return. Expect 日本は.
+  Compare the committed, restored, after-h and after-a screenshots.
+  In `trace` mode, a missing undo approval request also fails the check.
+  A request alone cannot establish that the replacement succeeded.
+- `returnfield` uses Kotoeri with live conversion off. Type `nihonn`,
+  Space in document A. While 日本 is marked, open blank document B and
+  return to A. Type `i`, Return. Check the converted and returned
+  screenshots and verify that A saved 日本い and B stayed empty.
+
+From the repository root, set `stage` to the directory holding `Titiq.pkg`
+and `tis_tool` prepared as in [the standard check](../tools/titiq_vm/e2e_textedit.zsh).
+Set `out` to a new output directory, `scenario` to one of the four cases above
+and `recording` to `normal` or `trace`. Check the package digest against
+the build record before running.
+
+```sh
+tools/titiq_vm/run.zsh --out="$out" \
+  --put="$stage/Titiq.pkg" --put="$stage/tis_tool" \
+  --put=tools/titiq_vm/guest/e2e_textedit.zsh \
+  tools/titiq_vm/guest/split_textedit.zsh "$scenario" \
+  "$(shasum -a 256 "$stage/Titiq.pkg" | awk '{print $1}')" \
+  "$(shasum -a 256 "$stage/tis_tool" | awk '{print $1}')" "$recording"
+```
+
+The guest checks the input source and live mode before opening the
+synthetic document. Both modes compare the saved file byte for byte
+against the expected text and the accessibility values before and after
+saving. An extra trailing newline fails. Check the screenshots for the
+remaining marked text before Return. Exit 3 signals a mismatch. A setup
+failure leaves the case unverified.
+
+Only `trace` creates a private file in the guest's Library/Caches and
+moves it to `trace.log` after saving. The diagnostic app only appends to
+the existing, single-link regular file owned by the guest user with mode
+0600 on a VirtualMac under `/Users/admin`. It checks Secure Event Input
+before and after each host call and again at the log sink. A protected
+observation cannot contribute ranges or lengths. Each line starts
+with a process ID and sequence number. Match the reply lengths, requested
+writes, IMK calls, reported ranges and outcomes in order. No additional
+client queries are made for tracing. The trace excludes keystrokes and
+text. Screenshots, accessibility values and the saved file contain the
+synthetic sample. A normal return from a write does not establish that
+TextEdit applied it. Compare these artifacts before interpreting the result.
 
 ## Run tests that open windows
 

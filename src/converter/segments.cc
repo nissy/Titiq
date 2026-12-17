@@ -80,6 +80,14 @@ Segment& Segment::operator=(const Segment& x) {
   return *this;
 }
 
+void Segment::ReleaseInvalidFixedValue(size_t max_span) {
+  if (segment_type_ == FIXED_VALUE &&
+      (candidates_.empty() ||
+       candidate(0).effective_converted_segment_count() > max_span)) {
+    segment_type_ = FIXED_BOUNDARY;
+  }
+}
+
 void Segment::clear_candidates() {
   pool_.clear();
   candidates_.clear();
@@ -488,6 +496,20 @@ bool Segments::Resize(size_t start_index, absl::Span<const uint8_t> new_sizes) {
     }
   }
 
+  // A candidate stored in the unchanged prefix may cover segments we are
+  // about to replace. Its old count cannot be reused with the new boundaries.
+  // Rewriters can offer it again with the new span. Keep the fixed prefix
+  // itself, including choices ending exactly at the edited boundary.
+  for (size_t i = history_segments_size(); i < start_index; ++i) {
+    Segment* prefix = mutable_segment(i);
+    prefix->ReleaseInvalidFixedValue(start_index - i);
+    for (size_t j = prefix->candidates_size(); j-- > 0;) {
+      if (prefix->candidate(j).effective_converted_segment_count() >
+          start_index - i) {
+        prefix->erase_candidate(j);
+      }
+    }
+  }
   erase_segments(start_index, modified_segments_size);
 
   for (size_t i = 0; i < new_keys.size(); ++i) {

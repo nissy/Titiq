@@ -32,7 +32,11 @@
 #import <Foundation/Foundation.h>
 #import <InputMethodKit/InputMethodKit.h>
 
+#if defined(TITIQ_SWIFT_INPUT)
+#import "mac/swift_input/IMKController.h"
+#else
 #import "mac/mozc_imk_input_controller.h"
+#endif
 #import "mac/renderer_receiver.h"
 
 #include <memory>

@@ -1,0 +1,221 @@
+<!--
+Copyright 2026 Titiq contributors.
+SPDX-License-Identifier: BSD-3-Clause
+-->
+
+# Titiq の入力処理と責任分担
+
+どの操作を変えるかを[状態とキーの表](titiq_input.md)で特定し、下の表から判断箇所と回帰検査をたどる。
+[設計原則](titiq_design_principles.md)と[資料の扱い](titiq_quality.md#ドキュメントの運用)も参照する。
+
+**対象版**　製品は main `7c52585d3`。統合版 `699c76a9c` の src は同一。
+[現行の調査結果](https://github.com/nissy/Titiq/issues/137#issuecomment-7688139883)と
+[第2-Bの設計判断](https://github.com/nissy/Titiq/issues/150#issuecomment-7703243101)を区別する。
+以下の変更目標は実装前の受入条件。現行の動作や修正完了を証明するものではない。
+
+## 操作から反映まで
+
+図は情報の流れを示す。関数の実行順や新しい通信の追加は規定しない。
+
+```mermaid
+flowchart TD
+  M[Mac 入力欄と操作] -->|許された文脈と操作| C[Client 接続と復元]
+  C --> S[Session 操作と編集の進行]
+  S -->|打鍵と編集| R[Mozc Composer]
+  R -->|読みとカーソル| S
+  S -->|読みと設定| V[Mozc 変換と Titiq の選択保持]
+  V -->|文節と選択結果| S
+  S -->|要求と保護範囲| Z[非同期補正]
+  Z -->|要求に対応する結果| S
+  S --> D[表示の組み立て]
+  D -->|未確定文字と候補| C
+  S -->|確定した範囲と結果| C
+  C -->|応答| M
+  M -->|対象を再確認して反映| A[アプリの本文]
+  V --> L[Mozc の学習]
+  S -->|補正の拒否と解除| H[Titiq の共有記録]
+```
+
+入力中・変換中・未入力の区別と、ライブ設定、一覧の有無、補正待ち、再編集の原文保持期間は別に扱う。
+自動予測が見えても手選択とは限らず、確定結果と次の未確定文字が一つの応答に入ることもある。
+同じ規則を一つの場所で決めても、アプリへの問い合わせ中に選択や保護状態が変われば再照合する。
+
+## 現行の入口と変更目標
+
+| 現行の入口 | 更新する情報と失効の境界（目標） | 変更前から比較する操作 |
+| --- | --- | --- |
+| [Session](../src/session/session.cc) の SendCommand、ExecuteCandidateCommand | 操作の対象と成否を管理。行の照合と選択、選択と確定を区別。期限や編集が変わったら見直す | 補正待ちの古いクリック、有効な選択、移動失敗、確定途中の失敗 |
+| [Composer](../src/composer/composer.cc) と Session の ConvertReverse | 読み・打鍵・カーソルは Composer。再編集の原文と由来は読みを準備しただけで失効させない。原文を保持する間は、補正に選択時の前文だけを使い、確定履歴で補わない。初回同期・一覧・失敗時の復旧とは別の判定。確定・中止で終了 | `ReconversionKeepsOnlyItsOwnPrecedingTextUntilEscape`：選択直後、Esc後、文字種変更後のSpace。前文の省略・明示空・指定・世代、古い応答を区別 |
+| [EngineConverter](../src/engine/engine_converter.cc) と [Converter](../src/converter/converter.cc) | 通常変換・辞書は Mozc。Titiq は読み範囲と手選択を保持。境界変更・重なる編集時に再評価し、確定した分だけ消費 | 英単語の再分割、数字連動、右文節を選んだまま先頭だけ確定 |
+| Session の AdvancePendingZenzLiveCorrection と [補正の実行](../src/session/zenz_live_corrector.cc) | Session が編集・設定・期限から応答の採否を決める。同じ編集で要求だけ更新する場合も古い応答を退ける | 期限の前後、同じ読みの再入力、取消後の応答、手選択後の遅延 |
+| Session の FillLiveDisplay、OutputPendingLiveConversion と [表示](../src/engine/engine_output.cc) | 採用済みの状態から表示。削除後の表示保留は補正要求なしでも成立。再描画は期限を延長しない | 追記、削除、保留中の確定、候補に戻せない補正 |
+| [Mac](../src/mac/mozc_imk_input_controller.mm) の applyEdit、handleEvent と [Client](../src/client/client.cc) の PushHistory | Mac は各書き込みの対象、Client は復元用の未確定分。受信と本文反映を区別。対象が変われば古い置換を止める | 同じ欄での下線終了、欄の往復、再描画、確定後の選択移動と再接続 |
+| Session の FinishCommit、Undo と [拒否記録](../src/engine/zenz_rejection_store.h) | 確定ごとに学習先と結果を区別。別の確定の履歴を代用しない。全消去後に以前の記録を戻さない | 部分確定直後の取消、学習だけ取り消した後の本文取消、二つの欄で同じ拒否 |
+
+## 変更例と反例
+
+### 文節を変更したあとで全体候補を選ぶ
+
+[#171](https://github.com/nissy/Titiq/issues/171) の対象は[状態表の E](titiq_input.md)。
+「あ｜md」の後半を縮めると「あ｜m｜d」になる。「AMD」は先頭の候補一覧から明示的に選べる。
+その場合だけ、この操作で分けた三文節をまとめて確定する。
+
+- [Segments::Resize](../src/converter/segments.cc) は、変更した範囲にまたがる旧候補を前の文節から外す。固定した候補が外れたときは区切りだけを保ち、別の候補を固定しない。
+- 手前で終わる固定済みの複数文節候補は、[Converter](../src/converter/converter.cc) が再変換前に読みを一つに結合する。先頭の読みだけに表記を固定すると、後ろの読みが再び変換されてしまう。
+- [RewriterUtil](../src/rewriter/rewriter_util.cc) は全体候補を先頭に置けるかを判定する。手動で区切った複数文節に全体候補を出すときは、現在の選択を優先する。
+- [EngineConverter](../src/engine/engine_converter.cc) は注目位置や手動の区切りをまたがない候補を自動で選ぶ。手動の区切りが有効な間は、同じ「1」でも先頭の数字と「1+0=」の計算結果を[別の候補](../src/engine/candidate_list.cc)として選べる。通常変換は表記でまとめ、補正候補で従来の順序を変えない。
+- [表示](../src/engine/engine_output.cc)と[確定・学習前の結合](../src/converter/converter.cc)は選択された候補の文節数をそのまま使う。表示だけ短く数えると、先頭確定で後ろの読みまで消費し得る。
+
+境界と候補の寿命は [`ResizeInvalidatesOnlyCandidatesCrossingTheChange` と `ResizeReleasesInvalidFixedValueButKeepsBoundary`](../src/converter/segments_test.cc)、
+手前の固定は [`ResizeAfterFixedMultiSegmentCandidate`](../src/converter/converter_test.cc) で検査する。
+再選択と注目位置は [`ResizeMultiSegmentBackToExistingBoundary`、`FocusKeepsWholeCandidatesOnEachSide`、`SameValueWithDifferentCoverageIsSelectable`](../src/engine/engine_converter_test.cc)、
+通常の候補順は [`MixedLetterNamesKeepOrdinaryChoices`](../src/session/session_test.cc) と照合する。
+
+### 補正中に候補を選ぶ
+
+[既存の検査と例外](titiq_design_principles.md#まず一つの操作を追う)を先に確認する。
+ライブ変換オフで最初の Space の後に古い通知が来ても要求を保つ。有効な選択が成立したら遅い補正から守る。
+確定の途中失敗まで含めると、次の三つの判断を分ける必要がある。
+
+1. 変換側で成立した読み範囲と残りを確かめる。候補一覧への掲載、自動昇格、明示選択を区別する。[上流との比較](https://github.com/nissy/Titiq/issues/178)で確認した境界保護を参考にし、通常の英語候補を維持する。
+2. [#180](https://github.com/nissy/Titiq/issues/180) では Session の `ExecuteCandidateCommand` がその結果を使う。
+   `ResolveCandidateOwner` は現在の読み・行・設定を照合する一度だけの操作入口で、成功の可否照会には使わない。
+   キーとクリックの `SubmitSuggestion` は未知の行、確定拒否、文字なしの設定操作、本文確定を
+   変換側の結果から区別する。拒否時は試行した変換状態を採用しない。
+   選択は成立し確定だけが不成立なら、選択で補正待ちを終えるが確定・学習・Undo は進めない。
+   [状態表と検査名](titiq_input.md#commands-visible-text-and-late-corrections)を参照。
+3. 表示側は採用された状態から描画する。アプリへの再描画でも本文を置換し得るため、Mac は書き込み対象を再確認する。
+
+下位の異常は応答を差し替えた模擬試験で確認し、通常の macOS 操作から同じ異常に到達する条件は未確認。
+古い通知を受け付けないことと、物理キーやページ移動が現在の変換を待つ規則は別。表示の組み立てと期限の管理は
+[#181](https://github.com/nissy/Titiq/issues/181) で扱う。
+
+### 補正待ちの表示と期限
+
+[#181](https://github.com/nissy/Titiq/issues/181) では、候補操作の成否を決める Session と、
+採用済みの状態を出力に写す処理を分けた。表示の再生成は候補の選択、確定、学習、待ちの開始を行わない。
+
+| 状態 | 更新者・失効する条件 |
+| --- | --- |
+| ライブ変換オンの追記 | 読みの編集が前の補正要求を取り消す。新しい変換ができたら、待つ間だけ以前の表記を保持できる。採用された応答または期限切れで、保持を解除する。 |
+| ライブ変換オンの削除 | 該当する表記と新しい読みを表示するが、補正要求も期限も作らない。次の編集か、候補を使う操作で保持を終える。ここから実際に補正を開始する場合は、その時点で期限を持つ。 |
+| ライブ変換オフの Space・再変換 | 読みを表示して以前の自動候補を退ける。現在の要求の応答または80 msの期限から通常変換を成立させる。設定・保護による独立の失効は維持する。 |
+| 同じ読みの新しい編集・入力欄の切替 | 旧応答は再描画を起こさず、現在の予約を置き換えない。Mac は現在の下線と入力先を再照合してから書き込む。 |
+
+ライブの300 msは、表示保留と実際の要求それぞれの起点を使い、早い方を採用する。
+`CurrentZenzCheckDeadline` はコールバックと打鍵で共通。取り出せる応答は先に判定し、期限後に新しい検査を発行しない。
+待機関連の既存の数値と、補正を候補にできない場合の操作は変えない。
+[状態表と検査名](titiq_input.md#commands-visible-text-and-late-corrections)を参照。
+
+### 変換の一部を確定できない場合
+
+[#179](https://github.com/nissy/Titiq/issues/179) では、ライブ変換オン・オフとも、
+一回の確定内で候補の一部だけが変換エンジンに残らないようにする。
+以前は、下位で二つ目の候補に失敗したときでも、上位は指定された分を確定済みとしていた。
+これは失敗を模擬して検査する条件で、通常入力での発生は未確認。
+
+| 変換中の操作・条件 | 読み・表記と確定 | 学習・取消 |
+| --- | --- | --- |
+| 先頭確定または注目までの確定。一つ目または二つ目以降の候補が成立しない | 読みは減らさず、確定結果を出さない。候補クリックによる選択自体が成立したときは、その選択を表示する | 学習や取消の記録を追加しない。直前に成立した確定を取消の対象に保つ |
+| 先頭または注目までの確定が成立し、後ろが残る | 対象の読みを一度だけ消費し、残りの変換を保つ | この操作の取消だけを追加。新たな変換学習はまだ行われず、前の確定の学習を取り消さない |
+| 注目までの範囲が末尾まで届く、または先頭候補が全体を覆う | Enter と同じ全確定。いずれかの候補が不成立なら何も確定しない | 成功したときだけ通常の全確定と同じ学習・取消 |
+| テキストを確定しない設定コマンドを選ぶ | 従来どおり設定コマンドを実行。変換の確定失敗とは別 | テキスト確定の取消を追加しない |
+
+[Converter](../src/converter/converter.cc) は元の区切り上で候補の番号・範囲を一括検査し、
+全部が成立する場合だけ固定・結合する。[EngineConverter](../src/engine/engine_converter.cc) は
+成功したときだけ確定結果・注目位置・選択を進める。[Session](../src/session/session.cc) は
+実際の成立後に読みと取消を更新する。不成立なら再描画だけを行い、次のキーは残った変換に対して処理する。
+
+下位の原子性は [`CommitChoicesRejectAllBeforeChangingAnySegment`](../src/converter/converter_test.cc)、
+選択・結果は [`RejectedCommitKeepsBothChoicesAndReading`](../src/engine/engine_converter_test.cc)、
+前回の取消と、次の Enter・Esc・追記・削除は
+[`RejectedCandidateCommitKeepsEarlierUndo` と `RejectedFullPrefixLeavesTheNextKeyEditable`](../src/session/session_test.cc) で検査する。
+キーに割り当てられた一連の操作も不成立で止める
+（[`RejectedPrefixStopsTheCommandSequence`](../src/session/session_test.cc)）。
+結果を受け取ったアプリが本文に反映できたか、遅い補正をいつ失効させるか、すでに成立した学習の取消は、ここでは扱わない。
+
+### 先頭確定後に残る候補
+
+[#169](https://github.com/nissy/Titiq/issues/169) では、先頭だけが確定して右の注目文節が残る場合、実際に消費した読みで位置をずらし、同じ読み範囲・候補・由来が新しい一覧にあるときだけ注目し直す。一覧番号は候補の手がかりで、同じ表記でも覆う文節や由来が違えば代用しない。右へ移る前に固定した候補の並びと、#165 の数字連動の由来は変えない。再表示から候補選択の処理を再実行せず、連動や学習を増やさない。候補が消失・変化した場合は現在の候補に戻り、後の追記で旧表記を再生させない。
+
+[両モードの実辞書検査 `PreserveAChoiceOutsideTheCommittedPrefix`](../src/session/session_test.cc) は MS-IME の Ctrl+Down、注目までの確定、全確定を比較する。[下位の模擬検査](../src/engine/engine_converter_test.cc) では一覧の番号変更・候補の消失・範囲と由来の相違・同音の区間での連続確定・文字種の候補も照合する。macOS の既定 Enter が先頭だけを確定する、という意味ではない。
+
+### 同じ入力先で下線が終了した場合
+
+[#173](https://github.com/nissy/Titiq/issues/173) の境界は、入力欄が同じかではなく、元の未確定編集が続いているか。
+[Macコントローラ](../src/mac/mozc_imk_input_controller.mm) はクリック後の編集を、欄を離れたときと同じ
+`AnchoredMark` で扱う。送信と描画の両方で元の範囲を確認し、確認が取れない古い編集は変換と候補を分離する。
+照会中に新しい編集が入れば、古い返信で書き込まず、新しい編集も消さない。
+
+中断のない入力は本文・選択の照会を増やさない。キーや編集要求の送信、候補描画、
+応答による書き込みの前は、ホストが明示した下線終了（長さゼロ）を検出する。
+保護中は下線範囲のみ照会し、元の本文を読み戻さない。
+[両設定の動作表と検査](titiq_input.md#continuing-an-edit-in-the-same-mac-field)を参照。
+次の新しい入力の置換先と未反映分の復旧は [#174](https://github.com/nissy/Titiq/issues/174)。
+
+### 同じ表記の学習方針だけを変える
+
+| 判断 | 使う事実 | 混同を防ぐ対照 |
+| --- | --- | --- |
+| 順位 | Mozc の候補、辞書・履歴、固定や補正による並べ替え | 先頭候補でも明示選択とは限らない |
+| 補正保護 | 手選択と辞書・履歴・固定などの対象範囲 | 保護対象でも学習が許可されるとは限らない |
+| 手選択 | 操作が成立した読み範囲と現在の表記 | 連動で変わった数字、同じ表記で範囲が違う候補 |
+| 学習 | 確定した範囲、由来、操作、保存制限、記録先別の成否 | AI の表記をそのまま確定、同じ表記を選択、選択に失敗 |
+| 補正の拒否・解除 | 明示操作、対象の確定、外部の保存制限 | [通常離脱の直接検査](https://github.com/nissy/Titiq/issues/167#issuecomment-7699274063)では予測学習を増やさず、拒否・解除を保持。[外部の保存禁止](titiq_input.md#when-an-input-source-says-not-to-save)では両方の保存先の追加・解除を止める |
+| 取消 | その確定で実際に生じた作用と後発操作 | 本文の確定 ID だけでは学習の成立を保証できない |
+
+学習対象だけを変えるなら、[変換側の判定](../src/engine/engine_converter.cc)の `IsExplicitLiveChoice` と `FIXED_VALUE` の使用箇所を調べる。
+[LiveChoiceLearningAtDirectCommit](../src/session/session_test.cc) は混在時の属性を確認する検査で、永続化は別途確認する。順位や補正保護まで変えていないか照合する。
+現行の候補統合で由来を識別できない場合は記録し、表記の一致だけで学習範囲を広げない。
+
+[#165](https://github.com/nissy/Titiq/issues/165) では、文節フォーカスの連動で、右側の同じ数字・同じ読み範囲の全角・半角が実際に変わった場合にだけ、既存の `LiveEdit` に連動結果を残す。以前の表記を再適用せず、明示選択としても扱わない。`IsExplicitLiveChoice` は読み範囲と候補を照合してから補正保護・学習に渡す。右の候補を利用者が改めて選んだら、その操作が優先する。表記を更新しても、読み範囲が一致する手動の区切りは残り、同じ表記・異なる範囲を別に選べる。[両モードの実辞書検査](../src/session/session_test.cc) と [由来・範囲の単体検査](../src/engine/engine_converter_test.cc) がこの違いを検査する。先頭確定後の未編集部分の復元規則は [#169](https://github.com/nissy/Titiq/issues/169) で別に扱う。
+
+[#175](https://github.com/nissy/Titiq/issues/175) では、Session が `BeginInput` で入力元の明示指定と未確定の制限を取り、離脱用 `SUBMIT` の予測抑止ビットを付ける前に区別する。変換器にはその操作の保存制限を渡す。保護された変換・予測は、通常の Undo が残した保留中の保存変更も行わない。補正拒否の更新と学習の取消にも同じ制限を適用し、本文の確定・取消は別に扱う。応答の `private_input` は Client に制限された操作だと知らせ、非公開の確定を再接続用の Undo 履歴に残さない。再生で未確定の制限を再現できない場合は、表記が一致しても復元を成立させない。明示解除後の新規編集の開始時は、直前の非公開語への学習リンクを切る。
+
+### 今回の確定に対応する学習だけを取り消す
+
+[#168](https://github.com/nissy/Titiq/issues/168) では、本文の確定 ID と学習を戻すための ID を分ける。`FinishConversion` で予測または文節履歴に実際に取消記録ができたときだけ、`TakeLearningUndoId` でその ID を Session の本文 Undo 記録へ移す。句読点の直接確定で短時間だけ取消可能な学習も同じ ID を引き継ぐ。変換器の現在の文節や、直前に成功した別の確定からは借りない。文節の既存キーの更新を、今回新しく足した候補の記録として削除しない。
+
+| 状態・操作 | 本文 | 予測・文節の学習 |
+| --- | --- | --- |
+| 後ろを残す先頭提出 | 成立した先頭だけに本文 Undo が付く | まだ変換学習を確定しない。前の確定は確定も取消もしない |
+| 通常確定、実質の全確定 | 同じ本文 ID の範囲だけを戻す | その確定の学習記録だけを、Undo 時の保持設定に従って一度扱う。保存禁止や記録なしも本文と区別 |
+| 先頭を提出したあとに残りを確定 | 末尾の Undo では、すでに反映した先頭を残す | 今回学んだ範囲に提出済みの先頭も含まれ得る。残した先頭は次入力の文脈で照合する |
+| 明示的な学習取消 | 本文は変えず、後の本文 Undo は可能 | 今回の学習記録だけを消費。次の打鍵で同じ本文が前にあっても、取消分を登録し直さない |
+| 別の入力欄で同語を後から保存 | 先の確定に対する本文 Undo は独立 | 後発の操作が変更した予測項目は、古い状態で上書きしない。安全に差を分けられない項目は取り消さない。後発の明示選択と共通する文節履歴キーも削除しない |
+
+先に単独で学んだ語、本文 ID が失効した通知、無変更の下位拒否や照会は別扱い。Mac が下線の残る部分確定を通常操作で取り消せることを前提とせず、削除対応を指定した Session に直接要求して調べる。`UndoUsesLearningFromTheSpecificCommit`、`ExplicitLearningCancellationDoesNotRelearnUnchangedText`、`EarlierUndoDoesNotOverwriteALaterSameWord`、`CancelOnlyNewPreferencesWithoutUsingText` を参照。共有の補正拒否を発生順に戻す規則は [#176](https://github.com/nissy/Titiq/issues/176) で別に扱う。
+
+変換した語が同じ確定の前文にもある場合、予測の頻度と前文からの連鎖を一つの項目として一度だけ、確定前まで戻す。`RevertRestoresAWordThatWasAlsoTheLeftContext` がこの重複と通常取消・学習のみの完全取消を検査する。
+
+### 別の入力欄で同じ AI 補正を拒否・解除したとき
+
+[#176](https://github.com/nissy/Titiq/issues/176) では、読み・変換前・補正後が同じ組に対して、各欄の確定で成立した拒否・解除を共有ストアで順序づける。同じ決定がすでに有効でも、その後の独立した確定は別の決定として扱う。Session は対応する本文 Undo にだけ取消用の印を持ち、本文の取消が成立して保存の制限がなければ、その決定だけを取り除く。新しい方から見て最初に残っている決定が有効になる。候補表示・旧通知・準備だけの Undo はストアを書き換えない。予測・文節の学習取消 [#168](https://github.com/nissy/Titiq/issues/168) とは別。
+
+| ライブ変換 ON・OFF 共通 | 最初の Undo の後 | 両方の Undo の後 |
+| --- | --- | --- |
+| 無登録 → A 拒否 → B も拒否 | どちらを先に戻しても残った拒否が有効 | 無登録 |
+| 登録済み → A 解除 → B も解除 | どちらを先に戻しても解除されたまま | 元の拒否が有効 |
+| 無登録 → A 拒否 → B 解除 | A のみを戻すと解除のまま。B のみを戻すと A の拒否が有効 | 無登録 |
+| 登録済み → A 解除 → B 拒否 | A のみを戻すと B の拒否が有効。B のみを戻すと A の解除が有効 | 元の拒否が有効 |
+| 両欄の判断後に履歴全消去 | 旧 Undo で追加・解除しない | 全消去を維持。消去後に成立した新しい判断も旧 Undo で変更しない |
+| 保存禁止の欄で同じ判断 | 保存にも他の欄からの Undo にも影響しない | 禁止中の本文 Undo も共有ストアを変更しない |
+
+永続ファイル `zenz_rejections.tsv` は有効な拒否の集合と順番だけを従来の形式で保持する。決定の所有と順序の比較は同じプロセスの共有ストア内だけ。Undo が失効した決定より古い操作には戻らず、その差分を永続化しない。同じ確定中の重複は一つにし、別の範囲で両方の判断がある場合は従来どおり解除を優先する。容量で忘れた拒否を旧 Undo から復活させず、解除の取消で他の拒否を追い出さない。
+
+実辞書・合成補正の両欄を使う `SharedZenzDecisionsFollowBothEditorsUndo` は両モードで最初・両方の Undo、本文の再通知、同じ入力の補正と一時ファイルの再読み込みを確認する。`PrivateReaffirmationDoesNotOutlivePublicUndo` で非保存の対照、`UndoCannotRestoreAcrossClearOrStoreRestart` と `UndoDoesNotRecreateEvictedDecisions` で共有ストアの失効を確認する。入力欄は別 Session として操作する検査であり、複数の OS プロセスによるファイル競合や、実アプリからその配置に自然に至ることを示すものではない。
+
+### 一部だけ反映されたとき
+
+送信前に編集が失効したら旧要求を止める。送信後に対象が変わったら旧応答で別の編集を書き換えない。
+[#174](https://github.com/nissy/Titiq/issues/174) では「この」を挿入した後、本文の成立分と
+UTF-16 の挿入位置を照合する。アプリの選択が動いたら残りの「箸」を移動先へ挿入せず、
+まだ書いていない文字と元の対象だけを同じ欄で保持。復旧できるのは元の位置を再確認できた場合だけ。
+書き込み済みか不明な操作は再実行しない。Client の復元履歴はサーバー側の編集を表し、本文反映を示さない。
+先頭を再送せず、接続継続と再接続の両方で次の打鍵まで確認する。
+最終応答を失い成否を確認できなければ結果不明として扱う。下線が戻っても学習の一致まで保証しない。
+[動作表とテスト](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)を参照。
+
+[実装単位と取り込み順](https://github.com/nissy/Titiq/issues/138) ・
+[保守性を測る固定5題](https://github.com/nissy/Titiq/issues/149#issuecomment-7688182778) ・
+[統合検証](https://github.com/nissy/Titiq/issues/139)

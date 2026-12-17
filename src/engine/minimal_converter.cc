@@ -114,7 +114,7 @@ class MinimalConverter : public ConverterInterface {
 
   void ResetConversion(Segments* segments) const override {}
 
-  void RevertConversion(Segments* segments) const override {}
+  void RevertConversion(Segments* segments, bool revert_all) const override {}
 
   bool DeleteCandidateFromHistory(const Segments& segments,
                                   size_t segment_index,
@@ -146,7 +146,12 @@ class MinimalConverter : public ConverterInterface {
   }
 
   bool CommitSegments(Segments* segments,
-                      absl::Span<const size_t> candidate_index) const override {
+                      absl::Span<const int> candidate_ids) const override {
+    return true;
+  }
+
+  bool CommitConversionSegments(
+      Segments* segments, absl::Span<const int> candidate_ids) const override {
     return true;
   }
 

@@ -69,7 +69,8 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
   bool Sync() override;
   bool Reload() override;
   void Clear() override;
-  void Revert(const Segments& segments) override;
+  bool HasLearningRevert(uint64_t revert_id) const override;
+  void Revert(const Segments& segments, bool revert_all = false) override;
   void DiscardRevert(const Segments& segments) override;
   bool ClearHistoryEntry(const Segments& segments, size_t segment_index,
                          int candidate_index) override;
@@ -145,6 +146,7 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
                               std::vector<RevertEntry>& revert_entries);
 
   void MaybeApplyPendingRevert(const ConversionRequest& request) const;
+  void ApplyRevert(const PendingRevert& revert, size_t retained_size) const;
   // Returns true if deletion succeeded.
   bool DeleteEntry(absl::string_view key);
 

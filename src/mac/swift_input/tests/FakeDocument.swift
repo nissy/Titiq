@@ -1,0 +1,222 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+import Foundation
+@testable import TitiqInput
+
+// App-side UTF-16 model. Keep the real replacement range separate from
+// the report; an implicit insertion uses the actual mark or selection.
+final class FakeDocument {
+    enum Error: Swift.Error { case invalidRange, unexpectedDelegation }
+    private var units: [UInt16]
+    var selection: Range<Int>
+    var mark: Range<Int>?
+    var reportedMark: ObservedRange?
+    var reportedSelection: ObservedRange?
+    var reportedText: String?
+    var reportedLength: Int?
+    var capabilities: FieldCapabilities = [.selectedRange, .surroundingText, .explicitReplacement]
+    var readLimit = Int.max
+    var onMarkRead: (() -> Void)?
+    var onTextRead: (() -> Void)?
+    private(set) var selectedRangeReads = 0
+    var secure = false
+    var readable = true
+    var ignoresReplacement = false
+    private(set) var selectionReads = 0
+    private(set) var textReads = 0
+
+    init(_ text: String = "前後", selection: Range<Int> = 1..<1) {
+        units = Array(text.utf16)
+        self.selection = selection
+    }
+
+    var text: String { String(decoding: units, as: UTF16.self) }
+    var markedText: String? { mark.map { String(decoding: units[$0], as: UTF16.self) } }
+
+    private func range(_ span: Range<Int>) -> DocumentRange? {
+        DocumentRange(location: span.lowerBound, length: span.count)
+    }
+
+    var length: Int { reportedLength ?? (reportedText ?? text).utf16.count }
+    var underline: ObservedRange {
+        onMarkRead?()
+        return reportedMark ?? mark.flatMap(range).map(ObservedRange.value) ?? .absent
+    }
+
+    func selectedRange() -> ObservedRange {
+        selectedRangeReads += 1
+        return reportedSelection ?? range(selection).map(ObservedRange.value) ?? .unavailable
+    }
+
+    var observation: Observation {
+        let protected = secure
+        let report = underline
+        if protected != secure { return .changed }
+        if protected { return .protected(mark: report) }
+        let selected = capabilities.contains(.selectedRange) ? selectedRange() : .forbidden
+        return .normal(mark: report, selection: selected)
+    }
+
+    private func substring(_ span: DocumentRange) -> String? {
+        let source = reportedText.map { Array($0.utf16) } ?? units
+        guard readable, span.length <= readLimit, span.end <= source.count else { return nil }
+        return String(decoding: source[span.location..<span.end], as: UTF16.self)
+    }
+
+    func read(_ span: DocumentRange) -> String? {
+        textReads += 1
+        onTextRead?()
+        return substring(span)
+    }
+
+    // Only explicit selection reconversion may call this under protection.
+    func selectedText() -> Observed<SelectedText> {
+        selectionReads += 1
+        guard capabilities.contains(.selectedRange) else { return .forbidden }
+        guard case .value(let span) = selectedRange() else { return .unavailable }
+        guard span.length > 0 else { return .absent }
+        guard let text = substring(span), let value = SelectedText(range: span, text: text)
+        else { return .unavailable }
+        return .value(value)
+    }
+
+    func check(_ proof: Proof) -> MarkStatus {
+        let protection: Protection = secure ? .protected : .normal
+        switch proof {
+        case .selection(let original, let expected):
+            return expected == protection && selectedText() == .value(original) ? .current : .unavailable
+        case .mark(let span, let text, let expected, _, _):
+            guard expected == protection else { return .unavailable }
+            switch underline {
+            case .unavailable, .forbidden: return .unavailable
+            case .absent: return .changed
+            case .value(let reported) where reported != span: return .changed
+            case .value: return secure ? .current : compare(span, text)
+            }
+        case .commit(let span, let text, let caret):
+            guard !secure, selectedRange() == .value(caret) else { return .unavailable }
+            return compare(span, text)
+        }
+    }
+
+    private func compare(_ span: DocumentRange, _ text: String) -> MarkStatus {
+        guard let actual = read(span) else { return .unavailable }
+        return actual.utf16.elementsEqual(text.utf16) ? .current : .changed
+    }
+
+    func write(_ permit: consuming Permit) throws {
+        let explicit: Range<Int>?
+        switch permit.plan.target {
+        case .mark(let span) where permit.plan.verification == .anchored:
+            explicit = span.location..<span.end
+        case .noMark, .mark, .implicitMark: explicit = nil
+        case .selection(let span): explicit = span.location..<span.end
+        }
+        switch permit.plan.action {
+        case .commit(let text): try replace(text, at: explicit)
+        case .mark(let text, let offset):
+            try replace(text, at: explicit, cursor: offset.location..<offset.end)
+        }
+    }
+
+    func replace(_ text: String, at explicit: Range<Int>? = nil,
+                 cursor: Range<Int>? = nil) throws {
+        let implicit = mark ?? selection
+        let span = ignoresReplacement ? implicit : (explicit ?? implicit)
+        let count = text.utf16.count
+        let relative = cursor ?? count..<count
+        guard span.lowerBound >= 0, span.upperBound <= units.count,
+              relative.lowerBound >= 0, relative.upperBound <= count else { throw Error.invalidRange }
+        units.replaceSubrange(span, with: text.utf16)
+        let start = span.lowerBound
+        mark = cursor == nil || count == 0 ? nil : start..<(start + count)
+        selection = (start + relative.lowerBound)..<(start + relative.upperBound)
+    }
+
+    func delegated(_ key: KeyKind, character: String) throws {
+        switch key {
+        case .character: try replace(character)
+        case .space: try replace(" ")
+        case .return: try replace("\n")
+        case .escape, .unmapped: break  // The shortcut in these cases leaves the document intact.
+        case .delete:
+            if mark == nil, selection.isEmpty {
+                let end = selection.lowerBound
+                guard let last = String(decoding: units[..<end], as: UTF16.self).last else { return }
+                selection = (end - last.utf16.count)..<end
+            }
+            try replace("")
+        case .eisu, .kana, .other, .directCommand, .backslash, .shiftCharacter, .tab, .arrow:
+            throw Error.unexpectedDelegation
+        }
+    }
+}
+
+// A fresh receiver for one synchronous SDK call. The fake host applies what
+// actually crosses the ObjC boundary, not what the Core planned to send.
+@MainActor
+final class DocumentClient: NSObject {
+    let document: FakeDocument
+    var onWrite: (() throws -> Void)?
+    var afterWrite: (() throws -> Void)?
+    var applies = true
+    private(set) var failure: Error?
+    private(set) var calls = 0
+
+    init(_ document: FakeDocument) { self.document = document }
+
+    @objc var bundleIdentifier: String {
+        if !document.capabilities.contains(.selectedRange) { return "com.microsoft.Word" }
+        return document.capabilities.contains(.surroundingText) ? "test.field" : "com.evernote.Evernote"
+    }
+
+    @objc func supportsProperty(_ tag: UInt32) -> Bool {
+        document.capabilities.contains(.explicitReplacement)
+    }
+
+    private func native(_ report: ObservedRange) -> NSRange {
+        switch report {
+        case .value(let range): return NSRange(location: range.location, length: range.length)
+        case .absent: return NSRange(location: NSNotFound, length: 0)
+        case .forbidden, .unavailable: return NSRange(location: NSNotFound, length: NSNotFound)
+        }
+    }
+
+    @objc func markedRange() -> NSRange { native(document.underline) }
+    @objc func selectedRange() -> NSRange { native(document.selectedRange()) }
+    @objc func length() -> UInt { UInt(document.length) }
+
+    @objc(attributedSubstringFromRange:)
+    func read(_ range: NSRange) -> NSAttributedString? {
+        guard let span = DocumentRange(location: range.location, length: range.length),
+              let text = document.read(span) else { return nil }
+        return NSAttributedString(string: text)
+    }
+
+    @objc(setMarkedText:selectionRange:replacementRange:)
+    func mark(_ value: NSAttributedString, cursor: NSRange, replacement: NSRange) {
+        let offset = cursor.location == NSNotFound ? value.length : cursor.location
+        apply(value.string, replacement, cursor: offset..<(offset + cursor.length))
+    }
+
+    @objc(insertText:replacementRange:)
+    func commit(_ value: String, replacement: NSRange) {
+        apply(value, replacement, cursor: nil)
+    }
+
+    private func apply(_ value: String, _ replacement: NSRange, cursor: Range<Int>?) {
+        calls += 1
+        do {
+            try onWrite?()
+            if applies {
+                let target = replacement.location == NSNotFound ? nil : Range(replacement)
+                try document.replace(value, at: target, cursor: cursor)
+            }
+            try afterWrite?()
+        } catch {
+            // A throwing hook must fail its enclosing test after ObjC returns.
+            failure = error
+        }
+    }
+}

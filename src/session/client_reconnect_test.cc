@@ -68,6 +68,7 @@ class LocalServer final : public IPCClientFactoryInterface {
   int commits = 0;
   std::string letters;
   char expire_on = '\0';
+  commands::Context last_key_context;
 
  private:
   class Connection final : public IPCClientInterface {
@@ -88,6 +89,8 @@ class LocalServer final : public IPCClientFactoryInterface {
       commands::Command command;
       if (!command.mutable_input()->ParseFromString(request)) return false;
       const auto& input = command.input();
+      if (input.type() == Input::SEND_KEY)
+        server_.last_key_context = input.context();
       if (input.type() == Input::SEND_KEY && input.key().has_key_code()) {
         const auto letter = static_cast<char>(input.key().key_code());
         server_.letters += letter;
@@ -251,6 +254,43 @@ TEST_P(ClientReconnectTest, TypingAfterChoiceKeepsOnlyTheEditableText) {
   EXPECT_FALSE(out_.has_preedit());
   EXPECT_EQ(committed_, "きょうはいい");
   EXPECT_EQ(Frequency("きょうは", "きょうは"), 1);
+}
+
+TEST_P(ClientReconnectTest, PrefixCommitIsNeverReplayedToReconstructItsRemainingMark) {
+  for (char letter : std::string("konohashi")) Key(std::string(1, letter));
+  Key("Space");
+  if (out_.preedit().segment_size() == 1) Key("Shift Left");
+  ASSERT_GT(out_.preedit().segment_size(), 1);
+  const std::string prefix = out_.preedit().segment(0).value();
+  const std::string prefix_reading = out_.preedit().segment(0).key();
+  Key("VirtualEnter");
+  ASSERT_EQ(committed_, prefix);
+  ASSERT_FALSE(Marked().empty());
+  ASSERT_FALSE(out_.replay_key_after_commit());
+  const int frequency = Frequency(prefix_reading, prefix);
+
+  if (GetParam().reconnect) {
+    ASSERT_TRUE(session::testing::DeleteSession(&server_->handler, out_.id()));
+    commands::KeyEvent next;
+    ASSERT_TRUE(KeyParser::ParseKey("i", &next));
+    next.set_mode(commands::HIRAGANA);
+    ASSERT_FALSE(client_->SendKey(next, &out_));
+    EXPECT_EQ(out_.error_code(), Output::RESTORE_FAILED);
+    EXPECT_FALSE(out_.has_result() || out_.has_preedit());
+    EXPECT_EQ(server_->commits, 1);
+    // On restore failure the Mac can finish its verified remaining mark
+    // locally. The successful next server input then starts from nothing.
+    Key("i");
+    EXPECT_EQ(Marked(), "い");
+    EXPECT_EQ(Frequency(prefix_reading, prefix), frequency);
+  } else {
+    Key("i");
+    ASSERT_FALSE(Marked().empty());
+    EXPECT_TRUE(committed_.starts_with(prefix));
+    // The live-off key can finish the already submitted conversion and
+    // complete its normal learning; reconstruction itself never can.
+    EXPECT_EQ(Frequency(prefix_reading, prefix), frequency + (out_.has_result() ? 1 : 0));
+  }
 }
 
 TEST_P(ClientReconnectTest, ChangingFieldsDiscardsThePreviousEditBeforeReplay) {
@@ -535,6 +575,98 @@ TEST_P(ClientReconnectTest, LostSessionDuringPlaybackStopsBeforeRetry) {
   EXPECT_EQ(server_->letters, "aia");  // No second 'i' on an empty session.
   Key("u");
   EXPECT_EQ(Reading(), "う");
+}
+
+TEST_P(ClientReconnectTest, ReplayWithoutTheEditsPrivatePolicyCannotCommit) {
+  ChooseHiragana();
+  SessionCommand stale_action;
+  stale_action.set_type(SessionCommand::PIN_CANDIDATE);
+  for (bool private_input : {true, false}) {
+    commands::Context context;
+    context.set_is_private_input(private_input);
+    ASSERT_TRUE(client_->SendCommandWithContext(stale_action, context, &out_));
+    ASSERT_FALSE(out_.consumed());  // Not kept among the replay inputs.
+    EXPECT_TRUE(out_.private_input());
+  }
+  // The next new edit may learn, but the presently marked text may not.
+  if (!GetParam().reconnect) {
+    Key("Enter");
+    ASSERT_EQ(committed_, "きょうは");
+    EXPECT_TRUE(out_.private_input());
+  } else {
+    ASSERT_TRUE(session::testing::DeleteSession(&server_->handler, out_.id()));
+    commands::KeyEvent enter;
+    ASSERT_TRUE(KeyParser::ParseKey("Enter", &enter));
+    EXPECT_FALSE(client_->SendKey(enter, &out_));
+    EXPECT_EQ(out_.error_code(), Output::RESTORE_FAILED);
+    EXPECT_FALSE(out_.has_result());
+    EXPECT_EQ(server_->commits, 0);
+  }
+  EXPECT_EQ(Frequency("きょうは", "きょうは"), 0);
+}
+
+TEST_P(ClientReconnectTest,
+       SameOwnerResetKeepsPrivatePolicyUntilTheOwnerChanges) {
+  SessionCommand reset;
+  reset.set_type(SessionCommand::RESET_CONTEXT);
+  commands::Context no_learning;
+  no_learning.set_is_private_input(true);
+  ASSERT_TRUE(client_->SendCommandWithContext(reset, no_learning, &out_));
+  ASSERT_TRUE(client_->SendCommand(reset, &out_));
+  if (GetParam().reconnect) {
+    ASSERT_TRUE(session::testing::DeleteSession(&server_->handler, out_.id()));
+  }
+  ChooseHiragana();
+  Key("Enter");
+  EXPECT_EQ(committed_, "きょうは");
+  EXPECT_TRUE(out_.private_input());
+  EXPECT_EQ(Frequency("きょうは", "きょうは"), 0);
+
+  client_->NotifyInputOwnerChanged();
+  ASSERT_TRUE(client_->SendCommand(reset, &out_));
+  committed_.clear();
+  ChooseHiragana();
+  Key("Enter");
+  EXPECT_EQ(committed_, "きょうは");
+  EXPECT_FALSE(out_.private_input());
+  EXPECT_EQ(Frequency("きょうは", "きょうは"), 1);
+}
+
+TEST_P(ClientReconnectTest, ReplayingACompletePrivateEditKeepsItsPolicy) {
+  commands::KeyEvent first_key;
+  ASSERT_TRUE(KeyParser::ParseKey("k", &first_key));
+  first_key.set_mode(commands::HIRAGANA);
+  commands::Context no_learning;
+  no_learning.set_is_private_input(true);
+  ASSERT_TRUE(client_->SendKeyWithContext(first_key, no_learning, &out_));
+  for (const char* key : {"y", "o", "u", "h", "a", "Space", "Space"}) {
+    Key(key);
+  }
+  ASSERT_EQ(Marked(), "きょうは");
+  ASSERT_TRUE(out_.private_input());
+  ReconnectOn("Enter");
+  EXPECT_EQ(committed_, "きょうは");
+  EXPECT_TRUE(out_.private_input());
+  EXPECT_EQ(Frequency("きょうは", "きょうは"), 0);
+
+  // Losing the Session after committing drops its knowledge that the last
+  // result was private. The new input is public, but must not use the
+  // previous protected word as part of future learning.
+  if (GetParam().reconnect) {
+    ASSERT_TRUE(session::testing::DeleteSession(&server_->handler, out_.id()));
+  }
+  commands::Context public_context;
+  public_context.set_is_private_input(false);
+  public_context.set_preceding_text("きょうは");
+  public_context.set_zenz_preceding_text("きょうは");
+  public_context.set_following_text("です");
+  ASSERT_TRUE(client_->SendKeyWithContext(first_key, public_context, &out_));
+  EXPECT_FALSE(out_.private_input());
+  EXPECT_EQ(Reading(), "k");
+  EXPECT_TRUE(server_->last_key_context.has_preceding_text());
+  EXPECT_TRUE(server_->last_key_context.preceding_text().empty());
+  EXPECT_FALSE(server_->last_key_context.has_zenz_preceding_text());
+  EXPECT_FALSE(server_->last_key_context.has_following_text());
 }
 
 // Each control and interruption starts with its own empty learning profile.

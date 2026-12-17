@@ -29,6 +29,7 @@
 
 #include "rewriter/symbol_rewriter.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -221,8 +222,7 @@ void InsertCandidates(absl::string_view candidate_key,
   if (candidate_key == "かおもじ") {
     offset = segment->candidates_size();
   } else if (converted_segment_count > 1) {
-    // Multi-segment symbol (e.g. ->, <->, !=, ー>) should be boosted directly
-    // to default_offset (0) without skipping single-character candidates.
+    // Keep the whole-reading position, including after a user edit.
     offset = default_offset;
   } else {
     // Find the position where we start to insert the symbols
@@ -353,15 +353,12 @@ bool SymbolRewriter::RewriteEachCandidate(const ConversionRequest& request,
 
 bool SymbolRewriter::RewriteEntireCandidate(const ConversionRequest& request,
                                             Segments* segments) const {
-  const size_t segments_size = segments->conversion_segments_size();
-  if (segments_size == 0) {
-    return false;
-  }
-
   const bool enable_multi_segment = request.request()
                                         .decoder_experiment_params()
                                         .enable_multi_segment_candidate();
-  if (!enable_multi_segment && segments_size != 1) {
+  const auto position = RewriterUtil::WholeConversionInsertPosition(
+      *segments, enable_multi_segment);
+  if (!position.has_value()) {
     return false;
   }
 
@@ -376,13 +373,11 @@ bool SymbolRewriter::RewriteEntireCandidate(const ConversionRequest& request,
   const int32_t promotion_size = request.request()
                                      .decoder_experiment_params()
                                      .symbol_rewriter_promotion_size();
-  const size_t converted_segment_count =
-      enable_multi_segment ? segments_size : 1;
-  // Multi-segment symbols (e.g., "->", "!=") should be boosted to the top
-  // (offset 0) so that the candidate is immediately visible. For single-segment
-  // symbols, use the default offset to avoid demoting regular candidates.
-  const size_t offset =
-      converted_segment_count > 1 ? 0 : GetOffset(request, key);
+  const size_t converted_segment_count = segments->conversion_segments_size();
+  // Preserve the normal single-segment symbol ranking.
+  const size_t offset = converted_segment_count > 1
+                            ? *position
+                            : std::max(*position, GetOffset(request, key));
   InsertCandidates(key, converted_segment_count, offset, promotion_size, range,
                    false,  // not context sensitive
                    segments->mutable_conversion_segment(0));
@@ -393,18 +388,7 @@ std::optional<RewriterInterface::ResizeSegmentsRequest>
 SymbolRewriter::CheckResizeSegmentsRequest(
     const ConversionRequest& request,
     const converter::Segments& segments) const {
-  if (request.request()
-          .decoder_experiment_params()
-          .enable_multi_segment_candidate()) {
-    return std::nullopt;
-  }
-
-  if (segments.conversion_segments_size() <= 1) {
-    return std::nullopt;
-  }
-
-  if (segments.resized()) {
-    // The given segments are resized by user so don't modify anymore.
+  if (!RewriterUtil::ShouldResizeForWholeConversion(request, segments)) {
     return std::nullopt;
   }
 
