@@ -99,7 +99,7 @@ private enum Probe221 {
     let env = ProcessInfo.processInfo.environment
     var model = [CChar](repeating: 0, count: 128)
     var count = model.count
-    guard env["SSH_CONNECTION"]?.isEmpty == false, env["TITIQ_DIAG_221"] == "3",
+    guard env["SSH_CONNECTION"]?.isEmpty == false, env["TITIQ_DIAG_221"] == "4",
           env["TITIQ_VM_OUT"] == root + "/out", NSUserName() == "admin",
           NSHomeDirectory() == "/Users/admin", FileManager.default.currentDirectoryPath == root + "/in",
           sysctlbyname("hw.model", &model, &count, nil, 0) == 0, count < model.count,

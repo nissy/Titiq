@@ -4,7 +4,7 @@
 #
 # Diagnostic only. After independent review and confirmation of the unused
 # allowance: zsh activation_221.zsh <stapled pkg> <tis_tool> <pkg SHA256>
-# <tool SHA256> <reviewed guest SHA256> <reviewed schema SHA256>.
+# <tool SHA256> <reviewed guest SHA256> <reviewed schema SHA256> <shared guest directory>.
 # Exit 3 = diagnostic fragments only, 4 = unverified, 5 = cleanup uncertain.
 emulate -L zsh
 setopt no_unset pipe_fail
@@ -12,11 +12,19 @@ umask 077
 export LC_ALL=C PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
 unset TITIQ_VM_GOLDEN TITIQ_VM_KEY TITIQ_VM_VANILLA
 source "${0:A:h}/common.zsh" || exit 4
-(( $# == 6 )) || exit 2
+(( $# == 7 )) || exit 2
+readonly shared=${7:A}
+readonly -a helpers=(setup_flow.zsh setup_guest.zsh allow_input.applescript)
+for helper in $helpers; do
+  [[ -f "$shared/$helper" && ! -L "$shared/$helper" ]] || exit 4
+done
+readonly setup_hash=63db5a4ce954a6f07ccb6be851949b28debbe1104da68ac9b0fc7845ab25d850
+manifest=$(cd "$shared" && shasum -a 256 $helpers | shasum -a 256) || exit 4
+[[ $manifest == "$setup_hash  -" ]] || exit 4
 readonly pkg=${1:A} tool=${2:A} guest=$VM_DIR/guest/activation_221.zsh schema=$VM_DIR/guest/trace_221.awk
 readonly pkg_hash=$3 tool_hash=$4 guest_hash=$5 schema_hash=$6
-readonly previous=$VM_STATE/activation-221-preflight-2
-readonly attempt=$VM_STATE/activation-221-routing-3
+readonly previous=$VM_STATE/activation-221-routing-3
+readonly attempt=$VM_STATE/activation-221-shared-4
 nonce=$(uuidgen) || exit 4
 [[ $nonce =~ '^[0-9A-Fa-f-]{36}$' ]] || exit 4
 readonly VM=titiq-activation-221-${nonce:l}
@@ -45,7 +53,7 @@ verify() {
 [[ -d $previous && ! -L $previous && -O $previous &&
    $pkg_hash == 8bc8dfeb0bc24a8f47d1c608c5c6b2ab1a376a6c9160241216b5019729af8829 ]] || exit 4
 verify "$previous/cleanup" ee31ef227442936872744b50d3297385c08b40ffc7baeaf34a39e6d81d6cd9ee &&
-  verify "$previous/result.txt" 3e90fc62a4faec7e9d65c4b7d0af2b2c7c844db03b3d9fcddf5b3fdbd56e880a || exit 4
+  verify "$previous/result.txt" fa2013bc5089338fe57af900ce2d109e052ad6543cf50c9841874df25d6314ca || exit 4
 verify "$pkg" "$pkg_hash" && verify "$tool" "$tool_hash" &&
   verify "$guest" "$guest_hash" && verify "$schema" "$schema_hash" || exit 4
 pkgutil --check-signature "$pkg" >/dev/null && xcrun stapler validate "$pkg" >/dev/null &&
@@ -124,10 +132,10 @@ vm_wait_ready "$VM" 300 || exit 4
 vm_ssh "$VM" 'umask 077; mkdir ~/titiq_vm && mkdir ~/titiq_vm/in ~/titiq_vm/out' || exit 4
 vm_scp "$VM" "$pkg" vm:titiq_vm/in/Titiq.pkg || exit 4
 vm_scp "$VM" "$tool" vm:titiq_vm/in/tis_tool || exit 4
-vm_scp "$VM" "$guest" "$schema" vm:titiq_vm/in/ || exit 4
+vm_scp "$VM" "$guest" "$schema" "${(@)helpers/#/$shared/}" vm:titiq_vm/in/ || exit 4
 rc=0
 vm_ssh "$VM" "cd ~/titiq_vm/in && test \"\$(shasum -a 256 < activation_221.zsh)\" = '$guest_hash  -' &&
-  TITIQ_VM_OUT=~/titiq_vm/out TITIQ_DIAG_221=3 zsh -f ./activation_221.zsh $pkg_hash $tool_hash $schema_hash" >/dev/null || rc=$?
+  TITIQ_VM_OUT=~/titiq_vm/out TITIQ_DIAG_221=4 zsh -f ./activation_221.zsh $pkg_hash $tool_hash $schema_hash $setup_hash" >/dev/null || rc=$?
 [[ $rc == 3 || $rc == 4 ]] || exit 4
 
 # Only fixed filenames and bounded, validated records leave the guest.
@@ -139,7 +147,7 @@ collect result.txt 128 | awk -v rc="$rc" '
   NR == 1 && $0 == "status=unverified" { ok++ }
   NR == 2 && /^phase=(clean-files|clean-processes|payload|digest|policy|signature|tool-mode)$/ { early=1; ok++ }
   NR == 2 && $0 == "phase=access" { accessCheck=1; ok++ }
-  NR == 2 && /^phase=(list|enabled|profile|config|trace-path|trace-create|trace-mode|settings|install|expand|postinstall|approval|enabled-after|document|probe|trace|collected)$/ {
+  NR == 2 && /^phase=(list|enabled-before|profile|config|trace-path|trace-create|trace-mode|setup-files|open-settings|(ready|allow)(-(before|after|auth|foreground|window|sheet|question-count|question|buttons|disabled|timeout|click-unknown|ui-error))?|install|expand|postinstall|enabled|document|probe|trace|collected)$/ {
     observed = ($0 == "phase=trace" || $0 == "phase=collected")
     done = ($0 == "phase=collected"); ok++
   }

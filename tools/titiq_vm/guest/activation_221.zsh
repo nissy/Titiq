@@ -9,13 +9,14 @@ emulate -L zsh
 setopt err_exit no_unset pipe_fail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 exec </dev/null >/dev/null 2>&1
-[[ -n ${SSH_CONNECTION:-} && ${TITIQ_DIAG_221:-0} == 3 &&
+[[ -n ${SSH_CONNECTION:-} && ${TITIQ_DIAG_221:-0} == 4 &&
    ${TITIQ_VM_OUT:-} == "$HOME/titiq_vm/out" && $PWD == "$HOME/titiq_vm/in" &&
    $HOME == /Users/admin && $(id -un) == admin && $(stat -f '%Su' /dev/console) == admin &&
    $(sysctl -n hw.model) == VirtualMac* ]] || exit 4
-(( $# == 3 )) || exit 2
-readonly pkg_digest=$1 tool_digest=$2 schema_digest=$3
-[[ ${#schema_digest} == 64 && $schema_digest != *[^0-9a-f]* &&
+(( $# == 4 )) || exit 2
+readonly pkg_digest=$1 tool_digest=$2 schema_digest=$3 setup_digest=$4
+[[ ${#setup_digest} == 64 && $setup_digest != *[^0-9a-f]* &&
+   ${#schema_digest} == 64 && $schema_digest != *[^0-9a-f]* &&
    ${#pkg_digest} == 64 && $pkg_digest != *[^0-9a-f]* &&
    ${#tool_digest} == 64 && $tool_digest != *[^0-9a-f]* ]] || exit 2
 
@@ -86,7 +87,7 @@ else
 fi
 phase=list
 before=$("$tool" list) || exit 4
-phase=enabled
+phase=enabled-before
 [[ $'\n'$before != *$'\n'"$bundle enabled=true "* &&
    $'\n'$before != *$'\n'"$hiragana enabled=true "* ]] || exit 4
 
@@ -108,116 +109,21 @@ private_trace() {
 phase=trace-mode
 private_trace || exit 4
 
-settings() {
-  "$tool" check-221 || return 4
-  osascript - "$1" <<'AS' || return 4
-on rejectAuth()
-  tell application "System Events"
-    if exists process "SecurityAgent" then
-      tell process "SecurityAgent"
-        if frontmost or (count of windows) > 0 then error "authentication requested"
-      end tell
-    end if
-  end tell
-end rejectAuth
-
-on exactText(actual, expected)
-  if class of actual is not text then return false
-  return (id of actual) is (id of expected)
-end exactText
-
-on settingsWindow()
-  my rejectAuth()
-  tell application "System Events"
-    set frontApps to every application process whose frontmost is true
-    if (count of frontApps) is not 1 then error "unknown foreground process"
-    tell item 1 of frontApps
-      considering case, diacriticals, hyphens, punctuation and white space
-        if not my exactText(bundle identifier, "com.apple.systempreferences") then error "wrong foreground process"
-        if (count of windows) is not 1 then error "unexpected settings windows"
-        set w to front window
-        if role of w is not "AXWindow" or subrole of w is not "AXStandardWindow" then error "unexpected settings window"
-      end considering
-      return w
-    end tell
-  end tell
-end settingsWindow
-
-on checkedAllowButton()
-  set w to my settingsWindow()
-  tell application "System Events"
-    if (count of sheets of w) is not 1 then error "unexpected sheet count"
-    set sh to sheet 1 of w
-    considering case, diacriticals, hyphens, punctuation and white space
-      if (count of sheets of sh) is not 0 or (count of text fields of sh) is not 0 or role of sh is not "AXSheet" then error "unexpected sheet role"
-      set texts to value of static texts of sh
-      if (count of texts) is not 1 or not my exactText(item 1 of texts, "“Titiq”が“Titiq”を有効にすることを許可しますか?") then error "unexpected question"
-      if (count of buttons of sh) is not 2 or not my exactText(description of button 1 of sh, "許可しない") or not my exactText(description of button 2 of sh, "許可") then error "unexpected buttons"
-      set allowButton to button 2 of sh
-      if role of allowButton is not "AXButton" or description of allowButton is not "許可" then error "wrong approval button"
-      if enabled of allowButton is not true then error "approval unavailable"
-    end considering
-    return allowButton
-  end tell
-end checkedAllowButton
-
-on run argv
-  set allowOne to (item 1 of argv is "allow")
-  tell application "System Events"
-    repeat 100 times
-      my rejectAuth()
-      if exists process "System Settings" then
-        tell process "System Settings"
-          considering case, diacriticals, hyphens, punctuation and white space
-            if not my exactText(bundle identifier, "com.apple.systempreferences") then error "wrong settings app"
-          end considering
-          set windowCount to count of windows
-        end tell
-        if windowCount > 0 then
-          set w to my settingsWindow()
-          set sheetCount to count of sheets of w
-          if sheetCount > 0 then
-            if not allowOne then error "unexpected sheet"
-            my checkedAllowButton()
-            -- Resolve the only foreground settings window, sheet and exact
-            -- enabled button again immediately before issuing the one click.
-            set allowButton to my checkedAllowButton()
-            click allowButton
-            return
-          end if
-          if not allowOne and (count of UI elements of w) > 0 then return
-        end if
-      end if
-      delay 0.2
-    end repeat
-    error "expected settings state not reached"
-  end tell
-end run
-AS
-  "$tool" check-221 || return 4
-}
-
-phase=settings
-open -b com.apple.systempreferences || exit 4
-settings ready || exit 4
-phase=install
-( umask 022; sudo -n installer -pkg ./Titiq.pkg -target / ) || exit 4
-phase=expand
-pkgutil --expand ./Titiq.pkg "$work/expanded" || exit 4
-readonly postinstall=$work/expanded/Titiq.pkg/Scripts/postinstall
-[[ -f $postinstall && ! -L $postinstall ]] || exit 4
-phase=postinstall
-( umask 022; sudo -n /bin/sh "$postinstall" ./Titiq.pkg / / ) || exit 4
-phase=approval
-settings allow || exit 4
-phase=enabled-after
-ready=0
-for _ in {1..50}; do
-  sources=$("$tool" list) || exit 4
-  if [[ $'\n'$sources == *$'\n'"$bundle enabled=true "* ]]; then ready=1; break; fi
-  sleep 0.2
+# Only load the three reviewed setup files. The normal runner's logging,
+# restarts and later input checks are deliberately outside this boundary.
+phase=setup-files
+readonly -a helpers=(setup_flow.zsh setup_guest.zsh allow_input.applescript)
+for helper in $helpers; do
+  [[ -f $helper && ! -L $helper ]] || exit 4
 done
-(( ready )) || exit 4
+manifest=$(shasum -a 256 $helpers | shasum -a 256) || exit 4
+[[ $manifest == "$setup_digest  -" ]] || exit 4
+readonly BUNDLE_ID=$bundle setup_work=$work
+readonly setup_install_log=/dev/null setup_post_log=/dev/null setup_sources_log=/dev/null
+setup_access() { "$tool" check-221 }
+setup_installed() { private_trace }
+source ./setup_guest.zsh || exit 4
+setup_input || exit 4
 
 phase=document
 ( setopt no_clobber; : > "$doc" ) || exit 4
