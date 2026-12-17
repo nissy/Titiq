@@ -5,8 +5,22 @@ import TitiqSplitMark
 
 struct Permit: ~Copyable {
     let plan: WritePlan
-    fileprivate init(_ plan: WritePlan) { self.plan = plan }
+    private let returned: () -> Void
+    fileprivate init(_ plan: WritePlan, returned: @escaping () -> Void) {
+        self.plan = plan
+        self.returned = returned
+    }
+
+    // Run the one SDK call for this write. Core learns when it has returned:
+    // only that separates a request the call itself caused from a later one.
+    consuming func call<Result>(_ body: (WritePlan) throws -> Result) rethrows -> Result {
+        defer { returned() }
+        return try body(plan)
+    }
 }
+
+// Whether the SDK call of a started write is still on the stack.
+enum SDKCall { case running, returned }
 
 struct Mark {
     let version: EditVersion
@@ -269,7 +283,7 @@ private enum EditStage {
     case sending(EditPhase, Exchange)
     case confirmingUndo(Mark, Exchange)
     case planned(EditPhase, Destination)
-    case writing(previous: EditPhase, offered: EditPhase, Destination)
+    case writing(previous: EditPhase, offered: EditPhase, Destination, SDKCall)
     case awaitingReset(EditPhase)
 
     var context: InputContext? {
@@ -277,14 +291,14 @@ private enum EditStage {
         case .ready, .unprepared, .awaitingReset: return nil
         case .preparing(_, let context), .host(_, let context, _, _): return context
         case .sending(_, let exchange), .confirmingUndo(_, let exchange): return exchange.context
-        case .planned(_, let write), .writing(_, _, let write): return write.context
+        case .planned(_, let write), .writing(_, _, let write, _): return write.context
         }
     }
 
     var content: EditPhase {
         switch self {
         case .ready(let phase), .awaitingReset(let phase), .host(let phase, _, _, _), .sending(let phase, _),
-             .planned(let phase, _), .writing(let phase, _, _):
+             .planned(let phase, _), .writing(let phase, _, _, _):
             return phase
         case .confirmingUndo(let mark, _): return .recovering(mark)
         case .preparing(let phase, _), .unprepared(let phase): return phase
@@ -295,7 +309,7 @@ private enum EditStage {
         switch self {
         case .ready, .unprepared, .awaitingReset: return nil
         case .sending(_, let call), .confirmingUndo(_, let call): return .request(call.request.id)
-        case .planned(_, let write), .writing(_, _, let write): return .write(write.plan.ordinal)
+        case .planned(_, let write), .writing(_, _, let write, _): return .write(write.plan.ordinal)
         case .preparing: return .prepare
         case .host(_, _, let result, _):
             switch result {
@@ -321,7 +335,7 @@ private enum EditStage {
 
     var destination: WritePlan? {
         switch self {
-        case .planned(_, let target), .writing(_, _, let target): return target.plan
+        case .planned(_, let target), .writing(_, _, let target, _): return target.plan
         case .ready, .unprepared, .preparing, .awaitingReset, .host, .sending, .confirmingUndo: return nil
         }
     }
@@ -340,6 +354,15 @@ private enum EditStage {
     }
 
     var isSplitting: Bool { destination?.splitPrefix == true || destination?.splitMark == true }
+    // A commit write that is not inside its SDK call. A request then can come
+    // from the user leaving the commit; one inside the call can be its echo.
+    var commitOutsideItsCall: Bool {
+        switch self {
+        case .planned(_, let write), .writing(_, _, let write, .returned):
+            return !write.plan.isMark && !isSplitting
+        default: return false
+        }
+    }
     var blocksServer: Bool {
         if case .confirmingUndo = self { return true }
         guard let plan = destination else { return false }
@@ -653,8 +676,14 @@ final class Core {
               write.plan.verification != .undoPreview || prior.undoTarget != nil,
               facts.selected == nil || continues(write.context) else { return .rejected }
         let offered = interruptionTarget(write.plan, prior, write.context)
-        state.stage = .writing(previous: prior, offered: offered, write)
-        return .issued(Permit(write.plan))
+        state.stage = .writing(previous: prior, offered: offered, write, .running)
+        return .issued(Permit(write.plan) { [weak self] in self?.callReturned(plan) })
+    }
+
+    private func callReturned(_ plan: WritePlan) {
+        guard case .writing(let prior, let offered, let write, .running) = state.stage,
+              write.plan.token == plan.token, write.plan.ordinal == plan.ordinal else { return }
+        state.stage = .writing(previous: prior, offered: offered, write, .returned)
     }
 
     func observeLength(_ length: Int?, for token: Token) {
@@ -699,7 +728,7 @@ final class Core {
              .preparing(let prior, _), .host(let prior, _, _, _), .sending(let prior, _),
              .planned(let prior, _):
             content = prior
-        case .writing(_, let offered, _):
+        case .writing(_, let offered, _, _):
             content = offered
         case .confirmingUndo(var mark, _):
             mark.releaseOriginal()
@@ -713,7 +742,7 @@ final class Core {
     }
 
     private func revokePreview(_ offered: EditPhase) {
-        guard case .writing(_, _, let write) = state.stage,
+        guard case .writing(_, _, let write, _) = state.stage,
               write.plan.verification == .undoPreview, var mark = offered.mark else { return }
         ledger.retire(state.stage, answer: .consumed)
         mark.anchored = true
@@ -766,7 +795,7 @@ final class Core {
             } else {
                 next = state.stage.blocksServer ? .reset : .proceed
             }
-        case .writing(_, let offered, _):
+        case .writing(_, let offered, _, _):
             content = offered
             if state.stage.isSplitting { next = .detach }
             else { next = state.stage.blocksServer ? .reset : .proceed }
@@ -782,9 +811,9 @@ final class Core {
         // A click in setMarkedText changes the next proof, not the result
         // of this write. Preserve the outstanding permit and its completion.
         switch state.stage {
-        case .writing(let prior, .editing(var mark), let write) where !state.stage.isSplitting:
+        case .writing(let prior, .editing(var mark), let write, let call) where !state.stage.isSplitting:
             mark.anchored = true
-            state.stage = .writing(previous: prior, offered: .editing(mark), write)
+            state.stage = .writing(previous: prior, offered: .editing(mark), write, call)
             advanceContext()
             return .idle
         case .preparing(let prior, let context):
@@ -844,7 +873,7 @@ final class Core {
         switch state.stage {
         case .unprepared, .awaitingReset: return false
         case .sending(_, let call) where call.request.typingTarget != nil: return false
-        case .writing(_, let offered, let write) where write.plan.verification == .undoPreview:
+        case .writing(_, let offered, let write, _) where write.plan.verification == .undoPreview:
             revokePreview(offered)
         case .ready, .preparing, .host, .sending, .confirmingUndo, .planned, .writing:
             if !state.stage.isCheckingMark { advanceContext() }
@@ -936,8 +965,14 @@ final class Core {
         case .key(let target, let kind): return key(target, kind, now, modifier: false)
         case .modifier(let target, let kind): return key(target, kind, now, modifier: true)
         case .submit(let target):
-            guard owner == target, !preparingOwner, !hasRemainder, !state.stage.blocksServer else { return .idle }
-            if case .writing(_, let offered, _) = state.stage {
+            guard owner == target, !preparingOwner, !hasRemainder else { return .idle }
+            // The commit goes on. Its undo does not, as with the old controller.
+            if state.stage.commitOutsideItsCall {
+                advanceContext()
+                return .idle
+            }
+            guard !state.stage.blocksServer else { return .idle }
+            if case .writing(_, let offered, _, _) = state.stage {
                 guard offered.mark != nil else { return .idle }
             } else if phase.mark == nil {
                 advanceContext()
@@ -1056,7 +1091,7 @@ final class Core {
             guard case .wrote(_, _, let outcome) = event, !outcome.attempted else { return .idle }
             state.stage = .ready(prior)
             return written(write.plan, outcome, write.context, then: write.next, original: prior.undoTarget)
-        case .writing(let prior, let offered, let write):
+        case .writing(let prior, let offered, let write, _):
             guard case .wrote(_, _, let result) = event else { return .idle }
             var plan = write.plan
             // A commit stands whatever arrived meanwhile, but not its undo.

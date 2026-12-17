@@ -110,14 +110,18 @@ final class FakeDocument {
     }
 
     func write(_ permit: consuming Permit) throws {
+        try permit.call { try write($0) }
+    }
+
+    private func write(_ plan: WritePlan) throws {
         let explicit: Range<Int>?
-        switch permit.plan.target {
-        case .mark(let span) where permit.plan.verification == .anchored:
+        switch plan.target {
+        case .mark(let span) where plan.verification == .anchored:
             explicit = span.location..<span.end
         case .noMark, .mark, .implicitMark: explicit = nil
         case .selection(let span): explicit = span.location..<span.end
         }
-        switch permit.plan.action {
+        switch plan.action {
         case .commit(let text): try replace(text, at: explicit)
         case .mark(let text, let offset):
             try replace(text, at: explicit, cursor: offset.location..<offset.end)

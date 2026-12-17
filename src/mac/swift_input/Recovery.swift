@@ -219,9 +219,9 @@ extension Core {
         case .endProtected(let span):
             guard let end = DocumentRange(location: span.end, length: 0) else { return finish(frame) }
             return finishClientMark("", at: .selection(end), proof: .endProtected(span), frame)
-        case .commit(let text, let replacement, let observed):
+        case .commit(let text, let replacement, let held, let observed):
             let target = replacement.map(WriteTarget.selection) ?? .implicitMark(length: old.text.utf16.count)
-            return finishClientMark(text, at: target, proof: .finish(observed), frame)
+            return finishClientMark(text, at: target, proof: .finish(observed, held: held), frame)
         }
     }
 
