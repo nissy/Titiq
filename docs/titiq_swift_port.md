@@ -457,7 +457,7 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 - [UndoResponseCannotReplaceOrResetANewerComposition](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5412)
 - [UndoDiscardsTheResponseIfOnlyTheInputFieldChanged](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5432)
 - [UndoChecksSelectionAgainWhenTheResponseArrives](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5456)
-- [DoubleKanaUsesTheSameSpanBeforeAndAfterRecommit](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5494)
+- [DoubleKanaUsesTheSameSpanBeforeAndAfterRecommit](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5494) は [両モードの模型](../src/mac/swift_input/tests/RecoveryTests.swift#L686)で、かな2回→再確定→かな2回→次打を照合する。下線の開始・末尾を返す欄と、UTF-16 で位置がずれる隣接同一語、明示選択を比較。確定 ID ごとに事前確認・下線への反映・承認が各1回、隣の語を残して次打が続くことを調べる。明示選択は [#154](https://github.com/nissy/Titiq/pull/154) に従い、原文に下線を付けた後、Space で変換語だけに下線が付き、Return まで確定しないことを確かめる。旧試験の直接確定は移していない。実際の変換・学習・物理キーは未確認。
 - [RecommitUsesTheVerifiedSpanAtAnInteriorCaret](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5552)
 - [UndoNeverGuessesBetweenIdenticalSpans](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5582)
 - [UndoWithMarkAtOldCaretKeepsTextOnNextKey](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5631)

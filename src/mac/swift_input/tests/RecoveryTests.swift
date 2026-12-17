@@ -676,3 +676,109 @@ extension ResilienceTests {
         #expect(rig.session.undos == 1)
     }
 }
+
+extension RecoveryTests {
+    enum RecommitRoute: CaseIterable { case exactMark, caretMark, adjacentUtf16, explicitSelection }
+
+    // DoubleKanaUsesTheSameSpanBeforeAndAfterRecommit, with the current
+    // selection-reconversion contract for the explicitly selected input.
+    @Test(arguments: [false, true], RecommitRoute.allCases)
+    func doubleKanaKeepsTheOriginalSpanAcrossRecommit(live: Bool, route: RecommitRoute) throws {
+        let adjacent = route == .adjacentUtf16
+        let prefix = adjacent ? "前😀" : ""
+        let suffix = adjacent ? "𠮷野後" : ""
+        let word = adjacent ? "𠮷野" : "日本"
+        let reading = adjacent ? "よしの" : "にほん"
+        let span = try #require(DocumentRange(location: prefix.utf16.count, length: word.utf16.count))
+        let doc = recommitDocument(route, prefix: prefix, suffix: suffix, reading: reading)
+        let rig = try CoreRig(doc, live: live)
+        rig.viaHost = true
+        try prepareUndoableWord(in: rig, word: word, reading: reading, selected: route == .explicitSelection)
+        for id in [UInt64(41), 42] {
+            rig.clearLog()
+            let enter = try rig.key(.return, scriptedReply(commit: word, undoID: id))
+            #expect(enter == .consumed)
+            #expect(rig.log.filter { $0 == .commit }.count == 1)
+            try #require(doc.text == prefix + word + suffix && doc.mark == nil)
+            try #require(doc.selection == span.end..<span.end)
+            try #require(rig.core.phase.undoTarget?.id == id && rig.core.phase.undoTarget?.span == span)
+            if id == 41 && route == .exactMark { #expect(doc.textReads == 0) }
+
+            let response = preview(reading, count: Int32(word.unicodeScalars.count))
+            let restored = span.location..<(span.location + reading.utf16.count)
+            try undoWithTwoKanaTaps(in: rig, id: id, committed: span, restoring: restored, response: response)
+            #expect(doc.text == prefix + reading + suffix)
+            #expect(doc.mark == restored)
+            #expect(doc.selection == restored.upperBound..<restored.upperBound)
+        }
+        #expect(rig.session.undos == 2)
+        rig.clearLog()
+        let next = try rig.press(.text("い"), character: "i")
+        #expect(next == .consumed)
+        #expect(rig.requests.count == 1)
+        #expect(rig.log.filter { $0 == .key || $0 == .mark || $0 == .commit || $0 == .delegate } == [.key, .mark])
+        #expect(doc.text == prefix + reading + "い" + suffix)
+        #expect(doc.mark == span.location..<(span.location + reading.utf16.count + 1))
+    }
+
+    private func recommitDocument(_ route: RecommitRoute, prefix: String, suffix: String,
+                                  reading: String) -> FakeDocument {
+        let start = prefix.utf16.count
+        let selected = route == .explicitSelection ? reading : ""
+        let doc = FakeDocument(prefix + selected + suffix, selection: start..<(start + selected.utf16.count))
+        if route != .exactMark {
+            // Match MockClient.markAtCaret without moving the real underline.
+            doc.onMarkRead = { [weak doc] in
+                guard let doc else { return }
+                doc.reportedMark = DocumentRange(location: doc.selection.lowerBound, length: doc.mark?.count ?? 0)
+                    .map(ObservedRange.value)
+            }
+        }
+        return doc
+    }
+
+    private func prepareUndoableWord(in rig: CoreRig, word: String, reading: String, selected: Bool) throws {
+        guard selected else {
+            try rig.key(.character, scriptedReply(word))
+            return
+        }
+        let span = try #require(DocumentRange(location: 0, length: reading.utf16.count))
+        try rig.key(.kana)
+        try rig.key(.kana, scriptedReply(reading, live: false))
+        #expect(rig.log.filter { $0 == .reconvert }.count == 1)
+        #expect(rig.writes.map(\.target) == [.selection(span)])
+        #expect(rig.document.mark == 0..<span.end)
+        #expect(rig.document.markedText == reading)
+        rig.clearLog()
+        let space = try rig.key(.space, scriptedReply(word, live: false))
+        #expect(space == .consumed)
+        #expect(rig.requests.count == 1)
+        #expect(rig.log.filter { $0 == .key || $0 == .mark || $0 == .commit || $0 == .delegate } == [.key, .mark])
+        #expect(rig.document.text == word)
+        #expect(rig.document.markedText == word)
+        #expect(rig.document.mark == span.location..<(span.location + word.utf16.count))
+    }
+
+    private func undoWithTwoKanaTaps(in rig: CoreRig, id: UInt64, committed: DocumentRange,
+                                     restoring: Range<Int>, response: Reply) throws {
+        rig.clearLog()
+        let first = try rig.key(.kana)
+        #expect(first == .consumed)
+        #expect(rig.requests.isEmpty)
+        rig.duringSend = { preparing in
+            #expect(preparing.log.last == .prepareUndo(id))
+            #expect(preparing.document.mark == nil)
+            preparing.duringSend = { confirming in
+                #expect(confirming.log.last == .undo(id))
+                #expect(confirming.document.mark == restoring)
+            }
+        }
+        let second = try rig.key(.kana, response, then: response)
+        #expect(second == .consumed)
+        #expect(rig.requests.count == 2)
+        let order: [CoreRig.Action] = [.prepareUndo(id), .mark, .undo(id)]
+        #expect(rig.log.filter { order.contains($0) } == order)
+        #expect(rig.writes.map(\.target) == [.selection(committed)])
+        #expect(!rig.log.contains(.delegate))
+    }
+}
