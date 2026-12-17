@@ -32,13 +32,13 @@ struct RecoveryTests {
         scriptedReply(reading, deletion: .init(offset: -count, length: count), live: live)
     }
 
-    private func commitForUndo(live: Bool) throws -> CoreRig {
+    private func commitForUndo(_ text: String = "日本", live: Bool) throws -> CoreRig {
         let rig = try CoreRig(FakeDocument("", selection: 0..<0), live: live)
         rig.viaHost = true
-        try rig.key(.character, scriptedReply(commit: "日本", undoID: 42))
-        try #require(rig.document.text == "日本")
+        try rig.key(.character, scriptedReply(commit: text, undoID: 42))
+        try #require(rig.document.text == text)
         try #require(rig.document.mark == nil)
-        try #require(rig.document.selection == 2..<2)
+        try #require(rig.document.selection == text.utf16.count..<text.utf16.count)
         try #require(rig.core.phase.undoTarget?.id == 42)
         rig.clearLog()
         return rig
@@ -425,10 +425,9 @@ extension RecoveryTests {
         #expect(rig.core.mode == .hiragana)
     }
 
-    // DoubleTapKanaUndo, DoubleTapKanaUndoTimeOver and TripleTapKanaUndo.
-    @Test(arguments: [UInt64(499_000_000), 500_000_000])
-    func declinedUndoCanStartTheNextPair(interval: UInt64) throws {
-        let rig = try CoreRig()
+    @Test(arguments: [false, true], [UInt64(499_000_000), 500_000_000])
+    func noUndoTargetCanStartTheNextPair(live: Bool, interval: UInt64) throws {
+        let rig = try CoreRig(live: live)
         let start = rig.now
         try rig.key(.kana)
         rig.now = start + interval
@@ -437,6 +436,7 @@ extension RecoveryTests {
         rig.now += 125_000_000
         try rig.key(.kana)
         #expect(rig.log.filter { $0 == .readSelection }.count == (interval < 500_000_000 ? 2 : 1))
+        #expect(rig.requests.isEmpty && rig.writes.isEmpty)
     }
 
     // SplitCommitBlocksReentrantRequestsWhileMarkingItsRemainder.
@@ -849,5 +849,55 @@ extension RecoveryTests {
         #expect(next == .consumed)
         try #require(rig.document.text == "前箸い後" && rig.document.mark == 2..<3 && rig.document.selection == 3..<3)
         return try #require(rig.core.phase.mark?.version)
+    }
+}
+
+extension RecoveryTests {
+    struct KanaSequence: Sendable {
+        let milliseconds: [UInt64]
+        let attempts: [Int]
+    }
+
+    @Test(arguments: [false, true], [
+        KanaSequence(milliseconds: [1000, 1499], attempts: [2]),
+        KanaSequence(milliseconds: [1000, 1500, 2001], attempts: []),
+        KanaSequence(milliseconds: [1000, 2000, 2250], attempts: [3]),
+        KanaSequence(milliseconds: [1000, 1125, 1250], attempts: [2, 3]),
+        KanaSequence(milliseconds: [1000, 1125, 1250, 1375], attempts: [2, 3, 4])
+    ])
+    func declinedUndoCanStartTheNextPair(live: Bool, sequence: KanaSequence) throws {
+        let rig = try commitForUndo("日", live: live)
+        for (index, time) in sequence.milliseconds.enumerated() {
+            rig.clearLog()
+            rig.now = time * 1_000_000
+            let attempt = sequence.attempts.contains(index + 1)
+            let answer = try rig.key(.kana, attempt ? scriptedReply(mode: nil, consumed: nil) : nil)
+            #expect(answer == .consumed)
+            #expect(rig.requests.count == (attempt ? 1 : 0))
+            #expect(rig.log.filter { $0 == .prepareUndo(42) }.count == rig.requests.count)
+            #expect(rig.document.text == "日" && rig.document.mark == nil && rig.writes.isEmpty)
+        }
+        try rig.press(.text("い"), character: "i")
+        #expect(rig.document.text == "日い" && rig.document.markedText == "い")
+        try rig.press(.enter)
+        #expect(rig.document.text == "日い" && rig.document.mark == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func doubleEisuRequestsRawTextOnlyOnTheSecondPress(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.now = 1_000_000_000
+        let first = try rig.key(.eisu)
+        #expect(first == .consumed && rig.core.mode == .direct)
+        try #require(rig.requests.count == 1)
+        guard case .turnOff = rig.requests[0].kind else { throw CoreRig.Failure.unexpectedCommand }
+        rig.clearLog()
+        rig.now = 1_250_000_000
+        let second = try rig.key(.eisu, scriptedReply(mode: nil, consumed: nil))
+        #expect(second == .consumed)
+        #expect(rig.requests.count == 1 && rig.log.filter { $0 == .commitRaw }.count == 1)
+        #expect(rig.document.text == "前後" && rig.writes.isEmpty && rig.document.mark == nil)
+        let next = try rig.key(.character, character: "a")
+        #expect(next == .passThrough && rig.document.text == "前a後")
     }
 }

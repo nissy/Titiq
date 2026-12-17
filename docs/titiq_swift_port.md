@@ -481,8 +481,10 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 - [CandidateFocusReusesControllerForAnotherClient](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2224)
 - [CandidateFocusChangesDuringPositionRead](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2314)
 - [PreLiveReadingKeepsRendererVisibleWhileSuggestionIsSuppressed](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2436)
+  - [描画処理](../src/mac/swift_input/RendererBridge.mm#L315-L334)は表示を抑えるときに候補欄を取り除き、読みの表示については別に判定する。実際に読みが残るかは未確認。
 - [OnlyActiveCorrectionRequestsWordGeometry](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2590)
 - [UpdateCandidatesForLiveConversionWithoutCandidateWindow](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2649)
+  - [ルビの位置](../src/mac/swift_input/RendererBridge.mm#L325-L334)は位置0で下線の矩形を再利用する。候補一覧がないときの描画要求、実際の座標と画面は未確認。
 - [LiveConversionSuggestionUsesCandidateWindowPosition](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2683)
 - [LiveConversionRecalculatesRendererPosition](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2752)
 - [VerticalWritingDirectionPropagatesToRendererAndKeyContext](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2787)
@@ -494,7 +496,9 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 ### 外部ツール・設定。起動や通知を受ける環境の差し替えが必要
 
 - [OpenLink](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2908)
+  - [起動先を差し替えた試験](../src/mac/swift_input/tests/ToolActions_test.mm#L117-L130)で通常の欄からの URL 起動要求が1回、SecurityAgent と入力元不明の場合は0回。旧試験のコントローラーを経由する呼び出しと実際のブラウザー起動は検査していない。
 - [WordRegisterScopesTheSelectionToOneLaunch](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3022)
+  - [単語登録の模型](../src/mac/swift_input/tests/ToolActions_test.mm#L130-L144)で選択の整形と起動失敗後に別の選択を持ち越さないことを調べる。[メニューの試験](../src/mac/swift_input/tests/ToolActions_test.mm#L84-L92)は接続先の存在まで。メニューとキーからの実行、親プロセスの設定の有無と起動成功の組み合わせは未確認。
 - [OnlyTheDisplayedPrefixIsSent](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3046)
 - [UnavailableTextOpensEmpty](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3057)
 - [ProtectionStopsFurtherQueries](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3069)
@@ -502,6 +506,7 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 - [ToolResultKeepsItsOriginalEditAcrossClientQueries](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3289)
 - [ToolResultKeepsPrivacyAndNewUndoAcrossClientQueries](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3518) の新しい確定が入る条件を [両モードの模型](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L890)で照合する。「補」を書く前の同じ下線照会に通し、切替なしでは旧欄に1回だけ書き込み、補助出力の ID が取り消し対象に残ることを確かめる。切替ありでは、本文と選択が同じ別欄を有効化して「補」を確定する。切替時のリセット1回だけで、旧欄への書き込みも古い ID の取り消しもなく、新 ID で別欄の「補」だけを「よみ」に戻す。Swift 版では書き込み前の照会に第三の欄は要らない。旧試験の保護切替と暗黙挿入、外部ツールから届く実通知、実際の学習は未確認。
 - [handleConfig](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4884)
+  - [設定の取得](../src/mac/swift_input/MozcBridge.mm#L322-L339)と辞書の制約は、下記の設定値を与える試験と区別する。かな入力、円記号、ライブ変換、補正とキー配列をまとめて読み込む経路は未確認。
 - [SuppressLiveConversionForDictionaryTools](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4905) は一部対応。旧試験は辞書ツール3種だけを完全一致で識別し、設定をオン→オフ→オンと読み直しても欄ごとのライブ変換抑止と補正の設定を保つことを確認する。Swift の [ID 判定](../src/mac/swift_input/tests/EditProofTests.swift#L436) は同じ3種を対象とし、接尾辞や別の接頭辞を除外する。
   - [設定再読込の模型](../src/mac/swift_input/tests/EditProofTests.swift#L818) は辞書ツールと対象外の `.Other` の欄を両方向に切り替え、設定の再読込要求と次打が新しい欄の抑止指定を持つことを検査する。補正の設定をオンにする模擬応答を与え、次打が補正用の事前照会を経てから送られることも見る。
   - [辞書から戻る初打](../src/mac/swift_input/tests/EditProofTests.swift#L844) は通常欄（対象外の `.Other`）→辞書ツール3種のいずれか→元の通常欄の順に移る。辞書欄にはライブオフ、通常欄にはオンの設定値を与え、切替後のモード通知を挟まず、初打の事前照会と本送信の入力先・抑止指定・補正設定・ライブ設定、下線と Return 後の本文を検査する。戻った通常欄ではオン→オフ→オンの設定を順に読み直すたびに同じ操作を行う。辞書欄で設定から抑止後の値を求める処理は通らない。
@@ -517,12 +522,16 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 - [DoubleTapKanaWhileComposingToggles](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5067)
 - [DoubleTapKanaWhileComposingUnderSecureInput](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5114)
 - [CancellationDuringMarkQuerySupersedesTheKey](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5920)
-- [DoubleTapKanaUndo](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6203)
-- [DoubleTapKanaUndoTimeOver](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6207)
-- [SingleAndDoubleTapKanaUndo](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6211)
-- [TripleTapKanaUndo](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6215)
-- [QuadrupleTapKanaUndo](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6219)
-- [DoubleTapEisuCommitRawText](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6223)
+
+次のかな5本は[同じ確定に対する取り消し準備](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L703-L719)の比較。[連打の規則](titiq_input.md#consecutive-kana-presses-on-mac)に従い、[両モードの模型](../src/mac/swift_input/tests/RecoveryTests.swift#L855-L884)では「日」を確定し、取り消しの準備に空の応答を与える。各行は打鍵時刻と準備を要求する打鍵を示す。各打鍵で「日」が下線なしで残り、次の「い」と Return 後の本文が「日い」であることを検査する。取り消し対象がない場合の499・500 ms の対照は[選択照会だけの試験](../src/mac/swift_input/tests/RecoveryTests.swift#L428-L440)に分けた。英数を含む6本とも分類済みのキーを使う。実際のキーイベント、入力元の切り替えと保存結果は未確認。
+
+- [DoubleTapKanaUndo](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6203) は1000・1499 ms で2打目。
+- [DoubleTapKanaUndoTimeOver](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6207) は1000・1500・2001 ms で要求なし。
+- [SingleAndDoubleTapKanaUndo](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6211) は1000・2000・2250 ms で3打目。
+- [TripleTapKanaUndo](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6215) は1000・1125・1250 ms で2・3打目。
+- [QuadrupleTapKanaUndo](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6219) は1000・1125・1250・1375 ms で2〜4打目。
+- [DoubleTapEisuCommitRawText](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6223) は[英数の模型](../src/mac/swift_input/tests/RecoveryTests.swift#L887)で1000・1250 ms の2打目だけに `COMMIT_RAW_TEXT` を要求する。空応答を与え、次の a がアプリに渡ることも検査する。
+
 - [KeyReadsTheTextOnceForMozcAndZenz](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7121)
 - [KeyWithoutZenzReadsForMozcOnly](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7157)
 - [KeyWhoseZenzRequestFailsReadsForMozcOnly](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7179)
