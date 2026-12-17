@@ -5,6 +5,8 @@ SPDX-License-Identifier: BSD-3-Clause
 
 # 未確定文字を残して下線を終える実験
 
+> **実験記録（2026-12-16）**　この記録だけで現行の復旧動作を決めない。実装時は[失敗と復旧](titiq_swift_input.md#失敗と復旧)と[対象版の試験](titiq_swift_port.md)を参照する。
+
 2026-12-16、使い捨ての仮想 Mac（macOS 27.2、26B123）で各アプリ1例。
 [Swift 版の復旧規則](titiq_swift_input.md#失敗と復旧)の前提を調べた。
 独立した実験用の入力ソースを使い、Titiq 本体、変換、学習、通信失敗は試していない。

@@ -6,7 +6,7 @@ SPDX-License-Identifier: BSD-3-Clause
 # Swift 版の入力と復旧
 
 [#222](https://github.com/nissy/Titiq/pull/222) で統合した Swift 版の操作と検査条件を示す。
-[統合版 `1c4a350f6`](https://github.com/nissy/Titiq/tree/1c4a350f674c69c24507f8bfa02efb18592bdbdf) の動作を比較元とする。
+比較元は[統合版 `1c4a350f6`](https://github.com/nissy/Titiq/tree/1c4a350f674c69c24507f8bfa02efb18592bdbdf)。[比較後に合意した修正](titiq_swift_design.md#範囲と基準版)がある操作は修正後の条件を使う。
 実装の入口は[責任分担](titiq_architecture.md)、確認済みの範囲と未確認の操作は[試験対応表](titiq_swift_port.md)で確認する。
 
 ## 確認用の要約
@@ -35,7 +35,7 @@ SPDX-License-Identifier: BSD-3-Clause
 下線の報告が古いアプリでの文字の消失・重複や、保護中の打鍵が再接続時に使われることは、
 [統合版から引き継ぐ既知の弱点](titiq_swift_design.md#統合版から引き継ぐ既知の弱点)として扱う。
 
-**実装後のまとめての確かめで確認**　製品版の接続と再接続、下線や入力位置の報告が遅れるアプリでの追加入力、
+**第2-C で確認する操作**　製品版の接続と再接続、下線や入力位置の報告が遅れるアプリでの追加入力、
 入力欄の往復と保護、予測・再変換の候補選択後と半角英数への切り替え後の入力を両設定で照合する。
 
 [全119通りの表](#状態とキー) · [補正中の扱い](#補正の確かめ中) · [失敗と復旧](#失敗と復旧) · [確認の記録](titiq_swift_input_evidence.md)
@@ -125,11 +125,11 @@ SPDX-License-Identifier: BSD-3-Clause
 [統合版の検査](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/session/session_test.cc#L27989-L28030)では Space 1回の「今日は」と2回の「きょうは」の両方で、続けて i を2回打ち、前の語の確定範囲と残る読みを比べる。
 Mac 標準で確認できたのは未確定範囲の差。手動で変えた文節境界を保つ根拠は #55。F・RC に差を広げない。
 
-**実動は要再確認**　F・RC の追加入力と下線中の英数切替後の次打は、統合版の同じ操作を比較基準にする。
-表の想定だけで期待値を確定せず、実装後のまとめての確かめで確認する。半角英数では a を「あ」と仮定しない。
-特に下線中の英数は[既存の Mac 処理](../src/mac/mozc_imk_input_controller.mm)の
-`switchMode` と [Swift 試作](https://github.com/nissy/Titiq/blob/368810600223eadb7c37a27c0c71702b3cc9f6cc/src/mac/lifecycle_trial/ModeTransition.swift) の
-`requestMode` で条件が異なる。後者は下線がないことを要求する。
+**現行の分岐**　Swift 版が[英数の単打を受ける](../src/mac/swift_input/KeyRouting.swift#L58-L63)と、下線があれば半角英数、なければ直入力への[切り替え](../src/mac/swift_input/Mode.swift#L35-L43)を求める。
+「下線なし」を切り替えの前提にしたのは[旧試作の `requestMode`](https://github.com/nissy/Titiq/blob/368810600223eadb7c37a27c0c71702b3cc9f6cc/src/mac/lifecycle_trial/ModeTransition.swift)。
+
+**実動は要再確認**　F・RC の追加入力と下線中の英数切替後の次打は、[#223](https://github.com/nissy/Titiq/issues/223) で統合版の同じ操作と比較する。
+表の想定だけで期待値を確定しない。半角英数では a を「あ」と仮定しない。
 
 ## キーを渡す境界
 
@@ -242,15 +242,19 @@ Space の変換を成立させる。文字・Delete・Esc もこの順を通る�
 
 ## 失敗と復旧
 
-[移植契約](titiq_swift_design.md#コードレビュー後の移植契約)に従う。通常のキーの役割は維持する。復旧中は統合版の同条件の試験を優先し、打鍵を返した先の本文も確認する。
+[移植契約](titiq_swift_design.md#コードレビュー後の移植契約)に従い、通常のキーの役割を維持する。復旧中は打鍵を返した先の本文も確認する。
+部分確定と追加入力には [#211 で修正した両受け口の共通条件](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)を適用する。
 
 [同一操作列の比較](titiq_swift_port.md#同一操作列の比較)で、両版とも再変換の下線拒否後の Space と、部分確定後に選択位置が取得できないときの Return で本文が失われた。模型での再現。どのキーを返すかの仕様変更は未承認。
 
 ### 再検証が必要な実アプリの操作
 
-`d37e791f9` の仮想 Mac の TextEdit で再現。右端は関連試験であり、実アプリの代替にはしない。[第5回レビュー前の再検査](titiq_swift_port.md#第5回レビュー前の-textedit-での再検査)で部分確定と追加入力の欠落を再確認。選択再変換と取り消しは一部の条件で成功し、両モードでの確認は完了していない。
+下表は初回実装 `d37e791f9` の仮想 Mac で問題が出た4操作と、[#223](https://github.com/nissy/Titiq/issues/223) で再検証する期待結果。右端の関連試験だけで実アプリの合格にはしない。
 
-| 入力条件 | 最後に確認する結果 | 比較する統合版の試験 |
+- [第5回レビュー前](titiq_swift_port.md#第5回レビュー前の-textedit-での再検査)の仮想 Mac の TextEdit で部分確定と追加入力の欠落を再確認した。選択再変換と Ctrl+Backspace → Ctrl+K による取り消し後の変換はライブオフで保存まで確認した。
+- 修正後の[第7回](titiq_swift_port.md#第7回レビュー後の検査211)で下表に対応するのはオンの Ctrl+N とオフの i の例。ほかの2件は取り消し後の ha と入力欄の往復で、下表の選択再変換と Ctrl+Backspace → Ctrl+K の確認は含まない。両モードでの照合には未確認の条件が残る。
+
+| 入力条件 | 最後に確認する結果 | 関連試験（#211 で追加した試験を含む） |
 | --- | --- | --- |
 | MS-IME、両モード、kyouhaiitenki → Space → Ctrl+N → Return | 今日はいい天気、残りの欠落・重複・改行なし | TextEditTraceReplay（オン）、SplitCommitRecoversOnlyTheUnwrittenPartBeforeTheNextKey |
 | ことえり、ライブオフ、kyouha → Space → i を1打または2打 → Return | 今日はい／今日はいい、オンも比較 | TextEditTraceReplay（オフ1打）、TypingAfterConversionByState、SplitCommitNeverUsesTheMovedSelectionForItsPreedit |
@@ -258,7 +262,7 @@ Space の変換を成立させる。文字・Delete・Esc もこの順を通る�
 | 両モード、nihon → Space → Return → Ctrl+Backspace → Ctrl+K → Return | ニホン、重複・改行なし。かな2回も比較 | UndoWithCaretReportedOnlyAfterMarkSupportsCtrlKAndEnter |
 
 **復旧では、どの編集に戻れるか、元のイベントをアプリへ返したかを調べる。** 編集を続けられれば、その段階の[キー表](#状態とキー)を使う。
-以下は [統合版 `1c4a350f6`](https://github.com/nissy/Titiq/tree/1c4a350f6) の比較用の要約。省略した互換動作は同じ版の実装と試験の確認値を優先する。
+以下は[統合版 `1c4a350f6`](https://github.com/nissy/Titiq/tree/1c4a350f6)との比較用の要約。追加・修正された試験は対象版を区別して参照する。
 ユーザーの決定、既存の Keep、本文・プライバシーの保護は別に照合する。統合版との一致だけで[既知の弱点](titiq_swift_design.md#統合版から引き継ぐ既知の弱点)を合格にしない。
 
 ### 接続と応答
@@ -286,7 +290,7 @@ A の派生として、両設定で OFF の成功・失敗と切替自体の中�
 | 下線の中をアプリが書き換えた | [FailedReplayKeepsTextChangedInsideTheApplicationsMark](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6380-L6430) と [FailedReplayKeepsTextWhenTheApplicationCannotReportItsMark](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7057-L7116)。変更後の本文を読める場合、取得不能の場合、両者が重なる場合を比べる |
 | 欄の交代・補正の予約 | [CorrectionResumesOnlyForTheSameUnfinishedMark](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm#L2041-L2191)。[同じ欄への復帰とコントローラの再利用](titiq_swift_design.md#欄の交代と再開)で照会回数と次の「い」の下線を比べる |
 | 無効化前後の確定・直入力への変更 | [CommitOnlyFinishesTheEditThatRequestedIt](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm#L4273-L4381) と [SwitchToDirectDistinguishesCancelFromMissingResponse](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm#L4622-L4640)。[元の入力先への確定要求](titiq_swift_design.md#確定部分確定取り消し)、取消、応答なし、新しい編集を区別する |
-| 確定と次の入力、または残る文節が同時に返る | [欄の能力ごとの扱い](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)。両モードで [CombinedCommitTests](../src/mac/swift_input/tests/SplitSafetyTests.swift) と統合版の `SplitCommitRespectsOriginalFieldCapabilities` を照合する。保護中に通知なしで選択が変わる反例は別に集計する |
+| 確定と次の入力、または残る文節が同時に返る | [欄の能力ごとの扱い](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)。両モードで [CombinedCommitTests](../src/mac/swift_input/tests/SplitSafetyTests.swift) と #211 後の旧受け口の [SplitCommitRespectsOriginalFieldCapabilities](../src/mac/mozc_imk_input_controller_test.mm#L7921) を照合する。保護中に通知なしで選択が変わる反例は別に集計する |
 | 部分確定中に別の打鍵が届く | [SplitCommitBlocksReentrantServerRequestsDuringFirstWrite](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm#L4107-L4152) と [SplitCommitBlocksReentrantRequestsWhileMarkingItsRemainder](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm#L4178-L4223)。[反映中の再入](titiq_swift_design.md#反映中の再入)で新しい打鍵をアプリへ返し、古い処理が残りを重ねて書かないことを調べる |
 | 部分確定後にカーソルを移動 | [SplitCommitRecoversOnlyTheUnwrittenPartBeforeTheNextKey](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3723-L3800)。[移動・取消・追加入力](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)で未実行の残りと確定済みの部分を別々に確認する |
 | 部分確定の残りを次打で扱う | [SplitNextKeyChoosesTheCurrentRecoveryRecordOnce](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm#L3801-L3909) と [UnwrittenNextKeyRechecksTheOldEditAtEachBoundary](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm#L3910-L4000)。残りの反映前後で選択・下線や入力先が替わる場合を比べる |
@@ -342,7 +346,7 @@ Mac 標準の候補選択後は[TextEdit での実測](titiq_swift_input_evidenc
 再変換、モード変更時の下線の残り方、候補の範囲、通信失敗は同じ条件の比較が不足している。
 他製品との類似だけでライブ設定間の差を増やさない。
 
-## 次の単体テストへの対応
+## 状態表と検査の対応
 
 冒頭の10列表をキー別のテストデータとし、「両方」をオン・オフに展開して `ID / ライブ / キー` で1件を識別する。
 各セルの語を期待結果に対応させる。欠落、重複、未定義の語、未決、要再確認を成功とみなさない。
@@ -354,7 +358,7 @@ Mac 標準の候補選択後は[TextEdit での実測](titiq_swift_input_evidenc
 `ZenzCheckStateByOperationTable` と `ZenzCheckWaitEndsAtItsLimit` は現行との比較に使う。
 キーを押すまでの操作列と、操作後の本文・下線・選択・一覧・モード、送信・委譲・確定・学習の順序と回数を照合する。
 119通りとは別に、編集状態とイベントの全組み合わせを調べる。短い操作列は乱数の種を固定して再現できるようにし、
-長時間の試験は依頼時に行う。[テストの組み立て](titiq_swift_design.md#テストの組み立て)を参照。
+[長時間の生成試験](titiq_swift_design.md#4-操作の履歴と本文モデル)と[第2-C の品質検証](titiq_quality.md)で行う長時間入力を区別する。
 
 | 代表例 | 確認すること |
 | --- | --- |
@@ -367,5 +371,4 @@ Mac 標準の候補選択後は[TextEdit での実測](titiq_swift_input_evidenc
 | 「きょうは」→ Space → 選択 → i、または Delete／Esc | E の両設定。単なる候補表示、手選択、補正待ちと遅着を区別 |
 | 「前nihon後」の nihon を再変換 → Space → Esc → Esc | R → RC → R_READY → 原文。R_READY から Space・追加入力も試す。前後の本文は不変 |
 
-表・復旧規則・設計の了承とユーザーの明示的な着手依頼を受けてから、[初回の範囲](titiq_swift_input_evidence.md#一度に書く範囲)を一括実装する。
-途中は表に基づく単体テストで確認し、完成後に Claude が全体をレビューする。その後に仮想 Mac と実アプリでまとめて確かめる。
+初回実装は [#222](https://github.com/nissy/Titiq/pull/222) で統合済み。現在の作業順と実アプリでの判定は[第2-C の②③の手順](titiq_swift_design.md#基本の仕上げから配布切替まで)に従う。

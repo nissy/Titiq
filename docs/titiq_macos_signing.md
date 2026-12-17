@@ -34,6 +34,20 @@ nothing of this.
    defaults `Developer ID Application` and `Developer ID Installer` when the
    keychain holds more than one of a kind.
 
+## Select the input controller
+
+The [signing script](../tools/release/macos_sign_notarize.zsh#L136-L164)
+uses the default Objective-C++ controller unless Bazel settings override
+it. One way to select Swift without tracing for verification is to use a
+dedicated checkout with `build:release_build --define=TITIQ_SWIFT_INPUT=1` in its
+[local Bazel settings](build_mozc_in_osx.md#personal-bazel-settings).
+Leave `TITIQ_SWIFT_TRACE` unset. The setting affects **every** release build
+in that checkout. Record the chosen flags, commit and SHA-256 of the
+stapled package. The trace check alone cannot distinguish the two controllers.
+
+The [VM-only trace procedure](titiq_vm.md#trace-a-combined-commit-in-textedit)
+enables Swift and diagnostic recording together. Never distribute that package.
+
 ## Each release
 
 ```sh
@@ -64,6 +78,6 @@ as an argument.
 `--define CODESIGN=release` selects the release identities of
 `src/config.bzl`, which are the Make variables `TITIQ_CODESIGN_IDENTITY` and
 `TITIQ_INSTALLER_IDENTITY`, given with `--define`.
-`src/mac/tweak_installer_files.py` signs the three Zenz helpers and then
+`src/mac/tweak_installer_files.py` signs `titiq_zenz_scorer` and then
 every bundle from the inside out; `src/mac/build_package.py` signs the
 package with `productsign`.

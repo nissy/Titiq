@@ -18,6 +18,10 @@ temporary profile. Both sides use the dictionary files generated in this tree
 `tools/titiq_eval/out/<time>/report.txt`; `out/latest` points to the newest.
 
 The optional LiveEditor comparison uses each revision's own checker.
+On the current tree, [LiveEditor](titiq_verification.md#the-two-checkers)
+always uses the Objective-C++ controller. The Session results and LiveEditor
+comparison leave [Swift input handling](titiq_verification.md#swift-input-tests)
+untested.
 Revisions from before [window isolation](https://github.com/nissy/Titiq/issues/64)
 can still order real windows. Use a disposable Mac VM for those comparisons.
 The comparison stops if either revision reports a window safety stop
@@ -35,15 +39,15 @@ The comparison stops if either revision reports a window safety stop
 `typed` and `typed_zenz` run through `verify.zsh`'s session checker
 (`tools/titiq_verify/session_matrix.py`), each item as a scenario in its own
 process with an empty profile, `--jobs` of them side by side (default 4).
-Zenz's correction is made in the session; the input controller only reports
-the text before the cursor and sends the delayed callbacks, and the checker
-does the same (`insert`, `wait_zenz`). With Zenz on, each slot runs its own
+Session applies Zenz corrections. The checker supplies the text before
+the cursor and drives delayed callbacks (`insert`, `wait_zenz`) directly.
+With Zenz on, each slot runs its own
 scorer for the whole run. On an M2 Pro (8 performance cores), 4 slots had no
 Zenz time-outs and 6 had 11 in 583 items, so keep `--jobs` at about half the
 performance cores. The checker's commands (`session_handler_tool`) are taken
 from this tree for both revisions, so that both are driven alike.
 
-Measured against the LiveEditor (the real input controller), 561 of 565
+In a comparison with the Objective-C++ LiveEditor, 561 of 565
 Zenz-on commits were identical; three of the four others were Zenz time-outs
 on the LiveEditor's side.
 

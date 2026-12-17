@@ -106,9 +106,15 @@ stay. Then run `finish`.
 tools/titiq_vm/e2e_textedit.zsh          # or --pkg=<Titiq.pkg>
 ```
 
-It builds the installable arm64 package (in its own Bazel output base, the
-default one with `-vm` appended), then in a throwaway VM
-(`guest/e2e_textedit.zsh`):
+Without `--pkg`, the script builds its own arm64 package in the default
+Bazel output base with `-vm` appended. This also applies to `tools/check.zsh`.
+The [default controller](../src/mac/BUILD.bazel#L150-L172) is Objective-C++.
+For a Swift run, pass the exact [Swift build](../README.md#build) with
+`--pkg=/path/to/Titiq.pkg`. Record the commit, build flags and package
+SHA-256 with the result. A previous build in `src/bazel-bin` has no effect
+unless you pass it explicitly.
+
+In a throwaway VM, `guest/e2e_textedit.zsh` then:
 
 1. installs it with `sudo installer` and runs the packaged postinstall once
    more as root, as the Installer app runs it (for a command-line install it
@@ -161,7 +167,7 @@ signed, notarized package. Choose the final argument to match the build.
 | `normal` | Standard input controller or Swift with `--define=TITIQ_SWIFT_INPUT=1`. Leave `TITIQ_SWIFT_TRACE` unset. | Screenshots, accessibility values and saved bytes |
 | `trace` | Swift package built with `--vm-trace` below. Only for a disposable guest. | Same checks, plus a required, nonempty `trace.log` |
 
-Use the [usual signing procedure](titiq_macos_signing.md) for `normal`.
+For `normal`, [select the controller before signing](titiq_macos_signing.md#select-the-input-controller).
 For `trace`, run the following from the repository root. Check for an
 accepted submission before stapling.
 

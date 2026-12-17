@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # Runs every local check of a macOS change in one go: the lint that CI runs
-# (SwiftLint, buildifier), the result checks, affected Bazel tests, the
+# (SwiftLint, buildifier), Swift input boundaries, result checks, Bazel tests, the
 # pre-install check (tools/titiq_verify/verify.zsh) and the install-and-type
 # check in a throwaway VM (tools/titiq_vm/e2e_textedit.zsh). It ends with one
 # line per stage. Failures return 1, a verify window safety stop returns 4. See
@@ -22,7 +22,7 @@
 #                Uncommitted and untracked files always count as changed.
 #   --no-verify  Skip verify.zsh.
 #   --no-vm      Skip the VM check and the tests that run in a VM.
-#   --lint-only  Run only SwiftLint and buildifier.
+#   --lint-only  Run the input boundary checks, SwiftLint and buildifier.
 #
 # The VM check runs when something under src/ or tools/titiq_vm/ changed.
 # It and the tests that run in a VM are skipped, with the reason, when Tart or
@@ -185,18 +185,34 @@ select_tests() {
 
   local merge_base
   merge_base=$(git -C $ROOT merge-base HEAD $base) || return 1
-  local out
-  local -a changed
-  out=$(git -C $ROOT diff --name-only --no-renames -z $merge_base -- src) || return 1
-  changed=(${(0)out})
-  out=$(git -C $ROOT ls-files --others --exclude-standard -z -- src) || return 1
-  changed+=(${(0)out})
+  local out entry f dest
+  local -a paths changed
+  out=$(git -C $ROOT diff --name-only --no-renames -z $merge_base --) || return 1
+  paths=(${(0)out})
+  out=$(git -C $ROOT ls-files --others --exclude-standard -z) || return 1
+  paths+=(${(0)out})
+  changed=(${(M)paths:#src/*})
+
+  # Git reports the target path, but Bazel sees the link as its input.
+  # Resolve the link text even when the target was deleted.
+  out=$(git -C $ROOT ls-files --stage -z -- src) || return 1
+  for entry in ${(0)out}; do
+    [[ $entry == 120000\ * ]] || continue
+    f=${entry#*$'\t'}
+    [[ -L $ROOT/$f ]] || continue
+    dest=$(readlink "$ROOT/$f") || return 1
+    [[ $dest == /* ]] || dest=$ROOT/${f:h}/$dest
+    dest=${dest:a}
+    if (( ${paths[(Ie)${dest#$ROOT/}]} )); then
+      changed+=$f
+    fi
+  done
   changed=(${(u)changed})
-  note "${#changed} changed file(s) under src/ since ${merge_base[1,9]} ($base)"
+  note "${#changed} changed input(s) under src/ including linked files since ${merge_base[1,9]} ($base)"
 
   # Map each file to labels: an existing file to its own label; a BUILD file
   # or a deleted file to every target of its package.
-  local f rel pkg
+  local rel pkg
   local -a file_labels whole_pkgs
   for f in $changed; do
     rel=${f#src/}
@@ -208,7 +224,7 @@ select_tests() {
         targets=($universe)
         return 0 ;;
     esac
-    pkg=$(package_of $rel)
+    pkg=$(package_of $rel) || return 1
     [[ -n $pkg ]] || continue
     pkg=${pkg#pkg:}
     if [[ ${rel:t} == (BUILD|BUILD.bazel) || ! -e $SRC_DIR/$rel ]]; then
@@ -294,7 +310,13 @@ stage_test() {
   local -a logs_before logs_after
   logs_before=($MOZC_LOG_DIR/*_test.log(N))
   local rc=0
-  bz test $BAZEL_OPTS --skip_incompatible_explicit_targets --test_output=errors \
+  # The Swift contract tests use @testable import, disabled by default in opt.
+  # Enable it only for a test run that needs it, never for packaging.
+  local -a test_opts
+  if (( ${targets[(Ie)//mac/swift_input:input_contract_test]} )); then
+    test_opts+=(--features=swift.enable_testing)
+  fi
+  bz test $BAZEL_OPTS $test_opts --skip_incompatible_explicit_targets --test_output=errors \
     --output_filter=DONT_MATCH_ANYTHING -- $targets || rc=1
   # Some tests check parts that only the developer build (fastbuild) has, such
   # as the debug settings. They carry the also_fastbuild tag; run them in that
@@ -436,10 +458,17 @@ run() {
 }
 skip() { results+="SKIP $1 ($2)"; }
 
+stage_input() { zsh -f "$HERE/check_input.zsh"; }
+stage_check_tests() {
+  zsh -f "$HERE/check_input_test.zsh" && zsh -f "$HERE/check_selection_test.zsh"
+}
+
 cd $ROOT
+run "Swift input boundaries" stage_input
 run swiftlint stage_swiftlint
 run buildifier stage_buildifier
 if (( lint_only )); then
+  skip "input boundaries and test selection examples" --lint-only
   skip "XCTest result checks" --lint-only
   skip "Session result checks" --lint-only
   skip "bazel test" --lint-only
@@ -447,6 +476,7 @@ if (( lint_only )); then
   skip verify --lint-only
   skip vm-e2e --lint-only
 else
+  run "input boundaries and test selection examples" stage_check_tests
   run "XCTest result checks" "$HERE/titiq_vm/xctests_test.zsh"
   run "Session result checks" stage_session_results
   run "bazel test" stage_test

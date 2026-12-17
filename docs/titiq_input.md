@@ -1,7 +1,10 @@
 # Titiq input states and keys
 
-See [the architecture and ownership of each state](titiq_architecture.md) for the implementation boundaries.
-For Swift, see the [key matrix](titiq_swift_input.md) and [test mapping](titiq_swift_port.md).
+Both Mac builds use the same Session for conversion and learning.
+The [architecture guide](titiq_architecture.md) identifies the two input paths.
+Mac controller tests and LiveEditor exercise the default Objective-C++ path.
+For Swift, check the [key matrix](titiq_swift_input.md) and [test mapping](titiq_swift_port.md)
+for each operation under [#223](https://github.com/nissy/Titiq/issues/223).
 Trace [which choice was learned](titiq_architecture.md#同じ表記の学習方針だけを変える) separately from the text that the app displayed.
 
 Use the state **before** the key. A suggestion shown automatically still
@@ -13,7 +16,7 @@ for Japanese romaji input with the macOS and Kotoeri keymaps.
 For a mismatch, follow the [documentation review process](titiq_quality.md#ドキュメントの運用)
 before changing the behaviour or test expectation.
 Search [session_test.cc](../src/session/session_test.cc)
-for the named tests. The two tests marked Mac are in
+for the named Session tests. Tests marked Mac are in
 [mozc_imk_input_controller_test.mm](../src/mac/mozc_imk_input_controller_test.mm).
 
 | State | Key or sequence | Behaviour | Representative tests |
@@ -243,9 +246,15 @@ apply with live conversion on or off.
 | The host ends the mark while handling a request or measuring candidate position | Check again before writing or redrawing. Do not revive the mark or resend the reply. This cannot undo a server action that already completed. | `SameFieldCommitChecksTheMarkAgainAfterTheReply`, `SameFieldEndedMarkDoesNotRedrawCandidates` |
 | Input protection starts | Do not read the selection or surrounding text to verify an interrupted mark. An ordinary protected key can still use its own unbroken composition. | `SameFieldEndedMarkDoesNotReplaceCurrentSelection`, `KeyContextKeepsTheReplyWhenProtectionChangesDuringSend` |
 
-An uninterrupted request does not add selection or body reads. The check
-can use the marked range alone: a reported zero-length mark (including one
-at the caret) is different from a client that cannot supply its range.
+A reported zero-length mark, including one at the caret, means the mark
+has ended. An unavailable range alone cannot establish that.
+
+For an uninterrupted edit, the [Objective-C++ controller](../src/mac/mozc_imk_input_controller.mm#L1236-L1261)
+checks for the end of the mark using its range alone. [Preparing the request](../src/mac/mozc_imk_input_controller.mm#L1281-L1302)
+can separately read the selection. In Swift, [observing an ordinary key](../src/mac/swift_input/HostAdapter.swift#L69-L80)
+also queries the selection when allowed. If the selection is available,
+[InputDriver](../src/mac/swift_input/InputDriver.swift#L180-L186) asks for the document length.
+Under protection, both paths limit this check to the marked range.
 
 ### Candidate windows when switching input fields on Mac
 
@@ -288,8 +297,8 @@ even if the previous key changed the script or moved a segment.
 | A notification from an earlier list arrives after Space hid that list | Retire the suggestions when the list closes. The old ID and spelling no longer identify an available row, even for pin, unpin or history deletion. | Keep the original Space request and its deadline. The next Enter commits the same text as without the notification. | `ZenzCheckStateByOperationTable`, `StaleCandidateWhileSpaceCheckIsPending`, `StaleCandidateAfterListClosesKeepsChoice` |
 | Navigate the conversion by key or change page | Work on the resulting conversion and its segments. | Wait for the applicable check. Navigation can start a check on the shortened reading after deletion. | `ZenzCheckStateByOperationTable`, `LiveDisplayHeldForDeletionByOperationTable` |
 | Type or delete during live conversion | Keep only unaffected choices and boundaries. An unfinished roman syllable can retain the last visible list. | Cancel the old check. Deletion holds the surviving text and kana. Further input can start another check. | `PendingRomanDoesNotReviveDeletedSuggestion`, `LiveDisplayHeldForDeletionByOperationTable` |
-| Enter or submit | Commit once. Focus loss does not teach a choice. | Wait for a running check. After deletion, commit the visible text without starting another check. | `ZenzCheckStateByOperationTable`, `ZenzCheckWaitEndsAtItsLimit` |
-| Change live or correction settings | Disabling live conversion returns automatic conversion to the reading. Explicit conversion stays selected. | Discard checks made under the old setting. Until redraw, a commit still uses the visible spelling. A Mac mode notification only updates the menu. | `DisableLiveBeforeRedrawWithoutCorrection`, `ZenzCheckDroppedWhenTheSettingIsTurnedOff` |
+| Enter or submit | Commit once. [Learning depends on the request and the field](#when-an-input-source-says-not-to-save). | Wait for a running check. After deletion, commit the visible text without starting another check. | `ZenzCheckStateByOperationTable`, `ZenzCheckWaitEndsAtItsLimit` |
+| Change live or correction settings | Disabling live conversion returns automatic conversion to the reading. Explicit conversion stays selected. | Discard checks made under the old setting. Until redraw, a commit still uses the visible spelling. | `DisableLiveBeforeRedrawWithoutCorrection`, `ZenzCheckDroppedWhenTheSettingIsTurnedOff` |
 | Receive a callback | Match the generation and reading. A live check also requires the original conversion. | An old callback does not request a redraw or take over the new timer. A ready valid answer is considered first; expiration prevents a new check. | `OldCheckAfterRetypingSameReading`, `HeldLiveDeadlineRejectsLateFirstVerification`, `ReadyCorrectionWinsAtTheExistingDeadline`, `ReadyButUnconfirmedCorrectionDoesNotStartAnotherCheckLate`, Mac `IgnoredCorrectionDoesNotRedrawOrReplaceTheTimer` |
 | Undo after committing held text | Restore the editable reading and remove exactly the committed characters. For example, remove the three characters of 会議し and restore かいぎし. | Discard unseen results and leave earlier learning alone. | `LiveDisplayHeldForDeletionWithoutZenz`, `UndoRestoresEditableReadingAfterPrivacySwitch`, LiveEditor `undo_after_held_deletion` |
 | Reconvert a selection on Mac | Verify the selected text and its position again when the response arrives. | A successful replacement uses the selected range once. A declined multiline selection must not affect typing after moving the caret. | Mac `ReconvertWithoutTextNeverReplacesAnEarlierSelection`, `ReplacementRangeIsUsedOnceForTheMarkedText`, LiveEditor `reconversion_declined_then_typing` |
@@ -308,6 +317,16 @@ In both live modes, the app can start an edit or change fields while accepting
 a commit. Finish only the edit that requested it. Once the app takes its text,
 a second commit cannot consume the same mark. Do not clear a new mark, its
 candidate list or its input mode when the older call returns.
+
+A request from macOS to change input mode can affect the edit.
+For example, the [Swift controller](../src/mac/swift_input/IMKController.mm#L106-L117)
+passes the request to [Core](../src/mac/swift_input/InputState.swift#L909-L913).
+With an existing mark, a request for half-width Latin input keeps the edit.
+[Without a mark](../src/mac/swift_input/tests/RecoveryTests.swift#L262-L274), it requests direct input.
+After a successful [settings refresh](../src/mac/swift_input/InputState.swift#L978-L982),
+an actual [switch to direct input](../src/mac/swift_input/Mode.swift#L35-L43) sends `OFF`.
+Updating the displayed mode alone does not request a commit.
+See the [mode and correction rules](titiq_swift_input.md#補正の確かめ中).
 
 | Request | Normal completion | During insertion of 日本 the client starts あ |
 | --- | --- | --- |
@@ -349,7 +368,7 @@ read or a changed selection. The following checks apply to readable fields.
 
 **Agreed correction, 2026-12-17.** The [#191](https://github.com/nissy/Titiq/pull/191)
 check for a zero-length mark rejected both TextEdit traces. The replay on
-[main](https://github.com/nissy/Titiq/blob/7c52585d3/src/mac/mozc_imk_input_controller.mm#L1877-L1892)
+[the earlier `main` revision `7c52585d3`](https://github.com/nissy/Titiq/blob/7c52585d3/src/mac/mozc_imk_input_controller.mm#L1877-L1892)
 kept the suffix. Preserve that outcome and the checks against writing at
 a moved caret. For the transition above, require a nonempty reported mark
 with the full old UTF-16 length at the recorded start. A report at the
@@ -368,6 +387,11 @@ edit. Changing fields or cancelling an unprovable continuation discards
 it. A write already offered to the application is not automatically
 offered again when its result is uncertain. Receiving a server result,
 displaying its remainder and learning that result are separate events.
+
+**Needs verification under [#174](https://github.com/nissy/Titiq/issues/174).**
+In a simulated client, [both Mac paths lost the remaining segment](titiq_swift_port.md#第3回の設計変更前の比較)
+when the selection changed and a key arrived *during the second write*.
+The same sequence has yet to be confirmed in an application.
 
 ### Reconnecting during input
 
@@ -452,7 +476,7 @@ be reproduced, matching marked text alone is not enough to restore it.
 
 | State and operation | Expected result in both live modes | Regression tests |
 | --- | --- | --- |
-| Ordinary Enter / focus loss without a host restriction | Enter follows the learning preference. Ordinary focus-loss `SUBMIT` suppresses prediction learning only and still saves an explicit rejection or withdrawal ([#167](https://github.com/nissy/Titiq/issues/167)). | [ExternalNoLearningGovernsEachStoreAtCommitTime](../src/session/session_test.cc) |
+| Ordinary Enter / focus loss without a host restriction | Enter follows the learning preference. On focus loss, `SUBMIT` suppresses prediction and segment history updates. It can still record an explicit rejection of a correction or withdraw that rejection ([#167](https://github.com/nissy/Titiq/issues/167)). | [ExternalNoLearningGovernsEachStoreAtCommitTime](../src/session/session_test.cc) |
 | Host restricts learning at the start, during selection, or on Enter / `SUBMIT` | Commit what the user saw. Do not change prediction or segment learning, or save or remove a correction rejection. The same applies when the commit callback omits the declaration. | [ExternalNoLearningGovernsEachStoreAtCommitTime](../src/session/session_test.cc), [PrivateCommitKeepsBothStoresUnchangedOnReload](../src/session/external_persistence_test.cc) |
 | The flag is omitted or a delayed callback carries an older value | The restriction stays in effect. An explicit release permits learning from the next new edit, not from either part of the previous one. Do not learn a prediction link from that previous private text. | [ExternalNoLearningFollowsTheUncommittedRemainder](../src/session/session_test.cc), [MissingAndStaleDeclarationsDoNotReopenLearning](../src/session/external_persistence_test.cc), [ANewPublicWordDoesNotLinkToAPrecedingPrivateWord](../src/session/external_persistence_test.cc) |
 | Undo while saving is restricted | Restore the editable text if it is still eligible for Undo. Do not change either learning store, including records from an earlier ordinary commit. | [PrivateUndoChangesTextWithoutRevertingPublicLearning](../src/session/external_persistence_test.cc) |
@@ -545,7 +569,8 @@ Start in [session.cc](../src/session/session.cc).
   `CommitDisplayedCorrection` and `MaybeCommitLivePunctuation` use
   `PrepareLiveChoiceForLearning` to distinguish a manual choice from a fix.
   `FinishCommit` updates the session and output for full, prefix and direct
-  commits. On Mac, `ReportsMarkAtEnd` identifies a possible caret report
+  commits. In the [Objective-C++ controller](../src/mac/mozc_imk_input_controller.mm),
+  `ReportsMarkAtEnd` identifies a possible caret report
   at commit and undo. A mark that moves to another span cannot authorize
   undo. A previously verified caret can lie inside the expanded reading.
   Recheck its original span at recommit (`RecommitUsesTheVerifiedSpanAtAnInteriorCaret`).
@@ -554,4 +579,5 @@ Start in [session.cc](../src/session/session.cc).
   expanded at the old caret can still identify the new edit in TextEdit
   (`UndoWithMarkAtOldCaretKeepsTextOnNextKey`).
   Only an accepted edit sends `UNDO` with the same ID. Abandoning the
-  preview needs no reset. Other clients can still send `UNDO` directly.
+  preview needs no reset. See [Undo.swift](../src/mac/swift_input/Undo.swift)
+  for the Swift preview and approval path. Other clients can still send `UNDO` directly.

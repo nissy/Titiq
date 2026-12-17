@@ -122,15 +122,19 @@ To run the lint, the tests and this check together before review:
 tools/check.zsh
 ```
 
-It runs SwiftLint `--strict` and buildifier as CI does, then tests how the
-XCTest and Session runners report results. It then runs the Bazel tests
+It checks [Swift input boundaries](#swift-input-tests), runs SwiftLint
+`--strict` and buildifier, and tests how Bazel targets are selected and
+how the XCTest and Session runners report results. It then runs the Bazel tests
 the change can affect (`-c opt --config=oss_macos`), the ones of them
 that open windows in a VM (`window tests (VM)`), `verify.zsh`, and
 `vm-e2e`. Tests tagged `also_fastbuild` check parts that only the developer
 build has (the debug settings), so they run once more without `-c opt`, in
-their own output base. The change is everything since
-`git merge-base HEAD main` plus uncommitted and untracked files. It ends with
-one PASS, FAIL or SKIP line per stage. An ordinary stage failure returns 1.
+their own output base. Bazel test selection uses changes under `src/` since
+`git merge-base HEAD main` plus uncommitted and untracked files. It also
+checks files directly referenced by tracked symbolic links under `src/`.
+For changes to the Swift state table, see [Swift input tests](#swift-input-tests).
+The script ends with one PASS, FAIL or SKIP line per stage.
+An ordinary stage failure returns 1.
 With the #161 fix a window safety stop from `verify.zsh` skips `vm-e2e`
 and returns 4.
 
@@ -144,7 +148,7 @@ about 1 to 2 minutes on top of the tests. Without a VM (the same cases as
 stage's line, and not run here. `bazel test` on its own still runs them on
 this Mac.
 
-`vm-e2e` runs `tools/titiq_vm/e2e_textedit.zsh`: it builds the installable
+`vm-e2e` runs `tools/titiq_vm/e2e_textedit.zsh`. It builds its own
 package, installs it in a throwaway macOS VM, and types `nihon` and Return
 into TextEdit there, expecting `日本` (see [titiq_vm.md](titiq_vm.md)). It
 runs when anything under `src/` or `tools/titiq_vm/` changed, and takes
@@ -154,14 +158,42 @@ macOS VMs run already (the most macOS allows).
 
 | Option | Effect |
 | :-- | :-- |
-| `--all` | Run every macOS test, and `vm-e2e` whatever changed. |
+| `--all` | Select all Bazel tests except those tagged `manual` or `nomac`, and request `vm-e2e` regardless of changes. |
 | `--base=<ref>` | Compare with `<ref>` instead of `main`. |
 | `--no-verify` | Skip `verify.zsh`. |
 | `--no-vm` | Skip `vm-e2e` and the tests that open windows. |
-| `--lint-only` | Run only SwiftLint and buildifier. |
+| `--lint-only` | Run the input boundary checks, SwiftLint and buildifier. |
 
 SwiftLint and buildifier come from Homebrew. The script warns when their
-versions differ from the ones CI pins (SwiftLint 0.61.0, buildifier 10.2.0).
+versions differ from SwiftLint 0.61.0 and buildifier 10.2.0.
+
+### Swift input tests
+
+Run [`tools/check_input.zsh`](../tools/check_input.zsh) from the repository
+root to check the Swift input boundary alone. It uses SwiftParser from
+the active Xcode toolchain and Clang tokens to check document access,
+the write permit and calls to Mozc in `src/mac/swift_input/` (excluding
+test doubles). This checks source locations and signatures. It cannot
+prove that a write actually took effect or that a callback still belongs
+to the same field. Cover those cases in regression tests.
+
+The [Swift state table](titiq_swift_input.md) is also
+[test input](../src/mac/swift_input/BUILD.bazel#L160-L184).
+Changing only the linked document selects both tests below
+([#227](https://github.com/nissy/Titiq/issues/227)). The optimized test run
+enables `swift.enable_testing` for `@testable import` when it includes
+`input_contract_test`. This option does not change package builds.
+To run both configurations manually, use these commands from `src/`.
+
+```sh
+bazelisk test --config=oss_macos --define=TITIQ_SWIFT_INPUT=1 -c fastbuild \
+  //mac/swift_input:generate_matrix_test //mac/swift_input:input_contract_test
+bazelisk test --config=oss_macos --define=TITIQ_SWIFT_INPUT=1 -c opt \
+  --features=swift.enable_testing //mac/swift_input:input_contract_test
+```
+
+The Swift tests use simulated input fields. To check the Swift controller in
+TextEdit, [pass the selected package to the VM](titiq_vm.md#run-the-check).
 
 ## The two checkers
 
@@ -228,7 +260,7 @@ and Zenz on. `--manual=name=0,name=1` sets the names of a scenario's `config`
 (for example `--manual=zenz=0`).
 Close the window, press Cmd-Q, or press Ctrl-C in the terminal to finish.
 
-It is the tree's input controller, engine, renderer and Zenz in one process,
+It runs the Objective-C++ controller, engine, renderer and Zenz in one process,
 with an empty temporary profile: nothing is learned between runs, the
 installed IME is not involved, and no input source is registered or selected.
 It differs from an installed IME in that it is always this one editor (other

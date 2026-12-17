@@ -7,7 +7,8 @@
 emulate -L zsh
 setopt err_exit no_unset pipe_fail
 readonly here=${0:A:h}
-readonly root=$(mktemp -d -t titiq_verify_test)
+root=$(mktemp -d -t titiq_verify_test) || exit 1
+readonly root
 trap 'rm -rf -- "$root"' EXIT
 readonly verify=$root/tools/titiq_verify
 export HOME=$root TITIQ_VERIFY_OUTPUT_BASE=$root/build BAZEL=/usr/bin/true
@@ -103,6 +104,7 @@ check_run normal 0 1 0 no
 # Check the outer runner too. Supply only stub tools and an empty Bazel
 # universe. A non-verify stage returning 4 must not count as a window stop.
 cp $here/../check.zsh $root/tools/
+touch $root/tools/{check_input,check_input_test,check_selection_test}.zsh
 mkdir -p $root/tools/titiq_vm $root/bin
 for stub in $root/bin/{swiftlint,buildifier,tart}; do
   print '#!/bin/sh\nexit 0' > $stub

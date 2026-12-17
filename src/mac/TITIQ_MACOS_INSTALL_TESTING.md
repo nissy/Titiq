@@ -2,8 +2,8 @@
 
 The OSS macOS package has two installation gates. A normal guarded build is
 **not installable**; an explicitly opted-in build uses the release preinstall
-script. The underlying installation paths and package IDs intentionally retain
-the original Mozc identifiers for compatibility.
+script. Both use [Titiq's own installation paths and identifiers](../../docs/about_branding.md#titiq-branding)
+so that Titiq can coexist with Mozc.
 
 ## Regression test
 

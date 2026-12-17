@@ -5,8 +5,9 @@ SPDX-License-Identifier: BSD-3-Clause
 
 # Titiq の入力処理と責任分担
 
-**対象は [#222](https://github.com/nissy/Titiq/pull/222) を取り込んだ [main `c759ed183`](https://github.com/nissy/Titiq/tree/c759ed183297c976ca06240ffdcfc05e6e98f5c1)。**
+**対象は [#222](https://github.com/nissy/Titiq/pull/222) を取り込んだ [main `c759ed183`](https://github.com/nissy/Titiq/tree/c759ed183297c976ca06240ffdcfc05e6e98f5c1) の実装。**
 第4回の再構築で採用した Swift 版（刷新2回目）の先行確認版 `7a405ebd3` と同じ内容。
+`c759ed183` から [#159](https://github.com/nissy/Titiq/issues/159) の資料を反映した `fb8b89667` までの差分は文書のみ。
 旧試作 `368810600` は比較用。新しい作業は `main` から始める。
 
 Mac の入力処理は[ビルド時に一方を選ぶ](../src/mac/BUILD.bazel#L150-L172)。
@@ -104,7 +105,9 @@ Swift での同等性を示すには、上の対応箇所と実アプリの結�
 
 [#171](https://github.com/nissy/Titiq/issues/171) の対象は[状態表の E](titiq_input.md)。
 「あ｜md」の後半を縮めると「あ｜m｜d」になる。「AMD」は先頭の候補一覧から明示的に選べる。
-その場合だけ、この操作で分けた三文節をまとめて確定する。
+「AMD」を選ぶと、三文節分の読み「あmd」を覆う一つの未確定文節として表示する。
+続く Enter で全体を一度だけ確定し、学習が有効なら「あmd」に対する「AMD」を学習する。
+両モードの [`ResizeEnglishSuffixAllowsExplicitWholeCandidate`](../src/session/session_test.cc#L28288-L28318) で選択直後と確定後を分けて検査する。
 
 - [Segments::Resize](../src/converter/segments.cc) は、変更した範囲にまたがる旧候補を前の文節から外す。固定した候補が外れたときは区切りだけを保ち、別の候補を固定しない。
 - 手前で終わる固定済みの複数文節候補は、[Converter](../src/converter/converter.cc) が再変換前に読みを一つに結合する。先頭の読みだけに表記を固定すると、後ろの読みが再び変換されてしまう。
@@ -193,10 +196,10 @@ Swift での同等性を示すには、上の対応箇所と実アプリの結�
 `AnchoredMark` で扱う。送信と描画の両方で元の範囲を確認し、確認が取れない古い編集は変換と候補を分離する。
 照会中に新しい編集が入れば、古い返信で書き込まず、新しい編集も消さない。
 
-中断のない入力は本文・選択の照会を増やさない。キーや編集要求の送信、候補描画、
-応答による書き込みの前は、ホストが明示した下線終了（長さゼロ）を検出する。
-保護中は下線範囲のみ照会し、元の本文を読み戻さない。
+アプリが下線の長さをゼロと報告した場合と、範囲を取得できない場合を区別する。
+従来版の継続判定と、Swift 版が通常の打鍵時に行う照会の違いは
 [両設定の動作表と検査](titiq_input.md#continuing-an-edit-in-the-same-mac-field)を参照。
+Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift#L65-L96) が観測した下線と編集状態から、入力を続けるか、元の範囲を再確認するか、古い編集を終了するかを決める。
 次の新しい入力の置換先と未反映分の復旧は [#174](https://github.com/nissy/Titiq/issues/174)。
 
 ### 同じ表記の学習方針だけを変える
@@ -207,7 +210,7 @@ Swift での同等性を示すには、上の対応箇所と実アプリの結�
 | 補正保護 | 手選択と辞書・履歴・固定などの対象範囲 | 保護対象でも学習が許可されるとは限らない |
 | 手選択 | 操作が成立した読み範囲と現在の表記 | 連動で変わった数字、同じ表記で範囲が違う候補 |
 | 学習 | 確定した範囲、由来、操作、保存制限、記録先別の成否 | AI の表記をそのまま確定、同じ表記を選択、選択に失敗 |
-| 補正の拒否・解除 | 明示操作、対象の確定、外部の保存制限 | [通常離脱の直接検査](https://github.com/nissy/Titiq/issues/167#issuecomment-7699274063)では予測学習を増やさず、拒否・解除を保持。[外部の保存禁止](titiq_input.md#when-an-input-source-says-not-to-save)では両方の保存先の追加・解除を止める |
+| 補正の拒否・解除 | 明示操作、対象の確定、外部の保存制限 | [通常の欄離脱の検査](https://github.com/nissy/Titiq/issues/167#issuecomment-7699274063)と[入力元が保存を禁じた場合](titiq_input.md#when-an-input-source-says-not-to-save)を比べ、予測・文節の学習と補正の拒否・解除を別々に確認する |
 | 取消 | その確定で実際に生じた作用と後発操作 | 本文の確定 ID だけでは学習の成立を保証できない |
 | 再入力 | [確定直後と再起動後の比較](titiq_quality.md#確定した本文と次回の候補を比べる)で、次の先頭候補と保存先ごとの記録を別々に見る | 同じ表記でも辞書・履歴・補正からの候補を区別する |
 
@@ -217,7 +220,12 @@ Swift での同等性を示すには、上の対応箇所と実アプリの結�
 
 [#165](https://github.com/nissy/Titiq/issues/165) では、文節フォーカスの連動で、右側の同じ数字・同じ読み範囲の全角・半角が実際に変わった場合にだけ、既存の `LiveEdit` に連動結果を残す。以前の表記を再適用せず、明示選択としても扱わない。`IsExplicitLiveChoice` は読み範囲と候補を照合してから補正保護・学習に渡す。右の候補を利用者が改めて選んだら、その操作が優先する。表記を更新しても、読み範囲が一致する手動の区切りは残り、同じ表記・異なる範囲を別に選べる。[両モードの実辞書検査](../src/session/session_test.cc) と [由来・範囲の単体検査](../src/engine/engine_converter_test.cc) がこの違いを検査する。先頭確定後の未編集部分の復元規則は [#169](https://github.com/nissy/Titiq/issues/169) で別に扱う。
 
-[#175](https://github.com/nissy/Titiq/issues/175) では、Session が `BeginInput` で入力元の明示指定と未確定の制限を取り、離脱用 `SUBMIT` の予測抑止ビットを付ける前に区別する。変換器にはその操作の保存制限を渡す。保護された変換・予測は、通常の Undo が残した保留中の保存変更も行わない。補正拒否の更新と学習の取消にも同じ制限を適用し、本文の確定・取消は別に扱う。応答の `private_input` は Client に制限された操作だと知らせ、非公開の確定を再接続用の Undo 履歴に残さない。再生で未確定の制限を再現できない場合は、表記が一致しても復元を成立させない。明示解除後の新規編集の開始時は、直前の非公開語への学習リンクを切る。
+[#175](https://github.com/nissy/Titiq/issues/175) では、Session が [`BeginInput`](../src/session/session.cc#L1551-L1594) で入力元の指定と未確定の編集に残る制限を確認してから、[欄離脱時の `SUBMIT`](../src/session/session.cc#L1693-L1700) に `is_private_input` を付ける。
+この順序で、[予測と文節の履歴を読み取り専用にする処理](../src/request/conversion_request.h#L305-L321)と、入力元の保存禁止による補正拒否の更新・学習取消の制限を区別する。
+[文節履歴の保存条件](../src/rewriter/user_segment_history_rewriter.cc#L717-L730)も確認する。
+保護された変換・予測は、通常の Undo が残した保留中の保存変更も行わない。本文の確定・取消は別に扱う。
+
+応答の `private_input` は Client に制限された操作だと知らせ、非公開の確定を再接続用の Undo 履歴に残さない。再生で未確定の制限を再現できない場合は、表記が一致しても復元を成立させない。明示解除後の新規編集の開始時は、直前の非公開語への学習リンクを切る。
 
 ### 今回の確定に対応する学習だけを取り消す
 
