@@ -515,7 +515,7 @@ SDK オブジェクト、C++ ポインタ、可変の protobuf は所有側か�
 - `composedString_` と `anchoredMark_` は編集中の下線の値に、`unwrittenPreedit_` は未反映の残りに、`interrupted` は元の欄の中断記録に対応する。同じ下線の状態を独立したフラグと段階に二重に持たない。`checkingMark_` は編集が待っている照会と対象から判定する。
 - `activateServer` は所有者変更通知とリセットをアプリ照会より先に行う。`deactivateServer` は未送信の補正と送信後の中断を区別する。`detachCompositionFrom`、`requireCompositionAnchor`、`abandonInFlightSplit` は、許可を消費してアプリに渡した最新の下線を対象にする。反映済みとは決めつけず、再入で失効した外側から上書きしない。
 - `interruptRecovery`、`finishInterruptedMark`、`ResolveComposition`、`ResolveProtectedMark`、`endProtectedMark`、`newTypingTarget` は、現在の本文・別位置・保護・未承認の取り消しを区別する。下線の取得不能を一律に「下線なし」に置換しない。送信中の保護変更だけで同じ編集の通常応答を捨てない。選択再変換の途中で保護が変わった場合は中止する。
-- 部分確定と追加入力は [#211 後の条件](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)に従う。確定済みの先頭、未送信の残り、呼び出し済みで反映不明の書き込みを区別する。[前半直後の一度だけ使える根拠](../src/mac/swift_input/WritePlan.swift#L50-L106)を次打に持ち越さない。再試行では元の位置・確定した文字・必要な文書長を[再照合](../src/mac/swift_input/EditProof.swift#L110-L139)し、先頭は再送しない。再変換・取り消しに部分確定用の制約を広げない。
+- 部分確定と追加入力は [#211 後の条件](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)に従う。確定済みの先頭、未送信の残り、呼び出し済みで反映不明の書き込みを区別する。[前半直後の一度だけ使える根拠](../src/mac/swift_input/WritePlan.swift#L50-L106)を次打に持ち越さない。再試行では元の位置・確定した文字・必要な文書長を[再照合](../src/mac/swift_input/EditProof.swift#L110-L142)し、先頭は再送しない。再変換・取り消しに部分確定用の制約を広げない。
 - 編集が唯一の遷移先を決め、返答先は編集を進めない。
 
 `Core` が「今の操作を続けられるか」を決め、`HostAdapter` が許された照合と一回ごとの書き込みを担う。

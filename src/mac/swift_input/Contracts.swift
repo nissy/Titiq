@@ -288,14 +288,14 @@ struct WritePlan: Sendable {
 
 enum WriteOutcome: Equatable, Sendable {
     case undo(UndoMarkResult), insertedAtEnd, unlocatedPrefix
-    // caretUnavailable: nothing contradicts the destination of a remainder,
-    // but the caret could not be read. It can be tried again with a later key.
-    case notAttempted, caretUnavailable
+    // unproven: nothing contradicts the destination of a remainder, but its
+    // caret or the end of the old mark is unknown. A later key can try again.
+    case notAttempted, unproven
     // All remaining outcomes imply the SDK call started, including when it
     // reentered IMK and changed the target before control returned.
     case confirmed, prefix(TitiqSplitOrigin), targetChanged, unconfirmed
 
-    var attempted: Bool { self != .notAttempted && self != .caretUnavailable }
+    var attempted: Bool { self != .notAttempted && self != .unproven }
 }
 
 enum Proof: Sendable {

@@ -114,11 +114,13 @@ extension HostAdapter {
         let split = forRemainder || documentLength != nil
         let required: FieldCapabilities = split ? [.selectedRange, .surroundingText] : .selectedRange
         guard valid(), capabilities.contains(required) else { return .changed }
+        // A hidden report contradicts nothing but does not prove that the old
+        // mark ended. Every other check still runs before the rest waits.
+        var ended = true
         // Decides whether a remainder is written, waits or is dropped. An
         // unreadable caret waits unless a reported mark contradicts it.
         func target() -> MarkStatus {
             guard valid() else { return .changed }
-            var ended = true
             if split {
                 if let documentLength, Self.documentLength(client, current: valid) != documentLength { return .changed }
                 guard valid(), let raw = Self.queryMark(client), valid(),
@@ -129,17 +131,18 @@ extension HostAdapter {
             let caret = Self.selected(client)
             guard valid() else { return .changed }
             if caret == .unavailable { return .unavailable }
-            return ended && caret == .value(selection) ? .current : .changed
+            return caret == .value(selection) ? .current : .changed
         }
         let before = target()
         guard before == .current else { return before }
         guard let actual = Self.readText(client, range: range, stable: valid),
               actual.utf16.elementsEqual(text.utf16) else { return .changed }
-        return target()
+        let after = target()
+        return after == .current && !ended ? .unavailable : after
     }
 
     enum Destination {
-        case observed(Observation), caretUnavailable, rejected
+        case observed(Observation), unproven, rejected
     }
 
     func destination(_ plan: WritePlan, client: AnyObject, current: () -> Bool) -> Destination {
@@ -164,7 +167,7 @@ extension HostAdapter {
         guard current() else { return .rejected }
         switch status {
         case .current: return .observed(.normal(mark: .unavailable, selection: .value(span)))
-        case .unavailable: return .caretUnavailable
+        case .unavailable: return .unproven
         case .changed: return .rejected
         }
     }

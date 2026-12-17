@@ -1282,7 +1282,8 @@ extension SplitSafetyTests {
             #expect(doc.text == (typing ? "前この箸い後" : "前この箸後"), "\(key)")
             #expect(rig.log.filter { $0 == .mark }.count == (typing ? 2 : 1), "\(key)")
         }
-        // A mark seen first and then hidden still never allows a write.
+        // A mark seen first and then hidden still never allows a write. The
+        // latest report contradicts nothing, so the key waits.
         for readable in [false, true] {
             let rig = try unplaced(live)
             let doc = rig.document
@@ -1292,8 +1293,7 @@ extension SplitSafetyTests {
                 doc.reportedSelection = readable ? nil : .unavailable
             }
             let answer = try rig.drive(.key(rig.owner, .return), reply: nil, then: nil)
-            #expect(answer == (readable ? .passThrough : .consumed))
-            #expect(pending(rig) == (readable ? nil : "箸"))
+            #expect(answer == .consumed && pending(rig) == "箸", "\(readable)")
             #expect(rig.writes.isEmpty && doc.text == "前この後")
         }
     }
@@ -1318,14 +1318,23 @@ extension SplitSafetyTests {
     // and the application still sees the release.
     @Test(arguments: [false, true], [false, true])
     func modifierAloneKeepsTheUnplacedRemainder(live: Bool, atWrite: Bool) throws {
-        let rig = try unplaced(live)
-        if atWrite {
-            rig.document.reportedSelection = nil
-            rig.beforeWrite = { $0.document.reportedSelection = .unavailable }
+        for hidden in [false, true] {
+            let rig = try unplaced(live)
+            let doc = rig.document
+            let hide = {
+                if hidden {
+                    doc.reportedSelection = nil
+                    doc.reportedMark = .unavailable
+                } else { doc.reportedSelection = .unavailable }
+            }
+            if atWrite {
+                doc.reportedSelection = nil
+                rig.beforeWrite = { (_: CoreRig) in hide() }
+            } else { hide() }
+            let answer = try rig.drive(.modifier(rig.owner, .other), reply: nil, then: nil)
+            #expect(answer == .passThrough && pending(rig) == "箸", "\(hidden)")
+            #expect(rig.writes.isEmpty && !rig.log.contains(.key) && !rig.log.contains(.reset))
         }
-        let answer = try rig.drive(.modifier(rig.owner, .other), reply: nil, then: nil)
-        #expect(answer == .passThrough && pending(rig) == "箸")
-        #expect(rig.writes.isEmpty && !rig.log.contains(.key) && !rig.log.contains(.reset))
     }
 
     @Test(arguments: [false, true])
@@ -1336,19 +1345,64 @@ extension SplitSafetyTests {
         #expect(rig.writes.isEmpty && rig.document.text == "前この後")
     }
 
-    // A known limit. A hidden mark never proves that the old one ended, so the
-    // rest cannot return even when the caret does. The key has its own meaning.
+    // A hidden mark never proves that the old one ended, even at the right
+    // caret. The rest waits until the application reports the end.
     @Test(arguments: [false, true], [KeyKind.return, .space, .delete, .tab, .other])
-    func hiddenMarkDropsTheRemainderOnceTheCaretReturns(live: Bool, key: KeyKind) throws {
+    func hiddenMarkKeepsTheRemainderUntilItsEndIsReported(live: Bool, key: KeyKind) throws {
         let rig = try unplaced(live)
         let doc = rig.document
         doc.reportedMark = .unavailable
-        var answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
-        #expect(answer == .consumed && pending(rig) == "箸")
-        doc.reportedSelection = nil
-        answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
-        #expect(answer == .passThrough && !rig.core.hasRemainder)
-        #expect(rig.writes.isEmpty && doc.text == "前この後")
+        for selection in [ObservedRange.unavailable, nil, nil] {
+            doc.reportedSelection = selection
+            let answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
+            #expect(answer == .consumed && pending(rig) == "箸")
+            #expect(rig.writes.isEmpty && doc.text == "前この後")
+        }
+        doc.reportedMark = nil
+        rig.duringSend = { #expect($0.document.text == "前この箸後" && $0.document.mark == 3..<4) }
+        let answer = try rig.key(key, scriptedReply("端", live: live))
+        #expect(answer == .consumed && !rig.core.hasRemainder)
+        #expect(doc.text == "前この端後" && doc.mark == 3..<4)
+    }
+
+    // Waiting needs every other check to pass, at the first look or the last.
+    @Test(arguments: [false, true], [false, true])
+    func hiddenMarkDoesNotExcuseAnotherMismatch(live: Bool, atWrite: Bool) throws {
+        let changes: [(CoreRig) throws -> Void] = [
+            { try $0.document.replace("その", at: 1..<3); $0.document.selection = 3..<3 },
+            { $0.document.readable = false },
+            { $0.document.selection = 4..<4 },
+            { $0.document.reportedMark = try self.mark(1, 2) }
+        ]
+        for (index, change) in changes.enumerated() {
+            let rig = try unplaced(live)
+            let doc = rig.document
+            doc.reportedSelection = nil
+            doc.reportedMark = .unavailable
+            if atWrite { rig.beforeWrite = change } else { try change(rig) }
+            let answer = try rig.drive(.key(rig.owner, .return), reply: nil, then: nil)
+            #expect(answer == .passThrough && !rig.core.hasRemainder, "\(index)")
+            #expect(rig.writes.isEmpty, "\(index)")
+        }
+    }
+
+    // Only the rest waits. Each way out still works while the report is hidden.
+    @Test(arguments: [false, true])
+    func hiddenMarkNeverTrapsTheUser(live: Bool) throws {
+        for key in [KeyKind.escape, .eisu, .kana, .unmapped] {
+            let rig = try unplaced(live)
+            rig.document.reportedSelection = nil
+            rig.document.reportedMark = .unavailable
+            _ = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
+            #expect(!rig.core.hasRemainder && rig.writes.isEmpty, "\(key)")
+            #expect(rig.document.text == "前この後", "\(key)")
+        }
+        // The application could still own the old mark, so it gets the letter.
+        let rig = try unplaced(live)
+        rig.document.reportedSelection = nil
+        rig.document.reportedMark = .unavailable
+        let answer = try rig.drive(.key(rig.owner, .character), reply: nil, then: nil)
+        #expect(answer == .passThrough && !rig.core.hasRemainder && rig.writes.isEmpty)
     }
 
     private func mark(_ location: Int, _ length: Int) throws -> ObservedRange {

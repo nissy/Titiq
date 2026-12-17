@@ -712,7 +712,8 @@ struct EditProofTests {
                 Issue.record("Missing mark did not prove the old edit ended")
                 return .rejected
             }
-            #expect(outcome == .notAttempted)
+            // Neither is written. Only the rest of a commit may try again.
+            #expect(outcome == (anchored ? .notAttempted : .unproven))
         }
         #expect(client.writes == 0)
     }

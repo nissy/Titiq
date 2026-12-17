@@ -29,21 +29,25 @@ Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreTests.swift) と [Fak
 | 条件 | 決定 | 検査 |
 | --- | --- | --- |
 | 再変換の下線をアプリが付けなかった後の Space | 変換は始まっていないので、ふつうの Space とする。選択した文字は空白に置き換わる。直前の失敗でキーの役割を変えない | [Swift](../src/mac/swift_input/tests/SplitSafetyTests.swift#L733)と旧受け口の同名の試験。期待値を決定に合わせて変更 |
-| 部分確定の後半の位置は分かっているが、今のカーソル位置だけを読めない（保護中を除く） | Return・Space・Delete・Tab・Ctrl+N などは後半を残して消費する。矢印は残してアプリに渡す。Esc は捨てて消費し、次の文字は捨てて新しく入力し、英数・かなは捨てて入力の種類を切り替え、対象外のキーは捨ててアプリに渡す。書く・待つ・捨てるの条件は[下の表](#後半を書くか待つか捨てるか)。位置を読めた次のキーで後半を一度だけ戻す。別の位置・文書長や本文の不一致と取得不能・保護は従来どおり待たない。Shift などの単独押しは、後半を残してアプリに渡す | [待つキー](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1187)、[書き込み直前に読めない場合](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1210)、[その他のキー](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1420)、[別の位置と保護](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1407)、[本文の不一致](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1371)、[下線の報告との矛盾](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1246)、[遅れた補正](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1385)、[最後の報告が書き込み先か](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1473)、[結果不明を再送しない](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1546)。旧受け口は変更せず、`SplitCommitUnavailableCaretDefersReturn` は旧受け口でのみ不合格 |
+| 部分確定の後半の位置は分かっているが、今のカーソル位置だけを読めない（保護中を除く） | Return・Space・Delete・Tab・Ctrl+N などは後半を残して消費する。矢印は残してアプリに渡す。Esc は捨てて消費し、次の文字は捨てて新しく入力し、英数・かなは捨てて入力の種類を切り替え、対象外のキーは捨ててアプリに渡す。書く・待つ・捨てるの条件は[下の表](#後半を書くか待つか捨てるか)。位置を読め、下線の終了も報告された次のキーで後半を一度だけ戻す。別の位置・文書長や本文の不一致と取得不能・保護は従来どおり待たない。Shift などの単独押しは、後半を残してアプリに渡す | [待つキー](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1187)、[書き込み直前に読めない場合](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1210)、[その他のキー](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1474)、[別の位置と保護](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1461)、[本文の不一致](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1425)、[下線の報告との矛盾](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1246)、[遅れた補正](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1439)、[最後の報告が書き込み先か](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1527)、[結果不明を再送しない](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1600)。旧受け口は変更せず、`SplitCommitUnavailableCaretDefersReturn` は旧受け口でのみ不合格 |
 | 後半の下線を書いている間の打鍵の割り込み | 第2-C では変更しない。[#174](https://github.com/nissy/Titiq/issues/174) で追い、実アプリで起きたら最優先で直す | `nativeKeyDuringRemainderPreservesTheClause` は両版で不合格のまま |
 
 ### 後半を書くか、待つか、捨てるか
 
-書き込み直前に、本文の照合を挟んで2回、この表で決める（[実装](../src/mac/swift_input/EditProof.swift#L117)）。2回目の最後はカーソル位置の照合で、その後は書くまで何も読まない。打鍵時に先に捨てるのは、保護中、対象外のキー、元の位置が不明な後半、カーソルが別の位置と読めた場合だけ。文書長か本文が合わない、または読めなければ、表によらず捨てる。待つときのキーごとの扱いは `holdRemainder` だけが決める。
+書き込み直前に、本文の照合を挟んで2回、この表で決める（[実装](../src/mac/swift_input/EditProof.swift#L120)）。2回目の最後はカーソル位置の照合で、その後は書くまで何も読まない。打鍵時に先に捨てるのは、保護中、対象外のキー、元の位置が不明な後半、カーソルが別の位置と読めた場合だけ。文書長か本文が合わない、または読めなければ、表によらず捨てる。待つときのキーごとの扱いは `holdRemainder` だけが決める。
 
 | 下線の報告 | カーソルが書き込み先 | カーソルを読めない | カーソルが別の位置 |
 | --- | --- | --- | --- |
 | 長さがある | 捨てる | 捨てる | 捨てる |
 | 終了（長さ0） | 続ける | 待つ | 捨てる |
 | 隠れている（位置・長さとも `NSNotFound`）。前半直後の1回 | 続ける | 待つ | 捨てる |
-| 隠れている。次のキー以降 | 捨てる | 待つ | 捨てる |
+| 隠れている。次のキー以降 | 待つ | 待つ | 捨てる |
 
-**限界**　下線の報告が隠れたままだと、カーソルを読めるようになっても後半は戻らない。Return などでは後半を捨て、Return は改行になる。矢印では後半を残す（[試験](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1342)）。隠れた報告は下線の終了を示さず、それを根拠に書けるのは前半直後の1回だけ（[条件](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)）。変更前と同じ扱いにとどめ、待つ範囲を広げない。TextEdit の実測では隠れた報告が続いたことがあり、待つとキーが効かない時間が延び得る。待っている間にクリックしてもカーソルを読めなければ待ち続ける。Esc・次の文字・英数・かな・Cmd を使うキー・別の欄への移動で抜けられる。実アプリでこの状態が起きるかは未確認。
+「待つ」は、前半の本文と必要な文書長が合っている場合だけ（[試験](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1370)）。ただしカーソルを読めない場合は、本文を照合せずに待つ。
+
+**隠れている報告の扱い**　隠れた報告は「下線なし」と「答えられない」のどちらにも使われ、区別できない。書ける根拠にはせず、捨てる根拠にもしない（2026-12-17 のユーザーの決定「残して待つ」）。隠れた報告を根拠に書けるのは前半直後の1回だけ（[条件](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)）。前半直後の根拠や本文の変化を次のキーに持ち越す案は、一部だけ反映された場合に後半を二重に書き得るため採用しない。[#252](https://github.com/nissy/Titiq/issues/252) で追う。
+
+**限界**　下線の報告が隠れ続けるアプリでは、後半は戻らず、Return・Space・Delete・Tab などが効かない状態が続く。TextEdit の実測では隠れた報告が続いたため、後半を前半の直後に書けなかった場合に起き得る。抜けられるのは Esc・次の文字・英数・かな・Cmd を使うキー・別の欄への移動で、次の文字は変換されずにアプリへそのまま渡る（[待ち続ける場合](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1351)、[抜けるキー](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1391)）。待っている間にクリックしてもカーソルを読めなければ待ち続ける。実アプリでの頻度は未確認。
 
 Swift 版の既知の不合格は6本から4本（上記の割り込み、`SplitCommitCannotDisableTheNextFreshKey`、`ignoredInsertWithIdenticalReports`、`reportStillHiddenAfterSuccessfulMark`）になった。
 
@@ -419,7 +423,7 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 | --- | --- | --- |
 | [SameFieldEndedMarkDoesNotReplaceCurrentSelection](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L1429) | [endedMarkUsesOnlyTheNewSelection](../src/mac/swift_input/tests/EditProofTests.swift#L343) | アプリが先に下線を終了した後の選択 |
 | [ReturningWithAMarkResumesOnlyTheSameReading](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L1648) | [protectedReturnEndsOnlyTheOriginalMark](../src/mac/swift_input/tests/InterruptedTests.swift#L628) | 保護中の本文の変更有無 |
-| [RepeatedActivationDuringReturnKeepsTheCommit](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L1858) | [repeatedActivationDuringReturnKeepsTheCommit](../src/mac/swift_input/tests/EditProofTests.swift#L724) | 同欄の再有効化 |
+| [RepeatedActivationDuringReturnKeepsTheCommit](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L1858) | [repeatedActivationDuringReturnKeepsTheCommit](../src/mac/swift_input/tests/EditProofTests.swift#L725) | 同欄の再有効化 |
 | [CorrectionResumesOnlyForTheSameUnfinishedMark](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2041) | [interruptionDuringCorrectionDoesNotReplayASentRequest](../src/mac/swift_input/tests/RecoveryTests.swift#L617) | 照会後の中断と次打、Return。全15経路の比較は未完了 |
 | [CandidateFocusNewerUpdateDuringSetMarkedTextWins](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2257) | [nestedKeyOwnsTheVisibleCandidatePage](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L330) | 新しい出力を次の打鍵で注入 |
 | [CandidateFocusCannotRestoreAnUnsentEdit](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2274) | [activationRestoresOnlyThePageForTheVisibleMark](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L79) | 送出前の無効化。描画位置は対象外 |
@@ -538,8 +542,8 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 - [handleConfig](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4884)
   - [設定の取得](../src/mac/swift_input/MozcBridge.mm#L322-L339)と辞書の制約は、下記の設定値を与える試験と区別する。かな入力、円記号、ライブ変換、補正とキー配列をまとめて読み込む経路は未確認。
 - [SuppressLiveConversionForDictionaryTools](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4905) は一部対応。旧試験は辞書ツール3種だけを完全一致で識別し、設定をオン→オフ→オンと読み直しても欄ごとのライブ変換抑止と補正の設定を保つことを確認する。Swift の [ID 判定](../src/mac/swift_input/tests/EditProofTests.swift#L436) は同じ3種を対象とし、接尾辞や別の接頭辞を除外する。
-  - [設定再読込の模型](../src/mac/swift_input/tests/EditProofTests.swift#L818) は辞書ツールと対象外の `.Other` の欄を両方向に切り替え、設定の再読込要求と次打が新しい欄の抑止指定を持つことを検査する。補正の設定をオンにする模擬応答を与え、次打が補正用の事前照会を経てから送られることも見る。
-  - [辞書から戻る初打](../src/mac/swift_input/tests/EditProofTests.swift#L844) は通常欄（対象外の `.Other`）→辞書ツール3種のいずれか→元の通常欄の順に移る。辞書欄にはライブオフ、通常欄にはオンの設定値を与え、切替後のモード通知を挟まず、初打の事前照会と本送信の入力先・抑止指定・補正設定・ライブ設定、下線と Return 後の本文を検査する。戻った通常欄ではオン→オフ→オンの設定を順に読み直すたびに同じ操作を行う。辞書欄で設定から抑止後の値を求める処理は通らない。
+  - [設定再読込の模型](../src/mac/swift_input/tests/EditProofTests.swift#L819) は辞書ツールと対象外の `.Other` の欄を両方向に切り替え、設定の再読込要求と次打が新しい欄の抑止指定を持つことを検査する。補正の設定をオンにする模擬応答を与え、次打が補正用の事前照会を経てから送られることも見る。
+  - [辞書から戻る初打](../src/mac/swift_input/tests/EditProofTests.swift#L845) は通常欄（対象外の `.Other`）→辞書ツール3種のいずれか→元の通常欄の順に移る。辞書欄にはライブオフ、通常欄にはオンの設定値を与え、切替後のモード通知を挟まず、初打の事前照会と本送信の入力先・抑止指定・補正設定・ライブ設定、下線と Return 後の本文を検査する。戻った通常欄ではオン→オフ→オンの設定を順に読み直すたびに同じ操作を行う。辞書欄で設定から抑止後の値を求める処理は通らない。
   - 共通の [Session 試験](../src/session/session_test.cc#L1423) は抑止中も Space の明示変換が働くこと、[補正の試験](../src/session/session_test.cc#L24060) は別の設定を保存しても Space で始めた補正の待ち状態が維持されることを検査する。補正応答の完了までは確認していない。[Client 試験](../src/session/client_reconnect_test.cc#L386) は辞書ツール相当の欄と通常欄の設定が先頭打鍵に間に合い、同じ指定の再適用や再接続後の確定でも入力結果が期待どおりであることを検査する。
   - Swift の模型は、[ブリッジでの設定取得と抑止の計算](../src/mac/swift_input/MozcBridge.mm#L322) を実行しない。実アプリの通知・設定の再取得を通じて、辞書ツール3種の抑止、通常欄への復帰、Space の補正が維持されるかは未確認。
 

@@ -91,7 +91,7 @@ extension Core {
         return write(.mark(pending.text, selection: pending.selection), frame, then: .route)
     }
 
-    // An unreadable caret does not show that it moved.
+    // Nothing shows that the destination is wrong, only that it is unproven.
     // Escape, a new character and the mode keys still leave.
     private func holdRemainder(_ frame: InputContext) -> Step {
         if case .modifier = frame.trigger {
@@ -197,7 +197,7 @@ extension Core {
         }
         if plan.splitMark, !outcome.attempted {
             guard case .route = next else { return deferRemainder(frame) }
-            return outcome == .caretUnavailable ? holdRemainder(frame) : discardRemainder(frame)
+            return outcome == .unproven ? holdRemainder(frame) : discardRemainder(frame)
         }
         let change = plan.expectedChange
         guard outcome == .confirmed || outcome == .insertedAtEnd || outcome == .unlocatedPrefix else {

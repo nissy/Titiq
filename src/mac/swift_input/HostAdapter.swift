@@ -147,7 +147,7 @@ struct HostAdapter {
         func stable() -> Bool { current() && Self.protection == plan.protection }
         let found = destination(plan, client: client, current: stable)
         guard stable(), case .observed(let before) = found else {
-            if stable(), case .caretUnavailable = found { return .caretUnavailable }
+            if stable(), case .unproven = found { return .unproven }
             return .notAttempted
         }
         if let path = plan.suffix?.destination.path, path == .located || path == .caret,
