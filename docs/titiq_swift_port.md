@@ -18,7 +18,9 @@ Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreTests.swift) と [Fak
 
 **②の開始時点**　`71d02e565` では同名47本、別名15本、Swift 側の対応未確認104本。過去の分類を示し、同名でも全分岐の同等性を意味しない。
 
-**普段の入力を照合した後**　[同名47本](#同名で移した試験)、[別名24本](#別名で移した条件)（今回の[9本](#普段の入力で移した条件)を含む）、[対応が残る95本](#旧試験でのみ照合した項目)の計166本。95本の内訳は今回[一部を移した9本](#普段の入力で一部を移した条件)と、それ以外の86本。旧試験ごとの対応を数え、試験の合否、実アプリの確認、機能の有無は別に扱う。
+**普段の入力を照合した後**　同名47本、[別名24本](#別名で移した条件)（今回の[9本](#普段の入力で移した条件)を含む）、対応が残る95本の計166本。95本の内訳は今回[一部を移した9本](#普段の入力で一部を移した条件)と、それ以外の86本。旧試験ごとの対応を数え、試験の合否、実アプリの確認、機能の有無は別に扱う。
+
+**取り消しを照合した後**　同名66本、別名24本、[対応が残る76本](#旧試験でのみ照合した項目)の計166本。今回、[取り消しと再変換の19本](#同名で移した試験)を両モードの試験に移し、`UndoNeverGuessesBetweenIdenticalSpans` は一部だけを移した。対象は統合先の `67f7ce0ff` と試験・資料の差分で、製品コードは変更していない。開発用・最適化版とも257本中、失敗は下記①で分類済みの6本だけ。いずれも変換応答を与えた模型で、実アプリの動作と学習結果は未確認。
 
 ## ② 普段の入力（2026-12-17）
 
@@ -366,6 +368,25 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 | [FailedReplayKeepsTextWhenTheApplicationCannotReportItsMark](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7057) | [InterruptedTests](../src/mac/swift_input/tests/InterruptedTests.swift#L474) | 対応する操作と確認値を移植 |
 | [UnverifiedRestorationDoesNotCommitOrLearn](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5852) | [RecoveryTests](../src/mac/swift_input/tests/RecoveryTests.swift#L48) | 取り消し後の下線を末尾で報告。読めない間の Return と再開後の「い」。置き換え後は両条件で合格。学習ファイルは検査しない |
 | [CommitCompositionChangesTheRevision](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7551) | [RecoveryTests](../src/mac/swift_input/tests/RecoveryTests.swift#L87) | 確定要求前後の世代。置き換え後は下線の有無を問わず合格 |
+| [UndoRejectsInvalidSelectionBeforeRevertingLearning](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5264) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L67) | 選択の開始が1・4の2例と、選択なし・取得不可。旧例の「2文字目から1文字を選択」は Swift 版では明示の再変換になるため除く |
+| [UndoCannotReuseAnIdForAnIdenticalUntaggedCommit](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5279) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L103) | 同じ「日本」を番号なしで確定し直すと要求しない |
+| [UndoRequiresTheSameTextAtTheSamePosition](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5293) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L114) | 本文が「東京」に変わった例と読めない例 |
+| [UndoNeverReadsOrReusesSecureText](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5311) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L124) | 保護中は本文を読まず、保護中の確定を後から戻さない |
+| [UndoDoesNotMatchAnotherClientWithTheSameTextAndCaret](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5325) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L143) | 別欄の本文も読まない |
+| [UndoChecksTheCaretAndPrivacyAfterReadingText](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5336) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L162) | 旧版の2回の照合に加え、下線を書く直前の照合中の変更も追加 |
+| [UndoStopsIfTheClientDeactivatesDuringTheRead](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5375) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L183) | 照合中の離席 |
+| [UndoResponseCannotReplaceOrResetANewerCommit](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5386) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L202) | 準備の応答より先に次の語を確定 |
+| [UndoResponseCannotReplaceOrResetANewerComposition](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5412) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L221) | 準備の応答より先に次の語へ下線 |
+| [UndoDiscardsTheResponseIfOnlyTheInputFieldChanged](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5432) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L236) | 準備の応答中に欄だけ交代 |
+| [UndoChecksSelectionAgainWhenTheResponseArrives](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5456) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L249) | 準備の応答中にカーソルが移動 |
+| [RecommitUsesTheVerifiedSpanAtAnInteriorCaret](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5552) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L283) | 下線の途中のカーソルを返す欄で、戻す→確定→再び戻す |
+| [UndoWithMarkAtOldCaretKeepsTextOnNextKey](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5631) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L343) | 復元した読みの次打と Return。前後の本文を照合 |
+| [UndoChangesOnlyTheVerifiedWordWhenTheNextMarkLooksIdentical](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5731) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L367) | 隣の同じ語を変えない |
+| [ReturningToSelectedRestoredWordKeepsTheFirstKey](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5774) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L398) | 復元した語が選択された状態で戻った最初の打鍵 |
+| [UndoNeedsTextAndCaretToVerifyAnInferredMark](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5805) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L418) | 下線の位置を推定した後、本文かカーソルを確かめられない例と本文が変わった例 |
+| [FirstKeySurvivesWhenTheAppEndsTheRestoredMark](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5879) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L444) | 中断を伴う例では変換側の編集を破棄し、次の文字は新しい編集になる |
+| [UndoChecksALongerReadingInASizeLimitedClient](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6069) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L466) | 一度に読める長さに上限がある欄 |
+| [ReconvertResponseCannotReplaceOrResetANewerEdit](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4854) | [UndoSafetyTests](../src/mac/swift_input/tests/UndoSafetyTests.swift#L262) | 再変換の応答中に次の打鍵 |
 
 ## 別名で移した条件
 
@@ -448,26 +469,10 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 
 ### 取り消しと再編集。旧クライアントの個別の応答・学習結果や再入時点の移植が残る
 
-- [UndoRejectsInvalidSelectionBeforeRevertingLearning](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5264)
-- [UndoCannotReuseAnIdForAnIdenticalUntaggedCommit](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5279)
-- [UndoRequiresTheSameTextAtTheSamePosition](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5293)
-- [UndoNeverReadsOrReusesSecureText](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5311)
-- [UndoDoesNotMatchAnotherClientWithTheSameTextAndCaret](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5325)
-- [UndoChecksTheCaretAndPrivacyAfterReadingText](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5336)
-- [UndoStopsIfTheClientDeactivatesDuringTheRead](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5375)
-- [UndoResponseCannotReplaceOrResetANewerCommit](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5386)
-- [UndoResponseCannotReplaceOrResetANewerComposition](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5412)
-- [UndoDiscardsTheResponseIfOnlyTheInputFieldChanged](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5432)
-- [UndoChecksSelectionAgainWhenTheResponseArrives](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5456)
+[失効の契機](../src/mac/swift_input/tests/UndoSafetyTests.swift#L82)は旧版の世代更新に合わせ、未入力での確定要求・離席と復帰・別欄との往復の後に取り消さないことを両モードで検査する。**要再確認**　離席の通知なしに同じ欄が再度有効化されたとき、旧版は[世代を更新](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L993)して取り消し対象を失効させるが、[Swift 版](../src/mac/swift_input/InputState.swift#L807)は残す。本文とカーソルの照合は残る。意図した差を示す記録がなく、期待値を決めていない。
+
 - [DoubleKanaUsesTheSameSpanBeforeAndAfterRecommit](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5494) は [両モードの模型](../src/mac/swift_input/tests/RecoveryTests.swift#L686)で、かな2回→再確定→かな2回→次打を照合する。下線の開始・末尾を返す欄と、UTF-16 で位置がずれる隣接同一語、明示選択を比較。確定 ID ごとに事前確認・下線への反映・承認が各1回、隣の語を残して次打が続くことを調べる。明示選択は [#154](https://github.com/nissy/Titiq/pull/154) に従い、原文に下線を付けた後、Space で変換語だけに下線が付き、Return まで確定しないことを確かめる。旧試験の直接確定は移していない。実際の変換・学習・物理キーは未確認。
-- [RecommitUsesTheVerifiedSpanAtAnInteriorCaret](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5552)
-- [UndoNeverGuessesBetweenIdenticalSpans](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5582)
-- [UndoWithMarkAtOldCaretKeepsTextOnNextKey](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5631)
-- [UndoChangesOnlyTheVerifiedWordWhenTheNextMarkLooksIdentical](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5731)
-- [ReturningToSelectedRestoredWordKeepsTheFirstKey](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5774)
-- [UndoNeedsTextAndCaretToVerifyAnInferredMark](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5805)
-- [FirstKeySurvivesWhenTheAppEndsTheRestoredMark](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5879)
-- [UndoChecksALongerReadingInASizeLimitedClient](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6069)
+- [UndoNeverGuessesBetweenIdenticalSpans](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5582) は [両モードの模型](../src/mac/swift_input/tests/UndoSafetyTests.swift#L309)で隣接する同じ語を区別する。下線の報告中に保護が始まる経路は未移植。
 - [UndoCannotConfirmOrReplaceANewerEdit](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L6171)
 
 ### 候補と描画。旧 Renderer の呼び出しや座標の比較を行う試験は本文模型だけでは代替できない
@@ -541,7 +546,6 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 
 ### 再変換と文脈。周辺文や問い合わせ順を含む旧クライアントの個別条件が未対応
 
-- [ReconvertResponseCannotReplaceOrResetANewerEdit](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4854)
 - [ReconvertSendsTheTextBeforeTheSelection](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5134)
 - [ReconvertDistinguishesNoPrecedingTextFromNoAnswer](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5152)
 - [ReconvertDoesNotReadTextUnderSecureInput](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L5193)

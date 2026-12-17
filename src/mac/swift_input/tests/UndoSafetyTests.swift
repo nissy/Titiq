@@ -1,0 +1,476 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+import Testing
+@testable import TitiqInput
+
+// Undo and reconversion change text that is already committed. Each case
+// names the old controller test whose order and expected text it follows.
+@MainActor
+struct UndoSafetyTests {
+    private func committed(_ live: Bool, _ text: String = "日本", prefix: String = "",
+                           suffix: String = "") throws -> CoreRig {
+        let start = prefix.utf16.count
+        let rig = try CoreRig(FakeDocument(prefix + suffix, selection: start..<start), live: live)
+        rig.viaHost = true
+        try rig.key(.character, scriptedReply(commit: text, undoID: 42, live: live))
+        try #require(rig.document.text == prefix + text + suffix)
+        try #require(rig.document.mark == nil)
+        try #require(rig.core.phase.undoTarget?.id == 42)
+        rig.clearLog()
+        return rig
+    }
+
+    private func preview(_ reading: String = "よみ", count: Int32 = 2) -> Reply {
+        scriptedReply(reading, deletion: .init(offset: -count, length: count))
+    }
+
+    private func at(_ location: Int, _ length: Int = 0) throws -> ObservedRange {
+        .value(try #require(DocumentRange(location: location, length: length)))
+    }
+
+    // MockClient.markAtCaret: an application that gives the current caret as
+    // the location of its mark, and an empty mark while there is none.
+    private func reportMarkAtCaret(_ doc: FakeDocument) {
+        doc.onMarkRead = { [unowned doc] in
+            doc.reportedMark = DocumentRange(location: doc.selection.lowerBound, length: doc.mark?.count ?? 0)
+                .map(ObservedRange.value)
+        }
+    }
+
+    private func reportActualMark(_ doc: FakeDocument) {
+        doc.onMarkRead = nil
+        doc.reportedMark = nil
+    }
+
+    private func expectUntouched(_ rig: CoreRig, _ text: String,
+                                 location: SourceLocation = #_sourceLocation) {
+        #expect(rig.document.text == text, sourceLocation: location)
+        #expect(rig.document.mark == nil, sourceLocation: location)
+        #expect(rig.writes.isEmpty, sourceLocation: location)
+        #expect(!rig.log.contains(.undo(42)), sourceLocation: location)
+    }
+
+    // ExpectNextCommitAtEnd: the declined Undo must not disable typing.
+    private func expectTypingAtEnd(_ rig: CoreRig, _ text: String,
+                                   location: SourceLocation = #_sourceLocation) throws {
+        rig.document.reportedSelection = nil
+        rig.document.selection = text.utf16.count..<text.utf16.count
+        try rig.key(.character, scriptedReply(commit: "う"))
+        #expect(rig.document.text == text + "う", sourceLocation: location)
+        #expect(rig.document.mark == nil, sourceLocation: location)
+    }
+
+    // A nonempty selection is an explicit reconversion in this receiver. See
+    // explicitSelectionNeverUndoesThePreviousCommit.
+    @Test(arguments: [false, true], 0..<4)
+    func UndoRejectsInvalidSelectionBeforeRevertingLearning(live: Bool, row: Int) throws {
+        let rig = try committed(live, suffix: "日本")
+        let reports: [ObservedRange] = [try at(1), .absent, .unavailable, try at(4)]
+        rig.document.reportedSelection = reports[row]
+        try rig.notify(.reedit(rig.owner))
+        #expect(!rig.log.contains(.prepareUndo(42)))
+        expectUntouched(rig, "日本日本")
+        try expectTypingAtEnd(rig, "日本日本")
+    }
+
+    // advanceContextRevision in the old controller: once the field was left
+    // or submitted, equal text at an equal caret is no longer our last commit.
+    enum Expiry: CaseIterable { case submit, deactivate, anotherField }
+
+    @Test(arguments: [false, true], Expiry.allCases)
+    func leavingOrSubmittingExpiresTheUndoTarget(live: Bool, expiry: Expiry) throws {
+        let rig = try committed(live)
+        let doc = rig.document
+        switch expiry {
+        case .submit: try rig.notify(.submit(rig.owner))
+        case .deactivate:
+            try rig.deactivate()
+            try rig.activate(doc)
+        case .anotherField:
+            try rig.activate(FakeDocument("別", selection: 1..<1))
+            try rig.activate(doc)
+        }
+        try #require(rig.document === doc && doc.selection == 2..<2)
+        rig.clearLog()
+        try rig.notify(.reedit(rig.owner))
+        #expect(!rig.log.contains(.prepareUndo(42)))
+        expectUntouched(rig, "日本")
+        try expectTypingAtEnd(rig, "日本")
+    }
+
+    @Test(arguments: [false, true])
+    func UndoCannotReuseAnIdForAnIdenticalUntaggedCommit(live: Bool) throws {
+        let rig = try committed(live)
+        rig.document.selection = 0..<2
+        try rig.key(.character, scriptedReply(commit: "日本", live: live))
+        rig.clearLog()
+        try rig.notify(.reedit(rig.owner))
+        #expect(!rig.log.contains(.prepareUndo(42)))
+        expectUntouched(rig, "日本")
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func UndoRequiresTheSameTextAtTheSamePosition(live: Bool, readable: Bool) throws {
+        let rig = try committed(live)
+        if readable { try rig.document.replace("東京", at: 0..<2) }
+        rig.document.readable = readable
+        try rig.notify(.reedit(rig.owner))
+        #expect(!rig.log.contains(.prepareUndo(42)))
+        expectUntouched(rig, readable ? "東京" : "日本")
+    }
+
+    @Test(arguments: [false, true])
+    func UndoNeverReadsOrReusesSecureText(live: Bool) throws {
+        let rig = try committed(live)
+        let doc = rig.document
+        doc.secure = true
+        let reads = doc.textReads
+        try rig.notify(.reedit(rig.owner))
+        #expect(!rig.log.contains(.prepareUndo(42)))
+        expectUntouched(rig, "日本")
+        // The word committed under protection is not restorable afterwards.
+        doc.selection = 0..<2
+        try rig.key(.character, scriptedReply(commit: "東京", undoID: 43, live: live))
+        doc.secure = false
+        try rig.notify(.reedit(rig.owner))
+        #expect(!rig.log.contains(.prepareUndo(42)) && !rig.log.contains(.prepareUndo(43)))
+        #expect(doc.textReads == reads)
+        #expect(doc.text == "東京" && doc.mark == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func UndoDoesNotMatchAnotherClientWithTheSameTextAndCaret(live: Bool) throws {
+        let rig = try committed(live)
+        let first = rig.document
+        let other = FakeDocument("日本", selection: 2..<2)
+        try rig.activate(other)
+        try rig.notify(.reedit(rig.owner))
+        #expect(!rig.log.contains(.prepareUndo(42)))
+        #expect(other.textReads == 0)
+        expectUntouched(rig, "日本")
+        // Returning does not revive the old permission to undo either.
+        try rig.activate(first)
+        try rig.notify(.reedit(rig.owner))
+        #expect(!rig.log.contains(.prepareUndo(42)))
+        expectUntouched(rig, "日本")
+    }
+
+    // Read 1 precedes PREPARE_UNDO, 2 follows its reply and 3 is the last
+    // check before the preview is marked.
+    @Test(arguments: [false, true], [1, 2, 3])
+    func UndoChecksTheCaretAndPrivacyAfterReadingText(live: Bool, read: Int) throws {
+        for secure in [false, true] {
+            let rig = try committed(live, suffix: "日本")
+            let doc = rig.document
+            let before = doc.textReads
+            doc.onTextRead = {
+                guard doc.textReads - before == read else { return }
+                if secure { doc.secure = true } else { doc.selection = 4..<4 }
+            }
+            try rig.notify(.reedit(rig.owner), reply: read == 1 ? nil : preview())
+            doc.onTextRead = nil
+            #expect(doc.textReads - before == read)
+            #expect(rig.log.filter { $0 == .prepareUndo(42) }.count == (read == 1 ? 0 : 1))
+            #expect(!rig.log.contains(.reset))
+            expectUntouched(rig, "日本日本")
+            doc.secure = false
+            try expectTypingAtEnd(rig, "日本日本")
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func UndoStopsIfTheClientDeactivatesDuringTheRead(live: Bool) throws {
+        let rig = try committed(live)
+        let doc = rig.document
+        let reads = doc.textReads
+        doc.onTextRead = {
+            do { try rig.deactivate() } catch { Issue.record(error) }
+        }
+        try rig.notify(.reedit(rig.owner))
+        doc.onTextRead = nil
+        #expect(doc.textReads == reads + 1)
+        #expect(!rig.log.contains(.prepareUndo(42)))
+        expectUntouched(rig, "日本")
+        try rig.activate(doc)
+        try expectTypingAtEnd(rig, "日本")
+    }
+}
+
+extension UndoSafetyTests {
+    @Test(arguments: [false, true])
+    func UndoResponseCannotReplaceOrResetANewerCommit(live: Bool) throws {
+        let rig = try committed(live)
+        let doc = rig.document
+        rig.duringSend = { driver in
+            try #require(driver.log.last == .prepareUndo(42))
+            // The same range, caret and deletion describe both commits.
+            doc.selection = 0..<2
+            try driver.key(.character, scriptedReply(commit: "東京", undoID: 43, live: live))
+        }
+        try rig.notify(.reedit(rig.owner), reply: preview())
+        #expect(!rig.log.contains(.undo(42)) && !rig.log.contains(.reset) && !rig.log.contains(.mark))
+        #expect(doc.text == "東京" && doc.mark == nil)
+        // Only a new request for the latest commit may restore its reading.
+        try rig.notify(.reedit(rig.owner), reply: preview(), then: preview())
+        #expect(rig.log.filter { $0 == .undo(43) }.count == 1)
+        #expect(doc.text == "よみ" && doc.mark == 0..<2)
+    }
+
+    @Test(arguments: [false, true])
+    func UndoResponseCannotReplaceOrResetANewerComposition(live: Bool) throws {
+        let rig = try committed(live)
+        let doc = rig.document
+        rig.duringSend = { driver in
+            try #require(driver.log.last == .prepareUndo(42))
+            try driver.key(.character, scriptedReply("あ", live: live))
+        }
+        try rig.notify(.reedit(rig.owner), reply: preview())
+        #expect(!rig.log.contains(.undo(42)) && !rig.log.contains(.reset))
+        #expect(doc.text == "日本あ" && doc.mark == 2..<3)
+        try rig.key(.return, scriptedReply(commit: "あ", live: live))
+        #expect(doc.text == "日本あ" && doc.mark == nil)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func UndoDiscardsTheResponseIfOnlyTheInputFieldChanged(live: Bool, deactivates: Bool) throws {
+        let rig = try committed(live)
+        rig.duringSend = { driver in
+            try #require(driver.log.last == .prepareUndo(42))
+            if deactivates { try driver.deactivate() } else { try driver.notify(.click(driver.owner)) }
+        }
+        try rig.notify(.reedit(rig.owner), reply: preview())
+        expectUntouched(rig, "日本")
+        if deactivates { try rig.activate(rig.document) }
+        try expectTypingAtEnd(rig, "日本")
+    }
+
+    @Test(arguments: [false, true], 0..<4)
+    func UndoChecksSelectionAgainWhenTheResponseArrives(live: Bool, row: Int) throws {
+        let rig = try committed(live, suffix: "日本")
+        let reports: [ObservedRange] = [.absent, .unavailable, try at(1), try at(4)]
+        rig.duringSend = { driver in
+            try #require(driver.log.last == .prepareUndo(42))
+            driver.document.reportedSelection = reports[row]
+        }
+        try rig.notify(.reedit(rig.owner), reply: preview())
+        expectUntouched(rig, "日本日本")
+        try expectTypingAtEnd(rig, "日本日本")
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func ReconvertResponseCannotReplaceOrResetANewerEdit(live: Bool, composing: Bool) throws {
+        let doc = FakeDocument("前日本後", selection: 1..<3)
+        let rig = try CoreRig(doc, live: live)
+        rig.viaHost = true
+        rig.duringSend = { driver in
+            try #require(driver.log.last == .reconvert)
+            let newer = composing ? scriptedReply("あ", live: live) : scriptedReply(commit: "東京", live: live)
+            try driver.key(.character, newer)
+        }
+        try rig.notify(.reedit(rig.owner), reply: scriptedReply("にほん", live: live))
+        #expect(!rig.log.contains(.reset))
+        #expect(rig.writes.count == 1)
+        #expect(doc.text == (composing ? "前あ後" : "前東京後"))
+        #expect(doc.mark == (composing ? 1..<2 : nil))
+    }
+}
+
+// The application accepted the restored mark but reports its position as a
+// caret. The original absolute range is the only safe destination.
+extension UndoSafetyTests {
+    @Test(arguments: [false, true], [false, true])
+    func RecommitUsesTheVerifiedSpanAtAnInteriorCaret(live: Bool, settled: Bool) throws {
+        let rig = try committed(live)
+        let doc = rig.document
+        let interior: CoreRig.Hook = { _ in doc.selection = 2..<2 }
+        reportMarkAtCaret(doc)
+        rig.afterWrite = interior
+        try rig.notify(.reedit(rig.owner), reply: preview("にほん"), then: preview("にほん"))
+        try #require(rig.log.contains(.undo(42)) && doc.mark == 0..<3)
+        if settled {
+            reportActualMark(doc)
+            doc.selection = 3..<3
+        }
+        try rig.key(.return, scriptedReply(commit: "日本", undoID: 43, live: live))
+        #expect(doc.text == "日本" && doc.mark == nil)
+        reportMarkAtCaret(doc)
+        rig.afterWrite = interior
+        try rig.notify(.reedit(rig.owner), reply: preview("にほん"), then: preview("にほん"))
+        #expect(rig.log.filter { $0 == .undo(43) }.count == 1)
+        #expect(doc.text == "にほん" && doc.mark == 0..<3)
+    }
+
+    enum Ambiguity: CaseIterable {
+        case moved, noStart, changed, noSurrounding, protectedAtInsert, protectedAtRead
+    }
+
+    @Test(arguments: [false, true], Ambiguity.allCases)
+    func UndoNeverGuessesBetweenIdenticalSpans(live: Bool, route: Ambiguity) throws {
+        let doc = FakeDocument("日本", selection: 0..<0)
+        if route == .noSurrounding { doc.capabilities.remove(.surroundingText) }
+        let rig = try CoreRig(doc, live: live)
+        rig.viaHost = true
+        if route == .noStart { doc.reportedSelection = .unavailable }
+        try rig.key(.character, scriptedReply("日本", live: live))
+        doc.reportedSelection = nil
+        try #require(doc.text == "日本日本" && doc.mark == 0..<2)
+        if route == .moved {
+            // The host moved the mark to the identical word at the old caret.
+            doc.mark = 2..<4
+        } else {
+            reportMarkAtCaret(doc)
+        }
+        rig.afterWrite = { _ in
+            if route == .changed { try doc.replace("東京", at: 0..<2) }
+            if route == .protectedAtInsert { doc.secure = true }
+        }
+        if route == .protectedAtRead { doc.onTextRead = { doc.secure = true } }
+        try rig.key(.return, scriptedReply(commit: "日本", undoID: 42, live: live))
+        doc.onTextRead = nil
+        doc.secure = false
+        if route == .changed { try doc.replace("日本", at: 0..<2) }
+        try #require(doc.text == "日本日本" && doc.mark == nil)
+        for caret in [2, 4] {
+            doc.selection = caret..<caret
+            try rig.notify(.reedit(rig.owner))
+        }
+        #expect(!rig.log.contains(.prepareUndo(42)))
+        #expect(doc.text == "日本日本" && doc.mark == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func UndoWithMarkAtOldCaretKeepsTextOnNextKey(live: Bool) throws {
+        let word = live ? "きょうはい" : "い"
+        let count = word.utf16.count
+        let rig = try committed(live, word, prefix: live ? "" : "きょうは")
+        let doc = rig.document
+        // TextEdit reports the previous caret as the start of its mark.
+        reportMarkAtCaret(doc)
+        let restored = preview(word, count: Int32(count))
+        try rig.notify(.reedit(rig.owner), reply: restored, then: restored)
+        try #require(doc.mark == (5 - count)..<5)
+        try rig.key(.character, scriptedReply(word + "い", live: live), character: "i")
+        #expect(doc.text == "きょうはいい")
+        #expect(doc.markedText == word + "い")
+        #expect(!rig.log.contains(.reset) && !rig.log.contains(.delegate))
+        try rig.key(.return, scriptedReply(commit: word + "い", live: live))
+        #expect(doc.text == "きょうはいい" && doc.mark == nil)
+    }
+
+    enum Detour: CaseIterable { case none, suspended, protected }
+
+    // The old test fed a reply after the suspension without a reset. A
+    // suspension while UNDO is in flight now retires that session, so its
+    // next character is a new edit after the restored word.
+    @Test(arguments: [false, true], Detour.allCases)
+    func UndoChangesOnlyTheVerifiedWordWhenTheNextMarkLooksIdentical(live: Bool, route: Detour) throws {
+        let rig = try committed(live, suffix: "日本")
+        let doc = rig.document
+        rig.afterWrite = { _ in
+            // The start of the next word and the end of the requested mark
+            // have exactly the same reported coordinates.
+            doc.mark = 2..<4
+            doc.selection = 2..<2
+        }
+        rig.duringSend = { preparing in
+            preparing.duringSend = { confirming in
+                try #require(confirming.log.last == .undo(42))
+                if route == .suspended { try confirming.deactivate() }
+                if route == .protected { doc.secure = true }
+            }
+        }
+        try rig.notify(.reedit(rig.owner), reply: preview("日本"), then: preview("日本"))
+        doc.secure = false
+        if route == .suspended {
+            try rig.activate(doc)
+            try rig.key(.character, scriptedReply("い", live: live), character: "i")
+            #expect(doc.text == "日本い日本", "操作 \(rig.log)")
+            #expect(doc.mark == 2..<3)
+        } else {
+            try rig.key(.other, scriptedReply("ニホン", live: live))
+            #expect(doc.text == "ニホン日本", "操作 \(rig.log)")
+            #expect(doc.mark == 0..<3)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func ReturningToSelectedRestoredWordKeepsTheFirstKey(live: Bool) throws {
+        let rig = try committed(live, suffix: "日本")
+        let doc = rig.document
+        rig.afterWrite = { _ in
+            doc.reportedMark = .value(try #require(DocumentRange(location: 2, length: 2)))
+            doc.selection = 0..<2
+        }
+        try rig.notify(.reedit(rig.owner), reply: preview("日本"), then: preview("日本"))
+        try #require(rig.log.contains(.undo(42)))
+        try rig.activate(FakeDocument("", selection: 0..<0))
+        try rig.activate(doc)
+        rig.afterWrite = { _ in doc.reportedMark = nil }
+        try rig.key(.character, scriptedReply("い", live: live), character: "i")
+        #expect(doc.text == "日本い日本", "操作 \(rig.log)")
+        #expect(doc.mark == 2..<3)
+    }
+
+    enum Evidence: CaseIterable { case noText, noSelection, changedText }
+
+    @Test(arguments: [false, true], Evidence.allCases)
+    func UndoNeedsTextAndCaretToVerifyAnInferredMark(live: Bool, missing: Evidence) throws {
+        let rig = try committed(live, prefix: "前", suffix: "後")
+        let doc = rig.document
+        doc.readLimit = 2
+        rig.afterWrite = { _ in
+            self.reportMarkAtCaret(doc)
+            doc.readable = missing == .noSelection
+            if missing == .noSelection { doc.reportedSelection = .unavailable }
+        }
+        try rig.notify(.reedit(rig.owner), reply: preview("にほん"))
+        #expect(!rig.log.contains(.undo(42)))
+        try #require(doc.text == "前にほん後")
+        doc.readable = true
+        doc.reportedSelection = nil
+        // A failed preview may only be rolled back over the unchanged mark.
+        if missing == .changedText {
+            reportActualMark(doc)
+            doc.readLimit = .max
+            try doc.replace("あした", at: 1..<4, cursor: 3..<3)
+        }
+        try rig.key(.character, scriptedReply("い", live: live), character: "i")
+        #expect(doc.text == (missing == .changedText ? "前あしたい後" : "前日本い後"), "操作 \(rig.log)")
+        #expect(doc.markedText == "い")
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func FirstKeySurvivesWhenTheAppEndsTheRestoredMark(live: Bool, secure: Bool) throws {
+        let rig = try committed(live)
+        let doc = rig.document
+        reportMarkAtCaret(doc)
+        try rig.notify(.reedit(rig.owner), reply: preview("日本"), then: preview("日本"))
+        try #require(rig.log.contains(.undo(42)))
+        rig.clearLog()
+        // The same field explicitly ends the mark before the next key.
+        doc.secure = secure
+        doc.mark = nil
+        let reads = doc.textReads
+        let selections = doc.selectedRangeReads
+        try rig.key(.character, scriptedReply("い", live: live), character: "i")
+        #expect(rig.log.filter { $0 == .reset || $0 == .key } == [.reset, .key])
+        #expect(doc.text == "日本い" && doc.mark == 2..<3)
+        if secure {
+            #expect(doc.textReads == reads)
+            #expect(doc.selectedRangeReads == selections)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func UndoChecksALongerReadingInASizeLimitedClient(live: Bool) throws {
+        let rig = try committed(live, prefix: "前", suffix: "後")
+        rig.document.readLimit = 2
+        try rig.notify(.reedit(rig.owner), reply: preview("にほん"), then: preview("にほん"))
+        #expect(rig.log.filter { $0 == .undo(42) }.count == 1)
+        #expect(rig.document.text == "前にほん後" && rig.document.mark == 1..<4)
+        try rig.key(.return, scriptedReply(commit: "ニホン", live: live))
+        #expect(rig.document.text == "前ニホン後" && rig.document.mark == nil)
+        try expectTypingAtEnd(rig, "前ニホン後")
+    }
+}
