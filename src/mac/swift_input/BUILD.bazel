@@ -255,6 +255,7 @@ swift_test(
         "tests/ReplyTests.swift",
         "tests/SplitSafetyTests.swift",
         "tests/TextEditTraceReplay.swift",
+        "tests/ToolAndDisplayTests.swift",
         "tests/TransitionTests.swift",
         "tests/UndoSafetyTests.swift",
         "tests/WriteBoundaryTests.swift",

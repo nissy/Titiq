@@ -506,26 +506,28 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 
 ### 候補と描画。旧 Renderer の呼び出しや座標の比較を行う試験は本文模型だけでは代替できない
 
-- [SameFieldEndedMarkDoesNotRedrawCandidates](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L1608)
-- [CandidateFocusKeepsTheNewCallbackDuringModeChange](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L1882)
-- [CandidateFocusLeavesTheOtherFieldVisible](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L1967)
-- [CandidateFocusReturnsAtTheNewPosition](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2022)
-- [CandidateFocusDoesNotReusePositionAfterFailedQuery](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2193)
-- [CandidateFocusUsesHostLineWhenBaselineIsMissing](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2213)
-- [CandidateFocusReusesControllerForAnotherClient](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2224)
-- [CandidateFocusChangesDuringPositionRead](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2314)
-- [PreLiveReadingKeepsRendererVisibleWhileSuggestionIsSuppressed](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2436)
-  - [描画処理](../src/mac/swift_input/RendererBridge.mm#L315-L334)は表示を抑えるときに候補欄を取り除き、読みの表示については別に判定する。実際に読みが残るかは未確認。
-- [OnlyActiveCorrectionRequestsWordGeometry](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2590)
-- [UpdateCandidatesForLiveConversionWithoutCandidateWindow](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2649)
-  - [ルビの位置](../src/mac/swift_input/RendererBridge.mm#L325-L334)は位置0で下線の矩形を再利用する。候補一覧がないときの描画要求、実際の座標と画面は未確認。
-- [LiveConversionSuggestionUsesCandidateWindowPosition](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2683)
-- [LiveConversionRecalculatesRendererPosition](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2752)
-- [VerticalWritingDirectionPropagatesToRendererAndKeyContext](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2787)
-- [HorizontalWritingDirectionOverridesGeometryHeuristic](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2841)
-- [MissingWritingDirectionKeepsRendererOrientationUnknown](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2878)
-- [WritingDirectionFollowsTheRemainingMark](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3236)
-- [PositionZeroAfterACommitIsNothingBefore](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7534)
+[#259](https://github.com/nissy/Titiq/issues/259)・[#260](https://github.com/nissy/Titiq/issues/260) で、位置と書字方向の判断を純粋な関数 [RendererLayout](../src/mac/swift_input/RendererLayout.h) に切り出し、[両ライブ設定の試験](../src/mac/swift_input/tests/RendererLayout_test.cc)にした（PR [#266](https://github.com/nissy/Titiq/pull/266)）。座標を測る `MeasureLine` などアプリへの問い合わせと、描画の回数は [描画の橋渡し](../src/mac/swift_input/RendererBridge.mm) の中にあり、Renderer を差し替えられないため単体では数えられない。下表の「実アプリ」はまとめての確かめで確認する。2026-12-18 に [#223](https://github.com/nissy/Titiq/issues/223) で照合した。
+
+| 統合版 | 区分 | Swift 側 | 残る確認 |
+| --- | --- | --- | --- |
+| [SameFieldEndedMarkDoesNotRedrawCandidates](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L1608) | 一部 | [markEndedByTheApplicationResetsOnceBeforeTheNextKey](../src/mac/swift_input/tests/ToolAndDisplayTests.swift#L128)、[描画中の下線の確認](../src/mac/swift_input/RendererBridge.mm#L366-L378) | 旧版は描画の途中で `RESET_CONTEXT` を送る。Swift は描画では隠すだけで、次の操作の初めに1回送る。以後の表示は新しい編集だけ（両モード・保護の有無で試験）。最終の本文と送信回数は同じ。描画中に隠すことは実アプリ |
+| [CandidateFocusKeepsTheNewCallbackDuringModeChange](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L1882) | 一部 | [switchingFieldsInvalidatesTheResume](../src/mac/swift_input/tests/ReplyTests.swift#L232) | 旧版のモード変更中の入れ子の割り込みは Swift にない（モード変更で表示を挟まない）。A の予約が無効になることは試験済み |
+| [CandidateFocusLeavesTheOtherFieldVisible](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L1967) | 未移植 | [今の欄だけを隠す](../src/mac/swift_input/RendererBridge.mm#L190-L193)、[欄の離脱](../src/mac/swift_input/RendererBridge.mm#L269-L277) | 描画の回数。実アプリ |
+| [CandidateFocusReturnsAtTheNewPosition](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2022) | 一部 | [HiddenWindowNeedsAMeasuredLine](../src/mac/swift_input/tests/RendererLayout_test.cc#L111) | 新しい位置での描画。実アプリ |
+| [CandidateFocusDoesNotReusePositionAfterFailedQuery](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2193) | 一部 | [ShownWindowKeepsItsLastLine](../src/mac/swift_input/tests/RendererLayout_test.cc#L88)、[HiddenWindowNeedsAMeasuredLine](../src/mac/swift_input/tests/RendererLayout_test.cc#L111) | #260 の決定（表示中は前の位置で出し続ける）。欄の出入りで位置を忘れる経路は実アプリ |
+| [CandidateFocusUsesHostLineWhenBaselineIsMissing](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2213) | 未移植 | [MeasureLine](../src/mac/swift_input/RendererBridge.mm#L58-L62) | 座標の計算。実アプリ |
+| [CandidateFocusReusesControllerForAnotherClient](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2224) | 未移植 | [持ち主の確認](../src/mac/swift_input/RendererBridge.mm#L209-L212) | 描画の差し替えが要る。実アプリ |
+| [CandidateFocusChangesDuringPositionRead](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2314) | 未移植 | [描画中の持ち主の確認](../src/mac/swift_input/RendererBridge.mm#L315-L317) | 同上 |
+| [PreLiveReadingKeepsRendererVisibleWhileSuggestionIsSuppressed](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2436) | 一部 | [ShownWindowKeepsItsLastLine](../src/mac/swift_input/tests/RendererLayout_test.cc#L88) | 抑止時に候補欄を外す処理（[描画処理](../src/mac/swift_input/RendererBridge.mm#L315-L334)）と、読みが残る画面。実アプリ |
+| [OnlyActiveCorrectionRequestsWordGeometry](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2590) | 一部 | [ShownWindowKeepsItsLastLine](../src/mac/swift_input/tests/RendererLayout_test.cc#L88) | 補正の矩形の問い合わせと折り返し後の位置。実アプリ |
+| [UpdateCandidatesForLiveConversionWithoutCandidateWindow](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2649) | 未移植 | [ルビの位置](../src/mac/swift_input/RendererBridge.mm#L348-L354) | 位置0で下線の矩形を再利用する座標。実アプリ |
+| [LiveConversionSuggestionUsesCandidateWindowPosition](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2683) | 未移植 | 同上 | 位置1と0を別々に測ること。実アプリ |
+| [LiveConversionRecalculatesRendererPosition](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2752) | 一部 | [ReadingKeepsItsLeftEdge](../src/mac/swift_input/tests/RendererLayout_test.cc#L123)、[LeftEdgeEndsWithTheReading](../src/mac/swift_input/tests/RendererLayout_test.cc#L148) | 読みの左端を測り直す経路。実アプリ |
+| [VerticalWritingDirectionPropagatesToRendererAndKeyContext](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2787) | 一部 | [StatedDirectionLastsForItsEdit](../src/mac/swift_input/tests/RendererLayout_test.cc#L48)、[displaysAndRequestsNameTheirEdit](../src/mac/swift_input/tests/ReplyTests.swift#L311) | 縦書きの指定を変換側の文脈へ渡す経路（[MozcLink](../src/mac/swift_input/MozcLink.swift)→[MozcBridge](../src/mac/swift_input/MozcBridge.mm)）。実アプリ |
+| [HorizontalWritingDirectionOverridesGeometryHeuristic](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2841) | 一部 | [ShownWindowKeepsItsLastLine](../src/mac/swift_input/tests/RendererLayout_test.cc#L88)、[LineStatesTheDirectionBeforeTheRuby](../src/mac/swift_input/tests/RendererLayout_test.cc#L135) | IMK の向きの属性から方向への変換（[属性の読み取り](../src/mac/swift_input/RendererBridge.mm#L74-L76)）は実アプリ |
+| [MissingWritingDirectionKeepsRendererOrientationUnknown](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2878) | 一部 | [UnstatedDirectionIsNotWritten](../src/mac/swift_input/tests/RendererLayout_test.cc#L37) | 属性がないときの読み取りは実アプリ |
+| [WritingDirectionFollowsTheRemainingMark](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3236) | 一部 | [restOfAPartialCommitKeepsItsEdit](../src/mac/swift_input/tests/ReplyTests.swift#L336)、[toolResultCommitEndsTheEditForDirection](../src/mac/swift_input/tests/ToolAndDisplayTests.swift#L85)、[NoEditNeverKeepsADirection](../src/mac/swift_input/tests/RendererLayout_test.cc#L74) | 編集番号から変換側の縦書きの指定へ渡す経路（[MozcLink](../src/mac/swift_input/MozcLink.swift)）は実アプリ |
+| [PositionZeroAfterACommitIsNothingBefore](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L7534) | 移植済み | [startOfAFieldHasNothingBefore](../src/mac/swift_input/tests/ToolAndDisplayTests.swift#L102)（打鍵）、[再変換](../src/mac/swift_input/tests/PrecedingTextTests.swift#L42) | なし。補正用の前の文も空になることを同じ試験で確かめる。Swift は確定した文を覚えないため、位置0では確定の有無によらず空 |
 
 ### 外部ツール・設定。起動や通知を受ける環境の差し替えが必要
 
@@ -546,6 +548,15 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
   - [辞書から戻る初打](../src/mac/swift_input/tests/EditProofTests.swift#L884) は通常欄（対象外の `.Other`）→辞書ツール3種のいずれか→元の通常欄の順に移る。辞書欄にはライブオフ、通常欄にはオンの設定値を与え、切替後のモード通知を挟まず、初打の事前照会と本送信の入力先・抑止指定・補正設定・ライブ設定、下線と Return 後の本文を検査する。戻った通常欄ではオン→オフ→オンの設定を順に読み直すたびに同じ操作を行う。辞書欄で設定から抑止後の値を求める処理は通らない。
   - 共通の [Session 試験](../src/session/session_test.cc#L1423) は抑止中も Space の明示変換が働くこと、[補正の試験](../src/session/session_test.cc#L24060) は別の設定を保存しても Space で始めた補正の待ち状態が維持されることを検査する。補正応答の完了までは確認していない。[Client 試験](../src/session/client_reconnect_test.cc#L386) は辞書ツール相当の欄と通常欄の設定が先頭打鍵に間に合い、同じ指定の再適用や再接続後の確定でも入力結果が期待どおりであることを検査する。
   - Swift の模型は、[ブリッジでの設定取得と抑止の計算](../src/mac/swift_input/MozcBridge.mm#L322) を実行しない。実アプリの通知・設定の再取得を通じて、辞書ツール3種の抑止、通常欄への復帰、Space の補正が維持されるかは未確認。
+
+
+2026-12-18 の照合（[#223](https://github.com/nissy/Titiq/issues/223)）で、単語登録と外部ツールの結果を次の試験に移した。
+
+- [UnavailableTextOpensEmpty](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3057) は [wordRegisterOpensEmptyWithoutReadableText](../src/mac/swift_input/tests/ToolAndDisplayTests.swift#L16)（両モード、キーとメニュー）で、選択なし・読めない本文・選択位置の答えなしのいずれも空で1回開く。模型の値で読めない状態を作るため、製品の読み取りの失敗経路は通らない（[#268](https://github.com/nissy/Titiq/issues/268)）。
+- [ProtectionStopsFurtherQueries](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3069) は [protectionOpensTheWordRegisterEmpty](../src/mac/swift_input/tests/ToolAndDisplayTests.swift#L44)（両モード、下線の有無）で、最初から保護中と選択の照会中に保護が始まる場合に空で開き、保護中の本文の読み取りが0回。照会の回数は製品の読み取りを直接呼ぶ [selectionQueriesStopWhereProtectionStarts](../src/mac/swift_input/tests/ToolAndDisplayTests.swift#L67) で、旧試験の3段階（最初から・選択位置の照会中・本文の読み取り中）と同じく数える。模型は選択を製品と別に読むため、模型の試験では数えない（[#268](https://github.com/nissy/Titiq/issues/268)）。
+- [InactiveOrChangedFieldsCannotSupplyAWord](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3105) は、欄の交代と離席を [wordRegisterOpensEmptyWhenTheFieldChangesWhileReading](../src/mac/swift_input/tests/ReplyTests.swift#L273) で調べる。非アクティブな欄からのメニューは [IMKController](../src/mac/swift_input/IMKController.mm#L64-L71) が空で開く（実アプリ）。
+- 別の操作の途中に入れ子でメニューが届くと、Swift は単語登録を開かない（旧版は開く）。利用者の操作が黙って消える旧版からの後退なので、[#269](https://github.com/nissy/Titiq/issues/269)（P2）で直し方を決める。
+- [ToolResultKeepsItsOriginalEditAcrossClientQueries](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3289) と [ToolResultKeepsPrivacyAndNewUndoAcrossClientQueries](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3518) の保護と新しい編集は [#257](https://github.com/nissy/Titiq/issues/257) の試験（[ProtectionChangeTests](../src/mac/swift_input/tests/ProtectionChangeTests.swift)、[WriteBoundaryTests](../src/mac/swift_input/tests/WriteBoundaryTests.swift)）で両モードを調べる。後半の書き込み待ちに届いた結果を無視する条件と旧試験の読み取り回数は未移植。
 
 ### 物理キー・モード・世代。分類済みのキーや最終結果だけでは旧版のイベント経路全体と比較できない
 
