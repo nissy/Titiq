@@ -381,7 +381,7 @@ Swift は追加入力に新しい編集番号を発行し、変換に残った�
 | [Core](../src/mac/swift_input/InputState.swift) の `state` と `interrupted` | 現在の欄の編集段階と、欄別に退避した下線 | [引き渡しの条件](#swift-内で置き換えた処理)に従う。離席で旧許可と実行中のタイマーは失効する |
 | `Mark` | 編集・変更番号、表示した文字と照合情報。保護中は周辺文を取得しない | 中断時に必要な IME 自身の表示文字と照合情報は[復旧用の記録](#復旧時の下線と新規入力)に限り、解消・置換・対象消滅で破棄。履歴や診断には転用しない |
 | [Token](../src/mac/swift_input/Contracts.swift) | 受け口・欄・有効化・操作番号、対象があれば編集と版。通信の要求番号は `Request.id` | 操作ごとに返答と後始末を分け、返答後の打鍵は破棄。開始済みの処理は完了まで識別を維持 |
-| `Permit` | 操作の Token、照合した対象範囲・保護区分・書き込み順 | 本文を書く唯一の部品 `HostAdapter` が呼び出しの直前に一度で消費。新編集や保護変更で旧許可は無効 |
+| `Permit` | 操作の Token、照合した対象範囲・保護区分・書き込み順 | 本文を書く唯一の部品 `HostAdapter` が呼び出しの直前に一度で消費。呼び出しが戻ったことを Core に知らせる。新編集や保護変更で旧許可は無効 |
 | `Core.mode` と [MozcBridge.mm](../src/mac/swift_input/MozcBridge.mm) の `client_` | モードは編集側、既存の `Client` は `MozcLink` の橋渡し側。セッション ID と再生履歴は Client 内部に一組 | 受け口と同じ寿命。欄ごとに接続を保存しない。通信失敗ごとに作り直さない |
 | C++ の `Session` と変換器 | 読み、文節、手選択、変換、補正の期限・採否、確定と学習の対応 | [既存の責任分担](titiq_architecture.md#現行の入口と変更目標)を維持。Swift は反映に必要な出力だけを受ける |
 
@@ -544,7 +544,7 @@ SDK オブジェクト、C++ ポインタ、可変の protobuf は所有側か�
 ### 欄の交代と再開
 
 - **通常の離席**　[候補を隠してタイマーを止める](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1051-L1089)。旧欄への追加の書き込みを止める。離席だけで `RESET_CONTEXT` は送らず、元の下線に属する未送信の補正照会は残せる。
-- **未完了の処理がある離席**　[開始済みの要求と未反映分](../src/mac/swift_input/InputState.swift#L348-L362)から、変換側を切り離す必要を判断する。切り離しが必要で、分割を伴わない書き込みの許可がまだ出ていない場合は `awaitingReset` に移り、[次回の有効化時に準備より先に初期化する](../src/mac/swift_input/InputState.swift#L860-L902)。[許可前の中断と反映後の離席](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L79-L97)で、復帰後の候補、次打、確定した本文を比較する。
+- **未完了の処理がある離席**　[開始済みの要求と未反映分](../src/mac/swift_input/InputState.swift#L371-L385)から、変換側を切り離す必要を判断する。切り離しが必要で、分割を伴わない書き込みの許可がまだ出ていない場合は `awaitingReset` に移り、[次回の有効化時に準備より先に初期化する](../src/mac/swift_input/InputState.swift#L889-L931)。[許可前の中断と反映後の離席](../src/mac/swift_input/tests/WriteBoundaryTests.swift#L79-L97)で、復帰後の候補、次打、確定した本文を比較する。
 - **同じ欄に戻る**　[元の下線・選択・本文を照合してから予約を引き取る](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2333-L2352)。照合中の再有効化で失わず、送信後の中断では繰り返さない。復帰時に保護中なら[本文を読まず旧変換と照会を打ち切り](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1186-L1220)、下線は[復旧](#復旧時の下線と新規入力)に回す。
 - **同じコントローラーで欄を交代**　[統合版の交代処理](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L967-L1025)に従い、旧下線を切り離す。`NotifyInputOwnerChanged` の後に所有者を再確認して `RESET_CONTEXT` を要求する。新しい入力先の設定を初打前に反映する。A→B→A でも A の旧補正は再開しない。[両モードの照会回数と次打](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm#L2095-L2187)で同じ欄への復帰と区別する。
   [リセット](https://github.com/nissy/Titiq/blob/1c4a350f6/src/client/client.cc#L495-L518)では Client が接続準備より先に復元用の履歴を初期化する。[リセット失敗後の次打](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4574-L4619)も照合する。
@@ -572,7 +572,7 @@ Swift は保護中も復旧に必要な[中断記録](https://github.com/nissy/T
 選択再変換は統合版 `invokeReconvert` に従い、確定文字と未確定文字が両方空の応答で選択を消さない。選択を移動した後の最初の入力まで確認する。
 
 **アプリからの確定要求**　無効化で以前の操作の許可は失効する。その後の [`commitComposition:`](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2549-L2577) は独立した要求として、[元の入力先との結び付き](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1309-L1327)が続く場合にその編集の確定だけを新たに許可できる。
-通常の打鍵や補正のための有効化は復活しない。挿入中・部分確定中・未反映分ありなら受けず、中断した下線の復旧には再有効化が要る。
+通常の打鍵や補正のための有効化は復活しない。挿入の呼び出し中・部分確定中・未反映分ありなら受けず、中断した下線の復旧には再有効化が要る。確定の書き込みの呼び出しの前と戻った後なら、確定は続け、世代を進めて取り消しの対象から外す。
 通知に発生時の編集番号はない。同じ送信元で編集が入れ替わった後に届いた古い通知は、受信時に発行する番号だけでは識別できない。
 表示文字を使う条件は [`SUBMIT`](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2527-L2577) と [`OFF`](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1394-L1405) で異なる。後者の成功時に確定結果がなければ取消を許す。
 

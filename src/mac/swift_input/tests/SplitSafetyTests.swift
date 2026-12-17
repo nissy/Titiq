@@ -1183,6 +1183,26 @@ extension SplitSafetyTests {
         return rest.text
     }
 
+    // A second activation of the same field is no departure. The rest is
+    // still written once, and the key that asked for it goes on.
+    @Test(arguments: [false, true])
+    func reactivationDuringTheCheckKeepsTheRemainder(live: Bool) throws {
+        let rig = try unplaced(live)
+        let doc = rig.document
+        doc.reportedSelection = nil
+        var activations = 0
+        doc.onTextRead = { [unowned doc] in
+            doc.onTextRead = nil
+            activations += 1
+            do { try rig.activate(doc) } catch { Issue.record(error) }
+        }
+        let answer = try rig.key(.return, scriptedReply(commit: "箸", live: live))
+        doc.onTextRead = nil
+        #expect(activations == 1 && answer == .consumed)
+        #expect(rig.log.filter { $0 == .mark }.count == 1 && rig.log.filter { $0 == .commit }.count == 1)
+        #expect(doc.text == "前この箸後" && doc.mark == nil && !rig.core.hasRemainder)
+    }
+
     @Test(arguments: [false, true], [KeyKind.return, .space, .delete, .tab, .other])
     func editingKeyWaitsForTheCaretOfTheRemainder(live: Bool, key: KeyKind) throws {
         let rig = try unplaced(live)

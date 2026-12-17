@@ -289,16 +289,16 @@ struct HostAdapter {
     }
 
     private static func write(_ permit: consuming Permit, to client: AnyObject) -> Bool {
-        let replacement = replacement(for: permit.plan)
-        switch permit.plan.action {
-        case .commit(let text):
-            return TitiqInsertText(client, text, replacement)
-        case .mark(let text, let selection):
-            let style = permit.plan.styling
-            let cursor = style.unspecifiedSelection ? NSRange(location: NSNotFound, length: 0)
-                                                     : NSRange(location: selection.location, length: selection.length)
-            let highlights = style.highlights.map { NSValue(range: NSRange($0)) }
-            return TitiqSetMarkedText(client, text, cursor, replacement, highlights)
+        permit.call { plan in
+            switch plan.action {
+            case .commit(let text):
+                return TitiqInsertText(client, text, replacement(for: plan))
+            case .mark(let text, let selection):
+                let cursor = plan.styling.unspecifiedSelection ? NSRange(location: NSNotFound, length: 0)
+                    : NSRange(location: selection.location, length: selection.length)
+                let highlights = plan.styling.highlights.map { NSValue(range: NSRange($0)) }
+                return TitiqSetMarkedText(client, text, cursor, replacement(for: plan), highlights)
+            }
         }
     }
 }

@@ -142,6 +142,14 @@ extension Core {
         }
         mark.undo = .preview(original, inferred: result.inferredCaret)
         mark.anchored = !result.accepted || result.inferredCaret != nil
+        // A key passed to the application meanwhile may have changed the
+        // field. Send no UNDO and write nothing now. Recovery puts the word
+        // back only while this mark is still ours and unchanged.
+        guard continues(frame) else {
+            mark.anchored = true
+            recover(mark)
+            return finish(frame)
+        }
         if result.accepted {
             recover(mark)
             facts.retryTap = false
